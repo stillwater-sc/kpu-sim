@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The NoC rework on the cycle core, steps 1, 3a and 3b** (#618; `docs/plans/noc-rework-mesh-periphery.md`).
+  The plan (#650) replaces the folded-torus ring with the decided machine: one-hop mesh links, a credit
+  mesh, and the periphery ring on the memory controllers' clock. The user's four decisions are in its §7.
+  - **The one-hop link** (#651): `cycle/mesh/`.
+    - A tile crosses a link as 64-byte `MeshBeat`s that name their destination node and slot, never a
+      route.
+    - A node's `MeshSlots` refuses a write into a live slot and a beat for another node.
+    - `ReceivePort` writes into the named slot and returns a freed slot's credit on the credit link.
+    - `SendMover` waits for the credit of its channel's own slot, never a pooled one.
+    - A residency of `reads 0` is held to the end of the program.
+  - **`memory.controller_ghz`** (#652): the memory controllers' clock, a spec field (default 1.6 GHz,
+    half the DRAM clock). It is reported as declared but not modelled until the DMM machine clocks a
+    domain by it.
+  - **The periphery ring** (#653): `cycle/periphery/periphery_ring.hpp`.
+    - The data ring and its credit ring run on the same stops, the edge ports and the controllers.
+    - A payload goes the shorter way round, and the bubble rule is ported from the folded torus's hub.
+    - The rings carry DMA flows only: an edge-to-edge or controller-to-controller flow is refused.
+    - A slot's credit names its beats' source, so the credit ring takes it back to its DMA engine.
+    - End to end, a flow crosses one clock domain, at its edge port.
+
 - **The distributed CSP coverage report** (#617; distributed CSP programs, step 6).
   `docs/analysis/distributed-csp-coverage.md` answers the plan's first requirement: does a one-hop mesh
   with eight movers per node and a DMA-only periphery cover pattern classes P1–P9? **Every class fits.**
