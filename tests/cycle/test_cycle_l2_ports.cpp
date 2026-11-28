@@ -182,6 +182,32 @@ TEST_CASE("L2 ports: a slot's credit goes to the port that runs its next Move", 
     CHECK(r.bms[0]->holds(0));                              // the last Release: no Move follows, port 0
 }
 
+TEST_CASE("L2 ports: a Writeback reads its own residency, not an earlier one of the same tile", "[cycle][l2][ports]") {
+    // Tile 0 into slot 0 on port 0, written back and released; then tile 0 again, from other bytes,
+    // into slot 0 on port 1, written back on port 2. Port 2 starts at once, while the slot still holds
+    // the first residency: it must wait for the second.
+    constexpr std::uint64_t kSecondIn = 0x200000, kSecondOut = 0x600000;
+    L2Program p;
+    tile_through(p, 0, 0, 0);
+    L2Action m = l2_move(0, tile(0), kSecondIn, kRow, kRows);
+    L2Action w = l2_writeback(0, tile(0), kSecondOut, kRow, kRows);
+    m.mover = 1;
+    w.mover = 2;
+    p.push_back(m);
+    p.push_back(w);
+    p.push_back(l2_release(0, tile(0)));
+    PortsRig r(p, 4, 4, 16);
+    r.load(0, 0);
+    for (std::uint32_t k = 0; k < kRows; ++k) r.l3s[1]->load(kSecondIn + k * kRow, row_bytes(7, k));
+    REQUIRE(r.sim.run_until_idle(kLimit));
+    r.check_written_back(0, 0);
+    for (std::uint32_t k = 0; k < kRows; ++k) {
+        CAPTURE(k);
+        CHECK(r.l3s[2]->peek(kSecondOut + k * kRow, kRow) == row_bytes(7, k));   // the second residency's bytes
+    }
+    CHECK(r.l2->releases() == 2);
+}
+
 TEST_CASE("L2 ports: the run is the same whatever order the movers are built in", "[cycle][l2][ports]") {
     const Four forward(4, 16, 4, false), backward(4, 16, 4, true);
     CHECK(forward.cycles == backward.cycles);

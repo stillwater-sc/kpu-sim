@@ -254,6 +254,11 @@ struct L2RowRead {
     std::uint32_t row = 0;
     TileID tile{};
     bool first = false, last = false;
+    // The residency it reads: the slot's producer it follows in the program (0 the first). With
+    // BlockMover ports running at once (#618), a Writeback on one port can ask before another
+    // port's Move refills the slot, perhaps with the same tile; the L2 serves it only once the slot
+    // holds this residency. Absent: the tile alone binds it (one in-order reader).
+    std::optional<std::uint32_t> residency;
 };
 // The row's bytes, `read_latency` L2 clocks after the read was served.
 struct L2RowData {

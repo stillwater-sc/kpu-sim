@@ -108,8 +108,13 @@ public:
         program_ = program;
         for (std::size_t i = 0; i < program.size(); ++i)
             if ((program[i].kind == L2Action::Kind::Move || program[i].kind == L2Action::Kind::Writeback) &&
-                program[i].mover == cfg.port)
-                actions_.push_back({i, program[i]});   // the Feeds are the Streamer's, the Releases the L2's,
+                program[i].mover == cfg.port) {
+                // A Writeback's residency: the producers into its slot before it, less the one it reads.
+                std::uint32_t producers = 0;
+                for (std::size_t j = 0; j < i; ++j)
+                    if (program[j].slot == program[i].slot && is_producer(program[j].kind)) ++producers;
+                actions_.push_back({i, program[i], producers == 0 ? 0 : producers - 1});
+            }   // the Feeds are the Streamer's, the Releases the L2's,
                                                        // and the other ports' Moves their BlockMovers'
         clear();
     }
@@ -243,6 +248,7 @@ private:
     struct Action {
         std::size_t ticket;
         L2Action action;
+        std::uint32_t residency = 0;   // a Writeback's: the slot's producer it reads (l2_program.hpp)
     };
     struct Row {
         std::uint32_t row = 0;
@@ -352,7 +358,8 @@ private:
         // The next row's request, within the read window.
         if (requested_ < a.rows && requested_ - done_ < config_.read_window) {
             if (l2_reads_->can_push(now)) {
-                l2_reads_->push(now, L2RowRead{++id_, a.slot, requested_, a.tile, requested_ == 0, requested_ + 1 == a.rows});
+                l2_reads_->push(now, L2RowRead{++id_, a.slot, requested_, a.tile, requested_ == 0, requested_ + 1 == a.rows,
+                                               actions_[head_].residency});
                 ++requested_;
                 moved = true;
             } else {
@@ -464,7 +471,8 @@ private:
         // The next row's request, within the read window.
         if (requested_ < a.rows && requested_ - done_ < config_.read_window) {
             if (l2_reads_->can_push(now)) {
-                l2_reads_->push(now, L2RowRead{++id_, a.slot, requested_, a.tile, requested_ == 0, requested_ + 1 == a.rows});
+                l2_reads_->push(now, L2RowRead{++id_, a.slot, requested_, a.tile, requested_ == 0, requested_ + 1 == a.rows,
+                                               actions_[head_].residency});
                 ++requested_;
                 moved = true;
             } else {

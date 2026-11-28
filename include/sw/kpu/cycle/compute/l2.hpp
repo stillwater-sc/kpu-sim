@@ -438,8 +438,8 @@ private:
         while (!rd.held && rd.reads->can_pop(now)) {
             const L2RowRead& r = rd.reads->peek(now);
             check_row(now, r.slot, r.row, "the read of " + r.tile.to_string());
-            if (!holds(r.slot, r.tile)) {
-                waiting(Stall::NoData);   // the tile-ready token
+            if (!holds(r.slot, r.tile) || (r.residency && moves_[r.slot] != *r.residency + 1)) {
+                waiting(Stall::NoData);   // the tile-ready token, of this read's residency
                 return;
             }
             if (r.row >= slots_[r.slot].rows)
