@@ -290,6 +290,24 @@ TEST_CASE("mesh link: a residency of reads 0 is held to the end, however often i
     CHECK_FALSE(to_e.holds_credit(0));                      // a held slot's credit never comes back
 }
 
+TEST_CASE("mesh link: a mover's state names what it waits for", "[cycle][mesh]") {
+    Rig r;
+    MeshSlots& a = r.node(0);
+    // A Store's send to an engine: no slot credit, so with its tile absent it waits for its tile.
+    SendMover::Send store{0, 9, 1, 0, 1};
+    store.to_engine = 2;
+    SendMover& s = r.tx(a, "N", {store}, {});
+    CHECK_THAT(s.describe(), ContainsSubstring("-> engine 2 waiting for its tile"));
+    // A send to a slot: with its tile there and no credit, it waits for the credit; without the tile,
+    // for the tile, whatever its credits.
+    SendMover& e = r.tx(a, "E", {{1, 7, 1, 3, 1}}, {});
+    CHECK_THAT(e.describe(), ContainsSubstring("waiting for its tile"));
+    a.place(1, 7, tile_bytes(7, 64), 1);
+    CHECK_THAT(e.describe(), ContainsSubstring("-> 1:3 waiting for its credit"));
+    SendMover& w = r.tx(a, "W", {{1, 7, 1, 3, 1}}, {3});
+    CHECK_THAT(w.describe(), ContainsSubstring("ready"));
+}
+
 TEST_CASE("mesh link: the refusals", "[cycle][mesh]") {
     const std::uint32_t size = 256;
 

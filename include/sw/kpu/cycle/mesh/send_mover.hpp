@@ -163,10 +163,14 @@ public:
     [[nodiscard]] std::string describe() const override {
         if (next_ == csp_.size()) return "done";
         const Send& s = csp_[next_];
+        // The wait as evaluate() meets it: the source tile first, then (a send to a slot) the slot's credit.
+        const char* wait = !store_->holds(s.from_slot, s.tile)            ? " waiting for its tile"
+                           : !s.to_engine && !held_.count(s.to_slot)       ? " waiting for its credit"
+                                                                           : " ready";
+        const std::string to = s.to_engine ? "engine " + std::to_string(*s.to_engine)
+                                           : std::to_string(s.to_node) + ":" + std::to_string(s.to_slot);
         return "send " + std::to_string(next_) + " tile " + std::to_string(s.tile) + " slot " +
-               std::to_string(s.from_slot) + " -> " + std::to_string(s.to_node) + ":" + std::to_string(s.to_slot) +
-               (started_ ? " at byte " + std::to_string(sent_) : held_.count(s.to_slot) ? " waiting for its tile"
-                                                                                          : " waiting for its credit");
+               std::to_string(s.from_slot) + " -> " + to + (started_ ? " at byte " + std::to_string(sent_) : wait);
     }
 
 private:
