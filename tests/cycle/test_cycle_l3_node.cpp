@@ -19,6 +19,7 @@
 
 #include <sw/kpu/cycle/mesh/l3_node.hpp>
 #include <sw/kpu/cycle/simulator.hpp>
+#include <sw/kpu/program/platform/deployment_json.hpp>
 
 #include <cstdint>
 #include <memory>
@@ -65,10 +66,12 @@ struct Pair {
     Cycle cycles = 0;
     Cycle feeds_done = 0;   // the cycle the last feed's Read was served
 
-    Pair(const NodeProgram& p, std::uint32_t banks, const std::vector<std::pair<std::uint32_t, std::uint64_t>>& placed) {
+    Pair(const NodeProgram& p, std::uint32_t banks, const std::vector<std::pair<std::uint32_t, std::uint64_t>>& placed,
+         std::uint32_t mover_bytes = 64) {
         NodeConfig c;
         c.node = 0;
         c.l3_banks = banks;
+        c.mover_bytes = mover_bytes;
         c.sides = {false, true, false, false};
         node = std::make_unique<L3Node>(sim, kpu, l2d, c, p);
         for (const auto& [slot, tile] : placed) node->l3().place(slot, tile, bytes_of(tile), 1);
@@ -141,6 +144,28 @@ TEST_CASE("node: three feeds read A, B, X from three banks at once; the drain wr
     CHECK(r.node->l2().releases() == 3);
 }
 
+TEST_CASE("node: a 128-byte mover bus moves two L3 beats a beat, values intact", "[cycle][mesh][node]") {
+    // The decks' movers (cluster.l3_tile.block_movers.bytes_per_cycle = 128): each beat of the bus is two
+    // of the L3's, read and written one access at a time.
+    const std::uint32_t in[3] = {0, 1, 2}, out[3] = {4, 5, 6};
+    Pair r(three_feeds(in, out), 8, {{0, 1}, {1, 2}, {2, 3}}, 128);
+    r.run();
+    REQUIRE(r.east->holds(0, 11));
+    CHECK(r.east->bytes(0) == bytes_of(1));
+    for (std::uint32_t k = 1; k < 3; ++k) {
+        REQUIRE(r.node->l3().holds(out[k], 11 + k));
+        CHECK(r.node->l3().bytes(out[k]) == bytes_of(1 + k));
+    }
+    // Every byte crossed the L3 as its own 64-byte access: 3 tiles read, 3 written, 1 forwarded.
+    std::uint64_t reads = 0, writes = 0;
+    for (const auto& b : r.node->l3().bank_stats()) {
+        reads += b.reads;
+        writes += b.writes;
+    }
+    CHECK(reads == 4 * kTile / 64);
+    CHECK(writes == 3 * kTile / 64);
+}
+
 TEST_CASE("node: three feeds whose tiles share a bank take turns, and the conflicts are counted", "[cycle][mesh][node]") {
     const std::uint32_t apart[3] = {0, 1, 2}, apart_out[3] = {4, 5, 6};
     const std::uint32_t shared[3] = {0, 4, 8}, shared_out[3] = {9, 10, 11};   // 4 banks: 0, 4, 8 are bank 0
@@ -177,6 +202,26 @@ TEST_CASE("node: the drain's second fill of an L3 slot waits for the credit its 
     CHECK(r.node->port(NodeMover::C).writes_done() == 2);
     // The drain waited for slot 4's credit before its second Writeback.
     CHECK(r.node->mover(NodeMover::C).counts().stalls[static_cast<std::size_t>(Stall::NoCredit)] > 0);
+}
+
+TEST_CASE("node: its configuration is the deployment's cluster", "[cycle][mesh][node]") {
+    using sw::kpu::program::platform::read_spec_file;
+    const auto spec = read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_2x2.json");
+    const auto& d = spec.device(0);
+    const NodeConfig c = NodeConfig::from(d, 3);
+    CHECK(c.node == 3);
+    CHECK(c.l3_slots == d.cluster->l3_tile.capacity_tiles);
+    CHECK(c.l3_banks == d.cluster->l3_tile.banks);
+    CHECK(c.l3_bank_ports == d.cluster->l3_tile.bank_ports);
+    CHECK(c.l2.slots == d.cluster->compute_tile.l2.slots);
+    CHECK(c.l2.movers == 4);
+    CHECK(c.mover_bytes == 128);                              // the deck's movers: two L3 beats a beat
+    // A mover rate the cycle core cannot take is refused, naming the field.
+    auto other = d;
+    other.cluster->l3_tile.block_movers.bytes_per_cycle = 32;
+    CHECK_THROWS_WITH(NodeConfig::from(other, 0), ContainsSubstring("cluster.l3_tile.block_movers.bytes_per_cycle is 32"));
+    other.cluster->l3_tile.block_movers.bytes_per_cycle = 64;
+    CHECK(NodeConfig::from(other, 0).mover_bytes == 64);
 }
 
 TEST_CASE("node: the refusals", "[cycle][mesh][node]") {
@@ -217,6 +262,14 @@ TEST_CASE("node: the refusals", "[cycle][mesh][node]") {
         feed.connect(nullptr, nullptr, &link, nullptr);
         CHECK_THROWS_WITH(q.run_until_idle(kLimit), ContainsSubstring("on a port with no write port"));
     }
+    // A drain Writeback that names no L3 slot would write without the slot's credit.
+    NodeProgram no_slot;
+    L2Action unnamed = l2_writeback(0, l2_tile(1), 4 * kSlot, kRow, kRows);
+    unnamed.mover = l2_port(NodeMover::C);
+    no_slot.l2 = {move(0, 1, 0, 0), unnamed, l2_release(0, l2_tile(1))};
+    no_slot.l3_writes[3] = {{4, 21, kTile, 1}};
+    c.node = 6;
+    CHECK_THROWS_WITH(L3Node(sim, kpu, l2d, c, no_slot), ContainsSubstring("names no L3 slot"));
     NodeProgram no_link;
     no_link.sends[0] = {{0, 1, 2, 0, 1}};
     c.node = 5;

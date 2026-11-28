@@ -5,7 +5,11 @@
 // periphery.md §3.2, §7 decision 5): one port per BlockMover, into the node's banked MeshSlots.
 //
 // The BlockMover (compute/block_mover.hpp) speaks to an L3 by address, as it does to the single-tile
-// system's L3Tile: row or tile reads (L3RowRead) answered by 64-byte beats, and its Writebacks' beats.
+// system's L3Tile: row or tile reads (L3RowRead) answered by beats of its bus, and its Writebacks' beats.
+// Its bus is cluster.l3_tile.block_movers.bytes_per_cycle, whole 64-byte beats of the L3: one beat of
+// the bus is that many of the store's beats, each its own access through the arbiter. So a mover whose
+// bus is wider than the L3's beat is held to a beat a clock by its port (one request at a time), and
+// to the bank's ports beside it.
 // The port turns those into the node's own accesses, one beat at a time through the store's arbiter:
 //   - READS, for a feed mover (a, b, x). The port's Reads are the program's, in order: {slot, tile,
 //     bytes}. A read request is bound to the Read at the head and must lie inside its slot. Each beat
@@ -55,11 +59,15 @@ public:
         std::uint32_t read_port = 0;                 // its read port into the store (by role: a 4, b 5, x 6)
         std::optional<std::uint32_t> write_port;     // its write port, for the drain (after the receive ports)
         std::uint32_t source = 0;                    // its id in its beats, which their slots' credits name
+        std::uint32_t bus_bytes = kMeshBeatBytes;    // the mover's bus: whole store beats
     };
 
     MoverPort(std::string name, Domain& d, MeshSlots& store, Config cfg, std::vector<Read> reads,
               std::vector<Write> writes)
         : Component(std::move(name), d), store_(&store), cfg_(cfg), reads_(std::move(reads)), writes_(std::move(writes)) {
+        if (cfg.bus_bytes == 0 || cfg.bus_bytes % kMeshBeatBytes != 0)
+            throw std::invalid_argument(where() + ": a " + std::to_string(cfg.bus_bytes) + "-byte bus, not whole " +
+                                        std::to_string(kMeshBeatBytes) + "-byte beats of the L3");
         for (const Read& r : reads_)
             if (r.slot >= store.config().slots || r.bytes == 0 || r.bytes > store.config().slot_bytes ||
                 r.bytes % kMeshBeatBytes != 0)
@@ -112,7 +120,7 @@ public:
     }
 
     [[nodiscard]] bool idle() const override {
-        if (req_ || buffer_) return false;
+        if (req_ || splitting_) return false;
         if (!reads_.empty() && store_->read_outstanding(cfg_.read_port)) return false;
         if (cfg_.write_port && (store_->write_pending(*cfg_.write_port) || store_->credit(*cfg_.write_port))) return false;
         return true;
@@ -136,6 +144,7 @@ private:
 
     template <class Waiting>
     void serve_reads(Cycle now, bool& moved, Waiting&& waiting) {
+        const std::uint32_t bus = cfg_.bus_bytes;
         // The next request, bound to the Read at the head.
         if (!req_ && mover_reads_->can_pop(now)) {
             const L3RowRead& q = mover_reads_->peek(now);
@@ -144,59 +153,72 @@ private:
                                        std::to_string(q.address) + ", past the port's Reads");
             const Read& r = reads_[read_head_];
             const std::uint64_t b = base(r.slot);
-            if (q.address < b || q.address - b >= store_->config().slot_bytes || q.bytes == 0 ||
-                q.bytes % kMeshBeatBytes != 0 || (q.address - b) % kMeshBeatBytes != 0 ||
-                q.bytes > store_->config().slot_bytes - (q.address - b) || served_ + q.bytes > r.bytes)
+            if (q.address < b || q.address - b >= store_->config().slot_bytes || q.bytes == 0 || q.bytes % bus != 0 ||
+                (q.address - b) % kMeshBeatBytes != 0 || q.bytes > store_->config().slot_bytes - (q.address - b) ||
+                served_ + q.bytes > r.bytes)
                 throw std::logic_error(where(now) + ": a read of " + std::to_string(q.bytes) + " bytes at " +
                                        std::to_string(q.address) + ", outside Read " + std::to_string(read_head_) +
-                                       " (" + std::to_string(r.bytes) + " bytes of slot " + std::to_string(r.slot) + ")");
+                                       " (" + std::to_string(r.bytes) + " bytes of slot " + std::to_string(r.slot) +
+                                       "), or not whole " + std::to_string(bus) + "-byte beats of the mover's bus");
             req_ = mover_reads_->pop(now);
             asked_ = sent_ = 0;
+            assembling_.clear();
             moved = true;
         }
         if (!req_) return;
         const Read& r = reads_[read_head_];
-        // A granted beat to the buffer; the buffer's beat back to the mover; then the next beat asked for.
-        if (!buffer_ && store_->read_data(cfg_.read_port)) buffer_ = store_->take_read(cfg_.read_port);
-        if (buffer_ && mover_data_->can_push(now)) {
-            Beat b;
-            b.id = ++beat_id_;
-            b.address = req_->address + sent_;
-            b.bytes = std::move(buffer_->bytes);
-            b.bytes.resize(kMeshBeatBytes, 0);   // a tile's last beat, padded to the bus
-            b.tag = req_->tag;
-            b.first = sent_ == 0;
-            sent_ += kMeshBeatBytes;
-            b.last = sent_ == req_->bytes;
-            mover_data_->push(now, std::move(b));
-            buffer_.reset();
-            moved = true;
-            if (sent_ == req_->bytes) {
-                served_ += req_->bytes;
-                req_.reset();
-                if (served_ == r.bytes) {
-                    store_->finish_read(r.slot, r.tile);
-                    served_ = 0;
-                    ++read_head_;
-                }
-                return;
-            }
-        } else if (buffer_) {
-            waiting(Stall::NoCredit);
+        // Each beat of the mover's bus is bus / 64 of the store's beats, granted one at a time on the
+        // port: each granted beat joins the one being assembled; a whole one goes back to the mover;
+        // and the next store beat is asked for while the assembled beat has room.
+        if (store_->read_data(cfg_.read_port) && assembling_.size() < bus) {
+            MeshSlots::Granted g = store_->take_read(cfg_.read_port);
+            g.bytes.resize(kMeshBeatBytes, 0);   // a tile's last beat, padded
+            assembling_.insert(assembling_.end(), g.bytes.begin(), g.bytes.end());
         }
-        if (!buffer_ && !store_->read_outstanding(cfg_.read_port) && asked_ < req_->bytes) {
+        if (assembling_.size() == bus) {
+            if (mover_data_->can_push(now)) {
+                Beat b;
+                b.id = ++beat_id_;
+                b.address = req_->address + sent_;
+                b.bytes = std::move(assembling_);
+                assembling_.clear();
+                b.tag = req_->tag;
+                b.first = sent_ == 0;
+                sent_ += bus;
+                b.last = sent_ == req_->bytes;
+                mover_data_->push(now, std::move(b));
+                moved = true;
+                if (sent_ == req_->bytes) {
+                    served_ += req_->bytes;
+                    req_.reset();
+                    if (served_ == r.bytes) {
+                        store_->finish_read(r.slot, r.tile);
+                        served_ = 0;
+                        ++read_head_;
+                    }
+                    return;
+                }
+            } else {
+                waiting(Stall::NoCredit);
+            }
+        }
+        if (!store_->read_outstanding(cfg_.read_port) && asked_ < req_->bytes && asked_ - sent_ < bus) {
             if (!store_->holds(r.slot, r.tile)) {
                 waiting(Stall::NoData);   // its tile has not arrived
                 return;
             }
             const std::uint32_t off = static_cast<std::uint32_t>(req_->address - base(r.slot)) + asked_;
-            if (off >= store_->tile_bytes(r.slot))
-                throw std::logic_error(where(now) + ": a read at byte " + std::to_string(off) + " of slot " +
-                                       std::to_string(r.slot) + ", past the " + std::to_string(store_->tile_bytes(r.slot)) +
-                                       "-byte tile it holds");
-            store_->request_read(cfg_.read_port, r.slot, r.tile, off);
             asked_ += kMeshBeatBytes;
-        } else if (!buffer_ && store_->read_outstanding(cfg_.read_port)) {
+            // Past the tile's own bytes (a last beat of the bus beyond a short tile) is zeros, not a read.
+            if (off >= store_->tile_bytes(r.slot)) {
+                if (off >= store_->config().slot_bytes)
+                    throw std::logic_error(where(now) + ": a read at byte " + std::to_string(off) + " of slot " +
+                                           std::to_string(r.slot));
+                assembling_.insert(assembling_.end(), kMeshBeatBytes, 0);
+                return;
+            }
+            store_->request_read(cfg_.read_port, r.slot, r.tile, off);
+        } else if (store_->read_outstanding(cfg_.read_port)) {
             waiting(Stall::BankBusy);
         }
     }
@@ -207,33 +229,47 @@ private:
             waiting(Stall::BankBusy);
             return;
         }
-        if (!mover_writes_->can_pop(now)) return;
-        const Beat& w = mover_writes_->peek(now);
-        if (write_head_ >= writes_.size())
-            throw std::logic_error(where(now) + ": a write at " + std::to_string(w.address) + ", past the port's Writes");
-        const Write& x = writes_[write_head_];
-        const std::uint64_t b = base(x.slot);
-        if (w.address < b || w.address >= b + x.bytes || (w.address - b) % kMeshBeatBytes != 0 ||
-            w.bytes.size() != kMeshBeatBytes)
-            throw std::logic_error(where(now) + ": a write of " + std::to_string(w.bytes.size()) + " bytes at " +
-                                   std::to_string(w.address) + ", outside Write " + std::to_string(write_head_) + " (" +
-                                   std::to_string(x.bytes) + " bytes into slot " + std::to_string(x.slot) + ")");
-        Beat beat = mover_writes_->pop(now);
-        const std::uint32_t off = static_cast<std::uint32_t>(beat.address - b);
-        store_->write(*cfg_.write_port, MeshBeat{++beat_id_, store_->config().node, x.slot, x.tile, off, x.bytes, x.reads,
-                                                 cfg_.source, std::move(beat.bytes)});
-        moved = true;
-        if ((written_ += kMeshBeatBytes) == x.bytes) {
-            written_ = 0;
-            ++write_head_;
+        // A beat of the mover's bus lands as bus / 64 of the store's beats, one write at a time.
+        if (!splitting_) {
+            if (!mover_writes_->can_pop(now)) return;
+            const Beat& w = mover_writes_->peek(now);
+            if (write_head_ >= writes_.size())
+                throw std::logic_error(where(now) + ": a write at " + std::to_string(w.address) + ", past the port's Writes");
+            const Write& x = writes_[write_head_];
+            const std::uint64_t b = base(x.slot);
+            if (w.address < b || w.address >= b + x.bytes || (w.address - b) % kMeshBeatBytes != 0 ||
+                w.bytes.size() != cfg_.bus_bytes)
+                throw std::logic_error(where(now) + ": a write of " + std::to_string(w.bytes.size()) + " bytes at " +
+                                       std::to_string(w.address) + ", outside Write " + std::to_string(write_head_) +
+                                       " (" + std::to_string(x.bytes) + " bytes into slot " + std::to_string(x.slot) +
+                                       "), or not one " + std::to_string(cfg_.bus_bytes) + "-byte beat of the bus");
+            splitting_ = mover_writes_->pop(now);
+            split_ = 0;
         }
+        const Write& x = writes_[write_head_];
+        const std::uint32_t off = static_cast<std::uint32_t>(splitting_->address - base(x.slot)) + split_;
+        if (off < x.bytes) {
+            std::vector<std::uint8_t> piece(splitting_->bytes.begin() + split_,
+                                            splitting_->bytes.begin() + split_ + kMeshBeatBytes);
+            store_->write(*cfg_.write_port,
+                          MeshBeat{++beat_id_, store_->config().node, x.slot, x.tile, off, x.bytes, x.reads, cfg_.source,
+                                   std::move(piece)});
+            moved = true;
+            if ((written_ += kMeshBeatBytes) == x.bytes) {
+                written_ = 0;
+                ++write_head_;
+            }
+        }
+        if ((split_ += kMeshBeatBytes) == cfg_.bus_bytes) splitting_.reset();
     }
 
     void clear() {
         read_head_ = write_head_ = 0;
         served_ = asked_ = sent_ = written_ = 0;
         req_.reset();
-        buffer_.reset();
+        assembling_.clear();
+        splitting_.reset();
+        split_ = 0;
         beat_id_ = credit_id_ = 0;
     }
 
@@ -248,7 +284,9 @@ private:
     std::size_t read_head_ = 0, write_head_ = 0;
     std::uint32_t served_ = 0, asked_ = 0, sent_ = 0, written_ = 0;
     std::optional<L3RowRead> req_;
-    std::optional<MeshSlots::Granted> buffer_;
+    std::vector<std::uint8_t> assembling_;   // the mover's next beat, from the store's
+    std::optional<Beat> splitting_;          // the mover's write beat, landing a store beat at a time
+    std::uint32_t split_ = 0;
     std::uint64_t beat_id_ = 0, credit_id_ = 0;
 };
 

@@ -59,6 +59,7 @@ struct NodeConfig {
     std::uint32_t node = 0;
     std::uint32_t l3_slots = 16, l3_slot_bytes = 4096, l3_banks = 4, l3_bank_ports = 1;
     L2::Config l2{8, 16, 4, 256, 4, 2, 1, 4};
+    std::uint32_t mover_bytes = 64; // cluster.l3_tile.block_movers.bytes_per_cycle: the feeds' and drain's bus
     std::size_t link_queue = 2;     // mesh_noc.link_queue_blocks
     std::size_t credit_queue = 2;   // mesh_noc.credit_queue
     std::array<bool, 4> sides{true, true, true, true};   // N, E, S, W: the sides with a link (a neighbour
@@ -70,6 +71,16 @@ struct NodeConfig {
         NodeConfig c;
         c.node = node;
         const auto& k = *d.cluster;
+        // The feed and drain movers' bus: the declared rate, in whole 64-byte beats of the L3, dividing
+        // the L2's row (the BlockMover's own check).
+        const double rate = k.l3_tile.block_movers.bytes_per_cycle;
+        const auto bus = static_cast<std::uint32_t>(rate);
+        if (rate != bus || bus == 0 || bus % kMeshBeatBytes != 0 || c.l2.row_bytes % bus != 0)
+            throw std::invalid_argument("cycle::NodeConfig: device \"" + d.name +
+                                        "\": cluster.l3_tile.block_movers.bytes_per_cycle is " + std::to_string(rate) +
+                                        "; the cycle core's movers need whole " + std::to_string(kMeshBeatBytes) +
+                                        "-byte beats dividing the L2's " + std::to_string(c.l2.row_bytes) + "-byte row");
+        c.mover_bytes = bus;
         c.l3_slots = k.l3_tile.capacity_tiles;
         c.l3_banks = k.l3_tile.banks;
         c.l3_bank_ports = k.l3_tile.bank_ports;
@@ -98,10 +109,18 @@ public:
         if (c.l2.movers != kFeeds + 1)
             throw std::invalid_argument("cycle::L3Node: an L2 of " + std::to_string(c.l2.movers) +
                                         " BlockMover ports; a node's are its feeds a, b, x and its drain");
-        for (const L2Action& a : p.l2)
-            if (a.kind == L2Action::Kind::Writeback && a.mover != l2_port(NodeMover::C))
+        for (std::size_t i = 0; i < p.l2.size(); ++i) {
+            const L2Action& a = p.l2[i];
+            if (a.kind != L2Action::Kind::Writeback) continue;
+            if (a.mover != l2_port(NodeMover::C))
                 throw std::invalid_argument("cycle::L3Node: a Writeback on L2 port " + std::to_string(a.mover) +
                                             "; the drain (port 3) writes back");
+            // The drain produces into an L3 slot under that slot's credit: its Writeback names the slot.
+            if (!a.l3_slot || *a.l3_slot >= c.l3_slots)
+                throw std::invalid_argument("cycle::L3Node: action " + std::to_string(i) +
+                                            ", the drain's Writeback, names no L3 slot of the node's " +
+                                            std::to_string(c.l3_slots) + " (l3_slot): it would write without the slot's credit");
+        }
         const std::string n = "node" + std::to_string(c.node);
         l3_ = &sim.add<MeshSlots>(n + ".l3", kpu,
                                   MeshSlots::Config{c.node, c.l3_slots, c.l3_slot_bytes, kSends + 1, c.l3_banks, c.l3_bank_ports});
@@ -119,13 +138,14 @@ public:
         static const char* role[] = {"a", "b", "x", "c"};
         for (std::uint32_t k = 0; k <= kFeeds; ++k) {
             const NodeMover m = static_cast<NodeMover>(kSends + k);
-            BlockMover::Config b{c.l2.slots, c.l2.rows_per_slot, c.l2.row_bytes, kMeshBeatBytes, 2, 8};
+            BlockMover::Config b{c.l2.slots, c.l2.rows_per_slot, c.l2.row_bytes, c.mover_bytes, 2, 8};
             b.port = l2_port(m);
             bm_[k] = &sim.add<BlockMover>(n + ".bm_" + role[k], kpu, b, p.l2);
             MoverPort::Config pc;
             pc.read_port = l3_read_port(m);
             if (m == NodeMover::C) pc.write_port = kSends;
             pc.source = c.node;
+            pc.bus_bytes = c.mover_bytes;
             port_[k] = &sim.add<MoverPort>(n + ".l3." + role[k], kpu, *l3_, pc, p.l3_reads[k], p.l3_writes[k]);
             const std::string w = n + "." + role[k];
             auto& l3_reads = sim.link<L3RowRead>(w + " l3 reads", *bm_[k], *port_[k], 2);

@@ -86,8 +86,9 @@ set_tests_properties(test_cycle_l2_ports PROPERTIES LABELS "cycle;l2;blockmover;
 
 # #618 step 2c: one DMM node, its L3, receive ports, send movers, feed and drain BlockMovers, and L2.
 add_executable(test_cycle_l3_node test_cycle_l3_node.cpp)
-target_link_libraries(test_cycle_l3_node PRIVATE Catch2::Catch2WithMain)
+target_link_libraries(test_cycle_l3_node PRIVATE Catch2::Catch2WithMain kpu_program)
 target_include_directories(test_cycle_l3_node PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_compile_definitions(test_cycle_l3_node PRIVATE KPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 kpu_set_target_options(test_cycle_l3_node)
 set_target_properties(test_cycle_l3_node PROPERTIES FOLDER "Tests/Cycle")
 add_test(NAME test_cycle_l3_node COMMAND test_cycle_l3_node)
