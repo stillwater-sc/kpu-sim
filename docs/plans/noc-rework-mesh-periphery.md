@@ -1,7 +1,7 @@
 # NoC rework on the cycle core: one-hop mesh links, a credit mesh and the periphery ring
 
 **Date:** 2026-11-28
-**Status:** Design
+**Status:** Design accepted 2026-11-28; implementation started (step 1)
 **Issue:** #618. It follows epic #603, whose coverage report (`docs/analysis/distributed-csp-coverage.md`)
 decided the allocation.
 
@@ -162,7 +162,7 @@ the memory controllers' clock domain.
 - **The bubble rule** is ported from `NocHub`. Entering the ring needs 2 credits, continuing needs 1.
 - **Arbitration** is greedy and oldest first, as today's hub. That keeps `noc-port-arbitration.md`'s
   decision.
-- **Credits** ride a separate credit ring on the same stops (decision D2).
+- **Credits** ride a separate credit ring on the same stops (§7, decision 2).
 - **What it carries.** Only DMA flows: a controller's stop and an edge port, either way. An edge-to-edge
   beat is refused, as check D2 refuses it in the program.
 - **The clock crossing** is at the edge port. `sim.crossing<MeshBeat>` goes onto the node's receive port,
@@ -170,7 +170,8 @@ the memory controllers' clock domain.
 
 ### 3.4 The DMA engine
 
-Today's `DmaEngine` moves into its controller's domain, `mc[m]`.
+Today's `DmaEngine` moves into its controller's domain, `mc[m]`, clocked at `memory.controller_ghz`
+(§7, decision 1).
 
 - **A Load** names its engine (`dma[m,e]`, as the program does) and its destination, an edge node's slot.
   It waits for that slot's credit, which arrives on the credit ring, and then injects at its controller's
@@ -241,7 +242,8 @@ until the last step.
 3. **The periphery ring and the memory-controller domain.**
    - **New file:** `cycle/periphery/periphery_ring.hpp`, with the data ring, the credit ring, the bubble
      rule ported from `noc_hub.hpp`, and the edge-port crossings.
-   - **`DmaEngine`** runs in the `mc` domain.
+   - **`memory.controller_ghz`** joins the spec (parsed, validated, written), and **`DmaEngine`** runs in
+     the `mc` domain at it.
    - **Tests:**
      - the shorter way round;
      - the bubble rule under saturation;
@@ -308,26 +310,15 @@ python3 tools/trace/mflow_check.py build/<dmm run>.mflow --summary   # exit 0
   or an order within a process.
 - **Values answer to L-B.** Every tile of every operand is within the tile bound of L-B's.
 
-## 7. Decisions for the user
+## 7. Decisions
 
-**D1. The memory controllers' clock.**
-- Today `dram` (3.2 GHz) and `kpu` (`kpu_ghz`) are run options.
-- **Recommendation:** add `mc_ghz`, defaulting to 1.6 GHz, half the DRAM clock, the usual
-  controller-to-DRAM ratio.
-- **Alternative:** a spec field under `memory`.
-
-**D2. How periphery credits travel.**
-- **Recommendation:** a credit ring on the same stops, routed the same way. Credits on a network of their
-  own, as on the mesh.
-- **Alternative:** a direct crossing link from each edge slot to its engine, with the ring distance as its
-  latency. It is cheaper, but it hides the credit path's contention.
-
-**D3. The checkerboard at L-CA after step 7.**
-- **Recommendation:** the cycle core refuses a checkerboard with more than one tile. T1, a direct link,
-  stays, so a T4 memory-subsystem run moves to the 2×2 dmm deck.
-- **Alternative:** keep `cycle/noc/` until the CTE retires. That keeps two NoCs in one core.
-
-**D4. A tile at the receive port: whole tile or cut-through.**
-- **Recommendation:** whole tile, store-and-forward per node. That is what the programs state, and what
-  the coverage report measures.
-- Cut-through within a node waits for the flit model.
+**Decided 2026-11-28 (the user):**
+1. **The memory controllers' clock is a spec field under `memory`:** `memory.controller_ghz`, with a
+   default of 1.6 GHz, half the DRAM clock. Every controller's `mc` domain runs at it. A run option
+   does not set it.
+2. **Periphery credits travel on a separate credit ring,** on the same stops and routed the same way, as
+   credits on the mesh travel on a network of their own.
+3. **The cycle core refuses a checkerboard of more than one tile once step 7 lands.** T1, a direct link,
+   stays. The T4 tests move onto the 2×2 dmm deck.
+4. **The receive port takes whole tiles,** stored and forwarded at each node. That is what the programs
+   state and what the coverage report measures. Cut-through waits for the flit model.
