@@ -255,7 +255,7 @@ private:
                                             splitting_->bytes.begin() + split_ + kMeshBeatBytes);
             store_->write(*cfg_.write_port,
                           MeshBeat{++beat_id_, store_->config().node, x.slot, x.tile, off, x.bytes, x.reads, cfg_.source,
-                                   std::move(piece)});
+                                   std::move(piece), std::nullopt});
             moved = true;
             if ((written_ += kMeshBeatBytes) == x.bytes) {
                 written_ = 0;

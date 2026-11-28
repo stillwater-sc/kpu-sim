@@ -51,17 +51,6 @@
 
 namespace sw::kpu::cycle {
 
-// LPDDR5-6400, one channel of 16 banks in 4 groups (patterns/memory/lpddr5's single channel).
-inline Lpddr5Channel::Controller::Config lpddr5_one_channel() {
-    Lpddr5Channel::Controller::Config c;
-    c.num_channels = 1;
-    c.banks_per_channel = 16;
-    c.bank_groups = 4;
-    c.burst_length = lpddr5::BurstLength::BL16;
-    c.queue_depth = 64;
-    return c;
-}
-
 struct MemoryRunOptions {
     double kpu_ghz = 1.0;
     std::size_t window = 16;                 // the DMA engine's reads (and writes) in flight

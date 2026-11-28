@@ -52,6 +52,9 @@ public:
         std::uint32_t to_node = 0;     // the neighbour across the link
         std::uint32_t to_slot = 0;     // the slot the channel owns there
         std::uint32_t reads = 1;       // the destination residency's reads (`reads n`; 0: held to the end)
+        // A Store's send, by an edge node's mover onto the periphery, to this DMA engine: no slot at the
+        // other end, so no slot credit (the engine's store buffer drains it, dma_engine.hpp).
+        std::optional<std::uint32_t> to_engine = std::nullopt;
     };
 
     // `credits`: the destination slots the channel owns, whose credits the mover holds at the start.
@@ -69,19 +72,27 @@ public:
                 throw std::invalid_argument("cycle::SendMover " + this->name() + ": a send from slot " +
                                             std::to_string(s.from_slot) + "; its node has " +
                                             std::to_string(store.config().slots) + " slots");
+        stores_only_ = std::all_of(csp_.begin(), csp_.end(), [](const Send& x) { return x.to_engine.has_value(); });
         store.attach_reader(port);   // last: a refused mover takes no port
         clear();
     }
 
-    // out: beats to the neighbour; credits: its freed slots, back.
+    // out: beats to the neighbour; credits: its freed slots, back (none for a mover whose every send is
+    // a Store's, onto the periphery).
     void connect(Link<MeshBeat>& out, Link<MeshCredit>& credits) {
         out_ = &out;
         credits_ = &credits;
     }
+    void connect(Link<MeshBeat>& out) {
+        if (!stores_only_)
+            throw std::logic_error("cycle::SendMover " + name() + ": a credit link is needed for its sends to slots");
+        out_ = &out;
+    }
 
     void evaluate(Cycle now) override {
-        if (!out_ || !credits_) throw std::logic_error("cycle::SendMover " + name() + ": not connected");
-        while (credits_->can_pop(now)) {
+        if (!out_ || (!credits_ && !stores_only_))
+            throw std::logic_error("cycle::SendMover " + name() + ": not connected");
+        while (credits_ && credits_->can_pop(now)) {
             const MeshCredit c = credits_->pop(now);
             if (c.to != source_)
                 throw std::logic_error("cycle::SendMover " + name() + ": a credit for source " + std::to_string(c.to) +
@@ -97,11 +108,13 @@ public:
                 counters().stall(Stall::NoData);
                 return;
             }
-            if (!held_.count(s.to_slot)) {
-                counters().stall(Stall::NoCredit);
-                return;
+            if (!s.to_engine) {
+                if (!held_.count(s.to_slot)) {
+                    counters().stall(Stall::NoCredit);
+                    return;
+                }
+                held_.erase(s.to_slot);
             }
-            held_.erase(s.to_slot);
             started_ = true;
             requested_ = sent_ = 0;
             size_ = store_->tile_bytes(s.from_slot);
@@ -120,7 +133,7 @@ public:
         if (buffer_ && out_->can_push(now)) {
             const std::uint32_t n = static_cast<std::uint32_t>(buffer_->bytes.size());
             out_->push(now, MeshBeat{next_id_++, s.to_node, s.to_slot, s.tile, buffer_->offset, size_, s.reads, source_,
-                                     std::move(buffer_->bytes)});
+                                     std::move(buffer_->bytes), s.to_engine});
             buffer_.reset();
             sent_ += n;
             moved = true;
@@ -170,6 +183,7 @@ private:
     std::vector<Send> csp_;
     std::set<std::uint32_t> initial_, held_;
     std::uint32_t source_;
+    bool stores_only_ = false;      // every send a Store's: it needs no credit link
     std::uint32_t reader_;                  // its read port into the store
     std::optional<MeshSlots::Granted> buffer_;   // a granted beat, waiting for the link
     Link<MeshBeat>* out_ = nullptr;

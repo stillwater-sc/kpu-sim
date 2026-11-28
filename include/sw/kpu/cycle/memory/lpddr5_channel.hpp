@@ -331,4 +331,16 @@ private:
     std::uint32_t channel_ = 0;
 };
 
+// LPDDR5-6400, one channel of 16 banks in 4 groups (patterns/memory/lpddr5's single channel): the
+// memory subsystem's, and a DMM machine's per DMA engine.
+inline Lpddr5Channel::Controller::Config lpddr5_one_channel() {
+    Lpddr5Channel::Controller::Config c;
+    c.num_channels = 1;
+    c.banks_per_channel = 16;
+    c.bank_groups = 4;
+    c.burst_length = lpddr5::BurstLength::BL16;
+    c.queue_depth = 64;
+    return c;
+}
+
 }  // namespace sw::kpu::cycle
