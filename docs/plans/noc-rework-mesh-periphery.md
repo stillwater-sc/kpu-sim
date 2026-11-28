@@ -123,8 +123,15 @@ l3.write(beat.slot, beat);             // under the credit this node granted for
 
 `L3Node` assembles one node, as `MeshLayout` and `cluster` describe it.
 
-- **Its L3** is the existing `L3Tile`'s slot store, `cluster.l3_tile.capacity_tiles` slots. Banks are
-  untimed (#417). It gains four receive inputs and the eight movers' ports.
+- **Its L3** is `MeshSlots`, `cluster.l3_tile.capacity_tiles` slots in `cluster.l3_tile.banks` banks.
+  - Every mover that reads it, and every receive port, has a port of its own (§7, decision 5).
+  - A slot lives in one bank, bank = slot mod banks. So the A, B, C and D tiles a node streams at once are
+    in four banks when the program places them in four slots that map to different banks.
+  - Each cycle an arbiter sorts the ports' requests over the banks. A bank serves
+    `cluster.l3_tile.bank_ports` of them, and only the requests beyond that wait.
+  - Every waiting request-cycle is counted on its bank as a bank conflict.
+  - A port's number is its role, never its construction order, so the arbiter's rotating priority does not
+    depend on how the node was built.
 - **Its receive ports** `rx_N` … `rx_W` are not movers. Each takes one beat per cycle from its link and
   writes it to the named slot.
   - The slot must be free. A write into a live slot is refused, as L3 placement already refuses
@@ -135,7 +142,10 @@ l3.write(beat.slot, beat);             // under the credit this node granted for
     the tile's beats at `block_movers.bytes_per_cycle`.
   - An edge node's send mover on the edge side pushes onto the periphery at its edge port.
 - **Its feed and drain movers** `bm_a`, `bm_b`, `bm_x` and `bm_c` are today's `BlockMover` (L3 ↔ L2), one
-  instance per role.
+  instance per role. Each has its own read port into the L3, and its own port into the L2.
+- **Its L2** gets the same structure (§7, decision 5): four BlockMover ports and a concurrency manager
+  that sorts each clock's requests over the banks. Only requests that meet in a bank are serialized, and
+  every conflict is counted.
 - **Its credits.** A slot's credit is returned when its residency's last read is done (`reads n`), to the
   slot's one producer, over the credit link, never the data link.
 
@@ -233,12 +243,17 @@ until the last step.
      - the credit comes back on the credit link;
      - 4 links in and 4 out of one node all run concurrently, one beat per cycle each;
      - a write into a live slot is refused.
-2. **The node.**
-   - **New files:** `cycle/mesh/l3_node.hpp`, with the receive ports and the send mover
-     (`cycle/mesh/send_mover.hpp`).
-   - **`L3Tile`'s slot store** gains its receive inputs.
-   - **Test:** a 1×3 chain forwards a tile end to end through the middle node's L3 slot. Its values arrive
-     intact, and each slot's credit returns to its one producer.
+2. **The node,** in three PRs (§7, decision 5).
+   - **2a, the L3's arbiter.** `MeshSlots` gains its banks, one port per mover and receive port, and the
+     arbiter with its conflict counters.
+     - **Tests:** four tiles in four banks read at once with no conflict; the same four in two banks take
+       turns; a node's eight streams conflict-free in eight banks, and counted when they share four.
+     - (Step 1 already built the 1×3 chain: forwarding through a middle slot, with its credit.)
+   - **2b, the L2's four ports.** `cycle/compute/l2.hpp` gains one port per BlockMover and a concurrency
+     manager that serializes only bank conflicts, counted per bank. The single-tile system keeps one port,
+     with the same timing.
+   - **2c, the node.** `cycle/mesh/l3_node.hpp` assembles the receive ports, the four send movers and the
+     four feed/drain BlockMovers (through their L3 read ports) and the compute tile, from `cluster`.
 3. **The periphery ring and the memory-controller domain.**
    - **New file:** `cycle/periphery/periphery_ring.hpp`, with the data ring, the credit ring, the bubble
      rule ported from `noc_hub.hpp`, and the edge-port crossings.
@@ -322,3 +337,10 @@ python3 tools/trace/mflow_check.py build/<dmm run>.mflow --summary   # exit 0
    stays. The T4 tests move onto the 2×2 dmm deck.
 4. **The receive port takes whole tiles,** stored and forwarded at each node. That is what the programs
    state and what the coverage report measures. Cut-through waits for the flit model.
+5. **One port per BlockMover, on the L2 and on the L3.**
+   - **The L2** has an arbiter with four ports, one for each BlockMover, and a concurrency manager. The
+     manager looks at each clock's requests and sorts them over the banks, serializing only those with
+     bank conflicts. A counter tracks every bank conflict.
+   - **The L3** has the same: a read arbiter with one port per mover running a CSP that reads the L3 and
+     pushes on. Its bank concurrency lets the A, B, C and D tiles be read at once, and only a bank
+     conflict serializes them.

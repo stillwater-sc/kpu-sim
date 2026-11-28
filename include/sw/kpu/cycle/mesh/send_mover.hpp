@@ -5,10 +5,12 @@
 // §3.2): it owns its outgoing link and runs one CSP, the program's process for that role.
 //
 // Its CSP is a list of sends, executed in order, one at a time. A send moves one tile from a slot of
-// its own node to a slot of the neighbour across its link:
+// its own node to a slot of the neighbour across its link, reading it through its own port into the
+// node's L3 (mesh_slots.hpp: a beat a request, granted when its bank has a port free):
 //   - it starts once its source slot holds the tile READY (the tag match) and it holds the credit
 //     for the destination slot. Starting spends the credit: the neighbour's slot is this send's;
-//   - it pushes the tile's beats, one a cycle, while the link has room (the link's own credits);
+//   - it reads the tile's beats, one request at a time, and pushes each onto the link while the link
+//     has room (the link's own credits): a beat a cycle while its bank grants one a cycle;
 //   - after its last beat it counts one read of the source tile, which frees the source slot when it
 //     is the residency's last.
 // The destination slots' credits come back on the credit link, one per freed slot. The mover starts
@@ -33,6 +35,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <deque>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -54,10 +57,11 @@ public:
     // `credits`: the destination slots the channel owns, whose credits the mover holds at the start.
     // `source`: its id in its beats, which their slots' credits name (on the periphery, a DMA
     // engine's, so the credit ring can take a credit back to it).
-    SendMover(std::string name, Domain& d, MeshSlots& store, std::vector<Send> csp, std::vector<std::uint32_t> credits,
-              std::uint32_t source = 0)
+    // `port`: its read port into the store, numbered by its role (send N, E, S, W = 0..3).
+    SendMover(std::string name, Domain& d, MeshSlots& store, std::uint32_t port, std::vector<Send> csp,
+              std::vector<std::uint32_t> credits, std::uint32_t source = 0)
         : Component(std::move(name), d), store_(&store), csp_(std::move(csp)), initial_(credits.begin(), credits.end()),
-          source_(source) {
+          source_(source), reader_(port) {
         if (initial_.size() != credits.size())
             throw std::invalid_argument("cycle::SendMover " + this->name() + ": a slot's credit given twice");
         for (const Send& s : csp_)
@@ -65,6 +69,7 @@ public:
                 throw std::invalid_argument("cycle::SendMover " + this->name() + ": a send from slot " +
                                             std::to_string(s.from_slot) + "; its node has " +
                                             std::to_string(store.config().slots) + " slots");
+        store.attach_reader(port);   // last: a refused mover takes no port
         clear();
     }
 
@@ -98,7 +103,8 @@ public:
             }
             held_.erase(s.to_slot);
             started_ = true;
-            offset_ = 0;
+            requested_ = sent_ = 0;
+            size_ = store_->tile_bytes(s.from_slot);
             counters().accept();
         }
         // The residency's reads are the program's: a source freed before this send's last beat had
@@ -106,24 +112,34 @@ public:
         if (!store_->holds(s.from_slot, s.tile))
             throw std::logic_error("cycle::SendMover " + name() + ": tile " + std::to_string(s.tile) + " left slot " +
                                    std::to_string(s.from_slot) + " before its send finished");
-        if (!out_->can_push(now)) {
-            counters().stall(Stall::NoCredit);
-            return;
+        // A beat the arbiter granted last cycle moves to the buffer; the buffer's beat goes onto the
+        // link while it has room; and the next beat is asked for once the buffer is free, so a grant
+        // every cycle keeps a beat a cycle on the link.
+        if (!buffer_ && store_->read_data(reader_)) buffer_ = store_->take_read(reader_);
+        bool moved = false;
+        if (buffer_ && out_->can_push(now)) {
+            const std::uint32_t n = static_cast<std::uint32_t>(buffer_->bytes.size());
+            out_->push(now, MeshBeat{next_id_++, s.to_node, s.to_slot, s.tile, buffer_->offset, size_, s.reads, source_,
+                                     std::move(buffer_->bytes)});
+            buffer_.reset();
+            sent_ += n;
+            moved = true;
         }
-        const auto& src = store_->bytes(s.from_slot);
-        const std::uint32_t size = store_->tile_bytes(s.from_slot);
-        const std::uint32_t n = std::min(kMeshBeatBytes, size - offset_);
-        MeshBeat b{next_id_++, s.to_node, s.to_slot, s.tile, offset_, size, s.reads, source_,
-                   std::vector<std::uint8_t>(src.begin() + offset_, src.begin() + offset_ + n)};
-        out_->push(now, std::move(b));
-        counters().busy();
-        offset_ += n;
-        if (offset_ == size) {
+        if (sent_ == size_) {
             store_->finish_read(s.from_slot, s.tile);
             counters().complete();
+            counters().busy();
             started_ = false;
             ++next_;
+            return;
         }
+        if (!buffer_ && !store_->read_outstanding(reader_) && requested_ < size_) {
+            store_->request_read(reader_, s.from_slot, s.tile, requested_);
+            requested_ += std::min(kMeshBeatBytes, size_ - requested_);
+        }
+        if (moved) counters().busy();
+        else if (buffer_) counters().stall(Stall::NoCredit);      // the link is full
+        else counters().stall(Stall::BankBusy);                  // its beat waits for its bank
     }
 
     [[nodiscard]] bool idle() const override { return next_ == csp_.size(); }
@@ -136,7 +152,7 @@ public:
         const Send& s = csp_[next_];
         return "send " + std::to_string(next_) + " tile " + std::to_string(s.tile) + " slot " +
                std::to_string(s.from_slot) + " -> " + std::to_string(s.to_node) + ":" + std::to_string(s.to_slot) +
-               (started_ ? " at byte " + std::to_string(offset_) : held_.count(s.to_slot) ? " waiting for its tile"
+               (started_ ? " at byte " + std::to_string(sent_) : held_.count(s.to_slot) ? " waiting for its tile"
                                                                                           : " waiting for its credit");
     }
 
@@ -145,7 +161,8 @@ private:
         held_ = initial_;
         next_ = 0;
         started_ = false;
-        offset_ = 0;
+        requested_ = sent_ = size_ = 0;
+        buffer_.reset();
         next_id_ = 1;
     }
 
@@ -153,11 +170,13 @@ private:
     std::vector<Send> csp_;
     std::set<std::uint32_t> initial_, held_;
     std::uint32_t source_;
+    std::uint32_t reader_;                  // its read port into the store
+    std::optional<MeshSlots::Granted> buffer_;   // a granted beat, waiting for the link
     Link<MeshBeat>* out_ = nullptr;
     Link<MeshCredit>* credits_ = nullptr;
     std::size_t next_ = 0;
     bool started_ = false;
-    std::uint32_t offset_ = 0;
+    std::uint32_t requested_ = 0, sent_ = 0, size_ = 0;   // the send's bytes asked for and sent, of its tile's
     std::uint64_t next_id_ = 1;
 };
 

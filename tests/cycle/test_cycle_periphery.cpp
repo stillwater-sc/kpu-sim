@@ -313,14 +313,14 @@ struct EndToEnd {
         buffer->place(0, 40, tile_bytes(40, kSize), 1);
         buffer->place(1, 41, tile_bytes(41, kSize), 1);
         // Both into node 3's slot 2, the channel's only one: the second waits for the first's credit.
-        engine = &sim.add<SendMover>("dma1", mc, *buffer,
+        engine = &sim.add<SendMover>("dma1", mc, *buffer, 0,
                                      std::vector<SendMover::Send>{{0, 40, 3, 2, 1}, {1, 41, 3, 2, 1}},
                                      std::vector<std::uint32_t>{2}, 1);
         node3 = &sim.add<MeshSlots>("node3", kpu, MeshSlots::Config{3, 8, 4096, 4});
         node2 = &sim.add<MeshSlots>("node2", kpu, MeshSlots::Config{2, 8, 4096, 4});
         auto& rx3 = sim.add<ReceivePort>("node3.rx1", kpu, *node3, 1);   // its east side: the edge
         auto& rx2 = sim.add<ReceivePort>("node2.rx1", kpu, *node2, 1);   // from its east neighbour
-        forward = &sim.add<SendMover>("node3.bm_W", kpu, *node3,
+        forward = &sim.add<SendMover>("node3.bm_W", kpu, *node3, 3,
                                       std::vector<SendMover::Send>{{2, 40, 2, 0, 1}, {2, 41, 2, 1, 1}},
                                       std::vector<std::uint32_t>{0, 1});
 

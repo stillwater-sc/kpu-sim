@@ -14,16 +14,27 @@
 //     program, and its reads count nothing) and queues its credit for the port its producer
 //     sent it through, which pushes it back on that adjacency's credit link.
 //
+// BANKS AND PORTS (the user's decision, 2026-11-28; docs/plans/noc-rework-mesh-periphery.md §3.2).
+// Every access is one beat, a receive port's write or a mover's read, and each has its own port
+// into the store: one per receive port, and one per mover that reads (attach_reader, numbered by the
+// mover's role). A slot lives
+// in one bank, bank = slot mod banks, so the tiles a node streams at once (A, B, C, D in their own
+// slots) are in different banks when the program places them so. Each cycle an ARBITER takes every
+// port's request and sorts them over the banks: a bank serves `bank_ports` of them, and only the
+// requests beyond that wait. A waiting request is a BANK CONFLICT, counted on its bank for every
+// cycle it waits (bank_stats()). The bank's ports go to the requests in a priority that rotates by
+// one port a cycle, so no port waits behind another for good.
+//
 // WHY STAGED. The receive ports and the movers are components of their own, and they share this
-// store, not a link. So that no component sees another's work of the same cycle (link.hpp), writes
-// and finished reads are staged during evaluate and applied here, at commit, in a fixed order (by
-// port, then by beat). A mover that reads a slot in cycle c sees it as it was at the end of c - 1.
+// store, not a link. So that no component sees another's work of the same cycle (link.hpp), every
+// request is staged during evaluate and the arbiter decides at commit: a write granted in cycle c
+// has landed by c + 1, and a read granted in cycle c gives its beat to its mover at c + 1. A port
+// keeps one request at a time, so a granted read every cycle sustains a beat a cycle.
 //
 // COUNTERS. A tile is an item: it arrives when it is placed or its first beat lands, and completes
 // when its last read frees the slot. So the occupancy is the live slots.
 //
-// Banks are untimed (#417), so the store takes every port's beat in the same cycle.
-//
+
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 // ============================================================================
@@ -37,7 +48,6 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -50,13 +60,25 @@ public:
         std::uint32_t slots = 16;            // cluster.l3_tile.capacity_tiles
         std::uint32_t slot_bytes = 4096;
         std::uint32_t ports = 4;             // receive ports, each with its own credit queue
+        std::uint32_t banks = 4;             // cluster.l3_tile.banks
+        std::uint32_t bank_ports = 1;        // cluster.l3_tile.bank_ports: accesses a bank serves a cycle
+    };
+    struct BankStats {
+        std::uint64_t reads = 0, writes = 0;
+        std::uint64_t conflicts = 0;         // request-cycles spent waiting for this bank's ports
+    };
+    // A read's beat, granted at a commit, for its mover to take.
+    struct Granted {
+        std::uint32_t offset = 0;
+        std::vector<std::uint8_t> bytes;
     };
     enum class SlotState : std::uint8_t { Free, Filling, Ready };
 
     MeshSlots(std::string name, Domain& d, Config cfg) : Component(std::move(name), d), cfg_(cfg) {
-        if (cfg.slots == 0 || cfg.slot_bytes == 0 || cfg.slot_bytes % kMeshBeatBytes != 0)
+        if (cfg.slots == 0 || cfg.slot_bytes == 0 || cfg.slot_bytes % kMeshBeatBytes != 0 || cfg.banks == 0 ||
+            cfg.bank_ports == 0)
             throw std::invalid_argument("cycle::MeshSlots " + this->name() +
-                                        ": slots and slot bytes must be positive, the bytes whole beats");
+                                        ": slots, slot bytes, banks and bank ports must be positive, the bytes whole beats");
         clear();
     }
 
@@ -74,10 +96,20 @@ public:
         counters().accept();
     }
 
-    // ---- the receive ports' side (staged; applied at commit).
+    [[nodiscard]] std::uint32_t bank_of(std::uint32_t slot) const { return slot % cfg_.banks; }
+    [[nodiscard]] const std::vector<BankStats>& bank_stats() const { return banks_; }
+    [[nodiscard]] std::uint64_t bank_conflicts() const {
+        std::uint64_t n = 0;
+        for (const BankStats& b : banks_) n += b.conflicts;
+        return n;
+    }
+
+    // ---- the receive ports' side: one write request at a time, landed when the arbiter grants it.
+    [[nodiscard]] bool write_pending(std::uint32_t port) const { return pending_writes_.at(port).has_value(); }
     void write(std::uint32_t port, const MeshBeat& b) {
         if (port >= cfg_.ports) throw std::logic_error(where() + ": write from port " + std::to_string(port));
-        staged_writes_.push_back({port, b});
+        if (pending_writes_[port]) throw std::logic_error(where() + ": port " + std::to_string(port) + " wrote with a write pending");
+        pending_writes_[port] = b;
     }
     // A freed slot, and the source of the beats that filled it: its credit's destination.
     struct Freed {
@@ -103,14 +135,43 @@ public:
     // One read of the tile in `slot` is done (staged; the slot frees at commit if it was the last).
     void finish_read(std::uint32_t slot, std::uint64_t tile) { staged_reads_.push_back({slot, tile}); }
 
+    // ---- the reading movers' side: each its own port, one beat request at a time.
+    // A mover's read port, at construction (before the run). Its number is the mover's role on the
+    // node (send N, E, S, W, then feed a, b, x), never the order it was built in: the arbiter's
+    // priority follows the numbers, so the run must not depend on that order.
+    void attach_reader(std::uint32_t port) {
+        if (port >= pending_reads_.size()) {
+            pending_reads_.resize(port + 1);
+            granted_.resize(port + 1);
+            attached_.resize(port + 1, false);
+        }
+        if (attached_[port]) throw std::logic_error(where() + ": read port " + std::to_string(port) + " attached twice");
+        attached_[port] = true;
+    }
+    [[nodiscard]] std::uint32_t readers() const { return static_cast<std::uint32_t>(pending_reads_.size()); }
+    // A beat of the tile in `slot`, at `offset`; granted at a commit, then taken with take_read.
+    void request_read(std::uint32_t reader, std::uint32_t slot, std::uint64_t tile, std::uint32_t offset) {
+        if (reader >= readers() || !attached_[reader])
+            throw std::logic_error(where() + ": a read from port " + std::to_string(reader) + ", not attached");
+        if (pending_reads_[reader] || granted_[reader])
+            throw std::logic_error(where() + ": reader " + std::to_string(reader) + " asked again before its last beat");
+        at(slot, "read");
+        pending_reads_[reader] = ReadRequest{slot, tile, offset};
+    }
+    [[nodiscard]] bool read_outstanding(std::uint32_t reader) const {
+        return pending_reads_.at(reader).has_value() || granted_.at(reader).has_value();
+    }
+    [[nodiscard]] const std::optional<Granted>& read_data(std::uint32_t reader) const { return granted_.at(reader); }
+    Granted take_read(std::uint32_t reader) {
+        Granted g = std::move(*granted_.at(reader));
+        granted_[reader].reset();
+        return g;
+    }
+
     void evaluate(Cycle) override {}
 
-    void commit(Cycle) override {
-        std::stable_sort(staged_writes_.begin(), staged_writes_.end(), [](const Staged& a, const Staged& b) {
-            return std::tie(a.port, a.beat.offset) < std::tie(b.port, b.beat.offset);
-        });
-        for (const Staged& w : staged_writes_) land(w.port, w.beat);
-        staged_writes_.clear();
+    void commit(Cycle now) override {
+        arbitrate(now);
         std::sort(staged_reads_.begin(), staged_reads_.end());
         for (const auto& [slot, tile] : staged_reads_) {
             Slot& s = at(slot, "read");
@@ -127,7 +188,11 @@ public:
     }
 
     [[nodiscard]] bool idle() const override {
-        if (!staged_writes_.empty() || !staged_reads_.empty()) return false;
+        if (!staged_reads_.empty()) return false;
+        for (const auto& w : pending_writes_)
+            if (w) return false;
+        for (std::uint32_t r = 0; r < readers(); ++r)
+            if (read_outstanding(r)) return false;
         for (const auto& q : credits_)
             if (!q.empty()) return false;
         return true;
@@ -164,10 +229,65 @@ private:
         std::vector<std::uint8_t> bytes;
         std::vector<bool> landed;                // per beat, while filling
     };
-    struct Staged {
-        std::uint32_t port;
-        MeshBeat beat;
+    struct ReadRequest {
+        std::uint32_t slot = 0;
+        std::uint64_t tile = 0;
+        std::uint32_t offset = 0;
     };
+
+    // The arbiter: every port's request, sorted over the banks. Ports are numbered writers first
+    // (the receive ports), then readers; the priority starts one port further on each cycle.
+    void arbitrate(Cycle now) {
+        const std::uint32_t n = cfg_.ports + readers();
+        if (n == 0) return;
+        std::vector<std::uint32_t> used(cfg_.banks, 0);
+        const std::uint32_t first = static_cast<std::uint32_t>(now % n);
+        std::vector<std::uint32_t> writes, reads;   // granted, in priority order
+        for (std::uint32_t k = 0; k < n; ++k) {
+            const std::uint32_t id = (first + k) % n;
+            const bool writer = id < cfg_.ports;
+            std::uint32_t slot = 0;
+            if (writer) {
+                if (!pending_writes_[id]) continue;
+                slot = pending_writes_[id]->slot;
+                if (slot >= cfg_.slots) {   // refused when it lands, naming it
+                    writes.push_back(id);
+                    continue;
+                }
+            } else {
+                if (!pending_reads_[id - cfg_.ports]) continue;
+                slot = pending_reads_[id - cfg_.ports]->slot;
+            }
+            const std::uint32_t b = bank_of(slot);
+            if (used[b] == cfg_.bank_ports) {
+                ++banks_[b].conflicts;
+                continue;
+            }
+            ++used[b];
+            (writer ? writes : reads).push_back(id);
+        }
+        for (std::uint32_t p : writes) {
+            land(p, *pending_writes_[p]);
+            ++banks_[bank_of(pending_writes_[p]->slot)].writes;
+            pending_writes_[p].reset();
+        }
+        for (std::uint32_t id : reads) {
+            const std::uint32_t r = id - cfg_.ports;
+            const ReadRequest q = *pending_reads_[r];
+            const Slot& s = slots_[q.slot];
+            if (s.state != SlotState::Ready || s.tile != q.tile)
+                throw std::logic_error(where() + ": a read of tile " + std::to_string(q.tile) + " from slot " +
+                                       std::to_string(q.slot) + ", which does not hold it ready");
+            if (q.offset >= s.tile_bytes || q.offset % kMeshBeatBytes != 0)
+                throw std::logic_error(where() + ": a read at byte " + std::to_string(q.offset) + " of a " +
+                                       std::to_string(s.tile_bytes) + "-byte tile");
+            const std::uint32_t len = std::min(kMeshBeatBytes, s.tile_bytes - q.offset);
+            granted_[r] = Granted{q.offset, std::vector<std::uint8_t>(s.bytes.begin() + q.offset,
+                                                                      s.bytes.begin() + q.offset + len)};
+            ++banks_[bank_of(q.slot)].reads;
+            pending_reads_[r].reset();
+        }
+    }
 
     [[nodiscard]] std::string where() const { return "cycle::MeshSlots " + name(); }
     Slot& at(std::uint32_t slot, const char* what) {
@@ -182,7 +302,7 @@ private:
         if (b.node != cfg_.node)
             throw std::logic_error(where() + ": " + beat + " is for node " + std::to_string(b.node) +
                                    ", not this one: a mesh link's receiver is its neighbour");
-        Slot& s = at(b.slot, "write");
+        Slot& s = at(b.slot, "write");   // the arbiter passes an out-of-range slot here, to be named
         if (b.tile_bytes == 0 || b.tile_bytes > cfg_.slot_bytes || b.offset % kMeshBeatBytes != 0 ||
             b.offset >= b.tile_bytes || b.bytes.size() != std::min<std::uint32_t>(kMeshBeatBytes, b.tile_bytes - b.offset))
             throw std::logic_error(where() + ": " + beat + " is outside its tile");
@@ -210,15 +330,22 @@ private:
     void clear() {
         slots_.assign(cfg_.slots, Slot{});
         credits_.assign(cfg_.ports, {});
-        staged_writes_.clear();
+        pending_writes_.assign(cfg_.ports, std::nullopt);
+        for (auto& r : pending_reads_) r.reset();
+        for (auto& g : granted_) g.reset();
+        banks_.assign(cfg_.banks, BankStats{});
         staged_reads_.clear();
     }
 
     Config cfg_;
     std::vector<Slot> slots_;
     std::vector<std::deque<Freed>> credits_;           // per receive port: freed slots to credit back
-    std::vector<Staged> staged_writes_;
-    std::vector<std::pair<std::uint32_t, std::uint64_t>> staged_reads_;
+    std::vector<std::optional<MeshBeat>> pending_writes_;   // per receive port
+    std::vector<std::optional<ReadRequest>> pending_reads_; // per reading mover
+    std::vector<std::optional<Granted>> granted_;           // per reading mover: its beat, to take
+    std::vector<bool> attached_;
+    std::vector<BankStats> banks_;
+    std::vector<std::pair<std::uint32_t, std::uint64_t>> staged_reads_;   // finished reads
 };
 
 }  // namespace sw::kpu::cycle
