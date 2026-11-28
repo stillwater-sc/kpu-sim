@@ -1,0 +1,80 @@
+#pragma once
+// ============================================================================
+// include/sw/kpu/cycle/mesh/receive_port.hpp
+// A mesh node's receive port, rx_N .. rx_W (#618, step 1; docs/plans/noc-rework-mesh-periphery.md
+// §3.2). It is not a mover and runs no CSP.
+//
+// Each cycle it takes at most one beat off its link and writes it into the slot the beat names, in
+// the node's MeshSlots. The slot was free under the credit this node granted, so the port never
+// waits on the store. And each cycle it pushes at most one freed slot's credit back on its credit
+// link, the same adjacency reversed, to the slot's one producer: the send mover across the link.
+//
+// COUNTERS. A beat is an item, taken and written in the same cycle, so the port's completions are
+// its beats and its occupancy stays zero. Credits are not counted as items. A cycle it moves either
+// is busy.
+//
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
+// ============================================================================
+
+#include <sw/kpu/cycle/component.hpp>
+#include <sw/kpu/cycle/link.hpp>
+#include <sw/kpu/cycle/mesh/mesh_beat.hpp>
+#include <sw/kpu/cycle/mesh/mesh_slots.hpp>
+
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+namespace sw::kpu::cycle {
+
+class ReceivePort : public Component {
+public:
+    ReceivePort(std::string name, Domain& d, MeshSlots& store, std::uint32_t port)
+        : Component(std::move(name), d), store_(&store), port_(port) {
+        if (port >= store.config().ports)
+            throw std::invalid_argument("cycle::ReceivePort " + this->name() + ": port " + std::to_string(port) +
+                                        " of a store with " + std::to_string(store.config().ports));
+    }
+
+    // in: beats from the neighbour; credits: freed slots, back to the neighbour's send mover.
+    void connect(Link<MeshBeat>& in, Link<MeshCredit>& credits) {
+        in_ = &in;
+        credits_ = &credits;
+    }
+
+    void evaluate(Cycle now) override {
+        if (!in_ || !credits_) throw std::logic_error("cycle::ReceivePort " + name() + ": not connected");
+        bool moved = false;
+        if (in_->can_pop(now)) {
+            store_->write(port_, in_->pop(now));
+            counters().accept();     // a beat passes through: taken and handed on in the cycle
+            counters().complete();
+            moved = true;
+        }
+        if (const auto slot = store_->credit(port_)) {
+            if (credits_->can_push(now)) {
+                credits_->push(now, MeshCredit{next_id_++, *slot});
+                store_->take_credit(port_);
+                moved = true;
+            } else if (!moved) {
+                counters().stall(Stall::NoCredit);
+                return;
+            }
+        }
+        if (moved) counters().busy();
+    }
+
+    [[nodiscard]] bool idle() const override { return !store_->credit(port_); }
+    void reset() override { next_id_ = 1; }
+
+private:
+    MeshSlots* store_;
+    std::uint32_t port_;
+    Link<MeshBeat>* in_ = nullptr;
+    Link<MeshCredit>* credits_ = nullptr;
+    std::uint64_t next_id_ = 1;
+};
+
+}  // namespace sw::kpu::cycle
