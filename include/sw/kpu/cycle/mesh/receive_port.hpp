@@ -4,9 +4,10 @@
 // A mesh node's receive port, rx_N .. rx_W (#618, step 1; docs/plans/noc-rework-mesh-periphery.md
 // §3.2). It is not a mover and runs no CSP.
 //
-// Each cycle it takes at most one beat off its link and writes it into the slot the beat names, in
-// the node's MeshSlots. The slot was free under the credit this node granted, so the port never
-// waits on the store. And each cycle it pushes at most one freed slot's credit back on its credit
+// Each cycle it takes at most one beat off its link and asks the node's MeshSlots to write it into
+// the slot the beat names. The slot was free under the credit this node granted; the write waits
+// only for its bank (mesh_slots.hpp), and while it waits the port takes nothing more off its link,
+// so the link's own credits hold the sender back. And each cycle it pushes at most one freed slot's credit back on its credit
 // link, the same adjacency reversed, to the slot's one producer: the send mover across the link.
 //
 // COUNTERS. A beat is an item, taken and written in the same cycle, so the port's completions are
@@ -47,7 +48,10 @@ public:
     void evaluate(Cycle now) override {
         if (!in_ || !credits_) throw std::logic_error("cycle::ReceivePort " + name() + ": not connected");
         bool moved = false;
-        if (in_->can_pop(now)) {
+        bool waited = false;
+        if (store_->write_pending(port_)) {
+            waited = true;                          // its last beat waits for its bank: hold the link
+        } else if (in_->can_pop(now)) {
             store_->write(port_, in_->pop(now));
             counters().accept();     // a beat passes through: taken and handed on in the cycle
             counters().complete();
@@ -64,9 +68,10 @@ public:
             }
         }
         if (moved) counters().busy();
+        else if (waited) counters().stall(Stall::BankBusy);
     }
 
-    [[nodiscard]] bool idle() const override { return !store_->credit(port_); }
+    [[nodiscard]] bool idle() const override { return !store_->credit(port_) && !store_->write_pending(port_); }
     void reset() override { next_id_ = 1; }
 
 private:

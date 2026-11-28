@@ -52,15 +52,16 @@ struct Rig {
     Domain& d = sim.add_domain(Domain::from_ghz("kpu", 1.0));
     std::vector<LinkBase*> data;
 
-    MeshSlots& node(std::uint32_t id, std::uint32_t slots = 8, std::uint32_t ports = 4) {
-        return sim.add<MeshSlots>("node" + std::to_string(id), d, MeshSlots::Config{id, slots, 4096, ports});
+    MeshSlots& node(std::uint32_t id, std::uint32_t slots = 8, std::uint32_t banks = 4, std::uint32_t bank_ports = 1) {
+        return sim.add<MeshSlots>("node" + std::to_string(id), d, MeshSlots::Config{id, slots, 4096, 4, banks, bank_ports});
     }
     ReceivePort& rx(MeshSlots& n, std::uint32_t port) {
         return sim.add<ReceivePort>(n.name() + ".rx" + std::to_string(port), d, n, port);
     }
     SendMover& tx(MeshSlots& n, const std::string& side, std::vector<SendMover::Send> csp,
                   std::vector<std::uint32_t> credits) {
-        return sim.add<SendMover>(n.name() + ".bm_" + side, d, n, std::move(csp), std::move(credits));
+        const std::uint32_t port = side == "N" ? 0 : side == "E" ? 1 : side == "S" ? 2 : 3;   // by role
+        return sim.add<SendMover>(n.name() + ".bm_" + side, d, n, port, std::move(csp), std::move(credits));
     }
     void wire(SendMover& from, ReceivePort& to, std::size_t queue = 2) {
         auto& l = sim.link<MeshBeat>(from.name() + "->" + to.name(), from, to, queue);
@@ -145,7 +146,9 @@ struct Star {
     std::vector<MeshSlots*> around;
     Cycle cycles = 0;
 
-    Star(std::uint32_t links, bool reverse) {
+    // The centre reads slots 4..7 and writes slots 0..3: with 8 banks they are 8 banks, and nothing
+    // conflicts; with 4, slot k and slot 4 + k share bank k.
+    Star(std::uint32_t links, bool reverse, std::uint32_t banks = 8, std::uint32_t bank_ports = 1) {
         const std::uint32_t size = 1024;   // 16 beats
         const char* side[] = {"N", "E", "S", "W"};
         const char* opposite[] = {"S", "W", "N", "E"};
@@ -155,7 +158,7 @@ struct Star {
         };
         std::vector<Pending> wires;
         auto build_centre = [&] {
-            centre = &r.node(0);
+            centre = &r.node(0, 8, banks, bank_ports);
             for (std::uint32_t k = 0; k < links; ++k) centre->place(4 + k, 100 + k, tile_bytes(100 + k, size), 1);
         };
         auto build_around = [&] {
@@ -192,6 +195,7 @@ struct Star {
 TEST_CASE("mesh link: a node's four links in and four out run at once", "[cycle][mesh]") {
     const Star one(1, false), four(4, false);
     CHECK(four.cycles == one.cycles);                     // eight transfers in the time of two
+    CHECK(four.centre->bank_conflicts() == 0);            // eight streams in eight banks
     for (std::uint32_t k = 0; k < 4; ++k) {
         REQUIRE(four.centre->holds(k, 200 + k));
         CHECK(four.centre->bytes(k) == tile_bytes(200 + k, 1024));
@@ -199,6 +203,59 @@ TEST_CASE("mesh link: a node's four links in and four out run at once", "[cycle]
         CHECK(four.around[k]->bytes(1) == tile_bytes(100 + k, 1024));
     }
     for (const LinkBase* l : four.r.data) CHECK(l->counts().arrivals == 16);
+}
+
+TEST_CASE("mesh link: the L3's arbiter serializes only the accesses whose banks conflict", "[cycle][mesh]") {
+    const Star free_banks(4, false, 8, 1), shared(4, false, 4, 1), two_ports(4, false, 4, 2);
+    // Four banks, one port each: the centre's read of slot 4 + k and its write into slot k meet in
+    // bank k, so each bank's two streams take turns.
+    CHECK(shared.centre->bank_conflicts() > 0);
+    CHECK(shared.cycles > free_banks.cycles);
+    for (const auto& b : shared.centre->bank_stats()) {
+        CHECK(b.reads == 16);
+        CHECK(b.writes == 16);
+        CHECK(b.conflicts > 0);
+    }
+    // Two ports a bank serve both streams at once: no conflict, and the time of the free banks.
+    CHECK(two_ports.centre->bank_conflicts() == 0);
+    CHECK(two_ports.cycles == free_banks.cycles);
+    // Whatever the conflicts, every value arrives.
+    for (std::uint32_t k = 0; k < 4; ++k) {
+        CHECK(shared.centre->bytes(k) == tile_bytes(200 + k, 1024));
+        CHECK(shared.around[k]->bytes(1) == tile_bytes(100 + k, 1024));
+    }
+}
+
+TEST_CASE("mesh link: four tiles in four banks are read at once", "[cycle][mesh]") {
+    // The A, B, C, D of a node: four tiles, four slots in four banks, four movers reading at once.
+    Rig r;
+    MeshSlots& a = r.node(0, 8, 4, 1);
+    const char* side[] = {"N", "E", "S", "W"};
+    std::vector<MeshSlots*> to;
+    for (std::uint32_t k = 0; k < 4; ++k) {
+        a.place(k, 300 + k, tile_bytes(300 + k, 1024), 1);
+        to.push_back(&r.node(1 + k));
+        SendMover& m = r.tx(a, side[k], {{k, 300 + k, 1 + k, 0, 1}}, {0});
+        r.wire(m, r.rx(*to.back(), (k + 2) % 4));
+    }
+    const Cycle cycles = r.run();
+    CHECK(a.bank_conflicts() == 0);
+    CHECK(cycles <= 16 + 4);                               // the beats, plus the grant and the link
+    for (std::uint32_t k = 0; k < 4; ++k) CHECK(to[k]->bytes(0) == tile_bytes(300 + k, 1024));
+
+    // The same four tiles in slots 0, 4, 1, 5: two banks, so pairs take turns.
+    Rig q;
+    MeshSlots& b = q.node(0, 8, 4, 1);
+    const std::uint32_t slot[] = {0, 4, 1, 5};
+    for (std::uint32_t k = 0; k < 4; ++k) {
+        b.place(slot[k], 300 + k, tile_bytes(300 + k, 1024), 1);
+        MeshSlots& n = q.node(1 + k);
+        SendMover& m = q.tx(b, side[k], {{slot[k], 300 + k, 1 + k, 0, 1}}, {0});
+        q.wire(m, q.rx(n, (k + 2) % 4));
+    }
+    const Cycle paired = q.run();
+    CHECK(b.bank_conflicts() > 0);
+    CHECK(paired >= 2 * 16);
 }
 
 TEST_CASE("mesh link: the run does not depend on the order components are added in", "[cycle][mesh]") {
