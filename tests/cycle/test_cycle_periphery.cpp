@@ -74,6 +74,7 @@ public:
         }
     }
     [[nodiscard]] bool idle() const override { return next_ == probes_.size(); }
+    void reset() override { next_ = 0; }
 
 private:
     std::vector<Probe> probes_;
@@ -95,6 +96,7 @@ public:
         }
     }
     [[nodiscard]] bool idle() const override { return true; }
+    void reset() override { got.clear(); }
     std::vector<std::uint32_t> got;
 
 private:
@@ -201,6 +203,49 @@ TEST_CASE("periphery ring: under saturation the bubble keeps a free slot on both
     CHECK(c.bubble_waits > 0);                    // injections were held back for the bubble
     CHECK(r.ring->peak() < L.stops().size() * 2);
     CHECK(r.ring->peak() >= L.stops().size());    // and the ring was busy, not idle
+}
+
+namespace {
+std::vector<std::vector<Probe>> saturating(const MeshLayout& L) {
+    const auto edges = edge_stops(L), mcs = mc_stops(L);
+    std::vector<std::vector<Probe>> from(L.stops().size());
+    std::uint32_t tag = 0;
+    for (int round = 0; round < 24; ++round) {
+        for (std::uint32_t m : mcs)
+            for (std::uint32_t e : edges) from[m].push_back({tag, e, tag}), ++tag;
+        for (std::uint32_t e : edges) from[e].push_back({tag, mcs[round % 2], tag}), ++tag;
+    }
+    return from;
+}
+}  // namespace
+
+TEST_CASE("periphery ring: the peak is measured whatever the checks, and a reset clears it", "[cycle][periphery]") {
+    const MeshLayout L = layout_2x2();
+    SECTION("with the checks off") {
+        ProbeRing r(saturating(L));
+        r.sim.set_checks(false);
+        REQUIRE(r.sim.run_until_idle(kLimit));
+        CHECK(r.ring->peak() >= L.stops().size());
+    }
+    SECTION("without the bubble rule") {
+        ProbeRing r(saturating(L), {2, false});
+        REQUIRE(r.sim.run_until_idle(kLimit));
+        CHECK(r.ring->peak() >= L.stops().size());
+    }
+    SECTION("a reset starts the measures afresh, and the run again gives the same") {
+        ProbeRing r(saturating(L));
+        REQUIRE(r.sim.run_until_idle(kLimit));
+        const std::size_t peak = r.ring->peak();
+        const RingCounts c = r.ring->counts();
+        REQUIRE(peak > 0);
+        r.sim.reset();
+        CHECK(r.ring->peak() == 0);
+        CHECK(r.ring->counts().injected == 0);
+        REQUIRE(r.sim.run_until_idle(kLimit));
+        CHECK(r.ring->peak() == peak);
+        CHECK(r.ring->counts().forwarded == c.forwarded);
+        CHECK(r.ring->counts().bubble_waits == c.bubble_waits);
+    }
 }
 
 TEST_CASE("periphery ring: the refusals", "[cycle][periphery]") {

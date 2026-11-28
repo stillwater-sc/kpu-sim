@@ -28,7 +28,8 @@
 // ring, at its injection, may take a slot in the next queue only if a second slot stays free there:
 // it needs two credits. One continuing along the ring needs one. So each unidirectional ring always
 // keeps a free slot, a payload on it can always move, and with sinks that drain no cycle of waits
-// forms. PeripheryRing checks the free slot on both rings every cycle.
+// forms. PeripheryRing checks the free slot on both rings every cycle, and measures their peak
+// occupancy every cycle whether or not the checks run.
 //
 // ARBITRATION is greedy and stateless, as the hub's: each output (clockwise, counter-clockwise, then
 // the ejections) takes the oldest payload (born, then id) at the head of an input that is routed to
@@ -166,7 +167,16 @@ public:
     }
 
     [[nodiscard]] bool idle() const override { return true; }   // it holds nothing: its queues are links
-    void reset() override { counts_ = {}; }
+    // The ring's own end-of-cycle work (its occupancy) and its reset, run by the stop that carries them.
+    void commit(Cycle now) override {
+        if (on_commit_) on_commit_(now);
+    }
+    void reset() override {
+        counts_ = {};
+        if (on_reset_) on_reset_();
+    }
+    void on_commit(std::function<void(Cycle)> f) { on_commit_ = std::move(f); }
+    void on_reset(std::function<void()> f) { on_reset_ = std::move(f); }
     [[nodiscard]] const RingCounts& ring() const { return counts_; }
     [[nodiscard]] std::uint32_t index() const { return index_; }
 
@@ -213,6 +223,8 @@ private:
     std::vector<Link<T>*> inject_, eject_;
     std::shared_ptr<std::uint64_t> ids_;
     RingCounts counts_;
+    std::function<void(Cycle)> on_commit_;
+    std::function<void()> on_reset_;
 };
 
 // The ring: one stop per PeripheryStop, both directions' links, and the free-slot check.
@@ -260,10 +272,13 @@ public:
         state_->domain = &d;
         state_->name = name;
         state_->slots = std::size_t(n) * cfg.queue_blocks;
-        if (cfg.bubble) {
-            auto st = state_;
-            sim.add_invariant(name + " keeps a free slot on each ring", [st] { st->check(); });
-        }
+        state_->ids = ids;
+        // The occupancy is measured every cycle, whatever the checks: stop 0 carries it, at commit,
+        // when the cycle's pushes and pops are all in the links. The free slot is a check.
+        auto st = state_;
+        stops_[0]->on_commit([st](Cycle now) { st->measure(now); });
+        stops_[0]->on_reset([st] { st->clear(); });
+        if (cfg.bubble) sim.add_invariant(name + " keeps a free slot on each ring", [st] { st->check(); });
     }
 
     [[nodiscard]] RingStop<T>& stop(std::uint32_t i) const { return *stops_.at(i); }
@@ -287,16 +302,28 @@ private:
         const Domain* domain = nullptr;
         std::string name;
         std::size_t slots = 0, peak = 0;
+        std::shared_ptr<std::uint64_t> ids;
         Cycle checked = ~Cycle{0};
+        [[nodiscard]] std::size_t held(std::size_t r, Cycle now) const {
+            std::size_t n = 0;
+            for (Link<RingFlit<T>>* l : rings[r]) n += l->in_flight(now) + l->buffered(now);
+            return n;
+        }
+        void measure(Cycle now) {
+            for (std::size_t r = 0; r < rings.size(); ++r) peak = std::max(peak, held(r, now));
+        }
+        void clear() {
+            peak = 0;
+            checked = ~Cycle{0};
+            *ids = 0;
+        }
         void check() {
             if (domain->cycle() == 0) return;
             const Cycle now = domain->cycle() - 1;
             if (now == checked) return;
             checked = now;
             for (std::size_t r = 0; r < rings.size(); ++r) {
-                std::size_t held = 0;
-                for (Link<RingFlit<T>>* l : rings[r]) held += l->in_flight(now) + l->buffered(now);
-                peak = std::max(peak, held);
+                const std::size_t held = this->held(r, now);
                 if (held >= slots)
                     throw std::logic_error(name + "'s " + (r == 0 ? "clockwise" : "counter-clockwise") + " ring holds " +
                                            std::to_string(held) + " payloads in its " + std::to_string(slots) +
