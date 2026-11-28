@@ -210,6 +210,29 @@ TEST_CASE("mesh link: the run does not depend on the order components are added 
     }
 }
 
+TEST_CASE("mesh link: a residency of reads 0 is held to the end, however often it is read", "[cycle][mesh]") {
+    // P5's broadcast: the edge node keeps its tile (`reads 0`) and pushes it on east and south.
+    Rig r;
+    MeshSlots& a = r.node(0);
+    MeshSlots& e = r.node(1);
+    MeshSlots& s = r.node(2);
+    a.place(0, 5, tile_bytes(5, 512), 0);
+    SendMover& to_e = r.tx(a, "E", {{0, 5, 1, 0, 0}}, {0});
+    SendMover& to_s = r.tx(a, "S", {{0, 5, 2, 0, 0}}, {0});
+    ReceivePort& ew = r.rx(e, 3);
+    ReceivePort& sn = r.rx(s, 0);
+    r.wire(to_e, ew);
+    r.wire(to_s, sn);
+    r.run();
+    CHECK(a.holds(0, 5));                                   // read twice, still held
+    for (MeshSlots* n : {&e, &s}) {
+        REQUIRE(n->holds(0, 5));
+        CHECK(n->bytes(0) == tile_bytes(5, 512));
+        CHECK(n->reads_left(0) == 0);
+    }
+    CHECK_FALSE(to_e.holds_credit(0));                      // a held slot's credit never comes back
+}
+
 TEST_CASE("mesh link: the refusals", "[cycle][mesh]") {
     const std::uint32_t size = 256;
 

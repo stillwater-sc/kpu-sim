@@ -10,7 +10,8 @@
 //     of another tile into a live slot is a fault (a write into a live slot, ADR 0004 §5), and so are a
 //     beat outside its tile, a beat written twice and a beat for another node;
 //   - a READY slot is read by the node's movers. Each finished read of the tile counts one of its
-//     residency's `reads`; the last frees the slot and queues its credit for the port its producer
+//     residency's `reads`; the last frees the slot (a residency of `reads 0` is held to the end of the
+//     program, and its reads count nothing) and queues its credit for the port its producer
 //     sent it through, which pushes it back on that adjacency's credit link.
 //
 // WHY STAGED. The receive ports and the movers are components of their own, and they share this
@@ -61,14 +62,14 @@ public:
 
     [[nodiscard]] const Config& config() const { return cfg_; }
 
-    // A tile already resident when the run starts, with `reads` reads before its slot is free and no
+    // A tile already resident when the run starts, with `reads` reads before its slot is free (0: held
+    // to the end of the program, as `reads 0` states) and no
     // producer to credit. It stands in for a producer this step does not build (a DMA load, step 3).
     void place(std::uint32_t slot, std::uint64_t tile, std::vector<std::uint8_t> bytes, std::uint32_t reads) {
         Slot& s = at(slot, "place");
         if (s.state != SlotState::Free) throw std::logic_error(where() + ": place into live slot " + std::to_string(slot));
-        if (bytes.empty() || bytes.size() > cfg_.slot_bytes || reads == 0)
-            throw std::invalid_argument(where() + ": place a tile of 1.." + std::to_string(cfg_.slot_bytes) +
-                                        " bytes with at least one read");
+        if (bytes.empty() || bytes.size() > cfg_.slot_bytes)
+            throw std::invalid_argument(where() + ": place a tile of 1.." + std::to_string(cfg_.slot_bytes) + " bytes");
         s = Slot{SlotState::Ready, tile, static_cast<std::uint32_t>(bytes.size()), reads, std::nullopt, 0, std::move(bytes), {}};
         counters().accept();
     }
@@ -116,6 +117,7 @@ public:
             if (s.state != SlotState::Ready || s.tile != tile)
                 throw std::logic_error(where() + ": a read of tile " + std::to_string(tile) + " from slot " +
                                        std::to_string(slot) + ", which does not hold it ready");
+            if (s.reads == 0) continue;          // `reads 0`: held to the end, however often it is read
             if (--s.reads > 0) continue;
             if (s.producer) credits_[*s.producer].push_back({slot, s.source});
             s = Slot{};
@@ -135,7 +137,6 @@ public:
         for (std::size_t i = 0; i < slots_.size(); ++i) {
             const Slot& s = slots_[i];
             if (s.state == SlotState::Free) continue;
-            if (s.reads == 0) throw std::logic_error(where() + ": slot " + std::to_string(i) + " live with no reads left");
             if (s.state == SlotState::Ready && s.bytes.size() != s.tile_bytes)
                 throw std::logic_error(where() + ": slot " + std::to_string(i) + " ready but not whole");
         }
@@ -182,7 +183,7 @@ private:
             throw std::logic_error(where() + ": " + beat + " is for node " + std::to_string(b.node) +
                                    ", not this one: a mesh link's receiver is its neighbour");
         Slot& s = at(b.slot, "write");
-        if (b.tile_bytes == 0 || b.tile_bytes > cfg_.slot_bytes || b.reads == 0 || b.offset % kMeshBeatBytes != 0 ||
+        if (b.tile_bytes == 0 || b.tile_bytes > cfg_.slot_bytes || b.offset % kMeshBeatBytes != 0 ||
             b.offset >= b.tile_bytes || b.bytes.size() != std::min<std::uint32_t>(kMeshBeatBytes, b.tile_bytes - b.offset))
             throw std::logic_error(where() + ": " + beat + " is outside its tile");
         if (s.state == SlotState::Free) {

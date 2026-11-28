@@ -48,7 +48,7 @@ public:
         std::uint64_t tile = 0;
         std::uint32_t to_node = 0;     // the neighbour across the link
         std::uint32_t to_slot = 0;     // the slot the channel owns there
-        std::uint32_t reads = 1;       // the destination residency's reads (`reads n`)
+        std::uint32_t reads = 1;       // the destination residency's reads (`reads n`; 0: held to the end)
     };
 
     // `credits`: the destination slots the channel owns, whose credits the mover holds at the start.
@@ -61,11 +61,10 @@ public:
         if (initial_.size() != credits.size())
             throw std::invalid_argument("cycle::SendMover " + this->name() + ": a slot's credit given twice");
         for (const Send& s : csp_)
-            if (s.from_slot >= store.config().slots || s.reads == 0)
+            if (s.from_slot >= store.config().slots)
                 throw std::invalid_argument("cycle::SendMover " + this->name() + ": a send from slot " +
-                                            std::to_string(s.from_slot) + " with " + std::to_string(s.reads) +
-                                            " reads; its node has " + std::to_string(store.config().slots) +
-                                            " slots, and a residency takes at least one read");
+                                            std::to_string(s.from_slot) + "; its node has " +
+                                            std::to_string(store.config().slots) + " slots");
         clear();
     }
 
