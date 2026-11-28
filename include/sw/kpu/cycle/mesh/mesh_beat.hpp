@@ -38,12 +38,15 @@ struct MeshBeat {
     std::uint32_t offset = 0;        // into the tile, a multiple of kMeshBeatBytes
     std::uint32_t tile_bytes = 0;    // the whole tile's size
     std::uint32_t reads = 0;         // the reads its residency takes before the slot is free
+    std::uint32_t source = 0;        // its sender's id, echoed in the slot's credit: on the periphery,
+                                     // the DMA engine the credit ring takes the credit back to
     std::vector<std::uint8_t> bytes; // at most kMeshBeatBytes of them
 };
 
 struct MeshCredit {
     std::uint64_t id = 0;
     std::uint32_t slot = 0;          // the slot, at the credit link's sender, that is free again
+    std::uint32_t to = 0;            // the slot's producer: the source of the beats that filled it
 };
 
 }  // namespace sw::kpu::cycle

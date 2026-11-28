@@ -103,6 +103,16 @@ set_target_properties(test_cycle_mesh_link PROPERTIES FOLDER "Tests/Cycle")
 add_test(NAME test_cycle_mesh_link COMMAND test_cycle_mesh_link)
 set_tests_properties(test_cycle_mesh_link PROPERTIES LABELS "cycle;mesh;noc;v0.10")
 
+# #618 step 3b: the periphery ring, its credit ring, and the clock crossing at the edge port.
+add_executable(test_cycle_periphery test_cycle_periphery.cpp)
+target_link_libraries(test_cycle_periphery PRIVATE Catch2::Catch2WithMain kpu_program)
+target_include_directories(test_cycle_periphery PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_compile_definitions(test_cycle_periphery PRIVATE KPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+kpu_set_target_options(test_cycle_periphery)
+set_target_properties(test_cycle_periphery PROPERTIES FOLDER "Tests/Cycle")
+add_test(NAME test_cycle_periphery COMMAND test_cycle_periphery)
+set_tests_properties(test_cycle_periphery PROPERTIES LABELS "cycle;periphery;noc;v0.10")
+
 # Step 1d (#540): a real matmul program's L3 traffic, the hypothesized C from L-B.
 add_executable(test_cycle_csp_l3 test_cycle_csp_l3.cpp)
 target_link_libraries(test_cycle_csp_l3 PRIVATE Catch2::Catch2WithMain kpu_simulator kpu_memory_components kpu_trace

@@ -53,9 +53,9 @@ public:
             counters().complete();
             moved = true;
         }
-        if (const auto slot = store_->credit(port_)) {
+        if (const auto freed = store_->credit(port_)) {
             if (credits_->can_push(now)) {
-                credits_->push(now, MeshCredit{next_id_++, *slot});
+                credits_->push(now, MeshCredit{next_id_++, freed->slot, freed->source});
                 store_->take_credit(port_);
                 moved = true;
             } else if (!moved) {
