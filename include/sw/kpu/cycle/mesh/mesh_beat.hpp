@@ -24,6 +24,7 @@
 // ============================================================================
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace sw::kpu::cycle {
@@ -41,6 +42,9 @@ struct MeshBeat {
     std::uint32_t source = 0;        // its sender's id, echoed in the slot's credit: on the periphery,
                                      // the DMA engine the credit ring takes the credit back to
     std::vector<std::uint8_t> bytes; // at most kMeshBeatBytes of them
+    // A Store's beat, from an edge node to the DMA engine that writes it to DRAM: the periphery takes
+    // it to that engine, not to a slot (#618 step 4). None: a beat for `node`'s slot.
+    std::optional<std::uint32_t> engine = std::nullopt;
 };
 
 struct MeshCredit {

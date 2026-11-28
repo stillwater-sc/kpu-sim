@@ -94,6 +94,16 @@ set_target_properties(test_cycle_l3_node PROPERTIES FOLDER "Tests/Cycle")
 add_test(NAME test_cycle_l3_node COMMAND test_cycle_l3_node)
 set_tests_properties(test_cycle_l3_node PROPERTIES LABELS "cycle;mesh;node;v0.10")
 
+# #618 step 4: the DMM machine, built from a dmm_mesh deck: DRAM, DMA, periphery, nodes, mesh.
+add_executable(test_cycle_dmm_machine test_cycle_dmm_machine.cpp)
+target_link_libraries(test_cycle_dmm_machine PRIVATE Catch2::Catch2WithMain kpu_memory_components kpu_program)
+target_include_directories(test_cycle_dmm_machine PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_compile_definitions(test_cycle_dmm_machine PRIVATE KPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+kpu_set_target_options(test_cycle_dmm_machine)
+set_target_properties(test_cycle_dmm_machine PROPERTIES FOLDER "Tests/Cycle")
+add_test(NAME test_cycle_dmm_machine COMMAND test_cycle_dmm_machine)
+set_tests_properties(test_cycle_dmm_machine PROPERTIES LABELS "cycle;dmm;mesh;periphery;v0.10")
+
 add_executable(test_cycle_streamer test_cycle_streamer.cpp)
 target_link_libraries(test_cycle_streamer PRIVATE Catch2::Catch2WithMain)
 target_include_directories(test_cycle_streamer PRIVATE ${CMAKE_SOURCE_DIR}/include)
