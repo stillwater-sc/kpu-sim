@@ -15,6 +15,9 @@
 // with the credits of the neighbour's slots that its channel owns (the program's channel slots), so
 // no credit is ever pooled: a send waits for its own slot's credit, never for any free slot.
 //
+// COUNTERS. A send is an item: accepted when it starts, completed after its last beat. A cycle it
+// pushes a beat is busy.
+//
 // The mover never reorders its sends, never picks a slot and never forwards on its own: a forwarded
 // tile is a send the program states.
 //
@@ -90,7 +93,13 @@ public:
             held_.erase(s.to_slot);
             started_ = true;
             offset_ = 0;
+            counters().accept();
         }
+        // The residency's reads are the program's: a source freed before this send's last beat had
+        // fewer reads stated than it has readers. Refuse it rather than read a free slot.
+        if (!store_->holds(s.from_slot, s.tile))
+            throw std::logic_error("cycle::SendMover " + name() + ": tile " + std::to_string(s.tile) + " left slot " +
+                                   std::to_string(s.from_slot) + " before its send finished");
         if (!out_->can_push(now)) {
             counters().stall(Stall::NoCredit);
             return;
@@ -105,6 +114,7 @@ public:
         offset_ += n;
         if (offset_ == size) {
             store_->finish_read(s.from_slot, s.tile);
+            counters().complete();
             started_ = false;
             ++next_;
         }

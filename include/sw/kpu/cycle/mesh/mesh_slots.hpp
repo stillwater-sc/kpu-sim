@@ -18,6 +18,9 @@
 // and finished reads are staged during evaluate and applied here, at commit, in a fixed order (by
 // port, then by beat). A mover that reads a slot in cycle c sees it as it was at the end of c - 1.
 //
+// COUNTERS. A tile is an item: it arrives when it is placed or its first beat lands, and completes
+// when its last read frees the slot. So the occupancy is the live slots.
+//
 // Banks are untimed (#417), so the store takes every port's beat in the same cycle.
 //
 // SPDX-License-Identifier: MIT
@@ -67,6 +70,7 @@ public:
             throw std::invalid_argument(where() + ": place a tile of 1.." + std::to_string(cfg_.slot_bytes) +
                                         " bytes with at least one read");
         s = Slot{SlotState::Ready, tile, static_cast<std::uint32_t>(bytes.size()), reads, std::nullopt, std::move(bytes), {}};
+        counters().accept();
     }
 
     // ---- the receive ports' side (staged; applied at commit).
@@ -110,6 +114,7 @@ public:
             if (--s.reads > 0) continue;
             if (s.producer) credits_[*s.producer].push_back(slot);
             s = Slot{};
+            counters().complete();
         }
         staged_reads_.clear();
     }
@@ -178,6 +183,7 @@ private:
             const std::uint32_t beats = (b.tile_bytes + kMeshBeatBytes - 1) / kMeshBeatBytes;
             s = Slot{SlotState::Filling, b.tile, b.tile_bytes, b.reads, port, std::vector<std::uint8_t>(b.tile_bytes),
                      std::vector<bool>(beats, false)};
+            counters().accept();
         } else if (s.state == SlotState::Ready || s.tile != b.tile || s.producer != port) {
             throw std::logic_error(where() + ": " + beat + " into slot " + std::to_string(b.slot) + ", live with tile " +
                                    std::to_string(s.tile) + ": a write into a live slot");

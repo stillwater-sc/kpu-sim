@@ -9,6 +9,10 @@
 // waits on the store. And each cycle it pushes at most one freed slot's credit back on its credit
 // link, the same adjacency reversed, to the slot's one producer: the send mover across the link.
 //
+// COUNTERS. A beat is an item, taken and written in the same cycle, so the port's completions are
+// its beats and its occupancy stays zero. Credits are not counted as items. A cycle it moves either
+// is busy.
+//
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 // ============================================================================
@@ -45,6 +49,8 @@ public:
         bool moved = false;
         if (in_->can_pop(now)) {
             store_->write(port_, in_->pop(now));
+            counters().accept();     // a beat passes through: taken and handed on in the cycle
+            counters().complete();
             moved = true;
         }
         if (const auto slot = store_->credit(port_)) {

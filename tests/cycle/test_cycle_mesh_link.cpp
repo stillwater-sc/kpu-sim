@@ -10,8 +10,10 @@
 //     of the one before, which comes back when the middle node's send mover has forwarded it;
 //   - a node's four links in and four out all run at once: the exchange takes one transfer's time;
 //   - the runs are the same whatever order the components are added in;
-//   - the refusals: a write into a live slot, a beat for another node, and a send whose channel owns no
-//     credit for its slot, which waits (a deadlock), never takes another free slot.
+//   - the refusals: a write into a live slot, a beat for another node, a send whose source is freed
+//     before it finishes, and a send whose channel owns no credit for its slot, which waits (a
+//     deadlock), never takes another free slot;
+//   - the counters: sends, beats and tiles, each an item.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -93,6 +95,15 @@ TEST_CASE("mesh link: a tile crosses one link into its named slot, one beat a cy
     CHECK(r.data[0]->counts().arrivals == 16);              // 16 beats
     CHECK(e.counts().busy == 16);                           // one a cycle: the link never starved it
     CHECK(cycles <= 16 + 3);                                // the beats, plus the link's latency
+    // The counters: one send, 16 beats through the port, a tile into each store, A's freed.
+    CHECK(e.counts().arrivals == 1);
+    CHECK(e.counts().completions == 1);
+    CHECK(w.counts().completions == 16);
+    CHECK(w.counts().occupancy == 0);
+    CHECK(a.counts().completions == 1);
+    CHECK(a.counts().occupancy == 0);
+    CHECK(b.counts().arrivals == 1);
+    CHECK(b.counts().occupancy == 1);                       // B's tile is still live
 }
 
 TEST_CASE("mesh link: a 1x3 chain, each tile waiting for the middle slot's credit", "[cycle][mesh]") {
@@ -241,6 +252,22 @@ TEST_CASE("mesh link: the refusals", "[cycle][mesh]") {
         CHECK_THROWS_WITH(r.sim.run_until_idle(kLimit), ContainsSubstring("deadlock"));
         CHECK(b.state(3) == MeshSlots::SlotState::Free);
         CHECK(e.sends_done() == 0);
+    }
+    SECTION("a send whose source is freed before its last beat") {
+        // Slot 0's residency states one read, but two movers read it. E's link runs a beat a cycle and
+        // finishes first, freeing the slot; S's, with room for one beat, is still sending.
+        Rig r;
+        MeshSlots& a = r.node(0);
+        MeshSlots& b = r.node(1);
+        MeshSlots& c = r.node(2);
+        a.place(0, 1, tile_bytes(1, 1024), 1);
+        SendMover& e = r.tx(a, "E", {{0, 1, 1, 0, 1}}, {0});
+        SendMover& s = r.tx(a, "S", {{0, 1, 2, 0, 1}}, {0});
+        ReceivePort& bw = r.rx(b, 3);
+        ReceivePort& cn = r.rx(c, 0);
+        r.wire(e, bw);
+        r.wire(s, cn, 1);
+        CHECK_THROWS_WITH(r.sim.run_until_idle(kLimit), ContainsSubstring("before its send finished"));
     }
     SECTION("a store and a mover refuse what they cannot hold") {
         Rig r;
