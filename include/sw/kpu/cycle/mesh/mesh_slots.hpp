@@ -10,7 +10,8 @@
 //     of another tile into a live slot is a fault (a write into a live slot, ADR 0004 §5), and so are a
 //     beat outside its tile, a beat written twice and a beat for another node;
 //   - a READY slot is read by the node's movers. Each finished read of the tile counts one of its
-//     residency's `reads`; the last frees the slot and queues its credit for the port its producer
+//     residency's `reads`; the last frees the slot (a residency of `reads 0` is held to the end of the
+//     program, and its reads count nothing) and queues its credit for the port its producer
 //     sent it through, which pushes it back on that adjacency's credit link.
 //
 // WHY STAGED. The receive ports and the movers are components of their own, and they share this
@@ -61,15 +62,15 @@ public:
 
     [[nodiscard]] const Config& config() const { return cfg_; }
 
-    // A tile already resident when the run starts, with `reads` reads before its slot is free and no
+    // A tile already resident when the run starts, with `reads` reads before its slot is free (0: held
+    // to the end of the program, as `reads 0` states) and no
     // producer to credit. It stands in for a producer this step does not build (a DMA load, step 3).
     void place(std::uint32_t slot, std::uint64_t tile, std::vector<std::uint8_t> bytes, std::uint32_t reads) {
         Slot& s = at(slot, "place");
         if (s.state != SlotState::Free) throw std::logic_error(where() + ": place into live slot " + std::to_string(slot));
-        if (bytes.empty() || bytes.size() > cfg_.slot_bytes || reads == 0)
-            throw std::invalid_argument(where() + ": place a tile of 1.." + std::to_string(cfg_.slot_bytes) +
-                                        " bytes with at least one read");
-        s = Slot{SlotState::Ready, tile, static_cast<std::uint32_t>(bytes.size()), reads, std::nullopt, std::move(bytes), {}};
+        if (bytes.empty() || bytes.size() > cfg_.slot_bytes)
+            throw std::invalid_argument(where() + ": place a tile of 1.." + std::to_string(cfg_.slot_bytes) + " bytes");
+        s = Slot{SlotState::Ready, tile, static_cast<std::uint32_t>(bytes.size()), reads, std::nullopt, 0, std::move(bytes), {}};
         counters().accept();
     }
 
@@ -78,8 +79,13 @@ public:
         if (port >= cfg_.ports) throw std::logic_error(where() + ": write from port " + std::to_string(port));
         staged_writes_.push_back({port, b});
     }
+    // A freed slot, and the source of the beats that filled it: its credit's destination.
+    struct Freed {
+        std::uint32_t slot = 0;
+        std::uint32_t source = 0;
+    };
     // The next credit queued for `port`, freed by a commit before this cycle.
-    [[nodiscard]] std::optional<std::uint32_t> credit(std::uint32_t port) const {
+    [[nodiscard]] std::optional<Freed> credit(std::uint32_t port) const {
         if (credits_.at(port).empty()) return std::nullopt;
         return credits_[port].front();
     }
@@ -111,8 +117,9 @@ public:
             if (s.state != SlotState::Ready || s.tile != tile)
                 throw std::logic_error(where() + ": a read of tile " + std::to_string(tile) + " from slot " +
                                        std::to_string(slot) + ", which does not hold it ready");
+            if (s.reads == 0) continue;          // `reads 0`: held to the end, however often it is read
             if (--s.reads > 0) continue;
-            if (s.producer) credits_[*s.producer].push_back(slot);
+            if (s.producer) credits_[*s.producer].push_back({slot, s.source});
             s = Slot{};
             counters().complete();
         }
@@ -130,7 +137,6 @@ public:
         for (std::size_t i = 0; i < slots_.size(); ++i) {
             const Slot& s = slots_[i];
             if (s.state == SlotState::Free) continue;
-            if (s.reads == 0) throw std::logic_error(where() + ": slot " + std::to_string(i) + " live with no reads left");
             if (s.state == SlotState::Ready && s.bytes.size() != s.tile_bytes)
                 throw std::logic_error(where() + ": slot " + std::to_string(i) + " ready but not whole");
         }
@@ -154,6 +160,7 @@ private:
         std::uint32_t tile_bytes = 0;
         std::uint32_t reads = 0;
         std::optional<std::uint32_t> producer;   // the receive port its credit goes back through
+        std::uint32_t source = 0;                // the beats' sender, which the credit names
         std::vector<std::uint8_t> bytes;
         std::vector<bool> landed;                // per beat, while filling
     };
@@ -176,15 +183,15 @@ private:
             throw std::logic_error(where() + ": " + beat + " is for node " + std::to_string(b.node) +
                                    ", not this one: a mesh link's receiver is its neighbour");
         Slot& s = at(b.slot, "write");
-        if (b.tile_bytes == 0 || b.tile_bytes > cfg_.slot_bytes || b.reads == 0 || b.offset % kMeshBeatBytes != 0 ||
+        if (b.tile_bytes == 0 || b.tile_bytes > cfg_.slot_bytes || b.offset % kMeshBeatBytes != 0 ||
             b.offset >= b.tile_bytes || b.bytes.size() != std::min<std::uint32_t>(kMeshBeatBytes, b.tile_bytes - b.offset))
             throw std::logic_error(where() + ": " + beat + " is outside its tile");
         if (s.state == SlotState::Free) {
             const std::uint32_t beats = (b.tile_bytes + kMeshBeatBytes - 1) / kMeshBeatBytes;
-            s = Slot{SlotState::Filling, b.tile, b.tile_bytes, b.reads, port, std::vector<std::uint8_t>(b.tile_bytes),
-                     std::vector<bool>(beats, false)};
+            s = Slot{SlotState::Filling, b.tile, b.tile_bytes, b.reads, port, b.source,
+                     std::vector<std::uint8_t>(b.tile_bytes), std::vector<bool>(beats, false)};
             counters().accept();
-        } else if (s.state == SlotState::Ready || s.tile != b.tile || s.producer != port) {
+        } else if (s.state == SlotState::Ready || s.tile != b.tile || s.producer != port || s.source != b.source) {
             throw std::logic_error(where() + ": " + beat + " into slot " + std::to_string(b.slot) + ", live with tile " +
                                    std::to_string(s.tile) + ": a write into a live slot");
         } else if (s.tile_bytes != b.tile_bytes || s.reads != b.reads) {
@@ -209,7 +216,7 @@ private:
 
     Config cfg_;
     std::vector<Slot> slots_;
-    std::vector<std::deque<std::uint32_t>> credits_;   // per receive port: freed slots to credit back
+    std::vector<std::deque<Freed>> credits_;           // per receive port: freed slots to credit back
     std::vector<Staged> staged_writes_;
     std::vector<std::pair<std::uint32_t, std::uint64_t>> staged_reads_;
 };

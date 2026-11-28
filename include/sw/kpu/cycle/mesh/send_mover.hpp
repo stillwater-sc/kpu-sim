@@ -48,20 +48,23 @@ public:
         std::uint64_t tile = 0;
         std::uint32_t to_node = 0;     // the neighbour across the link
         std::uint32_t to_slot = 0;     // the slot the channel owns there
-        std::uint32_t reads = 1;       // the destination residency's reads (`reads n`)
+        std::uint32_t reads = 1;       // the destination residency's reads (`reads n`; 0: held to the end)
     };
 
     // `credits`: the destination slots the channel owns, whose credits the mover holds at the start.
-    SendMover(std::string name, Domain& d, MeshSlots& store, std::vector<Send> csp, std::vector<std::uint32_t> credits)
-        : Component(std::move(name), d), store_(&store), csp_(std::move(csp)), initial_(credits.begin(), credits.end()) {
+    // `source`: its id in its beats, which their slots' credits name (on the periphery, a DMA
+    // engine's, so the credit ring can take a credit back to it).
+    SendMover(std::string name, Domain& d, MeshSlots& store, std::vector<Send> csp, std::vector<std::uint32_t> credits,
+              std::uint32_t source = 0)
+        : Component(std::move(name), d), store_(&store), csp_(std::move(csp)), initial_(credits.begin(), credits.end()),
+          source_(source) {
         if (initial_.size() != credits.size())
             throw std::invalid_argument("cycle::SendMover " + this->name() + ": a slot's credit given twice");
         for (const Send& s : csp_)
-            if (s.from_slot >= store.config().slots || s.reads == 0)
+            if (s.from_slot >= store.config().slots)
                 throw std::invalid_argument("cycle::SendMover " + this->name() + ": a send from slot " +
-                                            std::to_string(s.from_slot) + " with " + std::to_string(s.reads) +
-                                            " reads; its node has " + std::to_string(store.config().slots) +
-                                            " slots, and a residency takes at least one read");
+                                            std::to_string(s.from_slot) + "; its node has " +
+                                            std::to_string(store.config().slots) + " slots");
         clear();
     }
 
@@ -75,6 +78,9 @@ public:
         if (!out_ || !credits_) throw std::logic_error("cycle::SendMover " + name() + ": not connected");
         while (credits_->can_pop(now)) {
             const MeshCredit c = credits_->pop(now);
+            if (c.to != source_)
+                throw std::logic_error("cycle::SendMover " + name() + ": a credit for source " + std::to_string(c.to) +
+                                       ", not its own (" + std::to_string(source_) + ")");
             if (!held_.insert(c.slot).second)
                 throw std::logic_error("cycle::SendMover " + name() + ": a second credit for slot " +
                                        std::to_string(c.slot) + " of its neighbour, which it already holds");
@@ -107,7 +113,7 @@ public:
         const auto& src = store_->bytes(s.from_slot);
         const std::uint32_t size = store_->tile_bytes(s.from_slot);
         const std::uint32_t n = std::min(kMeshBeatBytes, size - offset_);
-        MeshBeat b{next_id_++, s.to_node, s.to_slot, s.tile, offset_, size, s.reads,
+        MeshBeat b{next_id_++, s.to_node, s.to_slot, s.tile, offset_, size, s.reads, source_,
                    std::vector<std::uint8_t>(src.begin() + offset_, src.begin() + offset_ + n)};
         out_->push(now, std::move(b));
         counters().busy();
@@ -146,6 +152,7 @@ private:
     MeshSlots* store_;
     std::vector<Send> csp_;
     std::set<std::uint32_t> initial_, held_;
+    std::uint32_t source_;
     Link<MeshBeat>* out_ = nullptr;
     Link<MeshCredit>* credits_ = nullptr;
     std::size_t next_ = 0;
