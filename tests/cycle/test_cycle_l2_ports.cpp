@@ -1,0 +1,276 @@
+// ============================================================================
+// tests/cycle/test_cycle_l2_ports.cpp
+// The L2's BlockMover ports on the cycle core (#618, step 2b; docs/plans/noc-rework-mesh-periphery.md
+// §7, decision 5): one port per BlockMover, and a concurrency manager that writes every port's head
+// row whose bank has a port free, serializing only the rows that meet in a bank, counted per bank.
+//
+// Four BlockMovers (a DMM node's feeds a, b, x and its drain), each with its own L3 stand-in, its own
+// links and its own credits, into one L2:
+//   - four tiles whose rows land in different banks clock by clock: no bank conflict, and the four take
+//     the time of one;
+//   - the same four in slots whose rows meet in a bank: the conflicts counted, the time longer, every
+//     value still written back bit for bit;
+//   - a slot's credit, at its Release, goes to the port that runs the slot's next Move;
+//   - the run is the same whatever order the movers are built in;
+//   - the refusals: an action on a port the L2 does not have, an unconnected port.
+// One port is the single-tile system's, whose timing every other cycle test pins.
+//
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
+// ============================================================================
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+
+#include <sw/kpu/cycle/compute/block_mover.hpp>
+#include <sw/kpu/cycle/compute/l2.hpp>
+#include <sw/kpu/cycle/compute/l2_program.hpp>
+#include <sw/kpu/cycle/compute/l3_standin.hpp>
+#include <sw/kpu/cycle/compute/streamer.hpp>
+#include <sw/kpu/cycle/simulator.hpp>
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+using namespace sw::kpu::cycle;
+using Catch::Matchers::ContainsSubstring;
+using sw::kpu::isa::MatrixID;
+
+namespace {
+
+constexpr Picoseconds kLimit = 1'000'000'000;
+constexpr std::uint64_t kIn = 0x10000, kOut = 0x400000;
+constexpr std::uint32_t kRow = 256, kRows = 8;
+
+TileID tile(std::uint32_t t) { return TileID{t % 2 ? MatrixID::B : MatrixID::A, t, 0, 0}; }
+
+std::vector<std::uint8_t> row_bytes(std::uint32_t t, std::uint32_t r) {
+    std::vector<std::uint8_t> v(kRow);
+    for (std::uint32_t i = 0; i < kRow; ++i) v[i] = static_cast<std::uint8_t>(t * 41 + r * 19 + i * 5);
+    return v;
+}
+
+// One Move, Writeback and Release of tile `t` into `slot`, on port `mover`.
+void tile_through(L2Program& p, std::uint32_t t, std::uint32_t slot, std::uint32_t mover) {
+    L2Action m = l2_move(slot, tile(t), kIn + std::uint64_t(t) * 0x10000, kRow, kRows);
+    L2Action w = l2_writeback(slot, tile(t), kOut + std::uint64_t(t) * 0x10000, kRow, kRows);
+    m.mover = w.mover = mover;
+    p.push_back(m);
+    p.push_back(w);
+    p.push_back(l2_release(slot, tile(t)));
+}
+
+// `movers` BlockMovers, each with its own L3 stand-in, into one L2 of `slots` slots of `rows_per_slot`.
+struct PortsRig {
+    Simulator sim;
+    Domain& kpu = sim.add_domain(Domain::from_ghz("kpu", 1.0));
+    Domain& l2d = sim.add_domain(Domain::from_ghz("l2", 0.25));
+    L2* l2 = nullptr;
+    std::vector<BlockMover*> bms;
+    std::vector<L3Standin*> l3s;
+
+    PortsRig(const L2Program& p, std::uint32_t movers, std::uint32_t slots, std::uint32_t rows_per_slot,
+             bool reverse = false, std::uint32_t banks = 4) {
+        L2::Config c;
+        c.slots = slots;
+        c.rows_per_slot = rows_per_slot;
+        c.banks = banks;
+        c.movers = movers;
+        bms.assign(movers, nullptr);
+        l3s.assign(movers, nullptr);
+        auto build_mover = [&](std::uint32_t k) {
+            l3s[k] = &sim.add<L3Standin>("l3." + std::to_string(k), kpu, 64);
+            BlockMover::Config b{slots, rows_per_slot, kRow, 64, 2, 8};
+            b.port = k;
+            bms[k] = &sim.add<BlockMover>("bm." + std::to_string(k), kpu, b, p);
+        };
+        if (reverse)
+            for (std::uint32_t k = movers; k-- > 0;) build_mover(k);
+        else
+            for (std::uint32_t k = 0; k < movers; ++k) build_mover(k);
+        l2 = &sim.add<L2>("l2", l2d, c, p);
+        for (std::uint32_t i = 0; i < movers; ++i) {
+            const std::uint32_t k = reverse ? movers - 1 - i : i;
+            const std::string n = std::to_string(k);
+            auto& r3 = sim.link<L3RowRead>("bm." + n + "->l3 reads", *bms[k], *l3s[k], 2);
+            auto& d3 = sim.link<Beat>("l3->bm." + n, *l3s[k], *bms[k], 2);
+            auto& w3 = sim.link<Beat>("bm." + n + "->l3 writes", *bms[k], *l3s[k], 2);
+            auto& w2 = sim.crossing<L2RowWrite>("bm." + n + "->l2 writes", *bms[k], *l2, 4);
+            auto& r2 = sim.crossing<L2RowRead>("bm." + n + "->l2 reads", *bms[k], *l2, 4);
+            auto& d2 = sim.crossing<L2RowData>("l2->bm." + n, *l2, *bms[k], 4);
+            auto& cr = sim.crossing<SlotCredit>("l2 credits->bm." + n, *l2, *bms[k], slots, 2, 2);
+            l3s[k]->connect(r3, d3, w3);
+            bms[k]->connect(r3, d3, w3, w2, r2, d2, cr);
+            l2->connect_mover(k, w2, r2, d2, cr);
+        }
+        sim.add_invariant("l2 slot credits", [this] { check_l2_slot_credits(bms, *l2); });
+    }
+    void load(std::uint32_t t, std::uint32_t mover) {
+        for (std::uint32_t r = 0; r < kRows; ++r) l3s[mover]->load(kIn + std::uint64_t(t) * 0x10000 + r * kRow, row_bytes(t, r));
+    }
+    void check_written_back(std::uint32_t t, std::uint32_t mover) const {
+        for (std::uint32_t r = 0; r < kRows; ++r) {
+            CAPTURE(t, r);
+            CHECK(l3s[mover]->peek(kOut + std::uint64_t(t) * 0x10000 + r * kRow, kRow) == row_bytes(t, r));
+        }
+    }
+    [[nodiscard]] std::uint64_t conflicts() const {
+        std::uint64_t n = 0;
+        for (const auto& b : l2->banks()) n += b.stalls;
+        return n;
+    }
+};
+
+// Tile k through slot k on port k, for k < movers.
+struct Four {
+    L2Program p;
+    std::unique_ptr<PortsRig> r;
+    Cycle cycles = 0;
+    Four(std::uint32_t movers, std::uint32_t rows_per_slot, std::uint32_t banks, bool reverse = false) {
+        for (std::uint32_t k = 0; k < movers; ++k) tile_through(p, k, k, k);
+        r = std::make_unique<PortsRig>(p, movers, 4, rows_per_slot, reverse, banks);
+        for (std::uint32_t k = 0; k < movers; ++k) r->load(k, k);
+        REQUIRE(r->sim.run_until_idle(kLimit));
+        cycles = r->l2d.cycle();
+        for (std::uint32_t k = 0; k < movers; ++k) r->check_written_back(k, k);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("L2 ports: four BlockMovers write rows bound for different banks in the same clock", "[cycle][l2][ports]") {
+    // Slot s's row k is in bank (s * rows_per_slot + k) mod banks: 8 rows a slot in 32 banks give each
+    // slot banks of its own, so the four movers never meet in a bank.
+    const Four one(1, 8, 32), four(4, 8, 32);
+    CHECK(four.r->conflicts() == 0);
+    CHECK(four.cycles == one.cycles);                       // four tiles in the time of one
+    std::uint64_t writes = 0;
+    for (const auto& b : four.r->l2->banks()) writes += b.writes;
+    CHECK(writes == 4 * kRows);
+}
+
+TEST_CASE("L2 ports: rows that meet in a bank are serialized, and every conflict is counted", "[cycle][l2][ports]") {
+    // 16 rows a slot in 4 banks put every slot's row k in bank k mod 4: the movers meet there.
+    const Four free_banks(4, 8, 32), shared(4, 16, 4);
+    CHECK(shared.r->conflicts() > 0);
+    CHECK(shared.cycles > free_banks.cycles);
+    // The conflicts are on the banks, each served its writes in turn.
+    std::uint64_t writes = 0;
+    for (const auto& b : shared.r->l2->banks()) writes += b.writes;
+    CHECK(writes == 4 * kRows);
+}
+
+TEST_CASE("L2 ports: a slot's credit goes to the port that runs its next Move", "[cycle][l2][ports]") {
+    // Slot 0 carries tile 0 on port 0, then tile 1 on port 2: port 2's Move waits for the credit of
+    // the first tile's Release, which the L2 sends to port 2.
+    L2Program p;
+    tile_through(p, 0, 0, 0);
+    tile_through(p, 1, 0, 2);
+    PortsRig r(p, 4, 4, 16);
+    r.load(0, 0);
+    r.load(1, 2);
+    CHECK_FALSE(r.bms[2]->holds(0));                        // at the start, slot 0's credit is port 0's
+    CHECK(r.bms[0]->holds(0));
+    REQUIRE(r.sim.run_until_idle(kLimit));
+    r.check_written_back(0, 0);
+    r.check_written_back(1, 2);
+    CHECK(r.bms[0]->counts().completions == 2);             // its Move and Writeback
+    CHECK(r.bms[2]->counts().completions == 2);
+    CHECK(r.bms[1]->counts().completions == 0);
+    CHECK(r.l2->releases() == 2);
+    CHECK(r.bms[0]->holds(0));                              // the last Release: no Move follows, port 0
+}
+
+TEST_CASE("L2 ports: a Writeback reads its own residency, not an earlier one of the same tile", "[cycle][l2][ports]") {
+    // Tile 0 into slot 0 on port 0, written back and released; then tile 0 again, from other bytes,
+    // into slot 0 on port 1, written back on port 2. Port 2 starts at once, while the slot still holds
+    // the first residency: it must wait for the second.
+    constexpr std::uint64_t kSecondIn = 0x200000, kSecondOut = 0x600000;
+    L2Program p;
+    tile_through(p, 0, 0, 0);
+    L2Action m = l2_move(0, tile(0), kSecondIn, kRow, kRows);
+    L2Action w = l2_writeback(0, tile(0), kSecondOut, kRow, kRows);
+    m.mover = 1;
+    w.mover = 2;
+    p.push_back(m);
+    p.push_back(w);
+    p.push_back(l2_release(0, tile(0)));
+    PortsRig r(p, 4, 4, 16);
+    r.load(0, 0);
+    for (std::uint32_t k = 0; k < kRows; ++k) r.l3s[1]->load(kSecondIn + k * kRow, row_bytes(7, k));
+    REQUIRE(r.sim.run_until_idle(kLimit));
+    r.check_written_back(0, 0);
+    for (std::uint32_t k = 0; k < kRows; ++k) {
+        CAPTURE(k);
+        CHECK(r.l3s[2]->peek(kSecondOut + k * kRow, kRow) == row_bytes(7, k));   // the second residency's bytes
+    }
+    CHECK(r.l2->releases() == 2);
+}
+
+TEST_CASE("L2 ports: the feed check models each port's own order", "[cycle][l2][ports]") {
+    // Port 0 moves A into slot 0 and, after A's Release, C; port 1 moves B into slot 1. One command reads
+    // A and B. In program order Move C comes before Move B: one queue would leave B behind C, C behind
+    // A's Release, and the Release behind the command, which needs B. Ports of their own complete it.
+    const TileID a{MatrixID::A, 0, 0, 0}, b{MatrixID::B, 0, 0, 0}, c{MatrixID::A, 1, 0, 0};
+    auto on = [](L2Action x, std::uint32_t port) {
+        x.mover = port;
+        return x;
+    };
+    const auto program = [&](std::uint32_t b_port) {
+        return L2Program{on(l2_move(0, a, kIn, kRow, 1), 0), l2_feed(0, a, 1), l2_release(0, a),
+                         on(l2_move(0, c, kIn, kRow, 1), 0), on(l2_move(1, b, kIn, kRow, 1), b_port),
+                         l2_feed(1, b, 1), l2_release(1, b), l2_release(0, c)};
+    };
+    const StreamerCommand read_ab{{0, a, 0, 1}, {1, b, 0, 1}, 16, true, true, std::nullopt};
+    CHECK_NOTHROW(check_feeds({read_ab}, program(1)));
+    // On one port, B's Move is behind C's: the schedule cannot complete.
+    CHECK_THROWS_WITH(check_feeds({read_ab}, program(0)), ContainsSubstring("the schedule cannot complete"));
+}
+
+TEST_CASE("L2 ports: a BlockMover checks its bus against its own port's actions only", "[cycle][l2][ports]") {
+    // A 64-byte dense Move on port 1; port 0's bus is 128 bytes, which does not divide it.
+    Simulator sim;
+    Domain& kpu = sim.add_domain(Domain::from_ghz("kpu", 1.0));
+    L2Action m = l2_move_dense(0, tile(0), kIn, 1, 16, 4, false);   // 1 x 16 fp32: 64 bytes
+    m.mover = 1;
+    const L2Program p{m, l2_release(0, tile(0))};
+    BlockMover::Config wide{4, 16, kRow, 128, 2, 8};
+    wide.port = 0;
+    CHECK_NOTHROW(sim.add<BlockMover>("bm.0", kpu, wide, p));
+    BlockMover::Config narrow{4, 16, kRow, 64, 2, 8};
+    narrow.port = 1;
+    CHECK_NOTHROW(sim.add<BlockMover>("bm.1", kpu, narrow, p));
+    // Its own action, on the wide bus, is refused.
+    wide.port = 1;
+    CHECK_THROWS_WITH(sim.add<BlockMover>("bm.1w", kpu, wide, p), ContainsSubstring("in 128-byte beats"));
+}
+
+TEST_CASE("L2 ports: the run is the same whatever order the movers are built in", "[cycle][l2][ports]") {
+    const Four forward(4, 16, 4, false), backward(4, 16, 4, true);
+    CHECK(forward.cycles == backward.cycles);
+    CHECK(forward.r->conflicts() == backward.r->conflicts());
+}
+
+TEST_CASE("L2 ports: the refusals", "[cycle][l2][ports]") {
+    Simulator sim;
+    Domain& l2d = sim.add_domain(Domain::from_ghz("l2", 0.25));
+    L2Program p;
+    tile_through(p, 0, 0, 3);
+    L2::Config c;
+    c.slots = 4;
+    c.movers = 2;
+    CHECK_THROWS_WITH(sim.add<L2>("l2", l2d, c, p), ContainsSubstring("runs on BlockMover port 3, of 2"));
+    c.movers = 0;
+    CHECK_THROWS_WITH(sim.add<L2>("l2b", l2d, c, L2Program{}), ContainsSubstring("BlockMover ports must be positive"));
+
+    // A port left unconnected is named when the L2 runs.
+    L2Program q;
+    tile_through(q, 0, 0, 0);
+    c.movers = 2;
+    PortsRig r(q, 1, 4, 16);   // a rig of one mover...
+    L2& wide = r.sim.add<L2>("l2.wide", r.l2d, c, q);   // ...and an L2 of two ports, port 1 never connected
+    (void)wide;
+    CHECK_THROWS_WITH(r.sim.run_until_idle(kLimit), ContainsSubstring("BlockMover port 0 is not connected"));
+}

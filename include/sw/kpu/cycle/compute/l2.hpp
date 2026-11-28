@@ -12,13 +12,23 @@
 // writes each: one whose bank has no port left this clock waits, and so does every request behind
 // it (a stall, counted on its bank).
 //
-// TWO WRITERS: the BlockMover's Moves and the Combiner's result rows (connect_combiner, #545). They
-// share the banks' write ports, the Combiner's first: the result path cannot wait, so the
-// BlockMover writes in the ports it leaves free, as in the RTL.
+// ONE PORT PER BLOCKMOVER (#618, decision 5: docs/plans/noc-rework-mesh-periphery.md §7). The L2 has
+// `movers` BlockMover ports (connect_mover; connect is port 0): a DMM node's feeds a, b, x and its
+// drain, or a single-tile system's one BlockMover. Each port has its own write, read and data links
+// and its own credits, and runs the Moves and Writebacks whose `mover` names it.
 //
-// TWO READERS: the BlockMover's Writebacks and the Streamer's commands (connect_streamer), each with
-// its own request and data links, served in its own order. They share the banks' read ports: each
-// clock the readers take turns at the ports, the first in turn alternating clock by clock.
+// THE WRITERS: the BlockMover ports' Moves and the Combiner's result rows (connect_combiner, #545).
+// They share the banks' write ports, the Combiner's first: the result path cannot wait, so the
+// BlockMovers write in the ports it leaves free, as in the RTL. A CONCURRENCY MANAGER sorts the
+// BlockMover ports' head rows over the banks each clock: every head whose bank has a write port left
+// is written, the ports taking turns in a priority that rotates by one port a clock, and a port
+// whose head finds its bank's ports taken waits that clock. That wait is a BANK CONFLICT, counted on
+// the bank (BankStats::stalls). So rows bound for different banks are written in the same clock,
+// and only rows that meet in a bank are serialized. Each port keeps its rows in order.
+//
+// THE READERS: each BlockMover port's Writebacks and the Streamer's commands (connect_streamer), each
+// with its own request and data links, served in its own order. They share the banks' read ports:
+// each clock the readers take turns at the ports, the first in turn rotating clock by clock.
 //
 // THE READ LATENCY is state, not a formula: a read served at clock c is in the read pipeline until
 // clock c + read_latency, when its row leaves on the data link. While a row cannot leave (the link
@@ -78,12 +88,13 @@ public:
         std::uint32_t read_latency = 4;   // L2 clocks from a read served to its row leaving
         std::uint32_t read_ports = 2;     // per bank, per clock
         std::uint32_t write_ports = 1;
+        std::uint32_t movers = 1;         // BlockMover ports
     };
     using State = sw::kpu::timing::SlotPool::State;
     // Each bank's accesses, waits and reads in flight, over the run.
     struct BankStats {
         std::uint64_t reads = 0, writes = 0;
-        std::uint64_t stalls = 0;               // clocks the head request waited for this bank's port
+        std::uint64_t stalls = 0;               // bank conflicts: clocks a head request waited for this bank's port
         std::uint64_t in_flight_integral = 0;   // the sum over clocks of the reads in flight
         std::uint64_t max_in_flight = 0;
     };
@@ -91,10 +102,21 @@ public:
     L2(std::string name, Domain& d, Config cfg, const L2Program& program)
         : Component(std::move(name), d), config_(cfg) {
         if (cfg.slots == 0 || cfg.rows_per_slot == 0 || cfg.banks == 0 || cfg.row_bytes == 0 || cfg.read_latency == 0 ||
-            cfg.read_ports == 0 || cfg.write_ports == 0)
+            cfg.read_ports == 0 || cfg.write_ports == 0 || cfg.movers == 0)
             throw std::invalid_argument("cycle::L2 " + this->name() +
-                                        ": slots, rows, banks, row bytes, the read latency and the ports must be positive");
+                                        ": slots, rows, banks, row bytes, the read latency, the ports and the "
+                                        "BlockMover ports must be positive");
         validate_l2_program(program, cfg.slots, cfg.rows_per_slot, cfg.row_bytes, "cycle::L2 " + this->name());
+        for (std::size_t i = 0; i < program.size(); ++i) {
+            const L2Action& a = program[i];
+            if ((a.kind == L2Action::Kind::Move || a.kind == L2Action::Kind::Writeback) && a.mover >= cfg.movers)
+                throw std::invalid_argument("cycle::L2 " + this->name() + ": action " + std::to_string(i) +
+                                            " runs on BlockMover port " + std::to_string(a.mover) + ", of " +
+                                            std::to_string(cfg.movers));
+        }
+        readers_ = std::vector<Reader>(cfg.movers + 1);   // the ports', then the Streamer's
+        writes_.assign(cfg.movers, nullptr);
+        credits_.assign(cfg.movers, nullptr);
         // Each Release is bound to the Move before it into its slot, and waits for that tile's
         // consumers before it in the program.
         // Each Move's Feeds are what its tile-ready token admits.
@@ -109,14 +131,17 @@ public:
                 ++consumers[a.slot];
                 if (a.kind == L2Action::Kind::Feed) ++feeds_[a.slot].back();
             } else {
-                // Its credit goes to the slot's next producer: the Streamer's for a Result.
+                // Its credit goes to the slot's next producer: the Streamer's for a Result, the
+                // BlockMover port's that runs it for a Move (port 0 when none follows).
                 bool to_streamer = false;
+                std::uint32_t to_mover = 0;
                 for (std::size_t n = i + 1; n < program.size(); ++n)
                     if (program[n].slot == a.slot && is_producer(program[n].kind)) {
                         to_streamer = program[n].kind == L2Action::Kind::Result;
+                        to_mover = program[n].mover;
                         break;
                     }
-                releases_.push_back({i, a.slot, a.tile, consumers[a.slot], to_streamer});
+                releases_.push_back({i, a.slot, a.tile, consumers[a.slot], to_streamer, to_mover});
             }
         }
         clear();
@@ -125,18 +150,26 @@ public:
     // The BlockMover's side. writes: a Move's rows; reads: a Writeback's row requests; data: their
     // rows back; credits: freed slots.
     void connect(Link<L2RowWrite>& writes, Link<L2RowRead>& reads, Link<L2RowData>& data, Link<SlotCredit>& credits) {
-        writes_ = &writes;
-        readers_[0].reads = &reads;
-        readers_[0].data = &data;
-        credits_ = &credits;
+        connect_mover(0, writes, reads, data, credits);
+    }
+    // BlockMover port `k`'s side, as connect's.
+    void connect_mover(std::uint32_t k, Link<L2RowWrite>& writes, Link<L2RowRead>& reads, Link<L2RowData>& data,
+                       Link<SlotCredit>& credits) {
+        if (k >= config_.movers)
+            throw std::invalid_argument("cycle::L2 " + name() + ": BlockMover port " + std::to_string(k) + ", of " +
+                                        std::to_string(config_.movers));
+        writes_[k] = &writes;
+        readers_[k].reads = &reads;
+        readers_[k].data = &data;
+        credits_[k] = &credits;
     }
     // The Streamer's side (#543). reads: its commands' row requests; data: their rows back; ready:
     // the tile-ready tokens.
     // credits: the result slots' credits, for the Streamer's commands that produce results (#545).
     void connect_streamer(Link<L2RowRead>& reads, Link<L2RowData>& data, Link<SlotReady>& ready,
                           Link<SlotCredit>* credits = nullptr) {
-        readers_[1].reads = &reads;
-        readers_[1].data = &data;
+        readers_[config_.movers].reads = &reads;
+        readers_[config_.movers].data = &data;
         ready_ = &ready;
         st_credits_ = credits;
     }
@@ -146,7 +179,9 @@ public:
     }
 
     void evaluate(Cycle now) override {
-        if (!writes_ || !readers_[0].reads || !credits_) throw std::logic_error(where(now) + ": not connected");
+        for (std::uint32_t k = 0; k < config_.movers; ++k)
+            if (!writes_[k] || !readers_[k].reads || !credits_[k])
+                throw std::logic_error(where(now) + ": BlockMover port " + std::to_string(k) + " is not connected");
         std::fill(reads_now_.begin(), reads_now_.end(), 0);
         std::fill(writes_now_.begin(), writes_now_.end(), 0);
         bool moved = false;
@@ -177,21 +212,36 @@ public:
         }
 
         // Writes, each writer's in arrival order, while the head's bank has a write port this clock:
-        // the Combiner's first, then the BlockMover's.
-        for (Link<L2RowWrite>* writes : {result_writes_, writes_}) {
-            while (writes && writes->can_pop(now)) {
-                const L2RowWrite& w = writes->peek(now);
-                check_row(now, w.slot, w.row, "the write of " + w.tile.to_string());
-                const std::uint32_t b = bank(w.slot, w.row);
-                if (writes_now_[b] == config_.write_ports) {
-                    ++banks_[b].stalls;
-                    waiting(Stall::BankBusy);
-                    break;
-                }
-                write(now, writes->pop(now));
-                ++writes_now_[b];
-                ++banks_[b].writes;
-                moved = true;
+        // the Combiner's first; then the concurrency manager's rounds over the BlockMover ports, each
+        // round taking one head row from every port that can write it, in a priority that rotates by
+        // one port a clock, until a round writes nothing. A port whose head's bank is taken is done for
+        // the clock: its bank conflict, counted.
+        const auto try_write = [&](Link<L2RowWrite>* writes) -> bool {
+            if (!writes || !writes->can_pop(now)) return false;
+            const L2RowWrite& w = writes->peek(now);
+            check_row(now, w.slot, w.row, "the write of " + w.tile.to_string());
+            const std::uint32_t b = bank(w.slot, w.row);
+            if (writes_now_[b] == config_.write_ports) {
+                ++banks_[b].stalls;
+                waiting(Stall::BankBusy);
+                return false;
+            }
+            write(now, writes->pop(now));
+            ++writes_now_[b];
+            ++banks_[b].writes;
+            moved = true;
+            return true;
+        };
+        while (try_write(result_writes_)) {
+        }
+        std::vector<bool> done(config_.movers, false);
+        for (bool round = true; round;) {
+            round = false;
+            for (std::uint32_t t = 0; t < config_.movers; ++t) {
+                const std::uint32_t k = static_cast<std::uint32_t>((now + t) % config_.movers);
+                if (done[k]) continue;
+                if (try_write(writes_[k])) round = true;
+                else done[k] = true;
             }
         }
 
@@ -216,7 +266,7 @@ public:
             const Release& c = releases_[head_];
             if (pool_.state(c.slot) == State::Ready && pool_.owner(c.slot) == c.tile &&
                 consumers_done_[c.slot] == c.consumers) {
-                Link<SlotCredit>* to = c.to_streamer ? st_credits_ : credits_;
+                Link<SlotCredit>* to = c.to_streamer ? st_credits_ : credits_[c.to_mover];
                 if (!to)
                     throw std::logic_error(where(now) + ": slot " + std::to_string(c.slot) +
                                            "'s next producer is a Result, and no Streamer takes its credit");
@@ -359,6 +409,7 @@ private:
         TileID tile;
         std::uint32_t consumers;   // the tile's Writebacks and Feeds before the Release
         bool to_streamer;          // its credit goes to the Streamer: the slot's next producer is a Result
+        std::uint32_t to_mover;    // else to this BlockMover port: the one that runs the next Move
     };
     struct Slot {
         TileID tile{};
@@ -387,8 +438,8 @@ private:
         while (!rd.held && rd.reads->can_pop(now)) {
             const L2RowRead& r = rd.reads->peek(now);
             check_row(now, r.slot, r.row, "the read of " + r.tile.to_string());
-            if (!holds(r.slot, r.tile)) {
-                waiting(Stall::NoData);   // the tile-ready token
+            if (!holds(r.slot, r.tile) || (r.residency && moves_[r.slot] != *r.residency + 1)) {
+                waiting(Stall::NoData);   // the tile-ready token, of this read's residency
                 return;
             }
             if (r.row >= slots_[r.slot].rows)
@@ -494,14 +545,14 @@ private:
     std::vector<BankStats> banks_;
     std::vector<std::uint64_t> in_flight_;             // by bank
     std::vector<std::uint32_t> reads_now_, writes_now_;   // this clock's accesses, by bank
-    std::vector<Reader> readers_ = std::vector<Reader>(2);   // 0: the BlockMover's, 1: the Streamer's
+    std::vector<Reader> readers_;   // the BlockMover ports' (0 .. movers - 1), then the Streamer's
     std::deque<SlotReady> tokens_;                     // tile-ready tokens not yet sent
     std::vector<std::vector<std::uint32_t>> feeds_;    // by slot: each of its Moves' Feeds, in order
     std::vector<std::size_t> moves_;                   // by slot: its Moves signalled READY so far
     std::size_t head_ = 0;
     std::uint64_t credit_id_ = 0, token_id_ = 0;
-    Link<L2RowWrite>* writes_ = nullptr;
-    Link<SlotCredit>* credits_ = nullptr;
+    std::vector<Link<L2RowWrite>*> writes_;    // per BlockMover port
+    std::vector<Link<SlotCredit>*> credits_;   // per BlockMover port
     Link<SlotReady>* ready_ = nullptr;
     Link<SlotCredit>* st_credits_ = nullptr;
     Link<L2RowWrite>* result_writes_ = nullptr;
