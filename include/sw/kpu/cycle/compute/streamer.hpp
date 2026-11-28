@@ -530,19 +530,25 @@ inline void check_feeds(const StreamerProgram& commands, const L2Program& l2) {
     struct Residency {
         TileID tile;
         std::uint32_t feeds = 0, consumers = 0;   // Feeds left to admit, consumers left before the Release
+        std::size_t producer = 0;                 // its producer's program index
     };
-    std::vector<std::size_t> mover, releases;    // the program's indices, in order
+    // Each BlockMover port's Moves and Writebacks, in order (#618: one L2 port per BlockMover), and
+    // each Writeback's residency: the producer before it into its slot.
+    std::map<std::uint32_t, std::vector<std::size_t>> mover;
+    std::vector<std::size_t> releases;           // the program's indices, in order
     std::map<std::size_t, Residency> of_move;    // each producer's residency, from the program
+    std::map<std::size_t, std::size_t> reads_of; // each Writeback's producer
     std::map<std::uint32_t, std::size_t> last_move;
     std::map<std::uint32_t, std::vector<std::size_t>> results;   // by slot: its Results, in order
     for (std::size_t i = 0; i < l2.size(); ++i) {
         const L2Action& a = l2[i];
         if (is_producer(a.kind)) {
-            of_move[i] = Residency{a.tile, 0, 0};
+            of_move[i] = Residency{a.tile, 0, 0, i};
             last_move[a.slot] = i;
         }
         if (a.kind == L2Action::Kind::Result) results[a.slot].push_back(i);
-        if (a.kind == L2Action::Kind::Move || a.kind == L2Action::Kind::Writeback) mover.push_back(i);
+        if (a.kind == L2Action::Kind::Move || a.kind == L2Action::Kind::Writeback) mover[a.mover].push_back(i);
+        if (a.kind == L2Action::Kind::Writeback && last_move.count(a.slot)) reads_of[i] = last_move[a.slot];
         if (a.kind == L2Action::Kind::Release) releases.push_back(i);
         if ((a.kind == L2Action::Kind::Feed || a.kind == L2Action::Kind::Writeback) && last_move.count(a.slot)) {
             ++of_move[last_move[a.slot]].consumers;
@@ -577,37 +583,49 @@ inline void check_feeds(const StreamerProgram& commands, const L2Program& l2) {
                                             std::to_string(n[slot]));
     }
     std::map<std::uint32_t, Residency> live;   // by slot
-    // Each slot's credit: the BlockMover's, the Streamer's, or spent on a live residency.
-    enum class Owner { Mover, Streamer, Spent };
+    // Each slot's credit: a BlockMover port's (its number), the Streamer's, or spent on a live residency.
+    using Owner = std::int64_t;
+    constexpr Owner kStreamer = -1, kSpent = -2;
     std::map<std::uint32_t, Owner> credit;
+    // The owner a producer at program index `n` (or none) gets the credit as: its port, or the Streamer.
+    const auto producer_owner = [&](std::optional<std::size_t> n) -> Owner {
+        if (!n) return 0;
+        return l2[*n].kind == L2Action::Kind::Result ? kStreamer : Owner(l2[*n].mover);
+    };
+    const auto next_producer = [&](std::uint32_t slot, std::size_t from) -> std::optional<std::size_t> {
+        for (std::size_t n = from; n < l2.size(); ++n)
+            if (l2[n].slot == slot && is_producer(l2[n].kind)) return n;
+        return std::nullopt;
+    };
     const auto owner = [&](std::uint32_t slot) {
         const auto it = credit.find(slot);
         if (it != credit.end()) return it->second;
-        return credit[slot] = streamer_holds_at_start(l2, slot) ? Owner::Streamer : Owner::Mover;
+        return credit[slot] = producer_owner(next_producer(slot, 0));
     };
     // The owner a Release at program index `i` passes its slot's credit to: the next producer's.
-    const auto next_owner = [&](std::size_t i) {
-        for (std::size_t n = i + 1; n < l2.size(); ++n)
-            if (l2[n].slot == l2[i].slot && is_producer(l2[n].kind))
-                return l2[n].kind == L2Action::Kind::Result ? Owner::Streamer : Owner::Mover;
-        return Owner::Mover;
-    };
-    std::size_t m = 0, r = 0, c = 0;
+    const auto next_owner = [&](std::size_t i) { return producer_owner(next_producer(l2[i].slot, i + 1)); };
+    std::map<std::uint32_t, std::size_t> m;   // by port: its next action
+    std::size_t r = 0, c = 0;
     for (bool progress = true; progress;) {
         progress = false;
-        while (m < mover.size()) {   // the BlockMover
-            const L2Action& a = l2[mover[m]];
-            if (a.kind == L2Action::Kind::Move) {
-                if (owner(a.slot) != Owner::Mover) break;   // waits for the slot's credit
-                credit[a.slot] = Owner::Spent;
-                live[a.slot] = of_move[mover[m]];
-            } else {   // a Writeback: of the residency live in its slot, once its producer has filled it
-                const auto it = live.find(a.slot);
-                if (it == live.end() || !(it->second.tile == a.tile)) break;
-                --it->second.consumers;
+        for (const auto& [port, queue] : mover) {   // each BlockMover port, in its own order
+            std::size_t& at = m[port];
+            while (at < queue.size()) {
+                const L2Action& a = l2[queue[at]];
+                if (a.kind == L2Action::Kind::Move) {
+                    if (owner(a.slot) != Owner(port)) break;   // waits for the slot's credit
+                    credit[a.slot] = kSpent;
+                    live[a.slot] = of_move[queue[at]];
+                } else {   // a Writeback: of its own residency, once its producer has filled the slot
+                    const auto it = live.find(a.slot);
+                    if (it == live.end() || !(it->second.tile == a.tile) ||
+                        (reads_of.count(queue[at]) && it->second.producer != reads_of[queue[at]]))
+                        break;
+                    --it->second.consumers;
+                }
+                ++at;
+                progress = true;
             }
-            ++m;
-            progress = true;
         }
         while (r < releases.size()) {   // the L2's Releases
             const L2Action& a = l2[releases[r]];
@@ -625,32 +643,41 @@ inline void check_feeds(const StreamerProgram& commands, const L2Program& l2) {
                 return it != live.end() && it->second.tile == o.tile && it->second.feeds > 0;
             };
             if (!ready(k.a) || !ready(k.b)) break;
-            if (k.result && owner(k.result->slot) != Owner::Streamer) break;   // waits for its result slot's credit
+            if (k.result && owner(k.result->slot) != kStreamer) break;   // waits for its result slot's credit
             for (const StreamerCommand::Operand* o : {&k.a, &k.b}) {
                 --live[o->slot].feeds;
                 --live[o->slot].consumers;
             }
             if (k.result) {   // its Result's residency
-                credit[k.result->slot] = Owner::Spent;
+                credit[k.result->slot] = kSpent;
                 live[k.result->slot] = of_move[*produces[c]];
             }
             ++c;
             progress = true;
         }
     }
-    if (c < commands.size() || m < mover.size() || r < releases.size()) {
+    bool movers_done = true;
+    for (const auto& [port, queue] : mover) movers_done = movers_done && m[port] == queue.size();
+    if (c < commands.size() || !movers_done || r < releases.size()) {
         const auto at = [&](const std::vector<std::size_t>& v, std::size_t i) {
             if (i == v.size()) return std::string("done");
             const L2Action& a = l2[v[i]];
             return "action " + std::to_string(v[i]) + " (" + to_string(a.kind) + " " + a.tile.to_string() +
                    " in slot " + std::to_string(a.slot) + ")";
         };
+        std::string movers;
+        for (const auto& [port, queue] : mover)
+            movers += (movers.empty() ? "" : ", ") +
+                      (mover.size() == 1 ? std::string("the BlockMover at ")
+                                         : "BlockMover port " + std::to_string(port) + " at ") +
+                      at(queue, m[port]);
+        if (movers.empty()) movers = "the BlockMover at done";
         throw std::invalid_argument(
             "check_feeds: the schedule cannot complete: the Streamer waits at " +
             (c == commands.size() ? std::string("its end")
                                   : "command " + std::to_string(c) + " (A " + commands[c].a.tile.to_string() + ", B " +
                                         commands[c].b.tile.to_string() + ")") +
-            ", the BlockMover at " + at(mover, m) + ", the L2's Releases at " + at(releases, r));
+            ", " + movers + ", the L2's Releases at " + at(releases, r));
     }
 }
 

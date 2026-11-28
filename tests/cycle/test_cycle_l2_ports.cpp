@@ -26,6 +26,7 @@
 #include <sw/kpu/cycle/compute/l2.hpp>
 #include <sw/kpu/cycle/compute/l2_program.hpp>
 #include <sw/kpu/cycle/compute/l3_standin.hpp>
+#include <sw/kpu/cycle/compute/streamer.hpp>
 #include <sw/kpu/cycle/simulator.hpp>
 
 #include <cstdint>
@@ -206,6 +207,44 @@ TEST_CASE("L2 ports: a Writeback reads its own residency, not an earlier one of 
         CHECK(r.l3s[2]->peek(kSecondOut + k * kRow, kRow) == row_bytes(7, k));   // the second residency's bytes
     }
     CHECK(r.l2->releases() == 2);
+}
+
+TEST_CASE("L2 ports: the feed check models each port's own order", "[cycle][l2][ports]") {
+    // Port 0 moves A into slot 0 and, after A's Release, C; port 1 moves B into slot 1. One command reads
+    // A and B. In program order Move C comes before Move B: one queue would leave B behind C, C behind
+    // A's Release, and the Release behind the command, which needs B. Ports of their own complete it.
+    const TileID a{MatrixID::A, 0, 0, 0}, b{MatrixID::B, 0, 0, 0}, c{MatrixID::A, 1, 0, 0};
+    auto on = [](L2Action x, std::uint32_t port) {
+        x.mover = port;
+        return x;
+    };
+    const auto program = [&](std::uint32_t b_port) {
+        return L2Program{on(l2_move(0, a, kIn, kRow, 1), 0), l2_feed(0, a, 1), l2_release(0, a),
+                         on(l2_move(0, c, kIn, kRow, 1), 0), on(l2_move(1, b, kIn, kRow, 1), b_port),
+                         l2_feed(1, b, 1), l2_release(1, b), l2_release(0, c)};
+    };
+    const StreamerCommand read_ab{{0, a, 0, 1}, {1, b, 0, 1}, 16, true, true, std::nullopt};
+    CHECK_NOTHROW(check_feeds({read_ab}, program(1)));
+    // On one port, B's Move is behind C's: the schedule cannot complete.
+    CHECK_THROWS_WITH(check_feeds({read_ab}, program(0)), ContainsSubstring("the schedule cannot complete"));
+}
+
+TEST_CASE("L2 ports: a BlockMover checks its bus against its own port's actions only", "[cycle][l2][ports]") {
+    // A 64-byte dense Move on port 1; port 0's bus is 128 bytes, which does not divide it.
+    Simulator sim;
+    Domain& kpu = sim.add_domain(Domain::from_ghz("kpu", 1.0));
+    L2Action m = l2_move_dense(0, tile(0), kIn, 1, 16, 4, false);   // 1 x 16 fp32: 64 bytes
+    m.mover = 1;
+    const L2Program p{m, l2_release(0, tile(0))};
+    BlockMover::Config wide{4, 16, kRow, 128, 2, 8};
+    wide.port = 0;
+    CHECK_NOTHROW(sim.add<BlockMover>("bm.0", kpu, wide, p));
+    BlockMover::Config narrow{4, 16, kRow, 64, 2, 8};
+    narrow.port = 1;
+    CHECK_NOTHROW(sim.add<BlockMover>("bm.1", kpu, narrow, p));
+    // Its own action, on the wide bus, is refused.
+    wide.port = 1;
+    CHECK_THROWS_WITH(sim.add<BlockMover>("bm.1w", kpu, wide, p), ContainsSubstring("in 128-byte beats"));
 }
 
 TEST_CASE("L2 ports: the run is the same whatever order the movers are built in", "[cycle][l2][ports]") {

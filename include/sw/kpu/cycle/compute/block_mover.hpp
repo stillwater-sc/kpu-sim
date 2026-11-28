@@ -98,7 +98,10 @@ public:
             if ((a.kind != L2Action::Kind::Move && a.kind != L2Action::Kind::Writeback) ||
                 a.layout == L2Action::Layout::Strided)
                 continue;
-            if (a.dense_bytes() > std::uint64_t(cfg.rows_per_slot) * cfg.row_bytes || a.dense_bytes() % cfg.bus_bytes != 0)
+            // The tile buffer is every port's size; the bus is this port's own, so only its actions
+            // must be whole beats of it.
+            if (a.dense_bytes() > std::uint64_t(cfg.rows_per_slot) * cfg.row_bytes ||
+                (a.mover == cfg.port && a.dense_bytes() % cfg.bus_bytes != 0))
                 throw std::invalid_argument("cycle::BlockMover " + this->name() + ": action " + std::to_string(i) +
                                             "'s dense tile is " + std::to_string(a.dense_bytes()) +
                                             " bytes, for a tile buffer of one slot (" +
