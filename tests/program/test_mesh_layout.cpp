@@ -26,6 +26,7 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -118,6 +119,54 @@ TEST_CASE("the periphery's port indices are read as integers, and refused otherw
     CHECK_THROWS_WITH(from_json(with("[1, \"5\"]")), ContainsSubstring("periphery.mc_after_port[1] must be an integer"));
     CHECK_THROWS_WITH(from_json(with("[-1, 5]")), ContainsSubstring("must be an edge port index (got -1)"));
     CHECK_THROWS_WITH(from_json(with("3")), ContainsSubstring("mc_after_port must be an array"));
+}
+
+TEST_CASE("memory.controller_ghz: declared, round-tripped, defaulted and refused", "[program][platform][mesh]") {
+    // The memory controllers' clock (#618): the DMA engines and the periphery ring run on it.
+    auto with = [](const DeploymentSpec& spec, const std::string& value) {
+        std::string t = to_json(spec);
+        const std::string key = "\"memory\": {";
+        const auto at = t.find(key);
+        REQUIRE(at != std::string::npos);
+        t.insert(at + key.size(), "\"controller_ghz\": " + value + ", ");
+        return t;
+    };
+    const DeploymentSpec plain = dmm2x2();
+    CHECK_FALSE(plain.device(0).memory.controller_ghz.has_value());
+    CHECK(controller_ghz(plain.device(0)) == kDefaultControllerGhz);
+    CHECK(to_json(plain).find("controller_ghz") == std::string::npos);   // undeclared stays undeclared
+
+    for (const DeploymentSpec& base : {dmm2x2(), read_spec_file(std::string(kDeploy) + "kpu_t4.json")}) {
+        const DeploymentSpec two = from_json(with(base, "2.0"));
+        CHECK(controller_ghz(two.device(0)) == 2.0);
+        const std::string once = to_json(two);
+        CHECK(once.find("\"controller_ghz\": 2.0") != std::string::npos);
+        CHECK(to_json(from_json(once)) == once);
+        // Declared, and timed by no level yet: every level reports it as not modelled.
+        CHECK(declared(two.device(0), SpecField::ControllerClock));
+        CHECK(declared_value(two.device(0), SpecField::ControllerClock) == "2 GHz");
+        for (auto l : {sw::kpu::program::driver::ExecutionLevel::Behavioral,
+                       sw::kpu::program::driver::ExecutionLevel::BlockSequential,
+                       sw::kpu::program::driver::ExecutionLevel::CycleAccurate})
+            CHECK_FALSE(sw::kpu::program::driver::level_models(l, SpecField::ControllerClock));
+        CHECK_FALSE(declared(base.device(0), SpecField::ControllerClock));
+        const auto has_clock = [](const std::vector<std::string>& lines) {
+            for (const std::string& l : lines)
+                if (l.find("memory.controller_ghz declared (2 GHz) but not modelled") != std::string::npos) return true;
+            return false;
+        };
+        CHECK(has_clock(sw::kpu::program::driver::unmodelled_fields(
+            sw::kpu::program::driver::ExecutionLevel::CycleAccurate, two)));
+        CHECK_FALSE(has_clock(sw::kpu::program::driver::unmodelled_fields(
+            sw::kpu::program::driver::ExecutionLevel::CycleAccurate, base)));
+        CHECK_THROWS_WITH(from_json(with(base, "0")), ContainsSubstring("memory.controller_ghz must be a positive, finite clock"));
+        CHECK_THROWS_WITH(from_json(with(base, "-1.6")), ContainsSubstring("memory.controller_ghz must be a positive"));
+        CHECK_THROWS_WITH(from_json(with(base, "\"fast\"")), ContainsSubstring("controller_ghz must be a number"));
+    }
+    // A spec built in code is checked by validate(), as a parsed one is.
+    DeploymentSpec built = dmm2x2();
+    built.devices[0].memory.controller_ghz = std::numeric_limits<double>::infinity();
+    CHECK_THAT(built.validate(), ContainsSubstring("memory.controller_ghz must be a positive, finite clock"));
 }
 
 TEST_CASE("MeshLayout: nodes, one-hop links, clockwise edge ports and the ring's stops", "[program][platform][mesh]") {

@@ -41,6 +41,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -172,8 +173,14 @@ struct DeviceSpecification {
     //   memory.dram         the DRAM behind the controllers and how an address lands in it
     //                       (docs/plans/dram-bank-model.md §3.1). Absent = no geometry
     //                       declared, and the controller model keeps its built-in mapping.
+    //   memory.controller_ghz  the memory controllers' clock (#618, decided 2026-11-28): the DMA
+    //                       engines and the periphery ring run on it, so a DMA flow crosses one
+    //                       clock domain, at its edge port. Absent = kDefaultControllerGhz, half
+    //                       the DRAM clock, the usual controller-to-DRAM ratio
+    //                       (controller_ghz()).
     struct Memory {
         std::optional<Dim> controllers;
+        std::optional<double> controller_ghz;
         // One XOR fold of the address map: the low `bits` bits of field `into` are XORed
         // with bits [from_lsb, from_lsb + bits) of field `from`. `from` is never itself
         // folded into, so decode and encode stay inverses (dram_problem() enforces it).
@@ -362,6 +369,12 @@ inline constexpr Dim kNocHubInputs = 4;   // a hub's links: two per torus dimens
 inline bool known_noc_arbitration(const std::string& a) { return a == "ring_first_oldest"; }
 
 // Empty when the device declares no NoC or a consistent one; otherwise the first problem.
+// The memory controllers' clock: declared, or the default (memory.controller_ghz).
+inline constexpr double kDefaultControllerGhz = 1.6;
+inline double controller_ghz(const DeviceSpecification& d) {
+    return d.memory.controller_ghz.value_or(kDefaultControllerGhz);
+}
+
 inline std::string noc_problem(const DeviceSpecification& d) {
     if (!d.noc) return {};
     const auto& n = *d.noc;
@@ -826,6 +839,9 @@ inline std::string DeploymentSpec::validate() const {
                        std::to_string(*d.memory.controllers) +
                        "), because each DMA engine belongs to one memory controller";
         }
+        if (d.memory.controller_ghz && !(std::isfinite(*d.memory.controller_ghz) && *d.memory.controller_ghz > 0))
+            return where + ": memory.controller_ghz must be a positive, finite clock (got " +
+                   std::to_string(*d.memory.controller_ghz) + ")";
         if (d.cpu.harts && *d.cpu.harts == 0) return where + ": cpu.harts declared as zero";
         if (std::string why = mesh_problem(d); !why.empty()) return where + ": " + why;
         if (std::string why = dram_problem(d); !why.empty()) return where + ": " + why;
@@ -877,7 +893,7 @@ inline DeviceDescriptor DeploymentSpec::device_view(Dim i) const {
 // Named as data so the report and the "does this level model it" table cannot drift
 // apart — a table keyed on a string typed twice is a table that disagrees with itself.
 enum class SpecField { L3Tiles, L3Banks, L2BanksPerTile, L1Vectors, DmaBurst, L3Capacity, Dram,
-                       Noc, DmaWindow, Systolic, Periphery };
+                       Noc, DmaWindow, Systolic, Periphery, ControllerClock };
 
 inline const char* to_string(SpecField f) {
     switch (f) {
@@ -892,6 +908,7 @@ inline const char* to_string(SpecField f) {
         case SpecField::Noc:            return "noc";
         case SpecField::Systolic:       return "systolic";
         case SpecField::Periphery:      return "periphery";
+        case SpecField::ControllerClock: return "memory.controller_ghz";
     }
     return "?";
 }
@@ -912,6 +929,7 @@ inline bool declared(const DeviceSpecification& s, SpecField f) {
         case SpecField::Noc:            return s.noc.has_value();
         case SpecField::Systolic:       return s.systolic.has_value();
         case SpecField::Periphery:      return s.periphery.has_value();
+        case SpecField::ControllerClock: return s.memory.controller_ghz.has_value();
     }
     return false;
 }
@@ -957,6 +975,12 @@ inline std::string declared_value(const DeviceSpecification& s, SpecField f) {
             return p.topology + ", " + std::to_string(p.queue_blocks) + " blocks per input, controllers " +
                    (at.empty() ? std::string("spread evenly") : "after ports " + at);
         }
+        case SpecField::ControllerClock: {
+            if (!s.memory.controller_ghz) return "0";
+            char b[32];
+            std::snprintf(b, sizeof b, "%g GHz", *s.memory.controller_ghz);
+            return b;
+        }
     }
     return "?";
 }
@@ -965,7 +989,7 @@ inline const std::vector<SpecField>& all_spec_fields() {
     static const std::vector<SpecField> f = {
         SpecField::L3Tiles, SpecField::L3Banks, SpecField::L2BanksPerTile,
         SpecField::L1Vectors, SpecField::DmaBurst, SpecField::L3Capacity, SpecField::Dram,
-        SpecField::Noc, SpecField::DmaWindow, SpecField::Systolic, SpecField::Periphery};
+        SpecField::Noc, SpecField::DmaWindow, SpecField::Systolic, SpecField::Periphery, SpecField::ControllerClock};
     return f;
 }
 
