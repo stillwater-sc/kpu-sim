@@ -1,0 +1,252 @@
+// ============================================================================
+// tests/cycle/test_cycle_mesh_link.cpp
+// The DMM mesh's one-hop link on the cycle core (#618, step 1; docs/plans/noc-rework-mesh-periphery.md
+// §3.1, §3.2): a send mover, its link and credit link, and the receive port across it, writing into
+// the neighbour's named L3 slot.
+//
+// By hand, on wired nodes:
+//   - one tile crosses one link into its named slot, value for value, one beat a cycle;
+//   - a 1x3 chain: the middle node's slot is the channel's only one, so each tile waits for the credit
+//     of the one before, which comes back when the middle node's send mover has forwarded it;
+//   - a node's four links in and four out all run at once: the exchange takes one transfer's time;
+//   - the runs are the same whatever order the components are added in;
+//   - the refusals: a write into a live slot, a beat for another node, and a send whose channel owns no
+//     credit for its slot, which waits (a deadlock), never takes another free slot.
+//
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
+// ============================================================================
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+
+#include <sw/kpu/cycle/mesh/mesh_beat.hpp>
+#include <sw/kpu/cycle/mesh/mesh_slots.hpp>
+#include <sw/kpu/cycle/mesh/receive_port.hpp>
+#include <sw/kpu/cycle/mesh/send_mover.hpp>
+#include <sw/kpu/cycle/simulator.hpp>
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+using namespace sw::kpu::cycle;
+using Catch::Matchers::ContainsSubstring;
+
+namespace {
+
+std::vector<std::uint8_t> tile_bytes(std::uint64_t tile, std::uint32_t n) {
+    std::vector<std::uint8_t> b(n);
+    for (std::uint32_t i = 0; i < n; ++i) b[i] = static_cast<std::uint8_t>(tile * 31 + i * 7 + 3);
+    return b;
+}
+
+constexpr Picoseconds kLimit = 10'000'000;   // 10 us at 1 GHz: every run here ends far sooner
+
+// Nodes wired by hand. Each link is a data link (sender -> receive port, `queue` beats) and its
+// credit link, the same adjacency reversed.
+struct Rig {
+    Simulator sim;
+    Domain& d = sim.add_domain(Domain::from_ghz("kpu", 1.0));
+    std::vector<LinkBase*> data;
+
+    MeshSlots& node(std::uint32_t id, std::uint32_t slots = 8, std::uint32_t ports = 4) {
+        return sim.add<MeshSlots>("node" + std::to_string(id), d, MeshSlots::Config{id, slots, 4096, ports});
+    }
+    ReceivePort& rx(MeshSlots& n, std::uint32_t port) {
+        return sim.add<ReceivePort>(n.name() + ".rx" + std::to_string(port), d, n, port);
+    }
+    SendMover& tx(MeshSlots& n, const std::string& side, std::vector<SendMover::Send> csp,
+                  std::vector<std::uint32_t> credits) {
+        return sim.add<SendMover>(n.name() + ".bm_" + side, d, n, std::move(csp), std::move(credits));
+    }
+    void wire(SendMover& from, ReceivePort& to, std::size_t queue = 2) {
+        auto& l = sim.link<MeshBeat>(from.name() + "->" + to.name(), from, to, queue);
+        auto& c = sim.link<MeshCredit>(to.name() + "->" + from.name() + ".credit", to, from, 2);
+        from.connect(l, c);
+        to.connect(l, c);
+        data.push_back(&l);
+    }
+    Cycle run() {
+        REQUIRE(sim.run_until_idle(kLimit));
+        return d.cycle();
+    }
+};
+
+}  // namespace
+
+TEST_CASE("mesh link: a tile crosses one link into its named slot, one beat a cycle", "[cycle][mesh]") {
+    Rig r;
+    MeshSlots& a = r.node(0);
+    MeshSlots& b = r.node(1);
+    const std::uint32_t size = 1000;   // 15 whole beats and a part
+    a.place(0, 7, tile_bytes(7, size), 1);
+    SendMover& e = r.tx(a, "E", {{0, 7, 1, 3, 2}}, {3});
+    ReceivePort& w = r.rx(b, 3);
+    r.wire(e, w);
+    const Cycle cycles = r.run();
+
+    REQUIRE(b.holds(3, 7));
+    CHECK(b.bytes(3) == tile_bytes(7, size));
+    CHECK(b.reads_left(3) == 2);                            // the residency's reads, as the send stated
+    CHECK(a.state(0) == MeshSlots::SlotState::Free);        // its one read was the forward
+    CHECK(r.data[0]->counts().arrivals == 16);              // 16 beats
+    CHECK(e.counts().busy == 16);                           // one a cycle: the link never starved it
+    CHECK(cycles <= 16 + 3);                                // the beats, plus the link's latency
+}
+
+TEST_CASE("mesh link: a 1x3 chain, each tile waiting for the middle slot's credit", "[cycle][mesh]") {
+    Rig r;
+    MeshSlots& a = r.node(0);
+    MeshSlots& b = r.node(1);
+    MeshSlots& c = r.node(2);
+    const std::uint32_t size = 512;   // 8 beats
+    for (std::uint32_t t = 0; t < 3; ++t) a.place(t, 10 + t, tile_bytes(10 + t, size), 1);
+    // A's channel to B owns one slot, B's slot 5; B forwards each tile on to C's slots 0, 1, 2.
+    SendMover& ae = r.tx(a, "E", {{0, 10, 1, 5, 1}, {1, 11, 1, 5, 1}, {2, 12, 1, 5, 1}}, {5});
+    SendMover& be = r.tx(b, "E", {{5, 10, 2, 0, 1}, {5, 11, 2, 1, 1}, {5, 12, 2, 2, 1}}, {0, 1, 2});
+    ReceivePort& bw = r.rx(b, 3);
+    ReceivePort& cw = r.rx(c, 3);
+    r.wire(ae, bw);
+    r.wire(be, cw);
+    const Cycle cycles = r.run();
+
+    for (std::uint32_t t = 0; t < 3; ++t) {
+        REQUIRE(c.holds(t, 10 + t));
+        CHECK(c.bytes(t) == tile_bytes(10 + t, size));
+    }
+    CHECK(b.state(5) == MeshSlots::SlotState::Free);
+    CHECK(ae.holds_credit(5));                             // the last forward's credit came home
+    CHECK(r.data[0]->counts().arrivals == 24);
+    // The middle slot serializes the chain: a tile lands in B, then B forwards it, before the next
+    // may start. Without the credit's wait, A's three tiles would take 24 cycles end to end.
+    CHECK(ae.counts().stalls[static_cast<std::size_t>(Stall::NoCredit)] > 0);
+    CHECK(cycles >= 3 * 2 * 8);
+}
+
+namespace {
+
+// A centre node and its four neighbours: each neighbour sends the centre a tile, and the centre sends
+// each neighbour one, all at once. `reverse` adds the components in the opposite order.
+struct Star {
+    Rig r;
+    MeshSlots* centre = nullptr;
+    std::vector<MeshSlots*> around;
+    Cycle cycles = 0;
+
+    Star(std::uint32_t links, bool reverse) {
+        const std::uint32_t size = 1024;   // 16 beats
+        const char* side[] = {"N", "E", "S", "W"};
+        const char* opposite[] = {"S", "W", "N", "E"};
+        struct Pending {
+            SendMover* from;
+            ReceivePort* to;
+        };
+        std::vector<Pending> wires;
+        auto build_centre = [&] {
+            centre = &r.node(0);
+            for (std::uint32_t k = 0; k < links; ++k) centre->place(4 + k, 100 + k, tile_bytes(100 + k, size), 1);
+        };
+        auto build_around = [&] {
+            for (std::uint32_t k = 0; k < links; ++k) {
+                around.push_back(&r.node(1 + k));
+                around.back()->place(0, 200 + k, tile_bytes(200 + k, size), 1);
+            }
+        };
+        if (reverse) {
+            build_around();
+            build_centre();
+        } else {
+            build_centre();
+            build_around();
+        }
+        for (std::uint32_t i = 0; i < links; ++i) {
+            const std::uint32_t k = reverse ? links - 1 - i : i;
+            // out: the centre's send mover on side k to the neighbour's opposite receive port, slot 1.
+            SendMover& out = r.tx(*centre, side[k], {{4 + k, 100 + k, 1 + k, 1, 1}}, {1});
+            ReceivePort& in_n = r.rx(*around[k], (k + 2) % 4);
+            // in: the neighbour's send mover back to the centre's receive port k, the centre's slot k.
+            SendMover& back = r.tx(*around[k], opposite[k], {{0, 200 + k, 0, k, 1}}, {k});
+            ReceivePort& in_c = r.rx(*centre, k);
+            wires.push_back({&out, &in_n});
+            wires.push_back({&back, &in_c});
+        }
+        for (const Pending& w : wires) r.wire(*w.from, *w.to);
+        cycles = r.run();
+    }
+};
+
+}  // namespace
+
+TEST_CASE("mesh link: a node's four links in and four out run at once", "[cycle][mesh]") {
+    const Star one(1, false), four(4, false);
+    CHECK(four.cycles == one.cycles);                     // eight transfers in the time of two
+    for (std::uint32_t k = 0; k < 4; ++k) {
+        REQUIRE(four.centre->holds(k, 200 + k));
+        CHECK(four.centre->bytes(k) == tile_bytes(200 + k, 1024));
+        REQUIRE(four.around[k]->holds(1, 100 + k));
+        CHECK(four.around[k]->bytes(1) == tile_bytes(100 + k, 1024));
+    }
+    for (const LinkBase* l : four.r.data) CHECK(l->counts().arrivals == 16);
+}
+
+TEST_CASE("mesh link: the run does not depend on the order components are added in", "[cycle][mesh]") {
+    const Star forward(4, false), backward(4, true);
+    CHECK(forward.cycles == backward.cycles);
+    for (std::uint32_t k = 0; k < 4; ++k) {
+        CHECK(forward.centre->bytes(k) == backward.centre->bytes(k));
+        CHECK(forward.around[k]->bytes(1) == backward.around[k]->bytes(1));
+    }
+}
+
+TEST_CASE("mesh link: the refusals", "[cycle][mesh]") {
+    const std::uint32_t size = 256;
+
+    SECTION("a write into a live slot") {
+        // Two channels both granted the centre's slot 0: a mis-planned program. The second tile's
+        // beats land in a slot live with the first's.
+        Rig r;
+        MeshSlots& c = r.node(0);
+        MeshSlots& w = r.node(1);
+        MeshSlots& e = r.node(2);
+        w.place(0, 1, tile_bytes(1, size), 1);
+        e.place(0, 2, tile_bytes(2, size), 1);
+        SendMover& from_w = r.tx(w, "E", {{0, 1, 0, 0, 1}}, {0});
+        SendMover& from_e = r.tx(e, "W", {{0, 2, 0, 0, 1}}, {0});
+        ReceivePort& cw = r.rx(c, 3);
+        ReceivePort& ce = r.rx(c, 1);
+        r.wire(from_w, cw);
+        r.wire(from_e, ce);
+        CHECK_THROWS_WITH(r.sim.run_until_idle(kLimit), ContainsSubstring("a write into a live slot"));
+    }
+    SECTION("a beat for another node") {
+        Rig r;
+        MeshSlots& a = r.node(0);
+        MeshSlots& b = r.node(1);
+        a.place(0, 1, tile_bytes(1, size), 1);
+        SendMover& e = r.tx(a, "E", {{0, 1, /*to_node*/ 2, 0, 1}}, {0});
+        ReceivePort& w = r.rx(b, 3);
+        r.wire(e, w);
+        CHECK_THROWS_WITH(r.sim.run_until_idle(kLimit), ContainsSubstring("not this one"));
+    }
+    SECTION("a send whose channel owns no credit for its slot waits; it never takes another free slot") {
+        Rig r;
+        MeshSlots& a = r.node(0);
+        MeshSlots& b = r.node(1);
+        a.place(0, 1, tile_bytes(1, size), 1);
+        SendMover& e = r.tx(a, "E", {{0, 1, 1, 3, 1}}, {0, 1, 2});   // credits for slots 0-2, not 3
+        ReceivePort& w = r.rx(b, 3);
+        r.wire(e, w);
+        r.sim.set_deadlock_window(100);
+        CHECK_THROWS_WITH(r.sim.run_until_idle(kLimit), ContainsSubstring("deadlock"));
+        CHECK(b.state(3) == MeshSlots::SlotState::Free);
+        CHECK(e.sends_done() == 0);
+    }
+    SECTION("a store and a mover refuse what they cannot hold") {
+        Rig r;
+        MeshSlots& a = r.node(0, 2);
+        CHECK_THROWS_WITH(a.place(2, 1, tile_bytes(1, size), 1), ContainsSubstring("past its 2"));
+        CHECK_THROWS_WITH(r.tx(a, "E", {{5, 1, 1, 0, 1}}, {0}), ContainsSubstring("its node has 2 slots"));
+        CHECK_THROWS_WITH(r.tx(a, "E", {}, {0, 0}), ContainsSubstring("given twice"));
+    }
+}

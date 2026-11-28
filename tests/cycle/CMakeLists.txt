@@ -94,6 +94,15 @@ set_target_properties(test_cycle_noc PROPERTIES FOLDER "Tests/Cycle")
 add_test(NAME test_cycle_noc COMMAND test_cycle_noc)
 set_tests_properties(test_cycle_noc PROPERTIES LABELS "cycle;noc;dma;memory;v0.10")
 
+# #618 step 1: the DMM mesh's one-hop link, its credit link, and the receive port into a named slot.
+add_executable(test_cycle_mesh_link test_cycle_mesh_link.cpp)
+target_link_libraries(test_cycle_mesh_link PRIVATE Catch2::Catch2WithMain)
+target_include_directories(test_cycle_mesh_link PRIVATE ${CMAKE_SOURCE_DIR}/include)
+kpu_set_target_options(test_cycle_mesh_link)
+set_target_properties(test_cycle_mesh_link PROPERTIES FOLDER "Tests/Cycle")
+add_test(NAME test_cycle_mesh_link COMMAND test_cycle_mesh_link)
+set_tests_properties(test_cycle_mesh_link PROPERTIES LABELS "cycle;mesh;noc;v0.10")
+
 # Step 1d (#540): a real matmul program's L3 traffic, the hypothesized C from L-B.
 add_executable(test_cycle_csp_l3 test_cycle_csp_l3.cpp)
 target_link_libraries(test_cycle_csp_l3 PRIVATE Catch2::Catch2WithMain kpu_simulator kpu_memory_components kpu_trace
