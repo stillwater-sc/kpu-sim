@@ -1,0 +1,125 @@
+// ============================================================================
+// tests/cycle/test_cycle_run_distributed.cpp
+// Level-2 programs at L-CA (#618, step 5a; docs/plans/noc-rework-mesh-periphery.md §3.5): each program
+// runs on the DMM machine built from its deck, and every tile it leaves is checked against L-B's, word
+// for word.
+//   - P5, the broadcast, on the 1x1, 2x2 and 4x4 decks: every node's L2 holds the vector's tiles;
+//   - a round trip by hand: load, feed into L2, drain back to L3, push out of an edge port, store;
+//     DRAM holds L-B's tile, and the L3 and L2 residencies are freed as their reads say;
+//   - a run is the same twice;
+//   - the refusals: a call (step 5b), and a program the checker refuses.
+//
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
+// ============================================================================
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+
+#include <sw/kpu/cycle/system/run_distributed.hpp>
+#include <sw/kpu/program/csp/gen/distributed_broadcast.hpp>
+#include <sw/kpu/program/csp/gen/distributed_elementwise.hpp>
+#include <sw/kpu/program/csp/lang/distributed_text.hpp>
+#include <sw/kpu/program/platform/deployment_json.hpp>
+
+#include <string>
+
+using namespace sw::kpu::cycle;
+namespace dist = sw::kpu::program::csp;
+using sw::kpu::program::platform::DeviceSpecification;
+using Catch::Matchers::ContainsSubstring;
+
+namespace {
+
+DeviceSpecification deck(const std::string& name) {
+    return sw::kpu::program::platform::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/" + name).device(0);
+}
+
+std::string report(const DistributedRun& r) {
+    std::string o = r.failure;
+    for (const auto& m : r.mismatches) o += "\n  " + m;
+    return o;
+}
+
+}  // namespace
+
+TEST_CASE("run_distributed: P5's broadcast leaves every node's L2 holding the vector, as L-B does", "[cycle][dmm][run]") {
+    const std::string name = GENERATE(std::string("kpu_dmm_1x1.json"), std::string("kpu_dmm_2x2.json"),
+                                      std::string("kpu_dmm_4x4.json"));
+    CAPTURE(name);
+    const DeviceSpecification d = deck(name);
+    const dist::DistributedProgram p = dist::gen::generate_distributed_broadcast({32, 16}, d);
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 5));
+    INFO(report(r));
+    REQUIRE(r.ok);
+    CHECK(r.mismatches.empty());
+    CHECK(r.kpu_cycles > 0);
+}
+
+namespace {
+
+// X (one 16 x 16 int32 tile, 1 KiB) from DRAM to L3, into L2, back to L3 as a drain, out of the north
+// edge port and stored as Z.
+const char* kRoundTrip = R"(dcsp 1
+program roundtrip machine mesh(1x1) {
+  tensor X[16,16] int32 tile 16x16 in;
+  tensor Z[16,16] int32 tile 16x16 out;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0;
+  channel fa0 : bm.a[0] -> l2[0] slots 0;
+  channel dc0 : bm.c[0] -> l3[0] slots 4;
+  channel st0 : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:0 reads 1 via in0;
+    store X[0,0] via st0;
+  }
+
+  process bm.a[0] {
+    feed X[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa0;
+  }
+
+  process bm.c[0] {
+    drain X[0,0] from l2[0]:0 to l3[0]:4 reads 1 via dc0;
+  }
+
+  process bm.N[0] {
+    push X[0,0] from l3[0]:4 to dma[0, 0] via st0;
+  }
+}
+)";
+
+}  // namespace
+
+TEST_CASE("run_distributed: a round trip through L2 and back out to DRAM, every residency freed", "[cycle][dmm][run]") {
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const dist::DistributedProgram p = dist::lang::parse_distributed(kRoundTrip);
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 3));
+    INFO(report(r));
+    REQUIRE(r.ok);
+}
+
+TEST_CASE("run_distributed: the same program twice gives the same run", "[cycle][dmm][run]") {
+    const DeviceSpecification d = deck("kpu_dmm_2x2.json");
+    const dist::DistributedProgram p = dist::gen::generate_distributed_broadcast({32, 16}, d);
+    const DistributedRun a = run_distributed(p, d, dist::distributed_inputs(p, 5));
+    const DistributedRun b = run_distributed(p, d, dist::distributed_inputs(p, 5));
+    REQUIRE(a.ok);
+    CHECK(a.time == b.time);
+    CHECK(a.kpu_cycles == b.kpu_cycles);
+}
+
+TEST_CASE("run_distributed: the refusals", "[cycle][dmm][run]") {
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    // A call needs the compute tile (step 5b): refused before anything runs, naming it.
+    const dist::DistributedProgram add = dist::gen::generate_distributed_add({16, 16, 16}, d);
+    CHECK_THROWS_WITH(run_distributed(add, d, dist::distributed_inputs(add, 1)),
+                      ContainsSubstring("a call (add): the compute tile joins the node in step 5b"));
+    // A program the checker refuses is reported, not run.
+    dist::DistributedProgram bad = dist::lang::parse_distributed(kRoundTrip);
+    bad.channels[0].slots = {99};
+    const DistributedRun r = run_distributed(bad, d, dist::distributed_inputs(bad, 1));
+    CHECK_FALSE(r.ok);
+    CHECK_FALSE(r.failure.empty());
+}
