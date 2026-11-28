@@ -225,7 +225,7 @@ public:
                 throw std::logic_error(where(now) + ": no credit on the read link to L2 for " + std::string(1, p.side) + " lane " +
                               std::to_string(p.lane) + " of command " + std::to_string(p.command) +
                               ": the Streamer reads on its schedule and cannot wait");
-            reads_->push(now, L2RowRead{++id_, p.slot, p.row, p.tile, p.first, p.last});
+            reads_->push(now, L2RowRead{++id_, p.slot, p.row, p.tile, p.first, p.last, std::nullopt});   // bound by its token
             awaited_.push_back({id_, p.side, p.lane, p.command, now, now + config_.read_delay, std::nullopt});
             issues_.push_back({now, p.side, p.lane, p.command});
             pending_.pop_front();
