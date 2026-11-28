@@ -47,6 +47,45 @@ None of these is a "needs" at the sizes measured. Each is where one would come f
 - **P9 at depth.** A head at row r is r hops from its column's edge each way, and a decode's steps are
   sequential at the engine. That is latency, not a resource the allocation lacks.
 
+## When the NoC moves to flits
+
+The measures here are the store-and-forward model's. Each move is a whole tile, one hop at a time, and
+it lands in the next node's L3. That is the model until tiles are broken into flits. This section is
+forward-looking: none of it is measured yet.
+
+**The direction.** Once tiles travel as flits, each node's router becomes a 5×5 crossbar: the four NEWS
+ports and the local port. Flits are wormhole-routed, under end-to-end credits: a flow's credit comes from
+its destination's L3, not from each node on the way. A flit whose flow does not end at a node passes
+through that node's router, so it never takes a slot in that node's L3. The NoC design will keep changing
+as the model of pipelining whole tiles across the machine gets more detailed. This is the first change we
+already expect.
+
+**What it removes.** The transit count in the table, pushes out of a node that neither feeds the tile nor
+made it, is what the crossbar takes out of the L3s. On the 4×4, that is most of the forwarding:
+- P9: 288 of 360 pushes;
+- P7: 76 of 88;
+- P6: 60 of 72;
+- P3: 48 of 72; P1: 48 of 240.
+
+Three things follow, all expected rather than measured:
+- **P7's L3 should stop growing with the side.** Its busiest node holds a slot for every tile routed
+  through it. Under the crossbar, a tile turns in the router and lands only at its destination.
+- **Forwarding stops costing movers.** A send mover a node runs only to pass tiles on is no longer
+  needed. The eight movers per node become the count for flows that start or end there.
+- **One hop stops being a rule.** A transform need not be rewritten as a nearest-neighbour pattern. The
+  hops column becomes latency, not a constraint. The credits column changes too: it counts credits per
+  end-to-end flow, not per hop.
+
+**What it leaves.**
+- **Forward-and-use.** A node that feeds a tile and also passes it on still stores the tile: P1's
+  operands along a row and column (192 of its 240 pushes), and all of P5's broadcast. Taking those out
+  of the L3s would take multicast in the router, which is a separate decision.
+- **P2's pressure.** Only 24 of its 96 pushes are transit. Most of its 8 movers and 14 of 16 L3 slots
+  serve tiles the node uses, so the crossbar changes little there.
+
+When the flit model exists, these expectations get measured: a flit-level count of what each node's L3
+holds, beside the store-and-forward numbers above.
+
 ## How it is measured
 
 `include/sw/kpu/program/csp/distributed_coverage.hpp` reads each number off the program itself, nothing
