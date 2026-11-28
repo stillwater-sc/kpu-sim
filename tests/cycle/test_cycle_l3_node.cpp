@@ -145,8 +145,8 @@ TEST_CASE("node: three feeds read A, B, X from three banks at once; the drain wr
 }
 
 TEST_CASE("node: a 128-byte mover bus moves two L3 beats a beat, values intact", "[cycle][mesh][node]") {
-    // The decks' movers (cluster.l3_tile.block_movers.bytes_per_cycle = 128): each beat of the bus is two
-    // of the L3's, read and written one access at a time.
+    // A wider mover bus than the L3's beat (cluster.l3_tile.block_movers.bytes_per_cycle = 128): each beat
+    // of the bus is two of the L3's, read and written one access at a time. (The decks declare 64.)
     const std::uint32_t in[3] = {0, 1, 2}, out[3] = {4, 5, 6};
     Pair r(three_feeds(in, out), 8, {{0, 1}, {1, 2}, {2, 3}}, 128);
     r.run();
@@ -215,13 +215,13 @@ TEST_CASE("node: its configuration is the deployment's cluster", "[cycle][mesh][
     CHECK(c.l3_bank_ports == d.cluster->l3_tile.bank_ports);
     CHECK(c.l2.slots == d.cluster->compute_tile.l2.slots);
     CHECK(c.l2.movers == 4);
-    CHECK(c.mover_bytes == 128);                              // the deck's movers: two L3 beats a beat
+    CHECK(c.mover_bytes == 64);                               // the deck's movers: the L3's beat a clock
     // A mover rate the cycle core cannot take is refused, naming the field.
     auto other = d;
     other.cluster->l3_tile.block_movers.bytes_per_cycle = 32;
     CHECK_THROWS_WITH(NodeConfig::from(other, 0), ContainsSubstring("cluster.l3_tile.block_movers.bytes_per_cycle is 32"));
-    other.cluster->l3_tile.block_movers.bytes_per_cycle = 64;
-    CHECK(NodeConfig::from(other, 0).mover_bytes == 64);
+    other.cluster->l3_tile.block_movers.bytes_per_cycle = 128;
+    CHECK(NodeConfig::from(other, 0).mover_bytes == 128);
 }
 
 TEST_CASE("node: the refusals", "[cycle][mesh][node]") {

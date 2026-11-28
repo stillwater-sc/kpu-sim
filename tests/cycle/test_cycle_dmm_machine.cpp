@@ -7,7 +7,7 @@
 //     port: DRAM holds it again, byte for byte, at the Store's address;
 //   - two tiles through node 0's one slot: the second Load waits for the slot's credit, which comes
 //     back over node 0's edge crossing and the credit ring once node 0 has forwarded the first;
-//   - the machine is built from the deck: four nodes, its controllers' clock, the decks' 128-byte movers;
+//   - the machine is built from the deck: four nodes, its controllers' clock, the decks' 64-byte movers;
 //   - a device that is not a DMM mesh is refused, and so is a send to a slot across an edge port.
 //
 // SPDX-License-Identifier: MIT
@@ -102,7 +102,7 @@ TEST_CASE("DMM machine: built from the deck", "[cycle][dmm]") {
     DmmMachine m(d, round_trip(d, 1));
     CHECK(m.layout().node_count() == 4);
     CHECK(m.mc().period_ps() == Domain::from_ghz("x", controller_ghz(d)).period_ps());
-    CHECK(m.node(0).config().mover_bytes == 128);
+    CHECK(m.node(0).config().mover_bytes == 64);    // the L3's beat: one access a clock (decided 2026-11-28)
     CHECK(m.node(3).config().l3_slots == d.cluster->l3_tile.capacity_tiles);
 }
 

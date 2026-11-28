@@ -11,7 +11,7 @@
       "banks": 4,
       "bank_ports": 1,
       "block_movers": {
-        "bytes_per_cycle": 128
+        "bytes_per_cycle": 64
       },
       "noc_ports": 4,
       "l2_ports": 4
