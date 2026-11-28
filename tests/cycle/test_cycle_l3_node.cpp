@@ -270,6 +270,39 @@ TEST_CASE("node: the refusals", "[cycle][mesh][node]") {
     no_slot.l3_writes[3] = {{4, 21, kTile, 1}};
     c.node = 6;
     CHECK_THROWS_WITH(L3Node(sim, kpu, l2d, c, no_slot), ContainsSubstring("names no L3 slot"));
+    // A Write that is not whole beats of the mover's bus: a 128-byte beat would run past it.
+    {
+        Simulator q;
+        Domain& k = q.add_domain(Domain::from_ghz("kpu", 1.0));
+        MeshSlots& l3 = q.add<MeshSlots>("l3", k, MeshSlots::Config{0, 4, kSlot, 5, 4, 1});
+        CHECK_THROWS_WITH(q.add<MoverPort>("l3.c", k, l3, MoverPort::Config{7, 4, 0, 128}, std::vector<MoverPort::Read>{},
+                                           std::vector<MoverPort::Write>{{0, 9, 192, 1}}),
+                          ContainsSubstring("not whole 128-byte beats of the mover's bus"));
+        // A 128-byte beat at byte 64 of a 128-byte Write runs past it: refused before its first piece lands.
+        MoverPort& drain = q.add<MoverPort>("l3.c2", k, l3, MoverPort::Config{7, 4, 0, 128},
+                                            std::vector<MoverPort::Read>{}, std::vector<MoverPort::Write>{{1, 9, 128, 1}});
+        struct Writer : Component {
+            explicit Writer(Domain& d) : Component("writer", d) {}
+            Link<Beat>* out = nullptr;
+            bool sent = false;
+            void evaluate(Cycle now) override {
+                if (!sent && out->can_push(now)) {
+                    Beat b;
+                    b.address = kSlot + 64;
+                    b.bytes.assign(128, 7);
+                    out->push(now, b);
+                    sent = true;
+                }
+            }
+            bool idle() const override { return sent; }
+        };
+        Writer& w = q.add<Writer>(k);
+        auto& link = q.link<Beat>("writes", w, drain, 2);
+        w.out = &link;
+        drain.connect(nullptr, nullptr, &link, nullptr);
+        CHECK_THROWS_WITH(q.run_until_idle(kLimit), ContainsSubstring("outside Write 0"));
+        CHECK(l3.state(1) == MeshSlots::SlotState::Free);
+    }
     NodeProgram no_link;
     no_link.sends[0] = {{0, 1, 2, 0, 1}};
     c.node = 5;

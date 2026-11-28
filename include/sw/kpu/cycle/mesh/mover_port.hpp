@@ -80,9 +80,10 @@ public:
                                         std::to_string(store.config().ports));
         for (const Write& w : writes_)
             if (w.slot >= store.config().slots || w.bytes == 0 || w.bytes > store.config().slot_bytes ||
-                w.bytes % kMeshBeatBytes != 0)
+                w.bytes % cfg.bus_bytes != 0)
                 throw std::invalid_argument(where() + ": a Write of " + std::to_string(w.bytes) + " bytes into slot " +
-                                            std::to_string(w.slot) + ", not whole beats inside a slot");
+                                            std::to_string(w.slot) + ", not whole " + std::to_string(cfg.bus_bytes) +
+                                            "-byte beats of the mover's bus inside a slot");
         if (!reads_.empty()) store.attach_reader(cfg.read_port);
         clear();
     }
@@ -237,8 +238,9 @@ private:
                 throw std::logic_error(where(now) + ": a write at " + std::to_string(w.address) + ", past the port's Writes");
             const Write& x = writes_[write_head_];
             const std::uint64_t b = base(x.slot);
-            if (w.address < b || w.address >= b + x.bytes || (w.address - b) % kMeshBeatBytes != 0 ||
-                w.bytes.size() != cfg_.bus_bytes)
+            // The whole beat inside the Write, not only its start.
+            if (w.address < b || w.address - b > x.bytes || x.bytes - (w.address - b) < cfg_.bus_bytes ||
+                (w.address - b) % kMeshBeatBytes != 0 || w.bytes.size() != cfg_.bus_bytes)
                 throw std::logic_error(where(now) + ": a write of " + std::to_string(w.bytes.size()) + " bytes at " +
                                        std::to_string(w.address) + ", outside Write " + std::to_string(write_head_) +
                                        " (" + std::to_string(x.bytes) + " bytes into slot " + std::to_string(x.slot) +
