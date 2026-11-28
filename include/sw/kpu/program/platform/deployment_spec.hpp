@@ -41,6 +41,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -892,7 +893,7 @@ inline DeviceDescriptor DeploymentSpec::device_view(Dim i) const {
 // Named as data so the report and the "does this level model it" table cannot drift
 // apart — a table keyed on a string typed twice is a table that disagrees with itself.
 enum class SpecField { L3Tiles, L3Banks, L2BanksPerTile, L1Vectors, DmaBurst, L3Capacity, Dram,
-                       Noc, DmaWindow, Systolic, Periphery };
+                       Noc, DmaWindow, Systolic, Periphery, ControllerClock };
 
 inline const char* to_string(SpecField f) {
     switch (f) {
@@ -907,6 +908,7 @@ inline const char* to_string(SpecField f) {
         case SpecField::Noc:            return "noc";
         case SpecField::Systolic:       return "systolic";
         case SpecField::Periphery:      return "periphery";
+        case SpecField::ControllerClock: return "memory.controller_ghz";
     }
     return "?";
 }
@@ -927,6 +929,7 @@ inline bool declared(const DeviceSpecification& s, SpecField f) {
         case SpecField::Noc:            return s.noc.has_value();
         case SpecField::Systolic:       return s.systolic.has_value();
         case SpecField::Periphery:      return s.periphery.has_value();
+        case SpecField::ControllerClock: return s.memory.controller_ghz.has_value();
     }
     return false;
 }
@@ -972,6 +975,12 @@ inline std::string declared_value(const DeviceSpecification& s, SpecField f) {
             return p.topology + ", " + std::to_string(p.queue_blocks) + " blocks per input, controllers " +
                    (at.empty() ? std::string("spread evenly") : "after ports " + at);
         }
+        case SpecField::ControllerClock: {
+            if (!s.memory.controller_ghz) return "0";
+            char b[32];
+            std::snprintf(b, sizeof b, "%g GHz", *s.memory.controller_ghz);
+            return b;
+        }
     }
     return "?";
 }
@@ -980,7 +989,7 @@ inline const std::vector<SpecField>& all_spec_fields() {
     static const std::vector<SpecField> f = {
         SpecField::L3Tiles, SpecField::L3Banks, SpecField::L2BanksPerTile,
         SpecField::L1Vectors, SpecField::DmaBurst, SpecField::L3Capacity, SpecField::Dram,
-        SpecField::Noc, SpecField::DmaWindow, SpecField::Systolic, SpecField::Periphery};
+        SpecField::Noc, SpecField::DmaWindow, SpecField::Systolic, SpecField::Periphery, SpecField::ControllerClock};
     return f;
 }
 

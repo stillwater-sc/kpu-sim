@@ -142,6 +142,23 @@ TEST_CASE("memory.controller_ghz: declared, round-tripped, defaulted and refused
         const std::string once = to_json(two);
         CHECK(once.find("\"controller_ghz\": 2.0") != std::string::npos);
         CHECK(to_json(from_json(once)) == once);
+        // Declared, and timed by no level yet: every level reports it as not modelled.
+        CHECK(declared(two.device(0), SpecField::ControllerClock));
+        CHECK(declared_value(two.device(0), SpecField::ControllerClock) == "2 GHz");
+        for (auto l : {sw::kpu::program::driver::ExecutionLevel::Behavioral,
+                       sw::kpu::program::driver::ExecutionLevel::BlockSequential,
+                       sw::kpu::program::driver::ExecutionLevel::CycleAccurate})
+            CHECK_FALSE(sw::kpu::program::driver::level_models(l, SpecField::ControllerClock));
+        CHECK_FALSE(declared(base.device(0), SpecField::ControllerClock));
+        const auto has_clock = [](const std::vector<std::string>& lines) {
+            for (const std::string& l : lines)
+                if (l.find("memory.controller_ghz declared (2 GHz) but not modelled") != std::string::npos) return true;
+            return false;
+        };
+        CHECK(has_clock(sw::kpu::program::driver::unmodelled_fields(
+            sw::kpu::program::driver::ExecutionLevel::CycleAccurate, two)));
+        CHECK_FALSE(has_clock(sw::kpu::program::driver::unmodelled_fields(
+            sw::kpu::program::driver::ExecutionLevel::CycleAccurate, base)));
         CHECK_THROWS_WITH(from_json(with(base, "0")), ContainsSubstring("memory.controller_ghz must be a positive, finite clock"));
         CHECK_THROWS_WITH(from_json(with(base, "-1.6")), ContainsSubstring("memory.controller_ghz must be a positive"));
         CHECK_THROWS_WITH(from_json(with(base, "\"fast\"")), ContainsSubstring("controller_ghz must be a number"));

@@ -163,6 +163,11 @@ inline bool level_models(ExecutionLevel l, platform::SpecField f) {
             // The DMM mesh's periphery ring (docs/plans/distributed-csp-programs.md): declared and
             // laid out (mesh_layout.hpp, the floorplan), timed by no level until the NoC rework (#618).
             return false;
+        case SpecField::ControllerClock:
+            // The memory controllers' clock (#618, docs/plans/noc-rework-mesh-periphery.md §7): the
+            // DMA engines and the periphery ring run on it. Declared and validated; no level clocks
+            // a domain by it until the DMM machine (#618 step 4) builds one.
+            return false;
         case SpecField::Systolic:
             // The RTL tile's own configuration (#396): its slots, banks, latencies, widths and
             // dataflow. Declared and validated so a deployment derived from the generator states
