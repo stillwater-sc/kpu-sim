@@ -1,0 +1,199 @@
+#pragma once
+// ============================================================================
+// include/sw/kpu/cycle/mesh/l3_node.hpp
+// One DMM mesh node on the cycle core (#618, step 2c; docs/plans/noc-rework-mesh-periphery.md §3.2): an
+// L3 tile and its compute tile's L2, with the node's eight BlockMovers, as `cluster` describes them.
+//
+//   rx_N rx_E rx_S rx_W --> L3 (MeshSlots: capacity_tiles slots in `banks` banks) --> bm_N bm_E bm_S bm_W
+//                              ^  |  |  |
+//                     port c --+  a  b  x  (MoverPorts: one port each into the L3's arbiter)
+//                              |  v  v  v
+//                           bm_c  bm_a bm_b bm_x  (BlockMovers: one port each into the L2)
+//                              ^  |  |  |
+//                              |  v  v  v
+//                           L2 (four BlockMover ports, its concurrency manager)
+//
+// The send movers read the L3 on ports 0..3 (N, E, S, W), the feed movers on 4..6 (a, b, x), and the
+// drain writes it on the port after the four receive ports. On the L2 the feeds are BlockMover ports
+// 0..2 and the drain port 3. Every port is numbered by its role, so the arbiters' rotating priorities
+// do not depend on how the node was built.
+//
+// What the node runs is a NodeProgram: each send mover's CSP and credits, the L2 program (its Moves
+// and Writebacks tagged with their BlockMover's port), and each feed/drain mover's Reads and Writes of
+// the L3, in its own order. Its links to the neighbours are the caller's: connect each receive port
+// and send mover (MeshLink in MeshLayout, the periphery at an edge port).
+//
+// The compute tile's Streamer, array and Combiner join the node when the first program that computes
+// runs on it (step 5): a level-2 program's feeds are what this step moves.
+//
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
+// ============================================================================
+
+#include <sw/kpu/cycle/compute/block_mover.hpp>
+#include <sw/kpu/cycle/compute/l2.hpp>
+#include <sw/kpu/cycle/compute/l2_program.hpp>
+#include <sw/kpu/cycle/mesh/mesh_slots.hpp>
+#include <sw/kpu/cycle/mesh/mover_port.hpp>
+#include <sw/kpu/cycle/mesh/receive_port.hpp>
+#include <sw/kpu/cycle/mesh/send_mover.hpp>
+#include <sw/kpu/cycle/simulator.hpp>
+#include <sw/kpu/program/platform/deployment_spec.hpp>
+
+#include <array>
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace sw::kpu::cycle {
+
+// The node's BlockMovers, by role: four send movers, then the feeds and the drain.
+enum class NodeMover : std::uint32_t { N = 0, E, S, W, A, B, X, C };
+inline constexpr std::uint32_t kSends = 4, kFeeds = 3;
+// A feed's or the drain's port: on the L2 (0..3) and into the L3's read ports (4..6; the drain writes).
+inline constexpr std::uint32_t l2_port(NodeMover m) { return static_cast<std::uint32_t>(m) - kSends; }
+inline constexpr std::uint32_t l3_read_port(NodeMover m) { return static_cast<std::uint32_t>(m); }
+
+struct NodeConfig {
+    std::uint32_t node = 0;
+    std::uint32_t l3_slots = 16, l3_slot_bytes = 4096, l3_banks = 4, l3_bank_ports = 1;
+    L2::Config l2{8, 16, 4, 256, 4, 2, 1, 4};
+    std::uint32_t mover_bytes = 64; // cluster.l3_tile.block_movers.bytes_per_cycle: the feeds' and drain's bus
+    std::size_t link_queue = 2;     // mesh_noc.link_queue_blocks
+    std::size_t credit_queue = 2;   // mesh_noc.credit_queue
+    std::array<bool, 4> sides{true, true, true, true};   // N, E, S, W: the sides with a link (a neighbour
+                                                         // or an edge port the program uses)
+
+    // From a dmm_mesh's cluster: its L3 tile's slots and banks, its compute tile's L2 slots and banks.
+    static NodeConfig from(const program::platform::DeviceSpecification& d, std::uint32_t node) {
+        if (!d.cluster) throw std::invalid_argument("cycle::NodeConfig: device \"" + d.name + "\" has no cluster");
+        NodeConfig c;
+        c.node = node;
+        const auto& k = *d.cluster;
+        // The feed and drain movers' bus: the declared rate, in whole 64-byte beats of the L3, dividing
+        // the L2's row (the BlockMover's own check).
+        const double rate = k.l3_tile.block_movers.bytes_per_cycle;
+        const auto bus = static_cast<std::uint32_t>(rate);
+        if (rate != bus || bus == 0 || bus % kMeshBeatBytes != 0 || c.l2.row_bytes % bus != 0)
+            throw std::invalid_argument("cycle::NodeConfig: device \"" + d.name +
+                                        "\": cluster.l3_tile.block_movers.bytes_per_cycle is " + std::to_string(rate) +
+                                        "; the cycle core's movers need whole " + std::to_string(kMeshBeatBytes) +
+                                        "-byte beats dividing the L2's " + std::to_string(c.l2.row_bytes) + "-byte row");
+        c.mover_bytes = bus;
+        c.l3_slots = k.l3_tile.capacity_tiles;
+        c.l3_banks = k.l3_tile.banks;
+        c.l3_bank_ports = k.l3_tile.bank_ports;
+        c.l2.slots = k.compute_tile.l2.slots;
+        c.l2.banks = k.compute_tile.l2.banks;
+        c.l2.movers = 4;
+        if (d.mesh_noc) {
+            c.link_queue = d.mesh_noc->link_queue_blocks;
+            c.credit_queue = d.mesh_noc->credit_queue;
+        }
+        return c;
+    }
+};
+
+struct NodeProgram {
+    std::array<std::vector<SendMover::Send>, kSends> sends;
+    std::array<std::vector<std::uint32_t>, kSends> send_credits;   // the neighbours' slots each channel owns
+    L2Program l2;                                                  // Moves and Writebacks on ports 0..3
+    std::array<std::vector<MoverPort::Read>, kFeeds + 1> l3_reads;   // a, b, x, c
+    std::array<std::vector<MoverPort::Write>, kFeeds + 1> l3_writes;
+};
+
+class L3Node {
+public:
+    L3Node(Simulator& sim, Domain& kpu, Domain& l2d, const NodeConfig& c, const NodeProgram& p) : cfg_(c) {
+        if (c.l2.movers != kFeeds + 1)
+            throw std::invalid_argument("cycle::L3Node: an L2 of " + std::to_string(c.l2.movers) +
+                                        " BlockMover ports; a node's are its feeds a, b, x and its drain");
+        for (std::size_t i = 0; i < p.l2.size(); ++i) {
+            const L2Action& a = p.l2[i];
+            if (a.kind != L2Action::Kind::Writeback) continue;
+            if (a.mover != l2_port(NodeMover::C))
+                throw std::invalid_argument("cycle::L3Node: a Writeback on L2 port " + std::to_string(a.mover) +
+                                            "; the drain (port 3) writes back");
+            // The drain produces into an L3 slot under that slot's credit: its Writeback names the slot.
+            if (!a.l3_slot || *a.l3_slot >= c.l3_slots)
+                throw std::invalid_argument("cycle::L3Node: action " + std::to_string(i) +
+                                            ", the drain's Writeback, names no L3 slot of the node's " +
+                                            std::to_string(c.l3_slots) + " (l3_slot): it would write without the slot's credit");
+        }
+        const std::string n = "node" + std::to_string(c.node);
+        l3_ = &sim.add<MeshSlots>(n + ".l3", kpu,
+                                  MeshSlots::Config{c.node, c.l3_slots, c.l3_slot_bytes, kSends + 1, c.l3_banks, c.l3_bank_ports});
+        static const char* side[] = {"N", "E", "S", "W"};
+        for (std::uint32_t k = 0; k < kSends; ++k) {
+            if (!c.sides[k]) {
+                if (!p.sends[k].empty())
+                    throw std::invalid_argument("cycle::L3Node " + n + ": sends on side " + side[k] + ", which has no link");
+                continue;
+            }
+            rx_[k] = &sim.add<ReceivePort>(n + ".rx_" + side[k], kpu, *l3_, k);
+            tx_[k] = &sim.add<SendMover>(n + ".bm_" + side[k], kpu, *l3_, k, p.sends[k], p.send_credits[k], c.node);
+        }
+        l2_ = &sim.add<L2>(n + ".l2", l2d, c.l2, p.l2);
+        static const char* role[] = {"a", "b", "x", "c"};
+        for (std::uint32_t k = 0; k <= kFeeds; ++k) {
+            const NodeMover m = static_cast<NodeMover>(kSends + k);
+            BlockMover::Config b{c.l2.slots, c.l2.rows_per_slot, c.l2.row_bytes, c.mover_bytes, 2, 8};
+            b.port = l2_port(m);
+            bm_[k] = &sim.add<BlockMover>(n + ".bm_" + role[k], kpu, b, p.l2);
+            MoverPort::Config pc;
+            pc.read_port = l3_read_port(m);
+            if (m == NodeMover::C) pc.write_port = kSends;
+            pc.source = c.node;
+            pc.bus_bytes = c.mover_bytes;
+            port_[k] = &sim.add<MoverPort>(n + ".l3." + role[k], kpu, *l3_, pc, p.l3_reads[k], p.l3_writes[k]);
+            const std::string w = n + "." + role[k];
+            auto& l3_reads = sim.link<L3RowRead>(w + " l3 reads", *bm_[k], *port_[k], 2);
+            auto& l3_data = sim.link<Beat>(w + " l3 data", *port_[k], *bm_[k], 2);
+            auto& l3_writes = sim.link<Beat>(w + " l3 writes", *bm_[k], *port_[k], 2);
+            auto& w2 = sim.crossing<L2RowWrite>(w + " l2 writes", *bm_[k], *l2_, 4);
+            auto& r2 = sim.crossing<L2RowRead>(w + " l2 reads", *bm_[k], *l2_, 4);
+            auto& d2 = sim.crossing<L2RowData>(w + " l2 data", *l2_, *bm_[k], 4);
+            auto& cr = sim.crossing<SlotCredit>(w + " l2 credits", *l2_, *bm_[k], c.l2.slots, 2, 2);
+            bm_[k]->connect(l3_reads, l3_data, l3_writes, w2, r2, d2, cr);
+            l2_->connect_mover(l2_port(m), w2, r2, d2, cr);
+            Link<SlotCredit>* l3_credits = nullptr;
+            if (m == NodeMover::C) {
+                // The drain holds at the start the credits of the L3 slots it is the first to fill.
+                std::vector<bool> held(c.l3_slots, false);
+                for (const MoverPort::Write& x : p.l3_writes[k]) held.at(x.slot) = true;
+                l3_credits = &sim.link<SlotCredit>(w + " l3 credits", *port_[k], *bm_[k], c.l3_slots);
+                bm_[k]->connect_l3_credits(*l3_credits, held);
+            }
+            port_[k]->connect(&l3_reads, &l3_data, &l3_writes, l3_credits);
+        }
+        std::vector<BlockMover*> movers(bm_.begin(), bm_.end());
+        L2* l2 = l2_;
+        sim.add_invariant(n + " l2 slot credits", [movers, l2] { check_l2_slot_credits(movers, *l2); });
+    }
+
+    [[nodiscard]] MeshSlots& l3() const { return *l3_; }
+    [[nodiscard]] L2& l2() const { return *l2_; }
+    [[nodiscard]] ReceivePort& rx(std::uint32_t side) const { return *checked(rx_.at(side), side); }
+    [[nodiscard]] SendMover& tx(std::uint32_t side) const { return *checked(tx_.at(side), side); }
+    [[nodiscard]] BlockMover& mover(NodeMover m) const { return *bm_.at(l2_port(m)); }
+    [[nodiscard]] MoverPort& port(NodeMover m) const { return *port_.at(l2_port(m)); }
+    [[nodiscard]] const NodeConfig& config() const { return cfg_; }
+
+private:
+    template <class T>
+    T* checked(T* x, std::uint32_t side) const {
+        if (!x) throw std::logic_error("cycle::L3Node node" + std::to_string(cfg_.node) + ": side " + std::to_string(side) +
+                                       " has no link");
+        return x;
+    }
+    NodeConfig cfg_;
+    MeshSlots* l3_ = nullptr;
+    L2* l2_ = nullptr;
+    std::array<ReceivePort*, kSends> rx_{};
+    std::array<SendMover*, kSends> tx_{};
+    std::array<BlockMover*, kFeeds + 1> bm_{};
+    std::array<MoverPort*, kFeeds + 1> port_{};
+};
+
+}  // namespace sw::kpu::cycle

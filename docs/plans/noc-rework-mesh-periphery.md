@@ -252,8 +252,12 @@ until the last step.
    - **2b, the L2's four ports.** `cycle/compute/l2.hpp` gains one port per BlockMover and a concurrency
      manager that serializes only bank conflicts, counted per bank. The single-tile system keeps one port,
      with the same timing.
-   - **2c, the node.** `cycle/mesh/l3_node.hpp` assembles the receive ports, the four send movers and the
-     four feed/drain BlockMovers (through their L3 read ports) and the compute tile, from `cluster`.
+   - **2c, the node.** `cycle/mesh/l3_node.hpp` assembles the node from `cluster`: its L3, the receive
+     ports, the four send movers, the four feed/drain BlockMovers, and the four-port L2.
+     - Each BlockMover reaches the L3 through its own `MoverPort` (`cycle/mesh/mover_port.hpp`): a feed
+       reads on its read port, and the drain writes on its write port and takes the slot's credit back.
+     - The compute tile's Streamer, array and Combiner join the node in step 5, with the first program
+       that computes. A level-2 program's feeds and drains are what 2c moves.
 3. **The periphery ring and the memory-controller domain.**
    - **New file:** `cycle/periphery/periphery_ring.hpp`, with the data ring, the credit ring, the bubble
      rule ported from `noc_hub.hpp`, and the edge-port crossings.
