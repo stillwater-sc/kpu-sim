@@ -68,6 +68,9 @@ struct L2Action {
     // A Writeback into an L3 tile's slot (#548, the join): the slot whose credit it waits for, when
     // the BlockMover is connected to the L3 tile's credits (block_mover.hpp). None: no L3 credit.
     std::optional<std::uint32_t> l3_slot;
+    // The BlockMover port that runs a Move or a Writeback (#618, decision 5: one L2 port per
+    // BlockMover; on a DMM node, feeds a, b, x and the drain). A single-tile system has one: 0.
+    std::uint32_t mover = 0;
 
     // A dense tile's bytes in L3: its elements, then zeros to whole 64-byte beats. Wide: a shape
     // whose bytes pass 32 bits is refused by its size, never wrapped (validate_l2_program).
@@ -216,6 +219,14 @@ inline void validate_l2_program(const L2Program& p, std::uint32_t slots, std::ui
 
 // A producer: it fills a slot (FREE -> OWNED -> READY).
 inline bool is_producer(L2Action::Kind k) { return k == L2Action::Kind::Move || k == L2Action::Kind::Result; }
+
+// Whether slot `slot`'s credit is BlockMover port `mover`'s at the start: its first producer is a
+// Move that port runs. A slot no action produces into is port 0's, as the one-mover rule had it.
+inline bool mover_holds_at_start(const L2Program& p, std::uint32_t slot, std::uint32_t mover) {
+    for (const L2Action& a : p)
+        if (a.slot == slot && is_producer(a.kind)) return a.kind == L2Action::Kind::Move && a.mover == mover;
+    return mover == 0;
+}
 
 // Whether slot `slot`'s credit is the Streamer's at the start: its first producer is a Result.
 inline bool streamer_holds_at_start(const L2Program& p, std::uint32_t slot) {

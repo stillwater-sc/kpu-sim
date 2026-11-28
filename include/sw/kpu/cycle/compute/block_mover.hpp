@@ -6,8 +6,12 @@
 // writeback, L2 -> L3. It executes the program's Moves and Writebacks (l2_program.hpp) in order, one
 // at a time.
 //
-// A MOVE waits for its slot's credit (the BlockMover holds every slot's at the start but those whose
-// first producer is a Result, the Streamer's; a Release returns one), spends it, and then, each clock:
+// ONE L2 PORT EACH (#618, decision 5). A BlockMover is the L2's port `port`: it runs the program's
+// Moves and Writebacks whose `mover` is its port, in order, and holds at the start the credits of the
+// slots whose first producer is one of its Moves. A single-tile system has one, port 0.
+//
+// A MOVE waits for its slot's credit (the BlockMover holds its slots' at the start; a Release returns
+// one), spends it, and then, each clock:
 //   - asks L3 for its next row (row k at l3_address + k * l3_pitch: the stride), while it has a row
 //     buffer free and the request link a credit;
 //   - takes one beat of `bus_bytes` from L3 into the row it belongs to (one beat a clock: the bus
@@ -70,6 +74,7 @@ public:
         std::uint32_t bus_bytes = 64;      // one beat a clock
         std::uint32_t row_buffers = 2;     // rows assembled or held at once
         std::uint32_t read_window = 8;     // a Writeback's rows requested from L2, not yet sent on to L3
+        std::uint32_t port = 0;            // its L2 port (#618): it runs the Moves and Writebacks naming it
     };
 
     BlockMover(std::string name, Domain& d, Config cfg, const L2Program& program)
@@ -102,8 +107,10 @@ public:
         }
         program_ = program;
         for (std::size_t i = 0; i < program.size(); ++i)
-            if (program[i].kind == L2Action::Kind::Move || program[i].kind == L2Action::Kind::Writeback)
-                actions_.push_back({i, program[i]});   // the Feeds are the Streamer's, the Releases the L2's
+            if ((program[i].kind == L2Action::Kind::Move || program[i].kind == L2Action::Kind::Writeback) &&
+                program[i].mover == cfg.port)
+                actions_.push_back({i, program[i]});   // the Feeds are the Streamer's, the Releases the L2's,
+                                                       // and the other ports' Moves their BlockMovers'
         clear();
     }
 
@@ -468,7 +475,7 @@ private:
 
     void clear() {
         held_.assign(config_.slots, true);
-        for (std::uint32_t s = 0; s < config_.slots; ++s) held_[s] = !streamer_holds_at_start(program_, s);
+        for (std::uint32_t s = 0; s < config_.slots; ++s) held_[s] = mover_holds_at_start(program_, s, config_.port);
         head_ = 0;
         started_ = false;
         requested_ = done_ = 0;
@@ -513,6 +520,23 @@ inline void check_l2_slot_credits(const BlockMover& bm, const L2& l2) {
             throw std::logic_error("check_l2_slot_credits: " + bm.name() + " holds slot " + std::to_string(s) +
                                    "'s credit while " + l2.name() + "'s slot is " +
                                    sw::kpu::timing::SlotPool::name(l2.state(s)));
+}
+
+// The same over an L2's BlockMover ports (#618): each slot's credit is with at most one of them, and
+// with none while the slot is live.
+inline void check_l2_slot_credits(const std::vector<BlockMover*>& bms, const L2& l2) {
+    for (const BlockMover* bm : bms) check_l2_slot_credits(*bm, l2);
+    for (std::uint32_t s = 0; s < l2.config().slots; ++s) {
+        std::string holders;
+        int n = 0;
+        for (const BlockMover* bm : bms)
+            if (bm->holds(s)) {
+                holders += (n++ ? ", " : "") + bm->name();
+            }
+        if (n > 1)
+            throw std::logic_error("check_l2_slot_credits: slot " + std::to_string(s) + "'s credit is held by " +
+                                   holders + ": a credit has one holder");
+    }
 }
 
 }  // namespace sw::kpu::cycle

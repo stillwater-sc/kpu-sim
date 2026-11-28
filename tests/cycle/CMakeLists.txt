@@ -75,6 +75,15 @@ set_target_properties(test_cycle_l2_bm PROPERTIES FOLDER "Tests/Cycle")
 add_test(NAME test_cycle_l2_bm COMMAND test_cycle_l2_bm)
 set_tests_properties(test_cycle_l2_bm PROPERTIES LABELS "cycle;l2;blockmover;compute;v0.10")
 
+# #618 step 2b: the L2's BlockMover ports and their concurrency manager.
+add_executable(test_cycle_l2_ports test_cycle_l2_ports.cpp)
+target_link_libraries(test_cycle_l2_ports PRIVATE Catch2::Catch2WithMain)
+target_include_directories(test_cycle_l2_ports PRIVATE ${CMAKE_SOURCE_DIR}/include)
+kpu_set_target_options(test_cycle_l2_ports)
+set_target_properties(test_cycle_l2_ports PROPERTIES FOLDER "Tests/Cycle")
+add_test(NAME test_cycle_l2_ports COMMAND test_cycle_l2_ports)
+set_tests_properties(test_cycle_l2_ports PROPERTIES LABELS "cycle;l2;blockmover;compute;v0.10")
+
 add_executable(test_cycle_streamer test_cycle_streamer.cpp)
 target_link_libraries(test_cycle_streamer PRIVATE Catch2::Catch2WithMain)
 target_include_directories(test_cycle_streamer PRIVATE ${CMAKE_SOURCE_DIR}/include)
