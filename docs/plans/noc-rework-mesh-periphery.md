@@ -348,3 +348,7 @@ python3 tools/trace/mflow_check.py build/<dmm run>.mflow --summary   # exit 0
    - **The L3** has the same: a read arbiter with one port per mover running a CSP that reads the L3 and
      pushes on. Its bank concurrency lets the A, B, C and D tiles be read at once, and only a bank
      conflict serializes them.
+6. **The decks' BlockMovers move 64 bytes a clock,** the L3's beat. The decks had declared 128, but the L3
+   serves one 64-byte beat per bank port per clock, and a mover's port keeps one request in flight, so a
+   128-byte mover was held to 64. The cycle core still takes a wider declared bus (whole 64-byte beats
+   dividing the L2's row) and splits it into L3 accesses.
