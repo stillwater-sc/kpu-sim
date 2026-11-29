@@ -1644,6 +1644,23 @@ def result(m, T):
 
 
 def main(argv=None):
+    # A version 7 record of a level-2 (dcsp) program has its own checks (dflow_level2_check.py,
+    # docs/plans/dflow-v7-level2.md); a level-1 program's record stays at version 6 or below.
+    argv = sys.argv[1:] if argv is None else argv
+    bundle = next((a for a in argv if not a.startswith("-")), None)
+    if bundle is not None:
+        try:
+            peek = json.loads((Path(bundle) / "manifest.json").read_text())
+        except (OSError, ValueError):
+            peek = {}
+        if peek.get("version") == 7:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import dflow_level2_check
+            if not dflow_level2_check.is_level2(peek):
+                print(f"dflow_check: cannot read {bundle}: version 7 is a level-2 (dcsp) program's; "
+                      "a level-1 program's record is version 6", file=sys.stderr)
+                return 2
+            return dflow_level2_check.main(argv)
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("bundle")
     ap.add_argument("--json", action="store_true", help="machine-readable report")

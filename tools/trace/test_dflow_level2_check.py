@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Self-test for dflow_level2_check.py: the valid fixture passes, and each check fires on a copy broken
+for it (exit 1), and an unreadable copy exits 2.
+
+    test_dflow_level2_check.py <fixture bundle>
+"""
+
+import json
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+CHECK = HERE / "dflow_check.py"
+
+
+def run(bundle, *extra):
+    p = subprocess.run([sys.executable, str(CHECK), str(bundle), *extra], capture_output=True, text=True)
+    return p.returncode, p.stdout + p.stderr
+
+
+def patch_event(bundle, col, row, value):
+    """Overwrite one event's cell in events.bin."""
+    m = json.loads((bundle / "manifest.json").read_text())
+    t = m["tables"]["events"]
+    c = next(c for c in t["columns"] if c["name"] == col)
+    fmt, size = {"u8": ("<B", 1), "u32": ("<I", 4), "u64": ("<Q", 8)}[c["dtype"]]
+    p = bundle / t["file"]
+    b = bytearray(p.read_bytes())
+    b[c["offset"] + row * size: c["offset"] + (row + 1) * size] = struct.pack(fmt, value)
+    p.write_bytes(bytes(b))
+
+
+def patch_manifest(bundle, f):
+    m = json.loads((bundle / "manifest.json").read_text())
+    f(m)
+    (bundle / "manifest.json").write_text(json.dumps(m))
+
+
+def main():
+    fixture = Path(sys.argv[1])
+    failures = []
+    code, out = run(fixture)
+    if code != 0:
+        failures.append(f"the fixture fails: {out}")
+    # Each case: a broken copy and the check that must fire.
+    cases = [
+        ("M7", lambda b: patch_manifest(b, lambda m: m["layers"].pop())),
+        ("E1", lambda b: patch_event(b, "lane", 0, 99)),
+        ("E1", lambda b: patch_event(b, "dst", 4, 2)),            # a MESH hop into L2
+        ("E2", lambda b: (patch_event(b, "row", 3, 0), patch_event(b, "cycle", 3, 5000), patch_event(b, "end", 3, 6000))),
+        ("E3", lambda b: patch_event(b, "parent", 1, 4)),         # an INDEX under a MESH
+        ("T", lambda b: patch_event(b, "end", 7, 10 ** 9)),
+        ("E5", lambda b: patch_event(b, "action", 4, 0)),         # a MESH joined to a load
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        for i, (inv, broke) in enumerate(cases):
+            b = Path(tmp) / f"case{i}"
+            shutil.copytree(fixture, b)
+            broke(b)
+            code, out = run(b)
+            if code != 1 or f"FAIL {inv}" not in out:
+                failures.append(f"case {i} ({inv}): exit {code}, {out.strip()[-300:]}")
+        # E6: a structure record that lacks one lane's block, and one whose block runs a kind it cannot.
+        s = Path(tmp) / "structure.json"
+        blocks = [{"id": "d/mc[0]/dma[0]", "kind": "dma_engine"}, {"id": "d/l3[0]/bm[1]", "kind": "block_mover"},
+                  {"id": "d/l3[1]/bm[4]", "kind": "block_mover"}, {"id": "d/cf[1]/streamer", "kind": "streamer"},
+                  {"id": "d/cf[1]/combiner", "kind": "combiner"}]
+        s.write_text(json.dumps({"blocks": blocks}))
+        code, out = run(fixture, "--structure", str(s))
+        if code != 0:
+            failures.append(f"the fixture fails E6 with its structure: {out}")
+        s.write_text(json.dumps({"blocks": blocks[:-1]}))
+        code, out = run(fixture, "--structure", str(s))
+        if code != 1 or "FAIL E6" not in out:
+            failures.append(f"E6 (missing block): exit {code}")
+        blocks[3]["kind"] = "combiner"
+        s.write_text(json.dumps({"blocks": blocks}))
+        code, out = run(fixture, "--structure", str(s))
+        if code != 1 or "FAIL E6" not in out:
+            failures.append(f"E6 (a streamer's VECTOR on a combiner): exit {code}")
+        # Unreadable: no events table.
+        b = Path(tmp) / "unreadable"
+        shutil.copytree(fixture, b)
+        patch_manifest(b, lambda m: m["tables"].pop("events"))
+        code, out = run(b)
+        if code != 2:
+            failures.append(f"unreadable: exit {code}")
+    for f in failures:
+        print("FAIL", f)
+    print("OK" if not failures else "FAILED")
+    return 0 if not failures else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
