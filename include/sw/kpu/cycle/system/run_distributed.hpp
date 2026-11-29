@@ -512,11 +512,13 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
     // Each engine has its own DRAM channel (dmm_machine.hpp): a stored inout tile one engine writes and
     // another reads back would be read from the other's channel, as it was before the store.
     {
-        std::map<std::string, std::set<std::uint32_t>> stored_by, loaded_by;
+        std::map<std::string, std::set<std::uint32_t>> stored_by, loaded_by, scattered_by;
         for (const dist::Process2& pr : p.processes)
             for (std::size_t ai : pr.actions) {
                 const Action2& a = p.actions[ai];
                 if (a.kind != Action2::Kind::Load && a.kind != Action2::Kind::Store) continue;
+                if (a.kind == Action2::Kind::Store && !a.rows.empty())
+                    scattered_by[a.rows].insert(engine_of(pr.id.mc, pr.id.engine));   // any table, inout or out
                 // A gather or scatter moves its table's rows: the table is what the DRAM holds, keyed whole
                 // (its rows are run-time data, so any two of them may be the same).
                 const std::string key = a.rows.empty() ? a.tile.to_string() : a.rows;
@@ -524,6 +526,12 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                 const std::uint32_t g = engine_of(pr.id.mc, pr.id.engine);
                 (a.kind == Action2::Kind::Store ? stored_by : loaded_by)[key].insert(g);
             }
+        // Two engines scattering into one table: their rows are run-time data, so they may overlap, and
+        // each writes its own channel, so a shared row would not be the one L-B wrote last.
+        for (const auto& [t, by] : scattered_by)
+            if (by.size() > 1)
+                return refuse(t + " is scattered into by " + std::to_string(by.size()) + " DMA engines: each has a DRAM "
+                              "channel of its own, and the rows they write may overlap, so no one channel holds the table");
         for (const auto& [t, by] : stored_by) {
             const auto l = loaded_by.find(t);
             if (l == loaded_by.end()) continue;

@@ -516,6 +516,34 @@ program twoeng machine mesh(2x2) {
 }
 )";
 
+// dma[0, 0] and dma[0, 1] both scatter into the out table W.
+const char* kTwoEnginesScatter = R"(dcsp 1
+program twoscatter machine mesh(2x2) {
+  tensor X[32,16] int32 tile 16x16 in;
+  vector jdx[32] int32 tile 16 in;
+  tensor W[32,16] int32 tile 16x16 out;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0, 1;
+  channel st0 : bm.N[0] -> dma[0, 0] credits 2;
+  channel st1 : bm.W[0] -> dma[0, 1] credits 2;
+
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:0 reads 1 via in0;
+    load X[1,0] to l3[0]:1 reads 1 via in0;
+    store X[0,0] scatter W by jdx via st0;
+  }
+  process dma[0, 1] {
+    store X[1,0] scatter W by jdx via st1;
+  }
+  process bm.N[0] {
+    push X[0,0] from l3[0]:0 to dma[0, 0] via st0;
+  }
+  process bm.W[0] {
+    push X[1,0] from l3[0]:1 to dma[0, 1] via st1;
+  }
+}
+)";
+
 const char* kAccIntoColumns = R"(dcsp 1
 program acccols machine mesh(1x1) {
   tensor X[16,16] int32 tile 16x16 in;
@@ -671,6 +699,9 @@ TEST_CASE("run_distributed: an inout table scattered by one engine and gathered 
     const dist::DistributedProgram p = dist::lang::parse_distributed(kGatherScatterTwoEngines);
     CHECK_THROWS_WITH(plan_distributed(p, d, in_order(p)),
                       ContainsSubstring("E is stored by one DMA engine and loaded by another"));
+    // And two engines scattering into one table, with no gather of it (CodeRabbit, outside the diff).
+    const dist::DistributedProgram two = dist::lang::parse_distributed(kTwoEnginesScatter);
+    CHECK_THROWS_WITH(plan_distributed(two, d, in_order(two)), ContainsSubstring("W is scattered into by 2 DMA engines"));
 }
 
 TEST_CASE("run_distributed: the same program twice gives the same run", "[cycle][dmm][run]") {
