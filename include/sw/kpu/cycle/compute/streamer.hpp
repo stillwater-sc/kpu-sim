@@ -104,6 +104,7 @@ struct StreamerCommand {
         bool fp32 = false;              // the elements' number system: fp32, else int32 (with wrap)
         std::uint32_t in_cols = 0;      // a rowsum's operand row, in words (0: k)
         bool before = false, after = false;   // a box filter's halo: before the centre (w / n), after (e / s)
+        bool b_is_a = false;            // an add of a tile with itself (P4's G + G): A streamed once, b.lanes 0
     };
     std::optional<Vector> vector = std::nullopt;
 };
@@ -427,7 +428,9 @@ private:
                 using VOp = StreamerCommand::Vector::Op;
                 const VOp op = c.vector->op;
                 const bool box = op == VOp::BoxH || op == VOp::BoxV;
-                const bool binary = op == VOp::Add || (box && (c.vector->before || c.vector->after));
+                if (c.vector->b_is_a && op != VOp::Add)
+                    throw std::invalid_argument(at + ": only an add reads its one operand as both A and B");
+                const bool binary = (op == VOp::Add && !c.vector->b_is_a) || (box && (c.vector->before || c.vector->after));
                 const std::uint32_t b_lanes = op == VOp::BoxV ? 1 : c.a.lanes;   // a vertical halo: its edge row
                 const auto rows_ok = [&](const StreamerCommand::Operand& o) {
                     return o.lanes > 0 && o.slot < config_.slots && std::uint64_t(o.row) + o.lanes <= config_.rows_per_slot;

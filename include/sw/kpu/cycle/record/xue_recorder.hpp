@@ -11,11 +11,15 @@
 // row: the counts of every edge in it, exactly. finish() closes the last bin, builds the pyramid,
 // and returns the record.
 //
+// It only reads the counters: a run with it and without it is the same run (I2), and each resource's
+// bins sum to its run totals (I3). One recorder at a time: the simulator has one step hook, and a second
+// recorder is refused. A Simulator::reset() while it records is refused at the next step (a record never
+// mixes two runs' counts). Domains must have distinct names, which the record keys them by.
+//
 // STATE RUNS (step 3a): with Options::states, it also takes the simulator's cycle hook and keeps each
 // component's state as runs (xue_record.hpp), only inside [from_ps, to_ps) when given (§8 Q4).
 //
-// It only reads the counters and the states: a run with it and without it is the same run (I2), each
-// resource's bins sum to its run totals (I3), and its runs tile its cycles.
+// With states, its runs tile each component's cycles.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -49,6 +53,10 @@ public:
     XueRecorder(Simulator& sim, Picoseconds bin_ps, Options o = {}) : sim_(&sim), bin_(bin_ps), opt_(o) {
         if (bin_ps == 0) throw std::invalid_argument("cycle::XueRecorder: bins must be at least 1 ps");
         if (o.to_ps && o.to_ps <= o.from_ps) throw std::invalid_argument("cycle::XueRecorder: an empty state window");
+        if (sim.has_step_hook())
+            throw std::invalid_argument("cycle::XueRecorder: the simulator's step hook is taken (one recorder at a time)");
+        if (o.states && sim.has_cycle_hook())
+            throw std::invalid_argument("cycle::XueRecorder: the simulator's cycle hook is taken (one recorder at a time)");
         sim.set_step_hook([this](Picoseconds t) { on_step(t); });
         if (o.states)
             sim.set_cycle_hook([this](const Component& x, State s, Stall c, Picoseconds from, Picoseconds to) {
@@ -92,6 +100,10 @@ public:
 private:
     void on_step(Picoseconds t) {
         if (!started_) start();
+        if (t < last_t_)
+            throw std::logic_error("cycle::XueRecorder: the simulator was reset while it recorded (a step at " +
+                                   std::to_string(t) + " ps after one at " + std::to_string(last_t_) + ")");
+        last_t_ = t;
         const std::uint64_t b = t / bin_;
         if (b != current_) {
             cut(current_);
@@ -123,6 +135,9 @@ private:
         for (std::size_t s = 0; s < kStallCauses; ++s) rec_.stall_names.push_back(to_string(static_cast<Stall>(s)));
         std::map<std::string, std::uint32_t> domain;
         sim_->for_each_domain([&](const std::string& name, double period_ps, Cycle) {
+            if (domain.count(name))
+                throw std::invalid_argument("cycle::XueRecorder: two clock domains named " + name +
+                                            "; the record keys domains by name");
             domain[name] = static_cast<std::uint32_t>(rec_.domains.size());
             rec_.domains.push_back({name, period_ps});
         });
@@ -171,6 +186,7 @@ private:
     std::map<std::uint32_t, program::record::XueRecord::StateRun> open_;  // each component's current run
     bool started_ = false;
     std::uint64_t current_ = 0;
+    Picoseconds last_t_ = 0;
     std::vector<const Counters*> counted_;   // each resource's live counts
     std::vector<Counters> last_;             // each resource's counts at the current bin's start
     program::record::XueRecord rec_;

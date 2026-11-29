@@ -28,6 +28,7 @@
 #include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
 #include <sw/kpu/program/csp/gen/distributed_reduction.hpp>
 #include <sw/kpu/program/csp/gen/distributed_append.hpp>
+#include <sw/kpu/program/csp/gen/distributed_gather.hpp>
 #include <sw/kpu/program/csp/gen/distributed_transpose.hpp>
 #include <sw/kpu/program/csp/gen/distributed_window.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
@@ -125,6 +126,28 @@ TEST_CASE("run_distributed: P2's box filter, its passes on the Combiner with one
     const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 4));
     INFO(report(r));
     REQUIRE(r.ok);
+}
+
+TEST_CASE("run_distributed: P4's gather and scatter, the indices read by the DMA engines", "[cycle][dmm][run][gather]") {
+    // Each mesh row's DMA engine gathers G's rows from the table E by idx, the nodes add G + G on their
+    // Combiners, and the engine scatters Z's rows into W by jdx (a permutation: out_rows == m).
+    const auto [name, m] = GENERATE(std::make_pair(std::string("kpu_dmm_1x1.json"), Dim{32}),
+                                    std::make_pair(std::string("kpu_dmm_2x2.json"), Dim{32}),
+                                    std::make_pair(std::string("kpu_dmm_4x4.json"), Dim{64}));
+    CAPTURE(name, m);
+    const DeviceSpecification d = deck(name);
+    const dist::DistributedProgram p = dist::gen::generate_distributed_gather({m, 16, 2 * m, m, 16}, d);
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 3));
+    INFO(report(r));
+    REQUIRE(r.ok);
+}
+
+TEST_CASE("run_distributed: a gather of rows smaller than a burst is refused, naming it", "[cycle][dmm][run][gather]") {
+    // Rows of 8 fp32 are 32 bytes: the DMA engine moves whole 64-byte bursts so far (plan Q3).
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const dist::DistributedProgram p = dist::gen::generate_distributed_gather({16, 8, 32, 16, 8}, d);
+    CHECK_THAT(unsupported(p, d), ContainsSubstring("rows of 32 bytes at column byte 0 of E: the DMA engine moves rows "
+                                                    "of whole 64-byte bursts on burst boundaries so far"));
 }
 
 TEST_CASE("run_distributed: P1's GEMM on every node's PE array gives L-B's C, word for word", "[cycle][dmm][run][gemm]") {
@@ -438,6 +461,89 @@ program twice machine mesh(1x1) {
 )";
 
 // A transpose reads X's residency by its columns; a sum then accumulates into that same slot.
+// Y = sum(X), then add(X, X) merged into it: Y = X + (X + X), the add of a tile with itself under a merge.
+const char* kAddSelfAcc = R"(dcsp 1
+program addself machine mesh(1x1) {
+  tensor X[16,16] int32 tile 16x16 in;
+  tensor Y[16,16] int32 tile 16x16 out;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0;
+  channel fa0 : bm.a[0] -> l2[0] slots 0;
+  channel cc0 : cf[0] -> l2[0] slots 1;
+  channel dc0 : bm.c[0] -> l3[0] slots 4;
+  channel st0 : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:0 reads 1 via in0;
+    store Y[0,0] via st0;
+  }
+  process bm.a[0] {
+    feed X[0,0] from l3[0]:0 to l2[0]:0 reads 3 via fa0;
+  }
+  process cf[0] {
+    call sum(l2[0]:0) to Y[0,0] at l2[0]:1 merges 1 reads 1 via cc0;
+    call add(l2[0]:0, l2[0]:0) acc l2[0]:1;
+  }
+  process bm.c[0] {
+    drain Y[0,0] from l2[0]:1 to l3[0]:4 reads 1 via dc0;
+  }
+  process bm.N[0] {
+    push Y[0,0] from l3[0]:4 to dma[0, 0] via st0;
+  }
+}
+)";
+
+// dma[0, 0] gathers G from the inout table E, and dma[0, 1] scatters G back into E: two channels.
+const char* kGatherScatterTwoEngines = R"(dcsp 1
+program twoeng machine mesh(2x2) {
+  tensor E[32,16] int32 tile 16x16 inout;
+  vector idx[16] int32 tile 16 in;
+  vector jdx[16] int32 tile 16 in;
+  tensor G[16,16] int32 tile 16x16 temp;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0;
+  channel st1 : bm.N[0] -> dma[0, 1] credits 2;
+
+  process dma[0, 0] {
+    load G[0,0] gather E by idx to l3[0]:0 reads 1 via in0;
+  }
+  process dma[0, 1] {
+    store G[0,0] scatter E by jdx via st1;
+  }
+  process bm.N[0] {
+    push G[0,0] from l3[0]:0 to dma[0, 1] via st1;
+  }
+}
+)";
+
+// dma[0, 0] and dma[0, 1] both scatter into the out table W.
+const char* kTwoEnginesScatter = R"(dcsp 1
+program twoscatter machine mesh(2x2) {
+  tensor X[32,16] int32 tile 16x16 in;
+  vector jdx[32] int32 tile 16 in;
+  tensor W[32,16] int32 tile 16x16 out;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0, 1;
+  channel st0 : bm.N[0] -> dma[0, 0] credits 2;
+  channel st1 : bm.W[0] -> dma[0, 1] credits 2;
+
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:0 reads 1 via in0;
+    load X[1,0] to l3[0]:1 reads 1 via in0;
+    store X[0,0] scatter W by jdx via st0;
+  }
+  process dma[0, 1] {
+    store X[1,0] scatter W by jdx via st1;
+  }
+  process bm.N[0] {
+    push X[0,0] from l3[0]:0 to dma[0, 0] via st0;
+  }
+  process bm.W[0] {
+    push X[1,0] from l3[0]:1 to dma[0, 1] via st1;
+  }
+}
+)";
+
 const char* kAccIntoColumns = R"(dcsp 1
 program acccols machine mesh(1x1) {
   tensor X[16,16] int32 tile 16x16 in;
@@ -572,6 +678,30 @@ TEST_CASE("run_distributed: an acc box, an acc into columns, one tile stored twi
         }
     REQUIRE(cut);
     CHECK_THAT(unsupported(halo, d2), ContainsSubstring("tiles: its halos make 2"));
+}
+
+TEST_CASE("run_distributed: an add of a tile with itself, merged into a partial, adds it twice", "[cycle][dmm][run][vector]") {
+    // CodeRabbit on #670: the Combiner doubled the merged value, 2 (partial + x), instead of
+    // (partial + x) + x.
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const dist::DistributedProgram p = dist::lang::parse_distributed(kAddSelfAcc);
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 3));
+    INFO(report(r));
+    CHECK(r.ok);
+}
+
+TEST_CASE("run_distributed: an inout table scattered by one engine and gathered by another is refused",
+          "[cycle][dmm][run][gather]") {
+    // CodeRabbit on #670: the cross-engine inout check keyed gathers and scatters on their moved tile, so
+    // a table one engine scatters and another gathers passed it, and the gather read the table as it was
+    // before the scatter. A P4 on the 2x2, its table E made inout and scattered by a second engine.
+    const DeviceSpecification d = deck("kpu_dmm_2x2.json");
+    const dist::DistributedProgram p = dist::lang::parse_distributed(kGatherScatterTwoEngines);
+    CHECK_THROWS_WITH(plan_distributed(p, d, in_order(p)),
+                      ContainsSubstring("E is stored by one DMA engine and loaded by another"));
+    // And two engines scattering into one table, with no gather of it (CodeRabbit, outside the diff).
+    const dist::DistributedProgram two = dist::lang::parse_distributed(kTwoEnginesScatter);
+    CHECK_THROWS_WITH(plan_distributed(two, d, in_order(two)), ContainsSubstring("W is scattered into by 2 DMA engines"));
 }
 
 TEST_CASE("run_distributed: the same program twice gives the same run", "[cycle][dmm][run]") {
