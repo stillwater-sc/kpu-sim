@@ -240,6 +240,98 @@ TEST_CASE("run_distributed: what the PE array cannot read, and a B drained by it
                       ContainsSubstring("a gemm's B by its columns"));
 }
 
+namespace {
+
+// A 16 x 64 A and a 64 x 16 B: one call, K = 64. B's 16 column lanes of 64 bytes fit an L2 slot.
+const char* kLongK = R"(dcsp 1
+program longk machine mesh(1x1) {
+  tensor A[16,64] int8 tile 16x64 in;
+  tensor B[64,16] int8 tile 64x16 in;
+  tensor C[16,16] int32 tile 16x16 out;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fa0 : bm.a[0] -> l2[0] slots 0;
+  channel fb0 : bm.b[0] -> l2[0] slots 1;
+  channel cc0 : cf[0] -> l2[0] slots 2;
+  channel dc0 : bm.c[0] -> l3[0] slots 4;
+  channel st0 : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via in0;
+    load B[0,0] to l3[0]:1 reads 1 via in0;
+    store C[0,0] via st0;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa0;
+  }
+  process bm.b[0] {
+    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb0;
+  }
+  process cf[0] {
+    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc0;
+  }
+  process bm.c[0] {
+    drain C[0,0] from l2[0]:2 to l3[0]:4 reads 1 via dc0;
+  }
+  process bm.N[0] {
+    push C[0,0] from l3[0]:4 to dma[0, 0] via st0;
+  }
+}
+)";
+
+// X fed into slot 1 and drained back to L3 before the gemm reads it as B: bm.c's process comes before
+// cf's, and bm.a's (A, the gemm's other operand) last, so L-B runs the drain first.
+const char* kDrainFirst = R"(dcsp 1
+program drainfirst machine mesh(1x1) {
+  tensor X[16,16] int8 tile 16x16 in;
+  tensor C[16,16] int32 tile 16x16 out;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0;
+  channel fa0 : bm.a[0] -> l2[0] slots 0;
+  channel fb0 : bm.b[0] -> l2[0] slots 1;
+  channel cc0 : cf[0] -> l2[0] slots 2;
+  channel dc0 : bm.c[0] -> l3[0] slots 4, 5;
+  channel st0 : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:0 reads 2 via in0;
+    store C[0,0] via st0;
+  }
+  process bm.b[0] {
+    feed X[0,0] from l3[0]:0 to l2[0]:1 reads 2 via fb0;
+  }
+  process bm.c[0] {
+    drain X[0,0] from l2[0]:1 to l3[0]:5 reads 0 via dc0;
+    drain C[0,0] from l2[0]:2 to l3[0]:4 reads 1 via dc0;
+  }
+  process cf[0] {
+    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc0;
+  }
+  process bm.N[0] {
+    push C[0,0] from l3[0]:4 to dma[0, 0] via st0;
+  }
+  process bm.a[0] {
+    feed X[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa0;
+  }
+}
+)";
+
+}  // namespace
+
+TEST_CASE("run_distributed: a long-K gemm whose B fits by its columns runs", "[cycle][dmm][run][gemm]") {
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const dist::DistributedProgram p = dist::lang::parse_distributed(kLongK);
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 6));
+    INFO(report(r));
+    REQUIRE(r.ok);
+}
+
+TEST_CASE("run_distributed: a drain of a B is refused whichever runs first", "[cycle][dmm][run][gemm]") {
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const dist::DistributedProgram p = dist::lang::parse_distributed(kDrainFirst);
+    CHECK_THROWS_WITH(run_distributed(p, d, dist::distributed_inputs(p, 1)), ContainsSubstring("a gemm's B by its columns"));
+}
+
 TEST_CASE("run_distributed: the same program twice gives the same run", "[cycle][dmm][run]") {
     const DeviceSpecification d = deck("kpu_dmm_2x2.json");
     const dist::DistributedProgram p = dist::gen::generate_distributed_broadcast({32, 16}, d);

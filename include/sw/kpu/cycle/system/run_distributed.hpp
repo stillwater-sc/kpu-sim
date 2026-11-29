@@ -202,6 +202,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             char role = 0;                     // 'A', 'B', or 0: no GEMM reads it
         };
         std::map<std::pair<Dim, std::uint32_t>, Res> res;
+        std::vector<std::pair<std::size_t, std::size_t>> drains;   // (a drain, the Feed of what it drains)
         for (std::size_t ai : order) {
             const Action2& a = p.actions.at(ai);
             if (a.kind == Action2::Kind::Feed) res[{a.to->node, a.to->slot}] = Res{ai, 0};
@@ -227,11 +228,23 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             }
             if (a.kind == Action2::Kind::Drain) {
                 const auto it = res.find({a.from->node, a.from->slot});
-                if (it != res.end() && it->second.feed && L.columns.count(*it->second.feed))
-                    return refuse("a drain of " + a.from->to_string() + ", a gemm's B by its columns: the writeback "
-                                  "would need the transpose undone, which L-CA does not do yet");
+                if (it != res.end() && it->second.feed) drains.push_back({ai, *it->second.feed});
             }
         }
+        // Once every GEMM has said how it reads each residency: a drain of one laid out by columns, even
+        // one L-B ran before the GEMM read it, would write the columns back as rows.
+        for (const auto& [ai, feed] : drains)
+            if (L.columns.count(feed))
+                return refuse("a drain of " + p.actions[ai].from->to_string() + ", a gemm's B by its columns: the "
+                              "writeback would need the transpose undone, which L-CA does not do yet");
+    }
+    // The orientations each operand's L2 residencies use: by rows (a feed read as A or not by a GEMM, a
+    // result, a drain's source), by columns (a feed a GEMM reads as B).
+    std::set<std::string> by_rows, by_columns;
+    for (std::size_t ai = 0; ai < p.actions.size(); ++ai) {
+        const Action2& a = p.actions[ai];
+        if (a.kind == Action2::Kind::Feed) (L.columns.count(ai) ? by_columns : by_rows).insert(a.tile.operand);
+        if (a.kind == Action2::Kind::Call && !a.accumulate) by_rows.insert(a.tile.operand);
     }
 
     // The operands: tiles that fit an L2 slot (a lane a row, or a column for a B), a base in DRAM each.
@@ -239,14 +252,17 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
     for (const dist::Operand2& o : p.operands) {
         const std::uint32_t w = DistributedLayout::width(o.type);
         const Dim cols = o.is_vector ? 1 : o.tile_cols;
-        bool by_column = false;   // any of its residencies laid out by columns
-        for (std::size_t f : L.columns) by_column = by_column || p.actions[f].tile.operand == o.name;
-        const Dim lanes = by_column ? std::max(cols, o.tile_rows) : o.tile_rows;
-        const Dim lane_elems = by_column ? std::max(cols, o.tile_rows) : cols;
-        if (lanes > node_cfg.l2.rows_per_slot || std::uint64_t(lane_elems) * w > node_cfg.l2.row_bytes)
+        // Each orientation its residencies use: a lane a row (rows lanes of cols elements) or a column.
+        const auto fits = [&](Dim lanes, Dim lane_elems) {
+            return lanes <= node_cfg.l2.rows_per_slot && std::uint64_t(lane_elems) * w <= node_cfg.l2.row_bytes;
+        };
+        const auto too_big = [&](const char* how) {
             return refuse("operand " + o.name + "'s " + std::to_string(o.tile_rows) + " x " + std::to_string(cols) +
                           " tile does not fit an L2 slot of " + std::to_string(node_cfg.l2.rows_per_slot) + " rows of " +
-                          std::to_string(node_cfg.l2.row_bytes) + " bytes");
+                          std::to_string(node_cfg.l2.row_bytes) + " bytes, " + how);
+        };
+        if (by_rows.count(o.name) && !fits(o.tile_rows, cols)) return too_big("a lane a row");
+        if (by_columns.count(o.name) && !fits(cols, o.tile_rows)) return too_big("a lane a column");
         const std::uint32_t stride = DistributedLayout::padded(std::uint64_t(o.tile_rows) * cols * w);
         if (stride > L.slot_bytes) return refuse("operand " + o.name + "'s tile is larger than an L3 slot");
         const std::uint64_t span = std::uint64_t(stride) * o.tile_grid_rows() * o.tile_grid_cols();
