@@ -14,7 +14,9 @@
 // It only reads the counters: a run with it and without it is the same run (I2), and each resource's
 // bins sum to its run totals (I3). One recorder at a time: the simulator has one step hook, and a second
 // recorder is refused. A Simulator::reset() while it records is refused at the next step (a record never
-// mixes two runs' counts). Domains must have distinct names, which the record keys them by.
+// mixes two runs' counts). Domains must have distinct names, which the record keys them by. The machine is
+// whole at the first step: a component or link added after it is refused (in the cycle hook, or by
+// finish()), since the recorder indexed and baselined only those it found then.
 //
 // STATE RUNS (step 3a): with Options::states, it also takes the simulator's cycle hook and keeps each
 // component's state as runs (xue_record.hpp), only inside [from_ps, to_ps) when given (§8 Q4).
@@ -75,6 +77,11 @@ public:
     // The record: the last bin closed, the pyramid built. The recorder detaches.
     program::record::XueRecord finish() {
         if (!started_) start();
+        std::size_t now_counted = 0;
+        sim_->for_each_counted([&](const std::string&, const std::string&, bool, const Counters&) { ++now_counted; });
+        if (now_counted != counted_.size())
+            throw std::logic_error("cycle::XueRecorder: " + std::to_string(now_counted - counted_.size()) +
+                                   " components or links were added after recording started; their counts are not in the bins");
         cut(current_);
         rec_.end_ps = sim_->now();
         for (auto& level : rec_.levels)
@@ -115,7 +122,11 @@ private:
     void on_cycle(const Component& x, State s, Stall cause, Picoseconds from, Picoseconds to) {
         if (!started_) start();
         if (from < opt_.from_ps || (opt_.to_ps && from >= opt_.to_ps)) return;
-        const std::uint32_t i = index_.at(&x);
+        const auto at = index_.find(&x);
+        if (at == index_.end())
+            throw std::logic_error("cycle::XueRecorder: component " + x.name() +
+                                   " was added after recording started; the recorder indexes the machine at its first step");
+        const std::uint32_t i = at->second;
         const std::uint8_t st = static_cast<std::uint8_t>(s);
         const std::uint8_t ca = s == State::Stalled ? static_cast<std::uint8_t>(cause) : 0;
         auto it = open_.find(i);

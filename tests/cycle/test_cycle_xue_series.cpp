@@ -318,6 +318,29 @@ TEST_CASE("XUE state runs: a recorder without states leaves another's cycle hook
     std::filesystem::remove_all(dir);
 }
 
+TEST_CASE("XUE series: a component added after recording starts is refused, naming it", "[cycle][xue]") {
+    // CodeRabbit on #672: the cycle hook met a component the recorder never indexed and threw out_of_range.
+    Simulator sim;
+    Domain& a = sim.add_domain(Domain::from_ghz("a", 1.0));
+    sim.add<Ticker>("ta", a);
+    sim.set_deadlock_window(0);
+    {
+        XueRecorder x(sim, 1000, XueRecorder::Options{true});
+        sim.step();
+        sim.add<Ticker>("late", a);
+        CHECK_THROWS_WITH(sim.step(), ContainsSubstring("component late was added after recording started"));
+    }
+    Simulator s2;
+    Domain& b = s2.add_domain(Domain::from_ghz("b", 1.0));
+    s2.add<Ticker>("tb", b);
+    s2.set_deadlock_window(0);
+    XueRecorder y(s2, 1000);   // no states: the bins would miss its counts
+    s2.step();
+    s2.add<Ticker>("late", b);
+    s2.step();
+    CHECK_THROWS_WITH(y.finish(), ContainsSubstring("1 components or links were added after recording started"));
+}
+
 TEST_CASE("XUE state runs: a window keeps exactly the cycles that start in it", "[cycle][xue]") {
     Simulator sim;
     Domain& a = sim.add_domain(Domain::from_ghz("a", 1.0));
