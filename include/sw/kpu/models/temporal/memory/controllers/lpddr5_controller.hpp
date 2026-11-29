@@ -184,6 +184,10 @@ struct Channel {
     DataBusState data_bus_state = DataBusState::IDLE;
     uint64_t data_bus_until = 0;
     bool last_was_write = false;     // For R->W turnaround
+    // Write batching (Config::write_batching; docs/plans/dma-gather-scatter.md §3.6): the mode the
+    // scheduler serves, and the last cycle a read was pending.
+    bool write_mode = false;
+    uint64_t read_pending_at = 0;
     // Across bank groups: tRRD_S between activates, tCCD_S between CAS commands.
     uint64_t last_activate_any = kNever;
     uint64_t last_cas_any = kNever;
@@ -272,6 +276,9 @@ struct Statistics {
     // Turnaround stats
     uint64_t read_to_write_turnarounds = 0;
     uint64_t write_to_read_turnarounds = 0;
+    // Write batching's mode switches: into WRITE mode, by the batch or by idle reads.
+    uint64_t write_mode_by_batch = 0;
+    uint64_t write_mode_by_idle = 0;
 
     // =========================================================================
     // Calibration metrics - separate read/write latencies
@@ -374,6 +381,15 @@ public:
         BurstLength burst_length = BurstLength::BL16;
         uint32_t queue_depth = 32;
         TimingParams timing;
+
+        // Write batching (the user's, 2026-11-29; docs/plans/dma-gather-scatter.md §3.6). The data
+        // bus pays a turnaround each time it switches direction, so writes are batched: READ mode
+        // serves only reads until `write_batch` writes are pending, or no read has been pending for
+        // `read_idle_clocks` cycles (4 bits: 0 to 15) with a write pending; WRITE mode then serves
+        // only writes until none is pending. Off: FR-FCFS over reads and writes alike.
+        bool write_batching = false;
+        uint32_t write_batch = 4;        // 4 to 8
+        uint32_t read_idle_clocks = 0;   // 0 to 15
 
         // Address mapping
         uint32_t row_bits = 16;
@@ -563,6 +579,9 @@ private:
     bool refresh_due(uint8_t channel, uint8_t bank) const;
     // Some pending request hits the row open in this bank (FR-FCFS: hits before precharge).
     bool open_row_hit_pending(uint8_t channel, uint8_t bank) const;
+    // The direction write batching serves on the channel being scheduled (none: both). A pending hit
+    // of the other direction is not served in this mode, so it must not hold a row open.
+    std::optional<RequestType> serving_;
     // A pending hit on the bank's open row that arrived before `than` (a request in pending_queue_).
     bool older_open_row_hit_pending(uint8_t channel, uint8_t bank, const MemoryRequest& than) const;
 

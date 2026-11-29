@@ -178,9 +178,15 @@ struct DeviceSpecification {
     //                       clock domain, at its edge port. Absent = kDefaultControllerGhz, half
     //                       the DRAM clock, the usual controller-to-DRAM ratio
     //                       (controller_ghz()).
+    //   memory.write_batch, memory.read_idle_clocks  the controllers' write batching (the user's,
+    //                       2026-11-29; docs/plans/dma-gather-scatter.md §3.6): reads have priority
+    //                       until write_batch (4 to 8) writes are pending, or no read has been pending
+    //                       for read_idle_clocks (0 to 15) clocks. Absent = 4 and 0.
     struct Memory {
         std::optional<Dim> controllers;
         std::optional<double> controller_ghz;
+        std::optional<Dim> write_batch;
+        std::optional<Dim> read_idle_clocks;
         // One XOR fold of the address map: the low `bits` bits of field `into` are XORed
         // with bits [from_lsb, from_lsb + bits) of field `from`. `from` is never itself
         // folded into, so decode and encode stay inverses (dram_problem() enforces it).
@@ -842,6 +848,11 @@ inline std::string DeploymentSpec::validate() const {
         if (d.memory.controller_ghz && !(std::isfinite(*d.memory.controller_ghz) && *d.memory.controller_ghz > 0))
             return where + ": memory.controller_ghz must be a positive, finite clock (got " +
                    std::to_string(*d.memory.controller_ghz) + ")";
+        if (d.memory.write_batch && (*d.memory.write_batch < 4 || *d.memory.write_batch > 8))
+            return where + ": memory.write_batch is 4 to 8 pending writes (got " + std::to_string(*d.memory.write_batch) + ")";
+        if (d.memory.read_idle_clocks && *d.memory.read_idle_clocks > 15)
+            return where + ": memory.read_idle_clocks is 0 to 15, four bits (got " +
+                   std::to_string(*d.memory.read_idle_clocks) + ")";
         if (d.cpu.harts && *d.cpu.harts == 0) return where + ": cpu.harts declared as zero";
         if (std::string why = mesh_problem(d); !why.empty()) return where + ": " + why;
         if (std::string why = dram_problem(d); !why.empty()) return where + ": " + why;

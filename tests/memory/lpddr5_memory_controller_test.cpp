@@ -16,6 +16,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <sw/kpu/models/temporal/memory/controllers/lpddr5_controller.hpp>
 #include <sw/trace/resource_tracker.hpp>
 #include <sw/trace/trace_exporter.hpp>
@@ -993,4 +994,147 @@ TEST_CASE("A starved request does not close a row an older request still waits o
     INFO(row1_activates << " activates of row 1, " << bank0_precharges << " precharges of bank 0");
     CHECK(row1_activates == 1);    // opened once for the write, never reopened
     CHECK(bank0_precharges == 1);  // closed once, after the write, for the read
+}
+
+// ============================================================================
+// Write batching (docs/plans/dma-gather-scatter.md §3.6, the user's 2026-11-29): READ mode until
+// `write_batch` writes are pending or no read for `read_idle_clocks`; WRITE mode until none is pending.
+// ============================================================================
+
+namespace {
+struct BatchContext : TestContext {
+    BatchContext(bool on, uint32_t batch = 4, uint32_t idle = 0) : TestContext() {
+        config.write_batching = on;
+        config.write_batch = batch;
+        config.read_idle_clocks = idle;
+        mc = std::make_unique<LPDDR5MemoryController>(config);
+    }
+};
+}  // namespace
+
+TEST_CASE("Write batching: the bus turns to writes at most once a batch", "[lpddr5][write_batching]") {
+    // Every request a hit to an open row, a read and a write every 16 cycles. (FR-FCFS alone serves no
+    // write until the reads stop: the read-to-write turnaround, tRTW plus the read's burst, outlasts
+    // the 16 cycles to the next read, which is then ready first and restarts it. The next test shows
+    // that.) With batching, the writes go in batches of four or more: one read-to-write turnaround a
+    // batch.
+    BatchContext ctx(true);
+    for (uint8_t b = 0; b < 8; ++b) REQUIRE(ctx.mc->submit_read(ctx.make_address(b, 10, 63), 64));
+    REQUIRE(ctx.run_until_complete());
+    const uint64_t before = ctx.mc->lpddr5_stats().read_to_write_turnarounds;
+    std::vector<uint8_t> data(64, 0x5A);
+    for (uint32_t i = 0; i < 32; ++i) {
+        REQUIRE(ctx.mc->submit_read(ctx.make_address(i % 4, 10, i), 64));
+        REQUIRE(ctx.mc->submit_write(ctx.make_address(4 + i % 4, 10, i), data.data(), 64));
+        ctx.run_cycles(16);
+    }
+    REQUIRE(ctx.run_until_complete());
+    ctx.check_violations();
+    const uint64_t turnarounds = ctx.mc->lpddr5_stats().read_to_write_turnarounds - before;
+    CAPTURE(turnarounds);
+    CHECK(turnarounds >= 2);                     // the writes did go while reads flowed
+    CHECK(turnarounds <= 32 / 4 + 1);            // once a batch at most
+    CHECK(ctx.mc->lpddr5_stats().write_mode_by_batch + ctx.mc->lpddr5_stats().write_mode_by_idle == turnarounds);
+}
+
+TEST_CASE("Write batching: under steady reads, writes are served in batches, not after every read",
+          "[lpddr5][write_batching]") {
+    // A read every 4 cycles and a write every 16. FR-FCFS issues a write's ACTIVATE only when no CAS is
+    // ready, and a read's always is, so it serves every read before any write; batching serves the
+    // writes once four are pending.
+    uint64_t first_write[2] = {0, 0}, last_read[2] = {0, 0};
+    for (int on = 0; on < 2; ++on) {
+        BatchContext ctx(on == 1);
+        std::vector<uint8_t> data(64, 0x5A);
+        for (uint32_t i = 0; i < 64; ++i) {
+            REQUIRE(ctx.mc->submit_read(ctx.make_address(i % 4, 10, i), 64, [&, on] { last_read[on] = ctx.mc->current_cycle(); }));
+            if (i % 4 == 0)
+                REQUIRE(ctx.mc->submit_write(ctx.make_address(4 + (i / 4) % 4, 10, i / 4), data.data(), 64, [&, on] {
+                    if (!first_write[on]) first_write[on] = ctx.mc->current_cycle();
+                }));
+            ctx.run_cycles(4);
+        }
+        REQUIRE(ctx.run_until_complete());
+        ctx.check_violations();
+        CHECK(ctx.mc->stats().writes == 16);
+    }
+    CAPTURE(first_write[0], last_read[0], first_write[1], last_read[1]);
+    CHECK(first_write[0] > last_read[0]);   // FR-FCFS: the writes wait out every read
+    CHECK(first_write[1] < last_read[1]);   // batching: the first batch goes while reads still flow
+}
+
+TEST_CASE("Write batching: writes wait for the batch, or for the reads to go idle", "[lpddr5][write_batching]") {
+    std::vector<uint8_t> data(64, 0x11);
+    SECTION("three writes wait behind the reads, then go once the reads are idle") {
+        BatchContext ctx(true, 4, 15);
+        std::vector<std::pair<char, uint64_t>> done;   // in completion order
+        for (uint32_t i = 0; i < 3; ++i)
+            REQUIRE(ctx.mc->submit_write(ctx.make_address(4 + i, 20, 0), data.data(), 64, [&done, &ctx] {
+                done.push_back({'W', ctx.mc->current_cycle()});
+            }));
+        for (uint32_t i = 0; i < 8; ++i)
+            REQUIRE(ctx.mc->submit_read(ctx.make_address(i % 4, 20, i), 64, [&done, &ctx] {
+                done.push_back({'R', ctx.mc->current_cycle()});
+            }));
+        REQUIRE(ctx.run_until_complete());
+        ctx.check_violations();
+        REQUIRE(done.size() == 11);
+        for (std::size_t k = 0; k < 8; ++k) CHECK(done[k].first == 'R');
+        CHECK(ctx.mc->lpddr5_stats().write_mode_by_idle == 1);
+        CHECK(ctx.mc->lpddr5_stats().write_mode_by_batch == 0);
+    }
+    SECTION("four writes are a batch: WRITE mode at once") {
+        BatchContext ctx(true, 4, 15);
+        for (uint32_t i = 0; i < 8; ++i) REQUIRE(ctx.mc->submit_read(ctx.make_address(i % 4, 20, i), 64));
+        for (uint32_t i = 0; i < 4; ++i) REQUIRE(ctx.mc->submit_write(ctx.make_address(4 + i, 20, 0), data.data(), 64));
+        REQUIRE(ctx.run_until_complete());
+        ctx.check_violations();
+        CHECK(ctx.mc->lpddr5_stats().write_mode_by_batch >= 1);
+    }
+}
+
+TEST_CASE("Write batching: a lone write waits read_idle_clocks", "[lpddr5][write_batching]") {
+    std::vector<uint8_t> data(64, 0x22);
+    uint64_t at[2] = {0, 0};
+    const uint32_t idle[2] = {0, 15};
+    for (int k = 0; k < 2; ++k) {
+        BatchContext ctx(true, 4, idle[k]);
+        ctx.run_cycles(2);   // past cycle 0
+        REQUIRE(ctx.mc->submit_write(ctx.make_address(0, 30, 0), data.data(), 64, [&, k] { at[k] = ctx.mc->current_cycle(); }));
+        REQUIRE(ctx.run_until_complete());
+        ctx.check_violations();
+    }
+    CAPTURE(at[0], at[1]);
+    CHECK(at[1] >= at[0] + 13);   // 15 clocks of no reads, less the 2 already idle at the submit
+    CHECK(at[1] <= at[0] + 16);
+}
+
+TEST_CASE("Write batching: a read is not held behind a write hit READ mode does not serve", "[lpddr5][write_batching]") {
+    // Bank 0's row 1 is open, a write to it is pending, and a read wants row 2. In READ mode the write
+    // is not served, so it must not hold row 1 open; with 1 write pending and the read pending, the
+    // mode would never switch, and the read would wait for ever.
+    BatchContext ctx(true, 4, 15);
+    REQUIRE(ctx.mc->submit_read(ctx.make_address(0, 1, 0), 64));
+    REQUIRE(ctx.run_until_complete());
+    std::vector<uint8_t> data(64, 0x33);
+    REQUIRE(ctx.mc->submit_write(ctx.make_address(0, 1, 1), data.data(), 64));
+    const uint64_t submitted = ctx.mc->current_cycle();
+    uint64_t done = 0;
+    REQUIRE(ctx.mc->submit_read(ctx.make_address(0, 2, 0), 64, [&] { done = ctx.mc->current_cycle(); }));
+    REQUIRE(ctx.run_until_complete(20000));
+    ctx.check_violations();
+    // Served at once: a precharge, an activate and the read. Held behind the write, it would wait for
+    // the bank's next refresh to close row 1.
+    CAPTURE(done - submitted);
+    CHECK(done - submitted < 200);
+}
+
+TEST_CASE("Write batching: its settings are bounded", "[lpddr5][write_batching]") {
+    LPDDR5MemoryController::Config c;
+    c.write_batching = true;
+    c.write_batch = 3;
+    CHECK_THROWS_WITH(LPDDR5MemoryController(c), Catch::Matchers::ContainsSubstring("a batch of 4 to 8 writes"));
+    c.write_batch = 4;
+    c.read_idle_clocks = 16;
+    CHECK_THROWS_WITH(LPDDR5MemoryController(c), Catch::Matchers::ContainsSubstring("0 to 15 idle read clocks"));
 }
