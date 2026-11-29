@@ -925,7 +925,11 @@ std::string structure_with_blocks(const std::string& record, const std::vector<S
     }
     if (!rec.contains("blocks") || !rec["blocks"].is_array()) throw FloorplanError("structure: the record has no blocks");
     std::set<std::string> ids;
-    for (const json& b : rec["blocks"]) ids.insert(b.value("id", std::string{}));
+    try {
+        for (const json& b : rec["blocks"]) ids.insert(b.value("id", std::string{}));
+    } catch (const json::exception& e) {
+        throw FloorplanError(std::string("structure: a block's id is not a string: ") + e.what());
+    }
     for (const StructureBlock& b : blocks) {
         if (ids.count(b.id)) throw FloorplanError("structure: block " + b.id + " is already in the record");
         if (!ids.count(b.parent))
@@ -952,9 +956,14 @@ std::vector<StructureBlock> structure_blocks(const std::string& record) {
         throw FloorplanError(std::string("structure: the record is not JSON: ") + e.what());
     }
     std::vector<StructureBlock> out;
-    for (const json& b : rec.value("blocks", json::array()))
-        out.push_back({b.value("id", std::string{}), b.value("kind", std::string{}), b.value("parent", std::string{}),
-                       b.value("label", std::string{}), b.value("clock_domain", std::string{}), b.value("notes", std::string{})});
+    try {
+        for (const json& b : rec.value("blocks", json::array()))
+            out.push_back({b.value("id", std::string{}), b.value("kind", std::string{}), b.value("parent", std::string{}),
+                           b.value("label", std::string{}), b.value("clock_domain", std::string{}),
+                           b.value("notes", std::string{})});
+    } catch (const json::exception& e) {
+        throw FloorplanError(std::string("structure: a block's field is not a string: ") + e.what());
+    }
     return out;
 }
 
