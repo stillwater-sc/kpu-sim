@@ -261,6 +261,7 @@ public:
     [[nodiscard]] const NodeConfig& config() const { return cfg_; }
     [[nodiscard]] PEArray* array() const { return array_; }      // null: a node that does not compute
     [[nodiscard]] Combiner* combiner() const { return combiner_; }
+    [[nodiscard]] Streamer* streamer() const { return st_; }
 
 private:
     template <class T>

@@ -135,6 +135,16 @@ if(KPU_PYTHON3)
                          FIXTURES_REQUIRED machine_structure)
 endif()
 
+# The debug views' transactions at L-CA (docs/plans/debug-server-hierarchy-views.md, step 3b).
+add_executable(test_cycle_machine_transactions test_cycle_machine_transactions.cpp)
+target_link_libraries(test_cycle_machine_transactions PRIVATE Catch2::Catch2WithMain kpu_memory_components kpu_program)
+target_include_directories(test_cycle_machine_transactions PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_compile_definitions(test_cycle_machine_transactions PRIVATE KPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+kpu_set_target_options(test_cycle_machine_transactions)
+set_target_properties(test_cycle_machine_transactions PROPERTIES FOLDER "Tests/Cycle")
+add_test(NAME test_cycle_machine_transactions COMMAND test_cycle_machine_transactions)
+set_tests_properties(test_cycle_machine_transactions PROPERTIES LABELS "cycle;dmm;transactions;v0.10")
+
 # The debug views' XUE series (docs/plans/debug-server-hierarchy-views.md, step 2).
 add_executable(test_cycle_xue_series test_cycle_xue_series.cpp)
 target_link_libraries(test_cycle_xue_series PRIVATE Catch2::Catch2WithMain kpu_memory_components kpu_program)
