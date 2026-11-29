@@ -27,6 +27,7 @@
 #include <sw/kpu/program/csp/gen/distributed_elementwise.hpp>
 #include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
 #include <sw/kpu/program/csp/gen/distributed_reduction.hpp>
+#include <sw/kpu/program/csp/gen/distributed_append.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
@@ -72,6 +73,17 @@ TEST_CASE("run_distributed: P6's add on the Combiner, its operands through the L
     const DeviceSpecification d = deck(name);
     const dist::DistributedProgram p = dist::gen::generate_distributed_add({n, n, 16}, d);
     const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 9));
+    INFO(report(r));
+    REQUIRE(r.ok);
+}
+
+TEST_CASE("run_distributed: P9's append, its window summed on the Combiner and merged in L2", "[cycle][dmm][run][vector]") {
+    const std::string name = GENERATE(std::string("kpu_dmm_1x1.json"), std::string("kpu_dmm_2x2.json"),
+                                      std::string("kpu_dmm_4x4.json"));
+    CAPTURE(name);
+    const DeviceSpecification d = deck(name);
+    const dist::DistributedProgram p = dist::gen::generate_distributed_append({2, 3, 3, 16}, d);
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 2));
     INFO(report(r));
     REQUIRE(r.ok);
 }

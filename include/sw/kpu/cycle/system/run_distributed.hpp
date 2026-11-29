@@ -72,6 +72,11 @@ using sw::kpu::program::TileProgram;
 // Where the runner put each tile, and what each L-B tile is called in the machine.
 struct DistributedLayout {
     std::map<std::string, std::uint64_t> in_base, out_base;   // operand -> its tiles' first byte in DRAM
+    // Where a Store of the operand writes: its own image for an `out`, the input image for an `inout`,
+    // which a later Load reads back (P9's cache: the step stores a position, the next re-reads it).
+    [[nodiscard]] std::uint64_t store_base(const dist::Operand2& o) const {
+        return o.io == "inout" ? in_base.at(o.name) : out_base.at(o.name);
+    }
     std::map<std::string, std::uint32_t> stride;              // operand -> a tile's padded bytes
     std::map<std::string, std::uint64_t> key;                 // a tile's name -> the machine's tile tag
     std::map<std::string, TileCoord> coord;                   // a tile's name -> the tile
@@ -324,7 +329,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                     const std::uint32_t g = engine_of(id.mc, id.engine);
                     const dist::Operand2& o = *p.operand(a.tile.operand);
                     out.program.engines[g].program.push_back(
-                        l3_store(0, L.out_base[o.name] + L.index(o, a.tile) * L.stride[o.name], bytes_of(a.tile)));
+                        l3_store(0, L.store_base(o) + L.index(o, a.tile) * L.stride[o.name], bytes_of(a.tile)));
                     // Its channel's sender, whose beats the engine's port gives this Store.
                     const dist::ProcessId& from = p.channels.at(a.channel).from;
                     out.program.engines[g].flow.store_sources.push_back(
@@ -363,6 +368,27 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
     }
     for (std::uint32_t g = 0; g < engines; ++g)
         out.program.engines[g].flow.node = load_node[g] ? *load_node[g] : store_node[g] ? *store_node[g] : 0;
+    // Each engine has its own DRAM channel (dmm_machine.hpp): a stored inout tile one engine writes and
+    // another reads back would be read from the other's channel, as it was before the store.
+    {
+        std::map<std::string, std::set<std::uint32_t>> stored_by, loaded_by;
+        for (const dist::Process2& pr : p.processes)
+            for (std::size_t ai : pr.actions) {
+                const Action2& a = p.actions[ai];
+                if (a.kind != Action2::Kind::Load && a.kind != Action2::Kind::Store) continue;
+                if (p.operand(a.tile.operand)->io != "inout") continue;
+                const std::uint32_t g = engine_of(pr.id.mc, pr.id.engine);
+                (a.kind == Action2::Kind::Store ? stored_by : loaded_by)[a.tile.to_string()].insert(g);
+            }
+        for (const auto& [t, by] : stored_by) {
+            const auto l = loaded_by.find(t);
+            if (l == loaded_by.end()) continue;
+            for (std::uint32_t g : l->second)
+                if (!by.count(g) || by.size() > 1)
+                    return refuse(t + " is stored by one DMA engine and loaded by another: each engine has a DRAM "
+                                  "channel of its own in the DMM machine, so the load would not see the store");
+        }
+    }
     // Each send mover's credits: the slots of the channel it sends on to a neighbour.
     for (const dist::Channel2& c : p.channels)
         if (dist::is_send(c.from.role) && c.to == dist::Channel2::To::L3) {
@@ -650,7 +676,7 @@ inline DistributedRun run_distributed(const dist::DistributedProgram& p, const p
         const auto want = DistributedLayout::bytes(
             program::csp::BehavioralInterpreter::extract_tile(lb.result().operand(op.name), a.tile.ti, a.tile.tj),
             DistributedLayout::width(op.type));
-        const auto got = m.channel(plan.store_engine[ai]).peek(L.out_base.at(op.name) + L.index(op, a.tile) * L.stride.at(op.name),
+        const auto got = m.channel(plan.store_engine[ai]).peek(L.store_base(op) + L.index(op, a.tile) * L.stride.at(op.name),
                                                            want.size());
         if (got != want) r.mismatches.push_back("DRAM: stored " + a.tile.to_string() + " differs from L-B's");
     }
