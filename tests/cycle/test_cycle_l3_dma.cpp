@@ -648,6 +648,19 @@ TEST_CASE("Gather: an index outside the table is a DmaFault naming the row and t
                                                      ContainsSubstring("not a row of its table (it has 8)"));
 }
 
+TEST_CASE("Gather: an index in the address space's last burst is read and checked", "[cycle][l3][dma][gather]") {
+    // CodeRabbit on #666: with the index at 0xfff...ff8, its burst's base + 64 wraps to zero. The
+    // engine then skipped the index while counting its burst done, gathering row 0 for any index and
+    // never faulting -1.
+    constexpr std::uint64_t kLast = ~std::uint64_t{0} - 7;   // 0xfffffffffffffff8
+    const L3Program p = {l3_gather(0, row_map(1, kLast)), l3_release(0)};
+    L3DmaRig r(p, {});
+    preload_table(r);
+    std::vector<std::uint8_t> idx(8, 0xFF);   // -1, and the space's last 4 bytes
+    r.channel.preload(kLast, idx);
+    CHECK_THROWS_WITH(r.sim.run_until_idle(kLimit), ContainsSubstring("index for row 0 is -1"));
+}
+
 TEST_CASE("Gather: indices an earlier Store wrote are read after it", "[cycle][l3][dma][gather]") {
     // The indices in DRAM are 0, 0, 0, 0 until a Store writes 3, 1, 2, 0 over them; the gather after it
     // must read the new ones.

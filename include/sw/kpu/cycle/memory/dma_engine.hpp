@@ -351,10 +351,10 @@ private:
         [[nodiscard]] std::uint32_t bursts() const { return action.bytes / kL3BeatBytes; }
         // The 64-byte bursts that cover the indices, from the one holding index[0].
         [[nodiscard]] std::uint64_t index_first() const { return action.rows->index_address / kL3BeatBytes * kL3BeatBytes; }
-        [[nodiscard]] std::uint32_t index_bursts() const {
+        [[nodiscard]] std::uint32_t index_bursts() const {   // from first to last, never past the address space
             if (!action.rows) return 0;
-            const std::uint64_t end = action.rows->index_address + 4ull * action.rows->rows;
-            return static_cast<std::uint32_t>((end + kL3BeatBytes - 1) / kL3BeatBytes - index_first() / kL3BeatBytes);
+            const std::uint64_t last = action.rows->index_address + (4ull * action.rows->rows - 1);
+            return static_cast<std::uint32_t>(last / kL3BeatBytes - index_first() / kL3BeatBytes + 1);
         }
         [[nodiscard]] bool indexed() const { return !action.rows || index_done == index_bursts(); }
         // Burst j's DRAM address: a range's, or, once every index has landed, its row's.
@@ -370,7 +370,8 @@ private:
             const bool store = action.kind == L3Action::Kind::Store;
             if (action.rows && !indexed()) {   // its rows are not known yet: any of its table's
                 const L3RowMap& m = *action.rows;
-                return line + kL3BeatBytes > m.table && line < m.table + std::uint64_t(m.table_rows) * m.row_stride;
+                // (lines and the table are burst-aligned; the validator keeps the table's end in the space)
+                return line >= m.table && line - m.table < std::uint64_t(m.table_rows) * m.row_stride;
             }
             if (!action.rows) {
                 if (line < action.dram_address || line >= action.dram_address + action.bytes) return false;
@@ -401,8 +402,8 @@ private:
             if (e.action.kind == L3Action::Kind::Fill) continue;   // no DRAM
             if (write && e.action.rows && e.index_sent < e.index_bursts()) {
                 const std::uint64_t from = e.index_first() + std::uint64_t(e.index_sent) * kL3BeatBytes;
-                const std::uint64_t to = e.index_first() + std::uint64_t(e.index_bursts()) * kL3BeatBytes;
-                if (address >= from && address < to) return true;
+                const std::uint64_t left = std::uint64_t(e.index_bursts() - e.index_sent) * kL3BeatBytes;
+                if (address >= from && address - from < left) return true;   // offsets: no wrap at the space's end
             }
             const bool e_write = e.action.kind == L3Action::Kind::Store;
             if (!write && !e_write) continue;
@@ -418,7 +419,7 @@ private:
         const std::uint64_t base = c.index_first() + std::uint64_t(b.offset) * kL3BeatBytes;
         for (std::uint32_t k = 0; k < m.rows; ++k) {
             const std::uint64_t at = m.index_address + 4ull * k;
-            if (at < base || at >= base + kL3BeatBytes) continue;
+            if (at < base || at - base >= kL3BeatBytes) continue;   // an offset: base + 64 can wrap
             const std::size_t o = static_cast<std::size_t>(at - base);
             std::uint32_t u = 0;
             for (std::size_t x = 0; x < 4; ++x) u |= std::uint32_t(o + x < bytes.size() ? bytes[o + x] : 0) << (8 * x);
