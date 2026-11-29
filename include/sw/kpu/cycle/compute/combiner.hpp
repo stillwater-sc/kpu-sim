@@ -307,12 +307,17 @@ private:
     // as L-B adds (merge_tile).
     void vector_tile(Cycle now, bool& moved) {
         const Tile& t = tiles_[head_];
-        const bool binary = t.vector->op == StreamerCommand::Vector::Op::Add;
+        using VOp = StreamerCommand::Vector::Op;
+        const VOp op = t.vector->op;
+        const bool box = op == VOp::BoxH || op == VOp::BoxV;
+        const bool binary = op == VOp::Add || (box && (t.vector->before || t.vector->after));
         for (std::size_t side = 0; side < (binary ? 2u : 1u); ++side) {
             Link<VectorRow>* in = vector_in_[side];
             if (!in) throw std::logic_error(where(now) + ": a vector tile, and no L1 vector buffer connected");
             while (in->can_pop(now) && in->peek(now).command == t.command) {
                 VectorRow r = in->pop(now);
+                // A vertical halo's one row comes as row 0 of its lane, whichever row of its tile it is.
+                if (op == VOp::BoxV && side == 1) r.row = 0;
                 if (r.row >= t.rows || vrows_[side].count(r.row))
                     throw std::logic_error(where(now) + ": vector row " + std::to_string(r.row) + " of command " +
                                            std::to_string(t.command) + ", twice or past its tile");
@@ -322,9 +327,23 @@ private:
         }
         Record& rec = records_[head_];
         const std::uint32_t row = static_cast<std::uint32_t>(rec.rows.size());
-        if (!vrows_[0].count(row) || (binary && !vrows_[1].count(row))) return;
+        if (op == VOp::BoxV) {   // row r needs the centre's rows r - 1, r and r + 1 (the line buffer), and the halo
+            if (!vrows_[0].count(row) || (row + 1 < t.rows && !vrows_[0].count(row + 1)) ||
+                (binary && !vrows_[1].count(0)))
+                return;
+        } else if (!vrows_[0].count(row) || (binary && !vrows_[1].count(row))) {
+            return;
+        }
         if (t.merge && !(stage_ == head_ && partial_in_ == t.rows)) return;
         std::vector<std::uint8_t> bytes(config_.row_bytes, 0);
+        if (box) {
+            box_row(t, row, bytes);
+            write_vector_row(now, t, row, std::move(bytes), moved);
+            // The line buffer keeps the rows the next output still needs.
+            if (op == VOp::BoxV && row > 0) vrows_[0].erase(row - 1);
+            if (op == VOp::BoxH) vrows_[1].erase(row);
+            return;
+        }
         const bool rowsum = t.vector->op == StreamerCommand::Vector::Op::Rowsum;
         for (std::uint32_t j = 0; j < t.cols; ++j) {
             // A rowsum's one word: its operand row summed left to right, from zero, each addition in the
@@ -338,19 +357,44 @@ private:
             if (binary) v = plus(t.vector->fp32, v, word(vrows_[1][row], j));
             for (std::uint32_t k = 0; k < 4; ++k) bytes[std::size_t(j) * 4 + k] = static_cast<std::uint8_t>(v >> (8 * k));
         }
+        vrows_[1].erase(row);
+        write_vector_row(now, t, row, std::move(bytes), moved);
+        vrows_[0].erase(row);
+    }
+    // A box filter's pass, row r: (lo + centre) + hi per element, each addition in the tile's number
+    // system, a missing neighbour zero (L-B's).
+    void box_row(const Tile& t, std::uint32_t row, std::vector<std::uint8_t>& bytes) {
+        using VOp = StreamerCommand::Vector::Op;
+        const bool h = t.vector->op == VOp::BoxH, before = t.vector->before, after = t.vector->after;
+        const auto& c = vrows_[0][row];
+        for (std::uint32_t j = 0; j < t.cols; ++j) {
+            std::uint32_t lo = 0, hi = 0;
+            if (h) {
+                lo = j > 0 ? word(c, j - 1) : before ? word(vrows_[1][row], t.cols - 1) : 0;
+                hi = j + 1 < t.cols ? word(c, j + 1) : after ? word(vrows_[1][row], 0) : 0;
+            } else {
+                lo = row > 0 ? word(vrows_[0][row - 1], j) : before ? word(vrows_[1][0], j) : 0;
+                hi = row + 1 < t.rows ? word(vrows_[0][row + 1], j) : after ? word(vrows_[1][0], j) : 0;
+            }
+            const std::uint32_t v = plus(t.vector->fp32, plus(t.vector->fp32, lo, word(c, j)), hi);
+            for (std::uint32_t k = 0; k < 4; ++k) bytes[std::size_t(j) * 4 + k] = static_cast<std::uint8_t>(v >> (8 * k));
+        }
+    }
+    void write_vector_row(Cycle now, const Tile& t, std::uint32_t row, std::vector<std::uint8_t> bytes, bool& moved) {
+        Record& rec = records_[head_];
         if (!writes_->can_push(now))
             throw L1Fault(where(now) + ": the L2 did not take row " + std::to_string(row) + " of " + t.tile.to_string() +
                           " (the result path cannot wait)");
         writes_->push(now, L2RowWrite{++id_, t.slot, row, t.rows, t.tile, std::move(bytes), t.merge});
         if (row == 0) counters().accept();
-        vrows_[0].erase(row);
-        vrows_[1].erase(row);
         rec.rows.push_back(now);
         moved = true;
         if (rec.rows.size() == t.rows) {
             rec.result = now;
             counters().complete();
             const bool merged = t.merge;
+            vrows_[0].clear();
+            vrows_[1].clear();
             ++head_;
             if (merged) start_partial();
         }

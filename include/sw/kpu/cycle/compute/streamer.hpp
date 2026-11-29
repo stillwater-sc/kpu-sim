@@ -94,10 +94,16 @@ struct StreamerCommand {
     // result (`k` elements a row, 32-bit words; `a.lanes` rows). `add` reads A and B; `sum` and `rowsum`
     // only A (b.lanes 0). `rowsum` sums each of A's rows, `in_cols` words, into its result row's one
     // word, left to right. Its own chain: first and last.
+    // `box_h` and `box_v` are P2's box filters' passes: each element summed with its left and right
+    // (or upper and lower) neighbours, (lo + centre) + hi, a missing neighbour zero. A is the centre;
+    // B, if any, the one halo tile: before it (w / n) or after (e / s). A horizontal halo streams all its
+    // rows beside the centre's; a vertical one only its edge row (b.lanes 1), and the Combiner keeps a
+    // two-row line buffer of the centre's rows.
     struct Vector {
-        enum class Op : std::uint8_t { Add, Sum, Rowsum } op = Op::Add;
+        enum class Op : std::uint8_t { Add, Sum, Rowsum, BoxH, BoxV } op = Op::Add;
         bool fp32 = false;              // the elements' number system: fp32, else int32 (with wrap)
         std::uint32_t in_cols = 0;      // a rowsum's operand row, in words (0: k)
+        bool before = false, after = false;   // a box filter's halo: before the centre (w / n), after (e / s)
     };
     std::optional<Vector> vector = std::nullopt;
 };
@@ -418,11 +424,17 @@ private:
             const std::string at = "cycle::Streamer " + name() + ": command " + std::to_string(i) + " (A " +
                                    c.a.tile.to_string() + ", B " + c.b.tile.to_string() + ")";
             if (c.vector) {   // its operands are L2 rows, not array lanes
-                const bool binary = c.vector->op == StreamerCommand::Vector::Op::Add;
+                using VOp = StreamerCommand::Vector::Op;
+                const VOp op = c.vector->op;
+                const bool box = op == VOp::BoxH || op == VOp::BoxV;
+                const bool binary = op == VOp::Add || (box && (c.vector->before || c.vector->after));
+                const std::uint32_t b_lanes = op == VOp::BoxV ? 1 : c.a.lanes;   // a vertical halo: its edge row
                 const auto rows_ok = [&](const StreamerCommand::Operand& o) {
                     return o.lanes > 0 && o.slot < config_.slots && std::uint64_t(o.row) + o.lanes <= config_.rows_per_slot;
                 };
-                if (!rows_ok(c.a) || (binary ? !rows_ok(c.b) || c.b.lanes != c.a.lanes || c.b.slot == c.a.slot : c.b.lanes != 0))
+                if (box && c.vector->before && c.vector->after)
+                    throw std::invalid_argument(at + ": a box filter's pass with two halos: the vector buffer has two lanes");
+                if (!rows_ok(c.a) || (binary ? !rows_ok(c.b) || c.b.lanes != b_lanes || c.b.slot == c.a.slot : c.b.lanes != 0))
                     throw std::invalid_argument(at + ": a vector command's operands are " + (binary ? "two" : "one") +
                                                 " tiles of as many rows, each in a slot of its own");
                 const std::uint32_t in = c.vector->in_cols ? c.vector->in_cols : c.k;

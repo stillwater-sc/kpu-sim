@@ -150,10 +150,14 @@ inline std::string unsupported(const dist::DistributedProgram& p, const program:
             if (a.kind == Action2::Kind::Call) {
                 // The PE array's own function (int8 x int8 -> int32), and the Combiner's vector ones (add,
                 // sum: 32-bit words, int32 or fp32).
-                if (a.op != "gemm" && a.op != "add" && a.op != "sum" && a.op != "rowsum" && a.op != "transpose")
+                const bool box = a.op.rfind("box3", 0) == 0;
+                if (box && a.args.size() > 2)
+                    return at + "a call (" + a.op + "): a box filter's pass with two halos takes three tiles, one more "
+                                "than the L1 vector buffer's two lanes (how to stream it is not decided)";
+                if (a.op != "gemm" && a.op != "add" && a.op != "sum" && a.op != "rowsum" && a.op != "transpose" && !box)
                     return at + "a call (" + a.op + "): L-CA's compute tile runs the PE array's int8 GEMM, the "
-                                "Combiner's add, sum and rowsum, and transpose (the BlockMover's) so far";
-                const std::size_t args = a.op == "gemm" || a.op == "add" ? 2 : 1;
+                                "Combiner's add, sum, rowsum and box filters, and transpose (the BlockMover's) so far";
+                const std::size_t args = box ? a.args.size() : a.op == "gemm" || a.op == "add" ? 2 : 1;
                 if (a.args.size() != args || (args == 2 && a.args[0] == a.args[1]))
                     return at + "a " + a.op + " whose operands are not " + std::to_string(args) +
                            " L2 slot(s): the Streamer reads each from its own";
@@ -491,11 +495,11 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                 const auto sx = DistributedLayout::shape(xo, r.tile);
                 const Dim lanes = r.by_column ? sx.cols : sx.rows, along = r.by_column ? sx.rows : sx.cols;
                 const bool rowsum = a.op == "rowsum";   // a row into one word: a column as tall
+                // (a box filter's halo is the centre's shape too: element by element, as add)
                 if (lanes != DistributedLayout::shape(zo, result).rows ||
                     (rowsum ? DistributedLayout::shape(zo, result).cols != 1 : along != DistributedLayout::shape(zo, result).cols))
                     return refuse("a " + a.op + " of " + r.tile.to_string() + " into " + result.to_string() +
                                   (rowsum ? ": a column as tall as its operand" : ": element by element, so of one shape"));
-                np.l2.push_back(l2_feed(slot, r.id, lanes_of(r.tile, r.by_column)));
             }
             const auto sz = DistributedLayout::shape(zo, result);
             StreamerCommand c{{ops[0].first, ops[0].second.id, 0, static_cast<std::uint32_t>(sz.rows)},
@@ -503,13 +507,33 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                               StreamerCommand::Result{a.to->slot, tid_of(result), {}, a.accumulate}};
             if (ops.size() == 2) c.b = {ops[1].first, ops[1].second.id, 0, static_cast<std::uint32_t>(sz.rows)};
             using VOp = StreamerCommand::Vector::Op;
-            const VOp vop = a.op == "add" ? VOp::Add : a.op == "rowsum" ? VOp::Rowsum : VOp::Sum;
+            const bool box = a.op.rfind("box3", 0) == 0;
+            const VOp vop = box ? (a.op[4] == 'h' ? VOp::BoxH : VOp::BoxV)
+                                : a.op == "add" ? VOp::Add : a.op == "rowsum" ? VOp::Rowsum : VOp::Sum;
+            bool before = false, after = false;
+            if (box) {   // the suffix names the halo: w / n before the centre, e / s after
+                const std::string flags = a.op.size() > 6 ? a.op.substr(6) : "";
+                before = flags.find(vop == VOp::BoxH ? 'w' : 'n') != std::string::npos;
+                after = flags.find(vop == VOp::BoxH ? 'e' : 's') != std::string::npos;
+                if (before) std::swap(ops[0], ops[1]);   // A is the centre, B the halo
+                if (ops.size() == 2) {
+                    c.a = {ops[0].first, ops[0].second.id, 0, static_cast<std::uint32_t>(sz.rows)};
+                    if (vop == VOp::BoxH) {
+                        c.b = {ops[1].first, ops[1].second.id, 0, static_cast<std::uint32_t>(sz.rows)};
+                    } else {   // a vertical halo: its edge row only, the last above the centre, the first below
+                        c.b = {ops[1].first, ops[1].second.id, before ? static_cast<std::uint32_t>(sz.rows - 1) : 0, 1};
+                    }
+                }
+            }
             std::uint32_t in_cols = 0;
             if (vop == VOp::Rowsum) {
                 const auto sx = DistributedLayout::shape(*p.operand(ops[0].second.tile.operand), ops[0].second.tile);
                 in_cols = static_cast<std::uint32_t>(ops[0].second.by_column ? sx.rows : sx.cols);
             }
-            c.vector = StreamerCommand::Vector{vop, zo.type == "fp32", in_cols};
+            c.vector = StreamerCommand::Vector{vop, zo.type == "fp32", in_cols, before, after};
+            // A Feed per operand the command reads, as many rows as it reads (a vertical halo: one).
+            np.l2.push_back(l2_feed(c.a.slot, c.a.tile, c.a.lanes));
+            if (c.b.lanes > 0) np.l2.push_back(l2_feed(c.b.slot, c.b.tile, c.b.lanes));
             np.commands.push_back(c);
             if (!a.accumulate) {
                 live[t][a.to->slot] = L2Residency{tid_of(result), result, a.reads, a.reads == 0, false};

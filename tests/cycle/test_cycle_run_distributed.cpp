@@ -114,6 +114,19 @@ TEST_CASE("run_distributed: P3's row reduction, each row summed on the Combiner 
     REQUIRE(r.ok);
 }
 
+TEST_CASE("run_distributed: P2's box filter, its passes on the Combiner with one halo each", "[cycle][dmm][run][vector]") {
+    // On the 1x1 a pass has no halo; on the 2x2 each node's has one (east or west, north or south). The
+    // vertical pass keeps a two-row line buffer of its centre's rows.
+    const auto [name, n] = GENERATE(std::make_pair(std::string("kpu_dmm_1x1.json"), Dim{16}),
+                                    std::make_pair(std::string("kpu_dmm_2x2.json"), Dim{32}));
+    CAPTURE(name, n);
+    const DeviceSpecification d = deck(name);
+    const dist::DistributedProgram p = dist::gen::generate_distributed_box3x3({n, n}, d);
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 4));
+    INFO(report(r));
+    REQUIRE(r.ok);
+}
+
 TEST_CASE("run_distributed: P1's GEMM on every node's PE array gives L-B's C, word for word", "[cycle][dmm][run][gemm]") {
     const auto [name, n] = GENERATE(std::make_pair(std::string("kpu_dmm_1x1.json"), Dim{32}),
                                     std::make_pair(std::string("kpu_dmm_2x2.json"), Dim{32}),
@@ -409,11 +422,12 @@ TEST_CASE("run_distributed: the same program twice gives the same run", "[cycle]
 
 TEST_CASE("run_distributed: the refusals", "[cycle][dmm][run]") {
     const DeviceSpecification d = deck("kpu_dmm_1x1.json");
-    // A tile function the compute tile has no unit for yet (P2's box filters): refused before anything runs.
-    const dist::DistributedProgram box = dist::gen::generate_distributed_box3x3({32, 16}, d);
-    CHECK_THROWS_WITH(run_distributed(box, d, dist::distributed_inputs(box, 1)),
-                      ContainsSubstring("L-CA's compute tile runs the PE array's int8 GEMM, the Combiner's add, sum and "
-                                        "rowsum, and transpose (the BlockMover's) so far"));
+    // A box filter's pass with two halos (an interior node of P2 on the 4x4): three tiles, one more than
+    // the vector buffer's two lanes, refused before anything runs.
+    const DeviceSpecification d4 = deck("kpu_dmm_4x4.json");
+    const dist::DistributedProgram box = dist::gen::generate_distributed_box3x3({64, 64}, d4);
+    CHECK_THROWS_WITH(run_distributed(box, d4, dist::distributed_inputs(box, 1)),
+                      ContainsSubstring("a box filter's pass with two halos takes three tiles"));
     const dist::DistributedProgram add = dist::gen::generate_distributed_add({16, 16, 16}, d);
     // An unknown tile function is refused as unsupported, before L-B would run (and refuse) it.
     dist::DistributedProgram odd = add;
