@@ -1,0 +1,114 @@
+// ============================================================================
+// tests/cycle/test_cycle_machine_structure.cpp
+// The cycle core's blocks (docs/plans/debug-server-hierarchy-views.md §3.1, step 1): every component
+// and link a DMM machine builds names its block in the structure record, and the run's record (the
+// floorplan's plus the machine's blocks) holds every one of them under a parent it has.
+//
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
+// ============================================================================
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+
+#include <sw/kpu/cycle/system/machine_structure.hpp>
+#include <sw/kpu/cycle/system/run_distributed.hpp>
+#include <sw/kpu/program/csp/gen/distributed_elementwise.hpp>
+#include <sw/kpu/program/platform/deployment_json.hpp>
+
+#include <fstream>
+#include <map>
+#include <set>
+#include <string>
+
+using namespace sw::kpu::cycle;
+namespace dist = sw::kpu::program::csp;
+namespace pf = sw::kpu::program::platform;
+using Catch::Matchers::ContainsSubstring;
+
+namespace {
+
+pf::DeploymentSpec spec(const std::string& name) {
+    return pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/" + name);
+}
+
+// P6's add on the deck: every node runs its compute tile too, so the machine builds all it can.
+DmmProgram add_program(const pf::DeviceSpecification& d, Dim n) {
+    const dist::DistributedProgram p = dist::gen::generate_distributed_add({n, n, 16}, d);
+    dist::DistributedBehavioral lb;
+    lb.run(p, dist::distributed_inputs(p, 1));
+    return plan_distributed(p, d, lb.executed()).program;
+}
+
+}  // namespace
+
+TEST_CASE("Machine structure: every component and link of a DMM machine names a block the record holds",
+          "[cycle][dmm][structure]") {
+    const auto [name, n] = GENERATE(std::make_pair(std::string("kpu_dmm_1x1.json"), Dim{16}),
+                                    std::make_pair(std::string("kpu_dmm_2x2.json"), Dim{32}),
+                                    std::make_pair(std::string("kpu_dmm_4x4.json"), Dim{64}));
+    CAPTURE(name);
+    const pf::DeploymentSpec s = spec(name);
+    const pf::DeviceSpecification& d = s.device(0);
+    DmmMachine m(d, add_program(d, n), {});
+
+    const std::string rec = machine_structure(s, 0, m.sim());
+    const std::vector<pf::StructureBlock> all = pf::structure_blocks(rec);
+    std::map<std::string, std::string> kind;   // id -> kind
+    for (const auto& b : all) {
+        CHECK(kind.count(b.id) == 0);   // ids are unique
+        kind[b.id] = b.kind;
+    }
+    for (const auto& b : all)
+        if (!b.parent.empty()) CHECK(kind.count(b.parent) == 1);
+
+    std::size_t components = 0, links = 0;
+    std::set<std::string> blocks;   // two components never share a block
+    m.sim().for_each_component([&](const Component& x) {
+        ++components;
+        CAPTURE(x.name());
+        REQUIRE(!x.block().empty());
+        CHECK(blocks.insert(x.block()).second);
+        REQUIRE(kind.count(x.block()) == 1);
+        CHECK(kind[x.block()] == x.block_kind());
+    });
+    m.sim().for_each_link([&](const LinkBase& l) {
+        ++links;
+        CAPTURE(l.name());
+        REQUIRE(kind.count(link_block(l)) == 1);
+        CHECK(kind[link_block(l)] == "link");
+    });
+    CHECK(components > 0);
+    CHECK(links > 0);
+
+    // The blocks the floorplan already has keep its kinds: the cycle core's L3 tiles, BlockMovers and
+    // DMA engines are its l3_tile, block_mover and dma_engine blocks, not new ones.
+    CHECK(kind.at(d.name + "/l3[0]") == "l3_tile");
+    CHECK(kind.at(d.name + "/l3[0]/bm[1]") == "block_mover");
+    CHECK(kind.at(d.name + "/mc[0]/dma[0]") == "dma_engine");
+    CHECK(kind.at(d.name + "/cf[0]/combiner") == "combiner");
+    CHECK(kind.at(d.name + "/mc[0]/dma[0]/channel") == "dram_channel");
+
+    // The 2x2's record, for structure_check.py (CTest: structure_check_machine_dmm2x2).
+    if (name == "kpu_dmm_2x2.json") {
+        std::ofstream(std::string(KPU_BINARY_DIR) + "/dmm2x2_machine.structure.json") << rec;
+    }
+}
+
+TEST_CASE("Machine structure: a component with no block is refused, naming it", "[cycle][dmm][structure]") {
+    const pf::DeploymentSpec s = spec("kpu_dmm_1x1.json");
+    const pf::DeviceSpecification& d = s.device(0);
+    DmmMachine m(d, add_program(d, 16), {});
+    Component* first = nullptr;
+    m.sim().for_each_component([&](const Component& x) {
+        if (!first) first = const_cast<Component*>(&x);
+    });
+    REQUIRE(first);
+    const std::string who = first->name();
+    first->set_block("", "");
+    CHECK_THROWS_WITH(machine_structure(s, 0, m.sim()), ContainsSubstring("component " + who + " names no block"));
+    first->set_block(d.name + "/nowhere/x", "streamer");
+    CHECK_THROWS_WITH(machine_structure(s, 0, m.sim()),
+                      ContainsSubstring("block " + d.name + "/nowhere/x's parent " + d.name + "/nowhere is not in the record"));
+}

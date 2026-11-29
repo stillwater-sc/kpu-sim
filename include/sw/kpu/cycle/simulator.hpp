@@ -109,7 +109,9 @@ public:
                                         from.domain().name() + ") and " + to.name() + " (" + to.domain().name() +
                                         "); a link between clock domains is a crossing (crossing())");
         const std::size_t d = require_domain(from.domain(), "link " + name);   // one this simulator schedules
-        return own(d, std::make_unique<Link<T>>(std::move(name), from.domain(), capacity, latency, credit_latency));
+        Link<T>& l = own(d, std::make_unique<Link<T>>(std::move(name), from.domain(), capacity, latency, credit_latency));
+        l.set_ends(&from, &to);
+        return l;
     }
 
     // A clock-domain crossing from `from`'s domain to `to`'s (link.hpp): an async FIFO of
@@ -124,7 +126,9 @@ public:
                                         to.name() + ", both in " + from.domain().name() + "; within a domain, use link()");
         const std::size_t d = require_domain(from.domain(), "crossing " + name);
         require_domain(to.domain(), "crossing " + name);
-        return own(d, std::make_unique<Link<T>>(std::move(name), from.domain(), to.domain(), capacity, sync, credit_sync));
+        Link<T>& l = own(d, std::make_unique<Link<T>>(std::move(name), from.domain(), to.domain(), capacity, sync, credit_sync));
+        l.set_ends(&from, &to);
+        return l;
     }
 
     // ONE SIMULATION STEP: the earliest clock edge across every domain. False when there is no
@@ -291,6 +295,14 @@ public:
     }
 
     // The counters of every component and link, in the order added (report.hpp formats them).
+    template <class F>
+    void for_each_component(F&& f) const {
+        for (const auto& x : components_) f(static_cast<const Component&>(*x));
+    }
+    template <class F>
+    void for_each_link(F&& f) const {
+        for (const auto& l : links_) f(static_cast<const LinkBase&>(*l));
+    }
     template <class F>
     void for_each_counted(F&& f) const {
         for (const auto& x : components_) f(x->name(), x->domain().name(), false, x->counts());

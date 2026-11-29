@@ -33,6 +33,14 @@ public:
     Component& operator=(const Component&) = delete;
 
     [[nodiscard]] const std::string& name() const { return name_; }
+    // The structure record's block it is (docs/plans/debug-server-hierarchy-views.md §3.1), and that
+    // block's kind: the key records and views share. Empty when its builder gave none.
+    void set_block(std::string id, std::string kind) {
+        block_ = std::move(id);
+        block_kind_ = std::move(kind);
+    }
+    [[nodiscard]] const std::string& block() const { return block_; }
+    [[nodiscard]] const std::string& block_kind() const { return block_kind_; }
     [[nodiscard]] Domain& domain() const { return *domain_; }
 
     virtual void evaluate(Cycle now) = 0;
@@ -53,6 +61,7 @@ public:
 private:
     std::string name_;
     Domain* domain_;
+    std::string block_, block_kind_;
     ComponentCounters counters_;
 };
 

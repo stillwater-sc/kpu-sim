@@ -78,12 +78,16 @@ struct NodeConfig {
     std::uint32_t fabric_rows = 16, fabric_cols = 16, element_bytes = 1, read_delay = 32;
     std::size_t streamer_link = 32, result_link = 16;
     std::size_t vector_rows = 16;   // the L1 vector buffer: rows each lane holds (#618, decision 7)
+    // The device's name, the structure record's block ids' prefix (`<device>/l3[n]`, ...;
+    // docs/plans/debug-server-hierarchy-views.md §3.1). Empty: the node names no blocks.
+    std::string device;
 
     // From a dmm_mesh's cluster: its L3 tile's slots and banks, its compute tile's L2 slots and banks.
     static NodeConfig from(const program::platform::DeviceSpecification& d, std::uint32_t node) {
         if (!d.cluster) throw std::invalid_argument("cycle::NodeConfig: device \"" + d.name + "\" has no cluster");
         NodeConfig c;
         c.node = node;
+        c.device = d.name;
         const auto& k = *d.cluster;
         // The feed and drain movers' bus: the declared rate, in whole 64-byte beats of the L3, dividing
         // the L2's row (the BlockMover's own check).
@@ -139,8 +143,14 @@ public:
                                             std::to_string(c.l3_slots) + " (l3_slot): it would write without the slot's credit");
         }
         const std::string n = "node" + std::to_string(c.node);
+        // Each component's block in the structure record: the L3 tile's and the compute tile's.
+        const std::string l3b = c.device + "/l3[" + std::to_string(c.node) + "]", cfb = c.device + "/cf[" + std::to_string(c.node) + "]";
+        const auto block = [&](Component& x, const std::string& id, const char* kind) {
+            if (!c.device.empty()) x.set_block(id, kind);
+        };
         l3_ = &sim.add<MeshSlots>(n + ".l3", kpu,
                                   MeshSlots::Config{c.node, c.l3_slots, c.l3_slot_bytes, kSends + 1, c.l3_banks, c.l3_bank_ports});
+        block(*l3_, l3b, "l3_tile");
         static const char* side[] = {"N", "E", "S", "W"};
         for (std::uint32_t k = 0; k < kSends; ++k) {
             if (!c.sides[k]) {
@@ -152,8 +162,11 @@ public:
             // Its id, in its beats and their credits: node and side, so two movers of one node differ.
             tx_[k] = &sim.add<SendMover>(n + ".bm_" + side[k], kpu, *l3_, k, p.sends[k], p.send_credits[k],
                                          sender_id(c.node, k));
+            block(*rx_[k], l3b + "/rx[" + side[k] + "]", "receive_port");
+            block(*tx_[k], l3b + "/bm[" + std::to_string(k) + "]", "block_mover");   // MoverRole N, E, S, W
         }
         l2_ = &sim.add<L2>(n + ".l2", l2d, c.l2, p.l2);
+        block(*l2_, cfb + "/l2", "l2");
         static const char* role[] = {"a", "b", "x", "c"};
         for (std::uint32_t k = 0; k <= kFeeds; ++k) {
             const NodeMover m = static_cast<NodeMover>(kSends + k);
@@ -166,6 +179,8 @@ public:
             pc.source = c.node;
             pc.bus_bytes = c.mover_bytes;
             port_[k] = &sim.add<MoverPort>(n + ".l3." + role[k], kpu, *l3_, pc, p.l3_reads[k], p.l3_writes[k]);
+            block(*bm_[k], l3b + "/bm[" + std::to_string(kSends + k) + "]", "block_mover");   // MoverRole a, b, x, c
+            block(*port_[k], l3b + "/port[" + role[k] + "]", "mover_port");
             const std::string w = n + "." + role[k];
             auto& l3_reads = sim.link<L3RowRead>(w + " l3 reads", *bm_[k], *port_[k], 2);
             auto& l3_data = sim.link<Beat>(w + " l3 data", *port_[k], *bm_[k], 2);
@@ -197,6 +212,9 @@ public:
                                      p.commands, p.l2);
             array_ = &sim.add<PEArray>(n + ".array", kpu, PEArray::Config{R, C, c.element_bytes, false});
             combiner_ = &sim.add<Combiner>(n + ".combiner", kpu, Combiner::Config{C, C, c.l2.row_bytes}, p.commands);
+            block(*st_, cfb + "/streamer", "streamer");
+            block(*array_, cfb + "/array", "pe_array");
+            block(*combiner_, cfb + "/combiner", "combiner");
             auto& st_reads = sim.crossing<L2RowRead>(n + " st reads", *st_, *l2_, c.streamer_link);
             auto& st_data = sim.crossing<L2RowData>(n + " st data", *l2_, *st_, c.streamer_link);
             auto& ready = sim.crossing<SlotReady>(n + " l2 tile-ready", *l2_, *st_, 4);
