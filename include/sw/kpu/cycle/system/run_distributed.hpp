@@ -153,6 +153,15 @@ inline std::string unsupported(const dist::DistributedProgram& p, const program:
                 const bool box = a.op.rfind("box3", 0) == 0;
                 if (box && a.accumulate)
                     return at + "a call (" + a.op + ") with acc: a box filter writes a fresh result; it does not accumulate";
+                if (box) {   // one operand, and one a named halo: w / n before the centre, e / s after
+                    const std::string flags = a.op.size() > 6 ? a.op.substr(6) : "";
+                    const bool h = a.op.size() > 4 && a.op[4] == 'h';
+                    const std::size_t want = 1 + (flags.find(h ? 'w' : 'n') != std::string::npos) +
+                                             (flags.find(h ? 'e' : 's') != std::string::npos);
+                    if (a.args.size() != want)
+                        return at + "a call (" + a.op + ") of " + std::to_string(a.args.size()) + " tiles: its halos make " +
+                               std::to_string(want);
+                }
                 if (box && a.args.size() > 2)
                     return at + "a call (" + a.op + "): a box filter's pass with two halos takes three tiles, one more "
                                 "than the L1 vector buffer's two lanes (how to stream it is not decided)";
@@ -417,6 +426,31 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                               " senders and Loads after a Store: the Load could wait for its credit while a later "
                               "sender's beats fill the store buffer");
         }
+    }
+    // A Load waits for its slot's credit, which comes back when the slot's tile before it is done. If
+    // that tile is pushed to a DMA engine, its Push finishes only once the engine's Store for it starts
+    // writing (the path holds a few beats of a tile's 64), and the engine starts a Store only after the
+    // Loads before it. So a Load into a slot that a tile pushed to an engine also fills can wait on a
+    // Store that waits on it. Refused, conservatively: an L3 slot filled more than once, by at least one
+    // Load, of which a tile is pushed to an engine. (Letting a Store start past a waiting Load, the
+    // engine's fix, is a timing-model decision not taken here.)
+    {
+        std::map<std::pair<std::size_t, std::uint32_t>, std::size_t> fills, loads;   // (node, slot)
+        std::set<std::pair<std::size_t, std::uint32_t>> to_engine;
+        for (const Action2& a : p.actions) {
+            if (a.kind == Action2::Kind::Load) {
+                ++fills[{a.to->node, a.to->slot}];
+                ++loads[{a.to->node, a.to->slot}];
+            } else if (a.kind == Action2::Kind::Drain || (a.kind == Action2::Kind::Push && a.to)) {
+                ++fills[{a.to->node, a.to->slot}];
+            }
+            if (a.kind == Action2::Kind::Push && !a.to) to_engine.insert({a.from->node, a.from->slot});
+        }
+        for (const auto& [ns, n] : loads)
+            if (fills[ns] > 1 && to_engine.count(ns))
+                return refuse("l3[" + std::to_string(ns.first) + "]:" + std::to_string(ns.second) +
+                              " is Loaded into again while a tile of it is pushed to a DMA engine: the Load could wait "
+                              "for the slot's credit while the Push waits on the engine's Store behind that Load");
     }
     // Each engine has its own DRAM channel (dmm_machine.hpp): a stored inout tile one engine writes and
     // another reads back would be read from the other's channel, as it was before the store.

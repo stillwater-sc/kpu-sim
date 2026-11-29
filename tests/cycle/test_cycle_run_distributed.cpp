@@ -506,6 +506,29 @@ program between machine mesh(1x1) {
 }
 )";
 
+// Y's first tile is loaded into l3[0]:1 and pushed back to the engine; the second is loaded into the
+// same slot, so its Load waits for a credit the Push gives only once the Store behind that Load starts.
+const char* kReloadPushedSlot = R"(dcsp 1
+program reload machine mesh(1x1) {
+  tensor Y[32,16] int32 tile 16x16 inout;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 1;
+  channel stn : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load Y[0,0] to l3[0]:1 reads 1 via in0;
+    load Y[1,0] to l3[0]:1 reads 1 via in0;
+    store Y[0,0] via stn;
+    store Y[1,0] via stn;
+  }
+
+  process bm.N[0] {
+    push Y[0,0] from l3[0]:1 to dma[0, 0] via stn;
+    push Y[1,0] from l3[0]:1 to dma[0, 0] via stn;
+  }
+}
+)";
+
 std::vector<std::size_t> in_order(const dist::DistributedProgram& p) {
     std::vector<std::size_t> v(p.actions.size());
     for (std::size_t i = 0; i < v.size(); ++i) v[i] = i;
@@ -532,6 +555,23 @@ TEST_CASE("run_distributed: an acc box, an acc into columns, one tile stored twi
     const dist::DistributedProgram between = dist::lang::parse_distributed(kLoadBetweenStores);
     CHECK_THROWS_WITH(plan_distributed(between, d, in_order(between)),
                       ContainsSubstring("stores from 2 senders and Loads after a Store"));
+    // A Load into a slot whose earlier tile is pushed to the engine: the Load and the Store wait on
+    // each other.
+    const dist::DistributedProgram reload = dist::lang::parse_distributed(kReloadPushedSlot);
+    CHECK_THROWS_WITH(plan_distributed(reload, d, in_order(reload)),
+                      ContainsSubstring("is Loaded into again while a tile of it is pushed to a DMA engine"));
+    // A box pass whose suffix names a halo it is not given (box3h_w of one tile): refused before the
+    // planner reads the missing operand.
+    const DeviceSpecification d2 = deck("kpu_dmm_2x2.json");
+    dist::DistributedProgram halo = dist::gen::generate_distributed_box3x3({32, 32}, d2);
+    bool cut = false;
+    for (auto& x : halo.actions)
+        if (!cut && x.kind == dist::Action2::Kind::Call && x.op.rfind("box3", 0) == 0 && x.args.size() == 2) {
+            x.args.pop_back();
+            cut = true;
+        }
+    REQUIRE(cut);
+    CHECK_THAT(unsupported(halo, d2), ContainsSubstring("tiles: its halos make 2"));
 }
 
 TEST_CASE("run_distributed: the same program twice gives the same run", "[cycle][dmm][run]") {
