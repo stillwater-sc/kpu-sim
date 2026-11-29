@@ -150,10 +150,10 @@ inline std::string unsupported(const dist::DistributedProgram& p, const program:
             if (a.kind == Action2::Kind::Call) {
                 // The PE array's own function (int8 x int8 -> int32), and the Combiner's vector ones (add,
                 // sum: 32-bit words, int32 or fp32).
-                if (a.op != "gemm" && a.op != "add" && a.op != "sum" && a.op != "transpose")
+                if (a.op != "gemm" && a.op != "add" && a.op != "sum" && a.op != "rowsum" && a.op != "transpose")
                     return at + "a call (" + a.op + "): L-CA's compute tile runs the PE array's int8 GEMM, the "
-                                "Combiner's add and sum, and transpose (the BlockMover's) so far";
-                const std::size_t args = a.op == "sum" || a.op == "transpose" ? 1 : 2;
+                                "Combiner's add, sum and rowsum, and transpose (the BlockMover's) so far";
+                const std::size_t args = a.op == "gemm" || a.op == "add" ? 2 : 1;
                 if (a.args.size() != args || (args == 2 && a.args[0] == a.args[1]))
                     return at + "a " + a.op + " whose operands are not " + std::to_string(args) +
                            " L2 slot(s): the Streamer reads each from its own";
@@ -490,9 +490,11 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                 // The operand's lanes and their elements (a transpose's: its columns) are the result's rows.
                 const auto sx = DistributedLayout::shape(xo, r.tile);
                 const Dim lanes = r.by_column ? sx.cols : sx.rows, along = r.by_column ? sx.rows : sx.cols;
-                if (lanes != DistributedLayout::shape(zo, result).rows || along != DistributedLayout::shape(zo, result).cols)
+                const bool rowsum = a.op == "rowsum";   // a row into one word: a column as tall
+                if (lanes != DistributedLayout::shape(zo, result).rows ||
+                    (rowsum ? DistributedLayout::shape(zo, result).cols != 1 : along != DistributedLayout::shape(zo, result).cols))
                     return refuse("a " + a.op + " of " + r.tile.to_string() + " into " + result.to_string() +
-                                  ": element by element, so of one shape");
+                                  (rowsum ? ": a column as tall as its operand" : ": element by element, so of one shape"));
                 np.l2.push_back(l2_feed(slot, r.id, lanes_of(r.tile, r.by_column)));
             }
             const auto sz = DistributedLayout::shape(zo, result);
@@ -500,8 +502,14 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                               {}, static_cast<std::uint32_t>(sz.cols), true, true,
                               StreamerCommand::Result{a.to->slot, tid_of(result), {}, a.accumulate}};
             if (ops.size() == 2) c.b = {ops[1].first, ops[1].second.id, 0, static_cast<std::uint32_t>(sz.rows)};
-            c.vector = StreamerCommand::Vector{a.op == "add" ? StreamerCommand::Vector::Op::Add : StreamerCommand::Vector::Op::Sum,
-                                               zo.type == "fp32"};
+            using VOp = StreamerCommand::Vector::Op;
+            const VOp vop = a.op == "add" ? VOp::Add : a.op == "rowsum" ? VOp::Rowsum : VOp::Sum;
+            std::uint32_t in_cols = 0;
+            if (vop == VOp::Rowsum) {
+                const auto sx = DistributedLayout::shape(*p.operand(ops[0].second.tile.operand), ops[0].second.tile);
+                in_cols = static_cast<std::uint32_t>(ops[0].second.by_column ? sx.rows : sx.cols);
+            }
+            c.vector = StreamerCommand::Vector{vop, zo.type == "fp32", in_cols};
             np.commands.push_back(c);
             if (!a.accumulate) {
                 live[t][a.to->slot] = L2Residency{tid_of(result), result, a.reads, a.reads == 0, false};

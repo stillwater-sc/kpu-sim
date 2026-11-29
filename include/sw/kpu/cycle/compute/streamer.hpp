@@ -91,11 +91,13 @@ struct StreamerCommand {
     // A VECTOR command (#618, decision 7: the Combiner as the vector engine): the Streamer reads its
     // operands' rows as an array command's, but loads them into the L1 vector buffer, which feeds the
     // Combiner instead of the array; the Combiner computes `op` element by element and writes the
-    // result (`k` elements a row, 32-bit words; `a.lanes` rows). `add` reads A and B; `sum` only A
-    // (b.lanes 0). Its own chain: first and last.
+    // result (`k` elements a row, 32-bit words; `a.lanes` rows). `add` reads A and B; `sum` and `rowsum`
+    // only A (b.lanes 0). `rowsum` sums each of A's rows, `in_cols` words, into its result row's one
+    // word, left to right. Its own chain: first and last.
     struct Vector {
-        enum class Op : std::uint8_t { Add, Sum } op = Op::Add;
+        enum class Op : std::uint8_t { Add, Sum, Rowsum } op = Op::Add;
         bool fp32 = false;              // the elements' number system: fp32, else int32 (with wrap)
+        std::uint32_t in_cols = 0;      // a rowsum's operand row, in words (0: k)
     };
     std::optional<Vector> vector = std::nullopt;
 };
@@ -423,9 +425,10 @@ private:
                 if (!rows_ok(c.a) || (binary ? !rows_ok(c.b) || c.b.lanes != c.a.lanes || c.b.slot == c.a.slot : c.b.lanes != 0))
                     throw std::invalid_argument(at + ": a vector command's operands are " + (binary ? "two" : "one") +
                                                 " tiles of as many rows, each in a slot of its own");
-                if (c.k == 0 || std::uint64_t(c.k) * 4 > config_.row_bytes)
-                    throw std::invalid_argument(at + ": a vector row of " + std::to_string(c.k) + " words, past the L2's " +
-                                                std::to_string(config_.row_bytes) + "-byte row");
+                const std::uint32_t in = c.vector->in_cols ? c.vector->in_cols : c.k;
+                if (c.k == 0 || std::uint64_t(std::max(c.k, in)) * 4 > config_.row_bytes)
+                    throw std::invalid_argument(at + ": a vector row of " + std::to_string(std::max(c.k, in)) +
+                                                " words, past the L2's " + std::to_string(config_.row_bytes) + "-byte row");
                 if (!c.first || !c.last || !c.result || open)
                     throw std::invalid_argument(at + ": a vector command is a chain of its own, with a result tile");
                 if (c.result->slot >= config_.slots || c.result->slot == c.a.slot || (binary && c.result->slot == c.b.slot))

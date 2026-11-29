@@ -86,7 +86,7 @@ public:
             const StreamerCommand& c = program[i];
             if (!c.result) continue;
             if (c.vector) {   // its rows come from the L1 vector buffer: k words a row
-                if (std::uint64_t(c.k) * 4 > cfg.row_bytes)
+                if (std::uint64_t(std::max(c.k, c.vector->in_cols)) * 4 > cfg.row_bytes)
                     throw std::invalid_argument("cycle::Combiner " + this->name() + ": command " + std::to_string(i) +
                                                 "'s vector rows are " + std::to_string(c.k) + " words, past a " +
                                                 std::to_string(cfg.row_bytes) + "-byte row");
@@ -325,8 +325,15 @@ private:
         if (!vrows_[0].count(row) || (binary && !vrows_[1].count(row))) return;
         if (t.merge && !(stage_ == head_ && partial_in_ == t.rows)) return;
         std::vector<std::uint8_t> bytes(config_.row_bytes, 0);
+        const bool rowsum = t.vector->op == StreamerCommand::Vector::Op::Rowsum;
         for (std::uint32_t j = 0; j < t.cols; ++j) {
-            const std::uint32_t a = word(vrows_[0][row], j);
+            // A rowsum's one word: its operand row summed left to right, from zero, each addition in the
+            // result's number system (L-B's).
+            std::uint32_t a = 0;
+            if (rowsum)
+                for (std::uint32_t e = 0; e < t.vector->in_cols; ++e) a = plus(t.vector->fp32, a, word(vrows_[0][row], e));
+            else
+                a = word(vrows_[0][row], j);
             std::uint32_t v = t.merge ? plus(t.vector->fp32, word(*partial_[row], j), a) : a;
             if (binary) v = plus(t.vector->fp32, v, word(vrows_[1][row], j));
             for (std::uint32_t k = 0; k < 4; ++k) bytes[std::size_t(j) * 4 + k] = static_cast<std::uint8_t>(v >> (8 * k));

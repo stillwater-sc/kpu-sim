@@ -29,6 +29,7 @@
 #include <sw/kpu/program/csp/gen/distributed_reduction.hpp>
 #include <sw/kpu/program/csp/gen/distributed_append.hpp>
 #include <sw/kpu/program/csp/gen/distributed_transpose.hpp>
+#include <sw/kpu/program/csp/gen/distributed_window.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
@@ -97,6 +98,18 @@ TEST_CASE("run_distributed: P7's transpose, the BlockMover's on the way into L2"
     const DeviceSpecification d = deck(name);
     const dist::DistributedProgram p = dist::gen::generate_distributed_transpose({n, n}, d);
     const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 3));
+    INFO(report(r));
+    REQUIRE(r.ok);
+}
+
+TEST_CASE("run_distributed: P3's row reduction, each row summed on the Combiner and chained west", "[cycle][dmm][run][vector]") {
+    const auto [name, n] = GENERATE(std::make_pair(std::string("kpu_dmm_1x1.json"), Dim{32}),
+                                    std::make_pair(std::string("kpu_dmm_2x2.json"), Dim{32}),
+                                    std::make_pair(std::string("kpu_dmm_4x4.json"), Dim{64}));
+    CAPTURE(name, n);
+    const DeviceSpecification d = deck(name);
+    const dist::DistributedProgram p = dist::gen::generate_distributed_rowsum({n, n, 16}, d);
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 8));
     INFO(report(r));
     REQUIRE(r.ok);
 }
@@ -396,11 +409,11 @@ TEST_CASE("run_distributed: the same program twice gives the same run", "[cycle]
 
 TEST_CASE("run_distributed: the refusals", "[cycle][dmm][run]") {
     const DeviceSpecification d = deck("kpu_dmm_1x1.json");
-    // A tile function the compute tile has no unit for yet (P3's rowsum): refused before anything runs.
-    const dist::DistributedProgram rowsum = dist::gen::generate_distributed_rowsum({16, 16, 16}, d);
-    CHECK_THROWS_WITH(run_distributed(rowsum, d, dist::distributed_inputs(rowsum, 1)),
-                      ContainsSubstring("a call (rowsum): L-CA's compute tile runs the PE array's int8 GEMM, the "
-                                        "Combiner's add and sum, and transpose (the BlockMover's) so far"));
+    // A tile function the compute tile has no unit for yet (P2's box filters): refused before anything runs.
+    const dist::DistributedProgram box = dist::gen::generate_distributed_box3x3({32, 16}, d);
+    CHECK_THROWS_WITH(run_distributed(box, d, dist::distributed_inputs(box, 1)),
+                      ContainsSubstring("L-CA's compute tile runs the PE array's int8 GEMM, the Combiner's add, sum and "
+                                        "rowsum, and transpose (the BlockMover's) so far"));
     const dist::DistributedProgram add = dist::gen::generate_distributed_add({16, 16, 16}, d);
     // An unknown tile function is refused as unsupported, before L-B would run (and refuse) it.
     dist::DistributedProgram odd = add;
