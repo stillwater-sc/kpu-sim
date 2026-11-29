@@ -123,6 +123,9 @@ public:
     }
 
     void action_started(std::uint32_t engine, Picoseconds t, std::size_t ticket, const L3Action& a) override {
+        if (a.rows)   // its index reads and scattered rows are not one request's contiguous bursts (M4)
+            throw std::invalid_argument("MflowRecorder: action " + std::to_string(ticket) + " gathers or scatters; the "
+                                        ".mflow record has no form for a gather's or scatter's bursts yet");
         const Cycle c = kpu_cycle(t);
         Action x;
         x.engine = engine;
