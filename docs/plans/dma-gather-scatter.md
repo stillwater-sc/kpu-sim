@@ -193,7 +193,7 @@ if (next_ < commands_.size() && can_start(commands_[next_])) start(next_++);
 Each step is one PR through the CI and CodeRabbit loop. Steps 1 and 2 are P4.
 
 1. **The engine's gather and scatter** (`cycle/memory/l3_program.hpp`, `dma_engine.hpp`;
-   `tests/cycle/test_cycle_dma_engine.cpp`):
+   `tests/cycle/test_cycle_l3_dma.cpp`):
    - `L3Action::rows` and the `RowMap` checks at construction;
    - the index fetch into a per-command index buffer, with the index-range fault;
    - row bursts for gathers, and indexed writes for scatters;
@@ -217,7 +217,7 @@ gets its own plan, since it is the PE array's number system.
 
 ```bash
 cmake --build build -j<load> && cmake --build build_clang -j<load>
-build/tests/cycle/test_cycle_dma_engine "[gather]"      # step 1
+build/tests/cycle/test_cycle_l3_dma "[gather]"          # step 1
 build/tests/cycle/test_cycle_run_distributed "*P4*"     # step 2
 cd build && ctest -L cycle && ctest                      # every step, gcc and clang
 ```
