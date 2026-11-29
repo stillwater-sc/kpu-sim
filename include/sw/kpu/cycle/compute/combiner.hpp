@@ -365,7 +365,7 @@ private:
                 a = word(vrows_[0][row], j);
             std::uint32_t v = t.merge ? plus(t.vector->fp32, word(*partial_[row], j), a) : a;
             if (binary) v = plus(t.vector->fp32, v, word(vrows_[1][row], j));
-            else if (t.vector->b_is_a) v = plus(t.vector->fp32, v, v);   // A + A
+            else if (t.vector->b_is_a) v = plus(t.vector->fp32, v, a);   // + A again: A + A, or (partial + A) + A
             if (!t.merge) {   // an overwrite's epilogue, as the array's: bias[j], then ReLU (int32)
                 std::int64_t e = static_cast<std::int32_t>(v);
                 if (!t.epilogue.bias.empty()) e += t.epilogue.bias[j];

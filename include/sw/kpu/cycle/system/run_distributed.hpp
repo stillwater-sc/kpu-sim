@@ -517,9 +517,12 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             for (std::size_t ai : pr.actions) {
                 const Action2& a = p.actions[ai];
                 if (a.kind != Action2::Kind::Load && a.kind != Action2::Kind::Store) continue;
-                if (p.operand(a.tile.operand)->io != "inout") continue;
+                // A gather or scatter moves its table's rows: the table is what the DRAM holds, keyed whole
+                // (its rows are run-time data, so any two of them may be the same).
+                const std::string key = a.rows.empty() ? a.tile.to_string() : a.rows;
+                if (p.operand(a.rows.empty() ? a.tile.operand : a.rows)->io != "inout") continue;
                 const std::uint32_t g = engine_of(pr.id.mc, pr.id.engine);
-                (a.kind == Action2::Kind::Store ? stored_by : loaded_by)[a.tile.to_string()].insert(g);
+                (a.kind == Action2::Kind::Store ? stored_by : loaded_by)[key].insert(g);
             }
         for (const auto& [t, by] : stored_by) {
             const auto l = loaded_by.find(t);
