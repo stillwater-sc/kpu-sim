@@ -37,6 +37,17 @@
 // a read, and so on L3; a program that keeps the bytes it stores apart from those it still has to
 // load never has it.)
 //
+// GATHER AND SCATTER (docs/plans/dma-gather-scatter.md). A Load or Store with a row map (L3RowMap)
+// first reads its indices from DRAM: the 64-byte bursts that cover them, in the read window, ordered
+// after any earlier Store to those bytes, so indices an earlier Store wrote are read after it. Each
+// index is checked as it lands: one outside the table is a DmaFault, naming the row and the value.
+// Once every index has landed, the tile's burst j (its bytes j*64 to j*64 + 63, row k = j*64 /
+// row_bytes) goes to table + index[k] * row_stride + column_offset + (j*64 mod row_bytes). The L3
+// sees the tile at the offsets a Load's or Store's would. Its order rules hold burst by burst: a
+// command whose indices have not all landed holds every burst to its table that the rules would
+// order after it. A scatter's writes go in the tile's order, so of two rows to one address the
+// later lands last.
+//
 // Each cycle, in this order: (1) every landed slot credit is taken; (2) the oldest DRAM response
 // is taken: a read's beat lands in the landing buffer, a write's acknowledgment is counted; (3)
 // the oldest landed beat is pushed to L3, if the L3 link has a credit; (4) one ejected beat is
@@ -83,9 +94,17 @@
 
 namespace sw::kpu::cycle {
 
+// An index a gather or scatter read from DRAM names no row of its table: the program's data is wrong,
+// and the run stops, as L-B refuses it.
+class DmaFault : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
 struct DmaCounts {
     std::uint64_t loads = 0, stores = 0, fills = 0; // completed
-    std::uint64_t read_bursts = 0, write_bursts = 0; // sent
+    std::uint64_t read_bursts = 0, write_bursts = 0; // sent (a gather's or scatter's rows included)
+    std::uint64_t index_bursts = 0;                  // sent: the indices' reads, apart from read_bursts
     std::uint64_t max_in_flight = 0;                 // reads and writes together
     std::uint64_t max_reads_in_flight = 0, max_writes_in_flight = 0;
     std::array<std::uint64_t, kDmaWaits> waits{};    // cycles each cause held something up
@@ -168,7 +187,12 @@ public:
             if (it == in_flight_.end())
                 throw std::logic_error(where(now) + ": a DRAM response to request " + std::to_string(r.id) +
                                        ", which it never sent");
-            if (commands_[it->second.command].action.kind == L3Action::Kind::Load) {
+            if (it->second.index) {   // a gather's or scatter's indices: decoded and checked, not to L3
+                land_indices(now, it->second, r.bytes);
+                --reads_;
+                if (events_) events_->burst_retired(engine_, domain().edge(now), r.id);
+                in_flight_.erase(it);
+            } else if (commands_[it->second.command].action.kind == L3Action::Kind::Load) {
                 if (it->second.answered)
                     throw std::logic_error(where(now) + ": a second DRAM response to read " + std::to_string(r.id));
                 it->second.answered = true;
@@ -321,12 +345,49 @@ private:
         std::uint32_t sent = 0, done = 0;   // bursts
         std::vector<bool> sent_beats;       // a Store's: which of its beats have been written
         std::size_t span = 0;
+        // A gather's or scatter's indices: the bursts sent and landed, and each row's index.
+        std::uint32_t index_sent = 0, index_done = 0;
+        std::vector<std::uint32_t> index;
         [[nodiscard]] std::uint32_t bursts() const { return action.bytes / kL3BeatBytes; }
+        // The 64-byte bursts that cover the indices, from the one holding index[0].
+        [[nodiscard]] std::uint64_t index_first() const { return action.rows->index_address / kL3BeatBytes * kL3BeatBytes; }
+        [[nodiscard]] std::uint32_t index_bursts() const {   // from first to last, never past the address space
+            if (!action.rows) return 0;
+            const std::uint64_t last = action.rows->index_address + (4ull * action.rows->rows - 1);
+            return static_cast<std::uint32_t>(last / kL3BeatBytes - index_first() / kL3BeatBytes + 1);
+        }
+        [[nodiscard]] bool indexed() const { return !action.rows || index_done == index_bursts(); }
+        // Burst j's DRAM address: a range's, or, once every index has landed, its row's.
+        [[nodiscard]] std::uint64_t address(std::uint32_t j) const {
+            const std::uint64_t at = std::uint64_t(j) * kL3BeatBytes;
+            if (!action.rows) return action.dram_address + at;
+            const L3RowMap& m = *action.rows;
+            const std::uint32_t k = static_cast<std::uint32_t>(at / m.row_bytes);
+            return m.table + std::uint64_t(index[k]) * m.row_stride + m.column_offset + at % m.row_bytes;
+        }
+        // Whether a burst it has yet to send could be to the 64 bytes at `line`.
+        [[nodiscard]] bool may_send_to(std::uint64_t line) const {
+            const bool store = action.kind == L3Action::Kind::Store;
+            if (action.rows && !indexed()) {   // its rows are not known yet: any of its table's
+                const L3RowMap& m = *action.rows;
+                // (lines and the table are burst-aligned; the validator keeps the table's end in the space)
+                return line >= m.table && line - m.table < std::uint64_t(m.table_rows) * m.row_stride;
+            }
+            if (!action.rows) {
+                if (line < action.dram_address || line - action.dram_address >= action.bytes) return false;   // no wrap
+                const std::uint32_t beat = static_cast<std::uint32_t>((line - action.dram_address) / kL3BeatBytes);
+                return store ? !sent_beats[beat] : beat >= sent;
+            }
+            for (std::uint32_t j = store ? 0 : sent; j < bursts(); ++j)
+                if ((!store || !sent_beats[j]) && address(j) == line) return true;
+            return false;
+        }
     };
     struct Burst {
         std::size_t command;
-        std::uint32_t offset;
+        std::uint32_t offset;    // a tile burst's byte in the tile; an index burst's number
         bool answered = false;   // a read's response has landed; it stays in the window until L3 takes it
+        bool index = false;      // one of a gather's or scatter's index reads
     };
 
     [[nodiscard]] std::string where(Cycle now) const {
@@ -334,17 +395,42 @@ private:
     }
 
     // An earlier active command has yet to send its burst to `address`, and one of the two writes.
+    // A gather's or scatter's index reads count as reads: a write after them waits for them.
     [[nodiscard]] bool ordered_after(std::size_t position, std::uint64_t address, bool write) const {
         for (std::size_t j = 0; j < position; ++j) {
             const Command& e = commands_[active_[j]];
             if (e.action.kind == L3Action::Kind::Fill) continue;   // no DRAM
+            if (write && e.action.rows && e.index_sent < e.index_bursts()) {
+                const std::uint64_t from = e.index_first() + std::uint64_t(e.index_sent) * kL3BeatBytes;
+                const std::uint64_t left = std::uint64_t(e.index_bursts() - e.index_sent) * kL3BeatBytes;
+                if (address >= from && address - from < left) return true;   // offsets: no wrap at the space's end
+            }
             const bool e_write = e.action.kind == L3Action::Kind::Store;
             if (!write && !e_write) continue;
-            if (address < e.action.dram_address || address >= e.action.dram_address + e.action.bytes) continue;
-            const std::uint32_t beat = static_cast<std::uint32_t>((address - e.action.dram_address) / kL3BeatBytes);
-            if (e_write ? !e.sent_beats[beat] : beat >= e.sent) return true;
+            if (e.may_send_to(address)) return true;
         }
         return false;
+    }
+
+    // An index burst's bytes: each row's int32 it covers, checked against the table's rows.
+    void land_indices(Cycle now, const Burst& b, const std::vector<std::uint8_t>& bytes) {
+        Command& c = commands_[b.command];
+        const L3RowMap& m = *c.action.rows;
+        const std::uint64_t base = c.index_first() + std::uint64_t(b.offset) * kL3BeatBytes;
+        for (std::uint32_t k = 0; k < m.rows; ++k) {
+            const std::uint64_t at = m.index_address + 4ull * k;
+            if (at < base || at - base >= kL3BeatBytes) continue;   // an offset: base + 64 can wrap
+            const std::size_t o = static_cast<std::size_t>(at - base);
+            std::uint32_t u = 0;
+            for (std::size_t x = 0; x < 4; ++x) u |= std::uint32_t(o + x < bytes.size() ? bytes[o + x] : 0) << (8 * x);
+            const std::int32_t v = static_cast<std::int32_t>(u);
+            if (v < 0 || static_cast<std::uint32_t>(v) >= m.table_rows)
+                throw DmaFault(where(now) + ": action " + std::to_string(c.ticket) + "'s index for row " + std::to_string(k) +
+                               " is " + std::to_string(v) + ", not a row of its table (it has " +
+                               std::to_string(m.table_rows) + ")");
+            c.index[k] = static_cast<std::uint32_t>(v);
+        }
+        ++c.index_done;
     }
 
     template <class Wait>
@@ -355,16 +441,27 @@ private:
             std::optional<DramRequest> r;
             std::deque<L3Beat>::iterator staged = staged_.end();
             if (c.action.kind == L3Action::Kind::Fill) continue;   // its beats go in step 3
-            if (c.action.kind == L3Action::Kind::Load) {
-                if (c.sent == c.bursts()) continue;
+            std::uint32_t offset = 0;
+            bool index = false;
+            if (c.action.rows && c.index_sent < c.index_bursts()) {   // its indices first
+                index = true;
+                offset = c.index_sent;
                 r.emplace();
-                r->address = c.action.dram_address + std::uint64_t(c.sent) * kL3BeatBytes;
+                r->address = c.index_first() + std::uint64_t(c.index_sent) * kL3BeatBytes;
+            } else if (!c.indexed()) {
+                continue;   // waiting for its own index reads, in flight
+            } else if (c.action.kind == L3Action::Kind::Load) {
+                if (c.sent == c.bursts()) continue;
+                offset = c.sent * kL3BeatBytes;
+                r.emplace();
+                r->address = c.address(c.sent);
             } else {
                 staged = std::find_if(staged_.begin(), staged_.end(), [&](const L3Beat& b) { return b.ticket == c.ticket; });
                 if (staged == staged_.end()) continue;
+                offset = staged->offset;
                 r.emplace();
                 r->write = true;
-                r->address = c.action.dram_address + staged->offset;
+                r->address = c.address(offset / kL3BeatBytes);
             }
             if (ordered_after(position, r->address, r->write)) {
                 wait(DmaWait::Order);
@@ -381,8 +478,17 @@ private:
             r->id = ++request_id_;
             r->size = kL3BeatBytes;
             r->tag = c.ticket;
-            const std::uint32_t offset = static_cast<std::uint32_t>(r->address - c.action.dram_address);
             if (events_) events_->burst_posted(engine_, domain().edge(now), c.ticket, r->id, r->address, r->write);
+            if (index) {
+                ++c.index_sent;
+                ++dma_.index_bursts;
+                ++reads_;
+                in_flight_.emplace(r->id, Burst{ci, offset, false, true});
+                to_dram_->push(now, std::move(*r));
+                dma_.max_in_flight = std::max<std::uint64_t>(dma_.max_in_flight, in_flight_.size());
+                dma_.max_reads_in_flight = std::max<std::uint64_t>(dma_.max_reads_in_flight, reads_);
+                return true;
+            }
             if (r->write) {
                 c.sent_beats[offset / kL3BeatBytes] = true;
                 r->bytes = std::move(staged->bytes);
@@ -434,6 +540,8 @@ private:
             c.sent = c.done = 0;
             c.sent_beats.assign(c.action.kind == L3Action::Kind::Store ? c.bursts() : 0, false);
             c.span = 0;
+            c.index_sent = c.index_done = 0;
+            c.index.assign(c.action.rows ? c.action.rows->rows : 0, 0);
         }
         held_ = initial_;
         next_ = 0;

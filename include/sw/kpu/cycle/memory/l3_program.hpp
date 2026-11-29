@@ -39,6 +39,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -48,30 +49,57 @@ namespace sw::kpu::cycle {
 // The size of one beat between the engine and the tile, and of one DRAM burst.
 inline constexpr std::uint32_t kL3BeatBytes = 64;
 
+// A gather (a Load) or a scatter (a Store): the tile's row k is at
+//   table + index[k] * row_stride + column_offset
+// in DRAM, where index[k] is the int32 at index_address + 4k, which the DMA engine reads from DRAM
+// at run time (docs/plans/dma-gather-scatter.md): the program names where the indices are, never
+// what they are. An index outside [0, table_rows) is the engine's DmaFault. Rows are whole,
+// aligned bursts in this first phase: row_bytes, row_stride, column_offset and table are multiples
+// of kL3BeatBytes.
+struct L3RowMap {
+    std::uint64_t index_address = 0;   // index[0], 4-byte aligned
+    std::uint64_t table = 0;           // the table's first row
+    std::uint32_t table_rows = 0;      // its rows
+    std::uint32_t row_stride = 0;      // bytes between its rows
+    std::uint32_t column_offset = 0;   // the tile's first column, bytes into a table row
+    std::uint32_t row_bytes = 0;       // the tile's row
+    std::uint32_t rows = 0;            // the tile's rows: rows * row_bytes == the action's bytes
+};
+
 struct L3Action {
     enum class Kind : std::uint8_t { Load, Store, Release, Fill, Read, Write };
     Kind kind = Kind::Load;
     std::uint32_t slot = 0;
-    std::uint64_t dram_address = 0;   // Load and Store
+    std::uint64_t dram_address = 0;   // Load and Store (not a gather's or scatter's: its rows say where)
     std::uint32_t bytes = 0;          // Load, Store and Fill: the tile's size
     std::vector<std::uint8_t> data;   // Fill: the tile's bytes, `bytes` of them
+    std::optional<L3RowMap> rows;     // a Load that gathers, or a Store that scatters
 };
 
 using L3Program = std::vector<L3Action>;
 
 inline L3Action l3_load(std::uint32_t slot, std::uint64_t dram_address, std::uint32_t bytes) {
-    return {L3Action::Kind::Load, slot, dram_address, bytes, {}};
+    return {L3Action::Kind::Load, slot, dram_address, bytes, {}, std::nullopt};
 }
 inline L3Action l3_store(std::uint32_t slot, std::uint64_t dram_address, std::uint32_t bytes) {
-    return {L3Action::Kind::Store, slot, dram_address, bytes, {}};
+    return {L3Action::Kind::Store, slot, dram_address, bytes, {}, std::nullopt};
 }
-inline L3Action l3_release(std::uint32_t slot) { return {L3Action::Kind::Release, slot, 0, 0, {}}; }
+// A Load that gathers the tile's rows, and a Store that scatters them (L3RowMap).
+inline L3Action l3_gather(std::uint32_t slot, const L3RowMap& m) {
+    L3Action a{L3Action::Kind::Load, slot, 0, m.rows * m.row_bytes, {}, m};
+    return a;
+}
+inline L3Action l3_scatter(std::uint32_t slot, const L3RowMap& m) {
+    L3Action a{L3Action::Kind::Store, slot, 0, m.rows * m.row_bytes, {}, m};
+    return a;
+}
+inline L3Action l3_release(std::uint32_t slot) { return {L3Action::Kind::Release, slot, 0, 0, {}, std::nullopt}; }
 // The BlockMover's read of the slot's tile (`bytes` of it), and its write of a tile into the slot.
-inline L3Action l3_read(std::uint32_t slot, std::uint32_t bytes) { return {L3Action::Kind::Read, slot, 0, bytes, {}}; }
-inline L3Action l3_write(std::uint32_t slot, std::uint32_t bytes) { return {L3Action::Kind::Write, slot, 0, bytes, {}}; }
+inline L3Action l3_read(std::uint32_t slot, std::uint32_t bytes) { return {L3Action::Kind::Read, slot, 0, bytes, {}, std::nullopt}; }
+inline L3Action l3_write(std::uint32_t slot, std::uint32_t bytes) { return {L3Action::Kind::Write, slot, 0, bytes, {}, std::nullopt}; }
 inline L3Action l3_fill(std::uint32_t slot, std::vector<std::uint8_t> data) {
     const auto n = static_cast<std::uint32_t>(data.size());
-    return {L3Action::Kind::Fill, slot, 0, n, std::move(data)};
+    return {L3Action::Kind::Fill, slot, 0, n, std::move(data), std::nullopt};
 }
 
 inline const char* to_string(L3Action::Kind k) {
@@ -109,6 +137,31 @@ inline void validate_l3_program(const L3Program& p, std::uint32_t slots, std::ui
                 throw std::invalid_argument(at + ": " + std::to_string(a.data.size()) + " bytes of data for a tile of " +
                                             std::to_string(a.bytes));
             continue;   // no DRAM
+        }
+        if (a.rows) {   // a gather or scatter: its rows, whole aligned bursts, inside the address space
+            const L3RowMap& m = *a.rows;
+            const auto beat = [](std::uint64_t v) { return v % kL3BeatBytes == 0; };
+            if (a.kind != L3Action::Kind::Load && a.kind != L3Action::Kind::Store)
+                throw std::invalid_argument(at + ": only a Load gathers and only a Store scatters");
+            if (m.rows == 0 || m.row_bytes == 0 || std::uint64_t(m.rows) * m.row_bytes != a.bytes)
+                throw std::invalid_argument(at + ": " + std::to_string(m.rows) + " rows of " + std::to_string(m.row_bytes) +
+                                            " bytes for a tile of " + std::to_string(a.bytes));
+            if (!beat(m.row_bytes) || !beat(m.row_stride) || !beat(m.column_offset) || !beat(m.table))
+                throw std::invalid_argument(at + ": a row of " + std::to_string(m.row_bytes) + " bytes at column byte " +
+                                            std::to_string(m.column_offset) + ", stride " + std::to_string(m.row_stride) +
+                                            ": rows are whole " + std::to_string(kL3BeatBytes) +
+                                            "-byte bursts on burst boundaries in this phase");
+            if (m.table_rows == 0 || std::uint64_t(m.column_offset) + m.row_bytes > m.row_stride)
+                throw std::invalid_argument(at + ": the tile's row, at column byte " + std::to_string(m.column_offset) +
+                                            ", is not inside a table row of " + std::to_string(m.row_stride) + " bytes (" +
+                                            std::to_string(m.table_rows) + " rows)");
+            if (m.index_address % 4 != 0)
+                throw std::invalid_argument(at + ": index address " + std::to_string(m.index_address) +
+                                            " is not 4-byte aligned");
+            const std::uint64_t span = std::uint64_t(m.table_rows) * m.row_stride;
+            if (m.table > ~std::uint64_t{0} - span || m.index_address > ~std::uint64_t{0} - 4ull * m.rows)
+                throw std::invalid_argument(at + ": its table or indices run past the end of the address space");
+            continue;
         }
         if (a.dram_address % kL3BeatBytes != 0)
             throw std::invalid_argument(at + ": DRAM address " + std::to_string(a.dram_address) +

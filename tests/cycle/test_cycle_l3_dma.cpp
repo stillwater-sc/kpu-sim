@@ -565,3 +565,191 @@ TEST_CASE("The engine and the tile refuse a program or a configuration they cann
         CHECK_THROWS_WITH(l3.evaluate(0), ContainsSubstring("not connected"));
     }
 }
+
+// ---------------------------------------------------------------------------------------------------
+// Gather and scatter (docs/plans/dma-gather-scatter.md, step 1): the engine reads a tile's indices
+// from DRAM and moves each row to or from the table row its index names.
+
+namespace {
+
+constexpr std::uint64_t kTable = 0x200000;   // the table: 8 rows of 128 bytes; the tile's column is
+constexpr std::uint32_t kTableRows = 8;      // the second 64 bytes of each
+constexpr std::uint32_t kStride = 128;
+constexpr std::uint64_t kIdx = 0x300000;     // the indices, int32
+
+std::vector<std::uint8_t> indices(const std::vector<std::int32_t>& v) {
+    std::vector<std::uint8_t> b(64, 0);
+    for (std::size_t k = 0; k < v.size(); ++k)
+        for (int x = 0; x < 4; ++x) b[k * 4 + x] = static_cast<std::uint8_t>(static_cast<std::uint32_t>(v[k]) >> (8 * x));
+    return b;
+}
+L3RowMap row_map(std::uint32_t rows, std::uint64_t index_address = kIdx) {
+    return L3RowMap{index_address, kTable, kTableRows, kStride, 64, 64, rows};
+}
+std::uint64_t table_row(std::uint32_t row) { return kTable + std::uint64_t(row) * kStride + 64; }
+// Row r of the table, as preloaded: distinct per row.
+std::vector<std::uint8_t> row_bytes(std::uint32_t r) { return tile_bytes(100 + r, 64); }
+void preload_table(L3DmaRig& r) {
+    for (std::uint32_t row = 0; row < kTableRows; ++row) {
+        r.channel.preload(kTable + std::uint64_t(row) * kStride, std::vector<std::uint8_t>(64, 0xEE));
+        r.channel.preload(table_row(row), row_bytes(row));
+    }
+}
+std::vector<std::uint8_t> rows_of(const std::vector<std::uint32_t>& which) {
+    std::vector<std::uint8_t> v;
+    for (std::uint32_t w : which) {
+        const auto b = row_bytes(w);
+        v.insert(v.end(), b.begin(), b.end());
+    }
+    return v;
+}
+
+}  // namespace
+
+TEST_CASE("Gather: a tile's rows from the table rows its indices name, in a shuffled order", "[cycle][l3][dma][gather]") {
+    const L3Program p = {l3_gather(0, row_map(4)), l3_store(0, kOut, 256), l3_release(0)};
+    L3DmaRig r(p, {});
+    preload_table(r);
+    r.channel.preload(kIdx, indices({5, 0, 7, 5}));   // a repeat is fine for a gather
+    REQUIRE(r.sim.run_until_idle(kLimit));
+    CHECK(r.channel.peek(kOut, 256) == rows_of({5, 0, 7, 5}));
+    CHECK(r.dma.dma().index_bursts == 1);
+    CHECK(r.dma.dma().read_bursts == 4);
+    CHECK(r.dma.dma().loads == 1);
+}
+
+TEST_CASE("Scatter: a tile's rows to the table rows its indices name; of a repeated row the later lands",
+          "[cycle][l3][dma][gather]") {
+    const L3Program p = {l3_load(0, kIn, 256), l3_scatter(0, row_map(4)), l3_release(0)};
+    L3DmaRig r(p, {});
+    preload_table(r);
+    const std::vector<std::uint8_t> tile = tile_bytes(7, 256);
+    r.channel.preload(kIn, tile);
+    r.channel.preload(kIdx, indices({2, 6, 2, 1}));
+    REQUIRE(r.sim.run_until_idle(kLimit));
+    const auto row = [&](std::uint32_t k) { return std::vector<std::uint8_t>(tile.begin() + k * 64, tile.begin() + k * 64 + 64); };
+    CHECK(r.channel.peek(table_row(2), 64) == row(2));   // rows 0 and 2 both name table row 2: row 2 lands last
+    CHECK(r.channel.peek(table_row(6), 64) == row(1));
+    CHECK(r.channel.peek(table_row(1), 64) == row(3));
+    CHECK(r.channel.peek(table_row(0), 64) == row_bytes(0));   // untouched
+    CHECK(r.channel.peek(kTable + 2 * kStride, 64) == std::vector<std::uint8_t>(64, 0xEE));   // other columns too
+    CHECK(r.dma.dma().write_bursts == 4);
+    CHECK(r.dma.dma().index_bursts == 1);
+}
+
+TEST_CASE("Gather: an index outside the table is a DmaFault naming the row and the value", "[cycle][l3][dma][gather]") {
+    const std::int32_t bad = GENERATE(8, -1);
+    CAPTURE(bad);
+    const L3Program p = {l3_gather(0, row_map(4)), l3_release(0)};
+    L3DmaRig r(p, {});
+    preload_table(r);
+    r.channel.preload(kIdx, indices({0, bad, 1, 2}));
+    CHECK_THROWS_WITH(r.sim.run_until_idle(kLimit), ContainsSubstring("index for row 1 is " + std::to_string(bad)) &&
+                                                     ContainsSubstring("not a row of its table (it has 8)"));
+}
+
+TEST_CASE("Gather: an index in the address space's last burst is read and checked", "[cycle][l3][dma][gather]") {
+    // CodeRabbit on #666: with the index at 0xfff...ff8, its burst's base + 64 wraps to zero. The
+    // engine then skipped the index while counting its burst done, gathering row 0 for any index and
+    // never faulting -1.
+    constexpr std::uint64_t kLast = ~std::uint64_t{0} - 7;   // 0xfffffffffffffff8
+    const L3Program p = {l3_gather(0, row_map(1, kLast)), l3_release(0)};
+    L3DmaRig r(p, {});
+    preload_table(r);
+    std::vector<std::uint8_t> idx(8, 0xFF);   // -1, and the space's last 4 bytes
+    r.channel.preload(kLast, idx);
+    CHECK_THROWS_WITH(r.sim.run_until_idle(kLimit), ContainsSubstring("index for row 0 is -1"));
+}
+
+TEST_CASE("Gather: an index read waits for a Store that ends at the address space's top", "[cycle][l3][dma][gather]") {
+    // CodeRabbit on #666: a Store over the space's last 64 bytes has dram_address + bytes == 0, so the
+    // order check missed it, and a gather's index read of those bytes could go before the Store wrote
+    // them, reading the old index.
+    constexpr std::uint64_t kTop = ~std::uint64_t{0} - 63;   // the last burst
+    constexpr std::uint64_t kNew = kIn + 0x1000;
+    const L3Program p = {l3_load(1, kNew, 64),          l3_store(1, kTop, 64),  l3_release(1),
+                         l3_gather(0, row_map(1, kTop)), l3_store(0, kOut, 64), l3_release(0)};
+    L3DmaRig r(p, {});
+    preload_table(r);
+    r.channel.preload(kTop, indices({0}));
+    r.channel.preload(kNew, indices({5}));
+    REQUIRE(r.sim.run_until_idle(kLimit));
+    CHECK(r.channel.peek(kOut, 64) == rows_of({5}));
+}
+
+TEST_CASE("Gather: indices an earlier Store wrote are read after it", "[cycle][l3][dma][gather]") {
+    // The indices in DRAM are 0, 0, 0, 0 until a Store writes 3, 1, 2, 0 over them; the gather after it
+    // must read the new ones.
+    constexpr std::uint64_t kNew = kIn + 0x1000;
+    const L3Program p = {l3_load(1, kNew, 64),      l3_store(1, kIdx, 64),    l3_release(1),
+                         l3_gather(0, row_map(4)),  l3_store(0, kOut, 256),   l3_release(0)};
+    L3DmaRig r(p, {});
+    preload_table(r);
+    r.channel.preload(kIdx, indices({0, 0, 0, 0}));
+    r.channel.preload(kNew, indices({3, 1, 2, 0}));
+    REQUIRE(r.sim.run_until_idle(kLimit));
+    CHECK(r.channel.peek(kOut, 256) == rows_of({3, 1, 2, 0}));
+}
+
+TEST_CASE("Gather and scatter keep DRAM's order: a gather after a Store to one of its rows, a Load after a scatter",
+          "[cycle][l3][dma][gather]") {
+    SECTION("a gather reads the row an earlier Store wrote") {
+        const std::vector<std::uint8_t> fresh = tile_bytes(9, 64);
+        const L3Program p = {l3_load(1, kIn, 64), l3_store(1, table_row(5), 64), l3_release(1),
+                             l3_gather(0, row_map(1)), l3_store(0, kOut, 64), l3_release(0)};
+        L3DmaRig r(p, {});
+        preload_table(r);
+        r.channel.preload(kIn, fresh);
+        r.channel.preload(kIdx, indices({5}));
+        REQUIRE(r.sim.run_until_idle(kLimit));
+        CHECK(r.channel.peek(kOut, 64) == fresh);
+    }
+    SECTION("a Load reads the row an earlier scatter wrote") {
+        const std::vector<std::uint8_t> tile = tile_bytes(4, 256);
+        const L3Program p = {l3_load(0, kIn, 256), l3_scatter(0, row_map(4)), l3_release(0),
+                             l3_load(1, table_row(6), 64), l3_store(1, kOut, 64), l3_release(1)};
+        L3DmaRig r(p, {});
+        preload_table(r);
+        r.channel.preload(kIn, tile);
+        r.channel.preload(kIdx, indices({0, 1, 6, 3}));
+        REQUIRE(r.sim.run_until_idle(kLimit));
+        CHECK(r.channel.peek(kOut, 64) == std::vector<std::uint8_t>(tile.begin() + 128, tile.begin() + 192));   // row 2
+    }
+    SECTION("a Load waits for the scatter's write to its row, though the scatter's other rows went first") {
+        // One burst in flight: each of the scatter's writes waits for its acknowledgment, so the Load's
+        // read, of the table row the scatter's last row names, would slip in before that row's write
+        // if the order were not kept once the scatter's rows are known.
+        const std::vector<std::uint8_t> tile = tile_bytes(5, 256);
+        const L3Program p = {l3_load(0, kIn, 256), l3_scatter(0, row_map(4)), l3_release(0),
+                             l3_load(1, table_row(6), 64), l3_store(1, kOut, 64), l3_release(1)};
+        L3DmaRig::Options o;
+        o.window = 1;
+        L3DmaRig r(p, o);
+        preload_table(r);
+        r.channel.preload(kIn, tile);
+        r.channel.preload(kIdx, indices({0, 1, 3, 6}));
+        REQUIRE(r.sim.run_until_idle(kLimit));
+        CHECK(r.channel.peek(kOut, 64) == std::vector<std::uint8_t>(tile.begin() + 192, tile.end()));   // row 3
+        CHECK(r.dma.dma().waited(DmaWait::Order) > 0);
+    }
+}
+
+TEST_CASE("Gather and scatter: the row maps it refuses", "[cycle][l3][dma][gather]") {
+    const auto refuse = [](L3RowMap m, const char* why) {
+        CAPTURE(why);
+        const L3Program p = {l3_gather(0, m), l3_release(0)};
+        CHECK_THROWS_WITH(L3DmaRig(p, {}), ContainsSubstring(why));
+    };
+    L3RowMap m = row_map(4);
+    m.row_bytes = 32;   // a row smaller than a burst: not in this phase
+    refuse(m, "whole 64-byte bursts on burst boundaries");
+    m = row_map(4);
+    m.column_offset = 128;   // aligned, but its 64 bytes run past the table row's 128
+    refuse(m, "is not inside a table row");
+    m = row_map(4);
+    m.index_address = kIdx + 2;
+    refuse(m, "is not 4-byte aligned");
+    L3Action a = l3_gather(0, row_map(4));
+    a.bytes = 128;
+    CHECK_THROWS_WITH(L3DmaRig(L3Program{a, l3_release(0)}, {}), ContainsSubstring("4 rows of 64 bytes for a tile of 128"));
+}
