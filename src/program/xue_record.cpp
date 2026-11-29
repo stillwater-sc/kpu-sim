@@ -53,6 +53,10 @@ void write_xue(const XueRecord& rec, const std::string& dir) {
     if (rec.stall_names.size() != kXueStalls)
         throw RecordError("record: an .xue record names " + std::to_string(rec.stall_names.size()) + " stall causes, not " +
                           std::to_string(kXueStalls));
+    for (const auto& r : rec.resources)
+        if (r.domain >= rec.domains.size())
+            throw RecordError("record: an .xue resource (" + r.name + ") of domain " + std::to_string(r.domain) + ", past the " +
+                              std::to_string(rec.domains.size()) + " domains");
     for (const auto& level : rec.levels)
         for (const auto& r : level)
             if (r.resource >= rec.resources.size())
@@ -78,7 +82,11 @@ void write_xue(const XueRecord& rec, const std::string& dir) {
     json levels = json::array();
     for (std::size_t k = 0; k < rec.levels.size(); ++k) levels.push_back(write_table(level_table(rec.levels[k], k), dir));
     m["levels"] = levels;
-    std::ofstream(dir + "/manifest.json") << m.dump(2);
+    std::ofstream out(dir + "/manifest.json");
+    if (!out) throw RecordError("record: cannot write " + dir + "/manifest.json");
+    out << m.dump(2);
+    out.close();
+    if (!out) throw RecordError("record: writing " + dir + "/manifest.json failed");
 }
 
 XueRecord read_xue(const std::string& dir) {
@@ -99,6 +107,14 @@ XueRecord read_xue(const std::string& dir) {
         rec.stall_names = m.at("stalls").get<std::vector<std::string>>();
         for (const json& d : m.at("domains")) rec.domains.push_back({d.at("name"), d.at("period_ps")});
         for (const json& r : m.at("resources")) rec.resources.push_back({r.at("block"), r.at("name"), r.at("domain"), r.at("link")});
+        if (rec.bin_ps == 0) throw RecordError("record: " + dir + ": bin_ps is 0; an .xue record's bins are at least 1 ps");
+        if (rec.stall_names.size() != kXueStalls)
+            throw RecordError("record: " + dir + ": " + std::to_string(rec.stall_names.size()) + " stall names, not " +
+                              std::to_string(kXueStalls));
+        for (const auto& r : rec.resources)
+            if (r.domain >= rec.domains.size())
+                throw RecordError("record: " + dir + ": resource " + r.name + " of domain " + std::to_string(r.domain) +
+                                  ", past the " + std::to_string(rec.domains.size()) + " domains");
         for (const json& t : m.at("levels")) {
             const std::string blob = slurp(dir + "/" + t.at("file").get<std::string>());
             const std::size_t n = t.at("rows");

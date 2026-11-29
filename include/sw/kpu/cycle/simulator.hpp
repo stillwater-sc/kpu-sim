@@ -230,6 +230,7 @@ public:
     // Called at the start of every step with its time, before any edge at it is taken, so the counts
     // it sees are those of every edge before `t` (an XUE series cuts its bins here; null: none).
     void set_step_hook(std::function<void(Picoseconds)> hook) { step_hook_ = std::move(hook); }
+    [[nodiscard]] bool has_step_hook() const { return static_cast<bool>(step_hook_); }
 
     // An invariant checked after every step (with the checks on): raise to fail it.
     void add_invariant(std::string name, std::function<void()> hook) {

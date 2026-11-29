@@ -18,6 +18,8 @@
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <numeric>
 #include <map>
 #include <string>
@@ -206,4 +208,80 @@ TEST_CASE("XUE series: each bin holds exactly the edges of its time, in every cl
     std::uint64_t busy = 0;
     for (const auto& row : r.levels[0]) busy += row.busy;
     CHECK(busy == (a.cycle() + 2) / 3 + (b.cycle() + 2) / 3);
+}
+
+TEST_CASE("XUE series: a second recorder, a reset, and duplicate domain names are refused", "[cycle][xue]") {
+    // CodeRabbit on #673.
+    {   // one step hook: a second recorder would silently take it
+        Simulator sim;
+        Domain& a = sim.add_domain(Domain::from_ghz("a", 1.0));
+        sim.add<Ticker>("ta", a);
+        XueRecorder x(sim, 1000);
+        CHECK_THROWS_WITH(XueRecorder(sim, 1000), ContainsSubstring("step hook is taken"));
+    }
+    {   // a reset while recording would subtract the old baselines from the new counts
+        Simulator sim;
+        Domain& a = sim.add_domain(Domain::from_ghz("a", 1.0));
+        sim.add<Ticker>("ta", a);
+        sim.set_deadlock_window(0);
+        XueRecorder x(sim, 1000);
+        while (sim.now() < 5000) sim.step();
+        sim.reset();
+        CHECK_THROWS_WITH(sim.step(), ContainsSubstring("reset while it recorded"));
+    }
+    {   // the record keys domains by name
+        Simulator sim;
+        Domain& a = sim.add_domain(Domain::from_ghz("clk", 1.0));
+        Domain& b = sim.add_domain(Domain::from_ghz("clk", 2.0));
+        sim.add<Ticker>("ta", a);
+        sim.add<Ticker>("tb", b);
+        XueRecorder x(sim, 1000);
+        CHECK_THROWS_WITH(sim.step(), ContainsSubstring("two clock domains named clk"));
+    }
+}
+
+TEST_CASE("XUE record: a huge run's pyramid ends, and malformed bundles are refused", "[cycle][xue]") {
+    rec::XueRecord r;
+    r.bin_ps = 1;
+    r.end_ps = std::uint64_t{1} << 63;   // 2^63 + 1 bins: a span counter would wrap
+    r.levels.assign(1, {});
+    r.build_pyramid();
+    CHECK(r.levels.size() == 65);   // 2^63 + 1 bins: 64 halvings to one
+
+    // A valid bundle, then each malformation the reader must refuse.
+    rec::XueRecord ok;
+    ok.bin_ps = 1000;
+    ok.end_ps = 5000;
+    for (std::size_t s = 0; s < kStallCauses; ++s) ok.stall_names.push_back(to_string(static_cast<Stall>(s)));
+    ok.domains.push_back({"kpu", 1000.0});
+    ok.resources.push_back({"d/x", "x", 0, false});
+    ok.levels.assign(1, {});
+    ok.build_pyramid();
+    const std::string dir = (std::filesystem::temp_directory_path() / "kpu_xue_bad").string();
+    const auto with = [&](const std::string& from, const std::string& to) {
+        std::filesystem::remove_all(dir);
+        rec::write_xue(ok, dir);
+        std::ifstream in(dir + "/manifest.json");
+        std::string m((std::istreambuf_iterator<char>(in)), {});
+        const auto at = m.find(from);
+        REQUIRE(at != std::string::npos);
+        m.replace(at, from.size(), to);
+        std::ofstream(dir + "/manifest.json") << m;
+    };
+    with("\"bin_ps\": 1000", "\"bin_ps\": 0");
+    CHECK_THROWS_WITH(rec::read_xue(dir), ContainsSubstring("bin_ps is 0"));
+    with("\"stalls\": [", "\"stalls\": [], \"x\": [");
+    CHECK_THROWS_WITH(rec::read_xue(dir), ContainsSubstring("0 stall names, not 5"));
+    with("\"domain\": 0", "\"domain\": 1");
+    CHECK_THROWS_WITH(rec::read_xue(dir), ContainsSubstring("of domain 1, past the 1 domains"));
+    // The writer refuses a resource past the domains too.
+    rec::XueRecord bad = ok;
+    bad.resources[0].domain = 3;
+    CHECK_THROWS_WITH(rec::write_xue(bad, dir + "_w"), ContainsSubstring("of domain 3, past the 1 domains"));
+    // And reports a manifest it could not write (here a directory stands where the file goes).
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir + "/manifest.json");
+    CHECK_THROWS_WITH(rec::write_xue(ok, dir), ContainsSubstring("manifest.json"));
+    std::filesystem::remove_all(dir);
+    std::filesystem::remove_all(dir + "_w");
 }
