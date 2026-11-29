@@ -23,14 +23,21 @@
 // the L3, in its own order. Its links to the neighbours are the caller's: connect each receive port
 // and send mover (MeshLink in MeshLayout, the periphery at an edge port).
 //
-// The compute tile's Streamer, array and Combiner join the node when the first program that computes
-// runs on it (step 5): a level-2 program's feeds are what this step moves.
+// THE COMPUTE TILE (#618 step 5b): a node whose program has Streamer commands also has its compute
+// tile's Streamer, PE array (cluster.compute_tile.fabric: pe_rows x pe_cols) and Combiner, wired to
+// the L2 as the single-tile system's (compute_subsystem.hpp's build_compute): the Streamer reads its
+// commands' rows and feeds the array's lanes, the array's results go north to the Combiner, and the
+// Combiner writes each result tile's rows into its L2 slot. A node with no commands has none.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 // ============================================================================
 
 #include <sw/kpu/cycle/compute/block_mover.hpp>
+#include <sw/kpu/cycle/compute/combiner.hpp>
+#include <sw/kpu/cycle/compute/l1_lanes.hpp>
+#include <sw/kpu/cycle/compute/pe_array.hpp>
+#include <sw/kpu/cycle/compute/streamer.hpp>
 #include <sw/kpu/cycle/compute/l2.hpp>
 #include <sw/kpu/cycle/compute/l2_program.hpp>
 #include <sw/kpu/cycle/mesh/mesh_slots.hpp>
@@ -64,6 +71,10 @@ struct NodeConfig {
     std::size_t credit_queue = 2;   // mesh_noc.credit_queue
     std::array<bool, 4> sides{true, true, true, true};   // N, E, S, W: the sides with a link (a neighbour
                                                          // or an edge port the program uses)
+    // The compute tile: its array's rows and columns, A's and B's element width, the Streamer's read
+    // delay, and the Streamer's and Combiner's crossings into the L2.
+    std::uint32_t fabric_rows = 16, fabric_cols = 16, element_bytes = 1, read_delay = 32;
+    std::size_t streamer_link = 32, result_link = 16;
 
     // From a dmm_mesh's cluster: its L3 tile's slots and banks, its compute tile's L2 slots and banks.
     static NodeConfig from(const program::platform::DeviceSpecification& d, std::uint32_t node) {
@@ -85,6 +96,8 @@ struct NodeConfig {
         c.l3_banks = k.l3_tile.banks;
         c.l3_bank_ports = k.l3_tile.bank_ports;
         c.l2.slots = k.compute_tile.l2.slots;
+        c.fabric_rows = static_cast<std::uint32_t>(k.compute_tile.fabric.pe_rows);
+        c.fabric_cols = static_cast<std::uint32_t>(k.compute_tile.fabric.pe_cols);
         c.l2.banks = k.compute_tile.l2.banks;
         c.l2.movers = 4;
         if (d.mesh_noc) {
@@ -99,6 +112,7 @@ struct NodeProgram {
     std::array<std::vector<SendMover::Send>, kSends> sends;
     std::array<std::vector<std::uint32_t>, kSends> send_credits;   // the neighbours' slots each channel owns
     L2Program l2;                                                  // Moves and Writebacks on ports 0..3
+    StreamerProgram commands;                                      // the compute tile's, if it computes
     std::array<std::vector<MoverPort::Read>, kFeeds + 1> l3_reads;   // a, b, x, c
     std::array<std::vector<MoverPort::Write>, kFeeds + 1> l3_writes;
 };
@@ -169,7 +183,38 @@ public:
         }
         std::vector<BlockMover*> movers(bm_.begin(), bm_.end());
         L2* l2 = l2_;
-        sim.add_invariant(n + " l2 slot credits", [movers, l2] { check_l2_slot_credits(movers, *l2); });
+        if (!p.commands.empty()) {
+            check_feeds(p.commands, p.l2);
+            const std::uint32_t R = c.fabric_rows, C = c.fabric_cols;
+            st_ = &sim.add<Streamer>(n + ".st", kpu,
+                                     Streamer::Config{R, C, c.l2.slots, c.l2.rows_per_slot, c.l2.row_bytes, c.element_bytes,
+                                                      c.read_delay, 0, 0},
+                                     p.commands, p.l2);
+            array_ = &sim.add<PEArray>(n + ".array", kpu, PEArray::Config{R, C, c.element_bytes, false});
+            combiner_ = &sim.add<Combiner>(n + ".combiner", kpu, Combiner::Config{C, C, c.l2.row_bytes}, p.commands);
+            auto& st_reads = sim.crossing<L2RowRead>(n + " st reads", *st_, *l2_, c.streamer_link);
+            auto& st_data = sim.crossing<L2RowData>(n + " st data", *l2_, *st_, c.streamer_link);
+            auto& ready = sim.crossing<SlotReady>(n + " l2 tile-ready", *l2_, *st_, 4);
+            auto& st_credits = sim.crossing<SlotCredit>(n + " l2 result credits", *l2_, *st_, c.l2.slots, 2, 2);
+            auto& results = sim.crossing<L2RowWrite>(n + " combiner->l2", *combiner_, *l2_, c.result_link);
+            std::vector<Link<L1Element>*> a, b;
+            std::vector<Link<ArrayResult>*> north;
+            for (std::uint32_t m = 0; m < R; ++m)
+                a.push_back(&sim.link<L1Element>(n + " A lane " + std::to_string(m), *st_, *array_, 2));
+            for (std::uint32_t m = 0; m < C; ++m) {
+                b.push_back(&sim.link<L1Element>(n + " B lane " + std::to_string(m), *st_, *array_, 2));
+                north.push_back(&sim.link<ArrayResult>(n + " north " + std::to_string(m), *array_, *combiner_, 2));
+            }
+            l2_->connect_streamer(st_reads, st_data, ready, &st_credits);
+            l2_->connect_combiner(results);
+            st_->connect(st_reads, st_data, ready, a, b, &st_credits);
+            array_->connect(a, b, north);
+            combiner_->connect(north, results);
+            Streamer* st = st_;
+            sim.add_invariant(n + " l2 slot credits", [movers, st, l2] { check_l2_slot_credits(movers, *st, *l2); });
+        } else {
+            sim.add_invariant(n + " l2 slot credits", [movers, l2] { check_l2_slot_credits(movers, *l2); });
+        }
     }
 
     [[nodiscard]] MeshSlots& l3() const { return *l3_; }
@@ -179,6 +224,8 @@ public:
     [[nodiscard]] BlockMover& mover(NodeMover m) const { return *bm_.at(l2_port(m)); }
     [[nodiscard]] MoverPort& port(NodeMover m) const { return *port_.at(l2_port(m)); }
     [[nodiscard]] const NodeConfig& config() const { return cfg_; }
+    [[nodiscard]] PEArray* array() const { return array_; }      // null: a node that does not compute
+    [[nodiscard]] Combiner* combiner() const { return combiner_; }
 
 private:
     template <class T>
@@ -194,6 +241,9 @@ private:
     std::array<SendMover*, kSends> tx_{};
     std::array<BlockMover*, kFeeds + 1> bm_{};
     std::array<MoverPort*, kFeeds + 1> port_{};
+    Streamer* st_ = nullptr;
+    PEArray* array_ = nullptr;
+    Combiner* combiner_ = nullptr;
 };
 
 }  // namespace sw::kpu::cycle

@@ -255,4 +255,10 @@ inline void check_l2_slot_credits(const BlockMover& bm, const Streamer& st, cons
     }
 }
 
+// The same over an L2's BlockMover ports (#618): each of them as above, and no slot's credit with two.
+inline void check_l2_slot_credits(const std::vector<BlockMover*>& bms, const Streamer& st, const L2& l2) {
+    check_l2_slot_credits(bms, l2);
+    for (const BlockMover* bm : bms) check_l2_slot_credits(*bm, st, l2);
+}
+
 }  // namespace sw::kpu::cycle

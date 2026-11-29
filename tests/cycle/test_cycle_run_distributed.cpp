@@ -7,7 +7,9 @@
 //   - a round trip by hand: load, feed into L2, drain back to L3, push out of an edge port, store;
 //     DRAM holds L-B's tile, and the L3 and L2 residencies are freed as their reads say;
 //   - a run is the same twice;
-//   - the refusals: a call (step 5b), and a program the checker refuses.
+//   - P1's GEMM (step 5b), int8 x int8 -> int32 on each node's PE array, on the 2x2 and 4x4 decks (the
+//     1x1's one node interleaves its chains, an L2 accumulator merge L-CA does not do yet: refused);
+//   - the refusals: a tile function L-CA has no unit for, and a program the checker refuses.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -20,6 +22,7 @@
 #include <sw/kpu/cycle/system/run_distributed.hpp>
 #include <sw/kpu/program/csp/gen/distributed_broadcast.hpp>
 #include <sw/kpu/program/csp/gen/distributed_elementwise.hpp>
+#include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
@@ -55,6 +58,17 @@ TEST_CASE("run_distributed: P5's broadcast leaves every node's L2 holding the ve
     REQUIRE(r.ok);
     CHECK(r.mismatches.empty());
     CHECK(r.kpu_cycles > 0);
+}
+
+TEST_CASE("run_distributed: P1's GEMM on every node's PE array gives L-B's C, word for word", "[cycle][dmm][run][gemm]") {
+    const auto [name, n] = GENERATE(std::make_pair(std::string("kpu_dmm_2x2.json"), Dim{32}),
+                                    std::make_pair(std::string("kpu_dmm_4x4.json"), Dim{64}));
+    CAPTURE(name, n);
+    const DeviceSpecification d = deck(name);
+    const dist::DistributedProgram p = dist::gen::generate_distributed_gemm({n, n, n, 16}, d);
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 7));
+    INFO(report(r));
+    REQUIRE(r.ok);
 }
 
 namespace {
@@ -165,6 +179,159 @@ TEST_CASE("run_distributed: an engine's node is its Loads', whatever order the p
     REQUIRE(r.ok);
 }
 
+namespace {
+
+// The common frame of three 1x1 GEMM programs: X (int8) in DRAM, fed into L2 slots 0 and 1, a gemm into
+// slot 2, its C drained into L3 slot 4, pushed north and stored. `extra` adds to the compute tile's and
+// the drain's processes; `x_reads`, `l2_1_reads`, `drain_slots` vary the residencies.
+std::string gemm_frame(const std::string& compute, const std::string& drains, const std::string& tensors,
+                       int x_reads, int l2_1_reads, const std::string& drain_slots, const std::string& cc_slots) {
+    return "dcsp 1\nprogram g machine mesh(1x1) {\n"
+           "  tensor X[16,16] int8 tile 16x16 in;\n  tensor C[16,16] int32 tile 16x16 out;\n" + tensors +
+           "  channel in0 : dma[0, 0] -> l3[0] slots 0;\n"
+           "  channel fa0 : bm.a[0] -> l2[0] slots 0;\n"
+           "  channel fb0 : bm.b[0] -> l2[0] slots 1;\n"
+           "  channel cc0 : cf[0] -> l2[0] slots " + cc_slots + ";\n"
+           "  channel dc0 : bm.c[0] -> l3[0] slots " + drain_slots + ";\n"
+           "  channel st0 : bm.N[0] -> dma[0, 0] credits 2;\n"
+           "  process dma[0, 0] {\n    load X[0,0] to l3[0]:0 reads " + std::to_string(x_reads) + " via in0;\n"
+           "    store C[0,0] via st0;\n  }\n"
+           "  process bm.a[0] {\n    feed X[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa0;\n  }\n"
+           "  process bm.b[0] {\n    feed X[0,0] from l3[0]:0 to l2[0]:1 reads " + std::to_string(l2_1_reads) + " via fb0;\n  }\n"
+           "  process cf[0] {\n" + compute + "  }\n"
+           "  process bm.c[0] {\n" + drains + "  }\n"
+           "  process bm.N[0] {\n    push C[0,0] from l3[0]:4 to dma[0, 0] via st0;\n  }\n}\n";
+}
+
+}  // namespace
+
+TEST_CASE("run_distributed: gemm(X, X) reads one copy of X by rows and the other by columns", "[cycle][dmm][run][gemm]") {
+    // X fed twice, into slots 0 and 1: X * X, not X^T * X. The orientation is the residency's.
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const dist::DistributedProgram p = dist::lang::parse_distributed(
+        gemm_frame("    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc0;\n",
+                   "    drain C[0,0] from l2[0]:2 to l3[0]:4 reads 1 via dc0;\n", "", 2, 1, "4", "2"));
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 4));
+    INFO(report(r));
+    REQUIRE(r.ok);
+}
+
+TEST_CASE("run_distributed: what the PE array cannot read, and a B drained by its columns, are refused",
+          "[cycle][dmm][run][gemm]") {
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    // A gemm reading a gemm's result (int32): the array's operands are int8.
+    const dist::DistributedProgram chained = dist::lang::parse_distributed(gemm_frame(
+        "    call gemm(l2[0]:0, l2[0]:1) to D[0,0] at l2[0]:3 reads 1 via cc0;\n"
+        "    call gemm(l2[0]:3, l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc0;\n",
+        "    drain C[0,0] from l2[0]:2 to l3[0]:4 reads 1 via dc0;\n", "  tensor D[16,16] int32 tile 16x16 temp;\n", 2, 2,
+        "4", "2, 3"));
+    // L-B refuses it first (its inputs do not share a number system); the planner refuses it on its own,
+    // in the program's order, for when the array takes more number systems.
+    CHECK_THROWS(run_distributed(chained, d, dist::distributed_inputs(chained, 1)));
+    std::vector<std::size_t> in_order(chained.actions.size());
+    for (std::size_t i = 0; i < in_order.size(); ++i) in_order[i] = i;
+    CHECK_THROWS_WITH(plan_distributed(chained, d, in_order), ContainsSubstring("a gemm's result"));
+    // X read as B and then drained: its L2 lanes are columns, and the writeback would scramble it.
+    const dist::DistributedProgram drained = dist::lang::parse_distributed(gemm_frame(
+        "    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc0;\n",
+        "    drain C[0,0] from l2[0]:2 to l3[0]:4 reads 1 via dc0;\n    drain X[0,0] from l2[0]:1 to l3[0]:5 reads 0 via dc0;\n",
+        "", 2, 2, "4, 5", "2"));
+    CHECK_THROWS_WITH(run_distributed(drained, d, dist::distributed_inputs(drained, 1)),
+                      ContainsSubstring("a gemm's B by its columns"));
+}
+
+namespace {
+
+// A 16 x 64 A and a 64 x 16 B: one call, K = 64. B's 16 column lanes of 64 bytes fit an L2 slot.
+const char* kLongK = R"(dcsp 1
+program longk machine mesh(1x1) {
+  tensor A[16,64] int8 tile 16x64 in;
+  tensor B[64,16] int8 tile 64x16 in;
+  tensor C[16,16] int32 tile 16x16 out;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fa0 : bm.a[0] -> l2[0] slots 0;
+  channel fb0 : bm.b[0] -> l2[0] slots 1;
+  channel cc0 : cf[0] -> l2[0] slots 2;
+  channel dc0 : bm.c[0] -> l3[0] slots 4;
+  channel st0 : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via in0;
+    load B[0,0] to l3[0]:1 reads 1 via in0;
+    store C[0,0] via st0;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa0;
+  }
+  process bm.b[0] {
+    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb0;
+  }
+  process cf[0] {
+    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc0;
+  }
+  process bm.c[0] {
+    drain C[0,0] from l2[0]:2 to l3[0]:4 reads 1 via dc0;
+  }
+  process bm.N[0] {
+    push C[0,0] from l3[0]:4 to dma[0, 0] via st0;
+  }
+}
+)";
+
+// X fed into slot 1 and drained back to L3 before the gemm reads it as B: bm.c's process comes before
+// cf's, and bm.a's (A, the gemm's other operand) last, so L-B runs the drain first.
+const char* kDrainFirst = R"(dcsp 1
+program drainfirst machine mesh(1x1) {
+  tensor X[16,16] int8 tile 16x16 in;
+  tensor C[16,16] int32 tile 16x16 out;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0;
+  channel fa0 : bm.a[0] -> l2[0] slots 0;
+  channel fb0 : bm.b[0] -> l2[0] slots 1;
+  channel cc0 : cf[0] -> l2[0] slots 2;
+  channel dc0 : bm.c[0] -> l3[0] slots 4, 5;
+  channel st0 : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:0 reads 2 via in0;
+    store C[0,0] via st0;
+  }
+  process bm.b[0] {
+    feed X[0,0] from l3[0]:0 to l2[0]:1 reads 2 via fb0;
+  }
+  process bm.c[0] {
+    drain X[0,0] from l2[0]:1 to l3[0]:5 reads 0 via dc0;
+    drain C[0,0] from l2[0]:2 to l3[0]:4 reads 1 via dc0;
+  }
+  process cf[0] {
+    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc0;
+  }
+  process bm.N[0] {
+    push C[0,0] from l3[0]:4 to dma[0, 0] via st0;
+  }
+  process bm.a[0] {
+    feed X[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa0;
+  }
+}
+)";
+
+}  // namespace
+
+TEST_CASE("run_distributed: a long-K gemm whose B fits by its columns runs", "[cycle][dmm][run][gemm]") {
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const dist::DistributedProgram p = dist::lang::parse_distributed(kLongK);
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 6));
+    INFO(report(r));
+    REQUIRE(r.ok);
+}
+
+TEST_CASE("run_distributed: a drain of a B is refused whichever runs first", "[cycle][dmm][run][gemm]") {
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const dist::DistributedProgram p = dist::lang::parse_distributed(kDrainFirst);
+    CHECK_THROWS_WITH(run_distributed(p, d, dist::distributed_inputs(p, 1)), ContainsSubstring("a gemm's B by its columns"));
+}
+
 TEST_CASE("run_distributed: the same program twice gives the same run", "[cycle][dmm][run]") {
     const DeviceSpecification d = deck("kpu_dmm_2x2.json");
     const dist::DistributedProgram p = dist::gen::generate_distributed_broadcast({32, 16}, d);
@@ -177,10 +344,10 @@ TEST_CASE("run_distributed: the same program twice gives the same run", "[cycle]
 
 TEST_CASE("run_distributed: the refusals", "[cycle][dmm][run]") {
     const DeviceSpecification d = deck("kpu_dmm_1x1.json");
-    // A call needs the compute tile (step 5b): refused before anything runs, naming it.
+    // A tile function the compute tile has no unit for yet: refused before anything runs, naming it.
     const dist::DistributedProgram add = dist::gen::generate_distributed_add({16, 16, 16}, d);
     CHECK_THROWS_WITH(run_distributed(add, d, dist::distributed_inputs(add, 1)),
-                      ContainsSubstring("a call (add): the compute tile joins the node in step 5b"));
+                      ContainsSubstring("a call (add): L-CA's compute tile runs the PE array's int8 GEMM"));
     // An unknown tile function is refused as unsupported, before L-B would run (and refuse) it.
     dist::DistributedProgram odd = add;
     for (auto& x : odd.actions)
@@ -204,6 +371,11 @@ TEST_CASE("run_distributed: the refusals", "[cycle][dmm][run]") {
     const DistributedRun ok = run_distributed(trip, wide, dist::distributed_inputs(trip, 1));
     INFO(report(ok));
     CHECK(ok.ok);
+    // P1 on the 1x1: its one node opens four results and accumulates into them in turn, which needs an
+    // L2 accumulator's merge; the array accumulates one chain at a time.
+    const dist::DistributedProgram gemm1 = dist::gen::generate_distributed_gemm({32, 32, 32, 16}, d);
+    CHECK_THROWS_WITH(run_distributed(gemm1, d, dist::distributed_inputs(gemm1, 1)),
+                      ContainsSubstring("while the array accumulates another chain"));
     // A program the checker refuses is reported, not run.
     dist::DistributedProgram bad = dist::lang::parse_distributed(kRoundTrip);
     bad.channels[0].slots = {99};
