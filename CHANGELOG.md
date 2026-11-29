@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The NoC rework on the cycle core: the node, the machine, and level-2 programs at L-CA** (#618, steps 2,
+  4 and 5; `docs/plans/noc-rework-mesh-periphery.md`).
+  - **The node.** The user's decision 5: one port per BlockMover on the L3 and on the L2.
+    - The L3 has a banked arbiter (#655) and the L2 four BlockMover ports with a concurrency manager
+      (#656). Each serializes only bank conflicts and counts every one.
+    - The node itself (#657): its receive ports and send movers, its feed and drain movers through their
+      own L3 ports, and the four-port L2.
+  - **`DmmMachine`** (#658): the whole SoC from a `dmm_mesh` deck, with an LPDDR5 channel and a periphery
+    port per DMA engine and one clock crossing each way at every edge port.
+  - **The decks' BlockMovers move 64 bytes a clock** (#659), the L3's beat (decision 6).
+  - **`run_distributed`** (#660): a level-2 program runs on the machine, and every tile it leaves in L3,
+    in L2 or in DRAM is checked against L-B's, word for word.
+  - **The compute tile joins the node.**
+    - P1's int8 GEMM runs on the PE array (#661).
+    - The Combiner's merge into L2, an L2 accumulator (#662), lets P1 run on every deck.
+    - The Combiner extended into a vector engine (#663, decision 7) runs `add`, `sum`, `rowsum` and the
+      box filters through a two-lane L1 vector buffer, and `transpose` runs as the BlockMover's transform.
+  - **Seven of the nine pattern classes run at L-CA:** P1, P2 (one halo a pass), P3, P5, P6, P7 and P9.
+    Still out: P4 (gathers at the DMA), P8 (an fp32 GEMM), and P2's two-halo passes on the 4×4.
+
 - **The NoC rework on the cycle core, steps 1, 3a and 3b** (#618; `docs/plans/noc-rework-mesh-periphery.md`).
   The plan (#650) replaces the folded-torus ring with the decided machine: one-hop mesh links, a credit
   mesh, and the periphery ring on the memory controllers' clock. The user's four decisions are in its §7.
