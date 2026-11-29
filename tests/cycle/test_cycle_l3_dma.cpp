@@ -661,6 +661,22 @@ TEST_CASE("Gather: an index in the address space's last burst is read and checke
     CHECK_THROWS_WITH(r.sim.run_until_idle(kLimit), ContainsSubstring("index for row 0 is -1"));
 }
 
+TEST_CASE("Gather: an index read waits for a Store that ends at the address space's top", "[cycle][l3][dma][gather]") {
+    // CodeRabbit on #666: a Store over the space's last 64 bytes has dram_address + bytes == 0, so the
+    // order check missed it, and a gather's index read of those bytes could go before the Store wrote
+    // them, reading the old index.
+    constexpr std::uint64_t kTop = ~std::uint64_t{0} - 63;   // the last burst
+    constexpr std::uint64_t kNew = kIn + 0x1000;
+    const L3Program p = {l3_load(1, kNew, 64),          l3_store(1, kTop, 64),  l3_release(1),
+                         l3_gather(0, row_map(1, kTop)), l3_store(0, kOut, 64), l3_release(0)};
+    L3DmaRig r(p, {});
+    preload_table(r);
+    r.channel.preload(kTop, indices({0}));
+    r.channel.preload(kNew, indices({5}));
+    REQUIRE(r.sim.run_until_idle(kLimit));
+    CHECK(r.channel.peek(kOut, 64) == rows_of({5}));
+}
+
 TEST_CASE("Gather: indices an earlier Store wrote are read after it", "[cycle][l3][dma][gather]") {
     // The indices in DRAM are 0, 0, 0, 0 until a Store writes 3, 1, 2, 0 over them; the gather after it
     // must read the new ones.

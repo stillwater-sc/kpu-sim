@@ -374,7 +374,7 @@ private:
                 return line >= m.table && line - m.table < std::uint64_t(m.table_rows) * m.row_stride;
             }
             if (!action.rows) {
-                if (line < action.dram_address || line >= action.dram_address + action.bytes) return false;
+                if (line < action.dram_address || line - action.dram_address >= action.bytes) return false;   // no wrap
                 const std::uint32_t beat = static_cast<std::uint32_t>((line - action.dram_address) / kL3BeatBytes);
                 return store ? !sent_beats[beat] : beat >= sent;
             }
