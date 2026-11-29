@@ -23,6 +23,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <sw/kpu/cycle/compute/block_mover.hpp>
+#include <sw/kpu/cycle/compute/combiner.hpp>
 #include <sw/kpu/cycle/compute/l2.hpp>
 #include <sw/kpu/cycle/compute/l2_program.hpp>
 #include <sw/kpu/cycle/compute/l3_standin.hpp>
@@ -375,6 +376,110 @@ TEST_CASE("L2 merge: the feed check fires a merge only once its partial is stage
                          l2_release(2, pt)};
     StreamerCommand cmd{{0, a, 0, 1}, {1, b, 0, 1}, 16, true, true, StreamerCommand::Result{2, pt, {}, true}};
     CHECK_THROWS_WITH(check_feeds({cmd}, prog), ContainsSubstring("the schedule cannot complete"));
+}
+
+namespace {
+
+// The Combiner alone on a vector command: rows into its L1 vector buffer, its result rows captured.
+struct VectorRig {
+    struct Feeder : Component {
+        explicit Feeder(Domain& d) : Component("feeder", d) {}
+        Link<VectorRow>* out = nullptr;
+        std::vector<VectorRow> rows;
+        std::size_t next = 0, limit = ~std::size_t{0};
+        void evaluate(Cycle now) override {
+            if (next < std::min(limit, rows.size()) && out->can_push(now)) out->push(now, rows[next++]);
+        }
+        bool idle() const override { return next >= std::min(limit, rows.size()); }
+        void reset() override { next = 0; }
+    };
+    struct Capture : Component {
+        explicit Capture(Domain& d) : Component("capture", d) {}
+        Link<L2RowWrite>* in = nullptr;
+        std::vector<L2RowWrite> got;
+        void evaluate(Cycle now) override {
+            while (in->can_pop(now)) got.push_back(in->pop(now));
+        }
+        bool idle() const override { return true; }
+        void reset() override { got.clear(); }
+    };
+    Simulator sim;
+    Domain& d = sim.add_domain(Domain::from_ghz("kpu", 1.0));
+    Feeder* feeder = nullptr;
+    Capture* capture = nullptr;
+    Combiner* combiner = nullptr;
+
+    VectorRig(const StreamerCommand& c, const std::vector<std::vector<std::int32_t>>& rows) {
+        feeder = &sim.add<Feeder>(d);
+        capture = &sim.add<Capture>(d);
+        combiner = &sim.add<Combiner>("combiner", d, Combiner::Config{4, 4, 64}, StreamerProgram{c});
+        std::vector<Link<ArrayResult>*> north;
+        for (int j = 0; j < 4; ++j) north.push_back(&sim.link<ArrayResult>("north" + std::to_string(j), *feeder, *combiner, 2));
+        auto& a = sim.link<VectorRow>("vec A", *feeder, *combiner, 16);
+        auto& b = sim.link<VectorRow>("vec B", *feeder, *combiner, 16);
+        auto& w = sim.link<L2RowWrite>("writes", *combiner, *capture, 16);
+        combiner->connect(north, w);
+        combiner->connect_vector(a, b);
+        feeder->out = &a;
+        capture->in = &w;
+        for (std::uint32_t r = 0; r < rows.size(); ++r) {
+            std::vector<std::uint8_t> bytes(64, 0);
+            for (std::size_t j = 0; j < rows[r].size(); ++j)
+                for (int k = 0; k < 4; ++k) bytes[j * 4 + k] = static_cast<std::uint8_t>(std::uint32_t(rows[r][j]) >> (8 * k));
+            feeder->rows.push_back(VectorRow{r + 1, 0, 'A', r, bytes});
+        }
+    }
+    std::int32_t at(std::size_t row, std::size_t j) const {
+        std::uint32_t v = 0;
+        for (int k = 0; k < 4; ++k) v |= std::uint32_t(capture->got.at(row).bytes[j * 4 + k]) << (8 * k);
+        return static_cast<std::int32_t>(v);
+    }
+};
+
+StreamerCommand vector_command(StreamerCommand::Vector v, std::uint32_t rows, std::uint32_t k,
+                               StreamerCommand::Epilogue e = {}) {
+    StreamerCommand c{{0, tile(0), 0, rows}, {}, k, true, true, StreamerCommand::Result{1, tile(1), e, false}};
+    c.vector = v;
+    return c;
+}
+
+}  // namespace
+
+TEST_CASE("Combiner vector: a rowsum with no width given sums its row of k words", "[cycle][combiner][vector]") {
+    // in_cols 0 means k, the documented fallback: a 1-word rowsum of [7] is [7], not 0.
+    VectorRig r(vector_command({StreamerCommand::Vector::Op::Rowsum, false, 0}, 1, 1), {{7}});
+    REQUIRE(r.sim.run_until_idle(kLimit));
+    REQUIRE(r.capture->got.size() == 1);
+    CHECK(r.at(0, 0) == 7);
+}
+
+TEST_CASE("Combiner vector: an overwrite applies its epilogue, bias then ReLU", "[cycle][combiner][vector]") {
+    VectorRig r(vector_command({StreamerCommand::Vector::Op::Sum, false}, 1, 2, {{1, 5}, true}), {{-3, 2}});
+    REQUIRE(r.sim.run_until_idle(kLimit));
+    REQUIRE(r.capture->got.size() == 1);
+    CHECK(r.at(0, 0) == 0);   // -3 + 1, ReLU'd
+    CHECK(r.at(0, 1) == 7);   // 2 + 5
+    // An fp32 vector result takes no int32 epilogue: refused.
+    Simulator sim;
+    Domain& d = sim.add_domain(Domain::from_ghz("kpu", 1.0));
+    CHECK_THROWS_WITH(sim.add<Combiner>("c", d, Combiner::Config{4, 4, 64},
+                                        StreamerProgram{vector_command({StreamerCommand::Vector::Op::Sum, true}, 1, 2, {{1, 5}, true})}),
+                      ContainsSubstring("does not apply to"));
+}
+
+TEST_CASE("Combiner vector: a reset in a vertical box pass starts its line buffer afresh", "[cycle][combiner][vector]") {
+    // BoxV of two rows, no halo: row 0 comes, the run stops waiting for row 1, the simulator resets, and
+    // the rows come again. Before the fix the line buffer kept the first run's row 0, and the second
+    // run's row 0 was a duplicate.
+    VectorRig r(vector_command({StreamerCommand::Vector::Op::BoxV, false}, 2, 2), {{1, 2}, {3, 4}});
+    r.feeder->limit = 1;
+    for (int i = 0; i < 20; ++i) r.sim.step();
+    r.sim.reset();
+    r.feeder->limit = ~std::size_t{0};
+    REQUIRE(r.sim.run_until_idle(kLimit));
+    REQUIRE(r.capture->got.size() == 2);
+    CHECK(r.at(0, 0) == 1 + 3);   // (0 + 1) + 3
+    CHECK(r.at(1, 1) == 2 + 4);
 }
 
 TEST_CASE("L2 ports: the refusals", "[cycle][l2][ports]") {

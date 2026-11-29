@@ -69,6 +69,19 @@ public:
         if (k != flow_.loads.size())
             throw std::invalid_argument(where() + ": the flow describes " + std::to_string(flow_.loads.size()) +
                                         " Loads, the program has " + std::to_string(k));
+        // Two senders' Stores to the same DRAM bytes would have to land in the program's order, which the
+        // port cannot hold to: the later sender's beats could fill the engine's store buffer ahead of the
+        // earlier Store's, which the engine must write first. Refused.
+        for (std::size_t x = 0; x < stores_.size(); ++x)
+            for (std::size_t y = x + 1; y < stores_.size(); ++y) {
+                const L3Action& sx = program[stores_[x].ticket];
+                const L3Action& sy = program[stores_[y].ticket];
+                if (stores_[x].source != stores_[y].source && sx.dram_address < sy.dram_address + sy.bytes &&
+                    sy.dram_address < sx.dram_address + sx.bytes)
+                    throw std::invalid_argument(where() + ": actions " + std::to_string(stores_[x].ticket) + " and " +
+                                                std::to_string(stores_[y].ticket) + " store over the same DRAM bytes from "
+                                                "two senders, whose order the port cannot keep");
+            }
         if (stores_.size() != flow_.store_sources.size())
             throw std::invalid_argument(where() + ": the flow names " + std::to_string(flow_.store_sources.size()) +
                                         " Stores' senders, the program has " + std::to_string(stores_.size()));

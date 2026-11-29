@@ -410,6 +410,94 @@ TEST_CASE("run_distributed: a drain of a B is refused whichever runs first", "[c
     CHECK_THROWS_WITH(run_distributed(p, d, dist::distributed_inputs(p, 1)), ContainsSubstring("a gemm's B by its columns"));
 }
 
+namespace {
+
+// X stored twice through dma[0, 0], by bm.N and by bm.W: one tile, two senders.
+const char* kStoredTwice = R"(dcsp 1
+program twice machine mesh(1x1) {
+  tensor X[16,16] int32 tile 16x16 inout;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0;
+  channel stn : bm.N[0] -> dma[0, 0] credits 2;
+  channel stw : bm.W[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:0 reads 2 via in0;
+    store X[0,0] via stn;
+    store X[0,0] via stw;
+  }
+
+  process bm.N[0] {
+    push X[0,0] from l3[0]:0 to dma[0, 0] via stn;
+  }
+
+  process bm.W[0] {
+    push X[0,0] from l3[0]:0 to dma[0, 0] via stw;
+  }
+}
+)";
+
+// A transpose reads X's residency by its columns; a sum then accumulates into that same slot.
+const char* kAccIntoColumns = R"(dcsp 1
+program acccols machine mesh(1x1) {
+  tensor X[16,16] int32 tile 16x16 in;
+  tensor W[16,16] int32 tile 16x16 in;
+  tensor Y[16,16] int32 tile 16x16 out;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fa0 : bm.a[0] -> l2[0] slots 0;
+  channel fb0 : bm.b[0] -> l2[0] slots 2;
+  channel cc0 : cf[0] -> l2[0] slots 1;
+  channel dc0 : bm.c[0] -> l3[0] slots 4;
+  channel st0 : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:0 reads 1 via in0;
+    load W[0,0] to l3[0]:1 reads 1 via in0;
+    store Y[0,0] via st0;
+  }
+  process bm.a[0] {
+    feed X[0,0] from l3[0]:0 to l2[0]:0 reads 2 via fa0;
+  }
+  process bm.b[0] {
+    feed W[0,0] from l3[0]:1 to l2[0]:2 reads 1 via fb0;
+  }
+  process cf[0] {
+    call transpose(l2[0]:0) to Y[0,0] at l2[0]:1 reads 1 via cc0;
+    call sum(l2[0]:2) acc l2[0]:0;
+  }
+  process bm.c[0] {
+    drain Y[0,0] from l2[0]:1 to l3[0]:4 reads 1 via dc0;
+  }
+  process bm.N[0] {
+    push Y[0,0] from l3[0]:4 to dma[0, 0] via st0;
+  }
+}
+)";
+
+std::vector<std::size_t> in_order(const dist::DistributedProgram& p) {
+    std::vector<std::size_t> v(p.actions.size());
+    for (std::size_t i = 0; i < v.size(); ++i) v[i] = i;
+    return v;
+}
+
+}  // namespace
+
+TEST_CASE("run_distributed: an acc box, an acc into columns, and one tile stored twice are refused", "[cycle][dmm][run][vector]") {
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    // A box filter writes a fresh result (L-B refuses acc on it too).
+    dist::DistributedProgram box = dist::gen::generate_distributed_box3x3({16, 16}, d);
+    for (auto& a : box.actions)
+        if (a.kind == dist::Action2::Kind::Call) a.accumulate = true;
+    CHECK_THAT(unsupported(box, d), ContainsSubstring("with acc: a box filter writes a fresh result"));
+    // A merge into a residency laid out by columns would add rows to columns.
+    const dist::DistributedProgram cols = dist::lang::parse_distributed(kAccIntoColumns);
+    CHECK_THROWS_WITH(plan_distributed(cols, d, in_order(cols)), ContainsSubstring("by its columns: the merge adds rows"));
+    // One tile stored by two senders through one engine.
+    const dist::DistributedProgram twice = dist::lang::parse_distributed(kStoredTwice);
+    CHECK_THROWS_WITH(plan_distributed(twice, d, in_order(twice)), ContainsSubstring("by two senders"));
+}
+
 TEST_CASE("run_distributed: the same program twice gives the same run", "[cycle][dmm][run]") {
     const DeviceSpecification d = deck("kpu_dmm_2x2.json");
     const dist::DistributedProgram p = dist::gen::generate_distributed_broadcast({32, 16}, d);

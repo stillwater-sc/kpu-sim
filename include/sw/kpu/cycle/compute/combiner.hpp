@@ -86,6 +86,15 @@ public:
             const StreamerCommand& c = program[i];
             if (!c.result) continue;
             if (c.vector) {   // its rows come from the L1 vector buffer: k words a row
+                const bool epilogue = !c.result->epilogue.bias.empty() || c.result->epilogue.relu;
+                if (epilogue && (c.vector->fp32 || c.result->merge || c.vector->op == StreamerCommand::Vector::Op::BoxH ||
+                                 c.vector->op == StreamerCommand::Vector::Op::BoxV))
+                    throw std::invalid_argument("cycle::Combiner " + this->name() + ": command " + std::to_string(i) +
+                                                "'s epilogue (an int32 bias and ReLU) on a vector result it does not apply to");
+                if (!c.result->epilogue.bias.empty() && c.result->epilogue.bias.size() != c.k)
+                    throw std::invalid_argument("cycle::Combiner " + this->name() + ": command " + std::to_string(i) +
+                                                "'s bias of " + std::to_string(c.result->epilogue.bias.size()) + " for " +
+                                                std::to_string(c.k) + " columns");
                 if (std::uint64_t(std::max(c.k, c.vector->in_cols)) * 4 > cfg.row_bytes)
                     throw std::invalid_argument("cycle::Combiner " + this->name() + ": command " + std::to_string(i) +
                                                 "'s vector rows are " + std::to_string(c.k) + " words, past a " +
@@ -350,11 +359,19 @@ private:
             // result's number system (L-B's).
             std::uint32_t a = 0;
             if (rowsum)
-                for (std::uint32_t e = 0; e < t.vector->in_cols; ++e) a = plus(t.vector->fp32, a, word(vrows_[0][row], e));
+                for (std::uint32_t e = 0, in = t.vector->in_cols ? t.vector->in_cols : t.cols; e < in; ++e)
+                    a = plus(t.vector->fp32, a, word(vrows_[0][row], e));
             else
                 a = word(vrows_[0][row], j);
             std::uint32_t v = t.merge ? plus(t.vector->fp32, word(*partial_[row], j), a) : a;
             if (binary) v = plus(t.vector->fp32, v, word(vrows_[1][row], j));
+            if (!t.merge) {   // an overwrite's epilogue, as the array's: bias[j], then ReLU (int32)
+                std::int64_t e = static_cast<std::int32_t>(v);
+                if (!t.epilogue.bias.empty()) e += t.epilogue.bias[j];
+                std::int32_t out = static_cast<std::int32_t>(static_cast<std::uint32_t>(e));
+                if (t.epilogue.relu) out = std::max<std::int32_t>(out, 0);
+                if (!t.epilogue.bias.empty() || t.epilogue.relu) v = static_cast<std::uint32_t>(out);
+            }
             for (std::uint32_t k = 0; k < 4; ++k) bytes[std::size_t(j) * 4 + k] = static_cast<std::uint8_t>(v >> (8 * k));
         }
         vrows_[1].erase(row);
@@ -424,6 +441,8 @@ private:
         head_ = 0;
         id_ = 0;
         dropped_ = 0;
+        vrows_[0].clear();
+        vrows_[1].clear();
         start_partial();
     }
 

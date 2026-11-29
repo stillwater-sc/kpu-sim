@@ -151,6 +151,8 @@ inline std::string unsupported(const dist::DistributedProgram& p, const program:
                 // The PE array's own function (int8 x int8 -> int32), and the Combiner's vector ones (add,
                 // sum: 32-bit words, int32 or fp32).
                 const bool box = a.op.rfind("box3", 0) == 0;
+                if (box && a.accumulate)
+                    return at + "a call (" + a.op + ") with acc: a box filter writes a fresh result; it does not accumulate";
                 if (box && a.args.size() > 2)
                     return at + "a call (" + a.op + "): a box filter's pass with two halos takes three tiles, one more "
                                 "than the L1 vector buffer's two lanes (how to stream it is not decided)";
@@ -382,6 +384,20 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
     }
     for (std::uint32_t g = 0; g < engines; ++g)
         out.program.engines[g].flow.node = load_node[g] ? *load_node[g] : store_node[g] ? *store_node[g] : 0;
+    // One tile stored by two senders through one engine: their order the engine's port cannot keep.
+    {
+        std::map<std::pair<std::uint32_t, std::string>, std::set<std::uint32_t>> senders;   // (engine, tile)
+        for (std::size_t ai = 0; ai < p.actions.size(); ++ai) {
+            const Action2& a = p.actions[ai];
+            if (a.kind != Action2::Kind::Store) continue;
+            const dist::ProcessId& from = p.channels.at(a.channel).from;
+            auto& by = senders[{out.store_engine[ai], a.tile.to_string()}];
+            by.insert(sender_id(static_cast<std::uint32_t>(from.node), static_cast<std::uint32_t>(from.role)));
+            if (by.size() > 1)
+                return refuse(a.tile.to_string() + " is stored through one DMA engine by two senders, whose order the "
+                              "engine's port cannot keep");
+        }
+    }
     // Each engine has its own DRAM channel (dmm_machine.hpp): a stored inout tile one engine writes and
     // another reads back would be read from the other's channel, as it was before the store.
     {
@@ -478,6 +494,9 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                 if (r == live[t].end()) return refuse("an acc into l2[" + std::to_string(t) + "]:" +
                                                       std::to_string(a.to->slot) + ", which holds no result");
                 result = r->second.tile;
+                if (r->second.by_column)
+                    return refuse("an acc into l2[" + std::to_string(t) + "]:" + std::to_string(a.to->slot) +
+                                  ", which holds " + result.to_string() + " by its columns: the merge adds rows");
             }
             std::vector<std::pair<std::uint32_t, L2Residency>> ops;
             for (const dist::SlotRef& arg : a.args) {
