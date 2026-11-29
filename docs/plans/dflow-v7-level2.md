@@ -1,7 +1,7 @@
 # `.dflow` Version 7: Level-2 Programs and L-CA's Transactions
 
 **Date:** 2026-11-29
-**Status:** Design, for the user's review (§5 asks four questions)
+**Status:** Approved 2026-11-29: §5 Q1–Q4 as recommended. Being implemented
 **Part of:** `debug-server-hierarchy-views.md` step 3b-2 (the §8 Q1 decision: extend the shared `.dflow`)
 **Extends:** `shared-tile-flow-record.md` (version 6, shared with the KPU RTL)
 
@@ -87,7 +87,7 @@ and `time.clocks` lists the run's domains with their periods. A level with one c
   L-T1 or RTL hop will be.
 - **Lanes are blocks.** A view never keys a row by an instance number alone.
 
-## 5. Questions for the user
+## 5. Decisions (approved 2026-11-29, all four as recommended)
 
 | # | Question | Recommendation |
 |---|---|---|
