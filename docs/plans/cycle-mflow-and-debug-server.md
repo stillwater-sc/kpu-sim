@@ -407,6 +407,11 @@ steps of §1:
    `run.json` and links its view.
 5. **The two tests:** recording changes nothing (I2), and the record agrees with the counters (I3).
 
+**The machine views** (2026-11-29): transactions and cycle states on the SoC › cluster › subcluster ›
+resource hierarchy, XUE statistics as series in time rolled up that hierarchy, and the two
+workflows they serve (isolated transaction flows, and drill-down from aggregate XUE to a
+resource's cycles) are designed in `debug-server-hierarchy-views.md`. They build on this pattern.
+
 ## 4. Implementation Steps
 
 Each step is one PR, one concern, with its own tests.

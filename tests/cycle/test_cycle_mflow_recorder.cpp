@@ -447,3 +447,15 @@ TEST_CASE("The recorder refuses events it cannot place", "[cycle][mflow]") {
     CHECK_THROWS(r.burst_posted(0, 2000, 0, 1, 0, false));  // posted twice
     CHECK_THROWS(r.burst_posted(1, 2000, 0, 2, 64, false)); // a second engine
 }
+
+TEST_CASE("The recorder refuses a gather or scatter, which the record has no form for yet", "[cycle][mflow]") {
+    // A gather's index reads and scattered rows are not one request's contiguous bursts (M4), so the
+    // recorder says so rather than write a record mflow_check would fail.
+    MflowRecorder r(MflowSetup{"x", 8, 0, 4, lpddr5_one_channel()});
+    Domain kpu = Domain::from_ghz("kpu", 1.0);
+    Domain dram = Domain::from_ghz("dram", 3.2);
+    r.clocks(kpu, dram);
+    const L3RowMap m{0x1000, 0x2000, 4, 64, 0, 64, 2};
+    CHECK_THROWS_WITH(r.action_started(0, 0, 0, l3_gather(0, m)), Catch::Matchers::ContainsSubstring("no form for a gather's or scatter's"));
+    CHECK_THROWS_WITH(r.action_started(0, 0, 1, l3_scatter(0, m)), Catch::Matchers::ContainsSubstring("no form for a gather's or scatter's"));
+}
