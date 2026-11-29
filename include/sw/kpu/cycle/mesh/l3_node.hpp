@@ -61,6 +61,8 @@ inline constexpr std::uint32_t kSends = 4, kFeeds = 3;
 // A feed's or the drain's port: on the L2 (0..3) and into the L3's read ports (4..6; the drain writes).
 inline constexpr std::uint32_t l2_port(NodeMover m) { return static_cast<std::uint32_t>(m) - kSends; }
 inline constexpr std::uint32_t l3_read_port(NodeMover m) { return static_cast<std::uint32_t>(m); }
+// A send mover's id in its beats: its node and side (N, E, S, W = 0..3).
+inline constexpr std::uint32_t sender_id(std::uint32_t node, std::uint32_t side) { return node * kSends + side; }
 
 struct NodeConfig {
     std::uint32_t node = 0;
@@ -75,6 +77,7 @@ struct NodeConfig {
     // delay, and the Streamer's and Combiner's crossings into the L2.
     std::uint32_t fabric_rows = 16, fabric_cols = 16, element_bytes = 1, read_delay = 32;
     std::size_t streamer_link = 32, result_link = 16;
+    std::size_t vector_rows = 16;   // the L1 vector buffer: rows each lane holds (#618, decision 7)
 
     // From a dmm_mesh's cluster: its L3 tile's slots and banks, its compute tile's L2 slots and banks.
     static NodeConfig from(const program::platform::DeviceSpecification& d, std::uint32_t node) {
@@ -146,7 +149,9 @@ public:
                 continue;
             }
             rx_[k] = &sim.add<ReceivePort>(n + ".rx_" + side[k], kpu, *l3_, k);
-            tx_[k] = &sim.add<SendMover>(n + ".bm_" + side[k], kpu, *l3_, k, p.sends[k], p.send_credits[k], c.node);
+            // Its id, in its beats and their credits: node and side, so two movers of one node differ.
+            tx_[k] = &sim.add<SendMover>(n + ".bm_" + side[k], kpu, *l3_, k, p.sends[k], p.send_credits[k],
+                                         sender_id(c.node, k));
         }
         l2_ = &sim.add<L2>(n + ".l2", l2d, c.l2, p.l2);
         static const char* role[] = {"a", "b", "x", "c"};
@@ -214,6 +219,11 @@ public:
             l2_->connect_combiner_reads(merge_reads, merge_data);
             combiner_->connect_merge(merge_reads, merge_data, merge_staged);
             st_->connect_merge_staged(merge_staged);
+            // The L1 vector buffer: two lanes, the Streamer's rows of a vector command into the Combiner.
+            auto& va = sim.link<VectorRow>(n + " L1 vector A", *st_, *combiner_, c.vector_rows);
+            auto& vb = sim.link<VectorRow>(n + " L1 vector B", *st_, *combiner_, c.vector_rows);
+            st_->connect_vector(va, vb);
+            combiner_->connect_vector(va, vb);
             st_->connect(st_reads, st_data, ready, a, b, &st_credits);
             array_->connect(a, b, north);
             combiner_->connect(north, results);
