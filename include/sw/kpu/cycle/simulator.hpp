@@ -193,6 +193,7 @@ public:
                 const State s = n.end_cycle();
                 if (s == State::Busy || (s == State::Stalled && n.last_cause() == Stall::External)) progress = true;
                 if (tracer_) tracer_->state(k.tracks[j], s, n.last_cause(), d.edge(c), d.edge(c + 1));
+                if (cycle_hook_) cycle_hook_(*k.components[j], s, n.last_cause(), d.edge(c), d.edge(c + 1));
             }
             active_[i] = progress;
             if (checks_)
@@ -231,6 +232,11 @@ public:
     // it sees are those of every edge before `t` (an XUE series cuts its bins here; null: none).
     void set_step_hook(std::function<void(Picoseconds)> hook) { step_hook_ = std::move(hook); }
     [[nodiscard]] bool has_step_hook() const { return static_cast<bool>(step_hook_); }
+    // Called for every component's every cycle as it closes: its state, the cause if stalled, and the
+    // cycle's [from, to) (an XUE series' state runs, debug-server-hierarchy-views.md §3.3; null: none).
+    using CycleHook = std::function<void(const Component&, State, Stall, Picoseconds, Picoseconds)>;
+    void set_cycle_hook(CycleHook hook) { cycle_hook_ = std::move(hook); }
+    [[nodiscard]] bool has_cycle_hook() const { return static_cast<bool>(cycle_hook_); }
 
     // An invariant checked after every step (with the checks on): raise to fail it.
     void add_invariant(std::string name, std::function<void()> hook) {
@@ -400,6 +406,7 @@ private:
     const Domain* last_domain_ = nullptr;
     Tracer* tracer_ = nullptr;
     std::function<void(Picoseconds)> step_hook_;
+    CycleHook cycle_hook_;
     std::vector<std::unique_ptr<Component>> components_;
     std::vector<std::unique_ptr<LinkBase>> links_;
     Picoseconds now_ = 0;

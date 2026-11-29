@@ -45,6 +45,30 @@ Table level_table(const std::vector<XueRecord::Row>& rows, std::size_t k) {
     return t;
 }
 
+Table states_table(const std::vector<XueRecord::StateRun>& runs) {
+    Table t;
+    t.file = "states.bin";
+    t.rows = runs.size();
+    std::vector<std::uint32_t> res;
+    std::vector<std::uint64_t> from, to, cyc;
+    std::vector<std::uint8_t> state, cause;
+    for (const auto& r : runs) {
+        res.push_back(r.resource);
+        from.push_back(r.from_ps);
+        to.push_back(r.to_ps);
+        cyc.push_back(r.cycles);
+        state.push_back(r.state);
+        cause.push_back(r.cause);
+    }
+    t.put("resource", "u32", res);
+    t.put("from_ps", "u64", from);
+    t.put("to_ps", "u64", to);
+    t.put("cycles", "u64", cyc);
+    t.put("state", "u8", state);
+    t.put("cause", "u8", cause);
+    return t;
+}
+
 }  // namespace
 
 void write_xue(const XueRecord& rec, const std::string& dir) {
@@ -82,6 +106,14 @@ void write_xue(const XueRecord& rec, const std::string& dir) {
     json levels = json::array();
     for (std::size_t k = 0; k < rec.levels.size(); ++k) levels.push_back(write_table(level_table(rec.levels[k], k), dir));
     m["levels"] = levels;
+    if (rec.has_states) {
+        for (const auto& r : rec.states)
+            if (r.resource >= rec.resources.size() || r.to_ps < r.from_ps || r.state > 2 || r.cause >= kXueStalls)
+                throw RecordError("record: an .xue state run of resource " + std::to_string(r.resource) + " is malformed");
+        m["states"] = write_table(states_table(rec.states), dir);
+        m["states_from_ps"] = rec.states_from_ps;
+        m["states_to_ps"] = rec.states_to_ps;
+    }
     std::ofstream out(dir + "/manifest.json");
     if (!out) throw RecordError("record: cannot write " + dir + "/manifest.json");
     out << m.dump(2);
@@ -144,6 +176,28 @@ XueRecord read_xue(const std::string& dir) {
                     throw RecordError("record: " + dir + ": a row of resource " + std::to_string(r.resource));
             }
             rec.levels.push_back(std::move(rows));
+        }
+        if (m.contains("states")) {
+            const json& t = m.at("states");
+            const std::string blob = slurp(dir + "/" + t.at("file").get<std::string>());
+            const std::size_t n = t.at("rows");
+            const auto res = read_col<std::uint32_t>(t, blob, "resource", "u32", n);
+            const auto from = read_col<std::uint64_t>(t, blob, "from_ps", "u64", n);
+            const auto to = read_col<std::uint64_t>(t, blob, "to_ps", "u64", n);
+            const auto cyc = read_col<std::uint64_t>(t, blob, "cycles", "u64", n);
+            const auto state = read_col<std::uint8_t>(t, blob, "state", "u8", n);
+            const auto cause = read_col<std::uint8_t>(t, blob, "cause", "u8", n);
+            rec.has_states = true;
+            rec.states_from_ps = m.at("states_from_ps");
+            rec.states_to_ps = m.at("states_to_ps");
+            for (std::size_t i = 0; i < n; ++i) {
+                if (res[i] >= rec.resources.size()) throw RecordError("record: " + dir + ": a state run of resource " + std::to_string(res[i]));
+                if (state[i] > 2 || cause[i] >= kXueStalls || to[i] < from[i])   // the writer's rules
+                    throw RecordError("record: " + dir + ": state run " + std::to_string(i) + " is malformed (state " +
+                                      std::to_string(state[i]) + ", cause " + std::to_string(cause[i]) + ", [" +
+                                      std::to_string(from[i]) + ", " + std::to_string(to[i]) + "))");
+                rec.states.push_back({res[i], from[i], to[i], cyc[i], state[i], cause[i]});
+            }
         }
     } catch (const json::exception& e) {
         throw RecordError("record: " + dir + "/manifest.json: " + e.what());

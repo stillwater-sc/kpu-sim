@@ -14,7 +14,14 @@
 // It only reads the counters: a run with it and without it is the same run (I2), and each resource's
 // bins sum to its run totals (I3). One recorder at a time: the simulator has one step hook, and a second
 // recorder is refused. A Simulator::reset() while it records is refused at the next step (a record never
-// mixes two runs' counts). Domains must have distinct names, which the record keys them by.
+// mixes two runs' counts). Domains must have distinct names, which the record keys them by. The machine is
+// whole at the first step: a component or link added after it is refused (in the cycle hook, or by
+// finish()), since the recorder indexed and baselined only those it found then.
+//
+// STATE RUNS (step 3a): with Options::states, it also takes the simulator's cycle hook and keeps each
+// component's state as runs (xue_record.hpp), only inside [from_ps, to_ps) when given (§8 Q4).
+//
+// With states, its runs tile each component's cycles.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -34,18 +41,35 @@
 
 namespace sw::kpu::cycle {
 
+struct XueRecorderOptions {
+    bool states = false;                 // record each component's state runs
+    Picoseconds from_ps = 0, to_ps = 0;  // only cycles that start in [from, to); to 0: to the end
+};
+
 class XueRecorder {
 public:
     static_assert(kStallCauses == program::record::kXueStalls, "the .xue record's stall causes are the counters'");
 
-    XueRecorder(Simulator& sim, Picoseconds bin_ps) : sim_(&sim), bin_(bin_ps) {
+    using Options = XueRecorderOptions;
+
+    XueRecorder(Simulator& sim, Picoseconds bin_ps, Options o = {}) : sim_(&sim), bin_(bin_ps), opt_(o) {
         if (bin_ps == 0) throw std::invalid_argument("cycle::XueRecorder: bins must be at least 1 ps");
+        if (o.to_ps && o.to_ps <= o.from_ps) throw std::invalid_argument("cycle::XueRecorder: an empty state window");
         if (sim.has_step_hook())
             throw std::invalid_argument("cycle::XueRecorder: the simulator's step hook is taken (one recorder at a time)");
+        if (o.states && sim.has_cycle_hook())
+            throw std::invalid_argument("cycle::XueRecorder: the simulator's cycle hook is taken (one recorder at a time)");
         sim.set_step_hook([this](Picoseconds t) { on_step(t); });
+        if (o.states)
+            sim.set_cycle_hook([this](const Component& x, State s, Stall c, Picoseconds from, Picoseconds to) {
+                on_cycle(x, s, c, from, to);
+            });
     }
     ~XueRecorder() {
-        if (sim_) sim_->set_step_hook(nullptr);
+        if (sim_) {
+            sim_->set_step_hook(nullptr);
+            if (opt_.states) sim_->set_cycle_hook(nullptr);   // only the hook it installed
+        }
     }
     XueRecorder(const XueRecorder&) = delete;
     XueRecorder& operator=(const XueRecorder&) = delete;
@@ -53,6 +77,11 @@ public:
     // The record: the last bin closed, the pyramid built. The recorder detaches.
     program::record::XueRecord finish() {
         if (!started_) start();
+        std::size_t now_counted = 0;
+        sim_->for_each_counted([&](const std::string&, const std::string&, bool, const Counters&) { ++now_counted; });
+        if (now_counted != counted_.size())
+            throw std::logic_error("cycle::XueRecorder: " + std::to_string(now_counted - counted_.size()) +
+                                   " components or links were added after recording started; their counts are not in the bins");
         cut(current_);
         rec_.end_ps = sim_->now();
         for (auto& level : rec_.levels)
@@ -60,7 +89,17 @@ public:
                 return a.resource != b.resource ? a.resource < b.resource : a.bin < b.bin;
             });
         rec_.build_pyramid();
+        if (opt_.states) {
+            for (const auto& [i, run] : open_) rec_.states.push_back(run);
+            std::sort(rec_.states.begin(), rec_.states.end(), [](const auto& a, const auto& b) {
+                return a.resource != b.resource ? a.resource < b.resource : a.from_ps < b.from_ps;
+            });
+            rec_.has_states = true;
+            rec_.states_from_ps = opt_.from_ps;
+            rec_.states_to_ps = opt_.to_ps;
+        }
         sim_->set_step_hook(nullptr);
+        if (opt_.states) sim_->set_cycle_hook(nullptr);   // only the hook it installed
         sim_ = nullptr;
         return std::move(rec_);
     }
@@ -79,6 +118,27 @@ private:
         }
     }
 
+    // One component's cycle: it extends the component's open run, or closes it and opens another.
+    void on_cycle(const Component& x, State s, Stall cause, Picoseconds from, Picoseconds to) {
+        if (!started_) start();
+        if (from < opt_.from_ps || (opt_.to_ps && from >= opt_.to_ps)) return;
+        const auto at = index_.find(&x);
+        if (at == index_.end())
+            throw std::logic_error("cycle::XueRecorder: component " + x.name() +
+                                   " was added after recording started; the recorder indexes the machine at its first step");
+        const std::uint32_t i = at->second;
+        const std::uint8_t st = static_cast<std::uint8_t>(s);
+        const std::uint8_t ca = s == State::Stalled ? static_cast<std::uint8_t>(cause) : 0;
+        auto it = open_.find(i);
+        if (it != open_.end() && it->second.state == st && it->second.cause == ca && it->second.to_ps == from) {
+            it->second.to_ps = to;
+            ++it->second.cycles;
+            return;
+        }
+        if (it != open_.end()) rec_.states.push_back(it->second);
+        open_[i] = program::record::XueRecord::StateRun{i, from, to, 1, st, ca};
+    }
+
     // The resources, their domains and their counts at the start: components, then links.
     void start() {
         started_ = true;
@@ -93,6 +153,7 @@ private:
             rec_.domains.push_back({name, period_ps});
         });
         sim_->for_each_component([&](const Component& x) {
+            index_[&x] = static_cast<std::uint32_t>(rec_.resources.size());
             rec_.resources.push_back({x.block(), x.name(), domain.at(x.domain().name()), false});
             counted_.push_back(&x.counts());
         });
@@ -131,6 +192,9 @@ private:
 
     Simulator* sim_;
     Picoseconds bin_;
+    Options opt_;
+    std::map<const Component*, std::uint32_t> index_;                     // a component's resource
+    std::map<std::uint32_t, program::record::XueRecord::StateRun> open_;  // each component's current run
     bool started_ = false;
     std::uint64_t current_ = 0;
     Picoseconds last_t_ = 0;
