@@ -17,7 +17,13 @@
 // and a window's laws (X = C/T, U = B/T, S = B/C, N = Q/T, R = Q/C) come from its summed counts. The top
 // level has one bin per resource: the run's totals.
 //
-// The container is columnar.hpp's: `manifest.json`, and one table per level, `level<k>.bin`.
+// STATE RUNS (step 3a, §3.3). Optional: each component's one state a cycle (busy, stalled by cause, idle;
+// counters.hpp), as runs, one row each time it changes, so a view can draw a resource's cycles exactly.
+// A run is [from_ps, to_ps) and `cycles` long; recorded only inside [states_from_ps, states_to_ps) when
+// the run bounded them (a long run's window; §8 Q4). Links have no state, so no runs.
+//
+// The container is columnar.hpp's: `manifest.json`, one table per level, `level<k>.bin`, and the runs'
+// `states.bin`.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -56,8 +62,19 @@ struct XueRecord {
         std::uint64_t occupancy_end = 0;
     };
 
+    struct StateRun {
+        std::uint32_t resource = 0;
+        std::uint64_t from_ps = 0, to_ps = 0;   // [from, to): its first cycle's edge to the edge after its last
+        std::uint64_t cycles = 0;
+        std::uint8_t state = 0;                 // cycle::State: idle 0, busy 1, stalled 2
+        std::uint8_t cause = 0;                 // cycle::Stall, when stalled
+    };
+
     std::uint64_t bin_ps = 0;
     std::uint64_t end_ps = 0;              // the run's last edge
+    bool has_states = false;               // the runs were recorded
+    std::uint64_t states_from_ps = 0, states_to_ps = 0;   // their window (to 0: to the end)
+    std::vector<StateRun> states;          // sorted by (resource, from_ps)
     std::vector<std::string> stall_names;  // the causes, in the stalls' order
     std::vector<Domain> domains;
     std::vector<Resource> resources;

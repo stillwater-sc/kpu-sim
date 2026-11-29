@@ -207,3 +207,100 @@ TEST_CASE("XUE series: each bin holds exactly the edges of its time, in every cl
     for (const auto& row : r.levels[0]) busy += row.busy;
     CHECK(busy == (a.cycle() + 2) / 3 + (b.cycle() + 2) / 3);
 }
+
+TEST_CASE("XUE state runs: each component's runs tile its cycles, by state and cause, exactly", "[cycle][dmm][xue]") {
+    // Step 3a (debug-server-hierarchy-views.md §3.3): a component's one state a cycle, as runs.
+    const pf::DeviceSpecification d = deck("kpu_dmm_2x2.json");
+    const DmmProgram prog = add_program(d, 32);
+    DmmMachine bare(d, prog, {});
+    REQUIRE(bare.sim().run_until_idle(kLimit));
+    DmmMachine m(d, prog, {});
+    XueRecorder x(m.sim(), 5000, XueRecorder::Options{true});
+    REQUIRE(m.sim().run_until_idle(kLimit));
+    const rec::XueRecord r = x.finish();
+    REQUIRE(r.has_states);
+    CHECK(m.sim().now() == bare.sim().now());   // I2, with the cycle hook too
+
+    const std::vector<Counters> c = counts_of(m.sim());
+    std::vector<Counters> sum(c.size());
+    std::vector<const rec::XueRecord::StateRun*> last(c.size(), nullptr);
+    for (const auto& run : r.states) {
+        CAPTURE(r.resources[run.resource].name);
+        REQUIRE(!r.resources[run.resource].link);   // links have no state
+        CHECK(run.cycles > 0);
+        CHECK(run.to_ps > run.from_ps);
+        if (const auto* p = last[run.resource]) {
+            CHECK(p->to_ps == run.from_ps);   // contiguous
+            CHECK((p->state != run.state || p->cause != run.cause));   // maximal: a run ends where the state changes
+        }
+        last[run.resource] = &run;
+        Counters& s = sum[run.resource];
+        s.cycles += run.cycles;
+        if (run.state == static_cast<std::uint8_t>(State::Busy)) s.busy += run.cycles;
+        else if (run.state == static_cast<std::uint8_t>(State::Idle)) s.idle += run.cycles;
+        else s.stalls[run.cause] += run.cycles;
+    }
+    std::size_t components = 0;
+    for (std::size_t i = 0; i < c.size(); ++i) {
+        if (r.resources[i].link) continue;
+        ++components;
+        CAPTURE(r.resources[i].name);
+        CHECK(sum[i].cycles == c[i].cycles);
+        CHECK(sum[i].busy == c[i].busy);
+        CHECK(sum[i].idle == c[i].idle);
+        CHECK(sum[i].stalls == c[i].stalls);
+    }
+    CHECK(components > 0);
+    CHECK(r.states.size() > components);   // states change: more than one run each
+
+    // And the runs round-trip.
+    const std::string dir = (std::filesystem::temp_directory_path() / "kpu_xue_states").string();
+    std::filesystem::remove_all(dir);
+    rec::write_xue(r, dir);
+    const rec::XueRecord b = rec::read_xue(dir);
+    REQUIRE(b.has_states);
+    REQUIRE(b.states.size() == r.states.size());
+    for (std::size_t i = 0; i < r.states.size(); ++i) {
+        const auto &p = r.states[i], &q = b.states[i];
+        CHECK((p.resource == q.resource && p.from_ps == q.from_ps && p.to_ps == q.to_ps && p.cycles == q.cycles &&
+               p.state == q.state && p.cause == q.cause));
+    }
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("XUE state runs: a window keeps exactly the cycles that start in it", "[cycle][xue]") {
+    Simulator sim;
+    Domain& a = sim.add_domain(Domain::from_ghz("a", 1.0));
+    Domain& b = sim.add_domain(Domain::from_ghz("b", 3.2));
+    sim.add<Ticker>("ta", a);
+    sim.add<Ticker>("tb", b);
+    sim.set_deadlock_window(0);
+    const Picoseconds from = 7000, to = 19'000;
+    XueRecorder x(sim, 2500, XueRecorder::Options{true, from, to});
+    while (sim.now() < 40'000) sim.step();
+    const rec::XueRecord r = x.finish();
+    const Domain* dom[] = {&a, &b};
+    for (std::uint32_t i = 0; i < 2; ++i) {
+        std::uint64_t want = 0, busy = 0;
+        for (Cycle n = 0; n < dom[i]->cycle(); ++n)
+            if (dom[i]->edge(n) >= from && dom[i]->edge(n) < to) {
+                ++want;
+                if (n % 3 == 0) ++busy;
+            }
+        std::uint64_t got = 0, got_busy = 0;
+        for (const auto& run : r.states)
+            if (run.resource == i) {
+                CHECK(run.from_ps >= from);
+                CHECK(run.from_ps < to);
+                got += run.cycles;
+                if (run.state == static_cast<std::uint8_t>(State::Busy)) got_busy += run.cycles;
+            }
+        CAPTURE(i);
+        CHECK(got == want);
+        CHECK(got_busy == busy);
+    }
+    CHECK(r.states_from_ps == from);
+    CHECK(r.states_to_ps == to);
+    Simulator s2;
+    CHECK_THROWS_WITH(XueRecorder(s2, 1000, XueRecorder::Options{true, 5000, 5000}), ContainsSubstring("an empty state window"));
+}
