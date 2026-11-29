@@ -25,8 +25,9 @@
 // and fp32: 4), little-endian, padded with zeros to whole 64-byte beats. In DRAM each operand's tiles
 // are tile-major from a base of its own; every engine's channel starts with every input's tiles; a Store
 // writes to a second image. In L3 a slot's tile starts at the slot. In L2 a tile is one row a lane: a
-// tile row a lane, but a GEMM's B operand, whose lanes are its columns (the BlockMover's transpose on
-// its write into L2, docs/01-architecture/memory-hierarchy-roles.md).
+// tile row a lane, but a residency a GEMM reads as its B, whose lanes are its columns (the BlockMover's
+// transpose on its write into L2, docs/01-architecture/memory-hierarchy-roles.md). The orientation is
+// the residency's, not the operand's: gemm(X, X) reads one copy of X by rows and the other by columns.
 //
 // THE CHECK (run_distributed). The machine runs to idle, or to the simulator's deadlock report. Then
 // every slot L-B leaves holding a tile, L3 or L2, holds that tile in the machine, word for word (no
@@ -72,7 +73,8 @@ struct DistributedLayout {
     std::map<std::string, std::uint32_t> stride;              // operand -> a tile's padded bytes
     std::map<std::string, std::uint64_t> key;                 // a tile's name -> the machine's tile tag
     std::map<std::string, TileCoord> coord;                   // a tile's name -> the tile
-    std::set<std::string> columns;                            // operands a GEMM reads as B: lanes are columns
+    std::set<std::size_t> columns;                            // Feeds whose residency a GEMM reads as B: by columns
+    std::map<std::pair<Dim, std::uint32_t>, bool> l2_columns; // (node, L2 slot) -> its last residency by columns
     std::uint32_t slot_bytes = 4096;
 
     struct Shape {
@@ -189,17 +191,46 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
     const NodeConfig node_cfg = NodeConfig::from(d, 0);
     L.slot_bytes = node_cfg.l3_slot_bytes;
 
-    // Who does what with each L2 slot, in L-B's order: what each holds, so a call's operands are known;
-    // the operands a GEMM reads as B.
-    std::map<std::pair<Dim, std::uint32_t>, TileCoord> in_l2;   // (node, L2 slot) -> its tile
-    for (std::size_t ai : order) {
-        const Action2& a = p.actions.at(ai);
-        if (a.kind == Action2::Kind::Feed) in_l2[{a.to->node, a.to->slot}] = a.tile;
-        if (a.kind == Action2::Kind::Call && !a.accumulate) in_l2[{a.to->node, a.to->slot}] = a.tile;
-        if (a.kind == Action2::Kind::Call && a.op == "gemm") {
-            const auto b = in_l2.find({a.args[1].node, a.args[1].slot});
-            if (b == in_l2.end()) return refuse("a gemm reads an L2 slot no feed filled");
-            L.columns.insert(b->second.operand);
+    // What each L2 residency is to the GEMMs that read it, in L-B's order: a residency is the Feed that
+    // opened it (or a result, which a call opened). A GEMM reads its A by rows and its B by columns, so a
+    // residency read as B is moved in by its columns; one read both ways, or a result read at all, is
+    // refused (the array's operands are int8, its results int32), and so is a drain of one by columns
+    // (its writeback would need the transpose undone).
+    {
+        struct Res {
+            std::optional<std::size_t> feed;   // the Feed that opened it; none: a result
+            char role = 0;                     // 'A', 'B', or 0: no GEMM reads it
+        };
+        std::map<std::pair<Dim, std::uint32_t>, Res> res;
+        for (std::size_t ai : order) {
+            const Action2& a = p.actions.at(ai);
+            if (a.kind == Action2::Kind::Feed) res[{a.to->node, a.to->slot}] = Res{ai, 0};
+            if (a.kind == Action2::Kind::Call && !a.accumulate) res[{a.to->node, a.to->slot}] = Res{std::nullopt, 0};
+            if (a.kind == Action2::Kind::Call) {
+                for (std::size_t k = 0; k < 2; ++k) {
+                    const auto it = res.find({a.args[k].node, a.args[k].slot});
+                    if (it == res.end()) return refuse("a gemm reads " + a.args[k].to_string() + ", which holds no tile");
+                    if (!it->second.feed)
+                        return refuse("a gemm reads " + a.args[k].to_string() + ", a gemm's result: the PE array's "
+                                      "operands are int8 and its results int32");
+                    const dist::Action2& f = p.actions.at(*it->second.feed);
+                    if (p.operand(f.tile.operand)->type != "int8")
+                        return refuse("a gemm reads " + f.tile.to_string() + ", " + p.operand(f.tile.operand)->type +
+                                      ": the PE array's operands are int8");
+                    const char role = k == 0 ? 'A' : 'B';
+                    if (it->second.role && it->second.role != role)
+                        return refuse(f.tile.to_string() + " in " + a.args[k].to_string() +
+                                      " is read as a gemm's A and as its B: one residency is laid out one way");
+                    it->second.role = role;
+                    if (role == 'B') L.columns.insert(*it->second.feed);
+                }
+            }
+            if (a.kind == Action2::Kind::Drain) {
+                const auto it = res.find({a.from->node, a.from->slot});
+                if (it != res.end() && it->second.feed && L.columns.count(*it->second.feed))
+                    return refuse("a drain of " + a.from->to_string() + ", a gemm's B by its columns: the writeback "
+                                  "would need the transpose undone, which L-CA does not do yet");
+            }
         }
     }
 
@@ -208,8 +239,10 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
     for (const dist::Operand2& o : p.operands) {
         const std::uint32_t w = DistributedLayout::width(o.type);
         const Dim cols = o.is_vector ? 1 : o.tile_cols;
-        const bool by_column = L.columns.count(o.name) != 0;
-        const Dim lanes = by_column ? cols : o.tile_rows, lane_elems = by_column ? o.tile_rows : cols;
+        bool by_column = false;   // any of its residencies laid out by columns
+        for (std::size_t f : L.columns) by_column = by_column || p.actions[f].tile.operand == o.name;
+        const Dim lanes = by_column ? std::max(cols, o.tile_rows) : o.tile_rows;
+        const Dim lane_elems = by_column ? std::max(cols, o.tile_rows) : cols;
         if (lanes > node_cfg.l2.rows_per_slot || std::uint64_t(lane_elems) * w > node_cfg.l2.row_bytes)
             return refuse("operand " + o.name + "'s " + std::to_string(o.tile_rows) + " x " + std::to_string(cols) +
                           " tile does not fit an L2 slot of " + std::to_string(node_cfg.l2.rows_per_slot) + " rows of " +
@@ -314,6 +347,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
         TileCoord tile;
         std::uint32_t reads_left = 0;
         bool held = false;
+        bool by_column = false;   // its lanes are the tile's columns (a GEMM's B)
     };
     struct Chain {
         TileCoord tile;
@@ -326,9 +360,9 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
     const auto tid_of = [&](const TileCoord& t) {
         return TileID{sw::kpu::isa::MatrixID::A, static_cast<std::uint32_t>(L.tile_key(t)), 0, 0};
     };
-    const auto lanes_of = [&](const TileCoord& t) -> std::uint32_t {
+    const auto lanes_of = [&](const TileCoord& t, bool by_column) -> std::uint32_t {
         const auto sh = DistributedLayout::shape(*p.operand(t.operand), t);
-        return static_cast<std::uint32_t>(L.columns.count(t.operand) ? sh.cols : sh.rows);
+        return static_cast<std::uint32_t>(by_column ? sh.cols : sh.rows);
     };
     const auto close = [&](Dim n) {
         if (!chain[n]) return;
@@ -352,19 +386,21 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
         if (a.kind == Action2::Kind::Feed) {
             const Dim t = a.to->node;
             const auto sh = DistributedLayout::shape(*p.operand(a.tile.operand), a.tile);
-            const bool by_column = L.columns.count(a.tile.operand) != 0;
+            const bool by_column = L.columns.count(ai) != 0;
             L2Action m = l2_move_dense(a.to->slot, tid_of(a.tile), std::uint64_t(a.from->slot) * L.slot_bytes, sh.rows,
                                        sh.cols, DistributedLayout::width(p.operand(a.tile.operand)->type), by_column);
             m.mover = feed_port(process_of[ai]->role);
             out.program.nodes[t].l2.push_back(m);
-            live[t][a.to->slot] = L2Residency{tid_of(a.tile), a.tile, a.reads, a.reads == 0};
+            live[t][a.to->slot] = L2Residency{tid_of(a.tile), a.tile, a.reads, a.reads == 0, by_column};
+            L.l2_columns[{t, a.to->slot}] = by_column;
         } else if (a.kind == Action2::Kind::Call) {
             const Dim t = a.to->node;
             NodeProgram& np = out.program.nodes[t];
             if (!a.accumulate) {
                 close(t);   // the open chain's last call was the one before
                 chain[t] = Chain{a.tile, a.to->slot, 0};
-                live[t][a.to->slot] = L2Residency{tid_of(a.tile), a.tile, a.reads, a.reads == 0};
+                live[t][a.to->slot] = L2Residency{tid_of(a.tile), a.tile, a.reads, a.reads == 0, false};
+                L.l2_columns[{t, a.to->slot}] = false;
             } else if (!chain[t] || chain[t]->slot != a.to->slot) {
                 // The array accumulates one chain at a time, over K: an acc into another result is an L2
                 // accumulator's merge, which L-CA's Combiner does not do yet.
@@ -375,11 +411,12 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             const auto ra = live[t].find(a.args[0].slot), rb = live[t].find(a.args[1].slot);
             if (ra == live[t].end() || rb == live[t].end()) return refuse("a gemm reads an L2 slot that holds no tile");
             const TileCoord ta = ra->second.tile, tb = rb->second.tile;
-            np.l2.push_back(l2_feed(a.args[0].slot, ra->second.id, lanes_of(ta)));
-            np.l2.push_back(l2_feed(a.args[1].slot, rb->second.id, lanes_of(tb)));
+            const std::uint32_t la = lanes_of(ta, ra->second.by_column), lb = lanes_of(tb, rb->second.by_column);
+            np.l2.push_back(l2_feed(a.args[0].slot, ra->second.id, la));
+            np.l2.push_back(l2_feed(a.args[1].slot, rb->second.id, lb));
             const auto sa = DistributedLayout::shape(*p.operand(ta.operand), ta);
-            np.commands.push_back(StreamerCommand{{a.args[0].slot, ra->second.id, 0, lanes_of(ta)},
-                                                  {a.args[1].slot, rb->second.id, 0, lanes_of(tb)},
+            np.commands.push_back(StreamerCommand{{a.args[0].slot, ra->second.id, 0, la},
+                                                  {a.args[1].slot, rb->second.id, 0, lb},
                                                   static_cast<std::uint32_t>(sa.cols),
                                                   !a.accumulate,
                                                   false,
@@ -393,7 +430,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             if (chain[t] && chain[t]->slot == a.from->slot) close(t);
             const auto r = undrained[t].find(a.from->slot);
             if (r != undrained[t].end()) {   // a result: the Combiner's rows into L2, then the writeback
-                np.l2.push_back(l2_result(a.from->slot, tid_of(r->second), lanes_of(r->second)));
+                np.l2.push_back(l2_result(a.from->slot, tid_of(r->second), lanes_of(r->second, false)));
                 undrained[t].erase(r);
             }
             const auto sh = DistributedLayout::shape(*p.operand(a.tile.operand), a.tile);
@@ -409,7 +446,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
     for (Dim t = 0; t < p.node_count(); ++t) {
         close(t);
         for (const auto& [slot, tile] : undrained[t])
-            out.program.nodes[t].l2.push_back(l2_result(slot, tid_of(tile), lanes_of(tile)));
+            out.program.nodes[t].l2.push_back(l2_result(slot, tid_of(tile), lanes_of(tile, false)));
     }
     return out;
 }
@@ -513,7 +550,8 @@ inline DistributedRun run_distributed(const dist::DistributedProgram& p, const p
             const auto sh = DistributedLayout::shape(op, tc);
             const std::uint32_t w = DistributedLayout::width(op.type);
             const auto b = DistributedLayout::bytes(want->second, w);
-            const bool by_column = L.columns.count(op.name) != 0;
+            const auto bc = L.l2_columns.find({t, s});
+            const bool by_column = bc != L.l2_columns.end() && bc->second;
             const Dim lanes = by_column ? sh.cols : sh.rows, along = by_column ? sh.rows : sh.cols;
             for (Dim lane = 0; lane < lanes; ++lane) {
                 const auto got = l2.bank_row(l2.bank(s, static_cast<std::uint32_t>(lane)), l2.index(s, static_cast<std::uint32_t>(lane)));
