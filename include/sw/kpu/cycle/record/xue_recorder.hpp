@@ -1,0 +1,130 @@
+#pragma once
+// ============================================================================
+// include/sw/kpu/cycle/record/xue_recorder.hpp
+// The cycle core's XUE series (docs/plans/debug-server-hierarchy-views.md §3.2, step 2): every
+// component's and link's counters (counters.hpp), cut into bins of `bin_ps` picoseconds, into an .xue
+// record (program/record/xue_record.hpp).
+//
+// HOW IT CUTS. It takes the simulator's step hook, which runs at the start of every step, before any
+// edge at its time is taken. When a step's time falls in a later bin than the last, the recorder
+// takes the difference between each counter and its value at the bin's start, and that is the bin's
+// row: the counts of every edge in it, exactly. finish() closes the last bin, builds the pyramid,
+// and returns the record.
+//
+// It only reads the counters: a run with it and without it is the same run (I2), and each resource's
+// bins sum to its run totals (I3).
+//
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
+// ============================================================================
+
+#include <sw/kpu/cycle/component.hpp>
+#include <sw/kpu/cycle/counters.hpp>
+#include <sw/kpu/cycle/link.hpp>
+#include <sw/kpu/cycle/simulator.hpp>
+#include <sw/kpu/program/record/xue_record.hpp>
+
+#include <algorithm>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace sw::kpu::cycle {
+
+class XueRecorder {
+public:
+    static_assert(kStallCauses == program::record::kXueStalls, "the .xue record's stall causes are the counters'");
+
+    XueRecorder(Simulator& sim, Picoseconds bin_ps) : sim_(&sim), bin_(bin_ps) {
+        if (bin_ps == 0) throw std::invalid_argument("cycle::XueRecorder: bins must be at least 1 ps");
+        sim.set_step_hook([this](Picoseconds t) { on_step(t); });
+    }
+    ~XueRecorder() {
+        if (sim_) sim_->set_step_hook(nullptr);
+    }
+    XueRecorder(const XueRecorder&) = delete;
+    XueRecorder& operator=(const XueRecorder&) = delete;
+
+    // The record: the last bin closed, the pyramid built. The recorder detaches.
+    program::record::XueRecord finish() {
+        if (!started_) start();
+        cut(current_);
+        rec_.end_ps = sim_->now();
+        for (auto& level : rec_.levels)
+            std::sort(level.begin(), level.end(), [](const auto& a, const auto& b) {
+                return a.resource != b.resource ? a.resource < b.resource : a.bin < b.bin;
+            });
+        rec_.build_pyramid();
+        sim_->set_step_hook(nullptr);
+        sim_ = nullptr;
+        return std::move(rec_);
+    }
+
+private:
+    void on_step(Picoseconds t) {
+        if (!started_) start();
+        const std::uint64_t b = t / bin_;
+        if (b != current_) {
+            cut(current_);
+            current_ = b;
+        }
+    }
+
+    // The resources, their domains and their counts at the start: components, then links.
+    void start() {
+        started_ = true;
+        rec_.bin_ps = bin_;
+        for (std::size_t s = 0; s < kStallCauses; ++s) rec_.stall_names.push_back(to_string(static_cast<Stall>(s)));
+        std::map<std::string, std::uint32_t> domain;
+        sim_->for_each_domain([&](const std::string& name, double period_ps, Cycle) {
+            domain[name] = static_cast<std::uint32_t>(rec_.domains.size());
+            rec_.domains.push_back({name, period_ps});
+        });
+        sim_->for_each_component([&](const Component& x) {
+            rec_.resources.push_back({x.block(), x.name(), domain.at(x.domain().name()), false});
+            counted_.push_back(&x.counts());
+        });
+        sim_->for_each_link([&](const LinkBase& l) {
+            std::string block;
+            if (l.from() && !l.from()->block().empty()) block = l.from()->block() + "/link[" + l.name() + "]";
+            rec_.resources.push_back({block, l.name(), domain.at(l.domain().name()), true});
+            counted_.push_back(&l.counts());
+        });
+        last_.resize(counted_.size());
+        for (std::size_t i = 0; i < counted_.size(); ++i) last_[i] = *counted_[i];
+        rec_.levels.assign(1, {});
+    }
+
+    // Bin b's rows: each resource's counts since the bin's start, where it counted any cycle.
+    void cut(std::uint64_t b) {
+        for (std::size_t i = 0; i < counted_.size(); ++i) {
+            const Counters& now = *counted_[i];
+            const Counters& was = last_[i];
+            if (now.cycles == was.cycles && now.arrivals == was.arrivals && now.completions == was.completions) continue;
+            program::record::XueRecord::Row r;
+            r.resource = static_cast<std::uint32_t>(i);
+            r.bin = b;
+            r.cycles = now.cycles - was.cycles;
+            r.arrivals = now.arrivals - was.arrivals;
+            r.completions = now.completions - was.completions;
+            r.busy = now.busy - was.busy;
+            r.idle = now.idle - was.idle;
+            for (std::size_t s = 0; s < kStallCauses; ++s) r.stalls[s] = now.stalls[s] - was.stalls[s];
+            r.occupancy = now.occupancy_integral - was.occupancy_integral;
+            r.occupancy_end = now.occupancy;
+            rec_.levels[0].push_back(r);
+            last_[i] = now;
+        }
+    }
+
+    Simulator* sim_;
+    Picoseconds bin_;
+    bool started_ = false;
+    std::uint64_t current_ = 0;
+    std::vector<const Counters*> counted_;   // each resource's live counts
+    std::vector<Counters> last_;             // each resource's counts at the current bin's start
+    program::record::XueRecord rec_;
+};
+
+}  // namespace sw::kpu::cycle
