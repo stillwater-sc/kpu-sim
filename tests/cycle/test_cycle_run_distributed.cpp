@@ -475,6 +475,37 @@ program acccols machine mesh(1x1) {
 }
 )";
 
+// Two senders store through dma[0, 0], and a Load comes between their Stores.
+const char* kLoadBetweenStores = R"(dcsp 1
+program between machine mesh(1x1) {
+  tensor X[16,16] int32 tile 16x16 inout;
+  tensor Z[16,16] int32 tile 16x16 inout;
+  tensor W[16,16] int32 tile 16x16 inout;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0, 1, 2;
+  channel stn : bm.N[0] -> dma[0, 0] credits 2;
+  channel stw : bm.W[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:0 reads 1 via in0;
+    load Z[0,0] to l3[0]:1 reads 1 via in0;
+    store X[0,0] via stn;
+    load W[0,0] to l3[0]:2 reads 1 via in0;
+    store Z[0,0] via stw;
+    store W[0,0] via stn;
+  }
+
+  process bm.N[0] {
+    push X[0,0] from l3[0]:0 to dma[0, 0] via stn;
+    push W[0,0] from l3[0]:2 to dma[0, 0] via stn;
+  }
+
+  process bm.W[0] {
+    push Z[0,0] from l3[0]:1 to dma[0, 0] via stw;
+  }
+}
+)";
+
 std::vector<std::size_t> in_order(const dist::DistributedProgram& p) {
     std::vector<std::size_t> v(p.actions.size());
     for (std::size_t i = 0; i < v.size(); ++i) v[i] = i;
@@ -483,7 +514,7 @@ std::vector<std::size_t> in_order(const dist::DistributedProgram& p) {
 
 }  // namespace
 
-TEST_CASE("run_distributed: an acc box, an acc into columns, and one tile stored twice are refused", "[cycle][dmm][run][vector]") {
+TEST_CASE("run_distributed: an acc box, an acc into columns, one tile stored twice, and a Load between two senders' Stores are refused", "[cycle][dmm][run][vector]") {
     const DeviceSpecification d = deck("kpu_dmm_1x1.json");
     // A box filter writes a fresh result (L-B refuses acc on it too).
     dist::DistributedProgram box = dist::gen::generate_distributed_box3x3({16, 16}, d);
@@ -496,6 +527,11 @@ TEST_CASE("run_distributed: an acc box, an acc into columns, and one tile stored
     // One tile stored by two senders through one engine.
     const dist::DistributedProgram twice = dist::lang::parse_distributed(kStoredTwice);
     CHECK_THROWS_WITH(plan_distributed(twice, d, in_order(twice)), ContainsSubstring("by two senders"));
+    // Two senders through one engine, with a Load between their Stores: the Load could wait for its
+    // credit while the later sender's beats fill the store buffer.
+    const dist::DistributedProgram between = dist::lang::parse_distributed(kLoadBetweenStores);
+    CHECK_THROWS_WITH(plan_distributed(between, d, in_order(between)),
+                      ContainsSubstring("stores from 2 senders and Loads after a Store"));
 }
 
 TEST_CASE("run_distributed: the same program twice gives the same run", "[cycle][dmm][run]") {

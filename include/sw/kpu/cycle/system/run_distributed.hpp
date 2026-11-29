@@ -398,6 +398,26 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                               "engine's port cannot keep");
         }
     }
+    // An engine stages a Store's beats before the Store starts, and a Load waiting for its slot credit
+    // holds the Stores after it. With two or more senders, a later sender's beats can then fill the store
+    // buffer while a Load between two Stores waits for a credit the earlier Store's sender must free:
+    // neither moves. Refused: on an engine that stores from two or more senders, every Load comes
+    // before every Store. (A Load waiting before the first Store can still stall the same way if more
+    // results pile up than the path buffers; letting a Store start past a waiting Load is the engine's
+    // fix, a timing-model decision not taken here.)
+    for (std::uint32_t g = 0; g < engines; ++g) {
+        const DmmProgram::Engine& eng = out.program.engines[g];
+        const std::set<std::uint32_t> from(eng.flow.store_sources.begin(), eng.flow.store_sources.end());
+        if (from.size() < 2) continue;
+        bool stored = false;
+        for (const L3Action& x : eng.program) {
+            if (x.kind == L3Action::Kind::Store) stored = true;
+            if (x.kind == L3Action::Kind::Load && stored)
+                return refuse("dma engine " + std::to_string(g) + " stores from " + std::to_string(from.size()) +
+                              " senders and Loads after a Store: the Load could wait for its credit while a later "
+                              "sender's beats fill the store buffer");
+        }
+    }
     // Each engine has its own DRAM channel (dmm_machine.hpp): a stored inout tile one engine writes and
     // another reads back would be read from the other's channel, as it was before the store.
     {
