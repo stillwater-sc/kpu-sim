@@ -146,6 +146,7 @@ public:
         buffers_.assign(p.channels.size(), {});
         pc_.assign(p.processes.size(), 0);
         sum_ = Summary{};
+        executed_.clear();
         for (;;) {
             bool ran = false, left = false;
             ++sum_.rounds;
@@ -156,6 +157,7 @@ public:
                 const Action2& a = p.actions.at(pr.actions[pc_[i]]);
                 if (wait_reason(a).empty()) {
                     execute(a, where(pr, a));
+                    executed_.push_back(pr.actions[pc_[i]]);
                     ++pc_[i];
                     ++sum_.actions;
                     ran = true;
@@ -177,6 +179,10 @@ public:
     }
 
     const TileProgram& result() const { return dram_; }
+    // The actions in the order this run executed them: one valid interleaving of the processes, which
+    // a level that needs a single order where the program has none (a node's L2 program at L-CA, whose
+    // movers share it) takes from here.
+    const std::vector<std::size_t>& executed() const { return executed_; }
 
     // What a slot holds at the end: its tile's name and words, or nullopt when it is free.
     std::optional<std::pair<std::string, std::vector<float>>> slot(const SlotRef& at) const {
@@ -186,6 +192,7 @@ public:
     }
 
 private:
+    std::vector<std::size_t> executed_;   // the actions, in the order run() executed them
     struct Live {
         std::string tile;
         TileCoord coord;

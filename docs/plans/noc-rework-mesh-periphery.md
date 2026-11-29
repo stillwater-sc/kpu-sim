@@ -270,13 +270,18 @@ until the last step.
      - an edge-to-edge beat refused;
      - determinism.
 4. **`DmmMachine`**, built from `kpu_dmm_{1x1,2x2,4x4}.json`. It refuses the other topologies.
-5. **`run_distributed`**, starting from the simplest program (debug ladder):
-   - P5, broadcast;
-   - then P6 and P1;
-   - then all nine generators on 1×1, 2×2 and 4×4.
+5. **`run_distributed`**, starting from the simplest program (debug ladder), in two parts:
+   - **5a, the moves** (`cycle/system/run_distributed.hpp`): `plan_distributed` turns each process into
+     its component's program, in its own order. A node's L2 list takes L-B's execution order
+     (`DistributedBehavioral::executed()`), since the program has none across processes.
+     `run_distributed` runs the machine and checks every slot L-B leaves holding a tile, L3 and L2, and
+     every stored tile, word for word. P5 runs on 1×1, 2×2 and 4×4, and a hand-written round trip
+     goes load → feed → drain → store.
+   - **5b, the calls.** The compute tile (Streamer, array, Combiner) joins the node. The tile functions
+     come in turn: P6's add, then P1's GEMM and the rest of the nine. Gathers and scatters, and operands
+     that are not 32-bit words, come here too.
 
-   Each run is checked for values against L-B and for no deadlock. It also gets
-   `kpu-csp-check --distributed --cycle`, and a CTest per class.
+   Each class gets a CTest and `kpu-csp-check --distributed --cycle`.
 6. **Trace.** The new hops go into `mflow_recorder.hpp` and `mflow_check.py`'s new checks, with a
    self-test that breaks a clean record. The retirement plan's track A rungs A2 and A3 are rewritten on
    these names.
