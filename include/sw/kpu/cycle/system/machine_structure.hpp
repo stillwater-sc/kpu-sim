@@ -36,7 +36,7 @@ inline std::string link_block(const LinkBase& l) {
 }
 
 // The run's structure record, as JSON text: the device's floorplan record and the machine's blocks.
-inline std::string machine_structure(const program::platform::DeploymentSpec& spec, std::size_t device,
+inline std::string machine_structure(const program::platform::DeploymentSpec& spec, program::Dim device,
                                      const Simulator& sim) {
     namespace pf = program::platform;
     const std::string record = pf::floorplan_to_structure(pf::generate_floorplan(spec, device));
