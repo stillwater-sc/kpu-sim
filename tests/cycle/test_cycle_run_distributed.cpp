@@ -191,6 +191,19 @@ TEST_CASE("run_distributed: the refusals", "[cycle][dmm][run]") {
     const dist::DistributedProgram two = dist::lang::parse_distributed(kTwoInto);
     CHECK_THROWS_WITH(run_distributed(two, d, dist::distributed_inputs(two, 1)),
                       ContainsSubstring("its Stores receive from channels stw and stn"));
+    // A feed whose tile is not whole beats of the movers' bus: a 64-byte vector tile on a 128-byte bus.
+    DeviceSpecification wide = d;
+    wide.cluster->l3_tile.block_movers.bytes_per_cycle = 128;
+    sw::kpu::program::platform::derive_mesh_views(wide);
+    const dist::DistributedProgram bcast = dist::gen::generate_distributed_broadcast({16, 16}, wide);
+    CHECK_THROWS_AS(run_distributed(bcast, wide, dist::distributed_inputs(bcast, 1)), DistributedUnsupported);
+    CHECK_THROWS_WITH(run_distributed(bcast, wide, dist::distributed_inputs(bcast, 1)),
+                      ContainsSubstring("64 bytes are not whole beats of the movers' 128-byte bus"));
+    // A whole tile on the wide bus still runs: the round trip's 1 KiB tile.
+    const dist::DistributedProgram trip = dist::lang::parse_distributed(kRoundTrip);
+    const DistributedRun ok = run_distributed(trip, wide, dist::distributed_inputs(trip, 1));
+    INFO(report(ok));
+    CHECK(ok.ok);
     // A program the checker refuses is reported, not run.
     dist::DistributedProgram bad = dist::lang::parse_distributed(kRoundTrip);
     bad.channels[0].slots = {99};

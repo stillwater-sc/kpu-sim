@@ -99,8 +99,9 @@ public:
 
 // What L-CA cannot run yet, checked before anything runs (L-B included, which would run a program's
 // calls and gathers in full before the plan refused them): empty when the program is all moves.
-inline std::string unsupported(const dist::DistributedProgram& p) {
+inline std::string unsupported(const dist::DistributedProgram& p, const program::platform::DeviceSpecification& d) {
     using dist::Action2;
+    const std::uint32_t bus = NodeConfig::from(d, 0).mover_bytes;   // the feeds' and drain's bus
     for (const dist::Operand2& o : p.operands)
         if (o.type != "int32" && o.type != "uint32" && o.type != "fp32")
             return "operand " + o.name + " is " + o.type + "; L-CA runs 32-bit words so far (step 5b)";
@@ -113,6 +114,16 @@ inline std::string unsupported(const dist::DistributedProgram& p) {
             const std::string at = pr.id.to_string() + ": " + (a.line ? "line " + std::to_string(a.line) + ": " : "");
             if (a.kind == Action2::Kind::Call) return at + "a call (" + a.op + "): the compute tile joins the node in step 5b";
             if (!a.rows.empty()) return at + "a gather or scatter (run-time indices at the DMA arrive in step 5b)";
+            // A feed or drain moves its tile dense, in whole beats of the mover's bus.
+            if (a.kind == Action2::Kind::Feed || a.kind == Action2::Kind::Drain) {
+                const dist::Operand2* o = p.operand(a.tile.operand);
+                if (!o) continue;   // validate_structure names it
+                const auto sh = DistributedLayout::shape(*o, a.tile);
+                const std::uint32_t bytes = DistributedLayout::padded(std::uint64_t(sh.rows) * sh.cols * 4);
+                if (bytes % bus != 0)
+                    return at + a.tile.to_string() + "'s " + std::to_string(bytes) +
+                           " bytes are not whole beats of the movers' " + std::to_string(bus) + "-byte bus";
+            }
             if (a.kind == Action2::Kind::Store) {
                 const std::string& ch = p.channels.at(a.channel).name;
                 const auto [it, fresh] = into.emplace(pr.id.to_string(), ch);
@@ -168,7 +179,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
     // An engine's node is its Loads' (one, D1); an engine that only Stores takes its Stores' edge node.
     // Set apart, so the program's process order cannot decide which one a Load is checked against.
     std::vector<std::optional<std::uint32_t>> load_node(engines), store_node(engines);
-    if (std::string why = unsupported(p); !why.empty()) return refuse(why);
+    if (std::string why = unsupported(p, d); !why.empty()) return refuse(why);
     out.store_engine.assign(p.actions.size(), 0);
 
     const auto engine_of = [&](Dim mc, Dim e) -> std::uint32_t {
@@ -311,7 +322,7 @@ inline DistributedRun run_distributed(const dist::DistributedProgram& p, const p
         r.failure = v.front().rule + " " + v.front().message;
         return r;
     }
-    if (std::string why = unsupported(p); !why.empty())   // before L-B, which would run it in full
+    if (std::string why = unsupported(p, d); !why.empty())   // before L-B, which would run it in full
         throw DistributedUnsupported("run_distributed: dcsp " + p.name + ": " + why);
     dist::DistributedBehavioral lb;   // the oracle, and the order the L2 programs take
     lb.run(p, inputs);
