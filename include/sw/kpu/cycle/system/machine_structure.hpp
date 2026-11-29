@@ -22,6 +22,7 @@
 #include <sw/kpu/program/platform/deployment_spec.hpp>
 #include <sw/kpu/program/platform/floorplan.hpp>
 
+#include <algorithm>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -50,14 +51,22 @@ inline std::string machine_structure(const program::platform::DeploymentSpec& sp
     };
     sim.for_each_component([&](const Component& x) {
         if (x.block().empty()) throw std::invalid_argument("machine_structure: component " + x.name() + " names no block");
-        const std::string p = x.block().substr(0, x.block().rfind('/'));
-        add(x.block(), x.block_kind(), p, x.block().substr(p.size() + 1), x.domain().name());
+        const std::size_t cut = x.block().rfind('/');
+        if (cut == std::string::npos || cut == 0 || cut + 1 == x.block().size())
+            throw std::invalid_argument("machine_structure: component " + x.name() + "'s block " + x.block() +
+                                        " names no parent (<parent>/<label>)");
+        add(x.block(), x.block_kind(), x.block().substr(0, cut), x.block().substr(cut + 1), x.domain().name());
     });
     sim.for_each_link([&](const LinkBase& l) {
         const std::string id = link_block(l);
         if (id.empty()) throw std::invalid_argument("machine_structure: link " + l.name() + "'s sender names no block");
         add(id, "link", l.from()->block(), l.name(), l.domain().name());
     });
+    // Parents before their children, whatever order the machine visited its components in: a parent's
+    // id is a proper prefix of its child's, so it has fewer separators.
+    const auto depth = [](const std::string& id) { return std::count(id.begin(), id.end(), '/'); };
+    std::stable_sort(added.begin(), added.end(),
+                     [&](const pf::StructureBlock& a, const pf::StructureBlock& b) { return depth(a.parent) < depth(b.parent); });
     try {
         return pf::structure_with_blocks(record, added, "machine",
                                          "cycle core: " + std::to_string(added.size()) + " blocks added, unplaced");
