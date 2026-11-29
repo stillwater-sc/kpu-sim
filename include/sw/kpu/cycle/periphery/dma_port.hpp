@@ -11,8 +11,10 @@
 //   - a Load's beat becomes a MeshBeat for its node's slot, with the tile and the `reads` its residency
 //     takes (from the flow, Load by Load) and the engine's id as its source;
 //   - a slot's MeshCredit, off the credit ring, becomes the engine's SlotCredit;
-//   - a Store's MeshBeat, off the data ring, becomes the engine's ejected beat of its next Store, in the
-//     program's order: the engine's store buffer drains it, so the edge node needs no slot credit.
+//   - a Store's MeshBeat, off the data ring, becomes the engine's ejected beat of the next Store its
+//     sender feeds: each Store names the send mover its channel comes from (the beats' source), so beats
+//     of two channels, interleaved on the ring, each go to their own Store. The engine's store buffer
+//     drains them (matched by action, dma_engine.hpp), so the edge node needs no slot credit.
 // It moves at most one of each a cycle.
 //
 // SPDX-License-Identifier: MIT
@@ -44,6 +46,7 @@ public:
         std::uint32_t engine = 0;    // its id: its beats' source, which their slots' credits name
         std::uint32_t node = 0;      // where its Loads go
         std::vector<Load> loads;
+        std::vector<std::uint32_t> store_sources;   // each Store's sender (its beats' source), in Store order
     };
 
     DmaPort(std::string name, Domain& d, Flow flow, const L3Program& program) : Component(std::move(name), d), flow_(std::move(flow)) {
@@ -54,7 +57,10 @@ public:
                     throw std::invalid_argument(where() + ": the program has more Loads than the flow describes");
                 load_of_[i] = k++;
             } else if (program[i].kind == L3Action::Kind::Store) {
-                stores_.push_back({i, program[i].slot, program[i].bytes});
+                const std::size_t k = stores_.size();
+                if (k >= flow_.store_sources.size())
+                    throw std::invalid_argument(where() + ": the program has more Stores than the flow names senders for");
+                stores_.push_back({i, program[i].slot, program[i].bytes, flow_.store_sources[k]});
             } else if (program[i].kind != L3Action::Kind::Release) {
                 throw std::invalid_argument(where() + ": action " + std::to_string(i) + " is a " +
                                             to_string(program[i].kind) + "; a DMM engine Loads and Stores");
@@ -63,6 +69,9 @@ public:
         if (k != flow_.loads.size())
             throw std::invalid_argument(where() + ": the flow describes " + std::to_string(flow_.loads.size()) +
                                         " Loads, the program has " + std::to_string(k));
+        if (stores_.size() != flow_.store_sources.size())
+            throw std::invalid_argument(where() + ": the flow names " + std::to_string(flow_.store_sources.size()) +
+                                        " Stores' senders, the program has " + std::to_string(stores_.size()));
         clear();
     }
 
@@ -113,26 +122,32 @@ public:
         if (ring_stores_ && ring_stores_->can_pop(now)) {
             if (engine_stores_->can_push(now)) {
                 MeshBeat m = ring_stores_->pop(now);
-                if (store_head_ >= stores_.size())
-                    throw std::logic_error(where(now) + ": a Store's beat past the program's Stores");
-                const StoreAt& st = stores_[store_head_];
-                if (m.tile_bytes != st.bytes || m.offset != offset_)
+                // The next Store its sender feeds, in the program's order.
+                std::size_t& next = next_of_[m.source];
+                while (next < stores_.size() && stores_[next].source != m.source) ++next;
+                if (next >= stores_.size())
+                    throw std::logic_error(where(now) + ": a Store's beat from sender " + std::to_string(m.source) +
+                                           ", past the program's Stores it feeds");
+                const StoreAt& st = stores_[next];
+                std::uint32_t& offset = offset_of_[m.source];
+                if (m.tile_bytes != st.bytes || m.offset != offset)
                     throw std::logic_error(where(now) + ": a Store's beat at byte " + std::to_string(m.offset) + " of " +
                                            std::to_string(m.tile_bytes) + ", where action " + std::to_string(st.ticket) +
-                                           " stores byte " + std::to_string(offset_) + " of " + std::to_string(st.bytes));
+                                           " stores byte " + std::to_string(offset) + " of " + std::to_string(st.bytes));
                 L3Beat b;
                 b.id = ++id_;
                 b.ticket = st.ticket;
                 b.slot = st.slot;
-                b.offset = offset_;
+                b.offset = offset;
                 b.tile_bytes = st.bytes;
                 b.bytes = std::move(m.bytes);
                 b.bytes.resize(kL3BeatBytes, 0);
                 engine_stores_->push(now, std::move(b));
-                offset_ += kL3BeatBytes;
-                if (offset_ >= st.bytes) {
-                    offset_ = 0;
-                    ++store_head_;
+                offset += kL3BeatBytes;
+                if (offset >= st.bytes) {
+                    offset = 0;
+                    ++next;
+                    ++stores_done_;
                 }
                 moved = true;
             } else {
@@ -145,18 +160,20 @@ public:
 
     [[nodiscard]] bool idle() const override { return true; }   // it holds nothing: its queues are links
     void reset() override { clear(); }
-    [[nodiscard]] std::size_t stores_done() const { return store_head_; }
+    [[nodiscard]] std::size_t stores_done() const { return stores_done_; }
 
 private:
     struct StoreAt {
         std::size_t ticket;
         std::uint32_t slot, bytes;
+        std::uint32_t source;   // the send mover its beats come from
     };
     [[nodiscard]] std::string where() const { return "cycle::DmaPort " + name(); }
     [[nodiscard]] std::string where(Cycle now) const { return where() + " at cycle " + std::to_string(now); }
     void clear() {
-        store_head_ = 0;
-        offset_ = 0;
+        next_of_.clear();
+        offset_of_.clear();
+        stores_done_ = 0;
         id_ = 0;
     }
 
@@ -169,8 +186,9 @@ private:
     Link<MeshBeat>* to_ring_ = nullptr;
     Link<MeshBeat>* ring_stores_ = nullptr;
     Link<MeshCredit>* ring_credits_ = nullptr;
-    std::size_t store_head_ = 0;
-    std::uint32_t offset_ = 0;
+    std::map<std::uint32_t, std::size_t> next_of_;      // by sender: its next Store
+    std::map<std::uint32_t, std::uint32_t> offset_of_;  // by sender: the byte its next beat lands at
+    std::size_t stores_done_ = 0;
     std::uint64_t id_ = 0;
 };
 

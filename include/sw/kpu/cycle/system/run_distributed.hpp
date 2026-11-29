@@ -39,7 +39,7 @@
 // WHAT L-CA RUNS, and refuses before anything runs (unsupported()): the moves, and the PE array's own
 // tile function, the int8 x int8 -> int32 GEMM (output-stationary, its chain over K in the array). The
 // other tile functions (add, rowsum, sum, the box filters, transpose, an fp32 GEMM) need a compute
-// unit L-CA does not model yet; gathers and scatters, and an engine with two receive channels, come later.
+// unit L-CA does not model yet; gathers and scatters come later.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -137,23 +137,28 @@ inline std::string unsupported(const dist::DistributedProgram& p, const program:
     for (const dist::Operand2& o : p.operands)
         if (DistributedLayout::width(o.type) == 0)
             return "operand " + o.name + " is " + o.type + "; L-CA lays out int8 and 32-bit words so far";
-    std::map<std::string, std::string> into;   // engine -> the channel its Stores receive from
     for (const dist::Process2& pr : p.processes)
         for (std::size_t ai : pr.actions) {
             const Action2& a = p.actions[ai];
             const std::string at = pr.id.to_string() + ": " + (a.line ? "line " + std::to_string(a.line) + ": " : "");
             if (!a.rows.empty()) return at + "a gather or scatter (run-time indices at the DMA, not yet at L-CA)";
             if (a.kind == Action2::Kind::Call) {
-                // The PE array's own function: int8 x int8 -> int32, its operands in two L2 slots.
-                if (a.op != "gemm")
-                    return at + "a call (" + a.op + "): L-CA's compute tile runs the PE array's int8 GEMM, and which "
-                                "unit runs " + a.op + " at L-CA is not decided yet";
-                if (a.args.size() != 2 || a.args[0] == a.args[1])
-                    return at + "a gemm whose operands are not two L2 slots: the Streamer reads both at once";
+                // The PE array's own function (int8 x int8 -> int32), and the Combiner's vector ones (add,
+                // sum: 32-bit words, int32 or fp32).
+                if (a.op != "gemm" && a.op != "add" && a.op != "sum")
+                    return at + "a call (" + a.op + "): L-CA's compute tile runs the PE array's int8 GEMM and the "
+                                "Combiner's add and sum so far";
+                const std::size_t args = a.op == "sum" ? 1 : 2;
+                if (a.args.size() != args || (args == 2 && a.args[0] == a.args[1]))
+                    return at + "a " + a.op + " whose operands are not " + std::to_string(args) +
+                           " L2 slot(s): the Streamer reads each from its own";
                 if (!a.accumulate) {
                     const dist::Operand2* c = p.operand(a.tile.operand);
-                    if (c && c->type != "int32")
+                    if (c && a.op == "gemm" && c->type != "int32")
                         return at + "a gemm into " + c->type + " operand " + c->name + "; the PE array's results are int32";
+                    if (c && a.op != "gemm" && c->type != "int32" && c->type != "fp32")
+                        return at + "a " + a.op + " into " + c->type + " operand " + c->name +
+                               "; the Combiner's vector ops are int32 or fp32";
                 }
             }
             // A feed or drain moves its tile dense, in whole beats of the mover's bus.
@@ -164,14 +169,6 @@ inline std::string unsupported(const dist::DistributedProgram& p, const program:
                 if (bytes % node.mover_bytes != 0)
                     return at + a.tile.to_string() + "'s " + std::to_string(bytes) +
                            " bytes are not whole beats of the movers' " + std::to_string(node.mover_bytes) + "-byte bus";
-            }
-            // A DMA engine takes its Stores' tiles in its program's order, from one channel.
-            if (a.kind == Action2::Kind::Store) {
-                const std::string& ch = p.channels.at(a.channel).name;
-                const auto [it, fresh] = into.emplace(pr.id.to_string(), ch);
-                if (!fresh && it->second != ch)
-                    return at + "its Stores receive from channels " + it->second + " and " + ch +
-                           "; an engine takes one receive channel so far";
             }
         }
     return {};
@@ -209,7 +206,17 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             const Action2& a = p.actions.at(ai);
             if (a.kind == Action2::Kind::Feed) res[{a.to->node, a.to->slot}] = Res{ai, 0};
             if (a.kind == Action2::Kind::Call && !a.accumulate) res[{a.to->node, a.to->slot}] = Res{std::nullopt, 0};
-            if (a.kind == Action2::Kind::Call) {
+            if (a.kind == Action2::Kind::Call && a.op != "gemm") {   // a vector op: its operands by rows
+                for (const dist::SlotRef& arg : a.args) {
+                    const auto it = res.find({arg.node, arg.slot});
+                    if (it == res.end()) return refuse("a " + a.op + " reads " + arg.to_string() + ", which holds no tile");
+                    if (it->second.role == 'B')
+                        return refuse(arg.to_string() + " is read as a gemm's B and as a " + a.op + "'s operand: one "
+                                      "residency is laid out one way");
+                    it->second.role = 'V';
+                }
+            }
+            if (a.kind == Action2::Kind::Call && a.op == "gemm") {
                 for (std::size_t k = 0; k < 2; ++k) {
                     const auto it = res.find({a.args[k].node, a.args[k].slot});
                     if (it == res.end()) return refuse("a gemm reads " + a.args[k].to_string() + ", which holds no tile");
@@ -221,7 +228,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                         return refuse("a gemm reads " + f.tile.to_string() + ", " + p.operand(f.tile.operand)->type +
                                       ": the PE array's operands are int8");
                     const char role = k == 0 ? 'A' : 'B';
-                    if (it->second.role && it->second.role != role)
+                    if (it->second.role && it->second.role != role && !(role == 'A' && it->second.role == 'V'))
                         return refuse(f.tile.to_string() + " in " + a.args[k].to_string() +
                                       " is read as a gemm's A and as its B: one residency is laid out one way");
                     it->second.role = role;
@@ -318,6 +325,10 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                     const dist::Operand2& o = *p.operand(a.tile.operand);
                     out.program.engines[g].program.push_back(
                         l3_store(0, L.out_base[o.name] + L.index(o, a.tile) * L.stride[o.name], bytes_of(a.tile)));
+                    // Its channel's sender, whose beats the engine's port gives this Store.
+                    const dist::ProcessId& from = p.channels.at(a.channel).from;
+                    out.program.engines[g].flow.store_sources.push_back(
+                        sender_id(static_cast<std::uint32_t>(from.node), static_cast<std::uint32_t>(from.role)));
                     out.store_engine[ai] = g;
                     break;
                 }
@@ -415,6 +426,52 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             out.program.nodes[t].l2.push_back(m);
             live[t][a.to->slot] = L2Residency{tid_of(a.tile), a.tile, a.reads, a.reads == 0, by_column};
             L.l2_columns[{t, a.to->slot}] = by_column;
+        } else if (a.kind == Action2::Kind::Call && a.op != "gemm") {
+            // A vector op on the Combiner: its own command and chain, its result an overwrite (`to ... at`)
+            // or a merge into the partial there (`acc`).
+            const Dim t = a.to->node;
+            NodeProgram& np = out.program.nodes[t];
+            close(t);   // the array's open chain ended at the call before
+            TileCoord result = a.tile;
+            if (a.accumulate) {
+                const auto r = live[t].find(a.to->slot);
+                if (r == live[t].end()) return refuse("an acc into l2[" + std::to_string(t) + "]:" +
+                                                      std::to_string(a.to->slot) + ", which holds no result");
+                result = r->second.tile;
+            }
+            std::vector<std::pair<std::uint32_t, L2Residency>> ops;
+            for (const dist::SlotRef& arg : a.args) {
+                const auto r = live[t].find(arg.slot);
+                if (r == live[t].end()) return refuse("a " + a.op + " reads " + arg.to_string() + ", which holds no tile");
+                ops.push_back({arg.slot, r->second});
+            }
+            const dist::Operand2& zo = *p.operand(result.operand);
+            for (const auto& [slot, r] : ops) {
+                const dist::Operand2& xo = *p.operand(r.tile.operand);
+                if (xo.type != zo.type)
+                    return refuse("a " + a.op + " of " + xo.type + " " + r.tile.to_string() + " into " + zo.type + " " +
+                                  result.to_string() + ": the Combiner's vector ops are in one number system");
+                if (DistributedLayout::shape(xo, r.tile).rows != DistributedLayout::shape(zo, result).rows ||
+                    DistributedLayout::shape(xo, r.tile).cols != DistributedLayout::shape(zo, result).cols)
+                    return refuse("a " + a.op + " of " + r.tile.to_string() + " into " + result.to_string() +
+                                  ": element by element, so of one shape");
+                np.l2.push_back(l2_feed(slot, r.id, lanes_of(r.tile, false)));
+            }
+            const auto sz = DistributedLayout::shape(zo, result);
+            StreamerCommand c{{ops[0].first, ops[0].second.id, 0, static_cast<std::uint32_t>(sz.rows)},
+                              {}, static_cast<std::uint32_t>(sz.cols), true, true,
+                              StreamerCommand::Result{a.to->slot, tid_of(result), {}, a.accumulate}};
+            if (ops.size() == 2) c.b = {ops[1].first, ops[1].second.id, 0, static_cast<std::uint32_t>(sz.rows)};
+            c.vector = StreamerCommand::Vector{a.op == "add" ? StreamerCommand::Vector::Op::Add : StreamerCommand::Vector::Op::Sum,
+                                               zo.type == "fp32"};
+            np.commands.push_back(c);
+            if (!a.accumulate) {
+                live[t][a.to->slot] = L2Residency{tid_of(result), result, a.reads, a.reads == 0, false};
+                L.l2_columns[{t, a.to->slot}] = false;
+            }
+            const std::uint32_t rows = static_cast<std::uint32_t>(sz.rows);
+            np.l2.push_back(a.accumulate ? l2_merge(a.to->slot, tid_of(result), rows) : l2_result(a.to->slot, tid_of(result), rows));
+            for (const auto& [slot, r] : ops) read(t, slot);
         } else if (a.kind == Action2::Kind::Call) {
             const Dim t = a.to->node;
             NodeProgram& np = out.program.nodes[t];

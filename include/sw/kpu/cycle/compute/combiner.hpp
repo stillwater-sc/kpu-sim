@@ -49,6 +49,8 @@
 #include <sw/kpu/cycle/link.hpp>
 
 #include <algorithm>
+#include <cstring>
+#include <map>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -83,13 +85,22 @@ public:
         for (std::size_t i = 0; i < program.size(); ++i) {
             const StreamerCommand& c = program[i];
             if (!c.result) continue;
+            if (c.vector) {   // its rows come from the L1 vector buffer: k words a row
+                if (std::uint64_t(c.k) * 4 > cfg.row_bytes)
+                    throw std::invalid_argument("cycle::Combiner " + this->name() + ": command " + std::to_string(i) +
+                                                "'s vector rows are " + std::to_string(c.k) + " words, past a " +
+                                                std::to_string(cfg.row_bytes) + "-byte row");
+                tiles_.push_back({static_cast<std::uint32_t>(i), c.result->slot, c.result->tile, c.a.lanes, c.k,
+                                  c.result->epilogue, c.result->merge, c.vector});
+                continue;
+            }
             if (c.b.lanes > cfg.cols || std::uint64_t(c.b.lanes) * 4 > cfg.row_bytes)
                 throw std::invalid_argument("cycle::Combiner " + this->name() + ": command " + std::to_string(i) +
                                             "'s result tile is " + std::to_string(c.b.lanes) + " columns, for " +
                                             std::to_string(cfg.cols) + " FIFOs and a " +
                                             std::to_string(cfg.row_bytes) + "-byte row");
             tiles_.push_back({static_cast<std::uint32_t>(i), c.result->slot, c.result->tile, c.a.lanes, c.b.lanes,
-                              c.result->epilogue, c.result->merge});
+                              c.result->epilogue, c.result->merge, std::nullopt});
         }
         clear();
     }
@@ -100,6 +111,11 @@ public:
         merge_reads_ = &reads;
         merge_data_ = &data;
         merge_staged_ = &staged;
+    }
+    // The L1 vector buffer's two lanes, from the Streamer (#618): the vector commands' A and B rows.
+    void connect_vector(Link<VectorRow>& a, Link<VectorRow>& b) {
+        vector_in_[0] = &a;
+        vector_in_[1] = &b;
     }
     // north: one link per column, from the array; writes: the result rows into the L2.
     void connect(std::vector<Link<ArrayResult>*> north, Link<L2RowWrite>& writes) {
@@ -170,9 +186,12 @@ public:
                 moved = true;
             }
         }
+        // A vector tile at the head: its rows from the vector buffer, element by element.
+        if (head_ < tiles_.size() && tiles_[head_].vector) {
+            vector_tile(now, moved);
+        } else if (head_ < tiles_.size()) {
         // The head tile's next row leaves when every column of the tile has its element (and, a merge,
         // when its whole partial is in).
-        if (head_ < tiles_.size()) {
             const Tile& t = tiles_[head_];
             Record& rec = records_[head_];
             const std::uint32_t row = static_cast<std::uint32_t>(rec.rows.size());
@@ -265,7 +284,71 @@ private:
         std::uint32_t rows, cols;
         StreamerCommand::Epilogue epilogue;
         bool merge = false;   // into the partial the slot holds
+        std::optional<StreamerCommand::Vector> vector;   // a vector command's: rows from the vector buffer
     };
+    static std::uint32_t word(const std::vector<std::uint8_t>& b, std::size_t j) {
+        std::uint32_t v = 0;
+        for (std::uint32_t k = 0; k < 4; ++k) v |= std::uint32_t(b[j * 4 + k]) << (8 * k);
+        return v;
+    }
+    // x + y in the tile's number system: fp32 as a float add, int32 with wrap.
+    static std::uint32_t plus(bool fp32, std::uint32_t x, std::uint32_t y) {
+        if (!fp32) return x + y;
+        float a = 0, b = 0;
+        std::memcpy(&a, &x, 4);
+        std::memcpy(&b, &y, 4);
+        const float c = a + b;
+        std::uint32_t r = 0;
+        std::memcpy(&r, &c, 4);
+        return r;
+    }
+    // The head vector tile: take its rows as they come, and write row r once A's (and B's) row r is in
+    // (and, a merge, its whole partial). add: A + B; sum: A; merged: partial + A (+ B), in that order,
+    // as L-B adds (merge_tile).
+    void vector_tile(Cycle now, bool& moved) {
+        const Tile& t = tiles_[head_];
+        const bool binary = t.vector->op == StreamerCommand::Vector::Op::Add;
+        for (std::size_t side = 0; side < (binary ? 2u : 1u); ++side) {
+            Link<VectorRow>* in = vector_in_[side];
+            if (!in) throw std::logic_error(where(now) + ": a vector tile, and no L1 vector buffer connected");
+            while (in->can_pop(now) && in->peek(now).command == t.command) {
+                VectorRow r = in->pop(now);
+                if (r.row >= t.rows || vrows_[side].count(r.row))
+                    throw std::logic_error(where(now) + ": vector row " + std::to_string(r.row) + " of command " +
+                                           std::to_string(t.command) + ", twice or past its tile");
+                vrows_[side][r.row] = std::move(r.bytes);
+                moved = true;
+            }
+        }
+        Record& rec = records_[head_];
+        const std::uint32_t row = static_cast<std::uint32_t>(rec.rows.size());
+        if (!vrows_[0].count(row) || (binary && !vrows_[1].count(row))) return;
+        if (t.merge && !(stage_ == head_ && partial_in_ == t.rows)) return;
+        std::vector<std::uint8_t> bytes(config_.row_bytes, 0);
+        for (std::uint32_t j = 0; j < t.cols; ++j) {
+            const std::uint32_t a = word(vrows_[0][row], j);
+            std::uint32_t v = t.merge ? plus(t.vector->fp32, word(*partial_[row], j), a) : a;
+            if (binary) v = plus(t.vector->fp32, v, word(vrows_[1][row], j));
+            for (std::uint32_t k = 0; k < 4; ++k) bytes[std::size_t(j) * 4 + k] = static_cast<std::uint8_t>(v >> (8 * k));
+        }
+        if (!writes_->can_push(now))
+            throw L1Fault(where(now) + ": the L2 did not take row " + std::to_string(row) + " of " + t.tile.to_string() +
+                          " (the result path cannot wait)");
+        writes_->push(now, L2RowWrite{++id_, t.slot, row, t.rows, t.tile, std::move(bytes), t.merge});
+        if (row == 0) counters().accept();
+        vrows_[0].erase(row);
+        vrows_[1].erase(row);
+        rec.rows.push_back(now);
+        moved = true;
+        if (rec.rows.size() == t.rows) {
+            rec.result = now;
+            counters().complete();
+            const bool merged = t.merge;
+            ++head_;
+            if (merged) start_partial();
+        }
+    }
+
     // The next merge at or after the head: its partial to stage, its rows asked for and in.
     void start_partial() {
         stage_ = head_;
@@ -306,6 +389,8 @@ private:
     Link<L2RowWrite>* writes_ = nullptr;
     Link<L2RowRead>* merge_reads_ = nullptr;
     Link<L2RowData>* merge_data_ = nullptr;
+    Link<VectorRow>* vector_in_[2] = {nullptr, nullptr};
+    std::map<std::uint32_t, std::vector<std::uint8_t>> vrows_[2];   // the head vector tile's rows, by row
     Link<SlotCredit>* merge_staged_ = nullptr;
     std::size_t stage_ = 0;            // the merge whose partial is staged (or being staged)
     bool token_sent_ = false;

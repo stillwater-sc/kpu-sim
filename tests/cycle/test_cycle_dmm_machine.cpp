@@ -61,7 +61,10 @@ DmmProgram round_trip(const DeviceSpecification& d, std::uint32_t tiles) {
         store.to_engine = 0;
         p.nodes[1].sends[0].push_back(store);                               // bm_N: onto the periphery, to engine 0
     }
-    for (std::uint32_t t = 0; t < tiles; ++t) e0.program.push_back(l3_store(t, kOut + t * kTile, kTile));
+    for (std::uint32_t t = 0; t < tiles; ++t) {
+        e0.program.push_back(l3_store(t, kOut + t * kTile, kTile));
+        e0.flow.store_sources.push_back(sender_id(1, 0));   // node 1's bm_N
+    }
     for (std::uint32_t t = 0; t < tiles; ++t) p.nodes[0].send_credits[1].push_back(t);
     return p;
 }
