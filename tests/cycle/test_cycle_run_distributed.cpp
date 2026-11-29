@@ -28,6 +28,7 @@
 #include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
 #include <sw/kpu/program/csp/gen/distributed_reduction.hpp>
 #include <sw/kpu/program/csp/gen/distributed_append.hpp>
+#include <sw/kpu/program/csp/gen/distributed_transpose.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
@@ -84,6 +85,18 @@ TEST_CASE("run_distributed: P9's append, its window summed on the Combiner and m
     const DeviceSpecification d = deck(name);
     const dist::DistributedProgram p = dist::gen::generate_distributed_append({2, 3, 3, 16}, d);
     const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 2));
+    INFO(report(r));
+    REQUIRE(r.ok);
+}
+
+TEST_CASE("run_distributed: P7's transpose, the BlockMover's on the way into L2", "[cycle][dmm][run][vector]") {
+    const auto [name, n] = GENERATE(std::make_pair(std::string("kpu_dmm_1x1.json"), Dim{16}),
+                                    std::make_pair(std::string("kpu_dmm_2x2.json"), Dim{32}),
+                                    std::make_pair(std::string("kpu_dmm_4x4.json"), Dim{64}));
+    CAPTURE(name, n);
+    const DeviceSpecification d = deck(name);
+    const dist::DistributedProgram p = dist::gen::generate_distributed_transpose({n, n}, d);
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 3));
     INFO(report(r));
     REQUIRE(r.ok);
 }
@@ -386,8 +399,8 @@ TEST_CASE("run_distributed: the refusals", "[cycle][dmm][run]") {
     // A tile function the compute tile has no unit for yet (P3's rowsum): refused before anything runs.
     const dist::DistributedProgram rowsum = dist::gen::generate_distributed_rowsum({16, 16, 16}, d);
     CHECK_THROWS_WITH(run_distributed(rowsum, d, dist::distributed_inputs(rowsum, 1)),
-                      ContainsSubstring("a call (rowsum): L-CA's compute tile runs the PE array's int8 GEMM and the "
-                                        "Combiner's add and sum so far"));
+                      ContainsSubstring("a call (rowsum): L-CA's compute tile runs the PE array's int8 GEMM, the "
+                                        "Combiner's add and sum, and transpose (the BlockMover's) so far"));
     const dist::DistributedProgram add = dist::gen::generate_distributed_add({16, 16, 16}, d);
     // An unknown tile function is refused as unsupported, before L-B would run (and refuse) it.
     dist::DistributedProgram odd = add;

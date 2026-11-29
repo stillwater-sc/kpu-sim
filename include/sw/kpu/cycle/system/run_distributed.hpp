@@ -150,10 +150,10 @@ inline std::string unsupported(const dist::DistributedProgram& p, const program:
             if (a.kind == Action2::Kind::Call) {
                 // The PE array's own function (int8 x int8 -> int32), and the Combiner's vector ones (add,
                 // sum: 32-bit words, int32 or fp32).
-                if (a.op != "gemm" && a.op != "add" && a.op != "sum")
-                    return at + "a call (" + a.op + "): L-CA's compute tile runs the PE array's int8 GEMM and the "
-                                "Combiner's add and sum so far";
-                const std::size_t args = a.op == "sum" ? 1 : 2;
+                if (a.op != "gemm" && a.op != "add" && a.op != "sum" && a.op != "transpose")
+                    return at + "a call (" + a.op + "): L-CA's compute tile runs the PE array's int8 GEMM, the "
+                                "Combiner's add and sum, and transpose (the BlockMover's) so far";
+                const std::size_t args = a.op == "sum" || a.op == "transpose" ? 1 : 2;
                 if (a.args.size() != args || (args == 2 && a.args[0] == a.args[1]))
                     return at + "a " + a.op + " whose operands are not " + std::to_string(args) +
                            " L2 slot(s): the Streamer reads each from its own";
@@ -212,13 +212,21 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             if (a.kind == Action2::Kind::Feed) res[{a.to->node, a.to->slot}] = Res{ai, 0};
             if (a.kind == Action2::Kind::Call && !a.accumulate) res[{a.to->node, a.to->slot}] = Res{std::nullopt, 0};
             if (a.kind == Action2::Kind::Call && a.op != "gemm") {   // a vector op: its operands by rows
+                // ... but a transpose's operand by columns: the BlockMover transposes it on its way into L2
+                // (as a gemm's B), so the slot's lanes are its transpose's rows, and the call copies them.
+                const bool by_column = a.op == "transpose";
                 for (const dist::SlotRef& arg : a.args) {
                     const auto it = res.find({arg.node, arg.slot});
                     if (it == res.end()) return refuse("a " + a.op + " reads " + arg.to_string() + ", which holds no tile");
-                    if (it->second.role == 'B')
-                        return refuse(arg.to_string() + " is read as a gemm's B and as a " + a.op + "'s operand: one "
-                                      "residency is laid out one way");
-                    it->second.role = 'V';
+                    const bool was_column = it->second.role == 'B' || it->second.role == 'T';
+                    if (it->second.role && was_column != by_column)
+                        return refuse(arg.to_string() + " is read by its rows and by its columns (a " + a.op +
+                                      "'s operand): one residency is laid out one way");
+                    if (by_column && !it->second.feed)
+                        return refuse("a transpose of " + arg.to_string() + ", a result: the BlockMover transposes a "
+                                      "tile on its way into L2, from L3");
+                    it->second.role = by_column ? 'T' : 'V';
+                    if (by_column) L.columns.insert(*it->second.feed);
                 }
             }
             if (a.kind == Action2::Kind::Call && a.op == "gemm") {
@@ -233,7 +241,9 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                         return refuse("a gemm reads " + f.tile.to_string() + ", " + p.operand(f.tile.operand)->type +
                                       ": the PE array's operands are int8");
                     const char role = k == 0 ? 'A' : 'B';
-                    if (it->second.role && it->second.role != role && !(role == 'A' && it->second.role == 'V'))
+                    const bool same_layout = it->second.role == role || (role == 'A' && it->second.role == 'V') ||
+                                             (role == 'B' && it->second.role == 'T');
+                    if (it->second.role && !same_layout)
                         return refuse(f.tile.to_string() + " in " + a.args[k].to_string() +
                                       " is read as a gemm's A and as its B: one residency is laid out one way");
                     it->second.role = role;
@@ -474,14 +484,16 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             const dist::Operand2& zo = *p.operand(result.operand);
             for (const auto& [slot, r] : ops) {
                 const dist::Operand2& xo = *p.operand(r.tile.operand);
-                if (xo.type != zo.type)
+                if (xo.type != zo.type || DistributedLayout::width(xo.type) != 4)
                     return refuse("a " + a.op + " of " + xo.type + " " + r.tile.to_string() + " into " + zo.type + " " +
-                                  result.to_string() + ": the Combiner's vector ops are in one number system");
-                if (DistributedLayout::shape(xo, r.tile).rows != DistributedLayout::shape(zo, result).rows ||
-                    DistributedLayout::shape(xo, r.tile).cols != DistributedLayout::shape(zo, result).cols)
+                                  result.to_string() + ": the Combiner's vector ops are in one number system, 32-bit words");
+                // The operand's lanes and their elements (a transpose's: its columns) are the result's rows.
+                const auto sx = DistributedLayout::shape(xo, r.tile);
+                const Dim lanes = r.by_column ? sx.cols : sx.rows, along = r.by_column ? sx.rows : sx.cols;
+                if (lanes != DistributedLayout::shape(zo, result).rows || along != DistributedLayout::shape(zo, result).cols)
                     return refuse("a " + a.op + " of " + r.tile.to_string() + " into " + result.to_string() +
                                   ": element by element, so of one shape");
-                np.l2.push_back(l2_feed(slot, r.id, lanes_of(r.tile, false)));
+                np.l2.push_back(l2_feed(slot, r.id, lanes_of(r.tile, r.by_column)));
             }
             const auto sz = DistributedLayout::shape(zo, result);
             StreamerCommand c{{ops[0].first, ops[0].second.id, 0, static_cast<std::uint32_t>(sz.rows)},
