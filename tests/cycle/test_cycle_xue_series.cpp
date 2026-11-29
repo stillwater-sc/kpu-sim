@@ -301,8 +301,11 @@ TEST_CASE("XUE state runs: a recorder without states leaves another's cycle hook
     const std::string dir = (std::filesystem::temp_directory_path() / "kpu_xue_badstate").string();
     std::filesystem::remove_all(dir);
     rec::write_xue(r, dir);
-    std::ifstream in(dir + "/manifest.json");
-    const std::string m((std::istreambuf_iterator<char>(in)), {});
+    std::string m;
+    {   // closed before the files are removed: Windows will not delete an open file
+        std::ifstream in(dir + "/manifest.json");
+        m.assign(std::istreambuf_iterator<char>(in), {});
+    }
     const auto t = m.find("\"name\": \"state\"");
     REQUIRE(t != std::string::npos);
     const auto off = m.find("\"offset\": ", t);
