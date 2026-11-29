@@ -16,6 +16,7 @@
 #include <sw/kpu/cycle/system/run_distributed.hpp>
 #include <sw/kpu/program/csp/gen/distributed_elementwise.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
+#include <sw/kpu/program/record/tile_flow_record.hpp>
 
 #include <filesystem>
 #include <fstream>
@@ -371,6 +372,16 @@ TEST_CASE("XUE record: a huge run's pyramid ends, and malformed bundles are refu
     CHECK_THROWS_WITH(rec::read_xue(dir), ContainsSubstring("0 stall names, not 5"));
     with("\"domain\": 0", "\"domain\": 1");
     CHECK_THROWS_WITH(rec::read_xue(dir), ContainsSubstring("of domain 1, past the 1 domains"));
+    // A domain past 32 bits is refused, not wrapped to 0 (CodeRabbit on #673).
+    with("\"domain\": 0", "\"domain\": 4294967296");
+    CHECK_THROWS_WITH(rec::read_xue(dir), ContainsSubstring("of domain 4294967296, past the 1 domains"));
+    // A manifest that is not an object, or whose format is not a string, is a RecordError too.
+    std::filesystem::remove_all(dir);
+    rec::write_xue(ok, dir);
+    std::ofstream(dir + "/manifest.json") << "[]";
+    CHECK_THROWS_AS(rec::read_xue(dir), rec::RecordError);
+    std::ofstream(dir + "/manifest.json") << R"({"format": 7})";
+    CHECK_THROWS_AS(rec::read_xue(dir), rec::RecordError);
     // The writer refuses a resource past the domains too.
     rec::XueRecord bad = ok;
     bad.resources[0].domain = 3;

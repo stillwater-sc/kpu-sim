@@ -128,25 +128,28 @@ XueRecord read_xue(const std::string& dir) {
     } catch (const json::exception& e) {
         throw RecordError("record: " + dir + "/manifest.json is not JSON: " + e.what());
     }
-    if (m.value("format", std::string{}) != "kpu-xue") throw RecordError("record: " + dir + " is not a kpu-xue bundle");
-    if (m.value("version", 0u) != kXueVersion)
-        throw RecordError("record: " + dir + " is .xue version " + std::to_string(m.value("version", 0u)) +
-                          "; this reader reads version " + std::to_string(kXueVersion));
     XueRecord rec;
-    try {
+    try {   // every manifest field inside: a field of the wrong type is a RecordError too
+        if (!m.is_object() || m.value("format", std::string{}) != "kpu-xue")
+            throw RecordError("record: " + dir + " is not a kpu-xue bundle");
+        if (m.value("version", 0u) != kXueVersion)
+            throw RecordError("record: " + dir + " is .xue version " + std::to_string(m.value("version", 0u)) +
+                              "; this reader reads version " + std::to_string(kXueVersion));
         rec.bin_ps = m.at("bin_ps");
         rec.end_ps = m.at("end_ps");
         rec.stall_names = m.at("stalls").get<std::vector<std::string>>();
         for (const json& d : m.at("domains")) rec.domains.push_back({d.at("name"), d.at("period_ps")});
-        for (const json& r : m.at("resources")) rec.resources.push_back({r.at("block"), r.at("name"), r.at("domain"), r.at("link")});
+        for (const json& r : m.at("resources")) {
+            const std::uint64_t domain = r.at("domain");   // checked before it narrows to 32 bits
+            if (domain >= rec.domains.size())
+                throw RecordError("record: " + dir + ": resource " + r.at("name").get<std::string>() + " of domain " +
+                                  std::to_string(domain) + ", past the " + std::to_string(rec.domains.size()) + " domains");
+            rec.resources.push_back({r.at("block"), r.at("name"), static_cast<std::uint32_t>(domain), r.at("link")});
+        }
         if (rec.bin_ps == 0) throw RecordError("record: " + dir + ": bin_ps is 0; an .xue record's bins are at least 1 ps");
         if (rec.stall_names.size() != kXueStalls)
             throw RecordError("record: " + dir + ": " + std::to_string(rec.stall_names.size()) + " stall names, not " +
                               std::to_string(kXueStalls));
-        for (const auto& r : rec.resources)
-            if (r.domain >= rec.domains.size())
-                throw RecordError("record: " + dir + ": resource " + r.name + " of domain " + std::to_string(r.domain) +
-                                  ", past the " + std::to_string(rec.domains.size()) + " domains");
         for (const json& t : m.at("levels")) {
             const std::string blob = slurp(dir + "/" + t.at("file").get<std::string>());
             const std::size_t n = t.at("rows");
