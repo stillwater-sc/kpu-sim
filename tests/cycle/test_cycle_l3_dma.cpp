@@ -754,6 +754,23 @@ TEST_CASE("Gather and scatter: the row maps it refuses", "[cycle][l3][dma][gathe
     CHECK_THROWS_WITH(L3DmaRig(L3Program{a, l3_release(0)}, {}), ContainsSubstring("4 rows of 64 bytes for a tile of 128"));
 }
 
+TEST_CASE("A Store does not pass a waiting Load of the address space's last burst", "[cycle][l3][dma]") {
+    // CodeRabbit on #671: a range ending at the top has an exclusive end of 2^64, which wrapped to 0,
+    // so the overlap test saw none, and a Store to that burst passed the Load that waited to read it.
+    constexpr std::uint64_t kTop = ~std::uint64_t{0} - 63, X = kIn, A = kIn + 0x1000, S = kOut, T = kOut + 0x1000;
+    const L3Program p = {l3_load(1, X, 64),   l3_load(0, A, 64),     l3_store(0, S, 64), l3_release(0),
+                         l3_load(0, kTop, 64), l3_store(1, kTop, 64), l3_release(1),      l3_store(0, T, 64), l3_release(0)};
+    L3DmaRig r(p, {});
+    r.channel.preload(X, tile_bytes(1, 64));
+    r.channel.preload(A, tile_bytes(2, 64));
+    r.channel.preload(kTop, tile_bytes(3, 64));
+    REQUIRE(r.sim.run_until_idle(kLimit));
+    CHECK(r.channel.peek(T, 64) == tile_bytes(3, 64));   // the top burst as it was, before slot 1's Store
+    std::map<std::uint64_t, Cycle> start;
+    for (const auto& sp : r.dma.spans()) start[sp.ticket] = sp.started;
+    CHECK(start.at(5) > start.at(4));   // slot 1's Store waited for the Load of the burst it overwrites
+}
+
 TEST_CASE("A Store passes a Load waiting for its credit, but not one that will read the bytes it writes",
           "[cycle][l3][dma]") {
     // docs/plans/dma-gather-scatter.md, step 3. Slot 0's second Load (of B) waits for slot 0's Release,

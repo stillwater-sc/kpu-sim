@@ -430,12 +430,13 @@ private:
     }
 
     // The DRAM bytes a command may touch, as the program says them: its range; a gather's or scatter's
-    // table, and a gather's indices too (its rows are run-time data). [from, to) pairs.
+    // table, and a gather's indices too (its rows are run-time data). [first, last] pairs, inclusive, so
+    // a range ending at the address space's top does not wrap (every range is at least one byte).
     [[nodiscard]] static std::vector<std::pair<std::uint64_t, std::uint64_t>> footprint(const L3Action& a) {
-        if (!a.rows) return {{a.dram_address, a.dram_address + a.bytes}};
+        if (!a.rows) return {{a.dram_address, a.dram_address + (a.bytes - 1)}};
         const L3RowMap& m = *a.rows;
-        return {{m.table, m.table + std::uint64_t(m.table_rows) * m.row_stride},
-                {m.index_address, m.index_address + 4ull * m.rows}};
+        return {{m.table, m.table + (std::uint64_t(m.table_rows) * m.row_stride - 1)},
+                {m.index_address, m.index_address + (4ull * m.rows - 1)}};
     }
     // Whether a Load before Store i, not started yet, will read DRAM bytes the Store writes: the Store
     // then waits for it (a Store never overwrites bytes an earlier Load has yet to read).
@@ -447,7 +448,7 @@ private:
             if (e.started || e.action.kind != L3Action::Kind::Load) continue;   // a Fill reads no DRAM
             for (const auto& [r0, r1] : footprint(e.action))
                 for (const auto& [w0, w1] : writes)
-                    if (r0 < w1 && w0 < r1) return true;
+                    if (r0 <= w1 && w0 <= r1) return true;   // inclusive ranges overlap
         }
         return false;
     }
