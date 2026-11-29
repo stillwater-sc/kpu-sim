@@ -61,7 +61,10 @@ DmmProgram round_trip(const DeviceSpecification& d, std::uint32_t tiles) {
         store.to_engine = 0;
         p.nodes[1].sends[0].push_back(store);                               // bm_N: onto the periphery, to engine 0
     }
-    for (std::uint32_t t = 0; t < tiles; ++t) e0.program.push_back(l3_store(t, kOut + t * kTile, kTile));
+    for (std::uint32_t t = 0; t < tiles; ++t) {
+        e0.program.push_back(l3_store(t, kOut + t * kTile, kTile));
+        e0.flow.store_sources.push_back(sender_id(1, 0));   // node 1's bm_N
+    }
     for (std::uint32_t t = 0; t < tiles; ++t) p.nodes[0].send_credits[1].push_back(t);
     return p;
 }
@@ -116,4 +119,14 @@ TEST_CASE("DMM machine: the refusals", "[cycle][dmm]") {
     DmmProgram short_of_nodes = round_trip(d, 1);
     short_of_nodes.nodes.pop_back();
     CHECK_THROWS_WITH(DmmMachine(d, short_of_nodes), ContainsSubstring("3 node programs for 4 nodes"));
+    // Two senders' Stores over the same DRAM bytes: the port cannot keep their order, so refused. (Before
+    // the fix the later sender's beats could fill the engine's store buffer and stall both.)
+    DmmProgram overlap = round_trip(d, 2);
+    overlap.engines[0].program.back().dram_address = kOut;   // the second store over the first's bytes
+    overlap.engines[0].flow.store_sources.back() = sender_id(1, 1);
+    CHECK_THROWS_WITH(DmmMachine(d, overlap), ContainsSubstring("store over the same DRAM bytes from two senders"));
+    // The same two Stores from one sender keep their order: accepted.
+    DmmProgram one_sender = round_trip(d, 2);
+    one_sender.engines[0].program.back().dram_address = kOut;
+    CHECK_NOTHROW(DmmMachine(d, one_sender));
 }

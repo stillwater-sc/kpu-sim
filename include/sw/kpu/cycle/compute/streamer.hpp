@@ -88,6 +88,33 @@ struct StreamerCommand {
     std::uint32_t k = 0;                // elements per lane
     bool first = true, last = true;     // the reduction chain's first and last command
     std::optional<Result> result;       // a reduction-ending command's tile, written by the Combiner
+    // A VECTOR command (#618, decision 7: the Combiner as the vector engine): the Streamer reads its
+    // operands' rows as an array command's, but loads them into the L1 vector buffer, which feeds the
+    // Combiner instead of the array; the Combiner computes `op` element by element and writes the
+    // result (`k` elements a row, 32-bit words; `a.lanes` rows). `add` reads A and B; `sum` and `rowsum`
+    // only A (b.lanes 0). `rowsum` sums each of A's rows, `in_cols` words, into its result row's one
+    // word, left to right. Its own chain: first and last.
+    // `box_h` and `box_v` are P2's box filters' passes: each element summed with its left and right
+    // (or upper and lower) neighbours, (lo + centre) + hi, a missing neighbour zero. A is the centre;
+    // B, if any, the one halo tile: before it (w / n) or after (e / s). A horizontal halo streams all its
+    // rows beside the centre's; a vertical one only its edge row (b.lanes 1), and the Combiner keeps a
+    // two-row line buffer of the centre's rows.
+    struct Vector {
+        enum class Op : std::uint8_t { Add, Sum, Rowsum, BoxH, BoxV } op = Op::Add;
+        bool fp32 = false;              // the elements' number system: fp32, else int32 (with wrap)
+        std::uint32_t in_cols = 0;      // a rowsum's operand row, in words (0: k)
+        bool before = false, after = false;   // a box filter's halo: before the centre (w / n), after (e / s)
+    };
+    std::optional<Vector> vector = std::nullopt;
+};
+
+// One operand row, Streamer -> Combiner, through the L1 vector buffer: side A or B of its command.
+struct VectorRow {
+    std::uint64_t id = 0;
+    std::uint32_t command = 0;
+    char side = 'A';
+    std::uint32_t row = 0;
+    std::vector<std::uint8_t> bytes;    // the L2's row
 };
 using StreamerProgram = std::vector<StreamerCommand>;
 
@@ -154,6 +181,11 @@ public:
         b_out_ = std::move(b_out);
         credits_ = credits;
     }
+    // The L1 vector buffer's two lanes, into the Combiner (#618): the vector commands' A and B rows.
+    void connect_vector(Link<VectorRow>& a, Link<VectorRow>& b) {
+        vector_out_[0] = &a;
+        vector_out_[1] = &b;
+    }
     // The Combiner's tokens: a merge's partial is staged, so the merging command may fire (#618).
     void connect_merge_staged(Link<SlotCredit>& staged) { merge_staged_ = &staged; }
 
@@ -206,6 +238,22 @@ public:
                               " of command " + std::to_string(w.command) + " is not back from L2 by its load, " +
                               std::to_string(config_.read_delay) + " clocks after its read (the read delay)");
             const StreamerCommand& c = program_[w.command];
+            if (c.vector) {   // into the L1 vector buffer, whole, for the Combiner
+                const std::size_t side = w.side == 'A' ? 0 : 1;
+                Link<VectorRow>* out = vector_out_[side];
+                if (!out || !out->can_push(now))
+                    throw L1Fault(where(now) + ": the L1 vector buffer has no room for command " + std::to_string(w.command) +
+                                  "'s " + std::string(1, w.side) + " row " + std::to_string(w.lane));
+                out->push(now, VectorRow{++id_, w.command, w.side, w.lane, std::move(*w.bytes)});
+                --reserved_[side];
+                if (--loads_left_[w.command] == 0) {
+                    records_[w.command].completed = now;
+                    counters().complete();
+                }
+                awaited_.pop_front();
+                moved = true;
+                continue;
+            }
             std::vector<std::uint32_t> block(c.k);
             for (std::uint32_t k = 0; k < c.k; ++k) {
                 std::uint32_t v = 0;
@@ -244,16 +292,18 @@ public:
             const StreamerCommand& c = program_[head_];
             const bool interval = !last_ || std::int64_t(now) >= std::int64_t(last_->accepted) + last_->interval +
                                                                      config_.interval_adjust;
-            const bool tiles = holds(c.a) && holds(c.b);
+            const bool tiles = holds(c.a) && (c.b.lanes == 0 || holds(c.b));
             // A merge fires on its partial's staged token (combiner.hpp), so its results never wait.
             const bool slot = !c.result || (c.result->merge ? staged_[c.result->slot] > 0 : held_[c.result->slot]);
-            const bool drain = !c.last || std::int64_t(c.k) >= drain_left(now);
-            if (interval && tiles && slot && drain) {
+            const bool drain = c.vector || !c.last || std::int64_t(c.k) >= drain_left(now);
+            // A vector command's rows go to the L1 vector buffer, so it fires only with room for them all.
+            const bool buffer = !c.vector || vector_room(now, c);
+            if (interval && tiles && slot && drain && buffer) {
                 fire(now, c);
                 moved = true;
             } else if (!tiles) {
                 wait = Stall::NoData;
-            } else if (!slot) {
+            } else if (!slot || !buffer) {
                 wait = Stall::NoCredit;
             }
         }
@@ -373,6 +423,30 @@ private:
             const StreamerCommand& c = p[i];
             const std::string at = "cycle::Streamer " + name() + ": command " + std::to_string(i) + " (A " +
                                    c.a.tile.to_string() + ", B " + c.b.tile.to_string() + ")";
+            if (c.vector) {   // its operands are L2 rows, not array lanes
+                using VOp = StreamerCommand::Vector::Op;
+                const VOp op = c.vector->op;
+                const bool box = op == VOp::BoxH || op == VOp::BoxV;
+                const bool binary = op == VOp::Add || (box && (c.vector->before || c.vector->after));
+                const std::uint32_t b_lanes = op == VOp::BoxV ? 1 : c.a.lanes;   // a vertical halo: its edge row
+                const auto rows_ok = [&](const StreamerCommand::Operand& o) {
+                    return o.lanes > 0 && o.slot < config_.slots && std::uint64_t(o.row) + o.lanes <= config_.rows_per_slot;
+                };
+                if (box && c.vector->before && c.vector->after)
+                    throw std::invalid_argument(at + ": a box filter's pass with two halos: the vector buffer has two lanes");
+                if (!rows_ok(c.a) || (binary ? !rows_ok(c.b) || c.b.lanes != b_lanes || c.b.slot == c.a.slot : c.b.lanes != 0))
+                    throw std::invalid_argument(at + ": a vector command's operands are " + (binary ? "two" : "one") +
+                                                " tiles of as many rows, each in a slot of its own");
+                const std::uint32_t in = c.vector->in_cols ? c.vector->in_cols : c.k;
+                if (c.k == 0 || std::uint64_t(std::max(c.k, in)) * 4 > config_.row_bytes)
+                    throw std::invalid_argument(at + ": a vector row of " + std::to_string(std::max(c.k, in)) +
+                                                " words, past the L2's " + std::to_string(config_.row_bytes) + "-byte row");
+                if (!c.first || !c.last || !c.result || open)
+                    throw std::invalid_argument(at + ": a vector command is a chain of its own, with a result tile");
+                if (c.result->slot >= config_.slots || c.result->slot == c.a.slot || (binary && c.result->slot == c.b.slot))
+                    throw std::invalid_argument(at + ": its result in slot " + std::to_string(c.result->slot));
+                continue;
+            }
             const auto operand = [&](const StreamerCommand::Operand& o, std::uint32_t lanes, const char* side) {
                 if (o.lanes == 0 || o.lanes > lanes)
                     throw std::invalid_argument(at + ": " + std::to_string(o.lanes) + " " + side + " lanes, the array has 1 to " +
@@ -426,11 +500,15 @@ private:
             pending_.insert(it, p);
         }
         for (const StreamerCommand::Operand* o : {&c.a, &c.b})
-            if (--tokens_[o->slot]->feeds == 0) tokens_[o->slot].reset();   // the residency's last Feed
+            if (o->lanes > 0 && --tokens_[o->slot]->feeds == 0) tokens_[o->slot].reset();   // the residency's last Feed
         loads_left_[n] = c.a.lanes + c.b.lanes;
         records_[n].accepted = now;
         last_ = Last{now, std::int64_t(std::max({c.k, c.a.lanes, c.b.lanes}))};
-        if (c.last) drain_ = Drain{now, std::int64_t(c.k) + 2 * std::int64_t(config_.a_lanes) - 2 + config_.drain_adjust};
+        if (c.last && !c.vector) drain_ = Drain{now, std::int64_t(c.k) + 2 * std::int64_t(config_.a_lanes) - 2 + config_.drain_adjust};
+        if (c.vector) {
+            reserved_[0] += c.a.lanes;
+            reserved_[1] += c.b.lanes;
+        }
         if (c.result && !c.result->merge) held_[c.result->slot] = false;   // the ACQUIRE, as it starts
         if (c.result && c.result->merge) --staged_[c.result->slot];        // its partial's token, spent
         counters().accept();
@@ -450,8 +528,19 @@ private:
         }
     }
 
+    // Room in the vector buffer for every row of `c`, beyond the rows already fired for.
+    [[nodiscard]] bool vector_room(Cycle now, const StreamerCommand& c) {
+        const auto room = [&](std::size_t side, std::uint32_t rows) {
+            if (rows == 0) return true;
+            if (!vector_out_[side]) return false;
+            return vector_out_[side]->credits(now) >= std::size_t(reserved_[side]) + rows;
+        };
+        return room(0, c.a.lanes) && room(1, c.b.lanes);
+    }
+
     void clear() {
         staged_.clear();
+        reserved_[0] = reserved_[1] = 0;
         a_ = L1LaneBuffers("A", config_.a_lanes, elements_per_row(config_));
         b_ = L1LaneBuffers("B", config_.b_lanes, elements_per_row(config_));
         tokens_.assign(config_.slots, std::nullopt);
@@ -487,6 +576,8 @@ private:
     Link<SlotReady>* ready_ = nullptr;
     Link<SlotCredit>* credits_ = nullptr;
     Link<SlotCredit>* merge_staged_ = nullptr;       // the Combiner's: a merge's partial is staged
+    Link<VectorRow>* vector_out_[2] = {nullptr, nullptr};   // the L1 vector buffer's lanes
+    std::uint32_t reserved_[2] = {0, 0};                   // rows fired for, not yet loaded into it
     std::map<std::uint32_t, std::uint32_t> staged_;  // by slot: merges' partials staged, not yet fired
     std::vector<Link<L1Element>*> a_out_, b_out_;
 };
@@ -514,7 +605,7 @@ inline void check_feeds(const StreamerProgram& commands, const L2Program& l2) {
         if (a.kind == L2Action::Kind::Feed) feeds[a.slot].push_back({a.tile.to_string(), a.rows});
     for (const StreamerCommand& c : commands) {
         reads[c.a.slot].push_back({c.a.tile.to_string(), c.a.lanes});
-        reads[c.b.slot].push_back({c.b.tile.to_string(), c.b.lanes});
+        if (c.b.lanes > 0) reads[c.b.slot].push_back({c.b.tile.to_string(), c.b.lanes});   // a sum has no B
     }
     std::map<std::uint32_t, bool> slots;
     for (const auto& [s, v] : feeds) slots[s] = true;
@@ -667,7 +758,7 @@ inline void check_feeds(const StreamerProgram& commands, const L2Program& l2) {
                 const auto it = live.find(o.slot);
                 return it != live.end() && it->second.tile == o.tile && it->second.feeds > 0;
             };
-            if (!ready(k.a) || !ready(k.b)) break;
+            if (!ready(k.a) || (k.b.lanes > 0 && !ready(k.b))) break;
             if (k.result && !k.result->merge && owner(k.result->slot) != kStreamer) break;   // its result slot's credit
             // A merge fires only once its partial is staged (combiner.hpp): the slot holds the residency the
             // merge follows, every consumer of it done. Checked before the command takes its operands.
@@ -679,6 +770,7 @@ inline void check_feeds(const StreamerProgram& commands, const L2Program& l2) {
                     break;
             }
             for (const StreamerCommand::Operand* o : {&k.a, &k.b}) {
+                if (o->lanes == 0) continue;
                 --live[o->slot].feeds;
                 --live[o->slot].consumers;
             }

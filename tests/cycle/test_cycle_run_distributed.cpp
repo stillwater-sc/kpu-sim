@@ -10,6 +10,8 @@
 //   - P1's GEMM (step 5b), int8 x int8 -> int32 on each node's PE array, on the 1x1, 2x2 and 4x4 decks:
 //     the 1x1's one node interleaves its four chains, so three of each C's four K blocks are merged by
 //     the Combiner into the partial in L2 (an L2 accumulator);
+//   - P6's add (step 5b) on each node's Combiner, its X and Y rows through the L1 vector buffer, on the
+//     1x1, 2x2 and 4x4 decks;
 //   - the refusals: a tile function L-CA has no unit for, and a program the checker refuses.
 //
 // SPDX-License-Identifier: MIT
@@ -24,6 +26,10 @@
 #include <sw/kpu/program/csp/gen/distributed_broadcast.hpp>
 #include <sw/kpu/program/csp/gen/distributed_elementwise.hpp>
 #include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
+#include <sw/kpu/program/csp/gen/distributed_reduction.hpp>
+#include <sw/kpu/program/csp/gen/distributed_append.hpp>
+#include <sw/kpu/program/csp/gen/distributed_transpose.hpp>
+#include <sw/kpu/program/csp/gen/distributed_window.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
@@ -59,6 +65,66 @@ TEST_CASE("run_distributed: P5's broadcast leaves every node's L2 holding the ve
     REQUIRE(r.ok);
     CHECK(r.mismatches.empty());
     CHECK(r.kpu_cycles > 0);
+}
+
+TEST_CASE("run_distributed: P6's add on the Combiner, its operands through the L1 vector buffer", "[cycle][dmm][run][vector]") {
+    const auto [name, n] = GENERATE(std::make_pair(std::string("kpu_dmm_1x1.json"), Dim{32}),
+                                    std::make_pair(std::string("kpu_dmm_2x2.json"), Dim{32}),
+                                    std::make_pair(std::string("kpu_dmm_4x4.json"), Dim{64}));
+    CAPTURE(name, n);
+    const DeviceSpecification d = deck(name);
+    const dist::DistributedProgram p = dist::gen::generate_distributed_add({n, n, 16}, d);
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 9));
+    INFO(report(r));
+    REQUIRE(r.ok);
+}
+
+TEST_CASE("run_distributed: P9's append, its window summed on the Combiner and merged in L2", "[cycle][dmm][run][vector]") {
+    const std::string name = GENERATE(std::string("kpu_dmm_1x1.json"), std::string("kpu_dmm_2x2.json"),
+                                      std::string("kpu_dmm_4x4.json"));
+    CAPTURE(name);
+    const DeviceSpecification d = deck(name);
+    const dist::DistributedProgram p = dist::gen::generate_distributed_append({2, 3, 3, 16}, d);
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 2));
+    INFO(report(r));
+    REQUIRE(r.ok);
+}
+
+TEST_CASE("run_distributed: P7's transpose, the BlockMover's on the way into L2", "[cycle][dmm][run][vector]") {
+    const auto [name, n] = GENERATE(std::make_pair(std::string("kpu_dmm_1x1.json"), Dim{16}),
+                                    std::make_pair(std::string("kpu_dmm_2x2.json"), Dim{32}),
+                                    std::make_pair(std::string("kpu_dmm_4x4.json"), Dim{64}));
+    CAPTURE(name, n);
+    const DeviceSpecification d = deck(name);
+    const dist::DistributedProgram p = dist::gen::generate_distributed_transpose({n, n}, d);
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 3));
+    INFO(report(r));
+    REQUIRE(r.ok);
+}
+
+TEST_CASE("run_distributed: P3's row reduction, each row summed on the Combiner and chained west", "[cycle][dmm][run][vector]") {
+    const auto [name, n] = GENERATE(std::make_pair(std::string("kpu_dmm_1x1.json"), Dim{32}),
+                                    std::make_pair(std::string("kpu_dmm_2x2.json"), Dim{32}),
+                                    std::make_pair(std::string("kpu_dmm_4x4.json"), Dim{64}));
+    CAPTURE(name, n);
+    const DeviceSpecification d = deck(name);
+    const dist::DistributedProgram p = dist::gen::generate_distributed_rowsum({n, n, 16}, d);
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 8));
+    INFO(report(r));
+    REQUIRE(r.ok);
+}
+
+TEST_CASE("run_distributed: P2's box filter, its passes on the Combiner with one halo each", "[cycle][dmm][run][vector]") {
+    // On the 1x1 a pass has no halo; on the 2x2 each node's has one (east or west, north or south). The
+    // vertical pass keeps a two-row line buffer of its centre's rows.
+    const auto [name, n] = GENERATE(std::make_pair(std::string("kpu_dmm_1x1.json"), Dim{16}),
+                                    std::make_pair(std::string("kpu_dmm_2x2.json"), Dim{32}));
+    CAPTURE(name, n);
+    const DeviceSpecification d = deck(name);
+    const dist::DistributedProgram p = dist::gen::generate_distributed_box3x3({n, n}, d);
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 4));
+    INFO(report(r));
+    REQUIRE(r.ok);
 }
 
 TEST_CASE("run_distributed: P1's GEMM on every node's PE array gives L-B's C, word for word", "[cycle][dmm][run][gemm]") {
@@ -144,7 +210,7 @@ program across machine mesh(2x2) {
 }
 )";
 
-// Two send movers into one engine, each its own channel: refused until an engine tells them apart.
+// Two send movers into one engine, each its own channel.
 const char* kTwoInto = R"(dcsp 1
 program two_into machine mesh(1x1) {
   tensor X[16,16] int32 tile 16x16 in;
@@ -172,6 +238,16 @@ program two_into machine mesh(1x1) {
 )";
 
 }  // namespace
+
+TEST_CASE("run_distributed: an engine stores from two channels, each tile to its own Store", "[cycle][dmm][run]") {
+    // bm.N pushes X and bm.W pushes Y into dma[0, 0], which stores Y first: the engine's port gives each
+    // sender's beats to that sender's next Store, however they interleave on the ring.
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const dist::DistributedProgram two = dist::lang::parse_distributed(kTwoInto);
+    const DistributedRun r = run_distributed(two, d, dist::distributed_inputs(two, 1));
+    INFO(report(r));
+    REQUIRE(r.ok);
+}
 
 TEST_CASE("run_distributed: an engine's node is its Loads', whatever order the processes come in", "[cycle][dmm][run]") {
     const DeviceSpecification d = deck("kpu_dmm_2x2.json");
@@ -334,6 +410,170 @@ TEST_CASE("run_distributed: a drain of a B is refused whichever runs first", "[c
     CHECK_THROWS_WITH(run_distributed(p, d, dist::distributed_inputs(p, 1)), ContainsSubstring("a gemm's B by its columns"));
 }
 
+namespace {
+
+// X stored twice through dma[0, 0], by bm.N and by bm.W: one tile, two senders.
+const char* kStoredTwice = R"(dcsp 1
+program twice machine mesh(1x1) {
+  tensor X[16,16] int32 tile 16x16 inout;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0;
+  channel stn : bm.N[0] -> dma[0, 0] credits 2;
+  channel stw : bm.W[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:0 reads 2 via in0;
+    store X[0,0] via stn;
+    store X[0,0] via stw;
+  }
+
+  process bm.N[0] {
+    push X[0,0] from l3[0]:0 to dma[0, 0] via stn;
+  }
+
+  process bm.W[0] {
+    push X[0,0] from l3[0]:0 to dma[0, 0] via stw;
+  }
+}
+)";
+
+// A transpose reads X's residency by its columns; a sum then accumulates into that same slot.
+const char* kAccIntoColumns = R"(dcsp 1
+program acccols machine mesh(1x1) {
+  tensor X[16,16] int32 tile 16x16 in;
+  tensor W[16,16] int32 tile 16x16 in;
+  tensor Y[16,16] int32 tile 16x16 out;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fa0 : bm.a[0] -> l2[0] slots 0;
+  channel fb0 : bm.b[0] -> l2[0] slots 2;
+  channel cc0 : cf[0] -> l2[0] slots 1;
+  channel dc0 : bm.c[0] -> l3[0] slots 4;
+  channel st0 : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:0 reads 1 via in0;
+    load W[0,0] to l3[0]:1 reads 1 via in0;
+    store Y[0,0] via st0;
+  }
+  process bm.a[0] {
+    feed X[0,0] from l3[0]:0 to l2[0]:0 reads 2 via fa0;
+  }
+  process bm.b[0] {
+    feed W[0,0] from l3[0]:1 to l2[0]:2 reads 1 via fb0;
+  }
+  process cf[0] {
+    call transpose(l2[0]:0) to Y[0,0] at l2[0]:1 reads 1 via cc0;
+    call sum(l2[0]:2) acc l2[0]:0;
+  }
+  process bm.c[0] {
+    drain Y[0,0] from l2[0]:1 to l3[0]:4 reads 1 via dc0;
+  }
+  process bm.N[0] {
+    push Y[0,0] from l3[0]:4 to dma[0, 0] via st0;
+  }
+}
+)";
+
+// Two senders store through dma[0, 0], and a Load comes between their Stores.
+const char* kLoadBetweenStores = R"(dcsp 1
+program between machine mesh(1x1) {
+  tensor X[16,16] int32 tile 16x16 inout;
+  tensor Z[16,16] int32 tile 16x16 inout;
+  tensor W[16,16] int32 tile 16x16 inout;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0, 1, 2;
+  channel stn : bm.N[0] -> dma[0, 0] credits 2;
+  channel stw : bm.W[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:0 reads 1 via in0;
+    load Z[0,0] to l3[0]:1 reads 1 via in0;
+    store X[0,0] via stn;
+    load W[0,0] to l3[0]:2 reads 1 via in0;
+    store Z[0,0] via stw;
+    store W[0,0] via stn;
+  }
+
+  process bm.N[0] {
+    push X[0,0] from l3[0]:0 to dma[0, 0] via stn;
+    push W[0,0] from l3[0]:2 to dma[0, 0] via stn;
+  }
+
+  process bm.W[0] {
+    push Z[0,0] from l3[0]:1 to dma[0, 0] via stw;
+  }
+}
+)";
+
+// Y's first tile is loaded into l3[0]:1 and pushed back to the engine; the second is loaded into the
+// same slot, so its Load waits for a credit the Push gives only once the Store behind that Load starts.
+const char* kReloadPushedSlot = R"(dcsp 1
+program reload machine mesh(1x1) {
+  tensor Y[32,16] int32 tile 16x16 inout;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 1;
+  channel stn : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load Y[0,0] to l3[0]:1 reads 1 via in0;
+    load Y[1,0] to l3[0]:1 reads 1 via in0;
+    store Y[0,0] via stn;
+    store Y[1,0] via stn;
+  }
+
+  process bm.N[0] {
+    push Y[0,0] from l3[0]:1 to dma[0, 0] via stn;
+    push Y[1,0] from l3[0]:1 to dma[0, 0] via stn;
+  }
+}
+)";
+
+std::vector<std::size_t> in_order(const dist::DistributedProgram& p) {
+    std::vector<std::size_t> v(p.actions.size());
+    for (std::size_t i = 0; i < v.size(); ++i) v[i] = i;
+    return v;
+}
+
+}  // namespace
+
+TEST_CASE("run_distributed: an acc box, an acc into columns, one tile stored twice, and a Load between two senders' Stores are refused", "[cycle][dmm][run][vector]") {
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    // A box filter writes a fresh result (L-B refuses acc on it too).
+    dist::DistributedProgram box = dist::gen::generate_distributed_box3x3({16, 16}, d);
+    for (auto& a : box.actions)
+        if (a.kind == dist::Action2::Kind::Call) a.accumulate = true;
+    CHECK_THAT(unsupported(box, d), ContainsSubstring("with acc: a box filter writes a fresh result"));
+    // A merge into a residency laid out by columns would add rows to columns.
+    const dist::DistributedProgram cols = dist::lang::parse_distributed(kAccIntoColumns);
+    CHECK_THROWS_WITH(plan_distributed(cols, d, in_order(cols)), ContainsSubstring("by its columns: the merge adds rows"));
+    // One tile stored by two senders through one engine.
+    const dist::DistributedProgram twice = dist::lang::parse_distributed(kStoredTwice);
+    CHECK_THROWS_WITH(plan_distributed(twice, d, in_order(twice)), ContainsSubstring("by two senders"));
+    // Two senders through one engine, with a Load between their Stores: the Load could wait for its
+    // credit while the later sender's beats fill the store buffer.
+    const dist::DistributedProgram between = dist::lang::parse_distributed(kLoadBetweenStores);
+    CHECK_THROWS_WITH(plan_distributed(between, d, in_order(between)),
+                      ContainsSubstring("stores from 2 senders and Loads after a Store"));
+    // A Load into a slot whose earlier tile is pushed to the engine: the Load and the Store wait on
+    // each other.
+    const dist::DistributedProgram reload = dist::lang::parse_distributed(kReloadPushedSlot);
+    CHECK_THROWS_WITH(plan_distributed(reload, d, in_order(reload)),
+                      ContainsSubstring("is Loaded into again while a tile of it is pushed to a DMA engine"));
+    // A box pass whose suffix names a halo it is not given (box3h_w of one tile): refused before the
+    // planner reads the missing operand.
+    const DeviceSpecification d2 = deck("kpu_dmm_2x2.json");
+    dist::DistributedProgram halo = dist::gen::generate_distributed_box3x3({32, 32}, d2);
+    bool cut = false;
+    for (auto& x : halo.actions)
+        if (!cut && x.kind == dist::Action2::Kind::Call && x.op.rfind("box3", 0) == 0 && x.args.size() == 2) {
+            x.args.pop_back();
+            cut = true;
+        }
+    REQUIRE(cut);
+    CHECK_THAT(unsupported(halo, d2), ContainsSubstring("tiles: its halos make 2"));
+}
+
 TEST_CASE("run_distributed: the same program twice gives the same run", "[cycle][dmm][run]") {
     const DeviceSpecification d = deck("kpu_dmm_2x2.json");
     const dist::DistributedProgram p = dist::gen::generate_distributed_broadcast({32, 16}, d);
@@ -346,20 +586,19 @@ TEST_CASE("run_distributed: the same program twice gives the same run", "[cycle]
 
 TEST_CASE("run_distributed: the refusals", "[cycle][dmm][run]") {
     const DeviceSpecification d = deck("kpu_dmm_1x1.json");
-    // A tile function the compute tile has no unit for yet: refused before anything runs, naming it.
+    // A box filter's pass with two halos (an interior node of P2 on the 4x4): three tiles, one more than
+    // the vector buffer's two lanes, refused before anything runs.
+    const DeviceSpecification d4 = deck("kpu_dmm_4x4.json");
+    const dist::DistributedProgram box = dist::gen::generate_distributed_box3x3({64, 64}, d4);
+    CHECK_THROWS_WITH(run_distributed(box, d4, dist::distributed_inputs(box, 1)),
+                      ContainsSubstring("a box filter's pass with two halos takes three tiles"));
     const dist::DistributedProgram add = dist::gen::generate_distributed_add({16, 16, 16}, d);
-    CHECK_THROWS_WITH(run_distributed(add, d, dist::distributed_inputs(add, 1)),
-                      ContainsSubstring("a call (add): L-CA's compute tile runs the PE array's int8 GEMM"));
     // An unknown tile function is refused as unsupported, before L-B would run (and refuse) it.
     dist::DistributedProgram odd = add;
     for (auto& x : odd.actions)
         if (x.kind == dist::Action2::Kind::Call) x.op = "frobnicate";
     CHECK_THROWS_AS(run_distributed(odd, d, dist::distributed_inputs(odd, 1)), DistributedUnsupported);
     CHECK_THROWS_WITH(run_distributed(odd, d, dist::distributed_inputs(odd, 1)), ContainsSubstring("a call (frobnicate)"));
-    // Two receive channels into one engine.
-    const dist::DistributedProgram two = dist::lang::parse_distributed(kTwoInto);
-    CHECK_THROWS_WITH(run_distributed(two, d, dist::distributed_inputs(two, 1)),
-                      ContainsSubstring("its Stores receive from channels stw and stn"));
     // A feed whose tile is not whole beats of the movers' bus: a 64-byte vector tile on a 128-byte bus.
     DeviceSpecification wide = d;
     wide.cluster->l3_tile.block_movers.bytes_per_cycle = 128;
