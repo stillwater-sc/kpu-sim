@@ -281,10 +281,12 @@ until the last step.
      - **First, P1's GEMM:** the PE array's own function, int8 × int8 → int32, a chain over K in the array.
        It runs on the 2×2 and 4×4 decks. On the 1×1 deck one node interleaves its chains, which needs the
        Combiner's merge into L2 (not built at L-CA): refused.
-     - **Then the other tile functions,** on a vector engine (direction proposed by the user, 2026-11-28,
-       details open): the Streamer reads the operands' rows into an L1 buffer that feeds the Combiner
-       instead of the array, and the Combiner computes the function and writes the result into L2. The
-       L2 protocol (Feeds, Results) is unchanged. Before it: the Combiner's merge into L2.
+     - **The Combiner's merge into L2** (an L2 accumulator, `docs/01-architecture/combiner.md`): an `acc`
+       into another result than the array's open chain starts a chain of its own, whose result the
+       Combiner adds into the partial in that slot. It reads the partial's rows from L2 through its own
+       read port (no program consumer), and the merge's first row REACQUIREs the slot (READY -> OWNED,
+       the tile kept), its last SIGNALs it. P1 then runs on the 1×1 deck too.
+     - **Then the other tile functions, on a vector engine** (§7, decision 7).
      - Gathers and scatters, and an engine with two receive channels, come later.
 
    Each class gets a CTest and `kpu-csp-check --distributed --cycle`.
@@ -363,3 +365,13 @@ python3 tools/trace/mflow_check.py build/<dmm run>.mflow --summary   # exit 0
    serves one 64-byte beat per bank port per clock, and a mover's port keeps one request in flight, so a
    128-byte mover was held to 64. The cycle core still takes a wider declared bus (whole 64-byte beats
    dividing the L2's row) and splits it into L3 accesses.
+
+7. **The tile functions other than the int8 GEMM run on the Combiner, extended into a vector engine**
+   (the user, 2026-11-28).
+   - The Streamer reads the operands' rows into an L1 buffer that feeds the Combiner instead of the
+     array, and the Combiner computes the function and writes the result into L2. The L2 protocol
+     (Feeds, Results) is unchanged.
+   - The buffer has two lanes, so a binary op (`add`) streams both operands at once.
+   - The box filters' vertical passes use a two-row line buffer in the Combiner.
+   - `transpose` is a BlockMover transform on the way into L2, not a Combiner op.
+   - The Combiner's merge into L2 comes first.

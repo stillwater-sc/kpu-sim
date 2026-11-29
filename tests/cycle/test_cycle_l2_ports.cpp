@@ -253,6 +253,25 @@ TEST_CASE("L2 ports: the run is the same whatever order the movers are built in"
     CHECK(forward.r->conflicts() == backward.r->conflicts());
 }
 
+TEST_CASE("L2 merge: a merge goes into the live tile of its slot, its rows those of the tile", "[cycle][l2][merge]") {
+    // validate_l2_program: a merge needs the slot to hold its tile, and as many rows.
+    L2Program ok{l2_result(0, tile(0), 4), l2_merge(0, tile(0), 4), l2_release(0, tile(0))};
+    CHECK_NOTHROW(validate_l2_program(ok, 2, 16, kRow, "test"));
+    L2Program into_free{l2_merge(0, tile(0), 4)};
+    CHECK_THROWS_WITH(validate_l2_program(into_free, 2, 16, kRow, "test"), ContainsSubstring("a merge into a slot that holds no tile"));
+    L2Program other_tile{l2_result(0, tile(0), 4), l2_merge(0, tile(1), 4)};
+    CHECK_THROWS_WITH(validate_l2_program(other_tile, 2, 16, kRow, "test"), ContainsSubstring("a merge into a slot that holds"));
+    L2Program other_rows{l2_result(0, tile(0), 4), l2_merge(0, tile(0), 3)};
+    CHECK_THROWS_WITH(validate_l2_program(other_rows, 2, 16, kRow, "test"), ContainsSubstring("a merge of 3 rows into a tile of 4"));
+    // The slot protocol: a merge REACQUIREs a READY tile, never a FREE slot.
+    sw::kpu::timing::SlotPool pool(1);
+    CHECK_THROWS_AS(pool.reacquire(0, tile(0)), sw::kpu::timing::SlotFault);
+    pool.acquire(0, tile(0));
+    pool.signal(0, tile(0));
+    pool.reacquire(0, tile(0));
+    CHECK(pool.state(0) == sw::kpu::timing::SlotPool::State::Owned);
+}
+
 TEST_CASE("L2 ports: the refusals", "[cycle][l2][ports]") {
     Simulator sim;
     Domain& l2d = sim.add_domain(Domain::from_ghz("l2", 0.25));

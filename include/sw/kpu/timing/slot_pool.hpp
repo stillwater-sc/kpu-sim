@@ -71,6 +71,12 @@ public:
         s.tile = tile;
         ++acquires_;
     }
+    // READY -> OWNED, the tile kept: the Combiner's merge of a partial (combiner.hpp) starts rewriting
+    // the slot's tile, read-modify-write, so no consumer reads it until the merge SIGNALs it again.
+    void reacquire(std::uint32_t slot, const TileID& tile) {
+        expect(slot, tile, "REACQUIRE", {State::Ready}).state = State::Owned;
+        ++acquires_;
+    }
     // OWNED -> READY: the producer's tile landed (the tile-ready token).
     void signal(std::uint32_t slot, const TileID& tile) {
         expect(slot, tile, "SIGNAL", {State::Owned}).state = State::Ready;

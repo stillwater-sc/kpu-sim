@@ -26,8 +26,14 @@
 // the bank (BankStats::stalls). So rows bound for different banks are written in the same clock,
 // and only rows that meet in a bank are serialized. Each port keeps its rows in order.
 //
-// THE READERS: each BlockMover port's Writebacks and the Streamer's commands (connect_streamer), each
-// with its own request and data links, served in its own order. They share the banks' read ports:
+// THE READERS: each BlockMover port's Writebacks, the Streamer's commands (connect_streamer) and the
+// Combiner's reads of the partials it merges into (connect_combiner_reads, #618), each with its own
+// request and data links, served in its own order. A partial's read is not one of the program's
+// consumers: it counts toward no Release.
+//
+// A MERGE (a Result whose rows say `merge`) rewrites the slot's live tile: its first row REACQUIREs the
+// slot (READY -> OWNED, the tile kept), its last SIGNALs it READY again, as a Move's would. A consumer
+// after it in the program reads the merged tile (its residency: the producers before it, l2_program.hpp). They share the banks' read ports:
 // each clock the readers take turns at the ports, the first in turn rotating clock by clock.
 //
 // THE READ LATENCY is state, not a formula: a read served at clock c is in the read pipeline until
@@ -114,7 +120,7 @@ public:
                                             " runs on BlockMover port " + std::to_string(a.mover) + ", of " +
                                             std::to_string(cfg.movers));
         }
-        readers_ = std::vector<Reader>(cfg.movers + 1);   // the ports', then the Streamer's
+        readers_ = std::vector<Reader>(cfg.movers + 2);   // the ports', the Streamer's, the Combiner's
         writes_.assign(cfg.movers, nullptr);
         credits_.assign(cfg.movers, nullptr);
         // Each Release is bound to the Move before it into its slot, and waits for that tile's
@@ -177,6 +183,11 @@ public:
     void connect_combiner(Link<L2RowWrite>& writes) {
         result_writes_ = &writes;
     }
+    // The Combiner's reads of the partials it merges into, and their rows back (#618).
+    void connect_combiner_reads(Link<L2RowRead>& reads, Link<L2RowData>& data) {
+        readers_[config_.movers + 1].reads = &reads;
+        readers_[config_.movers + 1].data = &data;
+    }
 
     void evaluate(Cycle now) override {
         for (std::uint32_t k = 0; k < config_.movers; ++k)
@@ -204,7 +215,7 @@ public:
                 --rd.in_flight[r.bank];
                 if (r.last) {
                     pool_.done(r.data.slot, r.data.tile);
-                    ++consumers_done_[r.data.slot];
+                    if (!r.partial) ++consumers_done_[r.data.slot];
                 }
                 rd.data->push(now, std::move(r.data));
                 moved = true;
@@ -422,6 +433,7 @@ private:
         std::uint32_t bank;
         bool last;
         L2RowData data;
+        bool partial = false;   // the Combiner's read of a partial: no program consumer
     };
     // One reader's links, its served reads in order (their ready clocks rise), and its reads in
     // flight by bank.
@@ -457,7 +469,8 @@ private:
             const std::size_t at = offset(req.slot, req.row);
             rd.pipe.push_back({now + config_.read_latency, b, req.last,
                                L2RowData{req.id, req.slot, req.row, req.tile,
-                                         {storage_[b].begin() + at, storage_[b].begin() + at + config_.row_bytes}}});
+                                         {storage_[b].begin() + at, storage_[b].begin() + at + config_.row_bytes}},
+                               req.partial});
             ++in_flight_[b];
             ++rd.in_flight[b];
             ++reads_now_[b];
@@ -491,10 +504,21 @@ private:
                                    std::to_string(w.rows) + " rows) is not a row of its Move");
         Slot& s = slots_[w.slot];
         const State st = pool_.state(w.slot);
-        if (st == State::Free) {
+        if (st == State::Free && !w.merge) {
             pool_.acquire(w.slot, w.tile);   // FREE -> OWNED: the Move's first row
             s = Slot{w.tile, w.rows, 0, std::vector<bool>(w.rows, false)};
             counters().accept();
+        } else if (w.merge && st == State::Ready && s.tile == w.tile && s.written == s.rows) {
+            if (w.rows != s.rows)
+                throw std::logic_error(where(now) + ": " + row + " merges " + std::to_string(w.rows) +
+                                       " rows into a tile of " + std::to_string(s.rows));
+            pool_.reacquire(w.slot, w.tile);   // READY -> OWNED: the merge's first row, the tile kept
+            s.written = 0;
+            s.landed.assign(s.rows, false);
+        } else if (w.merge && st != State::Owned) {
+            throw SlotFault(where(now) + ": " + row + " merges into a slot " + sw::kpu::timing::SlotPool::name(st) +
+                            (s.tile == w.tile ? std::string("") : " with " + s.tile.to_string()) +
+                            ": a merge rewrites a READY tile, whole");
         } else if (st != State::Owned || !(s.tile == w.tile)) {
             throw SlotFault(where(now) + ": " + row + ", which holds " + s.tile.to_string() + " (" +
                             sw::kpu::timing::SlotPool::name(st) + "): a Move into a live slot");

@@ -17,7 +17,15 @@
 // last SIGNALs it READY. RESULT is the clock the Combiner writes the tile's last row: the slot is
 // then the BlockMover's to write back. The Combiner's write port has the L2's banks first; a row
 // it cannot hand to the L2 at once is an L1Fault, as the hardware cannot wait. (The merge of
-// partials, COMPUTE_ACCUMULATE, is a read-modify-write into the slot: not built here.)
+// partials is below.)
+//
+// THE MERGE OF A PARTIAL (#618; docs/01-architecture/combiner.md): a result tile whose command says
+// `merge` is added into the tile its slot holds, an L2 accumulator's read-modify-write. As the tile comes
+// to the head, the Combiner reads the partial's rows from the L2 (connect_merge: its own read port, its
+// reads no program consumer), ahead of the array's results; a row leaves once its partial is in and the
+// whole partial has been read (the slot is READY again, so the merge's first row can REACQUIRE it). The
+// row written is the partial plus the array's results, int32 with wrap, the epilogue not applied (it is
+// the first tile's). Results that come before the partial wait in the FIFOs, which still cannot overflow.
 //
 // The result tiles are the Streamer program's (streamer.hpp): each reduction-ending command that
 // names one, in command order, as the rows arrive.
@@ -79,11 +87,16 @@ public:
                                             std::to_string(cfg.cols) + " FIFOs and a " +
                                             std::to_string(cfg.row_bytes) + "-byte row");
             tiles_.push_back({static_cast<std::uint32_t>(i), c.result->slot, c.result->tile, c.a.lanes, c.b.lanes,
-                              c.result->epilogue});
+                              c.result->epilogue, c.result->merge});
         }
         clear();
     }
 
+    // The merges' reads of their partials, and the rows back (#618). A program with no merge needs none.
+    void connect_merge(Link<L2RowRead>& reads, Link<L2RowData>& data) {
+        merge_reads_ = &reads;
+        merge_data_ = &data;
+    }
     // north: one link per column, from the array; writes: the result rows into the L2.
     void connect(std::vector<Link<ArrayResult>*> north, Link<L2RowWrite>& writes) {
         if (north.size() != config_.cols)
@@ -126,12 +139,35 @@ public:
                     throw L1Fault(where(now) + ": column " + std::to_string(j) + "'s north FIFO overflows its " +
                                   std::to_string(config_.fifo_depth) + " results");
             }
-        // The head tile's next row leaves when every column of the tile has its element.
+        // A merge's partial: its rows, read ahead of the results, and taken as they come back.
+        if (head_ < tiles_.size() && tiles_[head_].merge) {
+            const Tile& t = tiles_[head_];
+            if (!merge_reads_ || !merge_data_)
+                throw std::logic_error(where(now) + ": " + t.tile.to_string() + " merges into slot " +
+                                       std::to_string(t.slot) + ", and no read link to the L2 is connected");
+            while (asked_ < t.rows && merge_reads_->can_push(now)) {
+                L2RowRead q{++id_, t.slot, asked_, t.tile, asked_ == 0, asked_ + 1 == t.rows, std::nullopt, true};
+                merge_reads_->push(now, q);
+                ++asked_;
+                moved = true;
+            }
+            while (merge_data_->can_pop(now)) {
+                L2RowData d = merge_data_->pop(now);
+                if (d.slot != t.slot || d.row >= t.rows || partial_[d.row])
+                    throw std::logic_error(where(now) + ": a partial's row " + std::to_string(d.row) + " of slot " +
+                                           std::to_string(d.slot) + ", not one " + t.tile.to_string() + " awaits");
+                partial_[d.row] = std::move(d.bytes);
+                ++partial_in_;
+                moved = true;
+            }
+        }
+        // The head tile's next row leaves when every column of the tile has its element (and, a merge,
+        // when its whole partial is in).
         if (head_ < tiles_.size()) {
             const Tile& t = tiles_[head_];
             Record& rec = records_[head_];
             const std::uint32_t row = static_cast<std::uint32_t>(rec.rows.size());
-            bool whole = true;
+            bool whole = !t.merge || partial_in_ == t.rows;
             for (std::uint32_t j = 0; j < t.cols; ++j) whole = whole && !fifos_[j].empty();
             if (whole) {
                 std::vector<std::uint8_t> bytes(config_.row_bytes, 0);
@@ -144,22 +180,30 @@ public:
                                                " of command " + std::to_string(t.command) + " expected");
                     fifos_[j].pop_front();
                     std::int64_t v = r.value;
-                    if (!t.epilogue.bias.empty()) v += t.epilogue.bias[j];
-                    std::int32_t out = static_cast<std::int32_t>(static_cast<std::uint32_t>(v));
-                    if (t.epilogue.relu) out = std::max<std::int32_t>(out, 0);
-                    const std::uint32_t u = static_cast<std::uint32_t>(out);
+                    std::uint32_t u = 0;
+                    if (t.merge) {   // the partial plus the result, int32 with wrap
+                        std::uint32_t p = 0;
+                        for (std::uint32_t b = 0; b < 4; ++b) p |= std::uint32_t((*partial_[row])[std::size_t(j) * 4 + b]) << (8 * b);
+                        u = p + static_cast<std::uint32_t>(v);
+                    } else {
+                        if (!t.epilogue.bias.empty()) v += t.epilogue.bias[j];
+                        std::int32_t out = static_cast<std::int32_t>(static_cast<std::uint32_t>(v));
+                        if (t.epilogue.relu) out = std::max<std::int32_t>(out, 0);
+                        u = static_cast<std::uint32_t>(out);
+                    }
                     for (std::uint32_t b = 0; b < 4; ++b) bytes[std::size_t(j) * 4 + b] = static_cast<std::uint8_t>(u >> (8 * b));
                 }
                 if (!writes_->can_push(now))
                     throw L1Fault(where(now) + ": the L2 did not take row " + std::to_string(row) + " of " +
                                   t.tile.to_string() + " (the result path cannot wait)");
-                writes_->push(now, L2RowWrite{++id_, t.slot, row, t.rows, t.tile, std::move(bytes)});
+                writes_->push(now, L2RowWrite{++id_, t.slot, row, t.rows, t.tile, std::move(bytes), t.merge});
                 rec.rows.push_back(now);
                 moved = true;
                 if (rec.rows.size() == t.rows) {
                     rec.result = now;   // `result`: the tile's last row is written
                     counters().complete();
                     ++head_;
+                    start_partial();
                 }
             }
         }
@@ -171,7 +215,7 @@ public:
     [[nodiscard]] bool idle() const override {
         for (const auto& f : fifos_)
             if (!f.empty()) return false;
-        return true;
+        return asked_ == partial_in_;   // no partial's read still out
     }
 
     void check(Cycle now) const override {
@@ -208,7 +252,13 @@ private:
         TileID tile;
         std::uint32_t rows, cols;
         StreamerCommand::Epilogue epilogue;
+        bool merge = false;   // into the partial the slot holds
     };
+    // The head tile's partial, if it merges: its rows asked for and in.
+    void start_partial() {
+        asked_ = partial_in_ = 0;
+        partial_.assign(head_ < tiles_.size() && tiles_[head_].merge ? tiles_[head_].rows : 0, std::nullopt);
+    }
 
     [[nodiscard]] std::string where(Cycle now) const { return "cycle::Combiner " + name() + " at cycle " + std::to_string(now); }
 
@@ -225,6 +275,7 @@ private:
         head_ = 0;
         id_ = 0;
         dropped_ = 0;
+        start_partial();
     }
 
     Config config_;
@@ -238,6 +289,10 @@ private:
     std::uint64_t id_ = 0, dropped_ = 0;
     std::vector<Link<ArrayResult>*> north_;
     Link<L2RowWrite>* writes_ = nullptr;
+    Link<L2RowRead>* merge_reads_ = nullptr;
+    Link<L2RowData>* merge_data_ = nullptr;
+    std::uint32_t asked_ = 0, partial_in_ = 0;
+    std::vector<std::optional<std::vector<std::uint8_t>>> partial_;
 };
 
 // The slots' credits, every cycle: each slot's is held by the BlockMover or the Streamer, never
