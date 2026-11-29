@@ -135,6 +135,16 @@ if(KPU_PYTHON3)
                          FIXTURES_REQUIRED machine_structure)
 endif()
 
+# The debug views' XUE series (docs/plans/debug-server-hierarchy-views.md, step 2).
+add_executable(test_cycle_xue_series test_cycle_xue_series.cpp)
+target_link_libraries(test_cycle_xue_series PRIVATE Catch2::Catch2WithMain kpu_memory_components kpu_program)
+target_include_directories(test_cycle_xue_series PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_compile_definitions(test_cycle_xue_series PRIVATE KPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+kpu_set_target_options(test_cycle_xue_series)
+set_target_properties(test_cycle_xue_series PROPERTIES FOLDER "Tests/Cycle")
+add_test(NAME test_cycle_xue_series COMMAND test_cycle_xue_series)
+set_tests_properties(test_cycle_xue_series PROPERTIES LABELS "cycle;dmm;xue;v0.10")
+
 add_executable(test_cycle_streamer test_cycle_streamer.cpp)
 target_link_libraries(test_cycle_streamer PRIVATE Catch2::Catch2WithMain)
 target_include_directories(test_cycle_streamer PRIVATE ${CMAKE_SOURCE_DIR}/include)

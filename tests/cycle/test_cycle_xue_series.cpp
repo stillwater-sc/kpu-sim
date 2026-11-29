@@ -1,0 +1,298 @@
+// ============================================================================
+// tests/cycle/test_cycle_xue_series.cpp
+// The cycle core's XUE series (docs/plans/debug-server-hierarchy-views.md §3.2, step 2): recording
+// changes nothing (I2), each resource's bins sum to its run's counters exactly (I3), each bin's flow
+// balances, the pyramid's every level sums to the same, and the record round-trips.
+//
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
+// ============================================================================
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+
+#include <sw/kpu/cycle/record/xue_recorder.hpp>
+#include <sw/kpu/cycle/system/run_distributed.hpp>
+#include <sw/kpu/program/csp/gen/distributed_elementwise.hpp>
+#include <sw/kpu/program/platform/deployment_json.hpp>
+#include <sw/kpu/program/record/tile_flow_record.hpp>
+
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <numeric>
+#include <map>
+#include <string>
+#include <vector>
+
+using namespace sw::kpu::cycle;
+namespace dist = sw::kpu::program::csp;
+namespace pf = sw::kpu::program::platform;
+namespace rec = sw::kpu::program::record;
+using Catch::Matchers::ContainsSubstring;
+
+namespace {
+
+constexpr Picoseconds kLimit = 100'000'000;
+
+pf::DeviceSpecification deck(const std::string& name) {
+    return pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/" + name).device(0);
+}
+DmmProgram add_program(const pf::DeviceSpecification& d, Dim n) {
+    const dist::DistributedProgram p = dist::gen::generate_distributed_add({n, n, 16}, d);
+    dist::DistributedBehavioral lb;
+    lb.run(p, dist::distributed_inputs(p, 1));
+    return plan_distributed(p, d, lb.executed()).program;
+}
+std::vector<Counters> counts_of(const Simulator& sim) {
+    std::vector<Counters> v;
+    sim.for_each_counted([&](const std::string&, const std::string&, bool, const Counters& c) { v.push_back(c); });
+    return v;
+}
+bool same(const Counters& a, const Counters& b) {
+    return a.cycles == b.cycles && a.arrivals == b.arrivals && a.completions == b.completions && a.busy == b.busy &&
+           a.idle == b.idle && a.stalls == b.stalls && a.occupancy == b.occupancy &&
+           a.occupancy_integral == b.occupancy_integral && a.max_occupancy == b.max_occupancy;
+}
+
+}  // namespace
+
+TEST_CASE("XUE series: recording changes nothing, and each resource's bins sum to its counters",
+          "[cycle][dmm][xue]") {
+    const auto [name, n] = GENERATE(std::make_pair(std::string("kpu_dmm_1x1.json"), Dim{16}),
+                                    std::make_pair(std::string("kpu_dmm_2x2.json"), Dim{32}));
+    const Picoseconds bin = GENERATE(Picoseconds{1000}, Picoseconds{7919});   // 1 ns; and a prime, off every clock
+    CAPTURE(name, bin);
+    const pf::DeviceSpecification d = deck(name);
+    const DmmProgram prog = add_program(d, n);
+
+    DmmMachine bare(d, prog, {});
+    REQUIRE(bare.sim().run_until_idle(kLimit));
+    DmmMachine m(d, prog, {});
+    XueRecorder x(m.sim(), bin);
+    REQUIRE(m.sim().run_until_idle(kLimit));
+    const rec::XueRecord r = x.finish();
+
+    // I2: the same run.
+    CHECK(m.sim().now() == bare.sim().now());
+    const std::vector<Counters> with = counts_of(m.sim()), without = counts_of(bare.sim());
+    REQUIRE(with.size() == without.size());
+    for (std::size_t i = 0; i < with.size(); ++i) CHECK(same(with[i], without[i]));
+
+    // I3: every resource's bins sum to its counters; its flow balances bin by bin.
+    REQUIRE(r.resources.size() == with.size());
+    REQUIRE(!r.levels.empty());
+    std::vector<Counters> sum(with.size());
+    std::vector<std::uint64_t> held(with.size(), 0);
+    std::vector<std::uint64_t> last_bin(with.size(), 0);
+    std::size_t binned = 0;
+    for (const rec::XueRecord::Row& row : r.levels[0]) {
+        Counters& s = sum[row.resource];
+        CHECK((s.cycles == 0 || row.bin > last_bin[row.resource]));   // sorted, one row a bin
+        last_bin[row.resource] = row.bin;
+        s.cycles += row.cycles;
+        s.arrivals += row.arrivals;
+        s.completions += row.completions;
+        s.busy += row.busy;
+        s.idle += row.idle;
+        for (std::size_t k = 0; k < kStallCauses; ++k) s.stalls[k] += row.stalls[k];
+        s.occupancy_integral += row.occupancy;
+        if (!r.resources[row.resource].link)   // a component: one state a cycle
+            CHECK(row.busy + row.idle + std::accumulate(row.stalls.begin(), row.stalls.end(), std::uint64_t{0}) == row.cycles);
+        // A component's flow balances bin by bin. A link's level is sampled as its sender's cycles close,
+        // and a crossing's receiver may pop after that within the bin, so a link balances at quiescence
+        // (below), as report.hpp's flow balance does.
+        CAPTURE(r.resources[row.resource].name);
+        if (!r.resources[row.resource].link) CHECK(held[row.resource] + row.arrivals - row.completions == row.occupancy_end);
+        held[row.resource] = row.occupancy_end;
+        ++binned;
+    }
+    for (std::size_t i = 0; i < with.size(); ++i) {
+        CAPTURE(r.resources[i].name);
+        CHECK(sum[i].cycles == with[i].cycles);
+        CHECK(sum[i].arrivals == with[i].arrivals);
+        CHECK(sum[i].completions == with[i].completions);
+        CHECK(sum[i].busy == with[i].busy);
+        CHECK(sum[i].idle == with[i].idle);
+        CHECK(sum[i].stalls == with[i].stalls);
+        CHECK(sum[i].occupancy_integral == with[i].occupancy_integral);
+        CHECK(held[i] == with[i].occupancy);
+        CHECK(sum[i].arrivals - sum[i].completions == with[i].occupancy);   // at quiescence, a link too
+    }
+    CHECK(binned > r.resources.size());   // more than one bin each: the run spans many
+
+    // The pyramid: every level sums to the same; the top has one bin.
+    for (std::size_t k = 1; k < r.levels.size(); ++k) {
+        std::vector<std::uint64_t> busy(with.size(), 0), comp(with.size(), 0);
+        for (const auto& row : r.levels[k]) {
+            busy[row.resource] += row.busy;
+            comp[row.resource] += row.completions;
+        }
+        for (std::size_t i = 0; i < with.size(); ++i) {
+            CHECK(busy[i] == with[i].busy);
+            CHECK(comp[i] == with[i].completions);
+        }
+    }
+    for (const auto& row : r.levels.back()) CHECK(row.bin == 0);
+    CHECK((std::uint64_t{1} << (r.levels.size() - 1)) >= r.end_ps / r.bin_ps + 1);
+
+    // The blocks: every resource names its structure record block (step 1).
+    for (const auto& res : r.resources) CHECK(!res.block.empty());
+}
+
+TEST_CASE("XUE series: the record round-trips, and a zero bin is refused", "[cycle][dmm][xue]") {
+    const pf::DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    DmmMachine m(d, add_program(d, 16), {});
+    XueRecorder x(m.sim(), 2000);
+    REQUIRE(m.sim().run_until_idle(kLimit));
+    const rec::XueRecord r = x.finish();
+    const std::string dir = (std::filesystem::temp_directory_path() / "kpu_xue_roundtrip").string();
+    std::filesystem::remove_all(dir);
+    rec::write_xue(r, dir);
+    const rec::XueRecord b = rec::read_xue(dir);
+    CHECK(b.bin_ps == r.bin_ps);
+    CHECK(b.end_ps == r.end_ps);
+    CHECK(b.stall_names == r.stall_names);
+    REQUIRE(b.resources.size() == r.resources.size());
+    for (std::size_t i = 0; i < r.resources.size(); ++i) {
+        CHECK(b.resources[i].block == r.resources[i].block);
+        CHECK(b.resources[i].link == r.resources[i].link);
+    }
+    REQUIRE(b.levels.size() == r.levels.size());
+    for (std::size_t k = 0; k < r.levels.size(); ++k) {
+        REQUIRE(b.levels[k].size() == r.levels[k].size());
+        for (std::size_t i = 0; i < r.levels[k].size(); ++i) {
+            const auto &p = r.levels[k][i], &q = b.levels[k][i];
+            CHECK((p.resource == q.resource && p.bin == q.bin && p.cycles == q.cycles && p.busy == q.busy &&
+                   p.stalls == q.stalls && p.occupancy == q.occupancy && p.occupancy_end == q.occupancy_end));
+        }
+    }
+    std::filesystem::remove_all(dir);
+
+    Simulator sim;
+    CHECK_THROWS_WITH(XueRecorder(sim, 0), ContainsSubstring("bins must be at least 1 ps"));
+}
+
+namespace {
+// Busy on every third cycle, idle otherwise: something to count.
+struct Ticker : Component {
+    using Component::Component;
+    void evaluate(Cycle now) override {
+        if (now % 3 == 0) counters().busy();
+    }
+    bool idle() const override { return true; }
+};
+}  // namespace
+
+TEST_CASE("XUE series: each bin holds exactly the edges of its time, in every clock domain", "[cycle][xue]") {
+    // An edge at time t counts in bin t / bin_ps: a bin's cycles are its domain's edges in
+    // [b * bin_ps, (b + 1) * bin_ps), for a 1 GHz domain and a 3.2 GHz one (312.5 ps edges).
+    Simulator sim;
+    Domain& a = sim.add_domain(Domain::from_ghz("a", 1.0));
+    Domain& b = sim.add_domain(Domain::from_ghz("b", 3.2));
+    sim.add<Ticker>("ta", a);
+    sim.add<Ticker>("tb", b);
+    sim.set_deadlock_window(0);
+    const Picoseconds bin = 2500;
+    XueRecorder x(sim, bin);
+    while (sim.now() < 40'000) sim.step();
+    const rec::XueRecord r = x.finish();
+    const Domain* dom[] = {&a, &b};
+    std::map<std::pair<std::uint32_t, std::uint64_t>, std::uint64_t> want;
+    for (std::uint32_t i = 0; i < 2; ++i)
+        for (Cycle n = 0; n < dom[i]->cycle(); ++n) ++want[{i, dom[i]->edge(n) / bin}];
+    std::map<std::pair<std::uint32_t, std::uint64_t>, std::uint64_t> got;
+    for (const auto& row : r.levels[0]) got[{row.resource, row.bin}] = row.cycles;
+    CHECK(got == want);
+    // And the busy cycles: every third edge of each domain.
+    std::uint64_t busy = 0;
+    for (const auto& row : r.levels[0]) busy += row.busy;
+    CHECK(busy == (a.cycle() + 2) / 3 + (b.cycle() + 2) / 3);
+}
+
+TEST_CASE("XUE series: a second recorder, a reset, and duplicate domain names are refused", "[cycle][xue]") {
+    // CodeRabbit on #673.
+    {   // one step hook: a second recorder would silently take it
+        Simulator sim;
+        Domain& a = sim.add_domain(Domain::from_ghz("a", 1.0));
+        sim.add<Ticker>("ta", a);
+        XueRecorder x(sim, 1000);
+        CHECK_THROWS_WITH(XueRecorder(sim, 1000), ContainsSubstring("step hook is taken"));
+    }
+    {   // a reset while recording would subtract the old baselines from the new counts
+        Simulator sim;
+        Domain& a = sim.add_domain(Domain::from_ghz("a", 1.0));
+        sim.add<Ticker>("ta", a);
+        sim.set_deadlock_window(0);
+        XueRecorder x(sim, 1000);
+        while (sim.now() < 5000) sim.step();
+        sim.reset();
+        CHECK_THROWS_WITH(sim.step(), ContainsSubstring("reset while it recorded"));
+    }
+    {   // the record keys domains by name
+        Simulator sim;
+        Domain& a = sim.add_domain(Domain::from_ghz("clk", 1.0));
+        Domain& b = sim.add_domain(Domain::from_ghz("clk", 2.0));
+        sim.add<Ticker>("ta", a);
+        sim.add<Ticker>("tb", b);
+        XueRecorder x(sim, 1000);
+        CHECK_THROWS_WITH(sim.step(), ContainsSubstring("two clock domains named clk"));
+    }
+}
+
+TEST_CASE("XUE record: a huge run's pyramid ends, and malformed bundles are refused", "[cycle][xue]") {
+    rec::XueRecord r;
+    r.bin_ps = 1;
+    r.end_ps = std::uint64_t{1} << 63;   // 2^63 + 1 bins: a span counter would wrap
+    r.levels.assign(1, {});
+    r.build_pyramid();
+    CHECK(r.levels.size() == 65);   // 2^63 + 1 bins: 64 halvings to one
+
+    // A valid bundle, then each malformation the reader must refuse.
+    rec::XueRecord ok;
+    ok.bin_ps = 1000;
+    ok.end_ps = 5000;
+    for (std::size_t s = 0; s < kStallCauses; ++s) ok.stall_names.push_back(to_string(static_cast<Stall>(s)));
+    ok.domains.push_back({"kpu", 1000.0});
+    ok.resources.push_back({"d/x", "x", 0, false});
+    ok.levels.assign(1, {});
+    ok.build_pyramid();
+    const std::string dir = (std::filesystem::temp_directory_path() / "kpu_xue_bad").string();
+    const auto with = [&](const std::string& from, const std::string& to) {
+        std::filesystem::remove_all(dir);
+        rec::write_xue(ok, dir);
+        std::ifstream in(dir + "/manifest.json");
+        std::string m((std::istreambuf_iterator<char>(in)), {});
+        const auto at = m.find(from);
+        REQUIRE(at != std::string::npos);
+        m.replace(at, from.size(), to);
+        std::ofstream(dir + "/manifest.json") << m;
+    };
+    with("\"bin_ps\": 1000", "\"bin_ps\": 0");
+    CHECK_THROWS_WITH(rec::read_xue(dir), ContainsSubstring("bin_ps is 0"));
+    with("\"stalls\": [", "\"stalls\": [], \"x\": [");
+    CHECK_THROWS_WITH(rec::read_xue(dir), ContainsSubstring("0 stall names, not 5"));
+    with("\"domain\": 0", "\"domain\": 1");
+    CHECK_THROWS_WITH(rec::read_xue(dir), ContainsSubstring("of domain 1, past the 1 domains"));
+    // A domain past 32 bits is refused, not wrapped to 0 (CodeRabbit on #673).
+    with("\"domain\": 0", "\"domain\": 4294967296");
+    CHECK_THROWS_WITH(rec::read_xue(dir), ContainsSubstring("of domain 4294967296, past the 1 domains"));
+    // A manifest that is not an object, or whose format is not a string, is a RecordError too.
+    std::filesystem::remove_all(dir);
+    rec::write_xue(ok, dir);
+    std::ofstream(dir + "/manifest.json") << "[]";
+    CHECK_THROWS_AS(rec::read_xue(dir), rec::RecordError);
+    std::ofstream(dir + "/manifest.json") << R"({"format": 7})";
+    CHECK_THROWS_AS(rec::read_xue(dir), rec::RecordError);
+    // The writer refuses a resource past the domains too.
+    rec::XueRecord bad = ok;
+    bad.resources[0].domain = 3;
+    CHECK_THROWS_WITH(rec::write_xue(bad, dir + "_w"), ContainsSubstring("of domain 3, past the 1 domains"));
+    // And reports a manifest it could not write (here a directory stands where the file goes).
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir + "/manifest.json");
+    CHECK_THROWS_WITH(rec::write_xue(ok, dir), ContainsSubstring("manifest.json"));
+    std::filesystem::remove_all(dir);
+    std::filesystem::remove_all(dir + "_w");
+}

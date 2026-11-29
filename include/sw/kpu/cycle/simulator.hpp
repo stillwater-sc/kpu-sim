@@ -177,6 +177,7 @@ public:
         if (domains_.empty()) return false;
         Picoseconds t = std::numeric_limits<Picoseconds>::max();
         for (const auto& d : domains_) t = std::min(t, d->next_edge());
+        if (step_hook_) step_hook_(t);   // before the edges at t: an observer's view of the counts so far
         now_ = t;
         due_.clear();   // a step a failure interrupted leaves its domains here (#553's review)
         for (std::size_t i = 0; i < domains_.size(); ++i) {
@@ -225,6 +226,11 @@ public:
         }
         return true;
     }
+
+    // Called at the start of every step with its time, before any edge at it is taken, so the counts
+    // it sees are those of every edge before `t` (an XUE series cuts its bins here; null: none).
+    void set_step_hook(std::function<void(Picoseconds)> hook) { step_hook_ = std::move(hook); }
+    [[nodiscard]] bool has_step_hook() const { return static_cast<bool>(step_hook_); }
 
     // An invariant checked after every step (with the checks on): raise to fail it.
     void add_invariant(std::string name, std::function<void()> hook) {
@@ -393,6 +399,7 @@ private:
     std::vector<std::pair<std::size_t, Cycle>> due_;     // the domains clocked this step, and their cycles
     const Domain* last_domain_ = nullptr;
     Tracer* tracer_ = nullptr;
+    std::function<void(Picoseconds)> step_hook_;
     std::vector<std::unique_ptr<Component>> components_;
     std::vector<std::unique_ptr<LinkBase>> links_;
     Picoseconds now_ = 0;
