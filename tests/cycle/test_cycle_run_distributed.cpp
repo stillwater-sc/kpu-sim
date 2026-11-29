@@ -28,6 +28,7 @@
 #include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
 #include <sw/kpu/program/csp/gen/distributed_reduction.hpp>
 #include <sw/kpu/program/csp/gen/distributed_append.hpp>
+#include <sw/kpu/program/csp/gen/distributed_gather.hpp>
 #include <sw/kpu/program/csp/gen/distributed_transpose.hpp>
 #include <sw/kpu/program/csp/gen/distributed_window.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
@@ -125,6 +126,28 @@ TEST_CASE("run_distributed: P2's box filter, its passes on the Combiner with one
     const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 4));
     INFO(report(r));
     REQUIRE(r.ok);
+}
+
+TEST_CASE("run_distributed: P4's gather and scatter, the indices read by the DMA engines", "[cycle][dmm][run][gather]") {
+    // Each mesh row's DMA engine gathers G's rows from the table E by idx, the nodes add G + G on their
+    // Combiners, and the engine scatters Z's rows into W by jdx (a permutation: out_rows == m).
+    const auto [name, m] = GENERATE(std::make_pair(std::string("kpu_dmm_1x1.json"), Dim{32}),
+                                    std::make_pair(std::string("kpu_dmm_2x2.json"), Dim{32}),
+                                    std::make_pair(std::string("kpu_dmm_4x4.json"), Dim{64}));
+    CAPTURE(name, m);
+    const DeviceSpecification d = deck(name);
+    const dist::DistributedProgram p = dist::gen::generate_distributed_gather({m, 16, 2 * m, m, 16}, d);
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 3));
+    INFO(report(r));
+    REQUIRE(r.ok);
+}
+
+TEST_CASE("run_distributed: a gather of rows smaller than a burst is refused, naming it", "[cycle][dmm][run][gather]") {
+    // Rows of 8 fp32 are 32 bytes: the DMA engine moves whole 64-byte bursts so far (plan Q3).
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const dist::DistributedProgram p = dist::gen::generate_distributed_gather({16, 8, 32, 16, 8}, d);
+    CHECK_THAT(unsupported(p, d), ContainsSubstring("rows of 32 bytes at column byte 0 of E: the DMA engine moves rows "
+                                                    "of whole 64-byte bursts on burst boundaries so far"));
 }
 
 TEST_CASE("run_distributed: P1's GEMM on every node's PE array gives L-B's C, word for word", "[cycle][dmm][run][gemm]") {
