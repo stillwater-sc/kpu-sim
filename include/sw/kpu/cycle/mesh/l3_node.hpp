@@ -197,6 +197,10 @@ public:
             auto& ready = sim.crossing<SlotReady>(n + " l2 tile-ready", *l2_, *st_, 4);
             auto& st_credits = sim.crossing<SlotCredit>(n + " l2 result credits", *l2_, *st_, c.l2.slots, 2, 2);
             auto& results = sim.crossing<L2RowWrite>(n + " combiner->l2", *combiner_, *l2_, c.result_link);
+            // The Combiner's reads of the partials it merges into (an L2 accumulator), and their rows.
+            auto& merge_reads = sim.crossing<L2RowRead>(n + " combiner->l2 reads", *combiner_, *l2_, c.streamer_link);
+            auto& merge_data = sim.crossing<L2RowData>(n + " l2->combiner", *l2_, *combiner_, c.streamer_link);
+            auto& merge_staged = sim.link<SlotCredit>(n + " combiner->st staged", *combiner_, *st_, 4);
             std::vector<Link<L1Element>*> a, b;
             std::vector<Link<ArrayResult>*> north;
             for (std::uint32_t m = 0; m < R; ++m)
@@ -207,6 +211,9 @@ public:
             }
             l2_->connect_streamer(st_reads, st_data, ready, &st_credits);
             l2_->connect_combiner(results);
+            l2_->connect_combiner_reads(merge_reads, merge_data);
+            combiner_->connect_merge(merge_reads, merge_data, merge_staged);
+            st_->connect_merge_staged(merge_staged);
             st_->connect(st_reads, st_data, ready, a, b, &st_credits);
             array_->connect(a, b, north);
             combiner_->connect(north, results);

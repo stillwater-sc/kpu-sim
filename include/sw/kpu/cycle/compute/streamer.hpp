@@ -80,6 +80,9 @@ struct StreamerCommand {
         std::uint32_t slot = 0;
         TileID tile{};
         Epilogue epilogue{};
+        // The Combiner merges the tile into the partial the slot holds (an L2 accumulator, #618): the
+        // slot is the residency's already, so the command spends no credit for it.
+        bool merge = false;
     };
     Operand a, b;
     std::uint32_t k = 0;                // elements per lane
@@ -151,6 +154,8 @@ public:
         b_out_ = std::move(b_out);
         credits_ = credits;
     }
+    // The Combiner's tokens: a merge's partial is staged, so the merging command may fire (#618).
+    void connect_merge_staged(Link<SlotCredit>& staged) { merge_staged_ = &staged; }
 
     void evaluate(Cycle now) override {
         if (!reads_ || !data_ || !ready_) throw std::logic_error(where(now) + ": not connected");
@@ -168,6 +173,7 @@ public:
             tokens_[t.slot] = Token{t.tile, t.feeds};
         }
         // The result slots' credits, back from their Releases.
+        while (merge_staged_ && merge_staged_->can_pop(now)) ++staged_[merge_staged_->pop(now).slot];
         while (credits_ && credits_->can_pop(now)) {
             const SlotCredit c = credits_->pop(now);
             if (c.slot >= config_.slots || held_[c.slot])
@@ -239,7 +245,8 @@ public:
             const bool interval = !last_ || std::int64_t(now) >= std::int64_t(last_->accepted) + last_->interval +
                                                                      config_.interval_adjust;
             const bool tiles = holds(c.a) && holds(c.b);
-            const bool slot = !c.result || held_[c.result->slot];
+            // A merge fires on its partial's staged token (combiner.hpp), so its results never wait.
+            const bool slot = !c.result || (c.result->merge ? staged_[c.result->slot] > 0 : held_[c.result->slot]);
             const bool drain = !c.last || std::int64_t(c.k) >= drain_left(now);
             if (interval && tiles && slot && drain) {
                 fire(now, c);
@@ -424,7 +431,8 @@ private:
         records_[n].accepted = now;
         last_ = Last{now, std::int64_t(std::max({c.k, c.a.lanes, c.b.lanes}))};
         if (c.last) drain_ = Drain{now, std::int64_t(c.k) + 2 * std::int64_t(config_.a_lanes) - 2 + config_.drain_adjust};
-        if (c.result) held_[c.result->slot] = false;   // the ACQUIRE, as the producing command starts
+        if (c.result && !c.result->merge) held_[c.result->slot] = false;   // the ACQUIRE, as it starts
+        if (c.result && c.result->merge) --staged_[c.result->slot];        // its partial's token, spent
         counters().accept();
         ++head_;
     }
@@ -443,6 +451,7 @@ private:
     }
 
     void clear() {
+        staged_.clear();
         a_ = L1LaneBuffers("A", config_.a_lanes, elements_per_row(config_));
         b_ = L1LaneBuffers("B", config_.b_lanes, elements_per_row(config_));
         tokens_.assign(config_.slots, std::nullopt);
@@ -477,6 +486,8 @@ private:
     Link<L2RowData>* data_ = nullptr;
     Link<SlotReady>* ready_ = nullptr;
     Link<SlotCredit>* credits_ = nullptr;
+    Link<SlotCredit>* merge_staged_ = nullptr;       // the Combiner's: a merge's partial is staged
+    std::map<std::uint32_t, std::uint32_t> staged_;  // by slot: merges' partials staged, not yet fired
     std::vector<Link<L1Element>*> a_out_, b_out_;
 };
 
@@ -536,12 +547,15 @@ inline void check_feeds(const StreamerProgram& commands, const L2Program& l2) {
     // each Writeback's residency: the producer before it into its slot.
     std::map<std::uint32_t, std::vector<std::size_t>> mover;
     std::vector<std::size_t> releases;           // the program's indices, in order
+    std::map<std::size_t, std::size_t> released;   // each Release's producer: the last before it into its slot
+    std::map<std::size_t, std::size_t> merge_follows;   // each merge's partial: the producer before it
     std::map<std::size_t, Residency> of_move;    // each producer's residency, from the program
     std::map<std::size_t, std::size_t> reads_of; // each Writeback's producer
     std::map<std::uint32_t, std::size_t> last_move;
     std::map<std::uint32_t, std::vector<std::size_t>> results;   // by slot: its Results, in order
     for (std::size_t i = 0; i < l2.size(); ++i) {
         const L2Action& a = l2[i];
+        if (a.kind == L2Action::Kind::Result && a.merge && last_move.count(a.slot)) merge_follows[i] = last_move[a.slot];
         if (is_producer(a.kind)) {
             of_move[i] = Residency{a.tile, 0, 0, i};
             last_move[a.slot] = i;
@@ -549,7 +563,10 @@ inline void check_feeds(const StreamerProgram& commands, const L2Program& l2) {
         if (a.kind == L2Action::Kind::Result) results[a.slot].push_back(i);
         if (a.kind == L2Action::Kind::Move || a.kind == L2Action::Kind::Writeback) mover[a.mover].push_back(i);
         if (a.kind == L2Action::Kind::Writeback && last_move.count(a.slot)) reads_of[i] = last_move[a.slot];
-        if (a.kind == L2Action::Kind::Release) releases.push_back(i);
+        if (a.kind == L2Action::Kind::Release) {
+            releases.push_back(i);
+            if (last_move.count(a.slot)) released[i] = last_move[a.slot];
+        }
         if ((a.kind == L2Action::Kind::Feed || a.kind == L2Action::Kind::Writeback) && last_move.count(a.slot)) {
             ++of_move[last_move[a.slot]].consumers;
             if (a.kind == L2Action::Kind::Feed) ++of_move[last_move[a.slot]].feeds;
@@ -574,6 +591,10 @@ inline void check_feeds(const StreamerProgram& commands, const L2Program& l2) {
                                             res.tile.to_string() + ", " + std::to_string(commands[i].a.lanes) +
                                             " rows; the L2 program's Result is " + a.tile.to_string() + ", " +
                                             std::to_string(a.rows) + " rows");
+            if (a.merge != res.merge)
+                throw std::invalid_argument(slot + "command " + std::to_string(i) + "'s result " +
+                                            (res.merge ? "merges" : "overwrites") + ", the L2 program's Result " +
+                                            (a.merge ? "merges" : "overwrites"));
             produces[i] = v[at];
         }
         for (const auto& [slot, v] : results)
@@ -630,7 +651,11 @@ inline void check_feeds(const StreamerProgram& commands, const L2Program& l2) {
         while (r < releases.size()) {   // the L2's Releases
             const L2Action& a = l2[releases[r]];
             const auto it = live.find(a.slot);
-            if (it == live.end() || !(it->second.tile == a.tile) || it->second.consumers != 0) break;
+            // Bound to the producer before it into its slot (the L2's rule): after a merge, the merge's.
+            const auto by = released.find(releases[r]);
+            if (it == live.end() || !(it->second.tile == a.tile) || it->second.consumers != 0 ||
+                (by != released.end() && it->second.producer != by->second))
+                break;
             live.erase(it);
             credit[a.slot] = next_owner(releases[r]);
             ++r;
@@ -643,14 +668,31 @@ inline void check_feeds(const StreamerProgram& commands, const L2Program& l2) {
                 return it != live.end() && it->second.tile == o.tile && it->second.feeds > 0;
             };
             if (!ready(k.a) || !ready(k.b)) break;
-            if (k.result && owner(k.result->slot) != kStreamer) break;   // waits for its result slot's credit
+            if (k.result && !k.result->merge && owner(k.result->slot) != kStreamer) break;   // its result slot's credit
+            // A merge fires only once its partial is staged (combiner.hpp): the slot holds the residency the
+            // merge follows, every consumer of it done. Checked before the command takes its operands.
+            if (k.result && k.result->merge) {
+                const auto it = live.find(k.result->slot);
+                const auto follows = merge_follows.find(*produces[c]);
+                if (it == live.end() || !(it->second.tile == k.result->tile) || it->second.consumers != 0 ||
+                    (follows != merge_follows.end() && it->second.producer != follows->second))
+                    break;
+            }
             for (const StreamerCommand::Operand* o : {&k.a, &k.b}) {
                 --live[o->slot].feeds;
                 --live[o->slot].consumers;
             }
-            if (k.result) {   // its Result's residency
-                credit[k.result->slot] = kSpent;
-                live[k.result->slot] = of_move[*produces[c]];
+            if (k.result) {   // its Result's residency: a merge's goes on, in the tile the slot holds
+                if (k.result->merge) {
+                    const auto it = live.find(k.result->slot);
+                    const std::uint32_t consumers = of_move[*produces[c]].consumers, feeds = of_move[*produces[c]].feeds;
+                    it->second.consumers = consumers;
+                    it->second.feeds = feeds;
+                    it->second.producer = *produces[c];
+                } else {
+                    credit[k.result->slot] = kSpent;
+                    live[k.result->slot] = of_move[*produces[c]];
+                }
             }
             ++c;
             progress = true;

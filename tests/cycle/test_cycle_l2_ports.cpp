@@ -30,6 +30,7 @@
 #include <sw/kpu/cycle/simulator.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -251,6 +252,129 @@ TEST_CASE("L2 ports: the run is the same whatever order the movers are built in"
     const Four forward(4, 16, 4, false), backward(4, 16, 4, true);
     CHECK(forward.cycles == backward.cycles);
     CHECK(forward.r->conflicts() == backward.r->conflicts());
+}
+
+TEST_CASE("L2 merge: a merge goes into the live tile of its slot, its rows those of the tile", "[cycle][l2][merge]") {
+    // validate_l2_program: a merge needs the slot to hold its tile, and as many rows.
+    L2Program ok{l2_result(0, tile(0), 4), l2_merge(0, tile(0), 4), l2_release(0, tile(0))};
+    CHECK_NOTHROW(validate_l2_program(ok, 2, 16, kRow, "test"));
+    L2Program into_free{l2_merge(0, tile(0), 4)};
+    CHECK_THROWS_WITH(validate_l2_program(into_free, 2, 16, kRow, "test"), ContainsSubstring("a merge into a slot that holds no tile"));
+    L2Program other_tile{l2_result(0, tile(0), 4), l2_merge(0, tile(1), 4)};
+    CHECK_THROWS_WITH(validate_l2_program(other_tile, 2, 16, kRow, "test"), ContainsSubstring("a merge into a slot that holds"));
+    L2Program other_rows{l2_result(0, tile(0), 4), l2_merge(0, tile(0), 3)};
+    CHECK_THROWS_WITH(validate_l2_program(other_rows, 2, 16, kRow, "test"), ContainsSubstring("a merge of 3 rows into a tile of 4"));
+    // The slot protocol: a merge REACQUIREs a READY tile, never a FREE slot.
+    sw::kpu::timing::SlotPool pool(1);
+    CHECK_THROWS_AS(pool.reacquire(0, tile(0)), sw::kpu::timing::SlotFault);
+    pool.acquire(0, tile(0));
+    pool.signal(0, tile(0));
+    pool.reacquire(0, tile(0));
+    CHECK(pool.state(0) == sw::kpu::timing::SlotPool::State::Owned);
+}
+
+namespace {
+
+// Stands in for the Combiner: pushes its tiles' rows into the L2's result link, one a clock, a tile only
+// once `gate` says so.
+class RowWriter : public Component {
+public:
+    struct Tile {
+        std::uint32_t slot, rows;
+        TileID tile;
+        bool merge;
+    };
+    RowWriter(Domain& d, std::vector<Tile> tiles) : Component("rows", d), tiles_(std::move(tiles)) {}
+    Link<L2RowWrite>* out = nullptr;
+    std::function<bool(std::size_t)> gate = [](std::size_t) { return true; };
+    void evaluate(Cycle now) override {
+        if (t_ == tiles_.size() || !gate(t_) || !out->can_push(now)) return;
+        const Tile& t = tiles_[t_];
+        out->push(now, L2RowWrite{++id_, t.slot, row_, t.rows, t.tile, std::vector<std::uint8_t>(kRow, std::uint8_t(t_ + 1)), t.merge});
+        counters().busy();
+        if (++row_ == t.rows) {
+            row_ = 0;
+            ++t_;
+        }
+    }
+    bool idle() const override { return t_ == tiles_.size(); }
+    std::size_t written() const { return t_; }
+
+private:
+    std::vector<Tile> tiles_;
+    std::size_t t_ = 0;
+    std::uint32_t row_ = 0;
+    std::uint64_t id_ = 0;
+};
+
+// Takes whatever arrives.
+template <class T>
+class Drain : public Component {
+public:
+    explicit Drain(Domain& d) : Component("drain", d) {}
+    Link<T>* in = nullptr;
+    void evaluate(Cycle now) override {
+        while (in && in->can_pop(now)) in->pop(now);
+    }
+    bool idle() const override { return true; }
+};
+
+}  // namespace
+
+TEST_CASE("L2 merge: a Release after a merge frees the merged tile, never the one before", "[cycle][l2][merge]") {
+    // Result(C), Merge(C), Release(C): the Release waits for the merge's last row, though the Result's
+    // residency has no consumers of its own. Before the fix it freed the slot at once, and the merge's
+    // rows then faulted on a FREE slot.
+    Simulator sim;
+    Domain& l2d = sim.add_domain(Domain::from_ghz("l2", 0.25));
+    const TileID c = tile(0);
+    const L2Program p{l2_result(0, c, 4), l2_merge(0, c, 4), l2_release(0, c)};
+    L2::Config cfg;
+    cfg.slots = 2;
+    cfg.rows_per_slot = 16;
+    cfg.row_bytes = kRow;
+    L2& l2 = sim.add<L2>("l2", l2d, cfg, p);
+    RowWriter& w = sim.add<RowWriter>(l2d, std::vector<RowWriter::Tile>{{0, 4, c, false}, {0, 4, c, true}});
+    // The merge's rows come well after the Result's: the Release must still wait for them.
+    bool freed_early = false;
+    w.gate = [&](std::size_t t) { return t == 0 || l2d.cycle() > 40; };
+    auto& rows = sim.link<L2RowWrite>("rows", w, l2, 4);
+    w.out = &rows;
+    auto& dw = sim.add<Drain<L2RowWrite>>(l2d);
+    auto& dr = sim.add<Drain<L2RowData>>(l2d);
+    auto& dc = sim.add<Drain<SlotCredit>>(l2d);
+    auto& bw = sim.link<L2RowWrite>("bm writes", dw, l2, 2);
+    auto& br = sim.link<L2RowRead>("bm reads", dw, l2, 2);
+    auto& bd = sim.link<L2RowData>("bm data", l2, dr, 2);
+    auto& bc = sim.link<SlotCredit>("bm credits", l2, dc, 2);
+    dr.in = &bd;
+    dc.in = &bc;
+    l2.connect(bw, br, bd, bc);
+    l2.connect_combiner(rows);
+    sim.add_invariant("not freed before the merge", [&] {
+        if (w.written() < 2 && l2.releases() > 0) freed_early = true;
+    });
+    REQUIRE(sim.run_until_idle(kLimit));
+    CHECK_FALSE(freed_early);
+    CHECK(l2.releases() == 1);
+    CHECK(l2.state(0) == L2::State::Free);
+}
+
+TEST_CASE("L2 merge: the feed check fires a merge only once its partial is staged", "[cycle][l2][merge]") {
+    // A command whose merge partial P can only arrive after the command's own reads free a slot: the
+    // hardware fires a merge on its staged partial, so this cannot run, and check_feeds says so (before
+    // the fix it consumed the operands first and disagreed with the run).
+    const TileID a{MatrixID::A, 0, 0, 0}, b{MatrixID::B, 0, 0, 0}, d{MatrixID::A, 1, 0, 0}, pt{MatrixID::C, 0, 0, 0};
+    auto on = [](L2Action x, std::uint32_t port) {
+        x.mover = port;
+        return x;
+    };
+    const L2Program prog{on(l2_move(0, a, kIn, kRow, 1), 0), on(l2_move(1, b, kIn, kRow, 1), 1), l2_feed(0, a, 1),
+                         l2_feed(1, b, 1), l2_release(0, a), on(l2_move(0, d, kIn, kRow, 1), 0),
+                         on(l2_move(2, pt, kIn, kRow, 1), 0), l2_merge(2, pt, 1), l2_release(1, b), l2_release(0, d),
+                         l2_release(2, pt)};
+    StreamerCommand cmd{{0, a, 0, 1}, {1, b, 0, 1}, 16, true, true, StreamerCommand::Result{2, pt, {}, true}};
+    CHECK_THROWS_WITH(check_feeds({cmd}, prog), ContainsSubstring("the schedule cannot complete"));
 }
 
 TEST_CASE("L2 ports: the refusals", "[cycle][l2][ports]") {

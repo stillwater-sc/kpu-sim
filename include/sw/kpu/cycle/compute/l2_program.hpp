@@ -71,6 +71,10 @@ struct L2Action {
     // The BlockMover port that runs a Move or a Writeback (#618, decision 5: one L2 port per
     // BlockMover; on a DMM node, feeds a, b, x and the drain). A single-tile system has one: 0.
     std::uint32_t mover = 0;
+    // A Result that merges into the slot's live tile (the Combiner's merge of a partial, #618): its rows
+    // are the partial plus the array's results, and the slot keeps its residency. False: an overwrite,
+    // which opens the slot as a Move does.
+    bool merge = false;
 
     // A dense tile's bytes in L3: its elements, then zeros to whole 64-byte beats. Wide: a shape
     // whose bytes pass 32 bits is refused by its size, never wrapped (validate_l2_program).
@@ -135,6 +139,11 @@ inline L2Action l2_feed(std::uint32_t slot, TileID tile, std::uint32_t rows) {
 inline L2Action l2_result(std::uint32_t slot, TileID tile, std::uint32_t rows) {
     return l2_detail::action(L2Action::Kind::Result, slot, tile, 0, 0, rows);
 }
+inline L2Action l2_merge(std::uint32_t slot, TileID tile, std::uint32_t rows) {
+    L2Action a = l2_result(slot, tile, rows);
+    a.merge = true;
+    return a;
+}
 inline L2Action l2_release(std::uint32_t slot, TileID tile) {
     return l2_detail::action(L2Action::Kind::Release, slot, tile, 0, 0, 0);
 }
@@ -193,8 +202,18 @@ inline void validate_l2_program(const L2Program& p, std::uint32_t slots, std::ui
                                         std::to_string(rows_per_slot));
         }
         switch (a.kind) {
-            case L2Action::Kind::Move:
             case L2Action::Kind::Result:
+                if (a.merge) {   // into the tile the slot holds: its residency goes on
+                    if (!held[a.slot] || tile[a.slot] != a.tile)
+                        throw std::invalid_argument(at + ": a merge into a slot that holds " +
+                                                    (held[a.slot] ? tile[a.slot].to_string() : std::string("no tile")));
+                    if (a.rows != rows[a.slot])
+                        throw std::invalid_argument(at + ": a merge of " + std::to_string(a.rows) + " rows into a tile of " +
+                                                    std::to_string(rows[a.slot]));
+                    break;
+                }
+                [[fallthrough]];
+            case L2Action::Kind::Move:
                 if (held[a.slot])
                     throw std::invalid_argument(at + ": the slot still holds " + tile[a.slot].to_string() +
                                                 " (no Release before this Move)");
@@ -245,6 +264,7 @@ struct L2RowWrite {
     std::uint32_t rows = 0;          // the Move's rows: the last one SIGNALs the slot
     TileID tile{};
     std::vector<std::uint8_t> bytes; // the L2's row size
+    bool merge = false;              // a merge's row: its first REACQUIREs the slot's live tile
 };
 // A request for one row of a slot, from a consumer (a Writeback, or one operand of a Streamer
 // command): `first` and `last` are its first and last.
@@ -259,6 +279,8 @@ struct L2RowRead {
     // port's Move refills the slot, perhaps with the same tile; the L2 serves it only once the slot
     // holds this residency. Absent: the tile alone binds it (one in-order reader).
     std::optional<std::uint32_t> residency;
+    // The Combiner's read of a partial it is about to merge into: not one of the program's consumers.
+    bool partial = false;
 };
 // The row's bytes, `read_latency` L2 clocks after the read was served.
 struct L2RowData {

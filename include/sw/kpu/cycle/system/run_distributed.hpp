@@ -15,9 +15,11 @@
 //   cf[t]          its node's compute tile (5b): a Streamer command per `call gemm`. A chain is a
 //                  call that opens its result (`to ... at`) and the `acc` calls after it, on the same
 //                  slot: its first command is `first`, its last `last`, and names the result tile,
-//                  which the Combiner writes into the result's L2 slot (the array accumulates over K)
+//                  which the Combiner writes into the result's L2 slot (the array accumulates over K).
+//                  An acc into another result than the open chain's starts a chain of its own, whose
+//                  result the Combiner MERGES into the partial in that slot (an L2 accumulator)
 // A node's L2 program is one list its four movers and its Streamer share: the Moves, a Feed per
-// operand a call reads, the Combiner's Result before the drain that writes it back, the Writebacks,
+// operand a call reads, each chain's Result (an overwrite, or a merge) as the chain ends, the Writebacks,
 // and a Release after a residency's last read. The level-2 program has no order across processes, so
 // the list takes the order L-B executed them in (DistributedBehavioral::executed()).
 //
@@ -369,10 +371,10 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
         TileCoord tile;
         std::uint32_t slot = 0;
         std::size_t last = 0;   // its last command so far
+        bool merge = false;     // its result merges into the partial the slot holds (an acc's chain)
     };
     std::vector<std::map<std::uint32_t, L2Residency>> live(p.node_count());
     std::vector<std::optional<Chain>> chain(p.node_count());
-    std::vector<std::map<std::uint32_t, TileCoord>> undrained(p.node_count());   // L2 slot -> a result computed
     const auto tid_of = [&](const TileCoord& t) {
         return TileID{sw::kpu::isa::MatrixID::A, static_cast<std::uint32_t>(L.tile_key(t)), 0, 0};
     };
@@ -380,12 +382,16 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
         const auto sh = DistributedLayout::shape(*p.operand(t.operand), t);
         return static_cast<std::uint32_t>(by_column ? sh.cols : sh.rows);
     };
+    // A chain ends at its last command: the Combiner then writes its result into its slot, an
+    // overwrite (the chain that opened the result) or a merge into the partial there (an acc's).
     const auto close = [&](Dim n) {
         if (!chain[n]) return;
         StreamerCommand& c = out.program.nodes[n].commands[chain[n]->last];
         c.last = true;
-        c.result = StreamerCommand::Result{chain[n]->slot, tid_of(chain[n]->tile), {}};
-        undrained[n][chain[n]->slot] = chain[n]->tile;
+        c.result = StreamerCommand::Result{chain[n]->slot, tid_of(chain[n]->tile), {}, chain[n]->merge};
+        const std::uint32_t rows = lanes_of(chain[n]->tile, false);
+        out.program.nodes[n].l2.push_back(chain[n]->merge ? l2_merge(chain[n]->slot, tid_of(chain[n]->tile), rows)
+                                                          : l2_result(chain[n]->slot, tid_of(chain[n]->tile), rows));
         chain[n].reset();
     };
     const auto read = [&](Dim n, std::uint32_t slot) -> bool {   // one read of an L2 residency; true: refused
@@ -412,17 +418,22 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
         } else if (a.kind == Action2::Kind::Call) {
             const Dim t = a.to->node;
             NodeProgram& np = out.program.nodes[t];
+            bool opens = false;   // this call starts a chain: a fresh accumulator in the array
             if (!a.accumulate) {
+                opens = true;
                 close(t);   // the open chain's last call was the one before
-                chain[t] = Chain{a.tile, a.to->slot, 0};
+                chain[t] = Chain{a.tile, a.to->slot, 0, false};
                 live[t][a.to->slot] = L2Residency{tid_of(a.tile), a.tile, a.reads, a.reads == 0, false};
                 L.l2_columns[{t, a.to->slot}] = false;
             } else if (!chain[t] || chain[t]->slot != a.to->slot) {
-                // The array accumulates one chain at a time, over K: an acc into another result is an L2
-                // accumulator's merge, which L-CA's Combiner does not do yet.
-                return refuse(process_of[ai]->to_string() + ": an acc into l2[" + std::to_string(t) + "]:" +
-                              std::to_string(a.to->slot) + " while the array accumulates another chain: merging into an "
-                              "L2 accumulator is not at L-CA yet");
+                // The array accumulates one chain at a time, over K: an acc into another result starts a
+                // chain of its own, whose result the Combiner merges into the partial in that slot.
+                const auto res = live[t].find(a.to->slot);
+                if (res == live[t].end()) return refuse("an acc into l2[" + std::to_string(t) + "]:" +
+                                                        std::to_string(a.to->slot) + ", which holds no result");
+                close(t);
+                chain[t] = Chain{res->second.tile, a.to->slot, 0, true};
+                opens = true;
             }
             const auto ra = live[t].find(a.args[0].slot), rb = live[t].find(a.args[1].slot);
             if (ra == live[t].end() || rb == live[t].end()) return refuse("a gemm reads an L2 slot that holds no tile");
@@ -434,7 +445,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             np.commands.push_back(StreamerCommand{{a.args[0].slot, ra->second.id, 0, la},
                                                   {a.args[1].slot, rb->second.id, 0, lb},
                                                   static_cast<std::uint32_t>(sa.cols),
-                                                  !a.accumulate,
+                                                  opens,
                                                   false,
                                                   std::nullopt});
             chain[t]->last = np.commands.size() - 1;
@@ -443,12 +454,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
         } else if (a.kind == Action2::Kind::Drain) {
             const Dim t = a.from->node;
             NodeProgram& np = out.program.nodes[t];
-            if (chain[t] && chain[t]->slot == a.from->slot) close(t);
-            const auto r = undrained[t].find(a.from->slot);
-            if (r != undrained[t].end()) {   // a result: the Combiner's rows into L2, then the writeback
-                np.l2.push_back(l2_result(a.from->slot, tid_of(r->second), lanes_of(r->second, false)));
-                undrained[t].erase(r);
-            }
+            if (chain[t] && chain[t]->slot == a.from->slot) close(t);   // its result lands before the writeback
             const auto sh = DistributedLayout::shape(*p.operand(a.tile.operand), a.tile);
             L2Action w = l2_writeback_dense(a.from->slot, tid_of(a.tile), std::uint64_t(a.to->slot) * L.slot_bytes, sh.rows,
                                             sh.cols, DistributedLayout::width(p.operand(a.tile.operand)->type));
@@ -458,12 +464,8 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             if (read(t, a.from->slot)) return refuse("a drain of an L2 slot that holds no tile");
         }
     }
-    // A chain still open at the end, and a result never drained: its Result still lands in L2.
-    for (Dim t = 0; t < p.node_count(); ++t) {
-        close(t);
-        for (const auto& [slot, tile] : undrained[t])
-            out.program.nodes[t].l2.push_back(l2_result(slot, tid_of(tile), lanes_of(tile, false)));
-    }
+    // A chain still open at the end: its result still lands in L2.
+    for (Dim t = 0; t < p.node_count(); ++t) close(t);
     return out;
 }
 
