@@ -66,7 +66,7 @@ public:
     ~XueRecorder() {
         if (sim_) {
             sim_->set_step_hook(nullptr);
-            sim_->set_cycle_hook(nullptr);
+            if (opt_.states) sim_->set_cycle_hook(nullptr);   // only the hook it installed
         }
     }
     XueRecorder(const XueRecorder&) = delete;
@@ -92,7 +92,7 @@ public:
             rec_.states_to_ps = opt_.to_ps;
         }
         sim_->set_step_hook(nullptr);
-        sim_->set_cycle_hook(nullptr);
+        if (opt_.states) sim_->set_cycle_hook(nullptr);   // only the hook it installed
         sim_ = nullptr;
         return std::move(rec_);
     }

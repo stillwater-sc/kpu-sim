@@ -192,6 +192,10 @@ XueRecord read_xue(const std::string& dir) {
             rec.states_to_ps = m.at("states_to_ps");
             for (std::size_t i = 0; i < n; ++i) {
                 if (res[i] >= rec.resources.size()) throw RecordError("record: " + dir + ": a state run of resource " + std::to_string(res[i]));
+                if (state[i] > 2 || cause[i] >= kXueStalls || to[i] < from[i])   // the writer's rules
+                    throw RecordError("record: " + dir + ": state run " + std::to_string(i) + " is malformed (state " +
+                                      std::to_string(state[i]) + ", cause " + std::to_string(cause[i]) + ", [" +
+                                      std::to_string(from[i]) + ", " + std::to_string(to[i]) + "))");
                 rec.states.push_back({res[i], from[i], to[i], cyc[i], state[i], cause[i]});
             }
         }
