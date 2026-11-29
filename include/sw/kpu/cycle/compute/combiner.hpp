@@ -21,11 +21,13 @@
 //
 // THE MERGE OF A PARTIAL (#618; docs/01-architecture/combiner.md): a result tile whose command says
 // `merge` is added into the tile its slot holds, an L2 accumulator's read-modify-write. As the tile comes
-// to the head, the Combiner reads the partial's rows from the L2 (connect_merge: its own read port, its
-// reads no program consumer), ahead of the array's results; a row leaves once its partial is in and the
-// whole partial has been read (the slot is READY again, so the merge's first row can REACQUIRE it). The
-// row written is the partial plus the array's results, int32 with wrap, the epilogue not applied (it is
-// the first tile's). Results that come before the partial wait in the FIFOs, which still cannot overflow.
+// STAGED before it runs: the Combiner reads the next merge's partial into its buffer (connect_merge: its
+// own read port; the L2 serves it once the slot holds the residency the merge follows with every consumer
+// of it done), then sends the Streamer a token (connect_merge_ready). The Streamer fires a merging command
+// only on its token, so the merge's results never wait for their partial: the FIFOs cannot overflow on a
+// merge. One partial is staged at a time, in the commands' order. A row of the merge leaves as its results
+// do; it is the partial plus the array's results, int32 with wrap, the epilogue not applied (it is the
+// first tile's), and its first row REACQUIREs the slot.
 //
 // The result tiles are the Streamer program's (streamer.hpp): each reduction-ending command that
 // names one, in command order, as the rows arrive.
@@ -92,10 +94,12 @@ public:
         clear();
     }
 
-    // The merges' reads of their partials, and the rows back (#618). A program with no merge needs none.
-    void connect_merge(Link<L2RowRead>& reads, Link<L2RowData>& data) {
+    // The merges' reads of their partials, and the rows back (#618), and the tokens that tell the
+    // Streamer a merge's partial is staged. A program with no merge needs none.
+    void connect_merge(Link<L2RowRead>& reads, Link<L2RowData>& data, Link<SlotCredit>& staged) {
         merge_reads_ = &reads;
         merge_data_ = &data;
+        merge_staged_ = &staged;
     }
     // north: one link per column, from the array; writes: the result rows into the L2.
     void connect(std::vector<Link<ArrayResult>*> north, Link<L2RowWrite>& writes) {
@@ -139,12 +143,12 @@ public:
                     throw L1Fault(where(now) + ": column " + std::to_string(j) + "'s north FIFO overflows its " +
                                   std::to_string(config_.fifo_depth) + " results");
             }
-        // A merge's partial: its rows, read ahead of the results, and taken as they come back.
-        if (head_ < tiles_.size() && tiles_[head_].merge) {
-            const Tile& t = tiles_[head_];
-            if (!merge_reads_ || !merge_data_)
+        // The next merge's partial, staged: its rows read and taken as they come back, then its token.
+        if (stage_ < tiles_.size()) {
+            const Tile& t = tiles_[stage_];
+            if (!merge_reads_ || !merge_data_ || !merge_staged_)
                 throw std::logic_error(where(now) + ": " + t.tile.to_string() + " merges into slot " +
-                                       std::to_string(t.slot) + ", and no read link to the L2 is connected");
+                                       std::to_string(t.slot) + ", and the Combiner's merge links are not connected");
             while (asked_ < t.rows && merge_reads_->can_push(now)) {
                 L2RowRead q{++id_, t.slot, asked_, t.tile, asked_ == 0, asked_ + 1 == t.rows, std::nullopt, true};
                 merge_reads_->push(now, q);
@@ -153,11 +157,16 @@ public:
             }
             while (merge_data_->can_pop(now)) {
                 L2RowData d = merge_data_->pop(now);
-                if (d.slot != t.slot || d.row >= t.rows || partial_[d.row])
+                if (d.slot != t.slot || d.row >= t.rows || partial_[d.row])   // the staged merge's
                     throw std::logic_error(where(now) + ": a partial's row " + std::to_string(d.row) + " of slot " +
                                            std::to_string(d.slot) + ", not one " + t.tile.to_string() + " awaits");
                 partial_[d.row] = std::move(d.bytes);
                 ++partial_in_;
+                moved = true;
+            }
+            if (partial_in_ == t.rows && !token_sent_ && merge_staged_->can_push(now)) {
+                merge_staged_->push(now, SlotCredit{++id_, t.slot});
+                token_sent_ = true;
                 moved = true;
             }
         }
@@ -167,7 +176,7 @@ public:
             const Tile& t = tiles_[head_];
             Record& rec = records_[head_];
             const std::uint32_t row = static_cast<std::uint32_t>(rec.rows.size());
-            bool whole = !t.merge || partial_in_ == t.rows;
+            bool whole = !t.merge || (stage_ == head_ && partial_in_ == t.rows);
             for (std::uint32_t j = 0; j < t.cols; ++j) whole = whole && !fifos_[j].empty();
             if (whole) {
                 std::vector<std::uint8_t> bytes(config_.row_bytes, 0);
@@ -202,8 +211,9 @@ public:
                 if (rec.rows.size() == t.rows) {
                     rec.result = now;   // `result`: the tile's last row is written
                     counters().complete();
+                    const bool merged = t.merge;
                     ++head_;
-                    start_partial();
+                    if (merged) start_partial();
                 }
             }
         }
@@ -215,7 +225,9 @@ public:
     [[nodiscard]] bool idle() const override {
         for (const auto& f : fifos_)
             if (!f.empty()) return false;
-        return asked_ == partial_in_;   // no partial's read still out
+        // No partial's read still out, and no staged partial's token still to send.
+        const bool unsent = stage_ < tiles_.size() && partial_in_ == tiles_[stage_].rows && !token_sent_;
+        return asked_ == partial_in_ && !unsent;
     }
 
     void check(Cycle now) const override {
@@ -254,10 +266,13 @@ private:
         StreamerCommand::Epilogue epilogue;
         bool merge = false;   // into the partial the slot holds
     };
-    // The head tile's partial, if it merges: its rows asked for and in.
+    // The next merge at or after the head: its partial to stage, its rows asked for and in.
     void start_partial() {
+        stage_ = head_;
+        while (stage_ < tiles_.size() && !tiles_[stage_].merge) ++stage_;
         asked_ = partial_in_ = 0;
-        partial_.assign(head_ < tiles_.size() && tiles_[head_].merge ? tiles_[head_].rows : 0, std::nullopt);
+        token_sent_ = false;
+        partial_.assign(stage_ < tiles_.size() ? tiles_[stage_].rows : 0, std::nullopt);
     }
 
     [[nodiscard]] std::string where(Cycle now) const { return "cycle::Combiner " + name() + " at cycle " + std::to_string(now); }
@@ -291,6 +306,9 @@ private:
     Link<L2RowWrite>* writes_ = nullptr;
     Link<L2RowRead>* merge_reads_ = nullptr;
     Link<L2RowData>* merge_data_ = nullptr;
+    Link<SlotCredit>* merge_staged_ = nullptr;
+    std::size_t stage_ = 0;            // the merge whose partial is staged (or being staged)
+    bool token_sent_ = false;
     std::uint32_t asked_ = 0, partial_in_ = 0;
     std::vector<std::optional<std::vector<std::uint8_t>>> partial_;
 };

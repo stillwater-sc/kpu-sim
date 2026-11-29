@@ -127,14 +127,23 @@ public:
         // consumers before it in the program.
         // Each Move's Feeds are what its tile-ready token admits.
         std::vector<std::uint32_t> consumers(cfg.slots, 0);
+        std::vector<std::uint32_t> produced(cfg.slots, 0);   // the producers into each slot so far
         feeds_.assign(cfg.slots, {});
+        res_consumers_.assign(cfg.slots, {});
+        merges_.assign(cfg.slots, {});
         for (std::size_t i = 0; i < program.size(); ++i) {
             const L2Action& a = program[i];
             if (is_producer(a.kind)) {
+                // A merge follows the residency the producers before it made: its partial read waits for
+                // exactly that one, with its consumers done.
+                if (a.kind == L2Action::Kind::Result && a.merge) merges_[a.slot].push_back(produced[a.slot]);
+                ++produced[a.slot];
                 consumers[a.slot] = 0;
                 feeds_[a.slot].push_back(0);
+                res_consumers_[a.slot].push_back(0);
             } else if (a.kind == L2Action::Kind::Writeback || a.kind == L2Action::Kind::Feed) {
                 ++consumers[a.slot];
+                if (!res_consumers_[a.slot].empty()) ++res_consumers_[a.slot].back();
                 if (a.kind == L2Action::Kind::Feed) ++feeds_[a.slot].back();
             } else {
                 // Its credit goes to the slot's next producer: the Streamer's for a Result, the
@@ -147,7 +156,7 @@ public:
                         to_mover = program[n].mover;
                         break;
                     }
-                releases_.push_back({i, a.slot, a.tile, consumers[a.slot], to_streamer, to_mover});
+                releases_.push_back({i, a.slot, a.tile, consumers[a.slot], to_streamer, to_mover, produced[a.slot]});
             }
         }
         clear();
@@ -275,7 +284,8 @@ public:
         // The head Release.
         if (head_ < releases_.size()) {
             const Release& c = releases_[head_];
-            if (pool_.state(c.slot) == State::Ready && pool_.owner(c.slot) == c.tile &&
+            // Bound to the producer before it in the program: after a merge, the merge's tile.
+            if (pool_.state(c.slot) == State::Ready && pool_.owner(c.slot) == c.tile && moves_[c.slot] == c.producers &&
                 consumers_done_[c.slot] == c.consumers) {
                 Link<SlotCredit>* to = c.to_streamer ? st_credits_ : credits_[c.to_mover];
                 if (!to)
@@ -421,6 +431,7 @@ private:
         std::uint32_t consumers;   // the tile's Writebacks and Feeds before the Release
         bool to_streamer;          // its credit goes to the Streamer: the slot's next producer is a Result
         std::uint32_t to_mover;    // else to this BlockMover port: the one that runs the next Move
+        std::uint32_t producers;   // the producers into its slot before it: it frees the last one's tile
     };
     struct Slot {
         TileID tile{};
@@ -454,6 +465,20 @@ private:
                 waiting(Stall::NoData);   // the tile-ready token, of this read's residency
                 return;
             }
+            // A merge's read of its partial: the residency the merge follows, READY with every consumer of
+            // it done, so the merge's rows replace a tile no one still reads.
+            if (r.partial && r.first) {   // its first row: the rest follow under the slot it TAKEs
+                const std::size_t k = merge_next_[r.slot];
+                if (k >= merges_[r.slot].size())
+                    throw std::logic_error(where(now) + ": a partial's read of slot " + std::to_string(r.slot) +
+                                           ", which no merge in the program follows");
+                const std::uint32_t ordinal = merges_[r.slot][k];
+                if (moves_[r.slot] != ordinal || pool_.state(r.slot) != State::Ready ||
+                    consumers_done_[r.slot] != res_consumers_[r.slot].at(ordinal - 1)) {
+                    waiting(Stall::NoData);
+                    return;
+                }
+            }
             if (r.row >= slots_[r.slot].rows)
                 throw std::logic_error(where(now) + ": the read of " + r.tile.to_string() + " row " + std::to_string(r.row) +
                                        " in slot " + std::to_string(r.slot) + ", whose Move wrote " +
@@ -465,6 +490,7 @@ private:
                 return;
             }
             const L2RowRead req = rd.reads->pop(now);
+            if (req.partial && req.last) ++merge_next_[req.slot];
             if (req.first) pool_.take(req.slot, req.tile);
             const std::size_t at = offset(req.slot, req.row);
             rd.pipe.push_back({now + config_.read_latency, b, req.last,
@@ -513,6 +539,7 @@ private:
                 throw std::logic_error(where(now) + ": " + row + " merges " + std::to_string(w.rows) +
                                        " rows into a tile of " + std::to_string(s.rows));
             pool_.reacquire(w.slot, w.tile);   // READY -> OWNED: the merge's first row, the tile kept
+            consumers_done_[w.slot] = 0;       // the residency it follows had all its consumers (its partial's read)
             s.written = 0;
             s.landed.assign(s.rows, false);
         } else if (w.merge && st != State::Owned) {
@@ -542,6 +569,7 @@ private:
         pool_ = sw::kpu::timing::SlotPool(config_.slots);
         slots_.assign(config_.slots, Slot{});
         consumers_done_.assign(config_.slots, 0);
+        merge_next_.assign(config_.slots, 0);
         const std::uint64_t rows = std::uint64_t(config_.slots) * config_.rows_per_slot;
         const std::uint64_t per_bank = (rows + config_.banks - 1) / config_.banks;
         storage_.assign(config_.banks, std::vector<std::uint8_t>(per_bank * config_.row_bytes, 0));
@@ -565,6 +593,9 @@ private:
     sw::kpu::timing::SlotPool pool_;
     std::vector<Slot> slots_;
     std::vector<std::uint32_t> consumers_done_;
+    std::vector<std::vector<std::uint32_t>> res_consumers_;   // by slot: each producer's residency's consumers
+    std::vector<std::vector<std::uint32_t>> merges_;          // by slot: each merge's producers before it
+    std::vector<std::size_t> merge_next_;                     // by slot: the next merge whose partial is read
     std::vector<std::vector<std::uint8_t>> storage_;   // by bank, row-major
     std::vector<BankStats> banks_;
     std::vector<std::uint64_t> in_flight_;             // by bank
