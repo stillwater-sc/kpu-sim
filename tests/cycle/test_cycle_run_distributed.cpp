@@ -100,6 +100,71 @@ TEST_CASE("run_distributed: a round trip through L2 and back out to DRAM, every 
     REQUIRE(r.ok);
 }
 
+namespace {
+
+// On the 2x2: engine 0 loads X into node 0, which pushes it east to node 1, which stores it out of its
+// north edge. bm.N[1]'s process comes before dma[0, 0]'s: the engine's node is its Load's whatever the
+// processes' order.
+const char* kAcross = R"(dcsp 1
+program across machine mesh(2x2) {
+  tensor X[16,16] int32 tile 16x16 in;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0;
+  channel e01 : bm.E[0] -> l3[1] slots 0;
+  channel st1 : bm.N[1] -> dma[0, 0] credits 2;
+
+  process bm.N[1] {
+    push X[0,0] from l3[1]:0 to dma[0, 0] via st1;
+  }
+
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:0 reads 1 via in0;
+    store X[0,0] via st1;
+  }
+
+  process bm.E[0] {
+    push X[0,0] from l3[0]:0 to l3[1]:0 reads 1 via e01;
+  }
+}
+)";
+
+// Two send movers into one engine, each its own channel: refused until an engine tells them apart.
+const char* kTwoInto = R"(dcsp 1
+program two_into machine mesh(1x1) {
+  tensor X[16,16] int32 tile 16x16 in;
+  tensor Y[16,16] int32 tile 16x16 in;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0, 1;
+  channel stn : bm.N[0] -> dma[0, 0] credits 2;
+  channel stw : bm.W[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:0 reads 1 via in0;
+    load Y[0,0] to l3[0]:1 reads 1 via in0;
+    store Y[0,0] via stw;
+    store X[0,0] via stn;
+  }
+
+  process bm.N[0] {
+    push X[0,0] from l3[0]:0 to dma[0, 0] via stn;
+  }
+
+  process bm.W[0] {
+    push Y[0,0] from l3[0]:1 to dma[0, 0] via stw;
+  }
+}
+)";
+
+}  // namespace
+
+TEST_CASE("run_distributed: an engine's node is its Loads', whatever order the processes come in", "[cycle][dmm][run]") {
+    const DeviceSpecification d = deck("kpu_dmm_2x2.json");
+    const dist::DistributedProgram p = dist::lang::parse_distributed(kAcross);
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 2));
+    INFO(report(r));
+    REQUIRE(r.ok);
+}
+
 TEST_CASE("run_distributed: the same program twice gives the same run", "[cycle][dmm][run]") {
     const DeviceSpecification d = deck("kpu_dmm_2x2.json");
     const dist::DistributedProgram p = dist::gen::generate_distributed_broadcast({32, 16}, d);
@@ -116,6 +181,16 @@ TEST_CASE("run_distributed: the refusals", "[cycle][dmm][run]") {
     const dist::DistributedProgram add = dist::gen::generate_distributed_add({16, 16, 16}, d);
     CHECK_THROWS_WITH(run_distributed(add, d, dist::distributed_inputs(add, 1)),
                       ContainsSubstring("a call (add): the compute tile joins the node in step 5b"));
+    // An unknown tile function is refused as unsupported, before L-B would run (and refuse) it.
+    dist::DistributedProgram odd = add;
+    for (auto& x : odd.actions)
+        if (x.kind == dist::Action2::Kind::Call) x.op = "frobnicate";
+    CHECK_THROWS_AS(run_distributed(odd, d, dist::distributed_inputs(odd, 1)), DistributedUnsupported);
+    CHECK_THROWS_WITH(run_distributed(odd, d, dist::distributed_inputs(odd, 1)), ContainsSubstring("a call (frobnicate)"));
+    // Two receive channels into one engine.
+    const dist::DistributedProgram two = dist::lang::parse_distributed(kTwoInto);
+    CHECK_THROWS_WITH(run_distributed(two, d, dist::distributed_inputs(two, 1)),
+                      ContainsSubstring("its Stores receive from channels stw and stn"));
     // A program the checker refuses is reported, not run.
     dist::DistributedProgram bad = dist::lang::parse_distributed(kRoundTrip);
     bad.channels[0].slots = {99};
