@@ -91,9 +91,10 @@ XueRecord read_xue(const std::string& dir);
 
 inline void XueRecord::build_pyramid() {
     levels.resize(1);
-    std::uint64_t span = 1;
-    const std::uint64_t bins = bin_ps ? end_ps / bin_ps + 1 : 1;
-    while (span < bins) {
+    // One more level each time the last bin's index halves, until it is 0: no span to overflow.
+    std::uint64_t last = bin_ps ? end_ps / bin_ps : 0;
+    while (last > 0) {
+        last /= 2;
         const std::vector<Row>& prev = levels.back();
         std::vector<Row> next;
         for (const Row& r : prev) {   // sorted by (resource, bin): pairs are adjacent
@@ -115,7 +116,6 @@ inline void XueRecord::build_pyramid() {
             }
         }
         levels.push_back(std::move(next));
-        span *= 2;
     }
 }
 

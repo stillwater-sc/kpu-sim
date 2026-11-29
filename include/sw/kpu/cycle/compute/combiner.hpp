@@ -319,7 +319,7 @@ private:
         using VOp = StreamerCommand::Vector::Op;
         const VOp op = t.vector->op;
         const bool box = op == VOp::BoxH || op == VOp::BoxV;
-        const bool binary = op == VOp::Add || (box && (t.vector->before || t.vector->after));
+        const bool binary = (op == VOp::Add && !t.vector->b_is_a) || (box && (t.vector->before || t.vector->after));
         for (std::size_t side = 0; side < (binary ? 2u : 1u); ++side) {
             Link<VectorRow>* in = vector_in_[side];
             if (!in) throw std::logic_error(where(now) + ": a vector tile, and no L1 vector buffer connected");
@@ -365,6 +365,7 @@ private:
                 a = word(vrows_[0][row], j);
             std::uint32_t v = t.merge ? plus(t.vector->fp32, word(*partial_[row], j), a) : a;
             if (binary) v = plus(t.vector->fp32, v, word(vrows_[1][row], j));
+            else if (t.vector->b_is_a) v = plus(t.vector->fp32, v, a);   // + A again: A + A, or (partial + A) + A
             if (!t.merge) {   // an overwrite's epilogue, as the array's: bias[j], then ReLU (int32)
                 std::int64_t e = static_cast<std::int32_t>(v);
                 if (!t.epilogue.bias.empty()) e += t.epilogue.bias[j];
