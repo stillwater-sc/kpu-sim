@@ -34,6 +34,9 @@ struct MachineTransaction {
     std::optional<std::uint64_t> tile;  // the tile it moved or made (a DMA Store's: not named; none)
     std::optional<std::uint32_t> node;  // the mesh node it ran at, when it ran at one
     Picoseconds from = 0, to = 0;
+    // What a join to the program needs (dflow_level2_from_run): a DMA's engine; a send's side, and its
+    // neighbour (none: to an engine); a Streamer's or Combiner's command.
+    std::optional<std::uint32_t> engine, side, to_node, command;
 };
 
 inline std::vector<MachineTransaction> machine_transactions(DmmMachine& m, const DmmProgram& p) {
@@ -44,9 +47,10 @@ inline std::vector<MachineTransaction> machine_transactions(DmmMachine& m, const
         return std::pair<Picoseconds, Picoseconds>{d.edge(started), completed ? d.edge(*completed + 1) : end};
     };
     const auto add = [&](const Component& x, std::string kind, std::optional<std::uint64_t> tile,
-                         std::optional<std::uint32_t> node, Cycle started, std::optional<Cycle> completed) {
+                         std::optional<std::uint32_t> node, Cycle started, std::optional<Cycle> completed) -> MachineTransaction& {
         const auto [from, to] = span(x, started, completed);
-        out.push_back({x.block(), std::move(kind), tile, node, from, to});
+        out.push_back({x.block(), std::move(kind), tile, node, from, to, std::nullopt, std::nullopt, std::nullopt, std::nullopt});
+        return out.back();
     };
     for (std::uint32_t e = 0; e < p.engines.size(); ++e) {
         const DmaEngine& dma = m.engine(e);
@@ -60,7 +64,8 @@ inline std::vector<MachineTransaction> machine_transactions(DmmMachine& m, const
             const std::optional<std::uint64_t> tile =
                 load ? std::optional<std::uint64_t>(eng.flow.loads.at(load_of[s.ticket]).tile) : std::nullopt;
             add(dma, load ? "DMA_LOAD" : a.kind == L3Action::Kind::Store ? "DMA_STORE" : "DMA_FILL", tile,
-                load ? std::optional<std::uint32_t>(eng.flow.node) : std::nullopt, s.started, s.completed);
+                load ? std::optional<std::uint32_t>(eng.flow.node) : std::nullopt, s.started, s.completed)
+                .engine = e;
         }
     }
     for (std::uint32_t n = 0; n < p.nodes.size(); ++n) {
@@ -70,7 +75,9 @@ inline std::vector<MachineTransaction> machine_transactions(DmmMachine& m, const
             const SendMover& tx = node.tx(side);
             for (const SendMover::Span& s : tx.spans()) {
                 const SendMover::Send& send = tx.program().at(s.send);
-                add(tx, send.to_engine ? "STORE_PUSH" : "MESH_PUSH", send.tile, n, s.started, s.completed);
+                MachineTransaction& t = add(tx, send.to_engine ? "STORE_PUSH" : "MESH_PUSH", send.tile, n, s.started, s.completed);
+                t.side = side;
+                if (!send.to_engine) t.to_node = send.to_node;
             }
             for (const ReceivePort::Span& s : node.rx(side).spans())
                 add(node.rx(side), "MESH_RECV", s.tile, n, s.started, s.completed);
@@ -84,12 +91,14 @@ inline std::vector<MachineTransaction> machine_transactions(DmmMachine& m, const
             for (std::size_t c = 0; c < st->records().size() && c < np.commands.size(); ++c) {
                 const auto& r = st->records()[c];
                 if (!r.completed && r.accepted == 0) continue;   // never fired
-                add(*st, np.commands[c].vector ? "VECTOR" : "STREAM", std::uint64_t(np.commands[c].a.tile.ti), n, r.accepted, r.completed);
+                add(*st, np.commands[c].vector ? "VECTOR" : "STREAM", std::uint64_t(np.commands[c].a.tile.ti), n, r.accepted, r.completed)
+                    .command = static_cast<std::uint32_t>(c);
             }
         if (const Combiner* cb = node.combiner())
             for (const Combiner::Record& r : cb->records()) {
                 if (r.rows.empty() || r.command >= np.commands.size() || !np.commands[r.command].result) continue;
-                add(*cb, "RESULT", std::uint64_t(np.commands[r.command].result->tile.ti), n, r.rows.front(), r.result);
+                add(*cb, "RESULT", std::uint64_t(np.commands[r.command].result->tile.ti), n, r.rows.front(), r.result)
+                    .command = r.command;
             }
     }
     return out;
