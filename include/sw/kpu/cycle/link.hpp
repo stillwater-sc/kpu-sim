@@ -57,6 +57,8 @@
 
 namespace sw::kpu::cycle {
 
+class Component;
+
 // One beat of data: real bytes at an address, and what they belong to.
 struct Beat {
     std::uint64_t id = 0;               // unique per source, for tracing and loss/duplication checks
@@ -83,6 +85,13 @@ public:
     LinkBase& operator=(const LinkBase&) = delete;
 
     [[nodiscard]] const std::string& name() const { return name_; }
+    // Its sender and receiver, which the simulator records as it builds the link.
+    void set_ends(const Component* from, const Component* to) {
+        from_ = from;
+        to_ = to;
+    }
+    [[nodiscard]] const Component* from() const { return from_; }
+    [[nodiscard]] const Component* to() const { return to_; }
     [[nodiscard]] const Domain& domain() const { return *domain_; }        // the sender's: the link's cycles
     [[nodiscard]] const Domain& rx_domain() const { return *rx_; }         // the receiver's
     [[nodiscard]] bool crossing() const { return rx_ != domain_; }
@@ -206,6 +215,8 @@ protected:
 
 private:
     std::string name_;
+    const Component* from_ = nullptr;
+    const Component* to_ = nullptr;
     const Domain* domain_;
     const Domain* rx_;                  // the receiver's domain: domain_ but for a crossing
     std::size_t capacity_;

@@ -915,6 +915,58 @@ std::string floorplan_to_json(const SocFloorplan& fp) {
     return root.dump(1) + "\n";
 }
 
+std::string structure_with_blocks(const std::string& record, const std::vector<StructureBlock>& blocks,
+                                  const std::string& note_key, const std::string& note) {
+    json rec;
+    try {
+        rec = json::parse(record);
+    } catch (const json::exception& e) {
+        throw FloorplanError(std::string("structure: the record is not JSON: ") + e.what());
+    }
+    if (!rec.contains("blocks") || !rec["blocks"].is_array()) throw FloorplanError("structure: the record has no blocks");
+    std::set<std::string> ids;
+    try {
+        for (const json& b : rec["blocks"]) ids.insert(b.value("id", std::string{}));
+    } catch (const json::exception& e) {
+        throw FloorplanError(std::string("structure: a block's id is not a string: ") + e.what());
+    }
+    for (const StructureBlock& b : blocks) {
+        if (ids.count(b.id)) throw FloorplanError("structure: block " + b.id + " is already in the record");
+        if (!ids.count(b.parent))
+            throw FloorplanError("structure: block " + b.id + "'s parent " + b.parent + " is not in the record");
+        json o = json::object();
+        o["id"] = b.id;
+        o["kind"] = b.kind;
+        o["parent"] = b.parent;
+        if (!b.label.empty()) o["label"] = b.label;
+        if (!b.clock_domain.empty()) o["clock_domain"] = b.clock_domain;
+        if (!b.notes.empty()) o["notes"] = b.notes;
+        rec["blocks"].push_back(std::move(o));
+        ids.insert(b.id);
+    }
+    rec["provenance"]["details"][note_key] = note;
+    return rec.dump(2);
+}
+
+std::vector<StructureBlock> structure_blocks(const std::string& record) {
+    json rec;
+    try {
+        rec = json::parse(record);
+    } catch (const json::exception& e) {
+        throw FloorplanError(std::string("structure: the record is not JSON: ") + e.what());
+    }
+    std::vector<StructureBlock> out;
+    try {
+        for (const json& b : rec.value("blocks", json::array()))
+            out.push_back({b.value("id", std::string{}), b.value("kind", std::string{}), b.value("parent", std::string{}),
+                           b.value("label", std::string{}), b.value("clock_domain", std::string{}),
+                           b.value("notes", std::string{})});
+    } catch (const json::exception& e) {
+        throw FloorplanError(std::string("structure: a block's field is not a string: ") + e.what());
+    }
+    return out;
+}
+
 std::string floorplan_to_structure(const SocFloorplan& fp) {
     constexpr double mm = 1e-3;                               // um -> mm
     // The floorplan is drawn from the top-left (SVG); the record's origin is the die's lower-left

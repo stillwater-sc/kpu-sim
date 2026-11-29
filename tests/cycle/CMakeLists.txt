@@ -114,6 +114,27 @@ set_target_properties(test_cycle_run_distributed PROPERTIES FOLDER "Tests/Cycle"
 add_test(NAME test_cycle_run_distributed COMMAND test_cycle_run_distributed)
 set_tests_properties(test_cycle_run_distributed PROPERTIES LABELS "cycle;dmm;run;v0.10")
 
+# The debug views' blocks (docs/plans/debug-server-hierarchy-views.md, step 1): every component and
+# link names a block, and the run's record checks clean.
+add_executable(test_cycle_machine_structure test_cycle_machine_structure.cpp)
+target_link_libraries(test_cycle_machine_structure PRIVATE Catch2::Catch2WithMain kpu_memory_components kpu_program)
+target_include_directories(test_cycle_machine_structure PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_compile_definitions(test_cycle_machine_structure PRIVATE KPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+                           KPU_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+kpu_set_target_options(test_cycle_machine_structure)
+set_target_properties(test_cycle_machine_structure PROPERTIES FOLDER "Tests/Cycle")
+add_test(NAME test_cycle_machine_structure COMMAND test_cycle_machine_structure)
+set_tests_properties(test_cycle_machine_structure PROPERTIES LABELS "cycle;dmm;structure;v0.10"
+                     FIXTURES_SETUP machine_structure)
+find_program(KPU_PYTHON3 NAMES python3 python)
+if(KPU_PYTHON3)
+    add_test(NAME structure_check_machine_dmm2x2
+        COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/structure_check.py
+                ${CMAKE_CURRENT_BINARY_DIR}/dmm2x2_machine.structure.json)
+    set_tests_properties(structure_check_machine_dmm2x2 PROPERTIES LABELS "cycle;dmm;structure;v0.10"
+                         FIXTURES_REQUIRED machine_structure)
+endif()
+
 add_executable(test_cycle_streamer test_cycle_streamer.cpp)
 target_link_libraries(test_cycle_streamer PRIVATE Catch2::Catch2WithMain)
 target_include_directories(test_cycle_streamer PRIVATE ${CMAKE_SOURCE_DIR}/include)

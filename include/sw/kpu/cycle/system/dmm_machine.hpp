@@ -128,6 +128,14 @@ public:
             sim_, *mc_, "periphery.credit", L->stops(), PeripheryRing<MeshCredit>::Config{queue, true},
             [map, per](const MeshCredit& c) { return map->controller_stop(c.to / per); },
             [per](const MeshCredit& c) { return c.to % per; }, locals);
+        // The ring stops' blocks: under the edge port or the controller each stop serves.
+        for (std::uint32_t i = 0; i < L->stops().size(); ++i) {
+            const PeripheryStop& st = L->stops()[i];
+            const std::string at = d.name + (st.kind == PeripheryStop::Kind::EdgePort ? "/noc/port[" : "/mc[") +
+                                   std::to_string(st.of) + "]";
+            data_->stop(i).set_block(at + "/stop", "ring_stop");
+            credits_->stop(i).set_block(at + "/credit_stop", "ring_stop");
+        }
 
         // Each edge port: the one clock crossing of its flows, each way.
         for (const program::platform::EdgePort& e : L->edge_ports()) {
@@ -161,6 +169,11 @@ public:
                                             DmaEngine::Config{c.l3_slots, c.l3_slot_bytes, o.window, o.store_buffer_beats, o.window},
                                             eng.program);
             auto& port = sim_.add<DmaPort>(n + ".port", *mc_, eng.flow, eng.program);
+            // Engine e is controller e / per's engine e % per (run_distributed.hpp's numbering).
+            const std::string eb = d.name + "/mc[" + std::to_string(e / per_) + "]/dma[" + std::to_string(e % per_) + "]";
+            dma.set_block(eb, "dma_engine");
+            ch.set_block(eb + "/channel", "dram_channel");
+            port.set_block(eb + "/port", "dma_port");
             auto& req = sim_.crossing<DramRequest>(n + "->lpddr5", dma, ch, 4);
             auto& rsp = sim_.crossing<DramResponse>("lpddr5->" + n, ch, dma, 4);
             auto& loads = sim_.link<L3Beat>(n + "->port", dma, port, 2);

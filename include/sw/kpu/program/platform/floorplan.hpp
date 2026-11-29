@@ -153,6 +153,20 @@ std::string floorplan_to_json(const SocFloorplan& fp);
 // block (CTest structure_native_t4); only the provenance differs. Throws FloorplanError when a block
 // is named `<device>/die`, the id the record gives the die root.
 std::string floorplan_to_structure(const SocFloorplan& fp);
+
+// A block of a structure record, as the cycle core adds them to a run's record and reads them back
+// (docs/plans/debug-server-hierarchy-views.md §3.1). Unplaced: no rect.
+struct StructureBlock {
+    std::string id, kind, parent, label, clock_domain, notes;
+};
+// `record` (a structure record's JSON text) with `blocks` appended, in order, and a note of them in
+// its provenance's details (`details[note_key] = note`). Throws FloorplanError if an id is already in
+// the record, or a parent is in neither the record nor the blocks before it.
+std::string structure_with_blocks(const std::string& record, const std::vector<StructureBlock>& blocks,
+                                  const std::string& note_key, const std::string& note);
+// A structure record's blocks (id, kind, parent and label; rects are not read). Throws FloorplanError
+// on malformed text.
+std::vector<StructureBlock> structure_blocks(const std::string& record);
 // Parses and VALIDATES; throws FloorplanError on malformed text or a floorplan that does
 // not match the deployment.
 SocFloorplan floorplan_from_json(const std::string& text, const DeploymentSpec& spec);

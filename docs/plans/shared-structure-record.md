@@ -146,6 +146,15 @@ The KPU model's kinds. A producer maps its own onto them and keeps its own in `n
 | `dram_phy`, `io` | The periphery | `memory_phy`, `io_ring` | `dram_phy`, `io` |
 | `control`, `host_bridge` | SoC control | `control`, `host_bridge` | |
 | `cpu`, `cpu_hart`, `cpu_sram`, `descriptor_ring`, `completion_ring` | The host side | | the same |
+| `receive_port`, `mover_port`, `l2` | An L3 tile's receive port (one per side) and its port for a feed or drain mover; the compute tile's L2 as one unit (its ports and concurrency manager; the banks are its `l2_bank` siblings) | | the cycle core's run record |
+| `streamer`, `pe_array`, `combiner` | The compute tile's Streamer, PE array and Combiner | | the cycle core's run record |
+| `dram_channel`, `dma_port`, `ring_stop` | A DMA engine's LPDDR5 channel and its port onto the periphery; a stop of the periphery's data or credit ring | | the cycle core's run record |
+| `link` | A link between two blocks, under its sender's block (`<sender>/link[<name>]`) | | the cycle core's run record |
+
+The last four rows are the cycle core's (`cycle/system/machine_structure.hpp`,
+`debug-server-hierarchy-views.md` §3.1). A run adds them unplaced, with no `rect`, to the floorplan's
+record, so every component and link the run counts has a block, and the debug server's views key
+their rows by it.
 
 ## 4. Invariants (the checker)
 
