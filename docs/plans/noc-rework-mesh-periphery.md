@@ -277,9 +277,15 @@ until the last step.
      `run_distributed` runs the machine and checks every slot L-B leaves holding a tile, L3 and L2, and
      every stored tile, word for word. P5 runs on 1×1, 2×2 and 4×4, and a hand-written round trip
      goes load → feed → drain → store.
-   - **5b, the calls.** The compute tile (Streamer, array, Combiner) joins the node. The tile functions
-     come in turn: P6's add, then P1's GEMM and the rest of the nine. Gathers and scatters, and operands
-     that are not 32-bit words, come here too.
+   - **5b, the calls.** The compute tile (Streamer, array, Combiner) joins the node.
+     - **First, P1's GEMM:** the PE array's own function, int8 × int8 → int32, a chain over K in the array.
+       It runs on the 2×2 and 4×4 decks. On the 1×1 deck one node interleaves its chains, which needs the
+       Combiner's merge into L2 (not built at L-CA): refused.
+     - **Then the other tile functions,** on a vector engine (direction proposed by the user, 2026-11-28,
+       details open): the Streamer reads the operands' rows into an L1 buffer that feeds the Combiner
+       instead of the array, and the Combiner computes the function and writes the result into L2. The
+       L2 protocol (Feeds, Results) is unchanged. Before it: the Combiner's merge into L2.
+     - Gathers and scatters, and an engine with two receive channels, come later.
 
    Each class gets a CTest and `kpu-csp-check --distributed --cycle`.
 6. **Trace.** The new hops go into `mflow_recorder.hpp` and `mflow_check.py`'s new checks, with a

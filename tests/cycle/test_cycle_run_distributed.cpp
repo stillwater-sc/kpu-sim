@@ -7,7 +7,9 @@
 //   - a round trip by hand: load, feed into L2, drain back to L3, push out of an edge port, store;
 //     DRAM holds L-B's tile, and the L3 and L2 residencies are freed as their reads say;
 //   - a run is the same twice;
-//   - the refusals: a call (step 5b), and a program the checker refuses.
+//   - P1's GEMM (step 5b), int8 x int8 -> int32 on each node's PE array, on the 2x2 and 4x4 decks (the
+//     1x1's one node interleaves its chains, an L2 accumulator merge L-CA does not do yet: refused);
+//   - the refusals: a tile function L-CA has no unit for, and a program the checker refuses.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -20,6 +22,7 @@
 #include <sw/kpu/cycle/system/run_distributed.hpp>
 #include <sw/kpu/program/csp/gen/distributed_broadcast.hpp>
 #include <sw/kpu/program/csp/gen/distributed_elementwise.hpp>
+#include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
@@ -55,6 +58,17 @@ TEST_CASE("run_distributed: P5's broadcast leaves every node's L2 holding the ve
     REQUIRE(r.ok);
     CHECK(r.mismatches.empty());
     CHECK(r.kpu_cycles > 0);
+}
+
+TEST_CASE("run_distributed: P1's GEMM on every node's PE array gives L-B's C, word for word", "[cycle][dmm][run][gemm]") {
+    const auto [name, n] = GENERATE(std::make_pair(std::string("kpu_dmm_2x2.json"), Dim{32}),
+                                    std::make_pair(std::string("kpu_dmm_4x4.json"), Dim{64}));
+    CAPTURE(name, n);
+    const DeviceSpecification d = deck(name);
+    const dist::DistributedProgram p = dist::gen::generate_distributed_gemm({n, n, n, 16}, d);
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 7));
+    INFO(report(r));
+    REQUIRE(r.ok);
 }
 
 namespace {
@@ -177,10 +191,10 @@ TEST_CASE("run_distributed: the same program twice gives the same run", "[cycle]
 
 TEST_CASE("run_distributed: the refusals", "[cycle][dmm][run]") {
     const DeviceSpecification d = deck("kpu_dmm_1x1.json");
-    // A call needs the compute tile (step 5b): refused before anything runs, naming it.
+    // A tile function the compute tile has no unit for yet: refused before anything runs, naming it.
     const dist::DistributedProgram add = dist::gen::generate_distributed_add({16, 16, 16}, d);
     CHECK_THROWS_WITH(run_distributed(add, d, dist::distributed_inputs(add, 1)),
-                      ContainsSubstring("a call (add): the compute tile joins the node in step 5b"));
+                      ContainsSubstring("a call (add): L-CA's compute tile runs the PE array's int8 GEMM"));
     // An unknown tile function is refused as unsupported, before L-B would run (and refuse) it.
     dist::DistributedProgram odd = add;
     for (auto& x : odd.actions)
@@ -204,6 +218,11 @@ TEST_CASE("run_distributed: the refusals", "[cycle][dmm][run]") {
     const DistributedRun ok = run_distributed(trip, wide, dist::distributed_inputs(trip, 1));
     INFO(report(ok));
     CHECK(ok.ok);
+    // P1 on the 1x1: its one node opens four results and accumulates into them in turn, which needs an
+    // L2 accumulator's merge; the array accumulates one chain at a time.
+    const dist::DistributedProgram gemm1 = dist::gen::generate_distributed_gemm({32, 32, 32, 16}, d);
+    CHECK_THROWS_WITH(run_distributed(gemm1, d, dist::distributed_inputs(gemm1, 1)),
+                      ContainsSubstring("while the array accumulates another chain"));
     // A program the checker refuses is reported, not run.
     dist::DistributedProgram bad = dist::lang::parse_distributed(kRoundTrip);
     bad.channels[0].slots = {99};
