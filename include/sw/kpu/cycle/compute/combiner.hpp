@@ -122,9 +122,10 @@ public:
         merge_staged_ = &staged;
     }
     // The L1 vector buffer's two lanes, from the Streamer (#618): the vector commands' A and B rows.
-    void connect_vector(Link<VectorRow>& a, Link<VectorRow>& b) {
+    void connect_vector(Link<VectorRow>& a, Link<VectorRow>& b, Link<VectorRow>* c = nullptr) {
         vector_in_[0] = &a;
         vector_in_[1] = &b;
+        vector_in_[2] = c;
     }
     // north: one link per column, from the array; writes: the result rows into the L2.
     void connect(std::vector<Link<ArrayResult>*> north, Link<L2RowWrite>& writes) {
@@ -320,13 +321,14 @@ private:
         const VOp op = t.vector->op;
         const bool box = op == VOp::BoxH || op == VOp::BoxV;
         const bool binary = (op == VOp::Add && !t.vector->b_is_a) || (box && (t.vector->before || t.vector->after));
-        for (std::size_t side = 0; side < (binary ? 2u : 1u); ++side) {
+        const bool both = box && t.vector->before && t.vector->after;   // B before the centre, C after
+        for (std::size_t side = 0; side < (both ? 3u : binary ? 2u : 1u); ++side) {
             Link<VectorRow>* in = vector_in_[side];
             if (!in) throw std::logic_error(where(now) + ": a vector tile, and no L1 vector buffer connected");
             while (in->can_pop(now) && in->peek(now).command == t.command) {
                 VectorRow r = in->pop(now);
                 // A vertical halo's one row comes as row 0 of its lane, whichever row of its tile it is.
-                if (op == VOp::BoxV && side == 1) r.row = 0;
+                if (op == VOp::BoxV && side >= 1) r.row = 0;
                 if (r.row >= t.rows || vrows_[side].count(r.row))
                     throw std::logic_error(where(now) + ": vector row " + std::to_string(r.row) + " of command " +
                                            std::to_string(t.command) + ", twice or past its tile");
@@ -338,9 +340,9 @@ private:
         const std::uint32_t row = static_cast<std::uint32_t>(rec.rows.size());
         if (op == VOp::BoxV) {   // row r needs the centre's rows r - 1, r and r + 1 (the line buffer), and the halo
             if (!vrows_[0].count(row) || (row + 1 < t.rows && !vrows_[0].count(row + 1)) ||
-                (binary && !vrows_[1].count(0)))
+                (binary && !vrows_[1].count(0)) || (both && !vrows_[2].count(0)))
                 return;
-        } else if (!vrows_[0].count(row) || (binary && !vrows_[1].count(row))) {
+        } else if (!vrows_[0].count(row) || (binary && !vrows_[1].count(row)) || (both && !vrows_[2].count(row))) {
             return;
         }
         if (t.merge && !(stage_ == head_ && partial_in_ == t.rows)) return;
@@ -350,7 +352,10 @@ private:
             write_vector_row(now, t, row, std::move(bytes), moved);
             // The line buffer keeps the rows the next output still needs.
             if (op == VOp::BoxV && row > 0) vrows_[0].erase(row - 1);
-            if (op == VOp::BoxH) vrows_[1].erase(row);
+            if (op == VOp::BoxH) {
+                vrows_[1].erase(row);
+                vrows_[2].erase(row);
+            }
             return;
         }
         const bool rowsum = t.vector->op == StreamerCommand::Vector::Op::Rowsum;
@@ -385,14 +390,17 @@ private:
         using VOp = StreamerCommand::Vector::Op;
         const bool h = t.vector->op == VOp::BoxH, before = t.vector->before, after = t.vector->after;
         const auto& c = vrows_[0][row];
+        // The halos' lanes: one halo on B, before or after; both, before on B and after on C.
+        auto& lo_halo = vrows_[1];
+        auto& hi_halo = before && after ? vrows_[2] : vrows_[1];
         for (std::uint32_t j = 0; j < t.cols; ++j) {
             std::uint32_t lo = 0, hi = 0;
             if (h) {
-                lo = j > 0 ? word(c, j - 1) : before ? word(vrows_[1][row], t.cols - 1) : 0;
-                hi = j + 1 < t.cols ? word(c, j + 1) : after ? word(vrows_[1][row], 0) : 0;
+                lo = j > 0 ? word(c, j - 1) : before ? word(lo_halo[row], t.cols - 1) : 0;
+                hi = j + 1 < t.cols ? word(c, j + 1) : after ? word(hi_halo[row], 0) : 0;
             } else {
-                lo = row > 0 ? word(vrows_[0][row - 1], j) : before ? word(vrows_[1][0], j) : 0;
-                hi = row + 1 < t.rows ? word(vrows_[0][row + 1], j) : after ? word(vrows_[1][0], j) : 0;
+                lo = row > 0 ? word(vrows_[0][row - 1], j) : before ? word(lo_halo[0], j) : 0;
+                hi = row + 1 < t.rows ? word(vrows_[0][row + 1], j) : after ? word(hi_halo[0], j) : 0;
             }
             const std::uint32_t v = plus(t.vector->fp32, plus(t.vector->fp32, lo, word(c, j)), hi);
             for (std::uint32_t k = 0; k < 4; ++k) bytes[std::size_t(j) * 4 + k] = static_cast<std::uint8_t>(v >> (8 * k));
@@ -413,6 +421,7 @@ private:
             const bool merged = t.merge;
             vrows_[0].clear();
             vrows_[1].clear();
+            vrows_[2].clear();
             ++head_;
             if (merged) start_partial();
         }
@@ -444,6 +453,7 @@ private:
         dropped_ = 0;
         vrows_[0].clear();
         vrows_[1].clear();
+        vrows_[2].clear();
         start_partial();
     }
 
@@ -460,8 +470,8 @@ private:
     Link<L2RowWrite>* writes_ = nullptr;
     Link<L2RowRead>* merge_reads_ = nullptr;
     Link<L2RowData>* merge_data_ = nullptr;
-    Link<VectorRow>* vector_in_[2] = {nullptr, nullptr};
-    std::map<std::uint32_t, std::vector<std::uint8_t>> vrows_[2];   // the head vector tile's rows, by row
+    Link<VectorRow>* vector_in_[3] = {nullptr, nullptr, nullptr};   // the L1 vector buffer's lanes A, B, C
+    std::map<std::uint32_t, std::vector<std::uint8_t>> vrows_[3];   // the head vector tile's rows, by row
     Link<SlotCredit>* merge_staged_ = nullptr;
     std::size_t stage_ = 0;            // the merge whose partial is staged (or being staged)
     bool token_sent_ = false;
