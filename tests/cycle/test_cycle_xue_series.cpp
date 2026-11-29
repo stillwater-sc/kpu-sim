@@ -271,6 +271,50 @@ TEST_CASE("XUE state runs: each component's runs tile its cycles, by state and c
     std::filesystem::remove_all(dir);
 }
 
+TEST_CASE("XUE state runs: a recorder without states leaves another's cycle hook; a malformed run is refused",
+          "[cycle][xue]") {
+    // CodeRabbit on #672.
+    Simulator sim;
+    Domain& a = sim.add_domain(Domain::from_ghz("a", 1.0));
+    sim.add<Ticker>("ta", a);
+    sim.set_deadlock_window(0);
+    std::size_t seen = 0;
+    sim.set_cycle_hook([&](const Component&, State, Stall, Picoseconds, Picoseconds) { ++seen; });
+    {
+        XueRecorder x(sim, 1000);   // no states: the cycle hook is not its own
+        while (sim.now() < 5000) sim.step();
+        (void)x.finish();
+    }
+    REQUIRE(sim.has_cycle_hook());
+    const std::size_t before = seen;
+    sim.step();
+    CHECK(seen > before);   // the observer still gets its cycles
+
+    // A state run the reader must refuse: a state outside idle, busy and stalled.
+    Simulator s2;
+    Domain& b = s2.add_domain(Domain::from_ghz("b", 1.0));
+    s2.add<Ticker>("tb", b);
+    s2.set_deadlock_window(0);
+    XueRecorder y(s2, 1000, XueRecorder::Options{true});
+    while (s2.now() < 5000) s2.step();
+    const rec::XueRecord r = y.finish();
+    const std::string dir = (std::filesystem::temp_directory_path() / "kpu_xue_badstate").string();
+    std::filesystem::remove_all(dir);
+    rec::write_xue(r, dir);
+    std::ifstream in(dir + "/manifest.json");
+    const std::string m((std::istreambuf_iterator<char>(in)), {});
+    const auto t = m.find("\"name\": \"state\"");
+    REQUIRE(t != std::string::npos);
+    const auto off = m.find("\"offset\": ", t);
+    const std::size_t at = std::stoull(m.substr(off + 10));
+    std::fstream f(dir + "/states.bin", std::ios::in | std::ios::out | std::ios::binary);
+    f.seekp(static_cast<std::streamoff>(at));
+    f.put(static_cast<char>(255));
+    f.close();
+    CHECK_THROWS_WITH(rec::read_xue(dir), ContainsSubstring("is malformed (state 255"));
+    std::filesystem::remove_all(dir);
+}
+
 TEST_CASE("XUE state runs: a window keeps exactly the cycles that start in it", "[cycle][xue]") {
     Simulator sim;
     Domain& a = sim.add_domain(Domain::from_ghz("a", 1.0));
