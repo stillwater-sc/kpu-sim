@@ -753,3 +753,40 @@ TEST_CASE("Gather and scatter: the row maps it refuses", "[cycle][l3][dma][gathe
     a.bytes = 128;
     CHECK_THROWS_WITH(L3DmaRig(L3Program{a, l3_release(0)}, {}), ContainsSubstring("4 rows of 64 bytes for a tile of 128"));
 }
+
+TEST_CASE("A Store passes a Load waiting for its credit, but not one that will read the bytes it writes",
+          "[cycle][l3][dma]") {
+    // docs/plans/dma-gather-scatter.md, step 3. Slot 0's second Load (of B) waits for slot 0's Release,
+    // which follows the Store of its first tile. Slot 1's Store is reached meanwhile.
+    constexpr std::uint64_t X = kIn, A = kIn + 0x1000, B = kIn + 0x2000, S = kOut, T = kOut + 0x1000, U = kOut + 0x2000;
+    SECTION("a Store to other bytes starts past the waiting Load") {
+        const L3Program p = {l3_load(1, X, 256), l3_load(0, A, 256), l3_store(0, S, 256), l3_release(0),
+                             l3_load(0, B, 256), l3_store(1, U, 256), l3_release(1), l3_store(0, T, 256), l3_release(0)};
+        L3DmaRig r(p, {});
+        r.channel.preload(X, tile_bytes(1, 256));
+        r.channel.preload(A, tile_bytes(2, 256));
+        r.channel.preload(B, tile_bytes(3, 256));
+        REQUIRE(r.sim.run_until_idle(kLimit));
+        CHECK(r.channel.peek(U, 256) == tile_bytes(1, 256));
+        CHECK(r.channel.peek(T, 256) == tile_bytes(3, 256));
+        // Slot 1's Store (ticket 5) started before slot 0's second Load (ticket 4).
+        std::map<std::uint64_t, Cycle> start;
+        for (const auto& sp : r.dma.spans()) start[sp.ticket] = sp.started;
+        CHECK(start.at(5) < start.at(4));
+    }
+    SECTION("a Store over bytes the waiting Load will read waits for it") {
+        // Slot 1's Store writes B, which slot 0's waiting Load has yet to read: passing it would make T X's.
+        const L3Program p = {l3_load(1, X, 256), l3_load(0, A, 256), l3_store(0, S, 256), l3_release(0),
+                             l3_load(0, B, 256), l3_store(1, B, 256), l3_release(1), l3_store(0, T, 256), l3_release(0)};
+        L3DmaRig r(p, {});
+        r.channel.preload(X, tile_bytes(1, 256));
+        r.channel.preload(A, tile_bytes(2, 256));
+        r.channel.preload(B, tile_bytes(3, 256));
+        REQUIRE(r.sim.run_until_idle(kLimit));
+        CHECK(r.channel.peek(T, 256) == tile_bytes(3, 256));   // B as it was
+        CHECK(r.channel.peek(B, 256) == tile_bytes(1, 256));   // then X over it
+        std::map<std::uint64_t, Cycle> start;
+        for (const auto& sp : r.dma.spans()) start[sp.ticket] = sp.started;
+        CHECK(start.at(5) > start.at(4));
+    }
+}

@@ -11,13 +11,18 @@
 //          last beat is pushed. The slot's credit comes back only when the tile's Release frees it.
 //   Fill   as a Load, but its beats come from the program, not DRAM: no burst, no window, only
 //          the slot's credit and the L3 link's (l3_program.hpp).
-//   Store  starts in the program's order, with no wait. The L3 tile ejects the slot's beats into
+//   Store  starts with no wait: in the program's order, but past Loads waiting for their credits
+//          (docs/plans/dma-gather-scatter.md §3.5), unless one of those Loads will read DRAM bytes the
+//          Store writes (a gather's: its table and indices), or an earlier Store has not started
+//          yet. A Store needs no credit, so none waits on one, and its staged beats always drain.
+//          The L3 tile ejects the slot's beats into
 //          the engine's STORE BUFFER (`store_buffer_beats` of them, popped only with room); each
 //          staged beat becomes a DRAM write, which leaves the buffer as it is sent. It completes
 //          when its last write is acknowledged.
 // The engine holds every slot's credit at the start but those whose first producer is the
 // BlockMover's Write (#548, the join: the BlockMover's Reads and Writes are not the engine's). A Load waiting for a credit holds the
-// commands after it (they start in order); commands already started keep going.
+// Loads and Fills after it (they start in order) and passes only Stores; commands already started keep going. The
+// started commands are kept in the program's order, so the order rules below read "earlier" as the program does.
 //
 // THE BURST WINDOWS. At most `window` reads and `write_window` writes are in flight. A read is in
 // flight from its request until its beat has been pushed to L3: its response is always taken off
@@ -264,22 +269,33 @@ public:
         }
         // 5. One burst: the oldest started command's next.
         if (send_burst(now, wait)) moved = true;
-        // 6. The next command, in the program's order.
-        if (next_ < commands_.size()) {
-            Command& c = commands_[next_];
-            const bool load = c.action.kind == L3Action::Kind::Load || c.action.kind == L3Action::Kind::Fill;
-            if (!load || held_[c.action.slot]) {
-                if (load) held_[c.action.slot] = false;
-                active_.push_back(next_);
-                spans_.push_back({c.ticket, now, std::nullopt});
-                c.span = spans_.size() - 1;
-                if (events_) events_->action_started(engine_, domain().edge(now), c.ticket, c.action);
-                counters().accept();
-                ++next_;
-                moved = true;
-            } else {
-                wait(DmaWait::SlotCredit);
+        // 6. The next command to start: the first not started, in the program's order, or a Store past
+        // Loads waiting for their credits (one a cycle).
+        std::optional<std::size_t> pick;
+        bool blocked = false;   // a Load ahead waits for its credit
+        for (std::size_t i = next_; i < commands_.size() && !pick; ++i) {
+            const Command& c = commands_[i];
+            if (c.started) continue;
+            if (c.action.kind == L3Action::Kind::Load || c.action.kind == L3Action::Kind::Fill) {
+                if (!blocked && held_[c.action.slot]) pick = i;
+                else blocked = true;   // it, and the Loads after it, wait; a Store may still pass
+                continue;
             }
+            if (!blocked || !read_before(i)) pick = i;
+            break;   // Stores keep their own order: none passes one that waits
+        }
+        if (blocked) wait(DmaWait::SlotCredit);
+        if (pick) {
+            Command& c = commands_[*pick];
+            if (c.action.kind != L3Action::Kind::Store) held_[c.action.slot] = false;
+            c.started = true;
+            active_.insert(std::upper_bound(active_.begin(), active_.end(), *pick), *pick);
+            spans_.push_back({c.ticket, now, std::nullopt});
+            c.span = spans_.size() - 1;
+            if (events_) events_->action_started(engine_, domain().edge(now), c.ticket, c.action);
+            counters().accept();
+            while (next_ < commands_.size() && commands_[next_].started) ++next_;
+            moved = true;
         }
 
         std::optional<Stall> stall;
@@ -347,6 +363,7 @@ private:
         std::size_t span = 0;
         // A gather's or scatter's indices: the bursts sent and landed, and each row's index.
         std::uint32_t index_sent = 0, index_done = 0;
+        bool started = false;
         std::vector<std::uint32_t> index;
         [[nodiscard]] std::uint32_t bursts() const { return action.bytes / kL3BeatBytes; }
         // The 64-byte bursts that cover the indices, from the one holding index[0].
@@ -408,6 +425,29 @@ private:
             const bool e_write = e.action.kind == L3Action::Kind::Store;
             if (!write && !e_write) continue;
             if (e.may_send_to(address)) return true;
+        }
+        return false;
+    }
+
+    // The DRAM bytes a command may touch, as the program says them: its range; a gather's or scatter's
+    // table, and a gather's indices too (its rows are run-time data). [from, to) pairs.
+    [[nodiscard]] static std::vector<std::pair<std::uint64_t, std::uint64_t>> footprint(const L3Action& a) {
+        if (!a.rows) return {{a.dram_address, a.dram_address + a.bytes}};
+        const L3RowMap& m = *a.rows;
+        return {{m.table, m.table + std::uint64_t(m.table_rows) * m.row_stride},
+                {m.index_address, m.index_address + 4ull * m.rows}};
+    }
+    // Whether a Load before Store i, not started yet, will read DRAM bytes the Store writes: the Store
+    // then waits for it (a Store never overwrites bytes an earlier Load has yet to read).
+    [[nodiscard]] bool read_before(std::size_t i) const {
+        auto writes = footprint(commands_[i].action);
+        if (commands_[i].action.rows) writes.pop_back();   // a scatter reads its indices, it does not write them
+        for (std::size_t j = next_; j < i; ++j) {
+            const Command& e = commands_[j];
+            if (e.started || e.action.kind != L3Action::Kind::Load) continue;   // a Fill reads no DRAM
+            for (const auto& [r0, r1] : footprint(e.action))
+                for (const auto& [w0, w1] : writes)
+                    if (r0 < w1 && w0 < r1) return true;
         }
         return false;
     }
@@ -541,6 +581,7 @@ private:
             c.sent_beats.assign(c.action.kind == L3Action::Kind::Store ? c.bursts() : 0, false);
             c.span = 0;
             c.index_sent = c.index_done = 0;
+            c.started = false;
             c.index.assign(c.action.rows ? c.action.rows->rows : 0, 0);
         }
         held_ = initial_;
@@ -561,7 +602,7 @@ private:
     std::unordered_map<std::size_t, std::size_t> by_ticket_;   // a Load's or Store's action -> its command
     std::vector<bool> held_;                                   // the slot credits it holds
     std::size_t next_ = 0;                                     // the next command to start
-    std::vector<std::size_t> active_;                          // started, not complete, in start order
+    std::vector<std::size_t> active_;                          // started, not complete, in the program's order
     std::deque<L3Beat> staged_;                                // the store buffer
     std::unordered_map<std::uint64_t, Burst> in_flight_;       // by DRAM request id
     struct Landed {
