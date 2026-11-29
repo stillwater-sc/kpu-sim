@@ -1,7 +1,7 @@
-# The DMA engine's gather and scatter, and its write-drain policy, at L-CA
+# The DMA engine's gather and scatter, its Store start, and the controller's write batching, at L-CA
 
 **Date:** 2026-11-29
-**Status:** Design (for the user's review: §7 lists the decisions it asks for)
+**Status:** Design, reviewed by the user 2026-11-29 (§7: the decisions)
 **Issue:** #618 (P4 at L-CA); P4's program form is #616's
 
 ## 1. Problem Statement
@@ -27,14 +27,29 @@ The cycle core's DMA engine (`cycle/memory/dma_engine.hpp`) cannot do this today
 
 The user's decision, 2026-11-29: **the DMA must be able to gather and scatter.**
 
-Also decided by the user, and on the same engine: **the write-drain policy** (§3.5). It replaces the
-store path's current rule, that a Store waits behind every Load before it. That rule is the stall
-CodeRabbit found twice on #663, and the planner refuses the stalling orders for now.
+**Two more changes, apart from P4, that this plan carries** (the user's review, 2026-11-29):
+
+- **The DMA engine's Store start.** The engine starts its commands in program order, and a Load
+  waits for its L3 slot's credit, so a Store, which needs no credit, waits behind it. The Store's
+  beats reach the engine's store buffer early, but they are written only once the Store starts. When
+  the Load's credit comes back only after those beats drain, nothing moves: the deadlock CodeRabbit
+  found twice on #663 (multi-sender Stores, not gather or scatter). The planner refuses those orders
+  for now. The fix is the engine's command-start rule (§3.5).
+- **The memory controller's write batching.** An LPDDR5 data bus pays a turnaround (tRTW, tWTR)
+  each time it switches between reads and writes, so writes are batched. **That is the memory
+  controller's job, not the DMA engine's** (the user): reads have priority until 4 or more writes are
+  pending, or until the read queue has been empty for N clocks, with N programmable in 4 bits (§3.6).
+  It is not the deadlock's fix; it is the channel's scheduling.
 
 ## 2. Architecture
 
 ```
              DRAM (one LPDDR5 channel per engine)
+               ▲                      │
+ ┌─────────────┴──────────────────────┴───────────────────────────────┐
+ │ LPDDR5 controller: FR-FCFS within a mode; READ mode until ≥ 4      │
+ │ writes pending or no read for N clocks, then WRITE mode (§3.6)     │
+ └─────────────┬──────────────────────┬───────────────────────────────┘
                ▲  requests            │ responses
                │                      ▼
  ┌─────────────┴──────────────────────────────────────────────────────┐
@@ -46,11 +61,10 @@ CodeRabbit found twice on #663, and the planner refuses the stalling orders for 
  │    Store  ─────────────────────────────┐                         │ │
  │    Store scatter ─► INDEX FETCH ──► index buffer ──► ROW WRITES ┐│ │
  │                                                                 ││ │
- │  ┌─────────────────────── burst arbiter ───────────────────────┐││ │
- │  │ reads (Loads' and index fetches') first, until              │◄┘│ │
- │  │   ≥ 4 writes are pending, or no read for N clocks (§3.5);   │◄─┘ │
- │  │ then writes, until none are pending                         │    │
- │  └─────────────────────────────────────────────────────────────┘    │
+ │                                                                 ││ │
+ │  burst issue: the oldest started command's next burst, in       ◄┘│ │
+ │  address order (§3.3); a Store starts past a Load waiting for    ◄─┘ │
+ │  its credit (§3.5)                                                  │
  │        ▲ staged Store beats (store buffer)    │ Load beats          │
  └────────┼──────────────────────────────────────┼─────────────────────┘
           │                                      ▼
@@ -151,42 +165,51 @@ landed. So:
 - G and Z are `temp`, so they have no DRAM image. The checks compare W, the slots and the stores
   with L-B's.
 
-### 3.5 The write-drain policy (the user's, 2026-11-29)
-
-An LPDDR5 data bus pays a turnaround bubble each time it switches from reads to writes or back
-(tWTR, tRTW). It is customary to batch writes:
-
-```
-reads have priority                                       (READ mode)
-  switch to WRITE mode when  pending writes >= 4
-                         or  no read has been waiting for N clocks   (N: 4 bits, programmable)
-writes have priority until no write is pending            (WRITE mode, §7 Q5)
-  then back to READ mode
-```
-
-- **Where it lives:** the DMA engine's burst arbiter (step 5 in `send_burst`). Each engine owns its
-  own channel, so the engine is the one requester whose order the channel sees. The LPDDR5
-  controller's FR-FCFS then reorders within the batch it is given.
-- **Configuration:** the threshold and N are fields of `DmaEngine::Config`, and of the deck's
-  `memory.dma`: `write_batch` (default 4) and `read_idle_clocks` (default 0, 4 bits).
-- **What it changes about Stores.** A Store needs no credit, so it **starts as soon as it is
-  reached, past a Load waiting for its slot credit.** Its staged beats are then writes the arbiter can
-  send.
-  - This is the engine-side fix for #663's stall.
-  - The planner's two refusals added on #663 come out: a Load after a Store with two or more senders,
-    and a Load into a slot pushed to an engine.
-  - The WAR rule (§3.3: a Store never overwrites bytes an earlier Load has yet to read) now also
-    covers **earlier Loads not yet started**. A Store whose bytes an unstarted Load will read waits
-    for it, as P9's inout tile needs.
+### 3.5 The DMA engine's Store start
 
 ```cpp
-// WRONG: a Store starts only when every command before it has, so a credit-waiting Load holds it,
-// and with it every beat in the store buffer (the #663 stall).
+// WRONG: a Store starts only when every command before it has, so a Load waiting for its slot
+// credit holds it, and with it every beat in the store buffer (the #663 deadlock).
 if (next_ < commands_.size() && can_start(commands_[next_])) start(next_++);
 
-// CORRECT: commands start in order, except that a Store passes a Load waiting for its credit.
-// Address order is still kept, by ordered_after(), over started and unstarted commands alike.
+// CORRECT: commands start in order, except that a Store, which needs no credit, starts past a Load
+// waiting for one. Address order is still kept, by ordered_after(), over started and unstarted
+// commands alike.
 ```
+
+- **WAR over unstarted Loads.** A Store never overwrites bytes an earlier Load has yet to read
+  (§3.3). That now covers Loads that have not started: a Store whose bytes an unstarted Load will
+  read waits for it, as P9's inout tile needs.
+- **#663's two planner refusals come out:** a Load after a Store on an engine with two or more
+  senders, and a Load into a slot whose tile is pushed to an engine. The programs they refuse
+  become tests that run.
+- **No Store waits for a credit, so the store buffer always drains.**
+
+### 3.6 The memory controller's write batching (the user's, 2026-11-29)
+
+The LPDDR5 controller (`models/temporal/memory/controllers/lpddr5_controller.hpp`, hosted by the
+cycle core's `cycle/memory/lpddr5_channel.hpp`) already models the turnarounds (tRTW, tWTR_L,
+tWTR_S) and counts them (`read_to_write_turnarounds`, `write_to_read_turnarounds`). Its FR-FCFS
+scheduler serves the oldest ready request, read or write. It gets a mode:
+
+```
+READ mode (the default): reads are served first, by FR-FCFS among them; a write only when no read
+  can issue
+  -> WRITE mode when  pending writes >= write_batch (4)
+                  or  no read has been pending for read_idle_clocks (N) clocks
+WRITE mode: writes are served first, by FR-FCFS among them
+  -> READ mode when no write is pending (§7 Q5)
+```
+
+- **Configuration:** `write_batch` (default 4) and `read_idle_clocks` (4 bits, default 0) in the
+  controller's `Config`, and in the deck's `memory.dram` as fields under memory, as
+  `controller_ghz` is.
+- **The memory side's checks:** this changes the controller's behavior, so the run's `.mflow`
+  records are checked with `tools/trace/mflow_check.py` (CLAUDE.md), and an invariant is added if
+  the policy needs one (the `add-invariant` skill): in READ mode, no write issues while a read could.
+- **Every requester benefits:** the cycle core's channel, and the temporal model's other users of
+  the controller, keep their behavior unless the mode is on. Its default is on in the cycle core and
+  off elsewhere until the user says otherwise (§7 Q6).
 
 ## 4. Implementation Steps
 
@@ -203,11 +226,15 @@ Each step is one PR through the CI and CodeRabbit loop. Steps 1 and 2 are P4.
    - the `RowMap` from `DistributedLayout`;
    - `unsupported()` narrowed;
    - P4 on the 1×1, 2×2 and 4×4 decks, matching L-B word for word.
-3. **The write-drain policy** (`dma_engine.hpp`, `deployment_spec`, the decks):
-   - the arbiter's READ and WRITE modes;
-   - Stores starting past a waiting Load, with WAR over unstarted Loads;
-   - #663's two planner refusals removed.
-4. **The third lane** (P2's two-halo passes, the user's 2026-11-29): the L1 vector buffer gets a
+3. **The DMA engine's Store start** (`dma_engine.hpp`, `run_distributed.hpp`):
+   - a Store starts past a Load waiting for its credit;
+   - WAR over unstarted Loads;
+   - #663's two planner refusals removed, and their programs run.
+4. **The memory controller's write batching** (`lpddr5_controller.hpp`, `lpddr5_channel.hpp`,
+   `deployment_spec`, the decks):
+   - the READ and WRITE modes, `write_batch` and `read_idle_clocks`;
+   - the `.mflow` checks, and an invariant if one is needed.
+5. **The third lane** (P2's two-halo passes, the user's 2026-11-29): the L1 vector buffer gets a
    lane C, and `box3h_we` and `box3v_ns` run on the 4×4 deck.
 
 P8's fp32 GEMM (fp32 × fp32 accumulating in fp32; an fp16 GEMM is fp16 × fp16 accumulating in fp32)
@@ -233,10 +260,16 @@ cd build && ctest -L cycle && ctest                      # every step, gcc and c
 **Step 2:** P4 matches L-B word for word on all three decks, and so does a P4 whose idx has repeats
 and whose jdx is a permutation.
 
-**Step 3:**
-- the arbiter's mode switches at 4 pending writes, and after N idle read clocks, for N = 0 and 15;
-- #663's two stalling programs now run instead of being refused;
-- a test counts read-to-write switches to show writes are batched.
+**Step 3:** #663's two deadlocking programs run and match L-B; a Store whose bytes an unstarted
+Load will read waits for it (P9 still matches); mutants that start a Store past an overlapping Load,
+or hold Stores behind a waiting Load, fail.
+
+**Step 4:**
+- the controller switches to WRITE mode at 4 pending writes, and after N clocks with no read, for
+  N = 0 and 15;
+- it returns to READ mode when no write is pending;
+- `read_to_write_turnarounds` falls on a mixed read and write stream, against the mode off;
+- `mflow_check.py` passes on every record the patterns write.
 
 ## 6. Key Invariants
 
@@ -248,14 +281,27 @@ and whose jdx is a permutation.
 - **An index outside the table is a fault, never a wrapped or clamped address.**
 - **The L3 sees a tile:** a gather's beats arrive at the same offsets a Load's would.
 - **No Store waits for a credit** (step 3), so the store buffer always drains.
+- **The read/write priority is the memory controller's,** never a requester's (step 4).
 
-## 7. Decisions for the user
+## 7. Decisions
 
-| # | Question | Recommendation |
+**Decided by the user, 2026-11-29:**
+- P4's gather and scatter are the DMA engine's, in the push-only form. The engine gathers indexed
+  rows from DRAM into a tile it pushes into L3, and scatters a tile a BlockMover pushed to it into
+  indexed rows of DRAM. The BlockMovers move only whole tiles. A BlockMover's non-tile access (a
+  table resident in L3, so indices on the mesh) is not P4's, and would be a design of its own.
+- The read/write priority belongs to the memory controller (§3.6), not the DMA engine. The
+  deadlock's fix is the engine's Store start (§3.5), a separate step.
+- Write batching: loads first until 4 or more stores are pending, or the read queue has been empty
+  for N clocks, with N in 4 bits.
+
+**Taken as recommended, unless the user says otherwise:**
+
+| # | Question | Taken |
 |---|---|---|
-| Q1 | Who reads the indices: the engine from DRAM (§3.2), or a separate Fill into an engine index register the program issues? | **The engine, from DRAM.** It is the only form in which indices an earlier Store computed (a top-k, a sort) are read in order, and it keeps the program a tile pattern. |
-| Q2 | When are a command's indices fetched: when it starts (as §3.2), or prefetched for the next gather while the current one's rows stream? | **When it starts, for the first phase.** Measure the bubble on P4, then decide on prefetch. |
-| Q3 | Rows smaller than a burst (int8 or fp16 rows under 64 bytes; columns not burst-aligned): refuse them (§3.2), or do them now? Doing them needs LPDDR5's write data mask for a scatter (the channel has none today), or a read-modify-write. | **Refuse in the first phase, then add the data mask** to the channel as its own step. A read-modify-write would make a scatter's partial row a read, and two scatters to one burst a race. |
-| Q4 | An index outside the table: a fault that stops the run (as L-B), or a defined behavior (skip the row, zero it)? | **A fault, naming the row and the value.** |
-| Q5 | The write-drain policy: does WRITE mode drain until no write is pending, or to a low watermark? Is the threshold fixed at 4 or programmable (4 to 8)? And "N from 0 to 16 in 4 bits" holds 0 to 15: is 15 the limit, or 1 to 16 with N - 1 stored? | **Drain to empty; a programmable threshold of 4 to 8, default 4; N from 0 to 15, default 0.** |
-| Q6 | Where the policy lives: the DMA engine's arbiter (§3.5), or the LPDDR5 controller's scheduler? | **The DMA engine.** It owns its channel, and the policy is the requester's batching. The controller keeps FR-FCFS within a batch. |
+| Q1 | Who reads the indices? | **The engine, from DRAM** (§3.2), so indices an earlier Store computed are read in order. Not a separate Fill into an engine index register. |
+| Q2 | When are a command's indices fetched? | **When it starts.** Prefetching the next gather's indices is decided after measuring the bubble on P4. |
+| Q3 | Rows smaller than a burst, or not aligned to one? | **Refused in the first phase,** then supported by adding LPDDR5's write data mask to the channel as its own step. Not a read-modify-write, which would make a scatter's partial row a read and two scatters to one burst a race. |
+| Q4 | An index outside the table? | **A fault that stops the run,** naming the row and the value, as L-B refuses it. |
+| Q5 | WRITE mode's end, the threshold, N's range? | **Drain until no write is pending; `write_batch` programmable 4 to 8, default 4; N from 0 to 15** (4 bits), default 0. |
+| Q6 | Write batching outside the cycle core? | **Off by default in the temporal model's other users** of the controller, so their results do not move, and on in the cycle core. |
