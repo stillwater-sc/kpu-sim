@@ -74,10 +74,9 @@ public:
         // earlier Store's, which the engine must write first. Refused.
         for (std::size_t x = 0; x < stores_.size(); ++x)
             for (std::size_t y = x + 1; y < stores_.size(); ++y) {
-                const L3Action& sx = program[stores_[x].ticket];
-                const L3Action& sy = program[stores_[y].ticket];
-                if (stores_[x].source != stores_[y].source && sx.dram_address < sy.dram_address + sy.bytes &&
-                    sy.dram_address < sx.dram_address + sx.bytes)
+                const auto [x0, x1] = footprint(program[stores_[x].ticket]);
+                const auto [y0, y1] = footprint(program[stores_[y].ticket]);
+                if (stores_[x].source != stores_[y].source && x0 < y1 && y0 < x1)
                     throw std::invalid_argument(where() + ": actions " + std::to_string(stores_[x].ticket) + " and " +
                                                 std::to_string(stores_[y].ticket) + " store over the same DRAM bytes from "
                                                 "two senders, whose order the port cannot keep");
@@ -86,6 +85,13 @@ public:
             throw std::invalid_argument(where() + ": the flow names " + std::to_string(flow_.store_sources.size()) +
                                         " Stores' senders, the program has " + std::to_string(stores_.size()));
         clear();
+    }
+
+    // A Store's DRAM bytes, as far as the program says: its range, or a scatter's whole table (its
+    // rows are run-time data).
+    static std::pair<std::uint64_t, std::uint64_t> footprint(const L3Action& a) {
+        if (a.rows) return {a.rows->table, a.rows->table + std::uint64_t(a.rows->table_rows) * a.rows->row_stride};
+        return {a.dram_address, a.dram_address + a.bytes};
     }
 
     // The engine's side: its Loads' beats, the Stores' beats to it, its slot credits.
