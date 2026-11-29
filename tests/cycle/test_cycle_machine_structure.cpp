@@ -111,4 +111,33 @@ TEST_CASE("Machine structure: a component with no block is refused, naming it", 
     first->set_block(d.name + "/nowhere/x", "streamer");
     CHECK_THROWS_WITH(machine_structure(s, 0, m.sim()),
                       ContainsSubstring("block " + d.name + "/nowhere/x's parent " + d.name + "/nowhere is not in the record"));
+    // A block id with no parent in it: refused, naming it (not an out_of_range).
+    first->set_block("orphan", "streamer");
+    CHECK_THROWS_WITH(machine_structure(s, 0, m.sim()), ContainsSubstring("block orphan names no parent"));
 }
+
+TEST_CASE("Machine structure: a child block named before its parent is accepted", "[cycle][dmm][structure]") {
+    // CodeRabbit on #668: the record took the blocks in the simulator's visit order, so a component whose
+    // block's parent was another component's, visited later, was refused.
+    const pf::DeploymentSpec s = spec("kpu_dmm_1x1.json");
+    const pf::DeviceSpecification& d = s.device(0);
+    DmmMachine m(d, add_program(d, 16), {});
+    std::vector<Component*> two;
+    m.sim().for_each_component([&](const Component& x) {
+        if (two.size() < 2) two.push_back(const_cast<Component*>(&x));
+    });
+    REQUIRE(two.size() == 2);
+    two[0]->set_block(d.name + "/cf[0]/extra/child", "streamer");   // visited first, its parent second
+    two[1]->set_block(d.name + "/cf[0]/extra", "combiner");
+    const std::vector<pf::StructureBlock> all = pf::structure_blocks(machine_structure(s, 0, m.sim()));
+    std::map<std::string, std::string> parent;
+    for (const auto& b : all) parent[b.id] = b.parent;
+    CHECK(parent.at(d.name + "/cf[0]/extra/child") == d.name + "/cf[0]/extra");
+}
+
+TEST_CASE("Machine structure: a record whose block field is not a string is a FloorplanError", "[cycle][structure]") {
+    const std::string bad = R"({"blocks": [{"id": 7, "kind": "die"}]})";
+    CHECK_THROWS_AS(pf::structure_blocks(bad), pf::FloorplanError);
+    CHECK_THROWS_AS(pf::structure_with_blocks(bad, {}, "k", "v"), pf::FloorplanError);
+}
+
