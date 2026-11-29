@@ -1,7 +1,7 @@
 # The Debug Server's Machine Views: Transactions and Cycles on the SoC › Cluster › Subcluster › Resource Hierarchy
 
 **Date:** 2026-11-29
-**Status:** Design exploration, for the user's review (§8 lists the decisions it asks for)
+**Status:** Approved 2026-11-29: §8 Q1–Q7 as recommended. Steps 1 and 2 in progress
 **Extends:** `cycle-mflow-and-debug-server.md` (the server and the `.mflow` pattern, §3.8 for the
 components after the memory side) and `kpu-debug-server-full.md` (the full server)
 **Builds on:**
@@ -334,7 +334,7 @@ the views.
 - **KPU terms throughout:** buffers, credits, tokens and slots. A view never says hit, miss or
   evict.
 
-## 8. Decisions for the user
+## 8. Decisions (approved 2026-11-29, all seven as recommended)
 
 | # | Question | Recommendation |
 |---|---|---|
