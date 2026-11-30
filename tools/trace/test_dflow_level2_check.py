@@ -69,6 +69,8 @@ def main():
         ("E1", lambda b: (patch_event(b, "kind", 5, 5), patch_event(b, "src", 5, 6))),   # a CREDIT from layer 6
         ("E1", lambda b: patch_event(b, "kind", 0, 255)),         # its children's parent of no kind: no crash
         ("E5", lambda b: (patch_event(b, "src", 0, 1), patch_event(b, "dst", 0, 0))),   # a load's DMA moving l3 -> dram
+        ("E5", lambda b: (patch_event(b, "src", 5, 2), patch_event(b, "dst", 5, 1))),   # a feed's move l2 -> l3
+        ("M7", lambda b: patch_manifest(b, lambda m: m["time"].update(end_ps="10000"))),   # no crash in T
     ]
     with tempfile.TemporaryDirectory() as tmp:
         for i, (inv, broke) in enumerate(cases):
