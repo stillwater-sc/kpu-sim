@@ -9,12 +9,21 @@
 // ============================================================================
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <sw/kpu/program/csp/distributed_record.hpp>
+#include <sw/kpu/program/csp/gen/distributed_elementwise.hpp>
+#include <sw/kpu/program/csp/gen/distributed_gather.hpp>
+#include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
+#include <sw/kpu/program/platform/deployment_json.hpp>
 #include <sw/kpu/program/record/dflow_level2.hpp>
 #include <sw/kpu/program/record/tile_flow_record.hpp>
 
+#include <cstring>
 #include <filesystem>
+#include <map>
+#include <set>
 #include <string>
 
 using namespace sw::kpu::program::record;
@@ -120,4 +129,143 @@ TEST_CASE(".dflow v7 level-2: the writer refuses a broken reference", "[program]
     r.steps[0].tile = 7;
     CHECK_THROWS_WITH(write_dflow_level2(r, dir), ContainsSubstring("a step of tile 7"));
     std::filesystem::remove_all(dir);
+}
+
+// ---- L-B's record of a level-2 run, with its tile values (domain-flow-level2-and-machine-runs.md step 3)
+
+namespace {
+
+namespace dist = sw::kpu::program::csp;
+namespace pf = sw::kpu::program::platform;
+
+const pf::DeploymentSpec& deck() {
+    static const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_2x2.json");
+    return s;
+}
+
+dist::DistributedProgram program(const std::string& which) {
+    const pf::DeviceSpecification& d = deck().device(0);
+    return which == "add"    ? dist::gen::generate_distributed_add({32, 32, 16}, d)
+           : which == "gemm" ? dist::gen::generate_distributed_gemm({32, 32, 32, 16}, d)
+                             : dist::gen::generate_distributed_gather({32, 16, 64, 32, 16}, d);
+}
+
+// A snapshot's elements as their 32-bit words (numeric.hpp): an integer type's bit pattern is no float
+// value, and a NaN-shaped word never compares equal as a float.
+std::vector<std::uint32_t> words(const std::vector<float>& v) {
+    std::vector<std::uint32_t> out(v.size());
+    if (!v.empty()) std::memcpy(out.data(), v.data(), v.size() * sizeof(float));
+    return out;
+}
+std::vector<std::uint32_t> values(const R& r, const R::Snapshot& s) {
+    return words({r.elements.begin() + std::ptrdiff_t(s.first), r.elements.begin() + std::ptrdiff_t(s.first + std::uint64_t(s.rows) * s.cols)});
+}
+
+}  // namespace
+
+TEST_CASE(".dflow v7 level-2: L-B's record holds every tile's final and each step's value", "[program][record][dflow7]") {
+    const std::string which = GENERATE(std::string("add"), std::string("gemm"), std::string("gather"));
+    CAPTURE(which);
+    const dist::DistributedProgram p = program(which);
+    const auto inputs = dist::distributed_inputs(p, 1);
+    const R r = dist::behavioral_dflow(p, inputs, "kpu-sim test");
+    dist::DistributedBehavioral lb;
+    lb.run(p, inputs);
+    REQUIRE(r.values);
+    CHECK(r.level == "L-B");
+    CHECK(r.events.empty());   // L-B's steps are its events
+    REQUIRE(r.steps.size() == lb.executed().size());
+    CHECK_FALSE(r.values_cut_at.has_value());
+
+    // Every operand tile's final, in DRAM, equal to L-B's DRAM at the end (a temp operand has none).
+    std::map<std::string, std::vector<std::uint32_t>> finals;
+    for (const auto& s : r.snapshots)
+        if (s.step == R::kNone64) {
+            const auto& t = r.tiles.at(s.tile);
+            const std::string name = r.operands.at(t.operand).name + "[" + std::to_string(t.ti) + "," + std::to_string(t.tj) + "]";
+            CHECK(finals.count(name) == 0);
+            CHECK(s.layer == 0);   // dram
+            finals[name] = values(r, s);
+        }
+    for (const auto& o : p.operands) {
+        if (o.io == "temp") continue;
+        for (sw::kpu::program::Dim ti = 0; ti < o.tile_grid_rows(); ++ti)
+            for (sw::kpu::program::Dim tj = 0; tj < o.tile_grid_cols(); ++tj) {
+                const std::string name = o.name + "[" + std::to_string(ti) + "," + std::to_string(tj) + "]";
+                CAPTURE(name);
+                REQUIRE(finals.count(name) == 1);
+                CHECK(finals[name] == words(dist::BehavioralInterpreter::extract_tile(lb.result().operand(o.name), ti, tj)));
+            }
+    }
+    // A snapshot after every step that leaves a tile somewhere: a load, feed, drain or call into its slot,
+    // a push into a neighbour's, a store (not a scatter) into DRAM.
+    std::set<std::uint64_t> stepped;
+    for (const auto& s : r.snapshots)
+        if (s.step != R::kNone64) CHECK(stepped.insert(s.step).second);
+    for (std::size_t k = 0; k < lb.executed().size(); ++k) {
+        const dist::Action2& a = p.actions[lb.executed()[k]];
+        const bool leaves = a.to.has_value() || (a.kind == dist::Action2::Kind::Store && a.rows.empty());
+        CAPTURE(k);
+        CHECK(stepped.count(k) == (leaves ? 1u : 0u));
+    }
+
+    // Written and read back exactly, each element in its operand's number system.
+    const std::string dir = std::string(KPU_BINARY_DIR) + "/dflow_v7_lb_" + which;
+    std::filesystem::remove_all(dir);
+    write_dflow_level2(r, dir);
+    const R b = read_dflow_level2(dir);
+    REQUIRE(b.values);
+    REQUIRE(b.snapshots.size() == r.snapshots.size());
+    for (std::size_t i = 0; i < r.snapshots.size(); ++i) {
+        const auto &x = r.snapshots[i], &y = b.snapshots[i];
+        CHECK((x.step == y.step && x.tile == y.tile && x.rows == y.rows && x.cols == y.cols && x.layer == y.layer &&
+               x.node == y.node && x.slot == y.slot));
+        CHECK(values(r, x) == values(b, y));
+    }
+}
+
+TEST_CASE(".dflow v7 level-2: L-B's byte cap keeps the finals and says where it cut", "[program][record][dflow7]") {
+    const dist::DistributedProgram p = program("add");
+    const auto inputs = dist::distributed_inputs(p, 1);
+    const R all = dist::behavioral_dflow(p, inputs, "t");
+    std::size_t finals = 0, finals_bytes = 0;
+    for (const auto& s : all.snapshots)
+        if (s.step == R::kNone64) {
+            ++finals;
+            finals_bytes += std::size_t(s.rows) * s.cols * 4;   // the add's operands are fp32
+        }
+    const R cut = dist::behavioral_dflow(p, inputs, "t", finals_bytes + 1);
+    REQUIRE(cut.values_cut_at.has_value());
+    std::size_t kept_finals = 0;
+    for (const auto& s : cut.snapshots) kept_finals += s.step == R::kNone64;
+    CHECK(kept_finals == finals);
+    CHECK(cut.snapshots.size() == finals);   // no step's snapshot fits in the one byte left
+    const std::string dir = std::string(KPU_BINARY_DIR) + "/dflow_v7_lb_cut";
+    std::filesystem::remove_all(dir);
+    write_dflow_level2(cut, dir);
+    CHECK(read_dflow_level2(dir).values_cut_at == cut.values_cut_at);
+}
+
+TEST_CASE(".dflow v7 level-2: an integer element keeps its sign and width on disk", "[program][record][dflow7]") {
+    R r;
+    r.level = "L-B";
+    r.program_name = "ints";
+    r.program_text = "dcsp 1\n";
+    r.operands = {{"A", "int8", "in", 1, 4, 1, 4}, {"C", "int32", "out", 1, 2, 1, 2}};
+    r.tiles = {{0, 0, 0}, {1, 0, 0}};
+    r.values = true;
+    // The words a TileProgram holds: int8's bit patterns zero-extended (-128, -1, 0, 127), int32's own.
+    const auto word = [](std::uint32_t b) { float f; std::memcpy(&f, &b, sizeof f); return f; };
+    r.elements = {word(0x80), word(0xFF), word(0x00), word(0x7F), word(0x80000000u), word(0x7FFFFFFFu)};
+    r.snapshots = {{R::kNone64, 0, 0, 1, 4, 0, R::kNone32, R::kNone32}, {R::kNone64, 4, 1, 1, 2, 0, R::kNone32, R::kNone32}};
+    const std::string dir = std::string(KPU_BINARY_DIR) + "/dflow_v7_ints";
+    std::filesystem::remove_all(dir);
+    write_dflow_level2(r, dir);
+    CHECK(std::filesystem::file_size(dir + "/elements.bin") >= 4 * 1 + 2 * 4);   // int8 one byte each, int32 four
+    const R b = read_dflow_level2(dir);
+    CHECK(words(b.elements) == words(r.elements));
+    CHECK(std::filesystem::file_size(dir + "/elements.bin") >= 12);
+    // A number system the level-2 writer does not carry is refused, naming it.
+    r.operands[0].type = "fp16";
+    CHECK_THROWS_WITH(write_dflow_level2(r, dir), ContainsSubstring("fp16"));
 }

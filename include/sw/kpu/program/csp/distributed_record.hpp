@@ -1,0 +1,175 @@
+#pragma once
+// ============================================================================
+// include/sw/kpu/program/csp/distributed_record.hpp
+// A level-2 program's .dflow version 7 record, the parts every level writes alike, and L-B's own
+// record of a run (docs/plans/domain-flow-level2-and-machine-runs.md, step 3).
+//
+// Level2Builder: the program (its printed text, the record's own), its operands, the tiles (interned by
+// name), and the steps (the program's actions in L-B's executed order, each with its process kind, its node
+// and its line in the printed text). A timed level (machine_dflow.hpp) adds its clocks and its events.
+//
+// behavioral_dflow: L-B's record of a run. Its steps are its events (it writes no events), and it records
+// tile values (dflow-v7-level2.md §2.7):
+//   - a snapshot after every step, of the tile where the step leaves it: a load, feed, push or drain's in
+//     its destination slot, a call's result in its L2 slot, a store's in DRAM (a push into a DMA engine's
+//     store buffer, and a scatter's rows, take none);
+//   - every operand tile's final value in DRAM, always;
+// under a byte cap that keeps the finals first. L-B is the oracle, so its values are the expected ones:
+// it writes no expected values.
+//
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
+// ============================================================================
+
+#include <sw/kpu/program/csp/behavioral.hpp>
+#include <sw/kpu/program/csp/distributed.hpp>
+#include <sw/kpu/program/csp/distributed_behavioral.hpp>
+#include <sw/kpu/program/csp/lang/distributed_text.hpp>
+#include <sw/kpu/program/record/dflow_level2.hpp>
+#include <sw/kpu/program/record/domain_flow_record.hpp>
+
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace sw::kpu::program::csp {
+
+class Level2Builder {
+public:
+    using R = record::DflowLevel2Record;
+
+    Level2Builder(const DistributedProgram& p, const std::vector<std::size_t>& executed, const std::string& level,
+                  const std::string& producer) {
+        r_.level = level;
+        r_.producer = producer;
+        r_.run_id = p.name;
+        r_.program_name = p.name;
+        r_.program_text = lang::print_distributed(p);
+        // Each action's line in THAT text, the record's own (a generated program's actions name none, and a
+        // parsed one's name its source file's lines): the printed text, parsed again, lists each process's
+        // actions in the process's order, so an action is found by its process and its place in it.
+        std::map<std::size_t, std::uint32_t> line_of;
+        {
+            const DistributedProgram printed = lang::parse_distributed(r_.program_text);
+            for (std::size_t i = 0; i < p.processes.size() && i < printed.processes.size(); ++i)
+                for (std::size_t j = 0; j < p.processes[i].actions.size() && j < printed.processes[i].actions.size(); ++j)
+                    line_of[p.processes[i].actions[j]] =
+                        static_cast<std::uint32_t>(printed.actions[printed.processes[i].actions[j]].line);
+        }
+        for (const Operand2& o : p.operands) {
+            op_at_[o.name] = static_cast<std::uint32_t>(r_.operands.size());
+            r_.operands.push_back({o.name, o.type, o.io, static_cast<std::uint32_t>(o.rows), static_cast<std::uint32_t>(o.cols),
+                                   static_cast<std::uint32_t>(o.tile_rows), static_cast<std::uint32_t>(o.tile_cols)});
+        }
+        for (const Process2& pr : p.processes)
+            for (std::size_t ai : pr.actions) owner_[ai] = &pr;
+        const auto proc_of = [](Action2::Kind k) -> std::uint8_t {
+            return k == Action2::Kind::Load || k == Action2::Kind::Store ? 0 : k == Action2::Kind::Call ? 3 : 1;   // dma, bm, cf
+        };
+        for (std::size_t ai : executed) {
+            const Action2& a = p.actions.at(ai);
+            step_of_[ai] = r_.steps.size();
+            r_.steps.push_back({static_cast<std::uint8_t>(a.kind), proc_of(a.kind), static_cast<std::uint32_t>(owner_.at(ai)->id.node),
+                                a.tile.operand.empty() ? R::kNone32 : tile(a.tile), line_of.count(ai) ? line_of.at(ai) : 0u});
+        }
+    }
+
+    R& record() { return r_; }
+    // A tile's index in the record, interned on first use.
+    std::uint32_t tile(const TileCoord& t) {
+        const auto [it, fresh] = tile_at_.emplace(t.to_string(), static_cast<std::uint32_t>(r_.tiles.size()));
+        if (fresh) r_.tiles.push_back({op_at_.at(t.operand), static_cast<std::uint32_t>(t.ti), static_cast<std::uint32_t>(t.tj)});
+        return it->second;
+    }
+    std::uint64_t step_of(std::size_t action) const { return step_of_.at(action); }
+    const Process2& owner(std::size_t action) const { return *owner_.at(action); }
+
+private:
+    R r_;
+    std::map<std::string, std::uint32_t> op_at_, tile_at_;
+    std::map<std::size_t, const Process2*> owner_;
+    std::map<std::size_t, std::uint64_t> step_of_;
+};
+
+// L-B's record of a run of `p` from `inputs`, with its tile values, under `cap_bytes` (finals first; a
+// snapshot the cap refuses, and every one after it, is left out, and the record says from which step).
+inline record::DflowLevel2Record behavioral_dflow(const DistributedProgram& p, const TileProgram& inputs,
+                                                  const std::string& producer, std::uint64_t cap_bytes = 64ull << 20) {
+    using R = record::DflowLevel2Record;
+    struct Left {
+        std::uint64_t step;
+        TileCoord tile;
+        std::uint8_t layer;
+        std::uint32_t node, slot;
+        std::vector<float> value;
+    };
+    std::vector<Left> left;
+    DistributedBehavioral lb;
+    std::uint64_t step = 0;
+    lb.observe([&](std::size_t ai, const DistributedBehavioral::Leaves& at) {
+        if (at) {
+            const auto layer = [](const std::string& l) {
+                const auto& v = record::dflow7_layers();
+                for (std::size_t i = 0; i < v.size(); ++i)
+                    if (v[i] == l) return static_cast<std::uint8_t>(i);
+                return R::kNone8;
+            };
+            left.push_back({step, at->tile, layer(at->layer), at->node, at->slot, at->value});
+        }
+        (void)ai;
+        ++step;
+    });
+    lb.run(p, inputs);
+    Level2Builder b(p, lb.executed(), "L-B", producer);
+    R& r = b.record();
+    r.values = true;
+    // The elements' bytes, by the operand's number system (dflow_element_bytes), to keep under the cap.
+    const auto bytes = [&](const TileCoord& t, std::size_t n) {
+        return static_cast<std::uint64_t>(n) * record::dflow_element_bytes(p.operand(t.operand)->type);
+    };
+    const auto shape = [&](const TileCoord& t) {
+        const Operand2& o = *p.operand(t.operand);
+        const Dim rows = std::min<Dim>(o.tile_rows, o.rows - t.ti * o.tile_rows);
+        const Dim cols = o.is_vector ? 1 : std::min<Dim>(o.tile_cols, o.cols - t.tj * o.tile_cols);
+        return std::make_pair(static_cast<std::uint32_t>(rows), static_cast<std::uint32_t>(cols));
+    };
+    std::uint64_t used = 0;
+    const auto add = [&](std::uint64_t at, const TileCoord& t, std::uint8_t layer, std::uint32_t node, std::uint32_t slot,
+                         const std::vector<float>& v) {
+        const auto [rows, cols] = shape(t);
+        R::Snapshot s;
+        s.step = at;
+        s.tile = b.tile(t);
+        s.rows = rows;
+        s.cols = cols;
+        s.layer = layer;
+        s.node = node;
+        s.slot = slot;
+        s.first = r.elements.size();
+        r.elements.insert(r.elements.end(), v.begin(), v.end());
+        r.snapshots.push_back(s);
+        used += bytes(t, v.size());
+    };
+    // Finals first: every operand tile, in DRAM at the end (a temp operand lives only in the nodes: none).
+    const std::uint8_t dram = 0;
+    for (const Operand2& o : p.operands) {
+        if (o.io == "temp") continue;
+        for (Dim ti = 0; ti < o.tile_grid_rows(); ++ti)
+            for (Dim tj = 0; tj < o.tile_grid_cols(); ++tj) {
+                const TileCoord t{o.name, ti, tj};
+                add(R::kNone64, t, dram, R::kNone32, R::kNone32,
+                    BehavioralInterpreter::extract_tile(lb.result().operand(o.name), ti, tj));
+            }
+    }
+    for (const Left& x : left) {
+        if (used + bytes(x.tile, x.value.size()) > cap_bytes) {
+            r.values_cut_at = x.step;
+            break;
+        }
+        add(x.step, x.tile, x.layer, x.node, x.slot, x.value);
+    }
+    return r;
+}
+
+}  // namespace sw::kpu::program::csp

@@ -2,7 +2,9 @@
 """Self-test for dflow_level2_check.py: the valid fixture passes, and each check fires on a copy broken
 for it (exit 1), and an unreadable copy exits 2.
 
-    test_dflow_level2_check.py <fixture bundle>
+    test_dflow_level2_check.py <fixture bundle> [<a record with values: L-B's>]
+
+With the second, E7 (tile values) is checked on it, and on a copy broken for each of its rules.
 """
 
 import json
@@ -45,6 +47,20 @@ def patch_tile(bundle, col, row, value):
     p = bundle / t["file"]
     b = bytearray(p.read_bytes())
     b[c["offset"] + row * 4: c["offset"] + (row + 1) * 4] = struct.pack("<I", value)
+    p.write_bytes(bytes(b))
+
+
+def patch_snapshot(bundle, col, row, value):
+    """Overwrite one snapshot's cell in snapshots.bin."""
+    m = json.loads((bundle / "manifest.json").read_text())
+    t = m["tables"]["snapshots"]
+    c = next(c for c in t["columns"] if c["name"] == col)
+    fmt, size = {"u8": ("<B", 1), "u32": ("<I", 4), "u64": ("<Q", 8)}[c["dtype"]]
+    if row < 0:
+        row += t["rows"]                  # from the end: the last snapshot is a step's, the first a final
+    p = bundle / t["file"]
+    b = bytearray(p.read_bytes())
+    b[c["offset"] + row * size: c["offset"] + (row + 1) * size] = struct.pack(fmt, value)
     p.write_bytes(bytes(b))
 
 
@@ -192,6 +208,37 @@ def main():
         code, out = run(b)
         if code != 2:
             failures.append(f"unreadable: exit {code}")
+        # E7: a record with values (L-B's), valid, and broken for each of its rules.
+        if len(sys.argv) > 2:
+            lb = Path(sys.argv[2])
+            code, out = run(lb)
+            if code != 0:
+                failures.append(f"the values fixture fails: {out}")
+            NONE64 = 0xFFFFFFFFFFFFFFFF
+            ecases = [
+                ("a snapshot's shape not its tile's", lambda b: patch_snapshot(b, "height", 0, 3)),
+                ("a snapshot past the payload", lambda b: patch_snapshot(b, "first", 0, 10 ** 9)),
+                ("an expected value", lambda b: patch_snapshot(b, "role", 0, 1)),
+                ("a final not in DRAM", lambda b: patch_snapshot(b, "layer", 0, 1)),
+                ("a step snapshot made a second final", lambda b: patch_snapshot(b, "step", -1, NONE64)),
+                ("a snapshot of no tile", lambda b: patch_snapshot(b, "tile", 0, 9999)),
+                ("a snapshot of no step", lambda b: patch_snapshot(b, "step", -1, 9999)),
+                ("values in another format", lambda b: patch_manifest(b, lambda m: m["values"].update(format="float32"))),
+                ("cut_at before a recorded step", lambda b: patch_manifest(b, lambda m: m["values"].update(cut_at=0))),
+            ]
+            for i, (what, broke) in enumerate(ecases):
+                b = Path(tmp) / f"values{i}"
+                shutil.copytree(lb, b)
+                broke(b)
+                code, out = run(b)
+                if code != 1 or "FAIL E7" not in out or "Traceback" in out:
+                    failures.append(f"E7 ({what}): exit {code}, {out.strip()[-300:]}")
+            b = Path(tmp) / "values_list"
+            shutil.copytree(lb, b)
+            patch_manifest(b, lambda m: m.update(values=[]))
+            code, out = run(b)
+            if code != 2 or "Traceback" in out:
+                failures.append(f"values not an object: exit {code}")
     for f in failures:
         print("FAIL", f)
     print("OK" if not failures else "FAILED")

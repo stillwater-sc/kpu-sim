@@ -462,6 +462,8 @@ if(KPU_BUILD_TESTS)
         add_test(NAME kpu_run_dcsp_p4_dflow_check
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/dflow_check.py
                     ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p4/dflow --structure ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p4/structure.json)
+        add_test(NAME kpu_run_dcsp_p4_lb_dflow_check   # L-B's record with its values (E7)
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/dflow_check.py ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p4/lb.dflow)
         add_test(NAME kpu_run_dcsp_p4_served
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/debug-server/test_machine_windows.py
                     ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p4)
@@ -473,7 +475,7 @@ if(KPU_BUILD_TESTS)
         add_test(NAME kpu_run_dcsp_p4_domainflow
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/domainflow/test_level2.py
                     ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p4)
-        set_tests_properties(kpu_run_dcsp_p4_run_dir_check kpu_run_dcsp_p4_dflow_check kpu_run_dcsp_p4_served
+        set_tests_properties(kpu_run_dcsp_p4_run_dir_check kpu_run_dcsp_p4_dflow_check kpu_run_dcsp_p4_lb_dflow_check kpu_run_dcsp_p4_served
                              kpu_run_dcsp_p4_machine_view kpu_run_dcsp_p4_domainflow PROPERTIES LABELS "program;driver;cycle;dmm"
                              FIXTURES_REQUIRED dcsp_p4_run_dir)
     endif()

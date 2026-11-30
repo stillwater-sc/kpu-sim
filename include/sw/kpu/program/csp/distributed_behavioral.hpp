@@ -55,6 +55,7 @@
 #include <algorithm>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -158,6 +159,7 @@ public:
                 if (wait_reason(a).empty()) {
                     execute(a, where(pr, a));
                     executed_.push_back(pr.actions[pc_[i]]);
+                    if (observer_) observer_(pr.actions[pc_[i]], leaves(a));
                     ++pc_[i];
                     ++sum_.actions;
                     ran = true;
@@ -184,6 +186,20 @@ public:
     // movers share it) takes from here.
     const std::vector<std::size_t>& executed() const { return executed_; }
 
+    // Where an action leaves its tile, for an observer that records the run (distributed_record.hpp): the
+    // tile, its layer ("l3", "l2" or "dram"), its node and slot (none for DRAM), and its values. None for a
+    // push into a DMA engine's store buffer (its store leaves it in DRAM) and for a scatter (its rows land
+    // across the table, not as a tile).
+    struct Left {
+        TileCoord tile;
+        std::string layer;
+        std::uint32_t node = 0xFFFFFFFFu, slot = 0xFFFFFFFFu;
+        std::vector<float> value;
+    };
+    using Leaves = std::optional<Left>;
+    // Called after each action run() executes, with the action's index and where it left its tile.
+    void observe(std::function<void(std::size_t, const Leaves&)> f) { observer_ = std::move(f); }
+
     // What a slot holds at the end: its tile's name and words, or nullopt when it is free.
     std::optional<std::pair<std::string, std::vector<float>>> slot(const SlotRef& at) const {
         const auto it = slots_.find(at);
@@ -192,6 +208,22 @@ public:
     }
 
 private:
+    std::function<void(std::size_t, const Leaves&)> observer_;
+    Leaves leaves(const Action2& a) const {
+        const auto in = [&](const SlotRef& s) -> Leaves {
+            const auto it = slots_.find(s);
+            if (it == slots_.end()) return std::nullopt;
+            return Left{it->second.coord, s.pool == SlotRef::Pool::L3 ? "l3" : "l2", static_cast<std::uint32_t>(s.node), s.slot,
+                        it->second.value};
+        };
+        if (a.kind == Action2::Kind::Store) {
+            if (!a.rows.empty()) return std::nullopt;   // a scatter
+            const TensorOperand& op = dram_.operand(a.tile.operand);
+            return Left{a.tile, "dram", 0xFFFFFFFFu, 0xFFFFFFFFu, BehavioralInterpreter::extract_tile(op, a.tile.ti, a.tile.tj)};
+        }
+        if (a.to) return in(*a.to);   // a load, feed, push or drain's slot; a call's result (fresh or accumulated)
+        return std::nullopt;          // a push into a DMA engine's store buffer
+    }
     std::vector<std::size_t> executed_;   // the actions, in the order run() executed them
     struct Live {
         std::string tile;

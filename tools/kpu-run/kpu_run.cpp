@@ -34,6 +34,7 @@
 #include <sw/kpu/cycle/memory/csp_l3_program.hpp>
 #include <sw/kpu/cycle/system/kpu_system.hpp>
 #include <sw/kpu/cycle/system/machine_run.hpp>
+#include <sw/kpu/program/csp/distributed_record.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/cycle/memory/memory_subsystem.hpp>
 #include <sw/kpu/cycle/record/mflow_recorder.hpp>
@@ -179,8 +180,9 @@ kpu-run runs a program; it does not write one. kpu-csp-gen writes CSP programs.
                             Needs --deploy (a dmm_mesh deployment); takes --run-dir, which writes
                             the machine run the debug server's Machine view reads: run.json,
                             summary.txt, structure.json (the block tree and floorplan), xue/ (the
-                            XUE series and state runs) and dflow/ (.dflow 7: the program's steps
-                            and the machine's transactions). A file is a dcsp program when its
+                            XUE series and state runs), dflow/ (.dflow 7: the program's steps
+                            and the machine's transactions) and lb.dflow/ (L-B's record: its
+                            steps and every tile's values). A file is a dcsp program when its
                             name ends in .dcsp or its text starts with "dcsp"
   --program <file.l0>       execute an L0 trace FROM A FILE (#265). An L0 program is the
                             oracle CSP runs answer to: it runs at L-B only. With it:
@@ -1838,12 +1840,13 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         // summary.txt was overwritten by the summary).
         if (!distinct_artifacts({{"the run directory's structure.json", run_dir + "/structure.json"},
                                  {"the run directory's xue", run_dir + "/xue"},
-                                 {"the run directory's dflow", run_dir + "/dflow"}},
+                                 {"the run directory's dflow", run_dir + "/dflow"},
+                                 {"the run directory's lb.dflow", run_dir + "/lb.dflow"}},
                                 run_dir))
             return 2;
         // Nor may a file destination lie inside a bundle (#707): structure.json linked to
         // dflow/manifest.json would replace the bundle's manifest after the bundle is written.
-        for (const char* bundle : {"dflow", "xue"}) {
+        for (const char* bundle : {"dflow", "xue", "lb.dflow"}) {
             const std::filesystem::path in = resolved_path(run_dir + "/" + bundle);
             for (const char* file : {"structure.json", "summary.txt", "run.json", "run.json.tmp"}) {
                 const std::filesystem::path at = resolved_path(run_dir + "/" + file);
@@ -1894,6 +1897,11 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
             nlohmann::json arts = {{"summary", "summary.txt"}};
             if (mr.records.recorded)
                 for (const auto& [k, v] : sw::kpu::cycle::write_machine_records(mr.records, run_dir)) arts[k] = v;
+            // L-B's own record of the run, with its tile values (the domain-flow debugger's values; plan step 3).
+            record::write_dflow_level2(csp::behavioral_dflow(p, csp::distributed_inputs(p, 1),
+                                                             std::string("kpu-run ") + std::string(sw::kpu::VERSION_FULL)),
+                                       run_dir + "/lb.dflow");
+            arts["lb_dflow"] = "lb.dflow";
             std::ofstream out(run_dir + "/summary.txt");
             out << summary.str();
             out.close();

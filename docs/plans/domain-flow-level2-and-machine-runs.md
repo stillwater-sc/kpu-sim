@@ -1,6 +1,6 @@
 # The Domain-Flow Debugger at Level 2, and Machine Runs from kpu-run
 **Date:** 2026-11-30
-**Status:** Approved 2026-11-30: §7 Q1–Q4 as recommended. Step 1 next
+**Status:** Approved 2026-11-30: §7 Q1–Q4 as recommended. Steps 1 and 2 built (#703, #705); step 3a (L-B's values in the record) built, 3b (the debugger's value panel) next
 
 ## 1. Problem Statement
 
@@ -118,6 +118,15 @@ RunDirectory write_machine_run(const DistributedProgram& p, const DeploymentSpec
    - Tests: the data layer under Node on P4, P1 and P6; and a headless page on a served machine run.
 3. **Values at level 2.** L-B's v7 record with tile values, the viewer's value panel for it, and the
    per-tile check of L-CA against it.
+   - **3a, built:**
+     - `.dflow` 7's value tables (`dflow-v7-level2.md` §2.7);
+     - `behavioral_dflow` (`program/csp/distributed_record.hpp`), L-B's record of a run, through a
+       per-action observer on `DistributedBehavioral`;
+     - `Level2Builder`, the steps and tiles L-B's and L-CA's records share (`machine_dflow` builds on it);
+     - the checker's E7;
+     - `kpu-run --run-dir` writing `lb.dflow/` beside the machine run's records.
+   - **The L-CA check:** `run_distributed` already compares every tile the machine leaves in L3, L2 and
+     DRAM with L-B's, word for word, so L-CA's record carries no values of its own.
 
 ## 5. Verification
 

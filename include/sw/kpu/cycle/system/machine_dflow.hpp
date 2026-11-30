@@ -23,6 +23,7 @@
 
 #include <sw/kpu/cycle/system/machine_transactions.hpp>
 #include <sw/kpu/cycle/system/run_distributed.hpp>
+#include <sw/kpu/program/csp/distributed_record.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/record/dflow_level2.hpp>
 
@@ -71,38 +72,13 @@ inline program::record::DflowLevel2Record machine_dflow(const program::csp::Dist
     namespace dist = program::csp;
     using R = program::record::DflowLevel2Record;
     using A = dist::Action2;
-    R r;
-    r.level = "L-CA";
-    r.producer = producer;
-    r.run_id = p.name;
-    r.program_name = p.name;
-    r.program_text = dist::lang::print_distributed(p);
-    // Each action's line in THAT text, the record's own (a generated program's actions name none, and a
-    // parsed one's name its source file's lines): the printed text, parsed again, lists each process's
-    // actions in the process's order, so an action is found by its process and its place in it.
-    std::map<std::size_t, std::uint32_t> line_of;
-    {
-        const dist::DistributedProgram printed = dist::lang::parse_distributed(r.program_text);
-        for (std::size_t i = 0; i < p.processes.size() && i < printed.processes.size(); ++i)
-            for (std::size_t j = 0; j < p.processes[i].actions.size() && j < printed.processes[i].actions.size(); ++j)
-                line_of[p.processes[i].actions[j]] = static_cast<std::uint32_t>(printed.actions[printed.processes[i].actions[j]].line);
-    }
+    // The program, its operands and tiles, and the steps, as every level writes them (distributed_record.hpp).
+    dist::Level2Builder b(p, executed, "L-CA", producer);
+    R& r = b.record();
     r.structure_digest = structure_digest;
     m.sim().for_each_domain([&](const std::string& name, double period_ps, Cycle) { r.clocks.push_back({name, period_ps}); });
     r.end_ps = m.sim().now();
-
-    // Operands and tiles, interned by name.
-    std::map<std::string, std::uint32_t> op_at, tile_at;
-    for (const dist::Operand2& o : p.operands) {
-        op_at[o.name] = static_cast<std::uint32_t>(r.operands.size());
-        r.operands.push_back({o.name, o.type, o.io, static_cast<std::uint32_t>(o.rows), static_cast<std::uint32_t>(o.cols),
-                              static_cast<std::uint32_t>(o.tile_rows), static_cast<std::uint32_t>(o.tile_cols)});
-    }
-    const auto tile = [&](const program::TileCoord& t) {
-        const auto [it, fresh] = tile_at.emplace(t.to_string(), static_cast<std::uint32_t>(r.tiles.size()));
-        if (fresh) r.tiles.push_back({op_at.at(t.operand), static_cast<std::uint32_t>(t.ti), static_cast<std::uint32_t>(t.tj)});
-        return it->second;
-    };
+    const auto tile = [&](const program::TileCoord& t) { return b.tile(t); };
     std::map<std::uint64_t, std::string> key_name;   // the machine's tile tag -> the tile
     for (const auto& [name, key] : plan.layout.key) key_name[key] = name;
     const auto tile_of_key = [&](std::uint64_t key) -> std::uint32_t {
@@ -110,31 +86,15 @@ inline program::record::DflowLevel2Record machine_dflow(const program::csp::Dist
         return n == key_name.end() ? R::kNone32 : tile(plan.layout.coord.at(n->second));
     };
 
-    // The steps: the program's actions in L-B's executed order, each with its process.
-    std::map<std::size_t, const dist::Process2*> owner;
-    for (const dist::Process2& pr : p.processes)
-        for (std::size_t ai : pr.actions) owner[ai] = &pr;
-    std::map<std::size_t, std::uint64_t> step_of;   // action -> step
-    const auto proc_of = [](A::Kind k) -> std::uint8_t {
-        return k == A::Kind::Load || k == A::Kind::Store ? 0 : k == A::Kind::Call ? 3 : 1;   // dma, bm, cf
-    };
-    for (std::size_t ai : executed) {
-        const A& a = p.actions.at(ai);
-        step_of[ai] = r.steps.size();
-        const dist::ProcessId& id = owner.at(ai)->id;
-        r.steps.push_back({static_cast<std::uint8_t>(a.kind), proc_of(a.kind), static_cast<std::uint32_t>(id.node),
-                           a.tile.operand.empty() ? R::kNone32 : tile(a.tile), line_of.count(ai) ? line_of.at(ai) : 0u});
-    }
-
     // The join: each event to the first step not yet joined that its kind, place and tile name.
     std::set<std::size_t> joined;
     const std::uint32_t per = d.memory.controllers ? static_cast<std::uint32_t>(d.dma.engines / *d.memory.controllers)
                                                    : static_cast<std::uint32_t>(d.dma.engines);
     const auto join = [&](auto&& matches) -> std::uint64_t {
         for (std::size_t ai : executed)
-            if (!joined.count(ai) && matches(p.actions[ai], owner.at(ai)->id)) {
+            if (!joined.count(ai) && matches(p.actions[ai], b.owner(ai).id)) {
                 joined.insert(ai);
-                return step_of.at(ai);
+                return b.step_of(ai);
             }
         return R::kNone64;
     };
@@ -148,7 +108,7 @@ inline program::record::DflowLevel2Record machine_dflow(const program::csp::Dist
     const auto engine_of = [&](const dist::ProcessId& id) { return static_cast<std::uint32_t>(id.mc * per + id.engine); };
     std::map<std::uint32_t, std::vector<std::size_t>> calls_at;   // node -> its calls, in executed order
     for (std::size_t ai : executed)
-        if (p.actions[ai].kind == A::Kind::Call) calls_at[static_cast<std::uint32_t>(owner.at(ai)->id.node)].push_back(ai);
+        if (p.actions[ai].kind == A::Kind::Call) calls_at[static_cast<std::uint32_t>(b.owner(ai).id.node)].push_back(ai);
 
     std::map<std::string, std::uint32_t> lane_at;
     const auto lane = [&](const std::string& block) {
@@ -212,7 +172,7 @@ inline program::record::DflowLevel2Record machine_dflow(const program::csp::Dist
                   }), wb ? "l2" : "l3", wb ? "l3" : "l2", 1, t.to);
         } else if (t.kind == "STREAM" || t.kind == "VECTOR" || t.kind == "RESULT") {
             const auto& calls = calls_at[*t.node];
-            const std::uint64_t s = *t.command < calls.size() ? step_of.at(calls[*t.command]) : R::kNone64;
+            const std::uint64_t s = *t.command < calls.size() ? b.step_of(calls[*t.command]) : R::kNone64;
             const bool vector = plan.program.nodes.at(*t.node).commands.at(*t.command).vector.has_value();
             if (t.kind == "STREAM") event("STREAM", t, s, "l2", "l1", 2, t.to);
             else if (t.kind == "VECTOR") event("VECTOR", t, s, "l2", "vec", 2, t.to);

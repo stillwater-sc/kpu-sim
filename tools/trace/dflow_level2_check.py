@@ -15,6 +15,10 @@ bundle cannot be read: the contract of the other checkers.
                         step names its result: a COMBINE's tile; a VECTOR or STREAM moves an operand)
     E6  lanes           (with --structure) every lane's block is in the structure record, and runs only
                         the kinds its block's kind can (a block kind not listed in RUNS runs none)
+    E7  values          (with manifest `values`, §2.7) values per-operand, actual only; every snapshot's
+                        tile, step and layer in range, its shape its tile's, its bytes inside elements.bin;
+                        every operand tile but a temp one has one final, in DRAM; cut_at a step past every
+                        step snapshot
 """
 
 import argparse
@@ -61,6 +65,14 @@ STEP_DIRECTION = {"load": (L["dram"], L["l3"]), "store": (L["l3"], L["dram"]),
 RUNS = {"dma_engine": {"DMA", "DMA_ROW", "INDEX"}, "block_mover": {"MESH", "BLOCK_MOVE", "BM_ROW"},
         "streamer": {"STREAM", "VECTOR", "STR_ROW"}, "combiner": {"COMBINE", "DRAIN", "DRAIN_ROW"},
         "pe_array": {"COMPUTE"}}
+# The value tables (§2.7), read when the manifest names `values`.
+VALUE_SCHEMA = {
+    "snapshots": {"step": "u64", "first": "u64", "tile": "u32", "height": "u32", "width": "u32", "role": "u8",
+                  "layer": "u8", "node": "u32", "slot": "u32"},
+    "elements": {"b": "u8"},
+}
+# Each element type's bytes (the format's list, shared-tile-flow-record.md §7.1).
+ELEMENT_BYTES = {"int8": 1, "int32": 4, "fp32": 4, "fp16": 2, "bf16": 2, "fp8_e4m3": 1, "fp8_e5m2": 1}
 SCHEMA = {
     "tiles": {"operand": "u32", "ti": "u32", "tj": "u32"},
     "steps": {"kind": "u8", "process": "u8", "node": "u32", "tile": "u32", "line": "u32"},
@@ -92,7 +104,12 @@ def load(path):
     if not isinstance(m.get("tables"), dict):
         raise Unreadable("tables is not an object")
     T = {}
-    for name, schema in SCHEMA.items():
+    schemas = dict(SCHEMA)
+    if m.get("values") is not None:
+        if not isinstance(m.get("values"), dict):
+            raise Unreadable("values is not an object")
+        schemas.update(VALUE_SCHEMA)
+    for name, schema in schemas.items():
         t = m["tables"].get(name)
         if not isinstance(t, dict) or not isinstance(t.get("file"), str) or not isinstance(t.get("columns"), list):
             raise Unreadable(f"no table {name}")
@@ -279,6 +296,58 @@ def check(m, T, structure=OMITTED):
             for k in sorted(used.get(i, ())):
                 if k not in allowed:
                     fail("E6", f"lane {i} ({b}, a {kinds[b]}) runs {k}")
+    # E7
+    values = m.get("values")
+    if values is not None:
+        if values.get("format") != "per-operand":
+            fail("E7", f"values in format {values.get('format')!r}, not per-operand")
+        SN, EL = T["snapshots"], T["elements"]
+        nbytes = EL["rows"]
+        finals = {}
+        last_step = -1
+        for k in range(SN["rows"]):
+            t, st = SN["tile"][k], SN["step"][k]
+            if SN["role"][k] != 0:
+                fail("E7", f"snapshot {k} is an expected value (role {SN['role'][k]}); L-B's values are the expected ones")
+            if t >= nt:
+                fail("E7", f"snapshot {k} names tile {t}; there are {nt}")
+                continue
+            if st != NONE64 and st >= ns:
+                fail("E7", f"snapshot {k} names step {st}; there are {ns}")
+            if SN["layer"][k] != NONE8 and SN["layer"][k] >= len(LAYERS):
+                fail("E7", f"snapshot {k} names layer {SN['layer'][k]}")
+            o = operands[TL["operand"][t]] if TL["operand"][t] < nops and isinstance(operands[TL["operand"][t]], dict) else None
+            if o is None:
+                continue   # E1 or M7 reported it
+            width = ELEMENT_BYTES.get(o.get("element"))
+            if width is None:
+                fail("E7", f"snapshot {k}'s operand {o.get('name')!r} has element {o.get('element')!r}, not one the format carries")
+                continue
+            ints = [o.get(x) for x in ("rows", "cols", "tile_rows", "tile_cols")]
+            if all(type(v) is int and v > 0 for v in ints):
+                rows, cols, tr, tc = ints
+                h = min(tr, rows - TL["ti"][t] * tr)
+                w = min(tc, cols - TL["tj"][t] * tc) if cols > 1 or tc > 1 else 1
+                if (SN["height"][k], SN["width"][k]) != (h, w):
+                    fail("E7", f"snapshot {k} of {o.get('name')}[{TL['ti'][t]},{TL['tj'][t]}] is {SN['height'][k]}x{SN['width'][k]}, "
+                               f"its tile {h}x{w}")
+            if SN["first"][k] + SN["height"][k] * SN["width"][k] * width > nbytes:
+                fail("E7", f"snapshot {k} runs past the {nbytes} bytes of elements.bin")
+            if st == NONE64:
+                if SN["layer"][k] != L["dram"]:
+                    fail("E7", f"final snapshot {k} is not in DRAM")
+                finals[t] = finals.get(t, 0) + 1
+            else:
+                last_step = max(last_step, st)
+        for t in range(nt):
+            o = operands[TL["operand"][t]] if TL["operand"][t] < nops and isinstance(operands[TL["operand"][t]], dict) else {}
+            if o.get("io") == "temp":
+                continue
+            if finals.get(t, 0) != 1:
+                fail("E7", f"tile {t} ({o.get('name')}[{TL['ti'][t]},{TL['tj'][t]}]) has {finals.get(t, 0)} finals, not one")
+        cut = values.get("cut_at")
+        if cut is not None and (type(cut) is not int or cut <= last_step):
+            fail("E7", f"cut_at is {cut!r}, not a step past every recorded step ({last_step})")
     return bad, count
 
 
@@ -303,7 +372,7 @@ def main(argv=None):
     else:
         print(f"{args.bundle}: level-2 record, {T['steps']['rows']} steps, {T['events']['rows']} events, "
               f"{len(m['lanes']) if isinstance(m.get('lanes'), list) else 0} lanes")
-        for inv in ("M7", "E1", "E2", "E3", "T", "E5", "E6"):
+        for inv in ("M7", "E1", "E2", "E3", "T", "E5", "E6", "E7"):
             if inv in count:
                 print(f"  FAIL {inv}: {count[inv]} violation(s)")
             elif args.verbose and (inv != "E6" or structure is not OMITTED):
