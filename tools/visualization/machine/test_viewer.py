@@ -283,6 +283,17 @@ for (const [k, p] of Object.entries({ p0, p1, p2, card, p3 }))
                        " M.cardBins([0, 1], 1000)]"))
         self.assertEqual(got, [5, 8, 4096, 1])
 
+    def test_the_card_s_transactions_cover_the_window_it_shows(self):
+        # The local review's: the histogram asked for [150, 250) while the card showed [100, 300).
+        got = node(out("[M.covered([{ t0_ps: 100, t1_ps: 300 }]), M.covered([{ t0_ps: 100, t1_ps: 300 }, { t0_ps: 0, t1_ps: 200 }])]"))
+        self.assertEqual(got, [[100, 300], [0, 300]])
+
+    def test_an_option_s_value_is_not_taken_for_the_run(self):
+        # The local review's: "-k histogram" made "histogram" the run directory and dropped it from -k.
+        self.assertEqual(split_args(["-k", "histogram"]), (None, ["-k", "histogram"]))
+        self.assertEqual(split_args([str(HERE), "-v"]), (str(HERE), ["-v"]))
+        self.assertEqual(split_args([]), (None, []))
+
     def test_the_latency_histogram_buckets_by_powers_of_two(self):
         ev = [{"t0_ps": 0, "t1_ps": d} for d in (0, 500, 1000, 1999, 2000, 7000)]
         got = node(out("M.histogram(D, 1000)"), ev)
@@ -413,8 +424,14 @@ class RunTest(unittest.TestCase):
         self.fail("no block with resources and children")
 
 
+def split_args(argv):
+    """The run directory (the first argument, when it is one) and the arguments left for unittest,
+    unchanged: an option's value (-k histogram) is never taken for the run directory."""
+    if argv and not argv[0].startswith("-") and Path(argv[0]).is_dir():
+        return argv[0], argv[1:]
+    return None, argv
+
+
 if __name__ == "__main__":
-    args = [a for a in sys.argv[1:] if not a.startswith("-")]
-    if args:
-        RUN = args[0]
-    unittest.main(argv=[sys.argv[0]] + [a for a in sys.argv[1:] if a.startswith("-")])
+    RUN, rest = split_args(sys.argv[1:])
+    unittest.main(argv=[sys.argv[0]] + rest)

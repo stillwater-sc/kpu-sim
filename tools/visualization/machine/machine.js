@@ -316,6 +316,13 @@ function requests(fetchJson, limit) {
   };
 }
 
+// The window a card's /xue responses cover, widened to whole bins: [the least t0_ps, the greatest
+// t1_ps]. The card shows it, and asks for its transactions over it, so the histogram counts what
+// the numbers above it count.
+function covered(resps) {
+  return [Math.min(...resps.map(r => r.t0_ps)), Math.max(...resps.map(r => r.t1_ps))];
+}
+
 // Whether a window is narrow enough to draw state runs and transactions, not the rolled-up strip:
 // at most `maxBins` base bins.
 function detailed(w, bin_ps, maxBins) { return (w[1] - w[0]) <= bin_ps * maxBins; }
@@ -398,7 +405,7 @@ function childTable(T, id, countsOf, key, opts) {
 
 const Machine = { COUNTS, STALLS, LAYERS, tree, live, rowsByPlace, rowsByLayer, layers, queries, natural, shortId,
                   zero, total, add, addSeries, laws, dominant, strip, axis, clampWindow, zoom, pan, ticks, binsFor,
-                  CARD_BINS, cardBins, detailed, drawsDetail, laneLayout, STALE, requests, stateRects, packLanes, histogram, childTable };
+                  CARD_BINS, cardBins, covered, detailed, drawsDetail, laneLayout, STALE, requests, stateRects, packLanes, histogram, childTable };
 if (typeof module !== "undefined" && module.exports) module.exports = Machine;
 else root.Machine = Machine;
 })(typeof window !== "undefined" ? window : globalThis);

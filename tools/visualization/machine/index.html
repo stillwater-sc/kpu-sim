@@ -346,7 +346,8 @@ async function card() {
     const nc = rs.reduce((s, r) => s + r.n_components, 0), nl = rs.reduce((s, r) => s + r.n_links, 0);
     let ev = null;
     if (S.T.resp.has_events) {
-      const evs = await Promise.all(qs.map(q => api("events", { node: q.node, own: q.own, t0: w[0], t1: w[1], limit: EVENTS_LIMIT })));
+      const cw = M.covered(rs);   // the window the card shows, in whole bins
+      const evs = await Promise.all(qs.map(q => api("events", { node: q.node, own: q.own, t0: cw[0], t1: cw[1], limit: EVENTS_LIMIT })));
       ev = { events: evs.flatMap(r => r.events), truncated: evs.some(r => r.truncated) };
     }
     const kidCounts = new Map();
