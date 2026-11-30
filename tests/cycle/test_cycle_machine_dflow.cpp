@@ -75,9 +75,10 @@ TEST_CASE("Machine dflow: every event joins its step, on a block of the run", "[
     CHECK(n["DMA"] > 0);
     CHECK(n["BLOCK_MOVE"] > 0);
 
-    // P4's record and structure: the fixture for dflow_check.py (E6 with --structure).
-    if (which == "gather") {
-        const std::string dir = std::string(KPU_BINARY_DIR) + "/machine_dflow_p4";
+    // Each record and its structure, for dflow_check.py (E6 with --structure): P4's gathers and scatters,
+    // and the add's and GEMM's mesh pushes.
+    {
+        const std::string dir = std::string(KPU_BINARY_DIR) + "/machine_dflow_" + (which == "gather" ? "p4" : which);
         std::filesystem::remove_all(dir);
         rec::write_dflow_level2(r, dir);
         std::ofstream(dir + ".structure.json") << structure;

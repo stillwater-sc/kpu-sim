@@ -45,6 +45,10 @@ EDGES = {
     "COMBINE": {(L["vec"], L["l2"])},
     "INDEX": {(L["dram"], NONE8)},
 }
+# The kinds that carry out a step once (E2: one data step is one event): a load, store, push, feed or drain
+# moves one tile, and a call has one result (COMBINE) and one drain (DRAIN). A call carries one STREAM or
+# VECTOR per operand, so those two are exempt.
+ONE_PER_STEP = {"DMA", "MESH", "BLOCK_MOVE", "COMBINE", "DRAIN"}
 SUB = {"DMA_ROW": "DMA", "INDEX": "DMA", "BM_ROW": "BLOCK_MOVE", "STR_ROW": "STREAM", "DRAIN_ROW": "DRAIN"}
 # The step kinds an event kind carries out (E5).
 CARRIES = {"DMA": {"load", "store"}, "MESH": {"push"}, "BLOCK_MOVE": {"feed", "drain"},
@@ -103,6 +107,8 @@ def load(path):
         for c in t["columns"]:
             if not isinstance(c, dict) or not isinstance(c.get("name"), str) or not isinstance(c.get("dtype"), str):
                 raise Unreadable(f"{name}: malformed column {c!r}")
+            if c["name"] == "rows" or c["name"] in cols:   # "rows" is the table's row count (#679)
+                raise Unreadable(f"{name}: column {c['name']!r} is reserved or repeated")
             code, size = DTYPES.get(c.get("dtype"), (None, None))
             if code is None:
                 raise Unreadable(f"{name}.{c.get('name')}: dtype {c.get('dtype')}")
@@ -121,7 +127,10 @@ def load(path):
     return m, T
 
 
-def check(m, T, structure=None):
+OMITTED = object()   # no --structure; a supplied document, even null, is checked (#679)
+
+
+def check(m, T, structure=OMITTED):
     bad, count = [], {}
 
     def fail(inv, msg):
@@ -162,6 +171,15 @@ def check(m, T, structure=None):
         if S["tile"][s] != NONE32 and S["tile"][s] >= nt:
             fail("E1", f"step {s} names tile {S['tile'][s]}; there are {nt}")
     seen = {}
+    seen_step = {}
+
+    def tile_rows(t):
+        """The tile's operand's tile_rows, or None when the tile or its operand cannot say (E1 or M7 reports)."""
+        if t == NONE32 or t >= nt or TL["operand"][t] >= nops:
+            return None
+        o = operands[TL["operand"][t]]
+        r = o.get("tile_rows") if isinstance(o, dict) else None
+        return r if type(r) is int and r > 0 else None
     for e in range(ne):
         k = E["kind"][e]
         if E["id"][e] != e:
@@ -187,7 +205,9 @@ def check(m, T, structure=None):
             edge_ok = True   # reported; the kind's edges cannot be judged
         elif kind in SUB and E["parent"][e] != NONE64 and E["parent"][e] < ne:
             p = E["parent"][e]
-            edge_ok = edge == (E["src"][p], E["dst"][p]) or kind == "INDEX" and edge in EDGES["INDEX"]
+            # An INDEX reads the index table (dram -> none), never its DMA's edge; the other sub-events take
+            # their parent's (#679).
+            edge_ok = edge in EDGES["INDEX"] if kind == "INDEX" else edge == (E["src"][p], E["dst"][p])
         else:
             edge_ok = edge in EDGES.get(kind, {edge})
         if not edge_ok:
@@ -197,6 +217,11 @@ def check(m, T, structure=None):
         if key in seen:
             fail("E2", f"events {seen[key]} and {e} share an identity")
         seen[key] = e
+        if kind in ONE_PER_STEP and E["action"][e] != NONE64:
+            skey = (k, E["action"][e], E["row"][e], E["beat"][e])
+            if skey in seen_step:
+                fail("E2", f"events {seen_step[skey]} and {e} ({kind}) both carry out step {E['action'][e]}")
+            seen_step[skey] = e
         if E["cycle"][e] > E["end"][e] or (end_ps is not None and E["end"][e] > end_ps):
             fail("T", f"event {e} runs [{E['cycle'][e]}, {E['end'][e]}], outside [0, {end_ps}] or backwards")
         if kind in SUB:
@@ -207,6 +232,11 @@ def check(m, T, structure=None):
                 fail("E3", f"event {e} ({kind}) runs outside its parent {p}")
             if kind != "INDEX" and E["row"][e] == NONE32:
                 fail("E3", f"event {e} ({kind}) names no row")
+            elif kind != "INDEX":
+                t = E["tile"][e] if E["tile"][e] != NONE32 else (E["tile"][p] if p != NONE64 and p < ne else NONE32)
+                tr = tile_rows(t)
+                if tr is not None and E["row"][e] >= tr:
+                    fail("E3", f"event {e} ({kind}) names row {E['row'][e]}; its tile {t} has {tr}")
         a = E["action"][e]
         if kind in CARRIES and a != NONE64 and a < ns:
             sk = STEP_KINDS[S["kind"][a]] if S["kind"][a] < len(STEP_KINDS) else "?"
@@ -219,23 +249,25 @@ def check(m, T, structure=None):
             elif E["tile"][e] != NONE32 and S["tile"][a] != NONE32 and kind not in ("VECTOR", "STREAM", "COMPUTE") \
                     and E["tile"][e] != S["tile"][a]:
                 fail("E5", f"event {e} ({kind}) moves tile {E['tile'][e]}, its step {a} tile {S['tile'][a]}")
-    if structure is not None:
+    if structure is not OMITTED:
         blocks = structure.get("blocks") if isinstance(structure, dict) else None
         if not isinstance(blocks, list):
             fail("E6", "the structure record has no list of blocks")
             blocks = []
         kinds = {}
         for j, b in enumerate(blocks):
-            if isinstance(b, dict) and isinstance(b.get("id"), str):
-                kinds[b["id"]] = b.get("kind")
+            if isinstance(b, dict) and isinstance(b.get("id"), str) and isinstance(b.get("kind"), str):
+                kinds[b["id"]] = b["kind"]
             else:
-                fail("E6", f"the structure record's block {j} is not an object with a string id")
+                fail("E6", f"the structure record's block {j} is not an object with a string id and kind")
         used = {}
         for e in range(ne):
             if E["lane"][e] < len(lanes) and E["kind"][e] < len(EVENT_KINDS):
                 used.setdefault(E["lane"][e], set()).add(EVENT_KINDS[E["kind"][e]])
         for i, ln in enumerate(lanes):
             b = ln.get("block") if isinstance(ln, dict) else None
+            if not isinstance(b, str):
+                continue   # M7 reported it
             if b not in kinds:
                 fail("E6", f"lane {i}'s block {b!r} is not in the structure record")
                 continue
@@ -255,7 +287,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     try:
         m, T = load(args.bundle)
-        structure = json.loads(Path(args.structure).read_text()) if args.structure else None
+        structure = json.loads(Path(args.structure).read_text()) if args.structure else OMITTED
     except (Unreadable, OSError, ValueError) as e:
         print(json.dumps({"ok": False, "error": str(e)}) if args.json else f"dflow_check: cannot read {args.bundle}: {e}",
               file=sys.stdout if args.json else sys.stderr)
@@ -270,7 +302,7 @@ def main(argv=None):
         for inv in ("M7", "E1", "E2", "E3", "T", "E5", "E6"):
             if inv in count:
                 print(f"  FAIL {inv}: {count[inv]} violation(s)")
-            elif args.verbose and (inv != "E6" or structure is not None):
+            elif args.verbose and (inv != "E6" or structure is not OMITTED):
                 print(f"  ok   {inv}")
         for inv, msg in bad:
             print(f"    {inv}: {msg}")
