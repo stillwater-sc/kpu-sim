@@ -64,6 +64,10 @@ def out(expr):
 
 # A small tree: a die with a cluster (a mover x that owns a resource and has a link child, and a
 # streamer s), a DMA engine y beside the cluster, and a block with no resources anywhere under it.
+# Rects (step 6's map): the die 10 x 4 mm; the cluster its left half; bm[10] and bm[2] inside the
+# cluster; y up. The streamer, the DMA engine and the empty block have none, or a malformed one.
+RECTS = {"m/die": [0, 0, 10, 4], "m/c": [0, 0, 5, 4], "m/c/bm[10]": [1, 1, 1, 1], "m/c/bm[2]": [3, 2, 1, 1],
+         "m/c/bm[2]/l": [3, 2, 0.5, 0.5], "m/y": [6, 0, "x", 1], "m/empty": [7, 1, 0, 1]}
 TREE = {"bin_ps": 100, "end_ps": 399, "stalls": ["no credit", "no data", "arbitration", "bank busy", "held"],
         "domains": [{"name": "kpu", "period_ps": 100.0}],
         "blocks": [{"id": "m/die", "kind": "die", "parent": None, "resources": []},
@@ -309,6 +313,109 @@ for (const [k, p] of Object.entries({ p0, p1, p2, card, p3 }))
         self.assertEqual(got["none"], ["m/c/bm[2]", "m/c/bm[10]", "m/c/s"])   # all null: natural order
 
 
+def with_rects():
+    t = json.loads(json.dumps(TREE))
+    for b in t["blocks"]:
+        if b["id"] in RECTS:
+            b["rect"] = RECTS[b["id"]]
+    return t
+
+
+class MapLensTest(unittest.TestCase):
+    """Step 6: the XUE map and the flow lens."""
+
+    def test_a_block_is_revealed_by_place_or_by_its_layer(self):
+        got = node("const T = M.tree(D);\n" + out(
+            "[M.revealKeys(T, 'm/c/bm[2]', 'place'), M.revealKeys(T, 'm/c/bm[2]', 'layer'),"
+            " M.revealKeys(T, 'm/c', 'layer'), M.revealKeys(T, 'nope', 'place')]"), TREE)
+        self.assertEqual(got[0], {"open": ["m/c", "m/die"], "key": "m/c/bm[2]"})
+        self.assertEqual(got[1], {"open": ["layer:block_mover"], "key": "layer:block_mover/m/c/bm[2]"})
+        self.assertEqual(got[2]["key"], None)      # it owns nothing: no row by layer
+        self.assertEqual(got[3]["key"], None)
+
+    def test_a_drilled_block_is_a_row_in_the_timeline(self):
+        # The map's click selects the block in the timeline: after revealKeys, its row exists.
+        got = node("const T = M.tree(D), r = [];\n"
+                   "for (const id of T.order) for (const order of ['place', 'layer']) {\n"
+                   "  const k = M.revealKeys(T, id, order); if (k.key === null) continue;\n"
+                   "  const rows = order === 'place' ? M.rowsByPlace(T, new Set(k.open), { links: true })"
+                   " : M.rowsByLayer(T, new Set(k.open), { links: true });\n"
+                   "  r.push([id, order, rows.some(x => x.key === k.key)]); }\n" + out("r"), TREE)
+        missing = [(i, o) for i, o, ok in got if not ok]
+        # A block with no resource under it (m/empty) has no row by place either: the only exception.
+        self.assertEqual(missing, [("m/empty", "place")])
+
+    def test_statistics_come_from_the_window_s_counts(self):
+        c = [100, 5, 4, 30, 50, 10, 0, 0, 0, 10, 200]   # COUNTS order
+        got = node(out("['U', 'X', 'N', 'stall0', 'stall4'].map(k => M.statValue(D.c, k)).concat("
+                       "[M.statValue(D.z, 'U'), M.statValue(null, 'U'), M.isShare('U'), M.isShare('N'),"
+                       " (() => { try { M.statValue(D.c, 'Q'); return null; } catch (e) { return 'threw'; } })()])"),
+                   {"c": c, "z": [0] * 11})
+        self.assertEqual(got, [0.3, 0.04, 2, 0.1, 0.1, None, None, True, False, "threw"])
+
+    def test_the_colour_ramp(self):
+        got = node(out("[M.ramp('#000000', '#ffffff', 0), M.ramp('#000000', '#ffffff', 1), M.ramp('#000000', '#ffffff', 0.5),"
+                       " M.ramp('#102030', '#102030', 7), M.ramp('#000000', '#ffffff', null)]"))
+        self.assertEqual(got, ["#000000", "#ffffff", "#808080", "#102030", None])
+
+    def test_the_map_draws_drawable_rects_and_colours_each_place_once(self):
+        got = node("const T = M.tree(D);\n" + out(
+            "{ d2: M.mapBlocks(T, 2), d1: M.mapBlocks(T, 1), bad: [[1,2,3], [0,0,0,1], [0,0,NaN,1], [0,0,1,1]].map(r => M.rectOf({ rect: r })) }"),
+            with_rects())
+        self.assertEqual([(b["id"], b["filled"]) for b in got["d2"]["blocks"]],
+                         [("m/die", False), ("m/c", False), ("m/c/bm[10]", True), ("m/c/bm[2]", True)])   # no link, no bad rect
+        self.assertEqual(got["d2"]["frame"], [0, 0, 10, 4])
+        self.assertEqual([(b["id"], b["filled"]) for b in got["d1"]["blocks"]], [("m/die", False), ("m/c", True)])
+        self.assertEqual(got["bad"], [None, None, None, [0, 0, 1, 1]])
+
+    def test_the_map_fits_the_frame_y_up(self):
+        got = node(out("(() => { const f = M.fit([0, 0, 10, 4], 200, 200, 0); return [f.s, f.box([0, 0, 10, 4]), f.box([0, 3, 1, 1])]; })()"))
+        s, die, top = got
+        self.assertEqual(s, 20)
+        self.assertEqual(die, [0, 60, 200, 80])     # centred vertically
+        self.assertEqual(top, [0, 60, 20, 20])      # y = 3 is the top row: y up
+
+    def test_the_treemap_nests_and_never_overlaps(self):
+        sizes = {"m/c/bm[10]": 30, "m/c/bm[2]": 10, "m/c/s": 0, "m/y": 60}
+        got = node("const T = M.tree(D.t);\n" + out("M.treemap(T, id => D.s[id] || 0, 400, 300, 9)"),
+                   {"t": TREE, "s": sizes})
+        self.assertNotIn("m/c/bm[2]/l", got)                     # links are left out
+        inside = lambda a, b: a[0] >= b[0] - 1e-9 and a[1] >= b[1] - 1e-9 and a[0] + a[2] <= b[0] + b[2] + 1e-9 \
+            and a[1] + a[3] <= b[1] + b[3] + 1e-9
+        parent = {b["id"]: b["parent"] for b in TREE["blocks"]}
+        for i, r in got.items():
+            self.assertTrue(all(v >= 0 for v in r), i)
+            if parent[i] in got:
+                self.assertTrue(inside(r, got[parent[i]]), i)
+        sib = [got[k] for k in ("m/c/bm[10]", "m/c/bm[2]", "m/c/s")]
+        for a in range(3):
+            for b in range(a + 1, 3):
+                x, y = sib[a], sib[b]
+                self.assertTrue(x[0] + x[2] <= y[0] + 1e-9 or y[0] + y[2] <= x[0] + 1e-9 or
+                                x[1] + x[3] <= y[1] + 1e-9 or y[1] + y[3] <= x[1] + 1e-9)
+        self.assertAlmostEqual(got["m/c/bm[10]"][2] * got["m/c/bm[10]"][3] / (got["m/c/bm[2]"][2] * got["m/c/bm[2]"][3]), 3)
+        tiny = node("const T = M.tree(D);\n" + out("Object.values(M.treemap(T, () => 1, 20, 20, 9))"), TREE)
+        self.assertTrue(all(v >= 0 for r in tiny for v in r))   # a small map never goes negative
+
+    def test_the_lens_chain_takes_each_event_once_by_time(self):
+        ev = lambda i, t, lane="a": {"id": i, "t0_ps": t, "t1_ps": t + 5, "lane": lane}
+        f = {"event": ev(5, 50), "ancestors": [ev(1, 0)], "children": [ev(6, 60), ev(7, 55)],
+             "joined": [ev(8, 40), ev(6, 60)], "tile_events": [ev(1, 0), ev(5, 50), ev(9, 90), ev(8, 40)]}
+        got = node(out("M.lensChain(D).map(e => [e.id, e.role])"), f)
+        self.assertEqual(got, [[1, "ancestor"], [8, "step"], [5, "selected"], [7, "child"], [6, "child"], [9, "tile"]])
+
+    def test_the_lens_path_crosses_the_blocks_in_time_order(self):
+        chain = [{"id": 1, "lane": "a"}, {"id": 2, "lane": "a"}, {"id": 3, "lane": "gone"}, {"id": 4, "lane": "b"},
+                 {"id": 5, "lane": "a"}]
+        got = node(out("M.lensPath(D, id => id !== 'gone')"), chain)
+        self.assertEqual(got, [{"id": "a", "events": [1, 2]}, {"id": "b", "events": [4]}, {"id": "a", "events": [5]}])
+
+    def test_stepping_shows_the_event_with_room_on_each_side(self):
+        got = node(out("[M.focusWindow({ t0_ps: 100, t1_ps: 200 }, 1000, 10), M.focusWindow({ t0_ps: 0, t1_ps: 0 }, 1000, 40),"
+                       " M.focusWindow({ t0_ps: 950, t1_ps: 1000 }, 1000, 10)]"))
+        self.assertEqual(got, [[0, 300], [0, 40], [850, 1000]])   # the span kept, moved inside the run
+
+
 class RunTest(unittest.TestCase):
     """The view's logic over the debug server's own windows of a recorded run, over HTTP."""
 
@@ -403,6 +510,41 @@ class RunTest(unittest.TestCase):
                 for c in COUNTS:
                     whole[c] += sum(own["components"][c])
         self.assertEqual(view["counts"], whole)
+
+    def test_the_map_colours_equal_the_card_s_numbers(self):
+        # The whole run: the map's /totals and the card's /xue cover the same counts.
+        end = self.tree["end_ps"] + 1
+        tot = self.get("totals", t0=0, t1=end, bins=256)
+        for b in self.tree["blocks"][:60]:
+            if not b["components"]:
+                continue
+            view, mine = self.card({"id": b["id"], "self": False, "kids": True}, 0, end)
+            got = node(out("M.statValue(D, 'U')"), tot["blocks"][b["id"]]["components"])
+            self.assertAlmostEqual(got, view["laws"]["U"], msg=b["id"])
+
+    def test_the_lens_lights_exactly_the_chain_the_record_gives(self):
+        evs = self.get("events", limit=100000)["events"]
+        self.assertTrue(evs)
+        for e in evs:
+            f = self.get("flow", event=e["id"])
+            chain = node(out("M.lensChain(D).map(x => [x.id, x.role, x.t0_ps])"), f)
+            want = {x["id"] for part in ("ancestors", "children", "joined", "tile_events") for x in f[part]} | {e["id"]}
+            self.assertEqual({c[0] for c in chain}, want, e["id"])
+            self.assertEqual(len(chain), len(want))
+            self.assertEqual([c[0] for c in chain if c[1] == "selected"], [e["id"]])
+            self.assertEqual([c[2] for c in chain], sorted(c[2] for c in chain))
+            if e["tile"] is not None:   # every transaction of its tile is in its story
+                self.assertTrue({x["id"] for x in evs if x["tile"] == e["tile"]} <= want, e["id"])
+
+    def test_every_map_block_drills_to_a_timeline_row(self):
+        got = node("const T = M.tree(D), r = [];\n"
+                   "for (const b of M.mapBlocks(T, 99).blocks) {\n"
+                   "  const k = M.revealKeys(T, b.id, 'place');\n"
+                   "  r.push([b.id, M.live(T).has(b.id), M.rowsByPlace(T, new Set(k.open)).some(x => x.key === k.key)]); }\n"
+                   + out("r"), self.tree)
+        self.assertTrue(got)
+        for bid, live, shown in got:
+            self.assertEqual(shown, live, bid)   # a block with resources under it is always reachable
 
     def test_an_open_block_s_rows_add_up_to_its_folded_row(self):
         # Nothing counted twice: an open block's own row plus its children's rows (by place, links

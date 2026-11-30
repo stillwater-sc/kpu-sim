@@ -24,6 +24,18 @@
     drag: pan    ctrl/cmd + wheel, or + and -: zoom    double-click: zoom in there
     click a label: fold or unfold     click a row: select it for the card
 
+  THE XUE MAP (step 6). The die's floorplan (the structure record's rects; a treemap when it has
+  none), each block coloured by a statistic over the window shown: U, X, N or one stall cause's
+  share, from its subtree's counts (/totals). Above it, the time brush: the whole run's rolled-up
+  strip, with the window shown on it; drag across it to choose a window. Click a block to select it
+  in the timeline and the card.
+
+  THE FLOW LENS (step 6). Click a transaction in the timeline: its story lights up and everything
+  else dims, in the timeline and on the map. The story is its parents, its children (a gather's
+  index fetch and row bursts), the other transactions of its program step, and its tile's other
+  transactions, layer by layer (/flow). The map draws the story's path across the blocks, and the
+  lens panel steps along it ([ and ] too), each step zooming the timeline to it.
+
   THE CARD. For the selected row over the window shown: X, U, S, N and R (components, and links
   apart); busy, each stall cause and idle as shares of the cycles; arrivals and completions; the
   latency histogram of its transactions; and its children, sortable by any column: the
@@ -40,6 +52,7 @@
   --line: #d9dce0; --grid: #e8eaed; --lane: #f0f2f4; --sel: #e3eefb; --accent: #2a5db0;
   --busy: #2a78d6; --idle: #d9dce0;
   --s0: #d03b3b; --s1: #d9822b; --s2: #8e5bd0; --s3: #b8860b; --s4: #2a9d8f;
+  --seq-lo: #e8f0fb; --seq-hi: #0d366b;
   --k0: #2a78d6; --k1: #2f9e6e; --k2: #d9822b; --k3: #8e5bd0; --k4: #c2185b; --k5: #2a9d8f; --k6: #5a6acf; --k7: #6b7d2e;
   --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-data: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
@@ -48,7 +61,7 @@
   :root:not([data-theme="light"]) {
     --bg: #121416; --panel: #1a1c1f; --ink: #eef0f2; --ink-2: #b9bfc7; --ink-3: #8a919b;
     --line: #2e3237; --grid: #25292d; --lane: #1f2226; --sel: #1d2a3b; --accent: #7aa7ea;
-    --busy: #3987e5; --idle: #3a3f45;
+    --busy: #3987e5; --idle: #3a3f45; --seq-lo: #1b2738; --seq-hi: #b7d3f6;
     --s0: #ef6b6b; --s1: #ec9a45; --s2: #a97ee6; --s3: #d9ac3a; --s4: #49c0b1;
     --k0: #3987e5; --k1: #3fbf86; --k2: #ec9a45; --k3: #a97ee6; --k4: #ec5a92; --k5: #49c0b1; --k6: #8794e8; --k7: #9bb04f;
     color-scheme: dark;
@@ -57,7 +70,7 @@
 :root[data-theme="dark"] {
     --bg: #121416; --panel: #1a1c1f; --ink: #eef0f2; --ink-2: #b9bfc7; --ink-3: #8a919b;
     --line: #2e3237; --grid: #25292d; --lane: #1f2226; --sel: #1d2a3b; --accent: #7aa7ea;
-    --busy: #3987e5; --idle: #3a3f45;
+    --busy: #3987e5; --idle: #3a3f45; --seq-lo: #1b2738; --seq-hi: #b7d3f6;
     --s0: #ef6b6b; --s1: #ec9a45; --s2: #a97ee6; --s3: #d9ac3a; --s4: #49c0b1;
     --k0: #3987e5; --k1: #3fbf86; --k2: #ec9a45; --k3: #a97ee6; --k4: #ec5a92; --k5: #49c0b1; --k6: #8794e8; --k7: #9bb04f;
     color-scheme: dark;
@@ -101,6 +114,22 @@ tr.pick { cursor: pointer; } tr.pick:hover td { background: var(--sel); }
 .shares { display: flex; height: 14px; border-radius: 3px; overflow: hidden; background: var(--lane); }
 .empty { color: var(--ink-3); font-size: 12px; }
 #runs a { color: var(--accent); }
+.left { display: grid; gap: 12px; min-width: 0; }
+.right { display: grid; gap: 12px; min-width: 0; align-content: start; }
+#brush { display: block; width: 100%; height: 34px; cursor: crosshair; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); }
+#map { display: block; width: 100%; height: 300px; }
+#map .blk { stroke: var(--line); stroke-width: 0.5; cursor: pointer; }
+#map .blk:hover { stroke: var(--ink); stroke-width: 1.5; }
+#map .blk.sel { stroke: var(--accent); stroke-width: 2.5; }
+#map .blk.onpath { stroke: var(--ink); stroke-width: 2; }
+#map.lens .blk:not(.onpath) { opacity: 0.35; }
+#map .path { fill: none; stroke: var(--ink); stroke-width: 2; }
+#map .path-dot { fill: var(--ink); }
+#map .lbl { fill: var(--ink-2); font: 10px var(--font-ui); pointer-events: none; }
+.ramp { display: inline-block; width: 120px; height: 10px; border-radius: 2px; vertical-align: -1px; }
+#lens table td { cursor: pointer; }
+#lens tr.cur td { background: var(--sel); font-weight: 600; }
+.role { font: 11px var(--font-data); color: var(--ink-2); }
 </style>
 </head>
 <body>
@@ -111,6 +140,18 @@ tr.pick { cursor: pointer; } tr.pick:hover td { background: var(--sel); }
   </div>
   <div class="panel" id="pick" hidden><h2>Machine runs on this server</h2><div id="runs" class="empty">Looking for runs.</div></div>
   <div class="main" id="view" hidden>
+   <div class="left">
+    <div class="panel" id="mappanel">
+      <div class="bar">
+        <h2>XUE map</h2>
+        <label>Colour <select id="stat"></select></label>
+        <label>Depth <select id="depth"></select></label>
+        <label title="colour against the largest value shown, not against 100%"><input type="checkbox" id="relative" checked> scale to the largest</label>
+        <span class="legend" id="mapkey"></span>
+      </div>
+      <canvas id="brush" title="The whole run; drag across it to choose the window"></canvas>
+      <svg id="map" role="img" aria-label="the XUE map"></svg>
+    </div>
     <div class="panel">
       <div class="bar">
         <label>Order <select id="order"><option value="place">by place</option><option value="layer">by layer</option></select></label>
@@ -123,7 +164,11 @@ tr.pick { cursor: pointer; } tr.pick:hover td { background: var(--sel); }
       <div class="legend" id="legend"></div>
       <div id="tl"><canvas id="cv"></canvas><div id="spacer"></div></div>
     </div>
+   </div>
+   <div class="right">
+    <div class="panel" id="lens" hidden></div>
     <div class="panel" id="card"><p class="empty">Select a row.</p></div>
+   </div>
   </div>
 </div>
 <div id="tip" hidden></div>
@@ -139,7 +184,7 @@ const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).
 
 const run = new URLSearchParams(location.search).get("run");
 const S = { T: null, order: "place", links: false, open: new Set(), rows: [], w: [0, 1], sel: null, hits: [],
-            sortKey: "U", minSpan: 1 };
+            sortKey: "U", minSpan: 1, stat: "U", depth: 3, lens: null, relative: true };
 
 // ------------------------------------------------------------------ the server's windows
 // The requests (machine.js): a paint's requests are droppable, so a pan never waits behind the
@@ -171,6 +216,7 @@ function setWindow(w) {
   S.w = M.clampWindow(w[0], w[1], S.T.end_ps + 1, S.minSpan);
   draw();
   scheduleCard();
+  scheduleMap();
 }
 function fmtPs(t) {
   if (t >= 1e9) return (t / 1e9).toFixed(3) + " ms";
@@ -265,11 +311,15 @@ function rowClip(g, y, ax) {
   g.save(); g.beginPath(); g.rect(LABEL_W, top, ax.width, Math.max(0, y + ROW_H - top)); g.clip();
 }
 
+// With a lens on, what is not in the story is drawn faint.
+function lensAlpha(g) { g.globalAlpha = S.lens ? 0.3 : 1; }
+
 function paintStrip(g, row, y, ax, rs) {
   const nComp = rs.reduce((s, r) => s + r.n_components, 0), part = nComp > 0 || !rs.some(r => r.n_links) ? "components" : "links";
   const sum = rs.length > 1 ? M.addSeries(rs, part) : rs[0];
   const st = M.strip(sum, part), bw = sum.bin_width_ps, h = ROW_H - 4, base = y + ROW_H - 2;
   rowClip(g, y, ax);
+  lensAlpha(g);
   st.forEach((b, i) => {
     if (!b.counted) return;
     const t = sum.t0_ps + i * bw, x0 = LABEL_W + ax.x(t), x1 = LABEL_W + ax.x(t + bw);
@@ -283,6 +333,7 @@ function paintStrip(g, row, y, ax, rs) {
 
 function paintDetail(g, row, y, ax, st, ev) {
   rowClip(g, y, ax);
+  lensAlpha(g);
   const band = ev && ev.events.length ? 7 : ROW_H - 4;
   if (st) {
     const byRes = new Map();
@@ -305,10 +356,18 @@ function paintDetail(g, row, y, ax, st, ev) {
     for (const { e, lane } of pk.placed) {
       const x0 = LABEL_W + Math.max(0, ax.x(e.t0_ps)), x1 = LABEL_W + Math.min(ax.width, ax.x(e.t1_ps));
       const wpx = Math.max(1, x1 - x0), yy = y0 + lay.lane(lane) * hh;
+      const lit = S.lens && S.lens.ids.has(e.id);
+      g.globalAlpha = S.lens && !lit ? 0.18 : 1;
       g.fillStyle = css("--k" + kindColor(e.kind));
       g.fillRect(x0, yy, wpx, Math.max(1, hh - 0.5));
+      if (lit) {
+        const cur = S.lens.chain[S.lens.i] && S.lens.chain[S.lens.i].id === e.id;
+        g.strokeStyle = cur ? css("--accent") : css("--ink"); g.lineWidth = cur ? 2 : 1;
+        g.strokeRect(x0 + 0.5, yy + 0.5, Math.max(1, wpx - 1), Math.max(1, hh - 1.5));
+      }
       S.hits.push({ kind: "event", row, x0, x1: x0 + wpx, y0: yy, y1: yy + hh, e });
     }
+    g.globalAlpha = 1;
     if (lay.folded) {   // a marker: the last sub-lane holds more than one
       g.fillStyle = css("--ink-2"); g.textAlign = "right";
       g.fillText("+" + lay.folded + " lanes", LABEL_W + ax.width - 2, y0 + (lay.shown - 0.5) * hh);
@@ -443,16 +502,16 @@ $("card").addEventListener("click", ev => {
 
 // Select a block in the timeline: open its ancestors (by place) or its layer, and scroll to it.
 function reveal(id) {
-  const b = S.T.byId.get(id);
-  if (!b) return;
-  if (S.order === "place") {
-    for (let p = b.parent; p; p = S.T.byId.get(p).parent) S.open.add(p);
-    S.sel = id;
-  } else {
-    S.open.add("layer:" + b.kind);
-    S.sel = "layer:" + b.kind + "/" + id;
+  if (!S.T.byId.has(id)) return;
+  let k = M.revealKeys(S.T, id, S.order);
+  if (k.key === null) {   // no row by layer (it owns no resources): show it by place
+    S.order = "place"; $("order").value = "place";
+    k = M.revealKeys(S.T, id, "place");
   }
+  for (const o of k.open) S.open.add(o);
+  S.sel = k.key;
   rebuild();
+  scheduleMap();
   const i = S.rows.findIndex(r => r.key === S.sel);
   if (i >= 0) $("tl").scrollTop = Math.max(0, i * ROW_H - $("tl").clientHeight / 3);
   card();
@@ -497,10 +556,13 @@ window.addEventListener("mouseup", e => {
   if (d.moved) return;
   const r = cv.getBoundingClientRect(), x = e.clientX - r.left, row = rowAt(e.clientY - r.top);
   if (!row) return;
+  const h = x >= LABEL_W ? hitAt(x, e.clientY - r.top) : null;
+  if (h && h.kind === "event") openLens(h.e.id);
   if (x < LABEL_W && row.kids) { if (S.open.has(row.key)) S.open.delete(row.key); else S.open.add(row.key); }
   S.sel = row.key;
   rebuild();
   card();
+  scheduleMap();
 });
 cv.addEventListener("dblclick", e => {
   const r = cv.getBoundingClientRect(), x = e.clientX - r.left - LABEL_W;
@@ -514,11 +576,11 @@ cv.addEventListener("wheel", e => {
   setWindow(M.zoom(S.w, M.axis(S.w[0], S.w[1], trackW()).t(x), e.deltaY > 0 ? 1.25 : 0.8, S.T.end_ps + 1, S.minSpan));
 }, { passive: false });
 $("tl").addEventListener("scroll", draw);
-window.addEventListener("resize", rebuild);
+window.addEventListener("resize", () => { rebuild(); scheduleMap(); loadBrush(); });
 $("zin").onclick = () => setWindow(M.zoom(S.w, (S.w[0] + S.w[1]) / 2, 0.5, S.T.end_ps + 1, S.minSpan));
 $("zout").onclick = () => setWindow(M.zoom(S.w, (S.w[0] + S.w[1]) / 2, 2, S.T.end_ps + 1, S.minSpan));
 $("fit").onclick = () => setWindow([0, S.T.end_ps + 1]);
-$("order").onchange = e => { S.order = e.target.value; S.sel = null; rebuild(); card(); };
+$("order").onchange = e => { S.order = e.target.value; S.sel = null; rebuild(); card(); scheduleMap(); };
 $("links").onchange = e => { S.links = e.target.checked; rebuild(); card(); };
 
 function tipText(h) {
@@ -540,6 +602,192 @@ function tipText(h) {
   }
   return "";
 }
+
+// ------------------------------------------------------------------ the XUE map and the brush
+let mapTimer = 0, mapN = 0;
+function scheduleMap() { clearTimeout(mapTimer); mapTimer = setTimeout(drawMap, 120); drawBrush(); }
+const svgEsc = esc;
+let mapBoxes = null;   // block id -> [x, y, w, h] in the map's pixels
+
+async function drawMap() {
+  const n = ++mapN, w = S.w.slice(), svg = $("map");
+  const W = svg.clientWidth || 600, H = svg.clientHeight || 300;
+  let tot;
+  try { tot = await api("totals", { t0: w[0], t1: w[1], bins: 256 }); }
+  catch (e) { if (e !== M.STALE) say(e.message, true); return; }
+  if (n !== mapN) return;
+  const vals = new Map();
+  for (const [id, v] of Object.entries(tot.blocks)) vals.set(id, M.statValue(v.components || v.links, S.stat));
+  const mb = M.mapBlocks(S.T, S.depth);
+  const boxes = new Map(), filled = new Set();
+  if (mb.frame) {
+    const f = M.fit(mb.frame, W, H, 4);
+    for (const b of mb.blocks) { boxes.set(b.id, f.box(b.rect)); if (b.filled) filled.add(b.id); }
+  } else {
+    const cyc = id => { const v = tot.blocks[id]; return v && v.components ? v.components[0] : 0; };
+    const tm = M.treemap(S.T, cyc, W, H, S.depth);
+    for (const [id, r] of Object.entries(tm)) boxes.set(id, r);
+    for (const id of boxes.keys()) if (!S.T.kids.get(id).some(k => boxes.has(k))) filled.add(id);
+  }
+  mapBoxes = boxes;
+  let vmax = 0;
+  for (const id of filled) { const v = vals.get(id); if (v !== null && v !== undefined) vmax = Math.max(vmax, v); }
+  const scale = M.isShare(S.stat) && !S.relative ? 1 : (vmax || 1);
+  const lo = css("--seq-lo"), hi = css("--seq-hi"), path = S.lens ? M.lensPath(S.lens.chain, id => boxes.has(id)) : [];
+  const onPath = new Set(path.map(p => p.id));
+  const sel = selectedRow(), selId = sel ? sel.id : null;
+  let out = "";
+  const anchors = [];
+  for (const [id, r] of boxes) {
+    const v = vals.get(id), b = S.T.byId.get(id);
+    const fill = !filled.has(id) ? "none" : v === null || v === undefined ? "var(--lane)" : M.ramp(lo, hi, v / scale);
+    const cls = "blk" + (id === selId ? " sel" : "") + (onPath.has(id) ? " onpath" : "");
+    out += '<rect class="' + cls + '" data-id="' + svgEsc(id) + '" x="' + r[0].toFixed(1) + '" y="' + r[1].toFixed(1) + '" width="' +
+      Math.max(0.5, r[2]).toFixed(1) + '" height="' + Math.max(0.5, r[3]).toFixed(1) + '" fill="' + fill + '"><title>' +
+      svgEsc(id) + "\n" + svgEsc(b.kind || "") + "\n" + statLabel() + ": " + (v === null || v === undefined ? "nothing counted" : fmtStat(v)) +
+      "</title></rect>";
+    if (r[2] > 60 && r[3] > 14 && T_depth(id) <= 2) anchors.push([r[0] + 3, r[1] + 11, b.label || id.split("/").pop()]);
+  }
+  // Labels last, over the children's rects; where two would share a corner, the deeper one (later).
+  const kept = [];
+  for (let i = anchors.length - 1; i >= 0; i--) {
+    const a = anchors[i];
+    if (kept.some(k => Math.abs(k[0] - a[0]) < 12 && Math.abs(k[1] - a[1]) < 10)) continue;
+    kept.push(a);
+  }
+  out += kept.map(a => '<text class="lbl" x="' + a[0].toFixed(1) + '" y="' + a[1].toFixed(1) + '">' + svgEsc(a[2]) + "</text>").join("");
+  if (path.length > 1) {
+    const pts = path.map(p => { const r = boxes.get(p.id); return [r[0] + r[2] / 2, r[1] + r[3] / 2]; });
+    out += '<polyline class="path" points="' + pts.map(p => p.map(v => v.toFixed(1)).join(",")).join(" ") + '" marker-mid="url(#arrow)" marker-end="url(#arrow)"/>';
+    out += pts.map((p, i) => '<circle class="path-dot" cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="' + (i === 0 ? 4 : 2.5) + '"/>').join("");
+  }
+  svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+  svg.classList.toggle("lens", !!S.lens);
+  svg.innerHTML = '<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">' +
+    '<path d="M0,0 L10,5 L0,10 z" fill="var(--ink)"/></marker></defs>' + out;
+  $("mapkey").innerHTML = '<span class="ramp" style="background:linear-gradient(90deg,' + lo + "," + hi + ')"></span> 0 to ' +
+    fmtStat(scale) + (mb.frame ? "" : " · a treemap (the record has no floorplan)") +
+    " · window [" + fmtPs(tot.t0_ps) + ", " + fmtPs(tot.t1_ps) + ")";
+}
+function T_depth(id) { return S.T.depth.get(id); }
+function statLabel() { const s = M.mapStats(S.T.stalls).find(x => x[0] === S.stat); return s ? s[1] : S.stat; }
+function fmtStat(v) { return M.isShare(S.stat) ? pct(v) : f3(v); }
+
+$("map").addEventListener("click", e => {
+  const el = e.target.closest(".blk");
+  if (el) reveal(el.dataset.id);
+});
+$("stat").onchange = e => { S.stat = e.target.value; drawMap(); };
+$("depth").onchange = e => { S.depth = Number(e.target.value); drawMap(); };
+$("relative").onchange = e => { S.relative = e.target.checked; drawMap(); };
+
+// The time brush: the whole run rolled up (the root's U), the window shown over it.
+let brushData = null, brushDrag = null;
+async function loadBrush() {
+  const c = $("brush"), W = c.clientWidth || 600;
+  try {
+    const rs = await Promise.all(S.T.roots.map(r => api("xue", { node: r, t0: 0, t1: S.T.end_ps + 1, bins: M.binsFor(W) })));
+    brushData = rs.length > 1 ? M.addSeries(rs) : rs[0];
+  } catch (e) { return; }
+  drawBrush();
+}
+function drawBrush() {
+  const c = $("brush"), dpr = window.devicePixelRatio || 1, W = c.clientWidth, H = c.clientHeight;
+  if (!W || !S.T) return;
+  if (c.width !== Math.round(W * dpr)) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
+  const g = c.getContext("2d"), end = S.T.end_ps + 1, ax = M.axis(0, end, W);
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+  if (brushData) {
+    const st = M.strip(brushData), bw = brushData.bin_width_ps, umax = Math.max(1e-9, ...st.map(b => b.u));
+    g.fillStyle = css("--busy");
+    st.forEach((b, i) => {
+      if (!b.counted) return;
+      const x0 = ax.x(brushData.t0_ps + i * bw), x1 = ax.x(brushData.t0_ps + (i + 1) * bw);
+      const hu = Math.max(b.u > 0 ? 1 : 0, b.u / umax * (H - 4));   // against the run's busiest bin
+      g.fillRect(x0, H - 2 - hu, Math.max(1, x1 - x0), hu);
+    });
+  }
+  const sel = brushDrag ? [Math.min(brushDrag.a, brushDrag.b), Math.max(brushDrag.a, brushDrag.b)] : S.w;
+  g.fillStyle = css("--accent"); g.globalAlpha = 0.18;
+  g.fillRect(ax.x(sel[0]), 0, Math.max(2, ax.x(sel[1]) - ax.x(sel[0])), H);
+  g.globalAlpha = 1; g.strokeStyle = css("--accent");
+  g.strokeRect(ax.x(sel[0]) + 0.5, 0.5, Math.max(2, ax.x(sel[1]) - ax.x(sel[0])) - 1, H - 1);
+}
+$("brush").addEventListener("mousedown", e => {
+  const r = $("brush").getBoundingClientRect(), t = M.axis(0, S.T.end_ps + 1, r.width).t(e.clientX - r.left);
+  brushDrag = { a: t, b: t };
+  e.preventDefault();
+});
+window.addEventListener("mousemove", e => {
+  if (!brushDrag) return;
+  const r = $("brush").getBoundingClientRect();
+  brushDrag.b = M.axis(0, S.T.end_ps + 1, r.width).t(Math.max(0, Math.min(r.width, e.clientX - r.left)));
+  drawBrush();
+});
+window.addEventListener("mouseup", () => {
+  if (!brushDrag) return;
+  const a = Math.min(brushDrag.a, brushDrag.b), b = Math.max(brushDrag.a, brushDrag.b);
+  brushDrag = null;
+  if (b - a > 0) setWindow([a, b]); else drawBrush();
+});
+
+// ------------------------------------------------------------------ the flow lens
+let lensN = 0;
+async function openLens(eventId) {
+  const n = ++lensN;
+  let f;
+  try { f = await api("flow", { event: eventId }); }
+  catch (e) { say(e.message, true); return; }
+  if (n !== lensN) return;
+  const chain = M.lensChain(f);
+  S.lens = { flow: f, chain, ids: new Set(chain.map(e => e.id)), i: chain.findIndex(e => e.role === "selected") };
+  lensPanel();
+  draw();
+  drawMap();
+}
+function closeLens() { S.lens = null; lensN++; $("lens").hidden = true; draw(); drawMap(); }
+function stepLens(i) {
+  if (!S.lens || i < 0 || i >= S.lens.chain.length) return;
+  S.lens.i = i;
+  const e = S.lens.chain[i];
+  if (S.T.byId.has(e.lane)) reveal(e.lane);
+  setWindow(M.focusWindow(e, S.T.end_ps + 1, S.minSpan));
+  lensPanel();
+  drawMap();
+}
+function lensPanel() {
+  const L = S.lens, el = $("lens");
+  if (!L) { el.hidden = true; return; }
+  const f = L.flow, e = f.event, per = kpuPeriod();
+  let h = '<div class="bar"><h2>Flow lens: ' + esc(e.kind) + " #" + e.id + (e.tile_name ? " · " + esc(e.tile_name) : "") + "</h2>" +
+    '<button id="lprev" title="the step before ([)">◀</button><button id="lnext" title="the step after (])">▶</button>' +
+    '<button id="lclose">Close</button></div>';
+  if (f.step) h += '<div class="card-id">step ' + f.step.step + " (" + esc(f.step.kind) + ")" + (f.step.text ? ": " + esc(f.step.text) : "") + "</div>";
+  h += '<div class="card-id">' + L.chain.length + " transactions: its parents, children, step and tile" +
+       (f.tile_truncated ? " (the tile's first only)" : "") + ". The record carries no credit or token causes yet.</div>";
+  h += '<div style="max-height:260px;overflow:auto"><table><tr><th>role</th><th>kind</th><th>lane</th><th>start</th><th>kpu cycles</th></tr>' +
+    L.chain.map((c, i) => '<tr data-i="' + i + '"' + (i === L.i ? ' class="cur"' : "") + '><td class="role">' + c.role + "</td><td>" + esc(c.kind) +
+      (c.row !== null && c.row !== undefined ? " r" + c.row : "") + '</td><td class="id">' + esc(M.shortId(S.T, c.lane)) + '</td><td class="n">' +
+      fmtPs(c.t0_ps) + '</td><td class="n">' + ((c.t1_ps - c.t0_ps) / per).toFixed(1) + "</td></tr>").join("") + "</table></div>";
+  el.innerHTML = h;
+  el.hidden = false;
+  const cur = el.querySelector("tr.cur");
+  if (cur) cur.scrollIntoView({ block: "nearest" });
+}
+$("lens").addEventListener("click", e => {
+  if (e.target.id === "lprev") return stepLens(S.lens.i - 1);
+  if (e.target.id === "lnext") return stepLens(S.lens.i + 1);
+  if (e.target.id === "lclose") return closeLens();
+  const tr = e.target.closest("tr[data-i]");
+  if (tr) stepLens(Number(tr.dataset.i));
+});
+window.addEventListener("keydown", e => {
+  if (!S.lens || e.target.closest("input, select, textarea")) return;
+  if (e.key === "[") stepLens(S.lens.i - 1);
+  else if (e.key === "]") stepLens(S.lens.i + 1);
+  else if (e.key === "Escape") closeLens();
+});
 
 // ------------------------------------------------------------------ start
 async function listRuns() {
@@ -585,7 +833,14 @@ async function start() {
   for (const r of S.T.roots) S.open.add(r);
   S.w = [0, S.T.end_ps + 1];
   legend();
+  $("stat").innerHTML = M.mapStats(S.T.stalls).map(([k, t]) => '<option value="' + k + '">' + esc(t) + "</option>").join("");
+  const deepest = Math.max(...S.T.order.map(id => S.T.depth.get(id)));
+  $("depth").innerHTML = Array.from({ length: deepest + 1 }, (_, d) => '<option value="' + d + '">' + d + "</option>").join("");
+  S.depth = Math.min(3, deepest);
+  $("depth").value = String(S.depth);
   rebuild();
+  loadBrush();
+  scheduleMap();
   say(S.T.order.length + " blocks; " + (S.T.resp.has_states ? "state runs, " : "no state runs, ") +
       (S.T.resp.has_events ? "transactions." : "no transactions."));
   watchRun();

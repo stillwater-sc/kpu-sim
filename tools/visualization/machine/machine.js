@@ -403,9 +403,167 @@ function childTable(T, id, countsOf, key, opts) {
   });
 }
 
+// ---------------------------------------------------------------------- selecting a block
+// What the timeline opens to show block `id`, and the row it selects: { open: [keys], key }. By
+// place: its ancestors. By layer: its kind's layer, when the block owns resources (it has a member
+// row); a block that owns none has no row by layer, and `key` is null (the page shows it by place).
+function revealKeys(T, id, order) {
+  const b = T.byId.get(id);
+  if (!b) return { open: [], key: null };
+  if (order === "layer") {
+    if (!owns(T, id)) return { open: [], key: null };
+    return { open: ["layer:" + b.kind], key: "layer:" + b.kind + "/" + id };
+  }
+  const open = [];
+  for (let p = b.parent; p != null; p = T.byId.get(p).parent) open.push(p);
+  return { open, key: id };
+}
+
+// ---------------------------------------------------------------------- the XUE map
+// The statistics a block can be coloured by, from its counts over the window: [key, label]. U and
+// each stall cause are shares of its cycles; X and N are per cycle (no capacity is recorded, so the
+// map scales them to the largest shown).
+function mapStats(stalls) {
+  return [["U", "U (busy share)"], ["X", "X (completions per cycle)"], ["N", "N (occupancy per cycle)"]]
+    .concat((stalls || []).map((s, k) => ["stall" + k, "stalled: " + s]));
+}
+
+// A statistic of counts given as a list in COUNTS' order (the /totals reply) or an object. Null when
+// nothing was counted.
+function statValue(c, stat) {
+  if (!c) return null;
+  const o = Array.isArray(c) ? Object.fromEntries(COUNTS.map((k, i) => [k, c[i]])) : c;
+  if (!(o.cycles > 0)) return null;
+  if (stat === "U") return o.busy / o.cycles;
+  if (stat === "X") return o.completions / o.cycles;
+  if (stat === "N") return o.occupancy / o.cycles;
+  const m = /^stall(\d)$/.exec(stat);
+  if (m) return o["stall" + m[1]] / o.cycles;
+  throw new Error("no statistic " + stat);
+}
+
+// Whether a statistic is a share (0..1, drawn against 1) or a rate (drawn against the largest shown).
+function isShare(stat) { return stat === "U" || /^stall\d$/.test(stat); }
+
+// A colour between two "#rrggbb" ends, at t in [0, 1] (clamped); null for a value that is null.
+function ramp(lo, hi, t) {
+  if (t === null || t === undefined || Number.isNaN(t)) return null;
+  t = Math.max(0, Math.min(1, t));
+  const p = x => [1, 3, 5].map(i => parseInt(x.slice(i, i + 2), 16));
+  const a = p(lo), b = p(hi);
+  return "#" + a.map((v, i) => Math.round(v + (b[i] - v) * t).toString(16).padStart(2, "0")).join("");
+}
+
+// A block's rect, when it is one the map can draw: [x, y, w, h], finite, w and h positive.
+function rectOf(b) {
+  const r = b && b.rect;
+  return Array.isArray(r) && r.length === 4 && r.every(Number.isFinite) && r[2] > 0 && r[3] > 0 ? r : null;
+}
+
+// The map's blocks: those with a drawable rect, down to `depth`, parents before children (so a child
+// is drawn over its parent), links left out. A block is `filled` (coloured by its statistic) when it
+// is at `depth` or has no drawn child; the others are drawn as outlines, so each place on the die is
+// coloured once, by its deepest drawn block. And the frame: the drawn rects' bounds.
+function mapBlocks(T, depth) {
+  const out = [];
+  for (const id of T.order) {
+    const b = T.byId.get(id), r = rectOf(b);
+    if (!r || b.kind === "link" || T.depth.get(id) > depth) continue;
+    out.push({ id, rect: r, depth: T.depth.get(id), kind: b.kind });
+  }
+  const drawn = new Set(out.map(o => o.id));
+  for (const o of out) o.filled = !T.kids.get(o.id).some(k => drawn.has(k));
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const o of out) {
+    x0 = Math.min(x0, o.rect[0]); y0 = Math.min(y0, o.rect[1]);
+    x1 = Math.max(x1, o.rect[0] + o.rect[2]); y1 = Math.max(y1, o.rect[1] + o.rect[3]);
+  }
+  return { blocks: out, frame: out.length ? [x0, y0, x1 - x0, y1 - y0] : null };
+}
+
+// The map's transform: the frame fitted into W x H pixels, aspect kept, centred, y up (the floorplan
+// viewer's convention). Returns { s, box(rect) -> [x, y, w, h] in pixels }.
+function fit(frame, W, H, pad) {
+  pad = pad || 0;
+  const s = Math.min((W - 2 * pad) / frame[2], (H - 2 * pad) / frame[3]);
+  const ox = (W - frame[2] * s) / 2, oy = (H - frame[3] * s) / 2;
+  return { s, box: r => [ox + (r[0] - frame[0]) * s, oy + (frame[1] + frame[3] - r[1] - r[3]) * s, r[2] * s, r[3] * s] };
+}
+
+// A treemap of the tree, for a record without a floorplan: slice and dice, by depth, each block's
+// area its subtree's share of `size(id)` (at least one unit, so an idle block still shows). Returns
+// { id: [x, y, w, h] } in pixels, down to `depth`, links left out.
+function treemap(T, size, W, H, depth) {
+  const out = {}, weight = new Map();
+  for (let i = T.order.length - 1; i >= 0; i--) {
+    const id = T.order[i];
+    if (T.byId.get(id).kind === "link") { weight.set(id, 0); continue; }
+    const k = T.kids.get(id).reduce((a, c) => a + weight.get(c), 0);
+    weight.set(id, Math.max(1, size(id) || 0, k));
+  }
+  const lay = (ids, x, y, w, h, d) => {
+    const tot = ids.reduce((a, id) => a + weight.get(id), 0);
+    if (!tot) return;
+    let at = 0;
+    for (const id of ids) {
+      if (!weight.get(id)) continue;
+      const f = weight.get(id) / tot;
+      const r = d % 2 === 0 ? [x + at * w, y, f * w, h] : [x, y + at * h, w, f * h];
+      at += f;
+      out[id] = r;
+      if (d < depth) {
+        const inset = Math.min(3, r[2] / 8, r[3] / 8);
+        const head = d < 2 && r[3] > 36 ? 12 : 0;   // room for a label, when there is room
+        lay(T.kids.get(id), r[0] + inset, r[1] + inset + head, Math.max(0, r[2] - 2 * inset),
+            Math.max(0, r[3] - 2 * inset - head), d + 1);
+      }
+    }
+  };
+  lay(T.roots, 0, 0, W, H, 0);
+  return out;
+}
+
+// ---------------------------------------------------------------------- the flow lens
+// One transaction's story from the server's /flow reply: every event in it once, by start time, with
+// its role: "selected", "ancestor" (its parents), "child", "step" (the other events of its program
+// step) or "tile" (its tile's other transactions). An event in two roles takes the first of these.
+const ROLES = ["selected", "ancestor", "child", "step", "tile"];
+function lensChain(f) {
+  const by = new Map();
+  const put = (e, role) => { if (e && !by.has(e.id)) by.set(e.id, { ...e, role }); };
+  put(f.event, "selected");
+  for (const e of f.ancestors || []) put(e, "ancestor");
+  for (const e of f.children || []) put(e, "child");
+  for (const e of f.joined || []) put(e, "step");
+  for (const e of f.tile_events || []) put(e, "tile");
+  return [...by.values()].sort((a, b) => a.t0_ps - b.t0_ps || a.t1_ps - b.t1_ps || a.id - b.id);
+}
+
+// The chain's path over the map: its lanes (blocks) in time order, a lane repeated back to back
+// once, and only lanes the map has a box for. [{ id, events: [ids] }].
+function lensPath(chain, hasBox) {
+  const out = [];
+  for (const e of chain) {
+    if (!hasBox(e.lane)) continue;
+    const last = out[out.length - 1];
+    if (last && last.id === e.lane) last.events.push(e.id);
+    else out.push({ id: e.lane, events: [e.id] });
+  }
+  return out;
+}
+
+// The window to show one event in: it, with as much again on each side, at least `min` wide, inside
+// the run.
+function focusWindow(e, end, min) {
+  const d = Math.max(1, e.t1_ps - e.t0_ps);
+  return clampWindow(e.t0_ps - d, e.t1_ps + d, end, min);
+}
+
 const Machine = { COUNTS, STALLS, LAYERS, tree, live, rowsByPlace, rowsByLayer, layers, queries, natural, shortId,
                   zero, total, add, addSeries, laws, dominant, strip, axis, clampWindow, zoom, pan, ticks, binsFor,
-                  CARD_BINS, cardBins, covered, detailed, drawsDetail, laneLayout, STALE, requests, stateRects, packLanes, histogram, childTable };
+                  CARD_BINS, cardBins, covered, detailed, drawsDetail, laneLayout, STALE, requests, stateRects, packLanes, histogram, childTable,
+                  revealKeys, mapStats, statValue, isShare, ramp, rectOf, mapBlocks, fit, treemap, ROLES, lensChain,
+                  lensPath, focusWindow };
 if (typeof module !== "undefined" && module.exports) module.exports = Machine;
 else root.Machine = Machine;
 })(typeof window !== "undefined" ? window : globalThis);

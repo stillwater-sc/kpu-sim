@@ -1,7 +1,7 @@
 # The Debug Server's Machine Views: Transactions and Cycles on the SoC › Cluster › Subcluster › Resource Hierarchy
 
 **Date:** 2026-11-29
-**Status:** Approved 2026-11-29: §8 Q1–Q7 as recommended. Steps 1 to 5 built (2026-11-30); steps 6 and 7 (the XUE map and flow lens, then calibration) next
+**Status:** Approved 2026-11-29: §8 Q1–Q7 as recommended. Steps 1 to 6 built (2026-11-30); step 7 (L-T1 in the same records, and the calibration view) next
 **Extends:** `cycle-mflow-and-debug-server.md` (the server and the `.mflow` pattern, §3.8 for the
 components after the memory side) and `kpu-debug-server-full.md` (the full server)
 **Builds on:**
@@ -328,6 +328,17 @@ the views.
    - **Not yet:** the occupancy-against-capacity plot for a pool. The structure record carries no
      slot capacities yet.
 6. **The XUE map and the flow lens.**
+   *Built:* in the Machine view.
+   - **The map:** coloured from a new window, `totals` (every block's subtree counts in one reply), and
+     drawn over the structure record's rects (a treemap without them). Above it, the time brush.
+   - **The lens:** from `flow`, which now names each event's tile and lists the tile's transactions.
+   - **The tests:** on P4, the lens lights exactly the chain `flow` gives, for every event; the map's U
+     equals the card's; and every map block drills to a timeline row.
+   - **Not yet: the cause edges.** `.dflow` v7 carries no credit or token causes, so the lens draws
+     none.
+   - **The L-CA record is thin.** P4's L-CA record has only its 14 step-level transactions. The P4
+     story in §4 (the index fetch, its row bursts, the mesh pushes) shows once the L-CA writer records
+     those kinds, as rows under their DMA and MESH steps.
 7. **L-T1 in the same records, and the calibration view.**
 
 ## 6. Verification
