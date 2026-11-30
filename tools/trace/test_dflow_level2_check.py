@@ -34,6 +34,16 @@ def patch_event(bundle, col, row, value):
     p.write_bytes(bytes(b))
 
 
+def patch_tile(bundle, col, row, value):
+    m = json.loads((bundle / "manifest.json").read_text())
+    t = m["tables"]["tiles"]
+    c = next(c for c in t["columns"] if c["name"] == col)
+    p = bundle / t["file"]
+    b = bytearray(p.read_bytes())
+    b[c["offset"] + row * 4: c["offset"] + (row + 1) * 4] = struct.pack("<I", value)
+    p.write_bytes(bytes(b))
+
+
 def patch_manifest(bundle, f):
     m = json.loads((bundle / "manifest.json").read_text())
     f(m)
@@ -55,6 +65,9 @@ def main():
         ("E3", lambda b: patch_event(b, "parent", 1, 4)),         # an INDEX under a MESH
         ("T", lambda b: patch_event(b, "end", 7, 10 ** 9)),
         ("E5", lambda b: patch_event(b, "action", 4, 0)),         # a MESH joined to a load
+        ("E1", lambda b: patch_tile(b, "operand", 0, 99)),        # a tile of no operand
+        ("E1", lambda b: (patch_event(b, "kind", 5, 5), patch_event(b, "src", 5, 6))),   # a CREDIT from layer 6
+        ("E1", lambda b: patch_event(b, "kind", 0, 255)),         # its children's parent of no kind: no crash
     ]
     with tempfile.TemporaryDirectory() as tmp:
         for i, (inv, broke) in enumerate(cases):
@@ -82,6 +95,28 @@ def main():
         code, out = run(fixture, "--structure", str(s))
         if code != 1 or "FAIL E6" not in out:
             failures.append(f"E6 (a streamer's VECTOR on a combiner): exit {code}")
+        # E6: a block kind that runs no event kinds (a noc_router) carrying one.
+        blocks[3]["kind"] = "noc_router"
+        s.write_text(json.dumps({"blocks": blocks}))
+        code, out = run(fixture, "--structure", str(s))
+        if code != 1 or "FAIL E6" not in out:
+            failures.append(f"E6 (an event on a noc_router): exit {code}")
+        # The options' order, and --verbose, as dflow_check.py forwards them.
+        blocks[3]["kind"] = "streamer"
+        s.write_text(json.dumps({"blocks": blocks}))
+        p = subprocess.run([sys.executable, str(CHECK), "--structure", str(s), str(fixture)], capture_output=True, text=True)
+        if p.returncode != 0:
+            failures.append(f"--structure before the bundle: exit {p.returncode}, {(p.stdout + p.stderr)[-200:]}")
+        code, out = run(fixture, "--verbose")
+        if code != 0 or "ok   E1" not in out:
+            failures.append(f"--verbose: exit {code}")
+        # Unreadable: a negative column offset, and no events table.
+        b = Path(tmp) / "negative"
+        shutil.copytree(fixture, b)
+        patch_manifest(b, lambda m: next(c for c in m["tables"]["events"]["columns"] if c["name"] == "kind").update(offset=-1))
+        code, out = run(b)
+        if code != 2:
+            failures.append(f"a negative offset: exit {code}")
         # Unreadable: no events table.
         b = Path(tmp) / "unreadable"
         shutil.copytree(fixture, b)

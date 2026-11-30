@@ -14,7 +14,7 @@ bundle cannot be read: the contract of the other checkers.
     E5  the join        an event's action is a step of a kind that kind carries out, of its tile (a call's
                         step names its result: a COMBINE's tile; a VECTOR or STREAM moves an operand)
     E6  lanes           (with --structure) every lane's block is in the structure record, and runs only
-                        the kinds its block's kind can
+                        the kinds its block's kind can (a block kind not listed in RUNS runs none)
 """
 
 import argparse
@@ -96,7 +96,7 @@ def load(path):
             if code is None:
                 raise Unreadable(f"{name}.{c.get('name')}: dtype {c.get('dtype')}")
             off = c.get("offset")
-            if type(off) is not int or off + rows * size > len(blob):
+            if type(off) is not int or off < 0 or off + rows * size > len(blob):
                 raise Unreadable(f"{name}.{c.get('name')} runs past the end of {t['file']}")
             a = array.array(code)
             a.frombytes(blob[off:off + rows * size])
@@ -134,6 +134,10 @@ def check(m, T, structure=None):
 
     E, S, TL = T["events"], T["steps"], T["tiles"]
     ne, ns, nt = E["rows"], S["rows"], TL["rows"]
+    nops = len(m.get("operands") or [])
+    for t in range(nt):
+        if TL["operand"][t] >= nops:
+            fail("E1", f"tile {t} names operand {TL['operand'][t]}; there are {nops}")
     for s in range(ns):
         if S["kind"][s] >= len(STEP_KINDS) or S["process"][s] >= len(PROCESSES):
             fail("E1", f"step {s}'s kind or process is out of range")
@@ -159,7 +163,11 @@ def check(m, T, structure=None):
         if E["process"][e] != NONE8 and E["process"][e] >= len(PROCESSES):
             fail("E1", f"event {e} names process {E['process'][e]}")
         edge = (E["src"][e], E["dst"][e])
-        if kind in SUB and E["parent"][e] != NONE64 and E["parent"][e] < ne:
+        bad_layer = [x for x in edge if x != NONE8 and x >= len(LAYERS)]
+        if bad_layer:
+            fail("E1", f"event {e} ({kind}) names layer {bad_layer[0]}; there are {len(LAYERS)}")
+            edge_ok = True   # reported; the kind's edges cannot be judged
+        elif kind in SUB and E["parent"][e] != NONE64 and E["parent"][e] < ne:
             p = E["parent"][e]
             edge_ok = edge == (E["src"][p], E["dst"][p]) or kind == "INDEX" and edge in EDGES["INDEX"]
         else:
@@ -175,7 +183,7 @@ def check(m, T, structure=None):
             fail("T", f"event {e} runs [{E['cycle'][e]}, {E['end'][e]}], outside [0, {end_ps}] or backwards")
         if kind in SUB:
             p = E["parent"][e]
-            if p == NONE64 or p >= ne or EVENT_KINDS[E["kind"][p]] != SUB[kind]:
+            if p == NONE64 or p >= ne or E["kind"][p] >= len(EVENT_KINDS) or EVENT_KINDS[E["kind"][p]] != SUB[kind]:
                 fail("E3", f"event {e} ({kind}) is not the child of a {SUB[kind]}")
             elif not (E["cycle"][p] <= E["cycle"][e] and E["end"][e] <= E["end"][p]):
                 fail("E3", f"event {e} ({kind}) runs outside its parent {p}")
@@ -201,9 +209,9 @@ def check(m, T, structure=None):
             if b not in kinds:
                 fail("E6", f"lane {i}'s block {b!r} is not in the structure record")
                 continue
-            allowed = RUNS.get(kinds[b])
+            allowed = RUNS.get(kinds[b], set())   # a block kind not listed runs no event kinds
             for k in sorted(used.get(i, ())):
-                if allowed is not None and k not in allowed:
+                if k not in allowed:
                     fail("E6", f"lane {i} ({b}, a {kinds[b]}) runs {k}")
     return bad, count
 
@@ -213,6 +221,7 @@ def main(argv=None):
     ap.add_argument("bundle")
     ap.add_argument("--structure", help="the run's structure record (E6)")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--verbose", action="store_true", help="also list the checks that passed")
     args = ap.parse_args(argv)
     try:
         m, T = load(args.bundle)
@@ -231,6 +240,8 @@ def main(argv=None):
         for inv in ("M7", "E1", "E2", "E3", "T", "E5", "E6"):
             if inv in count:
                 print(f"  FAIL {inv}: {count[inv]} violation(s)")
+            elif args.verbose and (inv != "E6" or structure is not None):
+                print(f"  ok   {inv}")
         for inv, msg in bad:
             print(f"    {inv}: {msg}")
         print("OK" if not bad else "FAILED")
