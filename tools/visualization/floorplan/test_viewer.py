@@ -12,7 +12,9 @@ chromium), it also loads each packed page in a headless browser:
     - no script error, one rectangle per placed block, one path per link with points;
     - a click on a block fills the inspector; a layer's checkbox and the presets hide what they say;
     - zoom changes the view; a record of another format is refused on the page, not drawn;
-    - a record's strings cannot inject markup or script (every one is escaped).
+    - a record's strings cannot inject markup or script (every one is escaped);
+    - served by the debug server, ?structure=<url> opens a run's record, and a record on another
+      origin, or one that is missing, is refused on the page.
 Without Playwright those browser checks are skipped, and say so.
 
 SPDX-License-Identifier: MIT
@@ -181,6 +183,81 @@ class BrowserTest(unittest.TestCase):
         self.assertIsNone(page.evaluate("window.__xss"))
         self.assertEqual(page.eval_on_selector_all("img", "e => e.length"), 0)
         self.assertIn("<script>", page.inner_text("#insp"))       # shown as text, not run
+        page.close()
+
+
+@unittest.skipIf(sync_playwright is None, "Playwright is not installed: the browser checks are skipped")
+class ServedTest(unittest.TestCase):
+    """The debug server opens a run's structure record here, as ?structure=<url> (the runs index's
+    Floorplan link, kpu_debug/core.py)."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(HERE.parents[1] / "debug-server"))
+        from kpu_debug.server import make_server
+        import threading
+        cls.srv = make_server(Path(SAMPLES), port=0, poll=3600)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
+        cls.pw = sync_playwright().start()
+        try:
+            cls.browser = cls.pw.chromium.launch()
+        except Exception as e:                        # Playwright without its browser
+            cls.pw.stop()
+            cls.srv.shutdown()
+            cls.srv.server_close()
+            raise unittest.SkipTest(f"Chromium is not installed for Playwright: {e}")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close()
+        cls.pw.stop()
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def visit(self, query):
+        page = self.browser.new_page(viewport={"width": 1400, "height": 900})
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(f"{self.base}/view/floorplan/index.html?{query}")
+        page.wait_for_timeout(500)
+        return page, errors
+
+    def test_a_served_record_opens_by_its_url(self):
+        f = Path(SAMPLES) / "kpugen_kpu_2x2_systolic.structure.json"
+        rec = json.loads(f.read_text())
+        page, errors = self.visit("structure=/files/" + f.name)
+        placed = [b for b in rec["blocks"] if b.get("rect") and b["kind"] != "die"]
+        self.assertEqual(page.eval_on_selector_all("rect.blk", "e => e.length"), len(placed))
+        self.assertEqual(errors, [])
+        page.close()
+
+    def test_a_record_opened_meanwhile_is_not_replaced_by_a_late_served_one(self):
+        # Local review: the served fetch's late answer replaced a record the user had opened since.
+        a = Path(SAMPLES) / "kpugen_kpu_2x2_systolic.structure.json"
+        b = json.loads((Path(SAMPLES) / "kpugen_kpu_edge_hetero.structure.json").read_text())
+        page = self.browser.new_page(viewport={"width": 1400, "height": 900})
+        held = []
+        from urllib.parse import urlsplit   # the record's own path: the page's query names it too
+        page.route(lambda u: urlsplit(u).path == "/files/" + a.name, lambda route: held.append(route))   # held until released
+        page.goto(f"{self.base}/view/floorplan/index.html?structure=/files/{a.name}", wait_until="domcontentloaded")
+        page.wait_for_timeout(300)
+        self.assertEqual(len(held), 1)
+        page.evaluate("rec => load(rec, 'mine.json')", b)
+        held[0].continue_()
+        page.wait_for_timeout(500)
+        placed = [x for x in b["blocks"] if x.get("rect") and x["kind"] != "die"]
+        self.assertEqual(page.eval_on_selector_all("rect.blk", "e => e.length"), len(placed))
+        page.close()
+
+    def test_another_origin_or_a_missing_record_is_refused(self):
+        page, errors = self.visit("structure=http://example.com/x.json")
+        self.assertIn("Not reading http://example.com", page.inner_text("#empty"))
+        page.close()
+        page, errors = self.visit("structure=/files/no-such.structure.json")
+        self.assertIn("Cannot read", page.inner_text("#empty"))
+        self.assertIn("404", page.inner_text("#empty"))
+        self.assertEqual(errors, [])
         page.close()
 
 
