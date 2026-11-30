@@ -90,7 +90,8 @@ def read_table(d, t, want):
         raise Unreadable(str(e))
     out = {}
     for c in t["columns"]:
-        if not isinstance(c, dict) or not isinstance(c.get("name"), str) or c.get("dtype") not in DTYPES:
+        if not isinstance(c, dict) or not isinstance(c.get("name"), str) or not isinstance(c.get("dtype"), str) \
+                or c["dtype"] not in DTYPES:
             raise Unreadable(f"{p}: a malformed column {c!r}")
         code, size = DTYPES[c["dtype"]]
         off = c.get("offset")
@@ -227,6 +228,12 @@ class MachineRun:
             cols, n = read_table(d, m["states"], {"resource": "u32", "from_ps": "u64", "to_ps": "u64", "cycles": "u64",
                                                   "state": "u8", "cause": "u8"})
             self.states = self._index(cols, n, f"{d} states", key="from_ps")
+            # states_window bisects each resource's ends as well as its starts: its runs must tile time,
+            # each forward and none overlapping the next (#685).
+            for r, (lo, hi) in self.states["_span"].items():
+                for i in range(lo, hi):
+                    if cols["to_ps"][i] < cols["from_ps"][i] or (i + 1 < hi and cols["to_ps"][i] > cols["from_ps"][i + 1]):
+                        raise Unreadable(f"{d} states: resource {r}'s run {i} is reversed or overlaps the next")
             self.states_recorded = [m.get("states_from_ps"), m.get("states_to_ps")]
 
     def _index(self, cols, n, what, key="bin"):
@@ -510,7 +517,7 @@ class MachineRun:
 
 # ---------------------------------------------------------------------- the runs' cache
 CACHED_RUNS = 8   # the runs kept read, the most recently used
-_cache = collections.OrderedDict()   # run directory -> (version, MachineRun or Unreadable), oldest first
+_cache = collections.OrderedDict()   # run directory -> (version, MachineRun or its error's message), oldest first
 _lock = threading.Lock()   # one load at a time: a view's first requests come together, and each would read it
 
 
@@ -530,16 +537,19 @@ def open_run(root, run_id):
         hit = _cache.get(key)
         if hit is None or hit[0] != version:
             m = core._json(rj)
-            if not isinstance(m, dict) or m.get("format") != "kpu-run":
+            if m is None or not isinstance(m, dict):   # a run.json, unreadable (#685): not "no run"
+                hit = (version, f"{rj}: not a JSON object")
+            elif m.get("format") != "kpu-run":
                 return None
-            try:
-                hit = (version, MachineRun(d, m))
-            except Unreadable as e:
-                hit = (version, e)
+            else:
+                try:
+                    hit = (version, MachineRun(d, m))
+                except Unreadable as e:
+                    hit = (version, str(e))   # the message: a fresh exception each time (#685)
             _cache[key] = hit
         _cache.move_to_end(key)
         while len(_cache) > CACHED_RUNS:
             _cache.popitem(last=False)
-    if isinstance(hit[1], Unreadable):
-        raise hit[1]
+    if isinstance(hit[1], str):
+        raise Unreadable(hit[1])
     return hit[1]

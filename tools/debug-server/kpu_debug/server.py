@@ -209,15 +209,14 @@ class Handler(BaseHTTPRequestHandler):
         """A machine run's window: /api/runs/<run id>/<endpoint>?<query>, the run id a path under the
         root (it may hold slashes; the endpoint is the last segment)."""
         run_id, _, endpoint = rest.rpartition("/")
-        if endpoint not in self.MACHINE or not run_id:
-            return self.not_found()
         query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
         q = {k: v[0] for k, v in query.items()}
         try:
-            run = machine.open_run(self.root, run_id)
-            if run is None:
-                return self.not_found()
-            body, status = self.MACHINE[endpoint](run, q), HTTPStatus.OK
+            run = machine.open_run(self.root, run_id) if endpoint in self.MACHINE and run_id else None
+            if run is None:   # JSON, as the API's other errors (#685)
+                body, status = {"error": f"no machine run or window {rest!r}"}, HTTPStatus.NOT_FOUND
+            else:
+                body, status = self.MACHINE[endpoint](run, q), HTTPStatus.OK
         except machine.BadQuery as e:
             body, status = {"error": str(e)}, HTTPStatus.BAD_REQUEST
         except machine.Unreadable as e:
