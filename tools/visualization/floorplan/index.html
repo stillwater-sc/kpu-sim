@@ -180,8 +180,15 @@ function depthOf(rec) {
 }
 
 let loads = 0;   // every load counts, so a served record that arrives late never replaces a later one
+let live = null, serving = false;   // the served record's reload watcher (live.js), and whether load() is its
 function load(rec, name) {
   loads++;
+  // Another record replaces the served one: its run's reload bar no longer concerns this page (#697).
+  if (!serving && live) {
+    live.close(); live = null;
+    const bar = document.getElementById("mflow-live-bar");
+    if (bar) bar.hidden = true;
+  }
   const why = refuse(rec);
   if (why) { show("Cannot draw " + name + ": " + why + "."); return; }
   S.rec = rec; S.sel = null;
@@ -442,20 +449,26 @@ async function openServed(v) {
   let url;
   try { url = new URL(v, location.href); } catch (e) { show("Not a URL: " + v); return; }
   if (url.origin !== location.origin) { show("Not reading " + url.origin + ": ?structure= names a record on this page's server"); return; }
-  const name = decodeURIComponent(url.pathname.replace(/\/+$/, "").split("/").slice(-2).join("/"));
+  // Its name as shown: the last two segments, decoded; a malformed escape is shown as it is (#697).
+  const raw = url.pathname.replace(/\/+$/, "").split("/").slice(-2).join("/");
+  let name = raw;
+  try { name = decodeURIComponent(raw); } catch (e) { /* not an escape: keep it encoded */ }
   const mine = loads;   // a record opened or dropped meanwhile is the one shown: this one is dropped
   try {
     const r = await fetch(url.href, { cache: "no-store" });
     if (!r.ok) throw new Error("HTTP " + r.status);
     const rec = await r.json();
     if (loads !== mine) return;
-    load(rec, name);
+    serving = true;
+    try { load(rec, name); } finally { serving = false; }
   } catch (e) { if (loads === mine) show("Cannot read " + name + ": " + e.message); return; }
   // On the debug server: a bar offers a reload when the run is rewritten (../common/live.js, loaded
-  // only here, so a packed or file:// page asks for nothing it does not have).
+  // only here, so a packed or file:// page asks for nothing it does not have). Not once another
+  // record has replaced this one.
+  const shown = loads;
   const lv = document.createElement("script");
   lv.src = "../common/live.js";
-  lv.onload = () => { if (window.MflowLive) MflowLive.watch("structure"); };
+  lv.onload = () => { if (window.MflowLive && loads === shown) live = MflowLive.watch("structure"); };
   document.head.appendChild(lv);
 }
 </script>
