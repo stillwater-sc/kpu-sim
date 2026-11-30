@@ -587,10 +587,11 @@ class HttpTest(unittest.TestCase):
         runs = {r["id"]: r for r in json.loads(body)["runs"]}
         href = "/view/machine/index.html?run=nested/hand"
         self.assertEqual(runs["nested/hand"]["views"], [{"viewer": "machine", "href": href}])
-        # Its structure record opens in the floorplan viewer, by URL; its .dflow is version 7 (level
-        # 2), which the domain-flow viewer does not read yet.
+        # Its structure record opens in the floorplan viewer, by URL, and its .dflow (version 7, level
+        # 2) in the domain-flow debugger.
         arts = {a["name"]: a for a in runs["nested/hand"]["artifacts"]}
-        self.assertEqual((arts["dflow"]["kind"], arts["dflow"]["views"]), ("dflow7", []))
+        self.assertEqual(arts["dflow"]["views"],
+                         [{"viewer": "domainflow", "href": "/view/domainflow/index.html?bundle=/files/nested/hand/dflow/"}])
         self.assertEqual(arts["structure"]["views"],
                          [{"viewer": "floorplan",
                            "href": "/view/floorplan/index.html?structure=/files/nested/hand/structure.json"}])

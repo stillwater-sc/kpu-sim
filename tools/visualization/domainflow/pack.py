@@ -55,13 +55,21 @@ def main():
     if MARKER not in page:
         print("pack: index.html has no embed marker", file=sys.stderr)
         sys.exit(2)
+    # The page's own scripts (level2.js, ../common/floorplan.js), inlined: a packed page needs no other file.
+    for src, path in (("level2.js", HERE / "level2.js"), ("../common/floorplan.js", HERE.parent / "common" / "floorplan.js")):
+        tag = f'<script src="{src}"></script>'
+        if tag not in page:
+            print(f"pack: index.html does not load {src}", file=sys.stderr)
+            sys.exit(2)
+        page = page.replace(tag, "<script>\n" + path.read_text(encoding="utf-8").replace("</", "<\\/") + "\n</script>", 1)
     payload = json.dumps({"manifest": manifest, "bins": bins})
     # "</" inside a <script> would end it early; JSON allows the escaped form.
     payload = payload.replace("</", "<\\/")
     page = page.replace(MARKER, f"<script>window.DFLOW_EMBED = {payload};</script>", 1)
     Path(a.output).write_text(page, encoding="utf-8")
-    print(f"pack: {a.output} ({len(page) // 1024} KiB, program {m['program']['name']}, "
-          f"{m['tables']['steps']['rows']} of {m['totals']['actions']} steps, {m.get('level', 'L-B')})")
+    of = f" of {m['totals']['actions']}" if isinstance(m.get("totals"), dict) and "actions" in m["totals"] else ""
+    print(f"pack: {a.output} ({len(page) // 1024} KiB, program {m.get('program', {}).get('name', '?')}, "
+          f"{m['tables']['steps']['rows']}{of} steps, {m.get('level', 'L-B')})")
 
 
 if __name__ == "__main__":

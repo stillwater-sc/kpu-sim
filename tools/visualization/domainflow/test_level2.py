@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""
+Tests for the domain-flow debugger at level 2 (docs/plans/domain-flow-level2-and-machine-runs.md
+step 2): level2.js under Node, and, given a machine run directory (machine_run_p4), the record read
+whole and the page on it, served by the debug server (when Playwright is installed).
+
+    python3 test_level2.py [<machine run directory>]
+
+Node.js is needed (put it on PATH); without it the logic tests skip.
+
+SPDX-License-Identifier: MIT
+Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
+"""
+
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+MODULE = HERE / "level2.js"
+RUN = None
+
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:                                   # the browser check is optional
+    sync_playwright = None
+
+# Reads a bundle directory into the files level2.parse takes.
+READ = """
+const fs = require("fs"), path = require("path");
+function bundle(d) {
+  const files = { "manifest.json": fs.readFileSync(path.join(d, "manifest.json"), "utf8") };
+  for (const t of Object.values(JSON.parse(files["manifest.json"]).tables)) {
+    const b = fs.readFileSync(path.join(d, t.file));
+    files[t.file] = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+  }
+  return files;
+}
+"""
+
+
+def node(source, data=None):
+    exe = shutil.which("node")
+    if not exe:
+        raise unittest.SkipTest("Node.js not on PATH")
+    with tempfile.TemporaryDirectory(prefix="dflow-l2-") as tmp:
+        d = Path(tmp) / "d.json"
+        d.write_text(json.dumps(data), encoding="utf-8")
+        js = Path(tmp) / "t.js"
+        js.write_text("const L = require(%s);\nconst D = JSON.parse(require('fs').readFileSync(%s, 'utf8'));\n%s\n%s\n"
+                      % (json.dumps(str(MODULE)), json.dumps(str(d)), READ, source), encoding="utf-8")
+        p = subprocess.run([exe, str(js)], capture_output=True, text=True)
+    if p.returncode != 0:
+        raise AssertionError(p.stderr)
+    return json.loads(p.stdout)
+
+
+def out(expr):
+    return "process.stdout.write(JSON.stringify(%s));" % expr
+
+
+class SlotsTest(unittest.TestCase):
+    """An action's line says which slot it writes, how many reads release it, and what it reads."""
+
+    def test_each_action_s_slots(self):
+        lines = ["load G[0,0] gather E by idx to l3[0]:0 reads 1 via in0;",
+                 "feed G[0,0] from l3[0]:0 to l2[0]:0 reads 2 via fa0;",
+                 "call add(l2[0]:0, l2[0]:0) to Z[0,0] at l2[0]:2 reads 1 via cc0;",
+                 "push Z[0,0] from l3[0]:4 to dma[0, 0] via st0;",
+                 "push G[1,0] from l3[0]:2 to l3[1]:0 reads 3 via g0to1;   // to l3[9]:9 is a comment",
+                 "store Z[0,0] scatter W by jdx via st0;"]
+        got = node(out("D.map(l => L.slotsOf(l))"), lines)
+        s = lambda p, n, k: {"pool": p, "node": n, "slot": k}   # noqa: E731
+        self.assertEqual(got[0], {"verb": "load", "write": s("l3", 0, 0), "reads": 1, "from": []})
+        self.assertEqual(got[1], {"verb": "feed", "write": s("l2", 0, 0), "reads": 2, "from": [s("l3", 0, 0)]})
+        self.assertEqual(got[2], {"verb": "call", "write": s("l2", 0, 2), "reads": 1, "from": [s("l2", 0, 0), s("l2", 0, 0)]})
+        self.assertEqual(got[3], {"verb": "push", "write": None, "reads": 1, "from": [s("l3", 0, 4)]})
+        self.assertEqual(got[4], {"verb": "push", "write": s("l3", 1, 0), "reads": 3, "from": [s("l3", 0, 2)]})
+        self.assertEqual(got[5], {"verb": "store", "write": None, "reads": 1, "from": []})
+
+    def test_residency_follows_writes_and_reads_and_says_where_they_disagree(self):
+        # A hand-built record's steps: residency() reads only R.slots, R.steps.tile and the tiles.
+        src = """
+const R = { n: 4, slots: D.lines.map(l => L.slotsOf(l)), steps: { tile: [0, 0, 1, 1] },
+            tiles: { rows: 2, operand: [0, 1], ti: [0, 0], tj: [0, 0] }, operands: [{ name: "G" }, { name: "Z" }] };
+""" + out("[0, 1, 2, 3].map(s => { const r = L.residency(R, s); return [L.residencyRows(r), r.problems]; })")
+        got = node(src, {"lines": ["load G[0,0] to l3[0]:0 reads 1;", "feed G[0,0] from l3[0]:0 to l2[0]:0 reads 2;",
+                                   "call f(l2[0]:0) to Z[0,0] at l2[0]:2 reads 1;", "call f(l2[0]:0, l2[0]:0) to Z[0,0] at l2[0]:2;"]})
+        self.assertEqual(got[0][0], [{"node": 0, "pool": "l3", "slots": [{"slot": 0, "tile": "G[0,0]", "left": 1, "since": 0}]}])
+        self.assertEqual(got[1][0], [{"node": 0, "pool": "l2", "slots": [{"slot": 0, "tile": "G[0,0]", "left": 2, "since": 1}]}])
+        self.assertEqual(got[2][0], [{"node": 0, "pool": "l2", "slots": [{"slot": 0, "tile": "G[0,0]", "left": 1, "since": 1},
+                                                                        {"slot": 2, "tile": "Z[0,0]", "left": 1, "since": 2}]}])
+        # Step 3 reads l2[0]:0 twice, which has one read left, and writes l2[0]:2 while it is held.
+        self.assertEqual([p["step"] for p in got[3][1]], [3, 3])
+        self.assertIn("holds nothing", got[3][1][0]["what"])
+        self.assertIn("still holds Z[0,0]", got[3][1][1]["what"])
+
+    def test_a_record_of_another_version_is_refused(self):
+        got = node("try { L.parse({ 'manifest.json': JSON.stringify({ format: 'kpu-dflow', version: 6 }) }); "
+                   + out("null") + " } catch (e) { " + out("e.message") + " }")
+        self.assertIn("version 7", got)
+
+
+class RunTest(unittest.TestCase):
+    """A machine run's .dflow 7 record (machine_run_p4), read whole."""
+
+    @classmethod
+    def setUpClass(cls):
+        if RUN is None:
+            raise unittest.SkipTest("no machine run directory given")
+        cls.dflow = Path(RUN) / "dflow"
+
+    def test_every_step_reads_its_own_action_and_the_residency_never_disagrees(self):
+        got = node("const R = L.parse(bundle(D.d));\n" + out(
+            "{ n: R.n, steps: Array.from({ length: R.n }, (_, s) => { const st = L.step(R, s), r = L.residency(R, s);"
+            "  return { kind: st.kind, verb: R.slots[s].verb, problems: r.problems.length, lit: L.litBlocks(R, s),"
+            "           events: st.events.map(e => e.lane), held: r.held.size }; }), lanes: R.lanes }"), {"d": str(self.dflow)})
+        self.assertGreater(got["n"], 0)
+        lanes = set(got["lanes"])
+        for s, st in enumerate(got["steps"]):
+            self.assertEqual(st["verb"], st["kind"], s)        # the step's line is its own action
+            self.assertEqual(st["problems"], 0, s)             # the program and the record agree
+            self.assertEqual(set(st["lit"]), set(st["events"]), s)
+            self.assertTrue(set(st["lit"]) <= lanes, s)
+        self.assertEqual(got["steps"][-1]["held"], 0)          # P4 leaves nothing in L3 or L2
+
+    @unittest.skipIf(sync_playwright is None, "Playwright is not installed: the browser check is skipped")
+    def test_the_page_shows_each_step_on_the_die(self):
+        sys.path.insert(0, str(HERE.parents[1] / "debug-server"))
+        from kpu_debug.server import make_server
+        run = Path(RUN).resolve()
+        srv = make_server(run.parent, port=0, poll=3600)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        # Each step lights its transactions' blocks, an unplaced one (a Streamer, a Combiner) by its
+        # nearest placed ancestor: a call lights its compute tile.
+        rec = json.loads((run / "structure.json").read_text())
+        want = node("const R = L.parse(bundle(D.d));\n" + out("Array.from({ length: R.n }, (_, s) => L.placedLit(R, s, D.rec).sort())"),
+                    {"d": str(self.dflow), "rec": rec})
+        self.assertTrue(any(any("/cf[" in b and b.count("/") == 1 for b in lit) for lit in want))   # a call lit its tile
+        try:
+            with sync_playwright() as p:
+                try:
+                    b = p.chromium.launch()
+                except Exception as e:
+                    self.skipTest(f"Chromium is not installed for Playwright: {e}")
+                page = b.new_page(viewport={"width": 1400, "height": 900})
+                errors = []
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                page.goto(f"http://127.0.0.1:{srv.server_address[1]}/view/domainflow/index.html?bundle=/files/{run.name}/dflow/")
+                page.wait_for_timeout(1500)
+                self.assertTrue(page.is_visible("#l2view"))
+                self.assertTrue(page.is_visible("#l2die"))
+                for s, lit in enumerate(want):
+                    page.fill("#l2scrub", str(s))
+                    page.dispatch_event("#l2scrub", "input")
+                    self.assertEqual(sorted(page.eval_on_selector_all("#l2die rect.blk.lit", "e => e.map(x => x.dataset.id)")), lit, s)
+                    hrefs = page.eval_on_selector_all("#l2ev a", "e => e.map(x => x.getAttribute('href'))")
+                    for h in hrefs:
+                        self.assertRegex(h, r"^/view/machine/index\.html\?run=" + run.name + r"&event=\d+$")
+                self.assertEqual(errors, [])
+                b.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+if __name__ == "__main__":
+    args = [a for a in sys.argv[1:] if not a.startswith("-")]
+    if args:
+        RUN = args[0]
+    unittest.main(argv=[sys.argv[0]] + [a for a in sys.argv[1:] if a.startswith("-")])

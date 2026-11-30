@@ -1095,6 +1095,11 @@ async function start() {
   scheduleMap();
   say(S.T.order.length + " blocks; " + (S.T.resp.has_states ? "state runs, " : "no state runs, ") +
       (S.T.resp.has_events ? "transactions." : "no transactions."));
+  // ?event=<id> (the domain-flow debugger's link to a transaction): the flow lens on it, stepped to it.
+  const ev = new URLSearchParams(location.search).get("event");
+  if (ev !== null && /^\d+$/.test(ev) && S.T.resp.has_events) {
+    openLens(Number(ev)).then(() => { if (S.lens) stepLens(S.lens.i); });
+  }
   watchRun();
 }
 start();
