@@ -41,6 +41,12 @@
   latency histogram of its transactions; and its children, sortable by any column: the
   drill-down's next step.
 
+  TWO RUNS (step 7, §3.6): ?run=<A>&with=<B>, two runs of one program (two levels, or one level
+  timed two ways). The map colours each block by B less A over the whole runs, on a diverging ramp,
+  and the card adds the selected row's laws in both runs, its transactions joined by identity
+  (/compare): each pair's latency difference as a histogram, the mean latency by kind, and the
+  transactions only one run has. The timeline shows run A.
+
   KPU terms: buffers, credits, tokens and slots.
 
   SPDX-License-Identifier: MIT
@@ -53,6 +59,7 @@
   --busy: #2a78d6; --idle: #d9dce0;
   --s0: #d03b3b; --s1: #d9822b; --s2: #8e5bd0; --s3: #b8860b; --s4: #2a9d8f;
   --seq-lo: #e8f0fb; --seq-hi: #0d366b;
+  --div-neg: #2a5db0; --div-mid: #eef0f2; --div-pos: #c45a12;
   --k0: #2a78d6; --k1: #2f9e6e; --k2: #d9822b; --k3: #8e5bd0; --k4: #c2185b; --k5: #2a9d8f; --k6: #5a6acf; --k7: #6b7d2e;
   --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-data: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
@@ -62,6 +69,7 @@
     --bg: #121416; --panel: #1a1c1f; --ink: #eef0f2; --ink-2: #b9bfc7; --ink-3: #8a919b;
     --line: #2e3237; --grid: #25292d; --lane: #1f2226; --sel: #1d2a3b; --accent: #7aa7ea;
     --busy: #3987e5; --idle: #3a3f45; --seq-lo: #1b2738; --seq-hi: #b7d3f6;
+    --div-neg: #7aa7ea; --div-mid: #2a2e33; --div-pos: #f0a060;
     --s0: #ef6b6b; --s1: #ec9a45; --s2: #a97ee6; --s3: #d9ac3a; --s4: #49c0b1;
     --k0: #3987e5; --k1: #3fbf86; --k2: #ec9a45; --k3: #a97ee6; --k4: #ec5a92; --k5: #49c0b1; --k6: #8794e8; --k7: #9bb04f;
     color-scheme: dark;
@@ -71,6 +79,7 @@
     --bg: #121416; --panel: #1a1c1f; --ink: #eef0f2; --ink-2: #b9bfc7; --ink-3: #8a919b;
     --line: #2e3237; --grid: #25292d; --lane: #1f2226; --sel: #1d2a3b; --accent: #7aa7ea;
     --busy: #3987e5; --idle: #3a3f45; --seq-lo: #1b2738; --seq-hi: #b7d3f6;
+    --div-neg: #7aa7ea; --div-mid: #2a2e33; --div-pos: #f0a060;
     --s0: #ef6b6b; --s1: #ec9a45; --s2: #a97ee6; --s3: #d9ac3a; --s4: #49c0b1;
     --k0: #3987e5; --k1: #3fbf86; --k2: #ec9a45; --k3: #a97ee6; --k4: #ec5a92; --k5: #49c0b1; --k6: #8794e8; --k7: #9bb04f;
     color-scheme: dark;
@@ -147,6 +156,8 @@ tr.pick { cursor: pointer; } tr.pick:hover td { background: var(--sel); }
         <label>Colour <select id="stat"></select></label>
         <label>Depth <select id="depth"></select></label>
         <label title="colour against the largest value shown, not against 100%"><input type="checkbox" id="relative" checked> scale to the largest</label>
+        <label>Compare with <select id="with"><option value="">(no other run)</option></select></label>
+        <label id="cmodel" hidden>Show <select id="cmode"><option value="diff">B less A, whole runs</option><option value="a">A, the window</option></select></label>
         <span class="legend" id="mapkey"></span>
       </div>
       <canvas id="brush" title="The whole run; drag across it to choose the window"></canvas>
@@ -183,7 +194,8 @@ const LABEL_W = 250, ROW_H = 20, RULER_H = 14, DETAIL_BINS = 4000, EVENTS_LIMIT 
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
 const run = new URLSearchParams(location.search).get("run");
-const S = { T: null, order: "place", links: false, open: new Set(), rows: [], w: [0, 1], sel: null, hits: [],
+const other = new URLSearchParams(location.search).get("with") || null;   // run B, to compare with
+const S = { B: null, cmode: "diff", T: null, order: "place", links: false, open: new Set(), rows: [], w: [0, 1], sel: null, hits: [],
             sortKey: "U", minSpan: 1, stat: "U", depth: 3, lens: null, relative: true };
 
 // ------------------------------------------------------------------ the server's windows
@@ -196,10 +208,12 @@ const R = M.requests(async url => {
   return body;
 }, CONCURRENT);
 let painting = false;   // set while paint() asks: its requests are droppable
-function api(endpoint, params) {
+// `side` "b" asks run B (`with`) instead of run A.
+function api(endpoint, params, side) {
   const qs = new URLSearchParams();
   for (const [k, v] of Object.entries(params || {})) if (v !== undefined && v !== null && v !== false) qs.set(k, v === true ? "1" : String(v));
-  const url = "/api/runs/" + run.split("/").map(encodeURIComponent).join("/") + "/" + endpoint + "?" + qs;
+  const id = side === "b" ? other : run;
+  const url = "/api/runs/" + id.split("/").map(encodeURIComponent).join("/") + "/" + endpoint + "?" + qs;
   return R.get(url, painting);
 }
 function say(text, err) { $("msg").textContent = text || ""; $("msg").className = err ? "err" : ""; }
@@ -416,16 +430,69 @@ async function card() {
     const kr = await Promise.all(want.map(k => api("xue", { node: k.id, own: k.own, t0: w[0], t1: w[1], bins: M.cardBins(w, S.T.bin_ps) })));
     // A child with components is measured by them; a link-only child (links shown) by its links.
     want.forEach((k, i) => kidCounts.set(k.id, M.childCounts(kr[i])));
+    const cmp = S.B ? await compareCard(row, qs) : null;
     if (n !== cardN) return;
     const kids = row.members
       ? row.members.map(id => ({ id, label: M.shortId(S.T, id), counts: kidCounts.get(id), laws: kidCounts.get(id) ? M.laws(kidCounts.get(id)) : null }))
           .sort(sorter(S.sortKey))
       : row.self ? [] : M.childTable(S.T, row.id, id => kidCounts.get(id), S.sortKey, { links: S.links });
-    el.innerHTML = cardHtml(row, rs[0], comps, links, nc, nl, ev, kids);
+    el.innerHTML = cardHtml(row, rs[0], comps, links, nc, nl, ev, kids) + (cmp ? compareHtml(cmp) : "");
   } catch (e) {
     if (n === cardN) el.innerHTML = '<p class="empty">' + esc(e.message) + "</p>";
   }
 }
+// The card's two-run part: the row's counts over each whole run, and its transactions joined.
+async function compareCard(row, qs) {
+  const whole = (side, T) => Promise.all(qs.filter(q => q.node == null || T.byId.has(q.node))
+    .map(q => api("xue", { node: q.node, own: q.own, t0: 0, t1: T.end_ps + 1, bins: 1 }, side)));
+  const [ra, rb] = await Promise.all([whole("a", S.T), whole("b", S.B)]);
+  const part = rs => rs.reduce((s, r) => s + r.n_components, 0) ? "components" : rs.some(r => r.n_links) ? "links" : null;
+  const pa = part(ra), pb = part(rb), p = pa || pb;
+  const out = { part: p, a: pa === p && p ? M.add(...ra.map(r => M.total(r, p))) : null,
+                b: pb === p && p ? M.add(...rb.map(r => M.total(r, p))) : null, tx: null };
+  if (S.T.resp.has_events && S.B.resp.has_events) {
+    const reps = await Promise.all(qs.filter(q => q.node == null || S.T.byId.has(q.node) || S.B.byId.has(q.node))
+      .map(q => api("compare", { with: other, node: q.node, own: q.own, limit: EVENTS_LIMIT })));
+    out.tx = reps.length && !reps[0].same_program ? { why: reps[0].why } : M.mergeCompare(reps);
+  }
+  return out;
+}
+
+function compareHtml(c) {
+  let h = "<h2>Against run B, " + esc(other) + ": over each whole run</h2>";
+  if (!c.a && !c.b) return h + '<p class="empty">Neither run counted anything here.</p>';
+  const L = M.compareLaws(c.a, c.b), fmt = k => v => k === "U" ? pct(v) : f3(v);
+  const sign = (k, v) => v === null ? "–" : (v > 0 ? "+" : "") + (k === "U" ? (100 * v).toFixed(1) + " pt" : f3(v));
+  h += "<table><tr><th>" + esc(c.part || "") + "</th><th>A</th><th>B</th><th>B − A</th></tr>" +
+    L.map(x => "<tr><td>" + x.key + "</td><td class=n>" + fmt(x.key)(x.a) + "</td><td class=n>" + fmt(x.key)(x.b) +
+      "</td><td class=n>" + sign(x.key, x.d) + "</td></tr>").join("") + "</table>";
+  if (!c.b) h += '<p class="empty">Run B has no such block, or counts it differently.</p>';
+  if (!c.tx) return h;
+  if (c.tx.why) return h + '<p class="empty">' + esc(c.tx.why) + ".</p>";
+  const per = kpuPeriod(), t = c.tx, hist = M.diffHistogram(t.pairs, per), max = Math.max(1, ...hist.map(b => b.n));
+  h += "<h2>Transactions: " + int(t.pairs.length) + " in both, " + int(t.onlyA.length) + " only in A, " + int(t.onlyB.length) +
+       " only in B" + (t.truncated ? " (the first only)" : "") + "</h2>";
+  if (hist.length) {
+    const bw = 300 / hist.length;
+    h += '<div class="card-id">each one\'s latency in B less in A, in A\'s kpu cycles: left of ±1, B is faster</div>';
+    h += '<svg viewBox="0 0 320 90" width="100%" role="img" aria-label="latency difference histogram">' + hist.map((b, k) => {
+      const bh = 60 * b.n / max, col = b.hi <= -1 ? "--div-neg" : b.lo >= 1 ? "--div-pos" : "--idle";
+      const lab = b.lo === -1 ? "±1" : b.lo < 0 ? "≤" + b.hi : "≥" + b.lo;
+      return '<rect x="' + (10 + k * bw) + '" y="' + (70 - bh) + '" width="' + Math.max(1, bw - 2) + '" height="' + bh +
+        '" fill="var(' + col + ')"><title>[' + b.lo + ", " + b.hi + "): " + b.n + "</title></rect>" +
+        '<text x="' + (10 + k * bw + bw / 2) + '" y="84" font-size="8" text-anchor="middle" fill="var(--ink-2)">' + lab + "</text>";
+    }).join("") + "</svg>";
+    h += "<table><tr><th>kind</th><th>n</th><th>A mean</th><th>B mean</th><th>B − A</th></tr>" +
+      M.byKind(t.pairs, per).map(k => "<tr><td>" + esc(k.kind) + "</td><td class=n>" + int(k.n) + "</td><td class=n>" + f3(k.a) +
+        "</td><td class=n>" + f3(k.b) + "</td><td class=n>" + sign("", k.b - k.a) + "</td></tr>").join("") + "</table>";
+  }
+  const one = (side, es) => es.length ? "<tr><th colspan=3>only in " + side + "</th></tr>" + es.slice(0, 20).map(e =>
+    "<tr><td>" + esc(e.kind) + (e.tile_name ? " " + esc(e.tile_name) : "") + '</td><td class="id">' + esc(M.shortId(S.T, e.lane)) +
+    "</td><td class=n>" + fmtPs(e.t0_ps) + "</td></tr>").join("") : "";
+  if (t.onlyA.length || t.onlyB.length) h += "<table>" + one("A", t.onlyA) + one("B", t.onlyB) + "</table>";
+  return h;
+}
+
 function sorter(key) {
   return (a, b) => {
     const v = r => !r.laws ? null : /^stall\d$/.test(key) ? r.laws.stall[Number(key[5])] : r.laws[key];
@@ -620,13 +687,24 @@ let mapBoxes = null;   // block id -> [x, y, w, h] in the map's pixels
 async function drawMap() {
   const n = ++mapN, w = S.w.slice(), svg = $("map");
   const W = svg.clientWidth || 600, H = svg.clientHeight || 300;
-  let tot;
-  // The card's bins: the map and the card then cover the same whole bins, and agree.
-  try { tot = await api("totals", { t0: w[0], t1: w[1], bins: M.cardBins(w, S.T.bin_ps) }); }
+  let tot, totB = null;
+  const diff = !!S.B && S.cmode === "diff";
+  // The card's bins: the map and the card then cover the same whole bins, and agree. Against run B,
+  // each run whole (their lengths differ, so one window would not mean the same work in both).
+  try {
+    if (diff) [tot, totB] = await Promise.all([api("totals", { t0: 0, t1: S.T.end_ps + 1, bins: 1 }),
+                                               api("totals", { t0: 0, t1: S.B.end_ps + 1, bins: 1 }, "b")]);
+    else tot = await api("totals", { t0: w[0], t1: w[1], bins: M.cardBins(w, S.T.bin_ps) });
+  }
   catch (e) { if (e !== M.STALE) say(e.message, true); return; }
   if (n !== mapN) return;
-  const vals = new Map();
-  for (const [id, v] of Object.entries(tot.blocks)) vals.set(id, M.statValue(v.components || v.links, S.stat));
+  const vals = new Map(), both = new Map();
+  for (const [id, v] of Object.entries(tot.blocks)) {
+    if (!diff) { vals.set(id, M.statValue(v.components || v.links, S.stat)); continue; }
+    const u = totB.blocks[id], key = v.components ? "components" : "links";   // a block's part, the same in both
+    both.set(id, [M.statValue(v[key], S.stat), u ? M.statValue(u[key], S.stat) : null]);
+    vals.set(id, u ? M.diffValue(v[key], u[key], S.stat) : null);
+  }
   const mb = M.mapBlocks(S.T, S.depth);
   const boxes = new Map(), filled = new Set();
   if (mb.frame) {
@@ -640,7 +718,7 @@ async function drawMap() {
   }
   mapBoxes = boxes;
   let vmax = 0;
-  for (const id of filled) { const v = vals.get(id); if (v !== null && v !== undefined) vmax = Math.max(vmax, v); }
+  for (const id of filled) { const v = vals.get(id); if (v !== null && v !== undefined) vmax = Math.max(vmax, Math.abs(v)); }
   const scale = M.isShare(S.stat) && !S.relative ? 1 : (vmax || 1);
   const lo = css("--seq-lo"), hi = css("--seq-hi"), path = S.lens ? M.lensPath(S.lens.chain, id => boxes.has(id)) : [];
   const onPath = new Set(path.map(p => p.id));
@@ -649,12 +727,15 @@ async function drawMap() {
   const anchors = [];
   for (const [id, r] of boxes) {
     const v = vals.get(id), b = S.T.byId.get(id);
-    const fill = !filled.has(id) ? "none" : v === null || v === undefined ? "var(--lane)" : M.ramp(lo, hi, v / scale);
+    const fill = !filled.has(id) ? "none" : v === null || v === undefined ? "var(--lane)"
+               : diff ? M.diverge(css("--div-neg"), css("--div-mid"), css("--div-pos"), v / scale) : M.ramp(lo, hi, v / scale);
+    const ab = both.get(id), val = x => x === null || x === undefined ? "nothing counted" : fmtStat(x);
+    const what = diff ? "A " + val(ab && ab[0]) + ", B " + val(ab && ab[1]) + ", B less A " + (v === null || v === undefined ? "–" : fmtStat(v))
+                      : val(v);
     const cls = "blk" + (id === selId ? " sel" : "") + (onPath.has(id) ? " onpath" : "");
     out += '<rect class="' + cls + '" data-id="' + svgEsc(id) + '" x="' + r[0].toFixed(1) + '" y="' + r[1].toFixed(1) + '" width="' +
       Math.max(0.5, r[2]).toFixed(1) + '" height="' + Math.max(0.5, r[3]).toFixed(1) + '" fill="' + fill + '"><title>' +
-      svgEsc(id) + "\n" + svgEsc(b.kind || "") + "\n" + svgEsc(statLabel()) + ": " + (v === null || v === undefined ? "nothing counted" : fmtStat(v)) +
-      "</title></rect>";
+      svgEsc(id) + "\n" + svgEsc(b.kind || "") + "\n" + svgEsc(statLabel()) + ": " + svgEsc(what) + "</title></rect>";
     if (r[2] > 60 && r[3] > 14 && T_depth(id) <= 2) anchors.push([r[0] + 3, r[1] + 11, b.label || id.split("/").pop()]);
   }
   // Labels last, over the children's rects; where two would share a corner, the deeper one (later).
@@ -674,9 +755,12 @@ async function drawMap() {
   svg.classList.toggle("lens", !!S.lens);
   svg.innerHTML = '<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">' +
     '<path d="M0,0 L10,5 L0,10 z" fill="var(--ink)"/></marker></defs>' + out;
-  $("mapkey").innerHTML = '<span class="ramp" style="background:linear-gradient(90deg,' + lo + "," + hi + ')"></span> 0 to ' +
-    fmtStat(scale) + (mb.frame ? "" : " · a treemap (the record has no floorplan)") +
-    " · window [" + fmtPs(tot.t0_ps) + ", " + fmtPs(tot.t1_ps) + ")";
+  $("mapkey").innerHTML = diff
+    ? '<span class="ramp" style="background:linear-gradient(90deg,' + css("--div-neg") + "," + css("--div-mid") + "," + css("--div-pos") +
+      ')"></span> B less A: −' + fmtStat(scale) + " to +" + fmtStat(scale) + (mb.frame ? "" : " · a treemap") + " · whole runs"
+    : '<span class="ramp" style="background:linear-gradient(90deg,' + lo + "," + hi + ')"></span> 0 to ' +
+      fmtStat(scale) + (mb.frame ? "" : " · a treemap (the record has no floorplan)") +
+      " · window [" + fmtPs(tot.t0_ps) + ", " + fmtPs(tot.t1_ps) + ")";
 }
 function T_depth(id) { return S.T.depth.get(id); }
 function statLabel() { const s = M.mapStats(S.T.stalls).find(x => x[0] === S.stat); return s ? s[1] : S.stat; }
@@ -689,6 +773,12 @@ $("map").addEventListener("click", e => {
 $("stat").onchange = e => { S.stat = e.target.value; drawMap(); };
 $("depth").onchange = e => { S.depth = Number(e.target.value); drawMap(); };
 $("relative").onchange = e => { S.relative = e.target.checked; drawMap(); };
+$("cmode").onchange = e => { S.cmode = e.target.value; drawMap(); };
+$("with").onchange = e => {
+  const q = new URLSearchParams({ run });
+  if (e.target.value) q.set("with", e.target.value);
+  location.search = "?" + q;
+};
 
 // The time brush: the whole run rolled up (the root's U), the window shown over it.
 let brushData = null, brushDrag = null;
@@ -810,6 +900,16 @@ async function listRuns() {
   } catch (e) { $("runs").textContent = "Could not list the runs: " + e.message; }
 }
 
+// The machine runs this one can be compared with, in the "Compare with" list.
+async function listOthers() {
+  try {
+    const runs = (await (await fetch("/api/runs", { cache: "no-store" })).json()).runs
+      .filter(x => x.id !== run && (x.views || []).some(v => v.viewer === "machine"));
+    $("with").innerHTML = '<option value="">(no other run)</option>' +
+      runs.map(x => '<option value="' + esc(x.id) + '"' + (x.id === other ? " selected" : "") + ">" + esc(x.id) + "</option>").join("");
+  } catch (e) { /* no list: the view still works */ }
+}
+
 // On the debug server: a bar offers a reload when this run is rewritten (../common/live.js, by its
 // structure record's URL, as the other views watch their artifact).
 async function watchRun() {
@@ -838,6 +938,15 @@ async function start() {
   try {
     S.T = M.tree(await api("tree"));
   } catch (e) { say("Could not read the run: " + e.message, true); return; }
+  if (other) {
+    try {
+      S.B = M.tree(await api("tree", {}, "b"));
+      $("sub").textContent = "Run " + run + " (A) against run " + other + " (B): the block tree in time; the timeline shows A.";
+      document.title = "Machine: " + run + " vs " + other;
+      $("cmodel").hidden = false;
+    } catch (e) { say("Could not read run B, " + other + ": " + e.message, true); }
+  }
+  listOthers();
   S.minSpan = Math.max(1, 4 * Math.min(...S.T.domains.map(d => d.period_ps), S.T.bin_ps));
   for (const r of S.T.roots) S.open.add(r);
   S.w = [0, S.T.end_ps + 1];

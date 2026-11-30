@@ -3,7 +3,7 @@
 Tests for the Machine view (docs/plans/debug-server-hierarchy-views.md step 5): its logic,
 machine.js, run under Node, and the page's script syntax-checked.
 
-Usage: python3 test_viewer.py [<machine run directory>]
+Usage: python3 test_viewer.py [<machine run directory> [<another run of its program>]]
 
 With a run directory (tests/cycle/test_cycle_machine_dflow.cpp writes machine_run_p4), the view's
 logic is also run over the debug server's own windows of that run, served over HTTP as the page
@@ -11,6 +11,9 @@ reads them:
   - every block with resources has exactly one row, by place fully open, and by layer;
   - the card's numbers equal the server's counts, summed here independently;
   - an open block's own row and its children's rows add up to its folded row: nothing counted twice.
+With a second run of the same program beside it (machine_run_p4_l2fast), the two-run view (step 7):
+  - the card's A and B columns equal each run's tree totals, and the map's B less A equals theirs;
+  - the latency differences count every joined transaction once, each the pair's own.
 
 Node.js is needed (put it on PATH); without it the tests skip.
 
@@ -37,6 +40,7 @@ sys.path.insert(0, str(HERE.parents[1] / "debug-server"))
 from kpu_debug.server import HOST, make_server  # noqa: E402
 
 RUN = None
+OTHER = None   # a second run of RUN's program, beside it: the two-run view's tests
 COUNTS = ["cycles", "arrivals", "completions", "busy", "idle", "stall0", "stall1", "stall2", "stall3", "stall4",
           "occupancy"]
 
@@ -326,9 +330,10 @@ for (const [k, p] of Object.entries({ p0, p1, p2, card, p3 }))
 
     def test_an_option_s_value_is_not_taken_for_the_run(self):
         # The local review's: "-k histogram" made "histogram" the run directory and dropped it from -k.
-        self.assertEqual(split_args(["-k", "histogram"]), (None, ["-k", "histogram"]))
-        self.assertEqual(split_args([str(HERE), "-v"]), (str(HERE), ["-v"]))
-        self.assertEqual(split_args([]), (None, []))
+        self.assertEqual(split_args(["-k", "histogram"]), (None, None, ["-k", "histogram"]))
+        self.assertEqual(split_args([str(HERE), "-v"]), (str(HERE), None, ["-v"]))
+        self.assertEqual(split_args([str(HERE), str(HERE.parent), "-k", "x"]), (str(HERE), str(HERE.parent), ["-k", "x"]))
+        self.assertEqual(split_args([]), (None, None, []))
 
     def test_the_latency_histogram_buckets_by_powers_of_two(self):
         ev = [{"t0_ps": 0, "t1_ps": d} for d in (0, 500, 1000, 1999, 2000, 7000)]
@@ -417,8 +422,10 @@ class MapLensTest(unittest.TestCase):
         page = PAGE.read_text(encoding="utf-8")
         reqs = re.findall(r'api\("(xue|totals)", \{[^}]*\}', page)
         self.assertIn("totals", reqs)
-        for m in re.finditer(r'api\("totals", \{[^}]*\}', page):
-            self.assertIn("bins: M.cardBins(w, S.T.bin_ps)", m.group(0))
+        windowed = [m.group(0) for m in re.finditer(r'api\("totals", \{[^}]*\}', page) if "t0: w[0]" in m.group(0)]
+        self.assertTrue(windowed)
+        for m in windowed:   # the map over the window (two runs' whole-run totals are no window)
+            self.assertIn("bins: M.cardBins(w, S.T.bin_ps)", m)
         # And the server picks the same level for the same bins (cardBins over a long run's window).
         def level(t0, t1, want, bin_ps=100, levels=10):
             for k in range(levels - 1, -1, -1):
@@ -528,6 +535,57 @@ class MapLensTest(unittest.TestCase):
         got = node(out("[M.focusWindow({ t0_ps: 100, t1_ps: 200 }, 1000, 10), M.focusWindow({ t0_ps: 0, t1_ps: 0 }, 1000, 40),"
                        " M.focusWindow({ t0_ps: 950, t1_ps: 1000 }, 1000, 10)]"))
         self.assertEqual(got, [[0, 300], [0, 40], [850, 1000]])   # the span kept, moved inside the run
+
+
+def pair(a, b, kind="DMA", ida=0, idb=0):
+    """A joined transaction: its latency a in run A and b in run B (picoseconds, from 0)."""
+    return {"kind": kind, "a": {"id": ida, "t0_ps": 0, "t1_ps": a}, "b": {"id": idb, "t0_ps": 0, "t1_ps": b}}
+
+
+class CompareLogicTest(unittest.TestCase):
+    """The two-run view's logic (step 7, §3.6)."""
+
+    def test_the_laws_in_both_runs_and_b_less_a(self):
+        got = node(out("M.compareLaws(D.a, D.b)"), {"a": counts(cycles=10, busy=5, completions=2, occupancy=4),
+                                                      "b": counts(cycles=10, busy=8, completions=4, occupancy=4)})
+        by = {x["key"]: x for x in got}
+        self.assertEqual((by["U"]["a"], by["U"]["b"]), (0.5, 0.8))
+        self.assertAlmostEqual(by["U"]["d"], 0.3)
+        self.assertAlmostEqual(by["X"]["d"], 0.2)
+        self.assertEqual(by["S"]["d"], 2.0 - 2.5)
+        none = node(out("M.compareLaws(D.a, null)"), {"a": counts(cycles=10, busy=5)})
+        self.assertEqual([x["d"] for x in none], [None] * 5)   # a block B lacks: no difference
+
+    def test_a_statistic_s_change_needs_both_runs_to_count(self):
+        got = node(out("[M.diffValue(D.a, D.b, 'U'), M.diffValue(D.a, D.z, 'U'), M.diffValue(null, D.b, 'U'),"
+                       " M.diffValue(D.a, D.b, 'stall1')]"),
+                   {"a": counts(cycles=4, busy=1), "b": counts(cycles=8, busy=6, stall1=2), "z": counts()})
+        self.assertEqual(got, [0.5, None, None, 0.25])
+
+    def test_the_diverging_ramp(self):
+        got = node(out("[-1, -0.5, 0, 0.5, 1, 3, null].map(t => M.diverge('#0000ff', '#ffffff', '#ff0000', t))"))
+        self.assertEqual(got, ["#0000ff", "#8080ff", "#ffffff", "#ff8080", "#ff0000", "#ff0000", None])
+
+    def test_latency_differences_bucket_by_sign_and_powers_of_two(self):
+        # Differences in cycles of 100 ps: -5, -0.5, 0, 0.5, +1, +3, +3.
+        ps = [pair(1000, 500), pair(100, 50), pair(100, 100), pair(100, 150), pair(100, 200), pair(0, 300), pair(100, 400)]
+        got = node(out("M.diffHistogram(D, 100)"), ps)
+        self.assertEqual(got, [{"lo": -8, "hi": -4, "n": 1}, {"lo": -4, "hi": -2, "n": 0}, {"lo": -2, "hi": -1, "n": 0},
+                               {"lo": -1, "hi": 1, "n": 3}, {"lo": 1, "hi": 2, "n": 1}, {"lo": 2, "hi": 4, "n": 2}])
+        self.assertEqual(sum(b["n"] for b in got), len(ps))   # every pair once
+        self.assertEqual(node(out("M.diffHistogram([], 100)")), [])
+
+    def test_mean_latency_by_kind(self):
+        got = node(out("M.byKind(D, 100)"), [pair(100, 300), pair(300, 300), pair(200, 100, kind="MESH")])
+        self.assertEqual(got, [{"kind": "DMA", "n": 2, "a": 2, "b": 3}, {"kind": "MESH", "n": 1, "a": 2, "b": 1}])
+
+    def test_a_layer_s_members_replies_count_each_transaction_once(self):
+        # Members x and y: the pair (1, 1) has A's lane under x and B's under y, so both replies hold it.
+        x = {"pairs": [pair(1, 2, ida=1, idb=1), pair(1, 2, ida=2, idb=2)], "only": {"a": [{"id": 7}], "b": []}, "truncated": False}
+        y = {"pairs": [pair(1, 2, ida=1, idb=1)], "only": {"a": [{"id": 7}], "b": [{"id": 9}]}, "truncated": True}
+        got = node(out("(r => ({ pairs: r.pairs.map(p => [p.a.id, p.b.id]), a: r.onlyA.map(e => e.id), b: r.onlyB.map(e => e.id),"
+                       " t: r.truncated }))(M.mergeCompare(D))"), [x, y])
+        self.assertEqual(got, {"pairs": [[1, 1], [2, 2]], "a": [7], "b": [9], "t": True})
 
 
 class RunTest(unittest.TestCase):
@@ -692,14 +750,97 @@ class RunTest(unittest.TestCase):
         self.fail("no block with resources and children")
 
 
+class CompareRunTest(unittest.TestCase):
+    """The two-run view over the server's windows of two recorded runs of one program, over HTTP."""
+
+    @classmethod
+    def setUpClass(cls):
+        if RUN is None or OTHER is None:
+            raise unittest.SkipTest("no second run directory given")
+        a, b = Path(RUN).resolve(), Path(OTHER).resolve()
+        if a.parent != b.parent:
+            raise unittest.SkipTest("the two runs are not under one root")
+        cls.a, cls.b = a.name, b.name
+        cls.srv = make_server(a.parent, port=0, poll=3600)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.ta, cls.tb = cls.get(cls.a, "tree"), cls.get(cls.b, "tree")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    @classmethod
+    def get(cls, run, endpoint, **q):
+        qs = "&".join(f"{k}={quote(str(v), safe='')}" for k, v in q.items())
+        c = http.client.HTTPConnection(HOST, cls.srv.server_address[1], timeout=60)
+        c.request("GET", f"/api/runs/{quote(run)}/{endpoint}?{qs}")
+        r = c.getresponse()
+        body = json.loads(r.read())
+        c.close()
+        if r.status != 200:
+            raise AssertionError(f"{run} {endpoint} {q}: {r.status} {body}")
+        return body
+
+    def test_the_card_s_two_columns_are_each_run_s_totals(self):
+        whole_a = {b["id"]: b["components"] for b in self.ta["blocks"]}
+        whole_b = {b["id"]: b["components"] for b in self.tb["blocks"]}
+        picked = [b["id"] for b in self.ta["blocks"] if b["components"]][:40]
+        self.assertTrue(picked)
+        for bid in picked:
+            ra = self.get(self.a, "xue", node=bid, t0=0, t1=self.ta["end_ps"] + 1, bins=1)
+            rb = self.get(self.b, "xue", node=bid, t0=0, t1=self.tb["end_ps"] + 1, bins=1)
+            got = node(out("M.compareLaws(M.total(D.a, 'components'), M.total(D.b, 'components'))"), {"a": ra, "b": rb})
+            want = node(out("M.compareLaws(D.a, D.b)"), {"a": whole_a[bid], "b": whole_b[bid]})
+            self.assertEqual(got, want, bid)
+
+    def test_the_map_s_b_less_a_is_the_two_runs_totals(self):
+        ta = self.get(self.a, "totals", t0=0, t1=self.ta["end_ps"] + 1, bins=1)
+        tb = self.get(self.b, "totals", t0=0, t1=self.tb["end_ps"] + 1, bins=1)
+        whole_a = {b["id"]: b["components"] for b in self.ta["blocks"]}
+        whole_b = {b["id"]: b["components"] for b in self.tb["blocks"]}
+        ids = [i for i, v in ta["blocks"].items() if v["components"]]
+        got = node(out("D.ids.map(i => M.diffValue(D.a[i].components, D.b[i].components, 'U'))"),
+                   {"ids": ids, "a": ta["blocks"], "b": tb["blocks"]})
+        for i, d in zip(ids, got):
+            ua = whole_a[i]["busy"] / whole_a[i]["cycles"] if whole_a[i]["cycles"] else None
+            ub = whole_b[i]["busy"] / whole_b[i]["cycles"] if whole_b[i]["cycles"] else None
+            if ua is None or ub is None:
+                self.assertIsNone(d, i)
+            else:
+                self.assertAlmostEqual(d, ub - ua, msg=i)
+        self.assertTrue(any(d for d in got))   # the two timings differ somewhere
+
+    def test_every_joined_transaction_is_counted_once_with_its_own_latencies(self):
+        c = self.get(self.a, "compare", **{"with": self.b})
+        self.assertTrue(c["same_program"])
+        per = next(d["period_ps"] for d in self.ta["domains"] if d["name"] == "kpu")
+        hist = node(out("M.diffHistogram(D.p, D.per)"), {"p": c["pairs"], "per": per})
+        self.assertEqual(sum(b["n"] for b in hist), c["matched"])
+        ea = {e["id"]: e for e in self.get(self.a, "events")["events"]}
+        eb = {e["id"]: e for e in self.get(self.b, "events")["events"]}
+        for p in c["pairs"]:
+            self.assertEqual(p["a"], ea[p["a"]["id"]])
+            self.assertEqual(p["b"], eb[p["b"]["id"]])
+        # The rows a layer's card asks for, merged: every transaction on the layer's lanes, once.
+        movers = [b["id"] for b in self.ta["blocks"] if b["kind"] == "block_mover"]
+        reps = [self.get(self.a, "compare", **{"with": self.b, "node": m, "own": 1}) for m in movers]
+        merged = node(out("M.mergeCompare(D).pairs.length"), reps)
+        lanes = {e["id"] for e in ea.values() if e["lane"] in movers}
+        self.assertEqual(merged, len(lanes))
+
+
 def split_args(argv):
-    """The run directory (the first argument, when it is one) and the arguments left for unittest,
-    unchanged: an option's value (-k histogram) is never taken for the run directory."""
-    if argv and not argv[0].startswith("-") and Path(argv[0]).is_dir():
-        return argv[0], argv[1:]
-    return None, argv
+    """The run directories (the first one or two arguments, when they are directories) and the
+    arguments left for unittest, unchanged: an option's value (-k histogram) is never taken for a run
+    directory. The second is another run of the first's program, for the two-run view."""
+    runs = []
+    while argv and len(runs) < 2 and not argv[0].startswith("-") and Path(argv[0]).is_dir():
+        runs.append(argv[0])
+        argv = argv[1:]
+    return (runs[0] if runs else None), (runs[1] if len(runs) > 1 else None), argv
 
 
 if __name__ == "__main__":
-    RUN, rest = split_args(sys.argv[1:])
+    RUN, OTHER, rest = split_args(sys.argv[1:])
     unittest.main(argv=[sys.argv[0]] + rest)

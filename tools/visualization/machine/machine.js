@@ -10,6 +10,7 @@
 //   /api/runs/<run>/xue?node=&t0=&t1=&bins=&own=   -> Machine.total(resp), Machine.strip(resp)
 //   /api/runs/<run>/states?...            -> Machine.stateRects(...)
 //   /api/runs/<run>/events?...            -> Machine.packLanes(...), Machine.histogram(...)
+//   /api/runs/<run>/compare?with=<run>    -> Machine.diffHistogram(...), Machine.mergeCompare(...)
 //
 // COUNTS, NEVER RATES. Every statistic here is computed from summed counts (Machine.laws): a
 // window's or a subtree's U is its summed busy over its summed cycles, never a mean of U's. A
@@ -603,11 +604,89 @@ function focusWindow(e, end, min) {
   return clampWindow(e.t0_ps - d, e.t1_ps + d, end, min);
 }
 
+// ---------------------------------------------------------------------- two runs (§3.6, step 7)
+// The calibration view: run A (the page's run) against run B (`with`), two runs of one program. Their
+// blocks are the same ids; their transactions are joined by the server (/compare).
+
+// The laws of a block in both runs, and B's less A's: [{ key, a, b, d }], d null when either is.
+function compareLaws(ca, cb) {
+  const A = ca ? laws(ca) : null, B = cb ? laws(cb) : null;
+  return ["X", "U", "S", "N", "R"].map(key => {
+    const a = A ? A[key] : null, b = B ? B[key] : null;
+    return { key, a, b, d: a === null || b === null ? null : b - a };
+  });
+}
+
+// A statistic's change from run A to run B (B less A), from each run's counts; null when either run
+// counted nothing there.
+function diffValue(ca, cb, stat) {
+  const a = statValue(ca, stat), b = statValue(cb, stat);
+  return a === null || b === null ? null : b - a;
+}
+
+// A colour on a diverging ramp: `neg` at t = -1, `mid` at 0, `pos` at +1 (clamped); null for null.
+function diverge(neg, mid, pos, t) {
+  if (t === null || t === undefined || Number.isNaN(t)) return null;
+  t = Math.max(-1, Math.min(1, t));
+  return t < 0 ? ramp(mid, neg, -t) : ramp(mid, pos, t);
+}
+
+// Each joined transaction's latency in B less its latency in A, in `period` picoseconds, as a
+// histogram of signed power-of-two buckets, from the most negative (B faster) to the most positive:
+// { lo, hi, n }, a bucket [lo, hi) cycles, and the bucket { lo: -1, hi: 1 } holding the differences
+// under one cycle either way. Buckets between the outermost are kept when empty, so the axis is even.
+function diffHistogram(pairs, period) {
+  const at = new Map();
+  let lo = 0, hi = 0;
+  for (const p of pairs) {
+    const d = ((p.b.t1_ps - p.b.t0_ps) - (p.a.t1_ps - p.a.t0_ps)) / period;
+    const k = Math.abs(d) < 1 ? 0 : Math.sign(d) * (Math.floor(Math.log2(Math.abs(d))) + 1);
+    at.set(k, (at.get(k) || 0) + 1);
+    lo = Math.min(lo, k); hi = Math.max(hi, k);
+  }
+  if (!pairs.length) return [];
+  const out = [];
+  for (let k = lo; k <= hi; k++) {
+    const m = Math.abs(k), edge = [Math.pow(2, m - 1), Math.pow(2, m)];
+    const b = k === 0 ? { lo: -1, hi: 1 } : k > 0 ? { lo: edge[0], hi: edge[1] } : { lo: -edge[1], hi: -edge[0] };
+    out.push({ ...b, n: at.get(k) || 0 });
+  }
+  return out;
+}
+
+// The joined transactions by kind: [{ kind, n, a, b }], a and b each run's mean latency in `period`
+// picoseconds, kinds in the order they first start.
+function byKind(pairs, period) {
+  const at = new Map();
+  for (const p of pairs) {
+    if (!at.has(p.kind)) at.set(p.kind, { kind: p.kind, n: 0, a: 0, b: 0 });
+    const k = at.get(p.kind);
+    k.n++; k.a += (p.a.t1_ps - p.a.t0_ps) / period; k.b += (p.b.t1_ps - p.b.t0_ps) / period;
+  }
+  return [...at.values()].map(k => ({ ...k, a: k.a / k.n, b: k.b / k.n }));
+}
+
+// Several /compare replies (a layer's members) as one: { pairs, onlyA, onlyB, truncated }, each
+// transaction once. A pair whose two lanes are under two members is in both replies.
+function mergeCompare(replies) {
+  const seen = new Set(), pairs = [], onlyA = new Map(), onlyB = new Map();
+  for (const r of replies) {
+    for (const p of r.pairs || []) {
+      const k = p.a.id + ":" + p.b.id;
+      if (!seen.has(k)) { seen.add(k); pairs.push(p); }
+    }
+    for (const e of (r.only && r.only.a) || []) onlyA.set(e.id, e);
+    for (const e of (r.only && r.only.b) || []) onlyB.set(e.id, e);
+  }
+  pairs.sort((x, y) => x.a.t0_ps - y.a.t0_ps || x.a.id - y.a.id);
+  return { pairs, onlyA: [...onlyA.values()], onlyB: [...onlyB.values()], truncated: replies.some(r => r.truncated) };
+}
+
 const Machine = { COUNTS, STALLS, LAYERS, tree, live, rowsByPlace, rowsByLayer, layers, queries, natural, shortId,
                   zero, total, childCounts, add, addSeries, laws, dominant, strip, axis, clampWindow, zoom, pan, ticks, binsFor,
                   CARD_BINS, cardBins, covered, detailed, drawsDetail, laneLayout, STALE, requests, stateRects, packLanes, histogram, childTable,
                   revealKeys, mapStats, statValue, isShare, ramp, rectOf, mapBlocks, fit, treemap, ROLES, lensChain,
-                  lensPath, focusWindow };
+                  lensPath, focusWindow, compareLaws, diffValue, diverge, diffHistogram, byKind, mergeCompare };
 if (typeof module !== "undefined" && module.exports) module.exports = Machine;
 else root.Machine = Machine;
 })(typeof window !== "undefined" ? window : globalThis);

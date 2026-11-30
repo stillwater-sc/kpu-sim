@@ -66,6 +66,7 @@ No browser loads such a run whole. The server answers windows of it instead (`kp
 | `events?node=&t0=&t1=&kind=&limit=` | The transactions on the subtree's lanes that overlap the window, by start time |
 | `flow?event=` | One transaction's chain: its ancestors and children, its step with the program line, the other events of that step, and its tile's transactions by time. Each event names its tile (`tile_name`, such as `G[1,0]`) |
 | `totals?t0=&t1=&bins=` | Every block's subtree counts over the window, components and links apart, in one reply: the XUE map's colours. The level is chosen as `xue` chooses it (default 256 bins), and the window is widened to whole bins |
+| `compare?with=<run>&node=&own=&limit=` | Two runs of one program, this one A and `with` B: their transactions joined by identity (kind, program step, tile, row, beat, and the count of earlier ones alike; not the lane or the addresses, which are each run's placement), as pairs with both runs' times, and the transactions only one run has, by kind too. `node` keeps those on the subtree's lanes in either run. Runs of different programs (another program text) are not joined: `same_program` is false and `why` says so |
 
 `xue`, `states` and `events` also take `own=1`: the node's own resources and lane only, not its subtree's. The Machine view uses it for an open block's own row, so its children's rows don't count the same resources again.
 
@@ -74,12 +75,7 @@ No browser loads such a run whole. The server answers windows of it instead (`kp
 - **The XUE map** (step 6). The die's floorplan, or a treemap when the record has none. Each block is coloured by U, X, N or one stall cause's share over the window shown, scaled to the largest shown or against 100%. Above it, the time brush shows the whole run; drag across it to choose a window. Clicking a block selects it in the timeline and the card.
 - **The flow lens** (step 6). Click a transaction in the timeline: its parents, children, program step and tile's other transactions light up, and everything else dims, in the timeline and on the map, where its path is drawn across the blocks. The lens panel steps along it (`[` and `]`), zooming the timeline to each step.
 - **The resource card.** For the selected row over the window shown: X, U, S, N and R, components and links apart; busy, each stall and idle as shares; the transactions' latency histogram; and the children, sortable by any column.
-
-`xue`, `states` and `events` also take `own=1`: the node's own resources and lane only, not its subtree's. The Machine view uses it for an open block's own row, so its children's rows don't count the same resources again.
-
-**The Machine view** (`tools/visualization/machine/`, plan step 5) reads only these windows:
-- **The hierarchy timeline.** The block tree's rows, by place (the tree) or by layer (DRAM channels, DMA engines, L3 tiles, BlockMovers, L2, ... in the pipeline's order). A folded row is its subtree rolled up: the strip's height is U, and the colour above it is the dominant stall cause. A row with no children, in a narrow enough window, shows its state runs and its transactions. Drag to pan, ctrl or cmd and the wheel to zoom, and click a label to fold.
-- **The resource card.** For the selected row over the window shown: X, U, S, N and R, components and links apart; busy, each stall and idle as shares; the transactions' latency histogram; and the children, sortable by any column.
+- **Two runs** (step 7, plan §3.6). `?run=<A>&with=<B>`, or "Compare with" above the map: two runs of one program, two levels or one level timed two ways. The map colours each block by B less A over the whole runs, on a diverging ramp. The card adds the selected row's X, U, S, N and R in both runs and their difference, its joined transactions' latency differences as a histogram, the mean latency by kind, and the transactions only one run has. The timeline shows run A. The test pair is P4 with the L2 at 250 and at 500 MHz (`machine_run_p4`, `machine_run_p4_l2fast`).
 
 **What the windows return:**
 - **Counts, never rates.** A rolled-up bin sums its resources' counts: cycles, arrivals, completions, busy, idle, the five stalls and the occupancy integral. A view computes X, U, S, N and R from them, so the operational laws hold for any window and any subtree. Components and links are summed separately.

@@ -151,7 +151,7 @@ if(KPU_PYTHON3)
         COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/dflow_check.py ${CMAKE_CURRENT_BINARY_DIR}/machine_run_p4/dflow
                 --structure ${CMAKE_CURRENT_BINARY_DIR}/machine_run_p4/structure.json)
     set_tests_properties(machine_dflow_check PROPERTIES LABELS "cycle;dmm;dflow7;v0.10" FIXTURES_REQUIRED machine_dflow)
-    foreach(rec add gemm)
+    foreach(rec add gemm p4_l2fast)
         add_test(NAME machine_dflow_check_${rec}
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/dflow_check.py ${CMAKE_CURRENT_BINARY_DIR}/machine_run_${rec}/dflow
                     --structure ${CMAKE_CURRENT_BINARY_DIR}/machine_run_${rec}/structure.json)
