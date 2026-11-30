@@ -756,8 +756,9 @@ int run_memory(const std::vector<std::string>& a, const csp::lang::Program& ast,
 }
 
 // A path as the file it names: absolute, every link in it resolved, in any component and whether or not
-// its target exists yet, so two paths to one file through links compare equal. Never throws (it runs
-// before the run's try).
+// its target exists yet, and (weakly_canonical) whatever else the OS resolves in the part that exists,
+// such as a Windows junction; so two paths to one file through links compare equal. Never throws (it
+// runs before the run's try).
 std::string resolved_path(const std::string& path) {
     // Component by component, a link expanded wherever it is, its target there or not (#709: a link in
     // a parent component, to a directory not made yet, was kept as written while the same link as the
@@ -794,7 +795,10 @@ std::string resolved_path(const std::string& path) {
         }
         at = next;
     }
-    return at.lexically_normal().string();
+    // And what the OS resolves in the part that exists: a Windows directory junction is no symlink to
+    // symlink_status (file_type::junction), but weakly_canonical resolves it, as it did before #709.
+    const fs::path r = fs::weakly_canonical(at, ec);
+    return (ec ? at : r).lexically_normal().string();
 }
 
 // Every artifact a run writes is its own file: two destinations naming one file (by a link, a

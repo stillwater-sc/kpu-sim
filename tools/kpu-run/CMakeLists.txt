@@ -587,6 +587,25 @@ if(KPU_BUILD_TESTS)
         endforeach()
         set_tests_properties(kpu_run_system_artifacts_through_a_link kpu_run_compute_artifacts_through_a_link
                              PROPERTIES LABELS "program;driver;cycle;system" FIXTURES_REQUIRED alias_dirs)
+    else()
+        # On Windows, a directory junction (mklink /J, no privilege needed) as the alias: symlink_status
+        # does not call it a symlink, so resolved_path must resolve it otherwise (#709's local review).
+        file(TO_NATIVE_PATH ${CMAKE_CURRENT_BINARY_DIR}/runs/junction _junction)
+        add_test(NAME kpu_run_junction_clean COMMAND ${CMAKE_COMMAND} -E rm -rf ${CMAKE_CURRENT_BINARY_DIR}/runs/junction)
+        add_test(NAME kpu_run_junction_setup COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/runs/junction/logs)
+        add_test(NAME kpu_run_junction_link COMMAND cmd /c mklink /J ${_junction}\\latest ${_junction}\\logs)
+        set_tests_properties(kpu_run_junction_clean PROPERTIES FIXTURES_SETUP junction_dirs)
+        set_tests_properties(kpu_run_junction_setup PROPERTIES FIXTURES_SETUP junction_dirs DEPENDS kpu_run_junction_clean)
+        set_tests_properties(kpu_run_junction_link PROPERTIES FIXTURES_SETUP junction_dirs DEPENDS kpu_run_junction_setup)
+        add_test(NAME kpu_run_system_artifacts_through_a_junction
+            COMMAND ${CMAKE_COMMAND}
+                -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_32x32x32_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_s1.json$<SEMICOLON>--system$<SEMICOLON>--system-trace$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/junction/logs/t.json$<SEMICOLON>--system-counters$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/junction/latest/t.json
+                -DEXPECT_CODE=2
+                -DMUST_MATCH=name.the.same.file
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_system_artifacts_through_a_junction
+                             PROPERTIES LABELS "program;driver;cycle;system" FIXTURES_REQUIRED junction_dirs)
     endif()
 
     # A level with no interpreter must be refused, NOT silently substituted -- and the
