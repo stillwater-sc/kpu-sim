@@ -267,7 +267,11 @@ function cardBins(w, bin_ps) { return Math.max(1, Math.min(CARD_BINS, Math.ceil(
 // Whether a row draws its state runs and transactions rather than its rolled-up strip: a row of one
 // block's own resources (not a layer, not a folded subtree), in a window narrow enough, of a run that
 // recorded state runs or transactions. A run with neither draws the strip at every zoom.
+//
+// A link's row keeps its strip: the state runs are components' only, so its detail would be blank.
 function drawsDetail(row, w, T, maxBins) {
+  const b = row.id != null && T.byId ? T.byId.get(row.id) : null;
+  if (b && b.kind === "link") return false;
   return !row.members && (!row.kids || !!row.self) && detailed(w, T.bin_ps, maxBins) &&
          !!(T.resp.has_states || T.resp.has_events);
 }
@@ -346,6 +350,15 @@ function packLanes(events) {
   return { lanes: ends.length, placed };
 }
 
+// The sub-lanes a row has room for: `lanes` packed sub-lanes in `height` pixels, each at least
+// `minH` tall. When they don't all fit, the last shown sub-lane also holds the ones past it (drawn
+// over each other, so every transaction is still drawn and can be pointed at), and `folded` says
+// how many sub-lanes were folded into it, for the row's marker. lane(k) is sub-lane k's row.
+function laneLayout(lanes, height, minH) {
+  const shown = Math.max(1, Math.min(lanes, Math.floor(height / minH)));
+  return { shown, h: height / shown, folded: lanes - shown, lane: k => Math.min(k, shown - 1) };
+}
+
 // A latency histogram of transactions: power-of-two buckets of their durations in `period`
 // picoseconds (a domain's cycle). Bucket k holds durations in [2^(k-1), 2^k) cycles; bucket 0 the
 // instants and durations under one cycle.
@@ -385,7 +398,7 @@ function childTable(T, id, countsOf, key, opts) {
 
 const Machine = { COUNTS, STALLS, LAYERS, tree, live, rowsByPlace, rowsByLayer, layers, queries, natural, shortId,
                   zero, total, add, addSeries, laws, dominant, strip, axis, clampWindow, zoom, pan, ticks, binsFor,
-                  CARD_BINS, cardBins, detailed, drawsDetail, STALE, requests, stateRects, packLanes, histogram, childTable };
+                  CARD_BINS, cardBins, detailed, drawsDetail, laneLayout, STALE, requests, stateRects, packLanes, histogram, childTable };
 if (typeof module !== "undefined" && module.exports) module.exports = Machine;
 else root.Machine = Machine;
 })(typeof window !== "undefined" ? window : globalThis);

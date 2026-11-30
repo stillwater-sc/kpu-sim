@@ -209,6 +209,24 @@ class LogicTest(unittest.TestCase):
                    {"leaf": leaf, "folded": folded, "none": T(False, False), "st": T(True, False), "ev": T(False, True)})
         self.assertEqual(got, [False, True, True, False, False, True, False])
 
+    def test_a_link_s_row_keeps_its_strip(self):
+        # The local review's: a link-only leaf took the detail branch and drew nothing (no state runs).
+        got = node("const T = M.tree(D); T.resp.has_states = true;\n" + out(
+            "[M.drawsDetail({ id: 'm/c/bm[2]/l', kids: false }, [0, 100], T, 4000),"
+            " M.drawsDetail({ id: 'm/c/s', kids: false }, [0, 100], T, 4000)]"), TREE)
+        self.assertEqual(got, [False, True])
+
+    def test_every_transaction_stays_inside_its_row(self):
+        # The local review's: past five sub-lanes, lanes fell below the row's clip, undrawn and unpointable.
+        got = node(out("[2, 6, 40].map(n => { const L = M.laneLayout(n, 12, 2);"
+                       " return { shown: L.shown, folded: L.folded, h: L.h,"
+                       "   bottom: Math.max(...Array.from({ length: n }, (_, k) => (L.lane(k) + 1) * L.h)) }; })"))
+        self.assertEqual(got[0], {"shown": 2, "folded": 0, "h": 6, "bottom": 12})
+        for g in got[1:]:
+            self.assertEqual(g["shown"], 6)
+            self.assertLessEqual(g["bottom"], 12)
+        self.assertEqual((got[1]["folded"], got[2]["folded"]), (0, 34))
+
     def test_a_pan_never_waits_behind_the_windows_it_left(self):
         # The local review's: a paint's queued requests ran before the current window's. Now a later
         # paint drops them (rejected with STALE, their cache entries gone); the card's are kept.

@@ -257,11 +257,19 @@ function paint() {
 }
 function fail(e) { if (e !== M.STALE) say(e.message, true); }
 
+// Clip to a row's track, and to the rows' area below the rulers: a row drawn after paint() has
+// restored its own clip (the windows arrive later) must not draw over the rulers when it is
+// scrolled part way under them.
+function rowClip(g, y, ax) {
+  const top = Math.max(y, rulerHeight());
+  g.save(); g.beginPath(); g.rect(LABEL_W, top, ax.width, Math.max(0, y + ROW_H - top)); g.clip();
+}
+
 function paintStrip(g, row, y, ax, rs) {
   const nComp = rs.reduce((s, r) => s + r.n_components, 0), part = nComp > 0 || !rs.some(r => r.n_links) ? "components" : "links";
   const sum = rs.length > 1 ? M.addSeries(rs, part) : rs[0];
   const st = M.strip(sum, part), bw = sum.bin_width_ps, h = ROW_H - 4, base = y + ROW_H - 2;
-  g.save(); g.beginPath(); g.rect(LABEL_W, y, ax.width, ROW_H); g.clip();
+  rowClip(g, y, ax);
   st.forEach((b, i) => {
     if (!b.counted) return;
     const t = sum.t0_ps + i * bw, x0 = LABEL_W + ax.x(t), x1 = LABEL_W + ax.x(t + bw);
@@ -274,7 +282,7 @@ function paintStrip(g, row, y, ax, rs) {
 }
 
 function paintDetail(g, row, y, ax, st, ev) {
-  g.save(); g.beginPath(); g.rect(LABEL_W, y, ax.width, ROW_H); g.clip();
+  rowClip(g, y, ax);
   const band = ev && ev.events.length ? 7 : ROW_H - 4;
   if (st) {
     const byRes = new Map();
@@ -292,14 +300,19 @@ function paintDetail(g, row, y, ax, st, ev) {
     if (st.truncated) say("Some state runs were left out (the window's limit): zoom in.");
   }
   if (ev && ev.events.length) {
-    const pk = M.packLanes(ev.events), y0 = y + band + 3, hh = Math.max(2, (ROW_H - band - 4) / pk.lanes);
+    const pk = M.packLanes(ev.events), y0 = y + band + 3, lay = M.laneLayout(pk.lanes, ROW_H - band - 4, 2), hh = lay.h;
     g.font = "9px " + css("--font-data"); g.textBaseline = "middle";
     for (const { e, lane } of pk.placed) {
       const x0 = LABEL_W + Math.max(0, ax.x(e.t0_ps)), x1 = LABEL_W + Math.min(ax.width, ax.x(e.t1_ps));
-      const wpx = Math.max(1, x1 - x0), yy = y0 + lane * hh;
+      const wpx = Math.max(1, x1 - x0), yy = y0 + lay.lane(lane) * hh;
       g.fillStyle = css("--k" + kindColor(e.kind));
       g.fillRect(x0, yy, wpx, Math.max(1, hh - 0.5));
       S.hits.push({ kind: "event", row, x0, x1: x0 + wpx, y0: yy, y1: yy + hh, e });
+    }
+    if (lay.folded) {   // a marker: the last sub-lane holds more than one
+      g.fillStyle = css("--ink-2"); g.textAlign = "right";
+      g.fillText("+" + lay.folded + " lanes", LABEL_W + ax.width - 2, y0 + (lay.shown - 0.5) * hh);
+      g.textAlign = "start";
     }
     if (ev.truncated) say("Some transactions were left out (the window's limit): zoom in.");
   }
