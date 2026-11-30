@@ -77,24 +77,32 @@ function tileName(R, t) {
 // many reads release it (reads K; 1 when unsaid), and the slots it reads (each once per mention). A
 // call's operands are reads and its `at` slot is its write; a load's or push's `to` slot is its write.
 const SLOT = /\b(l3|l2)\[(\d+)\]:(\d+)/g;
+// An accumulating call (`call f(...) acc l2[n]:s`) merges into a result slot already live: the slot is
+// neither read nor written afresh (L-B's: it keeps its tile and its reads), so it is `acc`, not a read.
 function slotsOf(line) {
   const code = line.replace(/\/\/.*$/, "");
   const ref = m => ({ pool: m[1], node: +m[2], slot: +m[3], at: m.index });
-  const dest = /\b(?:to|at)\s+((l3|l2)\[(\d+)\]:(\d+))/.exec(code);
+  const named = (re) => {
+    const m = re.exec(code);
+    return m ? { slot: { pool: m[2], node: +m[3], slot: +m[4] }, at: m.index + m[0].length - m[1].length } : null;
+  };
+  const dest = named(/\b(?:to|at)\s+((l3|l2)\[(\d+)\]:(\d+))/);
+  const acc = named(/\bacc\s+((l3|l2)\[(\d+)\]:(\d+))/);
   const reads = /\breads\s+(\d+)/.exec(code);
-  const write = dest ? { pool: dest[2], node: +dest[3], slot: +dest[4] } : null;
-  const destAt = dest ? dest.index + dest[0].length - dest[1].length : -1;   // where the written slot is named
-  const from = [...code.matchAll(SLOT)].map(ref).filter(r => r.at !== destAt).map(({ pool, node, slot }) => ({ pool, node, slot }));
+  const skip = new Set([dest && dest.at, acc && acc.at].filter(x => x !== null));   // where a written slot is named
+  const from = [...code.matchAll(SLOT)].map(ref).filter(r => !skip.has(r.at)).map(({ pool, node, slot }) => ({ pool, node, slot }));
   const verb = (/^\s*(\w+)/.exec(code) || [])[1] || null;
-  return { verb, write, reads: reads ? +reads[1] : 1, from };
+  return { verb, write: dest ? dest.slot : null, acc: acc ? acc.slot : null, reads: reads ? +reads[1] : 1, from };
 }
 
 const key = r => r.pool + "[" + r.node + "]:" + r.slot;
 
-// The residency after step s: { "l3[0]:2": { tile, left (reads to go), since (its step) } }, from the
-// steps 0..s in order. A write fills its slot with the step's tile and its reads; each read takes one,
-// and the read that takes the last frees the slot. Problems (a read of an empty slot, a write over a
-// held one) are listed, never hidden: the record and the program disagree there.
+// The residency after step s: { "l3[0]:2": { tile, left (reads to go), held, since (its step) } }, from
+// the steps 0..s in order. A write fills its slot with the step's tile and its reads; each read takes
+// one, and the read that takes the last frees the slot; a slot written with `reads 0` is held, never
+// freed by a read (L-B's rule). An accumulating call leaves its result slot as it is. Problems (a read
+// of an empty slot, a write over a live one, an acc into an empty one) are listed, never hidden: the
+// record and the program disagree there.
 function residency(R, s) {
   const held = new Map(), problems = [];
   for (let k = 0; k <= Math.min(s, R.n - 1); k++) {
@@ -102,11 +110,14 @@ function residency(R, s) {
     for (const r of a.from) {
       const h = held.get(key(r));
       if (!h) { problems.push({ step: k, what: "reads " + key(r) + ", which holds nothing" }); continue; }
+      if (h.held) continue;   // reads 0: any number of reads
       if (--h.left <= 0) held.delete(key(r));
     }
+    if (a.acc && !held.has(key(a.acc))) problems.push({ step: k, what: "accumulates into " + key(a.acc) + ", which holds nothing" });
     if (a.write) {
       if (held.has(key(a.write))) problems.push({ step: k, what: "writes " + key(a.write) + ", which still holds " + held.get(key(a.write)).tile });
-      held.set(key(a.write), { tile: tileName(R, R.steps.tile[k]), left: a.reads, since: k, pool: a.write.pool, node: a.write.node, slot: a.write.slot });
+      held.set(key(a.write), { tile: tileName(R, R.steps.tile[k]), left: a.reads, held: a.reads === 0, since: k,
+                               pool: a.write.pool, node: a.write.node, slot: a.write.slot });
     }
   }
   return { held, problems };
@@ -119,7 +130,7 @@ function residencyRows(res) {
   for (const h of res.held.values()) {
     const k = h.node + "/" + h.pool;
     if (!by.has(k)) by.set(k, { node: h.node, pool: h.pool, slots: [] });
-    by.get(k).slots.push({ slot: h.slot, tile: h.tile, left: h.left, since: h.since });
+    by.get(k).slots.push({ slot: h.slot, tile: h.tile, left: h.left, held: !!h.held, since: h.since });
   }
   const rows = [...by.values()];
   rows.forEach(r => r.slots.sort((a, b) => a.slot - b.slot));

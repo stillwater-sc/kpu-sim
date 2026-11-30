@@ -76,12 +76,12 @@ class SlotsTest(unittest.TestCase):
                  "store Z[0,0] scatter W by jdx via st0;"]
         got = node(out("D.map(l => L.slotsOf(l))"), lines)
         s = lambda p, n, k: {"pool": p, "node": n, "slot": k}   # noqa: E731
-        self.assertEqual(got[0], {"verb": "load", "write": s("l3", 0, 0), "reads": 1, "from": []})
-        self.assertEqual(got[1], {"verb": "feed", "write": s("l2", 0, 0), "reads": 2, "from": [s("l3", 0, 0)]})
-        self.assertEqual(got[2], {"verb": "call", "write": s("l2", 0, 2), "reads": 1, "from": [s("l2", 0, 0), s("l2", 0, 0)]})
-        self.assertEqual(got[3], {"verb": "push", "write": None, "reads": 1, "from": [s("l3", 0, 4)]})
-        self.assertEqual(got[4], {"verb": "push", "write": s("l3", 1, 0), "reads": 3, "from": [s("l3", 0, 2)]})
-        self.assertEqual(got[5], {"verb": "store", "write": None, "reads": 1, "from": []})
+        self.assertEqual(got[0], {"verb": "load", "write": s("l3", 0, 0), "acc": None, "reads": 1, "from": []})
+        self.assertEqual(got[1], {"verb": "feed", "write": s("l2", 0, 0), "acc": None, "reads": 2, "from": [s("l3", 0, 0)]})
+        self.assertEqual(got[2], {"verb": "call", "write": s("l2", 0, 2), "acc": None, "reads": 1, "from": [s("l2", 0, 0), s("l2", 0, 0)]})
+        self.assertEqual(got[3], {"verb": "push", "write": None, "acc": None, "reads": 1, "from": [s("l3", 0, 4)]})
+        self.assertEqual(got[4], {"verb": "push", "write": s("l3", 1, 0), "acc": None, "reads": 3, "from": [s("l3", 0, 2)]})
+        self.assertEqual(got[5], {"verb": "store", "write": None, "acc": None, "reads": 1, "from": []})
 
     def test_residency_follows_writes_and_reads_and_says_where_they_disagree(self):
         # A hand-built record's steps: residency() reads only R.slots, R.steps.tile and the tiles.
@@ -91,14 +91,45 @@ const R = { n: 4, slots: D.lines.map(l => L.slotsOf(l)), steps: { tile: [0, 0, 1
 """ + out("[0, 1, 2, 3].map(s => { const r = L.residency(R, s); return [L.residencyRows(r), r.problems]; })")
         got = node(src, {"lines": ["load G[0,0] to l3[0]:0 reads 1;", "feed G[0,0] from l3[0]:0 to l2[0]:0 reads 2;",
                                    "call f(l2[0]:0) to Z[0,0] at l2[0]:2 reads 1;", "call f(l2[0]:0, l2[0]:0) to Z[0,0] at l2[0]:2;"]})
-        self.assertEqual(got[0][0], [{"node": 0, "pool": "l3", "slots": [{"slot": 0, "tile": "G[0,0]", "left": 1, "since": 0}]}])
-        self.assertEqual(got[1][0], [{"node": 0, "pool": "l2", "slots": [{"slot": 0, "tile": "G[0,0]", "left": 2, "since": 1}]}])
-        self.assertEqual(got[2][0], [{"node": 0, "pool": "l2", "slots": [{"slot": 0, "tile": "G[0,0]", "left": 1, "since": 1},
-                                                                        {"slot": 2, "tile": "Z[0,0]", "left": 1, "since": 2}]}])
+        self.assertEqual(got[0][0], [{"node": 0, "pool": "l3", "slots": [{"slot": 0, "tile": "G[0,0]", "left": 1, "held": False, "since": 0}]}])
+        self.assertEqual(got[1][0], [{"node": 0, "pool": "l2", "slots": [{"slot": 0, "tile": "G[0,0]", "left": 2, "held": False, "since": 1}]}])
+        self.assertEqual(got[2][0], [{"node": 0, "pool": "l2", "slots": [{"slot": 0, "tile": "G[0,0]", "left": 1, "held": False, "since": 1},
+                                                                        {"slot": 2, "tile": "Z[0,0]", "left": 1, "held": False, "since": 2}]}])
         # Step 3 reads l2[0]:0 twice, which has one read left, and writes l2[0]:2 while it is held.
         self.assertEqual([p["step"] for p in got[3][1]], [3, 3])
         self.assertIn("holds nothing", got[3][1][0]["what"])
         self.assertIn("still holds Z[0,0]", got[3][1][1]["what"])
+
+    def test_an_accumulating_call_merges_into_its_result_and_reads_only_its_operands(self):
+        # #705's review (Major): `acc l2[0]:2` was read as a read of the result, which freed it.
+        got = node(out("L.slotsOf(D)"), "call add(l2[0]:0, l2[0]:1) acc l2[0]:2 reads 1 via cc0;")
+        s = lambda p, n, k: {"pool": p, "node": n, "slot": k}   # noqa: E731
+        self.assertEqual(got, {"verb": "call", "write": None, "acc": s("l2", 0, 2), "reads": 1,
+                               "from": [s("l2", 0, 0), s("l2", 0, 1)]})
+        src = """
+const R = { n: 5, slots: D.lines.map(l => L.slotsOf(l)), steps: { tile: [0, 1, 2, 2, 2] },
+            tiles: { rows: 3, operand: [0, 0, 1], ti: [0, 1, 0], tj: [0, 0, 0] }, operands: [{ name: "X" }, { name: "Z" }] };
+""" + out("[L.residencyRows(L.residency(R, 4)), L.residency(R, 4).problems]")
+        got = node(src, {"lines": ["load X[0,0] to l2[0]:0 reads 2;", "load X[1,0] to l2[0]:1 reads 2;",
+                                   "call add(l2[0]:0, l2[0]:1) to Z[0,0] at l2[0]:2 reads 1;",
+                                   "call add(l2[0]:0, l2[0]:1) acc l2[0]:2;", "call add(l2[0]:5, l2[0]:5) acc l2[0]:9;"]})
+        # The result keeps its tile and its one read; the operands' second reads freed them.
+        self.assertEqual(got[0], [{"node": 0, "pool": "l2", "slots": [{"slot": 2, "tile": "Z[0,0]", "left": 1, "held": False, "since": 2}]}])
+        # The last call reads two empty slots and accumulates into an empty one: all three said.
+        self.assertEqual([p["what"] for p in got[1]], ["reads l2[0]:5, which holds nothing", "reads l2[0]:5, which holds nothing",
+                                                       "accumulates into l2[0]:9, which holds nothing"])
+
+    def test_a_slot_written_with_reads_0_is_held_through_every_read(self):
+        # #705's review: `reads 0` holds the tile (L-B's rule); the first read freed it.
+        src = """
+const R = { n: 3, slots: D.lines.map(l => L.slotsOf(l)), steps: { tile: [0, 0, 0] },
+            tiles: { rows: 1, operand: [0], ti: [0], tj: [0] }, operands: [{ name: "B" }] };
+""" + out("[L.residencyRows(L.residency(R, 2)), L.residency(R, 2).problems]")
+        got = node(src, {"lines": ["load B[0,0] to l3[0]:0 reads 0;", "feed B[0,0] from l3[0]:0 to l2[0]:0 reads 1;",
+                                   "feed B[0,0] from l3[0]:0 to l2[0]:1 reads 1;"]})
+        rows = {(r["pool"], r["node"]): r["slots"] for r in got[0]}
+        self.assertEqual(rows[("l3", 0)], [{"slot": 0, "tile": "B[0,0]", "left": 0, "held": True, "since": 0}])
+        self.assertEqual(got[1], [])
 
     def test_a_record_of_another_version_is_refused(self):
         got = node("try { L.parse({ 'manifest.json': JSON.stringify({ format: 'kpu-dflow', version: 6 }) }); "
@@ -239,6 +270,7 @@ class SequenceTest(unittest.TestCase):
         self.assertTrue(page.eval_on_selector_all("#l2ev a", "e => e.length") > 0)   # linked to the Machine view
         self.load(page, "/files/bare.dflow/", "/files/bare.dflow/")
         self.assertTrue(page.is_hidden("#l2die"))
+        self.assertEqual(page.inner_html("#l2die"), "")   # #705's review: nothing of the earlier die left in it
         self.assertEqual(page.eval_on_selector_all("#l2ev a", "e => e.length"), 0)
         self.assertEqual(errors, [])
         page.close()
@@ -261,9 +293,13 @@ class SequenceTest(unittest.TestCase):
         self.load(page, "/files/lb.dflow/", "/files/lb.dflow/")
         self.assertTrue(page.is_hidden("#l2view"))
         self.assertTrue(page.is_visible("#viewer"))
+        # #705's review: a level-1 record's notices and chips do not describe the level-2 record after it.
+        page.evaluate("() => { for (const id of ['cutnote', 'refusal', 'lbnote', 'lt1chip']) document.getElementById(id).hidden = false; }")
         # And back: the level-1 viewer and its keys end when a level-2 record loads.
         self.load(page, "/files/run/dflow/", "/files/run/dflow/")
         self.assertTrue(page.is_hidden("#viewer"))
+        for nid in ("cutnote", "refusal", "lbnote", "lt1chip"):
+            self.assertTrue(page.is_hidden("#" + nid), nid)
         pos = page.inner_text("#pos")
         page.keyboard.press("ArrowRight")
         self.assertEqual(page.inner_text("#pos"), pos)

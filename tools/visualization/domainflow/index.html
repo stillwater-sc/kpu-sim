@@ -1673,6 +1673,8 @@ globalThis.DflowCore = (() => {
     try { R2 = LV.parse(files); } catch (e) { fail("Cannot read this level-2 record: " + e.message); return; }
     // This record's own machine context only: an earlier one's die and run never carry over.
     L2.R = R2; L2.rec = null; L2.run = null; L2.s = 0;
+    // A level-1 record's notices and chips describe it, not this one.
+    for (const id of ["cutnote", "refusal", "lbnote", "lt1chip"]) $(id).hidden = true;
     endLevel1();
     $("error").hidden = true;
     $("loader").hidden = !!window.DFLOW_EMBED;
@@ -1700,6 +1702,7 @@ globalThis.DflowCore = (() => {
     if (gen !== L2.gen) return;
     $("l2dienote").textContent = L2.rec ? "" : "No floorplan: open a machine run's .dflow from the debug server to see the die (its structure record is beside it).";
     $("l2die").toggleAttribute("hidden", !L2.rec);   // an <svg>: no .hidden property, only the attribute
+    if (!L2.rec) $("l2die").innerHTML = "";   // and nothing of an earlier record's die inside it
     if (R.n === 0) {   // a record with no steps: nothing to step through, said so
       $("l2pos").textContent = "–";
       $("l2src").innerHTML = R.lines.map(t => '<span class="ln">' + esc(t || " ") + "</span>").join("");
@@ -1738,7 +1741,7 @@ globalThis.DflowCore = (() => {
     const res = LV.residency(R, s), rows = LV.residencyRows(res);
     $("l2res").innerHTML = (rows.length ? "<table><tr><th>slots</th><th>held (reads to go)</th></tr>" + rows.map(r => "<tr><td class=\"mono\">" +
       esc(r.pool + "[" + r.node + "]") + "</td><td>" + r.slots.map(x => '<span class="mono">' + x.slot + "</span> " + esc(x.tile || "?") +
-      " (" + x.left + ")").join(" · ") + "</td></tr>").join("") + "</table>" : '<p class="note">Nothing held in L3 or L2.</p>') +
+      " (" + (x.held ? "held" : x.left) + ")").join(" · ") + "</td></tr>").join("") + "</table>" : '<p class="note">Nothing held in L3 or L2.</p>') +
       (res.problems.length ? '<div class="banner bad">' + res.problems.map(p => "step " + p.step + " " + esc(p.what)).join("<br>") + "</div>" : "");
     // The inspector.
     const kv = [["step", s + " of " + (R.n - 1)], ["action", st.kind], ["node", st.node], ["tile", st.tile || "—"], ["line", st.line + ": " + st.text]];

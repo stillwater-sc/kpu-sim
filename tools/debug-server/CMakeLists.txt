@@ -38,6 +38,11 @@ if(KPU_PYTHON3)
                     ${CMAKE_BINARY_DIR}/tools/kpu-run/csp_reference.dflow)
         set_tests_properties(kpu_domainflow_level2_p4 PROPERTIES LABELS "tools;debug-server;viewer;dmm"
                              FIXTURES_REQUIRED "machine_dflow;dflow_reference")
+        # And on the GEMM run, whose chains accumulate (`acc`): a merge into a live result, not a read.
+        add_test(NAME kpu_domainflow_level2_gemm
+            COMMAND ${KPU_PYTHON3} ${KPU_DFLOW_L2} ${CMAKE_BINARY_DIR}/tests/cycle/machine_run_gemm)
+        set_tests_properties(kpu_domainflow_level2_gemm PROPERTIES LABELS "tools;debug-server;viewer;dmm"
+                             FIXTURES_REQUIRED machine_dflow)
     endif()
     set(KPU_MACHINE_VIEW ${CMAKE_SOURCE_DIR}/tools/visualization/machine/test_viewer.py)
     add_test(NAME kpu_machine_view COMMAND ${KPU_PYTHON3} ${KPU_MACHINE_VIEW})
