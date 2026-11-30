@@ -137,6 +137,30 @@ TEST_CASE("Machine structure: each network link names the machine's links that c
                ContainsSubstring(std::to_string(tagged) + " of " + std::to_string(tagged)));
 }
 
+TEST_CASE("Machine structure: carriers are placed by the record's parents, whatever the ids' spelling",
+          "[cycle][structure]") {
+    // Local review: ancestry was read from the ids' '/' separators; an RTL record's ids are instance
+    // paths (soc.a.tx), and a malformed networks field was replaced, not refused.
+    const std::string rec = R"({"blocks": [
+        {"id": "soc", "kind": "die"}, {"id": "soc.a", "kind": "l3_tile", "parent": "soc"},
+        {"id": "soc.b", "kind": "l3_tile", "parent": "soc"}, {"id": "soc.a.tx", "kind": "block_mover", "parent": "soc.a"},
+        {"id": "soc.b.rx", "kind": "receive_port", "parent": "soc.b"}, {"id": "soc.ab", "kind": "link", "parent": "soc.a.tx"}],
+      "networks": [{"id": "mesh", "nodes": [{"id": "na", "block": "soc.a"}, {"id": "nb", "block": "soc.b"}],
+                    "links": [{"id": "l0", "from": "nb", "to": "na"}, {"id": "l1", "from": "na", "to": "nb"}]}]})";
+    const nlohmann::json out = nlohmann::json::parse(
+        pf::structure_with_carriers(rec, {{"soc.ab", "mesh", "soc.a.tx", "soc.b.rx"}, {"soc.ab2", "credit", "soc.a.tx", "soc.b.rx"}}, "c"));
+    CHECK(out["networks"][0]["links"][0].contains("blocks") == false);
+    CHECK(out["networks"][0]["links"][1]["blocks"] == nlohmann::json::array({"soc.ab"}));
+    CHECK(out["provenance"]["details"]["c"].get<std::string>().rfind("1 of 2", 0) == 0);   // no credit network
+    // A prefix of an id is not an ancestor: soc.a does not hold soc.ab's sibling soc.abx.
+    const std::string sib = R"({"blocks": [{"id": "s", "kind": "die"}, {"id": "s/a", "kind": "l3_tile", "parent": "s"},
+        {"id": "s/ab", "kind": "l3_tile", "parent": "s"}],
+      "networks": [{"id": "n", "nodes": [{"id": "x", "block": "s/a"}], "links": [{"id": "l", "from": "x", "to": "x"}]}]})";
+    CHECK(nlohmann::json::parse(pf::structure_with_carriers(sib, {{"k", "n", "s/ab", "s/ab"}}, "c"))["networks"][0]["links"][0]
+              .contains("blocks") == false);
+    CHECK_THROWS_AS(pf::structure_with_carriers(R"({"blocks": [], "networks": {}})", {}, "c"), pf::FloorplanError);
+}
+
 TEST_CASE("Machine structure: a component with no block is refused, naming it", "[cycle][dmm][structure]") {
     const pf::DeploymentSpec s = spec("kpu_dmm_1x1.json");
     const pf::DeviceSpecification& d = s.device(0);

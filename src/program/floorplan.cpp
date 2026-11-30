@@ -956,12 +956,27 @@ std::string structure_with_carriers(const std::string& record, const std::vector
     } catch (const json::exception& e) {
         throw FloorplanError(std::string("structure: the record is not JSON: ") + e.what());
     }
-    const auto holds = [](const std::string& a, const std::string& x) {   // block a is x or an ancestor of x
-        return x == a || (x.size() > a.size() && x.compare(0, a.size(), a) == 0 && x[a.size()] == '/');
-    };
     std::size_t placed = 0;
     try {
-        if (!rec.contains("networks") || !rec["networks"].is_array()) rec["networks"] = json::array();
+        if (rec.contains("networks") && !rec["networks"].is_array())
+            throw FloorplanError("structure: the record's networks is not a list");
+        // Ancestry by the record's parents, not by the ids' spelling (an RTL id is an instance path,
+        // soc.checkerboard.tile_0_0): block a holds x when a is x or one of its ancestors.
+        std::map<std::string, std::string> parent;
+        if (rec.contains("blocks") && rec["blocks"].is_array())
+            for (const json& b : rec["blocks"])
+                if (b.is_object() && b.contains("id") && b["id"].is_string() && b.contains("parent") && b["parent"].is_string())
+                    parent[b["id"].get<std::string>()] = b["parent"].get<std::string>();
+        const auto holds = [&](const std::string& a, std::string x) {
+            for (std::size_t step = 0; step <= parent.size(); ++step) {   // bounded: a cycle of parents ends
+                if (x == a) return true;
+                const auto it = parent.find(x);
+                if (it == parent.end() || it->second.empty()) return false;
+                x = it->second;
+            }
+            return false;
+        };
+        if (!rec.contains("networks")) rec["networks"] = json::array();
         for (json& net : rec["networks"]) {
             const std::string id = net.value("id", std::string{});
             std::map<std::string, std::string> block_of;   // node -> its block
