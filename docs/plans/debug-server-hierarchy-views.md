@@ -1,7 +1,7 @@
 # The Debug Server's Machine Views: Transactions and Cycles on the SoC › Cluster › Subcluster › Resource Hierarchy
 
 **Date:** 2026-11-29
-**Status:** Approved 2026-11-29: §8 Q1–Q7 as recommended. Steps 1 and 2 in progress
+**Status:** Approved 2026-11-29: §8 Q1–Q7 as recommended. Steps 1 to 4 built (2026-11-30); steps 5 to 7, the views, next
 **Extends:** `cycle-mflow-and-debug-server.md` (the server and the `.mflow` pattern, §3.8 for the
 components after the memory side) and `kpu-debug-server-full.md` (the full server)
 **Builds on:**
@@ -260,8 +260,13 @@ instead:
 - a subtree's XUE series at the bins the window and the pixel width need, from the pyramid;
 - a resource's state runs and transactions only for a window narrow enough to draw them.
 
-It reads the columnar files the records already use (`record/columnar.hpp`), with memory-mapped
-columns and a time index per resource. The static, no-server viewers keep working for small runs.
+It reads the columnar files the records already use (`record/columnar.hpp`), with a time index per
+resource. The static, no-server viewers keep working for small runs.
+
+*As built (step 4):* each table is read into typed arrays and kept while the run's version stands,
+rather than memory-mapped, because on Windows a mapped file cannot be replaced or deleted while the
+map is open, and a producer rewrites its runs. Memory-mapping can come back when a run outgrows
+memory.
 
 ### 3.6 L-CA against L-T1/T2: the calibration view
 
@@ -309,6 +314,9 @@ the views.
    - The `.mflow` M4 form for gathers and scatters (the follow-up from `dma-gather-scatter.md`'s
      step 1).
 4. **The server's windowed API** (§3.5), on `kpu-debug-server`, with its tests on a recorded P4 run.
+   *Built:* `tools/debug-server/kpu_debug/machine.py`, with the `/api/runs/<run>/` windows. The
+   machine-dflow test writes each run as a run directory (`machine_run_<name>`), and
+   `test_machine_windows.py` tests the windows.
 5. **The hierarchy timeline and the resource card,** the drill-down's core.
 6. **The XUE map and the flow lens.**
 7. **L-T1 in the same records, and the calibration view.**

@@ -148,13 +148,13 @@ set_tests_properties(test_cycle_machine_dflow PROPERTIES LABELS "cycle;dmm;dflow
 find_program(KPU_PYTHON3 NAMES python3 python)
 if(KPU_PYTHON3)
     add_test(NAME machine_dflow_check
-        COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/dflow_check.py ${CMAKE_CURRENT_BINARY_DIR}/machine_dflow_p4
-                --structure ${CMAKE_CURRENT_BINARY_DIR}/machine_dflow_p4.structure.json)
+        COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/dflow_check.py ${CMAKE_CURRENT_BINARY_DIR}/machine_run_p4/dflow
+                --structure ${CMAKE_CURRENT_BINARY_DIR}/machine_run_p4/structure.json)
     set_tests_properties(machine_dflow_check PROPERTIES LABELS "cycle;dmm;dflow7;v0.10" FIXTURES_REQUIRED machine_dflow)
     foreach(rec add gemm)
         add_test(NAME machine_dflow_check_${rec}
-            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/dflow_check.py ${CMAKE_CURRENT_BINARY_DIR}/machine_dflow_${rec}
-                    --structure ${CMAKE_CURRENT_BINARY_DIR}/machine_dflow_${rec}.structure.json)
+            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/dflow_check.py ${CMAKE_CURRENT_BINARY_DIR}/machine_run_${rec}/dflow
+                    --structure ${CMAKE_CURRENT_BINARY_DIR}/machine_run_${rec}/structure.json)
         set_tests_properties(machine_dflow_check_${rec} PROPERTIES LABELS "cycle;dmm;dflow7;v0.10" FIXTURES_REQUIRED machine_dflow)
     endforeach()
 endif()

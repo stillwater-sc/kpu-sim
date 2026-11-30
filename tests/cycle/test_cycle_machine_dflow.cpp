@@ -1,9 +1,10 @@
 // ============================================================================
 // tests/cycle/test_cycle_machine_dflow.cpp
 // A DMM machine's run as a .dflow version 7 record (docs/plans/dflow-v7-level2.md, step 2): every event
-// joined to the step it carries out, of a kind that kind can, on a block of the run's structure record;
-// and P4's record, with its structure record, is the fixture dflow_check.py checks (CTest
-// machine_dflow_check, with --structure for E6).
+// joined to the step it carries out, of a kind that kind can, on a block of the run's structure record.
+// Each run is written as a run directory (run.json naming structure.json, the .xue series with its state
+// runs, and the .dflow record): the fixtures dflow_check.py checks (machine_dflow_check*, with
+// --structure for E6) and the debug server's windowed API serves (debug-server-hierarchy-views.md step 4).
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -12,6 +13,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <sw/kpu/cycle/record/xue_recorder.hpp>
 #include <sw/kpu/cycle/system/machine_dflow.hpp>
 #include <sw/kpu/cycle/system/machine_structure.hpp>
 #include <sw/kpu/program/csp/gen/distributed_elementwise.hpp>
@@ -77,7 +79,9 @@ TEST_CASE("Machine dflow: every event joins its step, on a block of the run", "[
     lb.run(p, dist::distributed_inputs(p, 1));
     const DistributedPlan plan = plan_distributed(p, d, lb.executed());
     DmmMachine m(d, plan.program, {});
+    XueRecorder xue(m.sim(), 1000, XueRecorder::Options{true});   // 1 ns bins, with the state runs
     REQUIRE(m.sim().run_until_idle(100'000'000));
+    const rec::XueRecord xr = xue.finish();
     const rec::DflowLevel2Record r = machine_dflow(p, lb.executed(), plan, d, m, "kpu-sim test");
 
     REQUIRE(r.steps.size() == lb.executed().size());
@@ -111,15 +115,24 @@ TEST_CASE("Machine dflow: every event joins its step, on a block of the run", "[
     CHECK(n["BLOCK_MOVE"] > 0);
     check_flow(p, lb.executed(), r);
 
-    // Each record and its structure, for dflow_check.py (E6 with --structure): P4's gathers and scatters,
-    // and the add's and GEMM's mesh pushes.
+    // Each run as a run directory: P4's gathers and scatters, and the add's and GEMM's mesh pushes.
     {
-        const std::string dir = std::string(KPU_BINARY_DIR) + "/machine_dflow_" + (which == "gather" ? "p4" : which);
+        const std::string name = which == "gather" ? "p4" : which;
+        const std::string dir = std::string(KPU_BINARY_DIR) + "/machine_run_" + name;
         std::filesystem::remove_all(dir);
-        rec::write_dflow_level2(r, dir);
-        std::ofstream(dir + ".structure.json") << structure;
-        const rec::DflowLevel2Record b = rec::read_dflow_level2(dir);
+        std::filesystem::create_directories(dir);
+        rec::write_dflow_level2(r, dir + "/dflow");
+        rec::write_xue(xr, dir + "/xue");
+        {
+            std::ofstream(dir + "/structure.json") << structure;
+            std::ofstream(dir + "/run.json")
+                << R"({"format": "kpu-run", "version": 1, "kind": "dmm", "status": "ok", "device": "kpu_dmm_2x2", )"
+                << R"("started": "2026-11-30T00:00:00Z", "seconds": null, "build": null, "git": null, "program": ")" << name
+                << R"(", "artifacts": {"structure": "structure.json", "xue": "xue", "dflow": "dflow"}})" << "\n";
+        }   // closed before the reads below, and before a later run's remove_all (Windows)
+        const rec::DflowLevel2Record b = rec::read_dflow_level2(dir + "/dflow");
         CHECK(b.events.size() == r.events.size());
+        CHECK(rec::read_xue(dir + "/xue").states.size() == xr.states.size());
     }
 }
 

@@ -8,4 +8,16 @@ if(KPU_PYTHON3)
     add_test(NAME kpu_debug_server
         COMMAND ${KPU_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_kpu_debug_server.py)
     set_tests_properties(kpu_debug_server PROPERTIES LABELS "tools;debug-server")
+    # The windowed API (docs/plans/debug-server-hierarchy-views.md step 4): on a hand-built machine run,
+    # and on the recorded P4 run that tests/cycle/test_cycle_machine_dflow.cpp writes.
+    add_test(NAME kpu_debug_server_machine
+        COMMAND ${KPU_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_machine_windows.py)
+    set_tests_properties(kpu_debug_server_machine PROPERTIES LABELS "tools;debug-server")
+    if(TARGET test_cycle_machine_dflow)
+        add_test(NAME kpu_debug_server_machine_p4
+            COMMAND ${KPU_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_machine_windows.py
+                    ${CMAKE_BINARY_DIR}/tests/cycle/machine_run_p4)
+        set_tests_properties(kpu_debug_server_machine_p4 PROPERTIES LABELS "tools;debug-server;dmm"
+                             FIXTURES_REQUIRED machine_dflow)
+    endif()
 endif()
