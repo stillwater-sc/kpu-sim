@@ -404,6 +404,58 @@ if(KPU_BUILD_TESTS)
                              FIXTURES_REQUIRED system_s1_run_dir)
     endif()
 
+    # A level-2 program's machine run (docs/plans/domain-flow-level2-and-machine-runs.md step 1): P4,
+    # written by kpu-csp-gen --distributed, run on the 2x2 DMM with --run-dir; its run directory checked
+    # (check_run_dir.py, dflow_check.py with the structure record) and served (the debug server's
+    # windows, test_machine_windows.py, and the Machine view's logic, test_viewer.py).
+    set(_dmm_deck ${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_2x2.json)
+    add_test(NAME csp_gen_dcsp_p4
+        COMMAND $<TARGET_FILE:csp-gen> --algo gather --distributed --size 32 --tile 16 --target ${_dmm_deck}
+                -o ${CMAKE_CURRENT_BINARY_DIR}/p4.dcsp)
+    set_tests_properties(csp_gen_dcsp_p4 PROPERTIES LABELS "program;driver;cycle;dmm" FIXTURES_SETUP dcsp_p4_program)
+    add_test(NAME kpu_run_dcsp_p4_run_dir
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/p4.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${_dmm_deck}$<SEMICOLON>--run-dir$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p4
+            -DEXPECT_CODE=0
+            -DMUST_MATCH=dcsp.gather.on.dmm2x2.*L-CA.*transactions.*every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B.s
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    set_tests_properties(kpu_run_dcsp_p4_run_dir PROPERTIES LABELS "program;driver;cycle;dmm"
+                         FIXTURES_REQUIRED dcsp_p4_program FIXTURES_SETUP dcsp_p4_run_dir)
+    add_test(NAME kpu_run_dcsp_needs_a_deployment
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/vector_to_node3.dcsp
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=a.dcsp.program.needs.--deploy
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    add_test(NAME kpu_run_dcsp_takes_only_its_options
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/vector_to_node3.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${_dmm_deck}$<SEMICOLON>--system
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=--system.does.not.apply.to.a.level-2..dcsp..program
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    set_tests_properties(kpu_run_dcsp_needs_a_deployment kpu_run_dcsp_takes_only_its_options
+                         PROPERTIES LABELS "program;driver;cycle;dmm")
+    if(KPU_RUN_PYTHON3)
+        add_test(NAME kpu_run_dcsp_p4_run_dir_check
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/check_run_dir.py
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p4 --status ok)
+        add_test(NAME kpu_run_dcsp_p4_dflow_check
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/dflow_check.py
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p4/dflow --structure ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p4/structure.json)
+        add_test(NAME kpu_run_dcsp_p4_served
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/debug-server/test_machine_windows.py
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p4)
+        add_test(NAME kpu_run_dcsp_p4_machine_view
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/machine/test_viewer.py
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p4)
+        set_tests_properties(kpu_run_dcsp_p4_run_dir_check kpu_run_dcsp_p4_dflow_check kpu_run_dcsp_p4_served
+                             kpu_run_dcsp_p4_machine_view PROPERTIES LABELS "program;driver;cycle;dmm"
+                             FIXTURES_REQUIRED dcsp_p4_run_dir)
+    endif()
+
     # #601's review: two artifact paths that name one file through a symbolic link are refused, before
     # anything is written (a link `latest` -> `logs`). Not on Windows, where links need privileges.
     if(NOT WIN32)

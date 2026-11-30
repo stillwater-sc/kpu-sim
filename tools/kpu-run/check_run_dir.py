@@ -30,8 +30,12 @@ ARTIFACTS = {
     "compute-subsystem": {"summary": "summary.txt", "counters": "counters.json", "perfetto": "trace.json",
                           "heatmap": "heatmap.json", "heatmap_svg": "heatmap.svg"},
     "system": {"summary": "summary.txt", "counters": "counters.json", "perfetto": "trace.json"},
+    # A level-2 (dcsp) program's machine run (docs/plans/domain-flow-level2-and-machine-runs.md step 1):
+    # what the debug server's Machine view reads.
+    "dmm": {"summary": "summary.txt", "structure": "structure.json", "xue": "xue", "dflow": "dflow"},
 }
 STATUSES = ("running", "ok", "failed", "error")
+DIRECTORIES = {"mflow", "xue", "dflow"}   # the artifacts that are bundles (directories), not files
 
 
 def check(d, want_status):
@@ -74,9 +78,11 @@ def check(d, want_status):
         if arts != want:
             bad.append(f"artifacts are {arts}, expected {want}")
         for key, name in want.items():
-            there = (d / name).is_dir() if key == "mflow" else (d / name).is_file()
+            there = (d / name).is_dir() if key in DIRECTORIES else (d / name).is_file()
             if not there:
-                bad.append(f"{name} is named but is not there as a {'directory' if key == 'mflow' else 'file'}")
+                bad.append(f"{name} is named but is not there as a {'directory' if key in DIRECTORIES else 'file'}")
+            elif key in DIRECTORIES and key != "mflow" and not (d / name / "manifest.json").is_file():
+                bad.append(f"{name} has no manifest.json")
         if "mflow" in want and not (d / "mem.mflow" / "manifest.json").is_file():
             bad.append("mem.mflow has no manifest.json")
         if "heatmap" in want and (d / "heatmap.json").is_file():
