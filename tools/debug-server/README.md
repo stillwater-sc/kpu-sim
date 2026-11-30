@@ -4,6 +4,8 @@ Serves the runs under a directory, and the viewers that read them, to a browser.
 
 It's read-only, and listens on `127.0.0.1` only. You reach it through an SSH tunnel, which provides both the authentication and the encryption. The plan is `docs/plans/cycle-mflow-and-debug-server.md` §3.6. A full server, which can start runs and is reachable from cloud services behind OAuth, is planned separately in `docs/plans/kpu-debug-server-full.md`.
 
+The walkthroughs, from a run to its views: `docs/02-simulation/debugging-a-cycle-core-run.md` (the memory and compute subsystems, `.mflow`) and `docs/02-simulation/debugging-a-machine-run.md` (a level-2 program on the DMM machine: the Machine view, the floorplan viewer and the domain-flow debugger).
+
 ## Run it on the server
 
 ```bash

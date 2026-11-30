@@ -4,6 +4,9 @@ How to run a program's memory traffic (and its compute traffic, §1) on the cycl
 records to a browser on your laptop, and read them in the views. The plan behind this is
 `docs/plans/cycle-mflow-and-debug-server.md`.
 
+For a level-2 program on the DMM machine (P1–P9), and its views (the Machine view, the floorplan viewer and
+the domain-flow debugger), see `debugging-a-machine-run.md`.
+
 Every command below runs from the repository root, against a configured `build/` directory.
 
 ## 1. Run
