@@ -75,7 +75,8 @@ const std::set<std::string>& mesh_noc_keys() {
     return k;
 }
 const std::set<std::string>& mesh_memory_keys() {
-    static const std::set<std::string> k = {"controllers", "controller_ghz", "dram", "dma", "periphery"};
+    static const std::set<std::string> k = {"controllers", "controller_ghz", "write_batch", "read_idle_clocks", "dram",
+                                            "dma", "periphery"};
     return k;
 }
 const std::set<std::string>& mesh_dma_keys() {
@@ -116,7 +117,7 @@ const std::set<std::string>& array_keys() {
     return k;
 }
 const std::set<std::string>& memory_keys() {
-    static const std::set<std::string> k = {"controllers", "controller_ghz", "dram"};
+    static const std::set<std::string> k = {"controllers", "controller_ghz", "write_batch", "read_idle_clocks", "dram"};
     return k;
 }
 const std::set<std::string>& dram_keys() {
@@ -388,6 +389,8 @@ DeviceSpecification read_device(const json& obj, const std::string& where) {
         reject_unknown(s, memory_keys(), w);
         d.memory.controllers = read_optional_dim(s, "controllers", w);
         if (s.contains("controller_ghz")) d.memory.controller_ghz = read_double(s, "controller_ghz", 0.0, w);
+        d.memory.write_batch = read_optional_dim(s, "write_batch", w);
+        d.memory.read_idle_clocks = read_optional_dim(s, "read_idle_clocks", w);
         if (s.contains("dram")) {
             const json& r = s.at("dram");
             const std::string wd = w + ".dram";
@@ -577,7 +580,7 @@ DeviceSpecification read_mesh_device(const json& obj, const std::string& where) 
         reject_unknown(s, mesh_memory_keys(), w);
         // controllers and dram as on any device
         json plain = json::object();
-        for (const char* k : {"controllers", "controller_ghz", "dram"})
+        for (const char* k : {"controllers", "controller_ghz", "write_batch", "read_idle_clocks", "dram"})
             if (s.contains(k)) plain[k] = s.at(k);
         const DeviceSpecification m = read_device(json{{"memory", plain}}, where);
         d.memory = m.memory;
@@ -620,6 +623,8 @@ json memory_json(const DeviceSpecification& d) {
         json mem = json::object();
         if (d.memory.controllers) mem["controllers"] = *d.memory.controllers;
         if (d.memory.controller_ghz) mem["controller_ghz"] = *d.memory.controller_ghz;
+        if (d.memory.write_batch) mem["write_batch"] = *d.memory.write_batch;
+        if (d.memory.read_idle_clocks) mem["read_idle_clocks"] = *d.memory.read_idle_clocks;
         if (d.memory.dram) {
             const auto& m = *d.memory.dram;
             json r = json::object();
@@ -783,7 +788,8 @@ json write_device(const DeviceSpecification& d) {
         if (d.array.cols) a["cols"] = *d.array.cols;
         o["array"] = a;
     }
-    if (d.memory.controllers || d.memory.controller_ghz || d.memory.dram) o["memory"] = memory_json(d);
+    if (d.memory.controllers || d.memory.controller_ghz || d.memory.write_batch || d.memory.read_idle_clocks || d.memory.dram)
+        o["memory"] = memory_json(d);
     if (d.cpu.harts) o["cpu"] = json{{"harts", *d.cpu.harts}};
     // Written in full when declared, so a round trip states the defaults it relied on.
     if (d.noc) {

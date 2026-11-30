@@ -121,6 +121,32 @@ TEST_CASE("the periphery's port indices are read as integers, and refused otherw
     CHECK_THROWS_WITH(from_json(with("3")), ContainsSubstring("mc_after_port must be an array"));
 }
 
+TEST_CASE("memory.write_batch and read_idle_clocks: declared, round-tripped and refused", "[program][platform][mesh]") {
+    // The controllers' write batching (docs/plans/dma-gather-scatter.md §3.6).
+    auto with = [](const DeploymentSpec& spec, const std::string& fields) {
+        std::string t = to_json(spec);
+        const std::string key = "\"memory\": {";
+        const auto at = t.find(key);
+        REQUIRE(at != std::string::npos);
+        t.insert(at + key.size(), fields + ", ");
+        return t;
+    };
+    const DeploymentSpec plain = dmm2x2();
+    CHECK_FALSE(plain.device(0).memory.write_batch.has_value());
+    CHECK(to_json(plain).find("write_batch") == std::string::npos);   // undeclared stays undeclared
+    for (const DeploymentSpec& base : {dmm2x2(), read_spec_file(std::string(kDeploy) + "kpu_t4.json")}) {
+        const DeploymentSpec set = from_json(with(base, "\"write_batch\": 6, \"read_idle_clocks\": 15"));
+        CHECK(set.device(0).memory.write_batch == 6u);
+        CHECK(set.device(0).memory.read_idle_clocks == 15u);
+        const std::string once = to_json(set);
+        CHECK(to_json(from_json(once)) == once);
+        CHECK_THROWS_WITH(from_json(with(base, "\"write_batch\": 3")), Catch::Matchers::ContainsSubstring("memory.write_batch is 4 to 8"));
+        CHECK_THROWS_WITH(from_json(with(base, "\"write_batch\": 9")), Catch::Matchers::ContainsSubstring("memory.write_batch is 4 to 8"));
+        CHECK_THROWS_WITH(from_json(with(base, "\"read_idle_clocks\": 16")),
+                          Catch::Matchers::ContainsSubstring("memory.read_idle_clocks is 0 to 15"));
+    }
+}
+
 TEST_CASE("memory.controller_ghz: declared, round-tripped, defaulted and refused", "[program][platform][mesh]") {
     // The memory controllers' clock (#618): the DMA engines and the periphery ring run on it.
     auto with = [](const DeploymentSpec& spec, const std::string& value) {

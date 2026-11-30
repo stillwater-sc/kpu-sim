@@ -86,6 +86,23 @@ TEST_CASE("The memory subsystem on kpu_s1: data, laws and the summary", "[cycle]
                                ContainsSubstring("\"name\":\"C[0,0]\""));
 }
 
+TEST_CASE("The memory subsystem takes the deck's write batching", "[cycle][memory]") {
+    // CodeRabbit on #678: the flat path built its channel with the defaults, so a deck's
+    // memory.write_batch and read_idle_clocks had no effect.
+    auto dev = device("kpu_t4.json");
+    const CspL3Plan plan = plan_for(dev, 64, 16);
+    const MemoryRun plain = run_memory_subsystem(plan, &dev, {});
+    REQUIRE(plain.ok());
+    CHECK(plain.write_batch == 4);
+    CHECK(plain.read_idle_clocks == 0);
+    dev.memory.write_batch = 6;
+    dev.memory.read_idle_clocks = 11;
+    const MemoryRun set = run_memory_subsystem(plan, &dev, {});
+    REQUIRE(set.ok());
+    CHECK(set.write_batch == 6);
+    CHECK(set.read_idle_clocks == 11);
+}
+
 TEST_CASE("The memory subsystem over the T4's NoC", "[cycle][memory][noc]") {
     const auto dev = device("kpu_t4.json");
     const CspL3Plan plan = plan_for(dev, 64, 16);

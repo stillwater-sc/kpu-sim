@@ -164,7 +164,10 @@ public:
                                             std::to_string(eng.flow.node) + ", which has no edge port");
             const NodeConfig c = node_[eng.flow.node]->config();
             const std::string n = "dma" + std::to_string(e);
-            auto& ch = sim_.add<Lpddr5Channel>(n + ".lpddr5", *dram_, lpddr5_one_channel());
+            Lpddr5Channel::Controller::Config mc = lpddr5_one_channel();
+            mc.write_batch = d.memory.write_batch.value_or(mc.write_batch);
+            mc.read_idle_clocks = d.memory.read_idle_clocks.value_or(mc.read_idle_clocks);
+            auto& ch = sim_.add<Lpddr5Channel>(n + ".lpddr5", *dram_, mc);
             auto& dma = sim_.add<DmaEngine>(n, *mc_,
                                             DmaEngine::Config{c.l3_slots, c.l3_slot_bytes, o.window, o.store_buffer_beats, o.window},
                                             eng.program);

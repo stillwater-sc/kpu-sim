@@ -3,6 +3,7 @@
 // LPDDR5 Memory Controller implementation with formal invariant checking
 // ============================================================================
 
+#include <stdexcept>
 #include <sw/kpu/models/temporal/memory/controllers/lpddr5_controller.hpp>
 #include <sw/trace/trace_entry.hpp>
 #include <sw/trace/resource_tracker.hpp>
@@ -23,6 +24,10 @@ namespace sw::kpu::lpddr5 {
 LPDDR5MemoryController::LPDDR5MemoryController(const Config& config)
     : lpddr5_config_(config)
 {
+    if (config.write_batching && (config.write_batch < 4 || config.write_batch > 8 || config.read_idle_clocks > 15))
+        throw std::invalid_argument("LPDDR5MemoryController: write batching takes a batch of 4 to 8 writes and 0 to 15 idle "
+                                    "read clocks, not " + std::to_string(config.write_batch) + " and " +
+                                    std::to_string(config.read_idle_clocks));
     // Initialize bank groups for each bank
     // Use explicit bounds to avoid GCC false positive -Wstringop-overflow
     const uint8_t num_ch = std::min<uint8_t>(lpddr5_config_.num_channels, 2);
@@ -573,7 +578,7 @@ bool LPDDR5MemoryController::refresh_due(uint8_t channel, uint8_t bank) const {
 bool LPDDR5MemoryController::open_row_hit_pending(uint8_t channel, uint8_t bank) const {
     const Bank& b = channels_[channel].banks[bank];
     for (const MemoryRequest& r : pending_queue_)
-        if (r.channel == channel && r.bank == bank && r.row == b.open_row) return true;
+        if (r.channel == channel && r.bank == bank && r.row == b.open_row && (!serving_ || r.type == *serving_)) return true;
     return false;
 }
 
@@ -582,7 +587,7 @@ bool LPDDR5MemoryController::older_open_row_hit_pending(uint8_t channel, uint8_t
     const Bank& b = channels_[channel].banks[bank];
     for (const MemoryRequest& r : pending_queue_) {
         if (&r == &than) break;   // the queue is in arrival order: what follows is younger
-        if (r.channel == channel && r.bank == bank && r.row == b.open_row) return true;
+        if (r.channel == channel && r.bank == bank && r.row == b.open_row && (!serving_ || r.type == *serving_)) return true;
     }
     return false;
 }
@@ -970,6 +975,10 @@ void LPDDR5MemoryController::schedule_requests() {
     //      is younger than it.
     // It was FCFS on the head only: a request waiting on its bank blocked every other bank.
     if (pending_queue_.empty()) {
+        // Nothing pending: WRITE mode ends (no write is pending), so the next request starts in READ mode
+        // and a read arriving beside a lone write is served first.
+        if (lpddr5_config_.write_batching)
+            for (uint8_t ch = 0; ch < lpddr5_config_.num_channels; ++ch) channels_[ch].write_mode = false;
         return;
     }
     const auto& timing = lpddr5_config_.timing;
@@ -979,10 +988,33 @@ void LPDDR5MemoryController::schedule_requests() {
     for (uint8_t ch = 0; ch < lpddr5_config_.num_channels; ++ch) {
         bool issued = false;
 
+        // Write batching: the mode, and the one direction it serves (none: both, FR-FCFS).
+        std::optional<RequestType> serves;
+        if (lpddr5_config_.write_batching) {
+            Channel& c = channels_[ch];
+            uint32_t reads = 0, writes = 0;
+            for (const MemoryRequest& r : pending_queue_)
+                if (r.channel == ch) (r.type == RequestType::READ ? reads : writes)++;
+            if (reads > 0) c.read_pending_at = current_cycle_;
+            if (!c.write_mode && writes > 0) {
+                const bool batch = writes >= lpddr5_config_.write_batch;
+                const bool idle = reads == 0 && current_cycle_ - c.read_pending_at >= lpddr5_config_.read_idle_clocks;
+                if (batch || idle) {
+                    c.write_mode = true;
+                    (batch ? stats_.write_mode_by_batch : stats_.write_mode_by_idle)++;
+                }
+            } else if (c.write_mode && writes == 0) {
+                c.write_mode = false;
+            }
+            serves = c.write_mode ? RequestType::WRITE : RequestType::READ;
+        }
+        serving_ = serves;
+
         // 1. First ready: a CAS to an open row.
         for (auto it = pending_queue_.begin(); it != pending_queue_.end() && !issued; ++it) {
             MemoryRequest& req = *it;
             if (req.channel != ch || refresh_due(ch, req.bank)) continue;
+            if (serves && req.type != *serves) continue;
             const Bank& bk = channels_[ch].banks[req.bank];
             const bool open = bk.state == lpddr5::BankState::ACTIVE ||
                               bk.state == lpddr5::BankState::READING ||
@@ -1003,6 +1035,7 @@ void LPDDR5MemoryController::schedule_requests() {
         for (auto it = pending_queue_.begin(); it != pending_queue_.end() && !issued; ++it) {
             MemoryRequest& req = *it;
             if (req.channel != ch || refresh_due(ch, req.bank)) continue;
+            if (serves && req.type != *serves) continue;
             const Bank& bk = channels_[ch].banks[req.bank];
             if (bk.state == lpddr5::BankState::IDLE) {
                 if (!can_activate(ch, req.bank, current_cycle_)) continue;
@@ -1029,6 +1062,7 @@ void LPDDR5MemoryController::schedule_requests() {
         }
         issued_any = issued_any || issued;
     }
+    serving_.reset();
 
     if (!issued_any) {
         stats_.stall_cycles++;
