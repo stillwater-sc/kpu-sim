@@ -305,7 +305,26 @@ MALFORMED = {
     "two blocks each other's parent": lambda d: patch_json(d / "structure.json", lambda m: (
         m["blocks"][1].update(parent="d/c/x"), m["blocks"][2].update(parent="d/c"))),
     "a NUL in an artifact": lambda d: patch_json(d / "run.json", lambda m: m["artifacts"].update(xue="x\u0000ue")),
+    # #685: a dtype that is not a string; state runs that overlap, or run backwards; a run.json that
+    # is not JSON, or not an object.
+    "a list dtype": lambda d: patch_json(d / "xue" / "manifest.json",
+                                         lambda m: m["levels"][0]["columns"][2].update(dtype=[])),
+    "overlapping state runs": lambda d: patch_states(d, 0, to_ps=250),
+    "a backward state run": lambda d: patch_states(d, 1, to_ps=150),
+    "a run.json that is not JSON": lambda d: (d / "run.json").write_text("{"),
+    "a run.json that is a list": lambda d: (d / "run.json").write_text("[]"),
 }
+
+
+def patch_states(d, row, **cols):
+    """Overwrite one state run's u64 cells in states.bin."""
+    t = json.loads((d / "xue" / "manifest.json").read_text())["states"]
+    p = d / "xue" / t["file"]
+    b = bytearray(p.read_bytes())
+    for c in t["columns"]:
+        if c["name"] in cols:
+            b[c["offset"] + row * 8: c["offset"] + (row + 1) * 8] = struct.pack("<Q", cols[c["name"]])
+    p.write_bytes(bytes(b))
 
 
 class MalformedTest(unittest.TestCase):
@@ -330,6 +349,15 @@ class MalformedTest(unittest.TestCase):
                     machine.open_run(tmp, "unsorted")
             for bad_id in ("../x", "/etc", "a\0b", "nope"):
                 self.assertIsNone(machine.open_run(tmp, bad_id), bad_id)
+            # #685: a cached failure raises a fresh exception each time, so no traceback accumulates.
+            errors = []
+            for _ in range(2):
+                try:
+                    machine.open_run(tmp, "bad0")
+                except machine.Unreadable as e:
+                    errors.append(e)
+            self.assertEqual(len(errors), 2)
+            self.assertIsNot(errors[0], errors[1])
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -400,10 +428,10 @@ class HttpTest(unittest.TestCase):
         for path, want in (("/api/runs/nested/hand/xue?t0=x", 400), ("/api/runs/nope/tree", 404),
                            ("/api/runs/nested/hand/nothing", 404), ("/api/runs/broken/tree", 422),
                            ("/api/runs/../../tree", 404), ("/api/runs/nested/%2e%2e/%2e%2e/tree", 404)):
-            status, _, body = self.get(path)
+            status, ctype, body = self.get(path)
             self.assertEqual(status, want, path)
-            if want != 404:
-                self.assertIn("error", json.loads(body))
+            self.assertEqual(ctype, "application/json", path)   # a 404 too (#685)
+            self.assertIn("error", json.loads(body))
 
     def test_head_sends_headers_only(self):
         status, _, body = self.get("/api/runs/nested/hand/tree", method="HEAD")
