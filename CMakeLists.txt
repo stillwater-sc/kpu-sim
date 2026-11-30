@@ -148,7 +148,11 @@ elseif(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     # /utf-8 - Treat source and execution charset as UTF-8 so the Unicode glyphs
     #          (arrows, box-drawing) in trace/demo output don't trip C4566 under
     #          code page 1252. The sources are authored in UTF-8.
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /W3 /EHsc /Zc:__cplusplus /utf-8")
+    # /bigobj - Lift the object file's section limit (C1128: "number of sections exceeded object
+    #          file format limit"). Debug builds of the larger translation units (kpu_device.cpp in
+    #          kpu_program, kpu_run.cpp, the cycle-core tests) pass it; every target gets it, rather
+    #          than one at a time as each crosses the limit. It costs nothing.
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /W3 /EHsc /Zc:__cplusplus /utf-8 /bigobj")
 
     # Warnings-as-errors gate (CI sets KPU_WERROR=ON; locally off by default).
     if(KPU_WERROR)
