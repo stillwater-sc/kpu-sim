@@ -49,8 +49,10 @@ SUB = {"DMA_ROW": "DMA", "INDEX": "DMA", "BM_ROW": "BLOCK_MOVE", "STR_ROW": "STR
 # The step kinds an event kind carries out (E5).
 CARRIES = {"DMA": {"load", "store"}, "MESH": {"push"}, "BLOCK_MOVE": {"feed", "drain"},
            "STREAM": {"call"}, "VECTOR": {"call"}, "COMBINE": {"call"}, "COMPUTE": {"call"}, "DRAIN": {"call"}}
-# A DMA's direction fixes its step: a load moves dram -> l3, a store l3 -> dram (E5).
-DMA_DIRECTION = {"load": (L["dram"], L["l3"]), "store": (L["l3"], L["dram"])}
+# A step's direction fixes its edge (E5): a load moves dram -> l3, a store l3 -> dram, a feed l3 -> l2,
+# and a drain l2 -> l3 (run_distributed.hpp's lowering).
+STEP_DIRECTION = {"load": (L["dram"], L["l3"]), "store": (L["l3"], L["dram"]),
+                  "feed": (L["l3"], L["l2"]), "drain": (L["l2"], L["l3"])}
 # The kinds a structure record block of each kind runs (E6).
 RUNS = {"dma_engine": {"DMA", "DMA_ROW", "INDEX"}, "block_mover": {"MESH", "BLOCK_MOVE", "BM_ROW"},
         "streamer": {"STREAM", "VECTOR", "STR_ROW"}, "combiner": {"COMBINE", "DRAIN", "DRAIN_ROW"},
@@ -134,7 +136,7 @@ def check(m, T, structure=None):
     for i, ln in enumerate(lanes):
         if not isinstance(ln, dict) or not isinstance(ln.get("block"), str) or not ln["block"]:
             fail("M7", f"lane {i} names no block")
-    end_ps = time.get("end_ps") or 0
+    end_ps = time.get("end_ps") if type(time.get("end_ps")) is int else None   # None: M7 reported, T skipped
 
     E, S, TL = T["events"], T["steps"], T["tiles"]
     ne, ns, nt = E["rows"], S["rows"], TL["rows"]
@@ -183,7 +185,7 @@ def check(m, T, structure=None):
         if key in seen:
             fail("E2", f"events {seen[key]} and {e} share an identity")
         seen[key] = e
-        if E["cycle"][e] > E["end"][e] or E["end"][e] > end_ps:
+        if E["cycle"][e] > E["end"][e] or (end_ps is not None and E["end"][e] > end_ps):
             fail("T", f"event {e} runs [{E['cycle'][e]}, {E['end'][e]}], outside [0, {end_ps}] or backwards")
         if kind in SUB:
             p = E["parent"][e]
@@ -198,8 +200,8 @@ def check(m, T, structure=None):
             sk = STEP_KINDS[S["kind"][a]] if S["kind"][a] < len(STEP_KINDS) else "?"
             if sk not in CARRIES[kind]:
                 fail("E5", f"event {e} ({kind}) joins step {a}, a {sk}")
-            elif kind == "DMA" and sk in DMA_DIRECTION and edge != DMA_DIRECTION[sk]:
-                fail("E5", f"event {e} (DMA) moves {LAYERS[edge[0]] if edge[0] < len(LAYERS) else edge[0]} -> "
+            elif kind in ("DMA", "BLOCK_MOVE") and sk in STEP_DIRECTION and edge != STEP_DIRECTION[sk]:
+                fail("E5", f"event {e} ({kind}) moves {LAYERS[edge[0]] if edge[0] < len(LAYERS) else edge[0]} -> "
                            f"{LAYERS[edge[1]] if edge[1] < len(LAYERS) else edge[1]}, against its {sk} step {a}")
             # A call's step names its result: a COMBINE writes it; a VECTOR, STREAM or COMPUTE moves an operand.
             elif E["tile"][e] != NONE32 and S["tile"][a] != NONE32 and kind not in ("VECTOR", "STREAM", "COMPUTE") \
