@@ -156,6 +156,28 @@ TEST_CASE("Machine dflow: every event joins its step, on a block of the run", "[
     }
 }
 
+TEST_CASE("Machine run: a run that does not finish is recorded, with how far it got", "[cycle][dmm][dflow7]") {
+    // #704: run_distributed returned before setting the time on a run that timed out, so kpu-run
+    // reported end_ps 0 and 0 kpu cycles beside records of a nonzero interval, and called it unfinished
+    // only because its time was 0.
+    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_2x2.json");
+    const dist::DistributedProgram p = dist::gen::generate_distributed_add({32, 32, 16}, s.device(0));
+    MachineRunOptions o;
+    o.limit = 20'000;   // 20 ns: the add takes far longer
+    const MachineRun mr = run_machine(p, s, 0, dist::distributed_inputs(p, 1), o);
+    CHECK_FALSE(mr.run.ok);
+    CHECK_FALSE(mr.run.finished);
+    CHECK(mr.run.failure.find("did not finish") != std::string::npos);
+    CHECK(mr.run.time >= 20'000);
+    CHECK(mr.run.kpu_cycles > 0);
+    REQUIRE(mr.records.recorded);   // recorded to debug it
+    CHECK(mr.records.xue.end_ps > 0);
+    // And a run that finishes says so.
+    const MachineRun done = run_machine(p, s, 0, dist::distributed_inputs(p, 1));
+    CHECK(done.run.ok);
+    CHECK(done.run.finished);
+}
+
 TEST_CASE("Machine dflow: two feeds of one tile join their own movers' steps, in either order", "[cycle][dmm][dflow7]") {
     // CodeRabbit on #677 (#680): X fed twice, by bm.b into L2 slot 1 and by bm.a into slot 0, with bm.b's
     // process first, so L-B executes its feed first. The join matched a feed by its tile and node alone,

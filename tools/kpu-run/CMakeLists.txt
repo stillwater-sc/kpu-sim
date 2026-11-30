@@ -436,7 +436,24 @@ if(KPU_BUILD_TESTS)
             -DEXPECT_CODE=2
             -DMUST_MATCH=--system.does.not.apply.to.a.level-2..dcsp..program
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    # #704: one deployment, of one device; the first --deploy of two, or device 0 of two, was run and
+    # the rest ignored.
+    add_test(NAME kpu_run_dcsp_takes_one_deployment
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/vector_to_node3.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${_dmm_deck}$<SEMICOLON>--deploy$<SEMICOLON>${_dmm_deck}
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=a.dcsp.program.runs.on.one.deployment..--deploy.is.given.2.times
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    add_test(NAME kpu_run_dcsp_takes_one_device
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/vector_to_node3.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/two_devices.json
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=the.deployment.has.2.devices
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     set_tests_properties(kpu_run_dcsp_needs_a_deployment kpu_run_dcsp_takes_only_its_options
+                         kpu_run_dcsp_takes_one_deployment kpu_run_dcsp_takes_one_device
                          PROPERTIES LABELS "program;driver;cycle;dmm")
     if(KPU_RUN_PYTHON3)
         add_test(NAME kpu_run_dcsp_p4_run_dir_check
@@ -469,6 +486,22 @@ if(KPU_BUILD_TESTS)
             COMMAND ${CMAKE_COMMAND} -E create_symlink ${_alias}/logs ${_alias}/latest)
         set_tests_properties(kpu_run_alias_setup PROPERTIES FIXTURES_SETUP alias_dirs DEPENDS kpu_run_alias_clean)
         set_tests_properties(kpu_run_alias_link PROPERTIES FIXTURES_SETUP alias_dirs DEPENDS kpu_run_alias_setup)
+        # #704: a dcsp run directory whose structure.json is a link to its summary.txt is refused before
+        # anything is written (the summary overwrote the structure record).
+        add_test(NAME kpu_run_dcsp_alias_link
+            COMMAND ${CMAKE_COMMAND} -E create_symlink ${_alias}/dcsp/summary.txt ${_alias}/dcsp/structure.json)
+        add_test(NAME kpu_run_dcsp_alias_setup COMMAND ${CMAKE_COMMAND} -E make_directory ${_alias}/dcsp)
+        set_tests_properties(kpu_run_dcsp_alias_setup PROPERTIES FIXTURES_SETUP alias_dirs DEPENDS kpu_run_alias_clean)
+        set_tests_properties(kpu_run_dcsp_alias_link PROPERTIES FIXTURES_SETUP alias_dirs DEPENDS kpu_run_dcsp_alias_setup)
+        add_test(NAME kpu_run_dcsp_artifacts_through_a_link
+            COMMAND ${CMAKE_COMMAND}
+                -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/vector_to_node3.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_2x2.json$<SEMICOLON>--run-dir$<SEMICOLON>${_alias}/dcsp
+                -DEXPECT_CODE=2
+                -DMUST_MATCH=name.the.same.file
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_dcsp_artifacts_through_a_link PROPERTIES FIXTURES_REQUIRED alias_dirs
+                             LABELS "program;driver;cycle;dmm")
         add_test(NAME kpu_run_system_artifacts_through_a_link
             COMMAND ${CMAKE_COMMAND}
                 -DCMD=$<TARGET_FILE:run>

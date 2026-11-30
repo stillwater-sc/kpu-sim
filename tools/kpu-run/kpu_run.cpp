@@ -1789,15 +1789,21 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
             std::cerr << "kpu-run: " << t << " does not apply to a level-2 (dcsp) program, which takes --deploy and --run-dir\n";
             return 2;
         }
-    std::string err, deploy_path, run_dir;
-    if (!arg_required(a, "--deploy", deploy_path, err) || !arg_required(a, "--run-dir", run_dir, err)) {
+    std::string err, run_dir;
+    std::vector<std::string> deploys;
+    if (!arg_all(a, "--deploy", deploys, err) || !arg_required(a, "--run-dir", run_dir, err)) {
         std::cerr << "kpu-run: " << err << "\n";
         return 2;
     }
-    if (deploy_path.empty()) {
+    if (deploys.empty()) {
         std::cerr << "kpu-run: a dcsp program needs --deploy: the DMM machine it runs on (a dmm_mesh deployment)\n";
         return 2;
     }
+    if (deploys.size() > 1) {   // #704: the first was run and the others ignored
+        std::cerr << "kpu-run: a dcsp program runs on one deployment; --deploy is given " << deploys.size() << " times\n";
+        return 2;
+    }
+    const std::string& deploy_path = deploys.front();
     std::ifstream in(path);
     if (!in) {
         std::cerr << "kpu-run: cannot read " << path << "\n";
@@ -1814,6 +1820,11 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         std::cerr << "kpu-run: " << e.what() << "\n";
         return 2;
     }
+    if (spec->devices.size() != 1) {   // #704: device 0 was run and the others ignored
+        std::cerr << "kpu-run: the deployment has " << spec->devices.size()
+                  << " devices; multi-device execution is not implemented\n";
+        return 2;
+    }
     const platform::DeviceSpecification& device = spec->device(0);
     std::optional<RunManifest> manifest;
     if (!run_dir.empty()) {
@@ -1823,6 +1834,13 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
             std::cerr << "kpu-run: cannot create " << run_dir << ": " << ec.message() << "\n";
             return 2;
         }
+        // Its fixed paths, resolved, before anything is written (#704: structure.json linked to
+        // summary.txt was overwritten by the summary).
+        if (!distinct_artifacts({{"the run directory's structure.json", run_dir + "/structure.json"},
+                                 {"the run directory's xue", run_dir + "/xue"},
+                                 {"the run directory's dflow", run_dir + "/dflow"}},
+                                run_dir))
+            return 2;
         manifest.emplace(run_dir, a, device.name, "dmm");
         manifest->j["program"] = p.name;
         if (!manifest->write()) return 2;
@@ -1848,7 +1866,7 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
     summary << "dcsp " << p.name << " on " << device.name << " (" << p.node_count() << " nodes, " << p.processes.size()
             << " processes, " << p.actions.size() << " actions)\n";
     if (mr.records.recorded)
-        summary << "  L-CA  " << std::fixed << std::setprecision(3) << r.time / 1000.0 << " ns, " << r.kpu_cycles << " kpu cycles, "
+        summary << "  L-CA  " << (r.finished ? "" : "did not finish: stopped at ") << std::fixed << std::setprecision(3) << r.time / 1000.0 << " ns, " << r.kpu_cycles << " kpu cycles, "
                 << mr.records.dflow.events.size() << " transactions, " << mr.records.dflow.steps.size() << " steps\n";
     if (r.ok) summary << "  every tile the machine left in L3, L2 and DRAM matches L-B's\n";
     else {
@@ -1871,7 +1889,7 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
             return fail(e.what(), 2);
         }
         // As the other runs state theirs (check_run_dir.py): finished, and the tiles unlike L-B's.
-        manifest->j["result"] = {{"finished", r.time > 0}, {"end_ps", r.time}, {"kpu_cycles", r.kpu_cycles},
+        manifest->j["result"] = {{"finished", r.finished}, {"end_ps", r.time}, {"kpu_cycles", r.kpu_cycles},
                                  {"data_errors", r.mismatches.size()}, {"failure", r.failure}};
         if (!manifest->finish(r.ok ? "ok" : "failed", code)) return 2;
         std::cout << "  run directory: " << run_dir << " (open it with tools/debug-server)\n";
