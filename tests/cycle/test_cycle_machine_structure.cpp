@@ -17,6 +17,8 @@
 #include <sw/kpu/program/csp/gen/distributed_elementwise.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
+#include <nlohmann/json.hpp>
+
 #include <fstream>
 #include <map>
 #include <set>
@@ -94,6 +96,45 @@ TEST_CASE("Machine structure: every component and link of a DMM machine names a 
     if (name == "kpu_dmm_2x2.json") {
         std::ofstream(std::string(KPU_BINARY_DIR) + "/dmm2x2_machine.structure.json") << rec;
     }
+}
+
+TEST_CASE("Machine structure: each network link names the machine's links that carry it", "[cycle][dmm][structure]") {
+    // So a view draws a link's traffic (its link blocks' counts) where the floorplan draws the link.
+    const auto [name, n] = GENERATE(std::make_pair(std::string("kpu_dmm_1x1.json"), Dim{16}),
+                                    std::make_pair(std::string("kpu_dmm_2x2.json"), Dim{32}),
+                                    std::make_pair(std::string("kpu_dmm_4x4.json"), Dim{64}));
+    CAPTURE(name);
+    const pf::DeploymentSpec s = spec(name);
+    const pf::DeviceSpecification& d = s.device(0);
+    DmmMachine m(d, add_program(d, n), {});
+    const nlohmann::json rec = nlohmann::json::parse(machine_structure(s, 0, m.sim()));
+    std::map<std::string, std::string> kind;
+    for (const auto& b : rec["blocks"]) kind[b["id"].get<std::string>()] = b["kind"].get<std::string>();
+
+    std::size_t tagged = 0;
+    m.sim().for_each_link([&](const LinkBase& l) { tagged += l.network().empty() ? 0 : 1; });
+    std::size_t named = 0;
+    std::set<std::string> seen;
+    for (const auto& net : rec["networks"]) {
+        const std::string id = net["id"];
+        CAPTURE(id);
+        for (const auto& l : net["links"]) {
+            const std::vector<std::string> carriers = l.value("blocks", std::vector<std::string>{});
+            CAPTURE(l["id"].get<std::string>());
+            for (const std::string& b : carriers) {
+                CHECK(kind.count(b) == 1);
+                CHECK(kind[b] == "link");
+                CHECK(seen.insert(b).second);   // a link carries one network link
+            }
+            named += carriers.size();
+            if (id == "mesh" || id == "credit") CHECK(carriers.size() == 1);   // one link each way
+            if (id == "periphery") CHECK(carriers.size() == 2);                // the ring's two directions
+        }
+    }
+    CHECK(named == tagged);   // every link the machine tagged is placed on its network
+    CHECK(tagged > 0);
+    CHECK_THAT(rec["provenance"]["details"]["carriers"].get<std::string>(),
+               ContainsSubstring(std::to_string(tagged) + " of " + std::to_string(tagged)));
 }
 
 TEST_CASE("Machine structure: a component with no block is refused, naming it", "[cycle][dmm][structure]") {

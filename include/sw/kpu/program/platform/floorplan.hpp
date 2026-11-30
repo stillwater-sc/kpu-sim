@@ -164,6 +164,19 @@ struct StructureBlock {
 // the record, or a parent is in neither the record nor the blocks before it.
 std::string structure_with_blocks(const std::string& record, const std::vector<StructureBlock>& blocks,
                                   const std::string& note_key, const std::string& note);
+// A link of the machine that carries one of the record's network links' traffic: its block (a `link`
+// block of the record), its network's id, and the blocks of its sender and receiver.
+struct NetworkCarrier {
+    std::string block, network, from, to;
+};
+// `record` with each network link naming, in `blocks`, the link blocks that carry it (docs/plans/
+// shared-structure-record.md §2.6), so a view can draw a link's traffic where the floorplan draws the
+// link. A carrier carries the link of its network whose `from` node's block holds its sender and whose
+// `to` node's block holds its receiver (a block holds itself and its subtree); failing that, the link
+// the other way, for a network drawn once per pair (a ring). A carrier no link matches is left out,
+// and counted in the provenance's details (`details[note_key]`). Throws FloorplanError on malformed text.
+std::string structure_with_carriers(const std::string& record, const std::vector<NetworkCarrier>& carriers,
+                                    const std::string& note_key);
 // A structure record's blocks (id, kind, parent and label; rects are not read). Throws FloorplanError
 // on malformed text.
 std::vector<StructureBlock> structure_blocks(const std::string& record);

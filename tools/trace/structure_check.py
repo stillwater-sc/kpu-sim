@@ -21,8 +21,8 @@ Invariants (the spec's §4):
     S2 ids         every block, channel, network, node and link id is unique within its kind, and
                    every block kind is in the vocabulary
     S3 tree        every parent names a block, and the tree has no cycle
-    S4 references  channel ends, node blocks, resources' block ids, and links' ends (nodes of
-                   their own network) all exist
+    S4 references  channel ends, node blocks, resources' block ids, links' ends (nodes of their
+                   own network), and the link blocks a link names as its carriers all exist
     S5 resources   every resource kind is known, its numeric fields are non-negative numbers, and
                    a memory's bytes agrees with depth x width_bits / 8 when all three are given
     F1 inside      a placed block lies inside its placed parent and inside the die (1 um slack)
@@ -136,6 +136,13 @@ class Checker:
                     if ln.get(end) not in node_ids:
                         self.fail("S4", f"network '{n.get('id')}' link '{ln.get('id')}': {end} '{ln.get(end)}' "
                                         "is not a node of its network")
+                carriers = ln.get("blocks", [])
+                if not isinstance(carriers, list):
+                    self.fail("S4", f"network '{n.get('id')}' link '{ln.get('id')}': blocks is not a list")
+                    continue
+                for c in carriers:
+                    if not isinstance(c, str) or c not in self.blocks or self.blocks[c].get("kind") != "link":
+                        self.fail("S4", f"network '{n.get('id')}' link '{ln.get('id')}': carrier {c!r} is not a link block")
         # S5
         for bid, b in self.blocks.items():
             for res in b.get("resources", []):

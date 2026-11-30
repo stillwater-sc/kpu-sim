@@ -117,7 +117,8 @@ set_tests_properties(test_cycle_run_distributed PROPERTIES LABELS "cycle;dmm;run
 # The debug views' blocks (docs/plans/debug-server-hierarchy-views.md, step 1): every component and
 # link names a block, and the run's record checks clean.
 add_executable(test_cycle_machine_structure test_cycle_machine_structure.cpp)
-target_link_libraries(test_cycle_machine_structure PRIVATE Catch2::Catch2WithMain kpu_memory_components kpu_program)
+target_link_libraries(test_cycle_machine_structure PRIVATE Catch2::Catch2WithMain kpu_memory_components kpu_program
+                      $<TARGET_NAME_IF_EXISTS:nlohmann_json::nlohmann_json>)
 target_include_directories(test_cycle_machine_structure PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_compile_definitions(test_cycle_machine_structure PRIVATE KPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
                            KPU_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")

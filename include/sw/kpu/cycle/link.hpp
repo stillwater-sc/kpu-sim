@@ -92,6 +92,11 @@ public:
     }
     [[nodiscard]] const Component* from() const { return from_; }
     [[nodiscard]] const Component* to() const { return to_; }
+    // The structure record's network whose links this link carries (`mesh`, `credit`, `periphery`),
+    // or empty: machine_structure.hpp names it on that network's link, so a view can draw the link's
+    // traffic on the floorplan. It changes nothing the link does.
+    void set_network(std::string network) { network_ = std::move(network); }
+    [[nodiscard]] const std::string& network() const { return network_; }
     [[nodiscard]] const Domain& domain() const { return *domain_; }        // the sender's: the link's cycles
     [[nodiscard]] const Domain& rx_domain() const { return *rx_; }         // the receiver's
     [[nodiscard]] bool crossing() const { return rx_ != domain_; }
@@ -215,6 +220,7 @@ protected:
 
 private:
     std::string name_;
+    std::string network_;
     const Component* from_ = nullptr;
     const Component* to_ = nullptr;
     const Domain* domain_;
