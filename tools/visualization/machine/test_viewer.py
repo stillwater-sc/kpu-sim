@@ -192,6 +192,52 @@ class LogicTest(unittest.TestCase):
         self.assertEqual(got["end"], [800, 1000])
         self.assertEqual((got["x"], got["t"]), (200, 150))
 
+    def test_a_run_shorter_than_the_minimum_span_is_shown_whole(self):
+        # The local review's: min > end let the window run past the run's end.
+        got = node(out("[M.zoom([0, 50], 25, 0.5, 50, 400), M.pan([0, 50], 30, 50, 400), M.clampWindow(10, 20, 50, 400)]"))
+        self.assertEqual(got, [[0, 50], [0, 50], [0, 50]])
+
+    def test_a_run_with_no_states_or_events_draws_strips_at_every_zoom(self):
+        # The local review's: such a run's leaf rows took the detail branch and drew nothing.
+        T = lambda s, e: {"bin_ps": 100, "resp": {"has_states": s, "has_events": e}}
+        leaf, folded = {"id": "a", "kids": False}, {"id": "a", "kids": True}
+        got = node(out("[M.drawsDetail(D.leaf, [0, 1000], D.none, 4000), M.drawsDetail(D.leaf, [0, 1000], D.st, 4000),"
+                       " M.drawsDetail(D.leaf, [0, 1000], D.ev, 4000), M.drawsDetail(D.leaf, [0, 1e9], D.st, 4000),"
+                       " M.drawsDetail(D.folded, [0, 1000], D.st, 4000),"
+                       " M.drawsDetail({ ...D.folded, self: true }, [0, 1000], D.st, 4000),"
+                       " M.drawsDetail({ members: ['a'] }, [0, 1000], D.st, 4000)]"),
+                   {"leaf": leaf, "folded": folded, "none": T(False, False), "st": T(True, False), "ev": T(False, True)})
+        self.assertEqual(got, [False, True, True, False, False, True, False])
+
+    def test_a_pan_never_waits_behind_the_windows_it_left(self):
+        # The local review's: a paint's queued requests ran before the current window's. Now a later
+        # paint drops them (rejected with STALE, their cache entries gone); the card's are kept.
+        got = node("""
+const sent = [], pending = [];
+const R = M.requests(url => new Promise(res => { sent.push(url); pending.push(() => res({ url })); }), 1);
+const out = {};
+const p0 = R.get('w0/a', true);            // sent at once (the one slot)
+const p1 = R.get('w0/b', true);            // queued
+const p2 = R.get('w0/c', true);            // queued, asked again by the next paint
+const card = R.get('w0/card', false);      // queued, the card's
+R.next();
+R.get('w0/c', true);
+const p3 = R.get('w1/a', true);
+const settled = {};
+for (const [k, p] of Object.entries({ p0, p1, p2, card, p3 }))
+  p.then(v => { settled[k] = 'ok'; }, e => { settled[k] = e === M.STALE ? 'stale' : e.message; });
+(async () => {
+  for (let i = 0; i < 10; i++) { await new Promise(r => setTimeout(r, 0)); if (pending.length) pending.shift()(); }
+  await new Promise(r => setTimeout(r, 0));
+  const again = R.get('w0/b', true);       // a dropped URL is asked afresh, not the stale promise
+  again.then(() => {}, () => {});
+  await new Promise(r => setTimeout(r, 0));
+  process.stdout.write(JSON.stringify({ sent, settled, fresh: again !== p1 }));
+})();""")
+        self.assertEqual(got["sent"], ["w0/a", "w0/c", "w0/card", "w1/a", "w0/b"])
+        self.assertEqual(got["settled"], {"p0": "ok", "p1": "stale", "p2": "ok", "card": "ok", "p3": "ok"})
+        self.assertTrue(got["fresh"])
+
     def test_rulers_tick_at_one_two_five(self):
         got = node(out("[M.ticks(0, 100000, 1000, 10), M.ticks(0, 100000, 4000, 10), M.ticks(5, 5, 1000, 10)]"))
         self.assertEqual(got[0]["step"], 10)

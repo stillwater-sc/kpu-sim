@@ -142,31 +142,20 @@ const S = { T: null, order: "place", links: false, open: new Set(), rows: [], w:
             sortKey: "U", minSpan: 1 };
 
 // ------------------------------------------------------------------ the server's windows
-const cache = new Map();   // query string -> Promise of its JSON
-let inflight = 0;
-const waiting = [];
+// The requests (machine.js): a paint's requests are droppable, so a pan never waits behind the
+// windows it has left; the card's are not.
+const R = M.requests(async url => {
+  const r = await fetch(url, { cache: "no-store" });
+  const body = await r.json().catch(() => ({ error: "HTTP " + r.status }));
+  if (!r.ok) throw new Error(body.error || ("HTTP " + r.status));
+  return body;
+}, CONCURRENT);
+let painting = false;   // set while paint() asks: its requests are droppable
 function api(endpoint, params) {
   const qs = new URLSearchParams();
   for (const [k, v] of Object.entries(params || {})) if (v !== undefined && v !== null && v !== false) qs.set(k, v === true ? "1" : String(v));
   const url = "/api/runs/" + run.split("/").map(encodeURIComponent).join("/") + "/" + endpoint + "?" + qs;
-  if (cache.has(url)) return cache.get(url);
-  const p = new Promise((resolve, reject) => waiting.push({ url, resolve, reject }));
-  cache.set(url, p);
-  if (cache.size > 4000) cache.delete(cache.keys().next().value);
-  pump();
-  p.catch(() => cache.delete(url));   // an error is not kept: the next draw asks again
-  return p;
-}
-function pump() {
-  while (inflight < CONCURRENT && waiting.length) {
-    const j = waiting.shift();
-    inflight++;
-    fetch(j.url, { cache: "no-store" }).then(async r => {
-      const body = await r.json().catch(() => ({ error: "HTTP " + r.status }));
-      if (!r.ok) throw new Error(body.error || ("HTTP " + r.status));
-      return body;
-    }).then(j.resolve, j.reject).finally(() => { inflight--; pump(); });
-  }
+  return R.get(url, painting);
 }
 function say(text, err) { $("msg").textContent = text || ""; $("msg").className = err ? "err" : ""; }
 
@@ -196,8 +185,7 @@ function kpuPeriod() {
 
 // What a row needs fetched for window w over `width` pixels, as [{endpoint, params}].
 function rowData(row, w, width) {
-  const detail = !row.members && (!row.kids || row.self) && M.detailed(w, S.T.bin_ps, DETAIL_BINS);
-  if (detail) {
+  if (M.drawsDetail(row, w, S.T, DETAIL_BINS)) {
     const p = { node: row.id, own: row.self || !row.kids, t0: w[0], t1: w[1] };
     return { detail: true, states: S.T.resp.has_states ? api("states", { ...p, limit: 100000 }) : Promise.resolve(null),
              events: S.T.resp.has_events ? api("events", { ...p, limit: EVENTS_LIMIT }) : Promise.resolve(null) };
@@ -220,6 +208,7 @@ function paint() {
   const g = cv.getContext("2d");
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, W, H);
+  R.next();   // the earlier paints' queued requests are dropped
   const n = ++drawn, w = S.w.slice(), tw = trackW(), ax = M.axis(w[0], w[1], tw), top = rulerHeight();
   $("win").textContent = "[" + fmtPs(w[0]) + ", " + fmtPs(w[1]) + ") · " + Math.round((w[1] - w[0]) / kpuPeriod()).toLocaleString() + " kpu cycles";
   S.hits = [];
@@ -258,13 +247,15 @@ function paint() {
     g.fillText(row.label, x0 + 12, y + ROW_H / 2);
     g.restore();
     S.hits.push({ kind: "label", row, x0: 0, x1: LABEL_W, y0: y, y1: y + ROW_H });
-    const need = rowData(row, w, tw);
+    painting = true;
+    let need;
+    try { need = rowData(row, w, tw); } finally { painting = false; }
     if (need.detail) Promise.all([need.states, need.events]).then(([st, ev]) => { if (n === drawn) paintDetail(g, row, y, ax, st, ev); }, e => fail(e));
     else need.xue.then(rs => { if (n === drawn) paintStrip(g, row, y, ax, rs); }, e => fail(e));
   }
   g.restore();
 }
-function fail(e) { say(e.message, true); }
+function fail(e) { if (e !== M.STALE) say(e.message, true); }
 
 function paintStrip(g, row, y, ax, rs) {
   const nComp = rs.reduce((s, r) => s + r.n_components, 0), part = nComp > 0 || !rs.some(r => r.n_links) ? "components" : "links";

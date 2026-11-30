@@ -230,7 +230,8 @@ function axis(t0, t1, width) {
 }
 
 function clampWindow(t0, t1, end, min) {
-  let span = Math.max(min, Math.min(t1 - t0, end));
+  // The span is at least `min` and at most the run: a run shorter than `min` is shown whole.
+  const span = Math.min(end, Math.max(min, t1 - t0));
   t0 = Math.max(0, Math.min(t0, end - span));
   return [Math.round(t0), Math.round(t0 + span)];
 }
@@ -262,6 +263,54 @@ function binsFor(width) { return Math.max(1, Math.min(100000, Math.floor(width /
 // holds the window: the whole run, for a narrow window.)
 const CARD_BINS = 4096;
 function cardBins(w, bin_ps) { return Math.max(1, Math.min(CARD_BINS, Math.ceil((w[1] - w[0]) / bin_ps))); }
+
+// Whether a row draws its state runs and transactions rather than its rolled-up strip: a row of one
+// block's own resources (not a layer, not a folded subtree), in a window narrow enough, of a run that
+// recorded state runs or transactions. A run with neither draws the strip at every zoom.
+function drawsDetail(row, w, T, maxBins) {
+  return !row.members && (!row.kids || !!row.self) && detailed(w, T.bin_ps, maxBins) &&
+         !!(T.resp.has_states || T.resp.has_events);
+}
+
+// The page's requests: at most `limit` in flight, in order. A request made `droppable` belongs to
+// one paint: once a later paint has begun (next()), a droppable request still queued is not sent,
+// and its promise rejects with Machine.STALE, which callers ignore (it is no error). Asking for a
+// queued URL again in the current paint keeps it; a request that is not droppable (the card's) is
+// always sent. `fetchJson(url)` returns a promise of the JSON.
+const STALE = new Error("a request a later paint no longer needs");
+function requests(fetchJson, limit) {
+  const cache = new Map(), queued = new Map(), waiting = [];
+  let inflight = 0, gen = 0;
+  const pump = () => {
+    while (inflight < limit && waiting.length) {
+      const j = waiting.shift();
+      queued.delete(j.url);
+      if (j.droppable && j.gen !== gen) { cache.delete(j.url); j.reject(STALE); continue; }
+      inflight++;
+      Promise.resolve().then(() => fetchJson(j.url)).then(j.resolve, j.reject)
+        .finally(() => { inflight--; pump(); });
+    }
+  };
+  return {
+    get(url, droppable) {
+      const q = queued.get(url);
+      if (q) { if (!droppable) q.droppable = false; q.gen = gen; }
+      if (cache.has(url)) return cache.get(url);
+      let job;
+      const p = new Promise((resolve, reject) => { job = { url, resolve, reject, droppable: !!droppable, gen }; });
+      waiting.push(job);
+      queued.set(url, job);
+      cache.set(url, p);
+      if (cache.size > 4000) cache.delete(cache.keys().next().value);
+      p.catch(() => { if (cache.get(url) === p) cache.delete(url); });   // an error is not kept
+      pump();
+      return p;
+    },
+    next() { gen++; },
+    get queued() { return waiting.length; },
+    get inflight() { return inflight; },
+  };
+}
 
 // Whether a window is narrow enough to draw state runs and transactions, not the rolled-up strip:
 // at most `maxBins` base bins.
@@ -336,7 +385,7 @@ function childTable(T, id, countsOf, key, opts) {
 
 const Machine = { COUNTS, STALLS, LAYERS, tree, live, rowsByPlace, rowsByLayer, layers, queries, natural, shortId,
                   zero, total, add, addSeries, laws, dominant, strip, axis, clampWindow, zoom, pan, ticks, binsFor,
-                  CARD_BINS, cardBins, detailed, stateRects, packLanes, histogram, childTable };
+                  CARD_BINS, cardBins, detailed, drawsDetail, STALE, requests, stateRects, packLanes, histogram, childTable };
 if (typeof module !== "undefined" && module.exports) module.exports = Machine;
 else root.Machine = Machine;
 })(typeof window !== "undefined" ? window : globalThis);
