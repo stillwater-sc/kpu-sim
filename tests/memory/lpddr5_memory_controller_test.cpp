@@ -1129,6 +1129,22 @@ TEST_CASE("Write batching: a read is not held behind a write hit READ mode does 
     CHECK(done - submitted < 200);
 }
 
+TEST_CASE("Write batching: an emptied queue returns to READ mode", "[lpddr5][write_batching]") {
+    // CodeRabbit on #678: when a batch's last write emptied the queue, the scheduler returned before
+    // leaving WRITE mode, so a read arriving next beside a lone write waited behind it.
+    BatchContext ctx(true, 4, 15);
+    std::vector<uint8_t> data(64, 0x44);
+    for (uint32_t i = 0; i < 4; ++i) REQUIRE(ctx.mc->submit_write(ctx.make_address(4 + i, 40, 0), data.data(), 64));
+    REQUIRE(ctx.run_until_complete());   // a batch of four, drained: the queue is empty
+    std::vector<char> order;
+    REQUIRE(ctx.mc->submit_write(ctx.make_address(5, 40, 1), data.data(), 64, [&] { order.push_back('W'); }));
+    REQUIRE(ctx.mc->submit_read(ctx.make_address(0, 40, 0), 64, [&] { order.push_back('R'); }));
+    REQUIRE(ctx.run_until_complete());
+    ctx.check_violations();
+    REQUIRE(order.size() == 2);
+    CHECK(order[0] == 'R');   // READ mode: the read first, the lone write after the reads go idle
+}
+
 TEST_CASE("Write batching: its settings are bounded", "[lpddr5][write_batching]") {
     LPDDR5MemoryController::Config c;
     c.write_batching = true;

@@ -975,6 +975,10 @@ void LPDDR5MemoryController::schedule_requests() {
     //      is younger than it.
     // It was FCFS on the head only: a request waiting on its bank blocked every other bank.
     if (pending_queue_.empty()) {
+        // Nothing pending: WRITE mode ends (no write is pending), so the next request starts in READ mode
+        // and a read arriving beside a lone write is served first.
+        if (lpddr5_config_.write_batching)
+            for (uint8_t ch = 0; ch < lpddr5_config_.num_channels; ++ch) channels_[ch].write_mode = false;
         return;
     }
     const auto& timing = lpddr5_config_.timing;
