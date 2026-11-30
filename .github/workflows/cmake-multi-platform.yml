@@ -14,7 +14,9 @@ jobs:
     # A change every file includes (a dependency's headers: Universal v3.91 -> v5.17.0, #436) misses
     # the compile cache everywhere, and MSVC's cold build alone takes ~26 minutes; the tests take
     # a few more. A warm build is a few minutes, so this limit binds only on such a change.
-    timeout-minutes: 45
+    # Raised from 45 to 60 (2026-11-30): gcc on #678 and Windows on #681 hit 45 on a cold cache
+    # and passed when re-run, so 45 was failing good commits on cache misses alone.
+    timeout-minutes: 60
 
     # sccache uses the GitHub Actions cache as its storage backend. The action
     # injects the required credentials when SCCACHE_GHA_ENABLED is set.
