@@ -786,6 +786,14 @@ std::string resolved_path(const std::string& path) {
             const fs::path target = fs::read_symlink(next, e);
             if (!e) {
                 ++hops;
+                // A relative target is relative to the directory the link is in, as the OS has it: a Windows
+                // junction the walk does not expand (it is no symlink to symlink_status) is resolved first,
+                // or the target would be applied to the junction's path (#711's review).
+                if (!target.is_absolute()) {
+                    std::error_code w;
+                    const fs::path base = fs::weakly_canonical(at, w);
+                    if (!w) at = base;
+                }
                 if (target.is_absolute()) at = target.root_path();
                 const fs::path rest = target.is_absolute() ? target.relative_path() : target;
                 std::vector<fs::path> parts(rest.begin(), rest.end());

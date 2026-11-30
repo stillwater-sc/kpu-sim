@@ -606,6 +606,29 @@ if(KPU_BUILD_TESTS)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
         set_tests_properties(kpu_run_system_artifacts_through_a_junction
                              PROPERTIES LABELS "program;driver;cycle;system" FIXTURES_REQUIRED junction_dirs)
+        # And a relative directory symlink below a junction to a deeper directory (#711's review): latest ->
+        # data\deep, and data\deep\up -> ..\out, so latest\up\t.json is data\out\t.json on disk; applied to
+        # the unexpanded junction, the target would give junction2\out\t.json. A symbolic link needs the
+        # privilege GitHub's Windows runners have.
+        set(_j2 ${CMAKE_CURRENT_BINARY_DIR}/runs/junction2)
+        file(TO_NATIVE_PATH ${_j2} _j2n)
+        add_test(NAME kpu_run_junction2_clean COMMAND ${CMAKE_COMMAND} -E rm -rf ${_j2})
+        add_test(NAME kpu_run_junction2_dirs COMMAND ${CMAKE_COMMAND} -E make_directory ${_j2}/data/deep ${_j2}/data/out)
+        add_test(NAME kpu_run_junction2_link COMMAND cmd /c mklink /J ${_j2n}\\latest ${_j2n}\\data\\deep)
+        add_test(NAME kpu_run_junction2_relative_link COMMAND cmd /c mklink /D ${_j2n}\\data\\deep\\up ..\\out)
+        set_tests_properties(kpu_run_junction2_clean PROPERTIES FIXTURES_SETUP junction2_dirs)
+        set_tests_properties(kpu_run_junction2_dirs PROPERTIES FIXTURES_SETUP junction2_dirs DEPENDS kpu_run_junction2_clean)
+        set_tests_properties(kpu_run_junction2_link PROPERTIES FIXTURES_SETUP junction2_dirs DEPENDS kpu_run_junction2_dirs)
+        set_tests_properties(kpu_run_junction2_relative_link PROPERTIES FIXTURES_SETUP junction2_dirs DEPENDS kpu_run_junction2_link)
+        add_test(NAME kpu_run_system_artifacts_through_a_junction_and_a_relative_link
+            COMMAND ${CMAKE_COMMAND}
+                -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_32x32x32_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_s1.json$<SEMICOLON>--system$<SEMICOLON>--system-trace$<SEMICOLON>${_j2}/data/out/t.json$<SEMICOLON>--system-counters$<SEMICOLON>${_j2}/latest/up/t.json
+                -DEXPECT_CODE=2
+                -DMUST_MATCH=name.the.same.file
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_system_artifacts_through_a_junction_and_a_relative_link
+                             PROPERTIES LABELS "program;driver;cycle;system" FIXTURES_REQUIRED junction2_dirs)
     endif()
 
     # A level with no interpreter must be refused, NOT silently substituted -- and the
