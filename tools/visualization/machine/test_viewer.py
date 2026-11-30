@@ -378,6 +378,33 @@ class MapLensTest(unittest.TestCase):
         self.assertEqual(got[2], {"open": ["m/c", "m/die"], "key": "m/c/s"})       # a leaf: its row
         self.assertTrue(got[3])
 
+    def test_the_lens_shows_links_to_reveal_a_link_lane(self):
+        # #691: stepping onto a link lane with links hidden selected a row that wasn't drawn.
+        got = node("const T = M.tree(D), r = {};\n"
+                   "for (const order of ['place', 'layer']) {\n"
+                   "  const k = M.revealKeys(T, 'm/c/bm[2]/l', order, { own: true, links: false });\n"
+                   "  const shown = !!k.links;\n"
+                   "  const rows = order === 'place' ? M.rowsByPlace(T, new Set(k.open), { links: shown })\n"
+                   "    : M.rowsByLayer(T, new Set(k.open), { links: shown });\n"
+                   "  r[order] = { links: k.links || false, row: rows.some(x => x.key === k.key) }; }\n"
+                   "r.plain = M.revealKeys(T, 'm/c/s', 'place', { links: false }).links || false;\n" + out("r"), TREE)
+        self.assertEqual(got["place"], {"links": True, "row": True})
+        self.assertEqual(got["layer"], {"links": True, "row": True})
+        self.assertFalse(got["plain"])   # a block that is no link leaves links as they are
+
+    def test_a_drawn_block_under_a_rectless_block_leaves_its_ancestors_unfilled(self):
+        # #691: filled looked at immediate children only, so the cluster stayed filled over bm[2]
+        # when the block between them (here bm[2]'s parent, made rect-less) had no rect.
+        t = with_rects()
+        t["blocks"].append({"id": "m/c/g", "kind": "group", "parent": "m/c", "resources": []})
+        for b in t["blocks"]:
+            if b["id"] == "m/c/bm[2]":
+                b["parent"] = "m/c/g"
+            if b["id"] == "m/c/bm[10]":
+                b.pop("rect")   # so the cluster's only drawn block is bm[2], under the rect-less group
+        got = node("const T = M.tree(D);\n" + out("M.mapBlocks(T, 9).blocks.map(b => [b.id, b.filled])"), t)
+        self.assertEqual(dict(map(tuple, got)), {"m/die": False, "m/c": False, "m/c/bm[2]": True})
+
     def test_a_block_under_an_absent_parent_is_revealed(self):
         # #690's review: the ancestor walk read .parent of undefined at a parent the tree lacks.
         got = node(out("M.revealKeys(M.tree({ blocks: [{ id: 'd/c', parent: 'd' }, { id: 'd/c/x', parent: 'd/c', resources: ['x'] }] }),"
