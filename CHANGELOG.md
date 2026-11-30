@@ -9,6 +9,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A headless run, opened in its views: machine runs from kpu-run, the Machine view, the floorplan and the
+  domain-flow debugger** (the user's workflow, 2026-11-30; `docs/plans/debug-server-hierarchy-views.md`,
+  `docs/plans/domain-flow-level2-and-machine-runs.md`).
+  - **Machine runs from kpu-run** (#703): `kpu-run --program <file.dcsp> --deploy <dmm deck> --run-dir <dir>`
+    runs a level-2 program (written by `kpu-csp-gen --distributed`) on the DMM machine at L-CA, checks every
+    tile it leaves in L3, L2 and DRAM against L-B, and writes the run directory the views read:
+    `structure.json`, `xue/`, `dflow/`. One writer, `machine_run.hpp`, serves kpu-run and the tests'
+    fixtures, which now pass the same values check. A run that does not finish is recorded, with how far
+    it got (#706).
+  - **The debug views, steps 1 to 7.**
+    - **Step 1** (#668): every component and link names its block in the structure record.
+    - **Step 2** (#673): the XUE series, counters per time bin with an LOD pyramid.
+    - **Step 3a** (#672): each component's state runs.
+    - **Step 3b-1** (#674): a DMM machine's transactions at L-CA, each a span on its block.
+    - **Step 3b-2** (#675, #676, #677): `.dflow` version 7 for level-2 programs, its checks, and the L-CA
+      writer.
+    - **Step 4** (#684): the debug server's windowed API (`tree`, `xue`, `states`, `events`, `flow`,
+      `totals`) over a machine run.
+    - **Step 5** (#688): the Machine view, a hierarchy timeline by place or by layer, and the resource card
+      (X, U, S, N, R from counts).
+    - **Step 6** (#690): the XUE map and the flow lens.
+    - **Step 7** (#693): the calibration view, built as a compare of two runs of one program (`?with=<run>`
+      and the server's `compare` window): the map's B less A, and the card's laws and latency differences.
+      L-T1 joins it when it runs level-2 programs; L-T1 work stays frozen.
+  - **The floorplan in the views.**
+    - **The floorplan viewer opens from the server** (#694): a run's structure record opens in it
+      (`?structure=<url>`).
+    - **Carriers in the record** (#695): each network link in the structure record names the machine's links
+      that carry it (`blocks`, an optional field of the shared record, `shared-structure-record.md` §2.6).
+    - **One renderer** (#702): the floorplan viewer and the Machine view's map share
+      `tools/visualization/common/floorplan.js`. The map draws the die with its networks, each link shaded
+      by its carriers' traffic over the window (or B less A), and zooms and pans.
+  - **The domain-flow debugger from the server** (#700): the server lists `.dflow` bundles and opens them in
+    the debugger (`?bundle=<url>`).
+  - **The domain-flow debugger at level 2** (#705): a version-7 record shows its dcsp program step by step,
+    the die with each step's blocks lit, the L3 and L2 residency after each step (read from the program's
+    text in L-B's order, `acc` and `reads 0` as L-B treats them), and each transaction linked to the Machine
+    view's flow lens (`?event=<id>`).
+  - **The plans**: the machine views (#667), `.dflow` version 7 (#675), and the domain-flow debugger at
+    level 2 with machine runs from kpu-run (#701).
+- **P4's gathers and scatters, and the DMA plan's steps 3 to 5** (#618; #665).
+  - **The DMA engine's gather and scatter** (#666), and **P4 at L-CA** (#670).
+  - **A Store starts past a Load waiting for its credit** (#671).
+  - **The LPDDR5 controller batches writes** (#678).
+  - **The L1 vector buffer's third lane**, so P2's two-halo passes run at L-CA (#681).
+- **The CMake log names the Universal version it fetched** (#699).
+
 - **The NoC rework on the cycle core: the node, the machine, and level-2 programs at L-CA** (#618, steps 2,
   4 and 5; `docs/plans/noc-rework-mesh-periphery.md`).
   - **The node.** The user's decision 5: one port per BlockMover on the L3 and on the L2.
@@ -644,6 +691,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     The corpus programs only gain `l2 = N`.
 
 ### Fixed
+
+- **The debug views' review follow-ups.**
+  - **The level-2 checker** (#682), from #676's review.
+  - **The L-CA dflow writer** (#683): it pairs, addresses and joins by flow.
+  - **The windowed API** (#686), from #684's review.
+  - **The Machine view** (#692): the lens shows a link's lane, and the map colours each place once.
+  - **The floorplan viewer** (#698): a malformed name, and a stale reload bar.
+- **A level-2 record's step lines** (#705): they number the record's own program text, not the source file's.
+  Generated programs' steps had line 0.
+- **kpu-run's dcsp runs** (#706, #708).
+  - A repeated `--deploy` and a deployment of more than one device are refused.
+  - A run directory's files may not alias each other, nor lie inside its `dflow` and `xue` bundles.
+- **MSVC builds pass `/bigobj` on every target** (#696). A Debug build of `kpu_program` hit C1128.
+- **CI's build job may run 60 minutes** (#687). Cold-cache builds hit 45 and passed when re-run.
 
 - **The LPDDR5 controller's starvation override thrashed a row an older request waited on** (#576, #577). A
   starved request closed a row whose pending hit was older; the older request reopened it at once, and the
