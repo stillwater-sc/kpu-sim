@@ -71,7 +71,8 @@ class Unreadable(Exception):
 
 
 def is_level2(m):
-    return m.get("version") == 7 and isinstance(m.get("program"), dict) and m["program"].get("form") == "dcsp"
+    return isinstance(m, dict) and m.get("version") == 7 and isinstance(m.get("program"), dict) \
+        and m["program"].get("form") == "dcsp"
 
 
 def load(path):
@@ -80,11 +81,15 @@ def load(path):
         m = json.loads((path / "manifest.json").read_text())
     except (OSError, ValueError) as e:
         raise Unreadable(f"{path}/manifest.json: {e}")
-    if m.get("format") != "kpu-dflow" or not is_level2(m):
+    if not is_level2(m) or m.get("format") != "kpu-dflow":   # is_level2 checks it is an object first
         raise Unreadable(f"{path} is not a .dflow version 7 level-2 (dcsp) record")
+    # Every manifest field the checks read has its type checked here or in check(): a malformed bundle is
+    # unreadable (exit 2) or a violation (exit 1), never a traceback.
+    if not isinstance(m.get("tables"), dict):
+        raise Unreadable("tables is not an object")
     T = {}
     for name, schema in SCHEMA.items():
-        t = (m.get("tables") or {}).get(name)
+        t = m["tables"].get(name)
         if not isinstance(t, dict) or not isinstance(t.get("file"), str) or not isinstance(t.get("columns"), list):
             raise Unreadable(f"no table {name}")
         rows = t.get("rows")
@@ -129,10 +134,13 @@ def check(m, T, structure=None):
                       ("step_kinds", STEP_KINDS)):
         if m.get(key) != want:
             fail("M7", f"{key} are {m.get(key)!r}, not version 7's {want!r}")
-    time = m.get("time") or {}
+    time = m.get("time") if isinstance(m.get("time"), dict) else {}
     if time.get("unit") != "ps" or not isinstance(time.get("clocks"), list) or type(time.get("end_ps")) is not int:
         fail("M7", "time is not {unit ps, clocks, end_ps}")
-    lanes = m.get("lanes") or []
+    lanes = m.get("lanes")
+    if not isinstance(lanes, list):
+        fail("M7", f"lanes is {type(lanes).__name__}, not a list")
+        lanes = []
     for i, ln in enumerate(lanes):
         if not isinstance(ln, dict) or not isinstance(ln.get("block"), str) or not ln["block"]:
             fail("M7", f"lane {i} names no block")
@@ -140,7 +148,11 @@ def check(m, T, structure=None):
 
     E, S, TL = T["events"], T["steps"], T["tiles"]
     ne, ns, nt = E["rows"], S["rows"], TL["rows"]
-    nops = len(m.get("operands") or [])
+    operands = m.get("operands")
+    if not isinstance(operands, list):
+        fail("M7", f"operands is {type(operands).__name__}, not a list")
+        operands = []
+    nops = len(operands)
     for t in range(nt):
         if TL["operand"][t] >= nops:
             fail("E1", f"tile {t} names operand {TL['operand'][t]}; there are {nops}")
@@ -208,7 +220,16 @@ def check(m, T, structure=None):
                     and E["tile"][e] != S["tile"][a]:
                 fail("E5", f"event {e} ({kind}) moves tile {E['tile'][e]}, its step {a} tile {S['tile'][a]}")
     if structure is not None:
-        kinds = {b["id"]: b.get("kind") for b in structure.get("blocks", [])}
+        blocks = structure.get("blocks") if isinstance(structure, dict) else None
+        if not isinstance(blocks, list):
+            fail("E6", "the structure record has no list of blocks")
+            blocks = []
+        kinds = {}
+        for j, b in enumerate(blocks):
+            if isinstance(b, dict) and isinstance(b.get("id"), str):
+                kinds[b["id"]] = b.get("kind")
+            else:
+                fail("E6", f"the structure record's block {j} is not an object with a string id")
         used = {}
         for e in range(ne):
             if E["lane"][e] < len(lanes) and E["kind"][e] < len(EVENT_KINDS):
@@ -245,7 +266,7 @@ def main(argv=None):
                           "violations": [{"invariant": i, "message": s} for i, s in bad], "counts": count}))
     else:
         print(f"{args.bundle}: level-2 record, {T['steps']['rows']} steps, {T['events']['rows']} events, "
-              f"{len(m.get('lanes') or [])} lanes")
+              f"{len(m['lanes']) if isinstance(m.get('lanes'), list) else 0} lanes")
         for inv in ("M7", "E1", "E2", "E3", "T", "E5", "E6"):
             if inv in count:
                 print(f"  FAIL {inv}: {count[inv]} violation(s)")

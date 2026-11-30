@@ -71,6 +71,10 @@ def main():
         ("E5", lambda b: (patch_event(b, "src", 0, 1), patch_event(b, "dst", 0, 0))),   # a load's DMA moving l3 -> dram
         ("E5", lambda b: (patch_event(b, "src", 5, 2), patch_event(b, "dst", 5, 1))),   # a feed's move l2 -> l3
         ("M7", lambda b: patch_manifest(b, lambda m: m["time"].update(end_ps="10000"))),   # no crash in T
+        # The hardening pass: every manifest field the checks read, of the wrong type.
+        ("M7", lambda b: patch_manifest(b, lambda m: m.update(time=[]))),
+        ("M7", lambda b: patch_manifest(b, lambda m: m.update(lanes=5))),
+        ("M7", lambda b: patch_manifest(b, lambda m: m.update(operands=5))),
     ]
     with tempfile.TemporaryDirectory() as tmp:
         for i, (inv, broke) in enumerate(cases):
@@ -120,6 +124,21 @@ def main():
         code, out = run(b)
         if code != 2:
             failures.append(f"a negative offset: exit {code}")
+        # Unreadable, never a traceback: a manifest that is not an object, and tables that are not one.
+        for i, (what, mutate) in enumerate([("a list manifest", lambda b: (b / "manifest.json").write_text("[]")),
+                                            ("tables a list", lambda b: patch_manifest(b, lambda m: m.update(tables=[])))]):
+            b = Path(tmp) / f"unreadable{i}"
+            shutil.copytree(fixture, b)
+            mutate(b)
+            code, out = run(b)
+            if code != 2 or "Traceback" in out:
+                failures.append(f"{what}: exit {code}")
+        # E6 on a malformed structure record: not an object, and a block that is not one.
+        for what, doc in (("a list structure", []), ("a null block", {"blocks": [None]})):
+            s.write_text(json.dumps(doc))
+            code, out = run(fixture, "--structure", str(s))
+            if code != 1 or "FAIL E6" not in out or "Traceback" in out:
+                failures.append(f"E6 ({what}): exit {code}")
         # Unreadable: a column that is not an object.
         b = Path(tmp) / "nullcol"
         shutil.copytree(fixture, b)
