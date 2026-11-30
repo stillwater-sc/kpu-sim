@@ -12,6 +12,10 @@
 // `link`. A component or link the builder named no block for, or whose block's parent is not in the
 // record, is refused, naming it: every row a view draws has its place in the tree.
 //
+// And each of the floorplan's network links names, in `blocks`, the machine's links that carry it: the
+// mesh's data and credit links and the periphery's data ring (LinkBase::network). A view draws a
+// link's traffic, its link blocks' counts, where the floorplan draws the link.
+//
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 // ============================================================================
@@ -67,9 +71,17 @@ inline std::string machine_structure(const program::platform::DeploymentSpec& sp
     const auto depth = [](const std::string& id) { return std::count(id.begin(), id.end(), '/'); };
     std::stable_sort(added.begin(), added.end(),
                      [&](const pf::StructureBlock& a, const pf::StructureBlock& b) { return depth(a.parent) < depth(b.parent); });
+    // The links that carry a network's traffic (LinkBase::network), named on that network's links.
+    std::vector<pf::NetworkCarrier> carriers;
+    sim.for_each_link([&](const LinkBase& l) {
+        if (!l.network().empty() && l.to() && !l.to()->block().empty())
+            carriers.push_back({link_block(l), l.network(), l.from()->block(), l.to()->block()});
+    });
     try {
-        return pf::structure_with_blocks(record, added, "machine",
-                                         "cycle core: " + std::to_string(added.size()) + " blocks added, unplaced");
+        return pf::structure_with_carriers(
+            pf::structure_with_blocks(record, added, "machine",
+                                      "cycle core: " + std::to_string(added.size()) + " blocks added, unplaced"),
+            carriers, "carriers");
     } catch (const pf::FloorplanError& e) {
         throw std::invalid_argument(std::string("machine_structure: ") + e.what());
     }

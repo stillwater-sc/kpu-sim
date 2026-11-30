@@ -234,6 +234,7 @@ public:
     struct Config {
         std::uint32_t queue_blocks = 2;   // periphery.queue_blocks
         bool bubble = true;
+        std::string network = {};         // the ring links' network in the structure record (LinkBase::network)
     };
     using Route = typename RingStop<T>::Route;
 
@@ -263,6 +264,8 @@ public:
             RingStop<T>& prev = *stops_[(i + n - 1) % n];
             cw[i] = &sim.link<RingFlit<T>>(a.name() + "->" + next.name() + ".cw", a, next, cfg.queue_blocks);
             ccw[i] = &sim.link<RingFlit<T>>(a.name() + "->" + prev.name() + ".ccw", a, prev, cfg.queue_blocks);
+            cw[i]->set_network(cfg.network);
+            ccw[i]->set_network(cfg.network);
         }
         for (std::uint32_t i = 0; i < n; ++i) {
             stops_[i]->connect_ring(RingStop<T>::Cw, *cw[(i + n - 1) % n], *cw[i]);
