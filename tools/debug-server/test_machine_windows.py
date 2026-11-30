@@ -128,7 +128,7 @@ def build_run(root, name="hand", tweak=None):
         "event_kinds": ["DMA", "BLOCK_MOVE", "STREAM", "COMPUTE", "DRAIN", "CREDIT", "TOKEN", "BM_ROW", "STR_ROW",
                         "DRAIN_ROW", "MESH", "VECTOR", "COMBINE", "DMA_ROW", "INDEX"],
         "step_kinds": ["load", "push", "feed", "drain", "store", "call"],
-        "lanes": [{"block": "d/y"}, {"block": "d/c/x"}],
+        "lanes": [{"block": "d/y"}, {"block": "d/c/x"}], "operands": [{"name": "X"}],
         "tables": {"events": events, "steps": steps, "tiles": tiles}}))
     (d / "run.json").write_text(json.dumps({"format": "kpu-run", "version": 1, "kind": "dmm", "status": "ok",
                                             "started": "2026-11-30T00:00:00Z",
@@ -205,6 +205,19 @@ def check_windows(test, run, node, t0, t1):
         test.assertEqual(got, want, f"events of {node} in [{t0}, {t1})")
 
 
+def check_totals(test, run, t0, t1, bins):
+    """The map's window: every block's totals equal its subtree's xue series over the same window
+    and bins, summed (xue is checked against the level-0 bins by check_rollup)."""
+    t = run.totals({"t0": str(t0), "t1": str(t1), "bins": str(bins)})
+    for b in run.blocks:
+        x = run.xue({"node": b["id"], "t0": str(t0), "t1": str(t1), "bins": str(bins)})
+        test.assertEqual((t["t0_ps"], t["t1_ps"], t["level"]), (x["t0_ps"], x["t1_ps"], x["level"]))
+        for part, n in (("components", x["n_components"]), ("links", x["n_links"])):
+            want = [sum(x[part][c]) for c in COUNTS] if n else None
+            test.assertEqual(t["blocks"][b["id"]][part], want, (b["id"], part, t0, t1, bins))
+    return t
+
+
 class HandBuiltTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -270,6 +283,22 @@ class HandBuiltTest(unittest.TestCase):
         self.assertEqual(f["step"]["text"], "load X[0,0] to l3[0]:0;")
         f = self.mrun.flow({"event": "2"})
         self.assertEqual([j["id"] for j in f["joined"]], [3])
+
+    def test_totals_are_every_block_s_subtree_over_the_window(self):
+        for t0, t1, bins in ((0, 400, 4), (0, 400, 1), (150, 250, 100), (100, 200, 1), (300, 301, 1)):
+            check_totals(self, self.mrun, t0, t1, bins)
+        t = self.mrun.totals({"t0": "0", "t1": "400", "bins": "4"})
+        self.assertEqual(t["blocks"]["d"]["components"][COUNTS.index("busy")], 2)
+        self.assertEqual(t["blocks"]["d/c/x/l"]["components"], None)       # a link's block: links only
+        self.assertEqual(t["blocks"]["d/c/x/l"]["links"][COUNTS.index("occupancy")], 1)
+        with self.assertRaises(machine.BadQuery):
+            self.mrun.totals({"t0": "5", "t1": "5"})
+
+    def test_a_flow_names_its_tile_and_lists_the_tile_s_transactions(self):
+        f = self.mrun.flow({"event": "2"})
+        self.assertEqual(f["event"]["tile_name"], "X[0,0]")
+        self.assertEqual([e["id"] for e in f["tile_events"]], [0, 1, 2, 3])   # by start
+        self.assertFalse(f["tile_truncated"])
 
     def test_own_covers_the_node_s_own_resources_and_lane_only(self):
         # d/c/x owns the component x; its child d/c/x/l owns the link x.l. d/c owns nothing.
@@ -506,6 +535,22 @@ class P4Test(unittest.TestCase):
         for node in (None, "dmm2x2/l3[0]", "dmm2x2/mc[0]/dma[0]"):
             for t0, t1 in ((0, end + 1), (end // 3, end // 3 + 1000), (end // 2, end // 2 + 1), (end - 5000, end)):
                 check_windows(self, self.mrun, node, t0, t1)
+
+    def test_the_map_s_totals(self):
+        end = self.mrun.end_ps
+        check_totals(self, self.mrun, end // 4, end // 2, 16)
+        t = self.mrun.totals({"bins": "1"})
+        whole = {b["id"]: b for b in self.mrun.tree()["blocks"]}
+        for bid, v in t["blocks"].items():   # the whole run: the tree's totals
+            want = whole[bid]["components"]
+            self.assertEqual(v["components"], [want[c] for c in COUNTS] if want else None, bid)
+
+    def test_flows_name_their_tiles(self):
+        f = self.mrun.flow({"event": "0"})
+        self.assertRegex(f["event"]["tile_name"] or "", r"^\w+\[\d+,\d+\]$")
+        self.assertIn(0, [e["id"] for e in f["tile_events"]])
+        starts = [e["t0_ps"] for e in f["tile_events"]]
+        self.assertEqual(starts, sorted(starts))
 
 
 if __name__ == "__main__":

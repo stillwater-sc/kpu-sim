@@ -18,7 +18,10 @@ THE WINDOWS
                                     (xue, states and events take own=1: the node's own resources and
                                     lane only, not its subtree's; the view's row for an open block)
     flow(event)                     one transaction's chain: its ancestors, its children, its step,
-                                    and the other events that carry out that step
+                                    the other events that carry out that step, and its tile's
+                                    transactions (the same tile, every layer), by time
+    totals(t0, t1, bins)            every block's subtree counts over [t0, t1), components and links
+                                    apart: the XUE map's colours, in one window
 
 COUNTS, NEVER RATES. A rolled-up bin sums its resources' counts, so the operational laws (X = C/T,
 U = B/T, S = B/C, N = Q/T, R = Q/C) hold for any window and any subtree, computed by the view from
@@ -53,6 +56,7 @@ NONE32, NONE64 = 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF
 MAX_BINS = 100000       # a window's bins at most
 MAX_ROWS = 1000000      # a states or events window's rows at most
 DEFAULT_LIMIT = 100000
+FLOW_TILE_LIMIT = 2000  # a flow's tile transactions at most
 
 
 class Unreadable(Exception):
@@ -191,8 +195,11 @@ class MachineRun:
         # A tree reaches every block from its roots; a block it does not reach is on a cycle of
         # parents, which would make every walk of the tree endless.
         reached, todo = set(self.roots), list(self.roots)
+        self.order = []   # every block, each after its parent
         while todo:
-            for c in self.children[todo.pop()]:
+            b = todo.pop()
+            self.order.append(b)
+            for c in self.children[b]:
                 if c not in reached:
                     reached.add(c)
                     todo.append(c)
@@ -293,10 +300,19 @@ class MachineRun:
             "cycle": "u64", "end": "u64"})
         st, ns = read_table(d, tables.get("steps"), {"kind": "u8", "process": "u8", "node": "u32", "tile": "u32",
                                                      "line": "u32"})
+        names = []   # each tile's name, "G[1,0]", from the tiles table and the operands (None: unnamed)
+        if tables.get("tiles") is not None:
+            tl, nt = read_table(d, tables.get("tiles"), {"operand": "u32", "ti": "u32", "tj": "u32"})
+            ops = m.get("operands") if isinstance(m.get("operands"), list) else []
+            for i in range(nt):
+                o = tl["operand"][i]
+                op = ops[o] if o < len(ops) and isinstance(ops[o], dict) else {}
+                nm = op.get("name") if isinstance(op.get("name"), str) else None
+                names.append(f"{nm}[{tl['ti'][i]},{tl['tj'][i]}]" if nm else None)
         prog = m.get("program") if isinstance(m.get("program"), dict) else {}
         text = prog.get("text") if isinstance(prog.get("text"), str) else ""
         self.dflow = {"events": ev, "n": ne, "steps": st, "ns": ns, "kinds": kinds, "step_kinds": steps_k,
-                      "lanes": [x["block"] for x in lanes], "lines": text.split("\n"),
+                      "lanes": [x["block"] for x in lanes], "lines": text.split("\n"), "tile_names": names,
                       "layers": m.get("layers") if isinstance(m.get("layers"), list) else []}
         # A time index per lane: its events by start, and its longest span, so a window bisects to
         # [t0 - longest, t1) and scans only what can overlap.
@@ -315,8 +331,13 @@ class MachineRun:
         for i, b in enumerate(self.dflow["lanes"]):
             self.lanes_of.setdefault(b, []).append(i)
         self.event_at = {}   # an event's id -> its row
+        self.tile_events = {}   # a tile -> its events' rows, by start
         for e in range(ne):
             self.event_at.setdefault(ev["id"][e], e)
+            if ev["tile"][e] != NONE32:
+                self.tile_events.setdefault(ev["tile"][e], []).append(e)
+        for es in self.tile_events.values():
+            es.sort(key=lambda e: (ev["cycle"][e], ev["end"][e], e))
 
     # ------------------------------------------------------------------ the tree
     def subtree(self, node):
@@ -466,11 +487,16 @@ class MachineRun:
                 "parent": None if ev["parent"][e] == NONE64 else ev["parent"][e],
                 "action": None if ev["action"][e] == NONE64 else ev["action"][e],
                 "tile": None if ev["tile"][e] == NONE32 else ev["tile"][e],
+                "tile_name": self._tile_name(ev["tile"][e]),
                 "row": None if ev["row"][e] == NONE32 else ev["row"][e],
                 "beat": None if ev["beat"][e] == NONE32 else ev["beat"][e],
                 "src": ev["src"][e], "dst": ev["dst"][e],
                 "src_addr": None if ev["src_addr"][e] == NONE64 else ev["src_addr"][e],
                 "dst_addr": None if ev["dst_addr"][e] == NONE64 else ev["dst_addr"][e]}
+
+    def _tile_name(self, t):
+        names = self.dflow["tile_names"]
+        return names[t] if t != NONE32 and t < len(names) else None
 
     def _overlaps(self, e, t0, t1):
         ev = self.dflow["events"]
@@ -540,7 +566,57 @@ class MachineRun:
                     "node": S["node"][a], "tile": None if S["tile"][a] == NONE32 else S["tile"][a], "line": line,
                     "text": D["lines"][line - 1].strip() if 1 <= line <= len(D["lines"]) else None}
             joined = [self._event(x) for x in range(D["n"]) if ev["action"][x] == a and x != e]
-        return {"event": self._event(e), "ancestors": chain, "children": children, "step": step, "joined": joined}
+        tile, same, more = ev["tile"][e], [], False
+        if tile != NONE32:
+            rows = self.tile_events.get(tile, [])
+            more = len(rows) > FLOW_TILE_LIMIT
+            same = [self._event(x) for x in rows[:FLOW_TILE_LIMIT]]
+        return {"event": self._event(e), "ancestors": chain, "children": children, "step": step, "joined": joined,
+                "tile_events": same, "tile_truncated": more}
+
+    # ------------------------------------------------------------------ the map's window
+    def totals(self, q):
+        """Every block's subtree counts over [t0, t1), components and links apart, as lists in COUNTS'
+        order (None: the subtree has none of that part). The level is chosen as xue() chooses it for
+        `bins` (default 256), and the window is widened to whole bins, which the reply gives."""
+        t0, t1 = self.window(q)
+        want = _int(q, "bins", 256, lo=1, hi=MAX_BINS)
+        level = 0
+        for k in range(len(self.levels) - 1, -1, -1):
+            w = self.bin_ps << k
+            if (t1 + w - 1) // w - t0 // w >= want:
+                level = k
+                break
+        w = self.bin_ps << level
+        b0, b1 = t0 // w, (t1 + w - 1) // w
+        if b1 - b0 > MAX_BINS:
+            raise BadQuery(f"the window needs {b1 - b0} bins at the finest level; narrow it")
+        L = self.levels[level]
+        per = {}   # resource -> its counts over the window
+        for r, span in L["_span"].items():
+            lo = bisect.bisect_left(L["bin"], b0, span[0], span[1])
+            hi = bisect.bisect_left(L["bin"], b1, lo, span[1])
+            per[r] = [sum(L[c][i] for i in range(lo, hi)) for c in COUNTS]
+        n = len(COUNTS)
+        comp = [None] * len(self.blocks)
+        link = [None] * len(self.blocks)
+        for b in reversed(self.order):   # children before their parents
+            for r in self.own[b]:
+                part = link if self.resources[r]["link"] else comp
+                if part[b] is None:
+                    part[b] = [0] * n
+                for i, v in enumerate(per.get(r, ())):
+                    part[b][i] += v
+            for c in self.children[b]:
+                for part in (comp, link):
+                    if part[c] is not None:
+                        if part[b] is None:
+                            part[b] = [0] * n
+                        for i in range(n):
+                            part[b][i] += part[c][i]
+        return {"t0_ps": b0 * w, "t1_ps": b1 * w, "level": level, "bin_width_ps": w, "counts": list(COUNTS),
+                "blocks": {self.blocks[b]["id"]: {"components": comp[b], "links": link[b]}
+                           for b in range(len(self.blocks))}}
 
 
 # ---------------------------------------------------------------------- the runs' cache
