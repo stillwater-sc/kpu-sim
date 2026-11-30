@@ -1,0 +1,592 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KPU Machine View</title>
+<!--
+  tools/visualization/machine/index.html -- the Machine view: the hierarchy timeline and the
+  resource card (docs/plans/debug-server-hierarchy-views.md §3.4 B and C, step 5).
+
+  Served by the debug server as /view/machine/index.html?run=<run id>. It reads only the server's
+  windowed API (/api/runs/<run>/tree, xue, states, events; kpu_debug/machine.py), never a record
+  whole, so a run of a million cycles draws as fast as a short one. Its logic is machine.js
+  (tested under Node by test_viewer.py); this page fetches and draws.
+
+  THE TIMELINE. Rows are the structure record's block tree, in either order:
+    by place   the tree as it is: die > array > cluster > l3 / cf > movers, ports, ...
+    by layer   the pipeline ladder: DRAM channels, DMA engines, L3 tiles, BlockMovers, L2, ...
+  A folded row is its subtree rolled up: the strip's height is U (busy over cycles, from counts),
+  and the colour on top of it is the dominant stall cause, its height that cause's share. An open
+  block's own resources get a row of their own, so nothing is counted twice. A row with no
+  children, once the window is narrow enough, shows its state runs (busy, stalled by cause, idle)
+  and its transactions (.dflow spans, packed so none overlap). One clock-domain ruler per domain.
+    drag: pan    ctrl/cmd + wheel, or + and -: zoom    double-click: zoom in there
+    click a label: fold or unfold     click a row: select it for the card
+
+  THE CARD. For the selected row over the window shown: X, U, S, N and R (components, and links
+  apart); busy, each stall cause and idle as shares of the cycles; arrivals and completions; the
+  latency histogram of its transactions; and its children, sortable by any column: the
+  drill-down's next step.
+
+  KPU terms: buffers, credits, tokens and slots.
+
+  SPDX-License-Identifier: MIT
+  Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
+-->
+<style>
+:root {
+  --bg: #f4f5f6; --panel: #fcfcfb; --ink: #15181c; --ink-2: #4a5059; --ink-3: #7b828c;
+  --line: #d9dce0; --grid: #e8eaed; --lane: #f0f2f4; --sel: #e3eefb; --accent: #2a5db0;
+  --busy: #2a78d6; --idle: #d9dce0;
+  --s0: #d03b3b; --s1: #d9822b; --s2: #8e5bd0; --s3: #b8860b; --s4: #2a9d8f;
+  --k0: #2a78d6; --k1: #2f9e6e; --k2: #d9822b; --k3: #8e5bd0; --k4: #c2185b; --k5: #2a9d8f; --k6: #5a6acf; --k7: #6b7d2e;
+  --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-data: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #121416; --panel: #1a1c1f; --ink: #eef0f2; --ink-2: #b9bfc7; --ink-3: #8a919b;
+    --line: #2e3237; --grid: #25292d; --lane: #1f2226; --sel: #1d2a3b; --accent: #7aa7ea;
+    --busy: #3987e5; --idle: #3a3f45;
+    --s0: #ef6b6b; --s1: #ec9a45; --s2: #a97ee6; --s3: #d9ac3a; --s4: #49c0b1;
+    --k0: #3987e5; --k1: #3fbf86; --k2: #ec9a45; --k3: #a97ee6; --k4: #ec5a92; --k5: #49c0b1; --k6: #8794e8; --k7: #9bb04f;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+    --bg: #121416; --panel: #1a1c1f; --ink: #eef0f2; --ink-2: #b9bfc7; --ink-3: #8a919b;
+    --line: #2e3237; --grid: #25292d; --lane: #1f2226; --sel: #1d2a3b; --accent: #7aa7ea;
+    --busy: #3987e5; --idle: #3a3f45;
+    --s0: #ef6b6b; --s1: #ec9a45; --s2: #a97ee6; --s3: #d9ac3a; --s4: #49c0b1;
+    --k0: #3987e5; --k1: #3fbf86; --k2: #ec9a45; --k3: #a97ee6; --k4: #ec5a92; --k5: #49c0b1; --k6: #8794e8; --k7: #9bb04f;
+    color-scheme: dark;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 var(--font-ui); }
+.wrap { padding: 14px 16px 40px; display: grid; gap: 12px; }
+h1 { font-size: 20px; margin: 0; }
+h2 { font-size: 13px; margin: 0; color: var(--ink-2); font-weight: 600; }
+.sub { color: var(--ink-2); margin: 0; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; display: grid; gap: 8px; min-width: 0; }
+.main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 12px; align-items: start; }
+@media (max-width: 1100px) { .main { grid-template-columns: minmax(0, 1fr); } }
+.bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px; }
+.bar label { display: inline-flex; gap: 4px; align-items: center; color: var(--ink-2); }
+button, select { font: 13px var(--font-ui); background: var(--panel); color: var(--ink); border: 1px solid var(--line);
+  border-radius: 4px; padding: 2px 8px; cursor: pointer; }
+button:hover, select:hover { border-color: var(--accent); }
+.win { font: 12px var(--font-data); color: var(--ink-2); }
+#msg { color: var(--ink-2); font-size: 12px; }
+#msg.err { color: var(--s0); }
+#tl { position: relative; height: 70vh; min-height: 320px; overflow-y: auto; overflow-x: hidden; border: 1px solid var(--line);
+  border-radius: 6px; background: var(--panel); }
+#cv { position: sticky; top: 0; display: block; width: 100%; cursor: grab; }
+#cv.drag { cursor: grabbing; }
+#tip { position: fixed; z-index: 10; pointer-events: none; background: var(--panel); color: var(--ink); border: 1px solid var(--line);
+  border-radius: 4px; padding: 4px 8px; font: 12px var(--font-data); box-shadow: 0 2px 8px rgba(0,0,0,.2); max-width: 420px; white-space: pre; }
+.legend { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; color: var(--ink-2); }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+table { border-collapse: collapse; width: 100%; font-size: 12px; }
+th, td { text-align: right; padding: 3px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; }
+th { color: var(--ink-2); font-weight: 600; }
+th.sort { cursor: pointer; } th.sort:hover { color: var(--accent); }
+td.n, td.id { font-family: var(--font-data); }
+tr.pick { cursor: pointer; } tr.pick:hover td { background: var(--sel); }
+.card-id { font: 12px var(--font-data); color: var(--ink-2); word-break: break-all; }
+#card { overflow-x: auto; }
+#card td.what { text-align: left; color: var(--ink-3); white-space: normal; }
+.shares { display: flex; height: 14px; border-radius: 3px; overflow: hidden; background: var(--lane); }
+.empty { color: var(--ink-3); font-size: 12px; }
+#runs a { color: var(--accent); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div>
+    <h1>Machine view</h1>
+    <p class="sub" id="sub">The block tree in time: XUE rolled up the hierarchy, state runs and transactions per resource.</p>
+  </div>
+  <div class="panel" id="pick" hidden><h2>Machine runs on this server</h2><div id="runs" class="empty">Looking for runs.</div></div>
+  <div class="main" id="view" hidden>
+    <div class="panel">
+      <div class="bar">
+        <label>Order <select id="order"><option value="place">by place</option><option value="layer">by layer</option></select></label>
+        <label><input type="checkbox" id="links"> links</label>
+        <button id="zin" title="Zoom in">+</button><button id="zout" title="Zoom out">−</button>
+        <button id="fit">Whole run</button>
+        <span class="win" id="win"></span>
+        <span id="msg"></span>
+      </div>
+      <div class="legend" id="legend"></div>
+      <div id="tl"><canvas id="cv"></canvas><div id="spacer"></div></div>
+    </div>
+    <div class="panel" id="card"><p class="empty">Select a row.</p></div>
+  </div>
+</div>
+<div id="tip" hidden></div>
+<script src="machine.js"></script>
+<script src="../common/live.js"></script>
+<script>
+(function () {
+"use strict";
+const M = window.Machine;
+const $ = id => document.getElementById(id);
+const LABEL_W = 250, ROW_H = 20, RULER_H = 14, DETAIL_BINS = 4000, EVENTS_LIMIT = 20000, CONCURRENT = 6;
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+const run = new URLSearchParams(location.search).get("run");
+const S = { T: null, order: "place", links: false, open: new Set(), rows: [], w: [0, 1], sel: null, hits: [],
+            sortKey: "U", minSpan: 1 };
+
+// ------------------------------------------------------------------ the server's windows
+const cache = new Map();   // query string -> Promise of its JSON
+let inflight = 0;
+const waiting = [];
+function api(endpoint, params) {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params || {})) if (v !== undefined && v !== null && v !== false) qs.set(k, v === true ? "1" : String(v));
+  const url = "/api/runs/" + run.split("/").map(encodeURIComponent).join("/") + "/" + endpoint + "?" + qs;
+  if (cache.has(url)) return cache.get(url);
+  const p = new Promise((resolve, reject) => waiting.push({ url, resolve, reject }));
+  cache.set(url, p);
+  if (cache.size > 4000) cache.delete(cache.keys().next().value);
+  pump();
+  p.catch(() => cache.delete(url));   // an error is not kept: the next draw asks again
+  return p;
+}
+function pump() {
+  while (inflight < CONCURRENT && waiting.length) {
+    const j = waiting.shift();
+    inflight++;
+    fetch(j.url, { cache: "no-store" }).then(async r => {
+      const body = await r.json().catch(() => ({ error: "HTTP " + r.status }));
+      if (!r.ok) throw new Error(body.error || ("HTTP " + r.status));
+      return body;
+    }).then(j.resolve, j.reject).finally(() => { inflight--; pump(); });
+  }
+}
+function say(text, err) { $("msg").textContent = text || ""; $("msg").className = err ? "err" : ""; }
+
+// ------------------------------------------------------------------ rows and window
+function rebuild() {
+  S.rows = S.order === "place" ? M.rowsByPlace(S.T, S.open, { links: S.links }) : M.rowsByLayer(S.T, S.open, { links: S.links });
+  $("spacer").style.height = Math.max(0, rulerHeight() + S.rows.length * ROW_H - $("tl").clientHeight) + "px";
+  draw();
+}
+function rulerHeight() { return S.T.domains.length * RULER_H + 4; }
+function trackW() { return Math.max(50, $("cv").clientWidth - LABEL_W); }
+function setWindow(w) {
+  S.w = M.clampWindow(w[0], w[1], S.T.end_ps + 1, S.minSpan);
+  draw();
+  scheduleCard();
+}
+function fmtPs(t) {
+  if (t >= 1e9) return (t / 1e9).toFixed(3) + " ms";
+  if (t >= 1e6) return (t / 1e6).toFixed(3) + " µs";
+  if (t >= 1e3) return (t / 1e3).toFixed(1) + " ns";
+  return t + " ps";
+}
+function kpuPeriod() {
+  const d = S.T.domains.find(x => x.name === "kpu") || S.T.domains[0];
+  return d ? d.period_ps : S.T.bin_ps;
+}
+
+// What a row needs fetched for window w over `width` pixels, as [{endpoint, params}].
+function rowData(row, w, width) {
+  const detail = !row.members && (!row.kids || row.self) && M.detailed(w, S.T.bin_ps, DETAIL_BINS);
+  if (detail) {
+    const p = { node: row.id, own: row.self || !row.kids, t0: w[0], t1: w[1] };
+    return { detail: true, states: S.T.resp.has_states ? api("states", { ...p, limit: 100000 }) : Promise.resolve(null),
+             events: S.T.resp.has_events ? api("events", { ...p, limit: EVENTS_LIMIT }) : Promise.resolve(null) };
+  }
+  const bins = M.binsFor(width);
+  return { detail: false, xue: Promise.all(M.queries(row).map(q => api("xue", { node: q.node, own: q.own, t0: w[0], t1: w[1], bins }))) };
+}
+
+// ------------------------------------------------------------------ drawing
+let frame = 0, drawn = 0;
+function draw() {
+  cancelAnimationFrame(frame);
+  frame = requestAnimationFrame(paint);
+}
+function paint() {
+  const cv = $("cv"), tl = $("tl"), dpr = window.devicePixelRatio || 1;
+  const W = cv.clientWidth, H = tl.clientHeight;
+  cv.style.height = H + "px";
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  const g = cv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+  const n = ++drawn, w = S.w.slice(), tw = trackW(), ax = M.axis(w[0], w[1], tw), top = rulerHeight();
+  $("win").textContent = "[" + fmtPs(w[0]) + ", " + fmtPs(w[1]) + ") · " + Math.round((w[1] - w[0]) / kpuPeriod()).toLocaleString() + " kpu cycles";
+  S.hits = [];
+  // The rulers: one per clock domain, finest first.
+  g.font = "10px " + css("--font-data");
+  const doms = S.T.domains.slice().sort((a, b) => a.period_ps - b.period_ps);
+  doms.forEach((d, i) => {
+    const y = i * RULER_H;
+    g.fillStyle = css("--ink-2");
+    g.textBaseline = "middle";
+    g.fillText(d.name + " cycles", 6, y + RULER_H / 2);
+    const tk = M.ticks(w[0], w[1], d.period_ps, Math.max(2, Math.floor(tw / 90)));
+    g.strokeStyle = css("--line");
+    for (const t of tk.ticks) {
+      const x = LABEL_W + ax.x(t.t);
+      g.beginPath(); g.moveTo(x + 0.5, y + RULER_H - 4); g.lineTo(x + 0.5, y + RULER_H); g.stroke();
+      g.fillText(t.cycle.toLocaleString(), x + 2, y + RULER_H / 2);
+    }
+  });
+  g.strokeStyle = css("--line");
+  g.beginPath(); g.moveTo(0, top - 0.5); g.lineTo(W, top - 0.5); g.stroke();
+  // The rows in view.
+  const scroll = tl.scrollTop, first = Math.max(0, Math.floor(scroll / ROW_H)), count = Math.ceil((H - top) / ROW_H) + 1;
+  g.save();
+  g.beginPath(); g.rect(0, top, W, H - top); g.clip();
+  for (let i = first; i < Math.min(S.rows.length, first + count); i++) {
+    const row = S.rows[i], y = top + i * ROW_H - scroll;
+    if (row.key === S.sel) { g.fillStyle = css("--sel"); g.fillRect(0, y, W, ROW_H); }
+    else if (i % 2) { g.fillStyle = css("--lane"); g.fillRect(LABEL_W, y, tw, ROW_H); }
+    g.fillStyle = css("--ink");
+    g.font = (row.kids ? "600 " : "") + "12px " + css("--font-ui");
+    g.textBaseline = "middle";
+    const x0 = 6 + row.depth * 12;
+    if (row.kids) { g.fillStyle = css("--ink-2"); g.fillText(row.open ? "▾" : "▸", x0, y + ROW_H / 2); g.fillStyle = css("--ink"); }
+    g.save(); g.beginPath(); g.rect(0, y, LABEL_W - 4, ROW_H); g.clip();
+    g.fillText(row.label, x0 + 12, y + ROW_H / 2);
+    g.restore();
+    S.hits.push({ kind: "label", row, x0: 0, x1: LABEL_W, y0: y, y1: y + ROW_H });
+    const need = rowData(row, w, tw);
+    if (need.detail) Promise.all([need.states, need.events]).then(([st, ev]) => { if (n === drawn) paintDetail(g, row, y, ax, st, ev); }, e => fail(e));
+    else need.xue.then(rs => { if (n === drawn) paintStrip(g, row, y, ax, rs); }, e => fail(e));
+  }
+  g.restore();
+}
+function fail(e) { say(e.message, true); }
+
+function paintStrip(g, row, y, ax, rs) {
+  const nComp = rs.reduce((s, r) => s + r.n_components, 0), part = nComp > 0 || !rs.some(r => r.n_links) ? "components" : "links";
+  const sum = rs.length > 1 ? M.addSeries(rs, part) : rs[0];
+  const st = M.strip(sum, part), bw = sum.bin_width_ps, h = ROW_H - 4, base = y + ROW_H - 2;
+  g.save(); g.beginPath(); g.rect(LABEL_W, y, ax.width, ROW_H); g.clip();
+  st.forEach((b, i) => {
+    if (!b.counted) return;
+    const t = sum.t0_ps + i * bw, x0 = LABEL_W + ax.x(t), x1 = LABEL_W + ax.x(t + bw);
+    const wpx = Math.max(1, x1 - x0), hu = b.u * h, hs = b.stalled * h;
+    g.fillStyle = css("--busy"); g.fillRect(x0, base - hu, wpx, hu);
+    if (b.cause >= 0 && hs > 0) { g.fillStyle = stallColor(b.cause); g.fillRect(x0, base - hu - hs, wpx, hs); }
+    S.hits.push({ kind: "bin", row, x0, x1: x0 + wpx, y0: y, y1: y + ROW_H, t, t1: t + bw, b, part });
+  });
+  g.restore();
+}
+
+function paintDetail(g, row, y, ax, st, ev) {
+  g.save(); g.beginPath(); g.rect(LABEL_W, y, ax.width, ROW_H); g.clip();
+  const band = ev && ev.events.length ? 7 : ROW_H - 4;
+  if (st) {
+    const byRes = new Map();
+    for (const r of st.rows) { if (!byRes.has(r[0])) byRes.set(r[0], []); byRes.get(r[0]).push(r); }
+    const res = [...byRes.keys()], hh = band / Math.max(1, res.length);
+    res.forEach((r, k) => {
+      for (const s of M.stateRects(byRes.get(r), ax)) {
+        if (s.state === 0) continue;   // idle: the lane shows through
+        g.fillStyle = s.state === 1 ? css("--busy") : stallColor(s.cause);
+        const x0 = LABEL_W + s.x0, wpx = Math.max(1, s.x1 - s.x0), yy = y + 2 + k * hh;
+        g.fillRect(x0, yy, wpx, Math.max(1, hh - 0.5));
+        S.hits.push({ kind: "state", row, x0, x1: x0 + wpx, y0: yy, y1: yy + hh, s, res: st.resources[r] });
+      }
+    });
+    if (st.truncated) say("Some state runs were left out (the window's limit): zoom in.");
+  }
+  if (ev && ev.events.length) {
+    const pk = M.packLanes(ev.events), y0 = y + band + 3, hh = Math.max(2, (ROW_H - band - 4) / pk.lanes);
+    g.font = "9px " + css("--font-data"); g.textBaseline = "middle";
+    for (const { e, lane } of pk.placed) {
+      const x0 = LABEL_W + Math.max(0, ax.x(e.t0_ps)), x1 = LABEL_W + Math.min(ax.width, ax.x(e.t1_ps));
+      const wpx = Math.max(1, x1 - x0), yy = y0 + lane * hh;
+      g.fillStyle = css("--k" + kindColor(e.kind));
+      g.fillRect(x0, yy, wpx, Math.max(1, hh - 0.5));
+      S.hits.push({ kind: "event", row, x0, x1: x0 + wpx, y0: yy, y1: yy + hh, e });
+    }
+    if (ev.truncated) say("Some transactions were left out (the window's limit): zoom in.");
+  }
+  g.restore();
+}
+// A stall cause's colour; a cause the run's stall names don't cover (a newer record) draws as the last.
+function stallColor(k) { return css("--s" + (Number.isInteger(k) && k >= 0 && k < M.STALLS ? k : M.STALLS - 1)); }
+const kinds = new Map();
+function kindColor(k) { if (!kinds.has(k)) kinds.set(k, kinds.size % 8); return kinds.get(k); }
+
+function legend() {
+  const sw = (v, t) => '<span><span class="sw" style="background:var(' + v + ')"></span>' + t + "</span>";
+  $("legend").innerHTML = sw("--busy", "busy (strip height: U)") +
+    S.T.stalls.map((s, k) => sw("--s" + k, "stalled: " + esc(s))).join("") +
+    '<span>idle: the lane</span><span>detail rows: state runs above, transactions below</span>';
+}
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]); }
+
+// ------------------------------------------------------------------ the card
+let cardTimer = 0, cardN = 0;
+function scheduleCard() { clearTimeout(cardTimer); cardTimer = setTimeout(card, 150); }
+function selectedRow() { return S.rows.find(r => r.key === S.sel) || null; }
+
+async function card() {
+  const row = selectedRow(), el = $("card"), n = ++cardN;
+  if (!row) { el.innerHTML = '<p class="empty">Select a row.</p>'; return; }
+  const w = S.w.slice(), qs = M.queries(row);
+  try {
+    const rs = await Promise.all(qs.map(q => api("xue", { node: q.node, own: q.own, t0: w[0], t1: w[1], bins: M.cardBins(w, S.T.bin_ps) })));
+    const comps = M.add(...rs.map(r => M.total(r, "components"))), links = M.add(...rs.map(r => M.total(r, "links")));
+    const nc = rs.reduce((s, r) => s + r.n_components, 0), nl = rs.reduce((s, r) => s + r.n_links, 0);
+    let ev = null;
+    if (S.T.resp.has_events) {
+      const evs = await Promise.all(qs.map(q => api("events", { node: q.node, own: q.own, t0: w[0], t1: w[1], limit: EVENTS_LIMIT })));
+      ev = { events: evs.flatMap(r => r.events), truncated: evs.some(r => r.truncated) };
+    }
+    const kidCounts = new Map();
+    const want = row.members ? row.members.map(id => ({ id, own: true }))
+               : row.self ? [] : (S.T.kids.get(row.id) || []).filter(k => S.links || S.T.byId.get(k).kind !== "link")
+                                   .filter(k => M.live(S.T).has(k)).map(id => ({ id, own: false }));
+    const kr = await Promise.all(want.map(k => api("xue", { node: k.id, own: k.own, t0: w[0], t1: w[1], bins: M.cardBins(w, S.T.bin_ps) })));
+    want.forEach((k, i) => kidCounts.set(k.id, kr[i].n_components ? M.total(kr[i], "components") : null));
+    if (n !== cardN) return;
+    const kids = row.members
+      ? row.members.map(id => ({ id, label: M.shortId(S.T, id), counts: kidCounts.get(id), laws: kidCounts.get(id) ? M.laws(kidCounts.get(id)) : null }))
+          .sort(sorter(S.sortKey))
+      : row.self ? [] : M.childTable(S.T, row.id, id => kidCounts.get(id), S.sortKey, { links: S.links });
+    el.innerHTML = cardHtml(row, rs[0], comps, links, nc, nl, ev, kids);
+  } catch (e) {
+    if (n === cardN) el.innerHTML = '<p class="empty">' + esc(e.message) + "</p>";
+  }
+}
+function sorter(key) {
+  return (a, b) => {
+    const v = r => !r.laws ? null : /^stall\d$/.test(key) ? r.laws.stall[Number(key[5])] : r.laws[key];
+    const x = v(a), y = v(b);
+    if (x === y) return M.natural(a.id, b.id);
+    if (x === null) return 1;
+    if (y === null) return -1;
+    return y - x;
+  };
+}
+const f3 = v => v === null || v === undefined ? "–" : (Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 1 ? v.toFixed(2) : v.toFixed(3));
+const pct = v => v === null || v === undefined ? "–" : (100 * v).toFixed(1) + "%";
+const int = v => Number(v).toLocaleString();
+
+function cardHtml(row, r0, comps, links, nc, nl, ev, kids) {
+  const L = M.laws(comps), id = row.id || row.key;
+  let h = "<h2>" + esc(row.label) + "</h2>";
+  h += '<div class="card-id">' + esc(id) + (row.id ? " · " + esc(S.T.byId.get(row.id).kind) : "") +
+       (row.self ? " · own resources" : row.members ? " · a layer, its members' own resources" : row.kids ? " · subtree" : "") + "</div>";
+  h += '<div class="card-id">window [' + fmtPs(r0.t0_ps) + ", " + fmtPs(r0.t1_ps) + "), in whole bins of " + fmtPs(r0.bin_width_ps) + "</div>";
+  if (!nc) h += '<p class="empty">No components counted here.</p>';
+  else {
+    h += "<table><tr><th>components (" + nc + ")</th><th>value</th><th></th></tr>" +
+      tr("T", int(L.T), "cycles counted (summed over its components)") +
+      tr("A / C", int(L.A) + " / " + int(L.C), "arrivals / completions") +
+      tr("X", f3(L.X), "completions per cycle") + tr("U", pct(L.U), "busy share") +
+      tr("S", f3(L.S), "busy cycles per completion") + tr("N", f3(L.N), "occupancy per cycle") +
+      tr("R", f3(L.R), "cycles per completion (N / X)") + "</table>";
+    const seg = (v, c, t) => v > 0 ? '<span title="' + esc(t) + " " + pct(v) + '" style="width:' + (100 * v) + "%;background:var(" + c + ')"></span>' : "";
+    h += '<div class="shares">' + seg(L.busy, "--busy", "busy") + L.stall.map((v, k) => seg(v, "--s" + k, "stalled: " + S.T.stalls[k])).join("") +
+         seg(L.idle, "--idle", "idle") + "</div>";
+    h += "<table><tr><th>busy</th><td class=n>" + pct(L.busy) + "</td></tr>" +
+         L.stall.map((v, k) => v ? "<tr><th>stalled: " + esc(S.T.stalls[k]) + "</th><td class=n>" + pct(v) + "</td></tr>" : "").join("") +
+         "<tr><th>idle</th><td class=n>" + pct(L.idle) + "</td></tr></table>";
+  }
+  if (nl) {
+    const K = M.laws(links);
+    h += "<table><tr><th>links (" + nl + ")</th><th>value</th><th></th></tr>" + tr("U", pct(K.U), "occupied share") +
+         tr("A / C", int(K.A) + " / " + int(K.C), "sent / delivered") + tr("N", f3(K.N), "in flight per cycle") + "</table>";
+  }
+  if (ev) {
+    const hist = M.histogram(ev.events, kpuPeriod()), max = Math.max(1, ...hist.map(b => b.n));
+    h += "<h2>Transaction latency in kpu cycles: " + int(ev.events.length) + (ev.truncated ? " (the first only)" : "") + " in the window</h2>";
+    if (!hist.length) h += '<p class="empty">No transactions in the window.</p>';
+    else {
+      const bw = 300 / hist.length;
+      h += '<svg viewBox="0 0 320 90" width="100%" role="img" aria-label="latency histogram">' + hist.map((b, k) => {
+        const bh = 60 * b.n / max;
+        return '<rect x="' + (10 + k * bw) + '" y="' + (70 - bh) + '" width="' + Math.max(1, bw - 2) + '" height="' + bh +
+          '" fill="var(--busy)"><title>[' + b.lo + ", " + b.hi + "): " + b.n + "</title></rect>" +
+          '<text x="' + (10 + k * bw + bw / 2) + '" y="84" font-size="8" text-anchor="middle" fill="var(--ink-2)">' + (b.lo ? "<" + b.hi : "<1") + "</text>";
+      }).join("") + "</svg>";
+    }
+  }
+  if (kids.length) {
+    const cols = [["U", "U"], ["X", "X"], ["N", "N"], ["R", "R"]].concat(S.T.stalls.map((s, k) => ["stall" + k, s]));
+    h += "<h2>" + (row.members ? "Members" : "Children") + " (sort: click a column; click a row to select it)</h2>";
+    h += '<div style="overflow-x:auto"><table><tr><th>block</th>' + cols.map(([k, t]) => '<th class="sort" data-sort="' + k + '">' +
+         esc(t) + (S.sortKey === k ? " ▾" : "") + "</th>").join("") + "</tr>" +
+         kids.map(c => '<tr class="pick" data-id="' + esc(c.id) + '"><td class="id">' + esc(c.label) + "</td>" + cols.map(([k]) => {
+           const v = !c.laws ? null : /^stall\d$/.test(k) ? c.laws.stall[Number(k[5])] : c.laws[k];
+           return "<td class=n>" + (k === "U" || k.startsWith("stall") ? pct(v) : f3(v)) + "</td>";
+         }).join("") + "</tr>").join("") + "</table></div>";
+  }
+  return h;
+}
+function tr(k, v, t) { return "<tr><td>" + k + "</td><td class=n>" + v + '</td><td class="what">' + esc(t) + "</td></tr>"; }
+
+$("card").addEventListener("click", ev => {
+  const th = ev.target.closest("th.sort");
+  if (th) { S.sortKey = th.dataset.sort; card(); return; }
+  const trow = ev.target.closest("tr.pick");
+  if (trow) reveal(trow.dataset.id);
+});
+
+// Select a block in the timeline: open its ancestors (by place) or its layer, and scroll to it.
+function reveal(id) {
+  const b = S.T.byId.get(id);
+  if (!b) return;
+  if (S.order === "place") {
+    for (let p = b.parent; p; p = S.T.byId.get(p).parent) S.open.add(p);
+    S.sel = id;
+  } else {
+    S.open.add("layer:" + b.kind);
+    S.sel = "layer:" + b.kind + "/" + id;
+  }
+  rebuild();
+  const i = S.rows.findIndex(r => r.key === S.sel);
+  if (i >= 0) $("tl").scrollTop = Math.max(0, i * ROW_H - $("tl").clientHeight / 3);
+  card();
+}
+
+// ------------------------------------------------------------------ interaction
+function hitAt(x, y) {
+  for (let i = S.hits.length - 1; i >= 0; i--) { const h = S.hits[i]; if (x >= h.x0 && x < h.x1 && y >= h.y0 && y < h.y1) return h; }
+  return null;
+}
+function rowAt(y) {
+  const i = Math.floor((y - rulerHeight() + $("tl").scrollTop) / ROW_H);
+  return y >= rulerHeight() && i >= 0 && i < S.rows.length ? S.rows[i] : null;
+}
+let drag = null;
+const cv = $("cv");
+cv.addEventListener("mousedown", e => {
+  const r = cv.getBoundingClientRect();
+  drag = { x: e.clientX, w: S.w.slice(), moved: false, inTrack: e.clientX - r.left >= LABEL_W };
+});
+window.addEventListener("mousemove", e => {
+  const r = cv.getBoundingClientRect();
+  if (drag && drag.inTrack) {
+    const dx = e.clientX - drag.x;
+    if (Math.abs(dx) > 3) { drag.moved = true; cv.classList.add("drag"); }
+    if (drag.moved) setWindow(M.pan(drag.w, -dx / trackW() * (drag.w[1] - drag.w[0]), S.T.end_ps + 1, S.minSpan));
+    $("tip").hidden = true;
+    return;
+  }
+  if (e.target !== cv) { $("tip").hidden = true; return; }
+  const h = hitAt(e.clientX - r.left, e.clientY - r.top);
+  if (!h || h.kind === "label") { $("tip").hidden = true; if (h) cv.title = h.row.id || h.row.label; return; }
+  $("tip").textContent = tipText(h);
+  $("tip").style.left = Math.min(window.innerWidth - 430, e.clientX + 12) + "px";
+  $("tip").style.top = (e.clientY + 14) + "px";
+  $("tip").hidden = false;
+});
+window.addEventListener("mouseup", e => {
+  if (!drag) return;
+  const d = drag;
+  drag = null; cv.classList.remove("drag");
+  if (d.moved) return;
+  const r = cv.getBoundingClientRect(), x = e.clientX - r.left, row = rowAt(e.clientY - r.top);
+  if (!row) return;
+  if (x < LABEL_W && row.kids) { if (S.open.has(row.key)) S.open.delete(row.key); else S.open.add(row.key); }
+  S.sel = row.key;
+  rebuild();
+  card();
+});
+cv.addEventListener("dblclick", e => {
+  const r = cv.getBoundingClientRect(), x = e.clientX - r.left - LABEL_W;
+  if (x < 0) return;
+  setWindow(M.zoom(S.w, M.axis(S.w[0], S.w[1], trackW()).t(x), 0.5, S.T.end_ps + 1, S.minSpan));
+});
+cv.addEventListener("wheel", e => {
+  if (!(e.ctrlKey || e.metaKey)) return;   // a plain wheel scrolls the rows
+  e.preventDefault();
+  const r = cv.getBoundingClientRect(), x = Math.max(0, e.clientX - r.left - LABEL_W);
+  setWindow(M.zoom(S.w, M.axis(S.w[0], S.w[1], trackW()).t(x), e.deltaY > 0 ? 1.25 : 0.8, S.T.end_ps + 1, S.minSpan));
+}, { passive: false });
+$("tl").addEventListener("scroll", draw);
+window.addEventListener("resize", rebuild);
+$("zin").onclick = () => setWindow(M.zoom(S.w, (S.w[0] + S.w[1]) / 2, 0.5, S.T.end_ps + 1, S.minSpan));
+$("zout").onclick = () => setWindow(M.zoom(S.w, (S.w[0] + S.w[1]) / 2, 2, S.T.end_ps + 1, S.minSpan));
+$("fit").onclick = () => setWindow([0, S.T.end_ps + 1]);
+$("order").onchange = e => { S.order = e.target.value; S.sel = null; rebuild(); card(); };
+$("links").onchange = e => { S.links = e.target.checked; rebuild(); card(); };
+
+function tipText(h) {
+  const per = kpuPeriod(), cyc = t => Math.round(t / per).toLocaleString();
+  if (h.kind === "event") {
+    const e = h.e;
+    return e.kind + "  #" + e.id + "\n" + e.lane + "\n[" + fmtPs(e.t0_ps) + ", " + fmtPs(e.t1_ps) + ")  " +
+      ((e.t1_ps - e.t0_ps) / per).toFixed(1) + " kpu cycles" + (e.tile !== null ? "\ntile " + e.tile : "") +
+      (e.row !== null ? "  row " + e.row : "") + (e.parent !== null ? "\nparent #" + e.parent : "") +
+      (e.action !== null ? "  step " + e.action : "");
+  }
+  if (h.kind === "state") {
+    const s = h.s, name = s.state === 1 ? "busy" : s.state === 2 ? "stalled: " + (S.T.stalls[s.cause] || "cause " + s.cause) : "idle";
+    return (h.res ? h.res.name : "") + "\n" + name;
+  }
+  if (h.kind === "bin") {
+    return h.row.label + "\n[" + fmtPs(h.t) + ", " + fmtPs(h.t1) + ")  from kpu cycle " + cyc(h.t) + "\nU " + pct(h.b.u) +
+      (h.b.cause >= 0 ? "\nmost stalled: " + S.T.stalls[h.b.cause] + " " + pct(h.b.stalled) : "");
+  }
+  return "";
+}
+
+// ------------------------------------------------------------------ start
+async function listRuns() {
+  $("pick").hidden = false;
+  try {
+    const r = await fetch("/api/runs", { cache: "no-store" });
+    const runs = (await r.json()).runs.filter(x => (x.views || []).some(v => v.viewer === "machine"));
+    $("runs").innerHTML = runs.length ? "<ul>" + runs.map(x => '<li><a href="?run=' + encodeURIComponent(x.id) + '">' + esc(x.id) + "</a> " +
+      esc(x.kind || "") + " " + esc(x.started || "") + "</li>").join("") + "</ul>"
+      : "No machine runs under this server's root (a run directory whose run.json names structure and xue).";
+  } catch (e) { $("runs").textContent = "Could not list the runs: " + e.message; }
+}
+
+// On the debug server: a bar offers a reload when this run is rewritten (../common/live.js, by its
+// structure record's URL, as the other views watch their artifact).
+async function watchRun() {
+  if (!window.MflowLive || !window.EventSource) return;
+  try {
+    const runs = (await (await fetch("/api/runs", { cache: "no-store" })).json()).runs;
+    const me = runs.find(x => x.id === run), a = me && me.artifacts.find(x => x.name === "structure");
+    if (!a) return;
+    const t = MflowLive.tracker(new URL(a.url, location.href).href, location.href);
+    t.listed(t.listing(), runs);
+    const es = new EventSource("/api/events");
+    for (const name of ["run-added", "run-changed", "run-removed"])
+      es.addEventListener(name, ev => {
+        let d; try { d = JSON.parse(ev.data); } catch (e) { return; }
+        const text = t.event(name, d && d.run);
+        if (text) say(text + " Reload the page to see it.");
+      });
+  } catch (e) { /* no live bar: the view still works */ }
+}
+
+async function start() {
+  if (!run) return listRuns();
+  $("view").hidden = false;
+  $("sub").textContent = "Run " + run + ": the block tree in time.";
+  document.title = "Machine: " + run;
+  try {
+    S.T = M.tree(await api("tree"));
+  } catch (e) { say("Could not read the run: " + e.message, true); return; }
+  S.minSpan = Math.max(1, 4 * Math.min(...S.T.domains.map(d => d.period_ps), S.T.bin_ps));
+  for (const r of S.T.roots) S.open.add(r);
+  S.w = [0, S.T.end_ps + 1];
+  legend();
+  rebuild();
+  say(S.T.order.length + " blocks; " + (S.T.resp.has_states ? "state runs, " : "no state runs, ") +
+      (S.T.resp.has_events ? "transactions." : "no transactions."));
+  watchRun();
+}
+start();
+})();
+</script>
+</body>
+</html>

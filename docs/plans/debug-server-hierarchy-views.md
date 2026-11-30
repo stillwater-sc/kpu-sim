@@ -1,7 +1,7 @@
 # The Debug Server's Machine Views: Transactions and Cycles on the SoC › Cluster › Subcluster › Resource Hierarchy
 
 **Date:** 2026-11-29
-**Status:** Approved 2026-11-29: §8 Q1–Q7 as recommended. Steps 1 to 4 built (2026-11-30); steps 5 to 7, the views, next
+**Status:** Approved 2026-11-29: §8 Q1–Q7 as recommended. Steps 1 to 5 built (2026-11-30); steps 6 and 7 (the XUE map and flow lens, then calibration) next
 **Extends:** `cycle-mflow-and-debug-server.md` (the server and the `.mflow` pattern, §3.8 for the
 components after the memory side) and `kpu-debug-server-full.md` (the full server)
 **Builds on:**
@@ -318,6 +318,15 @@ the views.
    machine-dflow test writes each run as a run directory (`machine_run_<name>`), and
    `test_machine_windows.py` tests the windows.
 5. **The hierarchy timeline and the resource card,** the drill-down's core.
+   *Built:* the Machine view, `tools/visualization/machine/` (`machine.js` holds the logic, and
+   `index.html` the canvas timeline and the card), opened from a machine run's row as
+   `?run=<run id>`. The windows gained `own=1` (a node's own resources only), so an open block's own
+   row and its children's rows never count a resource twice. `test_viewer.py` runs the logic under
+   Node and, on P4, checks that the card's numbers equal the server's counts.
+   - **The card's window:** it asks for enough bins (`cardBins`, up to 4,096) that the server's
+     widening to whole bins is at most two of them.
+   - **Not yet:** the occupancy-against-capacity plot for a pool. The structure record carries no
+     slot capacities yet.
 6. **The XUE map and the flow lens.**
 7. **L-T1 in the same records, and the calibration view.**
 

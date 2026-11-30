@@ -268,7 +268,31 @@ class HandBuiltTest(unittest.TestCase):
         f = self.mrun.flow({"event": "2"})
         self.assertEqual([j["id"] for j in f["joined"]], [3])
 
+    def test_own_covers_the_node_s_own_resources_and_lane_only(self):
+        # d/c/x owns the component x; its child d/c/x/l owns the link x.l. d/c owns nothing.
+        x = self.mrun.xue({"node": "d/c/x", "own": "1", "bins": "4"})
+        self.assertEqual((x["own"], x["n_components"], x["n_links"]), (True, 1, 0))
+        self.assertEqual(x["components"]["busy"], [1, 1, 0, 0])
+        self.assertEqual(x["links"]["occupancy"], [0, 0, 0, 0])         # the child's link is left out
+        whole = self.mrun.xue({"node": "d/c/x", "bins": "4"})
+        self.assertEqual((whole["own"], whole["n_links"]), (False, 1))
+        self.assertEqual(whole["links"]["occupancy"], [0, 1, 0, 0])
+        empty = self.mrun.xue({"node": "d/c", "own": "1", "bins": "4"})
+        self.assertEqual((empty["n_components"], empty["n_links"]), (0, 0))
+        self.assertEqual(self.mrun.states_window({"node": "d/c", "own": "1"})["rows"], [])
+        self.assertEqual(self.mrun.states_window({"node": "d/c/x", "own": "1"})["rows"],
+                         self.mrun.states_window({"node": "d/c"})["rows"])
+        self.assertEqual(self.mrun.events({"node": "d/c", "own": "1"})["events"], [])
+        mine = self.mrun.events({"node": "d/c/x", "own": "1"})["events"]
+        self.assertEqual(mine, self.mrun.events({"node": "d/c"})["events"])
+        self.assertTrue(mine and all(e["lane"] == "d/c/x" for e in mine))
+        self.assertEqual(self.mrun.xue({"node": "d/c", "own": "0"})["own"], False)
+
     def test_malformed_queries_are_refused(self):
+        for q in ({"own": "1"}, {"node": "d", "own": "yes"}, {"node": "d", "own": "2"}):
+            for window in (self.mrun.xue, self.mrun.states_window, self.mrun.events):
+                with self.assertRaises(machine.BadQuery, msg=(window.__name__, q)):
+                    window(q)
         for q in ({"t0": "x"}, {"t0": "-1"}, {"t0": "5", "t1": "5"}, {"bins": "0"}, {"node": "nope"},
                   {"bins": str(machine.MAX_BINS + 1)}):
             with self.assertRaises(machine.BadQuery, msg=q):
@@ -436,6 +460,20 @@ class HttpTest(unittest.TestCase):
     def test_head_sends_headers_only(self):
         status, _, body = self.get("/api/runs/nested/hand/tree", method="HEAD")
         self.assertEqual((status, body), (200, b""))
+
+    def test_a_machine_run_opens_in_the_machine_view(self):
+        # Step 5: the run (not one artifact) has the view; the index links it; the page and its
+        # module are served.
+        _, _, body = self.get("/api/runs")
+        runs = {r["id"]: r for r in json.loads(body)["runs"]}
+        href = "/view/machine/index.html?run=nested/hand"
+        self.assertEqual(runs["nested/hand"]["views"], [{"viewer": "machine", "href": href}])
+        _, _, page = self.get("/")
+        self.assertIn(f'href="{href}"', page.decode("utf-8"))
+        for path in (href, "/view/machine/machine.js", "/view/common/live.js"):
+            status, _, body = self.get(path)
+            self.assertEqual(status, 200, path)
+            self.assertTrue(body, path)
 
 
 class P4Test(unittest.TestCase):

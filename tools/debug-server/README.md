@@ -46,6 +46,7 @@ To keep a tunnel open in the background without a shell, use `ssh -N -L 8080:loc
 **Which viewers open what:**
 - **`.mflow` bundles** open in the memory-side debugger (`/view/memflow/index.html?bundle=...`) and the DRAM views: the timing diagram (`/view/dram-timing/timing.html?bundle=...`), the bank analyzer (`/view/dram-bank/bank_analyzer.html?bundle=...`), the request swimlanes (`/view/dram-swim/swimlane.html?bundle=...`) and the memory block diagram (`/view/dram-block/blockdiagram.html?bundle=...`).
 - **A Chrome/Perfetto trace** has no browser view of its own: its **Open in Perfetto** button sends it to Perfetto. (The LPDDR5 controller's Chrome DRAM trace is retired; its views read the `.mflow` record.)
+- **A machine run** (below) opens as a whole in the Machine view (`/view/machine/index.html?run=<run>`), linked from its row as `[machine view]`.
 - **The other viewers** (tile flow, occupancy, floorplan, domain flow) are served as pages that open their own files.
 
 ## Machine runs: the windowed API
@@ -64,6 +65,12 @@ No browser loads such a run whole. The server answers windows of it instead (`kp
 | `states?node=&t0=&t1=&limit=` | The state runs of the subtree's components that overlap the window |
 | `events?node=&t0=&t1=&kind=&limit=` | The transactions on the subtree's lanes that overlap the window, by start time |
 | `flow?event=` | One transaction's chain: its ancestors and children, its step with the program line, and the other events of that step |
+
+`xue`, `states` and `events` also take `own=1`: the node's own resources and lane only, not its subtree's. The Machine view uses it for an open block's own row, so its children's rows don't count the same resources again.
+
+**The Machine view** (`tools/visualization/machine/`, plan step 5) reads only these windows:
+- **The hierarchy timeline.** The block tree's rows, by place (the tree) or by layer (DRAM channels, DMA engines, L3 tiles, BlockMovers, L2, ... in the pipeline's order). A folded row is its subtree rolled up: the strip's height is U, and the colour above it is the dominant stall cause. A row with no children, in a narrow enough window, shows its state runs and its transactions. Drag to pan, ctrl or cmd and the wheel to zoom, and click a label to fold.
+- **The resource card.** For the selected row over the window shown: X, U, S, N and R, components and links apart; busy, each stall and idle as shares; the transactions' latency histogram; and the children, sortable by any column.
 
 **What the windows return:**
 - **Counts, never rates.** A rolled-up bin sums its resources' counts: cycles, arrivals, completions, busy, idle, the five stalls and the occupancy integral. A view computes X, U, S, N and R from them, so the operational laws hold for any window and any subtree. Components and links are summed separately.
@@ -98,3 +105,5 @@ The trace goes only to the tab the click opened, and only to Perfetto's origin. 
 `python3 tools/debug-server/test_kpu_debug_server.py`, also run by CTest as `kpu_debug_server`.
 
 `python3 tools/debug-server/test_machine_windows.py [<P4 run directory>]` tests the windowed API on a hand-built machine run, and on the recorded P4 run when one is given. CTest runs it as `kpu_debug_server_machine`, and as `kpu_debug_server_machine_p4` on `build/tests/cycle/machine_run_p4`, which `test_cycle_machine_dflow` writes.
+
+`python3 tools/visualization/machine/test_viewer.py [<P4 run directory>]` tests the Machine view's logic under Node, and with a run directory, over the server's windows of it: the card's numbers equal the server's counts, and an open block's rows add up to its folded row. CTest runs it as `kpu_machine_view` and `kpu_machine_view_p4`. Put Node on `PATH`, or the Node checks skip.

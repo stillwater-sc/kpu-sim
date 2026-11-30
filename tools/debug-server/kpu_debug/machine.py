@@ -15,6 +15,8 @@ THE WINDOWS
                                     that gives at least `bins` bins, or the finest
     states(node, t0, t1, limit)     the state runs of the subtree's components that overlap [t0, t1)
     events(node, t0, t1, kind, limit)  the transactions on the subtree's lanes that overlap [t0, t1)
+                                    (xue, states and events take own=1: the node's own resources and
+                                    lane only, not its subtree's; the view's row for an open block)
     flow(event)                     one transaction's chain: its ancestors, its children, its step,
                                     and the other events that carry out that step
 
@@ -121,6 +123,18 @@ def _int(q, name, default, lo=0, hi=None):
     if n < lo or (hi is not None and n > hi):
         raise BadQuery(f"{name} is {n}, outside [{lo}, {hi if hi is not None else 'inf'}]")
     return n
+
+
+def _own(q):
+    """The `own` flag: whether a window covers its node's own resources only. It needs a node."""
+    v = q.get("own")
+    if v in (None, "", "0"):
+        return False
+    if v != "1":
+        raise BadQuery(f"own is {v!r}, not 0 or 1")
+    if q.get("node") in (None, ""):
+        raise BadQuery("own=1 needs a node")
+    return True
 
 
 class MachineRun:
@@ -315,12 +329,13 @@ class MachineRun:
             todo.extend(reversed(self.children[i]))
         return out
 
-    def _resources(self, node):
+    def _resources(self, node, own=False):
         comps, links = [], []
-        for b in self.subtree(node):
+        blocks = self.subtree(node)
+        for b in blocks[:1] if own else blocks:   # subtree() lists the node first
             for r in self.own[b]:
                 (links if self.resources[r]["link"] else comps).append(r)
-        if node in (None, ""):   # the whole run: the resources under no block too
+        if node in (None, "") and not own:   # the whole run: the resources under no block too
             placed = {r for b in range(len(self.blocks)) for r in self.own[b]}
             for r in range(len(self.resources)):
                 if r not in placed:
@@ -381,8 +396,9 @@ class MachineRun:
         b0, b1 = t0 // w, (t1 + w - 1) // w
         if b1 - b0 > MAX_BINS:
             raise BadQuery(f"the window needs {b1 - b0} bins at the finest level; narrow it")
-        comps, links = self._resources(q.get("node"))
-        return {"node": q.get("node") or None, "level": level, "bin_width_ps": w, "first_bin": b0,
+        own = _own(q)
+        comps, links = self._resources(q.get("node"), own)
+        return {"node": q.get("node") or None, "own": own, "level": level, "bin_width_ps": w, "first_bin": b0,
                 "t0_ps": b0 * w, "t1_ps": b1 * w, "counts": list(COUNTS),
                 "components": self._series(level, comps, b0, b1), "links": self._series(level, links, b0, b1),
                 "n_components": len(comps), "n_links": len(links)}
@@ -410,7 +426,8 @@ class MachineRun:
         t0, t1 = self.window(q)
         limit = _int(q, "limit", DEFAULT_LIMIT, lo=1, hi=MAX_ROWS)
         S = self.states
-        comps, _ = self._resources(q.get("node"))
+        own = _own(q)
+        comps, _ = self._resources(q.get("node"), own)
         rows, truncated = [], False
         for r in sorted(comps):
             span = S["_span"].get(r)
@@ -427,7 +444,7 @@ class MachineRun:
                 rows.append([r, S["from_ps"][i], S["to_ps"][i], S["cycles"][i], S["state"][i], S["cause"][i]])
             if truncated:
                 break
-        return {"node": q.get("node") or None, "t0_ps": t0, "t1_ps": t1, "states_recorded": self.states_recorded,
+        return {"node": q.get("node") or None, "own": own, "t0_ps": t0, "t1_ps": t1, "states_recorded": self.states_recorded,
                 "columns": ["resource", "from_ps", "to_ps", "cycles", "state", "cause"], "rows": rows,
                 "resources": {r: self.resources[r] for r in sorted({x[0] for x in rows})}, "truncated": truncated}
 
@@ -461,8 +478,10 @@ class MachineRun:
         kind = q.get("kind") or None
         if kind is not None and kind not in self.dflow["kinds"]:
             raise BadQuery(f"no event kind {kind!r}")
+        own = _own(q)
         lanes = []
-        for b in self.subtree(q.get("node")):
+        blocks = self.subtree(q.get("node"))
+        for b in blocks[:1] if own else blocks:
             lanes.extend(self.lanes_of.get(self.blocks[b]["id"], []))
         if q.get("node") in (None, ""):
             lanes = list(range(len(self.dflow["lanes"])))
@@ -481,7 +500,7 @@ class MachineRun:
             hit = [e for e in hit if ev["kind"][e] == k]
         hit.sort(key=lambda e: (ev["cycle"][e], e))
         truncated = len(hit) > limit
-        return {"node": q.get("node") or None, "t0_ps": t0, "t1_ps": t1, "kind": kind,
+        return {"node": q.get("node") or None, "own": own, "t0_ps": t0, "t1_ps": t1, "kind": kind,
                 "events": [self._event(e) for e in hit[:limit]], "truncated": truncated}
 
     def flow(self, q):
