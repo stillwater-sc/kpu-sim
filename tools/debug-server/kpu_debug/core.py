@@ -116,8 +116,7 @@ def _bundle_format(d):
 
 def _dflow_kind(d):
     """A .dflow bundle's artifact kind: "dflow" for the versions the domain-flow viewer reads (1 to
-    6), "dflow7" for a level-2 record (version 7, which it does not read yet); None if `d` is no
-    .dflow bundle."""
+    7, a level-2 record's included); "dflow?" for another version; None if `d` is no .dflow bundle."""
     mf = d / "manifest.json"
     if mf.is_symlink():
         return None
@@ -125,7 +124,7 @@ def _dflow_kind(d):
     if not isinstance(m, dict) or m.get("format") != "kpu-dflow":
         return None
     v = m.get("version")
-    return "dflow" if type(v) is int and 1 <= v <= 6 else "dflow7"
+    return "dflow" if type(v) is int and 1 <= v <= 7 else "dflow?"
 
 
 def _trace_kind(path):

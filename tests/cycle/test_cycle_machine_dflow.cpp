@@ -27,6 +27,7 @@
 #include <fstream>
 #include <map>
 #include <set>
+#include <sstream>
 #include <string>
 
 using namespace sw::kpu::cycle;
@@ -110,6 +111,21 @@ TEST_CASE("Machine dflow: every event joins its step, on a block of the run", "[
 
     REQUIRE(r.steps.size() == lb.executed().size());
     REQUIRE(!r.events.empty());
+    // Every step's line is in the record's own program text, and is its action: the line's first word
+    // is the step's kind (a generated program's actions name no line; the record numbers its text's).
+    {
+        std::vector<std::string> lines;
+        std::istringstream in(r.program_text);
+        for (std::string l; std::getline(in, l);) lines.push_back(l);
+        for (const auto& st : r.steps) {
+            REQUIRE(st.line >= 1);
+            REQUIRE(st.line <= lines.size());
+            std::istringstream words(lines[st.line - 1]);
+            std::string verb;
+            words >> verb;
+            CHECK(verb == rec::dflow7_step_kinds().at(st.kind));
+        }
+    }
     std::set<std::string> blocks;
     for (const auto& b : pf::structure_blocks(structure)) blocks.insert(b.id);
     for (const auto& l : r.lanes) CHECK(blocks.count(l.block) == 1);

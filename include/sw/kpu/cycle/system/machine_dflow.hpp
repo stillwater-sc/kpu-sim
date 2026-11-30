@@ -77,6 +77,16 @@ inline program::record::DflowLevel2Record machine_dflow(const program::csp::Dist
     r.run_id = p.name;
     r.program_name = p.name;
     r.program_text = dist::lang::print_distributed(p);
+    // Each action's line in THAT text, the record's own (a generated program's actions name none, and a
+    // parsed one's name its source file's lines): the printed text, parsed again, lists each process's
+    // actions in the process's order, so an action is found by its process and its place in it.
+    std::map<std::size_t, std::uint32_t> line_of;
+    {
+        const dist::DistributedProgram printed = dist::lang::parse_distributed(r.program_text);
+        for (std::size_t i = 0; i < p.processes.size() && i < printed.processes.size(); ++i)
+            for (std::size_t j = 0; j < p.processes[i].actions.size() && j < printed.processes[i].actions.size(); ++j)
+                line_of[p.processes[i].actions[j]] = static_cast<std::uint32_t>(printed.actions[printed.processes[i].actions[j]].line);
+    }
     r.structure_digest = structure_digest;
     m.sim().for_each_domain([&](const std::string& name, double period_ps, Cycle) { r.clocks.push_back({name, period_ps}); });
     r.end_ps = m.sim().now();
@@ -113,7 +123,7 @@ inline program::record::DflowLevel2Record machine_dflow(const program::csp::Dist
         step_of[ai] = r.steps.size();
         const dist::ProcessId& id = owner.at(ai)->id;
         r.steps.push_back({static_cast<std::uint8_t>(a.kind), proc_of(a.kind), static_cast<std::uint32_t>(id.node),
-                           a.tile.operand.empty() ? R::kNone32 : tile(a.tile), static_cast<std::uint32_t>(a.line)});
+                           a.tile.operand.empty() ? R::kNone32 : tile(a.tile), line_of.count(ai) ? line_of.at(ai) : 0u});
     }
 
     // The join: each event to the first step not yet joined that its kind, place and tile name.

@@ -28,6 +28,9 @@
 :root {
   --bg: #f3f5f7; --panel: #ffffff; --ink: #17212b; --muted: #5b6875; --line: #d5dce3; --soft: #e9edf1;
   --accent: #1f5fa8; --accent-soft: #dce8f6; --bad: #b3261e; --bad-soft: #fbe3e1;
+  --die: #eceef0; --k-array: #f7f8f9; --k-compute: #e6e2da; --k-l3: #dfe3e8; --k-mem: #f0f2f4; --k-move: #d6e4f5;
+  --k-noc: #e9dff3; --k-ctl: #f3e8d6; --k-periph: #e3e5e8; --k-cpu: #dcdfe9;
+  --n-noc: #2a78d6; --n-ring: #0e8f9a; --n-credit: #c2255c; --n-noc_request: #2a78d6; --n-noc_response: #1f9e74;
   --op-0: #1d7f86; --op-1: #b4691b; --op-2: #7b4bb0; --op-3: #a63d57;
   --font-body: system-ui, -apple-system, "Segoe UI", "IBM Plex Sans", sans-serif;
   --font-mono: ui-monospace, "SFMono-Regular", "IBM Plex Mono", Menlo, Consolas, monospace;
@@ -37,12 +40,18 @@
   :root:not([data-theme="light"]) {
     --bg: #0f151b; --panel: #161e26; --ink: #e3e9ef; --muted: #93a1ae; --line: #2a3640; --soft: #1d2731;
     --accent: #6aa6e8; --accent-soft: #1d3247; --bad: #f2867c; --bad-soft: #3a1f1d;
+    --die: #202327; --k-array: #1d2023; --k-compute: #322e28; --k-l3: #2a3038; --k-mem: #24282d; --k-move: #233246;
+    --k-noc: #2e2838; --k-ctl: #352d22; --k-periph: #2a2d33; --k-cpu: #282c38;
+    --n-noc: #5a9de8; --n-ring: #3bc9db; --n-credit: #f06595; --n-noc_request: #5a9de8; --n-noc_response: #3cc596;
     --op-0: #4fb8bf; --op-1: #e3a052; --op-2: #ab86de; --op-3: #dd7893; color-scheme: dark;
   }
 }
 :root[data-theme="dark"] {
   --bg: #0f151b; --panel: #161e26; --ink: #e3e9ef; --muted: #93a1ae; --line: #2a3640; --soft: #1d2731;
   --accent: #6aa6e8; --accent-soft: #1d3247; --bad: #f2867c; --bad-soft: #3a1f1d;
+  --die: #202327; --k-array: #1d2023; --k-compute: #322e28; --k-l3: #2a3038; --k-mem: #24282d; --k-move: #233246;
+  --k-noc: #2e2838; --k-ctl: #352d22; --k-periph: #2a2d33; --k-cpu: #282c38;
+  --n-noc: #5a9de8; --n-ring: #3bc9db; --n-credit: #f06595; --n-noc_request: #5a9de8; --n-noc_response: #3cc596;
   --op-0: #4fb8bf; --op-1: #e3a052; --op-2: #ab86de; --op-3: #dd7893; color-scheme: dark;
 }
 * { box-sizing: border-box; }
@@ -188,6 +197,22 @@ canvas.heat { width: 100%; max-width: 320px; aspect-ratio: 1; display: block; ma
 .scale .bar { flex: none; width: 200px; max-width: calc(100% - 18ch - 12px); height: 8px; border-radius: 2px; border: 1px solid var(--line); }
 footer { font-size: 0.8rem; color: var(--muted); display: grid; gap: 4px; }
 footer ul { margin: 0; padding-left: 18px; }
+/* Level 2 (a .dflow 7 record): program | the die | inspector, under the same transport idea. */
+#l2view .l2main { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(0, 2fr) minmax(280px, 1fr); gap: 14px; align-items: start; }
+@media (max-width: 1100px) { #l2view .l2main { grid-template-columns: minmax(0, 1fr); } }
+#l2view .l2src { font: 12px/1.5 var(--font-mono); white-space: pre; overflow: auto; max-height: 70vh; }
+#l2view .l2src .ln { display: block; padding: 0 6px; cursor: pointer; }
+#l2view .l2src .ln.cur { background: var(--accent-soft); outline: 1px solid var(--accent); }
+#l2view .l2src .ln.done { color: var(--muted); }
+#l2die { display: block; width: 100%; height: 420px; }
+#l2die .blk { stroke: var(--line); stroke-width: 0.5px; vector-effect: non-scaling-stroke; }
+#l2die .blk.lit { stroke: var(--accent); stroke-width: 2.5px; }
+#l2die .net path { stroke-width: 1.2px; vector-effect: non-scaling-stroke; }
+#l2die .lbl { fill: var(--muted); font-family: var(--font-body); pointer-events: none; }
+#l2view table { border-collapse: collapse; width: 100%; font-size: 0.82rem; }
+#l2view th, #l2view td { text-align: left; padding: 2px 6px; border-bottom: 1px solid var(--soft); }
+#l2view td.num { text-align: right; font-variant-numeric: tabular-nums; }
+#l2view a { color: var(--accent); }
 </style>
 </head>
 <body>
@@ -316,7 +341,44 @@ footer ul { margin: 0; padding-left: 18px; }
   </div>
 </div>
 
+<div id="l2view" class="wrap" hidden>
+  <section class="panel transport" aria-label="Navigation (level 2)">
+    <div class="controls">
+      <button id="l2first" title="First step (Home)">|&lt;</button>
+      <button id="l2back" title="Step back (Left arrow)">&lt; step</button>
+      <button id="l2fwd" title="Step forward (Right arrow)">step &gt;</button>
+      <button id="l2last" title="Last step (End)">&gt;|</button>
+      <span class="sep"></span>
+      <span class="mono">step <b id="l2pos" class="num"></b> of <span id="l2total" class="num"></span></span>
+      <span class="sep"></span>
+      <span class="group"><label for="l2kind">run to next</label><select id="l2kind"></select><button id="l2nextkind">go</button></span>
+    </div>
+    <input id="l2scrub" type="range" min="0" value="0" aria-label="Step">
+  </section>
+  <div class="l2main">
+    <section class="panel" aria-label="Program">
+      <h2>The dcsp program, at this step</h2>
+      <div class="l2src" id="l2src" title="Click an action's line to go to its step"></div>
+    </section>
+    <section class="panel" aria-label="Machine">
+      <h2>The machine: this step's transactions lit</h2>
+      <svg id="l2die" role="img" aria-label="the die, with the step's blocks lit"></svg>
+      <p class="note" id="l2dienote"></p>
+      <h2>Residency after this step</h2>
+      <div id="l2res"></div>
+    </section>
+    <section class="panel insp" aria-label="Inspector">
+      <h2>This step</h2>
+      <dl class="kv" id="l2kv"></dl>
+      <h2>Its transactions</h2>
+      <div id="l2ev"></div>
+    </section>
+  </div>
+</div>
+
 <!--DFLOW_EMBED-->
+<script src="level2.js"></script>
+<script src="../common/floorplan.js"></script>
 
 <!-- The data layer: decoding and reading the record. No DOM, so test_viewer.py runs it in Node. -->
 <script id="dflow-core">
@@ -956,7 +1018,16 @@ globalThis.DflowCore = (() => {
 
   function fail(msg) { const e = $("error"); e.textContent = msg; e.hidden = false; }
 
+  // A level-2 record replaces a level-1 one: its playback stops (play() with a timer running clears
+  // it), and its viewer and keys end.
+  function endLevel1() {
+    if (timer) play();
+    R = null;
+  }
   function load(files) {
+    let version = null;
+    try { version = JSON.parse(files["manifest.json"]).version; } catch (e) { /* parse() says why */ }
+    if (version === 7) return loadLevel2(files);
     try {
       R = C.parse(files);
     } catch (e) {
@@ -966,6 +1037,8 @@ globalThis.DflowCore = (() => {
     $("error").hidden = true;
     $("loader").hidden = !!window.DFLOW_EMBED;
     $("viewer").hidden = false;
+    $("l2view").hidden = true;   // a level-2 record shown before this one: its panel and keys end
+    L2.R = null;
     setup();
     let start = 0;                            // open where L3 first fills: the most telling frame
     for (let s = 0; s < R.n; s++) if (R.steps.held_l3[s] === R.cap) { start = s; break; }
@@ -1552,6 +1625,7 @@ globalThis.DflowCore = (() => {
       else if (f.name.endsWith(".bin")) files[f.name] = await f.arrayBuffer();
     }
     if (!files["manifest.json"]) { fail("That folder has no manifest.json: choose a .dflow bundle folder."); return; }
+    servedBase = null;   // a picked folder is not the served run: no die or run links from it
     load(files);
   };
 
@@ -1580,6 +1654,7 @@ globalThis.DflowCore = (() => {
       };
       walk(JSON.parse(files["manifest.json"]));
       for (const n of names) files[n] = await get(n);
+      servedBase = base;
       load(files);
     } catch (e) { fail("Cannot read the bundle at " + base.pathname + ": " + e.message); return; }
     const lv = document.createElement("script");   // ../common/live.js, only when served
@@ -1588,6 +1663,116 @@ globalThis.DflowCore = (() => {
     document.head.appendChild(lv);
   }
   const served = new URLSearchParams(location.search).get("bundle");
+  let servedBase = null;   // the served bundle's URL: a machine run's structure record is beside it
+
+  // ---- level 2: a .dflow 7 record (level2.js; docs/plans/domain-flow-level2-and-machine-runs.md) ----
+  const L2 = { R: null, s: 0, rec: null, run: null, gen: 0 };
+  async function loadLevel2(files) {
+    const LV = window.Level2, FP = window.Floorplan, gen = ++L2.gen, base = servedBase;
+    let R2;
+    try { R2 = LV.parse(files); } catch (e) { fail("Cannot read this level-2 record: " + e.message); return; }
+    // This record's own machine context only: an earlier one's die and run never carry over.
+    L2.R = R2; L2.rec = null; L2.run = null; L2.s = 0;
+    // A level-1 record's notices and chips describe it, not this one.
+    for (const id of ["cutnote", "refusal", "lbnote", "lt1chip"]) $(id).hidden = true;
+    endLevel1();
+    $("error").hidden = true;
+    $("loader").hidden = !!window.DFLOW_EMBED;
+    $("viewer").hidden = true;
+    $("l2view").hidden = false;
+    const R = L2.R;
+    $("levelchip").textContent = (R.level || "level 2") + " · a dcsp program; the axis is L-B's order of its actions";
+    $("meta").textContent = (R.m.program && R.m.program.name ? "program " + R.m.program.name + " · " : "") + R.n + " steps · " +
+      R.events.rows + " transactions" + (R.producer ? " · " + R.producer : "");
+    $("l2total").textContent = String(R.n - 1);
+    $("l2scrub").max = String(Math.max(0, R.n - 1));
+    $("l2kind").innerHTML = R.stepKinds.map(k => "<option>" + esc(k) + "</option>").join("");
+    // A machine run's structure record sits beside its .dflow (run directory/dflow/): the die.
+    if (base && /\/dflow\/$/.test(base.pathname)) {
+      const dir = new URL("../", base);
+      const m = /^\/files\/(.+)\/$/.exec(dir.pathname);
+      if (m) L2.run = decodeURIComponent(m[1]);
+      try {
+        const r = await fetch(new URL("structure.json", dir).href, { cache: "no-store" });
+        const rec = r.ok ? await r.json() : null;
+        if (gen !== L2.gen) return;   // a newer record was loaded meanwhile: this structure is not its
+        if (rec && FP && !FP.refuse(rec) && FP.placed(rec)) L2.rec = rec;
+      } catch (e) { /* no die: the residency and the transactions still show */ }
+    }
+    if (gen !== L2.gen) return;
+    $("l2dienote").textContent = L2.rec ? "" : "No floorplan: open a machine run's .dflow from the debug server to see the die (its structure record is beside it).";
+    $("l2die").toggleAttribute("hidden", !L2.rec);   // an <svg>: no .hidden property, only the attribute
+    if (!L2.rec) $("l2die").innerHTML = "";   // and nothing of an earlier record's die inside it
+    if (R.n === 0) {   // a record with no steps: nothing to step through, said so
+      $("l2pos").textContent = "–";
+      $("l2src").innerHTML = R.lines.map(t => '<span class="ln">' + esc(t || " ") + "</span>").join("");
+      $("l2die").innerHTML = ""; $("l2res").innerHTML = ""; $("l2ev").innerHTML = "";
+      $("l2kv").innerHTML = "<dt>steps</dt><dd>none: this record has no actions to show</dd>";
+      return;
+    }
+    goL2(0);
+  }
+  function goL2(s) {
+    const R = L2.R, LV = window.Level2, FP = window.Floorplan;
+    if (!R || R.n === 0) return;
+    s = Math.max(0, Math.min(R.n - 1, s));
+    L2.s = s;
+    $("l2pos").textContent = String(s);
+    $("l2scrub").value = String(s);
+    const st = LV.step(R, s);
+    // The program: every line, the step's lit, the lines of steps already taken greyed.
+    const done = new Set();
+    for (let k = 0; k < s; k++) done.add(R.steps.line[k]);
+    $("l2src").innerHTML = R.lines.map((t, i) => '<span class="ln' + (i + 1 === st.line ? " cur" : done.has(i + 1) ? " done" : "") +
+      '" data-line="' + (i + 1) + '">' + esc(t || " ") + "</span>").join("");
+    const cur = $("l2src").querySelector(".ln.cur");
+    if (cur) cur.scrollIntoView({ block: "nearest" });
+    // The die: the step's transactions' blocks lit.
+    if (L2.rec) {
+      const lit = new Set(LV.placedLit(R, s, L2.rec)), { W, H } = FP.dieSize(L2.rec), svg = $("l2die");
+      const view = FP.fit(W, H);
+      svg.setAttribute("viewBox", view.x + " " + view.y + " " + view.w + " " + view.h);
+      const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+      svg.innerHTML = FP.svg(L2.rec, { view, W, H, css, mmPerPx: view.w / Math.max(1, svg.clientWidth || 600),
+        layers: FP.layers(L2.rec, 0.5),
+        fill: b => lit.has(b.id) ? css("--accent") : undefined, cls: b => lit.has(b.id) ? "lit" : "" });
+    }
+    // Residency after the step, per node.
+    const res = LV.residency(R, s), rows = LV.residencyRows(res);
+    $("l2res").innerHTML = (rows.length ? "<table><tr><th>slots</th><th>held (reads to go)</th></tr>" + rows.map(r => "<tr><td class=\"mono\">" +
+      esc(r.pool + "[" + r.node + "]") + "</td><td>" + r.slots.map(x => '<span class="mono">' + x.slot + "</span> " + esc(x.tile || "?") +
+      " (" + (x.held ? "held" : x.left) + ")").join(" · ") + "</td></tr>").join("") + "</table>" : '<p class="note">Nothing held in L3 or L2.</p>') +
+      (res.problems.length ? '<div class="banner bad">' + res.problems.map(p => "step " + p.step + " " + esc(p.what)).join("<br>") + "</div>" : "");
+    // The inspector.
+    const kv = [["step", s + " of " + (R.n - 1)], ["action", st.kind], ["node", st.node], ["tile", st.tile || "—"], ["line", st.line + ": " + st.text]];
+    $("l2kv").innerHTML = kv.map(([k, v]) => "<dt>" + esc(k) + "</dt><dd>" + esc(String(v)) + "</dd>").join("");
+    const ns = t => (t / 1000).toFixed(1);
+    const link = e => L2.run !== null ? ' <a href="/view/machine/index.html?run=' + encodeURIComponent(L2.run).replace(/%2F/g, "/") +
+      "&event=" + e.id + '" title="Open the Machine view at this transaction">machine view</a>' : "";
+    $("l2ev").innerHTML = st.events.length ? "<table><tr><th>kind</th><th>lane</th><th>ns</th><th></th></tr>" + st.events.map(e =>
+      "<tr><td>" + esc(e.kind) + '</td><td class="mono">' + esc((e.lane || "").split("/").slice(1).join("/")) + '</td><td class="num">' +
+      ns(e.t0) + "–" + ns(e.t1) + "</td><td>" + link(e) + "</td></tr>").join("") + "</table>"
+      : '<p class="note">No transaction carries this step out at this level (a level without events, or a push into a DMA engine, which its store\'s DMA carries).</p>';
+  }
+  $("l2first").onclick = () => goL2(0);
+  $("l2back").onclick = () => goL2(L2.s - 1);
+  $("l2fwd").onclick = () => goL2(L2.s + 1);
+  $("l2last").onclick = () => goL2(L2.R ? L2.R.n - 1 : 0);
+  $("l2scrub").oninput = e => goL2(+e.target.value);
+  $("l2nextkind").onclick = () => { const x = window.Level2.nextOfKind(L2.R, L2.s, $("l2kind").value); if (x >= 0) goL2(x); };
+  $("l2src").addEventListener("click", e => {
+    const ln = e.target.closest(".ln");
+    if (!ln || !L2.R) return;
+    const line = +ln.dataset.line;
+    for (let k = 1; k <= L2.R.n; k++) { const x = (L2.s + k) % L2.R.n; if (L2.R.steps.line[x] === line) { goL2(x); return; } }
+  });
+  addEventListener("keydown", e => {
+    if (!L2.R || $("l2view").hidden || e.target.matches("input, select, textarea")) return;
+    if (e.key === "ArrowRight") { e.preventDefault(); goL2(L2.s + 1); }
+    else if (e.key === "ArrowLeft") { e.preventDefault(); goL2(L2.s - 1); }
+    else if (e.key === "Home") goL2(0);
+    else if (e.key === "End") goL2(L2.R.n - 1);
+  });
 
   // An embedded bundle (pack.py) loads itself.
   if (window.DFLOW_EMBED) {
@@ -1596,6 +1781,8 @@ globalThis.DflowCore = (() => {
     for (const [name, data] of Object.entries(E.bins)) files[name] = b64(data);
     load(files);
   } else if (served) openServed(served);
+  // As the file picker loads a bundle, for tests: its files, and the URL it was served from (or none).
+  window.DflowLoad = (files, base) => { servedBase = base ? new URL(base, location.href) : null; load(files); };
 })();
 </script>
 </body>

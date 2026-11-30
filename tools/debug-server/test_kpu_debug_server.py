@@ -53,8 +53,9 @@ class ServerTest(unittest.TestCase):
         (root / "bare.mflow").mkdir()
         (root / "bare.mflow" / "manifest.json").write_text(json.dumps(MANIFEST))
         (root / "dram.json").write_text('[{"ph": "X", "name": "ACTIVATE", "cat": "LPDDR5_BANK"}]')
-        # kpu-run --dflow's bundles: version 6 (the domain-flow viewer's) and a level-2 version 7.
-        for name, v in (("lb.dflow", 6), ("machine.dflow", 7)):
+        # kpu-run --dflow's bundles: version 6, a level-2 version 7 (both the domain-flow viewer's), and
+        # a version it does not read.
+        for name, v in (("lb.dflow", 6), ("machine.dflow", 7), ("future.dflow", 8)):
             (root / name).mkdir()
             (root / name / "manifest.json").write_text(json.dumps({"format": "kpu-dflow", "version": v, "tables": {}}))
         (root / "notes.json").write_text('{"just": "data"}')
@@ -138,8 +139,9 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(runs["lb.dflow"]["kind"], "dflow")
         self.assertEqual(runs["lb.dflow"]["artifacts"][0]["views"],
                          [{"viewer": "domainflow", "href": "/view/domainflow/index.html?bundle=/files/lb.dflow/"}])
-        self.assertEqual(runs["machine.dflow"]["kind"], "dflow7")
-        self.assertEqual(runs["machine.dflow"]["artifacts"][0]["views"], [])   # level 2: not yet
+        self.assertEqual(runs["machine.dflow"]["kind"], "dflow")   # level 2 (domain-flow step 2)
+        self.assertEqual([v["viewer"] for v in runs["machine.dflow"]["artifacts"][0]["views"]], ["domainflow"])
+        self.assertEqual((runs["future.dflow"]["kind"], runs["future.dflow"]["artifacts"][0]["views"]), ("dflow?", []))
 
     def test_symlinks_are_not_followed_into_runs(self):
         if not self.symlink:

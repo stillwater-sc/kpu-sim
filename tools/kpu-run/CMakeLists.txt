@@ -468,8 +468,13 @@ if(KPU_BUILD_TESTS)
         add_test(NAME kpu_run_dcsp_p4_machine_view
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/machine/test_viewer.py
                     ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p4)
+        # The domain-flow debugger at level 2 on it: a parsed program, whose steps' lines must number
+        # the record's own text, not the source file's (domain-flow-level2-and-machine-runs.md step 2).
+        add_test(NAME kpu_run_dcsp_p4_domainflow
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/domainflow/test_level2.py
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p4)
         set_tests_properties(kpu_run_dcsp_p4_run_dir_check kpu_run_dcsp_p4_dflow_check kpu_run_dcsp_p4_served
-                             kpu_run_dcsp_p4_machine_view PROPERTIES LABELS "program;driver;cycle;dmm"
+                             kpu_run_dcsp_p4_machine_view kpu_run_dcsp_p4_domainflow PROPERTIES LABELS "program;driver;cycle;dmm"
                              FIXTURES_REQUIRED dcsp_p4_run_dir)
     endif()
 
