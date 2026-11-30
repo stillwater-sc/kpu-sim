@@ -365,6 +365,61 @@ class MapLensTest(unittest.TestCase):
         self.assertEqual(got[2]["key"], None)      # it owns nothing: no row by layer
         self.assertEqual(got[3]["key"], None)
 
+    def test_the_lens_opens_an_owner_s_own_row(self):
+        # #690's review: stepping to a transaction on a block with children opened only its ancestors;
+        # the block's row stayed a folded strip, and the transaction was not drawn.
+        got = node("const T = M.tree(D);\n" + out(
+            "[M.revealKeys(T, 'm/c/bm[2]', 'place', { own: true, links: true }),"
+            " M.revealKeys(T, 'm/c/bm[2]', 'place', { own: true }),"
+            " M.revealKeys(T, 'm/c/s', 'place', { own: true }),"
+            " M.rowsByPlace(T, new Set(['m/die', 'm/c', 'm/c/bm[2]']), { links: true }).some(r => r.key === 'm/c/bm[2]#self')]"), TREE)
+        self.assertEqual(got[0], {"open": ["m/c", "m/die", "m/c/bm[2]"], "key": "m/c/bm[2]#self"})
+        self.assertEqual(got[1], {"open": ["m/c", "m/die"], "key": "m/c/bm[2]"})   # links hidden: a leaf
+        self.assertEqual(got[2], {"open": ["m/c", "m/die"], "key": "m/c/s"})       # a leaf: its row
+        self.assertTrue(got[3])
+
+    def test_a_block_under_an_absent_parent_is_revealed(self):
+        # #690's review: the ancestor walk read .parent of undefined at a parent the tree lacks.
+        got = node(out("M.revealKeys(M.tree({ blocks: [{ id: 'd/c', parent: 'd' }, { id: 'd/c/x', parent: 'd/c', resources: ['x'] }] }),"
+                       " 'd/c/x', 'place')"))
+        self.assertEqual(got, {"open": ["d/c"], "key": "d/c/x"})
+
+    def test_the_map_asks_for_the_card_s_bins(self):
+        # #690's review: the map asked for 256 bins and the card for cardBins; on a partial window of
+        # a long run they took different levels, covered different whole bins, and could disagree.
+        page = PAGE.read_text(encoding="utf-8")
+        reqs = re.findall(r'api\("(xue|totals)", \{[^}]*\}', page)
+        self.assertIn("totals", reqs)
+        for m in re.finditer(r'api\("totals", \{[^}]*\}', page):
+            self.assertIn("bins: M.cardBins(w, S.T.bin_ps)", m.group(0))
+        # And the server picks the same level for the same bins (cardBins over a long run's window).
+        def level(t0, t1, want, bin_ps=100, levels=10):
+            for k in range(levels - 1, -1, -1):
+                w = bin_ps << k
+                if (t1 + w - 1) // w - t0 // w >= want:
+                    return k
+            return 0
+        t0, t1 = 100, 60100
+        bins = node(out("M.cardBins([%d, %d], 100)" % (t0, t1)))
+        self.assertEqual(level(t0, t1, bins), 0)       # the card's level: exact to the base bin
+        self.assertGreater(level(t0, t1, 256), 0)      # what 256 bins took: coarser, widened past the window
+
+    def test_stall_names_reach_the_page_escaped(self):
+        # #690's review (Major): a stall name from the record went into the map's SVG unescaped.
+        page = PAGE.read_text(encoding="utf-8")
+        uses = re.findall(r"(.{0,12})statLabel\(\)", page)
+        self.assertTrue(uses)
+        for before in uses:
+            self.assertTrue(before.endswith(("svgEsc(", "esc(")) or before.endswith("function "), before)
+        # Every stall name the page writes into markup goes through esc().
+        for m in re.finditer(r"S\.T\.stalls\[[^\]]+\]", page):
+            line = page[page.rfind("\n", 0, m.start()) + 1:page.find("\n", m.end())]
+            if "innerHTML" in line or "'<" in line or '"<' in line:
+                self.assertTrue("esc(" in line or "seg(" in line, line)
+        # seg() writes its title argument escaped.
+        seg = re.search(r"const seg = .*", page).group(0)
+        self.assertIn("esc(t)", seg)
+
     def test_a_drilled_block_is_a_row_in_the_timeline(self):
         # The map's click selects the block in the timeline: after revealKeys, its row exists.
         got = node("const T = M.tree(D), r = [];\n"
@@ -553,6 +608,18 @@ class RunTest(unittest.TestCase):
             view, mine = self.card({"id": b["id"], "self": False, "kids": True}, 0, end)
             got = node(out("M.statValue(D, 'U')"), tot["blocks"][b["id"]]["components"])
             self.assertAlmostEqual(got, view["laws"]["U"], msg=b["id"])
+
+    def test_the_map_and_the_card_agree_on_a_partial_window(self):
+        # The map's /totals and the card's /xue, both with cardBins, cover the same whole bins. (P4
+        # has only 346 base bins, so 256 bins also lands on level 0 here: the page's request is
+        # checked by MapLensTest.test_the_map_asks_for_the_card_s_bins.)
+        end = self.tree["end_ps"] + 1
+        for t0, t1 in ((100, end - 100), (3800, 4200), (end // 3, end // 3 + 9000)):
+            bins = node(out("M.cardBins([%d, %d], %d)" % (t0, t1, self.tree["bin_ps"])))
+            tot = self.get("totals", t0=t0, t1=t1, bins=bins)
+            for b in [b for b in self.tree["blocks"] if b["components"]][:25]:
+                view, _ = self.card({"id": b["id"], "self": False, "kids": True}, t0, t1)
+                self.assertEqual(tot["blocks"][b["id"]]["components"], [view["counts"][c] for c in COUNTS], (b["id"], t0, t1))
 
     def test_the_lens_lights_exactly_the_chain_the_record_gives(self):
         evs = self.get("events", limit=100000)["events"]

@@ -504,12 +504,14 @@ $("card").addEventListener("click", ev => {
 });
 
 // Select a block in the timeline: open its ancestors (by place) or its layer, and scroll to it.
-function reveal(id) {
+// opts.own: select the block's own row (its transactions), as the lens does; otherwise its row.
+function reveal(id, own) {
   if (!S.T.byId.has(id)) return;
-  let k = M.revealKeys(S.T, id, S.order);
+  const opts = { own: !!own, links: S.links };
+  let k = M.revealKeys(S.T, id, S.order, opts);
   if (k.key === null) {   // no row by layer (it owns no resources): show it by place
     S.order = "place"; $("order").value = "place";
-    k = M.revealKeys(S.T, id, "place");
+    k = M.revealKeys(S.T, id, "place", opts);
   }
   for (const o of k.open) S.open.add(o);
   S.sel = k.key;
@@ -616,7 +618,8 @@ async function drawMap() {
   const n = ++mapN, w = S.w.slice(), svg = $("map");
   const W = svg.clientWidth || 600, H = svg.clientHeight || 300;
   let tot;
-  try { tot = await api("totals", { t0: w[0], t1: w[1], bins: 256 }); }
+  // The card's bins: the map and the card then cover the same whole bins, and agree.
+  try { tot = await api("totals", { t0: w[0], t1: w[1], bins: M.cardBins(w, S.T.bin_ps) }); }
   catch (e) { if (e !== M.STALE) say(e.message, true); return; }
   if (n !== mapN) return;
   const vals = new Map();
@@ -647,7 +650,7 @@ async function drawMap() {
     const cls = "blk" + (id === selId ? " sel" : "") + (onPath.has(id) ? " onpath" : "");
     out += '<rect class="' + cls + '" data-id="' + svgEsc(id) + '" x="' + r[0].toFixed(1) + '" y="' + r[1].toFixed(1) + '" width="' +
       Math.max(0.5, r[2]).toFixed(1) + '" height="' + Math.max(0.5, r[3]).toFixed(1) + '" fill="' + fill + '"><title>' +
-      svgEsc(id) + "\n" + svgEsc(b.kind || "") + "\n" + statLabel() + ": " + (v === null || v === undefined ? "nothing counted" : fmtStat(v)) +
+      svgEsc(id) + "\n" + svgEsc(b.kind || "") + "\n" + svgEsc(statLabel()) + ": " + (v === null || v === undefined ? "nothing counted" : fmtStat(v)) +
       "</title></rect>";
     if (r[2] > 60 && r[3] > 14 && T_depth(id) <= 2) anchors.push([r[0] + 3, r[1] + 11, b.label || id.split("/").pop()]);
   }
@@ -754,7 +757,7 @@ function stepLens(i) {
   if (!S.lens || i < 0 || i >= S.lens.chain.length) return;
   S.lens.i = i;
   const e = S.lens.chain[i];
-  if (S.T.byId.has(e.lane)) reveal(e.lane);
+  if (S.T.byId.has(e.lane)) reveal(e.lane, true);   // its own row, which draws the transaction
   setWindow(M.focusWindow(e, S.T.end_ps + 1, S.minSpan));
   lensPanel();
   drawMap();

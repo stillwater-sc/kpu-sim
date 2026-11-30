@@ -426,9 +426,14 @@ function childTable(T, id, countsOf, key, opts) {
 
 // ---------------------------------------------------------------------- selecting a block
 // What the timeline opens to show block `id`, and the row it selects: { open: [keys], key }. By
-// place: its ancestors. By layer: its kind's layer, when the block owns resources (it has a member
-// row); a block that owns none has no row by layer, and `key` is null (the page shows it by place).
-function revealKeys(T, id, order) {
+// place: its ancestors (up to the first the tree lacks: a block whose parent is absent is a root).
+// By layer: its kind's layer, when the block owns resources (it has a member row); a block that owns
+// none has no row by layer, and `key` is null (the page shows it by place).
+//
+// opts.own (the lens stepping to a transaction on the block's lane): by place, a block that owns
+// resources and has children shown is opened too, and its own row ("<id>#self") selected, the row
+// that draws its transactions. opts.links: whether links are shown (they count as children).
+function revealKeys(T, id, order, opts) {
   const b = T.byId.get(id);
   if (!b) return { open: [], key: null };
   if (order === "layer") {
@@ -436,7 +441,12 @@ function revealKeys(T, id, order) {
     return { open: ["layer:" + b.kind], key: "layer:" + b.kind + "/" + id };
   }
   const open = [];
-  for (let p = b.parent; p != null; p = T.byId.get(p).parent) open.push(p);
+  for (let p = b.parent; p != null && T.byId.has(p); p = T.byId.get(p).parent) open.push(p);
+  const links = !!(opts && opts.links);
+  if (opts && opts.own && owns(T, id) && shownKids(T, id, links).some(k => live(T).has(k))) {
+    open.push(id);
+    return { open, key: id + "#self" };
+  }
   return { open, key: id };
 }
 
