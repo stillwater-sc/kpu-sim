@@ -49,8 +49,8 @@ function tree(resp) {
   }
   const roots = [];
   for (const b of resp.blocks) {
-    if (b.parent == null) roots.push(b.id);
-    else if (!byId.has(b.parent)) throw new Error(b.id + "'s parent " + b.parent + " is not a block");
+    // A parent the response does not hold makes a root, as the server's tree() does.
+    if (b.parent == null || !byId.has(b.parent)) roots.push(b.id);
     else kids.get(b.parent).push(b.id);
   }
   const depth = new Map(), order = [];
@@ -170,6 +170,14 @@ function total(resp, part) {
   return o;
 }
 
+// What a children table measures a child by, from its /xue response: its components' counts, or a
+// link-only child's links' counts (when links are shown), or null when it counted nothing.
+function childCounts(resp) {
+  if (resp.n_components) return total(resp, "components");
+  if (resp.n_links) return total(resp, "links");
+  return null;
+}
+
 // The summed counts of several: a layer's members, or several windows.
 function add(...xs) {
   const o = zero();
@@ -258,22 +266,35 @@ function ticks(t0, t1, period, target) {
 function binsFor(width) { return Math.max(1, Math.min(100000, Math.floor(width / 2))); }
 
 // The bins the card asks for, to sum: enough that the server's widening of the window to whole bins
-// is at most two of them. A window of at most CARD_BINS base bins is exact (level 0); a wider one is
-// covered to within 2 / CARD_BINS of its span. (One bin would be the coarsest level whose single bin
-// holds the window: the whole run, for a narrow window.)
+// is at most two of them. The server takes the coarsest level giving at least that many bins over
+// the window, and a window straddles up to two partial bins at its ends: so a window of at most
+// CARD_BINS base bins asks for its base bins plus two, which only level 0 can give (exact to the
+// base bin), and a wider one is covered to within 2 / CARD_BINS of its span. (Asking for its base
+// bins alone, a narrow window straddling a boundary, [3800, 4200) in 1000 ps bins, asked for one
+// bin, and the coarsest level's one bin is the whole run.)
 const CARD_BINS = 4096;
-function cardBins(w, bin_ps) { return Math.max(1, Math.min(CARD_BINS, Math.ceil((w[1] - w[0]) / bin_ps))); }
+function cardBins(w, bin_ps) {
+  const base = Math.ceil((w[1] - w[0]) / bin_ps);
+  return Math.max(1, base > CARD_BINS ? CARD_BINS : base + 2);
+}
 
 // Whether a row draws its state runs and transactions rather than its rolled-up strip: a row of one
 // block's own resources (not a layer, not a folded subtree), in a window narrow enough, of a run that
 // recorded state runs or transactions. A run with neither draws the strip at every zoom.
 //
 // A link's row keeps its strip: the state runs are components' only, so its detail would be blank.
+//
+// A run whose state runs cover only part of it (the recorder's window, tree's states_span) draws the
+// strip for a window reaching outside that part: the strip has its counts, the state runs don't.
 function drawsDetail(row, w, T, maxBins) {
   const b = row.id != null && T.byId ? T.byId.get(row.id) : null;
   if (b && b.kind === "link") return false;
-  return !row.members && (!row.kids || !!row.self) && detailed(w, T.bin_ps, maxBins) &&
-         !!(T.resp.has_states || T.resp.has_events);
+  if (row.members || (row.kids && !row.self) || !detailed(w, T.bin_ps, maxBins)) return false;
+  if (T.resp.has_states) {
+    const sp = T.resp.states_span;
+    return !Array.isArray(sp) || (w[0] >= sp[0] && w[1] <= sp[1]);
+  }
+  return !!T.resp.has_events;
 }
 
 // The page's requests: at most `limit` in flight, in order. A request made `droppable` belongs to
@@ -560,7 +581,7 @@ function focusWindow(e, end, min) {
 }
 
 const Machine = { COUNTS, STALLS, LAYERS, tree, live, rowsByPlace, rowsByLayer, layers, queries, natural, shortId,
-                  zero, total, add, addSeries, laws, dominant, strip, axis, clampWindow, zoom, pan, ticks, binsFor,
+                  zero, total, childCounts, add, addSeries, laws, dominant, strip, axis, clampWindow, zoom, pan, ticks, binsFor,
                   CARD_BINS, cardBins, covered, detailed, drawsDetail, laneLayout, STALE, requests, stateRects, packLanes, histogram, childTable,
                   revealKeys, mapStats, statValue, isShare, ramp, rectOf, mapBlocks, fit, treemap, ROLES, lensChain,
                   lensPath, focusWindow };

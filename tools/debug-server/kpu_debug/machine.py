@@ -255,7 +255,10 @@ class MachineRun:
                 for i in range(lo, hi):
                     if cols["to_ps"][i] < cols["from_ps"][i] or (i + 1 < hi and cols["to_ps"][i] > cols["from_ps"][i + 1]):
                         raise Unreadable(f"{d} states: resource {r}'s run {i} is reversed or overlaps the next")
-            self.states_recorded = [m.get("states_from_ps"), m.get("states_to_ps")]
+            rec = [m.get("states_from_ps", 0), m.get("states_to_ps", 0)]
+            if not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in rec):
+                raise Unreadable(f"{d}: states_from_ps and states_to_ps must be integers >= 0")
+            self.states_recorded = rec
 
     def _index(self, cols, n, what, key="bin"):
         """Rows sorted by (resource, key), as the writer sorts them: each resource's [lo, hi)."""
@@ -388,7 +391,13 @@ class MachineRun:
             out.append({**b, "resources": [self.resources[r]["name"] for r in self.own[i]],
                         "components": self._sum(top, comps, 0, 1 << 62) if comps else None,
                         "links": self._sum(top, links, 0, 1 << 62) if links else None})
+        # The span the state runs cover, [from, to): a recorder bounded to a window writes only its
+        # runs; to = 0 means the run's end.
+        rec = None
+        if self.states is not None:
+            rec = [self.states_recorded[0], self.states_recorded[1] or self.end_ps + 1]
         return {"bin_ps": self.bin_ps, "end_ps": self.end_ps, "levels": len(self.levels), "stalls": self.stalls,
+                "states_span": rec,
                 "domains": self.domains, "counts": list(COUNTS), "has_states": self.states is not None,
                 "has_events": self.dflow is not None, "roots": [self.blocks[i]["id"] for i in self.roots],
                 "blocks": out}

@@ -241,6 +241,9 @@ class HandBuiltTest(unittest.TestCase):
         self.assertIsNone(by["d/y"]["links"])
         self.assertEqual(by["d/c/x/l"]["resources"], ["x.l"])
 
+    def test_the_tree_gives_the_span_the_state_runs_cover(self):
+        self.assertEqual(self.mrun.tree()["states_span"], [0, 400])   # to = 0: the run's end
+
     def test_the_series_is_dense_and_picks_the_coarsest_level_with_enough_bins(self):
         x = self.mrun.xue({"node": "d/c", "bins": "2"})            # 4 base bins: level 1 gives 2
         self.assertEqual((x["level"], x["bin_width_ps"], x["first_bin"]), (1, 200, 0))
@@ -366,6 +369,9 @@ MALFORMED = {
     "a backward state run": lambda d: patch_states(d, 1, to_ps=150),
     "a run.json that is not JSON": lambda d: (d / "run.json").write_text("{"),
     "a run.json that is a list": lambda d: (d / "run.json").write_text("[]"),
+    # #688's review: the recorded state span reaches the view, so it must be integers.
+    "a state span that is a string": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m.update(states_to_ps="9")),
+    "a negative state span": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m.update(states_from_ps=-1)),
 }
 
 
