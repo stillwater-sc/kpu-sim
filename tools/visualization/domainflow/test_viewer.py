@@ -622,6 +622,67 @@ class ViewerTest(unittest.TestCase):
                         "no timed version-6 bundle with an operand domain other than dense")
 
 
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:                                   # the browser check is optional
+    sync_playwright = None
+
+
+@unittest.skipIf(sync_playwright is None, "Playwright is not installed: the browser check is skipped")
+class ServedTest(unittest.TestCase):
+    """The debug server opens a .dflow bundle here, as ?bundle=<url> (the runs index's link)."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(HERE.parents[1] / "debug-server"))
+        from kpu_debug.server import make_server
+        import threading
+        cls.bundle = BUNDLES[0]
+        cls.srv = make_server(cls.bundle.parent, port=0, poll=3600)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
+        cls.pw = sync_playwright().start()
+        try:
+            cls.browser = cls.pw.chromium.launch()
+        except Exception as e:                        # Playwright without its browser
+            cls.pw.stop()
+            cls.srv.shutdown()
+            cls.srv.server_close()
+            raise unittest.SkipTest(f"Chromium is not installed for Playwright: {e}")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close()
+        cls.pw.stop()
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def visit(self, query):
+        page = self.browser.new_page(viewport={"width": 1400, "height": 900})
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(f"{self.base}/view/domainflow/index.html?{query}")
+        page.wait_for_timeout(800)
+        return page, errors
+
+    def test_a_served_bundle_opens_by_its_url(self):
+        m = json.loads((self.bundle / "manifest.json").read_text())
+        page, errors = self.visit("bundle=/files/" + self.bundle.name + "/")
+        self.assertTrue(page.is_hidden("#error"), page.inner_text("#error"))
+        self.assertEqual(int(page.get_attribute("#scrub", "max")) + 1, m["tables"]["steps"]["rows"])
+        self.assertEqual(errors, [])
+        page.close()
+
+    def test_another_origin_or_a_missing_bundle_is_refused(self):
+        page, _ = self.visit("bundle=http://example.com/x.dflow/")
+        self.assertIn("Not reading http://example.com", page.inner_text("#error"))
+        page.close()
+        page, errors = self.visit("bundle=/files/no-such.dflow/")
+        self.assertIn("manifest.json: HTTP 404", page.inner_text("#error"))
+        self.assertEqual(errors, [])
+        page.close()
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         print(__doc__)

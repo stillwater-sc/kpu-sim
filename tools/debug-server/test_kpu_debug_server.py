@@ -53,6 +53,10 @@ class ServerTest(unittest.TestCase):
         (root / "bare.mflow").mkdir()
         (root / "bare.mflow" / "manifest.json").write_text(json.dumps(MANIFEST))
         (root / "dram.json").write_text('[{"ph": "X", "name": "ACTIVATE", "cat": "LPDDR5_BANK"}]')
+        # kpu-run --dflow's bundles: version 6 (the domain-flow viewer's) and a level-2 version 7.
+        for name, v in (("lb.dflow", 6), ("machine.dflow", 7)):
+            (root / name).mkdir()
+            (root / name / "manifest.json").write_text(json.dumps({"format": "kpu-dflow", "version": v, "tables": {}}))
         (root / "notes.json").write_text('{"just": "data"}')
         # Markup in a manifest's field (portable: Windows forbids < and > in file names).
         hostile = root / "hostile"
@@ -130,6 +134,12 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(runs["dram.json"]["kind"], "trace")
         self.assertEqual(runs["dram.json"]["artifacts"][0]["views"], [])   # Perfetto only
         self.assertNotIn("notes.json", runs)
+        # A .dflow bundle is a run of its own; the versions the domain-flow viewer reads open in it.
+        self.assertEqual(runs["lb.dflow"]["kind"], "dflow")
+        self.assertEqual(runs["lb.dflow"]["artifacts"][0]["views"],
+                         [{"viewer": "domainflow", "href": "/view/domainflow/index.html?bundle=/files/lb.dflow/"}])
+        self.assertEqual(runs["machine.dflow"]["kind"], "dflow7")
+        self.assertEqual(runs["machine.dflow"]["artifacts"][0]["views"], [])   # level 2: not yet
 
     def test_symlinks_are_not_followed_into_runs(self):
         if not self.symlink:

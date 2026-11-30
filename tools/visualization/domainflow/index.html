@@ -15,7 +15,8 @@
 
   It READS, never executes: every residency, address, occupancy and loop index shown is a column of
   the record that the oracle's run wrote (§6 invariant 7). Open it and choose a bundle folder, or
-  embed a bundle with pack.py. Invariants are dflow_check.py's job, not this page's.
+  embed a bundle with pack.py; the debug server opens one as index.html?bundle=<url of the
+  bundle>. Invariants are dflow_check.py's job, not this page's.
 
   SPDX-License-Identifier: MIT
   Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -1554,13 +1555,47 @@ globalThis.DflowCore = (() => {
     load(files);
   };
 
+  // A bundle a server names (?bundle=<url of the bundle's directory>), from this page's own server
+  // only, so a link cannot point the page at another site: its manifest, then every table file the
+  // manifest names. On the debug server a bar offers a reload when the run is rewritten.
+  async function openServed(v) {
+    let base;
+    try { base = new URL(v.endsWith("/") ? v : v + "/", location.href); } catch (e) { fail("Not a URL: " + v); return; }
+    if (base.origin !== location.origin) { fail("Not reading " + base.origin + ": ?bundle= names a bundle on this page's server"); return; }
+    try {
+      const get = async (name, how) => {
+        const r = await fetch(new URL(name, base).href, { cache: "no-store" });
+        if (!r.ok) throw new Error(name + ": HTTP " + r.status);
+        return how === "text" ? r.text() : r.arrayBuffer();
+      };
+      const files = { "manifest.json": await get("manifest.json", "text") };
+      const names = new Set();
+      const walk = x => {
+        if (Array.isArray(x)) x.forEach(walk);
+        else if (x && typeof x === "object")
+          for (const [k, y] of Object.entries(x)) {
+            if (k === "file" && typeof y === "string" && /^[\w.-]+\.bin$/.test(y)) names.add(y);   // a file of the bundle, never a path
+            else walk(y);
+          }
+      };
+      walk(JSON.parse(files["manifest.json"]));
+      for (const n of names) files[n] = await get(n);
+      load(files);
+    } catch (e) { fail("Cannot read the bundle at " + base.pathname + ": " + e.message); return; }
+    const lv = document.createElement("script");   // ../common/live.js, only when served
+    lv.src = "../common/live.js";
+    lv.onload = () => { if (window.MflowLive) MflowLive.watch("bundle"); };
+    document.head.appendChild(lv);
+  }
+  const served = new URLSearchParams(location.search).get("bundle");
+
   // An embedded bundle (pack.py) loads itself.
   if (window.DFLOW_EMBED) {
     const E = window.DFLOW_EMBED, files = { "manifest.json": E.manifest };
     const b64 = s => { const bin = atob(s), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u.buffer; };
     for (const [name, data] of Object.entries(E.bins)) files[name] = b64(data);
     load(files);
-  }
+  } else if (served) openServed(served);
 })();
 </script>
 </body>
