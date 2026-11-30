@@ -1647,7 +1647,10 @@ def main(argv=None):
     # A version 7 record of a level-2 (dcsp) program has its own checks (dflow_level2_check.py,
     # docs/plans/dflow-v7-level2.md); a level-1 program's record stays at version 6 or below.
     argv = sys.argv[1:] if argv is None else argv
-    bundle = next((a for a in argv if not a.startswith("-")), None)
+    pre = argparse.ArgumentParser(add_help=False)   # the bundle, whatever the options' order
+    pre.add_argument("bundle", nargs="?")
+    pre.add_argument("--structure")
+    bundle = pre.parse_known_args(argv)[0].bundle
     if bundle is not None:
         try:
             peek = json.loads((Path(bundle) / "manifest.json").read_text())
