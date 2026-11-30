@@ -712,7 +712,8 @@ struct DistributedRun {
     bool ok = false;
     std::string failure;                    // the first problem: a refusal, a deadlock, a violation
     std::vector<std::string> mismatches;    // tiles the machine left unlike L-B's
-    Picoseconds time = 0;                   // the run's simulated time
+    bool finished = false;                  // the machine ran to idle (not timed out, not thrown)
+    Picoseconds time = 0;                   // the run's simulated time, finished or not
     Cycle kpu_cycles = 0;
 };
 
@@ -763,14 +764,16 @@ inline DistributedRun run_distributed(const dist::DistributedProgram& p, const p
 
     if (hooks && hooks->before) hooks->before(m);
     try {
-        if (!m.sim().run_until_idle(limit)) r.failure = "the run did not finish within " + std::to_string(limit) + " ps";
+        r.finished = m.sim().run_until_idle(limit);
+        if (!r.finished) r.failure = "the run did not finish within " + std::to_string(limit) + " ps";
     } catch (const std::exception& e) {
         r.failure = e.what();
     }
-    if (hooks && hooks->after) hooks->after(m, plan, lb.executed());
-    if (!r.failure.empty()) return r;
+    // How far it got, finished or not (#704: an unfinished run reported none).
     r.time = m.sim().now();
     r.kpu_cycles = m.kpu().cycle();
+    if (hooks && hooks->after) hooks->after(m, plan, lb.executed());
+    if (!r.failure.empty()) return r;
 
     // Every slot, L3 and L2, against L-B's.
     const auto name_of = [&](std::uint64_t key) {
