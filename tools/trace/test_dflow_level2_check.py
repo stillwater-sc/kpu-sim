@@ -14,6 +14,10 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from dflow_level2_check import EVENT_KINDS  # noqa: E402
+
+MESH = EVENT_KINDS.index("MESH")
 CHECK = HERE / "dflow_check.py"
 
 
@@ -75,6 +79,15 @@ def main():
         ("M7", lambda b: patch_manifest(b, lambda m: m.update(time=[]))),
         ("M7", lambda b: patch_manifest(b, lambda m: m.update(lanes=5))),
         ("M7", lambda b: patch_manifest(b, lambda m: m.update(operands=5))),
+        # #679's findings, each a copy the checks used to pass.
+        ("E1", lambda b: patch_event(b, "dst", 1, 1)),            # an INDEX taking its DMA's edge, dram -> l3
+        ("E2", lambda b: (patch_event(b, "kind", 5, MESH), patch_event(b, "action", 5, 1), patch_event(b, "dst", 5, 1),
+                          patch_event(b, "src_addr", 5, 0), patch_event(b, "dst_addr", 5, (1 << 32) + 1))),
+                                                                  # a second MESH for push step 1, to another slot
+        ("E3", lambda b: patch_event(b, "row", 2, 99)),           # a DMA_ROW's row 99 of a 16-row tile
+        ("E2", lambda b: (patch_event(b, "kind", 5, MESH), patch_event(b, "action", 5, 1), patch_event(b, "dst", 5, 1),
+                          patch_event(b, "beat", 5, 3))),          # a second MESH for push step 1, at another beat
+        ("M7", lambda b: patch_manifest(b, lambda m: m["operands"][0].update(tile_rows="16"))),   # E3 cannot bound
     ]
     with tempfile.TemporaryDirectory() as tmp:
         for i, (inv, broke) in enumerate(cases):
@@ -139,6 +152,32 @@ def main():
             code, out = run(fixture, "--structure", str(s))
             if code != 1 or "FAIL E6" not in out or "Traceback" in out:
                 failures.append(f"E6 ({what}): exit {code}")
+        # #679: a structure block whose kind is not a string, a lane whose block is not one (M7, and no
+        # lookup), and a supplied structure that is null (checked, not taken for an omitted one).
+        blocks[0]["kind"] = []
+        s.write_text(json.dumps({"blocks": blocks}))
+        code, out = run(fixture, "--structure", str(s))
+        if code != 1 or "FAIL E6" not in out or "Traceback" in out:
+            failures.append(f"E6 (a block kind that is a list): exit {code}")
+        blocks[0]["kind"] = "dma_engine"
+        s.write_text(json.dumps({"blocks": blocks}))
+        b = Path(tmp) / "lane_block_list"
+        shutil.copytree(fixture, b)
+        patch_manifest(b, lambda m: m["lanes"][0].update(block=[]))
+        code, out = run(b, "--structure", str(s))
+        if code != 1 or "FAIL M7" not in out or "Traceback" in out:
+            failures.append(f"M7 (a lane block that is a list, with --structure): exit {code}")
+        s.write_text("null")
+        code, out = run(fixture, "--structure", str(s))
+        if code != 1 or "FAIL E6" not in out:
+            failures.append(f"E6 (a null structure): exit {code}")
+        # #679: a column named rows, which would replace the table's row count.
+        b = Path(tmp) / "rows_column"
+        shutil.copytree(fixture, b)
+        patch_manifest(b, lambda m: m["tables"]["events"]["columns"].append({"name": "rows", "dtype": "u8", "offset": 0}))
+        code, out = run(b)
+        if code != 2 or "Traceback" in out:
+            failures.append(f"a column named rows: exit {code}")
         # Unreadable: a column that is not an object.
         b = Path(tmp) / "nullcol"
         shutil.copytree(fixture, b)

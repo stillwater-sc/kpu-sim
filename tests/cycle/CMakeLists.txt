@@ -151,6 +151,12 @@ if(KPU_PYTHON3)
         COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/dflow_check.py ${CMAKE_CURRENT_BINARY_DIR}/machine_dflow_p4
                 --structure ${CMAKE_CURRENT_BINARY_DIR}/machine_dflow_p4.structure.json)
     set_tests_properties(machine_dflow_check PROPERTIES LABELS "cycle;dmm;dflow7;v0.10" FIXTURES_REQUIRED machine_dflow)
+    foreach(rec add gemm)
+        add_test(NAME machine_dflow_check_${rec}
+            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/dflow_check.py ${CMAKE_CURRENT_BINARY_DIR}/machine_dflow_${rec}
+                    --structure ${CMAKE_CURRENT_BINARY_DIR}/machine_dflow_${rec}.structure.json)
+        set_tests_properties(machine_dflow_check_${rec} PROPERTIES LABELS "cycle;dmm;dflow7;v0.10" FIXTURES_REQUIRED machine_dflow)
+    endforeach()
 endif()
 
 # The debug views' transactions at L-CA (docs/plans/debug-server-hierarchy-views.md, step 3b).
