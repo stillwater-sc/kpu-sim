@@ -435,6 +435,8 @@ def load(path):
         m = json.loads((path / "manifest.json").read_text())
     except (OSError, ValueError) as e:
         raise Unreadable(f"{path}/manifest.json: {e}")
+    if not isinstance(m, dict):
+        raise Unreadable(f"{path}/manifest.json is not an object")
     if m.get("format") != "kpu-dflow":
         raise Unreadable(f"{path} is not a .dflow bundle (format {m.get('format')!r})")
     if m.get("version") not in VERSIONS:
@@ -1656,7 +1658,7 @@ def main(argv=None):
             peek = json.loads((Path(bundle) / "manifest.json").read_text())
         except (OSError, ValueError):
             peek = {}
-        if peek.get("version") == 7:
+        if isinstance(peek, dict) and peek.get("version") == 7:
             sys.path.insert(0, str(Path(__file__).resolve().parent))
             import dflow_level2_check
             if not dflow_level2_check.is_level2(peek):
