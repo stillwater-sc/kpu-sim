@@ -232,6 +232,24 @@ class ServedTest(unittest.TestCase):
         self.assertEqual(errors, [])
         page.close()
 
+    def test_a_record_opened_meanwhile_is_not_replaced_by_a_late_served_one(self):
+        # Local review: the served fetch's late answer replaced a record the user had opened since.
+        a = Path(SAMPLES) / "kpugen_kpu_2x2_systolic.structure.json"
+        b = json.loads((Path(SAMPLES) / "kpugen_kpu_edge_hetero.structure.json").read_text())
+        page = self.browser.new_page(viewport={"width": 1400, "height": 900})
+        held = []
+        from urllib.parse import urlsplit   # the record's own path: the page's query names it too
+        page.route(lambda u: urlsplit(u).path == "/files/" + a.name, lambda route: held.append(route))   # held until released
+        page.goto(f"{self.base}/view/floorplan/index.html?structure=/files/{a.name}", wait_until="domcontentloaded")
+        page.wait_for_timeout(300)
+        self.assertEqual(len(held), 1)
+        page.evaluate("rec => load(rec, 'mine.json')", b)
+        held[0].continue_()
+        page.wait_for_timeout(500)
+        placed = [x for x in b["blocks"] if x.get("rect") and x["kind"] != "die"]
+        self.assertEqual(page.eval_on_selector_all("rect.blk", "e => e.length"), len(placed))
+        page.close()
+
     def test_another_origin_or_a_missing_record_is_refused(self):
         page, errors = self.visit("structure=http://example.com/x.json")
         self.assertIn("Not reading http://example.com", page.inner_text("#empty"))
