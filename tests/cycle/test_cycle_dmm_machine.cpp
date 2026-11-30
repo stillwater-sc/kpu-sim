@@ -109,6 +109,24 @@ TEST_CASE("DMM machine: built from the deck", "[cycle][dmm]") {
     CHECK(m.node(3).config().l3_slots == d.cluster->l3_tile.capacity_tiles);
 }
 
+TEST_CASE("DMM machine: its controllers batch writes, as the deck sets them", "[cycle][dmm]") {
+    DeviceSpecification d = deck("kpu_dmm_2x2.json");
+    {
+        DmmMachine m(d, round_trip(d, 1));
+        const auto& c = m.channel(0).controller().lpddr5_config();
+        CHECK(c.write_batching);   // on in the cycle core (dma-gather-scatter.md §7 Q6)
+        CHECK(c.write_batch == 4);
+        CHECK(c.read_idle_clocks == 0);
+    }
+    d.memory.write_batch = 6;
+    d.memory.read_idle_clocks = 9;
+    DmmMachine m(d, round_trip(d, 1));
+    for (std::uint32_t e = 0; e < d.dma.engines; ++e) {
+        CHECK(m.channel(e).controller().lpddr5_config().write_batch == 6);
+        CHECK(m.channel(e).controller().lpddr5_config().read_idle_clocks == 9);
+    }
+}
+
 TEST_CASE("DMM machine: the refusals", "[cycle][dmm]") {
     const DeviceSpecification t4 = deck("kpu_t4.json");
     CHECK_THROWS_WITH(DmmMachine(t4, DmmProgram{}), ContainsSubstring("is not a DMM mesh"));

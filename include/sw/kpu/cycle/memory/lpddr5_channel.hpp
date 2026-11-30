@@ -332,7 +332,9 @@ private:
 };
 
 // LPDDR5-6400, one channel of 16 banks in 4 groups (patterns/memory/lpddr5's single channel): the
-// memory subsystem's, and a DMM machine's per DMA engine.
+// memory subsystem's, and a DMM machine's per DMA engine. Write batching is on, as the cycle core's
+// controllers batch writes (docs/plans/dma-gather-scatter.md §3.6, §7 Q6): a batch of 4, no idle wait;
+// a deck's memory.write_batch and memory.read_idle_clocks set them (DmmMachine).
 inline Lpddr5Channel::Controller::Config lpddr5_one_channel() {
     Lpddr5Channel::Controller::Config c;
     c.num_channels = 1;
@@ -340,6 +342,9 @@ inline Lpddr5Channel::Controller::Config lpddr5_one_channel() {
     c.bank_groups = 4;
     c.burst_length = lpddr5::BurstLength::BL16;
     c.queue_depth = 64;
+    c.write_batching = true;
+    c.write_batch = 4;
+    c.read_idle_clocks = 0;
     return c;
 }
 

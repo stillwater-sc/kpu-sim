@@ -75,6 +75,7 @@ struct MemoryRun {
     std::vector<ReportRow> rows;
     DmaCounts dma;
     DramCounts dram;
+    std::uint32_t write_batch = 0, read_idle_clocks = 0;   // the channel's write batching, as the run used it
     std::uint64_t l3_max_live = 0;
     double l3_mean_live = 0;
     [[nodiscard]] bool ok() const {
@@ -90,7 +91,13 @@ inline MemoryRun run_memory_subsystem(const CspL3Plan& plan, const program::plat
     sim.set_deadlock_window(o.deadlock_window);
     Domain& dram_d = sim.add_domain(Domain::from_ghz("dram", 3.2));
     Domain& kpu = sim.add_domain(Domain::from_ghz("kpu", o.kpu_ghz));
-    auto& ch = sim.add<Lpddr5Channel>("lpddr5", dram_d, lpddr5_one_channel());
+    // The deck's write batching, as a DMM machine's channels take it (dma-gather-scatter.md §3.6).
+    Lpddr5Channel::Controller::Config mc = lpddr5_one_channel();
+    if (device) {
+        mc.write_batch = device->memory.write_batch.value_or(mc.write_batch);
+        mc.read_idle_clocks = device->memory.read_idle_clocks.value_or(mc.read_idle_clocks);
+    }
+    auto& ch = sim.add<Lpddr5Channel>("lpddr5", dram_d, mc);
     auto& dma = sim.add<DmaEngine>("dma", kpu,
                                    DmaEngine::Config{plan.slots, plan.slot_bytes, o.window, o.store_buffer_beats, o.window},
                                    plan.program);
@@ -154,6 +161,8 @@ inline MemoryRun run_memory_subsystem(const CspL3Plan& plan, const program::plat
     out.law_errors = check_laws(out.rows, out.finished);
     out.dma = dma.dma();
     out.dram = ch.dram();
+    out.write_batch = mc.write_batch;
+    out.read_idle_clocks = mc.read_idle_clocks;
     out.l3_max_live = l3.counts().max_occupancy;
     out.l3_mean_live = l3.counts().mean_occupancy();
 
