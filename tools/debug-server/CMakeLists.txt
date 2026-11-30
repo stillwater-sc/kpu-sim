@@ -27,7 +27,8 @@ if(KPU_PYTHON3)
     set_tests_properties(kpu_machine_view PROPERTIES LABELS "tools;debug-server;viewer")
     if(TARGET test_cycle_machine_dflow)
         add_test(NAME kpu_machine_view_p4
-            COMMAND ${KPU_PYTHON3} ${KPU_MACHINE_VIEW} ${CMAKE_BINARY_DIR}/tests/cycle/machine_run_p4)
+            COMMAND ${KPU_PYTHON3} ${KPU_MACHINE_VIEW} ${CMAKE_BINARY_DIR}/tests/cycle/machine_run_p4
+                    ${CMAKE_BINARY_DIR}/tests/cycle/machine_run_p4_l2fast)
         set_tests_properties(kpu_machine_view_p4 PROPERTIES LABELS "tools;debug-server;viewer;dmm"
                              FIXTURES_REQUIRED machine_dflow)
     endif()

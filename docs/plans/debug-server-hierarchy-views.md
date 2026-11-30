@@ -1,7 +1,7 @@
 # The Debug Server's Machine Views: Transactions and Cycles on the SoC › Cluster › Subcluster › Resource Hierarchy
 
 **Date:** 2026-11-29
-**Status:** Approved 2026-11-29: §8 Q1–Q7 as recommended. Steps 1 to 6 built (2026-11-30); step 7 (L-T1 in the same records, and the calibration view) next
+**Status:** Approved 2026-11-29: §8 Q1–Q7 as recommended. Steps 1 to 7 built (2026-11-30). Step 7 is the calibration view as a two-run compare. L-T1 joins it when L-T1 runs level-2 programs; L-T1 work is frozen until then
 **Extends:** `cycle-mflow-and-debug-server.md` (the server and the `.mflow` pattern, §3.8 for the
 components after the memory side) and `kpu-debug-server-full.md` (the full server)
 **Builds on:**
@@ -340,6 +340,22 @@ the views.
      story in §4 (the index fetch, its row bursts, the mesh pushes) shows once the L-CA writer records
      those kinds, as rows under their DMA and MESH steps.
 7. **L-T1 in the same records, and the calibration view.**
+   *Built (the view, 2026-11-30), as a compare of any two runs of one program:* `?run=<A>&with=<B>`.
+   The user's choice, since no L-T1 runs level-2 programs and L-T1 work is frozen (2026-11-24).
+   - **The join:** a new window, `compare?with=`. Two runs' transactions are joined by identity:
+     the kind, the program step, the tile, the row and the beat, and the count of earlier
+     transactions alike. The lane and the addresses are left out, as D2 leaves them, so a
+     transaction placed elsewhere still joins. Runs of different programs are not joined.
+   - **The view:** the map colours each block by B less A over the whole runs, on a diverging
+     ramp. The card adds the row's laws in both runs, the joined transactions' latency
+     differences, the mean latency by kind, and the transactions only one run has.
+   - **The test pair:** P4 with the L2 at 250 MHz and at 500 MHz (`machine_run_p4`,
+     `machine_run_p4_l2fast`). The 14 transactions join one for one; the DMAs and BlockMoves are
+     faster in B.
+   - **Not yet:**
+     - L-T1 itself. It needs an L-T1 for level-2 programs that writes this run directory: the
+       structure record, `.xue`, and `.dflow` v7 on block lanes.
+     - Paired timeline rows: the timeline shows run A only.
 
 ## 6. Verification
 

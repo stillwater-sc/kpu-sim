@@ -65,6 +65,27 @@ void check_flow(const dist::DistributedProgram& p, const std::vector<std::size_t
     CHECK(meshes + feeds > 0);
 }
 
+// A run as a run directory under the build tree, machine_run_<name>: the fixtures the checker and the
+// debug server's tests read.
+void write_run(const std::string& name, const rec::DflowLevel2Record& r, const rec::XueRecord& xr,
+               const std::string& structure) {
+    const std::string dir = std::string(KPU_BINARY_DIR) + "/machine_run_" + name;
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    rec::write_dflow_level2(r, dir + "/dflow");
+    rec::write_xue(xr, dir + "/xue");
+    {
+        std::ofstream(dir + "/structure.json") << structure;
+        std::ofstream(dir + "/run.json")
+            << R"({"format": "kpu-run", "version": 1, "kind": "dmm", "status": "ok", "device": "kpu_dmm_2x2", )"
+            << R"("started": "2026-11-30T00:00:00Z", "seconds": null, "build": null, "git": null, "program": ")" << name
+            << R"(", "artifacts": {"structure": "structure.json", "xue": "xue", "dflow": "dflow"}})" << "\n";
+    }   // closed before the reads below, and before a later run's remove_all (Windows)
+    const rec::DflowLevel2Record b = rec::read_dflow_level2(dir + "/dflow");
+    CHECK(b.events.size() == r.events.size());
+    CHECK(rec::read_xue(dir + "/xue").states.size() == xr.states.size());
+}
+
 }  // namespace
 
 TEST_CASE("Machine dflow: every event joins its step, on a block of the run", "[cycle][dmm][dflow7]") {
@@ -116,23 +137,23 @@ TEST_CASE("Machine dflow: every event joins its step, on a block of the run", "[
     check_flow(p, lb.executed(), r);
 
     // Each run as a run directory: P4's gathers and scatters, and the add's and GEMM's mesh pushes.
-    {
-        const std::string name = which == "gather" ? "p4" : which;
-        const std::string dir = std::string(KPU_BINARY_DIR) + "/machine_run_" + name;
-        std::filesystem::remove_all(dir);
-        std::filesystem::create_directories(dir);
-        rec::write_dflow_level2(r, dir + "/dflow");
-        rec::write_xue(xr, dir + "/xue");
-        {
-            std::ofstream(dir + "/structure.json") << structure;
-            std::ofstream(dir + "/run.json")
-                << R"({"format": "kpu-run", "version": 1, "kind": "dmm", "status": "ok", "device": "kpu_dmm_2x2", )"
-                << R"("started": "2026-11-30T00:00:00Z", "seconds": null, "build": null, "git": null, "program": ")" << name
-                << R"(", "artifacts": {"structure": "structure.json", "xue": "xue", "dflow": "dflow"}})" << "\n";
-        }   // closed before the reads below, and before a later run's remove_all (Windows)
-        const rec::DflowLevel2Record b = rec::read_dflow_level2(dir + "/dflow");
-        CHECK(b.events.size() == r.events.size());
-        CHECK(rec::read_xue(dir + "/xue").states.size() == xr.states.size());
+    const std::string name = which == "gather" ? "p4" : which;
+    write_run(name, r, xr, structure);
+
+    // P4 again, with the L2 at 500 MHz rather than 250: the same program, timed differently. The two runs
+    // are the calibration view's test pair (debug-server-hierarchy-views.md §3.6, step 7): their
+    // transactions join one for one, and only the times differ.
+    if (which == "gather") {
+        DmmMachine::Options fast;
+        fast.l2_ghz = 0.5;
+        DmmMachine m2(d, plan.program, fast);
+        XueRecorder xue2(m2.sim(), 1000, XueRecorder::Options{true});
+        REQUIRE(m2.sim().run_until_idle(100'000'000));
+        const rec::XueRecord xr2 = xue2.finish();
+        const rec::DflowLevel2Record r2 = machine_dflow(p, lb.executed(), plan, d, m2, "kpu-sim test");
+        REQUIRE(r2.events.size() == r.events.size());
+        CHECK(r2.end_ps != r.end_ps);   // timed differently, or the pair tests nothing
+        write_run("p4_l2fast", r2, xr2, machine_structure(s, 0, m2.sim()));
     }
 }
 

@@ -85,8 +85,9 @@ def level_table(d, k, rows):
 STATES = [(0, 0, 200, 2, 1, 0), (0, 200, 300, 1, 2, 1), (0, 300, 400, 1, 0, 0), (2, 0, 400, 4, 0, 0)]
 
 
-def build_run(root, name="hand", tweak=None):
-    """The hand-built machine run under root/name. `tweak(paths)` corrupts it after it is written."""
+def build_run(root, name="hand", tweak=None, events=None, text=None):
+    """The hand-built machine run under root/name. `tweak(paths)` corrupts it after it is written.
+    `events(E)` edits its events before they are written, and `text` replaces its program's text."""
     d = root / name
     d.mkdir(parents=True)
     (d / "structure.json").write_text(json.dumps({"format": "kpu-structure", "blocks": BLOCKS}))
@@ -110,6 +111,8 @@ def build_run(root, name="hand", tweak=None):
          dict(id=1, parent=0, action=machine.NONE64, lane=0, kind=13, cycle=10, end=20, row=0),
          dict(id=2, parent=machine.NONE64, action=1, lane=1, kind=1, cycle=200, end=300),
          dict(id=3, parent=machine.NONE64, action=1, lane=1, kind=7, cycle=300, end=300, row=1)]
+    if events:
+        E = events([dict(e) for e in E])
     col = lambda k, dflt: [e.get(k, dflt) for e in E]   # noqa: E731
     events = write_table(f, "events", [
         ("id", "u64", col("id", 0)), ("parent", "u64", col("parent", 0)), ("action", "u64", col("action", 0)),
@@ -123,7 +126,7 @@ def build_run(root, name="hand", tweak=None):
     tiles = write_table(f, "tiles", [("operand", "u32", [0]), ("ti", "u32", [0]), ("tj", "u32", [0])])
     (f / "manifest.json").write_text(json.dumps({
         "format": "kpu-dflow", "version": 7, "program": {"form": "dcsp", "name": "hand",
-                                                         "text": "dcsp 1\n  load X[0,0] to l3[0]:0;\n  feed X[0,0];\n"},
+                                                         "text": text or "dcsp 1\n  load X[0,0] to l3[0]:0;\n  feed X[0,0];\n"},
         "layers": ["dram", "l3", "l2", "acc", "l1", "vec"],
         "event_kinds": ["DMA", "BLOCK_MOVE", "STREAM", "COMPUTE", "DRAIN", "CREDIT", "TOKEN", "BM_ROW", "STR_ROW",
                         "DRAIN_ROW", "MESH", "VECTOR", "COMBINE", "DMA_ROW", "INDEX"],
@@ -449,11 +452,90 @@ class CacheTest(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+def with_event(E, **e):
+    return E + [dict({"parent": machine.NONE64, "action": 0, "lane": 0, "kind": 0}, **e)]
+
+
+class CompareTest(unittest.TestCase):
+    """Two runs of one program side by side (§3.6, step 7): transactions joined by identity."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp(prefix="kpu-machine-cmp-"))
+        build_run(cls.tmp, "hand")
+        build_run(cls.tmp, "same")
+        # The BLOCK_MOVE 50 ps longer; the DMA moved to x's lane (another place, the same transaction).
+        build_run(cls.tmp, "slow", events=lambda E: [dict(e, end=350) if e["id"] == 2 else
+                                                     dict(e, lane=1) if e["id"] == 0 else e for e in E])
+        # A second DMA of the load's step: the first one's twin, which run A does not have.
+        build_run(cls.tmp, "extra", events=lambda E: with_event(E, id=4, cycle=160, end=190))
+        build_run(cls.tmp, "other", text="dcsp 1\n  load X[0,0] to l3[1]:0;\n  feed X[0,0];\n")
+        cls.runs = {n: machine.open_run(cls.tmp, n) for n in ("hand", "same", "slow", "extra", "other")}
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def cmp(self, b, **q):
+        return machine.compare(self.runs["hand"], self.runs[b], {k: str(v) for k, v in q.items()})
+
+    def test_a_run_joins_itself_event_for_event(self):
+        c = self.cmp("same")
+        self.assertTrue(c["same_program"])
+        self.assertEqual((c["matched"], c["only_a"], c["only_b"]), (4, 0, 0))
+        for p in c["pairs"]:
+            self.assertEqual(p["a"], p["b"])
+        self.assertEqual([p["a"]["t0_ps"] for p in c["pairs"]], [0, 10, 200, 300])   # by A's start
+        self.assertEqual(c["by_kind"]["DMA"], {"matched": 1, "only_a": 0, "only_b": 0, "a_ps": 150, "b_ps": 150})
+
+    def test_the_times_differ_and_the_place_is_not_the_identity(self):
+        c = self.cmp("slow")
+        self.assertEqual((c["matched"], c["only_a"], c["only_b"]), (4, 0, 0))
+        bm = next(p for p in c["pairs"] if p["kind"] == "BLOCK_MOVE")
+        self.assertEqual((bm["a"]["t1_ps"], bm["b"]["t1_ps"]), (300, 350))
+        self.assertEqual(c["by_kind"]["BLOCK_MOVE"]["b_ps"] - c["by_kind"]["BLOCK_MOVE"]["a_ps"], 50)
+        dma = next(p for p in c["pairs"] if p["kind"] == "DMA")
+        self.assertEqual((dma["a"]["lane"], dma["b"]["lane"]), ("d/y", "d/c/x"))
+
+    def test_a_transaction_only_one_run_has(self):
+        c = self.cmp("extra")
+        self.assertEqual((c["matched"], c["only_a"], c["only_b"]), (4, 0, 1))
+        self.assertEqual([e["id"] for e in c["only"]["b"]], [4])
+        self.assertEqual(c["by_kind"]["DMA"]["only_b"], 1)
+        back = machine.compare(self.runs["extra"], self.runs["hand"], {})
+        self.assertEqual((back["only_a"], back["only_b"]), (1, 0))
+
+    def test_a_node_keeps_the_transactions_on_its_lanes_in_either_run(self):
+        self.assertEqual(self.cmp("extra", node="d/y")["only_b"], 1)
+        self.assertEqual(self.cmp("extra", node="d/c")["only_b"], 0)
+        self.assertEqual(self.cmp("same", node="d/c")["matched"], 2)   # the BLOCK_MOVE and its row event
+        # The DMA is on y's lane in A and x's in B: under either node.
+        self.assertIn("DMA", [p["kind"] for p in self.cmp("slow", node="d/c")["pairs"]])
+        self.assertIn("DMA", [p["kind"] for p in self.cmp("slow", node="d/y")["pairs"]])
+        self.assertEqual(self.cmp("same", node="d/c", own=1)["matched"], 0)   # d/c's own lanes: none
+        with self.assertRaises(machine.BadQuery):
+            self.cmp("same", node="d/nothing")
+        with self.assertRaises(machine.BadQuery):
+            self.cmp("same", own=1)
+
+    def test_different_programs_are_not_joined(self):
+        c = self.cmp("other")
+        self.assertFalse(c["same_program"])
+        self.assertIn("different programs", c["why"])
+        self.assertIsNone(c["pairs"])
+
+    def test_the_limit_bounds_each_list_and_says_so(self):
+        c = self.cmp("same", limit=2)
+        self.assertEqual((len(c["pairs"]), c["matched"], c["truncated"]), (2, 4, True))
+        self.assertFalse(self.cmp("same")["truncated"])
+
+
 class HttpTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix="kpu-machine-http-"))
         build_run(cls.tmp / "runs", "nested/hand")
+        build_run(cls.tmp / "runs", "twin")
         build_run(cls.tmp / "runs", "broken", lambda d: (d / "xue" / "manifest.json").write_text("{"))
         cls.srv = make_server(cls.tmp / "runs", port=0, poll=3600)   # a poll of 0 would rescan in a tight loop
         cls.port = cls.srv.server_address[1]
@@ -475,7 +557,7 @@ class HttpTest(unittest.TestCase):
 
     def test_each_endpoint_answers_json(self):
         for path in ("tree", "xue?node=d/c&bins=2", "states?node=d/c&t0=0&t1=400", "events?t0=0&t1=400&kind=DMA",
-                     "flow?event=0"):
+                     "flow?event=0", "compare?with=twin"):
             status, ctype, body = self.get(f"/api/runs/nested/hand/{path}")
             self.assertEqual(status, 200, path)
             self.assertEqual(ctype, "application/json")
@@ -486,7 +568,9 @@ class HttpTest(unittest.TestCase):
     def test_errors_are_json_with_their_status(self):
         for path, want in (("/api/runs/nested/hand/xue?t0=x", 400), ("/api/runs/nope/tree", 404),
                            ("/api/runs/nested/hand/nothing", 404), ("/api/runs/broken/tree", 422),
-                           ("/api/runs/../../tree", 404), ("/api/runs/nested/%2e%2e/%2e%2e/tree", 404)):
+                           ("/api/runs/../../tree", 404), ("/api/runs/nested/%2e%2e/%2e%2e/tree", 404),
+                           ("/api/runs/nested/hand/compare", 400), ("/api/runs/nested/hand/compare?with=nope", 400),
+                           ("/api/runs/nested/hand/compare?with=../x", 400), ("/api/runs/nope/compare?with=twin", 404)):
             status, ctype, body = self.get(path)
             self.assertEqual(status, want, path)
             self.assertEqual(ctype, "application/json", path)   # a 404 too (#685)
@@ -544,6 +628,24 @@ class P4Test(unittest.TestCase):
         for bid, v in t["blocks"].items():   # the whole run: the tree's totals
             want = whole[bid]["components"]
             self.assertEqual(v["components"], [want[c] for c in COUNTS] if want else None, bid)
+
+    def test_the_same_program_timed_differently_joins_one_for_one(self):
+        # machine_run_p4_l2fast: P4 with its L2 at 500 MHz, beside machine_run_p4.
+        if not (P4.parent / "machine_run_p4_l2fast" / "run.json").is_file():
+            self.skipTest("no machine_run_p4_l2fast beside the P4 run")
+        fast = machine.open_run(P4.parent, "machine_run_p4_l2fast")
+        c = machine.compare(self.mrun, fast, {})
+        n = self.mrun.dflow["n"]
+        self.assertEqual((c["same_program"], c["matched"], c["only_a"], c["only_b"]), (True, n, 0, 0))
+        a = {e["id"]: e for e in self.mrun.events({})["events"]}
+        b = {e["id"]: e for e in fast.events({})["events"]}
+        for p in c["pairs"]:
+            self.assertEqual(p["a"], a[p["a"]["id"]])
+            self.assertEqual(p["b"], b[p["b"]["id"]])
+            self.assertEqual((p["a"]["kind"], p["a"]["tile_name"], p["a"]["action"]),
+                             (p["b"]["kind"], p["b"]["tile_name"], p["b"]["action"]))
+        self.assertNotEqual(c["end_ps"][0], c["end_ps"][1])
+        self.assertTrue(any(p["a"]["t1_ps"] - p["a"]["t0_ps"] != p["b"]["t1_ps"] - p["b"]["t0_ps"] for p in c["pairs"]))
 
     def test_flows_name_their_tiles(self):
         f = self.mrun.flow({"event": "0"})

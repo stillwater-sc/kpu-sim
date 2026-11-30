@@ -14,6 +14,8 @@ ROUTES (GET and HEAD only; the server never writes):
     /api/runs/<run>/events?node=&t0=&t1=&kind=&limit=  its transactions in the window
     /api/runs/<run>/flow?event=                       one transaction's chain
     /api/runs/<run>/totals?t0=&t1=&bins=              every block's subtree counts over a window
+    /api/runs/<run>/compare?with=<run>&node=&own=&limit=  two runs of one program: their transactions
+                                                      joined, each pair's times in both
                             (docs/plans/debug-server-hierarchy-views.md §3.5, kpu_debug/machine.py;
                             times in picoseconds, windows [t0, t1); 400 for a malformed query,
                             404 for no such run, 422 for a run that cannot be read)
@@ -204,7 +206,7 @@ class Handler(BaseHTTPRequestHandler):
 
     MACHINE = {"tree": lambda run, q: run.tree(), "xue": lambda run, q: run.xue(q),
                "states": lambda run, q: run.states_window(q), "events": lambda run, q: run.events(q),
-               "flow": lambda run, q: run.flow(q), "totals": lambda run, q: run.totals(q)}
+               "flow": lambda run, q: run.flow(q), "totals": lambda run, q: run.totals(q), "compare": None}
 
     def send_machine(self, rest, head):
         """A machine run's window: /api/runs/<run id>/<endpoint>?<query>, the run id a path under the
@@ -216,6 +218,11 @@ class Handler(BaseHTTPRequestHandler):
             run = machine.open_run(self.root, run_id) if endpoint in self.MACHINE and run_id else None
             if run is None:   # JSON, as the API's other errors (#685)
                 body, status = {"error": f"no machine run or window {rest!r}"}, HTTPStatus.NOT_FOUND
+            elif endpoint == "compare":   # the other run, B, is named by `with`
+                other = machine.open_run(self.root, q.get("with")) if q.get("with") else None
+                if other is None:
+                    raise machine.BadQuery(f"no machine run {q.get('with')!r} to compare with")
+                body, status = machine.compare(run, other, q), HTTPStatus.OK
             else:
                 body, status = self.MACHINE[endpoint](run, q), HTTPStatus.OK
         except machine.BadQuery as e:
