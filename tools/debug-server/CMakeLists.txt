@@ -22,6 +22,10 @@ if(KPU_PYTHON3)
     endif()
     # The Machine view (step 5): its logic under Node (skipped without Node on PATH), and over the
     # server's windows of the recorded P4 run.
+    # The floorplan renderer the floorplan viewer and the Machine view's map share, under Node.
+    add_test(NAME kpu_floorplan_js
+        COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/common/test_floorplan_js.py)
+    set_tests_properties(kpu_floorplan_js PROPERTIES LABELS "tools;debug-server;viewer")
     set(KPU_MACHINE_VIEW ${CMAKE_SOURCE_DIR}/tools/visualization/machine/test_viewer.py)
     add_test(NAME kpu_machine_view COMMAND ${KPU_PYTHON3} ${KPU_MACHINE_VIEW})
     set_tests_properties(kpu_machine_view PROPERTIES LABELS "tools;debug-server;viewer")

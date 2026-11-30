@@ -444,7 +444,8 @@ class MapLensTest(unittest.TestCase):
         uses = re.findall(r"(.{0,12})statLabel\(\)", page)
         self.assertTrue(uses)
         for before in uses:
-            self.assertTrue(before.endswith(("svgEsc(", "esc(")) or before.endswith("function "), before)
+            # Or the floorplan map's title hook, whose text Floorplan.svg escapes (test_floorplan_js.py).
+            self.assertTrue(before.endswith(("svgEsc(", "esc(", "plan.svg */ ")) or before.endswith("function "), before)
         # Every stall name the page writes into markup goes through esc().
         for m in re.finditer(r"S\.T\.stalls\[[^\]]+\]", page):
             line = page[page.rfind("\n", 0, m.start()) + 1:page.find("\n", m.end())]
@@ -745,6 +746,30 @@ class RunTest(unittest.TestCase):
         self.assertTrue(got)
         for bid, live, shown in got:
             self.assertEqual(shown, live, bid)   # a block with resources under it is always reachable
+
+    def test_a_floorplan_link_s_traffic_is_its_carriers_counts(self):
+        # Step 2b: the map shades each network link by its carriers' counts (/totals through
+        # Floorplan.linkTraffic); they equal each carrier's own window from /xue, summed.
+        rec = json.loads((Path(RUN) / "structure.json").read_text(encoding="utf-8"))
+        links = [ln for n in rec.get("networks", []) for ln in n.get("links", []) if ln.get("blocks")]
+        if not links:
+            self.skipTest("the run's record names no carriers")
+        end = self.tree["end_ps"] + 1
+        tot = self.get("totals", t0=0, t1=end, bins=1)
+        fp = HERE.parent / "common" / "floorplan.js"
+        got = node("const F = require(%s);\n" % json.dumps(str(fp)) +
+                   out("D.links.map(l => F.linkTraffic(l, D.tot.blocks))"), {"links": links, "tot": tot})
+        busy_somewhere = False
+        for ln, t in zip(links, got):
+            want = {"cycles": 0, "busy": 0, "completions": 0, "occupancy": 0}
+            for b in ln["blocks"]:
+                x = self.get("xue", node=b, own=1, t0=0, t1=end, bins=1)
+                for c in want:
+                    want[c] += sum(x["links"][c])
+            self.assertEqual({c: t[c] for c in want}, want, ln["id"])
+            self.assertEqual(t["carriers"], len(ln["blocks"]), ln["id"])
+            busy_somewhere = busy_somewhere or want["busy"] > 0
+        self.assertTrue(busy_somewhere)   # P4's gathers cross the ring: some link carried traffic
 
     def test_an_open_block_s_rows_add_up_to_its_folded_row(self):
         # Nothing counted twice: an open block's own row plus its children's rows (by place, links

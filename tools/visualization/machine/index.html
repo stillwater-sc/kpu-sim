@@ -60,6 +60,7 @@
   --s0: #d03b3b; --s1: #d9822b; --s2: #8e5bd0; --s3: #b8860b; --s4: #2a9d8f;
   --seq-lo: #e8f0fb; --seq-hi: #0d366b;
   --div-neg: #2a5db0; --div-mid: #eef0f2; --div-pos: #c45a12;
+  --die: #eceef0; --n-noc: #2a78d6; --n-ring: #0e8f9a; --n-credit: #c2255c; --n-noc_request: #2a78d6; --n-noc_response: #1f9e74;
   --k0: #2a78d6; --k1: #2f9e6e; --k2: #d9822b; --k3: #8e5bd0; --k4: #c2185b; --k5: #2a9d8f; --k6: #5a6acf; --k7: #6b7d2e;
   --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-data: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
@@ -70,6 +71,7 @@
     --line: #2e3237; --grid: #25292d; --lane: #1f2226; --sel: #1d2a3b; --accent: #7aa7ea;
     --busy: #3987e5; --idle: #3a3f45; --seq-lo: #1b2738; --seq-hi: #b7d3f6;
     --div-neg: #7aa7ea; --div-mid: #2a2e33; --div-pos: #f0a060;
+    --die: #202327; --n-noc: #5a9de8; --n-ring: #3bc9db; --n-credit: #f06595; --n-noc_request: #5a9de8; --n-noc_response: #3cc596;
     --s0: #ef6b6b; --s1: #ec9a45; --s2: #a97ee6; --s3: #d9ac3a; --s4: #49c0b1;
     --k0: #3987e5; --k1: #3fbf86; --k2: #ec9a45; --k3: #a97ee6; --k4: #ec5a92; --k5: #49c0b1; --k6: #8794e8; --k7: #9bb04f;
     color-scheme: dark;
@@ -80,6 +82,7 @@
     --line: #2e3237; --grid: #25292d; --lane: #1f2226; --sel: #1d2a3b; --accent: #7aa7ea;
     --busy: #3987e5; --idle: #3a3f45; --seq-lo: #1b2738; --seq-hi: #b7d3f6;
     --div-neg: #7aa7ea; --div-mid: #2a2e33; --div-pos: #f0a060;
+    --die: #202327; --n-noc: #5a9de8; --n-ring: #3bc9db; --n-credit: #f06595; --n-noc_request: #5a9de8; --n-noc_response: #3cc596;
     --s0: #ef6b6b; --s1: #ec9a45; --s2: #a97ee6; --s3: #d9ac3a; --s4: #49c0b1;
     --k0: #3987e5; --k1: #3fbf86; --k2: #ec9a45; --k3: #a97ee6; --k4: #ec5a92; --k5: #49c0b1; --k6: #8794e8; --k7: #9bb04f;
     color-scheme: dark;
@@ -133,8 +136,10 @@ tr.pick { cursor: pointer; } tr.pick:hover td { background: var(--sel); }
 #map .blk.onpath { stroke: var(--ink); stroke-width: 2; }
 #map.lens .blk:not(.onpath) { opacity: 0.35; }
 #map .path { fill: none; stroke: var(--ink); stroke-width: 2; }
+#map .net path { stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
+#map .blk { vector-effect: non-scaling-stroke; }
 #map .path-dot { fill: var(--ink); }
-#map .lbl { fill: var(--ink-2); font: 10px var(--font-ui); pointer-events: none; }
+#map .lbl { fill: var(--ink-2); font-family: var(--font-ui); pointer-events: none; }   /* sized by each label */
 .ramp { display: inline-block; width: 120px; height: 10px; border-radius: 2px; vertical-align: -1px; }
 #lens table td { cursor: pointer; }
 #lens tr.cur td { background: var(--sel); font-weight: 600; }
@@ -157,6 +162,8 @@ tr.pick { cursor: pointer; } tr.pick:hover td { background: var(--sel); }
         <label>Colour <select id="stat"></select></label>
         <label>Depth <select id="depth"></select></label>
         <label title="colour against the largest value shown, not against 100%"><input type="checkbox" id="relative" checked> scale to the largest</label>
+        <span id="fpctl" hidden><button id="mapin" title="Zoom in">+</button><button id="mapout" title="Zoom out">−</button>
+          <button id="mapfit">Fit</button><label><input type="checkbox" id="mapnets" checked> networks</label></span>
         <label>Compare with <select id="with"><option value="">(no other run)</option></select></label>
         <label id="cmodel" hidden>Show <select id="cmode"><option value="diff">B less A, whole runs</option><option value="a">A, the window</option></select></label>
         <span class="legend" id="mapkey"></span>
@@ -185,18 +192,19 @@ tr.pick { cursor: pointer; } tr.pick:hover td { background: var(--sel); }
 </div>
 <div id="tip" hidden></div>
 <script src="machine.js"></script>
+<script src="../common/floorplan.js"></script>
 <script src="../common/live.js"></script>
 <script>
 (function () {
 "use strict";
-const M = window.Machine;
+const M = window.Machine, FP = window.Floorplan;
 const $ = id => document.getElementById(id);
 const LABEL_W = 250, ROW_H = 20, RULER_H = 14, DETAIL_BINS = 4000, EVENTS_LIMIT = 20000, CONCURRENT = 6;
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
 const run = new URLSearchParams(location.search).get("run");
 const other = new URLSearchParams(location.search).get("with") || null;   // run B, to compare with
-const S = { B: null, cmode: "diff", T: null, order: "place", links: false, open: new Set(), rows: [], w: [0, 1], sel: null, hits: [],
+const S = { rec: null, fp: null, B: null, cmode: "diff", T: null, order: "place", links: false, open: new Set(), rows: [], w: [0, 1], sel: null, hits: [],
             sortKey: "U", minSpan: 1, stat: "U", depth: 3, lens: null, relative: true };
 
 // ------------------------------------------------------------------ the server's windows
@@ -709,6 +717,7 @@ async function drawMap() {
     vals.set(id, u ? M.diffValue(v[key], u[key], S.stat) : null);
   }
   const mb = M.mapBlocks(S.T, S.depth);
+  if (S.rec && mb.frame) return drawFloor(svg, tot, totB, diff, vals, both, mb);
   const boxes = new Map(), filled = new Set();
   if (mb.frame) {
     const f = M.fit(mb.frame, W, H, 4);
@@ -748,7 +757,7 @@ async function drawMap() {
     if (kept.some(k => Math.abs(k[0] - a[0]) < 12 && Math.abs(k[1] - a[1]) < 10)) continue;
     kept.push(a);
   }
-  out += kept.map(a => '<text class="lbl" x="' + a[0].toFixed(1) + '" y="' + a[1].toFixed(1) + '">' + svgEsc(a[2]) + "</text>").join("");
+  out += kept.map(a => '<text class="lbl" font-size="10" x="' + a[0].toFixed(1) + '" y="' + a[1].toFixed(1) + '">' + svgEsc(a[2]) + "</text>").join("");
   if (path.length > 1) {
     const pts = path.map(p => { const r = boxes.get(p.id); return [r[0] + r[2] / 2, r[1] + r[3] / 2]; });
     out += '<polyline class="path" points="' + pts.map(p => p.map(v => v.toFixed(1)).join(",")).join(" ") + '" marker-mid="url(#arrow)" marker-end="url(#arrow)"/>';
@@ -766,13 +775,106 @@ async function drawMap() {
       " · window [" + fmtPs(tot.t0_ps) + ", " + fmtPs(tot.t1_ps) + ")";
 }
 function T_depth(id) { return S.T.depth.get(id); }
+
+// The map as the floorplan viewer draws the die (../common/floorplan.js), from the run's structure
+// record: its blocks coloured by the statistic (each place once, by its deepest drawn block, as
+// mapBlocks says), its networks' links shaded by their traffic over the window (the U of the link
+// blocks that carry each, the record's link `blocks`), the lens path over it; wheel or + and - to
+// zoom, drag to pan.
+function drawFloor(svg, tot, totB, diff, vals, both, mb) {
+  const F = S.fp, rec = S.rec, filled = new Set(mb.blocks.filter(b => b.filled).map(b => b.id));
+  const drawn = new Set(mb.blocks.map(b => b.id));
+  let vmax = 0;
+  for (const id of filled) { const v = vals.get(id); if (v !== null && v !== undefined) vmax = Math.max(vmax, Math.abs(v)); }
+  const scale = M.isShare(S.stat) && !S.relative ? 1 : (vmax || 1);
+  const lo = css("--seq-lo"), hi = css("--seq-hi"), neg = css("--div-neg"), mid = css("--div-mid"), pos = css("--div-pos");
+  const colour = v => v === null || v === undefined ? css("--lane")
+                    : diff ? M.diverge(neg, mid, pos, v / scale) : M.ramp(lo, hi, v / scale);
+  // Each network link's U in the window (or B less A), from its carriers' counts.
+  const lu = new Map();
+  let lmax = 0;
+  const uOf = t => t && t.cycles > 0 ? t.busy / t.cycles : null;
+  for (const net of rec.networks || []) for (const ln of net.links || []) {
+    const a = uOf(FP.linkTraffic(ln, tot.blocks));
+    const v = diff ? (a === null ? null : (b => b === null ? null : b - a)(uOf(FP.linkTraffic(ln, totB.blocks)))) : a;
+    lu.set(net.id + "/" + ln.id, { v, a });
+    if (v !== null) lmax = Math.max(lmax, Math.abs(v));
+  }
+  const lscale = !diff && !S.relative ? 1 : (lmax || 1);
+  const path = S.lens ? M.lensPath(S.lens.chain, id => drawn.has(id)) : [];
+  const onPath = new Set(path.map(p => p.id));
+  const sel = selectedRow(), selId = sel ? sel.id : null, mmPerPx = F.view.w / Math.max(1, svg.clientWidth || 600);
+  let out = FP.svg(rec, {
+    view: F.view, W: F.W, H: F.H, layers: F.layers, css, sel: selId, mmPerPx,
+    only: b => drawn.has(b.id),
+    fill: b => filled.has(b.id) ? colour(vals.get(b.id)) : "none",
+    cls: b => onPath.has(b.id) ? "onpath" : "",
+    title: b => {   // plain text: Floorplan.svg escapes every title
+      const v = vals.get(b.id), ab = both.get(b.id), val = x => x === null || x === undefined ? "nothing counted" : fmtStat(x);
+      return b.id + "\n" + (b.kind || "") + "\n" + /* escaped by Floorplan.svg */ statLabel() + ": " +
+        (diff ? "A " + val(ab && ab[0]) + ", B " + val(ab && ab[1]) + ", B less A " + (v === null || v === undefined ? "–" : fmtStat(v)) : val(v));
+    },
+    stroke: (net, ln) => {
+      const t = lu.get(net.id + "/" + ln.id);
+      if (!t || t.v === null) return undefined;   // no carriers counted: the network's own colour
+      const k = Math.min(1, Math.abs(t.v) / lscale);
+      return { colour: diff ? M.diverge(neg, mid, pos, t.v / lscale) : M.ramp(lo, hi, t.v / lscale), width: 1 + 4 * k,
+               title: ln.id + " (" + net.id + "): " + (diff ? "U B less A " + (t.v >= 0 ? "+" : "") + pct(t.v) : "U " + pct(t.v)) +
+                      ", " + (ln.blocks || []).length + " carrying link(s)" };
+    },
+  });
+  if (path.length > 1) {
+    const pts = path.map(p => { const r = FP.box(F.H, S.T.byId.get(p.id).rect); return [r[0] + r[2] / 2, r[1] + r[3] / 2]; });
+    out += '<polyline class="path" vector-effect="non-scaling-stroke" points="' + pts.map(p => p.map(v => v.toFixed(3)).join(",")).join(" ") +
+      '" marker-mid="url(#arrow)" marker-end="url(#arrow)"/>';
+    out += pts.map((p, i) => '<circle class="path-dot" cx="' + p[0].toFixed(3) + '" cy="' + p[1].toFixed(3) + '" r="' +
+      ((i === 0 ? 4 : 2.5) * mmPerPx).toFixed(4) + '"/>').join("");
+  }
+  svg.setAttribute("viewBox", F.view.x + " " + F.view.y + " " + F.view.w + " " + F.view.h);
+  svg.classList.toggle("lens", !!S.lens);
+  svg.innerHTML = '<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">' +
+    '<path d="M0,0 L10,5 L0,10 z" fill="var(--ink)"/></marker></defs>' + out;
+  const grad = diff ? neg + "," + mid + "," + pos : lo + "," + hi;
+  $("mapkey").innerHTML = '<span class="ramp" style="background:linear-gradient(90deg,' + grad + ')"></span> ' +
+    (diff ? "B less A: −" + fmtStat(scale) + " to +" + fmtStat(scale) + " · whole runs"
+          : "0 to " + fmtStat(scale) + " · window [" + fmtPs(tot.t0_ps) + ", " + fmtPs(tot.t1_ps) + ")") +
+    " · links: U of the links that carry them, " + (diff ? "−" + pct(lscale) + " to +" + pct(lscale) : "0 to " + pct(lscale));
+}
 function statLabel() { const s = M.mapStats(S.T.stalls).find(x => x[0] === S.stat); return s ? s[1] : S.stat; }
 function fmtStat(v) { return M.isShare(S.stat) ? pct(v) : f3(v); }
 
 $("map").addEventListener("click", e => {
+  if (mapDrag && mapDrag.moved) return;
   const el = e.target.closest(".blk");
   if (el) reveal(el.dataset.id);
 });
+// The floorplan map zooms and pans (the treemap fits its box and does neither).
+let mapDrag = null;
+function mapZoom(f, e) {
+  if (!S.fp) return;
+  const at = e ? FP.toUser($("map").getBoundingClientRect(), S.fp.view, e.clientX, e.clientY) : [];
+  S.fp.view = FP.zoom(S.fp.view, f, at[0], at[1]);
+  drawMap();
+}
+$("map").addEventListener("wheel", e => { if (!S.fp) return; e.preventDefault(); mapZoom(e.deltaY > 0 ? 1.15 : 1 / 1.15, e); }, { passive: false });
+$("map").addEventListener("pointerdown", e => { if (S.fp) mapDrag = { x: e.clientX, y: e.clientY, v: { ...S.fp.view }, moved: false }; });
+window.addEventListener("pointermove", e => {
+  if (!mapDrag) return;
+  const r = $("map").getBoundingClientRect(), v = mapDrag.v, s = Math.max(v.w / r.width, v.h / r.height);
+  if (Math.abs(e.clientX - mapDrag.x) + Math.abs(e.clientY - mapDrag.y) > 3) mapDrag.moved = true;
+  if (!mapDrag.moved) return;
+  S.fp.view = { x: v.x - (e.clientX - mapDrag.x) * s, y: v.y - (e.clientY - mapDrag.y) * s, w: v.w, h: v.h };
+  drawMap();
+});
+window.addEventListener("pointerup", () => { setTimeout(() => { mapDrag = null; }, 0); });
+$("mapin").onclick = () => mapZoom(1 / 1.4);
+$("mapout").onclick = () => mapZoom(1.4);
+$("mapfit").onclick = () => { if (S.fp) { S.fp.view = FP.fit(S.fp.W, S.fp.H); drawMap(); } };
+$("mapnets").onchange = e => {
+  if (!S.fp) return;
+  for (const [k, l] of Object.entries(S.fp.layers)) if (k.startsWith("net:")) l.on = e.target.checked;
+  drawMap();
+};
 $("stat").onchange = e => { S.stat = e.target.value; drawMap(); };
 $("depth").onchange = e => { S.depth = Number(e.target.value); drawMap(); };
 $("relative").onchange = e => { S.relative = e.target.checked; drawMap(); };
@@ -905,6 +1007,25 @@ async function listRuns() {
 
 // The machine runs this one can be compared with, in the "Compare with" list; and the other views
 // of this run's artifacts (its floorplan, ...), linked under the title.
+// The run's structure record, when it has a floorplan: the map then draws the die as the floorplan
+// viewer does, with its networks (drawFloor). Without one the map keeps its treemap.
+async function loadFloorplan(me) {
+  const a = me && me.artifacts.find(x => x.name === "structure");
+  if (!a) return;
+  try {
+    const r = await fetch(new URL(a.url, location.href).href, { cache: "no-store" });
+    if (!r.ok) return;
+    const rec = await r.json();
+    if (FP.refuse(rec) || !FP.placed(rec)) return;
+    const { W, H } = FP.dieSize(rec);
+    S.rec = rec;
+    S.fp = { W, H, view: FP.fit(W, H), layers: FP.layers(rec, 0.85) };
+    S.fp.layers.labels.op = 0.8;
+    $("fpctl").hidden = false;
+    drawMap();
+  } catch (e) { /* the treemap stays */ }
+}
+
 const VIEWER_TITLES = { floorplan: "Floorplan", domainflow: "Domain flow", memflow: "Memory side", tileflow: "Tile flow" };
 async function listOthers() {
   try {
@@ -916,6 +1037,7 @@ async function listOthers() {
         "</a> (" + esc(a.name) + ")").join(" · ");
       $("also").hidden = false;
     }
+    loadFloorplan(me);
     const runs = all.filter(x => x.id !== run && (x.views || []).some(v => v.viewer === "machine"));
     $("with").innerHTML = '<option value="">(no other run)</option>' +
       runs.map(x => '<option value="' + esc(x.id) + '"' + (x.id === other ? " selected" : "") + ">" + esc(x.id) + "</option>").join("");

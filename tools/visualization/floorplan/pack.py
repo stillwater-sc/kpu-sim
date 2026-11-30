@@ -8,7 +8,8 @@ Usage:
     python3 pack.py <floorplan.json> -o view.html      # kpu-gen-floorplan 1 or kpu-floorplan 1,
                                                        # converted on the way (structure_from_floorplan)
 
-The output needs no server and no other file. Exit codes: 0 written; 2 the record could not be
+The output needs no server and no other file (the shared renderer, ../common/floorplan.js, is
+inlined). Exit codes: 0 written; 2 the record could not be
 read, or is not one the viewer draws.
 
 SPDX-License-Identifier: MIT
@@ -46,6 +47,13 @@ def main(argv=None):
     if MARKER not in page:
         print("pack: index.html has no embed marker", file=sys.stderr)
         return 2
+    # The shared renderer (../common/floorplan.js), inlined: the page needs no other file.
+    shared = '<script src="../common/floorplan.js"></script>'
+    if shared not in page:
+        print("pack: index.html does not load ../common/floorplan.js", file=sys.stderr)
+        return 2
+    js = (HERE.parent / "common" / "floorplan.js").read_text(encoding="utf-8").replace("</", "<\\/")
+    page = page.replace(shared, "<script>\n" + js + "\n</script>", 1)
     payload = json.dumps({"record": rec, "name": Path(a.record).name}, separators=(",", ":"))
     payload = payload.replace("</", "<\\/")            # a record's text never closes the script
     page = page.replace(MARKER, "<script>window.FLOORPLAN_EMBED = " + payload + ";</script>", 1)
