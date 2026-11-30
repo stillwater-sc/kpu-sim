@@ -504,6 +504,25 @@ if(KPU_BUILD_TESTS)
             COMMAND ${CMAKE_COMMAND} -E create_symlink ${_alias}/dcsp_in/dflow/manifest.json ${_alias}/dcsp_in/structure.json)
         set_tests_properties(kpu_run_dcsp_bundle_link_setup PROPERTIES FIXTURES_SETUP alias_dirs DEPENDS kpu_run_alias_clean)
         set_tests_properties(kpu_run_dcsp_bundle_link PROPERTIES FIXTURES_SETUP alias_dirs DEPENDS kpu_run_dcsp_bundle_link_setup)
+        # #709: and one whose dflow is a link to a directory not made yet, with structure.json linked into
+        # it: the bundle and the file must resolve through the same dangling link.
+        add_test(NAME kpu_run_dcsp_dangling_bundle_setup COMMAND ${CMAKE_COMMAND} -E make_directory ${_alias}/dcsp_dangling)
+        add_test(NAME kpu_run_dcsp_dangling_bundle_link
+            COMMAND ${CMAKE_COMMAND} -E create_symlink ${_alias}/not_made_yet ${_alias}/dcsp_dangling/dflow)
+        add_test(NAME kpu_run_dcsp_dangling_bundle_file_link
+            COMMAND ${CMAKE_COMMAND} -E create_symlink ${_alias}/dcsp_dangling/dflow/manifest.json ${_alias}/dcsp_dangling/structure.json)
+        set_tests_properties(kpu_run_dcsp_dangling_bundle_setup PROPERTIES FIXTURES_SETUP alias_dirs DEPENDS kpu_run_alias_clean)
+        set_tests_properties(kpu_run_dcsp_dangling_bundle_link PROPERTIES FIXTURES_SETUP alias_dirs DEPENDS kpu_run_dcsp_dangling_bundle_setup)
+        set_tests_properties(kpu_run_dcsp_dangling_bundle_file_link PROPERTIES FIXTURES_SETUP alias_dirs DEPENDS kpu_run_dcsp_dangling_bundle_link)
+        add_test(NAME kpu_run_dcsp_artifact_inside_a_dangling_bundle
+            COMMAND ${CMAKE_COMMAND}
+                -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/vector_to_node3.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_2x2.json$<SEMICOLON>--run-dir$<SEMICOLON>${_alias}/dcsp_dangling
+                -DEXPECT_CODE=2
+                -DMUST_MATCH=structure.json.names.a.file.inside.its.dflow.bundle
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_dcsp_artifact_inside_a_dangling_bundle PROPERTIES FIXTURES_REQUIRED alias_dirs
+                             LABELS "program;driver;cycle;dmm")
         add_test(NAME kpu_run_dcsp_artifact_inside_a_bundle
             COMMAND ${CMAKE_COMMAND}
                 -DCMD=$<TARGET_FILE:run>

@@ -50,6 +50,7 @@
 #include <filesystem>
 #include <algorithm>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -754,23 +755,46 @@ int run_memory(const std::vector<std::string>& a, const csp::lang::Program& ast,
     }
 }
 
-// A path as the file it names: absolute, its links resolved (weakly_canonical, after following the
-// path's own link chain: a link to a file not yet written is resolved too), so two paths to one file
-// through a link compare equal. Never throws (it runs before the run's try).
+// A path as the file it names: absolute, every link in it resolved, in any component and whether or not
+// its target exists yet, so two paths to one file through links compare equal. Never throws (it runs
+// before the run's try).
 std::string resolved_path(const std::string& path) {
+    // Component by component, a link expanded wherever it is, its target there or not (#709: a link in
+    // a parent component, to a directory not made yet, was kept as written while the same link as the
+    // last component was followed, so one place resolved two ways). A `..` applies to the path as
+    // resolved so far, as the filesystem applies it.
     namespace fs = std::filesystem;
     std::error_code ec;
-    fs::path p = fs::absolute(path, ec);
-    if (ec) p = path;
-    for (int hops = 0; hops < 40; ++hops) {   // the path itself a link, perhaps to a file not there yet
+    fs::path in = fs::absolute(path, ec);
+    if (ec) in = path;
+    fs::path at = in.root_path();
+    const fs::path rel = in.relative_path();   // one object: its begin() and end() must be of the same path
+    std::deque<fs::path> todo(rel.begin(), rel.end());
+    int hops = 0;
+    while (!todo.empty()) {
+        const fs::path c = todo.front();
+        todo.pop_front();
+        if (c.empty() || c == ".") continue;
+        if (c == "..") {
+            at = at.parent_path();
+            continue;
+        }
+        const fs::path next = at / c;
         std::error_code e;
-        if (!fs::is_symlink(fs::symlink_status(p, e)) || e) break;
-        const fs::path target = fs::read_symlink(p, e);
-        if (e) break;
-        p = target.is_absolute() ? target : p.parent_path() / target;
+        if (hops < 40 && fs::is_symlink(fs::symlink_status(next, e)) && !e) {
+            const fs::path target = fs::read_symlink(next, e);
+            if (!e) {
+                ++hops;
+                if (target.is_absolute()) at = target.root_path();
+                const fs::path rest = target.is_absolute() ? target.relative_path() : target;
+                std::vector<fs::path> parts(rest.begin(), rest.end());
+                for (auto it = parts.rbegin(); it != parts.rend(); ++it) todo.push_front(*it);
+                continue;
+            }
+        }
+        at = next;
     }
-    const fs::path r = fs::weakly_canonical(p, ec);
-    return (ec ? p : r).lexically_normal().string();
+    return at.lexically_normal().string();
 }
 
 // Every artifact a run writes is its own file: two destinations naming one file (by a link, a
