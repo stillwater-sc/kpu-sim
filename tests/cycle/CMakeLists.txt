@@ -135,6 +135,24 @@ if(KPU_PYTHON3)
                          FIXTURES_REQUIRED machine_structure)
 endif()
 
+# A DMM run as a .dflow version 7 record (docs/plans/dflow-v7-level2.md, step 2), and its check.
+add_executable(test_cycle_machine_dflow test_cycle_machine_dflow.cpp)
+target_link_libraries(test_cycle_machine_dflow PRIVATE Catch2::Catch2WithMain kpu_memory_components kpu_program)
+target_include_directories(test_cycle_machine_dflow PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_compile_definitions(test_cycle_machine_dflow PRIVATE KPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+                           KPU_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+kpu_set_target_options(test_cycle_machine_dflow)
+set_target_properties(test_cycle_machine_dflow PROPERTIES FOLDER "Tests/Cycle")
+add_test(NAME test_cycle_machine_dflow COMMAND test_cycle_machine_dflow)
+set_tests_properties(test_cycle_machine_dflow PROPERTIES LABELS "cycle;dmm;dflow7;v0.10" FIXTURES_SETUP machine_dflow)
+find_program(KPU_PYTHON3 NAMES python3 python)
+if(KPU_PYTHON3)
+    add_test(NAME machine_dflow_check
+        COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/dflow_check.py ${CMAKE_CURRENT_BINARY_DIR}/machine_dflow_p4
+                --structure ${CMAKE_CURRENT_BINARY_DIR}/machine_dflow_p4.structure.json)
+    set_tests_properties(machine_dflow_check PROPERTIES LABELS "cycle;dmm;dflow7;v0.10" FIXTURES_REQUIRED machine_dflow)
+endif()
+
 # The debug views' transactions at L-CA (docs/plans/debug-server-hierarchy-views.md, step 3b).
 add_executable(test_cycle_machine_transactions test_cycle_machine_transactions.cpp)
 target_link_libraries(test_cycle_machine_transactions PRIVATE Catch2::Catch2WithMain kpu_memory_components kpu_program)
