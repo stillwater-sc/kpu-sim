@@ -430,7 +430,8 @@ async function card() {
     const kr = await Promise.all(want.map(k => api("xue", { node: k.id, own: k.own, t0: w[0], t1: w[1], bins: M.cardBins(w, S.T.bin_ps) })));
     // A child with components is measured by them; a link-only child (links shown) by its links.
     want.forEach((k, i) => kidCounts.set(k.id, M.childCounts(kr[i])));
-    const cmp = S.B ? await compareCard(row, qs) : null;
+    // Run B's part fails on its own: run A's card still shows, with the reason under it.
+    const cmp = S.B ? await compareCard(row, qs).catch(e => ({ error: e.message })) : null;
     if (n !== cardN) return;
     const kids = row.members
       ? row.members.map(id => ({ id, label: M.shortId(S.T, id), counts: kidCounts.get(id), laws: kidCounts.get(id) ? M.laws(kidCounts.get(id)) : null }))
@@ -460,6 +461,7 @@ async function compareCard(row, qs) {
 
 function compareHtml(c) {
   let h = "<h2>Against run B, " + esc(other) + ": over each whole run</h2>";
+  if (c.error) return h + '<p class="empty">Could not compare: ' + esc(c.error) + "</p>";
   if (!c.a && !c.b) return h + '<p class="empty">Neither run counted anything here.</p>';
   const L = M.compareLaws(c.a, c.b), fmt = k => v => k === "U" ? pct(v) : f3(v);
   const sign = (k, v) => v === null ? "–" : (v > 0 ? "+" : "") + (k === "U" ? (100 * v).toFixed(1) + " pt" : f3(v));
@@ -479,7 +481,7 @@ function compareHtml(c) {
       const bh = 60 * b.n / max, col = b.hi <= -1 ? "--div-neg" : b.lo >= 1 ? "--div-pos" : "--idle";
       const lab = b.lo === -1 ? "±1" : b.lo < 0 ? "≤" + b.hi : "≥" + b.lo;
       return '<rect x="' + (10 + k * bw) + '" y="' + (70 - bh) + '" width="' + Math.max(1, bw - 2) + '" height="' + bh +
-        '" fill="var(' + col + ')"><title>[' + b.lo + ", " + b.hi + "): " + b.n + "</title></rect>" +
+        '" fill="var(' + col + ')"><title>' + b.interval + ": " + b.n + "</title></rect>" +
         '<text x="' + (10 + k * bw + bw / 2) + '" y="84" font-size="8" text-anchor="middle" fill="var(--ink-2)">' + lab + "</text>";
     }).join("") + "</svg>";
     h += "<table><tr><th>kind</th><th>n</th><th>A mean</th><th>B mean</th><th>B − A</th></tr>" +

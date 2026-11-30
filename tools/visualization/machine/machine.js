@@ -632,9 +632,11 @@ function diverge(neg, mid, pos, t) {
 }
 
 // Each joined transaction's latency in B less its latency in A, in `period` picoseconds, as a
-// histogram of signed power-of-two buckets, from the most negative (B faster) to the most positive:
-// { lo, hi, n }, a bucket [lo, hi) cycles, and the bucket { lo: -1, hi: 1 } holding the differences
-// under one cycle either way. Buckets between the outermost are kept when empty, so the axis is even.
+// histogram of signed power-of-two buckets by magnitude, from the most negative (B faster) to the most
+// positive: { lo, hi, n, interval }. Bucket k > 0 holds differences in [2^(k-1), 2^k) cycles; its
+// mirror -k holds those in (-2^k, -2^(k-1)], so -1, -2, -4 fall where +1, +2, +4 do; and the middle
+// bucket holds those under one cycle either way, (-1, 1). `interval` says which ends are in. Buckets
+// between the outermost are kept when empty, so the axis is even.
 function diffHistogram(pairs, period) {
   const at = new Map();
   let lo = 0, hi = 0;
@@ -647,9 +649,11 @@ function diffHistogram(pairs, period) {
   if (!pairs.length) return [];
   const out = [];
   for (let k = lo; k <= hi; k++) {
-    const m = Math.abs(k), edge = [Math.pow(2, m - 1), Math.pow(2, m)];
-    const b = k === 0 ? { lo: -1, hi: 1 } : k > 0 ? { lo: edge[0], hi: edge[1] } : { lo: -edge[1], hi: -edge[0] };
-    out.push({ ...b, n: at.get(k) || 0 });
+    const m = Math.abs(k), a = Math.pow(2, m - 1), b = Math.pow(2, m);
+    const n = at.get(k) || 0;
+    if (k === 0) out.push({ lo: -1, hi: 1, n, interval: "(-1, 1)" });
+    else if (k > 0) out.push({ lo: a, hi: b, n, interval: "[" + a + ", " + b + ")" });
+    else out.push({ lo: -b, hi: -a, n, interval: "(" + -b + ", " + -a + "]" });
   }
   return out;
 }

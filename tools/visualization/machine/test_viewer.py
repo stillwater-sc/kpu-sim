@@ -570,10 +570,26 @@ class CompareLogicTest(unittest.TestCase):
         # Differences in cycles of 100 ps: -5, -0.5, 0, 0.5, +1, +3, +3.
         ps = [pair(1000, 500), pair(100, 50), pair(100, 100), pair(100, 150), pair(100, 200), pair(0, 300), pair(100, 400)]
         got = node(out("M.diffHistogram(D, 100)"), ps)
-        self.assertEqual(got, [{"lo": -8, "hi": -4, "n": 1}, {"lo": -4, "hi": -2, "n": 0}, {"lo": -2, "hi": -1, "n": 0},
-                               {"lo": -1, "hi": 1, "n": 3}, {"lo": 1, "hi": 2, "n": 1}, {"lo": 2, "hi": 4, "n": 2}])
+        self.assertEqual([[b["lo"], b["hi"], b["n"]] for b in got],
+                         [[-8, -4, 1], [-4, -2, 0], [-2, -1, 0], [-1, 1, 3], [1, 2, 1], [2, 4, 2]])
         self.assertEqual(sum(b["n"] for b in got), len(ps))   # every pair once
         self.assertEqual(node(out("M.diffHistogram([], 100)")), [])
+
+    def test_a_difference_on_a_power_of_two_falls_in_the_interval_its_bucket_names(self):
+        # Local review: -1 fell in [-2, -1), which leaves it out. Each bucket's interval holds its own
+        # differences, at the boundaries and between them, on both sides.
+        ds = [-4, -3, -2, -1.5, -1, -0.5, 0.5, 1, 1.5, 2, 3, 4]
+        got = node("const H = M.diffHistogram(D.map(d => ({ a: { t0_ps: 0, t1_ps: 1000 }, b: { t0_ps: 0, t1_ps: 1000 + 100 * d } })), 100);\n"
+                   + out("H.map(b => [b.interval, b.n])"), ds)
+        self.assertEqual(got, [["(-8, -4]", 1], ["(-4, -2]", 2], ["(-2, -1]", 2], ["(-1, 1)", 2], ["[1, 2)", 2], ["[2, 4)", 2],
+                               ["[4, 8)", 1]])   # mirrored: -4 where +4 is, -1 where +1 is
+
+    def test_run_b_failing_leaves_run_a_s_card(self):
+        # Local review: a failed compare request threw into the card's catch, which replaced the whole
+        # card (run A's numbers too) with the error. Run B's part catches its own failure.
+        page = PAGE.read_text(encoding="utf-8")
+        self.assertRegex(page, r"compareCard\(row, qs\)\.catch\(e => \(\{ error: e\.message \}\)\)")
+        self.assertIn("if (c.error) return h +", page)
 
     def test_mean_latency_by_kind(self):
         got = node(out("M.byKind(D, 100)"), [pair(100, 300), pair(300, 300), pair(200, 100, kind="MESH")])
