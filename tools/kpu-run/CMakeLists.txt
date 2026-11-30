@@ -493,6 +493,21 @@ if(KPU_BUILD_TESTS)
         add_test(NAME kpu_run_dcsp_alias_setup COMMAND ${CMAKE_COMMAND} -E make_directory ${_alias}/dcsp)
         set_tests_properties(kpu_run_dcsp_alias_setup PROPERTIES FIXTURES_SETUP alias_dirs DEPENDS kpu_run_alias_clean)
         set_tests_properties(kpu_run_dcsp_alias_link PROPERTIES FIXTURES_SETUP alias_dirs DEPENDS kpu_run_dcsp_alias_setup)
+        # #707: and one whose structure.json is a link into its dflow bundle (to a manifest the run writes).
+        add_test(NAME kpu_run_dcsp_bundle_link_setup COMMAND ${CMAKE_COMMAND} -E make_directory ${_alias}/dcsp_in/dflow)
+        add_test(NAME kpu_run_dcsp_bundle_link
+            COMMAND ${CMAKE_COMMAND} -E create_symlink ${_alias}/dcsp_in/dflow/manifest.json ${_alias}/dcsp_in/structure.json)
+        set_tests_properties(kpu_run_dcsp_bundle_link_setup PROPERTIES FIXTURES_SETUP alias_dirs DEPENDS kpu_run_alias_clean)
+        set_tests_properties(kpu_run_dcsp_bundle_link PROPERTIES FIXTURES_SETUP alias_dirs DEPENDS kpu_run_dcsp_bundle_link_setup)
+        add_test(NAME kpu_run_dcsp_artifact_inside_a_bundle
+            COMMAND ${CMAKE_COMMAND}
+                -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/vector_to_node3.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_2x2.json$<SEMICOLON>--run-dir$<SEMICOLON>${_alias}/dcsp_in
+                -DEXPECT_CODE=2
+                -DMUST_MATCH=structure.json.names.a.file.inside.its.dflow.bundle
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_dcsp_artifact_inside_a_bundle PROPERTIES FIXTURES_REQUIRED alias_dirs
+                             LABELS "program;driver;cycle;dmm")
         add_test(NAME kpu_run_dcsp_artifacts_through_a_link
             COMMAND ${CMAKE_COMMAND}
                 -DCMD=$<TARGET_FILE:run>
