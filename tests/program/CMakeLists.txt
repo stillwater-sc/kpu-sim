@@ -73,6 +73,27 @@ set_tests_properties(test_domain_flow_record PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
+# The shared tile-flow record's version 7 for level-2 programs (docs/plans/dflow-v7-level2.md): the
+# record round-trips, and its fixture passes dflow_check.py and fails it when broken.
+kpu_add_component_test(test_dflow_level2 "program"
+    test_dflow_level2.cpp
+)
+target_compile_definitions(test_dflow_level2 PRIVATE KPU_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+set_tests_properties(test_dflow_level2 PROPERTIES
+    LABELS "program;record;dflow7;v0.10"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    FIXTURES_SETUP dflow7_sample
+)
+find_program(KPU_PYTHON3 NAMES python3 python)
+if(KPU_PYTHON3)
+    add_test(NAME dflow_level2_check
+        COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/dflow_check.py ${CMAKE_CURRENT_BINARY_DIR}/dflow_v7_sample)
+    set_tests_properties(dflow_level2_check PROPERTIES LABELS "program;record;dflow7;v0.10" FIXTURES_REQUIRED dflow7_sample)
+    add_test(NAME dflow_level2_selftest
+        COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_dflow_level2_check.py ${CMAKE_CURRENT_BINARY_DIR}/dflow_v7_sample)
+    set_tests_properties(dflow_level2_selftest PROPERTIES LABELS "program;record;dflow7;v0.10" FIXTURES_REQUIRED dflow7_sample)
+endif()
+
 # A timed level's own domain-flow record (#402): L-T1's and L-CA's events with their cycles
 # L-CA's banked L2 in its records (#401): row events, bank waits, the bubble cause
 kpu_add_component_test(test_bank_rows "program"

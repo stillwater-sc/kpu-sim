@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""Check a .dflow version 7 record of a level-2 (dcsp) program (docs/plans/dflow-v7-level2.md).
+
+dflow_check.py hands such a bundle here. Exit 0 when every check holds, 1 on a violation, 2 when the
+bundle cannot be read: the contract of the other checkers.
+
+    M7  manifest        version 7's lists (layers, event_kinds, processes, step_kinds) verbatim; time in
+                        ps with its clocks and end; every lane names a block
+    E1  references      every event's kind, lane, tile, action, parent, process and layers in range;
+                        its layers the ones its kind moves between
+    E2  identities      no two events share (kind, tile, src, dst, src_addr, dst_addr, action, row, beat)
+    E3  sub-events      a DMA_ROW or INDEX is a child of a DMA, inside its time; a row event's row is set
+    T   time            cycle <= end <= the run's end_ps
+    E5  the join        an event's action is a step of a kind that kind carries out, of its tile (a call's
+                        step names its result: a COMBINE's tile; a VECTOR or STREAM moves an operand)
+    E6  lanes           (with --structure) every lane's block is in the structure record, and runs only
+                        the kinds its block's kind can (a block kind not listed in RUNS runs none)
+"""
+
+import argparse
+import array
+import json
+import sys
+from pathlib import Path
+
+LAYERS = ["dram", "l3", "l2", "acc", "l1", "vec"]
+EVENT_KINDS = ["DMA", "BLOCK_MOVE", "STREAM", "COMPUTE", "DRAIN", "CREDIT", "TOKEN", "BM_ROW", "STR_ROW", "DRAIN_ROW",
+               "MESH", "VECTOR", "COMBINE", "DMA_ROW", "INDEX"]
+PROCESSES = ["dma", "bm", "str", "cf"]
+STEP_KINDS = ["load", "push", "feed", "drain", "store", "call"]
+NONE8, NONE32, NONE64 = 0xFF, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF
+DTYPES = {"u8": ("B", 1), "u32": ("I", 4), "u64": ("Q", 8)}
+L = {n: i for i, n in enumerate(LAYERS)}
+K = {n: i for i, n in enumerate(EVENT_KINDS)}
+
+# Each kind's (src, dst) layers (None: no layer); a sub-event's are its parent's.
+EDGES = {
+    "DMA": {(L["dram"], L["l3"]), (L["l3"], L["dram"])},
+    "BLOCK_MOVE": {(L["l3"], L["l2"]), (L["l2"], L["l3"])},
+    "STREAM": {(L["l2"], L["l1"])},
+    "COMPUTE": {(L["l1"], L["acc"])},
+    "DRAIN": {(L["acc"], L["l2"]), (L["acc"], L["l3"])},
+    "MESH": {(L["l3"], L["l3"])},
+    "VECTOR": {(L["l2"], L["vec"])},
+    "COMBINE": {(L["vec"], L["l2"])},
+    "INDEX": {(L["dram"], NONE8)},
+}
+SUB = {"DMA_ROW": "DMA", "INDEX": "DMA", "BM_ROW": "BLOCK_MOVE", "STR_ROW": "STREAM", "DRAIN_ROW": "DRAIN"}
+# The step kinds an event kind carries out (E5).
+CARRIES = {"DMA": {"load", "store"}, "MESH": {"push"}, "BLOCK_MOVE": {"feed", "drain"},
+           "STREAM": {"call"}, "VECTOR": {"call"}, "COMBINE": {"call"}, "COMPUTE": {"call"}, "DRAIN": {"call"}}
+# A step's direction fixes its edge (E5): a load moves dram -> l3, a store l3 -> dram, a feed l3 -> l2,
+# and a drain l2 -> l3 (run_distributed.hpp's lowering).
+STEP_DIRECTION = {"load": (L["dram"], L["l3"]), "store": (L["l3"], L["dram"]),
+                  "feed": (L["l3"], L["l2"]), "drain": (L["l2"], L["l3"])}
+# The kinds a structure record block of each kind runs (E6).
+RUNS = {"dma_engine": {"DMA", "DMA_ROW", "INDEX"}, "block_mover": {"MESH", "BLOCK_MOVE", "BM_ROW"},
+        "streamer": {"STREAM", "VECTOR", "STR_ROW"}, "combiner": {"COMBINE", "DRAIN", "DRAIN_ROW"},
+        "pe_array": {"COMPUTE"}}
+SCHEMA = {
+    "tiles": {"operand": "u32", "ti": "u32", "tj": "u32"},
+    "steps": {"kind": "u8", "process": "u8", "node": "u32", "tile": "u32", "line": "u32"},
+    "events": {"id": "u64", "parent": "u64", "action": "u64", "src_addr": "u64", "dst_addr": "u64", "tile": "u32",
+               "lane": "u32", "row": "u32", "beat": "u32", "kind": "u8", "process": "u8", "src": "u8", "dst": "u8",
+               "cycle": "u64", "end": "u64"},
+}
+
+
+class Unreadable(Exception):
+    pass
+
+
+def is_level2(m):
+    return isinstance(m, dict) and m.get("version") == 7 and isinstance(m.get("program"), dict) \
+        and m["program"].get("form") == "dcsp"
+
+
+def load(path):
+    path = Path(path)
+    try:
+        m = json.loads((path / "manifest.json").read_text())
+    except (OSError, ValueError) as e:
+        raise Unreadable(f"{path}/manifest.json: {e}")
+    if not is_level2(m) or m.get("format") != "kpu-dflow":   # is_level2 checks it is an object first
+        raise Unreadable(f"{path} is not a .dflow version 7 level-2 (dcsp) record")
+    # Every manifest field the checks read has its type checked here or in check(): a malformed bundle is
+    # unreadable (exit 2) or a violation (exit 1), never a traceback.
+    if not isinstance(m.get("tables"), dict):
+        raise Unreadable("tables is not an object")
+    T = {}
+    for name, schema in SCHEMA.items():
+        t = m["tables"].get(name)
+        if not isinstance(t, dict) or not isinstance(t.get("file"), str) or not isinstance(t.get("columns"), list):
+            raise Unreadable(f"no table {name}")
+        rows = t.get("rows")
+        if type(rows) is not int or rows < 0:
+            raise Unreadable(f"{name}.rows malformed")
+        try:
+            blob = (path / t["file"]).read_bytes()
+        except OSError as e:
+            raise Unreadable(str(e))
+        cols = {}
+        for c in t["columns"]:
+            if not isinstance(c, dict) or not isinstance(c.get("name"), str) or not isinstance(c.get("dtype"), str):
+                raise Unreadable(f"{name}: malformed column {c!r}")
+            code, size = DTYPES.get(c.get("dtype"), (None, None))
+            if code is None:
+                raise Unreadable(f"{name}.{c.get('name')}: dtype {c.get('dtype')}")
+            off = c.get("offset")
+            if type(off) is not int or off < 0 or off + rows * size > len(blob):
+                raise Unreadable(f"{name}.{c.get('name')} runs past the end of {t['file']}")
+            a = array.array(code)
+            a.frombytes(blob[off:off + rows * size])
+            if sys.byteorder != "little":
+                a.byteswap()
+            cols[c["name"]] = (c["dtype"], a)
+        for col, dtype in schema.items():
+            if col not in cols or cols[col][0] != dtype:
+                raise Unreadable(f"{name}: no column {col} of {dtype}")
+        T[name] = {"rows": rows, **{k: v[1] for k, v in cols.items()}}
+    return m, T
+
+
+def check(m, T, structure=None):
+    bad, count = [], {}
+
+    def fail(inv, msg):
+        count[inv] = count.get(inv, 0) + 1
+        if count[inv] <= 20:
+            bad.append((inv, msg))
+
+    # M7
+    for key, want in (("layers", LAYERS), ("event_kinds", EVENT_KINDS), ("processes", PROCESSES),
+                      ("step_kinds", STEP_KINDS)):
+        if m.get(key) != want:
+            fail("M7", f"{key} are {m.get(key)!r}, not version 7's {want!r}")
+    time = m.get("time") if isinstance(m.get("time"), dict) else {}
+    if time.get("unit") != "ps" or not isinstance(time.get("clocks"), list) or type(time.get("end_ps")) is not int:
+        fail("M7", "time is not {unit ps, clocks, end_ps}")
+    lanes = m.get("lanes")
+    if not isinstance(lanes, list):
+        fail("M7", f"lanes is {type(lanes).__name__}, not a list")
+        lanes = []
+    for i, ln in enumerate(lanes):
+        if not isinstance(ln, dict) or not isinstance(ln.get("block"), str) or not ln["block"]:
+            fail("M7", f"lane {i} names no block")
+    end_ps = time.get("end_ps") if type(time.get("end_ps")) is int else None   # None: M7 reported, T skipped
+
+    E, S, TL = T["events"], T["steps"], T["tiles"]
+    ne, ns, nt = E["rows"], S["rows"], TL["rows"]
+    operands = m.get("operands")
+    if not isinstance(operands, list):
+        fail("M7", f"operands is {type(operands).__name__}, not a list")
+        operands = []
+    nops = len(operands)
+    for t in range(nt):
+        if TL["operand"][t] >= nops:
+            fail("E1", f"tile {t} names operand {TL['operand'][t]}; there are {nops}")
+    for s in range(ns):
+        if S["kind"][s] >= len(STEP_KINDS) or S["process"][s] >= len(PROCESSES):
+            fail("E1", f"step {s}'s kind or process is out of range")
+        if S["tile"][s] != NONE32 and S["tile"][s] >= nt:
+            fail("E1", f"step {s} names tile {S['tile'][s]}; there are {nt}")
+    seen = {}
+    for e in range(ne):
+        k = E["kind"][e]
+        if E["id"][e] != e:
+            fail("E1", f"event row {e} has id {E['id'][e]}")
+        if k >= len(EVENT_KINDS):
+            fail("E1", f"event {e} has kind {k}; there are {len(EVENT_KINDS)}")
+            continue
+        kind = EVENT_KINDS[k]
+        if E["lane"][e] >= len(lanes):
+            fail("E1", f"event {e} names lane {E['lane'][e]}; there are {len(lanes)}")
+        if E["tile"][e] != NONE32 and E["tile"][e] >= nt:
+            fail("E1", f"event {e} names tile {E['tile'][e]}; there are {nt}")
+        if E["action"][e] != NONE64 and E["action"][e] >= ns:
+            fail("E1", f"event {e} names action {E['action'][e]}; there are {ns} steps")
+        if E["parent"][e] != NONE64 and E["parent"][e] >= ne:
+            fail("E1", f"event {e} names parent {E['parent'][e]}; there are {ne} events")
+        if E["process"][e] != NONE8 and E["process"][e] >= len(PROCESSES):
+            fail("E1", f"event {e} names process {E['process'][e]}")
+        edge = (E["src"][e], E["dst"][e])
+        bad_layer = [x for x in edge if x != NONE8 and x >= len(LAYERS)]
+        if bad_layer:
+            fail("E1", f"event {e} ({kind}) names layer {bad_layer[0]}; there are {len(LAYERS)}")
+            edge_ok = True   # reported; the kind's edges cannot be judged
+        elif kind in SUB and E["parent"][e] != NONE64 and E["parent"][e] < ne:
+            p = E["parent"][e]
+            edge_ok = edge == (E["src"][p], E["dst"][p]) or kind == "INDEX" and edge in EDGES["INDEX"]
+        else:
+            edge_ok = edge in EDGES.get(kind, {edge})
+        if not edge_ok:
+            fail("E1", f"event {e} ({kind}) moves {edge}, not between the layers its kind does")
+        key = (k, E["tile"][e], E["src"][e], E["dst"][e], E["src_addr"][e], E["dst_addr"][e], E["action"][e],
+               E["row"][e], E["beat"][e])
+        if key in seen:
+            fail("E2", f"events {seen[key]} and {e} share an identity")
+        seen[key] = e
+        if E["cycle"][e] > E["end"][e] or (end_ps is not None and E["end"][e] > end_ps):
+            fail("T", f"event {e} runs [{E['cycle'][e]}, {E['end'][e]}], outside [0, {end_ps}] or backwards")
+        if kind in SUB:
+            p = E["parent"][e]
+            if p == NONE64 or p >= ne or E["kind"][p] >= len(EVENT_KINDS) or EVENT_KINDS[E["kind"][p]] != SUB[kind]:
+                fail("E3", f"event {e} ({kind}) is not the child of a {SUB[kind]}")
+            elif not (E["cycle"][p] <= E["cycle"][e] and E["end"][e] <= E["end"][p]):
+                fail("E3", f"event {e} ({kind}) runs outside its parent {p}")
+            if kind != "INDEX" and E["row"][e] == NONE32:
+                fail("E3", f"event {e} ({kind}) names no row")
+        a = E["action"][e]
+        if kind in CARRIES and a != NONE64 and a < ns:
+            sk = STEP_KINDS[S["kind"][a]] if S["kind"][a] < len(STEP_KINDS) else "?"
+            if sk not in CARRIES[kind]:
+                fail("E5", f"event {e} ({kind}) joins step {a}, a {sk}")
+            elif kind in ("DMA", "BLOCK_MOVE") and sk in STEP_DIRECTION and edge != STEP_DIRECTION[sk]:
+                fail("E5", f"event {e} ({kind}) moves {LAYERS[edge[0]] if edge[0] < len(LAYERS) else edge[0]} -> "
+                           f"{LAYERS[edge[1]] if edge[1] < len(LAYERS) else edge[1]}, against its {sk} step {a}")
+            # A call's step names its result: a COMBINE writes it; a VECTOR, STREAM or COMPUTE moves an operand.
+            elif E["tile"][e] != NONE32 and S["tile"][a] != NONE32 and kind not in ("VECTOR", "STREAM", "COMPUTE") \
+                    and E["tile"][e] != S["tile"][a]:
+                fail("E5", f"event {e} ({kind}) moves tile {E['tile'][e]}, its step {a} tile {S['tile'][a]}")
+    if structure is not None:
+        blocks = structure.get("blocks") if isinstance(structure, dict) else None
+        if not isinstance(blocks, list):
+            fail("E6", "the structure record has no list of blocks")
+            blocks = []
+        kinds = {}
+        for j, b in enumerate(blocks):
+            if isinstance(b, dict) and isinstance(b.get("id"), str):
+                kinds[b["id"]] = b.get("kind")
+            else:
+                fail("E6", f"the structure record's block {j} is not an object with a string id")
+        used = {}
+        for e in range(ne):
+            if E["lane"][e] < len(lanes) and E["kind"][e] < len(EVENT_KINDS):
+                used.setdefault(E["lane"][e], set()).add(EVENT_KINDS[E["kind"][e]])
+        for i, ln in enumerate(lanes):
+            b = ln.get("block") if isinstance(ln, dict) else None
+            if b not in kinds:
+                fail("E6", f"lane {i}'s block {b!r} is not in the structure record")
+                continue
+            allowed = RUNS.get(kinds[b], set())   # a block kind not listed runs no event kinds
+            for k in sorted(used.get(i, ())):
+                if k not in allowed:
+                    fail("E6", f"lane {i} ({b}, a {kinds[b]}) runs {k}")
+    return bad, count
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("bundle")
+    ap.add_argument("--structure", help="the run's structure record (E6)")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--verbose", action="store_true", help="also list the checks that passed")
+    args = ap.parse_args(argv)
+    try:
+        m, T = load(args.bundle)
+        structure = json.loads(Path(args.structure).read_text()) if args.structure else None
+    except (Unreadable, OSError, ValueError) as e:
+        print(json.dumps({"ok": False, "error": str(e)}) if args.json else f"dflow_check: cannot read {args.bundle}: {e}",
+              file=sys.stdout if args.json else sys.stderr)
+        return 2
+    bad, count = check(m, T, structure)
+    if args.json:
+        print(json.dumps({"ok": not bad, "events": T["events"]["rows"], "steps": T["steps"]["rows"],
+                          "violations": [{"invariant": i, "message": s} for i, s in bad], "counts": count}))
+    else:
+        print(f"{args.bundle}: level-2 record, {T['steps']['rows']} steps, {T['events']['rows']} events, "
+              f"{len(m['lanes']) if isinstance(m.get('lanes'), list) else 0} lanes")
+        for inv in ("M7", "E1", "E2", "E3", "T", "E5", "E6"):
+            if inv in count:
+                print(f"  FAIL {inv}: {count[inv]} violation(s)")
+            elif args.verbose and (inv != "E6" or structure is not None):
+                print(f"  ok   {inv}")
+        for inv, msg in bad:
+            print(f"    {inv}: {msg}")
+        print("OK" if not bad else "FAILED")
+    return 0 if not bad else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -89,6 +89,22 @@ Two writers produce the format:
 
 One checker validates it: `tools/trace/dflow_check.py`.
 
+## 2a. Version 7: level-2 programs
+
+Version 7 (2026-11-29, `dflow-v7-level2.md`) adds a record for a **level-2** (`dcsp 1`) program's run at
+a timed level, L-CA first. It is additive: a level-1 program's record stays at version 6, as written
+and read here.
+
+A version-7 record's program has form `"dcsp"`. Its steps are the program's actions in L-B's executed
+order. Its lists append to version 6's:
+- the layer `vec`, the L1 vector buffer;
+- the kinds `MESH`, `VECTOR`, `COMBINE`, `DMA_ROW` and `INDEX`.
+
+Its lanes name structure record blocks, and its time is in picoseconds across the run's clocks.
+
+The record is `program/record/dflow_level2.hpp`. `dflow_check.py` hands such a bundle to
+`dflow_level2_check.py` (checks M7, E1–E3, T, E5, and E6 with `--structure`).
+
 ## 3. The manifest: what version 6 adds
 
 Every version-5 field stays, with the same meaning. These are added:
