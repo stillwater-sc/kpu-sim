@@ -102,13 +102,17 @@ class LogicTest(unittest.TestCase):
 
     def test_a_tree_it_cannot_walk_is_refused(self):
         bad = {"cycle": [{"id": "a", "parent": "b"}, {"id": "b", "parent": "a"}],
-               "missing parent": [{"id": "a", "parent": "zz"}],
                "duplicate": [{"id": "a", "parent": None}, {"id": "a", "parent": None}],
                "no id": [{"parent": None}]}
         got = node("const r = {};\nfor (const [k, b] of Object.entries(D)) { try { M.tree({ blocks: b }); r[k] = null; }"
                    " catch (e) { r[k] = e.message; } }\n" + out("r"), bad)
         for k, v in got.items():
             self.assertIsNotNone(v, k)
+
+    def test_a_block_whose_parent_is_absent_is_a_root_as_the_server_says(self):
+        # #688's review: the view refused a tree the server serves.
+        got = node(out("M.tree({ blocks: [{ id: 'd/c', parent: 'd' }, { id: 'd/c/x', parent: 'd/c' }] }).roots"))
+        self.assertEqual(got, ["d/c"])
 
     def test_rows_by_place_fold_and_give_an_open_block_its_own_row(self):
         got = node("const T = M.tree(D), keys = rs => rs.map(r => r.key);\n" + out(
@@ -162,6 +166,16 @@ class LogicTest(unittest.TestCase):
         got = node(out("M.laws(M.total(D)).U"), resp)
         self.assertEqual(got, 0.01)
 
+    def test_a_link_only_child_is_measured_by_its_links(self):
+        # #688's review: link children showed dashes (their components' null counts).
+        z = {c: [0] for c in COUNTS}
+        comp = {"n_components": 1, "n_links": 1, "components": {**z, "busy": [3], "cycles": [4]}, "links": {**z, "busy": [9], "cycles": [9]}}
+        link = {"n_components": 0, "n_links": 1, "components": z, "links": {**z, "busy": [2], "cycles": [8]}}
+        none = {"n_components": 0, "n_links": 0, "components": z, "links": z}
+        got = node(out("[M.childCounts(D.c), M.childCounts(D.l), M.childCounts(D.n)].map(c => c && M.laws(c).U)"),
+                   {"c": comp, "l": link, "n": none})
+        self.assertEqual(got, [0.75, 0.25, None])
+
     def test_strips_and_summed_series(self):
         a = {"t0_ps": 0, "bin_width_ps": 100, "components": {c: [0, 0, 0] for c in COUNTS}}
         a["components"].update(cycles=[4, 4, 0], busy=[1, 0, 0], stall2=[2, 0, 0], stall0=[1, 0, 0], idle=[0, 4, 0])
@@ -196,6 +210,12 @@ class LogicTest(unittest.TestCase):
         # The local review's: min > end let the window run past the run's end.
         got = node(out("[M.zoom([0, 50], 25, 0.5, 50, 400), M.pan([0, 50], 30, 50, 400), M.clampWindow(10, 20, 50, 400)]"))
         self.assertEqual(got, [[0, 50], [0, 50], [0, 50]])
+
+    def test_a_window_outside_the_recorded_states_draws_the_strip(self):
+        # #688's review: a run with state runs over part of it drew blank rows outside that part.
+        T = {"bin_ps": 100, "resp": {"has_states": True, "has_events": True, "states_span": [1000, 5000]}}
+        got = node(out("[[1000, 2000], [500, 2000], [4000, 6000], [0, 900]].map(w => M.drawsDetail({ id: 'a', kids: false }, w, D, 4000))"), T)
+        self.assertEqual(got, [True, False, False, False])
 
     def test_a_run_with_no_states_or_events_draws_strips_at_every_zoom(self):
         # The local review's: such a run's leaf rows took the detail branch and drew nothing.
@@ -281,7 +301,19 @@ for (const [k, p] of Object.entries({ p0, p1, p2, card, p3 }))
     def test_the_card_asks_for_bins_that_cover_its_window_closely(self):
         got = node(out("[M.cardBins([0, 500], 100), M.cardBins([1000, 9000], 1000), M.cardBins([0, 1e12], 1000),"
                        " M.cardBins([0, 1], 1000)]"))
-        self.assertEqual(got, [5, 8, 4096, 1])
+        self.assertEqual(got, [7, 10, 4096, 3])
+        # #688's review: a narrow window straddling a boundary asked for one bin, and the coarsest
+        # level's one bin is the whole run. The server's level choice, ported: the window must stay
+        # within its base bins plus the two it straddles.
+        def level(t0, t1, want, bin_ps=1000, levels=4):
+            for k in range(levels - 1, -1, -1):
+                w = bin_ps << k
+                if (t1 + w - 1) // w - t0 // w >= want:
+                    return k
+            return 0
+        for t0, t1 in ((3800, 4200), (0, 500), (999, 1001), (1000, 9000), (2500, 7600)):
+            bins = node(out("M.cardBins([%d, %d], 1000)" % (t0, t1)))
+            self.assertEqual(level(t0, t1, bins), 0, (t0, t1, bins))
 
     def test_the_card_s_transactions_cover_the_window_it_shows(self):
         # The local review's: the histogram asked for [150, 250) while the card showed [100, 300).
@@ -376,7 +408,7 @@ class RunTest(unittest.TestCase):
             picks += [b for b in blocks if b["kind"] == kind][:1]
         self.assertEqual(len(picks), 7)
         for b in picks:
-            for t0, t1 in ((0, end), (end // 4, end // 2), (1000, 9000)):
+            for t0, t1 in ((0, end), (end // 4, end // 2), (1000, 9000), (3800, 4200)):
                 view, mine = self.card({"id": b["id"], "self": False, "kids": True}, t0, t1)
                 self.assertEqual(view["counts"], mine, (b["id"], t0, t1))
                 L = view["laws"]

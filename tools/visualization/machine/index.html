@@ -355,7 +355,8 @@ async function card() {
                : row.self ? [] : (S.T.kids.get(row.id) || []).filter(k => S.links || S.T.byId.get(k).kind !== "link")
                                    .filter(k => M.live(S.T).has(k)).map(id => ({ id, own: false }));
     const kr = await Promise.all(want.map(k => api("xue", { node: k.id, own: k.own, t0: w[0], t1: w[1], bins: M.cardBins(w, S.T.bin_ps) })));
-    want.forEach((k, i) => kidCounts.set(k.id, kr[i].n_components ? M.total(kr[i], "components") : null));
+    // A child with components is measured by them; a link-only child (links shown) by its links.
+    want.forEach((k, i) => kidCounts.set(k.id, M.childCounts(kr[i])));
     if (n !== cardN) return;
     const kids = row.members
       ? row.members.map(id => ({ id, label: M.shortId(S.T, id), counts: kidCounts.get(id), laws: kidCounts.get(id) ? M.laws(kidCounts.get(id)) : null }))
@@ -403,8 +404,10 @@ function cardHtml(row, r0, comps, links, nc, nl, ev, kids) {
   }
   if (nl) {
     const K = M.laws(links);
-    h += "<table><tr><th>links (" + nl + ")</th><th>value</th><th></th></tr>" + tr("U", pct(K.U), "occupied share") +
-         tr("A / C", int(K.A) + " / " + int(K.C), "sent / delivered") + tr("N", f3(K.N), "in flight per cycle") + "</table>";
+    h += "<table><tr><th>links (" + nl + ")</th><th>value</th><th></th></tr>" + tr("T", int(K.T), "cycles counted") +
+         tr("A / C", int(K.A) + " / " + int(K.C), "sent / delivered") + tr("X", f3(K.X), "deliveries per cycle") +
+         tr("U", pct(K.U), "occupied share") + tr("S", f3(K.S), "occupied cycles per delivery") +
+         tr("N", f3(K.N), "in flight per cycle") + tr("R", f3(K.R), "cycles in flight per delivery (N / X)") + "</table>";
   }
   if (ev) {
     const hist = M.histogram(ev.events, kpuPeriod()), max = Math.max(1, ...hist.map(b => b.n));
