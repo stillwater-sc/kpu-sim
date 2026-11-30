@@ -75,6 +75,12 @@ No browser loads such a run whole. The server answers windows of it instead (`kp
 - **The flow lens** (step 6). Click a transaction in the timeline: its parents, children, program step and tile's other transactions light up, and everything else dims, in the timeline and on the map, where its path is drawn across the blocks. The lens panel steps along it (`[` and `]`), zooming the timeline to each step.
 - **The resource card.** For the selected row over the window shown: X, U, S, N and R, components and links apart; busy, each stall and idle as shares; the transactions' latency histogram; and the children, sortable by any column.
 
+`xue`, `states` and `events` also take `own=1`: the node's own resources and lane only, not its subtree's. The Machine view uses it for an open block's own row, so its children's rows don't count the same resources again.
+
+**The Machine view** (`tools/visualization/machine/`, plan step 5) reads only these windows:
+- **The hierarchy timeline.** The block tree's rows, by place (the tree) or by layer (DRAM channels, DMA engines, L3 tiles, BlockMovers, L2, ... in the pipeline's order). A folded row is its subtree rolled up: the strip's height is U, and the colour above it is the dominant stall cause. A row with no children, in a narrow enough window, shows its state runs and its transactions. Drag to pan, ctrl or cmd and the wheel to zoom, and click a label to fold.
+- **The resource card.** For the selected row over the window shown: X, U, S, N and R, components and links apart; busy, each stall and idle as shares; the transactions' latency histogram; and the children, sortable by any column.
+
 **What the windows return:**
 - **Counts, never rates.** A rolled-up bin sums its resources' counts: cycles, arrivals, completions, busy, idle, the five stalls and the occupancy integral. A view computes X, U, S, N and R from them, so the operational laws hold for any window and any subtree. Components and links are summed separately.
 - **Status codes:** a malformed query is 400, an unknown run 404, and a run that can't be read 422, each with a JSON `error`.
