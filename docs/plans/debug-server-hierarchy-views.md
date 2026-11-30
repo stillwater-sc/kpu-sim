@@ -352,6 +352,10 @@ the views.
    - **The test pair:** P4 with the L2 at 250 MHz and at 500 MHz (`machine_run_p4`,
      `machine_run_p4_l2fast`). The 14 transactions join one for one; the DMAs and BlockMoves are
      faster in B.
+   - **The map as a floorplan (2026-11-30):** the Machine view's map draws the die with the floorplan
+     viewer's renderer (`tools/visualization/common/floorplan.js`, shared by both), and each network
+     link is shaded by the traffic of the cycle-core links that carry it, which the structure record
+     now names on each network link (`blocks`).
    - **Not yet:**
      - L-T1 itself. It needs an L-T1 for level-2 programs that writes this run directory: the
        structure record, `.xue`, and `.dflow` v7 on block lanes.

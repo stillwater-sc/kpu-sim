@@ -108,8 +108,17 @@ TEST_CASE("Machine structure: each network link names the machine's links that c
     const pf::DeviceSpecification& d = s.device(0);
     DmmMachine m(d, add_program(d, n), {});
     const nlohmann::json rec = nlohmann::json::parse(machine_structure(s, 0, m.sim()));
-    std::map<std::string, std::string> kind;
-    for (const auto& b : rec["blocks"]) kind[b["id"].get<std::string>()] = b["kind"].get<std::string>();
+    std::map<std::string, std::string> kind, parent;
+    for (const auto& b : rec["blocks"]) {
+        kind[b["id"].get<std::string>()] = b["kind"].get<std::string>();
+        if (b.contains("parent")) parent[b["id"].get<std::string>()] = b["parent"].get<std::string>();
+    }
+    // What a network's carriers carry, read from their senders' blocks (a link's block is under its
+    // sender's): the mesh's data is sent by a send mover or, into the mesh at an edge port, a ring stop;
+    // its credits by a receive port, back the other way; the ring's by its stops. A data link and a
+    // credit link placed on each other's network fail here (#695's review).
+    const std::map<std::string, std::set<std::string>> senders = {
+        {"mesh", {"block_mover", "ring_stop"}}, {"credit", {"receive_port"}}, {"periphery", {"ring_stop"}}};
 
     std::size_t tagged = 0;
     m.sim().for_each_link([&](const LinkBase& l) { tagged += l.network().empty() ? 0 : 1; });
@@ -125,6 +134,9 @@ TEST_CASE("Machine structure: each network link names the machine's links that c
                 CHECK(kind.count(b) == 1);
                 CHECK(kind[b] == "link");
                 CHECK(seen.insert(b).second);   // a link carries one network link
+                CAPTURE(b);
+                REQUIRE(parent.count(b) == 1);
+                CHECK(senders.at(id).count(kind[parent[b]]) == 1);
             }
             named += carriers.size();
             if (id == "mesh" || id == "credit") CHECK(carriers.size() == 1);   // one link each way

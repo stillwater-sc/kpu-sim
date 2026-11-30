@@ -137,47 +137,16 @@ body.over #drop { display: block; }
   </div>
 </div>
 <!--FLOORPLAN_EMBED-->
+<script src="../common/floorplan.js"></script>
 <script>
 "use strict";
-const FORMAT = "kpu-structure", VERSIONS = [1];
-const KIND_FILL = {
-  die: "--die", array: "--k-array", compute_tile: "--k-compute", l3_tile: "--k-l3", l3_bank: "--k-mem",
-  l2_bank: "--k-mem", l1_vector: "--k-mem", register_file: "--k-mem", block_mover: "--k-move",
-  noc_router: "--k-noc", noc_port: "--k-noc", memory_controller: "--k-ctl", dma_engine: "--k-move",
-  dram_phy: "--k-periph", io: "--k-periph", control: "--k-ctl", host_bridge: "--k-ctl", cpu: "--k-cpu",
-  cpu_hart: "--k-cpu", cpu_sram: "--k-mem", descriptor_ring: "--k-mem", completion_ring: "--k-mem",
-};
+const FP = window.Floorplan;   // ../common/floorplan.js: the renderer this view shares with the Machine view's map
 const S = { rec: null, cmp: null, layers: {}, sel: null, view: null, H: 0, W: 0 };
 const $ = id => document.getElementById(id);
-const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const esc = FP.esc;
 const fmt = (v, d = 3) => (typeof v === "number" && isFinite(v)) ? v.toFixed(d) : "—";
 const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
-
-// A record a reader of v1 can draw, or why not.
-function refuse(rec) {
-  if (!rec || typeof rec !== "object") return "not a JSON object";
-  if (rec.format !== FORMAT) return "format '" + rec.format + "' is not " + FORMAT +
-    (rec.format === "kpu-gen-floorplan" || rec.format === "kpu-floorplan"
-      ? " (convert it: tools/trace/structure_from_floorplan.py)" : "");
-  if (!VERSIONS.includes(rec.version)) return "version " + rec.version + ": this viewer reads " + VERSIONS.join(", ");
-  if (!Array.isArray(rec.blocks) || !rec.blocks.length) return "it has no blocks";
-  return null;
-}
-
-function depthOf(rec) {
-  const by = new Map(rec.blocks.map(b => [b.id, b]));
-  const memo = new Map();
-  const d = id => {
-    if (memo.has(id)) return memo.get(id);
-    memo.set(id, 0);
-    const b = by.get(id), p = b && b.parent;
-    const v = p && by.has(p) ? d(p) + 1 : 0;
-    memo.set(id, v);
-    return v;
-  };
-  rec.blocks.forEach(b => d(b.id));
-  return memo;
-}
+const refuse = FP.refuse;
 
 let loads = 0;   // every load counts, so a served record that arrives late never replaces a later one
 let live = null, serving = false;   // the served record's reload watcher (live.js), and whether load() is its
@@ -192,12 +161,8 @@ function load(rec, name) {
   const why = refuse(rec);
   if (why) { show("Cannot draw " + name + ": " + why + "."); return; }
   S.rec = rec; S.sel = null;
-  const die = (rec.floorplan && rec.floorplan.die) || null;
-  const root = rec.blocks.find(b => b.kind === "die" && b.rect);
-  S.W = die ? die.width : root ? root.rect[2] : 1;
-  S.H = die ? die.height : root ? root.rect[3] : 1;
-  S.layers = { blocks: { on: true, op: 1 }, labels: { on: true, op: 1 } };
-  (rec.networks || []).forEach(n => { S.layers["net:" + n.id] = { on: true, op: 0.45, net: n }; });
+  ({ W: S.W, H: S.H } = FP.dieSize(rec));
+  S.layers = FP.layers(rec);
   const p = rec.provenance || {};
   $("what").textContent = (p.configuration || name) + " — " + (p.source === "rtl" ? "the RTL generator's" : "the model's") +
     " floorplan" + (rec.floorplan && rec.floorplan.estimated ? " (estimated)" : "");
@@ -208,90 +173,19 @@ function show(msg) {
   $("empty").hidden = false; $("empty").textContent = msg; $("die").setAttribute("hidden", "");
 }
 
-// mm (origin lower-left) -> SVG user units (origin upper-left), so text stays upright.
-const X = x => x, Y = y => S.H - y;
-
 function draw() {
   const rec = S.rec; if (!rec) return;
   const svg = $("die");
   $("empty").hidden = true; svg.removeAttribute("hidden");
   const v = S.view;
   svg.setAttribute("viewBox", v.x + " " + v.y + " " + v.w + " " + v.h);
-  const depth = depthOf(rec);
-  const placed = rec.blocks.filter(b => Array.isArray(b.rect) && b.rect.length === 4)
-    .sort((a, b) => depth.get(a.id) - depth.get(b.id));
-  const L = S.layers;
-  let out = "";
-  out += '<rect x="0" y="0" width="' + S.W + '" height="' + S.H + '" fill="' + css("--die") + '"/>';
-  if (L.blocks.on) {
-    out += '<g opacity="' + L.blocks.op + '">';
-    for (const b of placed) {
-      const [x, y, w, h] = b.rect;
-      if (b.kind === "die") continue;
-      const fill = css(KIND_FILL[b.kind] || "--k-array");
-      out += '<rect class="blk' + (S.sel === b.id ? " sel" : "") + '" data-id="' + esc(b.id) + '" x="' + X(x) + '" y="' + Y(y + h) +
-        '" width="' + w + '" height="' + h + '" fill="' + fill + '"><title>' + esc(b.id) + " (" + esc(b.kind) + ")</title></rect>";
-    }
-    out += "</g>";
-  }
-  for (const [key, layer] of Object.entries(L)) {
-    if (!key.startsWith("net:") || !layer.on) continue;
-    const n = layer.net, col = css("--n-" + n.kind) || css("--accent");
-    out += '<g class="net" opacity="' + layer.op + '" stroke="' + col + '">';
-    for (const ln of n.links || []) {
-      const pts = ln.points && ln.points.length ? ln.points : null;
-      if (!pts) continue;
-      out += '<path d="' + pts.map((p, i) => (i ? "L" : "M") + X(p[0]) + " " + Y(p[1])).join(" ") + '"/>';
-    }
-    const r = Math.max(S.W, S.H) / 400;
-    for (const nd of n.nodes || []) if (nd.at) out += '<circle cx="' + X(nd.at[0]) + '" cy="' + Y(nd.at[1]) + '" r="' + r + '" fill="' + col + '"/>';
-    out += "</g>";
-  }
-  if (L.labels.on) {
-    out += '<g opacity="' + L.labels.op + '">';
-    const px = S.view.w / Math.max(1, svg.clientWidth || 800);       // mm per screen pixel
-    const parents = new Set(placed.map(b => b.parent).filter(Boolean));
-    for (const b of placed) {
-      if (b.kind === "die") continue;
-      const [x, y, w, h] = b.rect, text = b.label || b.id.split(/[./]/).pop();
-      if (parents.has(b.id)) {
-        // A container: a small label in its top-left corner, so it never covers its children.
-        const fs = 11 * px;
-        if (w < text.length * fs * 0.6 || h < fs * 1.6) continue;
-        // A child whose own corner label would sit on this one: the child's says more.
-        const top = y + h;
-        if (placed.some(c => c.parent === b.id && Math.abs(c.rect[0] - x) < 3 * fs && Math.abs(c.rect[1] + c.rect[3] - top) < 2 * fs)) continue;
-        out += '<text class="lbl" x="' + (X(x) + fs * 0.4) + '" y="' + (Y(y + h) + fs * 1.1) + '" font-size="' + fs + '">' + esc(text) + "</text>";
-        continue;
-      }
-      // A leaf: centred, as large as fits, from 9 to 16 screen pixels.
-      const fs = Math.min(h * 0.45, w / Math.max(3, text.length) * 1.6, 16 * px);
-      if (fs / px < 9) continue;                                        // too small to read at this zoom
-      out += '<text class="lbl" x="' + X(x + w / 2) + '" y="' + Y(y + h / 2) + '" font-size="' + fs +
-        '" text-anchor="middle" dominant-baseline="middle">' + esc(text) + "</text>";
-    }
-    out += "</g>";
-  }
-  svg.innerHTML = out;
+  svg.innerHTML = FP.svg(rec, { view: v, W: S.W, H: S.H, layers: S.layers, css, sel: S.sel,
+                                mmPerPx: v.w / Math.max(1, svg.clientWidth || 800) });
 }
 
-function fit() {
-  const pad = Math.max(S.W, S.H) * 0.02;
-  S.view = { x: -pad, y: -pad, w: S.W + 2 * pad, h: S.H + 2 * pad };
-}
-function zoom(f, cx, cy) {
-  const v = S.view; if (!v) return;
-  cx = cx === undefined ? v.x + v.w / 2 : cx; cy = cy === undefined ? v.y + v.h / 2 : cy;
-  S.view = { x: cx - (cx - v.x) * f, y: cy - (cy - v.y) * f, w: v.w * f, h: v.h * f };
-  draw();
-}
-function toUser(ev) {
-  const svg = $("die"), r = svg.getBoundingClientRect(), v = S.view;
-  // preserveAspectRatio xMidYMid meet: one scale, centred.
-  const s = Math.max(v.w / r.width, v.h / r.height);
-  const ox = (r.width - v.w / s) / 2, oy = (r.height - v.h / s) / 2;
-  return [v.x + (ev.clientX - r.left - ox) * s, v.y + (ev.clientY - r.top - oy) * s];
-}
+function fit() { S.view = FP.fit(S.W, S.H); }
+function zoom(f, cx, cy) { if (!S.view) return; S.view = FP.zoom(S.view, f, cx, cy); draw(); }
+function toUser(ev) { return FP.toUser($("die").getBoundingClientRect(), S.view, ev.clientX, ev.clientY); }
 
 function renderLayers() {
   const rows = [];
