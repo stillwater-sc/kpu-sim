@@ -10,10 +10,11 @@
 // so an event joins to the first step not yet joined of its kind, at its place, of its tile:
 //   DMA_LOAD    a load of its tile, by a DMA process          DMA_STORE   its engine's next store
 //   MESH_PUSH   a push of its tile, by its node's mover on its side, to its neighbour
-//   BLOCK_MOVE  a feed of its tile at its node                WRITEBACK   a drain of its tile at its node
+//   BLOCK_MOVE  a feed of its tile at its node, by its mover   WRITEBACK   a drain of its tile at its node
 //   STREAM, VECTOR, RESULT   its node's c-th call, for its command c (one command a call, in order)
 // A push and the receive that lands it are one MESH event, the push's start to the receive's end (one
-// data step, E2). A result is a COMBINE (a vector command's) or a DRAIN (the array's). A DMA Load's
+// data step, E2), paired by its flow (the tile, and the node and slot it lands in), from node * 2^32 +
+// slot to node * 2^32 + slot (dflow-v7-level2.md §2.2). A result is a COMBINE (a vector command's) or a DRAIN (the array's). A DMA Load's
 // receive at its edge node is the DMA's; a Store's push to its engine is the engine's DMA.
 //
 // SPDX-License-Identifier: MIT
@@ -25,13 +26,41 @@
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/record/dflow_level2.hpp>
 
+#include <algorithm>
 #include <map>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace sw::kpu::cycle {
+
+// Each MESH_PUSH's hop end: the end of the receive that lands it, paired by its flow (the tile, and the
+// node and slot it lands in), the earliest receive not yet paired that starts no earlier than the push.
+// Two pushes of one tile into one node land in different slots, and the bank waits can reorder their
+// receives against the pushes' starts (#680). Indexed as `tx`; a push that no receive lands keeps its own end.
+inline std::vector<Picoseconds> mesh_hop_ends(const std::vector<MachineTransaction>& tx) {
+    std::map<std::tuple<std::uint64_t, std::uint32_t, std::uint32_t>, std::vector<const MachineTransaction*>> recv;
+    for (const auto& t : tx)
+        if (t.kind == "MESH_RECV") recv[{*t.tile, *t.node, *t.to_slot}].push_back(&t);
+    for (auto& [k, v] : recv)
+        std::sort(v.begin(), v.end(), [](auto* a, auto* b) { return a->from < b->from; });
+    std::vector<Picoseconds> end(tx.size(), 0);
+    for (std::size_t i = 0; i < tx.size(); ++i) {
+        const MachineTransaction& t = tx[i];
+        end[i] = t.to;
+        if (t.kind != "MESH_PUSH") continue;
+        auto& landed = recv[{*t.tile, *t.to_node, *t.to_slot}];
+        for (auto it = landed.begin(); it != landed.end(); ++it)
+            if ((*it)->from >= t.from) {
+                end[i] = std::max(end[i], (*it)->to);
+                landed.erase(it);
+                break;
+            }
+    }
+    return end;
+}
 
 inline program::record::DflowLevel2Record machine_dflow(const program::csp::DistributedProgram& p,
                                                         const std::vector<std::size_t>& executed,
@@ -103,6 +132,9 @@ inline program::record::DflowLevel2Record machine_dflow(const program::csp::Dist
         const auto k = plan.layout.key.find(t.to_string());
         return k == plan.layout.key.end() ? ~std::uint64_t{0} : k->second;
     };
+    const auto feed_port = [](dist::Role r) -> std::uint32_t {   // run_distributed.hpp's: a feed's mover's port
+        return r == dist::Role::FeedA ? 0 : r == dist::Role::FeedB ? 1 : 2;
+    };
     const auto engine_of = [&](const dist::ProcessId& id) { return static_cast<std::uint32_t>(id.mc * per + id.engine); };
     std::map<std::uint32_t, std::vector<std::size_t>> calls_at;   // node -> its calls, in executed order
     for (std::size_t ai : executed)
@@ -142,14 +174,9 @@ inline program::record::DflowLevel2Record machine_dflow(const program::csp::Dist
     };
 
     const std::vector<MachineTransaction> tx = machine_transactions(m, plan.program);
-    // A receive lands a push: by (tile, the node it lands at), in time.
-    std::map<std::pair<std::uint64_t, std::uint32_t>, std::vector<const MachineTransaction*>> recv;
-    for (const auto& t : tx)
-        if (t.kind == "MESH_RECV") recv[{*t.tile, *t.node}].push_back(&t);
-    for (auto& [k, v] : recv)
-        std::sort(v.begin(), v.end(), [](auto* a, auto* b) { return a->from < b->from; });
-    std::map<std::uint32_t, std::size_t> stores_of;   // engine -> the stores joined so far
-    for (const MachineTransaction& t : tx) {
+    const std::vector<Picoseconds> hop_end = mesh_hop_ends(tx);
+    for (std::size_t ti = 0; ti < tx.size(); ++ti) {
+        const MachineTransaction& t = tx[ti];
         if (t.kind == "DMA_LOAD") {
             event("DMA", t, join([&](const A& a, const dist::ProcessId& id) {
                       return a.kind == A::Kind::Load && engine_of(id) == *t.engine && key_of(a.tile) == *t.tile;
@@ -163,19 +190,15 @@ inline program::record::DflowLevel2Record machine_dflow(const program::csp::Dist
                 return a.kind == A::Kind::Push && a.to && a.to->node == *t.to_node && id.node == *t.node &&
                        static_cast<std::uint32_t>(id.role) == *t.side && key_of(a.tile) == *t.tile;
             });
-            Picoseconds to = t.to;   // to its receive's end, the hop's
-            auto& landed = recv[{*t.tile, *t.to_node}];
-            for (auto it = landed.begin(); it != landed.end(); ++it)
-                if ((*it)->from >= t.from) {
-                    to = std::max(to, (*it)->to);
-                    landed.erase(it);
-                    break;
-                }
-            event("MESH", t, s, "l3", "l3", 1, to);
+            event("MESH", t, s, "l3", "l3", 1, hop_end[ti]);   // to its receive's end, the hop's
+            r.events.back().src_addr = (std::uint64_t(*t.node) << 32) + *t.from_slot;
+            r.events.back().dst_addr = (std::uint64_t(*t.to_node) << 32) + *t.to_slot;
         } else if (t.kind == "BLOCK_MOVE" || t.kind == "WRITEBACK") {
             const bool wb = t.kind == "WRITEBACK";
             event("BLOCK_MOVE", t, join([&](const A& a, const dist::ProcessId& id) {
-                      return a.kind == (wb ? A::Kind::Drain : A::Kind::Feed) && id.node == *t.node && key_of(a.tile) == *t.tile;
+                      // A feed by its own mover (#680): two feeds of one tile can run in either order.
+                      return a.kind == (wb ? A::Kind::Drain : A::Kind::Feed) && id.node == *t.node && key_of(a.tile) == *t.tile &&
+                             (wb || feed_port(id.role) == *t.mover);
                   }), wb ? "l2" : "l3", wb ? "l3" : "l2", 1, t.to);
         } else if (t.kind == "STREAM" || t.kind == "VECTOR" || t.kind == "RESULT") {
             const auto& calls = calls_at[*t.node];
