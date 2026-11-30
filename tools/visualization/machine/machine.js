@@ -433,9 +433,15 @@ function childTable(T, id, countsOf, key, opts) {
 // opts.own (the lens stepping to a transaction on the block's lane): by place, a block that owns
 // resources and has children shown is opened too, and its own row ("<id>#self") selected, the row
 // that draws its transactions. opts.links: whether links are shown (they count as children).
+//
+// A link has a row only while links are shown: for a link, the reply carries `links: true`, and the
+// caller shows links (#691: the lens stepped onto a link lane and selected a row that wasn't drawn).
 function revealKeys(T, id, order, opts) {
   const b = T.byId.get(id);
   if (!b) return { open: [], key: null };
+  if (b.kind === "link" && !(opts && opts.links)) {
+    return { ...revealKeys(T, id, order, { ...(opts || {}), links: true }), links: true };
+  }
   if (order === "layer") {
     if (!owns(T, id)) return { open: [], key: null };
     return { open: ["layer:" + b.kind], key: "layer:" + b.kind + "/" + id };
@@ -502,8 +508,15 @@ function mapBlocks(T, depth) {
     if (!r || b.kind === "link" || T.depth.get(id) > depth) continue;
     out.push({ id, rect: r, depth: T.depth.get(id), kind: b.kind });
   }
-  const drawn = new Set(out.map(o => o.id));
-  for (const o of out) o.filled = !T.kids.get(o.id).some(k => drawn.has(k));
+  // Filled: no drawn block anywhere below it, not only among its children; a drawn block under a
+  // block without a rect would otherwise leave its drawn ancestor filled too, and those places
+  // coloured twice (#691).
+  const drawn = new Set(out.map(o => o.id)), below = new Set();
+  for (let i = T.order.length - 1; i >= 0; i--) {
+    const id = T.order[i];
+    if (T.kids.get(id).some(k => drawn.has(k) || below.has(k))) below.add(id);
+  }
+  for (const o of out) o.filled = !below.has(o.id);
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const o of out) {
     x0 = Math.min(x0, o.rect[0]); y0 = Math.min(y0, o.rect[1]);

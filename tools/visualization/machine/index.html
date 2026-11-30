@@ -509,6 +509,9 @@ function reveal(id, own) {
   if (!S.T.byId.has(id)) return;
   const opts = { own: !!own, links: S.links };
   let k = M.revealKeys(S.T, id, S.order, opts);
+  if (k.links && !S.links) {   // a link's row exists only while links are shown (#691)
+    S.links = true; $("links").checked = true; opts.links = true;
+  }
   if (k.key === null) {   // no row by layer (it owns no resources): show it by place
     S.order = "place"; $("order").value = "place";
     k = M.revealKeys(S.T, id, "place", opts);
