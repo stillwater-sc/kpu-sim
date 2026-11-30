@@ -184,6 +184,7 @@ public:
             }
             started_ = true;
             counters().accept();
+            spans_.push_back({a.ticket, a.action.kind, a.action.tile, now, std::nullopt});
         }
         const bool dense = a.action.layout != L2Action::Layout::Strided;
         if (a.action.kind == L2Action::Kind::Move) (dense ? move_dense(now, a.action, moved, waiting) : move(now, a.action, moved, waiting));
@@ -197,6 +198,7 @@ public:
                                                                          : done_ == a.action.rows && tile_.size() == a.action.dense_bytes();
         if (finished) {
             counters().complete();
+            spans_.back().completed = now;
             ++head_;
             started_ = false;
             requested_ = done_ = 0;
@@ -210,6 +212,16 @@ public:
     }
 
     [[nodiscard]] bool idle() const override { return head_ == actions_.size(); }
+    // Each Move or Writeback as it ran (docs/plans/debug-server-hierarchy-views.md §3.3): its action in
+    // the L2 program, its kind and tile, the cycle it started (its credits taken) and the cycle it finished.
+    struct Span {
+        std::size_t ticket = 0;
+        L2Action::Kind kind = L2Action::Kind::Move;
+        TileID tile{};
+        Cycle started = 0;
+        std::optional<Cycle> completed;
+    };
+    [[nodiscard]] const std::vector<Span>& spans() const { return spans_; }
 
     void check(Cycle now) const override {
         if (tile_.size() > std::size_t(config_.rows_per_slot) * config_.row_bytes)
@@ -485,6 +497,7 @@ private:
     }
 
     void clear() {
+        spans_.clear();
         held_.assign(config_.slots, true);
         for (std::uint32_t s = 0; s < config_.slots; ++s) held_[s] = mover_holds_at_start(program_, s, config_.port);
         head_ = 0;
@@ -500,6 +513,7 @@ private:
     Config config_;
     L2Program program_;
     std::vector<Action> actions_;
+    std::vector<Span> spans_;
     std::vector<bool> held_;     // the slots whose credit the mover holds
     std::size_t head_ = 0;
     bool started_ = false;

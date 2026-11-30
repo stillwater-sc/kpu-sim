@@ -78,6 +78,46 @@ struct Rig {
 
 }  // namespace
 
+namespace {
+// Pushes the beats it is given, one a cycle, in its order.
+struct BeatFeeder : Component {
+    BeatFeeder(std::string n, Domain& d) : Component(std::move(n), d) {}
+    Link<MeshBeat>* out = nullptr;
+    Link<MeshCredit>* credits = nullptr;
+    std::vector<MeshBeat> beats;
+    std::size_t next = 0;
+    void evaluate(Cycle now) override {
+        while (credits->can_pop(now)) credits->pop(now);
+        if (next < beats.size() && out->can_push(now)) out->push(now, beats[next++]);
+    }
+    bool idle() const override { return next == beats.size(); }
+};
+}  // namespace
+
+TEST_CASE("mesh link: a receive span closes when its tile's last byte lands, in any order", "[cycle][mesh]") {
+    // CodeRabbit on #674: the span closed at the first beat reaching the tile's end, and on the latest span,
+    // not its own. Here a 192-byte tile lands as its beats at 0, 128 and then 64: the span ends with 64's.
+    Rig r;
+    MeshSlots& b = r.node(1);
+    ReceivePort& w = r.rx(b, 3);
+    auto& f = r.sim.add<BeatFeeder>("feeder", r.d);
+    auto& l = r.sim.link<MeshBeat>("feeder->rx", f, w, 4);
+    auto& c = r.sim.link<MeshCredit>("rx->feeder", w, f, 2);
+    f.out = &l;
+    f.credits = &c;
+    w.connect(l, c);
+    const std::vector<std::uint8_t> bytes = tile_bytes(9, 192);
+    for (const std::uint32_t off : {0u, 128u, 64u})
+        f.beats.push_back(MeshBeat{off + 1, 1, 2, 9, off, 192, 1, 0,
+                                   std::vector<std::uint8_t>(bytes.begin() + off, bytes.begin() + off + 64), std::nullopt});
+    r.run();
+    REQUIRE(b.holds(2, 9));
+    CHECK(b.bytes(2) == bytes);
+    REQUIRE(w.spans().size() == 1);
+    REQUIRE(w.spans()[0].completed);
+    CHECK(*w.spans()[0].completed == w.spans()[0].started + 2);   // the third beat, a cycle after each
+}
+
 TEST_CASE("mesh link: a tile crosses one link into its named slot, one beat a cycle", "[cycle][mesh]") {
     Rig r;
     MeshSlots& a = r.node(0);

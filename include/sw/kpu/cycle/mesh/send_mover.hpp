@@ -119,6 +119,7 @@ public:
             requested_ = sent_ = 0;
             size_ = store_->tile_bytes(s.from_slot);
             counters().accept();
+            spans_.push_back({next_, now, std::nullopt});
         }
         // The residency's reads are the program's: a source freed before this send's last beat had
         // fewer reads stated than it has readers. Refuse it rather than read a free slot.
@@ -141,6 +142,7 @@ public:
         if (sent_ == size_) {
             store_->finish_read(s.from_slot, s.tile);
             counters().complete();
+            spans_.back().completed = now;
             counters().busy();
             started_ = false;
             ++next_;
@@ -157,6 +159,15 @@ public:
 
     [[nodiscard]] bool idle() const override { return next_ == csp_.size(); }
     [[nodiscard]] std::size_t sends_done() const { return next_; }
+    // Each send as it ran (docs/plans/debug-server-hierarchy-views.md §3.3): its index into the program,
+    // the cycle it took its tile and credit, and the cycle its last beat left.
+    struct Span {
+        std::size_t send = 0;
+        Cycle started = 0;
+        std::optional<Cycle> completed;
+    };
+    [[nodiscard]] const std::vector<Span>& spans() const { return spans_; }
+    [[nodiscard]] const std::vector<Send>& program() const { return csp_; }
     [[nodiscard]] bool holds_credit(std::uint32_t slot) const { return held_.count(slot) != 0; }
     void reset() override { clear(); }
 
@@ -181,6 +192,7 @@ private:
         requested_ = sent_ = size_ = 0;
         buffer_.reset();
         next_id_ = 1;
+        spans_.clear();
     }
 
     MeshSlots* store_;
@@ -196,6 +208,7 @@ private:
     bool started_ = false;
     std::uint32_t requested_ = 0, sent_ = 0, size_ = 0;   // the send's bytes asked for and sent, of its tile's
     std::uint64_t next_id_ = 1;
+    std::vector<Span> spans_;
 };
 
 }  // namespace sw::kpu::cycle
