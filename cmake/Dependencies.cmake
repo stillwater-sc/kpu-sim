@@ -117,9 +117,11 @@ endif()
 # This is a header-only library - we only need the include directory
 # SOURCE_SUBDIR points to non-existent dir to skip CMakeLists.txt processing
 
+# The version kpu-sim pins: one place, so the log below names what was asked for.
+set(KPU_UNIVERSAL_TAG v5.17.0)
 FetchContent_Declare(universal
     GIT_REPOSITORY https://github.com/stillwater-sc/universal.git
-    GIT_TAG v5.17.0
+    GIT_TAG ${KPU_UNIVERSAL_TAG}
     GIT_SHALLOW TRUE
     SOURCE_SUBDIR _skip_cmake  # Non-existent subdir prevents CMakeLists.txt processing
 )
@@ -130,5 +132,23 @@ FetchContent_MakeAvailable(universal)
 # Universal v3.91+ moved headers under include/sw/, so use that as the include root
 # This allows old-style includes like <universal/number/cfloat/cfloat.hpp> to work
 set(UNIVERSAL_INCLUDE_DIR ${universal_SOURCE_DIR}/include/sw CACHE PATH "Universal library include directory")
-message(STATUS "Universal library: ${UNIVERSAL_INCLUDE_DIR}")
+# The version actually used: the checkout's own tag (git describe), which differs from the pin when
+# FETCHCONTENT_SOURCE_DIR_UNIVERSAL points at a local clone; the pin when the source has no git
+# history (a source archive). Printed here and in the configuration summary.
+set(KPU_UNIVERSAL_VERSION "${KPU_UNIVERSAL_TAG}")
+find_package(Git QUIET)
+if(GIT_FOUND AND EXISTS "${universal_SOURCE_DIR}/.git")
+    execute_process(COMMAND "${GIT_EXECUTABLE}" describe --tags --always --dirty
+                    WORKING_DIRECTORY "${universal_SOURCE_DIR}"
+                    OUTPUT_VARIABLE _kpu_universal_describe OUTPUT_STRIP_TRAILING_WHITESPACE
+                    ERROR_QUIET RESULT_VARIABLE _kpu_universal_rc)
+    if(_kpu_universal_rc EQUAL 0 AND _kpu_universal_describe)
+        set(KPU_UNIVERSAL_VERSION "${_kpu_universal_describe}")
+    endif()
+endif()
+if(KPU_UNIVERSAL_VERSION STREQUAL KPU_UNIVERSAL_TAG)
+    message(STATUS "Universal library: ${KPU_UNIVERSAL_VERSION} (${UNIVERSAL_INCLUDE_DIR})")
+else()
+    message(STATUS "Universal library: ${KPU_UNIVERSAL_VERSION}, pinned ${KPU_UNIVERSAL_TAG} (${UNIVERSAL_INCLUDE_DIR})")
+endif()
 

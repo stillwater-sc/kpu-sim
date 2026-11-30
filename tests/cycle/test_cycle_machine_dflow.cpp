@@ -15,6 +15,7 @@
 
 #include <sw/kpu/cycle/record/xue_recorder.hpp>
 #include <sw/kpu/cycle/system/machine_dflow.hpp>
+#include <sw/kpu/cycle/system/machine_run.hpp>
 #include <sw/kpu/cycle/system/machine_structure.hpp>
 #include <sw/kpu/program/csp/gen/distributed_elementwise.hpp>
 #include <sw/kpu/program/csp/gen/distributed_gather.hpp>
@@ -67,16 +68,14 @@ void check_flow(const dist::DistributedProgram& p, const std::vector<std::size_t
 }
 
 // A run as a run directory under the build tree, machine_run_<name>: the fixtures the checker and the
-// debug server's tests read.
-void write_run(const std::string& name, const rec::DflowLevel2Record& r, const rec::XueRecord& xr,
-               const std::string& structure) {
+// debug server's tests read, written as kpu-run --run-dir writes a machine run (write_machine_records).
+void write_run(const std::string& name, const MachineRecords& m) {
+    const rec::DflowLevel2Record& r = m.dflow;
+    const rec::XueRecord& xr = m.xue;
     const std::string dir = std::string(KPU_BINARY_DIR) + "/machine_run_" + name;
     std::filesystem::remove_all(dir);
-    std::filesystem::create_directories(dir);
-    rec::write_dflow_level2(r, dir + "/dflow");
-    rec::write_xue(xr, dir + "/xue");
+    write_machine_records(m, dir);
     {
-        std::ofstream(dir + "/structure.json") << structure;
         std::ofstream(dir + "/run.json")
             << R"({"format": "kpu-run", "version": 1, "kind": "dmm", "status": "ok", "device": "kpu_dmm_2x2", )"
             << R"("started": "2026-11-30T00:00:00Z", "seconds": null, "build": null, "git": null, "program": ")" << name
@@ -99,12 +98,16 @@ TEST_CASE("Machine dflow: every event joins its step, on a block of the run", "[
                                                          : dist::gen::generate_distributed_gather({32, 16, 64, 32, 16}, d);
     dist::DistributedBehavioral lb;
     lb.run(p, dist::distributed_inputs(p, 1));
-    const DistributedPlan plan = plan_distributed(p, d, lb.executed());
-    DmmMachine m(d, plan.program, {});
-    XueRecorder xue(m.sim(), 1000, XueRecorder::Options{true});   // 1 ns bins, with the state runs
-    REQUIRE(m.sim().run_until_idle(100'000'000));
-    const rec::XueRecord xr = xue.finish();
-    const rec::DflowLevel2Record r = machine_dflow(p, lb.executed(), plan, d, m, "kpu-sim test");
+    // The machine run, as kpu-run runs one (machine_run.hpp): the inputs loaded, every tile checked
+    // against L-B's, and recorded with 1 ns bins and the state runs.
+    MachineRunOptions mo;
+    mo.producer = "kpu-sim test";
+    const MachineRun mr = run_machine(p, s, 0, dist::distributed_inputs(p, 1), mo);
+    CAPTURE(mr.run.failure);
+    REQUIRE(mr.run.ok);
+    REQUIRE(mr.records.recorded);
+    const rec::DflowLevel2Record& r = mr.records.dflow;
+    const std::string& structure = mr.records.structure;
 
     REQUIRE(r.steps.size() == lb.executed().size());
     REQUIRE(!r.events.empty());
@@ -123,7 +126,6 @@ TEST_CASE("Machine dflow: every event joins its step, on a block of the run", "[
             CHECK(verb == rec::dflow7_step_kinds().at(st.kind));
         }
     }
-    const std::string structure = machine_structure(s, 0, m.sim());
     std::set<std::string> blocks;
     for (const auto& b : pf::structure_blocks(structure)) blocks.insert(b.id);
     for (const auto& l : r.lanes) CHECK(blocks.count(l.block) == 1);
@@ -154,22 +156,19 @@ TEST_CASE("Machine dflow: every event joins its step, on a block of the run", "[
 
     // Each run as a run directory: P4's gathers and scatters, and the add's and GEMM's mesh pushes.
     const std::string name = which == "gather" ? "p4" : which;
-    write_run(name, r, xr, structure);
+    write_run(name, mr.records);
 
     // P4 again, with the L2 at 500 MHz rather than 250: the same program, timed differently. The two runs
     // are the calibration view's test pair (debug-server-hierarchy-views.md §3.6, step 7): their
     // transactions join one for one, and only the times differ.
     if (which == "gather") {
-        DmmMachine::Options fast;
-        fast.l2_ghz = 0.5;
-        DmmMachine m2(d, plan.program, fast);
-        XueRecorder xue2(m2.sim(), 1000, XueRecorder::Options{true});
-        REQUIRE(m2.sim().run_until_idle(100'000'000));
-        const rec::XueRecord xr2 = xue2.finish();
-        const rec::DflowLevel2Record r2 = machine_dflow(p, lb.executed(), plan, d, m2, "kpu-sim test");
-        REQUIRE(r2.events.size() == r.events.size());
-        CHECK(r2.end_ps != r.end_ps);   // timed differently, or the pair tests nothing
-        write_run("p4_l2fast", r2, xr2, machine_structure(s, 0, m2.sim()));
+        MachineRunOptions fast = mo;
+        fast.machine.l2_ghz = 0.5;
+        const MachineRun m2 = run_machine(p, s, 0, dist::distributed_inputs(p, 1), fast);
+        REQUIRE(m2.run.ok);
+        REQUIRE(m2.records.dflow.events.size() == r.events.size());
+        CHECK(m2.records.dflow.end_ps != r.end_ps);   // timed differently, or the pair tests nothing
+        write_run("p4_l2fast", m2.records);
     }
 }
 

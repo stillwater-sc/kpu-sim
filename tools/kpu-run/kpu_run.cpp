@@ -33,6 +33,8 @@
 #include <sw/kpu/cycle/compute/csp_compute_program.hpp>
 #include <sw/kpu/cycle/memory/csp_l3_program.hpp>
 #include <sw/kpu/cycle/system/kpu_system.hpp>
+#include <sw/kpu/cycle/system/machine_run.hpp>
+#include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/cycle/memory/memory_subsystem.hpp>
 #include <sw/kpu/cycle/record/mflow_recorder.hpp>
 #include <sw/kpu/cycle/trace.hpp>
@@ -170,6 +172,16 @@ kpu-run runs a program; it does not write one. kpu-csp-gen writes CSP programs.
                             "running" while it runs, replaced atomically when it ends). Takes the
                             place of the other --memory-* or --compute-* paths
 
+  --program <file.dcsp>     run a LEVEL-2 program (a dcsp program: processes on a DMM mesh's
+                            nodes; write one with kpu-csp-gen --distributed) on the deployment's
+                            DMM machine at L-CA, with L-B as the oracle: the inputs loaded, every
+                            tile the machine leaves in L3, L2 and DRAM checked against L-B's.
+                            Needs --deploy (a dmm_mesh deployment); takes --run-dir, which writes
+                            the machine run the debug server's Machine view reads: run.json,
+                            summary.txt, structure.json (the block tree and floorplan), xue/ (the
+                            XUE series and state runs) and dflow/ (.dflow 7: the program's steps
+                            and the machine's transactions). A file is a dcsp program when its
+                            name ends in .dcsp or its text starts with "dcsp"
   --program <file.l0>       execute an L0 trace FROM A FILE (#265). An L0 program is the
                             oracle CSP runs answer to: it runs at L-B only. With it:
                             --fill-inputs (synthesize the inputs of a file that carries
@@ -1758,6 +1770,115 @@ int run_l0_program(const std::vector<std::string>& a, const std::string& program
     return 0;
 }
 
+// ---- a level-2 program (docs/plans/domain-flow-level2-and-machine-runs.md step 1) -------------
+//
+// A dcsp program on the deployment's DMM machine, through machine_run.hpp: the same run and records
+// the tests' fixtures use. Exit 0 when every tile matches L-B's, 1 when the run fails or a tile
+// differs (the records are still written, to debug it), 2 on a usage error.
+bool is_dcsp(const std::string& path) {
+    if (ends_with(path, ".dcsp")) return true;
+    std::ifstream in(path);
+    std::string word;
+    return in >> word && word == "dcsp";
+}
+
+int run_dcsp_program(const std::vector<std::string>& a, const std::string& path) {
+    static const std::set<std::string> kDcsp = {"--program", "--deploy", "--run-dir"};
+    for (const std::string& t : a)
+        if (t.rfind("--", 0) == 0 && !kDcsp.count(t)) {
+            std::cerr << "kpu-run: " << t << " does not apply to a level-2 (dcsp) program, which takes --deploy and --run-dir\n";
+            return 2;
+        }
+    std::string err, deploy_path, run_dir;
+    if (!arg_required(a, "--deploy", deploy_path, err) || !arg_required(a, "--run-dir", run_dir, err)) {
+        std::cerr << "kpu-run: " << err << "\n";
+        return 2;
+    }
+    if (deploy_path.empty()) {
+        std::cerr << "kpu-run: a dcsp program needs --deploy: the DMM machine it runs on (a dmm_mesh deployment)\n";
+        return 2;
+    }
+    std::ifstream in(path);
+    if (!in) {
+        std::cerr << "kpu-run: cannot read " << path << "\n";
+        return 2;
+    }
+    std::stringstream text;
+    text << in.rdbuf();
+    std::optional<platform::DeploymentSpec> spec;
+    csp::DistributedProgram p;
+    try {
+        spec.emplace(platform::read_spec_file(deploy_path));
+        p = csp::lang::parse_distributed(text.str());
+    } catch (const std::exception& e) {
+        std::cerr << "kpu-run: " << e.what() << "\n";
+        return 2;
+    }
+    const platform::DeviceSpecification& device = spec->device(0);
+    std::optional<RunManifest> manifest;
+    if (!run_dir.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(run_dir, ec);
+        if (ec) {
+            std::cerr << "kpu-run: cannot create " << run_dir << ": " << ec.message() << "\n";
+            return 2;
+        }
+        manifest.emplace(run_dir, a, device.name, "dmm");
+        manifest->j["program"] = p.name;
+        if (!manifest->write()) return 2;
+    }
+    const auto fail = [&](const std::string& why, int code) {
+        std::cerr << "kpu-run: " << why << "\n";
+        if (manifest) {
+            manifest->j["error"] = why;
+            manifest->finish("error", code);
+        }
+        return code;
+    };
+    sw::kpu::cycle::MachineRun mr;
+    try {
+        sw::kpu::cycle::MachineRunOptions o;
+        o.producer = std::string("kpu-run ") + std::string(sw::kpu::VERSION_FULL);
+        mr = sw::kpu::cycle::run_machine(p, *spec, 0, csp::distributed_inputs(p, 1), o);
+    } catch (const std::exception& e) {
+        return fail(std::string("dcsp ") + p.name + ": " + e.what(), 1);
+    }
+    std::ostringstream summary;
+    const auto& r = mr.run;
+    summary << "dcsp " << p.name << " on " << device.name << " (" << p.node_count() << " nodes, " << p.processes.size()
+            << " processes, " << p.actions.size() << " actions)\n";
+    if (mr.records.recorded)
+        summary << "  L-CA  " << std::fixed << std::setprecision(3) << r.time / 1000.0 << " ns, " << r.kpu_cycles << " kpu cycles, "
+                << mr.records.dflow.events.size() << " transactions, " << mr.records.dflow.steps.size() << " steps\n";
+    if (r.ok) summary << "  every tile the machine left in L3, L2 and DRAM matches L-B's\n";
+    else {
+        summary << "  FAILED: " << r.failure << "\n";
+        for (std::size_t i = 1; i < r.mismatches.size() && i < 20; ++i) summary << "          " << r.mismatches[i] << "\n";
+    }
+    std::cout << summary.str();
+    const int code = r.ok ? 0 : 1;
+    if (manifest) {
+        try {
+            nlohmann::json arts = {{"summary", "summary.txt"}};
+            if (mr.records.recorded)
+                for (const auto& [k, v] : sw::kpu::cycle::write_machine_records(mr.records, run_dir)) arts[k] = v;
+            std::ofstream out(run_dir + "/summary.txt");
+            out << summary.str();
+            out.close();
+            if (!out) throw std::runtime_error("cannot write " + run_dir + "/summary.txt");
+            manifest->j["artifacts"] = arts;
+        } catch (const std::exception& e) {
+            return fail(e.what(), 2);
+        }
+        // As the other runs state theirs (check_run_dir.py): finished, and the tiles unlike L-B's.
+        manifest->j["result"] = {{"finished", r.time > 0}, {"end_ps", r.time}, {"kpu_cycles", r.kpu_cycles},
+                                 {"data_errors", r.mismatches.size()}, {"failure", r.failure}};
+        if (!manifest->finish(r.ok ? "ok" : "failed", code)) return 2;
+        std::cout << "  run directory: " << run_dir << " (open it with tools/debug-server)\n";
+    }
+    return code;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1785,6 +1906,7 @@ int main(int argc, char** argv) {
                      "kpu-csp-gen), or an L0 trace (file.l0), which runs at L-B as the oracle\n";
         return 2;
     }
+    if (is_dcsp(program_path)) return run_dcsp_program(a, program_path);
     if (ends_with(program_path, ".csp")) return run_csp_program(a, program_path);
     return run_l0_program(a, program_path);
 }

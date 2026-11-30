@@ -54,6 +54,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -699,6 +700,14 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
     return out;
 }
 
+// Callbacks around the machine's run, for a caller that records it (machine_run.hpp): `before` once
+// the machine is built and its channels loaded, `after` once it has run, finished or not, so a run
+// that deadlocks is recorded too.
+struct DistributedHooks {
+    std::function<void(DmmMachine&)> before;
+    std::function<void(DmmMachine&, const DistributedPlan&, const std::vector<std::size_t>& executed)> after;
+};
+
 struct DistributedRun {
     bool ok = false;
     std::string failure;                    // the first problem: a refusal, a deadlock, a violation
@@ -709,7 +718,7 @@ struct DistributedRun {
 
 inline DistributedRun run_distributed(const dist::DistributedProgram& p, const program::platform::DeviceSpecification& d,
                                       const TileProgram& inputs, const DmmOptions& o = DmmOptions{},
-                                      Picoseconds limit = 10'000'000'000) {
+                                      Picoseconds limit = 10'000'000'000, const DistributedHooks* hooks = nullptr) {
     DistributedRun r;
     if (std::string bad = dist::validate_structure(p); !bad.empty()) {
         r.failure = bad;
@@ -752,15 +761,14 @@ inline DistributedRun run_distributed(const dist::DistributedProgram& p, const p
             }
     }
 
+    if (hooks && hooks->before) hooks->before(m);
     try {
-        if (!m.sim().run_until_idle(limit)) {
-            r.failure = "the run did not finish within " + std::to_string(limit) + " ps";
-            return r;
-        }
+        if (!m.sim().run_until_idle(limit)) r.failure = "the run did not finish within " + std::to_string(limit) + " ps";
     } catch (const std::exception& e) {
         r.failure = e.what();
-        return r;
     }
+    if (hooks && hooks->after) hooks->after(m, plan, lb.executed());
+    if (!r.failure.empty()) return r;
     r.time = m.sim().now();
     r.kpu_cycles = m.kpu().cycle();
 
