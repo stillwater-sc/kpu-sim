@@ -1841,6 +1841,20 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
                                  {"the run directory's dflow", run_dir + "/dflow"}},
                                 run_dir))
             return 2;
+        // Nor may a file destination lie inside a bundle (#707): structure.json linked to
+        // dflow/manifest.json would replace the bundle's manifest after the bundle is written.
+        for (const char* bundle : {"dflow", "xue"}) {
+            const std::filesystem::path in = resolved_path(run_dir + "/" + bundle);
+            for (const char* file : {"structure.json", "summary.txt", "run.json", "run.json.tmp"}) {
+                const std::filesystem::path at = resolved_path(run_dir + "/" + file);
+                const auto rel = at.lexically_relative(in);
+                if (!rel.empty() && *rel.begin() != ".." && rel != ".") {
+                    std::cerr << "kpu-run: the run directory's " << file << " names a file inside its " << bundle
+                              << " bundle (" << at.string() << "), which the run writes whole\n";
+                    return 2;
+                }
+            }
+        }
         manifest.emplace(run_dir, a, device.name, "dmm");
         manifest->j["program"] = p.name;
         if (!manifest->write()) return 2;
