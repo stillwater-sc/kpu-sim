@@ -68,6 +68,7 @@ def main():
         ("E1", lambda b: patch_tile(b, "operand", 0, 99)),        # a tile of no operand
         ("E1", lambda b: (patch_event(b, "kind", 5, 5), patch_event(b, "src", 5, 6))),   # a CREDIT from layer 6
         ("E1", lambda b: patch_event(b, "kind", 0, 255)),         # its children's parent of no kind: no crash
+        ("E5", lambda b: (patch_event(b, "src", 0, 1), patch_event(b, "dst", 0, 0))),   # a load's DMA moving l3 -> dram
     ]
     with tempfile.TemporaryDirectory() as tmp:
         for i, (inv, broke) in enumerate(cases):
@@ -117,6 +118,13 @@ def main():
         code, out = run(b)
         if code != 2:
             failures.append(f"a negative offset: exit {code}")
+        # Unreadable: a column that is not an object.
+        b = Path(tmp) / "nullcol"
+        shutil.copytree(fixture, b)
+        patch_manifest(b, lambda m: m["tables"]["events"]["columns"].__setitem__(0, None))
+        code, out = run(b)
+        if code != 2:
+            failures.append(f"a null column: exit {code}")
         # Unreadable: no events table.
         b = Path(tmp) / "unreadable"
         shutil.copytree(fixture, b)
