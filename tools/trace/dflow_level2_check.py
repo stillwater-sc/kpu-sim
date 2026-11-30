@@ -49,6 +49,8 @@ SUB = {"DMA_ROW": "DMA", "INDEX": "DMA", "BM_ROW": "BLOCK_MOVE", "STR_ROW": "STR
 # The step kinds an event kind carries out (E5).
 CARRIES = {"DMA": {"load", "store"}, "MESH": {"push"}, "BLOCK_MOVE": {"feed", "drain"},
            "STREAM": {"call"}, "VECTOR": {"call"}, "COMBINE": {"call"}, "COMPUTE": {"call"}, "DRAIN": {"call"}}
+# A DMA's direction fixes its step: a load moves dram -> l3, a store l3 -> dram (E5).
+DMA_DIRECTION = {"load": (L["dram"], L["l3"]), "store": (L["l3"], L["dram"])}
 # The kinds a structure record block of each kind runs (E6).
 RUNS = {"dma_engine": {"DMA", "DMA_ROW", "INDEX"}, "block_mover": {"MESH", "BLOCK_MOVE", "BM_ROW"},
         "streamer": {"STREAM", "VECTOR", "STR_ROW"}, "combiner": {"COMBINE", "DRAIN", "DRAIN_ROW"},
@@ -92,6 +94,8 @@ def load(path):
             raise Unreadable(str(e))
         cols = {}
         for c in t["columns"]:
+            if not isinstance(c, dict) or not isinstance(c.get("name"), str) or not isinstance(c.get("dtype"), str):
+                raise Unreadable(f"{name}: malformed column {c!r}")
             code, size = DTYPES.get(c.get("dtype"), (None, None))
             if code is None:
                 raise Unreadable(f"{name}.{c.get('name')}: dtype {c.get('dtype')}")
@@ -194,6 +198,9 @@ def check(m, T, structure=None):
             sk = STEP_KINDS[S["kind"][a]] if S["kind"][a] < len(STEP_KINDS) else "?"
             if sk not in CARRIES[kind]:
                 fail("E5", f"event {e} ({kind}) joins step {a}, a {sk}")
+            elif kind == "DMA" and sk in DMA_DIRECTION and edge != DMA_DIRECTION[sk]:
+                fail("E5", f"event {e} (DMA) moves {LAYERS[edge[0]] if edge[0] < len(LAYERS) else edge[0]} -> "
+                           f"{LAYERS[edge[1]] if edge[1] < len(LAYERS) else edge[1]}, against its {sk} step {a}")
             # A call's step names its result: a COMBINE writes it; a VECTOR, STREAM or COMPUTE moves an operand.
             elif E["tile"][e] != NONE32 and S["tile"][a] != NONE32 and kind not in ("VECTOR", "STREAM", "COMPUTE") \
                     and E["tile"][e] != S["tile"][a]:
