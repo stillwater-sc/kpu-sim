@@ -46,8 +46,9 @@ To keep a tunnel open in the background without a shell, use `ssh -N -L 8080:loc
 **Which viewers open what:**
 - **`.mflow` bundles** open in the memory-side debugger (`/view/memflow/index.html?bundle=...`) and the DRAM views: the timing diagram (`/view/dram-timing/timing.html?bundle=...`), the bank analyzer (`/view/dram-bank/bank_analyzer.html?bundle=...`), the request swimlanes (`/view/dram-swim/swimlane.html?bundle=...`) and the memory block diagram (`/view/dram-block/blockdiagram.html?bundle=...`).
 - **A Chrome/Perfetto trace** has no browser view of its own: its **Open in Perfetto** button sends it to Perfetto. (The LPDDR5 controller's Chrome DRAM trace is retired; its views read the `.mflow` record.)
-- **A machine run** (below) opens as a whole in the Machine view (`/view/machine/index.html?run=<run>`), linked from its row as `[machine view]`.
-- **The other viewers** (tile flow, occupancy, floorplan, domain flow) are served as pages that open their own files.
+- **A structure record** (a run's `structure` artifact, `kpu-structure`) opens in the floorplan viewer (`/view/floorplan/index.html?structure=...`): the die, its blocks and its networks, from either producer.
+- **A machine run** (below) opens as a whole in the Machine view (`/view/machine/index.html?run=<run>`), linked from its row as `[machine view]`. The Machine view links the run's other views (its floorplan) under its title.
+- **The other viewers** (tile flow, occupancy, domain flow) are served as pages that open their own files.
 
 ## Machine runs: the windowed API
 

@@ -22,6 +22,10 @@ python3 tools/visualization/floorplan/pack.py fp.structure.json -o floorplan.htm
 Or open `index.html` and choose a record, or drop one on the page. No server, no build step, no
 dependencies: it works offline.
 
+On the debug server (`tools/debug-server/`), a run's structure record opens here from the runs index
+or the Machine view, as `index.html?structure=<url of the record>`. The page reads only a record on its
+own server, and offers a reload when the run is rewritten.
+
 ## What it shows
 
 - **The die**, every placed block coloured by kind, origin at the lower-left, in mm. Wheel or

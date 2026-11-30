@@ -38,7 +38,7 @@ VIEWERS = {
     "occupancy": {"dir": REPO / "tools" / "visualization" / "occupancy", "page": "index.html",
                   "title": "Occupancy viewer", "reads": None, "param": None},
     "floorplan": {"dir": REPO / "tools" / "visualization" / "floorplan", "page": "index.html",
-                  "title": "Floorplan viewer", "reads": None, "param": None},
+                  "title": "Floorplan viewer", "reads": "structure", "param": "structure"},
     "domainflow": {"dir": REPO / "tools" / "visualization" / "domainflow", "page": "index.html",
                    "title": "Domain-flow viewer", "reads": None, "param": None},
     "dram-bank": {"dir": REPO / "tools" / "visualization" / "dram", "page": "bank_analyzer.html",
