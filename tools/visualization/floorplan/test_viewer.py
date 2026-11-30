@@ -250,6 +250,27 @@ class ServedTest(unittest.TestCase):
         self.assertEqual(page.eval_on_selector_all("rect.blk", "e => e.length"), len(placed))
         page.close()
 
+    def test_a_malformed_escape_in_the_name_is_refused_on_the_page(self):
+        # #697: decodeURIComponent threw outside the error handling, and the page said nothing.
+        page, errors = self.visit("structure=/files/bad%25ZZ.json")
+        self.assertIn("Cannot read files/bad%ZZ.json", page.inner_text("#empty"))
+        self.assertEqual(errors, [])
+        page.close()
+
+    def test_a_local_record_ends_the_served_record_s_reload_bar(self):
+        # #697: after a local record replaced the served one, the served run's bar still offered a
+        # Reload that would bring the served record back over it.
+        f = Path(SAMPLES) / "kpugen_kpu_2x2_systolic.structure.json"
+        b = json.loads((Path(SAMPLES) / "kpugen_kpu_edge_hetero.structure.json").read_text())
+        page, errors = self.visit("structure=/files/" + f.name)
+        page.wait_for_function("() => window.MflowLive !== undefined")
+        page.evaluate("() => { const d = document.createElement('div'); d.id = 'mflow-live-bar'; document.body.appendChild(d); }")
+        self.assertTrue(page.evaluate("() => live !== null && live.readyState !== 2"))   # watching the served run
+        page.evaluate("rec => load(rec, 'mine.json')", b)
+        self.assertTrue(page.evaluate("() => live === null && document.getElementById('mflow-live-bar').hidden"))
+        self.assertEqual(errors, [])
+        page.close()
+
     def test_another_origin_or_a_missing_record_is_refused(self):
         page, errors = self.visit("structure=http://example.com/x.json")
         self.assertIn("Not reading http://example.com", page.inner_text("#empty"))
