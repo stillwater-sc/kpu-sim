@@ -948,6 +948,69 @@ std::string structure_with_blocks(const std::string& record, const std::vector<S
     return rec.dump(2);
 }
 
+std::string structure_with_carriers(const std::string& record, const std::vector<NetworkCarrier>& carriers,
+                                    const std::string& note_key) {
+    json rec;
+    try {
+        rec = json::parse(record);
+    } catch (const json::exception& e) {
+        throw FloorplanError(std::string("structure: the record is not JSON: ") + e.what());
+    }
+    std::size_t placed = 0;
+    try {
+        if (rec.contains("networks") && !rec["networks"].is_array())
+            throw FloorplanError("structure: the record's networks is not a list");
+        // Ancestry by the record's parents, not by the ids' spelling (an RTL id is an instance path,
+        // soc.checkerboard.tile_0_0): block a holds x when a is x or one of its ancestors.
+        std::map<std::string, std::string> parent;
+        if (rec.contains("blocks") && rec["blocks"].is_array())
+            for (const json& b : rec["blocks"])
+                if (b.is_object() && b.contains("id") && b["id"].is_string() && b.contains("parent") && b["parent"].is_string())
+                    parent[b["id"].get<std::string>()] = b["parent"].get<std::string>();
+        const auto holds = [&](const std::string& a, std::string x) {
+            for (std::size_t step = 0; step <= parent.size(); ++step) {   // bounded: a cycle of parents ends
+                if (x == a) return true;
+                const auto it = parent.find(x);
+                if (it == parent.end() || it->second.empty()) return false;
+                x = it->second;
+            }
+            return false;
+        };
+        if (!rec.contains("networks")) rec["networks"] = json::array();
+        for (json& net : rec["networks"]) {
+            const std::string id = net.value("id", std::string{});
+            std::map<std::string, std::string> block_of;   // node -> its block
+            if (net.contains("nodes"))
+                for (const json& n : net["nodes"]) block_of[n.value("id", std::string{})] = n.value("block", n.value("id", std::string{}));
+            if (!net.contains("links")) continue;
+            json& links = net["links"];
+            const auto end = [&](const json& l, const char* k) {
+                const std::string n = l.value(k, std::string{});
+                const auto it = block_of.find(n);
+                return it == block_of.end() ? n : it->second;
+            };
+            for (const NetworkCarrier& c : carriers) {
+                if (c.network != id) continue;
+                json* hit = nullptr;
+                for (json& l : links)
+                    if (holds(end(l, "from"), c.from) && holds(end(l, "to"), c.to)) { hit = &l; break; }
+                if (!hit)
+                    for (json& l : links)
+                        if (holds(end(l, "from"), c.to) && holds(end(l, "to"), c.from)) { hit = &l; break; }
+                if (!hit) continue;
+                if (!hit->contains("blocks")) (*hit)["blocks"] = json::array();
+                (*hit)["blocks"].push_back(c.block);
+                ++placed;
+            }
+        }
+    } catch (const json::exception& e) {
+        throw FloorplanError(std::string("structure: a network is malformed: ") + e.what());
+    }
+    rec["provenance"]["details"][note_key] = std::to_string(placed) + " of " + std::to_string(carriers.size()) +
+                                             " network links' carriers placed on the record's network links";
+    return rec.dump(2);
+}
+
 std::vector<StructureBlock> structure_blocks(const std::string& record) {
     json rec;
     try {

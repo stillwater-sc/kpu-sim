@@ -105,6 +105,8 @@ public:
             ReceivePort& rx = node_[m.to]->rx(in);
             auto& data = sim_.link<MeshBeat>(tx.name() + "->" + rx.name(), tx, rx, q);
             auto& credit = sim_.link<MeshCredit>(rx.name() + "->" + tx.name(), rx, tx, cq);
+            data.set_network("mesh");   // the floorplan's networks (machine_structure.hpp)
+            credit.set_network("credit");
             tx.connect(data, credit);
             rx.connect(data, credit);
         }
@@ -116,7 +118,7 @@ public:
         const PeripheryMap* map = map_.get();
         const std::uint32_t per = per_;
         data_ = std::make_unique<PeripheryRing<MeshBeat>>(
-            sim_, *mc_, "periphery", L->stops(), PeripheryRing<MeshBeat>::Config{queue, true},
+            sim_, *mc_, "periphery", L->stops(), PeripheryRing<MeshBeat>::Config{queue, true, "periphery"},
             [map, per](const MeshBeat& b) {
                 if (b.engine) return map->controller_stop(*b.engine / per);
                 const auto port = map->load_port(b.node);
@@ -147,6 +149,8 @@ public:
             auto& in = sim_.crossing<MeshBeat>(ds.name() + "->" + n.rx(side).name(), ds, n.rx(side), queue);
             auto& back = sim_.crossing<MeshCredit>(n.rx(side).name() + "->" + cs.name(), n.rx(side), cs, cq);
             auto& out = sim_.crossing<MeshBeat>(n.tx(side).name() + "->" + ds.name(), n.tx(side), ds, queue);
+            in.set_network("mesh");   // the floorplan draws the edge ports' hops on the mesh
+            out.set_network("mesh");
             n.rx(side).connect(in, back);
             n.tx(side).connect(out);   // Stores only: refused otherwise
             ds.connect_local(0, &out, &in);

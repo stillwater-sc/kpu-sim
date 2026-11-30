@@ -17,6 +17,8 @@
 #include <sw/kpu/program/csp/gen/distributed_elementwise.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
+#include <nlohmann/json.hpp>
+
 #include <fstream>
 #include <map>
 #include <set>
@@ -94,6 +96,69 @@ TEST_CASE("Machine structure: every component and link of a DMM machine names a 
     if (name == "kpu_dmm_2x2.json") {
         std::ofstream(std::string(KPU_BINARY_DIR) + "/dmm2x2_machine.structure.json") << rec;
     }
+}
+
+TEST_CASE("Machine structure: each network link names the machine's links that carry it", "[cycle][dmm][structure]") {
+    // So a view draws a link's traffic (its link blocks' counts) where the floorplan draws the link.
+    const auto [name, n] = GENERATE(std::make_pair(std::string("kpu_dmm_1x1.json"), Dim{16}),
+                                    std::make_pair(std::string("kpu_dmm_2x2.json"), Dim{32}),
+                                    std::make_pair(std::string("kpu_dmm_4x4.json"), Dim{64}));
+    CAPTURE(name);
+    const pf::DeploymentSpec s = spec(name);
+    const pf::DeviceSpecification& d = s.device(0);
+    DmmMachine m(d, add_program(d, n), {});
+    const nlohmann::json rec = nlohmann::json::parse(machine_structure(s, 0, m.sim()));
+    std::map<std::string, std::string> kind;
+    for (const auto& b : rec["blocks"]) kind[b["id"].get<std::string>()] = b["kind"].get<std::string>();
+
+    std::size_t tagged = 0;
+    m.sim().for_each_link([&](const LinkBase& l) { tagged += l.network().empty() ? 0 : 1; });
+    std::size_t named = 0;
+    std::set<std::string> seen;
+    for (const auto& net : rec["networks"]) {
+        const std::string id = net["id"];
+        CAPTURE(id);
+        for (const auto& l : net["links"]) {
+            const std::vector<std::string> carriers = l.value("blocks", std::vector<std::string>{});
+            CAPTURE(l["id"].get<std::string>());
+            for (const std::string& b : carriers) {
+                CHECK(kind.count(b) == 1);
+                CHECK(kind[b] == "link");
+                CHECK(seen.insert(b).second);   // a link carries one network link
+            }
+            named += carriers.size();
+            if (id == "mesh" || id == "credit") CHECK(carriers.size() == 1);   // one link each way
+            if (id == "periphery") CHECK(carriers.size() == 2);                // the ring's two directions
+        }
+    }
+    CHECK(named == tagged);   // every link the machine tagged is placed on its network
+    CHECK(tagged > 0);
+    CHECK_THAT(rec["provenance"]["details"]["carriers"].get<std::string>(),
+               ContainsSubstring(std::to_string(tagged) + " of " + std::to_string(tagged)));
+}
+
+TEST_CASE("Machine structure: carriers are placed by the record's parents, whatever the ids' spelling",
+          "[cycle][structure]") {
+    // Local review: ancestry was read from the ids' '/' separators; an RTL record's ids are instance
+    // paths (soc.a.tx), and a malformed networks field was replaced, not refused.
+    const std::string rec = R"({"blocks": [
+        {"id": "soc", "kind": "die"}, {"id": "soc.a", "kind": "l3_tile", "parent": "soc"},
+        {"id": "soc.b", "kind": "l3_tile", "parent": "soc"}, {"id": "soc.a.tx", "kind": "block_mover", "parent": "soc.a"},
+        {"id": "soc.b.rx", "kind": "receive_port", "parent": "soc.b"}, {"id": "soc.ab", "kind": "link", "parent": "soc.a.tx"}],
+      "networks": [{"id": "mesh", "nodes": [{"id": "na", "block": "soc.a"}, {"id": "nb", "block": "soc.b"}],
+                    "links": [{"id": "l0", "from": "nb", "to": "na"}, {"id": "l1", "from": "na", "to": "nb"}]}]})";
+    const nlohmann::json out = nlohmann::json::parse(
+        pf::structure_with_carriers(rec, {{"soc.ab", "mesh", "soc.a.tx", "soc.b.rx"}, {"soc.ab2", "credit", "soc.a.tx", "soc.b.rx"}}, "c"));
+    CHECK(out["networks"][0]["links"][0].contains("blocks") == false);
+    CHECK(out["networks"][0]["links"][1]["blocks"] == nlohmann::json::array({"soc.ab"}));
+    CHECK(out["provenance"]["details"]["c"].get<std::string>().rfind("1 of 2", 0) == 0);   // no credit network
+    // A prefix of an id is not an ancestor: soc.a does not hold soc.ab's sibling soc.abx.
+    const std::string sib = R"({"blocks": [{"id": "s", "kind": "die"}, {"id": "s/a", "kind": "l3_tile", "parent": "s"},
+        {"id": "s/ab", "kind": "l3_tile", "parent": "s"}],
+      "networks": [{"id": "n", "nodes": [{"id": "x", "block": "s/a"}], "links": [{"id": "l", "from": "x", "to": "x"}]}]})";
+    CHECK(nlohmann::json::parse(pf::structure_with_carriers(sib, {{"k", "n", "s/ab", "s/ab"}}, "c"))["networks"][0]["links"][0]
+              .contains("blocks") == false);
+    CHECK_THROWS_AS(pf::structure_with_carriers(R"({"blocks": [], "networks": {}})", {}, "c"), pf::FloorplanError);
 }
 
 TEST_CASE("Machine structure: a component with no block is refused, naming it", "[cycle][dmm][structure]") {

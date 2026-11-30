@@ -95,6 +95,11 @@ def main(samples: str) -> int:
         {"id": "c0", "kind": "data", "from": r["blocks"][1]["id"], "to": "nowhere"})), "S4: a channel to no block")
     expect("S4" in broken(rtl, lambda r: r["networks"][0]["links"][0].update(to="nowhere")),
            "S4: a link to no node of its network")
+    expect("S4" in broken(rtl, lambda r: r["networks"][0]["links"][0].update(blocks=["nowhere"])),
+           "S4: a link carried by no block")
+    expect("S4" in broken(rtl, lambda r: r["networks"][0]["links"][0].update(blocks=[r["blocks"][1]["id"]])),
+           "S4: a link carried by a block that is not a link")
+    expect("S4" in broken(rtl, lambda r: r["networks"][0]["links"][0].update(blocks="x")), "S4: blocks not a list")
     expect("S5" in broken(rtl, lambda r: r["blocks"][1].setdefault("resources", []).append(
         {"kind": "memory", "bytes": 100, "depth": 16, "width_bits": 64})), "S5: a memory whose bytes disagree")
     expect("S5" in broken(rtl, lambda r: r["blocks"][1].setdefault("resources", []).append(

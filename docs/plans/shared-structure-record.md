@@ -107,7 +107,8 @@ The machine's interconnects, each drawn over the blocks:
 ```json
 {"id": "noc_req", "kind": "noc_request", "routing": "xy", "description": "...",
  "nodes": [{"id": "...", "kind": "router", "block": "...", "at": [x, y], "level": 2}],
- "links": [{"id": "...", "from": "<node>", "to": "<node>", "points": [[x, y], ...], "length": 0.21}]}
+ "links": [{"id": "...", "from": "<node>", "to": "<node>", "points": [[x, y], ...], "length": 0.21,
+            "blocks": ["<link block>", ...]}]}
 ```
 
 - `kind`: `noc_request`, `noc_response`, `noc` (one network for both), `ring`, `control_tree`,
@@ -118,6 +119,10 @@ The machine's interconnects, each drawn over the blocks:
   `attach`. Its `block` names the block it stands for, when one does.
 - `at` and a link's `points` (mm) and `length` (mm) are the floorplan's; a network without them
   is topology only.
+- A link's `blocks` (optional) name the record's `link` blocks that carry its traffic: the
+  model's cycle-core links (`machine_structure.hpp`; a mesh hop's data link, its credit link,
+  a ring segment's two directions). A view draws a link's traffic, its carriers' counts, where
+  the floorplan draws the link. A record without them is drawn as before.
 
 ### 2.7 `floorplan`
 
