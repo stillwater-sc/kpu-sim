@@ -85,6 +85,9 @@ def main():
                           patch_event(b, "src_addr", 5, 0), patch_event(b, "dst_addr", 5, (1 << 32) + 1))),
                                                                   # a second MESH for push step 1, to another slot
         ("E3", lambda b: patch_event(b, "row", 2, 99)),           # a DMA_ROW's row 99 of a 16-row tile
+        ("E2", lambda b: (patch_event(b, "kind", 5, MESH), patch_event(b, "action", 5, 1), patch_event(b, "dst", 5, 1),
+                          patch_event(b, "beat", 5, 3))),          # a second MESH for push step 1, at another beat
+        ("M7", lambda b: patch_manifest(b, lambda m: m["operands"][0].update(tile_rows="16"))),   # E3 cannot bound
     ]
     with tempfile.TemporaryDirectory() as tmp:
         for i, (inv, broke) in enumerate(cases):

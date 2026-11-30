@@ -162,6 +162,10 @@ def check(m, T, structure=OMITTED):
         fail("M7", f"operands is {type(operands).__name__}, not a list")
         operands = []
     nops = len(operands)
+    for i, o in enumerate(operands):
+        r = o.get("tile_rows") if isinstance(o, dict) else None
+        if type(r) is not int or r <= 0:
+            fail("M7", f"operand {i}'s tile_rows is {r!r}, not a positive count")   # E3's row bound reads it
     for t in range(nt):
         if TL["operand"][t] >= nops:
             fail("E1", f"tile {t} names operand {TL['operand'][t]}; there are {nops}")
@@ -174,7 +178,7 @@ def check(m, T, structure=OMITTED):
     seen_step = {}
 
     def tile_rows(t):
-        """The tile's operand's tile_rows, or None when the tile or its operand cannot say (E1 or M7 reports)."""
+        """The tile's operand's tile_rows, or None when the tile or its operand cannot say (E1 or M7 reported it)."""
         if t == NONE32 or t >= nt or TL["operand"][t] >= nops:
             return None
         o = operands[TL["operand"][t]]
@@ -218,7 +222,7 @@ def check(m, T, structure=OMITTED):
             fail("E2", f"events {seen[key]} and {e} share an identity")
         seen[key] = e
         if kind in ONE_PER_STEP and E["action"][e] != NONE64:
-            skey = (k, E["action"][e], E["row"][e], E["beat"][e])
+            skey = (k, E["action"][e])   # whatever its row or beat: the step happens once
             if skey in seen_step:
                 fail("E2", f"events {seen_step[skey]} and {e} ({kind}) both carry out step {E['action'][e]}")
             seen_step[skey] = e
