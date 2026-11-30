@@ -20,4 +20,15 @@ if(KPU_PYTHON3)
         set_tests_properties(kpu_debug_server_machine_p4 PROPERTIES LABELS "tools;debug-server;dmm"
                              FIXTURES_REQUIRED machine_dflow)
     endif()
+    # The Machine view (step 5): its logic under Node (skipped without Node on PATH), and over the
+    # server's windows of the recorded P4 run.
+    set(KPU_MACHINE_VIEW ${CMAKE_SOURCE_DIR}/tools/visualization/machine/test_viewer.py)
+    add_test(NAME kpu_machine_view COMMAND ${KPU_PYTHON3} ${KPU_MACHINE_VIEW})
+    set_tests_properties(kpu_machine_view PROPERTIES LABELS "tools;debug-server;viewer")
+    if(TARGET test_cycle_machine_dflow)
+        add_test(NAME kpu_machine_view_p4
+            COMMAND ${KPU_PYTHON3} ${KPU_MACHINE_VIEW} ${CMAKE_BINARY_DIR}/tests/cycle/machine_run_p4)
+        set_tests_properties(kpu_machine_view_p4 PROPERTIES LABELS "tools;debug-server;viewer;dmm"
+                             FIXTURES_REQUIRED machine_dflow)
+    endif()
 endif()

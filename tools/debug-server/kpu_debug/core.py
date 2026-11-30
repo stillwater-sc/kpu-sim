@@ -47,6 +47,10 @@ VIEWERS = {
                   "title": "DRAM request swimlanes", "reads": "mflow", "param": "bundle"},
     "dram-block": {"dir": REPO / "tools" / "visualization" / "dram", "page": "blockdiagram.html",
                    "title": "Memory block diagram", "reads": "mflow", "param": "bundle"},
+    # The machine runs' view (docs/plans/debug-server-hierarchy-views.md step 5): it reads the windowed
+    # API, not an artifact, so it is opened per run (a run's `views`), as ?run=<run id>.
+    "machine": {"dir": REPO / "tools" / "visualization" / "machine", "page": "index.html",
+                "title": "Machine view", "reads": None, "param": None},
     # A Chrome trace has no browser view of its own: it opens in Perfetto. The LPDDR5 controller's
     # Chrome DRAM trace is retired (step 11); its views read the .mflow record.
 }
@@ -194,9 +198,16 @@ def _run(root, d, m, version):
             continue   # named but missing, or outside the root
         kind = {"mflow": "mflow", "perfetto": "trace", "counters": "counters", "summary": "summary"}.get(name, name)
         arts.append(_artifact(root, p, kind, name))
-    return {"id": _rel(root, d), "kind": m.get("kind", "run"), "status": m.get("status"),
+    rid = _rel(root, d)
+    # A machine run (its structure record and XUE series, kpu_debug/machine.py) opens in the Machine
+    # view as a whole: the view is the run's, not one artifact's.
+    names = {a["name"] for a in arts}
+    views = ([{"viewer": "machine", "href": "/view/machine/index.html?run=" + quote(rid, safe="/")}]
+             if {"structure", "xue"} <= names else [])
+    return {"id": rid, "kind": m.get("kind", "run"), "status": m.get("status"),
             "device": m.get("device"), "started": m.get("started"), "seconds": m.get("seconds"),
-            "build": m.get("build"), "git": m.get("git"), "version": version, "artifacts": arts}
+            "build": m.get("build"), "git": m.get("git"), "version": version, "artifacts": arts,
+            "views": views}
 
 
 def _bare(root, p, kind):
@@ -209,7 +220,7 @@ def _bare(root, p, kind):
     version = _version(p / "manifest.json" if p.is_dir() else p)
     return {"id": _rel(root, p), "kind": kind, "status": None, "device": None, "started": stamp,
             "seconds": None, "build": None, "git": None, "version": version,
-            "artifacts": [_artifact(root, p, kind)]}
+            "artifacts": [_artifact(root, p, kind)], "views": []}
 
 
 def changes(before, after):

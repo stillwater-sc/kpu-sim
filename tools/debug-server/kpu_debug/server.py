@@ -395,6 +395,8 @@ def index_html(root):
             # A bundle is a directory, served file by file: its name links to its manifest.
             href = a["url"] + "manifest.json" if a["url"].endswith("/") else a["url"]
             arts.append(f'<span class="art"><a href="{e(href)}">{e(a["name"])}</a>{views}</span>')
+        for v in r.get("views", []):   # a view of the whole run (a machine run's Machine view)
+            arts.append(f'<span class="art"><a href="{e(v["href"])}">[{e(v["viewer"])} view]</a></span>')
         status = r["status"] or ""
         rows.append(f'<tr data-id="{e(r["id"])}"><td class="id">{e(r["id"])}</td><td>{e(r["kind"] or "")}</td>'
                     f'<td class="st {e(status)}">{e(status)}</td><td>{e(r["device"] or "")}</td>'
