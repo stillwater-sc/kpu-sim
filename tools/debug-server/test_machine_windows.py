@@ -587,6 +587,11 @@ class HttpTest(unittest.TestCase):
         runs = {r["id"]: r for r in json.loads(body)["runs"]}
         href = "/view/machine/index.html?run=nested/hand"
         self.assertEqual(runs["nested/hand"]["views"], [{"viewer": "machine", "href": href}])
+        # Its structure record opens in the floorplan viewer, by URL.
+        arts = {a["name"]: a for a in runs["nested/hand"]["artifacts"]}
+        self.assertEqual(arts["structure"]["views"],
+                         [{"viewer": "floorplan",
+                           "href": "/view/floorplan/index.html?structure=/files/nested/hand/structure.json"}])
         _, _, page = self.get("/")
         self.assertIn(f'href="{href}"', page.decode("utf-8"))
         for path in (href, "/view/machine/machine.js", "/view/common/live.js"):
