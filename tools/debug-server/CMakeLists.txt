@@ -32,10 +32,12 @@ if(KPU_PYTHON3)
     add_test(NAME kpu_domainflow_level2 COMMAND ${KPU_PYTHON3} ${KPU_DFLOW_L2})
     set_tests_properties(kpu_domainflow_level2 PROPERTIES LABELS "tools;debug-server;viewer")
     if(TARGET test_cycle_machine_dflow)
+        # With a version-6 record too (kpu-run's reference run): a level-1 record after a level-2 one.
         add_test(NAME kpu_domainflow_level2_p4
-            COMMAND ${KPU_PYTHON3} ${KPU_DFLOW_L2} ${CMAKE_BINARY_DIR}/tests/cycle/machine_run_p4)
+            COMMAND ${KPU_PYTHON3} ${KPU_DFLOW_L2} ${CMAKE_BINARY_DIR}/tests/cycle/machine_run_p4
+                    ${CMAKE_BINARY_DIR}/tools/kpu-run/csp_reference.dflow)
         set_tests_properties(kpu_domainflow_level2_p4 PROPERTIES LABELS "tools;debug-server;viewer;dmm"
-                             FIXTURES_REQUIRED machine_dflow)
+                             FIXTURES_REQUIRED "machine_dflow;dflow_reference")
     endif()
     set(KPU_MACHINE_VIEW ${CMAKE_SOURCE_DIR}/tools/visualization/machine/test_viewer.py)
     add_test(NAME kpu_machine_view COMMAND ${KPU_PYTHON3} ${KPU_MACHINE_VIEW})

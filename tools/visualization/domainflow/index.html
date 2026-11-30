@@ -1018,6 +1018,12 @@ globalThis.DflowCore = (() => {
 
   function fail(msg) { const e = $("error"); e.textContent = msg; e.hidden = false; }
 
+  // A level-2 record replaces a level-1 one: its playback stops (play() with a timer running clears
+  // it), and its viewer and keys end.
+  function endLevel1() {
+    if (timer) play();
+    R = null;
+  }
   function load(files) {
     let version = null;
     try { version = JSON.parse(files["manifest.json"]).version; } catch (e) { /* parse() says why */ }
@@ -1031,6 +1037,8 @@ globalThis.DflowCore = (() => {
     $("error").hidden = true;
     $("loader").hidden = !!window.DFLOW_EMBED;
     $("viewer").hidden = false;
+    $("l2view").hidden = true;   // a level-2 record shown before this one: its panel and keys end
+    L2.R = null;
     setup();
     let start = 0;                            // open where L3 first fills: the most telling frame
     for (let s = 0; s < R.n; s++) if (R.steps.held_l3[s] === R.cap) { start = s; break; }
@@ -1617,6 +1625,7 @@ globalThis.DflowCore = (() => {
       else if (f.name.endsWith(".bin")) files[f.name] = await f.arrayBuffer();
     }
     if (!files["manifest.json"]) { fail("That folder has no manifest.json: choose a .dflow bundle folder."); return; }
+    servedBase = null;   // a picked folder is not the served run: no die or run links from it
     load(files);
   };
 
@@ -1657,10 +1666,14 @@ globalThis.DflowCore = (() => {
   let servedBase = null;   // the served bundle's URL: a machine run's structure record is beside it
 
   // ---- level 2: a .dflow 7 record (level2.js; docs/plans/domain-flow-level2-and-machine-runs.md) ----
-  const L2 = { R: null, s: 0, rec: null, run: null };
+  const L2 = { R: null, s: 0, rec: null, run: null, gen: 0 };
   async function loadLevel2(files) {
-    const LV = window.Level2, FP = window.Floorplan;
-    try { L2.R = LV.parse(files); } catch (e) { fail("Cannot read this level-2 record: " + e.message); return; }
+    const LV = window.Level2, FP = window.Floorplan, gen = ++L2.gen, base = servedBase;
+    let R2;
+    try { R2 = LV.parse(files); } catch (e) { fail("Cannot read this level-2 record: " + e.message); return; }
+    // This record's own machine context only: an earlier one's die and run never carry over.
+    L2.R = R2; L2.rec = null; L2.run = null; L2.s = 0;
+    endLevel1();
     $("error").hidden = true;
     $("loader").hidden = !!window.DFLOW_EMBED;
     $("viewer").hidden = true;
@@ -1673,23 +1686,32 @@ globalThis.DflowCore = (() => {
     $("l2scrub").max = String(Math.max(0, R.n - 1));
     $("l2kind").innerHTML = R.stepKinds.map(k => "<option>" + esc(k) + "</option>").join("");
     // A machine run's structure record sits beside its .dflow (run directory/dflow/): the die.
-    if (servedBase && /\/dflow\/$/.test(servedBase.pathname)) {
-      const dir = new URL("../", servedBase);
+    if (base && /\/dflow\/$/.test(base.pathname)) {
+      const dir = new URL("../", base);
       const m = /^\/files\/(.+)\/$/.exec(dir.pathname);
       if (m) L2.run = decodeURIComponent(m[1]);
       try {
         const r = await fetch(new URL("structure.json", dir).href, { cache: "no-store" });
         const rec = r.ok ? await r.json() : null;
+        if (gen !== L2.gen) return;   // a newer record was loaded meanwhile: this structure is not its
         if (rec && FP && !FP.refuse(rec) && FP.placed(rec)) L2.rec = rec;
       } catch (e) { /* no die: the residency and the transactions still show */ }
     }
+    if (gen !== L2.gen) return;
     $("l2dienote").textContent = L2.rec ? "" : "No floorplan: open a machine run's .dflow from the debug server to see the die (its structure record is beside it).";
-    $("l2die").hidden = !L2.rec;
+    $("l2die").toggleAttribute("hidden", !L2.rec);   // an <svg>: no .hidden property, only the attribute
+    if (R.n === 0) {   // a record with no steps: nothing to step through, said so
+      $("l2pos").textContent = "–";
+      $("l2src").innerHTML = R.lines.map(t => '<span class="ln">' + esc(t || " ") + "</span>").join("");
+      $("l2die").innerHTML = ""; $("l2res").innerHTML = ""; $("l2ev").innerHTML = "";
+      $("l2kv").innerHTML = "<dt>steps</dt><dd>none: this record has no actions to show</dd>";
+      return;
+    }
     goL2(0);
   }
   function goL2(s) {
     const R = L2.R, LV = window.Level2, FP = window.Floorplan;
-    if (!R) return;
+    if (!R || R.n === 0) return;
     s = Math.max(0, Math.min(R.n - 1, s));
     L2.s = s;
     $("l2pos").textContent = String(s);
@@ -1756,6 +1778,8 @@ globalThis.DflowCore = (() => {
     for (const [name, data] of Object.entries(E.bins)) files[name] = b64(data);
     load(files);
   } else if (served) openServed(served);
+  // As the file picker loads a bundle, for tests: its files, and the URL it was served from (or none).
+  window.DflowLoad = (files, base) => { servedBase = base ? new URL(base, location.href) : null; load(files); };
 })();
 </script>
 </body>

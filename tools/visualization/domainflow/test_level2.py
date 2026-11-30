@@ -4,7 +4,7 @@ Tests for the domain-flow debugger at level 2 (docs/plans/domain-flow-level2-and
 step 2): level2.js under Node, and, given a machine run directory (machine_run_p4), the record read
 whole and the page on it, served by the debug server (when Playwright is installed).
 
-    python3 test_level2.py [<machine run directory>]
+    python3 test_level2.py [<machine run directory> [<a version-6 .dflow bundle>]]
 
 Node.js is needed (put it on PATH); without it the logic tests skip.
 
@@ -169,8 +169,124 @@ class RunTest(unittest.TestCase):
             srv.server_close()
 
 
+V6 = None   # a version-6 bundle (csp_reference.dflow), for a level-1 record after a level-2 one
+
+FETCH = """async url => {
+  const get = async (n, t) => { const r = await fetch(new URL(n, url)); if (!r.ok) throw new Error(n + ' ' + r.status); return t ? r.text() : r.arrayBuffer(); };
+  const files = { 'manifest.json': await get('manifest.json', true) };
+  for (const t of Object.values(JSON.parse(files['manifest.json']).tables)) files[t.file] = await get(t.file);
+  return files;
+}"""
+
+
+@unittest.skipIf(sync_playwright is None, "Playwright is not installed: the browser checks are skipped")
+class SequenceTest(unittest.TestCase):
+    """Records loaded one after another keep nothing of the one before (the local review of step 2):
+    a served machine run, the same record outside a run, a version-6 record, a record with no steps,
+    and a structure record that answers after a newer record was loaded."""
+
+    @classmethod
+    def setUpClass(cls):
+        if RUN is None:
+            raise unittest.SkipTest("no machine run directory given")
+        cls.tmp = Path(tempfile.mkdtemp(prefix="dflow-l2-seq-"))
+        shutil.copytree(RUN, cls.tmp / "run")
+        shutil.copytree(Path(RUN) / "dflow", cls.tmp / "bare.dflow")   # no structure record beside it
+        if V6:
+            shutil.copytree(V6, cls.tmp / "lb.dflow")
+        sys.path.insert(0, str(HERE.parents[1] / "debug-server"))
+        from kpu_debug.server import make_server
+        cls.srv = make_server(cls.tmp, port=0, poll=3600)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
+        cls.pw = sync_playwright().start()
+        try:
+            cls.browser = cls.pw.chromium.launch()
+        except Exception as e:
+            cls.pw.stop()
+            cls.srv.shutdown()
+            cls.srv.server_close()
+            raise unittest.SkipTest(f"Chromium is not installed for Playwright: {e}")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close()
+        cls.pw.stop()
+        cls.srv.shutdown()
+        cls.srv.server_close()
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def page(self, query="", hold=None):
+        page = self.browser.new_page(viewport={"width": 1400, "height": 900})
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        held = []
+        if hold:
+            from urllib.parse import urlsplit
+            page.route(lambda u: urlsplit(u).path == hold, lambda route: held.append(route))
+        page.goto(f"{self.base}/view/domainflow/index.html{query}", wait_until="domcontentloaded")
+        page.wait_for_timeout(1000)
+        return page, errors, held
+
+    def load(self, page, url, base):
+        page.evaluate("async ([u, b]) => window.DflowLoad(await (" + FETCH + ")(u), b)", [self.base + url, base])
+        page.wait_for_timeout(600)
+
+    def test_a_record_outside_a_run_keeps_no_earlier_die_or_run(self):
+        page, errors, _ = self.page("?bundle=/files/run/dflow/")
+        self.assertTrue(page.is_visible("#l2die"))
+        page.fill("#l2scrub", "0"); page.dispatch_event("#l2scrub", "input")
+        self.assertTrue(page.eval_on_selector_all("#l2ev a", "e => e.length") > 0)   # linked to the Machine view
+        self.load(page, "/files/bare.dflow/", "/files/bare.dflow/")
+        self.assertTrue(page.is_hidden("#l2die"))
+        self.assertEqual(page.eval_on_selector_all("#l2ev a", "e => e.length"), 0)
+        self.assertEqual(errors, [])
+        page.close()
+
+    def test_a_late_structure_record_is_not_drawn_under_a_newer_record(self):
+        page, errors, held = self.page("?bundle=/files/run/dflow/", hold="/files/run/structure.json")
+        self.assertEqual(len(held), 1)
+        self.load(page, "/files/bare.dflow/", None)
+        held[0].continue_()
+        page.wait_for_timeout(800)
+        self.assertTrue(page.is_hidden("#l2die"))
+        self.assertEqual(errors, [])
+        page.close()
+
+    def test_a_level_one_record_after_a_level_two_one_ends_its_panel(self):
+        if not V6:
+            self.skipTest("no version-6 bundle given")
+        page, errors, _ = self.page("?bundle=/files/run/dflow/")
+        self.assertTrue(page.is_visible("#l2view"))
+        self.load(page, "/files/lb.dflow/", "/files/lb.dflow/")
+        self.assertTrue(page.is_hidden("#l2view"))
+        self.assertTrue(page.is_visible("#viewer"))
+        # And back: the level-1 viewer and its keys end when a level-2 record loads.
+        self.load(page, "/files/run/dflow/", "/files/run/dflow/")
+        self.assertTrue(page.is_hidden("#viewer"))
+        pos = page.inner_text("#pos")
+        page.keyboard.press("ArrowRight")
+        self.assertEqual(page.inner_text("#pos"), pos)
+        self.assertEqual(page.inner_text("#l2pos"), "1")
+        self.assertEqual(errors, [])
+        page.close()
+
+    def test_a_record_with_no_steps_says_so(self):
+        page, errors, _ = self.page()
+        page.evaluate("async u => { const f = await (" + FETCH + ")(u); const m = JSON.parse(f['manifest.json']);"
+                      " m.tables.steps.rows = 0; m.tables.events.rows = 0; f['manifest.json'] = JSON.stringify(m);"
+                      " window.DflowLoad(f, null); }", self.base + "/files/bare.dflow/")
+        page.wait_for_timeout(500)
+        self.assertTrue(page.is_visible("#l2view"))
+        self.assertIn("no actions", page.inner_text("#l2kv"))
+        self.assertEqual(errors, [])
+        page.close()
+
+
 if __name__ == "__main__":
     args = [a for a in sys.argv[1:] if not a.startswith("-")]
     if args:
         RUN = args[0]
+    if len(args) > 1:
+        V6 = args[1]
     unittest.main(argv=[sys.argv[0]] + [a for a in sys.argv[1:] if a.startswith("-")])
