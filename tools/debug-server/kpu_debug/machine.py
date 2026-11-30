@@ -36,8 +36,10 @@ Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 
 import array
 import bisect
+import collections
 import json
 import sys
+import threading
 from pathlib import Path
 
 from . import core
@@ -137,7 +139,7 @@ class MachineRun:
 
     # ------------------------------------------------------------------ loading
     def _artifact(self, rel, directory):
-        if not core.inside(self.dir, self.dir / rel):
+        if "\0" in rel or not core.inside(self.dir, self.dir / rel):   # a NUL is no path (os raises ValueError)
             raise Unreadable(f"artifact {rel} is missing or outside the run")
         p = (self.dir / rel).resolve()
         if p.is_dir() != directory:
@@ -171,6 +173,17 @@ class MachineRun:
                 self.children[self.block_at[b["parent"]]].append(i)
             else:
                 self.roots.append(i)   # no parent, or a parent the record does not hold
+        # A tree reaches every block from its roots; a block it does not reach is on a cycle of
+        # parents, which would make every walk of the tree endless.
+        reached, todo = set(self.roots), list(self.roots)
+        while todo:
+            for c in self.children[todo.pop()]:
+                if c not in reached:
+                    reached.add(c)
+                    todo.append(c)
+        if len(reached) != len(self.blocks):
+            cyc = next(b["id"] for i, b in enumerate(self.blocks) if i not in reached)
+            raise Unreadable(f"{p}: block {cyc} is on a cycle of parents")
 
     def _xue(self, rel):
         d = self._artifact(rel, True)
@@ -496,7 +509,9 @@ class MachineRun:
 
 
 # ---------------------------------------------------------------------- the runs' cache
-_cache = {}   # run directory -> (version, MachineRun or Unreadable)
+CACHED_RUNS = 8   # the runs kept read, the most recently used
+_cache = collections.OrderedDict()   # run directory -> (version, MachineRun or Unreadable), oldest first
+_lock = threading.Lock()   # one load at a time: a view's first requests come together, and each would read it
 
 
 def open_run(root, run_id):
@@ -511,18 +526,20 @@ def open_run(root, run_id):
         return None
     version = core._version(rj)
     key = str(d.resolve())
-    hit = _cache.get(key)
-    if hit is not None and hit[0] == version:
-        if isinstance(hit[1], Unreadable):
-            raise hit[1]
-        return hit[1]
-    m = core._json(rj)
-    if not isinstance(m, dict) or m.get("format") != "kpu-run":
-        return None
-    try:
-        run = MachineRun(d, m)
-    except Unreadable as e:
-        _cache[key] = (version, e)
-        raise
-    _cache[key] = (version, run)
-    return run
+    with _lock:
+        hit = _cache.get(key)
+        if hit is None or hit[0] != version:
+            m = core._json(rj)
+            if not isinstance(m, dict) or m.get("format") != "kpu-run":
+                return None
+            try:
+                hit = (version, MachineRun(d, m))
+            except Unreadable as e:
+                hit = (version, e)
+            _cache[key] = hit
+        _cache.move_to_end(key)
+        while len(_cache) > CACHED_RUNS:
+            _cache.popitem(last=False)
+    if isinstance(hit[1], Unreadable):
+        raise hit[1]
+    return hit[1]

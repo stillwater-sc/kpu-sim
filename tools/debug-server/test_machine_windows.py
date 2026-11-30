@@ -300,6 +300,11 @@ MALFORMED = {
     "a dflow lane without a block": lambda d: patch_json(d / "dflow" / "manifest.json", lambda m: m["lanes"].append(5)),
     "an event on no lane": lambda d: patch_json(d / "dflow" / "manifest.json", lambda m: m["lanes"].pop()),
     "a dflow of version 6": lambda d: patch_json(d / "dflow" / "manifest.json", lambda m: m.update(version=6)),
+    # The local review's: a cycle of parents made every walk of the tree endless; a NUL raised ValueError.
+    "a block its own parent": lambda d: patch_json(d / "structure.json", lambda m: m["blocks"][2].update(parent="d/c/x")),
+    "two blocks each other's parent": lambda d: patch_json(d / "structure.json", lambda m: (
+        m["blocks"][1].update(parent="d/c/x"), m["blocks"][2].update(parent="d/c"))),
+    "a NUL in an artifact": lambda d: patch_json(d / "run.json", lambda m: m["artifacts"].update(xue="x\u0000ue")),
 }
 
 
@@ -329,13 +334,41 @@ class MalformedTest(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class CacheTest(unittest.TestCase):
+    def test_concurrent_first_requests_read_a_run_once_and_the_cache_is_bounded(self):
+        tmp = Path(tempfile.mkdtemp(prefix="kpu-machine-cache-"))
+        reads, real = [], machine.MachineRun.__init__
+
+        def counted(self_, d, m):
+            reads.append(d)
+            real(self_, d, m)
+        try:
+            for i in range(machine.CACHED_RUNS + 2):
+                build_run(tmp, f"r{i}")
+            machine.MachineRun.__init__ = counted
+            ts = [threading.Thread(target=machine.open_run, args=(tmp, "r0")) for _ in range(8)]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join()
+            self.assertEqual(len(reads), 1)   # eight requests, one read
+            for i in range(machine.CACHED_RUNS + 2):
+                machine.open_run(tmp, f"r{i}")
+            self.assertLessEqual(len(machine._cache), machine.CACHED_RUNS)
+            self.assertNotIn(str((tmp / "r0").resolve()), machine._cache)   # the least recently used went
+        finally:
+            machine.MachineRun.__init__ = real
+            machine._cache.clear()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 class HttpTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix="kpu-machine-http-"))
         build_run(cls.tmp / "runs", "nested/hand")
         build_run(cls.tmp / "runs", "broken", lambda d: (d / "xue" / "manifest.json").write_text("{"))
-        cls.srv = make_server(cls.tmp / "runs", port=0, poll=0)
+        cls.srv = make_server(cls.tmp / "runs", port=0, poll=3600)   # a poll of 0 would rescan in a tight loop
         cls.port = cls.srv.server_address[1]
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
 
