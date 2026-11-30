@@ -187,9 +187,6 @@ inline std::string unsupported(const dist::DistributedProgram& p, const program:
                         return at + "a call (" + a.op + ") of " + std::to_string(a.args.size()) + " tiles: its halos make " +
                                std::to_string(want);
                 }
-                if (box && a.args.size() > 2)
-                    return at + "a call (" + a.op + "): a box filter's pass with two halos takes three tiles, one more "
-                                "than the L1 vector buffer's two lanes (how to stream it is not decided)";
                 if (a.op != "gemm" && a.op != "add" && a.op != "sum" && a.op != "rowsum" && a.op != "transpose" && !box)
                     return at + "a call (" + a.op + "): L-CA's compute tile runs the PE array's int8 GEMM, the "
                                 "Combiner's add, sum, rowsum and box filters, and transpose (the BlockMover's) so far";
@@ -611,15 +608,20 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                 const std::string flags = a.op.size() > 6 ? a.op.substr(6) : "";
                 before = flags.find(vop == VOp::BoxH ? 'w' : 'n') != std::string::npos;
                 after = flags.find(vop == VOp::BoxH ? 'e' : 's') != std::string::npos;
-                if (before) std::swap(ops[0], ops[1]);   // A is the centre, B the halo
-                if (ops.size() == 2) {
-                    c.a = {ops[0].first, ops[0].second.id, 0, static_cast<std::uint32_t>(sz.rows)};
-                    if (vop == VOp::BoxH) {
-                        c.b = {ops[1].first, ops[1].second.id, 0, static_cast<std::uint32_t>(sz.rows)};
-                    } else {   // a vertical halo: its edge row only, the last above the centre, the first below
-                        c.b = {ops[1].first, ops[1].second.id, before ? static_cast<std::uint32_t>(sz.rows - 1) : 0, 1};
-                    }
+                // L-B's order: the halo before, the centre, the halo after. A is the centre; B a lone halo,
+                // or the one before when there are two, with the one after as halo2 (lane C).
+                if (before) std::swap(ops[0], ops[1]);   // A is the centre, B the halo before
+                const std::uint32_t rows = static_cast<std::uint32_t>(sz.rows);
+                const auto halo = [&](const std::pair<std::uint32_t, L2Residency>& h, bool is_before) {
+                    if (vop == VOp::BoxH) return StreamerCommand::Operand{h.first, h.second.id, 0, rows};
+                    // a vertical halo: its edge row only, the last above the centre, the first below
+                    return StreamerCommand::Operand{h.first, h.second.id, is_before ? rows - 1 : 0, 1};
+                };
+                if (ops.size() >= 2) {
+                    c.a = {ops[0].first, ops[0].second.id, 0, rows};
+                    c.b = halo(ops[1], before);
                 }
+                if (ops.size() == 3) c.halo2 = halo(ops[2], false);
             }
             std::uint32_t in_cols = 0;
             if (vop == VOp::Rowsum) {
@@ -634,6 +636,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             // A Feed per operand the command reads, as many rows as it reads (a vertical halo: one).
             np.l2.push_back(l2_feed(c.a.slot, c.a.tile, c.a.lanes));
             if (c.b.lanes > 0) np.l2.push_back(l2_feed(c.b.slot, c.b.tile, c.b.lanes));
+            if (c.halo2.lanes > 0) np.l2.push_back(l2_feed(c.halo2.slot, c.halo2.tile, c.halo2.lanes));
             np.commands.push_back(c);
             if (!a.accumulate) {
                 live[t][a.to->slot] = L2Residency{tid_of(result), result, a.reads, a.reads == 0, false};

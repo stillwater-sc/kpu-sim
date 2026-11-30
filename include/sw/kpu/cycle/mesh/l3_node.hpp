@@ -240,8 +240,9 @@ public:
             // The L1 vector buffer: two lanes, the Streamer's rows of a vector command into the Combiner.
             auto& va = sim.link<VectorRow>(n + " L1 vector A", *st_, *combiner_, c.vector_rows);
             auto& vb = sim.link<VectorRow>(n + " L1 vector B", *st_, *combiner_, c.vector_rows);
-            st_->connect_vector(va, vb);
-            combiner_->connect_vector(va, vb);
+            auto& vc = sim.link<VectorRow>(n + " L1 vector C", *st_, *combiner_, c.vector_rows);   // a box pass's second halo
+            st_->connect_vector(va, vb, &vc);
+            combiner_->connect_vector(va, vb, &vc);
             st_->connect(st_reads, st_data, ready, a, b, &st_credits);
             array_->connect(a, b, north);
             combiner_->connect(north, results);
