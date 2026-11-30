@@ -17,6 +17,10 @@ python3 tools/visualization/domainflow/pack.py mm512.dflow -o mm512.html
 Open `mm512.html` in a browser. It needs no server and no other file. Alternatively, open
 `index.html` and choose the bundle folder with the file picker.
 
+On the debug server (`tools/debug-server/`), a `.dflow` bundle under its root opens here from the runs
+index, as `index.html?bundle=<url of the bundle>`: the page reads only a bundle on its own server, and
+offers a reload when the run is rewritten.
+
 **What it shows:**
 - **Machine view:** DRAM, L3, L2 and the fabric, with the process on each edge. The edge the
   current action moves a tile along is lit. L3 is drawn as its addressed slots, grouped by bank,

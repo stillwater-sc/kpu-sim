@@ -40,7 +40,7 @@ VIEWERS = {
     "floorplan": {"dir": REPO / "tools" / "visualization" / "floorplan", "page": "index.html",
                   "title": "Floorplan viewer", "reads": "structure", "param": "structure"},
     "domainflow": {"dir": REPO / "tools" / "visualization" / "domainflow", "page": "index.html",
-                   "title": "Domain-flow viewer", "reads": None, "param": None},
+                   "title": "Domain-flow viewer", "reads": "dflow", "param": "bundle"},
     "dram-bank": {"dir": REPO / "tools" / "visualization" / "dram", "page": "bank_analyzer.html",
                   "title": "DRAM bank analyzer", "reads": "mflow", "param": "bundle"},
     "dram-swim": {"dir": REPO / "tools" / "visualization" / "dram", "page": "swimlane.html",
@@ -114,6 +114,20 @@ def _bundle_format(d):
     return m.get("format") if isinstance(m, dict) else None
 
 
+def _dflow_kind(d):
+    """A .dflow bundle's artifact kind: "dflow" for the versions the domain-flow viewer reads (1 to
+    6), "dflow7" for a level-2 record (version 7, which it does not read yet); None if `d` is no
+    .dflow bundle."""
+    mf = d / "manifest.json"
+    if mf.is_symlink():
+        return None
+    m = _json(mf)
+    if not isinstance(m, dict) or m.get("format") != "kpu-dflow":
+        return None
+    v = m.get("version")
+    return "dflow" if type(v) is int and 1 <= v <= 6 else "dflow7"
+
+
 def _trace_kind(path):
     """"trace" for a .json that is a Chrome or Perfetto trace; None if it is not a trace."""
     try:
@@ -175,6 +189,8 @@ def discover_runs(root):
                 fmt = _bundle_format(p)
                 if fmt in ("kpu-mflow", "kpu-tflow"):
                     runs.append(_bare(root, p, "mflow" if fmt == "kpu-mflow" else "tflow"))
+                elif fmt == "kpu-dflow":   # kpu-run --dflow's bundle: the domain-flow viewer's
+                    runs.append(_bare(root, p, _dflow_kind(p)))
                 elif depth < MAX_DEPTH:
                     walk(p, depth + 1)
             elif e.is_file() and e.name.endswith(".json"):
@@ -197,6 +213,8 @@ def _run(root, d, m, version):
         if not inside(root, p):
             continue   # named but missing, or outside the root
         kind = {"mflow": "mflow", "perfetto": "trace", "counters": "counters", "summary": "summary"}.get(name, name)
+        if p.is_dir() and _bundle_format(p) == "kpu-dflow":
+            kind = _dflow_kind(p)   # its version decides which viewer reads it
         arts.append(_artifact(root, p, kind, name))
     rid = _rel(root, d)
     # A machine run (its structure record and XUE series, kpu_debug/machine.py) opens in the Machine
