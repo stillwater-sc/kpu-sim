@@ -17,6 +17,7 @@
 #include <sw/kpu/program/csp/gen/distributed_elementwise.hpp>
 #include <sw/kpu/program/csp/gen/distributed_gather.hpp>
 #include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
+#include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
 #include <filesystem>
@@ -29,6 +30,40 @@ using namespace sw::kpu::cycle;
 namespace dist = sw::kpu::program::csp;
 namespace pf = sw::kpu::program::platform;
 namespace rec = sw::kpu::program::record;
+
+namespace {
+
+// The flow each event carries (#680): a MESH event's addresses are its push's (node, slot) at both ends,
+// as node * 2^32 + slot, and a feed's BLOCK_MOVE runs on its process's own mover (bm.a on bm[4], bm.b
+// on bm[5], bm.x on bm[6]: NodeMover's A, B, X).
+void check_flow(const dist::DistributedProgram& p, const std::vector<std::size_t>& executed, const rec::DflowLevel2Record& r) {
+    std::map<std::size_t, dist::ProcessId> owner;
+    for (const dist::Process2& pr : p.processes)
+        for (std::size_t ai : pr.actions) owner[ai] = pr.id;
+    const auto& kinds = rec::dflow7_event_kinds();
+    std::size_t meshes = 0, feeds = 0;
+    for (const auto& e : r.events) {
+        if (e.action == rec::DflowLevel2Record::kNone64) continue;
+        const std::size_t ai = executed.at(e.action);
+        const dist::Action2& a = p.actions.at(ai);
+        const std::string k = kinds.at(e.kind);
+        CAPTURE(k, a.line, r.lanes.at(e.lane).block);
+        if (k == "MESH" && a.to) {
+            ++meshes;
+            CHECK(e.src_addr == (std::uint64_t(a.from->node) << 32) + a.from->slot);
+            CHECK(e.dst_addr == (std::uint64_t(a.to->node) << 32) + a.to->slot);
+        } else if (k == "BLOCK_MOVE" && a.kind == dist::Action2::Kind::Feed) {
+            ++feeds;
+            const dist::Role role = owner.at(ai).role;
+            const int port = role == dist::Role::FeedA ? 4 : role == dist::Role::FeedB ? 5 : 6;
+            const std::string& block = r.lanes.at(e.lane).block;
+            CHECK(block.substr(block.rfind('/')) == "/bm[" + std::to_string(port) + "]");
+        }
+    }
+    CHECK(meshes + feeds > 0);
+}
+
+}  // namespace
 
 TEST_CASE("Machine dflow: every event joins its step, on a block of the run", "[cycle][dmm][dflow7]") {
     const std::string which = GENERATE(std::string("add"), std::string("gemm"), std::string("gather"));
@@ -74,6 +109,7 @@ TEST_CASE("Machine dflow: every event joins its step, on a block of the run", "[
         if (kinds.at(e.kind) != "STREAM" && kinds.at(e.kind) != "VECTOR") CHECK(actions.insert(e.action).second);
     CHECK(n["DMA"] > 0);
     CHECK(n["BLOCK_MOVE"] > 0);
+    check_flow(p, lb.executed(), r);
 
     // P4's record and structure: the fixture for dflow_check.py (E6 with --structure).
     if (which == "gather") {
@@ -84,4 +120,92 @@ TEST_CASE("Machine dflow: every event joins its step, on a block of the run", "[
         const rec::DflowLevel2Record b = rec::read_dflow_level2(dir);
         CHECK(b.events.size() == r.events.size());
     }
+}
+
+TEST_CASE("Machine dflow: two feeds of one tile join their own movers' steps, in either order", "[cycle][dmm][dflow7]") {
+    // CodeRabbit on #677 (#680): X fed twice, by bm.b into L2 slot 1 and by bm.a into slot 0, with bm.b's
+    // process first, so L-B executes its feed first. The join matched a feed by its tile and node alone,
+    // so mover A's span (exported first) took bm.b's step and mover B's took bm.a's.
+    const char* text = R"(dcsp 1
+program feeds machine mesh(1x1) {
+  tensor X[16,16] int8 tile 16x16 in;
+  tensor C[16,16] int32 tile 16x16 out;
+  channel in0 : dma[0, 0] -> l3[0] slots 0;
+  channel fa0 : bm.a[0] -> l2[0] slots 0;
+  channel fb0 : bm.b[0] -> l2[0] slots 1;
+  channel cc0 : cf[0] -> l2[0] slots 2;
+  channel dc0 : bm.c[0] -> l3[0] slots 4;
+  channel st0 : bm.N[0] -> dma[0, 0] credits 2;
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:0 reads 2 via in0;
+    store C[0,0] via st0;
+  }
+  process bm.b[0] {
+    feed X[0,0] from l3[0]:0 to l2[0]:1 reads 1 via fb0;
+  }
+  process bm.a[0] {
+    feed X[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa0;
+  }
+  process cf[0] {
+    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc0;
+  }
+  process bm.c[0] {
+    drain C[0,0] from l2[0]:2 to l3[0]:4 reads 1 via dc0;
+  }
+  process bm.N[0] {
+    push C[0,0] from l3[0]:4 to dma[0, 0] via st0;
+  }
+}
+)";
+    const dist::DistributedProgram p = dist::lang::parse_distributed(text);
+    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1.json");
+    const pf::DeviceSpecification& d = s.device(0);
+    dist::DistributedBehavioral lb;
+    lb.run(p, dist::distributed_inputs(p, 4));
+    // The case needs bm.b's feed executed first; without that the test proves nothing.
+    std::vector<dist::Role> feed_order;
+    std::map<std::size_t, dist::Role> role_of;
+    for (const dist::Process2& pr : p.processes)
+        for (std::size_t ai : pr.actions) role_of[ai] = pr.id.role;
+    for (std::size_t ai : lb.executed())
+        if (p.actions[ai].kind == dist::Action2::Kind::Feed) feed_order.push_back(role_of.at(ai));
+    REQUIRE(feed_order == std::vector<dist::Role>{dist::Role::FeedB, dist::Role::FeedA});
+    const DistributedPlan plan = plan_distributed(p, d, lb.executed());
+    DmmMachine m(d, plan.program, {});
+    REQUIRE(m.sim().run_until_idle(100'000'000));
+    const rec::DflowLevel2Record r = machine_dflow(p, lb.executed(), plan, d, m, "kpu-sim test");
+    check_flow(p, lb.executed(), r);
+}
+
+TEST_CASE("Machine dflow: a push pairs with the receive of its own slot, whatever their order", "[cycle][dmm][dflow7]") {
+    // CodeRabbit on #677 (#680): two pushes of tile 7 into node 1, slots 0 and 1, the slot-0 push starting
+    // first but its receive, delayed by bank waits, landing second. Paired by (tile, node) and time, the
+    // slot-0 push took the slot-1 receive.
+    const auto push = [](std::uint32_t slot, Picoseconds from) {
+        MachineTransaction t;
+        t.kind = "MESH_PUSH";
+        t.tile = 7;
+        t.node = slot == 0 ? 0 : 3;
+        t.to_node = 1;
+        t.from_slot = 0;
+        t.to_slot = slot;
+        t.from = from;
+        t.to = from + 5;
+        return t;
+    };
+    const auto recv = [](std::uint32_t slot, Picoseconds from, Picoseconds to) {
+        MachineTransaction t;
+        t.kind = "MESH_RECV";
+        t.tile = 7;
+        t.node = 1;
+        t.to_slot = slot;
+        t.from = from;
+        t.to = to;
+        return t;
+    };
+    const std::vector<MachineTransaction> tx = {push(0, 10), push(1, 20), recv(1, 25, 40), recv(0, 30, 60)};
+    const std::vector<Picoseconds> end = mesh_hop_ends(tx);
+    CHECK(end[0] == 60);   // slot 0's receive
+    CHECK(end[1] == 40);   // slot 1's
+    CHECK(end[2] == 40);   // a receive keeps its own end
 }

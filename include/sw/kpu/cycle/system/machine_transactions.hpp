@@ -37,6 +37,9 @@ struct MachineTransaction {
     // What a join to the program needs (dflow_level2_from_run): a DMA's engine; a send's side, and its
     // neighbour (none: to an engine); a Streamer's or Combiner's command.
     std::optional<std::uint32_t> engine, side, to_node, command;
+    // Its flow (#680): a block mover's L2 port (l2_port: a feed's 0..2, the drain's 3); a send's source
+    // slot, and the slot it lands in (none: to an engine); a receive's slot.
+    std::optional<std::uint32_t> mover, from_slot, to_slot;
 };
 
 inline std::vector<MachineTransaction> machine_transactions(DmmMachine& m, const DmmProgram& p) {
@@ -49,7 +52,14 @@ inline std::vector<MachineTransaction> machine_transactions(DmmMachine& m, const
     const auto add = [&](const Component& x, std::string kind, std::optional<std::uint64_t> tile,
                          std::optional<std::uint32_t> node, Cycle started, std::optional<Cycle> completed) -> MachineTransaction& {
         const auto [from, to] = span(x, started, completed);
-        out.push_back({x.block(), std::move(kind), tile, node, from, to, std::nullopt, std::nullopt, std::nullopt, std::nullopt});
+        MachineTransaction t;
+        t.block = x.block();
+        t.kind = std::move(kind);
+        t.tile = tile;
+        t.node = node;
+        t.from = from;
+        t.to = to;
+        out.push_back(std::move(t));
         return out.back();
     };
     for (std::uint32_t e = 0; e < p.engines.size(); ++e) {
@@ -77,15 +87,20 @@ inline std::vector<MachineTransaction> machine_transactions(DmmMachine& m, const
                 const SendMover::Send& send = tx.program().at(s.send);
                 MachineTransaction& t = add(tx, send.to_engine ? "STORE_PUSH" : "MESH_PUSH", send.tile, n, s.started, s.completed);
                 t.side = side;
-                if (!send.to_engine) t.to_node = send.to_node;
+                t.from_slot = send.from_slot;
+                if (!send.to_engine) {
+                    t.to_node = send.to_node;
+                    t.to_slot = send.to_slot;
+                }
             }
             for (const ReceivePort::Span& s : node.rx(side).spans())
-                add(node.rx(side), "MESH_RECV", s.tile, n, s.started, s.completed);
+                add(node.rx(side), "MESH_RECV", s.tile, n, s.started, s.completed).to_slot = s.slot;
         }
         for (const NodeMover mv : {NodeMover::A, NodeMover::B, NodeMover::X, NodeMover::C})
             for (const BlockMover::Span& s : node.mover(mv).spans())
                 add(node.mover(mv), s.kind == L2Action::Kind::Writeback ? "WRITEBACK" : "BLOCK_MOVE", std::uint64_t(s.tile.ti), n,
-                    s.started, s.completed);
+                    s.started, s.completed)
+                    .mover = l2_port(mv);
         const NodeProgram& np = p.nodes[n];
         if (const Streamer* st = node.streamer())
             for (std::size_t c = 0; c < st->records().size() && c < np.commands.size(); ++c) {
