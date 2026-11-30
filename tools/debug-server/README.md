@@ -36,6 +36,7 @@ To keep a tunnel open in the background without a shell, use `ssh -N -L 8080:loc
 | `/api/events` | Server-sent events: `run-added`, `run-changed` and `run-removed`, each with its run as JSON |
 | `/files/<path>` | A file under the root, confined to it. Range requests are honoured |
 | `/view/<viewer>/` | A viewer, plus `/view/common/` for the scripts the viewers share |
+| `/api/runs/<run>/<window>` | A machine run's windows (below) |
 
 **What counts as a run:**
 - **A run directory:** a directory holding a `run.json` written by `kpu-run --run-dir`. Its artifacts are the files the manifest names.
@@ -46,6 +47,27 @@ To keep a tunnel open in the background without a shell, use `ssh -N -L 8080:loc
 - **`.mflow` bundles** open in the memory-side debugger (`/view/memflow/index.html?bundle=...`) and the DRAM views: the timing diagram (`/view/dram-timing/timing.html?bundle=...`), the bank analyzer (`/view/dram-bank/bank_analyzer.html?bundle=...`), the request swimlanes (`/view/dram-swim/swimlane.html?bundle=...`) and the memory block diagram (`/view/dram-block/blockdiagram.html?bundle=...`).
 - **A Chrome/Perfetto trace** has no browser view of its own: its **Open in Perfetto** button sends it to Perfetto. (The LPDDR5 controller's Chrome DRAM trace is retired; its views read the `.mflow` record.)
 - **The other viewers** (tile flow, occupancy, floorplan, domain flow) are served as pages that open their own files.
+
+## Machine runs: the windowed API
+
+A **machine run** is a run directory whose `run.json` names three artifacts:
+- `structure`: the structure record, with the block tree;
+- `xue`: the `.xue` series, with each resource's counts per bin, the pyramid, and the state runs;
+- `dflow`: the `.dflow` version 7 transactions, on lanes named by blocks.
+
+No browser loads such a run whole. The server answers windows of it instead (`kpu_debug/machine.py`, `docs/plans/debug-server-hierarchy-views.md` §3.5). `<run>` is the run's id from `/api/runs`, and it may contain slashes. Times are picoseconds, and a window is `[t0, t1)`; it defaults to the whole run.
+
+| Window | What |
+|---|---|
+| `tree` | Every block, with its subtree's run totals |
+| `xue?node=&t0=&t1=&bins=` | A subtree's series over the window, at the coarsest pyramid level giving at least `bins` bins. The window is widened to whole bins |
+| `states?node=&t0=&t1=&limit=` | The state runs of the subtree's components that overlap the window |
+| `events?node=&t0=&t1=&kind=&limit=` | The transactions on the subtree's lanes that overlap the window, by start time |
+| `flow?event=` | One transaction's chain: its ancestors and children, its step with the program line, and the other events of that step |
+
+**What the windows return:**
+- **Counts, never rates.** A rolled-up bin sums its resources' counts: cycles, arrivals, completions, busy, idle, the five stalls and the occupancy integral. A view computes X, U, S, N and R from them, so the operational laws hold for any window and any subtree. Components and links are summed separately.
+- **Status codes:** a malformed query is 400, an unknown run 404, and a run that can't be read 422, each with a JSON `error`.
 
 ## Live updates
 
@@ -74,3 +96,5 @@ The trace goes only to the tab the click opened, and only to Perfetto's origin. 
 ## Tests
 
 `python3 tools/debug-server/test_kpu_debug_server.py`, also run by CTest as `kpu_debug_server`.
+
+`python3 tools/debug-server/test_machine_windows.py [<P4 run directory>]` tests the windowed API on a hand-built machine run, and on the recorded P4 run when one is given. CTest runs it as `kpu_debug_server_machine`, and as `kpu_debug_server_machine_p4` on `build/tests/cycle/machine_run_p4`, which `test_cycle_machine_dflow` writes.

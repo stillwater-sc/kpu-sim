@@ -1,0 +1,410 @@
+#!/usr/bin/env python3
+"""
+Tests for the debug server's windowed API (docs/plans/debug-server-hierarchy-views.md §3.5, step 4;
+kpu_debug/machine.py), on a hand-built machine run with known counts, and, when its directory is
+given, on a recorded P4 run (tests/cycle/test_cycle_machine_dflow.cpp writes machine_run_p4).
+
+The plan's two invariants for the server (§6):
+- a window's rolled-up counts equal the sum of its resources' bins, at every pyramid level;
+- a narrow window returns exactly the spans and runs inside it.
+And: a malformed run is refused (422) field by field, never a traceback, and nothing outside the root
+is read.
+
+Usage: python3 test_machine_windows.py [<P4 run directory>] [-v]
+
+SPDX-License-Identifier: MIT
+Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
+"""
+
+import http.client
+import json
+import shutil
+import struct
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from kpu_debug import machine  # noqa: E402
+from kpu_debug.server import HOST, make_server  # noqa: E402
+
+P4 = None   # the recorded P4 run's directory, from the command line
+COUNTS = machine.COUNTS
+FMT = {"u8": "B", "u32": "I", "u64": "Q"}
+
+
+def write_table(d, name, cols):
+    """A columnar table (columnar.hpp): each column little-endian, padded to 8 bytes. `cols` is
+    [(name, dtype, values)]."""
+    blob, out, rows = bytearray(), [], len(cols[0][2]) if cols else 0
+    for c, dtype, values in cols:
+        out.append({"name": c, "dtype": dtype, "offset": len(blob)})
+        blob += struct.pack("<" + FMT[dtype] * len(values), *values)
+        blob += bytes(-len(blob) % 8)
+    (d / f"{name}.bin").write_bytes(bytes(blob))
+    return {"file": f"{name}.bin", "rows": rows, "columns": out}
+
+
+# The hand-built run: a die with one cluster, which holds a component `x` and its link `x/l`, and a
+# second component `y` beside the cluster. Bins of 100 ps; the run ends at 399 ps.
+BLOCKS = [{"id": "d", "kind": "die"}, {"id": "d/c", "kind": "cluster", "parent": "d"},
+          {"id": "d/c/x", "kind": "block_mover", "parent": "d/c"}, {"id": "d/c/x/l", "kind": "link", "parent": "d/c/x"},
+          {"id": "d/y", "kind": "dma_engine", "parent": "d"}]
+RESOURCES = [{"block": "d/c/x", "name": "x", "domain": 0, "link": False},
+             {"block": "d/c/x/l", "name": "x.l", "domain": 0, "link": True},
+             {"block": "d/y", "name": "y", "domain": 0, "link": False}]
+# Level 0: (resource, bin) -> counts. Every bin's cycles are its busy + idle + stalls.
+LEVEL0 = {(0, 0): dict(cycles=1, busy=1), (0, 1): dict(cycles=1, busy=1, arrivals=1),
+          (0, 3): dict(cycles=1, idle=1, completions=1, occupancy=3),
+          (1, 1): dict(cycles=1, busy=1, occupancy=1), (2, 2): dict(cycles=1, stall1=1)}
+
+
+def pyramid(level0, levels):
+    out = [level0]
+    for _ in range(1, levels):
+        prev, nxt = out[-1], {}
+        for (r, b), c in prev.items():
+            acc = nxt.setdefault((r, b // 2), dict.fromkeys(COUNTS, 0))
+            for k in COUNTS:
+                acc[k] += c.get(k, 0)
+        out.append(nxt)
+    return out
+
+
+def level_table(d, k, rows):
+    keys = sorted(rows)
+    cols = [("resource", "u32", [r for r, _ in keys]), ("bin", "u64", [b for _, b in keys])]
+    cols += [(c, "u64", [rows[x].get(c, 0) for x in keys]) for c in COUNTS]
+    cols.append(("occupancy_end", "u64", [0] * len(keys)))
+    return write_table(d, f"level{k}", cols)
+
+
+STATES = [(0, 0, 200, 2, 1, 0), (0, 200, 300, 1, 2, 1), (0, 300, 400, 1, 0, 0), (2, 0, 400, 4, 0, 0)]
+
+
+def build_run(root, name="hand", tweak=None):
+    """The hand-built machine run under root/name. `tweak(paths)` corrupts it after it is written."""
+    d = root / name
+    d.mkdir(parents=True)
+    (d / "structure.json").write_text(json.dumps({"format": "kpu-structure", "blocks": BLOCKS}))
+    x = d / "xue"
+    x.mkdir()
+    levels = pyramid(LEVEL0, 3)
+    states = write_table(x, "states", [("resource", "u32", [s[0] for s in STATES]), ("from_ps", "u64", [s[1] for s in STATES]),
+                                       ("to_ps", "u64", [s[2] for s in STATES]), ("cycles", "u64", [s[3] for s in STATES]),
+                                       ("state", "u8", [s[4] for s in STATES]), ("cause", "u8", [s[5] for s in STATES])])
+    (x / "manifest.json").write_text(json.dumps({
+        "format": "kpu-xue", "version": 1, "bin_ps": 100, "end_ps": 399,
+        "stalls": ["no credit", "no data", "arbitration", "bank busy", "held"],
+        "domains": [{"name": "kpu", "period_ps": 100.0}], "resources": RESOURCES,
+        "levels": [level_table(x, k, rows) for k, rows in enumerate(levels)],
+        "states": states, "states_from_ps": 0, "states_to_ps": 0}))
+    f = d / "dflow"
+    f.mkdir()
+    # Events: a DMA on y's lane [0, 150) with a DMA_ROW child [10, 20); a BLOCK_MOVE on x's lane
+    # [200, 300); an instant on x's lane at 300. Lanes: 0 = d/y, 1 = d/c/x.
+    E = [dict(id=0, parent=machine.NONE64, action=0, lane=0, kind=0, cycle=0, end=150),
+         dict(id=1, parent=0, action=machine.NONE64, lane=0, kind=13, cycle=10, end=20, row=0),
+         dict(id=2, parent=machine.NONE64, action=1, lane=1, kind=1, cycle=200, end=300),
+         dict(id=3, parent=machine.NONE64, action=1, lane=1, kind=7, cycle=300, end=300, row=1)]
+    col = lambda k, dflt: [e.get(k, dflt) for e in E]   # noqa: E731
+    events = write_table(f, "events", [
+        ("id", "u64", col("id", 0)), ("parent", "u64", col("parent", 0)), ("action", "u64", col("action", 0)),
+        ("src_addr", "u64", col("src_addr", machine.NONE64)), ("dst_addr", "u64", col("dst_addr", machine.NONE64)),
+        ("tile", "u32", col("tile", 0)), ("lane", "u32", col("lane", 0)), ("row", "u32", col("row", machine.NONE32)),
+        ("beat", "u32", col("beat", machine.NONE32)), ("kind", "u8", col("kind", 0)), ("process", "u8", col("process", 0)),
+        ("src", "u8", col("src", 0)), ("dst", "u8", col("dst", 1)), ("cycle", "u64", col("cycle", 0)),
+        ("end", "u64", col("end", 0))])
+    steps = write_table(f, "steps", [("kind", "u8", [0, 2]), ("process", "u8", [0, 1]), ("node", "u32", [0, 0]),
+                                     ("tile", "u32", [0, 0]), ("line", "u32", [2, 3])])
+    tiles = write_table(f, "tiles", [("operand", "u32", [0]), ("ti", "u32", [0]), ("tj", "u32", [0])])
+    (f / "manifest.json").write_text(json.dumps({
+        "format": "kpu-dflow", "version": 7, "program": {"form": "dcsp", "name": "hand",
+                                                         "text": "dcsp 1\n  load X[0,0] to l3[0]:0;\n  feed X[0,0];\n"},
+        "layers": ["dram", "l3", "l2", "acc", "l1", "vec"],
+        "event_kinds": ["DMA", "BLOCK_MOVE", "STREAM", "COMPUTE", "DRAIN", "CREDIT", "TOKEN", "BM_ROW", "STR_ROW",
+                        "DRAIN_ROW", "MESH", "VECTOR", "COMBINE", "DMA_ROW", "INDEX"],
+        "step_kinds": ["load", "push", "feed", "drain", "store", "call"],
+        "lanes": [{"block": "d/y"}, {"block": "d/c/x"}],
+        "tables": {"events": events, "steps": steps, "tiles": tiles}}))
+    (d / "run.json").write_text(json.dumps({"format": "kpu-run", "version": 1, "kind": "dmm", "status": "ok",
+                                            "started": "2026-11-30T00:00:00Z",
+                                            "artifacts": {"structure": "structure.json", "xue": "xue", "dflow": "dflow"}}))
+    if tweak:
+        tweak(d)
+    return d
+
+
+def patch_json(p, f):
+    m = json.loads(p.read_text())
+    f(m)
+    p.write_text(json.dumps(m))
+
+
+# ---------------------------------------------------------------------- the invariants, on any run
+def under(run, node, block):
+    """Whether `block` is `node` or below it, from the structure's parents alone (not machine.py's walk)."""
+    if node in (None, ""):
+        return True
+    parent = {b["id"]: b["parent"] for b in run.blocks}
+    seen = set()
+    while block is not None and block not in seen:
+        if block == node:
+            return True
+        seen.add(block)
+        block = parent.get(block)
+    return False
+
+
+def subtree_resources(run, node):
+    """The subtree's components and links: a resource is in it when its block is under `node`."""
+    rs = [i for i, r in enumerate(run.resources) if under(run, node, r["block"])]
+    return {i for i in rs if not run.resources[i]["link"]}, {i for i in rs if run.resources[i]["link"]}
+
+
+def check_rollup(test, run, node):
+    """At every level: the rolled-up series equal the subtree's level-0 bins summed independently."""
+    comps, links = subtree_resources(run, node)
+    L0 = run.levels[0]
+    for k in range(len(run.levels)):
+        w = run.bin_ps << k
+        nb = (run.end_ps + 1 + w - 1) // w
+        x = run.xue({"node": node, "bins": str(nb)})
+        test.assertEqual(x["level"], k, f"bins={nb} picks level {k}")
+        want = {part: {c: [0] * nb for c in COUNTS} for part in ("components", "links")}
+        for i in range(L0["_rows"]):
+            r = L0["resource"][i]
+            part = "components" if r in comps else "links" if r in links else None
+            if part is None or L0["bin"][i] >> k >= nb:
+                continue
+            for c in COUNTS:
+                want[part][c][L0["bin"][i] >> k] += L0[c][i]
+        for part in ("components", "links"):
+            test.assertEqual(x[part], want[part], f"{node} level {k} {part}")
+
+
+def check_windows(test, run, node, t0, t1):
+    """A window's state runs and events are exactly the ones that overlap it."""
+    comps, _ = subtree_resources(run, node)
+    if run.states is not None:
+        S = run.states
+        want = sorted([S["resource"][i], S["from_ps"][i], S["to_ps"][i], S["cycles"][i], S["state"][i], S["cause"][i]]
+                      for i in range(S["_rows"]) if S["resource"][i] in set(comps)
+                      and S["from_ps"][i] < t1 and S["to_ps"][i] > t0)
+        got = run.states_window({"node": node, "t0": str(t0), "t1": str(t1)})["rows"]
+        test.assertEqual(sorted(got), want, f"states of {node} in [{t0}, {t1})")
+    if run.dflow is not None:
+        ev = run.dflow["events"]
+        lanes = {i for i, b in enumerate(run.dflow["lanes"]) if under(run, node, b)}
+        want = sorted(ev["id"][e] for e in range(run.dflow["n"]) if ev["lane"][e] in lanes
+                      and ev["cycle"][e] < t1 and (ev["end"][e] > t0 or (ev["end"][e] == ev["cycle"][e] >= t0)))
+        got = sorted(e["id"] for e in run.events({"node": node, "t0": str(t0), "t1": str(t1)})["events"])
+        test.assertEqual(got, want, f"events of {node} in [{t0}, {t1})")
+
+
+class HandBuiltTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp(prefix="kpu-machine-"))
+        build_run(cls.tmp)
+        cls.mrun = machine.open_run(cls.tmp, "hand")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_the_tree_rolls_up_each_subtree_components_and_links_apart(self):
+        t = self.mrun.tree()
+        by = {b["id"]: b for b in t["blocks"]}
+        self.assertEqual(t["roots"], ["d"])
+        self.assertEqual(by["d"]["components"]["busy"], 2)       # x's two busy bins; y stalls
+        self.assertEqual(by["d"]["components"]["stall1"], 1)
+        self.assertEqual(by["d"]["components"]["cycles"], 4)
+        self.assertEqual(by["d"]["links"]["occupancy"], 1)       # x/l's
+        self.assertEqual(by["d/c"]["components"]["cycles"], 3)   # x alone
+        self.assertIsNone(by["d/y"]["links"])
+        self.assertEqual(by["d/c/x/l"]["resources"], ["x.l"])
+
+    def test_the_series_is_dense_and_picks_the_coarsest_level_with_enough_bins(self):
+        x = self.mrun.xue({"node": "d/c", "bins": "2"})            # 4 base bins: level 1 gives 2
+        self.assertEqual((x["level"], x["bin_width_ps"], x["first_bin"]), (1, 200, 0))
+        self.assertEqual(x["components"]["busy"], [2, 0])
+        self.assertEqual(x["components"]["occupancy"], [0, 3])
+        x = self.mrun.xue({"node": "d", "t0": "150", "t1": "250", "bins": "100"})   # finer than level 0 can: level 0
+        self.assertEqual((x["level"], x["t0_ps"], x["t1_ps"]), (0, 100, 300))     # widened to whole bins
+        self.assertEqual(x["components"]["busy"], [1, 0])
+        self.assertEqual(x["components"]["stall1"], [0, 1])
+
+    def test_the_rollup_equals_the_resources_bins_at_every_level(self):
+        for node in (None, "d", "d/c", "d/c/x", "d/c/x/l", "d/y"):
+            check_rollup(self, self.mrun, node)
+
+    def test_a_window_returns_exactly_what_overlaps_it(self):
+        for node in (None, "d/c", "d/y"):
+            for t0, t1 in ((0, 400), (150, 250), (199, 201), (300, 301), (299, 300), (20, 21)):
+                check_windows(self, self.mrun, node, t0, t1)
+        e = self.mrun.events({"node": "d/c/x", "t0": "300", "t1": "301"})["events"]
+        self.assertEqual([x["kind"] for x in e], ["BM_ROW"])     # the instant at 300; the move ended at 300
+
+    def test_states_are_the_subtree_components(self):
+        s = self.mrun.states_window({"node": "d/c", "t0": "250", "t1": "350"})
+        self.assertEqual(s["rows"], [[0, 200, 300, 1, 2, 1], [0, 300, 400, 1, 0, 0]])
+        self.assertEqual(s["resources"][0]["name"], "x")
+        s = self.mrun.states_window({"t0": "0", "t1": "400", "limit": "2"})
+        self.assertTrue(s["truncated"])
+        self.assertEqual(len(s["rows"]), 2)
+
+    def test_a_flow_is_the_chain_its_step_and_the_step_s_other_events(self):
+        f = self.mrun.flow({"event": "1"})
+        self.assertEqual([a["id"] for a in f["ancestors"]], [0])
+        self.assertIsNone(f["step"])
+        f = self.mrun.flow({"event": "0"})
+        self.assertEqual([c["id"] for c in f["children"]], [1])
+        self.assertEqual(f["step"]["kind"], "load")
+        self.assertEqual(f["step"]["text"], "load X[0,0] to l3[0]:0;")
+        f = self.mrun.flow({"event": "2"})
+        self.assertEqual([j["id"] for j in f["joined"]], [3])
+
+    def test_malformed_queries_are_refused(self):
+        for q in ({"t0": "x"}, {"t0": "-1"}, {"t0": "5", "t1": "5"}, {"bins": "0"}, {"node": "nope"},
+                  {"bins": str(machine.MAX_BINS + 1)}):
+            with self.assertRaises(machine.BadQuery, msg=q):
+                self.mrun.xue(q)
+        with self.assertRaises(machine.BadQuery):
+            self.mrun.events({"kind": "CACHE"})
+        with self.assertRaises(machine.BadQuery):
+            self.mrun.flow({"event": "99"})
+        with self.assertRaises(machine.BadQuery):
+            self.mrun.flow({})
+
+
+# Each corruption of the hand-built run, and that it is refused as unreadable.
+MALFORMED = {
+    "a list xue manifest": lambda d: (d / "xue" / "manifest.json").write_text("[]"),
+    "no xue artifact": lambda d: patch_json(d / "run.json", lambda m: m["artifacts"].pop("xue")),
+    "an artifact outside the run": lambda d: patch_json(d / "run.json", lambda m: m["artifacts"].update(xue="../..")),
+    "a structure without blocks": lambda d: (d / "structure.json").write_text('{"blocks": 5}'),
+    "a duplicate block": lambda d: patch_json(d / "structure.json", lambda m: m["blocks"].append({"id": "d"})),
+    "a column past its file": lambda d: patch_json(d / "xue" / "manifest.json",
+                                                   lambda m: m["levels"][0]["columns"][2].update(offset=10 ** 6)),
+    "a table file outside the bundle": lambda d: patch_json(d / "xue" / "manifest.json",
+                                                            lambda m: m["levels"][0].update(file="../structure.json")),
+    "a resource out of range": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m["resources"].pop()),
+    "a resource of no domain": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m["resources"][0].update(domain=3)),
+    "bin_ps zero": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m.update(bin_ps=0)),
+    "levels a dict": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m.update(levels={})),
+    "rows a string": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m["levels"][0].update(rows="5")),
+    "a dflow lane without a block": lambda d: patch_json(d / "dflow" / "manifest.json", lambda m: m["lanes"].append(5)),
+    "an event on no lane": lambda d: patch_json(d / "dflow" / "manifest.json", lambda m: m["lanes"].pop()),
+    "a dflow of version 6": lambda d: patch_json(d / "dflow" / "manifest.json", lambda m: m.update(version=6)),
+}
+
+
+class MalformedTest(unittest.TestCase):
+    def test_each_malformed_run_is_unreadable_never_a_traceback(self):
+        tmp = Path(tempfile.mkdtemp(prefix="kpu-machine-bad-"))
+        try:
+            for i, (what, tweak) in enumerate(MALFORMED.items()):
+                with self.subTest(what):
+                    build_run(tmp, f"bad{i}", tweak)
+                    with self.assertRaises(machine.Unreadable):
+                        machine.open_run(tmp, f"bad{i}")
+            with self.subTest("unsorted rows"):
+                def unsort(d):
+                    patch_json(d / "xue" / "manifest.json", lambda m: m["levels"][0].update(
+                        rows=m["levels"][0]["rows"]))
+                    p = d / "xue" / "level0.bin"
+                    b = bytearray(p.read_bytes())
+                    b[0:4], b[4:8] = struct.pack("<I", 2), struct.pack("<I", 0)   # resource column: 2, 0, ...
+                    p.write_bytes(bytes(b))
+                build_run(tmp, "unsorted", unsort)
+                with self.assertRaises(machine.Unreadable):
+                    machine.open_run(tmp, "unsorted")
+            for bad_id in ("../x", "/etc", "a\0b", "nope"):
+                self.assertIsNone(machine.open_run(tmp, bad_id), bad_id)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class HttpTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp(prefix="kpu-machine-http-"))
+        build_run(cls.tmp / "runs", "nested/hand")
+        build_run(cls.tmp / "runs", "broken", lambda d: (d / "xue" / "manifest.json").write_text("{"))
+        cls.srv = make_server(cls.tmp / "runs", port=0, poll=0)
+        cls.port = cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def get(self, path, method="GET"):
+        c = http.client.HTTPConnection(HOST, self.port, timeout=10)
+        c.request(method, path)
+        r = c.getresponse()
+        body = r.read()
+        c.close()
+        return r.status, r.getheader("Content-Type"), body
+
+    def test_each_endpoint_answers_json(self):
+        for path in ("tree", "xue?node=d/c&bins=2", "states?node=d/c&t0=0&t1=400", "events?t0=0&t1=400&kind=DMA",
+                     "flow?event=0"):
+            status, ctype, body = self.get(f"/api/runs/nested/hand/{path}")
+            self.assertEqual(status, 200, path)
+            self.assertEqual(ctype, "application/json")
+            json.loads(body)
+        _, _, body = self.get("/api/runs/nested/hand/xue?node=d/c&bins=2")
+        self.assertEqual(json.loads(body)["components"]["busy"], [2, 0])
+
+    def test_errors_are_json_with_their_status(self):
+        for path, want in (("/api/runs/nested/hand/xue?t0=x", 400), ("/api/runs/nope/tree", 404),
+                           ("/api/runs/nested/hand/nothing", 404), ("/api/runs/broken/tree", 422),
+                           ("/api/runs/../../tree", 404), ("/api/runs/nested/%2e%2e/%2e%2e/tree", 404)):
+            status, _, body = self.get(path)
+            self.assertEqual(status, want, path)
+            if want != 404:
+                self.assertIn("error", json.loads(body))
+
+    def test_head_sends_headers_only(self):
+        status, _, body = self.get("/api/runs/nested/hand/tree", method="HEAD")
+        self.assertEqual((status, body), (200, b""))
+
+
+class P4Test(unittest.TestCase):
+    """The recorded P4 run (2x2): the invariants on a real machine's records."""
+
+    @classmethod
+    def setUpClass(cls):
+        if P4 is None:
+            raise unittest.SkipTest("no P4 run directory given")
+        cls.mrun = machine.open_run(P4.parent, P4.name)
+
+    def test_the_rollup_at_every_level(self):
+        for node in (None, "dmm2x2/l3[0]", "dmm2x2/mc[0]/dma[0]", "dmm2x2/l3[0]/bm[4]"):
+            check_rollup(self, self.mrun, node)
+
+    def test_the_tree_totals_are_the_whole_run(self):
+        t = self.mrun.tree()
+        root = next(b for b in t["blocks"] if b["id"] == t["roots"][0])
+        whole = self.mrun.xue({"bins": "1"})
+        self.assertEqual(root["components"], {c: sum(v) for c, v in whole["components"].items()})
+
+    def test_narrow_windows(self):
+        end = self.mrun.end_ps
+        for node in (None, "dmm2x2/l3[0]", "dmm2x2/mc[0]/dma[0]"):
+            for t0, t1 in ((0, end + 1), (end // 3, end // 3 + 1000), (end // 2, end // 2 + 1), (end - 5000, end)):
+                check_windows(self, self.mrun, node, t0, t1)
+
+
+if __name__ == "__main__":
+    args = [a for a in sys.argv[1:] if not a.startswith("-")]
+    if args:
+        P4 = Path(args[0]).resolve()
+    unittest.main(argv=[sys.argv[0]] + [a for a in sys.argv[1:] if a.startswith("-")])

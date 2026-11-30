@@ -8,6 +8,14 @@ ROUTES (GET and HEAD only; the server never writes):
     /api/runs               the same, as JSON
     /api/events             server-sent events: run-added, run-changed, run-removed, from a poller
                             that rediscovers the runs every second (no inotify, any filesystem)
+    /api/runs/<run>/tree    a machine run's block tree, with each subtree's run totals
+    /api/runs/<run>/xue?node=&t0=&t1=&bins=          a subtree's XUE series over a window, rolled up
+    /api/runs/<run>/states?node=&t0=&t1=&limit=      its components' state runs in the window
+    /api/runs/<run>/events?node=&t0=&t1=&kind=&limit=  its transactions in the window
+    /api/runs/<run>/flow?event=                       one transaction's chain
+                            (docs/plans/debug-server-hierarchy-views.md §3.5, kpu_debug/machine.py;
+                            times in picoseconds, windows [t0, t1); 400 for a malformed query,
+                            404 for no such run, 422 for a run that cannot be read)
     /files/<path>           a file under the root, confined to it; Range requests are honoured
     /view/<viewer>/<path>   a viewer's files (and /view/common/: the scripts the viewers share)
 
@@ -30,9 +38,9 @@ import threading
 import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import core
+from . import core, machine
 
 HOST = "127.0.0.1"
 CHUNK = 1 << 20
@@ -179,6 +187,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_bytes(body.encode("utf-8"), "application/json", head, cache=False)
         if path == "/api/events":
             return self.send_events(head)
+        if path.startswith("/api/runs/"):
+            return self.send_machine(path[len("/api/runs/"):], head)
         if path.startswith("/files/"):
             return self.send_file(core.confine(self.root, path[len("/files/"):]), head)
         if path.startswith("/view/"):
@@ -190,6 +200,35 @@ class Handler(BaseHTTPRequestHandler):
                 return self.redirect(f"/view/{name}/{core.VIEWERS[name]['page']}")
             return self.send_file(core.confine(base, rest), head)
         return self.not_found()
+
+    MACHINE = {"tree": lambda run, q: run.tree(), "xue": lambda run, q: run.xue(q),
+               "states": lambda run, q: run.states_window(q), "events": lambda run, q: run.events(q),
+               "flow": lambda run, q: run.flow(q)}
+
+    def send_machine(self, rest, head):
+        """A machine run's window: /api/runs/<run id>/<endpoint>?<query>, the run id a path under the
+        root (it may hold slashes; the endpoint is the last segment)."""
+        run_id, _, endpoint = rest.rpartition("/")
+        if endpoint not in self.MACHINE or not run_id:
+            return self.not_found()
+        query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+        q = {k: v[0] for k, v in query.items()}
+        try:
+            run = machine.open_run(self.root, run_id)
+            if run is None:
+                return self.not_found()
+            body, status = self.MACHINE[endpoint](run, q), HTTPStatus.OK
+        except machine.BadQuery as e:
+            body, status = {"error": str(e)}, HTTPStatus.BAD_REQUEST
+        except machine.Unreadable as e:
+            body, status = {"error": f"the run cannot be read: {e}"}, HTTPStatus.UNPROCESSABLE_ENTITY
+        data = json.dumps(body, separators=(",", ":")).encode("utf-8")
+        self.send_response(status)
+        self.common_headers("application/json", False)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if not head:
+            self.wfile.write(data)
 
     # -------------------------------------------------------------- responses
     def common_headers(self, ctype, cache):
