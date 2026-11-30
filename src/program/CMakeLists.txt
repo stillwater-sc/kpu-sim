@@ -50,6 +50,7 @@ add_library(kpu_program
     tile_flow_lod.cpp
     memory_flow_record.cpp
     domain_flow_record.cpp
+    xue_record.cpp
     dflow_level2.cpp
     numeric.cpp                     # number systems and the typed MAC, on Universal (#394)
     tile_commands.cpp               # a CSP program as the RTL tile command stream (#397)

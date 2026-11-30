@@ -643,7 +643,7 @@ std::vector<std::size_t> in_order(const dist::DistributedProgram& p) {
 
 }  // namespace
 
-TEST_CASE("run_distributed: an acc box, an acc into columns, one tile stored twice, and a Load between two senders' Stores are refused", "[cycle][dmm][run][vector]") {
+TEST_CASE("run_distributed: an acc box, an acc into columns, and one tile stored twice are refused", "[cycle][dmm][run][vector]") {
     const DeviceSpecification d = deck("kpu_dmm_1x1.json");
     // A box filter writes a fresh result (L-B refuses acc on it too).
     dist::DistributedProgram box = dist::gen::generate_distributed_box3x3({16, 16}, d);
@@ -656,16 +656,6 @@ TEST_CASE("run_distributed: an acc box, an acc into columns, one tile stored twi
     // One tile stored by two senders through one engine.
     const dist::DistributedProgram twice = dist::lang::parse_distributed(kStoredTwice);
     CHECK_THROWS_WITH(plan_distributed(twice, d, in_order(twice)), ContainsSubstring("by two senders"));
-    // Two senders through one engine, with a Load between their Stores: the Load could wait for its
-    // credit while the later sender's beats fill the store buffer.
-    const dist::DistributedProgram between = dist::lang::parse_distributed(kLoadBetweenStores);
-    CHECK_THROWS_WITH(plan_distributed(between, d, in_order(between)),
-                      ContainsSubstring("stores from 2 senders and Loads after a Store"));
-    // A Load into a slot whose earlier tile is pushed to the engine: the Load and the Store wait on
-    // each other.
-    const dist::DistributedProgram reload = dist::lang::parse_distributed(kReloadPushedSlot);
-    CHECK_THROWS_WITH(plan_distributed(reload, d, in_order(reload)),
-                      ContainsSubstring("is Loaded into again while a tile of it is pushed to a DMA engine"));
     // A box pass whose suffix names a halo it is not given (box3h_w of one tile): refused before the
     // planner reads the missing operand.
     const DeviceSpecification d2 = deck("kpu_dmm_2x2.json");
@@ -702,6 +692,24 @@ TEST_CASE("run_distributed: an inout table scattered by one engine and gathered 
     // And two engines scattering into one table, with no gather of it (CodeRabbit, outside the diff).
     const dist::DistributedProgram two = dist::lang::parse_distributed(kTwoEnginesScatter);
     CHECK_THROWS_WITH(plan_distributed(two, d, in_order(two)), ContainsSubstring("W is scattered into by 2 DMA engines"));
+}
+
+TEST_CASE("run_distributed: the store path's two deadlocks of #663 now run, a Store starting past a waiting Load",
+          "[cycle][dmm][run]") {
+    // docs/plans/dma-gather-scatter.md, step 3. The planner refused both on #663; the engine's Store now
+    // starts past a Load waiting for its credit (it needs none), so neither waits on the other.
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    // Two senders through one engine, with a Load between their Stores.
+    const dist::DistributedProgram between = dist::lang::parse_distributed(kLoadBetweenStores);
+    const DistributedRun a = run_distributed(between, d, dist::distributed_inputs(between, 2));
+    INFO(report(a));
+    CHECK(a.ok);
+    // A Load into a slot whose earlier tile is pushed back to the engine: the Load waits for the slot's
+    // credit, which the Push gives once the Store behind that Load writes.
+    const dist::DistributedProgram reload = dist::lang::parse_distributed(kReloadPushedSlot);
+    const DistributedRun b = run_distributed(reload, d, dist::distributed_inputs(reload, 2));
+    INFO(report(b));
+    CHECK(b.ok);
 }
 
 TEST_CASE("run_distributed: the same program twice gives the same run", "[cycle][dmm][run]") {

@@ -19,6 +19,10 @@
 // ============================================================================
 
 #include <sw/kpu/cycle/component.hpp>
+#include <map>
+#include <optional>
+#include <utility>
+#include <vector>
 #include <sw/kpu/cycle/link.hpp>
 #include <sw/kpu/cycle/mesh/mesh_beat.hpp>
 #include <sw/kpu/cycle/mesh/mesh_slots.hpp>
@@ -52,7 +56,22 @@ public:
         if (store_->write_pending(port_)) {
             waited = true;                          // its last beat waits for its bank: hold the link
         } else if (in_->can_pop(now)) {
-            store_->write(port_, in_->pop(now));
+            MeshBeat b = in_->pop(now);
+            // A tile's transaction (debug-server-hierarchy-views.md §3.3): its first beat to arrive, to the
+            // beat that completes its bytes, in whatever order they come (DRAM serves row hits first, so a
+            // Load's beats can land out of order). Found by its tile and slot, not by the latest span.
+            const std::pair<std::uint64_t, std::uint32_t> key{b.tile, b.slot};
+            auto open = open_.find(key);
+            if (open == open_.end()) {
+                open = open_.emplace(key, Open{spans_.size(), 0}).first;
+                spans_.push_back({b.tile, b.node, b.slot, now, std::nullopt});
+            }
+            open->second.bytes += static_cast<std::uint32_t>(b.bytes.size());
+            if (open->second.bytes >= b.tile_bytes) {
+                spans_[open->second.span].completed = now;
+                open_.erase(open);
+            }
+            store_->write(port_, std::move(b));
             counters().accept();     // a beat passes through: taken and handed on in the cycle
             counters().complete();
             moved = true;
@@ -72,7 +91,19 @@ public:
     }
 
     [[nodiscard]] bool idle() const override { return !store_->credit(port_) && !store_->write_pending(port_); }
-    void reset() override { next_id_ = 1; }
+    void reset() override {
+        next_id_ = 1;
+        spans_.clear();
+        open_.clear();
+    }
+    // Each tile it received: its tag, the slot it went to, its first beat's cycle and its last's.
+    struct Span {
+        std::uint64_t tile = 0;
+        std::uint32_t node = 0, slot = 0;
+        Cycle started = 0;
+        std::optional<Cycle> completed;
+    };
+    [[nodiscard]] const std::vector<Span>& spans() const { return spans_; }
 
 private:
     MeshSlots* store_;
@@ -80,6 +111,12 @@ private:
     Link<MeshBeat>* in_ = nullptr;
     Link<MeshCredit>* credits_ = nullptr;
     std::uint64_t next_id_ = 1;
+    std::vector<Span> spans_;
+    struct Open {
+        std::size_t span;      // into spans_
+        std::uint32_t bytes;   // landed so far
+    };
+    std::map<std::pair<std::uint64_t, std::uint32_t>, Open> open_;   // (tile, slot) -> its open span
 };
 
 }  // namespace sw::kpu::cycle
