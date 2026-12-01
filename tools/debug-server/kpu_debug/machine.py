@@ -26,6 +26,11 @@ THE WINDOWS
                                     transactions joined by identity, each pair's times in both runs,
                                     and the transactions only one run has
 
+SPARSE ROWS (#715). A .xue version 2 record has a row only where a resource did more than idle, and a
+clock table per level: each domain's cycles in each bin. Every resource closes every cycle of its
+domain, so a window's T is its resources' domains' clocks summed, and idle is T less busy and the
+stalls; the other counts are the rows' sums. A bin with no row is idle for its clock's cycles.
+
 COUNTS, NEVER RATES. A rolled-up bin sums its resources' counts, so the operational laws (X = C/T,
 U = B/T, S = B/C, N = Q/T, R = Q/C) hold for any window and any subtree, computed by the view from
 the counts. Components and links are summed apart: a component's busy cycles and a link's occupied
@@ -55,6 +60,8 @@ from . import core
 DTYPES = {"u8": ("B", 1), "u32": ("I", 4), "u64": ("Q", 8)}
 COUNTS = ("cycles", "arrivals", "completions", "busy", "idle", "stall0", "stall1", "stall2", "stall3", "stall4",
           "occupancy")
+ROW_COUNTS = tuple(c for c in COUNTS if c not in ("cycles", "idle"))   # summed from rows; T and idle from the clocks
+STALLS = ("stall0", "stall1", "stall2", "stall3", "stall4")
 NONE32, NONE64 = 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF
 MAX_BINS = 100000       # a window's bins at most
 MAX_ROWS = 1000000      # a states or events window's rows at most
@@ -213,8 +220,8 @@ class MachineRun:
     def _xue(self, rel):
         d = self._artifact(rel, True)
         m = _manifest(d)
-        if m.get("format") != "kpu-xue" or m.get("version") != 1:
-            raise Unreadable(f"{d} is not a .xue version 1 record")
+        if m.get("format") != "kpu-xue" or m.get("version") != 2:
+            raise Unreadable(f"{d} is not a .xue version 2 record (version 1, before #715's sparse rows: run it again)")
         self.bin_ps, self.end_ps = m.get("bin_ps"), m.get("end_ps")
         if type(self.bin_ps) is not int or self.bin_ps <= 0 or type(self.end_ps) is not int or self.end_ps < 0:
             raise Unreadable(f"{d}: bin_ps or end_ps malformed")
@@ -247,6 +254,27 @@ class MachineRun:
         for k, t in enumerate(levels):
             cols, n = read_table(d, t, want)
             self.levels.append(self._index(cols, n, f"{d} level {k}"))
+        # Each level's clocks: per domain, its bins and their cycles' prefix sums, for any window's T.
+        clocks = m.get("clocks")
+        if not isinstance(clocks, list) or len(clocks) != len(levels):
+            raise Unreadable(f"{d}: clocks malformed, or not one table per level")
+        self.domain_of = [r["domain"] for r in self.resources]
+        self.clocks, self.clock_tables = [], []   # the index; and the tables as read, for the tests
+        for k, t in enumerate(clocks):
+            cols, n = read_table(d, t, {"domain": "u32", "bin": "u64", "cycles": "u64"})
+            cols["_rows"] = n
+            self.clock_tables.append(cols)
+            per = {}
+            for i in range(n):
+                dom, b = cols["domain"][i], cols["bin"][i]
+                if dom >= len(domains):
+                    raise Unreadable(f"{d} clocks {k}: row {i} of domain {dom}, past the {len(domains)} domains")
+                if i and (cols["domain"][i - 1], cols["bin"][i - 1]) >= (dom, b):
+                    raise Unreadable(f"{d} clocks {k}: rows not sorted by (domain, bin)")
+                bins, pre = per.setdefault(dom, ([], [0]))
+                bins.append(b)
+                pre.append(pre[-1] + cols["cycles"][i])
+            self.clocks.append(per)
         self.states = None
         if "states" in m:
             cols, n = read_table(d, m["states"], {"resource": "u32", "from_ps": "u64", "to_ps": "u64", "cycles": "u64",
@@ -369,19 +397,32 @@ class MachineRun:
                     (links if self.resources[r]["link"] else comps).append(r)
         return comps, links
 
+    def _clock(self, level, dom, b0, b1):
+        """Domain `dom`'s cycles in level `level`'s bins [b0, b1)."""
+        bins, pre = self.clocks[level].get(dom, ((), (0,)))
+        return pre[bisect.bisect_left(bins, b1)] - pre[bisect.bisect_left(bins, b0)]
+
+    @staticmethod
+    def _idle(tot):
+        """T less busy and the stalls: a component's one state a cycle, a link's busy or idle."""
+        return tot["cycles"] - tot["busy"] - sum(tot[s] for s in STALLS)
+
     def _sum(self, level, rs, b0, b1):
-        """The summed counts of resources `rs` in level `level`'s bins [b0, b1)."""
+        """The summed counts of resources `rs` in level `level`'s bins [b0, b1): the rows' sums, and T and
+        idle from the clocks, so a bin with no row counts idle."""
         L = self.levels[level]
         tot = dict.fromkeys(COUNTS, 0)
         for r in rs:
+            tot["cycles"] += self._clock(level, self.domain_of[r], b0, b1)
             span = L["_span"].get(r)
             if span is None:
                 continue
             lo = bisect.bisect_left(L["bin"], b0, span[0], span[1])
             hi = bisect.bisect_left(L["bin"], b1, lo, span[1])
-            for c in COUNTS:
+            for c in ROW_COUNTS:
                 col = L[c]
                 tot[c] += sum(col[i] for i in range(lo, hi))
+        tot["idle"] = self._idle(tot)
         return tot
 
     def tree(self):
@@ -416,7 +457,8 @@ class MachineRun:
     def xue(self, q):
         """A subtree's series over [t0, t1): level k's bins are bin_ps * 2^k wide, and the level is the
         coarsest one whose bins over the window number at least `bins` (or the finest). The window is
-        widened to whole bins. Dense: a bin no resource counted in is zeros."""
+        widened to whole bins. Dense: every bin of the window, one its resources have no row in counting
+        their domains' cycles idle."""
         t0, t1 = self.window(q)
         want = _int(q, "bins", 1000, lo=1, hi=MAX_BINS)
         level = 0
@@ -447,8 +489,16 @@ class MachineRun:
             hi = bisect.bisect_left(L["bin"], b1, lo, span[1])
             for i in range(lo, hi):
                 j = L["bin"][i] - b0
-                for c in COUNTS:
+                for c in ROW_COUNTS:
                     out[c][j] += L[c][i]
+        # T: each domain's clock, once for each of its resources; idle: T less busy and the stalls.
+        cyc = out["cycles"]
+        for dom, n in collections.Counter(self.domain_of[r] for r in rs).items():
+            bins, pre = self.clocks[level].get(dom, ((), (0,)))
+            for i in range(bisect.bisect_left(bins, b0), bisect.bisect_left(bins, b1)):
+                cyc[bins[i] - b0] += n * (pre[i + 1] - pre[i])
+        stalls = [out[s] for s in STALLS]
+        out["idle"] = [cyc[j] - out["busy"][j] - sum(st[j] for st in stalls) for j in range(b1 - b0)]
         return out
 
     def states_window(self, q):
@@ -621,11 +671,19 @@ class MachineRun:
         if b1 - b0 > MAX_BINS:
             raise BadQuery(f"the window needs {b1 - b0} bins at the finest level; narrow it")
         L = self.levels[level]
-        per = {}   # resource -> its counts over the window
-        for r, span in L["_span"].items():
-            lo = bisect.bisect_left(L["bin"], b0, span[0], span[1])
-            hi = bisect.bisect_left(L["bin"], b1, lo, span[1])
-            per[r] = [sum(L[c][i] for i in range(lo, hi)) for c in COUNTS]
+        clock = {dom: self._clock(level, dom, b0, b1) for dom in range(len(self.domains))}
+        per = {}   # resource -> its counts over the window; every resource, a row or none (idle)
+        for r in range(len(self.resources)):
+            tot = dict.fromkeys(COUNTS, 0)
+            tot["cycles"] = clock[self.domain_of[r]]
+            span = L["_span"].get(r)
+            if span is not None:
+                lo = bisect.bisect_left(L["bin"], b0, span[0], span[1])
+                hi = bisect.bisect_left(L["bin"], b1, lo, span[1])
+                for c in ROW_COUNTS:
+                    tot[c] = sum(L[c][i] for i in range(lo, hi))
+            tot["idle"] = self._idle(tot)
+            per[r] = [tot[c] for c in COUNTS]
         n = len(COUNTS)
         comp = [None] * len(self.blocks)
         link = [None] * len(self.blocks)

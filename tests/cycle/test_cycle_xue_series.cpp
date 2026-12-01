@@ -91,6 +91,8 @@ TEST_CASE("XUE series: recording changes nothing, and each resource's bins sum t
         Counters& s = sum[row.resource];
         CHECK((s.cycles == 0 || row.bin > last_bin[row.resource]));   // sorted, one row a bin
         last_bin[row.resource] = row.bin;
+        // A row's T is its domain's cycles in the bin: what an absent row's idle cycles are taken from.
+        CHECK(row.cycles == r.domain_cycles(0, r.resources[row.resource].domain, row.bin, row.bin + 1));
         s.cycles += row.cycles;
         s.arrivals += row.arrivals;
         s.completions += row.completions;
@@ -108,30 +110,48 @@ TEST_CASE("XUE series: recording changes nothing, and each resource's bins sum t
         held[row.resource] = row.occupancy_end;
         ++binned;
     }
+    constexpr std::uint64_t kAll = ~std::uint64_t{0};
     for (std::size_t i = 0; i < with.size(); ++i) {
         CAPTURE(r.resources[i].name);
-        CHECK(sum[i].cycles == with[i].cycles);
+        // T and idle: the rows' own, and the absent bins' idle cycles from the clock (#715).
+        const rec::XueRecord::Row all = r.counts(0, static_cast<std::uint32_t>(i), 0, kAll);
+        CHECK(all.cycles == with[i].cycles);
+        CHECK(all.idle == with[i].idle);
+        CHECK(all.occupancy_end == with[i].occupancy);
+        CHECK(sum[i].cycles <= with[i].cycles);
+        CHECK(with[i].cycles - sum[i].cycles == with[i].idle - sum[i].idle);   // the absent bins: idle only
         CHECK(sum[i].arrivals == with[i].arrivals);
         CHECK(sum[i].completions == with[i].completions);
         CHECK(sum[i].busy == with[i].busy);
-        CHECK(sum[i].idle == with[i].idle);
         CHECK(sum[i].stalls == with[i].stalls);
         CHECK(sum[i].occupancy_integral == with[i].occupancy_integral);
         CHECK(held[i] == with[i].occupancy);
         CHECK(sum[i].arrivals - sum[i].completions == with[i].occupancy);   // at quiescence, a link too
     }
     CHECK(binned > r.resources.size());   // more than one bin each: the run spans many
+    // Sparse (#715): most resources idle through most bins, and those get no row.
+    CHECK(binned < r.resources.size() * (r.end_ps / r.bin_ps + 1) / 2);
 
-    // The pyramid: every level sums to the same; the top has one bin.
+    // The pyramid: every level sums to the same, its rows' T the clock's; the top has one bin.
     for (std::size_t k = 1; k < r.levels.size(); ++k) {
+        CAPTURE(k);
         std::vector<std::uint64_t> busy(with.size(), 0), comp(with.size(), 0);
         for (const auto& row : r.levels[k]) {
             busy[row.resource] += row.busy;
             comp[row.resource] += row.completions;
+            const std::uint64_t stalled = std::accumulate(row.stalls.begin(), row.stalls.end(), std::uint64_t{0});
+            CHECK(row.cycles == r.domain_cycles(k, r.resources[row.resource].domain, row.bin, row.bin + 1));
+            CHECK(row.busy + row.idle + stalled == row.cycles);
         }
         for (std::size_t i = 0; i < with.size(); ++i) {
             CHECK(busy[i] == with[i].busy);
             CHECK(comp[i] == with[i].completions);
+            const rec::XueRecord::Row all = r.counts(k, static_cast<std::uint32_t>(i), 0, kAll);
+            CHECK(all.cycles == with[i].cycles);
+            CHECK(all.idle == with[i].idle);
+            CHECK(all.stalls == with[i].stalls);
+            CHECK(all.occupancy == with[i].occupancy_integral);
+            CHECK(all.occupancy_end == with[i].occupancy);
         }
     }
     for (const auto& row : r.levels.back()) CHECK(row.bin == 0);
@@ -168,6 +188,14 @@ TEST_CASE("XUE series: the record round-trips, and a zero bin is refused", "[cyc
                    p.stalls == q.stalls && p.occupancy == q.occupancy && p.occupancy_end == q.occupancy_end));
         }
     }
+    REQUIRE(b.clocks.size() == r.clocks.size());
+    for (std::size_t k = 0; k < r.clocks.size(); ++k) {
+        REQUIRE(b.clocks[k].size() == r.clocks[k].size());
+        for (std::size_t i = 0; i < r.clocks[k].size(); ++i) {
+            const auto &p = r.clocks[k][i], &q = b.clocks[k][i];
+            CHECK((p.domain == q.domain && p.bin == q.bin && p.cycles == q.cycles));
+        }
+    }
     std::filesystem::remove_all(dir);
 
     Simulator sim;
@@ -202,13 +230,66 @@ TEST_CASE("XUE series: each bin holds exactly the edges of its time, in every cl
     std::map<std::pair<std::uint32_t, std::uint64_t>, std::uint64_t> want;
     for (std::uint32_t i = 0; i < 2; ++i)
         for (Cycle n = 0; n < dom[i]->cycle(); ++n) ++want[{i, dom[i]->edge(n) / bin}];
-    std::map<std::pair<std::uint32_t, std::uint64_t>, std::uint64_t> got;
-    for (const auto& row : r.levels[0]) got[{row.resource, row.bin}] = row.cycles;
+    // The clocks hold each domain's edges per bin (resource i is in domain i here); a resource's T in a
+    // bin is its domain's, with a row or without one.
+    std::map<std::pair<std::uint32_t, std::uint64_t>, std::uint64_t> clk, got;
+    for (const auto& c : r.clocks[0]) clk[{c.domain, c.bin}] = c.cycles;
+    CHECK(clk == want);
+    for (const auto& [key, n] : want) got[key] = r.counts(0, key.first, key.second, key.second + 1).cycles;
     CHECK(got == want);
     // And the busy cycles: every third edge of each domain.
     std::uint64_t busy = 0;
     for (const auto& row : r.levels[0]) busy += row.busy;
     CHECK(busy == (a.cycle() + 2) / 3 + (b.cycle() + 2) / 3);
+    // Sparse (#715): a row only where its ticker was busy; a bin of idle edges has none.
+    for (const auto& row : r.levels[0]) CHECK(row.busy > 0);
+}
+
+namespace {
+// Never busy, never holding: idle every cycle.
+struct Sleeper : Component {
+    using Component::Component;
+    void evaluate(Cycle) override {}
+    bool idle() const override { return true; }
+};
+}  // namespace
+
+TEST_CASE("XUE series: a resource idle through a bin has no row, and its idle cycles are the clock's (#715)",
+          "[cycle][xue]") {
+    Simulator sim;
+    Domain& a = sim.add_domain(Domain::from_ghz("a", 1.0));
+    sim.add<Sleeper>("idle", a);
+    sim.add<Ticker>("ticks", a);
+    sim.set_deadlock_window(0);
+    XueRecorder x(sim, 1000);   // one edge a bin
+    while (sim.now() < 30'000) sim.step();
+    const rec::XueRecord r = x.finish();
+    REQUIRE(r.resources.size() == 2);
+    // The sleeper: no row at any level, yet its counts are its domain's every cycle, all idle.
+    for (const auto& level : r.levels)
+        for (const auto& row : level) CHECK(row.resource != 0);
+    for (std::size_t k = 0; k < r.levels.size(); ++k) {
+        const rec::XueRecord::Row s = r.counts(k, 0, 0, ~std::uint64_t{0});
+        CHECK(s.cycles == a.cycle());
+        CHECK(s.idle == a.cycle());
+        CHECK(s.busy == 0);
+    }
+    // The ticker: a row only in its busy bins, every third; the window between them counts idle.
+    std::size_t rows = 0;
+    for (const auto& row : r.levels[0]) rows += row.resource == 1;
+    CHECK(rows == (a.cycle() + 2) / 3);
+    const rec::XueRecord::Row w = r.counts(0, 1, 0, 9);   // edges 0..8: busy at 0, 3, 6
+    CHECK(w.cycles == 9);
+    CHECK(w.busy == 3);
+    CHECK(w.idle == 6);
+    // And the record keeps it through a write and a read.
+    const std::string dir = (std::filesystem::temp_directory_path() / "kpu_xue_sparse").string();
+    std::filesystem::remove_all(dir);
+    rec::write_xue(r, dir);
+    const rec::XueRecord b = rec::read_xue(dir);
+    CHECK(b.counts(0, 0, 0, ~std::uint64_t{0}).idle == a.cycle());
+    CHECK(b.counts(0, 1, 0, 9).idle == 6);
+    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("XUE state runs: each component's runs tile its cycles, by state and cause, exactly", "[cycle][dmm][xue]") {
@@ -445,6 +526,19 @@ TEST_CASE("XUE record: a huge run's pyramid ends, and malformed bundles are refu
     // A domain past 32 bits is refused, not wrapped to 0 (CodeRabbit on #673).
     with("\"domain\": 0", "\"domain\": 4294967296");
     CHECK_THROWS_WITH(rec::read_xue(dir), ContainsSubstring("of domain 4294967296, past the 1 domains"));
+    // A clock of a domain the record lacks, or a record whose clocks do not match its levels (#715).
+    ok.clocks[0].push_back({0, 0, 1});
+    with("\"clocks\": [", "\"clocks\": [], \"x\": [");
+    CHECK_THROWS_WITH(rec::read_xue(dir), ContainsSubstring("0 clock levels for its"));
+    with("\"version\": 2", "\"version\": 1");
+    CHECK_THROWS_WITH(rec::read_xue(dir), ContainsSubstring("is .xue version 1"));
+    rec::XueRecord badc = ok;
+    badc.clocks[0][0].domain = 2;
+    CHECK_THROWS_WITH(rec::write_xue(badc, dir + "_w"), ContainsSubstring("clock of domain 2, past the 1 domains"));
+    badc = ok;
+    badc.clocks.clear();
+    CHECK_THROWS_WITH(rec::write_xue(badc, dir + "_w"), ContainsSubstring("0 clock levels for its"));
+    ok.clocks[0].clear();
     // A manifest that is not an object, or whose format is not a string, is a RecordError too.
     std::filesystem::remove_all(dir);
     rec::write_xue(ok, dir);

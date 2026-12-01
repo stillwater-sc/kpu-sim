@@ -45,6 +45,23 @@ Table level_table(const std::vector<XueRecord::Row>& rows, std::size_t k) {
     return t;
 }
 
+Table clock_table(const std::vector<XueRecord::Clock>& clk, std::size_t k) {
+    Table t;
+    t.file = "clocks" + std::to_string(k) + ".bin";
+    t.rows = clk.size();
+    std::vector<std::uint32_t> dom;
+    std::vector<std::uint64_t> bin, cyc;
+    for (const auto& c : clk) {
+        dom.push_back(c.domain);
+        bin.push_back(c.bin);
+        cyc.push_back(c.cycles);
+    }
+    t.put("domain", "u32", dom);
+    t.put("bin", "u64", bin);
+    t.put("cycles", "u64", cyc);
+    return t;
+}
+
 Table states_table(const std::vector<XueRecord::StateRun>& runs) {
     Table t;
     t.file = "states.bin";
@@ -86,6 +103,14 @@ void write_xue(const XueRecord& rec, const std::string& dir) {
             if (r.resource >= rec.resources.size())
                 throw RecordError("record: an .xue row of resource " + std::to_string(r.resource) + ", past the " +
                                   std::to_string(rec.resources.size()) + " resources");
+    if (rec.clocks.size() != rec.levels.size())
+        throw RecordError("record: an .xue record has " + std::to_string(rec.clocks.size()) + " clock levels for its " +
+                          std::to_string(rec.levels.size()) + " levels");
+    for (const auto& level : rec.clocks)
+        for (const auto& c : level)
+            if (c.domain >= rec.domains.size())
+                throw RecordError("record: an .xue clock of domain " + std::to_string(c.domain) + ", past the " +
+                                  std::to_string(rec.domains.size()) + " domains");
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     if (ec) throw RecordError("record: cannot create " + dir + ": " + ec.message());
@@ -106,6 +131,9 @@ void write_xue(const XueRecord& rec, const std::string& dir) {
     json levels = json::array();
     for (std::size_t k = 0; k < rec.levels.size(); ++k) levels.push_back(write_table(level_table(rec.levels[k], k), dir));
     m["levels"] = levels;
+    json clocks = json::array();
+    for (std::size_t k = 0; k < rec.clocks.size(); ++k) clocks.push_back(write_table(clock_table(rec.clocks[k], k), dir));
+    m["clocks"] = clocks;
     if (rec.has_states) {
         for (const auto& r : rec.states)
             if (r.resource >= rec.resources.size() || r.to_ps < r.from_ps || r.state > 2 || r.cause >= kXueStalls)
@@ -174,9 +202,31 @@ XueRecord read_xue(const std::string& dir) {
                 r.occupancy_end = end[i];
                 if (r.resource >= rec.resources.size())
                     throw RecordError("record: " + dir + ": a row of resource " + std::to_string(r.resource));
+                if (i && (rows[i - 1].resource > r.resource || (rows[i - 1].resource == r.resource && rows[i - 1].bin >= r.bin)))
+                    throw RecordError("record: " + dir + ": rows not sorted by (resource, bin)");   // counts() bisects them
             }
             rec.levels.push_back(std::move(rows));
         }
+        for (const json& t : m.at("clocks")) {
+            const std::string blob = slurp(dir + "/" + t.at("file").get<std::string>());
+            const std::size_t n = t.at("rows");
+            const auto dom = read_col<std::uint32_t>(t, blob, "domain", "u32", n);
+            const auto bin = read_col<std::uint64_t>(t, blob, "bin", "u64", n);
+            const auto cyc = read_col<std::uint64_t>(t, blob, "cycles", "u64", n);
+            std::vector<XueRecord::Clock> clk(n);
+            for (std::size_t i = 0; i < n; ++i) {
+                if (dom[i] >= rec.domains.size())
+                    throw RecordError("record: " + dir + ": a clock of domain " + std::to_string(dom[i]) + ", past the " +
+                                      std::to_string(rec.domains.size()) + " domains");
+                if (i && (dom[i - 1] > dom[i] || (dom[i - 1] == dom[i] && bin[i - 1] >= bin[i])))
+                    throw RecordError("record: " + dir + ": clock rows not sorted by (domain, bin)");
+                clk[i] = {dom[i], bin[i], cyc[i]};
+            }
+            rec.clocks.push_back(std::move(clk));
+        }
+        if (rec.clocks.size() != rec.levels.size())
+            throw RecordError("record: " + dir + ": " + std::to_string(rec.clocks.size()) + " clock levels for its " +
+                              std::to_string(rec.levels.size()) + " levels");
         if (m.contains("states")) {
             const json& t = m.at("states");
             const std::string blob = slurp(dir + "/" + t.at("file").get<std::string>());

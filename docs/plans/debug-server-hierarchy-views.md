@@ -162,6 +162,11 @@ struct XueBin {
   resources are together, and which cause dominates.
 - **The LOD pyramid:** bins of 2^k base bins, precomputed, so a million-cycle window draws from
   about 1,000 values per row whatever the zoom (the tile-flow debugger's pyramid, on XUE).
+- **Sparse rows (#715):** a resource has a row only in a bin where it did more than idle, and a
+  per-level clock table holds each domain's cycles per bin. Every resource closes every cycle of its
+  domain, so a bin with no row is idle for its domain's cycles: T comes from the clock, and idle is T
+  less busy and the stalls. Dense rows made a 0.7 µs 4x4 run's record 611 MB, 95% of it idle; sparse,
+  it is 39 MB.
 - **Cost:** the simulator adds each component's counters into its current bin as it already
   counts them. With recording off, nothing changes (the I2 test: identical runs with and without
   it).

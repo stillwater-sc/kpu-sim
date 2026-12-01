@@ -11,6 +11,11 @@
 // row: the counts of every edge in it, exactly. finish() closes the last bin, builds the pyramid,
 // and returns the record.
 //
+// SPARSE ROWS (#715). Each bin also takes each domain's cycles in it, its clock. A resource that only
+// idled through a bin, holding nothing, gets no row: its counts are its domain's clock, all idle. That
+// rests on every resource closing every cycle of its domain (simulator.hpp's step), which each cut
+// checks: a resource whose cycles in a bin are not its domain's is a logic_error.
+//
 // It only reads the counters: a run with it and without it is the same run (I2), and each resource's
 // bins sum to its run totals (I3). One recorder at a time: the simulator has one step hook, and a second
 // recorder is refused. A Simulator::reset() while it records is refused at the next step (a record never
@@ -84,6 +89,9 @@ public:
                                    " components or links were added after recording started; their counts are not in the bins");
         cut(current_);
         rec_.end_ps = sim_->now();
+        std::sort(rec_.clocks[0].begin(), rec_.clocks[0].end(), [](const auto& a, const auto& b) {
+            return a.domain != b.domain ? a.domain < b.domain : a.bin < b.bin;
+        });
         for (auto& level : rec_.levels)
             std::sort(level.begin(), level.end(), [](const auto& a, const auto& b) {
                 return a.resource != b.resource ? a.resource < b.resource : a.bin < b.bin;
@@ -165,15 +173,44 @@ private:
         });
         last_.resize(counted_.size());
         for (std::size_t i = 0; i < counted_.size(); ++i) last_[i] = *counted_[i];
+        for (const auto& r : rec_.resources) domain_of_.push_back(r.domain);
+        clock_last_ = domain_cycles();
         rec_.levels.assign(1, {});
+        rec_.clocks.assign(1, {});
     }
 
-    // Bin b's rows: each resource's counts since the bin's start, where it counted any cycle.
+    // Every domain's cycles clocked so far, in the record's domain order.
+    std::vector<Cycle> domain_cycles() const {
+        std::vector<Cycle> c;
+        sim_->for_each_domain([&](const std::string&, double, Cycle n) { c.push_back(n); });
+        return c;
+    }
+
+    // Bin b's clocks, each domain's cycles in it; and its rows, each resource's counts since the bin's
+    // start, where it did more than idle (xue_record.hpp's sparse rows).
     void cut(std::uint64_t b) {
+        const std::vector<Cycle> clock = domain_cycles();
+        if (clock.size() != rec_.domains.size())
+            throw std::logic_error("cycle::XueRecorder: a clock domain was added after recording started");
+        for (std::size_t d = 0; d < clock.size(); ++d)
+            if (clock[d] != clock_last_[d])
+                rec_.clocks[0].push_back({static_cast<std::uint32_t>(d), b, clock[d] - clock_last_[d]});
         for (std::size_t i = 0; i < counted_.size(); ++i) {
             const Counters& now = *counted_[i];
             const Counters& was = last_[i];
-            if (now.cycles == was.cycles && now.arrivals == was.arrivals && now.completions == was.completions) continue;
+            const std::uint32_t d = domain_of_[i];
+            if (now.cycles - was.cycles != clock[d] - clock_last_[d])
+                throw std::logic_error("cycle::XueRecorder: " + rec_.resources[i].name + " closed " +
+                                       std::to_string(now.cycles - was.cycles) + " cycles in bin " + std::to_string(b) +
+                                       ", its domain " + std::to_string(clock[d] - clock_last_[d]) +
+                                       "; a bin's absent rows count its domain's cycles idle");
+            const bool idled = now.arrivals == was.arrivals && now.completions == was.completions && now.busy == was.busy &&
+                               now.stalls == was.stalls && now.occupancy_integral == was.occupancy_integral &&
+                               now.occupancy == was.occupancy;
+            if (idled) {
+                last_[i] = now;   // its idle cycles: the clock's, which counts() puts back
+                continue;
+            }
             program::record::XueRecord::Row r;
             r.resource = static_cast<std::uint32_t>(i);
             r.bin = b;
@@ -188,6 +225,7 @@ private:
             rec_.levels[0].push_back(r);
             last_[i] = now;
         }
+        clock_last_ = clock;
     }
 
     Simulator* sim_;
@@ -200,6 +238,8 @@ private:
     Picoseconds last_t_ = 0;
     std::vector<const Counters*> counted_;   // each resource's live counts
     std::vector<Counters> last_;             // each resource's counts at the current bin's start
+    std::vector<std::uint32_t> domain_of_;  // each resource's domain
+    std::vector<Cycle> clock_last_;         // each domain's cycles at the current bin's start
     program::record::XueRecord rec_;
 };
 
