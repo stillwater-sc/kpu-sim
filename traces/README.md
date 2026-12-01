@@ -67,7 +67,10 @@ traces/
 ## Quick Start
 
 ```bash
-# Generate LPDDR5 records (.mflow bundles; under ctest they go to build/patterns/memory/lpddr5/)
+# Generate LPDDR5 records (.mflow bundles, not committed). Run directly, a pattern writes
+# traces/memory/lpddr5/<category>/<name>.mflow under the project root (lpddr5_stream:
+# traces/memory/lpddr5/complex/stream.mflow); under ctest each writes build/patterns/memory/lpddr5/<name>.mflow.
+# The Chrome DRAM traces (*_trace.json) that were committed here are retired (#590).
 ./build/patterns/memory/lpddr5/lpddr5_page_hits
 ./build/patterns/memory/lpddr5/lpddr5_stream
 ./build/patterns/memory/lpddr5/lpddr5_multi_dma
@@ -77,7 +80,7 @@ traces/
 ./build/patterns/memory/gddr6/gddr6_stream
 ./build/patterns/memory/gddr6/gddr6_multi_dma
 
-# Check a record, and see what the run did
+# Check a record, and see what the run did (the one lpddr5_stream wrote above)
 python3 tools/trace/mflow_check.py traces/memory/lpddr5/complex/stream.mflow --summary
 
 # Serve the traces to a browser (from a laptop: ssh -L 8080:localhost:8080 <server>)
