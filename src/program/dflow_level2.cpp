@@ -322,6 +322,10 @@ L2R read_dflow_level2(const std::string& dir) {
             const json& v = m.at("values");
             if (v.value("format", std::string{}) != "per-operand")
                 throw RecordError("record: " + dir + ": values in format " + v.value("format", std::string{"?"}) + ", not per-operand");
+            // #713's review: L-B's values are the expected ones, so the record says expected false; a record
+            // that says otherwise contradicts its snapshots' role, and is refused as they are.
+            if (!v.contains("expected") || !v.at("expected").is_boolean() || v.at("expected").get<bool>())
+                throw RecordError("record: " + dir + ": values.expected is not false; this reader holds L-B's values only");
             r.values = true;
             if (v.contains("cut_at") && !v.at("cut_at").is_null()) r.values_cut_at = v.at("cut_at").get<std::uint64_t>();
             auto [st, sblob] = table("snapshots");

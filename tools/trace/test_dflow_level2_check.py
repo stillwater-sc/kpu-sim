@@ -227,6 +227,11 @@ def main():
                 ("cut_at before a recorded step", lambda b: patch_manifest(b, lambda m: m["values"].update(cut_at=0))),
                 # The local review: an element that is a list (unhashable) is a violation, not a traceback.
                 ("an element that is a list", lambda b: patch_manifest(b, lambda m: m["operands"][0].update(element=[]))),
+                # #713's review: values that say they are expected, and an operand whose dimensions are not
+                # integers (which would skip the shape check).
+                ("values that say expected", lambda b: patch_manifest(b, lambda m: m["values"].update(expected=True))),
+                ("values with no expected", lambda b: patch_manifest(b, lambda m: m["values"].pop("expected"))),
+                ("an operand's rows a string", lambda b: patch_manifest(b, lambda m: [o.update(rows=str(o["rows"])) for o in m["operands"]])),
             ]
             for i, (what, broke) in enumerate(ecases):
                 b = Path(tmp) / f"values{i}"

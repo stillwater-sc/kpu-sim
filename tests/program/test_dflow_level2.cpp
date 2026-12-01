@@ -297,6 +297,31 @@ TEST_CASE(".dflow v7 level-2: a snapshot whose shape wraps past the payload is r
     CHECK_THROWS_WITH(read_dflow_level2(dir), ContainsSubstring("runs past elements.bin"));
 }
 
+TEST_CASE(".dflow v7 level-2: a record whose values say expected is refused", "[program][record][dflow7]") {
+    // #713's review: values.expected true contradicts L-B's values; the reader refuses it, not drops it.
+    R r;
+    r.level = "L-B";
+    r.program_name = "expected";
+    r.program_text = "dcsp 1\n";
+    r.operands = {{"A", "fp32", "in", 1, 1, 1, 1}};
+    r.tiles = {{0, 0, 0}};
+    r.values = true;
+    r.elements = {1.0f};
+    r.snapshots = {{R::kNone64, 0, 0, 1, 1, 0, R::kNone32, R::kNone32}};
+    const std::string dir = std::string(KPU_BINARY_DIR) + "/dflow_v7_expected";
+    std::filesystem::remove_all(dir);
+    write_dflow_level2(r, dir);
+    REQUIRE_NOTHROW(read_dflow_level2(dir));
+    std::ifstream in(dir + "/manifest.json");
+    std::string m((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    const std::size_t at = m.find("\"expected\": false");
+    REQUIRE(at != std::string::npos);
+    m.replace(at, std::string("\"expected\": false").size(), "\"expected\": true");
+    std::ofstream(dir + "/manifest.json") << m;
+    CHECK_THROWS_WITH(read_dflow_level2(dir), ContainsSubstring("values.expected is not false"));
+}
+
 TEST_CASE(".dflow v7 level-2: an integer element keeps its sign and width on disk", "[program][record][dflow7]") {
     R r;
     r.level = "L-B";
