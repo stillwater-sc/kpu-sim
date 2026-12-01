@@ -480,6 +480,36 @@ if(KPU_BUILD_TESTS)
                              FIXTURES_REQUIRED dcsp_p4_run_dir)
     endif()
 
+    # The getting-started guide's programs (docs/getting-started/README.md), on the 4 x 4 DMM: each one
+    # runs to a run directory with both records, which check_run_dir.py checks and whose answers
+    # check_answers.py recomputes from L-B's record; and the generated ones are what the script writes.
+    set(_gs ${CMAKE_SOURCE_DIR}/docs/getting-started/programs)
+    foreach(_p 00_memory 01_one_tile 02_noc_move 03_noc_copy 04_distribute 05_transpose 06_matvec 07_matmul)
+        add_test(NAME kpu_run_getting_started_${_p}
+            COMMAND ${CMAKE_COMMAND}
+                -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${_gs}/${_p}.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_4x4.json$<SEMICOLON>--run-dir$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/getting_started/${_p}
+                -DEXPECT_CODE=0
+                -DMUST_MATCH=on.dmm4x4.*every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B.s
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_getting_started_${_p} PROPERTIES LABELS "program;driver;cycle;dmm"
+                             FIXTURES_SETUP getting_started_${_p})
+        if(KPU_RUN_PYTHON3)
+            add_test(NAME kpu_run_getting_started_${_p}_check
+                COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/check_run_dir.py
+                        ${CMAKE_CURRENT_BINARY_DIR}/runs/getting_started/${_p} --status ok)
+            add_test(NAME kpu_run_getting_started_${_p}_answers
+                COMMAND ${KPU_RUN_PYTHON3} ${_gs}/check_answers.py ${CMAKE_CURRENT_BINARY_DIR}/runs/getting_started/${_p})
+            set_tests_properties(kpu_run_getting_started_${_p}_check kpu_run_getting_started_${_p}_answers PROPERTIES
+                                 LABELS "program;driver;cycle;dmm" FIXTURES_REQUIRED getting_started_${_p})
+        endif()
+    endforeach()
+    if(KPU_RUN_PYTHON3)
+        add_test(NAME kpu_run_getting_started_programs_current
+            COMMAND ${KPU_RUN_PYTHON3} ${_gs}/make_programs.py --check)
+        set_tests_properties(kpu_run_getting_started_programs_current PROPERTIES LABELS "program;driver;dmm")
+    endif()
+
     # #601's review: two artifact paths that name one file through a symbolic link are refused, before
     # anything is written (a link `latest` -> `logs`). Not on Windows, where links need privileges.
     if(NOT WIN32)

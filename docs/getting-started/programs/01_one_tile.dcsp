@@ -1,0 +1,24 @@
+dcsp 1
+// Step 1: one tile from DRAM into the L3 of your choice.
+//
+// A DMA engine reaches the mesh only at an edge node. On the 4 x 4 mesh (node n = 4*row + column)
+// those are 0 1 2 3 / 4 7 / 8 11 / 12 13 14 15; the interior nodes 5 6 9 10 have no DMA port (step
+// 4 reaches them with one hop on the mesh). To choose another L3, change the 7 in both lines below
+// (the channel and the load) to another edge node. Any of the 16 DMA engines reaches any edge node.
+//
+//   channel   names a flow and the slots it may fill: dma[0, 0] writes slot 0 of node 7's L3
+//   load      DRAM -> L3: A[0,0], the top-left 16 x 16 tile of A
+//   reads 0   the tile is held to the end of the program (no one reads it, so no one frees it)
+program one_tile machine mesh(4x4) {
+  // The memory image: the same four inputs, first and in this order, in every program, so every
+  // program sees the same values (kpu-run synthesizes an input from its place in this list).
+  tensor A[64,64] int8 tile 16x16 in;     // the first matrix: 4 x 4 tiles of 16 x 16
+  tensor B[64,64] int8 tile 16x16 in;     // the second matrix
+  tensor v[64,1] int8 tile 16x1 in;       // the vector: 4 tiles of 16
+  tensor X[64,64] int32 tile 16x16 in;    // a 32-bit matrix, for the transpose
+  channel ld : dma[0, 0] -> l3[7] slots 0;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[7]:0 reads 0 via ld;
+  }
+}

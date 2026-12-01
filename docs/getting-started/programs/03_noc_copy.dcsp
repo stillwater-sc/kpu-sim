@@ -1,0 +1,30 @@
+dcsp 1
+// Step 3: a NoC copy. As step 2, but node 0 keeps its tile: the load holds it (reads 0), and a held
+// residency may be read any number of times, so the push copies it. At the end node 0 and node 1
+// both hold A[0,0]. A second push, south to node 4, makes a third copy: one tile, three L3s.
+//
+// The difference from a move is only the reads count. kpu-run's L-B check holds a program to it: a
+// residency's reads must all happen (reuse is stated, never implied), and a held one is its slot's last.
+program noc_copy machine mesh(4x4) {
+  // The memory image: the same four inputs, first and in this order, in every program, so every
+  // program sees the same values (kpu-run synthesizes an input from its place in this list).
+  tensor A[64,64] int8 tile 16x16 in;     // the first matrix: 4 x 4 tiles of 16 x 16
+  tensor B[64,64] int8 tile 16x16 in;     // the second matrix
+  tensor v[64,1] int8 tile 16x1 in;       // the vector: 4 tiles of 16
+  tensor X[64,64] int32 tile 16x16 in;    // a 32-bit matrix, for the transpose
+  channel ld : dma[0, 0] -> l3[0] slots 0;
+  channel east : bm.E[0] -> l3[1] slots 0;
+  channel south : bm.S[0] -> l3[4] slots 0;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 0 via ld;              // held: node 0 keeps it
+  }
+
+  process bm.E[0] {
+    push A[0,0] from l3[0]:0 to l3[1]:0 reads 0 via east;
+  }
+
+  process bm.S[0] {
+    push A[0,0] from l3[0]:0 to l3[4]:0 reads 0 via south;
+  }
+}

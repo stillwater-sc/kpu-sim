@@ -1,0 +1,477 @@
+dcsp 1
+// Step 5: transpose a matrix in the DMM: XT[j,i] = X[i,j]^T, at node (j, i). X is distributed as
+// step 4 distributes A (L-CA's transpose moves 32-bit words so far, and A is int8 for the GEMM).
+// X[i,j] travels along row i to the diagonal node (i, i), then along column i to node (j, i): the
+// mesh moves the tile, and the compute tile at its destination exchanges its rows and columns
+// (feed, call transpose, drain). XT stays in the DMM, held (a temp: it has no copy in DRAM).
+// Written by make_programs.py.
+program transpose machine mesh(4x4) {
+  // The memory image: the same four inputs, first and in this order, in every program, so every
+  // program sees the same values (kpu-run synthesizes an input from its place in this list).
+  tensor A[64,64] int8 tile 16x16 in;     // the first matrix: 4 x 4 tiles of 16 x 16
+  tensor B[64,64] int8 tile 16x16 in;     // the second matrix
+  tensor v[64,1] int8 tile 16x1 in;       // the vector: 4 tiles of 16
+  tensor X[64,64] int32 tile 16x16 in;    // a 32-bit matrix, for the transpose
+  tensor XT[64,64] int32 tile 16x16 temp; // X transposed, left in the DMM
+
+  channel dma00_l30 : dma[0, 0] -> l3[0] slots 0;
+  channel dma01_l31 : dma[0, 1] -> l3[1] slots 0, 1;
+  channel dma10_l32 : dma[1, 0] -> l3[2] slots 0, 1;
+  channel dma11_l33 : dma[1, 1] -> l3[3] slots 0;
+  channel dma20_l34 : dma[2, 0] -> l3[4] slots 0;
+  channel bmS1_l35 : bm.S[1] -> l3[5] slots 0;
+  channel bmS2_l36 : bm.S[2] -> l3[6] slots 0;
+  channel dma21_l37 : dma[2, 1] -> l3[7] slots 0;
+  channel dma30_l38 : dma[3, 0] -> l3[8] slots 0;
+  channel dma41_l313 : dma[4, 1] -> l3[13] slots 0, 1;
+  channel bmN13_l39 : bm.N[13] -> l3[9] slots 0;
+  channel dma50_l314 : dma[5, 0] -> l3[14] slots 0, 1;
+  channel bmN14_l310 : bm.N[14] -> l3[10] slots 0;
+  channel dma31_l311 : dma[3, 1] -> l3[11] slots 0;
+  channel dma40_l312 : dma[4, 0] -> l3[12] slots 0;
+  channel dma51_l315 : dma[5, 1] -> l3[15] slots 0;
+  channel bma0_l20 : bm.a[0] -> l2[0] slots 0;
+  channel cf0_l20 : cf[0] -> l2[0] slots 1;
+  channel bmc0_l30 : bm.c[0] -> l3[0] slots 1;
+  channel bmW1_l30 : bm.W[1] -> l3[0] slots 2, 3, 4;
+  channel bmS0_l34 : bm.S[0] -> l3[4] slots 1, 3, 4;
+  channel bma4_l24 : bm.a[4] -> l2[4] slots 0;
+  channel cf4_l24 : cf[4] -> l2[4] slots 1;
+  channel bmc4_l34 : bm.c[4] -> l3[4] slots 2;
+  channel bmW2_l31 : bm.W[2] -> l3[1] slots 2, 3;
+  channel bmS4_l38 : bm.S[4] -> l3[8] slots 1, 3;
+  channel bma8_l28 : bm.a[8] -> l2[8] slots 0;
+  channel cf8_l28 : cf[8] -> l2[8] slots 1;
+  channel bmc8_l38 : bm.c[8] -> l3[8] slots 2;
+  channel bmW3_l32 : bm.W[3] -> l3[2] slots 2;
+  channel bmS8_l312 : bm.S[8] -> l3[12] slots 1;
+  channel bma12_l212 : bm.a[12] -> l2[12] slots 0;
+  channel cf12_l212 : cf[12] -> l2[12] slots 1;
+  channel bmc12_l312 : bm.c[12] -> l3[12] slots 2;
+  channel bmE4_l35 : bm.E[4] -> l3[5] slots 1;
+  channel bmN5_l31 : bm.N[5] -> l3[1] slots 4;
+  channel bma1_l21 : bm.a[1] -> l2[1] slots 0;
+  channel cf1_l21 : cf[1] -> l2[1] slots 1;
+  channel bmc1_l31 : bm.c[1] -> l3[1] slots 5;
+  channel bma5_l25 : bm.a[5] -> l2[5] slots 0;
+  channel cf5_l25 : cf[5] -> l2[5] slots 1;
+  channel bmc5_l35 : bm.c[5] -> l3[5] slots 2;
+  channel bmW6_l35 : bm.W[6] -> l3[5] slots 3, 4;
+  channel bmS5_l39 : bm.S[5] -> l3[9] slots 1, 3;
+  channel bma9_l29 : bm.a[9] -> l2[9] slots 0;
+  channel cf9_l29 : cf[9] -> l2[9] slots 1;
+  channel bmc9_l39 : bm.c[9] -> l3[9] slots 2;
+  channel bmW7_l36 : bm.W[7] -> l3[6] slots 1;
+  channel bmS9_l313 : bm.S[9] -> l3[13] slots 2;
+  channel bma13_l213 : bm.a[13] -> l2[13] slots 0;
+  channel cf13_l213 : cf[13] -> l2[13] slots 1;
+  channel bmc13_l313 : bm.c[13] -> l3[13] slots 3;
+  channel bmE8_l39 : bm.E[8] -> l3[9] slots 4;
+  channel bmE9_l310 : bm.E[9] -> l3[10] slots 1, 2;
+  channel bmN10_l36 : bm.N[10] -> l3[6] slots 2, 3;
+  channel bmN6_l32 : bm.N[6] -> l3[2] slots 3;
+  channel bma2_l22 : bm.a[2] -> l2[2] slots 0;
+  channel cf2_l22 : cf[2] -> l2[2] slots 1;
+  channel bmc2_l32 : bm.c[2] -> l3[2] slots 4;
+  channel bma6_l26 : bm.a[6] -> l2[6] slots 0;
+  channel cf6_l26 : cf[6] -> l2[6] slots 1;
+  channel bmc6_l36 : bm.c[6] -> l3[6] slots 4;
+  channel bma10_l210 : bm.a[10] -> l2[10] slots 0;
+  channel cf10_l210 : cf[10] -> l2[10] slots 1;
+  channel bmc10_l310 : bm.c[10] -> l3[10] slots 3;
+  channel bmW11_l310 : bm.W[11] -> l3[10] slots 4;
+  channel bmS10_l314 : bm.S[10] -> l3[14] slots 2;
+  channel bma14_l214 : bm.a[14] -> l2[14] slots 0;
+  channel cf14_l214 : cf[14] -> l2[14] slots 1;
+  channel bmc14_l314 : bm.c[14] -> l3[14] slots 3;
+  channel bmE12_l313 : bm.E[12] -> l3[13] slots 4;
+  channel bmE13_l314 : bm.E[13] -> l3[14] slots 4, 5;
+  channel bmE14_l315 : bm.E[14] -> l3[15] slots 1, 2, 3;
+  channel bmN15_l311 : bm.N[15] -> l3[11] slots 1, 2, 3;
+  channel bmN11_l37 : bm.N[11] -> l3[7] slots 1, 2;
+  channel bmN7_l33 : bm.N[7] -> l3[3] slots 1;
+  channel bma3_l23 : bm.a[3] -> l2[3] slots 0;
+  channel cf3_l23 : cf[3] -> l2[3] slots 1;
+  channel bmc3_l33 : bm.c[3] -> l3[3] slots 2;
+  channel bma7_l27 : bm.a[7] -> l2[7] slots 0;
+  channel cf7_l27 : cf[7] -> l2[7] slots 1;
+  channel bmc7_l37 : bm.c[7] -> l3[7] slots 3;
+  channel bma11_l211 : bm.a[11] -> l2[11] slots 0;
+  channel cf11_l211 : cf[11] -> l2[11] slots 1;
+  channel bmc11_l311 : bm.c[11] -> l3[11] slots 4;
+  channel bma15_l215 : bm.a[15] -> l2[15] slots 0;
+  channel cf15_l215 : cf[15] -> l2[15] slots 1;
+  channel bmc15_l315 : bm.c[15] -> l3[15] slots 4;
+
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:0 reads 1 via dma00_l30;
+  }
+
+  process dma[0, 1] {
+    load X[0,1] to l3[1]:0 reads 1 via dma01_l31;
+    load X[1,1] to l3[1]:1 reads 1 via dma01_l31;
+  }
+
+  process dma[1, 0] {
+    load X[0,2] to l3[2]:0 reads 1 via dma10_l32;
+    load X[1,2] to l3[2]:1 reads 1 via dma10_l32;
+  }
+
+  process dma[1, 1] {
+    load X[0,3] to l3[3]:0 reads 1 via dma11_l33;
+  }
+
+  process dma[2, 0] {
+    load X[1,0] to l3[4]:0 reads 1 via dma20_l34;
+  }
+
+  process bm.S[1] {
+    push X[1,1] from l3[1]:1 to l3[5]:0 reads 1 via bmS1_l35;
+  }
+
+  process bm.S[2] {
+    push X[1,2] from l3[2]:1 to l3[6]:0 reads 1 via bmS2_l36;
+  }
+
+  process dma[2, 1] {
+    load X[1,3] to l3[7]:0 reads 1 via dma21_l37;
+  }
+
+  process dma[3, 0] {
+    load X[2,0] to l3[8]:0 reads 1 via dma30_l38;
+  }
+
+  process dma[4, 1] {
+    load X[2,1] to l3[13]:0 reads 1 via dma41_l313;
+    load X[3,1] to l3[13]:1 reads 1 via dma41_l313;
+  }
+
+  process bm.N[13] {
+    push X[2,1] from l3[13]:0 to l3[9]:0 reads 1 via bmN13_l39;
+  }
+
+  process dma[5, 0] {
+    load X[2,2] to l3[14]:0 reads 1 via dma50_l314;
+    load X[3,2] to l3[14]:1 reads 1 via dma50_l314;
+  }
+
+  process bm.N[14] {
+    push X[2,2] from l3[14]:0 to l3[10]:0 reads 1 via bmN14_l310;
+  }
+
+  process dma[3, 1] {
+    load X[2,3] to l3[11]:0 reads 1 via dma31_l311;
+  }
+
+  process dma[4, 0] {
+    load X[3,0] to l3[12]:0 reads 1 via dma40_l312;
+  }
+
+  process dma[5, 1] {
+    load X[3,3] to l3[15]:0 reads 1 via dma51_l315;
+  }
+
+  process bm.a[0] {
+    feed X[0,0] from l3[0]:0 to l2[0]:0 reads 1 via bma0_l20;
+  }
+
+  process cf[0] {
+    call transpose(l2[0]:0) to XT[0,0] at l2[0]:1 reads 1 via cf0_l20;
+  }
+
+  process bm.c[0] {
+    drain XT[0,0] from l2[0]:1 to l3[0]:1 reads 0 via bmc0_l30;
+  }
+
+  process bm.W[1] {
+    push X[0,1] from l3[1]:0 to l3[0]:2 reads 1 via bmW1_l30;
+    push X[0,2] from l3[1]:2 to l3[0]:3 reads 1 via bmW1_l30;
+    push X[0,3] from l3[1]:3 to l3[0]:4 reads 1 via bmW1_l30;
+  }
+
+  process bm.S[0] {
+    push X[0,1] from l3[0]:2 to l3[4]:1 reads 1 via bmS0_l34;
+    push X[0,2] from l3[0]:3 to l3[4]:3 reads 1 via bmS0_l34;
+    push X[0,3] from l3[0]:4 to l3[4]:4 reads 1 via bmS0_l34;
+  }
+
+  process bm.a[4] {
+    feed X[0,1] from l3[4]:1 to l2[4]:0 reads 1 via bma4_l24;
+  }
+
+  process cf[4] {
+    call transpose(l2[4]:0) to XT[1,0] at l2[4]:1 reads 1 via cf4_l24;
+  }
+
+  process bm.c[4] {
+    drain XT[1,0] from l2[4]:1 to l3[4]:2 reads 0 via bmc4_l34;
+  }
+
+  process bm.W[2] {
+    push X[0,2] from l3[2]:0 to l3[1]:2 reads 1 via bmW2_l31;
+    push X[0,3] from l3[2]:2 to l3[1]:3 reads 1 via bmW2_l31;
+  }
+
+  process bm.S[4] {
+    push X[0,2] from l3[4]:3 to l3[8]:1 reads 1 via bmS4_l38;
+    push X[0,3] from l3[4]:4 to l3[8]:3 reads 1 via bmS4_l38;
+  }
+
+  process bm.a[8] {
+    feed X[0,2] from l3[8]:1 to l2[8]:0 reads 1 via bma8_l28;
+  }
+
+  process cf[8] {
+    call transpose(l2[8]:0) to XT[2,0] at l2[8]:1 reads 1 via cf8_l28;
+  }
+
+  process bm.c[8] {
+    drain XT[2,0] from l2[8]:1 to l3[8]:2 reads 0 via bmc8_l38;
+  }
+
+  process bm.W[3] {
+    push X[0,3] from l3[3]:0 to l3[2]:2 reads 1 via bmW3_l32;
+  }
+
+  process bm.S[8] {
+    push X[0,3] from l3[8]:3 to l3[12]:1 reads 1 via bmS8_l312;
+  }
+
+  process bm.a[12] {
+    feed X[0,3] from l3[12]:1 to l2[12]:0 reads 1 via bma12_l212;
+  }
+
+  process cf[12] {
+    call transpose(l2[12]:0) to XT[3,0] at l2[12]:1 reads 1 via cf12_l212;
+  }
+
+  process bm.c[12] {
+    drain XT[3,0] from l2[12]:1 to l3[12]:2 reads 0 via bmc12_l312;
+  }
+
+  process bm.E[4] {
+    push X[1,0] from l3[4]:0 to l3[5]:1 reads 1 via bmE4_l35;
+  }
+
+  process bm.N[5] {
+    push X[1,0] from l3[5]:1 to l3[1]:4 reads 1 via bmN5_l31;
+  }
+
+  process bm.a[1] {
+    feed X[1,0] from l3[1]:4 to l2[1]:0 reads 1 via bma1_l21;
+  }
+
+  process cf[1] {
+    call transpose(l2[1]:0) to XT[0,1] at l2[1]:1 reads 1 via cf1_l21;
+  }
+
+  process bm.c[1] {
+    drain XT[0,1] from l2[1]:1 to l3[1]:5 reads 0 via bmc1_l31;
+  }
+
+  process bm.a[5] {
+    feed X[1,1] from l3[5]:0 to l2[5]:0 reads 1 via bma5_l25;
+  }
+
+  process cf[5] {
+    call transpose(l2[5]:0) to XT[1,1] at l2[5]:1 reads 1 via cf5_l25;
+  }
+
+  process bm.c[5] {
+    drain XT[1,1] from l2[5]:1 to l3[5]:2 reads 0 via bmc5_l35;
+  }
+
+  process bm.W[6] {
+    push X[1,2] from l3[6]:0 to l3[5]:3 reads 1 via bmW6_l35;
+    push X[1,3] from l3[6]:1 to l3[5]:4 reads 1 via bmW6_l35;
+  }
+
+  process bm.S[5] {
+    push X[1,2] from l3[5]:3 to l3[9]:1 reads 1 via bmS5_l39;
+    push X[1,3] from l3[5]:4 to l3[9]:3 reads 1 via bmS5_l39;
+  }
+
+  process bm.a[9] {
+    feed X[1,2] from l3[9]:1 to l2[9]:0 reads 1 via bma9_l29;
+  }
+
+  process cf[9] {
+    call transpose(l2[9]:0) to XT[2,1] at l2[9]:1 reads 1 via cf9_l29;
+  }
+
+  process bm.c[9] {
+    drain XT[2,1] from l2[9]:1 to l3[9]:2 reads 0 via bmc9_l39;
+  }
+
+  process bm.W[7] {
+    push X[1,3] from l3[7]:0 to l3[6]:1 reads 1 via bmW7_l36;
+  }
+
+  process bm.S[9] {
+    push X[1,3] from l3[9]:3 to l3[13]:2 reads 1 via bmS9_l313;
+  }
+
+  process bm.a[13] {
+    feed X[1,3] from l3[13]:2 to l2[13]:0 reads 1 via bma13_l213;
+  }
+
+  process cf[13] {
+    call transpose(l2[13]:0) to XT[3,1] at l2[13]:1 reads 1 via cf13_l213;
+  }
+
+  process bm.c[13] {
+    drain XT[3,1] from l2[13]:1 to l3[13]:3 reads 0 via bmc13_l313;
+  }
+
+  process bm.E[8] {
+    push X[2,0] from l3[8]:0 to l3[9]:4 reads 1 via bmE8_l39;
+  }
+
+  process bm.E[9] {
+    push X[2,1] from l3[9]:0 to l3[10]:2 reads 1 via bmE9_l310;
+    push X[2,0] from l3[9]:4 to l3[10]:1 reads 1 via bmE9_l310;
+  }
+
+  process bm.N[10] {
+    push X[2,1] from l3[10]:2 to l3[6]:3 reads 1 via bmN10_l36;
+    push X[2,0] from l3[10]:1 to l3[6]:2 reads 1 via bmN10_l36;
+  }
+
+  process bm.N[6] {
+    push X[2,0] from l3[6]:2 to l3[2]:3 reads 1 via bmN6_l32;
+  }
+
+  process bm.a[2] {
+    feed X[2,0] from l3[2]:3 to l2[2]:0 reads 1 via bma2_l22;
+  }
+
+  process cf[2] {
+    call transpose(l2[2]:0) to XT[0,2] at l2[2]:1 reads 1 via cf2_l22;
+  }
+
+  process bm.c[2] {
+    drain XT[0,2] from l2[2]:1 to l3[2]:4 reads 0 via bmc2_l32;
+  }
+
+  process bm.a[6] {
+    feed X[2,1] from l3[6]:3 to l2[6]:0 reads 1 via bma6_l26;
+  }
+
+  process cf[6] {
+    call transpose(l2[6]:0) to XT[1,2] at l2[6]:1 reads 1 via cf6_l26;
+  }
+
+  process bm.c[6] {
+    drain XT[1,2] from l2[6]:1 to l3[6]:4 reads 0 via bmc6_l36;
+  }
+
+  process bm.a[10] {
+    feed X[2,2] from l3[10]:0 to l2[10]:0 reads 1 via bma10_l210;
+  }
+
+  process cf[10] {
+    call transpose(l2[10]:0) to XT[2,2] at l2[10]:1 reads 1 via cf10_l210;
+  }
+
+  process bm.c[10] {
+    drain XT[2,2] from l2[10]:1 to l3[10]:3 reads 0 via bmc10_l310;
+  }
+
+  process bm.W[11] {
+    push X[2,3] from l3[11]:0 to l3[10]:4 reads 1 via bmW11_l310;
+  }
+
+  process bm.S[10] {
+    push X[2,3] from l3[10]:4 to l3[14]:2 reads 1 via bmS10_l314;
+  }
+
+  process bm.a[14] {
+    feed X[2,3] from l3[14]:2 to l2[14]:0 reads 1 via bma14_l214;
+  }
+
+  process cf[14] {
+    call transpose(l2[14]:0) to XT[3,2] at l2[14]:1 reads 1 via cf14_l214;
+  }
+
+  process bm.c[14] {
+    drain XT[3,2] from l2[14]:1 to l3[14]:3 reads 0 via bmc14_l314;
+  }
+
+  process bm.E[12] {
+    push X[3,0] from l3[12]:0 to l3[13]:4 reads 1 via bmE12_l313;
+  }
+
+  process bm.E[13] {
+    push X[3,1] from l3[13]:1 to l3[14]:5 reads 1 via bmE13_l314;
+    push X[3,0] from l3[13]:4 to l3[14]:4 reads 1 via bmE13_l314;
+  }
+
+  process bm.E[14] {
+    push X[3,2] from l3[14]:1 to l3[15]:3 reads 1 via bmE14_l315;
+    push X[3,1] from l3[14]:5 to l3[15]:2 reads 1 via bmE14_l315;
+    push X[3,0] from l3[14]:4 to l3[15]:1 reads 1 via bmE14_l315;
+  }
+
+  process bm.N[15] {
+    push X[3,2] from l3[15]:3 to l3[11]:3 reads 1 via bmN15_l311;
+    push X[3,1] from l3[15]:2 to l3[11]:2 reads 1 via bmN15_l311;
+    push X[3,0] from l3[15]:1 to l3[11]:1 reads 1 via bmN15_l311;
+  }
+
+  process bm.N[11] {
+    push X[3,1] from l3[11]:2 to l3[7]:2 reads 1 via bmN11_l37;
+    push X[3,0] from l3[11]:1 to l3[7]:1 reads 1 via bmN11_l37;
+  }
+
+  process bm.N[7] {
+    push X[3,0] from l3[7]:1 to l3[3]:1 reads 1 via bmN7_l33;
+  }
+
+  process bm.a[3] {
+    feed X[3,0] from l3[3]:1 to l2[3]:0 reads 1 via bma3_l23;
+  }
+
+  process cf[3] {
+    call transpose(l2[3]:0) to XT[0,3] at l2[3]:1 reads 1 via cf3_l23;
+  }
+
+  process bm.c[3] {
+    drain XT[0,3] from l2[3]:1 to l3[3]:2 reads 0 via bmc3_l33;
+  }
+
+  process bm.a[7] {
+    feed X[3,1] from l3[7]:2 to l2[7]:0 reads 1 via bma7_l27;
+  }
+
+  process cf[7] {
+    call transpose(l2[7]:0) to XT[1,3] at l2[7]:1 reads 1 via cf7_l27;
+  }
+
+  process bm.c[7] {
+    drain XT[1,3] from l2[7]:1 to l3[7]:3 reads 0 via bmc7_l37;
+  }
+
+  process bm.a[11] {
+    feed X[3,2] from l3[11]:3 to l2[11]:0 reads 1 via bma11_l211;
+  }
+
+  process cf[11] {
+    call transpose(l2[11]:0) to XT[2,3] at l2[11]:1 reads 1 via cf11_l211;
+  }
+
+  process bm.c[11] {
+    drain XT[2,3] from l2[11]:1 to l3[11]:4 reads 0 via bmc11_l311;
+  }
+
+  process bm.a[15] {
+    feed X[3,3] from l3[15]:0 to l2[15]:0 reads 1 via bma15_l215;
+  }
+
+  process cf[15] {
+    call transpose(l2[15]:0) to XT[3,3] at l2[15]:1 reads 1 via cf15_l215;
+  }
+
+  process bm.c[15] {
+    drain XT[3,3] from l2[15]:1 to l3[15]:4 reads 0 via bmc15_l315;
+  }
+}

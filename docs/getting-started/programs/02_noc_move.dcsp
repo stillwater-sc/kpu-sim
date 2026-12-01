@@ -1,0 +1,24 @@
+dcsp 1
+// Step 2: a NoC move. A[0,0] enters node 0's L3, then the mesh moves it one hop east to node 1.
+//
+// bm.E[0] is node 0's east send mover: it reaches only its east neighbour, node 1. A move is a push
+// whose source residency it is the last read of: the load says reads 1, so the push frees slot 0 of
+// node 0, and its credit returns to the DMA engine. At the end only node 1 holds the tile.
+program noc_move machine mesh(4x4) {
+  // The memory image: the same four inputs, first and in this order, in every program, so every
+  // program sees the same values (kpu-run synthesizes an input from its place in this list).
+  tensor A[64,64] int8 tile 16x16 in;     // the first matrix: 4 x 4 tiles of 16 x 16
+  tensor B[64,64] int8 tile 16x16 in;     // the second matrix
+  tensor v[64,1] int8 tile 16x1 in;       // the vector: 4 tiles of 16
+  tensor X[64,64] int32 tile 16x16 in;    // a 32-bit matrix, for the transpose
+  channel ld : dma[0, 0] -> l3[0] slots 0;
+  channel east : bm.E[0] -> l3[1] slots 0;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via ld;              // one read: the push below
+  }
+
+  process bm.E[0] {
+    push A[0,0] from l3[0]:0 to l3[1]:0 reads 0 via east;   // held at node 1 to the end
+  }
+}
