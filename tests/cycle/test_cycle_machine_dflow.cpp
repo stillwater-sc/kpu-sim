@@ -75,11 +75,13 @@ void write_run(const std::string& name, const MachineRecords& m) {
     const std::string dir = std::string(KPU_BINARY_DIR) + "/machine_run_" + name;
     std::filesystem::remove_all(dir);
     write_machine_records(m, dir);
+    CHECK(m.lb_recorded);
+    CHECK(std::filesystem::is_directory(dir + "/lb.dflow"));   // #714's review: the bundle the viewers read
     {
         std::ofstream(dir + "/run.json")
             << R"({"format": "kpu-run", "version": 1, "kind": "dmm", "status": "ok", "device": "kpu_dmm_2x2", )"
             << R"("started": "2026-11-30T00:00:00Z", "seconds": null, "build": null, "git": null, "program": ")" << name
-            << R"(", "artifacts": {"structure": "structure.json", "xue": "xue", "dflow": "dflow"}})" << "\n";
+            << R"(", "artifacts": {"structure": "structure.json", "xue": "xue", "dflow": "dflow", "lb_dflow": "lb.dflow"}})" << "\n";
     }   // closed before the reads below, and before a later run's remove_all (Windows)
     const rec::DflowLevel2Record b = rec::read_dflow_level2(dir + "/dflow");
     CHECK(b.events.size() == r.events.size());
@@ -170,6 +172,33 @@ TEST_CASE("Machine dflow: every event joins its step, on a block of the run", "[
         CHECK(m2.records.dflow.end_ps != r.end_ps);   // timed differently, or the pair tests nothing
         write_run("p4_l2fast", m2.records);
     }
+}
+
+TEST_CASE("Machine run: a run without L-B's record writes the rest, and no lb.dflow", "[cycle][dmm][dflow7]") {
+    // #714's review: L-B's record is built after the run, and a failure there must not discard the
+    // finished run. No program reaches it today (the numeric registry admits only fp32, int8 and int32,
+    // which the record carries), so this checks the path such a run takes: the records are written
+    // without lb.dflow, and run.json's artifacts do not name it.
+    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_2x2.json");
+    const dist::DistributedProgram p = dist::gen::generate_distributed_add({32, 32, 16}, s.device(0));
+    MachineRun mr = run_machine(p, s, 0, dist::distributed_inputs(p, 1));
+    REQUIRE(mr.records.recorded);
+    REQUIRE(mr.records.lb_recorded);
+    mr.records.lb_recorded = false;
+    mr.records.lb_error = "the record cannot carry it";
+    const std::string dir = std::string(KPU_BINARY_DIR) + "/machine_run_no_lb";
+    std::filesystem::remove_all(dir);
+    // First the run with its L-B record, then without, into the same directory: the earlier lb.dflow
+    // must not be left beside a run that has none (#714's review).
+    mr.records.lb_recorded = true;
+    write_machine_records(mr.records, dir);
+    REQUIRE(std::filesystem::is_directory(dir + "/lb.dflow"));
+    mr.records.lb_recorded = false;
+    const auto arts = write_machine_records(mr.records, dir);
+    CHECK(arts.count("lb_dflow") == 0);
+    CHECK(arts.count("dflow") == 1);
+    CHECK_FALSE(std::filesystem::exists(dir + "/lb.dflow"));
+    CHECK(std::filesystem::is_directory(dir + "/dflow"));
 }
 
 TEST_CASE("Machine run: a run that does not finish is recorded, with how far it got", "[cycle][dmm][dflow7]") {

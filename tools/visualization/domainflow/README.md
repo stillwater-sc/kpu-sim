@@ -21,6 +21,12 @@ On the debug server (`tools/debug-server/`), a `.dflow` bundle under its root op
 index, as `index.html?bundle=<url of the bundle>`: the page reads only a bundle on its own server, and
 offers a reload when the run is rewritten.
 
+A **level-2 record** (version 7, a machine run's `dflow/` or L-B's `lb.dflow/`, written by `kpu-run
+--program <file.dcsp> --run-dir`) shows its dcsp program step by step, the die with each step's blocks
+lit, the L3 and L2 residency after each step, each step's transactions (linked to the Machine view), and
+the step's tile's values. The values come from L-B's record: viewing a machine run's `dflow/`, the page
+takes them from `lb.dflow/` beside it. `docs/02-simulation/debugging-a-machine-run.md` walks through it.
+
 **What it shows:**
 - **Machine view:** DRAM, L3, L2 and the fabric, with the process on each edge. The edge the
   current action moves a tile along is lit. L3 is drawn as its addressed slots, grouped by bank,

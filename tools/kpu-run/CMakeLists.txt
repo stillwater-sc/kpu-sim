@@ -419,6 +419,7 @@ if(KPU_BUILD_TESTS)
             -DARGS=--program$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/p4.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${_dmm_deck}$<SEMICOLON>--run-dir$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p4
             -DEXPECT_CODE=0
             -DMUST_MATCH=dcsp.gather.on.dmm2x2.*L-CA.*transactions.*every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B.s
+            -DMUST_NOT_MATCH=FAILED   # #714's review: a run that passed printed "FAILED:" as well
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     set_tests_properties(kpu_run_dcsp_p4_run_dir PROPERTIES LABELS "program;driver;cycle;dmm"
                          FIXTURES_REQUIRED dcsp_p4_program FIXTURES_SETUP dcsp_p4_run_dir)
