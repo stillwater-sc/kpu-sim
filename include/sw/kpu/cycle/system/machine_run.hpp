@@ -96,6 +96,7 @@ inline std::map<std::string, std::string> write_machine_records(const MachineRec
     std::filesystem::create_directories(dir);
     program::record::write_dflow_level2(r.dflow, dir + "/dflow");
     if (r.lb_recorded) program::record::write_dflow_level2(r.lb, dir + "/lb.dflow");
+    else std::filesystem::remove_all(dir + "/lb.dflow");   // #714's review: not an earlier run's, beside this one
     program::record::write_xue(r.xue, dir + "/xue");
     {
         std::ofstream out(dir + "/structure.json");

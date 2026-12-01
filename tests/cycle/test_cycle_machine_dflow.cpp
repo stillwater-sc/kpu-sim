@@ -188,6 +188,12 @@ TEST_CASE("Machine run: a run without L-B's record writes the rest, and no lb.df
     mr.records.lb_error = "the record cannot carry it";
     const std::string dir = std::string(KPU_BINARY_DIR) + "/machine_run_no_lb";
     std::filesystem::remove_all(dir);
+    // First the run with its L-B record, then without, into the same directory: the earlier lb.dflow
+    // must not be left beside a run that has none (#714's review).
+    mr.records.lb_recorded = true;
+    write_machine_records(mr.records, dir);
+    REQUIRE(std::filesystem::is_directory(dir + "/lb.dflow"));
+    mr.records.lb_recorded = false;
     const auto arts = write_machine_records(mr.records, dir);
     CHECK(arts.count("lb_dflow") == 0);
     CHECK(arts.count("dflow") == 1);
