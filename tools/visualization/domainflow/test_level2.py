@@ -136,6 +136,11 @@ const R = { n: 3, slots: D.lines.map(l => L.slotsOf(l)), steps: { tile: [0, 0, 0
                        " L.decode(new Uint8Array([0, 0, 0xC0, 0x3F]), 0, 'fp32'), L.decode(new Uint8Array([0, 0]), 0, 'fp16')]"))
         self.assertEqual(got, [-1, -2, 1.5, None])   # a system this reader does not decode: null, never a guess
 
+    def test_a_non_finite_element_is_marked_not_coloured(self):
+        got = node(out("[NaN, Infinity, -Infinity, 1, 0, 2].map(v => L.heatColor(v, 0, 2))"))
+        self.assertEqual(got[:3], ["#999"] * 3)
+        self.assertEqual(got[3:], ["hsl(212, 70%, 63%)", "hsl(212, 70%, 96%)", "hsl(212, 70%, 30%)"])
+
     def test_a_step_shows_its_tile_where_it_left_it_or_the_latest_before(self):
         # Steps 0 and 2 leave tile 0 somewhere; step 1 leaves nothing (a push into a DMA engine); step 3 is
         # past the cap. Each snapshot's bytes are one int8.
@@ -148,6 +153,10 @@ const R = { n: 4, values: V, steps: { tile: [0, 0, 0, 0] } };
               ".concat([[L.finalOf(R, 0).step, L.elements(V, L.finalOf(R, 0)).data[0]]])")
         got = node(src)
         self.assertEqual(got, [[0, 5], [0, 5], [2, 7], [2, 7], [None, 9]])
+        # The local review: step 3, past the cap, shows step 2's value, and is capped (the page says the cap
+        # stopped the record, not that the step left the tile alone); steps 1 and 2 are not.
+        self.assertEqual(node(src.split("process.stdout.write")[0] + out("[0, 1, 2, 3].map(s => L.capped(R, s))")),
+                         [False, False, False, True])
 
     def test_values_are_taken_from_another_record_only_when_its_steps_are_these(self):
         src = """
@@ -190,6 +199,27 @@ class RunTest(unittest.TestCase):
             self.assertEqual(set(st["lit"]), set(st["events"]), s)
             self.assertTrue(set(st["lit"]) <= lanes, s)
         self.assertEqual(got["steps"][-1]["held"], 0)          # P4 leaves nothing in L3 or L2
+
+    def test_a_malformed_values_section_disables_only_the_values(self):
+        # #714's review: a truncated elements.bin made the whole record fail to load; now the program,
+        # die and residency still load, and only the value panel is off.
+        lb = Path(RUN) / "lb.dflow"
+        if not (lb / "manifest.json").is_file():
+            self.skipTest("no lb.dflow beside the run's dflow")
+        with tempfile.TemporaryDirectory(prefix="dflow-l2-cut-") as tmp:
+            cut = Path(tmp) / "lb.dflow"
+            shutil.copytree(lb, cut)
+            m = json.loads((cut / "manifest.json").read_text())
+            el = cut / m["tables"]["elements"]["file"]
+            el.write_bytes(el.read_bytes()[:1])
+            # The table's own bound would refuse the short file: keep its row count consistent with it.
+            m["tables"]["elements"]["rows"] = 1
+            (cut / "manifest.json").write_text(json.dumps(m))
+            got = node("const R = L.parse(bundle(D.d));\n" + out("{ n: R.n, values: R.values, error: typeof R.valuesError }"),
+                       {"d": str(cut)})
+        self.assertGreater(got["n"], 0)
+        self.assertIsNone(got["values"])
+        self.assertEqual(got["error"], "string")
 
     def test_the_machine_run_s_steps_show_l_b_s_values(self):
         # Step 3b: the L-CA record carries no values; lb.dflow beside it does, and its steps are these.

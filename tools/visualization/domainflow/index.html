@@ -1813,7 +1813,10 @@ globalThis.DflowCore = (() => {
     }
     const E = LV.elements(R.values, snap), layers = R.m.layers || [];
     const where = snap.step === null ? "its final value, in DRAM at the end"
-      : "after step " + snap.step + (snap.step !== L2.s ? " (this step leaves it nowhere new)" : "") + ", in " +
+      : "after step " + snap.step +
+        (snap.step === L2.s ? ""
+         : LV.capped(R, L2.s) ? " (its last recorded value: the record's byte cap stopped the step values at step " + R.values.cutAt + ")"
+         : " (this step leaves it nowhere new)") + ", in " +
         (layers[snap.layer] === "dram" ? "DRAM" : (layers[snap.layer] || "?") + "[" + snap.node + "]:" + snap.slot);
     $("l2valnote").textContent = name + " " + E.rows + " x " + E.cols + " " + snap.type + ", " + where +
       (R.valuesFrom && R.valuesFrom !== R.level ? " · values from " + R.valuesFrom + "'s record" : "");
@@ -1821,13 +1824,10 @@ globalThis.DflowCore = (() => {
     const cell = Math.max(4, Math.min(16, Math.floor(260 / Math.max(E.rows, E.cols))));
     canvas.width = E.cols * cell; canvas.height = E.rows * cell;
     canvas.style.width = canvas.width + "px"; canvas.style.height = canvas.height + "px";
-    const g = canvas.getContext("2d"), span = E.max - E.min || 1;
+    const g = canvas.getContext("2d");
     for (let r = 0; r < E.rows; r++)
       for (let c = 0; c < E.cols; c++) {
-        const v = E.data[r * E.cols + c];
-        if (Number.isNaN(v)) { g.fillStyle = "#999"; g.fillRect(c * cell, r * cell, cell, cell); continue; }
-        const k = (v - E.min) / span, light = Math.round(96 - 66 * k);
-        g.fillStyle = "hsl(212, 70%, " + light + "%)";
+        g.fillStyle = LV.heatColor(E.data[r * E.cols + c], E.min, E.max);
         g.fillRect(c * cell, r * cell, cell, cell);
       }
     $("l2sc-lo").textContent = String(E.min);

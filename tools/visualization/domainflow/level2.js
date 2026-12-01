@@ -63,7 +63,9 @@ function parse(files) {
   for (const es of R.byStep) es.sort((x, y) => events.cycle[x] - events.cycle[y] || x - y);
   R.slots = [];
   for (let s = 0; s < R.n; s++) R.slots.push(slotsOf(R.lines[steps.line[s] - 1] || ""));
-  R.values = m.values ? readValues(m, files, R) : null;
+  // #714's review: a malformed values section disables the value panel only, not the record.
+  try { R.values = m.values ? readValues(m, files, R) : null; }
+  catch (e) { R.values = null; R.valuesError = e.message; }
   return R;
 }
 
@@ -123,8 +125,13 @@ function elements(V, snap) {
 }
 
 // The value step s shows: the snapshot of the tile where s left it; or, for a step that leaves none (a
-// push into a DMA engine, a scatter), its tile's latest snapshot before it; null when there is none
-// (past the cap, or no values).
+// push into a DMA engine, a scatter) or one past the record's byte cap, its tile's latest snapshot
+// before it; null when there is none. Past the cap the record cannot say whether s changed the tile:
+// the page says so (capped).
+function capped(R, s) {
+  const V = R.values;
+  return !!V && V.cutAt !== null && s >= V.cutAt && !V.byStep.has(s);
+}
 function valueAt(R, s) {
   const V = R.values;
   if (!V || s < 0 || s >= R.n) return null;
@@ -134,6 +141,14 @@ function valueAt(R, s) {
   let best = null;
   for (const snap of list) if (snap.step <= s && (!best || snap.step > best.step)) best = snap;
   return best;
+}
+
+// An element's heatmap colour: light (min) to dark (max) blue; a non-finite element (NaN, either
+// infinity, or one not decoded) the grey marker, never a colour from an infinite scale (local review).
+function heatColor(v, min, max) {
+  if (!Number.isFinite(v)) return "#999";
+  const k = (v - min) / (max - min || 1);
+  return "hsl(212, 70%, " + Math.round(96 - 66 * Math.min(1, Math.max(0, k))) + "%)";
 }
 
 // A tile's final value, in DRAM at the end, or null.
@@ -273,7 +288,7 @@ function nextOfKind(R, s, kind) {
 }
 
 const Level2 = { parse, table, tileName, slotsOf, residency, residencyRows, step, litBlocks, placedLit, nextOfKind,
-                 decode, elements, valueAt, finalOf, adoptValues };
+                 decode, elements, valueAt, finalOf, adoptValues, capped, heatColor };
 if (typeof module !== "undefined" && module.exports) module.exports = Level2;
 else root.Level2 = Level2;
 })(typeof window !== "undefined" ? window : globalThis);
