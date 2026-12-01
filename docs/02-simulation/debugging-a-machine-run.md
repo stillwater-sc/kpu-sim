@@ -44,7 +44,7 @@ mkdir -p runs
 
 ```
 dcsp gather on dmm2x2 (4 nodes, 10 processes, 14 actions)
-  L-CA  346.250 ns, 347 kpu cycles, 14 transactions, 14 steps
+  L-CA  346.250 ns, 347 kpu cycles, 14 transactions, 14 steps, XUE bins of 1000 ps
   every tile the machine left in L3, L2 and DRAM matches L-B's
   run directory: runs/p4 (open it with tools/debug-server)
 ```
@@ -57,6 +57,9 @@ dcsp gather on dmm2x2 (4 nodes, 10 processes, 14 actions)
 3. Every tile the machine leaves in L3, in L2 and in DRAM is checked against L-B's.
 4. `kpu-run` exits 0 when all of them match, 1 when the run fails or a tile differs, and 2 on a usage
    error. A failed run is recorded too, so you can debug it.
+
+**The XUE bin:** `--bin-ps <ps>` sets it (default 1000, 1 ns). It is the Machine view's finest time step,
+and `xue/` grows as the run's length over it, so give a long run a larger bin.
 
 **The decks:** `kpu_dmm_1x1.json`, `kpu_dmm_2x2.json` and `kpu_dmm_4x4.json` in `tests/program/deploy/`.
 `--deploy` takes one deck of one device.
@@ -82,7 +85,7 @@ dcsp gather on dmm2x2 (4 nodes, 10 processes, 14 actions)
 | `run.json` | the command, build, device, status, result and the artifacts' names (kind `dmm`) | the debug server, `check_run_dir.py` |
 | `summary.txt` | what `kpu-run` printed | you |
 | `structure.json` | the structure record: the machine's block tree (every component and link is a block), the floorplan's rects, and its networks, each link naming the links that carry it | the Machine view, the floorplan viewer, the domain-flow debugger |
-| `xue/` | the XUE series: each component's and link's counts (cycles, arrivals, completions, busy, idle, stalls by cause, occupancy) per 1 ns bin, an LOD pyramid of them, and each component's state runs | the Machine view |
+| `xue/` | the XUE series: each component's and link's counts (cycles, arrivals, completions, busy, idle, stalls by cause, occupancy) per bin (`--bin-ps`, 1 ns by default; `run.json` states it), level 0 of an LOD pyramid that the readers build, and each component's state runs | the Machine view |
 | `dflow/` | the `.dflow` version 7 record: the program's text, its actions in L-B's order (the steps), and the machine's transactions (DMA, MESH, BLOCK_MOVE, STREAM, VECTOR, COMBINE, DRAIN), each joined to its step, on its block's lane, in picoseconds | the Machine view, the domain-flow debugger, `dflow_check.py` |
 | `lb.dflow/` | L-B's own record of the run: the same steps, and every tile's values, where each step left it and finally in DRAM | the domain-flow debugger, `dflow_check.py` |
 
