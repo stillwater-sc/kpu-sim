@@ -437,7 +437,7 @@ public:
     // The disassembler (ADR 0002 §6: an in-memory IR needs one, and no syntax).
     std::string disassemble() const {
         std::ostringstream o;
-        o << "csp program \"" << name << "\" (level 1)\n";
+        o << "csp program \"" << name << "\" (bound to the flat machine)\n";
         for (const Channel& c : channels)
             o << "  channel " << c.name << "  capacity "
               << (c.capacity ? std::to_string(c.capacity) : std::string("unbounded")) << "\n";

@@ -403,10 +403,10 @@ private:
         }
         // The program's channel capacities are its target's (decision Q2): a program that needs
         // more L3 than the machine has, or was written for an unbounded one, is not this
-        // machine's program. Level 1 is one flat L3: a machine with several is level 2's.
+        // machine's program. A .csp program is bound to one flat L3: a machine with several takes a program bound to a mesh.
         if (exec_.l3_tiles() != 1)
             throw std::invalid_argument("CspDriver: the machine has " + std::to_string(exec_.l3_tiles()) +
-                                        " L3 tiles; a level-1 program addresses one (level 2 distributes)");
+                                        " L3 tiles; a program bound to the flat machine addresses one (a program bound to a mesh distributes)");
         if (l3 == 0 || l3 > exec_.config().l3_buffer_count)
             throw std::invalid_argument("CspDriver: the program was written for an L3 of " +
                                         (l3 ? std::to_string(l3) + " tiles" : std::string("unbounded size")) +

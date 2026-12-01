@@ -5,7 +5,7 @@
 //
 //   kpu-csp-check --distributed PROGRAM.dcsp --deploy SPEC.json [--device NAME] [--run]
 //
-// Reads a level-2 program (dcsp 1), checks its structure and D0-D4 against the deployment's mesh
+// Reads a program bound to a mesh (dcsp 1), checks its structure and D0-D4 against the deployment's mesh
 // (csp/distributed_check.hpp), and with --run also runs it on L-B (distributed_behavioral.hpp) from
 // deterministic inputs, which is D5: a deadlock names every stuck process.
 //
@@ -33,7 +33,7 @@ namespace {
 
 void usage(std::ostream& o) {
     o << "usage: kpu-csp-check --distributed PROGRAM.dcsp --deploy SPEC.json [--device NAME] [--run]\n"
-         "  Checks a level-2 program's structure and D0-D4 against the deployment's mesh;\n"
+         "  Checks a mesh program's structure and D0-D4 against the deployment's mesh;\n"
          "  --run also runs it on L-B from deterministic inputs (D5, liveness).\n"
          "  Exit: 0 passed, 1 a violation, 2 unreadable input.\n";
 }

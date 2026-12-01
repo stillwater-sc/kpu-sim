@@ -212,7 +212,7 @@ inline std::optional<std::string> csp_level_supported(ExecutionLevel level, cons
                "Combiner, which the machine does not declare (the deployment's `combiner` block)";
     if (cfg->config.l3_tiles != 1)
         return "the machine has " + std::to_string(cfg->config.l3_tiles) +
-               " L3 tiles; a level-1 program addresses one (level 2 distributes)";
+               " L3 tiles; a program bound to the flat machine addresses one (a program bound to a mesh distributes)";
     if (static_cast<std::size_t>(ast.l3) > device->l3.capacity_tiles)
         return "the program was written for an L3 of " + std::to_string(ast.l3) + " tiles; the machine's holds " +
                std::to_string(device->l3.capacity_tiles);
@@ -466,8 +466,8 @@ inline CspLevelOutcome csp_run_level(ExecutionLevel level, const csp::lang::Prog
         o.dataflow = dev.dataflow;
         o.compute_tiles = lt.lanes_of(csp::TransactionalInterpreter::Proc::Cf);
         if (!lt.copies_placed())
-            o.unmodelled.push_back("L2 copies on " + std::to_string(o.compute_tiles) + " compute tiles: a level-1 "
-                                   "program places each operand's and result's L2 copy in compute tile 0's L2, so "
+            o.unmodelled.push_back("L2 copies on " + std::to_string(o.compute_tiles) + " compute tiles: a program bound "
+                                   "to the flat machine places each operand's and result's L2 copy in compute tile 0's L2, so "
                                    "L-T1 runs them unplaced here (its stagings keep their slots; multi-tile "
                                    "placement is #403)");
         o.unmodelled.push_back("tile contexts' vector-unit time (movers.vector): L-T1 applies the stages' "

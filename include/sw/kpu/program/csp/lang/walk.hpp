@@ -177,8 +177,8 @@ public:
     // `target`: the machine whose sites a context's stages must run on; null = unchecked.
     Walker(const Program& ast, Sink& sink, const Target* target = nullptr) : ast_(ast), sink_(sink), target_(target) {
         if (ast_.machine != "flat")
-            throw CompileError(0, "machine " + ast_.machine + ": level 2 (a distributed machine) is not built yet; "
-                                  "this step compiles level-1 programs (machine flat)");
+            throw CompileError(0, "machine " + ast_.machine + ": the structured form bound to a mesh is not built yet; "
+                                  "this compiler takes programs bound to the flat machine (machine flat)");
         if (ast_.l3 <= 0) throw CompileError(0, "machine flat: the L3 capacity must be positive");
         cap_ = static_cast<std::size_t>(ast_.l3);
         const auto policy = parse_place_policy(ast_.place);
@@ -788,7 +788,7 @@ private:
                 break;
             case Stmt::Kind::Distribute:
             case Stmt::Kind::Broadcast:
-                throw CompileError(s.line, "distribute and broadcast are level 2 (a distributed machine), not built yet");
+                throw CompileError(s.line, "distribute and broadcast bind to a mesh, whose structured form is not built yet");
         }
     }
 

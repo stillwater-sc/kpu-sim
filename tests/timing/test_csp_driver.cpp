@@ -197,10 +197,10 @@ TEST_CASE("CSP driver: a program not written for this machine is refused by name
         unbounded.channels.at(static_cast<std::size_t>(csp::Chan::L3)).capacity = 0;
         CHECK_THROWS_WITH(CspDriver(exec, unbounded), ContainsSubstring("unbounded size"));
     }
-    SECTION("a machine with several L3 tiles is level 2's") {
+    SECTION("a machine with several L3 tiles takes a program bound to a mesh") {
         ConcurrentTimingExecutor exec(machine("kpu_t4.json"));
         CHECK_THROWS_WITH(CspDriver(exec, trace_fixtures::compiled(matmul(64, 32))),
-                          ContainsSubstring("level 2 distributes"));
+                          ContainsSubstring("a program bound to a mesh distributes"));
     }
 }
 

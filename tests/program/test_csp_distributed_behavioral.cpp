@@ -1,6 +1,6 @@
 // ============================================================================
 // tests/program/test_csp_distributed_behavioral.cpp
-// L-B for level-2 programs (#606; docs/plans/distributed-csp-programs.md §3.3): the samples run with
+// L-B for programs bound to a mesh (#606; docs/plans/distributed-csp-programs.md §3.3): the samples run with
 // real values and reproduce the L0 kernels' result bit for bit (D6); credits bound every channel; the
 // result does not depend on the order the processes are listed in; and a program that cannot finish
 // is reported with its stuck processes (D5).
@@ -160,7 +160,7 @@ TEST_CASE("a program that ends with a residency still expecting reads is refused
 TEST_CASE("L-B refuses what it cannot run: an unknown tile function, an operand without values", "[program][csp][distributed][behavioral]") {
     const DistributedProgram p = parse_distributed(with(read_file("gemm_one_tile_node1.dcsp"), "call gemm(", "call conv("));
     DistributedBehavioral lb;
-    CHECK_THROWS_WITH(lb.run(p, distributed_inputs(p)), ContainsSubstring("tile function 'conv' is not one L-B runs at level 2 yet"));
+    CHECK_THROWS_WITH(lb.run(p, distributed_inputs(p)), ContainsSubstring("tile function 'conv' is not one L-B runs on a mesh yet"));
     const DistributedProgram g = parse_distributed(read_file("gemm_one_tile_node1.dcsp"));
     TileProgram partial("x");
     CHECK_THROWS_WITH(lb.run(g, partial), ContainsSubstring("no values for operand A"));

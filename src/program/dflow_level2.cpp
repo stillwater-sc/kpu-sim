@@ -41,7 +41,7 @@ float get_element(const std::uint8_t* p, const std::string& type) {
 
 // The record as the format requires it: every reference in range, every event's span ordered.
 void validate(const L2R& r) {
-    const auto bad = [](const std::string& what) { throw RecordError("record: a .dflow v7 level-2 record: " + what); };
+    const auto bad = [](const std::string& what) { throw RecordError("record: a .dflow v7 record of a mesh program: " + what); };
     for (const auto& t : r.tiles)
         if (t.operand >= r.operands.size()) bad("a tile of operand " + std::to_string(t.operand));
     for (const auto& s : r.steps) {
@@ -256,7 +256,7 @@ L2R read_dflow_level2(const std::string& dir) {
     try {
         if (m.value("format", std::string{}) != "kpu-dflow") throw RecordError("record: " + dir + " is not a kpu-dflow bundle");
         if (m.value("version", 0u) != kDflowLevel2Version || m.at("program").value("form", std::string{}) != "dcsp")
-            throw RecordError("record: " + dir + " is not a .dflow version 7 level-2 (dcsp) record");
+            throw RecordError("record: " + dir + " is not a .dflow version 7 record of a mesh (dcsp) program");
         for (const char* list : {"layers", "event_kinds", "processes", "step_kinds"}) {
             const auto& want = std::string(list) == "layers"        ? dflow7_layers()
                                : std::string(list) == "event_kinds" ? dflow7_event_kinds()
@@ -271,7 +271,7 @@ L2R read_dflow_level2(const std::string& dir) {
         r.program_name = m.at("program").at("name");
         r.program_text = m.at("program").at("text");
         const json& time = m.at("time");
-        if (time.at("unit") != "ps") throw RecordError("record: " + dir + ": a level-2 record's time is in ps");
+        if (time.at("unit") != "ps") throw RecordError("record: " + dir + ": a mesh program's record keeps its time in ps");
         for (const json& c : time.at("clocks")) r.clocks.push_back({c.at("name"), c.at("period_ps")});
         r.end_ps = time.at("end_ps");
         for (const json& o : m.at("operands"))

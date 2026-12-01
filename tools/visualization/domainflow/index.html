@@ -342,7 +342,7 @@ footer ul { margin: 0; padding-left: 18px; }
 </div>
 
 <div id="l2view" class="wrap" hidden>
-  <section class="panel transport" aria-label="Navigation (level 2)">
+  <section class="panel transport" aria-label="Navigation (a mesh program)">
     <div class="controls">
       <button id="l2first" title="First step (Home)">|&lt;</button>
       <button id="l2back" title="Step back (Left arrow)">&lt; step</button>
@@ -1694,7 +1694,7 @@ globalThis.DflowCore = (() => {
   async function loadLevel2(files) {
     const LV = window.Level2, FP = window.Floorplan, gen = ++L2.gen, base = servedBase;
     let R2;
-    try { R2 = LV.parse(files); } catch (e) { fail("Cannot read this level-2 record: " + e.message); return; }
+    try { R2 = LV.parse(files); } catch (e) { fail("Cannot read this mesh program's record: " + e.message); return; }
     // This record's own machine context only: an earlier one's die and run never carry over.
     L2.R = R2; L2.rec = null; L2.run = null; L2.s = 0; L2.final = false;
     // A level-1 record's notices and chips describe it, not this one.
@@ -1705,7 +1705,7 @@ globalThis.DflowCore = (() => {
     $("viewer").hidden = true;
     $("l2view").hidden = false;
     const R = L2.R;
-    $("levelchip").textContent = (R.level || "level 2") + " · a dcsp program; the axis is L-B's order of its actions";
+    $("levelchip").textContent = (R.level ? R.level + " · " : "") + "a dcsp program, bound to a mesh; the axis is L-B's order of its actions";
     $("meta").textContent = (R.m.program && R.m.program.name ? "program " + R.m.program.name + " · " : "") + R.n + " steps · " +
       R.events.rows + " transactions" + (R.producer ? " · " + R.producer : "");
     $("l2total").textContent = String(R.n - 1);

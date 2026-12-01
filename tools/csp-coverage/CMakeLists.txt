@@ -6,7 +6,7 @@
 
 kpu_add_tool(csp-coverage
     FOLDER "Driver"
-    DESCRIPTION "Measure every pattern class's level-2 program on the DMM meshes"
+    DESCRIPTION "Measure every pattern class's program bound to the DMM meshes"
     SOURCES
         kpu_csp_coverage.cpp
 )
