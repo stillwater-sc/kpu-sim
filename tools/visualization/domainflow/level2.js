@@ -123,8 +123,13 @@ function elements(V, snap) {
 }
 
 // The value step s shows: the snapshot of the tile where s left it; or, for a step that leaves none (a
-// push into a DMA engine, a scatter), its tile's latest snapshot before it; null when there is none
-// (past the cap, or no values).
+// push into a DMA engine, a scatter) or one past the record's byte cap, its tile's latest snapshot
+// before it; null when there is none. Past the cap the record cannot say whether s changed the tile:
+// the page says so (capped).
+function capped(R, s) {
+  const V = R.values;
+  return !!V && V.cutAt !== null && s >= V.cutAt && !V.byStep.has(s);
+}
 function valueAt(R, s) {
   const V = R.values;
   if (!V || s < 0 || s >= R.n) return null;
@@ -273,7 +278,7 @@ function nextOfKind(R, s, kind) {
 }
 
 const Level2 = { parse, table, tileName, slotsOf, residency, residencyRows, step, litBlocks, placedLit, nextOfKind,
-                 decode, elements, valueAt, finalOf, adoptValues };
+                 decode, elements, valueAt, finalOf, adoptValues, capped };
 if (typeof module !== "undefined" && module.exports) module.exports = Level2;
 else root.Level2 = Level2;
 })(typeof window !== "undefined" ? window : globalThis);

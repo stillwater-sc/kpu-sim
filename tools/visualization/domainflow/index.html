@@ -1813,7 +1813,10 @@ globalThis.DflowCore = (() => {
     }
     const E = LV.elements(R.values, snap), layers = R.m.layers || [];
     const where = snap.step === null ? "its final value, in DRAM at the end"
-      : "after step " + snap.step + (snap.step !== L2.s ? " (this step leaves it nowhere new)" : "") + ", in " +
+      : "after step " + snap.step +
+        (snap.step === L2.s ? ""
+         : LV.capped(R, L2.s) ? " (its last recorded value: the record's byte cap stopped the step values at step " + R.values.cutAt + ")"
+         : " (this step leaves it nowhere new)") + ", in " +
         (layers[snap.layer] === "dram" ? "DRAM" : (layers[snap.layer] || "?") + "[" + snap.node + "]:" + snap.slot);
     $("l2valnote").textContent = name + " " + E.rows + " x " + E.cols + " " + snap.type + ", " + where +
       (R.valuesFrom && R.valuesFrom !== R.level ? " · values from " + R.valuesFrom + "'s record" : "");

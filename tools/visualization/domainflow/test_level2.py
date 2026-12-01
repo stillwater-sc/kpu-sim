@@ -148,6 +148,10 @@ const R = { n: 4, values: V, steps: { tile: [0, 0, 0, 0] } };
               ".concat([[L.finalOf(R, 0).step, L.elements(V, L.finalOf(R, 0)).data[0]]])")
         got = node(src)
         self.assertEqual(got, [[0, 5], [0, 5], [2, 7], [2, 7], [None, 9]])
+        # The local review: step 3, past the cap, shows step 2's value, and is capped (the page says the cap
+        # stopped the record, not that the step left the tile alone); steps 1 and 2 are not.
+        self.assertEqual(node(src.split("process.stdout.write")[0] + out("[0, 1, 2, 3].map(s => L.capped(R, s))")),
+                         [False, False, False, True])
 
     def test_values_are_taken_from_another_record_only_when_its_steps_are_these(self):
         src = """
