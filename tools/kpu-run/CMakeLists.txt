@@ -588,12 +588,14 @@ if(KPU_BUILD_TESTS)
         set_tests_properties(kpu_run_system_artifacts_through_a_link kpu_run_compute_artifacts_through_a_link
                              PROPERTIES LABELS "program;driver;cycle;system" FIXTURES_REQUIRED alias_dirs)
     else()
-        # On Windows, a directory junction (mklink /J, no privilege needed) as the alias: symlink_status
+        # On Windows, a directory junction (no privilege needed) as the alias: symlink_status
         # does not call it a symlink, so resolved_path must resolve it otherwise (#709's local review).
-        file(TO_NATIVE_PATH ${CMAKE_CURRENT_BINARY_DIR}/runs/junction _junction)
         add_test(NAME kpu_run_junction_clean COMMAND ${CMAKE_COMMAND} -E rm -rf ${CMAKE_CURRENT_BINARY_DIR}/runs/junction)
         add_test(NAME kpu_run_junction_setup COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/runs/junction/logs)
-        add_test(NAME kpu_run_junction_link COMMAND cmd /c mklink /J ${_junction}\\latest ${_junction}\\logs)
+        # PowerShell's New-Item makes the junction: cmd's mklink, through CTest's quoting, refused its
+        # arguments ("The syntax of the command is incorrect").
+        add_test(NAME kpu_run_junction_link
+            COMMAND powershell -NoProfile -Command New-Item -ItemType Junction -Path '${CMAKE_CURRENT_BINARY_DIR}/runs/junction/latest' -Target '${CMAKE_CURRENT_BINARY_DIR}/runs/junction/logs')
         set_tests_properties(kpu_run_junction_clean PROPERTIES FIXTURES_SETUP junction_dirs)
         set_tests_properties(kpu_run_junction_setup PROPERTIES FIXTURES_SETUP junction_dirs DEPENDS kpu_run_junction_clean)
         set_tests_properties(kpu_run_junction_link PROPERTIES FIXTURES_SETUP junction_dirs DEPENDS kpu_run_junction_setup)
@@ -611,11 +613,11 @@ if(KPU_BUILD_TESTS)
         # the unexpanded junction, the target would give junction2\out\t.json. A symbolic link needs the
         # privilege GitHub's Windows runners have.
         set(_j2 ${CMAKE_CURRENT_BINARY_DIR}/runs/junction2)
-        file(TO_NATIVE_PATH ${_j2} _j2n)
         add_test(NAME kpu_run_junction2_clean COMMAND ${CMAKE_COMMAND} -E rm -rf ${_j2})
         add_test(NAME kpu_run_junction2_dirs COMMAND ${CMAKE_COMMAND} -E make_directory ${_j2}/data/deep ${_j2}/data/out)
-        add_test(NAME kpu_run_junction2_link COMMAND cmd /c mklink /J ${_j2n}\\latest ${_j2n}\\data\\deep)
-        add_test(NAME kpu_run_junction2_relative_link COMMAND cmd /c mklink /D ${_j2n}\\data\\deep\\up ..\\out)
+        add_test(NAME kpu_run_junction2_link
+            COMMAND powershell -NoProfile -Command New-Item -ItemType Junction -Path '${_j2}/latest' -Target '${_j2}/data/deep')
+        add_test(NAME kpu_run_junction2_relative_link COMMAND ${CMAKE_COMMAND} -E create_symlink ../out ${_j2}/data/deep/up)
         set_tests_properties(kpu_run_junction2_clean PROPERTIES FIXTURES_SETUP junction2_dirs)
         set_tests_properties(kpu_run_junction2_dirs PROPERTIES FIXTURES_SETUP junction2_dirs DEPENDS kpu_run_junction2_clean)
         set_tests_properties(kpu_run_junction2_link PROPERTIES FIXTURES_SETUP junction2_dirs DEPENDS kpu_run_junction2_dirs)
