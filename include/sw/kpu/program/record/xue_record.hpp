@@ -32,7 +32,10 @@
 // the run bounded them (a long run's window; §8 Q4). Links have no state, so no runs.
 //
 // The container is columnar.hpp's: `manifest.json`, two tables per level, `level<k>.bin` and
-// `clocks<k>.bin`, and the runs' `states.bin`. Version 2: version 1 had no clocks and a row for every bin.
+// `clocks<k>.bin`, and the runs' `states.bin`. Version 3 (#715): every column is unsigned, at the
+// narrowest width that holds it in its table (u8, u16, u32 or u64), and a level's rows store no T and
+// no idle, which the reader computes from the clocks. Version 2 stored both, every column 64 bits wide;
+// version 1 had no clocks and a row for every bin.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -49,7 +52,7 @@
 
 namespace sw::kpu::program::record {
 
-inline constexpr std::uint32_t kXueVersion = 2;
+inline constexpr std::uint32_t kXueVersion = 3;
 inline constexpr std::size_t kXueStalls = 5;   // cycle::kStallCauses, in its order
 
 struct XueRecord {

@@ -33,7 +33,7 @@ from kpu_debug.server import HOST, make_server  # noqa: E402
 
 P4 = None   # the recorded P4 run's directory, from the command line
 COUNTS = machine.COUNTS
-FMT = {"u8": "B", "u32": "I", "u64": "Q"}
+FMT = {"u8": "B", "u16": "H", "u32": "I", "u64": "Q"}
 
 
 def write_table(d, name, cols):
@@ -93,9 +93,11 @@ def clock_table(d, k, clk):
 
 
 def level_table(d, k, rows):
+    """Version 3: no T and no idle (the reader takes them from the clocks), and the columns at mixed
+    widths, as the writer's narrowest-fit gives them."""
     keys = sorted(rows)
-    cols = [("resource", "u32", [r for r, _ in keys]), ("bin", "u64", [b for _, b in keys])]
-    cols += [(c, "u64", [rows[x].get(c, 0) for x in keys]) for c in COUNTS]
+    cols = [("resource", "u8", [r for r, _ in keys]), ("bin", "u16", [b for _, b in keys])]
+    cols += [(c, "u32" if c == "occupancy" else "u8", [rows[x].get(c, 0) for x in keys]) for c in machine.ROW_COUNTS]
     cols.append(("occupancy_end", "u64", [0] * len(keys)))
     return write_table(d, f"level{k}", cols)
 
@@ -116,7 +118,7 @@ def build_run(root, name="hand", tweak=None, events=None, text=None):
                                        ("to_ps", "u64", [s[2] for s in STATES]), ("cycles", "u64", [s[3] for s in STATES]),
                                        ("state", "u8", [s[4] for s in STATES]), ("cause", "u8", [s[5] for s in STATES])])
     (x / "manifest.json").write_text(json.dumps({
-        "format": "kpu-xue", "version": 2, "bin_ps": 100, "end_ps": 399,
+        "format": "kpu-xue", "version": 3, "bin_ps": 100, "end_ps": 399,
         "stalls": ["no credit", "no data", "arbitration", "bank busy", "held"],
         "domains": [{"name": "kpu", "period_ps": 100.0}], "resources": RESOURCES,
         "levels": [level_table(x, k, rows) for k, rows in enumerate(levels)],
@@ -389,7 +391,9 @@ MALFORMED = {
     "a resource out of range": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m["resources"].pop()),
     "a resource of no domain": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m["resources"][0].update(domain=3)),
     "bin_ps zero": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m.update(bin_ps=0)),
-    "a version 1 xue": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m.update(version=1)),
+    "a version 2 xue": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m.update(version=2)),
+    "a signed count column": lambda d: patch_json(d / "xue" / "manifest.json",
+                                                  lambda m: m["levels"][0]["columns"][2].update(dtype="i32")),
     "no clocks": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m.pop("clocks")),
     "a clock level short": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m["clocks"].pop()),
     "clocks a dict": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m.update(clocks={})),

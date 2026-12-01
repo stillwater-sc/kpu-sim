@@ -19,29 +19,30 @@ namespace {
 
 const char* kStallCols[kXueStalls] = {"stall0", "stall1", "stall2", "stall3", "stall4"};
 
+// Every unsigned column at the narrowest width that holds it (columnar::put_uint, #715).
+template <class Rows, class Get>
+std::vector<std::uint64_t> column(const Rows& rows, Get get) {
+    std::vector<std::uint64_t> v;
+    v.reserve(rows.size());
+    for (const auto& r : rows) v.push_back(get(r));
+    return v;
+}
+
+// A level's rows. No T and no idle: a row's T is its domain's clock in its bin, and idle is T less busy and
+// the stalls, which the reader computes (xue_record.hpp, version 3).
 Table level_table(const std::vector<XueRecord::Row>& rows, std::size_t k) {
     Table t;
     t.file = "level" + std::to_string(k) + ".bin";
     t.rows = rows.size();
-    const auto col = [&](auto get) {
-        std::vector<std::uint64_t> v;
-        v.reserve(rows.size());
-        for (const XueRecord::Row& r : rows) v.push_back(get(r));
-        return v;
-    };
-    std::vector<std::uint32_t> res;
-    for (const XueRecord::Row& r : rows) res.push_back(r.resource);
-    t.put("resource", "u32", res);
-    t.put("bin", "u64", col([](const auto& r) { return r.bin; }));
-    t.put("cycles", "u64", col([](const auto& r) { return r.cycles; }));
-    t.put("arrivals", "u64", col([](const auto& r) { return r.arrivals; }));
-    t.put("completions", "u64", col([](const auto& r) { return r.completions; }));
-    t.put("busy", "u64", col([](const auto& r) { return r.busy; }));
-    t.put("idle", "u64", col([](const auto& r) { return r.idle; }));
+    put_uint(t, "resource", column(rows, [](const auto& r) { return r.resource; }));
+    put_uint(t, "bin", column(rows, [](const auto& r) { return r.bin; }));
+    put_uint(t, "arrivals", column(rows, [](const auto& r) { return r.arrivals; }));
+    put_uint(t, "completions", column(rows, [](const auto& r) { return r.completions; }));
+    put_uint(t, "busy", column(rows, [](const auto& r) { return r.busy; }));
     for (std::size_t s = 0; s < kXueStalls; ++s)
-        t.put(kStallCols[s], "u64", col([s](const auto& r) { return r.stalls[s]; }));
-    t.put("occupancy", "u64", col([](const auto& r) { return r.occupancy; }));
-    t.put("occupancy_end", "u64", col([](const auto& r) { return r.occupancy_end; }));
+        put_uint(t, kStallCols[s], column(rows, [s](const auto& r) { return r.stalls[s]; }));
+    put_uint(t, "occupancy", column(rows, [](const auto& r) { return r.occupancy; }));
+    put_uint(t, "occupancy_end", column(rows, [](const auto& r) { return r.occupancy_end; }));
     return t;
 }
 
@@ -49,16 +50,9 @@ Table clock_table(const std::vector<XueRecord::Clock>& clk, std::size_t k) {
     Table t;
     t.file = "clocks" + std::to_string(k) + ".bin";
     t.rows = clk.size();
-    std::vector<std::uint32_t> dom;
-    std::vector<std::uint64_t> bin, cyc;
-    for (const auto& c : clk) {
-        dom.push_back(c.domain);
-        bin.push_back(c.bin);
-        cyc.push_back(c.cycles);
-    }
-    t.put("domain", "u32", dom);
-    t.put("bin", "u64", bin);
-    t.put("cycles", "u64", cyc);
+    put_uint(t, "domain", column(clk, [](const auto& c) { return c.domain; }));
+    put_uint(t, "bin", column(clk, [](const auto& c) { return c.bin; }));
+    put_uint(t, "cycles", column(clk, [](const auto& c) { return c.cycles; }));
     return t;
 }
 
@@ -66,23 +60,12 @@ Table states_table(const std::vector<XueRecord::StateRun>& runs) {
     Table t;
     t.file = "states.bin";
     t.rows = runs.size();
-    std::vector<std::uint32_t> res;
-    std::vector<std::uint64_t> from, to, cyc;
-    std::vector<std::uint8_t> state, cause;
-    for (const auto& r : runs) {
-        res.push_back(r.resource);
-        from.push_back(r.from_ps);
-        to.push_back(r.to_ps);
-        cyc.push_back(r.cycles);
-        state.push_back(r.state);
-        cause.push_back(r.cause);
-    }
-    t.put("resource", "u32", res);
-    t.put("from_ps", "u64", from);
-    t.put("to_ps", "u64", to);
-    t.put("cycles", "u64", cyc);
-    t.put("state", "u8", state);
-    t.put("cause", "u8", cause);
+    put_uint(t, "resource", column(runs, [](const auto& r) { return r.resource; }));
+    put_uint(t, "from_ps", column(runs, [](const auto& r) { return r.from_ps; }));
+    put_uint(t, "to_ps", column(runs, [](const auto& r) { return r.to_ps; }));
+    put_uint(t, "cycles", column(runs, [](const auto& r) { return r.cycles; }));
+    put_uint(t, "state", column(runs, [](const auto& r) { return r.state; }));
+    put_uint(t, "cause", column(runs, [](const auto& r) { return r.cause; }));
     return t;
 }
 
@@ -178,41 +161,12 @@ XueRecord read_xue(const std::string& dir) {
         if (rec.stall_names.size() != kXueStalls)
             throw RecordError("record: " + dir + ": " + std::to_string(rec.stall_names.size()) + " stall names, not " +
                               std::to_string(kXueStalls));
-        for (const json& t : m.at("levels")) {
-            const std::string blob = slurp(dir + "/" + t.at("file").get<std::string>());
-            const std::size_t n = t.at("rows");
-            const auto u64 = [&](const char* c) { return read_col<std::uint64_t>(t, blob, c, "u64", n); };
-            const auto res = read_col<std::uint32_t>(t, blob, "resource", "u32", n);
-            const auto bin = u64("bin"), cyc = u64("cycles"), arr = u64("arrivals"), cmp = u64("completions");
-            const auto busy = u64("busy"), idle = u64("idle"), occ = u64("occupancy"), end = u64("occupancy_end");
-            std::array<std::vector<std::uint64_t>, kXueStalls> st;
-            for (std::size_t s = 0; s < kXueStalls; ++s) st[s] = u64(kStallCols[s]);
-            std::vector<XueRecord::Row> rows(n);
-            for (std::size_t i = 0; i < n; ++i) {
-                XueRecord::Row& r = rows[i];
-                r.resource = res[i];
-                r.bin = bin[i];
-                r.cycles = cyc[i];
-                r.arrivals = arr[i];
-                r.completions = cmp[i];
-                r.busy = busy[i];
-                r.idle = idle[i];
-                for (std::size_t s = 0; s < kXueStalls; ++s) r.stalls[s] = st[s][i];
-                r.occupancy = occ[i];
-                r.occupancy_end = end[i];
-                if (r.resource >= rec.resources.size())
-                    throw RecordError("record: " + dir + ": a row of resource " + std::to_string(r.resource));
-                if (i && (rows[i - 1].resource > r.resource || (rows[i - 1].resource == r.resource && rows[i - 1].bin >= r.bin)))
-                    throw RecordError("record: " + dir + ": rows not sorted by (resource, bin)");   // counts() bisects them
-            }
-            rec.levels.push_back(std::move(rows));
-        }
         for (const json& t : m.at("clocks")) {
             const std::string blob = slurp(dir + "/" + t.at("file").get<std::string>());
             const std::size_t n = t.at("rows");
-            const auto dom = read_col<std::uint32_t>(t, blob, "domain", "u32", n);
-            const auto bin = read_col<std::uint64_t>(t, blob, "bin", "u64", n);
-            const auto cyc = read_col<std::uint64_t>(t, blob, "cycles", "u64", n);
+            const auto dom = read_uint(t, blob, "domain", n);
+            const auto bin = read_uint(t, blob, "bin", n);
+            const auto cyc = read_uint(t, blob, "cycles", n);
             std::vector<XueRecord::Clock> clk(n);
             for (std::size_t i = 0; i < n; ++i) {
                 if (dom[i] >= rec.domains.size())
@@ -220,23 +174,58 @@ XueRecord read_xue(const std::string& dir) {
                                       std::to_string(rec.domains.size()) + " domains");
                 if (i && (dom[i - 1] > dom[i] || (dom[i - 1] == dom[i] && bin[i - 1] >= bin[i])))
                     throw RecordError("record: " + dir + ": clock rows not sorted by (domain, bin)");
-                clk[i] = {dom[i], bin[i], cyc[i]};
+                clk[i] = {static_cast<std::uint32_t>(dom[i]), bin[i], cyc[i]};
             }
             rec.clocks.push_back(std::move(clk));
         }
-        if (rec.clocks.size() != rec.levels.size())
+        if (rec.clocks.size() != m.at("levels").size())
             throw RecordError("record: " + dir + ": " + std::to_string(rec.clocks.size()) + " clock levels for its " +
-                              std::to_string(rec.levels.size()) + " levels");
+                              std::to_string(m.at("levels").size()) + " levels");
+        for (const json& t : m.at("levels")) {
+            const std::size_t k = rec.levels.size();
+            const std::string blob = slurp(dir + "/" + t.at("file").get<std::string>());
+            const std::size_t n = t.at("rows");
+            const auto u = [&](const char* c) { return read_uint(t, blob, c, n); };
+            const auto res = u("resource"), bin = u("bin"), arr = u("arrivals"), cmp = u("completions");
+            const auto busy = u("busy"), occ = u("occupancy"), end = u("occupancy_end");
+            std::array<std::vector<std::uint64_t>, kXueStalls> st;
+            for (std::size_t s = 0; s < kXueStalls; ++s) st[s] = u(kStallCols[s]);
+            std::vector<XueRecord::Row> rows(n);
+            for (std::size_t i = 0; i < n; ++i) {
+                if (res[i] >= rec.resources.size())
+                    throw RecordError("record: " + dir + ": a row of resource " + std::to_string(res[i]));
+                XueRecord::Row& r = rows[i];
+                r.resource = static_cast<std::uint32_t>(res[i]);
+                r.bin = bin[i];
+                r.arrivals = arr[i];
+                r.completions = cmp[i];
+                r.busy = busy[i];
+                std::uint64_t stalled = 0;
+                for (std::size_t s = 0; s < kXueStalls; ++s) stalled += r.stalls[s] = st[s][i];
+                r.occupancy = occ[i];
+                r.occupancy_end = end[i];
+                if (i && (rows[i - 1].resource > r.resource || (rows[i - 1].resource == r.resource && rows[i - 1].bin >= r.bin)))
+                    throw RecordError("record: " + dir + ": rows not sorted by (resource, bin)");   // counts() bisects them
+                // T: the domain's clock in the bin; idle: T less busy and the stalls (version 3 stores neither).
+                r.cycles = rec.domain_cycles(k, rec.resources[r.resource].domain, r.bin, r.bin + 1);
+                if (r.busy > r.cycles || stalled > r.cycles - r.busy)
+                    throw RecordError("record: " + dir + ": level " + std::to_string(k) + " row " + std::to_string(i) +
+                                      " is busy or stalled " + std::to_string(r.busy + stalled) + " cycles, past its domain's " +
+                                      std::to_string(r.cycles) + " in the bin");
+                r.idle = r.cycles - r.busy - stalled;
+            }
+            rec.levels.push_back(std::move(rows));
+        }
         if (m.contains("states")) {
             const json& t = m.at("states");
             const std::string blob = slurp(dir + "/" + t.at("file").get<std::string>());
             const std::size_t n = t.at("rows");
-            const auto res = read_col<std::uint32_t>(t, blob, "resource", "u32", n);
-            const auto from = read_col<std::uint64_t>(t, blob, "from_ps", "u64", n);
-            const auto to = read_col<std::uint64_t>(t, blob, "to_ps", "u64", n);
-            const auto cyc = read_col<std::uint64_t>(t, blob, "cycles", "u64", n);
-            const auto state = read_col<std::uint8_t>(t, blob, "state", "u8", n);
-            const auto cause = read_col<std::uint8_t>(t, blob, "cause", "u8", n);
+            const auto res = read_uint(t, blob, "resource", n);
+            const auto from = read_uint(t, blob, "from_ps", n);
+            const auto to = read_uint(t, blob, "to_ps", n);
+            const auto cyc = read_uint(t, blob, "cycles", n);
+            const auto state = read_uint(t, blob, "state", n);
+            const auto cause = read_uint(t, blob, "cause", n);
             rec.has_states = true;
             rec.states_from_ps = m.at("states_from_ps");
             rec.states_to_ps = m.at("states_to_ps");
@@ -246,7 +235,8 @@ XueRecord read_xue(const std::string& dir) {
                     throw RecordError("record: " + dir + ": state run " + std::to_string(i) + " is malformed (state " +
                                       std::to_string(state[i]) + ", cause " + std::to_string(cause[i]) + ", [" +
                                       std::to_string(from[i]) + ", " + std::to_string(to[i]) + "))");
-                rec.states.push_back({res[i], from[i], to[i], cyc[i], state[i], cause[i]});
+                rec.states.push_back({static_cast<std::uint32_t>(res[i]), from[i], to[i], cyc[i], static_cast<std::uint8_t>(state[i]),
+                                      static_cast<std::uint8_t>(cause[i])});
             }
         }
     } catch (const json::exception& e) {

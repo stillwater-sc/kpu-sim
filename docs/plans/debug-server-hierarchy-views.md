@@ -167,6 +167,9 @@ struct XueBin {
   domain, so a bin with no row is idle for its domain's cycles: T comes from the clock, and idle is T
   less busy and the stalls. Dense rows made a 0.7 µs 4x4 run's record 611 MB, 95% of it idle; sparse,
   it is 39 MB.
+- **Narrow columns (#715, version 3):** a row stores no T and no idle (the reader computes both from the
+  clock), and every column is unsigned at the narrowest width that holds it in its table (u8, u16, u32
+  or u64). A 1 ns bin's counts fit in a byte. The same run's record is 5.9 MB.
 - **Cost:** the simulator adds each component's counters into its current bin as it already
   counts them. With recording off, nothing changes (the I2 test: identical runs with and without
   it).
