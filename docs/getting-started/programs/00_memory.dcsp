@@ -1,0 +1,13 @@
+dcsp 1
+// Step 0: the memory image. Four inputs in DRAM, and nothing moves: a program with no processes.
+// kpu-run synthesizes each input's values from its place in this list, so every later program
+// starts with these same four lines, in this order, and sees the same values. Open the run's
+// lb.dflow in the domain-flow debugger to see them: each input's final value is its DRAM contents.
+program memory machine mesh(4x4) {
+  // The memory image: the same four inputs, first and in this order, in every program, so every
+  // program sees the same values (kpu-run synthesizes an input from its place in this list).
+  tensor A[64,64] int8 tile 16x16 in;     // the first matrix: 4 x 4 tiles of 16 x 16
+  tensor B[64,64] int8 tile 16x16 in;     // the second matrix
+  tensor v[64,1] int8 tile 16x1 in;       // the vector: 4 tiles of 16
+  tensor X[64,64] int32 tile 16x16 in;    // a 32-bit matrix, for the transpose
+}
