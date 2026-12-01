@@ -1921,6 +1921,8 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         summary << "  L-CA  " << (r.finished ? "" : "did not finish: stopped at ") << std::fixed << std::setprecision(3) << r.time / 1000.0 << " ns, " << r.kpu_cycles << " kpu cycles, "
                 << mr.records.dflow.events.size() << " transactions, " << mr.records.dflow.steps.size() << " steps\n";
     if (r.ok) summary << "  every tile the machine left in L3, L2 and DRAM matches L-B's\n";
+    if (mr.records.recorded && !mr.records.lb_recorded)
+        summary << "  L-B's record (lb.dflow) is not written: " << mr.records.lb_error << "\n";
     else {
         summary << "  FAILED: " << r.failure << "\n";
         for (std::size_t i = 1; i < r.mismatches.size() && i < 20; ++i) summary << "          " << r.mismatches[i] << "\n";

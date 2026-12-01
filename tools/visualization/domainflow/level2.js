@@ -63,7 +63,9 @@ function parse(files) {
   for (const es of R.byStep) es.sort((x, y) => events.cycle[x] - events.cycle[y] || x - y);
   R.slots = [];
   for (let s = 0; s < R.n; s++) R.slots.push(slotsOf(R.lines[steps.line[s] - 1] || ""));
-  R.values = m.values ? readValues(m, files, R) : null;
+  // #714's review: a malformed values section disables the value panel only, not the record.
+  try { R.values = m.values ? readValues(m, files, R) : null; }
+  catch (e) { R.values = null; R.valuesError = e.message; }
   return R;
 }
 
