@@ -332,8 +332,11 @@ def check(m, T, structure=OMITTED):
                 fail("E7", f"snapshot {k}'s operand {o.get('name')!r} has dimensions {ints}, not positive integers")
                 continue
             rows, cols, tr, tc = ints
-            h = min(tr, rows - TL["ti"][t] * tr)
-            w = min(tc, cols - TL["tj"][t] * tc) if cols > 1 or tc > 1 else 1
+            r0, c0 = TL["ti"][t] * tr, TL["tj"][t] * tc
+            if r0 >= rows or c0 >= cols:   # #713's review: as the C++ reader refuses it
+                fail("E7", f"snapshot {k}'s tile {o.get('name')}[{TL['ti'][t]},{TL['tj'][t]}] lies outside its operand")
+                continue
+            h, w = min(tr, rows - r0), min(tc, cols - c0)
             if (SN["height"][k], SN["width"][k]) != (h, w):
                 fail("E7", f"snapshot {k} of {o.get('name')}[{TL['ti'][t]},{TL['tj'][t]}] is {SN['height'][k]}x{SN['width'][k]}, "
                            f"its tile {h}x{w}")
@@ -360,10 +363,13 @@ def check(m, T, structure=OMITTED):
             if not all(type(v) is int and v > 0 for v in dims):
                 continue   # reported above, for a snapshot of it
             rows, cols, tr, tc = dims
-            missing = [(ti, tj) for ti in range(-(-rows // tr)) for tj in range(-(-cols // tc)) if (i, ti, tj) not in listed]
+            # By arithmetic, not by enumerating the grid, which a malformed manifest can make huge (#713's review).
+            gr, gc = -(-rows // tr), -(-cols // tc)
+            inside = {(ti, tj) for (oi, ti, tj) in listed if oi == i and ti < gr and tj < gc}
+            missing = gr * gc - len(inside)
             if missing:
-                ti, tj = missing[0]
-                fail("E7", f"{o.get('name')}[{ti},{tj}] has no final ({len(missing)} of its tiles have none)")
+                ti, tj = next((a, b) for a in range(gr) for b in range(gc) if (a, b) not in inside)   # within len(inside) + 1 tries
+                fail("E7", f"{o.get('name')}[{ti},{tj}] has no final ({missing} of its tiles have none)")
         cut = values.get("cut_at")
         if cut is not None and (type(cut) is not int or cut <= last_step):
             fail("E7", f"cut_at is {cut!r}, not a step past every recorded step ({last_step})")

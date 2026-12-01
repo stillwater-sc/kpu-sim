@@ -233,6 +233,12 @@ def main():
                 ("values with no expected", lambda b: patch_manifest(b, lambda m: m["values"].pop("expected"))),
                 ("an operand's rows a string", lambda b: patch_manifest(b, lambda m: [o.update(rows=str(o["rows"])) for o in m["operands"]])),
                 # #713's local review: an operand grown by a tile row the record has no final for.
+                # #713's review: a tile past its operand's edge (a 0-row snapshot would match its "shape"), and a
+                # huge operand, whose missing finals are counted without enumerating its grid.
+                ("a tile outside its operand", lambda b: patch_manifest(b, lambda m: [o.update(rows=o["tile_rows"]) for o in m["operands"]
+                                                                                     if o["io"] != "temp"][:1])),
+                ("an operand of 10**9 rows", lambda b: patch_manifest(b, lambda m: [o.update(rows=10 ** 9, tile_rows=1) for o in m["operands"]
+                                                                                   if o["io"] == "out"])),
                 ("an operand tile with no final", lambda b: patch_manifest(b, lambda m: [o.update(rows=o["rows"] + o["tile_rows"])
                                                                                        for o in m["operands"] if o["io"] != "temp"][:1])),
             ]
