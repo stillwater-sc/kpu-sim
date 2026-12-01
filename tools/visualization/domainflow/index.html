@@ -1824,13 +1824,10 @@ globalThis.DflowCore = (() => {
     const cell = Math.max(4, Math.min(16, Math.floor(260 / Math.max(E.rows, E.cols))));
     canvas.width = E.cols * cell; canvas.height = E.rows * cell;
     canvas.style.width = canvas.width + "px"; canvas.style.height = canvas.height + "px";
-    const g = canvas.getContext("2d"), span = E.max - E.min || 1;
+    const g = canvas.getContext("2d");
     for (let r = 0; r < E.rows; r++)
       for (let c = 0; c < E.cols; c++) {
-        const v = E.data[r * E.cols + c];
-        if (Number.isNaN(v)) { g.fillStyle = "#999"; g.fillRect(c * cell, r * cell, cell, cell); continue; }
-        const k = (v - E.min) / span, light = Math.round(96 - 66 * k);
-        g.fillStyle = "hsl(212, 70%, " + light + "%)";
+        g.fillStyle = LV.heatColor(E.data[r * E.cols + c], E.min, E.max);
         g.fillRect(c * cell, r * cell, cell, cell);
       }
     $("l2sc-lo").textContent = String(E.min);

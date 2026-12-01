@@ -143,6 +143,14 @@ function valueAt(R, s) {
   return best;
 }
 
+// An element's heatmap colour: light (min) to dark (max) blue; a non-finite element (NaN, either
+// infinity, or one not decoded) the grey marker, never a colour from an infinite scale (local review).
+function heatColor(v, min, max) {
+  if (!Number.isFinite(v)) return "#999";
+  const k = (v - min) / (max - min || 1);
+  return "hsl(212, 70%, " + Math.round(96 - 66 * Math.min(1, Math.max(0, k))) + "%)";
+}
+
 // A tile's final value, in DRAM at the end, or null.
 function finalOf(R, t) { return R.values ? R.values.finals.get(t) || null : null; }
 
@@ -280,7 +288,7 @@ function nextOfKind(R, s, kind) {
 }
 
 const Level2 = { parse, table, tileName, slotsOf, residency, residencyRows, step, litBlocks, placedLit, nextOfKind,
-                 decode, elements, valueAt, finalOf, adoptValues, capped };
+                 decode, elements, valueAt, finalOf, adoptValues, capped, heatColor };
 if (typeof module !== "undefined" && module.exports) module.exports = Level2;
 else root.Level2 = Level2;
 })(typeof window !== "undefined" ? window : globalThis);

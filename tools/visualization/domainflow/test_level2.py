@@ -136,6 +136,11 @@ const R = { n: 3, slots: D.lines.map(l => L.slotsOf(l)), steps: { tile: [0, 0, 0
                        " L.decode(new Uint8Array([0, 0, 0xC0, 0x3F]), 0, 'fp32'), L.decode(new Uint8Array([0, 0]), 0, 'fp16')]"))
         self.assertEqual(got, [-1, -2, 1.5, None])   # a system this reader does not decode: null, never a guess
 
+    def test_a_non_finite_element_is_marked_not_coloured(self):
+        got = node(out("[NaN, Infinity, -Infinity, 1, 0, 2].map(v => L.heatColor(v, 0, 2))"))
+        self.assertEqual(got[:3], ["#999"] * 3)
+        self.assertEqual(got[3:], ["hsl(212, 70%, 63%)", "hsl(212, 70%, 96%)", "hsl(212, 70%, 30%)"])
+
     def test_a_step_shows_its_tile_where_it_left_it_or_the_latest_before(self):
         # Steps 0 and 2 leave tile 0 somewhere; step 1 leaves nothing (a push into a DMA engine); step 3 is
         # past the cap. Each snapshot's bytes are one int8.
