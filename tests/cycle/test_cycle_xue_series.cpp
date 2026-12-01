@@ -199,8 +199,11 @@ TEST_CASE("XUE series: the record round-trips, and a zero bin is refused", "[cyc
     }
 
     // Version 3 (#715): a level stores no T and no idle, and each column is at its narrowest width.
-    std::ifstream in(dir + "/manifest.json");
-    const auto manifest = nlohmann::json::parse(in);
+    nlohmann::json manifest;
+    {
+        std::ifstream in(dir + "/manifest.json");   // closed before the directory is removed (Windows)
+        manifest = nlohmann::json::parse(in);
+    }
     std::map<std::string, std::string> dtype;
     for (const auto& c : manifest.at("levels").at(0).at("columns")) dtype[c.at("name")] = c.at("dtype");
     CHECK(dtype.count("cycles") == 0);
@@ -580,6 +583,26 @@ TEST_CASE("XUE record: a huge run's pyramid ends, and malformed bundles are refu
     badc.clocks.clear();
     CHECK_THROWS_WITH(rec::write_xue(badc, dir + "_w"), ContainsSubstring("0 clock levels for its"));
     ok.clocks[0].clear();
+    // A row busy or stalled past its domain's clock is refused, its counts checked one by one so a sum
+    // that wraps past 2^64 cannot pass (#715's review).
+    {
+        rec::XueRecord over = ok;
+        over.clocks[0].push_back({0, 0, 10});
+        rec::XueRecord::Row row;
+        row.resource = 0;
+        row.bin = 0;
+        row.stalls[0] = ~std::uint64_t{0};
+        row.stalls[1] = 2;
+        over.levels[0].push_back(row);
+        std::filesystem::remove_all(dir + "_o");
+        rec::write_xue(over, dir + "_o");
+        CHECK_THROWS_WITH(rec::read_xue(dir + "_o"), ContainsSubstring("stall0 cycles, past the 10"));
+        over.levels[0][0].stalls = {};
+        over.levels[0][0].busy = 11;
+        rec::write_xue(over, dir + "_o");
+        CHECK_THROWS_WITH(rec::read_xue(dir + "_o"), ContainsSubstring("11 busy cycles, past the 10"));
+        std::filesystem::remove_all(dir + "_o");
+    }
     // A manifest that is not an object, or whose format is not a string, is a RecordError too.
     std::filesystem::remove_all(dir);
     rec::write_xue(ok, dir);

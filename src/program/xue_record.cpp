@@ -200,19 +200,26 @@ XueRecord read_xue(const std::string& dir) {
                 r.arrivals = arr[i];
                 r.completions = cmp[i];
                 r.busy = busy[i];
-                std::uint64_t stalled = 0;
-                for (std::size_t s = 0; s < kXueStalls; ++s) stalled += r.stalls[s] = st[s][i];
+                for (std::size_t s = 0; s < kXueStalls; ++s) r.stalls[s] = st[s][i];
                 r.occupancy = occ[i];
                 r.occupancy_end = end[i];
                 if (i && (rows[i - 1].resource > r.resource || (rows[i - 1].resource == r.resource && rows[i - 1].bin >= r.bin)))
                     throw RecordError("record: " + dir + ": rows not sorted by (resource, bin)");   // counts() bisects them
                 // T: the domain's clock in the bin; idle: T less busy and the stalls (version 3 stores neither).
+                // Each count is checked against what the clock leaves, so no sum can wrap past the check.
                 r.cycles = rec.domain_cycles(k, rec.resources[r.resource].domain, r.bin, r.bin + 1);
-                if (r.busy > r.cycles || stalled > r.cycles - r.busy)
-                    throw RecordError("record: " + dir + ": level " + std::to_string(k) + " row " + std::to_string(i) +
-                                      " is busy or stalled " + std::to_string(r.busy + stalled) + " cycles, past its domain's " +
-                                      std::to_string(r.cycles) + " in the bin");
-                r.idle = r.cycles - r.busy - stalled;
+                std::uint64_t left = r.cycles;
+                const auto take = [&](std::uint64_t n, const char* what) {
+                    if (n > left)
+                        throw RecordError("record: " + dir + ": level " + std::to_string(k) + " row " + std::to_string(i) +
+                                          " counts " + std::to_string(n) + " " + what + " cycles, past the " +
+                                          std::to_string(left) + " its domain's " + std::to_string(r.cycles) +
+                                          " in the bin leave");
+                    left -= n;
+                };
+                take(r.busy, "busy");
+                for (std::size_t s = 0; s < kXueStalls; ++s) take(r.stalls[s], kStallCols[s]);
+                r.idle = left;
             }
             rec.levels.push_back(std::move(rows));
         }
