@@ -60,13 +60,23 @@ WRITE = re.compile(r"(\w+)\[(\d+),(\d+)\].*?\bto l3\[(\d+)\]:(\d+) reads (\d+)")
 READ = re.compile(r"\bfrom l3\[(\d+)\]:(\d+)")
 
 
-def live_l3(run):
-    """The tiles in L3 at the end of the run: (operand, ti, tj) -> nodes. Replays each step's line of the
-    program in L-B's order: a write into an L3 slot opens a residency with its reads (0: held), and its
-    last read frees it, so a tile that moved on is not counted where it was."""
+def live_l3(run, fails, notes):
+    """The tiles in L3 at the end of the run: (operand, ti, tj) -> nodes. Replays the steps in L-B's order:
+    a write into an L3 slot opens a residency with its reads (0: held), and its last read frees it, so a
+    tile that moved on is not counted where it was. Each write opens where the RECORD put it (the step's
+    snapshot), which must be where the program's line says (#716's review); a write with no snapshot is
+    a failure, unless the record's byte cap cut it, which notes says."""
     m, T = dflow.load(Path(run) / "lb.dflow")
     lines = m["program"]["text"].splitlines()
+    layers = m["layers"]
+    cut = (m.get("values") or {}).get("cut_at")
+    SN = T["snapshots"]
+    snap = {}                                   # step -> (layer name, node, slot)
+    for k in range(SN["rows"]):
+        if SN["step"][k] != NONE64 and SN["role"][k] == 0:
+            snap[SN["step"][k]] = (layers[SN["layer"][k]] if SN["layer"][k] < len(layers) else "?", SN["node"][k], SN["slot"][k])
     live = {}                                   # (node, slot) -> [(operand, ti, tj), reads left or None]
+    unchecked = 0
     S = T["steps"]
     for s in range(S["rows"]):
         line = lines[S["line"][s] - 1] if 0 < S["line"][s] <= len(lines) else ""
@@ -79,7 +89,20 @@ def live_l3(run):
         w = WRITE.search(line)
         if w:
             op, ti, tj, n, slot, reads = w.groups()
-            live[(int(n), int(slot))] = [(op, int(ti), int(tj)), int(reads) or None]
+            want = ("l3", int(n), int(slot))
+            got = snap.get(s)
+            if got is None:
+                if cut is not None and s >= cut:
+                    unchecked += 1              # past the byte cap: the record holds no snapshot to check
+                else:
+                    fails.append(f"step {s} writes {op}[{ti},{tj}] to l3[{n}]:{slot}, but the record has no snapshot of it")
+                    continue
+            elif got != want:
+                fails.append(f"step {s} writes {op}[{ti},{tj}] to l3[{n}]:{slot}, but the record put it in {got[0]}[{got[1]}]:{got[2]}")
+                want = got
+            live[(want[1], want[2])] = [(op, int(ti), int(tj)), int(reads) or None]
+    if unchecked:
+        notes.append(f"{unchecked} write(s) past the record's byte cap are placed from the program text alone")
     out = {}
     for (n, _), (tile, _) in live.items():
         out.setdefault(tile, set()).add(n)
@@ -126,7 +149,9 @@ def check(run):
 
     # Placement: where the program leaves its tiles at the end (values alone accept a tile left in the
     # wrong node, or one never placed; and a tile written to a node, then moved on, is no longer there).
-    live = live_l3(run)
+    notes = []
+    live = live_l3(run, fails, notes)
+    checked += notes
 
     def in_l3(name, n):
         return n in live.get(name, set())
