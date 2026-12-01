@@ -24,6 +24,7 @@
 #include <iterator>
 #include <numeric>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -198,14 +199,23 @@ TEST_CASE("XUE series: the record round-trips, and a zero bin is refused", "[cyc
         }
     }
 
-    // Version 3 (#715): a level stores no T and no idle, and each column is at its narrowest width.
+    // Version 4 (#715): only level 0 is stored, its rows without T or idle and each column at its narrowest
+    // width; the reader built the coarser levels compared above.
+    REQUIRE(r.levels.size() > 1);
     nlohmann::json manifest;
     {
         std::ifstream in(dir + "/manifest.json");   // closed before the directory is removed (Windows)
         manifest = nlohmann::json::parse(in);
     }
+    CHECK(manifest.at("version") == 4);
+    CHECK_FALSE(manifest.contains("levels"));
+    CHECK(manifest.at("rows").at("rows") == r.levels[0].size());
+    CHECK(manifest.at("clocks").at("rows") == r.clocks[0].size());
+    std::set<std::string> files;
+    for (const auto& e : std::filesystem::directory_iterator(dir)) files.insert(e.path().filename().string());
+    CHECK(files == std::set<std::string>{"manifest.json", "rows.bin", "clocks.bin"});
     std::map<std::string, std::string> dtype;
-    for (const auto& c : manifest.at("levels").at(0).at("columns")) dtype[c.at("name")] = c.at("dtype");
+    for (const auto& c : manifest.at("rows").at("columns")) dtype[c.at("name")] = c.at("dtype");
     CHECK(dtype.count("cycles") == 0);
     CHECK(dtype.count("idle") == 0);
     CHECK(dtype.at("busy") == "u8");      // a 2 ns bin holds a few cycles
@@ -570,18 +580,55 @@ TEST_CASE("XUE record: a huge run's pyramid ends, and malformed bundles are refu
     // A domain past 32 bits is refused, not wrapped to 0 (CodeRabbit on #673).
     with("\"domain\": 0", "\"domain\": 4294967296");
     CHECK_THROWS_WITH(rec::read_xue(dir), ContainsSubstring("of domain 4294967296, past the 1 domains"));
-    // A clock of a domain the record lacks, or a record whose clocks do not match its levels (#715).
+    // A clock of a domain the record lacks, or a record without level 0's rows or clocks (#715).
     ok.clocks[0].push_back({0, 0, 1});
-    with("\"clocks\": [", "\"clocks\": [], \"x\": [");
-    CHECK_THROWS_WITH(rec::read_xue(dir), ContainsSubstring("0 clock levels for its"));
-    with("\"version\": 3", "\"version\": 2");
-    CHECK_THROWS_WITH(rec::read_xue(dir), ContainsSubstring("is .xue version 2"));
+    with("\"clocks\": {", "\"clockz\": {");
+    CHECK_THROWS_WITH(rec::read_xue(dir), ContainsSubstring("clocks"));
+    with("\"rows\": {", "\"rowz\": {");
+    CHECK_THROWS_WITH(rec::read_xue(dir), ContainsSubstring("rows"));
+    with("\"version\": 4", "\"version\": 3");   // version 3 stored every level: run it again
+    CHECK_THROWS_WITH(rec::read_xue(dir), ContainsSubstring("is .xue version 3"));
     rec::XueRecord badc = ok;
     badc.clocks[0][0].domain = 2;
     CHECK_THROWS_WITH(rec::write_xue(badc, dir + "_w"), ContainsSubstring("clock of domain 2, past the 1 domains"));
     badc = ok;
     badc.clocks.clear();
-    CHECK_THROWS_WITH(rec::write_xue(badc, dir + "_w"), ContainsSubstring("0 clock levels for its"));
+    CHECK_THROWS_WITH(rec::write_xue(badc, dir + "_w"), ContainsSubstring("has no level 0"));
+    badc = ok;
+    badc.levels.clear();
+    CHECK_THROWS_WITH(rec::write_xue(badc, dir + "_w"), ContainsSubstring("has no level 0"));
+    // A row or clock past the run's last bin: the top level would not be one bin (#715, fix 3). The writer
+    // refuses it, and so does the reader of a bundle whose end_ps was cut short.
+    badc = ok;
+    badc.clocks[0][0].bin = 6;   // end_ps 5000, bins of 1000: the last is 5
+    CHECK_THROWS_WITH(rec::write_xue(badc, dir + "_w"), ContainsSubstring("clock in bin 6, past the run's last, 5"));
+    badc = ok;
+    badc.levels[0].push_back({});
+    badc.levels[0][0].bin = 6;
+    CHECK_THROWS_WITH(rec::write_xue(badc, dir + "_w"), ContainsSubstring("row in bin 6, past the run's last, 5"));
+    {
+        rec::XueRecord late = ok;
+        late.clocks[0] = {{0, 5, 1}};
+        rec::XueRecord::Row row;
+        row.bin = 5;
+        row.busy = 1;
+        late.levels[0] = {row};
+        std::filesystem::remove_all(dir);
+        rec::write_xue(late, dir);
+        const rec::XueRecord b = rec::read_xue(dir);
+        REQUIRE(b.levels.size() == 4);   // bins 0..5: 5, 2, 1, 0
+        REQUIRE(b.levels.back().size() == 1);
+        CHECK(b.levels.back()[0].busy == 1);
+        CHECK(b.levels.back()[0].cycles == 1);
+        std::string m;
+        {
+            std::ifstream in(dir + "/manifest.json");
+            m.assign(std::istreambuf_iterator<char>(in), {});
+        }
+        m.replace(m.find("\"end_ps\": 5000"), 14, "\"end_ps\": 4999");   // the last bin is 4
+        std::ofstream(dir + "/manifest.json") << m;
+        CHECK_THROWS_WITH(rec::read_xue(dir), ContainsSubstring("clock in bin 5, past the run's last, 4"));
+    }
     ok.clocks[0].clear();
     // A row busy or stalled past its domain's clock is refused, its counts checked one by one so a sum
     // that wraps past 2^64 cannot pass (#715's review).
@@ -606,6 +653,8 @@ TEST_CASE("XUE record: a huge run's pyramid ends, and malformed bundles are refu
     // The last bin, 2^64 - 1: its clock is looked up exactly, not as [b, b + 1), which wraps (#719's review).
     {
         rec::XueRecord last = ok;
+        last.bin_ps = 1;
+        last.end_ps = ~std::uint64_t{0};   // the bin is the run's last
         last.levels.assign(1, {});
         last.clocks.assign(1, {{0, ~std::uint64_t{0}, 1}});
         rec::XueRecord::Row row;

@@ -28,11 +28,11 @@ std::vector<std::uint64_t> column(const Rows& rows, Get get) {
     return v;
 }
 
-// A level's rows. No T and no idle: a row's T is its domain's clock in its bin, and idle is T less busy and
-// the stalls, which the reader computes (xue_record.hpp, version 3).
-Table level_table(const std::vector<XueRecord::Row>& rows, std::size_t k) {
+// Level 0's rows. No T and no idle: a row's T is its domain's clock in its bin, and idle is T less busy and
+// the stalls, which the reader computes (xue_record.hpp, version 4).
+Table rows_table(const std::vector<XueRecord::Row>& rows) {
     Table t;
-    t.file = "level" + std::to_string(k) + ".bin";
+    t.file = "rows.bin";
     t.rows = rows.size();
     put_uint(t, "resource", column(rows, [](const auto& r) { return r.resource; }));
     put_uint(t, "bin", column(rows, [](const auto& r) { return r.bin; }));
@@ -46,9 +46,9 @@ Table level_table(const std::vector<XueRecord::Row>& rows, std::size_t k) {
     return t;
 }
 
-Table clock_table(const std::vector<XueRecord::Clock>& clk, std::size_t k) {
+Table clock_table(const std::vector<XueRecord::Clock>& clk) {
     Table t;
-    t.file = "clocks" + std::to_string(k) + ".bin";
+    t.file = "clocks.bin";
     t.rows = clk.size();
     put_uint(t, "domain", column(clk, [](const auto& c) { return c.domain; }));
     put_uint(t, "bin", column(clk, [](const auto& c) { return c.bin; }));
@@ -81,19 +81,27 @@ void write_xue(const XueRecord& rec, const std::string& dir) {
         if (r.domain >= rec.domains.size())
             throw RecordError("record: an .xue resource (" + r.name + ") of domain " + std::to_string(r.domain) + ", past the " +
                               std::to_string(rec.domains.size()) + " domains");
-    for (const auto& level : rec.levels)
-        for (const auto& r : level)
-            if (r.resource >= rec.resources.size())
-                throw RecordError("record: an .xue row of resource " + std::to_string(r.resource) + ", past the " +
-                                  std::to_string(rec.resources.size()) + " resources");
-    if (rec.clocks.size() != rec.levels.size())
-        throw RecordError("record: an .xue record has " + std::to_string(rec.clocks.size()) + " clock levels for its " +
-                          std::to_string(rec.levels.size()) + " levels");
-    for (const auto& level : rec.clocks)
-        for (const auto& c : level)
-            if (c.domain >= rec.domains.size())
-                throw RecordError("record: an .xue clock of domain " + std::to_string(c.domain) + ", past the " +
-                                  std::to_string(rec.domains.size()) + " domains");
+    // Level 0 only (version 4): a reader builds the coarser levels from it.
+    if (rec.levels.empty() || rec.clocks.empty())
+        throw RecordError("record: an .xue record has no level 0 (" + std::to_string(rec.levels.size()) + " levels, " +
+                          std::to_string(rec.clocks.size()) + " clock levels)");
+    const std::uint64_t last = rec.end_ps / rec.bin_ps;   // the run's last bin
+    for (const auto& r : rec.levels[0]) {
+        if (r.resource >= rec.resources.size())
+            throw RecordError("record: an .xue row of resource " + std::to_string(r.resource) + ", past the " +
+                              std::to_string(rec.resources.size()) + " resources");
+        if (r.bin > last)
+            throw RecordError("record: an .xue row in bin " + std::to_string(r.bin) + ", past the run's last, " +
+                              std::to_string(last));
+    }
+    for (const auto& c : rec.clocks[0]) {
+        if (c.domain >= rec.domains.size())
+            throw RecordError("record: an .xue clock of domain " + std::to_string(c.domain) + ", past the " +
+                              std::to_string(rec.domains.size()) + " domains");
+        if (c.bin > last)
+            throw RecordError("record: an .xue clock in bin " + std::to_string(c.bin) + ", past the run's last, " +
+                              std::to_string(last));
+    }
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     if (ec) throw RecordError("record: cannot create " + dir + ": " + ec.message());
@@ -111,12 +119,8 @@ void write_xue(const XueRecord& rec, const std::string& dir) {
     for (const auto& r : rec.resources)
         res.push_back(json{{"block", r.block}, {"name", r.name}, {"domain", r.domain}, {"link", r.link}});
     m["resources"] = res;
-    json levels = json::array();
-    for (std::size_t k = 0; k < rec.levels.size(); ++k) levels.push_back(write_table(level_table(rec.levels[k], k), dir));
-    m["levels"] = levels;
-    json clocks = json::array();
-    for (std::size_t k = 0; k < rec.clocks.size(); ++k) clocks.push_back(write_table(clock_table(rec.clocks[k], k), dir));
-    m["clocks"] = clocks;
+    m["rows"] = write_table(rows_table(rec.levels[0]), dir);
+    m["clocks"] = write_table(clock_table(rec.clocks[0]), dir);
     if (rec.has_states) {
         for (const auto& r : rec.states)
             if (r.resource >= rec.resources.size() || r.to_ps < r.from_ps || r.state > 2 || r.cause >= kXueStalls)
@@ -161,7 +165,9 @@ XueRecord read_xue(const std::string& dir) {
         if (rec.stall_names.size() != kXueStalls)
             throw RecordError("record: " + dir + ": " + std::to_string(rec.stall_names.size()) + " stall names, not " +
                               std::to_string(kXueStalls));
-        for (const json& t : m.at("clocks")) {
+        const std::uint64_t last = rec.end_ps / rec.bin_ps;   // the run's last bin: the top level's one
+        {
+            const json& t = m.at("clocks");
             const std::string blob = slurp(dir + "/" + t.at("file").get<std::string>());
             const std::size_t n = t.at("rows");
             const auto dom = read_uint(t, blob, "domain", n);
@@ -174,15 +180,16 @@ XueRecord read_xue(const std::string& dir) {
                                       std::to_string(rec.domains.size()) + " domains");
                 if (i && (dom[i - 1] > dom[i] || (dom[i - 1] == dom[i] && bin[i - 1] >= bin[i])))
                     throw RecordError("record: " + dir + ": clock rows not sorted by (domain, bin)");
+                if (bin[i] > last)
+                    throw RecordError("record: " + dir + ": a clock in bin " + std::to_string(bin[i]) + ", past the run's last, " +
+                                      std::to_string(last));
                 clk[i] = {static_cast<std::uint32_t>(dom[i]), bin[i], cyc[i]};
             }
             rec.clocks.push_back(std::move(clk));
         }
-        if (rec.clocks.size() != m.at("levels").size())
-            throw RecordError("record: " + dir + ": " + std::to_string(rec.clocks.size()) + " clock levels for its " +
-                              std::to_string(m.at("levels").size()) + " levels");
-        for (const json& t : m.at("levels")) {
-            const std::size_t k = rec.levels.size();
+        {
+            const json& t = m.at("rows");
+            const std::size_t k = 0;
             const std::string blob = slurp(dir + "/" + t.at("file").get<std::string>());
             const std::size_t n = t.at("rows");
             const auto u = [&](const char* c) { return read_uint(t, blob, c, n); };
@@ -205,6 +212,9 @@ XueRecord read_xue(const std::string& dir) {
                 r.occupancy_end = end[i];
                 if (i && (rows[i - 1].resource > r.resource || (rows[i - 1].resource == r.resource && rows[i - 1].bin >= r.bin)))
                     throw RecordError("record: " + dir + ": rows not sorted by (resource, bin)");   // counts() bisects them
+                if (r.bin > last)
+                    throw RecordError("record: " + dir + ": a row in bin " + std::to_string(r.bin) + ", past the run's last, " +
+                                      std::to_string(last));
                 // T: the domain's clock in the bin; idle: T less busy and the stalls (version 3 stores neither).
                 // Each count is checked against what the clock leaves, so no sum can wrap past the check.
                 r.cycles = rec.clock_at(k, rec.resources[r.resource].domain, r.bin);
@@ -223,6 +233,9 @@ XueRecord read_xue(const std::string& dir) {
             }
             rec.levels.push_back(std::move(rows));
         }
+        // The coarser levels: sums of level 0, built here rather than stored (version 4). Each is within its
+        // clocks because level 0 is: a level-k row sums rows each within its own bin's clock.
+        rec.build_pyramid();
         if (m.contains("states")) {
             const json& t = m.at("states");
             const std::string blob = slurp(dir + "/" + t.at("file").get<std::string>());

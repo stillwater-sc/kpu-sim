@@ -307,7 +307,7 @@ for f in docs/getting-started/programs/0*.dcsp; do
 done
 ```
 
-The Machine view's `xue/` record of steps 5 to 7 is 2 to 6 MB per run. The domain-flow records are
+The Machine view's `xue/` record of steps 5 to 7 is 1 to 3 MB per run. The domain-flow records are
 well under a megabyte.
 
 ## 5. The steps
@@ -461,9 +461,6 @@ architecture:
 - **GEMM at L-CA is int8 x int8 into int32.** An fp32 GEMM runs at L-B only.
 - **No state carries from one program to the next.** Each program starts from DRAM, so step N repeats
   the steps before it.
-- **The `xue/` record stores every pyramid level.** The debug server could build the coarser levels
-  from level 0 instead, about halving the record
-  ([#715](https://github.com/stillwater-sc/kpu-sim/issues/715)).
 
 ## 8. Where next
 

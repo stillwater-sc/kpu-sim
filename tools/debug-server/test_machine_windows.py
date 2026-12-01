@@ -64,42 +64,21 @@ LEVEL0 = {(0, 0): dict(cycles=1, busy=1), (0, 1): dict(cycles=1, busy=1, arrival
           (1, 1): dict(cycles=1, busy=1, occupancy=1), (2, 2): dict(cycles=1, stall1=1)}
 
 
-def pyramid(level0, levels):
-    out = [level0]
-    for _ in range(1, levels):
-        prev, nxt = out[-1], {}
-        for (r, b), c in prev.items():
-            acc = nxt.setdefault((r, b // 2), dict.fromkeys(COUNTS, 0))
-            for k in COUNTS:
-                acc[k] += c.get(k, 0)
-        out.append(nxt)
-    return out
-
-
-def clock_pyramid(level0, levels):
-    out = [level0]
-    for _ in range(1, levels):
-        nxt = {}
-        for (dom, b), n in out[-1].items():
-            nxt[(dom, b // 2)] = nxt.get((dom, b // 2), 0) + n
-        out.append(nxt)
-    return out
-
-
-def clock_table(d, k, clk):
+def clock_table(d, clk):
     keys = sorted(clk)
-    return write_table(d, f"clocks{k}", [("domain", "u32", [x for x, _ in keys]), ("bin", "u64", [b for _, b in keys]),
-                                         ("cycles", "u64", [clk[x] for x in keys])])
+    return write_table(d, "clocks", [("domain", "u32", [x for x, _ in keys]), ("bin", "u64", [b for _, b in keys]),
+                                     ("cycles", "u64", [clk[x] for x in keys])])
 
 
-def level_table(d, k, rows):
-    """Version 3: no T and no idle (the reader takes them from the clocks), and the columns at mixed
-    widths, as the writer's narrowest-fit gives them."""
+def rows_table(d, rows):
+    """Version 4: level 0 only (the reader builds the coarser levels), with no T and no idle (the reader
+    takes them from the clocks), and the columns at mixed widths, as the writer's narrowest-fit gives them.
+    occupancy_end is each row's resource and bin, so a coarser row's shows which row it took."""
     keys = sorted(rows)
     cols = [("resource", "u8", [r for r, _ in keys]), ("bin", "u16", [b for _, b in keys])]
     cols += [(c, "u32" if c == "occupancy" else "u8", [rows[x].get(c, 0) for x in keys]) for c in machine.ROW_COUNTS]
-    cols.append(("occupancy_end", "u64", [0] * len(keys)))
-    return write_table(d, f"level{k}", cols)
+    cols.append(("occupancy_end", "u64", [10 * r + b for r, b in keys]))
+    return write_table(d, "rows", cols)
 
 
 STATES = [(0, 0, 200, 2, 1, 0), (0, 200, 300, 1, 2, 1), (0, 300, 400, 1, 0, 0), (2, 0, 400, 4, 0, 0)]
@@ -113,16 +92,14 @@ def build_run(root, name="hand", tweak=None, events=None, text=None):
     (d / "structure.json").write_text(json.dumps({"format": "kpu-structure", "blocks": BLOCKS}))
     x = d / "xue"
     x.mkdir()
-    levels = pyramid(LEVEL0, 3)
     states = write_table(x, "states", [("resource", "u32", [s[0] for s in STATES]), ("from_ps", "u64", [s[1] for s in STATES]),
                                        ("to_ps", "u64", [s[2] for s in STATES]), ("cycles", "u64", [s[3] for s in STATES]),
                                        ("state", "u8", [s[4] for s in STATES]), ("cause", "u8", [s[5] for s in STATES])])
     (x / "manifest.json").write_text(json.dumps({
-        "format": "kpu-xue", "version": 3, "bin_ps": 100, "end_ps": 399,
+        "format": "kpu-xue", "version": 4, "bin_ps": 100, "end_ps": 399,
         "stalls": ["no credit", "no data", "arbitration", "bank busy", "held"],
         "domains": [{"name": "kpu", "period_ps": 100.0}], "resources": RESOURCES,
-        "levels": [level_table(x, k, rows) for k, rows in enumerate(levels)],
-        "clocks": [clock_table(x, k, c) for k, c in enumerate(clock_pyramid(CLOCK0, 3))],
+        "rows": rows_table(x, LEVEL0), "clocks": clock_table(x, CLOCK0),
         "states": states, "states_from_ps": 0, "states_to_ps": 0}))
     f = d / "dflow"
     f.mkdir()
@@ -199,9 +176,9 @@ def check_rollup(test, run, node):
     """At every level: the rolled-up series equal the subtree's level-0 bins summed independently, T
     from the level-0 clocks (every resource, a row or none) and idle T less busy and the stalls."""
     comps, links = subtree_resources(run, node)
-    L0 = run.levels[0]
+    L0 = run.level(0)
     clock = level0_clock(run)
-    for k in range(len(run.levels)):
+    for k in range(run.n_levels):
         w = run.bin_ps << k
         nb = (run.end_ps + 1 + w - 1) // w
         x = run.xue({"node": node, "bins": str(nb)})
@@ -267,6 +244,28 @@ class HandBuiltTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_the_coarser_levels_are_built_from_level_0_when_a_window_asks(self):
+        # #715, fix 3: the bundle holds level 0 only; level k is built the first time a window needs it.
+        build_run(self.tmp, "lazy")
+        self.assertEqual({p.name for p in (self.tmp / "lazy" / "xue").iterdir()},
+                         {"manifest.json", "rows.bin", "clocks.bin", "states.bin"})
+        run = machine.open_run(self.tmp, "lazy")
+        self.assertEqual((run.n_levels, set(run._levels)), (3, {0}))   # bins 0..3: 4, 2, 1
+        self.assertEqual(run.xue({"bins": "2"})["level"], 1)
+        self.assertEqual(set(run._levels), {0, 1})
+        L1 = run.level(1)
+        self.assertEqual((list(L1["resource"]), list(L1["bin"])), ([0, 0, 1, 2], [0, 1, 0, 1]))
+        self.assertEqual((list(L1["busy"]), list(L1["arrivals"]), list(L1["completions"]), list(L1["occupancy"]),
+                          list(L1["stall1"])), ([2, 0, 1, 0], [1, 0, 0, 0], [0, 1, 0, 0], [0, 3, 1, 0], [0, 0, 0, 1]))
+        self.assertEqual(list(L1["occupancy_end"]), [1, 3, 11, 22])   # the later row's: (0, 1), (0, 3), (1, 1), (2, 2)
+        self.assertEqual(run.clock_index(1), {0: ([0, 1], [0, 2, 4])})
+        self.assertIs(run.level(1), L1)   # kept, not built again
+        run.tree()                         # the top level: the run's totals
+        self.assertEqual(set(run._levels), {0, 1, 2})
+        L2 = run.level(2)
+        self.assertEqual((list(L2["resource"]), list(L2["bin"]), list(L2["busy"])), ([0, 1, 2], [0, 0, 0], [2, 1, 0]))
+        self.assertEqual(run.clock_index(2), {0: ([0], [0, 4])})
 
     def test_the_tree_rolls_up_each_subtree_components_and_links_apart(self):
         t = self.mrun.tree()
@@ -385,20 +384,25 @@ MALFORMED = {
     "a structure without blocks": lambda d: (d / "structure.json").write_text('{"blocks": 5}'),
     "a duplicate block": lambda d: patch_json(d / "structure.json", lambda m: m["blocks"].append({"id": "d"})),
     "a column past its file": lambda d: patch_json(d / "xue" / "manifest.json",
-                                                   lambda m: m["levels"][0]["columns"][2].update(offset=10 ** 6)),
+                                                   lambda m: m["rows"]["columns"][2].update(offset=10 ** 6)),
     "a table file outside the bundle": lambda d: patch_json(d / "xue" / "manifest.json",
-                                                            lambda m: m["levels"][0].update(file="../structure.json")),
+                                                            lambda m: m["rows"].update(file="../structure.json")),
     "a resource out of range": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m["resources"].pop()),
     "a resource of no domain": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m["resources"][0].update(domain=3)),
     "bin_ps zero": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m.update(bin_ps=0)),
     "a version 2 xue": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m.update(version=2)),
+    # #715, fix 3: version 3 stored every level; version 4 stores level 0, and every bin is in the run.
+    "a version 3 xue": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m.update(version=3)),
+    "a row past the run's last bin": lambda d: patch_cells(d, lambda m: m["rows"], 4, bin=4),
+    "a clock past the run's last bin": lambda d: patch_cells(d, lambda m: m["clocks"], 3, bin=4),
+    "a run cut short of its rows": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m.update(end_ps=299)),
     "a signed count column": lambda d: patch_json(d / "xue" / "manifest.json",
-                                                  lambda m: m["levels"][0]["columns"][2].update(dtype="i32")),
+                                                  lambda m: m["rows"]["columns"][2].update(dtype="i32")),
     "no clocks": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m.pop("clocks")),
-    "a clock level short": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m["clocks"].pop()),
-    "clocks a dict": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m.update(clocks={})),
-    "levels a dict": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m.update(levels={})),
-    "rows a string": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m["levels"][0].update(rows="5")),
+    "no rows": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m.pop("rows")),
+    "clocks a list": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m.update(clocks=[m["clocks"]])),
+    "rows a list": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m.update(rows=[m["rows"]])),
+    "rows a string": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m["rows"].update(rows="5")),
     "a dflow lane without a block": lambda d: patch_json(d / "dflow" / "manifest.json", lambda m: m["lanes"].append(5)),
     "an event on no lane": lambda d: patch_json(d / "dflow" / "manifest.json", lambda m: m["lanes"].pop()),
     "a dflow of version 6": lambda d: patch_json(d / "dflow" / "manifest.json", lambda m: m.update(version=6)),
@@ -410,14 +414,14 @@ MALFORMED = {
     # #685: a dtype that is not a string; state runs that overlap, or run backwards; a run.json that
     # is not JSON, or not an object.
     "a list dtype": lambda d: patch_json(d / "xue" / "manifest.json",
-                                         lambda m: m["levels"][0]["columns"][2].update(dtype=[])),
+                                         lambda m: m["rows"]["columns"][2].update(dtype=[])),
     "overlapping state runs": lambda d: patch_states(d, 0, to_ps=250),
     "a backward state run": lambda d: patch_states(d, 1, to_ps=150),
     # #719's review: any width is read, but only states 0-2 and the five causes; and a row's counts fit its clock.
     "a state of 3": lambda d: patch_states(d, 0, state=3),
     "a cause of 5": lambda d: patch_states(d, 1, cause=5),
-    "a row busy past its clock": lambda d: patch_cells(d, lambda m: m["levels"][0], 0, busy=2),
-    "a row stalled past its clock": lambda d: patch_cells(d, lambda m: m["levels"][0], 4, stall0=1),
+    "a row busy past its clock": lambda d: patch_cells(d, lambda m: m["rows"], 0, busy=2),
+    "a row stalled past its clock": lambda d: patch_cells(d, lambda m: m["rows"], 4, stall0=1),
     "a run.json that is not JSON": lambda d: (d / "run.json").write_text("{"),
     "a run.json that is a list": lambda d: (d / "run.json").write_text("[]"),
     # #688's review: the recorded state span reaches the view, so it must be integers.
@@ -453,9 +457,7 @@ class MalformedTest(unittest.TestCase):
                         machine.open_run(tmp, f"bad{i}")
             with self.subTest("unsorted rows"):
                 def unsort(d):
-                    patch_json(d / "xue" / "manifest.json", lambda m: m["levels"][0].update(
-                        rows=m["levels"][0]["rows"]))
-                    p = d / "xue" / "level0.bin"
+                    p = d / "xue" / "rows.bin"
                     b = bytearray(p.read_bytes())
                     b[0:4], b[4:8] = struct.pack("<I", 2), struct.pack("<I", 0)   # resource column: 2, 0, ...
                     p.write_bytes(bytes(b))
@@ -473,6 +475,21 @@ class MalformedTest(unittest.TestCase):
                     errors.append(e)
             self.assertEqual(len(errors), 2)
             self.assertIsNot(errors[0], errors[1])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+    def test_a_bin_past_the_run_s_last_is_named(self):
+        # #715, fix 3: every bin is in the run, so the top level is one bin.
+        tmp = Path(tempfile.mkdtemp(prefix="kpu-machine-bad-"))
+        try:
+            for i, (tweak, msg) in enumerate((
+                    (lambda d: patch_cells(d, lambda m: m["rows"], 4, bin=4), r"rows: row 4 in bin 4, past the run's last, 3"),
+                    (lambda d: patch_cells(d, lambda m: m["clocks"], 3, bin=4),
+                     r"clocks: row 3 in bin 4, past the run's last, 3"))):
+                build_run(tmp, f"late{i}", tweak)
+                with self.assertRaisesRegex(machine.Unreadable, msg):
+                    machine.open_run(tmp, f"late{i}")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

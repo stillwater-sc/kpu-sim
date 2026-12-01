@@ -31,11 +31,14 @@
 // A run is [from_ps, to_ps) and `cycles` long; recorded only inside [states_from_ps, states_to_ps) when
 // the run bounded them (a long run's window; §8 Q4). Links have no state, so no runs.
 //
-// The container is columnar.hpp's: `manifest.json`, two tables per level, `level<k>.bin` and
-// `clocks<k>.bin`, and the runs' `states.bin`. Version 3 (#715): every column is unsigned, at the
-// narrowest width that holds it in its table (u8, u16, u32 or u64), and a level's rows store no T and
-// no idle, which the reader computes from the clocks. Version 2 stored both, every column 64 bits wide;
-// version 1 had no clocks and a row for every bin.
+// The container is columnar.hpp's: `manifest.json`, level 0's rows and clocks, `rows.bin` and
+// `clocks.bin`, and the runs' `states.bin`. Version 4 (#715): only level 0 is stored; the coarser
+// levels are sums of it, so a reader builds them (read_xue calls build_pyramid, and the debug server
+// builds each level the first time a window asks for it). Every column is unsigned, at the narrowest
+// width that holds it in its table (u8, u16, u32 or u64), and a row stores no T and no idle, which the
+// reader computes from the clocks. Every row and clock is in a bin of the run, at most end_ps / bin_ps,
+// so the top level is one bin. Version 3 stored every level; version 2 stored T and idle, every column
+// 64 bits wide; version 1 had no clocks and a row for every bin.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -52,7 +55,7 @@
 
 namespace sw::kpu::program::record {
 
-inline constexpr std::uint32_t kXueVersion = 3;
+inline constexpr std::uint32_t kXueVersion = 4;
 inline constexpr std::size_t kXueStalls = 5;   // cycle::kStallCauses, in its order
 
 struct XueRecord {
@@ -164,8 +167,8 @@ inline XueRecord::Row XueRecord::counts(std::size_t k, std::uint32_t r, std::uin
     return out;
 }
 
-// Write `rec` to `dir` (created if absent); read one back. Throws RecordError on a malformed or
-// unreadable bundle, or one of another version.
+// Write `rec`'s level 0 to `dir` (created if absent); read one back, its pyramid built. Throws RecordError
+// on a malformed or unreadable bundle, or one of another version.
 void write_xue(const XueRecord& rec, const std::string& dir);
 XueRecord read_xue(const std::string& dir);
 
