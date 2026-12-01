@@ -301,6 +301,8 @@ def check(m, T, structure=OMITTED):
     if values is not None:
         if values.get("format") != "per-operand":
             fail("E7", f"values in format {values.get('format')!r}, not per-operand")
+        if values.get("expected") is not False:   # #713's review: L-B's values are the expected ones
+            fail("E7", f"values.expected is {values.get('expected')!r}, not false: L-B's values are the expected ones")
         SN, EL = T["snapshots"], T["elements"]
         nbytes = EL["rows"]
         finals = {}
@@ -325,13 +327,16 @@ def check(m, T, structure=OMITTED):
                 fail("E7", f"snapshot {k}'s operand {o.get('name')!r} has element {o.get('element')!r}, not one the format carries")
                 continue
             ints = [o.get(x) for x in ("rows", "cols", "tile_rows", "tile_cols")]
-            if all(type(v) is int and v > 0 for v in ints):
-                rows, cols, tr, tc = ints
-                h = min(tr, rows - TL["ti"][t] * tr)
-                w = min(tc, cols - TL["tj"][t] * tc) if cols > 1 or tc > 1 else 1
-                if (SN["height"][k], SN["width"][k]) != (h, w):
-                    fail("E7", f"snapshot {k} of {o.get('name')}[{TL['ti'][t]},{TL['tj'][t]}] is {SN['height'][k]}x{SN['width'][k]}, "
-                               f"its tile {h}x{w}")
+            if not all(type(v) is int and v > 0 for v in ints):
+                # #713's review: dimensions that are not positive integers would skip the shape check.
+                fail("E7", f"snapshot {k}'s operand {o.get('name')!r} has dimensions {ints}, not positive integers")
+                continue
+            rows, cols, tr, tc = ints
+            h = min(tr, rows - TL["ti"][t] * tr)
+            w = min(tc, cols - TL["tj"][t] * tc) if cols > 1 or tc > 1 else 1
+            if (SN["height"][k], SN["width"][k]) != (h, w):
+                fail("E7", f"snapshot {k} of {o.get('name')}[{TL['ti'][t]},{TL['tj'][t]}] is {SN['height'][k]}x{SN['width'][k]}, "
+                           f"its tile {h}x{w}")
             if SN["first"][k] + SN["height"][k] * SN["width"][k] * width > nbytes:
                 fail("E7", f"snapshot {k} runs past the {nbytes} bytes of elements.bin")
             if st == NONE64:
@@ -346,6 +351,19 @@ def check(m, T, structure=OMITTED):
                 continue
             if finals.get(t, 0) != 1:
                 fail("E7", f"tile {t} ({o.get('name')}[{TL['ti'][t]},{TL['tj'][t]}]) has {finals.get(t, 0)} finals, not one")
+        # #713's local review: every tile of a non-temp operand has a final, catalogued or not.
+        listed = {(TL["operand"][t], TL["ti"][t], TL["tj"][t]) for t in range(nt)}
+        for i, o in enumerate(operands):
+            if not isinstance(o, dict) or o.get("io") == "temp":
+                continue
+            dims = [o.get(x) for x in ("rows", "cols", "tile_rows", "tile_cols")]
+            if not all(type(v) is int and v > 0 for v in dims):
+                continue   # reported above, for a snapshot of it
+            rows, cols, tr, tc = dims
+            missing = [(ti, tj) for ti in range(-(-rows // tr)) for tj in range(-(-cols // tc)) if (i, ti, tj) not in listed]
+            if missing:
+                ti, tj = missing[0]
+                fail("E7", f"{o.get('name')}[{ti},{tj}] has no final ({len(missing)} of its tiles have none)")
         cut = values.get("cut_at")
         if cut is not None and (type(cut) is not int or cut <= last_step):
             fail("E7", f"cut_at is {cut!r}, not a step past every recorded step ({last_step})")

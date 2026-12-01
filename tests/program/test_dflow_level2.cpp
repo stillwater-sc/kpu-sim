@@ -262,6 +262,49 @@ TEST_CASE(".dflow v7 level-2: a cap below the finals keeps every final and no st
     CHECK(r.snapshots.size() == finals);
 }
 
+TEST_CASE(".dflow v7 level-2: a snapshot is its whole tile", "[program][record][dflow7]") {
+    // #713's local review: a 1x1 snapshot of a 2x2 tile is refused; an edge tile's reduced shape is not.
+    R r;
+    r.level = "L-B";
+    r.program_name = "shape";
+    r.program_text = "dcsp 1\n";
+    r.operands = {{"A", "fp32", "in", 3, 2, 2, 2}};   // tiles A[0,0] 2x2 and A[1,0] 1x2
+    r.tiles = {{0, 0, 0}, {0, 1, 0}};
+    r.values = true;
+    r.elements = {1, 2, 3, 4, 5, 6};
+    r.snapshots = {{R::kNone64, 0, 0, 2, 2, 0, R::kNone32, R::kNone32}, {R::kNone64, 4, 1, 1, 2, 0, R::kNone32, R::kNone32}};
+    const std::string dir = std::string(KPU_BINARY_DIR) + "/dflow_v7_shape";
+    std::filesystem::remove_all(dir);
+    REQUIRE_NOTHROW(write_dflow_level2(r, dir));
+    r.snapshots[0].rows = r.snapshots[0].cols = 1;
+    CHECK_THROWS_WITH(write_dflow_level2(r, dir), ContainsSubstring("snapshot 0 is 1x1, its tile 2x2"));
+}
+
+TEST_CASE(".dflow v7 level-2: a snapshot of a tile with no operand is a RecordError", "[program][record][dflow7]") {
+    // #713's local review: the decoder read operands.at() of a tile's operand before validate ran, so a
+    // bad index escaped as std::out_of_range.
+    R r;
+    r.level = "L-B";
+    r.program_name = "operand";
+    r.program_text = "dcsp 1\n";
+    r.operands = {{"A", "fp32", "in", 1, 1, 1, 1}};
+    r.tiles = {{0, 0, 0}};
+    r.values = true;
+    r.elements = {1.0f};
+    r.snapshots = {{R::kNone64, 0, 0, 1, 1, 0, R::kNone32, R::kNone32}};
+    const std::string dir = std::string(KPU_BINARY_DIR) + "/dflow_v7_operand";
+    std::filesystem::remove_all(dir);
+    write_dflow_level2(r, dir);
+    // tiles.bin's operand column is first (offset 0): one u32.
+    std::fstream tb(dir + "/tiles.bin", std::ios::in | std::ios::out | std::ios::binary);
+    const std::uint32_t bad = 99;
+    tb.seekp(0);
+    tb.write(reinterpret_cast<const char*>(&bad), sizeof bad);
+    tb.close();
+    CHECK_THROWS_AS(read_dflow_level2(dir), RecordError);
+    CHECK_THROWS_WITH(read_dflow_level2(dir), ContainsSubstring("has no operand"));
+}
+
 TEST_CASE(".dflow v7 level-2: a snapshot whose shape wraps past the payload is refused", "[program][record][dflow7]") {
     // The local review: count * width could wrap to a small number and pass the bound, then read past
     // elements.bin. Height and width of 2^31 each, an fp32 snapshot: count * 4 wraps to 0.
@@ -295,6 +338,31 @@ TEST_CASE(".dflow v7 level-2: a snapshot whose shape wraps past the payload is r
     }
     sb.close();
     CHECK_THROWS_WITH(read_dflow_level2(dir), ContainsSubstring("runs past elements.bin"));
+}
+
+TEST_CASE(".dflow v7 level-2: a record whose values say expected is refused", "[program][record][dflow7]") {
+    // #713's review: values.expected true contradicts L-B's values; the reader refuses it, not drops it.
+    R r;
+    r.level = "L-B";
+    r.program_name = "expected";
+    r.program_text = "dcsp 1\n";
+    r.operands = {{"A", "fp32", "in", 1, 1, 1, 1}};
+    r.tiles = {{0, 0, 0}};
+    r.values = true;
+    r.elements = {1.0f};
+    r.snapshots = {{R::kNone64, 0, 0, 1, 1, 0, R::kNone32, R::kNone32}};
+    const std::string dir = std::string(KPU_BINARY_DIR) + "/dflow_v7_expected";
+    std::filesystem::remove_all(dir);
+    write_dflow_level2(r, dir);
+    REQUIRE_NOTHROW(read_dflow_level2(dir));
+    std::ifstream in(dir + "/manifest.json");
+    std::string m((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    const std::size_t at = m.find("\"expected\": false");
+    REQUIRE(at != std::string::npos);
+    m.replace(at, std::string("\"expected\": false").size(), "\"expected\": true");
+    std::ofstream(dir + "/manifest.json") << m;
+    CHECK_THROWS_WITH(read_dflow_level2(dir), ContainsSubstring("values.expected is not false"));
 }
 
 TEST_CASE(".dflow v7 level-2: an integer element keeps its sign and width on disk", "[program][record][dflow7]") {

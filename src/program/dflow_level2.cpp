@@ -70,6 +70,20 @@ void validate(const L2R& r) {
         if (s.layer != L2R::kNone8 && s.layer >= dflow7_layers().size()) bad(at + "'s layer");
         const std::uint64_t n = std::uint64_t(s.rows) * s.cols;
         if (s.first > r.elements.size() || n > r.elements.size() - s.first) bad(at + " runs past the elements");
+        // #713's local review: a snapshot is its whole tile, an edge tile's reduced shape included.
+        if (s.tile < r.tiles.size() && r.tiles[s.tile].operand < r.operands.size()) {
+            const auto& t = r.tiles[s.tile];
+            const auto& o = r.operands[t.operand];
+            const std::uint64_t r0 = std::uint64_t(t.ti) * o.tile_rows, c0 = std::uint64_t(t.tj) * o.tile_cols;
+            if (o.tile_rows == 0 || o.tile_cols == 0 || r0 >= o.rows || c0 >= o.cols) {
+                bad(at + "'s tile lies outside its operand");
+            } else {
+                const std::uint64_t h = std::min<std::uint64_t>(o.tile_rows, o.rows - r0), w = std::min<std::uint64_t>(o.tile_cols, o.cols - c0);
+                if (s.rows != h || s.cols != w)
+                    bad(at + " is " + std::to_string(s.rows) + "x" + std::to_string(s.cols) + ", its tile " + std::to_string(h) + "x" +
+                        std::to_string(w));
+            }
+        }
     }
 }
 
@@ -322,6 +336,10 @@ L2R read_dflow_level2(const std::string& dir) {
             const json& v = m.at("values");
             if (v.value("format", std::string{}) != "per-operand")
                 throw RecordError("record: " + dir + ": values in format " + v.value("format", std::string{"?"}) + ", not per-operand");
+            // #713's review: L-B's values are the expected ones, so the record says expected false; a record
+            // that says otherwise contradicts its snapshots' role, and is refused as they are.
+            if (!v.contains("expected") || !v.at("expected").is_boolean() || v.at("expected").get<bool>())
+                throw RecordError("record: " + dir + ": values.expected is not false; this reader holds L-B's values only");
             r.values = true;
             if (v.contains("cut_at") && !v.at("cut_at").is_null()) r.values_cut_at = v.at("cut_at").get<std::uint64_t>();
             auto [st, sblob] = table("snapshots");
@@ -341,6 +359,9 @@ L2R read_dflow_level2(const std::string& dir) {
             for (std::size_t i = 0; i < n; ++i) {
                 if (role[i] != 0) throw RecordError("record: " + dir + ": snapshot " + std::to_string(i) + " is an expected value; this reader holds actual values only");
                 if (tile[i] >= r.tiles.size()) throw RecordError("record: " + dir + ": snapshot " + std::to_string(i) + "'s tile");
+                // #713's local review: a RecordError, not the out_of_range of operands.at(), for a bad operand.
+                if (r.tiles[tile[i]].operand >= r.operands.size())
+                    throw RecordError("record: " + dir + ": snapshot " + std::to_string(i) + "'s tile has no operand");
                 const std::string& type = r.operands.at(r.tiles[tile[i]].operand).type;
                 const std::uint64_t w = dflow_element_bytes(type), count = std::uint64_t(height[i]) * width[i];
                 // By division, not count * w, which a malformed height and width can wrap past the payload.
