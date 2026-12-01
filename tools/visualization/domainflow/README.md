@@ -21,7 +21,7 @@ On the debug server (`tools/debug-server/`), a `.dflow` bundle under its root op
 index, as `index.html?bundle=<url of the bundle>`: the page reads only a bundle on its own server, and
 offers a reload when the run is rewritten.
 
-A **level-2 record** (version 7, a machine run's `dflow/` or L-B's `lb.dflow/`, written by `kpu-run
+A **mesh program's record** (version 7, a machine run's `dflow/` or L-B's `lb.dflow/`, written by `kpu-run
 --program <file.dcsp> --run-dir`) shows its dcsp program step by step, the die with each step's blocks
 lit, the L3 and L2 residency after each step, each step's transactions (linked to the Machine view), and
 the step's tile's values. The values come from L-B's record: viewing a machine run's `dflow/`, the page
@@ -32,7 +32,7 @@ takes them from `lb.dflow/` beside it. `docs/02-simulation/debugging-a-machine-r
   current action moves a tile along is lit. L3 is drawn as its addressed slots, grouped by bank,
   each showing the tile it holds and the residency. The slot the action touches is outlined; a
   slot this action released is dashed. L2 and the fabric show their tile counts and are labelled
-  "no bound at L-B", since a level-1 program declares only L3.
+  "no bound at L-B", since a program bound to the flat machine declares only L3.
 - **Program view:** the source, with the current line highlighted and every enclosing loop's
   index. Click a line to run to its next action.
 - **Ribbon:** every loop iteration at every depth across the whole run, and L3 occupancy over the

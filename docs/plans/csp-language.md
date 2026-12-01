@@ -2,6 +2,8 @@
 
 **Date:** 2026-10-09
 **Status:** Decided 2026-10-09 (A1-A3 with the request; Q1-Q6 answered, §7); steps 1, 1c, 2 and 3 done
+**Terms (2026-12-01):** "level 1" and "level 2" are renamed: a CSP program is **bound** to the flat machine or to
+a mesh (a grid); there are no program levels (`parametric-domain-flow-program.md` §2).
 **Decision record:** ADR 0004 (the CSP program is a written language).
 **Is:** step 1b of `docs/plans/csp-program-tile-sequencing.md`, ahead of its step 2b (`kpu-run`).
 **Related:**
@@ -61,9 +63,9 @@ So this plan also builds the epilogue's operations and the vector processor that
 ### 3.1 Principles
 
 - **Structured:** loops over tile indices, C-style `{ }` blocks, no labels, no jumps (A1, Q1).
-- **Implicit processes at level 1** (A2). A statement implies the actions of the dma, bm, str
+- **Implicit processes on the flat machine** (A2). A statement implies the actions of the dma, bm, str
   and cf processes on the flat machine.
-- **Explicit placement at level 2** (A2): partition maps, owners, and NoC communication.
+- **Explicit placement on a mesh** (A2): partition maps, owners, and NoC communication.
 - **Residency is written down, and only written down** (Q2). A call reads tiles the program
   made resident in L3. A call on a non-resident tile is an error, never an implicit load.
   Residency is a property of the program, not of an execution order. That is the failure of
@@ -79,10 +81,10 @@ So this plan also builds the epilogue's operations and the vector processor that
 ```
 file       := 'csp' VERSION NL program                               -- `csp 1.1` (Q3; 1.1 requires `l2 = N`)
 program    := 'program' NAME machine '{' decl* stmt* '}'
-machine    := 'machine' 'flat' '(' 'l3' '=' INT [ ',' 'l2' '=' INT ] ')'  -- level 1 (l2: each compute tile's
+machine    := 'machine' 'flat' '(' 'l3' '=' INT [ ',' 'l2' '=' INT ] ')'  -- the flat machine (l2: each compute tile's
                                            -- L2 slots; required from csp 1.1 by any program that copies a
                                            -- tile into L2, which every call does: slot-credits-at-lca.md)
-            | 'machine' 'grid' '(' INT 'x' INT ',' 'l3' '=' INT ')'      -- level 2
+            | 'machine' 'grid' '(' INT 'x' INT ',' 'l3' '=' INT ')'      -- a mesh
 decl       := 'tensor' NAME '[' INT ',' INT ']' [ TYPE ] 'tile' INT 'x' INT io ';'
             | 'vector' NAME '[' INT ']' [ TYPE ] 'tile' INT io ';'         -- e.g. a bias (Q6)
                                     -- TYPE: a number system, fp32 (the default), int8, int32
@@ -121,7 +123,7 @@ tile       := NAME '[' index ( ',' index )? ']'
 index      := expr | ':'                   -- ':' = the whole row or column of tiles
 expr       := INT | VAR | expr ('+'|'-'|'*') expr
 
--- level 2 (SUMMA, block-cyclic LU)
+-- bound to a mesh (SUMMA, block-cyclic LU)
 distribute := 'distribute' NAME 'over' 'grid' map ';'    -- owner-computes
 map        := 'block2d' | 'cyclic2d'
 broadcast  := 'broadcast' tiles 'along' ( 'row' | 'col' ) ';'
@@ -129,7 +131,7 @@ broadcast  := 'broadcast' tiles 'along' ( 'row' | 'col' ) ';'
 
 Comments are `//` to the end of the line. Tensor element types beyond fp32 are deferred.
 
-### 3.3 Meaning at level 1 (what each statement lowers to)
+### 3.3 Meaning on the flat machine (what each statement lowers to)
 
 | Statement | IR actions (process) | Checked |
 |---|---|---|
@@ -240,7 +242,7 @@ program linear machine flat(l3 = 128, l2 = 8) {
 Values are identical in every placement. Placement changes when things happen, never what is
 computed.
 
-### 3.5 Level 2 (the SUMMA form, written)
+### 3.5 Bound to a mesh (the SUMMA form, written)
 
 ```
 csp 1.1
@@ -250,12 +252,12 @@ program summa machine grid(4x4, l3 = 64) {
   for k in 0..8 {
     broadcast A[:, k] along row;            // each grid row receives its A tiles
     broadcast B[k, :] along col;
-    // ...each owner's level-1 body over its block...
+    // ...each owner's flat-machine body over its block...
   }
 }
 ```
 
-Level 2 is designed here so that level 1's syntax leaves room for it. It is built with the
+The mesh form is designed here so that the flat machine's syntax leaves room for it. It is built with the
 CSP-program plan's step 4.
 
 ## 4. Implementation Steps
@@ -287,7 +289,7 @@ Each step is one PR and ends green.
        - a store of a never-written tile; an accumulator never stored; a tile left resident at
          the end;
        - an index out of range; an unknown function or a wrong arity.
-       - Level 2, `vector` operands and `via` contexts are refused by name.
+       - The mesh form, `vector` operands and `via` contexts are refused by name.
      - **Functions:** `gemm` (`+->`, `alpha`), `getrf` / `laswp` (`pivot`), `trsm_ll`,
        `trsm_ur`.
      - **`print.hpp`:** the language's IR back to text, statement for statement (flat; loops are
@@ -511,7 +513,7 @@ Each step is one PR and ends green.
 | | Decision |
 |---|---|
 | A1 | Structured (loops, scoped residency, calls), not a flat action list |
-| A2 | Processes implicit at level 1; placement explicit at level 2 |
+| A2 | Processes implicit on the flat machine; placement explicit on a mesh |
 | A3 | KPUASM is kept as the engine level; reuse to be evaluated later |
 | + | Drivers: matmul, LU, and linear (matmul + bias + activation), the last for fusion and vector processors on block-move ingress and egress as part of a tile context |
 
