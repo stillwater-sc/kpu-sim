@@ -1,0 +1,246 @@
+# Debugging a machine run
+
+How to run a level-2 program on the DMM machine at L-CA, check what it recorded, and debug its behaviour
+with the debug server:
+- its transactions and cycles on the machine's hierarchy (the Machine view);
+- the die (the floorplan viewer);
+- the program step by step (the domain-flow debugger).
+
+The single-L3 subsystem runs (`--memory-subsystem`, `--compute-subsystem`, `--system`) and their `.mflow`
+views are in the companion guide, `debugging-a-cycle-core-run.md`; the debug server serves both kinds.
+
+**The plans behind this:** `docs/plans/debug-server-hierarchy-views.md` (the Machine view) and
+`docs/plans/domain-flow-level2-and-machine-runs.md` (machine runs from kpu-run, and the domain-flow
+debugger at level 2).
+
+Every command below runs from the repository root, against a configured `build/` directory.
+
+```
+ kpu-csp-gen --distributed ──► p.dcsp ──► kpu-run --run-dir ──► runs/p/   ──► kpu-debug-server ──► a laptop's browser
+ (a level-2 program)                      (L-B, then L-CA,        run.json        (the runs index)        Machine view
+                                           every tile checked)    summary.txt                             floorplan viewer
+                                                                  structure.json                          domain-flow debugger
+                                                                  xue/   dflow/
+```
+
+## 1. Run
+
+A **level-2 program** (`dcsp`) is a set of processes on a DMM mesh's nodes:
+- each node's DMA engines, its BlockMovers (`bm.N` … `bm.W` send to a neighbour, `bm.a`, `bm.b` and
+  `bm.x` feed its L2, `bm.c` drains it), and its compute tile (`cf`);
+- the channels between them, each with its slots.
+
+`kpu-csp-gen --distributed` writes the canonical schedules of the nine pattern classes. You can also
+write or edit a `.dcsp` file by hand; `tests/program/csp/distributed/` has small examples.
+
+```bash
+cmake --build build --target run csp-gen
+mkdir -p runs
+./build/tools/csp-gen/kpu-csp-gen --algo gather --distributed --size 32 --tile 16 \
+    --target tests/program/deploy/kpu_dmm_2x2.json -o runs/p4.dcsp
+./build/tools/kpu-run/kpu-run --program runs/p4.dcsp --deploy tests/program/deploy/kpu_dmm_2x2.json \
+    --run-dir runs/p4
+```
+
+```
+dcsp gather on dmm2x2 (4 nodes, 10 processes, 14 actions)
+  L-CA  346.250 ns, 347 kpu cycles, 14 transactions, 14 steps
+  every tile the machine left in L3, L2 and DRAM matches L-B's
+  run directory: runs/p4 (open it with tools/debug-server)
+```
+
+**What happens:**
+1. L-B, the behavioral model, runs the program first. It is the oracle for values, and its order of the
+   actions is the one every record uses.
+2. The program then runs on the deployment's `DmmMachine`, cycle by cycle: DRAM, the DMA engines, the
+   periphery ring, the mesh, each node's L3, BlockMovers, L2, Streamer, PE array and Combiner.
+3. Every tile the machine leaves in L3, in L2 and in DRAM is checked against L-B's.
+4. `kpu-run` exits 0 when all of them match, 1 when the run fails or a tile differs, and 2 on a usage
+   error. A failed run is recorded too, so you can debug it.
+
+**The decks:** `kpu_dmm_1x1.json`, `kpu_dmm_2x2.json` and `kpu_dmm_4x4.json` in `tests/program/deploy/`.
+`--deploy` takes one deck of one device.
+
+**The patterns** (`kpu-csp-gen --help` has each one's shape and options):
+
+| `--algo` | Pattern | What moves |
+|---|---|---|
+| `matmul` | P1 | an edge-streamed systolic GEMM: A east, B south, C north, one hop at a time |
+| `box3x3` | P2 | a 3×3 box filter with a halo exchange between neighbours |
+| `rowsum` | P3 | row sums chained west along each mesh row and broadcast back east |
+| `gather` | P4 | rows gathered by an index at the DMA, the mesh moving only the tiles, scattered back |
+| `broadcast` | P5 | a vector to every node |
+| `add` | P6 | Z = X + Y, both operands streamed into every node |
+| `transpose` | P7 | Y = Xᵀ, each tile routed along its row to the diagonal and down its column |
+| `chained` | P8 | E = (A·B)·D, the intermediate held in L2 |
+| `append` | P9 | a KV-cache decode, a head per node |
+
+**The run directory:**
+
+| File | What it is | Read by |
+|---|---|---|
+| `run.json` | the command, build, device, status, result and the artifacts' names (kind `dmm`) | the debug server, `check_run_dir.py` |
+| `summary.txt` | what `kpu-run` printed | you |
+| `structure.json` | the structure record: the machine's block tree (every component and link is a block), the floorplan's rects, and its networks, each link naming the links that carry it | the Machine view, the floorplan viewer, the domain-flow debugger |
+| `xue/` | the XUE series: each component's and link's counts (cycles, arrivals, completions, busy, idle, stalls by cause, occupancy) per 1 ns bin, an LOD pyramid of them, and each component's state runs | the Machine view |
+| `dflow/` | the `.dflow` version 7 record: the program's text, its actions in L-B's order (the steps), and the machine's transactions (DMA, MESH, BLOCK_MOVE, STREAM, VECTOR, COMBINE, DRAIN), each joined to its step, on its block's lane, in picoseconds | the Machine view, the domain-flow debugger, `dflow_check.py` |
+
+## 2. Check
+
+Check before you look: a check that fails names what to look at.
+
+```bash
+python3 tools/kpu-run/check_run_dir.py runs/p4 --status ok
+python3 tools/trace/dflow_check.py runs/p4/dflow --structure runs/p4/structure.json
+python3 tools/trace/structure_check.py runs/p4/structure.json
+```
+
+- **`check_run_dir.py`**: `run.json` says what ran and how it ended, and every artifact it names is there.
+- **`dflow_check.py`**: the transaction record's invariants. Every event joins a step it can carry out,
+  and every span lies inside its parent. With `--structure` (E6), every lane is a block of the run, and
+  every event is a kind that block can run.
+- **`structure_check.py`**: the block tree and the networks. S4 includes each network link's carriers,
+  which must be link blocks.
+
+Each exits 0 when everything holds, 1 on a violation, and 2 when it cannot read its input.
+
+## 3. Serve
+
+The machine that ran the simulation usually has no browser. The debug server lists every run and record
+under a root and serves them, with the views, on loopback:
+
+```bash
+python3 tools/debug-server/kpu_debug_server.py --root runs
+```
+
+On the laptop, run `ssh -N -L 8080:localhost:8080 <server>` and open `http://localhost:8080`.
+
+The index lists each run with its status and device, and links what opens it:
+
+| What | Opens in |
+|---|---|
+| a machine run (it has `structure.json` and `xue/`) | **the Machine view**, `[machine view]` on its row |
+| its `structure` artifact | **the floorplan viewer** |
+| its `dflow` artifact, and any `.dflow` bundle (versions 1 to 7) | **the domain-flow debugger** |
+| an `.mflow` record | the memory-side debugger and the four DRAM views (see the companion guide) |
+
+The index updates as runs appear, change or go. A view open on a run that is rewritten shows a bar
+offering to reload it.
+
+## 4. View
+
+### The Machine view: the machine's hierarchy in time
+
+`/view/machine/index.html?run=<run>`. Everything is read from the server's windows of the run, so a run of
+a million cycles draws as fast as a short one.
+
+- **The XUE map** (top). The die as the floorplan viewer draws it.
+  - Each block is coloured by a statistic over the window shown: U (busy share), X (completions per
+    cycle), N (occupancy per cycle), or one stall cause's share.
+  - The mesh, credit network and periphery ring are drawn over the blocks, each link shaded and thickened
+    by the U of the links that carry it.
+  - Zoom with the wheel or + and −, drag to pan, and click a block to select it.
+  - Above the map, the time brush shows the whole run. Drag across it to choose the window.
+- **The hierarchy timeline.** Rows are the block tree, either by place (die › cluster › L3 tile and
+  compute tile › movers, ports, L2, Streamer …) or by layer (DMA engines, L3 tiles, BlockMovers, L2,
+  Streamers, PE arrays, Combiners, side by side).
+  - A folded row is its subtree rolled up: the strip's height is U, and the colour above it is the
+    dominant stall cause.
+  - An open block's own resources get a row of their own, so nothing is counted twice.
+  - In a narrow enough window, a leaf row shows its state runs (busy, stalled by cause, idle) and its
+    transactions.
+  - There is one ruler per clock domain (dram, mc, kpu, l2), because a cycle means something different in
+    each.
+  - Drag to pan, ctrl or cmd and the wheel to zoom, click a label to fold, click a row to select it.
+- **The resource card** (right). For the selected row over the window:
+  - X, U, S, N and R, computed from counts, so the operational laws hold for any window and any subtree;
+  - busy, each stall cause and idle as shares;
+  - the latency histogram of its transactions;
+  - its children, sortable by any column. Clicking a child selects it: that is how you drill down.
+- **The flow lens.** Click a transaction. Its story lights up and everything else dims, in the timeline
+  and on the map, where its path is drawn across the blocks:
+  - its parent and children;
+  - the other transactions of its program step;
+  - its tile's other transactions, layer by layer.
+
+  The lens panel steps along the story (`[` and `]`), zooming to each step.
+  `?run=<run>&event=<id>` opens the lens on a transaction directly.
+- **Two runs of one program.** `?run=<A>&with=<B>`, or **Compare with** above the map.
+  - The map colours each block and link by B less A over the whole runs.
+  - The card adds the row's laws in both runs, a histogram of each joined transaction's latency
+    difference, the mean latency by kind, and the transactions only one run has.
+  - Transactions join by identity (kind, program step, tile, row, beat), not by where they ran.
+  - Use it for before and after a change: run the same `.dcsp` on the same deck into two run directories,
+    one per build.
+
+### The floorplan viewer: the die
+
+`/view/floorplan/index.html?structure=<url>`. The structure record's die, its blocks by kind, and each
+network as a layer with show/hide and opacity. It also shows the die's area breakdown, a block
+inspector, and **Compare with…** for a second record. It reads the model's records and, converted, the
+RTL generator's (`tools/trace/structure_from_floorplan.py`).
+
+### The domain-flow debugger: the program, step by step
+
+`/view/domainflow/index.html?bundle=<url>`. One step is one action of the program, in L-B's order.
+
+**A level-2 record** (a machine run's `dflow/`):
+- **The program:** the `dcsp` text, with the step's line lit and the lines of steps already taken
+  greyed. Click a line to go to its action's step.
+- **The machine:** the die, with the blocks that carry out the step lit. A transaction on a block the
+  floorplan does not place (a Streamer, a Combiner) lights its compute tile.
+- **Residency after the step:** every L3 and L2 slot that holds a tile, with the reads left before it is
+  freed (`held` for a `reads 0` slot). It is read from the program's own text in L-B's order: each action
+  names the slot it writes, the reads that release it, and the slots it reads. A place where the program
+  and the record disagree is listed in red.
+- **Its transactions:** each with its lane, its start and end in ns, and a link to the Machine view's
+  flow lens on it.
+- Step with the arrow keys, Home and End, or **run to next** an action of one kind.
+
+**A level-1 record** (`kpu-run --program p.csp --dflow run.dflow`, and `--dflow-lt1` and `--dflow-lca` at
+the timed levels) shows one tile program's channels, its L3 slots, L2 and fabric, with tile values. Its
+own README is `tools/visualization/domainflow/README.md`.
+
+## 5. Two ways in
+
+**Following one transaction: how the machine works.**
+1. Open the run in the domain-flow debugger and step to the action you care about. P4's step 6, for
+   example, is `push G[1,0] from l3[0]:2 to l3[1]:0`: the die lights `l3[0]/bm[1]`, and the residency
+   shows G[1,0] arriving in `l3[1]` slot 0.
+2. Click its transaction's **machine view** link. The flow lens shows G[1,0]'s whole story: the gather
+   that loaded it into `l3[0]` (DMA), the hop east (MESH), the feed into `l2[1]` (BLOCK_MOVE), and the
+   vector add that reads it (VECTOR). The add's result is another tile, Z[1,0], with a story of its own:
+   click its drain to follow it back west to the scatter.
+
+**Finding where the time goes: drill down.**
+1. Open the run in the Machine view, with the map coloured by U over the whole run. The busy blocks stand
+   out, and so do the idle ones.
+2. Colour by a stall cause to see where that cause concentrates.
+3. Click a block. The card shows its X, U, S, N, R and stall shares; sort its children by U or a stall
+   column, and click the worst to go down a level.
+4. Narrow the window on the time brush to where the strip shows the trouble, until the rows show state
+   runs and transactions, and click a transaction to see what it waited for.
+
+## 6. When something is wrong
+
+Start with the simplest run that shows it: the 1×1 deck before the 2×2, one tile before many. Then find
+the first rung where the records diverge.
+
+1. **A tile differs from L-B's.** `kpu-run` names the slot or the stored tile (`l3[1]:0 should hold
+   G[1,0]`, `DRAM: stored Z[0,0] differs from L-B's`). Find the actions that wrote and read that slot in
+   the domain-flow debugger, then their transactions in the Machine view.
+2. **The run does not finish.** `kpu-run` reports how far it got (`did not finish: stopped at …`), and the
+   records up to that point are written. In the Machine view, the stalled rows show what each component
+   was waiting for. The domain-flow debugger's residency shows what each slot still held.
+3. **A check fails.** Its message names the event, step or block. `?run=<run>&event=<id>` opens the
+   Machine view's lens on an event.
+4. **It is slow but correct.** Use the drill-down above. To measure a change, compare the run before it
+   with the run after it.
+
+## 7. Not yet
+
+- **Tile values at level 2.** The domain-flow debugger shows residency but not values for a level-2
+  record. L-B's level-2 record with values is the plan's step 3.
+- **L-T1 for level-2 programs.** The two-run compare is the calibration view. L-T1 joins it when it runs
+  level-2 programs; that work is frozen for now.
+- **Cause edges.** The `.dflow` record carries no credit or token causes yet, so the flow lens draws none.
