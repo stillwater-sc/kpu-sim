@@ -506,6 +506,25 @@ if(KPU_BUILD_TESTS)
             COMMAND ${CMAKE_COMMAND} -E create_symlink ${_alias}/dcsp_in/dflow/manifest.json ${_alias}/dcsp_in/structure.json)
         set_tests_properties(kpu_run_dcsp_bundle_link_setup PROPERTIES FIXTURES_SETUP alias_dirs DEPENDS kpu_run_alias_clean)
         set_tests_properties(kpu_run_dcsp_bundle_link PROPERTIES FIXTURES_SETUP alias_dirs DEPENDS kpu_run_dcsp_bundle_link_setup)
+        # #709: and one whose dflow is a link to a directory not made yet, with structure.json linked into
+        # it: the bundle and the file must resolve through the same dangling link.
+        add_test(NAME kpu_run_dcsp_dangling_bundle_setup COMMAND ${CMAKE_COMMAND} -E make_directory ${_alias}/dcsp_dangling)
+        add_test(NAME kpu_run_dcsp_dangling_bundle_link
+            COMMAND ${CMAKE_COMMAND} -E create_symlink ${_alias}/not_made_yet ${_alias}/dcsp_dangling/dflow)
+        add_test(NAME kpu_run_dcsp_dangling_bundle_file_link
+            COMMAND ${CMAKE_COMMAND} -E create_symlink ${_alias}/dcsp_dangling/dflow/manifest.json ${_alias}/dcsp_dangling/structure.json)
+        set_tests_properties(kpu_run_dcsp_dangling_bundle_setup PROPERTIES FIXTURES_SETUP alias_dirs DEPENDS kpu_run_alias_clean)
+        set_tests_properties(kpu_run_dcsp_dangling_bundle_link PROPERTIES FIXTURES_SETUP alias_dirs DEPENDS kpu_run_dcsp_dangling_bundle_setup)
+        set_tests_properties(kpu_run_dcsp_dangling_bundle_file_link PROPERTIES FIXTURES_SETUP alias_dirs DEPENDS kpu_run_dcsp_dangling_bundle_link)
+        add_test(NAME kpu_run_dcsp_artifact_inside_a_dangling_bundle
+            COMMAND ${CMAKE_COMMAND}
+                -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/vector_to_node3.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_2x2.json$<SEMICOLON>--run-dir$<SEMICOLON>${_alias}/dcsp_dangling
+                -DEXPECT_CODE=2
+                -DMUST_MATCH=structure.json.names.a.file.inside.its.dflow.bundle
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_dcsp_artifact_inside_a_dangling_bundle PROPERTIES FIXTURES_REQUIRED alias_dirs
+                             LABELS "program;driver;cycle;dmm")
         add_test(NAME kpu_run_dcsp_artifact_inside_a_bundle
             COMMAND ${CMAKE_COMMAND}
                 -DCMD=$<TARGET_FILE:run>
@@ -570,6 +589,53 @@ if(KPU_BUILD_TESTS)
         endforeach()
         set_tests_properties(kpu_run_system_artifacts_through_a_link kpu_run_compute_artifacts_through_a_link
                              PROPERTIES LABELS "program;driver;cycle;system" FIXTURES_REQUIRED alias_dirs)
+    else()
+        # On Windows, a directory junction (no privilege needed) as the alias: symlink_status
+        # does not call it a symlink, so resolved_path must resolve it otherwise (#709's local review).
+        add_test(NAME kpu_run_junction_clean COMMAND ${CMAKE_COMMAND} -E rm -rf ${CMAKE_CURRENT_BINARY_DIR}/runs/junction)
+        add_test(NAME kpu_run_junction_setup COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/runs/junction/logs)
+        # PowerShell's New-Item makes the junction: cmd's mklink, through CTest's quoting, refused its
+        # arguments ("The syntax of the command is incorrect").
+        add_test(NAME kpu_run_junction_link
+            COMMAND powershell -NoProfile -Command New-Item -ItemType Junction -Path '${CMAKE_CURRENT_BINARY_DIR}/runs/junction/latest' -Target '${CMAKE_CURRENT_BINARY_DIR}/runs/junction/logs')
+        set_tests_properties(kpu_run_junction_clean PROPERTIES FIXTURES_SETUP junction_dirs)
+        set_tests_properties(kpu_run_junction_setup PROPERTIES FIXTURES_SETUP junction_dirs DEPENDS kpu_run_junction_clean)
+        set_tests_properties(kpu_run_junction_link PROPERTIES FIXTURES_SETUP junction_dirs DEPENDS kpu_run_junction_setup)
+        add_test(NAME kpu_run_system_artifacts_through_a_junction
+            COMMAND ${CMAKE_COMMAND}
+                -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_32x32x32_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_s1.json$<SEMICOLON>--system$<SEMICOLON>--system-trace$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/junction/logs/t.json$<SEMICOLON>--system-counters$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/junction/latest/t.json
+                -DEXPECT_CODE=2
+                -DMUST_MATCH=name.the.same.file
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_system_artifacts_through_a_junction
+                             PROPERTIES LABELS "program;driver;cycle;system" FIXTURES_REQUIRED junction_dirs)
+        # And a relative directory symlink below a junction to a deeper directory (#711's review): latest ->
+        # data\deep, and data\deep\up -> ..\out, so latest\up\t.json is data\out\t.json on disk; applied to
+        # the unexpanded junction, the target would give junction2\out\t.json. A symbolic link needs the
+        # privilege GitHub's Windows runners have.
+        set(_j2 ${CMAKE_CURRENT_BINARY_DIR}/runs/junction2)
+        add_test(NAME kpu_run_junction2_clean COMMAND ${CMAKE_COMMAND} -E rm -rf ${_j2})
+        add_test(NAME kpu_run_junction2_dirs COMMAND ${CMAKE_COMMAND} -E make_directory ${_j2}/data/deep ${_j2}/data/out)
+        add_test(NAME kpu_run_junction2_link
+            COMMAND powershell -NoProfile -Command New-Item -ItemType Junction -Path '${_j2}/latest' -Target '${_j2}/data/deep')
+        add_test(NAME kpu_run_junction2_relative_link COMMAND ${CMAKE_COMMAND} -E create_symlink ../out ${_j2}/data/deep/up)
+        set_tests_properties(kpu_run_junction2_clean PROPERTIES FIXTURES_SETUP junction2_dirs)
+        set_tests_properties(kpu_run_junction2_dirs PROPERTIES FIXTURES_SETUP junction2_dirs DEPENDS kpu_run_junction2_clean)
+        set_tests_properties(kpu_run_junction2_link PROPERTIES FIXTURES_SETUP junction2_dirs DEPENDS kpu_run_junction2_dirs)
+        # From the link's own directory: create_symlink checks a relative target from where it runs, and
+        # from the build directory ../out names no directory, so it would make a file link (#711's review).
+        set_tests_properties(kpu_run_junction2_relative_link PROPERTIES FIXTURES_SETUP junction2_dirs DEPENDS kpu_run_junction2_link
+                             WORKING_DIRECTORY ${_j2}/data/deep)
+        add_test(NAME kpu_run_system_artifacts_through_a_junction_and_a_relative_link
+            COMMAND ${CMAKE_COMMAND}
+                -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_32x32x32_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_s1.json$<SEMICOLON>--system$<SEMICOLON>--system-trace$<SEMICOLON>${_j2}/data/out/t.json$<SEMICOLON>--system-counters$<SEMICOLON>${_j2}/latest/up/t.json
+                -DEXPECT_CODE=2
+                -DMUST_MATCH=name.the.same.file
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_system_artifacts_through_a_junction_and_a_relative_link
+                             PROPERTIES LABELS "program;driver;cycle;system" FIXTURES_REQUIRED junction2_dirs)
     endif()
 
     # A level with no interpreter must be refused, NOT silently substituted -- and the
