@@ -79,7 +79,7 @@ void write_run(const std::string& name, const MachineRecords& m) {
         std::ofstream(dir + "/run.json")
             << R"({"format": "kpu-run", "version": 1, "kind": "dmm", "status": "ok", "device": "kpu_dmm_2x2", )"
             << R"("started": "2026-11-30T00:00:00Z", "seconds": null, "build": null, "git": null, "program": ")" << name
-            << R"(", "artifacts": {"structure": "structure.json", "xue": "xue", "dflow": "dflow"}})" << "\n";
+            << R"(", "artifacts": {"structure": "structure.json", "xue": "xue", "dflow": "dflow", "lb_dflow": "lb.dflow"}})" << "\n";
     }   // closed before the reads below, and before a later run's remove_all (Windows)
     const rec::DflowLevel2Record b = rec::read_dflow_level2(dir + "/dflow");
     CHECK(b.events.size() == r.events.size());

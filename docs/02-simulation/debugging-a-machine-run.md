@@ -84,6 +84,7 @@ dcsp gather on dmm2x2 (4 nodes, 10 processes, 14 actions)
 | `structure.json` | the structure record: the machine's block tree (every component and link is a block), the floorplan's rects, and its networks, each link naming the links that carry it | the Machine view, the floorplan viewer, the domain-flow debugger |
 | `xue/` | the XUE series: each component's and link's counts (cycles, arrivals, completions, busy, idle, stalls by cause, occupancy) per 1 ns bin, an LOD pyramid of them, and each component's state runs | the Machine view |
 | `dflow/` | the `.dflow` version 7 record: the program's text, its actions in L-B's order (the steps), and the machine's transactions (DMA, MESH, BLOCK_MOVE, STREAM, VECTOR, COMBINE, DRAIN), each joined to its step, on its block's lane, in picoseconds | the Machine view, the domain-flow debugger, `dflow_check.py` |
+| `lb.dflow/` | L-B's own record of the run: the same steps, and every tile's values, where each step left it and finally in DRAM | the domain-flow debugger, `dflow_check.py` |
 
 ## 2. Check
 
@@ -195,6 +196,9 @@ RTL generator's (`tools/trace/structure_from_floorplan.py`).
   and the record disagree is listed in red.
 - **Its transactions:** each with its lane, its start and end in ns, and a link to the Machine view's
   flow lens on it.
+- **The tile's values:** a heatmap of the step's tile where the step left it (hover an element to read
+  it), or its final value in DRAM. They come from L-B's record. Viewing the machine run's `dflow/`, the
+  debugger takes them from `lb.dflow/` beside it, whose steps are the same.
 - Step with the arrow keys, Home and End, or **run to next** an action of one kind.
 
 **A level-1 record** (`kpu-run --program p.csp --dflow run.dflow`, and `--dflow-lt1` and `--dflow-lca` at
@@ -239,8 +243,6 @@ the first rung where the records diverge.
 
 ## 7. Not yet
 
-- **Tile values at level 2.** The domain-flow debugger shows residency but not values for a level-2
-  record. L-B's level-2 record with values is the plan's step 3.
 - **L-T1 for level-2 programs.** The two-run compare is the calibration view. L-T1 joins it when it runs
   level-2 programs; that work is frozen for now.
 - **Cause edges.** The `.dflow` record carries no credit or token causes yet, so the flow lens draws none.

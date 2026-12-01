@@ -131,6 +131,37 @@ const R = { n: 3, slots: D.lines.map(l => L.slotsOf(l)), steps: { tile: [0, 0, 0
         self.assertEqual(rows[("l3", 0)], [{"slot": 0, "tile": "B[0,0]", "left": 0, "held": True, "since": 0}])
         self.assertEqual(got[1], [])
 
+    def test_elements_decode_in_their_number_system(self):
+        got = node(out("[L.decode(new Uint8Array([0xFF]), 0, 'int8'), L.decode(new Uint8Array([0xFE, 0xFF, 0xFF, 0xFF]), 0, 'int32'),"
+                       " L.decode(new Uint8Array([0, 0, 0xC0, 0x3F]), 0, 'fp32'), L.decode(new Uint8Array([0, 0]), 0, 'fp16')]"))
+        self.assertEqual(got, [-1, -2, 1.5, None])   # a system this reader does not decode: null, never a guess
+
+    def test_a_step_shows_its_tile_where_it_left_it_or_the_latest_before(self):
+        # Steps 0 and 2 leave tile 0 somewhere; step 1 leaves nothing (a push into a DMA engine); step 3 is
+        # past the cap. Each snapshot's bytes are one int8.
+        src = """
+const snap = (step, first) => ({ step, tile: 0, rows: 1, cols: 1, layer: 1, node: 0, slot: 0, first, type: 'int8' });
+const V = { bytes: new Uint8Array([5, 7, 9]), cutAt: 3, byStep: new Map([[0, snap(0, 0)], [2, snap(2, 1)]]),
+            finals: new Map([[0, snap(null, 2)]]), byTile: new Map([[0, [snap(0, 0), snap(2, 1)]]]) };
+const R = { n: 4, values: V, steps: { tile: [0, 0, 0, 0] } };
+""" + out("[0, 1, 2, 3].map(s => { const x = L.valueAt(R, s); return x && [x.step, L.elements(V, x).data[0]]; })"
+              ".concat([[L.finalOf(R, 0).step, L.elements(V, L.finalOf(R, 0)).data[0]]])")
+        got = node(src)
+        self.assertEqual(got, [[0, 5], [0, 5], [2, 7], [2, 7], [None, 9]])
+
+    def test_values_are_taken_from_another_record_only_when_its_steps_are_these(self):
+        src = """
+const mk = (kinds, tiles, values) => ({ n: kinds.length, level: 'X', steps: { kind: kinds, node: kinds.map(() => 0), tile: tiles },
+  tiles: { rows: 2, operand: [0, 0], ti: [0, 1], tj: [0, 0] }, operands: [{ name: 'A' }], values });
+const V = { snaps: [{ step: 0, tile: 1, rows: 1, cols: 1, first: 0, type: 'int8' }], byStep: new Map(), finals: new Map(), byTile: new Map(), bytes: new Uint8Array([3]) };
+const lb = mk([0, 2], [1, 1], V);
+// The same steps, its tiles interned the other way round: A[1,0] is tile 0 here.
+const ca = mk([0, 2], [0, 0], null); ca.tiles = { rows: 2, operand: [0, 0], ti: [1, 0], tj: [0, 0] };
+const other = mk([0, 3], [0, 0], null); other.tiles = ca.tiles;
+""" + out("[L.adoptValues(ca, lb), ca.values.byStep.get(0).tile, L.tileName(ca, ca.values.byStep.get(0).tile), L.adoptValues(other, lb), other.values]")
+        got = node(src)
+        self.assertEqual(got, [True, 0, "A[1,0]", False, None])
+
     def test_a_record_of_another_version_is_refused(self):
         got = node("try { L.parse({ 'manifest.json': JSON.stringify({ format: 'kpu-dflow', version: 6 }) }); "
                    + out("null") + " } catch (e) { " + out("e.message") + " }")
@@ -159,6 +190,23 @@ class RunTest(unittest.TestCase):
             self.assertEqual(set(st["lit"]), set(st["events"]), s)
             self.assertTrue(set(st["lit"]) <= lanes, s)
         self.assertEqual(got["steps"][-1]["held"], 0)          # P4 leaves nothing in L3 or L2
+
+    def test_the_machine_run_s_steps_show_l_b_s_values(self):
+        # Step 3b: the L-CA record carries no values; lb.dflow beside it does, and its steps are these.
+        lb = Path(RUN) / "lb.dflow"
+        if not (lb / "manifest.json").is_file():
+            self.skipTest("no lb.dflow beside the run's dflow")
+        got = node("const R = L.parse(bundle(D.d)), B = L.parse(bundle(D.lb));\n"
+                   "const took = L.adoptValues(R, B);\n" + out(
+            "{ took, n: R.n, same: Array.from({ length: R.n }, (_, s) => { const a = L.valueAt(R, s), b = L.valueAt(B, s);"
+            "  if (!a || !b) return a === b;"
+            "  const x = L.elements(R.values, a).data, y = L.elements(B.values, b).data;"
+            "  return L.tileName(R, a.tile) === L.tileName(B, b.tile) && a.step === b.step && x.length === y.length &&"
+            "         x.every((v, i) => Object.is(v, y[i])); }),"
+            "  shown: Array.from({ length: R.n }, (_, s) => !!L.valueAt(R, s)) }"), {"d": str(self.dflow), "lb": str(lb)})
+        self.assertTrue(got["took"])
+        self.assertEqual(got["same"], [True] * got["n"])
+        self.assertTrue(all(got["shown"]))   # every step shows a value: its own, or its tile's latest
 
     @unittest.skipIf(sync_playwright is None, "Playwright is not installed: the browser check is skipped")
     def test_the_page_shows_each_step_on_the_die(self):
@@ -190,6 +238,9 @@ class RunTest(unittest.TestCase):
                     page.fill("#l2scrub", str(s))
                     page.dispatch_event("#l2scrub", "input")
                     self.assertEqual(sorted(page.eval_on_selector_all("#l2die rect.blk.lit", "e => e.map(x => x.dataset.id)")), lit, s)
+                    if (run / "lb.dflow" / "manifest.json").is_file():   # step 3b: L-B's values beside it
+                        self.assertTrue(page.is_visible("#l2valbox"), s)
+                        self.assertTrue(page.is_visible("#l2heat"), s)
                     hrefs = page.eval_on_selector_all("#l2ev a", "e => e.map(x => x.getAttribute('href'))")
                     for h in hrefs:
                         self.assertRegex(h, r"^/view/machine/index\.html\?run=" + run.name + r"&event=\d+$")

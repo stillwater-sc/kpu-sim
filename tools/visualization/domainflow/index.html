@@ -372,6 +372,18 @@ footer ul { margin: 0; padding-left: 18px; }
       <dl class="kv" id="l2kv"></dl>
       <h2>Its transactions</h2>
       <div id="l2ev"></div>
+      <div id="l2valbox" hidden>
+        <div class="tilehead">
+          <h2 id="l2valtitle">Tile</h2>
+          <span class="seg" role="group" aria-label="Which value">
+            <button id="l2v-step" aria-pressed="true">at this step</button><button id="l2v-final" aria-pressed="false">final</button>
+          </span>
+        </div>
+        <p class="note" id="l2valnote"></p>
+        <canvas class="heat" id="l2heat" aria-label="The tile's values as a heatmap; hover to read an element"></canvas>
+        <div class="scale"><span id="l2sc-lo"></span><span class="bar" id="l2sc-bar"></span><span id="l2sc-hi"></span></div>
+        <div class="readout" id="l2readout"></div>
+      </div>
     </section>
   </div>
 </div>
@@ -1666,13 +1678,25 @@ globalThis.DflowCore = (() => {
   let servedBase = null;   // the served bundle's URL: a machine run's structure record is beside it
 
   // ---- level 2: a .dflow 7 record (level2.js; docs/plans/domain-flow-level2-and-machine-runs.md) ----
-  const L2 = { R: null, s: 0, rec: null, run: null, gen: 0 };
+  const L2 = { R: null, s: 0, rec: null, run: null, gen: 0, final: false, shown: null };
+  // A bundle's files from its URL (a directory, served): its manifest and every table it names.
+  async function fetchBundle(base) {
+    const get = async (n, text) => {
+      const r = await fetch(new URL(n, base).href, { cache: "no-store" });
+      if (!r.ok) throw new Error(n + ": HTTP " + r.status);
+      return text ? r.text() : r.arrayBuffer();
+    };
+    const files = { "manifest.json": await get("manifest.json", true) };
+    for (const t of Object.values(JSON.parse(files["manifest.json"]).tables || {}))
+      if (t && typeof t.file === "string" && /^[\w.-]+\.bin$/.test(t.file)) files[t.file] = await get(t.file);
+    return files;
+  }
   async function loadLevel2(files) {
     const LV = window.Level2, FP = window.Floorplan, gen = ++L2.gen, base = servedBase;
     let R2;
     try { R2 = LV.parse(files); } catch (e) { fail("Cannot read this level-2 record: " + e.message); return; }
     // This record's own machine context only: an earlier one's die and run never carry over.
-    L2.R = R2; L2.rec = null; L2.run = null; L2.s = 0;
+    L2.R = R2; L2.rec = null; L2.run = null; L2.s = 0; L2.final = false;
     // A level-1 record's notices and chips describe it, not this one.
     for (const id of ["cutnote", "refusal", "lbnote", "lt1chip"]) $(id).hidden = true;
     endLevel1();
@@ -1698,6 +1722,14 @@ globalThis.DflowCore = (() => {
         if (gen !== L2.gen) return;   // a newer record was loaded meanwhile: this structure is not its
         if (rec && FP && !FP.refuse(rec) && FP.placed(rec)) L2.rec = rec;
       } catch (e) { /* no die: the residency and the transactions still show */ }
+      // A timed level's record carries no values; L-B's, beside it (lb.dflow), does, and its steps are these.
+      if (!R.values) {
+        try {
+          const lb = LV.parse(await fetchBundle(new URL("lb.dflow/", dir)));
+          if (gen !== L2.gen) return;
+          LV.adoptValues(R, lb);
+        } catch (e) { /* no L-B record beside it: no values */ }
+      }
     }
     if (gen !== L2.gen) return;
     $("l2dienote").textContent = L2.rec ? "" : "No floorplan: open a machine run's .dflow from the debug server to see the die (its structure record is beside it).";
@@ -1753,7 +1785,66 @@ globalThis.DflowCore = (() => {
       "<tr><td>" + esc(e.kind) + '</td><td class="mono">' + esc((e.lane || "").split("/").slice(1).join("/")) + '</td><td class="num">' +
       ns(e.t0) + "–" + ns(e.t1) + "</td><td>" + link(e) + "</td></tr>").join("") + "</table>"
       : '<p class="note">No transaction carries this step out at this level (a level without events, or a push into a DMA engine, which its store\'s DMA carries).</p>';
+    drawL2Value();
   }
+  // The step's tile, where the step left it, or its final value in DRAM (L-B's values; dflow-v7-level2.md §2.7).
+  function drawL2Value() {
+    const R = L2.R, LV = window.Level2, box = $("l2valbox");
+    if (!R || !R.values) { box.hidden = true; return; }
+    box.hidden = false;
+    const t = R.steps.tile[L2.s];
+    const snap = L2.final ? LV.finalOf(R, t) : LV.valueAt(R, L2.s);
+    $("l2v-step").setAttribute("aria-pressed", String(!L2.final));
+    $("l2v-final").setAttribute("aria-pressed", String(L2.final));
+    const name = LV.tileName(R, snap ? snap.tile : t) || "—";
+    $("l2valtitle").textContent = "Tile " + name;
+    const canvas = $("l2heat");
+    if (!snap) {
+      L2.shown = null;
+      canvas.hidden = true;
+      const op = R.tiles && t !== 0xFFFFFFFF && t < R.tiles.rows ? R.operands[R.tiles.operand[t]] : null;
+      $("l2valnote").textContent = L2.final && op && op.io === "temp"
+        ? name + " is a temp operand: it lives only in the nodes, so it has no value in DRAM at the end."
+        : R.values.cutAt !== null && L2.s >= R.values.cutAt && !L2.final
+        ? "Not recorded: the record's byte cap stopped the step values at step " + R.values.cutAt + "; the finals are recorded."
+        : L2.final ? "No final value recorded for this tile." : "No value recorded for this tile at this step.";
+      $("l2sc-lo").textContent = $("l2sc-hi").textContent = $("l2readout").textContent = "";
+      return;
+    }
+    const E = LV.elements(R.values, snap), layers = R.m.layers || [];
+    const where = snap.step === null ? "its final value, in DRAM at the end"
+      : "after step " + snap.step + (snap.step !== L2.s ? " (this step leaves it nowhere new)" : "") + ", in " +
+        (layers[snap.layer] === "dram" ? "DRAM" : (layers[snap.layer] || "?") + "[" + snap.node + "]:" + snap.slot);
+    $("l2valnote").textContent = name + " " + E.rows + " x " + E.cols + " " + snap.type + ", " + where +
+      (R.valuesFrom && R.valuesFrom !== R.level ? " · values from " + R.valuesFrom + "'s record" : "");
+    canvas.hidden = false;
+    const cell = Math.max(4, Math.min(16, Math.floor(260 / Math.max(E.rows, E.cols))));
+    canvas.width = E.cols * cell; canvas.height = E.rows * cell;
+    canvas.style.width = canvas.width + "px"; canvas.style.height = canvas.height + "px";
+    const g = canvas.getContext("2d"), span = E.max - E.min || 1;
+    for (let r = 0; r < E.rows; r++)
+      for (let c = 0; c < E.cols; c++) {
+        const v = E.data[r * E.cols + c];
+        if (Number.isNaN(v)) { g.fillStyle = "#999"; g.fillRect(c * cell, r * cell, cell, cell); continue; }
+        const k = (v - E.min) / span, light = Math.round(96 - 66 * k);
+        g.fillStyle = "hsl(212, 70%, " + light + "%)";
+        g.fillRect(c * cell, r * cell, cell, cell);
+      }
+    $("l2sc-lo").textContent = String(E.min);
+    $("l2sc-hi").textContent = String(E.max);
+    $("l2sc-bar").style.background = "linear-gradient(90deg, hsl(212,70%,96%), hsl(212,70%,30%))";
+    L2.shown = { E, cell };
+    $("l2readout").textContent = "";
+  }
+  $("l2v-step").onclick = () => { L2.final = false; drawL2Value(); };
+  $("l2v-final").onclick = () => { L2.final = true; drawL2Value(); };
+  $("l2heat").addEventListener("mousemove", e => {
+    const s = L2.shown;
+    if (!s) return;
+    const r = e.target.getBoundingClientRect(), c = Math.floor((e.clientX - r.left) / s.cell), row = Math.floor((e.clientY - r.top) / s.cell);
+    if (row < 0 || c < 0 || row >= s.E.rows || c >= s.E.cols) return;
+    $("l2readout").textContent = "[" + row + ", " + c + "] = " + s.E.data[row * s.E.cols + c];
+  });
   $("l2first").onclick = () => goL2(0);
   $("l2back").onclick = () => goL2(L2.s - 1);
   $("l2fwd").onclick = () => goL2(L2.s + 1);

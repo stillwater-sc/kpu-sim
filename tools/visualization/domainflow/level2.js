@@ -63,7 +63,109 @@ function parse(files) {
   for (const es of R.byStep) es.sort((x, y) => events.cycle[x] - events.cycle[y] || x - y);
   R.slots = [];
   for (let s = 0; s < R.n; s++) R.slots.push(slotsOf(R.lines[steps.line[s] - 1] || ""));
+  R.values = m.values ? readValues(m, files, R) : null;
   return R;
+}
+
+// ---- tile values (dflow-v7-level2.md §2.7; L-B's record, lb.dflow) ----
+const ELEMENT_BYTES = { int8: 1, int32: 4, fp32: 4, fp16: 2, bf16: 2, fp8_e4m3: 1, fp8_e5m2: 1 };
+
+// An element's value from its bytes: fp32 as a float, int8 and int32 sign-extended (the level-2 kernels'
+// number systems); another system, which this reader does not decode, as null.
+function decode(bytes, at, type) {
+  const v = new DataView(bytes.buffer, bytes.byteOffset + at);
+  if (type === "fp32") return v.getFloat32(0, true);
+  if (type === "int8") return v.getInt8(0);
+  if (type === "int32") return v.getInt32(0, true);
+  return null;
+}
+
+// The snapshots and their payload: { snaps: [{ step (null: final), tile, rows, cols, layer, node, slot,
+// first }], bytes, type(tile), cutAt, byStep (step -> snapshot), finals (tile -> snapshot), byTile }.
+function readValues(m, files, R) {
+  const T = m.tables;
+  const sn = table(T.snapshots, files[T.snapshots && T.snapshots.file],
+                   ["step", "first", "tile", "height", "width", "role", "layer", "node", "slot"]);
+  const el = table(T.elements, files[T.elements && T.elements.file], ["b"]);
+  const V = { snaps: [], bytes: el.b, cutAt: typeof m.values.cut_at === "number" ? m.values.cut_at : null,
+              byStep: new Map(), finals: new Map(), byTile: new Map() };
+  for (let k = 0; k < sn.rows; k++) {
+    if (sn.role[k] !== 0) continue;   // expected values: L-B writes none
+    const t = sn.tile[k];
+    const snap = { step: sn.step[k], tile: t, rows: sn.height[k], cols: sn.width[k], layer: sn.layer[k],
+                   node: sn.node[k] === NONE32 ? null : sn.node[k], slot: sn.slot[k] === NONE32 ? null : sn.slot[k], first: sn.first[k] };
+    const op = R.tiles && t < R.tiles.rows ? R.operands[R.tiles.operand[t]] : null;
+    snap.type = op ? op.element : null;
+    const w = ELEMENT_BYTES[snap.type];
+    if (!w || snap.first + snap.rows * snap.cols * w > el.b.length) throw new Error("snapshot " + k + " runs past elements.bin or has no element type");
+    V.snaps.push(snap);
+    if (snap.step === null) V.finals.set(t, snap);
+    else {
+      V.byStep.set(snap.step, snap);
+      if (!V.byTile.has(t)) V.byTile.set(t, []);
+      V.byTile.get(t).push(snap);
+    }
+  }
+  return V;
+}
+
+// A snapshot's elements, row-major: { rows, cols, data (Float64Array; NaN for an element not decoded),
+// min, max }.
+function elements(V, snap) {
+  const w = ELEMENT_BYTES[snap.type], n = snap.rows * snap.cols, data = new Float64Array(n);
+  let min = Infinity, max = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const x = decode(V.bytes, snap.first + i * w, snap.type);
+    data[i] = x === null ? NaN : x;
+    if (x !== null && Number.isFinite(x)) { min = Math.min(min, x); max = Math.max(max, x); }
+  }
+  return { rows: snap.rows, cols: snap.cols, data, min: min === Infinity ? 0 : min, max: max === -Infinity ? 0 : max };
+}
+
+// The value step s shows: the snapshot of the tile where s left it; or, for a step that leaves none (a
+// push into a DMA engine, a scatter), its tile's latest snapshot before it; null when there is none
+// (past the cap, or no values).
+function valueAt(R, s) {
+  const V = R.values;
+  if (!V || s < 0 || s >= R.n) return null;
+  if (V.byStep.has(s)) return V.byStep.get(s);
+  const t = R.steps.tile[s];
+  const list = V.byTile.get(t) || [];
+  let best = null;
+  for (const snap of list) if (snap.step <= s && (!best || snap.step > best.step)) best = snap;
+  return best;
+}
+
+// A tile's final value, in DRAM at the end, or null.
+function finalOf(R, t) { return R.values ? R.values.finals.get(t) || null : null; }
+
+// Values from another record of the same program (L-B's lb.dflow beside an L-CA record, which carries
+// none): its snapshots, joined by step, when its steps are this record's (the same kinds, nodes and
+// tiles, in the same order). Returns whether they were taken.
+function adoptValues(R, other) {
+  if (!other.values || other.n !== R.n) return false;
+  for (let s = 0; s < R.n; s++)
+    if (other.steps.kind[s] !== R.steps.kind[s] || other.steps.node[s] !== R.steps.node[s] ||
+        tileName(other, other.steps.tile[s]) !== tileName(R, R.steps.tile[s])) return false;
+  // Tiles by name: the two records intern them in their own orders.
+  const remap = new Map();
+  for (let t = 0; R.tiles && t < R.tiles.rows; t++) remap.set(tileName(R, t), t);
+  const V = { ...other.values, snaps: [], byStep: new Map(), finals: new Map(), byTile: new Map() };
+  for (const snap of other.values.snaps) {
+    const t = remap.get(tileName(other, snap.tile));
+    if (t === undefined) continue;
+    const x = { ...snap, tile: t };
+    V.snaps.push(x);
+    if (x.step === null) V.finals.set(t, x);
+    else {
+      V.byStep.set(x.step, x);
+      if (!V.byTile.has(t)) V.byTile.set(t, []);
+      V.byTile.get(t).push(x);
+    }
+  }
+  R.values = V;
+  R.valuesFrom = other.level || "L-B";
+  return true;
 }
 
 // A tile's name, "G[1,0]", or null.
@@ -170,7 +272,8 @@ function nextOfKind(R, s, kind) {
   return -1;
 }
 
-const Level2 = { parse, table, tileName, slotsOf, residency, residencyRows, step, litBlocks, placedLit, nextOfKind };
+const Level2 = { parse, table, tileName, slotsOf, residency, residencyRows, step, litBlocks, placedLit, nextOfKind,
+                 decode, elements, valueAt, finalOf, adoptValues };
 if (typeof module !== "undefined" && module.exports) module.exports = Level2;
 else root.Level2 = Level2;
 })(typeof window !== "undefined" ? window : globalThis);
