@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Level-2 values in the domain-flow debugger** (`docs/plans/domain-flow-level2-and-machine-runs.md`, step 3).
+  - **L-B's record of a level-2 run** (#713): `lb.dflow/`, every tile's values where each step leaves it and
+    every operand's final value in DRAM. kpu-run writes it beside L-CA's `dflow/`. `dflow_level2_check.py` (E7)
+    checks its snapshots: their shapes, their tiles, and that every operand has a final value.
+  - **The value panel** (#714): the domain-flow debugger shows the tile a step writes as a heat map, with each
+    element's value. It shows a step's values or an operand's final ones. Opened from the server, it fetches
+    `lb.dflow/` beside `dflow/`. A run without L-B's record writes the rest, and no `lb.dflow/`.
+
 - **A headless run, opened in its views: machine runs from kpu-run, the Machine view, the floorplan and the
   domain-flow debugger** (the user's workflow, 2026-11-30; `docs/plans/debug-server-hierarchy-views.md`,
   `docs/plans/domain-flow-level2-and-machine-runs.md`).
@@ -692,6 +700,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The `.xue` record is sparse** (#717, fix 1 of #715): a resource that only idled through a bin gets no
+  row, and a clock table per level gives each domain's cycles per bin. The idle cycles of a bin with no row
+  come from that clock. The recorder checks the invariant this rests on, that every resource closes every
+  cycle of its domain. `.xue` is now version 2, and the debug server's windows read it. 07_matmul's `xue/`
+  goes from 611 MB to 39 MB. Narrower columns and on-demand levels remain under #715.
+- **kpu-run's run directory path** (#711, #709): links resolve in every component of the path, dangling or
+  not.
+- **kpu-run's summary** (#714): a passing run no longer prints "FAILED:".
+
 - **The debug views' review follow-ups.**
   - **The level-2 checker** (#682), from #676's review.
   - **The L-CA dflow writer** (#683): it pairs, addresses and joins by flow.
@@ -856,6 +873,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deleted, and are now listed as its dependents in #266.
 
 ### Documentation
+
+- **`docs/getting-started/`: eight small dcsp programs on a 4x4 DMM** (#716). The guide starts with a memory
+  image of matrices and a vector. It then moves one tile from DRAM to an L3, moves it and copies it over
+  the NoC, distributes a matrix, and transposes it. The last two steps are a matrix-vector product and a
+  matrix multiply. Each step writes L-B's and L-CA's records for the views. `check_answers.py` recomputes
+  the answers from L-B's record and checks where every tile ends.
+- **`docs/02-simulation/debugging-a-machine-run.md`** (#712): running a level-2 program on the DMM machine
+  and debugging it with the debug server.
 
 - **`docs/plans/cycle-based-kpu-prototype.md`: a bottom-up, cycle-based KPU prototype.** On 2026-11-24 the user redirected
   #401's work.
