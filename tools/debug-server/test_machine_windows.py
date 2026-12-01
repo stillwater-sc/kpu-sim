@@ -413,6 +413,11 @@ MALFORMED = {
                                          lambda m: m["levels"][0]["columns"][2].update(dtype=[])),
     "overlapping state runs": lambda d: patch_states(d, 0, to_ps=250),
     "a backward state run": lambda d: patch_states(d, 1, to_ps=150),
+    # #719's review: any width is read, but only states 0-2 and the five causes; and a row's counts fit its clock.
+    "a state of 3": lambda d: patch_states(d, 0, state=3),
+    "a cause of 5": lambda d: patch_states(d, 1, cause=5),
+    "a row busy past its clock": lambda d: patch_cells(d, lambda m: m["levels"][0], 0, busy=2),
+    "a row stalled past its clock": lambda d: patch_cells(d, lambda m: m["levels"][0], 4, stall0=1),
     "a run.json that is not JSON": lambda d: (d / "run.json").write_text("{"),
     "a run.json that is a list": lambda d: (d / "run.json").write_text("[]"),
     # #688's review: the recorded state span reaches the view, so it must be integers.
@@ -421,15 +426,20 @@ MALFORMED = {
 }
 
 
-def patch_states(d, row, **cols):
-    """Overwrite one state run's u64 cells in states.bin."""
-    t = json.loads((d / "xue" / "manifest.json").read_text())["states"]
+def patch_cells(d, table, row, **cols):
+    """Overwrite one row's cells of an xue table (`table(manifest)` picks it), each at its column's width."""
+    t = table(json.loads((d / "xue" / "manifest.json").read_text()))
     p = d / "xue" / t["file"]
     b = bytearray(p.read_bytes())
     for c in t["columns"]:
         if c["name"] in cols:
-            b[c["offset"] + row * 8: c["offset"] + (row + 1) * 8] = struct.pack("<Q", cols[c["name"]])
+            w = struct.calcsize(FMT[c["dtype"]])
+            b[c["offset"] + row * w: c["offset"] + (row + 1) * w] = struct.pack("<" + FMT[c["dtype"]], cols[c["name"]])
     p.write_bytes(bytes(b))
+
+
+def patch_states(d, row, **cols):
+    patch_cells(d, lambda m: m["states"], row, **cols)
 
 
 class MalformedTest(unittest.TestCase):

@@ -207,7 +207,7 @@ XueRecord read_xue(const std::string& dir) {
                     throw RecordError("record: " + dir + ": rows not sorted by (resource, bin)");   // counts() bisects them
                 // T: the domain's clock in the bin; idle: T less busy and the stalls (version 3 stores neither).
                 // Each count is checked against what the clock leaves, so no sum can wrap past the check.
-                r.cycles = rec.domain_cycles(k, rec.resources[r.resource].domain, r.bin, r.bin + 1);
+                r.cycles = rec.clock_at(k, rec.resources[r.resource].domain, r.bin);
                 std::uint64_t left = r.cycles;
                 const auto take = [&](std::uint64_t n, const char* what) {
                     if (n > left)

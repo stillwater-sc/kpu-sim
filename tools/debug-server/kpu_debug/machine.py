@@ -277,11 +277,25 @@ class MachineRun:
                 bins.append(b)
                 pre.append(pre[-1] + cols["cycles"][i])
             self.clocks.append(per)
+        # A row's counts within its bin's clock: busy and the stalls are cycles of it (the C++ reader's check),
+        # so idle, T less them, is never negative.
+        for k, L in enumerate(self.levels):
+            clk = self.clock_tables[k]
+            at = {(clk["domain"][i], clk["bin"][i]): clk["cycles"][i] for i in range(clk["_rows"])}
+            for i in range(L["_rows"]):
+                t = at.get((self.domain_of[L["resource"][i]], L["bin"][i]), 0)
+                used = L["busy"][i] + sum(L[s][i] for s in STALLS)
+                if used > t:
+                    raise Unreadable(f"{d} level {k}: row {i} is busy or stalled {used} cycles, past its domain's "
+                                     f"{t} in the bin")
         self.states = None
         if "states" in m:
             cols, n = read_table(d, m["states"], {"resource": "uint", "from_ps": "uint", "to_ps": "uint", "cycles": "uint",
                                                   "state": "uint", "cause": "uint"})
             self.states = self._index(cols, n, f"{d} states", key="from_ps")
+            for i in range(n):   # any width is read, but only the states and causes there are (the writer's rules)
+                if cols["state"][i] > 2 or cols["cause"][i] >= len(STALLS):
+                    raise Unreadable(f"{d} states: run {i} has state {cols['state'][i]}, cause {cols['cause'][i]}")
             # states_window bisects each resource's ends as well as its starts: its runs must tile time,
             # each forward and none overlapping the next (#685).
             for r, (lo, hi) in self.states["_span"].items():

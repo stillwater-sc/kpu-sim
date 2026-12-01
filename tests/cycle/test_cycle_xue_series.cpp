@@ -603,6 +603,25 @@ TEST_CASE("XUE record: a huge run's pyramid ends, and malformed bundles are refu
         CHECK_THROWS_WITH(rec::read_xue(dir + "_o"), ContainsSubstring("11 busy cycles, past the 10"));
         std::filesystem::remove_all(dir + "_o");
     }
+    // The last bin, 2^64 - 1: its clock is looked up exactly, not as [b, b + 1), which wraps (#719's review).
+    {
+        rec::XueRecord last = ok;
+        last.levels.assign(1, {});
+        last.clocks.assign(1, {{0, ~std::uint64_t{0}, 1}});
+        rec::XueRecord::Row row;
+        row.bin = ~std::uint64_t{0};
+        row.busy = 1;
+        last.levels[0].push_back(row);
+        std::filesystem::remove_all(dir + "_l");
+        rec::write_xue(last, dir + "_l");
+        const rec::XueRecord b = rec::read_xue(dir + "_l");
+        REQUIRE(b.levels.at(0).size() == 1);
+        CHECK(b.levels[0][0].cycles == 1);
+        CHECK(b.levels[0][0].idle == 0);
+        CHECK(b.clock_at(0, 0, ~std::uint64_t{0}) == 1);
+        CHECK(b.clock_at(0, 0, 0) == 0);
+        std::filesystem::remove_all(dir + "_l");
+    }
     // A manifest that is not an object, or whose format is not a string, is a RecordError too.
     std::filesystem::remove_all(dir);
     rec::write_xue(ok, dir);
