@@ -26,11 +26,16 @@ THE WINDOWS
                                     transactions joined by identity, each pair's times in both runs,
                                     and the transactions only one run has
 
-SPARSE ROWS (#715). A .xue record (version 3) has a row only where a resource did more than idle, and a
-clock table per level: each domain's cycles in each bin. Every resource closes every cycle of its
+SPARSE ROWS (#715). A .xue record (version 4) has a row only where a resource did more than idle, and a
+clock table: each domain's cycles in each bin. Every resource closes every cycle of its
 domain, so a window's T is its resources' domains' clocks summed, and idle is T less busy and the
 stalls; the other counts are the rows' sums. A bin with no row is idle for its clock's cycles. A row
 stores no T and no idle, and each column is at the narrowest unsigned width that holds it (u8 to u64).
+
+LEVELS ON DEMAND (#715). The record stores level 0 only. Level k's bin b sums level 0's bins
+[b * 2^k, (b + 1) * 2^k), its rows and its clocks, so level(k) builds it from level 0 the first time a
+window asks for it, and keeps it while the run is cached. Every bin is at most end_ps / bin_ps, the
+run's last, so the top level is one bin: the run's totals, which tree() reads.
 
 COUNTS, NEVER RATES. A rolled-up bin sums its resources' counts, so the operational laws (X = C/T,
 U = B/T, S = B/C, N = Q/T, R = Q/C) hold for any window and any subtree, computed by the view from
@@ -222,8 +227,8 @@ class MachineRun:
     def _xue(self, rel):
         d = self._artifact(rel, True)
         m = _manifest(d)
-        if m.get("format") != "kpu-xue" or m.get("version") != 3:
-            raise Unreadable(f"{d} is not a .xue version 3 record (an earlier version, before #715: run it again)")
+        if m.get("format") != "kpu-xue" or m.get("version") != 4:
+            raise Unreadable(f"{d} is not a .xue version 4 record (an earlier version, before #715: run it again)")
         self.bin_ps, self.end_ps = m.get("bin_ps"), m.get("end_ps")
         if type(self.bin_ps) is not int or self.bin_ps <= 0 or type(self.end_ps) is not int or self.end_ps < 0:
             raise Unreadable(f"{d}: bin_ps or end_ps malformed")
@@ -248,46 +253,42 @@ class MachineRun:
         for i, r in enumerate(self.resources):
             if r["block"] in self.block_at:
                 self.own[self.block_at[r["block"]]].append(i)
-        levels = m.get("levels")
-        if not isinstance(levels, list) or not levels:
-            raise Unreadable(f"{d}: no levels")
+        # Level 0, as stored: its rows and its clocks. The coarser levels are built from them on demand.
+        last = self.end_ps // self.bin_ps   # the run's last bin: the top level's one
+        self.n_levels = last.bit_length() + 1
         want = {"resource": "uint", "bin": "uint", "occupancy_end": "uint", **{c: "uint" for c in ROW_COUNTS}}
-        self.levels = []
-        for k, t in enumerate(levels):
-            cols, n = read_table(d, t, want)
-            self.levels.append(self._index(cols, n, f"{d} level {k}"))
-        # Each level's clocks: per domain, its bins and their cycles' prefix sums, for any window's T.
-        clocks = m.get("clocks")
-        if not isinstance(clocks, list) or len(clocks) != len(levels):
-            raise Unreadable(f"{d}: clocks malformed, or not one table per level")
+        cols, n = read_table(d, m.get("rows"), want)
+        L0 = self._index(cols, n, f"{d} rows", strict=True)
+        for i in range(n):
+            if cols["bin"][i] > last:
+                raise Unreadable(f"{d} rows: row {i} in bin {cols['bin'][i]}, past the run's last, {last}")
+        # The clocks: per domain, its bins and their cycles' prefix sums, for any window's T.
         self.domain_of = [r["domain"] for r in self.resources]
-        self.clocks, self.clock_tables = [], []   # the index; and the tables as read, for the tests
-        for k, t in enumerate(clocks):
-            cols, n = read_table(d, t, {"domain": "uint", "bin": "uint", "cycles": "uint"})
-            cols["_rows"] = n
-            self.clock_tables.append(cols)
-            per = {}
-            for i in range(n):
-                dom, b = cols["domain"][i], cols["bin"][i]
-                if dom >= len(domains):
-                    raise Unreadable(f"{d} clocks {k}: row {i} of domain {dom}, past the {len(domains)} domains")
-                if i and (cols["domain"][i - 1], cols["bin"][i - 1]) >= (dom, b):
-                    raise Unreadable(f"{d} clocks {k}: rows not sorted by (domain, bin)")
-                bins, pre = per.setdefault(dom, ([], [0]))
-                bins.append(b)
-                pre.append(pre[-1] + cols["cycles"][i])
-            self.clocks.append(per)
+        clk, n = read_table(d, m.get("clocks"), {"domain": "uint", "bin": "uint", "cycles": "uint"})
+        clk["_rows"] = n
+        self.clock_tables = [clk]   # the table as read, for the tests
+        per = {}
+        for i in range(n):
+            dom, b = clk["domain"][i], clk["bin"][i]
+            if dom >= len(domains):
+                raise Unreadable(f"{d} clocks: row {i} of domain {dom}, past the {len(domains)} domains")
+            if i and (clk["domain"][i - 1], clk["bin"][i - 1]) >= (dom, b):
+                raise Unreadable(f"{d} clocks: rows not sorted by (domain, bin)")
+            if b > last:
+                raise Unreadable(f"{d} clocks: row {i} in bin {b}, past the run's last, {last}")
+            bins, pre = per.setdefault(dom, ([], [0]))
+            bins.append(b)
+            pre.append(pre[-1] + clk["cycles"][i])
         # A row's counts within its bin's clock: busy and the stalls are cycles of it (the C++ reader's check),
-        # so idle, T less them, is never negative.
-        for k, L in enumerate(self.levels):
-            clk = self.clock_tables[k]
-            at = {(clk["domain"][i], clk["bin"][i]): clk["cycles"][i] for i in range(clk["_rows"])}
-            for i in range(L["_rows"]):
-                t = at.get((self.domain_of[L["resource"][i]], L["bin"][i]), 0)
-                used = L["busy"][i] + sum(L[s][i] for s in STALLS)
-                if used > t:
-                    raise Unreadable(f"{d} level {k}: row {i} is busy or stalled {used} cycles, past its domain's "
-                                     f"{t} in the bin")
+        # so idle, T less them, is never negative, at level 0 and so at every level, whose rows sum level 0's.
+        at = {(clk["domain"][i], clk["bin"][i]): clk["cycles"][i] for i in range(n)}
+        for i in range(L0["_rows"]):
+            t = at.get((self.domain_of[L0["resource"][i]], L0["bin"][i]), 0)
+            used = L0["busy"][i] + sum(L0[s][i] for s in STALLS)
+            if used > t:
+                raise Unreadable(f"{d} rows: row {i} is busy or stalled {used} cycles, past its domain's {t} in the bin")
+        self._levels, self._clocks = {0: L0}, {0: per}   # level k -> its rows, its clocks; built on demand
+        self._building = threading.Lock()
         self.states = None
         if "states" in m:
             cols, n = read_table(d, m["states"], {"resource": "uint", "from_ps": "uint", "to_ps": "uint", "cycles": "uint",
@@ -307,22 +308,78 @@ class MachineRun:
                 raise Unreadable(f"{d}: states_from_ps and states_to_ps must be integers >= 0")
             self.states_recorded = rec
 
-    def _index(self, cols, n, what, key="bin"):
-        """Rows sorted by (resource, key), as the writer sorts them: each resource's [lo, hi)."""
+    def _index(self, cols, n, what, key="bin", strict=False):
+        """Rows sorted by (resource, key), as the writer sorts them: each resource's [lo, hi). `strict`: no two
+        rows share a key (a resource's bins: _coarsen would sum two rows of one bin past its clock; #722's review)."""
         res, k = cols["resource"], cols[key]
         span = {}
         for i in range(n):
             r = res[i]
             if r >= len(self.resources):
                 raise Unreadable(f"{what}: row {i} of resource {r}, past the {len(self.resources)} resources")
-            if i and (res[i - 1] > r or (res[i - 1] == r and k[i - 1] > k[i])):
-                raise Unreadable(f"{what}: rows not sorted by (resource, {key})")
+            if i and (res[i - 1] > r or (res[i - 1] == r and (k[i - 1] >= k[i] if strict else k[i - 1] > k[i]))):
+                raise Unreadable(f"{what}: rows not {'strictly ' if strict else ''}sorted by (resource, {key})")
             if r not in span:
                 span[r] = [i, i]
             span[r][1] = i + 1
         cols["_span"] = span
         cols["_rows"] = n
         return cols
+
+    def level(self, k):
+        """Level k's rows, indexed as _index does: built from level 0 the first time (LEVELS ON DEMAND)."""
+        L = self._levels.get(k)
+        if L is None:
+            with self._building:   # a view's windows come together: build each level once
+                L = self._levels.get(k)
+                if L is None:
+                    L = self._levels[k] = self._coarsen(k)
+        return L
+
+    def clock_index(self, k):
+        """Level k's clocks: per domain, its bins and their cycles' prefix sums."""
+        c = self._clocks.get(k)
+        if c is None:
+            with self._building:
+                c = self._clocks.get(k)
+                if c is None:
+                    c = {}
+                    for dom, (bins0, pre0) in self._clocks[0].items():
+                        bins, pre = [], [0]
+                        for i, b in enumerate(bins0):
+                            n = pre0[i + 1] - pre0[i]
+                            if bins and bins[-1] == b >> k:
+                                pre[-1] += n
+                            else:
+                                bins.append(b >> k)
+                                pre.append(pre[-1] + n)
+                        c[dom] = (bins, pre)
+                    self._clocks[k] = c
+        return c
+
+    def _coarsen(self, k):
+        """Level k from level 0: each resource's rows whose bins share b >> k, summed; occupancy_end the
+        last's. Level 0 is sorted by (resource, bin), so a level-k row's rows are adjacent."""
+        L0 = self._levels[0]
+        res, bins, end = L0["resource"], L0["bin"], L0["occupancy_end"]
+        out = {c: [] for c in ("resource", "bin", "occupancy_end") + ROW_COUNTS}   # lists: a sum may pass 64 bits
+        sums = [(L0[c], out[c]) for c in ROW_COUNTS]
+        rs, bs, ends = out["resource"], out["bin"], out["occupancy_end"]
+        prev = None
+        for i in range(L0["_rows"]):
+            key = (res[i], bins[i] >> k)
+            if key == prev:
+                for a, o in sums:
+                    o[-1] += a[i]
+                ends[-1] = end[i]
+            else:
+                prev = key
+                rs.append(key[0])
+                bs.append(key[1])
+                ends.append(end[i])
+                for a, o in sums:
+                    o.append(a[i])
+        return self._index(out, len(rs), f"level {k}")
 
     def _dflow(self, rel):
         self.dflow = None
@@ -415,7 +472,7 @@ class MachineRun:
 
     def _clock(self, level, dom, b0, b1):
         """Domain `dom`'s cycles in level `level`'s bins [b0, b1)."""
-        bins, pre = self.clocks[level].get(dom, ((), (0,)))
+        bins, pre = self.clock_index(level).get(dom, ((), (0,)))
         return pre[bisect.bisect_left(bins, b1)] - pre[bisect.bisect_left(bins, b0)]
 
     @staticmethod
@@ -426,7 +483,7 @@ class MachineRun:
     def _sum(self, level, rs, b0, b1):
         """The summed counts of resources `rs` in level `level`'s bins [b0, b1): the rows' sums, and T and
         idle from the clocks, so a bin with no row counts idle."""
-        L = self.levels[level]
+        L = self.level(level)
         tot = dict.fromkeys(COUNTS, 0)
         for r in rs:
             tot["cycles"] += self._clock(level, self.domain_of[r], b0, b1)
@@ -444,7 +501,7 @@ class MachineRun:
     def tree(self):
         """Every block, in the record's order, with its subtree's run totals (the pyramid's top
         level: one bin per resource, the run), components and links apart."""
-        top = len(self.levels) - 1
+        top = self.n_levels - 1
         out = []
         for i, b in enumerate(self.blocks):
             comps, links = self._resources(b["id"])
@@ -456,7 +513,7 @@ class MachineRun:
         rec = None
         if self.states is not None:
             rec = [self.states_recorded[0], self.states_recorded[1] or self.end_ps + 1]
-        return {"bin_ps": self.bin_ps, "end_ps": self.end_ps, "levels": len(self.levels), "stalls": self.stalls,
+        return {"bin_ps": self.bin_ps, "end_ps": self.end_ps, "levels": self.n_levels, "stalls": self.stalls,
                 "states_span": rec,
                 "domains": self.domains, "counts": list(COUNTS), "has_states": self.states is not None,
                 "has_events": self.dflow is not None, "roots": [self.blocks[i]["id"] for i in self.roots],
@@ -478,7 +535,7 @@ class MachineRun:
         t0, t1 = self.window(q)
         want = _int(q, "bins", 1000, lo=1, hi=MAX_BINS)
         level = 0
-        for k in range(len(self.levels) - 1, -1, -1):
+        for k in range(self.n_levels - 1, -1, -1):
             w = self.bin_ps << k
             if (t1 + w - 1) // w - t0 // w >= want:
                 level = k
@@ -495,7 +552,7 @@ class MachineRun:
                 "n_components": len(comps), "n_links": len(links)}
 
     def _series(self, level, rs, b0, b1):
-        L = self.levels[level]
+        L = self.level(level)
         out = {c: [0] * (b1 - b0) for c in COUNTS}
         for r in rs:
             span = L["_span"].get(r)
@@ -510,7 +567,7 @@ class MachineRun:
         # T: each domain's clock, once for each of its resources; idle: T less busy and the stalls.
         cyc = out["cycles"]
         for dom, n in collections.Counter(self.domain_of[r] for r in rs).items():
-            bins, pre = self.clocks[level].get(dom, ((), (0,)))
+            bins, pre = self.clock_index(level).get(dom, ((), (0,)))
             for i in range(bisect.bisect_left(bins, b0), bisect.bisect_left(bins, b1)):
                 cyc[bins[i] - b0] += n * (pre[i + 1] - pre[i])
         stalls = [out[s] for s in STALLS]
@@ -677,7 +734,7 @@ class MachineRun:
         t0, t1 = self.window(q)
         want = _int(q, "bins", 256, lo=1, hi=MAX_BINS)
         level = 0
-        for k in range(len(self.levels) - 1, -1, -1):
+        for k in range(self.n_levels - 1, -1, -1):
             w = self.bin_ps << k
             if (t1 + w - 1) // w - t0 // w >= want:
                 level = k
@@ -686,7 +743,7 @@ class MachineRun:
         b0, b1 = t0 // w, (t1 + w - 1) // w
         if b1 - b0 > MAX_BINS:
             raise BadQuery(f"the window needs {b1 - b0} bins at the finest level; narrow it")
-        L = self.levels[level]
+        L = self.level(level)
         clock = {dom: self._clock(level, dom, b0, b1) for dom in range(len(self.domains))}
         per = {}   # resource -> its counts over the window; every resource, a row or none (idle)
         for r in range(len(self.resources)):

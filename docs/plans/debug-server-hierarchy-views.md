@@ -160,16 +160,22 @@ struct XueBin {
 - **Rolling up:** a subtree's row sums its resources' counts. Its U is the summed busy over the
   summed cycles, and its stalls are the summed causes. So a cluster's strip says how busy its
   resources are together, and which cause dominates.
-- **The LOD pyramid:** bins of 2^k base bins, precomputed, so a million-cycle window draws from
-  about 1,000 values per row whatever the zoom (the tile-flow debugger's pyramid, on XUE).
+- **The LOD pyramid:** bins of 2^k base bins, so a million-cycle window draws from about 1,000
+  values per row whatever the zoom (the tile-flow debugger's pyramid, on XUE). Built by the reader
+  since #715 (version 4), not stored: see "Levels on demand" below.
 - **Sparse rows (#715):** a resource has a row only in a bin where it did more than idle, and a
-  per-level clock table holds each domain's cycles per bin. Every resource closes every cycle of its
+  clock table holds each domain's cycles per bin. Every resource closes every cycle of its
   domain, so a bin with no row is idle for its domain's cycles: T comes from the clock, and idle is T
   less busy and the stalls. Dense rows made a 0.7 µs 4x4 run's record 611 MB, 95% of it idle; sparse,
   it is 39 MB.
 - **Narrow columns (#715, version 3):** a row stores no T and no idle (the reader computes both from the
   clock), and every column is unsigned at the narrowest width that holds it in its table (u8, u16, u32
   or u64). A 1 ns bin's counts fit in a byte. The same run's record is 5.9 MB.
+- **Levels on demand (#715, version 4):** the record stores level 0 only, its rows and its clocks.
+  Every coarser level is a sum of level 0, so `read_xue` builds the pyramid as it reads, and the debug
+  server builds level k from level 0 the first time a window asks for it (0.1 s for the run above),
+  keeping it while the run is cached. Every bin is at most `end_ps / bin_ps`, so the top level is one
+  bin, the run's totals. The same run's record is 3.0 MB.
 - **Cost:** the simulator adds each component's counters into its current bin as it already
   counts them. With recording off, nothing changes (the I2 test: identical runs with and without
   it).
