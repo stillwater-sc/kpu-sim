@@ -5,7 +5,13 @@ This documentation is organized by software development categories for the KPU (
 ## Quick Start
 
 **New to the project?** Start with **[the onboarding guide](ONBOARDING.md)**: what the simulator
-is for, the ideas behind it, how the stack works, and a guided path through examples. Then read:
+is for, the ideas behind it, how the stack works, and a guided path through examples.
+
+**Coming back to the tools?** [Getting started: eight small programs on a 4 x 4 KPU](getting-started/README.md)
+goes from matrices in DRAM to a distributed matrix multiply, one idea per program. Each program is run
+at L-B and L-CA and opened in the debug views.
+
+Then read:
 
 1. [KPU Execution Model](01-architecture/kpu-execution-model.md) - **MUST READ** - Credit-based dataflow model
 2. [Simulation Fidelity Framework](02-simulation/fidelity-framework.md) - Multi-fidelity simulation design
