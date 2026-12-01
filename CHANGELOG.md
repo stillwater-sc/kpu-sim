@@ -704,7 +704,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   row, and a clock table per level gives each domain's cycles per bin. The idle cycles of a bin with no row
   come from that clock. The recorder checks the invariant this rests on, that every resource closes every
   cycle of its domain. `.xue` is now version 2, and the debug server's windows read it. 07_matmul's `xue/`
-  goes from 611 MB to 39 MB. Narrower columns and on-demand levels remain under #715.
+  goes from 611 MB to 39 MB.
+- **The `.xue` record's columns are narrow** (#719, fix 2 of #715): every column is unsigned at the
+  narrowest width that holds it in its table (`columnar::put_uint` and `read_uint`), and a level's rows
+  store no T and no idle, which the reader computes from the clocks. The readers refuse a row busy or
+  stalled past its bin's clock, and a state run's out-of-range state or cause. `.xue` is now version 3.
+  07_matmul's `xue/` is 5.9 MB. Coarser levels built on demand, and a `bin_ps` option, remain under #715.
 - **kpu-run's run directory path** (#711, #709): links resolve in every component of the path, dangling or
   not.
 - **kpu-run's summary** (#714): a passing run no longer prints "FAILED:".
@@ -879,6 +884,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the NoC, distributes a matrix, and transposes it. The last two steps are a matrix-vector product and a
   matrix multiply. Each step writes L-B's and L-CA's records for the views. `check_answers.py` recomputes
   the answers from L-B's record and checks where every tile ends.
+- **The getting-started guide explains program levels** (#720): a new section 1 says what a CSP program
+  is, how level 1 (`.csp`, the flat machine) and level 2 (`.dcsp`, the mesh of nodes) differ and what
+  each is for, and how the execution levels (L-B to L-CA) run them.
 - **`docs/02-simulation/debugging-a-machine-run.md`** (#712): running a level-2 program on the DMM machine
   and debugging it with the debug server.
 
