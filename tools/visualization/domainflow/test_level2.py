@@ -272,6 +272,9 @@ class SequenceTest(unittest.TestCase):
         if RUN is None:
             raise unittest.SkipTest("no machine run directory given")
         cls.tmp = Path(tempfile.mkdtemp(prefix="dflow-l2-seq-"))
+        # Removed after the class, and also when the setup fails (tearDownClass runs only after a setup
+        # that succeeded): each run's copy of the run directory left in /tmp filled the user's quota.
+        cls.addClassCleanup(shutil.rmtree, cls.tmp, ignore_errors=True)
         shutil.copytree(RUN, cls.tmp / "run")
         shutil.copytree(Path(RUN) / "dflow", cls.tmp / "bare.dflow")   # no structure record beside it
         if V6:
