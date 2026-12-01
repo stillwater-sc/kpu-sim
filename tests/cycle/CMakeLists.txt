@@ -172,7 +172,8 @@ set_tests_properties(test_cycle_machine_transactions PROPERTIES LABELS "cycle;dm
 
 # The debug views' XUE series (docs/plans/debug-server-hierarchy-views.md, step 2).
 add_executable(test_cycle_xue_series test_cycle_xue_series.cpp)
-target_link_libraries(test_cycle_xue_series PRIVATE Catch2::Catch2WithMain kpu_memory_components kpu_program)
+target_link_libraries(test_cycle_xue_series PRIVATE Catch2::Catch2WithMain kpu_memory_components kpu_program
+                      $<TARGET_NAME_IF_EXISTS:nlohmann_json::nlohmann_json>)
 target_include_directories(test_cycle_xue_series PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_compile_definitions(test_cycle_xue_series PRIVATE KPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 kpu_set_target_options(test_cycle_xue_series)

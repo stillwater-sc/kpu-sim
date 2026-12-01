@@ -32,7 +32,10 @@
 // the run bounded them (a long run's window; §8 Q4). Links have no state, so no runs.
 //
 // The container is columnar.hpp's: `manifest.json`, two tables per level, `level<k>.bin` and
-// `clocks<k>.bin`, and the runs' `states.bin`. Version 2: version 1 had no clocks and a row for every bin.
+// `clocks<k>.bin`, and the runs' `states.bin`. Version 3 (#715): every column is unsigned, at the
+// narrowest width that holds it in its table (u8, u16, u32 or u64), and a level's rows store no T and
+// no idle, which the reader computes from the clocks. Version 2 stored both, every column 64 bits wide;
+// version 1 had no clocks and a row for every bin.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -49,7 +52,7 @@
 
 namespace sw::kpu::program::record {
 
-inline constexpr std::uint32_t kXueVersion = 2;
+inline constexpr std::uint32_t kXueVersion = 3;
 inline constexpr std::size_t kXueStalls = 5;   // cycle::kStallCauses, in its order
 
 struct XueRecord {
@@ -105,6 +108,8 @@ struct XueRecord {
     void build_pyramid();
     // Domain d's cycles in level k's bins [b0, b1).
     [[nodiscard]] std::uint64_t domain_cycles(std::size_t k, std::uint32_t d, std::uint64_t b0, std::uint64_t b1) const;
+    // Domain d's cycles in level k's bin b, exactly: no [b, b + 1), which wraps at the last bin (#719's review).
+    [[nodiscard]] std::uint64_t clock_at(std::size_t k, std::uint32_t d, std::uint64_t b) const;
     // Resource r's counts over level k's bins [b0, b1), its absent bins counted idle: T and idle from its
     // domain's clock, the rest summed from its rows, and occupancy_end its last row's before b1 (0: none).
     // `bin` is b0.
@@ -120,6 +125,15 @@ inline std::uint64_t XueRecord::domain_cycles(std::size_t k, std::uint32_t d, st
     std::uint64_t n = 0;
     for (; it != c.end() && it->domain == d && it->bin < b1; ++it) n += it->cycles;
     return n;
+}
+
+inline std::uint64_t XueRecord::clock_at(std::size_t k, std::uint32_t d, std::uint64_t b) const {
+    if (k >= clocks.size()) throw std::out_of_range("XueRecord: no clocks at level " + std::to_string(k));
+    const std::vector<Clock>& c = clocks[k];
+    const auto it = std::lower_bound(c.begin(), c.end(), std::make_pair(d, b), [](const Clock& x, const auto& key) {
+        return x.domain != key.first ? x.domain < key.first : x.bin < key.second;
+    });
+    return it != c.end() && it->domain == d && it->bin == b ? it->cycles : 0;
 }
 
 inline XueRecord::Row XueRecord::counts(std::size_t k, std::uint32_t r, std::uint64_t b0, std::uint64_t b1) const {
@@ -198,7 +212,7 @@ inline void XueRecord::build_pyramid() {
         for (Row& n : next) {
             std::uint64_t stalled = 0;
             for (const std::uint64_t s : n.stalls) stalled += s;
-            n.cycles = domain_cycles(k, resources[n.resource].domain, n.bin, n.bin + 1);
+            n.cycles = clock_at(k, resources[n.resource].domain, n.bin);
             n.idle = n.cycles - n.busy - stalled;
         }
         levels.push_back(std::move(next));

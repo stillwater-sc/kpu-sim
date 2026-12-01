@@ -16,6 +16,7 @@
 #include <sw/kpu/cycle/system/run_distributed.hpp>
 #include <sw/kpu/program/csp/gen/distributed_elementwise.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
+#include <sw/kpu/program/record/columnar.hpp>
 #include <sw/kpu/program/record/tile_flow_record.hpp>
 
 #include <filesystem>
@@ -196,10 +197,53 @@ TEST_CASE("XUE series: the record round-trips, and a zero bin is refused", "[cyc
             CHECK((p.domain == q.domain && p.bin == q.bin && p.cycles == q.cycles));
         }
     }
+
+    // Version 3 (#715): a level stores no T and no idle, and each column is at its narrowest width.
+    nlohmann::json manifest;
+    {
+        std::ifstream in(dir + "/manifest.json");   // closed before the directory is removed (Windows)
+        manifest = nlohmann::json::parse(in);
+    }
+    std::map<std::string, std::string> dtype;
+    for (const auto& c : manifest.at("levels").at(0).at("columns")) dtype[c.at("name")] = c.at("dtype");
+    CHECK(dtype.count("cycles") == 0);
+    CHECK(dtype.count("idle") == 0);
+    CHECK(dtype.at("busy") == "u8");      // a 2 ns bin holds a few cycles
+    CHECK(dtype.at("stall4") == "u8");
+    CHECK(dtype.at("bin") != "u64");
     std::filesystem::remove_all(dir);
 
     Simulator sim;
     CHECK_THROWS_WITH(XueRecorder(sim, 0), ContainsSubstring("bins must be at least 1 ps"));
+}
+
+TEST_CASE("XUE record: an unsigned column takes the narrowest width that holds it, and reads back whole (#715)",
+          "[cycle][xue]") {
+    namespace col = rec::columnar;
+    const std::vector<std::pair<std::vector<std::uint64_t>, std::string>> cases = {
+        {{}, "u8"}, {{0, 255}, "u8"}, {{256}, "u16"}, {{0xFFFF}, "u16"}, {{0x10000, 3}, "u32"},
+        {{0xFFFFFFFFull}, "u32"}, {{0x100000000ull, 0}, "u64"}, {{~std::uint64_t{0}}, "u64"}};
+    const std::string dir = (std::filesystem::temp_directory_path() / "kpu_xue_uint").string();
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    for (const auto& [values, want] : cases) {
+        CAPTURE(want, values.size());
+        col::Table t;
+        t.file = "t.bin";
+        t.rows = values.size();
+        col::put_uint(t, "x", values);
+        CHECK(t.cols.at(0).dtype == want);
+        const auto entry = col::write_table(t, dir);
+        CHECK(col::read_uint(entry, col::slurp(dir + "/t.bin"), "x", values.size()) == values);
+    }
+    // A column of another type is refused, not reinterpreted.
+    col::Table t;
+    t.file = "f.bin";
+    t.rows = 1;
+    t.put("x", "f64", std::vector<double>{1.0});
+    const auto entry = col::write_table(t, dir);
+    CHECK_THROWS_WITH(col::read_uint(entry, col::slurp(dir + "/f.bin"), "x", 1), ContainsSubstring("not an unsigned integer"));
+    std::filesystem::remove_all(dir);
 }
 
 namespace {
@@ -530,8 +574,8 @@ TEST_CASE("XUE record: a huge run's pyramid ends, and malformed bundles are refu
     ok.clocks[0].push_back({0, 0, 1});
     with("\"clocks\": [", "\"clocks\": [], \"x\": [");
     CHECK_THROWS_WITH(rec::read_xue(dir), ContainsSubstring("0 clock levels for its"));
-    with("\"version\": 2", "\"version\": 1");
-    CHECK_THROWS_WITH(rec::read_xue(dir), ContainsSubstring("is .xue version 1"));
+    with("\"version\": 3", "\"version\": 2");
+    CHECK_THROWS_WITH(rec::read_xue(dir), ContainsSubstring("is .xue version 2"));
     rec::XueRecord badc = ok;
     badc.clocks[0][0].domain = 2;
     CHECK_THROWS_WITH(rec::write_xue(badc, dir + "_w"), ContainsSubstring("clock of domain 2, past the 1 domains"));
@@ -539,6 +583,45 @@ TEST_CASE("XUE record: a huge run's pyramid ends, and malformed bundles are refu
     badc.clocks.clear();
     CHECK_THROWS_WITH(rec::write_xue(badc, dir + "_w"), ContainsSubstring("0 clock levels for its"));
     ok.clocks[0].clear();
+    // A row busy or stalled past its domain's clock is refused, its counts checked one by one so a sum
+    // that wraps past 2^64 cannot pass (#715's review).
+    {
+        rec::XueRecord over = ok;
+        over.clocks[0].push_back({0, 0, 10});
+        rec::XueRecord::Row row;
+        row.resource = 0;
+        row.bin = 0;
+        row.stalls[0] = ~std::uint64_t{0};
+        row.stalls[1] = 2;
+        over.levels[0].push_back(row);
+        std::filesystem::remove_all(dir + "_o");
+        rec::write_xue(over, dir + "_o");
+        CHECK_THROWS_WITH(rec::read_xue(dir + "_o"), ContainsSubstring("stall0 cycles, past the 10"));
+        over.levels[0][0].stalls = {};
+        over.levels[0][0].busy = 11;
+        rec::write_xue(over, dir + "_o");
+        CHECK_THROWS_WITH(rec::read_xue(dir + "_o"), ContainsSubstring("11 busy cycles, past the 10"));
+        std::filesystem::remove_all(dir + "_o");
+    }
+    // The last bin, 2^64 - 1: its clock is looked up exactly, not as [b, b + 1), which wraps (#719's review).
+    {
+        rec::XueRecord last = ok;
+        last.levels.assign(1, {});
+        last.clocks.assign(1, {{0, ~std::uint64_t{0}, 1}});
+        rec::XueRecord::Row row;
+        row.bin = ~std::uint64_t{0};
+        row.busy = 1;
+        last.levels[0].push_back(row);
+        std::filesystem::remove_all(dir + "_l");
+        rec::write_xue(last, dir + "_l");
+        const rec::XueRecord b = rec::read_xue(dir + "_l");
+        REQUIRE(b.levels.at(0).size() == 1);
+        CHECK(b.levels[0][0].cycles == 1);
+        CHECK(b.levels[0][0].idle == 0);
+        CHECK(b.clock_at(0, 0, ~std::uint64_t{0}) == 1);
+        CHECK(b.clock_at(0, 0, 0) == 0);
+        std::filesystem::remove_all(dir + "_l");
+    }
     // A manifest that is not an object, or whose format is not a string, is a RecordError too.
     std::filesystem::remove_all(dir);
     rec::write_xue(ok, dir);

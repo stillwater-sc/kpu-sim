@@ -14,6 +14,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -100,6 +101,40 @@ std::vector<T> read_col(const json& table, const std::string& blob, const std::s
         std::vector<T> v(count);
         if (count) std::memcpy(v.data(), blob.data() + off, count * sizeof(T));
         return v;
+    }
+    throw RecordError("record: no column " + name);
+}
+
+// An unsigned column at the narrowest width that holds every value: u8, u16, u32 or u64 (#715). Each
+// table's column takes its own width, so a column of small counts costs a byte a row.
+inline void put_uint(Table& t, const std::string& col, const std::vector<std::uint64_t>& v) {
+    const std::uint64_t most = v.empty() ? 0 : *std::max_element(v.begin(), v.end());
+    const auto as = [&](auto zero, const char* dtype) {
+        std::vector<decltype(zero)> w(v.size());
+        for (std::size_t i = 0; i < v.size(); ++i) w[i] = static_cast<decltype(zero)>(v[i]);
+        t.put(col, dtype, w);
+    };
+    if (most <= 0xFFu) as(std::uint8_t{}, "u8");
+    else if (most <= 0xFFFFu) as(std::uint16_t{}, "u16");
+    else if (most <= 0xFFFFFFFFu) as(std::uint32_t{}, "u32");
+    else t.put(col, "u64", v);
+}
+
+// An unsigned column of any width (u8, u16, u32, u64), widened to 64 bits: put_uint's reader.
+inline std::vector<std::uint64_t> read_uint(const json& table, const std::string& blob, const std::string& name,
+                                            std::size_t count) {
+    for (const json& c : table.at("columns")) {
+        if (c.at("name").get<std::string>() != name) continue;
+        const std::string dtype = c.at("dtype").get<std::string>();
+        const auto widen = [&](auto zero) {
+            const auto narrow = read_col<decltype(zero)>(table, blob, name, dtype.c_str(), count);
+            return std::vector<std::uint64_t>(narrow.begin(), narrow.end());
+        };
+        if (dtype == "u8") return widen(std::uint8_t{});
+        if (dtype == "u16") return widen(std::uint16_t{});
+        if (dtype == "u32") return widen(std::uint32_t{});
+        if (dtype == "u64") return read_col<std::uint64_t>(table, blob, name, "u64", count);
+        throw RecordError("record: column " + name + " is " + dtype + ", not an unsigned integer");
     }
     throw RecordError("record: no column " + name);
 }

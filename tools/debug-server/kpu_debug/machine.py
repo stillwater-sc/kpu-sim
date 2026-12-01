@@ -26,10 +26,11 @@ THE WINDOWS
                                     transactions joined by identity, each pair's times in both runs,
                                     and the transactions only one run has
 
-SPARSE ROWS (#715). A .xue version 2 record has a row only where a resource did more than idle, and a
+SPARSE ROWS (#715). A .xue record (version 3) has a row only where a resource did more than idle, and a
 clock table per level: each domain's cycles in each bin. Every resource closes every cycle of its
 domain, so a window's T is its resources' domains' clocks summed, and idle is T less busy and the
-stalls; the other counts are the rows' sums. A bin with no row is idle for its clock's cycles.
+stalls; the other counts are the rows' sums. A bin with no row is idle for its clock's cycles. A row
+stores no T and no idle, and each column is at the narrowest unsigned width that holds it (u8 to u64).
 
 COUNTS, NEVER RATES. A rolled-up bin sums its resources' counts, so the operational laws (X = C/T,
 U = B/T, S = B/C, N = Q/T, R = Q/C) hold for any window and any subtree, computed by the view from
@@ -57,7 +58,8 @@ from pathlib import Path
 
 from . import core
 
-DTYPES = {"u8": ("B", 1), "u32": ("I", 4), "u64": ("Q", 8)}
+DTYPES = {"u8": ("B", 1), "u16": ("H", 2), "u32": ("I", 4), "u64": ("Q", 8)}
+UINTS = ("u8", "u16", "u32", "u64")   # read_table's "uint": any of them (.xue version 3 sizes each column)
 COUNTS = ("cycles", "arrivals", "completions", "busy", "idle", "stall0", "stall1", "stall2", "stall3", "stall4",
           "occupancy")
 ROW_COUNTS = tuple(c for c in COUNTS if c not in ("cycles", "idle"))   # summed from rows; T and idle from the clocks
@@ -121,7 +123,7 @@ def read_table(d, t, want):
             a.byteswap()
         out[c["name"]] = (c["dtype"], a)
     for col, dtype in want.items():
-        if col not in out or out[col][0] != dtype:
+        if col not in out or (out[col][0] not in UINTS if dtype == "uint" else out[col][0] != dtype):
             raise Unreadable(f"{p}: no column {col} of {dtype}")
     return {k: v[1] for k, v in out.items()}, rows
 
@@ -220,8 +222,8 @@ class MachineRun:
     def _xue(self, rel):
         d = self._artifact(rel, True)
         m = _manifest(d)
-        if m.get("format") != "kpu-xue" or m.get("version") != 2:
-            raise Unreadable(f"{d} is not a .xue version 2 record (version 1, before #715's sparse rows: run it again)")
+        if m.get("format") != "kpu-xue" or m.get("version") != 3:
+            raise Unreadable(f"{d} is not a .xue version 3 record (an earlier version, before #715: run it again)")
         self.bin_ps, self.end_ps = m.get("bin_ps"), m.get("end_ps")
         if type(self.bin_ps) is not int or self.bin_ps <= 0 or type(self.end_ps) is not int or self.end_ps < 0:
             raise Unreadable(f"{d}: bin_ps or end_ps malformed")
@@ -249,7 +251,7 @@ class MachineRun:
         levels = m.get("levels")
         if not isinstance(levels, list) or not levels:
             raise Unreadable(f"{d}: no levels")
-        want = {"resource": "u32", "bin": "u64", **{c: "u64" for c in COUNTS}}
+        want = {"resource": "uint", "bin": "uint", "occupancy_end": "uint", **{c: "uint" for c in ROW_COUNTS}}
         self.levels = []
         for k, t in enumerate(levels):
             cols, n = read_table(d, t, want)
@@ -261,7 +263,7 @@ class MachineRun:
         self.domain_of = [r["domain"] for r in self.resources]
         self.clocks, self.clock_tables = [], []   # the index; and the tables as read, for the tests
         for k, t in enumerate(clocks):
-            cols, n = read_table(d, t, {"domain": "u32", "bin": "u64", "cycles": "u64"})
+            cols, n = read_table(d, t, {"domain": "uint", "bin": "uint", "cycles": "uint"})
             cols["_rows"] = n
             self.clock_tables.append(cols)
             per = {}
@@ -275,11 +277,25 @@ class MachineRun:
                 bins.append(b)
                 pre.append(pre[-1] + cols["cycles"][i])
             self.clocks.append(per)
+        # A row's counts within its bin's clock: busy and the stalls are cycles of it (the C++ reader's check),
+        # so idle, T less them, is never negative.
+        for k, L in enumerate(self.levels):
+            clk = self.clock_tables[k]
+            at = {(clk["domain"][i], clk["bin"][i]): clk["cycles"][i] for i in range(clk["_rows"])}
+            for i in range(L["_rows"]):
+                t = at.get((self.domain_of[L["resource"][i]], L["bin"][i]), 0)
+                used = L["busy"][i] + sum(L[s][i] for s in STALLS)
+                if used > t:
+                    raise Unreadable(f"{d} level {k}: row {i} is busy or stalled {used} cycles, past its domain's "
+                                     f"{t} in the bin")
         self.states = None
         if "states" in m:
-            cols, n = read_table(d, m["states"], {"resource": "u32", "from_ps": "u64", "to_ps": "u64", "cycles": "u64",
-                                                  "state": "u8", "cause": "u8"})
+            cols, n = read_table(d, m["states"], {"resource": "uint", "from_ps": "uint", "to_ps": "uint", "cycles": "uint",
+                                                  "state": "uint", "cause": "uint"})
             self.states = self._index(cols, n, f"{d} states", key="from_ps")
+            for i in range(n):   # any width is read, but only the states and causes there are (the writer's rules)
+                if cols["state"][i] > 2 or cols["cause"][i] >= len(STALLS):
+                    raise Unreadable(f"{d} states: run {i} has state {cols['state'][i]}, cause {cols['cause'][i]}")
             # states_window bisects each resource's ends as well as its starts: its runs must tile time,
             # each forward and none overlapping the next (#685).
             for r, (lo, hi) in self.states["_span"].items():
