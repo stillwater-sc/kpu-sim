@@ -334,7 +334,8 @@ architecture:
 - **GEMM at L-CA is int8 x int8 into int32.** An fp32 GEMM runs at L-B only.
 - **No state carries from one program to the next.** Each program starts from DRAM, so step N repeats
   the steps before it.
-- **The `xue/` record is large.** It is hundreds of MB for a run under a microsecond.
+- **The `xue/` record is large.** It is hundreds of MB for a run under a microsecond, about 95% of it
+  idle rows ([#715](https://github.com/stillwater-sc/kpu-sim/issues/715)).
 
 ## 7. Where next
 
