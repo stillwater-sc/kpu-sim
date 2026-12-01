@@ -492,6 +492,7 @@ if(KPU_BUILD_TESTS)
                 -DARGS=--program$<SEMICOLON>${_gs}/${_p}.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_4x4.json$<SEMICOLON>--run-dir$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/getting_started/${_p}
                 -DEXPECT_CODE=0
                 -DMUST_MATCH=on.dmm4x4.*every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B.s
+                -DMUST_NOT_MATCH=FAILED|is.not.written
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
         set_tests_properties(kpu_run_getting_started_${_p} PROPERTIES LABELS "program;driver;cycle;dmm"
                              FIXTURES_SETUP getting_started_${_p})
