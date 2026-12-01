@@ -56,7 +56,9 @@ BLOCKS = [{"id": "d", "kind": "die"}, {"id": "d/c", "kind": "cluster", "parent":
 RESOURCES = [{"block": "d/c/x", "name": "x", "domain": 0, "link": False},
              {"block": "d/c/x/l", "name": "x.l", "domain": 0, "link": True},
              {"block": "d/y", "name": "y", "domain": 0, "link": False}]
-# Level 0: (resource, bin) -> counts. Every bin's cycles are its busy + idle + stalls.
+# Level 0: (resource, bin) -> counts, sparse (#715): a resource has no row in a bin it only idled
+# through. Every row's cycles are its busy + idle + stalls, and its domain's clock: one cycle a bin.
+CLOCK0 = {(0, b): 1 for b in range(4)}
 LEVEL0 = {(0, 0): dict(cycles=1, busy=1), (0, 1): dict(cycles=1, busy=1, arrivals=1),
           (0, 3): dict(cycles=1, idle=1, completions=1, occupancy=3),
           (1, 1): dict(cycles=1, busy=1, occupancy=1), (2, 2): dict(cycles=1, stall1=1)}
@@ -72,6 +74,22 @@ def pyramid(level0, levels):
                 acc[k] += c.get(k, 0)
         out.append(nxt)
     return out
+
+
+def clock_pyramid(level0, levels):
+    out = [level0]
+    for _ in range(1, levels):
+        nxt = {}
+        for (dom, b), n in out[-1].items():
+            nxt[(dom, b // 2)] = nxt.get((dom, b // 2), 0) + n
+        out.append(nxt)
+    return out
+
+
+def clock_table(d, k, clk):
+    keys = sorted(clk)
+    return write_table(d, f"clocks{k}", [("domain", "u32", [x for x, _ in keys]), ("bin", "u64", [b for _, b in keys]),
+                                         ("cycles", "u64", [clk[x] for x in keys])])
 
 
 def level_table(d, k, rows):
@@ -98,10 +116,11 @@ def build_run(root, name="hand", tweak=None, events=None, text=None):
                                        ("to_ps", "u64", [s[2] for s in STATES]), ("cycles", "u64", [s[3] for s in STATES]),
                                        ("state", "u8", [s[4] for s in STATES]), ("cause", "u8", [s[5] for s in STATES])])
     (x / "manifest.json").write_text(json.dumps({
-        "format": "kpu-xue", "version": 1, "bin_ps": 100, "end_ps": 399,
+        "format": "kpu-xue", "version": 2, "bin_ps": 100, "end_ps": 399,
         "stalls": ["no credit", "no data", "arbitration", "bank busy", "held"],
         "domains": [{"name": "kpu", "period_ps": 100.0}], "resources": RESOURCES,
         "levels": [level_table(x, k, rows) for k, rows in enumerate(levels)],
+        "clocks": [clock_table(x, k, c) for k, c in enumerate(clock_pyramid(CLOCK0, 3))],
         "states": states, "states_from_ps": 0, "states_to_ps": 0}))
     f = d / "dflow"
     f.mkdir()
@@ -168,10 +187,18 @@ def subtree_resources(run, node):
     return {i for i in rs if not run.resources[i]["link"]}, {i for i in rs if run.resources[i]["link"]}
 
 
+def level0_clock(run):
+    """The level-0 clocks, (domain, bin) -> cycles, from the table as read (not machine.py's index)."""
+    c = run.clock_tables[0]
+    return {(c["domain"][i], c["bin"][i]): c["cycles"][i] for i in range(c["_rows"])}
+
+
 def check_rollup(test, run, node):
-    """At every level: the rolled-up series equal the subtree's level-0 bins summed independently."""
+    """At every level: the rolled-up series equal the subtree's level-0 bins summed independently, T
+    from the level-0 clocks (every resource, a row or none) and idle T less busy and the stalls."""
     comps, links = subtree_resources(run, node)
     L0 = run.levels[0]
+    clock = level0_clock(run)
     for k in range(len(run.levels)):
         w = run.bin_ps << k
         nb = (run.end_ps + 1 + w - 1) // w
@@ -183,8 +210,15 @@ def check_rollup(test, run, node):
             part = "components" if r in comps else "links" if r in links else None
             if part is None or L0["bin"][i] >> k >= nb:
                 continue
-            for c in COUNTS:
+            for c in machine.ROW_COUNTS:
                 want[part][c][L0["bin"][i] >> k] += L0[c][i]
+        for part, rs in (("components", comps), ("links", links)):
+            w_ = want[part]
+            for r in rs:
+                for (dom, b), n in clock.items():
+                    if dom == run.resources[r]["domain"] and b >> k < nb:
+                        w_["cycles"][b >> k] += n
+            w_["idle"] = [w_["cycles"][j] - w_["busy"][j] - sum(w_[s][j] for s in machine.STALLS) for j in range(nb)]
         for part in ("components", "links"):
             test.assertEqual(x[part], want[part], f"{node} level {k} {part}")
 
@@ -238,9 +272,10 @@ class HandBuiltTest(unittest.TestCase):
         self.assertEqual(t["roots"], ["d"])
         self.assertEqual(by["d"]["components"]["busy"], 2)       # x's two busy bins; y stalls
         self.assertEqual(by["d"]["components"]["stall1"], 1)
-        self.assertEqual(by["d"]["components"]["cycles"], 4)
+        self.assertEqual(by["d"]["components"]["cycles"], 8)     # x's and y's 4 cycles each, rows or none (#715)
+        self.assertEqual(by["d"]["components"]["idle"], 5)       # 8 less 2 busy and 1 stalled
         self.assertEqual(by["d"]["links"]["occupancy"], 1)       # x/l's
-        self.assertEqual(by["d/c"]["components"]["cycles"], 3)   # x alone
+        self.assertEqual(by["d/c"]["components"]["cycles"], 4)   # x alone: bin 2 has no row, and counts idle
         self.assertIsNone(by["d/y"]["links"])
         self.assertEqual(by["d/c/x/l"]["resources"], ["x.l"])
 
@@ -354,6 +389,10 @@ MALFORMED = {
     "a resource out of range": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m["resources"].pop()),
     "a resource of no domain": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m["resources"][0].update(domain=3)),
     "bin_ps zero": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m.update(bin_ps=0)),
+    "a version 1 xue": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m.update(version=1)),
+    "no clocks": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m.pop("clocks")),
+    "a clock level short": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m["clocks"].pop()),
+    "clocks a dict": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m.update(clocks={})),
     "levels a dict": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m.update(levels={})),
     "rows a string": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m["levels"][0].update(rows="5")),
     "a dflow lane without a block": lambda d: patch_json(d / "dflow" / "manifest.json", lambda m: m["lanes"].append(5)),
