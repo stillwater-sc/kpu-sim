@@ -346,5 +346,5 @@ architecture:
 - [`docs/01-architecture/kpu-execution-model.md`](../01-architecture/kpu-execution-model.md): the
   credit model.
 
-Every program in this guide runs in CTest (`ctest -R getting_started`): it is run, its run directory is
+Every program in this guide runs in CTest (`ctest --test-dir build -R getting_started`): it is run, its run directory is
 checked, and its answers are recomputed. The guide can't drift from what the tools do.

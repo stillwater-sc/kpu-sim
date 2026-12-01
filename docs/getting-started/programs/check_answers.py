@@ -9,6 +9,8 @@ left it, and every operand's final value in DRAM) and recomputes the answers in 
 
   - every copy of an input tile, wherever a step left it, equals that tile in DRAM (moving a tile
     never changes it);
+  - each step's tiles are where the program puts them: step 1's tile in an edge node's L3, steps 2
+    and 3's in nodes 1 (and 0 and 4), step 4's A[i,j] in node 4i + j, and step 5's XT[j,i] in node 4j + i;
   - XT[j,i] is X[i,j] with its rows and columns exchanged (step 5);
   - y = A . v (step 6) and C = A . B (step 7), in exact integer arithmetic.
 
@@ -71,6 +73,8 @@ def transpose(a):
 
 def check(run):
     m, ops, finals, copies = read(run)
+    prog = m.get("program")
+    program = prog.get("name", "?") if isinstance(prog, dict) else "?"
     names = {o["name"] for o in ops}
     inputs = {o["name"] for o in ops if o["io"] == "in"}
     fails, checked = [], []
@@ -84,6 +88,23 @@ def check(run):
                     fails.append(f"{name[0]}[{name[1]},{name[2]}] in {layer}[{n}] differs from its DRAM value")
     checked.append(f"{moved} copies of input tiles equal DRAM")
 
+    # Placement: where the program leaves its tiles (the local review: values alone accept a tile left
+    # in the wrong node, or one never placed).
+    def in_l3(name, n):
+        return any(layer == "l3" and node == n for node, layer, _ in copies.get(name, []))
+    edges = [n for n in range(16) if n // 4 in (0, 3) or n % 4 in (0, 3)]
+    place = {
+        "one_tile": lambda: [] if any(in_l3(("A", 0, 0), n) for n in edges) else ["A[0,0] is in no edge node's L3"],
+        "noc_move": lambda: [f"A[0,0] never reached l3[1]"] if not in_l3(("A", 0, 0), 1) else [],
+        "noc_copy": lambda: [f"A[0,0] is not in l3[{n}]" for n in (0, 1, 4) if not in_l3(("A", 0, 0), n)],
+        "distribute": lambda: [f"A[{i},{j}] is not in l3[{4 * i + j}]" for i in range(4) for j in range(4)
+                               if not in_l3(("A", i, j), 4 * i + j)],
+    }
+    if program in place:
+        bad = place[program]()
+        fails += bad
+        checked.append(f"its tiles are where {program} puts them")
+
     if "XT" in names:
         for i in range(4):
             for j in range(4):
@@ -92,6 +113,8 @@ def check(run):
                     fails.append(f"XT[{j},{i}] was never written")
                 elif got[-1][2] != transpose(tile_of(finals, "X", i, j)):
                     fails.append(f"XT[{j},{i}] is not X[{i},{j}] transposed")
+                elif got[-1][:2] != (4 * j + i, "l3"):
+                    fails.append(f"XT[{j},{i}] ends in {got[-1][1]}[{got[-1][0]}], not l3[{4 * j + i}]")
         checked.append("XT = X^T, tile by tile")
 
     if "y" in names:
@@ -115,8 +138,7 @@ def check(run):
                     fails.append(f"C[{i},{j}] != sum over k of A[{i},k] . B[k,{j}]")
         checked.append("C = A . B")
 
-    prog = m.get("program")
-    return (prog.get("name", "?") if isinstance(prog, dict) else "?"), checked, fails
+    return program, checked, fails
 
 
 def main(argv):
