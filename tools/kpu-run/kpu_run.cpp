@@ -34,7 +34,6 @@
 #include <sw/kpu/cycle/memory/csp_l3_program.hpp>
 #include <sw/kpu/cycle/system/kpu_system.hpp>
 #include <sw/kpu/cycle/system/machine_run.hpp>
-#include <sw/kpu/program/csp/distributed_record.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/cycle/memory/memory_subsystem.hpp>
 #include <sw/kpu/cycle/record/mflow_recorder.hpp>
@@ -1933,11 +1932,6 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
             nlohmann::json arts = {{"summary", "summary.txt"}};
             if (mr.records.recorded)
                 for (const auto& [k, v] : sw::kpu::cycle::write_machine_records(mr.records, run_dir)) arts[k] = v;
-            // L-B's own record of the run, with its tile values (the domain-flow debugger's values; plan step 3).
-            record::write_dflow_level2(csp::behavioral_dflow(p, csp::distributed_inputs(p, 1),
-                                                             std::string("kpu-run ") + std::string(sw::kpu::VERSION_FULL)),
-                                       run_dir + "/lb.dflow");
-            arts["lb_dflow"] = "lb.dflow";
             std::ofstream out(run_dir + "/summary.txt");
             out << summary.str();
             out.close();
