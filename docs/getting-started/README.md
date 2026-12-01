@@ -304,12 +304,16 @@ movers' stalls with the movers' pushes.
 
 Steps 4 to 7 run to hundreds of lines, so
 [`make_programs.py`](programs/make_programs.py) writes them. The script is written to be read. It
-keeps every program free of deadlock with two rules:
+keeps every program free of deadlock in three ways:
 
 1. **Every L3 residency gets its own slot.** No node needs more than its 16, so no write into L3 ever
    waits for a credit.
-2. **Each mover sends in the order (phase, k, hop).** A tile's h-th hop waits only for its (h-1)-th,
-   which every mover sends first, so the waits can never close a cycle.
+2. **A tile's route can't wait on itself.** Each mover sends in the order (phase, k, hop). A tile's
+   h-th hop waits only for its (h-1)-th, which every mover sends first, so a route's waits can never
+   close a cycle.
+3. **Step 6's row reduction is a chain.** Each node's westward sum waits for the sum from the node
+   directly east, and the eastmost node starts without one. Its pushes come after every route on
+   their movers.
 
 To change a generated program, edit the script, not the `.dcsp` file, and run
 `python3 docs/getting-started/programs/make_programs.py`. A test fails if a committed program differs

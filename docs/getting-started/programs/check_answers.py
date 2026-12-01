@@ -17,6 +17,7 @@ left it, and every operand's final value in DRAM) and recomputes the answers in 
 Exit 0 when every check holds, 1 when one fails, 2 when the record cannot be read.
 """
 
+import re
 import struct
 import sys
 from pathlib import Path
@@ -55,6 +56,36 @@ def read(run):
     return m, ops, finals, copies
 
 
+WRITE = re.compile(r"(\w+)\[(\d+),(\d+)\].*?\bto l3\[(\d+)\]:(\d+) reads (\d+)")
+READ = re.compile(r"\bfrom l3\[(\d+)\]:(\d+)")
+
+
+def live_l3(run):
+    """The tiles in L3 at the end of the run: (operand, ti, tj) -> nodes. Replays each step's line of the
+    program in L-B's order: a write into an L3 slot opens a residency with its reads (0: held), and its
+    last read frees it, so a tile that moved on is not counted where it was."""
+    m, T = dflow.load(Path(run) / "lb.dflow")
+    lines = m["program"]["text"].splitlines()
+    live = {}                                   # (node, slot) -> [(operand, ti, tj), reads left or None]
+    S = T["steps"]
+    for s in range(S["rows"]):
+        line = lines[S["line"][s] - 1] if 0 < S["line"][s] <= len(lines) else ""
+        for n, slot in READ.findall(line):
+            r = live.get((int(n), int(slot)))
+            if r and r[1] is not None:
+                r[1] -= 1
+                if r[1] == 0:
+                    del live[(int(n), int(slot))]
+        w = WRITE.search(line)
+        if w:
+            op, ti, tj, n, slot, reads = w.groups()
+            live[(int(n), int(slot))] = [(op, int(ti), int(tj)), int(reads) or None]
+    out = {}
+    for (n, _), (tile, _) in live.items():
+        out.setdefault(tile, set()).add(n)
+    return out
+
+
 def tile_of(finals, op, i, j):
     return finals[(op, i, j)]
 
@@ -88,14 +119,22 @@ def check(run):
                     fails.append(f"{name[0]}[{name[1]},{name[2]}] in {layer}[{n}] differs from its DRAM value")
     checked.append(f"{moved} copies of input tiles equal DRAM")
 
-    # Placement: where the program leaves its tiles (the local review: values alone accept a tile left
-    # in the wrong node, or one never placed).
+    # A result the program must compute is declared (#716's review: without it the arithmetic was skipped).
+    result = {"matvec": "y", "matmul": "C", "transpose": "XT"}.get(program)
+    if result and result not in names:
+        fails.append(f"{program} declares no result operand {result}")
+
+    # Placement: where the program leaves its tiles at the end (values alone accept a tile left in the
+    # wrong node, or one never placed; and a tile written to a node, then moved on, is no longer there).
+    live = live_l3(run)
+
     def in_l3(name, n):
-        return any(layer == "l3" and node == n for node, layer, _ in copies.get(name, []))
+        return n in live.get(name, set())
     edges = [n for n in range(16) if n // 4 in (0, 3) or n % 4 in (0, 3)]
     place = {
         "one_tile": lambda: [] if any(in_l3(("A", 0, 0), n) for n in edges) else ["A[0,0] is in no edge node's L3"],
-        "noc_move": lambda: [f"A[0,0] never reached l3[1]"] if not in_l3(("A", 0, 0), 1) else [],
+        "noc_move": lambda: [f"A[0,0] is not in l3[1]"] * (not in_l3(("A", 0, 0), 1)) +
+                            [f"A[0,0] is still in l3[0]: a move frees its source"] * in_l3(("A", 0, 0), 0),
         "noc_copy": lambda: [f"A[0,0] is not in l3[{n}]" for n in (0, 1, 4) if not in_l3(("A", 0, 0), n)],
         "distribute": lambda: [f"A[{i},{j}] is not in l3[{4 * i + j}]" for i in range(4) for j in range(4)
                                if not in_l3(("A", i, j), 4 * i + j)],
@@ -113,8 +152,8 @@ def check(run):
                     fails.append(f"XT[{j},{i}] was never written")
                 elif got[-1][2] != transpose(tile_of(finals, "X", i, j)):
                     fails.append(f"XT[{j},{i}] is not X[{i},{j}] transposed")
-                elif got[-1][:2] != (4 * j + i, "l3"):
-                    fails.append(f"XT[{j},{i}] ends in {got[-1][1]}[{got[-1][0]}], not l3[{4 * j + i}]")
+                elif live.get(("XT", j, i)) != {4 * j + i}:
+                    fails.append(f"XT[{j},{i}] ends in l3{sorted(live.get(('XT', j, i), set()))}, not l3[{4 * j + i}]")
         checked.append("XT = X^T, tile by tile")
 
     if "y" in names:

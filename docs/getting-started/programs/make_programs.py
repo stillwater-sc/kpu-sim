@@ -13,12 +13,16 @@ compute tile with an L2 (8 slots), four send movers (bm.N, bm.E, bm.S, bm.W, one
 feed movers bm.a and bm.b (L3 -> L2), the compute fabric cf (L2 -> L2) and the drain mover bm.c
 (L2 -> L3). A DMA engine reaches the mesh only at an edge node.
 
-Two rules keep every program here free of deadlock, and simple to read:
+Three facts keep every program here free of deadlock, and simple to read:
 
 1. Every L3 residency gets its own slot (no node needs more than its 16), so no write in L3 ever
    waits for a credit. Each residency states its reads exactly: the program states its reuse.
-2. Each mover sends in the order (phase, k, hop): a push that is a tile's h-th hop waits only for
-   its (h-1)-th, which every mover sends before any h-th hop, so the waits never close a cycle.
+2. A tile's route: each mover sends in the order (phase, k, hop), and a push that is a tile's h-th
+   hop waits only for its (h-1)-th, which every mover sends before any h-th hop of the same phase
+   and k. So a tile's hops never wait on one another in a cycle.
+3. Step 6's row reduction is a chain, not a route: the sum each node sends west waits, through a
+   feed, an add and a drain, for the sum from the node directly east, and the eastmost node starts
+   with no incoming sum. Its pushes come last on their movers (phase 4), after every route.
 """
 
 import argparse
