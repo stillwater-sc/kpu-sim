@@ -710,6 +710,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   store no T and no idle, which the reader computes from the clocks. The readers refuse a row busy or
   stalled past its bin's clock, and a state run's out-of-range state or cause. `.xue` is now version 3.
   07_matmul's `xue/` is 5.9 MB. Coarser levels built on demand, and a `bin_ps` option, remain under #715.
+- **The `.xue` record stores level 0 only** (#722, fix 3 of #715): the coarser levels are sums of level 0,
+  so a reader builds them. `read_xue` builds the pyramid at once; the debug server builds each level the
+  first time a window asks for it. The bundle is `manifest.json`, `rows.bin` and `clocks.bin`, and `.xue` is
+  now version 4. The writer and readers refuse a row or clock past the run's last bin, and the C++ reader
+  refuses a domain's clocks or a resource's arrivals, completions or occupancy summing past 2^64 (a coarse
+  level would wrap). The debug server refuses a duplicate row. 07_matmul's `xue/` is 3.0 MB. A `bin_ps`
+  option remains under #715.
 - **kpu-run's run directory path** (#711, #709): links resolve in every component of the path, dangling or
   not.
 - **kpu-run's summary** (#714): a passing run no longer prints "FAILED:".
@@ -879,6 +886,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- **Plan: the domain-flow program, parametric in the algorithm and the machine** (#723,
+  `docs/plans/parametric-domain-flow-program.md`). "Program level" is retired as a term: `.csp` and `.dcsp`
+  are one tile sequence bound to two machines. The plan sets out the terms (domain-flow program, machine
+  parameters, binding, bound CSP program) and three models that make the tile sequence a function of the
+  algorithm and the resources: A, a parametric space-time schedule; B, a virtual tile machine folded by a
+  binder; C, a stream graph with buffer windows. It recommends A as the core, with C's tokens for
+  data-dependent control (LU's pivot) and B as a front end. Status: design, with five open decisions.
 - **`docs/getting-started/`: eight small dcsp programs on a 4x4 DMM** (#716). The guide starts with a memory
   image of matrices and a vector. It then moves one tile from DRAM to an L3, moves it and copies it over
   the NoC, distributes a matrix, and transposes it. The last two steps are a matrix-vector product and a
