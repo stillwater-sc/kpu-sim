@@ -232,6 +232,9 @@ def main():
                 ("values that say expected", lambda b: patch_manifest(b, lambda m: m["values"].update(expected=True))),
                 ("values with no expected", lambda b: patch_manifest(b, lambda m: m["values"].pop("expected"))),
                 ("an operand's rows a string", lambda b: patch_manifest(b, lambda m: [o.update(rows=str(o["rows"])) for o in m["operands"]])),
+                # #713's local review: an operand grown by a tile row the record has no final for.
+                ("an operand tile with no final", lambda b: patch_manifest(b, lambda m: [o.update(rows=o["rows"] + o["tile_rows"])
+                                                                                       for o in m["operands"] if o["io"] != "temp"][:1])),
             ]
             for i, (what, broke) in enumerate(ecases):
                 b = Path(tmp) / f"values{i}"

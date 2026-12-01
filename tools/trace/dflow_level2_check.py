@@ -351,6 +351,19 @@ def check(m, T, structure=OMITTED):
                 continue
             if finals.get(t, 0) != 1:
                 fail("E7", f"tile {t} ({o.get('name')}[{TL['ti'][t]},{TL['tj'][t]}]) has {finals.get(t, 0)} finals, not one")
+        # #713's local review: every tile of a non-temp operand has a final, catalogued or not.
+        listed = {(TL["operand"][t], TL["ti"][t], TL["tj"][t]) for t in range(nt)}
+        for i, o in enumerate(operands):
+            if not isinstance(o, dict) or o.get("io") == "temp":
+                continue
+            dims = [o.get(x) for x in ("rows", "cols", "tile_rows", "tile_cols")]
+            if not all(type(v) is int and v > 0 for v in dims):
+                continue   # reported above, for a snapshot of it
+            rows, cols, tr, tc = dims
+            missing = [(ti, tj) for ti in range(-(-rows // tr)) for tj in range(-(-cols // tc)) if (i, ti, tj) not in listed]
+            if missing:
+                ti, tj = missing[0]
+                fail("E7", f"{o.get('name')}[{ti},{tj}] has no final ({len(missing)} of its tiles have none)")
         cut = values.get("cut_at")
         if cut is not None and (type(cut) is not int or cut <= last_step):
             fail("E7", f"cut_at is {cut!r}, not a step past every recorded step ({last_step})")
