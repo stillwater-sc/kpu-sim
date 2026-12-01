@@ -621,7 +621,10 @@ if(KPU_BUILD_TESTS)
         set_tests_properties(kpu_run_junction2_clean PROPERTIES FIXTURES_SETUP junction2_dirs)
         set_tests_properties(kpu_run_junction2_dirs PROPERTIES FIXTURES_SETUP junction2_dirs DEPENDS kpu_run_junction2_clean)
         set_tests_properties(kpu_run_junction2_link PROPERTIES FIXTURES_SETUP junction2_dirs DEPENDS kpu_run_junction2_dirs)
-        set_tests_properties(kpu_run_junction2_relative_link PROPERTIES FIXTURES_SETUP junction2_dirs DEPENDS kpu_run_junction2_link)
+        # From the link's own directory: create_symlink checks a relative target from where it runs, and
+        # from the build directory ../out names no directory, so it would make a file link (#711's review).
+        set_tests_properties(kpu_run_junction2_relative_link PROPERTIES FIXTURES_SETUP junction2_dirs DEPENDS kpu_run_junction2_link
+                             WORKING_DIRECTORY ${_j2}/data/deep)
         add_test(NAME kpu_run_system_artifacts_through_a_junction_and_a_relative_link
             COMMAND ${CMAKE_COMMAND}
                 -DCMD=$<TARGET_FILE:run>
