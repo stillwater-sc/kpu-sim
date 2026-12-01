@@ -395,6 +395,8 @@ MALFORMED = {
     "a version 3 xue": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m.update(version=3)),
     "a row past the run's last bin": lambda d: patch_cells(d, lambda m: m["rows"], 4, bin=4),
     "a clock past the run's last bin": lambda d: patch_cells(d, lambda m: m["clocks"], 3, bin=4),
+    # #722's review: two rows of one bin, each within its clock, would sum past it in a coarser level.
+    "a duplicate row key": lambda d: patch_cells(d, lambda m: m["rows"], 1, bin=0),
     "a run cut short of its rows": lambda d: patch_json(d / "xue" / "manifest.json", lambda m: m.update(end_ps=299)),
     "a signed count column": lambda d: patch_json(d / "xue" / "manifest.json",
                                                   lambda m: m["rows"]["columns"][2].update(dtype="i32")),

@@ -166,6 +166,15 @@ XueRecord read_xue(const std::string& dir) {
             throw RecordError("record: " + dir + ": " + std::to_string(rec.stall_names.size()) + " stall names, not " +
                               std::to_string(kXueStalls));
         const std::uint64_t last = rec.end_ps / rec.bin_ps;   // the run's last bin: the top level's one
+        // build_pyramid sums level 0 into 64 bits. A coarse bin's sum is at most its run's total, so the run's
+        // totals must fit: each domain's clocks, and each resource's arrivals, completions and occupancy (busy and
+        // the stalls are within the clocks). #722's review.
+        const auto add = [&](std::uint64_t& total, std::uint64_t n, const std::string& what) {
+            if (n > ~std::uint64_t{0} - total)
+                throw RecordError("record: " + dir + ": " + what + " sum past 2^64 over the run; a coarser level would wrap");
+            total += n;
+        };
+        std::vector<std::uint64_t> clock_total(rec.domains.size());
         {
             const json& t = m.at("clocks");
             const std::string blob = slurp(dir + "/" + t.at("file").get<std::string>());
@@ -183,6 +192,7 @@ XueRecord read_xue(const std::string& dir) {
                 if (bin[i] > last)
                     throw RecordError("record: " + dir + ": a clock in bin " + std::to_string(bin[i]) + ", past the run's last, " +
                                       std::to_string(last));
+                add(clock_total[dom[i]], cyc[i], "domain " + std::to_string(dom[i]) + "'s clocks");
                 clk[i] = {static_cast<std::uint32_t>(dom[i]), bin[i], cyc[i]};
             }
             rec.clocks.push_back(std::move(clk));
@@ -198,6 +208,7 @@ XueRecord read_xue(const std::string& dir) {
             std::array<std::vector<std::uint64_t>, kXueStalls> st;
             for (std::size_t s = 0; s < kXueStalls; ++s) st[s] = u(kStallCols[s]);
             std::vector<XueRecord::Row> rows(n);
+            std::array<std::uint64_t, 3> total{};   // the current resource's arrivals, completions, occupancy
             for (std::size_t i = 0; i < n; ++i) {
                 if (res[i] >= rec.resources.size())
                     throw RecordError("record: " + dir + ": a row of resource " + std::to_string(res[i]));
@@ -210,6 +221,11 @@ XueRecord read_xue(const std::string& dir) {
                 for (std::size_t s = 0; s < kXueStalls; ++s) r.stalls[s] = st[s][i];
                 r.occupancy = occ[i];
                 r.occupancy_end = end[i];
+                if (i && rows[i - 1].resource != r.resource) total = {};
+                const std::string who = "resource " + std::to_string(r.resource) + "'s ";
+                add(total[0], r.arrivals, who + "arrivals");
+                add(total[1], r.completions, who + "completions");
+                add(total[2], r.occupancy, who + "occupancy");
                 if (i && (rows[i - 1].resource > r.resource || (rows[i - 1].resource == r.resource && rows[i - 1].bin >= r.bin)))
                     throw RecordError("record: " + dir + ": rows not sorted by (resource, bin)");   // counts() bisects them
                 if (r.bin > last)

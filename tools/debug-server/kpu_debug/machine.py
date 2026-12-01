@@ -258,7 +258,7 @@ class MachineRun:
         self.n_levels = last.bit_length() + 1
         want = {"resource": "uint", "bin": "uint", "occupancy_end": "uint", **{c: "uint" for c in ROW_COUNTS}}
         cols, n = read_table(d, m.get("rows"), want)
-        L0 = self._index(cols, n, f"{d} rows")
+        L0 = self._index(cols, n, f"{d} rows", strict=True)
         for i in range(n):
             if cols["bin"][i] > last:
                 raise Unreadable(f"{d} rows: row {i} in bin {cols['bin'][i]}, past the run's last, {last}")
@@ -308,16 +308,17 @@ class MachineRun:
                 raise Unreadable(f"{d}: states_from_ps and states_to_ps must be integers >= 0")
             self.states_recorded = rec
 
-    def _index(self, cols, n, what, key="bin"):
-        """Rows sorted by (resource, key), as the writer sorts them: each resource's [lo, hi)."""
+    def _index(self, cols, n, what, key="bin", strict=False):
+        """Rows sorted by (resource, key), as the writer sorts them: each resource's [lo, hi). `strict`: no two
+        rows share a key (a resource's bins: _coarsen would sum two rows of one bin past its clock; #722's review)."""
         res, k = cols["resource"], cols[key]
         span = {}
         for i in range(n):
             r = res[i]
             if r >= len(self.resources):
                 raise Unreadable(f"{what}: row {i} of resource {r}, past the {len(self.resources)} resources")
-            if i and (res[i - 1] > r or (res[i - 1] == r and k[i - 1] > k[i])):
-                raise Unreadable(f"{what}: rows not sorted by (resource, {key})")
+            if i and (res[i - 1] > r or (res[i - 1] == r and (k[i - 1] >= k[i] if strict else k[i - 1] > k[i]))):
+                raise Unreadable(f"{what}: rows not {'strictly ' if strict else ''}sorted by (resource, {key})")
             if r not in span:
                 span[r] = [i, i]
             span[r][1] = i + 1

@@ -671,6 +671,31 @@ TEST_CASE("XUE record: a huge run's pyramid ends, and malformed bundles are refu
         CHECK(b.clock_at(0, 0, 0) == 0);
         std::filesystem::remove_all(dir + "_l");
     }
+    // A run's totals past 2^64: a coarser level's sum would wrap, so the reader refuses them (#722's review).
+    {
+        rec::XueRecord wrap = ok;
+        wrap.bin_ps = 1;
+        wrap.end_ps = 1;
+        wrap.clocks.assign(1, {{0, 0, ~std::uint64_t{0}}, {0, 1, 1}});
+        wrap.levels.assign(1, {});
+        std::filesystem::remove_all(dir + "_v");
+        rec::write_xue(wrap, dir + "_v");
+        CHECK_THROWS_WITH(rec::read_xue(dir + "_v"), ContainsSubstring("domain 0's clocks sum past 2^64"));
+        wrap.clocks.assign(1, {{0, 0, 1}, {0, 1, 1}});
+        rec::XueRecord::Row a, b;
+        a.occupancy = ~std::uint64_t{0};
+        b.bin = 1;
+        b.occupancy = 1;
+        wrap.levels[0] = {a, b};
+        rec::write_xue(wrap, dir + "_v");
+        CHECK_THROWS_WITH(rec::read_xue(dir + "_v"), ContainsSubstring("resource 0's occupancy sum past 2^64"));
+        wrap.levels[0][1].occupancy = 0;   // the largest that fits reads, and its top level holds it whole
+        rec::write_xue(wrap, dir + "_v");
+        const rec::XueRecord got = rec::read_xue(dir + "_v");
+        CHECK(got.levels.back().at(0).occupancy == ~std::uint64_t{0});
+        CHECK(got.levels.back()[0].cycles == 2);
+        std::filesystem::remove_all(dir + "_v");
+    }
     // A manifest that is not an object, or whose format is not a string, is a RecordError too.
     std::filesystem::remove_all(dir);
     rec::write_xue(ok, dir);
