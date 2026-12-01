@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`kpu-run --bin-ps` for a dcsp run** (#725, the last direction of #715): sets the XUE series' bin in
+  picoseconds (default 1000; 0 and a unit such as `4ns` are refused). `run.json` states `bin_ps`, and
+  `check_run_dir.py` holds `xue/`'s manifest to it, so an option the recorder ignored would fail the check.
+  The summary names the bin. 07_matmul's `xue/` is 1.4 MB at 4 ns bins (3.0 MB at 1 ns): the state runs
+  keep their size.
 - **Level-2 values in the domain-flow debugger** (`docs/plans/domain-flow-level2-and-machine-runs.md`, step 3).
   - **L-B's record of a level-2 run** (#713): `lb.dflow/`, every tile's values where each step leaves it and
     every operand's final value in DRAM. kpu-run writes it beside L-CA's `dflow/`. `dflow_level2_check.py` (E7)
@@ -715,8 +720,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first time a window asks for it. The bundle is `manifest.json`, `rows.bin` and `clocks.bin`, and `.xue` is
   now version 4. The writer and readers refuse a row or clock past the run's last bin, and the C++ reader
   refuses a domain's clocks or a resource's arrivals, completions or occupancy summing past 2^64 (a coarse
-  level would wrap). The debug server refuses a duplicate row. 07_matmul's `xue/` is 3.0 MB. A `bin_ps`
-  option remains under #715.
+  level would wrap). The debug server refuses a duplicate row. 07_matmul's `xue/` is 3.0 MB.
 - **kpu-run's run directory path** (#711, #709): links resolve in every component of the path, dangling or
   not.
 - **kpu-run's summary** (#714): a passing run no longer prints "FAILED:".
