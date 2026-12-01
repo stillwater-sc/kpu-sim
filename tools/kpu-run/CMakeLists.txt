@@ -453,8 +453,34 @@ if(KPU_BUILD_TESTS)
             -DEXPECT_CODE=2
             -DMUST_MATCH=the.deployment.has.2.devices
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    # #715: --bin-ps sets a dcsp run's XUE bin. P4 in 4 ns bins, its record checked against run.json's
+    # bin_ps below (check_run_dir.py); a bin of 0 and a bin with a unit are refused.
+    add_test(NAME kpu_run_dcsp_p4_bin_ps
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/p4.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${_dmm_deck}$<SEMICOLON>--run-dir$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p4_bin4000$<SEMICOLON>--bin-ps$<SEMICOLON>4000
+            -DEXPECT_CODE=0
+            -DMUST_MATCH=XUE.bins.of.4000.ps
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    set_tests_properties(kpu_run_dcsp_p4_bin_ps PROPERTIES LABELS "program;driver;cycle;dmm"
+                         FIXTURES_REQUIRED dcsp_p4_program FIXTURES_SETUP dcsp_p4_bin_ps)
+    add_test(NAME kpu_run_dcsp_bin_ps_zero
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/vector_to_node3.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${_dmm_deck}$<SEMICOLON>--bin-ps$<SEMICOLON>0
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=--bin-ps..an.XUE.bin.is.at.least.1.ps
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    add_test(NAME kpu_run_dcsp_bin_ps_takes_picoseconds
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/vector_to_node3.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${_dmm_deck}$<SEMICOLON>--bin-ps$<SEMICOLON>4ns
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=--bin-ps...4ns..has.trailing.characters
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     set_tests_properties(kpu_run_dcsp_needs_a_deployment kpu_run_dcsp_takes_only_its_options
                          kpu_run_dcsp_takes_one_deployment kpu_run_dcsp_takes_one_device
+                         kpu_run_dcsp_bin_ps_zero kpu_run_dcsp_bin_ps_takes_picoseconds
                          PROPERTIES LABELS "program;driver;cycle;dmm")
     if(KPU_RUN_PYTHON3)
         add_test(NAME kpu_run_dcsp_p4_run_dir_check
@@ -476,6 +502,18 @@ if(KPU_BUILD_TESTS)
         add_test(NAME kpu_run_dcsp_p4_domainflow
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/domainflow/test_level2.py
                     ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p4)
+        add_test(NAME kpu_run_dcsp_p4_bin_ps_check
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/check_run_dir.py
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p4_bin4000 --status ok)
+        set_tests_properties(kpu_run_dcsp_p4_bin_ps_check PROPERTIES LABELS "program;driver;cycle;dmm"
+                             FIXTURES_REQUIRED dcsp_p4_bin_ps)
+        # check_run_dir.py's self-test on a machine run: its XUE bin against run.json's (#715).
+        add_test(NAME kpu_run_dcsp_run_dir_check_selftest
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_check_run_dir.py
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/memory_s1 ${CMAKE_CURRENT_BINARY_DIR}/runs/compute_s1
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p4)
+        set_tests_properties(kpu_run_dcsp_run_dir_check_selftest PROPERTIES LABELS "program;driver;cycle;dmm"
+                             FIXTURES_REQUIRED "memory_s1_run_dir;compute_s1_run_dir;dcsp_p4_run_dir")
         set_tests_properties(kpu_run_dcsp_p4_run_dir_check kpu_run_dcsp_p4_dflow_check kpu_run_dcsp_p4_lb_dflow_check kpu_run_dcsp_p4_served
                              kpu_run_dcsp_p4_machine_view kpu_run_dcsp_p4_domainflow PROPERTIES LABELS "program;driver;cycle;dmm"
                              FIXTURES_REQUIRED dcsp_p4_run_dir)

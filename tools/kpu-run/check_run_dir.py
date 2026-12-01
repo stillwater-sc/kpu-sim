@@ -38,6 +38,20 @@ STATUSES = ("running", "ok", "failed", "error")
 DIRECTORIES = {"mflow", "xue", "dflow", "lb_dflow"}   # the artifacts that are bundles (directories), not files
 
 
+def check_xue_bin(d, m):
+    """A machine run's XUE bin (#715): run.json states what --bin-ps asked for, and xue/ was recorded at it."""
+    want = m.get("bin_ps")
+    if not isinstance(want, int) or isinstance(want, bool) or want < 1:
+        return [f"bin_ps is {want!r}, not a positive integer"]
+    try:
+        got = json.loads((d / "xue" / "manifest.json").read_text()).get("bin_ps")
+    except (OSError, ValueError, AttributeError) as e:
+        return [f"xue/manifest.json: {e}"]
+    if got != want:
+        return [f"xue/ is recorded in bins of {got!r} ps, but run.json's bin_ps is {want}"]
+    return []
+
+
 def check(d, want_status):
     try:
         m = json.loads((d / "run.json").read_text())
@@ -85,6 +99,8 @@ def check(d, want_status):
                 bad.append(f"{name} has no manifest.json")
         if "mflow" in want and not (d / "mem.mflow" / "manifest.json").is_file():
             bad.append("mem.mflow has no manifest.json")
+        if kind == "dmm":
+            bad += check_xue_bin(d, m)
         if "heatmap" in want and (d / "heatmap.json").is_file():
             try:
                 h = json.loads((d / "heatmap.json").read_text())

@@ -184,6 +184,8 @@ kpu-run runs a program; it does not write one. kpu-csp-gen writes CSP programs.
                             and the machine's transactions) and lb.dflow/ (L-B's record: its
                             steps and every tile's values). A file is a dcsp program when its
                             name ends in .dcsp or its text starts with "dcsp"
+  --bin-ps <ps>             a dcsp run's XUE bin, in picoseconds: xue/'s finest time step, and
+                            its size, which grows as the run's length over it (default 1000, 1 ns)
   --program <file.l0>       execute an L0 trace FROM A FILE (#265). An L0 program is the
                             oracle CSP runs answer to: it runs at L-B only. With it:
                             --fill-inputs (synthesize the inputs of a file that carries
@@ -1820,16 +1822,23 @@ bool is_dcsp(const std::string& path) {
 }
 
 int run_dcsp_program(const std::vector<std::string>& a, const std::string& path) {
-    static const std::set<std::string> kDcsp = {"--program", "--deploy", "--run-dir"};
+    static const std::set<std::string> kDcsp = {"--program", "--deploy", "--run-dir", "--bin-ps"};
     for (const std::string& t : a)
         if (t.rfind("--", 0) == 0 && !kDcsp.count(t)) {
-            std::cerr << "kpu-run: " << t << " does not apply to a level-2 (dcsp) program, which takes --deploy and --run-dir\n";
+            std::cerr << "kpu-run: " << t
+                      << " does not apply to a level-2 (dcsp) program, which takes --deploy, --run-dir and --bin-ps\n";
             return 2;
         }
     std::string err, run_dir;
     std::vector<std::string> deploys;
-    if (!arg_all(a, "--deploy", deploys, err) || !arg_required(a, "--run-dir", run_dir, err)) {
+    std::uint32_t bin_ps = 1000;   // the XUE series' bin (#715: a dcsp run had no option for it)
+    if (!arg_all(a, "--deploy", deploys, err) || !arg_required(a, "--run-dir", run_dir, err) ||
+        !parse_dim(a, "--bin-ps", 1000, bin_ps, err)) {
         std::cerr << "kpu-run: " << err << "\n";
+        return 2;
+    }
+    if (bin_ps == 0) {
+        std::cerr << "kpu-run: --bin-ps: an XUE bin is at least 1 ps\n";
         return 2;
     }
     if (deploys.empty()) {
@@ -1895,6 +1904,7 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         }
         manifest.emplace(run_dir, a, device.name, "dmm");
         manifest->j["program"] = p.name;
+        manifest->j["bin_ps"] = bin_ps;   // what xue/ was asked for; check_run_dir.py holds the record to it
         if (!manifest->write()) return 2;
     }
     const auto fail = [&](const std::string& why, int code) {
@@ -1909,6 +1919,7 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
     try {
         sw::kpu::cycle::MachineRunOptions o;
         o.producer = std::string("kpu-run ") + std::string(sw::kpu::VERSION_FULL);
+        o.bin_ps = bin_ps;
         mr = sw::kpu::cycle::run_machine(p, *spec, 0, csp::distributed_inputs(p, 1), o);
     } catch (const std::exception& e) {
         return fail(std::string("dcsp ") + p.name + ": " + e.what(), 1);
@@ -1919,7 +1930,8 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
             << " processes, " << p.actions.size() << " actions)\n";
     if (mr.records.recorded)
         summary << "  L-CA  " << (r.finished ? "" : "did not finish: stopped at ") << std::fixed << std::setprecision(3) << r.time / 1000.0 << " ns, " << r.kpu_cycles << " kpu cycles, "
-                << mr.records.dflow.events.size() << " transactions, " << mr.records.dflow.steps.size() << " steps\n";
+                << mr.records.dflow.events.size() << " transactions, " << mr.records.dflow.steps.size() << " steps, XUE bins of "
+                << mr.records.xue.bin_ps << " ps\n";
     if (r.ok) summary << "  every tile the machine left in L3, L2 and DRAM matches L-B's\n";
     else {
         summary << "  FAILED: " << r.failure << "\n";

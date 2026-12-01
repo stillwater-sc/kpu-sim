@@ -4,7 +4,7 @@ Self-test for check_run_dir.py (docs/plans/cycle-mflow-and-debug-server.md step 
 directory passes, and each way a directory can disagree with its run.json fails; a malformed
 run.json or heatmap.json is reported, never a traceback (#547's review).
 
-Usage: python3 test_check_run_dir.py <clean-memory-run-dir> [<clean-compute-run-dir>]
+Usage: python3 test_check_run_dir.py <clean-memory-run-dir> [<clean-compute-run-dir> [<clean-dmm-run-dir>]]
 
 SPDX-License-Identifier: MIT
 Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -22,6 +22,7 @@ HERE = Path(__file__).resolve().parent
 CHECK = HERE / "check_run_dir.py"
 RUN_DIR = None
 COMPUTE_DIR = None
+DMM_DIR = None   # a level-2 program's machine run (#715)
 
 
 def run(d, *extra):
@@ -175,6 +176,52 @@ class CheckComputeRunDirSelfTest(unittest.TestCase):
                 self.assertIn("heatmap.json", out)
 
 
+
+class CheckDmmRunDirSelfTest(unittest.TestCase):
+    """A level-2 program's machine run: its XUE bin, as run.json states it, is the record's (#715)."""
+
+    def setUp(self):
+        if DMM_DIR is None:
+            self.skipTest("no machine run directory given")
+        self.tmp = Path(tempfile.mkdtemp(prefix="dmm-run-dir-selftest-"))
+        self.d = self.tmp / "run"
+        shutil.copytree(DMM_DIR, self.d)
+        self.m = json.loads((self.d / "run.json").read_text())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_the_clean_directory_passes(self):
+        code, out = run(self.d, "--status", "ok")
+        self.assertEqual(code, 0, out)
+
+    def test_a_record_at_another_bin_fails(self):
+        self.m["bin_ps"] += 1
+        (self.d / "run.json").write_text(json.dumps(self.m))
+        code, out = run(self.d)
+        self.assertEqual(code, 1, out)
+        self.assertIn("xue/ is recorded in bins of", out)
+
+    def test_a_missing_or_malformed_bin_is_reported(self):
+        for bad in (None, 0, -5, "1000", True, 1.5):
+            with self.subTest(bin_ps=bad):
+                if bad is None: self.m.pop("bin_ps", None)
+                else: self.m["bin_ps"] = bad
+                (self.d / "run.json").write_text(json.dumps(self.m))
+                code, out = run(self.d)
+                self.assertEqual(code, 1, out)
+                self.assertIn("not a positive integer", out)
+
+    def test_an_unreadable_xue_manifest_is_reported(self):
+        for bad in ("not json", "[]"):
+            with self.subTest(manifest=bad):
+                (self.d / "xue" / "manifest.json").write_text(bad)
+                code, out = run(self.d)
+                self.assertEqual(code, 1, out)
+                self.assertNotIn("Traceback", out)
+                self.assertIn("xue/manifest.json", out)
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         print(__doc__)
@@ -182,4 +229,6 @@ if __name__ == "__main__":
     RUN_DIR = Path(sys.argv.pop(1))
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
         COMPUTE_DIR = Path(sys.argv.pop(1))
+    if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
+        DMM_DIR = Path(sys.argv.pop(1))
     unittest.main()

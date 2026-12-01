@@ -307,7 +307,8 @@ for f in docs/getting-started/programs/0*.dcsp; do
 done
 ```
 
-The Machine view's `xue/` record of steps 5 to 7 is 1 to 3 MB per run. The domain-flow records are
+The Machine view's `xue/` record of steps 5 to 7 is 1 to 3 MB per run. It grows as the run's length over its 1 ns bin;
+`--bin-ps 4000` records 4 ns bins: 07_matmul's goes from 3.0 MB to 1.4 MB (its state runs keep their size). The domain-flow records are
 well under a megabyte.
 
 ## 5. The steps
