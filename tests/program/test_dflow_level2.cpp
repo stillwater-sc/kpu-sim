@@ -22,6 +22,8 @@
 
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <set>
 #include <string>
@@ -244,6 +246,55 @@ TEST_CASE(".dflow v7 level-2: L-B's byte cap keeps the finals and says where it 
     std::filesystem::remove_all(dir);
     write_dflow_level2(cut, dir);
     CHECK(read_dflow_level2(dir).values_cut_at == cut.values_cut_at);
+}
+
+TEST_CASE(".dflow v7 level-2: a cap below the finals keeps every final and no step's value", "[program][record][dflow7]") {
+    // The local review: the cap was applied after the run, so every step's tile was held until then. The
+    // finals' budget is reserved first, and a step's value past the cap is never kept.
+    const dist::DistributedProgram p = program("add");
+    const R r = dist::behavioral_dflow(p, dist::distributed_inputs(p, 1), "t", 0);
+    REQUIRE(r.values_cut_at.has_value());
+    CHECK(*r.values_cut_at == 0);   // the first step, a load, leaves a tile
+    for (const auto& s : r.snapshots) CHECK(s.step == R::kNone64);
+    std::size_t finals = 0;
+    for (const auto& o : p.operands)
+        if (o.io != "temp") finals += o.tile_grid_rows() * o.tile_grid_cols();
+    CHECK(r.snapshots.size() == finals);
+}
+
+TEST_CASE(".dflow v7 level-2: a snapshot whose shape wraps past the payload is refused", "[program][record][dflow7]") {
+    // The local review: count * width could wrap to a small number and pass the bound, then read past
+    // elements.bin. Height and width of 2^31 each, an fp32 snapshot: count * 4 wraps to 0.
+    R r;
+    r.level = "L-B";
+    r.program_name = "wrap";
+    r.program_text = "dcsp 1\n";
+    r.operands = {{"A", "fp32", "in", 1, 1, 1, 1}};
+    r.tiles = {{0, 0, 0}};
+    r.values = true;
+    r.elements = {1.0f};
+    r.snapshots = {{R::kNone64, 0, 0, 1, 1, 0, R::kNone32, R::kNone32}};
+    const std::string dir = std::string(KPU_BINARY_DIR) + "/dflow_v7_wrap";
+    std::filesystem::remove_all(dir);
+    write_dflow_level2(r, dir);
+    // Patch the one snapshot's height and width, columns found by their offsets in the manifest.
+    std::ifstream mf(dir + "/manifest.json");
+    const std::string m((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
+    // A column object's keys are written sorted (dtype, name, offset): its offset follows its name.
+    const auto offset = [&](const std::string& col) {
+        const std::size_t at = m.find("\"name\": \"" + col + "\"", m.find("\"snapshots\": {"));
+        REQUIRE(at != std::string::npos);
+        const std::size_t o = m.find("\"offset\":", at);
+        return std::stoul(m.substr(m.find(':', o) + 1));
+    };
+    std::fstream sb(dir + "/snapshots.bin", std::ios::in | std::ios::out | std::ios::binary);
+    const std::uint32_t big = 0x80000000u;
+    for (const char* col : {"height", "width"}) {
+        sb.seekp(static_cast<std::streamoff>(offset(col)));
+        sb.write(reinterpret_cast<const char*>(&big), sizeof big);
+    }
+    sb.close();
+    CHECK_THROWS_WITH(read_dflow_level2(dir), ContainsSubstring("runs past elements.bin"));
 }
 
 TEST_CASE(".dflow v7 level-2: an integer element keeps its sign and width on disk", "[program][record][dflow7]") {

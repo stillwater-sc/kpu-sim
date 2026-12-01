@@ -319,7 +319,8 @@ def check(m, T, structure=OMITTED):
             o = operands[TL["operand"][t]] if TL["operand"][t] < nops and isinstance(operands[TL["operand"][t]], dict) else None
             if o is None:
                 continue   # E1 or M7 reported it
-            width = ELEMENT_BYTES.get(o.get("element"))
+            element = o.get("element")
+            width = ELEMENT_BYTES.get(element) if isinstance(element, str) else None   # a list is unhashable
             if width is None:
                 fail("E7", f"snapshot {k}'s operand {o.get('name')!r} has element {o.get('element')!r}, not one the format carries")
                 continue

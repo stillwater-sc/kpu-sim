@@ -30,6 +30,7 @@
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -104,26 +105,6 @@ inline record::DflowLevel2Record behavioral_dflow(const DistributedProgram& p, c
         std::uint32_t node, slot;
         std::vector<float> value;
     };
-    std::vector<Left> left;
-    DistributedBehavioral lb;
-    std::uint64_t step = 0;
-    lb.observe([&](std::size_t ai, const DistributedBehavioral::Leaves& at) {
-        if (at) {
-            const auto layer = [](const std::string& l) {
-                const auto& v = record::dflow7_layers();
-                for (std::size_t i = 0; i < v.size(); ++i)
-                    if (v[i] == l) return static_cast<std::uint8_t>(i);
-                return R::kNone8;
-            };
-            left.push_back({step, at->tile, layer(at->layer), at->node, at->slot, at->value});
-        }
-        (void)ai;
-        ++step;
-    });
-    lb.run(p, inputs);
-    Level2Builder b(p, lb.executed(), "L-B", producer);
-    R& r = b.record();
-    r.values = true;
     // The elements' bytes, by the operand's number system (dflow_element_bytes), to keep under the cap.
     const auto bytes = [&](const TileCoord& t, std::size_t n) {
         return static_cast<std::uint64_t>(n) * record::dflow_element_bytes(p.operand(t.operand)->type);
@@ -134,7 +115,47 @@ inline record::DflowLevel2Record behavioral_dflow(const DistributedProgram& p, c
         const Dim cols = o.is_vector ? 1 : std::min<Dim>(o.tile_cols, o.cols - t.tj * o.tile_cols);
         return std::make_pair(static_cast<std::uint32_t>(rows), static_cast<std::uint32_t>(cols));
     };
-    std::uint64_t used = 0;
+    // The finals' budget, reserved before the run: every operand tile but a temp one is recorded, so the
+    // steps' snapshots get what is left, and stop at the first the cap refuses (none is held past it).
+    std::uint64_t finals = 0;
+    for (const Operand2& o : p.operands) {
+        if (o.io == "temp") continue;
+        for (Dim ti = 0; ti < o.tile_grid_rows(); ++ti)
+            for (Dim tj = 0; tj < o.tile_grid_cols(); ++tj) {
+                const TileCoord t{o.name, ti, tj};
+                const auto [rows, cols] = shape(t);
+                finals += bytes(t, std::size_t(rows) * cols);
+            }
+    }
+    const std::uint64_t room = cap_bytes > finals ? cap_bytes - finals : 0;
+    std::uint64_t kept = 0;
+    std::optional<std::uint64_t> cut_at;
+    std::vector<Left> left;
+    DistributedBehavioral lb;
+    std::uint64_t step = 0;
+    lb.observe([&](std::size_t, const DistributedBehavioral::Leaves& at) {
+        if (at && !cut_at) {
+            const std::uint64_t n = bytes(at->tile, at->value.size());
+            if (kept + n > room) {
+                cut_at = step;   // this snapshot and every one after it are left out
+            } else {
+                const auto layer = [](const std::string& l) {
+                    const auto& v = record::dflow7_layers();
+                    for (std::size_t i = 0; i < v.size(); ++i)
+                        if (v[i] == l) return static_cast<std::uint8_t>(i);
+                    return R::kNone8;
+                };
+                kept += n;
+                left.push_back({step, at->tile, layer(at->layer), at->node, at->slot, at->value});
+            }
+        }
+        ++step;
+    });
+    lb.run(p, inputs);
+    Level2Builder b(p, lb.executed(), "L-B", producer);
+    R& r = b.record();
+    r.values = true;
+    r.values_cut_at = cut_at;
     const auto add = [&](std::uint64_t at, const TileCoord& t, std::uint8_t layer, std::uint32_t node, std::uint32_t slot,
                          const std::vector<float>& v) {
         const auto [rows, cols] = shape(t);
@@ -149,7 +170,6 @@ inline record::DflowLevel2Record behavioral_dflow(const DistributedProgram& p, c
         s.first = r.elements.size();
         r.elements.insert(r.elements.end(), v.begin(), v.end());
         r.snapshots.push_back(s);
-        used += bytes(t, v.size());
     };
     // Finals first: every operand tile, in DRAM at the end (a temp operand lives only in the nodes: none).
     const std::uint8_t dram = 0;
@@ -162,13 +182,7 @@ inline record::DflowLevel2Record behavioral_dflow(const DistributedProgram& p, c
                     BehavioralInterpreter::extract_tile(lb.result().operand(o.name), ti, tj));
             }
     }
-    for (const Left& x : left) {
-        if (used + bytes(x.tile, x.value.size()) > cap_bytes) {
-            r.values_cut_at = x.step;
-            break;
-        }
-        add(x.step, x.tile, x.layer, x.node, x.slot, x.value);
-    }
+    for (const Left& x : left) add(x.step, x.tile, x.layer, x.node, x.slot, x.value);
     return r;
 }
 

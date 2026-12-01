@@ -343,7 +343,8 @@ L2R read_dflow_level2(const std::string& dir) {
                 if (tile[i] >= r.tiles.size()) throw RecordError("record: " + dir + ": snapshot " + std::to_string(i) + "'s tile");
                 const std::string& type = r.operands.at(r.tiles[tile[i]].operand).type;
                 const std::uint64_t w = dflow_element_bytes(type), count = std::uint64_t(height[i]) * width[i];
-                if (first[i] > payload.size() || count * w > payload.size() - first[i])
+                // By division, not count * w, which a malformed height and width can wrap past the payload.
+                if (first[i] > payload.size() || count > (payload.size() - first[i]) / w)
                     throw RecordError("record: " + dir + ": snapshot " + std::to_string(i) + " runs past elements.bin");
                 L2R::Snapshot s;
                 s.step = step[i];
