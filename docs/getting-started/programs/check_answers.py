@@ -70,11 +70,16 @@ def live_l3(run, fails, notes):
     lines = m["program"]["text"].splitlines()
     layers = m["layers"]
     cut = (m.get("values") or {}).get("cut_at")
-    SN = T["snapshots"]
-    snap = {}                                   # step -> (layer name, node, slot)
+    SN, TL, ops = T["snapshots"], T["tiles"], m["operands"]
+
+    def tile_name(t):
+        return (ops[TL["operand"][t]]["name"], TL["ti"][t], TL["tj"][t]) if t < TL["rows"] else None
+
+    snap = {}                                   # step -> (layer name, node, slot), and its tile
     for k in range(SN["rows"]):
         if SN["step"][k] != NONE64 and SN["role"][k] == 0:
-            snap[SN["step"][k]] = (layers[SN["layer"][k]] if SN["layer"][k] < len(layers) else "?", SN["node"][k], SN["slot"][k])
+            snap[SN["step"][k]] = ((layers[SN["layer"][k]] if SN["layer"][k] < len(layers) else "?", SN["node"][k], SN["slot"][k]),
+                                   tile_name(SN["tile"][k]))
     live = {}                                   # (node, slot) -> [(operand, ti, tj), reads left or None]
     unchecked = 0
     S = T["steps"]
@@ -91,6 +96,12 @@ def live_l3(run, fails, notes):
             op, ti, tj, n, slot, reads = w.groups()
             want = ("l3", int(n), int(slot))
             got = snap.get(s)
+            if got is not None:
+                got, held = got
+                if held != (op, int(ti), int(tj)):   # #716's review: the snapshot is of this write's tile
+                    fails.append(f"step {s} writes {op}[{ti},{tj}], but the record's snapshot is of "
+                                 + (f"{held[0]}[{held[1]},{held[2]}]" if held else "no tile"))
+                    continue
             if got is None:
                 if cut is not None and s >= cut:
                     unchecked += 1              # past the byte cap: the record holds no snapshot to check
