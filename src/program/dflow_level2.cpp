@@ -9,7 +9,9 @@
 
 #include <sw/kpu/program/record/dflow_level2.hpp>
 #include <sw/kpu/program/record/columnar.hpp>
+#include <sw/kpu/program/record/domain_flow_record.hpp>
 
+#include <cstring>
 #include <filesystem>
 
 namespace sw::kpu::program::record {
@@ -18,6 +20,24 @@ using namespace columnar;
 using L2R = DflowLevel2Record;
 
 namespace {
+
+// An element in its operand's number system, little-endian (§2.7, as version 6's payload). In memory an
+// element is a 32-bit word (numeric.hpp): fp32's float, another system's bit pattern zero-extended; the
+// bundle keeps its low bytes, its operand's width (dflow_element_bytes), and reads them back zero-extended.
+void put_element(std::vector<std::uint8_t>& out, const std::string& type, float word) {
+    const std::uint32_t w = dflow_element_bytes(type);
+    std::uint32_t bits;
+    std::memcpy(&bits, &word, sizeof bits);
+    for (std::uint32_t b = 0; b < w; ++b) out.push_back(static_cast<std::uint8_t>(bits >> (8 * b)));
+}
+float get_element(const std::uint8_t* p, const std::string& type) {
+    const std::uint32_t w = dflow_element_bytes(type);
+    std::uint32_t bits = 0;
+    for (std::uint32_t b = 0; b < w; ++b) bits |= std::uint32_t(p[b]) << (8 * b);
+    float word;
+    std::memcpy(&word, &bits, sizeof word);
+    return word;
+}
 
 // The record as the format requires it: every reference in range, every event's span ordered.
 void validate(const L2R& r) {
@@ -40,6 +60,30 @@ void validate(const L2R& r) {
         for (const std::uint8_t l : {e.src, e.dst})
             if (l != L2R::kNone8 && l >= dflow7_layers().size()) bad(at + "'s layer");
         if (e.end < e.cycle) bad(at + " ends before it starts");
+    }
+    if (!r.values && (!r.snapshots.empty() || !r.elements.empty())) bad("snapshots without `values`");
+    for (std::size_t i = 0; i < r.snapshots.size(); ++i) {
+        const auto& s = r.snapshots[i];
+        const std::string at = "snapshot " + std::to_string(i);
+        if (s.tile >= r.tiles.size()) bad(at + "'s tile");
+        if (s.step != L2R::kNone64 && s.step >= r.steps.size()) bad(at + "'s step");
+        if (s.layer != L2R::kNone8 && s.layer >= dflow7_layers().size()) bad(at + "'s layer");
+        const std::uint64_t n = std::uint64_t(s.rows) * s.cols;
+        if (s.first > r.elements.size() || n > r.elements.size() - s.first) bad(at + " runs past the elements");
+        // #713's local review: a snapshot is its whole tile, an edge tile's reduced shape included.
+        if (s.tile < r.tiles.size() && r.tiles[s.tile].operand < r.operands.size()) {
+            const auto& t = r.tiles[s.tile];
+            const auto& o = r.operands[t.operand];
+            const std::uint64_t r0 = std::uint64_t(t.ti) * o.tile_rows, c0 = std::uint64_t(t.tj) * o.tile_cols;
+            if (o.tile_rows == 0 || o.tile_cols == 0 || r0 >= o.rows || c0 >= o.cols) {
+                bad(at + "'s tile lies outside its operand");
+            } else {
+                const std::uint64_t h = std::min<std::uint64_t>(o.tile_rows, o.rows - r0), w = std::min<std::uint64_t>(o.tile_cols, o.cols - c0);
+                if (s.rows != h || s.cols != w)
+                    bad(at + " is " + std::to_string(s.rows) + "x" + std::to_string(s.cols) + ", its tile " + std::to_string(h) + "x" +
+                        std::to_string(w));
+            }
+        }
     }
 }
 
@@ -154,6 +198,45 @@ void write_dflow_level2(const L2R& r, const std::string& dir) {
         t.put("end", "u64", end);
         tables["events"] = write_table(t, dir);
     }
+    if (r.values) {
+        m["values"] = json{{"format", "per-operand"}, {"expected", false},   // L-B is the oracle: its values are the expected ones
+                           {"cut_at", r.values_cut_at ? json(*r.values_cut_at) : json(nullptr)}};
+        std::vector<std::uint8_t> payload;
+        std::vector<std::uint64_t> step, first;
+        std::vector<std::uint32_t> tile, height, width, node, slot;
+        std::vector<std::uint8_t> role, layer;
+        for (const auto& s : r.snapshots) {
+            const std::string& type = r.operands.at(r.tiles.at(s.tile).operand).type;
+            step.push_back(s.step);
+            first.push_back(payload.size());
+            for (std::uint64_t e = 0; e < std::uint64_t(s.rows) * s.cols; ++e) put_element(payload, type, r.elements[s.first + e]);
+            tile.push_back(s.tile);
+            height.push_back(s.rows);
+            width.push_back(s.cols);
+            role.push_back(0);
+            layer.push_back(s.layer);
+            node.push_back(s.node);
+            slot.push_back(s.slot);
+        }
+        Table t;
+        t.file = "snapshots.bin";
+        t.rows = r.snapshots.size();
+        t.put("step", "u64", step);
+        t.put("first", "u64", first);
+        t.put("tile", "u32", tile);
+        t.put("height", "u32", height);
+        t.put("width", "u32", width);
+        t.put("role", "u8", role);
+        t.put("layer", "u8", layer);
+        t.put("node", "u32", node);
+        t.put("slot", "u32", slot);
+        tables["snapshots"] = write_table(t, dir);
+        Table e;
+        e.file = "elements.bin";
+        e.rows = payload.size();
+        e.put("b", "u8", payload);
+        tables["elements"] = write_table(e, dir);
+    }
     m["tables"] = tables;
     std::ofstream out(dir + "/manifest.json");
     if (!out) throw RecordError("record: cannot write " + dir + "/manifest.json");
@@ -247,6 +330,54 @@ L2R read_dflow_level2(const std::string& dir) {
                 e.cycle = cycle[i];
                 e.end = end[i];
                 r.events.push_back(e);
+            }
+        }
+        if (m.contains("values") && !m.at("values").is_null()) {
+            const json& v = m.at("values");
+            if (v.value("format", std::string{}) != "per-operand")
+                throw RecordError("record: " + dir + ": values in format " + v.value("format", std::string{"?"}) + ", not per-operand");
+            // #713's review: L-B's values are the expected ones, so the record says expected false; a record
+            // that says otherwise contradicts its snapshots' role, and is refused as they are.
+            if (!v.contains("expected") || !v.at("expected").is_boolean() || v.at("expected").get<bool>())
+                throw RecordError("record: " + dir + ": values.expected is not false; this reader holds L-B's values only");
+            r.values = true;
+            if (v.contains("cut_at") && !v.at("cut_at").is_null()) r.values_cut_at = v.at("cut_at").get<std::uint64_t>();
+            auto [st, sblob] = table("snapshots");
+            const std::size_t n = st.at("rows");
+            const auto step = read_col<std::uint64_t>(st, sblob, "step", "u64", n);
+            const auto first = read_col<std::uint64_t>(st, sblob, "first", "u64", n);
+            const auto tile = read_col<std::uint32_t>(st, sblob, "tile", "u32", n);
+            const auto height = read_col<std::uint32_t>(st, sblob, "height", "u32", n);
+            const auto width = read_col<std::uint32_t>(st, sblob, "width", "u32", n);
+            const auto role = read_col<std::uint8_t>(st, sblob, "role", "u8", n);
+            const auto layer = read_col<std::uint8_t>(st, sblob, "layer", "u8", n);
+            const auto node = read_col<std::uint32_t>(st, sblob, "node", "u32", n);
+            const auto slot = read_col<std::uint32_t>(st, sblob, "slot", "u32", n);
+            auto [et, eblob] = table("elements");
+            const std::size_t nb = et.at("rows");
+            const auto payload = read_col<std::uint8_t>(et, eblob, "b", "u8", nb);
+            for (std::size_t i = 0; i < n; ++i) {
+                if (role[i] != 0) throw RecordError("record: " + dir + ": snapshot " + std::to_string(i) + " is an expected value; this reader holds actual values only");
+                if (tile[i] >= r.tiles.size()) throw RecordError("record: " + dir + ": snapshot " + std::to_string(i) + "'s tile");
+                // #713's local review: a RecordError, not the out_of_range of operands.at(), for a bad operand.
+                if (r.tiles[tile[i]].operand >= r.operands.size())
+                    throw RecordError("record: " + dir + ": snapshot " + std::to_string(i) + "'s tile has no operand");
+                const std::string& type = r.operands.at(r.tiles[tile[i]].operand).type;
+                const std::uint64_t w = dflow_element_bytes(type), count = std::uint64_t(height[i]) * width[i];
+                // By division, not count * w, which a malformed height and width can wrap past the payload.
+                if (first[i] > payload.size() || count > (payload.size() - first[i]) / w)
+                    throw RecordError("record: " + dir + ": snapshot " + std::to_string(i) + " runs past elements.bin");
+                L2R::Snapshot s;
+                s.step = step[i];
+                s.tile = tile[i];
+                s.rows = height[i];
+                s.cols = width[i];
+                s.layer = layer[i];
+                s.node = node[i];
+                s.slot = slot[i];
+                s.first = r.elements.size();
+                for (std::uint64_t e = 0; e < count; ++e) r.elements.push_back(get_element(&payload[first[i] + e * w], type));
+                r.snapshots.push_back(s);
             }
         }
     } catch (const json::exception& e) {

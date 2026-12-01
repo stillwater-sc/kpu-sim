@@ -32,10 +32,10 @@ ARTIFACTS = {
     "system": {"summary": "summary.txt", "counters": "counters.json", "perfetto": "trace.json"},
     # A level-2 (dcsp) program's machine run (docs/plans/domain-flow-level2-and-machine-runs.md step 1):
     # what the debug server's Machine view reads.
-    "dmm": {"summary": "summary.txt", "structure": "structure.json", "xue": "xue", "dflow": "dflow"},
+    "dmm": {"summary": "summary.txt", "structure": "structure.json", "xue": "xue", "dflow": "dflow", "lb_dflow": "lb.dflow"},
 }
 STATUSES = ("running", "ok", "failed", "error")
-DIRECTORIES = {"mflow", "xue", "dflow"}   # the artifacts that are bundles (directories), not files
+DIRECTORIES = {"mflow", "xue", "dflow", "lb_dflow"}   # the artifacts that are bundles (directories), not files
 
 
 def check(d, want_status):

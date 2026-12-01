@@ -71,6 +71,31 @@ and `time.clocks` lists the run's domains with their periods. A level with one c
   event of a block's lane is a kind that block's kind can run (a `block_mover` runs `MESH` or
   `BLOCK_MOVE`; a `dma_engine` runs `DMA`, `DMA_ROW` and `INDEX`).
 
+**2.7 Tile values** (added 2026-11-30 with L-B's level-2 record; `domain-flow-level2-and-machine-runs.md`
+step 3). A level-2 record may carry tile values. They follow version 6's rules (`shared-tile-flow-record.md`
+§4.2, §7.3): finals always, step snapshots under a byte cap, and expected values only beside actual ones.
+- **The manifest** gains `values`: `{format: "per-operand", expected: false, cut_at: <step> | null}`.
+  `cut_at` is the first step whose snapshot the cap refused.
+- **`snapshots.bin`:** one row per recorded tile value.
+  - **v6's columns:** `step` (none: a final), `first` (a byte offset into `elements.bin`), `tile`,
+    `height`, `width`, `role` (0: actual).
+  - **In place of v6's `chan`:** where the step left the tile, `layer` (into `layers`), `node` and
+    `slot`. A tile is left in an L3 or L2 slot, or in DRAM; none of the three applies to DRAM.
+- **`elements.bin`:** column `b` (u8), each element in its operand's number system, little-endian, back to
+  back. It is version 6's payload.
+- **L-B writes:**
+  - a snapshot after every step that leaves a tile somewhere: a load, feed, push or drain into its slot,
+    a call's result into its L2 slot, a store (not a scatter) into DRAM;
+  - every operand tile's final in DRAM. A `temp` operand lives only in the nodes, so it has none.
+
+  It writes no expected values: it is the oracle. A level that records no values omits `values`.
+- **The checker's E7:**
+  - values are per-operand and actual;
+  - every snapshot's tile, step and layer are in range, its shape is its tile's, and its bytes lie inside
+    `elements.bin`;
+  - every operand tile but a temp one has exactly one final, in DRAM;
+  - `cut_at` lies past every recorded step.
+
 ## 3. Steps
 
 1. The format: the v7 constants and the writer and reader (`domain_flow_record.hpp` and `.cpp`),

@@ -16,6 +16,11 @@
 //                   (into processes), node, tile, line
 //   events.bin      one row per event: v6's columns (id, parent, action, src_addr, dst_addr, tile,
 //                   lane, row, beat, kind, process, src, dst), with `cycle` and `end` in picoseconds
+//   snapshots.bin   (with manifest `values`, §2.7) one row per recorded tile value: step (none: a final),
+//                   first (a byte offset into elements.bin), tile, height, width, role (0: actual), and
+//                   where the step left it: layer, node, slot
+//   elements.bin    the snapshots' elements, column b (u8): each in its operand's number system,
+//                   little-endian, back to back
 //
 // Version 7 only adds to version 6 (dflow-v7-level2.md §2): a level-1 record is written and read as
 // before (domain_flow_record.hpp), and its lists are version 7's prefixes.
@@ -25,6 +30,7 @@
 // ============================================================================
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -82,6 +88,18 @@ struct DflowLevel2Record {
         std::uint8_t kind = 0, process = kNone8, src = kNone8, dst = kNone8;
         std::uint64_t cycle = 0, end = 0;     // picoseconds: [cycle, end]
     };
+    // A tile's value where a step left it (§2.7): `step` none for a final (in DRAM at the end). `layer`
+    // into dflow7_layers(), `node` and `slot` its place (none for DRAM). In memory each element is a
+    // 32-bit word (numeric.hpp): fp32's float, another system's bit pattern zero-extended, as a TileProgram
+    // holds it; the bundle stores its operand's width of it (dflow_element_bytes), little-endian, as
+    // version 6 does.
+    struct Snapshot {
+        std::uint64_t step = kNone64;
+        std::uint64_t first = 0;              // its first element in `elements` (in memory, not bytes)
+        std::uint32_t tile = 0, rows = 0, cols = 0;
+        std::uint8_t layer = kNone8;
+        std::uint32_t node = kNone32, slot = kNone32;
+    };
 
     std::string level = "L-CA", producer, run_id;
     std::string program_name, program_text;   // the dcsp program
@@ -93,6 +111,11 @@ struct DflowLevel2Record {
     std::vector<Lane> lanes;
     std::string structure_digest;             // the run's structure record (empty: none named)
     std::vector<Event> events;
+    // Tile values (§2.7): L-B writes them; a level that records none leaves `values` false.
+    bool values = false;
+    std::vector<Snapshot> snapshots;
+    std::vector<float> elements;
+    std::optional<std::uint64_t> values_cut_at;   // the first step whose snapshot the byte cap refused
 };
 
 // Write `rec` to `dir`, creating it; read one back. Throws RecordError on a malformed record or bundle.
