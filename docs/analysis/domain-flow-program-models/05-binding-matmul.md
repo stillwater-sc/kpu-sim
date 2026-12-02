@@ -58,7 +58,7 @@ Counted from the bound programs (`bind/metrics.py`):
 | L2 slots per node | 8 | 8 | 3 | 8 | 8 |
 | D0–D4 (structure, credits, placement) | pass | pass | pass | pass | pass |
 | D5 at L-B (liveness), rounds | pass, 25 | pass, 25 | pass, 13 | pass, 49 | pass, 49 |
-| L-CA, every tile checked against L-B | blocked (bug 1) | blocked (bug 1) | **800.6 ns, 801 cycles, matches L-B** | blocked (bug 2) | blocked (bug 2) |
+| L-CA, every tile checked against L-B (§5.6) | 2403.75 ns, 2404 cycles | 2403.75 ns, 2404 cycles | 800.625 ns, 801 cycles | 5680.0 ns, 5681 cycles | 5680.0 ns, 5681 cycles |
 
 For the 4x4 at 64, the two distributions are the same program: one C tile per node.
 
@@ -146,25 +146,39 @@ the numbers above.
 Every entry is a function of the program's distribution and the deployment's P, Q and slots: the binder can
 compute each one and report it before anything runs.
 
-## 5.6 Two simulator bugs found
+## 5.6 Two simulator bugs found, and fixed
 
-Running the bound programs at L-CA hit two bugs. Both are pre-existing and reproduce with the generator's
-own programs:
+Running the bound programs at L-CA first hit two bugs. Both were pre-existing, and reproduced with the
+generator's own programs:
 
 1. **2x2, 64/16** (P1 and SUMMA), #734: `cycle::XueRecorder: periphery.port0->periphery.port1.cw closed 0 cycles in
-   bin 1780, its domain 1`. A periphery link stops closing cycles about 1.78 µs into the run while its clock
-   domain still has edges. The time is the same at every `--bin-ps` (1000, 2000, 4000, 997), so it is not a
-   bin-alignment effect. The recorder's invariant (#717) catches it and the run stops.
-2. **4x4, 128/16** (P1 from `kpu-csp-gen`, and SUMMA), #735: `cycle::Streamer node6.st at cycle 3844: the row for B
-   lane 4 of command 29 is not back from L2 by its load, 32 clocks after its read (the read delay)`. With a 2 x 2
-   block of C tiles per node (four tiles) on the 4x4, a Streamer's L2 read does not return within the read delay it assumes.
+   bin 1780`. This error was not the run's failure: it hid that failure.
+   - The step at 1.78 µs clocked the dram and mc domains.
+   - The kpu domain's Streamer then threw, before those domains' links closed their cycle.
+   - The XUE recorder's last cut found the links a cycle short of their clocks, and its error replaced the run's.
+   - Fixed in #740: a step that fails finishes its bookkeeping before it rethrows, so the run reports its own failure.
+2. **4x4, 128/16** (P1 and SUMMA), #735: `cycle::Streamer node6.st at cycle 3844: the row for B lane 4 of command 29
+   is not back from L2 by its load, 32 clocks after its read (the read delay)`. The run #734 hid had the same
+   failure, on node 1.
+   - L2's readers shared each bank's read ports in turns: the BlockMover ports' Writebacks and drains, the Streamer, and the Combiner's partial reads.
+   - With a 2 x 2 block of C tiles a node, the drains read L2 while the Streamer did, and a Streamer row waited behind them: 36 clocks, against a read delay of 32.
+   - Fixed in #741: L2 serves the Streamer's reads first, as the Combiner's writes already go first. Its rows come back in 26.
 
-Until they are fixed, L-CA timing exists for the 4x4 at 64 only: **800.6 ns, 801 cycles, every tile matching
-L-B.**
+**Every streamed binding now runs at L-CA,** every tile matching L-B, and every run directory passing
+`check_run_dir.py`:
+
+| | 2x2 /64 | 4x4 /64 | 4x4 /128 |
+|---|---|---|---|
+| P1 (blocked) | 2403.75 ns, 2404 cycles | 800.625 ns, 801 cycles | 5680.0 ns, 5681 cycles |
+| SUMMA (block-cyclic) | 2403.75 ns, 2404 cycles | 800.625 ns, 801 cycles | 5680.0 ns, 5681 cycles |
+
+**Finding 1 holds in cycles.** Streamed from DRAM, the two distributions move the same tiles over the same
+links, and take the same time to the cycle. At 4x4/64 the time is the one measured before the fix: there, no
+drain met a Streamer read.
 
 ## 5.7 Next
 
-1. Fix the two bugs (#734, #735), and measure L-CA time for every streamed binding above.
+1. ~~Fix the two bugs, and measure L-CA time for every streamed binding~~: done (#740, #741; §5.6).
 2. Bind resident SUMMA and Cannon for real. This needs a way to start a run with operands in L3, or a
    chained program whose first operator leaves them there.
 3. Bind distributed LU, to size the pivot's latency and the look-ahead's slot cost, which Finding 3 says is
