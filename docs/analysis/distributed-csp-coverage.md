@@ -8,7 +8,7 @@ rewritten (`kpu-csp-coverage --deploy-dir tests/program/deploy --write docs/anal
 
 ## The answer
 
-**Every pattern class has a level-2 program on the DMM mesh that the allocation covers.** The allocation
+**Every pattern class has a program bound to the DMM mesh that the allocation covers.** The allocation
 is one hop per move, eight BlockMovers per node and a periphery that carries DMA flows only. On the 1×1,
 2×2 and 4×4 meshes:
 - every class's program passes D0–D4;
@@ -98,7 +98,7 @@ off the generator:
 | Credits per flow | each mesh channel's slots, the fewest and the most (`-`: no mesh channel) |
 | Hops | for each tile at each node it reaches, the fewest pushes from where it was loaded or made, and the most of those |
 | Pushes (transit) | mesh pushes, and those out of a node that neither feeds the tile nor made it: it only forwards |
-| L-B rounds | the rounds level-2 L-B takes to run it: a step count, not a timing |
+| L-B rounds | the rounds L-B takes to run it on the mesh: a step count, not a timing |
 | DMA KiB, busiest port | every DMA flow's bytes, each tile's elements at its type's width; the busiest edge port's |
 | Busiest ring segment | the periphery's load under the ring model below, for 4, 8, 16 and 32 PHYs |
 

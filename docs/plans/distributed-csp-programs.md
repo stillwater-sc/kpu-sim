@@ -6,12 +6,14 @@
 `docs/analysis/distributed-csp-coverage.md`): no class needs the allocation changed
 **Precedes:** the NoC rework, and `docs/plans/retire-concurrent-timing-executor.md` (re-sequenced behind this
 plan; see §7)
-**Related:** `csp_program.hpp` (level 1, "the plan's MPI hypothesis"; level 2 is "a later step"),
+**Terms (2026-12-01):** "level 1" and "level 2" programs are renamed: a CSP program is **bound** to the flat
+machine (`.csp`) or to a mesh (`.dcsp`); there are no program levels (`parametric-domain-flow-program.md` §2).
+**Related:** `csp_program.hpp` (the flat machine, "the plan's MPI hypothesis"; a mesh is "a later step"),
 `docs/plans/csp_pattern_coverage_roadmap.md` (pattern classes P1–P9), ADR 0002 §3.3, ADR 0004 §5
 
 ## 1. Problem Statement
 
-A CSP program today is **level 1**. It addresses the machine as one flat L3 and one large compute fabric, with
+A CSP program today is **bound to the flat machine**. It addresses the machine as one flat L3 and one large compute fabric, with
 one process of each kind (`csp_program.hpp:16`). The machine is not like that.
 
 The machine, as the user decided on 2026-11-27:
@@ -37,7 +39,7 @@ The machine, as the user decided on 2026-11-27:
   DMA engines both connect to. It absorbs the mismatch between where the PHYs are and where the edge ports
   are. Other structures are hypotheses to evaluate, a Clos network among them.
 
-This plan settles the **first requirement**: under this allocation, can distributed (level 2) CSP programs be
+This plan settles the **first requirement**: under this allocation, can CSP programs bound to a mesh be
 generated for every operator pattern class, P1–P9? Nothing gets built on the mesh until the answer is yes,
 or until the allocation is changed by what this plan finds.
 
@@ -104,7 +106,7 @@ The resource model that the checker (§3.3) enforces, and that a deployment decl
 | Periphery network | one, around the mesh | push only and routed; a ring buffer first, its topology a deployment parameter (ring, Clos, ...) |
 | Credit links | as the data links, reversed | one hop on the mesh; across the periphery from an edge slot to its DMA engine |
 
-**WRONG**, a level-1 process placed onto a mesh:
+**WRONG**, a flat machine's process placed onto a mesh:
 
 ```cpp
 Process{ProcessKind::BlockMover, "bm", /*every move in the program*/ ...};   // one mover for the machine
@@ -119,9 +121,9 @@ struct ProcessId {
 };
 ```
 
-### 3.2 The distributed program (level 2)
+### 3.2 The distributed program (bound to a mesh)
 
-Level 2 keeps level 1's invariants: residency, placement and reuse are the program's (ADR 0004 §5,
+A program bound to a mesh keeps the flat machine's invariants: residency, placement and reuse are the program's (ADR 0004 §5,
 reuse-is-deliberate). It adds a location to every process, and one-hop channels:
 
 ```cpp
@@ -160,12 +162,12 @@ sequencer: the leaf Calls' releases pace everything above them.
   `credits` instead: the store buffer.
 - **No Release action.** Every write that fills a slot states the reads its residency serves
   (`reads n`, with 0 holding the tile to the end). The n-th read frees the slot and returns its credit,
-  as level 1 records the consumers per residency. The actions are Load, Push, Feed, Drain, Store and
+  as a flat-machine program records the consumers per residency. The actions are Load, Push, Feed, Drain, Store and
   Call; an accumulating Call merges into a live result and spends no credit.
-- **The values' source comes with L-B (#606).** A program declares its operands as level 1 does.
+- **The values' source comes with L-B (#606).** A program declares its operands as a flat-machine program does.
 - **A result that accumulates expects its merges (#606).** `call ... to T at l2[t]:s merges k` makes
   every read of the result wait until k accumulating calls have landed, as the Combiner signals a tile
-  ready only after its last merge. Without it a drain could take a partial, and level-2 L-B showed that
+  ready only after its last merge. Without it a drain could take a partial, and L-B on the mesh showed that
   race.
 - **An intermediate is `temp` (#614).** An operand that lives only in the nodes (P8's T) has no DRAM
   values. No load or store may name it, except as a gather's or a scatter's tile.
@@ -184,9 +186,9 @@ A static check, run on every generated program before any simulation:
 | D3 credits | a channel without a credit return on the credit mesh; a slot freed with no producer to credit |
 | D4 placement | a Push into a slot that is live, or into a slot its receiver never granted |
 | D5 liveness | a deadlock, found by running the program on L-B with every channel bounded by its credits |
-| D6 values | a result that differs from L-B's level-1 run of the same operator |
+| D6 values | a result that differs from L-B's run of the same operator bound to the flat machine |
 
-D5 and D6 need **L-B for level 2** (§4 step 3). It executes every process with bounded channels, in a fair
+D5 and D6 need **L-B for mesh programs** (§4 step 3). It executes every process with bounded channels, in a fair
 interleaving, and computes the values.
 
 ### 3.4 Each pattern class as a DMM algorithm
@@ -250,10 +252,10 @@ A "needs" against one hop or eight movers goes to the user before the NoC rework
    `memory` holds the DMA engines and the periphery. On a `dmm_mesh` the flat fields are derived views. `kpu-floorplan --structure`
    writes it in `kpu-structure` v1, so the floorplan viewer draws the nodes, the data mesh and the credit
    mesh (`include/sw/kpu/program/platform/`, `src/program/floorplan.cpp`).
-2. **The level-2 program**: `include/sw/kpu/program/csp/distributed.hpp` (§3.2), its printer, and a text form
+2. **The program bound to a mesh**: `include/sw/kpu/program/csp/distributed.hpp` (§3.2), its printer, and a text form
    for hand-written programs, so a person can write and read one (`csp/lang/`). **Done: #605**
    (`dcsp 1`, samples in `tests/program/csp/distributed/`).
-3. **L-B for level 2**: `csp/distributed_behavioral.hpp` executes the processes with bounded channels and
+3. **L-B for mesh programs**: `csp/distributed_behavioral.hpp` executes the processes with bounded channels and
    computes the values. Checks D5 and D6. **Done: #606** (round robin, so no process starves; a deadlock
    names every stuck process, with its line and what it waits for; `compare_values` is D6, bit for bit).
 4. **The checker**: `csp/distributed_check.hpp` (D1–D4), and `kpu-csp-check --distributed`. **Done: #607** (also
@@ -278,7 +280,7 @@ cmake --build build -j16 && (cd build && ctest -L "csp;distributed" --output-on-
 ```
 
 Expected: every class's generator passes D1–D6 on each mesh, or the report says which check fails and why.
-P1's values at L-B equal level 1's, bit for bit (the same computation, distributed).
+P1's values at L-B equal the flat machine's, bit for bit (the same computation, distributed).
 
 ## 6. Key Invariants
 
@@ -289,7 +291,7 @@ P1's values at L-B equal level 1's, bit for bit (the same computation, distribut
 - **The program places.** Every packet names its destination slot; no receiver chooses one.
 - **Credits start at the leaves.** Every slot's credit is returned, when its residency's last read is done,
   to its one producer, on the credit mesh.
-- **Values answer to L-B.** A distributed program computes exactly what its level-1 form computes.
+- **Values answer to L-B.** A distributed program computes exactly what the same operator bound to the flat machine computes.
 
 ## 7. Decisions
 

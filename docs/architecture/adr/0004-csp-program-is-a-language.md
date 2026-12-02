@@ -7,6 +7,7 @@
 | **Amends** | ADR 0002 §6, answer 1 ("never hand-authored, so it needs no source language or parser"); ADR 0001 D1 ("the portable program is the L0 `TileProgram`"), by §4 |
 | **Preserves** | ADR 0002 §2 (CSP is the program layer that every level interprets); ADR 0001 D5 (values answer to the L0 reference, which L0 instances carry) |
 | **Amended by** | §5 (2026-10-11): placement within an L3 is behavior, explicit at every level (`docs/plans/l3-placement-at-lb.md`) |
+| **Terms** | 2026-12-01: "level 1" and "level 2" below read as a program **bound to the flat machine** and one **bound to a mesh**; there are no program levels (`docs/plans/parametric-domain-flow-program.md` §2). The decisions are unchanged |
 | **Context docs** | `docs/plans/csp-program-tile-sequencing.md` (the CSP program as the only source of tile sequencing), `docs/plans/csp-language.md` (this language) |
 
 ---

@@ -1,7 +1,8 @@
 # The Domain-Flow Program, Parametric in the Algorithm and the Machine
 
 **Date:** 2026-12-01
-**Status:** Design (three candidate program models, §3; a recommendation, §3.5; decisions to make, §7)
+**Status:** Design (three candidate program models, §3; a recommendation, §3.5; decisions to make, §7).
+Step 1 (the terms) in progress, §4.
 **Related:**
 - ADR 0002 (CSP interpretations; the execution levels), ADR 0004 (the CSP program is a written language).
 - `docs/plans/csp-language.md` (§3.1 the principles, §3.5 the structured mesh form, designed and not built).
@@ -234,6 +235,11 @@ Gated on the decisions in §7. A sketch for the recommendation:
    or for a mesh) in `docs/getting-started/README.md`, `docs/plans/csp-language.md`,
    `docs/plans/distributed-csp-programs.md`, and the headers that say it (`csp_program.hpp`,
    `csp/distributed.hpp`). The file formats keep their names.
+   **In progress (2026-12-01).** The docs: the getting-started guide, the two machine-run guides,
+   `ONBOARDING.md`, the coverage report, the two tools' READMEs, and the two plans above, with a dated
+   terms note on them and on ADR 0004. Implemented plans keep their wording as history. Still to do: the
+   comments, help text and error messages in the code (`kpu-run`, `kpu-csp-gen`, the headers). Identifiers
+   (`DflowLevel2Record`, `level2.js`, test names) and the `.dflow` v7 format's names are kept for now.
 2. **The binder's contract.** `bind(dfp, problem, machine) → BoundProgram | BindError`, where `BindError`
    names the violated constraint. The output is today's IR (`CspProgram` / the distributed IR), so every
    execution level runs it unchanged.

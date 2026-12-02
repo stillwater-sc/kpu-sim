@@ -1,6 +1,6 @@
 # Debugging a machine run
 
-How to run a level-2 program on the DMM machine at L-CA, check what it recorded, and debug its behaviour
+How to run a program bound to a mesh (`.dcsp`) on the DMM machine at L-CA, check what it recorded, and debug its behaviour
 with the debug server:
 - its transactions and cycles on the machine's hierarchy (the Machine view);
 - the die (the floorplan viewer);
@@ -11,13 +11,13 @@ views are in the companion guide, `debugging-a-cycle-core-run.md`; the debug ser
 
 **The plans behind this:** `docs/plans/debug-server-hierarchy-views.md` (the Machine view) and
 `docs/plans/domain-flow-level2-and-machine-runs.md` (machine runs from kpu-run, and the domain-flow
-debugger at level 2).
+debugger on mesh programs).
 
 Every command below runs from the repository root, against a configured `build/` directory.
 
 ```
  kpu-csp-gen --distributed ──► p.dcsp ──► kpu-run --run-dir ──► runs/p/   ──► kpu-debug-server ──► a laptop's browser
- (a level-2 program)                      (L-B, then L-CA,        run.json        (the runs index)        Machine view
+ (bound to a mesh)                        (L-B, then L-CA,        run.json        (the runs index)        Machine view
                                            every tile checked)    summary.txt                             floorplan viewer
                                                                   structure.json                          domain-flow debugger
                                                                   xue/   dflow/
@@ -25,7 +25,7 @@ Every command below runs from the repository root, against a configured `build/`
 
 ## 1. Run
 
-A **level-2 program** (`dcsp`) is a set of processes on a DMM mesh's nodes:
+A **program bound to a mesh** (`dcsp`) is a set of processes on a DMM mesh's nodes:
 - each node's DMA engines, its BlockMovers (`bm.N` … `bm.W` send to a neighbour, `bm.a`, `bm.b` and
   `bm.x` feed its L2, `bm.c` drains it), and its compute tile (`cf`);
 - the channels between them, each with its slots.
@@ -188,7 +188,7 @@ RTL generator's (`tools/trace/structure_from_floorplan.py`).
 
 `/view/domainflow/index.html?bundle=<url>`. One step is one action of the program, in L-B's order.
 
-**A level-2 record** (a machine run's `dflow/`):
+**A mesh program's record** (a machine run's `dflow/`):
 - **The program:** the `dcsp` text, with the step's line lit and the lines of steps already taken
   greyed. Click a line to go to its action's step.
 - **The machine:** the die, with the blocks that carry out the step lit. A transaction on a block the
@@ -204,7 +204,7 @@ RTL generator's (`tools/trace/structure_from_floorplan.py`).
   debugger takes them from `lb.dflow/` beside it, whose steps are the same.
 - Step with the arrow keys, Home and End, or **run to next** an action of one kind.
 
-**A level-1 record** (`kpu-run --program p.csp --dflow run.dflow`, and `--dflow-lt1` and `--dflow-lca` at
+**A flat-machine program's record** (`kpu-run --program p.csp --dflow run.dflow`, and `--dflow-lt1` and `--dflow-lca` at
 the timed levels) shows one tile program's channels, its L3 slots, L2 and fabric, with tile values. Its
 own README is `tools/visualization/domainflow/README.md`.
 
@@ -246,6 +246,6 @@ the first rung where the records diverge.
 
 ## 7. Not yet
 
-- **L-T1 for level-2 programs.** The two-run compare is the calibration view. L-T1 joins it when it runs
-  level-2 programs; that work is frozen for now.
+- **L-T1 for mesh programs.** The two-run compare is the calibration view. L-T1 joins it when it runs
+  programs bound to a mesh; that work is frozen for now.
 - **Cause edges.** The `.dflow` record carries no credit or token causes yet, so the flow lens draws none.

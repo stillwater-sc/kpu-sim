@@ -15,28 +15,28 @@ with a distributed matrix multiply. Each program adds one thing to the one befor
 | 6 | [`06_matvec.dcsp`](programs/06_matvec.dcsp) | a vector streamed in, and y = A . v |
 | 7 | [`07_matmul.dcsp`](programs/07_matmul.dcsp) | a second matrix streamed in, and C = A . B |
 
-These are **level-2 programs**, and each runs at two **execution levels**. The two uses of "level" mean
-different things, and section 1 explains both before the guide uses them. Each run writes both execution
-levels' records into one run directory. You open them in the browser from the debug server, so you can
-step through what each level did. The rest of this guide shows how.
+These are CSP programs **bound to a mesh** of nodes, and each runs at two **execution levels**. Section 1
+explains both terms before the guide uses them. Each run writes both execution levels' records into one
+run directory. You open them in the browser from the debug server, so you can step through what each
+level did. The rest of this guide shows how.
 
 Every command runs from the repository root, with the `release` preset's build in `build/`.
 
 ## 1. Programs, and the levels that run them
 
-The simulator has two independent axes, and both are called "level":
+There is one kind of program, and one kind of level:
 
-- A **program level** says how much of the machine a program addresses: level 1 sees one flat machine,
-  and level 2 sees the mesh of nodes.
+- A **CSP program** says how the data moves on one machine, for one problem size. It is **bound** to that
+  machine: a flat machine (a `.csp` file) or a mesh of nodes (a `.dcsp` file). There are no program
+  levels. `.csp` and `.dcsp` are the same kind of program, bound to two kinds of machine.
 - An **execution level** says how finely the simulator breaks the program's transactions up: L-B,
   L-T1, L-T2 or L-CA.
 
-You pick one of each: a program, written at level 1 or level 2, run at one or more execution levels.
+You pick a program, bound to the machine you deploy, and run it at one or more execution levels.
 
 ### What a CSP program is
 
-The simulator executes one kind of program, a **CSP program** (communicating sequential processes). It
-says how the data moves:
+A CSP program (communicating sequential processes) says how the data moves:
 
 - which tile goes where, and in what order;
 - which slot each tile lands in;
@@ -44,25 +44,28 @@ says how the data moves:
 - which compute call consumes it.
 
 It does not say what the operator means. That is the job of the **domain-flow program** above it: the
-operator's index space and its dependences. A schedule turns the domain-flow program into a CSP program.
-That schedule is the design: the tiling, the order, the reuse and the placement. `kpu-csp-gen` writes
-schedules for the operators it knows, and you can write one by hand, as this guide does.
+operator's index space and its dependences, and the rule that sequences its tiles. **Binding** turns the
+domain-flow program into a CSP program for one machine and one problem size: the tiling, the order, the
+reuse and the placement, worked out for that machine's mesh, slots and bandwidths. Today the binding is
+done by `kpu-csp-gen`, for the operators it knows, by a script, or by hand, as this guide does. A
+domain-flow program that is parametric in the algorithm and the machine, with a binder that checks it, is
+planned ([`docs/plans/parametric-domain-flow-program.md`](../plans/parametric-domain-flow-program.md)).
 
 ```
- domain-flow program    what is computed: the index space and its dependences
-        |  a schedule: kpu-csp-gen, a script, or you
+ domain-flow program    what is computed, and the rule that sequences it
+        |  binding, to one machine and one size: kpu-csp-gen, a script, or you
         v
- CSP program            how the data moves, at program level 1 (.csp) or level 2 (.dcsp)
+ bound CSP program      how the data moves: on a flat machine (.csp) or a mesh of nodes (.dcsp)
         |  every execution level interprets the same program
         v
  L-B   L-T1   L-T2   L-CA        values answer to L-B, timing to L-CA
 ```
 
-### Program levels: the flat machine, and the mesh of nodes
+### Bound to a flat machine, or to a mesh of nodes
 
-A **level-1 program** (`csp 1.1`, a `.csp` file) sees the machine as one L3 and one compute fabric:
-`machine flat(l3 = 128, l2 = 8)`. It is written in a structured form, with loops over the tile indices,
-`resident` and `release`, and `acc` blocks. Here is part of
+A program **bound to a flat machine** (`csp 1.1`, a `.csp` file) sees the machine as one L3 and one
+compute fabric: `machine flat(l3 = 128, l2 = 8)`. It is written in a structured form, with loops over the
+tile indices, `resident` and `release`, and `acc` blocks. Here is part of
 [`tests/program/corpus/linear_64_t16_relu.csp`](../../tests/program/corpus/linear_64_t16_relu.csp):
 
 ```
@@ -84,10 +87,10 @@ Its processes are implicit. Each statement implies the actions of the DMA, the b
 streamers and the compute fabric, and the walker places each tile in a slot of the one L3. Nothing in it
 names a node, because a flat machine has only one.
 
-A **level-2 program** (`dcsp 1`, a `.dcsp` file) sees the machine as it is built: a mesh of nodes, each
-an L3 with a compute tile beside it, joined by a one-hop, push-only NoC, with DRAM reached through DMA
-engines on the periphery (`machine mesh(4x4)`). Level 2 keeps level 1's rules, and adds a location to
-everything:
+A program **bound to a mesh** (`dcsp 1`, a `.dcsp` file) sees the machine as it is built: a mesh of
+nodes, each an L3 with a compute tile beside it, joined by a one-hop, push-only NoC, with DRAM reached
+through DMA engines on the periphery (`machine mesh(4x4)`). It keeps the flat machine's rules, and adds a
+location to everything:
 
 - **Every process is named by its node and its role:** `dma[0, 0]`, `bm.E[5]`, `bm.a[10]`, `cf[10]`. Each
   lists its own actions in order. No sequencer orders the actions of different processes. A process
@@ -97,12 +100,12 @@ everything:
 - **Every byte that crosses between nodes is a stated push** on a named channel, one hop at a time.
   Distance is not free: moving a tile three nodes away takes three pushes and two slots on the way.
 
-This is the distributed-memory machine (DMM) model of MPI programs. A level-2 program names its ranks
-(the nodes), its data partition, and its communication. A schedule that runs well on the flat machine
-can still be a poor distributed program, because its tiles land on the wrong nodes or its traffic
-crowds one link.
+This is the distributed-memory machine (DMM) model of MPI programs. A program bound to a mesh names its
+ranks (the nodes), its data partition, and its communication. A schedule that runs well on the flat
+machine can still be a poor distributed program, because its tiles land on the wrong nodes or its
+traffic crowds one link.
 
-| | Level 1 (`.csp`) | Level 2 (`.dcsp`) |
+| | Bound to a flat machine (`.csp`) | Bound to a mesh (`.dcsp`) |
 |---|---|---|
 | The machine it sees | one L3, one compute fabric | a mesh of nodes, each an L3 with its own compute tile |
 | Processes | implicit in each statement | named by node and role, each with its own action list |
@@ -113,19 +116,19 @@ crowds one link.
 | Runs on | a flat deployment (`kpu_s1.json`) at L-B, L-T1 and L-CA | a DMM deployment (`kpu_dmm_4x4.json`) at L-B and L-CA |
 | The question it answers | is this tile schedule good on one compute tile: its tiling, dataflow, reuse, L2 staging and epilogues? | is this distribution good on the machine: its partition, its routes, its NoC and DMA traffic, its slots per node? |
 
-The two levels compute the same thing. A distributed program computes exactly what its level-1 form
-computes, and both answer to L-B.
+Both compute the same thing. A distributed program computes exactly what the same operator bound to the
+flat machine computes, and both answer to L-B.
 
-**Level 2 is written flat today.** A structured level-2 form is designed but not built: partition maps,
-owners, and broadcasts along rows and columns, like MPI's collectives
-([`docs/plans/csp-language.md`](../plans/csp-language.md) §3.5). Until it is, a level-2 program is the
-explicit per-process list, written by a generator or a script. That is why
+**A program bound to a mesh is written flat today.** A structured form is designed but not built:
+partition maps, owners, and broadcasts along rows and columns, like MPI's collectives
+([`docs/plans/csp-language.md`](../plans/csp-language.md) §3.5). Until it is, a program bound to a mesh
+is the explicit per-process list, written by a generator or a script. That is why
 [`make_programs.py`](programs/make_programs.py) writes steps 4 to 7 (section 6).
 
-**This guide is level 2** because each step is about where things are: a tile in the L3 of your choice,
-a NoC move and a NoC copy between nodes, and a matrix spread over the 16 nodes. A level-1 program cannot
-say any of that, since its machine has one L3 and no NoC. For the level-1 path, see
-[`docs/ONBOARDING.md`](../ONBOARDING.md).
+**This guide binds to a mesh** because each step is about where things are: a tile in the L3 of your
+choice, a NoC move and a NoC copy between nodes, and a matrix spread over the 16 nodes. A program bound to
+the flat machine cannot say any of that, since that machine has one L3 and no NoC. For the flat machine,
+see [`docs/ONBOARDING.md`](../ONBOARDING.md).
 
 ### Execution levels: how finely a program is run
 
@@ -135,7 +138,7 @@ Every execution level interprets the same program. They differ in how far they b
 | Execution level | A transaction is | It gives you |
 |---|---|---|
 | **L-B**, behavioral | a whole move, done at once | the values: L-B is the oracle that every other level is checked against |
-| **L-T1**, block-sequential | one tile move, timed under its slot's credit | fast tile-level timing (level 1 only: its level-2 work is frozen) |
+| **L-T1**, block-sequential | one tile move, timed under its slot's credit | fast tile-level timing (flat-machine programs only: its work on mesh programs is frozen) |
 | **L-T2**, resource-transactional | each resource's reads and writes | not built yet |
 | **L-CA**, cycle-accurate | protocol events, cycle by cycle | the timing: every component and link, and every stall and its cause |
 
@@ -184,7 +187,7 @@ caches: nothing is fetched on demand. The model is
 
 ## 3. The language, in one screen
 
-A level-2 program (`dcsp 1`, section 1) is flat: each process lists its actions in order. Here is step 2 in full:
+A program bound to a mesh (`dcsp 1`, section 1) is flat: each process lists its actions in order. Here is step 2 in full:
 
 ```
 dcsp 1
@@ -467,8 +470,8 @@ architecture:
 
 - [`docs/02-simulation/debugging-a-machine-run.md`](../02-simulation/debugging-a-machine-run.md): the
   views in depth, and the checkers.
-- [`docs/ONBOARDING.md`](../ONBOARDING.md): the ideas behind the simulator, and the level-1 program
-  path (`.csp`, the L-T1 and L-T2 levels).
+- [`docs/ONBOARDING.md`](../ONBOARDING.md): the ideas behind the simulator, and programs bound to
+  the flat machine (`.csp`, run at L-T1 and L-T2 too).
 - [`docs/01-architecture/kpu-execution-model.md`](../01-architecture/kpu-execution-model.md): the
   credit model.
 

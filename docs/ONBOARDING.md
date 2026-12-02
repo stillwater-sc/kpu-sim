@@ -163,9 +163,9 @@ Two terms you will meet constantly:
 
 ## 4. A guided path through examples
 
-For the level-2 (`dcsp`) path on a 4 x 4 DMM, see
+For programs bound to a mesh (`.dcsp`) on a 4 x 4 DMM, see
 [Getting started: eight small programs](getting-started/README.md). It goes from one tile in DRAM to a
-distributed matrix multiply, with both levels' records opened in the debug views.
+distributed matrix multiply, with both execution levels' records opened in the debug views.
 
 Every command below runs from the repository root. The paths assume the `release` preset's
 build directory, `build/`.
