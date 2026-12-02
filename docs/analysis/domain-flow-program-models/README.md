@@ -86,17 +86,17 @@ The KPU differs from an MPI cluster in ways that make the binder's job **more ex
   must be chosen and reported.
 - **The binder knows everything:** every resource, credit and slot. L-CA checks what it decides.
 
-## Questions for the user
+## Decisions
 
-From [04 §4.7](04-communicators-and-binding.md#47-the-open-design-questions):
+From [04 §4.7](04-communicators-and-binding.md#47-the-design-questions-decided), decided:
 
-| # | Question | Leaning |
-|---|---|---|
-| D1 | Adopt the communicator vocabulary (grid, groups, distributions, collectives, algebraic holds) in Model A's schedule? | yes |
-| D2 | Distribution as a language object (Chapel) or as data (ScaLAPACK's descriptor)? | an object in the language, printed as data in the bound program |
-| D3 | Collective topology written by the programmer, chosen by the binder, or both? | both: chosen and reported, pinnable |
-| D4 | May a program's grid differ from the mesh, folded by a distribution? | yes, through block-cyclic distributions only; never a dynamic fold |
-| D5 | Look-ahead and replication (2.5D's c) as schedule parameters bounded by S? | yes, slot cost checked at binding |
+| # | Decision (the user, 2026-12-01) |
+|---|---|
+| D1 | Model A's schedule adopts the communicator vocabulary: grid, groups, distributions, collectives, holds with algebraic counts |
+| D2 | A distribution is a language object |
+| D3 | The compiler or the runtime picks each collective's topology (and reports it) |
+| D4 | A virtual grid larger than the mesh is allowed |
+| D5 | Look-ahead and replication are schedule parameters, bounded by the slots per node |
 
 ## Next steps
 

@@ -321,7 +321,7 @@ Spatial), and matmul and LU on distributed memory (MPI SUMMA, Cannon and 2.5D, S
 Chapel, Legion, PaRSEC, COSMA). Its finding: efficient, portable distributed programs name a grid sized from
 outside, an algebraic distribution, and explicit communication and reuse; **the distribution is the fold**
 that CUDA's dynamic binder lacks. It proposes Model A's schedule in MPI's vocabulary (grid, groups,
-distributions, collectives, algebraic holds), with design questions D1–D5. The model is chosen from it (Q1).
+distributions, collectives, algebraic holds), with design questions D1–D5, now decided (§7). The model is chosen from it (Q1).
 
 ### 3.7 Where to start
 
@@ -507,6 +507,7 @@ every model lowers to. The format track does not depend on the model chosen.
 | A1 | The one CSP format is compact: loops with numeric bounds, not fully unrolled |
 | A2 | The flat machine is a 1x1 DMM node |
 | A3 | Today's `.csp` files become domain-flow programs; the corpus and the tests migrate; `.dflow` v6 and v7 merge |
+| D1–D5 | The study's design questions (`docs/analysis/domain-flow-program-models/` §4.7): Model A's schedule in MPI's vocabulary (grid, groups, distributions, collectives, algebraic holds); a distribution is a language object; the compiler or runtime picks collective topology; a virtual grid larger than the mesh is allowed; look-ahead and replication are schedule parameters bounded by the slots per node |
 | A4 | L-T1 stays limited to 1x1 until it is extended. L-B is functional: every data movement sequenced, every fabric operator evaluated. L-CA models every cycle of every resource |
 
 **Open:**

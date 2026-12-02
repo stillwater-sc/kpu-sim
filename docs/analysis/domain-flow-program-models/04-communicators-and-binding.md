@@ -168,15 +168,20 @@ This addresses the CUDA problem directly. The KPU binder is **static and total**
 every credit, every slot. What it decides is visible in the bound program and its report, and the
 cycle-accurate level checks it.
 
-## 4.7 The open design questions
+## 4.7 The design questions, decided
 
-| # | Question | Leaning |
-|---|---|---|
-| D1 | Should Model A's schedule adopt the communicator vocabulary (grid, groups, distributions, collectives, holds with algebraic counts)? | yes: it is the form 03 converges on, and it keeps the program specific and algebraic |
-| D2 | Distribution as a first-class object (Chapel's domain maps) or as data (ScaLAPACK's descriptor)? | an object in the language, printed as data in the bound program's header |
-| D3 | Collective topology: written by the programmer, chosen by the binder, or both? | both: the binder chooses and reports; the program may pin one |
-| D4 | May the program's grid differ from the mesh: a virtual grid folded by a distribution? | yes, through block-cyclic distributions only: no dynamic fold |
-| D5 | Look-ahead and replication (2.5D's c): schedule parameters bounded by S? | yes, with the slot cost checked at binding |
+Decided:
+
+| # | Decision (the user, 2026-12-01) |
+|---|---|
+| D1 | Model A's schedule adopts the communicator vocabulary: grid, groups, distributions, collectives, holds with algebraic counts |
+| D2 | A distribution is a language object |
+| D3 | The compiler or the runtime picks each collective's topology (and reports it) |
+| D4 | A virtual grid larger than the mesh is allowed |
+| D5 | Look-ahead and replication are schedule parameters, bounded by the slots per node |
+
+D4 goes one step past the leaning (block-cyclic folds only): a virtual grid larger than the mesh is
+allowed, and how it folds is the distribution's to say.
 
 **Next:** write the six algorithms of [01](01-kpu-models.md) in this form. Bind SUMMA, Cannon and the
 edge-streamed P1 by hand for 2x2 and 4x4 meshes, and compare hops per tile, uses per tile and live slots per
