@@ -1,7 +1,9 @@
-# One CSP Format, and the Domain-Flow Program That Binds to It
+# The Domain-Flow Program: Three Program Models, and One CSP Format They Lower To
 
-**Date:** 2026-12-01 (rewritten the same day: one bound format, not two)
-**Status:** Design. Decided: Model A (§3.4), and the user's answers A1–A4 (§7). Open: Q1–Q5 (§7).
+**Date:** 2026-12-01 (revised twice the same day: one bound format, not two; the three models restored)
+**Status:** Design. The three program models (§3.2–§3.4) are compared by writing the same algorithms in each
+(§3.6); Model A is worked out first. Decided: the one bound format and the user's answers A1–A4 (§7). Open:
+Q1–Q6 (§7).
 **Related:**
 - ADR 0002 (CSP interpretations; the execution levels), ADR 0004 (the CSP program is a written language).
 - `docs/plans/csp-language.md` (the structured `.csp`), `docs/plans/distributed-csp-programs.md` (the `.dcsp`
@@ -37,54 +39,62 @@ The project has two, and everything downstream of the format is doubled:
 machine", "bound to a mesh"; #726–#730) and called them "the same kind of program, bound to two kinds of
 machine". They are not: they are two IRs with two interpreters at every level. The first version even kept
 both on purpose (its Q5: "keep both for now"). The rename removed the word "level" and left the two
-representations, so this plan replaces it.
+representations.
 
 **The flat machine is a 1x1 DMM node** (decided, A2). It is not a second kind of machine, and its program is
-not a second kind of program: it is the single format with P x Q = 1 x 1.
+not a second kind of program: it is the one format with P x Q = 1 x 1.
 
 ### 1.2 The sequencing is fixed when it should be computed
 
 The domain-flow program articulates the tile sequences that get the right data into the right L3 at the
 right time, so that the Streamers have the right data to sequence the right tiles into the fabric. Today that
 articulation is a constant (a hand-written file, for one machine and one size) or C++ (a generator per
-operator and dataflow, with the parameters in code). It must be **dynamic and variable** in the algorithm's
-parameters (shapes, tile size) and the resource parameters (mesh P x Q, L3 slots S, L2 capacity, link and
-DRAM bandwidth, clock ratios). That is Model A (§3.4), and it lowers to the one format.
+operator and dataflow, with the parameters in code). Neither is a program a person can read, vary, check
+and retarget.
 
-### 1.3 What any answer must keep
+### 1.3 Two kinds of representation, and the gap between them
+
+A bound CSP program, `.csp` or `.dcsp`, is **the machine's assembly language**: every size, slot, node and
+hop is a number. It is the right thing for every execution level to run, and the wrong thing to write. A
+matmul program does not name its matrix sizes, and does not name the machine's mesh, slots or bandwidths:
+those are **program parameters** and **hardware parameters**, and a compiler (ahead of time) or a runtime
+JIT (at launch) turns the program into the bound form. What is missing is that program: portable across
+problem sizes and retargetable across machines, and readable. **What it looks like is the open question.**
+Three program models answer it (§3.2–§3.4), each with working prior art; the plan compares the programs they
+give.
+
+### 1.4 What any answer must keep
 
 - **Push only, with credits.** A producer pushes only with a downstream credit; no request/response.
 - **Everything streams from the edges.** Operands enter at the mesh edge and move one hop at a time.
-- **Reuse is deliberate.** What stays in L3 or L2, and for how many uses, is stated in the data movement.
+- **Reuse is deliberate.** What stays in L3 or L2, and for how many uses, is stated in the data movement:
+  in the program, or in a schedule the compiler reports, never by accident of an execution order.
 - **L3 placement is behaviour.** Each residency's address is given once, by binding; no level allocates.
 - **Values answer to L-B, timing to L-CA.**
 
 ## 2. Architecture
 
 ```
-   DOMAIN-FLOW PROGRAM  (.dfp, Model A)       the algorithm + its schedule, in PARAMETERS:
-   tiling, space map, time map, streams,      problem sizes, and the machine's P x Q, S, L2,
-   holds, requires                            bandwidths, clocks, T
-              │
-              │   bind( program, problem, machine )      machine = the deployment JSON
+   DOMAIN-FLOW PROGRAM                       portable, retargetable, readable:
+   (Model A, B or C, §3)                     PROGRAM parameters (M, N, K, types) and
+                                             HARDWARE parameters (P x Q, S, L2, bandwidths, clocks)
+              │                              named, never valued
+              │   compile (ahead of time)  or  JIT (at launch)
+              │   with: the problem's sizes  +  the deployment JSON (kpu_dmm_*.json)
               ▼
    ┌──────────────────────────────┐
-   │ BINDER                       │  substitutes, checks every `require` (slots, L2, one DMA
-   │  bind() → CspProgram | Error │  engine per edge stream), places every residency, emits
-   └──────────────┬───────────────┘  refuses, naming the violated constraint
+   │ BINDER (per model)           │  chooses or checks the schedule parameters (tile T, panel,
+   │                              │  fold), checks capacity (slots, L2, DMA engines per stream),
+   └──────────────┬───────────────┘  places every residency; refuses, naming the violated constraint
                   ▼
-   THE CSP PROGRAM  (.csp, `csp 2`)            ONE format: machine mesh(PxQ), 1x1 = the flat machine;
-   one IR (CspProgram)                         every resource's process explicit; compact (loops with
-                  │                            numeric bounds); no free parameters
+   THE CSP PROGRAM  (.csp, `csp 2`, §3.8)    the machine's assembly: ONE format, mesh(PxQ), 1x1 = the
+   one IR (CspProgram)                       flat machine; every resource's process explicit; compact
+                  │                          (loops with numeric bounds); every parameter a number
      ┌────────────┼──────────────────┬──────────────────────┐
      ▼            ▼                  ▼                      ▼
     L-B          L-T1               L-T2                   L-CA
-  functional:   1x1 only, until     (not built)           every cycle of every
-  every data    extended (A4)                             resource (DmmMachine)
-  movement
-  sequenced,
-  every fabric
-  op evaluated
+  functional    1x1 only until      (not built)           every cycle of every
+                extended (A4)                             resource (DmmMachine)
      └────────────┴─────────┬────────┴──────────────────────┘
                             ▼
               ONE RECORD  (.dflow v8 = v6 ∪ v7)  →  one debugger panel
@@ -92,24 +102,243 @@ DRAM bandwidth, clock ratios). That is Model A (§3.4), and it lowers to the one
 
 | Term | Meaning |
 |---|---|
-| domain-flow program (`.dfp`) | the algorithm and its schedule, parametric; Model A (§3.4). Today's structured `.csp` files become these (A3) |
-| machine parameters | P x Q, S, L2, bandwidths, clock ratios, tile size: the deployment JSON (`kpu_dmm_*.json`) |
-| binding | substituting parameters, checking, placing, emitting the CSP program |
-| CSP program (`.csp`) | the one bound format: the resources' CSPs for one machine and one size |
+| domain-flow program | the algorithm, and how it maps onto a KPU, in parameters: the program a person writes (§3) |
+| program parameters | the problem: shapes (M, N, K), element types, options such as an epilogue |
+| hardware parameters | the machine: mesh P x Q, L3 slots S, L2 capacity, link and DRAM bandwidths, clock ratios. From the deployment JSON |
+| schedule parameters | choices between them: tile size T, panel width, fold, order. Written, or chosen by the binder (Q4) |
+| binding | the compiler's or JIT's work: substitute, choose or check, place, emit |
+| CSP program (`.csp`) | the one bound format, the machine's assembly: the resources' CSPs for one machine and one size |
 | execution level | L-B, L-T1, L-T2, L-CA (unchanged) |
 
 ## 3. Design
 
-### 3.1 The one format: the resources' CSPs, compact
+### 3.1 The question the models answer
 
-A CSP program names the machine as a mesh, declares its operands, its channels (each with its slots or
-credits), and one process per resource, each listing its actions. It keeps `.dcsp`'s explicitness and adds
-`.csp`'s compactness (A1): a process body may loop, but every bound is a number and every index an affine
-expression of the loop variables and constants. Nothing in it is a parameter.
+The three models differ in **what the writer writes**, **where the parameters enter**, and **what the
+binder must decide**. Each is shown on two algorithms that pull in opposite directions:
+
+- **matmul**, C = A · B: regular and affine; everything turns on reuse and placement.
+- **LU with partial pivoting**: the pivot is found at run time, so the order of later work depends on data.
+
+Each program is written as a person would write it: no matrix size and no machine value appears in it. The
+binder is given both, from the problem and the deployment. The syntax is a sketch: the question is the
+**shape** of each program, and §3.6 sets out how to compare them.
+
+### 3.2 Model A: algorithm and schedule, separated (the Halide model)
+
+The algorithm says what is computed, over index spaces, with no sizes and no machine. A schedule, written
+apart from it, says how it maps onto any KPU: a tiling, a space map (which node owns what), a time map (in
+what order), the streams, the holds, and the requirements. It is the algorithm/schedule split of Halide and
+TVM, with the schedule affine and checked, as in polyhedral scheduling.
+
+```
+// What is computed. No sizes, no machine.
+func matmul(A: tensor[M, K], B: tensor[K, N]) -> C: tensor[M, N] {
+  C[i, j] = sum over k of  A[i, k] * B[k, j]
+}
+
+// How it maps onto any KPU mesh. Names hardware parameters; never values them.
+schedule matmul on kpu(mesh P x Q, l3 slots S) with tile T {
+  tile     C in T x T blocks, and the sum over k in steps of T
+  place    C block (i, j) on node (i mod P, j mod Q)          // block-cyclic owners
+  order    k outermost, then each node's (i, j) blocks         // the SUMMA order
+  stream   A along the mesh rows, B along the mesh columns     // in at the edges, one hop a step
+  hold     each node's A row panel while it computes that row  // the stated reuse
+  require  live tiles per node <= S                           // checked when bound
+}
+```
+
+```
+func lu(A: tensor[N, N]) -> (L, U, piv) {              // right-looking, blocked
+  for each panel p {
+    piv[p], A[p.., p]  = getrf(A[p.., p])               // factor the panel: the pivot is found here
+    A[p, p+1..]        = trsm(L[p, p], laswp(A[p, p+1..], piv[p]))
+    A[p+1.., p+1..]   -= A[p+1.., p] * A[p, p+1..]      // the trailing update: a matmul
+  }
+}
+schedule lu on kpu(mesh P x Q, l3 slots S) with tile T {
+  place    panel p on mesh column (p mod Q); the trailing update as matmul's schedule
+  order    panels in sequence; within a panel, affine
+  stream   piv[p] from the panel's owner along its mesh row   // the escape: a value, not a time
+}
+```
+
+**Binding.** Substitute M, N, K and P, Q, S; choose or check T. Each tile's residency is its live range
+under the time map; the binder places it and checks every `require` ("node (1,2) needs 19 live tiles at step
+7; S = 17"). For LU the time map is fixed per panel, and the pivot is a streamed value (C's token).
+
+**WRONG vs CORRECT:**
+```
+WRONG    resident A[i, k] @ slots(0..3)               // one machine's slots, in the program
+CORRECT  hold each node's A row panel while ...        // the reuse; slots follow from live ranges and S
+```
+
+| Strengths | Weaknesses |
+|---|---|
+| residency and reuse are computed and checked before anything runs | data-dependent control (LU's pivot) needs an escape from the affine time map |
+| the algorithm is portable as written; retargeting is a new schedule, or the same schedule re-bound | the schedule is a second language to learn, and affine maps are not obvious to read |
+| energy (reuse per tile) reads off the schedule; a design space is a sweep of P, Q, S, T | non-affine algorithms (sparse, irregular) need another kind of time map |
+
+### 3.3 Model B: a virtual tile machine, folded by a binder (the SIMT model)
+
+The writer targets a conceptual machine sized by the **problem**: a grid of virtual nodes, each with named
+slots, each running the same body on its own coordinates, as a CUDA block does. A binder folds the virtual
+grid onto the physical mesh, as a GPU folds a grid onto its SMs, but before the run and with the reuse
+stated.
+
+```
+// One virtual node per C block, as a CUDA block computes one output tile.
+kernel matmul(A, B, C) on grid(M / T, N / T) with tile T {
+  node (r, c) {
+    slot a, b, acc
+    acc = 0
+    for k in 0 .. K / T {
+      a = receive A[r, k] from the west;   forward it east
+      b = receive B[k, c] from the north;  forward it south
+      acc += gemm(a, b)
+    }
+    send acc to C[r, c] at the south edge
+  }
+}
+launch matmul(A, B, C) on kpu(mesh P x Q, l3 slots S)
+  fold (r, c) onto node (r mod P, c mod Q), in k order        // the binder's choice, or the writer's
+```
+
+```
+// The host loops over panels and launches a kernel per step, as cuSOLVER does.
+for each panel p {
+  launch getrf_panel(A, piv, p) on grid(N / T - p, 1)      // the pivot search: control flow inside the kernel
+  launch swap_and_solve(A, piv, p) on grid(1, N / T - p)
+  launch matmul(A[p+1.., p], A[p, p+1..], A[p+1.., p+1..]) // the trailing update reuses matmul
+}
+```
+
+**Binding.** A fold, for example (r, c) → (r mod P, c mod Q), with an order of turns. Folded virtual nodes
+share one physical L3; the binder proves the slot budget, turns duplicated fetches into one stated reuse,
+and turns virtual hops into NoC routes.
+
+**WRONG vs CORRECT:**
+```
+WRONG    the fold re-fetches A[r, k] for every folded c   // reuse lost silently, in the binder
+CORRECT  the fold's merges are printed in the bound program as holds, and counted in its report
+```
+
+| Strengths | Weaknesses |
+|---|---|
+| the easiest to write and to teach; the program scales with the problem, not the machine | the fold decides much of the reuse: a naive fold re-fetches what a better one holds, so the binder needs a cost model, and its choices must be visible |
+| data-dependent control is ordinary control flow in a node, or on the host | a large problem on a small mesh folds deep: one physical L3 holds many virtual nodes' slots |
+| the SIMT bargain without SIMT's flaw: what stays near the compute is still written down | the host-launch structure (LU) serializes the steps unless the binder overlaps launches |
+
+### 3.4 Model C: a stream graph with buffer windows, run by per-node sequencers
+
+The program is a graph: **generators** at the edges (iterators over tile coordinates, sized by the
+problem), **operators** (the fabric, BlockMover transforms, broadcast, reduce), and **windows**, buffers with
+a declared reuse ("the last w tiles of this stream, kept for r uses"). Placement rules map the graph onto the
+mesh; at run time a sequencer per L3 tile steps its iterators and pushes when credits allow.
+
+```
+graph matmul(A: [M, K], B: [K, N]) -> C: [M, N] with tile T {
+  a  = read A in row panels                     // a generator at the edge
+  b  = read B in column panels
+  ap = window(a, K / T tiles, N / T uses)       // a panel, kept for every C column: the stated reuse
+  bb = broadcast(b, along columns)
+  c  = gemm(ap, bb), accumulated over k         // the fabric
+  write c to C, epilogue bias + relu at the egress BlockMover
+}
+map matmul onto kpu(mesh P x Q, l3 slots S) {
+  ap on its row's owner;  gemm on the owner of C (block-cyclic)
+}
+```
+
+```
+graph lu(A: [N, N]) -> (L, U, piv) with tile T {
+  panels = read A in column panels
+  f, piv = getrf(panels)                        // piv: a token stream, one per panel
+  s      = laswp(read A in row panels, piv)     // consumes the tokens as they come
+  u      = trsm(f, s)
+  trail  = gemm(f, u) subtracted from the trailing blocks
+  write f, u, trail back to A
+}
+```
+
+**Binding.** The placement rules and the windows give the L3 slots. The tile order is not fixed before the
+run: it follows from credits and iterator state, inside the stated windows. A pivot is a token in a stream,
+natively.
+
+**WRONG vs CORRECT:**
+```
+WRONG    a buffer that keeps "whatever fits" and is looked up by tag    // a cache by another name
+CORRECT  window(a, K / T tiles, N / T uses): its size and its uses are the program's
+```
+
+| Strengths | Weaknesses |
+|---|---|
+| data-dependent control is native: a pivot or a sparsity pattern is a token in a stream | performance and residency are bounded by the windows, not fixed: less is provable before the run |
+| adapts at run time to bandwidth and contention, which L-CA can measure | L-B, the values authority, must fix one order of its own, and the levels must agree on values across orders |
+| maps directly onto push with credits | the windows must stay explicit, or the model slides back into caching |
+
+### 3.5 The three side by side
+
+| | A: algorithm + schedule | B: virtual machine + fold | C: stream graph + windows |
+|---|---|---|---|
+| Closest prior art | Halide, TVM, polyhedral scheduling | CUDA grids and blocks, cuSOLVER's host loop | StreamIt, Spatial, dataflow accelerators |
+| The writer states | the algorithm; space and time maps, holds | a per-node body on a virtual grid; a fold | streams, operators, windows; placement rules |
+| Program parameters enter as | index-space bounds (M, N, K) | the grid's size (M / T, N / T), loop bounds | the generators' sizes |
+| Hardware parameters enter as | the schedule's terms (P, Q, S) | the fold's target (P, Q, S) | the placement rules' terms (P, Q, S) |
+| Reuse is stated in | holds; checked against live ranges | slots in the body; merged by the fold | windows |
+| Residency decided | at binding, from live ranges | at binding, by the fold | windows at binding; order at run time |
+| Data-dependent control (LU) | an escape: a streamed value, time map per panel | control flow in a node, or host launches | native: tokens |
+| What the binder must decide | little: it checks; T if not written | the fold, and the reuse it merges | placement within the rules; the run decides the order |
+| Static guarantees | strongest | medium (the fold's quality) | bounds only |
+| Portability, retargeting | re-bind; the schedule may need tuning per machine class | re-bind with another fold | re-bind; the run adapts |
+
+### 3.6 Exploring the program space
+
+The comparison above is a claim; the programs are the evidence. Write the same algorithms in each model,
+from the operator classes the generators cover today (P1–P9, `distributed-csp-programs.md`), chosen to
+stress different things:
+
+| Algorithm | What it stresses |
+|---|---|
+| matmul (P1) | reuse and placement; the SUMMA and systolic orders |
+| chained matmul, E = (A · B) · D (P8) | an intermediate that lives only in the nodes |
+| 3 x 3 window (P2) | a halo exchange between neighbours |
+| row reduction then broadcast (P3), softmax | reduce and broadcast back |
+| gather and scatter by an index (P4) | data-dependent addressing at the DMA |
+| LU with partial pivoting | data-dependent control |
+
+For each program and model, compare:
+- **Complexity:** its length, and the number of concepts a reader must hold.
+- **Expressiveness:** whether every program parameter and hardware parameter stays a parameter; what the
+  writer must state, and what the binder infers.
+- **Checkability:** what can be proved before the run (capacity, reuse, deadlock freedom).
+- **The bound result:** bound for a 1x1, a 2x2 and a 4x4 mesh, whether it equals the generator's program
+  for that class, action for action, and gives the same values at L-B.
+
+The programs and the comparison go into `docs/analysis/domain-flow-program-models.md`. The model is chosen
+from it (Q1).
+
+### 3.7 Where to start
+
+**Model A first** (the user's direction): it matches the project's thesis (residency written down and
+checked before the run; the energy argument reads off the schedule). **C's tokens** are its candidate escape
+for LU, and **B** a candidate front end that lowers to A (a fold is a space map plus an order). The
+exploration (§3.6) tests that recommendation against the programs rather than assuming it.
+
+### 3.8 The one bound format: the machine's assembly
+
+Every model lowers to one format, `csp 2`. It is what the compiler or JIT emits and every execution level
+runs; nobody writes it, any more than anyone writes the assembly of a C function. It keeps `.dcsp`'s
+explicitness and adds `.csp`'s compactness (A1): it names the machine as a mesh, declares the operands, the
+channels (each with its slots or credits), and one process per resource, each with its actions. A process
+body may loop, but every bound is a number and every index an affine expression of the loop variables and
+constants. Every program, hardware and schedule parameter has been substituted.
+
+Here is what matmul compiles to for M = N = K = 32, T = 16, on the flat machine (a 1x1 mesh):
 
 ```
 csp 2
-// C = A . B, 32 x 32 x 32 in 16 x 16 tiles, on the flat machine: a 1x1 mesh
+// compiled: matmul (§3.2), M = N = K = 32, T = 16, for kpu_dmm_1x1.json
 program matmul_32_t16 machine mesh(1x1) {
   tensor A[32,32] int8 tile 16x16 in;
   tensor B[32,32] int8 tile 16x16 in;
@@ -133,48 +362,49 @@ program matmul_32_t16 machine mesh(1x1) {
 }
 ```
 
-The same program on a 2x2 mesh differs only in `machine mesh(2x2)`, the node indices, and the NoC `push`
-actions between nodes: one format, one IR, one reader.
+For a 2x2 mesh the same program compiles to the same format with `machine mesh(2x2)`, the node indices, and
+the NoC `push` actions between nodes: one format, one IR, one reader.
 
 **WRONG vs CORRECT:**
 ```
 WRONG    machine flat(l3 = 128, l2 = 8)              // a second kind of machine, so a second format
 CORRECT  machine mesh(1x1)                           // the flat machine is the 1x1 node (A2)
 
-WRONG    for k in 0..K/T { ... }                      // a parameter in a bound program
-CORRECT  for k in 0..8 { ... }                        // bound: every bound a number
-
-WRONG    resident A[i, :];  (dma, bm, str, cf implied)  // implicit processes: a schedule, not a binding
-CORRECT  process bm.a[0] { feed A[i,k] ... }          // every resource's process explicit
+WRONG    a person writes, reads or retargets csp 2   // it is assembly: one size, one machine
+CORRECT  a person writes a domain-flow program (§3); the compiler or JIT emits csp 2
 ```
 
 **The union of today's two forms.** Each construct either moves into the one format or into the domain-flow
-program (§3.4), and none is lost:
+program, and none is lost:
 
 | Today | In the one format | Or in the domain-flow program |
 |---|---|---|
 | implicit `dma`, `bm`, `str`, `cf` (`.csp`) | `dma[0,0]`, `bm.a[0]`, `bm.b[0]`, `str[0]`, `cf[0]`, `bm.c[0]`, explicit | |
-| `resident` / `release` (`.csp`); `reads n` (`.dcsp`) | `reads n` on the write that opens a residency (Q2) | `hold` |
-| `acc C in fabric { ... }` | `call ... accumulate`, and `merges k` on the call that opens the result | the reduction's time map |
-| `store C via add(b) @ fabric, relu @ fabric`; `@ combiner`, `@ bm.egress` | the epilogue on the action at its place: the Combiner's call, or the BlockMover's write | |
+| `resident` / `release` (`.csp`); `reads n` (`.dcsp`) | `reads n` on the write that opens a residency (Q2) | holds, slots, windows |
+| `acc C in fabric { ... }` | `call ... accumulate`, and `merges k` on the call that opens the result | the reduction |
+| `store C via add(b) @ fabric, relu @ fabric`; `@ combiner`, `@ bm.egress` | the epilogue on the action at its place: the Combiner's call, or the BlockMover's write | the epilogue option |
 | L2 staging (`l2 = N`, Move, Writeback, L2Release) | `feed` into an L2 slot with `reads n`; a Writeback is a `drain` | the stage's hold |
-| Retain, Inherit | a residency held across uses (`reads n` counting every use) (Q2) | `hold` |
-| the dataflow (`os`, `ws`, `is`) | the order of the feeds and which operand's slot is held | the time map |
+| Retain, Inherit | a residency held across uses (`reads n` counting every use) (Q2) | holds |
+| the dataflow (`os`, `ws`, `is`) | the order of the feeds and which operand's slot is held | the time map, the fold, or the windows |
 | mesh `push`, gather/scatter at the DMA, `temp` operands (`.dcsp`) | unchanged | the space map, streams |
-| LU's `getrf`, `laswp`, `trsm`; formats (`mxint8`, `mxfp8`) | tile functions and epilogue ops of the one IR | the escape for the pivot (§3.4) |
+| LU's `getrf`, `laswp`, `trsm`; formats (`mxint8`, `mxfp8`) | tile functions and epilogue ops of the one IR | the escape for the pivot |
 
 **The Streamer.** `.dcsp` has no Streamer process: its compute tile reads L2 directly. The 1x1 node is the
-flat machine (A2), and the flat machine's Streamer sequences tiles from L2 into the fabric, so the one
-format names `str[n]` on every node, and the mesh programs gain it in migration (step 2).
+flat machine (A2), whose Streamer sequences tiles from L2 into the fabric, so the one format names `str[n]`
+on every node, and the mesh programs gain it in migration (step 3).
 
-### 3.2 One IR
+**Today's `.csp` files** are written in a structured form (loops, `resident`, `acc`, implicit processes): a
+schedule for one size and one machine. They become domain-flow programs (A3), with their sizes and the
+machine lifted out as parameters.
+
+### 3.9 One IR
 
 `CspProgram` stays as the one IR's name; `DistributedProgram` and its `Mesh*` types merge into it and retire.
 The IR holds the machine's shape (P x Q), the operands, the channels, the processes (by node and role), and
 each process's actions as a compact body (loops over numeric ranges, affine indices), with an expander that
 gives the flat action sequence the levels execute. The printer and the reader round-trip, as both do today.
 
-### 3.3 The execution levels on the one format
+### 3.10 The execution levels on the one format
 
 - **L-B, functional.** It sequences every data-movement action (load, push, feed, stream, drain, store) of
   every process, in an order that respects credits (a fair interleaving, as `DistributedBehavioral` does
@@ -187,40 +417,7 @@ gives the flat action sequence the levels execute. The printer and the reader ro
   included. The flat path (`CspDriver` on `ConcurrentTimingExecutor`) retires, as
   `retire-concurrent-timing-executor.md` already decided.
 
-### 3.4 The domain-flow program: Model A, parametric
-
-Decided: Model A, a parametric space-time schedule. The program is the computation and a schedule whose
-terms are parameters: a tiling, a space map (tile → node), a time map (tile → step), streams, holds and
-requirements.
-
-```
-dfp matmul(M, N, K) on mesh(P, Q, slots S, tile T) {
-  C[i,j] += A[i,k] * B[k,j]
-  tiles   i' = i / T,  j' = j / T,  k' = k / T
-  space   owner(C[i',j'])  = (i' mod P, j' mod Q)          // block-cyclic over the mesh
-  time    step(i',j',k')   = k' + panel(i', j')            // k outer per owner (SUMMA order)
-  stream  A[i',k'] along row,  B[k',j'] along col           // in at the edge, one hop a step
-  hold    A-panel(i')  while j' in owner's columns          // the stated reuse
-  require live_tiles(owner, step) <= S                      // checked at binding
-}
-```
-
-**Binding** substitutes the parameters, derives each tile's residency from its live range under `step`,
-places it, checks every `require` (naming a failure: "node (1,2) needs 19 live tiles at step 7; S = 17"), and
-emits the one format. On a 1x1 mesh the space map is constant and the program is today's flat schedule.
-
-**WRONG vs CORRECT:**
-```
-WRONG    resident A[i, k] @ slots(0..3)               // one machine's slots, in the algorithm
-CORRECT  hold A-panel(i') while j' in cols(owner)     // the reuse; slots follow from live ranges and S
-```
-
-**The escape.** Data-dependent control (LU's pivot) does not fit an affine time map: a pivot is a value
-streamed between steps (Model C's token), and the time map is fixed per panel. **Model B** (a virtual tile
-grid, folded) can be a front end that lowers to A: a fold is a space map plus an order. The comparison of
-the three models is in this plan's first version (#723).
-
-### 3.5 One record
+### 3.11 One record
 
 `.dflow` v8 is the union of v6 and v7 (A3): the program's text, its actions in L-B's order as the steps,
 each residency's node, slot and bank, L2 staging, the machine's transactions on block lanes in picoseconds,
@@ -231,55 +428,69 @@ readers keep reading v6 until it moves (Q3).
 
 ## 4. Implementation Steps
 
-Format and levels first, so that Model A's binder has one target; then Model A; then the migration.
+Two tracks. The program track decides what a person writes; the format track builds the one target that
+every model lowers to. The format track does not depend on the model chosen.
 
-1. **The one format and IR.** `csp 2`: the grammar (mesh machine, explicit processes, compact bodies), the
+**The program track:**
+1. **Explore** (§3.6): the six algorithms in models A, B and C, written as programs (paper, no compiler),
+   with the comparison, in `docs/analysis/domain-flow-program-models.md`. The model is chosen from it (Q1).
+2. **Model A worked out first:** its language, and a compiler, `bind(program, problem sizes, deployment) →
+   csp 2 | BindError`; P1 bound for 1x1, 2x2, 4x4 and 8x8 meshes, equal to the generator's output action for
+   action; the `require` checks (live ranges per node and step, L2 capacity, one DMA engine per edge
+   stream). Then the escape for LU's pivot.
+
+**The format track:**
+
+3. **The one format and IR.** `csp 2`: the grammar (mesh machine, explicit processes, compact bodies), the
    merged `CspProgram`, the expander, the printer and reader (round trip). Today's `.dcsp` files read as
    `csp 2` after a mechanical rewrite. Files: `csp/csp_program.hpp`, `csp/lang/`, `csp/distributed.hpp`
    (merged in).
-2. **The 1x1 node is the flat machine.** Close the gaps in the one IR and the DMM node: the Streamer
+4. **The 1x1 node is the flat machine.** Close the gaps in the one IR and the DMM node: the Streamer
    process, epilogues at their places (the Combiner, the BlockMover's write), L2 staging, formats, the LU
    tile functions. Check `kpu_dmm_1x1.json`'s node against `kpu_s1.json`'s machine, resource by resource.
-3. **L-B on the one format**, merging the CSP interpreter and `DistributedBehavioral`: every data movement
-   sequenced, every fabric operator evaluated.
-4. **L-CA on the one format** through `DmmMachine` on every mesh, 1x1 included; the flat path retires.
+5. **L-B on the one format**, merging the CSP interpreter and `DistributedBehavioral`.
+6. **L-CA on the one format** through `DmmMachine` on every mesh, 1x1 included; the flat path retires.
    **L-T1** reads the one format on 1x1 and refuses larger meshes.
-5. **`.dflow` v8**, its checker, and the debugger's one panel.
-6. **Model A:** the `.dfp` language and `bind()`; P1 (the distributed GEMM) written as a program and bound
-   for 1x1, 2x2, 4x4 and 8x8 meshes; the `require` checks (live ranges per node and step, L2 capacity, one
-   DMA engine per edge stream).
-7. **Migrate** (A3): the corpus's `.csp` files become `.dfp` programs; the tests follow; each generator
-   retires once its algorithm is a program that binds to the same actions (`kpu-csp-gen` becomes `bind`
-   over a program library); the `.dcsp` files become `csp 2`; the old IR, parsers, L-B and record writer are
-   deleted.
-8. **The escape:** LU's pivot as a streamed value; LU bound and checked at L-B.
+7. **`.dflow` v8**, its checker, and the debugger's one panel.
+
+**Then:**
+
+8. **Migrate** (A3): the corpus's `.csp` files become domain-flow programs; the tests follow; each generator
+   retires once its algorithm is a program that compiles to the same actions (`kpu-csp-gen` becomes the
+   compiler over a program library); the `.dcsp` files become `csp 2`; the old IR, parsers, L-B and record
+   writer are deleted.
 
 ## 5. Verification
 
-- **Round trip:** every program prints and reads back to the same IR; every `.dcsp` file, rewritten, reads
-  as the same program it was.
+- **The exploration:** every algorithm of §3.6 written in each model, with no matrix size or machine value
+  in any program; the comparison table filled from the programs.
+- **Round trip:** every `csp 2` program prints and reads back to the same IR; every `.dcsp` file, rewritten,
+  reads as the same program it was.
 - **Values (L-B):** for every corpus program and P1–P9, the one L-B's values equal today's L-B's, bit for
-  bit (the same computation, repeated); a flat program bound to `mesh(1x1)` equals its `.csp` run.
+  bit (the same computation, repeated); a flat program compiled for `mesh(1x1)` equals its `.csp` run.
 - **L-CA:** every program runs on `DmmMachine` with every tile checked against L-B; a 1x1 run's timing is
   compared with today's flat L-CA, and every difference is explained (they are different simulators of the
   same node).
 - **L-T1:** 1x1 programs run as today; a larger mesh is refused by name.
 - **The record:** v8 bundles pass the merged checker; a v6 bundle still reads (Q3).
-- **Model A:** for P1 on 1x1, 2x2, 4x4 and 8x8, `bind` equals the generator, action for action, and every
-  level gives the same values; a binding past S or L2 is refused with the constraint named.
+- **The compiler:** for P1 on 1x1, 2x2, 4x4 and 8x8, the compiled program equals the generator's, action for
+  action, and every level gives the same values; a binding past S or L2 is refused with the constraint
+  named.
 
 ## 6. Key Invariants
 
+- **A domain-flow program names no matrix size and no machine value.** Program and hardware parameters
+  stay parameters until the compiler or JIT binds them.
 - **One bound format, one IR, one L-B, one record version written.** No `machine flat`: the flat machine is
   `mesh(1x1)`.
-- **Every resource's process is explicit** in a CSP program; implicit processes exist only in a domain-flow
-  program.
-- **A CSP program has no free parameters.** Its loops have numeric bounds and affine indices.
-- **Binding is a pure function** of (program, problem, machine): a CSP program every level runs, or the
-  constraint it violates.
+- **Every resource's process is explicit** in a CSP program, and it has no free parameters: its loops have
+  numeric bounds and affine indices.
+- **Binding is a pure function** of (program, problem sizes, deployment): a CSP program every level runs,
+  or the constraint it violates.
 - **L-B sequences every data movement and evaluates every fabric operator; L-CA models every cycle of every
   resource.** Values answer to L-B, timing to L-CA.
-- **Every residency comes from a stated hold or `reads n`**, and is placed once; no level allocates.
+- **Every residency comes from a stated hold, window, slot or `reads n`**, and is placed once; no level
+  allocates.
 
 ## 7. Decisions and Questions
 
@@ -287,18 +498,19 @@ Format and levels first, so that Model A's binder has one target; then Model A; 
 
 | # | Decision |
 |---|---|
-| — | The domain-flow program is Model A, parametric in the algorithm and the machine |
+| — | One bound CSP format; the flat machine is not a second format. Model A is worked out first; the three models are compared by their programs (§3.6) |
 | A1 | The one CSP format is compact: loops with numeric bounds, not fully unrolled |
 | A2 | The flat machine is a 1x1 DMM node |
-| A3 | Today's `.csp` files become Model A programs; the corpus and the tests migrate; `.dflow` v6 and v7 merge |
+| A3 | Today's `.csp` files become domain-flow programs; the corpus and the tests migrate; `.dflow` v6 and v7 merge |
 | A4 | L-T1 stays limited to 1x1 until it is extended. L-B is functional: every data movement sequenced, every fabric operator evaluated. L-CA models every cycle of every resource |
 
 **Open:**
 
 | # | Question | Recommendation |
 |---|---|---|
-| Q1 | The domain-flow program's extension, now that `.csp` is the bound format | `.dfp` |
+| Q1 | Which program model, after the exploration (§3.6)? | decide from the programs; the expectation is A, with C's tokens as the escape and B as a front end |
 | Q2 | The residency model of the one format: `reads n` (the n-th read frees the slot, `.dcsp`'s) or explicit Release / Retain / Inherit (`.csp`'s) | `reads n`, with `reads 0` for held: it is credit-native, and Retain / Inherit become a count over every use |
 | Q3 | The RTL side writes `.dflow` v6: read v6 until it writes v8, or agree v8 with it first? | keep reading v6 until the RTL side writes v8, and tell its maintainers now |
-| Q4 | Does the binder choose parameters (T, the map) or only check the writer's? | check first; a search tool over `bind` later |
-| Q5 | Where machine parameters come from | the deployment JSON, plus the program's own schedule choices |
+| Q4 | Does the binder choose schedule parameters (T, the fold, the order) or only check the writer's? | check first; a search over them later, as a tool over the compiler |
+| Q5 | Compile ahead of time, JIT at launch, or both? | both from one compiler: ahead of time for the tests and the corpus, at launch when the sizes are known only then |
+| Q6 | The domain-flow program's file extension, now that `.csp` is the bound format | `.dfp` |
