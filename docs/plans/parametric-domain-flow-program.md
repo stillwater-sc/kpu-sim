@@ -315,8 +315,13 @@ For each program and model, compare:
 - **The bound result:** bound for a 1x1, a 2x2 and a 4x4 mesh, whether it equals the generator's program
   for that class, action for action, and gives the same values at L-B.
 
-The programs and the comparison go into `docs/analysis/domain-flow-program-models.md`. The model is chosen
-from it (Q1).
+The programs and the comparison are in `docs/analysis/domain-flow-program-models/`: the six algorithms in
+the three models, in the single-device prior art (Halide, TVM, polyhedral, CUDA, cuSOLVER, StreamIt,
+Spatial), and matmul and LU on distributed memory (MPI SUMMA, Cannon and 2.5D, ScaLAPACK and HPL, HPF,
+Chapel, Legion, PaRSEC, COSMA). Its finding: efficient, portable distributed programs name a grid sized from
+outside, an algebraic distribution, and explicit communication and reuse; **the distribution is the fold**
+that CUDA's dynamic binder lacks. It proposes Model A's schedule in MPI's vocabulary (grid, groups,
+distributions, collectives, algebraic holds), with design questions D1–D5. The model is chosen from it (Q1).
 
 ### 3.7 Where to start
 
@@ -433,7 +438,7 @@ every model lowers to. The format track does not depend on the model chosen.
 
 **The program track:**
 1. **Explore** (§3.6): the six algorithms in models A, B and C, written as programs (paper, no compiler),
-   with the comparison, in `docs/analysis/domain-flow-program-models.md`. The model is chosen from it (Q1).
+   with the comparison, in `docs/analysis/domain-flow-program-models/`. The model is chosen from it (Q1).
 2. **Model A worked out first:** its language, and a compiler, `bind(program, problem sizes, deployment) →
    csp 2 | BindError`; P1 bound for 1x1, 2x2, 4x4 and 8x8 meshes, equal to the generator's output action for
    action; the `require` checks (live ranges per node and step, L2 capacity, one DMA engine per edge
