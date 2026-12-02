@@ -341,8 +341,8 @@ def ambiguous(procs):
     """Reads that could take the wrong residency, so that whether the program completes (and with which values)
     depends on the interleaving. The rule is the C++ checker's (distributed_check.hpp, D4), plus one the C++
     structure check makes:
-      - a tile received twice into one slot, which more than one process reads by name: a read names a tile and
-        a slot, and either copy matches it;
+      - a tile received twice into one slot, which more than one process reads: by name, or by a call that reads
+        the slot by slot alone (the writer's own included), which takes any residency;
       - a slot read by more than one process, which a call in another process than its writer reads by slot
         alone, and which receives more than one residency: the call takes whichever residency is there;
       - a slot written by more than one process: its residencies then arrive in an order the interleaving picks
@@ -370,9 +370,10 @@ def ambiguous(procs):
                     readers[s].add(p)
                     slot_only[s].add(p)
     name = lambda s: f"{s[0]}[{s[1]}]:{s[2]}"
-    out = [f"{name(s)} receives {t[0]}[{t[1]},{t[2]}] {n} times, and {len(tile_readers[(s, t)])} processes read it: "
-           + ", ".join(sorted(tile_readers[(s, t)]))
-           for (s, t), n in sorted(writes.items()) if n > 1 and len(tile_readers[(s, t)]) > 1]
+    by = lambda s, t: tile_readers[(s, t)] | slot_only[s]
+    out = [f"{name(s)} receives {t[0]}[{t[1]},{t[2]}] {n} times, and {len(by(s, t))} processes read it: "
+           + ", ".join(sorted(by(s, t)))
+           for (s, t), n in sorted(writes.items()) if n > 1 and len(by(s, t)) > 1]
     out += [f"{name(s)} receives {residencies[s]} residencies, is read by a call by slot alone, and by "
             f"{len(readers[s])} processes: " + ", ".join(sorted(readers[s]))
             for s in sorted(slot_only) if len(readers[s]) > 1 and residencies[s] > 1 and slot_only[s] - writers[s]]

@@ -255,6 +255,45 @@ program twice machine mesh(1x1) {
   }
 }
 )";
+// The compute tile writes A[0,0] into an L2 slot twice and reads the slot by slot alone; the drain reads A[0,0]
+// by name. If the drain takes the first copy's second read, the call finds the slot empty, and the compute
+// tile, blocked on it, never writes the second copy: whether the program finishes depends on the interleaving.
+const char* kOwnCallAndNamedRead = R"(dcsp 1
+program own machine mesh(1x1) {
+  tensor X[16,16] fp32 tile 16x16 in;
+  tensor A[16,16] fp32 tile 16x16 inout;
+  tensor B[16,16] fp32 tile 16x16 temp;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel cc : cf[0] -> l2[0] slots 1, 2, 3;
+  channel dc : bm.c[0] -> l3[0] slots 1, 2;
+  channel st : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:0 reads 1 via in0;
+    store A[0,0] via st;
+    store A[0,0] via st;
+  }
+  process bm.a[0] {
+    feed X[0,0] from l3[0]:0 to l2[0]:0 reads 0 via fa;
+  }
+  process cf[0] {
+    call sum(l2[0]:0) to A[0,0] at l2[0]:1 reads 2 via cc;
+    call sum(l2[0]:1) to B[0,0] at l2[0]:2 reads 0 via cc;
+    call sum(l2[0]:0) to A[0,0] at l2[0]:1 reads 2 via cc;
+    call sum(l2[0]:1) to B[0,0] at l2[0]:3 reads 0 via cc;
+  }
+  process bm.c[0] {
+    drain A[0,0] from l2[0]:1 to l3[0]:1 reads 1 via dc;
+    drain A[0,0] from l2[0]:1 to l3[0]:2 reads 1 via dc;
+  }
+  process bm.N[0] {
+    push A[0,0] from l3[0]:1 to dma[0, 0] via st;
+    push A[0,0] from l3[0]:2 to dma[0, 0] via st;
+  }
+}
+)";
 } // namespace
 
 TEST_CASE("D4: a read has one residency to take, or one process reads the slot", "[program][csp][distributed][check]") {
@@ -269,4 +308,7 @@ TEST_CASE("D4: a read has one residency to take, or one process reads the slot",
                                "    drain LU[0,0] from l2[0]:2 to l3[0]:2 reads 4 via dc0;\n"
                                "    drain A[0,2] from l2[0]:1 to l3[0]:3 reads 1 via dc0;\n");
     CHECK_THAT(violations(t, "kpu_dmm_2x2.json"), ContainsSubstring("l2[0]:1 receives 3 residencies, is read by a call by its slot alone, and by 2 processes"));
+    // A writer's own call competes with a named read of a repeated tile: the call takes any residency.
+    CHECK_THAT(violations(kOwnCallAndNamedRead, "kpu_dmm_1x1.json"),
+               ContainsSubstring("D4 slot l2[0]:1 receives A[0,0] 2 times, and 2 processes read it (bm.c[0], cf[0])"));
 }

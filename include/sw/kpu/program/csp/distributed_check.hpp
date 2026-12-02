@@ -19,17 +19,19 @@
 //                  makes, across every process, a call's operand counted once per mention; so are
 //                  the merges; a held residency (reads 0) is its slot's last; every tile read from
 //                  a slot is one some write placed there; and every read has one residency to take.
-//                  A read names a tile (a call, only a slot). So a tile that more than one process reads
-//                  from a slot must not be received there twice; and a slot read by more than one
-//                  process, which a call in another process than the slot's writer reads by slot
-//                  alone, must not receive more than one residency.
+//                  A read names a tile (a call, only a slot), so:
+//                    - a tile received twice into a slot is read by one process only, counting every
+//                      process whose calls read the slot by slot alone (they take any residency, the
+//                      writer's own calls included);
+//                    - a slot that a call in another process than its writer reads by slot alone, and
+//                      that another process also reads, receives one residency only.
 //                  Otherwise the interleaving decides which residency each read takes, and the program
 //                  may deadlock or compute another result, passing D5 or failing it by chance
 //                  (docs/analysis/domain-flow-program-models/06-binding-lu.md §6.4). A slot has one
 //                  writer, its channel's sender. With one reader, each read takes the residency that
-//                  process's own order gives it. A writer that reads its own slot by slot alone reads
-//                  the residency it last wrote: it could write that one only once the one before was
-//                  freed.
+//                  process's own order gives it. A writer's call reads the residency it last wrote,
+//                  which it could write only once the one before was freed, unless another process can
+//                  take that residency first: only a copy of the same tile lets a named read do that.
 //
 // D5 (liveness) and D6 (values) are L-B's: distributed_behavioral.hpp. Structure (names, roles,
 // a channel's own slots) is validate_structure's, run first.
@@ -267,10 +269,13 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
             return who;
         };
         for (const auto& [t, n] : s.copies) {
-            const auto it = s.tile_readers.find(t);
-            if (n > 1 && it != s.tile_readers.end() && it->second.size() > 1)
-                fail("D4", w + " receives " + t + " " + std::to_string(n) + " times, and " + std::to_string(it->second.size()) +
-                               " processes read it (" + list(it->second) + "): which copy each read takes depends on the interleaving");
+            if (n < 2) continue;
+            // Its readers: by name, and every call that reads the slot by slot alone, which takes any residency.
+            std::set<std::string> by = s.slot_only;
+            if (const auto it = s.tile_readers.find(t); it != s.tile_readers.end()) by.insert(it->second.begin(), it->second.end());
+            if (by.size() > 1)
+                fail("D4", w + " receives " + t + " " + std::to_string(n) + " times, and " + std::to_string(by.size()) +
+                               " processes read it (" + list(by) + "): which copy each read takes depends on the interleaving");
         }
         if (s.readers.size() > 1) {
             const std::string who = list(s.readers);
