@@ -329,8 +329,9 @@ python3 $B/replay.py p1.dcsp --check matmul
 ## 6.11 Next
 
 1. ~~Add the ambiguous-read rule to `kpu-csp-check` (D4)~~: done.
-2. ~~Add the LU kernels to the mesh L-B~~: done. Every binding passes D5 and D6 at L-B. Next, L-CA, once #734
-   and #735 are fixed and L-CA runs the kernels. Then the replay's timing retires, and its ambiguity checks move
-   into the checker.
+2. ~~Add the LU kernels to the mesh L-B~~: done. Every binding passes D5 and D6 at L-B, and the checker has the
+   ambiguity rule (D4, #739). Next, L-CA. The bugs it waited on are fixed (#740, #741), but its compute tile has
+   no fp32 array and no home for getrf, trsm and laswp. `docs/plans/lu-at-lca.md` (#742) proposes the mapping,
+   for review. Then the replay's timing retires.
 3. An out-of-core LU binding (the trailing matrix streamed from DRAM), for the sizes where balance decides.
 4. A panel-wide pivot, bound as a column reduction, to measure the §6.6 estimate.

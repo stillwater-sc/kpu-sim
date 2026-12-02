@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The mesh L-B runs LU** (#738): `distributed_behavioral.hpp` runs getrf, laswp, trsm_ll, trsm_ur and
+  gemm_sub on the flat machine's kernels (`tile_kernels.hpp`).
+  - **The pivot:** getrf's row swaps travel with the factored tile through every push, feed and drain between slots. A store to DRAM keeps the factors only.
+  - **Refused, with a reason:** laswp or trsm_ll on a tile with no pivot; an LU call in its `acc` form, or whose result expects merges; another shape or number system; and values whose number system or shape is not the operand's declaration.
+  - **Tests:** two LU programs bound by the study's binder (`tests/program/csp/distributed/lu_*.dcsp`) reproduce the flat machine's LU bit for bit, in any process order.
+  - **The study's bindings:** all 186 pass D5 at L-B, and D6 against the flat machine's LU, bit for bit.
+- **D4 refuses a read with more than one residency to take** (#739). A read names a tile and a slot (a call,
+  only a slot). When two residencies could match one read, and two processes read them, the interleaving
+  decides which each takes: the program may deadlock or compute another result, passing D5 or failing it by
+  chance. D4 now refuses, naming the slot, the tile and the processes:
+  - a tile received twice into a slot that more than one process reads, a slot-only call counting as a
+    reader of every tile there;
+  - a slot that a call in another process than its writer reads by slot alone, that another process also
+    reads, and that receives more than one residency.
+
+  It refuses the study's deadlocked LU binding (`slot l3[2]:8 receives LU[1,2] 2 times, and 2 processes read
+  it`). Every `.dcsp` in the repository, the generators' outputs and all 186 LU bindings pass it.
 - **`kpu-run --bin-ps` for a dcsp run** (#725, the last direction of #715): sets the XUE series' bin in
   picoseconds (default 1000; 0 and a unit such as `4ns` are refused). `run.json` states `bin_ps`, and
   `check_run_dir.py` holds `xue/`'s manifest to it, so an option the recorder ignored would fail the check.
@@ -705,6 +722,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **L2 serves the Streamer's reads first** (#741; resolves #734 and #735).
+  - **The cause:** the Streamer's rows must be back from L2 by its read delay, a fixed depth. L2's readers shared each bank's read ports in turns, so a Streamer row could wait behind a drain.
+  - **The symptom:** with a 2 x 2 block of C tiles a node, the round trip reached 36 clocks against a read delay of 32. P1 failed at 4x4/128 (#735), and at 2x2/64, where #734's error hid it.
+  - **The fix:** the Streamer is served first, as the Combiner's writes already are. The round trip is 26 everywhere, and every streamed matmul binding of the program-model study runs at L-CA with every tile matching L-B. P1 at 4x4/64 is unchanged: 800.625 ns.
+- **A step that fails mid-way keeps every count its domain's clock** (#740, the other half of #734).
+  - **The problem:** when a component threw partway through a step, the links of the domains already clocked never closed their cycle. The XUE recorder's last cut then found them a cycle short, and its `logic_error` replaced the run's own failure.
+  - **The fix:** `Simulator::step` now closes those links, advances a domain whose components counted the cycle, and traces its clock, before it rethrows. A failed run reports its own failure, and its run directory is written.
 - **The `.xue` record is sparse** (#717, fix 1 of #715): a resource that only idled through a bin gets no
   row, and a clock table per level gives each domain's cycles per bin. The idle cycles of a bin with no row
   come from that clock. The recorder checks the invariant this rests on, that every resource closes every
@@ -890,6 +914,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- **Plan: LU at L-CA** (#742, `docs/plans/lu-at-lca.md`). A design for review, not implemented:
+  - the trailing update on the PE array in fp32, from the init stream with a MAC sign bit;
+  - trsm as a permuted feed and a gemm with an inverse, stated in the bound program, so L-B runs the same algorithm, bit for bit;
+  - laswp as a row permutation on the BlockMover's write into L2;
+  - the pivot as its own vector tile;
+  - getrf and trtri on a small panel unit beside the Combiner, its timing its datapath's.
+
+  Seven steps, and five open questions with recommendations.
+- **Every streamed matmul binding of the study at L-CA** (`docs/analysis/domain-flow-program-models/05-binding-matmul.md`
+  §5.6, after #740 and #741): P1 and block-cyclic SUMMA take the same time to the cycle, at 2x2/64 (2403.75 ns),
+  4x4/64 (800.625 ns) and 4x4/128 (5680.0 ns). 05's Finding 1, that the distribution changes no streamed traffic,
+  holds in cycles.
 - **The plan rewritten around one CSP format, and the three program models restored** (#732,
   `docs/plans/parametric-domain-flow-program.md`).
   - **One bound format:** `csp 2` on `mesh(PxQ)`. The flat machine is `mesh(1x1)`, every resource's process

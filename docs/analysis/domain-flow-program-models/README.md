@@ -118,9 +118,11 @@ The bindings are in [05](05-binding-matmul.md) and [06](06-binding-lu.md):
 
 Then:
 
-1. Fix the two L-CA bugs 05 found (#734, #735), and time every streamed binding.
+1. Done: the two L-CA bugs 05 found are fixed (#740, #741), and every streamed matmul binding runs at L-CA, P1 and
+   SUMMA in the same time to the cycle ([05 §5.6](05-binding-matmul.md#56-two-simulator-bugs-found-and-fixed)).
 2. Done: the checker refuses an ambiguous read (D4), and the mesh L-B runs the LU kernels; every one of 06's
-   bindings passes D0–D6 there. L-CA is next ([06 §6.11](06-binding-lu.md#611-next)).
+   bindings passes D0–D6 there. L-CA needs hardware not yet designed (an fp32 array, and a home for getrf,
+   trsm and laswp); `docs/plans/lu-at-lca.md` proposes it, for review.
 3. Bind resident SUMMA and Cannon for real, from a chained program whose first operator leaves the operands
    in L3.
 4. An out-of-core LU, for the sizes where the distribution's balance decides.
