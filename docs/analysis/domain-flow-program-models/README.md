@@ -103,7 +103,7 @@ From [04 §4.7](04-communicators-and-binding.md#47-the-design-questions-decided)
 
 The bindings are in [05](05-binding-matmul.md). For a matmul streamed from DRAM, the distribution does not
 change the traffic: SUMMA's edge-rooted broadcasts *are* P1. With resident operands, SUMMA moves about half
-of what Cannon does on a non-torus mesh, but needs every L3 slot at two tiles per node. Then:
+of what Cannon does on a non-torus mesh, but needs every L3 slot at a 2 x 2 block of C tiles (four tiles) per node. Then:
 
 1. Fix the two L-CA bugs 05 found, and time every streamed binding.
 2. Bind resident SUMMA and Cannon for real, from a chained program whose first operator leaves the operands

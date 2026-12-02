@@ -125,7 +125,7 @@ Cannon's shifts do.** 96 against 184 on the 4x4 at 64, and 384 against 736 at 12
 - Each wrap costs q − 1 hops instead of one.
 - The skew is pure overhead. On a torus Cannon still pays the skew (128 against 96).
 
-Cannon's advantage is memory. At two tiles per node, SUMMA needs all 16 L3 slots with no double buffering;
+Cannon's advantage is memory. At a 2 x 2 block of C tiles per node (four tiles), SUMMA needs all 16 L3 slots with no double buffering;
 Cannon needs 13–14.
 
 **Finding 3: the slots per node decide the schedule.** At a = b = 2, SUMMA's broadcast fits only
@@ -156,8 +156,8 @@ own programs:
    domain still has edges. The time is the same at every `--bin-ps` (1000, 2000, 4000, 997), so it is not a
    bin-alignment effect. The recorder's invariant (#717) catches it and the run stops.
 2. **4x4, 128/16** (P1 from `kpu-csp-gen`, and SUMMA): `cycle::Streamer node6.st at cycle 3844: the row for B
-   lane 4 of command 29 is not back from L2 by its load, 32 clocks after its read (the read delay)`. With two
-   C tiles per node on the 4x4, a Streamer's L2 read does not return within the read delay it assumes.
+   lane 4 of command 29 is not back from L2 by its load, 32 clocks after its read (the read delay)`. With a 2 x 2
+   block of C tiles per node (four tiles) on the 4x4, a Streamer's L2 read does not return within the read delay it assumes.
 
 Until they are fixed, L-CA timing exists for the 4x4 at 64 only: **800.6 ns, 801 cycles, every tile matching
 L-B.**

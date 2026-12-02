@@ -32,7 +32,7 @@ import json
 
 
 def deck(path):
-    """The deployment's limits: L3 slots per node, L2 slots per compute tile, memory controllers."""
+    """The deployment's limits: L3 slots per node, L2 slots per compute tile, memory controllers, DMA engines."""
     def find(x, key):
         if isinstance(x, dict):
             for k, v in x.items():
@@ -43,11 +43,13 @@ def deck(path):
             for v in x:
                 yield from find(v, key)
     d = json.load(open(path))
-    return next(find(d, "capacity_tiles")), next(find(d, "slots")), next(find(d, "controllers"))
+    controllers = next(find(d, "controllers"))
+    engines = controllers * next(find(d, "engines_per_controller"), 1)
+    return next(find(d, "capacity_tiles")), next(find(d, "slots")), controllers, engines
 
 
 def bind(dist, R, C, size, tile, limits):
-    L3_SLOTS, L2_SLOTS, CONTROLLERS = limits
+    L3_SLOTS, L2_SLOTS, CONTROLLERS, ENGINES = limits
     Mt = Nt = Kt = -(-size // tile)
     if Mt % R or Nt % C:
         sys.exit(f"bind_matmul: C's {Mt}x{Nt} tiles do not divide over the {R}x{C} mesh")
@@ -63,6 +65,8 @@ def bind(dist, R, C, size, tile, limits):
     T0 = C0 + pc
     if T0 + (pt if R > 1 else 0) > L3_SLOTS or a + b + a * b > L2_SLOTS:
         sys.exit("bind_matmul: the slots do not fit the node")
+    if R + C - 1 > ENGINES:                     # one DMA engine per input edge node, as the generator requires
+        sys.exit(f"bind_matmul: {R + C - 1} edge nodes take a stream in, one DMA engine each, and the device has {ENGINES}")
     node = lambda r, c: r * C + c
 
     channels, procs, order = [], {}, []
