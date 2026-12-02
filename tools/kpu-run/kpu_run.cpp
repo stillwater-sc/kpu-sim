@@ -173,7 +173,7 @@ kpu-run runs a program; it does not write one. kpu-csp-gen writes CSP programs.
                             "running" while it runs, replaced atomically when it ends). Takes the
                             place of the other --memory-* or --compute-* paths
 
-  --program <file.dcsp>     run a LEVEL-2 program (a dcsp program: processes on a DMM mesh's
+  --program <file.dcsp>     run a program BOUND TO A MESH (a dcsp program: processes on a DMM mesh's
                             nodes; write one with kpu-csp-gen --distributed) on the deployment's
                             DMM machine at L-CA, with L-B as the oracle: the inputs loaded, every
                             tile the machine leaves in L3, L2 and DRAM checked against L-B's.
@@ -1809,7 +1809,7 @@ int run_l0_program(const std::vector<std::string>& a, const std::string& program
     return 0;
 }
 
-// ---- a level-2 program (docs/plans/domain-flow-level2-and-machine-runs.md step 1) -------------
+// ---- a program bound to a mesh (docs/plans/domain-flow-level2-and-machine-runs.md step 1) ------
 //
 // A dcsp program on the deployment's DMM machine, through machine_run.hpp: the same run and records
 // the tests' fixtures use. Exit 0 when every tile matches L-B's, 1 when the run fails or a tile
@@ -1826,7 +1826,7 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
     for (const std::string& t : a)
         if (t.rfind("--", 0) == 0 && !kDcsp.count(t)) {
             std::cerr << "kpu-run: " << t
-                      << " does not apply to a level-2 (dcsp) program, which takes --deploy, --run-dir and --bin-ps\n";
+                      << " does not apply to a program bound to a mesh (dcsp), which takes --deploy, --run-dir and --bin-ps\n";
             return 2;
         }
     std::string err, run_dir;

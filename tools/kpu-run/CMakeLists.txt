@@ -435,7 +435,7 @@ if(KPU_BUILD_TESTS)
             -DCMD=$<TARGET_FILE:run>
             -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/vector_to_node3.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${_dmm_deck}$<SEMICOLON>--system
             -DEXPECT_CODE=2
-            -DMUST_MATCH=--system.does.not.apply.to.a.level-2..dcsp..program
+            -DMUST_MATCH=--system.does.not.apply.to.a.program.bound.to.a.mesh..dcsp.
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     # #704: one deployment, of one device; the first --deploy of two, or device 0 of two, was run and
     # the rest ignored.
@@ -1137,7 +1137,7 @@ if(KPU_BUILD_TESTS)
             -DCMD=$<TARGET_FILE:run>
             -DARGS=--program$<SEMICOLON>${_corpus}/matmul_48x48x48_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_t4.json$<SEMICOLON>--level$<SEMICOLON>cycle-accurate
             -DEXPECT_CODE=2
-            -DMUST_MATCH=cycle-accurate:.*level.2.distributes
+            -DMUST_MATCH=cycle-accurate:.*a.program.bound.to.a.mesh.distributes
             -DMUST_NOT_MATCH=values.vs
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
     )

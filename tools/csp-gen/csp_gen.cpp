@@ -95,7 +95,7 @@ R"(kpu-csp-gen -- write a CSP program: an operator's canonical schedule, as .csp
   --format <none|mxint8|mxfp8>  linear: convert the result into an OCP Microscaling block format,
                                 after the activation, at --place (combiner | bm.egress)
                                 (default none)
-  --distributed                 a level-2 program (dcsp 1) for --target, a dmm_mesh. --algo broadcast:
+  --distributed                 a program bound to a mesh (dcsp 1): --target, a dmm_mesh. --algo broadcast:
                                 P5, a vector of --size elements (tiles of --tile) to every node, east
                                 along row 0 and south down each column, held in every L3 and compute
                                 tile (#609); int32 with int8, else fp32. --algo add: P6, Z = X + Y,
@@ -177,7 +177,7 @@ int main(int argc, char** argv) {
     std::uint64_t size = 0, tile = 0, l3 = 0;
     if (!number("--size", size)) return usage("--size: a positive integer");
     if (!number("--tile", tile)) return usage("--tile: a positive integer");
-    // A level-2 program for a mesh (#608): its own generator and its own text form.
+    // A program bound to a mesh (#608): its own generator and its own text form.
     if (a.count("--distributed")) {
         if (o.algo != "matmul" && o.algo != "broadcast" && o.algo != "add" && o.algo != "rowsum" && o.algo != "box3x3" &&
             o.algo != "transpose" && o.algo != "chained" && o.algo != "append" && o.algo != "gather")
@@ -354,7 +354,7 @@ int main(int argc, char** argv) {
             const platform::DeploymentSpec spec = platform::read_spec_file(a["--target"]);
             if (spec.devices.size() != 1)
                 return usage("--target: the deployment has " + std::to_string(spec.devices.size()) +
-                             " devices; a level-1 program targets one");
+                             " devices; a program is bound to one");
             const auto& d = spec.devices.front();
             o.l3 = d.l3.capacity_tiles;
             if (o.l3 == 0 && !a.count("--l3"))

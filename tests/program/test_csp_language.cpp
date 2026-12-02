@@ -218,7 +218,7 @@ TEST_CASE("CSP language: the validator refuses each error by line", "[program][c
     CHECK_THAT(compile_error("  resident A[2, 0];\n"), ContainsSubstring("csp line 6: A: tile index 2 is outside 0..2"));
     CHECK_THAT(compile_error("  resident A[0, 0];\n  call gemv(A[0, 0]) -> A[0, 0];\n"),
                ContainsSubstring("unknown tile function 'gemv'"));
-    CHECK_THAT(compile_error("  broadcast A[0, :] along row;\n"), ContainsSubstring("level 2"));
+    CHECK_THAT(compile_error("  broadcast A[0, :] along row;\n"), ContainsSubstring("bind to a mesh"));
     CHECK_THAT(compile_error("  resident A[0, 0], B[0, 0];\n  acc C[0, 0] in fabric {\n"
                              "    call gemm(A[0, 0], B[0, 0]) +-> C[0, 0];\n  }\n  store C[0, 0] via relu @ bm.ingress;\n"
                              "  release A[0, 0], B[0, 0];\n"),

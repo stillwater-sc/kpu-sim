@@ -239,11 +239,11 @@ TEST_CASE("csp step: L-CA lists a stall once, however often a cycle reports it",
 }
 
 TEST_CASE("csp step: a level that cannot run is refused with its reason", "[csp][step]") {
-    // T4's placement distributes, which a level-1 program's L-CA does not; L-T2 does not exist.
+    // T4's placement distributes, which a flat-machine program's L-CA does not; L-T2 does not exist.
     platform::VirtualPlatform vp(platform::read_spec_file("tests/program/deploy/kpu_t4.json"));
     const lang::Program ast = corpus("matmul_48x48x48_t16.csp");
     const auto h = vp.load_csp(ast, driver::csp_inputs(ast));
-    CHECK_THROWS_WITH(vp.step_begin(h, ExecutionLevel::CycleAccurate), ContainsSubstring("level 2 distributes"));
+    CHECK_THROWS_WITH(vp.step_begin(h, ExecutionLevel::CycleAccurate), ContainsSubstring("a program bound to a mesh distributes"));
     CHECK_THROWS_WITH(vp.step_begin(h, ExecutionLevel::ResourceTransactional), ContainsSubstring("#283"));
 }
 

@@ -155,7 +155,7 @@ TEST_CASE("CSP run: a level that cannot run this program on this machine says wh
                ContainsSubstring("deployment spec (--deploy)"));
     CHECK_FALSE(csp_level_supported(ExecutionLevel::BlockSequential, ast, nullptr));   // a default device
     const auto t4 = platform::read_spec_file("tests/program/deploy/kpu_t4.json").device(0);
-    CHECK_THAT(*csp_level_supported(ExecutionLevel::CycleAccurate, ast, &t4), ContainsSubstring("level 2 distributes"));
+    CHECK_THAT(*csp_level_supported(ExecutionLevel::CycleAccurate, ast, &t4), ContainsSubstring("a program bound to a mesh distributes"));
     o.l3 = 200;                                                // more L3 than S1 has
     const auto d = s1();
     CHECK_THAT(*csp_level_supported(ExecutionLevel::CycleAccurate, lang::parse(gen::generate(o)), &d),

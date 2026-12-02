@@ -393,7 +393,7 @@ private:
         const auto ar = kArity.find(a.op);
         if (ar == kArity.end())
             throw BehavioralError(w + ": tile function '" + a.op +
-                                  "' is not one L-B runs at level 2 yet (gemm, add, rowsum, sum, box3h[_w][_e], box3v[_n][_s], transpose)");
+                                  "' is not one L-B runs on a mesh yet (gemm, add, rowsum, sum, box3h[_w][_e], box3v[_n][_s], transpose)");
         if (a.args.size() != ar->second)
             throw BehavioralError(w + ": " + a.op + " takes " + std::to_string(ar->second) + " operand(s)");
         // A call reads each operand slot once per mention: the residency must have the reads.

@@ -6,7 +6,7 @@
 
 kpu_add_tool(csp-check
     FOLDER "Driver"
-    DESCRIPTION "Check a level-2 CSP program against its deployment (D0-D4, and D5 with --run)"
+    DESCRIPTION "Check a CSP program bound to a mesh against its deployment (D0-D4, and D5 with --run)"
     SOURCES
         kpu_csp_check.cpp
 )

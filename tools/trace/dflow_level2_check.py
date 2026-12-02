@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check a .dflow version 7 record of a level-2 (dcsp) program (docs/plans/dflow-v7-level2.md).
+"""Check a .dflow version 7 record of a program bound to a mesh (dcsp) (docs/plans/dflow-v7-level2.md).
 
 dflow_check.py hands such a bundle here. Exit 0 when every check holds, 1 on a violation, 2 when the
 bundle cannot be read: the contract of the other checkers.
@@ -98,7 +98,7 @@ def load(path):
     except (OSError, ValueError) as e:
         raise Unreadable(f"{path}/manifest.json: {e}")
     if not is_level2(m) or m.get("format") != "kpu-dflow":   # is_level2 checks it is an object first
-        raise Unreadable(f"{path} is not a .dflow version 7 level-2 (dcsp) record")
+        raise Unreadable(f"{path} is not a .dflow version 7 record of a mesh (dcsp) program")
     # Every manifest field the checks read has its type checked here or in check(): a malformed bundle is
     # unreadable (exit 2) or a violation (exit 1), never a traceback.
     if not isinstance(m.get("tables"), dict):
@@ -395,7 +395,7 @@ def main(argv=None):
         print(json.dumps({"ok": not bad, "events": T["events"]["rows"], "steps": T["steps"]["rows"],
                           "violations": [{"invariant": i, "message": s} for i, s in bad], "counts": count}))
     else:
-        print(f"{args.bundle}: level-2 record, {T['steps']['rows']} steps, {T['events']['rows']} events, "
+        print(f"{args.bundle}: a mesh program's record, {T['steps']['rows']} steps, {T['events']['rows']} events, "
               f"{len(m['lanes']) if isinstance(m.get('lanes'), list) else 0} lanes")
         for inv in ("M7", "E1", "E2", "E3", "T", "E5", "E6", "E7"):
             if inv in count:
