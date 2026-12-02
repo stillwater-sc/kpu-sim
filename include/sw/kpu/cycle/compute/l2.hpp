@@ -33,8 +33,13 @@
 //
 // A MERGE (a Result whose rows say `merge`) rewrites the slot's live tile: its first row REACQUIREs the
 // slot (READY -> OWNED, the tile kept), its last SIGNALs it READY again, as a Move's would. A consumer
-// after it in the program reads the merged tile (its residency: the producers before it, l2_program.hpp). They share the banks' read ports:
-// each clock the readers take turns at the ports, the first in turn rotating clock by clock.
+// after it in the program reads the merged tile (its residency: the producers before it, l2_program.hpp). They share the banks' read ports.
+// The Streamer's reads are served first: its rows must be back by its read delay, a fixed depth (streamer.hpp:
+// the hardware cannot wait), as the Combiner's writes go first on the write ports. The other readers (the
+// BlockMover ports' Writebacks, the Combiner's partials) can wait, and take turns at the ports the Streamer
+// leaves, the first in turn rotating clock by clock. With the turns shared, a Streamer row could wait behind a
+// drain for an L2 clock or more, so its round trip had no bound (#735: 36 KPU clocks against a read delay of
+// 32, with four C tiles a node); first, it is the pipeline's own (26 at 1 and 0.25 GHz, a 4-clock latency).
 //
 // THE READ LATENCY is state, not a formula: a read served at clock c is in the read pipeline until
 // clock c + read_latency, when its row leaves on the data link. While a row cannot leave (the link
@@ -266,10 +271,16 @@ public:
         }
 
         // Each reader's reads, in its arrival order, while the head's slot holds its tile and its bank
-        // has a read port; none while a row is held at the end of its pipeline. The readers take
-        // turns at the ports, the first alternating clock by clock.
-        for (std::size_t turn = 0; turn < readers_.size(); ++turn) {
-            Reader& rd = readers_[(now + turn) % readers_.size()];
+        // has a read port; none while a row is held at the end of its pipeline. The Streamer's first
+        // (its read delay is fixed); the others take turns at the ports it leaves, the first rotating
+        // clock by clock.
+        Reader& streamer = readers_[config_.movers];
+        if (streamer.reads) serve(now, streamer, moved, waiting);
+        const std::size_t others = readers_.size() - 1;
+        for (std::size_t turn = 0; turn < others; ++turn) {
+            std::size_t k = (now + turn) % others;
+            if (k >= config_.movers) ++k;                // past the Streamer's
+            Reader& rd = readers_[k];
             if (rd.reads) serve(now, rd, moved, waiting);
         }
 
