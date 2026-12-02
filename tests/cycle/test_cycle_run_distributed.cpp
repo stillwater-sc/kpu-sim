@@ -153,9 +153,13 @@ TEST_CASE("run_distributed: a gather of rows smaller than a burst is refused, na
 }
 
 TEST_CASE("run_distributed: P1's GEMM on every node's PE array gives L-B's C, word for word", "[cycle][dmm][run][gemm]") {
+    // The last two hold a 2 x 2 block of C tiles a node: their drains read L2 while the Streamer does, which
+    // with the read ports' turns shared made a Streamer row miss its read delay (#734, #735).
     const auto [name, n] = GENERATE(std::make_pair(std::string("kpu_dmm_1x1.json"), Dim{32}),
                                     std::make_pair(std::string("kpu_dmm_2x2.json"), Dim{32}),
-                                    std::make_pair(std::string("kpu_dmm_4x4.json"), Dim{64}));
+                                    std::make_pair(std::string("kpu_dmm_4x4.json"), Dim{64}),
+                                    std::make_pair(std::string("kpu_dmm_2x2.json"), Dim{64}),
+                                    std::make_pair(std::string("kpu_dmm_4x4.json"), Dim{128}));
     CAPTURE(name, n);
     const DeviceSpecification d = deck(name);
     const dist::DistributedProgram p = dist::gen::generate_distributed_gemm({n, n, n, 16}, d);
