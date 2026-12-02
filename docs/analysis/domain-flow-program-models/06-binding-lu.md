@@ -129,7 +129,10 @@ Two fixes:
 - **The replay** fails any program in which a slot receives a tile twice, before running it. It also fails a
   slot that a call reads by slot alone while another process reads it too: the call takes whichever residency
   is there. (A one-node example passes or deadlocks depending only on the order its processes are listed.)
-  A call's reads of a slot that only its own process reads are safe.
+  It also fails a slot written by more than one process, which the C++ structure check refuses (a slot belongs
+  to one channel) but the replay does not otherwise check. A call's reads of a slot are safe when one process
+  writes that slot and only the call's own process reads it: the residencies arrive in the writer's order, and
+  the reader reaches each one only after the reads of the one before.
 
 With that rule, every read has one residency to take. Each process then blocks on one named event, so the
 program is deterministic: one complete execution (the emission order) means every execution completes. The

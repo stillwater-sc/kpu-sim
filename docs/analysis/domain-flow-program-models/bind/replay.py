@@ -341,16 +341,22 @@ def ambiguous(procs):
     depends on the interleaving. Two shapes:
       - a slot receives one tile twice: a read names a tile and a slot, and either residency matches it;
       - a call reads a slot by its slot alone, and another process also reads that slot: the call takes
-        whichever residency is there, which may be the one the other process was to read.
-    A call's reads of a slot that only its own process reads are safe: that process reads each residency's
-    reads in its own order, so it reaches a later residency only after the earlier one's reads are done."""
+        whichever residency is there, which may be the one the other process was to read;
+      - a slot is written by more than one process: its residencies then arrive in an order the interleaving
+        picks (the format gives each slot one channel, so one sender; the C++ structure check refuses this,
+        and the replay does not run that check, so it refuses it here).
+    A call's reads of a slot that one process writes and only its own process reads are safe: the residencies
+    arrive in the writer's order, and the reader reaches a later residency only after the earlier one's reads
+    are done."""
     writes = defaultdict(int)
+    writers = defaultdict(set)
     readers = defaultdict(set)
     slot_only = set()
     for p, acts in procs:
         for a in acts:
             if a["kind"] in ("load", "move", "call"):
                 writes[(a["to"], a["tile"])] += 1
+                writers[a["to"]].add(p)
             if a["kind"] in ("move", "push_dma"):
                 readers[a["frm"]].add(p)
             if a["kind"] in ("call", "acc"):
@@ -361,6 +367,8 @@ def ambiguous(procs):
            for (s, t), n in sorted(writes.items()) if n > 1]
     out += [f"{s[0]}[{s[1]}]:{s[2]} is read by a call by slot alone, and by {len(readers[s])} processes: "
             + ", ".join(sorted(readers[s])) for s in sorted(slot_only) if len(readers[s]) > 1]
+    out += [f"{s[0]}[{s[1]}]:{s[2]} is written by {len(w)} processes: " + ", ".join(sorted(w))
+            for s, w in sorted(writers.items()) if len(w) > 1]
     return out
 
 
@@ -413,8 +421,9 @@ def main():
     a = ap.parse_args()
     if not (np.isfinite(a.bytes_per_cycle) and a.bytes_per_cycle > 0):
         raise SystemExit(f"replay: --bytes-per-cycle must be a finite number above 0 (got {a.bytes_per_cycle})")
-    if min(a.dram_latency, a.t_gemm, a.t_gemm_sub, a.t_trsm, a.t_getrf, a.t_laswp, a.t_add) < 0:
-        raise SystemExit("replay: a latency or a call's cycles cannot be negative")
+    costs = (a.dram_latency, a.t_gemm, a.t_gemm_sub, a.t_trsm, a.t_getrf, a.t_laswp, a.t_add)
+    if not all(np.isfinite(c) and c >= 0 for c in costs):         # NaN fails both tests
+        raise SystemExit("replay: a latency or a call's cycles must be a finite number, 0 or more")
     with open(a.program) as f:
         tensors, channels, procs = parse(f.read())
     nodes = tensors.pop("__mesh__", None)
