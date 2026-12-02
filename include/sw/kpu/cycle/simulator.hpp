@@ -185,19 +185,35 @@ public:
             if (d.next_edge() != t) continue;
             const Cycle c = d.cycle();
             const Clocked& k = clocked_[i];
-            bool progress = false;
-            for (Component* x : k.components) guarded(x->name(), d, c, [&] { x->evaluate(c); });
-            for (Component* x : k.components) guarded(x->name(), d, c, [&] { x->commit(c); });
-            for (std::size_t j = 0; j < k.components.size(); ++j) {
-                ComponentCounters& n = k.components[j]->counters();
-                const State s = n.end_cycle();
-                if (s == State::Busy || (s == State::Stalled && n.last_cause() == Stall::External)) progress = true;
-                if (tracer_) tracer_->state(k.tracks[j], s, n.last_cause(), d.edge(c), d.edge(c + 1));
-                if (cycle_hook_) cycle_hook_(*k.components[j], s, n.last_cause(), d.edge(c), d.edge(c + 1));
+            bool progress = false, counted = false;
+            try {
+                for (Component* x : k.components) guarded(x->name(), d, c, [&] { x->evaluate(c); });
+                for (Component* x : k.components) guarded(x->name(), d, c, [&] { x->commit(c); });
+                for (std::size_t j = 0; j < k.components.size(); ++j) {
+                    ComponentCounters& n = k.components[j]->counters();
+                    const State s = n.end_cycle();
+                    if (s == State::Busy || (s == State::Stalled && n.last_cause() == Stall::External)) progress = true;
+                    if (tracer_) tracer_->state(k.tracks[j], s, n.last_cause(), d.edge(c), d.edge(c + 1));
+                    if (cycle_hook_) cycle_hook_(*k.components[j], s, n.last_cause(), d.edge(c), d.edge(c + 1));
+                }
+                counted = true;
+                active_[i] = progress;
+                if (checks_)
+                    for (Component* x : k.components) guarded(x->name(), d, c, [&] { x->check(c); });
+            } catch (...) {
+                // A failure stops the run mid-step (#734). Keep every count its domain's clock: a domain
+                // whose components counted this cycle advances, and the links of every domain clocked at
+                // `t` close their cycle. An observer reading the counts after the failure (an XUE series)
+                // then sees whole cycles, and the failure itself is what the run reports.
+                if (counted) {
+                    d.advance();
+                    if (tracer_) tracer_->clock(clocks_[i], c, t, d.next_edge());   // the trace's clock, too
+                    last_domain_ = &d;
+                    due_.push_back({i, c});
+                }
+                close_links();
+                throw;
             }
-            active_[i] = progress;
-            if (checks_)
-                for (Component* x : k.components) guarded(x->name(), d, c, [&] { x->check(c); });
             d.advance();
             if (tracer_) tracer_->clock(clocks_[i], c, t, d.next_edge());
             last_domain_ = &d;
@@ -206,15 +222,11 @@ public:
         // The links' cycles close once every domain with an edge at `t` has been clocked: a
         // crossing's receiver may pop at the instant its sender's cycle ends, and its counts and
         // conservation must not depend on which of the two domains was clocked first.
-        for (const auto& [i, c] : due_) {
-            const Domain& d = *domains_[i];
-            bool moved = false;
-            for (LinkBase* l : clocked_[i].links)
-                if (l->end_cycle(c) || l->transporting(c)) moved = true;
-            if (moved) active_[i] = true;
-            if (checks_)
-                for (LinkBase* l : clocked_[i].links) guarded(l->name(), d, c, [&] { l->check(c); });
-        }
+        // Every link closes before any is checked, so a failing check leaves no link's cycle open.
+        close_links();
+        if (checks_)
+            for (const auto& [i, c] : due_)
+                for (LinkBase* l : clocked_[i].links) guarded(l->name(), *domains_[i], c, [&] { l->check(c); });
         if (checks_)
             for (const auto& [name, hook] : invariants_)
                 guarded("invariant " + name, *last_domain_, last_domain_->cycle() - 1, [&] { hook(); });
@@ -335,6 +347,17 @@ public:
     }
 
 private:
+    // The links of every domain clocked in this step close their cycle: their counts, and whether one
+    // moved anything (progress, to the deadlock detector).
+    void close_links() {
+        for (const auto& [i, c] : due_) {
+            bool moved = false;
+            for (LinkBase* l : clocked_[i].links)
+                if (l->end_cycle(c) || l->transporting(c)) moved = true;
+            if (moved) active_[i] = true;
+        }
+    }
+
     template <class T>
     Link<T>& own(std::size_t d, std::unique_ptr<Link<T>> l) {
         Link<T>& ref = *l;

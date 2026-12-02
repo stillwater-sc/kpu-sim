@@ -714,3 +714,71 @@ TEST_CASE("XUE record: a huge run's pyramid ends, and malformed bundles are refu
     std::filesystem::remove_all(dir);
     std::filesystem::remove_all(dir + "_w");
 }
+
+namespace {
+// Throws on cycle `at` of its domain, in evaluate() or in check(): a run that fails mid-step (#734).
+struct Bomb : Component {
+    Bomb(std::string n, Domain& d, Cycle at, bool in_check) : Component(std::move(n), d), at_(at), in_check_(in_check) {}
+    void evaluate(Cycle now) override {
+        if (!in_check_ && now == at_) throw std::runtime_error("boom in evaluate");
+    }
+    void check(Cycle now) const override {
+        if (in_check_ && now == at_) throw std::runtime_error("boom in check");
+    }
+    bool idle() const override { return true; }
+    Cycle at_;
+    bool in_check_;
+};
+}  // namespace
+
+TEST_CASE("A run that fails mid-step keeps every count its domain's clock, so its XUE series closes (#734)",
+          "[cycle][xue]") {
+    // Domain a, with a link, is clocked first at every edge; the bomb is in domain b, at the same edges. When
+    // b fails, a has advanced: its link must close the cycle too, or the recorder's last bin finds the link a
+    // cycle short of its clock, and that error, not the run's, is what a run reports.
+    for (const bool in_check : {false, true}) {
+        CAPTURE(in_check);
+        Simulator sim;
+        Domain& a = sim.add_domain(Domain::from_ghz("a", 1.0));
+        Domain& b = sim.add_domain(Domain::from_ghz("b", 1.0));
+        Ticker& x = sim.add<Ticker>("x", a);
+        Ticker& y = sim.add<Ticker>("y", a);
+        LinkBase& l = sim.link<int>("x->y", x, y, 2);
+        sim.add<Bomb>("bomb", b, Cycle{7}, in_check);
+        sim.set_deadlock_window(0);
+        XueRecorder rec(sim, 1000);
+        CHECK_THROWS_WITH([&] { while (sim.step()) {} }(), ContainsSubstring("boom"));
+        CHECK(l.counts().cycles == a.cycle());
+        CHECK(x.counts().cycles == a.cycle());
+        sim.for_each_component([&](const Component& c) { CHECK(c.counts().cycles == c.domain().cycle()); });
+        const rec::XueRecord r = rec.finish();   // threw before the fix: "x->y closed 0 cycles in bin 7"
+        std::uint32_t link = 0;
+        while (link < r.resources.size() && r.resources[link].name != "x->y") ++link;
+        REQUIRE(link < r.resources.size());
+        CHECK(r.counts(0, link, 0, ~std::uint64_t{0}).cycles == a.cycle());   // the link's bins sum to its clock
+    }
+}
+
+TEST_CASE("A domain that fails in its checks still traces the cycle it counted (#734's review)", "[cycle][xue]") {
+    // The bomb's check fails on cycle 7, after its domain counted it: the domain advances to 8, so its clock
+    // track must hold cycles 0..7, one counter event each, or the trace ends a cycle short of the counts.
+    Tracer t;
+    Simulator sim;
+    sim.attach(t);
+    sim.add_domain(Domain::from_ghz("a", 1.0));
+    Domain& b = sim.add_domain(Domain::from_ghz("b", 1.0));
+    sim.add<Bomb>("bomb", b, Cycle{7}, true);
+    sim.set_deadlock_window(0);
+    CHECK_THROWS_WITH([&] { while (sim.step()) {} }(), ContainsSubstring("boom in check"));
+    REQUIRE(b.cycle() == 8);
+    const std::string path = (std::filesystem::temp_directory_path() / "kpu_bomb_trace.json").string();
+    t.write(path);
+    std::ifstream in(path);
+    const std::string json((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    std::filesystem::remove(path);
+    std::size_t n = 0;
+    for (auto at = json.find(R"("name":"b","ts":)"); at != std::string::npos; at = json.find(R"("name":"b","ts":)", at + 1)) ++n;
+    CHECK(n == b.cycle());
+    CHECK_THAT(json, ContainsSubstring(R"("args":{"cycle":7}})"));
+}
