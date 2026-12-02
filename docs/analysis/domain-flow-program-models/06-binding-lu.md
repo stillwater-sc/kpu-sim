@@ -118,36 +118,39 @@ earlier one still in the slot. So the binder renames each version:
 
 The format accepts this as it stands. The Model A source can stay in place; renaming is the binder's job.
 
-**2. A slot must not receive one tile twice.** Single assignment is not enough. **The replay found a
+**2. A read must have one residency to take.** Single assignment is not enough. **The replay found a
 deadlock that D0–D4 pass,** in the 4x4/128 block-cyclic binding:
 - Node 2 received `LU[1,2]` twice through slot `l3[2]:8`. First came the U panel's broadcast copy, for a feed.
   Then came the store's transit copy, from interior node 6 on its way to the edge.
 - Node 2's store push names `LU[1,2]`, so it took the first copy, the broadcast's.
 - The feed then waited for the second copy, which sat behind tiles that waited on the feed.
 
-The same hazard appears when one U tile is fed twice into one L2 slot, once in each of two update passes.
+**When is a read ambiguous?** A slot has one writer, its channel's sender. If only one process reads a tile
+from the slot, that process reads its copies in its own order, and the run is deterministic. So the hazard needs
+two readers of the same tile. The same holds for a call, which reads by slot alone: the call is ambiguous only if
+it is not in the slot's writer, the slot receives more than one residency, and another process reads the slot.
+A U tile fed twice into one L2 slot, read only by the compute tile, is safe.
 
-**Before the fix, 32 of the 70 bindings that had passed were ambiguous.** They completed by luck of the
-interleaving. A read binds by name, so whether such a program completes, and with which values, depends on
-the order the processes run in.
+**By that rule, 20 of the 70 bindings that had passed before the fix were ambiguous.** All were 4x4 bindings
+in which a broadcast's copy and a store's transit copy met in one slot. They completed by luck of the
+interleaving. The replay's first, stricter rule (any tile received twice) had flagged 32; the other 12 were
+the safe L2 case.
 
-Two fixes:
+The fixes:
 - **The binder** never puts two residencies of one tile in one slot.
-- **The replay** fails any program in which a slot receives a tile twice, before running it. It also fails a
-  slot that a call reads by slot alone while another process reads it too: the call takes whichever residency
-  is there. (A one-node example passes or deadlocks depending only on the order its processes are listed.)
-  It also fails a slot written by more than one process, which the C++ structure check refuses (a slot belongs
-  to one channel) but the replay does not otherwise check. A call's reads of a slot are safe when one process
-  writes that slot and only the call's own process reads it: the residencies arrive in the writer's order, and
-  the reader reaches each one only after the reads of the one before.
+- **The checker** (`kpu-csp-check`, D4) refuses an ambiguous read, naming the slot, the tile and the
+  processes. Of the deadlocked binding it reports: `slot l3[2]:8 receives LU[1,2] 2 times, and 2 processes
+  read it (bm.N[2], bm.b[2])`. Every program in the repository, the generators' outputs and all 186 LU
+  bindings pass it.
+- **The replay** applies the same rule before running a program. It also refuses a slot written by more than
+  one process, which the C++ structure check refuses (a slot belongs to one channel).
 
 With that rule, every read has one residency to take. Each process then blocks on one named event, so the
-program is deterministic: one complete execution (the emission order) means every execution completes. The
-P1 matmul programs already satisfy the rule.
+program is deterministic: one complete execution (the emission order) means every execution completes.
 
 ## 6.5 Traffic, slots and balance
 
-Look-ahead 0, double-buffered, `panel-first`. Every column passes D0–D4, the single-receipt rule and
+Look-ahead 0, double-buffered, `panel-first`. Every column passes D0–D4 (the ambiguous-read rule among them) and
 liveness, and P · A = L · U holds to the precision shown.
 
 | | 2x2/64 blocked | 2x2/64 cyclic | 2x4/64 blocked | 2x4/64 cyclic | 4x4/64 (both) | 4x4/128 blocked | 4x4/128 cyclic |
@@ -286,10 +289,10 @@ out-of-core binding, with the trailing matrix streamed from DRAM.
 
 1. **In place is single assignment once bound.** The Model A source keeps `A` in place; the binder names
    versions. The format already has the means: `temp` tensors.
-2. **A read must bind to one residency.** Either the format binds a read to a write, or the checker refuses a
-   slot that receives one tile twice. That rule belongs in D4. Without it, D0–D4 pass programs whose completion
-   depends on the interleaving. This is evidence for the plan's open question Q2 (`reads n` against
-   Release/Retain/Inherit).
+2. **A read must bind to one residency.** The checker now refuses an ambiguous read (D4, §6.4). Without that
+   rule, D0–D4 passed programs whose completion depends on the interleaving. Binding reads to writes in the
+   format would remove the hazard instead of refusing it: evidence for the plan's open question Q2 (`reads n`
+   against Release/Retain/Inherit).
 3. **A call has one result.** getrf's pivot rides with the factored tile. That is enough for tile-local
    pivoting. A panel-wide pivot needs a reduction of values down a mesh column, which the format can express
    only as tiles.
@@ -324,7 +327,7 @@ python3 $B/replay.py p1.dcsp --check matmul
 
 ## 6.11 Next
 
-1. Add the single-receipt rule to `kpu-csp-check` (D4), with a test that fails without it.
+1. ~~Add the ambiguous-read rule to `kpu-csp-check` (D4)~~: done.
 2. ~~Add the LU kernels to the mesh L-B~~: done. Every binding passes D5 and D6 at L-B. Next, L-CA, once #734
    and #735 are fixed and L-CA runs the kernels. Then the replay's timing retires, and its ambiguity checks move
    into the checker.

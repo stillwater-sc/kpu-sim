@@ -57,6 +57,8 @@ TEST_CASE("the samples pass D0-D4 on their meshes", "[program][csp][distributed]
     CHECK(violations(sample("vector_to_node3.dcsp"), "kpu_dmm_2x2.json").empty());
     CHECK(violations(sample("gemm_one_tile_node1.dcsp"), "kpu_dmm_2x2.json").empty());
     CHECK(violations(sample("gemm_ksplit_node0.dcsp"), "kpu_dmm_1x1.json").empty());
+    CHECK(violations(sample("lu_2x2_64_cyclic.dcsp"), "kpu_dmm_2x2.json").empty());
+    CHECK(violations(sample("lu_4x4_64.dcsp"), "kpu_dmm_4x4.json").empty());
 }
 
 TEST_CASE("D0: the program's mesh is the device's", "[program][csp][distributed][check]") {
@@ -208,4 +210,63 @@ TEST_CASE("D4: the L3 tile's own capacity bounds its slots", "[program][csp][dis
     got.clear();
     for (const auto& v : check_distributed(parse_distributed(sample("gemm_ksplit_node0.dcsp")), d)) got += v.rule + " " + v.message + "\n";
     CHECK_THAT(got, ContainsSubstring("D4 channel cc: slot 2 of l2[0] is outside its 2 slot(s)"));
+}
+
+namespace {
+// One slot receives A[0,0] twice. Read by two processes, a read names a tile, so either copy matches it.
+const char* kTwiceTwoReaders = R"(dcsp 1
+program twice machine mesh(1x1) {
+  tensor A[16,16] fp32 tile 16x16 inout;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel st : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via in0;
+    load A[0,0] to l3[0]:0 reads 1 via in0;
+    store A[0,0] via st;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 0 via fa;
+  }
+  process bm.N[0] {
+    push A[0,0] from l3[0]:0 to dma[0, 0] via st;
+  }
+}
+)";
+// The same, both copies read by one process: each read takes the copy that process's order gives it.
+const char* kTwiceOneReader = R"(dcsp 1
+program twice machine mesh(1x1) {
+  tensor A[16,16] fp32 tile 16x16 inout;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0;
+  channel st : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via in0;
+    load A[0,0] to l3[0]:0 reads 1 via in0;
+    store A[0,0] via st;
+    store A[0,0] via st;
+  }
+  process bm.N[0] {
+    push A[0,0] from l3[0]:0 to dma[0, 0] via st;
+    push A[0,0] from l3[0]:0 to dma[0, 0] via st;
+  }
+}
+)";
+} // namespace
+
+TEST_CASE("D4: a read has one residency to take, or one process reads the slot", "[program][csp][distributed][check]") {
+    // A tile received twice into a slot that two processes read: the interleaving picks which copy each takes.
+    CHECK_THAT(violations(kTwiceTwoReaders, "kpu_dmm_1x1.json"),
+               ContainsSubstring("D4 slot l3[0]:0 receives A[0,0] 2 times, and 2 processes read it (bm.N[0], bm.a[0])"));
+    // One reader: deterministic, accepted.
+    CHECK(violations(kTwiceOneReader, "kpu_dmm_1x1.json").empty());
+    // A call reads a slot by its slot alone, the slot receives more than one residency, and a second process
+    // reads it: the call's residency is ambiguous. (One residency, read by a call and drained, is not: P2's.)
+    const std::string t = with(sample("lu_2x2_64_cyclic.dcsp"), "    drain LU[0,0] from l2[0]:2 to l3[0]:2 reads 4 via dc0;\n",
+                               "    drain LU[0,0] from l2[0]:2 to l3[0]:2 reads 4 via dc0;\n"
+                               "    drain A[0,2] from l2[0]:1 to l3[0]:3 reads 1 via dc0;\n");
+    CHECK_THAT(violations(t, "kpu_dmm_2x2.json"), ContainsSubstring("l2[0]:1 receives 3 residencies, is read by a call by its slot alone, and by 2 processes"));
 }
