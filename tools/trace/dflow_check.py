@@ -1646,7 +1646,7 @@ def result(m, T):
 
 
 def main(argv=None):
-    # A version 7 record of a mesh (dcsp) program has its own checks (dflow_level2_check.py,
+    # A version 7 record of a mesh (dcsp) program has its own checks (dflow_mesh_check.py,
     # docs/plans/dflow-v7-level2.md); a flat-machine program's record stays at version 6 or below.
     argv = sys.argv[1:] if argv is None else argv
     pre = argparse.ArgumentParser(add_help=False)   # the bundle, whatever the options' order
@@ -1660,12 +1660,12 @@ def main(argv=None):
             peek = {}
         if isinstance(peek, dict) and peek.get("version") == 7:
             sys.path.insert(0, str(Path(__file__).resolve().parent))
-            import dflow_level2_check
-            if not dflow_level2_check.is_level2(peek):
+            import dflow_mesh_check
+            if not dflow_mesh_check.is_mesh_record(peek):
                 print(f"dflow_check: cannot read {bundle}: version 7 is a mesh (dcsp) program's; "
                       "a flat-machine (csp) program's record is version 6 or below", file=sys.stderr)
                 return 2
-            return dflow_level2_check.main(argv)
+            return dflow_mesh_check.main(argv)
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("bundle")
     ap.add_argument("--json", action="store_true", help="machine-readable report")

@@ -75,31 +75,31 @@ set_tests_properties(test_domain_flow_record PROPERTIES
 
 # The shared tile-flow record's version 7 for programs bound to a mesh (docs/plans/dflow-v7-level2.md): the
 # record round-trips, and its fixture passes dflow_check.py and fails it when broken.
-kpu_add_component_test(test_dflow_level2 "program"
-    test_dflow_level2.cpp
+kpu_add_component_test(test_dflow_mesh "program"
+    test_dflow_mesh.cpp
 )
-target_compile_definitions(test_dflow_level2 PRIVATE KPU_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+target_compile_definitions(test_dflow_mesh PRIVATE KPU_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
                            KPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
-set_tests_properties(test_dflow_level2 PROPERTIES
+set_tests_properties(test_dflow_mesh PROPERTIES
     LABELS "program;record;dflow7;v0.10"
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     FIXTURES_SETUP dflow7_sample
 )
 find_program(KPU_PYTHON3 NAMES python3 python)
 if(KPU_PYTHON3)
-    add_test(NAME dflow_level2_check
+    add_test(NAME dflow_mesh_check
         COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/dflow_check.py ${CMAKE_CURRENT_BINARY_DIR}/dflow_v7_sample)
-    set_tests_properties(dflow_level2_check PROPERTIES LABELS "program;record;dflow7;v0.10" FIXTURES_REQUIRED dflow7_sample)
-    add_test(NAME dflow_level2_selftest
-        COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_dflow_level2_check.py ${CMAKE_CURRENT_BINARY_DIR}/dflow_v7_sample
+    set_tests_properties(dflow_mesh_check PROPERTIES LABELS "program;record;dflow7;v0.10" FIXTURES_REQUIRED dflow7_sample)
+    add_test(NAME dflow_mesh_selftest
+        COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_dflow_mesh_check.py ${CMAKE_CURRENT_BINARY_DIR}/dflow_v7_sample
                 ${CMAKE_CURRENT_BINARY_DIR}/dflow_v7_lb_gather)
     # L-B's records of mesh programs, with tile values (domain-flow-level2-and-machine-runs.md step 3): E7.
     foreach(_lb add gemm gather cut)
-        add_test(NAME dflow_level2_check_lb_${_lb}
+        add_test(NAME dflow_mesh_check_lb_${_lb}
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/dflow_check.py ${CMAKE_CURRENT_BINARY_DIR}/dflow_v7_lb_${_lb})
-        set_tests_properties(dflow_level2_check_lb_${_lb} PROPERTIES LABELS "program;record;dflow7;v0.10" FIXTURES_REQUIRED dflow7_sample)
+        set_tests_properties(dflow_mesh_check_lb_${_lb} PROPERTIES LABELS "program;record;dflow7;v0.10" FIXTURES_REQUIRED dflow7_sample)
     endforeach()
-    set_tests_properties(dflow_level2_selftest PROPERTIES LABELS "program;record;dflow7;v0.10" FIXTURES_REQUIRED dflow7_sample)
+    set_tests_properties(dflow_mesh_selftest PROPERTIES LABELS "program;record;dflow7;v0.10" FIXTURES_REQUIRED dflow7_sample)
 endif()
 
 # A timed level's own domain-flow record (#402): L-T1's and L-CA's events with their cycles

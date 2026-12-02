@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-01
 **Status:** Design (three candidate program models, §3; a recommendation, §3.5; decisions to make, §7).
-Step 1 (the terms) in progress, §4.
+Step 1 (the terms) in progress, §4: the IR's type names remain.
 **Related:**
 - ADR 0002 (CSP interpretations; the execution levels), ADR 0004 (the CSP program is a written language).
 - `docs/plans/csp-language.md` (§3.1 the principles, §3.5 the structured mesh form, designed and not built).
@@ -235,11 +235,12 @@ Gated on the decisions in §7. A sketch for the recommendation:
    or for a mesh) in `docs/getting-started/README.md`, `docs/plans/csp-language.md`,
    `docs/plans/distributed-csp-programs.md`, and the headers that say it (`csp_program.hpp`,
    `csp/distributed.hpp`). The file formats keep their names.
-   **In progress (2026-12-01).** The docs: the getting-started guide, the two machine-run guides,
+   **Done (2026-12-01).** The docs (#726): the getting-started guide, the two machine-run guides,
    `ONBOARDING.md`, the coverage report, the two tools' READMEs, and the two plans above, with a dated
-   terms note on them and on ADR 0004. Implemented plans keep their wording as history. Still to do: the
-   comments, help text and error messages in the code (`kpu-run`, `kpu-csp-gen`, the headers). Identifiers
-   (`DflowLevel2Record`, `level2.js`, test names) and the `.dflow` v7 format's names are kept for now.
+   terms note on them and on ADR 0004; implemented plans keep their wording as history. The messages
+   (#727) and the comments (#728) in the code. The identifiers: the mesh program's `.dflow` record and
+   its viewer (`DflowMeshRecord`, `dflow_mesh.*`, `dflow_mesh_check.py`, `mesh.js`), and the IR's types
+   (`Action2` and its siblings) next. The `.dflow` v7 format is unchanged: it never named a level.
 2. **The binder's contract.** `bind(dfp, problem, machine) → BoundProgram | BindError`, where `BindError`
    names the violated constraint. The output is today's IR (`CspProgram` / the distributed IR), so every
    execution level runs it unchanged.

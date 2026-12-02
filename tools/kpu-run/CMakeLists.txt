@@ -500,7 +500,7 @@ if(KPU_BUILD_TESTS)
         # The domain-flow debugger on its record: a parsed program, whose steps' lines must number
         # the record's own text, not the source file's (domain-flow-level2-and-machine-runs.md step 2).
         add_test(NAME kpu_run_dcsp_p4_domainflow
-            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/domainflow/test_level2.py
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/domainflow/test_mesh.py
                     ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p4)
         add_test(NAME kpu_run_dcsp_p4_bin_ps_check
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/check_run_dir.py

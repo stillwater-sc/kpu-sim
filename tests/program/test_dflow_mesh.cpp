@@ -1,8 +1,8 @@
 // ============================================================================
-// tests/program/test_dflow_level2.cpp
-// The shared tile-flow record's version 7 for level-2 programs (docs/plans/dflow-v7-level2.md, step 1):
+// tests/program/test_dflow_mesh.cpp
+// The shared tile-flow record's version 7 for programs bound to a mesh (docs/plans/dflow-v7-level2.md, step 1):
 // a hand-built record round-trips; the writer refuses a broken reference; and the record it writes is
-// the fixture dflow_check.py checks (CTest dflow_level2_check) and breaks (dflow_level2_selftest).
+// the fixture dflow_check.py checks (CTest dflow_mesh_check) and breaks (dflow_mesh_selftest).
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -17,7 +17,7 @@
 #include <sw/kpu/program/csp/gen/distributed_gather.hpp>
 #include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
-#include <sw/kpu/program/record/dflow_level2.hpp>
+#include <sw/kpu/program/record/dflow_mesh.hpp>
 #include <sw/kpu/program/record/tile_flow_record.hpp>
 
 #include <cstring>
@@ -30,7 +30,7 @@
 
 using namespace sw::kpu::program::record;
 using Catch::Matchers::ContainsSubstring;
-using R = DflowLevel2Record;
+using R = DflowMeshRecord;
 
 namespace {
 
@@ -98,12 +98,12 @@ R sample() {
 
 }  // namespace
 
-TEST_CASE(".dflow v7 level-2: a record round-trips, and is the fixture the checker reads", "[program][record][dflow7]") {
+TEST_CASE(".dflow v7 mesh: a record round-trips, and is the fixture the checker reads", "[program][record][dflow7]") {
     const R r = sample();
     const std::string dir = std::string(KPU_BINARY_DIR) + "/dflow_v7_sample";
     std::filesystem::remove_all(dir);
-    write_dflow_level2(r, dir);
-    const R b = read_dflow_level2(dir);
+    write_dflow_mesh(r, dir);
+    const R b = read_dflow_mesh(dir);
     CHECK(b.program_text == r.program_text);
     CHECK(b.end_ps == r.end_ps);
     REQUIRE(b.lanes.size() == r.lanes.size());
@@ -119,17 +119,17 @@ TEST_CASE(".dflow v7 level-2: a record round-trips, and is the fixture the check
     }
 }
 
-TEST_CASE(".dflow v7 level-2: the writer refuses a broken reference", "[program][record][dflow7]") {
+TEST_CASE(".dflow v7 mesh: the writer refuses a broken reference", "[program][record][dflow7]") {
     const std::string dir = std::string(KPU_BINARY_DIR) + "/dflow_v7_bad";
     R r = sample();
     r.events[0].lane = 9;
-    CHECK_THROWS_WITH(write_dflow_level2(r, dir), ContainsSubstring("event 0's lane 9, past the lanes"));
+    CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("event 0's lane 9, past the lanes"));
     r = sample();
     r.events[2].end = r.events[2].cycle - 1;
-    CHECK_THROWS_WITH(write_dflow_level2(r, dir), ContainsSubstring("event 2 ends before it starts"));
+    CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("event 2 ends before it starts"));
     r = sample();
     r.steps[0].tile = 7;
-    CHECK_THROWS_WITH(write_dflow_level2(r, dir), ContainsSubstring("a step of tile 7"));
+    CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("a step of tile 7"));
     std::filesystem::remove_all(dir);
 }
 
@@ -165,7 +165,7 @@ std::vector<std::uint32_t> values(const R& r, const R::Snapshot& s) {
 
 }  // namespace
 
-TEST_CASE(".dflow v7 level-2: L-B's record holds every tile's final and each step's value", "[program][record][dflow7]") {
+TEST_CASE(".dflow v7 mesh: L-B's record holds every tile's final and each step's value", "[program][record][dflow7]") {
     const std::string which = GENERATE(std::string("add"), std::string("gemm"), std::string("gather"));
     CAPTURE(which);
     const dist::DistributedProgram p = program(which);
@@ -214,8 +214,8 @@ TEST_CASE(".dflow v7 level-2: L-B's record holds every tile's final and each ste
     // Written and read back exactly, each element in its operand's number system.
     const std::string dir = std::string(KPU_BINARY_DIR) + "/dflow_v7_lb_" + which;
     std::filesystem::remove_all(dir);
-    write_dflow_level2(r, dir);
-    const R b = read_dflow_level2(dir);
+    write_dflow_mesh(r, dir);
+    const R b = read_dflow_mesh(dir);
     REQUIRE(b.values);
     REQUIRE(b.snapshots.size() == r.snapshots.size());
     for (std::size_t i = 0; i < r.snapshots.size(); ++i) {
@@ -226,7 +226,7 @@ TEST_CASE(".dflow v7 level-2: L-B's record holds every tile's final and each ste
     }
 }
 
-TEST_CASE(".dflow v7 level-2: L-B's byte cap keeps the finals and says where it cut", "[program][record][dflow7]") {
+TEST_CASE(".dflow v7 mesh: L-B's byte cap keeps the finals and says where it cut", "[program][record][dflow7]") {
     const dist::DistributedProgram p = program("add");
     const auto inputs = dist::distributed_inputs(p, 1);
     const R all = dist::behavioral_dflow(p, inputs, "t");
@@ -244,11 +244,11 @@ TEST_CASE(".dflow v7 level-2: L-B's byte cap keeps the finals and says where it 
     CHECK(cut.snapshots.size() == finals);   // no step's snapshot fits in the one byte left
     const std::string dir = std::string(KPU_BINARY_DIR) + "/dflow_v7_lb_cut";
     std::filesystem::remove_all(dir);
-    write_dflow_level2(cut, dir);
-    CHECK(read_dflow_level2(dir).values_cut_at == cut.values_cut_at);
+    write_dflow_mesh(cut, dir);
+    CHECK(read_dflow_mesh(dir).values_cut_at == cut.values_cut_at);
 }
 
-TEST_CASE(".dflow v7 level-2: a cap below the finals keeps every final and no step's value", "[program][record][dflow7]") {
+TEST_CASE(".dflow v7 mesh: a cap below the finals keeps every final and no step's value", "[program][record][dflow7]") {
     // The local review: the cap was applied after the run, so every step's tile was held until then. The
     // finals' budget is reserved first, and a step's value past the cap is never kept.
     const dist::DistributedProgram p = program("add");
@@ -262,7 +262,7 @@ TEST_CASE(".dflow v7 level-2: a cap below the finals keeps every final and no st
     CHECK(r.snapshots.size() == finals);
 }
 
-TEST_CASE(".dflow v7 level-2: a snapshot is its whole tile", "[program][record][dflow7]") {
+TEST_CASE(".dflow v7 mesh: a snapshot is its whole tile", "[program][record][dflow7]") {
     // #713's local review: a 1x1 snapshot of a 2x2 tile is refused; an edge tile's reduced shape is not.
     R r;
     r.level = "L-B";
@@ -275,12 +275,12 @@ TEST_CASE(".dflow v7 level-2: a snapshot is its whole tile", "[program][record][
     r.snapshots = {{R::kNone64, 0, 0, 2, 2, 0, R::kNone32, R::kNone32}, {R::kNone64, 4, 1, 1, 2, 0, R::kNone32, R::kNone32}};
     const std::string dir = std::string(KPU_BINARY_DIR) + "/dflow_v7_shape";
     std::filesystem::remove_all(dir);
-    REQUIRE_NOTHROW(write_dflow_level2(r, dir));
+    REQUIRE_NOTHROW(write_dflow_mesh(r, dir));
     r.snapshots[0].rows = r.snapshots[0].cols = 1;
-    CHECK_THROWS_WITH(write_dflow_level2(r, dir), ContainsSubstring("snapshot 0 is 1x1, its tile 2x2"));
+    CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("snapshot 0 is 1x1, its tile 2x2"));
 }
 
-TEST_CASE(".dflow v7 level-2: a snapshot of a tile with no operand is a RecordError", "[program][record][dflow7]") {
+TEST_CASE(".dflow v7 mesh: a snapshot of a tile with no operand is a RecordError", "[program][record][dflow7]") {
     // #713's local review: the decoder read operands.at() of a tile's operand before validate ran, so a
     // bad index escaped as std::out_of_range.
     R r;
@@ -294,18 +294,18 @@ TEST_CASE(".dflow v7 level-2: a snapshot of a tile with no operand is a RecordEr
     r.snapshots = {{R::kNone64, 0, 0, 1, 1, 0, R::kNone32, R::kNone32}};
     const std::string dir = std::string(KPU_BINARY_DIR) + "/dflow_v7_operand";
     std::filesystem::remove_all(dir);
-    write_dflow_level2(r, dir);
+    write_dflow_mesh(r, dir);
     // tiles.bin's operand column is first (offset 0): one u32.
     std::fstream tb(dir + "/tiles.bin", std::ios::in | std::ios::out | std::ios::binary);
     const std::uint32_t bad = 99;
     tb.seekp(0);
     tb.write(reinterpret_cast<const char*>(&bad), sizeof bad);
     tb.close();
-    CHECK_THROWS_AS(read_dflow_level2(dir), RecordError);
-    CHECK_THROWS_WITH(read_dflow_level2(dir), ContainsSubstring("has no operand"));
+    CHECK_THROWS_AS(read_dflow_mesh(dir), RecordError);
+    CHECK_THROWS_WITH(read_dflow_mesh(dir), ContainsSubstring("has no operand"));
 }
 
-TEST_CASE(".dflow v7 level-2: a snapshot whose shape wraps past the payload is refused", "[program][record][dflow7]") {
+TEST_CASE(".dflow v7 mesh: a snapshot whose shape wraps past the payload is refused", "[program][record][dflow7]") {
     // The local review: count * width could wrap to a small number and pass the bound, then read past
     // elements.bin. Height and width of 2^31 each, an fp32 snapshot: count * 4 wraps to 0.
     R r;
@@ -319,7 +319,7 @@ TEST_CASE(".dflow v7 level-2: a snapshot whose shape wraps past the payload is r
     r.snapshots = {{R::kNone64, 0, 0, 1, 1, 0, R::kNone32, R::kNone32}};
     const std::string dir = std::string(KPU_BINARY_DIR) + "/dflow_v7_wrap";
     std::filesystem::remove_all(dir);
-    write_dflow_level2(r, dir);
+    write_dflow_mesh(r, dir);
     // Patch the one snapshot's height and width, columns found by their offsets in the manifest.
     std::ifstream mf(dir + "/manifest.json");
     const std::string m((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
@@ -337,10 +337,10 @@ TEST_CASE(".dflow v7 level-2: a snapshot whose shape wraps past the payload is r
         sb.write(reinterpret_cast<const char*>(&big), sizeof big);
     }
     sb.close();
-    CHECK_THROWS_WITH(read_dflow_level2(dir), ContainsSubstring("runs past elements.bin"));
+    CHECK_THROWS_WITH(read_dflow_mesh(dir), ContainsSubstring("runs past elements.bin"));
 }
 
-TEST_CASE(".dflow v7 level-2: a record whose values say expected is refused", "[program][record][dflow7]") {
+TEST_CASE(".dflow v7 mesh: a record whose values say expected is refused", "[program][record][dflow7]") {
     // #713's review: values.expected true contradicts L-B's values; the reader refuses it, not drops it.
     R r;
     r.level = "L-B";
@@ -353,8 +353,8 @@ TEST_CASE(".dflow v7 level-2: a record whose values say expected is refused", "[
     r.snapshots = {{R::kNone64, 0, 0, 1, 1, 0, R::kNone32, R::kNone32}};
     const std::string dir = std::string(KPU_BINARY_DIR) + "/dflow_v7_expected";
     std::filesystem::remove_all(dir);
-    write_dflow_level2(r, dir);
-    REQUIRE_NOTHROW(read_dflow_level2(dir));
+    write_dflow_mesh(r, dir);
+    REQUIRE_NOTHROW(read_dflow_mesh(dir));
     std::ifstream in(dir + "/manifest.json");
     std::string m((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     in.close();
@@ -362,10 +362,10 @@ TEST_CASE(".dflow v7 level-2: a record whose values say expected is refused", "[
     REQUIRE(at != std::string::npos);
     m.replace(at, std::string("\"expected\": false").size(), "\"expected\": true");
     std::ofstream(dir + "/manifest.json") << m;
-    CHECK_THROWS_WITH(read_dflow_level2(dir), ContainsSubstring("values.expected is not false"));
+    CHECK_THROWS_WITH(read_dflow_mesh(dir), ContainsSubstring("values.expected is not false"));
 }
 
-TEST_CASE(".dflow v7 level-2: an integer element keeps its sign and width on disk", "[program][record][dflow7]") {
+TEST_CASE(".dflow v7 mesh: an integer element keeps its sign and width on disk", "[program][record][dflow7]") {
     R r;
     r.level = "L-B";
     r.program_name = "ints";
@@ -379,12 +379,12 @@ TEST_CASE(".dflow v7 level-2: an integer element keeps its sign and width on dis
     r.snapshots = {{R::kNone64, 0, 0, 1, 4, 0, R::kNone32, R::kNone32}, {R::kNone64, 4, 1, 1, 2, 0, R::kNone32, R::kNone32}};
     const std::string dir = std::string(KPU_BINARY_DIR) + "/dflow_v7_ints";
     std::filesystem::remove_all(dir);
-    write_dflow_level2(r, dir);
+    write_dflow_mesh(r, dir);
     CHECK(std::filesystem::file_size(dir + "/elements.bin") >= 4 * 1 + 2 * 4);   // int8 one byte each, int32 four
-    const R b = read_dflow_level2(dir);
+    const R b = read_dflow_mesh(dir);
     CHECK(words(b.elements) == words(r.elements));
     CHECK(std::filesystem::file_size(dir + "/elements.bin") >= 12);
-    // A number system the level-2 writer does not carry is refused, naming it.
+    // A number system the mesh record's writer does not carry is refused, naming it.
     r.operands[0].type = "fp16";
-    CHECK_THROWS_WITH(write_dflow_level2(r, dir), ContainsSubstring("fp16"));
+    CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("fp16"));
 }

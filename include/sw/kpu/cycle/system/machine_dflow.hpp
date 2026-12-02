@@ -25,7 +25,7 @@
 #include <sw/kpu/cycle/system/run_distributed.hpp>
 #include <sw/kpu/program/csp/distributed_record.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
-#include <sw/kpu/program/record/dflow_level2.hpp>
+#include <sw/kpu/program/record/dflow_mesh.hpp>
 
 #include <algorithm>
 #include <map>
@@ -63,17 +63,17 @@ inline std::vector<Picoseconds> mesh_hop_ends(const std::vector<MachineTransacti
     return end;
 }
 
-inline program::record::DflowLevel2Record machine_dflow(const program::csp::DistributedProgram& p,
+inline program::record::DflowMeshRecord machine_dflow(const program::csp::DistributedProgram& p,
                                                         const std::vector<std::size_t>& executed,
                                                         const DistributedPlan& plan,
                                                         const program::platform::DeviceSpecification& d,
                                                         DmmMachine& m, const std::string& producer,
                                                         const std::string& structure_digest = {}) {
     namespace dist = program::csp;
-    using R = program::record::DflowLevel2Record;
+    using R = program::record::DflowMeshRecord;
     using A = dist::Action2;
     // The program, its operands and tiles, and the steps, as every level writes them (distributed_record.hpp).
-    dist::Level2Builder b(p, executed, "L-CA", producer);
+    dist::MeshRecordBuilder b(p, executed, "L-CA", producer);
     R& r = b.record();
     r.structure_digest = structure_digest;
     m.sim().for_each_domain([&](const std::string& name, double period_ps, Cycle) { r.clocks.push_back({name, period_ps}); });

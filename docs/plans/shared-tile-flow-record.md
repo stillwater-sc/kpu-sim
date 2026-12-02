@@ -102,8 +102,8 @@ order. Its lists append to version 6's:
 
 Its lanes name structure record blocks, and its time is in picoseconds across the run's clocks.
 
-The record is `program/record/dflow_level2.hpp`. `dflow_check.py` hands such a bundle to
-`dflow_level2_check.py` (checks M7, E1–E3, T, E5, and E6 with `--structure`).
+The record is `program/record/dflow_mesh.hpp`. `dflow_check.py` hands such a bundle to
+`dflow_mesh_check.py` (checks M7, E1–E3, T, E5, and E6 with `--structure`).
 
 ## 3. The manifest: what version 6 adds
 

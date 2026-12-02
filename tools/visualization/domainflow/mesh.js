@@ -1,7 +1,7 @@
 // ============================================================================
-// tools/visualization/domainflow/level2.js
+// tools/visualization/domainflow/mesh.js
 // The domain-flow debugger at LEVEL 2 (docs/plans/domain-flow-level2-and-machine-runs.md, step 2): a
-// .dflow version 7 record (dflow-v7-level2.md) read for the page. A level-2 record is a dcsp program
+// .dflow version 7 record (dflow-v7-level2.md) read for the page. A mesh program's record is a dcsp program
 // (its text), its actions in L-B's executed order (the steps), and, from a timed level, the machine's
 // transactions (the events), each joined to the step it carries out and on a lane named by the run's
 // structure record's block.
@@ -10,7 +10,7 @@
 // text (each action names the slot it writes, how many reads release it, and the slots it reads), in
 // the order the record's steps give. Nothing is simulated.
 //
-// No drawing and no fetching: index.html does those, and test_level2.py runs this file under Node.
+// No drawing and no fetching: index.html does those, and test_mesh.py runs this file under Node.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -72,7 +72,7 @@ function parse(files) {
 // ---- tile values (dflow-v7-level2.md §2.7; L-B's record, lb.dflow) ----
 const ELEMENT_BYTES = { int8: 1, int32: 4, fp32: 4, fp16: 2, bf16: 2, fp8_e4m3: 1, fp8_e5m2: 1 };
 
-// An element's value from its bytes: fp32 as a float, int8 and int32 sign-extended (the level-2 kernels'
+// An element's value from its bytes: fp32 as a float, int8 and int32 sign-extended (the mesh L-B's kernels'
 // number systems); another system, which this reader does not decode, as null.
 function decode(bytes, at, type) {
   const v = new DataView(bytes.buffer, bytes.byteOffset + at);
@@ -287,8 +287,8 @@ function nextOfKind(R, s, kind) {
   return -1;
 }
 
-const Level2 = { parse, table, tileName, slotsOf, residency, residencyRows, step, litBlocks, placedLit, nextOfKind,
+const MeshRecord = { parse, table, tileName, slotsOf, residency, residencyRows, step, litBlocks, placedLit, nextOfKind,
                  decode, elements, valueAt, finalOf, adoptValues, capped, heatColor };
-if (typeof module !== "undefined" && module.exports) module.exports = Level2;
-else root.Level2 = Level2;
+if (typeof module !== "undefined" && module.exports) module.exports = MeshRecord;
+else root.MeshRecord = MeshRecord;
 })(typeof window !== "undefined" ? window : globalThis);

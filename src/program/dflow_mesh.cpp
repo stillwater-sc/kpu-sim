@@ -1,13 +1,13 @@
 // ============================================================================
-// src/program/dflow_level2.cpp
-// The shared tile-flow record's version 7 for level-2 programs: its writer and reader
-// (include/sw/kpu/program/record/dflow_level2.hpp; docs/plans/dflow-v7-level2.md).
+// src/program/dflow_mesh.cpp
+// The shared tile-flow record's version 7 for programs bound to a mesh: its writer and reader
+// (include/sw/kpu/program/record/dflow_mesh.hpp; docs/plans/dflow-v7-level2.md).
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 // ============================================================================
 
-#include <sw/kpu/program/record/dflow_level2.hpp>
+#include <sw/kpu/program/record/dflow_mesh.hpp>
 #include <sw/kpu/program/record/columnar.hpp>
 #include <sw/kpu/program/record/domain_flow_record.hpp>
 
@@ -17,7 +17,7 @@
 namespace sw::kpu::program::record {
 
 using namespace columnar;
-using L2R = DflowLevel2Record;
+using L2R = DflowMeshRecord;
 
 namespace {
 
@@ -89,7 +89,7 @@ void validate(const L2R& r) {
 
 }  // namespace
 
-void write_dflow_level2(const L2R& r, const std::string& dir) {
+void write_dflow_mesh(const L2R& r, const std::string& dir) {
     if (!little_endian()) throw RecordError("record: the .dflow writer assumes a little-endian host");
     validate(r);
     std::error_code ec;
@@ -98,7 +98,7 @@ void write_dflow_level2(const L2R& r, const std::string& dir) {
 
     json m = json::object();
     m["format"] = "kpu-dflow";
-    m["version"] = kDflowLevel2Version;
+    m["version"] = kDflowMeshVersion;
     m["level"] = r.level;
     m["producer"] = r.producer;
     m["run_id"] = r.run_id;
@@ -245,7 +245,7 @@ void write_dflow_level2(const L2R& r, const std::string& dir) {
     if (!out) throw RecordError("record: writing " + dir + "/manifest.json failed");
 }
 
-L2R read_dflow_level2(const std::string& dir) {
+L2R read_dflow_mesh(const std::string& dir) {
     json m;
     try {
         m = json::parse(slurp(dir + "/manifest.json"));
@@ -255,7 +255,7 @@ L2R read_dflow_level2(const std::string& dir) {
     L2R r;
     try {
         if (m.value("format", std::string{}) != "kpu-dflow") throw RecordError("record: " + dir + " is not a kpu-dflow bundle");
-        if (m.value("version", 0u) != kDflowLevel2Version || m.at("program").value("form", std::string{}) != "dcsp")
+        if (m.value("version", 0u) != kDflowMeshVersion || m.at("program").value("form", std::string{}) != "dcsp")
             throw RecordError("record: " + dir + " is not a .dflow version 7 record of a mesh (dcsp) program");
         for (const char* list : {"layers", "event_kinds", "processes", "step_kinds"}) {
             const auto& want = std::string(list) == "layers"        ? dflow7_layers()

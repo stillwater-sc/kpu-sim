@@ -55,8 +55,8 @@ def main():
     if MARKER not in page:
         print("pack: index.html has no embed marker", file=sys.stderr)
         sys.exit(2)
-    # The page's own scripts (level2.js, ../common/floorplan.js), inlined: a packed page needs no other file.
-    for src, path in (("level2.js", HERE / "level2.js"), ("../common/floorplan.js", HERE.parent / "common" / "floorplan.js")):
+    # The page's own scripts (mesh.js, ../common/floorplan.js), inlined: a packed page needs no other file.
+    for src, path in (("mesh.js", HERE / "mesh.js"), ("../common/floorplan.js", HERE.parent / "common" / "floorplan.js")):
         tag = f'<script src="{src}"></script>'
         if tag not in page:
             print(f"pack: index.html does not load {src}", file=sys.stderr)

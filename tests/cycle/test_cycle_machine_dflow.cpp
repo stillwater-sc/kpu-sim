@@ -40,14 +40,14 @@ namespace {
 // The flow each event carries (#680): a MESH event's addresses are its push's (node, slot) at both ends,
 // as node * 2^32 + slot, and a feed's BLOCK_MOVE runs on its process's own mover (bm.a on bm[4], bm.b
 // on bm[5], bm.x on bm[6]: NodeMover's A, B, X).
-void check_flow(const dist::DistributedProgram& p, const std::vector<std::size_t>& executed, const rec::DflowLevel2Record& r) {
+void check_flow(const dist::DistributedProgram& p, const std::vector<std::size_t>& executed, const rec::DflowMeshRecord& r) {
     std::map<std::size_t, dist::ProcessId> owner;
     for (const dist::Process2& pr : p.processes)
         for (std::size_t ai : pr.actions) owner[ai] = pr.id;
     const auto& kinds = rec::dflow7_event_kinds();
     std::size_t meshes = 0, feeds = 0;
     for (const auto& e : r.events) {
-        if (e.action == rec::DflowLevel2Record::kNone64) continue;
+        if (e.action == rec::DflowMeshRecord::kNone64) continue;
         const std::size_t ai = executed.at(e.action);
         const dist::Action2& a = p.actions.at(ai);
         const std::string k = kinds.at(e.kind);
@@ -70,7 +70,7 @@ void check_flow(const dist::DistributedProgram& p, const std::vector<std::size_t
 // A run as a run directory under the build tree, machine_run_<name>: the fixtures the checker and the
 // debug server's tests read, written as kpu-run --run-dir writes a machine run (write_machine_records).
 void write_run(const std::string& name, const MachineRecords& m) {
-    const rec::DflowLevel2Record& r = m.dflow;
+    const rec::DflowMeshRecord& r = m.dflow;
     const rec::XueRecord& xr = m.xue;
     const std::string dir = std::string(KPU_BINARY_DIR) + "/machine_run_" + name;
     std::filesystem::remove_all(dir);
@@ -83,7 +83,7 @@ void write_run(const std::string& name, const MachineRecords& m) {
             << R"("started": "2026-11-30T00:00:00Z", "seconds": null, "build": null, "git": null, "program": ")" << name
             << R"(", "artifacts": {"structure": "structure.json", "xue": "xue", "dflow": "dflow", "lb_dflow": "lb.dflow"}})" << "\n";
     }   // closed before the reads below, and before a later run's remove_all (Windows)
-    const rec::DflowLevel2Record b = rec::read_dflow_level2(dir + "/dflow");
+    const rec::DflowMeshRecord b = rec::read_dflow_mesh(dir + "/dflow");
     CHECK(b.events.size() == r.events.size());
     CHECK(rec::read_xue(dir + "/xue").states.size() == xr.states.size());
 }
@@ -108,7 +108,7 @@ TEST_CASE("Machine dflow: every event joins its step, on a block of the run", "[
     CAPTURE(mr.run.failure);
     REQUIRE(mr.run.ok);
     REQUIRE(mr.records.recorded);
-    const rec::DflowLevel2Record& r = mr.records.dflow;
+    const rec::DflowMeshRecord& r = mr.records.dflow;
     const std::string& structure = mr.records.structure;
 
     REQUIRE(r.steps.size() == lb.executed().size());
@@ -142,7 +142,7 @@ TEST_CASE("Machine dflow: every event joins its step, on a block of the run", "[
         const std::string k = kinds.at(e.kind);
         CAPTURE(k, r.lanes.at(e.lane).block);
         ++n[k];
-        REQUIRE(e.action != rec::DflowLevel2Record::kNone64);
+        REQUIRE(e.action != rec::DflowMeshRecord::kNone64);
         CHECK(carries.at(k).count(steps.at(r.steps.at(e.action).kind)) == 1);
         CHECK(e.cycle <= e.end);
         CHECK(e.end <= r.end_ps);
@@ -274,7 +274,7 @@ program feeds machine mesh(1x1) {
     const DistributedPlan plan = plan_distributed(p, d, lb.executed());
     DmmMachine m(d, plan.program, {});
     REQUIRE(m.sim().run_until_idle(100'000'000));
-    const rec::DflowLevel2Record r = machine_dflow(p, lb.executed(), plan, d, m, "kpu-sim test");
+    const rec::DflowMeshRecord r = machine_dflow(p, lb.executed(), plan, d, m, "kpu-sim test");
     check_flow(p, lb.executed(), r);
 }
 

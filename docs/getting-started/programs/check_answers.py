@@ -24,7 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "tools" / "trace"))
-import dflow_level2_check as dflow  # noqa: E402  (the record's reader)
+import dflow_mesh_check as dflow  # noqa: E402  (the record's reader)
 
 NONE64 = 0xFFFFFFFFFFFFFFFF
 DECODE = {"int8": ("<b", 1), "int32": ("<i", 4), "fp32": ("<f", 4)}

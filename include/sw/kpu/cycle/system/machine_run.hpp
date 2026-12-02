@@ -23,7 +23,7 @@
 #include <sw/kpu/cycle/system/run_distributed.hpp>
 #include <sw/kpu/program/csp/distributed_record.hpp>
 #include <sw/kpu/program/platform/deployment_spec.hpp>
-#include <sw/kpu/program/record/dflow_level2.hpp>
+#include <sw/kpu/program/record/dflow_mesh.hpp>
 #include <sw/kpu/program/record/xue_record.hpp>
 
 #include <filesystem>
@@ -39,8 +39,8 @@ namespace sw::kpu::cycle {
 // program the checks refused).
 struct MachineRecords {
     bool recorded = false;
-    program::record::DflowLevel2Record dflow;
-    program::record::DflowLevel2Record lb;   // L-B's own record of the run, with every tile's values
+    program::record::DflowMeshRecord dflow;
+    program::record::DflowMeshRecord lb;   // L-B's own record of the run, with every tile's values
     bool lb_recorded = false;                // false: lb_error says why (the run itself stands)
     std::string lb_error;
     program::record::XueRecord xue;
@@ -94,8 +94,8 @@ inline MachineRun run_machine(const program::csp::DistributedProgram& p, const p
 inline std::map<std::string, std::string> write_machine_records(const MachineRecords& r, const std::string& dir) {
     if (!r.recorded) throw std::runtime_error("write_machine_records: the run recorded nothing (it did not run)");
     std::filesystem::create_directories(dir);
-    program::record::write_dflow_level2(r.dflow, dir + "/dflow");
-    if (r.lb_recorded) program::record::write_dflow_level2(r.lb, dir + "/lb.dflow");
+    program::record::write_dflow_mesh(r.dflow, dir + "/dflow");
+    if (r.lb_recorded) program::record::write_dflow_mesh(r.lb, dir + "/lb.dflow");
     else std::filesystem::remove_all(dir + "/lb.dflow");   // #714's review: not an earlier run's, beside this one
     program::record::write_xue(r.xue, dir + "/xue");
     {
