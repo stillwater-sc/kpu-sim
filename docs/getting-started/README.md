@@ -24,13 +24,17 @@ Every command runs from the repository root, with the `release` preset's build i
 
 ## 1. Programs, and the levels that run them
 
-There is one kind of program, and one kind of level:
-
 - A **CSP program** says how the data moves on one machine, for one problem size. It is **bound** to that
-  machine: a flat machine (a `.csp` file) or a mesh of nodes (a `.dcsp` file). There are no program
-  levels. `.csp` and `.dcsp` are the same kind of program, bound to two kinds of machine.
+  machine. There are no program levels.
 - An **execution level** says how finely the simulator breaks the program's transactions up: L-B,
   L-T1, L-T2 or L-CA.
+
+**Today there are two CSP formats, and there must be one.** A program for the flat machine is a `.csp` file
+and a program for a mesh of nodes is a `.dcsp` file, with two IRs, two L-Bs, two L-CA paths and two record
+versions behind them. The flat machine is a 1x1 mesh node, so one format covers both: the resources' CSPs,
+on a mesh of any size. That is planned, with a parametric domain-flow program that binds to it
+([`docs/plans/parametric-domain-flow-program.md`](../plans/parametric-domain-flow-program.md)). This guide
+uses the two formats as they are today.
 
 You pick a program, bound to the machine you deploy, and run it at one or more execution levels.
 
@@ -49,7 +53,7 @@ domain-flow program into a CSP program for one machine and one problem size: the
 reuse and the placement, worked out for that machine's mesh, slots and bandwidths. Today the binding is
 done by `kpu-csp-gen`, for the operators it knows, by a script, or by hand, as this guide does. A
 domain-flow program that is parametric in the algorithm and the machine, with a binder that checks it, is
-planned ([`docs/plans/parametric-domain-flow-program.md`](../plans/parametric-domain-flow-program.md)).
+planned (the same plan).
 
 ```
  domain-flow program    what is computed, and the rule that sequences it
@@ -61,7 +65,7 @@ planned ([`docs/plans/parametric-domain-flow-program.md`](../plans/parametric-do
  L-B   L-T1   L-T2   L-CA        values answer to L-B, timing to L-CA
 ```
 
-### Bound to a flat machine, or to a mesh of nodes
+### Today's two formats: the flat machine, and the mesh of nodes
 
 A program **bound to a flat machine** (`csp 1.1`, a `.csp` file) sees the machine as one L3 and one
 compute fabric: `machine flat(l3 = 128, l2 = 8)`. It is written in a structured form, with loops over the
