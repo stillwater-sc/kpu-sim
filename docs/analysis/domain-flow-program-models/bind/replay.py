@@ -357,7 +357,7 @@ def reference_lu(a, T):
     n = a.shape[0]
     perm = np.arange(n)
     for k in range(0, n, T):
-        e = k + T
+        e = min(k + T, n)                          # the last tile may be partial
         for d in range(k, e):                      # the diagonal tile, with its rows' swaps on the whole row
             p = d + int(np.argmax(np.abs(a[d:e, d])))
             if p != d:
@@ -365,7 +365,7 @@ def reference_lu(a, T):
                 perm[[d, p]] = perm[[p, d]]
             a[d + 1:e, d] /= a[d, d]
             a[d + 1:e, d + 1:e] -= np.outer(a[d + 1:e, d], a[d, d + 1:e])
-        L = np.tril(a[k:e, k:e], -1) + np.eye(T)
+        L = np.tril(a[k:e, k:e], -1) + np.eye(e - k)
         U = np.triu(a[k:e, k:e])
         a[k:e, e:] = np.linalg.solve(L, a[k:e, e:])
         a[e:, k:e] = np.linalg.solve(U.T, a[e:, k:e].T).T
@@ -405,8 +405,8 @@ def main():
         res["liveness"] = f"{len(left)} residencies left with reads"
     else:
         res["liveness"] = "pass"
-    res["makespan cycles"] = round(max(x[3] for x in r.log), 1)
-    if not blocked:
+    res["makespan cycles"] = round(max(x[3] for x in r.log), 1) if r.log else 0.0   # empty: nothing could run
+    if r.log and not blocked:
         res["critical path"] = r.critical_path()
     busy = defaultdict(float)
     for p, x, s, e, *_ in r.log:

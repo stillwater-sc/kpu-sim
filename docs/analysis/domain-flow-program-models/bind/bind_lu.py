@@ -94,7 +94,9 @@ class Binder:
     def __init__(self, dist, R, C, size, tile, limits, lookahead, min_buffers, order="panel-first", defer="all"):
         self.L3, self.L2, self.MCS, self.ENGINES = limits
         self.R, self.C, self.size, self.tile = R, C, size, tile
-        self.Nt = -(-size // tile)
+        if size % tile:
+            sys.exit(f"bind_lu: {size} is not a whole number of {tile}-wide tiles; the LU tile functions take square tiles")
+        self.Nt = size // tile
         if self.Nt % R or self.Nt % C:
             sys.exit(f"bind_lu: A's {self.Nt}x{self.Nt} tiles do not divide over the {R}x{C} mesh")
         a, b = self.Nt // R, self.Nt // C
