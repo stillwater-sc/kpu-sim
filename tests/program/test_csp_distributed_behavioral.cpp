@@ -104,7 +104,7 @@ TEST_CASE("the result does not depend on the order the processes are listed in",
     DistributedProgram p = parse_distributed(read_file("gemm_ksplit_node0.dcsp"));
     const TileProgram in = distributed_inputs(p, 7);
     const TileProgram want = gemm_reference(in, 2);
-    std::sort(p.processes.begin(), p.processes.end(), [](const Process2& a, const Process2& b) { return b.id < a.id; });
+    std::sort(p.processes.begin(), p.processes.end(), [](const MeshProcess& a, const MeshProcess& b) { return b.id < a.id; });
     for (int i = 0; i < 6; ++i) {
         std::rotate(p.processes.begin(), p.processes.begin() + 1, p.processes.end());
         DistributedBehavioral lb;

@@ -71,7 +71,7 @@ inline program::record::DflowMeshRecord machine_dflow(const program::csp::Distri
                                                         const std::string& structure_digest = {}) {
     namespace dist = program::csp;
     using R = program::record::DflowMeshRecord;
-    using A = dist::Action2;
+    using A = dist::MeshAction;
     // The program, its operands and tiles, and the steps, as every level writes them (distributed_record.hpp).
     dist::MeshRecordBuilder b(p, executed, "L-CA", producer);
     R& r = b.record();

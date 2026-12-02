@@ -74,13 +74,13 @@ inline DistributedProgram generate_distributed_box3x3(const DistributedWindow& g
     p.name = g.name;
     p.rows = R;
     p.cols = C;
-    p.operands = {Operand2{"X", false, g.m, g.n, tr, tc, g.type, "in"},
-                  Operand2{"H", false, g.m, g.n, tr, tc, g.type, "out"},
-                  Operand2{"Y", false, g.m, g.n, tr, tc, g.type, "out"}};
+    p.operands = {MeshOperand{"X", false, g.m, g.n, tr, tc, g.type, "in"},
+                  MeshOperand{"H", false, g.m, g.n, tr, tc, g.type, "out"},
+                  MeshOperand{"Y", false, g.m, g.n, tr, tc, g.type, "out"}};
     std::map<std::string, std::size_t> proc;
-    const auto act = [&](const ProcessId& id, Action2 x) {
+    const auto act = [&](const ProcessId& id, MeshAction x) {
         const auto [it, fresh] = proc.emplace(id.to_string(), p.processes.size());
-        if (fresh) p.processes.push_back(Process2{id, {}});
+        if (fresh) p.processes.push_back(MeshProcess{id, {}});
         p.processes[it->second].actions.push_back(p.actions.size());
         p.actions.push_back(std::move(x));
     };
@@ -89,9 +89,9 @@ inline DistributedProgram generate_distributed_box3x3(const DistributedWindow& g
         for (std::uint32_t i = 0; i < n; ++i) v.push_back(base + i);
         return v;
     };
-    const auto channel = [&](const std::string& name, const ProcessId& from, Channel2::To to, Dim t, Dim mc, Dim e,
+    const auto channel = [&](const std::string& name, const ProcessId& from, MeshChannel::To to, Dim t, Dim mc, Dim e,
                              std::vector<std::uint32_t> slots, std::uint32_t credits) {
-        p.channels.push_back(Channel2{name, from, to, t, mc, e, std::move(slots), credits});
+        p.channels.push_back(MeshChannel{name, from, to, t, mc, e, std::move(slots), credits});
         return p.channels.size() - 1;
     };
     const auto mover = [](Role r, Dim t) { return ProcessId{r, t, 0, 0}; };
@@ -102,8 +102,8 @@ inline DistributedProgram generate_distributed_box3x3(const DistributedWindow& g
     const auto node = [&](Dim r, Dim c) { return L->node(r, c); };
     const auto push = [&](Role role, Dim t, const TileCoord& tile, SlotRef from, std::optional<SlotRef> to, std::uint32_t reads,
                           std::size_t ch) {
-        Action2 x;
-        x.kind = Action2::Kind::Push;
+        MeshAction x;
+        x.kind = MeshAction::Kind::Push;
         x.tile = tile;
         x.from = from;
         x.to = to;
@@ -112,8 +112,8 @@ inline DistributedProgram generate_distributed_box3x3(const DistributedWindow& g
         act(mover(role, t), x);
     };
     const auto feed = [&](Role role, Dim t, const TileCoord& tile, SlotRef from, std::uint32_t l2, std::size_t ch) {
-        Action2 x;
-        x.kind = Action2::Kind::Feed;
+        MeshAction x;
+        x.kind = MeshAction::Kind::Feed;
         x.tile = tile;
         x.from = from;
         x.to = L2s(t, l2);
@@ -128,29 +128,29 @@ inline DistributedProgram generate_distributed_box3x3(const DistributedWindow& g
         for (Dim c = 0; c < C; ++c) {
             const Dim t = node(r, c);
             const std::string sfx = std::to_string(t);
-            from_w[t] = c == 0 ? channel("in" + sfx, engine(r), Channel2::To::L3, t, 0, 0, pool(W0, 4), 0)
-                               : channel("e" + std::to_string(node(r, c - 1)) + "to" + sfx, mover(Role::SendE, node(r, c - 1)), Channel2::To::L3, t,
+            from_w[t] = c == 0 ? channel("in" + sfx, engine(r), MeshChannel::To::L3, t, 0, 0, pool(W0, 4), 0)
+                               : channel("e" + std::to_string(node(r, c - 1)) + "to" + sfx, mover(Role::SendE, node(r, c - 1)), MeshChannel::To::L3, t,
                                          0, 0, pool(W0, 4), 0);
             if (c + 1 < C)
-                from_e[t] = channel("w" + std::to_string(node(r, c + 1)) + "to" + sfx, mover(Role::SendW, node(r, c + 1)), Channel2::To::L3, t,
+                from_e[t] = channel("w" + std::to_string(node(r, c + 1)) + "to" + sfx, mover(Role::SendW, node(r, c + 1)), MeshChannel::To::L3, t,
                                     0, 0, pool(E0, 2), 0);
             if (r > 0)
-                from_n[t] = channel("s" + std::to_string(node(r - 1, c)) + "to" + sfx, mover(Role::SendS, node(r - 1, c)), Channel2::To::L3, t,
+                from_n[t] = channel("s" + std::to_string(node(r - 1, c)) + "to" + sfx, mover(Role::SendS, node(r - 1, c)), MeshChannel::To::L3, t,
                                     0, 0, pool(N0, 2), 0);
             if (r + 1 < R)
-                from_s[t] = channel("n" + std::to_string(node(r + 1, c)) + "to" + sfx, mover(Role::SendN, node(r + 1, c)), Channel2::To::L3, t,
+                from_s[t] = channel("n" + std::to_string(node(r + 1, c)) + "to" + sfx, mover(Role::SendN, node(r + 1, c)), MeshChannel::To::L3, t,
                                     0, 0, pool(S0, 4), 0);
         }
     std::map<Dim, std::size_t> store;                     // row 0's bm.N, out of the edge port
     for (Dim c = 0; c < C; ++c)
-        store[node(0, c)] = channel("st" + std::to_string(node(0, c)), mover(Role::SendN, node(0, c)), Channel2::To::Dma, 0, engine(0).mc,
+        store[node(0, c)] = channel("st" + std::to_string(node(0, c)), mover(Role::SendN, node(0, c)), MeshChannel::To::Dma, 0, engine(0).mc,
                                     engine(0).engine, {}, 2);
 
     for (Dim r = 0; r < R; ++r) {
         // The row's X, loaded at its west edge: its own tile first, then the ones it forwards.
         for (Dim c = 0; c < C; ++c) {
-            Action2 x;
-            x.kind = Action2::Kind::Load;
+            MeshAction x;
+            x.kind = MeshAction::Kind::Load;
             x.tile = TileCoord{"X", r, c};
             x.to = L3s(node(r, 0), W0 + c % 4);
             x.reads = c == 0 ? 1 + (C > 1 ? 1 : 0) : 1;           // its own: the feed and the east halo
@@ -163,12 +163,12 @@ inline DistributedProgram generate_distributed_box3x3(const DistributedWindow& g
             const bool w = c > 0, e = c + 1 < C, n = r > 0, s = r + 1 < R;
             // The west stream: [the west halo,] its own X, then the X tiles it forwards east.
             const std::uint32_t own_at = W0 + (w ? 1 : 0);
-            const std::size_t fa = channel("fa" + sfx, mover(Role::FeedA, t), Channel2::To::L2, t, 0, 0, {X2}, 0);
+            const std::size_t fa = channel("fa" + sfx, mover(Role::FeedA, t), MeshChannel::To::L2, t, 0, 0, {X2}, 0);
             // The halo feeds exist only where there are halos (a corner has one or neither): D3.
-            const std::size_t fb = w || n ? channel("fb" + sfx, mover(Role::FeedB, t), Channel2::To::L2, t, 0, 0, {Wh, Nh}, 0) : kNoChannel;
-            const std::size_t fx = e || s ? channel("fx" + sfx, mover(Role::FeedX, t), Channel2::To::L2, t, 0, 0, {Eh, Sh}, 0) : kNoChannel;
-            const std::size_t cc = channel("cc" + sfx, cf(t), Channel2::To::L2, t, 0, 0, {H2, Y2}, 0);
-            const std::size_t dc = channel("dc" + sfx, mover(Role::Drain, t), Channel2::To::L3, t, 0, 0, {H3, Y3}, 0);
+            const std::size_t fb = w || n ? channel("fb" + sfx, mover(Role::FeedB, t), MeshChannel::To::L2, t, 0, 0, {Wh, Nh}, 0) : kNoChannel;
+            const std::size_t fx = e || s ? channel("fx" + sfx, mover(Role::FeedX, t), MeshChannel::To::L2, t, 0, 0, {Eh, Sh}, 0) : kNoChannel;
+            const std::size_t cc = channel("cc" + sfx, cf(t), MeshChannel::To::L2, t, 0, 0, {H2, Y2}, 0);
+            const std::size_t dc = channel("dc" + sfx, mover(Role::Drain, t), MeshChannel::To::L3, t, 0, 0, {H3, Y3}, 0);
             const TileCoord X{"X", r, c}, H{"H", r, c}, Y{"Y", r, c};
             feed(Role::FeedA, t, X, L3s(t, own_at), X2, fa);
             if (e) {                                              // own X east first, then the forwards
@@ -189,8 +189,8 @@ inline DistributedProgram generate_distributed_box3x3(const DistributedWindow& g
             if (e) feed(Role::FeedX, t, TileCoord{"X", r, c + 1}, L3s(t, E0 + 0), Eh, fx);
             // The row pass.
             {
-                Action2 x;
-                x.kind = Action2::Kind::Call;
+                MeshAction x;
+                x.kind = MeshAction::Kind::Call;
                 x.op = std::string("box3h") + (w || e ? "_" : "") + (w ? "w" : "") + (e ? "e" : "");
                 if (w) x.args.push_back(L2s(t, Wh));
                 x.args.push_back(L2s(t, X2));
@@ -202,8 +202,8 @@ inline DistributedProgram generate_distributed_box3x3(const DistributedWindow& g
                 act(cf(t), x);
             }
             if (n || s) {
-                Action2 x;
-                x.kind = Action2::Kind::Drain;
+                MeshAction x;
+                x.kind = MeshAction::Kind::Drain;
                 x.tile = H;
                 x.from = L2s(t, H2);
                 x.to = L3s(t, H3);
@@ -216,8 +216,8 @@ inline DistributedProgram generate_distributed_box3x3(const DistributedWindow& g
             if (s) feed(Role::FeedX, t, TileCoord{"H", r + 1, c}, L3s(t, S0 + 0), Sh, fx);
             // The column pass.
             {
-                Action2 x;
-                x.kind = Action2::Kind::Call;
+                MeshAction x;
+                x.kind = MeshAction::Kind::Call;
                 x.op = std::string("box3v") + (n || s ? "_" : "") + (n ? "n" : "") + (s ? "s" : "");
                 if (n) x.args.push_back(L2s(t, Nh));
                 x.args.push_back(L2s(t, H2));
@@ -229,8 +229,8 @@ inline DistributedProgram generate_distributed_box3x3(const DistributedWindow& g
                 act(cf(t), x);
             }
             {
-                Action2 x;
-                x.kind = Action2::Kind::Drain;
+                MeshAction x;
+                x.kind = MeshAction::Kind::Drain;
                 x.tile = Y;
                 x.from = L2s(t, Y2);
                 x.to = L3s(t, Y3);
@@ -253,8 +253,8 @@ inline DistributedProgram generate_distributed_box3x3(const DistributedWindow& g
     }
     for (Dim c = 0; c < C; ++c)
         for (Dim r = 0; r < R; ++r) {
-            Action2 x;
-            x.kind = Action2::Kind::Store;
+            MeshAction x;
+            x.kind = MeshAction::Kind::Store;
             x.tile = TileCoord{"Y", r, c};
             x.channel = store[node(0, c)];
             act(engine(0), x);

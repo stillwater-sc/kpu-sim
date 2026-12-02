@@ -34,8 +34,8 @@ platform::DeviceSpecification device(const char* f) {
 // C = A . B by the L0 kernels, tile by tile, k ascending: the reference L-B's calls must reproduce.
 TileProgram reference(const DistributedProgram& p, const TileProgram& in) {
     TileProgram ref = in;
-    const Operand2& c = *p.operand("C");
-    const Operand2& a = *p.operand("A");
+    const MeshOperand& c = *p.operand("C");
+    const MeshOperand& a = *p.operand("A");
     for (Dim i = 0; i < c.tile_grid_rows(); ++i)
         for (Dim j = 0; j < c.tile_grid_cols(); ++j)
             for (Dim k = 0; k < a.tile_grid_cols(); ++k) {

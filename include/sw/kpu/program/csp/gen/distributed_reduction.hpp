@@ -77,12 +77,12 @@ inline DistributedProgram generate_distributed_rowsum(const DistributedRowReduct
     p.name = g.name;
     p.rows = R;
     p.cols = C;
-    p.operands = {Operand2{"X", false, g.m, g.n, g.tile, g.tile, g.type, "in"},
-                  Operand2{"s", true, g.m, 1, g.tile, 1, g.type, "out"}};
+    p.operands = {MeshOperand{"X", false, g.m, g.n, g.tile, g.tile, g.type, "in"},
+                  MeshOperand{"s", true, g.m, 1, g.tile, 1, g.type, "out"}};
     std::map<std::string, std::size_t> proc;
-    const auto act = [&](const ProcessId& id, Action2 x) {
+    const auto act = [&](const ProcessId& id, MeshAction x) {
         const auto [it, fresh] = proc.emplace(id.to_string(), p.processes.size());
-        if (fresh) p.processes.push_back(Process2{id, {}});
+        if (fresh) p.processes.push_back(MeshProcess{id, {}});
         p.processes[it->second].actions.push_back(p.actions.size());
         p.actions.push_back(std::move(x));
     };
@@ -91,9 +91,9 @@ inline DistributedProgram generate_distributed_rowsum(const DistributedRowReduct
         for (std::uint32_t i = 0; i < n; ++i) v.push_back(base + i);
         return v;
     };
-    const auto channel = [&](const std::string& name, const ProcessId& from, Channel2::To to, Dim t, Dim mc, Dim e,
+    const auto channel = [&](const std::string& name, const ProcessId& from, MeshChannel::To to, Dim t, Dim mc, Dim e,
                              std::vector<std::uint32_t> slots, std::uint32_t credits) {
-        p.channels.push_back(Channel2{name, from, to, t, mc, e, std::move(slots), credits});
+        p.channels.push_back(MeshChannel{name, from, to, t, mc, e, std::move(slots), credits});
         return p.channels.size() - 1;
     };
     const auto mover = [](Role r, Dim t) { return ProcessId{r, t, 0, 0}; };
@@ -107,9 +107,9 @@ inline DistributedProgram generate_distributed_rowsum(const DistributedRowReduct
         std::vector<std::size_t> in(R);
         for (Dim r = 0; r < R; ++r) {
             const Dim t = node(r, c);
-            in[r] = r == 0 ? channel("in" + std::to_string(t), engine(c), Channel2::To::L3, t, 0, 0, pool(I0, pin), 0)
+            in[r] = r == 0 ? channel("in" + std::to_string(t), engine(c), MeshChannel::To::L3, t, 0, 0, pool(I0, pin), 0)
                            : channel("x" + std::to_string(node(r - 1, c)) + "to" + std::to_string(t), mover(Role::SendS, node(r - 1, c)),
-                                     Channel2::To::L3, t, 0, 0, pool(I0, pin), 0);
+                                     MeshChannel::To::L3, t, 0, 0, pool(I0, pin), 0);
         }
         struct Item { TileCoord tile; Dim row; };
         const auto stream = [&](Dim from_row) {
@@ -120,8 +120,8 @@ inline DistributedProgram generate_distributed_rowsum(const DistributedRowReduct
         };
         const std::vector<Item> all = stream(0);
         for (std::size_t k = 0; k < all.size(); ++k) {
-            Action2 x;
-            x.kind = Action2::Kind::Load;
+            MeshAction x;
+            x.kind = MeshAction::Kind::Load;
             x.tile = all[k].tile;
             x.to = L3s(node(0, c), I0 + static_cast<std::uint32_t>(k % pin));
             x.reads = 1;
@@ -130,21 +130,21 @@ inline DistributedProgram generate_distributed_rowsum(const DistributedRowReduct
         }
         for (Dim r = 0; r < R; ++r) {
             const Dim t = node(r, c);
-            const std::size_t fa = channel("fa" + std::to_string(t), mover(Role::FeedA, t), Channel2::To::L2, t, 0, 0, pool(X2, 2), 0);
+            const std::size_t fa = channel("fa" + std::to_string(t), mover(Role::FeedA, t), MeshChannel::To::L2, t, 0, 0, pool(X2, 2), 0);
             const std::vector<Item> s = stream(r);
             std::uint32_t own = 0, fwd = 0;
             for (std::size_t k = 0; k < s.size(); ++k) {
-                Action2 x;
+                MeshAction x;
                 x.tile = s[k].tile;
                 x.from = L3s(t, I0 + static_cast<std::uint32_t>(k % pin));
                 x.reads = 1;
                 if (s[k].row == r) {
-                    x.kind = Action2::Kind::Feed;
+                    x.kind = MeshAction::Kind::Feed;
                     x.to = L2s(t, X2 + own++ % 2);
                     x.channel = fa;
                     act(mover(Role::FeedA, t), x);
                 } else {
-                    x.kind = Action2::Kind::Push;
+                    x.kind = MeshAction::Kind::Push;
                     x.to = L3s(node(r + 1, c), I0 + fwd++ % pin);
                     x.channel = in[r + 1];
                     act(mover(Role::SendS, t), x);
@@ -159,26 +159,26 @@ inline DistributedProgram generate_distributed_rowsum(const DistributedRowReduct
         std::vector<std::size_t> from_east(C, kNoChannel), from_west(C, kNoChannel);
         for (Dim c = 0; c + 1 < C; ++c)
             from_east[c] = channel("p" + std::to_string(node(r, c + 1)) + "to" + std::to_string(node(r, c)), mover(Role::SendW, node(r, c + 1)),
-                                   Channel2::To::L3, node(r, c), 0, 0, pool(E0, pe), 0);
+                                   MeshChannel::To::L3, node(r, c), 0, 0, pool(E0, pe), 0);
         for (Dim c = 1; c < C; ++c)
             from_west[c] = channel("s" + std::to_string(node(r, c - 1)) + "to" + std::to_string(node(r, c)), mover(Role::SendE, node(r, c - 1)),
-                                   Channel2::To::L3, node(r, c), 0, 0, pool(B0, a), 0);
+                                   MeshChannel::To::L3, node(r, c), 0, 0, pool(B0, a), 0);
         const ProcessId store_engine = engine(r % C);
-        const std::size_t st = channel("st" + std::to_string(node(r, 0)), mover(Role::SendW, node(r, 0)), Channel2::To::Dma, 0,
+        const std::size_t st = channel("st" + std::to_string(node(r, 0)), mover(Role::SendW, node(r, 0)), MeshChannel::To::Dma, 0,
                                        store_engine.mc, store_engine.engine, {}, 2);
         for (Dim c = 0; c < C; ++c) {
             const Dim t = node(r, c);
             const std::string sfx = std::to_string(t);
             const bool east = c + 1 < C;
-            const std::size_t cc = channel("cc" + sfx, ProcessId{Role::Compute, t, 0, 0}, Channel2::To::L2, t, 0, 0, pool(P2, a), 0);
-            const std::size_t dc = channel("dc" + sfx, mover(Role::Drain, t), Channel2::To::L3, t, 0, 0, pool(P0, pp), 0);
-            const std::size_t fb = east ? channel("fb" + sfx, mover(Role::FeedB, t), Channel2::To::L2, t, 0, 0, pool(In2, 1), 0) : kNoChannel;
-            const std::size_t fx = channel("fx" + sfx, mover(Role::FeedX, t), Channel2::To::L2, t, 0, 0, pool(S2, a), 0);
+            const std::size_t cc = channel("cc" + sfx, ProcessId{Role::Compute, t, 0, 0}, MeshChannel::To::L2, t, 0, 0, pool(P2, a), 0);
+            const std::size_t dc = channel("dc" + sfx, mover(Role::Drain, t), MeshChannel::To::L3, t, 0, 0, pool(P0, pp), 0);
+            const std::size_t fb = east ? channel("fb" + sfx, mover(Role::FeedB, t), MeshChannel::To::L2, t, 0, 0, pool(In2, 1), 0) : kNoChannel;
+            const std::size_t fx = channel("fx" + sfx, mover(Role::FeedX, t), MeshChannel::To::L2, t, 0, 0, pool(S2, a), 0);
             for (Dim ii = 0; ii < a; ++ii) {
                 const TileCoord si{"s", r * a + ii, 0};
                 for (Dim jj = 0; jj < b; ++jj) {                   // own tiles, in stream order (ii, jj)
-                    Action2 x;
-                    x.kind = Action2::Kind::Call;
+                    MeshAction x;
+                    x.kind = MeshAction::Kind::Call;
                     x.op = "rowsum";
                     x.args = {L2s(t, X2 + static_cast<std::uint32_t>((ii * b + jj) % 2))};
                     x.to = L2s(t, P2 + ii);
@@ -193,16 +193,16 @@ inline DistributedProgram generate_distributed_rowsum(const DistributedRowReduct
                     act(ProcessId{Role::Compute, t, 0, 0}, x);
                 }
                 if (east) {                                       // the partial from the east, merged in
-                    Action2 f;
-                    f.kind = Action2::Kind::Feed;
+                    MeshAction f;
+                    f.kind = MeshAction::Kind::Feed;
                     f.tile = si;
                     f.from = L3s(t, E0 + ii % pe);
                     f.to = L2s(t, In2);
                     f.reads = 1;
                     f.channel = fb;
                     act(mover(Role::FeedB, t), f);
-                    Action2 x;
-                    x.kind = Action2::Kind::Call;
+                    MeshAction x;
+                    x.kind = MeshAction::Kind::Call;
                     x.op = "sum";
                     x.args = {L2s(t, In2)};
                     x.to = L2s(t, P2 + ii);
@@ -211,8 +211,8 @@ inline DistributedProgram generate_distributed_rowsum(const DistributedRowReduct
                 }
                 // The partial (at column 0, the total) to L3.
                 const std::uint32_t at = P0 + ii % pp;
-                Action2 dr;
-                dr.kind = Action2::Kind::Drain;
+                MeshAction dr;
+                dr.kind = MeshAction::Kind::Drain;
                 dr.tile = si;
                 dr.from = L2s(t, P2 + ii);
                 dr.to = L3s(t, at);
@@ -220,8 +220,8 @@ inline DistributedProgram generate_distributed_rowsum(const DistributedRowReduct
                 if (c > 0) {
                     dr.reads = 1;                                 // west, as a partial
                     act(mover(Role::Drain, t), dr);
-                    Action2 w;
-                    w.kind = Action2::Kind::Push;
+                    MeshAction w;
+                    w.kind = MeshAction::Kind::Push;
                     w.tile = si;
                     w.from = L3s(t, at);
                     w.to = L3s(node(r, c - 1), E0 + ii % pe);
@@ -231,14 +231,14 @@ inline DistributedProgram generate_distributed_rowsum(const DistributedRowReduct
                 } else {
                     dr.reads = 2 + (C > 1 ? 1 : 0);               // the store, its own feed, east
                     act(mover(Role::Drain, t), dr);
-                    Action2 w;
-                    w.kind = Action2::Kind::Push;
+                    MeshAction w;
+                    w.kind = MeshAction::Kind::Push;
                     w.tile = si;
                     w.from = L3s(t, at);
                     w.channel = st;
                     act(mover(Role::SendW, t), w);
-                    Action2 sto;
-                    sto.kind = Action2::Kind::Store;
+                    MeshAction sto;
+                    sto.kind = MeshAction::Kind::Store;
                     sto.tile = si;
                     sto.channel = st;
                     act(store_engine, sto);
@@ -249,8 +249,8 @@ inline DistributedProgram generate_distributed_rowsum(const DistributedRowReduct
                 const TileCoord si{"s", r * a + ii, 0};
                 const SlotRef held = c == 0 ? L3s(t, P0 + ii % pp) : L3s(t, B0 + ii);
                 if (east) {
-                    Action2 e;
-                    e.kind = Action2::Kind::Push;
+                    MeshAction e;
+                    e.kind = MeshAction::Kind::Push;
                     e.tile = si;
                     e.from = held;
                     e.to = L3s(node(r, c + 1), B0 + ii);
@@ -258,8 +258,8 @@ inline DistributedProgram generate_distributed_rowsum(const DistributedRowReduct
                     e.channel = from_west[c + 1];
                     act(mover(Role::SendE, t), e);
                 }
-                Action2 f;
-                f.kind = Action2::Kind::Feed;
+                MeshAction f;
+                f.kind = MeshAction::Kind::Feed;
                 f.tile = si;
                 f.from = held;
                 f.to = L2s(t, S2 + ii);

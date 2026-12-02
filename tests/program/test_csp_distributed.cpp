@@ -80,8 +80,8 @@ TEST_CASE("the vector sample: one load, two one-hop pushes, each in its own proc
     CHECK(p.processes[0].id.to_string() == "dma[0, 0]");
     CHECK(p.processes[1].id.to_string() == "bm.E[0]");
     CHECK(p.processes[2].id.to_string() == "bm.S[1]");
-    const Action2& last = p.actions.at(p.processes[2].actions.at(0));
-    CHECK(last.kind == Action2::Kind::Push);
+    const MeshAction& last = p.actions.at(p.processes[2].actions.at(0));
+    CHECK(last.kind == MeshAction::Kind::Push);
     CHECK(last.from->to_string() == "l3[1]:0");
     CHECK(last.to->to_string() == "l3[3]:0");
     CHECK(last.reads == 0);                                // held at node 3 to the end
@@ -92,10 +92,10 @@ TEST_CASE("the vector sample: one load, two one-hop pushes, each in its own proc
 TEST_CASE("the gemm sample: a residency per write, an edge push to a store", "[program][csp][distributed]") {
     const DistributedProgram p = parse_distributed(read_file(std::string(kDir) + "gemm_one_tile_node1.dcsp"));
     std::size_t opens = 0;
-    for (const Action2& a : p.actions) opens += a.opens();
+    for (const MeshAction& a : p.actions) opens += a.opens();
     CHECK(opens == 6);                                     // two loads, two feeds, the call, the drain
-    const Channel2& st = p.channels.at(p.channel_index("st"));
-    CHECK(st.to == Channel2::To::Dma);
+    const MeshChannel& st = p.channels.at(p.channel_index("st"));
+    CHECK(st.to == MeshChannel::To::Dma);
     CHECK(st.credit_count() == 2);
     CHECK(p.channels.at(p.channel_index("ld")).credit_count() == 2);
 }
@@ -105,23 +105,23 @@ TEST_CASE("a program built in C++ prints as its text", "[program][csp][distribut
     p.name = "built";
     p.rows = 1;
     p.cols = 2;
-    p.operands.push_back(Operand2{"x", true, 8, 1, 8, 1, "int8", "in"});
-    p.channels.push_back(Channel2{"in0", ProcessId{Role::Dma, 0, 0, 1}, Channel2::To::L3, 0, 0, 0, {3}, 0});
-    p.channels.push_back(Channel2{"e", ProcessId{Role::SendE, 0, 0, 0}, Channel2::To::L3, 1, 0, 0, {0}, 0});
-    Action2 load;
-    load.kind = Action2::Kind::Load;
+    p.operands.push_back(MeshOperand{"x", true, 8, 1, 8, 1, "int8", "in"});
+    p.channels.push_back(MeshChannel{"in0", ProcessId{Role::Dma, 0, 0, 1}, MeshChannel::To::L3, 0, 0, 0, {3}, 0});
+    p.channels.push_back(MeshChannel{"e", ProcessId{Role::SendE, 0, 0, 0}, MeshChannel::To::L3, 1, 0, 0, {0}, 0});
+    MeshAction load;
+    load.kind = MeshAction::Kind::Load;
     load.tile = TileCoord{"x", 0, 0};
     load.to = SlotRef{SlotRef::Pool::L3, 0, 3};
     load.reads = 1;
     load.channel = 0;
-    Action2 push;
-    push.kind = Action2::Kind::Push;
+    MeshAction push;
+    push.kind = MeshAction::Kind::Push;
     push.tile = TileCoord{"x", 0, 0};
     push.from = SlotRef{SlotRef::Pool::L3, 0, 3};
     push.to = SlotRef{SlotRef::Pool::L3, 1, 0};
     push.channel = 1;
     p.actions = {load, push};
-    p.processes = {Process2{ProcessId{Role::Dma, 0, 0, 1}, {0}}, Process2{ProcessId{Role::SendE, 0, 0, 0}, {1}}};
+    p.processes = {MeshProcess{ProcessId{Role::Dma, 0, 0, 1}, {0}}, MeshProcess{ProcessId{Role::SendE, 0, 0, 0}, {1}}};
     REQUIRE(validate_structure(p).empty());
     CHECK(print_distributed(p) ==
           "dcsp 1\n"
@@ -189,7 +189,7 @@ TEST_CASE("an accumulating call merges into a live result and names no channel",
                                       "    call gemm(l2[1]:0, l2[1]:1) to C[0,0] at l2[1]:2 reads 1 via cc;\n"
                                       "    call gemm(l2[1]:0, l2[1]:1) acc l2[1]:2;\n");
     const DistributedProgram p = parse_distributed(acc);
-    const Action2& a = p.actions.at(p.processes.at(3).actions.at(1));
+    const MeshAction& a = p.actions.at(p.processes.at(3).actions.at(1));
     CHECK(a.accumulate);
     CHECK_FALSE(a.opens());
     CHECK(print_distributed(parse_distributed(print_distributed(p))) == print_distributed(p));

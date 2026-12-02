@@ -53,7 +53,7 @@ inline const std::vector<std::string>& dflow7_processes() {
     static const std::vector<std::string> v = {"dma", "bm", "str", "cf"};
     return v;
 }
-// A mesh program's action kinds, the steps' (distributed.hpp's Action2::Kind, in its order).
+// A mesh program's action kinds, the steps' (distributed.hpp's MeshAction::Kind, in its order).
 inline const std::vector<std::string>& dflow7_step_kinds() {
     static const std::vector<std::string> v = {"load", "push", "feed", "drain", "store", "call"};
     return v;

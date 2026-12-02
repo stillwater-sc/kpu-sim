@@ -127,14 +127,14 @@ A program bound to a mesh keeps the flat machine's invariants: residency, placem
 reuse-is-deliberate). It adds a location to every process, and one-hop channels:
 
 ```cpp
-struct Channel2 {                      // one packet flow: one sending CSP, one receiving slot pool
+struct MeshChannel {                      // one packet flow: one sending CSP, one receiving slot pool
     ProcessId from;                    // the one process that pushes on it
     NodeId to;                         // a neighbour of from.node (or from.node itself, for feeds and drains)
     Link link;                         // N/E/S/W, or Local
     std::uint32_t credits;             // slots the receiver grants this flow
 };
 
-struct Action2 {
+struct MeshAction {
     enum class Kind { Push, Feed, Drain, Call, Release, Load, Store } kind;
     TileCoord tile;
     std::size_t channel;               // a Push, Feed, Drain, Load or Store: the flow it uses
@@ -145,8 +145,8 @@ struct DistributedProgram {
     MeshShape mesh;                    // rows x cols of nodes, and where the DMA engines attach
     std::vector<ProcessId> processes;
     std::vector<std::vector<std::size_t>> actions_of;   // each process's actions, in its own order
-    std::vector<Channel2> channels;
-    std::vector<Action2> actions;
+    std::vector<MeshChannel> channels;
+    std::vector<MeshAction> actions;
     TileProgram source;                // the L0 trace: values answer to L-B
 };
 ```

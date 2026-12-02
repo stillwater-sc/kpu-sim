@@ -75,7 +75,7 @@ struct DistributedLayout {
     std::map<std::string, std::uint64_t> in_base, out_base;   // operand -> its tiles' first byte in DRAM
     // Where a Store of the operand writes: its own image for an `out`, the input image for an `inout`,
     // which a later Load reads back (P9's cache: the step stores a position, the next re-reads it).
-    [[nodiscard]] std::uint64_t store_base(const dist::Operand2& o) const {
+    [[nodiscard]] std::uint64_t store_base(const dist::MeshOperand& o) const {
         return o.io == "inout" ? in_base.at(o.name) : out_base.at(o.name);
     }
     std::map<std::string, std::uint32_t> stride;              // operand -> a tile's padded bytes
@@ -93,7 +93,7 @@ struct DistributedLayout {
     struct Shape {
         Dim rows = 0, cols = 0;   // the tile's own, at the operand's edge too
     };
-    static Shape shape(const dist::Operand2& o, const TileCoord& t) {
+    static Shape shape(const dist::MeshOperand& o, const TileCoord& t) {
         const Dim r0 = t.ti * o.tile_rows, c0 = o.is_vector ? 0 : t.tj * o.tile_cols;
         return {std::min(o.rows, r0 + o.tile_rows) - r0, o.is_vector ? 1 : std::min(o.cols, c0 + o.tile_cols) - c0};
     }
@@ -104,7 +104,7 @@ struct DistributedLayout {
         return 0;
     }
     static std::uint32_t padded(std::uint64_t bytes) { return static_cast<std::uint32_t>((bytes + 63) / 64 * 64); }
-    static std::uint32_t tile_bytes(const dist::Operand2& o, const TileCoord& t) {
+    static std::uint32_t tile_bytes(const dist::MeshOperand& o, const TileCoord& t) {
         const auto s = shape(o, t);
         return padded(std::uint64_t(s.rows) * s.cols * width(o.type));
     }
@@ -124,7 +124,7 @@ struct DistributedLayout {
         if (fresh) coord[t.to_string()] = t;
         return it->second;
     }
-    [[nodiscard]] std::uint64_t index(const dist::Operand2& o, const TileCoord& t) const {
+    [[nodiscard]] std::uint64_t index(const dist::MeshOperand& o, const TileCoord& t) const {
         return std::uint64_t(t.ti) * o.tile_grid_cols() + t.tj;
     }
 };
@@ -143,37 +143,37 @@ public:
 // What L-CA cannot run yet, checked before anything runs (L-B included, which would run a program's
 // calls and gathers in full before the plan refused them): empty when it can run the program.
 inline std::string unsupported(const dist::DistributedProgram& p, const program::platform::DeviceSpecification& d) {
-    using dist::Action2;
+    using dist::MeshAction;
     const NodeConfig node = NodeConfig::from(d, 0);
-    for (const dist::Operand2& o : p.operands)
+    for (const dist::MeshOperand& o : p.operands)
         if (DistributedLayout::width(o.type) == 0)
             return "operand " + o.name + " is " + o.type + "; L-CA lays out int8 and 32-bit words so far";
     // P4's tables and indices are laid out by rows (DistributedLayout::row_stride), so no action moves
     // them as tiles.
     std::set<std::string> by_rows;
-    for (const Action2& a : p.actions)
+    for (const MeshAction& a : p.actions)
         if (!a.rows.empty()) {
             by_rows.insert(a.rows);
             by_rows.insert(a.index);
         }
-    for (const dist::Process2& pr : p.processes)
+    for (const dist::MeshProcess& pr : p.processes)
         for (std::size_t ai : pr.actions) {
-            const Action2& a = p.actions[ai];
+            const MeshAction& a = p.actions[ai];
             const std::string at = pr.id.to_string() + ": " + (a.line ? "line " + std::to_string(a.line) + ": " : "");
             if (by_rows.count(a.tile.operand))
                 return at + a.tile.to_string() + " moves as a tile an operand a gather or scatter reads or writes by rows";
             if (!a.rows.empty()) {   // the DMA engine's rows: whole 64-byte bursts on burst boundaries, so far
-                const dist::Operand2& o = *p.operand(a.tile.operand);
-                const dist::Operand2& t = *p.operand(a.rows);
+                const dist::MeshOperand& o = *p.operand(a.tile.operand);
+                const dist::MeshOperand& t = *p.operand(a.rows);
                 const std::uint64_t w = DistributedLayout::width(o.type);
                 const std::uint64_t row = std::uint64_t(DistributedLayout::shape(o, a.tile).cols) * w;
                 const std::uint64_t column = std::uint64_t(a.tile.tj) * o.tile_cols * w;
                 if (row % 64 != 0 || column % 64 != 0)
-                    return at + "a " + (a.kind == Action2::Kind::Load ? "gather" : "scatter") + " of " + a.tile.to_string() +
+                    return at + "a " + (a.kind == MeshAction::Kind::Load ? "gather" : "scatter") + " of " + a.tile.to_string() +
                            "'s rows of " + std::to_string(row) + " bytes at column byte " + std::to_string(column) + " of " +
                            t.name + ": the DMA engine moves rows of whole 64-byte bursts on burst boundaries so far";
             }
-            if (a.kind == Action2::Kind::Call) {
+            if (a.kind == MeshAction::Kind::Call) {
                 // The PE array's own function (int8 x int8 -> int32), and the Combiner's vector ones (add,
                 // sum: 32-bit words, int32 or fp32).
                 const bool box = a.op.rfind("box3", 0) == 0;
@@ -197,7 +197,7 @@ inline std::string unsupported(const dist::DistributedProgram& p, const program:
                     return at + "a " + a.op + " whose operands are not " + std::to_string(args) +
                            " L2 slot(s): the Streamer reads each from its own";
                 if (!a.accumulate) {
-                    const dist::Operand2* c = p.operand(a.tile.operand);
+                    const dist::MeshOperand* c = p.operand(a.tile.operand);
                     if (c && a.op == "gemm" && c->type != "int32")
                         return at + "a gemm into " + c->type + " operand " + c->name + "; the PE array's results are int32";
                     if (c && a.op != "gemm" && c->type != "int32" && c->type != "fp32")
@@ -206,8 +206,8 @@ inline std::string unsupported(const dist::DistributedProgram& p, const program:
                 }
             }
             // A feed or drain moves its tile dense, in whole beats of the mover's bus.
-            if (a.kind == Action2::Kind::Feed || a.kind == Action2::Kind::Drain) {
-                const dist::Operand2* o = p.operand(a.tile.operand);
+            if (a.kind == MeshAction::Kind::Feed || a.kind == MeshAction::Kind::Drain) {
+                const dist::MeshOperand* o = p.operand(a.tile.operand);
                 if (!o) continue;   // validate_structure names it
                 const std::uint32_t bytes = DistributedLayout::tile_bytes(*o, a.tile);
                 if (bytes % node.mover_bytes != 0)
@@ -220,7 +220,7 @@ inline std::string unsupported(const dist::DistributedProgram& p, const program:
 
 inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const program::platform::DeviceSpecification& d,
                                         const std::vector<std::size_t>& order) {
-    using dist::Action2;
+    using dist::MeshAction;
     using dist::Role;
     const auto refuse = [&](const std::string& why) -> DistributedPlan {
         throw DistributedUnsupported("run_distributed: dcsp " + p.name + ": " + why);
@@ -247,10 +247,10 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
         std::map<std::pair<Dim, std::uint32_t>, Res> res;
         std::vector<std::pair<std::size_t, std::size_t>> drains;   // (a drain, the Feed of what it drains)
         for (std::size_t ai : order) {
-            const Action2& a = p.actions.at(ai);
-            if (a.kind == Action2::Kind::Feed) res[{a.to->node, a.to->slot}] = Res{ai, 0};
-            if (a.kind == Action2::Kind::Call && !a.accumulate) res[{a.to->node, a.to->slot}] = Res{std::nullopt, 0};
-            if (a.kind == Action2::Kind::Call && a.op != "gemm") {   // a vector op: its operands by rows
+            const MeshAction& a = p.actions.at(ai);
+            if (a.kind == MeshAction::Kind::Feed) res[{a.to->node, a.to->slot}] = Res{ai, 0};
+            if (a.kind == MeshAction::Kind::Call && !a.accumulate) res[{a.to->node, a.to->slot}] = Res{std::nullopt, 0};
+            if (a.kind == MeshAction::Kind::Call && a.op != "gemm") {   // a vector op: its operands by rows
                 // ... but a transpose's operand by columns: the BlockMover transposes it on its way into L2
                 // (as a gemm's B), so the slot's lanes are its transpose's rows, and the call copies them.
                 const bool by_column = a.op == "transpose";
@@ -268,14 +268,14 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                     if (by_column) L.columns.insert(*it->second.feed);
                 }
             }
-            if (a.kind == Action2::Kind::Call && a.op == "gemm") {
+            if (a.kind == MeshAction::Kind::Call && a.op == "gemm") {
                 for (std::size_t k = 0; k < 2; ++k) {
                     const auto it = res.find({a.args[k].node, a.args[k].slot});
                     if (it == res.end()) return refuse("a gemm reads " + a.args[k].to_string() + ", which holds no tile");
                     if (!it->second.feed)
                         return refuse("a gemm reads " + a.args[k].to_string() + ", a gemm's result: the PE array's "
                                       "operands are int8 and its results int32");
-                    const dist::Action2& f = p.actions.at(*it->second.feed);
+                    const dist::MeshAction& f = p.actions.at(*it->second.feed);
                     if (p.operand(f.tile.operand)->type != "int8")
                         return refuse("a gemm reads " + f.tile.to_string() + ", " + p.operand(f.tile.operand)->type +
                                       ": the PE array's operands are int8");
@@ -289,7 +289,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                     if (role == 'B') L.columns.insert(*it->second.feed);
                 }
             }
-            if (a.kind == Action2::Kind::Drain) {
+            if (a.kind == MeshAction::Kind::Drain) {
                 const auto it = res.find({a.from->node, a.from->slot});
                 if (it != res.end() && it->second.feed) drains.push_back({ai, *it->second.feed});
             }
@@ -305,20 +305,20 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
     // result, a drain's source), by columns (a feed a GEMM reads as B).
     std::set<std::string> by_rows, by_columns;
     for (std::size_t ai = 0; ai < p.actions.size(); ++ai) {
-        const Action2& a = p.actions[ai];
-        if (a.kind == Action2::Kind::Feed) (L.columns.count(ai) ? by_columns : by_rows).insert(a.tile.operand);
-        if (a.kind == Action2::Kind::Call && !a.accumulate) by_rows.insert(a.tile.operand);
+        const MeshAction& a = p.actions[ai];
+        if (a.kind == MeshAction::Kind::Feed) (L.columns.count(ai) ? by_columns : by_rows).insert(a.tile.operand);
+        if (a.kind == MeshAction::Kind::Call && !a.accumulate) by_rows.insert(a.tile.operand);
     }
 
     // The operands: tiles that fit an L2 slot (a lane a row, or a column for a B), a base in DRAM each.
     std::uint64_t next = 0;
     std::set<std::string> tables, indices;   // P4's, laid out by rows
-    for (const Action2& a : p.actions)
+    for (const MeshAction& a : p.actions)
         if (!a.rows.empty()) {
             tables.insert(a.rows);
             indices.insert(a.index);
         }
-    for (const dist::Operand2& o : p.operands) {
+    for (const dist::MeshOperand& o : p.operands) {
         const std::uint32_t w = DistributedLayout::width(o.type);
         const Dim cols = o.is_vector ? 1 : o.tile_cols;
         // Each orientation its residencies use: a lane a row (rows lanes of cols elements) or a column.
@@ -348,9 +348,9 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
     }
     const auto bytes_of = [&](const TileCoord& t) { return DistributedLayout::tile_bytes(*p.operand(t.operand), t); };
     // A gather's or scatter's rows: its tile's row k at its table's row index[r0 + k], in its columns.
-    const auto row_map = [&](const Action2& a, bool scatter) {
-        const dist::Operand2& o = *p.operand(a.tile.operand);
-        const dist::Operand2& t = *p.operand(a.rows);
+    const auto row_map = [&](const MeshAction& a, bool scatter) {
+        const dist::MeshOperand& o = *p.operand(a.tile.operand);
+        const dist::MeshOperand& t = *p.operand(a.rows);
         const std::uint32_t w = DistributedLayout::width(o.type);
         const auto sh = DistributedLayout::shape(o, a.tile);
         L3RowMap m;
@@ -380,31 +380,31 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
         return r == Role::FeedA ? 0 : r == Role::FeedB ? 1 : 2;
     };
     std::vector<const dist::ProcessId*> process_of(p.actions.size(), nullptr);
-    for (const dist::Process2& pr : p.processes)
+    for (const dist::MeshProcess& pr : p.processes)
         for (std::size_t ai : pr.actions) process_of[ai] = &pr.id;
 
     // Each process's own program, in its own order (the compute tiles' below, with the L2 lists).
-    for (const dist::Process2& pr : p.processes) {
+    for (const dist::MeshProcess& pr : p.processes) {
         const dist::ProcessId& id = pr.id;
         for (std::size_t ai : pr.actions) {
-            const Action2& a = p.actions[ai];
+            const MeshAction& a = p.actions[ai];
             const std::string at = id.to_string() + ": " + (a.line ? "line " + std::to_string(a.line) + ": " : "");
             switch (a.kind) {
-                case Action2::Kind::Load: {
+                case MeshAction::Kind::Load: {
                     const std::uint32_t g = engine_of(id.mc, id.engine);
                     DmmProgram::Engine& eng = out.program.engines[g];
                     if (load_node[g] && *load_node[g] != a.to->node) return refuse(at + "an engine's Loads go to one node (D1)");
                     load_node[g] = static_cast<std::uint32_t>(a.to->node);
-                    const dist::Operand2& o = *p.operand(a.tile.operand);
+                    const dist::MeshOperand& o = *p.operand(a.tile.operand);
                     if (!a.rows.empty()) eng.program.push_back(l3_gather(a.to->slot, row_map(a, false)));
                     else eng.program.push_back(l3_load(a.to->slot, L.in_base[o.name] + L.index(o, a.tile) * L.stride[o.name],
                                                        bytes_of(a.tile)));
                     eng.flow.loads.push_back({L.tile_key(a.tile), a.reads});
                     break;
                 }
-                case Action2::Kind::Store: {
+                case MeshAction::Kind::Store: {
                     const std::uint32_t g = engine_of(id.mc, id.engine);
-                    const dist::Operand2& o = *p.operand(a.tile.operand);
+                    const dist::MeshOperand& o = *p.operand(a.tile.operand);
                     if (!a.rows.empty())
                         out.program.engines[g].program.push_back(l3_scatter(0, row_map(a, true)));
                     else
@@ -417,7 +417,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                     out.store_engine[ai] = g;
                     break;
                 }
-                case Action2::Kind::Push: {
+                case MeshAction::Kind::Push: {
                     NodeProgram& np = out.program.nodes.at(id.node);
                     const std::uint32_t side = static_cast<std::uint32_t>(id.role);
                     SendMover::Send s{a.from->slot, L.tile_key(a.tile), 0, 0, a.reads};
@@ -425,7 +425,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                         s.to_node = static_cast<std::uint32_t>(a.to->node);
                         s.to_slot = a.to->slot;
                     } else {
-                        const dist::Channel2& c = p.channels.at(a.channel);
+                        const dist::MeshChannel& c = p.channels.at(a.channel);
                         const std::uint32_t g = engine_of(c.mc, c.engine);
                         s.to_engine = g;
                         if (!store_node[g]) store_node[g] = static_cast<std::uint32_t>(id.node);
@@ -433,15 +433,15 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                     np.sends[side].push_back(s);
                     break;
                 }
-                case Action2::Kind::Feed:
+                case MeshAction::Kind::Feed:
                     out.program.nodes.at(id.node).l3_reads[feed_port(id.role)].push_back(
                         {a.from->slot, L.tile_key(a.tile), bytes_of(a.tile)});
                     break;
-                case Action2::Kind::Drain:
+                case MeshAction::Kind::Drain:
                     out.program.nodes.at(id.node).l3_writes[3].push_back(
                         {a.to->slot, L.tile_key(a.tile), bytes_of(a.tile), a.reads});
                     break;
-                case Action2::Kind::Call:
+                case MeshAction::Kind::Call:
                     break;   // the compute tile's: with the L2 lists, below
             }
         }
@@ -452,8 +452,8 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
     {
         std::map<std::pair<std::uint32_t, std::string>, std::set<std::uint32_t>> senders;   // (engine, tile)
         for (std::size_t ai = 0; ai < p.actions.size(); ++ai) {
-            const Action2& a = p.actions[ai];
-            if (a.kind != Action2::Kind::Store) continue;
+            const MeshAction& a = p.actions[ai];
+            if (a.kind != MeshAction::Kind::Store) continue;
             const dist::ProcessId& from = p.channels.at(a.channel).from;
             auto& by = senders[{out.store_engine[ai], a.tile.to_string()}];
             by.insert(sender_id(static_cast<std::uint32_t>(from.node), static_cast<std::uint32_t>(from.role)));
@@ -466,18 +466,18 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
     // another reads back would be read from the other's channel, as it was before the store.
     {
         std::map<std::string, std::set<std::uint32_t>> stored_by, loaded_by, scattered_by;
-        for (const dist::Process2& pr : p.processes)
+        for (const dist::MeshProcess& pr : p.processes)
             for (std::size_t ai : pr.actions) {
-                const Action2& a = p.actions[ai];
-                if (a.kind != Action2::Kind::Load && a.kind != Action2::Kind::Store) continue;
-                if (a.kind == Action2::Kind::Store && !a.rows.empty())
+                const MeshAction& a = p.actions[ai];
+                if (a.kind != MeshAction::Kind::Load && a.kind != MeshAction::Kind::Store) continue;
+                if (a.kind == MeshAction::Kind::Store && !a.rows.empty())
                     scattered_by[a.rows].insert(engine_of(pr.id.mc, pr.id.engine));   // any table, inout or out
                 // A gather or scatter moves its table's rows: the table is what the DRAM holds, keyed whole
                 // (its rows are run-time data, so any two of them may be the same).
                 const std::string key = a.rows.empty() ? a.tile.to_string() : a.rows;
                 if (p.operand(a.rows.empty() ? a.tile.operand : a.rows)->io != "inout") continue;
                 const std::uint32_t g = engine_of(pr.id.mc, pr.id.engine);
-                (a.kind == Action2::Kind::Store ? stored_by : loaded_by)[key].insert(g);
+                (a.kind == MeshAction::Kind::Store ? stored_by : loaded_by)[key].insert(g);
             }
         // Two engines scattering into one table: their rows are run-time data, so they may overlap, and
         // each writes its own channel, so a shared row would not be the one L-B wrote last.
@@ -495,8 +495,8 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
         }
     }
     // Each send mover's credits: the slots of the channel it sends on to a neighbour.
-    for (const dist::Channel2& c : p.channels)
-        if (dist::is_send(c.from.role) && c.to == dist::Channel2::To::L3) {
+    for (const dist::MeshChannel& c : p.channels)
+        if (dist::is_send(c.from.role) && c.to == dist::MeshChannel::To::L3) {
             auto& credits = out.program.nodes.at(c.from.node).send_credits[static_cast<std::uint32_t>(c.from.role)];
             credits.insert(credits.end(), c.slots.begin(), c.slots.end());
         }
@@ -546,8 +546,8 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
         return false;
     };
     for (std::size_t ai : order) {
-        const Action2& a = p.actions.at(ai);
-        if (a.kind == Action2::Kind::Feed) {
+        const MeshAction& a = p.actions.at(ai);
+        if (a.kind == MeshAction::Kind::Feed) {
             const Dim t = a.to->node;
             const auto sh = DistributedLayout::shape(*p.operand(a.tile.operand), a.tile);
             const bool by_column = L.columns.count(ai) != 0;
@@ -557,7 +557,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             out.program.nodes[t].l2.push_back(m);
             live[t][a.to->slot] = L2Residency{tid_of(a.tile), a.tile, a.reads, a.reads == 0, by_column};
             L.l2_columns[{t, a.to->slot}] = by_column;
-        } else if (a.kind == Action2::Kind::Call && a.op != "gemm") {
+        } else if (a.kind == MeshAction::Kind::Call && a.op != "gemm") {
             // A vector op on the Combiner: its own command and chain, its result an overwrite (`to ... at`)
             // or a merge into the partial there (`acc`).
             const Dim t = a.to->node;
@@ -579,9 +579,9 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                 if (r == live[t].end()) return refuse("a " + a.op + " reads " + arg.to_string() + ", which holds no tile");
                 ops.push_back({arg.slot, r->second});
             }
-            const dist::Operand2& zo = *p.operand(result.operand);
+            const dist::MeshOperand& zo = *p.operand(result.operand);
             for (const auto& [slot, r] : ops) {
-                const dist::Operand2& xo = *p.operand(r.tile.operand);
+                const dist::MeshOperand& xo = *p.operand(r.tile.operand);
                 if (xo.type != zo.type || DistributedLayout::width(xo.type) != 4)
                     return refuse("a " + a.op + " of " + xo.type + " " + r.tile.to_string() + " into " + zo.type + " " +
                                   result.to_string() + ": the Combiner's vector ops are in one number system, 32-bit words");
@@ -646,7 +646,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             const std::uint32_t rows = static_cast<std::uint32_t>(sz.rows);
             np.l2.push_back(a.accumulate ? l2_merge(a.to->slot, tid_of(result), rows) : l2_result(a.to->slot, tid_of(result), rows));
             for (const auto& [slot, r] : ops) read(t, slot);
-        } else if (a.kind == Action2::Kind::Call) {
+        } else if (a.kind == MeshAction::Kind::Call) {
             const Dim t = a.to->node;
             NodeProgram& np = out.program.nodes[t];
             bool opens = false;   // this call starts a chain: a fresh accumulator in the array
@@ -682,7 +682,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             chain[t]->last = np.commands.size() - 1;
             read(t, a.args[0].slot);
             read(t, a.args[1].slot);
-        } else if (a.kind == Action2::Kind::Drain) {
+        } else if (a.kind == MeshAction::Kind::Drain) {
             const Dim t = a.from->node;
             NodeProgram& np = out.program.nodes[t];
             if (chain[t] && chain[t]->slot == a.from->slot) close(t);   // its result lands before the writeback
@@ -738,7 +738,7 @@ inline DistributedRun run_distributed(const dist::DistributedProgram& p, const p
     DmmMachine m(d, plan.program, o);
 
     // Every engine's channel starts with every input's tiles.
-    for (const dist::Operand2& op : p.operands) {
+    for (const dist::MeshOperand& op : p.operands) {
         if (op.io == "out" || op.io == "temp") continue;
         const auto& values = inputs.operand(op.name);
         const std::uint32_t w = DistributedLayout::width(op.type);
@@ -816,7 +816,7 @@ inline DistributedRun run_distributed(const dist::DistributedProgram& p, const p
             }
             // A lane a row: the slot's row m holds the tile's row m, or (a B) its column m.
             const TileCoord& tc = L.coord.at(want->first);
-            const dist::Operand2& op = *p.operand(tc.operand);
+            const dist::MeshOperand& op = *p.operand(tc.operand);
             const auto sh = DistributedLayout::shape(op, tc);
             const std::uint32_t w = DistributedLayout::width(op.type);
             const auto b = DistributedLayout::bytes(want->second, w);
@@ -839,11 +839,11 @@ inline DistributedRun run_distributed(const dist::DistributedProgram& p, const p
     }
     // Every stored tile, in its engine's channel, against L-B's DRAM.
     for (std::size_t ai = 0; ai < p.actions.size(); ++ai) {
-        const dist::Action2& a = p.actions[ai];
-        if (a.kind != dist::Action2::Kind::Store) continue;
+        const dist::MeshAction& a = p.actions[ai];
+        if (a.kind != dist::MeshAction::Kind::Store) continue;
         if (!a.rows.empty()) {   // a scatter: each of its rows, at the table row its index names, against L-B's
-            const dist::Operand2& op = *p.operand(a.tile.operand);
-            const dist::Operand2& t = *p.operand(a.rows);
+            const dist::MeshOperand& op = *p.operand(a.tile.operand);
+            const dist::MeshOperand& t = *p.operand(a.rows);
             const auto& want_t = lb.result().operand(t.name);
             const auto& index = inputs.operand(a.index);
             const std::uint32_t w = DistributedLayout::width(t.type);
@@ -863,7 +863,7 @@ inline DistributedRun run_distributed(const dist::DistributedProgram& p, const p
             }
             continue;
         }
-        const dist::Operand2& op = *p.operand(a.tile.operand);
+        const dist::MeshOperand& op = *p.operand(a.tile.operand);
         const auto want = DistributedLayout::bytes(
             program::csp::BehavioralInterpreter::extract_tile(lb.result().operand(op.name), a.tile.ti, a.tile.tj),
             DistributedLayout::width(op.type));

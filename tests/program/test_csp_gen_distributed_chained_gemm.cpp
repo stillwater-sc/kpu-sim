@@ -68,8 +68,8 @@ void fuses(const gen::DistributedChainedGemm& g, const char* deploy) {
     }
     CHECK(same);
     // T is fused: no action loads it or stores it, and no drain takes it out of L2.
-    for (const Action2& a : p.actions)
-        if (a.tile.operand == "T") CHECK(a.kind == Action2::Kind::Call);
+    for (const MeshAction& a : p.actions)
+        if (a.tile.operand == "T") CHECK(a.kind == MeshAction::Kind::Call);
     CHECK(lang::print_distributed(lang::parse_distributed(lang::print_distributed(p))) == lang::print_distributed(p));
 }
 
@@ -94,8 +94,8 @@ TEST_CASE("P8 refuses what does not fit, by name", "[program][csp][distributed][
 
 TEST_CASE("a temp operand never leaves the nodes", "[program][csp][distributed]") {
     DistributedProgram p = gen::generate_distributed_chained_gemm({8, 16, 8, 16, 8}, device("kpu_dmm_1x1.json"));
-    for (Action2& a : p.actions)
-        if (a.kind == Action2::Kind::Store) {
+    for (MeshAction& a : p.actions)
+        if (a.kind == MeshAction::Kind::Store) {
             a.tile.operand = "T";
             break;
         }

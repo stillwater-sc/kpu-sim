@@ -45,7 +45,7 @@ void reaches_every_node(const gen::DistributedBroadcast& g, const char* deploy) 
     const TileProgram in = distributed_inputs(p, 5);
     DistributedBehavioral lb;
     REQUIRE_NOTHROW(lb.run(p, in));                            // D5
-    const Operand2& b = *p.operand("b");
+    const MeshOperand& b = *p.operand("b");
     for (Dim t = 0; t < p.node_count(); ++t)                   // D6: every node holds DRAM's tiles
         for (std::uint32_t s = 0; s < b.tile_grid_rows(); ++s) {
             const auto held = lb.slot(SlotRef{SlotRef::Pool::L2, t, s});
@@ -77,7 +77,7 @@ TEST_CASE("P5 reaches node (r, c) in r + c hops, the least one hop at a time all
     // Pushes: row 0 passes east (3), every node above the last row passes south (12): 15 hops, one per
     // node but the corner -- each node is reached once.
     std::size_t pushes = 0;
-    for (const Action2& a : p.actions) pushes += a.kind == Action2::Kind::Push;
+    for (const MeshAction& a : p.actions) pushes += a.kind == MeshAction::Kind::Push;
     CHECK(pushes == 15);
 }
 

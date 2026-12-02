@@ -205,8 +205,8 @@ TEST_CASE(".dflow v7 mesh: L-B's record holds every tile's final and each step's
     for (const auto& s : r.snapshots)
         if (s.step != R::kNone64) CHECK(stepped.insert(s.step).second);
     for (std::size_t k = 0; k < lb.executed().size(); ++k) {
-        const dist::Action2& a = p.actions[lb.executed()[k]];
-        const bool leaves = a.to.has_value() || (a.kind == dist::Action2::Kind::Store && a.rows.empty());
+        const dist::MeshAction& a = p.actions[lb.executed()[k]];
+        const bool leaves = a.to.has_value() || (a.kind == dist::MeshAction::Kind::Store && a.rows.empty());
         CAPTURE(k);
         CHECK(stepped.count(k) == (leaves ? 1u : 0u));
     }

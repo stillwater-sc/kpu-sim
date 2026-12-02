@@ -77,13 +77,13 @@ inline DistributedProgram generate_distributed_add(const DistributedElementwise&
     p.name = g.name;
     p.rows = R;
     p.cols = C;
-    p.operands = {Operand2{"X", false, g.m, g.n, g.tile, g.tile, g.type, "in"},
-                  Operand2{"Y", false, g.m, g.n, g.tile, g.tile, g.type, "in"},
-                  Operand2{"Z", false, g.m, g.n, g.tile, g.tile, g.type, "out"}};
+    p.operands = {MeshOperand{"X", false, g.m, g.n, g.tile, g.tile, g.type, "in"},
+                  MeshOperand{"Y", false, g.m, g.n, g.tile, g.tile, g.type, "in"},
+                  MeshOperand{"Z", false, g.m, g.n, g.tile, g.tile, g.type, "out"}};
     std::map<std::string, std::size_t> proc;
-    const auto act = [&](const ProcessId& id, Action2 x) {
+    const auto act = [&](const ProcessId& id, MeshAction x) {
         const auto [it, fresh] = proc.emplace(id.to_string(), p.processes.size());
-        if (fresh) p.processes.push_back(Process2{id, {}});
+        if (fresh) p.processes.push_back(MeshProcess{id, {}});
         p.processes[it->second].actions.push_back(p.actions.size());
         p.actions.push_back(std::move(x));
     };
@@ -92,9 +92,9 @@ inline DistributedProgram generate_distributed_add(const DistributedElementwise&
         for (std::uint32_t i = 0; i < n; ++i) v.push_back(base + i);
         return v;
     };
-    const auto channel = [&](const std::string& name, const ProcessId& from, Channel2::To to, Dim t, Dim mc, Dim e,
+    const auto channel = [&](const std::string& name, const ProcessId& from, MeshChannel::To to, Dim t, Dim mc, Dim e,
                              std::vector<std::uint32_t> slots, std::uint32_t credits) {
-        p.channels.push_back(Channel2{name, from, to, t, mc, e, std::move(slots), credits});
+        p.channels.push_back(MeshChannel{name, from, to, t, mc, e, std::move(slots), credits});
         return p.channels.size() - 1;
     };
     const auto mover = [](Role r, Dim t) { return ProcessId{r, t, 0, 0}; };
@@ -119,15 +119,15 @@ inline DistributedProgram generate_distributed_add(const DistributedElementwise&
         std::vector<std::size_t> in(C);
         for (Dim c = 0; c < C; ++c) {
             const Dim t = L->node(r, c);
-            in[c] = c == 0 ? channel("in" + std::to_string(t), engine(r), Channel2::To::L3, t, 0, 0, pool(I0, pin), 0)
+            in[c] = c == 0 ? channel("in" + std::to_string(t), engine(r), MeshChannel::To::L3, t, 0, 0, pool(I0, pin), 0)
                            : channel("e" + std::to_string(L->node(r, c - 1)) + "to" + std::to_string(t), mover(Role::SendE, L->node(r, c - 1)),
-                                     Channel2::To::L3, t, 0, 0, pool(I0, pin), 0);
+                                     MeshChannel::To::L3, t, 0, 0, pool(I0, pin), 0);
         }
         {
             const std::vector<Item> s = row_stream(r, 0);
             for (std::size_t k = 0; k < s.size(); ++k) {
-                Action2 x;
-                x.kind = Action2::Kind::Load;
+                MeshAction x;
+                x.kind = MeshAction::Kind::Load;
                 x.tile = s[k].tile;
                 x.to = L3s(L->node(r, 0), I0 + static_cast<std::uint32_t>(k % pin));
                 x.reads = 1;                                      // its feed, or its push east
@@ -138,19 +138,19 @@ inline DistributedProgram generate_distributed_add(const DistributedElementwise&
         for (Dim c = 0; c < C; ++c) {
             const Dim t = L->node(r, c);
             const std::string sfx = std::to_string(t);
-            const std::size_t fa = channel("fa" + sfx, mover(Role::FeedA, t), Channel2::To::L2, t, 0, 0, pool(0, 2), 0);
-            const std::size_t fb = channel("fb" + sfx, mover(Role::FeedB, t), Channel2::To::L2, t, 0, 0, pool(2, 2), 0);
-            const std::size_t cc = channel("cc" + sfx, ProcessId{Role::Compute, t, 0, 0}, Channel2::To::L2, t, 0, 0, pool(4, 2), 0);
-            const std::size_t dc = channel("dc" + sfx, mover(Role::Drain, t), Channel2::To::L3, t, 0, 0, pool(C0, pc), 0);
+            const std::size_t fa = channel("fa" + sfx, mover(Role::FeedA, t), MeshChannel::To::L2, t, 0, 0, pool(0, 2), 0);
+            const std::size_t fb = channel("fb" + sfx, mover(Role::FeedB, t), MeshChannel::To::L2, t, 0, 0, pool(2, 2), 0);
+            const std::size_t cc = channel("cc" + sfx, ProcessId{Role::Compute, t, 0, 0}, MeshChannel::To::L2, t, 0, 0, pool(4, 2), 0);
+            const std::size_t dc = channel("dc" + sfx, mover(Role::Drain, t), MeshChannel::To::L3, t, 0, 0, pool(C0, pc), 0);
             const std::vector<Item> s = row_stream(r, c);
             std::uint32_t own = 0, fwd = 0;
             for (std::size_t k = 0; k < s.size(); ++k) {
                 const SlotRef at = L3s(t, I0 + static_cast<std::uint32_t>(k % pin));
-                Action2 x;
+                MeshAction x;
                 if (s[k].col == c) {                              // ours: into the compute tile
                     const bool is_x = s[k].tile.operand == "X";
                     const Dim q = own++ / 2;
-                    x.kind = Action2::Kind::Feed;
+                    x.kind = MeshAction::Kind::Feed;
                     x.tile = s[k].tile;
                     x.from = at;
                     x.to = L2s(t, (is_x ? 0 : 2) + q % 2);
@@ -158,7 +158,7 @@ inline DistributedProgram generate_distributed_add(const DistributedElementwise&
                     x.channel = is_x ? fa : fb;
                     act(mover(is_x ? Role::FeedA : Role::FeedB, t), x);
                 } else {                                          // further east
-                    x.kind = Action2::Kind::Push;
+                    x.kind = MeshAction::Kind::Push;
                     x.tile = s[k].tile;
                     x.from = at;
                     x.to = L3s(L->node(r, c + 1), I0 + fwd++ % pin);
@@ -169,8 +169,8 @@ inline DistributedProgram generate_distributed_add(const DistributedElementwise&
             }
             for (Dim q = 0; q < blk; ++q) {
                 const Dim i = r * a + q / b, j = c * b + q % b;
-                Action2 x;
-                x.kind = Action2::Kind::Call;
+                MeshAction x;
+                x.kind = MeshAction::Kind::Call;
                 x.op = "add";
                 x.args = {L2s(t, q % 2), L2s(t, 2 + q % 2)};
                 x.tile = TileCoord{"Z", i, j};
@@ -178,8 +178,8 @@ inline DistributedProgram generate_distributed_add(const DistributedElementwise&
                 x.reads = 1;
                 x.channel = cc;
                 act(ProcessId{Role::Compute, t, 0, 0}, x);
-                Action2 dr;
-                dr.kind = Action2::Kind::Drain;
+                MeshAction dr;
+                dr.kind = MeshAction::Kind::Drain;
                 dr.tile = TileCoord{"Z", i, j};
                 dr.from = L2s(t, 4 + q % 2);
                 dr.to = L3s(t, C0 + q % pc);
@@ -194,14 +194,14 @@ inline DistributedProgram generate_distributed_add(const DistributedElementwise&
     for (Dim c = 0; c < C; ++c)
         for (Dim r = 0; r < R; ++r) {
             const Dim t = L->node(r, c);
-            const std::size_t ch = r == 0 ? channel("st" + std::to_string(t), mover(Role::SendN, t), Channel2::To::Dma, 0,
+            const std::size_t ch = r == 0 ? channel("st" + std::to_string(t), mover(Role::SendN, t), MeshChannel::To::Dma, 0,
                                                     engine(0).mc, engine(0).engine, {}, 2)
                                           : channel("z" + std::to_string(t) + "to" + std::to_string(L->node(r - 1, c)),
-                                                    mover(Role::SendN, t), Channel2::To::L3, L->node(r - 1, c), 0, 0, pool(T0, pt), 0);
+                                                    mover(Role::SendN, t), MeshChannel::To::L3, L->node(r - 1, c), 0, 0, pool(T0, pt), 0);
             std::uint32_t sent = 0, got = 0;
             const auto push = [&](const TileCoord& tile, const SlotRef& from) {
-                Action2 x;
-                x.kind = Action2::Kind::Push;
+                MeshAction x;
+                x.kind = MeshAction::Kind::Push;
                 x.tile = tile;
                 x.from = from;
                 if (r > 0) {
@@ -218,8 +218,8 @@ inline DistributedProgram generate_distributed_add(const DistributedElementwise&
             if (r == 0)
                 for (Dim below = 0; below < R; ++below)
                     for (Dim q = 0; q < blk; ++q) {
-                        Action2 x;
-                        x.kind = Action2::Kind::Store;
+                        MeshAction x;
+                        x.kind = MeshAction::Kind::Store;
                         x.tile = TileCoord{"Z", below * a + q / b, c * b + q % b};
                         x.channel = ch;
                         act(engine(0), x);

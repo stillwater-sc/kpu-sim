@@ -73,8 +73,8 @@ TEST_CASE("D1: every process exists, and a mover carries one flow", "[program][c
     // One mover on two channels.
     // (built directly: a second channel from bm.S[1], with a push on it)
     DistributedProgram p = parse_distributed(sample("vector_to_node3.dcsp"));
-    p.channels.push_back(Channel2{"s13b", p.channels[2].from, Channel2::To::L3, 3, 0, 0, {1}, 0});
-    Action2 a = p.actions[2];
+    p.channels.push_back(MeshChannel{"s13b", p.channels[2].from, MeshChannel::To::L3, 3, 0, 0, {1}, 0});
+    MeshAction a = p.actions[2];
     a.from = SlotRef{SlotRef::Pool::L3, 1, 0};
     a.to = SlotRef{SlotRef::Pool::L3, 3, 1};
     a.channel = 3;
