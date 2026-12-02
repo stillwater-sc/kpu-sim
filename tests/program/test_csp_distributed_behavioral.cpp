@@ -393,3 +393,15 @@ TEST_CASE("an LU call writes a finished result: no acc form, and no merges", "[p
                                                              "call getrf(l2[0]:0) to LU[0,0] at l2[0]:2 merges 1 reads 1 via cc0;"));
     CHECK_THROWS_WITH(lb.run(merged, distributed_inputs(merged)), ContainsSubstring("getrf's result is complete, so it expects no merges"));
 }
+
+TEST_CASE("L-B refuses values whose number system or shape is not the operand's declaration", "[program][csp][distributed][behavioral][lu]") {
+    // An int32 program run with fp32 values would execute as fp32: the values must be the declaration's.
+    const DistributedProgram ints = parse_distributed(replace_all(read_file("lu_2x2_64_cyclic.dcsp"), " fp32 tile", " int32 tile"));
+    const DistributedProgram fp = parse_distributed(read_file("lu_2x2_64_cyclic.dcsp"));
+    DistributedBehavioral lb;
+    CHECK_THROWS_WITH(lb.run(ints, distributed_inputs(fp)), ContainsSubstring("operand A is declared int32, and its values are fp32"));
+    TileProgram small = distributed_inputs(fp);
+    TensorOperand a("A", 32, 32, 16, 16);
+    small.operand("A") = a;
+    CHECK_THROWS_WITH(lb.run(fp, small), ContainsSubstring("operand A's values do not have its declared shape and tiling"));
+}

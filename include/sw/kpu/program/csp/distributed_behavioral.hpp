@@ -154,8 +154,15 @@ public:
         refuse_unrunnable_calls(p);
         p_ = &p;
         dram_ = values;
-        for (const MeshOperand& o : p.operands)
+        for (const MeshOperand& o : p.operands) {
             if (!dram_.has_operand(o.name)) throw BehavioralError("dcsp " + p.name + ": no values for operand " + o.name);
+            // The values are the declaration's: the tile functions read the number system and the shape from them.
+            const TensorOperand& v = dram_.operand(o.name);
+            if (v.type != o.type)
+                throw BehavioralError("dcsp " + p.name + ": operand " + o.name + " is declared " + o.type + ", and its values are " + v.type);
+            if (v.rows != o.rows || v.cols != o.cols || v.tile_rows != o.tile_rows || v.tile_cols != o.tile_cols)
+                throw BehavioralError("dcsp " + p.name + ": operand " + o.name + "'s values do not have its declared shape and tiling");
+        }
         slots_.clear();
         buffers_.assign(p.channels.size(), {});
         pc_.assign(p.processes.size(), 0);
