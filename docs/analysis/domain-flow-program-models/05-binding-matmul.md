@@ -29,12 +29,12 @@ from DRAM, the binder's topology choice for SUMMA's row and column broadcasts (D
 edge**, since that is where the tiles enter. So the edge-streamed schedule *is* SUMMA's broadcast pattern.
 
 **The binder checks itself:** with `--dist blocked` it reproduces `kpu-csp-gen --distributed --algo matmul`
-line for line, for 2x2/64, 4x4/64 and 4x4/128.
+line for line, for 2x2/64, 4x4/64 and 4x4/128. From the repository root:
 
 ```
-python3 bind/bind_matmul.py --dist blocked --deploy tests/program/deploy/kpu_dmm_2x2.json --mesh 2x2 --size 64 --tile 16 -o p1_2x2.dcsp
-python3 bind/bind_matmul.py --dist cyclic  --deploy tests/program/deploy/kpu_dmm_2x2.json --mesh 2x2 --size 64 --tile 16 -o summa_2x2.dcsp
-python3 bind/metrics.py p1_2x2.dcsp summa_2x2.dcsp
+python3 docs/analysis/domain-flow-program-models/bind/bind_matmul.py --dist blocked --deploy tests/program/deploy/kpu_dmm_2x2.json --mesh 2x2 --size 64 --tile 16 -o p1_2x2.dcsp
+python3 docs/analysis/domain-flow-program-models/bind/bind_matmul.py --dist cyclic  --deploy tests/program/deploy/kpu_dmm_2x2.json --mesh 2x2 --size 64 --tile 16 -o summa_2x2.dcsp
+python3 docs/analysis/domain-flow-program-models/bind/metrics.py p1_2x2.dcsp summa_2x2.dcsp
 build/tools/csp-check/kpu-csp-check --distributed summa_2x2.dcsp --deploy tests/program/deploy/kpu_dmm_2x2.json --run
 build/tools/kpu-run/kpu-run --program summa_2x2.dcsp --deploy tests/program/deploy/kpu_dmm_2x2.json --run-dir runs/summa_2x2
 ```
@@ -89,7 +89,8 @@ latency of the longer chain. B is broadcast likewise down columns.
 
 **Cannon, resident.** A, B, C blocked, on a square mesh (q x q). Each node owns one block of b x b tiles.
 - **Skew:** A's block row i moves i blocks west, B's block column j moves j blocks north.
-- **Then q − 1 steps:** each step multiplies, then shifts A one block west and B one block north.
+- **Then a multiply,** of the blocks each node now holds.
+- **Then q − 1 steps:** each shifts A one block west and B one block north, then multiplies.
 - **The wrap:** the mesh is **not a torus**, so a block leaving column 0 to column q − 1 travels q − 1 hops
   back along the row.
 
