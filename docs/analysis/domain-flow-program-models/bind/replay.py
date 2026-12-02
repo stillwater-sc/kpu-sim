@@ -3,9 +3,10 @@
 Execute a program bound to a mesh (dcsp 1 text): its processes, credits and reads, with values and a first-order
 timing. For docs/analysis/domain-flow-program-models/06-binding-lu.md.
 
-This is a STUDY STAND-IN for L-B's D5 (liveness) and D6 (values), for programs whose tile functions the C++ mesh L-B
-(include/sw/kpu/program/csp/distributed_behavioral.hpp) does not run yet: getrf, laswp, trsm_ll, trsm_ur and
-gemm_sub. It retires when L-B runs them. It is calibrated on the P1 matmul, which both run (06 §6.2).
+This began as a STUDY STAND-IN for L-B's D5 (liveness) and D6 (values), before the C++ mesh L-B
+(include/sw/kpu/program/csp/distributed_behavioral.hpp) ran getrf, laswp, trsm_ll, trsm_ur and gemm_sub. L-B runs
+them now. The replay is kept for what L-B does not do: a first-order timing, and the static ambiguity checks below.
+It is calibrated on the P1 matmul (06 §6.2).
 
 SEMANTICS, as distributed.hpp states them:
   - a process runs its actions in order; an action waits until it can run, and never chooses

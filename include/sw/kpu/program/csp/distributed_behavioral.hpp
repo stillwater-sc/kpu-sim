@@ -39,8 +39,20 @@
 // (w, c, e) or (n, c, s): a neighbour past the edge of the halo, or with no halo given, is zero. Each
 // sum is (before + centre) + after, every addition rounded in the result's number system. For P7's
 // layout transform (#613): `call transpose(x) to Y[j,i]` is Y := X's tile with its rows and columns
-// exchanged (the words moved, nothing computed). Other tile functions arrive with the generators that
-// need them (#614-#616); an unknown one is refused.
+// exchanged (the words moved, nothing computed). For LU (docs/analysis/domain-flow-program-models/06-binding-lu.md),
+// the flat machine's kernels, right-looking with the pivot search confined to the diagonal tile:
+//   call getrf(x) to A[k,k]          factors x in place (L below the diagonal, U on and above); the result
+//                                    carries its row swaps, the PIVOT, which travels with the tile through
+//                                    every push, feed and drain between slots (a push into a DMA engine's
+//                                    store buffer, and so DRAM, keeps the factors only)
+//   call laswp(d, x) to ...          x with d's row swaps applied: d must carry a pivot (a getrf result)
+//   call trsm_ll(d, x) to ...        d's swaps applied to x, then unit-lower(d)^-1 . x: U's row panel
+//   call trsm_ur(d, x) to ...        x . upper(d)^-1: L's column panel
+//   call gemm_sub(c, l, u) to ...    c - l . u: the trailing update
+// Each writes a finished result: no `acc`, and no merges (a merge would leave getrf's pivot describing values
+// it no longer holds). They compute in fp32, the kernels' number system. A program bound to a mesh
+// that runs these in each tile's order of the flat machine's LU reproduces its result bit for bit. Other
+// tile functions arrive with the generators that need them (#614-#616); an unknown one is refused.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -139,10 +151,18 @@ public:
     Summary run(const DistributedProgram& p, const TileProgram& values) {
         if (const std::string bad = validate_structure(p); !bad.empty())
             throw BehavioralError("dcsp " + p.name + ": " + bad);
+        refuse_unrunnable_calls(p);
         p_ = &p;
         dram_ = values;
-        for (const MeshOperand& o : p.operands)
+        for (const MeshOperand& o : p.operands) {
             if (!dram_.has_operand(o.name)) throw BehavioralError("dcsp " + p.name + ": no values for operand " + o.name);
+            // The values are the declaration's: the tile functions read the number system and the shape from them.
+            const TensorOperand& v = dram_.operand(o.name);
+            if (v.type != o.type)
+                throw BehavioralError("dcsp " + p.name + ": operand " + o.name + " is declared " + o.type + ", and its values are " + v.type);
+            if (v.rows != o.rows || v.cols != o.cols || v.tile_rows != o.tile_rows || v.tile_cols != o.tile_cols)
+                throw BehavioralError("dcsp " + p.name + ": operand " + o.name + "'s values do not have its declared shape and tiling");
+        }
         slots_.clear();
         buffers_.assign(p.channels.size(), {});
         pc_.assign(p.processes.size(), 0);
@@ -232,6 +252,8 @@ private:
         std::uint32_t reads_left = 0;       // 0 with `held`: any number of reads
         bool held = false;
         std::uint32_t merges_left = 0;      // a result: the merges still to land before any read
+        // A getrf result's row swaps, in the tile's own rows: they travel with the tile (LU's pivot).
+        std::optional<std::vector<std::pair<Dim, Dim>>> pivot;
     };
     struct Packet {
         TileCoord coord;
@@ -244,6 +266,27 @@ private:
     std::vector<std::deque<Packet>> buffers_;   // per channel into a DMA engine: its store buffer
     std::vector<std::size_t> pc_;
     Summary sum_;
+
+    // Calls whose form L-B refuses, found before the run: otherwise an `acc` form would wait for a result
+    // that expects merges, and be reported as a deadlock rather than for what it is.
+    //   - a tile function that writes a fresh result, in its `acc` form (transpose, box3*, LU's five);
+    //   - an LU call whose result expects merges: getrf's pivot describes the values it factored, and a merge
+    //     would change them; the other four write finished tiles too.
+    static void refuse_unrunnable_calls(const DistributedProgram& p) {
+        const auto lu = [](const std::string& op) {
+            return op == "getrf" || op == "laswp" || op == "trsm_ll" || op == "trsm_ur" || op == "gemm_sub";
+        };
+        for (const MeshProcess& pr : p.processes)
+            for (std::size_t ai : pr.actions) {
+                const MeshAction& a = p.actions.at(ai);
+                if (a.kind != MeshAction::Kind::Call) continue;
+                const bool fresh_only = lu(a.op) || a.op == "transpose" || a.op.rfind("box3", 0) == 0;
+                if (a.accumulate && fresh_only)
+                    throw BehavioralError(where(pr, a) + ": " + a.op + " writes a fresh result; it does not accumulate");
+                if (lu(a.op) && a.merges)
+                    throw BehavioralError(where(pr, a) + ": " + a.op + "'s result is complete, so it expects no merges");
+            }
+    }
 
     static std::string where(const MeshProcess& pr, const MeshAction& a) {
         return pr.id.to_string() + (a.line ? ", line " + std::to_string(a.line) : std::string());
@@ -331,10 +374,16 @@ private:
             case MeshAction::Kind::Push:
             case MeshAction::Kind::Feed:
             case MeshAction::Kind::Drain: {
-                std::vector<float> v = slots_.at(*a.from).value;
+                const Live& src = slots_.at(*a.from);
+                std::vector<float> v = src.value;
+                auto pivot = src.pivot;                             // the pivot travels with its tile
                 read(*a.from, w);
-                if (a.to) fill(*a.to, a.tile, std::move(v), a.reads);
-                else buffers_.at(a.channel).push_back(Packet{a.tile, std::move(v)});
+                if (a.to) {
+                    fill(*a.to, a.tile, std::move(v), a.reads);
+                    slots_.at(*a.to).pivot = std::move(pivot);
+                } else {
+                    buffers_.at(a.channel).push_back(Packet{a.tile, std::move(v)});   // DRAM keeps the factors
+                }
                 return;
             }
             case MeshAction::Kind::Store: {
@@ -389,11 +438,13 @@ private:
         static const std::map<std::string, std::size_t> kArity = {
             {"gemm", 2}, {"add", 2}, {"rowsum", 1}, {"sum", 1},
             {"box3h", 1}, {"box3h_w", 2}, {"box3h_e", 2}, {"box3h_we", 3},
-            {"box3v", 1}, {"box3v_n", 2}, {"box3v_s", 2}, {"box3v_ns", 3}, {"transpose", 1}};
+            {"box3v", 1}, {"box3v_n", 2}, {"box3v_s", 2}, {"box3v_ns", 3}, {"transpose", 1},
+            {"getrf", 1}, {"laswp", 2}, {"trsm_ll", 2}, {"trsm_ur", 2}, {"gemm_sub", 3}};
         const auto ar = kArity.find(a.op);
         if (ar == kArity.end())
             throw BehavioralError(w + ": tile function '" + a.op +
-                                  "' is not one L-B runs on a mesh yet (gemm, add, rowsum, sum, box3h[_w][_e], box3v[_n][_s], transpose)");
+                                  "' is not one L-B runs on a mesh yet (gemm, add, rowsum, sum, box3h[_w][_e], box3v[_n][_s], "
+                                  "transpose, getrf, laswp, trsm_ll, trsm_ur, gemm_sub)");
         if (a.args.size() != ar->second)
             throw BehavioralError(w + ": " + a.op + " takes " + std::to_string(ar->second) + " operand(s)");
         // A call reads each operand slot once per mention: the residency must have the reads.
@@ -406,6 +457,10 @@ private:
                                       l.tile + ") has " + std::to_string(l.reads_left) + " read(s) left");
         }
         const TileCoord out = a.accumulate ? slots_.at(*a.to).coord : a.tile;
+        if (a.op == "getrf" || a.op == "laswp" || a.op == "trsm_ll" || a.op == "trsm_ur" || a.op == "gemm_sub") {
+            lu_call(a, out, w);
+            return;
+        }
         if (a.op == "transpose") {
             if (a.accumulate) throw BehavioralError(w + ": transpose writes a fresh result; it does not accumulate");
             const Live& x = slots_.at(a.args[0]);
@@ -595,6 +650,92 @@ private:
             fill(*a.to, out, std::move(v), a.reads);
             slots_.at(*a.to).merges_left = a.merges;
         }
+        ++sum_.calls;
+    }
+
+    // LU's five tile functions, on the flat machine's kernels (tile_kernels.hpp), each tile its own one-tile
+    // operand: a pivot's rows are the tile's own, 0 to its height.
+    void lu_call(const MeshAction& a, const TileCoord& out, const std::string& w) {
+        if (a.accumulate) throw BehavioralError(w + ": " + a.op + " writes a fresh result; it does not accumulate");
+        std::vector<const Live*> in;
+        for (const SlotRef& s : a.args) in.push_back(&slots_.at(s));
+        const auto shape = [&](const TileCoord& t) {
+            const TensorOperand& o = dram_.operand(t.operand);
+            return std::make_pair(o.row_end(t.ti) - o.row_begin(t.ti), o.col_end(t.tj) - o.col_begin(t.tj));
+        };
+        const auto dims = [&](const TileCoord& t) {
+            const auto [r, c] = shape(t);
+            return t.to_string() + " is " + std::to_string(r) + "x" + std::to_string(c);
+        };
+        const std::string& type = dram_.operand(out.operand).type;
+        for (const Live* l : in)
+            if (dram_.operand(l->coord.operand).type != type)
+                throw BehavioralError(w + ": " + a.op + "'s operands and result share one number system");
+        if (!dram_.operand(out.operand).fp32())                // gemm's kernel would take an integer tile
+            throw BehavioralError(w + ": " + a.op + " computes in fp32, and " + out.to_string() + " is " + type);
+        const auto zs = shape(out);
+        const Live& x = *in.back();                     // the tile the call transforms (gemm_sub: c is first)
+        const bool sub = a.op == "gemm_sub";
+        const Live& c = sub ? *in[0] : x;
+        if (shape(c.coord) != zs)
+            throw BehavioralError(w + ": " + a.op + "'s result is its operand's shape: " + dims(c.coord) + ", " + dims(out));
+
+        TileProgram k("call");
+        k.add_operand(scratch("z", out, &c.value));     // the result starts as the operand it transforms
+        TileOp op;
+        op.outputs = {TileCoord{"z", 0, 0}};
+        op.pivot_slot = 0;
+        TileKernelState st;
+        std::vector<TileOp> ops;
+        if (a.op == "getrf") {
+            if (zs.first != zs.second) throw BehavioralError(w + ": getrf factors a square tile: " + dims(out));
+            op.kind = TileOpKind::LuDiagFactor;
+            ops.push_back(op);
+        } else if (sub) {
+            const Live& l = *in[1];
+            const Live& u = *in[2];
+            const auto ls = shape(l.coord), us = shape(u.coord);
+            if (ls.first != zs.first || us.second != zs.second || ls.second != us.first)
+                throw BehavioralError(w + ": gemm_sub(c, l, u) is c - l . u: " + dims(c.coord) + ", " + dims(l.coord) + ", " +
+                                      dims(u.coord));
+            k.add_operand(scratch("l", l.coord, &l.value));
+            k.add_operand(scratch("u", u.coord, &u.value));
+            op.kind = TileOpKind::MatMulAccum;
+            op.alpha = -1.0f;
+            op.inputs = {TileCoord{"l", 0, 0}, TileCoord{"u", 0, 0}};
+            ops.push_back(op);
+        } else {
+            const Live& d = *in[0];
+            const auto ds = shape(d.coord);
+            if (ds.first != ds.second) throw BehavioralError(w + ": " + a.op + "'s first operand is a diagonal tile, square: " + dims(d.coord));
+            if (a.op == "trsm_ur" ? zs.second != ds.first : zs.first != ds.first)
+                throw BehavioralError(w + ": " + a.op + "'s tile does not fit its diagonal tile: " + dims(d.coord) + ", " + dims(x.coord));
+            if (a.op != "trsm_ur") {                    // laswp, trsm_ll: the diagonal tile's row swaps first
+                if (!d.pivot)
+                    throw BehavioralError(w + ": " + a.op + "'s first operand " + d.tile +
+                                          " carries no pivot: it is not a getrf result");
+                st.pivots[0] = *d.pivot;
+                op.kind = TileOpKind::PivotApply;
+                ops.push_back(op);
+            }
+            if (a.op != "laswp") {
+                k.add_operand(scratch("d", d.coord, &d.value));
+                op.kind = a.op == "trsm_ur" ? TileOpKind::TrsmUpperRight : TileOpKind::TrsmLowerLeft;
+                op.inputs = {TileCoord{"d", 0, 0}};
+                ops.push_back(op);
+            }
+        }
+        try {
+            for (const TileOp& o : ops) apply(k, o, st);
+        } catch (const std::exception& e) {
+            throw BehavioralError(w + ": " + e.what());
+        }
+        std::vector<float> v = k.operand("z").values;
+        for (const SlotRef& s : a.args) read(s, w);
+        fill(*a.to, out, std::move(v), a.reads);
+        Live& r = slots_.at(*a.to);
+        r.merges_left = a.merges;
+        if (a.op == "getrf") r.pivot = st.pivots[0];
         ++sum_.calls;
     }
 
