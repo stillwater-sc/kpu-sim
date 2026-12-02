@@ -890,6 +890,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- **The plan rewritten around one CSP format, and the three program models restored** (#732,
+  `docs/plans/parametric-domain-flow-program.md`).
+  - **One bound format:** `csp 2` on `mesh(PxQ)`. The flat machine is `mesh(1x1)`, every resource's process
+    is explicit, and it is compact (loops with numeric bounds, affine indices). It has one IR, and one
+    `.dflow` v8 (v6 ∪ v7). It is the machine's assembly, which a compiler or a JIT emits.
+  - **The user's decisions:**
+    - A1: the format is compact.
+    - A2: the flat machine is a 1x1 node.
+    - A3: `.csp` files become Model A programs, and the corpus and tests migrate.
+    - A4: L-T1 stays 1x1 until done; L-B is functional; L-CA models every cycle of every resource.
+  - **The three models stay the problem space:** A, algorithm + schedule; B, a virtual grid + fold; C, a
+    stream graph + windows. The plan separates program, hardware and schedule parameters.
+- **A comparative study of program models** (#732, #733, #736: `docs/analysis/domain-flow-program-models/`).
+  - **01–04:**
+    - the six algorithms in the three KPU models;
+    - the same algorithms in Halide, TVM, polyhedral, CUDA, cuSOLVER, StreamIt and Spatial;
+    - distributed matmul and LU across MPI, ScaLAPACK, HPF, Chapel, Legion, PaRSEC and COSMA;
+    - communicators as the binder's vocabulary.
+
+    The finding: *the distribution is the fold.* The user decided D1–D5: MPI vocabulary; the distribution
+    as a language object; the binder picks the broadcast topology; a virtual grid may exceed the mesh; and
+    look-ahead and replication are parameters bounded by the slots.
+  - **05, matmul bound by hand** (#733). A Python reference binder (`bind/bind_matmul.py`) reproduces
+    `kpu-csp-gen --distributed --algo matmul` line for line.
+    - **Streamed from DRAM:** the distribution changes no traffic, so SUMMA's edge-rooted broadcasts are P1.
+    - **Resident, on a non-torus mesh:** SUMMA moves about half of what Cannon does, but fills all 16 L3
+      slots at a 2 x 2 block of C tiles per node.
+    - **L-CA:** timing exists for 4x4/64 only (801 cycles). Two pre-existing bugs block the other cases:
+      #734 and #735.
+  - **06, distributed LU bound on 2x2, 2x4 and 4x4 meshes** (#736). `bind/bind_lu.py` emits `dcsp 1` LU with
+    getrf, laswp, trsm_ll, trsm_ur and gemm_sub.
+    - **How it is checked:** `kpu-csp-check` checks every binding at D0–D4. The mesh L-B does not run these
+      kernels, so `bind/replay.py` stands in for D5 and D6: it executes the text with credits, reads and
+      values, checks P · A = L · U, times it to first order, and refuses ambiguous reads statically. It is
+      calibrated on P1, where it agrees with L-B.
+    - **Coverage:** 186 of 288 configurations pass, and 102 do not fit 16 L3 slots.
+    - **Findings:**
+      - The factorization is a chain of getrfs, all on the critical path. The pivot rides with the diagonal
+        tile: its drain plus 1–3 hops.
+      - Look-ahead must be decided per node. Deferring every node's update slows blocked LU by 9%; deferring
+        only on the panel's nodes gives the best binding.
+      - Balance does not decide the distribution at sizes that fit.
+      - Two format hazards that D0–D4 pass: in-place versions need single-assignment names; and a slot that
+        receives one tile twice, or that a call reads by slot alone, makes reads ambiguous. The replay found
+        a real deadlock of the second kind.
 - **Plan: the domain-flow program, parametric in the algorithm and the machine** (#723,
   `docs/plans/parametric-domain-flow-program.md`). "Program level" is retired as a term: `.csp` and `.dcsp`
   are one tile sequence bound to two machines. The plan sets out the terms (domain-flow program, machine
