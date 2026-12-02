@@ -16,6 +16,7 @@ to any problem and any mesh.
 | [02 — the prior art on one device](02-single-node-prior-art.md) | the six algorithms in Halide, TVM, polyhedral (PolyBench/Pluto, Tiramisu), CUDA (with CUTLASS swizzles, Stream-K, clusters), cuSOLVER/cuBLAS, StreamIt and Spatial |
 | [03 — matmul and LU on distributed memory](03-distributed-matmul-lu.md) | MPI SUMMA, Cannon and 2.5D; ScaLAPACK and HPL; HPF; Chapel; Legion/Regent; PaRSEC/DPLASMA; COSMA and CTF; the KPU's generator today |
 | [04 — communicators, distributions and the binder](04-communicators-and-binding.md) | how MPI makes placement algebraic; what CUDA's binder loses; a communicator form for KPU programs; open design questions |
+| [05 — binding SUMMA, Cannon and P1 by hand](05-binding-matmul.md) | the three schedules bound for 2x2 and 4x4 meshes: a reference binder (`bind/`) that reproduces today's generator, the traffic and slots counted, L-B and L-CA runs, and two simulator bugs found |
 
 The six algorithms, chosen from the classes the KPU's generators cover (P1–P9) to stress different things:
 matmul (reuse, placement), chained matmul (an intermediate kept in the nodes), a 3 x 3 window (halo),
@@ -100,9 +101,11 @@ From [04 §4.7](04-communicators-and-binding.md#47-the-design-questions-decided)
 
 ## Next steps
 
-1. Write the six algorithms in the communicator form (04 §4.5).
-2. Bind SUMMA, Cannon and the edge-streamed P1 by hand for 2x2 and 4x4 meshes. Compare hops per tile, uses
-   per tile and live slots per node. Check the edge-streamed binding against today's generator, action for
-   action.
-3. Write distributed LU in the same form and bind it by hand for a 2x2 mesh, to size the pivot broadcast and
-   the look-ahead's slot cost.
+The bindings are in [05](05-binding-matmul.md). For a matmul streamed from DRAM, the distribution does not
+change the traffic: SUMMA's edge-rooted broadcasts *are* P1. With resident operands, SUMMA moves about half
+of what Cannon does on a non-torus mesh, but needs every L3 slot at a 2 x 2 block of C tiles (four tiles) per node. Then:
+
+1. Fix the two L-CA bugs 05 found, and time every streamed binding.
+2. Bind resident SUMMA and Cannon for real, from a chained program whose first operator leaves the operands
+   in L3.
+3. Bind distributed LU on the 2x2, to size the pivot broadcast and the look-ahead's slot cost.
