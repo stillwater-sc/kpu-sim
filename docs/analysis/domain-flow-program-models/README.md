@@ -16,7 +16,7 @@ to any problem and any mesh.
 | [02 — the prior art on one device](02-single-node-prior-art.md) | the six algorithms in Halide, TVM, polyhedral (PolyBench/Pluto, Tiramisu), CUDA (with CUTLASS swizzles, Stream-K, clusters), cuSOLVER/cuBLAS, StreamIt and Spatial |
 | [03 — matmul and LU on distributed memory](03-distributed-matmul-lu.md) | MPI SUMMA, Cannon and 2.5D; ScaLAPACK and HPL; HPF; Chapel; Legion/Regent; PaRSEC/DPLASMA; COSMA and CTF; the KPU's generator today |
 | [04 — communicators, distributions and the binder](04-communicators-and-binding.md) | how MPI makes placement algebraic; what CUDA's binder loses; a communicator form for KPU programs; open design questions |
-| [05 — binding SUMMA, Cannon and P1 by hand](05-binding-matmul.md) | the three schedules bound for 2x2 and 4x4 meshes: a reference binder (`bind/`) that reproduces today's generator, the traffic and slots counted, L-B and L-CA runs, and two simulator bugs found (#734, #735) |
+| [05 — binding SUMMA, Cannon and P1 by hand](05-binding-matmul.md) | the three schedules bound for 2x2 and 4x4 meshes: a reference binder (`bind/`) that reproduces today's generator, the traffic and slots counted, L-B and L-CA runs of the streamed bindings (resident SUMMA and Cannon counted by hand), and two simulator bugs found (#734, #735) |
 | [06 — binding distributed LU](06-binding-lu.md) | LU bound on 2x2, 2x4 and 4x4 meshes, blocked and block-cyclic, with and without look-ahead: 186 bindings checked (D0–D4, liveness, P · A = L · U); two format hazards; the pivot's cost; look-ahead per node |
 
 The six algorithms, chosen from the classes the KPU's generators cover (P1–P9) to stress different things:

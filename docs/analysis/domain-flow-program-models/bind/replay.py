@@ -51,6 +51,8 @@ TILE = r"(\w+)\[(\d+),(\d+)\]"
 
 def parse(text):
     tensors, channels, procs = {}, {}, []
+    if m := re.search(r"machine mesh\((\d+)x(\d+)\)", text):
+        tensors["__mesh__"] = int(m.group(1)) * int(m.group(2))      # nodes, for the utilisation's mean
     proc = None
     for n, raw in enumerate(text.splitlines(), 1):
         line = raw.split("//")[0].strip()
@@ -409,18 +411,24 @@ def main():
         ap.add_argument(f"--t-{op}", type=float, default=c)
     ap.add_argument("--json")
     a = ap.parse_args()
+    if not (np.isfinite(a.bytes_per_cycle) and a.bytes_per_cycle > 0):
+        raise SystemExit(f"replay: --bytes-per-cycle must be a finite number above 0 (got {a.bytes_per_cycle})")
+    if min(a.dram_latency, a.t_gemm, a.t_gemm_sub, a.t_trsm, a.t_getrf, a.t_laswp, a.t_add) < 0:
+        raise SystemExit("replay: a latency or a call's cycles cannot be negative")
     with open(a.program) as f:
         tensors, channels, procs = parse(f.read())
+    nodes = tensors.pop("__mesh__", None)
     cost = dict(bytes_per_cycle=a.bytes_per_cycle, dram_latency=a.dram_latency, gemm=a.t_gemm, gemm_sub=a.t_gemm_sub,
                 trsm=a.t_trsm, getrf=a.t_getrf, laswp=a.t_laswp, add=a.t_add)
+    # the static check first: an ambiguous program's run depends on the interleaving, so it is not run at all
+    twice = ambiguous(procs)
+    if twice:
+        print(json.dumps({"program": a.program, "ambiguous reads": twice[:8], "result": "FAIL"}, indent=1))
+        sys.exit(1)
     r = Replay(tensors, channels, procs, a.seed, cost)
     blocked, left = r.run()
     res = {"program": a.program, "actions": len(r.log), "cost": cost}
     ok = True
-    twice = ambiguous(procs)
-    if twice:
-        ok = False
-        res["ambiguous reads"] = twice[:8]
     if blocked:
         ok = False
         res["liveness"] = "BLOCKED: " + "; ".join(f"{p} at line {x['line']}" for p, x in blocked[:8])
@@ -439,8 +447,8 @@ def main():
             busy[p] += e - s
     if busy:
         res["fabric busy, max node (cycles)"] = round(max(busy.values()), 1)
-        if makespan > 0:
-            res["fabric utilisation (mean over nodes)"] = round(sum(busy.values()) / len(busy) / makespan, 3)
+        if makespan > 0:                         # every node of the mesh, idle ones included
+            res["fabric utilisation (mean over nodes)"] = round(sum(busy.values()) / (nodes or len(busy)) / makespan, 3)
     out_name = {"matmul": "C", "lu": "LU"}.get(a.check)
     compare = not blocked
     if out_name and compare:
@@ -474,16 +482,15 @@ def main():
             if x["kind"] == "call" and x["op"] == "getrf":
                 steps.append(dict(k=x["tile"][1], getrf_start=round(s, 1), getrf_end=round(e, 1)))
         for st in steps:
-            # the factored tile (and its pivot) at the last node that reads it: its first arrival at each node that
-            # feeds it into L2 (a store's transit north is not a read of it)
+            # the factored tile (and its pivot) at its last reader: for each slot a feed reads it from, when it
+            # arrived in that slot (by a push, or the owner's own drain); a copy in another slot does not count
             name = ("LU", st["k"], st["k"])
-            readers = {x["frm"][1] for p, x, s, e, *_ in r.log if x["kind"] == "move" and x["verb"] == "feed" and x["tile"] == name}
-            first = {}
+            sources = {x["frm"] for p, x, s, e, *_ in r.log if x["kind"] == "move" and x["verb"] == "feed" and x["tile"] == name}
+            arrived = {}
             for p, x, s, e, *_ in r.log:
-                if (x["kind"] == "move" and x["verb"] in ("push", "drain") and x["tile"] == name
-                        and x["to"][0] == "l3" and x["to"][1] in readers):
-                    first[x["to"][1]] = min(first.get(x["to"][1], e), e)     # a drain: the owner's own copy
-            st["A[k,k] at the last reader"] = round(max(first.values()), 1) if first else st["getrf_end"]
+                if x["kind"] == "move" and x["verb"] in ("push", "drain") and x["tile"] == name and x["to"] in sources:
+                    arrived[x["to"]] = min(arrived.get(x["to"], e), e)
+            st["A[k,k] at the last reader"] = round(max(arrived.values()), 1) if arrived else st["getrf_end"]
         res["steps"] = steps
     res["result"] = "pass" if ok else "FAIL"
     print(json.dumps(res, indent=1))

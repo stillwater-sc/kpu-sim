@@ -75,7 +75,8 @@ def deck(path):
         d = json.load(f)
     controllers = next(find(d, "controllers"))
     engines = controllers * next(find(d, "engines_per_controller"), 1)
-    return next(find(d, "capacity_tiles")), next(find(d, "slots")), controllers, engines
+    rows, cols = d["array"]["rows"], d["array"]["cols"]
+    return next(find(d, "capacity_tiles")), next(find(d, "slots")), controllers, engines, rows, cols
 
 
 class Res:
@@ -572,7 +573,12 @@ def main():
     ap.add_argument("--summary")
     a = ap.parse_args()
     R, C = (int(x) for x in a.mesh.lower().split("x"))
-    b = Binder(a.dist, R, C, a.size, a.tile, deck(a.deploy), a.lookahead, a.min_buffers, a.order, a.defer)
+    limits = deck(a.deploy)
+    if (R, C) != limits[4:]:
+        sys.exit(f"bind_lu: --mesh {R}x{C}, but {a.deploy} is a {limits[4]}x{limits[5]} mesh")
+    if a.min_buffers < 1:
+        sys.exit(f"bind_lu: --min-buffers is 1 (single) or more (got {a.min_buffers})")
+    b = Binder(a.dist, R, C, a.size, a.tile, limits[:4], a.lookahead, a.min_buffers, a.order, a.defer)
     b.bind()
     text = b.text()
     if a.out:

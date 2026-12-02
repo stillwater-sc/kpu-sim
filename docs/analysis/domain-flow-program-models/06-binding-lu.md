@@ -44,9 +44,10 @@ sum, box3 and transpose). So D5 (liveness) and D6 (values) at L-B, and L-CA timi
 
 **Calibration, on the P1 matmul** (2x2/64, 4x4/64, 4x4/128), which both the replay and L-B run:
 - **Values and liveness agree with L-B:** live, and exact.
-- **Timing is a lower bound.** At 4x4/64 the replay gives 324 cycles against L-CA's 801. The replay has no
-  DRAM latency and no contention (an L3's banks are free, and only each process's own order serializes it).
-  Use its cycles to compare bindings, not as a prediction.
+- **Timing is an estimate under stated costs.** At 4x4/64 the replay gives 324 cycles against L-CA's 801.
+  The replay has no DRAM latency and no contention (an L3's banks are free, and only each process's own order
+  serializes it), and its LU call costs are assumptions. Use its cycles to compare bindings, not as a
+  prediction.
 
 **Negative tests:**
 - a read of a slot nothing fills: blocked, with each stuck process named;
@@ -168,7 +169,8 @@ step's busiest node: 1.0 is perfect.
 - **Reuse saved hops:** storing a broadcast's copy at the edge, instead of sending the tile again, saved 3 hops
   for blocked and 8 for block-cyclic at 4x4/128.
 
-**What does not fit.** No binding of 2x2/96 or 2x4/128 fits, at any order, look-ahead or buffering: they need
+**What does not fit.** None of the bindings tried for 2x2/96 or 2x4/128 fits, at any order, look-ahead or
+buffering: they need
 17 or 18 L3 slots of 16. A node's L3 holds:
 - its home: one slot per owned tile, which is 9 at 2x2/96 and 8 at 2x4/128;
 - one pool per incoming direction, sized for what that neighbour has in flight;
@@ -211,7 +213,8 @@ cycles. **Its critical path:**
 | 2x2/64 cyclic, look-ahead 1, panel nodes | 1568 | 1184 | 2848 | 2064 | 1768 | 1952 |
 | 2x4/64 blocked, look-ahead 0 | 1472 | 1088 | 2752 | 1968 | 1672 | 1808 |
 
-**The getrf columns move by exactly Nt × Δt.** Every getrf is on the critical path, and nothing overlaps it.
+**The getrf columns move by exactly Nt × Δt.** Every getrf is on the critical path: other nodes' updates may run
+during a getrf, but none shortens it.
 The pivot search is the binding's largest lever: a 2.5x faster getrf takes 22–26% off.
 
 **The pivot's travel is not the cost.** A[k,k] reaches its last reader 32 cycles after its getrf ends on the
@@ -298,6 +301,7 @@ python3 $B/bind_lu.py --dist cyclic --deploy tests/program/deploy/kpu_dmm_4x4.js
 build/tools/csp-check/kpu-csp-check --distributed lu_4x4.dcsp --deploy tests/program/deploy/kpu_dmm_4x4.json
 python3 $B/replay.py lu_4x4.dcsp --check lu
 python3 $B/bind_lu.py --dist blocked --deploy $B/kpu_dmm_2x4.json --mesh 2x4 --size 64 --tile 16 -o lu_2x4.dcsp
+build/tools/csp-check/kpu-csp-check --distributed lu_2x4.dcsp --deploy $B/kpu_dmm_2x4.json
 python3 $B/replay.py lu_2x4.dcsp --check lu --t-getrf 480
 ```
 
