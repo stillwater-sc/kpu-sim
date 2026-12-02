@@ -1,7 +1,7 @@
 #pragma once
 // ============================================================================
 // include/sw/kpu/program/csp/distributed_behavioral.hpp
-// L-B for the level-2 program (#606; docs/plans/distributed-csp-programs.md §3.3, §4 step 3): every
+// L-B for the program bound to a mesh (#606; docs/plans/distributed-csp-programs.md §3.3, §4 step 3): every
 // process runs its own actions, each atomic, through channels bounded by their credits, and the
 // tiles carry real values. It checks two of the distributed program's rules:
 //   D5 liveness  a program that cannot finish is reported, with every stuck process, the action it
@@ -27,7 +27,7 @@
 //
 // VALUES. DRAM starts with the operands' values (distributed_inputs() makes deterministic ones). A
 // load copies a tile out of DRAM, a store writes it back, and result() is DRAM at the end. Calls
-// run the shared L0 kernels (tile_kernels.hpp) in the operands' number systems, as level 1's L-B
+// run the shared L0 kernels (tile_kernels.hpp) in the operands' number systems, as the flat machine's L-B
 // does: `call gemm(a, b) to C[i,j]` is C := A.B (a fresh accumulator), `acc` is C := C + A.B.
 // `call add(x, y) to Z[i,j]` is Z := X + Y, element by element in Z's number system (the Combiner's
 // merge, merge_tile; #610), and `acc` is Z := Z + X + Y. For P3's reductions (#611): `call rowsum(x)
@@ -109,7 +109,7 @@ inline TileProgram distributed_inputs(const DistributedProgram& p, std::uint64_t
 
 // D6: empty when every operand `got` and `want` share has the same words, element for element;
 // otherwise the first difference. Bit equality is the bar: a distributed program repeats its
-// level-1 form's computation (CLAUDE.md: bit equality where the same computation is repeated).
+// flat-machine form's computation (CLAUDE.md: bit equality where the same computation is repeated).
 inline std::string compare_values(const TileProgram& got, const TileProgram& want) {
     for (const auto& name : want.operand_order()) {
         if (!got.has_operand(name)) return "operand " + name + " is missing from the result";

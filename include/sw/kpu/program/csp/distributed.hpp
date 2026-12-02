@@ -1,7 +1,7 @@
 #pragma once
 // ============================================================================
 // include/sw/kpu/program/csp/distributed.hpp
-// The LEVEL-2 CSP program: a distributed program for the DMM mesh (#605;
+// The CSP program BOUND TO A MESH: a distributed program for the DMM mesh (#605;
 // docs/plans/distributed-csp-programs.md §3.2).
 //
 // Level 1 (csp_program.hpp) addresses one flat L3 and one fat fabric: one process of each kind,
@@ -44,7 +44,7 @@
 // slot, spends it, and states how many reads the residency serves (`reads n`). A read is a push,
 // feed, drain or call that takes the slot as its source. When the n-th read is done the slot is
 // freed and its credit returns to the channel's sender. `reads 0` holds the tile to the end of the
-// program. So a residency's release is its last read, as level 1 records consumers per residency:
+// program. So a residency's release is its last read, as a flat-machine program records consumers per residency:
 // the program states its reuse (reuse-is-deliberate), and no Release action is needed.
 // An accumulating call (`acc`) writes into a residency its own channel opened, and neither spends
 // a credit nor counts as a read. A result that accumulates says how many merges it expects
@@ -180,7 +180,7 @@ struct Process2 {
     std::vector<std::size_t> actions;   // indices into DistributedProgram::actions, in its own order
 };
 
-// An operand, as level 1 declares it: its shape, its tiling and its number system.
+// An operand, as a flat-machine program declares it: its shape, its tiling and its number system.
 struct Operand2 {
     std::string name;
     bool is_vector = false;

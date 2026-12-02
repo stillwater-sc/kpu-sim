@@ -1030,7 +1030,7 @@ globalThis.DflowCore = (() => {
 
   function fail(msg) { const e = $("error"); e.textContent = msg; e.hidden = false; }
 
-  // A level-2 record replaces a level-1 one: its playback stops (play() with a timer running clears
+  // A mesh program's record replaces a flat-machine program's: its playback stops (play() with a timer running clears
   // it), and its viewer and keys end.
   function endLevel1() {
     if (timer) play();
@@ -1049,7 +1049,7 @@ globalThis.DflowCore = (() => {
     $("error").hidden = true;
     $("loader").hidden = !!window.DFLOW_EMBED;
     $("viewer").hidden = false;
-    $("l2view").hidden = true;   // a level-2 record shown before this one: its panel and keys end
+    $("l2view").hidden = true;   // a mesh program's record shown before this one: its panel and keys end
     L2.R = null;
     setup();
     let start = 0;                            // open where L3 first fills: the most telling frame
@@ -1677,7 +1677,7 @@ globalThis.DflowCore = (() => {
   const served = new URLSearchParams(location.search).get("bundle");
   let servedBase = null;   // the served bundle's URL: a machine run's structure record is beside it
 
-  // ---- level 2: a .dflow 7 record (level2.js; docs/plans/domain-flow-level2-and-machine-runs.md) ----
+  // ---- a mesh program: a .dflow 7 record (level2.js; docs/plans/domain-flow-level2-and-machine-runs.md) ----
   const L2 = { R: null, s: 0, rec: null, run: null, gen: 0, final: false, shown: null };
   // A bundle's files from its URL (a directory, served): its manifest and every table it names.
   async function fetchBundle(base) {
@@ -1697,7 +1697,7 @@ globalThis.DflowCore = (() => {
     try { R2 = LV.parse(files); } catch (e) { fail("Cannot read this mesh program's record: " + e.message); return; }
     // This record's own machine context only: an earlier one's die and run never carry over.
     L2.R = R2; L2.rec = null; L2.run = null; L2.s = 0; L2.final = false;
-    // A level-1 record's notices and chips describe it, not this one.
+    // A flat-machine program's record's notices and chips describe it, not this one.
     for (const id of ["cutnote", "refusal", "lbnote", "lt1chip"]) $(id).hidden = true;
     endLevel1();
     $("error").hidden = true;

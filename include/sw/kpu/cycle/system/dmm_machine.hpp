@@ -22,7 +22,7 @@
 // across an edge port is the mesh's wraparound, which the periphery does not carry).
 //
 // What the machine runs is a DmmProgram: a NodeProgram per node and, per DMA engine, its L3 program
-// and its flow. run_distributed (step 5) writes them from a level-2 program; the tests write them by
+// and its flow. run_distributed (step 5) writes them from a program bound to a mesh; the tests write them by
 // hand. A device that is not a dmm_mesh is refused, with the reason.
 //
 // SPDX-License-Identifier: MIT

@@ -30,7 +30,7 @@ ARTIFACTS = {
     "compute-subsystem": {"summary": "summary.txt", "counters": "counters.json", "perfetto": "trace.json",
                           "heatmap": "heatmap.json", "heatmap_svg": "heatmap.svg"},
     "system": {"summary": "summary.txt", "counters": "counters.json", "perfetto": "trace.json"},
-    # A level-2 (dcsp) program's machine run (docs/plans/domain-flow-level2-and-machine-runs.md step 1):
+    # A mesh (dcsp) program's machine run (docs/plans/domain-flow-level2-and-machine-runs.md step 1):
     # what the debug server's Machine view reads.
     "dmm": {"summary": "summary.txt", "structure": "structure.json", "xue": "xue", "dflow": "dflow", "lb_dflow": "lb.dflow"},
 }

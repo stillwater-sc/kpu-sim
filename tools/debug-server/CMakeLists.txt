@@ -26,13 +26,13 @@ if(KPU_PYTHON3)
     add_test(NAME kpu_floorplan_js
         COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/common/test_floorplan_js.py)
     set_tests_properties(kpu_floorplan_js PROPERTIES LABELS "tools;debug-server;viewer")
-    # The domain-flow debugger at level 2 (docs/plans/domain-flow-level2-and-machine-runs.md step 2):
+    # The domain-flow debugger on mesh programs (docs/plans/domain-flow-level2-and-machine-runs.md step 2):
     # level2.js under Node, and on the recorded P4 machine run (its page, served, with Playwright).
     set(KPU_DFLOW_L2 ${CMAKE_SOURCE_DIR}/tools/visualization/domainflow/test_level2.py)
     add_test(NAME kpu_domainflow_level2 COMMAND ${KPU_PYTHON3} ${KPU_DFLOW_L2})
     set_tests_properties(kpu_domainflow_level2 PROPERTIES LABELS "tools;debug-server;viewer")
     if(TARGET test_cycle_machine_dflow)
-        # With a version-6 record too (kpu-run's reference run): a level-1 record after a level-2 one.
+        # With a version-6 record too (kpu-run's reference run): a flat-machine program's record after a mesh one.
         add_test(NAME kpu_domainflow_level2_p4
             COMMAND ${KPU_PYTHON3} ${KPU_DFLOW_L2} ${CMAKE_BINARY_DIR}/tests/cycle/machine_run_p4
                     ${CMAKE_BINARY_DIR}/tools/kpu-run/csp_reference.dflow)

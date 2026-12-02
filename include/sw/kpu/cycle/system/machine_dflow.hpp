@@ -1,7 +1,7 @@
 #pragma once
 // ============================================================================
 // include/sw/kpu/cycle/system/machine_dflow.hpp
-// A DMM machine's run as a .dflow version 7 record of its level-2 program (docs/plans/dflow-v7-level2.md,
+// A DMM machine's run as a .dflow version 7 record of the mesh program it ran (docs/plans/dflow-v7-level2.md,
 // step 2): the program's actions in L-B's executed order as the steps, and the machine's transactions
 // (machine_transactions.hpp) as the events, each joined to the step it carries out, on lanes named by the
 // run's structure record blocks, in picoseconds.
@@ -178,7 +178,7 @@ inline program::record::DflowLevel2Record machine_dflow(const program::csp::Dist
             else if (t.kind == "VECTOR") event("VECTOR", t, s, "l2", "vec", 2, t.to);
             else event(vector ? "COMBINE" : "DRAIN", t, s, vector ? "vec" : "acc", "l2", 3, t.to);
         }
-        // DMA_FILL has no program action at level 2; MESH_RECV is its push's MESH (or its Load's DMA);
+        // DMA_FILL has no program action on a mesh; MESH_RECV is its push's MESH (or its Load's DMA);
         // STORE_PUSH is its engine's DMA.
     }
     // The run ends with its last cycle: the edge after it, which can be past the last edge taken.

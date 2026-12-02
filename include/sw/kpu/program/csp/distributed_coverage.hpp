@@ -1,7 +1,7 @@
 #pragma once
 // ============================================================================
 // include/sw/kpu/program/csp/distributed_coverage.hpp
-// The coverage measures (#617; docs/plans/distributed-csp-programs.md §3.5): what a level-2 program
+// The coverage measures (#617; docs/plans/distributed-csp-programs.md §3.5): what a program bound to a mesh
 // asks of the mesh it runs on, read off the program itself, so that the report on whether the
 // 8-mover, one-hop allocation covers the pattern classes is measured, not written by hand.
 //

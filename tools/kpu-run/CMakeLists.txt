@@ -404,7 +404,7 @@ if(KPU_BUILD_TESTS)
                              FIXTURES_REQUIRED system_s1_run_dir)
     endif()
 
-    # A level-2 program's machine run (docs/plans/domain-flow-level2-and-machine-runs.md step 1): P4,
+    # A mesh program's machine run (docs/plans/domain-flow-level2-and-machine-runs.md step 1): P4,
     # written by kpu-csp-gen --distributed, run on the 2x2 DMM with --run-dir; its run directory checked
     # (check_run_dir.py, dflow_check.py with the structure record) and served (the debug server's
     # windows, test_machine_windows.py, and the Machine view's logic, test_viewer.py).
@@ -497,7 +497,7 @@ if(KPU_BUILD_TESTS)
         add_test(NAME kpu_run_dcsp_p4_machine_view
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/machine/test_viewer.py
                     ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p4)
-        # The domain-flow debugger at level 2 on it: a parsed program, whose steps' lines must number
+        # The domain-flow debugger on its record: a parsed program, whose steps' lines must number
         # the record's own text, not the source file's (domain-flow-level2-and-machine-runs.md step 2).
         add_test(NAME kpu_run_dcsp_p4_domainflow
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/domainflow/test_level2.py
@@ -1024,7 +1024,7 @@ if(KPU_BUILD_TESTS)
     )
     # `all` runs what can run and says why the rest did not.
     # A sweep (#285): the same program over two deployments. L-CA runs on S1 and is skipped on T4
-    # (its level-2 placement distributes), each run is named by its deployment's digest, and L-B
+    # (its mesh placement distributes), each run is named by its deployment's digest, and L-B
     # agrees bit for bit across them.
     add_test(NAME kpu_run_csp_sweep
         COMMAND ${CMAKE_COMMAND}

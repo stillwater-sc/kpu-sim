@@ -54,7 +54,7 @@ inline std::optional<PlacePolicy> parse_place_policy(const std::string& s) {
 
 class L3Allocator {
 public:
-    // One L3 module of `slots` tile buffers in `banks` interleaved banks (level 1).
+    // One L3 module of `slots` tile buffers in `banks` interleaved banks (the flat machine).
     L3Allocator(std::uint32_t slots, std::uint32_t banks, PlacePolicy policy)
         : slots_(slots), banks_(banks ? banks : 1), policy_(policy), live_(slots, false),
           bank_live_(banks_, 0) {

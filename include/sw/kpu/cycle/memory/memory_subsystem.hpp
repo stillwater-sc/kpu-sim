@@ -6,7 +6,7 @@
 //
 // THE MACHINE. One LPDDR5 channel in its own 3.2 GHz domain; one DMA engine and one L3 tile in the
 // KPU's domain (1 GHz), over a direct link, or over the NoC when the deployment declares one: the
-// engine on port 0, the L3 tile at hub 0 (a level-1 program addresses L3 module 0 only). Its
+// engine on port 0, the L3 tile at hub 0 (a program bound to the flat machine addresses L3 module 0 only). Its
 // program is a CspL3Plan (csp_l3_program.hpp): the walker's L3 actions, C filled from L-B.
 //
 // WHAT A RUN CHECKS:

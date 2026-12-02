@@ -2,7 +2,7 @@
 // ============================================================================
 // include/sw/kpu/program/csp/gen/distributed_transpose.hpp
 // The P7 generator (#613; docs/plans/distributed-csp-programs.md §3.4): a layout transform -- Y = X^T,
-// a block-distributed matrix transposed -- as a level-2 program on a square DMM mesh, every hop one
+// a block-distributed matrix transposed -- as a program bound to a square DMM mesh, every hop one
 // hop. It is the one-hop design's test case: every tile crosses the mesh by store-and-forward, and the
 // program measures what that costs (DistributedTransposeCost).
 //

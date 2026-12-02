@@ -298,7 +298,7 @@ public:
         // The timing executes every L2 slot the walker placed (slice 2's step 2): a copy's Move
         // takes its slot's credit and its L2Release returns it, as a staging's do, and a result's
         // slot is taken at the call that opens it (Action::result_l2). On a device with more than
-        // one compute tile it can't: a level-1 program places every copy in compute tile 0's L2
+        // one compute tile it can't: a program bound to the flat machine places every copy in compute tile 0's L2
         // (L2Address::cf), and L-T1 spreads the calls over the tiles, each with its own L2. There
         // the copies run unplaced, as before, and a copy's L2Release has nothing to do.
         if (!copies_placed() && placed.copy && placed.kind == Action::Kind::L2Release) {

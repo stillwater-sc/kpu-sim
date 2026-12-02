@@ -1,6 +1,6 @@
 // ============================================================================
 // tests/program/test_csp_distributed.cpp
-// The level-2 CSP program and its text form, `dcsp 1` (#605; docs/plans/distributed-csp-programs.md
+// The CSP program bound to a mesh, and its text form, `dcsp 1` (#605; docs/plans/distributed-csp-programs.md
 // §3.2): the samples read, print and read back to the same program; a program built in C++ prints
 // as its text; and a program whose names or roles do not fit is refused, naming the action.
 //

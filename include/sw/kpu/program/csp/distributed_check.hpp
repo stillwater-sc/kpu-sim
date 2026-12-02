@@ -1,8 +1,8 @@
 #pragma once
 // ============================================================================
 // include/sw/kpu/program/csp/distributed_check.hpp
-// The distributed checker (#607; docs/plans/distributed-csp-programs.md §3.3, §4 step 4): a level-2
-// program against the machine it is written for, before any simulation.
+// The distributed checker (#607; docs/plans/distributed-csp-programs.md §3.3, §4 step 4): a program
+// bound to a mesh, against the machine it is written for, before any simulation.
 //
 //   D0 machine     the program's mesh is the deployment's (a dmm_mesh, rows x cols)
 //   D1 resources   every process exists on the deployment (a node's movers, its compute tile, a

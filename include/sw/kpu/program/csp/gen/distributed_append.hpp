@@ -3,7 +3,7 @@
 // include/sw/kpu/program/csp/gen/distributed_append.hpp
 // The P9 generator (#615; docs/plans/distributed-csp-programs.md §3.4): append to a growing extent
 // with a windowed re-read, as autoregressive decode appends each token's K to the KV cache and reads a
-// window of it back. A level-2 program on a DMM mesh, every hop one hop.
+// window of it back. A program bound to a DMM mesh, every hop one hop.
 //
 // THE DISTRIBUTION, by head. Node t owns head t: its cache is K's tile row t, one tile per position,
 // positions [0, L) already in DRAM. The decode runs S steps; step s appends position L + s.

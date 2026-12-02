@@ -1,7 +1,7 @@
 #pragma once
 // ============================================================================
 // include/sw/kpu/cycle/system/run_distributed.hpp
-// A level-2 program at L-CA (#618, steps 5a and 5b; docs/plans/noc-rework-mesh-periphery.md §3.5): the
+// A program bound to a mesh at L-CA (#618, steps 5a and 5b; docs/plans/noc-rework-mesh-periphery.md §3.5): the
 // program's processes run as the DMM machine's components, on the cycle core, and every tile they
 // leave in the machine is checked against L-B's.
 //
@@ -20,7 +20,7 @@
 //                  result the Combiner MERGES into the partial in that slot (an L2 accumulator)
 // A node's L2 program is one list its four movers and its Streamer share: the Moves, a Feed per
 // operand a call reads, each chain's Result (an overwrite, or a merge) as the chain ends, the Writebacks,
-// and a Release after a residency's last read. The level-2 program has no order across processes, so
+// and a Release after a residency's last read. A program bound to a mesh has no order across processes, so
 // the list takes the order L-B executed them in (DistributedBehavioral::executed()).
 //
 // THE LAYOUT, the runner's own: a tile is its elements row-major at their width (int8: 1 byte; int32

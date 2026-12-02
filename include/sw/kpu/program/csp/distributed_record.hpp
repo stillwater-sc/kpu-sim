@@ -1,7 +1,7 @@
 #pragma once
 // ============================================================================
 // include/sw/kpu/program/csp/distributed_record.hpp
-// A level-2 program's .dflow version 7 record, the parts every level writes alike, and L-B's own
+// A mesh program's .dflow version 7 record, the parts every level writes alike, and L-B's own
 // record of a run (docs/plans/domain-flow-level2-and-machine-runs.md, step 3).
 //
 // Level2Builder: the program (its printed text, the record's own), its operands, the tiles (interned by

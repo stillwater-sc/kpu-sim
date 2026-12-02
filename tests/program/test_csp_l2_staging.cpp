@@ -603,7 +603,7 @@ TEST_CASE("L2 copies at L-T1: a result's slot holds back its first call (decisio
 }
 
 TEST_CASE("L2 copies at L-T1: on two compute tiles they run unplaced, and say so", "[program][csp][run][l2][slots]") {
-    // A level-1 program places every copy in compute tile 0's L2; L-T1 spreads the calls over the
+    // A program bound to the flat machine places every copy in compute tile 0's L2; L-T1 spreads the calls over the
     // tiles, so there it can't execute those slots (multi-tile placement is #403).
     const auto d = platform::read_spec_file("tests/program/deploy/kpu_t4.json").device(0);
     REQUIRE(d.compute_tiles == 2);

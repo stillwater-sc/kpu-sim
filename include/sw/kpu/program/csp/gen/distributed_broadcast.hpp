@@ -2,7 +2,7 @@
 // ============================================================================
 // include/sw/kpu/program/csp/gen/distributed_broadcast.hpp
 // The P5 generator (#609; docs/plans/distributed-csp-programs.md §3.4): one small operand to every
-// node of a DMM mesh, as a level-2 program -- a bias row, RoPE's tables, BatchNorm's scale and shift.
+// node of a DMM mesh, as a program bound to a mesh -- a bias row, RoPE's tables, BatchNorm's scale and shift.
 //
 // THE PIPELINE, every hop one hop. The corner node (0, 0) loads each tile of the vector through its
 // DMA engine. Row 0 passes it east (bm.E), and every node of row 0 passes it south down its column

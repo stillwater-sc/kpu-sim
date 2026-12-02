@@ -73,7 +73,7 @@ set_tests_properties(test_domain_flow_record PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
-# The shared tile-flow record's version 7 for level-2 programs (docs/plans/dflow-v7-level2.md): the
+# The shared tile-flow record's version 7 for programs bound to a mesh (docs/plans/dflow-v7-level2.md): the
 # record round-trips, and its fixture passes dflow_check.py and fails it when broken.
 kpu_add_component_test(test_dflow_level2 "program"
     test_dflow_level2.cpp
@@ -93,7 +93,7 @@ if(KPU_PYTHON3)
     add_test(NAME dflow_level2_selftest
         COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_dflow_level2_check.py ${CMAKE_CURRENT_BINARY_DIR}/dflow_v7_sample
                 ${CMAKE_CURRENT_BINARY_DIR}/dflow_v7_lb_gather)
-    # L-B's level-2 records with tile values (domain-flow-level2-and-machine-runs.md step 3): E7.
+    # L-B's records of mesh programs, with tile values (domain-flow-level2-and-machine-runs.md step 3): E7.
     foreach(_lb add gemm gather cut)
         add_test(NAME dflow_level2_check_lb_${_lb}
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/dflow_check.py ${CMAKE_CURRENT_BINARY_DIR}/dflow_v7_lb_${_lb})

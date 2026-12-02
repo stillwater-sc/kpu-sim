@@ -104,7 +104,7 @@ set_target_properties(test_cycle_dmm_machine PROPERTIES FOLDER "Tests/Cycle")
 add_test(NAME test_cycle_dmm_machine COMMAND test_cycle_dmm_machine)
 set_tests_properties(test_cycle_dmm_machine PROPERTIES LABELS "cycle;dmm;mesh;periphery;v0.10")
 
-# #618 step 5a: level-2 programs at L-CA, every tile checked against L-B.
+# #618 step 5a: programs bound to a mesh at L-CA, every tile checked against L-B.
 add_executable(test_cycle_run_distributed test_cycle_run_distributed.cpp)
 target_link_libraries(test_cycle_run_distributed PRIVATE Catch2::Catch2WithMain kpu_memory_components kpu_program)
 target_include_directories(test_cycle_run_distributed PRIVATE ${CMAKE_SOURCE_DIR}/include)
