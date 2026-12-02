@@ -3,7 +3,8 @@
 // L-B for programs bound to a mesh (#606; docs/plans/distributed-csp-programs.md §3.3): the samples run with
 // real values and reproduce the L0 kernels' result bit for bit (D6); credits bound every channel; the
 // result does not depend on the order the processes are listed in; and a program that cannot finish
-// is reported with its stuck processes (D5).
+// is reported with its stuck processes (D5). LU bound to a mesh (getrf, laswp, trsm_ll, trsm_ur, gemm_sub,
+// the pivot travelling with its factored tile) reproduces the flat machine's LU bit for bit.
 //
 // Paths are relative to the project root; WORKING_DIRECTORY is CMAKE_SOURCE_DIR.
 //
@@ -58,6 +59,43 @@ TileProgram gemm_reference(const TileProgram& inputs, Dim kt) {
         apply(ref, op, st);
     }
     return ref;
+}
+
+// The flat machine's LU on the whole operand, in its order (kpu-csp-gen --algo lu): the L0 kernels, the pivot
+// search confined to the diagonal tile, the swaps replayed on the rest of its row of tiles.
+TileProgram lu_reference(const TileProgram& inputs, Dim nt) {
+    TileProgram ref = inputs;
+    TileKernelState st;
+    const auto run = [&](TileOpKind kind, std::vector<TileCoord> in, TileCoord out, Dim k, float alpha = 1.0f) {
+        TileOp op;
+        op.kind = kind;
+        op.inputs = std::move(in);
+        op.outputs = {out};
+        op.pivot_slot = static_cast<int>(k);
+        op.alpha = alpha;
+        apply(ref, op, st);
+    };
+    for (Dim k = 0; k < nt; ++k) {
+        run(TileOpKind::LuDiagFactor, {}, TileCoord{"A", k, k}, k);
+        for (Dim g = 0; g < nt; ++g)
+            if (g != k) run(TileOpKind::PivotApply, {}, TileCoord{"A", k, g}, k);
+        for (Dim j = k + 1; j < nt; ++j) run(TileOpKind::TrsmLowerLeft, {TileCoord{"A", k, k}}, TileCoord{"A", k, j}, k);
+        for (Dim i = k + 1; i < nt; ++i) run(TileOpKind::TrsmUpperRight, {TileCoord{"A", k, k}}, TileCoord{"A", i, k}, k);
+        for (Dim i = k + 1; i < nt; ++i)
+            for (Dim j = k + 1; j < nt; ++j)
+                run(TileOpKind::MatMulAccum, {TileCoord{"A", i, k}, TileCoord{"A", k, j}}, TileCoord{"A", i, j}, k, -1.0f);
+    }
+    // The mesh program stores its last versions as LU.
+    TileProgram want("want");
+    TensorOperand lu = ref.operand("A");
+    lu.name = "LU";
+    want.add_operand(lu);
+    return want;
+}
+
+std::string replace_all(std::string t, const std::string& from, const std::string& to) {
+    for (auto at = t.find(from); at != std::string::npos; at = t.find(from, at + to.size())) t.replace(at, from.size(), to);
+    return t;
 }
 
 } // namespace
@@ -291,4 +329,54 @@ TEST_CASE("an accumulator that shares an input's coordinate keeps both values", 
     const DistributedProgram short_of = parse_distributed(with(t, "reads 3 via fb;", "reads 1 via fb;"));
     CHECK_THROWS_WITH(lb.run(short_of, distributed_inputs(short_of)),
                       ContainsSubstring("the call reads l2[0]:1 2 times, but its residency (B[0,0]) has 1 read(s) left"));
+}
+
+TEST_CASE("LU bound to a 2x2 mesh reproduces the flat machine's LU bit for bit (D6)", "[program][csp][distributed][behavioral][lu]") {
+    const DistributedProgram p = parse_distributed(read_file("lu_2x2_64_cyclic.dcsp"));
+    const TileProgram in = distributed_inputs(p);
+    DistributedBehavioral lb;
+    const auto sum = lb.run(p, in);
+    CHECK(sum.calls == 4 + 6 + 6 + 6 + 14);                    // getrf, laswp, trsm_ll, trsm_ur, gemm_sub
+    CHECK(compare_values(lb.result(), lu_reference(in, 4)).empty());
+}
+
+TEST_CASE("LU bound to a 4x4 mesh, through its interior nodes, reproduces the flat machine's LU (D6)",
+          "[program][csp][distributed][behavioral][lu]") {
+    const DistributedProgram p = parse_distributed(read_file("lu_4x4_64.dcsp"));
+    for (std::uint64_t seed : {1u, 5u}) {
+        const TileProgram in = distributed_inputs(p, seed);
+        DistributedBehavioral lb;
+        lb.run(p, in);
+        INFO("seed " << seed);
+        CHECK(compare_values(lb.result(), lu_reference(in, 4)).empty());
+    }
+}
+
+TEST_CASE("LU's result does not depend on the order the processes are listed in", "[program][csp][distributed][behavioral][lu]") {
+    DistributedProgram p = parse_distributed(read_file("lu_2x2_64_cyclic.dcsp"));
+    const TileProgram in = distributed_inputs(p, 3);
+    const TileProgram want = lu_reference(in, 4);
+    std::reverse(p.processes.begin(), p.processes.end());
+    for (int i = 0; i < 4; ++i) {
+        std::rotate(p.processes.begin(), p.processes.begin() + 7, p.processes.end());
+        DistributedBehavioral lb;
+        lb.run(p, in);
+        INFO("rotation " << i);
+        CHECK(compare_values(lb.result(), want).empty());
+    }
+}
+
+TEST_CASE("laswp and trsm_ll take their row swaps from a getrf result, and refuse a tile without them",
+          "[program][csp][distributed][behavioral][lu]") {
+    // Node 0's first trsm_ll with its operands exchanged: its first operand is then A[0,2], loaded, not factored.
+    const std::string t = read_file("lu_2x2_64_cyclic.dcsp");
+    const DistributedProgram p = parse_distributed(with(t, "call trsm_ll(l2[0]:4, l2[0]:1) to LU[0,2]", "call trsm_ll(l2[0]:1, l2[0]:4) to LU[0,2]"));
+    DistributedBehavioral lb;
+    CHECK_THROWS_WITH(lb.run(p, distributed_inputs(p)), ContainsSubstring("trsm_ll's first operand A[0,2] carries no pivot"));
+}
+
+TEST_CASE("LU's tile functions compute in fp32 and refuse another number system", "[program][csp][distributed][behavioral][lu]") {
+    const DistributedProgram p = parse_distributed(replace_all(read_file("lu_2x2_64_cyclic.dcsp"), " fp32 tile", " int32 tile"));
+    DistributedBehavioral lb;
+    CHECK_THROWS_WITH(lb.run(p, distributed_inputs(p)), ContainsSubstring("getrf computes in fp32, and LU[0,0] is int32"));
 }

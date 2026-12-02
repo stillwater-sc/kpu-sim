@@ -31,10 +31,16 @@ as [05](05-binding-matmul.md) did for matmul.
 checks every binding against D0–D4** (structure, resources, one hop, credits, placement). Those rules do not
 depend on the tile function, so the real checker applies.
 
-**The C++ mesh L-B does not run these five kernels** (`distributed_behavioral.hpp` runs gemm, add, rowsum,
-sum, box3 and transpose). So D5 (liveness) and D6 (values) at L-B, and L-CA timing, are not available for LU.
+**The C++ mesh L-B runs these five kernels** (`distributed_behavioral.hpp`, added after this study first
+ran). It runs the flat machine's kernels (`tile_kernels.hpp`), and the pivot travels with its factored tile
+through every push, feed and drain.
+- **D5 at L-B:** all 186 bindings that fit pass `kpu-csp-check --distributed --run`.
+- **D6 at L-B:** every one reproduces the flat machine's LU on the same inputs, bit for bit. Two of them are
+  tests (`tests/program/csp/distributed/lu_*.dcsp`).
+- **Not yet:** L-CA timing for LU.
 
-**`bind/replay.py` stands in for them** until L-B runs the kernels:
+**`bind/replay.py`** was written first, as a stand-in for D5 and D6 while L-B lacked the kernels. It is kept
+for what L-B does not do: a first-order timing, and the static ambiguity checks (§6.4).
 - **What it does:** it executes the program text as `distributed.hpp` specifies it: processes, slot credits,
   reads, merges, and store credits. It carries values in float64, and gives a first-order timing.
 - **Its checks:**
@@ -286,8 +292,8 @@ out-of-core binding, with the trailing matrix streamed from DRAM.
 3. **A call has one result.** getrf's pivot rides with the factored tile. That is enough for tile-local
    pivoting. A panel-wide pivot needs a reduction of values down a mesh column, which the format can express
    only as tiles.
-4. **The mesh L-B needs the LU kernels.** They exist for the flat machine (`tile_kernels.hpp`). On the mesh, the
-   pivot must travel in the tile's payload.
+4. **The mesh L-B runs the LU kernels** (done after this study): the flat machine's kernels, with the pivot
+   travelling in the tile's payload.
 5. **Look-ahead is a per-node priority, not a global depth.** D5's parameter should be stated per node, or
    derived by the binder from the panel's owners.
 6. **Per-channel pools fragment L3.** At 2x2/96 and 2x4/128 the slots exist, in the wrong pools. Credits per
@@ -318,7 +324,8 @@ python3 $B/replay.py p1.dcsp --check matmul
 ## 6.11 Next
 
 1. Add the single-receipt rule to `kpu-csp-check` (D4), with a test that fails without it.
-2. Add getrf, laswp, trsm_ll, trsm_ur and gemm_sub to the mesh L-B, with the pivot in the tile's payload. Then
-   run these bindings at L-B (D5, D6), and at L-CA once #734 and #735 are fixed. Retire `replay.py`.
+2. ~~Add the LU kernels to the mesh L-B~~: done. Every binding passes D5 and D6 at L-B. Next, L-CA, once #734
+   and #735 are fixed and L-CA runs the kernels. Then the replay's timing retires, and its ambiguity checks move
+   into the checker.
 3. An out-of-core LU binding (the trailing matrix streamed from DRAM), for the sizes where balance decides.
 4. A panel-wide pivot, bound as a column reduction, to measure the §6.6 estimate.

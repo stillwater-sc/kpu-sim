@@ -1,0 +1,789 @@
+dcsp 1
+// LU bound to a mesh, written by the study's reference binder:
+//   bind_lu.py --dist cyclic --deploy tests/program/deploy/kpu_dmm_4x4.json --mesh 4x4 --size 64 --tile 16
+// One tile per node on a 4x4 mesh: the four interior nodes' tiles pass through an edge node on the way in and out.
+// Versions are named once each: A (loaded), A<k> (after step k - 1, temp) and LU (stored). The
+// pivot of each getrf travels with its factored tile (docs/analysis/domain-flow-program-models/06-binding-lu.md).
+program lu machine mesh(4x4) {
+  tensor A[64,64] fp32 tile 16x16 in;
+  tensor A1[64,64] fp32 tile 16x16 temp;
+  tensor A2[64,64] fp32 tile 16x16 temp;
+  tensor A3[64,64] fp32 tile 16x16 temp;
+  tensor LU[64,64] fp32 tile 16x16 out;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fx0 : bm.x[0] -> l2[0] slots 0, 1;
+  channel cc0 : cf[0] -> l2[0] slots 2, 3;
+  channel dc0 : bm.c[0] -> l3[0] slots 2, 3;
+  channel e0to1 : bm.E[0] -> l3[1] slots 0, 1;
+  channel e1to2 : bm.E[1] -> l3[2] slots 0, 1;
+  channel e2to3 : bm.E[2] -> l3[3] slots 0, 1;
+  channel s0to4 : bm.S[0] -> l3[4] slots 0, 1;
+  channel s4to8 : bm.S[4] -> l3[8] slots 0, 1;
+  channel s8to12 : bm.S[8] -> l3[12] slots 0, 1;
+  channel fa1 : bm.a[1] -> l2[1] slots 0, 1;
+  channel in1 : dma[1, 0] -> l3[1] slots 2, 3;
+  channel fx1 : bm.x[1] -> l2[1] slots 2, 3;
+  channel cc1 : cf[1] -> l2[1] slots 4, 5;
+  channel dc1 : bm.c[1] -> l3[1] slots 4, 5;
+  channel fa2 : bm.a[2] -> l2[2] slots 0, 1;
+  channel in2 : dma[2, 0] -> l3[2] slots 2, 3;
+  channel fx2 : bm.x[2] -> l2[2] slots 2, 3;
+  channel cc2 : cf[2] -> l2[2] slots 4, 5;
+  channel dc2 : bm.c[2] -> l3[2] slots 4, 5;
+  channel fa3 : bm.a[3] -> l2[3] slots 0, 1;
+  channel in3 : dma[3, 0] -> l3[3] slots 2, 3;
+  channel fx3 : bm.x[3] -> l2[3] slots 2, 3;
+  channel cc3 : cf[3] -> l2[3] slots 4, 5;
+  channel dc3 : bm.c[3] -> l3[3] slots 4, 5;
+  channel fa4 : bm.a[4] -> l2[4] slots 0, 1;
+  channel in4 : dma[4, 0] -> l3[4] slots 2, 3;
+  channel fx4 : bm.x[4] -> l2[4] slots 2, 3;
+  channel cc4 : cf[4] -> l2[4] slots 4, 5;
+  channel dc4 : bm.c[4] -> l3[4] slots 4, 5;
+  channel fa8 : bm.a[8] -> l2[8] slots 0, 1;
+  channel in8 : dma[6, 0] -> l3[8] slots 2, 3;
+  channel fx8 : bm.x[8] -> l2[8] slots 2, 3;
+  channel cc8 : cf[8] -> l2[8] slots 4, 5;
+  channel dc8 : bm.c[8] -> l3[8] slots 4, 5;
+  channel fa12 : bm.a[12] -> l2[12] slots 0, 1;
+  channel in12 : dma[0, 1] -> l3[12] slots 2, 3;
+  channel fx12 : bm.x[12] -> l2[12] slots 2, 3;
+  channel cc12 : cf[12] -> l2[12] slots 4, 5;
+  channel dc12 : bm.c[12] -> l3[12] slots 4, 5;
+  channel e4to5 : bm.E[4] -> l3[5] slots 0, 1;
+  channel e5to6 : bm.E[5] -> l3[6] slots 0, 1;
+  channel e6to7 : bm.E[6] -> l3[7] slots 0, 1;
+  channel e8to9 : bm.E[8] -> l3[9] slots 0, 1;
+  channel e9to10 : bm.E[9] -> l3[10] slots 0, 1;
+  channel e10to11 : bm.E[10] -> l3[11] slots 0, 1;
+  channel e12to13 : bm.E[12] -> l3[13] slots 0, 1;
+  channel e13to14 : bm.E[13] -> l3[14] slots 0, 1;
+  channel e14to15 : bm.E[14] -> l3[15] slots 0, 1;
+  channel s1to5 : bm.S[1] -> l3[5] slots 2, 3;
+  channel s5to9 : bm.S[5] -> l3[9] slots 2, 3;
+  channel s9to13 : bm.S[9] -> l3[13] slots 2, 3;
+  channel s2to6 : bm.S[2] -> l3[6] slots 2, 3;
+  channel s6to10 : bm.S[6] -> l3[10] slots 2, 3;
+  channel s10to14 : bm.S[10] -> l3[14] slots 2, 3;
+  channel s3to7 : bm.S[3] -> l3[7] slots 2, 3;
+  channel s7to11 : bm.S[7] -> l3[11] slots 2, 3;
+  channel s11to15 : bm.S[11] -> l3[15] slots 2, 3;
+  channel fb5 : bm.b[5] -> l2[5] slots 0, 1;
+  channel fa5 : bm.a[5] -> l2[5] slots 2, 3;
+  channel fx5 : bm.x[5] -> l2[5] slots 4, 5;
+  channel cc5 : cf[5] -> l2[5] slots 6, 7;
+  channel dc5 : bm.c[5] -> l3[5] slots 4, 5;
+  channel fb6 : bm.b[6] -> l2[6] slots 0, 1;
+  channel fa6 : bm.a[6] -> l2[6] slots 2, 3;
+  channel fx6 : bm.x[6] -> l2[6] slots 4, 5;
+  channel cc6 : cf[6] -> l2[6] slots 6, 7;
+  channel dc6 : bm.c[6] -> l3[6] slots 4, 5;
+  channel fb7 : bm.b[7] -> l2[7] slots 0, 1;
+  channel in7 : dma[5, 0] -> l3[7] slots 4, 5;
+  channel fa7 : bm.a[7] -> l2[7] slots 2, 3;
+  channel fx7 : bm.x[7] -> l2[7] slots 4, 5;
+  channel cc7 : cf[7] -> l2[7] slots 6, 7;
+  channel dc7 : bm.c[7] -> l3[7] slots 6, 7;
+  channel fb9 : bm.b[9] -> l2[9] slots 0, 1;
+  channel in13 : dma[1, 1] -> l3[13] slots 4, 5;
+  channel n13to9 : bm.N[13] -> l3[9] slots 4, 5;
+  channel fa9 : bm.a[9] -> l2[9] slots 2, 3;
+  channel fx9 : bm.x[9] -> l2[9] slots 4, 5;
+  channel cc9 : cf[9] -> l2[9] slots 6, 7;
+  channel dc9 : bm.c[9] -> l3[9] slots 6, 7;
+  channel fb13 : bm.b[13] -> l2[13] slots 0, 1;
+  channel fa13 : bm.a[13] -> l2[13] slots 2, 3;
+  channel fx13 : bm.x[13] -> l2[13] slots 4, 5;
+  channel cc13 : cf[13] -> l2[13] slots 6, 7;
+  channel dc13 : bm.c[13] -> l3[13] slots 6, 7;
+  channel fb10 : bm.b[10] -> l2[10] slots 0, 1;
+  channel in14 : dma[2, 1] -> l3[14] slots 4, 5;
+  channel n14to10 : bm.N[14] -> l3[10] slots 4, 5;
+  channel fa10 : bm.a[10] -> l2[10] slots 2, 3;
+  channel fx10 : bm.x[10] -> l2[10] slots 4, 5;
+  channel cc10 : cf[10] -> l2[10] slots 6, 7;
+  channel dc10 : bm.c[10] -> l3[10] slots 6, 7;
+  channel fb11 : bm.b[11] -> l2[11] slots 0, 1;
+  channel in11 : dma[7, 0] -> l3[11] slots 4, 5;
+  channel fa11 : bm.a[11] -> l2[11] slots 2, 3;
+  channel fx11 : bm.x[11] -> l2[11] slots 4, 5;
+  channel cc11 : cf[11] -> l2[11] slots 6, 7;
+  channel dc11 : bm.c[11] -> l3[11] slots 6, 7;
+  channel fb14 : bm.b[14] -> l2[14] slots 0, 1;
+  channel fa14 : bm.a[14] -> l2[14] slots 2, 3;
+  channel fx14 : bm.x[14] -> l2[14] slots 4, 5;
+  channel cc14 : cf[14] -> l2[14] slots 6, 7;
+  channel dc14 : bm.c[14] -> l3[14] slots 6, 7;
+  channel fb15 : bm.b[15] -> l2[15] slots 0, 1;
+  channel in15 : dma[3, 1] -> l3[15] slots 4, 5;
+  channel fa15 : bm.a[15] -> l2[15] slots 2, 3;
+  channel fx15 : bm.x[15] -> l2[15] slots 4, 5;
+  channel cc15 : cf[15] -> l2[15] slots 6, 7;
+  channel dc15 : bm.c[15] -> l3[15] slots 6, 7;
+  channel w5to4 : bm.W[5] -> l3[4] slots 6, 7;
+  channel st0 : bm.N[0] -> dma[0, 0] credits 2;
+  channel st1 : bm.N[1] -> dma[1, 0] credits 2;
+  channel st2 : bm.N[2] -> dma[2, 0] credits 2;
+  channel st3 : bm.N[3] -> dma[3, 0] credits 2;
+  channel w10to9 : bm.W[10] -> l3[9] slots 8, 9;
+  channel w9to8 : bm.W[9] -> l3[8] slots 6, 7;
+  channel st4 : bm.W[4] -> dma[4, 0] credits 2;
+  channel n5to1 : bm.N[5] -> l3[1] slots 6, 7;
+  channel n6to2 : bm.N[6] -> l3[2] slots 6, 7;
+  channel st7 : bm.E[7] -> dma[5, 0] credits 2;
+  channel w15to14 : bm.W[15] -> l3[14] slots 8, 9;
+  channel w14to13 : bm.W[14] -> l3[13] slots 8, 9;
+  channel w13to12 : bm.W[13] -> l3[12] slots 6, 7;
+  channel st8 : bm.W[8] -> dma[6, 0] credits 2;
+  channel st13 : bm.S[13] -> dma[1, 1] credits 2;
+  channel st14 : bm.S[14] -> dma[2, 1] credits 2;
+  channel st11 : bm.E[11] -> dma[7, 0] credits 2;
+  channel st12 : bm.S[12] -> dma[0, 1] credits 2;
+  channel st15 : bm.S[15] -> dma[3, 1] credits 2;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via in0;
+    store LU[0,0] via st0;
+  }
+
+  process bm.x[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fx0;
+  }
+
+  process cf[0] {
+    call getrf(l2[0]:0) to LU[0,0] at l2[0]:2 reads 1 via cc0;
+  }
+
+  process bm.c[0] {
+    drain LU[0,0] from l2[0]:2 to l3[0]:2 reads 3 via dc0;
+  }
+
+  process bm.E[0] {
+    push LU[0,0] from l3[0]:2 to l3[1]:0 reads 2 via e0to1;
+  }
+
+  process bm.E[1] {
+    push LU[0,0] from l3[1]:0 to l3[2]:0 reads 2 via e1to2;
+  }
+
+  process bm.E[2] {
+    push LU[0,0] from l3[2]:0 to l3[3]:0 reads 1 via e2to3;
+  }
+
+  process bm.S[0] {
+    push LU[0,0] from l3[0]:2 to l3[4]:0 reads 2 via s0to4;
+  }
+
+  process bm.S[4] {
+    push LU[0,0] from l3[4]:0 to l3[8]:0 reads 2 via s4to8;
+  }
+
+  process bm.S[8] {
+    push LU[0,0] from l3[8]:0 to l3[12]:0 reads 1 via s8to12;
+  }
+
+  process bm.a[1] {
+    feed LU[0,0] from l3[1]:0 to l2[1]:0 reads 1 via fa1;
+  }
+
+  process dma[1, 0] {
+    load A[0,1] to l3[1]:2 reads 1 via in1;
+    load A[1,1] to l3[1]:3 reads 1 via in1;
+    store LU[0,1] via st1;
+    store LU[1,1] via st1;
+  }
+
+  process bm.x[1] {
+    feed A[0,1] from l3[1]:2 to l2[1]:2 reads 1 via fx1;
+  }
+
+  process cf[1] {
+    call trsm_ll(l2[1]:0, l2[1]:2) to LU[0,1] at l2[1]:4 reads 1 via cc1;
+  }
+
+  process bm.c[1] {
+    drain LU[0,1] from l2[1]:4 to l3[1]:4 reads 2 via dc1;
+  }
+
+  process bm.a[2] {
+    feed LU[0,0] from l3[2]:0 to l2[2]:0 reads 1 via fa2;
+  }
+
+  process dma[2, 0] {
+    load A[0,2] to l3[2]:2 reads 1 via in2;
+    load A[1,2] to l3[2]:3 reads 1 via in2;
+    store LU[0,2] via st2;
+    store LU[1,2] via st2;
+  }
+
+  process bm.x[2] {
+    feed A[0,2] from l3[2]:2 to l2[2]:2 reads 1 via fx2;
+  }
+
+  process cf[2] {
+    call trsm_ll(l2[2]:0, l2[2]:2) to LU[0,2] at l2[2]:4 reads 1 via cc2;
+  }
+
+  process bm.c[2] {
+    drain LU[0,2] from l2[2]:4 to l3[2]:4 reads 2 via dc2;
+  }
+
+  process bm.a[3] {
+    feed LU[0,0] from l3[3]:0 to l2[3]:0 reads 1 via fa3;
+  }
+
+  process dma[3, 0] {
+    load A[0,3] to l3[3]:2 reads 1 via in3;
+    store LU[0,3] via st3;
+  }
+
+  process bm.x[3] {
+    feed A[0,3] from l3[3]:2 to l2[3]:2 reads 1 via fx3;
+  }
+
+  process cf[3] {
+    call trsm_ll(l2[3]:0, l2[3]:2) to LU[0,3] at l2[3]:4 reads 1 via cc3;
+  }
+
+  process bm.c[3] {
+    drain LU[0,3] from l2[3]:4 to l3[3]:4 reads 2 via dc3;
+  }
+
+  process bm.a[4] {
+    feed LU[0,0] from l3[4]:0 to l2[4]:0 reads 1 via fa4;
+    feed LU[1,1] from l3[4]:6 to l2[4]:1 reads 1 via fa4;
+  }
+
+  process dma[4, 0] {
+    load A[1,0] to l3[4]:2 reads 1 via in4;
+    store LU[1,0] via st4;
+  }
+
+  process bm.x[4] {
+    feed A[1,0] from l3[4]:2 to l2[4]:2 reads 1 via fx4;
+    feed A1[1,0] from l3[4]:4 to l2[4]:3 reads 1 via fx4;
+  }
+
+  process cf[4] {
+    call trsm_ur(l2[4]:0, l2[4]:2) to A1[1,0] at l2[4]:4 reads 1 via cc4;
+    call laswp(l2[4]:1, l2[4]:3) to LU[1,0] at l2[4]:5 reads 1 via cc4;
+  }
+
+  process bm.c[4] {
+    drain A1[1,0] from l2[4]:4 to l3[4]:4 reads 2 via dc4;
+    drain LU[1,0] from l2[4]:5 to l3[4]:5 reads 1 via dc4;
+  }
+
+  process bm.a[8] {
+    feed LU[0,0] from l3[8]:0 to l2[8]:0 reads 1 via fa8;
+    feed LU[2,2] from l3[8]:6 to l2[8]:1 reads 1 via fa8;
+  }
+
+  process dma[6, 0] {
+    load A[2,0] to l3[8]:2 reads 1 via in8;
+    store LU[2,0] via st8;
+  }
+
+  process bm.x[8] {
+    feed A[2,0] from l3[8]:2 to l2[8]:2 reads 1 via fx8;
+    feed A1[2,0] from l3[8]:4 to l2[8]:3 reads 1 via fx8;
+  }
+
+  process cf[8] {
+    call trsm_ur(l2[8]:0, l2[8]:2) to A1[2,0] at l2[8]:4 reads 1 via cc8;
+    call laswp(l2[8]:1, l2[8]:3) to LU[2,0] at l2[8]:5 reads 1 via cc8;
+  }
+
+  process bm.c[8] {
+    drain A1[2,0] from l2[8]:4 to l3[8]:4 reads 2 via dc8;
+    drain LU[2,0] from l2[8]:5 to l3[8]:5 reads 1 via dc8;
+  }
+
+  process bm.a[12] {
+    feed LU[0,0] from l3[12]:0 to l2[12]:0 reads 1 via fa12;
+    feed LU[3,3] from l3[12]:6 to l2[12]:1 reads 1 via fa12;
+  }
+
+  process dma[0, 1] {
+    load A[3,0] to l3[12]:2 reads 1 via in12;
+    store LU[3,0] via st12;
+  }
+
+  process bm.x[12] {
+    feed A[3,0] from l3[12]:2 to l2[12]:2 reads 1 via fx12;
+    feed A1[3,0] from l3[12]:4 to l2[12]:3 reads 1 via fx12;
+  }
+
+  process cf[12] {
+    call trsm_ur(l2[12]:0, l2[12]:2) to A1[3,0] at l2[12]:4 reads 1 via cc12;
+    call laswp(l2[12]:1, l2[12]:3) to LU[3,0] at l2[12]:5 reads 1 via cc12;
+  }
+
+  process bm.c[12] {
+    drain A1[3,0] from l2[12]:4 to l3[12]:4 reads 2 via dc12;
+    drain LU[3,0] from l2[12]:5 to l3[12]:5 reads 1 via dc12;
+  }
+
+  process bm.E[4] {
+    push A1[1,0] from l3[4]:4 to l3[5]:0 reads 2 via e4to5;
+  }
+
+  process bm.E[5] {
+    push A1[1,0] from l3[5]:0 to l3[6]:0 reads 2 via e5to6;
+    push LU[1,1] from l3[5]:5 to l3[6]:1 reads 2 via e5to6;
+  }
+
+  process bm.E[6] {
+    push A1[1,0] from l3[6]:0 to l3[7]:0 reads 1 via e6to7;
+    push LU[1,1] from l3[6]:1 to l3[7]:1 reads 1 via e6to7;
+  }
+
+  process bm.E[8] {
+    push A1[2,0] from l3[8]:4 to l3[9]:0 reads 2 via e8to9;
+  }
+
+  process bm.E[9] {
+    push A1[2,0] from l3[9]:0 to l3[10]:0 reads 2 via e9to10;
+    push A2[2,1] from l3[9]:7 to l3[10]:1 reads 2 via e9to10;
+  }
+
+  process bm.E[10] {
+    push A1[2,0] from l3[10]:0 to l3[11]:0 reads 1 via e10to11;
+    push A2[2,1] from l3[10]:1 to l3[11]:1 reads 1 via e10to11;
+    push LU[2,2] from l3[10]:6 to l3[11]:0 reads 1 via e10to11;
+  }
+
+  process bm.E[12] {
+    push A1[3,0] from l3[12]:4 to l3[13]:0 reads 2 via e12to13;
+  }
+
+  process bm.E[13] {
+    push A1[3,0] from l3[13]:0 to l3[14]:0 reads 2 via e13to14;
+    push A2[3,1] from l3[13]:7 to l3[14]:1 reads 2 via e13to14;
+  }
+
+  process bm.E[14] {
+    push A1[3,0] from l3[14]:0 to l3[15]:0 reads 1 via e14to15;
+    push A2[3,1] from l3[14]:1 to l3[15]:1 reads 1 via e14to15;
+    push A3[3,2] from l3[14]:6 to l3[15]:0 reads 1 via e14to15;
+  }
+
+  process bm.S[1] {
+    push LU[0,1] from l3[1]:4 to l3[5]:2 reads 2 via s1to5;
+    push A[1,1] from l3[1]:3 to l3[5]:3 reads 1 via s1to5;
+  }
+
+  process bm.S[5] {
+    push LU[0,1] from l3[5]:2 to l3[9]:2 reads 2 via s5to9;
+    push LU[1,1] from l3[5]:5 to l3[9]:3 reads 2 via s5to9;
+  }
+
+  process bm.S[9] {
+    push LU[0,1] from l3[9]:2 to l3[13]:2 reads 1 via s9to13;
+    push LU[1,1] from l3[9]:3 to l3[13]:3 reads 1 via s9to13;
+    push LU[2,1] from l3[9]:6 to l3[13]:2 reads 1 via s9to13;
+  }
+
+  process bm.S[2] {
+    push LU[0,2] from l3[2]:4 to l3[6]:2 reads 2 via s2to6;
+    push A[1,2] from l3[2]:3 to l3[6]:3 reads 1 via s2to6;
+  }
+
+  process bm.S[6] {
+    push LU[0,2] from l3[6]:2 to l3[10]:2 reads 2 via s6to10;
+    push LU[1,2] from l3[6]:5 to l3[10]:3 reads 2 via s6to10;
+  }
+
+  process bm.S[10] {
+    push LU[0,2] from l3[10]:2 to l3[14]:2 reads 1 via s10to14;
+    push LU[1,2] from l3[10]:3 to l3[14]:3 reads 1 via s10to14;
+    push LU[2,2] from l3[10]:6 to l3[14]:2 reads 2 via s10to14;
+  }
+
+  process bm.S[3] {
+    push LU[0,3] from l3[3]:4 to l3[7]:2 reads 2 via s3to7;
+  }
+
+  process bm.S[7] {
+    push LU[0,3] from l3[7]:2 to l3[11]:2 reads 2 via s7to11;
+    push LU[1,3] from l3[7]:7 to l3[11]:3 reads 2 via s7to11;
+  }
+
+  process bm.S[11] {
+    push LU[0,3] from l3[11]:2 to l3[15]:2 reads 1 via s11to15;
+    push LU[1,3] from l3[11]:3 to l3[15]:3 reads 1 via s11to15;
+    push LU[2,3] from l3[11]:6 to l3[15]:2 reads 1 via s11to15;
+  }
+
+  process bm.b[5] {
+    feed LU[0,1] from l3[5]:2 to l2[5]:0 reads 1 via fb5;
+  }
+
+  process bm.a[5] {
+    feed A1[1,0] from l3[5]:0 to l2[5]:2 reads 1 via fa5;
+  }
+
+  process bm.x[5] {
+    feed A[1,1] from l3[5]:3 to l2[5]:4 reads 1 via fx5;
+    feed A1[1,1] from l3[5]:4 to l2[5]:5 reads 1 via fx5;
+  }
+
+  process cf[5] {
+    call gemm_sub(l2[5]:4, l2[5]:2, l2[5]:0) to A1[1,1] at l2[5]:6 reads 1 via cc5;
+    call getrf(l2[5]:5) to LU[1,1] at l2[5]:7 reads 1 via cc5;
+  }
+
+  process bm.c[5] {
+    drain A1[1,1] from l2[5]:6 to l3[5]:4 reads 1 via dc5;
+    drain LU[1,1] from l2[5]:7 to l3[5]:5 reads 4 via dc5;
+  }
+
+  process bm.b[6] {
+    feed LU[0,2] from l3[6]:2 to l2[6]:0 reads 1 via fb6;
+  }
+
+  process bm.a[6] {
+    feed A1[1,0] from l3[6]:0 to l2[6]:2 reads 1 via fa6;
+    feed LU[1,1] from l3[6]:1 to l2[6]:3 reads 1 via fa6;
+  }
+
+  process bm.x[6] {
+    feed A[1,2] from l3[6]:3 to l2[6]:4 reads 1 via fx6;
+    feed A1[1,2] from l3[6]:4 to l2[6]:5 reads 1 via fx6;
+  }
+
+  process cf[6] {
+    call gemm_sub(l2[6]:4, l2[6]:2, l2[6]:0) to A1[1,2] at l2[6]:6 reads 1 via cc6;
+    call trsm_ll(l2[6]:3, l2[6]:5) to LU[1,2] at l2[6]:7 reads 1 via cc6;
+  }
+
+  process bm.c[6] {
+    drain A1[1,2] from l2[6]:6 to l3[6]:4 reads 1 via dc6;
+    drain LU[1,2] from l2[6]:7 to l3[6]:5 reads 2 via dc6;
+  }
+
+  process bm.b[7] {
+    feed LU[0,3] from l3[7]:2 to l2[7]:0 reads 1 via fb7;
+  }
+
+  process dma[5, 0] {
+    load A[1,3] to l3[7]:4 reads 1 via in7;
+    store LU[1,3] via st7;
+  }
+
+  process bm.a[7] {
+    feed A1[1,0] from l3[7]:0 to l2[7]:2 reads 1 via fa7;
+    feed LU[1,1] from l3[7]:1 to l2[7]:3 reads 1 via fa7;
+  }
+
+  process bm.x[7] {
+    feed A[1,3] from l3[7]:4 to l2[7]:4 reads 1 via fx7;
+    feed A1[1,3] from l3[7]:6 to l2[7]:5 reads 1 via fx7;
+  }
+
+  process cf[7] {
+    call gemm_sub(l2[7]:4, l2[7]:2, l2[7]:0) to A1[1,3] at l2[7]:6 reads 1 via cc7;
+    call trsm_ll(l2[7]:3, l2[7]:5) to LU[1,3] at l2[7]:7 reads 1 via cc7;
+  }
+
+  process bm.c[7] {
+    drain A1[1,3] from l2[7]:6 to l3[7]:6 reads 1 via dc7;
+    drain LU[1,3] from l2[7]:7 to l3[7]:7 reads 2 via dc7;
+  }
+
+  process bm.b[9] {
+    feed LU[0,1] from l3[9]:2 to l2[9]:0 reads 1 via fb9;
+  }
+
+  process dma[1, 1] {
+    load A[2,1] to l3[13]:4 reads 1 via in13;
+    load A[3,1] to l3[13]:5 reads 1 via in13;
+    store LU[2,1] via st13;
+    store LU[3,1] via st13;
+  }
+
+  process bm.N[13] {
+    push A[2,1] from l3[13]:4 to l3[9]:4 reads 1 via n13to9;
+  }
+
+  process bm.a[9] {
+    feed A1[2,0] from l3[9]:0 to l2[9]:2 reads 1 via fa9;
+    feed LU[1,1] from l3[9]:3 to l2[9]:3 reads 1 via fa9;
+    feed LU[2,2] from l3[9]:8 to l2[9]:2 reads 1 via fa9;
+  }
+
+  process bm.x[9] {
+    feed A[2,1] from l3[9]:4 to l2[9]:4 reads 1 via fx9;
+    feed A1[2,1] from l3[9]:6 to l2[9]:5 reads 1 via fx9;
+    feed A2[2,1] from l3[9]:7 to l2[9]:4 reads 1 via fx9;
+  }
+
+  process cf[9] {
+    call gemm_sub(l2[9]:4, l2[9]:2, l2[9]:0) to A1[2,1] at l2[9]:6 reads 1 via cc9;
+    call trsm_ur(l2[9]:3, l2[9]:5) to A2[2,1] at l2[9]:7 reads 1 via cc9;
+    call laswp(l2[9]:2, l2[9]:4) to LU[2,1] at l2[9]:6 reads 1 via cc9;
+  }
+
+  process bm.c[9] {
+    drain A1[2,1] from l2[9]:6 to l3[9]:6 reads 1 via dc9;
+    drain A2[2,1] from l2[9]:7 to l3[9]:7 reads 2 via dc9;
+    drain LU[2,1] from l2[9]:6 to l3[9]:6 reads 1 via dc9;
+  }
+
+  process bm.b[13] {
+    feed LU[0,1] from l3[13]:2 to l2[13]:0 reads 1 via fb13;
+  }
+
+  process bm.a[13] {
+    feed A1[3,0] from l3[13]:0 to l2[13]:2 reads 1 via fa13;
+    feed LU[1,1] from l3[13]:3 to l2[13]:3 reads 1 via fa13;
+    feed LU[3,3] from l3[13]:8 to l2[13]:2 reads 1 via fa13;
+  }
+
+  process bm.x[13] {
+    feed A[3,1] from l3[13]:5 to l2[13]:4 reads 1 via fx13;
+    feed A1[3,1] from l3[13]:6 to l2[13]:5 reads 1 via fx13;
+    feed A2[3,1] from l3[13]:7 to l2[13]:4 reads 1 via fx13;
+  }
+
+  process cf[13] {
+    call gemm_sub(l2[13]:4, l2[13]:2, l2[13]:0) to A1[3,1] at l2[13]:6 reads 1 via cc13;
+    call trsm_ur(l2[13]:3, l2[13]:5) to A2[3,1] at l2[13]:7 reads 1 via cc13;
+    call laswp(l2[13]:2, l2[13]:4) to LU[3,1] at l2[13]:6 reads 1 via cc13;
+  }
+
+  process bm.c[13] {
+    drain A1[3,1] from l2[13]:6 to l3[13]:6 reads 1 via dc13;
+    drain A2[3,1] from l2[13]:7 to l3[13]:7 reads 2 via dc13;
+    drain LU[3,1] from l2[13]:6 to l3[13]:6 reads 1 via dc13;
+  }
+
+  process bm.b[10] {
+    feed LU[0,2] from l3[10]:2 to l2[10]:0 reads 1 via fb10;
+    feed LU[1,2] from l3[10]:3 to l2[10]:1 reads 1 via fb10;
+  }
+
+  process dma[2, 1] {
+    load A[2,2] to l3[14]:4 reads 1 via in14;
+    load A[3,2] to l3[14]:5 reads 1 via in14;
+    store LU[2,2] via st14;
+    store LU[3,2] via st14;
+  }
+
+  process bm.N[14] {
+    push A[2,2] from l3[14]:4 to l3[10]:4 reads 1 via n14to10;
+  }
+
+  process bm.a[10] {
+    feed A1[2,0] from l3[10]:0 to l2[10]:2 reads 1 via fa10;
+    feed A2[2,1] from l3[10]:1 to l2[10]:3 reads 1 via fa10;
+  }
+
+  process bm.x[10] {
+    feed A[2,2] from l3[10]:4 to l2[10]:4 reads 1 via fx10;
+    feed A1[2,2] from l3[10]:6 to l2[10]:5 reads 1 via fx10;
+    feed A2[2,2] from l3[10]:7 to l2[10]:4 reads 1 via fx10;
+  }
+
+  process cf[10] {
+    call gemm_sub(l2[10]:4, l2[10]:2, l2[10]:0) to A1[2,2] at l2[10]:6 reads 1 via cc10;
+    call gemm_sub(l2[10]:5, l2[10]:3, l2[10]:1) to A2[2,2] at l2[10]:7 reads 1 via cc10;
+    call getrf(l2[10]:4) to LU[2,2] at l2[10]:6 reads 1 via cc10;
+  }
+
+  process bm.c[10] {
+    drain A1[2,2] from l2[10]:6 to l3[10]:6 reads 1 via dc10;
+    drain A2[2,2] from l2[10]:7 to l3[10]:7 reads 1 via dc10;
+    drain LU[2,2] from l2[10]:6 to l3[10]:6 reads 3 via dc10;
+  }
+
+  process bm.b[11] {
+    feed LU[0,3] from l3[11]:2 to l2[11]:0 reads 1 via fb11;
+    feed LU[1,3] from l3[11]:3 to l2[11]:1 reads 1 via fb11;
+  }
+
+  process dma[7, 0] {
+    load A[2,3] to l3[11]:4 reads 1 via in11;
+    store LU[2,3] via st11;
+  }
+
+  process bm.a[11] {
+    feed A1[2,0] from l3[11]:0 to l2[11]:2 reads 1 via fa11;
+    feed A2[2,1] from l3[11]:1 to l2[11]:3 reads 1 via fa11;
+    feed LU[2,2] from l3[11]:0 to l2[11]:2 reads 1 via fa11;
+  }
+
+  process bm.x[11] {
+    feed A[2,3] from l3[11]:4 to l2[11]:4 reads 1 via fx11;
+    feed A1[2,3] from l3[11]:6 to l2[11]:5 reads 1 via fx11;
+    feed A2[2,3] from l3[11]:7 to l2[11]:4 reads 1 via fx11;
+  }
+
+  process cf[11] {
+    call gemm_sub(l2[11]:4, l2[11]:2, l2[11]:0) to A1[2,3] at l2[11]:6 reads 1 via cc11;
+    call gemm_sub(l2[11]:5, l2[11]:3, l2[11]:1) to A2[2,3] at l2[11]:7 reads 1 via cc11;
+    call trsm_ll(l2[11]:2, l2[11]:4) to LU[2,3] at l2[11]:6 reads 1 via cc11;
+  }
+
+  process bm.c[11] {
+    drain A1[2,3] from l2[11]:6 to l3[11]:6 reads 1 via dc11;
+    drain A2[2,3] from l2[11]:7 to l3[11]:7 reads 1 via dc11;
+    drain LU[2,3] from l2[11]:6 to l3[11]:6 reads 2 via dc11;
+  }
+
+  process bm.b[14] {
+    feed LU[0,2] from l3[14]:2 to l2[14]:0 reads 1 via fb14;
+    feed LU[1,2] from l3[14]:3 to l2[14]:1 reads 1 via fb14;
+  }
+
+  process bm.a[14] {
+    feed A1[3,0] from l3[14]:0 to l2[14]:2 reads 1 via fa14;
+    feed A2[3,1] from l3[14]:1 to l2[14]:3 reads 1 via fa14;
+    feed LU[2,2] from l3[14]:2 to l2[14]:2 reads 1 via fa14;
+    feed LU[3,3] from l3[14]:8 to l2[14]:3 reads 1 via fa14;
+  }
+
+  process bm.x[14] {
+    feed A[3,2] from l3[14]:5 to l2[14]:4 reads 1 via fx14;
+    feed A1[3,2] from l3[14]:6 to l2[14]:5 reads 1 via fx14;
+    feed A2[3,2] from l3[14]:7 to l2[14]:4 reads 1 via fx14;
+    feed A3[3,2] from l3[14]:6 to l2[14]:5 reads 1 via fx14;
+  }
+
+  process cf[14] {
+    call gemm_sub(l2[14]:4, l2[14]:2, l2[14]:0) to A1[3,2] at l2[14]:6 reads 1 via cc14;
+    call gemm_sub(l2[14]:5, l2[14]:3, l2[14]:1) to A2[3,2] at l2[14]:7 reads 1 via cc14;
+    call trsm_ur(l2[14]:2, l2[14]:4) to A3[3,2] at l2[14]:6 reads 1 via cc14;
+    call laswp(l2[14]:3, l2[14]:5) to LU[3,2] at l2[14]:7 reads 1 via cc14;
+  }
+
+  process bm.c[14] {
+    drain A1[3,2] from l2[14]:6 to l3[14]:6 reads 1 via dc14;
+    drain A2[3,2] from l2[14]:7 to l3[14]:7 reads 1 via dc14;
+    drain A3[3,2] from l2[14]:6 to l3[14]:6 reads 2 via dc14;
+    drain LU[3,2] from l2[14]:7 to l3[14]:7 reads 1 via dc14;
+  }
+
+  process bm.b[15] {
+    feed LU[0,3] from l3[15]:2 to l2[15]:0 reads 1 via fb15;
+    feed LU[1,3] from l3[15]:3 to l2[15]:1 reads 1 via fb15;
+    feed LU[2,3] from l3[15]:2 to l2[15]:0 reads 1 via fb15;
+  }
+
+  process dma[3, 1] {
+    load A[3,3] to l3[15]:4 reads 1 via in15;
+    store LU[3,3] via st15;
+  }
+
+  process bm.a[15] {
+    feed A1[3,0] from l3[15]:0 to l2[15]:2 reads 1 via fa15;
+    feed A2[3,1] from l3[15]:1 to l2[15]:3 reads 1 via fa15;
+    feed A3[3,2] from l3[15]:0 to l2[15]:2 reads 1 via fa15;
+  }
+
+  process bm.x[15] {
+    feed A[3,3] from l3[15]:4 to l2[15]:4 reads 1 via fx15;
+    feed A1[3,3] from l3[15]:6 to l2[15]:5 reads 1 via fx15;
+    feed A2[3,3] from l3[15]:7 to l2[15]:4 reads 1 via fx15;
+    feed A3[3,3] from l3[15]:6 to l2[15]:5 reads 1 via fx15;
+  }
+
+  process cf[15] {
+    call gemm_sub(l2[15]:4, l2[15]:2, l2[15]:0) to A1[3,3] at l2[15]:6 reads 1 via cc15;
+    call gemm_sub(l2[15]:5, l2[15]:3, l2[15]:1) to A2[3,3] at l2[15]:7 reads 1 via cc15;
+    call gemm_sub(l2[15]:4, l2[15]:2, l2[15]:0) to A3[3,3] at l2[15]:6 reads 1 via cc15;
+    call getrf(l2[15]:5) to LU[3,3] at l2[15]:7 reads 1 via cc15;
+  }
+
+  process bm.c[15] {
+    drain A1[3,3] from l2[15]:6 to l3[15]:6 reads 1 via dc15;
+    drain A2[3,3] from l2[15]:7 to l3[15]:7 reads 1 via dc15;
+    drain A3[3,3] from l2[15]:6 to l3[15]:6 reads 1 via dc15;
+    drain LU[3,3] from l2[15]:7 to l3[15]:7 reads 2 via dc15;
+  }
+
+  process bm.W[5] {
+    push LU[1,1] from l3[5]:5 to l3[4]:6 reads 1 via w5to4;
+  }
+
+  process bm.N[0] {
+    push LU[0,0] from l3[0]:2 to dma[0, 0] via st0;
+  }
+
+  process bm.N[1] {
+    push LU[0,1] from l3[1]:4 to dma[1, 0] via st1;
+    push LU[1,1] from l3[1]:6 to dma[1, 0] via st1;
+  }
+
+  process bm.N[2] {
+    push LU[0,2] from l3[2]:4 to dma[2, 0] via st2;
+    push LU[1,2] from l3[2]:6 to dma[2, 0] via st2;
+  }
+
+  process bm.N[3] {
+    push LU[0,3] from l3[3]:4 to dma[3, 0] via st3;
+  }
+
+  process bm.W[10] {
+    push LU[2,2] from l3[10]:6 to l3[9]:8 reads 2 via w10to9;
+  }
+
+  process bm.W[9] {
+    push LU[2,2] from l3[9]:8 to l3[8]:6 reads 1 via w9to8;
+  }
+
+  process bm.W[4] {
+    push LU[1,0] from l3[4]:5 to dma[4, 0] via st4;
+  }
+
+  process bm.N[5] {
+    push LU[1,1] from l3[5]:5 to l3[1]:6 reads 1 via n5to1;
+  }
+
+  process bm.N[6] {
+    push LU[1,2] from l3[6]:5 to l3[2]:6 reads 1 via n6to2;
+  }
+
+  process bm.E[7] {
+    push LU[1,3] from l3[7]:7 to dma[5, 0] via st7;
+  }
+
+  process bm.W[15] {
+    push LU[3,3] from l3[15]:7 to l3[14]:8 reads 2 via w15to14;
+  }
+
+  process bm.W[14] {
+    push LU[3,3] from l3[14]:8 to l3[13]:8 reads 2 via w14to13;
+  }
+
+  process bm.W[13] {
+    push LU[3,3] from l3[13]:8 to l3[12]:6 reads 1 via w13to12;
+  }
+
+  process bm.W[8] {
+    push LU[2,0] from l3[8]:5 to dma[6, 0] via st8;
+  }
+
+  process bm.S[13] {
+    push LU[2,1] from l3[13]:2 to dma[1, 1] via st13;
+    push LU[3,1] from l3[13]:6 to dma[1, 1] via st13;
+  }
+
+  process bm.S[14] {
+    push LU[2,2] from l3[14]:2 to dma[2, 1] via st14;
+    push LU[3,2] from l3[14]:7 to dma[2, 1] via st14;
+  }
+
+  process bm.E[11] {
+    push LU[2,3] from l3[11]:6 to dma[7, 0] via st11;
+  }
+
+  process bm.S[12] {
+    push LU[3,0] from l3[12]:5 to dma[0, 1] via st12;
+  }
+
+  process bm.S[15] {
+    push LU[3,3] from l3[15]:7 to dma[3, 1] via st15;
+  }
+}
