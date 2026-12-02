@@ -33,7 +33,8 @@ depend on the tile function, so the real checker applies.
 
 **The C++ mesh L-B runs these five kernels** (`distributed_behavioral.hpp`, added after this study first
 ran). It runs the flat machine's kernels (`tile_kernels.hpp`), and the pivot travels with its factored tile
-through every push, feed and drain.
+through every push, feed and drain between slots. A push into a DMA engine's store buffer carries the values
+only, so DRAM holds the factors.
 - **D5 at L-B:** all 186 bindings that fit pass `kpu-csp-check --distributed --run`.
 - **D6 at L-B:** every one reproduces the flat machine's LU on the same inputs, bit for bit. Two of them are
   tests (`tests/program/csp/distributed/lu_*.dcsp`).

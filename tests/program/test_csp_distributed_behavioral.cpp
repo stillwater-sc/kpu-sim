@@ -380,3 +380,16 @@ TEST_CASE("LU's tile functions compute in fp32 and refuse another number system"
     DistributedBehavioral lb;
     CHECK_THROWS_WITH(lb.run(p, distributed_inputs(p)), ContainsSubstring("getrf computes in fp32, and LU[0,0] is int32"));
 }
+
+TEST_CASE("an LU call writes a finished result: no acc form, and no merges", "[program][csp][distributed][behavioral][lu]") {
+    const std::string t = read_file("lu_2x2_64_cyclic.dcsp");
+    DistributedBehavioral lb;
+    // getrf's acc form would wait for a result expecting merges: refused before the run, not a deadlock.
+    const DistributedProgram acc = parse_distributed(with(t, "call getrf(l2[0]:0) to LU[0,0] at l2[0]:2 reads 1 via cc0;",
+                                                          "call getrf(l2[0]:0) acc l2[0]:2;"));
+    CHECK_THROWS_WITH(lb.run(acc, distributed_inputs(acc)), ContainsSubstring("getrf writes a fresh result; it does not accumulate"));
+    // A merge into a getrf result would change the values its pivot describes.
+    const DistributedProgram merged = parse_distributed(with(t, "call getrf(l2[0]:0) to LU[0,0] at l2[0]:2 reads 1 via cc0;",
+                                                             "call getrf(l2[0]:0) to LU[0,0] at l2[0]:2 merges 1 reads 1 via cc0;"));
+    CHECK_THROWS_WITH(lb.run(merged, distributed_inputs(merged)), ContainsSubstring("getrf's result is complete, so it expects no merges"));
+}

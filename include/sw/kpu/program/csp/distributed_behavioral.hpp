@@ -43,12 +43,14 @@
 // the flat machine's kernels, right-looking with the pivot search confined to the diagonal tile:
 //   call getrf(x) to A[k,k]          factors x in place (L below the diagonal, U on and above); the result
 //                                    carries its row swaps, the PIVOT, which travels with the tile through
-//                                    every push, feed and drain (a store to DRAM keeps the factors only)
+//                                    every push, feed and drain between slots (a push into a DMA engine's
+//                                    store buffer, and so DRAM, keeps the factors only)
 //   call laswp(d, x) to ...          x with d's row swaps applied: d must carry a pivot (a getrf result)
 //   call trsm_ll(d, x) to ...        d's swaps applied to x, then unit-lower(d)^-1 . x: U's row panel
 //   call trsm_ur(d, x) to ...        x . upper(d)^-1: L's column panel
 //   call gemm_sub(c, l, u) to ...    c - l . u: the trailing update
-// Each writes a fresh result (no `acc`), in fp32, the kernels' number system. A program bound to a mesh
+// Each writes a finished result: no `acc`, and no merges (a merge would leave getrf's pivot describing values
+// it no longer holds). They compute in fp32, the kernels' number system. A program bound to a mesh
 // that runs these in each tile's order of the flat machine's LU reproduces its result bit for bit. Other
 // tile functions arrive with the generators that need them (#614-#616); an unknown one is refused.
 //
@@ -149,6 +151,7 @@ public:
     Summary run(const DistributedProgram& p, const TileProgram& values) {
         if (const std::string bad = validate_structure(p); !bad.empty())
             throw BehavioralError("dcsp " + p.name + ": " + bad);
+        refuse_unrunnable_calls(p);
         p_ = &p;
         dram_ = values;
         for (const MeshOperand& o : p.operands)
@@ -256,6 +259,27 @@ private:
     std::vector<std::deque<Packet>> buffers_;   // per channel into a DMA engine: its store buffer
     std::vector<std::size_t> pc_;
     Summary sum_;
+
+    // Calls whose form L-B refuses, found before the run: otherwise an `acc` form would wait for a result
+    // that expects merges, and be reported as a deadlock rather than for what it is.
+    //   - a tile function that writes a fresh result, in its `acc` form (transpose, box3*, LU's five);
+    //   - an LU call whose result expects merges: getrf's pivot describes the values it factored, and a merge
+    //     would change them; the other four write finished tiles too.
+    static void refuse_unrunnable_calls(const DistributedProgram& p) {
+        const auto lu = [](const std::string& op) {
+            return op == "getrf" || op == "laswp" || op == "trsm_ll" || op == "trsm_ur" || op == "gemm_sub";
+        };
+        for (const MeshProcess& pr : p.processes)
+            for (std::size_t ai : pr.actions) {
+                const MeshAction& a = p.actions.at(ai);
+                if (a.kind != MeshAction::Kind::Call) continue;
+                const bool fresh_only = lu(a.op) || a.op == "transpose" || a.op.rfind("box3", 0) == 0;
+                if (a.accumulate && fresh_only)
+                    throw BehavioralError(where(pr, a) + ": " + a.op + " writes a fresh result; it does not accumulate");
+                if (lu(a.op) && a.merges)
+                    throw BehavioralError(where(pr, a) + ": " + a.op + "'s result is complete, so it expects no merges");
+            }
+    }
 
     static std::string where(const MeshProcess& pr, const MeshAction& a) {
         return pr.id.to_string() + (a.line ? ", line " + std::to_string(a.line) : std::string());
