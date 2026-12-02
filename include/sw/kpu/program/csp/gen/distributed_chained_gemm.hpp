@@ -2,7 +2,7 @@
 // ============================================================================
 // include/sw/kpu/program/csp/gen/distributed_chained_gemm.hpp
 // The P8 generator (#614; docs/plans/distributed-csp-programs.md §3.4): chained-GEMM fusion,
-// E = (A . B) . D, as attention's (Q . K^T) . V is without its softmax. A level-2 program on a DMM mesh,
+// E = (A . B) . D, as attention's (Q . K^T) . V is without its softmax. A program bound to a DMM mesh,
 // every hop one hop. T = A . B is the fused intermediate: it is computed into the compute tiles' L2 and
 // read there by the second GEMM, never drained, never stored (operand T is `temp`).
 //

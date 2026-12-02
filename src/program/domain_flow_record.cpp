@@ -53,7 +53,7 @@ void write_dflow(const DFR& rec, const std::string& dir) {
     m["machine"] = json{{"kind", "flat"}, {"l3", rec.l3}, {"banks", rec.banks}, {"place", rec.place}, {"l2", rec.l2}};
     json chans = json::array();
     for (std::size_t c = 0; c < csp::kChannels; ++c) {
-        // Only L3's capacity is declared by a level-1 program; the others are unbounded at L-B.
+        // Only L3's capacity is declared by a program bound to the flat machine; the others are unbounded at L-B.
         chans.push_back(json{{"name", kChanNames[c]},
                              {"capacity", c == static_cast<std::size_t>(csp::Chan::L3) ? json(rec.l3) : json(nullptr)}});
     }

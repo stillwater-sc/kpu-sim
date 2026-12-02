@@ -103,10 +103,10 @@ add_subdirectory(kpu-run)
 # ============================================================================
 add_subdirectory(csp-gen)
 
-# CSP program checker -- a level-2 program against its deployment (#607)
+# CSP program checker -- a program bound to a mesh against its deployment (#607)
 add_subdirectory(csp-check)
 
-# CSP coverage report -- every pattern class's level-2 program, measured (#617)
+# CSP coverage report -- every pattern class's program bound to a mesh, measured (#617)
 add_subdirectory(csp-coverage)
 
 # ============================================================================

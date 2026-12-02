@@ -3,7 +3,7 @@
 // include/sw/kpu/program/csp/gen/distributed_reduction.hpp
 // The P3 generator (#611; docs/plans/distributed-csp-programs.md §3.4): a row reduction, s = the sums
 // of X's rows, then the sums broadcast back along each mesh row, as softmax, LayerNorm and RMSNorm
-// reduce and then normalize. A level-2 program on a DMM mesh, every hop one hop.
+// reduce and then normalize. A program bound to a DMM mesh, every hop one hop.
 //
 // THE DISTRIBUTION. X is block-distributed: node (r, c) owns an a x b block. s's tile i belongs to
 // mesh row r, the row that owns X's tile row i.

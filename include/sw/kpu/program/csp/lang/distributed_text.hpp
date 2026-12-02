@@ -1,7 +1,7 @@
 #pragma once
 // ============================================================================
 // include/sw/kpu/program/csp/lang/distributed_text.hpp
-// The level-2 program's text form, `dcsp 1` (#605; docs/plans/distributed-csp-programs.md §3.2):
+// The mesh program's text form, `dcsp 1` (#605; docs/plans/distributed-csp-programs.md §3.2):
 // a reader and a printer, so a person can write a distributed program and read one a generator
 // wrote. The printer writes what the reader reads, and reading it back gives the same program.
 //

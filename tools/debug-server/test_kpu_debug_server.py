@@ -53,7 +53,7 @@ class ServerTest(unittest.TestCase):
         (root / "bare.mflow").mkdir()
         (root / "bare.mflow" / "manifest.json").write_text(json.dumps(MANIFEST))
         (root / "dram.json").write_text('[{"ph": "X", "name": "ACTIVATE", "cat": "LPDDR5_BANK"}]')
-        # kpu-run --dflow's bundles: version 6, a level-2 version 7 (both the domain-flow viewer's), and
+        # kpu-run --dflow's bundles: version 6, a mesh program's version 7 (both the domain-flow viewer's), and
         # a version it does not read.
         for name, v in (("lb.dflow", 6), ("machine.dflow", 7), ("future.dflow", 8)):
             (root / name).mkdir()
@@ -139,7 +139,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(runs["lb.dflow"]["kind"], "dflow")
         self.assertEqual(runs["lb.dflow"]["artifacts"][0]["views"],
                          [{"viewer": "domainflow", "href": "/view/domainflow/index.html?bundle=/files/lb.dflow/"}])
-        self.assertEqual(runs["machine.dflow"]["kind"], "dflow")   # level 2 (domain-flow step 2)
+        self.assertEqual(runs["machine.dflow"]["kind"], "dflow")   # a mesh program's (domain-flow step 2)
         self.assertEqual([v["viewer"] for v in runs["machine.dflow"]["artifacts"][0]["views"]], ["domainflow"])
         self.assertEqual((runs["future.dflow"]["kind"], runs["future.dflow"]["artifacts"][0]["views"]), ("dflow?", []))
 

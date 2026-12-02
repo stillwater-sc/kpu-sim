@@ -1,7 +1,7 @@
 #pragma once
 // ============================================================================
 // include/sw/kpu/cycle/system/machine_run.hpp
-// A level-2 program's MACHINE RUN (docs/plans/domain-flow-level2-and-machine-runs.md, step 1): the
+// A mesh program's MACHINE RUN (docs/plans/domain-flow-level2-and-machine-runs.md, step 1): the
 // program run on the DMM machine as run_distributed runs it (L-B as the oracle, the inputs loaded,
 // every tile the machine leaves checked against L-B's), and recorded on the way:
 //   structure   the run's structure record (machine_structure): the block tree, with the floorplan

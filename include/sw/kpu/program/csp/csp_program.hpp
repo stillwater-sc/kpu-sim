@@ -255,7 +255,7 @@ struct Action {
     // A copy the walker places in L2 as of slice 2 (an unstaged operand's Move and Feed; a result's
     // Drain, Writeback and L2Release). Every level executes these slots (docs/plans/
     // slot-credits-at-lca.md §4, steps 1-3); L-T1 on more than one compute tile sees them through
-    // unplaced() (a level-1 program places every copy in compute tile 0's L2).
+    // unplaced() (a program bound to the flat machine places every copy in compute tile 0's L2).
     bool copy = false;
     // A Call that opens its result's L2 slot (decision 1 of slot-credits-at-lca.md): a fabric
     // accumulator's first call, or a writing call. The slot is the one its result's Drain writes,
@@ -325,7 +325,7 @@ struct Process {
 };
 
 // A bounded buffer between processes. capacity = its credits, in tiles; 0 = unbounded (DRAM),
-// or a transit buffer level 1 makes no residency decision about (L2, the fabric).
+// or a transit buffer a flat-machine program makes no residency decision about (L2, the fabric).
 struct Channel {
     Chan id = Chan::Dram;
     std::string name;
@@ -382,7 +382,7 @@ class CspProgram {
 public:
     std::string name;
     TileProgram source;                 // its L0 trace (operands, ops, values)
-    std::vector<Process> processes;     // level 1: dma, bm, str, cf
+    std::vector<Process> processes;     // the flat machine: dma, bm, str, cf
     std::vector<Channel> channels;      // indexed by Chan
     std::vector<Action> actions;        // every action, in program order
     std::vector<Residency> residencies;

@@ -133,7 +133,7 @@ enum class PortKind { Input, Output };
 // Where a residency lives in L3 (ADR 0004 §5): the module, the tile-sized slot within it, and the
 // slot's bank. The walker allocates it (csp/lang/place.hpp); every level executes it.
 struct L3Address {
-    std::uint32_t l3_tile = 0;          // the L3 module (always 0 at level 1; level 2's owner)
+    std::uint32_t l3_tile = 0;          // the L3 module (always 0 on the flat machine; a mesh program's owner)
     std::uint32_t slot = 0;             // the tile-sized buffer within the module
     std::uint32_t bank = 0;             // slot % banks (interleaved; plan Q4)
 
@@ -150,7 +150,7 @@ inline bool operator==(const L3Address& a, const L3Address& b) {
 // compute tile whose L2 it is, and the tile-sized slot within it. The walker allocates it when a
 // `stage` block opens; every level executes it, as it does an L3Address.
 struct L2Address {
-    std::uint32_t cf = 0;               // the compute tile (always 0 at level 1)
+    std::uint32_t cf = 0;               // the compute tile (always 0 on the flat machine)
     std::uint32_t slot = 0;             // the tile-sized buffer within its L2
 
     std::string to_string() const { return "l2[" + std::to_string(cf) + "]:" + std::to_string(slot); }

@@ -2,8 +2,8 @@
 // ============================================================================
 // include/sw/kpu/program/csp/gen/distributed_elementwise.hpp
 // The P6 generator (#610; docs/plans/distributed-csp-programs.md §3.4): two operands streamed aligned
-// into every compute tile, Z = X + Y -- a residual add, a gating product's operands -- as a level-2
-// program on a DMM mesh, every hop one hop.
+// into every compute tile, Z = X + Y -- a residual add, a gating product's operands -- as a program
+// bound to a DMM mesh, every hop one hop.
 //
 // THE DISTRIBUTION. X, Y and Z share one block distribution, as P1's C: node (r, c) owns an a x b
 // block of tiles. So the operands are aligned by construction, and no tile moves between nodes for

@@ -22,7 +22,7 @@ HERE = Path(__file__).resolve().parent
 CHECK = HERE / "check_run_dir.py"
 RUN_DIR = None
 COMPUTE_DIR = None
-DMM_DIR = None   # a level-2 program's machine run (#715)
+DMM_DIR = None   # a mesh program's machine run (#715)
 
 
 def run(d, *extra):
@@ -178,7 +178,7 @@ class CheckComputeRunDirSelfTest(unittest.TestCase):
 
 
 class CheckDmmRunDirSelfTest(unittest.TestCase):
-    """A level-2 program's machine run: its XUE bin, as run.json states it, is the record's (#715)."""
+    """A mesh program's machine run: its XUE bin, as run.json states it, is the record's (#715)."""
 
     def setUp(self):
         if DMM_DIR is None:

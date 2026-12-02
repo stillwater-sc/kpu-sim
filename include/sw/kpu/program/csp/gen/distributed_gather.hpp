@@ -3,7 +3,7 @@
 // include/sw/kpu/program/csp/gen/distributed_gather.hpp
 // The P4 generator (#616; docs/plans/distributed-csp-programs.md §3.4, §7 decision 2): gather and
 // scatter, as an embedding lookup gathers a table's rows by token id and a scatter writes rows back by
-// position. A level-2 program on a DMM mesh, every hop one hop.
+// position. A program bound to a DMM mesh, every hop one hop.
 //
 // THE INDICES STAY AT THE DMA. They are run-time data, so no move on the mesh depends on them: a DMA
 // engine's gather assembles tile G[i, j] from the rows of the table E that idx names, and its scatter

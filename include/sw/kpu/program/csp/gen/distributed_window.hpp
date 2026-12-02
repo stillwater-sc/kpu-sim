@@ -2,8 +2,8 @@
 // ============================================================================
 // include/sw/kpu/program/csp/gen/distributed_window.hpp
 // The P2 generator (#612; docs/plans/distributed-csp-programs.md §3.4): a sliding window -- a 3 x 3 box
-// filter, Y = the sum of each element's 3 x 3 neighbourhood, zero past X's edges -- as a level-2
-// program on a DMM mesh, every hop one hop. It is the plan's tightest case: every node uses its four
+// filter, Y = the sum of each element's 3 x 3 neighbourhood, zero past X's edges -- as a program
+// bound to a DMM mesh, every hop one hop. It is the plan's tightest case: every node uses its four
 // sends, its three feeds and its drain.
 //
 // SEPARABLE, SO NO CORNERS. The filter is two passes: H = the 3-wide sums along each row (box3h), then

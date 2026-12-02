@@ -1,8 +1,8 @@
 #pragma once
 // ============================================================================
 // include/sw/kpu/program/csp/gen/distributed_gemm.hpp
-// The P1 generator (#608; docs/plans/distributed-csp-programs.md §3.4): C = A . B as a level-2
-// program on a DMM mesh, edge-streamed and systolic, every hop one hop.
+// The P1 generator (#608; docs/plans/distributed-csp-programs.md §3.4): C = A . B as a program
+// bound to a DMM mesh, edge-streamed and systolic, every hop one hop.
 //
 // THE DISTRIBUTION. C is stationary and block-distributed: node (r, c) owns an a x b block of C's
 // tiles, rows [r*a, (r+1)*a), columns [c*b, (c+1)*b). C's tile grid must divide over the mesh.

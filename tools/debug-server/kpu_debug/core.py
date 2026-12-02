@@ -116,7 +116,7 @@ def _bundle_format(d):
 
 def _dflow_kind(d):
     """A .dflow bundle's artifact kind: "dflow" for the versions the domain-flow viewer reads (1 to
-    7, a level-2 record's included); "dflow?" for another version; None if `d` is no .dflow bundle."""
+    7, a mesh program's record included); "dflow?" for another version; None if `d` is no .dflow bundle."""
     mf = d / "manifest.json"
     if mf.is_symlink():
         return None

@@ -72,7 +72,7 @@ if(KPU_BUILD_TESTS)
     set_tests_properties(csp_gen_matmul csp_gen_lu_from_target csp_gen_refuses_small_l3
         csp_gen_refuses_misplaced_stage csp_gen_rejects_bad_option csp_gen_rejects_missing_value
         PROPERTIES LABELS "program;csp;gen;v0.9")
-    # A level-2 matmul for a mesh (#608): the P1 schedule, as dcsp text.
+    # A matmul bound to a mesh (#608): the P1 schedule, as dcsp text.
     add_test(NAME csp_gen_distributed_matmul
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:csp-gen>
