@@ -119,8 +119,8 @@ The bindings are in [05](05-binding-matmul.md) and [06](06-binding-lu.md):
 Then:
 
 1. Fix the two L-CA bugs 05 found (#734, #735), and time every streamed binding.
-2. Add the single-receipt rule to the checker (D4). The mesh L-B now runs the LU kernels, and every one of 06's
-   bindings passes D5 and D6 there; L-CA is next ([06 §6.11](06-binding-lu.md#611-next)).
+2. Done: the checker refuses an ambiguous read (D4), and the mesh L-B runs the LU kernels; every one of 06's
+   bindings passes D0–D6 there. L-CA is next ([06 §6.11](06-binding-lu.md#611-next)).
 3. Bind resident SUMMA and Cannon for real, from a chained program whose first operator leaves the operands
    in L3.
 4. An out-of-core LU, for the sizes where the distribution's balance decides.

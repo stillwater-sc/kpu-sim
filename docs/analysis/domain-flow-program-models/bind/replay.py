@@ -16,10 +16,10 @@ SEMANTICS, as distributed.hpp states them:
   - a read names its tile (push, feed, drain) and waits until its slot holds that tile; a call's operands are
     slots, read from the residency there
   - a push into a DMA engine spends one of its channel's credits; the engine's `store` returns it
-If no slot receives one tile twice, every read has exactly one residency to take, the processes are deterministic,
-and if any order completes, every order does. The replay checks that statically (a slot that receives a tile twice
-fails the program: whether it completes would depend on the interleaving), then fires any action that can run until
-none can: all done is liveness, otherwise it names each blocked process.
+If every read has one residency to take (ambiguous() below, the C++ checker's D4 rule), the processes are
+deterministic, and if any order completes, every order does. The replay checks that statically (an ambiguous program
+fails: whether it completes would depend on the interleaving), then fires any action that can run until none can:
+all done is liveness, otherwise it names each blocked process.
 
 TIMING (first order, for comparing bindings, not a substitute for L-CA): an action starts when its process is free,
 its sources are written (merged), and its slot is empty; it takes
@@ -339,36 +339,45 @@ class Replay:
 
 def ambiguous(procs):
     """Reads that could take the wrong residency, so that whether the program completes (and with which values)
-    depends on the interleaving. Two shapes:
-      - a slot receives one tile twice: a read names a tile and a slot, and either residency matches it;
-      - a call reads a slot by its slot alone, and another process also reads that slot: the call takes
-        whichever residency is there, which may be the one the other process was to read;
-      - a slot is written by more than one process: its residencies then arrive in an order the interleaving
-        picks (the format gives each slot one channel, so one sender; the C++ structure check refuses this,
-        and the replay does not run that check, so it refuses it here).
-    A call's reads of a slot that one process writes and only its own process reads are safe: the residencies
-    arrive in the writer's order, and the reader reaches a later residency only after the earlier one's reads
-    are done."""
+    depends on the interleaving. The rule is the C++ checker's (distributed_check.hpp, D4), plus one the C++
+    structure check makes:
+      - a tile received twice into one slot, which more than one process reads: by name, or by a call that reads
+        the slot by slot alone (the writer's own included), which takes any residency;
+      - a slot read by more than one process, which a call in another process than its writer reads by slot
+        alone, and which receives more than one residency: the call takes whichever residency is there;
+      - a slot written by more than one process: its residencies then arrive in an order the interleaving picks
+        (the format gives each slot one channel, so one sender; the C++ structure check refuses this, and the
+        replay does not run that check, so it refuses it here).
+    A slot has one writer. With one reader, each read takes the residency that process's own order gives it; a
+    writer reading its own slot by slot alone reads the residency it last wrote."""
     writes = defaultdict(int)
     writers = defaultdict(set)
     readers = defaultdict(set)
-    slot_only = set()
+    tile_readers = defaultdict(set)              # (slot, tile) -> the processes that read it by name
+    slot_only = defaultdict(set)                 # slot -> the processes whose calls read it by slot alone
+    residencies = defaultdict(int)
     for p, acts in procs:
         for a in acts:
             if a["kind"] in ("load", "move", "call"):
                 writes[(a["to"], a["tile"])] += 1
                 writers[a["to"]].add(p)
+                residencies[a["to"]] += 1
             if a["kind"] in ("move", "push_dma"):
                 readers[a["frm"]].add(p)
+                tile_readers[(a["frm"], a["tile"])].add(p)
             if a["kind"] in ("call", "acc"):
                 for s in a["args"]:
                     readers[s].add(p)
-                    slot_only.add(s)
-    out = [f"{t[0]}[{t[1]},{t[2]}] is written into {s[0]}[{s[1]}]:{s[2]} {n} times"
-           for (s, t), n in sorted(writes.items()) if n > 1]
-    out += [f"{s[0]}[{s[1]}]:{s[2]} is read by a call by slot alone, and by {len(readers[s])} processes: "
-            + ", ".join(sorted(readers[s])) for s in sorted(slot_only) if len(readers[s]) > 1]
-    out += [f"{s[0]}[{s[1]}]:{s[2]} is written by {len(w)} processes: " + ", ".join(sorted(w))
+                    slot_only[s].add(p)
+    name = lambda s: f"{s[0]}[{s[1]}]:{s[2]}"
+    by = lambda s, t: tile_readers[(s, t)] | slot_only[s]
+    out = [f"{name(s)} receives {t[0]}[{t[1]},{t[2]}] {n} times, and {len(by(s, t))} processes read it: "
+           + ", ".join(sorted(by(s, t)))
+           for (s, t), n in sorted(writes.items()) if n > 1 and len(by(s, t)) > 1]
+    out += [f"{name(s)} receives {residencies[s]} residencies, is read by a call by slot alone, and by "
+            f"{len(readers[s])} processes: " + ", ".join(sorted(readers[s]))
+            for s in sorted(slot_only) if len(readers[s]) > 1 and residencies[s] > 1 and slot_only[s] - writers[s]]
+    out += [f"{name(s)} is written by {len(w)} processes: " + ", ".join(sorted(w))
             for s, w in sorted(writers.items()) if len(w) > 1]
     return out
 

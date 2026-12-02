@@ -17,8 +17,21 @@
 //   D4 placement   the slots fit the deployment (L3 slots per tile, the compute tile's L2 slots when
 //                  declared); per slot, the reads its residencies declare are the reads the program
 //                  makes, across every process, a call's operand counted once per mention; so are
-//                  the merges; a held residency (reads 0) is its slot's last; and every tile read from
-//                  a slot is one some write placed there
+//                  the merges; a held residency (reads 0) is its slot's last; every tile read from
+//                  a slot is one some write placed there; and every read has one residency to take.
+//                  A read names a tile (a call, only a slot), so:
+//                    - a tile received twice into a slot is read by one process only, counting every
+//                      process whose calls read the slot by slot alone (they take any residency, the
+//                      writer's own calls included);
+//                    - a slot that a call in another process than its writer reads by slot alone, and
+//                      that another process also reads, receives one residency only.
+//                  Otherwise the interleaving decides which residency each read takes, and the program
+//                  may deadlock or compute another result, passing D5 or failing it by chance
+//                  (docs/analysis/domain-flow-program-models/06-binding-lu.md §6.4). A slot has one
+//                  writer, its channel's sender. With one reader, each read takes the residency that
+//                  process's own order gives it. A writer's call reads the residency it last wrote,
+//                  which it could write only once the one before was freed, unless another process can
+//                  take that residency first: only a copy of the same tile lets a named read do that.
 //
 // D5 (liveness) and D6 (values) are L-B's: distributed_behavioral.hpp. Structure (names, roles,
 // a channel's own slots) is validate_structure's, run first.
@@ -33,6 +46,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <algorithm>
 #include <map>
 #include <optional>
 #include <set>
@@ -191,6 +205,11 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
         bool held = false, written_after_held = false;
         std::set<std::string> placed, read;
         std::size_t writes = 0;
+        std::map<std::string, std::size_t> copies;   // per tile: the residencies that place it here
+        std::set<std::string> readers;               // the processes that read the slot
+        std::map<std::string, std::set<std::string>> tile_readers;   // per tile: the processes that read it by name
+        std::set<std::string> slot_only;             // the processes whose calls read it by its slot alone
+        std::string writer;                          // its channel's sender
     };
     std::map<SlotRef, Demand> slots;
     // Writes, in each writing process's own order (a slot has one writer: its channel's sender).
@@ -202,6 +221,8 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
                 if (s.held) s.written_after_held = true;
                 ++s.writes;
                 s.placed.insert(a.tile.to_string());
+                ++s.copies[a.tile.to_string()];
+                s.writer = pr.id.to_string();
                 if (a.reads == 0) s.held = true;
                 else s.declared += a.reads;
                 s.merges_declared += a.merges;
@@ -211,8 +232,15 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
                 Demand& s = slots[*a.from];
                 ++s.made;
                 s.read.insert(a.tile.to_string());
+                s.readers.insert(pr.id.to_string());
+                s.tile_readers[a.tile.to_string()].insert(pr.id.to_string());
             }
-            for (const SlotRef& r : a.args) ++slots[r].made;
+            for (const SlotRef& r : a.args) {
+                Demand& s = slots[r];
+                ++s.made;
+                s.readers.insert(pr.id.to_string());
+                s.slot_only.insert(pr.id.to_string());
+            }
         }
     for (const auto& [at, s] : slots) {
         const std::string w = "slot " + at.to_string();
@@ -235,6 +263,29 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
                            std::to_string(s.merges_made));
         for (const std::string& t : s.read)
             if (!s.placed.count(t)) fail("D4", w + ": " + t + " is read from it, but no write places " + t + " there");
+        const auto list = [](const std::set<std::string>& ps) {
+            std::string who;
+            for (const std::string& r : ps) who += (who.empty() ? "" : ", ") + r;
+            return who;
+        };
+        for (const auto& [t, n] : s.copies) {
+            if (n < 2) continue;
+            // Its readers: by name, and every call that reads the slot by slot alone, which takes any residency.
+            std::set<std::string> by = s.slot_only;
+            if (const auto it = s.tile_readers.find(t); it != s.tile_readers.end()) by.insert(it->second.begin(), it->second.end());
+            if (by.size() > 1)
+                fail("D4", w + " receives " + t + " " + std::to_string(n) + " times, and " + std::to_string(by.size()) +
+                               " processes read it (" + list(by) + "): which copy each read takes depends on the interleaving");
+        }
+        if (s.readers.size() > 1) {
+            const std::string who = list(s.readers);
+            const bool foreign = std::any_of(s.slot_only.begin(), s.slot_only.end(),
+                                             [&](const std::string& r) { return r != s.writer; });
+            if (foreign && s.writes > 1)
+                fail("D4", w + " receives " + std::to_string(s.writes) + " residencies, is read by a call by its slot alone, and by " +
+                               std::to_string(s.readers.size()) + " processes (" + who +
+                               "): which residency the call takes depends on the interleaving");
+        }
     }
     return out;
 }
