@@ -122,7 +122,7 @@ RunDirectory write_machine_run(const DistributedProgram& p, const DeploymentSpec
      - `.dflow` 7's value tables (`dflow-v7-level2.md` §2.7);
      - `behavioral_dflow` (`program/csp/distributed_record.hpp`), L-B's record of a run, through a
        per-action observer on `DistributedBehavioral`;
-     - `Level2Builder`, the steps and tiles L-B's and L-CA's records share (`machine_dflow` builds on it);
+     - `MeshRecordBuilder`, the steps and tiles L-B's and L-CA's records share (`machine_dflow` builds on it);
      - the checker's E7;
      - `kpu-run --run-dir` writing `lb.dflow/` beside the machine run's records.
    - **The L-CA check:** `run_distributed` already compares every tile the machine leaves in L3, L2 and

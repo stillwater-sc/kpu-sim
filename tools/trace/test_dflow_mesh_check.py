@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Self-test for dflow_level2_check.py: the valid fixture passes, and each check fires on a copy broken
+"""Self-test for dflow_mesh_check.py: the valid fixture passes, and each check fires on a copy broken
 for it (exit 1), and an unreadable copy exits 2.
 
-    test_dflow_level2_check.py <fixture bundle> [<a record with values: L-B's>]
+    test_dflow_mesh_check.py <fixture bundle> [<a record with values: L-B's>]
 
 With the second, E7 (tile values) is checked on it, and on a copy broken for each of its rules.
 """
@@ -17,7 +17,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from dflow_level2_check import EVENT_KINDS  # noqa: E402
+from dflow_mesh_check import EVENT_KINDS  # noqa: E402
 
 MESH = EVENT_KINDS.index("MESH")
 CHECK = HERE / "dflow_check.py"

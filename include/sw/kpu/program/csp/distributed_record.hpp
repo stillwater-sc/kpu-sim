@@ -4,7 +4,7 @@
 // A mesh program's .dflow version 7 record, the parts every level writes alike, and L-B's own
 // record of a run (docs/plans/domain-flow-level2-and-machine-runs.md, step 3).
 //
-// Level2Builder: the program (its printed text, the record's own), its operands, the tiles (interned by
+// MeshRecordBuilder: the program (its printed text, the record's own), its operands, the tiles (interned by
 // name), and the steps (the program's actions in L-B's executed order, each with its process kind, its node
 // and its line in the printed text). A timed level (machine_dflow.hpp) adds its clocks and its events.
 //
@@ -25,7 +25,7 @@
 #include <sw/kpu/program/csp/distributed.hpp>
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
-#include <sw/kpu/program/record/dflow_level2.hpp>
+#include <sw/kpu/program/record/dflow_mesh.hpp>
 #include <sw/kpu/program/record/domain_flow_record.hpp>
 
 #include <cstdint>
@@ -36,11 +36,11 @@
 
 namespace sw::kpu::program::csp {
 
-class Level2Builder {
+class MeshRecordBuilder {
 public:
-    using R = record::DflowLevel2Record;
+    using R = record::DflowMeshRecord;
 
-    Level2Builder(const DistributedProgram& p, const std::vector<std::size_t>& executed, const std::string& level,
+    MeshRecordBuilder(const DistributedProgram& p, const std::vector<std::size_t>& executed, const std::string& level,
                   const std::string& producer) {
         r_.level = level;
         r_.producer = producer;
@@ -95,9 +95,9 @@ private:
 
 // L-B's record of a run of `p` from `inputs`, with its tile values, under `cap_bytes` (finals first; a
 // snapshot the cap refuses, and every one after it, is left out, and the record says from which step).
-inline record::DflowLevel2Record behavioral_dflow(const DistributedProgram& p, const TileProgram& inputs,
+inline record::DflowMeshRecord behavioral_dflow(const DistributedProgram& p, const TileProgram& inputs,
                                                   const std::string& producer, std::uint64_t cap_bytes = 64ull << 20) {
-    using R = record::DflowLevel2Record;
+    using R = record::DflowMeshRecord;
     struct Left {
         std::uint64_t step;
         TileCoord tile;
@@ -152,7 +152,7 @@ inline record::DflowLevel2Record behavioral_dflow(const DistributedProgram& p, c
         ++step;
     });
     lb.run(p, inputs);
-    Level2Builder b(p, lb.executed(), "L-B", producer);
+    MeshRecordBuilder b(p, lb.executed(), "L-B", producer);
     R& r = b.record();
     r.values = true;
     r.values_cut_at = cut_at;

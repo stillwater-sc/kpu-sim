@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-Tests for the domain-flow debugger at level 2 (docs/plans/domain-flow-level2-and-machine-runs.md
-step 2): level2.js under Node, and, given a machine run directory (machine_run_p4), the record read
+Tests for the domain-flow debugger on mesh programs (docs/plans/domain-flow-level2-and-machine-runs.md
+step 2): mesh.js under Node, and, given a machine run directory (machine_run_p4), the record read
 whole and the page on it, served by the debug server (when Playwright is installed).
 
-    python3 test_level2.py [<machine run directory> [<a version-6 .dflow bundle>]]
+    python3 test_mesh.py [<machine run directory> [<a version-6 .dflow bundle>]]
 
 Node.js is needed (put it on PATH); without it the logic tests skip.
 
@@ -22,7 +22,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-MODULE = HERE / "level2.js"
+MODULE = HERE / "mesh.js"
 RUN = None
 
 try:
@@ -30,7 +30,7 @@ try:
 except ImportError:                                   # the browser check is optional
     sync_playwright = None
 
-# Reads a bundle directory into the files level2.parse takes.
+# Reads a bundle directory into the files mesh.parse takes.
 READ = """
 const fs = require("fs"), path = require("path");
 function bundle(d) {
@@ -262,16 +262,16 @@ class RunTest(unittest.TestCase):
                 page.on("pageerror", lambda e: errors.append(str(e)))
                 page.goto(f"http://127.0.0.1:{srv.server_address[1]}/view/domainflow/index.html?bundle=/files/{run.name}/dflow/")
                 page.wait_for_timeout(1500)
-                self.assertTrue(page.is_visible("#l2view"))
-                self.assertTrue(page.is_visible("#l2die"))
+                self.assertTrue(page.is_visible("#meshview"))
+                self.assertTrue(page.is_visible("#meshdie"))
                 for s, lit in enumerate(want):
-                    page.fill("#l2scrub", str(s))
-                    page.dispatch_event("#l2scrub", "input")
-                    self.assertEqual(sorted(page.eval_on_selector_all("#l2die rect.blk.lit", "e => e.map(x => x.dataset.id)")), lit, s)
+                    page.fill("#meshscrub", str(s))
+                    page.dispatch_event("#meshscrub", "input")
+                    self.assertEqual(sorted(page.eval_on_selector_all("#meshdie rect.blk.lit", "e => e.map(x => x.dataset.id)")), lit, s)
                     if (run / "lb.dflow" / "manifest.json").is_file():   # step 3b: L-B's values beside it
-                        self.assertTrue(page.is_visible("#l2valbox"), s)
-                        self.assertTrue(page.is_visible("#l2heat"), s)
-                    hrefs = page.eval_on_selector_all("#l2ev a", "e => e.map(x => x.getAttribute('href'))")
+                        self.assertTrue(page.is_visible("#meshvalbox"), s)
+                        self.assertTrue(page.is_visible("#meshheat"), s)
+                    hrefs = page.eval_on_selector_all("#meshev a", "e => e.map(x => x.getAttribute('href'))")
                     for h in hrefs:
                         self.assertRegex(h, r"^/view/machine/index\.html\?run=" + run.name + r"&event=\d+$")
                 self.assertEqual(errors, [])
@@ -281,7 +281,7 @@ class RunTest(unittest.TestCase):
             srv.server_close()
 
 
-V6 = None   # a version-6 bundle (csp_reference.dflow), for a level-1 record after a level-2 one
+V6 = None   # a version-6 bundle (csp_reference.dflow), for a flat-machine program's record after a mesh one
 
 FETCH = """async url => {
   const get = async (n, t) => { const r = await fetch(new URL(n, url)); if (!r.ok) throw new Error(n + ' ' + r.status); return t ? r.text() : r.arrayBuffer(); };
@@ -349,13 +349,13 @@ class SequenceTest(unittest.TestCase):
 
     def test_a_record_outside_a_run_keeps_no_earlier_die_or_run(self):
         page, errors, _ = self.page("?bundle=/files/run/dflow/")
-        self.assertTrue(page.is_visible("#l2die"))
-        page.fill("#l2scrub", "0"); page.dispatch_event("#l2scrub", "input")
-        self.assertTrue(page.eval_on_selector_all("#l2ev a", "e => e.length") > 0)   # linked to the Machine view
+        self.assertTrue(page.is_visible("#meshdie"))
+        page.fill("#meshscrub", "0"); page.dispatch_event("#meshscrub", "input")
+        self.assertTrue(page.eval_on_selector_all("#meshev a", "e => e.length") > 0)   # linked to the Machine view
         self.load(page, "/files/bare.dflow/", "/files/bare.dflow/")
-        self.assertTrue(page.is_hidden("#l2die"))
-        self.assertEqual(page.inner_html("#l2die"), "")   # #705's review: nothing of the earlier die left in it
-        self.assertEqual(page.eval_on_selector_all("#l2ev a", "e => e.length"), 0)
+        self.assertTrue(page.is_hidden("#meshdie"))
+        self.assertEqual(page.inner_html("#meshdie"), "")   # #705's review: nothing of the earlier die left in it
+        self.assertEqual(page.eval_on_selector_all("#meshev a", "e => e.length"), 0)
         self.assertEqual(errors, [])
         page.close()
 
@@ -365,7 +365,7 @@ class SequenceTest(unittest.TestCase):
         self.load(page, "/files/bare.dflow/", None)
         held[0].continue_()
         page.wait_for_timeout(800)
-        self.assertTrue(page.is_hidden("#l2die"))
+        self.assertTrue(page.is_hidden("#meshdie"))
         self.assertEqual(errors, [])
         page.close()
 
@@ -373,13 +373,13 @@ class SequenceTest(unittest.TestCase):
         if not V6:
             self.skipTest("no version-6 bundle given")
         page, errors, _ = self.page("?bundle=/files/run/dflow/")
-        self.assertTrue(page.is_visible("#l2view"))
+        self.assertTrue(page.is_visible("#meshview"))
         self.load(page, "/files/lb.dflow/", "/files/lb.dflow/")
-        self.assertTrue(page.is_hidden("#l2view"))
+        self.assertTrue(page.is_hidden("#meshview"))
         self.assertTrue(page.is_visible("#viewer"))
-        # #705's review: a level-1 record's notices and chips do not describe the level-2 record after it.
+        # #705's review: a flat-machine program's record's notices and chips do not describe the mesh program's record after it.
         page.evaluate("() => { for (const id of ['cutnote', 'refusal', 'lbnote', 'lt1chip']) document.getElementById(id).hidden = false; }")
-        # And back: the level-1 viewer and its keys end when a level-2 record loads.
+        # And back: the flat-machine viewer and its keys end when a mesh program's record loads.
         self.load(page, "/files/run/dflow/", "/files/run/dflow/")
         self.assertTrue(page.is_hidden("#viewer"))
         for nid in ("cutnote", "refusal", "lbnote", "lt1chip"):
@@ -387,7 +387,7 @@ class SequenceTest(unittest.TestCase):
         pos = page.inner_text("#pos")
         page.keyboard.press("ArrowRight")
         self.assertEqual(page.inner_text("#pos"), pos)
-        self.assertEqual(page.inner_text("#l2pos"), "1")
+        self.assertEqual(page.inner_text("#meshpos"), "1")
         self.assertEqual(errors, [])
         page.close()
 
@@ -397,8 +397,8 @@ class SequenceTest(unittest.TestCase):
                       " m.tables.steps.rows = 0; m.tables.events.rows = 0; f['manifest.json'] = JSON.stringify(m);"
                       " window.DflowLoad(f, null); }", self.base + "/files/bare.dflow/")
         page.wait_for_timeout(500)
-        self.assertTrue(page.is_visible("#l2view"))
-        self.assertIn("no actions", page.inner_text("#l2kv"))
+        self.assertTrue(page.is_visible("#meshview"))
+        self.assertIn("no actions", page.inner_text("#meshkv"))
         self.assertEqual(errors, [])
         page.close()
 

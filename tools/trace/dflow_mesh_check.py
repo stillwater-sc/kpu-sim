@@ -86,7 +86,7 @@ class Unreadable(Exception):
     pass
 
 
-def is_level2(m):
+def is_mesh_record(m):
     return isinstance(m, dict) and m.get("version") == 7 and isinstance(m.get("program"), dict) \
         and m["program"].get("form") == "dcsp"
 
@@ -97,7 +97,7 @@ def load(path):
         m = json.loads((path / "manifest.json").read_text())
     except (OSError, ValueError) as e:
         raise Unreadable(f"{path}/manifest.json: {e}")
-    if not is_level2(m) or m.get("format") != "kpu-dflow":   # is_level2 checks it is an object first
+    if not is_mesh_record(m) or m.get("format") != "kpu-dflow":   # is_mesh_record checks it is an object first
         raise Unreadable(f"{path} is not a .dflow version 7 record of a mesh (dcsp) program")
     # Every manifest field the checks read has its type checked here or in check(): a malformed bundle is
     # unreadable (exit 2) or a violation (exit 1), never a traceback.

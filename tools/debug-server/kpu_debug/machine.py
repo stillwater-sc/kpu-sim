@@ -7,7 +7,7 @@ A MACHINE RUN is a run directory whose run.json names three artifacts:
     structure   the structure record (structure.json): the block tree, by `parent`
     xue         the .xue series (xue_record.hpp): each resource's counts per bin, the pyramid, and
                 (optionally) each component's state runs
-    dflow       the .dflow version 7 record (dflow_level2.hpp): the transactions, on lanes = blocks
+    dflow       the .dflow version 7 record (dflow_mesh.hpp): the transactions, on lanes = blocks
 
 THE WINDOWS
     tree()                          every block, with its subtree's run totals

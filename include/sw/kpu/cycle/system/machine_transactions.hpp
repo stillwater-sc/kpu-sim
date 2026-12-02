@@ -34,7 +34,7 @@ struct MachineTransaction {
     std::optional<std::uint64_t> tile;  // the tile it moved or made (a DMA Store's: not named; none)
     std::optional<std::uint32_t> node;  // the mesh node it ran at, when it ran at one
     Picoseconds from = 0, to = 0;
-    // What a join to the program needs (dflow_level2_from_run): a DMA's engine; a send's side, and its
+    // What a join to the program needs (dflow_mesh_from_run): a DMA's engine; a send's side, and its
     // neighbour (none: to an engine); a Streamer's or Combiner's command.
     std::optional<std::uint32_t> engine, side, to_node, command;
     // Its flow (#680): a block mover's L2 port (l2_port: a feed's 0..2, the drain's 3); a send's source

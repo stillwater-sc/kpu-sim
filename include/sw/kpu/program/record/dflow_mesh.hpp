@@ -1,7 +1,7 @@
 #pragma once
 // ============================================================================
-// include/sw/kpu/program/record/dflow_level2.hpp
-// The shared tile-flow record, version 7, for a LEVEL-2 program (docs/plans/dflow-v7-level2.md, step
+// include/sw/kpu/program/record/dflow_mesh.hpp
+// The shared tile-flow record, version 7, for a program BOUND TO A MESH (docs/plans/dflow-v7-level2.md, step
 // 1): a `dcsp 1` program's run at a timed level (L-CA first), its transactions as events on lanes
 // named by the run's structure record blocks, timed in picoseconds across the run's clocks.
 //
@@ -22,7 +22,7 @@
 //   elements.bin    the snapshots' elements, column b (u8): each in its operand's number system,
 //                   little-endian, back to back
 //
-// Version 7 only adds to version 6 (dflow-v7-level2.md §2): a level-1 record is written and read as
+// Version 7 only adds to version 6 (dflow-v7-level2.md §2): a flat-machine program's record is written and read as
 // before (domain_flow_record.hpp), and its lists are version 7's prefixes.
 //
 // SPDX-License-Identifier: MIT
@@ -36,7 +36,7 @@
 
 namespace sw::kpu::program::record {
 
-inline constexpr std::uint32_t kDflowLevel2Version = 7;
+inline constexpr std::uint32_t kDflowMeshVersion = 7;
 
 // Version 7's lists: version 6's, with the vector buffer's layer and five kinds appended (§2.2, §2.3).
 inline const std::vector<std::string>& dflow7_layers() {
@@ -53,13 +53,13 @@ inline const std::vector<std::string>& dflow7_processes() {
     static const std::vector<std::string> v = {"dma", "bm", "str", "cf"};
     return v;
 }
-// A level-2 program's action kinds, the steps' (distributed.hpp's Action2::Kind, in its order).
+// A mesh program's action kinds, the steps' (distributed.hpp's Action2::Kind, in its order).
 inline const std::vector<std::string>& dflow7_step_kinds() {
     static const std::vector<std::string> v = {"load", "push", "feed", "drain", "store", "call"};
     return v;
 }
 
-struct DflowLevel2Record {
+struct DflowMeshRecord {
     static constexpr std::uint8_t kNone8 = 0xFF;
     static constexpr std::uint32_t kNone32 = 0xFFFFFFFFu;
     static constexpr std::uint64_t kNone64 = ~std::uint64_t{0};
@@ -119,7 +119,7 @@ struct DflowLevel2Record {
 };
 
 // Write `rec` to `dir`, creating it; read one back. Throws RecordError on a malformed record or bundle.
-void write_dflow_level2(const DflowLevel2Record& rec, const std::string& dir);
-DflowLevel2Record read_dflow_level2(const std::string& dir);
+void write_dflow_mesh(const DflowMeshRecord& rec, const std::string& dir);
+DflowMeshRecord read_dflow_mesh(const std::string& dir);
 
 }  // namespace sw::kpu::program::record
