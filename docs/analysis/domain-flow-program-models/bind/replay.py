@@ -210,10 +210,12 @@ class Replay:
         if r["reads"] == 0:                          # held to the end
             return r
         r["reads"] -= 1
+        if r.get("last") is None or end >= r["last"][0]:      # the latest read to finish, whichever ran last
+            r["last"] = (end, len(self.log), "credit")
         if r["reads"] == 0:
             del self.slots[s]
-            if end >= self.free_t[s][0]:
-                self.free_t[s] = (end, len(self.log), "credit")
+            if r["last"][0] >= self.free_t[s][0]:
+                self.free_t[s] = r["last"]
         return r
 
     def put(self, s, tl, val, reads, ready, merges=0):
@@ -279,10 +281,10 @@ class Replay:
             ins = [self.slots[s] for s in a["args"]]
             waits += [r["ready"] for r in ins]
             waits.append(self.free_t[a["to"]] if k == "call" else self.slots[a["to"]]["ready"])
-            start = max(w[0] for w in waits)
-            end = start + self.cost[COST_KEY[a["op"]]]
             if a["op"] not in KERNELS:
                 raise SystemExit(f"replay: line {a['line']}: no tile function '{a['op']}'")
+            start = max(w[0] for w in waits)
+            end = start + self.cost[COST_KEY[a["op"]]]
             val = KERNELS[a["op"]](*[r["val"] for r in ins])
             for s in a["args"]:
                 self.take(s, end)
@@ -333,14 +335,37 @@ class Replay:
 
 
 def ambiguous(procs):
-    """A read names a tile and a slot. If one slot receives one tile twice, a read can take either residency, and
-    whether the program completes (and with which values) depends on the interleaving: report each such pair."""
+    """Reads that could take the wrong residency, so that whether the program completes (and with which values)
+    depends on the interleaving. Two shapes:
+      - a slot receives one tile twice: a read names a tile and a slot, and either residency matches it;
+      - a call reads a slot by its slot alone, and another process also reads that slot: the call takes
+        whichever residency is there, which may be the one the other process was to read.
+    A call's reads of a slot that only its own process reads are safe: that process reads each residency's
+    reads in its own order, so it reaches a later residency only after the earlier one's reads are done."""
     writes = defaultdict(int)
-    for _, acts in procs:
+    readers = defaultdict(set)
+    slot_only = set()
+    for p, acts in procs:
         for a in acts:
             if a["kind"] in ("load", "move", "call"):
                 writes[(a["to"], a["tile"])] += 1
-    return sorted((k, n) for k, n in writes.items() if n > 1)
+            if a["kind"] in ("move", "push_dma"):
+                readers[a["frm"]].add(p)
+            if a["kind"] in ("call", "acc"):
+                for s in a["args"]:
+                    readers[s].add(p)
+                    slot_only.add(s)
+    out = [f"{t[0]}[{t[1]},{t[2]}] is written into {s[0]}[{s[1]}]:{s[2]} {n} times"
+           for (s, t), n in sorted(writes.items()) if n > 1]
+    out += [f"{s[0]}[{s[1]}]:{s[2]} is read by a call by slot alone, and by {len(readers[s])} processes: "
+            + ", ".join(sorted(readers[s])) for s in sorted(slot_only) if len(readers[s]) > 1]
+    return out
+
+
+def missing(out, name, t):
+    """The tiles of output `name` no store wrote: a check of values must not take a zero fill for a result."""
+    want = {(name, i, j) for i in range(-(-t["rows"] // t["tr"])) for j in range(-(-t["cols"] // t["tc"]))}
+    return sorted(want - set(out))
 
 
 def assemble(out, name, t):
@@ -395,8 +420,7 @@ def main():
     twice = ambiguous(procs)
     if twice:
         ok = False
-        res["ambiguous reads"] = [f"{t[0]}[{t[1]},{t[2]}] is written into {s[0]}[{s[1]}]:{s[2]} {n} times"
-                                  for (s, t), n in twice[:8]]
+        res["ambiguous reads"] = twice[:8]
     if blocked:
         ok = False
         res["liveness"] = "BLOCKED: " + "; ".join(f"{p} at line {x['line']}" for p, x in blocked[:8])
@@ -405,7 +429,8 @@ def main():
         res["liveness"] = f"{len(left)} residencies left with reads"
     else:
         res["liveness"] = "pass"
-    res["makespan cycles"] = round(max(x[3] for x in r.log), 1) if r.log else 0.0   # empty: nothing could run
+    makespan = max(x[3] for x in r.log) if r.log else 0.0     # empty: nothing could run
+    res["makespan cycles"] = round(makespan, 1)
     if r.log and not blocked:
         res["critical path"] = r.critical_path()
     busy = defaultdict(float)
@@ -414,14 +439,24 @@ def main():
             busy[p] += e - s
     if busy:
         res["fabric busy, max node (cycles)"] = round(max(busy.values()), 1)
-        res["fabric utilisation (mean over nodes)"] = round(sum(busy.values()) / len(busy) / res["makespan cycles"], 3)
-    if a.check == "matmul" and not blocked:
+        if makespan > 0:
+            res["fabric utilisation (mean over nodes)"] = round(sum(busy.values()) / len(busy) / makespan, 3)
+    out_name = {"matmul": "C", "lu": "LU"}.get(a.check)
+    compare = not blocked
+    if out_name and compare:
+        gone = missing(r.out, out_name, tensors[out_name])
+        if gone:
+            ok = False
+            res["values"] = f"FAIL: {len(gone)} tile(s) of {out_name} never stored, e.g. " + \
+                ", ".join(f"{n}[{i},{j}]" for n, i, j in gone[:4])
+            compare = False
+    if a.check == "matmul" and compare:
         A = tensors["A"]["full"]
         B = tensors["B"]["full"]
         C = assemble(r.out, "C", tensors["C"])
         res["values"] = "pass (exact)" if np.array_equal(C, A @ B) else "FAIL"
         ok &= res["values"].startswith("pass")
-    if a.check == "lu" and not blocked:
+    if a.check == "lu" and compare:
         A = tensors["A"]["full"]
         T = tensors["A"]["tr"]
         got = assemble(r.out, "LU", tensors["LU"])
@@ -445,8 +480,9 @@ def main():
             readers = {x["frm"][1] for p, x, s, e, *_ in r.log if x["kind"] == "move" and x["verb"] == "feed" and x["tile"] == name}
             first = {}
             for p, x, s, e, *_ in r.log:
-                if x["kind"] == "move" and x["verb"] == "push" and x["tile"] == name and x["to"][1] in readers:
-                    first[x["to"][1]] = min(first.get(x["to"][1], e), e)
+                if (x["kind"] == "move" and x["verb"] in ("push", "drain") and x["tile"] == name
+                        and x["to"][0] == "l3" and x["to"][1] in readers):
+                    first[x["to"][1]] = min(first.get(x["to"][1], e), e)     # a drain: the owner's own copy
             st["A[k,k] at the last reader"] = round(max(first.values()), 1) if first else st["getrf_end"]
         res["steps"] = steps
     res["result"] = "pass" if ok else "FAIL"

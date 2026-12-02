@@ -125,7 +125,10 @@ the order the processes run in.
 
 Two fixes:
 - **The binder** never puts two residencies of one tile in one slot.
-- **The replay** fails any program in which a slot receives a tile twice, before running it.
+- **The replay** fails any program in which a slot receives a tile twice, before running it. It also fails a
+  slot that a call reads by slot alone while another process reads it too: the call takes whichever residency
+  is there. (A one-node example passes or deadlocks depending only on the order its processes are listed.)
+  A call's reads of a slot that only its own process reads are safe.
 
 With that rule, every read has one residency to take. Each process then blocks on one named event, so the
 program is deterministic: one complete execution (the emission order) means every execution completes. The
@@ -211,8 +214,9 @@ cycles. **Its critical path:**
 **The getrf columns move by exactly Nt × Δt.** Every getrf is on the critical path, and nothing overlaps it.
 The pivot search is the binding's largest lever: a 2.5x faster getrf takes 22–26% off.
 
-**The pivot's travel is not the cost.** A[k,k] reaches its last reader 48 to 64 cycles after its getrf ends:
-3 or 4 hops, at every step and size. With the pivot search confined to the diagonal tile, the pivot never
+**The pivot's travel is not the cost.** A[k,k] reaches its last reader 32 cycles after its getrf ends on the
+2x2, and 48 or 64 on the 2x4 and 4x4: the drain into L3 (16), then one hop (16) on the 2x2, or 2 or 3 hops on
+the others, at every step. With the pivot search confined to the diagonal tile, the pivot never
 leaves the row and column that need A[k,k] anyway. It rides with that tile and costs no message of its own.
 
 **A panel-wide pivot would cost far more.** This is an estimate, not a binding. ScaLAPACK's partial pivoting

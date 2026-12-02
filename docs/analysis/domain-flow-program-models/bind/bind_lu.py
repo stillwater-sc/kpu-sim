@@ -94,6 +94,10 @@ class Binder:
     def __init__(self, dist, R, C, size, tile, limits, lookahead, min_buffers, order="panel-first", defer="all"):
         self.L3, self.L2, self.MCS, self.ENGINES = limits
         self.R, self.C, self.size, self.tile = R, C, size, tile
+        if min(R, C, size, tile) <= 0:
+            sys.exit(f"bind_lu: the mesh ({R}x{C}), the size ({size}) and the tile ({tile}) must be positive")
+        if lookahead < 0:
+            sys.exit(f"bind_lu: --lookahead is a number of panels ahead, 0 or more (got {lookahead})")
         if size % tile:
             sys.exit(f"bind_lu: {size} is not a whole number of {tile}-wide tiles; the LU tile functions take square tiles")
         self.Nt = size // tile

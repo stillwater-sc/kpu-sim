@@ -109,8 +109,10 @@ The bindings are in [05](05-binding-matmul.md) and [06](06-binding-lu.md):
   every L3 slot at a 2 x 2 block of C tiles (four tiles) per node.
 - **LU:**
   - The factorization is a chain of getrfs, each on the critical path. The pivot rides with the diagonal tile
-    at the cost of 3 or 4 hops.
-  - Look-ahead helps only when the binder defers per node.
+    at the cost of 1 to 3 hops.
+  - Look-ahead must be decided per node. Deferring every node's update helps block-cyclic but slows blocked
+    by 9% on the 4x4 at 128; deferring only on the coming panel's nodes is never slower than no look-ahead
+    except on the 2x4 at 64, and is the best binding found.
   - Binding found two hazards in the format: in-place versions, and a slot receiving one tile twice. D0–D4
     pass both.
 
