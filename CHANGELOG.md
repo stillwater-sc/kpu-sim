@@ -958,10 +958,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **No program levels: a CSP program is bound to the flat machine or to a mesh** (step 1 of
-  `docs/plans/parametric-domain-flow-program.md`; #726–#730). "Level-1 program" and "level-2 program" are
-  retired. A CSP program is bound to one machine and one problem size: the flat machine (`.csp`) or a mesh
-  of nodes (`.dcsp`). Only the execution levels (L-B, L-T1, L-T2, L-CA) are levels.
+- **"Level-1" and "level-2" programs renamed: bound to the flat machine or to a mesh** (#726–#730). A CSP
+  program is bound to one machine and one problem size; only the execution levels (L-B, L-T1, L-T2, L-CA)
+  are levels. **This is a rename only:** `.csp` and `.dcsp` remain two formats, with two IRs and two
+  interpreters at each level. There must be one; the plan was rewritten for that (#732), and supersedes the
+  first version's step 1.
   - **The docs** (#726): the getting-started guide's section 1 now explains one kind of program (the
     domain-flow program, its binding, the bound CSP program) and the execution levels. The debugging
     guides, `ONBOARDING.md`, the coverage report, the tools' READMEs and the two plans that named the
