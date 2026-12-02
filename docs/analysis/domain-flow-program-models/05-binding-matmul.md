@@ -151,11 +151,11 @@ compute each one and report it before anything runs.
 Running the bound programs at L-CA hit two bugs. Both are pre-existing and reproduce with the generator's
 own programs:
 
-1. **2x2, 64/16** (P1 and SUMMA): `cycle::XueRecorder: periphery.port0->periphery.port1.cw closed 0 cycles in
+1. **2x2, 64/16** (P1 and SUMMA), #734: `cycle::XueRecorder: periphery.port0->periphery.port1.cw closed 0 cycles in
    bin 1780, its domain 1`. A periphery link stops closing cycles about 1.78 µs into the run while its clock
    domain still has edges. The time is the same at every `--bin-ps` (1000, 2000, 4000, 997), so it is not a
    bin-alignment effect. The recorder's invariant (#717) catches it and the run stops.
-2. **4x4, 128/16** (P1 from `kpu-csp-gen`, and SUMMA): `cycle::Streamer node6.st at cycle 3844: the row for B
+2. **4x4, 128/16** (P1 from `kpu-csp-gen`, and SUMMA), #735: `cycle::Streamer node6.st at cycle 3844: the row for B
    lane 4 of command 29 is not back from L2 by its load, 32 clocks after its read (the read delay)`. With a 2 x 2
    block of C tiles per node (four tiles) on the 4x4, a Streamer's L2 read does not return within the read delay it assumes.
 
@@ -164,8 +164,8 @@ L-B.**
 
 ## 5.7 Next
 
-1. Fix the two bugs, and measure L-CA time for every streamed binding above.
+1. Fix the two bugs (#734, #735), and measure L-CA time for every streamed binding above.
 2. Bind resident SUMMA and Cannon for real. This needs a way to start a run with operands in L3, or a
    chained program whose first operator leaves them there.
-3. Bind distributed LU on the 2x2 (block-cyclic, SUMMA's trailing update, the pivot as a broadcast value),
-   to size the pivot's latency and the look-ahead's slot cost, which Finding 3 says is already tight.
+3. Bind distributed LU, to size the pivot's latency and the look-ahead's slot cost, which Finding 3 says is
+   already tight. Done in [06](06-binding-lu.md).
