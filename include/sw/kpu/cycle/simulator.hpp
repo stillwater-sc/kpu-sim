@@ -207,6 +207,8 @@ public:
                 // then sees whole cycles, and the failure itself is what the run reports.
                 if (counted) {
                     d.advance();
+                    if (tracer_) tracer_->clock(clocks_[i], c, t, d.next_edge());   // the trace's clock, too
+                    last_domain_ = &d;
                     due_.push_back({i, c});
                 }
                 close_links();
