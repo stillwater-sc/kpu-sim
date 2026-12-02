@@ -958,6 +958,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **"Level-1" and "level-2" programs renamed: bound to the flat machine or to a mesh** (#726–#730). A CSP
+  program is bound to one machine and one problem size; only the execution levels (L-B, L-T1, L-T2, L-CA)
+  are levels. **This is a rename only:** `.csp` and `.dcsp` remain two formats, with two IRs and two
+  interpreters at each level. There must be one; the plan was rewritten for that (#732), and supersedes the
+  first version's step 1.
+  - **The docs** (#726): the getting-started guide's section 1 now explains one kind of program (the
+    domain-flow program, its binding, the bound CSP program) and the execution levels. The debugging
+    guides, `ONBOARDING.md`, the coverage report, the tools' READMEs and the two plans that named the
+    levels follow; those plans and ADR 0004 carry a dated terms note.
+  - **The messages** (#727): the help text of kpu-run, kpu-csp-gen and kpu-csp-check, the errors of the
+    CSP compiler, the drivers, mesh L-B and the `.dflow` v7 reader and checkers, and the domain-flow
+    debugger's labels. **The comments** (#728).
+  - **The names** (#729, #730): `DflowLevel2Record` is `DflowMeshRecord` (`record/dflow_mesh.hpp`,
+    `write_dflow_mesh`, `read_dflow_mesh`); `dflow_level2_check.py` is `dflow_mesh_check.py`; the
+    debugger's `level2.js` is `mesh.js`, and its mesh panel's `L2` / `l2*` names, which read as the L2
+    buffer, are `Mesh` / `mesh*`; the IR's `Action2`, `Channel2`, `Process2` and `Operand2` are
+    `MeshAction`, `MeshChannel`, `MeshProcess` and `MeshOperand`. CTests follow (`dflow_mesh_*`,
+    `kpu_domainflow_mesh*`). The `.dflow` v7 format is unchanged: it never named a level.
+
 - **#387 is done: every L2 slot the walker places is executed at L-T1 and L-CA** (`docs/plans/slot-credits-at-lca.md`;
   PRs #496, #523–#527). The program's `l2 = N` is now the L2 buffering depth at every level. Each slot has a state,
   and that state is checked every cycle. The records show every copy. One limit remains, filed as #528: L-CA's L2
