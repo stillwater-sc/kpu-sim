@@ -82,14 +82,14 @@ private:
 inline TileProgram distributed_inputs(const DistributedProgram& p, std::uint64_t seed = 1) {
     TileProgram t(p.name);
     std::map<std::string, Dim> bound;                          // index vector -> the fewest rows it indexes
-    for (const Action2& a : p.actions)
+    for (const MeshAction& a : p.actions)
         if (!a.rows.empty())
-            if (const Operand2* r = p.operand(a.rows)) {
+            if (const MeshOperand* r = p.operand(a.rows)) {
                 const auto [it, fresh] = bound.emplace(a.index, r->rows);
                 if (!fresh) it->second = std::min(it->second, r->rows);
             }
     std::uint64_t which = 0;
-    for (const Operand2& o : p.operands) {
+    for (const MeshOperand& o : p.operands) {
         const std::uint64_t salt = 1 + 4 * which++;           // per operand: a different phase of the pattern
         TensorOperand op(o.name, o.rows, o.cols, o.tile_rows, o.tile_cols);
         op.type = o.type;
@@ -141,7 +141,7 @@ public:
             throw BehavioralError("dcsp " + p.name + ": " + bad);
         p_ = &p;
         dram_ = values;
-        for (const Operand2& o : p.operands)
+        for (const MeshOperand& o : p.operands)
             if (!dram_.has_operand(o.name)) throw BehavioralError("dcsp " + p.name + ": no values for operand " + o.name);
         slots_.clear();
         buffers_.assign(p.channels.size(), {});
@@ -152,10 +152,10 @@ public:
             bool ran = false, left = false;
             ++sum_.rounds;
             for (std::size_t i = 0; i < p.processes.size(); ++i) {
-                const Process2& pr = p.processes[i];
+                const MeshProcess& pr = p.processes[i];
                 if (pc_[i] == pr.actions.size()) continue;
                 left = true;
-                const Action2& a = p.actions.at(pr.actions[pc_[i]]);
+                const MeshAction& a = p.actions.at(pr.actions[pc_[i]]);
                 if (wait_reason(a).empty()) {
                     execute(a, where(pr, a));
                     executed_.push_back(pr.actions[pc_[i]]);
@@ -209,14 +209,14 @@ public:
 
 private:
     std::function<void(std::size_t, const Leaves&)> observer_;
-    Leaves leaves(const Action2& a) const {
+    Leaves leaves(const MeshAction& a) const {
         const auto in = [&](const SlotRef& s) -> Leaves {
             const auto it = slots_.find(s);
             if (it == slots_.end()) return std::nullopt;
             return Left{it->second.coord, s.pool == SlotRef::Pool::L3 ? "l3" : "l2", static_cast<std::uint32_t>(s.node), s.slot,
                         it->second.value};
         };
-        if (a.kind == Action2::Kind::Store) {
+        if (a.kind == MeshAction::Kind::Store) {
             if (!a.rows.empty()) return std::nullopt;   // a scatter
             const TensorOperand& op = dram_.operand(a.tile.operand);
             return Left{a.tile, "dram", 0xFFFFFFFFu, 0xFFFFFFFFu, BehavioralInterpreter::extract_tile(op, a.tile.ti, a.tile.tj)};
@@ -245,12 +245,12 @@ private:
     std::vector<std::size_t> pc_;
     Summary sum_;
 
-    static std::string where(const Process2& pr, const Action2& a) {
+    static std::string where(const MeshProcess& pr, const MeshAction& a) {
         return pr.id.to_string() + (a.line ? ", line " + std::to_string(a.line) : std::string());
     }
 
     // Empty when `a` can run now; otherwise what it waits for.
-    std::string wait_reason(const Action2& a) const {
+    std::string wait_reason(const MeshAction& a) const {
         const auto holds = [&](const SlotRef& s, const TileCoord* t) -> std::string {
             const auto it = slots_.find(s);
             if (it == slots_.end()) return "its source " + s.to_string() + " holds nothing yet";
@@ -264,7 +264,7 @@ private:
             if (std::string w = holds(*a.from, &a.tile); !w.empty()) return w;
         for (const SlotRef& s : a.args)
             if (std::string w = holds(s, nullptr); !w.empty()) return w;
-        if (a.kind == Action2::Kind::Call && a.accumulate) {
+        if (a.kind == MeshAction::Kind::Call && a.accumulate) {
             const auto it = slots_.find(*a.to);
             if (it == slots_.end()) return "its result " + a.to->to_string() + " is not live yet";
             if (it->second.merges_left == 0) return "its result " + a.to->to_string() + " expects no more merges";
@@ -277,8 +277,8 @@ private:
                        (it->second.held ? " (held)" : " (" + std::to_string(it->second.reads_left) + " read(s) left)");
             return {};
         }
-        const Channel2& c = p_->channels.at(a.channel);
-        if (a.kind == Action2::Kind::Push) {                       // to a DMA engine's store buffer
+        const MeshChannel& c = p_->channels.at(a.channel);
+        if (a.kind == MeshAction::Kind::Push) {                       // to a DMA engine's store buffer
             if (buffers_.at(a.channel).size() >= c.credits)
                 return "channel " + c.name + "'s store buffer is full (" + std::to_string(c.credits) + ")";
             return {};
@@ -310,9 +310,9 @@ private:
         sum_.peak_live = std::max(sum_.peak_live, slots_.size());
     }
 
-    void execute(const Action2& a, const std::string& w) {
+    void execute(const MeshAction& a, const std::string& w) {
         switch (a.kind) {
-            case Action2::Kind::Load: {
+            case MeshAction::Kind::Load: {
                 const TensorOperand& op = dram_.operand(a.tile.operand);
                 if (!a.rows.empty()) {                              // a gather: the index chooses the rows
                     const TensorOperand& src = dram_.operand(a.rows);
@@ -328,16 +328,16 @@ private:
                 fill(*a.to, a.tile, BehavioralInterpreter::extract_tile(op, a.tile.ti, a.tile.tj), a.reads);
                 return;
             }
-            case Action2::Kind::Push:
-            case Action2::Kind::Feed:
-            case Action2::Kind::Drain: {
+            case MeshAction::Kind::Push:
+            case MeshAction::Kind::Feed:
+            case MeshAction::Kind::Drain: {
                 std::vector<float> v = slots_.at(*a.from).value;
                 read(*a.from, w);
                 if (a.to) fill(*a.to, a.tile, std::move(v), a.reads);
                 else buffers_.at(a.channel).push_back(Packet{a.tile, std::move(v)});
                 return;
             }
-            case Action2::Kind::Store: {
+            case MeshAction::Kind::Store: {
                 Packet pk = std::move(buffers_.at(a.channel).front());
                 buffers_.at(a.channel).pop_front();                 // its credit returns
                 if (!a.rows.empty()) {                              // a scatter: the index chooses the rows
@@ -354,7 +354,7 @@ private:
                 BehavioralInterpreter::insert_tile(dram_.operand(pk.coord.operand), pk.coord.ti, pk.coord.tj, pk.value);
                 return;
             }
-            case Action2::Kind::Call:
+            case MeshAction::Kind::Call:
                 call(a, w);
                 return;
         }
@@ -362,7 +362,7 @@ private:
 
     // The row of `rows` that row r of a gathered or scattered tile's operand maps to: index[r], which
     // DRAM holds; one outside the operand is refused, naming it.
-    Dim indexed_row(const Action2& a, Dim r, const TensorOperand& rows, const std::string& w) const {
+    Dim indexed_row(const MeshAction& a, Dim r, const TensorOperand& rows, const std::string& w) const {
         const double v = dram_.operand(a.index).value(r, 0);
         if (!(v >= 0) || v >= static_cast<double>(rows.rows) || v != static_cast<double>(static_cast<Dim>(v)))
             throw BehavioralError(w + ": " + a.index + "[" + std::to_string(r) + "] is " + std::to_string(static_cast<long long>(v)) +
@@ -385,7 +385,7 @@ private:
         return o;
     }
 
-    void call(const Action2& a, const std::string& w) {
+    void call(const MeshAction& a, const std::string& w) {
         static const std::map<std::string, std::size_t> kArity = {
             {"gemm", 2}, {"add", 2}, {"rowsum", 1}, {"sum", 1},
             {"box3h", 1}, {"box3h_w", 2}, {"box3h_e", 2}, {"box3h_we", 3},
@@ -602,9 +602,9 @@ private:
         std::vector<std::string> stuck;
         std::string msg = "dcsp " + p_->name + ": deadlock (D5), no process can run:";
         for (std::size_t i = 0; i < p_->processes.size(); ++i) {
-            const Process2& pr = p_->processes[i];
+            const MeshProcess& pr = p_->processes[i];
             if (pc_[i] == pr.actions.size()) continue;
-            const Action2& a = p_->actions.at(pr.actions[pc_[i]]);
+            const MeshAction& a = p_->actions.at(pr.actions[pc_[i]]);
             stuck.push_back(where(pr, a) + ": " + wait_reason(a));
             msg += "\n  " + stuck.back();
         }

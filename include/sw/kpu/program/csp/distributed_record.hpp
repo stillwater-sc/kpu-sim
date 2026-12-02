@@ -58,18 +58,18 @@ public:
                     line_of[p.processes[i].actions[j]] =
                         static_cast<std::uint32_t>(printed.actions[printed.processes[i].actions[j]].line);
         }
-        for (const Operand2& o : p.operands) {
+        for (const MeshOperand& o : p.operands) {
             op_at_[o.name] = static_cast<std::uint32_t>(r_.operands.size());
             r_.operands.push_back({o.name, o.type, o.io, static_cast<std::uint32_t>(o.rows), static_cast<std::uint32_t>(o.cols),
                                    static_cast<std::uint32_t>(o.tile_rows), static_cast<std::uint32_t>(o.tile_cols)});
         }
-        for (const Process2& pr : p.processes)
+        for (const MeshProcess& pr : p.processes)
             for (std::size_t ai : pr.actions) owner_[ai] = &pr;
-        const auto proc_of = [](Action2::Kind k) -> std::uint8_t {
-            return k == Action2::Kind::Load || k == Action2::Kind::Store ? 0 : k == Action2::Kind::Call ? 3 : 1;   // dma, bm, cf
+        const auto proc_of = [](MeshAction::Kind k) -> std::uint8_t {
+            return k == MeshAction::Kind::Load || k == MeshAction::Kind::Store ? 0 : k == MeshAction::Kind::Call ? 3 : 1;   // dma, bm, cf
         };
         for (std::size_t ai : executed) {
-            const Action2& a = p.actions.at(ai);
+            const MeshAction& a = p.actions.at(ai);
             step_of_[ai] = r_.steps.size();
             r_.steps.push_back({static_cast<std::uint8_t>(a.kind), proc_of(a.kind), static_cast<std::uint32_t>(owner_.at(ai)->id.node),
                                 a.tile.operand.empty() ? R::kNone32 : tile(a.tile), line_of.count(ai) ? line_of.at(ai) : 0u});
@@ -84,12 +84,12 @@ public:
         return it->second;
     }
     std::uint64_t step_of(std::size_t action) const { return step_of_.at(action); }
-    const Process2& owner(std::size_t action) const { return *owner_.at(action); }
+    const MeshProcess& owner(std::size_t action) const { return *owner_.at(action); }
 
 private:
     R r_;
     std::map<std::string, std::uint32_t> op_at_, tile_at_;
-    std::map<std::size_t, const Process2*> owner_;
+    std::map<std::size_t, const MeshProcess*> owner_;
     std::map<std::size_t, std::uint64_t> step_of_;
 };
 
@@ -110,7 +110,7 @@ inline record::DflowMeshRecord behavioral_dflow(const DistributedProgram& p, con
         return static_cast<std::uint64_t>(n) * record::dflow_element_bytes(p.operand(t.operand)->type);
     };
     const auto shape = [&](const TileCoord& t) {
-        const Operand2& o = *p.operand(t.operand);
+        const MeshOperand& o = *p.operand(t.operand);
         const Dim rows = std::min<Dim>(o.tile_rows, o.rows - t.ti * o.tile_rows);
         const Dim cols = o.is_vector ? 1 : std::min<Dim>(o.tile_cols, o.cols - t.tj * o.tile_cols);
         return std::make_pair(static_cast<std::uint32_t>(rows), static_cast<std::uint32_t>(cols));
@@ -118,7 +118,7 @@ inline record::DflowMeshRecord behavioral_dflow(const DistributedProgram& p, con
     // The finals' budget, reserved before the run: every operand tile but a temp one is recorded, so the
     // steps' snapshots get what is left, and stop at the first the cap refuses (none is held past it).
     std::uint64_t finals = 0;
-    for (const Operand2& o : p.operands) {
+    for (const MeshOperand& o : p.operands) {
         if (o.io == "temp") continue;
         for (Dim ti = 0; ti < o.tile_grid_rows(); ++ti)
             for (Dim tj = 0; tj < o.tile_grid_cols(); ++tj) {
@@ -173,7 +173,7 @@ inline record::DflowMeshRecord behavioral_dflow(const DistributedProgram& p, con
     };
     // Finals first: every operand tile, in DRAM at the end (a temp operand lives only in the nodes: none).
     const std::uint8_t dram = 0;
-    for (const Operand2& o : p.operands) {
+    for (const MeshOperand& o : p.operands) {
         if (o.io == "temp") continue;
         for (Dim ti = 0; ti < o.tile_grid_rows(); ++ti)
             for (Dim tj = 0; tj < o.tile_grid_cols(); ++tj) {

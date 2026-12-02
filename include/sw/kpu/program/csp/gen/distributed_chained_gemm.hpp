@@ -81,11 +81,11 @@ inline DistributedProgram generate_distributed_chained_gemm(const DistributedCha
     p.name = g.name;
     p.rows = R;
     p.cols = C;
-    p.operands = {Operand2{"A", false, g.m, g.k, g.tile, g.tile, g.type, "in"},
-                  Operand2{"B", false, g.k, g.n, g.tile, g.tile, g.type, "in"},
-                  Operand2{"D", false, g.n, g.p, g.tile, g.tile, g.type, "in"},
-                  Operand2{"T", false, g.m, g.n, g.tile, g.tile, g.type, "temp"},
-                  Operand2{"E", false, g.m, g.p, g.tile, g.tile, g.type, "out"}};
+    p.operands = {MeshOperand{"A", false, g.m, g.k, g.tile, g.tile, g.type, "in"},
+                  MeshOperand{"B", false, g.k, g.n, g.tile, g.tile, g.type, "in"},
+                  MeshOperand{"D", false, g.n, g.p, g.tile, g.tile, g.type, "in"},
+                  MeshOperand{"T", false, g.m, g.n, g.tile, g.tile, g.type, "temp"},
+                  MeshOperand{"E", false, g.m, g.p, g.tile, g.tile, g.type, "out"}};
     const auto node = [&](Dim r, Dim c) { return L->node(r, c); };
     const auto L3s = [](Dim t, std::uint32_t s) { return SlotRef{SlotRef::Pool::L3, t, s}; };
     const auto L2s = [](Dim t, std::uint32_t s) { return SlotRef{SlotRef::Pool::L2, t, s}; };
@@ -95,15 +95,15 @@ inline DistributedProgram generate_distributed_chained_gemm(const DistributedCha
         return v;
     };
     std::map<std::string, std::size_t> proc;
-    const auto act = [&](const ProcessId& id, Action2 x) {
+    const auto act = [&](const ProcessId& id, MeshAction x) {
         const auto [it, fresh] = proc.emplace(id.to_string(), p.processes.size());
-        if (fresh) p.processes.push_back(Process2{id, {}});
+        if (fresh) p.processes.push_back(MeshProcess{id, {}});
         p.processes[it->second].actions.push_back(p.actions.size());
         p.actions.push_back(std::move(x));
     };
-    const auto channel = [&](const std::string& name, const ProcessId& from, Channel2::To to, Dim t, Dim mc, Dim e,
+    const auto channel = [&](const std::string& name, const ProcessId& from, MeshChannel::To to, Dim t, Dim mc, Dim e,
                              std::vector<std::uint32_t> slots, std::uint32_t credits) {
-        p.channels.push_back(Channel2{name, from, to, t, mc, e, std::move(slots), credits});
+        p.channels.push_back(MeshChannel{name, from, to, t, mc, e, std::move(slots), credits});
         return p.channels.size() - 1;
     };
     const auto mover = [](Role r, Dim t) { return ProcessId{r, t, 0, 0}; };
@@ -129,14 +129,14 @@ inline DistributedProgram generate_distributed_chained_gemm(const DistributedCha
                 std::vector<std::uint32_t> slots;
                 if (c == 0) slots = pool(A0, pa);
                 if (r == 0) for (std::uint32_t s : pool(B0, pb)) slots.push_back(s);
-                const std::size_t ch = channel("in" + sfx, engine_of.at(t), Channel2::To::L3, t, 0, 0, slots, 0);
+                const std::size_t ch = channel("in" + sfx, engine_of.at(t), MeshChannel::To::L3, t, 0, 0, slots, 0);
                 if (c == 0) a_in[t] = ch;
                 if (r == 0) b_in[t] = ch;
             }
             if (c > 0) a_in[t] = channel("a" + std::to_string(node(r, c - 1)) + "to" + sfx, mover(Role::SendE, node(r, c - 1)),
-                                         Channel2::To::L3, t, 0, 0, pool(A0, pa), 0);
+                                         MeshChannel::To::L3, t, 0, 0, pool(A0, pa), 0);
             if (r > 0) b_in[t] = channel("b" + std::to_string(node(r - 1, c)) + "to" + sfx, mover(Role::SendS, node(r - 1, c)),
-                                         Channel2::To::L3, t, 0, 0, pool(B0, pb), 0);
+                                         MeshChannel::To::L3, t, 0, 0, pool(B0, pb), 0);
         }
     // Column c's south flow, in its order: B[k, c*b + jj] (k, then jj), then D[c*b + jj, q] (q, then jj).
     const auto column_flow = [&](Dim c) {
@@ -158,8 +158,8 @@ inline DistributedProgram generate_distributed_chained_gemm(const DistributedCha
             // Loads at the edge: k outer, this k's A tiles then its B tiles (P1's order); then D.
             if (r == 0 || c == 0) {
                 const auto load = [&](const TileCoord& tile, std::uint32_t slot, std::uint32_t reads, std::size_t ch) {
-                    Action2 x;
-                    x.kind = Action2::Kind::Load;
+                    MeshAction x;
+                    x.kind = MeshAction::Kind::Load;
                     x.tile = tile;
                     x.to = L3s(t, slot);
                     x.reads = reads;
@@ -183,8 +183,8 @@ inline DistributedProgram generate_distributed_chained_gemm(const DistributedCha
                 for (Dim k = 0; k < Kt; ++k)
                     for (Dim ii = 0; ii < a; ++ii) {
                         const std::uint32_t s = A0 + (k * a + ii) % pa;
-                        Action2 x;
-                        x.kind = Action2::Kind::Push;
+                        MeshAction x;
+                        x.kind = MeshAction::Kind::Push;
                         x.tile = TileCoord{"A", r * a + ii, k};
                         x.from = L3s(t, s);
                         x.to = L3s(to, s);
@@ -198,8 +198,8 @@ inline DistributedProgram generate_distributed_chained_gemm(const DistributedCha
                 const std::uint32_t reads = 1 + (r + 2 < R ? 1 : 0);
                 for (std::size_t n = 0; n < south_flow.size(); ++n) {
                     const std::uint32_t s = B0 + static_cast<std::uint32_t>(n % pb);
-                    Action2 x;
-                    x.kind = Action2::Kind::Push;
+                    MeshAction x;
+                    x.kind = MeshAction::Kind::Push;
                     x.tile = south_flow[n];
                     x.from = L3s(t, s);
                     x.to = L3s(to, s);
@@ -209,15 +209,15 @@ inline DistributedProgram generate_distributed_chained_gemm(const DistributedCha
                 }
             }
             // The compute tile's channels: its feeds, its results (T and E's partials), its drain.
-            const std::size_t fa = channel("fa" + sfx, mover(Role::FeedA, t), Channel2::To::L2, t, 0, 0, pool(A2, a), 0);
-            const std::size_t fb = channel("fb" + sfx, mover(Role::FeedB, t), Channel2::To::L2, t, 0, 0, pool(B2, b), 0);
-            const std::size_t cc = channel("cc" + sfx, ProcessId{Role::Compute, t, 0, 0}, Channel2::To::L2, t, 0, 0,
+            const std::size_t fa = channel("fa" + sfx, mover(Role::FeedA, t), MeshChannel::To::L2, t, 0, 0, pool(A2, a), 0);
+            const std::size_t fb = channel("fb" + sfx, mover(Role::FeedB, t), MeshChannel::To::L2, t, 0, 0, pool(B2, b), 0);
+            const std::size_t cc = channel("cc" + sfx, ProcessId{Role::Compute, t, 0, 0}, MeshChannel::To::L2, t, 0, 0,
                                            pool(T2, a * b + a), 0);
-            const std::size_t dc = channel("dc" + sfx, mover(Role::Drain, t), Channel2::To::L3, t, 0, 0, pool(P0, pp), 0);
-            const std::size_t fx = east ? channel("fx" + sfx, mover(Role::FeedX, t), Channel2::To::L2, t, 0, 0, pool(In2, 1), 0) : kNoChannel;
+            const std::size_t dc = channel("dc" + sfx, mover(Role::Drain, t), MeshChannel::To::L3, t, 0, 0, pool(P0, pp), 0);
+            const std::size_t fx = east ? channel("fx" + sfx, mover(Role::FeedX, t), MeshChannel::To::L2, t, 0, 0, pool(In2, 1), 0) : kNoChannel;
             const auto feed_b = [&](std::size_t n) {
-                Action2 x;
-                x.kind = Action2::Kind::Feed;
+                MeshAction x;
+                x.kind = MeshAction::Kind::Feed;
                 x.tile = south_flow[n];
                 x.from = L3s(t, B0 + static_cast<std::uint32_t>(n % pb));
                 x.to = L2s(t, B2 + static_cast<std::uint32_t>(n % b));
@@ -227,8 +227,8 @@ inline DistributedProgram generate_distributed_chained_gemm(const DistributedCha
             };
             const auto call = [&](const char* op, std::vector<SlotRef> args, std::uint32_t to, const TileCoord* fresh, std::uint32_t merges,
                                   std::uint32_t reads) {
-                Action2 x;
-                x.kind = Action2::Kind::Call;
+                MeshAction x;
+                x.kind = MeshAction::Kind::Call;
                 x.op = op;
                 x.args = std::move(args);
                 x.to = L2s(t, to);
@@ -245,8 +245,8 @@ inline DistributedProgram generate_distributed_chained_gemm(const DistributedCha
             // The first GEMM: T accumulates over k, then stays, read by E's Pt tile columns.
             for (Dim k = 0; k < Kt; ++k) {
                 for (Dim ii = 0; ii < a; ++ii) {
-                    Action2 x;
-                    x.kind = Action2::Kind::Feed;
+                    MeshAction x;
+                    x.kind = MeshAction::Kind::Feed;
                     x.tile = TileCoord{"A", r * a + ii, k};
                     x.from = L3s(t, A0 + (k * a + ii) % pa);
                     x.to = L2s(t, A2 + ii);
@@ -262,7 +262,7 @@ inline DistributedProgram generate_distributed_chained_gemm(const DistributedCha
                     }
             }
             // The second GEMM, q outer: this node's partial of E[i, q], the east's merged in, west it goes.
-            const std::size_t st = c == 0 ? channel("st" + sfx, mover(Role::SendW, t), Channel2::To::Dma, 0, engine_of.at(t).mc,
+            const std::size_t st = c == 0 ? channel("st" + sfx, mover(Role::SendW, t), MeshChannel::To::Dma, 0, engine_of.at(t).mc,
                                                     engine_of.at(t).engine, {}, 2)
                                           : kNoChannel;
             for (Dim q = 0; q < Pt; ++q) {
@@ -278,8 +278,8 @@ inline DistributedProgram generate_distributed_chained_gemm(const DistributedCha
                     const TileCoord E{"E", r * a + ii, q};
                     const std::uint32_t n = static_cast<std::uint32_t>(q * a + ii);
                     if (east) {
-                        Action2 f;
-                        f.kind = Action2::Kind::Feed;
+                        MeshAction f;
+                        f.kind = MeshAction::Kind::Feed;
                         f.tile = E;
                         f.from = L3s(t, E0 + n % pe);
                         f.to = L2s(t, In2);
@@ -288,16 +288,16 @@ inline DistributedProgram generate_distributed_chained_gemm(const DistributedCha
                         act(mover(Role::FeedX, t), f);
                         call("sum", {L2s(t, In2)}, Q2 + ii, nullptr, 0, 0);
                     }
-                    Action2 dr;
-                    dr.kind = Action2::Kind::Drain;
+                    MeshAction dr;
+                    dr.kind = MeshAction::Kind::Drain;
                     dr.tile = E;
                     dr.from = L2s(t, Q2 + ii);
                     dr.to = L3s(t, P0 + n % pp);
                     dr.reads = 1;
                     dr.channel = dc;
                     act(mover(Role::Drain, t), dr);
-                    Action2 w;
-                    w.kind = Action2::Kind::Push;
+                    MeshAction w;
+                    w.kind = MeshAction::Kind::Push;
                     w.tile = E;
                     w.from = L3s(t, P0 + n % pp);
                     if (c > 0) {
@@ -309,8 +309,8 @@ inline DistributedProgram generate_distributed_chained_gemm(const DistributedCha
                     }
                     act(mover(Role::SendW, t), w);
                     if (c == 0) {
-                        Action2 s;
-                        s.kind = Action2::Kind::Store;
+                        MeshAction s;
+                        s.kind = MeshAction::Kind::Store;
                         s.tile = E;
                         s.channel = st;
                         act(engine_of.at(t), s);
@@ -322,9 +322,9 @@ inline DistributedProgram generate_distributed_chained_gemm(const DistributedCha
     for (Dim r = 0; r < R; ++r)
         for (Dim c = 0; c + 1 < C; ++c) {
             const Dim to = node(r, c), from = node(r, c + 1);
-            const std::size_t ch = channel("e" + std::to_string(from) + "to" + std::to_string(to), mover(Role::SendW, from), Channel2::To::L3,
+            const std::size_t ch = channel("e" + std::to_string(from) + "to" + std::to_string(to), mover(Role::SendW, from), MeshChannel::To::L3,
                                            to, 0, 0, pool(E0, pe), 0);
-            for (const Process2& pr : p.processes)
+            for (const MeshProcess& pr : p.processes)
                 if (pr.id == mover(Role::SendW, from))
                     for (std::size_t ai : pr.actions) p.actions[ai].channel = ch;
         }

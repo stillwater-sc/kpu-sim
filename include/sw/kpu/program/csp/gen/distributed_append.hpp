@@ -79,9 +79,9 @@ inline DistributedProgram generate_distributed_append(const DistributedAppend& g
     p.name = g.name;
     p.rows = R;
     p.cols = C;
-    p.operands = {Operand2{"X", false, H * T, g.steps * T, T, T, g.type, "in"},
-                  Operand2{"K", false, H * T, positions * T, T, T, g.type, "inout"},
-                  Operand2{"O", false, H * T, g.steps * T, T, T, g.type, "out"}};
+    p.operands = {MeshOperand{"X", false, H * T, g.steps * T, T, T, g.type, "in"},
+                  MeshOperand{"K", false, H * T, positions * T, T, T, g.type, "inout"},
+                  MeshOperand{"O", false, H * T, g.steps * T, T, T, g.type, "out"}};
     const auto node = [&](Dim r, Dim c) { return L->node(r, c); };
     const auto L3s = [](Dim t, std::uint32_t s) { return SlotRef{SlotRef::Pool::L3, t, s}; };
     const auto L2s = [](Dim t, std::uint32_t s) { return SlotRef{SlotRef::Pool::L2, t, s}; };
@@ -91,15 +91,15 @@ inline DistributedProgram generate_distributed_append(const DistributedAppend& g
         return v;
     };
     std::map<std::string, std::size_t> proc;
-    const auto act = [&](const ProcessId& id, Action2 x) {
+    const auto act = [&](const ProcessId& id, MeshAction x) {
         const auto [it, fresh] = proc.emplace(id.to_string(), p.processes.size());
-        if (fresh) p.processes.push_back(Process2{id, {}});
+        if (fresh) p.processes.push_back(MeshProcess{id, {}});
         p.processes[it->second].actions.push_back(p.actions.size());
         p.actions.push_back(std::move(x));
     };
-    const auto channel = [&](const std::string& name, const ProcessId& from, Channel2::To to, Dim t, Dim mc, Dim e,
+    const auto channel = [&](const std::string& name, const ProcessId& from, MeshChannel::To to, Dim t, Dim mc, Dim e,
                              std::vector<std::uint32_t> slots, std::uint32_t credits) {
-        p.channels.push_back(Channel2{name, from, to, t, mc, e, std::move(slots), credits});
+        p.channels.push_back(MeshChannel{name, from, to, t, mc, e, std::move(slots), credits});
         return p.channels.size() - 1;
     };
     const auto mover = [](Role r, Dim t) { return ProcessId{r, t, 0, 0}; };
@@ -114,9 +114,9 @@ inline DistributedProgram generate_distributed_append(const DistributedAppend& g
     std::vector<std::size_t> fa(H), cc(H), dc(H);
     for (Dim t = 0; t < H; ++t) {
         const std::string sfx = std::to_string(t);
-        fa[t] = channel("fa" + sfx, mover(Role::FeedA, t), Channel2::To::L2, t, 0, 0, pool(F2, 2), 0);
-        cc[t] = channel("cc" + sfx, ProcessId{Role::Compute, t, 0, 0}, Channel2::To::L2, t, 0, 0, {K2, O2}, 0);
-        dc[t] = channel("dc" + sfx, mover(Role::Drain, t), Channel2::To::L3, t, 0, 0, pool(D0, pd), 0);
+        fa[t] = channel("fa" + sfx, mover(Role::FeedA, t), MeshChannel::To::L2, t, 0, 0, pool(F2, 2), 0);
+        cc[t] = channel("cc" + sfx, ProcessId{Role::Compute, t, 0, 0}, MeshChannel::To::L2, t, 0, 0, {K2, O2}, 0);
+        dc[t] = channel("dc" + sfx, mover(Role::Drain, t), MeshChannel::To::L3, t, 0, 0, pool(D0, pd), 0);
     }
     for (Dim c = 0; c < C; ++c) {
         const ProcessId engine{Role::Dma, 0, c % mcs, c / mcs};
@@ -125,12 +125,12 @@ inline DistributedProgram generate_distributed_append(const DistributedAppend& g
         std::vector<std::size_t> in(R), north(R);
         for (Dim r = 0; r < R; ++r) {
             const Dim t = node(r, c);
-            in[r] = r == 0 ? channel("in" + std::to_string(t), engine, Channel2::To::L3, t, 0, 0, pool(I0, pi), 0)
+            in[r] = r == 0 ? channel("in" + std::to_string(t), engine, MeshChannel::To::L3, t, 0, 0, pool(I0, pi), 0)
                            : channel("s" + std::to_string(node(r - 1, c)) + "to" + std::to_string(t), mover(Role::SendS, node(r - 1, c)),
-                                     Channel2::To::L3, t, 0, 0, pool(I0, pi), 0);
-            north[r] = r == 0 ? channel("st" + std::to_string(t), mover(Role::SendN, t), Channel2::To::Dma, 0, engine.mc, engine.engine, {}, 2)
+                                     MeshChannel::To::L3, t, 0, 0, pool(I0, pi), 0);
+            north[r] = r == 0 ? channel("st" + std::to_string(t), mover(Role::SendN, t), MeshChannel::To::Dma, 0, engine.mc, engine.engine, {}, 2)
                               : channel("n" + std::to_string(t) + "to" + std::to_string(node(r - 1, c)), mover(Role::SendN, t),
-                                        Channel2::To::L3, node(r - 1, c), 0, 0, pool(N0, pn), 0);
+                                        MeshChannel::To::L3, node(r - 1, c), 0, 0, pool(N0, pn), 0);
         }
         // Per row, how many tiles each of its pools has taken: the slot of the next is that count mod the pool.
         std::vector<std::uint32_t> got(R, 0), sent(R, 0), fed(R, 0), drained(R, 0), arrived(R, 0), forwarded(R, 0);
@@ -139,16 +139,16 @@ inline DistributedProgram generate_distributed_append(const DistributedAppend& g
             for (Dim r = 0; r < R; ++r) {
                 const Dim h = node(r, c);
                 for (const TileCoord& tile : step_in(h, s)) {
-                    Action2 x;
-                    x.kind = Action2::Kind::Load;
+                    MeshAction x;
+                    x.kind = MeshAction::Kind::Load;
                     x.tile = tile;
                     x.to = L3s(node(0, c), I0 + got[0]++ % pi);
                     x.reads = 1;
                     x.channel = in[0];
                     act(engine, x);
                     for (Dim at = 0; at < r; ++at) {          // south, one hop at a time
-                        Action2 f;
-                        f.kind = Action2::Kind::Push;
+                        MeshAction f;
+                        f.kind = MeshAction::Kind::Push;
                         f.tile = tile;
                         f.from = L3s(node(at, c), I0 + sent[at]++ % pi);
                         f.to = L3s(node(at + 1, c), I0 + got[at + 1]++ % pi);
@@ -156,8 +156,8 @@ inline DistributedProgram generate_distributed_append(const DistributedAppend& g
                         f.channel = in[at + 1];
                         act(mover(Role::SendS, node(at, c)), f);
                     }
-                    Action2 fd;                                // home: into the compute tile
-                    fd.kind = Action2::Kind::Feed;
+                    MeshAction fd;                                // home: into the compute tile
+                    fd.kind = MeshAction::Kind::Feed;
                     fd.tile = tile;
                     fd.from = L3s(h, I0 + sent[r]++ % pi);
                     fd.to = L2s(h, F2 + fed[r]++ % 2);
@@ -174,8 +174,8 @@ inline DistributedProgram generate_distributed_append(const DistributedAppend& g
                 const std::uint32_t first = fed[r] - static_cast<std::uint32_t>(g.window);   // this step's X
                 const auto call = [&](const SlotRef& arg, std::uint32_t to, const TileCoord* fresh, std::uint32_t merges,
                                       std::uint32_t reads) {
-                    Action2 x;
-                    x.kind = Action2::Kind::Call;
+                    MeshAction x;
+                    x.kind = MeshAction::Kind::Call;
                     x.op = "sum";
                     x.args = {arg};
                     x.to = L2s(h, to);
@@ -194,8 +194,8 @@ inline DistributedProgram generate_distributed_append(const DistributedAppend& g
                 for (Dim w = 1; w < g.window; ++w) call(L2s(h, F2 + (first + static_cast<std::uint32_t>(w)) % 2), O2, nullptr, 0, 0);
                 mine[r] = drained[r];
                 for (const auto& [tile, from] : {std::pair{Kn, K2}, std::pair{O, O2}}) {
-                    Action2 dr;
-                    dr.kind = Action2::Kind::Drain;
+                    MeshAction dr;
+                    dr.kind = MeshAction::Kind::Drain;
                     dr.tile = tile;
                     dr.from = L2s(h, from);
                     dr.to = L3s(h, D0 + drained[r]++ % pd);
@@ -214,8 +214,8 @@ inline DistributedProgram generate_distributed_append(const DistributedAppend& g
                     flow.push_back(TileCoord{"O", node(rr, c), s});
                 }
                 for (std::size_t i = 0; i < flow.size(); ++i) {
-                    Action2 x;
-                    x.kind = Action2::Kind::Push;
+                    MeshAction x;
+                    x.kind = MeshAction::Kind::Push;
                     x.tile = flow[i];
                     x.from = i < 2 ? L3s(h, D0 + (mine[r] + static_cast<std::uint32_t>(i)) % pd) : L3s(h, N0 + forwarded[r]++ % pn);
                     if (r > 0) {
@@ -225,8 +225,8 @@ inline DistributedProgram generate_distributed_append(const DistributedAppend& g
                     x.channel = north[r];
                     act(mover(Role::SendN, h), x);
                     if (r == 0) {
-                        Action2 st;
-                        st.kind = Action2::Kind::Store;
+                        MeshAction st;
+                        st.kind = MeshAction::Kind::Store;
                         st.tile = flow[i];
                         st.channel = north[0];
                         act(engine, st);

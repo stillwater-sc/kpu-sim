@@ -78,7 +78,7 @@ inline DistributedProgram generate_distributed_transpose(const DistributedTransp
     p.name = g.name;
     p.rows = R;
     p.cols = C;
-    p.operands = {Operand2{"X", false, g.m, g.n, tr, tc, g.type, "in"}, Operand2{"Y", false, g.n, g.m, tc, tr, g.type, "out"}};
+    p.operands = {MeshOperand{"X", false, g.m, g.n, tr, tc, g.type, "in"}, MeshOperand{"Y", false, g.n, g.m, tc, tr, g.type, "out"}};
     const auto node = [&](Dim r, Dim c) { return L->node(r, c); };
     const auto engine = [&](Dim r) { return ProcessId{Role::Dma, 0, r % mcs, r / mcs}; };
 
@@ -163,7 +163,7 @@ inline DistributedProgram generate_distributed_transpose(const DistributedTransp
         const Dim t = node(r, 0);
         std::vector<std::uint32_t> slots;
         for (Dim c = 0; c < C; ++c) slots.push_back(next_slot[t]++);
-        p.channels.push_back(Channel2{"in" + std::to_string(t), engine(r), Channel2::To::L3, t, 0, 0, slots, 0});
+        p.channels.push_back(MeshChannel{"in" + std::to_string(t), engine(r), MeshChannel::To::L3, t, 0, 0, slots, 0});
         load_chan[t] = p.channels.size() - 1;
         for (Dim c = 0; c < C; ++c) slot_of[{load_chan[t], TileCoord{"X", r, c}.to_string()}] = slots[c];
     }
@@ -172,13 +172,13 @@ inline DistributedProgram generate_distributed_transpose(const DistributedTransp
         if (!chan.count(key)) {
             const ProcessId from{role(h.dir), h.from, 0, 0};
             if (h.out)
-                p.channels.push_back(Channel2{"st" + std::to_string(h.from), from, Channel2::To::Dma, 0, engine(0).mc, engine(0).engine, {}, 2});
+                p.channels.push_back(MeshChannel{"st" + std::to_string(h.from), from, MeshChannel::To::Dma, 0, engine(0).mc, engine(0).engine, {}, 2});
             else
-                p.channels.push_back(Channel2{std::string(1, platform::to_string(h.dir)[0]) + std::to_string(h.from) + "to" + std::to_string(h.to),
-                                              from, Channel2::To::L3, h.to, 0, 0, {}, 0});
+                p.channels.push_back(MeshChannel{std::string(1, platform::to_string(h.dir)[0]) + std::to_string(h.from) + "to" + std::to_string(h.to),
+                                              from, MeshChannel::To::L3, h.to, 0, 0, {}, 0});
             chan[key] = p.channels.size() - 1;
         }
-        Channel2& c = p.channels[chan[key]];
+        MeshChannel& c = p.channels[chan[key]];
         if (!h.out) {
             const std::uint32_t s = next_slot[h.to]++;
             c.slots.push_back(s);
@@ -197,9 +197,9 @@ inline DistributedProgram generate_distributed_transpose(const DistributedTransp
 
     // ---- the actions.
     std::map<std::string, std::size_t> proc;
-    const auto act = [&](const ProcessId& id, Action2 x) {
+    const auto act = [&](const ProcessId& id, MeshAction x) {
         const auto [it, fresh] = proc.emplace(id.to_string(), p.processes.size());
-        if (fresh) p.processes.push_back(Process2{id, {}});
+        if (fresh) p.processes.push_back(MeshProcess{id, {}});
         p.processes[it->second].actions.push_back(p.actions.size());
         p.actions.push_back(std::move(x));
     };
@@ -213,8 +213,8 @@ inline DistributedProgram generate_distributed_transpose(const DistributedTransp
             const TileCoord X{"X", r, c};
             const std::uint32_t s = slot_of.at({load_chan[t], X.to_string()});
             held[{t, X.to_string()}] = s;
-            Action2 x;
-            x.kind = Action2::Kind::Load;
+            MeshAction x;
+            x.kind = MeshAction::Kind::Load;
             x.tile = X;
             x.to = L3s(t, s);
             x.reads = 1;
@@ -227,8 +227,8 @@ inline DistributedProgram generate_distributed_transpose(const DistributedTransp
         const std::size_t ch = chan.at({h.from, static_cast<int>(h.dir)});
         const std::string k = h.tile.to_string();
         const std::uint32_t from = h.tile.operand == "Y" && !held.count({h.from, k}) ? drain_slot[h.from] : held.at({h.from, k});
-        Action2 x;
-        x.kind = Action2::Kind::Push;
+        MeshAction x;
+        x.kind = MeshAction::Kind::Push;
         x.tile = h.tile;
         x.from = L3s(h.from, from);
         x.channel = ch;
@@ -248,22 +248,22 @@ inline DistributedProgram generate_distributed_transpose(const DistributedTransp
             const TileCoord X{"X", r, c}, Y{"Y", c, r};
             const Dim dest = arrival.at(X.to_string()).first;
             const std::string sfx = std::to_string(dest);
-            p.channels.push_back(Channel2{"fa" + sfx, ProcessId{Role::FeedA, dest, 0, 0}, Channel2::To::L2, dest, 0, 0, {0}, 0});
+            p.channels.push_back(MeshChannel{"fa" + sfx, ProcessId{Role::FeedA, dest, 0, 0}, MeshChannel::To::L2, dest, 0, 0, {0}, 0});
             const std::size_t fa = p.channels.size() - 1;
-            p.channels.push_back(Channel2{"cc" + sfx, ProcessId{Role::Compute, dest, 0, 0}, Channel2::To::L2, dest, 0, 0, {1}, 0});
+            p.channels.push_back(MeshChannel{"cc" + sfx, ProcessId{Role::Compute, dest, 0, 0}, MeshChannel::To::L2, dest, 0, 0, {1}, 0});
             const std::size_t cc = p.channels.size() - 1;
-            p.channels.push_back(Channel2{"dc" + sfx, ProcessId{Role::Drain, dest, 0, 0}, Channel2::To::L3, dest, 0, 0, {drain_slot[dest]}, 0});
+            p.channels.push_back(MeshChannel{"dc" + sfx, ProcessId{Role::Drain, dest, 0, 0}, MeshChannel::To::L3, dest, 0, 0, {drain_slot[dest]}, 0});
             const std::size_t dc = p.channels.size() - 1;
-            Action2 f;
-            f.kind = Action2::Kind::Feed;
+            MeshAction f;
+            f.kind = MeshAction::Kind::Feed;
             f.tile = X;
             f.from = L3s(dest, held.at({dest, X.to_string()}));
             f.to = L2s(dest, 0);
             f.reads = 1;
             f.channel = fa;
             act(ProcessId{Role::FeedA, dest, 0, 0}, f);
-            Action2 k;
-            k.kind = Action2::Kind::Call;
+            MeshAction k;
+            k.kind = MeshAction::Kind::Call;
             k.op = "transpose";
             k.args = {L2s(dest, 0)};
             k.tile = Y;
@@ -271,8 +271,8 @@ inline DistributedProgram generate_distributed_transpose(const DistributedTransp
             k.reads = 1;
             k.channel = cc;
             act(ProcessId{Role::Compute, dest, 0, 0}, k);
-            Action2 dr;
-            dr.kind = Action2::Kind::Drain;
+            MeshAction dr;
+            dr.kind = MeshAction::Kind::Drain;
             dr.tile = Y;
             dr.from = L2s(dest, 1);
             dr.to = L3s(dest, drain_slot[dest]);
@@ -282,8 +282,8 @@ inline DistributedProgram generate_distributed_transpose(const DistributedTransp
         }
     for (Dim c = 0; c < C; ++c)
         for (const TileCoord& y : stored[c]) {
-            Action2 x;
-            x.kind = Action2::Kind::Store;
+            MeshAction x;
+            x.kind = MeshAction::Kind::Store;
             x.tile = y;
             x.channel = chan.at({node(0, c), static_cast<int>(platform::Edge::N)});
             act(engine(0), x);

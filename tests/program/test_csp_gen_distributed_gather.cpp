@@ -65,7 +65,7 @@ void gathers(const gen::DistributedGather& g, const char* deploy) {
     const TensorOperand& got = lb.result().operand("W");
     CHECK(std::memcmp(got.values.data(), want.values.data(), want.values.size() * sizeof(float)) == 0);
     // The mesh carries only G and Z; only the DMA engines name E and W, and only by index.
-    for (const Action2& a : p.actions) {
+    for (const MeshAction& a : p.actions) {
         CHECK(a.tile.operand != "E");
         CHECK(a.tile.operand != "W");
     }
@@ -97,15 +97,15 @@ TEST_CASE("a gather or scatter refuses an index outside its operand, at run time
 TEST_CASE("a gather's index and rows are checked against its tile's operand", "[program][csp][distributed]") {
     DistributedProgram p = gen::generate_distributed_gather({16, 16, 11, 16, 8}, device("kpu_dmm_1x1.json"));
     DistributedProgram q = p;
-    for (Operand2& o : q.operands)
+    for (MeshOperand& o : q.operands)
         if (o.name == "idx") o.type = "fp32";
     CHECK_THAT(validate_structure(q), ContainsSubstring("a gather's index idx is an int32 vector, in"));
     q = p;
-    for (Operand2& o : q.operands)
+    for (MeshOperand& o : q.operands)
         if (o.name == "E") o.cols = 8;
     CHECK_THAT(validate_structure(q), ContainsSubstring("a gather moves whole rows: E and G share their columns"));
     q = p;
-    for (Action2& a : q.actions)
-        if (a.kind == Action2::Kind::Load) a.rows.clear();     // G is temp: an ordinary load of it is refused
+    for (MeshAction& a : q.actions)
+        if (a.kind == MeshAction::Kind::Load) a.rows.clear();     // G is temp: an ordinary load of it is refused
     CHECK_THAT(validate_structure(q), ContainsSubstring("G is temp, so it never leaves the nodes"));
 }

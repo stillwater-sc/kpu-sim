@@ -85,17 +85,17 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
 
     // ---- D1 resources
     std::map<std::string, std::vector<std::string>> sends;   // process -> the channels it sends on
-    for (const Channel2& c : p.channels) sends[c.from.to_string()].push_back(c.name);
+    for (const MeshChannel& c : p.channels) sends[c.from.to_string()].push_back(c.name);
     const auto exists = [&](const ProcessId& id) {
         return id.role == Role::Dma ? id.mc < mcs && id.engine < per_mc : id.node < L->node_count();
     };
-    for (const Process2& pr : p.processes)
+    for (const MeshProcess& pr : p.processes)
         if (!exists(pr.id))
             fail("D1", pr.id.to_string() + " does not exist on device \"" + d.name + "\" (" + std::to_string(mcs) +
                            " memory controller(s), " + std::to_string(per_mc) + " DMA engine(s) each)");
-    for (const Channel2& c : p.channels) {
+    for (const MeshChannel& c : p.channels) {
         if (!exists(c.from)) fail("D1", "channel " + c.name + ": its sender " + c.from.to_string() + " does not exist on the device");
-        if (c.to == Channel2::To::Dma && (c.mc >= mcs || c.engine >= per_mc))
+        if (c.to == MeshChannel::To::Dma && (c.mc >= mcs || c.engine >= per_mc))
             fail("D1", "channel " + c.name + ": " + c.destination() + " does not exist on the device");
     }
     for (const auto& [proc, chans] : sends) {
@@ -107,28 +107,28 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
     }
 
     // ---- D2 one hop
-    for (const Channel2& c : p.channels) {
+    for (const MeshChannel& c : p.channels) {
         const std::string w = "channel " + c.name + " (" + c.from.to_string() + " -> " + c.destination() + ")";
         const Role r = c.from.role;
         const Dim t = c.from.node;
         if (const auto e = detail::send_edge(r)) {
             const auto nb = L->neighbour(t, *e);
             if (nb) {
-                if (c.to != Channel2::To::L3 || c.node != *nb)
+                if (c.to != MeshChannel::To::L3 || c.node != *nb)
                     fail("D2", w + ": node " + std::to_string(t) + "'s " + platform::to_string(*e) + " link goes one hop, to l3[" +
                                    std::to_string(*nb) + "]");
-            } else if (c.to != Channel2::To::Dma) {
+            } else if (c.to != MeshChannel::To::Dma) {
                 fail("D2", w + ": node " + std::to_string(t) + "'s " + platform::to_string(*e) +
                                " side is an edge port, onto the periphery, which carries DMA flows only");
             }
         } else if (is_feed(r) || r == Role::Compute) {
-            if (c.to != Channel2::To::L2 || c.node != t)
+            if (c.to != MeshChannel::To::L2 || c.node != t)
                 fail("D2", w + ": a " + std::string(role_name(r)) + " fills its own compute tile's L2, l2[" + std::to_string(t) + "]");
         } else if (r == Role::Drain) {
-            if (c.to != Channel2::To::L3 || c.node != t)
+            if (c.to != MeshChannel::To::L3 || c.node != t)
                 fail("D2", w + ": a drain fills its own node's L3, l3[" + std::to_string(t) + "]");
         } else {                                                  // a DMA engine
-            if (c.to != Channel2::To::L3)
+            if (c.to != MeshChannel::To::L3)
                 fail("D2", w + ": a DMA engine pushes into an edge node's L3 over the periphery");
             else if (c.node < L->node_count()) {
                 bool edge = false;
@@ -145,11 +145,11 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
     // A channel is used by its sender's actions; a Store receives from its channel and does not count.
     std::set<std::size_t> used;
     std::map<std::size_t, std::size_t> delivered, stored;     // a channel into a DMA engine: pushes, stores
-    for (const Process2& pr : p.processes)                       // as executed: each process's own list
+    for (const MeshProcess& pr : p.processes)                       // as executed: each process's own list
         for (std::size_t ai : pr.actions) {
-            const Action2& a = p.actions[ai];
+            const MeshAction& a = p.actions[ai];
             if (a.channel == kNoChannel) continue;
-            if (a.kind == Action2::Kind::Store) {
+            if (a.kind == MeshAction::Kind::Store) {
                 ++stored[a.channel];
                 continue;
             }
@@ -157,11 +157,11 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
             if (!a.to) ++delivered[a.channel];
         }
     for (std::size_t i = 0; i < p.channels.size(); ++i) {
-        const Channel2& c = p.channels[i];
+        const MeshChannel& c = p.channels[i];
         if (!used.count(i))
             fail("D3", "channel " + c.name + " is never used: its " + std::to_string(c.credit_count()) +
                            " credit(s) would be held by a flow that never sends");
-        else if (c.to == Channel2::To::Dma && delivered[i] != stored[i])
+        else if (c.to == MeshChannel::To::Dma && delivered[i] != stored[i])
             fail("D3", "channel " + c.name + " delivers " + std::to_string(delivered[i]) + " tile(s) to " + c.destination() +
                            ", which stores " + std::to_string(stored[i]) +
                            ": an unmatched store waits forever, an unmatched push holds a store-buffer credit");
@@ -176,10 +176,10 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
                                       : l3_bounded ? d.l3.capacity_tiles / *d.l3.tiles : 0;
     const bool l2_bounded = d.cluster.has_value() || d.systolic.has_value();
     const Dim l2_slots = d.cluster ? d.cluster->compute_tile.l2.slots : l2_bounded ? d.systolic->l2_slots : 0;
-    for (const Channel2& c : p.channels) {
-        if (c.to == Channel2::To::Dma) continue;
-        const bool bounded = c.to == Channel2::To::L3 ? l3_bounded : l2_bounded;
-        const Dim cap = c.to == Channel2::To::L3 ? l3_per_tile : l2_slots;
+    for (const MeshChannel& c : p.channels) {
+        if (c.to == MeshChannel::To::Dma) continue;
+        const bool bounded = c.to == MeshChannel::To::L3 ? l3_bounded : l2_bounded;
+        const Dim cap = c.to == MeshChannel::To::L3 ? l3_per_tile : l2_slots;
         if (!bounded) continue;                                   // undeclared: unbounded
         for (std::uint32_t s : c.slots)
             if (s >= cap)
@@ -194,9 +194,9 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
     };
     std::map<SlotRef, Demand> slots;
     // Writes, in each writing process's own order (a slot has one writer: its channel's sender).
-    for (const Process2& pr : p.processes)
+    for (const MeshProcess& pr : p.processes)
         for (std::size_t ai : pr.actions) {
-            const Action2& a = p.actions[ai];
+            const MeshAction& a = p.actions[ai];
             if (a.to && a.opens()) {
                 Demand& s = slots[*a.to];
                 if (s.held) s.written_after_held = true;
@@ -206,7 +206,7 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
                 else s.declared += a.reads;
                 s.merges_declared += a.merges;
             }
-            if (a.kind == Action2::Kind::Call && a.accumulate) ++slots[*a.to].merges_made;
+            if (a.kind == MeshAction::Kind::Call && a.accumulate) ++slots[*a.to].merges_made;
             if (a.from) {
                 Demand& s = slots[*a.from];
                 ++s.made;

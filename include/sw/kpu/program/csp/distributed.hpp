@@ -135,7 +135,7 @@ struct SlotRef {
 };
 
 // One packet flow: one sending process, one receiving pool.
-struct Channel2 {
+struct MeshChannel {
     std::string name;
     ProcessId from;
     enum class To : std::uint8_t { L3, L2, Dma } to = To::L3;
@@ -153,7 +153,7 @@ struct Channel2 {
 
 inline constexpr std::size_t kNoChannel = std::numeric_limits<std::size_t>::max();
 
-struct Action2 {
+struct MeshAction {
     enum class Kind : std::uint8_t { Load, Push, Feed, Drain, Store, Call } kind = Kind::Load;
     TileCoord tile;                     // what moves; a Call: the result's tile (empty when it accumulates)
     std::optional<SlotRef> from;        // Push, Feed, Drain: the source slot
@@ -175,13 +175,13 @@ struct Action2 {
     bool opens() const { return to.has_value() && !(kind == Kind::Call && accumulate); }
 };
 
-struct Process2 {
+struct MeshProcess {
     ProcessId id;
     std::vector<std::size_t> actions;   // indices into DistributedProgram::actions, in its own order
 };
 
 // An operand, as a flat-machine program declares it: its shape, its tiling and its number system.
-struct Operand2 {
+struct MeshOperand {
     std::string name;
     bool is_vector = false;
     Dim rows = 0, cols = 0, tile_rows = 0, tile_cols = 0;
@@ -198,10 +198,10 @@ struct Operand2 {
 struct DistributedProgram {
     std::string name;
     Dim rows = 0, cols = 0;             // the mesh it is written for
-    std::vector<Operand2> operands;
-    std::vector<Channel2> channels;
-    std::vector<Process2> processes;
-    std::vector<Action2> actions;
+    std::vector<MeshOperand> operands;
+    std::vector<MeshChannel> channels;
+    std::vector<MeshProcess> processes;
+    std::vector<MeshAction> actions;
 
     Dim node_count() const { return rows * cols; }
     std::size_t channel_index(const std::string& n) const {
@@ -209,8 +209,8 @@ struct DistributedProgram {
             if (channels[i].name == n) return i;
         return kNoChannel;
     }
-    const Operand2* operand(const std::string& n) const {
-        for (const Operand2& o : operands)
+    const MeshOperand* operand(const std::string& n) const {
+        for (const MeshOperand& o : operands)
             if (o.name == n) return &o;
         return nullptr;
     }
@@ -225,7 +225,7 @@ inline std::string validate_structure(const DistributedProgram& p) {
     const auto node_ok = [&](Dim t) { return t < p.node_count(); };
     if (p.rows == 0 || p.cols == 0) return "the mesh has no nodes";
     std::set<std::string> names;
-    for (const Operand2& o : p.operands) {
+    for (const MeshOperand& o : p.operands) {
         if (!names.insert(o.name).second) return "operand " + o.name + " is declared twice";
         if (o.rows == 0 || o.tile_rows == 0 || (!o.is_vector && (o.cols == 0 || o.tile_cols == 0)))
             return "operand " + o.name + " has an empty shape or tile";
@@ -234,11 +234,11 @@ inline std::string validate_structure(const DistributedProgram& p) {
     }
     std::set<std::string> chans;
     std::map<SlotRef, std::string> owner;
-    for (const Channel2& c : p.channels) {
+    for (const MeshChannel& c : p.channels) {
         const std::string w = "channel " + c.name;
         if (!chans.insert(c.name).second) return w + " is declared twice";
         if (c.from.role != Role::Dma && !node_ok(c.from.node)) return w + ": its sender " + c.from.to_string() + " is off the mesh";
-        if (c.to == Channel2::To::Dma) {
+        if (c.to == MeshChannel::To::Dma) {
             if (c.credits == 0) return w + ": a channel into a DMA engine needs credits, its store buffer";
             if (!c.slots.empty()) return w + ": a channel into a DMA engine has no slots";
             continue;
@@ -246,7 +246,7 @@ inline std::string validate_structure(const DistributedProgram& p) {
         if (!node_ok(c.node)) return w + ": " + c.destination() + " is off the mesh";
         if (c.slots.empty()) return w + " owns no slots, so it can never send";
         for (std::uint32_t s : c.slots) {
-            const SlotRef r{c.to == Channel2::To::L3 ? SlotRef::Pool::L3 : SlotRef::Pool::L2, c.node, s};
+            const SlotRef r{c.to == MeshChannel::To::L3 ? SlotRef::Pool::L3 : SlotRef::Pool::L2, c.node, s};
             const auto [it, fresh] = owner.emplace(r, c.name);
             if (!fresh) return w + ": slot " + r.to_string() + " belongs to channel " + it->second + " already";
         }
@@ -254,7 +254,7 @@ inline std::string validate_structure(const DistributedProgram& p) {
     // Every action has exactly one place, in one process: an index listed twice would run twice, and
     // one listed nowhere would never run, while each counts once in the program's action list.
     std::vector<std::size_t> placed(p.actions.size(), 0);
-    for (const Process2& pr : p.processes)
+    for (const MeshProcess& pr : p.processes)
         for (std::size_t ai : pr.actions) {
             if (ai >= p.actions.size()) return "process " + pr.id.to_string() + " lists action " + std::to_string(ai) + ", which does not exist";
             if (++placed[ai] > 1) return "action " + std::to_string(ai) + " is listed twice; an action has one place, in one process";
@@ -262,42 +262,42 @@ inline std::string validate_structure(const DistributedProgram& p) {
     for (std::size_t i = 0; i < placed.size(); ++i)
         if (!placed[i]) return "action " + std::to_string(i) + " is in no process, so it never runs";
     std::set<std::string> procs;
-    for (const Process2& pr : p.processes) {
+    for (const MeshProcess& pr : p.processes) {
         const std::string pw = "process " + pr.id.to_string();
         if (!procs.insert(pr.id.to_string()).second) return pw + " is declared twice";
         if (pr.id.role != Role::Dma && !node_ok(pr.id.node)) return pw + " is off the mesh";
         for (std::size_t ai : pr.actions) {
-            const Action2& a = p.actions.at(ai);
+            const MeshAction& a = p.actions.at(ai);
             const std::string w = pw + (a.line ? ", line " + std::to_string(a.line) : std::string()) + ": ";
             const Role r = pr.id.role;
             // The role runs the action.
-            const bool fits = (a.kind == Action2::Kind::Load && r == Role::Dma) ||
-                              (a.kind == Action2::Kind::Store && r == Role::Dma) ||
-                              (a.kind == Action2::Kind::Push && is_send(r)) ||
-                              (a.kind == Action2::Kind::Feed && is_feed(r)) ||
-                              (a.kind == Action2::Kind::Drain && r == Role::Drain) ||
-                              (a.kind == Action2::Kind::Call && r == Role::Compute);
+            const bool fits = (a.kind == MeshAction::Kind::Load && r == Role::Dma) ||
+                              (a.kind == MeshAction::Kind::Store && r == Role::Dma) ||
+                              (a.kind == MeshAction::Kind::Push && is_send(r)) ||
+                              (a.kind == MeshAction::Kind::Feed && is_feed(r)) ||
+                              (a.kind == MeshAction::Kind::Drain && r == Role::Drain) ||
+                              (a.kind == MeshAction::Kind::Call && r == Role::Compute);
             static const char* kKind[] = {"load", "push", "feed", "drain", "store", "call"};
             const char* k = kKind[static_cast<int>(a.kind)];
             if (!fits) return w + "a " + k + " does not run in " + role_name(r);
-            const bool shape = (a.kind == Action2::Kind::Load && !a.from && a.to) ||
-                               (a.kind == Action2::Kind::Push && a.from) ||
-                               ((a.kind == Action2::Kind::Feed || a.kind == Action2::Kind::Drain) && a.from && a.to) ||
-                               (a.kind == Action2::Kind::Store && !a.from && !a.to) ||
-                               (a.kind == Action2::Kind::Call && a.to && !a.from && !a.args.empty());
+            const bool shape = (a.kind == MeshAction::Kind::Load && !a.from && a.to) ||
+                               (a.kind == MeshAction::Kind::Push && a.from) ||
+                               ((a.kind == MeshAction::Kind::Feed || a.kind == MeshAction::Kind::Drain) && a.from && a.to) ||
+                               (a.kind == MeshAction::Kind::Store && !a.from && !a.to) ||
+                               (a.kind == MeshAction::Kind::Call && a.to && !a.from && !a.args.empty());
             if (!shape) return w + "a " + k + " is missing its source, its destination or its operands";
             // The tile is an operand's.
-            if (!(a.kind == Action2::Kind::Call && a.accumulate)) {
-                const Operand2* o = p.operand(a.tile.operand);
+            if (!(a.kind == MeshAction::Kind::Call && a.accumulate)) {
+                const MeshOperand* o = p.operand(a.tile.operand);
                 if (!o) return w + "tile " + a.tile.to_string() + " is not a declared operand's";
                 if (a.tile.ti >= o->tile_grid_rows() || a.tile.tj >= o->tile_grid_cols())
                     return w + "tile " + a.tile.to_string() + " is outside " + o->name + "'s tiles";
                 if (!a.rows.empty()) {
-                    const char* how = a.kind == Action2::Kind::Load ? "gather" : "scatter";
-                    if (a.kind != Action2::Kind::Load && a.kind != Action2::Kind::Store)
+                    const char* how = a.kind == MeshAction::Kind::Load ? "gather" : "scatter";
+                    if (a.kind != MeshAction::Kind::Load && a.kind != MeshAction::Kind::Store)
                         return w + "only a load gathers and only a store scatters";
-                    const Operand2* src = p.operand(a.rows);
-                    const Operand2* ix = p.operand(a.index);
+                    const MeshOperand* src = p.operand(a.rows);
+                    const MeshOperand* ix = p.operand(a.index);
                     if (!src) return w + "a " + how + " of " + a.rows + ", which is not a declared operand";
                     if (!ix) return w + "a " + how + " by " + a.index + ", which is not a declared operand";
                     if (!ix->is_vector || ix->type != "int32" || ix->io != "in")
@@ -308,7 +308,7 @@ inline std::string validate_structure(const DistributedProgram& p) {
                     if (src->is_vector || o->is_vector || src->cols != o->cols || src->tile_cols != o->tile_cols || src->type != o->type)
                         return w + "a " + how + " moves whole rows: " + src->name + " and " + o->name + " share their columns, column tiling and number system";
                     if (src->io == "temp") return w + "a " + how + " of " + src->name + ": it is temp, so it never leaves the nodes";
-                } else if (o->io == "temp" && (a.kind == Action2::Kind::Load || a.kind == Action2::Kind::Store)) {
+                } else if (o->io == "temp" && (a.kind == MeshAction::Kind::Load || a.kind == MeshAction::Kind::Store)) {
                     return w + "a " + k + " of " + a.tile.to_string() + ": " + o->name + " is temp, so it never leaves the nodes";
                 }
             }
@@ -317,7 +317,7 @@ inline std::string validate_structure(const DistributedProgram& p) {
                 return s.pool == pool && s.node == pr.id.node;
             };
             if (a.from) {
-                const SlotRef::Pool src = a.kind == Action2::Kind::Drain ? SlotRef::Pool::L2 : SlotRef::Pool::L3;
+                const SlotRef::Pool src = a.kind == MeshAction::Kind::Drain ? SlotRef::Pool::L2 : SlotRef::Pool::L3;
                 if (!own(*a.from, src))
                     return w + "a " + k + " reads " + a.from->to_string() + ", not its own node's " +
                            (src == SlotRef::Pool::L3 ? "L3" : "L2");
@@ -325,40 +325,40 @@ inline std::string validate_structure(const DistributedProgram& p) {
             for (const SlotRef& s : a.args)
                 if (!own(s, SlotRef::Pool::L2)) return w + "a call reads " + s.to_string() + ", not its own compute tile's L2";
             // The accumulating call: into its own node's L2; no channel.
-            if (a.merges && !(a.kind == Action2::Kind::Call && !a.accumulate))
+            if (a.merges && !(a.kind == MeshAction::Kind::Call && !a.accumulate))
                 return w + "only a call that opens a result expects merges";
-            if (a.kind == Action2::Kind::Call && a.accumulate) {
+            if (a.kind == MeshAction::Kind::Call && a.accumulate) {
                 if (!a.to || !own(*a.to, SlotRef::Pool::L2)) return w + "a call accumulates into its own compute tile's L2";
                 if (a.channel != kNoChannel) return w + "an accumulating call spends no credit, so it names no channel";
                 continue;
             }
             // Everything else names a channel this process sends on (a Store: one into its engine).
             if (a.channel >= p.channels.size()) return w + "its channel is not declared";
-            const Channel2& c = p.channels[a.channel];
-            if (a.kind == Action2::Kind::Store) {
-                if (c.to != Channel2::To::Dma || c.mc != pr.id.mc || c.engine != pr.id.engine)
+            const MeshChannel& c = p.channels[a.channel];
+            if (a.kind == MeshAction::Kind::Store) {
+                if (c.to != MeshChannel::To::Dma || c.mc != pr.id.mc || c.engine != pr.id.engine)
                     return w + "a store receives from a channel into its own engine, and " + c.name + " goes to " + c.destination();
                 continue;
             }
             if (!(c.from == pr.id)) return w + "channel " + c.name + " is " + c.from.to_string() + "'s, not this process's";
             if (!a.to) {                                              // a push out to a DMA engine
-                if (c.to != Channel2::To::Dma) return w + "channel " + c.name + " goes to " + c.destination() + ", not a DMA engine";
+                if (c.to != MeshChannel::To::Dma) return w + "channel " + c.name + " goes to " + c.destination() + ", not a DMA engine";
                 continue;
             }
             // The kind fills its own pool: a load, push or drain an L3 slot; a feed or call an L2 slot.
-            const SlotRef::Pool fills = a.kind == Action2::Kind::Feed || a.kind == Action2::Kind::Call ? SlotRef::Pool::L2
+            const SlotRef::Pool fills = a.kind == MeshAction::Kind::Feed || a.kind == MeshAction::Kind::Call ? SlotRef::Pool::L2
                                                                                                       : SlotRef::Pool::L3;
             if (a.to->pool != fills)
                 return w + "a " + std::string(k) + " fills an " + (fills == SlotRef::Pool::L3 ? "L3" : "L2") +
                        " slot, not " + a.to->to_string();
-            const Channel2::To want = a.to->pool == SlotRef::Pool::L3 ? Channel2::To::L3 : Channel2::To::L2;
+            const MeshChannel::To want = a.to->pool == SlotRef::Pool::L3 ? MeshChannel::To::L3 : MeshChannel::To::L2;
             if (c.to != want || c.node != a.to->node)
                 return w + "it fills " + a.to->to_string() + " through channel " + c.name + ", which goes to " + c.destination();
             if (std::find(c.slots.begin(), c.slots.end(), a.to->slot) == c.slots.end())
                 return w + "slot " + a.to->to_string() + " is not one of channel " + c.name + "'s";
-            if ((a.kind == Action2::Kind::Feed || a.kind == Action2::Kind::Call) && a.to->node != pr.id.node)
+            if ((a.kind == MeshAction::Kind::Feed || a.kind == MeshAction::Kind::Call) && a.to->node != pr.id.node)
                 return w + "a " + std::string(k) + " fills its own compute tile's L2, not " + a.to->to_string();
-            if (a.kind == Action2::Kind::Drain && a.to->node != pr.id.node)
+            if (a.kind == MeshAction::Kind::Drain && a.to->node != pr.id.node)
                 return w + "a drain fills its own node's L3, not " + a.to->to_string();
         }
     }

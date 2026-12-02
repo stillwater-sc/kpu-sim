@@ -650,7 +650,7 @@ TEST_CASE("run_distributed: an acc box, an acc into columns, and one tile stored
     // A box filter writes a fresh result (L-B refuses acc on it too).
     dist::DistributedProgram box = dist::gen::generate_distributed_box3x3({16, 16}, d);
     for (auto& a : box.actions)
-        if (a.kind == dist::Action2::Kind::Call) a.accumulate = true;
+        if (a.kind == dist::MeshAction::Kind::Call) a.accumulate = true;
     CHECK_THAT(unsupported(box, d), ContainsSubstring("with acc: a box filter writes a fresh result"));
     // A merge into a residency laid out by columns would add rows to columns.
     const dist::DistributedProgram cols = dist::lang::parse_distributed(kAccIntoColumns);
@@ -664,7 +664,7 @@ TEST_CASE("run_distributed: an acc box, an acc into columns, and one tile stored
     dist::DistributedProgram halo = dist::gen::generate_distributed_box3x3({32, 32}, d2);
     bool cut = false;
     for (auto& x : halo.actions)
-        if (!cut && x.kind == dist::Action2::Kind::Call && x.op.rfind("box3", 0) == 0 && x.args.size() == 2) {
+        if (!cut && x.kind == dist::MeshAction::Kind::Call && x.op.rfind("box3", 0) == 0 && x.args.size() == 2) {
             x.args.pop_back();
             cut = true;
         }
@@ -730,7 +730,7 @@ TEST_CASE("run_distributed: the refusals", "[cycle][dmm][run]") {
     // An unknown tile function is refused as unsupported, before L-B would run (and refuse) it.
     dist::DistributedProgram odd = add;
     for (auto& x : odd.actions)
-        if (x.kind == dist::Action2::Kind::Call) x.op = "frobnicate";
+        if (x.kind == dist::MeshAction::Kind::Call) x.op = "frobnicate";
     CHECK_THROWS_AS(run_distributed(odd, d, dist::distributed_inputs(odd, 1)), DistributedUnsupported);
     CHECK_THROWS_WITH(run_distributed(odd, d, dist::distributed_inputs(odd, 1)), ContainsSubstring("a call (frobnicate)"));
     // A feed whose tile is not whole beats of the movers' bus: a 64-byte vector tile on a 128-byte bus.

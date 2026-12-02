@@ -112,8 +112,8 @@ private:
     Dim dim(const char* what) { return static_cast<Dim>(integer(what)); }
 
     // tensor A[16,16] int8 tile 16x16 in;   vector b[16] int32 tile 16 in;
-    Operand2 operand() {
-        Operand2 o;
+    MeshOperand operand() {
+        MeshOperand o;
         o.is_vector = take().text == "vector";
         o.name = ident("an operand name");
         expect("[");
@@ -209,7 +209,7 @@ private:
     // channel e01 : bm.E[0] -> l3[1] slots 0, 1;     channel st0 : bm.N[0] -> dma[0, 0] credits 4;
     void channel(DistributedProgram& p) {
         take();
-        Channel2 c;
+        MeshChannel c;
         c.name = ident("a channel name");
         expect(":");
         c.from = process_id();
@@ -218,18 +218,18 @@ private:
         const std::string d = ident("l3[t], l2[t] or dma[m, e]");
         expect("[");
         if (d == "dma") {
-            c.to = Channel2::To::Dma;
+            c.to = MeshChannel::To::Dma;
             c.mc = dim("the memory controller");
             expect(",");
             c.engine = dim("the DMA engine");
         } else if (d == "l3" || d == "l2") {
-            c.to = d == "l3" ? Channel2::To::L3 : Channel2::To::L2;
+            c.to = d == "l3" ? MeshChannel::To::L3 : MeshChannel::To::L2;
             c.node = dim("the node");
         } else {
             throw SyntaxError(ln, "'" + d + "' is not a destination: l3[t], l2[t] or dma[m, e]");
         }
         expect("]");
-        if (c.to == Channel2::To::Dma) {
+        if (c.to == MeshChannel::To::Dma) {
             expect_word("credits");
             c.credits = static_cast<std::uint32_t>(integer("the store buffer's credits"));
         } else {
@@ -247,11 +247,11 @@ private:
 
     void process(DistributedProgram& p) {
         take();
-        Process2 pr;
+        MeshProcess pr;
         pr.id = process_id();
         expect("{");
         while (!sym("}")) {
-            Action2 a = action(p);
+            MeshAction a = action(p);
             pr.actions.push_back(p.actions.size());
             p.actions.push_back(a);
         }
@@ -260,7 +260,7 @@ private:
     }
 
     // `gather E by idx` after a load's tile, `scatter W by jdx` after a store's (#616).
-    void rows(Action2& a, const char* how) {
+    void rows(MeshAction& a, const char* how) {
         if (!word(how)) return;
         take();
         a.rows = ident("the operand its rows come from or go to");
@@ -268,12 +268,12 @@ private:
         a.index = ident("its index vector");
     }
 
-    Action2 action(const DistributedProgram& p) {
-        Action2 a;
+    MeshAction action(const DistributedProgram& p) {
+        MeshAction a;
         a.line = line();
         const std::string k = ident("an action: load, push, feed, drain, store or call");
         if (k == "load") {
-            a.kind = Action2::Kind::Load;
+            a.kind = MeshAction::Kind::Load;
             a.tile = tile(p);
             rows(a, "gather");
             expect_word("to");
@@ -281,13 +281,13 @@ private:
             a.reads = reads();
             a.channel = via(p);
         } else if (k == "push" || k == "feed" || k == "drain") {
-            a.kind = k == "push" ? Action2::Kind::Push : k == "feed" ? Action2::Kind::Feed : Action2::Kind::Drain;
+            a.kind = k == "push" ? MeshAction::Kind::Push : k == "feed" ? MeshAction::Kind::Feed : MeshAction::Kind::Drain;
             a.tile = tile(p);
             expect_word("from");
             a.from = slot();
             expect_word("to");
             std::optional<std::pair<Dim, Dim>> engine;
-            if (a.kind == Action2::Kind::Push && word("dma")) {      // out of the edge port, to a Store
+            if (a.kind == MeshAction::Kind::Push && word("dma")) {      // out of the edge port, to a Store
                 take();
                 expect("[");
                 const Dim mc = dim("the memory controller");
@@ -300,19 +300,19 @@ private:
             }
             a.channel = via(p);
             if (engine) {
-                const Channel2& c = p.channels[a.channel];
-                if (c.to != Channel2::To::Dma || c.mc != engine->first || c.engine != engine->second)
+                const MeshChannel& c = p.channels[a.channel];
+                if (c.to != MeshChannel::To::Dma || c.mc != engine->first || c.engine != engine->second)
                     throw SyntaxError(a.line, "the push names dma[" + std::to_string(engine->first) + ", " +
                                               std::to_string(engine->second) + "], but channel " + c.name + " goes to " +
                                               c.destination());
             }
         } else if (k == "store") {
-            a.kind = Action2::Kind::Store;
+            a.kind = MeshAction::Kind::Store;
             a.tile = tile(p);
             rows(a, "scatter");
             a.channel = via(p);
         } else if (k == "call") {
-            a.kind = Action2::Kind::Call;
+            a.kind = MeshAction::Kind::Call;
             a.op = ident("a tile function");
             expect("(");
             a.args.push_back(slot());
@@ -353,7 +353,7 @@ inline std::string print_distributed(const DistributedProgram& p) {
     std::ostringstream o;
     o << "dcsp " << kDistributedVersion << "\n";
     o << "program " << p.name << " machine mesh(" << p.rows << "x" << p.cols << ") {\n";
-    for (const Operand2& d : p.operands) {
+    for (const MeshOperand& d : p.operands) {
         if (d.is_vector)
             o << "  vector " << d.name << "[" << d.rows << "] " << d.type << " tile " << d.tile_rows << " " << d.io << ";\n";
         else
@@ -361,9 +361,9 @@ inline std::string print_distributed(const DistributedProgram& p) {
               << d.tile_cols << " " << d.io << ";\n";
     }
     if (!p.channels.empty()) o << "\n";
-    for (const Channel2& c : p.channels) {
+    for (const MeshChannel& c : p.channels) {
         o << "  channel " << c.name << " : " << c.from.to_string() << " -> " << c.destination();
-        if (c.to == Channel2::To::Dma) {
+        if (c.to == MeshChannel::To::Dma) {
             o << " credits " << c.credits;
         } else {
             o << " slots ";
@@ -372,34 +372,34 @@ inline std::string print_distributed(const DistributedProgram& p) {
         o << ";\n";
     }
     const auto tile = [&](const TileCoord& t) {
-        const Operand2* d = p.operand(t.operand);
+        const MeshOperand* d = p.operand(t.operand);
         if (d && d->is_vector) return t.operand + "[" + std::to_string(t.ti) + "]";
         return t.operand + "[" + std::to_string(t.ti) + "," + std::to_string(t.tj) + "]";
     };
     const auto via = [&](std::size_t c) { return " via " + p.channels.at(c).name; };
-    for (const Process2& pr : p.processes) {
+    for (const MeshProcess& pr : p.processes) {
         o << "\n  process " << pr.id.to_string() << " {\n";
         for (std::size_t ai : pr.actions) {
-            const Action2& a = p.actions.at(ai);
+            const MeshAction& a = p.actions.at(ai);
             o << "    ";
             switch (a.kind) {
-                case Action2::Kind::Load:
+                case MeshAction::Kind::Load:
                     o << "load " << tile(a.tile) << (a.rows.empty() ? "" : " gather " + a.rows + " by " + a.index) << " to "
                       << a.to->to_string() << " reads " << a.reads << via(a.channel);
                     break;
-                case Action2::Kind::Push:
-                case Action2::Kind::Feed:
-                case Action2::Kind::Drain:
-                    o << (a.kind == Action2::Kind::Push ? "push " : a.kind == Action2::Kind::Feed ? "feed " : "drain ")
+                case MeshAction::Kind::Push:
+                case MeshAction::Kind::Feed:
+                case MeshAction::Kind::Drain:
+                    o << (a.kind == MeshAction::Kind::Push ? "push " : a.kind == MeshAction::Kind::Feed ? "feed " : "drain ")
                       << tile(a.tile) << " from " << a.from->to_string() << " to ";
                     if (a.to) o << a.to->to_string() << " reads " << a.reads;
                     else o << p.channels.at(a.channel).destination();
                     o << via(a.channel);
                     break;
-                case Action2::Kind::Store:
+                case MeshAction::Kind::Store:
                     o << "store " << tile(a.tile) << (a.rows.empty() ? "" : " scatter " + a.rows + " by " + a.index) << via(a.channel);
                     break;
-                case Action2::Kind::Call:
+                case MeshAction::Kind::Call:
                     o << "call " << a.op << "(";
                     for (std::size_t i = 0; i < a.args.size(); ++i) o << (i ? ", " : "") << a.args[i].to_string();
                     o << ")";

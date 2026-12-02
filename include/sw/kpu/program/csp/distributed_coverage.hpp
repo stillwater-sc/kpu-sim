@@ -88,7 +88,7 @@ inline DistributedCoverage measure_distributed(const DistributedProgram& p, cons
     }
     // ---- movers per node.
     std::map<Dim, std::set<Role>> movers;
-    for (const Process2& pr : p.processes)
+    for (const MeshProcess& pr : p.processes)
         if (pr.id.role != Role::Dma && pr.id.role != Role::Compute) movers[pr.id.node].insert(pr.id.role);
     for (const auto& [t, roles] : movers) {
         m.movers = std::max(m.movers, roles.size());
@@ -97,10 +97,10 @@ inline DistributedCoverage measure_distributed(const DistributedProgram& p, cons
     // ---- slots per node, credits per mesh flow.
     std::map<Dim, std::uint32_t> l3, l2;
     m.credits_min = std::numeric_limits<std::uint32_t>::max();
-    for (const Channel2& c : p.channels) {
-        if (c.to == Channel2::To::L3) l3[c.node] += static_cast<std::uint32_t>(c.slots.size());
-        if (c.to == Channel2::To::L2) l2[c.node] += static_cast<std::uint32_t>(c.slots.size());
-        if (c.to == Channel2::To::L3 && is_send(c.from.role)) {
+    for (const MeshChannel& c : p.channels) {
+        if (c.to == MeshChannel::To::L3) l3[c.node] += static_cast<std::uint32_t>(c.slots.size());
+        if (c.to == MeshChannel::To::L2) l2[c.node] += static_cast<std::uint32_t>(c.slots.size());
+        if (c.to == MeshChannel::To::L3 && is_send(c.from.role)) {
             m.credits_min = std::min(m.credits_min, c.credit_count());
             m.credits_max = std::max(m.credits_max, c.credit_count());
         }
@@ -113,17 +113,17 @@ inline DistributedCoverage measure_distributed(const DistributedProgram& p, cons
     std::map<At, Dim> depth;
     std::set<At> used;                                         // fed there, or made there
     std::vector<std::pair<At, At>> edges;
-    for (const Process2& pr : p.processes)
+    for (const MeshProcess& pr : p.processes)
         for (std::size_t ai : pr.actions) {
-            const Action2& a = p.actions[ai];
+            const MeshAction& a = p.actions[ai];
             const std::string k = a.tile.to_string();
-            if (a.kind == Action2::Kind::Load) depth[{k, a.to->node}] = 0;
-            if (a.kind == Action2::Kind::Drain) {
+            if (a.kind == MeshAction::Kind::Load) depth[{k, a.to->node}] = 0;
+            if (a.kind == MeshAction::Kind::Drain) {
                 depth[{k, a.to->node}] = 0;
                 used.insert({k, a.to->node});
             }
-            if (a.kind == Action2::Kind::Feed) used.insert({k, pr.id.node});
-            if (a.kind == Action2::Kind::Push && a.to) {
+            if (a.kind == MeshAction::Kind::Feed) used.insert({k, pr.id.node});
+            if (a.kind == MeshAction::Kind::Push && a.to) {
                 ++m.pushes;
                 edges.push_back({{k, a.from->node}, {k, a.to->node}});
             }
@@ -149,7 +149,7 @@ inline DistributedCoverage measure_distributed(const DistributedProgram& p, cons
     if (!L) return m;
     const Dim R = L->rows(), C = L->cols();
     const auto tile_bytes = [&](const TileCoord& t) -> std::uint64_t {
-        const Operand2* o = p.operand(t.operand);
+        const MeshOperand* o = p.operand(t.operand);
         if (!o) return 0;
         const Dim r0 = t.ti * o->tile_rows, r1 = std::min(o->rows, r0 + o->tile_rows);
         const Dim c0 = o->is_vector ? 0 : t.tj * o->tile_cols, c1 = o->is_vector ? 1 : std::min(o->cols, c0 + o->tile_cols);
@@ -174,10 +174,10 @@ inline DistributedCoverage measure_distributed(const DistributedProgram& p, cons
         return 2;
     };
     std::map<std::pair<Dim, int>, std::uint64_t> port;
-    for (const Action2& a : p.actions) {
-        if (a.kind == Action2::Kind::Load) port[{a.to->node, load_side(a.to->node)}] += tile_bytes(a.tile);
-        if (a.kind == Action2::Kind::Push && !a.to) {
-            const Channel2& c = p.channels.at(a.channel);
+    for (const MeshAction& a : p.actions) {
+        if (a.kind == MeshAction::Kind::Load) port[{a.to->node, load_side(a.to->node)}] += tile_bytes(a.tile);
+        if (a.kind == MeshAction::Kind::Push && !a.to) {
+            const MeshChannel& c = p.channels.at(a.channel);
             const int side = c.from.role == Role::SendN ? 0 : c.from.role == Role::SendE ? 1 : c.from.role == Role::SendS ? 2 : 3;
             port[{c.from.node, side}] += tile_bytes(a.tile);
         }

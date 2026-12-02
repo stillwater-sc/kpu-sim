@@ -59,18 +59,18 @@ inline DistributedProgram generate_distributed_broadcast(const DistributedBroadc
     p.name = g.name;
     p.rows = R;
     p.cols = C;
-    p.operands = {Operand2{"b", true, g.length, 1, g.tile, 1, g.type, "in"}};
+    p.operands = {MeshOperand{"b", true, g.length, 1, g.tile, 1, g.type, "in"}};
     std::vector<std::uint32_t> slots;
     for (std::uint32_t s = 0; s < n; ++s) slots.push_back(s);
     std::map<std::string, std::size_t> proc;
-    const auto act = [&](const ProcessId& id, Action2 x) {
+    const auto act = [&](const ProcessId& id, MeshAction x) {
         const auto [it, fresh] = proc.emplace(id.to_string(), p.processes.size());
-        if (fresh) p.processes.push_back(Process2{id, {}});
+        if (fresh) p.processes.push_back(MeshProcess{id, {}});
         p.processes[it->second].actions.push_back(p.actions.size());
         p.actions.push_back(std::move(x));
     };
-    const auto channel = [&](const std::string& name, const ProcessId& from, Channel2::To to, Dim t) {
-        p.channels.push_back(Channel2{name, from, to, t, 0, 0, slots, 0});
+    const auto channel = [&](const std::string& name, const ProcessId& from, MeshChannel::To to, Dim t) {
+        p.channels.push_back(MeshChannel{name, from, to, t, 0, 0, slots, 0});
         return p.channels.size() - 1;
     };
     const auto mover = [](Role r, Dim t) { return ProcessId{r, t, 0, 0}; };
@@ -84,13 +84,13 @@ inline DistributedProgram generate_distributed_broadcast(const DistributedBroadc
     for (Dim r = 0; r < R; ++r)
         for (Dim c = 0; c < C; ++c) {
             const Dim t = L->node(r, c);
-            if (r == 0 && c == 0) in[t] = channel("in0", dma, Channel2::To::L3, t);
-            else if (r == 0) in[t] = channel("e" + std::to_string(L->node(0, c - 1)) + "to" + std::to_string(t), mover(Role::SendE, L->node(0, c - 1)), Channel2::To::L3, t);
-            else in[t] = channel("s" + std::to_string(L->node(r - 1, c)) + "to" + std::to_string(t), mover(Role::SendS, L->node(r - 1, c)), Channel2::To::L3, t);
+            if (r == 0 && c == 0) in[t] = channel("in0", dma, MeshChannel::To::L3, t);
+            else if (r == 0) in[t] = channel("e" + std::to_string(L->node(0, c - 1)) + "to" + std::to_string(t), mover(Role::SendE, L->node(0, c - 1)), MeshChannel::To::L3, t);
+            else in[t] = channel("s" + std::to_string(L->node(r - 1, c)) + "to" + std::to_string(t), mover(Role::SendS, L->node(r - 1, c)), MeshChannel::To::L3, t);
         }
     for (std::uint32_t s = 0; s < n; ++s) {
-        Action2 x;
-        x.kind = Action2::Kind::Load;
+        MeshAction x;
+        x.kind = MeshAction::Kind::Load;
         x.tile = TileCoord{"b", s, 0};
         x.to = L3s(L->node(0, 0), s);
         x.reads = 0;                                          // held: forwarded and fed, never freed
@@ -102,8 +102,8 @@ inline DistributedProgram generate_distributed_broadcast(const DistributedBroadc
             const Dim t = L->node(r, c);
             const auto forward = [&](Role role, Dim to) {
                 for (std::uint32_t s = 0; s < n; ++s) {
-                    Action2 x;
-                    x.kind = Action2::Kind::Push;
+                    MeshAction x;
+                    x.kind = MeshAction::Kind::Push;
                     x.tile = TileCoord{"b", s, 0};
                     x.from = L3s(t, s);
                     x.to = L3s(to, s);
@@ -115,10 +115,10 @@ inline DistributedProgram generate_distributed_broadcast(const DistributedBroadc
             if (r == 0 && c + 1 < C) forward(Role::SendE, L->node(0, c + 1));
             if (r + 1 < R) forward(Role::SendS, L->node(r + 1, c));
             const std::size_t fx = p.channels.size();
-            p.channels.push_back(Channel2{"fx" + std::to_string(t), mover(Role::FeedX, t), Channel2::To::L2, t, 0, 0, slots, 0});
+            p.channels.push_back(MeshChannel{"fx" + std::to_string(t), mover(Role::FeedX, t), MeshChannel::To::L2, t, 0, 0, slots, 0});
             for (std::uint32_t s = 0; s < n; ++s) {
-                Action2 x;
-                x.kind = Action2::Kind::Feed;
+                MeshAction x;
+                x.kind = MeshAction::Kind::Feed;
                 x.tile = TileCoord{"b", s, 0};
                 x.from = L3s(t, s);
                 x.to = L2s(t, s);

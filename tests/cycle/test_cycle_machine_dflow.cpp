@@ -42,21 +42,21 @@ namespace {
 // on bm[5], bm.x on bm[6]: NodeMover's A, B, X).
 void check_flow(const dist::DistributedProgram& p, const std::vector<std::size_t>& executed, const rec::DflowMeshRecord& r) {
     std::map<std::size_t, dist::ProcessId> owner;
-    for (const dist::Process2& pr : p.processes)
+    for (const dist::MeshProcess& pr : p.processes)
         for (std::size_t ai : pr.actions) owner[ai] = pr.id;
     const auto& kinds = rec::dflow7_event_kinds();
     std::size_t meshes = 0, feeds = 0;
     for (const auto& e : r.events) {
         if (e.action == rec::DflowMeshRecord::kNone64) continue;
         const std::size_t ai = executed.at(e.action);
-        const dist::Action2& a = p.actions.at(ai);
+        const dist::MeshAction& a = p.actions.at(ai);
         const std::string k = kinds.at(e.kind);
         CAPTURE(k, a.line, r.lanes.at(e.lane).block);
         if (k == "MESH" && a.to) {
             ++meshes;
             CHECK(e.src_addr == (std::uint64_t(a.from->node) << 32) + a.from->slot);
             CHECK(e.dst_addr == (std::uint64_t(a.to->node) << 32) + a.to->slot);
-        } else if (k == "BLOCK_MOVE" && a.kind == dist::Action2::Kind::Feed) {
+        } else if (k == "BLOCK_MOVE" && a.kind == dist::MeshAction::Kind::Feed) {
             ++feeds;
             const dist::Role role = owner.at(ai).role;
             const int port = role == dist::Role::FeedA ? 4 : role == dist::Role::FeedB ? 5 : 6;
@@ -266,10 +266,10 @@ program feeds machine mesh(1x1) {
     // The case needs bm.b's feed executed first; without that the test proves nothing.
     std::vector<dist::Role> feed_order;
     std::map<std::size_t, dist::Role> role_of;
-    for (const dist::Process2& pr : p.processes)
+    for (const dist::MeshProcess& pr : p.processes)
         for (std::size_t ai : pr.actions) role_of[ai] = pr.id.role;
     for (std::size_t ai : lb.executed())
-        if (p.actions[ai].kind == dist::Action2::Kind::Feed) feed_order.push_back(role_of.at(ai));
+        if (p.actions[ai].kind == dist::MeshAction::Kind::Feed) feed_order.push_back(role_of.at(ai));
     REQUIRE(feed_order == std::vector<dist::Role>{dist::Role::FeedB, dist::Role::FeedA});
     const DistributedPlan plan = plan_distributed(p, d, lb.executed());
     DmmMachine m(d, plan.program, {});

@@ -75,7 +75,7 @@ TEST_CASE("P2 on 2x2 and 4x4 meshes: a halo exchange with four neighbours", "[pr
 TEST_CASE("P2 on a 4x4 mesh: an interior node uses all eight of its movers", "[program][csp][distributed][gen][p2]") {
     const DistributedProgram p = gen::generate_distributed_box3x3({32, 32}, device("kpu_dmm_4x4.json"));
     std::set<std::string> movers;
-    for (const Process2& pr : p.processes)
+    for (const MeshProcess& pr : p.processes)
         if (pr.id.role != Role::Dma && pr.id.role != Role::Compute && pr.id.node == 5) movers.insert(role_name(pr.id.role));
     CHECK(movers == std::set<std::string>{"bm.N", "bm.E", "bm.S", "bm.W", "bm.a", "bm.b", "bm.x", "bm.c"});
 }

@@ -72,8 +72,8 @@ TEST_CASE("a ring route counts the segment its port sits in (#648's review)", "[
 TEST_CASE("a program whose structure is refused is not measured (#648's review)", "[program][csp][distributed][coverage]") {
     const platform::DeviceSpecification d = device("kpu_dmm_2x2.json");
     DistributedProgram p = gen::generate_distributed_broadcast({16, 16}, d);
-    for (Action2& a : p.actions)
-        if (a.kind == Action2::Kind::Load) {
+    for (MeshAction& a : p.actions)
+        if (a.kind == MeshAction::Kind::Load) {
             a.to.reset();                                      // a load with nowhere to go
             break;
         }
