@@ -16,7 +16,8 @@ to any problem and any mesh.
 | [02 — the prior art on one device](02-single-node-prior-art.md) | the six algorithms in Halide, TVM, polyhedral (PolyBench/Pluto, Tiramisu), CUDA (with CUTLASS swizzles, Stream-K, clusters), cuSOLVER/cuBLAS, StreamIt and Spatial |
 | [03 — matmul and LU on distributed memory](03-distributed-matmul-lu.md) | MPI SUMMA, Cannon and 2.5D; ScaLAPACK and HPL; HPF; Chapel; Legion/Regent; PaRSEC/DPLASMA; COSMA and CTF; the KPU's generator today |
 | [04 — communicators, distributions and the binder](04-communicators-and-binding.md) | how MPI makes placement algebraic; what CUDA's binder loses; a communicator form for KPU programs; open design questions |
-| [05 — binding SUMMA, Cannon and P1 by hand](05-binding-matmul.md) | the three schedules bound for 2x2 and 4x4 meshes: a reference binder (`bind/`) that reproduces today's generator, the traffic and slots counted, L-B and L-CA runs, and two simulator bugs found |
+| [05 — binding SUMMA, Cannon and P1 by hand](05-binding-matmul.md) | the three schedules bound for 2x2 and 4x4 meshes: a reference binder (`bind/`) that reproduces today's generator, the traffic and slots counted, L-B and L-CA runs, and two simulator bugs found (#734, #735) |
+| [06 — binding distributed LU](06-binding-lu.md) | LU bound on 2x2, 2x4 and 4x4 meshes, blocked and block-cyclic, with and without look-ahead: 186 bindings checked (D0–D4, liveness, P · A = L · U); two format hazards; the pivot's cost; look-ahead per node |
 
 The six algorithms, chosen from the classes the KPU's generators cover (P1–P9) to stress different things:
 matmul (reuse, placement), chained matmul (an intermediate kept in the nodes), a 3 x 3 window (halo),
@@ -101,11 +102,23 @@ From [04 §4.7](04-communicators-and-binding.md#47-the-design-questions-decided)
 
 ## Next steps
 
-The bindings are in [05](05-binding-matmul.md). For a matmul streamed from DRAM, the distribution does not
-change the traffic: SUMMA's edge-rooted broadcasts *are* P1. With resident operands, SUMMA moves about half
-of what Cannon does on a non-torus mesh, but needs every L3 slot at a 2 x 2 block of C tiles (four tiles) per node. Then:
+The bindings are in [05](05-binding-matmul.md) and [06](06-binding-lu.md):
+- **Matmul streamed from DRAM:** the distribution does not change the traffic. SUMMA's edge-rooted broadcasts
+  *are* P1.
+- **Matmul with resident operands:** SUMMA moves about half of what Cannon does on a non-torus mesh, but needs
+  every L3 slot at a 2 x 2 block of C tiles (four tiles) per node.
+- **LU:**
+  - The factorization is a chain of getrfs, each on the critical path. The pivot rides with the diagonal tile
+    at the cost of 3 or 4 hops.
+  - Look-ahead helps only when the binder defers per node.
+  - Binding found two hazards in the format: in-place versions, and a slot receiving one tile twice. D0–D4
+    pass both.
 
-1. Fix the two L-CA bugs 05 found, and time every streamed binding.
-2. Bind resident SUMMA and Cannon for real, from a chained program whose first operator leaves the operands
+Then:
+
+1. Fix the two L-CA bugs 05 found (#734, #735), and time every streamed binding.
+2. Add the single-receipt rule to the checker (D4), and the LU kernels to the mesh L-B, so that 06's bindings
+   run at L-B and L-CA ([06 §6.11](06-binding-lu.md#611-next)).
+3. Bind resident SUMMA and Cannon for real, from a chained program whose first operator leaves the operands
    in L3.
-3. Bind distributed LU on the 2x2, to size the pivot broadcast and the look-ahead's slot cost.
+4. An out-of-core LU, for the sizes where the distribution's balance decides.
