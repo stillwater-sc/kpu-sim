@@ -127,9 +127,10 @@ deadlock that D0–D4 pass,** in the 4x4/128 block-cyclic binding:
 
 **When is a read ambiguous?** A slot has one writer, its channel's sender. If only one process reads a tile
 from the slot, that process reads its copies in its own order, and the run is deterministic. So the hazard needs
-two readers of the same tile. The same holds for a call, which reads by slot alone: the call is ambiguous only if
-it is not in the slot's writer, the slot receives more than one residency, and another process reads the slot.
-A U tile fed twice into one L2 slot, read only by the compute tile, is safe.
+two readers of the same tile. A call reads by slot alone, so it counts as a reader of every tile its slot
+receives, even in the slot's writer. A call in another process than the writer is ambiguous whenever the slot
+receives more than one residency and another process reads it too. A U tile fed twice into one L2 slot, read
+only by the compute tile, is safe.
 
 **By that rule, 20 of the 70 bindings that had passed before the fix were ambiguous.** All were 4x4 bindings
 in which a broadcast's copy and a store's transit copy met in one slot. They completed by luck of the
