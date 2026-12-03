@@ -588,4 +588,9 @@ TEST_CASE("a dmm_mesh's fabric names its MAC: int8 by default, fp32, and nothing
     DeploymentSpec built = from_json(text);
     built.devices[0].cluster->compute_tile.fabric.mac = "fp23";
     CHECK(built.validate().find("fabric.mac 'fp23' must be int8 or fp32") != std::string::npos);
+    // It survives a write and a read, and an fp32 deck's digest is not its int8 twin's; an int8 deck writes no mac.
+    const DeploymentSpec fp32 = from_json(with("fp32"));
+    CHECK(from_json(to_json(fp32)).device(0).cluster->compute_tile.fabric.mac == "fp32");
+    CHECK(deployment_digest(fp32) != deployment_digest(from_json(text)));
+    CHECK(to_json(from_json(text)).find("\"mac\"") == std::string::npos);
 }

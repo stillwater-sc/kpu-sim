@@ -685,6 +685,8 @@ json write_mesh_device(const DeviceSpecification& d) {
         ct["l1"] = json{{"vectors", k.l1.vectors}};
         ct["fabric"] = json{{"pe_rows", k.fabric.pe_rows}, {"pe_cols", k.fabric.pe_cols}, {"dataflow", k.fabric.dataflow},
                             {"element_bytes", k.fabric.element_bytes}};
+        // The MAC only when it is not the default: a default deck's bytes, and its digest, stay as they were.
+        if (k.fabric.mac != "int8") ct["fabric"]["mac"] = k.fabric.mac;
         if (k.combiner) ct["combiner"] = unit_json(*k.combiner);
         o["cluster"] = json{{"l3_tile", l3}, {"compute_tile", ct}};
     }
