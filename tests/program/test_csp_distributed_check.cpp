@@ -312,3 +312,13 @@ TEST_CASE("D4: a read has one residency to take, or one process reads the slot",
     CHECK_THAT(violations(kOwnCallAndNamedRead, "kpu_dmm_1x1.json"),
                ContainsSubstring("D4 slot l2[0]:1 receives A[0,0] 2 times, and 2 processes read it (bm.c[0], cf[0])"));
 }
+
+TEST_CASE("D4: a call's second result is a residency, and its reads are counted (lu-at-lca step 3)",
+          "[program][csp][distributed][check]") {
+    // Slot l2[0]:3 holds getrf's pivot P[0] (read once, by its drain) and other results: a pivot declaring a read
+    // more than the program makes is caught, as any residency's would be.
+    const std::string t = sample("lu_2x2_64_cyclic.dcsp");
+    CHECK(violations(t, "kpu_dmm_2x2.json").empty());
+    CHECK_THAT(violations(with(t, "P[0] at l2[0]:3 reads 1 via cc0;", "P[0] at l2[0]:3 reads 2 via cc0;"), "kpu_dmm_2x2.json"),
+               ContainsSubstring("D4 slot l2[0]:3: its residencies declare"));
+}

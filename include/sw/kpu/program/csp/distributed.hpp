@@ -39,6 +39,9 @@
 //   store T via ch                              DMA: the pushed tile T to DRAM
 //   call op(l2[t]:a, l2[t]:b) to T at l2[t]:s [merges k] reads n via ch   compute: opens a result
 //   call op(l2[t]:a, l2[t]:b) acc l2[t]:s       compute: merges into a live result
+//   call op(...) to T at l2[t]:s reads n, T2 at l2[t]:s2 reads n2 via ch
+//                                               compute: two results through one channel (getrf: the
+//                                               factors and the pivot; docs/plans/lu-at-lca.md, step 3)
 //
 // Every write that fills a slot OPENS A RESIDENCY: it waits for its channel's credit for that
 // slot, spends it, and states how many reads the residency serves (`reads n`). A read is a push,
@@ -164,6 +167,11 @@ struct MeshAction {
     std::vector<SlotRef> args;          // a Call: its operand slots
     bool accumulate = false;            // a Call: merge into the live result at `to`
     std::uint32_t merges = 0;           // a Call that opens a result: the accumulating calls it waits for
+    // A Call's second result (getrf's pivot: docs/plans/lu-at-lca.md, step 3): its tile, its slot and the reads
+    // it serves, through the same channel as the first. Absent: one result.
+    std::optional<TileCoord> tile2;
+    std::optional<SlotRef> to2;
+    std::uint32_t reads2 = 0;
     // P4's run-time indices (#616), which stay at the DMA: a Load that gathers fills its tile's row k
     // from row index[r + k] of operand `rows`, where r is the tile's first row; a Store that scatters
     // writes its tile's row k to that row of `rows`. The mesh sees only the tile, a static pattern.
@@ -286,6 +294,8 @@ inline std::string validate_structure(const DistributedProgram& p) {
                                (a.kind == MeshAction::Kind::Store && !a.from && !a.to) ||
                                (a.kind == MeshAction::Kind::Call && a.to && !a.from && !a.args.empty());
             if (!shape) return w + "a " + k + " is missing its source, its destination or its operands";
+            if ((a.to2 || a.tile2) && !(a.kind == MeshAction::Kind::Call && !a.accumulate))
+                return w + "only a call that writes a fresh result opens a second result";
             // The tile is an operand's.
             if (!(a.kind == MeshAction::Kind::Call && a.accumulate)) {
                 const MeshOperand* o = p.operand(a.tile.operand);
@@ -358,6 +368,17 @@ inline std::string validate_structure(const DistributedProgram& p) {
                 return w + "slot " + a.to->to_string() + " is not one of channel " + c.name + "'s";
             if ((a.kind == MeshAction::Kind::Feed || a.kind == MeshAction::Kind::Call) && a.to->node != pr.id.node)
                 return w + "a " + std::string(k) + " fills its own compute tile's L2, not " + a.to->to_string();
+            if (a.to2 || a.tile2) {   // a second result: a call's, an operand's tile, in its own L2, through the same channel
+                if (!a.to2 || !a.tile2) return w + "a call's second result names its tile and its slot";
+                const MeshOperand* o2 = p.operand(a.tile2->operand);
+                if (!o2) return w + "tile " + a.tile2->to_string() + " is not a declared operand's";
+                if (a.tile2->ti >= o2->tile_grid_rows() || a.tile2->tj >= o2->tile_grid_cols())
+                    return w + "tile " + a.tile2->to_string() + " is outside " + o2->name + "'s tiles";
+                if (!own(*a.to2, SlotRef::Pool::L2)) return w + "a call's second result fills its own compute tile's L2";
+                if (std::find(c.slots.begin(), c.slots.end(), a.to2->slot) == c.slots.end())
+                    return w + "slot " + a.to2->to_string() + " is not one of channel " + c.name + "'s";
+                if (*a.to2 == *a.to) return w + "a call's two results fill one slot";
+            }
             if (a.kind == MeshAction::Kind::Drain && a.to->node != pr.id.node)
                 return w + "a drain fills its own node's L3, not " + a.to->to_string();
         }

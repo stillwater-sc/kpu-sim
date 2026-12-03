@@ -7,9 +7,9 @@ hand-written rules; it is not the compiler the plan calls for.
 THE ALGORITHM is the flat machine's LU (kpu-csp-gen --algo lu): right-looking, the pivot search confined to the
 diagonal tile. For each step k:
 
-    getrf    A[k,k]                         factor; the pivot travels with the factored tile
-    laswp    A[k,g], g < k                  the step's row swaps, on the finished L tiles to its left
-    trsm_ll  A[k,j], j > k                  swap, then solve with L[k,k]: U's row panel
+    getrf    A[k,k]                         factor; its row swaps are a second result, the pivot tile P[k]
+    laswp    A[k,g], g < k                  P[k]'s row swaps, on the finished L tiles to its left
+    trsm_ll  A[k,j], j > k                  swap by P[k], then solve with L[k,k]: U's row panel
     trsm_ur  A[i,k], i > k                  solve with U[k,k]: L's column panel
     gemm_sub A[i,j] -= A[i,k] . A[k,j]      the trailing update, i, j > k
 
@@ -22,6 +22,8 @@ THE BINDING:
     broadcasts     each broadcast is two chains from the tile's owner (D3), one hop a push, out to the farthest
                    node that needs it; a node in between forwards it
                    - A[k,k] along its mesh row (to A[k,*]'s owners) and its mesh column (to A[*,k]'s)
+                   - P[k], the pivot (an int32 vector tile, temp), along its mesh row only: laswp and trsm_ll read it
+                     (docs/plans/lu-at-lca.md §3.3)
                    - L tile A[i,k] along its mesh row, U tile A[k,j] down (and up) its mesh column
     loads, stores  A starts in DRAM and ends there. An edge node loads and stores through its own DMA engine; an
                    interior node's tiles pass through the nearer of its column's edge nodes, unless a broadcast
@@ -102,6 +104,8 @@ class Binder:
         if size % tile:
             sys.exit(f"bind_lu: {size} is not a whole number of {tile}-wide tiles; the LU tile functions take square tiles")
         self.Nt = size // tile
+        if self.Nt < 2:
+            sys.exit(f"bind_lu: A is one tile, so nothing reads getrf's pivot P[0]; bind two tiles or more")
         if self.Nt % R or self.Nt % C:
             sys.exit(f"bind_lu: A's {self.Nt}x{self.Nt} tiles do not divide over the {R}x{C} mesh")
         a, b = self.Nt // R, self.Nt // C
@@ -248,7 +252,8 @@ class Binder:
         self.actions[idx]["dst"] = dst
         return dst
 
-    def call(self, t, op, args, tile, k):
+    def call(self, t, op, args, tile, k, tile2=None):
+        """A call; with tile2, a second result through the same channel (getrf's pivot). Returns its result(s)."""
         ch = self.chan(f"cc{t}", self.proc_name("cf", t), "l2", t)
         idx = self.emit(self.proc_name("cf", t), "call", op, op=op, args=args, ch=ch, tile=tile)
         for a in args:
@@ -256,7 +261,11 @@ class Binder:
         dst = self.write(ch, tile, idx)
         self.actions[idx]["dst"] = dst
         self.calls[k][t] += 1
-        return dst
+        if tile2 is None:
+            return dst
+        dst2 = self.write(ch, tile2, idx)
+        self.actions[idx]["dst2"] = dst2
+        return dst, dst2
 
     def drain(self, t, src, tile):
         ch = self.chan(f"dc{t}", self.proc_name("bm.c", t), "l3", t)
@@ -272,8 +281,9 @@ class Binder:
 
     @staticmethod
     def key_of(res):
-        i, j = res.tile[res.tile.index("[") + 1:-1].split(",")
-        return int(i), int(j)
+        """The tile's (i, j); a pivot tile P[k] is its diagonal tile's, (k, k)."""
+        ix = res.tile[res.tile.index("[") + 1:-1].split(",")
+        return (int(ix[0]), int(ix[0])) if len(ix) == 1 else (int(ix[0]), int(ix[1]))
 
     def broadcast(self, src, needers, purpose):
         """Two chains from the owner of src, along its row (needers in the same row) or column, to the farthest."""
@@ -316,23 +326,29 @@ class Binder:
             self.load(0, 0)
         x = self.feed(t0, "x", self.cur[(k, k)], self.cur[(k, k)].tile)
         out = self.version(k, k, k, True)
-        self.cur[(k, k)] = self.drain(t0, self.call(t0, "getrf", [x], out, k), out)
+        f, fp = self.call(t0, "getrf", [x], out, k, f"P[{k}]")
+        self.cur[(k, k)] = self.drain(t0, f, out)
+        pk = self.drain(t0, fp, f"P[{k}]")
         akk = self.cur[(k, k)]
         row_tiles = [(k, j) for j in range(Nt) if j != k]
         col_tiles = [(i, k) for i in range(k + 1, Nt)]
-        self.broadcast(akk, {self.owner(*p) for p in row_tiles + col_tiles}, "A[k,k] broadcast")
+        # A[k,k] to the trsm tiles' owners; P[k] to row k's (laswp and trsm_ll), along the mesh row
+        self.broadcast(akk, {self.owner(i, j) for i, j in row_tiles + col_tiles if i > k or j > k}, "A[k,k] broadcast")
+        self.broadcast(pk, {self.owner(*p) for p in row_tiles}, "P[k] broadcast")
         for t in range(self.R * self.C):
             mine = self.mine(t, row_tiles + col_tiles)
             if not mine:
                 continue
-            a = self.feed(t, "a", self.at(akk, t), akk.tile)
+            a = self.feed(t, "a", self.at(akk, t), akk.tile) if any(i > k or j > k for i, j in mine) else None
+            p = self.feed(t, "a", self.at(pk, t), pk.tile) if any(i == k for i, _ in mine) else None
             for (i, j) in mine:
                 op = "laswp" if i == k and j < k else "trsm_ll" if i == k else "trsm_ur"
                 if k == 0:
                     self.load(i, j)
                 x = self.feed(t, "x", self.cur[(i, j)], self.cur[(i, j)].tile)
                 out = self.version(i, j, k, op != "trsm_ur")          # an L tile's last call is its row's laswp
-                self.cur[(i, j)] = self.drain(t, self.call(t, op, [a, x], out, k), out)
+                args = [p, x] if op == "laswp" else [a, p, x] if op == "trsm_ll" else [a, x]
+                self.cur[(i, j)] = self.drain(t, self.call(t, op, args, out, k), out)
         self.panel_src = getattr(self, "panel_src", {})
         for i in range(k + 1, Nt):
             self.panel_src[(i, k)] = self.cur[(i, k)]
@@ -489,7 +505,8 @@ class Binder:
         out = ["dcsp 1", f"program lu machine mesh({self.R}x{self.C}) {{",
                f"  tensor A[{self.size},{self.size}] fp32 tile {self.tile}x{self.tile} in;"]
         out += [f"  tensor A{k}[{self.size},{self.size}] fp32 tile {self.tile}x{self.tile} temp;" for k in sorted(self.temps)]
-        out += [f"  tensor LU[{self.size},{self.size}] fp32 tile {self.tile}x{self.tile} out;", ""]
+        out += [f"  tensor LU[{self.size},{self.size}] fp32 tile {self.tile}x{self.tile} out;",
+                f"  vector P[{self.size}] int32 tile {self.tile} temp;", ""]
         for ch in self.chans.values():
             if ch["to"] == "dma":
                 out.append(f"  channel {ch['name']} : {ch['sender']} -> dma[{ch['node'][0]}, {ch['node'][1]}] "
@@ -520,7 +537,12 @@ class Binder:
         if k == "store":
             return f"store {a['tile']} via {ch['name']};"
         args = ", ".join(self.slot(x) for x in a["args"])
-        return f"call {a['op']}({args}) to {a['tile']} at {self.slot(a['dst'])} reads {len(a['dst'].reads)} via {ch['name']};"
+        second = ""
+        if "dst2" in a:
+            d2 = a["dst2"]
+            second = f", {d2.tile} at {self.slot(d2)} reads {len(d2.reads)}"
+        return (f"call {a['op']}({args}) to {a['tile']} at {self.slot(a['dst'])} reads {len(a['dst'].reads)}{second} "
+                f"via {ch['name']};")
 
     # ---- what the binding costs
     def summary(self):

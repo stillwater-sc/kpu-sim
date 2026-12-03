@@ -388,3 +388,31 @@ TEST_CASE(".dflow v7 mesh: an integer element keeps its sign and width on disk",
     r.operands[0].type = "fp16";
     CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("fp16"));
 }
+
+TEST_CASE(".dflow v7 mesh: L-B's record holds both of a getrf's results, the factors and the pivot (lu-at-lca step 3)",
+          "[program][record][dflow7]") {
+    std::ifstream f(std::string(KPU_SOURCE_DIR) + "/tests/program/csp/distributed/lu_2x2_64_cyclic.dcsp");
+    REQUIRE(f.good());
+    const dist::DistributedProgram p = dist::lang::parse_distributed(std::string(std::istreambuf_iterator<char>(f), {}));
+    const auto inputs = dist::distributed_inputs(p, 1);
+    const R r = dist::behavioral_dflow(p, inputs, "kpu-sim test");
+    dist::DistributedBehavioral lb;
+    lb.run(p, inputs);
+    REQUIRE_FALSE(r.values_cut_at.has_value());
+    std::map<std::uint64_t, std::set<std::string>> at;   // step -> the tiles snapshotted there
+    for (const auto& s : r.snapshots)
+        if (s.step != R::kNone64) {
+            const auto& t = r.tiles.at(s.tile);
+            at[s.step].insert(r.operands.at(t.operand).name + "[" + std::to_string(t.ti) + "]");
+        }
+    std::size_t getrfs = 0;
+    for (std::size_t k = 0; k < lb.executed().size(); ++k) {
+        const dist::MeshAction& a = p.actions[lb.executed()[k]];
+        if (a.op != "getrf") continue;
+        ++getrfs;
+        CAPTURE(k);
+        const std::string kk = std::to_string(a.tile.ti);
+        CHECK(at[k] == std::set<std::string>{"LU[" + kk + "]", "P[" + kk + "]"});
+    }
+    CHECK(getrfs == 4);
+}

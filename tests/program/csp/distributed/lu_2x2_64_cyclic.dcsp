@@ -2,19 +2,21 @@ dcsp 1
 // LU bound to a mesh, written by the study's reference binder:
 //   bind_lu.py --dist cyclic --deploy tests/program/deploy/kpu_dmm_2x2.json --mesh 2x2 --size 64 --tile 16 --lookahead 1 --defer panel-nodes --order streamed
 // Block-cyclic, 4 x 4 tiles of fp32 on a 2x2 mesh: every node an edge node, look-ahead 1 on the panel's nodes.
-// Versions are named once each: A (loaded), A<k> (after step k - 1, temp) and LU (stored). The
-// pivot of each getrf travels with its factored tile (docs/analysis/domain-flow-program-models/06-binding-lu.md).
+// Versions are named once each: A (loaded), A<k> (after step k - 1, temp) and LU (stored). Each getrf
+// writes its row swaps as a second result, the pivot tile P[k], sent along its mesh row to laswp and
+// trsm_ll (docs/plans/lu-at-lca.md §3.3; docs/analysis/domain-flow-program-models/06-binding-lu.md).
 program lu machine mesh(2x2) {
   tensor A[64,64] fp32 tile 16x16 in;
   tensor A1[64,64] fp32 tile 16x16 temp;
   tensor A2[64,64] fp32 tile 16x16 temp;
   tensor A3[64,64] fp32 tile 16x16 temp;
   tensor LU[64,64] fp32 tile 16x16 out;
+  vector P[64] int32 tile 16 temp;
 
   channel in0 : dma[0, 0] -> l3[0] slots 0, 1;
   channel fx0 : bm.x[0] -> l2[0] slots 0, 1;
   channel cc0 : cf[0] -> l2[0] slots 2, 3;
-  channel dc0 : bm.c[0] -> l3[0] slots 2, 3, 4, 5;
+  channel dc0 : bm.c[0] -> l3[0] slots 2, 3, 4, 5, 6;
   channel e0to1 : bm.E[0] -> l3[1] slots 0, 1;
   channel s0to2 : bm.S[0] -> l3[2] slots 0, 1;
   channel fa0 : bm.a[0] -> l2[0] slots 4, 5;
@@ -41,8 +43,8 @@ program lu machine mesh(2x2) {
   channel fb0 : bm.b[0] -> l2[0] slots 6, 7;
   channel w3to2 : bm.W[3] -> l3[2] slots 8, 9;
   channel n3to1 : bm.N[3] -> l3[1] slots 8, 9;
-  channel n2to0 : bm.N[2] -> l3[0] slots 6, 7;
-  channel w1to0 : bm.W[1] -> l3[0] slots 8, 9;
+  channel n2to0 : bm.N[2] -> l3[0] slots 7, 8;
+  channel w1to0 : bm.W[1] -> l3[0] slots 9, 10;
   channel st0 : bm.N[0] -> dma[0, 0] credits 2;
   channel st1 : bm.N[1] -> dma[1, 0] credits 2;
   channel st2 : bm.S[2] -> dma[0, 1] credits 2;
@@ -70,29 +72,33 @@ program lu machine mesh(2x2) {
   }
 
   process cf[0] {
-    call getrf(l2[0]:0) to LU[0,0] at l2[0]:2 reads 1 via cc0;
-    call trsm_ll(l2[0]:4, l2[0]:1) to LU[0,2] at l2[0]:3 reads 1 via cc0;
-    call trsm_ur(l2[0]:4, l2[0]:0) to A1[2,0] at l2[0]:2 reads 1 via cc0;
-    call gemm_sub(l2[0]:1, l2[0]:5, l2[0]:6) to A1[2,2] at l2[0]:3 reads 1 via cc0;
-    call gemm_sub(l2[0]:0, l2[0]:4, l2[0]:7) to A2[2,2] at l2[0]:2 reads 1 via cc0;
-    call getrf(l2[0]:1) to LU[2,2] at l2[0]:3 reads 1 via cc0;
+    call getrf(l2[0]:0) to LU[0,0] at l2[0]:2 reads 1, P[0] at l2[0]:3 reads 1 via cc0;
+    call trsm_ll(l2[0]:4, l2[0]:5, l2[0]:1) to LU[0,2] at l2[0]:2 reads 1 via cc0;
+    call trsm_ur(l2[0]:4, l2[0]:0) to A1[2,0] at l2[0]:3 reads 1 via cc0;
+    call gemm_sub(l2[0]:1, l2[0]:5, l2[0]:6) to A1[2,2] at l2[0]:2 reads 1 via cc0;
+    call gemm_sub(l2[0]:0, l2[0]:4, l2[0]:7) to A2[2,2] at l2[0]:3 reads 1 via cc0;
+    call getrf(l2[0]:1) to LU[2,2] at l2[0]:2 reads 1, P[2] at l2[0]:3 reads 1 via cc0;
     call laswp(l2[0]:5, l2[0]:0) to LU[2,0] at l2[0]:2 reads 1 via cc0;
   }
 
   process bm.c[0] {
     drain LU[0,0] from l2[0]:2 to l3[0]:2 reads 4 via dc0;
-    drain LU[0,2] from l2[0]:3 to l3[0]:3 reads 3 via dc0;
-    drain A1[2,0] from l2[0]:2 to l3[0]:4 reads 3 via dc0;
-    drain A1[2,2] from l2[0]:3 to l3[0]:5 reads 1 via dc0;
-    drain A2[2,2] from l2[0]:2 to l3[0]:5 reads 1 via dc0;
-    drain LU[2,2] from l2[0]:3 to l3[0]:5 reads 4 via dc0;
-    drain LU[2,0] from l2[0]:2 to l3[0]:4 reads 1 via dc0;
+    drain P[0] from l2[0]:3 to l3[0]:3 reads 2 via dc0;
+    drain LU[0,2] from l2[0]:2 to l3[0]:3 reads 3 via dc0;
+    drain A1[2,0] from l2[0]:3 to l3[0]:4 reads 3 via dc0;
+    drain A1[2,2] from l2[0]:2 to l3[0]:5 reads 1 via dc0;
+    drain A2[2,2] from l2[0]:3 to l3[0]:5 reads 1 via dc0;
+    drain LU[2,2] from l2[0]:2 to l3[0]:5 reads 3 via dc0;
+    drain P[2] from l2[0]:3 to l3[0]:6 reads 2 via dc0;
+    drain LU[2,0] from l2[0]:2 to l3[0]:6 reads 1 via dc0;
   }
 
   process bm.E[0] {
     push LU[0,0] from l3[0]:2 to l3[1]:0 reads 1 via e0to1;
-    push A1[2,0] from l3[0]:4 to l3[1]:1 reads 2 via e0to1;
-    push LU[2,2] from l3[0]:5 to l3[1]:0 reads 1 via e0to1;
+    push P[0] from l3[0]:3 to l3[1]:1 reads 1 via e0to1;
+    push A1[2,0] from l3[0]:4 to l3[1]:0 reads 2 via e0to1;
+    push LU[2,2] from l3[0]:5 to l3[1]:1 reads 1 via e0to1;
+    push P[2] from l3[0]:6 to l3[1]:0 reads 1 via e0to1;
   }
 
   process bm.S[0] {
@@ -103,18 +109,21 @@ program lu machine mesh(2x2) {
 
   process bm.a[0] {
     feed LU[0,0] from l3[0]:2 to l2[0]:4 reads 2 via fa0;
+    feed P[0] from l3[0]:3 to l2[0]:5 reads 1 via fa0;
     feed A1[2,0] from l3[0]:4 to l2[0]:5 reads 1 via fa0;
-    feed A2[2,1] from l3[0]:8 to l2[0]:4 reads 1 via fa0;
-    feed LU[2,2] from l3[0]:5 to l2[0]:5 reads 1 via fa0;
+    feed A2[2,1] from l3[0]:9 to l2[0]:4 reads 1 via fa0;
+    feed P[2] from l3[0]:6 to l2[0]:5 reads 1 via fa0;
   }
 
   process bm.a[1] {
     feed LU[0,0] from l3[1]:0 to l2[1]:0 reads 2 via fa1;
-    feed A1[2,0] from l3[1]:1 to l2[1]:1 reads 1 via fa1;
-    feed LU[1,1] from l3[1]:8 to l2[1]:0 reads 1 via fa1;
-    feed A1[2,0] from l3[1]:1 to l2[1]:0 reads 1 via fa1;
-    feed A2[2,1] from l3[1]:6 to l2[1]:1 reads 1 via fa1;
-    feed LU[2,2] from l3[1]:0 to l2[1]:0 reads 2 via fa1;
+    feed P[0] from l3[1]:1 to l2[1]:1 reads 2 via fa1;
+    feed A1[2,0] from l3[1]:0 to l2[1]:0 reads 1 via fa1;
+    feed LU[1,1] from l3[1]:8 to l2[1]:1 reads 1 via fa1;
+    feed A1[2,0] from l3[1]:0 to l2[1]:1 reads 1 via fa1;
+    feed A2[2,1] from l3[1]:6 to l2[1]:0 reads 1 via fa1;
+    feed LU[2,2] from l3[1]:1 to l2[1]:1 reads 1 via fa1;
+    feed P[2] from l3[1]:0 to l2[1]:0 reads 2 via fa1;
   }
 
   process dma[1, 0] {
@@ -140,14 +149,14 @@ program lu machine mesh(2x2) {
   }
 
   process cf[1] {
-    call trsm_ll(l2[1]:0, l2[1]:2) to LU[0,1] at l2[1]:4 reads 1 via cc1;
-    call trsm_ll(l2[1]:0, l2[1]:3) to LU[0,3] at l2[1]:5 reads 1 via cc1;
-    call gemm_sub(l2[1]:2, l2[1]:1, l2[1]:6) to A1[2,1] at l2[1]:4 reads 1 via cc1;
-    call trsm_ur(l2[1]:0, l2[1]:3) to A2[2,1] at l2[1]:5 reads 1 via cc1;
-    call gemm_sub(l2[1]:2, l2[1]:0, l2[1]:7) to A1[2,3] at l2[1]:4 reads 1 via cc1;
-    call gemm_sub(l2[1]:3, l2[1]:1, l2[1]:6) to A2[2,3] at l2[1]:5 reads 1 via cc1;
+    call trsm_ll(l2[1]:0, l2[1]:1, l2[1]:2) to LU[0,1] at l2[1]:4 reads 1 via cc1;
+    call trsm_ll(l2[1]:0, l2[1]:1, l2[1]:3) to LU[0,3] at l2[1]:5 reads 1 via cc1;
+    call gemm_sub(l2[1]:2, l2[1]:0, l2[1]:6) to A1[2,1] at l2[1]:4 reads 1 via cc1;
+    call trsm_ur(l2[1]:1, l2[1]:3) to A2[2,1] at l2[1]:5 reads 1 via cc1;
+    call gemm_sub(l2[1]:2, l2[1]:1, l2[1]:7) to A1[2,3] at l2[1]:4 reads 1 via cc1;
+    call gemm_sub(l2[1]:3, l2[1]:0, l2[1]:6) to A2[2,3] at l2[1]:5 reads 1 via cc1;
     call laswp(l2[1]:0, l2[1]:2) to LU[2,1] at l2[1]:4 reads 1 via cc1;
-    call trsm_ll(l2[1]:0, l2[1]:3) to LU[2,3] at l2[1]:5 reads 1 via cc1;
+    call trsm_ll(l2[1]:1, l2[1]:0, l2[1]:3) to LU[2,3] at l2[1]:5 reads 1 via cc1;
   }
 
   process bm.c[1] {
@@ -164,11 +173,12 @@ program lu machine mesh(2x2) {
   process bm.a[2] {
     feed LU[0,0] from l3[2]:0 to l2[2]:0 reads 2 via fa2;
     feed A1[1,0] from l3[2]:4 to l2[2]:1 reads 1 via fa2;
-    feed LU[1,1] from l3[2]:8 to l2[2]:0 reads 2 via fa2;
-    feed A1[3,0] from l3[2]:5 to l2[2]:1 reads 1 via fa2;
-    feed A2[3,1] from l3[2]:9 to l2[2]:0 reads 1 via fa2;
-    feed LU[2,2] from l3[2]:0 to l2[2]:1 reads 1 via fa2;
-    feed LU[3,3] from l3[2]:8 to l2[2]:0 reads 2 via fa2;
+    feed LU[1,1] from l3[2]:8 to l2[2]:0 reads 1 via fa2;
+    feed P[1] from l3[2]:9 to l2[2]:1 reads 2 via fa2;
+    feed A1[3,0] from l3[2]:5 to l2[2]:0 reads 1 via fa2;
+    feed A2[3,1] from l3[2]:8 to l2[2]:1 reads 1 via fa2;
+    feed LU[2,2] from l3[2]:0 to l2[2]:0 reads 1 via fa2;
+    feed P[3] from l3[2]:9 to l2[2]:1 reads 2 via fa2;
   }
 
   process dma[0, 1] {
@@ -199,13 +209,13 @@ program lu machine mesh(2x2) {
     call trsm_ur(l2[2]:0, l2[2]:2) to A1[1,0] at l2[2]:4 reads 1 via cc2;
     call trsm_ur(l2[2]:0, l2[2]:3) to A1[3,0] at l2[2]:5 reads 1 via cc2;
     call gemm_sub(l2[2]:2, l2[2]:1, l2[2]:6) to A1[1,2] at l2[2]:4 reads 1 via cc2;
-    call laswp(l2[2]:0, l2[2]:3) to LU[1,0] at l2[2]:5 reads 1 via cc2;
-    call trsm_ll(l2[2]:0, l2[2]:2) to LU[1,2] at l2[2]:4 reads 1 via cc2;
-    call gemm_sub(l2[2]:3, l2[2]:1, l2[2]:7) to A1[3,2] at l2[2]:5 reads 1 via cc2;
-    call gemm_sub(l2[2]:2, l2[2]:0, l2[2]:6) to A2[3,2] at l2[2]:4 reads 1 via cc2;
-    call trsm_ur(l2[2]:1, l2[2]:3) to A3[3,2] at l2[2]:5 reads 1 via cc2;
-    call laswp(l2[2]:0, l2[2]:2) to LU[3,0] at l2[2]:4 reads 1 via cc2;
-    call laswp(l2[2]:0, l2[2]:3) to LU[3,2] at l2[2]:5 reads 1 via cc2;
+    call laswp(l2[2]:1, l2[2]:3) to LU[1,0] at l2[2]:5 reads 1 via cc2;
+    call trsm_ll(l2[2]:0, l2[2]:1, l2[2]:2) to LU[1,2] at l2[2]:4 reads 1 via cc2;
+    call gemm_sub(l2[2]:3, l2[2]:0, l2[2]:7) to A1[3,2] at l2[2]:5 reads 1 via cc2;
+    call gemm_sub(l2[2]:2, l2[2]:1, l2[2]:6) to A2[3,2] at l2[2]:4 reads 1 via cc2;
+    call trsm_ur(l2[2]:0, l2[2]:3) to A3[3,2] at l2[2]:5 reads 1 via cc2;
+    call laswp(l2[2]:1, l2[2]:2) to LU[3,0] at l2[2]:4 reads 1 via cc2;
+    call laswp(l2[2]:1, l2[2]:3) to LU[3,2] at l2[2]:5 reads 1 via cc2;
   }
 
   process bm.c[2] {
@@ -243,7 +253,7 @@ program lu machine mesh(2x2) {
     feed LU[0,1] from l3[3]:0 to l2[3]:0 reads 2 via fb3;
     feed LU[0,3] from l3[3]:1 to l2[3]:1 reads 1 via fb3;
     feed LU[0,3] from l3[3]:1 to l2[3]:0 reads 1 via fb3;
-    feed LU[1,3] from l3[3]:7 to l2[3]:1 reads 1 via fb3;
+    feed LU[1,3] from l3[3]:9 to l2[3]:1 reads 1 via fb3;
     feed LU[2,3] from l3[3]:0 to l2[3]:0 reads 1 via fb3;
   }
 
@@ -262,10 +272,11 @@ program lu machine mesh(2x2) {
     feed A1[1,0] from l3[3]:2 to l2[3]:2 reads 2 via fa3;
     feed A1[3,0] from l3[3]:3 to l2[3]:3 reads 1 via fa3;
     feed LU[1,1] from l3[3]:6 to l2[3]:2 reads 2 via fa3;
+    feed P[1] from l3[3]:9 to l2[3]:3 reads 1 via fa3;
     feed A1[3,0] from l3[3]:3 to l2[3]:2 reads 1 via fa3;
-    feed A2[3,1] from l3[3]:8 to l2[3]:3 reads 1 via fa3;
+    feed A2[3,1] from l3[3]:7 to l2[3]:3 reads 1 via fa3;
     feed A3[3,2] from l3[3]:2 to l2[3]:2 reads 1 via fa3;
-    feed LU[3,3] from l3[3]:7 to l2[3]:3 reads 1 via fa3;
+    feed P[3] from l3[3]:8 to l2[3]:3 reads 1 via fa3;
   }
 
   process bm.x[3] {
@@ -276,23 +287,23 @@ program lu machine mesh(2x2) {
     feed A1[1,3] from l3[3]:7 to l2[3]:4 reads 1 via fx3;
     feed A1[3,1] from l3[3]:8 to l2[3]:5 reads 1 via fx3;
     feed A[3,3] from l3[3]:5 to l2[3]:4 reads 1 via fx3;
-    feed A1[3,3] from l3[3]:9 to l2[3]:5 reads 1 via fx3;
-    feed A2[3,3] from l3[3]:9 to l2[3]:4 reads 1 via fx3;
+    feed A1[3,3] from l3[3]:8 to l2[3]:5 reads 1 via fx3;
+    feed A2[3,3] from l3[3]:8 to l2[3]:4 reads 1 via fx3;
     feed A3[3,3] from l3[3]:6 to l2[3]:5 reads 1 via fx3;
-    feed A2[3,1] from l3[3]:8 to l2[3]:4 reads 1 via fx3;
+    feed A2[3,1] from l3[3]:7 to l2[3]:4 reads 1 via fx3;
   }
 
   process cf[3] {
     call gemm_sub(l2[3]:4, l2[3]:2, l2[3]:0) to A1[1,1] at l2[3]:6 reads 1 via cc3;
     call gemm_sub(l2[3]:5, l2[3]:2, l2[3]:1) to A1[1,3] at l2[3]:7 reads 1 via cc3;
     call gemm_sub(l2[3]:4, l2[3]:3, l2[3]:0) to A1[3,1] at l2[3]:6 reads 1 via cc3;
-    call getrf(l2[3]:5) to LU[1,1] at l2[3]:7 reads 1 via cc3;
-    call trsm_ll(l2[3]:2, l2[3]:4) to LU[1,3] at l2[3]:6 reads 1 via cc3;
-    call trsm_ur(l2[3]:2, l2[3]:5) to A2[3,1] at l2[3]:7 reads 1 via cc3;
-    call gemm_sub(l2[3]:4, l2[3]:2, l2[3]:0) to A1[3,3] at l2[3]:6 reads 1 via cc3;
-    call gemm_sub(l2[3]:5, l2[3]:3, l2[3]:1) to A2[3,3] at l2[3]:7 reads 1 via cc3;
-    call gemm_sub(l2[3]:4, l2[3]:2, l2[3]:0) to A3[3,3] at l2[3]:6 reads 1 via cc3;
-    call getrf(l2[3]:5) to LU[3,3] at l2[3]:7 reads 1 via cc3;
+    call getrf(l2[3]:5) to LU[1,1] at l2[3]:7 reads 1, P[1] at l2[3]:6 reads 1 via cc3;
+    call trsm_ll(l2[3]:2, l2[3]:3, l2[3]:4) to LU[1,3] at l2[3]:7 reads 1 via cc3;
+    call trsm_ur(l2[3]:2, l2[3]:5) to A2[3,1] at l2[3]:6 reads 1 via cc3;
+    call gemm_sub(l2[3]:4, l2[3]:2, l2[3]:0) to A1[3,3] at l2[3]:7 reads 1 via cc3;
+    call gemm_sub(l2[3]:5, l2[3]:3, l2[3]:1) to A2[3,3] at l2[3]:6 reads 1 via cc3;
+    call gemm_sub(l2[3]:4, l2[3]:2, l2[3]:0) to A3[3,3] at l2[3]:7 reads 1 via cc3;
+    call getrf(l2[3]:5) to LU[3,3] at l2[3]:6 reads 1, P[3] at l2[3]:7 reads 1 via cc3;
     call laswp(l2[3]:3, l2[3]:4) to LU[3,1] at l2[3]:6 reads 1 via cc3;
   }
 
@@ -301,13 +312,15 @@ program lu machine mesh(2x2) {
     drain A1[1,3] from l2[3]:7 to l3[3]:7 reads 1 via dc3;
     drain A1[3,1] from l2[3]:6 to l3[3]:8 reads 1 via dc3;
     drain LU[1,1] from l2[3]:7 to l3[3]:6 reads 4 via dc3;
-    drain LU[1,3] from l2[3]:6 to l3[3]:7 reads 3 via dc3;
-    drain A2[3,1] from l2[3]:7 to l3[3]:8 reads 3 via dc3;
-    drain A1[3,3] from l2[3]:6 to l3[3]:9 reads 1 via dc3;
-    drain A2[3,3] from l2[3]:7 to l3[3]:9 reads 1 via dc3;
-    drain A3[3,3] from l2[3]:6 to l3[3]:6 reads 1 via dc3;
-    drain LU[3,3] from l2[3]:7 to l3[3]:7 reads 3 via dc3;
-    drain LU[3,1] from l2[3]:6 to l3[3]:9 reads 1 via dc3;
+    drain P[1] from l2[3]:6 to l3[3]:9 reads 2 via dc3;
+    drain LU[1,3] from l2[3]:7 to l3[3]:9 reads 3 via dc3;
+    drain A2[3,1] from l2[3]:6 to l3[3]:7 reads 3 via dc3;
+    drain A1[3,3] from l2[3]:7 to l3[3]:8 reads 1 via dc3;
+    drain A2[3,3] from l2[3]:6 to l3[3]:8 reads 1 via dc3;
+    drain A3[3,3] from l2[3]:7 to l3[3]:6 reads 1 via dc3;
+    drain LU[3,3] from l2[3]:6 to l3[3]:9 reads 1 via dc3;
+    drain P[3] from l2[3]:7 to l3[3]:8 reads 2 via dc3;
+    drain LU[3,1] from l2[3]:6 to l3[3]:6 reads 1 via dc3;
   }
 
   process bm.b[1] {
@@ -318,32 +331,33 @@ program lu machine mesh(2x2) {
 
   process bm.b[0] {
     feed LU[0,2] from l3[0]:3 to l2[0]:6 reads 1 via fb0;
-    feed LU[1,2] from l3[0]:6 to l2[0]:7 reads 1 via fb0;
+    feed LU[1,2] from l3[0]:7 to l2[0]:7 reads 1 via fb0;
   }
 
   process bm.W[3] {
     push LU[1,1] from l3[3]:6 to l3[2]:8 reads 1 via w3to2;
-    push A2[3,1] from l3[3]:8 to l3[2]:9 reads 1 via w3to2;
-    push LU[3,3] from l3[3]:7 to l3[2]:8 reads 1 via w3to2;
+    push P[1] from l3[3]:9 to l3[2]:9 reads 1 via w3to2;
+    push A2[3,1] from l3[3]:7 to l3[2]:8 reads 1 via w3to2;
+    push P[3] from l3[3]:8 to l3[2]:9 reads 1 via w3to2;
   }
 
   process bm.N[3] {
     push LU[1,1] from l3[3]:6 to l3[1]:8 reads 1 via n3to1;
-    push LU[1,3] from l3[3]:7 to l3[1]:9 reads 1 via n3to1;
+    push LU[1,3] from l3[3]:9 to l3[1]:9 reads 1 via n3to1;
   }
 
   process bm.N[2] {
-    push LU[1,2] from l3[2]:6 to l3[0]:6 reads 1 via n2to0;
+    push LU[1,2] from l3[2]:6 to l3[0]:7 reads 1 via n2to0;
   }
 
   process bm.W[1] {
-    push A2[2,1] from l3[1]:6 to l3[0]:8 reads 1 via w1to0;
+    push A2[2,1] from l3[1]:6 to l3[0]:9 reads 1 via w1to0;
   }
 
   process bm.N[0] {
     push LU[0,0] from l3[0]:2 to dma[0, 0] via st0;
     push LU[0,2] from l3[0]:3 to dma[0, 0] via st0;
-    push LU[2,0] from l3[0]:4 to dma[0, 0] via st0;
+    push LU[2,0] from l3[0]:6 to dma[0, 0] via st0;
     push LU[2,2] from l3[0]:5 to dma[0, 0] via st0;
   }
 
@@ -363,8 +377,8 @@ program lu machine mesh(2x2) {
 
   process bm.S[3] {
     push LU[1,1] from l3[3]:6 to dma[1, 1] via st3;
-    push LU[1,3] from l3[3]:7 to dma[1, 1] via st3;
-    push LU[3,1] from l3[3]:9 to dma[1, 1] via st3;
-    push LU[3,3] from l3[3]:7 to dma[1, 1] via st3;
+    push LU[1,3] from l3[3]:9 to dma[1, 1] via st3;
+    push LU[3,1] from l3[3]:6 to dma[1, 1] via st3;
+    push LU[3,3] from l3[3]:9 to dma[1, 1] via st3;
   }
 }

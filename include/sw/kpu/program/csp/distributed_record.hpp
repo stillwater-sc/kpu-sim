@@ -11,8 +11,8 @@
 // behavioral_dflow: L-B's record of a run. Its steps are its events (it writes no events), and it records
 // tile values (dflow-v7-level2.md §2.7):
 //   - a snapshot after every step, of the tile where the step leaves it: a load, feed, push or drain's in
-//     its destination slot, a call's result in its L2 slot, a store's in DRAM (a push into a DMA engine's
-//     store buffer, and a scatter's rows, take none);
+//     its destination slot, a call's result in its L2 slot (and its second result, getrf's pivot, in its
+//     own), a store's in DRAM (a push into a DMA engine's store buffer, and a scatter's rows, take none);
 //   - every operand tile's final value in DRAM, always;
 // under a byte cap that keeps the finals first. L-B is the oracle, so its values are the expected ones:
 // it writes no expected values.
@@ -133,8 +133,10 @@ inline record::DflowMeshRecord behavioral_dflow(const DistributedProgram& p, con
     std::vector<Left> left;
     DistributedBehavioral lb;
     std::uint64_t step = 0;
-    lb.observe([&](std::size_t, const DistributedBehavioral::Leaves& at) {
-        if (at && !cut_at) {
+    lb.observe([&](std::size_t, const DistributedBehavioral::Leaves& left_by_step) {
+        for (const DistributedBehavioral::Left& snap : left_by_step) {
+            if (cut_at) break;
+            const auto* at = &snap;
             const std::uint64_t n = bytes(at->tile, at->value.size());
             if (kept + n > room) {
                 cut_at = step;   // this snapshot and every one after it are left out

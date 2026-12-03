@@ -17,7 +17,7 @@ to any problem and any mesh.
 | [03 — matmul and LU on distributed memory](03-distributed-matmul-lu.md) | MPI SUMMA, Cannon and 2.5D; ScaLAPACK and HPL; HPF; Chapel; Legion/Regent; PaRSEC/DPLASMA; COSMA and CTF; the KPU's generator today |
 | [04 — communicators, distributions and the binder](04-communicators-and-binding.md) | how MPI makes placement algebraic; what CUDA's binder loses; a communicator form for KPU programs; open design questions |
 | [05 — binding SUMMA, Cannon and P1 by hand](05-binding-matmul.md) | the three schedules bound for 2x2 and 4x4 meshes: a reference binder (`bind/`) that reproduces today's generator, the traffic and slots counted, L-B and L-CA runs of the streamed bindings (resident SUMMA and Cannon counted by hand), and two simulator bugs found (#734, #735) |
-| [06 — binding distributed LU](06-binding-lu.md) | LU bound on 2x2, 2x4 and 4x4 meshes, blocked and block-cyclic, with and without look-ahead: 186 bindings checked (D0–D4, liveness, P · A = L · U); two format hazards; the pivot's cost; look-ahead per node |
+| [06 — binding distributed LU](06-binding-lu.md) | LU bound on 2x2, 2x4 and 4x4 meshes, blocked and block-cyclic, with and without look-ahead: 127 bindings of a stated 288-configuration grid checked (D0–D6, liveness, P · A = L · U; the first report's 186 came from an unrecorded grid and could not be reproduced); two format hazards; the pivot's cost; look-ahead per node |
 
 The six algorithms, chosen from the classes the KPU's generators cover (P1–P9) to stress different things:
 matmul (reuse, placement), chained matmul (an intermediate kept in the nodes), a 3 x 3 window (halo),
@@ -108,8 +108,8 @@ The bindings are in [05](05-binding-matmul.md) and [06](06-binding-lu.md):
 - **Matmul with resident operands:** SUMMA moves about half of what Cannon does on a non-torus mesh, but needs
   every L3 slot at a 2 x 2 block of C tiles (four tiles) per node.
 - **LU:**
-  - The factorization is a chain of getrfs, each on the critical path. The pivot rides with the diagonal tile
-    at the cost of 1 to 3 hops.
+  - The factorization is a chain of getrfs, each on the critical path. The pivot, now its own 64-byte tile
+    beside the diagonal tile, costs 1 to 3 hops and a slot.
   - Look-ahead must be decided per node. Deferring every node's update helps block-cyclic but slows blocked
     by 9% on the 4x4 at 128; deferring only on the coming panel's nodes is never slower than no look-ahead
     except on the 2x4 at 64, and is the best binding found.

@@ -366,13 +366,67 @@ TEST_CASE("LU's result does not depend on the order the processes are listed in"
     }
 }
 
-TEST_CASE("laswp and trsm_ll take their row swaps from a getrf result, and refuse a tile without them",
+TEST_CASE("getrf writes its pivot as a tile, which laswp and trsm_ll read (lu-at-lca step 3)",
           "[program][csp][distributed][behavioral][lu]") {
-    // Node 0's first trsm_ll with its operands exchanged: its first operand is then A[0,2], loaded, not factored.
     const std::string t = read_file("lu_2x2_64_cyclic.dcsp");
-    const DistributedProgram p = parse_distributed(with(t, "call trsm_ll(l2[0]:4, l2[0]:1) to LU[0,2]", "call trsm_ll(l2[0]:1, l2[0]:4) to LU[0,2]"));
     DistributedBehavioral lb;
-    CHECK_THROWS_WITH(lb.run(p, distributed_inputs(p)), ContainsSubstring("trsm_ll's first operand A[0,2] carries no pivot"));
+    // getrf always writes the pivot; no other call writes a second result.
+    const DistributedProgram one = parse_distributed(with(t, "to LU[0,0] at l2[0]:2 reads 1, P[0] at l2[0]:3 reads 1 via cc0;",
+                                                          "to LU[0,0] at l2[0]:2 reads 1 via cc0;"));
+    CHECK_THROWS_WITH(lb.run(one, distributed_inputs(one)), ContainsSubstring("getrf writes two results, the factors and the pivot"));
+    const DistributedProgram two = parse_distributed(with(t, "call trsm_ur(l2[0]:4, l2[0]:0) to A1[2,0] at l2[0]:3 reads 1 via cc0;",
+                                                          "call trsm_ur(l2[0]:4, l2[0]:0) to A1[2,0] at l2[0]:3 reads 1, P[1] at l2[0]:2 reads 1 via cc0;"));
+    CHECK_THROWS_WITH(lb.run(two, distributed_inputs(two)), ContainsSubstring("trsm_ur writes one result; only getrf writes a second"));
+    // A pivot operand is an int32 vector tile as tall as the tile it permutes: laswp with its operands exchanged.
+    const DistributedProgram swapped = parse_distributed(with(t, "call laswp(l2[0]:5, l2[0]:0) to LU[2,0]", "call laswp(l2[0]:0, l2[0]:5) to LU[2,0]"));
+    CHECK_THROWS_WITH(lb.run(swapped, distributed_inputs(swapped)),
+                      ContainsSubstring("a pivot tile is an int32 vector tile of 16 entries, and"));
+}
+
+TEST_CASE("a pivot entry names a row at or below its own, in the tile", "[program][csp][distributed][behavioral][lu]") {
+    // On one node: P comes from DRAM (an in vector), not from a getrf, so its entries are whatever DRAM holds.
+    const char* kSwap = R"(dcsp 1
+program swap machine mesh(1x1) {
+  tensor X[4,4] fp32 tile 4x4 in;
+  vector P[4] int32 tile 4 in;
+  tensor Y[4,4] fp32 tile 4x4 out;
+  channel in0 : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fx : bm.x[0] -> l2[0] slots 0;
+  channel fa : bm.a[0] -> l2[0] slots 1;
+  channel cc : cf[0] -> l2[0] slots 2;
+  channel dc : bm.c[0] -> l3[0] slots 2;
+  channel st : bm.N[0] -> dma[0, 0] credits 1;
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:0 reads 1 via in0;
+    load P[0] to l3[0]:1 reads 1 via in0;
+    store Y[0,0] via st;
+  }
+  process bm.x[0] { feed X[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fx; }
+  process bm.a[0] { feed P[0] from l3[0]:1 to l2[0]:1 reads 1 via fa; }
+  process cf[0] { call laswp(l2[0]:1, l2[0]:0) to Y[0,0] at l2[0]:2 reads 1 via cc; }
+  process bm.c[0] { drain Y[0,0] from l2[0]:2 to l3[0]:2 reads 1 via dc; }
+  process bm.N[0] { push Y[0,0] from l3[0]:2 to dma[0, 0] via st; }
+}
+)";
+    const DistributedProgram p = parse_distributed(kSwap);
+    TileProgram in = distributed_inputs(p);
+    TensorOperand& piv = in.operand("P");
+    for (const auto& [entries, ok] : std::vector<std::pair<std::vector<int>, bool>>{
+             {{2, 1, 3, 3}, true}, {{0, 1, 2, 3}, true}, {{1, 0, 2, 3}, false}, {{0, 1, 2, 4}, false}, {{-1, 1, 2, 3}, false}}) {
+        for (Dim r = 0; r < 4; ++r) piv.set_value(r, 0, entries[r]);
+        INFO(entries[0] << " " << entries[1] << " " << entries[2] << " " << entries[3]);
+        DistributedBehavioral lb;
+        if (!ok) {
+            CHECK_THROWS_WITH(lb.run(p, in), ContainsSubstring("pivot P[0,0]'s entry"));
+            continue;
+        }
+        lb.run(p, in);
+        // Y is X with rows swapped in order: d with P[d], for d = 0, 1, 2, 3.
+        std::vector<Dim> row = {0, 1, 2, 3};
+        for (Dim d = 0; d < 4; ++d) std::swap(row[d], row[static_cast<Dim>(entries[d])]);
+        for (Dim r = 0; r < 4; ++r)
+            for (Dim c = 0; c < 4; ++c) CHECK(lb.result().operand("Y").at(r, c) == in.operand("X").at(row[r], c));
+    }
 }
 
 TEST_CASE("LU's tile functions compute in fp32 and refuse another number system", "[program][csp][distributed][behavioral][lu]") {
@@ -385,12 +439,12 @@ TEST_CASE("an LU call writes a finished result: no acc form, and no merges", "[p
     const std::string t = read_file("lu_2x2_64_cyclic.dcsp");
     DistributedBehavioral lb;
     // getrf's acc form would wait for a result expecting merges: refused before the run, not a deadlock.
-    const DistributedProgram acc = parse_distributed(with(t, "call getrf(l2[0]:0) to LU[0,0] at l2[0]:2 reads 1 via cc0;",
+    const DistributedProgram acc = parse_distributed(with(t, "call getrf(l2[0]:0) to LU[0,0] at l2[0]:2 reads 1, P[0] at l2[0]:3 reads 1 via cc0;",
                                                           "call getrf(l2[0]:0) acc l2[0]:2;"));
     CHECK_THROWS_WITH(lb.run(acc, distributed_inputs(acc)), ContainsSubstring("getrf writes a fresh result; it does not accumulate"));
     // A merge into a getrf result would change the values its pivot describes.
-    const DistributedProgram merged = parse_distributed(with(t, "call getrf(l2[0]:0) to LU[0,0] at l2[0]:2 reads 1 via cc0;",
-                                                             "call getrf(l2[0]:0) to LU[0,0] at l2[0]:2 merges 1 reads 1 via cc0;"));
+    const DistributedProgram merged = parse_distributed(with(t, "call getrf(l2[0]:0) to LU[0,0] at l2[0]:2 reads 1, P[0]",
+                                                             "call getrf(l2[0]:0) to LU[0,0] at l2[0]:2 merges 1 reads 1, P[0]"));
     CHECK_THROWS_WITH(lb.run(merged, distributed_inputs(merged)), ContainsSubstring("getrf's result is complete, so it expects no merges"));
 }
 
@@ -404,4 +458,37 @@ TEST_CASE("L-B refuses values whose number system or shape is not the operand's 
     TensorOperand a("A", 32, 32, 16, 16);
     small.operand("A") = a;
     CHECK_THROWS_WITH(lb.run(fp, small), ContainsSubstring("operand A's values do not have its declared shape and tiling"));
+}
+
+TEST_CASE("a call with two results waits for both its slots to be free", "[program][csp][distributed][behavioral][lu]") {
+    // A transpose of W fills l2[0]:3 just before getrf, and only the call after getrf reads it: getrf's pivot must
+    // wait for that slot, so the program deadlocks, naming it, rather than writing over Wt.
+    const char* kBusy = R"(dcsp 1
+program busy machine mesh(1x1) {
+  tensor X[4,4] fp32 tile 4x4 in;
+  tensor W[4,4] fp32 tile 4x4 in;
+  tensor F[4,4] fp32 tile 4x4 out;
+  tensor T[4,4] fp32 tile 4x4 out;
+  tensor Wt[4,4] fp32 tile 4x4 temp;
+  vector P[4] int32 tile 4 temp;
+  channel in0 : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fx : bm.x[0] -> l2[0] slots 0;
+  channel fa : bm.a[0] -> l2[0] slots 1;
+  channel cc : cf[0] -> l2[0] slots 2, 3;
+  process dma[0, 0] {
+    load W[0,0] to l3[0]:1 reads 1 via in0;
+    load X[0,0] to l3[0]:0 reads 1 via in0;
+  }
+  process bm.x[0] { feed X[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fx; }
+  process bm.a[0] { feed W[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fa; }
+  process cf[0] {
+    call transpose(l2[0]:1) to Wt[0,0] at l2[0]:3 reads 1 via cc;
+    call getrf(l2[0]:0) to F[0,0] at l2[0]:2 reads 1, P[0] at l2[0]:3 reads 1 via cc;
+    call transpose(l2[0]:3) to T[0,0] at l2[0]:2 reads 1 via cc;
+  }
+}
+)";
+    const DistributedProgram p = parse_distributed(kBusy);
+    DistributedBehavioral lb;
+    CHECK_THROWS_WITH(lb.run(p, distributed_inputs(p)), ContainsSubstring("its destination l2[0]:3 still holds Wt[0,0]"));
 }
