@@ -1,8 +1,8 @@
 # LU at L-CA: Mapping getrf, trsm, laswp and the Trailing Update onto the Compute Tile
 
 **Date:** 2026-12-02
-**Status:** Design approved (2026-12-02, the decisions in §7). Steps 1–4 done. Step 5's design (§3.4) is
-written for review, with Q8–Q10 open (§7.1).
+**Status:** Design approved (2026-12-02, the decisions in §7). Steps 1–4 done. Step 5's design (§3.4)
+approved 2026-12-03, with Q8–Q10 decided (§7.1).
 
 ## 1. Problem Statement
 
@@ -104,7 +104,7 @@ Today the mesh L-B carries the pivot in the factored tile's payload (#738). Hard
 
 ### 3.4 The panel unit
 
-(Design written 2026-12-03 for review; Q8–Q10 in §7 are open.)
+(Design approved 2026-12-03, with the user's Q8–Q10 in §7.1.)
 
 A small fp32 datapath beside the Combiner, in the KPU's clock domain. It runs the diagonal tile's three calls,
 one tile at a time: getrf, trtri_l and trtri_u.
@@ -369,6 +369,9 @@ The user decided each question below:
 | Q5 | **the fp32 MAC is fused**: c ← fma(±a, b, c), one rounding a product |
 | Q6 | (2026-12-03, step 4) **a permuted feed renames its result with `as`**: `feed A1[2,0] from l3[0]:1 to l2[0]:2 permute P[2] from l3[0]:7 as LU[2,0] ...` |
 | Q7 | (2026-12-03, step 4) **a call names the tile each operand must hold**: `call trsm_ll(LU[0,0] at l2[0]:4, S[0,2] at l2[0]:1) ...` |
+| Q8 | (2026-12-03, step 5) **the panel unit writes through the call's channel, `cf[n]`** |
+| Q9 | (2026-12-03, step 5) **getrf's rank-1 update is fused**: a ← fma(−f, u, a) |
+| Q10 | (2026-12-03, step 5) **getrf's multipliers are a divide**, f = a / p, and so is trtri_u's diagonal |
 
 **Why Q7.** With laswp a permuted feed, a laswp-only L tile passes through `bm.x`'s L2 slots on its way to `bm.c`'s
 drain, the slots where calls read their x operands. A call that reads by its slot alone could take it, and D4's
@@ -408,9 +411,9 @@ The questions as posed, with the recommendations the decisions followed:
   - Whichever the RTL builds; L-B's kernel must then match it.
   - Today L-B computes `acc += a * b` in float, and a compiler may contract it to an FMA unless told not to. The kernels need `-ffp-contract` pinned either way.
 
-### 7.1 Open: the panel unit (2026-12-03, step 5)
+### 7.1 The panel unit's questions (2026-12-03, step 5)
 
-Each has a recommendation; step 5 starts when they are decided.
+The user decided each as recommended: Q8 (A), Q9 fused, Q10 a divide.
 
 - **Q8. Through which channel does the panel unit write?**
   - **(A) The call's channel, `cf[n]`** (recommended). The format, D4 and the binder are unchanged, and L-CA sends
