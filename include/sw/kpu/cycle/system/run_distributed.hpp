@@ -224,8 +224,6 @@ inline std::string unsupported(const dist::DistributedProgram& p, const program:
                 }
             }
             // A feed or drain moves its tile dense, in whole beats of the mover's bus.
-            if (a.permute)   // laswp on the BlockMover's write (docs/plans/lu-at-lca.md, step 4b)
-                return at + "a permuted feed: the BlockMover does not yet write a tile's rows in a pivot's order";
             if (a.kind == MeshAction::Kind::Feed || a.kind == MeshAction::Kind::Drain) {
                 const dist::MeshOperand* o = p.operand(a.tile.operand);
                 if (!o) continue;   // validate_structure names it
@@ -466,10 +464,13 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                     np.sends[side].push_back(s);
                     break;
                 }
-                case MeshAction::Kind::Feed:
-                    out.program.nodes.at(id.node).l3_reads[feed_port(id.role)].push_back(
-                        {a.from->slot, L.tile_key(a.tile), bytes_of(a.tile)});
+                case MeshAction::Kind::Feed: {
+                    auto& reads = out.program.nodes.at(id.node).l3_reads[feed_port(id.role)];
+                    if (a.permute)   // a permuted feed reads its pivot first (block_mover.hpp)
+                        reads.push_back({a.permute_from->slot, L.tile_key(*a.permute), bytes_of(*a.permute)});
+                    reads.push_back({a.from->slot, L.tile_key(a.tile), bytes_of(a.tile)});
                     break;
+                }
                 case MeshAction::Kind::Drain:
                     out.program.nodes.at(id.node).l3_writes[3].push_back(
                         {a.to->slot, L.tile_key(a.tile), bytes_of(a.tile), a.reads});
@@ -584,11 +585,19 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             const Dim t = a.to->node;
             const auto sh = DistributedLayout::shape(*p.operand(a.tile.operand), a.tile);
             const bool by_column = L.columns.count(ai) != 0;
-            L2Action m = l2_move_dense(a.to->slot, tid_of(a.tile), std::uint64_t(a.from->slot) * L.slot_bytes, sh.rows,
+            // A permuted feed's tile is new values under a new name (`as`): the slot holds that tile.
+            const TileCoord& written = a.written();
+            L2Action m = l2_move_dense(a.to->slot, tid_of(written), std::uint64_t(a.from->slot) * L.slot_bytes, sh.rows,
                                        sh.cols, DistributedLayout::width(p.operand(a.tile.operand)->type), by_column);
+            if (a.permute) {
+                if (by_column)
+                    return refuse("a permuted feed of " + a.tile.to_string() +
+                                  ", which a gemm streams by columns: the BlockMover permutes rows only");
+                m.pivot_address = std::uint64_t(a.permute_from->slot) * L.slot_bytes;
+            }
             m.mover = feed_port(process_of[ai]->role);
             out.program.nodes[t].l2.push_back(m);
-            live[t][a.to->slot] = L2Residency{tid_of(a.tile), a.tile, a.reads, a.reads == 0, by_column};
+            live[t][a.to->slot] = L2Residency{tid_of(written), written, a.reads, a.reads == 0, by_column};
             L.l2_columns[{t, a.to->slot}] = by_column;
         } else if (a.kind == MeshAction::Kind::Call && a.op != "gemm" && a.op != "gemm_sub") {
             // A vector op on the Combiner: its own command and chain, its result an overwrite (`to ... at`)

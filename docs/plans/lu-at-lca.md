@@ -176,6 +176,17 @@ Each step is one PR, with its regression tests.
      - **The bindings:** 127 fit 06 §6.6's grid, as before. Every one passes D0–D5, D6 bit for bit, and
        replay.py. A step makes 6 fewer calls on the 4 x 4 tile test (30, not 36).
      - **L-CA refuses a permuted feed** until 4b gives the BlockMover its permuted write.
+   - **4b done** (`block_mover.hpp`, `l2_program.hpp`, `run_distributed.hpp`):
+     - **A permuted Move** is a DenseRows Move with a pivot address. It asks L3 for the pivot first (the
+       tile's height of int32 entries, whole beats), then for the tile. Each lane's source row comes from
+       the pivot, swaps applied in order as at L-B, and a lane goes to L2 once its source row is in.
+     - **The L3 program** has two Reads for the feed, the pivot's and then the tile's, so the pivot slot's
+       Release waits for this read too.
+     - **A bad entry** (outside d to height − 1) is the mover's `BlockMoverFault`, as L-B refuses it.
+     - **Columns:** a gemm's B streams by columns, and the BlockMover permutes rows only, so a permuted
+       feed of a B operand is refused.
+     - **Measured:** a permuted 16 x 16 fp32 feed from DRAM, drained and stored, matches L-B at L-CA. The
+       LU bindings still stop at getrf, the panel unit's (step 5).
 5. **The panel unit** (new `include/sw/kpu/cycle/compute/panel_unit.hpp`, `l3_node.hpp`):
    - getrf, trtri_l and trtri_u, on L2's ports;
    - its clocks measured, not assumed.

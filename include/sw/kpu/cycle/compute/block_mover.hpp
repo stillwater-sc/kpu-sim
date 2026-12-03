@@ -36,6 +36,12 @@
 //     tile_cols elements into the tile buffer, and writes the buffer to L3 one beat a clock, each
 //     beat as soon as its bytes are in, the last padded with zeros to the 64-byte beat.
 //
+// A PERMUTED MOVE (LU's laswp, docs/plans/lu-at-lca.md step 4b): a DenseRows Move with a pivot asks L3 for the
+// pivot first (tile_rows int32 entries, one or more beats), then for the tile. Once the pivot is in, the mover
+// knows each lane's source row: the rows in order, with row d swapped with row P[d] for d = 0, 1, ... in turn.
+// Lane r goes to L2 as soon as its source row's bytes are in. An entry outside d .. tile_rows - 1 is the
+// mover's BlockMoverFault: the program's data is wrong, and the run stops, as L-B refuses it.
+//
 // THE L3 SLOT'S CREDIT (#548, the join; connect_l3_credits): a Writeback into an L3 tile's slot is
 // that slot's producer, so it waits for the slot's credit, from the L3 tile, before it starts, and
 // spends it. The L3 tile returns it when its next producer is a Writeback (l3_tile.hpp).
@@ -56,6 +62,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <deque>
 #include <optional>
 #include <stdexcept>
@@ -64,6 +71,12 @@
 #include <vector>
 
 namespace sw::kpu::cycle {
+
+// A pivot a permuted Move read from L3 names no row it may swap with: the program's data is wrong.
+class BlockMoverFault : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
 
 class BlockMover : public Component {
 public:
@@ -205,6 +218,8 @@ public:
             sent_ = 0;
             rows_.clear();
             tile_.clear();
+            pivot_.clear();
+            source_.clear();
             moved = true;
         }
         if (moved) counters().busy();
@@ -390,9 +405,12 @@ private:
         const auto lane = static_cast<std::uint32_t>(a.lane_bytes());
         const std::uint32_t e = a.element_bytes, whole = a.tile_rows * a.tile_cols * e;
         const bool columns = a.layout == L2Action::Layout::DenseColumns;
-        // The next lane to L2, once its bytes are in: a row's own, or (a column) the whole tile's.
-        if (done_ < a.rows) {
-            const std::size_t need = columns ? whole : std::size_t(done_ + 1) * lane;
+        const bool permuted = a.pivot_address.has_value();
+        // The next lane to L2, once its bytes are in: a row's own, or (a column) the whole tile's; a permuted
+        // Move's lane, its source row's, once the pivot has said which.
+        if (done_ < a.rows && (!permuted || !source_.empty())) {
+            const std::uint32_t from = permuted ? source_[done_] : done_;
+            const std::size_t need = columns ? whole : std::size_t(from + 1) * lane;
             if (tile_.size() >= need) {
                 if (l2_writes_->can_push(now)) {
                     std::vector<std::uint8_t> row(config_.row_bytes, 0);
@@ -401,7 +419,7 @@ private:
                             for (std::uint32_t b = 0; b < e; ++b)
                                 row[std::size_t(r) * e + b] = tile_[(std::size_t(r) * a.tile_cols + done_) * e + b];
                     else
-                        std::copy(tile_.begin() + std::size_t(done_) * lane, tile_.begin() + std::size_t(done_ + 1) * lane,
+                        std::copy(tile_.begin() + std::size_t(from) * lane, tile_.begin() + std::size_t(from + 1) * lane,
                                   row.begin());
                     l2_writes_->push(now, L2RowWrite{++id_, a.slot, done_, a.rows, a.tile, std::move(row)});
                     ++done_;
@@ -411,8 +429,24 @@ private:
                 }
             }
         }
-        // One beat from L3 into the tile buffer: they return in order.
-        if (l3_data_->can_pop(now)) {
+        // One beat from L3: they return in order, a permuted Move's pivot first.
+        if (permuted && pivot_.size() < a.pivot_bytes()) {
+            if (l3_data_->can_pop(now)) {
+                const Beat& b = l3_data_->peek(now);
+                const std::uint64_t want = *a.pivot_address + pivot_.size();
+                if (b.tag != 0 || b.address != want || b.bytes.size() != config_.bus_bytes)
+                    throw std::logic_error(where(now) + ": a beat from L3 at " + std::to_string(b.address) + " (" +
+                                           std::to_string(b.bytes.size()) + " bytes), expected " +
+                                           std::to_string(config_.bus_bytes) + " bytes at " + std::to_string(want) +
+                                           " of the pivot of " + a.tile.to_string());
+                const Beat beat = l3_data_->pop(now);
+                pivot_.insert(pivot_.end(), beat.bytes.begin(), beat.bytes.end());
+                if (pivot_.size() == a.pivot_bytes()) source_ = sources(now, a);
+                moved = true;
+            } else if (requested_) {
+                waiting(Stall::NoData);
+            }
+        } else if (l3_data_->can_pop(now)) {
             const Beat& b = l3_data_->peek(now);
             const std::uint64_t want = a.l3_address + tile_.size();
             if (requested_ == 0 || b.tag != 0 || b.address != want || b.bytes.size() != config_.bus_bytes ||
@@ -427,16 +461,36 @@ private:
         } else if (requested_ && tile_.size() < a.dense_bytes()) {
             waiting(Stall::NoData);
         }
-        // The tile's one request.
-        if (requested_ == 0) {
+        // The tile's one request; a permuted Move's pivot's before it.
+        const std::uint32_t requests = permuted ? 2 : 1;
+        if (requested_ < requests) {
             if (l3_reads_->can_push(now)) {
-                l3_reads_->push(now, L3RowRead{++id_, a.l3_address, static_cast<std::uint32_t>(a.dense_bytes()), 0});
-                requested_ = 1;
+                const bool pivot = permuted && requested_ == 0;
+                l3_reads_->push(now, L3RowRead{++id_, pivot ? *a.pivot_address : a.l3_address,
+                                               static_cast<std::uint32_t>(pivot ? a.pivot_bytes() : a.dense_bytes()), 0});
+                ++requested_;
                 moved = true;
             } else {
                 waiting(Stall::NoCredit);
             }
         }
+    }
+
+    // A permuted Move's lanes, from its pivot: the tile's rows in order, row d swapped with row P[d] for
+    // d = 0, 1, ... in turn (getrf's order, as L-B applies them). Lane r takes row source[r].
+    std::vector<std::uint32_t> sources(Cycle now, const L2Action& a) const {
+        std::vector<std::uint32_t> source(a.tile_rows);
+        for (std::uint32_t r = 0; r < a.tile_rows; ++r) source[r] = r;
+        for (std::uint32_t d = 0; d < a.tile_rows; ++d) {
+            std::int32_t p = 0;
+            std::memcpy(&p, pivot_.data() + std::size_t(d) * 4, 4);
+            if (p < std::int32_t(d) || p >= std::int32_t(a.tile_rows))
+                throw BlockMoverFault(where(now) + ": the pivot of " + a.tile.to_string() + " has entry " + std::to_string(d) +
+                                      " = " + std::to_string(p) + ": each is a row from " + std::to_string(d) + " to " +
+                                      std::to_string(a.tile_rows - 1));
+            std::swap(source[d], source[std::uint32_t(p)]);
+        }
+        return source;
     }
 
     // A dense Writeback: the slot's rows from L2, packed into the tile buffer, out to L3 by beats.
@@ -506,6 +560,8 @@ private:
         sent_ = 0;
         rows_.clear();
         tile_.clear();
+        pivot_.clear();
+        source_.clear();
         id_ = 0;
         l3_held_ = l3_initial_;
     }
@@ -520,6 +576,8 @@ private:
     std::uint32_t requested_ = 0, done_ = 0;
     std::deque<Row> rows_;
     std::vector<std::uint8_t> tile_;   // a dense transfer's tile buffer
+    std::vector<std::uint8_t> pivot_;  // a permuted Move's pivot, as it arrives
+    std::vector<std::uint32_t> source_;   // a permuted Move's lanes: the tile row each takes (once the pivot is in)
     std::uint32_t sent_ = 0;           // a dense Writeback's bytes written out to L3
     std::uint64_t id_ = 0;
     Link<L3RowRead>* l3_reads_ = nullptr;

@@ -242,3 +242,67 @@ TEST_CASE("A read inside its slot but past the tile produced in it is a fault", 
     r.channel.preload(kDram, std::vector<std::uint8_t>(64, 1));
     CHECK_THROWS_WITH(r.sim.run_until_idle(kLimit), ContainsSubstring("past the 64-byte tile"));
 }
+
+namespace {
+// A pivot of 16 int32 entries (64 bytes, one beat), little-endian as L3 holds an int32 vector.
+std::vector<std::uint8_t> pivot16(const std::vector<std::int32_t>& p) {
+    std::vector<std::uint8_t> v(64);
+    for (std::size_t i = 0; i < 16; ++i)
+        for (std::size_t b = 0; b < 4; ++b) v[i * 4 + b] = static_cast<std::uint8_t>(std::uint32_t(p[i]) >> (8 * b));
+    return v;
+}
+// A permuted Move of slot 0's tile by slot 2's pivot into L2, written back densely to slot 1 and stored.
+struct Permuted {
+    L3Program l3p{l3_load(0, kDram, 256), l3_load(2, kDram + 0x2000, 64), l3_read(2, 64), l3_read(0, 256),
+                  l3_write(1, 256), l3_store(1, kDram + 0x1000, 256), l3_release(0), l3_release(1), l3_release(2)};
+    L2Program l2p() const {
+        L2Action m = l2_move_dense(0, tile(MatrixID::A, 0), at(0), 16, 16, 1, false);
+        m.pivot_address = at(2);
+        L2Action wb = l2_writeback_dense(0, tile(MatrixID::A, 0), at(1), 16, 16, 1);
+        wb.l3_slot = 1;
+        return L2Program{m, wb, l2_release(0, tile(MatrixID::A, 0))};
+    }
+};
+}  // namespace
+
+TEST_CASE("A permuted Move reads the pivot, then the tile, and writes the tile's rows in the pivot's order (lu-at-lca 4b)",
+          "[cycle][l3][blockmover][join]") {
+    const std::vector<std::uint8_t> a = tile16(3);
+    const std::vector<std::int32_t> piv = {15, 3, 2, 9, 4, 11, 6, 7, 8, 12, 10, 14, 13, 15, 15, 15};
+    // The rows L-B's swaps give: row d with row P[d], d = 0 .. 15 in turn.
+    std::vector<std::uint8_t> want = a;
+    for (std::size_t d = 0; d < 16; ++d)
+        for (std::size_t c = 0; c < 16; ++c) std::swap(want[d * 16 + c], want[std::size_t(piv[d]) * 16 + c]);
+    const Permuted p;
+    L3BmRig r(p.l3p, p.l2p(), L3BmRig::Options{});
+    r.channel.preload(kDram, a);
+    r.channel.preload(kDram + 0x2000, pivot16(piv));
+    REQUIRE(r.sim.run_until_idle(kLimit));
+    CHECK(r.channel.peek(kDram + 0x1000, 256) == want);
+    CHECK(r.l3.counts().completions == 3);   // the tile's, the pivot's and the result's residencies, each released
+}
+
+TEST_CASE("A pivot entry outside its row's range is the BlockMover's fault", "[cycle][l3][blockmover][join]") {
+    std::vector<std::int32_t> piv(16);
+    for (std::int32_t i = 0; i < 16; ++i) piv[std::size_t(i)] = i;
+    for (const std::int32_t bad : {16, 4}) {   // past the tile; above row 5 (a swap with an earlier row)
+        CAPTURE(bad);
+        piv[5] = bad;
+        const Permuted p;
+        L3BmRig r(p.l3p, p.l2p(), L3BmRig::Options{});
+        r.channel.preload(kDram, tile16(3));
+        r.channel.preload(kDram + 0x2000, pivot16(piv));
+        CHECK_THROWS_WITH(r.sim.run_until_idle(kLimit),
+                          ContainsSubstring("has entry 5 = " + std::to_string(bad) + ": each is a row from 5 to 15"));
+    }
+}
+
+TEST_CASE("Only a Move of a tile's rows takes a pivot", "[cycle][l3][blockmover][join]") {
+    L2Action rows = l2_move_dense(0, tile(MatrixID::A, 0), at(0), 16, 16, 1, false);
+    rows.pivot_address = at(2);
+    CHECK_NOTHROW(validate_l2_program(L2Program{rows, l2_release(0, tile(MatrixID::A, 0))}, 2, 16, 256, "test"));
+    L2Action columns = l2_move_dense(0, tile(MatrixID::A, 0), at(0), 16, 16, 1, true);
+    columns.pivot_address = at(2);
+    CHECK_THROWS_WITH(validate_l2_program(L2Program{columns, l2_release(0, tile(MatrixID::A, 0))}, 2, 16, 256, "test"),
+                      ContainsSubstring("only a Move of the tile's rows takes them in a pivot's order"));
+}
