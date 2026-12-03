@@ -125,12 +125,16 @@ inline void kernel_matmul_accum(TileProgram& prog, const TileOp& op) {
         return;
     }
 
+    // fp32: each product fused into C itself, in k's order, one rounding a product (docs/plans/lu-at-lca.md,
+    // Q5): C <- fma(alpha * a, b, C). The PE array's fp32 MAC computes exactly this, a reduction's first
+    // product being fma(a, b, +0), so a chain over K split across calls, or one streamed from an init, gives
+    // the same bits as one call. std::fma, explicitly: no compiler's contraction choice changes a bit.
     for (Dim li = 0; li < m; ++li)
         for (Dim lj = 0; lj < n; ++lj) {
-            float acc = 0.0f;
+            float c = C.at(cr0 + li, cc0 + lj);
             for (Dim lk = 0; lk < kk; ++lk)
-                acc += A.at(ar0 + li, ak0 + lk) * B.at(bk0 + lk, bc0 + lj);
-            C.at(cr0 + li, cc0 + lj) += op.alpha * acc;
+                c = std::fma(op.alpha * A.at(ar0 + li, ak0 + lk), B.at(bk0 + lk, bc0 + lj), c);
+            C.at(cr0 + li, cc0 + lj) = c;
         }
 }
 

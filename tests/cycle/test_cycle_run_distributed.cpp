@@ -34,6 +34,7 @@
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
+#include <cmath>
 #include <string>
 
 using namespace sw::kpu::cycle;
@@ -756,4 +757,45 @@ TEST_CASE("run_distributed: the refusals", "[cycle][dmm][run]") {
     const DistributedRun r = run_distributed(bad, d, dist::distributed_inputs(bad, 1));
     CHECK_FALSE(r.ok);
     CHECK_FALSE(r.failure.empty());
+}
+
+TEST_CASE("run_distributed: an fp32 P1 on the fp32 MAC gives L-B's C, bit for bit (lu-at-lca step 1)", "[cycle][dmm][run][gemm]") {
+    const auto [name, n] = GENERATE(std::make_pair(std::string("kpu_dmm_2x2.json"), Dim{32}),
+                                    std::make_pair(std::string("kpu_dmm_4x4.json"), Dim{64}));
+    CAPTURE(name, n);
+    DeviceSpecification d = deck(name);
+    d.cluster->compute_tile.fabric.mac = "fp32";
+    dist::gen::DistributedGemm g{n, n, n, 16};
+    g.ab_type = g.c_type = "fp32";
+    const dist::DistributedProgram p = dist::gen::generate_distributed_gemm(g, d);
+    // Values whose products and sums round in fp32 (small integers would not, and could not tell a fused MAC
+    // from an unfused one): 1 + j * 2^-13, varied by position.
+    sw::kpu::program::TileProgram in = dist::distributed_inputs(p, 7);
+    for (const char* name : {"A", "B"}) {
+        auto& o = in.operand(name);
+        for (Dim r = 0; r < o.rows; ++r)
+            for (Dim c = 0; c < o.cols; ++c)
+                o.set_value(r, c, (1.0 + std::ldexp(double((r * 37 + c * 11 + (name[0] == 'B' ? 5 : 0)) % 211), -13)) *
+                                      ((r + c) % 3 == 0 ? -1.0 : 1.0));
+    }
+    const DistributedRun r = run_distributed(p, d, in);
+    INFO(report(r));
+    REQUIRE(r.ok);
+}
+
+TEST_CASE("run_distributed: the fp32 MAC refuses a reduction that leaves the array's chain, and int8 operands",
+          "[cycle][dmm][run][gemm]") {
+    DeviceSpecification d = deck("kpu_dmm_2x2.json");
+    d.cluster->compute_tile.fabric.mac = "fp32";
+    // Four C tiles a node: P1 puts k outermost, so each C tile's reduction resumes from its L2 partial, a merge
+    // whose rounding L-B's fused accumulation does not repeat (step 2's init stream resumes it instead).
+    dist::gen::DistributedGemm g{64, 64, 64, 16};
+    g.ab_type = g.c_type = "fp32";
+    const dist::DistributedProgram p = dist::gen::generate_distributed_gemm(g, d);
+    CHECK_THROWS_WITH(run_distributed(p, d, dist::distributed_inputs(p, 7)),
+                      ContainsSubstring("would merge into an L2 partial; with the fp32 MAC"));
+    // An int8 program on an fp32 array.
+    const dist::DistributedProgram q = dist::gen::generate_distributed_gemm({32, 32, 32, 16}, d);
+    CHECK_THROWS_WITH(run_distributed(q, d, dist::distributed_inputs(q, 7)),
+                      ContainsSubstring("the PE array's MAC (fp32) gives fp32 results"));
 }

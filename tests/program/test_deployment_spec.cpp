@@ -563,3 +563,25 @@ TEST_CASE("a vector unit may list every operation the CSP language has", "[progr
     CHECK_THAT(spec.validate(), Catch::Matchers::ContainsSubstring("'tanh' is not a vector operation (add, relu, gelu, "
                                                                    "silu, atan, mxint8, mxfp8, scale)"));
 }
+
+TEST_CASE("a dmm_mesh's fabric names its MAC: int8 by default, fp32, and nothing else (lu-at-lca step 1)",
+          "[program][deployment]") {
+    std::ifstream in(std::string(kDeploy) + "kpu_dmm_2x2.json");
+    REQUIRE(in.good());
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(from_json(text).device(0).cluster->compute_tile.fabric.mac == "int8");
+    const std::string at = R"("dataflow": "os",)";
+    REQUIRE(text.find(at) != std::string::npos);
+    const auto with = [&](const std::string& mac) {
+        std::string t = text;
+        t.replace(t.find(at), at.size(), at + R"( "mac": ")" + mac + R"(",)");
+        return t;
+    };
+    CHECK(from_json(with("fp32")).device(0).cluster->compute_tile.fabric.mac == "fp32");
+    try {
+        from_json(with("bf16"));
+        FAIL("an unknown MAC was accepted");
+    } catch (const SpecError& e) {
+        CHECK(std::string(e.what()).find("fabric.mac is \"bf16\"") != std::string::npos);
+    }
+}

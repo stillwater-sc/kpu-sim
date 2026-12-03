@@ -36,10 +36,11 @@
 // slot the machine holds is one L-B left free); and every stored tile is in its engine's channel, word
 // for word with L-B's DRAM. Bit equality is the bar: L-CA repeats L-B's computation (CLAUDE.md).
 //
-// WHAT L-CA RUNS, and refuses before anything runs (unsupported()): the moves, and the PE array's own
-// tile function, the int8 x int8 -> int32 GEMM (output-stationary, its chain over K in the array). The
-// other tile functions (add, rowsum, sum, the box filters, transpose, an fp32 GEMM) need a compute
-// unit L-CA does not model yet; gathers and scatters come later.
+// WHAT L-CA RUNS, and refuses before anything runs (unsupported()): the moves; the PE array's own tile
+// function, the GEMM (output-stationary, its chain over K in the array), in the deck's MAC
+// (cluster.compute_tile.fabric.mac): int8 x int8 -> int32, or fp32 -> fp32, fused (docs/plans/lu-at-lca.md,
+// Q5), where a chain's result may not merge into an L2 partial; the Combiner's vector ops (add, sum, rowsum,
+// the box filters); and transpose, the BlockMover's. Other tile functions are refused.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -198,8 +199,11 @@ inline std::string unsupported(const dist::DistributedProgram& p, const program:
                            " L2 slot(s): the Streamer reads each from its own";
                 if (!a.accumulate) {
                     const dist::MeshOperand* c = p.operand(a.tile.operand);
-                    if (c && a.op == "gemm" && c->type != "int32")
-                        return at + "a gemm into " + c->type + " operand " + c->name + "; the PE array's results are int32";
+                    const bool fp32 = d.cluster && d.cluster->compute_tile.fabric.mac == "fp32";
+                    const std::string want = fp32 ? "fp32" : "int32";
+                    if (c && a.op == "gemm" && c->type != want)
+                        return at + "a gemm into " + c->type + " operand " + c->name + "; the PE array's MAC (" +
+                               (fp32 ? "fp32" : "int8") + ") gives " + want + " results";
                     if (c && a.op != "gemm" && c->type != "int32" && c->type != "fp32")
                         return at + "a " + a.op + " into " + c->type + " operand " + c->name +
                                "; the Combiner's vector ops are int32 or fp32";
@@ -272,13 +276,14 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                 for (std::size_t k = 0; k < 2; ++k) {
                     const auto it = res.find({a.args[k].node, a.args[k].slot});
                     if (it == res.end()) return refuse("a gemm reads " + a.args[k].to_string() + ", which holds no tile");
+                    const std::string mac = d.cluster ? d.cluster->compute_tile.fabric.mac : "int8";
                     if (!it->second.feed)
                         return refuse("a gemm reads " + a.args[k].to_string() + ", a gemm's result: the PE array's "
-                                      "operands are int8 and its results int32");
+                                      "operands are fed from L3 (its MAC: " + mac + ")");
                     const dist::MeshAction& f = p.actions.at(*it->second.feed);
-                    if (p.operand(f.tile.operand)->type != "int8")
+                    if (p.operand(f.tile.operand)->type != mac)
                         return refuse("a gemm reads " + f.tile.to_string() + ", " + p.operand(f.tile.operand)->type +
-                                      ": the PE array's operands are int8");
+                                      ": the PE array's operands are " + mac + " (cluster.compute_tile.fabric.mac)");
                     const char role = k == 0 ? 'A' : 'B';
                     const bool same_layout = it->second.role == role || (role == 'A' && it->second.role == 'V') ||
                                              (role == 'B' && it->second.role == 'T');
@@ -662,6 +667,10 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                 const auto res = live[t].find(a.to->slot);
                 if (res == live[t].end()) return refuse("an acc into l2[" + std::to_string(t) + "]:" +
                                                         std::to_string(a.to->slot) + ", which holds no result");
+                if (d.cluster && d.cluster->compute_tile.fabric.mac == "fp32")
+                    return refuse("an acc into l2[" + std::to_string(t) + "]:" + std::to_string(a.to->slot) +
+                                  " outside the array's open chain would merge into an L2 partial; with the fp32 MAC "
+                                  "a reduction stays in the array's chain, each product fused, as L-B computes it");
                 close(t);
                 chain[t] = Chain{res->second.tile, a.to->slot, 0, true};
                 opens = true;

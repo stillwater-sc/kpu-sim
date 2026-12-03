@@ -283,7 +283,10 @@ struct DeviceSpecification {
             struct L2 { Dim slots = 8; Dim banks = 4; } l2;
             struct Streamers { Dim count = 1; double bytes_per_cycle = 256.0; } streamers;
             struct L1 { Dim vectors = 2; } l1;
-            struct Fabric { Dim pe_rows = 16; Dim pe_cols = 16; std::string dataflow = "os"; Dim element_bytes = 4; } fabric;
+            // `mac`: the PE array's multiply-accumulate, by its operands' number system: "int8" (int8 x int8
+            // -> int32, with wrap) or "fp32" (fp32 x fp32 -> fp32, fused: docs/plans/lu-at-lca.md, Q5).
+            struct Fabric { Dim pe_rows = 16; Dim pe_cols = 16; std::string dataflow = "os"; Dim element_bytes = 4;
+                            std::string mac = "int8"; } fabric;
             std::optional<Movers::VectorUnit> combiner;
         } compute_tile;
     };
