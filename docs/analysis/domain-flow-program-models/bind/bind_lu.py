@@ -8,8 +8,9 @@ THE ALGORITHM is the flat machine's LU (kpu-csp-gen --algo lu): right-looking, t
 diagonal tile. For each step k:
 
     getrf    A[k,k]                         factor; its row swaps are a second result, the pivot tile P[k]
-    laswp    A[k,g], g < k                  P[k]'s row swaps, on the finished L tiles to its left
-    trsm_ll  A[k,j], j > k                  swap by P[k], then solve with L[k,k]: U's row panel
+    laswp    A[k,g], g < k                  P[k]'s row swaps, on the finished L tiles to its left: a permuted feed
+                                            (the BlockMover's write into L2), then a drain of LU[k,g]
+    trsm_ll  A[k,j], j > k                  a permuted feed as S[k,j], then solve with L[k,k]: U's row panel
     trsm_ur  A[i,k], i > k                  solve with U[k,k]: L's column panel
     gemm_sub A[i,j] -= A[i,k] . A[k,j]      the trailing update, i, j > k
 
@@ -22,8 +23,8 @@ THE BINDING:
     broadcasts     each broadcast is two chains from the tile's owner (D3), one hop a push, out to the farthest
                    node that needs it; a node in between forwards it
                    - A[k,k] along its mesh row (to A[k,*]'s owners) and its mesh column (to A[*,k]'s)
-                   - P[k], the pivot (an int32 vector tile, temp), along its mesh row only: laswp and trsm_ll read it
-                     (docs/plans/lu-at-lca.md §3.3)
+                   - P[k], the pivot (an int32 vector tile, temp), along its mesh row only: each permuted feed of
+                     row k reads it in its node's L3 (docs/plans/lu-at-lca.md §3.3, step 4)
                    - L tile A[i,k] along its mesh row, U tile A[k,j] down (and up) its mesh column
     loads, stores  A starts in DRAM and ends there. An edge node loads and stores through its own DMA engine; an
                    interior node's tiles pass through the nearer of its column's edge nodes, unless a broadcast
@@ -244,11 +245,15 @@ class Binder:
         self.read(res, idx)
         self.emit(self.proc_name("dma", eng=eng), "store", "store", ch=ch, tile=res.tile)
 
-    def feed(self, t, role, src, tile):
+    def feed(self, t, role, src, tile, perm=None, as_=None):
+        """A feed into L2; with perm (a pivot residency in this node's L3) its rows land in the pivot's order, and
+        the result is named as_ (single assignment: new values, a new name)."""
         ch = self.chan(f"f{role}{t}", self.proc_name(f"bm.{role}", t), "l2", t)
-        idx = self.emit(self.proc_name(f"bm.{role}", t), "feed", "feed", src=src, ch=ch, tile=tile)
+        idx = self.emit(self.proc_name(f"bm.{role}", t), "feed", "feed", src=src, ch=ch, tile=tile, perm=perm)
         self.read(src, idx)
-        dst = self.write(ch, tile, idx)
+        if perm is not None:
+            self.read(perm, idx)
+        dst = self.write(ch, as_ or tile, idx)
         self.actions[idx]["dst"] = dst
         return dst
 
@@ -340,15 +345,22 @@ class Binder:
             if not mine:
                 continue
             a = self.feed(t, "a", self.at(akk, t), akk.tile) if any(i > k or j > k for i, j in mine) else None
-            p = self.feed(t, "a", self.at(pk, t), pk.tile) if any(i == k for i, _ in mine) else None
             for (i, j) in mine:
                 op = "laswp" if i == k and j < k else "trsm_ll" if i == k else "trsm_ur"
                 if k == 0:
                     self.load(i, j)
-                x = self.feed(t, "x", self.cur[(i, j)], self.cur[(i, j)].tile)
-                out = self.version(i, j, k, op != "trsm_ur")          # an L tile's last call is its row's laswp
-                args = [p, x] if op == "laswp" else [a, p, x] if op == "trsm_ll" else [a, x]
-                self.cur[(i, j)] = self.drain(t, self.call(t, op, args, out, k), out)
+                out = self.version(i, j, k, op != "trsm_ur")          # an L tile's last version is its row's laswp
+                src = self.cur[(i, j)]
+                if op == "laswp":                                     # the swap alone: a permuted feed, then home
+                    x = self.feed(t, "x", src, src.tile, self.at(pk, t), out)
+                    self.cur[(i, j)] = self.drain(t, x, out)
+                    continue
+                if op == "trsm_ll":                                   # swapped on the feed, then solved
+                    self.swapped = True
+                    x = self.feed(t, "x", src, src.tile, self.at(pk, t), f"S[{i},{j}]")
+                else:
+                    x = self.feed(t, "x", src, src.tile)
+                self.cur[(i, j)] = self.drain(t, self.call(t, op, [a, x], out, k), out)
         self.panel_src = getattr(self, "panel_src", {})
         for i in range(k + 1, Nt):
             self.panel_src[(i, k)] = self.cur[(i, k)]
@@ -467,19 +479,27 @@ class Binder:
                 continue
             free_at = [-1] * max(self.min_buffers, 1)    # per slot: the emission index of its residency's last read
             held = [set() for _ in free_at]               # per slot: the tile names it has held
+            readers = [None] * len(free_at)               # per L2 slot: the processes that read its residencies
             for r in sorted(ch["res"], key=lambda r: r.w):
                 assert r.reads, f"{r.tile} in {ch['name']} is never read"
                 # a read names its tile and slot, so a slot never holds one name twice: a second copy of a tile
                 # (a broadcast's, then a store's transit) would let a read take the wrong one
-                ready = [s for s, f in enumerate(free_at) if f < r.w and r.tile not in held[s]]
+                # In L2 a call reads its operands by slot alone, so an L2 slot's residencies are all read by the same
+                # processes: a permuted feed's laswp result (drained by bm.c) never shares a slot with a call's
+                # operand (read by cf), or the call could take it (D4's ambiguity rule, #739)
+                who = frozenset(self.actions[i]["proc"] for i in r.reads) if ch["to"] == "l2" else None
+                ready = [s for s, f in enumerate(free_at)
+                         if f < r.w and r.tile not in held[s] and readers[s] in (None, who)]
                 if ready:
                     s = min(ready, key=lambda s: free_at[s])     # the least recently freed
                 else:
                     free_at.append(-1)
                     held.append(set())
+                    readers.append(None)
                     s = len(free_at) - 1
                 free_at[s] = max(r.reads)
                 held[s].add(r.tile)
+                readers[s] = who
                 r.slot = s
             ch["size"] = len(free_at)
         # lay each node's pools out in its L3 and L2
@@ -505,6 +525,8 @@ class Binder:
         out = ["dcsp 1", f"program lu machine mesh({self.R}x{self.C}) {{",
                f"  tensor A[{self.size},{self.size}] fp32 tile {self.tile}x{self.tile} in;"]
         out += [f"  tensor A{k}[{self.size},{self.size}] fp32 tile {self.tile}x{self.tile} temp;" for k in sorted(self.temps)]
+        if getattr(self, "swapped", False):
+            out.append(f"  tensor S[{self.size},{self.size}] fp32 tile {self.tile}x{self.tile} temp;")
         out += [f"  tensor LU[{self.size},{self.size}] fp32 tile {self.tile}x{self.tile} out;",
                 f"  vector P[{self.size}] int32 tile {self.tile} temp;", ""]
         for ch in self.chans.values():
@@ -530,7 +552,10 @@ class Binder:
         if k == "load":
             return f"load {a['tile']} to {self.slot(a['dst'])} reads {len(a['dst'].reads)} via {ch['name']};"
         if k in ("push", "feed", "drain"):
-            return (f"{k} {a['tile']} from {self.slot(a['src'])} to {self.slot(a['dst'])} "
+            perm = ""
+            if a.get("perm") is not None:
+                perm = f" permute {a['perm'].tile} from {self.slot(a['perm'])} as {a['dst'].tile}"
+            return (f"{k} {a['tile']} from {self.slot(a['src'])} to {self.slot(a['dst'])}{perm} "
                     f"reads {len(a['dst'].reads)} via {ch['name']};")
         if k == "push_dma":
             return f"push {a['tile']} from {self.slot(a['src'])} to dma[{a['eng'][0]}, {a['eng'][1]}] via {ch['name']};"

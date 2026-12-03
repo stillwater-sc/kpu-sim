@@ -224,6 +224,8 @@ inline std::string unsupported(const dist::DistributedProgram& p, const program:
                 }
             }
             // A feed or drain moves its tile dense, in whole beats of the mover's bus.
+            if (a.permute)   // laswp on the BlockMover's write (docs/plans/lu-at-lca.md, step 4b)
+                return at + "a permuted feed: the BlockMover does not yet write a tile's rows in a pivot's order";
             if (a.kind == MeshAction::Kind::Feed || a.kind == MeshAction::Kind::Drain) {
                 const dist::MeshOperand* o = p.operand(a.tile.operand);
                 if (!o) continue;   // validate_structure names it

@@ -93,9 +93,11 @@ def tile(m, i):
 def action(line, n):
     if m := re.match(rf"load {TILE} to {SLOT} reads (\d+) via (\S+);", line):
         return dict(kind="load", tile=tile(m, 1), to=slot(m, 4), reads=int(m.group(7)), line=n)
-    if m := re.match(rf"(push|feed|drain) {TILE} from {SLOT} to {SLOT} reads (\d+) via (\S+);", line):
+    if m := re.match(rf"(push|feed|drain) {TILE} from {SLOT} to {SLOT}(?: permute {TILE} from {SLOT} as {TILE})? "
+                     rf"reads (\d+) via (\S+);", line):
+        perm = dict(perm=tile(m, 11), perm_frm=slot(m, 14), as_=tile(m, 17)) if m.group(11) else {}
         return dict(kind="move", verb=m.group(1), tile=tile(m, 2), frm=slot(m, 5), to=slot(m, 8),
-                    reads=int(m.group(11)), line=n)
+                    reads=int(m.group(20)), line=n, **perm)
     if m := re.match(rf"push {TILE} from {SLOT} to dma\[\d+, \d+\] via (\S+);", line):
         return dict(kind="push_dma", tile=tile(m, 1), frm=slot(m, 4), ch=m.group(7), line=n)
     if m := re.match(rf"store {TILE} via (\S+);", line):
@@ -151,9 +153,9 @@ def k_laswp(p, x):
     return Tile(swap_rows(p, x.v))
 
 
-def k_trsm_ll(d, p, x):
+def k_trsm_ll(d, x):                     # x arrives swapped, by a permuted feed
     L = np.tril(d.v, -1) + np.eye(d.v.shape[0])
-    return Tile(np.linalg.solve(L, swap_rows(p, x.v)))
+    return Tile(np.linalg.solve(L, x.v))
 
 
 def k_trsm_ur(d, x):
@@ -177,7 +179,7 @@ KERNELS = {"getrf": k_getrf, "laswp": k_laswp, "trsm_ll": k_trsm_ll, "trsm_ur": 
            "gemm": k_gemm, "add": k_add}
 COST_KEY = {"getrf": "getrf", "laswp": "laswp", "trsm_ll": "trsm", "trsm_ur": "trsm", "gemm_sub": "gemm_sub",
             "gemm": "gemm", "add": "add"}
-PIVOT_ARG = {"laswp": 0, "trsm_ll": 1}   # which operand is the pivot tile
+PIVOT_ARG = {"laswp": 0}                 # which operand is the pivot tile
 ELEM = {"int8": 1, "int32": 4, "fp32": 4, "fp16": 2, "bf16": 2}
 
 
@@ -250,12 +252,23 @@ class Replay:
         elif k == "move":
             if not self.holds(a["frm"], a["tile"]) or a["to"] in self.slots:
                 return False
+            if "perm" in a and not self.holds(a["perm_frm"], a["perm"]):
+                return False
             src = self.slots[a["frm"]]
             waits += [src["ready"], self.free_t[a["to"]]]
+            val = src["val"]
+            if "perm" in a:                          # a permuted feed: laswp on the BlockMover's write
+                pv = self.slots[a["perm_frm"]]
+                if self.tensors[a["perm"][0]]["type"] != "int32":
+                    raise SystemExit(f"replay: line {a['line']}: the feed's pivot {a['perm'][0]} is not int32")
+                waits.append(pv["ready"])
+                val = Tile(swap_rows(pv["val"], val.v))
             start = max(w[0] for w in waits)
             end = start + self.move_cycles(a["tile"][0])
             self.take(a["frm"], end)
-            self.put(a["to"], a["tile"], src["val"], a["reads"], end)
+            if "perm" in a:
+                self.take(a["perm_frm"], end)
+            self.put(a["to"], a.get("as_", a["tile"]), val, a["reads"], end)
         elif k == "push_dma":
             if not self.holds(a["frm"], a["tile"]) or not self.credits[a["ch"]]:
                 return False
@@ -387,13 +400,16 @@ def ambiguous(procs):
     for p, acts in procs:
         for a in acts:
             if a["kind"] in ("load", "move", "call"):
-                for to, tl in [(a["to"], a["tile"])] + ([(a["to2"], a["tile2"])] if "to2" in a else []):
+                for to, tl in [(a["to"], a.get("as_", a["tile"]))] + ([(a["to2"], a["tile2"])] if "to2" in a else []):
                     writes[(to, tl)] += 1
                     writers[to].add(p)
                     residencies[to] += 1
             if a["kind"] in ("move", "push_dma"):
                 readers[a["frm"]].add(p)
                 tile_readers[(a["frm"], a["tile"])].add(p)
+            if "perm" in a:                          # a permuted feed reads its pivot by name too
+                readers[a["perm_frm"]].add(p)
+                tile_readers[(a["perm_frm"], a["perm"])].add(p)
             if a["kind"] in ("call", "acc"):
                 for s in a["args"]:
                     readers[s].add(p)

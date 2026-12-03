@@ -48,7 +48,10 @@
 //                                    tile's own rows. It is a tile like any other, moved with credit
 //                                    (docs/plans/lu-at-lca.md §3.3, step 3)
 //   call laswp(p, x) to ...          x with pivot p's row swaps applied
-//   call trsm_ll(d, p, x) to ...     p's swaps applied to x, then unit-lower(d)^-1 . x: U's row panel
+//   feed X from l3:a to l2:b permute P[k] from l3:p as Y
+//                                    the same swaps on the BlockMover's write into L2, the program's way to
+//                                    state laswp (docs/plans/lu-at-lca.md, step 4): Y is X's rows in P[k]'s order
+//   call trsm_ll(d, x) to ...        unit-lower(d)^-1 . x, x already swapped by a permuted feed: U's row panel
 //   call trsm_ur(d, x) to ...        x . upper(d)^-1: L's column panel
 //   call gemm_sub(c, l, u) to ...    c - l . u: the trailing update
 // Each writes a finished result: no `acc`, and no merges (a merge would leave getrf's pivot describing values
@@ -314,6 +317,8 @@ private:
         };
         if (a.from)
             if (std::string w = holds(*a.from, &a.tile); !w.empty()) return w;
+        if (a.permute_from)   // a permuted feed: its pivot too
+            if (std::string w = holds(*a.permute_from, &*a.permute); !w.empty()) return w;
         for (const SlotRef& s : a.args)
             if (std::string w = holds(s, nullptr); !w.empty()) return w;
         if (a.kind == MeshAction::Kind::Call && a.accumulate) {
@@ -387,8 +392,10 @@ private:
             case MeshAction::Kind::Feed:
             case MeshAction::Kind::Drain: {
                 std::vector<float> v = slots_.at(*a.from).value;
+                if (a.permute) v = permuted(a, std::move(v), w);
                 read(*a.from, w);
-                if (a.to) fill(*a.to, a.tile, std::move(v), a.reads);
+                if (a.permute_from) read(*a.permute_from, w);
+                if (a.to) fill(*a.to, a.written(), std::move(v), a.reads);
                 else buffers_.at(a.channel).push_back(Packet{a.tile, std::move(v)});
                 return;
             }
@@ -445,7 +452,7 @@ private:
             {"gemm", 2}, {"add", 2}, {"rowsum", 1}, {"sum", 1},
             {"box3h", 1}, {"box3h_w", 2}, {"box3h_e", 2}, {"box3h_we", 3},
             {"box3v", 1}, {"box3v_n", 2}, {"box3v_s", 2}, {"box3v_ns", 3}, {"transpose", 1},
-            {"getrf", 1}, {"laswp", 2}, {"trsm_ll", 3}, {"trsm_ur", 2}, {"gemm_sub", 3}};
+            {"getrf", 1}, {"laswp", 2}, {"trsm_ll", 2}, {"trsm_ur", 2}, {"gemm_sub", 3}};
         const auto ar = kArity.find(a.op);
         if (ar == kArity.end())
             throw BehavioralError(w + ": tile function '" + a.op +
@@ -674,8 +681,8 @@ private:
             return t.to_string() + " is " + std::to_string(r) + "x" + std::to_string(c);
         };
         const std::string& type = dram_.operand(out.operand).type;
-        // laswp(p, x) and trsm_ll(d, p, x) read a pivot tile, an int32 vector; every other operand is the result's.
-        const std::size_t piv = a.op == "laswp" ? 0 : a.op == "trsm_ll" ? 1 : in.size();
+        // laswp(p, x) reads a pivot tile, an int32 vector; every other operand is the result's.
+        const std::size_t piv = a.op == "laswp" ? 0 : in.size();
         const auto zs = shape(out);
         for (std::size_t i = 0; i < in.size(); ++i) {
             if (i == piv) check_pivot_tile(in[i]->coord, zs.first, w);
@@ -715,7 +722,7 @@ private:
             op.inputs = {TileCoord{"l", 0, 0}, TileCoord{"u", 0, 0}};
             ops.push_back(op);
         } else {
-            if (a.op != "trsm_ur") {                    // laswp, trsm_ll: the pivot's row swaps first
+            if (a.op == "laswp") {                      // the pivot's row swaps (trsm_ll's come from a permuted feed)
                 st.pivots[0] = pivot_swaps(*in[piv], zs.first, w);
                 op.kind = TileOpKind::PivotApply;
                 ops.push_back(op);
@@ -747,6 +754,23 @@ private:
         slots_.at(*a.to).merges_left = a.merges;
         if (a.op == "getrf") fill(*a.to2, *a.tile2, std::move(pv), a.reads2);
         ++sum_.calls;
+    }
+
+    // A permuted feed's tile: x's rows in pivot p's order, written as `as`, a tile of x's shape.
+    std::vector<float> permuted(const MeshAction& a, std::vector<float> v, const std::string& w) const {
+        const auto shape = [&](const TileCoord& t) {
+            const TensorOperand& o = dram_.operand(t.operand);
+            return std::make_pair(o.row_end(t.ti) - o.row_begin(t.ti), o.col_end(t.tj) - o.col_begin(t.tj));
+        };
+        if (shape(a.tile) != shape(*a.as) || dram_.operand(a.tile.operand).type != dram_.operand(a.as->operand).type)
+            throw BehavioralError(w + ": a permuted feed writes " + a.as->to_string() + " with " + a.tile.to_string() +
+                                  "'s shape and number system");
+        // The words move whole, in the kernel's order of swaps, so any number system permutes alike.
+        const auto [rows, cols] = shape(a.tile);
+        for (const auto& [r, with] : pivot_swaps(slots_.at(*a.permute_from), rows, w))
+            std::swap_ranges(v.begin() + std::ptrdiff_t(r) * cols, v.begin() + std::ptrdiff_t(r + 1) * cols,
+                             v.begin() + std::ptrdiff_t(with) * cols);
+        return v;
     }
 
     // A pivot tile is an int32 vector tile as tall as the diagonal tile it pivots: entry d is the row swapped
