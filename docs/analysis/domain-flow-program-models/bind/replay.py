@@ -156,8 +156,9 @@ def k_getrf(x):
 
 
 def swap_rows(piv, v):
-    if piv.v.size != v.shape[0]:         # as L-B: a pivot is as tall as the tile it permutes
-        raise SystemExit(f"replay: a pivot of {piv.v.size} entries, for a tile of {v.shape[0]} rows")
+    if piv.v.shape != (v.shape[0], 1):   # as L-B: a pivot is a vector tile, as tall as the tile it permutes
+        raise SystemExit(f"replay: a pivot of shape {piv.v.shape[0]}x{piv.v.shape[1] if piv.v.ndim > 1 else 1}, "
+                         f"for a tile of {v.shape[0]} rows: a pivot is {v.shape[0]}x1")
     v = v.copy()
     for d, p in enumerate(int(x) for x in piv.v.ravel()):
         if not d <= p < v.shape[0]:      # as L-B: a getrf pivot names a row at or below its own, in the tile
