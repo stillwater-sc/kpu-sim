@@ -60,6 +60,8 @@ struct DmmOptions {
     double kpu_ghz = 1.0, l2_ghz = 0.25, dram_ghz = 3.2;
     std::size_t window = 16, store_buffer_beats = 4;
     std::uint64_t deadlock_window = 10'000;
+    // Added to the Streamer's init lead (streamer.hpp), for the tests of the init stream's timing only.
+    std::int32_t init_lead_adjust = 0;
 };
 
 class DmmMachine {
@@ -94,6 +96,7 @@ public:
         // The nodes, every side linked: a neighbour or an edge port.
         for (std::uint32_t t = 0; t < nodes; ++t) {
             NodeConfig c = NodeConfig::from(d, t);
+            c.init_lead_adjust = o.init_lead_adjust;
             node_.push_back(std::make_unique<L3Node>(sim_, *kpu_, *l2_, c, p.nodes[t]));
         }
         // The mesh: each directed adjacency's data link and its credit link, reversed.

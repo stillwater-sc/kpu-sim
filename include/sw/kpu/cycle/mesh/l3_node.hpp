@@ -47,6 +47,7 @@
 #include <sw/kpu/cycle/simulator.hpp>
 #include <sw/kpu/program/platform/deployment_spec.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <stdexcept>
@@ -77,6 +78,7 @@ struct NodeConfig {
     // delay, and the Streamer's and Combiner's crossings into the L2.
     std::uint32_t fabric_rows = 16, fabric_cols = 16, element_bytes = 1, read_delay = 32;
     bool fp32_mac = false;          // the PE array's MAC (cluster.compute_tile.fabric.mac): fp32, else int8
+    std::int32_t init_lead_adjust = 0;   // the Streamer's init lead, adjusted: for the init stream's tests only
     std::size_t streamer_link = 32, result_link = 16;
     std::size_t vector_rows = 16;   // the L1 vector buffer: rows each lane holds (#618, decision 7)
     // The device's name, the structure record's block ids' prefix (`<device>/l3[n]`, ...;
@@ -211,7 +213,7 @@ public:
             const std::uint32_t R = c.fabric_rows, C = c.fabric_cols;
             st_ = &sim.add<Streamer>(n + ".st", kpu,
                                      Streamer::Config{R, C, c.l2.slots, c.l2.rows_per_slot, c.l2.row_bytes, c.element_bytes,
-                                                      c.read_delay, 0, 0},
+                                                      c.read_delay, 0, 0, c.init_lead_adjust},
                                      p.commands, p.l2);
             array_ = &sim.add<PEArray>(n + ".array", kpu, PEArray::Config{R, C, c.element_bytes, false, c.fp32_mac});
             combiner_ = &sim.add<Combiner>(n + ".combiner", kpu, Combiner::Config{C, C, c.l2.row_bytes, c.fp32_mac}, p.commands);
@@ -248,6 +250,15 @@ public:
             combiner_->connect_vector(va, vb, &vc);
             st_->connect(st_reads, st_data, ready, a, b, &st_credits);
             array_->connect(a, b, north);
+            // The init stream (docs/plans/lu-at-lca.md, step 2): the south edge's links, one a column, only for a
+            // program with an init, so every other node's structure is as it was.
+            if (std::any_of(p.commands.begin(), p.commands.end(), [](const StreamerCommand& k) { return k.init.lanes > 0; })) {
+                std::vector<Link<InitElement>*> init;
+                for (std::uint32_t j = 0; j < C; ++j)
+                    init.push_back(&sim.link<InitElement>(n + " init " + std::to_string(j), *st_, *array_, 2));
+                st_->connect_init(init);
+                array_->connect_init(init);
+            }
             combiner_->connect(north, results);
             Streamer* st = st_;
             sim.add_invariant(n + " l2 slot credits", [movers, st, l2] { check_l2_slot_credits(movers, *st, *l2); });

@@ -48,6 +48,18 @@ struct L1Element {
     std::uint32_t k = 0;                // its place in the block
     std::uint32_t bits = 0;             // the element, from its row's bytes, little-endian
     bool first = false, last = false;   // the reduction's first and last element
+    // (docs/plans/lu-at-lca.md, step 2) `init`: on the reduction's first element, the accumulator starts
+    // from the init its PE latched from the south (pe_array.hpp), not from zero. `negate`: the MAC's sign
+    // bit, each product subtracted.
+    bool init = false, negate = false;
+};
+
+// One accumulator init element, into the array's south edge (pe_array.hpp): it climbs its column one PE
+// a clock to row `row`, whose PE latches it as command `command`'s starting value.
+struct InitElement {
+    std::uint64_t id = 0;
+    std::uint32_t col = 0, row = 0, command = 0;
+    std::uint32_t bits = 0;             // a 32-bit accumulator word (int32 or fp32)
 };
 
 class L1LaneBuffers {
@@ -70,7 +82,8 @@ public:
         Lane& l = at(lane);
         if (l.left == 0 || now < l.start) return std::nullopt;
         const std::uint32_t k = static_cast<std::uint32_t>(l.block.size()) - l.left;
-        L1Element e{++id_, lane, l.command, k, l.block[k], l.first && k == 0, l.last && l.left == 1};
+        L1Element e{++id_, lane, l.command, k, l.block[k], l.first && k == 0, l.last && l.left == 1,
+                    l.init && l.first && k == 0, l.negate};
         --l.left;
         ++l.stats.elements;
         if (l.left == 0) l.emptied = now;
@@ -80,7 +93,7 @@ public:
     // Loads `block` into `lane`; it streams from the next clock. `first` and `last` mark the block's
     // first and last elements as the reduction's. Raises L1Fault if the lane does not hold its credit.
     void load(Cycle now, std::uint32_t lane, std::vector<std::uint32_t> block, std::uint32_t command, bool first,
-              bool last) {
+              bool last, bool init = false, bool negate = false) {
         Lane& l = at(lane);
         if (!l.credit)
             throw L1Fault("cycle::L1LaneBuffers " + who_ + " at cycle " + std::to_string(now) + ": a load into lane " +
@@ -103,6 +116,8 @@ public:
         l.command = command;
         l.first = first;
         l.last = last;
+        l.init = init;
+        l.negate = negate;
         l.start = now + 1;
     }
 
@@ -141,6 +156,7 @@ private:
         std::uint32_t left = 0;
         std::uint32_t command = 0;
         bool first = false, last = false;
+        bool init = false, negate = false;
         bool credit = true;
         Cycle start = 0;                         // the clock its block starts streaming
         Cycle emptied = ~Cycle{0};               // the clock its last element left

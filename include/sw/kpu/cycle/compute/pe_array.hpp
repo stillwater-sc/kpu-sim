@@ -13,7 +13,17 @@
 // (c = a * b), so a reduction needs no clear. THE MAC is the deck's (cluster.compute_tile.fabric.mac): int8
 // operands into int32 with wrap, or fp32 into fp32, FUSED, c <- fma(a, b, c), one rounding a product, `first`
 // being fma(a, b, +0) (docs/plans/lu-at-lca.md, Q5). L-B's fp32 gemm computes exactly this, so every tile is
-// bit for bit, a reduction split across commands included. Either way the values travel as 32-bit words. On `last` it LAUNCHES c + a * b north, driving its
+// bit for bit, a reduction split across commands included. Either way the values travel as 32-bit words.
+//
+// THE INIT STREAM (docs/plans/lu-at-lca.md, step 2; accumulator-init-stream.md: everything enters from the
+// edges). A reduction may start from a value, d(i, j), not zero: the accumulator's init, streamed in at the
+// SOUTH edge, one link a column. Each element names its row and its command, and climbs its column one PE a
+// clock through an init register of each PE's, until PE(row, j) LATCHES it, holding it pending. When the
+// command's first A element (marked `init`) reaches the PE, its first product starts from the pending value:
+// c <- fma(a, b, d) in fp32, d + a * b (with wrap) in int. A reduction marked `init` whose PE holds no init
+// for it, an init arriving where one is already pending, and one left pending at the end, are faults: the
+// Streamer's schedule must land every init before its reduction starts (streamer.hpp). A padded column takes
+// no init. The MAC's SIGN BIT (`negate` on A's elements) subtracts each product: c <- fma(-a, b, c). On `last` it LAUNCHES c + a * b north, driving its
 // north output with it in place of the result passing from the south; a launch while a result is
 // passing is a NORTH COLLISION, an L1Fault (the RTL's out_collision; the Streamer's drain rule
 // prevents it, step 2d). The array has no skew registers: its callers, the L1 lanes, stagger their
@@ -139,6 +149,14 @@ public:
         north_out_ = std::move(north_out);
     }
 
+    // south_in: one per column, the accumulator inits' stream (step 2). Without it, no command may ask for one.
+    void connect_init(std::vector<Link<InitElement>*> south_in) {
+        if (south_in.size() != config_.cols)
+            throw std::invalid_argument("cycle::PEArray " + name() + ": " + std::to_string(south_in.size()) +
+                                        " init links, for " + std::to_string(config_.cols) + " columns");
+        south_in_ = std::move(south_in);
+    }
+
     // Perfetto lanes, one per PE, with a span for each multiply (opt-in: R x C lanes).
     void trace_lanes(Tracer& t) {
         tracer_ = &t;
@@ -158,6 +176,16 @@ public:
             if (west_[i]->can_pop(now)) west[i] = operand(west_[i]->pop(now));
         for (std::uint32_t j = 0; j < C; ++j)
             if (north_in_[j]->can_pop(now)) north[j] = operand(north_in_[j]->pop(now));
+        std::vector<Init> south(C);
+        for (std::uint32_t j = 0; j < south_in_.size(); ++j)
+            if (south_in_[j]->can_pop(now)) {
+                const InitElement e = south_in_[j]->pop(now);
+                if (e.row >= R || e.col != j)
+                    throw std::logic_error(where(now) + ": an init for PE(" + std::to_string(e.row) + "," +
+                                           std::to_string(e.col) + ") on column " + std::to_string(j) + "'s link");
+                south[j] = Init{true, static_cast<std::int32_t>(e.bits), e.row, e.command};
+            }
+        std::vector<Init> climb(std::size_t(R) * C);   // what each PE's init register passes north
 
         // Each PE on its registers: its product, its accumulator, and what it drives north.
         std::vector<Result> up(std::size_t(R) * C);   // each PE's north output this clock
@@ -165,7 +193,18 @@ public:
         for (std::uint32_t i = 0; i < R; ++i)
             for (std::uint32_t j = 0; j < C; ++j) {
                 PE& p = pe(i, j);
-                busy = busy || p.a.valid || p.b.valid || p.c_up.valid;
+                busy = busy || p.a.valid || p.b.valid || p.c_up.valid || p.init.valid || p.pending.valid;
+                if (p.init.valid) {   // an init: latched here if it is this row's, else it climbs on
+                    if (p.init.row == i) {
+                        if (p.pending.valid)
+                            throw L1Fault(where(now) + ": an init for command " + std::to_string(p.init.command) +
+                                          " reached PE(" + std::to_string(i) + "," + std::to_string(j) +
+                                          ") while command " + std::to_string(p.pending.command) + "'s is still pending");
+                        p.pending = p.init;
+                    } else {
+                        climb[std::size_t(i) * C + j] = p.init;
+                    }
+                }
                 PeCycles& pc = pe_cycles_[std::size_t(i) * C + j];
                 if (p.a.valid) ++(p.b.valid ? pc.useful : pc.padded);
                 else ++(p.c_up.valid ? pc.draining : pc.waiting);
@@ -180,13 +219,31 @@ public:
                                                    + std::string(padded ? "with no B before" : "with its B before")
                                                    : std::string()));
                     p.padded = padded;
+                    // The accumulator before this product: its own, or, on a reduction's first, the init it
+                    // latched (a padded column takes none) or zero.
+                    std::int32_t start = p.c;
+                    if (p.a.first) {
+                        start = 0;
+                        if (p.a.init && !padded) {
+                            if (!p.pending.valid || p.pending.command != p.a.command)
+                                throw L1Fault(where(now) + ": command " + std::to_string(p.a.command) +
+                                              "'s reduction starts at PE(" + std::to_string(i) + "," + std::to_string(j) +
+                                              ") before its init has reached it" +
+                                              (p.pending.valid ? " (command " + std::to_string(p.pending.command) +
+                                                                     "'s is pending)" : std::string()));
+                            start = p.pending.v;
+                            p.pending = Init{};
+                        }
+                    }
                     std::int32_t total = 0;
-                    if (config_.fp32) {   // fused, one rounding: c <- fma(a, b, c); `first` from +0
-                        const float c = p.a.first ? 0.0f : as_float(p.c);
-                        total = as_word(p.b.valid ? std::fma(as_float(p.a.v), as_float(p.b.v), c) : c);
+                    if (config_.fp32) {   // fused, one rounding: c <- fma(+-a, b, c); `first` from the init or +0
+                        const float a = p.a.negate ? -as_float(p.a.v) : as_float(p.a.v);
+                        const float c = as_float(start);
+                        total = as_word(p.b.valid ? std::fma(a, as_float(p.b.v), c) : c);
                     } else {
-                        const std::int64_t product = p.b.valid ? std::int64_t(p.a.v) * p.b.v : 0;
-                        total = wrap(p.a.first ? product : std::int64_t(p.c) + product);
+                        std::int64_t product = p.b.valid ? std::int64_t(p.a.v) * p.b.v : 0;
+                        if (p.a.negate) product = -product;
+                        total = wrap(std::int64_t(start) + product);
                     }
                     if (config_.log) macs_.push_back({now, i, j, p.a.command, p.a.k});
                     ++mac_count_[std::size_t(i) * C + j];
@@ -231,6 +288,8 @@ public:
                 n.a = j == 0 ? west[i] : pe(i, j - 1).a;
                 n.b = i == 0 ? north[j] : pe(i - 1, j).b;
                 n.c_up = i + 1 == R ? Result{} : up[std::size_t(i + 1) * C + j];
+                n.init = i + 1 == R ? south[j] : climb[std::size_t(i + 1) * C + j];
+                n.pending = pe(i, j).pending;   // updated above
             }
         pes_ = std::move(next);
         if (busy) counters().busy();
@@ -238,7 +297,7 @@ public:
 
     [[nodiscard]] bool idle() const override {
         for (const PE& p : pes_)
-            if (p.a.valid || p.b.valid || p.c_up.valid) return false;
+            if (p.a.valid || p.b.valid || p.c_up.valid || p.init.valid || p.pending.valid) return false;
         return true;
     }
 
@@ -281,6 +340,13 @@ private:
         std::int32_t v = 0;
         std::uint32_t k = 0, command = 0;
         bool first = false, last = false;
+        bool init = false, negate = false;
+    };
+    // An init element on its way north, or held at its PE.
+    struct Init {
+        bool valid = false;
+        std::int32_t v = 0;
+        std::uint32_t row = 0, command = 0;
     };
     struct Result {
         bool valid = false;
@@ -294,6 +360,8 @@ private:
         Result c_up;
         std::int32_t c = 0;   // the accumulator
         bool padded = false;  // its reduction's products have no B (a column past the tile)
+        Init init;            // the init register: an element climbing north through it this clock
+        Init pending;         // the init latched for a reduction still to start
     };
 
     [[nodiscard]] std::string where(Cycle now) const { return "cycle::PEArray " + name() + " at cycle " + std::to_string(now); }
@@ -305,7 +373,7 @@ private:
         const std::uint32_t bits = 8 * config_.element_bytes;
         std::int64_t v = e.bits;
         if (!config_.fp32 && bits < 32 && (e.bits >> (bits - 1)) & 1u) v -= std::int64_t(1) << bits;   // sign-extend
-        return {true, static_cast<std::int32_t>(v), e.k, e.command, e.first, e.last};
+        return {true, static_cast<std::int32_t>(v), e.k, e.command, e.first, e.last, e.init, e.negate};
     }
     static std::string describe(const Operand& o, const char* side) {
         if (!o.valid) return std::string(side) + " none";
@@ -331,6 +399,7 @@ private:
     std::size_t launched_ = 0;   // results launched, logged or not
     std::uint64_t id_ = 0;
     std::vector<Link<L1Element>*> west_, north_in_;
+    std::vector<Link<InitElement>*> south_in_;   // the init stream's, one a column (none: no init)
     std::vector<Link<ArrayResult>*> north_out_;
     Tracer* tracer_ = nullptr;
     std::vector<std::uint32_t> lanes_;

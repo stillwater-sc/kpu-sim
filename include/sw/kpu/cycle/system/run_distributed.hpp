@@ -189,22 +189,34 @@ inline std::string unsupported(const dist::DistributedProgram& p, const program:
                         return at + "a call (" + a.op + ") of " + std::to_string(a.args.size()) + " tiles: its halos make " +
                                std::to_string(want);
                 }
-                if (a.op != "gemm" && a.op != "add" && a.op != "sum" && a.op != "rowsum" && a.op != "transpose" && !box)
-                    return at + "a call (" + a.op + "): L-CA's compute tile runs the PE array's int8 GEMM, the "
-                                "Combiner's add, sum, rowsum and box filters, and transpose (the BlockMover's) so far";
-                const std::size_t args = box ? a.args.size() : a.op == "gemm" || a.op == "add" ? 2 : 1;
-                // An add of a tile with itself streams it once (b_is_a); a GEMM's A and B are two residencies.
-                if (a.args.size() != args || (args == 2 && a.args[0] == a.args[1] && a.op != "add"))
+                if (a.op != "gemm" && a.op != "gemm_sub" && a.op != "add" && a.op != "sum" && a.op != "rowsum" &&
+                    a.op != "transpose" && !box)
+                    return at + "a call (" + a.op + "): L-CA's compute tile runs the PE array's GEMM (and gemm_sub, from "
+                                "an init), the Combiner's add, sum, rowsum and box filters, and transpose (the BlockMover's) "
+                                "so far";
+                const bool fp32_mac = d.cluster && d.cluster->compute_tile.fabric.mac == "fp32";
+                if (a.op == "gemm_sub" && (!fp32_mac || a.accumulate))
+                    return at + "a gemm_sub " + (a.accumulate ? "in its acc form: it writes a fresh result, c - l . u"
+                                                              : "on the int8 MAC: it is fp32, from its init (cluster.compute_tile.fabric.mac)");
+                const std::size_t args = box ? a.args.size() : a.op == "gemm" || a.op == "add" ? 2 : a.op == "gemm_sub" ? 3 : 1;
+                // An add of a tile with itself streams it once (b_is_a); a GEMM's A and B are two residencies, and
+                // a gemm_sub's init, A and B three.
+                const auto wrong = [&] {
                     return at + "a " + a.op + " whose operands are not " + std::to_string(args) +
                            " L2 slot(s): the Streamer reads each from its own";
+                };
+                if (a.args.size() != args) return wrong();   // the count first: the check below reads them
+                const bool distinct = args < 2 || (a.args[0] != a.args[1] && (args < 3 || (a.args[0] != a.args[2] &&
+                                                                                          a.args[1] != a.args[2])));
+                if (!distinct && a.op != "add") return wrong();
                 if (!a.accumulate) {
                     const dist::MeshOperand* c = p.operand(a.tile.operand);
                     const bool fp32 = d.cluster && d.cluster->compute_tile.fabric.mac == "fp32";
                     const std::string want = fp32 ? "fp32" : "int32";
-                    if (c && a.op == "gemm" && c->type != want)
+                    if (c && (a.op == "gemm" || a.op == "gemm_sub") && c->type != want)
                         return at + "a gemm into " + c->type + " operand " + c->name + "; the PE array's MAC (" +
                                (fp32 ? "fp32" : "int8") + ") gives " + want + " results";
-                    if (c && a.op != "gemm" && c->type != "int32" && c->type != "fp32")
+                    if (c && a.op != "gemm" && a.op != "gemm_sub" && c->type != "int32" && c->type != "fp32")
                         return at + "a " + a.op + " into " + c->type + " operand " + c->name +
                                "; the Combiner's vector ops are int32 or fp32";
                 }
@@ -254,7 +266,17 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             const MeshAction& a = p.actions.at(ai);
             if (a.kind == MeshAction::Kind::Feed) res[{a.to->node, a.to->slot}] = Res{ai, 0};
             if (a.kind == MeshAction::Kind::Call && !a.accumulate) res[{a.to->node, a.to->slot}] = Res{std::nullopt, 0};
-            if (a.kind == MeshAction::Kind::Call && a.op != "gemm") {   // a vector op: its operands by rows
+            const bool array_call = a.op == "gemm" || a.op == "gemm_sub";
+            if (a.kind == MeshAction::Kind::Call && a.op == "gemm_sub") {   // its init, by rows: c's words
+                const auto it = res.find({a.args[0].node, a.args[0].slot});
+                if (it == res.end()) return refuse("a gemm_sub's init reads " + a.args[0].to_string() + ", which holds no tile");
+                if (it->second.role == 'B' || it->second.role == 'T')
+                    return refuse(a.args[0].to_string() + " is a gemm_sub's init, by its rows, and read by its columns too");
+                if (it->second.feed && p.operand(p.actions.at(*it->second.feed).tile.operand)->type != "fp32")
+                    return refuse("a gemm_sub's init " + p.actions.at(*it->second.feed).tile.to_string() + " is not fp32");
+                it->second.role = 'V';
+            }
+            if (a.kind == MeshAction::Kind::Call && !array_call) {   // a vector op: its operands by rows
                 // ... but a transpose's operand by columns: the BlockMover transposes it on its way into L2
                 // (as a gemm's B), so the slot's lanes are its transpose's rows, and the call copies them.
                 const bool by_column = a.op == "transpose";
@@ -272,13 +294,15 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                     if (by_column) L.columns.insert(*it->second.feed);
                 }
             }
-            if (a.kind == MeshAction::Kind::Call && a.op == "gemm") {
+            if (a.kind == MeshAction::Kind::Call && array_call) {
+                const std::size_t first_operand = a.op == "gemm_sub" ? 1 : 0;   // a gemm_sub's args: c, then A and B
                 for (std::size_t k = 0; k < 2; ++k) {
-                    const auto it = res.find({a.args[k].node, a.args[k].slot});
-                    if (it == res.end()) return refuse("a gemm reads " + a.args[k].to_string() + ", which holds no tile");
+                    const dist::SlotRef& arg = a.args[first_operand + k];
+                    const auto it = res.find({arg.node, arg.slot});
+                    if (it == res.end()) return refuse("a gemm reads " + arg.to_string() + ", which holds no tile");
                     const std::string mac = d.cluster ? d.cluster->compute_tile.fabric.mac : "int8";
                     if (!it->second.feed)
-                        return refuse("a gemm reads " + a.args[k].to_string() + ", a gemm's result: the PE array's "
+                        return refuse("a gemm reads " + arg.to_string() + ", a gemm's result: the PE array's "
                                       "operands are fed from L3 (its MAC: " + mac + ")");
                     const dist::MeshAction& f = p.actions.at(*it->second.feed);
                     if (p.operand(f.tile.operand)->type != mac)
@@ -288,7 +312,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                     const bool same_layout = it->second.role == role || (role == 'A' && it->second.role == 'V') ||
                                              (role == 'B' && it->second.role == 'T');
                     if (it->second.role && !same_layout)
-                        return refuse(f.tile.to_string() + " in " + a.args[k].to_string() +
+                        return refuse(f.tile.to_string() + " in " + arg.to_string() +
                                       " is read as a gemm's A and as its B: one residency is laid out one way");
                     it->second.role = role;
                     if (role == 'B') L.columns.insert(*it->second.feed);
@@ -562,7 +586,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             out.program.nodes[t].l2.push_back(m);
             live[t][a.to->slot] = L2Residency{tid_of(a.tile), a.tile, a.reads, a.reads == 0, by_column};
             L.l2_columns[{t, a.to->slot}] = by_column;
-        } else if (a.kind == MeshAction::Kind::Call && a.op != "gemm") {
+        } else if (a.kind == MeshAction::Kind::Call && a.op != "gemm" && a.op != "gemm_sub") {
             // A vector op on the Combiner: its own command and chain, its result an overwrite (`to ... at`)
             // or a merge into the partial there (`acc`).
             const Dim t = a.to->node;
@@ -675,22 +699,40 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                 chain[t] = Chain{res->second.tile, a.to->slot, 0, true};
                 opens = true;
             }
-            const auto ra = live[t].find(a.args[0].slot), rb = live[t].find(a.args[1].slot);
+            // A gemm_sub (docs/plans/lu-at-lca.md, step 2): c - l . u, its accumulators starting from c (the init
+            // stream) and each product subtracted (the MAC's sign bit), so the array fuses every product onto c,
+            // as L-B computes it. Its args: c, then A (l) and B (u).
+            const bool sub = a.op == "gemm_sub";
+            const dist::SlotRef& sa_ref = a.args[sub ? 1 : 0];
+            const dist::SlotRef& sb_ref = a.args[sub ? 2 : 1];
+            const auto ra = live[t].find(sa_ref.slot), rb = live[t].find(sb_ref.slot);
             if (ra == live[t].end() || rb == live[t].end()) return refuse("a gemm reads an L2 slot that holds no tile");
             const TileCoord ta = ra->second.tile, tb = rb->second.tile;
             const std::uint32_t la = lanes_of(ta, ra->second.by_column), lb = lanes_of(tb, rb->second.by_column);
-            np.l2.push_back(l2_feed(a.args[0].slot, ra->second.id, la));
-            np.l2.push_back(l2_feed(a.args[1].slot, rb->second.id, lb));
+            StreamerCommand::Operand init{};
+            if (sub) {
+                const auto rc = live[t].find(a.args[0].slot);
+                if (rc == live[t].end()) return refuse("a gemm_sub's init reads an L2 slot that holds no tile");
+                const std::uint32_t lc = lanes_of(rc->second.tile, false);
+                np.l2.push_back(l2_feed(a.args[0].slot, rc->second.id, lc));
+                init = StreamerCommand::Operand{a.args[0].slot, rc->second.id, 0, lc};
+            }
+            np.l2.push_back(l2_feed(sa_ref.slot, ra->second.id, la));
+            np.l2.push_back(l2_feed(sb_ref.slot, rb->second.id, lb));
             const auto sa = DistributedLayout::shape(*p.operand(ta.operand), ta);
-            np.commands.push_back(StreamerCommand{{a.args[0].slot, ra->second.id, 0, la},
-                                                  {a.args[1].slot, rb->second.id, 0, lb},
-                                                  static_cast<std::uint32_t>(sa.cols),
-                                                  opens,
-                                                  false,
-                                                  std::nullopt});
+            StreamerCommand cmd{{sa_ref.slot, ra->second.id, 0, la},
+                                {sb_ref.slot, rb->second.id, 0, lb},
+                                static_cast<std::uint32_t>(sa.cols),
+                                opens,
+                                false,
+                                std::nullopt};
+            cmd.init = init;
+            cmd.negate = sub;
+            np.commands.push_back(cmd);
             chain[t]->last = np.commands.size() - 1;
-            read(t, a.args[0].slot);
-            read(t, a.args[1].slot);
+            if (sub) read(t, a.args[0].slot);
+            read(t, sa_ref.slot);
+            read(t, sb_ref.slot);
         } else if (a.kind == MeshAction::Kind::Drain) {
             const Dim t = a.from->node;
             NodeProgram& np = out.program.nodes[t];
