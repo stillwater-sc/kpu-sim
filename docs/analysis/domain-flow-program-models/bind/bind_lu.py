@@ -14,7 +14,8 @@ diagonal tile. For each step k:
     trsm_ur  A[i,k], i > k                  solve with U[k,k]: L's column panel
     gemm_sub A[i,j] -= A[i,k] . A[k,j]      the trailing update, i, j > k
 
-NAMES: in place on the flat machine, single assignment here. A tile's versions are A[i,j] (loaded), A<k>[i,j] (after
+NAMES: in place on the flat machine, single assignment here. A call names each operand's tile (`A[0,0] at l2[0]:4`),
+so every read in the program, a call's too, waits for the tile it names. A tile's versions are A[i,j] (loaded), A<k>[i,j] (after
 step k - 1's call, a temp tensor) and LU[i,j] (its last version, stored). A read names the version it reads, so no
 read can take an older version still in the slot (06 §6.4).
 
@@ -479,27 +480,19 @@ class Binder:
                 continue
             free_at = [-1] * max(self.min_buffers, 1)    # per slot: the emission index of its residency's last read
             held = [set() for _ in free_at]               # per slot: the tile names it has held
-            readers = [None] * len(free_at)               # per L2 slot: the processes that read its residencies
             for r in sorted(ch["res"], key=lambda r: r.w):
                 assert r.reads, f"{r.tile} in {ch['name']} is never read"
                 # a read names its tile and slot, so a slot never holds one name twice: a second copy of a tile
                 # (a broadcast's, then a store's transit) would let a read take the wrong one
-                # In L2 a call reads its operands by slot alone, so an L2 slot's residencies are all read by the same
-                # processes: a permuted feed's laswp result (drained by bm.c) never shares a slot with a call's
-                # operand (read by cf), or the call could take it (D4's ambiguity rule, #739)
-                who = frozenset(self.actions[i]["proc"] for i in r.reads) if ch["to"] == "l2" else None
-                ready = [s for s, f in enumerate(free_at)
-                         if f < r.w and r.tile not in held[s] and readers[s] in (None, who)]
+                ready = [s for s, f in enumerate(free_at) if f < r.w and r.tile not in held[s]]
                 if ready:
                     s = min(ready, key=lambda s: free_at[s])     # the least recently freed
                 else:
                     free_at.append(-1)
                     held.append(set())
-                    readers.append(None)
                     s = len(free_at) - 1
                 free_at[s] = max(r.reads)
                 held[s].add(r.tile)
-                readers[s] = who
                 r.slot = s
             ch["size"] = len(free_at)
         # lay each node's pools out in its L3 and L2
@@ -561,7 +554,7 @@ class Binder:
             return f"push {a['tile']} from {self.slot(a['src'])} to dma[{a['eng'][0]}, {a['eng'][1]}] via {ch['name']};"
         if k == "store":
             return f"store {a['tile']} via {ch['name']};"
-        args = ", ".join(self.slot(x) for x in a["args"])
+        args = ", ".join(f"{x.tile} at {self.slot(x)}" for x in a["args"])   # each operand names its tile: a read by name
         second = ""
         if "dst2" in a:
             d2 = a["dst2"]

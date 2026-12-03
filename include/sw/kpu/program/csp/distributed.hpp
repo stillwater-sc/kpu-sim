@@ -39,6 +39,8 @@
 //   store T via ch                              DMA: the pushed tile T to DRAM
 //   call op(l2[t]:a, l2[t]:b) to T at l2[t]:s [merges k] reads n via ch   compute: opens a result
 //   call op(l2[t]:a, l2[t]:b) acc l2[t]:s       compute: merges into a live result
+//   call op(X[i,j] at l2[t]:a, ...) ...         compute: an operand may name the tile its slot must hold, a read by
+//                                               name, as a feed's is (D4 then lets other processes read the slot)
 //   feed T from l3[t]:a to l2[t]:b permute P[k] from l3[t]:p as T2 reads n via ch
 //                                               feed: T's rows in pivot P[k]'s order, written as T2 (step 4)
 //   call op(...) to T at l2[t]:s reads n, T2 at l2[t]:s2 reads n2 via ch
@@ -167,6 +169,11 @@ struct MeshAction {
     std::uint32_t reads = 0;            // a residency it opens: the reads it serves (0: held to the end)
     std::string op;                     // a Call: its tile function (gemm, ...)
     std::vector<SlotRef> args;          // a Call: its operand slots
+    // A Call: the tile each operand names, beside args (empty, or one per operand; nullopt: by its slot alone).
+    std::vector<std::optional<TileCoord>> arg_tiles;
+    const TileCoord* arg_tile(std::size_t i) const {
+        return i < arg_tiles.size() && arg_tiles[i] ? &*arg_tiles[i] : nullptr;
+    }
     bool accumulate = false;            // a Call: merge into the live result at `to`
     std::uint32_t merges = 0;           // a Call that opens a result: the accumulating calls it waits for
     // A Call's second result (getrf's pivot: docs/plans/lu-at-lca.md, step 3): its tile, its slot and the reads
@@ -357,6 +364,15 @@ inline std::string validate_structure(const DistributedProgram& p) {
             }
             for (const SlotRef& s : a.args)
                 if (!own(s, SlotRef::Pool::L2)) return w + "a call reads " + s.to_string() + ", not its own compute tile's L2";
+            if (!a.arg_tiles.empty() && a.arg_tiles.size() != a.args.size())
+                return w + "a call names a tile for each operand or for none of its list";
+            for (std::size_t i = 0; i < a.args.size(); ++i)
+                if (const TileCoord* t = a.arg_tile(i)) {
+                    const MeshOperand* o = p.operand(t->operand);
+                    if (!o) return w + "tile " + t->to_string() + " is not a declared operand's";
+                    if (t->ti >= o->tile_grid_rows() || t->tj >= o->tile_grid_cols())
+                        return w + "tile " + t->to_string() + " is outside " + o->name + "'s tiles";
+                }
             // The accumulating call: into its own node's L2; no channel.
             if (a.merges && !(a.kind == MeshAction::Kind::Call && !a.accumulate))
                 return w + "only a call that opens a result expects merges";

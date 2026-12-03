@@ -415,4 +415,14 @@ TEST_CASE(".dflow v7 mesh: L-B's record holds both of a getrf's results, the fac
         CHECK(at[k] == std::set<std::string>{"LU[" + kk + "]", "P[" + kk + "]"});
     }
     CHECK(getrfs == 4);
+    // A permuted feed's snapshot is of the tile it writes, its `as` (lu-at-lca step 4), not the tile it reads.
+    std::size_t permuted = 0;
+    for (std::size_t k = 0; k < lb.executed().size(); ++k) {
+        const dist::MeshAction& a = p.actions[lb.executed()[k]];
+        if (!a.permute) continue;
+        ++permuted;
+        CAPTURE(k);
+        CHECK(at[k] == std::set<std::string>{a.as->operand + "[" + std::to_string(a.as->ti) + "]"});
+    }
+    CHECK(permuted == 12);
 }

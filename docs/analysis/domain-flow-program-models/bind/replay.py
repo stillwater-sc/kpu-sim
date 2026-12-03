@@ -90,6 +90,22 @@ def tile(m, i):
     return (m.group(i), int(m.group(i + 1)), int(m.group(i + 2) or 0))
 
 
+def call_args(text, n):
+    """A call's operands: `l2[t]:s` (by its slot alone) or `X[i,j] at l2[t]:s` (the tile the slot must hold)."""
+    args, names = [], []
+    for part in re.split(r",(?![^\[]*\])", text):  # the commas between operands, not inside a tile's brackets
+        part = part.strip()
+        if m := re.fullmatch(rf"{TILE} at {SLOT}", part):
+            names.append(tile(m, 1))
+            args.append(slot(m, 4))
+        elif m := re.fullmatch(SLOT, part):
+            names.append(None)
+            args.append(slot(m, 1))
+        else:
+            raise SystemExit(f"replay: line {n}: a call's operand is l2[t]:s or X[i,j] at l2[t]:s, not {part!r}")
+    return args, names
+
+
 def action(line, n):
     if m := re.match(rf"load {TILE} to {SLOT} reads (\d+) via (\S+);", line):
         return dict(kind="load", tile=tile(m, 1), to=slot(m, 4), reads=int(m.group(7)), line=n)
@@ -103,13 +119,13 @@ def action(line, n):
     if m := re.match(rf"store {TILE} via (\S+);", line):
         return dict(kind="store", tile=tile(m, 1), ch=m.group(4), line=n)
     if m := re.match(rf"call (\w+)\(([^)]*)\) acc {SLOT};", line):
-        args = [tuple([a[0], int(a[1]), int(a[2])]) for a in re.findall(SLOT, m.group(2))]
-        return dict(kind="acc", op=m.group(1), args=args, to=slot(m, 3), line=n)
+        args, names = call_args(m.group(2), n)
+        return dict(kind="acc", op=m.group(1), args=args, names=names, to=slot(m, 3), line=n)
     if m := re.match(rf"call (\w+)\(([^)]*)\) to {TILE} at {SLOT}(?: merges (\d+))? reads (\d+)"
                      rf"(?:, {TILE} at {SLOT} reads (\d+))? via (\S+);", line):
-        args = [tuple([a[0], int(a[1]), int(a[2])]) for a in re.findall(SLOT, m.group(2))]
+        args, names = call_args(m.group(2), n)
         second = dict(tile2=tile(m, 11), to2=slot(m, 14), reads2=int(m.group(17))) if m.group(11) else {}
-        return dict(kind="call", op=m.group(1), args=args, tile=tile(m, 3), to=slot(m, 6),
+        return dict(kind="call", op=m.group(1), args=args, names=names, tile=tile(m, 3), to=slot(m, 6),
                     merges=int(m.group(9) or 0), reads=int(m.group(10)), line=n, **second)
     raise SystemExit(f"replay: line {n}: not an action this replay runs: {line}")
 
@@ -291,7 +307,7 @@ class Replay:
             self.out[tl] = val
             self.credits[a["ch"]].append((end, len(self.log), "credit"))
         elif k in ("call", "acc"):
-            if not all(self.readable(s) for s in a["args"]):
+            if not all(self.holds(s, t) if t else self.readable(s) for s, t in zip(a["args"], a["names"])):
                 return False
             if k == "call" and (a["to"] in self.slots or a.get("to2") in self.slots):
                 return False
@@ -411,9 +427,12 @@ def ambiguous(procs):
                 readers[a["perm_frm"]].add(p)
                 tile_readers[(a["perm_frm"], a["perm"])].add(p)
             if a["kind"] in ("call", "acc"):
-                for s in a["args"]:
+                for s, t in zip(a["args"], a["names"]):
                     readers[s].add(p)
-                    slot_only[s].add(p)
+                    if t:                            # named: a read by name
+                        tile_readers[(s, t)].add(p)
+                    else:
+                        slot_only[s].add(p)
     name = lambda s: f"{s[0]}[{s[1]}]:{s[2]}"
     by = lambda s, t: tile_readers[(s, t)] | slot_only[s]
     out = [f"{name(s)} receives {t[0]}[{t[1]},{t[2]}] {n} times, and {len(by(s, t))} processes read it: "

@@ -281,7 +281,7 @@ TEST_CASE("a call with two results reads, prints and reads back (getrf's pivot, 
         CHECK(two == 4);                                        // one getrf a step, 4 x 4 tiles
     }
     CHECK_THAT(print_distributed(parse_distributed(read_file(std::string(kDir) + "lu_2x2_64_cyclic.dcsp"))),
-               ContainsSubstring("call getrf(l2[0]:0) to LU[0,0] at l2[0]:2 reads 1, P[0] at l2[0]:3 reads 1 via cc0;"));
+               ContainsSubstring("call getrf(A[0,0] at l2[0]:0) to LU[0,0] at l2[0]:2 reads 1, P[0] at l2[0]:3 reads 1 via cc0;"));
 }
 
 TEST_CASE("a call's second result is an operand's tile, in a slot of its own channel, not the first's",
@@ -323,4 +323,88 @@ TEST_CASE("only a call that writes a fresh result has a second result, however t
     call->accumulate = true;
     call->tile2 = TileCoord{"Q", 0, 0};
     CHECK_THAT(validate_structure(p), ContainsSubstring("only a call that writes a fresh result opens a second result"));
+}
+
+TEST_CASE("a call's operand may name the tile its slot must hold, and prints and reads back", "[program][csp][distributed]") {
+    const std::string t = read_file(std::string(kDir) + "lu_2x2_64_cyclic.dcsp");
+    const DistributedProgram p = parse_distributed(t);
+    std::size_t named = 0;
+    for (const MeshAction& a : p.actions)
+        if (a.kind == MeshAction::Kind::Call) {
+            REQUIRE(a.arg_tiles.size() == a.args.size());
+            for (std::size_t i = 0; i < a.args.size(); ++i) named += a.arg_tile(i) != nullptr;
+        }
+    CHECK(named > 0);
+    const std::string once = print_distributed(p);
+    CHECK(print_distributed(parse_distributed(once)) == once);
+    CHECK_THAT(once, ContainsSubstring("call trsm_ur(LU[0,0] at l2[0]:4, A[2,0] at l2[0]:0) to A1[2,0]"));
+    // Named and bare operands mix in one call; a call with no named operand keeps an empty list.
+    const auto with = [&](const std::string& from, const std::string& to) {
+        std::string s = t;
+        const auto at = s.find(from);
+        REQUIRE(at != std::string::npos);
+        return s.replace(at, from.size(), to);
+    };
+    const DistributedProgram mixed = parse_distributed(with("call trsm_ur(LU[0,0] at l2[0]:4, A[2,0] at l2[0]:0)", "call trsm_ur(l2[0]:4, A[2,0] at l2[0]:0)"));
+    const DistributedProgram bare = parse_distributed(with("call trsm_ur(LU[0,0] at l2[0]:4, A[2,0] at l2[0]:0)", "call trsm_ur(l2[0]:4, l2[0]:0)"));
+    for (const MeshAction& a : mixed.actions)
+        if (a.kind == MeshAction::Kind::Call && a.op == "trsm_ur" && a.tile.to_string() == "A1[2,0]") {
+            CHECK(a.arg_tile(0) == nullptr);
+            REQUIRE(a.arg_tile(1) != nullptr);
+            CHECK(a.arg_tile(1)->to_string() == "A[2,0]");
+        }
+    for (const MeshAction& a : bare.actions)
+        if (a.kind == MeshAction::Kind::Call && a.op == "trsm_ur" && a.tile.to_string() == "A1[2,0]") CHECK(a.arg_tiles.empty());
+    CHECK_THAT(print_distributed(mixed), ContainsSubstring("call trsm_ur(l2[0]:4, A[2,0] at l2[0]:0) to A1[2,0]"));
+    // The tile must be a declared operand's; a list built in C++ names a tile for each operand or for none.
+    CHECK_THAT(refusal(with("A[2,0] at l2[0]:0) to A1[2,0]", "Q[2,0] at l2[0]:0) to A1[2,0]")), ContainsSubstring("tile Q[2,0] is not a declared operand's"));
+    DistributedProgram short_list = p;
+    for (MeshAction& a : short_list.actions)
+        if (a.kind == MeshAction::Kind::Call && a.args.size() > 1) {   // one name short, not none
+            a.arg_tiles.pop_back();
+            break;
+        }
+    CHECK_THAT(validate_structure(short_list), ContainsSubstring("a call names a tile for each operand or for none of its list"));
+}
+
+TEST_CASE("a permuted feed reads its pivot from its own L3 and names the tile it writes (lu-at-lca step 4)",
+          "[program][csp][distributed]") {
+    const std::string t = read_file(std::string(kDir) + "lu_2x2_64_cyclic.dcsp");
+    const std::string line = "feed A[0,2] from l3[0]:1 to l2[0]:1 permute P[0] from l3[0]:3 as S[0,2] reads 1 via fx0;";
+    const DistributedProgram p = parse_distributed(t);
+    const std::string once = print_distributed(p);
+    CHECK(print_distributed(parse_distributed(once)) == once);
+    CHECK_THAT(once, ContainsSubstring(line));
+    std::size_t permuted = 0;
+    for (const MeshAction& a : p.actions)
+        if (a.permute) {
+            ++permuted;
+            CHECK(a.kind == MeshAction::Kind::Feed);
+            CHECK(a.permute->operand == "P");
+            CHECK(a.written().to_string() == a.as->to_string());
+        }
+    CHECK(permuted == 12);   // row k's tiles but the diagonal one, 3 a step over 4 steps: laswp's and trsm_ll's
+    const auto with = [&](const std::string& to) {
+        std::string s = t;
+        const auto at = s.find(line);
+        REQUIRE(at != std::string::npos);
+        return s.replace(at, line.size(), to);
+    };
+    CHECK_THAT(refusal(with("feed A[0,2] from l3[0]:1 to l2[0]:1 permute P[0] from l3[0]:3 reads 1 via fx0;")), ContainsSubstring("expected 'as'"));
+    CHECK_THAT(refusal(with("feed A[0,2] from l3[0]:1 to l2[0]:1 permute P[0] from l3[1]:3 as S[0,2] reads 1 via fx0;")),
+               ContainsSubstring("a permuted feed reads its pivot from its own node's L3, not l3[1]:3"));
+    CHECK_THAT(refusal(with("feed A[0,2] from l3[0]:1 to l2[0]:1 permute P[0] from l3[0]:1 as S[0,2] reads 1 via fx0;")),
+               ContainsSubstring("a permuted feed reads its tile and its pivot from one slot"));
+    CHECK_THAT(refusal(with("feed A[0,2] from l3[0]:1 to l2[0]:1 permute P[0] from l3[0]:3 as Q[0,2] reads 1 via fx0;")),
+               ContainsSubstring("tile Q[0,2] is not a declared operand's"));
+    // Built in C++: only a feed permutes.
+    DistributedProgram drain = p;
+    for (MeshAction& a : drain.actions)
+        if (a.kind == MeshAction::Kind::Drain) {
+            a.permute = TileCoord{"P", 0, 0};
+            a.permute_from = SlotRef{SlotRef::Pool::L3, a.from->node, 3};
+            a.as = TileCoord{"S", 0, 2};
+            break;
+        }
+    CHECK_THAT(validate_structure(drain), ContainsSubstring("only a feed permutes"));
 }

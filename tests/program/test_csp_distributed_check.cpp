@@ -17,6 +17,7 @@
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
 #include <fstream>
+#include <regex>
 #include <sstream>
 #include <string>
 
@@ -43,6 +44,20 @@ std::string with(std::string t, const std::string& from, const std::string& to) 
     REQUIRE(at != std::string::npos);
     t.replace(at, from.size(), to);
     return t;
+}
+// The program with every call operand read by its slot alone: `X[i,j] at l2[t]:s` becomes `l2[t]:s` inside a call's
+// parentheses (its results keep their names).
+std::string bare_calls(const std::string& text) {
+    static const std::regex named(R"([A-Za-z_]\w*\[\d+(,\d+)?\] at (l[23]\[))");
+    std::string out;
+    std::istringstream in(text);
+    for (std::string line; std::getline(in, line);) {
+        const auto open = line.find("call "), lp = line.find('('), rp = line.find(')');
+        if (open != std::string::npos && lp != std::string::npos && rp != std::string::npos)
+            line = line.substr(0, lp) + std::regex_replace(line.substr(lp, rp - lp), named, "$2") + line.substr(rp);
+        out += line + "\n";
+    }
+    return out;
 }
 // Every violation's text, one per line, prefixed with its rule.
 std::string violations(const std::string& text, const char* deploy) {
@@ -304,10 +319,15 @@ TEST_CASE("D4: a read has one residency to take, or one process reads the slot",
     CHECK(violations(kTwiceOneReader, "kpu_dmm_1x1.json").empty());
     // A call reads a slot by its slot alone, the slot receives more than one residency, and a second process
     // reads it: the call's residency is ambiguous. (One residency, read by a call and drained, is not: P2's.)
-    const std::string t = with(sample("lu_2x2_64_cyclic.dcsp"), "    drain LU[0,0] from l2[0]:2 to l3[0]:2 reads 4 via dc0;\n",
-                               "    drain LU[0,0] from l2[0]:2 to l3[0]:2 reads 4 via dc0;\n"
-                               "    drain A[0,2] from l2[0]:1 to l3[0]:3 reads 1 via dc0;\n");
-    CHECK_THAT(violations(t, "kpu_dmm_2x2.json"), ContainsSubstring("l2[0]:1 receives 3 residencies, is read by a call by its slot alone, and by 2 processes"));
+    const auto drained = [](const std::string& text) {
+        return with(text, "    drain LU[0,0] from l2[0]:2 to l3[0]:2 reads 4 via dc0;\n",
+                    "    drain LU[0,0] from l2[0]:2 to l3[0]:2 reads 4 via dc0;\n"
+                    "    drain A[0,2] from l2[0]:1 to l3[0]:3 reads 1 via dc0;\n");
+    };
+    const std::string slot_alone = "l2[0]:1 receives 3 residencies, is read by a call by its slot alone, and by 2 processes";
+    CHECK_THAT(violations(drained(bare_calls(sample("lu_2x2_64_cyclic.dcsp"))), "kpu_dmm_2x2.json"), ContainsSubstring(slot_alone));
+    // A call that names each operand's tile reads by name, as a feed does: the same mix is not that ambiguity.
+    CHECK_THAT(violations(drained(sample("lu_2x2_64_cyclic.dcsp")), "kpu_dmm_2x2.json"), !ContainsSubstring("by its slot alone"));
     // A writer's own call competes with a named read of a repeated tile: the call takes any residency.
     CHECK_THAT(violations(kOwnCallAndNamedRead, "kpu_dmm_1x1.json"),
                ContainsSubstring("D4 slot l2[0]:1 receives A[0,0] 2 times, and 2 processes read it (bm.c[0], cf[0])"));
@@ -321,4 +341,24 @@ TEST_CASE("D4: a call's second result is a residency, and its reads are counted 
     CHECK(violations(t, "kpu_dmm_2x2.json").empty());
     CHECK_THAT(violations(with(t, "P[0] at l2[0]:3 reads 1 via cc0;", "P[0] at l2[0]:3 reads 2 via cc0;"), "kpu_dmm_2x2.json"),
                ContainsSubstring("D4 slot l2[0]:3: its residencies declare"));
+}
+
+TEST_CASE("D4: a call's named operand is a read by name, of a tile written to that slot", "[program][csp][distributed][check]") {
+    const std::string t = sample("lu_2x2_64_cyclic.dcsp");
+    // Naming a tile the slot never receives is caught, as a feed's would be.
+    CHECK_THAT(violations(with(t, "call trsm_ur(LU[0,0] at l2[0]:4, A[2,0] at l2[0]:0)", "call trsm_ur(LU[0,0] at l2[0]:4, A[3,0] at l2[0]:0)"),
+                          "kpu_dmm_2x2.json"),
+               ContainsSubstring("D4 slot l2[0]:0: A[3,0] is read from it, but no write places A[3,0] there"));
+}
+
+TEST_CASE("D4: a permuted feed reads its pivot by name, and writes the tile it names (lu-at-lca step 4)",
+          "[program][csp][distributed][check]") {
+    const std::string t = sample("lu_2x2_64_cyclic.dcsp");
+    REQUIRE(violations(t, "kpu_dmm_2x2.json").empty());
+    // The feed names a pivot its slot never receives: a read by name of a tile nothing places there.
+    CHECK_THAT(violations(with(t, "permute P[0] from l3[0]:3 as S[0,2]", "permute P[1] from l3[0]:3 as S[0,2]"), "kpu_dmm_2x2.json"),
+               ContainsSubstring("D4 slot l3[0]:3: P[1,0] is read from it, but no write places P[1,0] there"));
+    // The slot it writes holds the renamed tile: the call that reads S[0,2] there names what the feed wrote.
+    CHECK_THAT(violations(with(t, "permute P[0] from l3[0]:3 as S[0,2]", "permute P[0] from l3[0]:3 as S[0,3]"), "kpu_dmm_2x2.json"),
+               ContainsSubstring("D4 slot l2[0]:1: S[0,2] is read from it, but no write places S[0,2] there"));
 }

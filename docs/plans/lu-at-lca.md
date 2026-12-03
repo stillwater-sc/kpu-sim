@@ -164,6 +164,18 @@ Each step is one PR, with its regression tests.
 4. **The permuted feed** (`block_mover.hpp`, L-B's feed, the format's `permute P[k]`):
    - laswp becomes a feed;
    - trsm_ll becomes a permuted feed and a gemm.
+   - **4a done** (format, L-B, D4, binder, replay; the user's Q6 and Q7):
+     - `feed X from l3[t]:a to l2[t]:b permute P[k] from l3[t]:p as Y reads n via ch`. The pivot is read by
+       name from the feeding node's own L3, and the result, new values, takes the new name `Y`.
+     - At L-B the words move whole, in getrf's order of swaps, so a tile of any number system permutes alike.
+     - **laswp is a feed:** a laswp-only L tile is fed permuted as `LU[k,g]`, then drained. The binder emits no
+       laswp call; L-B still runs one, for hand-written programs.
+     - **trsm_ll is a permuted feed and a solve:** the feed writes `S[k,j]` (a temp tensor), and
+       `trsm_ll(d, x)` solves without swapping. It becomes a gemm with the inverse in step 6.
+     - **`P[k]` stays in L3.** The feeds read it there, so it no longer takes an L2 slot.
+     - **The bindings:** 127 fit 06 §6.6's grid, as before. Every one passes D0–D5, D6 bit for bit, and
+       replay.py. A step makes 6 fewer calls on the 4 x 4 tile test (30, not 36).
+     - **L-CA refuses a permuted feed** until 4b gives the BlockMover its permuted write.
 5. **The panel unit** (new `include/sw/kpu/cycle/compute/panel_unit.hpp`, `l3_node.hpp`):
    - getrf, trtri_l and trtri_u, on L2's ports;
    - its clocks measured, not assumed.
@@ -206,6 +218,15 @@ The user decided each question below:
 | Q3 | **the pivot is its own tile**, getrf's second result; the format gains a call with two results |
 | Q4 | **gemm_sub from the init stream with a MAC sign bit** (re-confirmed 2026-12-02, below) |
 | Q5 | **the fp32 MAC is fused**: c ← fma(±a, b, c), one rounding a product |
+| Q6 | (2026-12-03, step 4) **a permuted feed renames its result with `as`**: `feed A1[2,0] from l3[0]:1 to l2[0]:2 permute P[2] from l3[0]:7 as LU[2,0] ...` |
+| Q7 | (2026-12-03, step 4) **a call names the tile each operand must hold**: `call trsm_ll(LU[0,0] at l2[0]:4, S[0,2] at l2[0]:1) ...` |
+
+**Why Q7.** With laswp a permuted feed, a laswp-only L tile passes through `bm.x`'s L2 slots on its way to `bm.c`'s
+drain, the slots where calls read their x operands. A call that reads by its slot alone could take it, and D4's
+ambiguity rule (#739) refuses the mix. Keeping each L2 slot to one set of readers in the binder fixed it, at a slot:
+64 of 06 §6.6's 288 bindings fit, against 127. A call that names its operands reads by name, as a feed does, and
+the binder's measured fit stays at 127. A named operand is optional, so every existing program stays valid; the LU
+binder names every operand. It lands before step 4, in its own PR.
 
 **What Q5 asks of L-B.** L-B's fp32 kernels must compute exactly what the array does, or the per-tile check is
 not bit for bit:
