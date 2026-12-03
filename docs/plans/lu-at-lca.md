@@ -1,7 +1,7 @@
 # LU at L-CA: Mapping getrf, trsm, laswp and the Trailing Update onto the Compute Tile
 
 **Date:** 2026-12-02
-**Status:** Design. Nothing here is implemented; it is for review.
+**Status:** Design approved (2026-12-02, the decisions in §7). Implementation starts with step 1.
 
 ## 1. Problem Statement
 
@@ -126,8 +126,10 @@ A small fp32 vector datapath beside the Combiner, T lanes wide:
 
 Each step is one PR, with its regression tests.
 
-1. **fp32 MAC on the PE array** (`include/sw/kpu/cycle/compute/pe_array.hpp`, `l1_lanes.hpp`, `streamer.hpp`):
+1. **fp32 MAC on the PE array, fused** (`include/sw/kpu/cycle/compute/pe_array.hpp`, `l1_lanes.hpp`, `streamer.hpp`,
+   and L-B's fp32 `MatMulAccum` in `tile_kernels.hpp`):
    - the number system comes from the deck;
+   - the MAC is c ← fma(a, b, c), and L-B's fp32 kernel is the same, by `std::fma` (Q5);
    - an fp32 P1 binding runs at L-CA, bit for bit with L-B;
    - `unsupported()` accepts an fp32 gemm.
 2. **The MAC sign bit, and gemm_sub as init + subtract** (`pe_array.hpp`, `streamer.hpp`, `run_distributed.hpp`):
@@ -171,9 +173,27 @@ Each step is one PR, with its regression tests.
 - **The Streamer's reads come first at L2 (#741):** the panel unit's ports never delay a Streamer row past its read delay.
 - **Number systems come from the registry:** the array's fp32 is the deck's, not hard-coded.
 
-## 7. Open Questions
+## 7. Decisions (2026-12-02), and the questions they answered
 
-Each comes with a recommendation.
+The user decided each question below:
+
+| | decision |
+|---|---|
+| Q1 | **(A) a panel unit beside the Combiner** runs getrf, trtri_l and trtri_u |
+| Q2 | **trsm as an inverse and a gemm**: a permuted feed, then `gemm(L⁻¹, ·)` or `gemm(·, U⁻¹)` on the array |
+| Q3 | **the pivot is its own tile**, getrf's second result; the format gains a call with two results |
+| Q4 | **gemm_sub from the init stream with a MAC sign bit** |
+| Q5 | **the fp32 MAC is fused**: c ← fma(±a, b, c), one rounding a product |
+
+**What Q5 asks of L-B.** L-B's fp32 kernels must compute exactly what the array does, or the per-tile check is
+not bit for bit:
+- **Fused, and in the array's order:** each product is fused into the accumulator, k = 0 … K − 1.
+- **gemm_sub accumulates onto c.** Each `− l · u` product is fused onto c itself, not summed apart and then
+  subtracted once: c ← fma(−l_ik, u_kj, c), k in order.
+- **The flat machine's LU changes too:** its trailing update is the same kernel, so its last bits change with it.
+- **The kernels pin their contraction:** `std::fma`, explicitly, so no compiler choice changes a bit.
+
+The questions as posed, with the recommendations the decisions followed:
 
 - **Q1. Where do getrf and trtri run?**
   - **(A) A panel unit beside the Combiner** (recommended): small, one tile per step, its timing its own.
