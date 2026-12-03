@@ -113,6 +113,11 @@ public:
                 continue;
             // The tile buffer is every port's size; the bus is this port's own, so only its actions
             // must be whole beats of it.
+            // A permuted Move reads its pivot first, in whole beats of this port's bus too.
+            if (a.pivot_address && a.mover == cfg.port && a.pivot_bytes() % cfg.bus_bytes != 0)
+                throw std::invalid_argument("cycle::BlockMover " + this->name() + ": action " + std::to_string(i) +
+                                            "'s pivot is " + std::to_string(a.pivot_bytes()) + " bytes, not whole " +
+                                            std::to_string(cfg.bus_bytes) + "-byte beats");
             if (a.dense_bytes() > std::uint64_t(cfg.rows_per_slot) * cfg.row_bytes ||
                 (a.mover == cfg.port && a.dense_bytes() % cfg.bus_bytes != 0))
                 throw std::invalid_argument("cycle::BlockMover " + this->name() + ": action " + std::to_string(i) +

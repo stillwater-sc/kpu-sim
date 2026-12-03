@@ -231,6 +231,13 @@ inline std::string unsupported(const dist::DistributedProgram& p, const program:
                 if (bytes % node.mover_bytes != 0)
                     return at + a.tile.to_string() + "'s " + std::to_string(bytes) +
                            " bytes are not whole beats of the movers' " + std::to_string(node.mover_bytes) + "-byte bus";
+                // A permuted feed reads its pivot first, in whole beats too (block_mover.hpp).
+                if (a.permute) {
+                    const std::uint64_t pivot = (std::uint64_t(DistributedLayout::shape(*o, a.tile).rows) * 4 + 63) / 64 * 64;
+                    if (pivot % node.mover_bytes != 0)
+                        return at + "the pivot of " + a.tile.to_string() + " is " + std::to_string(pivot) +
+                               " bytes, not whole beats of the movers' " + std::to_string(node.mover_bytes) + "-byte bus";
+                }
             }
         }
     return {};

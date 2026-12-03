@@ -1041,3 +1041,12 @@ TEST_CASE("run_distributed: the BlockMover writes a tile's rows in a pivot's ord
     sw::kpu::program::TileProgram in = pivot_inputs(p, bad);
     CHECK_THROWS(dist::DistributedBehavioral{}.run(p, in));
 }
+
+TEST_CASE("run_distributed: a permuted feed's pivot must be whole beats of the movers' bus", "[cycle][dmm][run]") {
+    // On a 128-byte bus the 16 x 16 fp32 tile is whole beats (1024 bytes), and its 64-byte pivot is not.
+    DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    d.cluster->l3_tile.block_movers.bytes_per_cycle = 128;
+    d.movers.bm_bytes_per_cycle = 128;   // the device's view of the cluster, kept consistent
+    const dist::DistributedProgram p = dist::lang::parse_distributed(kPermutedFeed);
+    CHECK_THAT(unsupported(p, d), ContainsSubstring("the pivot of X[0,0] is 64 bytes, not whole beats of the movers' 128-byte bus"));
+}

@@ -180,6 +180,9 @@ inline void validate_l2_program(const L2Program& p, std::uint32_t slots, std::ui
         const std::string at = who + ": action " + std::to_string(i) + " (" + to_string(a.kind) + " slot " +
                                std::to_string(a.slot) + ", " + a.tile.to_string() + ")";
         if (a.slot >= slots) throw std::invalid_argument(at + ": there are " + std::to_string(slots) + " slots");
+        // A pivot belongs to a Move of a dense tile's rows alone: any other action would ignore it.
+        if (a.pivot_address && (a.kind != L2Action::Kind::Move || a.layout != L2Action::Layout::DenseRows))
+            throw std::invalid_argument(at + ": only a Move of the tile's rows takes them in a pivot's order");
         if (a.kind == L2Action::Kind::Move || a.kind == L2Action::Kind::Writeback) {
             if (a.rows == 0 || a.rows > rows_per_slot)
                 throw std::invalid_argument(at + ": " + std::to_string(a.rows) + " rows, a slot holds 1 to " +
@@ -193,8 +196,6 @@ inline void validate_l2_program(const L2Program& p, std::uint32_t slots, std::ui
                                                 std::to_string(a.element_bytes) + " bytes");
                 if (cols && a.kind == L2Action::Kind::Writeback)
                     throw std::invalid_argument(at + ": a Writeback writes its rows back as the tile's rows");
-                if (a.pivot_address && (cols || a.kind != L2Action::Kind::Move))
-                    throw std::invalid_argument(at + ": only a Move of the tile's rows takes them in a pivot's order");
                 if (a.rows != (cols ? a.tile_cols : a.tile_rows))
                     throw std::invalid_argument(at + ": " + std::to_string(a.rows) + " L2 rows for a tile of " +
                                                 std::to_string(a.tile_rows) + " x " + std::to_string(a.tile_cols) +

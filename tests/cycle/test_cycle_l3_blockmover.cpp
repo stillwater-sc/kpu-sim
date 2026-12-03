@@ -305,4 +305,22 @@ TEST_CASE("Only a Move of a tile's rows takes a pivot", "[cycle][l3][blockmover]
     columns.pivot_address = at(2);
     CHECK_THROWS_WITH(validate_l2_program(L2Program{columns, l2_release(0, tile(MatrixID::A, 0))}, 2, 16, 256, "test"),
                       ContainsSubstring("only a Move of the tile's rows takes them in a pivot's order"));
+    // A strided Move, or a dense Writeback, would ignore a pivot: refused, not silently copied in order.
+    L2Action strided = l2_move(0, tile(MatrixID::A, 0), at(0), 256, 16);
+    strided.pivot_address = at(2);
+    CHECK_THROWS_WITH(validate_l2_program(L2Program{strided, l2_release(0, tile(MatrixID::A, 0))}, 2, 16, 256, "test"),
+                      ContainsSubstring("only a Move of the tile's rows takes them in a pivot's order"));
+    L2Action wb = l2_writeback_dense(0, tile(MatrixID::A, 0), at(1), 16, 16, 1);
+    wb.pivot_address = at(2);
+    CHECK_THROWS_WITH(validate_l2_program(L2Program{rows, wb, l2_release(0, tile(MatrixID::A, 0))}, 2, 16, 256, "test"),
+                      ContainsSubstring("only a Move of the tile's rows takes them in a pivot's order"));
+}
+
+TEST_CASE("A permuted Move's pivot is whole beats of its mover's bus", "[cycle][l3][blockmover][join]") {
+    // A 16-row pivot is 64 bytes: one beat of a 64-byte bus, half of a 128-byte one.
+    const Permuted p;
+    L3BmRig::Options o;
+    o.bus_bytes = 128;
+    o.l2.row_bytes = 128;   // a row of whole beats, so the pivot is what the mover refuses
+    CHECK_THROWS_WITH(L3BmRig(p.l3p, p.l2p(), o), ContainsSubstring("'s pivot is 64 bytes, not whole 128-byte beats"));
 }
