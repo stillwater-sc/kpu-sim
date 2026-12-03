@@ -218,6 +218,8 @@ program noc_move machine mesh(4x4) {
 | `feed T from l3[n]:s to l2[n]:s' reads R via ch` | `bm.a`, `bm.b` | L3 to L2 |
 | `call f(l2[n]:a, ...) to T at l2[n]:s reads R via ch` | `cf` | computes a new tile in L2 |
 | `call f(...) acc l2[n]:s` | `cf` | accumulates into a tile in L2 (`merges k` on the first call says how many) |
+| `call f(X[i,j] at l2[n]:a, ...) ...` | `cf` | an operand may name the tile its slot must hold: the call waits for that tile, as a feed waits for the one it names |
+| `call getrf(x) to LU[k,k] at l2[n]:s reads R, P[k] at l2[n]:s2 reads R2 via ch` | `cf` | a second result, through the same channel (LU's pivot) |
 | `drain T from l2[n]:s to l3[n]:s' reads R via ch` | `bm.c` | L2 to L3 |
 
 **`reads R`** is the heart of it. Every write opens a residency and says how many reads it will
