@@ -985,14 +985,68 @@ TEST_CASE("run_distributed: a call with two results is refused until the panel u
     REQUIRE(f.good());
     std::ostringstream s;
     s << f.rdbuf();
-    dist::DistributedProgram p = dist::lang::parse_distributed(s.str());
-    // The permuted feed is refused first (step 4b gives the BlockMover its permuted write) ...
-    CHECK_THAT(unsupported(p, deck("kpu_dmm_2x2.json")), ContainsSubstring("a permuted feed: the BlockMover does not yet write"));
-    // ... and without it, getrf's two results.
-    for (dist::MeshAction& a : p.actions) {
-        a.permute.reset();
-        a.permute_from.reset();
-        a.as.reset();
-    }
+    const dist::DistributedProgram p = dist::lang::parse_distributed(s.str());
+    // Its permuted feeds run (step 4b); getrf's two results stop it.
     CHECK_THAT(unsupported(p, deck("kpu_dmm_2x2.json")), ContainsSubstring("a call (getrf) with two results"));
+}
+
+namespace {
+// One node: X and its pivot P from DRAM; X fed into L2 by the BlockMover with its rows in P's order, as Y; Y
+// drained and stored (LU's laswp, docs/plans/lu-at-lca.md step 4b).
+const char* kPermutedFeed = R"(dcsp 1
+program permuted machine mesh(1x1) {
+  tensor X[16,16] fp32 tile 16x16 in;
+  vector P[16] int32 tile 16 in;
+  tensor Y[16,16] fp32 tile 16x16 out;
+  channel in0 : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fx : bm.x[0] -> l2[0] slots 0;
+  channel dc : bm.c[0] -> l3[0] slots 2;
+  channel st : bm.N[0] -> dma[0, 0] credits 1;
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:0 reads 1 via in0;
+    load P[0] to l3[0]:1 reads 1 via in0;
+    store Y[0,0] via st;
+  }
+  process bm.x[0] { feed X[0,0] from l3[0]:0 to l2[0]:0 permute P[0] from l3[0]:1 as Y[0,0] reads 1 via fx; }
+  process bm.c[0] { drain Y[0,0] from l2[0]:0 to l3[0]:2 reads 1 via dc; }
+  process bm.N[0] { push Y[0,0] from l3[0]:2 to dma[0, 0] via st; }
+}
+)";
+sw::kpu::program::TileProgram pivot_inputs(const dist::DistributedProgram& p, const std::vector<int>& piv) {
+    sw::kpu::program::TileProgram in = dist::distributed_inputs(p, 3);
+    auto& x = in.operand("X");
+    for (Dim r = 0; r < x.rows; ++r)
+        for (Dim c = 0; c < x.cols; ++c) x.set_value(r, c, double(r) * 100.0 + double(c));   // each row its own
+    for (Dim r = 0; r < 16; ++r) in.operand("P").set_value(r, 0, piv[r]);
+    return in;
+}
+}  // namespace
+
+TEST_CASE("run_distributed: the BlockMover writes a tile's rows in a pivot's order, as L-B does (lu-at-lca step 4b)",
+          "[cycle][dmm][run]") {
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const dist::DistributedProgram p = dist::lang::parse_distributed(kPermutedFeed);
+    REQUIRE(unsupported(p, d).empty());
+    // Swaps reaching down the tile, a row left alone, and the identity.
+    for (const std::vector<int>& piv : {std::vector<int>{15, 3, 2, 9, 4, 11, 6, 7, 8, 12, 10, 14, 13, 15, 15, 15},
+                                        std::vector<int>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}}) {
+        const DistributedRun r = run_distributed(p, d, pivot_inputs(p, piv));
+        INFO(report(r));
+        CHECK(r.ok);   // every tile the machine left in L3, L2 and DRAM is L-B's
+    }
+    // An entry above its row's range is the BlockMover's fault, as L-B refuses it.
+    std::vector<int> bad(16);
+    for (int i = 0; i < 16; ++i) bad[i] = i;
+    bad[5] = 16;
+    sw::kpu::program::TileProgram in = pivot_inputs(p, bad);
+    CHECK_THROWS(dist::DistributedBehavioral{}.run(p, in));
+}
+
+TEST_CASE("run_distributed: a permuted feed's pivot must be whole beats of the movers' bus", "[cycle][dmm][run]") {
+    // On a 128-byte bus the 16 x 16 fp32 tile is whole beats (1024 bytes), and its 64-byte pivot is not.
+    DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    d.cluster->l3_tile.block_movers.bytes_per_cycle = 128;
+    d.movers.bm_bytes_per_cycle = 128;   // the device's view of the cluster, kept consistent
+    const dist::DistributedProgram p = dist::lang::parse_distributed(kPermutedFeed);
+    CHECK_THAT(unsupported(p, d), ContainsSubstring("the pivot of X[0,0] is 64 bytes, not whole beats of the movers' 128-byte bus"));
 }

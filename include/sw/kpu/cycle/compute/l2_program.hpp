@@ -75,6 +75,13 @@ struct L2Action {
     // are the partial plus the array's results, and the slot keeps its residency. False: an overwrite,
     // which opens the slot as a Move does.
     bool merge = false;
+    // A permuted Move (LU's laswp on the feed, docs/plans/lu-at-lca.md step 4): a DenseRows Move whose lanes take
+    // the tile's rows in a pivot's order. The pivot is tile_rows int32 entries, dense in L3 at `pivot_address`;
+    // entry d is the row swapped with row d, applied in order d = 0, 1, ... None: the rows in order.
+    std::optional<std::uint64_t> pivot_address;
+
+    // The pivot's bytes in L3: tile_rows int32 entries, then zeros to whole 64-byte beats.
+    [[nodiscard]] std::uint64_t pivot_bytes() const { return (std::uint64_t(tile_rows) * 4 + 63) / 64 * 64; }
 
     // A dense tile's bytes in L3: its elements, then zeros to whole 64-byte beats. Wide: a shape
     // whose bytes pass 32 bits is refused by its size, never wrapped (validate_l2_program).
@@ -173,6 +180,9 @@ inline void validate_l2_program(const L2Program& p, std::uint32_t slots, std::ui
         const std::string at = who + ": action " + std::to_string(i) + " (" + to_string(a.kind) + " slot " +
                                std::to_string(a.slot) + ", " + a.tile.to_string() + ")";
         if (a.slot >= slots) throw std::invalid_argument(at + ": there are " + std::to_string(slots) + " slots");
+        // A pivot belongs to a Move of a dense tile's rows alone: any other action would ignore it.
+        if (a.pivot_address && (a.kind != L2Action::Kind::Move || a.layout != L2Action::Layout::DenseRows))
+            throw std::invalid_argument(at + ": only a Move of the tile's rows takes them in a pivot's order");
         if (a.kind == L2Action::Kind::Move || a.kind == L2Action::Kind::Writeback) {
             if (a.rows == 0 || a.rows > rows_per_slot)
                 throw std::invalid_argument(at + ": " + std::to_string(a.rows) + " rows, a slot holds 1 to " +
