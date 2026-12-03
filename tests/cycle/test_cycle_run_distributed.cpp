@@ -18,6 +18,8 @@
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 // ============================================================================
 
+#include <fstream>
+#include <sstream>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
@@ -975,4 +977,14 @@ TEST_CASE("run_distributed: an init never meets the one before it still pending,
     const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 3));
     INFO(report(r));
     REQUIRE(r.ok);
+}
+
+TEST_CASE("run_distributed: a call with two results is refused until the panel unit writes them (lu-at-lca step 3)",
+          "[cycle][dmm][run]") {
+    std::ifstream f(std::string(KPU_SOURCE_DIR) + "/tests/program/csp/distributed/lu_2x2_64_cyclic.dcsp");
+    REQUIRE(f.good());
+    std::ostringstream s;
+    s << f.rdbuf();
+    const dist::DistributedProgram p = dist::lang::parse_distributed(s.str());
+    CHECK_THAT(unsupported(p, deck("kpu_dmm_2x2.json")), ContainsSubstring("a call (getrf) with two results"));
 }

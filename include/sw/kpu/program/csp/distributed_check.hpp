@@ -216,17 +216,19 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
     for (const MeshProcess& pr : p.processes)
         for (std::size_t ai : pr.actions) {
             const MeshAction& a = p.actions[ai];
-            if (a.to && a.opens()) {
-                Demand& s = slots[*a.to];
+            const auto write = [&](const SlotRef& to, const TileCoord& tile, std::uint32_t reads, std::uint32_t merges) {
+                Demand& s = slots[to];
                 if (s.held) s.written_after_held = true;
                 ++s.writes;
-                s.placed.insert(a.tile.to_string());
-                ++s.copies[a.tile.to_string()];
+                s.placed.insert(tile.to_string());
+                ++s.copies[tile.to_string()];
                 s.writer = pr.id.to_string();
-                if (a.reads == 0) s.held = true;
-                else s.declared += a.reads;
-                s.merges_declared += a.merges;
-            }
+                if (reads == 0) s.held = true;
+                else s.declared += reads;
+                s.merges_declared += merges;
+            };
+            if (a.to && a.opens()) write(*a.to, a.tile, a.reads, a.merges);
+            if (a.to2 && a.tile2) write(*a.to2, *a.tile2, a.reads2, 0);   // a call's second result
             if (a.kind == MeshAction::Kind::Call && a.accumulate) ++slots[*a.to].merges_made;
             if (a.from) {
                 Demand& s = slots[*a.from];

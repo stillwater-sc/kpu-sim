@@ -41,16 +41,18 @@
 // layout transform (#613): `call transpose(x) to Y[j,i]` is Y := X's tile with its rows and columns
 // exchanged (the words moved, nothing computed). For LU (docs/analysis/domain-flow-program-models/06-binding-lu.md),
 // the flat machine's kernels, right-looking with the pivot search confined to the diagonal tile:
-//   call getrf(x) to A[k,k]          factors x in place (L below the diagonal, U on and above); the result
-//                                    carries its row swaps, the PIVOT, which travels with the tile through
-//                                    every push, feed and drain between slots (a push into a DMA engine's
-//                                    store buffer, and so DRAM, keeps the factors only)
-//   call laswp(d, x) to ...          x with d's row swaps applied: d must carry a pivot (a getrf result)
-//   call trsm_ll(d, x) to ...        d's swaps applied to x, then unit-lower(d)^-1 . x: U's row panel
+//   call getrf(x) to A[k,k] at s reads n, P[k] at s2 reads n2 via ch
+//                                    factors x in place (L below the diagonal, U on and above), and writes its
+//                                    row swaps, the PIVOT, as a second result: an int32 vector tile of the
+//                                    diagonal tile's height, P[d] the row swapped with row d (d: none), in the
+//                                    tile's own rows. It is a tile like any other, moved with credit
+//                                    (docs/plans/lu-at-lca.md §3.3, step 3)
+//   call laswp(p, x) to ...          x with pivot p's row swaps applied
+//   call trsm_ll(d, p, x) to ...     p's swaps applied to x, then unit-lower(d)^-1 . x: U's row panel
 //   call trsm_ur(d, x) to ...        x . upper(d)^-1: L's column panel
 //   call gemm_sub(c, l, u) to ...    c - l . u: the trailing update
 // Each writes a finished result: no `acc`, and no merges (a merge would leave getrf's pivot describing values
-// it no longer holds). They compute in fp32, the kernels' number system. A program bound to a mesh
+// it no longer holds). Only getrf writes a second result, and it always does. They compute in fp32, the kernels' number system. A program bound to a mesh
 // that runs these in each tile's order of the flat machine's LU reproduces its result bit for bit. Other
 // tile functions arrive with the generators that need them (#614-#616); an unknown one is refused.
 //
@@ -252,8 +254,6 @@ private:
         std::uint32_t reads_left = 0;       // 0 with `held`: any number of reads
         bool held = false;
         std::uint32_t merges_left = 0;      // a result: the merges still to land before any read
-        // A getrf result's row swaps, in the tile's own rows: they travel with the tile (LU's pivot).
-        std::optional<std::vector<std::pair<Dim, Dim>>> pivot;
     };
     struct Packet {
         TileCoord coord;
@@ -285,6 +285,11 @@ private:
                     throw BehavioralError(where(pr, a) + ": " + a.op + " writes a fresh result; it does not accumulate");
                 if (lu(a.op) && a.merges)
                     throw BehavioralError(where(pr, a) + ": " + a.op + "'s result is complete, so it expects no merges");
+                if (a.op == "getrf" && !a.to2)
+                    throw BehavioralError(where(pr, a) + ": getrf writes two results, the factors and the pivot: " +
+                                          "to LU[k,k] at s reads n, P[k] at s2 reads n2");
+                if (a.op != "getrf" && a.to2)
+                    throw BehavioralError(where(pr, a) + ": " + a.op + " writes one result; only getrf writes a second");
             }
     }
 
@@ -314,10 +319,13 @@ private:
             return {};
         }
         if (a.to) {
-            const auto it = slots_.find(*a.to);
-            if (it != slots_.end())
-                return "its destination " + a.to->to_string() + " still holds " + it->second.tile +
-                       (it->second.held ? " (held)" : " (" + std::to_string(it->second.reads_left) + " read(s) left)");
+            for (const SlotRef* to : {&*a.to, a.to2 ? &*a.to2 : nullptr}) {   // a call's second result too
+                if (!to) continue;
+                const auto it = slots_.find(*to);
+                if (it != slots_.end())
+                    return "its destination " + to->to_string() + " still holds " + it->second.tile +
+                           (it->second.held ? " (held)" : " (" + std::to_string(it->second.reads_left) + " read(s) left)");
+            }
             return {};
         }
         const MeshChannel& c = p_->channels.at(a.channel);
@@ -374,16 +382,10 @@ private:
             case MeshAction::Kind::Push:
             case MeshAction::Kind::Feed:
             case MeshAction::Kind::Drain: {
-                const Live& src = slots_.at(*a.from);
-                std::vector<float> v = src.value;
-                auto pivot = src.pivot;                             // the pivot travels with its tile
+                std::vector<float> v = slots_.at(*a.from).value;
                 read(*a.from, w);
-                if (a.to) {
-                    fill(*a.to, a.tile, std::move(v), a.reads);
-                    slots_.at(*a.to).pivot = std::move(pivot);
-                } else {
-                    buffers_.at(a.channel).push_back(Packet{a.tile, std::move(v)});   // DRAM keeps the factors
-                }
+                if (a.to) fill(*a.to, a.tile, std::move(v), a.reads);
+                else buffers_.at(a.channel).push_back(Packet{a.tile, std::move(v)});
                 return;
             }
             case MeshAction::Kind::Store: {
@@ -439,7 +441,7 @@ private:
             {"gemm", 2}, {"add", 2}, {"rowsum", 1}, {"sum", 1},
             {"box3h", 1}, {"box3h_w", 2}, {"box3h_e", 2}, {"box3h_we", 3},
             {"box3v", 1}, {"box3v_n", 2}, {"box3v_s", 2}, {"box3v_ns", 3}, {"transpose", 1},
-            {"getrf", 1}, {"laswp", 2}, {"trsm_ll", 2}, {"trsm_ur", 2}, {"gemm_sub", 3}};
+            {"getrf", 1}, {"laswp", 2}, {"trsm_ll", 3}, {"trsm_ur", 2}, {"gemm_sub", 3}};
         const auto ar = kArity.find(a.op);
         if (ar == kArity.end())
             throw BehavioralError(w + ": tile function '" + a.op +
@@ -668,12 +670,16 @@ private:
             return t.to_string() + " is " + std::to_string(r) + "x" + std::to_string(c);
         };
         const std::string& type = dram_.operand(out.operand).type;
-        for (const Live* l : in)
-            if (dram_.operand(l->coord.operand).type != type)
+        // laswp(p, x) and trsm_ll(d, p, x) read a pivot tile, an int32 vector; every other operand is the result's.
+        const std::size_t piv = a.op == "laswp" ? 0 : a.op == "trsm_ll" ? 1 : in.size();
+        const auto zs = shape(out);
+        for (std::size_t i = 0; i < in.size(); ++i) {
+            if (i == piv) check_pivot_tile(in[i]->coord, zs.first, w);
+            else if (dram_.operand(in[i]->coord.operand).type != type)
                 throw BehavioralError(w + ": " + a.op + "'s operands and result share one number system");
+        }
         if (!dram_.operand(out.operand).fp32())                // gemm's kernel would take an integer tile
             throw BehavioralError(w + ": " + a.op + " computes in fp32, and " + out.to_string() + " is " + type);
-        const auto zs = shape(out);
         const Live& x = *in.back();                     // the tile the call transforms (gemm_sub: c is first)
         const bool sub = a.op == "gemm_sub";
         const Live& c = sub ? *in[0] : x;
@@ -705,20 +711,19 @@ private:
             op.inputs = {TileCoord{"l", 0, 0}, TileCoord{"u", 0, 0}};
             ops.push_back(op);
         } else {
-            const Live& d = *in[0];
-            const auto ds = shape(d.coord);
-            if (ds.first != ds.second) throw BehavioralError(w + ": " + a.op + "'s first operand is a diagonal tile, square: " + dims(d.coord));
-            if (a.op == "trsm_ur" ? zs.second != ds.first : zs.first != ds.first)
-                throw BehavioralError(w + ": " + a.op + "'s tile does not fit its diagonal tile: " + dims(d.coord) + ", " + dims(x.coord));
-            if (a.op != "trsm_ur") {                    // laswp, trsm_ll: the diagonal tile's row swaps first
-                if (!d.pivot)
-                    throw BehavioralError(w + ": " + a.op + "'s first operand " + d.tile +
-                                          " carries no pivot: it is not a getrf result");
-                st.pivots[0] = *d.pivot;
+            if (a.op != "trsm_ur") {                    // laswp, trsm_ll: the pivot's row swaps first
+                st.pivots[0] = pivot_swaps(*in[piv], zs.first, w);
                 op.kind = TileOpKind::PivotApply;
                 ops.push_back(op);
             }
             if (a.op != "laswp") {
+                const Live& d = *in[0];
+                const auto ds = shape(d.coord);
+                if (ds.first != ds.second)
+                    throw BehavioralError(w + ": " + a.op + "'s first operand is a diagonal tile, square: " + dims(d.coord));
+                if (a.op == "trsm_ur" ? zs.second != ds.first : zs.first != ds.first)
+                    throw BehavioralError(w + ": " + a.op + "'s tile does not fit its diagonal tile: " + dims(d.coord) + ", " +
+                                          dims(x.coord));
                 k.add_operand(scratch("d", d.coord, &d.value));
                 op.kind = a.op == "trsm_ur" ? TileOpKind::TrsmUpperRight : TileOpKind::TrsmLowerLeft;
                 op.inputs = {TileCoord{"d", 0, 0}};
@@ -731,12 +736,46 @@ private:
             throw BehavioralError(w + ": " + e.what());
         }
         std::vector<float> v = k.operand("z").values;
+        std::vector<float> pv;
+        if (a.op == "getrf") pv = pivot_tile(*a.tile2, zs.first, st.pivots[0], w);
         for (const SlotRef& s : a.args) read(s, w);
         fill(*a.to, out, std::move(v), a.reads);
-        Live& r = slots_.at(*a.to);
-        r.merges_left = a.merges;
-        if (a.op == "getrf") r.pivot = st.pivots[0];
+        slots_.at(*a.to).merges_left = a.merges;
+        if (a.op == "getrf") fill(*a.to2, *a.tile2, std::move(pv), a.reads2);
         ++sum_.calls;
+    }
+
+    // A pivot tile is an int32 vector tile as tall as the diagonal tile it pivots: entry d is the row swapped
+    // with row d, in the tile's own rows (d: none). getrf's kernel records a swap only where the rows differ,
+    // in increasing d, so the two forms convert exactly.
+    void check_pivot_tile(const TileCoord& t, Dim height, const std::string& w) const {
+        const TensorOperand& o = dram_.operand(t.operand);
+        const Dim rows = o.row_end(t.ti) - o.row_begin(t.ti), cols = o.col_end(t.tj) - o.col_begin(t.tj);
+        if (o.type != "int32" || cols != 1 || rows != height)
+            throw BehavioralError(w + ": a pivot tile is an int32 vector tile of " + std::to_string(height) + " entries, and " +
+                                  t.to_string() + " is " + o.type + " " + std::to_string(rows) + "x" + std::to_string(cols));
+    }
+    std::vector<float> pivot_tile(const TileCoord& t, Dim height, const std::vector<std::pair<Dim, Dim>>& swaps,
+                                  const std::string& w) const {
+        check_pivot_tile(t, height, w);
+        TensorOperand o = scratch("p", t, nullptr);
+        for (Dim d = 0; d < height; ++d) o.set_value(d, 0, static_cast<double>(d));
+        for (const auto& [r, with] : swaps) o.set_value(r, 0, static_cast<double>(with));
+        return o.values;
+    }
+    std::vector<std::pair<Dim, Dim>> pivot_swaps(const Live& p, Dim height, const std::string& w) const {
+        check_pivot_tile(p.coord, height, w);
+        const TensorOperand o = scratch("p", p.coord, &p.value);
+        std::vector<std::pair<Dim, Dim>> swaps;
+        for (Dim d = 0; d < height; ++d) {
+            const double v = o.value(d, 0);
+            if (!(v >= static_cast<double>(d)) || v >= static_cast<double>(height) || v != static_cast<double>(static_cast<Dim>(v)))
+                throw BehavioralError(w + ": pivot " + p.tile + "'s entry " + std::to_string(d) + " is " +
+                                      std::to_string(static_cast<long long>(v)) + ": each is a row from " + std::to_string(d) +
+                                      " to " + std::to_string(height - 1));
+            if (static_cast<Dim>(v) != d) swaps.emplace_back(d, static_cast<Dim>(v));
+        }
+        return swaps;
     }
 
     [[noreturn]] void deadlock() const {

@@ -335,6 +335,13 @@ private:
                     a.merges = static_cast<std::uint32_t>(integer("the merges the result expects"));
                 }
                 a.reads = reads();
+                if (sym(",")) {   // a second result: getrf's pivot (docs/plans/lu-at-lca.md, step 3)
+                    take();
+                    a.tile2 = tile(p);
+                    expect_word("at");
+                    a.to2 = slot();
+                    a.reads2 = reads();
+                }
                 a.channel = via(p);
             }
         } else {
@@ -407,6 +414,8 @@ inline std::string print_distributed(const DistributedProgram& p) {
                     else
                         o << " to " << tile(a.tile) << " at " << a.to->to_string()
                           << (a.merges ? " merges " + std::to_string(a.merges) : std::string()) << " reads " << a.reads
+                          << (a.to2 ? ", " + tile(*a.tile2) + " at " + a.to2->to_string() + " reads " + std::to_string(a.reads2)
+                                    : std::string())
                           << via(a.channel);
                     break;
             }

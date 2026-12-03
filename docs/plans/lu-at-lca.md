@@ -96,8 +96,9 @@ Today the mesh L-B carries the pivot in the factored tile's payload (#738). Hard
 - **The pivot is its own residency:** an int32 vector tile of T entries, `P[k]`, which getrf writes as a
   second result.
 - **It moves like any tile:** pushed with credit, read by the BlockMover that permutes a feed.
-- **No sideband is needed.** It costs one L3 slot where it is held. That is a slot the study's bindings
-  already counted as the diagonal tile's company.
+- **No sideband is needed.** It costs a slot wherever it is held. (This plan first said the bindings had
+  already counted that slot. They had not: step 3 found one binding of 128 that no longer fits, at its L3
+  limit. See step 3.)
 - **The format gains a call with two results** (`to LU[k,k], P[k]`). 06 §6.9 item 3 named this gap.
 
 ### 3.4 The panel unit
@@ -146,6 +147,20 @@ Each step is one PR, with its regression tests.
    `distributed_behavioral.hpp`, `distributed_check.hpp`):
    - getrf writes `LU[k,k], P[k]`;
    - L-B carries the pivot as a tile, not a payload.
+   - **Done:**
+     - The form is `call getrf(x) to LU[k,k] at s reads n, P[k] at s2 reads n2 via ch`: a second result through
+       the call's own channel, in another of its slots. Only getrf writes one, and it always does.
+     - **The pivot tile:** int32, as tall as the diagonal tile; entry d is the row swapped with row d (d
+       itself for none). getrf's kernel records a swap only where the rows differ, in increasing d, so the
+       two forms convert exactly. An entry outside d to height − 1 is refused.
+     - **The consumers** read it as an operand: `laswp(p, x)`, `trsm_ll(d, p, x)`. Until step 4 the binder
+       feeds `P[k]` into L2 through `bm.a`.
+     - **D4** counts the second result's residency. replay.py reads the form too.
+     - **L-CA** refuses a call with two results until the panel unit (step 5).
+     - **The bindings:** over the grid in 06 §6.6 (288 configurations), 127 fit, against 128 before. Every
+       one passes D0–D5, D6 bit for bit with the flat machine's LU (two seeds), and replay.py's checks. The
+       one lost was at its node's L3 limit. 06's "186" came from a grid it does not record, which this
+       step could not reproduce.
 4. **The permuted feed** (`block_mover.hpp`, L-B's feed, the format's `permute P[k]`):
    - laswp becomes a feed;
    - trsm_ll becomes a permuted feed and a gemm.
@@ -157,17 +172,17 @@ Each step is one PR, with its regression tests.
    - trsm becomes laswp + gemm with an inverse, as §3.2 shows.
 7. **LU at L-CA** (`run_distributed.hpp`'s plan):
    - every call accepted;
-   - all 186 bindings run, every tile checked against L-B;
+   - every binding that fits 06 §6.6's grid runs, every tile checked against L-B;
    - 06 updated with measured cycles in place of the replay's.
 
 ## 5. Verification
 
 - **Steps 1–2:** an fp32 P1 binding and a gemm_sub, each at L-CA, every tile bit for bit with L-B. Test: `test_cycle_run_distributed`.
-- **Step 3:** the format round-trips a two-result call. D4 counts the pivot tile's reads, and L-B passes the 186 bindings rebound with `P[k]`.
+- **Step 3:** the format round-trips a two-result call. D4 counts the pivot tile's reads, and L-B passes every binding rebound with `P[k]` (127 of 06 §6.6's grid).
 - **Step 4:** a permuted feed lands each row where the pivot says, at L-B and L-CA alike.
 - **Step 5:** the panel unit's getrf and trtri equal L-B's kernels bit for bit on random and singular tiles, and its clocks are measured per call.
 - **Step 7:**
-  - `kpu-run --program <lu binding> --deploy <deck>` completes, with "every tile the machine left in L3, L2 and DRAM matches L-B's", for all 186;
+  - `kpu-run --program <lu binding> --deploy <deck>` completes, with "every tile the machine left in L3, L2 and DRAM matches L-B's", for every binding that fits 06 §6.6's grid;
   - `check_run_dir.py` passes every run directory;
   - the critical path is measured at L-CA, and compared with the replay's estimate (06 §6.6).
 

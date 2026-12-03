@@ -47,7 +47,7 @@ from collections import defaultdict, deque
 import numpy as np
 
 SLOT = r"(l3|l2)\[(\d+)\]:(\d+)"
-TILE = r"(\w+)\[(\d+),(\d+)\]"
+TILE = r"(\w+)\[(\d+)(?:,(\d+))?\]"           # a vector's tile has one index: P[k] is (P, k, 0)
 
 
 def parse(text):
@@ -87,7 +87,7 @@ def slot(m, i):
 
 
 def tile(m, i):
-    return (m.group(i), int(m.group(i + 1)), int(m.group(i + 2)))
+    return (m.group(i), int(m.group(i + 1)), int(m.group(i + 2) or 0))
 
 
 def action(line, n):
@@ -103,19 +103,22 @@ def action(line, n):
     if m := re.match(rf"call (\w+)\(([^)]*)\) acc {SLOT};", line):
         args = [tuple([a[0], int(a[1]), int(a[2])]) for a in re.findall(SLOT, m.group(2))]
         return dict(kind="acc", op=m.group(1), args=args, to=slot(m, 3), line=n)
-    if m := re.match(rf"call (\w+)\(([^)]*)\) to {TILE} at {SLOT}(?: merges (\d+))? reads (\d+) via (\S+);", line):
+    if m := re.match(rf"call (\w+)\(([^)]*)\) to {TILE} at {SLOT}(?: merges (\d+))? reads (\d+)"
+                     rf"(?:, {TILE} at {SLOT} reads (\d+))? via (\S+);", line):
         args = [tuple([a[0], int(a[1]), int(a[2])]) for a in re.findall(SLOT, m.group(2))]
+        second = dict(tile2=tile(m, 11), to2=slot(m, 14), reads2=int(m.group(17))) if m.group(11) else {}
         return dict(kind="call", op=m.group(1), args=args, tile=tile(m, 3), to=slot(m, 6),
-                    merges=int(m.group(9) or 0), reads=int(m.group(10)), line=n)
+                    merges=int(m.group(9) or 0), reads=int(m.group(10)), line=n, **second)
     raise SystemExit(f"replay: line {n}: not an action this replay runs: {line}")
 
 
-# ---- tile functions (values in float64; pivots travel with the factored tile)
+# ---- tile functions (values in float64). getrf returns two tiles, the factors and the pivot (P[d]: the row swapped
+# with row d); laswp(p, x) and trsm_ll(d, p, x) read the pivot as an operand (docs/plans/lu-at-lca.md §3.3).
 class Tile:
-    __slots__ = ("v", "piv")
+    __slots__ = ("v",)
 
-    def __init__(self, v, piv=None):
-        self.v, self.piv = v, piv
+    def __init__(self, v):
+        self.v = v
 
 
 def k_getrf(x):
@@ -129,24 +132,24 @@ def k_getrf(x):
             a[[d, p]] = a[[p, d]]
         a[d + 1:, d] /= a[d, d]
         a[d + 1:, d + 1:] -= np.outer(a[d + 1:, d], a[d, d + 1:])
-    return Tile(a, swaps)
+    return Tile(a), Tile(np.array(swaps, dtype=np.float64).reshape(-1, 1))
 
 
 def swap_rows(piv, v):
     v = v.copy()
-    for d, p in enumerate(piv):
+    for d, p in enumerate(int(x) for x in piv.v.ravel()):
         if p != d:
             v[[d, p]] = v[[p, d]]
     return v
 
 
-def k_laswp(d, x):
-    return Tile(swap_rows(d.piv, x.v))
+def k_laswp(p, x):
+    return Tile(swap_rows(p, x.v))
 
 
-def k_trsm_ll(d, x):
+def k_trsm_ll(d, p, x):
     L = np.tril(d.v, -1) + np.eye(d.v.shape[0])
-    return Tile(np.linalg.solve(L, swap_rows(d.piv, x.v)))
+    return Tile(np.linalg.solve(L, swap_rows(p, x.v)))
 
 
 def k_trsm_ur(d, x):
@@ -272,7 +275,7 @@ class Replay:
         elif k in ("call", "acc"):
             if not all(self.readable(s) for s in a["args"]):
                 return False
-            if k == "call" and a["to"] in self.slots:
+            if k == "call" and (a["to"] in self.slots or a.get("to2") in self.slots):
                 return False
             if k == "acc" and (a["to"] not in self.slots or self.slots[a["to"]]["merges"] == 0):
                 return False
@@ -284,15 +287,23 @@ class Replay:
             ins = [self.slots[s] for s in a["args"]]
             waits += [r["ready"] for r in ins]
             waits.append(self.free_t[a["to"]] if k == "call" else self.slots[a["to"]]["ready"])
+            if "to2" in a:
+                waits.append(self.free_t[a["to2"]])
             if a["op"] not in KERNELS:
                 raise SystemExit(f"replay: line {a['line']}: no tile function '{a['op']}'")
             start = max(w[0] for w in waits)
             end = start + self.cost[COST_KEY[a["op"]]]
             val = KERNELS[a["op"]](*[r["val"] for r in ins])
+            if ("to2" in a) != isinstance(val, tuple):
+                raise SystemExit(f"replay: line {a['line']}: {a['op']} writes " + ("two results" if isinstance(val, tuple) else "one result"))
+            if "to2" in a:
+                val, val2 = val
             for s in a["args"]:
                 self.take(s, end)
             if k == "call":
                 self.put(a["to"], a["tile"], val, a["reads"], end, a["merges"])
+                if "to2" in a:
+                    self.put(a["to2"], a["tile2"], val2, a["reads2"], end)
             else:
                 r = self.slots[a["to"]]
                 r["val"] = Tile(r["val"].v + val.v)
@@ -359,9 +370,10 @@ def ambiguous(procs):
     for p, acts in procs:
         for a in acts:
             if a["kind"] in ("load", "move", "call"):
-                writes[(a["to"], a["tile"])] += 1
-                writers[a["to"]].add(p)
-                residencies[a["to"]] += 1
+                for to, tl in [(a["to"], a["tile"])] + ([(a["to2"], a["tile2"])] if "to2" in a else []):
+                    writes[(to, tl)] += 1
+                    writers[to].add(p)
+                    residencies[to] += 1
             if a["kind"] in ("move", "push_dma"):
                 readers[a["frm"]].add(p)
                 tile_readers[(a["frm"], a["tile"])].add(p)
@@ -500,16 +512,20 @@ def main():
         for p, x, s, e, *_ in r.log:
             if x["kind"] == "call" and x["op"] == "getrf":
                 steps.append(dict(k=x["tile"][1], getrf_start=round(s, 1), getrf_end=round(e, 1)))
-        for st in steps:
-            # the factored tile (and its pivot) at its last reader: for each slot a feed reads it from, when it
-            # arrived in that slot (by a push, or the owner's own drain); a copy in another slot does not count
-            name = ("LU", st["k"], st["k"])
+        def at_last_reader(name, fallback):
+            """When a tile was in place at its last reader: for each slot a feed reads it from, when it arrived in
+            that slot (by a push, or the owner's own drain); a copy in another slot does not count."""
             sources = {x["frm"] for p, x, s, e, *_ in r.log if x["kind"] == "move" and x["verb"] == "feed" and x["tile"] == name}
             arrived = {}
             for p, x, s, e, *_ in r.log:
                 if x["kind"] == "move" and x["verb"] in ("push", "drain") and x["tile"] == name and x["to"] in sources:
                     arrived[x["to"]] = min(arrived.get(x["to"], e), e)
-            st["A[k,k] at the last reader"] = round(max(arrived.values()), 1) if arrived else st["getrf_end"]
+            return round(max(arrived.values()), 1) if arrived else fallback
+
+        for st in steps:
+            # the factored tile, and the pivot tile P[k] it travels beside (docs/plans/lu-at-lca.md §3.3)
+            st["A[k,k] at the last reader"] = at_last_reader(("LU", st["k"], st["k"]), st["getrf_end"])
+            st["P[k] at the last reader"] = at_last_reader(("P", st["k"], 0), st["getrf_end"])
         res["steps"] = steps
     res["result"] = "pass" if ok else "FAIL"
     print(json.dumps(res, indent=1))

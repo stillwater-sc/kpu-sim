@@ -177,6 +177,8 @@ inline std::string unsupported(const dist::DistributedProgram& p, const program:
             if (a.kind == MeshAction::Kind::Call) {
                 // The PE array's own function (int8 x int8 -> int32), and the Combiner's vector ones (add,
                 // sum: 32-bit words, int32 or fp32).
+                if (a.to2)   // getrf's factors and pivot: the panel unit's (docs/plans/lu-at-lca.md, step 5)
+                    return at + "a call (" + a.op + ") with two results: no L-CA compute unit writes two yet";
                 const bool box = a.op.rfind("box3", 0) == 0;
                 if (box && a.accumulate)
                     return at + "a call (" + a.op + ") with acc: a box filter writes a fresh result; it does not accumulate";

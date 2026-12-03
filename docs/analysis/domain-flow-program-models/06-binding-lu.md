@@ -11,12 +11,16 @@ as [05](05-binding-matmul.md) did for matmul.
 
   | call | on | does |
   |---|---|---|
-  | `getrf(x)` | A[k,k] | factors the tile; the pivot travels with the factored tile |
-  | `laswp(d, x)` | A[k,g], g < k | applies step k's row swaps to the finished L tiles on its left |
-  | `trsm_ll(d, x)` | A[k,j], j > k | swaps, then solves with L[k,k]: U's row panel |
+  | `getrf(x)` | A[k,k] | factors the tile, and writes its row swaps as a second result, the pivot tile `P[k]` |
+  | `laswp(p, x)` | A[k,g], g < k | applies pivot p's row swaps to the finished L tiles on its left |
+  | `trsm_ll(d, p, x)` | A[k,j], j > k | swaps by p, then solves with L[k,k]: U's row panel |
   | `trsm_ur(d, x)` | A[i,k], i > k | solves with U[k,k]: L's column panel |
   | `gemm_sub(c, l, u)` | A[i,j], i, j > k | c − l · u: the trailing update |
 
+  The pivot was first carried in the factored tile's payload. Since LU-at-L-CA step 3
+  (`docs/plans/lu-at-lca.md` §3.3) it is its own tile, an int32 vector of 16 entries, `P[k]`, and the binder
+  sends it along the mesh row to laswp and trsm_ll. The study's numbers below were measured with the payload
+  form; §6.6 gives what the pivot tile changes.
 - **The problem:** fp32, 16 x 16 tiles. Sizes 64 (4 x 4 tiles), 96 (6 x 6) and 128 (8 x 8). A starts in DRAM,
   and its factors end there.
 - **The machines:**
@@ -32,9 +36,8 @@ checks every binding against D0–D4** (structure, resources, one hop, credits, 
 depend on the tile function, so the real checker applies.
 
 **The C++ mesh L-B runs these five kernels** (`distributed_behavioral.hpp`, added after this study first
-ran). It runs the flat machine's kernels (`tile_kernels.hpp`), and the pivot travels with its factored tile
-through every push, feed and drain between slots. A push into a DMA engine's store buffer carries the values
-only, so DRAM holds the factors.
+ran). It runs the flat machine's kernels (`tile_kernels.hpp`). The pivot is a tile, `P[k]`, moved with credit
+like any other (`temp`, so it never reaches DRAM).
 - **D5 at L-B:** all 186 bindings that fit pass `kpu-csp-check --distributed --run`.
 - **D6 at L-B:** every one reproduces the flat machine's LU on the same inputs, bit for bit. Two of them are
   tests (`tests/program/csp/distributed/lu_*.dcsp`).
@@ -234,7 +237,15 @@ The pivot search is the binding's largest lever: a 2.5x faster getrf takes 22–
 **The pivot's travel is not the cost.** A[k,k] reaches its last reader 32 cycles after its getrf ends on the
 2x2, and 48 or 64 on the 2x4 and 4x4: the drain into L3 (16), then one hop (16) on the 2x2, or 2 or 3 hops on
 the others, at every step. With the pivot search confined to the diagonal tile, the pivot never
-leaves the row and column that need A[k,k] anyway. It rides with that tile and costs no message of its own.
+leaves the row and column that need A[k,k] anyway. It rode with that tile and cost no message of its own.
+
+**As its own tile, the pivot costs a message per hop and a slot.** `P[k]` is 64 bytes, so it reaches its last
+reader 1 cycle after A[k,k] in the replay (225 against 224 cycles at step 0 of the 2x2 test). It goes along the
+mesh row only, since only laswp and trsm_ll read it. Its residencies cost slots: over the grid of
+3 meshes × sizes 64, 96 and 128 × both distributions × both orders × look-ahead 0 and 1 × both defer modes ×
+`--min-buffers` 1 and 2 (288 configurations), 128 fit with the payload form and 127 with the pivot tile.
+The one lost is 4x4/128 cyclic, panel-first, look-ahead 1, with double buffering: node 10's L3 needs 17 slots,
+and it had used all 16.
 
 **A panel-wide pivot would cost far more.** This is an estimate, not a binding. ScaLAPACK's partial pivoting
 searches the whole column below the diagonal. That is one reduction down a mesh column per pivot column: 16
@@ -294,11 +305,11 @@ out-of-core binding, with the trailing matrix streamed from DRAM.
    rule, D0–D4 passed programs whose completion depends on the interleaving. Binding reads to writes in the
    format would remove the hazard instead of refusing it: evidence for the plan's open question Q2 (`reads n`
    against Release/Retain/Inherit).
-3. **A call has one result.** getrf's pivot rides with the factored tile. That is enough for tile-local
-   pivoting. A panel-wide pivot needs a reduction of values down a mesh column, which the format can express
-   only as tiles.
-4. **The mesh L-B runs the LU kernels** (done after this study): the flat machine's kernels, with the pivot
-   travelling in the tile's payload.
+3. **A call has one result.** getrf's pivot rode with the factored tile. **Done** (LU-at-L-CA step 3): a call
+   writes a second result, and getrf writes `P[k]`. A panel-wide pivot needs a reduction of values down a
+   mesh column, which the format can express only as tiles.
+4. **The mesh L-B runs the LU kernels** (done after this study): the flat machine's kernels, now with the
+   pivot as a tile.
 5. **Look-ahead is a per-node priority, not a global depth.** D5's parameter should be stated per node, or
    derived by the binder from the panel's owners.
 6. **Per-channel pools fragment L3.** At 2x2/96 and 2x4/128 the slots exist, in the wrong pools. Credits per

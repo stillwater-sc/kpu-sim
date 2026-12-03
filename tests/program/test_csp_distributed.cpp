@@ -263,3 +263,41 @@ TEST_CASE("every action has exactly one place, in one process", "[program][csp][
     ghost.processes.back().actions.push_back(99);
     CHECK_THAT(validate_structure(ghost), ContainsSubstring("lists action 99, which does not exist"));
 }
+
+TEST_CASE("a call with two results reads, prints and reads back (getrf's pivot, lu-at-lca step 3)", "[program][csp][distributed]") {
+    for (const char* f : {"lu_2x2_64_cyclic.dcsp", "lu_4x4_64.dcsp"}) {
+        INFO(f);
+        const DistributedProgram p = parse_distributed(read_file(std::string(kDir) + f));
+        const std::string once = print_distributed(p);
+        CHECK(print_distributed(parse_distributed(once)) == once);
+        std::size_t two = 0;
+        for (const MeshAction& a : p.actions)
+            if (a.to2) {
+                ++two;
+                CHECK(a.op == "getrf");
+                CHECK(a.tile2->operand == "P");
+                CHECK(a.reads2 == 1);
+            }
+        CHECK(two == 4);                                        // one getrf a step, 4 x 4 tiles
+    }
+    CHECK_THAT(print_distributed(parse_distributed(read_file(std::string(kDir) + "lu_2x2_64_cyclic.dcsp"))),
+               ContainsSubstring("call getrf(l2[0]:0) to LU[0,0] at l2[0]:2 reads 1, P[0] at l2[0]:3 reads 1 via cc0;"));
+}
+
+TEST_CASE("a call's second result is an operand's tile, in a slot of its own channel, not the first's",
+          "[program][csp][distributed]") {
+    const std::string t = read_file(std::string(kDir) + "lu_2x2_64_cyclic.dcsp");
+    const auto with = [&](const std::string& to) {
+        std::string s = t;
+        const std::string from = "P[0] at l2[0]:3 reads 1 via cc0;";
+        const auto at = s.find(from);
+        REQUIRE(at != std::string::npos);
+        return s.replace(at, from.size(), to);
+    };
+    CHECK_THAT(refusal(with("P[0] at l2[0]:2 reads 1 via cc0;")), ContainsSubstring("a call's two results fill one slot"));
+    CHECK_THAT(refusal(with("P[0] at l2[0]:4 reads 1 via cc0;")), ContainsSubstring("slot l2[0]:4 is not one of channel cc0's"));
+    CHECK_THAT(refusal(with("P[0] at l2[1]:3 reads 1 via cc0;")),
+               ContainsSubstring("a call's second result fills its own compute tile's L2"));
+    CHECK_THAT(refusal(with("Q[0] at l2[0]:3 reads 1 via cc0;")), ContainsSubstring("tile Q[0,0] is not a declared operand's"));
+    CHECK_THAT(refusal(with("P[9] at l2[0]:3 reads 1 via cc0;")), ContainsSubstring("tile P[9,0] is outside P's tiles"));
+}

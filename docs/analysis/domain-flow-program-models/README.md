@@ -108,8 +108,8 @@ The bindings are in [05](05-binding-matmul.md) and [06](06-binding-lu.md):
 - **Matmul with resident operands:** SUMMA moves about half of what Cannon does on a non-torus mesh, but needs
   every L3 slot at a 2 x 2 block of C tiles (four tiles) per node.
 - **LU:**
-  - The factorization is a chain of getrfs, each on the critical path. The pivot rides with the diagonal tile
-    at the cost of 1 to 3 hops.
+  - The factorization is a chain of getrfs, each on the critical path. The pivot, now its own 64-byte tile
+    beside the diagonal tile, costs 1 to 3 hops and a slot.
   - Look-ahead must be decided per node. Deferring every node's update helps block-cyclic but slows blocked
     by 9% on the 4x4 at 128; deferring only on the coming panel's nodes is never slower than no look-ahead
     except on the 2x4 at 64, and is the best binding found.
