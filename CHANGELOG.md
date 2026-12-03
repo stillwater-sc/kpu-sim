@@ -9,6 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **LU at L-CA, step 4b: the BlockMover writes a tile's rows in a pivot's order** (#751). The permuted feed
+  runs at L-CA, bit for bit with L-B.
+  - **The Move:** it reads the pivot from L3 first, then the tile, and sends each lane once its source row
+    is in.
+  - **Faults and refusals:** an entry outside d to height − 1 is the mover's `BlockMoverFault`. A pivot
+    that is not whole beats of the movers' bus, and a permuted feed of a gemm's B (which streams by
+    columns), are refused.
+- **LU at L-CA, step 4a: laswp is a permuted feed** (#750; `docs/plans/lu-at-lca.md`, the user's Q6).
+  - **The format:** `feed X from l3:a to l2:b permute P[k] from l3:p as Y`. The pivot is read by name from
+    the feeding node's own L3, and the result takes a new name.
+  - **L-B** moves the words whole, so a tile of any number system permutes alike. `trsm_ll(d, x)` solves
+    without swapping.
+  - **The binder** feeds laswp's tiles permuted as `LU[k,g]`, and trsm_ll's as `S[k,j]`. `P[k]` stays in L3.
+  - **D4** counts the pivot read; replay.py runs the feed.
+- **A call's operand may name the tile its slot must hold** (#749, the user's Q7):
+  `call trsm_ur(LU[0,0] at l2[0]:4, A[2,0] at l2[0]:0) ...`.
+  - **The rule:** the call waits for the tile it names, and D4 counts the read as a read by name, so other
+    processes may read the slot.
+  - **Optional:** every existing program stays valid; the LU binder names every operand.
+  - **Why:** without it, step 4's L2 slots would have had to be kept to one set of readers, and only 64 of
+    288 bindings would fit, against 127.
+- **LU at L-CA, step 3: the pivot is its own tile, getrf's second result** (#748, the user's Q3).
+  - **The format:** `call getrf(x) to LU[k,k] at s reads n, P[k] at s2 reads n2 via ch`.
+  - **The pivot tile:** int32, as tall as the diagonal tile; entry d is the row swapped with row d.
+  - **L-B** carries the pivot as a tile, not a payload. Each L-B record step snapshots both results.
+  - **L-CA** refuses a two-result call until the panel unit (step 5).
 - **LU at L-CA, step 2: the init stream and the MAC's sign bit** (#746; `docs/plans/lu-at-lca.md`, the user's Q4).
   `gemm_sub(c, l, u)` runs at L-CA, bit for bit with L-B.
   - **The PE array:** an accumulator init enters each column at the south edge and climbs one PE a clock,
@@ -745,6 +771,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The LU binding count** (#748): 06 said 186 bindings, from a grid it never recorded. 06 now states its
+  288-configuration grid in full: 128 bindings fit with the payload pivot, and 127 with the pivot tile.
+  The one lost was at its node's L3 limit, and the plan's claim that the pivot's slot was already counted
+  is corrected.
 - **L2 serves the Streamer's reads first** (#741; resolves #734 and #735).
   - **The cause:** the Streamer's rows must be back from L2 by its read delay, a fixed depth. L2's readers shared each bank's read ports in turns, so a Streamer row could wait behind a drain.
   - **The symptom:** with a 2 x 2 block of C tiles a node, the round trip reached 36 clocks against a read delay of 32. P1 failed at 4x4/128 (#735), and at 2x2/64, where #734's error hid it.
