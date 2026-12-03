@@ -301,3 +301,26 @@ TEST_CASE("a call's second result is an operand's tile, in a slot of its own cha
     CHECK_THAT(refusal(with("Q[0] at l2[0]:3 reads 1 via cc0;")), ContainsSubstring("tile Q[0,0] is not a declared operand's"));
     CHECK_THAT(refusal(with("P[9] at l2[0]:3 reads 1 via cc0;")), ContainsSubstring("tile P[9,0] is outside P's tiles"));
 }
+
+TEST_CASE("only a call that writes a fresh result has a second result, however the program is built",
+          "[program][csp][distributed]") {
+    // Built in C++, past the parser: an accumulating call, and a store, given a second result.
+    DistributedProgram p = parse_distributed(read_file(std::string(kDir) + "lu_2x2_64_cyclic.dcsp"));
+    REQUIRE(validate_structure(p).empty());
+    const auto first = [&](MeshAction::Kind k) {
+        for (MeshAction& a : p.actions)
+            if (a.kind == k) return &a;
+        FAIL("no such action");
+        return static_cast<MeshAction*>(nullptr);
+    };
+    MeshAction* store = first(MeshAction::Kind::Store);
+    store->tile2 = TileCoord{"P", 0, 0};
+    store->to2 = SlotRef{SlotRef::Pool::L2, 0, 3};
+    CHECK_THAT(validate_structure(p), ContainsSubstring("only a call that writes a fresh result opens a second result"));
+    store->tile2.reset();
+    store->to2.reset();
+    MeshAction* call = first(MeshAction::Kind::Call);
+    call->accumulate = true;
+    call->tile2 = TileCoord{"Q", 0, 0};
+    CHECK_THAT(validate_structure(p), ContainsSubstring("only a call that writes a fresh result opens a second result"));
+}

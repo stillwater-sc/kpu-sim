@@ -138,6 +138,8 @@ def k_getrf(x):
 def swap_rows(piv, v):
     v = v.copy()
     for d, p in enumerate(int(x) for x in piv.v.ravel()):
+        if not d <= p < v.shape[0]:      # as L-B: a getrf pivot names a row at or below its own, in the tile
+            raise SystemExit(f"replay: pivot entry {d} is {p}: each is a row from {d} to {v.shape[0] - 1}")
         if p != d:
             v[[d, p]] = v[[p, d]]
     return v

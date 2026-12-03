@@ -208,18 +208,19 @@ public:
     // movers share it) takes from here.
     const std::vector<std::size_t>& executed() const { return executed_; }
 
-    // Where an action leaves its tile, for an observer that records the run (distributed_record.hpp): the
-    // tile, its layer ("l3", "l2" or "dram"), its node and slot (none for DRAM), and its values. None for a
-    // push into a DMA engine's store buffer (its store leaves it in DRAM) and for a scatter (its rows land
-    // across the table, not as a tile).
+    // Where an action leaves its tiles, for an observer that records the run (distributed_record.hpp): each
+    // tile, its layer ("l3", "l2" or "dram"), its node and slot (none for DRAM), and its values. One for most
+    // actions; two for a call with a second result (getrf's factors, then its pivot); none for a push into a
+    // DMA engine's store buffer (its store leaves it in DRAM) and for a scatter (its rows land across the
+    // table, not as a tile).
     struct Left {
         TileCoord tile;
         std::string layer;
         std::uint32_t node = 0xFFFFFFFFu, slot = 0xFFFFFFFFu;
         std::vector<float> value;
     };
-    using Leaves = std::optional<Left>;
-    // Called after each action run() executes, with the action's index and where it left its tile.
+    using Leaves = std::vector<Left>;
+    // Called after each action run() executes, with the action's index and where it left its tiles.
     void observe(std::function<void(std::size_t, const Leaves&)> f) { observer_ = std::move(f); }
 
     // What a slot holds at the end: its tile's name and words, or nullopt when it is free.
@@ -232,19 +233,22 @@ public:
 private:
     std::function<void(std::size_t, const Leaves&)> observer_;
     Leaves leaves(const MeshAction& a) const {
-        const auto in = [&](const SlotRef& s) -> Leaves {
+        Leaves out;
+        const auto in = [&](const SlotRef& s) {
             const auto it = slots_.find(s);
-            if (it == slots_.end()) return std::nullopt;
-            return Left{it->second.coord, s.pool == SlotRef::Pool::L3 ? "l3" : "l2", static_cast<std::uint32_t>(s.node), s.slot,
-                        it->second.value};
+            if (it == slots_.end()) return;
+            out.push_back(Left{it->second.coord, s.pool == SlotRef::Pool::L3 ? "l3" : "l2", static_cast<std::uint32_t>(s.node),
+                               s.slot, it->second.value});
         };
         if (a.kind == MeshAction::Kind::Store) {
-            if (!a.rows.empty()) return std::nullopt;   // a scatter
+            if (!a.rows.empty()) return out;   // a scatter
             const TensorOperand& op = dram_.operand(a.tile.operand);
-            return Left{a.tile, "dram", 0xFFFFFFFFu, 0xFFFFFFFFu, BehavioralInterpreter::extract_tile(op, a.tile.ti, a.tile.tj)};
+            out.push_back(Left{a.tile, "dram", 0xFFFFFFFFu, 0xFFFFFFFFu, BehavioralInterpreter::extract_tile(op, a.tile.ti, a.tile.tj)});
+            return out;
         }
-        if (a.to) return in(*a.to);   // a load, feed, push or drain's slot; a call's result (fresh or accumulated)
-        return std::nullopt;          // a push into a DMA engine's store buffer
+        if (a.to) in(*a.to);     // a load, feed, push or drain's slot; a call's result (fresh or accumulated)
+        if (a.to2) in(*a.to2);   // a call's second result: getrf's pivot
+        return out;              // empty: a push into a DMA engine's store buffer
     }
     std::vector<std::size_t> executed_;   // the actions, in the order run() executed them
     struct Live {

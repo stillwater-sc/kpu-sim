@@ -294,6 +294,8 @@ inline std::string validate_structure(const DistributedProgram& p) {
                                (a.kind == MeshAction::Kind::Store && !a.from && !a.to) ||
                                (a.kind == MeshAction::Kind::Call && a.to && !a.from && !a.args.empty());
             if (!shape) return w + "a " + k + " is missing its source, its destination or its operands";
+            if ((a.to2 || a.tile2) && !(a.kind == MeshAction::Kind::Call && !a.accumulate))
+                return w + "only a call that writes a fresh result opens a second result";
             // The tile is an operand's.
             if (!(a.kind == MeshAction::Kind::Call && a.accumulate)) {
                 const MeshOperand* o = p.operand(a.tile.operand);
@@ -367,8 +369,7 @@ inline std::string validate_structure(const DistributedProgram& p) {
             if ((a.kind == MeshAction::Kind::Feed || a.kind == MeshAction::Kind::Call) && a.to->node != pr.id.node)
                 return w + "a " + std::string(k) + " fills its own compute tile's L2, not " + a.to->to_string();
             if (a.to2 || a.tile2) {   // a second result: a call's, an operand's tile, in its own L2, through the same channel
-                if (a.kind != MeshAction::Kind::Call || !a.to2 || !a.tile2)
-                    return w + "only a call opens a second result, with its tile and slot";
+                if (!a.to2 || !a.tile2) return w + "a call's second result names its tile and its slot";
                 const MeshOperand* o2 = p.operand(a.tile2->operand);
                 if (!o2) return w + "tile " + a.tile2->to_string() + " is not a declared operand's";
                 if (a.tile2->ti >= o2->tile_grid_rows() || a.tile2->tj >= o2->tile_grid_cols())
