@@ -300,6 +300,15 @@ class Replay:
                 raise SystemExit(f"replay: line {a['line']}: {a['op']} writes " + ("two results" if isinstance(val, tuple) else "one result"))
             if "to2" in a:
                 val, val2 = val
+            # each result is its declared tile's shape: a move's cost is charged by the declaration
+            for res, tl in [(val, a["tile"])] + ([(val2, a["tile2"])] if "to2" in a else []):
+                if k == "acc":
+                    break                                    # merged into the live result, whose tile it names
+                t = self.tensors[tl[0]]
+                want = (min(t["tr"], t["rows"] - tl[1] * t["tr"]), min(t["tc"], t["cols"] - tl[2] * t["tc"]))
+                if res.v.shape != want:
+                    raise SystemExit(f"replay: line {a['line']}: {a['op']} writes {tl[0]}'s tile as {res.v.shape[0]}x{res.v.shape[1]}, "
+                                     f"and {tl[0]} declares {want[0]}x{want[1]}")
             for s in a["args"]:
                 self.take(s, end)
             if k == "call":
