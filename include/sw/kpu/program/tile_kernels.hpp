@@ -190,13 +190,64 @@ inline void kernel_lu_diag_factor(TileProgram& prog, const TileOp& op, TileKerne
         }
         const float pv = A.at(p, c);
         if (pv == 0.0f) continue;                        // singular column; leave as-is
+        // The multipliers are a true divide, and the update is fused, a <- fma(-f, u, a), one rounding a
+        // product (docs/plans/lu-at-lca.md §3.4, Q9 and Q10): the panel unit's datapath computes exactly this.
+        // std::fma, explicitly: no compiler's contraction choice changes a bit.
         for (Dim r = p + 1; r < r1; ++r) {
             const float f = A.at(r, c) / pv;
             A.at(r, c) = f;                              // store L multiplier
             for (Dim col = c + 1; col < c1; ++col)
-                A.at(r, col) -= f * A.at(p, col);        // eliminate within the tile
+                A.at(r, col) = std::fma(-f, A.at(p, col), A.at(r, col));   // eliminate within the tile
         }
     }
+}
+
+// ----------------------------------------------------------------------------
+// TRTRI: the inverses of a factored diagonal tile's two triangles (docs/plans/lu-at-lca.md §3.4, step 5a),
+// for trsm stated as an inverse and a gemm (Q2). Each is a T x T row-major fp32 tile; `lu` holds getrf's
+// factors, L strictly below the diagonal (its unit diagonal implicit) and U on and above it.
+//
+// They are written as the panel unit's datapath computes them, so the two agree bit for bit:
+//   - row by row, each row a vector x over all T lanes, starting from e_a;
+//   - each step x <- fma(-t, row_b, x) on EVERY lane, a structurally zero one included, so the sign of a
+//     zero and a NaN's spread are the same at both levels;
+//   - the rows b in the order they were finished, oldest first.
+// ----------------------------------------------------------------------------
+
+// X = L^-1, L unit lower: for a = 0 .. T-1, x = e_a, then x <- fma(-L[a,b], X[b], x) for b = 0 .. a-1.
+inline std::vector<float> trtri_lower(const std::vector<float>& lu, Dim T) {
+    if (lu.size() != std::size_t(T) * T) throw std::invalid_argument("trtri_lower: the tile is not T x T");
+    std::vector<float> X(std::size_t(T) * T, 0.0f);
+    for (Dim a = 0; a < T; ++a) {
+        float* x = &X[std::size_t(a) * T];
+        x[a] = 1.0f;
+        for (Dim b = 0; b < a; ++b) {
+            const float t = lu[std::size_t(a) * T + b];
+            const float* xb = &X[std::size_t(b) * T];
+            for (Dim j = 0; j < T; ++j) x[j] = std::fma(-t, xb[j], x[j]);
+        }
+    }
+    return X;
+}
+
+// Y = U^-1, U upper: for a = T-1 .. 0, x = e_a, then x <- fma(-U[a,b], Y[b], x) for b = T-1 .. a+1, then
+// Y[a] = x / U[a,a] on every lane: a true divide, as getrf's multipliers are (Q10). A zero on the diagonal
+// gives IEEE infinities and NaNs.
+inline std::vector<float> trtri_upper(const std::vector<float>& lu, Dim T) {
+    if (lu.size() != std::size_t(T) * T) throw std::invalid_argument("trtri_upper: the tile is not T x T");
+    std::vector<float> Y(std::size_t(T) * T, 0.0f);
+    for (Dim a = T; a-- > 0;) {
+        float* x = &Y[std::size_t(a) * T];
+        x[a] = 1.0f;
+        for (Dim b = T; --b > a;) {
+            const float t = lu[std::size_t(a) * T + b];
+            const float* yb = &Y[std::size_t(b) * T];
+            for (Dim j = 0; j < T; ++j) x[j] = std::fma(-t, yb[j], x[j]);
+        }
+        const float d = lu[std::size_t(a) * T + a];
+        for (Dim j = 0; j < T; ++j) x[j] = x[j] / d;
+    }
+    return Y;
 }
 
 // ----------------------------------------------------------------------------

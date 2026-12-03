@@ -1,7 +1,7 @@
 # LU at L-CA: Mapping getrf, trsm, laswp and the Trailing Update onto the Compute Tile
 
 **Date:** 2026-12-02
-**Status:** Design approved (2026-12-02, the decisions in §7). Steps 1–4 done. Step 5's design (§3.4)
+**Status:** Design approved (2026-12-02, the decisions in §7). Steps 1–4 and 5a done. Step 5's design (§3.4)
 approved 2026-12-03, with Q8–Q10 decided (§7.1).
 
 ## 1. Problem Statement
@@ -310,9 +310,18 @@ Each step is one PR, with its regression tests.
 5. **The panel unit** (§3.4), in three PRs:
    - **5a. L-B's kernels, written to §3.4's algorithms** (`tile_kernels.hpp`):
      - getrf's update by `std::fma` (Q9);
-     - `kernel_trtri_lower` and `kernel_trtri_upper`, new, with tests against a solve.
+     - `trtri_lower` and `trtri_upper`, new, with tests against a solve.
      - The flat machine's LU changes its last bits with getrf. Its tests and goldens are re-derived, as step 1's
        were.
+     - **Done** (`test_lu_panel_kernels`):
+       - getrf is bit for bit with §3.4's definition, and the test tells it from an unfused update. Built
+         without contraction, the old kernel fails it.
+       - The pivot scan's tie and NaN cases are tested, as §3.4 states them.
+       - Each inverse is tested against its triangle, and reads only its own half. A singular U gives IEEE
+         infinities and NaNs.
+       - **No test or golden changed.** This host's Release builds (`-march=native`) already contracted
+         `a -= f * u` to an FMA. A build that did not (MSVC's) now computes the fused bits too.
+       - The inverses are functions on a T x T tile, not tile ops yet: step 6 makes them L-B's calls.
    - **5b. The panel unit** (new `include/sw/kpu/cycle/compute/panel_unit.hpp`, `l2.hpp`'s two ports,
      `l2_program.hpp`'s unit field):
      - tested in the single-tile rig: each call on random, tied, NaN and singular tiles, bit for bit with 5a's
