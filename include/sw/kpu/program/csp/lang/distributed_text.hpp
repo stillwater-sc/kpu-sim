@@ -177,6 +177,20 @@ private:
         return s;
     }
 
+    // A call's operand: l2[t]:s, read by its slot alone, or X[i,j] at l2[t]:s, the tile that slot must hold.
+    void call_operand(const DistributedProgram& p, MeshAction& a) {
+        const bool bare = peek().kind == Token::Kind::Ident && (peek().text == "l2" || peek().text == "l3") &&
+                          at_ + 4 < t_.size() && t_[at_ + 4].kind == Token::Kind::Sym && t_[at_ + 4].text == ":";
+        if (bare) {
+            a.args.push_back(slot());
+            a.arg_tiles.emplace_back();
+            return;
+        }
+        a.arg_tiles.emplace_back(tile(p));
+        expect_word("at");
+        a.args.push_back(slot());
+    }
+
     // A[i, j]  |  b[i]
     TileCoord tile(const DistributedProgram& p) {
         TileCoord c;
@@ -315,12 +329,15 @@ private:
             a.kind = MeshAction::Kind::Call;
             a.op = ident("a tile function");
             expect("(");
-            a.args.push_back(slot());
+            call_operand(p, a);
             while (sym(",")) {
                 take();
-                a.args.push_back(slot());
+                call_operand(p, a);
             }
             expect(")");
+            bool named = false;
+            for (const auto& t : a.arg_tiles) named |= t.has_value();
+            if (!named) a.arg_tiles.clear();
             if (word("acc")) {
                 take();
                 a.accumulate = true;
@@ -408,7 +425,8 @@ inline std::string print_distributed(const DistributedProgram& p) {
                     break;
                 case MeshAction::Kind::Call:
                     o << "call " << a.op << "(";
-                    for (std::size_t i = 0; i < a.args.size(); ++i) o << (i ? ", " : "") << a.args[i].to_string();
+                    for (std::size_t i = 0; i < a.args.size(); ++i)
+                        o << (i ? ", " : "") << (a.arg_tile(i) ? tile(*a.arg_tile(i)) + " at " : std::string()) << a.args[i].to_string();
                     o << ")";
                     if (a.accumulate) o << " acc " << a.to->to_string();
                     else

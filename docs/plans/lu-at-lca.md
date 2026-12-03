@@ -206,6 +206,15 @@ The user decided each question below:
 | Q3 | **the pivot is its own tile**, getrf's second result; the format gains a call with two results |
 | Q4 | **gemm_sub from the init stream with a MAC sign bit** (re-confirmed 2026-12-02, below) |
 | Q5 | **the fp32 MAC is fused**: c ← fma(±a, b, c), one rounding a product |
+| Q6 | (2026-12-03, step 4) **a permuted feed renames its result with `as`**: `feed A1[2,0] from l3[0]:1 to l2[0]:2 permute P[2] from l3[0]:7 as LU[2,0] ...` |
+| Q7 | (2026-12-03, step 4) **a call names the tile each operand must hold**: `call trsm_ll(LU[0,0] at l2[0]:4, S[0,2] at l2[0]:1) ...` |
+
+**Why Q7.** With laswp a permuted feed, a laswp-only L tile passes through `bm.x`'s L2 slots on its way to `bm.c`'s
+drain, the slots where calls read their x operands. A call that reads by its slot alone could take it, and D4's
+ambiguity rule (#739) refuses the mix. Keeping each L2 slot to one set of readers in the binder fixed it, at a slot:
+64 of 06 §6.6's 288 bindings fit, against 127. A call that names its operands reads by name, as a feed does, and
+the binder's measured fit stays at 127. A named operand is optional, so every existing program stays valid; the LU
+binder names every operand. It lands before step 4, in its own PR.
 
 **What Q5 asks of L-B.** L-B's fp32 kernels must compute exactly what the array does, or the per-tile check is
 not bit for bit:

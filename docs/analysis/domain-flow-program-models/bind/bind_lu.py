@@ -13,7 +13,8 @@ diagonal tile. For each step k:
     trsm_ur  A[i,k], i > k                  solve with U[k,k]: L's column panel
     gemm_sub A[i,j] -= A[i,k] . A[k,j]      the trailing update, i, j > k
 
-NAMES: in place on the flat machine, single assignment here. A tile's versions are A[i,j] (loaded), A<k>[i,j] (after
+NAMES: in place on the flat machine, single assignment here. A call names each operand's tile (`A[0,0] at l2[0]:4`),
+so every read in the program, a call's too, waits for the tile it names. A tile's versions are A[i,j] (loaded), A<k>[i,j] (after
 step k - 1's call, a temp tensor) and LU[i,j] (its last version, stored). A read names the version it reads, so no
 read can take an older version still in the slot (06 §6.4).
 
@@ -536,7 +537,7 @@ class Binder:
             return f"push {a['tile']} from {self.slot(a['src'])} to dma[{a['eng'][0]}, {a['eng'][1]}] via {ch['name']};"
         if k == "store":
             return f"store {a['tile']} via {ch['name']};"
-        args = ", ".join(self.slot(x) for x in a["args"])
+        args = ", ".join(f"{x.tile} at {self.slot(x)}" for x in a["args"])   # each operand names its tile: a read by name
         second = ""
         if "dst2" in a:
             d2 = a["dst2"]

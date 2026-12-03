@@ -237,11 +237,16 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
                 s.readers.insert(pr.id.to_string());
                 s.tile_readers[a.tile.to_string()].insert(pr.id.to_string());
             }
-            for (const SlotRef& r : a.args) {
-                Demand& s = slots[r];
+            for (std::size_t i = 0; i < a.args.size(); ++i) {
+                Demand& s = slots[a.args[i]];
                 ++s.made;
                 s.readers.insert(pr.id.to_string());
-                s.slot_only.insert(pr.id.to_string());
+                if (const TileCoord* t = a.arg_tile(i)) {   // named: a read by name, as a feed's
+                    s.read.insert(t->to_string());
+                    s.tile_readers[t->to_string()].insert(pr.id.to_string());
+                } else {
+                    s.slot_only.insert(pr.id.to_string());
+                }
             }
         }
     for (const auto& [at, s] : slots) {

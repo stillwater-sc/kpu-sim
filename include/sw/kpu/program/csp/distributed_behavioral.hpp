@@ -314,8 +314,8 @@ private:
         };
         if (a.from)
             if (std::string w = holds(*a.from, &a.tile); !w.empty()) return w;
-        for (const SlotRef& s : a.args)
-            if (std::string w = holds(s, nullptr); !w.empty()) return w;
+        for (std::size_t i = 0; i < a.args.size(); ++i)   // a named operand waits for its own tile
+            if (std::string w = holds(a.args[i], a.arg_tile(i)); !w.empty()) return w;
         if (a.kind == MeshAction::Kind::Call && a.accumulate) {
             const auto it = slots_.find(*a.to);
             if (it == slots_.end()) return "its result " + a.to->to_string() + " is not live yet";
