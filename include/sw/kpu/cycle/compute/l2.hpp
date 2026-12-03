@@ -41,6 +41,12 @@
 // drain for an L2 clock or more, so its round trip had no bound (#735: 36 KPU clocks against a read delay of
 // 32, with four C tiles a node); first, it is the pipeline's own (26 at 1 and 0.25 GHz, a 4-clock latency).
 //
+// THE PANEL UNIT (docs/plans/lu-at-lca.md §3.4, step 5b; connect_panel) is a reader and a writer of the kind that
+// waits: it holds a whole tile, so a late row only delays it. Its reads take turns with the BlockMover ports'
+// Writebacks and the Combiner's partials, after the Streamer's; its writes take turns with the BlockMover ports in
+// the concurrency manager, after the Combiner's. Its Feeds have tile-ready tokens of their own, and the slots its
+// Results write return their credits to it.
+//
 // THE READ LATENCY is state, not a formula: a read served at clock c is in the read pipeline until
 // clock c + read_latency, when its row leaves on the data link. While a row cannot leave (the link
 // has no credit) it waits, and no new read is served: the pipeline never holds more than a bank's
@@ -125,7 +131,7 @@ public:
                                             " runs on BlockMover port " + std::to_string(a.mover) + ", of " +
                                             std::to_string(cfg.movers));
         }
-        readers_ = std::vector<Reader>(cfg.movers + 2);   // the ports', the Streamer's, the Combiner's
+        readers_ = std::vector<Reader>(cfg.movers + 3);   // the ports', the Streamer's, the Combiner's, the panel's
         writes_.assign(cfg.movers, nullptr);
         credits_.assign(cfg.movers, nullptr);
         // Each Release is bound to the Move before it into its slot, and waits for that tile's
@@ -134,6 +140,7 @@ public:
         std::vector<std::uint32_t> consumers(cfg.slots, 0);
         std::vector<std::uint32_t> produced(cfg.slots, 0);   // the producers into each slot so far
         feeds_.assign(cfg.slots, {});
+        panel_feeds_.assign(cfg.slots, {});
         res_consumers_.assign(cfg.slots, {});
         merges_.assign(cfg.slots, {});
         for (std::size_t i = 0; i < program.size(); ++i) {
@@ -145,23 +152,26 @@ public:
                 ++produced[a.slot];
                 consumers[a.slot] = 0;
                 feeds_[a.slot].push_back(0);
+                panel_feeds_[a.slot].push_back(0);
                 res_consumers_[a.slot].push_back(0);
             } else if (a.kind == L2Action::Kind::Writeback || a.kind == L2Action::Kind::Feed) {
                 ++consumers[a.slot];
                 if (!res_consumers_[a.slot].empty()) ++res_consumers_[a.slot].back();
-                if (a.kind == L2Action::Kind::Feed) ++feeds_[a.slot].back();
+                if (a.kind == L2Action::Kind::Feed)
+                    ++(a.unit == L2Action::Unit::Panel ? panel_feeds_ : feeds_)[a.slot].back();
             } else {
-                // Its credit goes to the slot's next producer: the Streamer's for a Result, the
-                // BlockMover port's that runs it for a Move (port 0 when none follows).
-                bool to_streamer = false;
+                // Its credit goes to the slot's next producer: the Streamer's or the panel unit's for a
+                // Result, the BlockMover port's that runs it for a Move (port 0 when none follows).
+                Owner to = Owner::Mover;
                 std::uint32_t to_mover = 0;
                 for (std::size_t n = i + 1; n < program.size(); ++n)
                     if (program[n].slot == a.slot && is_producer(program[n].kind)) {
-                        to_streamer = program[n].kind == L2Action::Kind::Result;
+                        if (program[n].kind == L2Action::Kind::Result)
+                            to = program[n].unit == L2Action::Unit::Panel ? Owner::Panel : Owner::Streamer;
                         to_mover = program[n].mover;
                         break;
                     }
-                releases_.push_back({i, a.slot, a.tile, consumers[a.slot], to_streamer, to_mover, produced[a.slot]});
+                releases_.push_back({i, a.slot, a.tile, consumers[a.slot], to, to_mover, produced[a.slot]});
             }
         }
         clear();
@@ -201,6 +211,17 @@ public:
     void connect_combiner_reads(Link<L2RowRead>& reads, Link<L2RowData>& data) {
         readers_[config_.movers + 1].reads = &reads;
         readers_[config_.movers + 1].data = &data;
+    }
+
+    // The panel unit's side (step 5b). reads: its commands' row requests; data: their rows back; ready: the
+    // tile-ready tokens of its Feeds; credits: the slots its Results write; writes: its result rows.
+    void connect_panel(Link<L2RowRead>& reads, Link<L2RowData>& data, Link<SlotReady>& ready, Link<SlotCredit>& credits,
+                       Link<L2RowWrite>& writes) {
+        readers_[config_.movers + 2].reads = &reads;
+        readers_[config_.movers + 2].data = &data;
+        panel_ready_ = &ready;
+        panel_credits_ = &credits;
+        panel_writes_ = &writes;
     }
 
     void evaluate(Cycle now) override {
@@ -259,13 +280,15 @@ public:
         };
         while (try_write(result_writes_)) {
         }
-        std::vector<bool> done(config_.movers, false);
+        // The panel unit's writes take their turn as one more port.
+        const std::uint32_t writers = config_.movers + (panel_writes_ ? 1 : 0);
+        std::vector<bool> done(writers, false);
         for (bool round = true; round;) {
             round = false;
-            for (std::uint32_t t = 0; t < config_.movers; ++t) {
-                const std::uint32_t k = static_cast<std::uint32_t>((now + t) % config_.movers);
+            for (std::uint32_t t = 0; t < writers; ++t) {
+                const std::uint32_t k = static_cast<std::uint32_t>((now + t) % writers);
                 if (done[k]) continue;
-                if (try_write(writes_[k])) round = true;
+                if (try_write(k < config_.movers ? writes_[k] : panel_writes_)) round = true;
                 else done[k] = true;
             }
         }
@@ -291,6 +314,12 @@ public:
             moved = true;
         }
         if (!tokens_.empty()) waiting(Stall::NoCredit);
+        while (!panel_tokens_.empty() && panel_ready_->can_push(now)) {
+            panel_ready_->push(now, panel_tokens_.front());
+            panel_tokens_.pop_front();
+            moved = true;
+        }
+        if (!panel_tokens_.empty()) waiting(Stall::NoCredit);
 
         // The head Release.
         if (head_ < releases_.size()) {
@@ -298,10 +327,13 @@ public:
             // Bound to the producer before it in the program: after a merge, the merge's tile.
             if (pool_.state(c.slot) == State::Ready && pool_.owner(c.slot) == c.tile && moves_[c.slot] == c.producers &&
                 consumers_done_[c.slot] == c.consumers) {
-                Link<SlotCredit>* to = c.to_streamer ? st_credits_ : credits_[c.to_mover];
+                Link<SlotCredit>* to = c.to == Owner::Streamer ? st_credits_
+                                       : c.to == Owner::Panel  ? panel_credits_
+                                                               : credits_[c.to_mover];
                 if (!to)
-                    throw std::logic_error(where(now) + ": slot " + std::to_string(c.slot) +
-                                           "'s next producer is a Result, and no Streamer takes its credit");
+                    throw std::logic_error(where(now) + ": slot " + std::to_string(c.slot) + "'s next producer is a " +
+                                           (c.to == Owner::Panel ? "panel unit's" : "Streamer's") +
+                                           " Result, and no such unit takes its credit");
                 if (to->can_push(now)) {
                     pool_.release(c.slot, c.tile);
                     slots_[c.slot] = Slot{};
@@ -330,7 +362,7 @@ public:
     }
 
     [[nodiscard]] bool idle() const override {
-        bool empty = tokens_.empty();
+        bool empty = tokens_.empty() && panel_tokens_.empty();
         for (const Reader& rd : readers_) empty = empty && rd.pipe.empty();
         return head_ == releases_.size() && empty;
     }
@@ -435,13 +467,14 @@ public:
     [[nodiscard]] std::uint64_t releases() const { return pool_.releases(); }
 
 private:
+    enum class Owner : std::uint8_t { Mover, Streamer, Panel };
     struct Release {
         std::size_t ticket;
         std::uint32_t slot;
         TileID tile;
         std::uint32_t consumers;   // the tile's Writebacks and Feeds before the Release
-        bool to_streamer;          // its credit goes to the Streamer: the slot's next producer is a Result
-        std::uint32_t to_mover;    // else to this BlockMover port: the one that runs the next Move
+        Owner to;                  // its credit's next holder: the next producer's unit
+        std::uint32_t to_mover;    // a Move's: the BlockMover port that runs it
         std::uint32_t producers;   // the producers into its slot before it: it frees the last one's tile
     };
     struct Slot {
@@ -571,8 +604,14 @@ private:
         if (++s.written == s.rows) {
             pool_.signal(w.slot, w.tile);   // OWNED -> READY: the tile-ready token
             // The token for this residency's Feeds, the slot's next Move's in the program.
-            const std::uint32_t feeds = feeds_[w.slot].at(moves_[w.slot]++);
+            const std::uint32_t feeds = feeds_[w.slot].at(moves_[w.slot]);
+            const std::uint32_t panel = panel_feeds_[w.slot].at(moves_[w.slot]++);
             if (ready_ && feeds > 0) tokens_.push_back(SlotReady{++token_id_, w.slot, w.tile, feeds});
+            if (panel > 0) {
+                if (!panel_ready_)
+                    throw std::logic_error(where(now) + ": " + row + " is read by the panel unit, and none is connected");
+                panel_tokens_.push_back(SlotReady{++token_id_, w.slot, w.tile, panel});
+            }
         }
     }
 
@@ -594,6 +633,7 @@ private:
             rd.held = false;
         }
         tokens_.clear();
+        panel_tokens_.clear();
         moves_.assign(config_.slots, 0);
         head_ = 0;
         credit_id_ = token_id_ = 0;
@@ -611,8 +651,10 @@ private:
     std::vector<BankStats> banks_;
     std::vector<std::uint64_t> in_flight_;             // by bank
     std::vector<std::uint32_t> reads_now_, writes_now_;   // this clock's accesses, by bank
-    std::vector<Reader> readers_;   // the BlockMover ports' (0 .. movers - 1), then the Streamer's
+    std::vector<Reader> readers_;   // the BlockMover ports' (0 .. movers - 1), the Streamer's, the Combiner's, the panel's
     std::deque<SlotReady> tokens_;                     // tile-ready tokens not yet sent
+    std::deque<SlotReady> panel_tokens_;               // the panel unit's
+    std::vector<std::vector<std::uint32_t>> panel_feeds_;   // by slot: each of its Moves' panel Feeds, in order
     std::vector<std::vector<std::uint32_t>> feeds_;    // by slot: each of its Moves' Feeds, in order
     std::vector<std::size_t> moves_;                   // by slot: its Moves signalled READY so far
     std::size_t head_ = 0;
@@ -622,6 +664,9 @@ private:
     Link<SlotReady>* ready_ = nullptr;
     Link<SlotCredit>* st_credits_ = nullptr;
     Link<L2RowWrite>* result_writes_ = nullptr;
+    Link<SlotReady>* panel_ready_ = nullptr;
+    Link<SlotCredit>* panel_credits_ = nullptr;
+    Link<L2RowWrite>* panel_writes_ = nullptr;
 };
 
 }  // namespace sw::kpu::cycle

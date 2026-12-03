@@ -46,6 +46,7 @@
 #include <sw/kpu/cycle/component.hpp>
 #include <sw/kpu/cycle/compute/l1_lanes.hpp>
 #include <sw/kpu/cycle/compute/l2_program.hpp>
+#include <sw/kpu/cycle/compute/panel_program.hpp>
 #include <sw/kpu/cycle/link.hpp>
 #include <sw/kpu/cycle/memory/l3_program.hpp>
 
@@ -686,26 +687,34 @@ private:
 //      for its result slot's credit). A slot's credit starts with its first producer's owner, as
 //      the components' do (CodeRabbit, #595). Whatever cannot proceed when nothing else can is a
 //      deadlock.
+// The panel unit's commands (panel_program.hpp, step 5b) are a third queue, checked as the Streamer's are: each
+// slot's panel Feeds against their reads, each command's results against the L2 program's panel Results, and the
+// command stepped in order (it waits for its operand's residency with a panel Feed left, and for the credit of
+// every slot it writes).
 // Raises std::invalid_argument naming the slot and the first read that differs, or where each of
-// the three is stuck.
-inline void check_feeds(const StreamerProgram& commands, const L2Program& l2) {
+// the queues is stuck.
+inline void check_feeds(const StreamerProgram& commands, const PanelProgram& panel, const L2Program& l2) {
     using Read = std::pair<std::string, std::uint32_t>;   // the tile, its rows
-    std::map<std::uint32_t, std::vector<Read>> feeds, reads;
+    std::map<std::uint32_t, std::vector<Read>> feeds, reads, panel_feeds, panel_reads;
     for (const L2Action& a : l2)
-        if (a.kind == L2Action::Kind::Feed) feeds[a.slot].push_back({a.tile.to_string(), a.rows});
+        if (a.kind == L2Action::Kind::Feed)
+            (a.unit == L2Action::Unit::Panel ? panel_feeds : feeds)[a.slot].push_back({a.tile.to_string(), a.rows});
     for (const StreamerCommand& c : commands) {
         reads[c.a.slot].push_back({c.a.tile.to_string(), c.a.lanes});
         if (c.b.lanes > 0) reads[c.b.slot].push_back({c.b.tile.to_string(), c.b.lanes});   // a sum has no B
         if (c.halo2.lanes > 0) reads[c.halo2.slot].push_back({c.halo2.tile.to_string(), c.halo2.lanes});
         if (c.init.lanes > 0) reads[c.init.slot].push_back({c.init.tile.to_string(), c.init.lanes});
     }
+    for (const PanelCommand& c : panel) panel_reads[c.in.slot].push_back({c.in.tile.to_string(), c.n});
+    const auto agree = [](std::map<std::uint32_t, std::vector<Read>>& feeds, std::map<std::uint32_t, std::vector<Read>>& reads,
+                          const std::string& who) {
     std::map<std::uint32_t, bool> slots;
     for (const auto& [s, v] : feeds) slots[s] = true;
     for (const auto& [s, v] : reads) slots[s] = true;
     for (const auto& [s, unused] : slots) {
         const std::vector<Read>& f = feeds[s];
         const std::vector<Read>& r = reads[s];
-        const std::string slot = "check_feeds: slot " + std::to_string(s) + ": ";
+        const std::string slot = "check_feeds: slot " + std::to_string(s) + ": " + who;
         for (std::size_t i = 0; i < std::min(f.size(), r.size()); ++i) {
             if (f[i].first != r[i].first)
                 throw std::invalid_argument(slot + "read " + std::to_string(i) + " is of " + r[i].first +
@@ -719,12 +728,16 @@ inline void check_feeds(const StreamerProgram& commands, const L2Program& l2) {
             throw std::invalid_argument(slot + "the commands read it " + std::to_string(r.size()) +
                                         " times, the L2 program's Feeds " + std::to_string(f.size()));
     }
+    };
+    agree(feeds, reads, "");
+    agree(panel_feeds, panel_reads, "the panel unit's ");
 
     // 2. Step the protocol to its end, or to where nothing can proceed.
     struct Residency {
         TileID tile;
         std::uint32_t feeds = 0, consumers = 0;   // Feeds left to admit, consumers left before the Release
         std::size_t producer = 0;                 // its producer's program index
+        std::uint32_t panel_feeds = 0;            // the panel unit's Feeds left to admit (last: positional inits)
     };
     // Each BlockMover port's Moves and Writebacks, in order (#618: one L2 port per BlockMover), and
     // each Writeback's residency: the producer before it into its slot.
@@ -736,6 +749,7 @@ inline void check_feeds(const StreamerProgram& commands, const L2Program& l2) {
     std::map<std::size_t, std::size_t> reads_of; // each Writeback's producer
     std::map<std::uint32_t, std::size_t> last_move;
     std::map<std::uint32_t, std::vector<std::size_t>> results;   // by slot: its Results, in order
+    std::map<std::uint32_t, std::vector<std::size_t>> panel_results;   // by slot: its panel Results, in order
     for (std::size_t i = 0; i < l2.size(); ++i) {
         const L2Action& a = l2[i];
         if (a.kind == L2Action::Kind::Result && a.merge && last_move.count(a.slot)) merge_follows[i] = last_move[a.slot];
@@ -743,7 +757,8 @@ inline void check_feeds(const StreamerProgram& commands, const L2Program& l2) {
             of_move[i] = Residency{a.tile, 0, 0, i};
             last_move[a.slot] = i;
         }
-        if (a.kind == L2Action::Kind::Result) results[a.slot].push_back(i);
+        if (a.kind == L2Action::Kind::Result)
+            (a.unit == L2Action::Unit::Panel ? panel_results : results)[a.slot].push_back(i);
         if (a.kind == L2Action::Kind::Move || a.kind == L2Action::Kind::Writeback) mover[a.mover].push_back(i);
         if (a.kind == L2Action::Kind::Writeback && last_move.count(a.slot)) reads_of[i] = last_move[a.slot];
         if (a.kind == L2Action::Kind::Release) {
@@ -752,7 +767,8 @@ inline void check_feeds(const StreamerProgram& commands, const L2Program& l2) {
         }
         if ((a.kind == L2Action::Kind::Feed || a.kind == L2Action::Kind::Writeback) && last_move.count(a.slot)) {
             ++of_move[last_move[a.slot]].consumers;
-            if (a.kind == L2Action::Kind::Feed) ++of_move[last_move[a.slot]].feeds;
+            if (a.kind == L2Action::Kind::Feed)
+                ++(a.unit == L2Action::Unit::Panel ? of_move[last_move[a.slot]].panel_feeds : of_move[last_move[a.slot]].feeds);
         }
     }
     // Each producing command's Result: the n-th command producing into a slot is its n-th Result.
@@ -786,15 +802,45 @@ inline void check_feeds(const StreamerProgram& commands, const L2Program& l2) {
                                             std::to_string(v.size()) + " Results, the commands produce " +
                                             std::to_string(n[slot]));
     }
+    // Each panel command's Results: its result's, then its pivot's, each the next panel Result into its slot.
+    std::vector<std::pair<std::size_t, std::optional<std::size_t>>> panel_produces(panel.size());
+    {
+        std::map<std::uint32_t, std::size_t> n;
+        const auto next = [&](std::size_t i, const PanelCommand::Tile& t, std::uint32_t rows, const char* what) {
+            const std::vector<std::size_t>& v = panel_results[t.slot];
+            const std::size_t at = n[t.slot]++;
+            const std::string slot = "check_feeds: slot " + std::to_string(t.slot) + ": ";
+            if (at >= v.size())
+                throw std::invalid_argument(slot + "panel command " + std::to_string(i) + "'s " + what + " " +
+                                            t.tile.to_string() + " has no panel Result in the L2 program");
+            const L2Action& a = l2[v[at]];
+            if (!(a.tile == t.tile) || a.rows != rows)
+                throw std::invalid_argument(slot + "panel command " + std::to_string(i) + "'s " + what + " is " +
+                                            t.tile.to_string() + ", " + std::to_string(rows) +
+                                            " rows; the L2 program's panel Result is " + a.tile.to_string() + ", " +
+                                            std::to_string(a.rows) + " rows");
+            return v[at];
+        };
+        for (std::size_t i = 0; i < panel.size(); ++i) {
+            panel_produces[i].first = next(i, panel[i].out, panel[i].n, "result");
+            if (panel[i].pivot) panel_produces[i].second = next(i, *panel[i].pivot, panel[i].n, "pivot");
+        }
+        for (const auto& [slot, v] : panel_results)
+            if (n[slot] != v.size())
+                throw std::invalid_argument("check_feeds: slot " + std::to_string(slot) + ": the L2 program has " +
+                                            std::to_string(v.size()) + " panel Results, the panel commands write " +
+                                            std::to_string(n[slot]));
+    }
     std::map<std::uint32_t, Residency> live;   // by slot
     // Each slot's credit: a BlockMover port's (its number), the Streamer's, or spent on a live residency.
     using Owner = std::int64_t;
-    constexpr Owner kStreamer = -1, kSpent = -2;
+    constexpr Owner kStreamer = -1, kSpent = -2, kPanel = -3;
     std::map<std::uint32_t, Owner> credit;
     // The owner a producer at program index `n` (or none) gets the credit as: its port, or the Streamer.
     const auto producer_owner = [&](std::optional<std::size_t> n) -> Owner {
         if (!n) return 0;
-        return l2[*n].kind == L2Action::Kind::Result ? kStreamer : Owner(l2[*n].mover);
+        if (l2[*n].kind == L2Action::Kind::Result) return l2[*n].unit == L2Action::Unit::Panel ? kPanel : kStreamer;
+        return Owner(l2[*n].mover);
     };
     const auto next_producer = [&](std::uint32_t slot, std::size_t from) -> std::optional<std::size_t> {
         for (std::size_t n = from; n < l2.size(); ++n)
@@ -809,7 +855,7 @@ inline void check_feeds(const StreamerProgram& commands, const L2Program& l2) {
     // The owner a Release at program index `i` passes its slot's credit to: the next producer's.
     const auto next_owner = [&](std::size_t i) { return producer_owner(next_producer(l2[i].slot, i + 1)); };
     std::map<std::uint32_t, std::size_t> m;   // by port: its next action
-    std::size_t r = 0, c = 0;
+    std::size_t r = 0, c = 0, q = 0;
     for (bool progress = true; progress;) {
         progress = false;
         for (const auto& [port, queue] : mover) {   // each BlockMover port, in its own order
@@ -874,6 +920,7 @@ inline void check_feeds(const StreamerProgram& commands, const L2Program& l2) {
                     const std::uint32_t consumers = of_move[*produces[c]].consumers, feeds = of_move[*produces[c]].feeds;
                     it->second.consumers = consumers;
                     it->second.feeds = feeds;
+                    it->second.panel_feeds = of_move[*produces[c]].panel_feeds;
                     it->second.producer = *produces[c];
                 } else {
                     credit[k.result->slot] = kSpent;
@@ -883,10 +930,26 @@ inline void check_feeds(const StreamerProgram& commands, const L2Program& l2) {
             ++c;
             progress = true;
         }
+        while (q < panel.size()) {   // the panel unit
+            const PanelCommand& k = panel[q];
+            const auto it = live.find(k.in.slot);
+            if (it == live.end() || !(it->second.tile == k.in.tile) || it->second.panel_feeds == 0) break;
+            if (owner(k.out.slot) != kPanel || (k.pivot && owner(k.pivot->slot) != kPanel)) break;
+            --it->second.panel_feeds;
+            --it->second.consumers;
+            credit[k.out.slot] = kSpent;
+            live[k.out.slot] = of_move[panel_produces[q].first];
+            if (k.pivot) {
+                credit[k.pivot->slot] = kSpent;
+                live[k.pivot->slot] = of_move[*panel_produces[q].second];
+            }
+            ++q;
+            progress = true;
+        }
     }
     bool movers_done = true;
     for (const auto& [port, queue] : mover) movers_done = movers_done && m[port] == queue.size();
-    if (c < commands.size() || !movers_done || r < releases.size()) {
+    if (c < commands.size() || q < panel.size() || !movers_done || r < releases.size()) {
         const auto at = [&](const std::vector<std::size_t>& v, std::size_t i) {
             if (i == v.size()) return std::string("done");
             const L2Action& a = l2[v[i]];
@@ -905,8 +968,14 @@ inline void check_feeds(const StreamerProgram& commands, const L2Program& l2) {
             (c == commands.size() ? std::string("its end")
                                   : "command " + std::to_string(c) + " (A " + commands[c].a.tile.to_string() + ", B " +
                                         commands[c].b.tile.to_string() + ")") +
+            (panel.empty() ? std::string("")
+                           : q == panel.size() ? std::string(", the panel unit at its end")
+                                               : ", the panel unit at command " + std::to_string(q) + " (" +
+                                                     to_string(panel[q].op) + " of " + panel[q].in.tile.to_string() + ")") +
             ", " + movers + ", the L2's Releases at " + at(releases, r));
     }
 }
+
+inline void check_feeds(const StreamerProgram& commands, const L2Program& l2) { check_feeds(commands, PanelProgram{}, l2); }
 
 }  // namespace sw::kpu::cycle

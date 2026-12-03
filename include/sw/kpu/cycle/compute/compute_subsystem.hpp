@@ -39,6 +39,7 @@
 
 #include <sw/kpu/cycle/compute/block_mover.hpp>
 #include <sw/kpu/cycle/compute/combiner.hpp>
+#include <sw/kpu/cycle/compute/panel_unit.hpp>
 #include <sw/kpu/cycle/compute/csp_compute_program.hpp>
 #include <sw/kpu/cycle/compute/l1_lanes.hpp>
 #include <sw/kpu/cycle/compute/l2.hpp>
@@ -81,6 +82,12 @@ struct ComputeOptions {
     double l2_ghz = 0.25;
     std::size_t streamer_link = 32;
     std::size_t result_link = 16;           // the Combiner -> L2 crossing's entries
+    // The panel unit's commands (docs/plans/lu-at-lca.md §3.4, step 5b): none, and no panel unit is built.
+    PanelProgram panel{};
+    std::uint32_t panel_lanes = 16;
+    std::uint32_t panel_fma_latency = 4;
+    std::uint32_t panel_div_latency = 12;
+    std::size_t panel_link = 16;            // its crossings' entries
     Tracer* tracer = nullptr;
 };
 
@@ -90,6 +97,7 @@ struct ComputeParts {
     Streamer* st = nullptr;
     PEArray* array = nullptr;
     Combiner* combiner = nullptr;
+    PanelUnit* panel = nullptr;             // when the options have panel commands
     // The BlockMover's L3 side, for its L3 to connect: its read requests, the beats back, its writes.
     Link<L3RowRead>* l3_reads = nullptr;
     Link<Beat>* l3_data = nullptr;
@@ -113,7 +121,12 @@ inline ComputeParts build_compute(Simulator& sim, Domain& kpu, Domain& l2d, Comp
     p.array = &sim.add<PEArray>("array", kpu, PEArray::Config{o.lanes, cols, 1, o.log});
     p.combiner = &sim.add<Combiner>("combiner", kpu, Combiner::Config{cols, o.fifo_depth ? o.fifo_depth : cols, o.l2.row_bytes},
                                     commands);
-    check_feeds(commands, program);
+    if (!o.panel.empty())
+        p.panel = &sim.add<PanelUnit>("panel", kpu,
+                                      PanelUnit::Config{o.panel_lanes, o.panel_fma_latency, o.panel_div_latency,
+                                                        o.l2.slots, o.l2.row_bytes},
+                                      o.panel, program);
+    check_feeds(commands, o.panel, program);
     BlockMover& bm = *p.bm;
     L2& l2 = *p.l2;
     Streamer& st = *p.st;
@@ -147,6 +160,19 @@ inline ComputeParts build_compute(Simulator& sim, Domain& kpu, Domain& l2d, Comp
     array.connect(a, b, c);
     combiner.connect(c, results);
     sim.add_invariant("l2 slot credits", [&bm, &st, &l2] { check_l2_slot_credits(bm, st, l2); });
+    if (PanelUnit* pu = p.panel) {
+        auto& pu_reads = sim.crossing<L2RowRead>("panel->l2 reads", *pu, l2, o.panel_link);
+        auto& pu_data = sim.crossing<L2RowData>("l2->panel", l2, *pu, o.panel_link);
+        auto& pu_ready = sim.crossing<SlotReady>("l2 panel tile-ready", l2, *pu, 4);
+        auto& pu_credits = sim.crossing<SlotCredit>("l2 panel credits", l2, *pu, o.l2.slots, 2, 2);
+        auto& pu_writes = sim.crossing<L2RowWrite>("panel->l2", *pu, l2, o.panel_link);
+        l2.connect_panel(pu_reads, pu_data, pu_ready, pu_credits, pu_writes);
+        pu->connect(pu_reads, pu_data, pu_ready, pu_credits, pu_writes);
+        sim.add_invariant("l2 panel credits", [&bm, &st, pu, &l2] {
+            check_l2_slot_credits(bm, *pu, l2);
+            check_l2_slot_credits(st, *pu, l2);
+        });
+    }
     return p;
 }
 
