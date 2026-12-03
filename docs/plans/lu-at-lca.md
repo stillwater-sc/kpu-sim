@@ -135,6 +135,13 @@ Each step is one PR, with its regression tests.
 2. **The MAC sign bit, and gemm_sub as init + subtract** (`pe_array.hpp`, `streamer.hpp`, `run_distributed.hpp`):
    - a gemm_sub runs at L-CA from the init stream;
    - L-B's gemm_sub is already c − l · u in this order.
+   - **Done:**
+     - The init stream is new hardware in the cycle core: an init register per PE, climbing north from the
+       south edge, and a latch.
+     - The Streamer reads c's rows first, then A's and B's after a lead of R clocks. R − 2 is the measured
+       minimum, and a test holds it.
+     - **An fp32 chain resumed from an L2 partial stays refused.** Resuming one in place needs the slot read as
+       the init and rewritten by the result, which no LU binding needs. It is a later step.
 3. **The pivot vector tile and the call with two results** (`distributed.hpp`, `distributed_text.hpp`,
    `distributed_behavioral.hpp`, `distributed_check.hpp`):
    - getrf writes `LU[k,k], P[k]`;
@@ -182,7 +189,7 @@ The user decided each question below:
 | Q1 | **(A) a panel unit beside the Combiner** runs getrf, trtri_l and trtri_u |
 | Q2 | **trsm as an inverse and a gemm**: a permuted feed, then `gemm(L⁻¹, ·)` or `gemm(·, U⁻¹)` on the array |
 | Q3 | **the pivot is its own tile**, getrf's second result; the format gains a call with two results |
-| Q4 | **gemm_sub from the init stream with a MAC sign bit** |
+| Q4 | **gemm_sub from the init stream with a MAC sign bit** (re-confirmed 2026-12-02, below) |
 | Q5 | **the fp32 MAC is fused**: c ← fma(±a, b, c), one rounding a product |
 
 **What Q5 asks of L-B.** L-B's fp32 kernels must compute exactly what the array does, or the per-tile check is
@@ -205,7 +212,12 @@ The questions as posed, with the recommendations the decisions followed:
 - **Q3. The pivot: its own tile, with a call that has two results (recommended), or a 17th row of the factored tile's slot?**
   - The row needs no format change, but every slot holding a factored tile grows, and every reader must know the row is not data.
 - **Q4. gemm_sub: the init stream with a MAC sign bit (recommended), or the Combiner's merge, extended to subtract and to fp32?**
-  - The init stream is implemented at L-CA and keeps C out of the result path.
+  - **Correction (2026-12-02):** this said the init stream was implemented at L-CA. The cycle core had none:
+    only the older flat-machine L-CA did.
+  - **The RTL** loads a bias or an existing C into the Combiner's slot and adds the array's sum there: a merge,
+    which in fp32 rounds the sum once more.
+  - **The user re-confirmed the init stream,** knowing that. Every product then fuses onto C however the
+    schedule groups calls. The RTL would gain the same path, since kpu-sim leads the RTL.
   - The merge reads C back through the Combiner's staging, one partial at a time.
 - **Q5. fp32 MAC: fused or unfused?**
   - Whichever the RTL builds; L-B's kernel must then match it.

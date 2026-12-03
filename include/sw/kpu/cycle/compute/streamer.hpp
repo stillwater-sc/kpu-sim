@@ -109,6 +109,12 @@ struct StreamerCommand {
     };
     std::optional<Vector> vector = std::nullopt;
     Operand halo2{};   // a box pass's halo after the centre, when it has both (lane C); else lanes 0
+    // (docs/plans/lu-at-lca.md, step 2) INIT: on a chain's first command, the tile its accumulators start
+    // from (lanes 0: none), h rows of w 32-bit words in an L2 slot: the Streamer reads its rows first and
+    // streams them into the array's south edge (pe_array.hpp), then A's and B's after a lead of R clocks, so
+    // every init lands before its reduction starts. NEGATE: the MAC's sign bit, each product subtracted.
+    Operand init{};
+    bool negate = false;
 };
 
 // One operand row, Streamer -> Combiner, through the L1 vector buffer: side A, B or C of its command.
@@ -137,6 +143,9 @@ public:
         // Added to the drain rule's countdown, for the tests of the north drain only: -1 lets
         // results leave 2R - 2 clocks apart, and the array must fault.
         std::int32_t drain_adjust = 0;
+        // Added to an init's lead (R clocks), for the tests of the init stream only: below -2 an init
+        // reaches PE(0, 0) after its reduction starts, and the array must fault.
+        std::int32_t init_lead_adjust = 0;
     };
     // A command's clocks: when it fired and when its last row loaded.
     struct Record {
@@ -189,6 +198,13 @@ public:
         vector_out_[0] = &a;
         vector_out_[1] = &b;
         vector_out_[2] = c;
+    }
+    // The array's south edge, one link a column: the accumulator inits' stream (step 2).
+    void connect_init(std::vector<Link<InitElement>*> init_out) {
+        if (init_out.size() != config_.b_lanes)
+            throw std::invalid_argument("cycle::Streamer " + name() + ": " + std::to_string(init_out.size()) +
+                                        " init links, for " + std::to_string(config_.b_lanes) + " columns");
+        init_out_ = std::move(init_out);
     }
     // The Combiner's tokens: a merge's partial is staged, so the merging command may fire (#618).
     void connect_merge_staged(Link<SlotCredit>& staged) { merge_staged_ = &staged; }
@@ -258,6 +274,23 @@ public:
                 moved = true;
                 continue;
             }
+            if (w.side == 'I') {   // an init row: word j into column j's south link, at once
+                for (std::uint32_t j = 0; j < c.b.lanes; ++j) {
+                    std::uint32_t v = 0;
+                    for (std::uint32_t i = 0; i < 4; ++i) v |= std::uint32_t((*w.bytes)[std::size_t(j) * 4 + i]) << (8 * i);
+                    if (!init_out_[j]->can_push(now))
+                        throw L1Fault(where(now) + ": column " + std::to_string(j) + "'s init link did not take row " +
+                                      std::to_string(w.lane) + " of command " + std::to_string(w.command) + "'s init");
+                    init_out_[j]->push(now, InitElement{++id_, j, w.lane, w.command, v});
+                }
+                if (--loads_left_[w.command] == 0) {
+                    records_[w.command].completed = now;
+                    counters().complete();
+                }
+                awaited_.pop_front();
+                moved = true;
+                continue;
+            }
             std::vector<std::uint32_t> block(c.k);
             for (std::uint32_t k = 0; k < c.k; ++k) {
                 std::uint32_t v = 0;
@@ -265,7 +298,8 @@ public:
                     v |= std::uint32_t((*w.bytes)[std::size_t(k) * config_.element_bytes + i]) << (8 * i);
                 block[k] = v;
             }
-            (w.side == 'A' ? a_ : b_).load(now, w.lane, std::move(block), w.command, c.first, c.last);
+            (w.side == 'A' ? a_ : b_).load(now, w.lane, std::move(block), w.command, c.first, c.last,
+                                           c.init.lanes > 0, c.negate);
             if (--loads_left_[w.command] == 0) {
                 records_[w.command].completed = now;   // `completed`: the last read has landed
                 counters().complete();
@@ -296,7 +330,8 @@ public:
             const StreamerCommand& c = program_[head_];
             const bool interval = !last_ || std::int64_t(now) >= std::int64_t(last_->accepted) + last_->interval +
                                                                      config_.interval_adjust;
-            const bool tiles = holds(c.a) && (c.b.lanes == 0 || holds(c.b)) && (c.halo2.lanes == 0 || holds(c.halo2));
+            const bool tiles = holds(c.a) && (c.b.lanes == 0 || holds(c.b)) && (c.halo2.lanes == 0 || holds(c.halo2)) &&
+                               (c.init.lanes == 0 || holds(c.init));
             // A merge fires on its partial's staged token (combiner.hpp), so its results never wait.
             const bool slot = !c.result || (c.result->merge ? staged_[c.result->slot] > 0 : held_[c.result->slot]);
             const bool drain = c.vector || !c.last || std::int64_t(c.k) >= drain_left(now);
@@ -472,6 +507,18 @@ private:
             operand(c.a, config_.a_lanes, "A");
             operand(c.b, config_.b_lanes, "B");
             if (c.a.slot == c.b.slot) throw std::invalid_argument(at + ": A and B in one slot");
+            if (c.init.lanes > 0) {   // its accumulators' init: C's rows, a 32-bit word a column
+                operand(c.init, config_.a_lanes, "the init's");
+                if (!c.first) throw std::invalid_argument(at + ": an init on a command that does not open its chain");
+                if (c.init.lanes != c.a.lanes)
+                    throw std::invalid_argument(at + ": an init of " + std::to_string(c.init.lanes) + " rows for " +
+                                                std::to_string(c.a.lanes) + " result rows");
+                if (std::uint64_t(c.b.lanes) * 4 > config_.row_bytes)
+                    throw std::invalid_argument(at + ": an init row of " + std::to_string(c.b.lanes) + " words, past the L2's " +
+                                                std::to_string(config_.row_bytes) + "-byte row");
+                if (c.init.slot == c.a.slot || c.init.slot == c.b.slot || (c.result && c.init.slot == c.result->slot))
+                    throw std::invalid_argument(at + ": the init in an operand's or the result's slot");
+            }
             if (c.k == 0 || c.k > kb)
                 throw std::invalid_argument(at + ": K = " + std::to_string(c.k) + ", a row holds 1 to " + std::to_string(kb) +
                                             " elements");
@@ -499,9 +546,21 @@ private:
         const std::uint32_t n = static_cast<std::uint32_t>(head_);
         const std::uint32_t reads = std::max(c.a.lanes, c.b.lanes);
         std::vector<Pending> due;
+        // An init's rows read first, one a clock; A's and B's then wait a lead of R clocks. Init row i loads
+        // at now + 1 + i + D, enters the array's south row a clock later and climbs R - 1 - i rows: it is at
+        // PE(i, j) by now + D + R + 1. A's element 0 reaches PE(i, j) at now + lead + D + 3 + i + j, so a lead
+        // of R - 2 or more lands every init first, and R also keeps the init's reads clear of A's and B's
+        // (two a clock, the read link's most), since an init has at most R rows.
+        const std::uint32_t lead =
+            c.init.lanes > 0 ? static_cast<std::uint32_t>(std::max<std::int64_t>(0, std::int64_t(config_.a_lanes) + config_.init_lead_adjust))
+                             : 0;
+        for (std::uint32_t m = 0; m < c.init.lanes; ++m)
+            due.push_back({now + 1 + m, 'I', m, n, c.init.slot, c.init.row + m, c.init.tile, m == 0, m + 1 == c.init.lanes});
         for (std::uint32_t m = 0; m < reads; ++m) {
-            if (m < c.a.lanes) due.push_back({now + 1 + m, 'A', m, n, c.a.slot, c.a.row + m, c.a.tile, m == 0, m + 1 == c.a.lanes});
-            if (m < c.b.lanes) due.push_back({now + 1 + m, 'B', m, n, c.b.slot, c.b.row + m, c.b.tile, m == 0, m + 1 == c.b.lanes});
+            if (m < c.a.lanes)
+                due.push_back({now + 1 + lead + m, 'A', m, n, c.a.slot, c.a.row + m, c.a.tile, m == 0, m + 1 == c.a.lanes});
+            if (m < c.b.lanes)
+                due.push_back({now + 1 + lead + m, 'B', m, n, c.b.slot, c.b.row + m, c.b.tile, m == 0, m + 1 == c.b.lanes});
         }
         // A box pass's second halo (lane C) reads after A's and B's: two reads a clock, as any command's,
         // since the Streamer reads on its schedule and its read link cannot take a third.
@@ -514,12 +573,14 @@ private:
                                        [](Cycle at, const Pending& q) { return at < q.at; });
             pending_.insert(it, p);
         }
-        for (const StreamerCommand::Operand* o : {&c.a, &c.b, &c.halo2})
+        for (const StreamerCommand::Operand* o : {&c.a, &c.b, &c.halo2, &c.init})
             if (o->lanes > 0 && --tokens_[o->slot]->feeds == 0) tokens_[o->slot].reset();   // the residency's last Feed
-        loads_left_[n] = c.a.lanes + c.b.lanes + c.halo2.lanes;
+        loads_left_[n] = c.a.lanes + c.b.lanes + c.halo2.lanes + c.init.lanes;
         records_[n].accepted = now;
-        last_ = Last{now, std::int64_t(std::max({c.k, c.a.lanes, c.b.lanes, reads + c.halo2.lanes}))};
-        if (c.last && !c.vector) drain_ = Drain{now, std::int64_t(c.k) + 2 * std::int64_t(config_.a_lanes) - 2 + config_.drain_adjust};
+        // The lead shifts the whole command: its interval, and the drain rule's countdown, start that much later.
+        last_ = Last{now, std::int64_t(lead) + std::int64_t(std::max({c.k, c.a.lanes, c.b.lanes, reads + c.halo2.lanes}))};
+        if (c.last && !c.vector)
+            drain_ = Drain{now + lead, std::int64_t(c.k) + 2 * std::int64_t(config_.a_lanes) - 2 + config_.drain_adjust};
         if (c.vector) {
             reserved_[0] += c.a.lanes;
             reserved_[1] += c.b.lanes;
@@ -596,6 +657,7 @@ private:
     std::uint32_t reserved_[3] = {0, 0, 0};                         // rows fired for, not yet loaded into it
     std::map<std::uint32_t, std::uint32_t> staged_;  // by slot: merges' partials staged, not yet fired
     std::vector<Link<L1Element>*> a_out_, b_out_;
+    std::vector<Link<InitElement>*> init_out_;   // the array's south edge (step 2)
 };
 
 // A Streamer program and the L2's agree, and together they can run to the end (CodeRabbit, #593):
@@ -623,6 +685,7 @@ inline void check_feeds(const StreamerProgram& commands, const L2Program& l2) {
         reads[c.a.slot].push_back({c.a.tile.to_string(), c.a.lanes});
         if (c.b.lanes > 0) reads[c.b.slot].push_back({c.b.tile.to_string(), c.b.lanes});   // a sum has no B
         if (c.halo2.lanes > 0) reads[c.halo2.slot].push_back({c.halo2.tile.to_string(), c.halo2.lanes});
+        if (c.init.lanes > 0) reads[c.init.slot].push_back({c.init.tile.to_string(), c.init.lanes});
     }
     std::map<std::uint32_t, bool> slots;
     for (const auto& [s, v] : feeds) slots[s] = true;
@@ -775,7 +838,9 @@ inline void check_feeds(const StreamerProgram& commands, const L2Program& l2) {
                 const auto it = live.find(o.slot);
                 return it != live.end() && it->second.tile == o.tile && it->second.feeds > 0;
             };
-            if (!ready(k.a) || (k.b.lanes > 0 && !ready(k.b)) || (k.halo2.lanes > 0 && !ready(k.halo2))) break;
+            if (!ready(k.a) || (k.b.lanes > 0 && !ready(k.b)) || (k.halo2.lanes > 0 && !ready(k.halo2)) ||
+                (k.init.lanes > 0 && !ready(k.init)))
+                break;
             if (k.result && !k.result->merge && owner(k.result->slot) != kStreamer) break;   // its result slot's credit
             // A merge fires only once its partial is staged (combiner.hpp): the slot holds the residency the
             // merge follows, every consumer of it done. Checked before the command takes its operands.
@@ -786,7 +851,7 @@ inline void check_feeds(const StreamerProgram& commands, const L2Program& l2) {
                     (follows != merge_follows.end() && it->second.producer != follows->second))
                     break;
             }
-            for (const StreamerCommand::Operand* o : {&k.a, &k.b, &k.halo2}) {
+            for (const StreamerCommand::Operand* o : {&k.a, &k.b, &k.halo2, &k.init}) {
                 if (o->lanes == 0) continue;
                 --live[o->slot].feeds;
                 --live[o->slot].consumers;
