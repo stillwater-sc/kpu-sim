@@ -1,7 +1,8 @@
 # LU at L-CA: Mapping getrf, trsm, laswp and the Trailing Update onto the Compute Tile
 
 **Date:** 2026-12-02
-**Status:** Design approved (2026-12-02, the decisions in §7). Implementation starts with step 1.
+**Status:** Design approved (2026-12-02, the decisions in §7). Steps 1–4 done. Step 5's design (§3.4)
+approved 2026-12-03, with Q8–Q10 decided (§7.1).
 
 ## 1. Problem Statement
 
@@ -103,18 +104,137 @@ Today the mesh L-B carries the pivot in the factored tile's payload (#738). Hard
 
 ### 3.4 The panel unit
 
-A small fp32 vector datapath beside the Combiner, T lanes wide:
-- **Its ports:** one L2 read and one write, served after the Streamer's (#741) and the Combiner's.
-- **Its work:** a tile at a time, one diagonal tile's getrf and trtri per step.
-- **Its timing is its datapath's,** not a constant. For getrf, each of the T pivot columns takes:
-  - a max-reduction over the column, log₂ T stages;
-  - a row swap, one row;
-  - a scale, one row;
-  - a rank-1 update, T − d rows, one vector operation each.
+(Design approved 2026-12-03, with the user's Q8–Q10 in §7.1.)
 
-  That is about T² + T log₂ T operations, roughly 350 clocks at T = 16. trtri is about T²/2 each way.
+A small fp32 datapath beside the Combiner, in the KPU's clock domain. It runs the diagonal tile's three calls,
+one tile at a time: getrf, trtri_l and trtri_u.
 
-  These are the plan's estimates; the model's clocks are what it measures.
+```
+             L2 (250 MHz)                                     panel unit (KPU clock)
+   ┌──────────────────────────┐   read port (waits;   ┌──────────────────────────────────────────────┐
+   │ readers: Streamer first, │   rotates with the    │  command queue (program order, like the     │
+   │ then the ones that wait ─┼── Writebacks and ───► │  Streamer's): getrf | trtri_l | trtri_u      │
+   │                          │   the merges' reads)  │                                              │
+   │ writers: Combiner first, │                       │  tile register file: T x T fp32, a row or a  │
+   │ then the ones that wait ◄┼── write port (waits; ─│  column per port per clock (2R, 2W)          │
+   │                          │   rotates with the    │      │                    ▲                  │
+   └──────────────────────────┘   BlockMover ports)   │      ▼                    │                  │
+          ▲  tile-ready tokens ───────────────────►   │  T lanes: an FMA and a divider each,         │
+          │  slot credits (its Results) ◄─────────    │  pipelined   +  a compare tree, log2 T deep  │
+                                                      └──────────────────────────────────────────────┘
+```
+
+**Its ports.** One L2 read port and one write port, both of the kind that can wait:
+- **Reads:** after the Streamer's (#741), taking turns with the BlockMovers' Writebacks and the Combiner's reads
+  of its partials.
+- **Writes:** after the Combiner's, taking turns with the BlockMover ports in the concurrency manager.
+- **It never faults at a port.** It holds a whole tile in its register file, so a late row only delays it.
+  The Streamer and the Combiner keep their fixed depths, and a Streamer row is never delayed past its read delay
+  (§6).
+
+**Its program.** A queue of commands, in the program's order, as the Streamer has:
+
+```cpp
+struct PanelCommand {
+    enum class Op : std::uint8_t { Getrf, TrtriL, TrtriU } op = Op::Getrf;
+    StreamerCommand::Operand in;                    // the tile it reads: slot, tile, T rows
+    StreamerCommand::Result out;                    // the factors, or the inverse: slot, tile
+    std::optional<StreamerCommand::Result> pivot;   // getrf's second result: T rows of one int32
+};
+```
+
+- **A command fires** when it holds its operand's tile-ready token, and the credit of each slot it writes. It is
+  those slots' producer, as the Streamer is for the Combiner's results: a slot's credit returns to its next
+  producer, whichever unit that is (l2_program.hpp).
+- **Its results go through the call's channel,** `cf[n] -> l2[n]`, as every call's do (Q8). L-CA sends a call to
+  the panel unit by its op.
+- **The L2 program** gains no new kinds. A Feed and a Result each gain a field naming their unit, Streamer or
+  panel. A panel Feed is a consumer of its tile and counts toward its Release, as any Feed does.
+- **One command at a time.** It loads its tile (T reads), computes, then writes its results. The panel unit does
+  not overlap commands. That could be added later, if measured on the critical path.
+
+**It reads every operand from L2.** trtri_l and trtri_u read `LU[k,k]` again, though getrf has just written it.
+Reuse must be stated in the program (memory: reuse is deliberate):
+
+```
+// WRONG: the panel unit keeps getrf's factors in its register file for the trtri that follows.
+//        L-B never sees that reuse, and the slot's reads no longer match the program's.
+// CORRECT: each command reads its operand from its L2 slot, as the call names it.
+call getrf(A[0,0] at l2[0]:0) to LU[0,0] at l2[0]:2 reads 3, P[0] at l2[0]:3 reads 1 via cc0;
+call trtri_l(LU[0,0] at l2[0]:2) to Li[0] at l2[0]:4 reads 1 via cc0;
+call trtri_u(LU[0,0] at l2[0]:2) to Ui[0] at l2[0]:5 reads 1 via cc0;
+```
+
+**Its register file** is T × T fp32 words, T = `lanes` (16 by default): 1 KiB at 16. A larger diagonal tile is
+refused before the run. Each of its two read ports and two write ports reads or writes a row or a column a clock.
+
+**Its datapath is the algorithm.** The panel unit computes on its register file, micro-op by micro-op. It does not
+call L-B's kernel and add a delay: the step's tests compare the two, and a shared function would make that test
+vacuous. The algorithms below are defined once, and L-B's kernels are written to them (step 5a).
+
+- **getrf, column d** (m = T − 1 − d rows below the diagonal), as L-B's kernel does it:
+  1. **The pivot search** over column d, rows d … T − 1, on the compare tree. The result must be L-B's scan
+     exactly: the largest |a|, the lowest row on a tie. A NaN is never chosen, except in row d, where it is kept.
+     A tree whose comparator only asks "is the right larger?" gets the NaN case wrong:
+
+     ```
+     // rows d..d+3 = 1, 2, NaN, 5.   L-B's scan: row d+3.
+     // WRONG tree: (d,d+1) -> d+1; (d+2,d+3) -> d+2, since 5 > NaN is false; then NaN wins: row d+1.
+     // CORRECT: a NaN below row d compares as smaller than every number; in row d it wins.
+     ```
+  2. **The swap** of rows d and the pivot's, if they differ: one clock. The pivot tile's entry d is recorded.
+  3. **The multipliers:** a zero pivot skips 3 and 4, as L-B does. Otherwise, each a(r, d) for r > d is divided
+     by the pivot, one vector divide on column d. It is a true divide, as L-B's is (Q10).
+  4. **The rank-1 update:** each row r > d, columns d + 1 … T − 1, gets a ← fma(−f_r, u, a): one row a clock
+     (Q9).
+- **trtri_l** (X = L⁻¹, L unit lower, read below the diagonal only). Row by row, a = 0 … T − 1: x ← e_a, then
+  x ← fma(−L[a,b], X[b], x) for b = 0 … a − 1, on every lane. The b order is oldest row first, so rows interleave
+  in the FMA pipeline.
+- **trtri_u** (Y = U⁻¹, U upper, the diagonal included). Row by row, a = T − 1 … 0: x ← e_a, then
+  x ← fma(−U[a,b], Y[b], x) for b = T − 1 … a + 1, then Y[a] ← x / U[a,a], on every lane. The b order is again
+  oldest row first. A zero on U's diagonal gives IEEE infinities and NaNs, the same at both levels: both are
+  simulated on the same host.
+- **Every lane computes.** A lane whose result is structurally zero still runs its operations, at both levels.
+  So the bits agree, the sign of a zero and a NaN's spread included.
+
+**Its timing is its datapath's, as state.** The panel unit issues micro-ops clock by clock: a micro-op issues when
+its unit is free and its operands' rows or columns are written (a scoreboard). The clocks come from that, not
+from a formula:
+
+```cpp
+// WRONG: a constant, or a formula, for the call's clocks (the replay's 160).
+done = start + T * T + T * log2(T);
+// CORRECT: issue micro-ops against the units and a scoreboard; the call ends when its last write leaves.
+struct Config {
+    std::uint32_t lanes = 16;          // T: the largest diagonal tile
+    std::uint32_t fma_latency = 4;     // KPU clocks, pipelined: one issue a clock
+    std::uint32_t div_latency = 12;    // KPU clocks, pipelined
+    std::uint32_t row_bytes = 256;     // the L2's row
+};
+```
+
+The latencies are assumptions, set by the deck, until the RTL sets them. With these, the estimates at T = 16
+(not a model's measurement) are:
+
+| | compute | dominated by |
+|---|---|---|
+| getrf | about 440 clocks | 16 divides of 12 clocks; the updates' 120 rows |
+| trtri_l | about 140 | 120 FMAs, rows interleaved |
+| trtri_u | about 280 | each row's divide and FMA latency, in series |
+
+Each call also loads 16 rows and writes 16 (getrf writes 32: its pivot is 16 rows of one word, its tile's layout,
+so its drain is an ordinary Writeback).
+
+**What it does to the critical path.** With trsm as an inverse and a gemm (Q2), all three calls are on every
+step's chain: getrf, then trtri_l and trtri_u, then the panels' gemms, then the next diagonal tile's gemm_sub.
+The estimates put the step's panel work near 900 clocks, against the replay's 160 for getrf. Step 7 measures it,
+and 06 is updated. Ways to cut it, each measured first and none in this plan:
+- trtri_l and trtri_u interleaved on the unit: they are independent, so one fills the other's divide bubbles;
+- a second panel unit;
+- the next column's pivot search starting as the update produces that column (look-ahead within getrf).
+
+**The number system is fp32.** L-B's LU kernels are fp32, and so is the panel unit. Another number system is
+refused before the run, as L-B refuses it.
 
 ### 3.5 fp32 on the array
 
@@ -187,12 +307,24 @@ Each step is one PR, with its regression tests.
        feed of a B operand is refused.
      - **Measured:** a permuted 16 x 16 fp32 feed from DRAM, drained and stored, matches L-B at L-CA. The
        LU bindings still stop at getrf, the panel unit's (step 5).
-5. **The panel unit** (new `include/sw/kpu/cycle/compute/panel_unit.hpp`, `l3_node.hpp`):
-   - getrf, trtri_l and trtri_u, on L2's ports;
-   - its clocks measured, not assumed.
-6. **trtri at L-B, and the binder's new form** (`distributed_behavioral.hpp`, `tile_kernels.hpp`,
-   `bind/bind_lu.py`):
-   - trsm becomes laswp + gemm with an inverse, as §3.2 shows.
+5. **The panel unit** (§3.4), in three PRs:
+   - **5a. L-B's kernels, written to §3.4's algorithms** (`tile_kernels.hpp`):
+     - getrf's update by `std::fma` (Q9);
+     - `kernel_trtri_lower` and `kernel_trtri_upper`, new, with tests against a solve.
+     - The flat machine's LU changes its last bits with getrf. Its tests and goldens are re-derived, as step 1's
+       were.
+   - **5b. The panel unit** (new `include/sw/kpu/cycle/compute/panel_unit.hpp`, `l2.hpp`'s two ports,
+     `l2_program.hpp`'s unit field):
+     - tested in the single-tile rig: each call on random, tied, NaN and singular tiles, bit for bit with 5a's
+       kernels;
+     - its clocks per call recorded, and the ports' turns tested against a Streamer at its read delay.
+   - **5c. The node and the runner** (`l3_node.hpp`, `run_distributed.hpp`):
+     - a node with panel commands builds the unit;
+     - `unsupported()` accepts getrf with its two results, and trtri_l and trtri_u;
+     - a getrf, its drains and its pivot's permuted feeds run at L-CA, bit for bit with L-B.
+6. **trtri at L-B, and the binder's new form** (`distributed_behavioral.hpp`, `bind/bind_lu.py`):
+   - L-B's calls trtri_l and trtri_u, on 5a's kernels;
+   - trsm becomes a permuted feed and a gemm with an inverse, as §3.2 shows.
 7. **LU at L-CA** (`run_distributed.hpp`'s plan):
    - every call accepted;
    - every binding that fits 06 §6.6's grid runs, every tile checked against L-B;
@@ -203,7 +335,11 @@ Each step is one PR, with its regression tests.
 - **Steps 1–2:** an fp32 P1 binding and a gemm_sub, each at L-CA, every tile bit for bit with L-B. Test: `test_cycle_run_distributed`.
 - **Step 3:** the format round-trips a two-result call. D4 counts the pivot tile's reads, and L-B passes every binding rebound with `P[k]` (127 of 06 §6.6's grid).
 - **Step 4:** a permuted feed lands each row where the pivot says, at L-B and L-CA alike.
-- **Step 5:** the panel unit's getrf and trtri equal L-B's kernels bit for bit on random and singular tiles, and its clocks are measured per call.
+- **Step 5:**
+  - the panel unit's getrf, trtri_l and trtri_u equal L-B's kernels bit for bit, on random tiles, tiles with tied
+    and NaN pivots, and singular tiles;
+  - its clocks are recorded per call, and compared with §3.4's estimates;
+  - with the panel unit reading and writing, a Streamer at its measured read delay never faults.
 - **Step 7:**
   - `kpu-run --program <lu binding> --deploy <deck>` completes, with "every tile the machine left in L3, L2 and DRAM matches L-B's", for every binding that fits 06 §6.6's grid;
   - `check_run_dir.py` passes every run directory;
@@ -216,6 +352,8 @@ Each step is one PR, with its regression tests.
 - **Transforms belong to the BlockMover's write into L2** (memory-hierarchy roles): the permutation is one, as transpose is.
 - **Everything streams from the edges:** gemm_sub's C enters the fabric as the init stream, not by a write into the array.
 - **The Streamer's reads come first at L2 (#741):** the panel unit's ports never delay a Streamer row past its read delay.
+- **The panel unit waits; it never faults at L2.** It holds its whole tile, so its ports are the kind that wait.
+- **Reuse is stated:** each panel command reads its operand from L2, as the program names it.
 - **Number systems come from the registry:** the array's fp32 is the deck's, not hard-coded.
 
 ## 7. Decisions (2026-12-02), and the questions they answered
@@ -231,6 +369,9 @@ The user decided each question below:
 | Q5 | **the fp32 MAC is fused**: c ← fma(±a, b, c), one rounding a product |
 | Q6 | (2026-12-03, step 4) **a permuted feed renames its result with `as`**: `feed A1[2,0] from l3[0]:1 to l2[0]:2 permute P[2] from l3[0]:7 as LU[2,0] ...` |
 | Q7 | (2026-12-03, step 4) **a call names the tile each operand must hold**: `call trsm_ll(LU[0,0] at l2[0]:4, S[0,2] at l2[0]:1) ...` |
+| Q8 | (2026-12-03, step 5) **the panel unit writes through the call's channel, `cf[n]`** |
+| Q9 | (2026-12-03, step 5) **getrf's rank-1 update is fused**: a ← fma(−f, u, a) |
+| Q10 | (2026-12-03, step 5) **getrf's multipliers are a divide**, f = a / p, and so is trtri_u's diagonal |
 
 **Why Q7.** With laswp a permuted feed, a laswp-only L tile passes through `bm.x`'s L2 slots on its way to `bm.c`'s
 drain, the slots where calls read their x operands. A call that reads by its slot alone could take it, and D4's
@@ -269,3 +410,31 @@ The questions as posed, with the recommendations the decisions followed:
 - **Q5. fp32 MAC: fused or unfused?**
   - Whichever the RTL builds; L-B's kernel must then match it.
   - Today L-B computes `acc += a * b` in float, and a compiler may contract it to an FMA unless told not to. The kernels need `-ffp-contract` pinned either way.
+
+### 7.1 The panel unit's questions (2026-12-03, step 5)
+
+The user decided each as recommended: Q8 (A), Q9 fused, Q10 a divide.
+
+- **Q8. Through which channel does the panel unit write?**
+  - **(A) The call's channel, `cf[n]`** (recommended). The format, D4 and the binder are unchanged, and L-CA sends
+    a call to its unit by its op. A slot of the channel may be written by either unit in turn; its credit returns
+    to its next producer, as a slot shared by a Move and a Result already does.
+  - (B) A channel of its own, `pu[n] -> l2[n]`. The hardware's two writers are explicit in the program. But the
+    panel calls' slots split from the gemms', and when the binder last split slots between readers (Q7), the fit
+    fell from 127 to 64.
+- **Q9. getrf's rank-1 update: fused?**
+  - **Fused, a ← fma(−f, u, a)** (recommended). It is Q5's choice on the array, and one rounding a product.
+    L-B's getrf kernel moves to `std::fma`, and the flat machine's LU changes its last bits, as step 1's gemm_sub
+    did.
+  - Unfused, a ← a − (f · u), two roundings, written so that no compiler contracts it.
+  - **Either way, the kernel must change.** Today it is `a -= f * u`. Whether a compiler contracts that to an FMA
+    depends on the compiler and the target, and the Release build targets `-march=native`. So the flat LU's bits
+    can differ from one build to another now.
+- **Q10. getrf's multipliers: a divide, or a reciprocal and a multiply?**
+  - **A divide, f = a / p** (recommended). It is L-B's kernel today, and correctly rounded. A tiny pivot cannot
+    overflow its reciprocal. It costs a divider per lane, and a divide's latency per column (the largest term in
+    §3.4's getrf estimate).
+  - A reciprocal, then multiplies: one divider, and LAPACK's dgetf2 does the same (with a divide when the pivot is
+    below its safe minimum). Each multiplier rounds twice, the flat LU changes its bits again, and the
+    safe-minimum fallback brings the divide back for those pivots.
+  - trtri_u's diagonal follows the same choice.
