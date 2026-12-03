@@ -111,6 +111,8 @@ def action(line, n):
         return dict(kind="load", tile=tile(m, 1), to=slot(m, 4), reads=int(m.group(7)), line=n)
     if m := re.match(rf"(push|feed|drain) {TILE} from {SLOT} to {SLOT}(?: permute {TILE} from {SLOT} as {TILE})? "
                      rf"reads (\d+) via (\S+);", line):
+        if m.group(11) and m.group(1) != "feed":     # as the format: only a feed permutes
+            raise SystemExit(f"replay: line {n}: only a feed permutes, not a {m.group(1)}")
         perm = dict(perm=tile(m, 11), perm_frm=slot(m, 14), as_=tile(m, 17)) if m.group(11) else {}
         return dict(kind="move", verb=m.group(1), tile=tile(m, 2), frm=slot(m, 5), to=slot(m, 8),
                     reads=int(m.group(20)), line=n, **perm)
