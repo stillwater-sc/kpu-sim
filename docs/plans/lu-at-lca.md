@@ -164,6 +164,18 @@ Each step is one PR, with its regression tests.
 4. **The permuted feed** (`block_mover.hpp`, L-B's feed, the format's `permute P[k]`):
    - laswp becomes a feed;
    - trsm_ll becomes a permuted feed and a gemm.
+   - **4a done** (format, L-B, D4, binder, replay; the user's Q6 and Q7):
+     - `feed X from l3[t]:a to l2[t]:b permute P[k] from l3[t]:p as Y reads n via ch`. The pivot is read by
+       name from the feeding node's own L3, and the result, new values, takes the new name `Y`.
+     - At L-B the words move whole, in getrf's order of swaps, so a tile of any number system permutes alike.
+     - **laswp is a feed:** a laswp-only L tile is fed permuted as `LU[k,g]`, then drained. The binder emits no
+       laswp call; L-B still runs one, for hand-written programs.
+     - **trsm_ll is a permuted feed and a solve:** the feed writes `S[k,j]` (a temp tensor), and
+       `trsm_ll(d, x)` solves without swapping. It becomes a gemm with the inverse in step 6.
+     - **`P[k]` stays in L3.** The feeds read it there, so it no longer takes an L2 slot.
+     - **The bindings:** 127 fit 06 §6.6's grid, as before. Every one passes D0–D5, D6 bit for bit, and
+       replay.py. A step makes 6 fewer calls on the 4 x 4 tile test (30, not 36).
+     - **L-CA refuses a permuted feed** until 4b gives the BlockMover its permuted write.
 5. **The panel unit** (new `include/sw/kpu/cycle/compute/panel_unit.hpp`, `l3_node.hpp`):
    - getrf, trtri_l and trtri_u, on L2's ports;
    - its clocks measured, not assumed.

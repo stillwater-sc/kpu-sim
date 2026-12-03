@@ -109,9 +109,13 @@ def call_args(text, n):
 def action(line, n):
     if m := re.match(rf"load {TILE} to {SLOT} reads (\d+) via (\S+);", line):
         return dict(kind="load", tile=tile(m, 1), to=slot(m, 4), reads=int(m.group(7)), line=n)
-    if m := re.match(rf"(push|feed|drain) {TILE} from {SLOT} to {SLOT} reads (\d+) via (\S+);", line):
+    if m := re.match(rf"(push|feed|drain) {TILE} from {SLOT} to {SLOT}(?: permute {TILE} from {SLOT} as {TILE})? "
+                     rf"reads (\d+) via (\S+);", line):
+        if m.group(11) and m.group(1) != "feed":     # as the format: only a feed permutes
+            raise SystemExit(f"replay: line {n}: only a feed permutes, not a {m.group(1)}")
+        perm = dict(perm=tile(m, 11), perm_frm=slot(m, 14), as_=tile(m, 17)) if m.group(11) else {}
         return dict(kind="move", verb=m.group(1), tile=tile(m, 2), frm=slot(m, 5), to=slot(m, 8),
-                    reads=int(m.group(11)), line=n)
+                    reads=int(m.group(20)), line=n, **perm)
     if m := re.match(rf"push {TILE} from {SLOT} to dma\[\d+, \d+\] via (\S+);", line):
         return dict(kind="push_dma", tile=tile(m, 1), frm=slot(m, 4), ch=m.group(7), line=n)
     if m := re.match(rf"store {TILE} via (\S+);", line):
@@ -152,8 +156,9 @@ def k_getrf(x):
 
 
 def swap_rows(piv, v):
-    if piv.v.size != v.shape[0]:         # as L-B: a pivot is as tall as the tile it permutes
-        raise SystemExit(f"replay: a pivot of {piv.v.size} entries, for a tile of {v.shape[0]} rows")
+    if piv.v.shape != (v.shape[0], 1):   # as L-B: a pivot is a vector tile, as tall as the tile it permutes
+        raise SystemExit(f"replay: a pivot of shape {piv.v.shape[0]}x{piv.v.shape[1] if piv.v.ndim > 1 else 1}, "
+                         f"for a tile of {v.shape[0]} rows: a pivot is {v.shape[0]}x1")
     v = v.copy()
     for d, p in enumerate(int(x) for x in piv.v.ravel()):
         if not d <= p < v.shape[0]:      # as L-B: a getrf pivot names a row at or below its own, in the tile
@@ -167,9 +172,9 @@ def k_laswp(p, x):
     return Tile(swap_rows(p, x.v))
 
 
-def k_trsm_ll(d, p, x):
+def k_trsm_ll(d, x):                     # x arrives swapped, by a permuted feed
     L = np.tril(d.v, -1) + np.eye(d.v.shape[0])
-    return Tile(np.linalg.solve(L, swap_rows(p, x.v)))
+    return Tile(np.linalg.solve(L, x.v))
 
 
 def k_trsm_ur(d, x):
@@ -193,7 +198,7 @@ KERNELS = {"getrf": k_getrf, "laswp": k_laswp, "trsm_ll": k_trsm_ll, "trsm_ur": 
            "gemm": k_gemm, "add": k_add}
 COST_KEY = {"getrf": "getrf", "laswp": "laswp", "trsm_ll": "trsm", "trsm_ur": "trsm", "gemm_sub": "gemm_sub",
             "gemm": "gemm", "add": "add"}
-PIVOT_ARG = {"laswp": 0, "trsm_ll": 1}   # which operand is the pivot tile
+PIVOT_ARG = {"laswp": 0}                 # which operand is the pivot tile
 ELEM = {"int8": 1, "int32": 4, "fp32": 4, "fp16": 2, "bf16": 2}
 
 
@@ -219,6 +224,11 @@ class Replay:
         self.pc = [0] * len(procs)
         self.ptime = [Z] * len(procs)
         self.log = []                                # (proc, action, start, end, predecessor index, why)
+
+    def tile_shape(self, tl):
+        """A tile's declared rows and columns (the last tile of an operand may be partial)."""
+        t = self.tensors[tl[0]]
+        return (min(t["tr"], t["rows"] - tl[1] * t["tr"]), min(t["tc"], t["cols"] - tl[2] * t["tc"]))
 
     def move_cycles(self, tname):
         t = self.tensors[tname]
@@ -266,12 +276,28 @@ class Replay:
         elif k == "move":
             if not self.holds(a["frm"], a["tile"]) or a["to"] in self.slots:
                 return False
+            if "perm" in a and not self.holds(a["perm_frm"], a["perm"]):
+                return False
             src = self.slots[a["frm"]]
             waits += [src["ready"], self.free_t[a["to"]]]
+            val = src["val"]
+            if "perm" in a:                          # a permuted feed: laswp on the BlockMover's write
+                pv = self.slots[a["perm_frm"]]
+                if self.tensors[a["perm"][0]]["type"] != "int32":
+                    raise SystemExit(f"replay: line {a['line']}: the feed's pivot {a['perm'][0]} is not int32")
+                src_t, as_t = a["tile"], a["as_"]   # as L-B: the renamed tile is the source's shape and number system
+                if (self.tile_shape(as_t) != self.tile_shape(src_t)
+                        or self.tensors[as_t[0]]["type"] != self.tensors[src_t[0]]["type"]):
+                    raise SystemExit(f"replay: line {a['line']}: a permuted feed writes {as_t[0]}[{as_t[1]},{as_t[2]}] with "
+                                     f"{src_t[0]}[{src_t[1]},{src_t[2]}]'s shape and number system")
+                waits.append(pv["ready"])
+                val = Tile(swap_rows(pv["val"], val.v))
             start = max(w[0] for w in waits)
             end = start + self.move_cycles(a["tile"][0])
             self.take(a["frm"], end)
-            self.put(a["to"], a["tile"], src["val"], a["reads"], end)
+            if "perm" in a:
+                self.take(a["perm_frm"], end)
+            self.put(a["to"], a.get("as_", a["tile"]), val, a["reads"], end)
         elif k == "push_dma":
             if not self.holds(a["frm"], a["tile"]) or not self.credits[a["ch"]]:
                 return False
@@ -326,8 +352,7 @@ class Replay:
             # each fresh result is its declared tile's shape: a move's cost is charged by the declaration (an acc
             # call names no tile; it merges into the live result)
             for res, tl in ([(val, a["tile"])] + ([(val2, a["tile2"])] if "to2" in a else [])) if k == "call" else []:
-                t = self.tensors[tl[0]]
-                want = (min(t["tr"], t["rows"] - tl[1] * t["tr"]), min(t["tc"], t["cols"] - tl[2] * t["tc"]))
+                want = self.tile_shape(tl)
                 if res.v.shape != want:
                     raise SystemExit(f"replay: line {a['line']}: {a['op']} writes {tl[0]}'s tile as {res.v.shape[0]}x{res.v.shape[1]}, "
                                      f"and {tl[0]} declares {want[0]}x{want[1]}")
@@ -403,13 +428,16 @@ def ambiguous(procs):
     for p, acts in procs:
         for a in acts:
             if a["kind"] in ("load", "move", "call"):
-                for to, tl in [(a["to"], a["tile"])] + ([(a["to2"], a["tile2"])] if "to2" in a else []):
+                for to, tl in [(a["to"], a.get("as_", a["tile"]))] + ([(a["to2"], a["tile2"])] if "to2" in a else []):
                     writes[(to, tl)] += 1
                     writers[to].add(p)
                     residencies[to] += 1
             if a["kind"] in ("move", "push_dma"):
                 readers[a["frm"]].add(p)
                 tile_readers[(a["frm"], a["tile"])].add(p)
+            if "perm" in a:                          # a permuted feed reads its pivot by name too
+                readers[a["perm_frm"]].add(p)
+                tile_readers[(a["perm_frm"], a["perm"])].add(p)
             if a["kind"] in ("call", "acc"):
                 for s, t in zip(a["args"], a["names"]):
                     readers[s].add(p)
@@ -552,6 +580,7 @@ def main():
             """When a tile was in place at its last reader: for each slot a feed reads it from, when it arrived in
             that slot (by a push, or the owner's own drain); a copy in another slot does not count."""
             sources = {x["frm"] for p, x, s, e, *_ in r.log if x["kind"] == "move" and x["verb"] == "feed" and x["tile"] == name}
+            sources |= {x["perm_frm"] for p, x, s, e, *_ in r.log if x["kind"] == "move" and x.get("perm") == name}  # a pivot's reader
             arrived = {}
             for p, x, s, e, *_ in r.log:
                 if x["kind"] == "move" and x["verb"] in ("push", "drain") and x["tile"] == name and x["to"] in sources:

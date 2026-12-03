@@ -985,6 +985,14 @@ TEST_CASE("run_distributed: a call with two results is refused until the panel u
     REQUIRE(f.good());
     std::ostringstream s;
     s << f.rdbuf();
-    const dist::DistributedProgram p = dist::lang::parse_distributed(s.str());
+    dist::DistributedProgram p = dist::lang::parse_distributed(s.str());
+    // The permuted feed is refused first (step 4b gives the BlockMover its permuted write) ...
+    CHECK_THAT(unsupported(p, deck("kpu_dmm_2x2.json")), ContainsSubstring("a permuted feed: the BlockMover does not yet write"));
+    // ... and without it, getrf's two results.
+    for (dist::MeshAction& a : p.actions) {
+        a.permute.reset();
+        a.permute_from.reset();
+        a.as.reset();
+    }
     CHECK_THAT(unsupported(p, deck("kpu_dmm_2x2.json")), ContainsSubstring("a call (getrf) with two results"));
 }

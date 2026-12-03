@@ -19,6 +19,7 @@
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 
 #include <algorithm>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -336,7 +337,7 @@ TEST_CASE("LU bound to a 2x2 mesh reproduces the flat machine's LU bit for bit (
     const TileProgram in = distributed_inputs(p);
     DistributedBehavioral lb;
     const auto sum = lb.run(p, in);
-    CHECK(sum.calls == 4 + 6 + 6 + 6 + 14);                    // getrf, laswp, trsm_ll, trsm_ur, gemm_sub
+    CHECK(sum.calls == 4 + 6 + 6 + 14);                        // getrf, trsm_ll, trsm_ur, gemm_sub (laswp is a feed)
     CHECK(compare_values(lb.result(), lu_reference(in, 4)).empty());
 }
 
@@ -377,10 +378,10 @@ TEST_CASE("getrf writes its pivot as a tile, which laswp and trsm_ll read (lu-at
     const DistributedProgram two = parse_distributed(with(t, "call trsm_ur(LU[0,0] at l2[0]:4, A[2,0] at l2[0]:0) to A1[2,0] at l2[0]:3 reads 1 via cc0;",
                                                           "call trsm_ur(LU[0,0] at l2[0]:4, A[2,0] at l2[0]:0) to A1[2,0] at l2[0]:3 reads 1, P[1] at l2[0]:2 reads 1 via cc0;"));
     CHECK_THROWS_WITH(lb.run(two, distributed_inputs(two)), ContainsSubstring("trsm_ur writes one result; only getrf writes a second"));
-    // A pivot operand is an int32 vector tile as tall as the tile it permutes: laswp with its operands exchanged.
-    const DistributedProgram swapped = parse_distributed(with(t, "call laswp(P[2] at l2[0]:5, A1[2,0] at l2[0]:0) to LU[2,0]", "call laswp(A1[2,0] at l2[0]:0, P[2] at l2[0]:5) to LU[2,0]"));
-    CHECK_THROWS_WITH(lb.run(swapped, distributed_inputs(swapped)),
-                      ContainsSubstring("a pivot tile is an int32 vector tile of 16 entries, and"));
+    // A pivot tile is an int32 vector tile as tall as the tile it permutes: P declared fp32 is refused at getrf.
+    const DistributedProgram fp = parse_distributed(with(t, "vector P[64] int32 tile 16 temp;", "vector P[64] fp32 tile 16 temp;"));
+    CHECK_THROWS_WITH(lb.run(fp, distributed_inputs(fp)),
+                      ContainsSubstring("a pivot tile is an int32 vector tile of 16 entries, and P[0,0] is fp32 16x1"));
 }
 
 TEST_CASE("a pivot entry names a row at or below its own, in the tile", "[program][csp][distributed][behavioral][lu]") {
@@ -531,4 +532,54 @@ program twokinds machine mesh(1x1) {
         for (Dim r = 0; r < 4; ++r)
             for (Dim c = 0; c < 4; ++c) CHECK(t->second[std::size_t(r) * 4 + c] == x.at(c, r));
     }
+}
+
+namespace {
+// One node: X and a pivot P from DRAM, X fed into L2 permuted by P as Y, and Y drained and held in L3.
+std::string feed_swap(const std::string& type, const std::string& y_tile) {
+    return R"(dcsp 1
+program feedswap machine mesh(1x1) {
+  tensor X[4,4] )" + type + R"( tile 4x4 in;
+  vector P[4] int32 tile 4 in;
+  tensor Y[4,4] )" + type + " tile " + y_tile + R"( out;
+  channel in0 : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fx : bm.x[0] -> l2[0] slots 0;
+  channel dc : bm.c[0] -> l3[0] slots 2;
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:0 reads 1 via in0;
+    load P[0] to l3[0]:1 reads 1 via in0;
+  }
+  process bm.x[0] { feed X[0,0] from l3[0]:0 to l2[0]:0 permute P[0] from l3[0]:1 as Y[0,0] reads 1 via fx; }
+  process bm.c[0] { drain Y[0,0] from l2[0]:0 to l3[0]:2 reads 0 via dc; }
+}
+)";
+}
+}  // namespace
+
+TEST_CASE("a permuted feed writes its tile's rows in the pivot's order, whatever its number system (lu-at-lca step 4)",
+          "[program][csp][distributed][behavioral][lu]") {
+    for (const std::string type : {"fp32", "int32"}) {
+        const DistributedProgram p = parse_distributed(feed_swap(type, "4x4"));
+        TileProgram in = distributed_inputs(p, 3);
+        const std::vector<int> piv = {2, 3, 2, 3};
+        for (Dim r = 0; r < 4; ++r) in.operand("P").set_value(r, 0, piv[r]);
+        DistributedBehavioral lb;
+        lb.run(p, in);
+        const auto y = lb.slot(SlotRef{SlotRef::Pool::L3, 0, 2});
+        REQUIRE(y);
+        CAPTURE(type);
+        CHECK(y->first == "Y[0,0]");
+        std::vector<Dim> row = {0, 1, 2, 3};                    // swap d with P[d], d = 0 .. 3 in order
+        for (Dim d = 0; d < 4; ++d) std::swap(row[d], row[static_cast<Dim>(piv[d])]);
+        const TensorOperand& x = in.operand("X");
+        for (Dim r = 0; r < 4; ++r)
+            for (Dim c = 0; c < 4; ++c)
+                CHECK(std::memcmp(&y->second[std::size_t(r) * 4 + c], &x.values[std::size_t(row[r]) * 4 + c], sizeof(float)) == 0);
+    }
+    // The renamed tile has the source's shape.
+    const DistributedProgram bad = parse_distributed(feed_swap("fp32", "2x4"));
+    TileProgram in = distributed_inputs(bad, 3);
+    for (Dim r = 0; r < 4; ++r) in.operand("P").set_value(r, 0, r);
+    DistributedBehavioral lb;
+    CHECK_THROWS_WITH(lb.run(bad, in), ContainsSubstring("a permuted feed writes Y[0,0] with X[0,0]'s shape and number system"));
 }

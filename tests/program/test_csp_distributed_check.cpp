@@ -350,3 +350,15 @@ TEST_CASE("D4: a call's named operand is a read by name, of a tile written to th
                           "kpu_dmm_2x2.json"),
                ContainsSubstring("D4 slot l2[0]:0: A[3,0] is read from it, but no write places A[3,0] there"));
 }
+
+TEST_CASE("D4: a permuted feed reads its pivot by name, and writes the tile it names (lu-at-lca step 4)",
+          "[program][csp][distributed][check]") {
+    const std::string t = sample("lu_2x2_64_cyclic.dcsp");
+    REQUIRE(violations(t, "kpu_dmm_2x2.json").empty());
+    // The feed names a pivot its slot never receives: a read by name of a tile nothing places there.
+    CHECK_THAT(violations(with(t, "permute P[0] from l3[0]:3 as S[0,2]", "permute P[1] from l3[0]:3 as S[0,2]"), "kpu_dmm_2x2.json"),
+               ContainsSubstring("D4 slot l3[0]:3: P[1,0] is read from it, but no write places P[1,0] there"));
+    // The slot it writes holds the renamed tile: the call that reads S[0,2] there names what the feed wrote.
+    CHECK_THAT(violations(with(t, "permute P[0] from l3[0]:3 as S[0,2]", "permute P[0] from l3[0]:3 as S[0,3]"), "kpu_dmm_2x2.json"),
+               ContainsSubstring("D4 slot l2[0]:1: S[0,2] is read from it, but no write places S[0,2] there"));
+}

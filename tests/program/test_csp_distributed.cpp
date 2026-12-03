@@ -366,3 +366,45 @@ TEST_CASE("a call's operand may name the tile its slot must hold, and prints and
         }
     CHECK_THAT(validate_structure(short_list), ContainsSubstring("a call names a tile for each operand or for none of its list"));
 }
+
+TEST_CASE("a permuted feed reads its pivot from its own L3 and names the tile it writes (lu-at-lca step 4)",
+          "[program][csp][distributed]") {
+    const std::string t = read_file(std::string(kDir) + "lu_2x2_64_cyclic.dcsp");
+    const std::string line = "feed A[0,2] from l3[0]:1 to l2[0]:1 permute P[0] from l3[0]:3 as S[0,2] reads 1 via fx0;";
+    const DistributedProgram p = parse_distributed(t);
+    const std::string once = print_distributed(p);
+    CHECK(print_distributed(parse_distributed(once)) == once);
+    CHECK_THAT(once, ContainsSubstring(line));
+    std::size_t permuted = 0;
+    for (const MeshAction& a : p.actions)
+        if (a.permute) {
+            ++permuted;
+            CHECK(a.kind == MeshAction::Kind::Feed);
+            CHECK(a.permute->operand == "P");
+            CHECK(a.written().to_string() == a.as->to_string());
+        }
+    CHECK(permuted == 12);   // row k's tiles but the diagonal one, 3 a step over 4 steps: laswp's and trsm_ll's
+    const auto with = [&](const std::string& to) {
+        std::string s = t;
+        const auto at = s.find(line);
+        REQUIRE(at != std::string::npos);
+        return s.replace(at, line.size(), to);
+    };
+    CHECK_THAT(refusal(with("feed A[0,2] from l3[0]:1 to l2[0]:1 permute P[0] from l3[0]:3 reads 1 via fx0;")), ContainsSubstring("expected 'as'"));
+    CHECK_THAT(refusal(with("feed A[0,2] from l3[0]:1 to l2[0]:1 permute P[0] from l3[1]:3 as S[0,2] reads 1 via fx0;")),
+               ContainsSubstring("a permuted feed reads its pivot from its own node's L3, not l3[1]:3"));
+    CHECK_THAT(refusal(with("feed A[0,2] from l3[0]:1 to l2[0]:1 permute P[0] from l3[0]:1 as S[0,2] reads 1 via fx0;")),
+               ContainsSubstring("a permuted feed reads its tile and its pivot from one slot"));
+    CHECK_THAT(refusal(with("feed A[0,2] from l3[0]:1 to l2[0]:1 permute P[0] from l3[0]:3 as Q[0,2] reads 1 via fx0;")),
+               ContainsSubstring("tile Q[0,2] is not a declared operand's"));
+    // Built in C++: only a feed permutes.
+    DistributedProgram drain = p;
+    for (MeshAction& a : drain.actions)
+        if (a.kind == MeshAction::Kind::Drain) {
+            a.permute = TileCoord{"P", 0, 0};
+            a.permute_from = SlotRef{SlotRef::Pool::L3, a.from->node, 3};
+            a.as = TileCoord{"S", 0, 2};
+            break;
+        }
+    CHECK_THAT(validate_structure(drain), ContainsSubstring("only a feed permutes"));
+}

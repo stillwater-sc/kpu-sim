@@ -12,8 +12,8 @@ as [05](05-binding-matmul.md) did for matmul.
   | call | on | does |
   |---|---|---|
   | `getrf(x)` | A[k,k] | factors the tile, and writes its row swaps as a second result, the pivot tile `P[k]` |
-  | `laswp(p, x)` | A[k,g], g < k | applies pivot p's row swaps to the finished L tiles on its left |
-  | `trsm_ll(d, p, x)` | A[k,j], j > k | swaps by p, then solves with L[k,k]: U's row panel |
+  | `laswp` | A[k,g], g < k | applies `P[k]`'s row swaps to the finished L tiles on its left: since LU-at-L-CA step 4, a permuted feed (`permute P[k] ... as LU[k,g]`), not a call |
+  | `trsm_ll(d, x)` | A[k,j], j > k | solves with L[k,k]: U's row panel. The swap is on its feed (`as S[k,j]`) |
   | `trsm_ur(d, x)` | A[i,k], i > k | solves with U[k,k]: L's column panel |
   | `gemm_sub(c, l, u)` | A[i,j], i, j > k | c − l · u: the trailing update |
 

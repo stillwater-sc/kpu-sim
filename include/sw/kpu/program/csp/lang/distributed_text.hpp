@@ -310,6 +310,16 @@ private:
                 expect("]");
             } else {
                 a.to = slot();
+                // A permuted feed (docs/plans/lu-at-lca.md, step 4): its rows land in the pivot's order, and the
+                // result, new values, takes a new name. `permute P[k] from l3[t]:s as T2`
+                if (a.kind == MeshAction::Kind::Feed && word("permute")) {
+                    take();
+                    a.permute = tile(p);
+                    expect_word("from");
+                    a.permute_from = slot();
+                    expect_word("as");
+                    a.as = tile(p);
+                }
                 a.reads = reads();
             }
             a.channel = via(p);
@@ -416,8 +426,14 @@ inline std::string print_distributed(const DistributedProgram& p) {
                 case MeshAction::Kind::Drain:
                     o << (a.kind == MeshAction::Kind::Push ? "push " : a.kind == MeshAction::Kind::Feed ? "feed " : "drain ")
                       << tile(a.tile) << " from " << a.from->to_string() << " to ";
-                    if (a.to) o << a.to->to_string() << " reads " << a.reads;
-                    else o << p.channels.at(a.channel).destination();
+                    if (a.to) {
+                        o << a.to->to_string();
+                        if (a.permute)
+                            o << " permute " << tile(*a.permute) << " from " << a.permute_from->to_string() << " as " << tile(*a.as);
+                        o << " reads " << a.reads;
+                    } else {
+                        o << p.channels.at(a.channel).destination();
+                    }
                     o << via(a.channel);
                     break;
                 case MeshAction::Kind::Store:

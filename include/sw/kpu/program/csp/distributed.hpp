@@ -41,6 +41,8 @@
 //   call op(l2[t]:a, l2[t]:b) acc l2[t]:s       compute: merges into a live result
 //   call op(X[i,j] at l2[t]:a, ...) ...         compute: an operand may name the tile its slot must hold, a read by
 //                                               name, as a feed's is (D4 then lets other processes read the slot)
+//   feed T from l3[t]:a to l2[t]:b permute P[k] from l3[t]:p as T2 reads n via ch
+//                                               feed: T's rows in pivot P[k]'s order, written as T2 (step 4)
 //   call op(...) to T at l2[t]:s reads n, T2 at l2[t]:s2 reads n2 via ch
 //                                               compute: two results through one channel (getrf: the
 //                                               factors and the pivot; docs/plans/lu-at-lca.md, step 3)
@@ -179,6 +181,14 @@ struct MeshAction {
     std::optional<TileCoord> tile2;
     std::optional<SlotRef> to2;
     std::uint32_t reads2 = 0;
+    // A permuted feed (docs/plans/lu-at-lca.md, step 4; laswp on the BlockMover's write into L2): it reads pivot
+    // tile `permute` from its own node's L3 slot `permute_from`, writes `tile`'s rows in the pivot's order, and
+    // names the result `as`, since its values are new. Absent: a plain feed.
+    std::optional<TileCoord> permute;
+    std::optional<SlotRef> permute_from;
+    std::optional<TileCoord> as;
+    // The tile it leaves at `to`: a permuted feed's `as`, otherwise its own.
+    const TileCoord& written() const { return as ? *as : tile; }
     // P4's run-time indices (#616), which stay at the DMA: a Load that gathers fills its tile's row k
     // from row index[r + k] of operand `rows`, where r is the tile's first row; a Store that scatters
     // writes its tile's row k to that row of `rows`. The mesh sees only the tile, a static pattern.
@@ -303,6 +313,19 @@ inline std::string validate_structure(const DistributedProgram& p) {
             if (!shape) return w + "a " + k + " is missing its source, its destination or its operands";
             if ((a.to2 || a.tile2) && !(a.kind == MeshAction::Kind::Call && !a.accumulate))
                 return w + "only a call that writes a fresh result opens a second result";
+            if (a.permute || a.permute_from || a.as) {   // a permuted feed: a pivot from its own L3, renamed
+                if (a.kind != MeshAction::Kind::Feed || !a.permute || !a.permute_from || !a.as)
+                    return w + "only a feed permutes, naming its pivot, the pivot's slot and the tile it writes";
+                if (a.permute_from->pool != SlotRef::Pool::L3 || a.permute_from->node != pr.id.node)
+                    return w + "a permuted feed reads its pivot from its own node's L3, not " + a.permute_from->to_string();
+                if (*a.permute_from == *a.from) return w + "a permuted feed reads its tile and its pivot from one slot";
+                for (const TileCoord* t : {&*a.permute, &*a.as}) {
+                    const MeshOperand* o = p.operand(t->operand);
+                    if (!o) return w + "tile " + t->to_string() + " is not a declared operand's";
+                    if (t->ti >= o->tile_grid_rows() || t->tj >= o->tile_grid_cols())
+                        return w + "tile " + t->to_string() + " is outside " + o->name + "'s tiles";
+                }
+            }
             // The tile is an operand's.
             if (!(a.kind == MeshAction::Kind::Call && a.accumulate)) {
                 const MeshOperand* o = p.operand(a.tile.operand);

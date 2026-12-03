@@ -216,6 +216,7 @@ program noc_move machine mesh(4x4) {
 | `push T from l3[n]:s to l3[m]:s' reads R via ch` | a send mover | L3 to the neighbour's L3 (one hop) |
 | `push T from l3[n]:s to dma[c, e] via ch` and `store T via ch` | an edge node's outward mover, then its DMA engine | L3 to DRAM |
 | `feed T from l3[n]:s to l2[n]:s' reads R via ch` | `bm.a`, `bm.b` | L3 to L2 |
+| `feed T from l3[n]:s to l2[n]:s' permute P[k] from l3[n]:p as U reads R via ch` | `bm.x` | L3 to L2 with T's rows in pivot P[k]'s order, written as U (LU's laswp) |
 | `call f(l2[n]:a, ...) to T at l2[n]:s reads R via ch` | `cf` | computes a new tile in L2 |
 | `call f(...) acc l2[n]:s` | `cf` | accumulates into a tile in L2 (`merges k` on the first call says how many) |
 | `call f(X[i,j] at l2[n]:a, ...) ...` | `cf` | an operand may name the tile its slot must hold: the call waits for that tile, as a feed waits for the one it names |
