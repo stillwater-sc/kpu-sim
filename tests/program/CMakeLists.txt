@@ -616,6 +616,15 @@ set_tests_properties(test_tile_dependencies PROPERTIES
     LABELS "program;deps;v0.9"
 )
 
+# LU at L-CA, step 5a: getrf's fused update and the triangles' inverses, the panel unit's algorithms
+kpu_add_component_test(test_lu_panel_kernels "program"
+    test_lu_panel_kernels.cpp
+)
+
+set_tests_properties(test_lu_panel_kernels PROPERTIES
+    LABELS "program;lu;v0.10"
+)
+
 # TileProgram characterization (tile-DAG concurrency + modeled metrics)
 kpu_add_component_test(test_tile_characterize "program"
     test_tile_characterize.cpp
