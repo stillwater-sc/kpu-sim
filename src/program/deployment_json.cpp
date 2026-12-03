@@ -67,7 +67,7 @@ const std::set<std::string>& ct_streamer_keys() {
     return k;
 }
 const std::set<std::string>& ct_fabric_keys() {
-    static const std::set<std::string> k = {"pe_rows", "pe_cols", "dataflow", "element_bytes"};
+    static const std::set<std::string> k = {"pe_rows", "pe_cols", "dataflow", "element_bytes", "mac"};
     return k;
 }
 const std::set<std::string>& mesh_noc_keys() {
@@ -559,6 +559,10 @@ DeviceSpecification read_mesh_device(const json& obj, const std::string& where) 
                 k.fabric.pe_cols = read_dim(x, "pe_cols", k.fabric.pe_cols, wt + ".fabric");
                 k.fabric.dataflow = read_string(x, "dataflow", k.fabric.dataflow, wt + ".fabric");
                 k.fabric.element_bytes = read_dim(x, "element_bytes", k.fabric.element_bytes, wt + ".fabric");
+                k.fabric.mac = read_string(x, "mac", k.fabric.mac, wt + ".fabric");
+                if (k.fabric.mac != "int8" && k.fabric.mac != "fp32")
+                    throw SpecError("deployment: " + wt + ".fabric.mac is \"" + k.fabric.mac +
+                                    "\"; the PE array's MAC is \"int8\" (int8 x int8 -> int32) or \"fp32\" (fused)");
             }
             if (t.contains("combiner")) k.combiner = read_vector_unit(t.at("combiner"), wt + ".combiner");
         }
@@ -681,6 +685,8 @@ json write_mesh_device(const DeviceSpecification& d) {
         ct["l1"] = json{{"vectors", k.l1.vectors}};
         ct["fabric"] = json{{"pe_rows", k.fabric.pe_rows}, {"pe_cols", k.fabric.pe_cols}, {"dataflow", k.fabric.dataflow},
                             {"element_bytes", k.fabric.element_bytes}};
+        // The MAC only when it is not the default: a default deck's bytes, and its digest, stay as they were.
+        if (k.fabric.mac != "int8") ct["fabric"]["mac"] = k.fabric.mac;
         if (k.combiner) ct["combiner"] = unit_json(*k.combiner);
         o["cluster"] = json{{"l3_tile", l3}, {"compute_tile", ct}};
     }

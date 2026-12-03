@@ -16,6 +16,7 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include <sw/kpu/program/tile_program.hpp>
+#include <sw/kpu/program/tile_kernels.hpp>
 #include <sw/kpu/program/tile_program_reference.hpp>
 #include "trace_fixtures.hpp"
 
@@ -233,4 +234,39 @@ TEST_CASE("TileProgram disassembly lists the tile sequence", "[program][disasm]"
     CHECK(lut.find("TRSM_LOWER_LEFT") != std::string::npos);
     CHECK(lut.find("TRSM_UPPER_RIGHT") != std::string::npos);
     CHECK(lut.find("pivot#") != std::string::npos);
+}
+
+TEST_CASE("fp32 MatMulAccum fuses each product into C, one rounding a product (lu-at-lca Q5)", "[program][matmul]") {
+    // (1 + 2^-12)^2 - 1 = 2^-11 + 2^-24 exactly: fused, C <- fma(a, b, C) keeps it; a product rounded
+    // first (1 + 2^-11, even) would leave 2^-11. The PE array's fp32 MAC is fused, so L-B's must be.
+    const float a = 1.0f + std::ldexp(1.0f, -12);
+    TileProgram p("fma");
+    TensorOperand A("A", 1, 1, 1, 1), B("B", 1, 1, 1, 1), C("C", 1, 1, 1, 1);
+    A.values = {a};
+    B.values = {a};
+    C.values = {-1.0f};
+    p.add_operand(A);
+    p.add_operand(B);
+    p.add_operand(C);
+    TileOp op;
+    op.kind = TileOpKind::MatMulAccum;
+    op.inputs = {TileCoord{"A", 0, 0}, TileCoord{"B", 0, 0}};
+    op.outputs = {TileCoord{"C", 0, 0}};
+    TileKernelState st;
+    apply(p, op, st);
+    CHECK(p.operand("C").values[0] == std::ldexp(1.0f, -11) + std::ldexp(1.0f, -24));
+    // alpha -1 subtracts each product, fused onto C: the LU trailing update's arithmetic.
+    p.operand("C").values = {1.0f};
+    op.alpha = -1.0f;
+    apply(p, op, st);
+    CHECK(p.operand("C").values[0] == -(std::ldexp(1.0f, -11) + std::ldexp(1.0f, -24)));
+    // alpha is the MAC's sign, a negation: a = 2^127 with alpha -1 does not overflow before the product.
+    p.operand("A").values = {std::ldexp(1.0f, 127)};
+    p.operand("B").values = {std::ldexp(1.0f, -127)};
+    p.operand("C").values = {0.0f};
+    apply(p, op, st);
+    CHECK(p.operand("C").values[0] == -1.0f);
+    // Any other alpha is refused, as an integer gemm refuses all but 1.
+    op.alpha = 2.0f;
+    CHECK_THROWS_AS(apply(p, op, st), std::invalid_argument);
 }

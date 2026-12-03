@@ -69,6 +69,10 @@ public:
         std::uint32_t cols = 4;         // C: the array's columns, one FIFO each
         std::uint32_t fifo_depth = 4;   // results a FIFO holds
         std::uint32_t row_bytes = 16;   // the L2's row: at least 4 bytes a column of a tile
+        // The PE array's MAC is fp32 (fused): its result words pass through as they are. A merge into an L2
+        // partial, and the int32 epilogue, are refused on its results: L-B fuses each product of a reduction
+        // into C, and a merge would add a separately rounded sum (docs/plans/lu-at-lca.md, Q5).
+        bool fp32 = false;
     };
     // A result tile's clocks: each row's write, and `result`.
     struct Record {
@@ -103,6 +107,11 @@ public:
                                   c.result->epilogue, c.result->merge, c.vector});
                 continue;
             }
+            if (cfg.fp32 && (c.result->merge || !c.result->epilogue.bias.empty() || c.result->epilogue.relu))
+                throw std::invalid_argument("cycle::Combiner " + this->name() + ": command " + std::to_string(i) +
+                                            (c.result->merge ? " merges into an L2 partial" : " has an int32 epilogue") +
+                                            ", and the PE array's MAC is fp32: a reduction stays in the array's chain, "
+                                            "each product fused into its accumulator, as L-B computes it");
             if (c.b.lanes > cfg.cols || std::uint64_t(c.b.lanes) * 4 > cfg.row_bytes)
                 throw std::invalid_argument("cycle::Combiner " + this->name() + ": command " + std::to_string(i) +
                                             "'s result tile is " + std::to_string(c.b.lanes) + " columns, for " +

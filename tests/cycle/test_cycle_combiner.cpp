@@ -404,3 +404,15 @@ TEST_CASE("The result tiles are checked before anything runs", "[cycle][combiner
     CHECK_THROWS_WITH(validate_l2_program({l2_result(0, tc, 4), l2_result(0, tc, 4)}, 2, 16, 16, "l2"),
                       ContainsSubstring("no Release before this Move"));
 }
+
+TEST_CASE("Combiner: on the fp32 MAC, a merge into an L2 partial and the int32 epilogue are refused (lu-at-lca Q5)",
+          "[cycle][combiner]") {
+    Simulator sim;
+    Domain& d = sim.add_domain(Domain::from_ghz("kpu", 1.0));
+    const TileID ta = tile(MatrixID::A, 0), tb = tile(MatrixID::B, 0), tc = tile(MatrixID::C, 0);
+    StreamerCommand merge{{0, ta, 0, 4}, {1, tb, 0, 2}, 16, true, true, StreamerCommand::Result{2, tc, {}, true}};
+    CHECK_THROWS_WITH(Combiner("cmb", d, Combiner::Config{4, 4, 64, true}, {merge}), ContainsSubstring("merges into an L2 partial"));
+    StreamerCommand relu{{0, ta, 0, 4}, {1, tb, 0, 2}, 16, true, true, StreamerCommand::Result{2, tc, {{}, true}}};
+    CHECK_THROWS_WITH(Combiner("cmb", d, Combiner::Config{4, 4, 64, true}, {relu}), ContainsSubstring("int32 epilogue"));
+    CHECK_NOTHROW(Combiner("cmb", d, Combiner::Config{4, 4, 64, false}, {merge}));
+}

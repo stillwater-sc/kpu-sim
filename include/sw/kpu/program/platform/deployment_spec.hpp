@@ -283,7 +283,10 @@ struct DeviceSpecification {
             struct L2 { Dim slots = 8; Dim banks = 4; } l2;
             struct Streamers { Dim count = 1; double bytes_per_cycle = 256.0; } streamers;
             struct L1 { Dim vectors = 2; } l1;
-            struct Fabric { Dim pe_rows = 16; Dim pe_cols = 16; std::string dataflow = "os"; Dim element_bytes = 4; } fabric;
+            // `mac`: the PE array's multiply-accumulate, by its operands' number system: "int8" (int8 x int8
+            // -> int32, with wrap) or "fp32" (fp32 x fp32 -> fp32, fused: docs/plans/lu-at-lca.md, Q5).
+            struct Fabric { Dim pe_rows = 16; Dim pe_cols = 16; std::string dataflow = "os"; Dim element_bytes = 4;
+                            std::string mac = "int8"; } fabric;
             std::optional<Movers::VectorUnit> combiner;
         } compute_tile;
     };
@@ -590,6 +593,8 @@ inline std::string cluster_problem(const DeviceSpecification& d) {
     if (k.fabric.dataflow != "os" && k.fabric.dataflow != "ws" && k.fabric.dataflow != "is")
         return "cluster.compute_tile.fabric.dataflow '" + k.fabric.dataflow + "' must be os, ws or is";
     if (k.fabric.element_bytes == 0) return "cluster.compute_tile.fabric.element_bytes must be non-zero";
+    if (k.fabric.mac != "int8" && k.fabric.mac != "fp32")
+        return "cluster.compute_tile.fabric.mac '" + k.fabric.mac + "' must be int8 or fp32";
     if (d.mesh_noc) {
         if (!finite_positive(d.mesh_noc->link_bytes_per_cycle)) return std::string("noc.link_bytes_per_cycle") + kFinitePos;
         if (d.mesh_noc->link_queue_blocks == 0) return "noc.link_queue_blocks must be non-zero";

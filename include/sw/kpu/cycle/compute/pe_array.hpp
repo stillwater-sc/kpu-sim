@@ -10,7 +10,10 @@
 //   - north -> south: B;
 //   - south -> north: results, with `valid`.
 // A PE computes on its registers. While A is valid it accumulates c += a * b, and `first` overwrites
-// (c = a * b), so a reduction needs no clear. On `last` it LAUNCHES c + a * b north, driving its
+// (c = a * b), so a reduction needs no clear. THE MAC is the deck's (cluster.compute_tile.fabric.mac): int8
+// operands into int32 with wrap, or fp32 into fp32, FUSED, c <- fma(a, b, c), one rounding a product, `first`
+// being fma(a, b, +0) (docs/plans/lu-at-lca.md, Q5). L-B's fp32 gemm computes exactly this, so every tile is
+// bit for bit, a reduction split across commands included. Either way the values travel as 32-bit words. On `last` it LAUNCHES c + a * b north, driving its
 // north output with it in place of the result passing from the south; a launch while a result is
 // passing is a NORTH COLLISION, an L1Fault (the RTL's out_collision; the Streamer's drain rule
 // prevents it, step 2d). The array has no skew registers: its callers, the L1 lanes, stagger their
@@ -48,6 +51,8 @@
 #include <sw/kpu/cycle/trace.hpp>
 #include <sw/kpu/program/platform/deployment_spec.hpp>
 
+#include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -74,6 +79,7 @@ public:
         std::uint32_t cols = 4;            // C
         std::uint32_t element_bytes = 1;   // A's and B's, signed (int8: 1)
         bool log = true;                   // keep macs() and launches()
+        bool fp32 = false;                 // the fused fp32 MAC (4-byte elements), else the integer one
 
         // From a device's declared fabric: pe_rows x pe_cols.
         static Config from(const sw::kpu::program::platform::DeviceSpecification& d) {
@@ -115,6 +121,8 @@ public:
             throw std::invalid_argument("cycle::PEArray " + this->name() + ": the rows and columns must be positive");
         if (cfg.element_bytes != 1 && cfg.element_bytes != 2 && cfg.element_bytes != 4)
             throw std::invalid_argument("cycle::PEArray " + this->name() + ": an element is 1, 2 or 4 bytes");
+        if (cfg.fp32 && cfg.element_bytes != 4)
+            throw std::invalid_argument("cycle::PEArray " + this->name() + ": an fp32 MAC takes 4-byte elements");
         clear();
     }
 
@@ -172,8 +180,14 @@ public:
                                                    + std::string(padded ? "with no B before" : "with its B before")
                                                    : std::string()));
                     p.padded = padded;
-                    const std::int64_t product = p.b.valid ? std::int64_t(p.a.v) * p.b.v : 0;
-                    const std::int32_t total = wrap(p.a.first ? product : std::int64_t(p.c) + product);
+                    std::int32_t total = 0;
+                    if (config_.fp32) {   // fused, one rounding: c <- fma(a, b, c); `first` from +0
+                        const float c = p.a.first ? 0.0f : as_float(p.c);
+                        total = as_word(p.b.valid ? std::fma(as_float(p.a.v), as_float(p.b.v), c) : c);
+                    } else {
+                        const std::int64_t product = p.b.valid ? std::int64_t(p.a.v) * p.b.v : 0;
+                        total = wrap(p.a.first ? product : std::int64_t(p.c) + product);
+                    }
                     if (config_.log) macs_.push_back({now, i, j, p.a.command, p.a.k});
                     ++mac_count_[std::size_t(i) * C + j];
                     if (tracer_)
@@ -285,10 +299,12 @@ private:
     [[nodiscard]] std::string where(Cycle now) const { return "cycle::PEArray " + name() + " at cycle " + std::to_string(now); }
     PE& pe(std::uint32_t i, std::uint32_t j) { return pes_[std::size_t(i) * config_.cols + j]; }
     static std::int32_t wrap(std::int64_t v) { return static_cast<std::int32_t>(static_cast<std::uint32_t>(v)); }
+    static float as_float(std::int32_t w) { return std::bit_cast<float>(w); }
+    static std::int32_t as_word(float f) { return std::bit_cast<std::int32_t>(f); }
     [[nodiscard]] Operand operand(const L1Element& e) const {
         const std::uint32_t bits = 8 * config_.element_bytes;
         std::int64_t v = e.bits;
-        if (bits < 32 && (e.bits >> (bits - 1)) & 1u) v -= std::int64_t(1) << bits;   // sign-extend
+        if (!config_.fp32 && bits < 32 && (e.bits >> (bits - 1)) & 1u) v -= std::int64_t(1) << bits;   // sign-extend
         return {true, static_cast<std::int32_t>(v), e.k, e.command, e.first, e.last};
     }
     static std::string describe(const Operand& o, const char* side) {
