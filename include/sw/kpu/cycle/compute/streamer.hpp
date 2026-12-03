@@ -582,7 +582,14 @@ private:
         loads_left_[n] = c.a.lanes + c.b.lanes + c.halo2.lanes + c.init.lanes;
         records_[n].accepted = now;
         // The lead shifts the whole command: its interval, and the drain rule's countdown, start that much later.
-        last_ = Last{now, std::int64_t(lead) + std::int64_t(std::max({c.k, c.a.lanes, c.b.lanes, reads + c.halo2.lanes}))};
+        std::int64_t interval = std::int64_t(std::max({c.k, c.a.lanes, c.b.lanes, reads + c.halo2.lanes}));
+        // An init stays pending until its reduction starts: at PE(h - 1, w - 1), lead + D + h + w + 2 clocks after
+        // this command fires. The next command's init reaches every row D + R + 2 clocks after that one fires, so
+        // it must fire more than lead + h + w - R clocks after this one, or its init would find this one's still
+        // pending (CodeRabbit on #746: two full-tile inits back to back met at PE(R - 1, C - 1)).
+        if (c.init.lanes > 0)
+            interval = std::max<std::int64_t>(interval, std::int64_t(c.a.lanes) + c.b.lanes - std::int64_t(config_.a_lanes) + 1);
+        last_ = Last{now, std::int64_t(lead) + interval};
         if (c.last && !c.vector)
             drain_ = Drain{now + lead, std::int64_t(c.k) + 2 * std::int64_t(config_.a_lanes) - 2 + config_.drain_adjust};
         if (c.vector) {

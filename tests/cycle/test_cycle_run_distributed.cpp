@@ -902,3 +902,77 @@ TEST_CASE("run_distributed: a call with too few operands is refused by its count
     const dist::DistributedProgram p = dist::lang::parse_distributed(t);
     CHECK_THAT(unsupported(p, d), ContainsSubstring("a gemm_sub whose operands are not 3 L2 slot(s)"));
 }
+
+namespace {
+// Two full-tile gemm_subs back to back on a 16 x 16 array (CodeRabbit on #746): the second's tiles are in L2
+// before the first's, so it fires as soon as the first's interval allows, and K2 = 32 >= K1 + R - 1 passes the
+// drain rule. Its init must still reach PE(15, 15) after the first's has been consumed there.
+const char* kGemmSubTwice = R"(dcsp 1
+program gsub2 machine mesh(1x1) {
+  tensor C[16,16] fp32 tile 16x16 in;
+  tensor L[16,16] fp32 tile 16x16 in;
+  tensor U[16,16] fp32 tile 16x16 in;
+  tensor D[16,16] fp32 tile 16x16 in;
+  tensor M[16,32] fp32 tile 16x32 in;
+  tensor N[32,16] fp32 tile 32x16 in;
+  tensor Z[16,16] fp32 tile 16x16 out;
+  tensor Y[16,16] fp32 tile 16x16 out;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0, 1, 2, 3, 4, 5;
+  channel fx : bm.x[0] -> l2[0] slots 0, 4;
+  channel fa : bm.a[0] -> l2[0] slots 1, 5;
+  channel fb : bm.b[0] -> l2[0] slots 2, 6;
+  channel cc : cf[0] -> l2[0] slots 3, 7;
+  channel dc : bm.c[0] -> l3[0] slots 6, 7;
+  channel st : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load D[0,0] to l3[0]:3 reads 1 via in0;
+    load M[0,0] to l3[0]:4 reads 1 via in0;
+    load N[0,0] to l3[0]:5 reads 1 via in0;
+    load L[0,0] to l3[0]:1 reads 1 via in0;
+    load U[0,0] to l3[0]:2 reads 1 via in0;
+    load C[0,0] to l3[0]:0 reads 1 via in0;
+    store Z[0,0] via st;
+    store Y[0,0] via st;
+  }
+  process bm.x[0] {
+    feed D[0,0] from l3[0]:3 to l2[0]:4 reads 1 via fx;
+    feed C[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fx;
+  }
+  process bm.a[0] {
+    feed M[0,0] from l3[0]:4 to l2[0]:5 reads 1 via fa;
+    feed L[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fa;
+  }
+  process bm.b[0] {
+    feed N[0,0] from l3[0]:5 to l2[0]:6 reads 1 via fb;
+    feed U[0,0] from l3[0]:2 to l2[0]:2 reads 1 via fb;
+  }
+  process cf[0] {
+    call gemm_sub(l2[0]:0, l2[0]:1, l2[0]:2) to Z[0,0] at l2[0]:3 reads 1 via cc;
+    call gemm_sub(l2[0]:4, l2[0]:5, l2[0]:6) to Y[0,0] at l2[0]:7 reads 1 via cc;
+  }
+  process bm.c[0] {
+    drain Z[0,0] from l2[0]:3 to l3[0]:6 reads 1 via dc;
+    drain Y[0,0] from l2[0]:7 to l3[0]:7 reads 1 via dc;
+  }
+  process bm.N[0] {
+    push Z[0,0] from l3[0]:6 to dma[0, 0] via st;
+    push Y[0,0] from l3[0]:7 to dma[0, 0] via st;
+  }
+}
+)";
+}  // namespace
+
+TEST_CASE("run_distributed: an init never meets the one before it still pending, back to back (lu-at-lca step 2)",
+          "[cycle][dmm][run][gemm]") {
+    DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    d.cluster->compute_tile.fabric.mac = "fp32";
+    d.cluster->compute_tile.fabric.pe_rows = d.cluster->compute_tile.fabric.pe_cols = 16;
+    d.fabric.pe_rows = d.fabric.pe_cols = 16;   // the device's views of the cluster, kept consistent
+    d.macs_per_cycle = 16.0 * 16.0;
+    const dist::DistributedProgram p = dist::lang::parse_distributed(kGemmSubTwice);
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 3));
+    INFO(report(r));
+    REQUIRE(r.ok);
+}
