@@ -222,6 +222,11 @@ class Replay:
         self.ptime = [Z] * len(procs)
         self.log = []                                # (proc, action, start, end, predecessor index, why)
 
+    def tile_shape(self, tl):
+        """A tile's declared rows and columns (the last tile of an operand may be partial)."""
+        t = self.tensors[tl[0]]
+        return (min(t["tr"], t["rows"] - tl[1] * t["tr"]), min(t["tc"], t["cols"] - tl[2] * t["tc"]))
+
     def move_cycles(self, tname):
         t = self.tensors[tname]
         return t["tr"] * t["tc"] * ELEM.get(t["type"], 4) / self.cost["bytes_per_cycle"]
@@ -277,6 +282,11 @@ class Replay:
                 pv = self.slots[a["perm_frm"]]
                 if self.tensors[a["perm"][0]]["type"] != "int32":
                     raise SystemExit(f"replay: line {a['line']}: the feed's pivot {a['perm'][0]} is not int32")
+                src_t, as_t = a["tile"], a["as_"]   # as L-B: the renamed tile is the source's shape and number system
+                if (self.tile_shape(as_t) != self.tile_shape(src_t)
+                        or self.tensors[as_t[0]]["type"] != self.tensors[src_t[0]]["type"]):
+                    raise SystemExit(f"replay: line {a['line']}: a permuted feed writes {as_t[0]}[{as_t[1]},{as_t[2]}] with "
+                                     f"{src_t[0]}[{src_t[1]},{src_t[2]}]'s shape and number system")
                 waits.append(pv["ready"])
                 val = Tile(swap_rows(pv["val"], val.v))
             start = max(w[0] for w in waits)
@@ -339,8 +349,7 @@ class Replay:
             # each fresh result is its declared tile's shape: a move's cost is charged by the declaration (an acc
             # call names no tile; it merges into the live result)
             for res, tl in ([(val, a["tile"])] + ([(val2, a["tile2"])] if "to2" in a else [])) if k == "call" else []:
-                t = self.tensors[tl[0]]
-                want = (min(t["tr"], t["rows"] - tl[1] * t["tr"]), min(t["tc"], t["cols"] - tl[2] * t["tc"]))
+                want = self.tile_shape(tl)
                 if res.v.shape != want:
                     raise SystemExit(f"replay: line {a['line']}: {a['op']} writes {tl[0]}'s tile as {res.v.shape[0]}x{res.v.shape[1]}, "
                                      f"and {tl[0]} declares {want[0]}x{want[1]}")
@@ -568,6 +577,7 @@ def main():
             """When a tile was in place at its last reader: for each slot a feed reads it from, when it arrived in
             that slot (by a push, or the owner's own drain); a copy in another slot does not count."""
             sources = {x["frm"] for p, x, s, e, *_ in r.log if x["kind"] == "move" and x["verb"] == "feed" and x["tile"] == name}
+            sources |= {x["perm_frm"] for p, x, s, e, *_ in r.log if x["kind"] == "move" and x.get("perm") == name}  # a pivot's reader
             arrived = {}
             for p, x, s, e, *_ in r.log:
                 if x["kind"] == "move" and x["verb"] in ("push", "drain") and x["tile"] == name and x["to"] in sources:
