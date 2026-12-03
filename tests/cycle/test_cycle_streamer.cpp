@@ -438,3 +438,25 @@ TEST_CASE("The Streamer's program is checked before anything runs", "[cycle][str
     CHECK_THROWS_WITH(validate_l2_program({l2_move(0, kTileA, 0, 16, 4), l2_feed(0, kTileB, 4)}, 2, 16, 16, "l2"),
                       ContainsSubstring("the slot holds A[0,0,0]"));
 }
+
+TEST_CASE("A program that streams an init needs the array's init links connected (lu-at-lca step 2)", "[cycle][streamer][l1]") {
+    Simulator sim;
+    Domain& d = sim.add_domain(Domain::from_ghz("kpu", 1.0));
+    Streamer::Config cfg{4, 4, 4, 16, 64, 4, 32};
+    StreamerCommand c{{0, TileID{MatrixID::A, 0, 0, 0}, 0, 4}, {1, TileID{MatrixID::B, 0, 0, 0}, 0, 4}, 4, true, true,
+                      StreamerCommand::Result{3, TileID{MatrixID::C, 0, 0, 0}, {}}};
+    c.init = StreamerCommand::Operand{2, TileID{MatrixID::C, 1, 0, 0}, 0, 4};
+    auto& st = sim.add<Streamer>("st", d, cfg, StreamerProgram{c});
+    auto& sink = sim.add<LaneSink>("sink", d);
+    auto& reads = sim.link<L2RowRead>("reads", st, sink, 4);
+    auto& data = sim.link<L2RowData>("data", sink, st, 4);
+    auto& ready = sim.link<SlotReady>("ready", sink, st, 4);
+    std::vector<Link<L1Element>*> a, b;
+    for (int m = 0; m < 4; ++m) {
+        a.push_back(&sim.link<L1Element>("a" + std::to_string(m), st, sink, 2));
+        b.push_back(&sim.link<L1Element>("b" + std::to_string(m), st, sink, 2));
+    }
+    st.connect(reads, data, ready, a, b);
+    sink.connect(a, b);
+    CHECK_THROWS_WITH(sim.step(), ContainsSubstring("the array's init links are not connected"));
+}

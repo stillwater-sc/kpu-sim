@@ -201,11 +201,14 @@ inline std::string unsupported(const dist::DistributedProgram& p, const program:
                 const std::size_t args = box ? a.args.size() : a.op == "gemm" || a.op == "add" ? 2 : a.op == "gemm_sub" ? 3 : 1;
                 // An add of a tile with itself streams it once (b_is_a); a GEMM's A and B are two residencies, and
                 // a gemm_sub's init, A and B three.
-                const bool distinct = args < 2 || (a.args[0] != a.args[1] && (args < 3 || (a.args[0] != a.args[2] &&
-                                                                                          a.args[1] != a.args[2])));
-                if (a.args.size() != args || (!distinct && a.op != "add"))
+                const auto wrong = [&] {
                     return at + "a " + a.op + " whose operands are not " + std::to_string(args) +
                            " L2 slot(s): the Streamer reads each from its own";
+                };
+                if (a.args.size() != args) return wrong();   // the count first: the check below reads them
+                const bool distinct = args < 2 || (a.args[0] != a.args[1] && (args < 3 || (a.args[0] != a.args[2] &&
+                                                                                          a.args[1] != a.args[2])));
+                if (!distinct && a.op != "add") return wrong();
                 if (!a.accumulate) {
                     const dist::MeshOperand* c = p.operand(a.tile.operand);
                     const bool fp32 = d.cluster && d.cluster->compute_tile.fabric.mac == "fp32";

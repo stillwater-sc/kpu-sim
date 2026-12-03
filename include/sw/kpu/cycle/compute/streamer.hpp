@@ -171,6 +171,7 @@ public:
             throw std::invalid_argument("cycle::Streamer " + this->name() +
                                         ": the lanes, slots, rows and the read delay must be positive");
         validate(program_);
+        takes_init_ = std::any_of(program_.begin(), program_.end(), [](const StreamerCommand& c) { return c.init.lanes > 0; });
         initial_.assign(cfg.slots, false);
         for (std::uint32_t s = 0; s < cfg.slots; ++s) initial_[s] = streamer_holds_at_start(l2, s);
         clear();
@@ -211,6 +212,9 @@ public:
 
     void evaluate(Cycle now) override {
         if (!reads_ || !data_ || !ready_) throw std::logic_error(where(now) + ": not connected");
+        if (takes_init_ && init_out_.empty())
+            throw std::logic_error(where(now) + ": a command streams an init, and the array's init links are not connected "
+                                                "(connect_init)");
         bool moved = false;
 
         // The tile-ready tokens: a slot's latest tile.
@@ -658,6 +662,7 @@ private:
     std::map<std::uint32_t, std::uint32_t> staged_;  // by slot: merges' partials staged, not yet fired
     std::vector<Link<L1Element>*> a_out_, b_out_;
     std::vector<Link<InitElement>*> init_out_;   // the array's south edge (step 2)
+    bool takes_init_ = false;                    // a command streams an init: init_out_ must be connected
 };
 
 // A Streamer program and the L2's agree, and together they can run to the end (CodeRabbit, #593):

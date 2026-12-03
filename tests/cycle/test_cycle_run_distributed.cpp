@@ -892,3 +892,13 @@ TEST_CASE("run_distributed: a gemm_sub on the int8 MAC is refused", "[cycle][dmm
     const dist::DistributedProgram p = dist::lang::parse_distributed(kGemmSub);
     CHECK_THROWS_WITH(run_distributed(p, d, rounding_inputs(p)), ContainsSubstring("a gemm_sub on the int8 MAC"));
 }
+
+TEST_CASE("run_distributed: a call with too few operands is refused by its count, before they are read", "[cycle][dmm][run][gemm]") {
+    DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    d.cluster->compute_tile.fabric.mac = "fp32";
+    std::string t = kGemmSub;
+    const std::string full = "call gemm_sub(l2[0]:0, l2[0]:1, l2[0]:2)";
+    t.replace(t.find(full), full.size(), "call gemm_sub(l2[0]:0, l2[0]:1)");
+    const dist::DistributedProgram p = dist::lang::parse_distributed(t);
+    CHECK_THAT(unsupported(p, d), ContainsSubstring("a gemm_sub whose operands are not 3 L2 slot(s)"));
+}
