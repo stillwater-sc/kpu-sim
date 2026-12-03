@@ -125,6 +125,7 @@ double off_identity(const std::vector<float>& a, const std::vector<float>& b) {
         for (Dim j = 0; j < T; ++j) {
             double s = 0.0;
             for (Dim k = 0; k < T; ++k) s += double(a[std::size_t(i) * T + k]) * double(b[std::size_t(k) * T + j]);
+            if (!std::isfinite(s)) return std::numeric_limits<double>::infinity();   // std::max would keep worst
             worst = std::max(worst, std::fabs(s - (i == j ? 1.0 : 0.0)));
         }
     return worst;
@@ -170,6 +171,15 @@ TEST_CASE("getrf's pivot search is L-B's scan: the largest, the lowest on a tie,
         const auto swaps = getrf(a).second;
         CHECK((swaps.empty() || swaps.front().first != 0));
     }
+}
+
+TEST_CASE("the residual check reports a NaN entry as infinitely wrong", "[lu][panel][kernels]") {
+    std::vector<float> id(std::size_t(T) * T, 0.0f);
+    for (Dim d = 0; d < T; ++d) id[std::size_t(d) * T + d] = 1.0f;
+    CHECK(off_identity(id, id) == 0.0);
+    std::vector<float> bad = id;
+    bad[T - 1] = std::numeric_limits<float>::quiet_NaN();
+    CHECK(std::isinf(off_identity(id, bad)));
 }
 
 TEST_CASE("trtri_lower is L's inverse, read below the diagonal only", "[lu][panel][kernels]") {
