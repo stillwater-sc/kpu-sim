@@ -584,4 +584,8 @@ TEST_CASE("a dmm_mesh's fabric names its MAC: int8 by default, fp32, and nothing
     } catch (const SpecError& e) {
         CHECK(std::string(e.what()).find("fabric.mac is \"bf16\"") != std::string::npos);
     }
+    // A spec built in C++ is held to the same rule by its validation.
+    DeploymentSpec built = from_json(text);
+    built.devices[0].cluster->compute_tile.fabric.mac = "fp23";
+    CHECK(built.validate().find("fabric.mac 'fp23' must be int8 or fp32") != std::string::npos);
 }

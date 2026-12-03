@@ -260,4 +260,13 @@ TEST_CASE("fp32 MatMulAccum fuses each product into C, one rounding a product (l
     op.alpha = -1.0f;
     apply(p, op, st);
     CHECK(p.operand("C").values[0] == -(std::ldexp(1.0f, -11) + std::ldexp(1.0f, -24)));
+    // alpha is the MAC's sign, a negation: a = 2^127 with alpha -1 does not overflow before the product.
+    p.operand("A").values = {std::ldexp(1.0f, 127)};
+    p.operand("B").values = {std::ldexp(1.0f, -127)};
+    p.operand("C").values = {0.0f};
+    apply(p, op, st);
+    CHECK(p.operand("C").values[0] == -1.0f);
+    // Any other alpha is refused, as an integer gemm refuses all but 1.
+    op.alpha = 2.0f;
+    CHECK_THROWS_AS(apply(p, op, st), std::invalid_argument);
 }
