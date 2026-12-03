@@ -9,6 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **LU at L-CA, step 2: the init stream and the MAC's sign bit** (#746; `docs/plans/lu-at-lca.md`, the user's Q4).
+  `gemm_sub(c, l, u)` runs at L-CA, bit for bit with L-B.
+  - **The PE array:** an accumulator init enters each column at the south edge and climbs one PE a clock,
+    until the PE of its row latches it. A reduction marked `init` starts from that value: fused in fp32,
+    with wrap in int. A sign bit subtracts each product.
+  - **The faults:** an init that has not arrived, an init arriving while one is pending, and one left
+    pending, are faults, never a silent zero.
+  - **The Streamer:** it reads c's rows first, then A's and B's after a lead of R clocks (R − 2 is the
+    measured minimum, held by a test). After a command with an init, the interval is at least
+    lead + h + w − R + 1, so the next init never meets one still pending. That bound is tight; CodeRabbit
+    found the race.
+  - **`run_distributed`:** maps gemm_sub to init = c, A = l, B = u, negated, on the fp32 MAC.
+  - **Not yet:** an fp32 chain resumed in place from its L2 partial stays refused, for a later step.
+- **LU at L-CA, step 1: the PE array's fused fp32 MAC, chosen by the deck** (#745; the user's Q5).
+  - **The deck:** `cluster.compute_tile.fabric.mac` is `"int8"` (the default; existing decks are unchanged)
+    or `"fp32"`. Other values are refused by the reader and by spec validation, and the writer keeps a
+    non-default value.
+  - **The PE array:** on fp32 it computes `c ← fma(a, b, c)`, a reduction's first product being
+    `fma(a, b, +0)`.
+  - **L-B:** its fp32 gemm fuses each product into C itself, in k's order, by `std::fma`, so the two match
+    tile for tile. `alpha` is the MAC's sign, ±1; other values are refused.
+  - **Refused on an fp32 array:** a merge into an L2 partial, and the int32 epilogue.
+  - **Measured:** fp32 P1 runs bit for bit at 2x2/32 (519.4 ns) and 4x4/64 (894.4 ns).
 - **The mesh L-B runs LU** (#738): `distributed_behavioral.hpp` runs getrf, laswp, trsm_ll, trsm_ur and
   gemm_sub on the flat machine's kernels (`tile_kernels.hpp`).
   - **The pivot:** getrf's row swaps travel with the factored tile through every push, feed and drain between slots. A store to DRAM keeps the factors only.
@@ -914,6 +937,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- **LU at L-CA: the user's decisions** (#744, `docs/plans/lu-at-lca.md` §7):
+  - Q1: a panel unit;
+  - Q2: trsm as an inverse and a gemm;
+  - Q3: the pivot as its own tile;
+  - Q4: gemm_sub from the init stream with a MAC sign bit;
+  - Q5: a fused fp32 MAC.
+
+  The plan states what Q5 asks of L-B. Step 2 (#746) corrected Q4's premise: the cycle core had no init
+  stream, and the RTL merges in the Combiner instead. The user re-confirmed the init stream.
 - **Plan: LU at L-CA** (#742, `docs/plans/lu-at-lca.md`). A design for review, not implemented:
   - the trailing update on the PE array in fp32, from the init stream with a MAC sign bit;
   - trsm as a permuted feed and a gemm with an inverse, stated in the bound program, so L-B runs the same algorithm, bit for bit;
