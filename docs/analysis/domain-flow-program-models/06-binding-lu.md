@@ -38,7 +38,8 @@ depend on the tile function, so the real checker applies.
 **The C++ mesh L-B runs these five kernels** (`distributed_behavioral.hpp`, added after this study first
 ran). It runs the flat machine's kernels (`tile_kernels.hpp`). The pivot is a tile, `P[k]`, moved with credit
 like any other (`temp`, so it never reaches DRAM).
-- **D5 at L-B:** all 186 bindings that fit pass `kpu-csp-check --distributed --run`.
+- **D5 at L-B:** every binding that fits passes `kpu-csp-check --distributed --run`: 127 of the 288 configurations of
+  3 meshes × sizes 64, 96 and 128 × both distributions × both orders × look-ahead 0 and 1 × both defer modes × `--min-buffers` 1 and 2 (§6.6). The study first reported 186, on a grid it did not record; that count could not be reproduced.
 - **D6 at L-B:** every one reproduces the flat machine's LU on the same inputs, bit for bit. Two of them are
   tests (`tests/program/csp/distributed/lu_*.dcsp`).
 - **Not yet:** L-CA timing for LU.
@@ -144,8 +145,8 @@ The fixes:
 - **The binder** never puts two residencies of one tile in one slot.
 - **The checker** (`kpu-csp-check`, D4) refuses an ambiguous read, naming the slot, the tile and the
   processes. Of the deadlocked binding it reports: `slot l3[2]:8 receives LU[1,2] 2 times, and 2 processes
-  read it (bm.N[2], bm.b[2])`. Every program in the repository, the generators' outputs and all 186 LU
-  bindings pass it.
+  read it (bm.N[2], bm.b[2])`. Every program in the repository, the generators' outputs and every LU
+  binding that fits pass it (127 on §6.6's grid, with the pivot tile).
 - **The replay** applies the same rule before running a program. It also refuses a slot written by more than
   one process, which the C++ structure check refuses (a slot belongs to one channel).
 

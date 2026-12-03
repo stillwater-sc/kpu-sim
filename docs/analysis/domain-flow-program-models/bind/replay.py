@@ -177,6 +177,7 @@ KERNELS = {"getrf": k_getrf, "laswp": k_laswp, "trsm_ll": k_trsm_ll, "trsm_ur": 
            "gemm": k_gemm, "add": k_add}
 COST_KEY = {"getrf": "getrf", "laswp": "laswp", "trsm_ll": "trsm", "trsm_ur": "trsm", "gemm_sub": "gemm_sub",
             "gemm": "gemm", "add": "add"}
+PIVOT_ARG = {"laswp": 0, "trsm_ll": 1}   # which operand is the pivot tile
 ELEM = {"int8": 1, "int32": 4, "fp32": 4, "fp16": 2, "bf16": 2}
 
 
@@ -297,6 +298,10 @@ class Replay:
                 raise SystemExit(f"replay: line {a['line']}: no tile function '{a['op']}'")
             start = max(w[0] for w in waits)
             end = start + self.cost[COST_KEY[a["op"]]]
+            if a["op"] in PIVOT_ARG:             # as L-B: a pivot operand is an int32 tile, checked by its declaration
+                pt = ins[PIVOT_ARG[a["op"]]]["tile"][0]
+                if self.tensors[pt]["type"] != "int32":
+                    raise SystemExit(f"replay: line {a['line']}: {a['op']}'s pivot {pt} is {self.tensors[pt]['type']}; a pivot is int32")
             val = KERNELS[a["op"]](*[r["val"] for r in ins])
             if ("to2" in a) != isinstance(val, tuple):
                 raise SystemExit(f"replay: line {a['line']}: {a['op']} writes " + ("two results" if isinstance(val, tuple) else "one result"))
