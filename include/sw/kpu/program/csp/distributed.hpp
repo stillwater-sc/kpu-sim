@@ -353,6 +353,27 @@ inline std::string validate_structure(const DistributedProgram& p) {
                                (a.kind == MeshAction::Kind::Store && !a.from && !a.to) ||
                                (a.kind == MeshAction::Kind::Call && a.to && !a.from && !a.args.empty());
             if (!shape) return w + "a " + k + " is missing its source, its destination or its operands";
+            // A vector op merges in its result's number system; an `acc` result holds accumulator words until its
+            // gemm's epilogue scales them, which no vector op's arithmetic is defined on (#759).
+            if (a.kind == MeshAction::Kind::Call && a.op != "gemm" && a.op != "gemm_sub") {
+                const MeshOperand* y = a.accumulate || !p.operand(a.tile.operand) ? nullptr : p.operand(a.tile.operand);
+                if (y && !y->acc.empty())
+                    return w + "a " + a.op + " into " + a.tile.to_string() + ", which accumulates in " + y->acc +
+                           ": only a gemm accumulates in an `acc` number system, until its epilogue's scale";
+            }
+            // A gemm into an `acc` result requantizes it in its own epilogue (#759): then every read of the tile, by any
+            // action, sees words of its declared number system, never the accumulator's.
+            if (a.kind == MeshAction::Kind::Call && (a.op == "gemm" || a.op == "gemm_sub") && !a.accumulate) {
+                const MeshOperand* y = p.operand(a.tile.operand);
+                const bool scales = std::any_of(a.epilogue.begin(), a.epilogue.end(),
+                                                [](const EpilogueStage& st) { return st.op == "scale"; });
+                const bool acc_ok = !y || y->acc.empty() || scales;
+                const bool order_first = std::any_of(a.epilogue.begin(), a.epilogue.end(),
+                                                     [](const EpilogueStage& st) { return st.op != "add" && st.op != "scale"; });
+                if (!acc_ok && !order_first)   // (an activation before any scale is named by the stage check below)
+                    return w + "a " + a.op + " into " + a.tile.to_string() + ", which accumulates in " + y->acc +
+                           ": its epilogue must scale it into " + y->type + " (then scale(m, shift))";
+            }
             const std::size_t ep = a.epilogue_operands();
             if (a.init && !(a.kind == MeshAction::Kind::Call && a.op == "gemm" && !a.accumulate && a.args.size() == 3 + ep))
                 return w + "only a gemm that opens its result starts from an init (call gemm(a, b) init d)";
@@ -372,6 +393,32 @@ inline std::string validate_structure(const DistributedProgram& p) {
                 for (std::size_t i = a.args.size() - ep; i < a.args.size(); ++i)
                     if (a.args[i].pool != SlotRef::Pool::L2 || a.args[i].node != pr.id.node)
                         return w + "an epilogue reads its operands from its own node's L2, not " + a.args[i].to_string();
+                // The Combiner's order, the flat form's: a bias, a scale, an activation, a format, each once at most.
+                // A stage then sees words of one number system: the accumulator's before the scale, the tile's after.
+                int last = -1;
+                for (const EpilogueStage& st : a.epilogue) {
+                    const int rank = st.op == "add" ? 0 : st.op == "scale" ? 1 : st.op == "mxint8" || st.op == "mxfp8" ? 3 : 2;
+                    if (rank <= last)
+                        return w + "an epilogue's stages go in the Combiner's order, each once: add, scale, an activation, "
+                                   "a format ('" + st.op + "' is out of place)";
+                    last = rank;
+                }
+                // A bias adds in the result's real values (fp32) or to its accumulator (an `acc` result, before its
+                // scale); a plain integer result has neither.
+                const MeshOperand* y = p.operand(a.tile.operand);
+                // An `acc` result holds its accumulator's words until a scale requantizes them: an activation or a
+                // format before that (or without one) would read them as the tile's.
+                bool scaled = false;
+                for (const EpilogueStage& st : a.epilogue) {
+                    if (st.op == "scale") scaled = true;
+                    if (y && !y->acc.empty() && !scaled && st.op != "add" && st.op != "scale")
+                        return w + "an epilogue's " + st.op + " on " + a.tile.to_string() + ", which accumulates in " + y->acc +
+                               ": a scale must requantize it into " + y->type + " first";
+                }
+                for (const EpilogueStage& st : a.epilogue)
+                    if (st.op == "add" && y && y->type != "fp32" && y->acc.empty())
+                        return w + "an epilogue's add on " + a.tile.to_string() + ", " + y->type +
+                               ": a bias adds to an fp32 result, or to an accumulator (declare it `acc`) before its scale";
             }
             if ((a.to2 || a.tile2) && !(a.kind == MeshAction::Kind::Call && !a.accumulate))
                 return w + "only a call that writes a fresh result opens a second result";

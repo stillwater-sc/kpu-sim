@@ -796,3 +796,108 @@ TEST_CASE("an epilogue is refused where it cannot go, and with the wrong operand
     feed.replace(feed.find("reads 1 via fa;"), 15, "reads 1 via fa then relu;");
     CHECK_FALSE(refusal_of(feed).empty());
 }
+
+TEST_CASE("an epilogue's stages go in the Combiner's order, a bias needs real values or an accumulator, and a scale may "
+          "be a loop expression (#759)", "[program][csp][distributed][behavioral]") {
+    const auto refusal_of = [](const std::string& text) {
+        try {
+            parse_distributed(text);
+        } catch (const std::exception& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+    // ReLU before the scale would read accumulator words as the tile's: refused, by the Combiner's order.
+    CHECK_THAT(refusal_of(epilogue_text("int8", "int8 acc int32", 1, "relu, scale(1, 1)", "", "")),
+               ContainsSubstring("the Combiner's order"));
+    CHECK(refusal_of(epilogue_text("int8", "int8 acc int32", 1, "scale(1, 1), relu", "", "")).empty());
+    // A bias on a plain int32 result: refused before the run, not by the kernel during it.
+    CHECK_THAT(refusal_of(epilogue_text("int8", "int32", 1, "add(l2[0]:4)", "", "b")),
+               ContainsSubstring("a bias adds to an fp32 result, or to an accumulator"));
+    // scale(m, 4) with m a loop variable is the scalar form, as scale(3, 4).
+    std::string looped = epilogue_text("int8", "int8 acc int32", 1, "scale(m, 4)", "", "");
+    const std::string call = "    call gemm(l2[0]:0, l2[0]:1)";
+    const auto at = looped.find(call);
+    REQUIRE(at != std::string::npos);
+    looped.insert(at, "    for m in 3..4 {\n");
+    looped.insert(looped.find(";\n", at) + 2, "    }\n");
+    const DistributedProgram p = parse_distributed(looped);
+    const DistributedProgram q = parse_distributed(epilogue_text("int8", "int8 acc int32", 1, "scale(3, 4)", "", ""));
+    const TileProgram in = distributed_inputs(p, 9);
+    DistributedBehavioral lp, lq;
+    lp.run(p, in);
+    lq.run(q, in);
+    CHECK(compare_values(lp.result(), lq.result()).empty());
+}
+
+TEST_CASE("an acc result's activation needs a scale first; a scale's multiplier may be negative; the inputs' "
+          "accumulator is checked (#759)", "[program][csp][distributed][behavioral]") {
+    const auto refusal_of = [](const std::string& text) {
+        try {
+            parse_distributed(text);
+        } catch (const std::exception& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+    // ReLU on an int32 accumulator declared int8, with no scale: its words are not int8's yet.
+    CHECK_THAT(refusal_of(epilogue_text("int8", "int8 acc int32", 1, "relu", "", "")),
+               ContainsSubstring("a scale must requantize it into int8 first"));
+    // A negative multiplier, as the requantizer takes it.
+    const DistributedProgram p = parse_distributed(epilogue_text("int8", "int8 acc int32", 1, "scale(0 - 3, 4), relu", "", ""));
+    const TileProgram in = distributed_inputs(p, 9);
+    DistributedBehavioral lb;
+    lb.run(p, in);
+    TileOp neg = stage(TileOpKind::Requant);
+    neg.scale_m = -3;
+    neg.scale_shift = 4;
+    TileOp relu = stage(TileOpKind::Activation);
+    relu.act = ActivationFn::Relu;
+    CHECK(compare_values(lb.result(), epilogue_reference(in, 1, {neg, relu})).empty());
+    CHECK_THAT(refusal_of(epilogue_text("int8", "int8 acc int32", 1, "scale(2147483648, 4)", "", "")), ContainsSubstring("|m| < 2^31"));
+    // Inputs whose C does not accumulate as declared are refused.
+    TileProgram off = in;
+    off.operand("C").acc.clear();
+    DistributedBehavioral lb2;
+    CHECK_THROWS_WITH(lb2.run(p, off), ContainsSubstring("accumulates in int32 as declared"));
+}
+
+TEST_CASE("a vector op into an acc result is refused: its words are the accumulator's (#759)", "[program][csp][distributed][behavioral]") {
+    // A sum that would merge into C, an int8 tile accumulating in int32, before its scale: refused at L-B.
+    std::string t = epilogue_text("int8", "int8 acc int32", 1, "scale(1, 0)", "", "b");
+    t.replace(t.find("merges 0"), 8, "merges 1");
+    const std::string call_end = "then scale(1, 0);\n";
+    t.insert(t.find(call_end) + call_end.size(), "    call sum(l2[0]:4) acc l2[0]:2;\n");
+    const DistributedProgram p = parse_distributed(t);
+    DistributedBehavioral lb;
+    CHECK_THROWS_WITH(lb.run(p, distributed_inputs(p, 2)), ContainsSubstring("only a gemm accumulates in an `acc` number system"));
+    // A vector op that opens an acc result: refused before the run.
+    std::string open = epilogue_text("int8", "int8 acc int32", 1, "scale(1, 0)", "", "b");
+    const std::string gemm = "call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 merges 0 reads 1 via cc then scale(1, 0);";
+    REQUIRE(open.find(gemm) != std::string::npos);
+    open.replace(open.find(gemm), gemm.size(), "call add(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc;");
+    try {
+        parse_distributed(open);
+        FAIL("a vector op into an acc result was read");
+    } catch (const std::exception& e) {
+        CHECK_THAT(std::string(e.what()), ContainsSubstring("only a gemm accumulates in an `acc` number system"));
+    }
+}
+
+TEST_CASE("a gemm into an acc result scales it in its own epilogue, so no reader sees accumulator words (#759)",
+          "[program][csp][distributed][behavioral]") {
+    const auto refusal_of = [](const std::string& text) {
+        try {
+            parse_distributed(text);
+        } catch (const std::exception& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+    // No epilogue, or a bias alone: C would leave the gemm in int32 words, which a later vector op would read as int8.
+    CHECK_THAT(refusal_of(epilogue_text("int8", "int8 acc int32", 1, "", "", "")),
+               ContainsSubstring("its epilogue must scale it into int8"));
+    CHECK_THAT(refusal_of(epilogue_text("int8", "int8 acc int32", 1, "add(l2[0]:4)", "", "b")),
+               ContainsSubstring("its epilogue must scale it into int8"));
+    CHECK(refusal_of(epilogue_text("int8", "int8 acc int32", 1, "add(l2[0]:4), scale(3, 4)", "", "b")).empty());
+}

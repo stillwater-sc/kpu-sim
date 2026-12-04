@@ -570,8 +570,17 @@ private:
                 st.operands = 1;
             } else if (st.op == "scale") {
                 expect("(");
-                if (peek().kind == Token::Kind::Int || sym("(")) {   // a multiplier and a shift
-                    st.m = static_cast<std::int64_t>(integer("the scale's multiplier"));
+                // A per-channel operand is a tile or a slot, its name followed by '['; anything else is the
+                // multiplier's expression (a loop variable included).
+                const bool operand_next = peek().kind == Token::Kind::Ident && at_ + 1 < t_.size() &&
+                                          t_[at_ + 1].kind == Token::Kind::Sym && t_[at_ + 1].text == "[";
+                if (!operand_next) {   // a multiplier and a shift
+                    // A signed multiplier, as the requantizer takes it: |m| < 2^31.
+                    const int ln_m = line();
+                    const long long m = expr("the scale's multiplier");
+                    if (!dry_ && (m <= -(1LL << 31) || m >= (1LL << 31)))
+                        throw SyntaxError(ln_m, "the scale's multiplier is " + std::to_string(m) + ": |m| < 2^31");
+                    st.m = dry_ ? 1 : static_cast<std::int64_t>(m);
                     expect(",");
                     st.shift = static_cast<int>(integer("the scale's shift"));
                 } else {                                            // per channel: two int32 vectors

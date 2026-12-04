@@ -660,6 +660,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             }
             m.mover = feed_port(process_of[ai]->role);
             out.program.nodes[t].l2.push_back(m);
+            epilogued.erase({t, a.to->slot});   // a fresh residency in the slot
             live[t][a.to->slot] = L2Residency{tid_of(written), written, a.reads, a.reads == 0, by_column};
             L.l2_columns[{t, a.to->slot}] = by_column;
         } else if (a.kind == MeshAction::Kind::Call && a.op == "getrf") {
@@ -701,7 +702,13 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             // or a merge into the partial there (`acc`).
             const Dim t = a.to->node;
             NodeProgram& np = out.program.nodes[t];
+            // A merge into a result whose epilogue the Combiner applies as its chain ends would add to a finished tile.
+            if (a.accumulate && epilogued.count({t, a.to->slot}))
+                return refuse("a " + a.op + " acc into l2[" + std::to_string(t) + "]:" + std::to_string(a.to->slot) +
+                              ", whose result has an epilogue: the Combiner applies it as the array's chain ends, so the "
+                              "merge would add to a finished tile");
             close(t);   // the array's open chain ended at the call before
+            if (!a.accumulate) epilogued.erase({t, a.to->slot});   // a fresh result here: no epilogue of its own
             TileCoord result = a.tile;
             if (a.accumulate) {
                 const auto r = live[t].find(a.to->slot);
