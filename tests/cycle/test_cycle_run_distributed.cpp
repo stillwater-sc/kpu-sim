@@ -34,6 +34,9 @@
 #include <sw/kpu/program/csp/gen/distributed_transpose.hpp>
 #include <sw/kpu/program/csp/gen/distributed_window.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
+#include <sw/kpu/program/csp/gen/generate.hpp>
+#include <sw/kpu/program/csp/translate_flat.hpp>
+#include <sw/kpu/program/driver/csp_run.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
 #include <cmath>
@@ -1513,4 +1516,28 @@ TEST_CASE("run_distributed: a deck's L2 rows per slot and row bytes size the nod
     // With the default 16 rows a slot, the 32-row tile is refused before it runs.
     CHECK_THROWS_WITH(run_distributed(p, deck("kpu_dmm_1x1_fp32.json"), dist::distributed_inputs(p, 3)),
                       ContainsSubstring("does not fit an L2 slot of 16 rows"));
+}
+
+TEST_CASE("run_distributed: a flat matmul, translated into csp 2 (D5), runs at L-CA on 1x1 as L-B computes it",
+          "[cycle][dmm][run][translate]") {
+    for (const char* dtype : {"int8", "fp32"})
+        for (const char* init : {"none", "bias", "bias-row", "accumulate"})
+            for (const char* orient : {"col", "row"}) {
+                CAPTURE(dtype, init, orient);
+                DeviceSpecification d = deck(std::string(dtype) == "int8" ? "kpu_dmm_1x1.json" : "kpu_dmm_1x1_fp32.json");
+                dist::gen::Options o;
+                o.algo = "matmul";
+                o.size = 48;
+                o.tile = 16;
+                o.l3 = 128;
+                o.dtype = dtype;
+                o.init = init;
+                o.orient = orient;
+                const std::string flat = dist::gen::generate(o);
+                const dist::DistributedProgram p = dist::translate_flat(dist::lang::parse(flat));
+                const DistributedRun r = run_distributed(p, d, sw::kpu::program::driver::csp_inputs(dist::lang::parse(flat)));
+                INFO(report(r));
+                CHECK(r.ok);
+                CHECK(r.mismatches.empty());
+            }
 }

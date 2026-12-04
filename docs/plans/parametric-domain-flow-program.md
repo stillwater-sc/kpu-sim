@@ -520,8 +520,21 @@ Everything migrates in v0.10.0 (B2). Before the old format can be deleted, these
 | The flat generators' variants | `csp/gen/generate.hpp`: matmul (os/ws/is, `--orient`, `--stage-a`, `--init`, `--requant`), linear (`--act`, `--place`, `--format`), lu | 3 algorithms, about 12 variants |
 | Library users of the old IR | `driver/csp_run.hpp` (the levels), `csp/behavioral.hpp` (its L-B), `csp/transactional.hpp` (L-T1), `timing/csp_driver.hpp` (CTE), `cycle/compute/csp_compute_program.hpp` and `cycle/memory/csp_l3_program.hpp` and `cycle/system/kpu_system.hpp` (the flat cycle-core paths, `--system`, `--compute-subsystem`, `--memory-subsystem`), `csp/tile_commands.hpp` (the RTL lowering, #397), `src/program/loadable.cpp` and `kpu_device.cpp` (`.kpuld`), `platform/virtual_platform.hpp` and the orchestrator (v0.13.0), `record/tile_flow_record.hpp` (`.dflow` v6) | 13 places |
 
-**The PR sequence** (each its own PR, each kept green). After D5, M1 is the translator, not a generator per
-variant; the list below is the first proposal, kept for its inventory:
+**M1, as built after D5: the translator** (`include/sw/kpu/program/csp/translate_flat.hpp`).
+- **M1a (done):** a flat program's walker action stream into `csp 2` on a 1x1 mesh. Each action goes to the
+  node process that performs it. Each writer's slots are allocated from the walker's lifetimes (open to
+  Release), so its credits cannot deadlock, and it needs only its peak of live residencies. That fits the 1x1
+  deck's 16 L3 slots for the programs below; a flat program holding more tiles at once needs a deck with more,
+  which the L-CA runner checks (the translator does not). A drain's stages become an epilogue,
+  and their L3 operands are fed into L2.
+  - **At L-B:** matmul (every init, both orders, int8 and fp32, requantized by one scale or per channel) and
+    linear (every epilogue place and activation, a block format) compute the flat program's values bit for bit.
+  - **At L-CA:** matmul runs on 1x1, every init, both orders, int8 and fp32, bit for bit with L-B.
+  - **Refused by name:** staging, L2 merges, LU, and the vector calls.
+- **M1b:** staging (`--stage-a`, ws and is: one copy read by many calls), the L2 accumulator's merge, LU's
+  tile functions.
+
+**The PR sequence as first proposed** (each its own PR, each kept green), kept for its inventory:
 1. **M1, the generators.** Each flat algorithm emits `csp 2` on a 1x1 mesh, as P1 already does for matmul:
    - matmul's `--stage-a` (L2 staging as feeds with `reads`), `--orient row`, and ws and is (the order of the
      feeds and which slot is held);
