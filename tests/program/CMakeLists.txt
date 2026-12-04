@@ -625,6 +625,16 @@ set_tests_properties(test_lu_panel_kernels PROPERTIES
     LABELS "program;lu;v0.10"
 )
 
+# The one-format migration's oracle (M1): flat programs and their csp 2 forms, side by side at L-B
+kpu_add_component_test(test_csp2_migration "program"
+    test_csp2_migration.cpp
+)
+
+set_tests_properties(test_csp2_migration PROPERTIES
+    LABELS "program;csp;migration;v0.10"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}     # reads tests/program/deploy/*.json
+)
+
 # TileProgram characterization (tile-DAG concurrency + modeled metrics)
 kpu_add_component_test(test_tile_characterize "program"
     test_tile_characterize.cpp

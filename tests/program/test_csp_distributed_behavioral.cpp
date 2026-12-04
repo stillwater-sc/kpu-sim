@@ -901,3 +901,17 @@ TEST_CASE("a gemm into an acc result scales it in its own epilogue, so no reader
                ContainsSubstring("its epilogue must scale it into int8"));
     CHECK(refusal_of(epilogue_text("int8", "int8 acc int32", 1, "add(l2[0]:4), scale(3, 4)", "", "b")).empty());
 }
+
+TEST_CASE("a drain's ReLU on an acc result its gemm already scaled is accepted (CodeRabbit on #768)",
+          "[program][csp][distributed][behavioral]") {
+    const DistributedProgram p = parse_distributed(epilogue_text("int8", "int8 acc int32", 1, "scale(3, 4)", "relu", ""));
+    const TileProgram in = distributed_inputs(p, 9);
+    DistributedBehavioral lb;
+    lb.run(p, in);
+    TileOp scale = stage(TileOpKind::Requant);
+    scale.scale_m = 3;
+    scale.scale_shift = 4;
+    TileOp relu = stage(TileOpKind::Activation);
+    relu.act = ActivationFn::Relu;
+    CHECK(compare_values(lb.result(), epilogue_reference(in, 1, {scale, relu})).empty());
+}

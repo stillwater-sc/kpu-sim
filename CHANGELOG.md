@@ -7,7 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **v0.10.0 re-scoped** (#765): matmul end to end in one program format. The milestone is epic #763 and its
+  steps #758–#762, plus #384 and #622. Dataflow, conv2d and the RTL-parity issues moved to v0.11.0, the NoC
+  rework and LU's steps 6–7 to v0.12.0, and CTE's retirement and the views to v1.0.0.
+
 ### Added
+
+- **The cluster's slot sizes come from the deck** (#769): `l3_tile.slot_bytes`, `compute_tile.l2.rows_per_slot`
+  and `row_bytes`, defaulting to the old constants (4096, 16, 256), validated as whole beats. Also two fp32
+  mesh decks, `kpu_dmm_1x1_fp32.json` and `kpu_dmm_4x4_fp32.json`.
+- **Epilogues in csp 2** (#768): `... then add(b[0] at l2[0]:4), relu`, on a gemm that opens its result (the
+  Combiner, once the whole result has landed) or on a drain (the BlockMover's write).
+  - **Stages, in the Combiner's order:** add, scale, then an activation (relu, gelu, silu, atan), then a
+    format (mxint8, mxfp8). A gemm into an `acc` result must scale it in its own epilogue.
+  - **An operand may name its accumulator:** `tensor C[..] int8 acc int32`.
+  - **L-B** applies the flat machine's kernels. **L-CA** runs the Combiner's ReLU on an int32 result, and
+    refuses the rest by name.
+- **A gemm from an init, and P1 with `--init`** (#767): `call gemm(a, b) init d`, the init a bias tile, a bias
+  row broadcast down C's rows, or C itself.
+  - **L-B** runs the flat machine's AccInit then the fused gemm. **L-CA** streams the init into the array. A
+    bias row is read from L2 once and held for every lane.
+  - **The generator:** `kpu-csp-gen --distributed --algo matmul --init bias|bias-row|accumulate`. Every init,
+    int8 and fp32, on 1x1, 2x2 and 4x4 meshes, runs at L-CA bit for bit with L-B.
+- **csp 2, the one bound CSP format** (#766, the user's decision B1: built on `DistributedProgram`).
+  - **The header** is `csp 2`.
+  - **A process body may loop:** `for v in lo..hi { ... }`, with every integer an action takes an expression
+    of the loop variables. The printer writes the loops back.
+  - **Every `dcsp 1` text** in the repository was rewritten. `kpu-run` recognizes a program by its header.
+- **The migration's oracle** (#771): the flat generator's matmul and P1 on a 1x1 mesh leave the same bits at
+  L-B, int8 and fp32, every init.
+- **LU at L-CA, step 5: the panel unit** (#753 design, #754, #755, #756).
+  - **5a:** getrf's update is pinned to `std::fma`, and its multipliers stay a true divide (the user's Q9,
+    Q10). New `trtri_lower` and `trtri_upper` kernels.
+  - **5b:** a small fp32 datapath beside the Combiner runs getrf, trtri_l and trtri_u. It issues micro-ops
+    against an element scoreboard, and its L2 ports are of the kind that wait. Measured at T = 16: getrf
+    397, trtri_l 130, trtri_u 319 compute clocks.
+  - **5c:** getrf runs at L-CA on each node's panel unit, bit for bit with L-B. The LU bindings now stop at
+    trsm (step 6).
 
 - **LU at L-CA, step 4b: the BlockMover writes a tile's rows in a pivot's order** (#751). The permuted feed
   runs at L-CA, bit for bit with L-B.

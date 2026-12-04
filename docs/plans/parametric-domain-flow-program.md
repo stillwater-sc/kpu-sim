@@ -489,6 +489,14 @@ every model lowers to. The format track does not depend on the model chosen.
      - L-CA runs what the cycle Combiner models, ReLU on an int32 result, over a K chain as well, bit for bit.
        It refuses the rest by name: a bias, the other activations, formats, scale, an `acc` operand, a drain's
        epilogue (the BlockMover's egress vector unit), and a merge into a result whose epilogue has run.
+   - **759c (deck parity, first part):**
+     - The cluster declares its slot sizes: `l3_tile.slot_bytes`, `compute_tile.l2.rows_per_slot` and
+       `row_bytes`. The defaults are 4096, 16 and 256, so a default deck is unchanged. The mesh node reads them;
+       they were constants. Measured: a 32 x 32 fp32 tile runs on a 1x1 node of 32-row slots, as L-B.
+     - `kpu_dmm_1x1_fp32.json` and `kpu_dmm_4x4_fp32.json`: the fp32 MAC, so `kpu-run` runs fp32 matmul from a
+       file.
+     - Still to come: a 1x1 deck matching `kpu_s1` resource by resource (its L3 of 128 slots, its fabric and
+       engines), as the migration needs it.
 5. **L-B on the one format**, merging the CSP interpreter and `DistributedBehavioral`.
 6. **L-CA on the one format** through `DmmMachine` on every mesh, 1x1 included; the flat path retires.
    **L-T1** reads the one format on 1x1 and refuses larger meshes.
