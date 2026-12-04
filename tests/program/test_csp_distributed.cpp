@@ -613,7 +613,8 @@ TEST_CASE("csp 2: a zero-trip push to a DMA engine is not refused for its uneval
     const std::string decl = "  channel st : bm.N[0] -> dma[0, 0] credits 1;\n";
     t.replace(t.find(decl), decl.size(), decl + "  channel st1 : bm.N[0] -> dma[0, 1] credits 1;\n");
     const std::string err = refusal(t);
-    CHECK_THAT(err, !ContainsSubstring("the push names dma"));
+    INFO(err);
+    CHECK(err.empty());   // it reads: the unevaluated engine is not compared
 }
 
 TEST_CASE("csp 2: a body whose names were changed after reading is printed flat", "[program][csp][distributed][csp2]") {
