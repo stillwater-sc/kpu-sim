@@ -40,7 +40,8 @@
 // function, the GEMM (output-stationary, its chain over K in the array), in the deck's MAC
 // (cluster.compute_tile.fabric.mac): int8 x int8 -> int32, or fp32 -> fp32, fused (docs/plans/lu-at-lca.md,
 // Q5), where a chain's result may not merge into an L2 partial; the Combiner's vector ops (add, sum, rowsum,
-// the box filters); and transpose, the BlockMover's. Other tile functions are refused.
+// the box filters); transpose, the BlockMover's; and getrf, the panel unit's, with its two results, the factors
+// and the pivot (docs/plans/lu-at-lca.md §3.4, step 5c). Other tile functions are refused.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -177,8 +178,20 @@ inline std::string unsupported(const dist::DistributedProgram& p, const program:
             if (a.kind == MeshAction::Kind::Call) {
                 // The PE array's own function (int8 x int8 -> int32), and the Combiner's vector ones (add,
                 // sum: 32-bit words, int32 or fp32).
-                if (a.to2)   // getrf's factors and pivot: the panel unit's (docs/plans/lu-at-lca.md, step 5)
-                    return at + "a call (" + a.op + ") with two results: no L-CA compute unit writes two yet";
+                if (a.to2 && a.op != "getrf")   // only getrf writes two: its factors and pivot (validate_structure)
+                    return at + "a call (" + a.op + ") with two results: only getrf writes two, on the panel unit";
+                if (a.op == "getrf") {   // the panel unit's: one square fp32 tile, at most its lanes, a row an L2 row
+                    if (a.args.size() != 1) return at + "a getrf of " + std::to_string(a.args.size()) + " tiles: it factors one";
+                    const dist::MeshOperand* z = p.operand(a.tile.operand);
+                    if (!z) continue;   // validate_structure names it
+                    const auto sh = DistributedLayout::shape(*z, a.tile);
+                    if (z->type != "fp32" || sh.rows != sh.cols || sh.rows > node.panel_lanes ||
+                        std::uint64_t(sh.cols) * 4 > node.l2.row_bytes)
+                        return at + "a getrf of " + a.tile.to_string() + " (" + z->type + ", " + std::to_string(sh.rows) +
+                               " x " + std::to_string(sh.cols) + "): the panel unit factors a square fp32 tile of up to " +
+                               std::to_string(node.panel_lanes) + " rows, a row an L2 row";
+                    continue;
+                }
                 const bool box = a.op.rfind("box3", 0) == 0;
                 if (box && a.accumulate)
                     return at + "a call (" + a.op + ") with acc: a box filter writes a fresh result; it does not accumulate";
@@ -194,8 +207,8 @@ inline std::string unsupported(const dist::DistributedProgram& p, const program:
                 if (a.op != "gemm" && a.op != "gemm_sub" && a.op != "add" && a.op != "sum" && a.op != "rowsum" &&
                     a.op != "transpose" && !box)
                     return at + "a call (" + a.op + "): L-CA's compute tile runs the PE array's GEMM (and gemm_sub, from "
-                                "an init), the Combiner's add, sum, rowsum and box filters, and transpose (the BlockMover's) "
-                                "so far";
+                                "an init), the Combiner's add, sum, rowsum and box filters, transpose (the BlockMover's) and "
+                                "getrf (the panel unit's) so far";
                 const bool fp32_mac = d.cluster && d.cluster->compute_tile.fabric.mac == "fp32";
                 if (a.op == "gemm_sub" && (!fp32_mac || a.accumulate))
                     return at + "a gemm_sub " + (a.accumulate ? "in its acc form: it writes a fresh result, c - l . u"
@@ -275,6 +288,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             const MeshAction& a = p.actions.at(ai);
             if (a.kind == MeshAction::Kind::Feed) res[{a.to->node, a.to->slot}] = Res{ai, 0};
             if (a.kind == MeshAction::Kind::Call && !a.accumulate) res[{a.to->node, a.to->slot}] = Res{std::nullopt, 0};
+            if (a.kind == MeshAction::Kind::Call && a.to2) res[{a.to2->node, a.to2->slot}] = Res{std::nullopt, 0};
             const bool array_call = a.op == "gemm" || a.op == "gemm_sub";
             if (a.kind == MeshAction::Kind::Call && a.op == "gemm_sub") {   // its init, by rows: c's words
                 const auto it = res.find({a.args[0].node, a.args[0].slot});
@@ -606,6 +620,28 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             out.program.nodes[t].l2.push_back(m);
             live[t][a.to->slot] = L2Residency{tid_of(written), written, a.reads, a.reads == 0, by_column};
             L.l2_columns[{t, a.to->slot}] = by_column;
+        } else if (a.kind == MeshAction::Kind::Call && a.op == "getrf") {
+            // The panel unit's (docs/plans/lu-at-lca.md §3.4, step 5c): it reads the tile by its rows and writes
+            // the factors and the pivot, an n x 1 int32 tile, as two fresh results. The array's open chain goes
+            // on: the panel unit is a unit of its own.
+            const Dim t = a.to->node;
+            NodeProgram& np = out.program.nodes[t];
+            const auto r = live[t].find(a.args[0].slot);
+            if (r == live[t].end()) return refuse("a getrf reads " + a.args[0].to_string() + ", which holds no tile");
+            if (r->second.by_column)
+                return refuse("a getrf of " + r->second.tile.to_string() + ", which a gemm streams by its columns: the "
+                              "panel unit reads a tile by its rows");
+            const std::uint32_t n = lanes_of(a.tile, false);
+            np.l2.push_back(l2_panel_feed(a.args[0].slot, r->second.id, n));
+            np.panel.push_back(PanelCommand{PanelCommand::Op::Getrf, n, {a.args[0].slot, r->second.id},
+                                            {a.to->slot, tid_of(a.tile)}, PanelCommand::Tile{a.to2->slot, tid_of(*a.tile2)}});
+            np.l2.push_back(l2_panel_result(a.to->slot, tid_of(a.tile), n));
+            np.l2.push_back(l2_panel_result(a.to2->slot, tid_of(*a.tile2), n));
+            live[t][a.to->slot] = L2Residency{tid_of(a.tile), a.tile, a.reads, a.reads == 0, false};
+            live[t][a.to2->slot] = L2Residency{tid_of(*a.tile2), *a.tile2, a.reads2, a.reads2 == 0, false};
+            L.l2_columns[{t, a.to->slot}] = false;
+            L.l2_columns[{t, a.to2->slot}] = false;
+            read(t, a.args[0].slot);
         } else if (a.kind == MeshAction::Kind::Call && a.op != "gemm" && a.op != "gemm_sub") {
             // A vector op on the Combiner: its own command and chain, its result an overwrite (`to ... at`)
             // or a merge into the partial there (`acc`).

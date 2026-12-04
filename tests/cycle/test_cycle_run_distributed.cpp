@@ -979,15 +979,99 @@ TEST_CASE("run_distributed: an init never meets the one before it still pending,
     REQUIRE(r.ok);
 }
 
-TEST_CASE("run_distributed: a call with two results is refused until the panel unit writes them (lu-at-lca step 3)",
+TEST_CASE("run_distributed: LU's getrf runs on the panel unit; its trsm calls are refused (lu-at-lca step 5c)",
           "[cycle][dmm][run]") {
     std::ifstream f(std::string(KPU_SOURCE_DIR) + "/tests/program/csp/distributed/lu_2x2_64_cyclic.dcsp");
     REQUIRE(f.good());
     std::ostringstream s;
     s << f.rdbuf();
     const dist::DistributedProgram p = dist::lang::parse_distributed(s.str());
-    // Its permuted feeds run (step 4b); getrf's two results stop it.
-    CHECK_THAT(unsupported(p, deck("kpu_dmm_2x2.json")), ContainsSubstring("a call (getrf) with two results"));
+    // Its permuted feeds (step 4b) and its getrf (step 5c) run; trsm, a gemm with an inverse in step 6, stops it.
+    const std::string why = unsupported(p, deck("kpu_dmm_2x2.json"));
+    CHECK_THAT(why, !ContainsSubstring("a call (getrf)"));
+    CHECK_THAT(why, ContainsSubstring("a call (trsm_"));
+}
+
+namespace {
+// One node: getrf factors A on the panel unit, writing LU and its pivot P; LU and P are drained to L3; X is fed
+// with its rows in P's order, as Y (laswp, step 4b); LU and Y are stored. L-CA must match L-B in every tile.
+const char* kGetrf = R"(dcsp 1
+program getrf1 machine mesh(1x1) {
+  tensor A[16,16] fp32 tile 16x16 in;
+  tensor X[16,16] fp32 tile 16x16 in;
+  tensor LU[16,16] fp32 tile 16x16 out;
+  vector P[16] int32 tile 16 temp;
+  tensor Y[16,16] fp32 tile 16x16 out;
+  channel in0 : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fx : bm.x[0] -> l2[0] slots 0, 1;
+  channel cc : cf[0] -> l2[0] slots 2, 3;
+  channel dc : bm.c[0] -> l3[0] slots 2, 3, 4;
+  channel st : bm.N[0] -> dma[0, 0] credits 1;
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via in0;
+    load X[0,0] to l3[0]:1 reads 1 via in0;
+    store LU[0,0] via st;
+    store Y[0,0] via st;
+  }
+  process bm.x[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fx;
+    feed X[0,0] from l3[0]:1 to l2[0]:1 permute P[0] from l3[0]:3 as Y[0,0] reads 1 via fx;
+  }
+  process cf[0] { call getrf(A[0,0] at l2[0]:0) to LU[0,0] at l2[0]:2 reads 1, P[0] at l2[0]:3 reads 1 via cc; }
+  process bm.c[0] {
+    drain LU[0,0] from l2[0]:2 to l3[0]:2 reads 1 via dc;
+    drain P[0] from l2[0]:3 to l3[0]:3 reads 1 via dc;
+    drain Y[0,0] from l2[0]:1 to l3[0]:4 reads 1 via dc;
+  }
+  process bm.N[0] {
+    push LU[0,0] from l3[0]:2 to dma[0, 0] via st;
+    push Y[0,0] from l3[0]:4 to dma[0, 0] via st;
+  }
+}
+)";
+}  // namespace
+
+TEST_CASE("run_distributed: getrf on the panel unit, its pivot drained and permuting a feed, as L-B (lu-at-lca step 5c)",
+          "[cycle][dmm][run]") {
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const dist::DistributedProgram p = dist::lang::parse_distributed(kGetrf);
+    REQUIRE(unsupported(p, d).empty());
+    for (std::uint32_t seed : {3u, 7u}) {
+        CAPTURE(seed);
+        const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, seed));
+        INFO(report(r));
+        CHECK(r.ok);   // every tile the machine left in L3, L2 and DRAM is L-B's: LU, P and Y
+    }
+    // The plan puts the getrf on node 0's panel unit: a panel Feed, the command, and two panel Results.
+    const DistributedPlan plan = plan_distributed(p, d, in_order(p));
+    const NodeProgram& np = plan.program.nodes.at(0);
+    REQUIRE(np.panel.size() == 1);
+    CHECK(np.panel[0].op == PanelCommand::Op::Getrf);
+    CHECK(np.panel[0].n == 16);
+    CHECK(np.commands.empty());   // nothing for the Streamer
+    std::size_t feeds = 0, results = 0;
+    for (const L2Action& a : np.l2) {
+        if (a.unit != L2Action::Unit::Panel) continue;
+        feeds += a.kind == L2Action::Kind::Feed;
+        results += a.kind == L2Action::Kind::Result;
+    }
+    CHECK(feeds == 1);
+    CHECK(results == 2);
+}
+
+TEST_CASE("run_distributed: a getrf the panel unit cannot hold is refused before it runs (lu-at-lca step 5c)",
+          "[cycle][dmm][run]") {
+    std::string big = kGetrf;
+    for (const char* from : {"A[16,16] fp32 tile 16x16", "X[16,16] fp32 tile 16x16", "LU[16,16] fp32 tile 16x16",
+                             "Y[16,16] fp32 tile 16x16"}) {
+        std::string to = from;
+        to.replace(to.find("[16,16]"), 7, "[32,32]");
+        to.replace(to.find("16x16"), 5, "32x32");
+        big.replace(big.find(from), std::string(from).size(), to);
+    }
+    big.replace(big.find("P[16] int32 tile 16"), 19, "P[32] int32 tile 32");
+    const dist::DistributedProgram p = dist::lang::parse_distributed(big);
+    CHECK_THAT(unsupported(p, deck("kpu_dmm_1x1.json")), ContainsSubstring("the panel unit factors a square fp32 tile of up to 16"));
 }
 
 namespace {

@@ -29,6 +29,10 @@
 // commands' rows and feeds the array's lanes, the array's results go north to the Combiner, and the
 // Combiner writes each result tile's rows into its L2 slot. A node with no commands has none.
 //
+// THE PANEL UNIT (docs/plans/lu-at-lca.md §3.4, step 5c): a node whose program has panel commands (getrf, for
+// LU's diagonal tile) also has a panel unit beside the Combiner, on the L2's ports of the kind that wait
+// (panel_unit.hpp). A node can have one without the other.
+//
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 // ============================================================================
@@ -36,6 +40,7 @@
 #include <sw/kpu/cycle/compute/block_mover.hpp>
 #include <sw/kpu/cycle/compute/combiner.hpp>
 #include <sw/kpu/cycle/compute/l1_lanes.hpp>
+#include <sw/kpu/cycle/compute/panel_unit.hpp>
 #include <sw/kpu/cycle/compute/pe_array.hpp>
 #include <sw/kpu/cycle/compute/streamer.hpp>
 #include <sw/kpu/cycle/compute/l2.hpp>
@@ -81,6 +86,9 @@ struct NodeConfig {
     std::int32_t init_lead_adjust = 0;   // the Streamer's init lead, adjusted: for the init stream's tests only
     std::size_t streamer_link = 32, result_link = 16;
     std::size_t vector_rows = 16;   // the L1 vector buffer: rows each lane holds (#618, decision 7)
+    // The panel unit (step 5c): its lanes (the largest diagonal tile), its latencies, and its crossings' entries.
+    std::uint32_t panel_lanes = 16, panel_fma_latency = 4, panel_div_latency = 12;
+    std::size_t panel_link = 16;
     // The device's name, the structure record's block ids' prefix (`<device>/l3[n]`, ...;
     // docs/plans/debug-server-hierarchy-views.md §3.1). Empty: the node names no blocks.
     std::string device;
@@ -125,6 +133,7 @@ struct NodeProgram {
     std::array<std::vector<std::uint32_t>, kSends> send_credits;   // the neighbours' slots each channel owns
     L2Program l2;                                                  // Moves and Writebacks on ports 0..3
     StreamerProgram commands;                                      // the compute tile's, if it computes
+    PanelProgram panel;                                            // the panel unit's, if it factors (step 5c)
     std::array<std::vector<MoverPort::Read>, kFeeds + 1> l3_reads;   // a, b, x, c
     std::array<std::vector<MoverPort::Write>, kFeeds + 1> l3_writes;
 };
@@ -208,8 +217,26 @@ public:
         }
         std::vector<BlockMover*> movers(bm_.begin(), bm_.end());
         L2* l2 = l2_;
+        if (!p.commands.empty() || !p.panel.empty()) check_feeds(p.commands, p.panel, p.l2);
+        if (!p.panel.empty()) {
+            pu_ = &sim.add<PanelUnit>(n + ".panel", kpu,
+                                      PanelUnit::Config{c.panel_lanes, c.panel_fma_latency, c.panel_div_latency, c.l2.slots,
+                                                        c.l2.row_bytes},
+                                      p.panel, p.l2);
+            // No structure-record block yet: the record (kpu-structure) has no panel unit to name.
+            auto& pu_reads = sim.crossing<L2RowRead>(n + " panel reads", *pu_, *l2_, c.panel_link);
+            auto& pu_data = sim.crossing<L2RowData>(n + " panel data", *l2_, *pu_, c.panel_link);
+            auto& pu_ready = sim.crossing<SlotReady>(n + " l2 panel tile-ready", *l2_, *pu_, 4);
+            auto& pu_credits = sim.crossing<SlotCredit>(n + " l2 panel credits", *l2_, *pu_, c.l2.slots, 2, 2);
+            auto& pu_writes = sim.crossing<L2RowWrite>(n + " panel->l2", *pu_, *l2_, c.panel_link);
+            l2_->connect_panel(pu_reads, pu_data, pu_ready, pu_credits, pu_writes);
+            pu_->connect(pu_reads, pu_data, pu_ready, pu_credits, pu_writes);
+            PanelUnit* pu = pu_;
+            sim.add_invariant(n + " l2 panel credits", [movers, pu, l2] {
+                for (const BlockMover* bm : movers) check_l2_slot_credits(*bm, *pu, *l2);
+            });
+        }
         if (!p.commands.empty()) {
-            check_feeds(p.commands, p.l2);
             const std::uint32_t R = c.fabric_rows, C = c.fabric_cols;
             st_ = &sim.add<Streamer>(n + ".st", kpu,
                                      Streamer::Config{R, C, c.l2.slots, c.l2.rows_per_slot, c.l2.row_bytes, c.element_bytes,
@@ -261,7 +288,11 @@ public:
             }
             combiner_->connect(north, results);
             Streamer* st = st_;
-            sim.add_invariant(n + " l2 slot credits", [movers, st, l2] { check_l2_slot_credits(movers, *st, *l2); });
+            PanelUnit* pu = pu_;
+            sim.add_invariant(n + " l2 slot credits", [movers, st, pu, l2] {
+                check_l2_slot_credits(movers, *st, *l2);
+                if (pu) check_l2_slot_credits(*st, *pu, *l2);
+            });
         } else {
             sim.add_invariant(n + " l2 slot credits", [movers, l2] { check_l2_slot_credits(movers, *l2); });
         }
@@ -277,6 +308,7 @@ public:
     [[nodiscard]] PEArray* array() const { return array_; }      // null: a node that does not compute
     [[nodiscard]] Combiner* combiner() const { return combiner_; }
     [[nodiscard]] Streamer* streamer() const { return st_; }
+    [[nodiscard]] PanelUnit* panel() const { return pu_; }       // null: a node with no panel commands
 
 private:
     template <class T>
@@ -295,6 +327,7 @@ private:
     Streamer* st_ = nullptr;
     PEArray* array_ = nullptr;
     Combiner* combiner_ = nullptr;
+    PanelUnit* pu_ = nullptr;
 };
 
 }  // namespace sw::kpu::cycle
