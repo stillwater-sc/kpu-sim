@@ -15,6 +15,7 @@
 #include <sw/kpu/program/csp/gen/generate.hpp>
 #include <sw/kpu/program/csp/lang/compile.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
+#include <sw/kpu/program/csp/translate_flat.hpp>
 #include <sw/kpu/program/driver/csp_run.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
@@ -69,7 +70,105 @@ TEST_CASE("M1: the flat matmul and P1 on a 1x1 mesh compute the same C, every in
             const csp::DistributedProgram p2 = csp::gen::generate_distributed_gemm(g, d);
             const TileProgram in = csp::distributed_inputs(p2, 7);
             const TileProgram a = old_lb(flat, in), b = new_lb(p2, in);
-            CHECK(csp::compare_values(b, a).empty());
             INFO(csp::compare_values(b, a));
+            CHECK(csp::compare_values(b, a).empty());
         }
+}
+
+namespace {
+
+// A flat program translated into csp 2 (D5), printed and read back, then run by both L-Bs on the same inputs.
+void check_translation(const csp::gen::Options& o) {
+    const std::string flat = csp::gen::generate(o);
+    const csp::DistributedProgram t = csp::translate_flat(csp::lang::parse(flat));
+    const std::string text = csp::lang::print_distributed(t);
+    INFO(text);
+    const csp::DistributedProgram p2 = csp::lang::parse_distributed(text);
+    // The flat side's inputs, which keep a per-channel scale's shifts and multipliers in their domain.
+    const TileProgram in = driver::csp_inputs(csp::lang::parse(flat));
+    const TileProgram a = old_lb(flat, in), b = new_lb(p2, in);
+    INFO(csp::compare_values(b, a));
+    CHECK(csp::compare_values(b, a).empty());
+}
+
+csp::gen::Options matmul(const char* dtype, const char* init, const char* orient) {
+    csp::gen::Options o;
+    o.algo = "matmul";
+    o.size = 48;
+    o.tile = 16;
+    o.l3 = 128;
+    o.dtype = dtype;
+    o.init = init;
+    o.orient = orient;
+    return o;
+}
+
+}  // namespace
+
+TEST_CASE("M1a: the translator's matmul computes the flat program's C, every init, both orders, int8 and fp32",
+          "[program][csp][migration][translate]") {
+    for (const char* dtype : {"int8", "fp32"})
+        for (const char* init : {"none", "bias", "bias-row", "accumulate"})
+            for (const char* orient : {"col", "row"}) {
+                CAPTURE(dtype, init, orient);
+                check_translation(matmul(dtype, init, orient));
+            }
+}
+
+TEST_CASE("M1a: the translator's requantized matmul, by one scale and per channel", "[program][csp][migration][translate]") {
+    csp::gen::Options o = matmul("int8", "none", "col");
+    o.requant = true;
+    o.requant_m = 3;
+    o.requant_shift = 4;
+    SECTION("one scale") { check_translation(o); }
+    SECTION("per channel") {
+        o.requant_channels = true;
+        check_translation(o);
+    }
+}
+
+TEST_CASE("M1a: the translator's linear, each epilogue place and activation, and a block format",
+          "[program][csp][migration][translate]") {
+    for (const char* place : {"fabric", "combiner", "bm.egress"})
+        for (const ActivationFn act : {ActivationFn::Relu, ActivationFn::Gelu, ActivationFn::Silu}) {
+            CAPTURE(place, static_cast<int>(act));
+            csp::gen::Options o;
+            o.algo = "linear";
+            o.size = 32;
+            o.tile = 16;
+            o.l3 = 128;
+            o.place = place;
+            o.act = act;
+            check_translation(o);
+        }
+    csp::gen::Options o;
+    o.algo = "linear";
+    o.size = 32;
+    o.tile = 16;
+    o.l3 = 128;
+    o.place = "combiner";
+    o.format = "mxint8";
+    check_translation(o);
+}
+
+TEST_CASE("M1a: what the translator does not translate yet is refused by name", "[program][csp][migration][translate]") {
+    const auto refused = [](const csp::gen::Options& o, const std::string& why) {
+        CAPTURE(why);
+        try {
+            (void)csp::translate_flat(csp::lang::parse(csp::gen::generate(o)));
+            FAIL("translated");
+        } catch (const csp::TranslateError& e) {
+            CHECK(std::string(e.what()).find(why) != std::string::npos);
+        }
+    };
+    csp::gen::Options ws = matmul("fp32", "none", "col");
+    ws.dataflow = "ws";
+    refused(ws, "M1b");
+    csp::gen::Options lu;
+    lu.algo = "lu";
+    lu.size = 32;
+    lu.tile = 16;
+    lu.l3 = 128;
+    refused(lu, "M1b");
+    refused(csp::gen::Options{.algo = "matmul", .size = 32, .tile = 16, .l3 = 128, .orient = "row", .stage_a = true}, "staged");
 }
