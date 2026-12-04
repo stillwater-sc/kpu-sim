@@ -219,7 +219,14 @@ inline std::string unsupported(const dist::DistributedProgram& p, const program:
                 if (a.op == "gemm_sub" && (!fp32_mac || a.accumulate))
                     return at + "a gemm_sub " + (a.accumulate ? "in its acc form: it writes a fresh result, c - l . u"
                                                               : "on the int8 MAC: it is fp32, from its init (cluster.compute_tile.fabric.mac)");
-                const std::size_t args = box ? a.args.size() : a.op == "gemm" || a.op == "add" ? 2 : a.op == "gemm_sub" ? 3 : 1;
+                if (a.init && (a.op != "gemm" || a.accumulate))
+                    return at + "only a gemm that opens its result starts from an init";
+                // A gemm's init (#759) is one operand more: streamed into the array's accumulators, as gemm_sub's c is.
+                const std::size_t args = box ? a.args.size()
+                                         : a.op == "gemm"     ? 2 + (a.init ? 1 : 0)
+                                         : a.op == "add"      ? 2
+                                         : a.op == "gemm_sub" ? 3
+                                                              : 1;
                 // An add of a tile with itself streams it once (b_is_a); a GEMM's A and B are two residencies, and
                 // a gemm_sub's init, A and B three.
                 const auto wrong = [&] {
@@ -296,6 +303,19 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             if (a.kind == MeshAction::Kind::Call && !a.accumulate) res[{a.to->node, a.to->slot}] = Res{std::nullopt, 0};
             if (a.kind == MeshAction::Kind::Call && a.to2) res[{a.to2->node, a.to2->slot}] = Res{std::nullopt, 0};
             const bool array_call = a.op == "gemm" || a.op == "gemm_sub";
+            if (a.kind == MeshAction::Kind::Call && a.op == "gemm" && a.init) {   // its init (#759): a tile by rows,
+                const auto it = res.find({a.args[2].node, a.args[2].slot});         // or a bias row by its column
+                if (it == res.end()) return refuse("a gemm's init reads " + a.args[2].to_string() + ", which holds no tile");
+                const bool row = it->second.feed && p.operand(p.actions.at(*it->second.feed).tile.operand)->is_vector;
+                if (row && !it->second.feed) return refuse("a gemm's bias row " + a.args[2].to_string() + " is a result");
+                const char role = row ? 'T' : 'V';
+                const bool was_column = it->second.role == 'B' || it->second.role == 'T';
+                if (it->second.role && was_column != row)
+                    return refuse(a.args[2].to_string() + " is a gemm's init and read the other way too: one residency is "
+                                  "laid out one way");
+                it->second.role = role;
+                if (row) L.columns.insert(*it->second.feed);   // its one column becomes one L2 row
+            }
             if (a.kind == MeshAction::Kind::Call && a.op == "gemm_sub") {   // its init, by rows: c's words
                 const auto it = res.find({a.args[0].node, a.args[0].slot});
                 if (it == res.end()) return refuse("a gemm_sub's init reads " + a.args[0].to_string() + ", which holds no tile");
@@ -791,6 +811,30 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                 np.l2.push_back(l2_feed(a.args[0].slot, rc->second.id, lc));
                 init = StreamerCommand::Operand{a.args[0].slot, rc->second.id, 0, lc};
             }
+            if (a.init) {   // a gemm from an init (#759): a tile shaped as the result, or a bias row repeated down it
+                const auto rc = live[t].find(a.args[2].slot);
+                if (rc == live[t].end()) return refuse("a gemm's init reads an L2 slot that holds no tile");
+                const dist::MeshOperand& io = *p.operand(rc->second.tile.operand);
+                const dist::MeshOperand& co = *p.operand(a.tile.operand);
+                if (io.type != co.type)
+                    return refuse("a gemm's init " + rc->second.tile.to_string() + " is " + io.type + "; its result " +
+                                  a.tile.to_string() + " is " + co.type + ": an init is in the result's number system");
+                const auto cs = DistributedLayout::shape(co, a.tile), is = DistributedLayout::shape(io, rc->second.tile);
+                const std::uint32_t h = static_cast<std::uint32_t>(cs.rows);
+                if (rc->second.by_column) {   // a bias row: one L2 row of the result's width, read for every row
+                    if (is.rows != cs.cols)
+                        return refuse("a gemm's bias row " + rc->second.tile.to_string() + " is " + std::to_string(is.rows) +
+                                      " wide; its result " + a.tile.to_string() + " is " + std::to_string(cs.cols));
+                    np.l2.push_back(l2_feed(a.args[2].slot, rc->second.id, 1));
+                    init = StreamerCommand::Operand{a.args[2].slot, rc->second.id, 0, h, true};
+                } else {
+                    if (is.rows != cs.rows || is.cols != cs.cols)
+                        return refuse("a gemm's init " + rc->second.tile.to_string() + " is not shaped as its result " +
+                                      a.tile.to_string() + ", nor a vector as wide as it");
+                    np.l2.push_back(l2_feed(a.args[2].slot, rc->second.id, h));
+                    init = StreamerCommand::Operand{a.args[2].slot, rc->second.id, 0, h};
+                }
+            }
             np.l2.push_back(l2_feed(sa_ref.slot, ra->second.id, la));
             np.l2.push_back(l2_feed(sb_ref.slot, rb->second.id, lb));
             const auto sa = DistributedLayout::shape(*p.operand(ta.operand), ta);
@@ -805,6 +849,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             np.commands.push_back(cmd);
             chain[t]->last = np.commands.size() - 1;
             if (sub) read(t, a.args[0].slot);
+            if (a.init) read(t, a.args[2].slot);
             read(t, sa_ref.slot);
             read(t, sb_ref.slot);
         } else if (a.kind == MeshAction::Kind::Drain) {

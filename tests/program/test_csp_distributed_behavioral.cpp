@@ -583,3 +583,91 @@ TEST_CASE("a permuted feed writes its tile's rows in the pivot's order, whatever
     DistributedBehavioral lb;
     CHECK_THROWS_WITH(lb.run(bad, in), ContainsSubstring("a permuted feed writes Y[0,0] with X[0,0]'s shape and number system"));
 }
+
+// ---- a gemm from an init (#759): the flat form's `acc C init D`, on the mesh --------------------------------
+
+namespace {
+// C = D + A B on one node: D a tile shaped as C, or a bias row b broadcast down C's rows.
+std::string gemm_init_text(const std::string& ab, const std::string& c, bool row) {
+    const std::string dt = row ? "b[0]" : "D[0,0]";
+    std::string s = "csp 2\nprogram ginit machine mesh(1x1) {\n";
+    s += "  tensor A[16,16] " + ab + " tile 16x16 in;\n  tensor B[16,16] " + ab + " tile 16x16 in;\n";
+    s += row ? "  vector b[16] " + c + " tile 16 in;\n" : "  tensor D[16,16] " + c + " tile 16x16 in;\n";
+    s += "  tensor C[16,16] " + c + " tile 16x16 out;\n";
+    s += R"(  channel ld : dma[0, 0] -> l3[0] slots 0, 1, 2;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel fb : bm.b[0] -> l2[0] slots 1;
+  channel fx : bm.x[0] -> l2[0] slots 3;
+  channel cc : cf[0] -> l2[0] slots 2;
+  channel dc : bm.c[0] -> l3[0] slots 3;
+  channel st : bm.N[0] -> dma[0, 0] credits 1;
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via ld;
+    load B[0,0] to l3[0]:1 reads 1 via ld;
+)";
+    s += "    load " + dt + " to l3[0]:2 reads 1 via ld;\n    store C[0,0] via st;\n  }\n";
+    s += "  process bm.a[0] { feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa; }\n";
+    s += "  process bm.b[0] { feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb; }\n";
+    s += "  process bm.x[0] { feed " + dt + " from l3[0]:2 to l2[0]:3 reads 1 via fx; }\n";
+    s += "  process cf[0] { call gemm(l2[0]:0, l2[0]:1) init l2[0]:3 to C[0,0] at l2[0]:2 reads 1 via cc; }\n";
+    s += "  process bm.c[0] { drain C[0,0] from l2[0]:2 to l3[0]:3 reads 1 via dc; }\n";
+    s += "  process bm.N[0] { push C[0,0] from l3[0]:3 to dma[0, 0] via st; }\n}\n";
+    return s;
+}
+
+// The flat machine's computation: AccInit from the init's tile, then the gemm (the L0 kernels).
+TileProgram gemm_init_reference(const TileProgram& inputs, bool row) {
+    TileProgram ref = inputs;
+    TileKernelState st;
+    TileOp init;
+    init.kind = TileOpKind::AccInit;
+    init.inputs = {row ? TileCoord{"b", 0, 0} : TileCoord{"D", 0, 0}};
+    init.outputs = {TileCoord{"C", 0, 0}};
+    apply(ref, init, st);
+    TileOp op;
+    op.kind = TileOpKind::MatMulAccum;
+    op.inputs = {TileCoord{"A", 0, 0}, TileCoord{"B", 0, 0}};
+    op.outputs = {TileCoord{"C", 0, 0}};
+    apply(ref, op, st);
+    return ref;
+}
+}  // namespace
+
+TEST_CASE("a gemm from an init tile or a bias row equals the flat machine's AccInit and gemm (D6, #759)",
+          "[program][csp][distributed][behavioral]") {
+    for (const char* ab : {"int8", "fp32"})
+        for (const bool row : {false, true}) {
+            const std::string c = std::string(ab) == "int8" ? "int32" : "fp32";
+            CAPTURE(ab, row);
+            const DistributedProgram p = parse_distributed(gemm_init_text(ab, c, row));
+            const TileProgram in = distributed_inputs(p, 5);
+            DistributedBehavioral lb;
+            CHECK(lb.run(p, in).calls == 1);
+            CHECK(compare_values(lb.result(), gemm_init_reference(in, row)).empty());
+        }
+}
+
+TEST_CASE("a gemm's init is refused in another number system, another width, or on another call", "[program][csp][distributed][behavioral]") {
+    const auto lb_error = [](const std::string& text) {
+        try {
+            const DistributedProgram p = parse_distributed(text);
+            DistributedBehavioral lb;
+            lb.run(p, distributed_inputs(p));
+        } catch (const std::exception& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+    // An fp32 init for an int32 result: an init is in the accumulator's number system.
+    std::string t = gemm_init_text("int8", "int32", false);
+    t.replace(t.find("tensor D[16,16] int32"), 21, "tensor D[16,16] fp32 ");
+    CHECK_THAT(lb_error(t), ContainsSubstring("an init is in the accumulator's number system"));
+    // A bias row narrower than the result.
+    t = gemm_init_text("int8", "int32", true);
+    t.replace(t.find("vector b[16] int32 tile 16"), 26, "vector b[8] int32 tile 8  ");
+    CHECK_THAT(lb_error(t), ContainsSubstring("not a vector tile as wide as"));
+    // Only a gemm that opens its result starts from an init.
+    t = gemm_init_text("int8", "int32", false);
+    t.replace(t.find("call gemm("), 10, "call add( ");
+    CHECK_THAT(lb_error(t), ContainsSubstring("only a gemm that opens its result starts from an init"));
+}

@@ -86,9 +86,15 @@ inline std::string action_text(const DistributedProgram& p, const MeshAction& a)
             break;
         case MeshAction::Kind::Call:
             o << "call " << a.op << "(";
-            for (std::size_t i = 0; i < a.args.size(); ++i)
-                o << (i ? ", " : "") << (a.arg_tile(i) ? tile(*a.arg_tile(i)) + " at " : std::string()) << a.args[i].to_string();
-            o << ")";
+            {
+                const auto operand = [&](std::size_t i) {
+                    return (a.arg_tile(i) ? tile(*a.arg_tile(i)) + " at " : std::string()) + a.args[i].to_string();
+                };
+                const std::size_t n = a.init && !a.args.empty() ? a.args.size() - 1 : a.args.size();   // the init: after
+                for (std::size_t i = 0; i < n; ++i) o << (i ? ", " : "") << operand(i);
+                o << ")";
+                if (a.init && !a.args.empty()) o << " init " << operand(a.args.size() - 1);
+            }
             if (a.accumulate) o << " acc " << a.to->to_string();
             else
                 o << " to " << tile(a.tile) << " at " << a.to->to_string()
@@ -587,6 +593,11 @@ private:
                 call_operand(p, a);
             }
             expect(")");
+            if (word("init")) {   // a gemm's accumulators' start (#759): its last operand
+                take();
+                a.init = true;
+                call_operand(p, a);
+            }
             bool named = false;
             for (const auto& t : a.arg_tiles) named |= t.has_value();
             if (!named) a.arg_tiles.clear();

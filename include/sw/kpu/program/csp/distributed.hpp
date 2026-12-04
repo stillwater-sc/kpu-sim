@@ -175,6 +175,11 @@ struct MeshAction {
         return i < arg_tiles.size() && arg_tiles[i] ? &*arg_tiles[i] : nullptr;
     }
     bool accumulate = false;            // a Call: merge into the live result at `to`
+    // A gemm that opens its result from an INIT (#759; the flat form's `acc C init D`): its last operand, written
+    // `call gemm(a, b) init d`, is where its accumulators start, a tile shaped as the result (a bias tile, or C's
+    // own loaded value to accumulate onto) or a vector as wide as it (a bias row, broadcast down its rows), in
+    // the result's number system. Each product is then fused onto it, as the flat machine's AccInit and gemm.
+    bool init = false;
     std::uint32_t merges = 0;           // a Call that opens a result: the accumulating calls it waits for
     // A Call's second result (getrf's pivot: docs/plans/lu-at-lca.md, step 3): its tile, its slot and the reads
     // it serves, through the same channel as the first. Absent: one result.
@@ -326,6 +331,8 @@ inline std::string validate_structure(const DistributedProgram& p) {
                                (a.kind == MeshAction::Kind::Store && !a.from && !a.to) ||
                                (a.kind == MeshAction::Kind::Call && a.to && !a.from && !a.args.empty());
             if (!shape) return w + "a " + k + " is missing its source, its destination or its operands";
+            if (a.init && !(a.kind == MeshAction::Kind::Call && a.op == "gemm" && !a.accumulate && a.args.size() == 3))
+                return w + "only a gemm that opens its result starts from an init (call gemm(a, b) init d)";
             if ((a.to2 || a.tile2) && !(a.kind == MeshAction::Kind::Call && !a.accumulate))
                 return w + "only a call that writes a fresh result opens a second result";
             if (a.permute || a.permute_from || a.as) {   // a permuted feed: a pivot from its own L3, renamed
