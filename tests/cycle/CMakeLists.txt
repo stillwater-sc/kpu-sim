@@ -384,6 +384,15 @@ set_target_properties(test_cycle_combiner PROPERTIES FOLDER "Tests/Cycle")
 add_test(NAME test_cycle_combiner COMMAND test_cycle_combiner)
 set_tests_properties(test_cycle_combiner PROPERTIES LABELS "cycle;combiner;compute;v0.10")
 
+# LU at L-CA, step 5b: the panel unit (getrf, trtri_l, trtri_u) on the L2's ports, against L-B's kernels.
+add_executable(test_cycle_panel_unit test_cycle_panel_unit.cpp)
+target_link_libraries(test_cycle_panel_unit PRIVATE Catch2::Catch2WithMain kpu_program)
+target_include_directories(test_cycle_panel_unit PRIVATE ${CMAKE_SOURCE_DIR}/include)
+kpu_set_target_options(test_cycle_panel_unit)
+set_target_properties(test_cycle_panel_unit PROPERTIES FOLDER "Tests/Cycle")
+add_test(NAME test_cycle_panel_unit COMMAND test_cycle_panel_unit)
+set_tests_properties(test_cycle_panel_unit PROPERTIES LABELS "cycle;panel;compute;lu;v0.10")
+
 # Step 2e (#546): the compute subsystem orchestrated by a CSP program, L3 -> array -> L3.
 add_executable(test_cycle_compute_csp test_cycle_compute_csp.cpp)
 target_link_libraries(test_cycle_compute_csp PRIVATE Catch2::Catch2WithMain kpu_program)

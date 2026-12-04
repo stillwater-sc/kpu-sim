@@ -1,7 +1,7 @@
 # LU at L-CA: Mapping getrf, trsm, laswp and the Trailing Update onto the Compute Tile
 
 **Date:** 2026-12-02
-**Status:** Design approved (2026-12-02, the decisions in §7). Steps 1–4 and 5a done. Step 5's design (§3.4)
+**Status:** Design approved (2026-12-02, the decisions in §7). Steps 1–4, 5a and 5b done. Step 5's design (§3.4)
 approved 2026-12-03, with Q8–Q10 decided (§7.1).
 
 ## 1. Problem Statement
@@ -135,11 +135,14 @@ one tile at a time: getrf, trtri_l and trtri_u.
 **Its program.** A queue of commands, in the program's order, as the Streamer has:
 
 ```cpp
-struct PanelCommand {
-    enum class Op : std::uint8_t { Getrf, TrtriL, TrtriU } op = Op::Getrf;
-    StreamerCommand::Operand in;                    // the tile it reads: slot, tile, T rows
-    StreamerCommand::Result out;                    // the factors, or the inverse: slot, tile
-    std::optional<StreamerCommand::Result> pivot;   // getrf's second result: T rows of one int32
+struct PanelCommand {                 // panel_program.hpp, as built in 5b
+    enum class Op : std::uint8_t { Getrf, TrtriL, TrtriU };
+    struct Tile { std::uint32_t slot = 0; TileID tile{}; };
+    Op op = Op::Getrf;
+    std::uint32_t n = 0;              // the tile's rows and columns
+    Tile in;                          // the tile it reads
+    Tile out;                         // the factors, or the inverse
+    std::optional<Tile> pivot;        // getrf's second result: n rows of one int32
 };
 ```
 
@@ -165,8 +168,10 @@ call trtri_l(LU[0,0] at l2[0]:2) to Li[0] at l2[0]:4 reads 1 via cc0;
 call trtri_u(LU[0,0] at l2[0]:2) to Ui[0] at l2[0]:5 reads 1 via cc0;
 ```
 
-**Its register file** is T × T fp32 words, T = `lanes` (16 by default): 1 KiB at 16. A larger diagonal tile is
-refused before the run. Each of its two read ports and two write ports reads or writes a row or a column a clock.
+**Its register file** is two T × T fp32 tiles, T = `lanes` (16 by default): 2 KiB at 16. One holds the tile it
+reads (getrf factors it in place); the other, trtri's inverse, since every lane of trtri writes and would
+overwrite the factors it still reads. A larger diagonal tile is refused before the run. Its ports are not modelled
+apart: a micro-op reads at most two rows or columns, and one issues a clock.
 
 **Its datapath is the algorithm.** The panel unit computes on its register file, micro-op by micro-op. It does not
 call L-B's kernel and add a delay: the step's tests compare the two, and a shared function would make that test
@@ -195,7 +200,9 @@ vacuous. The algorithms below are defined once, and L-B's kernels are written to
   oldest row first. A zero on U's diagonal gives IEEE infinities and NaNs, the same at both levels: both are
   simulated on the same host.
 - **Every lane computes.** A lane whose result is structurally zero still runs its operations, at both levels.
-  So the bits agree, the sign of a zero and a NaN's spread included.
+  So the bits agree, the sign of a zero and which elements are NaN included. A NaN's own bits are not compared:
+  x86 propagates the NaN of whichever operand the compiler's FMA form puts first, so two builds of one
+  expression can differ there (found in 5b).
 
 **Its timing is its datapath's, as state.** The panel unit issues micro-ops clock by clock: a micro-op issues when
 its unit is free and its operands' rows or columns are written (a scoreboard). The clocks come from that, not
@@ -327,6 +334,27 @@ Each step is one PR, with its regression tests.
      - tested in the single-tile rig: each call on random, tied, NaN and singular tiles, bit for bit with 5a's
        kernels;
      - its clocks per call recorded, and the ports' turns tested against a Streamer at its read delay.
+     - **Done** (`test_cycle_panel_unit`):
+       - getrf, trtri_l and trtri_u equal 5a's kernels bit for bit (NaNs as NaNs): random tiles, a tie, a NaN
+         below and in the diagonal row, a zero column, an 8 x 8 tile, and getrf then both trtri, each reading
+         `LU` from L2.
+       - A naive compare tree fails the NaN test, as §3.4 says.
+       - **The clocks** are the micro-ops', against an element scoreboard. A divider 12 clocks slower adds
+         exactly 12 x 15 clocks to getrf: each column's divide is on the chain but the last's. Measured at
+         T = 16 (FMA 4, divide 12):
+
+         | | compute | load | store | §3.4's estimate |
+         |---|---|---|---|---|
+         | getrf | 397 | 40 | 32 | 440 |
+         | trtri_l | 130 | 38 | 16 | 140 |
+         | trtri_u | 319 | 41 | 16 | 280 |
+
+         One step's three calls take about 1,030 clocks, against the replay's 160 for getrf.
+       - A getrf beside a five-command GEMM chain: the Streamer never faults, and both results are exact.
+       - **The program:** a Feed and a Result name their unit (`l2_panel_feed`, `l2_panel_result`). The L2
+         sends the panel unit its own tokens and credits. `check_feeds` checks and steps the panel unit's
+         queue, and names it in a deadlock. `build_compute` builds the unit when its options carry panel
+         commands.
    - **5c. The node and the runner** (`l3_node.hpp`, `run_distributed.hpp`):
      - a node with panel commands builds the unit;
      - `unsupported()` accepts getrf with its two results, and trtri_l and trtri_u;

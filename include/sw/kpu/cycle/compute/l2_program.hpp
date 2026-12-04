@@ -23,6 +23,9 @@
 //              command's result tile, written by the Combiner (combiner.hpp)
 //   Release    frees the slot: its credit returns to the slot's next producer, the BlockMover for a
 //              Move into it, the Streamer for a Result
+// A Feed or Result names its UNIT (docs/plans/lu-at-lca.md §3.4, step 5b): the Streamer's (the default), or the
+// panel unit's, which reads a whole diagonal tile and writes getrf's or trtri's results (panel_unit.hpp). A
+// panel Feed is a consumer as any Feed is; a panel Result a producer, whose slot's credit the panel unit holds.
 // The BlockMover executes the Moves and Writebacks, in order, and the Streamer its commands; the L2
 // executes the Releases, each bound to the PRODUCER before it into its slot (a Move or a Result),
 // after every Writeback and Feed of that tile before it: the tile's CONSUMERS.
@@ -56,6 +59,7 @@ using TileID = sw::kpu::timing::TileID;
 struct L2Action {
     enum class Kind : std::uint8_t { Move, Writeback, Feed, Result, Release };
     enum class Layout : std::uint8_t { Strided, DenseRows, DenseColumns };
+    enum class Unit : std::uint8_t { Streamer, Panel };
     Kind kind = Kind::Move;
     std::uint32_t slot = 0;
     TileID tile{};
@@ -79,6 +83,9 @@ struct L2Action {
     // the tile's rows in a pivot's order. The pivot is tile_rows int32 entries, dense in L3 at `pivot_address`;
     // entry d is the row swapped with row d, applied in order d = 0, 1, ... None: the rows in order.
     std::optional<std::uint64_t> pivot_address;
+    // The unit a Feed reads for, or a Result is written by: the Streamer's (and its Combiner's), or the panel
+    // unit's (docs/plans/lu-at-lca.md §3.4). Only a Feed or a Result names the panel unit.
+    Unit unit = Unit::Streamer;
 
     // The pivot's bytes in L3: tile_rows int32 entries, then zeros to whole 64-byte beats.
     [[nodiscard]] std::uint64_t pivot_bytes() const { return (std::uint64_t(tile_rows) * 4 + 63) / 64 * 64; }
@@ -151,6 +158,17 @@ inline L2Action l2_merge(std::uint32_t slot, TileID tile, std::uint32_t rows) {
     a.merge = true;
     return a;
 }
+// The panel unit's read of a tile, and its write of a result (step 5b): `rows`, the tile's.
+inline L2Action l2_panel_feed(std::uint32_t slot, TileID tile, std::uint32_t rows) {
+    L2Action a = l2_feed(slot, tile, rows);
+    a.unit = L2Action::Unit::Panel;
+    return a;
+}
+inline L2Action l2_panel_result(std::uint32_t slot, TileID tile, std::uint32_t rows) {
+    L2Action a = l2_result(slot, tile, rows);
+    a.unit = L2Action::Unit::Panel;
+    return a;
+}
 inline L2Action l2_release(std::uint32_t slot, TileID tile) {
     return l2_detail::action(L2Action::Kind::Release, slot, tile, 0, 0, 0);
 }
@@ -183,6 +201,10 @@ inline void validate_l2_program(const L2Program& p, std::uint32_t slots, std::ui
         // A pivot belongs to a Move of a dense tile's rows alone: any other action would ignore it.
         if (a.pivot_address && (a.kind != L2Action::Kind::Move || a.layout != L2Action::Layout::DenseRows))
             throw std::invalid_argument(at + ": only a Move of the tile's rows takes them in a pivot's order");
+        if (a.unit == L2Action::Unit::Panel && a.kind != L2Action::Kind::Feed && a.kind != L2Action::Kind::Result)
+            throw std::invalid_argument(at + ": only a Feed or a Result names the panel unit");
+        if (a.unit == L2Action::Unit::Panel && a.merge)
+            throw std::invalid_argument(at + ": the panel unit writes a fresh result; it does not merge");
         if (a.kind == L2Action::Kind::Move || a.kind == L2Action::Kind::Writeback) {
             if (a.rows == 0 || a.rows > rows_per_slot)
                 throw std::invalid_argument(at + ": " + std::to_string(a.rows) + " rows, a slot holds 1 to " +
@@ -257,10 +279,19 @@ inline bool mover_holds_at_start(const L2Program& p, std::uint32_t slot, std::ui
     return mover == 0;
 }
 
-// Whether slot `slot`'s credit is the Streamer's at the start: its first producer is a Result.
+// Whether slot `slot`'s credit is the Streamer's at the start: its first producer is its Result.
 inline bool streamer_holds_at_start(const L2Program& p, std::uint32_t slot) {
     for (const L2Action& a : p)
-        if (a.slot == slot && is_producer(a.kind)) return a.kind == L2Action::Kind::Result;
+        if (a.slot == slot && is_producer(a.kind))
+            return a.kind == L2Action::Kind::Result && a.unit == L2Action::Unit::Streamer;
+    return false;
+}
+
+// Whether slot `slot`'s credit is the panel unit's at the start: its first producer is a panel Result.
+inline bool panel_holds_at_start(const L2Program& p, std::uint32_t slot) {
+    for (const L2Action& a : p)
+        if (a.slot == slot && is_producer(a.kind))
+            return a.kind == L2Action::Kind::Result && a.unit == L2Action::Unit::Panel;
     return false;
 }
 
