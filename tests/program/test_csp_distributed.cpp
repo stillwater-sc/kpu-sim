@@ -602,3 +602,25 @@ TEST_CASE("csp 2: a body whose actions were changed after reading is printed fla
     CHECK_THAT(text, ContainsSubstring("for k in 0..4 {"));   // the other processes keep their loops
     CHECK(parse_distributed(text).actions.at(feed).reads == 2);
 }
+
+TEST_CASE("csp 2: a zero-trip push to a DMA engine is not refused for its unevaluated engine", "[program][csp][distributed][csp2]") {
+    std::string t = ksplit_compact();
+    const std::string from = "process bm.N[0] { push C[0,0] from l3[0]:2 to dma[0, 0] via st; }";
+    t.replace(t.find(from), from.size(),
+              "process bm.N[0] {\n    for i in 1..1 { push C[0,0] from l3[0]:2 to dma[i - 1, i] via st1; }\n"
+              "    push C[0,0] from l3[0]:2 to dma[0, 0] via st;\n  }");
+    // A channel to dma[0, 1]: the zero-trip body names it with an engine never evaluated (0 in a dry parse).
+    const std::string decl = "  channel st : bm.N[0] -> dma[0, 0] credits 1;\n";
+    t.replace(t.find(decl), decl.size(), decl + "  channel st1 : bm.N[0] -> dma[0, 1] credits 1;\n");
+    const std::string err = refusal(t);
+    CHECK_THAT(err, !ContainsSubstring("the push names dma"));
+}
+
+TEST_CASE("csp 2: a body whose names were changed after reading is printed flat", "[program][csp][distributed][csp2]") {
+    DistributedProgram p = parse_distributed(with_dma_body("    for i in 0..0 { load X[0, 0] to l3[0]:0 reads 0 via ld; }"));
+    CHECK_THAT(print_distributed(p), ContainsSubstring("via ld"));
+    p.channels.at(0).name = "renamed";   // the zero-trip body's text still says ld
+    const std::string text = print_distributed(p);
+    CHECK_THAT(text, !ContainsSubstring("via ld"));
+    CHECK_NOTHROW(parse_distributed(text));
+}

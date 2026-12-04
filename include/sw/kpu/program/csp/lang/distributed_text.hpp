@@ -108,6 +108,16 @@ inline std::string flat_actions(const DistributedProgram& p, const MeshProcess& 
     return out;
 }
 
+// What a compact body depends on, as read: its actions, flat, and the names its text may use (the channels and
+// operands, which a zero-trip body names without expanding). A body is printed only while this is unchanged.
+inline std::string body_context(const DistributedProgram& p, const MeshProcess& pr) {
+    std::string s = flat_actions(p, pr) + "\n// names:";
+    for (const MeshChannel& c : p.channels) s += " " + c.name;
+    s += " |";
+    for (const MeshOperand& o : p.operands) s += " " + o.name;
+    return s;
+}
+
 class DistributedParser {
 public:
     explicit DistributedParser(const std::string& src) : t_(lex(src)) {}
@@ -410,7 +420,7 @@ private:
         expect("}");
         if (loops) {
             pr.body = std::move(body);
-            pr.expanded = flat_actions(p, pr);   // what the body expanded to: the printer checks it is still so
+            pr.expanded = body_context(p, pr);   // what the body expanded to: the printer checks it is still so
         }
         p.processes.push_back(pr);
     }
@@ -556,7 +566,8 @@ private:
             a.channel = via(p);
             if (engine) {
                 const MeshChannel& c = p.channels[a.channel];
-                if (c.to != MeshChannel::To::Dma || c.mc != engine->first || c.engine != engine->second)
+                // A zero-trip body's values are not evaluated (dry_): only the channel's kind is checked there.
+                if (c.to != MeshChannel::To::Dma || (!dry_ && (c.mc != engine->first || c.engine != engine->second)))
                     throw SyntaxError(a.line, "the push names dma[" + std::to_string(engine->first) + ", " +
                                               std::to_string(engine->second) + "], but channel " + c.name + " goes to " +
                                               c.destination());
@@ -654,7 +665,7 @@ inline std::string print_distributed(const DistributedProgram& p) {
         o << "\n  process " << pr.id.to_string() << " {\n";
         const std::string flat = flat_actions(p, pr);
         // The body as written, unless the actions were changed since it was read: then it no longer says them.
-        if (!pr.body.empty() && flat == pr.expanded) body(pr.body, 2, body);
+        if (!pr.body.empty() && body_context(p, pr) == pr.expanded) body(pr.body, 2, body);
         else o << flat;
         o << "  }\n";
     }

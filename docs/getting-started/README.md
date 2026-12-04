@@ -127,10 +127,11 @@ format, and the flat machine is its 1x1 node; the structured form retires when e
 Both compute the same thing. A distributed program computes exactly what the same operator bound to the
 flat machine computes, and both answer to L-B.
 
-**A program bound to a mesh is written flat today.** A structured form is designed but not built:
-partition maps, owners, and broadcasts along rows and columns, like MPI's collectives
-([`docs/plans/csp-language.md`](../plans/csp-language.md) §3.5). Until it is, a program bound to a mesh
-is the explicit per-process list, written by a generator or a script. That is why
+**A program bound to a mesh names its processes explicitly.** Each process's body lists its actions, and may
+loop over them (`for k in 0..4 { ... }`) rather than write each one out. A structured form above it is designed
+but not built: partition maps, owners, and broadcasts along rows and columns, like MPI's collectives
+([`docs/plans/csp-language.md`](../plans/csp-language.md) §3.5). Until it is, a program bound to a mesh is the
+explicit per-process program, written by a generator or a script. That is why
 [`make_programs.py`](programs/make_programs.py) writes steps 4 to 7 (section 6).
 
 **This guide binds to a mesh** because each step is about where things are: a tile in the L3 of your
