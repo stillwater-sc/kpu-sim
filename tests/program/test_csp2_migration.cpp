@@ -85,9 +85,15 @@ void check_translation(const csp::gen::Options& o) {
     const std::string text = csp::lang::print_distributed(t);
     INFO(text);
     const csp::DistributedProgram p2 = csp::lang::parse_distributed(text);
-    // The flat side's inputs, which keep a per-channel scale's shifts and multipliers in their domain.
+    // The flat side's inputs, which keep a per-channel scale's shifts and multipliers in their domain, and any
+    // operand only csp 2 names (LU's pivots: a temp, never read before it is written) as csp 2 declares it.
+    // The flat program runs on its own; csp 2's operands are added to its run only (CodeRabbit, local review of M1b).
     const TileProgram in = driver::csp_inputs(csp::lang::parse(flat));
-    const TileProgram a = old_lb(flat, in), b = new_lb(p2, in);
+    TileProgram in2 = in;
+    const TileProgram declared = csp::distributed_inputs(p2, 11);
+    for (const auto& name : declared.operand_order())
+        if (!in2.has_operand(name)) in2.add_operand(declared.operand(name));
+    const TileProgram a = old_lb(flat, in), b = new_lb(p2, in2);
     INFO(csp::compare_values(b, a));
     CHECK(csp::compare_values(b, a).empty());
 }
@@ -114,6 +120,34 @@ TEST_CASE("M1a: the translator's matmul computes the flat program's C, every ini
                 CAPTURE(dtype, init, orient);
                 check_translation(matmul(dtype, init, orient));
             }
+}
+
+TEST_CASE("M1b: a staged A panel is one feed read by every call of its row, every init, int8 and fp32",
+          "[program][csp][migration][translate]") {
+    for (const char* dtype : {"int8", "fp32"})
+        for (const char* init : {"none", "bias", "bias-row", "accumulate"}) {
+            CAPTURE(dtype, init);
+            csp::gen::Options o = matmul(dtype, init, "row");
+            o.stage_a = true;
+            const csp::DistributedProgram p = csp::translate_flat(csp::lang::parse(csp::gen::generate(o)));
+            bool many = false;
+            for (const csp::MeshAction& a : p.actions) many = many || (a.kind == csp::MeshAction::Kind::Feed && a.reads > 1);
+            CHECK(many);   // the staging is one feed, read by each call of its row
+            check_translation(o);
+        }
+}
+
+TEST_CASE("M1b: LU, translated, factors as the flat machine does: getrf's pivot a tile, every update a new residency",
+          "[program][csp][migration][translate]") {
+    for (const Dim size : {Dim{16}, Dim{32}, Dim{64}, Dim{80}}) {
+        CAPTURE(size);
+        csp::gen::Options o;
+        o.algo = "lu";
+        o.size = size;
+        o.tile = 16;
+        o.l3 = 128;
+        check_translation(o);
+    }
 }
 
 TEST_CASE("M1a: the translator's requantized matmul, by one scale and per channel", "[program][csp][migration][translate]") {
@@ -159,19 +193,16 @@ TEST_CASE("M1a: what the translator does not translate yet is refused by name", 
             (void)csp::translate_flat(csp::lang::parse(csp::gen::generate(o)));
             FAIL("translated");
         } catch (const csp::TranslateError& e) {
+            INFO(e.what());
             CHECK(std::string(e.what()).find(why) != std::string::npos);
         }
     };
     csp::gen::Options ws = matmul("fp32", "none", "col");
     ws.dataflow = "ws";
-    refused(ws, "M1b");
-    csp::gen::Options lu;
-    lu.algo = "lu";
-    lu.size = 32;
-    lu.tile = 16;
-    lu.l3 = 128;
-    refused(lu, "M1b");
-    refused(csp::gen::Options{.algo = "matmul", .size = 32, .tile = 16, .l3 = 128, .orient = "row", .stage_a = true}, "staged");
+    refused(ws, "#395");
+    csp::gen::Options is = matmul("fp32", "none", "col");
+    is.dataflow = "is";
+    refused(is, "#395");
 }
 
 TEST_CASE("M1a: a residency nobody reads keeps its slot to the end, as every level holds a `reads 0` residency",
@@ -285,4 +316,31 @@ program nested machine flat(l3 = 16, l2 = 8) {
   release A[0, 0], B[0, 0], D[0, 0];
 }
 )");
+}
+
+TEST_CASE("M1b: each factored operand has its own pivot operand, as tall as it", "[program][csp][migration][translate]") {
+    // One cached pivot operand, sized by the first factored operand, could not hold B's pivot at its second tile row
+    // (CodeRabbit, local review of M1b).
+    const std::string flat = R"(csp 1.1
+program two machine flat(l3 = 16, l2 = 8) {
+  tensor A[16,16] tile 16x16 inout;
+  tensor B[32,32] tile 16x16 inout;
+  resident A[0, 0], B[1, 1];
+  call getrf(A[0, 0]) -> A[0, 0] pivot 0;
+  call getrf(B[1, 1]) -> B[1, 1] pivot 1;
+  store A[0, 0];
+  store B[1, 1];
+  release A[0, 0], B[1, 1];
+}
+)";
+    const csp::DistributedProgram p = csp::translate_flat(csp::lang::parse(flat));
+    for (const csp::MeshAction& a : p.actions) {
+        if (!a.tile2) continue;
+        const csp::MeshOperand* piv = p.operand(a.tile2->operand);
+        const csp::MeshOperand* fac = p.operand(a.tile.operand);
+        REQUIRE(piv);
+        REQUIRE(fac);
+        CHECK(piv->rows == fac->rows);
+        CHECK(a.tile2->ti < piv->tile_grid_rows());
+    }
 }

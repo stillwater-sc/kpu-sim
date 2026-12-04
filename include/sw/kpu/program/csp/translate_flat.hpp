@@ -27,8 +27,12 @@
 // by csp 2's: the translator feeds each into an L2 slot of bm.x's. A chain's stages go on the call that opens it,
 // which waits for them, when every operand was loaded before that call; otherwise on the result's drain.
 //
-// NOT YET (M1b): staging (one L2 copy read by many calls: stage_a, ws, is), an L2 accumulator's merge, LU's tile
-// functions, the vector calls. Refused, by name.
+// A STAGED copy (`stage X in l2 { ... }`) is one Move and a Feed per call that reads it: csp 2's one feed, whose
+// `reads` counts those calls, held until the last of them.
+//
+// NOT YET (M1b): LU's tile functions, the vector calls. DEFERRED to v0.11.0 (the user, 2026-12-04): ws and is,
+// whose partials the Combiner merges into L2 (C := C + P), which csp 2 does not express until dataflow selection
+// (#395). Each is refused, by name.
 // NOT AT ALL in v0.10.0: retain and inherit (the user's D2, #773), refused.
 //
 // SPDX-License-Identifier: MIT
@@ -127,20 +131,56 @@ inline DistributedProgram translate_flat(const lang::Program& ast) {
         std::uint32_t reads = 0;                // its consumers: feeds, epilogue copies, a store
         Life life;                              // its L3 slot's
     };
-    std::map<std::size_t, L3Res> l3;           // by the walker's residency id
+    std::map<std::size_t, L3Res> l3;           // by the translator's residency id
+    // The walker's residency -> the translator's live one. They differ after an in-place Writeback (LU's: a tile
+    // updated where it was loaded), which in csp 2 is a new residency of bm.c's, since each slot has one writer.
+    std::map<std::size_t, std::size_t> cur;
+    std::size_t next_res = 0;
+    // LU's pivots, an operand csp 2 names (the flat form keeps them in the machine): for each factored operand, an
+    // int32 vector as tall as it, tiled as its rows, which lives only in the node. P for the first, P_<name> for any
+    // other, so each holds its own operand's tile rows (CodeRabbit, local review of M1b).
+    std::map<std::string, std::string> pivot_names;   // a factored operand -> its pivots' operand
+    const auto pivot_operand = [&](const TileCoord& factored) -> std::string {
+        if (const auto n = pivot_names.find(factored.operand); n != pivot_names.end()) return n->second;
+        const MeshOperand* f = p.operand(factored.operand);
+        if (!f) throw TranslateError(who + "getrf on an undeclared " + factored.to_string());
+        std::string pivot_name = pivot_names.empty() ? "P" : "P_" + factored.operand;
+        while (p.operand(pivot_name)) pivot_name += "_";
+        pivot_names[factored.operand] = pivot_name;
+        MeshOperand o;
+        o.name = pivot_name;
+        o.is_vector = true;
+        o.rows = f->rows;
+        o.cols = 1;
+        o.tile_rows = f->tile_rows;
+        o.tile_cols = 1;
+        o.type = "int32";
+        o.io = "temp";
+        p.operands.push_back(o);
+        return pivot_name;
+    };
+    const auto res_of = [&](const Action& a) -> std::size_t {
+        const auto r = cur.find(a.residency);
+        if (r == cur.end()) throw TranslateError(who + "an action on " + a.tile.to_string() + " reads a residency never opened");
+        return r->second;
+    };
     std::map<std::string, std::size_t> live_l3;   // a tile -> its live residency
     enum class Use : std::uint8_t { A, B, X };  // the BlockMover that feeds a copy: bm.a, bm.b or bm.x
-    struct Copy {                               // an L2 copy: one feed, one read
+    struct Copy {                               // an L2 copy: one feed, read by one call (or, staged, by several)
         TileCoord tile;
         std::size_t residency = 0;
         Use use = Use::X;
-        std::size_t order = 0;                  // the walker index of the action that reads it
+        std::size_t order = 0;                  // the walker index of the (last) action that reads it
         bool epilogue = false;                  // an epilogue operand (the walker reads it from L3)
         Life life;                              // its L2 slot's
+        bool staged = false;                    // a staging (`stage X in l2 { ... }`): one Move, a Feed per call
+        std::uint32_t reads = 1;                // the calls that read it: its feed's `reads`
+        bool assigned = false;                  // a call has read it, as `use`
     };
     std::vector<Copy> copies;
     struct Call {
         std::size_t at = 0;
+        std::string op = "gemm";                // its csp 2 tile function
         TileCoord result;
         bool accumulate = false;
         std::size_t opener = 0;                 // its chain's opening call (itself, when it opens one)
@@ -149,8 +189,16 @@ inline DistributedProgram translate_flat(const lang::Program& ast) {
         std::vector<EpilogueStage> epilogue;    // the opener: its chain's drain stages
         std::vector<std::size_t> epilogue_copies;
         Life life;                              // the opener: its result's L2 slot's
+        // LU (M1b): getrf's second result, its pivot P[k], in a slot of its own, read by `pivot_reads` laswps; a
+        // laswp's pivot, the getrf that wrote it, read before its operand copies.
+        bool writes_pivot = false;
+        TileCoord pivot;
+        Life pivot_life;
+        std::uint32_t pivot_reads = 0;
+        std::optional<std::size_t> reads_pivot;
     };
     std::vector<Call> calls;
+    std::map<int, std::size_t> pivots;          // a pivot slot (TileOp::pivot_slot) -> the getrf that writes it
     struct Writeback {
         std::size_t at = 0;
         TileCoord tile;
@@ -169,6 +217,7 @@ inline DistributedProgram translate_flat(const lang::Program& ast) {
     std::vector<std::size_t> loads;             // residency ids, in the walker's order
     std::vector<std::pair<std::size_t, bool>> dma_order;   // (index, is a store), dma's order
     std::map<std::string, std::size_t> pending_move;      // a tile -> its copy, moved and not yet fed
+    std::map<std::string, std::size_t> staged_live;       // a tile -> its staged copy, until its L2Release
     std::vector<std::size_t> fed;               // operand copies fed since the last call
     std::map<std::string, std::size_t> inits;   // an accumulator -> the init copy fed to seed it (Action::seeds)
     std::map<std::string, std::size_t> drained;   // a result tile -> its last drained chain's opener
@@ -217,25 +266,40 @@ inline DistributedProgram translate_flat(const lang::Program& ast) {
         switch (a.kind) {
             case K::Load: {
                 if (!a.place) throw TranslateError(who + "a Load with no L3 slot");
-                l3[a.residency] = L3Res{a.tile, true, 0, Life{i}};
-                live_l3[a.tile.to_string()] = a.residency;
-                loads.push_back(a.residency);
+                const std::size_t r = next_res++;
+                cur[a.residency] = r;
+                l3[r] = L3Res{a.tile, true, 0, Life{i}};
+                live_l3[a.tile.to_string()] = r;
+                loads.push_back(r);
                 dma_order.push_back({loads.size() - 1, false});
                 break;
             }
             case K::Move: {
                 if (!a.l2) throw TranslateError(who + "a Move of " + a.tile.to_string() + " with no L2 slot");
-                if (!a.copy)   // the walker's copies are stagings of one feed each; a real staging has many
-                    throw TranslateError(who + "a staged Move of " + a.tile.to_string() + " (one copy, many feeds): M1b");
-                ++l3.at(a.residency).reads;
-                copies.push_back(Copy{a.tile, a.residency, Use::X, 0, false, Life{i}});
-                pending_move[a.tile.to_string()] = copies.size() - 1;
+                ++l3.at(res_of(a)).reads;
+                copies.push_back(Copy{a.tile, res_of(a), Use::X, 0, false, Life{i}});
+                // The walker's copies are stagings of one feed each (a.copy); a real staging is read by a Feed per
+                // call until its L2Release: csp 2's one feed, `reads` the calls'.
+                if (!a.copy) {
+                    copies.back().staged = true;
+                    copies.back().reads = 0;
+                    staged_live[a.tile.to_string()] = copies.size() - 1;
+                } else {
+                    pending_move[a.tile.to_string()] = copies.size() - 1;
+                }
                 l2_held[a.l2->slot] = Occupant{false, copies.size() - 1};
                 break;
             }
             case K::Feed: {
                 const auto m = pending_move.find(a.tile.to_string());
-                if (m == pending_move.end()) throw TranslateError(who + "a Feed of " + a.tile.to_string() + " with no Move before it");
+                if (m == pending_move.end()) {
+                    const auto st = staged_live.find(a.tile.to_string());
+                    if (st == staged_live.end()) throw TranslateError(who + "a Feed of " + a.tile.to_string() + " with no Move before it");
+                    if (a.seeds) throw TranslateError(who + "an init fed from the staged " + a.tile.to_string() + ": not translated");
+                    ++copies[st->second].reads;
+                    fed.push_back(st->second);
+                    break;
+                }
                 // An init's feed names the accumulator it seeds; chains may nest, so it is bound by that name.
                 if (a.seeds) {
                     if (!inits.emplace(a.seeds->to_string(), m->second).second)
@@ -247,9 +311,13 @@ inline DistributedProgram translate_flat(const lang::Program& ast) {
                 break;
             }
             case K::Call: {
-                if (!e[i].op || e[i].op->kind != TileOpKind::MatMulAccum || e[i].op->alpha != 1.0f)
-                    throw TranslateError(who + "a call that is not a gemm (" +
-                                         (e[i].op ? std::string(to_string(e[i].op->kind)) : std::string("none")) + "): M1b");
+                if (a.dataflow == Dataflow::WS || a.dataflow == Dataflow::IS ||
+                    (e[i].op && e[i].op->kind == TileOpKind::MatMulMerge))
+                    throw TranslateError(who + "a weight- or input-stationary call on " + a.tile.to_string() +
+                                         ", whose partial the Combiner merges into L2: deferred to v0.11.0 with dataflow "
+                                         "selection (#395)");
+                if (!e[i].op) throw TranslateError(who + "a call on " + a.tile.to_string() + " with no tile function");
+                const TileOp& op = *e[i].op;
                 // Every call of a fabric chain accumulates (the first onto zero, or onto its init); the one that opens the
                 // chain is the one that takes its result's L2 slot.
                 Call c;
@@ -261,14 +329,54 @@ inline DistributedProgram translate_flat(const lang::Program& ast) {
                         if (copies[fed[k]].tile.to_string() == t.to_string()) {
                             const std::size_t at = fed[k];
                             fed.erase(fed.begin() + static_cast<std::ptrdiff_t>(k));
+                            // A staged copy is fed by one BlockMover, so every call reads it in one role.
+                            if (copies[at].assigned && copies[at].use != use)
+                                throw TranslateError(who + "the staged " + t.to_string() + " is read as both A and B");
                             copies[at].use = use;
+                            copies[at].assigned = true;
                             copies[at].order = i;
                             return at;
                         }
                     throw TranslateError(who + "the call on " + a.tile.to_string() + " reads " + t.to_string() + ", not fed before it");
                 };
-                c.operands.push_back(take(e[i].op->inputs.at(0), Use::A));
-                c.operands.push_back(take(e[i].op->inputs.at(1), Use::B));
+                // Its tile function, and its operands in csp 2's order. LU's functions (the flat machine's, which csp 2's
+                // reproduce bit for bit) update their tile in place: the walker feeds the tile as their last operand.
+                const bool lu = !(op.kind == TileOpKind::MatMulAccum && op.alpha == 1.0f);
+                if (op.kind == TileOpKind::MatMulAccum && op.alpha == 1.0f) {
+                    c.operands.push_back(take(op.inputs.at(0), Use::A));
+                    c.operands.push_back(take(op.inputs.at(1), Use::B));
+                } else if (op.kind == TileOpKind::MatMulAccum && op.alpha == -1.0f) {
+                    c.op = "gemm_sub";                     // c - l . u: LU's trailing update
+                    c.operands.push_back(take(a.tile, Use::X));
+                    c.operands.push_back(take(op.inputs.at(0), Use::A));
+                    c.operands.push_back(take(op.inputs.at(1), Use::B));
+                } else if (op.kind == TileOpKind::LuDiagFactor) {
+                    c.op = "getrf";                        // factors in place; writes its pivot as a second result
+                    c.operands.push_back(take(a.tile, Use::A));
+                    if (op.pivot_slot < 0) throw TranslateError(who + "getrf on " + a.tile.to_string() + " with no pivot slot");
+                    c.writes_pivot = true;
+                    c.pivot = TileCoord{pivot_operand(a.tile), a.tile.ti, 0};
+                    c.pivot_life = Life{i};
+                    if (!pivots.emplace(op.pivot_slot, calls.size()).second)
+                        throw TranslateError(who + "two getrfs write pivot slot " + std::to_string(op.pivot_slot));
+                } else if (op.kind == TileOpKind::PivotApply) {
+                    c.op = "laswp";                        // the pivot's row swaps, applied to the tile
+                    const auto pv = pivots.find(op.pivot_slot);
+                    if (pv == pivots.end()) throw TranslateError(who + "a laswp on " + a.tile.to_string() + " before its getrf");
+                    c.reads_pivot = pv->second;
+                    ++calls[pv->second].pivot_reads;
+                    calls[pv->second].pivot_life.close = i;   // held through its last laswp
+                    c.operands.push_back(take(a.tile, Use::A));
+                } else if (op.kind == TileOpKind::TrsmLowerLeft || op.kind == TileOpKind::TrsmUpperRight) {
+                    c.op = op.kind == TileOpKind::TrsmLowerLeft ? "trsm_ll" : "trsm_ur";
+                    c.operands.push_back(take(op.inputs.at(0), Use::A));
+                    c.operands.push_back(take(a.tile, Use::B));
+                } else {
+                    throw TranslateError(who + "a call of " + std::string(to_string(op.kind)) + " on " + a.tile.to_string() +
+                                         ": not translated (the vector calls come with their generators)");
+                }
+                if (lu && c.accumulate)
+                    throw TranslateError(who + "an LU call on " + a.tile.to_string() + " in a fabric chain: not translated");
                 if (!fed.empty()) throw TranslateError(who + "the call on " + a.tile.to_string() + " was fed " +
                                                        copies[fed.front()].tile.to_string() + ", which it does not read");
                 if (!c.accumulate) {
@@ -297,7 +405,8 @@ inline DistributedProgram translate_flat(const lang::Program& ast) {
             }
             case K::Drain: {
                 if (a.merge != Merge::None)
-                    throw TranslateError(who + "a drain that merges into an L2 accumulator (ws, is): M1b");
+                    throw TranslateError(who + "a drain that merges into an L2 accumulator (ws, is): deferred to v0.11.0 "
+                                               "with dataflow selection (#395)");
                 const auto ch = chains.find(a.tile.to_string());
                 if (ch == chains.end()) throw TranslateError(who + "a drain of " + a.tile.to_string() + " with no chain");
                 Call& opener = calls[ch->second];
@@ -338,22 +447,26 @@ inline DistributedProgram translate_flat(const lang::Program& ast) {
                     deferred.erase(df);
                 }
                 stages(a.context, true, i, i, w.epilogue, w.epilogue_copies);
-                l3[a.residency] = L3Res{a.tile, false, 0, Life{i}};
-                live_l3[a.tile.to_string()] = a.residency;
+                // In place (into the residency it was loaded in): that residency ends here, its reads all made
+                // before this in the walker's order, and bm.c's new one holds the result.
+                if (const auto old = cur.find(a.residency); old != cur.end()) l3.at(old->second).life.close = i;
+                const std::size_t r = next_res++;
+                cur[a.residency] = r;
+                w.residency = r;
+                l3[r] = L3Res{a.tile, false, 0, Life{i}};
+                live_l3[a.tile.to_string()] = r;
                 writebacks.push_back(std::move(w));
                 break;
             }
             case K::Store: {
-                ++l3.at(a.residency).reads;
-                stores.push_back(Store{i, a.tile, a.residency});
+                ++l3.at(res_of(a)).reads;
+                stores.push_back(Store{i, a.tile, res_of(a)});
                 dma_order.push_back({stores.size() - 1, true});
                 break;
             }
             // Implicit in csp 2, where each residency's reads count its consumers; here, where each slot frees.
             case K::Release: {
-                const auto r = l3.find(a.residency);
-                if (r == l3.end()) throw TranslateError(who + "a Release of " + a.tile.to_string() + ", never opened");
-                r->second.life.close = i;
+                l3.at(res_of(a)).life.close = i;
                 break;
             }
             case K::L2Release: {
@@ -361,6 +474,11 @@ inline DistributedProgram translate_flat(const lang::Program& ast) {
                 const auto h = l2_held.find(a.l2->slot);
                 if (h == l2_held.end()) throw TranslateError(who + "an L2Release of " + a.tile.to_string() + ", which holds no slot");
                 (h->second.result ? calls[h->second.index].life : copies[h->second.index].life).close = i;
+                if (!h->second.result && copies[h->second.index].staged) {
+                    if (copies[h->second.index].reads == 0)
+                        throw TranslateError(who + "the staged " + a.tile.to_string() + " is released unread");
+                    staged_live.erase(copies[h->second.index].tile.to_string());
+                }
                 l2_held.erase(h);
                 break;
             }
@@ -386,8 +504,13 @@ inline DistributedProgram translate_flat(const lang::Program& ast) {
         if (!c.epilogue && c.life.close != kOpen) c.life.close = std::max(c.life.close, c.order);
         (c.epilogue || c.use == Use::X ? l2x : c.use == Use::A ? l2a : l2b).push_back(&c.life);
     }
-    for (Call& c : calls)
+    for (Call& c : calls) {
         if (!c.accumulate) l2c.push_back(&c.life);
+        if (c.writes_pivot) {
+            if (c.pivot_reads == 0) c.pivot_life.close = kOpen;   // `reads 0`: held to the end
+            l2c.push_back(&c.pivot_life);
+        }
+    }
     const std::uint32_t n_dma = allocate(dma_l3), n_bmc = allocate(bmc_l3);
     const std::uint32_t n_a = allocate(l2a), n_b = allocate(l2b), n_x = allocate(l2x), n_c = allocate(l2c);
     const std::uint32_t b_base = n_a, x_base = b_base + n_b, c_base = x_base + n_x;
@@ -462,7 +585,7 @@ inline DistributedProgram translate_flat(const lang::Program& ast) {
         x.tile = c.tile;
         x.from = L3(l3_slot(c.residency));
         x.to = L2(copy_slot[k]);
-        x.reads = 1;
+        x.reads = c.reads;
         x.channel = x_feed ? fx : c.use == Use::A ? fa : fb;
         act(x_feed ? bmx : c.use == Use::A ? bma : bmb, x);
     }
@@ -473,13 +596,23 @@ inline DistributedProgram translate_flat(const lang::Program& ast) {
     for (const Call& c : calls) {
         MeshAction x;
         x.kind = MeshAction::Kind::Call;
-        x.op = "gemm";
+        x.op = c.op;
+        if (c.reads_pivot) {                      // a laswp reads its getrf's pivot first
+            const Call& g = calls.at(*c.reads_pivot);
+            x.args.push_back(L2(c_base + g.pivot_life.slot));
+            x.arg_tiles.push_back(g.pivot);
+        }
         for (std::size_t k : c.operands) operand(x, k);
         x.to = L2(result_slot(c.opener));
         if (c.accumulate) {
             x.accumulate = true;
         } else {
-            x.init = c.operands.size() == 3;
+            x.init = c.op == "gemm" && c.operands.size() == 3;
+            if (c.writes_pivot) {
+                x.tile2 = c.pivot;
+                x.to2 = L2(c_base + c.pivot_life.slot);
+                x.reads2 = c.pivot_reads;
+            }
             x.tile = c.result;
             x.merges = static_cast<std::uint32_t>(c.merges);
             x.reads = 1;   // its Writeback
