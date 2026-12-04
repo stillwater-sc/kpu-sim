@@ -520,7 +520,8 @@ Everything migrates in v0.10.0 (B2). Before the old format can be deleted, these
 | The flat generators' variants | `csp/gen/generate.hpp`: matmul (os/ws/is, `--orient`, `--stage-a`, `--init`, `--requant`), linear (`--act`, `--place`, `--format`), lu | 3 algorithms, about 12 variants |
 | Library users of the old IR | `driver/csp_run.hpp` (the levels), `csp/behavioral.hpp` (its L-B), `csp/transactional.hpp` (L-T1), `timing/csp_driver.hpp` (CTE), `cycle/compute/csp_compute_program.hpp` and `cycle/memory/csp_l3_program.hpp` and `cycle/system/kpu_system.hpp` (the flat cycle-core paths, `--system`, `--compute-subsystem`, `--memory-subsystem`), `csp/tile_commands.hpp` (the RTL lowering, #397), `src/program/loadable.cpp` and `kpu_device.cpp` (`.kpuld`), `platform/virtual_platform.hpp` and the orchestrator (v0.13.0), `record/tile_flow_record.hpp` (`.dflow` v6) | 13 places |
 
-**The PR sequence proposed** (each its own PR, each kept green):
+**The PR sequence** (each its own PR, each kept green). After D5, M1 is the translator, not a generator per
+variant; the list below is the first proposal, kept for its inventory:
 1. **M1, the generators.** Each flat algorithm emits `csp 2` on a 1x1 mesh, as P1 already does for matmul:
    - matmul's `--stage-a` (L2 staging as feeds with `reads`), `--orient row`, and ws and is (the order of the
      feeds and which slot is held);
@@ -544,7 +545,17 @@ Everything migrates in v0.10.0 (B2). Before the old format can be deleted, these
 6. **M6, the deletion:** the old IR, its parser, validator, walker and placer, its L-B, L-T1's old reader,
    CTE's CSP driver, the flat cycle-core paths, and the v6 writer.
 
-**Decisions needed** (each changes what a PR above contains):
+**Decided (2026-12-04), the user's answers to D1–D5 below:**
+
+| | Decision | Its effect on the sequence |
+|---|---|---|
+| D1 | The Streamer stays implicit: a call's operands are its Streamer's reads | No `str[t]` process now. It arrives with dataflow selection (#395, v0.11.0), when there is a Streamer schedule to state |
+| D2 | `retain` and `inherit` are deferred | Filed for v0.13.0 (host orchestration). Their two files and their tests leave v0.10.0 |
+| D3 | L-T1 retires | M3 runs L-B and L-CA only. `transactional.hpp` and L-T1's records are deleted in M6 |
+| D4 | The RTL lowering (#397) and `.kpuld`'s CSP path move out of v0.10.0 | #397 is in v0.11.0 already; the loadable's CSP path is filed for v0.13.0. Their code on the old IR is deleted in M6 |
+| D5 | Migrate by translating the old walker's action stream into `csp 2` on a 1x1 mesh | M1 is the translator. M2 runs it over every generator variant and hand-written file, each checked by the side-by-side oracle (#771) |
+
+The questions as posed, with the recommendations the decisions followed:
 - **D1, the Streamer process.** The plan names `str[t]` on every node (§3.8), but not its actions. Options:
   - (a) explicit `stream` actions, one a Streamer command (the reads of a call's operands);
   - (b) no process: a call's operands are its Streamer's reads, as today.
