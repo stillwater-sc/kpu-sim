@@ -1072,6 +1072,15 @@ TEST_CASE("run_distributed: a getrf the panel unit cannot hold is refused before
     big.replace(big.find("P[16] int32 tile 16"), 19, "P[32] int32 tile 32");
     const dist::DistributedProgram p = dist::lang::parse_distributed(big);
     CHECK_THAT(unsupported(p, deck("kpu_dmm_1x1.json")), ContainsSubstring("the panel unit factors a square fp32 tile of up to 16"));
+    // A getrf built without its pivot result (no validate_structure before the planner) is refused, not planned.
+    dist::DistributedProgram one = dist::lang::parse_distributed(kGetrf);
+    for (dist::MeshAction& a : one.actions)
+        if (a.kind == dist::MeshAction::Kind::Call && a.op == "getrf") {
+            a.to2.reset();
+            a.tile2.reset();
+        }
+    CHECK_THAT(unsupported(one, deck("kpu_dmm_1x1.json")), ContainsSubstring("a getrf writes two results"));
+    CHECK_THROWS_AS(plan_distributed(one, deck("kpu_dmm_1x1.json"), in_order(one)), DistributedUnsupported);
 }
 
 namespace {

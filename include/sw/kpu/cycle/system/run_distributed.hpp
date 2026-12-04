@@ -182,6 +182,8 @@ inline std::string unsupported(const dist::DistributedProgram& p, const program:
                     return at + "a call (" + a.op + ") with two results: only getrf writes two, on the panel unit";
                 if (a.op == "getrf") {   // the panel unit's: one square fp32 tile, at most its lanes, a row an L2 row
                     if (a.args.size() != 1) return at + "a getrf of " + std::to_string(a.args.size()) + " tiles: it factors one";
+                    // Both results, checked here too: plan_distributed can be called without validate_structure.
+                    if (!a.to2 || !a.tile2) return at + "a getrf writes two results, the factors and the pivot";
                     const dist::MeshOperand* z = p.operand(a.tile.operand);
                     if (!z) continue;   // validate_structure names it
                     const auto sh = DistributedLayout::shape(*z, a.tile);
