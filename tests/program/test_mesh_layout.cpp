@@ -634,3 +634,18 @@ TEST_CASE("cluster slot sizes: L3 slot_bytes, L2 rows_per_slot and row_bytes, de
     CHECK_THROWS_WITH(from_json(with("\"l3_tile\": {", "\"slot_bytes\": 100")), Catch::Matchers::ContainsSubstring("whole 64-byte beats"));
     CHECK_THROWS_WITH(from_json(with("\"l2\": {", "\"row_bytes\": 96")), Catch::Matchers::ContainsSubstring("whole 64-byte beats"));
 }
+
+TEST_CASE("cluster slot sizes are validated for a spec built in C++, as the reader checks them (#759)", "[program][platform][mesh]") {
+    for (const int which : {0, 1, 2}) {
+        CAPTURE(which);
+        DeploymentSpec s = dmm2x2();
+        auto& c = *s.devices.at(0).cluster;
+        if (which == 0) c.compute_tile.l2.rows_per_slot = 0;
+        if (which == 1) c.compute_tile.l2.row_bytes = 96;
+        if (which == 2) c.l3_tile.slot_bytes = 100;
+        CHECK_FALSE(s.validate().empty());
+    }
+    DeploymentSpec ok = dmm2x2();
+    ok.devices.at(0).cluster->compute_tile.l2.rows_per_slot = 32;
+    CHECK(ok.validate().empty());
+}
