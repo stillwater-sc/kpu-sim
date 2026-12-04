@@ -561,8 +561,20 @@ Everything migrates in v0.10.0 (B2). Before the old format can be deleted, these
 
   Recommendation: (b): no v0.10.0 exit criterion needs them.
 
+- **D5, how M1 and M2 migrate.** Two routes:
+  - (a) a `csp 2` generator for each flat variant (stage-a, row orientation, ws, is, linear's places), and the
+    17 files converted by hand;
+  - (b) a translator from the old walker's action stream to `csp 2` on a 1x1 mesh. The walker already
+    expands any flat program into explicit Loads, Moves, Calls, Drains, Writebacks and Stores, with its L3
+    and L2 slots placed. The translator groups those actions by resource process and counts each residency's
+    reads.
+
+  (b) migrates every generator variant and every hand-written file the same way, each checked by the
+  side-by-side oracle (#771: the flat matmul and P1 on 1x1 already agree bit for bit). Hand-written `csp 2`
+  generators then come later, where a better schedule than the walker's is wanted. Recommendation: (b).
+
 The migration is several weeks of PRs at the current review cadence (one CodeRabbit review an hour, about
-two review rounds a PR). M1 and M2 can start now; M3 to M6 depend on D1–D4.
+two review rounds a PR). M1 and M2 can start once D5 is decided; M3 to M6 depend on D1–D4.
 
 ## 5. Verification
 
