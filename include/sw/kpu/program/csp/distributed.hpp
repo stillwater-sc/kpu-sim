@@ -385,6 +385,15 @@ inline std::string validate_structure(const DistributedProgram& p) {
                 // A bias adds in the result's real values (fp32) or to its accumulator (an `acc` result, before its
                 // scale); a plain integer result has neither.
                 const MeshOperand* y = p.operand(a.tile.operand);
+                // An `acc` result holds its accumulator's words until a scale requantizes them: an activation or a
+                // format before that (or without one) would read them as the tile's.
+                bool scaled = false;
+                for (const EpilogueStage& st : a.epilogue) {
+                    if (st.op == "scale") scaled = true;
+                    if (y && !y->acc.empty() && !scaled && st.op != "add" && st.op != "scale")
+                        return w + "an epilogue's " + st.op + " on " + a.tile.to_string() + ", which accumulates in " + y->acc +
+                               ": a scale must requantize it into " + y->type + " first";
+                }
                 for (const EpilogueStage& st : a.epilogue)
                     if (st.op == "add" && y && y->type != "fp32" && y->acc.empty())
                         return w + "an epilogue's add on " + a.tile.to_string() + ", " + y->type +

@@ -829,3 +829,35 @@ TEST_CASE("an epilogue's stages go in the Combiner's order, a bias needs real va
     lq.run(q, in);
     CHECK(compare_values(lp.result(), lq.result()).empty());
 }
+
+TEST_CASE("an acc result's activation needs a scale first; a scale's multiplier may be negative; the inputs' "
+          "accumulator is checked (#759)", "[program][csp][distributed][behavioral]") {
+    const auto refusal_of = [](const std::string& text) {
+        try {
+            parse_distributed(text);
+        } catch (const std::exception& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+    // ReLU on an int32 accumulator declared int8, with no scale: its words are not int8's yet.
+    CHECK_THAT(refusal_of(epilogue_text("int8", "int8 acc int32", 1, "relu", "", "")),
+               ContainsSubstring("a scale must requantize it into int8 first"));
+    // A negative multiplier, as the requantizer takes it.
+    const DistributedProgram p = parse_distributed(epilogue_text("int8", "int8 acc int32", 1, "scale(0 - 3, 4), relu", "", ""));
+    const TileProgram in = distributed_inputs(p, 9);
+    DistributedBehavioral lb;
+    lb.run(p, in);
+    TileOp neg = stage(TileOpKind::Requant);
+    neg.scale_m = -3;
+    neg.scale_shift = 4;
+    TileOp relu = stage(TileOpKind::Activation);
+    relu.act = ActivationFn::Relu;
+    CHECK(compare_values(lb.result(), epilogue_reference(in, 1, {neg, relu})).empty());
+    CHECK_THAT(refusal_of(epilogue_text("int8", "int8 acc int32", 1, "scale(2147483648, 4)", "", "")), ContainsSubstring("|m| < 2^31"));
+    // Inputs whose C does not accumulate as declared are refused.
+    TileProgram off = in;
+    off.operand("C").acc.clear();
+    DistributedBehavioral lb2;
+    CHECK_THROWS_WITH(lb2.run(p, off), ContainsSubstring("accumulates in int32 as declared"));
+}

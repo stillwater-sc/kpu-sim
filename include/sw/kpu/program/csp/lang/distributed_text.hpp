@@ -575,7 +575,12 @@ private:
                 const bool operand_next = peek().kind == Token::Kind::Ident && at_ + 1 < t_.size() &&
                                           t_[at_ + 1].kind == Token::Kind::Sym && t_[at_ + 1].text == "[";
                 if (!operand_next) {   // a multiplier and a shift
-                    st.m = static_cast<std::int64_t>(integer("the scale's multiplier"));
+                    // A signed multiplier, as the requantizer takes it: |m| < 2^31.
+                    const int ln_m = line();
+                    const long long m = expr("the scale's multiplier");
+                    if (!dry_ && (m <= -(1LL << 31) || m >= (1LL << 31)))
+                        throw SyntaxError(ln_m, "the scale's multiplier is " + std::to_string(m) + ": |m| < 2^31");
+                    st.m = dry_ ? 1 : static_cast<std::int64_t>(m);
                     expect(",");
                     st.shift = static_cast<int>(integer("the scale's shift"));
                 } else {                                            // per channel: two int32 vectors

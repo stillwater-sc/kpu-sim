@@ -167,6 +167,10 @@ public:
             const TensorOperand& v = dram_.operand(o.name);
             if (v.type != o.type)
                 throw BehavioralError("dcsp " + p.name + ": operand " + o.name + " is declared " + o.type + ", and its values are " + v.type);
+            // Its accumulator too (#759): a gemm accumulates in it, and an epilogue's scale requantizes from it.
+            if (v.acc_type() != (o.acc.empty() ? o.type : o.acc))
+                throw BehavioralError("dcsp " + p.name + ": operand " + o.name + " accumulates in " +
+                                      (o.acc.empty() ? o.type : o.acc) + " as declared, and its values in " + v.acc_type());
             if (v.rows != o.rows || v.cols != o.cols || v.tile_rows != o.tile_rows || v.tile_cols != o.tile_cols)
                 throw BehavioralError("dcsp " + p.name + ": operand " + o.name + "'s values do not have its declared shape and tiling");
         }
