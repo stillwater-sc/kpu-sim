@@ -632,6 +632,7 @@ kpu_add_component_test(test_csp2_migration "program"
 
 set_tests_properties(test_csp2_migration PROPERTIES
     LABELS "program;csp;migration;v0.10"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}     # reads tests/program/deploy/*.json
 )
 
 # TileProgram characterization (tile-DAG concurrency + modeled metrics)
