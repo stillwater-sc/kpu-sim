@@ -1,4 +1,4 @@
-dcsp 1
+csp 2
 // LU bound to a mesh, written by the study's reference binder:
 //   bind_lu.py --dist cyclic --deploy tests/program/deploy/kpu_dmm_4x4.json --mesh 4x4 --size 64 --tile 16
 // One tile per node on a 4x4 mesh: the four interior nodes' tiles pass through an edge node on the way in and out.

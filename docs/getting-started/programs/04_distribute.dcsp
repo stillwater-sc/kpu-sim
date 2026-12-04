@@ -1,4 +1,4 @@
-dcsp 1
+csp 2
 // Step 4: distribute A over the 4 x 4 DMM, one tile per node: A[i,j] to node (i, j) = 4*i + j.
 // Edge nodes take their tile straight from a DMA engine; the four interior nodes (5, 6, 9, 10) take
 // theirs one hop in from the edge node beside them. Every tile is held to the end (reads 0).

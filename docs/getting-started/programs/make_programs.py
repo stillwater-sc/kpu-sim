@@ -194,7 +194,7 @@ class Program:
 
     # --- the text ---
     def text(self):
-        out = ["dcsp 1"] + [f"// {line}" if line else "//" for line in self.comment.strip().splitlines()]
+        out = ["csp 2"] + [f"// {line}" if line else "//" for line in self.comment.strip().splitlines()]
         out.append(f"program {self.name} machine mesh({N}x{N}) {{")
         out.append(MEMORY + self.tensors.rstrip("\n"))
         out.append("")

@@ -182,8 +182,9 @@ kpu-run runs a program; it does not write one. kpu-csp-gen writes CSP programs.
                             summary.txt, structure.json (the block tree and floorplan), xue/ (the
                             XUE series and state runs), dflow/ (.dflow 7: the program's steps
                             and the machine's transactions) and lb.dflow/ (L-B's record: its
-                            steps and every tile's values). A file is a dcsp program when its
-                            name ends in .dcsp or its text starts with "dcsp"
+                            steps and every tile's values). A file is a program bound to a mesh
+                            when its text starts with "csp 2" (the one bound format), or its name
+                            ends in .dcsp
   --bin-ps <ps>             a dcsp run's XUE bin, in picoseconds: xue/'s finest time step, and
                             its size, which grows as the run's length over it (default 1000, 1 ns)
   --program <file.l0>       execute an L0 trace FROM A FILE (#265). An L0 program is the
@@ -1814,11 +1815,13 @@ int run_l0_program(const std::vector<std::string>& a, const std::string& program
 // A dcsp program on the deployment's DMM machine, through machine_run.hpp: the same run and records
 // the tests' fixtures use. Exit 0 when every tile matches L-B's, 1 when the run fails or a tile
 // differs (the records are still written, to debug it), 2 on a usage error.
+// The one bound format (csp 2, #758): a file whose text starts `csp 2`, or one named .dcsp (its files keep the
+// name until the migration, #762). A structured program starts `csp 1.x`.
 bool is_dcsp(const std::string& path) {
     if (ends_with(path, ".dcsp")) return true;
     std::ifstream in(path);
-    std::string word;
-    return in >> word && word == "dcsp";
+    std::string word, version;
+    return in >> word >> version && word == "csp" && version == "2";
 }
 
 int run_dcsp_program(const std::vector<std::string>& a, const std::string& path) {
@@ -1826,7 +1829,7 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
     for (const std::string& t : a)
         if (t.rfind("--", 0) == 0 && !kDcsp.count(t)) {
             std::cerr << "kpu-run: " << t
-                      << " does not apply to a program bound to a mesh (dcsp), which takes --deploy, --run-dir and --bin-ps\n";
+                      << " does not apply to a program bound to a mesh (csp 2), which takes --deploy, --run-dir and --bin-ps\n";
             return 2;
         }
     std::string err, run_dir;
@@ -1842,11 +1845,11 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         return 2;
     }
     if (deploys.empty()) {
-        std::cerr << "kpu-run: a dcsp program needs --deploy: the DMM machine it runs on (a dmm_mesh deployment)\n";
+        std::cerr << "kpu-run: a csp 2 program needs --deploy: the DMM machine it runs on (a dmm_mesh deployment)\n";
         return 2;
     }
     if (deploys.size() > 1) {   // #704: the first was run and the others ignored
-        std::cerr << "kpu-run: a dcsp program runs on one deployment; --deploy is given " << deploys.size() << " times\n";
+        std::cerr << "kpu-run: a csp 2 program runs on one deployment; --deploy is given " << deploys.size() << " times\n";
         return 2;
     }
     const std::string& deploy_path = deploys.front();
@@ -1922,11 +1925,11 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         o.bin_ps = bin_ps;
         mr = sw::kpu::cycle::run_machine(p, *spec, 0, csp::distributed_inputs(p, 1), o);
     } catch (const std::exception& e) {
-        return fail(std::string("dcsp ") + p.name + ": " + e.what(), 1);
+        return fail(std::string("csp 2 ") + p.name + ": " + e.what(), 1);
     }
     std::ostringstream summary;
     const auto& r = mr.run;
-    summary << "dcsp " << p.name << " on " << device.name << " (" << p.node_count() << " nodes, " << p.processes.size()
+    summary << "csp 2 " << p.name << " on " << device.name << " (" << p.node_count() << " nodes, " << p.processes.size()
             << " processes, " << p.actions.size() << " actions)\n";
     if (mr.records.recorded)
         summary << "  L-CA  " << (r.finished ? "" : "did not finish: stopped at ") << std::fixed << std::setprecision(3) << r.time / 1000.0 << " ns, " << r.kpu_cycles << " kpu cycles, "

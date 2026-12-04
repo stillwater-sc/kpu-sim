@@ -1,6 +1,6 @@
 // ============================================================================
 // tests/program/test_csp_distributed.cpp
-// The CSP program bound to a mesh, and its text form, `dcsp 1` (#605; docs/plans/distributed-csp-programs.md
+// The CSP program bound to a mesh, and its text form, `csp 2` (#605; docs/plans/distributed-csp-programs.md
 // §3.2): the samples read, print and read back to the same program; a program built in C++ prints
 // as its text; and a program whose names or roles do not fit is refused, naming the action.
 //
@@ -124,7 +124,7 @@ TEST_CASE("a program built in C++ prints as its text", "[program][csp][distribut
     p.processes = {MeshProcess{ProcessId{Role::Dma, 0, 0, 1}, {0}}, MeshProcess{ProcessId{Role::SendE, 0, 0, 0}, {1}}};
     REQUIRE(validate_structure(p).empty());
     CHECK(print_distributed(p) ==
-          "dcsp 1\n"
+          "csp 2\n"
           "program built machine mesh(1x2) {\n"
           "  vector x[8] int8 tile 8 in;\n"
           "\n"
@@ -179,7 +179,10 @@ TEST_CASE("a program whose names, roles or slots do not fit is refused, naming t
     CHECK_THAT(refusal(gemm_with("credits 2", "credits 0")), ContainsSubstring("needs credits, its store buffer"));
     CHECK_THAT(refusal(gemm_with("call gemm", "kall gemm")), ContainsSubstring("'kall' is not an action"));
     CHECK_THAT(refusal(gemm_with("process bm.N[1]", "process bm.Q[1]")), ContainsSubstring("'bm.Q' is not a process"));
-    CHECK_THAT(refusal("dcsp 2\nprogram x machine mesh(1x1) { }"), ContainsSubstring("reads dcsp 1, not 2"));
+    CHECK_THAT(refusal("csp 3\nprogram x machine mesh(1x1) { }"), ContainsSubstring("reads csp 2, the bound format, not csp 3"));
+    // The mesh form's old header names the one change to make; a structured program's header is named too.
+    CHECK_THAT(refusal("dcsp 1\nprogram x machine mesh(1x1) { }"), ContainsSubstring("'dcsp 1' is now 'csp 2'"));
+    CHECK_THAT(refusal("csp 1.1\nprogram x machine mesh(1x1) { }"), ContainsSubstring("a structured program"));
     // The refusal names the action's line.
     CHECK_THAT(refusal(gemm_with("load B[0,0] to l3[1]:1", "load B[0,0] to l3[1]:5")), ContainsSubstring("line 19"));
 }
@@ -239,7 +242,7 @@ TEST_CASE("any 32-bit count prints and reads back; a larger one is refused", "[p
     const DistributedProgram q = parse_distributed(print_distributed(p));
     CHECK(q.actions[0].reads == 4000000000u);
     CHECK_THAT(refusal(gemm_with("load A[0,0] to l3[1]:0 reads 1", "load A[0,0] to l3[1]:0 reads 4294967296")),
-               ContainsSubstring("is out of range (at most 4294967295)"));
+               ContainsSubstring("out of range (0 to 4294967295)"));
 }
 
 TEST_CASE("an operand near the 32-bit maximum still has its tiles", "[program][csp][distributed]") {
@@ -407,4 +410,139 @@ TEST_CASE("a permuted feed reads its pivot from its own L3 and names the tile it
             break;
         }
     CHECK_THAT(validate_structure(drain), ContainsSubstring("only a feed permutes"));
+}
+
+// ---- csp 2's compact bodies (#758; docs/plans/parametric-domain-flow-program.md §3.8, A1) ----------------
+
+namespace {
+
+// One output tile, its K split four ways, on a 1x1 mesh: written with loops, and written out flat.
+const char* kKsplitHead = R"(csp 2
+program ksplit4 machine mesh(1x1) {
+  tensor A[16,64] int8 tile 16x16 in;
+  tensor B[64,16] int8 tile 16x16 in;
+  tensor C[16,16] int32 tile 16x16 out;
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel fb : bm.b[0] -> l2[0] slots 1;
+  channel cc : cf[0] -> l2[0] slots 2;
+  channel dc : bm.c[0] -> l3[0] slots 2;
+  channel st : bm.N[0] -> dma[0, 0] credits 1;
+)";
+const char* kKsplitTail = R"(
+  process bm.c[0] { drain C[0,0] from l2[0]:2 to l3[0]:2 reads 1 via dc; }
+  process bm.N[0] { push C[0,0] from l3[0]:2 to dma[0, 0] via st; }
+}
+)";
+
+std::string ksplit_compact() {
+    return std::string(kKsplitHead) + R"(
+  process dma[0, 0] {
+    for k in 0..4 {
+      load A[0,k] to l3[0]:0 reads 1 via ld;
+      load B[k,0] to l3[0]:1 reads 1 via ld;
+    }
+    store C[0,0] via st;
+  }
+  process bm.a[0] { for k in 0..4 { feed A[0,k] from l3[0]:0 to l2[0]:0 reads 1 via fa; } }
+  process bm.b[0] { for k in 0..4 { feed B[k,0] from l3[0]:1 to l2[0]:1 reads 1 via fb; } }
+  process cf[0] {
+    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 merges 3 reads 1 via cc;
+    for k in 1..4 { call gemm(l2[0]:0, l2[0]:1) acc l2[0]:2; }
+  }
+)" + kKsplitTail;
+}
+
+std::string ksplit_flat() {
+    std::string s = std::string(kKsplitHead) + "\n  process dma[0, 0] {\n";
+    for (int k = 0; k < 4; ++k)
+        s += "    load A[0," + std::to_string(k) + "] to l3[0]:0 reads 1 via ld;\n    load B[" + std::to_string(k) +
+             ",0] to l3[0]:1 reads 1 via ld;\n";
+    s += "    store C[0,0] via st;\n  }\n  process bm.a[0] {\n";
+    for (int k = 0; k < 4; ++k) s += "    feed A[0," + std::to_string(k) + "] from l3[0]:0 to l2[0]:0 reads 1 via fa;\n";
+    s += "  }\n  process bm.b[0] {\n";
+    for (int k = 0; k < 4; ++k) s += "    feed B[" + std::to_string(k) + ",0] from l3[0]:1 to l2[0]:1 reads 1 via fb;\n";
+    s += "  }\n  process cf[0] {\n    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 merges 3 reads 1 via cc;\n";
+    for (int k = 1; k < 4; ++k) s += "    call gemm(l2[0]:0, l2[0]:1) acc l2[0]:2;\n";
+    s += "  }\n";
+    return s + kKsplitTail;
+}
+
+// The program's actions, printed flat (its compact bodies set aside).
+std::string flat_text(DistributedProgram p) {
+    for (MeshProcess& pr : p.processes) pr.body.clear();
+    return print_distributed(p);
+}
+
+std::string with_dma_body(const std::string& body) {
+    return R"(csp 2
+program loops machine mesh(1x1) {
+  tensor X[32,32] fp32 tile 16x16 in;
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1, 2, 3, 4, 5, 6, 7;
+  process dma[0, 0] {
+)" + body + "\n  }\n}\n";
+}
+
+} // namespace
+
+TEST_CASE("csp 2: a body with loops expands to the actions written out flat", "[program][csp][distributed][csp2]") {
+    const DistributedProgram compact = parse_distributed(ksplit_compact());
+    const DistributedProgram flat = parse_distributed(ksplit_flat());
+    REQUIRE(compact.actions.size() == flat.actions.size());
+    CHECK(compact.actions.size() == 23);   // 8 loads and a store, 4 + 4 feeds, 4 calls, a drain, a push
+    CHECK(flat_text(compact) == flat_text(flat));
+    CHECK(validate_structure(compact).empty());
+    // The flat program keeps no body; the compact one keeps its loops.
+    for (const MeshProcess& pr : flat.processes) CHECK(pr.body.empty());
+    CHECK(compact.processes.at(0).body.size() == 2);   // the dma's loop, then its store
+    CHECK(compact.processes.at(0).body.at(0).loop);
+}
+
+TEST_CASE("csp 2: the printer writes the loops back, and they read to the same program", "[program][csp][distributed][csp2]") {
+    const DistributedProgram p = parse_distributed(ksplit_compact());
+    const std::string once = print_distributed(p);
+    CHECK_THAT(once, ContainsSubstring("for k in 0..4 {"));
+    CHECK_THAT(once, ContainsSubstring("feed A[0, k] from l3[0]:0 to l2[0]:0 reads 1 via fa;"));
+    CHECK_THAT(once, ContainsSubstring("for k in 1..4 {"));
+    const DistributedProgram q = parse_distributed(once);
+    CHECK(print_distributed(q) == once);
+    CHECK(flat_text(q) == flat_text(p));
+}
+
+TEST_CASE("csp 2: nested loops, expressions in indices and slots, and an empty range", "[program][csp][distributed][csp2]") {
+    const DistributedProgram p = parse_distributed(with_dma_body(
+        "    for i in 0..2 { for j in 0..2 { load X[i, j] to l3[0]:(2*i + j) reads 0 via ld; } }\n"
+        "    for i in 0..2 { load X[1 - i, (i + 1) * 1 - 1] to l3[0]:4 + i * 2 reads 0 via ld; }\n"
+        "    for i in 3..3 { load X[9, 9] to l3[0]:7 reads 0 via ld; }"));
+    REQUIRE(p.actions.size() == 6);   // 4, then 2, then none: the empty range's body is never executed
+    const std::vector<std::pair<Dim, Dim>> tiles{{0, 0}, {0, 1}, {1, 0}, {1, 1}, {1, 0}, {0, 1}};
+    const std::vector<std::uint32_t> slots{0, 1, 2, 3, 4, 6};
+    for (std::size_t i = 0; i < p.actions.size(); ++i) {
+        CAPTURE(i);
+        CHECK(p.actions[i].tile.ti == tiles[i].first);
+        CHECK(p.actions[i].tile.tj == tiles[i].second);
+        CHECK(p.actions[i].to->slot == slots[i]);
+    }
+    CHECK(print_distributed(parse_distributed(print_distributed(p))) == print_distributed(p));
+}
+
+TEST_CASE("csp 2: a call's operand slot may be an expression", "[program][csp][distributed][csp2]") {
+    std::string t = ksplit_compact();
+    const std::string from = "for k in 1..4 { call gemm(l2[0]:0, l2[0]:1) acc l2[0]:2; }";
+    t.replace(t.find(from), from.size(), "for k in 1..4 { call gemm(l2[k - k]:0, l2[0]:(k - k + 1)) acc l2[0]:2; }");
+    CHECK(flat_text(parse_distributed(t)) == flat_text(parse_distributed(ksplit_compact())));
+}
+
+TEST_CASE("csp 2: loops refuse an unknown variable, a reused one, and a negative value", "[program][csp][distributed][csp2]") {
+    CHECK_THAT(refusal(with_dma_body("    load X[i, 0] to l3[0]:0 reads 0 via ld;")),
+               ContainsSubstring("'i' (not a loop variable here)"));
+    CHECK_THAT(refusal(with_dma_body("    for i in 0..2 { for i in 0..2 { load X[0, 0] to l3[0]:0 reads 0 via ld; } }")),
+               ContainsSubstring("loop variable 'i' is already an enclosing loop's"));
+    CHECK_THAT(refusal(with_dma_body("    for i in 0..2 { load X[i - 1, 0] to l3[0]:0 reads 0 via ld; }")),
+               ContainsSubstring("is -1: out of range"));
+    CHECK_THAT(refusal(with_dma_body("    for i in 0..2 { load X[0, 0] to l3[0]:0 reads 0 via ld; ")),
+               ContainsSubstring("expected"));
+    // A loop variable is local to its loop.
+    CHECK_THAT(refusal(with_dma_body("    for i in 0..1 { load X[i, 0] to l3[0]:0 reads 0 via ld; }\n    load X[i, 0] to l3[0]:1 reads 0 via ld;")),
+               ContainsSubstring("'i' (not a loop variable here)"));
 }

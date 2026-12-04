@@ -1,4 +1,4 @@
-dcsp 1
+csp 2
 // Step 2: a NoC move. A[0,0] enters node 0's L3, then the mesh moves it one hop east to node 1.
 //
 // bm.E[0] is node 0's east send mover: it reaches only its east neighbour, node 1. A move is a push

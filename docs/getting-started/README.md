@@ -91,7 +91,7 @@ Its processes are implicit. Each statement implies the actions of the DMA, the b
 streamers and the compute fabric, and the walker places each tile in a slot of the one L3. Nothing in it
 names a node, because a flat machine has only one.
 
-A program **bound to a mesh** (`dcsp 1`, a `.dcsp` file) sees the machine as it is built: a mesh of
+A program **bound to a mesh** (`csp 2`, the one bound format, today in a `.dcsp` file) sees the machine as it is built: a mesh of
 nodes, each an L3 with a compute tile beside it, joined by a one-hop, push-only NoC, with DRAM reached
 through DMA engines on the periphery (`machine mesh(4x4)`). It keeps the flat machine's rules, and adds a
 location to everything:
@@ -191,10 +191,10 @@ caches: nothing is fetched on demand. The model is
 
 ## 3. The language, in one screen
 
-A program bound to a mesh (`dcsp 1`, section 1) is flat: each process lists its actions in order. Here is step 2 in full:
+A program bound to a mesh (`csp 2`, section 1) lists each process's actions in order; a process may also loop, `for k in 0..4 { ... }`, with its actions' indices and slots written as expressions of the loop variables. Here is step 2 in full:
 
 ```
-dcsp 1
+csp 2
 program noc_move machine mesh(4x4) {
   tensor A[64,64] int8 tile 16x16 in;               // an operand: 64 x 64, in 16 x 16 tiles
   ...

@@ -175,7 +175,7 @@ namespace {
 
 // X (one 16 x 16 int32 tile, 1 KiB) from DRAM to L3, into L2, back to L3 as a drain, out of the north
 // edge port and stored as Z.
-const char* kRoundTrip = R"(dcsp 1
+const char* kRoundTrip = R"(csp 2
 program roundtrip machine mesh(1x1) {
   tensor X[16,16] int32 tile 16x16 in;
   tensor Z[16,16] int32 tile 16x16 out;
@@ -219,7 +219,7 @@ namespace {
 // On the 2x2: engine 0 loads X into node 0, which pushes it east to node 1, which stores it out of its
 // north edge. bm.N[1]'s process comes before dma[0, 0]'s: the engine's node is its Load's whatever the
 // processes' order.
-const char* kAcross = R"(dcsp 1
+const char* kAcross = R"(csp 2
 program across machine mesh(2x2) {
   tensor X[16,16] int32 tile 16x16 in;
 
@@ -243,7 +243,7 @@ program across machine mesh(2x2) {
 )";
 
 // Two send movers into one engine, each its own channel.
-const char* kTwoInto = R"(dcsp 1
+const char* kTwoInto = R"(csp 2
 program two_into machine mesh(1x1) {
   tensor X[16,16] int32 tile 16x16 in;
   tensor Y[16,16] int32 tile 16x16 in;
@@ -296,7 +296,7 @@ namespace {
 // the drain's processes; `x_reads`, `l2_1_reads`, `drain_slots` vary the residencies.
 std::string gemm_frame(const std::string& compute, const std::string& drains, const std::string& tensors,
                        int x_reads, int l2_1_reads, const std::string& drain_slots, const std::string& cc_slots) {
-    return "dcsp 1\nprogram g machine mesh(1x1) {\n"
+    return "csp 2\nprogram g machine mesh(1x1) {\n"
            "  tensor X[16,16] int8 tile 16x16 in;\n  tensor C[16,16] int32 tile 16x16 out;\n" + tensors +
            "  channel in0 : dma[0, 0] -> l3[0] slots 0;\n"
            "  channel fa0 : bm.a[0] -> l2[0] slots 0;\n"
@@ -353,7 +353,7 @@ TEST_CASE("run_distributed: what the PE array cannot read, and a B drained by it
 namespace {
 
 // A 16 x 64 A and a 64 x 16 B: one call, K = 64. B's 16 column lanes of 64 bytes fit an L2 slot.
-const char* kLongK = R"(dcsp 1
+const char* kLongK = R"(csp 2
 program longk machine mesh(1x1) {
   tensor A[16,64] int8 tile 16x64 in;
   tensor B[64,16] int8 tile 64x16 in;
@@ -391,7 +391,7 @@ program longk machine mesh(1x1) {
 
 // X fed into slot 1 and drained back to L3 before the gemm reads it as B: bm.c's process comes before
 // cf's, and bm.a's (A, the gemm's other operand) last, so L-B runs the drain first.
-const char* kDrainFirst = R"(dcsp 1
+const char* kDrainFirst = R"(csp 2
 program drainfirst machine mesh(1x1) {
   tensor X[16,16] int8 tile 16x16 in;
   tensor C[16,16] int32 tile 16x16 out;
@@ -445,7 +445,7 @@ TEST_CASE("run_distributed: a drain of a B is refused whichever runs first", "[c
 namespace {
 
 // X stored twice through dma[0, 0], by bm.N and by bm.W: one tile, two senders.
-const char* kStoredTwice = R"(dcsp 1
+const char* kStoredTwice = R"(csp 2
 program twice machine mesh(1x1) {
   tensor X[16,16] int32 tile 16x16 inout;
 
@@ -471,7 +471,7 @@ program twice machine mesh(1x1) {
 
 // A transpose reads X's residency by its columns; a sum then accumulates into that same slot.
 // Y = sum(X), then add(X, X) merged into it: Y = X + (X + X), the add of a tile with itself under a merge.
-const char* kAddSelfAcc = R"(dcsp 1
+const char* kAddSelfAcc = R"(csp 2
 program addself machine mesh(1x1) {
   tensor X[16,16] int32 tile 16x16 in;
   tensor Y[16,16] int32 tile 16x16 out;
@@ -503,7 +503,7 @@ program addself machine mesh(1x1) {
 )";
 
 // dma[0, 0] gathers G from the inout table E, and dma[0, 1] scatters G back into E: two channels.
-const char* kGatherScatterTwoEngines = R"(dcsp 1
+const char* kGatherScatterTwoEngines = R"(csp 2
 program twoeng machine mesh(2x2) {
   tensor E[32,16] int32 tile 16x16 inout;
   vector idx[16] int32 tile 16 in;
@@ -526,7 +526,7 @@ program twoeng machine mesh(2x2) {
 )";
 
 // dma[0, 0] and dma[0, 1] both scatter into the out table W.
-const char* kTwoEnginesScatter = R"(dcsp 1
+const char* kTwoEnginesScatter = R"(csp 2
 program twoscatter machine mesh(2x2) {
   tensor X[32,16] int32 tile 16x16 in;
   vector jdx[32] int32 tile 16 in;
@@ -553,7 +553,7 @@ program twoscatter machine mesh(2x2) {
 }
 )";
 
-const char* kAccIntoColumns = R"(dcsp 1
+const char* kAccIntoColumns = R"(csp 2
 program acccols machine mesh(1x1) {
   tensor X[16,16] int32 tile 16x16 in;
   tensor W[16,16] int32 tile 16x16 in;
@@ -591,7 +591,7 @@ program acccols machine mesh(1x1) {
 )";
 
 // Two senders store through dma[0, 0], and a Load comes between their Stores.
-const char* kLoadBetweenStores = R"(dcsp 1
+const char* kLoadBetweenStores = R"(csp 2
 program between machine mesh(1x1) {
   tensor X[16,16] int32 tile 16x16 inout;
   tensor Z[16,16] int32 tile 16x16 inout;
@@ -623,7 +623,7 @@ program between machine mesh(1x1) {
 
 // Y's first tile is loaded into l3[0]:1 and pushed back to the engine; the second is loaded into the
 // same slot, so its Load waits for a credit the Push gives only once the Store behind that Load starts.
-const char* kReloadPushedSlot = R"(dcsp 1
+const char* kReloadPushedSlot = R"(csp 2
 program reload machine mesh(1x1) {
   tensor Y[32,16] int32 tile 16x16 inout;
 
@@ -805,7 +805,7 @@ TEST_CASE("run_distributed: the fp32 MAC refuses a reduction that leaves the arr
 namespace {
 // c - l . u on one node (docs/plans/lu-at-lca.md, step 2): C, L and U fed into L2, the gemm_sub's
 // accumulators starting from C (the init stream) and each product subtracted (the MAC's sign bit).
-const char* kGemmSub = R"(dcsp 1
+const char* kGemmSub = R"(csp 2
 program gsub machine mesh(1x1) {
   tensor C[16,16] fp32 tile 16x16 in;
   tensor L[16,16] fp32 tile 16x16 in;
@@ -909,7 +909,7 @@ namespace {
 // Two full-tile gemm_subs back to back on a 16 x 16 array (CodeRabbit on #746): the second's tiles are in L2
 // before the first's, so it fires as soon as the first's interval allows, and K2 = 32 >= K1 + R - 1 passes the
 // drain rule. Its init must still reach PE(15, 15) after the first's has been consumed there.
-const char* kGemmSubTwice = R"(dcsp 1
+const char* kGemmSubTwice = R"(csp 2
 program gsub2 machine mesh(1x1) {
   tensor C[16,16] fp32 tile 16x16 in;
   tensor L[16,16] fp32 tile 16x16 in;
@@ -995,7 +995,7 @@ TEST_CASE("run_distributed: LU's getrf runs on the panel unit; its trsm calls ar
 namespace {
 // One node: getrf factors A on the panel unit, writing LU and its pivot P; LU and P are drained to L3; X is fed
 // with its rows in P's order, as Y (laswp, step 4b); LU and Y are stored. L-CA must match L-B in every tile.
-const char* kGetrf = R"(dcsp 1
+const char* kGetrf = R"(csp 2
 program getrf1 machine mesh(1x1) {
   tensor A[16,16] fp32 tile 16x16 in;
   tensor X[16,16] fp32 tile 16x16 in;
@@ -1062,7 +1062,7 @@ TEST_CASE("run_distributed: getrf on the panel unit, its pivot drained and permu
 namespace {
 // LU's order on one node: gemm_sub updates the diagonal tile, Z = C - L U, in the array's chain; getrf then
 // factors Z on the panel unit. Z's Result must land before the panel unit's Feed of it (CodeRabbit, #756).
-const char* kSubThenGetrf = R"(dcsp 1
+const char* kSubThenGetrf = R"(csp 2
 program subgetrf machine mesh(1x1) {
   tensor C[16,16] fp32 tile 16x16 in;
   tensor L[16,16] fp32 tile 16x16 in;
@@ -1169,7 +1169,7 @@ TEST_CASE("run_distributed: a getrf the panel unit cannot hold is refused before
 namespace {
 // One node: X and its pivot P from DRAM; X fed into L2 by the BlockMover with its rows in P's order, as Y; Y
 // drained and stored (LU's laswp, docs/plans/lu-at-lca.md step 4b).
-const char* kPermutedFeed = R"(dcsp 1
+const char* kPermutedFeed = R"(csp 2
 program permuted machine mesh(1x1) {
   tensor X[16,16] fp32 tile 16x16 in;
   vector P[16] int32 tile 16 in;
@@ -1225,4 +1225,46 @@ TEST_CASE("run_distributed: a permuted feed's pivot must be whole beats of the m
     d.movers.bm_bytes_per_cycle = 128;   // the device's view of the cluster, kept consistent
     const dist::DistributedProgram p = dist::lang::parse_distributed(kPermutedFeed);
     CHECK_THAT(unsupported(p, d), ContainsSubstring("the pivot of X[0,0] is 64 bytes, not whole beats of the movers' 128-byte bus"));
+}
+
+namespace {
+// csp 2's compact bodies (#758): one output tile, its K split four ways, written with loops.
+const char* kKsplitLoops = R"(csp 2
+program ksplit4 machine mesh(1x1) {
+  tensor A[16,64] int8 tile 16x16 in;
+  tensor B[64,16] int8 tile 16x16 in;
+  tensor C[16,16] int32 tile 16x16 out;
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel fb : bm.b[0] -> l2[0] slots 1;
+  channel cc : cf[0] -> l2[0] slots 2;
+  channel dc : bm.c[0] -> l3[0] slots 2;
+  channel st : bm.N[0] -> dma[0, 0] credits 1;
+  process dma[0, 0] {
+    for k in 0..4 {
+      load A[0,k] to l3[0]:0 reads 1 via ld;
+      load B[k,0] to l3[0]:1 reads 1 via ld;
+    }
+    store C[0,0] via st;
+  }
+  process bm.a[0] { for k in 0..4 { feed A[0,k] from l3[0]:0 to l2[0]:0 reads 1 via fa; } }
+  process bm.b[0] { for k in 0..4 { feed B[k,0] from l3[0]:1 to l2[0]:1 reads 1 via fb; } }
+  process cf[0] {
+    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 merges 3 reads 1 via cc;
+    for k in 1..4 { call gemm(l2[0]:0, l2[0]:1) acc l2[0]:2; }
+  }
+  process bm.c[0] { drain C[0,0] from l2[0]:2 to l3[0]:2 reads 1 via dc; }
+  process bm.N[0] { push C[0,0] from l3[0]:2 to dma[0, 0] via st; }
+}
+)";
+}  // namespace
+
+TEST_CASE("run_distributed: a csp 2 program written with loops runs at L-CA, as L-B (#758)", "[cycle][dmm][run]") {
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const dist::DistributedProgram p = dist::lang::parse_distributed(kKsplitLoops);
+    REQUIRE(p.actions.size() == 23);
+    REQUIRE(unsupported(p, d).empty());
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 2));
+    INFO(report(r));
+    CHECK(r.ok);
 }

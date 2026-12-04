@@ -1,4 +1,4 @@
-dcsp 1
+csp 2
 // One vector, traced by hand (docs/plans/retire-concurrent-timing-executor.md, track A): DRAM ->
 // controller 0's DMA engine -> the periphery -> edge node 0's L3, then one hop east to node 1 and
 // one hop south to node 3, the far corner of a 2x2 mesh. Each hop lands in the next node's L3.

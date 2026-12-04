@@ -362,7 +362,7 @@ program matmul_32_t16 machine mesh(1x1) {
     for i in 0..2 { for j in 0..2 { store C[i,j] via st; } }
   }
   process bm.a[0] { for i in 0..2 { for j in 0..2 { for k in 0..2 {
-    feed A[i,k] from l3[0]:(2*i + k) to l2[0]:(k mod 2) reads 1 via fa; } } } }
+    feed A[i,k] from l3[0]:(2*i + k) to l2[0]:k reads 1 via fa; } } } }
   // bm.b[0], str[0], cf[0], bm.c[0], bm.N[0]: likewise, one loop nest each
 }
 ```
@@ -450,6 +450,13 @@ every model lowers to. The format track does not depend on the model chosen.
    merged `CspProgram`, the expander, the printer and reader (round trip). Today's `.dcsp` files read as
    `csp 2` after a mechanical rewrite. Files: `csp/csp_program.hpp`, `csp/lang/`, `csp/distributed.hpp`
    (merged in).
+   - **Done (#758),** built on `DistributedProgram` (B1). The header is `csp 2`, and a `dcsp 1` header is refused
+     with the one change to make. A process body may loop, `for v in lo..hi { ... }` (hi excluded, nested).
+     Every integer an action takes is an expression of the loop variables: +, - and *, and parentheses, its
+     value a 32-bit count. The reader expands the loops into the actions every level runs; each process keeps
+     its body (`BodyStmt`), so the printer writes the loops back. Every `dcsp 1` text in the repository (the
+     fixtures, the getting-started programs, the tests, the binders) is now `csp 2`. The files keep their
+     `.dcsp` names, and the `.dflow` v7 record its `"form": "dcsp"`, until the migration (#762).
 4. **The 1x1 node is the flat machine.** Close the gaps in the one IR and the DMM node: the Streamer
    process, epilogues at their places (the Combiner, the BlockMover's write), L2 staging, formats, the LU
    tile functions. Check `kpu_dmm_1x1.json`'s node against `kpu_s1.json`'s machine, resource by resource.

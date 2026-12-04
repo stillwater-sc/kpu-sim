@@ -2,7 +2,7 @@
 // ============================================================================
 // include/sw/kpu/program/record/dflow_mesh.hpp
 // The shared tile-flow record, version 7, for a program BOUND TO A MESH (docs/plans/dflow-v7-level2.md, step
-// 1): a `dcsp 1` program's run at a timed level (L-CA first), its transactions as events on lanes
+// 1): a `csp 2` program's run at a timed level (L-CA first), its transactions as events on lanes
 // named by the run's structure record blocks, timed in picoseconds across the run's clocks.
 //
 // The bundle is a `kpu-dflow` bundle (columnar.hpp), version 7, its program of form "dcsp":

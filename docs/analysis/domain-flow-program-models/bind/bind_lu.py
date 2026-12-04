@@ -515,7 +515,7 @@ class Binder:
 
     # ---- text
     def text(self):
-        out = ["dcsp 1", f"program lu machine mesh({self.R}x{self.C}) {{",
+        out = ["csp 2", f"program lu machine mesh({self.R}x{self.C}) {{",
                f"  tensor A[{self.size},{self.size}] fp32 tile {self.tile}x{self.tile} in;"]
         out += [f"  tensor A{k}[{self.size},{self.size}] fp32 tile {self.tile}x{self.tile} temp;" for k in sorted(self.temps)]
         if getattr(self, "swapped", False):

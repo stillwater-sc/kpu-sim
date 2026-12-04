@@ -229,7 +229,7 @@ TEST_CASE("D4: the L3 tile's own capacity bounds its slots", "[program][csp][dis
 
 namespace {
 // One slot receives A[0,0] twice. Read by two processes, a read names a tile, so either copy matches it.
-const char* kTwiceTwoReaders = R"(dcsp 1
+const char* kTwiceTwoReaders = R"(csp 2
 program twice machine mesh(1x1) {
   tensor A[16,16] fp32 tile 16x16 inout;
 
@@ -251,7 +251,7 @@ program twice machine mesh(1x1) {
 }
 )";
 // The same, both copies read by one process: each read takes the copy that process's order gives it.
-const char* kTwiceOneReader = R"(dcsp 1
+const char* kTwiceOneReader = R"(csp 2
 program twice machine mesh(1x1) {
   tensor A[16,16] fp32 tile 16x16 inout;
 
@@ -273,7 +273,7 @@ program twice machine mesh(1x1) {
 // The compute tile writes A[0,0] into an L2 slot twice and reads the slot by slot alone; the drain reads A[0,0]
 // by name. If the drain takes the first copy's second read, the call finds the slot empty, and the compute
 // tile, blocked on it, never writes the second copy: whether the program finishes depends on the interleaving.
-const char* kOwnCallAndNamedRead = R"(dcsp 1
+const char* kOwnCallAndNamedRead = R"(csp 2
 program own machine mesh(1x1) {
   tensor X[16,16] fp32 tile 16x16 in;
   tensor A[16,16] fp32 tile 16x16 inout;

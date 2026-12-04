@@ -242,7 +242,7 @@ void mm(TileProgram& t, const char* x, const char* y, const char* z) {
     apply(t, op, st);
 }
 
-const char* kOverlap = R"(dcsp 1
+const char* kOverlap = R"(csp 2
 program overlap machine mesh(1x1) {
   tensor A[4,4] fp32 tile 4x4 inout;
   tensor B[4,4] fp32 tile 4x4 in;
@@ -386,7 +386,7 @@ TEST_CASE("getrf writes its pivot as a tile, which laswp and trsm_ll read (lu-at
 
 TEST_CASE("a pivot entry names a row at or below its own, in the tile", "[program][csp][distributed][behavioral][lu]") {
     // On one node: P comes from DRAM (an in vector), not from a getrf, so its entries are whatever DRAM holds.
-    const char* kSwap = R"(dcsp 1
+    const char* kSwap = R"(csp 2
 program swap machine mesh(1x1) {
   tensor X[4,4] fp32 tile 4x4 in;
   vector P[4] int32 tile 4 in;
@@ -464,7 +464,7 @@ TEST_CASE("L-B refuses values whose number system or shape is not the operand's 
 TEST_CASE("a call with two results waits for both its slots to be free", "[program][csp][distributed][behavioral][lu]") {
     // A transpose of W fills l2[0]:3 just before getrf, and only the call after getrf reads it: getrf's pivot must
     // wait for that slot, so the program deadlocks, naming it, rather than writing over Wt.
-    const char* kBusy = R"(dcsp 1
+    const char* kBusy = R"(csp 2
 program busy machine mesh(1x1) {
   tensor X[4,4] fp32 tile 4x4 in;
   tensor W[4,4] fp32 tile 4x4 in;
@@ -497,7 +497,7 @@ program busy machine mesh(1x1) {
 TEST_CASE("a call that names its operand's tile waits for it, whatever the interleaving", "[program][csp][distributed][behavioral]") {
     // bm.x feeds Y and then X into one slot. bm.c drains Y by name; the call reads X. By its slot alone, the call
     // could take Y if it ran first (D4 refuses that program); naming X, it waits for X in every order.
-    const char* kTwoKinds = R"(dcsp 1
+    const char* kTwoKinds = R"(csp 2
 program twokinds machine mesh(1x1) {
   tensor X[4,4] fp32 tile 4x4 in;
   tensor Y[4,4] fp32 tile 4x4 in;
@@ -537,7 +537,7 @@ program twokinds machine mesh(1x1) {
 namespace {
 // One node: X and a pivot P from DRAM, X fed into L2 permuted by P as Y, and Y drained and held in L3.
 std::string feed_swap(const std::string& type, const std::string& y_tile) {
-    return R"(dcsp 1
+    return R"(csp 2
 program feedswap machine mesh(1x1) {
   tensor X[4,4] )" + type + R"( tile 4x4 in;
   vector P[4] int32 tile 4 in;

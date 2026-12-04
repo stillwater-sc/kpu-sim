@@ -1,4 +1,4 @@
-dcsp 1
+csp 2
 // Step 1: one tile from DRAM into the L3 of your choice.
 //
 // A DMA engine reaches the mesh only at an edge node. On the 4 x 4 mesh (node n = 4*row + column)

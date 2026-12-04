@@ -1,4 +1,4 @@
-dcsp 1
+csp 2
 // One output tile, its K split in two, on the single node of a 1x1 mesh. The DMA engine's channel
 // owns two L3 slots, so its third and fourth loads wait for the feeds to free them: credits at
 // work. The result expects one merge, so the drain waits for the second gemm's accumulation.

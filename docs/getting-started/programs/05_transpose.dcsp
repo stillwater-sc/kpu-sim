@@ -1,4 +1,4 @@
-dcsp 1
+csp 2
 // Step 5: transpose a matrix in the DMM: XT[j,i] = X[i,j]^T, at node (j, i). X is distributed as
 // step 4 distributes A (L-CA's transpose moves 32-bit words so far, and A is int8 for the GEMM).
 // X[i,j] travels along row i to the diagonal node (i, i), then along column i to node (j, i): the

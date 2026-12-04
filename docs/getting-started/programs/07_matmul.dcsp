@@ -1,4 +1,4 @@
-dcsp 1
+csp 2
 // Step 7: C = A . B on the DMM, with A distributed as in step 4 and C[i,j] computed at node (i, j).
 // C[i,j] = sum over k of A[i,k] . B[k,j], so node (i, j) needs row i of A and column j of B:
 //   - A[i,k], held at node (i, k), is sent along row i, east and west, to every node of the row;
