@@ -1059,6 +1059,71 @@ TEST_CASE("run_distributed: getrf on the panel unit, its pivot drained and permu
     CHECK(results == 2);
 }
 
+namespace {
+// LU's order on one node: gemm_sub updates the diagonal tile, Z = C - L U, in the array's chain; getrf then
+// factors Z on the panel unit. Z's Result must land before the panel unit's Feed of it (CodeRabbit, #756).
+const char* kSubThenGetrf = R"(dcsp 1
+program subgetrf machine mesh(1x1) {
+  tensor C[16,16] fp32 tile 16x16 in;
+  tensor L[16,16] fp32 tile 16x16 in;
+  tensor U[16,16] fp32 tile 16x16 in;
+  tensor Z[16,16] fp32 tile 16x16 temp;
+  tensor LU[16,16] fp32 tile 16x16 out;
+  vector P[16] int32 tile 16 temp;
+  channel in0 : dma[0, 0] -> l3[0] slots 0, 1, 2;
+  channel fx : bm.x[0] -> l2[0] slots 0;
+  channel fa : bm.a[0] -> l2[0] slots 1;
+  channel fb : bm.b[0] -> l2[0] slots 2;
+  channel cc : cf[0] -> l2[0] slots 3, 4, 5;
+  channel dc : bm.c[0] -> l3[0] slots 3, 4;
+  channel st : bm.N[0] -> dma[0, 0] credits 1;
+  process dma[0, 0] {
+    load C[0,0] to l3[0]:0 reads 1 via in0;
+    load L[0,0] to l3[0]:1 reads 1 via in0;
+    load U[0,0] to l3[0]:2 reads 1 via in0;
+    store LU[0,0] via st;
+  }
+  process bm.x[0] { feed C[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fx; }
+  process bm.a[0] { feed L[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fa; }
+  process bm.b[0] { feed U[0,0] from l3[0]:2 to l2[0]:2 reads 1 via fb; }
+  process cf[0] {
+    call gemm_sub(l2[0]:0, l2[0]:1, l2[0]:2) to Z[0,0] at l2[0]:3 reads 1 via cc;
+    call getrf(Z[0,0] at l2[0]:3) to LU[0,0] at l2[0]:4 reads 1, P[0] at l2[0]:5 reads 1 via cc;
+  }
+  process bm.c[0] {
+    drain LU[0,0] from l2[0]:4 to l3[0]:3 reads 1 via dc;
+    drain P[0] from l2[0]:5 to l3[0]:4 reads 0 via dc;
+  }
+  process bm.N[0] { push LU[0,0] from l3[0]:3 to dma[0, 0] via st; }
+}
+)";
+}  // namespace
+
+TEST_CASE("run_distributed: a gemm_sub's result, then its getrf on the panel unit, as L-B (lu-at-lca step 5c)",
+          "[cycle][dmm][run]") {
+    DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    d.cluster->compute_tile.fabric.mac = "fp32";
+    d.cluster->compute_tile.fabric.pe_rows = d.cluster->compute_tile.fabric.pe_cols = 16;
+    d.fabric.pe_rows = d.fabric.pe_cols = 16;   // the device's views of the cluster, kept consistent
+    d.macs_per_cycle = 16.0 * 16.0;
+    const dist::DistributedProgram p = dist::lang::parse_distributed(kSubThenGetrf);
+    REQUIRE(unsupported(p, d).empty());
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 5));
+    INFO(report(r));
+    CHECK(r.ok);
+    // In the L2 program, Z's Result comes before the panel unit's Feed of Z.
+    const DistributedPlan plan = plan_distributed(p, d, in_order(p));
+    const L2Program& l2 = plan.program.nodes.at(0).l2;
+    std::optional<std::size_t> result, feed;
+    for (std::size_t i = 0; i < l2.size(); ++i) {
+        if (l2[i].slot != 3) continue;
+        if (l2[i].kind == L2Action::Kind::Result && !result) result = i;
+        if (l2[i].kind == L2Action::Kind::Feed && l2[i].unit == L2Action::Unit::Panel && !feed) feed = i;
+    }
+    REQUIRE((result && feed));
+    CHECK(*result < *feed);
+}
+
 TEST_CASE("run_distributed: a getrf the panel unit cannot hold is refused before it runs (lu-at-lca step 5c)",
           "[cycle][dmm][run]") {
     std::string big = kGetrf;
@@ -1081,6 +1146,12 @@ TEST_CASE("run_distributed: a getrf the panel unit cannot hold is refused before
         }
     CHECK_THAT(unsupported(one, deck("kpu_dmm_1x1.json")), ContainsSubstring("a getrf writes two results"));
     CHECK_THROWS_AS(plan_distributed(one, deck("kpu_dmm_1x1.json"), in_order(one)), DistributedUnsupported);
+    // A getrf whose input is smaller than its factors, planned directly, is refused (L-B refuses it too).
+    std::string small = kGetrf;
+    small.replace(small.find("A[16,16] fp32 tile 16x16"), 24, "A[16,16] fp32 tile 8x8  ");
+    const dist::DistributedProgram mismatch = dist::lang::parse_distributed(small);
+    CHECK_THROWS_WITH(plan_distributed(mismatch, deck("kpu_dmm_1x1.json"), in_order(mismatch)),
+                      ContainsSubstring("the factors are the shape of the tile it factors"));
 }
 
 namespace {

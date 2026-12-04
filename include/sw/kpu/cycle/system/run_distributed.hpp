@@ -633,6 +633,15 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             if (r->second.by_column)
                 return refuse("a getrf of " + r->second.tile.to_string() + ", which a gemm streams by its columns: the "
                               "panel unit reads a tile by its rows");
+            // The tile it reads is the shape of its factors (L-B refuses otherwise; a direct plan must too).
+            const auto in_shape = DistributedLayout::shape(*p.operand(r->second.tile.operand), r->second.tile);
+            const auto out_shape = DistributedLayout::shape(*p.operand(a.tile.operand), a.tile);
+            if (in_shape.rows != out_shape.rows || in_shape.cols != out_shape.cols)
+                return refuse("a getrf of " + r->second.tile.to_string() + " into " + a.tile.to_string() +
+                              ": the factors are the shape of the tile it factors");
+            // A tile the array's open chain is still computing lands before the panel unit reads it (a gemm_sub's
+            // update of the diagonal tile, then its getrf: LU's own order), as before a drain.
+            if (chain[t] && chain[t]->slot == a.args[0].slot) close(t);
             const std::uint32_t n = lanes_of(a.tile, false);
             np.l2.push_back(l2_panel_feed(a.args[0].slot, r->second.id, n));
             np.panel.push_back(PanelCommand{PanelCommand::Op::Getrf, n, {a.args[0].slot, r->second.id},
