@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The one-format migration's translator** (#776, #777; the user's D5). `csp::translate_flat` turns a flat
+  program into `csp 2` on a 1x1 mesh. It runs the old walker, gives each placed action to the node process that
+  performs it, and allocates each writer's slots from the walker's lifetimes.
+  - **Matmul:** every init, both orders, int8 and fp32, requantized, and staged (`--stage-a`: one feed, `reads`
+    per call). It agrees with the flat program bit for bit at L-B, and runs at L-CA on 1x1 bit for bit with L-B.
+  - **Linear:** every epilogue place, and a block format. A drain's stages become an epilogue, on the
+    opening call, or on the drain when an operand arrives late. At L-B.
+  - **LU:** in-place updates become new residencies. getrf's pivot is a declared temp, P[k], which the laswps
+    read. At L-B, 1 to 5 tiles a side.
+  - **Refused by name:** ws and is, deferred to v0.11.0 with dataflow selection (#395, the user's decision); the
+    vector calls; retain and inherit (#773).
+  - **Found in review, each with a regression test:** an unread load lost its slot; a late epilogue operand
+    deadlocked; a copy was freed before its call; a nested init seeded the wrong accumulator; one pivot
+    operand was undersized.
+- **The user's decisions D1–D5** (#770): the Streamer stays implicit (#775), retain and inherit are deferred (#773),
+  L-T1 retires, the RTL lowering and `.kpuld`'s CSP path move out (#774), and the migration is a translator.
+
 ### Changed
 
 - **v0.10.0 re-scoped** (#765): matmul end to end in one program format. The milestone is epic #763 and its
