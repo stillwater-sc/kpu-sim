@@ -353,6 +353,14 @@ inline std::string validate_structure(const DistributedProgram& p) {
                                (a.kind == MeshAction::Kind::Store && !a.from && !a.to) ||
                                (a.kind == MeshAction::Kind::Call && a.to && !a.from && !a.args.empty());
             if (!shape) return w + "a " + k + " is missing its source, its destination or its operands";
+            // A vector op merges in its result's number system; an `acc` result holds accumulator words until its
+            // gemm's epilogue scales them, which no vector op's arithmetic is defined on (#759).
+            if (a.kind == MeshAction::Kind::Call && a.op != "gemm" && a.op != "gemm_sub") {
+                const MeshOperand* y = a.accumulate || !p.operand(a.tile.operand) ? nullptr : p.operand(a.tile.operand);
+                if (y && !y->acc.empty())
+                    return w + "a " + a.op + " into " + a.tile.to_string() + ", which accumulates in " + y->acc +
+                           ": only a gemm accumulates in an `acc` number system, until its epilogue's scale";
+            }
             const std::size_t ep = a.epilogue_operands();
             if (a.init && !(a.kind == MeshAction::Kind::Call && a.op == "gemm" && !a.accumulate && a.args.size() == 3 + ep))
                 return w + "only a gemm that opens its result starts from an init (call gemm(a, b) init d)";

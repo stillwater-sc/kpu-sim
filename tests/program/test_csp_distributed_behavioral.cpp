@@ -861,3 +861,25 @@ TEST_CASE("an acc result's activation needs a scale first; a scale's multiplier 
     DistributedBehavioral lb2;
     CHECK_THROWS_WITH(lb2.run(p, off), ContainsSubstring("accumulates in int32 as declared"));
 }
+
+TEST_CASE("a vector op into an acc result is refused: its words are the accumulator's (#759)", "[program][csp][distributed][behavioral]") {
+    // A sum that would merge into C, an int8 tile accumulating in int32, before its scale: refused at L-B.
+    std::string t = epilogue_text("int8", "int8 acc int32", 1, "scale(1, 0)", "", "b");
+    t.replace(t.find("merges 0"), 8, "merges 1");
+    const std::string call_end = "then scale(1, 0);\n";
+    t.insert(t.find(call_end) + call_end.size(), "    call sum(l2[0]:4) acc l2[0]:2;\n");
+    const DistributedProgram p = parse_distributed(t);
+    DistributedBehavioral lb;
+    CHECK_THROWS_WITH(lb.run(p, distributed_inputs(p, 2)), ContainsSubstring("only a gemm accumulates in an `acc` number system"));
+    // A vector op that opens an acc result: refused before the run.
+    std::string open = epilogue_text("int8", "int8 acc int32", 1, "scale(1, 0)", "", "b");
+    const std::string gemm = "call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 merges 0 reads 1 via cc then scale(1, 0);";
+    REQUIRE(open.find(gemm) != std::string::npos);
+    open.replace(open.find(gemm), gemm.size(), "call add(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc;");
+    try {
+        parse_distributed(open);
+        FAIL("a vector op into an acc result was read");
+    } catch (const std::exception& e) {
+        CHECK_THAT(std::string(e.what()), ContainsSubstring("only a gemm accumulates in an `acc` number system"));
+    }
+}

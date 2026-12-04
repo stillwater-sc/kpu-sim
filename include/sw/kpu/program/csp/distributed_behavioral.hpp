@@ -477,6 +477,17 @@ private:
         if (a.args.size() != want)
             throw BehavioralError(w + ": " + a.op + (a.init ? " with an init" : "") + " takes " + std::to_string(want) +
                                   " operand(s)");
+        // A vector op into an `acc` result (#759): its words are the accumulator's, which no vector op's arithmetic
+        // is defined on. An accumulating call names no tile: the slot's live result says which.
+        if (a.op != "gemm" && a.op != "gemm_sub") {
+            const auto live = a.accumulate ? slots_.find(*a.to) : slots_.end();
+            const TileCoord* y = a.accumulate ? (live != slots_.end() ? &live->second.coord : nullptr) : &a.tile;
+            if (y && !y->operand.empty() && dram_.has_operand(y->operand) &&
+                dram_.operand(y->operand).acc_type() != dram_.operand(y->operand).type)
+                throw BehavioralError(w + ": a " + a.op + " into " + y->to_string() + ", which accumulates in " +
+                                      dram_.operand(y->operand).acc_type() +
+                                      ": only a gemm accumulates in an `acc` number system, until its epilogue's scale");
+        }
         // A call reads each operand slot once per mention: the residency must have the reads.
         std::map<SlotRef, std::uint32_t> demand;
         for (const SlotRef& s : a.args) ++demand[s];
