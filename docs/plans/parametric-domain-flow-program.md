@@ -523,7 +523,9 @@ Everything migrates in v0.10.0 (B2). Before the old format can be deleted, these
 **M1, as built after D5: the translator** (`include/sw/kpu/program/csp/translate_flat.hpp`).
 - **M1a (done):** a flat program's walker action stream into `csp 2` on a 1x1 mesh. Each action goes to the
   node process that performs it. Each writer's slots are allocated from the walker's lifetimes (open to
-  Release), which fits the 1x1 deck's 16 L3 slots and cannot deadlock. A drain's stages become an epilogue,
+  Release), so its credits cannot deadlock, and it needs only its peak of live residencies. That fits the 1x1
+  deck's 16 L3 slots for the programs below; a flat program holding more tiles at once needs a deck with more,
+  which the L-CA runner checks (the translator does not). A drain's stages become an epilogue,
   and their L3 operands are fed into L2.
   - **At L-B:** matmul (every init, both orders, int8 and fp32, requantized by one scale or per channel) and
     linear (every epilogue place and activation, a block format) compute the flat program's values bit for bit.

@@ -337,7 +337,12 @@ inline DistributedProgram translate_flat(const lang::Program& ast) {
 
     // ---- Pass 2: slots, each writer's from its lives. ----------------------------------------------------------
     std::vector<Life*> dma_l3, bmc_l3, l2a, l2b, l2x, l2c;
-    for (auto& [id, r] : l3) (r.by_dma ? dma_l3 : bmc_l3).push_back(&r.life);
+    for (auto& [id, r] : l3) {
+        // A residency nobody reads is written `reads 0`, which every level holds to the program's end: its slot is
+        // never free for a later writer, whatever the walker's Release says.
+        if (r.reads == 0) r.life.close = kOpen;
+        (r.by_dma ? dma_l3 : bmc_l3).push_back(&r.life);
+    }
     for (Copy& c : copies) (c.epilogue || c.use == Use::X ? l2x : c.use == Use::A ? l2a : l2b).push_back(&c.life);
     for (Call& c : calls)
         if (!c.accumulate) l2c.push_back(&c.life);

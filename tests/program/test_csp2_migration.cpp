@@ -19,6 +19,7 @@
 #include <sw/kpu/program/driver/csp_run.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -171,4 +172,38 @@ TEST_CASE("M1a: what the translator does not translate yet is refused by name", 
     lu.l3 = 128;
     refused(lu, "M1b");
     refused(csp::gen::Options{.algo = "matmul", .size = 32, .tile = 16, .l3 = 128, .orient = "row", .stage_a = true}, "staged");
+}
+
+TEST_CASE("M1a: a residency nobody reads keeps its slot to the end, as every level holds a `reads 0` residency",
+          "[program][csp][migration][translate]") {
+    // X is loaded and released unread: csp 2 writes its load `reads 0`, which every level holds to the program's
+    // end, so no later load may be given its slot (CodeRabbit, local review of M1a).
+    const std::string flat = R"(csp 1.1
+program unread machine flat(l3 = 8, l2 = 6) {
+  tensor A[16,16] tile 16x16 in;
+  tensor B[16,16] tile 16x16 in;
+  tensor X[16,16] tile 16x16 in;
+  tensor C[16,16] tile 16x16 out;
+  resident X[0, 0];
+  release X[0, 0];
+  resident A[0, 0], B[0, 0];
+  acc C[0, 0] in fabric { call gemm(A[0, 0], B[0, 0]) +-> C[0, 0]; }
+  store C[0, 0];
+  release A[0, 0], B[0, 0];
+}
+)";
+    const csp::DistributedProgram p = csp::translate_flat(csp::lang::parse(flat));
+    std::optional<csp::SlotRef> unread;
+    for (const csp::MeshAction& a : p.actions)
+        if (a.kind == csp::MeshAction::Kind::Load && a.tile.operand == "X") {
+            CHECK(a.reads == 0);
+            unread = a.to;
+        }
+    REQUIRE(unread);
+    for (const csp::MeshAction& a : p.actions)
+        if (a.kind == csp::MeshAction::Kind::Load && a.tile.operand != "X") CHECK_FALSE(*a.to == *unread);
+    const TileProgram in = driver::csp_inputs(csp::lang::parse(flat));
+    const TileProgram a = old_lb(flat, in), b = new_lb(p, in);
+    INFO(csp::compare_values(b, a));
+    CHECK(csp::compare_values(b, a).empty());
 }
