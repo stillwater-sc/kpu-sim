@@ -1268,3 +1268,71 @@ TEST_CASE("run_distributed: a csp 2 program written with loops runs at L-CA, as 
     INFO(report(r));
     CHECK(r.ok);
 }
+
+namespace {
+// A gemm from an init (#759): C = D + A B on one node, D a tile shaped as C (or C's own loaded value), or a bias
+// row b broadcast down C's rows. `ab` is A's and B's number system, `c` C's (and D's).
+std::string gemm_init_program(const std::string& ab, const std::string& c, bool row, bool onto_c = false) {
+    const std::string d = onto_c ? "C" : row ? "b" : "D";
+    std::string s = "csp 2\nprogram ginit machine mesh(1x1) {\n";
+    s += "  tensor A[16,16] " + ab + " tile 16x16 in;\n  tensor B[16,16] " + ab + " tile 16x16 in;\n";
+    if (onto_c) s += "  tensor C[16,16] " + c + " tile 16x16 inout;\n";
+    else if (row) s += "  vector b[16] " + c + " tile 16 in;\n";
+    else s += "  tensor D[16,16] " + c + " tile 16x16 in;\n";
+    if (!onto_c) s += "  tensor C[16,16] " + c + " tile 16x16 out;\n";
+    const std::string dt = row ? "b[0]" : d + "[0,0]";
+    s += R"(  channel ld : dma[0, 0] -> l3[0] slots 0, 1, 2;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel fb : bm.b[0] -> l2[0] slots 1;
+  channel fx : bm.x[0] -> l2[0] slots 3;
+  channel cc : cf[0] -> l2[0] slots 2;
+  channel dc : bm.c[0] -> l3[0] slots 3;
+  channel st : bm.N[0] -> dma[0, 0] credits 1;
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via ld;
+    load B[0,0] to l3[0]:1 reads 1 via ld;
+)";
+    s += "    load " + dt + " to l3[0]:2 reads 1 via ld;\n    store C[0,0] via st;\n  }\n";
+    s += R"(  process bm.a[0] { feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa; }
+  process bm.b[0] { feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb; }
+)";
+    s += "  process bm.x[0] { feed " + dt + " from l3[0]:2 to l2[0]:3 reads 1 via fx; }\n";
+    s += "  process cf[0] { call gemm(A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) init " + dt +
+         " at l2[0]:3 to C[0,0] at l2[0]:2 reads 1 via cc; }\n";
+    s += R"(  process bm.c[0] { drain C[0,0] from l2[0]:2 to l3[0]:3 reads 1 via dc; }
+  process bm.N[0] { push C[0,0] from l3[0]:3 to dma[0, 0] via st; }
+}
+)";
+    return s;
+}
+
+DeviceSpecification fp32_deck() {
+    DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    d.cluster->compute_tile.fabric.mac = "fp32";
+    d.cluster->compute_tile.fabric.pe_rows = d.cluster->compute_tile.fabric.pe_cols = 16;
+    d.fabric.pe_rows = d.fabric.pe_cols = 16;
+    d.macs_per_cycle = 16.0 * 16.0;
+    return d;
+}
+}  // namespace
+
+TEST_CASE("run_distributed: a gemm from an init tile, a bias row, or C itself, as L-B (#759)", "[cycle][dmm][run][gemm]") {
+    struct Case {
+        const char* name;
+        std::string text;
+        bool fp32;
+    };
+    for (const Case& k : {Case{"int8 from an int32 tile", gemm_init_program("int8", "int32", false), false},
+                          Case{"int8 from an int32 bias row", gemm_init_program("int8", "int32", true), false},
+                          Case{"fp32 from a tile", gemm_init_program("fp32", "fp32", false), true},
+                          Case{"fp32 from a bias row", gemm_init_program("fp32", "fp32", true), true},
+                          Case{"int8 onto C itself", gemm_init_program("int8", "int32", false, true), false}}) {
+        CAPTURE(k.name);
+        const DeviceSpecification d = k.fp32 ? fp32_deck() : deck("kpu_dmm_1x1.json");
+        const dist::DistributedProgram p = dist::lang::parse_distributed(k.text);
+        REQUIRE(unsupported(p, d).empty());
+        const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 4));
+        INFO(report(r));
+        CHECK(r.ok);
+    }
+}

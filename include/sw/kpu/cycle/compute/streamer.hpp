@@ -69,6 +69,10 @@ struct StreamerCommand {
         TileID tile{};
         std::uint32_t row = 0;     // lane m reads the slot's row `row + m`
         std::uint32_t lanes = 0;   // h for A, w for B
+        // Every lane reads row `row` (#759): an init's bias row, one L2 row broadcast down the result's rows.
+        bool repeat = false;
+        // The slot's rows the lanes read: one when they repeat it.
+        [[nodiscard]] std::uint32_t rows_read() const { return repeat ? 1 : lanes; }
     };
     // What the Combiner applies as it writes a result row (combiner.hpp): bias[j] added to column j
     // (none if empty), then ReLU.
@@ -241,7 +245,8 @@ public:
         // Rows back from L2, in the order they were asked for, into the read pipeline.
         while (data_->can_pop(now)) {
             L2RowData d = data_->pop(now);
-            auto it = std::find_if(awaited_.begin(), awaited_.end(), [](const Awaited& w) { return !w.bytes; });
+            // (a repeated init row's copies await no row from L2: they load the one their lane 0 read)
+            auto it = std::find_if(awaited_.begin(), awaited_.end(), [](const Awaited& w) { return !w.bytes && !w.copy; });
             if (it == awaited_.end() || it->id != d.id || d.bytes.size() != config_.row_bytes)
                 throw std::logic_error(where(now) + ": a row from L2 (read " + std::to_string(d.id) + ", " +
                                        d.tile.to_string() + " row " + std::to_string(d.row) + "), " +
@@ -258,6 +263,13 @@ public:
         while (!awaited_.empty() && awaited_.front().load_at <= now) {
             Awaited& w = awaited_.front();
             if (w.load_at < now) throw std::logic_error(where(now) + ": read " + std::to_string(w.id) + " never loaded");
+            if (w.copy) {   // a repeated init row: the row its lane 0 read
+                const auto held = repeated_.find(w.command);
+                if (held == repeated_.end())
+                    throw std::logic_error(where(now) + ": command " + std::to_string(w.command) + "'s repeated init row was not read");
+                w.bytes = held->second;
+                if (w.lane + 1 == program_[w.command].init.lanes) repeated_.erase(held);   // its last lane
+            }
             if (!w.bytes)
                 throw L1Fault(where(now) + ": the row for " + std::string(1, w.side) + " lane " + std::to_string(w.lane) +
                               " of command " + std::to_string(w.command) + " is not back from L2 by its load, " +
@@ -279,6 +291,7 @@ public:
                 moved = true;
                 continue;
             }
+            if (w.side == 'I' && !w.copy && program_[w.command].init.repeat) repeated_[w.command] = *w.bytes;   // held
             if (w.side == 'I') {   // an init row: word j into column j's south link, at once
                 for (std::uint32_t j = 0; j < c.b.lanes; ++j) {
                     std::uint32_t v = 0;
@@ -318,6 +331,12 @@ public:
         while (!pending_.empty() && pending_.front().at <= now) {
             const Pending p = pending_.front();
             if (p.at < now) throw std::logic_error(where(now) + ": a read due at " + std::to_string(p.at) + " not issued");
+            if (p.copy) {   // lane 0's held row, again: no read
+                awaited_.push_back({0, p.side, p.lane, p.command, now, now + config_.read_delay, std::nullopt, true});
+                pending_.pop_front();
+                moved = true;
+                continue;
+            }
             if (!reads_->can_push(now))
                 throw std::logic_error(where(now) + ": no credit on the read link to L2 for " + std::string(1, p.side) + " lane " +
                               std::to_string(p.lane) + " of command " + std::to_string(p.command) +
@@ -422,6 +441,7 @@ private:
         std::uint32_t lane, command, slot, row;
         TileID tile;
         bool first, last;
+        bool copy = false;   // a repeated init row's lane after the first: no read, lane 0's row again (#759)
     };
     struct Awaited {
         std::uint64_t id;
@@ -429,6 +449,7 @@ private:
         std::uint32_t lane, command;
         Cycle issued, load_at;
         std::optional<std::vector<std::uint8_t>> bytes;
+        bool copy = false;   // loads lane 0's row of its command's repeated init
     };
     struct Token {
         TileID tile;
@@ -504,7 +525,7 @@ private:
                 if (o.slot >= config_.slots)
                     throw std::invalid_argument(at + ": " + side + " in slot " + std::to_string(o.slot) + ", there are " +
                                                 std::to_string(config_.slots));
-                if (std::uint64_t(o.row) + o.lanes > config_.rows_per_slot)
+                if (std::uint64_t(o.row) + o.rows_read() > config_.rows_per_slot)
                     throw std::invalid_argument(at + ": " + side + " rows " + std::to_string(o.row) + " to " +
                                                 std::to_string(o.row + o.lanes - 1) + ", past the slot's " +
                                                 std::to_string(config_.rows_per_slot));
@@ -512,6 +533,8 @@ private:
             operand(c.a, config_.a_lanes, "A");
             operand(c.b, config_.b_lanes, "B");
             if (c.a.slot == c.b.slot) throw std::invalid_argument(at + ": A and B in one slot");
+            if (c.a.repeat || c.b.repeat || c.halo2.repeat)
+                throw std::invalid_argument(at + ": only an init repeats one row down its lanes (a bias row)");
             if (c.init.lanes > 0) {   // its accumulators' init: C's rows, a 32-bit word a column
                 operand(c.init, config_.a_lanes, "the init's");
                 if (!c.first) throw std::invalid_argument(at + ": an init on a command that does not open its chain");
@@ -559,8 +582,13 @@ private:
         const std::uint32_t lead =
             c.init.lanes > 0 ? static_cast<std::uint32_t>(std::max<std::int64_t>(0, std::int64_t(config_.a_lanes) + config_.init_lead_adjust))
                              : 0;
-        for (std::uint32_t m = 0; m < c.init.lanes; ++m)
-            due.push_back({now + 1 + m, 'I', m, n, c.init.slot, c.init.row + m, c.init.tile, m == 0, m + 1 == c.init.lanes});
+        // A repeated row (a bias row, #759) is read once, by lane 0, and held: its other lanes load the same row.
+        for (std::uint32_t m = 0; m < c.init.lanes; ++m) {
+            Pending p{now + 1 + m, 'I', m, n, c.init.slot, c.init.row + (c.init.repeat ? 0 : m), c.init.tile, m == 0,
+                      c.init.repeat || m + 1 == c.init.lanes};
+            p.copy = c.init.repeat && m > 0;
+            due.push_back(p);
+        }
         for (std::uint32_t m = 0; m < reads; ++m) {
             if (m < c.a.lanes)
                 due.push_back({now + 1 + lead + m, 'A', m, n, c.a.slot, c.a.row + m, c.a.tile, m == 0, m + 1 == c.a.lanes});
@@ -633,6 +661,7 @@ private:
         a_ = L1LaneBuffers("A", config_.a_lanes, elements_per_row(config_));
         b_ = L1LaneBuffers("B", config_.b_lanes, elements_per_row(config_));
         tokens_.assign(config_.slots, std::nullopt);
+        repeated_.clear();
         pending_.clear();
         awaited_.clear();
         loads_left_.assign(program_.size(), 0);
@@ -648,6 +677,7 @@ private:
     Config config_;
     StreamerProgram program_;
     L1LaneBuffers a_, b_;
+    std::map<std::uint32_t, std::vector<std::uint8_t>> repeated_;   // by command: its repeated init row, held
     std::vector<std::optional<Token>> tokens_;   // by slot: its residency's token, while it admits a Feed
     std::deque<Pending> pending_;         // reads not yet issued, in clock order
     std::deque<Awaited> awaited_;         // reads issued, rows not yet loaded, in issue order
@@ -703,7 +733,7 @@ inline void check_feeds(const StreamerProgram& commands, const PanelProgram& pan
         reads[c.a.slot].push_back({c.a.tile.to_string(), c.a.lanes});
         if (c.b.lanes > 0) reads[c.b.slot].push_back({c.b.tile.to_string(), c.b.lanes});   // a sum has no B
         if (c.halo2.lanes > 0) reads[c.halo2.slot].push_back({c.halo2.tile.to_string(), c.halo2.lanes});
-        if (c.init.lanes > 0) reads[c.init.slot].push_back({c.init.tile.to_string(), c.init.lanes});
+        if (c.init.lanes > 0) reads[c.init.slot].push_back({c.init.tile.to_string(), c.init.rows_read()});
     }
     for (const PanelCommand& c : panel) panel_reads[c.in.slot].push_back({c.in.tile.to_string(), c.n});
     const auto agree = [](std::map<std::uint32_t, std::vector<Read>>& feeds, std::map<std::uint32_t, std::vector<Read>>& reads,

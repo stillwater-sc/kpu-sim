@@ -458,8 +458,11 @@ private:
             throw BehavioralError(w + ": tile function '" + a.op +
                                   "' is not one L-B runs on a mesh yet (gemm, add, rowsum, sum, box3h[_w][_e], box3v[_n][_s], "
                                   "transpose, getrf, laswp, trsm_ll, trsm_ur, gemm_sub)");
-        if (a.args.size() != ar->second)
-            throw BehavioralError(w + ": " + a.op + " takes " + std::to_string(ar->second) + " operand(s)");
+        const std::size_t want = ar->second + (a.init ? 1 : 0);   // a gemm's init is one operand more (#759)
+        if (a.init && a.op != "gemm") throw BehavioralError(w + ": only a gemm starts from an init");
+        if (a.args.size() != want)
+            throw BehavioralError(w + ": " + a.op + (a.init ? " with an init" : "") + " takes " + std::to_string(want) +
+                                  " operand(s)");
         // A call reads each operand slot once per mention: the residency must have the reads.
         std::map<SlotRef, std::uint32_t> demand;
         for (const SlotRef& s : a.args) ++demand[s];
@@ -643,12 +646,23 @@ private:
         k.add_operand(scratch("x", x.coord, &x.value));
         k.add_operand(scratch("y", y.coord, &y.value));
         k.add_operand(scratch("z", out, a.accumulate ? &slots_.at(*a.to).value : nullptr));   // fresh: zero
-        TileOp op;
-        op.kind = TileOpKind::MatMulAccum;
-        op.inputs = {TileCoord{"x", 0, 0}, TileCoord{"y", 0, 0}};
-        op.outputs = {TileCoord{"z", 0, 0}};
         TileKernelState st;
         try {
+            // A gemm from an init (#759): the accumulators start from it, a tile or a bias row broadcast down the
+            // result's rows, as the flat machine's AccInit does; then every product is fused onto them.
+            if (a.init) {
+                const Live& d = slots_.at(a.args[2]);
+                k.add_operand(scratch("d", d.coord, &d.value));
+                TileOp init;
+                init.kind = TileOpKind::AccInit;
+                init.inputs = {TileCoord{"d", 0, 0}};
+                init.outputs = {TileCoord{"z", 0, 0}};
+                apply(k, init, st);
+            }
+            TileOp op;
+            op.kind = TileOpKind::MatMulAccum;
+            op.inputs = {TileCoord{"x", 0, 0}, TileCoord{"y", 0, 0}};
+            op.outputs = {TileCoord{"z", 0, 0}};
             apply(k, op, st);
         } catch (const std::exception& e) {
             throw BehavioralError(w + ": " + e.what());

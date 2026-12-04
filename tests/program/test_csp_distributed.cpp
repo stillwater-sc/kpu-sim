@@ -624,3 +624,36 @@ TEST_CASE("csp 2: a body whose names were changed after reading is printed flat"
     CHECK_THAT(text, !ContainsSubstring("via ld"));
     CHECK_NOTHROW(parse_distributed(text));
 }
+
+TEST_CASE("csp 2: a gemm's init reads, prints and reads back", "[program][csp][distributed][csp2]") {
+    std::string t = ksplit_compact();
+    // A tile-shaped init on the call that opens C: read through the same named-operand form as the others.
+    const std::string decl = "  tensor C[16,16] int32 tile 16x16 out;\n";
+    t.replace(t.find(decl), decl.size(), decl + "  tensor D[16,16] int32 tile 16x16 in;\n");
+    const std::string from = "call gemm(l2[0]:0, l2[0]:1) to C[0,0]";
+    t.replace(t.find(from), from.size(), "call gemm(l2[0]:0, l2[0]:1) init D[0,0] at l2[0]:3 to C[0,0]");
+    const std::string head = "  channel cc : cf[0] -> l2[0] slots 2;\n";
+    t.replace(t.find(head), head.size(), head + "  channel fx : bm.x[0] -> l2[0] slots 3;\n");
+    const std::string tail = "  process bm.c[0]";
+    t.replace(t.find(tail), tail.size(), "  process bm.x[0] { feed D[0,0] from l3[0]:3 to l2[0]:3 reads 1 via fx; }\n" + tail);
+    const std::string dma = "    store C[0,0] via st;";
+    t.replace(t.find(dma), dma.size(), "    load D[0,0] to l3[0]:3 reads 1 via ld;\n" + dma);
+    const std::string ld = "  channel ld : dma[0, 0] -> l3[0] slots 0, 1;";
+    t.replace(t.find(ld), ld.size(), "  channel ld : dma[0, 0] -> l3[0] slots 0, 1, 3;");
+    const DistributedProgram p = parse_distributed(t);
+    const MeshAction* call = nullptr;
+    for (const MeshAction& a : p.actions)
+        if (a.kind == MeshAction::Kind::Call && !a.accumulate) call = &a;
+    REQUIRE(call);
+    CHECK(call->init);
+    REQUIRE(call->args.size() == 3);
+    CHECK(call->args[2].to_string() == "l2[0]:3");
+    const std::string flat = flat_text(p);
+    CHECK_THAT(flat, ContainsSubstring("call gemm(l2[0]:0, l2[0]:1) init D[0,0] at l2[0]:3 to C[0,0] at l2[0]:2"));
+    CHECK(flat_text(parse_distributed(flat)) == flat);
+    // On an accumulating call, refused.
+    std::string acc = t;
+    const std::string accum = "call gemm(l2[0]:0, l2[0]:1) acc l2[0]:2;";
+    acc.replace(acc.find(accum), accum.size(), "call gemm(l2[0]:0, l2[0]:1) init l2[0]:3 acc l2[0]:2;");
+    CHECK_THAT(refusal(acc), ContainsSubstring("only a gemm that opens its result starts from an init"));
+}

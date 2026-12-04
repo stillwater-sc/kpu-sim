@@ -460,6 +460,16 @@ every model lowers to. The format track does not depend on the model chosen.
 4. **The 1x1 node is the flat machine.** Close the gaps in the one IR and the DMM node: the Streamer
    process, epilogues at their places (the Combiner, the BlockMover's write), L2 staging, formats, the LU
    tile functions. Check `kpu_dmm_1x1.json`'s node against `kpu_s1.json`'s machine, resource by resource.
+   - **759a (gemm from an init):** `call gemm(a, b) init d`. The init is the gemm's last operand: a tile shaped
+     as C (a bias tile, or C's own loaded value to accumulate onto), or a vector as wide as C, its bias row
+     broadcast down C's rows, in C's number system.
+     - L-B runs the flat machine's AccInit, then the fused gemm (the same kernels, so the same bits).
+     - L-CA streams the init into the array's accumulators as gemm_sub's c, without the sign bit. A bias
+       row is fed into L2 by its column (one L2 row), and the Streamer reads it once and holds it for every
+       lane (`Operand::repeat`): sixteen reads of one row would meet in one bank.
+     - Measured: int8 from an int32 tile or bias row, fp32 from a tile or bias row, and int8 onto C itself,
+       each at L-CA bit for bit with L-B, and L-B equal to the flat machine's AccInit and gemm.
+     - **Next (759a-2):** the generator's `--init` on a mesh, its bias tiles routed to their nodes.
 5. **L-B on the one format**, merging the CSP interpreter and `DistributedBehavioral`.
 6. **L-CA on the one format** through `DmmMachine` on every mesh, 1x1 included; the flat path retires.
    **L-T1** reads the one format on 1x1 and refuses larger meshes.
