@@ -372,6 +372,23 @@ inline std::string validate_structure(const DistributedProgram& p) {
                 for (std::size_t i = a.args.size() - ep; i < a.args.size(); ++i)
                     if (a.args[i].pool != SlotRef::Pool::L2 || a.args[i].node != pr.id.node)
                         return w + "an epilogue reads its operands from its own node's L2, not " + a.args[i].to_string();
+                // The Combiner's order, the flat form's: a bias, a scale, an activation, a format, each once at most.
+                // A stage then sees words of one number system: the accumulator's before the scale, the tile's after.
+                int last = -1;
+                for (const EpilogueStage& st : a.epilogue) {
+                    const int rank = st.op == "add" ? 0 : st.op == "scale" ? 1 : st.op == "mxint8" || st.op == "mxfp8" ? 3 : 2;
+                    if (rank <= last)
+                        return w + "an epilogue's stages go in the Combiner's order, each once: add, scale, an activation, "
+                                   "a format ('" + st.op + "' is out of place)";
+                    last = rank;
+                }
+                // A bias adds in the result's real values (fp32) or to its accumulator (an `acc` result, before its
+                // scale); a plain integer result has neither.
+                const MeshOperand* y = p.operand(a.tile.operand);
+                for (const EpilogueStage& st : a.epilogue)
+                    if (st.op == "add" && y && y->type != "fp32" && y->acc.empty())
+                        return w + "an epilogue's add on " + a.tile.to_string() + ", " + y->type +
+                               ": a bias adds to an fp32 result, or to an accumulator (declare it `acc`) before its scale";
             }
             if ((a.to2 || a.tile2) && !(a.kind == MeshAction::Kind::Call && !a.accumulate))
                 return w + "only a call that writes a fresh result opens a second result";

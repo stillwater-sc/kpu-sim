@@ -1426,3 +1426,72 @@ TEST_CASE("run_distributed: an epilogue the cycle model lacks is refused by name
     CHECK_THAT(unsupported(dist::lang::parse_distributed(relu_program(1, "", "relu")), d),
                ContainsSubstring("the BlockMover's egress vector unit is not modelled at L-CA yet"));
 }
+
+namespace {
+// C = relu(A B) opened with one merge, then a vector sum merges D into it (#759): the Combiner would have applied
+// the ReLU as the array's chain closed, so the merge would add to a finished tile. Or, `fresh`: C is drained and a
+// vector add opens a fresh D in the same slot, which a gemm then merges into: D has no epilogue.
+std::string epilogue_then_vector(bool fresh) {
+    std::string s = R"(csp 2
+program ev machine mesh(1x1) {
+  tensor A[16,16] int8 tile 16x16 in;
+  tensor B[16,16] int8 tile 16x16 in;
+  tensor E[16,16] int32 tile 16x16 in;
+  tensor C[16,16] int32 tile 16x16 out;
+  tensor D[16,16] int32 tile 16x16 out;
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1, 2;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel fb : bm.b[0] -> l2[0] slots 1;
+  channel fx : bm.x[0] -> l2[0] slots 3;
+  channel cc : cf[0] -> l2[0] slots 2;
+  channel dc : bm.c[0] -> l3[0] slots 3, 4;
+  channel st : bm.N[0] -> dma[0, 0] credits 1;
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 2 via ld;
+    load B[0,0] to l3[0]:1 reads 2 via ld;
+    load E[0,0] to l3[0]:2 reads 1 via ld;
+)";
+    s += fresh ? "    store C[0,0] via st;\n    store D[0,0] via st;\n  }\n" : "    store C[0,0] via st;\n  }\n";
+    s += R"(  process bm.a[0] { feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa; feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa; }
+  process bm.b[0] { feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb; feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb; }
+)";
+    if (fresh) {
+        s += R"(  process bm.x[0] { feed E[0,0] from l3[0]:2 to l2[0]:3 reads 1 via fx; }
+  process cf[0] {
+    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc then relu;
+    call sum(l2[0]:3) to D[0,0] at l2[0]:2 merges 1 reads 1 via cc;
+    call gemm(l2[0]:0, l2[0]:1) acc l2[0]:2;
+  }
+  process bm.c[0] { drain C[0,0] from l2[0]:2 to l3[0]:3 reads 1 via dc; drain D[0,0] from l2[0]:2 to l3[0]:4 reads 1 via dc; }
+  process bm.N[0] { push C[0,0] from l3[0]:3 to dma[0, 0] via st; push D[0,0] from l3[0]:4 to dma[0, 0] via st; }
+}
+)";
+    } else {
+        s += R"(  process bm.x[0] { feed E[0,0] from l3[0]:2 to l2[0]:3 reads 1 via fx; }
+  process cf[0] {
+    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 merges 2 reads 1 via cc then relu;
+    call gemm(l2[0]:0, l2[0]:1) acc l2[0]:2;
+    call sum(l2[0]:3) acc l2[0]:2;
+  }
+  process bm.c[0] { drain C[0,0] from l2[0]:2 to l3[0]:3 reads 1 via dc; }
+  process bm.N[0] { push C[0,0] from l3[0]:3 to dma[0, 0] via st; }
+}
+)";
+    }
+    return s;
+}
+}  // namespace
+
+TEST_CASE("run_distributed: a merge into an epilogued result is refused; a fresh result in its slot has no epilogue (#759)",
+          "[cycle][dmm][run][gemm]") {
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const auto lb_order = [](const dist::DistributedProgram& p) {   // the order L-B ran it in, as run_distributed plans
+        dist::DistributedBehavioral lb;
+        lb.run(p, dist::distributed_inputs(p, 1));
+        return lb.executed();
+    };
+    const dist::DistributedProgram merged = dist::lang::parse_distributed(epilogue_then_vector(false));
+    CHECK_THROWS_WITH(plan_distributed(merged, d, lb_order(merged)), ContainsSubstring("whose result has an epilogue"));
+    const dist::DistributedProgram fresh = dist::lang::parse_distributed(epilogue_then_vector(true));
+    CHECK_NOTHROW(plan_distributed(fresh, d, lb_order(fresh)));
+}

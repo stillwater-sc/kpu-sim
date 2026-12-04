@@ -796,3 +796,36 @@ TEST_CASE("an epilogue is refused where it cannot go, and with the wrong operand
     feed.replace(feed.find("reads 1 via fa;"), 15, "reads 1 via fa then relu;");
     CHECK_FALSE(refusal_of(feed).empty());
 }
+
+TEST_CASE("an epilogue's stages go in the Combiner's order, a bias needs real values or an accumulator, and a scale may "
+          "be a loop expression (#759)", "[program][csp][distributed][behavioral]") {
+    const auto refusal_of = [](const std::string& text) {
+        try {
+            parse_distributed(text);
+        } catch (const std::exception& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+    // ReLU before the scale would read accumulator words as the tile's: refused, by the Combiner's order.
+    CHECK_THAT(refusal_of(epilogue_text("int8", "int8 acc int32", 1, "relu, scale(1, 1)", "", "")),
+               ContainsSubstring("the Combiner's order"));
+    CHECK(refusal_of(epilogue_text("int8", "int8 acc int32", 1, "scale(1, 1), relu", "", "")).empty());
+    // A bias on a plain int32 result: refused before the run, not by the kernel during it.
+    CHECK_THAT(refusal_of(epilogue_text("int8", "int32", 1, "add(l2[0]:4)", "", "b")),
+               ContainsSubstring("a bias adds to an fp32 result, or to an accumulator"));
+    // scale(m, 4) with m a loop variable is the scalar form, as scale(3, 4).
+    std::string looped = epilogue_text("int8", "int8 acc int32", 1, "scale(m, 4)", "", "");
+    const std::string call = "    call gemm(l2[0]:0, l2[0]:1)";
+    const auto at = looped.find(call);
+    REQUIRE(at != std::string::npos);
+    looped.insert(at, "    for m in 3..4 {\n");
+    looped.insert(looped.find(";\n", at) + 2, "    }\n");
+    const DistributedProgram p = parse_distributed(looped);
+    const DistributedProgram q = parse_distributed(epilogue_text("int8", "int8 acc int32", 1, "scale(3, 4)", "", ""));
+    const TileProgram in = distributed_inputs(p, 9);
+    DistributedBehavioral lp, lq;
+    lp.run(p, in);
+    lq.run(q, in);
+    CHECK(compare_values(lp.result(), lq.result()).empty());
+}
