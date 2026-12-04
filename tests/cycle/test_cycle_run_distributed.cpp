@@ -1518,11 +1518,11 @@ TEST_CASE("run_distributed: a deck's L2 rows per slot and row bytes size the nod
                       ContainsSubstring("does not fit an L2 slot of 16 rows"));
 }
 
-TEST_CASE("run_distributed: a flat matmul, translated into csp 2 (D5), runs at L-CA on 1x1 as L-B computes it",
+TEST_CASE("run_distributed: a flat matmul, translated into csp 2 (D5), runs at L-CA on 1x1 as L-B computes it, staged or not",
           "[cycle][dmm][run][translate]") {
     for (const char* dtype : {"int8", "fp32"})
         for (const char* init : {"none", "bias", "bias-row", "accumulate"})
-            for (const char* orient : {"col", "row"}) {
+            for (const char* orient : {"col", "row", "row+stage-a"}) {
                 CAPTURE(dtype, init, orient);
                 DeviceSpecification d = deck(std::string(dtype) == "int8" ? "kpu_dmm_1x1.json" : "kpu_dmm_1x1_fp32.json");
                 dist::gen::Options o;
@@ -1532,7 +1532,8 @@ TEST_CASE("run_distributed: a flat matmul, translated into csp 2 (D5), runs at L
                 o.l3 = 128;
                 o.dtype = dtype;
                 o.init = init;
-                o.orient = orient;
+                o.orient = std::string(orient) == "col" ? "col" : "row";
+                o.stage_a = std::string(orient) == "row+stage-a";   // M1b: A's row panel staged in L2, one feed per tile
                 const std::string flat = dist::gen::generate(o);
                 const dist::DistributedProgram p = dist::translate_flat(dist::lang::parse(flat));
                 const DistributedRun r = run_distributed(p, d, sw::kpu::program::driver::csp_inputs(dist::lang::parse(flat)));

@@ -530,9 +530,21 @@ Everything migrates in v0.10.0 (B2). Before the old format can be deleted, these
   - **At L-B:** matmul (every init, both orders, int8 and fp32, requantized by one scale or per channel) and
     linear (every epilogue place and activation, a block format) compute the flat program's values bit for bit.
   - **At L-CA:** matmul runs on 1x1, every init, both orders, int8 and fp32, bit for bit with L-B.
-  - **Refused by name:** staging, L2 merges, LU, and the vector calls.
-- **M1b:** staging (`--stage-a`, ws and is: one copy read by many calls), the L2 accumulator's merge, LU's
-  tile functions.
+  - **Refused by name:** L2 merges (ws, is: v0.11.0) and the vector calls (with their generators).
+- **M1b:**
+  - **Staging (done):** `--stage-a`'s staged A panel is one Move and a Feed per call in the walker; in `csp 2`
+    it is one feed whose `reads` counts those calls. Every init, int8 and fp32, agrees at L-B and runs at L-CA
+    on 1x1, bit for bit with L-B.
+  - **LU (done):** the flat LU's in-place updates become new residencies of `bm.c`'s (each slot has one
+    writer). getrf writes its pivot as the second result P[k], a temp int32 vector the translator declares,
+    and its `reads` count the laswps. laswp, trsm_ll, trsm_ur and the trailing update (`gemm_sub`) are the
+    `csp 2` calls. LU agrees at L-B bit for bit, 1 to 5 tiles a side. L-CA runs only getrf until LU's
+    steps 6–7 (v0.12.0).
+- **ws and is are deferred to v0.11.0** (the user, 2026-12-04). Each call computes a fresh partial, which the
+  Combiner merges into C's L2 slot (C := C + P). `csp 2`'s accumulating gemm instead fuses each product onto the
+  running result: fp32 rounds differently, and L-CA would time it as output-stationary. The translator refuses
+  them by name. The flat generator's `--dataflow ws|is` go with the old IR (M6) and return in `csp 2` with
+  dataflow selection (#395), next to the explicit Streamer (#775).
 
 **The PR sequence as first proposed** (each its own PR, each kept green), kept for its inventory:
 1. **M1, the generators.** Each flat algorithm emits `csp 2` on a 1x1 mesh, as P1 already does for matmul:
