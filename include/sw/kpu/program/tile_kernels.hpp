@@ -605,8 +605,10 @@ inline void kernel_requant(TileProgram& prog, const TileOp& op) {
 inline void kernel_activation(TileProgram& prog, const TileOp& op) {
     const TileCoord& yc = op.outputs.at(0);
     TensorOperand& Y = prog.operand(yc.operand);
-    // A requantized result (opset 1.8): the activation follows its REQUANT, on Y's integer values.
-    if (Y.acc_type() != Y.type) {
+    // A requantized result (opset 1.8): the activation follows its REQUANT, on Y's integer values. An integer
+    // tile otherwise (an int32 gemm result, #759): relu on its words, as the Combiner applies it; the others need
+    // real values and are refused (activate_word).
+    if (Y.acc_type() != Y.type || !Y.fp32()) {
         for (Dim r = Y.row_begin(yc.ti); r < Y.row_end(yc.ti); ++r)
             for (Dim c = Y.col_begin(yc.tj); c < Y.col_end(yc.tj); ++c)
                 Y.set_word(r, c, activate_word(Y.type, Y.word(r, c), op.act));

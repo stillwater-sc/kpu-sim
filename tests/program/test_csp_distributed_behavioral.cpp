@@ -671,3 +671,233 @@ TEST_CASE("a gemm's init is refused in another number system, another width, or 
     t.replace(t.find("call gemm("), 10, "call add( ");
     CHECK_THAT(lb_error(t), ContainsSubstring("only a gemm that opens its result starts from an init"));
 }
+
+// ---- epilogues (#759): the flat form's `via add(b) @ combiner, relu @ combiner`, on the mesh -----------------
+
+namespace {
+// C = epi(A B) on one node, K split `kt` ways (a chain: the epilogue waits for its last merge). `c_decl` is C's
+// number system (with `acc` for a scale), `call_epi` the call's `then ...`, `drain_epi` the drain's. The vector
+// operands b, qm and qs, when named in an epilogue, are loaded and fed to l2[0]:4, :5 and :6.
+std::string epilogue_text(const std::string& ab, const std::string& c_decl, Dim kt, const std::string& call_epi,
+                          const std::string& drain_epi, const std::string& vectors) {
+    const Dim k = 16 * kt;
+    std::string s = "csp 2\nprogram epi machine mesh(1x1) {\n";
+    s += "  tensor A[16," + std::to_string(k) + "] " + ab + " tile 16x16 in;\n";
+    s += "  tensor B[" + std::to_string(k) + ",16] " + ab + " tile 16x16 in;\n";
+    s += "  tensor C[16,16] " + c_decl + " tile 16x16 out;\n";
+    std::vector<std::string> vec;
+    for (const std::string& v : {std::string("b"), std::string("qm"), std::string("qs")})
+        if (vectors.find(v) != std::string::npos) vec.push_back(v);
+    for (const std::string& v : vec) s += "  vector " + v + "[16] " + (v == "b" ? (ab == "fp32" ? "fp32" : "int32") : "int32") + " tile 16 in;\n";
+    s += "  channel ld : dma[0, 0] -> l3[0] slots 0, 1, 4, 5, 6;\n";
+    s += "  channel fa : bm.a[0] -> l2[0] slots 0;\n  channel fb : bm.b[0] -> l2[0] slots 1;\n";
+    s += "  channel fx : bm.x[0] -> l2[0] slots 4, 5, 6;\n";
+    s += "  channel cc : cf[0] -> l2[0] slots 2;\n  channel dc : bm.c[0] -> l3[0] slots 3;\n";
+    s += "  channel st : bm.N[0] -> dma[0, 0] credits 1;\n";
+    s += "  process dma[0, 0] {\n";
+    for (std::size_t i = 0; i < vec.size(); ++i) s += "    load " + vec[i] + "[0] to l3[0]:" + std::to_string(4 + i) + " reads 1 via ld;\n";
+    s += "    for k in 0.." + std::to_string(kt) + " { load A[0,k] to l3[0]:0 reads 1 via ld; load B[k,0] to l3[0]:1 reads 1 via ld; }\n";
+    s += "    store C[0,0] via st;\n  }\n";
+    s += "  process bm.a[0] { for k in 0.." + std::to_string(kt) + " { feed A[0,k] from l3[0]:0 to l2[0]:0 reads 1 via fa; } }\n";
+    s += "  process bm.b[0] { for k in 0.." + std::to_string(kt) + " { feed B[k,0] from l3[0]:1 to l2[0]:1 reads 1 via fb; } }\n";
+    if (!vec.empty()) {
+        s += "  process bm.x[0] {\n";
+        for (std::size_t i = 0; i < vec.size(); ++i)
+            s += "    feed " + vec[i] + "[0] from l3[0]:" + std::to_string(4 + i) + " to l2[0]:" + std::to_string(4 + i) + " reads 1 via fx;\n";
+        s += "  }\n";
+    }
+    s += "  process cf[0] {\n    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 merges " + std::to_string(kt - 1) +
+         " reads 1 via cc" + (call_epi.empty() ? "" : " then " + call_epi) + ";\n";
+    if (kt > 1) s += "    for k in 1.." + std::to_string(kt) + " { call gemm(l2[0]:0, l2[0]:1) acc l2[0]:2; }\n";
+    s += "  }\n";
+    s += "  process bm.c[0] { drain C[0,0] from l2[0]:2 to l3[0]:3 reads 1 via dc" + (drain_epi.empty() ? "" : " then " + drain_epi) + "; }\n";
+    s += "  process bm.N[0] { push C[0,0] from l3[0]:3 to dma[0, 0] via st; }\n}\n";
+    return s;
+}
+
+// The flat machine's: the gemm over K, then each stage's kernel on C[0,0].
+TileProgram epilogue_reference(const TileProgram& inputs, Dim kt, const std::vector<TileOp>& stages) {
+    TileProgram ref = gemm_reference(inputs, kt);
+    TileKernelState st;
+    for (TileOp op : stages) {
+        op.outputs = {TileCoord{"C", 0, 0}};
+        apply(ref, op, st);
+    }
+    return ref;
+}
+TileOp stage(TileOpKind kind) {
+    TileOp op;
+    op.kind = kind;
+    return op;
+}
+}  // namespace
+
+TEST_CASE("epilogues equal the flat machine's kernels, once the result is whole (D6, #759)", "[program][csp][distributed][behavioral]") {
+    TileOp bias = stage(TileOpKind::BiasAdd);
+    bias.inputs = {TileCoord{"b", 0, 0}};
+    TileOp relu = stage(TileOpKind::Activation);
+    relu.act = ActivationFn::Relu;
+    TileOp gelu = stage(TileOpKind::Activation);
+    gelu.act = ActivationFn::Gelu;
+    TileOp mx = stage(TileOpKind::BlockConvert);
+    mx.format = "mxint8";
+    TileOp scale = stage(TileOpKind::Requant);
+    scale.scale_m = 3;
+    scale.scale_shift = 4;
+    TileOp chan = stage(TileOpKind::RequantChannels);
+    chan.inputs = {TileCoord{"qm", 0, 0}, TileCoord{"qs", 0, 0}};
+    struct Case {
+        const char* name;
+        std::string ab, c, call_epi, drain_epi, vectors;
+        Dim kt;
+        std::vector<TileOp> ops;
+    };
+    for (const Case& k : std::vector<Case>{
+             {"fp32 bias then relu", "fp32", "fp32", "add(b[0] at l2[0]:4), relu", "", "b", 1, {bias, relu}},
+             {"fp32 bias then gelu, a K chain of 3", "fp32", "fp32", "add(b[0] at l2[0]:4), gelu", "", "b", 3, {bias, gelu}},
+             {"int8 out of int32: bias then scale, a K chain of 2", "int8", "int8 acc int32", "add(l2[0]:4), scale(3, 4)", "", "b", 2,
+              {bias, scale}},
+             {"int8 out of an int32 accumulator: scale", "int8", "int8 acc int32", "scale(3, 4)", "", "", 2, {scale}},
+             {"per-channel scale", "int8", "int8 acc int32", "scale(qm[0] at l2[0]:4, qs[0] at l2[0]:5)", "", "qm qs", 1, {chan}},
+             {"on the drain: relu, then mxint8", "fp32", "fp32", "", "relu, mxint8", "", 2, {relu, mx}}}) {
+        CAPTURE(k.name);
+        const DistributedProgram p = parse_distributed(epilogue_text(k.ab, k.c, k.kt, k.call_epi, k.drain_epi, k.vectors));
+        TileProgram in = distributed_inputs(p, 9);
+        if (k.vectors.find("qs") != std::string::npos)   // shifts the requantizer takes: 0 to 7
+            for (Dim r = 0; r < 16; ++r) in.operand("qs").set_value(r, 0, double(r % 8));
+        DistributedBehavioral lb;
+        lb.run(p, in);
+        CHECK(compare_values(lb.result(), epilogue_reference(in, k.kt, k.ops)).empty());
+        // It reads back as it prints.
+        CHECK(lang::print_distributed(parse_distributed(lang::print_distributed(p))) == lang::print_distributed(p));
+    }
+}
+
+TEST_CASE("an epilogue is refused where it cannot go, and with the wrong operands", "[program][csp][distributed][behavioral]") {
+    const auto refusal_of = [](const std::string& text) {
+        try {
+            parse_distributed(text);
+        } catch (const std::exception& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+    std::string t = epilogue_text("fp32", "fp32", 2, "relu", "", "");
+    // On an accumulating call.
+    std::string acc = t;
+    acc.replace(acc.find("acc l2[0]:2;"), 12, "acc l2[0]:2 then relu;");
+    CHECK_FALSE(refusal_of(acc).empty());
+    // An unknown stage.
+    std::string bad = t;
+    bad.replace(bad.find("then relu"), 9, "then tanh");
+    CHECK_THAT(refusal_of(bad), ContainsSubstring("'tanh' is not an epilogue stage"));
+    // On a feed.
+    std::string feed = epilogue_text("fp32", "fp32", 1, "", "", "");
+    feed.replace(feed.find("reads 1 via fa;"), 15, "reads 1 via fa then relu;");
+    CHECK_FALSE(refusal_of(feed).empty());
+}
+
+TEST_CASE("an epilogue's stages go in the Combiner's order, a bias needs real values or an accumulator, and a scale may "
+          "be a loop expression (#759)", "[program][csp][distributed][behavioral]") {
+    const auto refusal_of = [](const std::string& text) {
+        try {
+            parse_distributed(text);
+        } catch (const std::exception& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+    // ReLU before the scale would read accumulator words as the tile's: refused, by the Combiner's order.
+    CHECK_THAT(refusal_of(epilogue_text("int8", "int8 acc int32", 1, "relu, scale(1, 1)", "", "")),
+               ContainsSubstring("the Combiner's order"));
+    CHECK(refusal_of(epilogue_text("int8", "int8 acc int32", 1, "scale(1, 1), relu", "", "")).empty());
+    // A bias on a plain int32 result: refused before the run, not by the kernel during it.
+    CHECK_THAT(refusal_of(epilogue_text("int8", "int32", 1, "add(l2[0]:4)", "", "b")),
+               ContainsSubstring("a bias adds to an fp32 result, or to an accumulator"));
+    // scale(m, 4) with m a loop variable is the scalar form, as scale(3, 4).
+    std::string looped = epilogue_text("int8", "int8 acc int32", 1, "scale(m, 4)", "", "");
+    const std::string call = "    call gemm(l2[0]:0, l2[0]:1)";
+    const auto at = looped.find(call);
+    REQUIRE(at != std::string::npos);
+    looped.insert(at, "    for m in 3..4 {\n");
+    looped.insert(looped.find(";\n", at) + 2, "    }\n");
+    const DistributedProgram p = parse_distributed(looped);
+    const DistributedProgram q = parse_distributed(epilogue_text("int8", "int8 acc int32", 1, "scale(3, 4)", "", ""));
+    const TileProgram in = distributed_inputs(p, 9);
+    DistributedBehavioral lp, lq;
+    lp.run(p, in);
+    lq.run(q, in);
+    CHECK(compare_values(lp.result(), lq.result()).empty());
+}
+
+TEST_CASE("an acc result's activation needs a scale first; a scale's multiplier may be negative; the inputs' "
+          "accumulator is checked (#759)", "[program][csp][distributed][behavioral]") {
+    const auto refusal_of = [](const std::string& text) {
+        try {
+            parse_distributed(text);
+        } catch (const std::exception& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+    // ReLU on an int32 accumulator declared int8, with no scale: its words are not int8's yet.
+    CHECK_THAT(refusal_of(epilogue_text("int8", "int8 acc int32", 1, "relu", "", "")),
+               ContainsSubstring("a scale must requantize it into int8 first"));
+    // A negative multiplier, as the requantizer takes it.
+    const DistributedProgram p = parse_distributed(epilogue_text("int8", "int8 acc int32", 1, "scale(0 - 3, 4), relu", "", ""));
+    const TileProgram in = distributed_inputs(p, 9);
+    DistributedBehavioral lb;
+    lb.run(p, in);
+    TileOp neg = stage(TileOpKind::Requant);
+    neg.scale_m = -3;
+    neg.scale_shift = 4;
+    TileOp relu = stage(TileOpKind::Activation);
+    relu.act = ActivationFn::Relu;
+    CHECK(compare_values(lb.result(), epilogue_reference(in, 1, {neg, relu})).empty());
+    CHECK_THAT(refusal_of(epilogue_text("int8", "int8 acc int32", 1, "scale(2147483648, 4)", "", "")), ContainsSubstring("|m| < 2^31"));
+    // Inputs whose C does not accumulate as declared are refused.
+    TileProgram off = in;
+    off.operand("C").acc.clear();
+    DistributedBehavioral lb2;
+    CHECK_THROWS_WITH(lb2.run(p, off), ContainsSubstring("accumulates in int32 as declared"));
+}
+
+TEST_CASE("a vector op into an acc result is refused: its words are the accumulator's (#759)", "[program][csp][distributed][behavioral]") {
+    // A sum that would merge into C, an int8 tile accumulating in int32, before its scale: refused at L-B.
+    std::string t = epilogue_text("int8", "int8 acc int32", 1, "scale(1, 0)", "", "b");
+    t.replace(t.find("merges 0"), 8, "merges 1");
+    const std::string call_end = "then scale(1, 0);\n";
+    t.insert(t.find(call_end) + call_end.size(), "    call sum(l2[0]:4) acc l2[0]:2;\n");
+    const DistributedProgram p = parse_distributed(t);
+    DistributedBehavioral lb;
+    CHECK_THROWS_WITH(lb.run(p, distributed_inputs(p, 2)), ContainsSubstring("only a gemm accumulates in an `acc` number system"));
+    // A vector op that opens an acc result: refused before the run.
+    std::string open = epilogue_text("int8", "int8 acc int32", 1, "scale(1, 0)", "", "b");
+    const std::string gemm = "call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 merges 0 reads 1 via cc then scale(1, 0);";
+    REQUIRE(open.find(gemm) != std::string::npos);
+    open.replace(open.find(gemm), gemm.size(), "call add(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc;");
+    try {
+        parse_distributed(open);
+        FAIL("a vector op into an acc result was read");
+    } catch (const std::exception& e) {
+        CHECK_THAT(std::string(e.what()), ContainsSubstring("only a gemm accumulates in an `acc` number system"));
+    }
+}
+
+TEST_CASE("a gemm into an acc result scales it in its own epilogue, so no reader sees accumulator words (#759)",
+          "[program][csp][distributed][behavioral]") {
+    const auto refusal_of = [](const std::string& text) {
+        try {
+            parse_distributed(text);
+        } catch (const std::exception& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+    // No epilogue, or a bias alone: C would leave the gemm in int32 words, which a later vector op would read as int8.
+    CHECK_THAT(refusal_of(epilogue_text("int8", "int8 acc int32", 1, "", "", "")),
+               ContainsSubstring("its epilogue must scale it into int8"));
+    CHECK_THAT(refusal_of(epilogue_text("int8", "int8 acc int32", 1, "add(l2[0]:4)", "", "b")),
+               ContainsSubstring("its epilogue must scale it into int8"));
+    CHECK(refusal_of(epilogue_text("int8", "int8 acc int32", 1, "add(l2[0]:4), scale(3, 4)", "", "b")).empty());
+}
