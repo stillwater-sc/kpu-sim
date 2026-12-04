@@ -47,7 +47,8 @@ const std::set<std::string>& cluster_keys() {
     return k;
 }
 const std::set<std::string>& l3_tile_keys() {
-    static const std::set<std::string> k = {"capacity_tiles", "banks", "bank_ports", "block_movers", "noc_ports", "l2_ports"};
+    static const std::set<std::string> k = {"capacity_tiles", "slot_bytes", "banks", "bank_ports", "block_movers", "noc_ports",
+                                            "l2_ports"};
     return k;
 }
 const std::set<std::string>& block_mover_keys() {
@@ -59,7 +60,7 @@ const std::set<std::string>& compute_tile_keys() {
     return k;
 }
 const std::set<std::string>& ct_l2_keys() {
-    static const std::set<std::string> k = {"slots", "banks"};
+    static const std::set<std::string> k = {"slots", "banks", "rows_per_slot", "row_bytes"};
     return k;
 }
 const std::set<std::string>& ct_streamer_keys() {
@@ -518,6 +519,10 @@ DeviceSpecification read_mesh_device(const json& obj, const std::string& where) 
             reject_unknown(t, l3_tile_keys(), wt);
             auto& l = c.l3_tile;
             l.capacity_tiles = read_dim(t, "capacity_tiles", l.capacity_tiles, wt);
+            l.slot_bytes = read_dim(t, "slot_bytes", l.slot_bytes, wt);
+            if (l.slot_bytes == 0 || l.slot_bytes % 64 != 0)
+                throw SpecError("deployment: " + wt + ".slot_bytes is " + std::to_string(l.slot_bytes) +
+                                "; an L3 slot is whole 64-byte beats");
             l.banks = read_dim(t, "banks", l.banks, wt);
             l.bank_ports = read_dim(t, "bank_ports", l.bank_ports, wt);
             l.noc_ports = read_dim(t, "noc_ports", l.noc_ports, wt);
@@ -540,6 +545,11 @@ DeviceSpecification read_mesh_device(const json& obj, const std::string& where) 
                 reject_unknown(x, ct_l2_keys(), wt + ".l2");
                 k.l2.slots = read_dim(x, "slots", k.l2.slots, wt + ".l2");
                 k.l2.banks = read_dim(x, "banks", k.l2.banks, wt + ".l2");
+                k.l2.rows_per_slot = read_dim(x, "rows_per_slot", k.l2.rows_per_slot, wt + ".l2");
+                k.l2.row_bytes = read_dim(x, "row_bytes", k.l2.row_bytes, wt + ".l2");
+                if (k.l2.rows_per_slot == 0 || k.l2.row_bytes == 0 || k.l2.row_bytes % 64 != 0)
+                    throw SpecError("deployment: " + wt + ".l2 has " + std::to_string(k.l2.rows_per_slot) + " rows of " +
+                                    std::to_string(k.l2.row_bytes) + " bytes a slot; both non-zero, a row whole 64-byte beats");
             }
             if (t.contains("streamers")) {
                 const json& x = t.at("streamers");
@@ -679,8 +689,12 @@ json write_mesh_device(const DeviceSpecification& d) {
         if (t.block_movers.vector) bm["vector"] = unit_json(*t.block_movers.vector);
         json l3 = json{{"capacity_tiles", t.capacity_tiles}, {"banks", t.banks}, {"bank_ports", t.bank_ports},
                        {"block_movers", bm}, {"noc_ports", t.noc_ports}, {"l2_ports", t.l2_ports}};
+        // The slot sizes only when not the defaults (#759): a default deck's bytes, and its digest, stay as they were.
+        if (t.slot_bytes != 4096) l3["slot_bytes"] = t.slot_bytes;
         json ct = json::object();
         ct["l2"] = json{{"slots", k.l2.slots}, {"banks", k.l2.banks}};
+        if (k.l2.rows_per_slot != 16) ct["l2"]["rows_per_slot"] = k.l2.rows_per_slot;
+        if (k.l2.row_bytes != 256) ct["l2"]["row_bytes"] = k.l2.row_bytes;
         ct["streamers"] = json{{"count", k.streamers.count}, {"bytes_per_cycle", k.streamers.bytes_per_cycle}};
         ct["l1"] = json{{"vectors", k.l1.vectors}};
         ct["fabric"] = json{{"pe_rows", k.fabric.pe_rows}, {"pe_cols", k.fabric.pe_cols}, {"dataflow", k.fabric.dataflow},

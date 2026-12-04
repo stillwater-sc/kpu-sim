@@ -607,3 +607,45 @@ TEST_CASE("adjacent clusters share their rounded edges at a fractional pitch", "
     INFO(validate_floorplan(fp, s));
     CHECK(validate_floorplan(fp, s).empty());
 }
+
+TEST_CASE("cluster slot sizes: L3 slot_bytes, L2 rows_per_slot and row_bytes, declared, round-tripped and refused (#759)",
+          "[program][platform][mesh]") {
+    const auto with = [](const std::string& key, const std::string& fields) {
+        std::string t = to_json(dmm2x2());
+        const auto at = t.find(key);
+        REQUIRE(at != std::string::npos);
+        t.insert(at + key.size(), fields + ", ");
+        return t;
+    };
+    const DeploymentSpec plain = dmm2x2();
+    CHECK(plain.device(0).cluster->l3_tile.slot_bytes == 4096u);   // the defaults: today's sizes
+    CHECK(plain.device(0).cluster->compute_tile.l2.rows_per_slot == 16u);
+    CHECK(plain.device(0).cluster->compute_tile.l2.row_bytes == 256u);
+    CHECK(to_json(plain).find("slot_bytes") == std::string::npos);   // a default deck's bytes stay as they were
+    CHECK(to_json(plain).find("rows_per_slot") == std::string::npos);
+    const DeploymentSpec set = from_json(with("\"l2\": {", "\"rows_per_slot\": 32, \"row_bytes\": 128"));
+    CHECK(set.device(0).cluster->compute_tile.l2.rows_per_slot == 32u);
+    CHECK(set.device(0).cluster->compute_tile.l2.row_bytes == 128u);
+    const std::string once = to_json(set);
+    CHECK(to_json(from_json(once)) == once);
+    const DeploymentSpec l3 = from_json(with("\"l3_tile\": {", "\"slot_bytes\": 8192"));
+    CHECK(l3.device(0).cluster->l3_tile.slot_bytes == 8192u);
+    CHECK(to_json(from_json(to_json(l3))) == to_json(l3));
+    CHECK_THROWS_WITH(from_json(with("\"l3_tile\": {", "\"slot_bytes\": 100")), Catch::Matchers::ContainsSubstring("whole 64-byte beats"));
+    CHECK_THROWS_WITH(from_json(with("\"l2\": {", "\"row_bytes\": 96")), Catch::Matchers::ContainsSubstring("whole 64-byte beats"));
+}
+
+TEST_CASE("cluster slot sizes are validated for a spec built in C++, as the reader checks them (#759)", "[program][platform][mesh]") {
+    for (const int which : {0, 1, 2}) {
+        CAPTURE(which);
+        DeploymentSpec s = dmm2x2();
+        auto& c = *s.devices.at(0).cluster;
+        if (which == 0) c.compute_tile.l2.rows_per_slot = 0;
+        if (which == 1) c.compute_tile.l2.row_bytes = 96;
+        if (which == 2) c.l3_tile.slot_bytes = 100;
+        CHECK_FALSE(s.validate().empty());
+    }
+    DeploymentSpec ok = dmm2x2();
+    ok.devices.at(0).cluster->compute_tile.l2.rows_per_slot = 32;
+    CHECK(ok.validate().empty());
+}

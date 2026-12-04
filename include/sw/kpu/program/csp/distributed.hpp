@@ -411,7 +411,8 @@ inline std::string validate_structure(const DistributedProgram& p) {
                 bool scaled = false;
                 for (const EpilogueStage& st : a.epilogue) {
                     if (st.op == "scale") scaled = true;
-                    if (y && !y->acc.empty() && !scaled && st.op != "add" && st.op != "scale")
+                    // (only on the gemm: a drain of its result sees the words its own scale already made)
+                    if (a.kind == MeshAction::Kind::Call && y && !y->acc.empty() && !scaled && st.op != "add" && st.op != "scale")
                         return w + "an epilogue's " + st.op + " on " + a.tile.to_string() + ", which accumulates in " + y->acc +
                                ": a scale must requantize it into " + y->type + " first";
                 }

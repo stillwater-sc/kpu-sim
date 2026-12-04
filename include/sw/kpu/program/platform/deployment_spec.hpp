@@ -270,6 +270,7 @@ struct DeviceSpecification {
     struct Cluster {
         struct L3Tile {
             Dim capacity_tiles = 16;            // slots in ONE L3 tile
+            Dim slot_bytes = 4096;              // each slot's bytes (#759): a tile of at most this, padded to beats
             Dim banks = 4;
             Dim bank_ports = 1;                 // concurrent accesses per bank
             struct BlockMovers {                // eight of them (mesh_layout.hpp), one CSP each
@@ -280,7 +281,8 @@ struct DeviceSpecification {
             Dim l2_ports = 4;                   // feeds a, b, x in; the drain out
         } l3_tile;
         struct ComputeTile {
-            struct L2 { Dim slots = 8; Dim banks = 4; } l2;
+            // Each L2 slot: `rows_per_slot` rows of `row_bytes` (#759), a tile's lane a row.
+            struct L2 { Dim slots = 8; Dim banks = 4; Dim rows_per_slot = 16; Dim row_bytes = 256; } l2;
             struct Streamers { Dim count = 1; double bytes_per_cycle = 256.0; } streamers;
             struct L1 { Dim vectors = 2; } l1;
             // `mac`: the PE array's multiply-accumulate, by its operands' number system: "int8" (int8 x int8
@@ -568,6 +570,12 @@ inline std::string cluster_problem(const DeviceSpecification& d) {
     const auto& t = c.l3_tile;
     const auto& k = c.compute_tile;
     if (t.capacity_tiles == 0) return "cluster.l3_tile.capacity_tiles must be non-zero";
+    // The slots' sizes (#759), as the reader checks them, so a spec built in C++ is held to the same rule.
+    if (t.slot_bytes == 0 || t.slot_bytes % 64 != 0)
+        return "cluster.l3_tile.slot_bytes is " + std::to_string(t.slot_bytes) + "; an L3 slot is whole 64-byte beats";
+    if (k.l2.rows_per_slot == 0 || k.l2.row_bytes == 0 || k.l2.row_bytes % 64 != 0)
+        return "cluster.compute_tile.l2 has " + std::to_string(k.l2.rows_per_slot) + " rows of " + std::to_string(k.l2.row_bytes) +
+               " bytes a slot; both non-zero, a row whole 64-byte beats";
     // The derived totals are 32-bit: check them in 64 before they are formed.
     if (d.array.rows && d.array.cols) {
         constexpr std::uint64_t kMax = 0xFFFFFFFFull;
