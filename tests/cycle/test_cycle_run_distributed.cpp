@@ -1152,6 +1152,18 @@ TEST_CASE("run_distributed: a getrf the panel unit cannot hold is refused before
     const dist::DistributedProgram mismatch = dist::lang::parse_distributed(small);
     CHECK_THROWS_WITH(plan_distributed(mismatch, deck("kpu_dmm_1x1.json"), in_order(mismatch)),
                       ContainsSubstring("the factors are the shape of the tile it factors"));
+    // An int32 input with fp32 factors, planned directly, is refused (L-B refuses it too).
+    std::string ints = kGetrf;
+    ints.replace(ints.find("A[16,16] fp32"), 13, "A[16,16] int32");
+    const dist::DistributedProgram typed = dist::lang::parse_distributed(ints);
+    CHECK_THROWS_WITH(plan_distributed(typed, deck("kpu_dmm_1x1.json"), in_order(typed)),
+                      ContainsSubstring("the panel unit factors fp32"));
+    // A getrf in place (its factors into its input's slot) is refused before it runs: the panel unit would wait
+    // for its result slot's credit, which returns only after its own read.
+    dist::DistributedProgram in_place = dist::lang::parse_distributed(kGetrf);
+    for (dist::MeshAction& a : in_place.actions)
+        if (a.kind == dist::MeshAction::Kind::Call && a.op == "getrf") a.to->slot = a.args[0].slot;
+    CHECK_THAT(unsupported(in_place, deck("kpu_dmm_1x1.json")), ContainsSubstring("a getrf in place"));
 }
 
 namespace {

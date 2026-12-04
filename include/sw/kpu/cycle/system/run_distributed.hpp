@@ -184,6 +184,10 @@ inline std::string unsupported(const dist::DistributedProgram& p, const program:
                     if (a.args.size() != 1) return at + "a getrf of " + std::to_string(a.args.size()) + " tiles: it factors one";
                     // Both results, checked here too: plan_distributed can be called without validate_structure.
                     if (!a.to2 || !a.tile2) return at + "a getrf writes two results, the factors and the pivot";
+                    // The panel unit fires holding its result slots' credits, so a result in its input's slot would
+                    // wait for a Release that waits for the unit's own read.
+                    if (a.args[0] == *a.to || a.args[0] == *a.to2 || *a.to == *a.to2)
+                        return at + "a getrf in place: the panel unit writes its factors and pivot into slots of their own";
                     const dist::MeshOperand* z = p.operand(a.tile.operand);
                     if (!z) continue;   // validate_structure names it
                     const auto sh = DistributedLayout::shape(*z, a.tile);
@@ -639,6 +643,9 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             if (in_shape.rows != out_shape.rows || in_shape.cols != out_shape.cols)
                 return refuse("a getrf of " + r->second.tile.to_string() + " into " + a.tile.to_string() +
                               ": the factors are the shape of the tile it factors");
+            if (p.operand(r->second.tile.operand)->type != "fp32")   // L-B's contract: fp32 in, fp32 out
+                return refuse("a getrf of " + r->second.tile.to_string() + ", " + p.operand(r->second.tile.operand)->type +
+                              ": the panel unit factors fp32");
             // A tile the array's open chain is still computing lands before the panel unit reads it (a gemm_sub's
             // update of the diagonal tile, then its getrf: LU's own order), as before a drain.
             if (chain[t] && chain[t]->slot == a.args[0].slot) close(t);
@@ -646,13 +653,13 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             np.l2.push_back(l2_panel_feed(a.args[0].slot, r->second.id, n));
             np.panel.push_back(PanelCommand{PanelCommand::Op::Getrf, n, {a.args[0].slot, r->second.id},
                                             {a.to->slot, tid_of(a.tile)}, PanelCommand::Tile{a.to2->slot, tid_of(*a.tile2)}});
+            read(t, a.args[0].slot);   // its input read, then its results filled: L-B's order
             np.l2.push_back(l2_panel_result(a.to->slot, tid_of(a.tile), n));
             np.l2.push_back(l2_panel_result(a.to2->slot, tid_of(*a.tile2), n));
             live[t][a.to->slot] = L2Residency{tid_of(a.tile), a.tile, a.reads, a.reads == 0, false};
             live[t][a.to2->slot] = L2Residency{tid_of(*a.tile2), *a.tile2, a.reads2, a.reads2 == 0, false};
             L.l2_columns[{t, a.to->slot}] = false;
             L.l2_columns[{t, a.to2->slot}] = false;
-            read(t, a.args[0].slot);
         } else if (a.kind == MeshAction::Kind::Call && a.op != "gemm" && a.op != "gemm_sub") {
             // A vector op on the Combiner: its own command and chain, its result an overwrite (`to ... at`)
             // or a merge into the partial there (`acc`).
