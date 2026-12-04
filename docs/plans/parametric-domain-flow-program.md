@@ -478,6 +478,17 @@ every model lowers to. The format track does not depend on the model chosen.
        - Measured: every init, int8 and fp32, on 1x1, 2x2 and 4x4 meshes, through `kpu-run`, every tile bit
          for bit with L-B.
        - The fp32 runs need a deck whose fabric's `mac` is fp32 (deck parity, 759c).
+   - **759b (epilogues):** `... then add(b[0] at l2[0]:4), relu`, on a gemm that opens its result (the Combiner,
+     once the whole result has landed: after its last merge) or on a drain (the BlockMover's write to L3).
+     - Stages: add (a bias row), relu, gelu, silu, atan, mxint8, mxfp8, scale(m, shift), and scale(qm, qs) per
+       channel. A stage's operands are the action's last, so the read and residency accounting covers them.
+     - An operand may name its accumulator's number system, `tensor C[..] int8 acc int32`, which `scale`
+       requantizes.
+     - L-B applies the flat machine's kernels (BiasAdd, Activation, Requant, RequantChannels, BlockConvert): the
+       same bits. The kernels' integer ReLU now covers an int32 tile too, as the Combiner applies it.
+     - L-CA runs what the cycle Combiner models, ReLU on an int32 result, over a K chain as well, bit for bit.
+       It refuses the rest by name: a bias, the other activations, formats, scale, an `acc` operand, a drain's
+       epilogue (the BlockMover's egress vector unit), and a merge into a result whose epilogue has run.
 5. **L-B on the one format**, merging the CSP interpreter and `DistributedBehavioral`.
 6. **L-CA on the one format** through `DmmMachine` on every mesh, 1x1 included; the flat path retires.
    **L-T1** reads the one format on 1x1 and refuses larger meshes.

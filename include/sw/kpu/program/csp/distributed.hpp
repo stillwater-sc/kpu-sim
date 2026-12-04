@@ -160,6 +160,17 @@ struct MeshChannel {
 
 inline constexpr std::size_t kNoChannel = std::numeric_limits<std::size_t>::max();
 
+// An epilogue stage (#759; the flat form's `via add(b) @ combiner, relu @ combiner`): the vector work applied to
+// a result where its action writes it. `op` is add (a bias row, broadcast down the rows), relu, gelu, silu or
+// atan, mxint8 or mxfp8 (a block format), or scale: requantization by `m` and `shift`, or per channel by two
+// int32 vector operands. Its operands are the action's last operands (MeshAction::args), in its stages' order.
+struct EpilogueStage {
+    std::string op;
+    std::uint32_t operands = 0;         // how many of the action's operands it reads: add 1, scale per channel 2
+    std::int64_t m = 1;                 // scale: the multiplier
+    int shift = 0;                      // scale: the right shift
+};
+
 struct MeshAction {
     enum class Kind : std::uint8_t { Load, Push, Feed, Drain, Store, Call } kind = Kind::Load;
     TileCoord tile;                     // what moves; a Call: the result's tile (empty when it accumulates)
@@ -180,6 +191,14 @@ struct MeshAction {
     // own loaded value to accumulate onto) or a vector as wide as it (a bias row, broadcast down its rows), in
     // the result's number system. Each product is then fused onto it, as the flat machine's AccInit and gemm.
     bool init = false;
+    // Its epilogue (#759), in order: on a gemm, applied by the Combiner once the result is whole (its last merge
+    // landed); on a drain, by the BlockMover as it writes the tile to L3. Written `... then add(b[0] at l2[0]:4), relu`.
+    std::vector<EpilogueStage> epilogue{};
+    std::uint32_t epilogue_operands() const {
+        std::uint32_t n = 0;
+        for (const EpilogueStage& s : epilogue) n += s.operands;
+        return n;
+    }
     std::uint32_t merges = 0;           // a Call that opens a result: the accumulating calls it waits for
     // A Call's second result (getrf's pivot: docs/plans/lu-at-lca.md, step 3): its tile, its slot and the reads
     // it serves, through the same channel as the first. Absent: one result.
@@ -233,6 +252,9 @@ struct MeshOperand {
     std::string type = "fp32";
     std::string io;                     // in | out | inout | temp: an intermediate (#614) that lives only
                                         // in the nodes, never loaded from DRAM or stored to it
+    // The number system it is computed in, when not `type` (#759; the flat form's `out acc int32`): a gemm's
+    // result accumulates in `acc` until an epilogue's `scale` requantizes it into `type`. Empty: `type`.
+    std::string acc{};
 
     // A ceiling without the addition, which could wrap for a size near the 32-bit maximum.
     static Dim ceil_div(Dim n, Dim d) { return d ? n / d + (n % d != 0) : 0; }
@@ -331,8 +353,26 @@ inline std::string validate_structure(const DistributedProgram& p) {
                                (a.kind == MeshAction::Kind::Store && !a.from && !a.to) ||
                                (a.kind == MeshAction::Kind::Call && a.to && !a.from && !a.args.empty());
             if (!shape) return w + "a " + k + " is missing its source, its destination or its operands";
-            if (a.init && !(a.kind == MeshAction::Kind::Call && a.op == "gemm" && !a.accumulate && a.args.size() == 3))
+            const std::size_t ep = a.epilogue_operands();
+            if (a.init && !(a.kind == MeshAction::Kind::Call && a.op == "gemm" && !a.accumulate && a.args.size() == 3 + ep))
                 return w + "only a gemm that opens its result starts from an init (call gemm(a, b) init d)";
+            if (!a.epilogue.empty()) {   // on the Combiner's write of a gemm's whole result, or on a drain (#759)
+                const bool call = a.kind == MeshAction::Kind::Call && a.op == "gemm" && !a.accumulate;
+                if (!call && a.kind != MeshAction::Kind::Drain)
+                    return w + "an epilogue goes on a gemm that opens its result, or on a drain";
+                if (ep > a.args.size() || (a.kind == MeshAction::Kind::Drain && a.args.size() != ep))
+                    return w + "an epilogue's operands are the action's last";
+                for (const EpilogueStage& st : a.epilogue) {
+                    const bool known = st.op == "add" || st.op == "scale" || st.op == "relu" || st.op == "gelu" ||
+                                       st.op == "silu" || st.op == "atan" || st.op == "mxint8" || st.op == "mxfp8";
+                    const std::uint32_t want = st.op == "add" ? 1 : st.op == "scale" ? st.operands : 0;
+                    if (!known || st.operands != want || (st.op == "scale" && st.operands != 0 && st.operands != 2))
+                        return w + "an epilogue stage '" + st.op + "' with " + std::to_string(st.operands) + " operand(s)";
+                }
+                for (std::size_t i = a.args.size() - ep; i < a.args.size(); ++i)
+                    if (a.args[i].pool != SlotRef::Pool::L2 || a.args[i].node != pr.id.node)
+                        return w + "an epilogue reads its operands from its own node's L2, not " + a.args[i].to_string();
+            }
             if ((a.to2 || a.tile2) && !(a.kind == MeshAction::Kind::Call && !a.accumulate))
                 return w + "only a call that writes a fresh result opens a second result";
             if (a.permute || a.permute_from || a.as) {   // a permuted feed: a pivot from its own L3, renamed

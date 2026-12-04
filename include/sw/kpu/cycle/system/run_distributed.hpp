@@ -147,9 +147,13 @@ public:
 inline std::string unsupported(const dist::DistributedProgram& p, const program::platform::DeviceSpecification& d) {
     using dist::MeshAction;
     const NodeConfig node = NodeConfig::from(d, 0);
-    for (const dist::MeshOperand& o : p.operands)
+    for (const dist::MeshOperand& o : p.operands) {
         if (DistributedLayout::width(o.type) == 0)
             return "operand " + o.name + " is " + o.type + "; L-CA lays out int8 and 32-bit words so far";
+        if (!o.acc.empty())   // #759: its words change width at the epilogue's scale
+            return "operand " + o.name + " is " + o.type + " computed in " + o.acc +
+                   "; L-CA lays out an operand in one number system so far (an epilogue's scale)";
+    }
     // P4's tables and indices are laid out by rows (DistributedLayout::row_stride), so no action moves
     // them as tiles.
     std::set<std::string> by_rows;
@@ -174,6 +178,16 @@ inline std::string unsupported(const dist::DistributedProgram& p, const program:
                     return at + "a " + (a.kind == MeshAction::Kind::Load ? "gather" : "scatter") + " of " + a.tile.to_string() +
                            "'s rows of " + std::to_string(row) + " bytes at column byte " + std::to_string(column) + " of " +
                            t.name + ": the DMA engine moves rows of whole 64-byte bursts on burst boundaries so far";
+            }
+            if (!a.epilogue.empty()) {   // #759: what the cycle Combiner models: ReLU on an int32 gemm result
+                std::string stages;
+                for (const dist::EpilogueStage& st : a.epilogue) stages += (stages.empty() ? "" : ", ") + st.op;
+                if (a.kind != MeshAction::Kind::Call)
+                    return at + "an epilogue (" + stages + ") on a drain: the BlockMover's egress vector unit is not modelled at L-CA yet";
+                const dist::MeshOperand* c = p.operand(a.tile.operand);
+                if (a.epilogue.size() != 1 || a.epilogue[0].op != "relu" || !c || c->type != "int32")
+                    return at + "an epilogue (" + stages + ") on " + a.tile.to_string() +
+                           ": the cycle Combiner applies ReLU to an int32 result so far";
             }
             if (a.kind == MeshAction::Kind::Call) {
                 // The PE array's own function (int8 x int8 -> int32), and the Combiner's vector ones (add,
@@ -595,7 +609,9 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
         std::uint32_t slot = 0;
         std::size_t last = 0;   // its last command so far
         bool merge = false;     // its result merges into the partial the slot holds (an acc's chain)
+        bool relu = false;      // its epilogue (#759): the Combiner's ReLU as it writes the whole result
     };
+    std::set<std::pair<Dim, std::uint32_t>> epilogued;   // results whose epilogue waits for the whole result
     std::vector<std::map<std::uint32_t, L2Residency>> live(p.node_count());
     std::vector<std::optional<Chain>> chain(p.node_count());
     const auto tid_of = [&](const TileCoord& t) {
@@ -611,7 +627,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
         if (!chain[n]) return;
         StreamerCommand& c = out.program.nodes[n].commands[chain[n]->last];
         c.last = true;
-        c.result = StreamerCommand::Result{chain[n]->slot, tid_of(chain[n]->tile), {}, chain[n]->merge};
+        c.result = StreamerCommand::Result{chain[n]->slot, tid_of(chain[n]->tile), {{}, chain[n]->relu}, chain[n]->merge};
         const std::uint32_t rows = lanes_of(chain[n]->tile, false);
         out.program.nodes[n].l2.push_back(chain[n]->merge ? l2_merge(chain[n]->slot, tid_of(chain[n]->tile), rows)
                                                           : l2_result(chain[n]->slot, tid_of(chain[n]->tile), rows));
@@ -776,7 +792,9 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             if (!a.accumulate) {
                 opens = true;
                 close(t);   // the open chain's last call was the one before
-                chain[t] = Chain{a.tile, a.to->slot, 0, false};
+                chain[t] = Chain{a.tile, a.to->slot, 0, false, !a.epilogue.empty()};
+                if (!a.epilogue.empty()) epilogued.insert({t, a.to->slot});
+                else epilogued.erase({t, a.to->slot});
                 live[t][a.to->slot] = L2Residency{tid_of(a.tile), a.tile, a.reads, a.reads == 0, false};
                 L.l2_columns[{t, a.to->slot}] = false;
             } else if (!chain[t] || chain[t]->slot != a.to->slot) {
@@ -785,6 +803,10 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                 const auto res = live[t].find(a.to->slot);
                 if (res == live[t].end()) return refuse("an acc into l2[" + std::to_string(t) + "]:" +
                                                         std::to_string(a.to->slot) + ", which holds no result");
+                if (epilogued.count({t, a.to->slot}))   // the Combiner's merge would add to a tile already finished
+                    return refuse("an acc into l2[" + std::to_string(t) + "]:" + std::to_string(a.to->slot) +
+                                  " outside the array's open chain, whose result has an epilogue: the Combiner applies it as "
+                                  "the chain ends, so a merge would add to a finished tile");
                 if (d.cluster && d.cluster->compute_tile.fabric.mac == "fp32")
                     return refuse("an acc into l2[" + std::to_string(t) + "]:" + std::to_string(a.to->slot) +
                                   " outside the array's open chain would merge into an L2 partial; with the fp32 MAC "

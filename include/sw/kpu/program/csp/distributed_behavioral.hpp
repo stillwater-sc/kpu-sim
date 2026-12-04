@@ -74,6 +74,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -110,6 +111,7 @@ inline TileProgram distributed_inputs(const DistributedProgram& p, std::uint64_t
         const std::uint64_t salt = 1 + 4 * which++;           // per operand: a different phase of the pattern
         TensorOperand op(o.name, o.rows, o.cols, o.tile_rows, o.tile_cols);
         op.type = o.type;
+        op.acc = o.acc;   // computed in another number system until an epilogue's scale (#759)
         if (const auto b = bound.find(o.name); b != bound.end() && o.io != "out" && o.io != "temp" && b->second > 0)
             for (Dim r = 0; r < o.rows; ++r) op.set_value(r, 0, static_cast<double>((r * 7 + seed * 5 + salt) % b->second));
         else if (o.io != "out" && o.io != "temp")
@@ -254,6 +256,10 @@ private:
         return out;              // empty: a push into a DMA engine's store buffer
     }
     std::vector<std::size_t> executed_;   // the actions, in the order run() executed them
+    struct Packet {
+        TileCoord coord;
+        std::vector<float> value;
+    };
     struct Live {
         std::string tile;
         TileCoord coord;
@@ -261,10 +267,8 @@ private:
         std::uint32_t reads_left = 0;       // 0 with `held`: any number of reads
         bool held = false;
         std::uint32_t merges_left = 0;      // a result: the merges still to land before any read
-    };
-    struct Packet {
-        TileCoord coord;
-        std::vector<float> value;
+        // A result whose epilogue waits for its last merge (#759): the stages, and their operands as read.
+        std::shared_ptr<const std::pair<std::vector<EpilogueStage>, std::vector<Packet>>> epilogue;
     };
 
     const DistributedProgram* p_ = nullptr;
@@ -393,6 +397,10 @@ private:
             case MeshAction::Kind::Drain: {
                 std::vector<float> v = slots_.at(*a.from).value;
                 if (a.permute) v = permuted(a, std::move(v), w);
+                if (!a.epilogue.empty()) {   // the BlockMover's write to L3 (#759)
+                    v = apply_epilogue(a.epilogue, epilogue_operands(a), a.tile, std::move(v), w);
+                    for (const SlotRef& s : a.args) read(s, w);
+                }
                 read(*a.from, w);
                 if (a.permute_from) read(*a.permute_from, w);
                 if (a.to) fill(*a.to, a.written(), std::move(v), a.reads);
@@ -458,7 +466,9 @@ private:
             throw BehavioralError(w + ": tile function '" + a.op +
                                   "' is not one L-B runs on a mesh yet (gemm, add, rowsum, sum, box3h[_w][_e], box3v[_n][_s], "
                                   "transpose, getrf, laswp, trsm_ll, trsm_ur, gemm_sub)");
-        const std::size_t want = ar->second + (a.init ? 1 : 0);   // a gemm's init is one operand more (#759)
+        // A gemm's init is one operand more, and an epilogue's operands come last (#759).
+        if (!a.epilogue.empty() && a.op != "gemm") throw BehavioralError(w + ": only a gemm's call carries an epilogue");
+        const std::size_t want = ar->second + (a.init ? 1 : 0) + a.epilogue_operands();
         if (a.init && a.op != "gemm") throw BehavioralError(w + ": only a gemm starts from an init");
         if (a.args.size() != want)
             throw BehavioralError(w + ": " + a.op + (a.init ? " with an init" : "") + " takes " + std::to_string(want) +
@@ -598,6 +608,7 @@ private:
                 Live& r = slots_.at(*a.to);
                 r.value = std::move(result);
                 --r.merges_left;
+                finish(r, w);
             } else {
                 fill(*a.to, out, std::move(result), a.reads);
                 slots_.at(*a.to).merges_left = a.merges;
@@ -635,6 +646,7 @@ private:
                 Live& r = slots_.at(*a.to);
                 r.value = std::move(v);
                 --r.merges_left;
+                finish(r, w);
             } else {
                 fill(*a.to, out, std::move(v), a.reads);
                 slots_.at(*a.to).merges_left = a.merges;
@@ -668,16 +680,80 @@ private:
             throw BehavioralError(w + ": " + e.what());
         }
         std::vector<float> v = k.operand("z").values;
+        std::vector<Packet> ep = epilogue_operands(a);   // as read now, before the reads below free them
         for (const SlotRef& s : a.args) read(s, w);
         if (a.accumulate) {
             Live& r = slots_.at(*a.to);
             r.value = std::move(v);
             --r.merges_left;
+            finish(r, w);
         } else {
+            // The Combiner applies the epilogue to the whole result: now, or once its last merge lands.
+            if (!a.epilogue.empty() && a.merges == 0) v = apply_epilogue(a.epilogue, ep, out, std::move(v), w);
             fill(*a.to, out, std::move(v), a.reads);
-            slots_.at(*a.to).merges_left = a.merges;
+            Live& r = slots_.at(*a.to);
+            r.merges_left = a.merges;
+            if (!a.epilogue.empty() && a.merges > 0)
+                r.epilogue = std::make_shared<const std::pair<std::vector<EpilogueStage>, std::vector<Packet>>>(a.epilogue, std::move(ep));
         }
         ++sum_.calls;
+    }
+
+    // An epilogue's operands, the action's last, as their slots hold them now.
+    std::vector<Packet> epilogue_operands(const MeshAction& a) const {
+        std::vector<Packet> v;
+        for (std::size_t i = a.args.size() - std::min<std::size_t>(a.epilogue_operands(), a.args.size()); i < a.args.size(); ++i) {
+            const Live& l = slots_.at(a.args[i]);
+            v.push_back(Packet{l.coord, l.value});
+        }
+        return v;
+    }
+
+    // A result's last merge has landed: the epilogue that waited for it applies (#759).
+    void finish(Live& r, const std::string& w) {
+        if (r.merges_left != 0 || !r.epilogue) return;
+        r.value = apply_epilogue(r.epilogue->first, r.epilogue->second, r.coord, std::move(r.value), w);
+        r.epilogue.reset();
+    }
+
+    // The epilogue's stages on tile `y`, in order, on the flat machine's kernels (its BiasAdd, Activation, Requant,
+    // RequantChannels and BlockConvert), so the bits are the flat machine's.
+    std::vector<float> apply_epilogue(const std::vector<EpilogueStage>& stages, const std::vector<Packet>& operands,
+                                      const TileCoord& y, std::vector<float> v, const std::string& w) const {
+        TileProgram k("epilogue");
+        k.add_operand(scratch("y", y, &v));
+        for (std::size_t i = 0; i < operands.size(); ++i) k.add_operand(scratch("e" + std::to_string(i), operands[i].coord, &operands[i].value));
+        std::size_t next = 0;
+        TileKernelState st;
+        try {
+            for (const EpilogueStage& s : stages) {
+                TileOp op;
+                op.outputs = {TileCoord{"y", 0, 0}};
+                if (s.op == "add") {
+                    op.kind = TileOpKind::BiasAdd;
+                    op.inputs = {TileCoord{"e" + std::to_string(next++), 0, 0}};
+                } else if (s.op == "mxint8" || s.op == "mxfp8") {
+                    op.kind = TileOpKind::BlockConvert;
+                    op.format = s.op;
+                } else if (s.op == "scale" && s.operands == 2) {
+                    op.kind = TileOpKind::RequantChannels;
+                    op.inputs = {TileCoord{"e" + std::to_string(next), 0, 0}, TileCoord{"e" + std::to_string(next + 1), 0, 0}};
+                    next += 2;
+                } else if (s.op == "scale") {
+                    op.kind = TileOpKind::Requant;
+                    op.scale_m = s.m;
+                    op.scale_shift = s.shift;
+                } else {
+                    op.kind = TileOpKind::Activation;
+                    op.act = s.op == "gelu" ? ActivationFn::Gelu : s.op == "silu" ? ActivationFn::Silu
+                           : s.op == "atan" ? ActivationFn::Atan : ActivationFn::Relu;
+                }
+                apply(k, op, st);
+            }
+        } catch (const std::exception& e) {
+            throw BehavioralError(w + ": its epilogue: " + e.what());
+        }
+        return k.operand("y").values;
     }
 
     // LU's five tile functions, on the flat machine's kernels (tile_kernels.hpp), each tile its own one-tile

@@ -90,10 +90,13 @@ inline std::string action_text(const DistributedProgram& p, const MeshAction& a)
                 const auto operand = [&](std::size_t i) {
                     return (a.arg_tile(i) ? tile(*a.arg_tile(i)) + " at " : std::string()) + a.args[i].to_string();
                 };
-                const std::size_t n = a.init && !a.args.empty() ? a.args.size() - 1 : a.args.size();   // the init: after
+                // The call's own operands, then its init's, then its epilogue's (printed with their stages).
+                const std::size_t ep = std::min<std::size_t>(a.epilogue_operands(), a.args.size());
+                const std::size_t own = a.args.size() - ep;
+                const std::size_t n = a.init && own > 0 ? own - 1 : own;
                 for (std::size_t i = 0; i < n; ++i) o << (i ? ", " : "") << operand(i);
                 o << ")";
-                if (a.init && !a.args.empty()) o << " init " << operand(a.args.size() - 1);
+                if (a.init && own > 0) o << " init " << operand(own - 1);
             }
             if (a.accumulate) o << " acc " << a.to->to_string();
             else
@@ -103,6 +106,23 @@ inline std::string action_text(const DistributedProgram& p, const MeshAction& a)
                             : std::string())
                   << via(a.channel);
             break;
+    }
+    // Its epilogue (#759): `then` its stages, each with its operands, the action's last.
+    if (!a.epilogue.empty()) {
+        std::size_t at = a.args.size() - std::min<std::size_t>(a.epilogue_operands(), a.args.size());
+        const auto operand = [&](std::size_t i) {
+            return (a.arg_tile(i) ? tile(*a.arg_tile(i)) + " at " : std::string()) + a.args.at(i).to_string();
+        };
+        o << " then ";
+        for (std::size_t k = 0; k < a.epilogue.size(); ++k) {
+            const EpilogueStage& st = a.epilogue[k];
+            o << (k ? ", " : "") << st.op;
+            if (st.op == "add") o << "(" << operand(at++) << ")";
+            else if (st.op == "scale" && st.operands == 2) {
+                o << "(" << operand(at) << ", " << operand(at + 1) << ")";
+                at += 2;
+            } else if (st.op == "scale") o << "(" << st.m << ", " << st.shift << ")";
+        }
     }
     return o.str();
 }
@@ -266,7 +286,11 @@ private:
             o.cols = 1;
         }
         expect("]");
-        if (!word("tile")) o.type = ident("a number system or 'tile'");
+        if (!word("tile") && !word("acc")) o.type = ident("a number system or 'tile'");
+        if (word("acc")) {   // computed in another number system until an epilogue's scale (#759)
+            take();
+            o.acc = ident("the number system it accumulates in");
+        }
         expect_word("tile");
         o.tile_rows = dim("its tile's rows");
         if (!o.is_vector) {
@@ -529,6 +553,42 @@ private:
         a.index = ident("its index vector");
     }
 
+    // `then stage, stage, ...` (#759): add(x), relu, gelu, silu, atan, mxint8, mxfp8, scale(m, shift) or
+    // scale(qm, qs); a stage's operands are appended to the action's.
+    void epilogue(const DistributedProgram& p, MeshAction& a) {
+        if (!word("then")) return;
+        take();
+        do {
+            if (!a.epilogue.empty()) take();   // the ',' between stages
+            const int ln = line();
+            EpilogueStage st;
+            st.op = ident("an epilogue stage: add, relu, gelu, silu, atan, mxint8, mxfp8 or scale");
+            if (st.op == "add") {
+                expect("(");
+                call_operand(p, a);
+                expect(")");
+                st.operands = 1;
+            } else if (st.op == "scale") {
+                expect("(");
+                if (peek().kind == Token::Kind::Int || sym("(")) {   // a multiplier and a shift
+                    st.m = static_cast<std::int64_t>(integer("the scale's multiplier"));
+                    expect(",");
+                    st.shift = static_cast<int>(integer("the scale's shift"));
+                } else {                                            // per channel: two int32 vectors
+                    call_operand(p, a);
+                    expect(",");
+                    call_operand(p, a);
+                    st.operands = 2;
+                }
+                expect(")");
+            } else if (st.op != "relu" && st.op != "gelu" && st.op != "silu" && st.op != "atan" && st.op != "mxint8" &&
+                       st.op != "mxfp8") {
+                throw SyntaxError(ln, "'" + st.op + "' is not an epilogue stage: add, relu, gelu, silu, atan, mxint8, mxfp8 or scale");
+            }
+            a.epilogue.push_back(st);
+        } while (sym(","));
+    }
+
     MeshAction action(const DistributedProgram& p) {
         MeshAction a;
         a.line = line();
@@ -570,6 +630,7 @@ private:
                 a.reads = reads();
             }
             a.channel = via(p);
+            if (a.kind == MeshAction::Kind::Drain) epilogue(p, a);   // on the BlockMover's write to L3 (#759)
             if (engine) {
                 const MeshChannel& c = p.channels[a.channel];
                 // A zero-trip body's values are not evaluated (dry_): only the channel's kind is checked there.
@@ -598,9 +659,6 @@ private:
                 a.init = true;
                 call_operand(p, a);
             }
-            bool named = false;
-            for (const auto& t : a.arg_tiles) named |= t.has_value();
-            if (!named) a.arg_tiles.clear();
             if (word("acc")) {
                 take();
                 a.accumulate = true;
@@ -623,10 +681,16 @@ private:
                     a.reads2 = reads();
                 }
                 a.channel = via(p);
+                epilogue(p, a);   // on the Combiner's write of the whole result (#759)
             }
         } else {
             throw SyntaxError(a.line, "'" + k + "' is not an action: load, push, feed, drain, store or call");
         }
+        // Its operands' names, once every operand is read (its call's, its init's, its epilogue's): one a operand,
+        // or none when it names none.
+        bool named = false;
+        for (const auto& t : a.arg_tiles) named |= t.has_value();
+        if (!named) a.arg_tiles.clear();
         expect(";");
         return a;
     }
@@ -643,9 +707,11 @@ inline std::string print_distributed(const DistributedProgram& p) {
     o << "program " << p.name << " machine mesh(" << p.rows << "x" << p.cols << ") {\n";
     for (const MeshOperand& d : p.operands) {
         if (d.is_vector)
-            o << "  vector " << d.name << "[" << d.rows << "] " << d.type << " tile " << d.tile_rows << " " << d.io << ";\n";
+            o << "  vector " << d.name << "[" << d.rows << "] " << d.type << (d.acc.empty() ? "" : " acc " + d.acc) << " tile "
+              << d.tile_rows << " " << d.io << ";\n";
         else
-            o << "  tensor " << d.name << "[" << d.rows << "," << d.cols << "] " << d.type << " tile " << d.tile_rows << "x"
+            o << "  tensor " << d.name << "[" << d.rows << "," << d.cols << "] " << d.type << (d.acc.empty() ? "" : " acc " + d.acc)
+              << " tile " << d.tile_rows << "x"
               << d.tile_cols << " " << d.io << ";\n";
     }
     if (!p.channels.empty()) o << "\n";
