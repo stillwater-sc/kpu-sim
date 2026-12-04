@@ -87,11 +87,13 @@ void check_translation(const csp::gen::Options& o) {
     const csp::DistributedProgram p2 = csp::lang::parse_distributed(text);
     // The flat side's inputs, which keep a per-channel scale's shifts and multipliers in their domain, and any
     // operand only csp 2 names (LU's pivots: a temp, never read before it is written) as csp 2 declares it.
-    TileProgram in = driver::csp_inputs(csp::lang::parse(flat));
+    // The flat program runs on its own; csp 2's operands are added to its run only (CodeRabbit, local review of M1b).
+    const TileProgram in = driver::csp_inputs(csp::lang::parse(flat));
+    TileProgram in2 = in;
     const TileProgram declared = csp::distributed_inputs(p2, 11);
     for (const auto& name : declared.operand_order())
-        if (!in.has_operand(name)) in.add_operand(declared.operand(name));
-    const TileProgram a = old_lb(flat, in), b = new_lb(p2, in);
+        if (!in2.has_operand(name)) in2.add_operand(declared.operand(name));
+    const TileProgram a = old_lb(flat, in), b = new_lb(p2, in2);
     INFO(csp::compare_values(b, a));
     CHECK(csp::compare_values(b, a).empty());
 }
@@ -314,4 +316,31 @@ program nested machine flat(l3 = 16, l2 = 8) {
   release A[0, 0], B[0, 0], D[0, 0];
 }
 )");
+}
+
+TEST_CASE("M1b: each factored operand has its own pivot operand, as tall as it", "[program][csp][migration][translate]") {
+    // One cached pivot operand, sized by the first factored operand, could not hold B's pivot at its second tile row
+    // (CodeRabbit, local review of M1b).
+    const std::string flat = R"(csp 1.1
+program two machine flat(l3 = 16, l2 = 8) {
+  tensor A[16,16] tile 16x16 inout;
+  tensor B[32,32] tile 16x16 inout;
+  resident A[0, 0], B[1, 1];
+  call getrf(A[0, 0]) -> A[0, 0] pivot 0;
+  call getrf(B[1, 1]) -> B[1, 1] pivot 1;
+  store A[0, 0];
+  store B[1, 1];
+  release A[0, 0], B[1, 1];
+}
+)";
+    const csp::DistributedProgram p = csp::translate_flat(csp::lang::parse(flat));
+    for (const csp::MeshAction& a : p.actions) {
+        if (!a.tile2) continue;
+        const csp::MeshOperand* piv = p.operand(a.tile2->operand);
+        const csp::MeshOperand* fac = p.operand(a.tile.operand);
+        REQUIRE(piv);
+        REQUIRE(fac);
+        CHECK(piv->rows == fac->rows);
+        CHECK(a.tile2->ti < piv->tile_grid_rows());
+    }
 }

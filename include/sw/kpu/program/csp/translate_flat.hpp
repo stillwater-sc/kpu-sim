@@ -136,15 +136,17 @@ inline DistributedProgram translate_flat(const lang::Program& ast) {
     // updated where it was loaded), which in csp 2 is a new residency of bm.c's, since each slot has one writer.
     std::map<std::size_t, std::size_t> cur;
     std::size_t next_res = 0;
-    // LU's pivots, an operand csp 2 names (the flat form keeps them in the machine): an int32 vector as tall as the
-    // factored operand, tiled as its rows, which lives only in the node.
-    std::string pivot_name;
+    // LU's pivots, an operand csp 2 names (the flat form keeps them in the machine): for each factored operand, an
+    // int32 vector as tall as it, tiled as its rows, which lives only in the node. P for the first, P_<name> for any
+    // other, so each holds its own operand's tile rows (CodeRabbit, local review of M1b).
+    std::map<std::string, std::string> pivot_names;   // a factored operand -> its pivots' operand
     const auto pivot_operand = [&](const TileCoord& factored) -> std::string {
-        if (!pivot_name.empty()) return pivot_name;
+        if (const auto n = pivot_names.find(factored.operand); n != pivot_names.end()) return n->second;
         const MeshOperand* f = p.operand(factored.operand);
         if (!f) throw TranslateError(who + "getrf on an undeclared " + factored.to_string());
-        pivot_name = "P";
+        std::string pivot_name = pivot_names.empty() ? "P" : "P_" + factored.operand;
         while (p.operand(pivot_name)) pivot_name += "_";
+        pivot_names[factored.operand] = pivot_name;
         MeshOperand o;
         o.name = pivot_name;
         o.is_vector = true;
