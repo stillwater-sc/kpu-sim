@@ -207,3 +207,58 @@ program unread machine flat(l3 = 8, l2 = 6) {
     INFO(csp::compare_values(b, a));
     CHECK(csp::compare_values(b, a).empty());
 }
+
+namespace {
+
+// Translate a hand-written flat program, run both L-Bs, and compare (the new L-B raises on a deadlock).
+void check_hand(const std::string& flat) {
+    const csp::DistributedProgram p = csp::translate_flat(csp::lang::parse(flat));
+    INFO(csp::lang::print_distributed(p));
+    const TileProgram in = driver::csp_inputs(csp::lang::parse(flat));
+    const TileProgram a = old_lb(flat, in), b = new_lb(p, in);
+    INFO(csp::compare_values(b, a));
+    CHECK(csp::compare_values(b, a).empty());
+}
+
+}  // namespace
+
+TEST_CASE("M1a: a copy holds its slot until its call reads it, so an init and an epilogue operand never share one",
+          "[program][csp][migration][translate]") {
+    // The walker frees D's L2 copy before the call; csp 2's call holds it until it runs. Freed at the walker's
+    // L2Release, D's slot went to b's copy, which the call also waits for: a deadlock (CodeRabbit on #776).
+    check_hand(R"(csp 1.1
+program initadd machine flat(l3 = 16, l2 = 8) {
+  tensor A[16,16] tile 16x16 in;
+  tensor B[16,16] tile 16x16 in;
+  tensor D[16,16] tile 16x16 in;
+  vector b[16] tile 16 in;
+  tensor C[16,16] tile 16x16 out;
+  resident A[0, 0], B[0, 0], D[0, 0], b[0];
+  acc C[0, 0] in fabric init D[0, 0] { call gemm(A[0, 0], B[0, 0]) +-> C[0, 0]; }
+  store C[0, 0] via add(b[0]) @ combiner;
+  release A[0, 0], B[0, 0], D[0, 0], b[0];
+}
+)");
+}
+
+TEST_CASE("M1a: an epilogue whose operand is loaded after the chain opens goes on the result's drain",
+          "[program][csp][migration][translate]") {
+    // b is loaded after D's store, which waits on D's call, which runs after C's opening call on the one fabric:
+    // C's epilogue on its opening call waited for b, a deadlock (CodeRabbit on #776). On C's drain it does not.
+    check_hand(R"(csp 1.1
+program late machine flat(l3 = 16, l2 = 8) {
+  tensor A[16,16] tile 16x16 in;
+  tensor B[16,16] tile 16x16 in;
+  vector b[16] tile 16 in;
+  tensor C[16,16] tile 16x16 out;
+  tensor D[16,16] tile 16x16 out;
+  resident A[0, 0], B[0, 0];
+  acc C[0, 0] in fabric { call gemm(A[0, 0], B[0, 0]) +-> C[0, 0]; }
+  acc D[0, 0] in fabric { call gemm(A[0, 0], B[0, 0]) +-> D[0, 0]; }
+  store D[0, 0];
+  resident b[0];
+  store C[0, 0] via add(b[0]) @ combiner;
+  release A[0, 0], B[0, 0], b[0];
+}
+)");
+}

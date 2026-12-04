@@ -24,7 +24,8 @@
 // it is taken, the program's credits cannot deadlock.
 //
 // AN EPILOGUE'S OPERANDS (a bias row, per-channel scales) are read from L3 by the flat form's stages, and from L2
-// by csp 2's: the translator feeds each into an L2 slot of bm.x's before the call that opens the chain.
+// by csp 2's: the translator feeds each into an L2 slot of bm.x's. A chain's stages go on the call that opens it,
+// which waits for them, when every operand was loaded before that call; otherwise on the result's drain.
 //
 // NOT YET (M1b): staging (one L2 copy read by many calls: stage_a, ws, is), an L2 accumulator's merge, LU's tile
 // functions, the vector calls. Refused, by name.
@@ -170,6 +171,7 @@ inline DistributedProgram translate_flat(const lang::Program& ast) {
     std::map<std::string, std::size_t> pending_move;      // a tile -> its copy, moved and not yet fed
     std::vector<std::size_t> fed;               // copies fed since the last call
     std::map<std::string, std::size_t> drained;   // a result tile -> its last drained chain's opener
+    std::map<std::string, std::vector<Stage>> deferred;   // a result tile -> its drain's stages, for its Writeback
     // What holds each of the walker's L2 slots now, so its L2Release can close it: a copy, or a call's result.
     struct Occupant { bool result = false; std::size_t index = 0; };
     std::map<std::uint32_t, Occupant> l2_held;
@@ -291,7 +293,29 @@ inline DistributedProgram translate_flat(const lang::Program& ast) {
                 const auto ch = chains.find(a.tile.to_string());
                 if (ch == chains.end()) throw TranslateError(who + "a drain of " + a.tile.to_string() + " with no chain");
                 Call& opener = calls[ch->second];
-                stages(a.context, false, opener.at, i, opener.epilogue, opener.epilogue_copies);
+                // csp 2's opening call waits for its epilogue's operands. One loaded after the chain opened may wait
+                // on a later result (a store the dma makes first), so the stages then go on the result's drain,
+                // which comes after them in the walker's order (CodeRabbit on #776).
+                const auto loaded_after = [&](const TileCoord& t) {
+                    const auto r = live_l3.find(t.to_string());
+                    return r != live_l3.end() && l3.at(r->second).life.open > opener.at;
+                };
+                bool late = false;
+                for (const Stage& st : a.context) {
+                    if (st.place == Place::BmEgress) continue;
+                    if (st.op == VeOp::Add) late = late || loaded_after(st.arg);
+                    else if (st.op == VeOp::Scale && st.channels) late = late || loaded_after(st.arg) || loaded_after(st.arg2);
+                }
+                if (late) {
+                    const MeshOperand* o = p.operand(a.tile.operand);
+                    if (o && !o->acc.empty())
+                        throw TranslateError(who + "the epilogue of " + a.tile.to_string() + " reads an operand loaded after its "
+                                             "chain opened, and its acc result must be scaled by its gemm: not translatable");
+                    for (const Stage& st : a.context)
+                        if (st.place != Place::BmEgress) deferred[a.tile.to_string()].push_back(st);
+                } else {
+                    stages(a.context, false, opener.at, i, opener.epilogue, opener.epilogue_copies);
+                }
                 drained[a.tile.to_string()] = ch->second;
                 chains.erase(ch);
                 break;
@@ -301,6 +325,10 @@ inline DistributedProgram translate_flat(const lang::Program& ast) {
                 const auto d = drained.find(a.tile.to_string());
                 if (d == drained.end()) throw TranslateError(who + "a Writeback of " + a.tile.to_string() + " before its drain");
                 Writeback w{i, a.tile, d->second, a.residency, {}, {}};
+                if (const auto df = deferred.find(a.tile.to_string()); df != deferred.end()) {
+                    stages(df->second, false, i, i, w.epilogue, w.epilogue_copies);   // the drain's, first
+                    deferred.erase(df);
+                }
                 stages(a.context, true, i, i, w.epilogue, w.epilogue_copies);
                 l3[a.residency] = L3Res{a.tile, false, 0, Life{i}};
                 live_l3[a.tile.to_string()] = a.residency;
@@ -343,7 +371,12 @@ inline DistributedProgram translate_flat(const lang::Program& ast) {
         if (r.reads == 0) r.life.close = kOpen;
         (r.by_dma ? dma_l3 : bmc_l3).push_back(&r.life);
     }
-    for (Copy& c : copies) (c.epilogue || c.use == Use::X ? l2x : c.use == Use::A ? l2a : l2b).push_back(&c.life);
+    for (Copy& c : copies) {
+        // The walker frees a copy's L2 slot as it streams it (its L2Release comes before the call); csp 2's call
+        // holds the copy until it runs. So a copy's slot is held through the action that reads it (CodeRabbit on #776).
+        if (!c.epilogue && c.life.close != kOpen) c.life.close = std::max(c.life.close, c.order);
+        (c.epilogue || c.use == Use::X ? l2x : c.use == Use::A ? l2a : l2b).push_back(&c.life);
+    }
     for (Call& c : calls)
         if (!c.accumulate) l2c.push_back(&c.life);
     const std::uint32_t n_dma = allocate(dma_l3), n_bmc = allocate(bmc_l3);
