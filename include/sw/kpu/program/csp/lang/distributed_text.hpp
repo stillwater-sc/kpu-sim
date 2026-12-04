@@ -145,7 +145,11 @@ private:
         while (sym("*")) {
             const int ln = line();
             take();
-            v = checked(v * primary(what), ln, what);
+            const long long r = primary(what);
+            // Checked before multiplying: two bounded operands' product could pass a long long.
+            if (r != 0 && (v < 0 ? -v : v) > kExprBound / (r < 0 ? -r : r))
+                throw SyntaxError(ln, std::string(what) + ": an expression past " + std::to_string(kExprBound) + " in magnitude");
+            v = checked(v * r, ln, what);
         }
         return v;
     }
@@ -238,9 +242,21 @@ private:
 
     // A call's operand: l2[t]:s, read by its slot alone, or X[i,j] at l2[t]:s, the tile that slot must hold.
     void call_operand(const DistributedProgram& p, MeshAction& a) {
-        // A slot's pool and its '[' (its node may be an expression, so ':' is not at a fixed distance).
-        const bool bare = peek().kind == Token::Kind::Ident && (peek().text == "l2" || peek().text == "l3") &&
-                          at_ + 1 < t_.size() && t_[at_ + 1].kind == Token::Kind::Sym && t_[at_ + 1].text == "[";
+        // A slot is l2[..]: or l3[..]: with ':' after its matching ']' (its node may be an expression); a tile named
+        // l2 or l3 is followed by 'at' instead.
+        bool bare = false;
+        if (peek().kind == Token::Kind::Ident && (peek().text == "l2" || peek().text == "l3") && at_ + 1 < t_.size() &&
+            t_[at_ + 1].kind == Token::Kind::Sym && t_[at_ + 1].text == "[") {
+            int depth = 0;
+            for (std::size_t k = at_ + 1; k < t_.size() && t_[k].kind != Token::Kind::End; ++k) {
+                if (t_[k].kind != Token::Kind::Sym) continue;
+                if (t_[k].text == "[") ++depth;
+                if (t_[k].text == "]" && --depth == 0) {
+                    bare = k + 1 < t_.size() && t_[k + 1].kind == Token::Kind::Sym && t_[k + 1].text == ":";
+                    break;
+                }
+            }
+        }
         if (bare) {
             a.args.push_back(slot());
             a.arg_tiles.emplace_back();

@@ -423,6 +423,15 @@ if(KPU_BUILD_TESTS)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     set_tests_properties(kpu_run_dcsp_p4_run_dir PROPERTIES LABELS "program;driver;cycle;dmm"
                          FIXTURES_REQUIRED dcsp_p4_program FIXTURES_SETUP dcsp_p4_run_dir)
+    # csp 2 (#758): a file named .csp runs as a program bound to a mesh by its header, after a leading comment.
+    add_test(NAME kpu_run_csp2_by_header
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/ksplit4_loops.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json
+            -DEXPECT_CODE=0
+            -DMUST_MATCH=csp.2.ksplit4.on.dmm1x1.*every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B.s
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    set_tests_properties(kpu_run_csp2_by_header PROPERTIES LABELS "program;driver;cycle;dmm")
     add_test(NAME kpu_run_dcsp_needs_a_deployment
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>

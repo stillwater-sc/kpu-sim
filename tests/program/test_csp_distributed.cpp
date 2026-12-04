@@ -546,3 +546,24 @@ TEST_CASE("csp 2: loops refuse an unknown variable, a reused one, and a negative
     CHECK_THAT(refusal(with_dma_body("    for i in 0..1 { load X[i, 0] to l3[0]:0 reads 0 via ld; }\n    load X[i, 0] to l3[0]:1 reads 0 via ld;")),
                ContainsSubstring("'i' (not a loop variable here)"));
 }
+
+TEST_CASE("csp 2: a product too large is refused before it overflows", "[program][csp][distributed][csp2]") {
+    CHECK_THAT(refusal(with_dma_body("    load X[0, 0] to l3[0]:0 reads 4294967296 * 4294967296 via ld;")),
+               ContainsSubstring("an expression past"));
+    CHECK_THAT(refusal(with_dma_body("    load X[0, 0] to l3[0]:0 reads 2 * 3 via ld;")), Catch::Matchers::Equals(""));
+}
+
+TEST_CASE("csp 2: a tile named l2 is a named operand, not a slot", "[program][csp][distributed][csp2]") {
+    std::string t = ksplit_compact();
+    for (std::size_t at = t.find("A["); at != std::string::npos; at = t.find("A[", at)) t.replace(at, 2, "l2[");
+    const std::string from = "call gemm(l2[0]:0, l2[0]:1) to C[0,0]";
+    t.replace(t.find(from), from.size(), "call gemm(l2[0,0] at l2[0]:0, l2[0]:1) to C[0,0]");
+    const DistributedProgram p = parse_distributed(t);
+    const MeshAction* call = nullptr;
+    for (const MeshAction& a : p.actions)
+        if (a.kind == MeshAction::Kind::Call) { call = &a; break; }
+    REQUIRE(call);
+    REQUIRE(call->arg_tile(0));
+    CHECK(call->arg_tile(0)->operand == "l2");
+    CHECK(call->args.at(0).to_string() == "l2[0]:0");
+}
