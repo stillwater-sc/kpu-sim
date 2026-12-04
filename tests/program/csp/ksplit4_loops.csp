@@ -1,6 +1,7 @@
 // One output tile, its K split four ways, on a 1x1 mesh, written with loops (csp 2's compact bodies, #758).
 // A comment may come before the header: kpu-run finds the header after it.
-csp 2
+csp
+2   // the header's two tokens may span lines: kpu-run reads them as the reader does
 program ksplit4 machine mesh(1x1) {
   tensor A[16,64] int8 tile 16x16 in;
   tensor B[64,16] int8 tile 16x16 in;

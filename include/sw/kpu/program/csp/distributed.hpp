@@ -216,6 +216,8 @@ struct MeshProcess {
     ProcessId id;
     std::vector<std::size_t> actions;   // indices into DistributedProgram::actions, in its own order
     std::vector<BodyStmt> body{};       // its compact body, when written with loops (above); else empty
+    std::string expanded{};             // the body's actions as read, flat: the printer writes the body only while
+                                        // the actions are still these
 };
 
 // An operand, as a flat-machine program declares it: its shape, its tiling and its number system.

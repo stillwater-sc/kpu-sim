@@ -1819,16 +1819,15 @@ int run_l0_program(const std::vector<std::string>& a, const std::string& program
 // name until the migration, #762). A structured program starts `csp 1.x`.
 bool is_dcsp(const std::string& path) {
     if (ends_with(path, ".dcsp")) return true;
-    std::ifstream in(path);
-    std::string line;
-    while (std::getline(in, line)) {   // the first line that is not blank or a // comment, as the reader skips them
-        const auto at = line.find_first_not_of(" \t\r");
-        if (at == std::string::npos || line.compare(at, 2, "//") == 0) continue;
-        std::istringstream words(line.substr(at));
-        std::string word, version;
-        return words >> word >> version && word == "csp" && version == "2";
+    std::ifstream in(path, std::ios::binary);
+    std::ostringstream text;
+    text << in.rdbuf();
+    try {   // the reader's own tokens: comments and line breaks are skipped as it skips them
+        const std::vector<csp::lang::Token> t = csp::lang::lex(text.str());
+        return t.size() >= 2 && t[0].kind == csp::lang::Token::Kind::Ident && t[0].text == "csp" && t[1].text == "2";
+    } catch (const csp::lang::SyntaxError&) {
+        return false;   // not text the reader lexes: the structured reader reports it
     }
-    return false;
 }
 
 int run_dcsp_program(const std::vector<std::string>& a, const std::string& path) {

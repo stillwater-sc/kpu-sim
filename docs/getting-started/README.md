@@ -109,13 +109,17 @@ ranks (the nodes), its data partition, and its communication. A schedule that ru
 machine can still be a poor distributed program, because its tiles land on the wrong nodes or its
 traffic crowds one link.
 
-| | Bound to a flat machine (`.csp`) | Bound to a mesh (`.dcsp`) |
+The two columns below are today's two forms. They are becoming one: `csp 2`, the mesh form, is the one bound
+format, and the flat machine is its 1x1 node; the structured form retires when everything has migrated
+(epic #763, #762).
+
+| | Bound to a flat machine (structured `.csp`, retiring) | Bound to a mesh (`csp 2`, today in a `.dcsp` file) |
 |---|---|---|
 | The machine it sees | one L3, one compute fabric | a mesh of nodes, each an L3 with its own compute tile |
 | Processes | implicit in each statement | named by node and role, each with its own action list |
 | Placement | the walker picks the slots of the one L3 | the program names each tile's node and slot |
 | Communication | none: there is one L3 | one-hop NoC pushes, and DMA loads and stores at the edge nodes |
-| Its form | structured: loops, `resident`, `release`, `acc` | flat: each process's actions, in order |
+| Its form | structured: loops, `resident`, `release`, `acc` | each process's actions, in order; a body may loop (`for k in 0..4 { ... }`), its indices and slots expressions of the loop variables |
 | Written by | `kpu-csp-gen --algo ...`, or by hand | `kpu-csp-gen --distributed --algo ...`, a script such as [`make_programs.py`](programs/make_programs.py), or by hand |
 | Runs on | a flat deployment (`kpu_s1.json`) at L-B, L-T1 and L-CA | a DMM deployment (`kpu_dmm_4x4.json`) at L-B and L-CA |
 | The question it answers | is this tile schedule good on one compute tile: its tiling, dataflow, reuse, L2 staging and epilogues? | is this distribution good on the machine: its partition, its routes, its NoC and DMA traffic, its slots per node? |

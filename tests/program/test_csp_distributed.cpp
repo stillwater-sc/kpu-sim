@@ -567,3 +567,38 @@ TEST_CASE("csp 2: a tile named l2 is a named operand, not a slot", "[program][cs
     CHECK(call->arg_tile(0)->operand == "l2");
     CHECK(call->args.at(0).to_string() == "l2[0]:0");
 }
+
+TEST_CASE("csp 2: the loops' expansion has a budget", "[program][csp][distributed][csp2]") {
+    // Empty bodies count too: a loop of loops over nothing would otherwise spin.
+    CHECK_THAT(refusal(with_dma_body("    for i in 0..4000000000 { for j in 0..1 { } }")),
+               ContainsSubstring("iterations: a bound program is expanded in full"));
+    CHECK_THAT(refusal(with_dma_body("    for i in 0..100000 { for j in 0..101 { } }")),
+               ContainsSubstring("iterations"));
+    CHECK(refusal(with_dma_body("    for i in 0..1000 { for j in 0..2 { } }")).empty());
+}
+
+TEST_CASE("csp 2: a loop that runs no times still has its body's syntax checked", "[program][csp][distributed][csp2]") {
+    // An unterminated action in a zero-trip body is refused, not captured with the braces after it.
+    CHECK_THAT(refusal(with_dma_body("    for i in 0..0 { load X[0, 0] to l3[0]:0 reads 0 via ld }")), ContainsSubstring("expected ';'"));
+    CHECK_THAT(refusal(with_dma_body("    for i in 0..0 { lode X[0, 0] to l3[0]:0 reads 0 via ld; }")),
+               ContainsSubstring("'lode' is not an action"));
+    CHECK_THAT(refusal(with_dma_body("    for i in 0..0 { load X[0, 0] to l3[0]:0 reads 0 via nochannel; }")),
+               ContainsSubstring("channel 'nochannel' is not declared"));
+    // Its values are not evaluated: an index that would be out of range at i = 0 is not refused.
+    const DistributedProgram p = parse_distributed(with_dma_body(
+        "    for i in 0..0 { load X[i - 1, 0] to l3[0]:0 reads 0 via ld; }\n    load X[0, 0] to l3[0]:0 reads 0 via ld;"));
+    CHECK(p.actions.size() == 1);
+    CHECK(print_distributed(parse_distributed(print_distributed(p))) == print_distributed(p));
+}
+
+TEST_CASE("csp 2: a body whose actions were changed after reading is printed flat", "[program][csp][distributed][csp2]") {
+    DistributedProgram p = parse_distributed(ksplit_compact());
+    CHECK_THAT(print_distributed(p), ContainsSubstring("for k in 0..4 {"));
+    // bm.a's first feed now serves two reads: the loop's text no longer says it, so bm.a prints flat.
+    const std::size_t feed = p.processes.at(1).actions.at(0);
+    p.actions.at(feed).reads = 2;
+    const std::string text = print_distributed(p);
+    CHECK_THAT(text, ContainsSubstring("feed A[0,0] from l3[0]:0 to l2[0]:0 reads 2 via fa;"));
+    CHECK_THAT(text, ContainsSubstring("for k in 0..4 {"));   // the other processes keep their loops
+    CHECK(parse_distributed(text).actions.at(feed).reads == 2);
+}
