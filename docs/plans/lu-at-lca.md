@@ -1,7 +1,7 @@
 # LU at L-CA: Mapping getrf, trsm, laswp and the Trailing Update onto the Compute Tile
 
 **Date:** 2026-12-02
-**Status:** Design approved (2026-12-02, the decisions in §7). Steps 1–4, 5a and 5b done. Step 5's design (§3.4)
+**Status:** Design approved (2026-12-02, the decisions in §7). Steps 1–5 done. Step 5's design (§3.4)
 approved 2026-12-03, with Q8–Q10 decided (§7.1).
 
 ## 1. Problem Statement
@@ -359,6 +359,16 @@ Each step is one PR, with its regression tests.
      - a node with panel commands builds the unit;
      - `unsupported()` accepts getrf with its two results, and trtri_l and trtri_u;
      - a getrf, its drains and its pivot's permuted feeds run at L-CA, bit for bit with L-B.
+     - **Done:**
+       - A node with panel commands builds the panel unit (`NodeProgram::panel`). A getrf call becomes a panel
+         Feed, a panel command and two panel Results. The array's open chain goes on past it.
+       - `unsupported()` accepts getrf: one square fp32 tile, up to the unit's 16 lanes, a row an L2 row.
+       - **Measured:** on one node, a getrf's factors and pivot are drained; the pivot permutes a feed; LU and the
+         permuted tile are stored. Every tile the machine leaves in L3, L2 and DRAM matches L-B (two seeds). The LU
+         bindings now stop at trsm (step 6).
+       - **trtri is not accepted yet.** L-B has no trtri call until step 6, and L-CA runs L-B first, so step 6
+         accepts it.
+       - The panel unit has no block in the structure record yet (kpu-structure has none to name).
 6. **trtri at L-B, and the binder's new form** (`distributed_behavioral.hpp`, `bind/bind_lu.py`):
    - L-B's calls trtri_l and trtri_u, on 5a's kernels;
    - trsm becomes a permuted feed and a gemm with an inverse, as §3.2 shows.
