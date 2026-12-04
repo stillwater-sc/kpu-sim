@@ -1545,9 +1545,9 @@ TEST_CASE("run_distributed: a flat matmul, translated into csp 2 (D5), runs at L
 
 TEST_CASE("run_distributed: the hand-written flat matmuls, translated (M2), run at L-CA on 1x1 as L-B computes them",
           "[cycle][dmm][run][translate]") {
-    // Not here: streamed_lowest.csp, whose 32x32 tiles do not fit the 1x1 deck's L2 slot (16 rows), and the linear
-    // corpus program, whose bias add the cycle Combiner does not apply yet (#761). Both agree at L-B
-    // (test_csp2_migration's M2).
+    // Not here, though each agrees at L-B (test_csp2_migration's M2): streamed_lowest.csp, whose 32x32 tiles do not
+    // fit the 1x1 deck's L2 slot (16 rows); the linear corpus program, whose bias add the cycle Combiner does not
+    // apply yet (#761); and the LU corpus program, whose laswp and trsms wait on LU's steps 6-7 (v0.12.0).
     for (const char* f : {"examples/program/matmul_48_stage_a.csp", "tests/program/corpus/matmul_32x32x32_t16.csp",
                           "tests/program/corpus/matmul_48x48x48_t16.csp", "tests/program/csp/matmul_6x4x8_t2x2x4.csp",
                           "tests/program/csp/matmul_7x5x6_t3x2x4.csp", "tests/program/csp/matmul_int8_16_t4_bias_row.csp",

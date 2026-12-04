@@ -548,9 +548,11 @@ Everything migrates in v0.10.0 (B2). Before the old format can be deleted, these
 
 **M2, the hand-written flat programs (done):**
 - **Carried:** 12 of the 18 `.csp` files. Each agrees with its flat program bit for bit at L-B. Of the 9 matmuls
-  among them that fit the 1x1 deck, every one runs at L-CA bit for bit with L-B. The other two carried files fall
-  short of L-CA only on the machine's side: `streamed_lowest.csp`'s 32x32 tiles exceed the deck's L2 slot, and
-  the linear corpus program's bias add waits on the cycle Combiner (#761).
+  among them that fit the 1x1 deck, every one runs at L-CA bit for bit with L-B. The other three carried files fall
+  short of L-CA only on the machine's side:
+  - `streamed_lowest.csp`'s 32x32 tiles exceed the deck's L2 slot;
+  - the linear corpus program's bias add waits on the cycle Combiner (#761);
+  - `lu_64_t16.csp`'s laswp and trsms wait on LU's steps 6–7 (v0.12.0): L-CA runs only getrf (above).
 - **Refused:**
   - three use retain or inherit (#773, v0.13.0);
   - `linear_64_t16_unfused_gelu.csp` is the unfused variant, which the user retired (2026-12-04). `csp 2` states
