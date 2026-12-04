@@ -1426,3 +1426,22 @@ TEST_CASE("run_distributed: an epilogue the cycle model lacks is refused by name
     CHECK_THAT(unsupported(dist::lang::parse_distributed(relu_program(1, "", "relu")), d),
                ContainsSubstring("the BlockMover's egress vector unit is not modelled at L-CA yet"));
 }
+
+TEST_CASE("run_distributed: a deck's L2 rows per slot and row bytes size the node: 32-row tiles (#759)", "[cycle][dmm][run][gemm]") {
+    DeviceSpecification d = deck("kpu_dmm_1x1_fp32.json");
+    d.cluster->compute_tile.l2.rows_per_slot = 32;   // a 32 x 32 fp32 tile: 32 rows of 128 bytes
+    d.cluster->compute_tile.l2.row_bytes = 128;
+    sw::kpu::program::csp::gen::DistributedGemm g;
+    g.m = g.n = g.k = 32;
+    g.tile = 32;
+    g.ab_type = g.c_type = "fp32";
+    g.init = "bias-row";
+    const dist::DistributedProgram p = sw::kpu::program::csp::gen::generate_distributed_gemm(g, d);
+    REQUIRE(unsupported(p, d).empty());
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 3));
+    INFO(report(r));
+    CHECK(r.ok);
+    // With the default 16 rows a slot, the 32-row tile is refused before it runs.
+    CHECK_THROWS_WITH(run_distributed(p, deck("kpu_dmm_1x1_fp32.json"), dist::distributed_inputs(p, 3)),
+                      ContainsSubstring("does not fit an L2 slot of 16 rows"));
+}

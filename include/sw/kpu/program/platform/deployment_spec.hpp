@@ -270,6 +270,7 @@ struct DeviceSpecification {
     struct Cluster {
         struct L3Tile {
             Dim capacity_tiles = 16;            // slots in ONE L3 tile
+            Dim slot_bytes = 4096;              // each slot's bytes (#759): a tile of at most this, padded to beats
             Dim banks = 4;
             Dim bank_ports = 1;                 // concurrent accesses per bank
             struct BlockMovers {                // eight of them (mesh_layout.hpp), one CSP each
@@ -280,7 +281,8 @@ struct DeviceSpecification {
             Dim l2_ports = 4;                   // feeds a, b, x in; the drain out
         } l3_tile;
         struct ComputeTile {
-            struct L2 { Dim slots = 8; Dim banks = 4; } l2;
+            // Each L2 slot: `rows_per_slot` rows of `row_bytes` (#759), a tile's lane a row.
+            struct L2 { Dim slots = 8; Dim banks = 4; Dim rows_per_slot = 16; Dim row_bytes = 256; } l2;
             struct Streamers { Dim count = 1; double bytes_per_cycle = 256.0; } streamers;
             struct L1 { Dim vectors = 2; } l1;
             // `mac`: the PE array's multiply-accumulate, by its operands' number system: "int8" (int8 x int8

@@ -100,6 +100,10 @@ struct NodeConfig {
         c.node = node;
         c.device = d.name;
         const auto& k = *d.cluster;
+        // The slots' sizes, from the deck (#759): before the movers' bus is checked against the L2's row.
+        c.l3_slot_bytes = k.l3_tile.slot_bytes;
+        c.l2.rows_per_slot = k.compute_tile.l2.rows_per_slot;
+        c.l2.row_bytes = k.compute_tile.l2.row_bytes;
         // The feed and drain movers' bus: the declared rate, in whole 64-byte beats of the L3, dividing
         // the L2's row (the BlockMover's own check).
         const double rate = k.l3_tile.block_movers.bytes_per_cycle;
