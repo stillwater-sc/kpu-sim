@@ -43,7 +43,7 @@ the views of what it adds.
 | Release | Theme | Exit criterion |
 |---|---|---|
 | **v0.9.0** | One tile, one program, three levels, first RTL cross-check | A 4×4 int8 output-stationary matmul runs at L-B, L-T1 and L-CA from one CSP program, and matches the RTL by `dflow_check --result` |
-| **v0.10.0** | The cycle-accurate systolic tile | L-CA models the banked L2 and accumulator, the L1 stream buffers, the Streamer and the wavefront, for OS, WS and IS and for conv2d, and matches the RTL's tile tests |
+| **v0.10.0** | The cycle-accurate tile, in one program format | Matmul runs end to end in the one bound CSP format (`csp 2`, the flat machine as the 1x1 node): `kpu-run` at L-B, L-T1 (1x1) and L-CA (`DmmMachine`) on 1x1 and 4x4 meshes, int8 and fp32, with and without bias, every tile bit for bit with L-B; the old format and its paths are deleted |
 | **v0.11.0** | L-T2, resource-transactional | L-T2 runs every program L-T1 runs, with values bit-equal to L-B and per-resource read/write/push events in the spatial viewer |
 | **v0.12.0** | The multi-tile KPU | Programs distribute and broadcast across several tiles over the NoC at every level, and the NoC and occupancy appear in the shared record |
 | **v0.13.0** | Host orchestration of Domain Flow Program kernels | A host program sequences several kernels through the platform at a chosen level, and the simulator returns the values it computed |
@@ -60,22 +60,24 @@ the views of what it adds.
 - #399 L3 placement step 6: L-CA uses the walker's L3 and L2 slots
 - #285 `kpu-run`: finish its definition of done for L-B, L-T1 and L-CA (L-T2 joins in v0.11.0)
 
-### v0.10.0: the cycle-accurate systolic tile
+### v0.10.0: the cycle-accurate tile, in one program format
 
-- #401 cycle-accurate tile model: banked L2 and accumulator, L1 stream buffers, Streamer, wavefront
-- #395 dataflow selection (OS, WS, IS) in the deployment spec and at every level
-- #400 conv2d (NHWC, implicit GEMM) at the CSP level, L-B and L-CA
-- #406 the accumulator init stream (steps 1-2 are done; steps 3-4 depend on #395, #400 and #394)
-- #408 nearest-neighbour weight loading and bubble-free weight change
-- #382, #383, #384, #385, #387, #388, #389: the RTL tile tests mirrored:
-  - BlockMover moves;
-  - L2 and accumulator banks;
-  - end to end;
-  - wavefront timing;
-  - credits and tokens;
-  - L2 bandwidth;
-  - L1 stream buffers.
-- Views: #390 resource-occupancy viewer; #402 L-T1 and L-CA write `.dflow` v6 events, with a tool that joins two records
+Re-scoped on 2026-12-03 (the user's goal: an end-to-end working kpu-sim for matmul; the one bound format,
+`docs/plans/parametric-domain-flow-program.md` §7 B1–B4):
+
+- #763 epic: one bound CSP format (`csp 2`); the flat machine is the 1x1 node
+  - #758 the format, the IR (on `DistributedProgram`), the reader and printer
+  - #759 the 1x1 node is the flat machine
+  - #760 one L-B
+  - #761 L-CA on `DmmMachine` for every mesh; the flat L-CA paths retire (supersedes #624, #458, #495, #528, #433)
+  - #762 migrate everything; delete the old IR, parsers, L-B and v6 writer
+- #384 the matmul cases (its conv2d and WS cases move with #400 and #395)
+- #622 ADR 0006: the cycle core is L-CA
+
+Moved out: dataflow (#395), conv2d (#400) and the RTL tile-test mirrors (#382, #383, #385, #388, #389, #397,
+#406, #408, #427; #415, #417) to v0.11.0; the NoC rework (#618) and LU at L-CA, steps 6–7 (#764) to v0.12.0;
+CTE's retirement tracks (#619, #620, #621, #623), #579 and the views (#390, #392, #425) to v1.0.0. Closed:
+#532 (done) and #401 (superseded by it).
 
 ### v0.11.0: L-T2, resource-transactional
 

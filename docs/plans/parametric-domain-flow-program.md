@@ -1,7 +1,7 @@
 # The Domain-Flow Program: Three Program Models, and One CSP Format They Lower To
 
 **Date:** 2026-12-01 (revised twice the same day: one bound format, not two; the three models restored)
-**Status:** Design. The three program models (§3.2–§3.4) are compared by writing the same algorithms in each
+**Status:** The format track (steps 3–6, 8) is v0.10.0's critical path: epic #763, #758–#762 (B1–B4, §7). Design. The three program models (§3.2–§3.4) are compared by writing the same algorithms in each
 (§3.6); Model A is worked out first. Decided: the one bound format and the user's answers A1–A4 (§7). Open:
 Q1–Q6 (§7).
 **Related:**
@@ -509,6 +509,15 @@ every model lowers to. The format track does not depend on the model chosen.
 | A3 | Today's `.csp` files become domain-flow programs; the corpus and the tests migrate; `.dflow` v6 and v7 merge |
 | D1–D5 | The study's design questions (`docs/analysis/domain-flow-program-models/` §4.7): Model A's schedule in MPI's vocabulary (grid, groups, distributions, collectives, algebraic holds); a distribution is a language object; the compiler or runtime picks collective topology; a virtual grid larger than the mesh is allowed; look-ahead and replication are schedule parameters bounded by the slots per node |
 | A4 | L-T1 stays limited to 1x1 until it is extended. L-B is functional: every data movement sequenced, every fabric operator evaluated. L-CA models every cycle of every resource |
+
+**Decided (2026-12-03), when the format track became v0.10.0's critical path (epic #763):**
+
+| # | Decision |
+|---|---|
+| B1 | The one format is built on `DistributedProgram`, which already has explicit processes on a mesh and runs at L-CA on `DmmMachine`; it takes the name `CspProgram` when the old IR retires (§3.9) |
+| B2 | Everything migrates in v0.10.0 (step 8): every generator, the corpus and the fixtures; the old IR, parsers, L-B and v6 writer are deleted |
+| B3 | The one record is `.dflow` v7 for now; v8 (step 7) is later. This amends A3's merge of v6 and v7 |
+| B4 | v0.10.0's exit criterion is matmul end to end in the one format. The format track (steps 3–6 and 8: #758–#762) is in v0.10.0; the program track (the Model A compiler, step 2) and v8 come after |
 
 **Open:**
 
