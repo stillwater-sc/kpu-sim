@@ -30,9 +30,11 @@
 // A STAGED copy (`stage X in l2 { ... }`) is one Move and a Feed per call that reads it: csp 2's one feed, whose
 // `reads` counts those calls, held until the last of them.
 //
-// NOT YET (M1b): LU's tile functions, the vector calls. DEFERRED to v0.11.0 (the user, 2026-12-04): ws and is,
-// whose partials the Combiner merges into L2 (C := C + P), which csp 2 does not express until dataflow selection
-// (#395). Each is refused, by name.
+// NOT CARRIED (the user, M2): unfused vector calls (bias add, an activation, a format conversion as a call of its
+// own), which csp 2 states as an epilogue; the unfused variant retires with the old IR.
+// DEFERRED to v0.11.0 (the user, 2026-12-04): ws and is, whose partials the Combiner merges into L2 (C := C + P),
+// which csp 2 does not express until dataflow selection (#395).
+// Each is refused, by name.
 // NOT AT ALL in v0.10.0: retain and inherit (the user's D2, #773), refused.
 //
 // SPDX-License-Identifier: MIT
@@ -373,7 +375,8 @@ inline DistributedProgram translate_flat(const lang::Program& ast) {
                     c.operands.push_back(take(a.tile, Use::B));
                 } else {
                     throw TranslateError(who + "a call of " + std::string(to_string(op.kind)) + " on " + a.tile.to_string() +
-                                         ": not translated (the vector calls come with their generators)");
+                                         ": an unfused vector call, which csp 2 states as an epilogue; the unfused "
+                                         "variant retires with the old IR (the user, M2)");
                 }
                 if (lu && c.accumulate)
                     throw TranslateError(who + "an LU call on " + a.tile.to_string() + " in a fabric chain: not translated");

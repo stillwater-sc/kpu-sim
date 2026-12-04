@@ -1542,3 +1542,28 @@ TEST_CASE("run_distributed: a flat matmul, translated into csp 2 (D5), runs at L
                 CHECK(r.mismatches.empty());
             }
 }
+
+TEST_CASE("run_distributed: the hand-written flat matmuls, translated (M2), run at L-CA on 1x1 as L-B computes them",
+          "[cycle][dmm][run][translate]") {
+    // Not here: streamed_lowest.csp, whose 32x32 tiles do not fit the 1x1 deck's L2 slot (16 rows), and the linear
+    // corpus program, whose bias add the cycle Combiner does not apply yet (#761). Both agree at L-B
+    // (test_csp2_migration's M2).
+    for (const char* f : {"examples/program/matmul_48_stage_a.csp", "tests/program/corpus/matmul_32x32x32_t16.csp",
+                          "tests/program/corpus/matmul_48x48x48_t16.csp", "tests/program/csp/matmul_6x4x8_t2x2x4.csp",
+                          "tests/program/csp/matmul_7x5x6_t3x2x4.csp", "tests/program/csp/matmul_int8_16_t4_bias_row.csp",
+                          "tests/program/tilecmd/matmul_int8_4.csp", "tests/program/tilecmd/matmul_int8_8_t4.csp",
+                          "tests/program/tilecmd/matmul_int8_nested_acc.csp"}) {
+        CAPTURE(f);
+        std::ifstream in(std::string(KPU_SOURCE_DIR) + "/" + f);
+        REQUIRE(in.good());
+        std::stringstream ss;
+        ss << in.rdbuf();
+        const auto ast = dist::lang::parse(ss.str());
+        const bool int8 = ss.str().find(" int8 ") != std::string::npos;
+        const DeviceSpecification d = deck(int8 ? "kpu_dmm_1x1.json" : "kpu_dmm_1x1_fp32.json");
+        const DistributedRun r = run_distributed(dist::translate_flat(ast), d, sw::kpu::program::driver::csp_inputs(ast));
+        INFO(report(r));
+        CHECK(r.ok);
+        CHECK(r.mismatches.empty());
+    }
+}

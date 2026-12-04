@@ -19,7 +19,9 @@
 #include <sw/kpu/program/driver/csp_run.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
+#include <fstream>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -78,6 +80,17 @@ TEST_CASE("M1: the flat matmul and P1 on a 1x1 mesh compute the same C, every in
 
 namespace {
 
+// The flat side's inputs, which keep a per-channel scale's shifts and multipliers in their domain, plus any operand
+// only csp 2 names (LU's pivots: a temp, never read before it is written), for csp 2's run. The flat program runs
+// on its own inputs (CodeRabbit, local review of M1b).
+TileProgram with_csp2_operands(const TileProgram& flat_inputs, const csp::DistributedProgram& p2) {
+    TileProgram in2 = flat_inputs;
+    const TileProgram declared = csp::distributed_inputs(p2, 11);
+    for (const auto& name : declared.operand_order())
+        if (!in2.has_operand(name)) in2.add_operand(declared.operand(name));
+    return in2;
+}
+
 // A flat program translated into csp 2 (D5), printed and read back, then run by both L-Bs on the same inputs.
 void check_translation(const csp::gen::Options& o) {
     const std::string flat = csp::gen::generate(o);
@@ -87,13 +100,8 @@ void check_translation(const csp::gen::Options& o) {
     const csp::DistributedProgram p2 = csp::lang::parse_distributed(text);
     // The flat side's inputs, which keep a per-channel scale's shifts and multipliers in their domain, and any
     // operand only csp 2 names (LU's pivots: a temp, never read before it is written) as csp 2 declares it.
-    // The flat program runs on its own; csp 2's operands are added to its run only (CodeRabbit, local review of M1b).
     const TileProgram in = driver::csp_inputs(csp::lang::parse(flat));
-    TileProgram in2 = in;
-    const TileProgram declared = csp::distributed_inputs(p2, 11);
-    for (const auto& name : declared.operand_order())
-        if (!in2.has_operand(name)) in2.add_operand(declared.operand(name));
-    const TileProgram a = old_lb(flat, in), b = new_lb(p2, in2);
+    const TileProgram a = old_lb(flat, in), b = new_lb(p2, with_csp2_operands(in, p2));
     INFO(csp::compare_values(b, a));
     CHECK(csp::compare_values(b, a).empty());
 }
@@ -246,7 +254,7 @@ void check_hand(const std::string& flat) {
     const csp::DistributedProgram p = csp::translate_flat(csp::lang::parse(flat));
     INFO(csp::lang::print_distributed(p));
     const TileProgram in = driver::csp_inputs(csp::lang::parse(flat));
-    const TileProgram a = old_lb(flat, in), b = new_lb(p, in);
+    const TileProgram a = old_lb(flat, in), b = new_lb(p, with_csp2_operands(in, p));
     INFO(csp::compare_values(b, a));
     CHECK(csp::compare_values(b, a).empty());
 }
@@ -343,4 +351,54 @@ program two machine flat(l3 = 16, l2 = 8) {
         CHECK(piv->rows == fac->rows);
         CHECK(a.tile2->ti < piv->tile_grid_rows());
     }
+}
+
+namespace {
+
+std::string read_repo_file(const std::string& path) {
+    std::ifstream in(path);
+    REQUIRE(in.good());
+    std::stringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+}  // namespace
+
+// M2 (docs/plans/parametric-domain-flow-program.md §4.1): every hand-written flat program in the repository, through
+// the translator. Each is either carried into csp 2 and computes the flat program's values bit for bit, or refused
+// for a reason the user decided. A new flat file must be added here, to one list or the other.
+TEST_CASE("M2: every hand-written flat program translates and computes as the flat program does",
+          "[program][csp][migration][translate][m2]") {
+    for (const char* f : {"examples/program/matmul_48_stage_a.csp", "tests/program/corpus/linear_64_t16_relu.csp",
+                          "tests/program/corpus/lu_64_t16.csp", "tests/program/corpus/matmul_32x32x32_t16.csp",
+                          "tests/program/corpus/matmul_48x48x48_t16.csp", "tests/program/csp/matmul_6x4x8_t2x2x4.csp",
+                          "tests/program/csp/matmul_7x5x6_t3x2x4.csp", "tests/program/csp/matmul_int8_16_t4_bias_row.csp",
+                          "tests/program/dflow/streamed_lowest.csp", "tests/program/tilecmd/matmul_int8_4.csp",
+                          "tests/program/tilecmd/matmul_int8_8_t4.csp", "tests/program/tilecmd/matmul_int8_nested_acc.csp"}) {
+        CAPTURE(f);
+        check_hand(read_repo_file(f));
+    }
+}
+
+TEST_CASE("M2: the hand-written flat programs the migration does not carry are refused, each for the user's reason",
+          "[program][csp][migration][translate][m2]") {
+    const auto refused = [](const char* f, const std::string& why) {
+        CAPTURE(f, why);
+        try {
+            (void)csp::translate_flat(csp::lang::parse(read_repo_file(f)));
+            FAIL("translated");
+        } catch (const csp::TranslateError& e) {
+            INFO(e.what());
+            CHECK(std::string(e.what()).find(why) != std::string::npos);
+        }
+    };
+    // Retain and inherit: a contract between programs, v0.13.0's host orchestration (D2, #773).
+    refused("tests/program/csp/bias_inherit_32_t16.csp", "#773");
+    refused("tests/program/csp/matmul_relu_retain_32_t16.csp", "#773");
+    refused("tests/program/csp/standalone_tile_8_t4.csp", "#773");
+    // Unfused vector calls: csp 2 states fusion as an epilogue, and the unfused variant retires (the user, M2).
+    refused("tests/program/csp/linear_64_t16_unfused_gelu.csp", "unfused");
+    // Not flat programs: ksplit4_loops.csp is csp 2 already, and leaves_resident.csp is an invalid program, kept to
+    // test the flat parser's error.
 }
