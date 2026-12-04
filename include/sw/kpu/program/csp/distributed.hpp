@@ -361,6 +361,19 @@ inline std::string validate_structure(const DistributedProgram& p) {
                     return w + "a " + a.op + " into " + a.tile.to_string() + ", which accumulates in " + y->acc +
                            ": only a gemm accumulates in an `acc` number system, until its epilogue's scale";
             }
+            // A gemm into an `acc` result requantizes it in its own epilogue (#759): then every read of the tile, by any
+            // action, sees words of its declared number system, never the accumulator's.
+            if (a.kind == MeshAction::Kind::Call && (a.op == "gemm" || a.op == "gemm_sub") && !a.accumulate) {
+                const MeshOperand* y = p.operand(a.tile.operand);
+                const bool scales = std::any_of(a.epilogue.begin(), a.epilogue.end(),
+                                                [](const EpilogueStage& st) { return st.op == "scale"; });
+                const bool acc_ok = !y || y->acc.empty() || scales;
+                const bool order_first = std::any_of(a.epilogue.begin(), a.epilogue.end(),
+                                                     [](const EpilogueStage& st) { return st.op != "add" && st.op != "scale"; });
+                if (!acc_ok && !order_first)   // (an activation before any scale is named by the stage check below)
+                    return w + "a " + a.op + " into " + a.tile.to_string() + ", which accumulates in " + y->acc +
+                           ": its epilogue must scale it into " + y->type + " (then scale(m, shift))";
+            }
             const std::size_t ep = a.epilogue_operands();
             if (a.init && !(a.kind == MeshAction::Kind::Call && a.op == "gemm" && !a.accumulate && a.args.size() == 3 + ep))
                 return w + "only a gemm that opens its result starts from an init (call gemm(a, b) init d)";

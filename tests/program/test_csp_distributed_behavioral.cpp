@@ -883,3 +883,21 @@ TEST_CASE("a vector op into an acc result is refused: its words are the accumula
         CHECK_THAT(std::string(e.what()), ContainsSubstring("only a gemm accumulates in an `acc` number system"));
     }
 }
+
+TEST_CASE("a gemm into an acc result scales it in its own epilogue, so no reader sees accumulator words (#759)",
+          "[program][csp][distributed][behavioral]") {
+    const auto refusal_of = [](const std::string& text) {
+        try {
+            parse_distributed(text);
+        } catch (const std::exception& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+    // No epilogue, or a bias alone: C would leave the gemm in int32 words, which a later vector op would read as int8.
+    CHECK_THAT(refusal_of(epilogue_text("int8", "int8 acc int32", 1, "", "", "")),
+               ContainsSubstring("its epilogue must scale it into int8"));
+    CHECK_THAT(refusal_of(epilogue_text("int8", "int8 acc int32", 1, "add(l2[0]:4)", "", "b")),
+               ContainsSubstring("its epilogue must scale it into int8"));
+    CHECK(refusal_of(epilogue_text("int8", "int8 acc int32", 1, "add(l2[0]:4), scale(3, 4)", "", "b")).empty());
+}
