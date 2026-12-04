@@ -169,7 +169,8 @@ inline DistributedProgram translate_flat(const lang::Program& ast) {
     std::vector<std::size_t> loads;             // residency ids, in the walker's order
     std::vector<std::pair<std::size_t, bool>> dma_order;   // (index, is a store), dma's order
     std::map<std::string, std::size_t> pending_move;      // a tile -> its copy, moved and not yet fed
-    std::vector<std::size_t> fed;               // copies fed since the last call
+    std::vector<std::size_t> fed;               // operand copies fed since the last call
+    std::map<std::string, std::size_t> inits;   // an accumulator -> the init copy fed to seed it (Action::seeds)
     std::map<std::string, std::size_t> drained;   // a result tile -> its last drained chain's opener
     std::map<std::string, std::vector<Stage>> deferred;   // a result tile -> its drain's stages, for its Writeback
     // What holds each of the walker's L2 slots now, so its L2Release can close it: a copy, or a call's result.
@@ -235,7 +236,13 @@ inline DistributedProgram translate_flat(const lang::Program& ast) {
             case K::Feed: {
                 const auto m = pending_move.find(a.tile.to_string());
                 if (m == pending_move.end()) throw TranslateError(who + "a Feed of " + a.tile.to_string() + " with no Move before it");
-                fed.push_back(m->second);
+                // An init's feed names the accumulator it seeds; chains may nest, so it is bound by that name.
+                if (a.seeds) {
+                    if (!inits.emplace(a.seeds->to_string(), m->second).second)
+                        throw TranslateError(who + "two inits fed for " + a.seeds->to_string());
+                } else {
+                    fed.push_back(m->second);
+                }
                 pending_move.erase(m);
                 break;
             }
@@ -262,17 +269,18 @@ inline DistributedProgram translate_flat(const lang::Program& ast) {
                 };
                 c.operands.push_back(take(e[i].op->inputs.at(0), Use::A));
                 c.operands.push_back(take(e[i].op->inputs.at(1), Use::B));
+                if (!fed.empty()) throw TranslateError(who + "the call on " + a.tile.to_string() + " was fed " +
+                                                       copies[fed.front()].tile.to_string() + ", which it does not read");
                 if (!c.accumulate) {
                     if (chains.count(a.tile.to_string()))
                         throw TranslateError(who + "a chain opened on " + a.tile.to_string() + " while its last is open");
-                    // An init, fed before the chain's first call (`acc C in fabric init X`), is its last operand.
-                    if (fed.size() > 1) throw TranslateError(who + "a call fed more than its operands and one init");
-                    for (std::size_t k : fed) {
-                        copies[k].use = Use::X;
-                        copies[k].order = i;
-                        c.operands.push_back(k);
+                    // Its init (`acc C in fabric init X`), fed to seed this accumulator, is its last operand.
+                    if (const auto in = inits.find(a.tile.to_string()); in != inits.end()) {
+                        copies[in->second].use = Use::X;
+                        copies[in->second].order = i;
+                        c.operands.push_back(in->second);
+                        inits.erase(in);
                     }
-                    fed.clear();
                     c.opener = calls.size();
                     c.life = Life{i};
                     calls.push_back(c);
@@ -361,6 +369,7 @@ inline DistributedProgram translate_flat(const lang::Program& ast) {
                 throw TranslateError(who + "retain and inherit are deferred to v0.13.0 (the user's D2, #773)");
         }
     }
+    if (!inits.empty()) throw TranslateError(who + "an init fed for " + inits.begin()->first + ", which no call opened");
     if (!chains.empty()) throw TranslateError(who + "a chain left open at the program's end: " + chains.begin()->first);
 
     // ---- Pass 2: slots, each writer's from its lives. ----------------------------------------------------------

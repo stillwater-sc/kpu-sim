@@ -262,3 +262,27 @@ program late machine flat(l3 = 16, l2 = 8) {
 }
 )");
 }
+
+TEST_CASE("M1a: an init seeds the accumulator it names, not the next chain to open", "[program][csp][migration][translate]") {
+    // E's chain opens before C's first call, so D's init, fed for C, went to E (CodeRabbit on #776). The walker
+    // marks the init's feed with the accumulator it seeds.
+    check_hand(R"(csp 1.1
+program nested machine flat(l3 = 16, l2 = 8) {
+  tensor A[16,16] tile 16x16 in;
+  tensor B[16,16] tile 16x16 in;
+  tensor D[16,16] tile 16x16 in;
+  tensor C[16,16] tile 16x16 out;
+  tensor E[16,16] tile 16x16 out;
+  resident A[0, 0], B[0, 0], D[0, 0];
+  acc C[0, 0] in fabric init D[0, 0] {
+    acc E[0, 0] in fabric {
+      call gemm(A[0, 0], B[0, 0]) +-> E[0, 0];
+    }
+    store E[0, 0];
+    call gemm(A[0, 0], B[0, 0]) +-> C[0, 0];
+  }
+  store C[0, 0];
+  release A[0, 0], B[0, 0], D[0, 0];
+}
+)");
+}
