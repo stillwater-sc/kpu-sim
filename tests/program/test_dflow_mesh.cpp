@@ -54,7 +54,7 @@ R sample() {
     r.producer = "kpu-sim test";
     r.run_id = "v7-sample";
     r.program_name = "sample";
-    r.program_text = "dcsp 1\nprogram sample machine mesh(1x2) { }\n";
+    r.program_text = "csp 2\nprogram sample machine mesh(1x2) { }\n";
     r.clocks = {{"kpu", 1000.0}, {"dram", 312.5}};
     r.end_ps = 100'000;
     r.operands = {{"G", "fp32", "temp", 16, 16, 16, 16}, {"Z", "fp32", "out", 16, 16, 16, 16}};
@@ -267,7 +267,7 @@ TEST_CASE(".dflow v7 mesh: a snapshot is its whole tile", "[program][record][dfl
     R r;
     r.level = "L-B";
     r.program_name = "shape";
-    r.program_text = "dcsp 1\n";
+    r.program_text = "csp 2\n";
     r.operands = {{"A", "fp32", "in", 3, 2, 2, 2}};   // tiles A[0,0] 2x2 and A[1,0] 1x2
     r.tiles = {{0, 0, 0}, {0, 1, 0}};
     r.values = true;
@@ -286,7 +286,7 @@ TEST_CASE(".dflow v7 mesh: a snapshot of a tile with no operand is a RecordError
     R r;
     r.level = "L-B";
     r.program_name = "operand";
-    r.program_text = "dcsp 1\n";
+    r.program_text = "csp 2\n";
     r.operands = {{"A", "fp32", "in", 1, 1, 1, 1}};
     r.tiles = {{0, 0, 0}};
     r.values = true;
@@ -311,7 +311,7 @@ TEST_CASE(".dflow v7 mesh: a snapshot whose shape wraps past the payload is refu
     R r;
     r.level = "L-B";
     r.program_name = "wrap";
-    r.program_text = "dcsp 1\n";
+    r.program_text = "csp 2\n";
     r.operands = {{"A", "fp32", "in", 1, 1, 1, 1}};
     r.tiles = {{0, 0, 0}};
     r.values = true;
@@ -345,7 +345,7 @@ TEST_CASE(".dflow v7 mesh: a record whose values say expected is refused", "[pro
     R r;
     r.level = "L-B";
     r.program_name = "expected";
-    r.program_text = "dcsp 1\n";
+    r.program_text = "csp 2\n";
     r.operands = {{"A", "fp32", "in", 1, 1, 1, 1}};
     r.tiles = {{0, 0, 0}};
     r.values = true;
@@ -369,7 +369,7 @@ TEST_CASE(".dflow v7 mesh: an integer element keeps its sign and width on disk",
     R r;
     r.level = "L-B";
     r.program_name = "ints";
-    r.program_text = "dcsp 1\n";
+    r.program_text = "csp 2\n";
     r.operands = {{"A", "int8", "in", 1, 4, 1, 4}, {"C", "int32", "out", 1, 2, 1, 2}};
     r.tiles = {{0, 0, 0}, {1, 0, 0}};
     r.values = true;

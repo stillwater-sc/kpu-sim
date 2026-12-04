@@ -1,4 +1,4 @@
-dcsp 1
+csp 2
 // One output tile on node 1 of a 2x2 mesh: A and B load into node 1's L3, the feed movers copy
 // them into its compute tile's L2, one gemm, the drain mover brings C back to L3, and node 1's
 // north send mover pushes it out of its edge port to the DMA engine that stores it.

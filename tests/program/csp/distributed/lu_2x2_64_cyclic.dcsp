@@ -1,4 +1,4 @@
-dcsp 1
+csp 2
 // LU bound to a mesh, written by the study's reference binder:
 //   bind_lu.py --dist cyclic --deploy tests/program/deploy/kpu_dmm_2x2.json --mesh 2x2 --size 64 --tile 16 --lookahead 1 --defer panel-nodes --order streamed
 // Block-cyclic, 4 x 4 tiles of fp32 on a 2x2 mesh: every node an edge node, look-ahead 1 on the panel's nodes.

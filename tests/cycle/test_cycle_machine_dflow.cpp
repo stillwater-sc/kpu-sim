@@ -227,7 +227,7 @@ TEST_CASE("Machine dflow: two feeds of one tile join their own movers' steps, in
     // CodeRabbit on #677 (#680): X fed twice, by bm.b into L2 slot 1 and by bm.a into slot 0, with bm.b's
     // process first, so L-B executes its feed first. The join matched a feed by its tile and node alone,
     // so mover A's span (exported first) took bm.b's step and mover B's took bm.a's.
-    const char* text = R"(dcsp 1
+    const char* text = R"(csp 2
 program feeds machine mesh(1x1) {
   tensor X[16,16] int8 tile 16x16 in;
   tensor C[16,16] int32 tile 16x16 out;

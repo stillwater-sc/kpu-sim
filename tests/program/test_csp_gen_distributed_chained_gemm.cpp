@@ -100,6 +100,6 @@ TEST_CASE("a temp operand never leaves the nodes", "[program][csp][distributed]"
             break;
         }
     CHECK_THAT(validate_structure(p), ContainsSubstring("T is temp, so it never leaves the nodes"));
-    CHECK_THROWS_WITH(lang::parse_distributed("dcsp 1\nprogram x machine mesh(1x1) {\n  tensor T[8,8] fp32 tile 8x8 scratch;\n}\n"),
+    CHECK_THROWS_WITH(lang::parse_distributed("csp 2\nprogram x machine mesh(1x1) {\n  tensor T[8,8] fp32 tile 8x8 scratch;\n}\n"),
                       ContainsSubstring("in, out, inout or temp"));
 }

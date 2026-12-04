@@ -200,9 +200,24 @@ struct MeshAction {
     bool opens() const { return to.has_value() && !(kind == Kind::Call && accumulate); }
 };
 
+// A process body as written (csp 2, docs/plans/parametric-domain-flow-program.md §3.8, A1): its statements, each
+// an action or a loop `for v in lo..hi { ... }` over a numeric range, whose actions' integers are expressions of
+// the loop variables and constants. The reader expands it into the process's actions, the sequence every level
+// executes; the printer writes it back. Empty: the process is written flat, one action a statement.
+struct BodyStmt {
+    bool loop = false;
+    std::string var, lo, hi;            // a loop: its variable and bounds (expressions, as written); hi excluded
+    std::string text;                   // an action: its text, without the ';'
+    int line = 0;
+    std::vector<BodyStmt> body;         // a loop's statements
+};
+
 struct MeshProcess {
     ProcessId id;
     std::vector<std::size_t> actions;   // indices into DistributedProgram::actions, in its own order
+    std::vector<BodyStmt> body{};       // its compact body, when written with loops (above); else empty
+    std::string expanded{};             // what the body expanded to as read (its actions, flat, and the names it may
+                                        // use): the printer writes the body only while these are unchanged
 };
 
 // An operand, as a flat-machine program declares it: its shape, its tiling and its number system.

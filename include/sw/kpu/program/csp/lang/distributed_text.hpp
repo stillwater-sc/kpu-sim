@@ -1,11 +1,12 @@
 #pragma once
 // ============================================================================
 // include/sw/kpu/program/csp/lang/distributed_text.hpp
-// The mesh program's text form, `dcsp 1` (#605; docs/plans/distributed-csp-programs.md §3.2):
-// a reader and a printer, so a person can write a distributed program and read one a generator
-// wrote. The printer writes what the reader reads, and reading it back gives the same program.
+// The one bound CSP format, `csp 2` (#758; docs/plans/parametric-domain-flow-program.md §3.8): a program
+// bound to a mesh, the flat machine being the 1x1 node. A reader and a printer: the printer writes what the
+// reader reads, and reading it back gives the same program. (It was `dcsp 1`, #605, before the two formats
+// became one; a `dcsp 1` text reads after its header is changed to `csp 2`, nothing else.)
 //
-//   dcsp 1
+//   csp 2
 //   // one vector from DRAM to node 3 of a 2x2 mesh: in at edge node 0, then east, then south
 //   program vector_to_node3 machine mesh(2x2) {
 //     tensor A[16,16] int8 tile 16x16 in;
@@ -19,9 +20,14 @@
 //     process bm.S[1]   { push A[0,0] from l3[1]:0 to l3[3]:0 reads 0 via s13; }
 //   }
 //
-// A program is flat: every process lists its actions (no loops yet). Generators write the large
-// ones (#608-#616); this form is for reading them, and for writing the small ones a person traces
-// by hand. The actions and what they mean are distributed.hpp's.
+// COMPACT BODIES (A1). A process body is a list of statements: an action, or a loop over a numeric range,
+//   for k in 0..4 { feed A[i,k] from l3[0]:(2*i + k) to l2[0]:k reads 1 via fa; }
+// with `hi` excluded, nested as deep as wanted. Every integer an action takes (a tile's index, a slot's node or
+// number, a reads or merges count, a DMA engine) is an expression: integers, the enclosing loops' variables, +, -
+// and *, and parentheses. Its value must be a 32-bit count, 0 or more. The reader expands the loops into the
+// process's actions, which every level executes; the process keeps its body as written (BodyStmt), so the
+// printer writes the loops back. A body without loops is printed flat, one action a line. The actions and what
+// they mean are distributed.hpp's.
 //
 // Errors are SyntaxError (parse.hpp), "csp line N: ...". Structure is checked after parsing
 // (validate_structure), and reported with the action's line.
@@ -33,7 +39,9 @@
 #include <sw/kpu/program/csp/distributed.hpp>
 #include <sw/kpu/program/csp/lang/parse.hpp>
 
+#include <algorithm>
 #include <limits>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <utility>
@@ -42,7 +50,73 @@
 
 namespace sw::kpu::program::csp::lang {
 
-inline constexpr const char* kDistributedVersion = "1";
+inline constexpr const char* kDistributedVersion = "2";
+
+// One action's text, as the printer writes it (no ';').
+inline std::string action_text(const DistributedProgram& p, const MeshAction& a) {
+    std::ostringstream o;
+    const auto tile = [&](const TileCoord& t) {
+        const MeshOperand* d = p.operand(t.operand);
+        if (d && d->is_vector) return t.operand + "[" + std::to_string(t.ti) + "]";
+        return t.operand + "[" + std::to_string(t.ti) + "," + std::to_string(t.tj) + "]";
+    };
+    const auto via = [&](std::size_t c) { return " via " + p.channels.at(c).name; };
+    switch (a.kind) {
+        case MeshAction::Kind::Load:
+            o << "load " << tile(a.tile) << (a.rows.empty() ? "" : " gather " + a.rows + " by " + a.index) << " to "
+              << a.to->to_string() << " reads " << a.reads << via(a.channel);
+            break;
+        case MeshAction::Kind::Push:
+        case MeshAction::Kind::Feed:
+        case MeshAction::Kind::Drain:
+            o << (a.kind == MeshAction::Kind::Push ? "push " : a.kind == MeshAction::Kind::Feed ? "feed " : "drain ")
+              << tile(a.tile) << " from " << a.from->to_string() << " to ";
+            if (a.to) {
+                o << a.to->to_string();
+                if (a.permute)
+                    o << " permute " << tile(*a.permute) << " from " << a.permute_from->to_string() << " as " << tile(*a.as);
+                o << " reads " << a.reads;
+            } else {
+                o << p.channels.at(a.channel).destination();
+            }
+            o << via(a.channel);
+            break;
+        case MeshAction::Kind::Store:
+            o << "store " << tile(a.tile) << (a.rows.empty() ? "" : " scatter " + a.rows + " by " + a.index) << via(a.channel);
+            break;
+        case MeshAction::Kind::Call:
+            o << "call " << a.op << "(";
+            for (std::size_t i = 0; i < a.args.size(); ++i)
+                o << (i ? ", " : "") << (a.arg_tile(i) ? tile(*a.arg_tile(i)) + " at " : std::string()) << a.args[i].to_string();
+            o << ")";
+            if (a.accumulate) o << " acc " << a.to->to_string();
+            else
+                o << " to " << tile(a.tile) << " at " << a.to->to_string()
+                  << (a.merges ? " merges " + std::to_string(a.merges) : std::string()) << " reads " << a.reads
+                  << (a.to2 ? ", " + tile(*a.tile2) + " at " + a.to2->to_string() + " reads " + std::to_string(a.reads2)
+                            : std::string())
+                  << via(a.channel);
+            break;
+    }
+    return o.str();
+}
+
+// A process's actions, flat: one a line, as the printer writes a body without loops.
+inline std::string flat_actions(const DistributedProgram& p, const MeshProcess& pr) {
+    std::string out;
+    for (std::size_t ai : pr.actions) out += "    " + action_text(p, p.actions.at(ai)) + ";\n";
+    return out;
+}
+
+// What a compact body depends on, as read: its actions, flat, and the names its text may use (the channels and
+// operands, which a zero-trip body names without expanding). A body is printed only while this is unchanged.
+inline std::string body_context(const DistributedProgram& p, const MeshProcess& pr) {
+    std::string s = flat_actions(p, pr) + "\n// names:";
+    for (const MeshChannel& c : p.channels) s += " " + c.name;
+    s += " |";
+    for (const MeshOperand& o : p.operands) s += " " + o.name;
+    return s;
+}
 
 class DistributedParser {
 public:
@@ -50,10 +124,13 @@ public:
 
     DistributedProgram parse() {
         DistributedProgram p;
-        expect_word("dcsp");
+        if (word("dcsp"))   // the mesh form before the two formats became one: the same text under a new header
+            throw SyntaxError(line(), "'dcsp 1' is now 'csp 2', the one bound format: change the header, nothing else");
+        expect_word("csp");
         const std::string v = take().text;
         if (v != kDistributedVersion)
-            throw SyntaxError(line(), "this reader reads dcsp " + std::string(kDistributedVersion) + ", not " + v);
+            throw SyntaxError(line(), "this reader reads csp " + std::string(kDistributedVersion) + ", the bound format, not csp " + v +
+                                          (v == "1" || v.rfind("1.", 0) == 0 ? " (a structured program, read by csp::lang::parse)" : ""));
         expect_word("program");
         p.name = ident("a program name");
         expect_word("machine");
@@ -70,7 +147,7 @@ public:
         expect("}");
         if (peek().kind != Token::Kind::End) throw SyntaxError(line(), "text after the program");
         if (const std::string bad = validate_structure(p); !bad.empty())
-            throw SyntaxError(first_line_, "dcsp program " + p.name + ": " + bad);
+            throw SyntaxError(first_line_, "csp 2 program " + p.name + ": " + bad);
         return p;
     }
 
@@ -78,6 +155,12 @@ private:
     std::vector<Token> t_;
     std::size_t at_ = 0;
     int first_line_ = 1;
+    std::map<std::string, long long> env_;   // the enclosing loops' variables and their values now
+    // Parsing a zero-trip loop's body: its syntax is checked, nothing is evaluated or added.
+    bool dry_ = false;
+    // Every loop iteration the program's expansion runs, empty bodies' included, against a budget.
+    static constexpr std::uint64_t kMaxIterations = 10'000'000;
+    std::uint64_t iterations_ = 0;
 
     const Token& peek() const { return t_[at_]; }
     int line() const { return peek().line; }
@@ -96,18 +179,70 @@ private:
         if (peek().kind != Token::Kind::Ident) throw SyntaxError(line(), std::string("expected ") + what + ", found '" + peek().text + "'");
         return take().text;
     }
-    std::uint64_t integer(const char* what) {
-        if (peek().kind != Token::Kind::Int) throw SyntaxError(line(), std::string("expected ") + what + ", found '" + peek().text + "'");
-        // Every count and index here is 32-bit: the bound is the type's, not a digit count.
-        const std::string s = take().text;
-        std::uint64_t v = 0;
-        for (char c : s) {
-            v = v * 10 + static_cast<std::uint64_t>(c - '0');
-            if (v > std::numeric_limits<std::uint32_t>::max())
-                throw SyntaxError(line(), std::string(what) + " " + s + " is out of range (at most " +
-                                          std::to_string(std::numeric_limits<std::uint32_t>::max()) + ")");
+    // An expression (A1): integers, the enclosing loops' variables, +, - and *, and parentheses, evaluated now.
+    // Wide enough that a 32-bit count times another cannot wrap; each step is range-checked.
+    static constexpr long long kExprBound = 1LL << 40;
+    long long checked(long long v, int ln, const char* what) const {
+        if (v > kExprBound || v < -kExprBound)
+            throw SyntaxError(ln, std::string(what) + ": an expression past " + std::to_string(kExprBound) + " in magnitude");
+        return v;
+    }
+    long long primary(const char* what) {
+        const int ln = line();
+        if (sym("(")) {
+            take();
+            const long long v = expr(what);
+            expect(")");
+            return v;
+        }
+        if (peek().kind == Token::Kind::Int) {
+            const std::string s = take().text;
+            long long v = 0;
+            for (char c : s) v = checked(v * 10 + (c - '0'), ln, what);
+            return v;
+        }
+        if (peek().kind == Token::Kind::Ident) {
+            const std::string n = peek().text;
+            const auto it = env_.find(n);
+            if (it == env_.end())
+                throw SyntaxError(ln, std::string("expected ") + what + ", found '" + n + "' (not a loop variable here)");
+            take();
+            return it->second;
+        }
+        throw SyntaxError(ln, std::string("expected ") + what + ", found '" + peek().text + "'");
+    }
+    long long term(const char* what) {
+        long long v = primary(what);
+        while (sym("*")) {
+            const int ln = line();
+            take();
+            const long long r = primary(what);
+            // Checked before multiplying: two bounded operands' product could pass a long long.
+            if (r != 0 && (v < 0 ? -v : v) > kExprBound / (r < 0 ? -r : r))
+                throw SyntaxError(ln, std::string(what) + ": an expression past " + std::to_string(kExprBound) + " in magnitude");
+            v = checked(v * r, ln, what);
         }
         return v;
+    }
+    long long expr(const char* what) {
+        long long v = term(what);
+        while (sym("+") || sym("-")) {
+            const int ln = line();
+            const bool plus = take().text == "+";
+            const long long r = term(what);
+            v = checked(plus ? v + r : v - r, ln, what);
+        }
+        return v;
+    }
+    // Every count and index here is 32-bit: the value's bound is the type's.
+    std::uint64_t integer(const char* what) {
+        const int ln = line();
+        const long long v = expr(what);
+        if (dry_) return 0;   // a zero-trip body: its syntax only
+        if (v < 0 || v > static_cast<long long>(std::numeric_limits<std::uint32_t>::max()))
+            throw SyntaxError(ln, std::string(what) + " is " + std::to_string(v) + ": out of range (0 to " +
+                                      std::to_string(std::numeric_limits<std::uint32_t>::max()) + ")");
+        return static_cast<std::uint64_t>(v);
     }
     Dim dim(const char* what) { return static_cast<Dim>(integer(what)); }
 
@@ -179,8 +314,21 @@ private:
 
     // A call's operand: l2[t]:s, read by its slot alone, or X[i,j] at l2[t]:s, the tile that slot must hold.
     void call_operand(const DistributedProgram& p, MeshAction& a) {
-        const bool bare = peek().kind == Token::Kind::Ident && (peek().text == "l2" || peek().text == "l3") &&
-                          at_ + 4 < t_.size() && t_[at_ + 4].kind == Token::Kind::Sym && t_[at_ + 4].text == ":";
+        // A slot is l2[..]: or l3[..]: with ':' after its matching ']' (its node may be an expression); a tile named
+        // l2 or l3 is followed by 'at' instead.
+        bool bare = false;
+        if (peek().kind == Token::Kind::Ident && (peek().text == "l2" || peek().text == "l3") && at_ + 1 < t_.size() &&
+            t_[at_ + 1].kind == Token::Kind::Sym && t_[at_ + 1].text == "[") {
+            int depth = 0;
+            for (std::size_t k = at_ + 1; k < t_.size() && t_[k].kind != Token::Kind::End; ++k) {
+                if (t_[k].kind != Token::Kind::Sym) continue;
+                if (t_[k].text == "[") ++depth;
+                if (t_[k].text == "]" && --depth == 0) {
+                    bare = k + 1 < t_.size() && t_[k + 1].kind == Token::Kind::Sym && t_[k + 1].text == ":";
+                    break;
+                }
+            }
+        }
         if (bare) {
             a.args.push_back(slot());
             a.arg_tiles.emplace_back();
@@ -264,13 +412,106 @@ private:
         MeshProcess pr;
         pr.id = process_id();
         expect("{");
-        while (!sym("}")) {
+        // The body as written, then executed: its loops expanded into the process's actions.
+        std::size_t end = at_;
+        std::vector<BodyStmt> body = capture(at_, end);
+        const bool loops = std::any_of(body.begin(), body.end(), [](const BodyStmt& b) { return b.loop; });
+        while (!sym("}")) statement(p, pr);
+        expect("}");
+        if (loops) {
+            pr.body = std::move(body);
+            pr.expanded = body_context(p, pr);   // what the body expanded to: the printer checks it is still so
+        }
+        p.processes.push_back(pr);
+    }
+
+    // One statement, executed: an action appended to the process, or a loop run over its range.
+    void statement(DistributedProgram& p, MeshProcess& pr) {
+        if (!word("for")) {
             MeshAction a = action(p);
+            if (dry_) return;
             pr.actions.push_back(p.actions.size());
             p.actions.push_back(a);
+            return;
         }
+        const int ln = line();
+        take();
+        const std::string var = ident("a loop variable");
+        if (env_.count(var)) throw SyntaxError(ln, "loop variable '" + var + "' is already an enclosing loop's");
+        expect_word("in");
+        const long long lo = expr("the loop's first value");
+        expect("..");
+        const long long hi = expr("the loop's end");
+        expect("{");
+        const std::size_t start = at_;
+        if (lo >= hi || dry_) {   // no iterations (or inside one): the body's syntax, checked once, nothing added
+            const bool was = dry_;
+            dry_ = true;
+            env_[var] = lo;
+            while (!sym("}")) statement(p, pr);
+            env_.erase(var);
+            dry_ = was;
+            expect("}");
+            return;
+        }
+        for (long long v = lo; v < hi; ++v) {
+            if (++iterations_ > kMaxIterations)
+                throw SyntaxError(ln, "the program's loops run past " + std::to_string(kMaxIterations) +
+                                      " iterations: a bound program is expanded in full");
+            env_[var] = v;
+            at_ = start;
+            while (!sym("}")) statement(p, pr);
+        }
+        env_.erase(var);
         expect("}");
-        p.processes.push_back(pr);
+    }
+
+    // The tokens' text, spaced as the printer writes it.
+    static std::string join(const std::vector<Token>& t, std::size_t from, std::size_t to) {
+        std::string out;
+        for (std::size_t i = from; i < to; ++i) {
+            const std::string& x = t[i].text;
+            const bool tight_before = x == "," || x == ";" || x == "]" || x == ")" || x == ":" || x == "[";
+            const bool tight_after = i > from && (t[i - 1].text == "[" || t[i - 1].text == "(" || t[i - 1].text == ":");
+            if (i > from && !tight_before && !tight_after) out += ' ';
+            out += x;
+        }
+        return out;
+    }
+
+    // The body as written, read without executing it: its statements, from `from` to the block's '}' (end: its
+    // index). Only its shape is read here; statement() checks the rest.
+    std::vector<BodyStmt> capture(std::size_t from, std::size_t& end) const {
+        std::vector<BodyStmt> out;
+        std::size_t i = from;
+        const auto at = [&](std::size_t k) -> const Token& { return t_[std::min(k, t_.size() - 1)]; };
+        const auto is = [&](std::size_t k, const char* x) { return at(k).text == x && at(k).kind != Token::Kind::End; };
+        while (!(is(i, "}") && at(i).kind == Token::Kind::Sym) && at(i).kind != Token::Kind::End) {
+            BodyStmt b;
+            b.line = at(i).line;
+            if (at(i).kind == Token::Kind::Ident && at(i).text == "for") {
+                b.loop = true;
+                b.var = at(i + 1).text;
+                std::size_t k = i + 3;   // past 'for', the variable, 'in'
+                const std::size_t lo = k;
+                while (!is(k, "..") && at(k).kind != Token::Kind::End) ++k;
+                b.lo = join(t_, lo, k);
+                const std::size_t hi = ++k;
+                while (!is(k, "{") && at(k).kind != Token::Kind::End) ++k;
+                b.hi = join(t_, hi, k);
+                std::size_t inner = k + 1;
+                b.body = capture(inner, inner);
+                i = inner + 1;   // past its '}'
+            } else {
+                const std::size_t s = i;
+                while (!is(i, ";") && at(i).kind != Token::Kind::End) ++i;
+                b.text = join(t_, s, i);
+                ++i;   // past ';'
+            }
+            out.push_back(std::move(b));
+        }
+        end = i;
+        return out;
     }
 
     // `gather E by idx` after a load's tile, `scatter W by jdx` after a store's (#616).
@@ -325,7 +566,8 @@ private:
             a.channel = via(p);
             if (engine) {
                 const MeshChannel& c = p.channels[a.channel];
-                if (c.to != MeshChannel::To::Dma || c.mc != engine->first || c.engine != engine->second)
+                // A zero-trip body's values are not evaluated (dry_): only the channel's kind is checked there.
+                if (c.to != MeshChannel::To::Dma || (!dry_ && (c.mc != engine->first || c.engine != engine->second)))
                     throw SyntaxError(a.line, "the push names dma[" + std::to_string(engine->first) + ", " +
                                               std::to_string(engine->second) + "], but channel " + c.name + " goes to " +
                                               c.destination());
@@ -382,10 +624,11 @@ private:
 inline DistributedProgram parse_distributed(const std::string& text) { return DistributedParser(text).parse(); }
 
 // The canonical text: one declaration or action per line, channels before processes, each in the
-// program's own order.
+// program's own order; a process read with loops keeps them (BodyStmt), while its actions are still what they
+// expanded to.
 inline std::string print_distributed(const DistributedProgram& p) {
     std::ostringstream o;
-    o << "dcsp " << kDistributedVersion << "\n";
+    o << "csp " << kDistributedVersion << "\n";
     o << "program " << p.name << " machine mesh(" << p.rows << "x" << p.cols << ") {\n";
     for (const MeshOperand& d : p.operands) {
         if (d.is_vector)
@@ -405,56 +648,25 @@ inline std::string print_distributed(const DistributedProgram& p) {
         }
         o << ";\n";
     }
-    const auto tile = [&](const TileCoord& t) {
-        const MeshOperand* d = p.operand(t.operand);
-        if (d && d->is_vector) return t.operand + "[" + std::to_string(t.ti) + "]";
-        return t.operand + "[" + std::to_string(t.ti) + "," + std::to_string(t.tj) + "]";
+    // A compact body, as written: its loops and its actions' text.
+    const auto body = [&o](const std::vector<BodyStmt>& b, int depth, const auto& self) -> void {
+        for (const BodyStmt& s : b) {
+            o << std::string(std::size_t(depth) * 2, ' ');
+            if (s.loop) {
+                o << "for " << s.var << " in " << s.lo << ".." << s.hi << " {\n";
+                self(s.body, depth + 1, self);
+                o << std::string(std::size_t(depth) * 2, ' ') << "}\n";
+            } else {
+                o << s.text << ";\n";
+            }
+        }
     };
-    const auto via = [&](std::size_t c) { return " via " + p.channels.at(c).name; };
     for (const MeshProcess& pr : p.processes) {
         o << "\n  process " << pr.id.to_string() << " {\n";
-        for (std::size_t ai : pr.actions) {
-            const MeshAction& a = p.actions.at(ai);
-            o << "    ";
-            switch (a.kind) {
-                case MeshAction::Kind::Load:
-                    o << "load " << tile(a.tile) << (a.rows.empty() ? "" : " gather " + a.rows + " by " + a.index) << " to "
-                      << a.to->to_string() << " reads " << a.reads << via(a.channel);
-                    break;
-                case MeshAction::Kind::Push:
-                case MeshAction::Kind::Feed:
-                case MeshAction::Kind::Drain:
-                    o << (a.kind == MeshAction::Kind::Push ? "push " : a.kind == MeshAction::Kind::Feed ? "feed " : "drain ")
-                      << tile(a.tile) << " from " << a.from->to_string() << " to ";
-                    if (a.to) {
-                        o << a.to->to_string();
-                        if (a.permute)
-                            o << " permute " << tile(*a.permute) << " from " << a.permute_from->to_string() << " as " << tile(*a.as);
-                        o << " reads " << a.reads;
-                    } else {
-                        o << p.channels.at(a.channel).destination();
-                    }
-                    o << via(a.channel);
-                    break;
-                case MeshAction::Kind::Store:
-                    o << "store " << tile(a.tile) << (a.rows.empty() ? "" : " scatter " + a.rows + " by " + a.index) << via(a.channel);
-                    break;
-                case MeshAction::Kind::Call:
-                    o << "call " << a.op << "(";
-                    for (std::size_t i = 0; i < a.args.size(); ++i)
-                        o << (i ? ", " : "") << (a.arg_tile(i) ? tile(*a.arg_tile(i)) + " at " : std::string()) << a.args[i].to_string();
-                    o << ")";
-                    if (a.accumulate) o << " acc " << a.to->to_string();
-                    else
-                        o << " to " << tile(a.tile) << " at " << a.to->to_string()
-                          << (a.merges ? " merges " + std::to_string(a.merges) : std::string()) << " reads " << a.reads
-                          << (a.to2 ? ", " + tile(*a.tile2) + " at " + a.to2->to_string() + " reads " + std::to_string(a.reads2)
-                                    : std::string())
-                          << via(a.channel);
-                    break;
-            }
-            o << ";\n";
-        }
+        const std::string flat = flat_actions(p, pr);
+        // The body as written, unless the actions were changed since it was read: then it no longer says them.
+        if (!pr.body.empty() && body_context(p, pr) == pr.expanded) body(pr.body, 2, body);
+        else o << flat;
         o << "  }\n";
     }
     o << "}\n";

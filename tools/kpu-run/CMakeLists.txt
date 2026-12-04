@@ -418,24 +418,33 @@ if(KPU_BUILD_TESTS)
             -DCMD=$<TARGET_FILE:run>
             -DARGS=--program$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/p4.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${_dmm_deck}$<SEMICOLON>--run-dir$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p4
             -DEXPECT_CODE=0
-            -DMUST_MATCH=dcsp.gather.on.dmm2x2.*L-CA.*transactions.*every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B.s
+            -DMUST_MATCH=csp.2.gather.on.dmm2x2.*L-CA.*transactions.*every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B.s
             -DMUST_NOT_MATCH=FAILED   # #714's review: a run that passed printed "FAILED:" as well
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     set_tests_properties(kpu_run_dcsp_p4_run_dir PROPERTIES LABELS "program;driver;cycle;dmm"
                          FIXTURES_REQUIRED dcsp_p4_program FIXTURES_SETUP dcsp_p4_run_dir)
+    # csp 2 (#758): a file named .csp runs as a program bound to a mesh by its header, after a leading comment.
+    add_test(NAME kpu_run_csp2_by_header
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/ksplit4_loops.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json
+            -DEXPECT_CODE=0
+            -DMUST_MATCH=csp.2.ksplit4.on.dmm1x1.*every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B.s
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    set_tests_properties(kpu_run_csp2_by_header PROPERTIES LABELS "program;driver;cycle;dmm")
     add_test(NAME kpu_run_dcsp_needs_a_deployment
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
             -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/vector_to_node3.dcsp
             -DEXPECT_CODE=2
-            -DMUST_MATCH=a.dcsp.program.needs.--deploy
+            -DMUST_MATCH=a.csp.2.program.needs.--deploy
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     add_test(NAME kpu_run_dcsp_takes_only_its_options
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
             -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/vector_to_node3.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${_dmm_deck}$<SEMICOLON>--system
             -DEXPECT_CODE=2
-            -DMUST_MATCH=--system.does.not.apply.to.a.program.bound.to.a.mesh..dcsp.
+            -DMUST_MATCH=--system.does.not.apply.to.a.program.bound.to.a.mesh..csp.2.
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     # #704: one deployment, of one device; the first --deploy of two, or device 0 of two, was run and
     # the rest ignored.
@@ -444,7 +453,7 @@ if(KPU_BUILD_TESTS)
             -DCMD=$<TARGET_FILE:run>
             -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/vector_to_node3.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${_dmm_deck}$<SEMICOLON>--deploy$<SEMICOLON>${_dmm_deck}
             -DEXPECT_CODE=2
-            -DMUST_MATCH=a.dcsp.program.runs.on.one.deployment..--deploy.is.given.2.times
+            -DMUST_MATCH=a.csp.2.program.runs.on.one.deployment..--deploy.is.given.2.times
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     add_test(NAME kpu_run_dcsp_takes_one_device
         COMMAND ${CMAKE_COMMAND}

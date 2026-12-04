@@ -178,7 +178,7 @@ def bind(dist, R, C, size, tile, limits):
                     for q in range(a * b):
                         act(engine[t], f"store C[{row(below, q // b)},{col(c, q % b)}] via {ch};")
 
-    out = ["dcsp 1", f"program matmul machine mesh({R}x{C}) {{",
+    out = ["csp 2", f"program matmul machine mesh({R}x{C}) {{",
            f"  tensor A[{size},{size}] int8 tile {tile}x{tile} in;",
            f"  tensor B[{size},{size}] int8 tile {tile}x{tile} in;",
            f"  tensor C[{size},{size}] int32 tile {tile}x{tile} out;", ""]

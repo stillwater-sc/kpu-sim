@@ -124,7 +124,7 @@ def build_run(root, name="hand", tweak=None, events=None, text=None):
     tiles = write_table(f, "tiles", [("operand", "u32", [0]), ("ti", "u32", [0]), ("tj", "u32", [0])])
     (f / "manifest.json").write_text(json.dumps({
         "format": "kpu-dflow", "version": 7, "program": {"form": "dcsp", "name": "hand",
-                                                         "text": text or "dcsp 1\n  load X[0,0] to l3[0]:0;\n  feed X[0,0];\n"},
+                                                         "text": text or "csp 2\n  load X[0,0] to l3[0]:0;\n  feed X[0,0];\n"},
         "layers": ["dram", "l3", "l2", "acc", "l1", "vec"],
         "event_kinds": ["DMA", "BLOCK_MOVE", "STREAM", "COMPUTE", "DRAIN", "CREDIT", "TOKEN", "BM_ROW", "STR_ROW",
                         "DRAIN_ROW", "MESH", "VECTOR", "COMBINE", "DMA_ROW", "INDEX"],
@@ -541,7 +541,7 @@ class CompareTest(unittest.TestCase):
                                                      dict(e, lane=1) if e["id"] == 0 else e for e in E])
         # A second DMA of the load's step: the first one's twin, which run A does not have.
         build_run(cls.tmp, "extra", events=lambda E: with_event(E, id=4, cycle=160, end=190))
-        build_run(cls.tmp, "other", text="dcsp 1\n  load X[0,0] to l3[1]:0;\n  feed X[0,0];\n")
+        build_run(cls.tmp, "other", text="csp 2\n  load X[0,0] to l3[1]:0;\n  feed X[0,0];\n")
         cls.runs = {n: machine.open_run(cls.tmp, n) for n in ("hand", "same", "slow", "extra", "other")}
 
     @classmethod

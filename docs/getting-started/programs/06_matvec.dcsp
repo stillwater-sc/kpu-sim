@@ -1,4 +1,4 @@
-dcsp 1
+csp 2
 // Step 6: y = A . v, with A distributed as in step 4. v[k] enters at the top of column k and moves
 // down it, so every node (i, k) holds A[i,k] and v[k] and computes the partial A[i,k] . v[k]. Each
 // row then sums its partials from east to west: node (i, 3) sends its partial west, each node adds

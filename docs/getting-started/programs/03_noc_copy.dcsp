@@ -1,4 +1,4 @@
-dcsp 1
+csp 2
 // Step 3: a NoC copy. As step 2, but node 0 keeps its tile: the load holds it (reads 0), and a held
 // residency may be read any number of times, so the push copies it. At the end node 0 and node 1
 // both hold A[0,0]. A second push, south to node 4, makes a third copy: one tile, three L3s.

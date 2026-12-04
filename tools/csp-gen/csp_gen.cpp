@@ -95,7 +95,7 @@ R"(kpu-csp-gen -- write a CSP program: an operator's canonical schedule, as .csp
   --format <none|mxint8|mxfp8>  linear: convert the result into an OCP Microscaling block format,
                                 after the activation, at --place (combiner | bm.egress)
                                 (default none)
-  --distributed                 a program bound to a mesh (dcsp 1): --target, a dmm_mesh. --algo broadcast:
+  --distributed                 a program bound to a mesh (csp 2): --target, a dmm_mesh. --algo broadcast:
                                 P5, a vector of --size elements (tiles of --tile) to every node, east
                                 along row 0 and south down each column, held in every L3 and compute
                                 tile (#609); int32 with int8, else fp32. --algo add: P6, Z = X + Y,

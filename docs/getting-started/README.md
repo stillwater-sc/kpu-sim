@@ -91,7 +91,7 @@ Its processes are implicit. Each statement implies the actions of the DMA, the b
 streamers and the compute fabric, and the walker places each tile in a slot of the one L3. Nothing in it
 names a node, because a flat machine has only one.
 
-A program **bound to a mesh** (`dcsp 1`, a `.dcsp` file) sees the machine as it is built: a mesh of
+A program **bound to a mesh** (`csp 2`, the one bound format, today in a `.dcsp` file) sees the machine as it is built: a mesh of
 nodes, each an L3 with a compute tile beside it, joined by a one-hop, push-only NoC, with DRAM reached
 through DMA engines on the periphery (`machine mesh(4x4)`). It keeps the flat machine's rules, and adds a
 location to everything:
@@ -109,13 +109,17 @@ ranks (the nodes), its data partition, and its communication. A schedule that ru
 machine can still be a poor distributed program, because its tiles land on the wrong nodes or its
 traffic crowds one link.
 
-| | Bound to a flat machine (`.csp`) | Bound to a mesh (`.dcsp`) |
+The two columns below are today's two forms. They are becoming one: `csp 2`, the mesh form, is the one bound
+format, and the flat machine is its 1x1 node; the structured form retires when everything has migrated
+(epic #763, #762).
+
+| | Bound to a flat machine (structured `.csp`, retiring) | Bound to a mesh (`csp 2`, today in a `.dcsp` file) |
 |---|---|---|
 | The machine it sees | one L3, one compute fabric | a mesh of nodes, each an L3 with its own compute tile |
 | Processes | implicit in each statement | named by node and role, each with its own action list |
 | Placement | the walker picks the slots of the one L3 | the program names each tile's node and slot |
 | Communication | none: there is one L3 | one-hop NoC pushes, and DMA loads and stores at the edge nodes |
-| Its form | structured: loops, `resident`, `release`, `acc` | flat: each process's actions, in order |
+| Its form | structured: loops, `resident`, `release`, `acc` | each process's actions, in order; a body may loop (`for k in 0..4 { ... }`), its indices and slots expressions of the loop variables |
 | Written by | `kpu-csp-gen --algo ...`, or by hand | `kpu-csp-gen --distributed --algo ...`, a script such as [`make_programs.py`](programs/make_programs.py), or by hand |
 | Runs on | a flat deployment (`kpu_s1.json`) at L-B, L-T1 and L-CA | a DMM deployment (`kpu_dmm_4x4.json`) at L-B and L-CA |
 | The question it answers | is this tile schedule good on one compute tile: its tiling, dataflow, reuse, L2 staging and epilogues? | is this distribution good on the machine: its partition, its routes, its NoC and DMA traffic, its slots per node? |
@@ -123,10 +127,11 @@ traffic crowds one link.
 Both compute the same thing. A distributed program computes exactly what the same operator bound to the
 flat machine computes, and both answer to L-B.
 
-**A program bound to a mesh is written flat today.** A structured form is designed but not built:
-partition maps, owners, and broadcasts along rows and columns, like MPI's collectives
-([`docs/plans/csp-language.md`](../plans/csp-language.md) §3.5). Until it is, a program bound to a mesh
-is the explicit per-process list, written by a generator or a script. That is why
+**A program bound to a mesh names its processes explicitly.** Each process's body lists its actions, and may
+loop over them (`for k in 0..4 { ... }`) rather than write each one out. A structured form above it is designed
+but not built: partition maps, owners, and broadcasts along rows and columns, like MPI's collectives
+([`docs/plans/csp-language.md`](../plans/csp-language.md) §3.5). Until it is, a program bound to a mesh is the
+explicit per-process program, written by a generator or a script. That is why
 [`make_programs.py`](programs/make_programs.py) writes steps 4 to 7 (section 6).
 
 **This guide binds to a mesh** because each step is about where things are: a tile in the L3 of your
@@ -191,10 +196,10 @@ caches: nothing is fetched on demand. The model is
 
 ## 3. The language, in one screen
 
-A program bound to a mesh (`dcsp 1`, section 1) is flat: each process lists its actions in order. Here is step 2 in full:
+A program bound to a mesh (`csp 2`, section 1) lists each process's actions in order; a process may also loop, `for k in 0..4 { ... }`, with its actions' indices and slots written as expressions of the loop variables. Here is step 2 in full:
 
 ```
-dcsp 1
+csp 2
 program noc_move machine mesh(4x4) {
   tensor A[64,64] int8 tile 16x16 in;               // an operand: 64 x 64, in 16 x 16 tiles
   ...

@@ -1,4 +1,4 @@
-dcsp 1
+csp 2
 // Step 0: the memory image. Four inputs in DRAM, and nothing moves: a program with no processes.
 // kpu-run synthesizes each input's values from its place in this list, so every later program
 // starts with these same four lines, in this order, and sees the same values. Open the run's

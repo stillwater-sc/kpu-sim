@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Execute a program bound to a mesh (dcsp 1 text): its processes, credits and reads, with values and a first-order
+Execute a program bound to a mesh (csp 2 text): its processes, credits and reads, with values and a first-order
 timing. For docs/analysis/domain-flow-program-models/06-binding-lu.md.
 
 This began as a STUDY STAND-IN for L-B's D5 (liveness) and D6 (values), before the C++ mesh L-B
@@ -57,7 +57,7 @@ def parse(text):
     proc = None
     for n, raw in enumerate(text.splitlines(), 1):
         line = raw.split("//")[0].strip()
-        if not line or line.startswith(("dcsp", "program")) or line == "}":
+        if not line or line.startswith(("csp", "program")) or line == "}":
             if line == "}" and proc is not None:
                 proc = None
             continue
