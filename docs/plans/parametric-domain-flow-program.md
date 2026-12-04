@@ -549,10 +549,10 @@ variant; the list below is the first proposal, kept for its inventory:
 
 | | Decision | Its effect on the sequence |
 |---|---|---|
-| D1 | The Streamer stays implicit: a call's operands are its Streamer's reads | No `str[t]` process now. It arrives with dataflow selection (#395, v0.11.0), when there is a Streamer schedule to state |
-| D2 | `retain` and `inherit` are deferred | Filed for v0.13.0 (host orchestration). Their two files and their tests leave v0.10.0 |
+| D1 | The Streamer stays implicit: a call's operands are its Streamer's reads | No `str[t]` process now. It arrives with dataflow selection (#395, v0.11.0; #775), when there is a Streamer schedule to state |
+| D2 | `retain` and `inherit` are deferred | Filed for v0.13.0 (host orchestration, #773). Their two files and their tests leave v0.10.0 |
 | D3 | L-T1 retires | M3 runs L-B and L-CA only. `transactional.hpp` and L-T1's records are deleted in M6 |
-| D4 | The RTL lowering (#397) and `.kpuld`'s CSP path move out of v0.10.0 | #397 is in v0.11.0 already; the loadable's CSP path is filed for v0.13.0. Their code on the old IR is deleted in M6 |
+| D4 | The RTL lowering (#397) and `.kpuld`'s CSP path move out of v0.10.0 | #397 is in v0.11.0 already; the loadable's CSP path is filed for v0.13.0 (#774). Their code on the old IR is deleted in M6 |
 | D5 | Migrate by translating the old walker's action stream into `csp 2` on a 1x1 mesh | M1 is the translator. M2 runs it over every generator variant and hand-written file, each checked by the side-by-side oracle (#771) |
 
 The questions as posed, with the recommendations the decisions followed:
