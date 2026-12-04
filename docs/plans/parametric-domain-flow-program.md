@@ -509,6 +509,92 @@ every model lowers to. The format track does not depend on the model chosen.
    compiler over a program library); the `.dcsp` files become `csp 2`; the old IR, parsers, L-B and record
    writer are deleted.
 
+### 4.1 The migration (steps 5, 6 and 8) in detail (written 2026-12-04, for review)
+
+Everything migrates in v0.10.0 (B2). Before the old format can be deleted, these have to move to `csp 2`:
+
+| What | Where | Count |
+|---|---|---|
+| Hand-written structured programs (`csp 1.x`) | `tests/program/{corpus,csp,tilecmd,dflow}/`, `examples/program/` | 17 files |
+| Tests that read or build the old IR, or run its levels | `tests/program/`, `tests/cycle/` | 47 files |
+| The flat generators' variants | `csp/gen/generate.hpp`: matmul (os/ws/is, `--orient`, `--stage-a`, `--init`, `--requant`), linear (`--act`, `--place`, `--format`), lu | 3 algorithms, about 12 variants |
+| Library users of the old IR | `driver/csp_run.hpp` (the levels), `csp/behavioral.hpp` (its L-B), `csp/transactional.hpp` (L-T1), `timing/csp_driver.hpp` (CTE), `cycle/compute/csp_compute_program.hpp` and `cycle/memory/csp_l3_program.hpp` and `cycle/system/kpu_system.hpp` (the flat cycle-core paths, `--system`, `--compute-subsystem`, `--memory-subsystem`), `csp/tile_commands.hpp` (the RTL lowering, #397), `src/program/loadable.cpp` and `kpu_device.cpp` (`.kpuld`), `platform/virtual_platform.hpp` and the orchestrator (v0.13.0), `record/tile_flow_record.hpp` (`.dflow` v6) | 13 places |
+
+**The PR sequence** (each its own PR, each kept green). After D5, M1 is the translator, not a generator per
+variant; the list below is the first proposal, kept for its inventory:
+1. **M1, the generators.** Each flat algorithm emits `csp 2` on a 1x1 mesh, as P1 already does for matmul:
+   - matmul's `--stage-a` (L2 staging as feeds with `reads`), `--orient row`, and ws and is (the order of the
+     feeds and which slot is held);
+   - linear (epilogues at the Combiner or the BlockMover's write);
+   - lu (the binder's form, ported from `bind_lu.py`).
+
+   **The proof for each:** the new program's L-B values equal the old program's L-B values, tile for tile, run
+   side by side while both L-Bs exist. That comparison is the migration's oracle, and it needs both formats
+   alive, so it comes before any deletion.
+2. **M2, the 17 hand-written files,** converted to `csp 2`, each with the same side-by-side L-B check. The
+   files that use `retain` and `inherit` (`matmul_relu_retain_32_t16.csp`, `bias_inherit_32_t16.csp`) wait
+   for decision D2 below.
+3. **M3, the levels on `csp 2`** (#760, #761):
+   - `kpu-run`'s one path reads `csp 2`, at L-B (`DistributedBehavioral`), L-T1 (1x1) and L-CA
+     (`DmmMachine`);
+   - the old `--level` path, the flat cycle-core paths and CTE's driver are no longer reached.
+4. **M4, the library users:** the loadable, the device, the virtual platform and the orchestrator, the
+   tile-command lowering, and the records, each moved to the `csp 2` IR or retired (D3, D4).
+5. **M5, the 47 tests:** rewritten on `csp 2`, or deleted where they test only the old machinery (its walker,
+   its placement pass, CTE).
+6. **M6, the deletion:** the old IR, its parser, validator, walker and placer, its L-B, L-T1's old reader,
+   CTE's CSP driver, the flat cycle-core paths, and the v6 writer.
+
+**Decided (2026-12-04), the user's answers to D1–D5 below:**
+
+| | Decision | Its effect on the sequence |
+|---|---|---|
+| D1 | The Streamer stays implicit: a call's operands are its Streamer's reads | No `str[t]` process now. It arrives with dataflow selection (#395, v0.11.0; #775), when there is a Streamer schedule to state |
+| D2 | `retain` and `inherit` are deferred | Filed for v0.13.0 (host orchestration, #773). Their two files and their tests leave v0.10.0 |
+| D3 | L-T1 retires | M3 runs L-B and L-CA only. `transactional.hpp` and L-T1's records are deleted in M6 |
+| D4 | The RTL lowering (#397) and `.kpuld`'s CSP path move out of v0.10.0 | #397 is in v0.11.0 already; the loadable's CSP path is filed for v0.13.0 (#774). Their code on the old IR is deleted in M6 |
+| D5 | Migrate by translating the old walker's action stream into `csp 2` on a 1x1 mesh | M1 is the translator. M2 runs it over every generator variant and hand-written file, each checked by the side-by-side oracle (#771) |
+
+The questions as posed, with the recommendations the decisions followed:
+- **D1, the Streamer process.** The plan names `str[t]` on every node (§3.8), but not its actions. Options:
+  - (a) explicit `stream` actions, one a Streamer command (the reads of a call's operands);
+  - (b) no process: a call's operands are its Streamer's reads, as today.
+
+  (b) keeps the format smaller, and the cycle core already derives the commands. Recommendation: (b), with
+  the Streamer named only in the machine.
+- **D2, retain and inherit.** Both are a residency that crosses a program boundary.
+  - The proposal: `load ... from previous` opens a residency without a DMA read (inherit), and `reads 0`
+    on the last write marks it retained.
+  - The format needs a program-to-program contract. The other option is to drop them until v0.13.0's host
+    orchestration, which is where they are used.
+  - Recommendation: drop now, file them for v0.13.0.
+- **D3, L-T1.** It reads only the old IR (`transactional.hpp`). Options:
+  - (a) port it to `csp 2` on 1x1, as A4 says;
+  - (b) retire it in v0.10.0, now that L-CA is the cycle core.
+
+  (a) is a real port. Recommendation: (a) only if L-T1 is still wanted before v0.11.0's L-T2; else (b).
+- **D4, the RTL lowering (#397) and `.kpuld`.** Both are built on the old IR. Options:
+  - (a) port them now;
+  - (b) move #397 and the loadable's CSP path to v0.11.0 and v0.13.0 with their users, deleting them
+    from v0.10.0's code.
+
+  Recommendation: (b): no v0.10.0 exit criterion needs them.
+
+- **D5, how M1 and M2 migrate.** Two routes:
+  - (a) a `csp 2` generator for each flat variant (stage-a, row orientation, ws, is, linear's places), and the
+    17 files converted by hand;
+  - (b) a translator from the old walker's action stream to `csp 2` on a 1x1 mesh. The walker already
+    expands any flat program into explicit Loads, Moves, Calls, Drains, Writebacks and Stores, with its L3
+    and L2 slots placed. The translator groups those actions by resource process and counts each residency's
+    reads.
+
+  (b) migrates every generator variant and every hand-written file the same way, each checked by the
+  side-by-side oracle (#771: the flat matmul and P1 on 1x1 already agree bit for bit). Hand-written `csp 2`
+  generators then come later, where a better schedule than the walker's is wanted. Recommendation: (b).
+
+The migration is several weeks of PRs at the current review cadence (one CodeRabbit review an hour, about
+two review rounds a PR). M1 and M2 can start once D5 is decided; M3 to M6 depend on D1–D4.
+
 ## 5. Verification
 
 - **The exploration:** every algorithm of §3.6 written in each model, with no matrix size or machine value
