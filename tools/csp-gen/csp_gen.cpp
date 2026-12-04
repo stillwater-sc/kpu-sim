@@ -185,7 +185,8 @@ int main(int argc, char** argv) {
                          "chained (P8), append (P9) or gather (P4); --algo is '" + o.algo + "'");
         if (!a.count("--target")) return usage("--distributed needs --target, a dmm_mesh deployment");
         for (const auto& [k, v] : a)
-            if (k != "--algo" && k != "--size" && k != "--tile" && k != "--target" && k != "--dtype" && k != "--distributed" && k != "-o")
+            if (k != "--algo" && k != "--size" && k != "--tile" && k != "--target" && k != "--dtype" && k != "--distributed" &&
+                k != "-o" && !(k == "--init" && o.algo == "matmul"))
                 return usage(k + " does not apply to --distributed");
         const std::string dt = a.count("--dtype") ? a["--dtype"] : "int8";
         if (dt != "int8" && dt != "fp32") return usage("--dtype: fp32 or int8");
@@ -275,6 +276,7 @@ int main(int argc, char** argv) {
                 if (dt == "int8") { g.ab_type = "int8"; g.c_type = "int32"; }
                 else { g.ab_type = g.c_type = "fp32"; }
                 g.name = "matmul";
+                if (a.count("--init")) g.init = a["--init"];   // bias, bias-row or accumulate (#759)
                 text = lang::print_distributed(gen::generate_distributed_gemm(g, spec.device(0)));
             }
         } catch (const std::exception& e) {

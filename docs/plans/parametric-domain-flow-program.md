@@ -469,7 +469,15 @@ every model lowers to. The format track does not depend on the model chosen.
        lane (`Operand::repeat`): sixteen reads of one row would meet in one bank.
      - Measured: int8 from an int32 tile or bias row, fp32 from a tile or bias row, and int8 onto C itself,
        each at L-CA bit for bit with L-B, and L-B equal to the flat machine's AccInit and gemm.
-     - **Next (759a-2):** the generator's `--init` on a mesh, its bias tiles routed to their nodes.
+     - **The generator:** `kpu-csp-gen --distributed --algo matmul --init bias|bias-row|accumulate`.
+       - The init enters each mesh column at its north edge with B and rides B's channel south, in a slot
+         range of its own (one CSP per flow, D1). Each node holds every init tile it sees, so its pushes never
+         wait behind its own stream.
+       - From the north, C's tiles are loaded and stored by the same DMA engine, which `accumulate` needs:
+         each engine has a DRAM channel of its own.
+       - Measured: every init, int8 and fp32, on 1x1, 2x2 and 4x4 meshes, through `kpu-run`, every tile bit
+         for bit with L-B.
+       - The fp32 runs need a deck whose fabric's `mac` is fp32 (deck parity, 759c).
 5. **L-B on the one format**, merging the CSP interpreter and `DistributedBehavioral`.
 6. **L-CA on the one format** through `DmmMachine` on every mesh, 1x1 included; the flat path retires.
    **L-T1** reads the one format on 1x1 and refuses larger meshes.

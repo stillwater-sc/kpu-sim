@@ -1336,3 +1336,43 @@ TEST_CASE("run_distributed: a gemm from an init tile, a bias row, or C itself, a
         CHECK(r.ok);
     }
 }
+
+TEST_CASE("run_distributed: P1 matmul from each init, int8 and fp32, on 1x1, 2x2 and 4x4 meshes, as L-B (#759)",
+          "[cycle][dmm][run][gemm]") {
+    struct Mesh {
+        const char* deck;
+        Dim size;
+    };
+    for (const Mesh& m : {Mesh{"kpu_dmm_1x1.json", 16}, Mesh{"kpu_dmm_2x2.json", 32}, Mesh{"kpu_dmm_4x4.json", 64}})
+        for (const bool fp32 : {false, true})
+            for (const char* init : {"none", "bias", "bias-row", "accumulate"}) {
+                CAPTURE(m.deck, fp32, init);
+                DeviceSpecification d = deck(m.deck);
+                if (fp32) d.cluster->compute_tile.fabric.mac = "fp32";
+                sw::kpu::program::csp::gen::DistributedGemm g;
+                g.m = g.n = g.k = m.size;
+                g.tile = 16;
+                g.ab_type = fp32 ? "fp32" : "int8";
+                g.c_type = fp32 ? "fp32" : "int32";
+                g.init = init;
+                const dist::DistributedProgram p = sw::kpu::program::csp::gen::generate_distributed_gemm(g, d);
+                // It reads back as it prints, through the one text form.
+                const dist::DistributedProgram q = dist::lang::parse_distributed(dist::lang::print_distributed(p));
+                REQUIRE(unsupported(q, d).empty());
+                const DistributedRun r = run_distributed(q, d, dist::distributed_inputs(q, 6));
+                INFO(report(r));
+                CHECK(r.ok);
+            }
+}
+
+TEST_CASE("the P1 generator refuses an unknown init, and an init that does not fit the node", "[cycle][dmm][gemm]") {
+    sw::kpu::program::csp::gen::DistributedGemm g;
+    g.m = g.n = g.k = 32;
+    g.tile = 16;
+    g.init = "zero";
+    CHECK_THROWS_WITH(sw::kpu::program::csp::gen::generate_distributed_gemm(g, deck("kpu_dmm_1x1.json")),
+                      ContainsSubstring("none, bias, bias-row or accumulate"));
+    g.init = "bias";   // 2 x 2 tiles of C on one node: its accumulators fill L2, and the init needs two slots more
+    CHECK_THROWS_WITH(sw::kpu::program::csp::gen::generate_distributed_gemm(g, deck("kpu_dmm_1x1.json")),
+                      ContainsSubstring("L2 slots"));
+}
