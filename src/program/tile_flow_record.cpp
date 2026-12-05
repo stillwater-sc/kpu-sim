@@ -341,16 +341,15 @@ TileFlowRecord build_csp2_record(const csp::DistributedProgram& p, const csp::Di
     // a drain's or a move's epilogue operands, and a permuted feed's pivot. A program may leave an operand's tile
     // unnamed (`l2[0]:5`); then it is the tile its slot held when the action ran, from the interpreter's holds
     // (CodeRabbit on #787).
-    const auto held_at = [&](const csp::SlotRef& s, Cycle t) -> std::optional<TileCoord> {
-        for (const auto& hd : lt.holds())
-            if (hd.slot == s && hd.t0 <= t && t <= hd.t1) return hd.tile;
-        return std::nullopt;
-    };
+    // A call reads its operands at its compute leg (its streams may start while an epilogue operand's slot still
+    // holds the previous occupant); any other action, at its leg (CodeRabbit on #787).
     std::vector<bool> named(p.actions.size(), false);
     for (const auto& r : lt.records()) {
         if (named.at(r.action)) continue;
-        named[r.action] = true;
         const csp::MeshAction& a = p.actions.at(r.action);
+        if (a.kind == csp::MeshAction::Kind::Call && r.leg != Leg::Compute) continue;
+        named[r.action] = true;
+        const auto held_at = [&](const csp::SlotRef& s, Cycle) { return lt.tile_read(s, r.start, r.finish); };
         for (std::size_t k = 0; k < a.args.size(); ++k) {
             if (const TileCoord* t = a.arg_tile(k)) touch(r.action, *t, false);
             else if (const auto t2 = held_at(a.args[k], r.start)) touch(r.action, *t2, false);

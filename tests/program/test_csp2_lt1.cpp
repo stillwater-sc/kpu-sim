@@ -1060,3 +1060,92 @@ TEST_CASE("M3b: a version-7 node with no L2 slots draws none", "[program][csp][l
     CHECK(node0 == 0);
     CHECK(node1 == 2);
 }
+
+namespace {
+
+// Two gemms, each with an unnamed bias row on one reused L2 slot (l2[0]:2): b[0] for C[0,0], then b[1] for C[0,1]. The
+// second call's operands stream while the slot still holds b[0]; its compute reads b[1].
+const char* kReusedEpilogueSlot = R"(csp 2
+program epi machine mesh(1x1) {
+  tensor A[16,16] fp32 tile 16x16 in;
+  tensor B[16,32] fp32 tile 16x16 in;
+  vector b[32] fp32 tile 16 in;
+  tensor C[16,32] fp32 tile 16x16 out;
+
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1, 2, 3, 4;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel fb : bm.b[0] -> l2[0] slots 1, 5;
+  channel fx : bm.x[0] -> l2[0] slots 2;
+  channel cc : cf[0] -> l2[0] slots 3, 4;
+  channel dc : bm.c[0] -> l3[0] slots 5, 6;
+  channel st : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via ld;
+    load B[0,0] to l3[0]:1 reads 1 via ld;
+    load B[0,1] to l3[0]:2 reads 1 via ld;
+    load b[0,0] to l3[0]:3 reads 1 via ld;
+    load b[1,0] to l3[0]:4 reads 1 via ld;
+    store C[0,0] via st;
+    store C[0,1] via st;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 2 via fa;
+  }
+  process bm.b[0] {
+    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb;
+    feed B[0,1] from l3[0]:2 to l2[0]:5 reads 1 via fb;
+  }
+  process bm.x[0] {
+    feed b[0,0] from l3[0]:3 to l2[0]:2 reads 1 via fx;
+    feed b[1,0] from l3[0]:4 to l2[0]:2 reads 1 via fx;
+  }
+  process cf[0] {
+    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:3 reads 1 via cc then add(l2[0]:2);
+    call gemm(l2[0]:0, l2[0]:5) to C[0,1] at l2[0]:4 reads 1 via cc then add(l2[0]:2);
+  }
+  process bm.c[0] {
+    drain C[0,0] from l2[0]:3 to l3[0]:5 reads 1 via dc;
+    drain C[0,1] from l2[0]:4 to l3[0]:6 reads 1 via dc;
+  }
+  process bm.N[0] {
+    push C[0,0] from l3[0]:5 to dma[0, 0] via st;
+    push C[0,1] from l3[0]:6 to dma[0, 0] via st;
+  }
+}
+)";
+
+}  // namespace
+
+TEST_CASE("M3b: a slot's tile at a cycle: holds are half-open, so the next residency owns the boundary",
+          "[program][csp][lt1][m3b]") {
+    // b[0]'s hold of l2[0]:2 ends on the cycle b[1]'s starts (CodeRabbit on #787).
+    const csp::DistributedProgram p = csp::lang::parse_distributed(kReusedEpilogueSlot);
+    const TileProgram in = csp::distributed_inputs(p, 3);
+    csp::DistributedBehavioral lb;
+    lb.run(p, in);
+    csp::DistributedTransactional lt(descriptor(deck("kpu_dmm_1x1.json")));
+    lt.run(p, in, lb.executed());
+    const csp::SlotRef slot{csp::SlotRef::Pool::L2, 0, 2};
+    std::vector<csp::DistributedTransactional::Hold> h;
+    for (const auto& x : lt.holds())
+        if (x.slot == slot) h.push_back(x);
+    REQUIRE(h.size() == 2);
+    std::sort(h.begin(), h.end(), [](const auto& a, const auto& b) { return a.t0 < b.t0; });
+    REQUIRE(h[0].t1 == h[1].t0);   // the boundary they share
+    CHECK(lt.tile_in(slot, h[1].t0)->to_string() == h[1].tile.to_string());
+    CHECK(lt.tile_in(slot, h[0].t0)->to_string() == h[0].tile.to_string());
+}
+
+TEST_CASE("M3b: a call's unnamed operands are the tiles its slots hold when it computes", "[program][csp][lt1][m3b]") {
+    // The second gemm's bias row is b[1], though its operands stream while l2[0]:2 still holds b[0] (CodeRabbit on
+    // #787).
+    const csp::DistributedProgram p = csp::lang::parse_distributed(kReusedEpilogueSlot);
+    const record::TileFlowRecord rec = lt1_record(p, csp::distributed_inputs(p, 3), "kpu_dmm_1x1.json");
+    std::size_t second = p.actions.size();
+    for (std::size_t i = 0; i < p.actions.size(); ++i)
+        if (p.actions[i].kind == csp::MeshAction::Kind::Call && p.actions[i].tile.to_string() == "C[0,1]") second = i;
+    REQUIRE(second < p.actions.size());
+    CHECK(op_names(rec, second, TileCoord{"b", 1, 0}).has_value());
+    CHECK_FALSE(op_names(rec, second, TileCoord{"b", 0, 0}).has_value());
+}

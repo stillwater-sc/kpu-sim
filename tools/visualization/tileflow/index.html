@@ -352,7 +352,7 @@ load.addEventListener("drop", async e => {
 
 // ------------------------------------------------------------------ derived data
 let T = 0, viewA = 0, viewB = 1, playing = false;
-let L3S = -1, nCF = 0, cfStations = [], l3Steps = null, cfBusySteps = null;
+let L3S = -1, L3CAP = 0, nCF = 0, cfStations = [], l3Steps = null, cfBusySteps = null;
 function stepSeries(intervals, constant) {
   // [[t, value]] step function from half-open intervals; ends before starts at equal t.
   const ev = [];
@@ -372,13 +372,23 @@ function valueAt(steps, t) {
   while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (steps[mid][0] <= t) lo = mid; else hi = mid - 1; }
   return steps[lo][1];
 }
+// The L3 stations the pooled displays (the occupancy strip, the floorplan's L3 fill, the diagnostics) sum: version 7
+// has one per node, and they sum every node's against their capacities' sum (CodeRabbit on #787); before, the one
+// pooled station.
+function l3StationsOf(m) {
+  const all = m.stations.map((s, i) => [s, i]).filter(([s]) => s.kind === "l3").map(([, i]) => i);
+  return new Set(m.version === 7 ? all : all.slice(0, 1));
+}
 function prepare() {
   const st = R.m.stations;
   L3S = st.findIndex(s => s.kind === "l3");
+  const l3Stations = l3StationsOf(R.m);
+  L3CAP = 0;
+  for (const i of l3Stations) L3CAP += st[i].capacity || 0;
   cfStations = st.map((s, i) => [s, i]).filter(([s]) => s.kind === "cf").map(([, i]) => i);
   nCF = cfStations.length;
   const l3iv = [];
-  for (let i = 0; i < R.res.rows; i++) if (R.res.station[i] === L3S) l3iv.push([R.res.t0[i], R.res.t1[i]]);
+  for (let i = 0; i < R.res.rows; i++) if (l3Stations.has(R.res.station[i])) l3iv.push([R.res.t0[i], R.res.t1[i]]);
   l3Steps = stepSeries(l3iv, R.m.foreign_slots || 0);
   const cfiv = [];
   for (let i = 0; i < R.co.rows; i++) cfiv.push([R.co.t0[i], R.co.t1[i]]);
@@ -489,11 +499,11 @@ function start() {
   prepare();
   const m = R.m;
   const lanes = (m.movers || []).map(p => `${p.name} ${p.lanes}`).join(" · ");
-  const l3cap = m.stations[L3S] ? m.stations[L3S].capacity : 0;
+  const l3cap = L3CAP;
   $("summary").innerHTML = [
     ["level", m.level], ["device", `${m.device} (${m.device_label})`], ["makespan", fmt(m.makespan) + " cycles"],
     ["L3 capacity", l3cap ? fmt(l3cap) + " tiles" : "unbounded"],
-    ["L3 slots", m.version >= 5 ? `addressed: ${fmt(l3cap)} slots, ${esc(m.l3_banks)} bank${m.l3_banks > 1 ? "s" : ""} (one row each)` : "pooled (no addresses before version 5)"],
+    ["L3 slots", m.version === 7 ? `addressed per node: ${fmt(l3cap)} slots over ${fmt(nCF)} nodes (one row each)` : m.version >= 5 ? `addressed: ${fmt(l3cap)} slots, ${esc(m.l3_banks)} bank${m.l3_banks > 1 ? "s" : ""} (one row each)` : "pooled (no addresses before version 5)"],
     ["compute tiles", nCF + (m.version === 7 ? " (one per node)" : "")],
     ["L2", m.version >= 6 ? (m.l2_slots ? `${fmt(m.l2_slots)} slots (one row per slot): ${fmt(R.l2.staged)} staged cop${esc(R.l2.staged === 1 ? "y" : "ies")}, ${fmt(R.l2.partials)} accumulator partial${esc(R.l2.partials === 1 ? "" : "s")}, ${fmt(R.l2.copies)} operand cop${esc(R.l2.copies === 1 ? "y" : "ies")}, ${fmt(R.l2.results)} result${esc(R.l2.results === 1 ? "" : "s")}${esc(R.l2.held ? ", " + fmt(R.l2.held) + " held to the end" : "")}${esc(m.version === 7 ? " (per node, each compute tile's own slots)" : "")}` : "none (the program holds nothing in L2)") : "not recorded before version 6"],
     ["fabric chains", m.version >= 6 ? fmt(R.ch.rows) : "not recorded before version 6"],
@@ -595,7 +605,7 @@ function drawFloorplan() {
   const { ctx } = fit(cv, Math.round(die[3] * s));
   fpGeom = { s, blocks: flatBlocks(R.fp) };
   ctx.fillStyle = tok("--die"); ctx.fillRect(0, 0, die[2] * s, die[3] * s);
-  const l3cap = R.m.stations[L3S] ? R.m.stations[L3S].capacity : 0;
+  const l3cap = L3CAP;
   const l3now = valueAt(l3Steps, T);
   const l3frac = l3cap ? l3now / l3cap : (R.m.tiles.length ? l3now / R.m.tiles.length : 0);
   const pool = name => { const p = (R.m.movers || []).find(x => x.name === name); return p && p.lanes ? valueAt(R.poolSteps[name], T) / p.lanes : 0; };
@@ -1074,7 +1084,7 @@ function drawOcc() {
   const cv = $("occ"), gutter = 150, H = 150;
   const { ctx, w } = fit(cv, H);
   const pw = w - gutter - 8, X = t => gutter + (t - viewA) / (viewB - viewA) * pw;
-  const cap = R.m.stations[L3S] ? R.m.stations[L3S].capacity : 0;
+  const cap = L3CAP;
   // Scaled to the DATA, not to the capacity: a 2,016-tile L3 holding 129 tiles would draw
   // every line flat on the axis. A capacity far above the data is stated, not drawn.
   let peak = 0;
@@ -1108,7 +1118,7 @@ function drawOcc() {
 // ------------------------------------------------------------------ diagnostics
 function renderDiag() {
   const m = R.m, out = [];
-  const cap = m.stations[L3S] ? m.stations[L3S].capacity : 0;
+  const cap = L3CAP;
   let peak = 0; for (const [, v] of l3Steps) peak = Math.max(peak, v);
   if (cap && peak > cap) out.push(["crit", "L3 over", `Pooled L3 holds ${peak} tiles against a capacity of ${cap}. Run tools/trace/tflow_check.py for the first violating cycle.`]);
   else out.push(["info", "L3 peak", `${fmt(peak)} tiles${cap ? ` of ${fmt(cap)} (${(100 * peak / cap).toFixed(0)}%)` : " (unbounded L3)"}${m.foreign_slots ? `, ${m.foreign_slots} of them held by the caller` : ""}.`]);
@@ -1177,7 +1187,10 @@ async function openServed(v) {
     }
     if (loadSeq !== mine) return;   // the user picked another bundle while this one arrived (local review of M3b-2)
     loadFrom(files);
-  } catch (e) { $("loadMsg").textContent = "Cannot read the bundle at " + base.pathname + ": " + e.message; }
+  } catch (e) {
+    if (loadSeq !== mine) return;   // a superseded load's failure says nothing about the bundle shown (CodeRabbit on #787)
+    $("loadMsg").textContent = "Cannot read the bundle at " + base.pathname + ": " + e.message;
+  }
 }
 const servedBundle = new URLSearchParams(location.search).get("bundle");
 

@@ -52,6 +52,7 @@
 #include <deque>
 #include <limits>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -132,6 +133,23 @@ public:
     const std::vector<Record>& records() const { return records_; }
     const std::vector<Chain>& chains() const { return chains_; }
     const std::vector<Hold>& holds() const { return holds_; }
+    // The tile slot `s` held at cycle t: holds are half-open, [t0, t1), since a slot's next residency may start on
+    // the cycle its last read ends; a zero-length hold is its own instant (CodeRabbit on #787).
+    std::optional<TileCoord> tile_in(const SlotRef& s, Cycle t) const {
+        for (const Hold& h : holds_)
+            if (h.slot == s && h.t0 <= t && (t < h.t1 || (h.t0 == h.t1 && t == h.t0))) return h.tile;
+        return std::nullopt;
+    }
+    // The tile a reader of slot `s` over [start, finish] read: the hold that covers it, its last read the reader's own
+    // at the latest. A zero-length reader at a boundary its read closes (start == finish == the hold's end) covers the
+    // hold it closes and, when the next starts there too, that one: the later, which owns the boundary, is the one.
+    std::optional<TileCoord> tile_read(const SlotRef& s, Cycle start, Cycle finish) const {
+        const Hold* best = nullptr;
+        for (const Hold& h : holds_)
+            if (h.slot == s && h.t0 <= start && finish <= h.t1 && (!best || h.t0 > best->t0)) best = &h;
+        if (best) return best->tile;
+        return tile_in(s, start);
+    }
 
 private:
     characterize::DeviceDescriptor dev_;
