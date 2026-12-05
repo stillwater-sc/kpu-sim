@@ -24,6 +24,7 @@
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -389,7 +390,8 @@ TEST_CASE("Machine run: an engine whose actions the record has no form for has n
 }
 
 TEST_CASE("Machine run: a run cut at its limit records no wait past its makespan (M3c)", "[cycle][dmm][mflow]") {
-    // CodeRabbit on #789: a wait reported in the cycle the run stopped in ended one cycle after the makespan. The
+    // CodeRabbit on #789: a wait reported in the cycle the run stopped in ended one cycle after the makespan, and,
+    // clipped, the record fell a cycle short of the engine's count (M8). The
     // generated 64x64 matmul (csp-gen's P1) waits on slot credits; cut at every 25 ns, some cut lands on a wait.
     const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_2x2.json");
     const dist::DistributedProgram p = dist::gen::generate_distributed_gemm({64, 64, 64, 16}, s.device(0));
@@ -402,11 +404,18 @@ TEST_CASE("Machine run: a run cut at its limit records no wait past its makespan
         if (!mr.records.recorded) continue;
         for (const auto& f : mr.records.mflow) {
             if (!f.record) continue;
+            std::array<std::uint64_t, kDmaWaits> cycles{};
             for (const auto& w : f.record->waits) {
                 ++waits;
                 CAPTURE(limit, w.from, w.to, f.record->makespan);
-                CHECK(w.to <= f.record->makespan);
+                CHECK(w.to <= f.record->makespan);   // M7: inside the run
                 CHECK(w.from < w.to);
+                cycles[static_cast<std::size_t>(w.reason)] += w.to - w.from;
+            }
+            // M8: every cycle the engine counted, the one it stopped in too (CodeRabbit on #789: clipped, it was short).
+            for (std::size_t k = 0; k < kDmaWaits; ++k) {
+                CAPTURE(limit, k);
+                CHECK(cycles[k] == f.counts.waits[k]);
             }
         }
     }

@@ -317,11 +317,12 @@ public:
         }
         rec.commands = commands_;
         rec.buffers = buffers_;
-        // A wait reported in the cycle a run stopped in ([c, c + 1) with c the makespan: a run cut at its limit)
-        // ends at the makespan: the record covers the run up to where it stopped (CodeRabbit on #789).
+        // A wait reported in the cycle a run stopped in (a run cut at its limit) is a cycle the run executed: the
+        // record covers it, so the makespan reaches the wait's end, and the waits keep every cycle the engine counted
+        // (M7 and M8 both hold; CodeRabbit on #789).
         for (const Wait& w : waits_) {
-            const Cycle to = std::min(w.to, rec.makespan);
-            if (w.from < to) rec.waits.push_back({w.engine, static_cast<Record::WaitReason>(w.why), w.from, to});
+            rec.makespan = std::max(rec.makespan, w.to);
+            rec.waits.push_back({w.engine, static_cast<Record::WaitReason>(w.why), w.from, w.to});
         }
         return rec;
     }

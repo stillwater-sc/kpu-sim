@@ -62,6 +62,7 @@ struct MachineRecords {
     struct EngineFlow {
         std::optional<program::record::MemoryFlowRecord> record;
         std::string error;                   // why there is no record
+        DmaCounts counts;                    // the engine's own counts: its record's bursts and waits answer to them
     };
     std::vector<EngineFlow> mflow;           // one per DMA engine
 };
@@ -147,6 +148,7 @@ inline MachineRun run_machine(const program::csp::DistributedProgram& p, const p
         out.records.rows = report(m.sim());
         for (std::size_t e = 0; e < mflow.size(); ++e) {
             MachineRecords::EngineFlow f;
+            f.counts = m.engine(static_cast<std::uint32_t>(e)).dma();
             f.error = guards[e]->error();
             if (f.error.empty()) {
                 try {
