@@ -546,6 +546,21 @@ Everything migrates in v0.10.0 (B2). Before the old format can be deleted, these
   them by name. The flat generator's `--dataflow ws|is` go with the old IR (M6) and return in `csp 2` with
   dataflow selection (#395), next to the explicit Streamer (#775).
 
+**M2, the hand-written flat programs (done):**
+- **Carried:** 12 of the 18 `.csp` files. Each agrees with its flat program bit for bit at L-B. Of the 9 matmuls
+  among them that fit the 1x1 deck, every one runs at L-CA bit for bit with L-B. The other three carried files fall
+  short of L-CA only on the machine's side:
+  - `streamed_lowest.csp`'s 32x32 tiles exceed the deck's L2 slot;
+  - the linear corpus program's bias add waits on the cycle Combiner (#761);
+  - `lu_64_t16.csp`'s laswp and trsms wait on LU's steps 6–7 (v0.12.0): L-CA runs only getrf (above).
+- **Refused:**
+  - three use retain or inherit (#773, v0.13.0);
+  - `linear_64_t16_unfused_gelu.csp` is the unfused variant, which the user retired (2026-12-04). `csp 2` states
+    fusion as an epilogue, so the variant and its file go with the old IR.
+- **Not flat:** `ksplit4_loops.csp` is `csp 2` already, and `leaves_resident.csp` is an invalid program that tests
+  the flat parser.
+- `test_csp2_migration`'s M2 cases list every file, so a new flat file must be placed in one list or the other.
+
 **The PR sequence as first proposed** (each its own PR, each kept green), kept for its inventory:
 1. **M1, the generators.** Each flat algorithm emits `csp 2` on a 1x1 mesh, as P1 already does for matmul:
    - matmul's `--stage-a` (L2 staging as feeds with `reads`), `--orient row`, and ws and is (the order of the
