@@ -214,3 +214,114 @@ TEST_CASE("M3a: the replay holds a tile once per L3 module and per L2, so a mesh
     TileProgramReference ref2;
     CHECK_THROWS_AS(ref2.run(twice), PlacementError);
 }
+
+namespace {
+
+// Run a csp 2 program at L-B, then take its trace: the trace's refusal, if any.
+std::string trace_refusal(const std::string& text) {
+    const csp::DistributedProgram p = csp::lang::parse_distributed(text);
+    const TileProgram in = csp::distributed_inputs(p, 3);
+    csp::DistributedBehavioral lb;
+    lb.run(p, in);
+    try {
+        (void)csp::distributed_l0(p, in, lb.executed());
+    } catch (const csp::L0TraceError& e) {
+        return e.what();
+    }
+    return {};
+}
+
+}  // namespace
+
+TEST_CASE("M3a: a copy read after its tile was recomputed is refused: L0 holds one value per tile",
+          "[program][csp][l0][m3a]") {
+    // C is loaded once and fed twice: as the init of C's own gemm, and as the init of D's. L-B starts D from C's
+    // loaded value; L0's replay would read C's buffer, recomputed by then (CodeRabbit, local review of M3a).
+    const std::string twice = R"(csp 2
+program twov machine mesh(1x1) {
+  tensor A[16,16] fp32 tile 16x16 in;
+  tensor B[16,16] fp32 tile 16x16 in;
+  tensor C[16,16] fp32 tile 16x16 inout;
+  tensor D[16,16] fp32 tile 16x16 out;
+
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1, 2;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel fb : bm.b[0] -> l2[0] slots 1;
+  channel fx : bm.x[0] -> l2[0] slots 2, 4;
+  channel cc : cf[0] -> l2[0] slots 3, 5;
+  channel dc : bm.c[0] -> l3[0] slots 3, 4;
+  channel st : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load B[0,0] to l3[0]:0 reads 2 via ld;
+    load A[0,0] to l3[0]:1 reads 2 via ld;
+    load C[0,0] to l3[0]:2 reads 2 via ld;
+    store C[0,0] via st;
+    store D[0,0] via st;
+  }
+  process bm.x[0] {
+    feed C[0,0] from l3[0]:2 to l2[0]:2 reads 1 via fx;
+    feed C[0,0] from l3[0]:2 to l2[0]:4 reads 1 via fx;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:1 to l2[0]:0 reads 1 via fa;
+    feed A[0,0] from l3[0]:1 to l2[0]:0 reads 1 via fa;
+  }
+  process bm.b[0] {
+    feed B[0,0] from l3[0]:0 to l2[0]:1 reads 1 via fb;
+    feed B[0,0] from l3[0]:0 to l2[0]:1 reads 1 via fb;
+  }
+  process cf[0] {
+    call gemm(A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) init C[0,0] at l2[0]:2 to C[0,0] at l2[0]:3 reads 1 via cc;
+    call gemm(A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) init C[0,0] at l2[0]:4 to D[0,0] at l2[0]:5 reads 1 via cc;
+  }
+  process bm.c[0] {
+    drain C[0,0] from l2[0]:3 to l3[0]:3 reads 1 via dc;
+    drain D[0,0] from l2[0]:5 to l3[0]:4 reads 1 via dc;
+  }
+  process bm.N[0] {
+    push C[0,0] from l3[0]:3 to dma[0, 0] via st;
+    push D[0,0] from l3[0]:4 to dma[0, 0] via st;
+  }
+}
+)";
+    CHECK_THAT(trace_refusal(twice), ContainsSubstring("L0 holds one value per tile"));
+}
+
+TEST_CASE("M3a: a stored pivot tile is refused: L0 has no values for it", "[program][csp][l0][m3a]") {
+    // The replay keeps getrf's row swaps in its own state, not in P's buffer, so a stored P would replay stale
+    // (CodeRabbit, local review of M3a).
+    const std::string stored = R"(csp 2
+program piv machine mesh(1x1) {
+  tensor A[16,16] fp32 tile 16x16 inout;
+  vector P[16] int32 tile 16 out;
+
+  channel ld : dma[0, 0] -> l3[0] slots 0;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel cc : cf[0] -> l2[0] slots 1, 2;
+  channel dc : bm.c[0] -> l3[0] slots 1, 2;
+  channel st : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via ld;
+    store A[0,0] via st;
+    store P[0,0] via st;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;
+  }
+  process cf[0] {
+    call getrf(A[0,0] at l2[0]:0) to A[0,0] at l2[0]:1 reads 1, P[0,0] at l2[0]:2 reads 1 via cc;
+  }
+  process bm.c[0] {
+    drain A[0,0] from l2[0]:1 to l3[0]:1 reads 1 via dc;
+    drain P[0,0] from l2[0]:2 to l3[0]:2 reads 1 via dc;
+  }
+  process bm.N[0] {
+    push A[0,0] from l3[0]:1 to dma[0, 0] via st;
+    push P[0,0] from l3[0]:2 to dma[0, 0] via st;
+  }
+}
+)";
+    CHECK_THAT(trace_refusal(stored), ContainsSubstring("pivot tile"));
+}

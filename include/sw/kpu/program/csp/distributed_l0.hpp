@@ -25,6 +25,13 @@
 // ACTIVATION, mxint8 and mxfp8 BLOCK_CONVERT. Addresses carry the node as the L3 module and the compute tile, and
 // bank 0 (banks are untimed, #417).
 //
+// ONE VALUE PER TILE. L0's replay holds one value per tile coordinate (its operand buffers), which each op updates
+// in place; a csp 2 slot holds the copy it was filled with. The two agree while no slot is read after its tile has
+// been recomputed. So each tile has a version, which every op that writes it advances; each slot keeps the version it
+// copied; and a read of a copy whose tile has moved on (an operand, an epilogue's operand at the last merge, a store)
+// is refused, naming both. A getrf's pivot tile has no values in L0 (the replay keeps the swaps in its own state), so
+// a store of one is refused too (CodeRabbit, local review of M3a).
+//
 // NOT IN L0 (refused, by name): the calls with no L0 op (P2's box filters, P3's reductions, P7's transpose, `add`),
 // a gather or a scatter, a renaming feed (LU's permuted feed `as`), an LU call whose result names another tile than
 // the one it updates, and a second fresh gemm onto a tile the trace has computed (L0's MATMUL_ACCUM adds; a fresh
@@ -76,12 +83,22 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
         TileCoord tile;
         std::uint32_t reads_left = 0;
         bool held = false;
+        std::uint64_t version = 0;              // its tile's version when it was filled
+        bool pivot = false;                     // a getrf's pivot tile, or a copy of one: no values in L0
         std::uint32_t merges_left = 0;          // a result: the accumulating calls still to land
         const MeshAction* opener = nullptr;     // a result: the call that opened it (its epilogue)
         std::vector<TileCoord> epilogue_tiles;  //   and its epilogue's operands, as that call read them
+        std::vector<std::uint64_t> epilogue_versions;
     };
     std::map<SlotRef, Live> live;
     std::set<std::string> computed;             // result tiles a fresh call has written
+    std::map<std::string, std::uint64_t> ver;   // each tile's version: advanced by every op that writes it
+    const auto wrote = [&](const TileCoord& y) { ++ver[y.to_string()]; };
+    const auto stale = [&](const TileCoord& tile, std::uint64_t v, const std::string& what) {
+        if (ver[tile.to_string()] != v)
+            throw L0TraceError(who + what + " reads a copy of " + tile.to_string() + " made before " + tile.to_string() +
+                               " was recomputed: L0 holds one value per tile");
+    };
 
     const auto release = [&](const SlotRef& s) {
         const Live& l = live.at(s);
@@ -105,12 +122,14 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
         for (const SlotRef& s : to_free) release(s);
         to_free.clear();
     };
-    const auto open = [&](const SlotRef& s, const TileCoord& tile, std::uint32_t reads) {
+    const auto open = [&](const SlotRef& s, const TileCoord& tile, std::uint32_t reads, bool pivot = false) {
         if (live.count(s)) throw L0TraceError(who + s.to_string() + " is written while it holds " + live.at(s).tile.to_string());
         Live l;
         l.tile = tile;
         l.reads_left = reads;
         l.held = reads == 0;
+        l.version = ver[tile.to_string()];
+        l.pivot = pivot;
         live[s] = l;
         TileOp op;
         if (s.pool == SlotRef::Pool::L2) {
@@ -123,9 +142,11 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
         op.outputs = {tile};
         return op;
     };
+    // The tile a slot holds, for a read of its value: refused if the tile has been recomputed since the copy.
     const auto tile_at = [&](const SlotRef& s) -> const TileCoord& {
         const auto it = live.find(s);
         if (it == live.end()) throw L0TraceError(who + s.to_string() + " holds no tile");
+        stale(it->second.tile, it->second.version, s.to_string());
         return it->second.tile;
     };
     // An epilogue's operands' tiles: the action's args from `first` on, as it reads them. A gemm's are read by the
@@ -163,6 +184,7 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
             }
             k += st.operands;
             t.push(op);
+            wrote(y);
         }
     };
 
@@ -176,6 +198,7 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                 l.tile = a.tile;
                 l.reads_left = a.reads;
                 l.held = a.reads == 0;
+                l.version = ver[a.tile.to_string()];
                 if (live.count(*a.to)) throw L0TraceError(who + w + a.to->to_string() + " is loaded while it holds a tile");
                 live[*a.to] = l;
                 TileOp op;
@@ -191,6 +214,10 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                 if (a.permute || a.as) throw L0TraceError(who + w + "a renaming feed (LU's permuted feed) has no L0 op");
                 const SlotRef& from = *a.from;
                 const TileCoord src = tile_at(from);
+                const bool pivot = live.at(from).pivot;
+                if (pivot && !a.to)
+                    throw L0TraceError(who + w + "a store of the pivot tile " + src.to_string() +
+                                       ": L0 has no values for it (the replay keeps the swaps in its own state)");
                 if (from.pool == SlotRef::Pool::L3) {
                     TileOp rd;
                     rd.kind = a.to ? TileOpKind::L3Move : TileOpKind::L3Store;   // into L2 or L3; or out to DRAM
@@ -202,7 +229,7 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                 read(from);
                 for (const SlotRef& s : a.args) read(s);
                 flush();   // the source frees before the destination opens, as L-B moves a tile
-                if (a.to) t.push(open(*a.to, a.tile, a.reads));
+                if (a.to) t.push(open(*a.to, a.tile, a.reads, pivot));
                 break;
             }
             case MeshAction::Kind::Store:
@@ -214,15 +241,21 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                 if (a.accumulate) {
                     auto r = live.find(*a.to);
                     if (r == live.end()) throw L0TraceError(who + w + "an accumulating call into " + a.to->to_string() + ", which holds no result");
+                    stale(r->second.tile, r->second.version, a.to->to_string());
                     TileOp mm;
                     mm.kind = TileOpKind::MatMulAccum;
                     mm.inputs = {tile_at(a.args.at(0)), tile_at(a.args.at(1))};
                     mm.outputs = {r->second.tile};
                     t.push(mm);
+                    wrote(r->second.tile);
                     read(a.args.at(0));
                     read(a.args.at(1));
-                    if (r->second.merges_left > 0 && --r->second.merges_left == 0 && r->second.opener)
+                    if (r->second.merges_left > 0 && --r->second.merges_left == 0 && r->second.opener) {
+                        for (std::size_t k = 0; k < r->second.epilogue_tiles.size(); ++k)
+                            stale(r->second.epilogue_tiles[k], r->second.epilogue_versions[k], "the epilogue of " + r->second.tile.to_string());
                         epilogue(*r->second.opener, r->second.tile, r->second.epilogue_tiles);
+                    }
+                    r->second.version = ver[r->second.tile.to_string()];
                     flush();
                     break;
                 }
@@ -238,12 +271,14 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                         in.inputs = {tile_at(a.args.at(2))};
                         in.outputs = {y};
                         t.push(in);
+                        wrote(y);
                     }
                     TileOp mm;
                     mm.kind = TileOpKind::MatMulAccum;
                     mm.inputs = {tile_at(a.args.at(0)), tile_at(a.args.at(1))};
                     mm.outputs = {y};
                     t.push(mm);
+                    wrote(y);
                     computed.insert(y.to_string());
                     const std::vector<TileCoord> epi = operand_tiles(a, 2 + (a.init ? 1 : 0));
                     for (const SlotRef& s : a.args) read(s);   // every operand, its epilogue's too, as L-B reads them
@@ -256,6 +291,7 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                         live.at(*a.to).merges_left = a.merges;
                         live.at(*a.to).opener = &a;
                         live.at(*a.to).epilogue_tiles = epi;
+                        for (const TileCoord& e : epi) live.at(*a.to).epilogue_versions.push_back(ver[e.to_string()]);
                     }
                     break;
                 }
@@ -282,10 +318,11 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                     op.inputs = {tile_at(a.args.at(1)), tile_at(a.args.at(2))};
                 }
                 t.push(op);
+                wrote(y);
                 for (const SlotRef& s : a.args) read(s);
                 flush();   // the operands' slots free before the result's opens, as L-B runs a call
                 t.push(open(*a.to, y, a.reads));
-                if (a.to2) t.push(open(*a.to2, *a.tile2, a.reads2));
+                if (a.to2) t.push(open(*a.to2, *a.tile2, a.reads2, true));
                 break;
             }
         }
