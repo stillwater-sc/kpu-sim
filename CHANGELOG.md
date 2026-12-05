@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Every hand-written flat program through the translator** (#779, the migration's M2).
+  - **Carried:** 12 of the 18 `.csp` files agree with their flat program bit for bit at L-B. The 9 matmuls among
+    them also run at L-CA on 1x1, bit for bit with L-B.
+  - **Refused:** three use retain or inherit (#773). `linear_64_t16_unfused_gelu.csp` is the unfused variant,
+    which the user retired: `csp 2` states fusion as an epilogue.
+  - **Guarded:** the test lists every file, so a new flat file must be placed.
+
 - **The one-format migration's translator** (#776, #777; the user's D5). `csp::translate_flat` turns a flat
   program into `csp 2` on a 1x1 mesh. It runs the old walker, gives each placed action to the node process that
   performs it, and allocates each writer's slots from the walker's lifetimes.
