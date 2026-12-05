@@ -601,7 +601,19 @@ No view goes dark between PRs:
 - **CTE's L-CA goes:** `--level cycle-accurate`, `--window` and `--dflow-lca`. The mesh machine replaces it.
 
 **The sequence:**
-1. **M3a, the L0 trace from `csp 2`'s L-B,** replayed bit-exact by `TileProgramReference`.
+1. **M3a, the L0 trace from `csp 2`'s L-B (done):** `csp/distributed_l0.hpp`.
+   - **How:** the trace follows the order L-B ran the actions in (`executed()`), so L-B stays the one place a
+     program becomes a trace.
+   - **What the ops mean:** each action becomes the ops a flat program's walker records. A push between nodes
+     is the source's `L3_MOVE` and the destination's `L3_WRITEBACK`.
+   - **The replay:** it now holds a tile once per L3 module and per L2. That is the flat machine's rule
+     whenever there is one module, so flat traces replay as before.
+   - **Shown:** each trace replays to L-B's values bit for bit, with every transaction placed. That covers:
+     - P1, every init, int8 and fp32, 1x1, 2x2 and 4x4;
+     - every translated generator variant, LU included;
+     - the 12 carried hand-written files.
+   - **Refused by name:** the calls with no L0 op (reductions, box filters, transpose, `add`), gathers and
+     scatters, and the bound LU's renaming feeds.
 2. **M3b, L-T1 on `csp 2`.**
    - It writes `.tflow`, which the tile-flow viewer reads; the `.tflow` tests port.
    - **Its proof:** for each translated program on 1x1, every tile move costs what the old L-T1 charges.
