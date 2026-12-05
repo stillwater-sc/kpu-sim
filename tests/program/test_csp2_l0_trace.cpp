@@ -211,8 +211,11 @@ TEST_CASE("M3a: the replay holds a tile once per L3 module and per L2, so a mesh
     TileProgram twice = t;
     twice.push(l3op(TileOpKind::L3Load, 0, 0));
     twice.push(l3op(TileOpKind::L3Load, 0, 1));    // twice in one module: refused, as the flat machine refuses it
+    twice.push(l3op(TileOpKind::L3Release, 0, 0));
+    twice.push(l3op(TileOpKind::L3Release, 0, 1));
     TileProgramReference ref2;
-    CHECK_THROWS_AS(ref2.run(twice), PlacementError);
+    // The duplicate's own refusal, not the end-of-trace one (CodeRabbit, local review of M3a).
+    CHECK_THROWS_WITH(ref2.run(twice), ContainsSubstring("is already resident"));
 }
 
 namespace {
@@ -324,4 +327,100 @@ program piv machine mesh(1x1) {
 }
 )";
     CHECK_THAT(trace_refusal(stored), ContainsSubstring("pivot tile"));
+}
+
+TEST_CASE("M3a: two factored operands' pivots keep their own replay slots", "[program][csp][l0][m3a]") {
+    // P[0] and Q[0] share a row index; each getrf's swaps are replayed for its own laswp, after the other getrf has
+    // run (CodeRabbit, local review of M3a).
+    const std::string two = R"(csp 2
+program twopiv machine mesh(1x1) {
+  tensor A[16,32] fp32 tile 16x16 inout;
+  tensor B[16,32] fp32 tile 16x16 inout;
+  vector P[16] int32 tile 16 temp;
+  vector Q[16] int32 tile 16 temp;
+
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1, 2, 3;
+  channel fa : bm.a[0] -> l2[0] slots 0, 1, 2, 3;
+  channel cc : cf[0] -> l2[0] slots 4, 5, 6, 7, 8, 9;
+  channel dc : bm.c[0] -> l3[0] slots 4, 5, 6, 7;
+  channel st : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via ld;
+    load B[0,0] to l3[0]:1 reads 1 via ld;
+    load A[0,1] to l3[0]:2 reads 1 via ld;
+    load B[0,1] to l3[0]:3 reads 1 via ld;
+    store A[0,0] via st;
+    store B[0,0] via st;
+    store A[0,1] via st;
+    store B[0,1] via st;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;
+    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fa;
+    feed A[0,1] from l3[0]:2 to l2[0]:2 reads 1 via fa;
+    feed B[0,1] from l3[0]:3 to l2[0]:3 reads 1 via fa;
+  }
+  process cf[0] {
+    call getrf(A[0,0] at l2[0]:0) to A[0,0] at l2[0]:4 reads 1, P[0,0] at l2[0]:5 reads 1 via cc;
+    call getrf(B[0,0] at l2[0]:1) to B[0,0] at l2[0]:6 reads 1, Q[0,0] at l2[0]:7 reads 1 via cc;
+    call laswp(P[0,0] at l2[0]:5, A[0,1] at l2[0]:2) to A[0,1] at l2[0]:8 reads 1 via cc;
+    call laswp(Q[0,0] at l2[0]:7, B[0,1] at l2[0]:3) to B[0,1] at l2[0]:9 reads 1 via cc;
+  }
+  process bm.c[0] {
+    drain A[0,0] from l2[0]:4 to l3[0]:4 reads 1 via dc;
+    drain B[0,0] from l2[0]:6 to l3[0]:5 reads 1 via dc;
+    drain A[0,1] from l2[0]:8 to l3[0]:6 reads 1 via dc;
+    drain B[0,1] from l2[0]:9 to l3[0]:7 reads 1 via dc;
+  }
+  process bm.N[0] {
+    push A[0,0] from l3[0]:4 to dma[0, 0] via st;
+    push B[0,0] from l3[0]:5 to dma[0, 0] via st;
+    push A[0,1] from l3[0]:6 to dma[0, 0] via st;
+    push B[0,1] from l3[0]:7 to dma[0, 0] via st;
+  }
+}
+)";
+    const csp::DistributedProgram p = csp::lang::parse_distributed(two);
+    check_trace(p, csp::distributed_inputs(p, 3));
+}
+
+TEST_CASE("M3a: a fresh gemm onto a tile loaded with values is refused: L0's MATMUL_ACCUM would add onto them",
+          "[program][csp][l0][m3a]") {
+    const std::string loaded = R"(csp 2
+program fresh machine mesh(1x1) {
+  tensor A[16,16] fp32 tile 16x16 in;
+  tensor B[16,16] fp32 tile 16x16 in;
+  tensor C[16,16] fp32 tile 16x16 inout;
+
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel fb : bm.b[0] -> l2[0] slots 1;
+  channel cc : cf[0] -> l2[0] slots 2;
+  channel dc : bm.c[0] -> l3[0] slots 2;
+  channel st : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load B[0,0] to l3[0]:0 reads 1 via ld;
+    load A[0,0] to l3[0]:1 reads 1 via ld;
+    store C[0,0] via st;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:1 to l2[0]:0 reads 1 via fa;
+  }
+  process bm.b[0] {
+    feed B[0,0] from l3[0]:0 to l2[0]:1 reads 1 via fb;
+  }
+  process cf[0] {
+    call gemm(A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc;
+  }
+  process bm.c[0] {
+    drain C[0,0] from l2[0]:2 to l3[0]:2 reads 1 via dc;
+  }
+  process bm.N[0] {
+    push C[0,0] from l3[0]:2 to dma[0, 0] via st;
+  }
+}
+)";
+    CHECK_THAT(trace_refusal(loaded), ContainsSubstring("whose values are not zero"));
 }

@@ -16,7 +16,7 @@
 //   call gemm(a, b) to C at l2[n]:r  [ACC_INIT C from its init] MATMUL_ACCUM C += A . B, L2_STAGE C @ l2[n]:r;
 //                                    each `acc` call one more MATMUL_ACCUM; the epilogue's ops after the last
 //   call getrf / laswp / trsm_ll / trsm_ur / gemm_sub
-//                                    LU_DIAG_FACTOR (pivot slot P[k]'s row) / PIVOT_APPLY / TRSM_LOWER_LEFT /
+//                                    LU_DIAG_FACTOR (a pivot slot of each pivot tile's own) / PIVOT_APPLY / TRSM_LOWER_LEFT /
 //                                    TRSM_UPPER_RIGHT / MATMUL_ACCUM alpha -1, each in place on its result tile
 //   a residency's last read          L3_RELEASE or L2_RELEASE, after the op that read it
 //   a `reads 0` residency            released at the program's end
@@ -92,6 +92,9 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
     };
     std::map<SlotRef, Live> live;
     std::set<std::string> computed;             // result tiles a fresh call has written
+    // Each pivot tile's slot in the replay's pivot state: its own, so two factored operands' pivots (P[0], Q[0])
+    // never share one (CodeRabbit, local review of M3a).
+    std::map<std::string, int> pivot_slots;
     std::map<std::string, std::uint64_t> ver;   // each tile's version: advanced by every op that writes it
     const auto wrote = [&](const TileCoord& y) { ++ver[y.to_string()]; };
     const auto stale = [&](const TileCoord& tile, std::uint64_t v, const std::string& what) {
@@ -265,6 +268,16 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                     if (fresh && computed.count(y.to_string()))
                         throw L0TraceError(who + w + "a second fresh gemm onto " + y.to_string() +
                                            ": L0's MATMUL_ACCUM adds, and has no op to zero its tile first");
+                    // A fresh gemm starts from zero; L0's adds onto the tile's buffer, so the buffer must be zero: a
+                    // tile loaded with values (C, inout) cannot be a fresh result (CodeRabbit, local review of M3a).
+                    if (fresh && !computed.count(y.to_string())) {
+                        const TensorOperand& yo = t.operand(y.operand);
+                        for (Dim r = yo.row_begin(y.ti); r < yo.row_end(y.ti); ++r)
+                            for (Dim c = yo.col_begin(y.tj); c < yo.col_end(y.tj); ++c)
+                                if (yo.value(r, c) != 0.0)
+                                    throw L0TraceError(who + w + "a fresh gemm onto " + y.to_string() + ", whose values are "
+                                                       "not zero: L0's MATMUL_ACCUM adds onto them; start it with `init`");
+                    }
                     if (a.init) {
                         TileOp in;
                         in.kind = TileOpKind::AccInit;
@@ -305,10 +318,16 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                 if (a.op == "getrf") {
                     op.kind = TileOpKind::LuDiagFactor;
                     if (!a.tile2) throw L0TraceError(who + w + "getrf with no pivot result");
-                    op.pivot_slot = static_cast<int>(a.tile2->ti);
+                    if (pivot_slots.count(a.tile2->to_string()))
+                        throw L0TraceError(who + w + "a second getrf writes the pivot " + a.tile2->to_string());
+                    op.pivot_slot = static_cast<int>(pivot_slots.size());
+                    pivot_slots[a.tile2->to_string()] = op.pivot_slot;
                 } else if (a.op == "laswp") {
                     op.kind = TileOpKind::PivotApply;
-                    op.pivot_slot = static_cast<int>(tile_at(a.args.at(0)).ti);
+                    const auto ps = pivot_slots.find(tile_at(a.args.at(0)).to_string());
+                    if (ps == pivot_slots.end())
+                        throw L0TraceError(who + w + "laswp reads " + tile_at(a.args.at(0)).to_string() + ", which no getrf wrote");
+                    op.pivot_slot = ps->second;
                 } else if (a.op == "trsm_ll" || a.op == "trsm_ur") {
                     op.kind = a.op == "trsm_ll" ? TileOpKind::TrsmLowerLeft : TileOpKind::TrsmUpperRight;
                     op.inputs = {tile_at(a.args.at(0))};
