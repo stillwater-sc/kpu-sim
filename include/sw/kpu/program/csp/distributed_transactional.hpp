@@ -168,8 +168,15 @@ private:
     std::map<std::size_t, std::deque<Cycle>> pushed_;   // per DMA channel: the pushes' finishes, in order
     std::map<std::size_t, std::vector<Cycle>> stored_;  //   and every store's finish (a store-buffer credit each)
     std::map<std::size_t, std::size_t> pushes_;         //   and how many pushes it has taken
-    std::map<std::string, Cycle> dram_ready_;           // a tile stored to DRAM: when it is there
-    std::map<std::string, Cycle> dram_read_;            // a tile loaded from DRAM: when its latest load ended
+    // DRAM's order (a read after a write, a write after a read or a write), by tile for plain loads and stores, and by
+    // the backing operand for an indexed one (a gather reads rows of `rows`, a scatter writes them), with no row
+    // overlap known: so a plain access waits for its operand's indexed ones, and an indexed one for every access of its
+    // operand (CodeRabbit on #785).
+    struct DramOrder {
+        std::map<std::string, Cycle> tile_read, tile_write;      // a tile's latest plain load and store
+        std::map<std::string, Cycle> any_read, any_write;        // an operand's latest of any
+        std::map<std::string, Cycle> idx_read, idx_write;        // an operand's latest gather and scatter
+    } dram_;
 
     void reset() {
         records_.clear();
@@ -184,8 +191,7 @@ private:
         pushed_.clear();
         stored_.clear();
         pushes_.clear();
-        dram_ready_.clear();
-        dram_read_.clear();
+        dram_ = DramOrder{};
         owner_.clear();   // each run's program's own processes (CodeRabbit, local review of M3b-1)
     }
 
@@ -346,11 +352,22 @@ private:
         ++sum_.actions;
         switch (a.kind) {
             case MeshAction::Kind::Load: {
-                const Cycle ready = std::max(get(free_, *a.to), dram_ready_[a.tile.to_string()]);
+                const std::string t = a.tile.to_string();
+                const Cycle ready = std::max(get(free_, *a.to), a.rows.empty()
+                    ? std::max(dram_.tile_write[t], dram_.idx_write[a.tile.operand])
+                    : std::max(dram_.any_write[a.rows], dram_.any_write[a.index]));   // its index, read from DRAM too
                 Record& r = on_process(i, Leg::Load, proc, a.tile, ready, transfer(dev_.dma_bytes_per_cycle, tile_bytes(a.tile)));
                 r.slot = *a.to;
                 fill(*a.to, a.tile, a.reads, r.finish, r.start);
-                dram_read_[a.tile.to_string()] = std::max(dram_read_[a.tile.to_string()], r.finish);
+                const Cycle f = r.finish;
+                if (a.rows.empty()) dram_.tile_read[t] = std::max(dram_.tile_read[t], f);
+                else dram_.idx_read[a.rows] = std::max(dram_.idx_read[a.rows], f);
+                const std::string& o = a.rows.empty() ? a.tile.operand : a.rows;
+                dram_.any_read[o] = std::max(dram_.any_read[o], f);
+                if (!a.rows.empty()) {   // a gather reads its index vector from DRAM too (CodeRabbit on #785)
+                    dram_.idx_read[a.index] = std::max(dram_.idx_read[a.index], f);
+                    dram_.any_read[a.index] = std::max(dram_.any_read[a.index], f);
+                }
                 return;
             }
             case MeshAction::Kind::Feed:
@@ -389,8 +406,14 @@ private:
                 const bool hop = a.kind == MeshAction::Kind::Push && a.to->pool == SlotRef::Pool::L3 && a.to->node != from.node;
                 const Leg leg = hop ? Leg::Hop : a.kind == MeshAction::Kind::Drain ? Leg::Drain
                                 : a.kind == MeshAction::Kind::Feed ? Leg::Feed : Leg::Push;
-                const double rate = hop ? dev_.noc_bytes_per_cycle : dev_.bm_bytes_per_cycle;
-                Record& r = on_process(i, leg, proc, a.tile, ready, transfer(rate, bytes));
+                // A hop at the NoC's declared rate, fractional or not; the other legs as today's L-T1 (at least one
+                // byte a cycle) (CodeRabbit on #785).
+                if (hop && !(dev_.noc_bytes_per_cycle > 0.0))
+                    throw std::logic_error("L-T1: a NoC hop on a device whose NoC moves no bytes (noc_bytes_per_cycle " +
+                                           std::to_string(dev_.noc_bytes_per_cycle) + ")");
+                const Cycle cost = hop ? quantize_cycles(double(bytes) / dev_.noc_bytes_per_cycle, bytes > 0)
+                                       : transfer(dev_.bm_bytes_per_cycle, bytes);
+                Record& r = on_process(i, leg, proc, a.tile, ready, cost);
                 r.slot = *a.to;
                 const Cycle f = r.finish, taken = r.start;
                 read(from, f);
@@ -402,13 +425,23 @@ private:
             case MeshAction::Kind::Store: {
                 auto& q = pushed_[a.channel];
                 if (q.empty()) throw std::logic_error("L-T1: a store with nothing pushed");
-                // After its push, and after every earlier load of the tile has read DRAM (a write after a read; loads
-                // of one tile stay concurrent) (CodeRabbit, local review of M3b-1).
-                const Cycle ready = std::max(q.front(), dram_read_[a.tile.to_string()]);
+                // After its push, and after every earlier read of the tile has read DRAM and its earlier write has
+                // landed (a write after a read, and after a write); loads of one tile stay concurrent.
+                const std::string t = a.tile.to_string();
+                const std::string& o = a.rows.empty() ? a.tile.operand : a.rows;
+                const Cycle ready = std::max(q.front(), a.rows.empty()
+                    ? std::max({dram_.tile_read[t], dram_.tile_write[t], dram_.idx_read[o], dram_.idx_write[o]})
+                    : std::max({dram_.any_read[o], dram_.any_write[o], dram_.any_write[a.index]}));
                 q.pop_front();
                 Record& r = on_process(i, Leg::Store, proc, a.tile, ready, transfer(dev_.dma_bytes_per_cycle, tile_bytes(a.tile)));
                 stored_[a.channel].push_back(r.finish);
-                dram_ready_[a.tile.to_string()] = r.finish;
+                if (a.rows.empty()) dram_.tile_write[t] = std::max(dram_.tile_write[t], r.finish);
+                else dram_.idx_write[o] = std::max(dram_.idx_write[o], r.finish);
+                dram_.any_write[o] = std::max(dram_.any_write[o], r.finish);
+                if (!a.rows.empty()) {   // a scatter reads its index vector too
+                    dram_.idx_read[a.index] = std::max(dram_.idx_read[a.index], r.finish);
+                    dram_.any_read[a.index] = std::max(dram_.any_read[a.index], r.finish);
+                }
                 return;
             }
             case MeshAction::Kind::Call:
@@ -451,8 +484,21 @@ private:
         std::uint32_t c = kNoChain;
         if (a.op == "gemm") c = a.accumulate ? slot(*a.to).chain : open_chain(y, node);
         if (c != kNoChain && chains_[c].closed) c = kNoChain;
+        // A gemm timed as one leg takes the node's array too: the chain open there has had its calls (CodeRabbit on
+        // #785), so it closes, and a later call of it is one leg in turn.
+        if (c == kNoChain && (a.op == "gemm" || a.op == "gemm_sub") && fabric()) {   // gemm_sub runs on the array too
+            Streamer& s = streamer(node);
+            if (s.chain != kNoChain && !chains_[s.chain].closed) close_chain(chains_[s.chain]);
+        }
         Cycle f = 0, taken = 0;
         if (c == kNoChain) {
+            // A merge timed as one leg reads its partial: after the update before it, and, when its chain was closed
+            // by another taking the array, after the chain's results left it (CodeRabbit, local review of M3b-1).
+            if (a.accumulate) {
+                const Slot& res = slot(*a.to);
+                ready = std::max(ready, res.result_done);
+                if (res.chain != kNoChain && chains_[res.chain].closed) ready = std::max(ready, chains_[res.chain].out1);
+            }
             Record& r = on_process(i, Leg::Compute, proc, y, ready, quantize_cycles(w.macs / std::max(1.0, dev_.fabric_macs_per_cycle), w.macs > 0.0));
             if (!a.accumulate) r.slot = *a.to;
             f = r.finish;
