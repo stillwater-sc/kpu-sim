@@ -1893,18 +1893,19 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         }
         // Its fixed paths, resolved, before anything is written (#704: structure.json linked to
         // summary.txt was overwritten by the summary).
-        if (!distinct_artifacts({{"the run directory's structure.json", run_dir + "/structure.json"},
-                                 {"the run directory's xue", run_dir + "/xue"},
-                                 {"the run directory's dflow", run_dir + "/dflow"},
-                                 {"the run directory's lb.dflow", run_dir + "/lb.dflow"},
-                                 {"the run directory's tflow", run_dir + "/tflow"},
-                                 {"the run directory's counters.json", run_dir + "/counters.json"},
-                                 {"the run directory's mem.mflow", run_dir + "/mem.mflow"}},
-                                run_dir))
-            return 2;
+        // The bundles it writes: the machine's, L-T1's, and every DMA engine's memory-flow record (CodeRabbit on #789:
+        // engine 1's was left out, so counters.json linked into it passed).
+        std::vector<std::string> bundles = {"dflow", "xue", "lb.dflow", "tflow"};
+        for (std::uint32_t e = 0; e < std::max<std::uint32_t>(device.dma.engines, 1); ++e)
+            bundles.push_back(sw::kpu::cycle::mflow_artifact(e).second);
+        std::vector<std::pair<std::string, std::string>> outs = {
+            {"the run directory's structure.json", run_dir + "/structure.json"},
+            {"the run directory's counters.json", run_dir + "/counters.json"}};
+        for (const std::string& b : bundles) outs.push_back({"the run directory's " + b, run_dir + "/" + b});
+        if (!distinct_artifacts(outs, run_dir)) return 2;
         // Nor may a file destination lie inside a bundle (#707): structure.json linked to
         // dflow/manifest.json would replace the bundle's manifest after the bundle is written.
-        for (const char* bundle : {"dflow", "xue", "lb.dflow", "tflow", "mem.mflow"}) {
+        for (const std::string& bundle : bundles) {
             const std::filesystem::path in = resolved_path(run_dir + "/" + bundle);
             for (const char* file : {"structure.json", "summary.txt", "run.json", "run.json.tmp", "counters.json"}) {
                 const std::filesystem::path at = resolved_path(run_dir + "/" + file);

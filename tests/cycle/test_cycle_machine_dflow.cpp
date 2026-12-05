@@ -387,3 +387,28 @@ TEST_CASE("Machine run: an engine whose actions the record has no form for has n
     CHECK(mflow_artifact(0) == std::pair<std::string, std::string>{"mflow", "mem.mflow"});
     CHECK(mflow_artifact(2) == std::pair<std::string, std::string>{"mflow_dma2", "mem.dma2.mflow"});
 }
+
+TEST_CASE("Machine run: a run cut at its limit records no wait past its makespan (M3c)", "[cycle][dmm][mflow]") {
+    // CodeRabbit on #789: a wait reported in the cycle the run stopped in ended one cycle after the makespan. The
+    // generated 64x64 matmul (csp-gen's P1) waits on slot credits; cut at every 25 ns, some cut lands on a wait.
+    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_2x2.json");
+    const dist::DistributedProgram p = dist::gen::generate_distributed_gemm({64, 64, 64, 16}, s.device(0));
+    std::size_t waits = 0;
+    for (Picoseconds limit = 25'000; limit <= 2'400'000; limit += 25'000) {
+        MachineRunOptions o;
+        o.limit = limit;
+        o.states = false;
+        const MachineRun mr = run_machine(p, s, 0, dist::distributed_inputs(p, 1), o);
+        if (!mr.records.recorded) continue;
+        for (const auto& f : mr.records.mflow) {
+            if (!f.record) continue;
+            for (const auto& w : f.record->waits) {
+                ++waits;
+                CAPTURE(limit, w.from, w.to, f.record->makespan);
+                CHECK(w.to <= f.record->makespan);
+                CHECK(w.from < w.to);
+            }
+        }
+    }
+    CHECK(waits > 0);
+}
