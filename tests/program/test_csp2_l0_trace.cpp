@@ -62,8 +62,8 @@ void check_trace(const csp::DistributedProgram& p, const TileProgram& inputs) {
     CHECK(got == want);
     TileProgramReference ref;
     REQUIRE_NOTHROW(ref.run(trace));
-    INFO(csp::compare_values(trace, lb.result()));
-    CHECK(csp::compare_values(trace, lb.result()).empty());
+    INFO(csp::compare_trace(p, trace, lb.result()));
+    CHECK(csp::compare_trace(p, trace, lb.result()).empty());
 }
 
 TileProgram inputs_for(const csp::DistributedProgram& p, const std::string& flat = "") {
@@ -729,4 +729,99 @@ TEST_CASE("M3a: the replay keeps one L2 partial of a tile across frames: a merge
     t.push(merge(1));
     TileProgramReference ref;
     CHECK_THROWS_WITH(ref.run(t), ContainsSubstring("is already in L2"));
+}
+
+TEST_CASE("M3a: an LU call that reads its result tile as another input is refused", "[program][csp][l0][m3a]") {
+    // trsm_ll(T, T) and gemm_sub(T, T, U): L-B gives each input its own copy; the replay's kernel overwrites the one
+    // buffer as it reads it (CodeRabbit on #784).
+    const auto lu = [](const std::string& call) {
+        return std::string(R"(csp 2
+program alias machine mesh(1x1) {
+  tensor T[16,16] fp32 tile 16x16 inout;
+  tensor U[16,16] fp32 tile 16x16 in;
+
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fa : bm.a[0] -> l2[0] slots 0, 1, 2;
+  channel cc : cf[0] -> l2[0] slots 4;
+  channel dc : bm.c[0] -> l3[0] slots 2;
+  channel st : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load T[0,0] to l3[0]:0 reads 1 via ld;
+    load U[0,0] to l3[0]:1 reads 1 via ld;
+    store T[0,0] via st;
+  }
+  process bm.a[0] {
+    feed T[0,0] from l3[0]:0 to l2[0]:0 reads 2 via fa;
+    feed U[0,0] from l3[0]:1 to l2[0]:2 reads )") + (call.find("U[0,0]") == std::string::npos ? "0" : "1") + R"( via fa;
+  }
+  process cf[0] {
+    )" + call + R"(
+  }
+  process bm.c[0] {
+    drain T[0,0] from l2[0]:4 to l3[0]:2 reads 1 via dc;
+  }
+  process bm.N[0] {
+    push T[0,0] from l3[0]:2 to dma[0, 0] via st;
+  }
+}
+)";
+    };
+    // One copy of T, read twice by the call (L-B allows a slot read twice: two reads).
+    CHECK_THAT(trace_refusal(lu("call trsm_ll(T[0,0] at l2[0]:0, T[0,0] at l2[0]:0) to T[0,0] at l2[0]:4 reads 1 via cc;")),
+               ContainsSubstring("as another input too"));
+    CHECK_THAT(trace_refusal(lu("call gemm_sub(T[0,0] at l2[0]:0, T[0,0] at l2[0]:0, U[0,0] at l2[0]:2) to T[0,0] at l2[0]:4 reads 1 via cc;")),
+               ContainsSubstring("as another input too"));
+}
+
+TEST_CASE("M3a: a temp left unstored replays, and its comparison with L-B leaves the temps out",
+          "[program][csp][l0][m3a]") {
+    // T = A . B lives only in the node (a temp); C = T . B is stored. L-B's DRAM keeps T's input value, the replay's
+    // buffer what it computed: compare_trace leaves the temps out (CodeRabbit on #784).
+    const csp::DistributedProgram p = csp::lang::parse_distributed(R"(csp 2
+program chained machine mesh(1x1) {
+  tensor A[16,16] fp32 tile 16x16 in;
+  tensor B[16,16] fp32 tile 16x16 in;
+  tensor T[16,16] fp32 tile 16x16 temp;
+  tensor C[16,16] fp32 tile 16x16 out;
+
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel fb : bm.b[0] -> l2[0] slots 1;
+  channel cc : cf[0] -> l2[0] slots 2, 3;
+  channel dc : bm.c[0] -> l3[0] slots 2;
+  channel st : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via ld;
+    load B[0,0] to l3[0]:1 reads 2 via ld;
+    store C[0,0] via st;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;
+  }
+  process bm.b[0] {
+    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb;
+    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb;
+  }
+  process cf[0] {
+    call gemm(A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) to T[0,0] at l2[0]:2 reads 1 via cc;
+    call gemm(T[0,0] at l2[0]:2, B[0,0] at l2[0]:1) to C[0,0] at l2[0]:3 reads 1 via cc;
+  }
+  process bm.c[0] {
+    drain C[0,0] from l2[0]:3 to l3[0]:2 reads 1 via dc;
+  }
+  process bm.N[0] {
+    push C[0,0] from l3[0]:2 to dma[0, 0] via st;
+  }
+}
+)");
+    const TileProgram in = csp::distributed_inputs(p, 3);
+    csp::DistributedBehavioral lb;
+    lb.run(p, in);
+    TileProgram trace = csp::distributed_l0(p, in, lb.executed());
+    TileProgramReference ref;
+    REQUIRE_NOTHROW(ref.run(trace));
+    CHECK(csp::compare_trace(p, trace, lb.result()).empty());
+    CHECK_FALSE(csp::compare_values(trace, lb.result()).empty());   // the temp is what differs
 }

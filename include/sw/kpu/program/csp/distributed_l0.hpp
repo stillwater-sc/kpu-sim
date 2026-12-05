@@ -59,6 +59,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <deque>
 #include <map>
 #include <stdexcept>
@@ -378,6 +379,12 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                 if (tile_at(x).to_string() != y.to_string())
                     throw L0TraceError(who + w + a.op + " writes " + y.to_string() + " from " + tile_at(x).to_string() +
                                        ": a renaming call has no L0 op (an L0 LU op updates its tile in place)");
+                // Its other inputs must be other tiles: L-B gives each input a copy of its own, and the replay's kernel
+                // reads them from the one buffer it is overwriting (CodeRabbit on #784).
+                for (const SlotRef& in : a.args)
+                    if (&in != &x && held_at(in).pivot < 0 && tile_at(in).to_string() == y.to_string())
+                        throw L0TraceError(who + w + a.op + " reads its result tile " + y.to_string() +
+                                           " as another input too: L0's kernel overwrites it in place as it reads it");
                 TileOp op;
                 op.outputs = {y};
                 if (a.op == "getrf") {
@@ -429,6 +436,22 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
     for (const auto& [s, l] : live) held.push_back(s);
     for (const SlotRef& s : held) release(s);
     return t;
+}
+
+// Does the replay of a trace agree with L-B's run? `replayed` is the trace's operands after TileProgramReference ran
+// it; `lb` is L-B's DRAM. Bit for bit, every operand but the temps: a temp lives only in the nodes, so L-B's DRAM
+// keeps its input value, while the replay's buffer holds what it computed (as the trace exempts an unstored temp).
+// Empty when they agree; else the first operand that differs.
+inline std::string compare_trace(const DistributedProgram& p, const TileProgram& replayed, const TileProgram& lb) {
+    for (const MeshOperand& o : p.operands) {
+        if (o.io == "temp") continue;
+        if (!replayed.has_operand(o.name) || !lb.has_operand(o.name)) return "operand " + o.name + " is missing";
+        const auto& a = replayed.operand(o.name).values;
+        const auto& b = lb.operand(o.name).values;
+        if (a.size() != b.size() || (!a.empty() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) != 0))
+            return "operand " + o.name + " differs";
+    }
+    return {};
 }
 
 }  // namespace sw::kpu::program::csp
