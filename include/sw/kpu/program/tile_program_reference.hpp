@@ -174,9 +174,10 @@ private:
         if (op.overwrite) {
             if (it != l2_.end())
                 throw PlacementError(where + " " + t + ": " + addr + " holds " + it->second.tile + ", which is live");
+            // Globally, not per compute tile: a merge's partial lives in the operand buffer, so two frames' partials of
+            // one tile would share it (CodeRabbit on #784). A csp 2 trace has no merges.
             for (const auto& [k, slot] : l2_)
-                if (k.first == at.first && slot.tile == t)
-                    throw PlacementError(where + " " + t + ": " + t + " is already in L2 at " + slot.addr);
+                if (slot.tile == t) throw PlacementError(where + " " + t + ": " + t + " is already in L2 at " + slot.addr);
             l2_[at] = Tag{t, addr};
             return;
         }

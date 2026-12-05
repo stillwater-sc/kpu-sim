@@ -42,6 +42,24 @@ void check_trace(const csp::DistributedProgram& p, const TileProgram& inputs) {
     lb.run(p, inputs);
     TileProgram trace = csp::distributed_l0(p, inputs, lb.executed());
     CHECK(trace.ops().size() > 0);
+    // Every slot L-B filled, in the order it filled them, is a slot the trace opens with the same tile: placement is
+    // behavior, so the trace records L-B's addresses (CodeRabbit on #784).
+    std::vector<std::string> want, got;
+    for (const std::size_t i : lb.executed()) {
+        const csp::MeshAction& a = p.actions[i];
+        const auto at = [](const csp::SlotRef& r) {
+            return (r.pool == csp::SlotRef::Pool::L3 ? "l3[" : "l2[") + std::to_string(r.node) + "]:" + std::to_string(r.slot);
+        };
+        if (a.to && !(a.kind == csp::MeshAction::Kind::Call && a.accumulate)) want.push_back(a.written().to_string() + "@" + at(*a.to));
+        if (a.to2) want.push_back(a.tile2->to_string() + "@" + at(*a.to2));
+    }
+    for (const TileOp& op : trace.ops()) {
+        if (op.kind == TileOpKind::L3Load || op.kind == TileOpKind::L3Writeback)
+            got.push_back(op.outputs[0].to_string() + "@l3[" + std::to_string(op.l3.l3_tile) + "]:" + std::to_string(op.l3.slot));
+        if (op.kind == TileOpKind::L2Stage)
+            got.push_back(op.outputs[0].to_string() + "@l2[" + std::to_string(op.l2.cf) + "]:" + std::to_string(op.l2.slot));
+    }
+    CHECK(got == want);
     TileProgramReference ref;
     REQUIRE_NOTHROW(ref.run(trace));
     INFO(csp::compare_values(trace, lb.result()));
@@ -220,10 +238,15 @@ TEST_CASE("M3a: the replay holds a tile once per L3 module and per L2, so a mesh
 
 namespace {
 
-// Run a csp 2 program at L-B, then take its trace: the trace's refusal, if any.
+// Run a csp 2 program at L-B, then take its trace: the trace's refusal, if any. An int32 vector named R holds a valid
+// pivot (each entry its own row: no swaps), which L-B checks when a laswp reads it.
 std::string trace_refusal(const std::string& text) {
     const csp::DistributedProgram p = csp::lang::parse_distributed(text);
-    const TileProgram in = csp::distributed_inputs(p, 3);
+    TileProgram in = csp::distributed_inputs(p, 3);
+    if (in.has_operand("R")) {
+        TensorOperand& r = in.operand("R");
+        for (Dim i = 0; i < r.rows; ++i) r.set_value(i, 0, static_cast<double>(i % r.tile_rows));
+    }
     csp::DistributedBehavioral lb;
     lb.run(p, in);
     try {
@@ -238,8 +261,9 @@ std::string trace_refusal(const std::string& text) {
 
 TEST_CASE("M3a: a copy read after its tile was recomputed is refused: L0 holds one value per tile",
           "[program][csp][l0][m3a]") {
-    // C is loaded once and fed twice: as the init of C's own gemm, and as the init of D's. L-B starts D from C's
-    // loaded value; L0's replay would read C's buffer, recomputed by then (CodeRabbit, local review of M3a).
+    // C is loaded once and fed twice, through one L2 slot: as the init of C's own gemm, then, once that gemm has freed
+    // the slot, as the init of D's. L-B starts D from C's loaded value; L0's replay would read C's buffer,
+    // recomputed by then (CodeRabbit, local review of M3a).
     const std::string twice = R"(csp 2
 program twov machine mesh(1x1) {
   tensor A[16,16] fp32 tile 16x16 in;
@@ -250,7 +274,7 @@ program twov machine mesh(1x1) {
   channel ld : dma[0, 0] -> l3[0] slots 0, 1, 2;
   channel fa : bm.a[0] -> l2[0] slots 0;
   channel fb : bm.b[0] -> l2[0] slots 1;
-  channel fx : bm.x[0] -> l2[0] slots 2, 4;
+  channel fx : bm.x[0] -> l2[0] slots 2;
   channel cc : cf[0] -> l2[0] slots 3, 5;
   channel dc : bm.c[0] -> l3[0] slots 3, 4;
   channel st : bm.N[0] -> dma[0, 0] credits 2;
@@ -259,12 +283,12 @@ program twov machine mesh(1x1) {
     load B[0,0] to l3[0]:0 reads 2 via ld;
     load A[0,0] to l3[0]:1 reads 2 via ld;
     load C[0,0] to l3[0]:2 reads 2 via ld;
-    store C[0,0] via st;
     store D[0,0] via st;
+    store C[0,0] via st;
   }
   process bm.x[0] {
     feed C[0,0] from l3[0]:2 to l2[0]:2 reads 1 via fx;
-    feed C[0,0] from l3[0]:2 to l2[0]:4 reads 1 via fx;
+    feed C[0,0] from l3[0]:2 to l2[0]:2 reads 1 via fx;
   }
   process bm.a[0] {
     feed A[0,0] from l3[0]:1 to l2[0]:0 reads 1 via fa;
@@ -276,15 +300,15 @@ program twov machine mesh(1x1) {
   }
   process cf[0] {
     call gemm(A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) init C[0,0] at l2[0]:2 to C[0,0] at l2[0]:3 reads 1 via cc;
-    call gemm(A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) init C[0,0] at l2[0]:4 to D[0,0] at l2[0]:5 reads 1 via cc;
+    call gemm(A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) init C[0,0] at l2[0]:2 to D[0,0] at l2[0]:5 reads 1 via cc;
   }
   process bm.c[0] {
-    drain C[0,0] from l2[0]:3 to l3[0]:3 reads 1 via dc;
     drain D[0,0] from l2[0]:5 to l3[0]:4 reads 1 via dc;
+    drain C[0,0] from l2[0]:3 to l3[0]:3 reads 1 via dc;
   }
   process bm.N[0] {
-    push C[0,0] from l3[0]:3 to dma[0, 0] via st;
     push D[0,0] from l3[0]:4 to dma[0, 0] via st;
+    push C[0,0] from l3[0]:3 to dma[0, 0] via st;
   }
 }
 )";
@@ -423,4 +447,286 @@ program fresh machine mesh(1x1) {
 }
 )";
     CHECK_THAT(trace_refusal(loaded), ContainsSubstring("whose values are not zero"));
+}
+
+TEST_CASE("M3a: a load before the recomputed value is stored is refused: L-B loads DRAM's", "[program][csp][l0][m3a]") {
+    // C is computed, then reloaded from DRAM before its own store: L-B reads DRAM's old C, the replay the new one
+    // (CodeRabbit on #784).
+    CHECK_THAT(trace_refusal(R"(csp 2
+program reload machine mesh(1x1) {
+  tensor A[16,16] fp32 tile 16x16 in;
+  tensor B[16,16] fp32 tile 16x16 in;
+  tensor C[16,16] fp32 tile 16x16 out;
+  tensor D[16,16] fp32 tile 16x16 out;
+
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1, 2;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel fb : bm.b[0] -> l2[0] slots 1;
+  channel cc : cf[0] -> l2[0] slots 2, 3;
+  channel dc : bm.c[0] -> l3[0] slots 3, 4;
+  channel st : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 2 via ld;
+    load B[0,0] to l3[0]:1 reads 2 via ld;
+    store D[0,0] via st;
+    load C[0,0] to l3[0]:2 reads 0 via ld;
+    store C[0,0] via st;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;
+  }
+  process bm.b[0] {
+    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb;
+    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb;
+  }
+  process cf[0] {
+    call gemm(A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc;
+    call gemm(A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) to D[0,0] at l2[0]:3 reads 1 via cc;
+  }
+  process bm.c[0] {
+    drain D[0,0] from l2[0]:3 to l3[0]:3 reads 1 via dc;
+    drain C[0,0] from l2[0]:2 to l3[0]:4 reads 1 via dc;
+  }
+  process bm.N[0] {
+    push D[0,0] from l3[0]:3 to dma[0, 0] via st;
+    push C[0,0] from l3[0]:4 to dma[0, 0] via st;
+  }
+}
+)"), ContainsSubstring("before its recomputed value is stored"));
+}
+
+TEST_CASE("M3a: a computed tile left unstored is refused: L-B's DRAM keeps the old value", "[program][csp][l0][m3a]") {
+    CHECK_THAT(trace_refusal(R"(csp 2
+program unstored machine mesh(1x1) {
+  tensor A[16,16] fp32 tile 16x16 in;
+  tensor B[16,16] fp32 tile 16x16 in;
+  tensor C[16,16] fp32 tile 16x16 out;
+
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel fb : bm.b[0] -> l2[0] slots 1;
+  channel cc : cf[0] -> l2[0] slots 2;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via ld;
+    load B[0,0] to l3[0]:1 reads 1 via ld;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;
+  }
+  process bm.b[0] {
+    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb;
+  }
+  process cf[0] {
+    call gemm(A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) to C[0,0] at l2[0]:2 reads 0 via cc;
+  }
+}
+)"), ContainsSubstring("ends computed but not stored"));
+}
+
+TEST_CASE("M3a: two live copies of a tile in one L3 module are refused by the trace, not the replay",
+          "[program][csp][l0][m3a]") {
+    CHECK_THAT(trace_refusal(R"(csp 2
+program copies machine mesh(1x1) {
+  tensor A[16,16] fp32 tile 16x16 in;
+  tensor B[16,16] fp32 tile 16x16 in;
+  tensor C[16,16] fp32 tile 16x16 out;
+
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1, 2;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel fb : bm.b[0] -> l2[0] slots 1;
+  channel cc : cf[0] -> l2[0] slots 2;
+  channel dc : bm.c[0] -> l3[0] slots 3;
+  channel st : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 0 via ld;
+    load A[0,0] to l3[0]:2 reads 0 via ld;
+    load B[0,0] to l3[0]:1 reads 1 via ld;
+    store C[0,0] via st;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;
+  }
+  process bm.b[0] {
+    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb;
+  }
+  process cf[0] {
+    call gemm(A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc;
+  }
+  process bm.c[0] {
+    drain C[0,0] from l2[0]:2 to l3[0]:3 reads 1 via dc;
+  }
+  process bm.N[0] {
+    push C[0,0] from l3[0]:3 to dma[0, 0] via st;
+  }
+}
+)"), ContainsSubstring("two live copies of A[0,0]"));
+}
+
+TEST_CASE("M3a: laswp takes its getrf's swaps by provenance and row block", "[program][csp][l0][m3a]") {
+    const auto lu = [](const std::string& lw_pivot, const std::string& target) {
+        return std::string(R"(csp 2
+program piv machine mesh(1x1) {
+  tensor A[32,32] fp32 tile 16x16 inout;
+  vector P[32] int32 tile 16 temp;
+  vector R[32] int32 tile 16 in;
+
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1, 2;
+  channel fa : bm.a[0] -> l2[0] slots 0, 1, 2;
+  channel cc : cf[0] -> l2[0] slots 4, 5, 6;
+  channel dc : bm.c[0] -> l3[0] slots 4, 5;
+  channel st : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load A[1,1] to l3[0]:0 reads 1 via ld;
+    load )") + target + R"( to l3[0]:1 reads 1 via ld;
+    load R[0,0] to l3[0]:2 reads 1 via ld;
+    store A[1,1] via st;
+    store )" + target + R"( via st;
+  }
+  process bm.a[0] {
+    feed A[1,1] from l3[0]:0 to l2[0]:0 reads 1 via fa;
+    feed )" + target + R"( from l3[0]:1 to l2[0]:1 reads 1 via fa;
+    feed R[0,0] from l3[0]:2 to l2[0]:2 reads 0 via fa;
+  }
+  process cf[0] {
+    call getrf(A[1,1] at l2[0]:0) to A[1,1] at l2[0]:4 reads 1, P[1,0] at l2[0]:5 reads 0 via cc;
+    call laswp()" + lw_pivot + R"(, )" + target + R"( at l2[0]:1) to )" + target + R"( at l2[0]:6 reads 1 via cc;
+  }
+  process bm.c[0] {
+    drain A[1,1] from l2[0]:4 to l3[0]:4 reads 1 via dc;
+    drain )" + target + R"( from l2[0]:6 to l3[0]:5 reads 1 via dc;
+  }
+  process bm.N[0] {
+    push A[1,1] from l3[0]:4 to dma[0, 0] via st;
+    push )" + target + R"( from l3[0]:5 to dma[0, 0] via st;
+  }
+}
+)";
+    };
+    // The swaps of the getrf on A[1,1] apply to A[1,0], its own row block.
+    const csp::DistributedProgram ok = csp::lang::parse_distributed(lu("P[1,0] at l2[0]:5", "A[1,0]"));
+    check_trace(ok, csp::distributed_inputs(ok, 3));
+    // A pivot loaded from DRAM carries no getrf's swaps (CodeRabbit on #784).
+    CHECK_THAT(trace_refusal(lu("R[0,0] at l2[0]:2", "A[1,0]")), ContainsSubstring("which no getrf in this run wrote"));
+    // Its swaps are absolute rows: onto another row block they would land on other rows (CodeRabbit on #784).
+    CHECK_THAT(trace_refusal(lu("P[1,0] at l2[0]:5", "A[0,1]")), ContainsSubstring("in another row block"));
+}
+
+TEST_CASE("M3a: a fresh gemm onto a tile LU has updated is refused", "[program][csp][l0][m3a]") {
+    // gemm_sub writes C in place; a fresh gemm onto C afterwards would add onto it in L0 (CodeRabbit on #784).
+    CHECK_THAT(trace_refusal(R"(csp 2
+program subfresh machine mesh(1x1) {
+  tensor A[16,16] fp32 tile 16x16 in;
+  tensor B[16,16] fp32 tile 16x16 in;
+  tensor C[16,16] fp32 tile 16x16 out;
+
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1, 2;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel fb : bm.b[0] -> l2[0] slots 1;
+  channel fx : bm.x[0] -> l2[0] slots 2;
+  channel cc : cf[0] -> l2[0] slots 3, 4;
+  channel dc : bm.c[0] -> l3[0] slots 3;
+  channel st : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 2 via ld;
+    load B[0,0] to l3[0]:1 reads 2 via ld;
+    load C[0,0] to l3[0]:2 reads 1 via ld;
+    store C[0,0] via st;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;
+  }
+  process bm.b[0] {
+    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb;
+    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb;
+  }
+  process bm.x[0] {
+    feed C[0,0] from l3[0]:2 to l2[0]:2 reads 1 via fx;
+  }
+  process cf[0] {
+    call gemm_sub(C[0,0] at l2[0]:2, A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) to C[0,0] at l2[0]:3 reads 0 via cc;
+    call gemm(A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) to C[0,0] at l2[0]:4 reads 1 via cc;
+  }
+  process bm.c[0] {
+    drain C[0,0] from l2[0]:4 to l3[0]:3 reads 1 via dc;
+  }
+  process bm.N[0] {
+    push C[0,0] from l3[0]:3 to dma[0, 0] via st;
+  }
+}
+)"), ContainsSubstring("which the trace has written"));
+}
+
+TEST_CASE("M3a: an init shaped unlike its result, and not a vector, is refused", "[program][csp][l0][m3a]") {
+    // X[0,1] is X's edge tile, one column wide: L-B, which runs the kernel on the tile alone, takes it as a bias
+    // row; the replay sees X's 17 columns (CodeRabbit on #784).
+    CHECK_THAT(trace_refusal(R"(csp 2
+program rowinit machine mesh(1x1) {
+  tensor A[16,16] fp32 tile 16x16 in;
+  tensor B[16,16] fp32 tile 16x16 in;
+  tensor X[16,17] fp32 tile 16x16 in;
+  tensor C[16,16] fp32 tile 16x16 out;
+
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1, 2;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel fb : bm.b[0] -> l2[0] slots 1;
+  channel fx : bm.x[0] -> l2[0] slots 2;
+  channel cc : cf[0] -> l2[0] slots 3;
+  channel dc : bm.c[0] -> l3[0] slots 3;
+  channel st : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via ld;
+    load B[0,0] to l3[0]:1 reads 1 via ld;
+    load X[0,1] to l3[0]:2 reads 1 via ld;
+    store C[0,0] via st;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;
+  }
+  process bm.b[0] {
+    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb;
+  }
+  process bm.x[0] {
+    feed X[0,1] from l3[0]:2 to l2[0]:2 reads 1 via fx;
+  }
+  process cf[0] {
+    call gemm(A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) init X[0,1] at l2[0]:2 to C[0,0] at l2[0]:3 reads 1 via cc;
+  }
+  process bm.c[0] {
+    drain C[0,0] from l2[0]:3 to l3[0]:3 reads 1 via dc;
+  }
+  process bm.N[0] {
+    push C[0,0] from l3[0]:3 to dma[0, 0] via st;
+  }
+}
+)"), ContainsSubstring("shaped unlike its result"));
+}
+
+TEST_CASE("M3a: the replay keeps one L2 partial of a tile across frames: a merge is checked globally",
+          "[program][csp][l0][m3a]") {
+    // Two compute tiles' partials of one tile would share its operand buffer (CodeRabbit on #784).
+    TileProgram t("frames");
+    TensorOperand a("A", 16, 16, 16, 16), y("Y", 16, 16, 16, 16);
+    t.add_operand(a);
+    t.add_operand(y);
+    const auto merge = [](std::uint32_t cf) {
+        TileOp op;
+        op.kind = TileOpKind::MatMulMerge;
+        op.inputs = {TileCoord{"A", 0, 0}, TileCoord{"A", 0, 0}};
+        op.outputs = {TileCoord{"Y", 0, 0}};
+        op.overwrite = true;
+        op.l2 = L2Address{cf, 0};
+        return op;
+    };
+    t.push(merge(0));
+    t.push(merge(1));
+    TileProgramReference ref;
+    CHECK_THROWS_WITH(ref.run(t), ContainsSubstring("is already in L2"));
 }

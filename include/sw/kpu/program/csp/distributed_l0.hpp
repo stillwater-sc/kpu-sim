@@ -25,12 +25,24 @@
 // ACTIVATION, mxint8 and mxfp8 BLOCK_CONVERT. Addresses carry the node as the L3 module and the compute tile, and
 // bank 0 (banks are untimed, #417).
 //
-// ONE VALUE PER TILE. L0's replay holds one value per tile coordinate (its operand buffers), which each op updates
-// in place; a csp 2 slot holds the copy it was filled with. The two agree while no slot is read after its tile has
-// been recomputed. So each tile has a version, which every op that writes it advances; each slot keeps the version it
-// copied; and a read of a copy whose tile has moved on (an operand, an epilogue's operand at the last merge, a store)
-// is refused, naming both. A getrf's pivot tile has no values in L0 (the replay keeps the swaps in its own state), so
-// a store of one is refused too (CodeRabbit, local review of M3a).
+// ONE VALUE PER TILE. L0's replay holds one value per tile coordinate, in operand buffers that are also its DRAM,
+// and each op updates them in place. L-B holds a copy in each slot, and changes DRAM only at a store. The two agree
+// while no read can tell them apart, and the trace refuses, by name, every program where one could (CodeRabbit on
+// M3a's local reviews and on #784):
+//   - VERSIONS. Each tile has a version, which every op that writes it advances. Each slot keeps the version it
+//     copied, and a read of a stale copy is refused. DRAM's version advances only at a store, with the version its
+//     push carried. A load is refused while DRAM's version is behind the tile's (a recomputed tile not yet stored).
+//     So is a program that ends with a computed tile of a non-temp operand unstored (L-B's DRAM keeps the old one).
+//   - ONE COPY A MODULE. Two live copies of one tile in one L3 module, or in one compute tile's L2, are refused.
+//   - PIVOTS. A getrf's pivot tile holds no values in L0: the replay keeps the swaps in its own state, under the
+//     pivot's slot. Each slot that holds a pivot carries its getrf's id, through every copy. laswp takes the swaps
+//     its pivot slot names. It is refused when the swaps would land in another row block, since the replay applies
+//     them by absolute row. A numeric read of a pivot (an operand, a bias, an init) is refused, and so is a store.
+//   - FRESH RESULTS. A fresh gemm starts from zero, and L0's MATMUL_ACCUM adds. So a fresh gemm is refused onto a
+//     tile already written, or whose values are not zero.
+//   - INITS. An init is a one-column operand, broadcast down the rows, or a tile the shape of its result.
+//   - ALIASES. An epilogue operand that is its call's own result is refused: the op that writes the result comes
+//     before it.
 //
 // NOT IN L0 (refused, by name): the calls with no L0 op (P2's box filters, P3's reductions, P7's transpose, `add`),
 // a gather or a scatter, a renaming feed (LU's permuted feed `as`), an LU call whose result names another tile than
@@ -47,8 +59,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <map>
-#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -84,18 +96,19 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
         std::uint32_t reads_left = 0;
         bool held = false;
         std::uint64_t version = 0;              // its tile's version when it was filled
-        bool pivot = false;                     // a getrf's pivot tile, or a copy of one: no values in L0
+        int pivot = -1;                         // a getrf's pivot tile, or a copy of one: that getrf's pivot slot
         std::uint32_t merges_left = 0;          // a result: the accumulating calls still to land
         const MeshAction* opener = nullptr;     // a result: the call that opened it (its epilogue)
         std::vector<TileCoord> epilogue_tiles;  //   and its epilogue's operands, as that call read them
         std::vector<std::uint64_t> epilogue_versions;
     };
     std::map<SlotRef, Live> live;
-    std::set<std::string> computed;             // result tiles a fresh call has written
-    // Each pivot tile's slot in the replay's pivot state: its own, so two factored operands' pivots (P[0], Q[0])
-    // never share one (CodeRabbit, local review of M3a).
-    std::map<std::string, int> pivot_slots;
+    // Each getrf's pivot slot in the replay's pivot state: its own, so two factored operands' pivots (P[0], Q[0])
+    // never share one. With it, the first row of the tile it factored, where its swaps apply.
+    std::vector<Dim> pivot_rows;
     std::map<std::string, std::uint64_t> ver;   // each tile's version: advanced by every op that writes it
+    std::map<std::string, std::uint64_t> dram;  // the version DRAM holds: advanced by a store
+    std::map<std::size_t, std::deque<std::pair<TileCoord, std::uint64_t>>> packets;   // a store buffer's, per channel
     const auto wrote = [&](const TileCoord& y) { ++ver[y.to_string()]; };
     const auto stale = [&](const TileCoord& tile, std::uint64_t v, const std::string& what) {
         if (ver[tile.to_string()] != v)
@@ -125,8 +138,17 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
         for (const SlotRef& s : to_free) release(s);
         to_free.clear();
     };
-    const auto open = [&](const SlotRef& s, const TileCoord& tile, std::uint32_t reads, bool pivot = false) {
+    // A second live copy of a tile in one L3 module or one L2: the replay holds a tile once in each.
+    const auto one_copy = [&](const SlotRef& s, const TileCoord& tile) {
+        for (const auto& [at, l] : live)
+            if (at.pool == s.pool && at.node == s.node && l.tile.to_string() == tile.to_string())
+                throw L0TraceError(who + "two live copies of " + tile.to_string() + " in " +
+                                   (s.pool == SlotRef::Pool::L3 ? "l3[" : "l2[") + std::to_string(s.node) + "] (" +
+                                   at.to_string() + ", " + s.to_string() + "): L0 holds a tile once in each");
+    };
+    const auto open = [&](const SlotRef& s, const TileCoord& tile, std::uint32_t reads, int pivot = -1) {
         if (live.count(s)) throw L0TraceError(who + s.to_string() + " is written while it holds " + live.at(s).tile.to_string());
+        one_copy(s, tile);
         Live l;
         l.tile = tile;
         l.reads_left = reads;
@@ -145,12 +167,20 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
         op.outputs = {tile};
         return op;
     };
-    // The tile a slot holds, for a read of its value: refused if the tile has been recomputed since the copy.
-    const auto tile_at = [&](const SlotRef& s) -> const TileCoord& {
+    // The tile a slot holds, for a read of its value: refused if the tile has been recomputed since the copy, and,
+    // for a numeric read, if it is a pivot.
+    const auto held_at = [&](const SlotRef& s) -> const Live& {
         const auto it = live.find(s);
         if (it == live.end()) throw L0TraceError(who + s.to_string() + " holds no tile");
         stale(it->second.tile, it->second.version, s.to_string());
-        return it->second.tile;
+        return it->second;
+    };
+    const auto tile_at = [&](const SlotRef& s) -> const TileCoord& {
+        const Live& l = held_at(s);
+        if (l.pivot >= 0)
+            throw L0TraceError(who + s.to_string() + " holds the pivot tile " + l.tile.to_string() +
+                               ", read as numbers: L0 has no values for a pivot");
+        return l.tile;
     };
     // An epilogue's operands' tiles: the action's args from `first` on, as it reads them. A gemm's are read by the
     // call that opens its result, as L-B reads them, though its stages apply after the last merge: by then their
@@ -197,12 +227,18 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
         if (!a.rows.empty()) throw L0TraceError(who + w + "a gather or a scatter has no L0 op");
         switch (a.kind) {
             case MeshAction::Kind::Load: {
+                // L-B loads what DRAM holds; the replay, the tile's buffer. They agree when the tile's last version
+                // has been stored.
+                if (dram[a.tile.to_string()] != ver[a.tile.to_string()])
+                    throw L0TraceError(who + w + "a load of " + a.tile.to_string() + " before its recomputed value is "
+                                       "stored: L-B loads DRAM's, and L0 holds one value per tile");
                 Live l;
                 l.tile = a.tile;
                 l.reads_left = a.reads;
                 l.held = a.reads == 0;
                 l.version = ver[a.tile.to_string()];
                 if (live.count(*a.to)) throw L0TraceError(who + w + a.to->to_string() + " is loaded while it holds a tile");
+                one_copy(*a.to, a.tile);
                 live[*a.to] = l;
                 TileOp op;
                 op.kind = TileOpKind::L3Load;
@@ -216,11 +252,14 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
             case MeshAction::Kind::Drain: {
                 if (a.permute || a.as) throw L0TraceError(who + w + "a renaming feed (LU's permuted feed) has no L0 op");
                 const SlotRef& from = *a.from;
-                const TileCoord src = tile_at(from);
-                const bool pivot = live.at(from).pivot;
-                if (pivot && !a.to)
+                const TileCoord src = held_at(from).tile;   // a move copies a pivot as it is; only a store reads it
+                const int pivot = live.at(from).pivot;
+                const std::uint64_t carried = live.at(from).version;
+                if (pivot >= 0 && !a.to)
                     throw L0TraceError(who + w + "a store of the pivot tile " + src.to_string() +
                                        ": L0 has no values for it (the replay keeps the swaps in its own state)");
+                if (pivot >= 0 && !a.epilogue.empty())
+                    throw L0TraceError(who + w + "an epilogue on the pivot tile " + src.to_string() + ": L0 has no values for it");
                 if (from.pool == SlotRef::Pool::L3) {
                     TileOp rd;
                     rd.kind = a.to ? TileOpKind::L3Move : TileOpKind::L3Store;   // into L2 or L3; or out to DRAM
@@ -233,10 +272,17 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                 for (const SlotRef& s : a.args) read(s);
                 flush();   // the source frees before the destination opens, as L-B moves a tile
                 if (a.to) t.push(open(*a.to, a.tile, a.reads, pivot));
+                else packets[a.channel].push_back({a.tile, a.epilogue.empty() ? carried : ver[a.tile.to_string()]});
                 break;
             }
-            case MeshAction::Kind::Store:
-                break;   // its push read the slot (L3_STORE); DRAM is the trace's operand buffers
+            case MeshAction::Kind::Store: {
+                // Its push read the slot (L3_STORE). DRAM now holds the version the push carried.
+                auto& q = packets[a.channel];
+                if (q.empty()) throw L0TraceError(who + w + "a store with nothing pushed to it");
+                dram[q.front().first.to_string()] = q.front().second;
+                q.pop_front();
+                break;
+            }
             case MeshAction::Kind::Call: {
                 const bool lu = a.op == "getrf" || a.op == "laswp" || a.op == "trsm_ll" || a.op == "trsm_ur" ||
                                 a.op == "gemm_sub";
@@ -264,13 +310,20 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                 }
                 const TileCoord& y = a.tile;
                 if (a.op == "gemm") {
+                    // Its operands as it reads them, before anything is written: an epilogue operand that is the
+                    // result itself would read the product, not the copy L-B read.
+                    const std::vector<TileCoord> epi = operand_tiles(a, 2 + (a.init ? 1 : 0));
+                    for (const TileCoord& e : epi)
+                        if (e.to_string() == y.to_string())
+                            throw L0TraceError(who + w + "an epilogue operand that is the call's own result, " +
+                                               y.to_string() + ": L0 writes the result before the epilogue reads it");
                     const bool fresh = !a.init;
-                    if (fresh && computed.count(y.to_string()))
-                        throw L0TraceError(who + w + "a second fresh gemm onto " + y.to_string() +
-                                           ": L0's MATMUL_ACCUM adds, and has no op to zero its tile first");
+                    if (fresh && ver[y.to_string()] > 0)
+                        throw L0TraceError(who + w + "a fresh gemm onto " + y.to_string() + ", which the trace has written: "
+                                           "L0's MATMUL_ACCUM adds, and has no op to zero its tile first");
                     // A fresh gemm starts from zero; L0's adds onto the tile's buffer, so the buffer must be zero: a
-                    // tile loaded with values (C, inout) cannot be a fresh result (CodeRabbit, local review of M3a).
-                    if (fresh && !computed.count(y.to_string())) {
+                    // tile loaded with values (C, inout) cannot be a fresh result.
+                    if (fresh) {
                         const TensorOperand& yo = t.operand(y.operand);
                         for (Dim r = yo.row_begin(y.ti); r < yo.row_end(y.ti); ++r)
                             for (Dim c = yo.col_begin(y.tj); c < yo.col_end(y.tj); ++c)
@@ -279,9 +332,22 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                                                        "not zero: L0's MATMUL_ACCUM adds onto them; start it with `init`");
                     }
                     if (a.init) {
+                        // The replay's ACC_INIT (the shared kernel) takes a one-column operand as a bias row, broadcast
+                        // down the result's rows, and otherwise a tile the result's shape. L-B runs the kernel on the
+                        // tile alone, so an edge tile one column wide of a wider operand is a bias row there, and not in
+                        // the replay, which sees the whole operand.
+                        const TileCoord& x = tile_at(a.args.at(2));
+                        const TensorOperand& xb = t.operand(x.operand);
+                        if (xb.cols != 1) {
+                            const TensorOperand& yb = t.operand(y.operand);
+                            if (xb.row_end(x.ti) - xb.row_begin(x.ti) != yb.row_end(y.ti) - yb.row_begin(y.ti) ||
+                                xb.col_end(x.tj) - xb.col_begin(x.tj) != yb.col_end(y.tj) - yb.col_begin(y.tj))
+                                throw L0TraceError(who + w + "an init " + x.to_string() + " shaped unlike its result " +
+                                                   y.to_string() + ": L0's ACC_INIT takes a one-column operand or a tile of its shape");
+                        }
                         TileOp in;
                         in.kind = TileOpKind::AccInit;
-                        in.inputs = {tile_at(a.args.at(2))};
+                        in.inputs = {x};
                         in.outputs = {y};
                         t.push(in);
                         wrote(y);
@@ -292,8 +358,6 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                     mm.outputs = {y};
                     t.push(mm);
                     wrote(y);
-                    computed.insert(y.to_string());
-                    const std::vector<TileCoord> epi = operand_tiles(a, 2 + (a.init ? 1 : 0));
                     for (const SlotRef& s : a.args) read(s);   // every operand, its epilogue's too, as L-B reads them
                     if (a.merges == 0) epilogue(a, y, epi);
                     // L-B reads a call's operands, freeing their slots, before it fills the result's: an init or an
@@ -310,6 +374,7 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                 }
                 // LU: each updates its tile in place, so its result names the tile it reads as `x`.
                 const SlotRef& x = a.op == "getrf" ? a.args.at(0) : a.op == "gemm_sub" ? a.args.at(0) : a.args.at(1);
+                const TensorOperand& yb = t.operand(y.operand);
                 if (tile_at(x).to_string() != y.to_string())
                     throw L0TraceError(who + w + a.op + " writes " + y.to_string() + " from " + tile_at(x).to_string() +
                                        ": a renaming call has no L0 op (an L0 LU op updates its tile in place)");
@@ -318,16 +383,19 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                 if (a.op == "getrf") {
                     op.kind = TileOpKind::LuDiagFactor;
                     if (!a.tile2) throw L0TraceError(who + w + "getrf with no pivot result");
-                    if (pivot_slots.count(a.tile2->to_string()))
-                        throw L0TraceError(who + w + "a second getrf writes the pivot " + a.tile2->to_string());
-                    op.pivot_slot = static_cast<int>(pivot_slots.size());
-                    pivot_slots[a.tile2->to_string()] = op.pivot_slot;
+                    op.pivot_slot = static_cast<int>(pivot_rows.size());
+                    pivot_rows.push_back(yb.row_begin(y.ti));
                 } else if (a.op == "laswp") {
                     op.kind = TileOpKind::PivotApply;
-                    const auto ps = pivot_slots.find(tile_at(a.args.at(0)).to_string());
-                    if (ps == pivot_slots.end())
-                        throw L0TraceError(who + w + "laswp reads " + tile_at(a.args.at(0)).to_string() + ", which no getrf wrote");
-                    op.pivot_slot = ps->second;
+                    // The swaps of the getrf whose pivot this slot holds, by its id (not by name: another copy of P
+                    // loaded from DRAM carries none). They are absolute rows, so they apply to the same row block.
+                    const Live& pv = held_at(a.args.at(0));
+                    if (pv.pivot < 0)
+                        throw L0TraceError(who + w + "laswp reads " + pv.tile.to_string() + ", which no getrf in this run wrote");
+                    if (yb.row_begin(y.ti) != pivot_rows.at(static_cast<std::size_t>(pv.pivot)))
+                        throw L0TraceError(who + w + "laswp applies " + pv.tile.to_string() + "'s swaps to " + y.to_string() +
+                                           ", in another row block: L0 replays swaps by absolute row");
+                    op.pivot_slot = pv.pivot;
                 } else if (a.op == "trsm_ll" || a.op == "trsm_ur") {
                     op.kind = a.op == "trsm_ll" ? TileOpKind::TrsmLowerLeft : TileOpKind::TrsmUpperRight;
                     op.inputs = {tile_at(a.args.at(0))};
@@ -341,10 +409,20 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                 for (const SlotRef& s : a.args) read(s);
                 flush();   // the operands' slots free before the result's opens, as L-B runs a call
                 t.push(open(*a.to, y, a.reads));
-                if (a.to2) t.push(open(*a.to2, *a.tile2, a.reads2, true));
+                if (a.to2) t.push(open(*a.to2, *a.tile2, a.reads2, op.pivot_slot));
                 break;
             }
         }
+    }
+    // The replay's buffers are its DRAM: each computed tile of an operand that is not a temp must have been stored, as
+    // L-B leaves the old value in DRAM otherwise.
+    for (const auto& [tile, v] : ver) {
+        if (v == 0 || dram[tile] == v) continue;
+        const std::string op = tile.substr(0, tile.find('['));
+        const MeshOperand* o = p.operand(op);
+        if (o && o->io != "temp")
+            throw L0TraceError(who + tile + " ends computed but not stored: L-B's DRAM keeps its old value, and L0's "
+                               "buffers are its DRAM");
     }
     // What the program holds to its end (`reads 0`) is released there, so the replay ends with every slot free.
     std::vector<SlotRef> held;
