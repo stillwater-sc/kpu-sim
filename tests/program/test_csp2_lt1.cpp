@@ -18,6 +18,8 @@
 #include <sw/kpu/program/csp/translate_flat.hpp>
 #include <sw/kpu/program/driver/csp_run.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
+#include <sw/kpu/program/record/tile_flow_lod.hpp>
+#include <sw/kpu/program/record/tile_flow_record.hpp>
 
 #include <fstream>
 #include <iostream>
@@ -790,4 +792,360 @@ program sub machine mesh(1x1) {
 )");
     REQUIRE(leg_of(rs, Leg::Compute, "C[0,0]", 0).chain != csp::DistributedTransactional::kNoChain);
     CHECK(leg_of(rs, Leg::Compute, "C[0,0]", 1).chain == csp::DistributedTransactional::kNoChain);
+}
+
+TEST_CASE("M3b: a csp 2 run's tile-flow record names getrf's pivot as written by its op", "[program][csp][lt1][m3b]") {
+    // The pivot is getrf's second result: its op writes it, as it writes the factored tile (local review of M3b-2).
+    csp::gen::Options o;
+    o.algo = "lu";
+    o.size = 32;
+    o.tile = 16;
+    o.l3 = 128;
+    const std::string flat = csp::gen::generate(o);
+    const csp::DistributedProgram p = csp::translate_flat(csp::lang::parse(flat));
+    const TileProgram in = inputs_for(p, flat);
+    csp::DistributedBehavioral lb;
+    lb.run(p, in);
+    const platform::DeploymentSpec spec = platform::read_spec_file("tests/program/deploy/kpu_dmm_1x1.json");
+    csp::DistributedTransactional lt(spec.device_view(0));
+    lt.run(p, in, lb.executed());
+    const record::TileFlowRecord rec = record::build_csp2_record(p, lt, in, spec, 0);
+    std::size_t getrfs = 0;
+    for (std::size_t i = 0; i < p.actions.size(); ++i) {
+        const csp::MeshAction& a = p.actions[i];
+        if (a.kind != csp::MeshAction::Kind::Call || a.op != "getrf") continue;
+        ++getrfs;
+        const record::Op& op = rec.ops.at(i);
+        bool pivot_written = false;
+        for (std::size_t k = 0; k < op.tiles.size(); ++k) {
+            const record::Tile& t = rec.tiles.at(op.tiles[k]);
+            if (t.operand == a.tile2->operand && t.ti == a.tile2->ti && t.tj == a.tile2->tj) pivot_written = op.written[k] == 1;
+        }
+        CHECK(pivot_written);
+    }
+    CHECK(getrfs > 0);
+}
+
+namespace {
+
+record::TileFlowRecord lt1_record(const csp::DistributedProgram& p, const TileProgram& in, const std::string& deck_file) {
+    csp::DistributedBehavioral lb;
+    lb.run(p, in);
+    const platform::DeploymentSpec spec = platform::read_spec_file("tests/program/deploy/" + deck_file);
+    csp::DistributedTransactional lt(spec.device_view(0));
+    lt.run(p, in, lb.executed());
+    return record::build_csp2_record(p, lt, in, spec, 0);
+}
+
+// Does op `op` name `t`, and does it write it?
+std::optional<bool> op_names(const record::TileFlowRecord& rec, std::size_t op, const TileCoord& t) {
+    const record::Op& o = rec.ops.at(op);
+    for (std::size_t k = 0; k < o.tiles.size(); ++k) {
+        const record::Tile& x = rec.tiles.at(o.tiles[k]);
+        if (x.operand == t.operand && x.ti == t.ti && x.tj == t.tj) return o.written[k] == 1;
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+TEST_CASE("M3b: a laswp's op names the pivot it reads", "[program][csp][lt1][m3b]") {
+    // No leg moves the pivot (the panel unit's swaps), so the record names it for the op (local review of M3b-2).
+    csp::gen::Options o;
+    o.algo = "lu";
+    o.size = 32;
+    o.tile = 16;
+    o.l3 = 128;
+    const std::string flat = csp::gen::generate(o);
+    const csp::DistributedProgram p = csp::translate_flat(csp::lang::parse(flat));
+    const record::TileFlowRecord rec = lt1_record(p, inputs_for(p, flat), "kpu_dmm_1x1.json");
+    std::size_t laswps = 0;
+    for (std::size_t i = 0; i < p.actions.size(); ++i)
+        if (p.actions[i].kind == csp::MeshAction::Kind::Call && p.actions[i].op == "laswp") {
+            ++laswps;
+            const auto named = op_names(rec, i, *p.actions[i].arg_tile(0));
+            REQUIRE(named.has_value());
+            CHECK_FALSE(*named);   // read, not written
+        }
+    CHECK(laswps > 0);
+}
+
+TEST_CASE("M3b: a permuted feed's transit carries the tile it lands, and its op reads the source",
+          "[program][csp][lt1][m3b]") {
+    // The bound LU's permuted feeds land their tile under a new name (`as`), which the L2 hold names (local review).
+    std::ifstream f("tests/program/csp/distributed/lu_2x2_64_cyclic.dcsp");
+    REQUIRE(f.good());
+    std::stringstream ss;
+    ss << f.rdbuf();
+    const csp::DistributedProgram p = csp::lang::parse_distributed(ss.str());
+    const record::TileFlowRecord rec = lt1_record(p, csp::distributed_inputs(p, 3), "kpu_dmm_2x2.json");
+    std::size_t permuted = 0;
+    for (const record::Transit& tr : rec.transits) {
+        const csp::MeshAction& a = p.actions.at(tr.op);
+        if (a.kind != csp::MeshAction::Kind::Feed || !a.as) continue;
+        ++permuted;
+        const record::Tile& x = rec.tiles.at(tr.tile);
+        CHECK((x.operand == a.as->operand && x.ti == a.as->ti && x.tj == a.as->tj));
+        CHECK(op_names(rec, tr.op, *a.as) == std::optional<bool>(true));
+        CHECK(op_names(rec, tr.op, a.tile) == std::optional<bool>(false));
+        CHECK(op_names(rec, tr.op, *a.permute) == std::optional<bool>(false));   // its pivot, read (CodeRabbit on #787)
+    }
+    CHECK(permuted > 0);
+}
+
+TEST_CASE("M3b: an older record's one pooled L2 draws every compute tile's copies", "[program][csp][lt1][m3b]") {
+    // Version 6: one L2 station, a copy on compute tile 1. Only a csp 2 record (version 7) draws L2 per node (local
+    // review of M3b-2).
+    record::TileFlowRecord rec;
+    rec.op_space = "csp-actions";
+    rec.phases = true;
+    rec.l3_banks = 1;
+    rec.l2_slots = 2;
+    rec.makespan = 8;
+    rec.stations = {{"d/dram", "dram", 0, false, true}, {"d/l3[*]", "l3", 4, true, true}, {"d/l2[*]", "l2", 2, true, true},
+                    {"d/l1[*]", "l1", 0, true, false}, {"d/cf[0]", "cf", 1, false, true}, {"d/cf[1]", "cf", 1, false, true}};
+    rec.tiles = {{"A", 0, 0}};
+    rec.l2_residency.push_back({0, 1, 0, 0, 8, 1, 0, 0, 0});
+    const record::Lod lod = record::build_lod(rec);
+    const auto occ = [&](const std::string& name) {
+        for (std::size_t r = 0; r < lod.rows.size(); ++r)
+            if (lod.rows[r].name == name) return lod.levels.back().occ.at(r);
+        FAIL("no row " << name);
+        return 0.0;
+    };
+    CHECK(occ("d/l2[*]") > 0.0);
+    CHECK(occ("d/l2[*]/slot[0]") > 0.0);
+}
+
+TEST_CASE("M3b: an op names every operand it reads: an epilogue's, and a pivot whose slot the program left unnamed",
+          "[program][csp][lt1][m3b]") {
+    // A call's epilogue operands and a laswp's pivot produce no leg of their own (CodeRabbit on #787).
+    SECTION("an epilogue's operand") {
+        csp::gen::Options o;
+        o.algo = "linear";
+        o.size = 32;
+        o.tile = 16;
+        o.l3 = 128;
+        o.place = "combiner";
+        const std::string flat = csp::gen::generate(o);
+        const csp::DistributedProgram p = csp::translate_flat(csp::lang::parse(flat));
+        const record::TileFlowRecord rec = lt1_record(p, inputs_for(p, flat), "kpu_dmm_1x1.json");
+        std::size_t checked = 0;
+        for (std::size_t i = 0; i < p.actions.size(); ++i) {
+            const csp::MeshAction& a = p.actions[i];
+            if (a.kind != csp::MeshAction::Kind::Call || a.epilogue.empty()) continue;
+            for (std::size_t k = 2 + (a.init ? 1 : 0); k < a.args.size(); ++k) {
+                REQUIRE(a.arg_tile(k));
+                CHECK(op_names(rec, i, *a.arg_tile(k)).has_value());
+                ++checked;
+            }
+        }
+        CHECK(checked > 0);
+    }
+    SECTION("a pivot in an unnamed slot, named from the slot's hold") {
+        const csp::DistributedProgram p = csp::lang::parse_distributed(R"(csp 2
+program piv machine mesh(1x1) {
+  tensor A[32,32] fp32 tile 16x16 inout;
+  vector P[32] int32 tile 16 temp;
+
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fa : bm.a[0] -> l2[0] slots 0, 1;
+  channel cc : cf[0] -> l2[0] slots 4, 5, 6;
+  channel dc : bm.c[0] -> l3[0] slots 4, 5;
+  channel st : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load A[1,1] to l3[0]:0 reads 1 via ld;
+    load A[1,0] to l3[0]:1 reads 1 via ld;
+    store A[1,1] via st;
+    store A[1,0] via st;
+  }
+  process bm.a[0] {
+    feed A[1,1] from l3[0]:0 to l2[0]:0 reads 1 via fa;
+    feed A[1,0] from l3[0]:1 to l2[0]:1 reads 1 via fa;
+  }
+  process cf[0] {
+    call getrf(A[1,1] at l2[0]:0) to A[1,1] at l2[0]:4 reads 1, P[1,0] at l2[0]:5 reads 1 via cc;
+    call laswp(l2[0]:5, A[1,0] at l2[0]:1) to A[1,0] at l2[0]:6 reads 1 via cc;
+  }
+  process bm.c[0] {
+    drain A[1,1] from l2[0]:4 to l3[0]:4 reads 1 via dc;
+    drain A[1,0] from l2[0]:6 to l3[0]:5 reads 1 via dc;
+  }
+  process bm.N[0] {
+    push A[1,1] from l3[0]:4 to dma[0, 0] via st;
+    push A[1,0] from l3[0]:5 to dma[0, 0] via st;
+  }
+}
+)");
+        const record::TileFlowRecord rec = lt1_record(p, csp::distributed_inputs(p, 3), "kpu_dmm_1x1.json");
+        bool seen = false;
+        for (std::size_t i = 0; i < p.actions.size(); ++i)
+            if (p.actions[i].kind == csp::MeshAction::Kind::Call && p.actions[i].op == "laswp") {
+                REQUIRE(p.actions[i].arg_tile(0) == nullptr);   // the program does not name it
+                CHECK(op_names(rec, i, TileCoord{"P", 1, 0}) == std::optional<bool>(false));
+                seen = true;
+            }
+        CHECK(seen);
+    }
+}
+
+TEST_CASE("M3b: an L2 copy held to the end is recorded as held, fed any number of times", "[program][csp][lt1][m3b]") {
+    // `reads 0`: held to the program's end; tflow_check's TF13 must not take it for a staged copy never fed (CodeRabbit
+    // on #787).
+    const csp::DistributedProgram p = csp::lang::parse_distributed(R"(csp 2
+program held machine mesh(1x1) {
+  tensor A[16,16] fp32 tile 16x16 in;
+  tensor B[16,16] fp32 tile 16x16 in;
+  tensor C[16,16] fp32 tile 16x16 out;
+
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel fb : bm.b[0] -> l2[0] slots 1;
+  channel cc : cf[0] -> l2[0] slots 2;
+  channel dc : bm.c[0] -> l3[0] slots 2;
+  channel st : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via ld;
+    load B[0,0] to l3[0]:1 reads 1 via ld;
+    store C[0,0] via st;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;
+  }
+  process bm.b[0] {
+    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 0 via fb;
+  }
+  process cf[0] {
+    call gemm(A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc;
+  }
+  process bm.c[0] {
+    drain C[0,0] from l2[0]:2 to l3[0]:2 reads 1 via dc;
+  }
+  process bm.N[0] {
+    push C[0,0] from l3[0]:2 to dma[0, 0] via st;
+  }
+}
+)");
+    const record::TileFlowRecord rec = lt1_record(p, csp::distributed_inputs(p, 3), "kpu_dmm_1x1.json");
+    bool seen = false;
+    for (const record::L2Residency& x : rec.l2_residency)
+        if (rec.tiles.at(x.tile).operand == "B") {
+            CHECK(x.copy == record::L2Residency::kHeld);
+            seen = true;
+        }
+    CHECK(seen);
+}
+
+TEST_CASE("M3b: a version-7 node with no L2 slots draws none", "[program][csp][lt1][m3b]") {
+    // Node 0 has no L2 channels, node 1 two slots: node 0's station draws no slot rows (local review of M3b-2).
+    record::TileFlowRecord rec;
+    rec.op_space = "csp2-actions";
+    rec.phases = true;
+    rec.l3_banks = 1;
+    rec.l2_slots = 2;
+    rec.makespan = 8;
+    rec.stations = {{"d/dram", "dram", 0, false, true},  {"d/l3[0]", "l3", 1, false, true}, {"d/l2[0]", "l2", 0, false, true},
+                    {"d/cf[0]", "cf", 1, false, true},    {"d/l3[1]", "l3", 1, false, true}, {"d/l2[1]", "l2", 2, false, true},
+                    {"d/cf[1]", "cf", 1, false, true}};
+    rec.tiles = {{"A", 0, 0}};
+    rec.l2_residency.push_back({0, 1, 1, 0, 8, 1, 0, 0, 0});
+    const record::Lod lod = record::build_lod(rec);
+    std::size_t node0 = 0, node1 = 0;
+    for (const auto& row : lod.rows) {
+        if (row.name.rfind("d/l2[0]/slot[", 0) == 0) ++node0;
+        if (row.name.rfind("d/l2[1]/slot[", 0) == 0) ++node1;
+    }
+    CHECK(node0 == 0);
+    CHECK(node1 == 2);
+}
+
+namespace {
+
+// Two gemms, each with an unnamed bias row on one reused L2 slot (l2[0]:2): b[0] for C[0,0], then b[1] for C[0,1]. The
+// second call's operands stream while the slot still holds b[0]; its compute reads b[1].
+const char* kReusedEpilogueSlot = R"(csp 2
+program epi machine mesh(1x1) {
+  tensor A[16,16] fp32 tile 16x16 in;
+  tensor B[16,32] fp32 tile 16x16 in;
+  vector b[32] fp32 tile 16 in;
+  tensor C[16,32] fp32 tile 16x16 out;
+
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1, 2, 3, 4;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel fb : bm.b[0] -> l2[0] slots 1, 5;
+  channel fx : bm.x[0] -> l2[0] slots 2;
+  channel cc : cf[0] -> l2[0] slots 3, 4;
+  channel dc : bm.c[0] -> l3[0] slots 5, 6;
+  channel st : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via ld;
+    load B[0,0] to l3[0]:1 reads 1 via ld;
+    load B[0,1] to l3[0]:2 reads 1 via ld;
+    load b[0,0] to l3[0]:3 reads 1 via ld;
+    load b[1,0] to l3[0]:4 reads 1 via ld;
+    store C[0,0] via st;
+    store C[0,1] via st;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 2 via fa;
+  }
+  process bm.b[0] {
+    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb;
+    feed B[0,1] from l3[0]:2 to l2[0]:5 reads 1 via fb;
+  }
+  process bm.x[0] {
+    feed b[0,0] from l3[0]:3 to l2[0]:2 reads 1 via fx;
+    feed b[1,0] from l3[0]:4 to l2[0]:2 reads 1 via fx;
+  }
+  process cf[0] {
+    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:3 reads 1 via cc then add(l2[0]:2);
+    call gemm(l2[0]:0, l2[0]:5) to C[0,1] at l2[0]:4 reads 1 via cc then add(l2[0]:2);
+  }
+  process bm.c[0] {
+    drain C[0,0] from l2[0]:3 to l3[0]:5 reads 1 via dc;
+    drain C[0,1] from l2[0]:4 to l3[0]:6 reads 1 via dc;
+  }
+  process bm.N[0] {
+    push C[0,0] from l3[0]:5 to dma[0, 0] via st;
+    push C[0,1] from l3[0]:6 to dma[0, 0] via st;
+  }
+}
+)";
+
+}  // namespace
+
+TEST_CASE("M3b: a slot's tile at a cycle: holds are half-open, so the next residency owns the boundary",
+          "[program][csp][lt1][m3b]") {
+    // b[0]'s hold of l2[0]:2 ends on the cycle b[1]'s starts (CodeRabbit on #787).
+    const csp::DistributedProgram p = csp::lang::parse_distributed(kReusedEpilogueSlot);
+    const TileProgram in = csp::distributed_inputs(p, 3);
+    csp::DistributedBehavioral lb;
+    lb.run(p, in);
+    csp::DistributedTransactional lt(descriptor(deck("kpu_dmm_1x1.json")));
+    lt.run(p, in, lb.executed());
+    const csp::SlotRef slot{csp::SlotRef::Pool::L2, 0, 2};
+    std::vector<csp::DistributedTransactional::Hold> h;
+    for (const auto& x : lt.holds())
+        if (x.slot == slot) h.push_back(x);
+    REQUIRE(h.size() == 2);
+    std::sort(h.begin(), h.end(), [](const auto& a, const auto& b) { return a.t0 < b.t0; });
+    REQUIRE(h[0].t1 == h[1].t0);   // the boundary they share
+    CHECK(lt.tile_in(slot, h[1].t0)->to_string() == h[1].tile.to_string());
+    CHECK(lt.tile_in(slot, h[0].t0)->to_string() == h[0].tile.to_string());
+}
+
+TEST_CASE("M3b: a call's unnamed operands are the tiles its slots hold when it computes", "[program][csp][lt1][m3b]") {
+    // The second gemm's bias row is b[1], though its operands stream while l2[0]:2 still holds b[0] (CodeRabbit on
+    // #787).
+    const csp::DistributedProgram p = csp::lang::parse_distributed(kReusedEpilogueSlot);
+    const record::TileFlowRecord rec = lt1_record(p, csp::distributed_inputs(p, 3), "kpu_dmm_1x1.json");
+    std::size_t second = p.actions.size();
+    for (std::size_t i = 0; i < p.actions.size(); ++i)
+        if (p.actions[i].kind == csp::MeshAction::Kind::Call && p.actions[i].tile.to_string() == "C[0,1]") second = i;
+    REQUIRE(second < p.actions.size());
+    CHECK(op_names(rec, second, TileCoord{"b", 1, 0}).has_value());
+    CHECK_FALSE(op_names(rec, second, TileCoord{"b", 0, 0}).has_value());
 }

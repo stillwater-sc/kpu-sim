@@ -330,6 +330,183 @@ class TflowCheckSelfTest(unittest.TestCase):
         self.assertEqual(code, 2)
 
 
+class TflowCheckV7SelfTest(unittest.TestCase):
+    """Version 7 (a csp 2 program's record, its stations per node; the one-format migration's M3b): every per-station
+    rule must FAIL on a bundle that breaks it. Run on a version-7 bundle, by its class name."""
+
+    def setUp(self):
+        self.b = Bundle(BUNDLE)
+        self.addCleanup(self.b.close)   # runs when setUp skips, as tearDown would not (local review of M3b-2)
+        if self.b.manifest.get("version") != 7:
+            self.skipTest("a version-7 bundle's rules")
+
+    assertFails = TflowCheckSelfTest.assertFails
+
+    def l3_stations(self):
+        return [i for i, s in enumerate(self.b.manifest["stations"]) if s["kind"] == "l3"]
+
+    def test_clean_bundle_passes(self):
+        code, report = run(self.b.dir)
+        self.assertEqual(code, 0, report and report["violations"])
+        for inv in ("TF5", "TF6", "TF12", "TF13", "TF14"):
+            self.assertIn(inv, report["checked"])
+
+    def test_tf5_one_station_holds_a_tile_once(self):
+        self.assertGreater(self.b.manifest["tables"]["residency"]["rows"], 1)
+        for col in ("tile", "station", "l3_tile", "t0", "t1"):
+            self.b.set("residency", col, 1, self.b.get("residency", col, 0))
+        self.assertFails("TF5")
+
+    def test_tf12_module_is_the_node(self):
+        st = self.l3_stations()
+        self.assertGreater(len(st), 1)
+        node = st.index(self.b.get("residency", "station", 0))
+        self.b.set("residency", "l3_tile", 0, (node + 1) % len(st))
+        self.assertFails("TF12")
+
+    def test_tf6_a_move_into_a_node_its_tile_is_not_held_on(self):
+        # A DMA arrival re-aimed at another node's L3, where its tile has no residency then.
+        st = self.l3_stations()
+        res = self.b.manifest["tables"]["residency"]["rows"]
+        for i in range(self.b.manifest["tables"]["transit"]["rows"]):
+            if self.b.get("transit", "hop", i) != 0:
+                continue
+            tile, dst = self.b.get("transit", "tile", i), self.b.get("transit", "dst", i)
+            t0, t1 = self.b.get("transit", "t0", i), self.b.get("transit", "t1", i)
+            for other in st:
+                if other == dst:
+                    continue
+                held = any(self.b.get("residency", "tile", r) == tile and self.b.get("residency", "station", r) == other
+                           and self.b.get("residency", "t0", r) <= t0 and t1 <= self.b.get("residency", "t1", r)
+                           for r in range(res))
+                if not held:
+                    self.b.set("transit", "dst", i, other)
+                    self.assertFails("TF6")
+                    return
+        self.fail("no DMA arrival to re-aim")
+
+    def test_tf9_a_fill_fills_its_own_nodes_residency(self):
+        # A residency moved to another node's L3, where nothing delivers its tile: a fill on its own node does not
+        # count there (local review of M3b-2).
+        st = self.l3_stations()
+        self.assertGreater(len(st), 1)
+        res = self.b.manifest["tables"]["residency"]["rows"]
+        for i in range(res):
+            if self.b.get("residency", "flags", i) & 1 or self.b.get("residency", "t1", i) <= self.b.get("residency", "t0", i):
+                continue
+            tile, here = self.b.get("residency", "tile", i), self.b.get("residency", "station", i)
+            held_elsewhere = {self.b.get("residency", "station", r) for r in range(res)
+                              if self.b.get("residency", "tile", r) == tile and r != i}
+            for other in st:
+                if other != here and other not in held_elsewhere:
+                    self.b.set("residency", "station", i, other)
+                    self.b.set("residency", "l3_tile", i, st.index(other))
+                    self.assertFails("TF9")
+                    return
+        self.fail("no residency to move")
+
+    def test_tf9_a_compute_elsewhere_does_not_fill(self):
+        # A computed tile's residency moved to a node where nothing delivers it, with the tile's compute inside the
+        # residency: on csp 2 a computed tile reaches a node's L3 only by a move into it (local review of M3b-2).
+        st = self.l3_stations()
+        ot = self.b.manifest["tables"]["op_tiles"]
+        written = {}
+        for op in range(ot["rows"]):
+            for j in range(self.b.get("op_tiles", "offset", op), self.b.get("op_tiles", "offset", op + 1)):
+                if self.b.get("op_tiles", "written", j):
+                    written.setdefault(self.b.get("op_tiles", "tile", j), set()).add(op)
+        computes = self.b.manifest["tables"]["compute"]["rows"]
+        res = self.b.manifest["tables"]["residency"]["rows"]
+        for i in range(res):
+            tile = self.b.get("residency", "tile", i)
+            ops = written.get(tile, set())
+            c = next((c for c in range(computes) if self.b.get("compute", "op", c) in ops), None)
+            if c is None or self.b.get("residency", "flags", i) & 1:
+                continue
+            here = self.b.get("residency", "station", i)
+            held = {self.b.get("residency", "station", r) for r in range(res) if self.b.get("residency", "tile", r) == tile}
+            other = next((x for x in st if x != here and x not in held), None)
+            if other is None:
+                continue
+            t0 = self.b.get("residency", "t0", i)
+            self.b.set("residency", "station", i, other)
+            self.b.set("residency", "l3_tile", i, st.index(other))
+            self.b.set("compute", "t0", c, t0)
+            self.b.set("compute", "t1", c, max(t0, self.b.get("compute", "t1", c)))
+            self.assertFails("TF9")
+            return
+        self.skipTest("no computed tile's residency to move")
+
+    def test_tf6_an_unrelated_tile_out_of_a_station_is_reported(self):
+        # A transit out of a node's L3 whose action reads a tile held there (a permuted feed's source), re-labelled
+        # with a tile the action neither reads nor writes and the station does not hold: the renamed-feed allowance
+        # covers only the tile the action lands (local review of M3b-2). Needs a record with such a transit.
+        st = self.l3_stations()
+        m = self.b.manifest
+        res, nt = m["tables"]["residency"]["rows"], len(m["tiles"])
+        off = lambda op: (self.b.get("op_tiles", "offset", op), self.b.get("op_tiles", "offset", op + 1))
+        def held(tile, station, t0, t1):
+            return any(self.b.get("residency", "tile", r) == tile and self.b.get("residency", "station", r) == station
+                       and self.b.get("residency", "t0", r) <= t0 and t1 <= self.b.get("residency", "t1", r)
+                       for r in range(res))
+        for i in range(m["tables"]["transit"]["rows"]):
+            src, op = self.b.get("transit", "src", i), self.b.get("transit", "op", i)
+            if src not in st:
+                continue
+            t0, t1 = self.b.get("transit", "t0", i), self.b.get("transit", "t1", i)
+            a, b = off(op)
+            named = {self.b.get("op_tiles", "tile", j) for j in range(a, b)}
+            reads = [self.b.get("op_tiles", "tile", j) for j in range(a, b) if not self.b.get("op_tiles", "written", j)]
+            if not any(held(t, src, t0, t1) for t in reads):
+                continue
+            other = next((x for x in range(nt) if x not in named and not held(x, src, t0, t1)), None)
+            if other is None:
+                continue
+            self.b.set("transit", "tile", i, other)
+            self.assertFails("TF6")
+            return
+        self.skipTest("no transit out of L3 whose action reads a tile held there (a permuted feed)")
+
+    def test_tf6_a_transit_past_the_actions_is_reported(self):
+        # An op index past the record's actions is a TF6 violation, not a crash (local review of M3b-2).
+        self.b.set("transit", "op", 0, 10**6)
+        self.assertFails("TF6")
+
+    def test_tf13_a_held_copy_is_version_7s(self):
+        # copy = 3 (held to the end, fed any number of times) is version 7's: in a version-6 record, an unfed copy is
+        # still a staged copy never fed (local review of M3b-2).
+        rows = self.b.manifest["tables"]["l2_residency"]["rows"]
+        self.assertGreater(rows, 0)
+        self.b.set("l2_residency", "copy", 0, 3)
+        self.b.set("l2_residency", "feeds", 0, 0)
+        self.b.set("l2_residency", "partial", 0, 0)
+        self.b.manifest["version"] = 6
+        self.b.manifest["ops"] = "csp-actions"
+        self.b.save_manifest()
+        code, report = run(self.b.dir)
+        self.assertEqual(code, 1)
+        never_fed = [v for v in report["violations"] if v["invariant"] == "TF13" and "never fed" in json.dumps(v)]
+        self.assertTrue(never_fed, f"violations were {report['violations']}")
+
+    def test_tf13_an_l2_hold_on_an_undeclared_compute_tile(self):
+        l2 = [s for s in self.b.manifest["stations"] if s["kind"] == "l2"]
+        self.assertGreater(self.b.manifest["tables"]["l2_residency"]["rows"], 0)
+        self.b.set("l2_residency", "cf", 0, len(l2))
+        self.b.set("l2_residency", "slot", 0, 0)
+        self.assertFails("TF13")
+
+    def test_tf13_a_compute_tiles_own_slots(self):
+        # Shrink the L2 of the compute tile that holds the highest slot below it.
+        l2r = self.b.manifest["tables"]["l2_residency"]["rows"]
+        self.assertGreater(l2r, 0)
+        i = max(range(l2r), key=lambda k: self.b.get("l2_residency", "slot", k))
+        cf, slot = self.b.get("l2_residency", "cf", i), self.b.get("l2_residency", "slot", i)
+        l2 = [s for s in self.b.manifest["stations"] if s["kind"] == "l2"]
+        l2[cf]["capacity"] = slot
+        self.b.save_manifest()
+        self.assertFails("TF13")
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         print(__doc__)

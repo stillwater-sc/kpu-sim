@@ -221,6 +221,43 @@ class CheckDmmRunDirSelfTest(unittest.TestCase):
                 self.assertNotIn("Traceback", out)
                 self.assertIn("xue/manifest.json", out)
 
+    # The L-T1 record (M3b-2): written when L-T1 can time the program, so optional; when named, a bundle there.
+    def _has_tflow(self):
+        if "tflow" not in self.m.get("artifacts", {}):
+            self.skipTest("this machine run wrote no tflow/")
+
+    def test_the_tflow_bundle_is_optional(self):
+        self.m.get("artifacts", {}).pop("tflow", None)
+        shutil.rmtree(self.d / "tflow", ignore_errors=True)
+        (self.d / "run.json").write_text(json.dumps(self.m))
+        code, out = run(self.d, "--status", "ok")
+        self.assertEqual(code, 0, out)
+
+    def test_a_tflow_named_elsewhere_fails(self):
+        self._has_tflow()
+        self.m["artifacts"]["tflow"] = "elsewhere"
+        (self.d / "run.json").write_text(json.dumps(self.m))
+        code, out = run(self.d)
+        self.assertEqual(code, 1, out)
+        self.assertIn("optionally", out)
+
+    def test_a_malformed_tflow_value_is_reported(self):
+        for bad in ([], {}, 3, None):
+            with self.subTest(tflow=bad):
+                m = json.loads(json.dumps(self.m))
+                m.setdefault("artifacts", {})["tflow"] = bad
+                (self.d / "run.json").write_text(json.dumps(m))
+                code, out = run(self.d)
+                self.assertEqual(code, 1, out)
+                self.assertIn("optionally", out)   # reported as an artifact, not a crash (run() reads stdout)
+
+    def test_a_tflow_without_its_manifest_fails(self):
+        self._has_tflow()
+        (self.d / "tflow" / "manifest.json").unlink()
+        code, out = run(self.d)
+        self.assertEqual(code, 1, out)
+        self.assertIn("tflow has no manifest.json", out)
+
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:

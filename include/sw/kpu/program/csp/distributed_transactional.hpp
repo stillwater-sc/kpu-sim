@@ -52,6 +52,7 @@
 #include <deque>
 #include <limits>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -98,6 +99,16 @@ public:
         std::uint32_t calls = 0;
         bool closed = false;
     };
+    // One residency's hold on its slot, for the record (the tile-flow view's swimlanes): from the leg that took the
+    // slot's credit to its last read; a residency held to the end (`reads 0`) runs to the makespan.
+    struct Hold {
+        TileCoord tile;
+        SlotRef slot;
+        Cycle t0 = 0, t1 = 0;
+        bool held = false;
+        std::uint32_t reads = 0;        // the reads it served: an L2 copy's feeds, its reuse count
+        bool result = false;            // an L2 result's slot (a call's), not an operand's copy
+    };
     struct Summary {
         Cycle makespan = 0;
         std::size_t actions = 0, legs = 0, chains = 0;
@@ -114,12 +125,31 @@ public:
         for (const std::size_t i : executed) step(i);
         for (Chain& c : chains_)
             if (!c.closed) close_chain(c);
+        for (const auto& [s, l] : live_) close_hold(s, l, true);   // held to the end (`reads 0`)
         sum_.chains = chains_.size();
         return sum_;
     }
 
     const std::vector<Record>& records() const { return records_; }
     const std::vector<Chain>& chains() const { return chains_; }
+    const std::vector<Hold>& holds() const { return holds_; }
+    // The tile slot `s` held at cycle t: holds are half-open, [t0, t1), since a slot's next residency may start on
+    // the cycle its last read ends; a zero-length hold is its own instant (CodeRabbit on #787).
+    std::optional<TileCoord> tile_in(const SlotRef& s, Cycle t) const {
+        for (const Hold& h : holds_)
+            if (h.slot == s && h.t0 <= t && (t < h.t1 || (h.t0 == h.t1 && t == h.t0))) return h.tile;
+        return std::nullopt;
+    }
+    // The tile a reader of slot `s` over [start, finish] read: the hold that covers it, its last read the reader's own
+    // at the latest. A zero-length reader at a boundary its read closes (start == finish == the hold's end) covers the
+    // hold it closes and, when the next starts there too, that one: the later, which owns the boundary, is the one.
+    std::optional<TileCoord> tile_read(const SlotRef& s, Cycle start, Cycle finish) const {
+        const Hold* best = nullptr;
+        for (const Hold& h : holds_)
+            if (h.slot == s && h.t0 <= start && finish <= h.t1 && (!best || h.t0 > best->t0)) best = &h;
+        if (best) return best->tile;
+        return tile_in(s, start);
+    }
 
 private:
     characterize::DeviceDescriptor dev_;
@@ -127,6 +157,7 @@ private:
     const TileProgram* shapes_ = nullptr;
     std::vector<Record> records_;
     std::vector<Chain> chains_;
+    std::vector<Hold> holds_;
     Summary sum_;
 
     struct Slot {
@@ -138,6 +169,9 @@ private:
         std::uint32_t chain = kNoChain; // a result: its chain
         std::uint32_t merges_left = 0;
         Cycle result_done = 0;          // a result: its last call's finish (a chain: out1 is the chain's)
+        Cycle taken = 0;                // when its slot's credit was taken: the filling leg's start
+        std::uint32_t reads_served = 0;
+        bool result = false;
     };
     std::map<SlotRef, Slot> live_;
     std::map<SlotRef, Cycle> free_;     // a slot's credit returns: the last read of its previous residency
@@ -165,6 +199,7 @@ private:
     void reset() {
         records_.clear();
         chains_.clear();
+        holds_.clear();
         sum_ = Summary{};
         live_.clear();
         free_.clear();
@@ -247,19 +282,33 @@ private:
         auto it = live_.find(s);
         if (it == live_.end()) throw std::logic_error("L-T1: a read of " + s.to_string() + ", which holds no tile");
         it->second.last_read = std::max(it->second.last_read, t);
+        ++it->second.reads_served;
         if (it->second.held) return;
         if (--it->second.reads_left == 0) {
             free_[s] = it->second.last_read;
+            close_hold(s, it->second, false);
             live_.erase(it);
         }
     }
-    Slot& fill(const SlotRef& s, const TileCoord& tile, std::uint32_t reads, Cycle ready) {
+    Slot& fill(const SlotRef& s, const TileCoord& tile, std::uint32_t reads, Cycle ready, Cycle taken) {
         Slot l;
         l.tile = tile;
         l.reads_left = reads;
         l.held = reads == 0;
         l.ready = ready;
+        l.taken = taken;
         return live_[s] = l;
+    }
+    void close_hold(const SlotRef& s, const Slot& l, bool held) {
+        Hold h;
+        h.tile = l.tile;
+        h.slot = s;
+        h.t0 = l.taken;
+        h.t1 = held ? sum_.makespan : std::max(l.last_read, l.ready);
+        h.held = held;
+        h.reads = l.reads_served;
+        h.result = l.result;
+        holds_.push_back(h);
     }
     const Slot& slot(const SlotRef& s) const {
         const auto it = live_.find(s);
@@ -327,7 +376,7 @@ private:
                     : std::max(dram_.any_write[a.rows], dram_.any_write[a.index]));   // its index, read from DRAM too
                 Record& r = on_process(i, Leg::Load, proc, a.tile, ready, transfer(dev_.dma_bytes_per_cycle, tile_bytes(a.tile)));
                 r.slot = *a.to;
-                fill(*a.to, a.tile, a.reads, r.finish);
+                fill(*a.to, a.tile, a.reads, r.finish, r.start);
                 const Cycle f = r.finish;
                 if (a.rows.empty()) dram_.tile_read[t] = std::max(dram_.tile_read[t], f);
                 else dram_.idx_read[a.rows] = std::max(dram_.idx_read[a.rows], f);
@@ -384,11 +433,11 @@ private:
                                        : transfer(dev_.bm_bytes_per_cycle, bytes);
                 Record& r = on_process(i, leg, proc, a.tile, ready, cost);
                 r.slot = *a.to;
-                const Cycle f = r.finish;
+                const Cycle f = r.finish, taken = r.start;
                 read(from, f);
                 for (const SlotRef& s : a.args) read(s, f);
                 if (a.permute_from) read(*a.permute_from, f);
-                fill(*a.to, a.written(), a.reads, f);
+                fill(*a.to, a.written(), a.reads, f, taken);
                 return;
             }
             case MeshAction::Kind::Store: {
@@ -459,7 +508,7 @@ private:
             Streamer& s = streamer(node);
             if (s.chain != kNoChain && !chains_[s.chain].closed) close_chain(chains_[s.chain]);
         }
-        Cycle f = 0;
+        Cycle f = 0, taken = 0;
         if (c == kNoChain) {
             // A merge timed as one leg reads its partial: after the update before it, and, when its chain was closed
             // by another taking the array, after the chain's results left it (CodeRabbit, local review of M3b-1).
@@ -471,6 +520,7 @@ private:
             Record& r = on_process(i, Leg::Compute, proc, y, ready, quantize_cycles(w.macs / std::max(1.0, dev_.fabric_macs_per_cycle), w.macs > 0.0));
             if (!a.accumulate) r.slot = *a.to;
             f = r.finish;
+            taken = r.start;
         } else {
             Chain& ch = chains_[c];
             if (a.accumulate) ready = std::max(ready, slot(*a.to).result_done);   // the chain's previous call
@@ -484,14 +534,16 @@ private:
             ch.in1 = r.finish;
             if (!a.accumulate) r.slot = *a.to;
             f = r.finish;
+            taken = r.start;
         }
         for (const SlotRef& s : a.args) read(s, f);
         if (!a.accumulate) {
-            Slot& res = fill(*a.to, y, a.reads, 0);
+            Slot& res = fill(*a.to, y, a.reads, 0, taken);
+            res.result = true;
             res.chain = c;
             res.merges_left = a.merges;
             res.result_done = f;
-            if (a.to2) fill(*a.to2, *a.tile2, a.reads2, f).ready = f;
+            if (a.to2) fill(*a.to2, *a.tile2, a.reads2, f, taken).result = true;
         } else {
             Slot& res = live_.at(*a.to);
             res.result_done = f;

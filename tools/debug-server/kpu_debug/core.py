@@ -33,8 +33,10 @@ VIEWERS = {
     # ../common/ still resolves to /view/common/.
     "dram-timing": {"dir": REPO / "tools" / "visualization" / "dram", "page": "timing.html",
                     "title": "DRAM timing diagram", "reads": "mflow", "param": "bundle"},
+    # The tile-flow view (L-T1's tile moves): a .tflow bundle, as a csp 2 run's directory holds it (tflow/; the
+    # one-format migration's M3b), or one picked by hand.
     "tileflow": {"dir": REPO / "tools" / "visualization" / "tileflow", "page": "index.html",
-                 "title": "Tile-flow viewer", "reads": None, "param": None},
+                 "title": "Tile-flow viewer", "reads": "tflow", "param": "bundle"},
     "occupancy": {"dir": REPO / "tools" / "visualization" / "occupancy", "page": "index.html",
                   "title": "Occupancy viewer", "reads": None, "param": None},
     "floorplan": {"dir": REPO / "tools" / "visualization" / "floorplan", "page": "index.html",
@@ -214,6 +216,8 @@ def _run(root, d, m, version):
         kind = {"mflow": "mflow", "perfetto": "trace", "counters": "counters", "summary": "summary"}.get(name, name)
         if p.is_dir() and _bundle_format(p) == "kpu-dflow":
             kind = _dflow_kind(p)   # its version decides which viewer reads it
+        elif p.is_dir() and _bundle_format(p) == "kpu-tflow":
+            kind = "tflow"          # the tile-flow view's, whatever its run calls it
         arts.append(_artifact(root, p, kind, name))
     rid = _rel(root, d)
     # A machine run (its structure record and XUE series, kpu_debug/machine.py) opens in the Machine

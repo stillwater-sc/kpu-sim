@@ -216,8 +216,8 @@ TEST_CASE("the .tflow bundle round-trips, and the same run writes the same bytes
         if (!says_ops) m.replace(m.find("\"ops\": "), 7, "\"opz\": ");
         std::ofstream(a + "/manifest.json", std::ios::binary) << m;
     };
-    with_version("7");
-    CHECK_THROWS_WITH(read_tflow(a), ContainsSubstring("version 7"));
+    with_version("8");   // version 7 is a csp 2 program's record (M3b-2); the next is not one this build reads
+    CHECK_THROWS_WITH(read_tflow(a), ContainsSubstring("version 8"));
     // Version 6 must say its L2 slots.
     {
         std::string m = original;

@@ -211,6 +211,183 @@ TileFlowRecord build_csp_record(const csp::lang::Program& ast, const driver::Csp
 }
 
 // ============================================================================
+// A csp 2 program's run at L-T1 (version 7)
+// ============================================================================
+TileFlowRecord build_csp2_record(const csp::DistributedProgram& p, const csp::DistributedTransactional& lt,
+                                 const TileProgram& operands, const platform::DeploymentSpec& spec, Dim device) {
+    using Leg = csp::DistributedTransactional::Leg;
+    if (device >= spec.device_count())
+        throw RecordError("record: device " + std::to_string(device) + " of " + std::to_string(spec.device_count()));
+    const platform::DeviceSpecification& d = spec.device(device);
+    const auto dev = spec.device_view(device);
+    TileFlowRecord rec;
+    rec.op_space = "csp2-actions";
+    rec.level = "L-T1";
+    rec.device = d.name;
+    rec.device_label = dev.label();
+    rec.deployment_digest = platform::deployment_digest(spec);
+    for (const auto& r : lt.records()) rec.makespan = std::max(rec.makespan, r.finish);
+    for (const auto& c : lt.chains()) rec.makespan = std::max(rec.makespan, c.out1);
+    if (rec.makespan > kMaxExactCycle)
+        throw RecordError("record: makespan " + std::to_string(rec.makespan) +
+                          " exceeds 2^53 cycles, which the f64 time columns cannot hold exactly");
+
+    // ---- stations: DRAM and the DMA buffers, then each node's L3, L2, L1 and compute tile. Each L3 and L2 holds
+    // the slots the program's channels own there; L1 is the implicit Streamer's, not modelled.
+    const Dim nodes = std::max<Dim>(1, p.node_count());
+    std::vector<std::uint64_t> l3_cap(nodes, 0), l2_cap(nodes, 0);
+    for (const csp::MeshChannel& c : p.channels) {
+        if (c.to == csp::MeshChannel::To::Dma || c.node >= nodes) continue;
+        for (const std::uint32_t s : c.slots) {
+            auto& cap = c.to == csp::MeshChannel::To::L3 ? l3_cap[c.node] : l2_cap[c.node];
+            cap = std::max<std::uint64_t>(cap, std::uint64_t{s} + 1);
+        }
+    }
+    rec.stations.push_back({d.name + "/dram", "dram", 0, false, true});
+    rec.stations.push_back({pooled_name(d.name, "dmabuf"), "dmabuf", 0, true, false});
+    const std::uint32_t DRAM = 0, DMABUF = 1, BASE = 2;
+    const auto l3 = [&](Dim n) { return BASE + 4 * static_cast<std::uint32_t>(n); };
+    const auto l2 = [&](Dim n) { return l3(n) + 1; };
+    const auto l1 = [&](Dim n) { return l3(n) + 2; };
+    const auto cf = [&](Dim n) { return l3(n) + 3; };
+    for (Dim n = 0; n < nodes; ++n) {
+        const std::string at = "[" + std::to_string(n) + "]";
+        rec.stations.push_back({d.name + "/l3" + at, "l3", l3_cap[n], false, true});
+        rec.stations.push_back({d.name + "/l2" + at, "l2", l2_cap[n], false, true});
+        rec.stations.push_back({d.name + "/l1" + at, "l1", 0, false, false});
+        rec.stations.push_back({d.name + "/cf" + at, "cf", 1, false, true});
+    }
+    rec.unmodelled = {"l1", "dmabuf"};
+    rec.phases = true;
+    rec.l3_banks = 1;                  // every residency carries its address; banks are untimed (#417)
+    for (const std::uint64_t c : l2_cap) rec.l2_slots = std::max<std::uint32_t>(rec.l2_slots, static_cast<std::uint32_t>(c));
+    rec.element_bytes = d.element_bytes;
+    for (const std::string& name : operands.operand_order()) {
+        const TensorOperand& o = operands.operand(name);
+        rec.operands.push_back({o.name, o.rows, o.cols, o.tile_rows, o.tile_cols});
+    }
+
+    // ---- tiles, and the node each action runs on (its process's)
+    std::map<std::string, std::uint32_t> tile_of;
+    auto tile_id = [&](const TileCoord& c) {
+        const std::string k = tile_key(c);
+        const auto it = tile_of.find(k);
+        if (it != tile_of.end()) return it->second;
+        const auto id = static_cast<std::uint32_t>(rec.tiles.size());
+        rec.tiles.push_back({c.operand, c.ti, c.tj});
+        tile_of.emplace(k, id);
+        return id;
+    };
+    std::vector<Dim> node_of(p.actions.size(), 0);
+    for (const csp::MeshProcess& pr : p.processes)
+        for (const std::size_t a : pr.actions) node_of.at(a) = pr.id.role == csp::Role::Dma ? 0 : pr.id.node;
+
+    // ---- ops: one per action, the tiles its legs move or compute (a leg's tile is written where it lands)
+    rec.ops.resize(p.actions.size());
+    for (std::size_t i = 0; i < p.actions.size(); ++i) rec.ops[i].kind = static_cast<std::uint8_t>(p.actions[i].kind);
+    auto touch = [&](std::size_t op, const TileCoord& c, bool writes) {
+        Op& o = rec.ops.at(op);
+        const std::uint32_t id = tile_id(c);
+        for (std::size_t k = 0; k < o.tiles.size(); ++k)
+            if (o.tiles[k] == id) {
+                if (writes) o.written[k] = 1;
+                return;
+            }
+        o.tiles.push_back(id);
+        o.written.push_back(writes ? 1 : 0);
+    };
+
+    // ---- transits and computes: each leg, on its own lane of its mover pool
+    std::map<std::string, std::uint32_t> lane_of;   // "<pool>|<process>#<lane>" -> its lane in the pool
+    std::map<std::uint8_t, Dim> lanes;
+    for (const auto& r : lt.records()) {
+        const csp::MeshAction& a = p.actions.at(r.action);
+        const Dim n = node_of.at(r.action);
+        if (r.leg == Leg::Compute) {
+            rec.computes.push_back({static_cast<std::uint32_t>(r.action), cf(n), r.start, r.finish});
+            touch(r.action, r.tile, true);
+            if (a.tile2) touch(r.action, *a.tile2, true);   // a second result (getrf's pivot): written too
+            continue;
+        }
+        Hop h = Hop::DmaDramToL3;
+        std::uint32_t src = DRAM, dst = l3(n);
+        switch (r.leg) {
+            case Leg::Load:     h = Hop::DmaDramToL3;             src = DRAM;  dst = l3(a.to->node); break;
+            case Leg::Feed:     h = Hop::BlockMoverL3ToL2;        src = l3(n); dst = l2(n); break;
+            case Leg::Stream:   h = Hop::StreamerL2ToL1;          src = l2(n); dst = l1(n); break;
+            case Leg::DrainOut: h = Hop::StreamerL1ToL2;          src = l1(n); dst = l2(n); break;
+            case Leg::Drain:    h = Hop::BlockMoverL2ToL3;        src = l2(n); dst = l3(n); break;
+            case Leg::Push:     h = Hop::BlockMoverL3ToDmaBuffer; src = l3(a.from->node); dst = DMABUF; break;
+            case Leg::Store:    h = Hop::DmaBufferToDram;         src = DMABUF; dst = DRAM; break;
+            case Leg::Hop:      h = Hop::BlockMoverL3ToL3;        src = l3(a.from->node); dst = l3(a.to->node); break;
+            case Leg::Compute:  break;
+        }
+        const auto mover = static_cast<std::uint8_t>(mover_of(h));
+        const std::string key = std::to_string(mover) + "|" + r.process + "#" + std::to_string(r.lane);
+        auto it = lane_of.find(key);
+        if (it == lane_of.end()) it = lane_of.emplace(key, static_cast<std::uint32_t>(lanes[mover]++)).first;
+        // A permuted feed lands its tile under its new name (`as`): the transit carries what lands, as the L2 hold
+        // names it, and the source is read.
+        const bool renamed = a.as && (r.leg == Leg::Feed || r.leg == Leg::Push || r.leg == Leg::Drain);
+        const TileCoord landed = renamed ? a.written() : r.tile;
+        rec.transits.push_back({tile_id(landed), static_cast<std::uint32_t>(r.action), static_cast<std::uint8_t>(h), mover,
+                                it->second, r.start, r.finish, src, dst});
+        // A leg into L3 or L2 writes its tile there (TF9: a residency is filled); one out of it reads it.
+        if (renamed) touch(r.action, r.tile, false);
+        touch(r.action, landed, dst != DMABUF && dst != DRAM && h != Hop::StreamerL2ToL1);
+    }
+    for (const auto& [mover, n] : lanes) rec.movers.push_back({to_string(static_cast<Mover>(mover)), n});
+    // Every tile an action reads beyond its legs' own: a call's operands (a laswp's pivot, an epilogue's operands),
+    // a drain's or a move's epilogue operands, and a permuted feed's pivot. A program may leave an operand's tile
+    // unnamed (`l2[0]:5`); then it is the tile its slot held when the action ran, from the interpreter's holds
+    // (CodeRabbit on #787).
+    // A call reads its operands at its compute leg (its streams may start while an epilogue operand's slot still
+    // holds the previous occupant); any other action, at its leg (CodeRabbit on #787).
+    std::vector<bool> named(p.actions.size(), false);
+    for (const auto& r : lt.records()) {
+        if (named.at(r.action)) continue;
+        const csp::MeshAction& a = p.actions.at(r.action);
+        if (a.kind == csp::MeshAction::Kind::Call && r.leg != Leg::Compute) continue;
+        named[r.action] = true;
+        const auto held_at = [&](const csp::SlotRef& s, Cycle) { return lt.tile_read(s, r.start, r.finish); };
+        for (std::size_t k = 0; k < a.args.size(); ++k) {
+            if (const TileCoord* t = a.arg_tile(k)) touch(r.action, *t, false);
+            else if (const auto t2 = held_at(a.args[k], r.start)) touch(r.action, *t2, false);
+        }
+        if (a.permute) touch(r.action, *a.permute, false);
+    }
+
+    // ---- residencies: each L3 slot's holds, its node the module; each L2 slot's, its node the compute tile
+    for (const auto& hd : lt.holds()) {
+        const Dim n = hd.slot.node;
+        if (hd.slot.pool == csp::SlotRef::Pool::L3) {
+            rec.residency.push_back({tile_id(hd.tile), l3(n), hd.t0, hd.t1, static_cast<std::uint8_t>(hd.held ? Residency::Held : 0),
+                                     static_cast<std::uint32_t>(n), hd.slot.slot, 0});
+        } else {
+            // A result's slot is drained, never fed; an operand's copy is fed once; a staged copy, by every call; a copy
+            // held to the end (`reads 0`) by any number of calls, none included (CodeRabbit on #787).
+            const std::uint8_t copy = hd.result ? L2Residency::kResult : hd.held ? L2Residency::kHeld
+                                    : hd.reads == 1 ? L2Residency::kOperandCopy : 0;
+            rec.l2_residency.push_back({tile_id(hd.tile), static_cast<std::uint32_t>(n), hd.slot.slot, hd.t0, hd.t1,
+                                        hd.result ? 0 : hd.reads, 0, 0, copy});
+        }
+    }
+    // ---- the fabric: each node's chains
+    for (const auto& ch : lt.chains()) {
+        if (!ch.closed) throw RecordError("record: the chain of " + ch.tile.to_string() + " never closed");
+        rec.chains.push_back({tile_id(ch.tile), cf(ch.node), ch.rows, ch.cols, ch.calls, ch.in0, ch.front, ch.in1, ch.last,
+                              ch.out1, 1, 0, 0});
+    }
+    std::sort(rec.transits.begin(), rec.transits.end(), [](const Transit& a, const Transit& b) {
+        return a.t0 != b.t0 ? a.t0 < b.t0 : a.op != b.op ? a.op < b.op : a.hop < b.hop;
+    });
+    std::sort(rec.computes.begin(), rec.computes.end(), [](const Compute& a, const Compute& b) {
+        return a.t0 != b.t0 ? a.t0 < b.t0 : a.op < b.op;
+    });
+    return rec;
+}
+
+// ============================================================================
 // Occupancy
 // ============================================================================
 std::uint64_t l3_occupancy_at(const TileFlowRecord& rec, Cycle t) {
@@ -279,10 +456,14 @@ void write_tflow(const TileFlowRecord& rec, const std::string& dir) {
     // ACTIONS (kpu-run-csp-programs step 4b), and `ops` says so.
     // 5: its residencies carry their L3 address (l3-placement-at-lb step 5b).
     // 6: the l2_residency and chain tables, and l2_slots (l2-reuse-and-fabric-pipeline-view step 4).
-    const bool addressed = rec.op_space == "csp-actions" && rec.l3_banks > 0;
+    // 7: a csp 2 program's record (the one-format migration's M3b): version 6's tables, an op is one of the
+    // csp 2 program's ACTIONS ("ops": "csp2-actions"), and the stations are per node -- l3[n], l2[n], l1[n],
+    // cf[n] -- so a residency's L3 module and an L2 hold's compute tile are its node.
+    const bool csp2 = rec.op_space == "csp2-actions";
+    const bool addressed = (rec.op_space == "csp-actions" || csp2) && rec.l3_banks > 0;
     const bool phases = addressed && rec.phases;
-    m["version"] = phases ? 6 : addressed ? 5 : rec.op_space == "csp-actions" ? 4 : 3;
-    if (rec.op_space == "csp-actions") m["ops"] = "csp-actions";
+    m["version"] = csp2 ? 7 : phases ? 6 : addressed ? 5 : rec.op_space == "csp-actions" ? 4 : 3;
+    if (rec.op_space == "csp-actions" || csp2) m["ops"] = rec.op_space;
     m["level"] = rec.level;
     m["device"] = rec.device;
     m["device_label"] = rec.device_label;
@@ -431,14 +612,15 @@ TileFlowRecord read_tflow(const std::string& dir) {
         throw RecordError("record: a version-2 bundle records writeback as a DMA read (hop 5 = "
                           "dma:l3->dram); re-record it with this build's kpu-run --tflow");
     const int version = m.value("version", 0);
-    if (version < 3 || version > 6)
-        throw RecordError("record: version " + std::to_string(version) + " is not one this build reads (3, 4, 5, 6)");
+    if (version < 3 || version > 7)
+        throw RecordError("record: version " + std::to_string(version) + " is not one this build reads (3 to 7)");
     TileFlowRecord rec;
     if (version >= 4) {
-        if (m.value("ops", "") != "csp-actions")
-            throw RecordError("record: a version-" + std::to_string(version) +
-                              " bundle must say what its ops are (\"ops\": \"csp-actions\")");
-        rec.op_space = "csp-actions";
+        const char* ops = version == 7 ? "csp2-actions" : "csp-actions";
+        if (m.value("ops", "") != ops)
+            throw RecordError("record: a version-" + std::to_string(version) + " bundle must say what its ops are (\"ops\": \"" +
+                              ops + "\")");
+        rec.op_space = ops;
     }
     if (version >= 5) {
         const std::string v = std::to_string(version);
@@ -447,7 +629,7 @@ TileFlowRecord read_tflow(const std::string& dir) {
         rec.l3_banks = m.at("l3_banks").get<std::uint32_t>();
         if (rec.l3_banks == 0) throw RecordError("record: a version-" + v + " bundle needs l3_banks >= 1");
     }
-    if (version == 6) {
+    if (version >= 6) {
         if (!m.contains("l2_slots") || !m.at("l2_slots").is_number_unsigned())
             throw RecordError("record: a version-6 bundle must say its L2 slots (l2_slots)");
         rec.phases = true;
@@ -555,7 +737,7 @@ TileFlowRecord read_tflow(const std::string& dir) {
                                std::vector<std::uint32_t>(tile.begin() + offset[i], tile.begin() + offset[i + 1]),
                                std::vector<std::uint8_t>(written.begin() + offset[i], written.begin() + offset[i + 1])});
     }
-    if (version == 6) {
+    if (version >= 6) {
         const json& t = tables.at("l2_residency");
         const std::string b = blob_of("l2_residency");
         const std::size_t n = t.at("rows").get<std::size_t>();
@@ -571,7 +753,7 @@ TileFlowRecord read_tflow(const std::string& dir) {
         for (std::size_t i = 0; i < n; ++i)
             rec.l2_residency.push_back({tile[i], cf[i], slot[i], t0[i], t1[i], feeds[i], partial[i], merges[i], copy[i]});
     }
-    if (version == 6) {
+    if (version >= 6) {
         const json& t = tables.at("chain");
         const std::string b = blob_of("chain");
         const std::size_t n = t.at("rows").get<std::size_t>();
