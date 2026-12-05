@@ -14,6 +14,7 @@
 #include <sw/kpu/program/csp/distributed_transactional.hpp>
 #include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
 #include <sw/kpu/program/csp/gen/generate.hpp>
+#include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/csp/translate_flat.hpp>
 #include <sw/kpu/program/driver/csp_run.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
@@ -201,4 +202,86 @@ TEST_CASE("M3b: L-T1 on csp 2 times a mesh program: every action placed, NoC hop
         std::cout << "  L-T1 makespan  P1 " << mesh << ": " << sum.makespan << " (" << sum.legs << " legs, " << hops
                   << " hops, " << sum.chains << " chains)\n";
     }
+}
+
+TEST_CASE("M3b: one interpreter times a second program as a fresh one does", "[program][csp][lt1][m3b]") {
+    // Its process-ownership cache is the run's own (CodeRabbit, local review of M3b-1).
+    const platform::DeviceSpecification d = deck("kpu_dmm_2x2.json");
+    const auto program = [&](Dim n) {
+        csp::gen::DistributedGemm g;
+        g.m = g.n = g.k = n;
+        g.tile = 16;
+        g.ab_type = "int8";
+        g.c_type = "int32";
+        return csp::gen::generate_distributed_gemm(g, d);
+    };
+    const csp::DistributedProgram small = program(32), big = program(64);
+    const auto order = [](const csp::DistributedProgram& p, const TileProgram& in) {
+        csp::DistributedBehavioral lb;
+        lb.run(p, in);
+        return lb.executed();
+    };
+    const TileProgram in_small = csp::distributed_inputs(small, 3), in_big = csp::distributed_inputs(big, 3);
+    csp::DistributedTransactional reused(descriptor(d)), fresh(descriptor(d));
+    reused.run(small, in_small, order(small, in_small));
+    const auto again = reused.run(big, in_big, order(big, in_big));
+    const auto once = fresh.run(big, in_big, order(big, in_big));
+    CHECK(again.makespan == once.makespan);
+    CHECK(again.legs == once.legs);
+}
+
+TEST_CASE("M3b: getrf's pivot waits for its own slot's credit", "[program][csp][lt1][m3b]") {
+    // Q[0] reuses P[0]'s L2 slot: the second getrf may not write it before the first pivot's drain has read it out
+    // (CodeRabbit, local review of M3b-1).
+    const csp::DistributedProgram p = csp::lang::parse_distributed(R"(csp 2
+program reuse machine mesh(1x1) {
+  tensor A[16,16] fp32 tile 16x16 inout;
+  tensor B[16,16] fp32 tile 16x16 inout;
+  vector P[16] int32 tile 16 temp;
+  vector Q[16] int32 tile 16 temp;
+
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fa : bm.a[0] -> l2[0] slots 0, 1;
+  channel cc : cf[0] -> l2[0] slots 4, 5, 6;
+  channel dc : bm.c[0] -> l3[0] slots 4, 5, 6, 7;
+  channel st : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via ld;
+    load B[0,0] to l3[0]:1 reads 1 via ld;
+    store A[0,0] via st;
+    store B[0,0] via st;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;
+    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fa;
+  }
+  process cf[0] {
+    call getrf(A[0,0] at l2[0]:0) to A[0,0] at l2[0]:4 reads 1, P[0,0] at l2[0]:5 reads 1 via cc;
+    call getrf(B[0,0] at l2[0]:1) to B[0,0] at l2[0]:6 reads 1, Q[0,0] at l2[0]:5 reads 1 via cc;
+  }
+  process bm.c[0] {
+    drain A[0,0] from l2[0]:4 to l3[0]:4 reads 1 via dc;
+    drain P[0,0] from l2[0]:5 to l3[0]:5 reads 0 via dc;
+    drain B[0,0] from l2[0]:6 to l3[0]:6 reads 1 via dc;
+    drain Q[0,0] from l2[0]:5 to l3[0]:7 reads 0 via dc;
+  }
+  process bm.N[0] {
+    push A[0,0] from l3[0]:4 to dma[0, 0] via st;
+    push B[0,0] from l3[0]:6 to dma[0, 0] via st;
+  }
+}
+)");
+    const TileProgram in = csp::distributed_inputs(p, 3);
+    csp::DistributedBehavioral lb;
+    lb.run(p, in);
+    csp::DistributedTransactional lt(descriptor(deck("kpu_dmm_1x1.json")));
+    lt.run(p, in, lb.executed());
+    std::uint64_t p_read = 0, q_written = 0;
+    for (const auto& r : lt.records()) {
+        if (r.leg == Leg::Drain && r.tile.operand == "P") p_read = r.finish;
+        if (r.leg == Leg::Compute && r.tile.operand == "B") q_written = r.start;
+    }
+    REQUIRE(p_read > 0);
+    CHECK(q_written >= p_read);
 }

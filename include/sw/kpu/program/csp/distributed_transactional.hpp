@@ -167,6 +167,7 @@ private:
         stored_.clear();
         pushes_.clear();
         dram_ready_.clear();
+        owner_.clear();   // each run's program's own processes (CodeRabbit, local review of M3b-1)
     }
 
     static Cycle get(const std::map<SlotRef, Cycle>& m, const SlotRef& k) {
@@ -403,6 +404,7 @@ private:
         for (std::size_t k = own; k < a.args.size(); ++k) ready = std::max(ready, slot(a.args[k]).ready);
         const TileCoord y = a.accumulate ? slot(*a.to).tile : a.tile;
         if (!a.accumulate) ready = std::max(ready, get(free_, *a.to));   // the result has a home before any compute
+        if (a.to2) ready = std::max(ready, get(free_, *a.to2));          //   and so has getrf's pivot (CodeRabbit, local review)
         const TileWork w = tile_work_of(*shapes_, op_of(a, y), dev_.element_bytes);
         std::uint32_t c = kNoChain;
         if (a.op == "gemm") c = a.accumulate ? slot(*a.to).chain : open_chain(y, node);
