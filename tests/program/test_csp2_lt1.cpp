@@ -285,3 +285,95 @@ program reuse machine mesh(1x1) {
     REQUIRE(p_read > 0);
     CHECK(q_written >= p_read);
 }
+
+TEST_CASE("M3b: a permuted feed waits for its pivot and reads it", "[program][csp][lt1][m3b]") {
+    // The bound LU's laswp is a permuted feed, whose pivot slot is not among its args (CodeRabbit, local review).
+    std::ifstream f("tests/program/csp/distributed/lu_2x2_64_cyclic.dcsp");
+    REQUIRE(f.good());
+    std::stringstream ss;
+    ss << f.rdbuf();
+    const csp::DistributedProgram p = csp::lang::parse_distributed(ss.str());
+    const TileProgram in = csp::distributed_inputs(p, 3);
+    csp::DistributedBehavioral lb;
+    lb.run(p, in);
+    csp::DistributedTransactional lt(descriptor(deck("kpu_dmm_2x2.json")));
+    lt.run(p, in, lb.executed());
+    // When each slot was last filled, by the legs in executed order; a permuted feed starts after its pivot's.
+    std::map<std::string, std::uint64_t> filled;
+    std::size_t permuted = 0;
+    for (const auto& r : lt.records()) {
+        const csp::MeshAction& a = p.actions[r.action];
+        if (r.leg == Leg::Feed && a.permute_from) {
+            ++permuted;
+            CHECK(r.start >= filled[a.permute_from->to_string()]);
+        }
+        if (r.slot) filled[r.slot->to_string()] = r.finish;
+    }
+    CHECK(permuted > 0);
+}
+
+TEST_CASE("M3b: an accumulator coming back to an array another took is one leg, its chain closed once",
+          "[program][csp][lt1][m3b]") {
+    // C opens with a merge to come; D opens and completes on the same array; C's merge then lands. Today's L-T1 times
+    // it as one leg (accumulators interleaved on one array), and C's chain is not extended after its close
+    // (CodeRabbit, local review of M3b-1).
+    const csp::DistributedProgram p = csp::lang::parse_distributed(R"(csp 2
+program inter machine mesh(1x1) {
+  tensor A[16,16] fp32 tile 16x16 in;
+  tensor B[16,16] fp32 tile 16x16 in;
+  tensor C[16,16] fp32 tile 16x16 out;
+  tensor D[16,16] fp32 tile 16x16 out;
+
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel fb : bm.b[0] -> l2[0] slots 1;
+  channel cc : cf[0] -> l2[0] slots 2, 3;
+  channel dc : bm.c[0] -> l3[0] slots 2, 3;
+  channel st : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 3 via ld;
+    load B[0,0] to l3[0]:1 reads 3 via ld;
+    store D[0,0] via st;
+    store C[0,0] via st;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;
+  }
+  process bm.b[0] {
+    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb;
+    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb;
+    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb;
+  }
+  process cf[0] {
+    call gemm(A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) to C[0,0] at l2[0]:2 merges 1 reads 1 via cc;
+    call gemm(A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) to D[0,0] at l2[0]:3 reads 1 via cc;
+    call gemm(A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) acc l2[0]:2;
+  }
+  process bm.c[0] {
+    drain D[0,0] from l2[0]:3 to l3[0]:3 reads 1 via dc;
+    drain C[0,0] from l2[0]:2 to l3[0]:2 reads 1 via dc;
+  }
+  process bm.N[0] {
+    push D[0,0] from l3[0]:3 to dma[0, 0] via st;
+    push C[0,0] from l3[0]:2 to dma[0, 0] via st;
+  }
+}
+)");
+    const TileProgram in = csp::distributed_inputs(p, 3);
+    csp::DistributedBehavioral lb;
+    lb.run(p, in);
+    csp::DistributedTransactional lt(descriptor(deck("kpu_dmm_1x1.json")));
+    lt.run(p, in, lb.executed());
+    std::size_t c_calls = 0;
+    for (const auto& r : lt.records())
+        if (r.leg == Leg::Compute && r.tile.operand == "C") {
+            ++c_calls;
+            if (c_calls == 2) CHECK(r.chain == csp::DistributedTransactional::kNoChain);
+        }
+    CHECK(c_calls == 2);
+    for (const auto& ch : lt.chains())
+        if (ch.tile.operand == "C") CHECK(ch.calls == 1);
+}

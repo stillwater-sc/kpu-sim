@@ -331,6 +331,8 @@ private:
                     if (!c.closed) close_chain(c);
                 }
                 for (const SlotRef& s : a.args) ready = std::max(ready, slot(s).ready);   // its epilogue's operands
+                // A permuted feed (LU's laswp on the BlockMover's write) reads its pivot too (CodeRabbit, local review).
+                if (a.permute_from) ready = std::max(ready, slot(*a.permute_from).ready);
                 const Cycle bytes = tile_bytes(a.tile);
                 if (!a.to) {                                // a push into a DMA engine's store buffer
                     // Its credit: the buffer holds `credits` tiles, so the n-th push waits for the (n - credits)-th
@@ -359,6 +361,7 @@ private:
                 const Cycle f = r.finish;
                 read(from, f);
                 for (const SlotRef& s : a.args) read(s, f);
+                if (a.permute_from) read(*a.permute_from, f);
                 fill(*a.to, a.written(), a.reads, f);
                 return;
             }
@@ -406,8 +409,12 @@ private:
         if (!a.accumulate) ready = std::max(ready, get(free_, *a.to));   // the result has a home before any compute
         if (a.to2) ready = std::max(ready, get(free_, *a.to2));          //   and so has getrf's pivot (CodeRabbit, local review)
         const TileWork w = tile_work_of(*shapes_, op_of(a, y), dev_.element_bytes);
+        // A gemm's chain: one it opens, or its result's. A chain the next accumulator closed by taking the node's
+        // array is over: a call coming back to it is one leg, as today's L-T1 times accumulators interleaved on one
+        // array (CodeRabbit, local review of M3b-1).
         std::uint32_t c = kNoChain;
         if (a.op == "gemm") c = a.accumulate ? slot(*a.to).chain : open_chain(y, node);
+        if (c != kNoChain && chains_[c].closed) c = kNoChain;
         Cycle f = 0;
         if (c == kNoChain) {
             Record& r = on_process(i, Leg::Compute, proc, y, ready, quantize_cycles(w.macs / std::max(1.0, dev_.fabric_macs_per_cycle), w.macs > 0.0));
@@ -443,7 +450,10 @@ private:
         if (res.merges_left == 0) {
             // The result's last call: it leaves the array into L2 (today's Drain), after the chain's out1.
             Cycle out = f;
-            if (res.chain != kNoChain) out = close_chain(chains_[res.chain]);
+            if (res.chain != kNoChain) {
+                Chain& ch = chains_[res.chain];
+                out = std::max(out, ch.closed ? ch.out1 : close_chain(ch));
+            }
             Record& d = on_streamer(i, Leg::DrainOut, node, y, std::max(f, out), transfer(dev_.str_bytes_per_cycle, tile_bytes(y)), true);
             d.slot = *a.to;
             res.ready = d.finish;
