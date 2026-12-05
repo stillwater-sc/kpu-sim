@@ -881,6 +881,10 @@ if(KPU_BUILD_TESTS)
         add_test(NAME tflow_check_dcsp_lu
             COMMAND ${KPU_PYTHON3} ${_tflow_check} ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_lu/tflow)
         set_tests_properties(tflow_check_dcsp_lu PROPERTIES FIXTURES_REQUIRED dcsp_lu_tflow)
+        add_test(NAME tflow_check_v7_selftest_lu
+            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_tflow_check.py
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_lu/tflow TflowCheckV7SelfTest)
+        set_tests_properties(tflow_check_v7_selftest_lu PROPERTIES FIXTURES_REQUIRED dcsp_lu_tflow)
         # The tile-flow viewer on version-7 records (the lock-step rule): it reads what kpu-run writes.
         add_test(NAME tileflow_viewer_v7
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/tileflow/test_viewer.py
@@ -892,7 +896,7 @@ if(KPU_BUILD_TESTS)
         set_tests_properties(tileflow_viewer_v7_lu PROPERTIES FIXTURES_REQUIRED dcsp_lu_tflow)
         set_tests_properties(csp_gen_dcsp_p1_2x2 kpu_run_dcsp_p1_tflow tflow_check_dcsp_p1 tflow_check_v7_selftest
             kpu_run_dcsp_p1_run_dir_check_selftest kpu_run_dcsp_p1_tflow_unwritable kpu_run_dcsp_lu_tflow
-            tflow_check_dcsp_lu tileflow_viewer_v7 tileflow_viewer_v7_lu
+            tflow_check_dcsp_lu tflow_check_v7_selftest_lu tileflow_viewer_v7 tileflow_viewer_v7_lu
             PROPERTIES LABELS "program;tileflow;csp;dmm;migration")
     endif()
 

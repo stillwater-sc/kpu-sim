@@ -417,10 +417,14 @@ def check(rec):
                 r.fail("TF6", f"transit {i} names action {op}, past the record's {len(off) - 1} actions")
                 continue
             reads = [opt[j] for j in range(off[op], off[op + 1]) if not ot["written"][j]] if per_station else []
+            # Only for a tile the action lands under a new name (its op writes it): an unrelated tile moved out of a
+            # station that holds something else the action reads is still a violation (local review of M3b-2).
+            lands = per_station and any(opt[j] == tile and ot["written"][j] for j in range(off[op], off[op + 1]))
             def through(x):
                 if held(tile, tr["t0"][i], tr["t1"][i], x):
                     return True
-                return x is not None and x == tr["src"][i] and any(held(t, tr["t0"][i], tr["t1"][i], x) for t in reads)
+                return (lands and x is not None and x == tr["src"][i] and
+                        any(held(t, tr["t0"][i], tr["t1"][i], x) for t in reads))
             if not all(through(x) for x in ends):
                 r.fail("TF6", f"action {tr['op'][i]} moves {tile_name(tile)} through L3 over "
                               f"[{int(tr['t0'][i])}, {int(tr['t1'][i])}) without it holding an L3 slot -- "

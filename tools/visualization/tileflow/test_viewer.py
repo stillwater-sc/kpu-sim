@@ -212,6 +212,36 @@ process.stdout.write(JSON.stringify([v7, v6]));""", encoding="utf-8")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(json.loads(p.stdout), [[1, 1], [-1, 0]])
 
+    def test_a_served_bundle_arriving_late_does_not_replace_a_later_pick(self):
+        # openServed fetches in several steps; a bundle the user picks meanwhile wins (local review of M3b-2).
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node.js not on PATH")
+        page = (HERE / "index.html").read_text(encoding="utf-8")
+        fn = re.search(r"async function openServed\(v\) \{.*?\n\}", page, re.S)
+        self.assertIsNotNone(fn)
+        js = self.tmp / "served.js"
+        js.write_text("""
+let loadSeq = 0; const loaded = [];
+function loadFrom(files) { ++loadSeq; loaded.push(files["manifest.json"] ? "served" : "picked"); }
+const $ = () => ({ textContent: "" });
+const location = { href: "http://h/view/tileflow/index.html", origin: "http://h" };
+let release; const gate = new Promise(r => { release = r; });
+async function fetch(url) {
+  await gate;
+  const name = url.slice(url.lastIndexOf("/") + 1);
+  if (name === "manifest.json") return { ok: true, text: async () => JSON.stringify({ tables: {} }) };
+  return { ok: false, status: 404 };
+}
+""" + fn.group(0) + """
+const p = openServed("/files/run/tflow/");
+loadFrom({});            // the user picks another bundle while the served one is arriving
+release();
+p.then(() => process.stdout.write(JSON.stringify(loaded)));""", encoding="utf-8")
+        p = subprocess.run([node, str(js)], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout), ["picked"])
+
     def test_a_port_row_is_one_block_per_bus(self):
         # The page drew a port against "engines attached", so eight concurrent transfers read as
         # a legal 100%. It must draw two buses, each against a capacity of one block.

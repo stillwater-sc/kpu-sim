@@ -437,6 +437,36 @@ class TflowCheckV7SelfTest(unittest.TestCase):
             return
         self.skipTest("no computed tile's residency to move")
 
+    def test_tf6_an_unrelated_tile_out_of_a_station_is_reported(self):
+        # A transit out of a node's L3 whose action reads a tile held there (a permuted feed's source), re-labelled
+        # with a tile the action neither reads nor writes and the station does not hold: the renamed-feed allowance
+        # covers only the tile the action lands (local review of M3b-2). Needs a record with such a transit.
+        st = self.l3_stations()
+        m = self.b.manifest
+        res, nt = m["tables"]["residency"]["rows"], len(m["tiles"])
+        off = lambda op: (self.b.get("op_tiles", "offset", op), self.b.get("op_tiles", "offset", op + 1))
+        def held(tile, station, t0, t1):
+            return any(self.b.get("residency", "tile", r) == tile and self.b.get("residency", "station", r) == station
+                       and self.b.get("residency", "t0", r) <= t0 and t1 <= self.b.get("residency", "t1", r)
+                       for r in range(res))
+        for i in range(m["tables"]["transit"]["rows"]):
+            src, op = self.b.get("transit", "src", i), self.b.get("transit", "op", i)
+            if src not in st:
+                continue
+            t0, t1 = self.b.get("transit", "t0", i), self.b.get("transit", "t1", i)
+            a, b = off(op)
+            named = {self.b.get("op_tiles", "tile", j) for j in range(a, b)}
+            reads = [self.b.get("op_tiles", "tile", j) for j in range(a, b) if not self.b.get("op_tiles", "written", j)]
+            if not any(held(t, src, t0, t1) for t in reads):
+                continue
+            other = next((x for x in range(nt) if x not in named and not held(x, src, t0, t1)), None)
+            if other is None:
+                continue
+            self.b.set("transit", "tile", i, other)
+            self.assertFails("TF6")
+            return
+        self.skipTest("no transit out of L3 whose action reads a tile held there (a permuted feed)")
+
     def test_tf6_a_transit_past_the_actions_is_reported(self):
         # An op index past the record's actions is a TF6 violation, not a crash (local review of M3b-2).
         self.b.set("transit", "op", 0, 10**6)
