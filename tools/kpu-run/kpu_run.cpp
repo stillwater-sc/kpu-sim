@@ -1897,14 +1897,16 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
                                  {"the run directory's xue", run_dir + "/xue"},
                                  {"the run directory's dflow", run_dir + "/dflow"},
                                  {"the run directory's lb.dflow", run_dir + "/lb.dflow"},
-                                 {"the run directory's tflow", run_dir + "/tflow"}},
+                                 {"the run directory's tflow", run_dir + "/tflow"},
+                                 {"the run directory's counters.json", run_dir + "/counters.json"},
+                                 {"the run directory's mem.mflow", run_dir + "/mem.mflow"}},
                                 run_dir))
             return 2;
         // Nor may a file destination lie inside a bundle (#707): structure.json linked to
         // dflow/manifest.json would replace the bundle's manifest after the bundle is written.
-        for (const char* bundle : {"dflow", "xue", "lb.dflow", "tflow"}) {
+        for (const char* bundle : {"dflow", "xue", "lb.dflow", "tflow", "mem.mflow"}) {
             const std::filesystem::path in = resolved_path(run_dir + "/" + bundle);
-            for (const char* file : {"structure.json", "summary.txt", "run.json", "run.json.tmp"}) {
+            for (const char* file : {"structure.json", "summary.txt", "run.json", "run.json.tmp", "counters.json"}) {
                 const std::filesystem::path at = resolved_path(run_dir + "/" + file);
                 const auto rel = at.lexically_relative(in);
                 if (!rel.empty() && *rel.begin() != ".." && rel != ".") {
@@ -1991,9 +1993,25 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
     }
     if (mr.records.recorded && !mr.records.lb_recorded)
         summary << "  L-B's record (lb.dflow) is not written: " << mr.records.lb_error << "\n";
+    // The operational laws on the machine's counters (M3c), as the memory, compute and system runs check theirs.
+    const auto& laws = mr.records.law_errors;
+    if (mr.records.recorded) {
+        if (laws.empty())
+            summary << "  the operational laws hold on all " << mr.records.rows.size() << " components and links\n";
+        else {
+            summary << "  LAWS: " << laws.size() << " violated\n";
+            for (std::size_t i = 0; i < laws.size() && i < 20; ++i) summary << "          " << laws[i] << "\n";
+        }
+    }
+    // Each DMA engine's memory-flow record (M3c): one an engine, as its LPDDR5 channel is.
+    for (std::size_t e = 0; e < mr.records.mflow.size(); ++e)
+        if (!mr.records.mflow[e].record)
+            summary << "  DMA engine " << e << "'s memory-flow record (" << sw::kpu::cycle::mflow_artifact(e).second
+                    << ") is not written: " << mr.records.mflow[e].error << "\n";
     summary << lt1_line;
     std::cout << summary.str();
-    const int code = r.ok ? 0 : 1;
+    const bool good = r.ok && laws.empty();
+    const int code = good ? 0 : 1;
     if (manifest) {
         try {
             nlohmann::json arts = {{"summary", "summary.txt"}};
@@ -2017,8 +2035,9 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         }
         // As the other runs state theirs (check_run_dir.py): finished, and the tiles unlike L-B's.
         manifest->j["result"] = {{"finished", r.finished}, {"end_ps", r.time}, {"kpu_cycles", r.kpu_cycles},
-                                 {"data_errors", r.mismatches.size()}, {"failure", r.failure}};
-        if (!manifest->finish(r.ok ? "ok" : "failed", code)) return 2;
+                                 {"data_errors", r.mismatches.size()}, {"failure", r.failure},
+                                 {"law_errors", laws.size()}};
+        if (!manifest->finish(good ? "ok" : "failed", code)) return 2;
         std::cout << "  run directory: " << run_dir << " (open it with tools/debug-server)\n";
     }
     return code;

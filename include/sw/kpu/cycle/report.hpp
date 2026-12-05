@@ -15,6 +15,8 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <ostream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -92,10 +94,8 @@ inline std::string format_report(const std::vector<ReportRow>& rows) {
     return out;
 }
 
-// The counters file (§3.3): every domain (name, period, cycles) and every row's counts, as JSON.
-inline void write_counters_json(const Simulator& sim, const std::string& path) {
-    std::ofstream out(path);
-    if (!out) throw std::runtime_error("cycle::write_counters_json: cannot write " + path);
+// The counters file (§3.3): every domain (name, period, cycles) and every row's counts, as JSON, onto `out`.
+inline void write_counters_json(const Simulator& sim, std::ostream& out) {
     auto q = [](const std::string& s) { return "\"" + json_escape(s) + "\""; };
     out << "{\"domains\":[";
     bool first = true;
@@ -119,6 +119,20 @@ inline void write_counters_json(const Simulator& sim, const std::string& path) {
         first = false;
     }
     out << "\n]}\n";
+}
+
+// The counters as a string: a machine run keeps them until its run directory is written (machine_run.hpp).
+inline std::string counters_json(const Simulator& sim) {
+    std::ostringstream out;
+    write_counters_json(sim, out);
+    return out.str();
+}
+
+// The counters file at `path`.
+inline void write_counters_json(const Simulator& sim, const std::string& path) {
+    std::ofstream out(path);
+    if (!out) throw std::runtime_error("cycle::write_counters_json: cannot write " + path);
+    write_counters_json(sim, out);
     out.close();   // a failure flushing the last bytes is the write's failure too
     if (!out) throw std::runtime_error("cycle::write_counters_json: writing " + path + " failed");
 }

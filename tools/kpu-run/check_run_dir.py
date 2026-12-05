@@ -32,13 +32,32 @@ ARTIFACTS = {
     "system": {"summary": "summary.txt", "counters": "counters.json", "perfetto": "trace.json"},
     # A mesh (dcsp) program's machine run (docs/plans/domain-flow-level2-and-machine-runs.md step 1):
     # what the debug server's Machine view reads.
-    "dmm": {"summary": "summary.txt", "structure": "structure.json", "xue": "xue", "dflow": "dflow", "lb_dflow": "lb.dflow"},
+    "dmm": {"summary": "summary.txt", "structure": "structure.json", "xue": "xue", "dflow": "dflow", "lb_dflow": "lb.dflow",
+            "counters": "counters.json"},
 }
 # Artifacts a run of the kind writes when it can: a mesh program's L-T1 record (the tile-flow view's, version 7; the
 # one-format migration's M3b-2), written when L-T1 can time the program, not when its calls have no L-T1 cost yet.
-OPTIONAL = {"dmm": {"tflow": "tflow"}}
+# And each DMA engine's memory-flow record (M3c): engine 0's mem.mflow, engine e's mem.dma<e>.mflow (key mflow_dma<e>),
+# written when the recorder can record the engine's actions, not a gather's or scatter's rows.
+OPTIONAL = {"dmm": {"tflow": "tflow", "mflow": "mem.mflow"}}
+OPTIONAL_PATTERNS = {"dmm": [(re.compile(r"mflow_dma([1-9][0-9]*)"), "mem.dma{}.mflow")]}
 STATUSES = ("running", "ok", "failed", "error")
 DIRECTORIES = {"mflow", "xue", "dflow", "lb_dflow", "tflow"}   # the artifacts that are bundles (directories), not files
+
+
+def optional_name(kind, key):
+    """The name an optional artifact `key` of a run of `kind` is written under, or None when it is not one."""
+    if key in OPTIONAL.get(kind, {}):
+        return OPTIONAL[kind][key]
+    for pat, fmt in OPTIONAL_PATTERNS.get(kind, []):
+        mm = pat.fullmatch(key)
+        if mm:
+            return fmt.format(mm.group(1))
+    return None
+
+
+def is_directory(key):
+    return key in DIRECTORIES or key.startswith("mflow_dma")
 
 
 def check_xue_bin(d, m):
@@ -95,18 +114,19 @@ def check(d, want_status):
         optional = OPTIONAL.get(kind, {})
         named = arts if isinstance(arts, dict) else {}
         # Only an optional entry under its own name is inspected; any other value is a diagnostic below, not a path.
-        extra = {k: v for k, v in named.items() if k in optional and v == optional[k]}
-        wrong = {k: v for k, v in named.items() if k in optional and v != optional[k]}
-        if {k: v for k, v in named.items() if k not in optional} != want or wrong:
-            bad.append(f"artifacts are {arts}, expected {want}" + (f" (and optionally {optional})" if optional else ""))
+        is_opt = {k: optional_name(kind, k) for k in named if k not in want}
+        extra = {k: v for k, v in named.items() if is_opt.get(k) is not None and v == is_opt[k]}
+        wrong = {k: v for k, v in named.items() if is_opt.get(k) is not None and v != is_opt[k]}
+        if {k: v for k, v in named.items() if is_opt.get(k) is None} != want or wrong:
+            also = ({**optional, **{p.pattern: f for p, f in OPTIONAL_PATTERNS.get(kind, [])}}
+                    if optional or OPTIONAL_PATTERNS.get(kind) else {})
+            bad.append(f"artifacts are {arts}, expected {want}" + (f" (and optionally {also})" if also else ""))
         for key, name in {**want, **extra}.items():
-            there = (d / name).is_dir() if key in DIRECTORIES else (d / name).is_file()
+            there = (d / name).is_dir() if is_directory(key) else (d / name).is_file()
             if not there:
-                bad.append(f"{name} is named but is not there as a {'directory' if key in DIRECTORIES else 'file'}")
-            elif key in DIRECTORIES and key != "mflow" and not (d / name / "manifest.json").is_file():
+                bad.append(f"{name} is named but is not there as a {'directory' if is_directory(key) else 'file'}")
+            elif is_directory(key) and not (d / name / "manifest.json").is_file():
                 bad.append(f"{name} has no manifest.json")
-        if "mflow" in want and not (d / "mem.mflow" / "manifest.json").is_file():
-            bad.append("mem.mflow has no manifest.json")
         if kind == "dmm":
             bad += check_xue_bin(d, m)
         if "heatmap" in want and (d / "heatmap.json").is_file():

@@ -854,6 +854,13 @@ if(KPU_BUILD_TESTS)
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_tflow_check.py
                     ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1/tflow TflowCheckV7SelfTest)
         set_tests_properties(tflow_check_dcsp_p1 tflow_check_v7_selftest PROPERTIES FIXTURES_REQUIRED dcsp_p1_tflow)
+        # Each DMA engine's memory-flow record (M3c), one an engine as its LPDDR5 channel is: the 2x2 machine has four,
+        # mem.mflow and mem.dma<e>.mflow, and each answers to the memory-side invariants (mflow_check.py).
+        foreach(_e mem.mflow mem.dma1.mflow mem.dma2.mflow mem.dma3.mflow)
+            add_test(NAME mflow_check_dcsp_p1_${_e}
+                COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/mflow_check.py ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1/${_e})
+            set_tests_properties(mflow_check_dcsp_p1_${_e} PROPERTIES FIXTURES_REQUIRED dcsp_p1_tflow)
+        endforeach()
         # check_run_dir.py's self-test on a run directory that holds tflow/: the optional bundle, named and whole.
         add_test(NAME kpu_run_dcsp_p1_run_dir_check_selftest
             COMMAND ${KPU_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_check_run_dir.py

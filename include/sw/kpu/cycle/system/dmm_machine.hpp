@@ -202,6 +202,7 @@ public:
             credits_->stop(stop).connect_local(k, nullptr, &ring_credits);
             channel_.push_back(&ch);
             engine_.push_back(&dma);
+            engine_block_.push_back(eb);
             port_.push_back(&port);
         }
     }
@@ -215,6 +216,11 @@ public:
     [[nodiscard]] const PeripheryRing<MeshCredit>& credit_ring() const { return *credits_; }
     [[nodiscard]] const program::platform::MeshLayout& layout() const { return *layout_; }
     [[nodiscard]] Domain& kpu() const { return *kpu_; }
+    [[nodiscard]] Domain& dram() const { return *dram_; }
+    [[nodiscard]] Domain& controller() const { return *mc_; }   // the DMA engines' and ports' clock
+    [[nodiscard]] std::uint32_t engines() const { return static_cast<std::uint32_t>(engine_.size()); }
+    // Engine e's block in the structure record: <device>/mc[e / per]/dma[e % per].
+    [[nodiscard]] const std::string& engine_block(std::uint32_t e) const { return engine_block_.at(e); }
     [[nodiscard]] Domain& mc() const { return *mc_; }
 
 private:
@@ -230,6 +236,7 @@ private:
     std::unique_ptr<PeripheryRing<MeshBeat>> data_;
     std::unique_ptr<PeripheryRing<MeshCredit>> credits_;
     std::vector<Lpddr5Channel*> channel_;
+    std::vector<std::string> engine_block_;
     std::vector<DmaEngine*> engine_;
     std::vector<DmaPort*> port_;
 };
