@@ -868,8 +868,31 @@ if(KPU_BUILD_TESTS)
                     ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1_unwritable $<TARGET_FILE:run> --program ${CMAKE_CURRENT_BINARY_DIR}/p1_2x2.dcsp
                     --deploy ${_dmm2} --run-dir ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1_unwritable)
         set_tests_properties(kpu_run_dcsp_p1_tflow_unwritable PROPERTIES FIXTURES_REQUIRED dcsp_p1_program)
+        # The bound LU: L-CA refuses its trsm (until LU's steps 6-7), and L-T1, which runs first, still writes its
+        # tile-flow record: its permuted feeds carry their renamed tiles, which TF6 checks against what they read.
+        add_test(NAME kpu_run_dcsp_lu_tflow
+            COMMAND ${CMAKE_COMMAND}
+                -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/lu_2x2_64_cyclic.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${_dmm2}$<SEMICOLON>--run-dir$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_lu
+                -DEXPECT_CODE=1
+                -DMUST_MATCH=L-T1..makespan.[0-9]+.cycles.*its.tile-flow.record
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_dcsp_lu_tflow PROPERTIES FIXTURES_SETUP dcsp_lu_tflow)
+        add_test(NAME tflow_check_dcsp_lu
+            COMMAND ${KPU_PYTHON3} ${_tflow_check} ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_lu/tflow)
+        set_tests_properties(tflow_check_dcsp_lu PROPERTIES FIXTURES_REQUIRED dcsp_lu_tflow)
+        # The tile-flow viewer on version-7 records (the lock-step rule): it reads what kpu-run writes.
+        add_test(NAME tileflow_viewer_v7
+            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/tileflow/test_viewer.py
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1/tflow)
+        set_tests_properties(tileflow_viewer_v7 PROPERTIES FIXTURES_REQUIRED dcsp_p1_tflow)
+        add_test(NAME tileflow_viewer_v7_lu
+            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/tileflow/test_viewer.py
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_lu/tflow)
+        set_tests_properties(tileflow_viewer_v7_lu PROPERTIES FIXTURES_REQUIRED dcsp_lu_tflow)
         set_tests_properties(csp_gen_dcsp_p1_2x2 kpu_run_dcsp_p1_tflow tflow_check_dcsp_p1 tflow_check_v7_selftest
-            kpu_run_dcsp_p1_run_dir_check_selftest kpu_run_dcsp_p1_tflow_unwritable
+            kpu_run_dcsp_p1_run_dir_check_selftest kpu_run_dcsp_p1_tflow_unwritable kpu_run_dcsp_lu_tflow
+            tflow_check_dcsp_lu tileflow_viewer_v7 tileflow_viewer_v7_lu
             PROPERTIES LABELS "program;tileflow;csp;dmm;migration")
     endif()
 

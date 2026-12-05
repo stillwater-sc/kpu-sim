@@ -337,11 +337,25 @@ TileFlowRecord build_csp2_record(const csp::DistributedProgram& p, const csp::Di
         touch(r.action, landed, dst != DMABUF && dst != DRAM && h != Hop::StreamerL2ToL1);
     }
     for (const auto& [mover, n] : lanes) rec.movers.push_back({to_string(static_cast<Mover>(mover)), n});
-    // A laswp reads its pivot, which no leg moves (the panel unit's swaps): its op names the pivot as read.
-    for (std::size_t i = 0; i < p.actions.size(); ++i) {
-        const csp::MeshAction& a = p.actions[i];
-        if (a.kind == csp::MeshAction::Kind::Call && a.op == "laswp")
-            if (const TileCoord* pv = a.arg_tile(0)) touch(i, *pv, false);
+    // Every tile an action reads beyond its legs' own: a call's operands (a laswp's pivot, an epilogue's operands),
+    // a drain's or a move's epilogue operands, and a permuted feed's pivot. A program may leave an operand's tile
+    // unnamed (`l2[0]:5`); then it is the tile its slot held when the action ran, from the interpreter's holds
+    // (CodeRabbit on #787).
+    const auto held_at = [&](const csp::SlotRef& s, Cycle t) -> std::optional<TileCoord> {
+        for (const auto& hd : lt.holds())
+            if (hd.slot == s && hd.t0 <= t && t <= hd.t1) return hd.tile;
+        return std::nullopt;
+    };
+    std::vector<bool> named(p.actions.size(), false);
+    for (const auto& r : lt.records()) {
+        if (named.at(r.action)) continue;
+        named[r.action] = true;
+        const csp::MeshAction& a = p.actions.at(r.action);
+        for (std::size_t k = 0; k < a.args.size(); ++k) {
+            if (const TileCoord* t = a.arg_tile(k)) touch(r.action, *t, false);
+            else if (const auto t2 = held_at(a.args[k], r.start)) touch(r.action, *t2, false);
+        }
+        if (a.permute) touch(r.action, *a.permute, false);
     }
 
     // ---- residencies: each L3 slot's holds, its node the module; each L2 slot's, its node the compute tile
@@ -351,8 +365,10 @@ TileFlowRecord build_csp2_record(const csp::DistributedProgram& p, const csp::Di
             rec.residency.push_back({tile_id(hd.tile), l3(n), hd.t0, hd.t1, static_cast<std::uint8_t>(hd.held ? Residency::Held : 0),
                                      static_cast<std::uint32_t>(n), hd.slot.slot, 0});
         } else {
-            // A result's slot is drained, never fed; an operand's copy is fed once; a staged copy, by every call.
-            const std::uint8_t copy = hd.result ? L2Residency::kResult : hd.reads == 1 ? L2Residency::kOperandCopy : 0;
+            // A result's slot is drained, never fed; an operand's copy is fed once; a staged copy, by every call; a copy
+            // held to the end (`reads 0`) by any number of calls, none included (CodeRabbit on #787).
+            const std::uint8_t copy = hd.result ? L2Residency::kResult : hd.held ? L2Residency::kHeld
+                                    : hd.reads == 1 ? L2Residency::kOperandCopy : 0;
             rec.l2_residency.push_back({tile_id(hd.tile), static_cast<std::uint32_t>(n), hd.slot.slot, hd.t0, hd.t1,
                                         hd.result ? 0 : hd.reads, 0, 0, copy});
         }

@@ -181,6 +181,37 @@ class ViewerSmokeTest(unittest.TestCase):
         want = json.dumps(bind.bundle_identity(json.loads(manifest)), separators=(",", ":"))
         self.assertEqual(p.stdout, want)
 
+    def test_a_version_7_l2_slot_row_holds_its_own_nodes_copies(self):
+        # Version 7 (a csp 2 run; the one-format migration's M3b): one L2 station per node, each numbering its own
+        # slots, so an L2 slot row's copies are its node's. Two copies in slot 0 at once, on nodes 0 and 1: node 1's
+        # row finds node 1's; as version 6 (one pooled L2), the row takes either.
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node.js not on PATH")
+        m = json.loads((Path(BUNDLE) / "manifest.json").read_text(encoding="utf-8"))
+        if m.get("version") != 7:
+            self.skipTest("a version-7 bundle's stations")
+        page = (HERE / "index.html").read_text(encoding="utf-8")
+        fns = []
+        for name in ("slotOfRow", "stationOfRow", "l2CfOfRow", "l2Here", "l2Key", "l2CopyAt"):
+            f = re.search(r"function " + name + r"\(.*?\n\}|function " + name + r"\(.*?\}\n", page, re.S)
+            self.assertIsNotNone(f, name)
+            fns.append(f.group(0))
+        l2 = [s["name"] for s in m["stations"] if s["kind"] == "l2"]
+        self.assertGreater(len(l2), 1)
+        js = self.tmp / "l2rows.js"
+        js.write_text("\n".join(fns) + f"""
+let R = {{ m: {{ version: 7, stations: {json.dumps(m["stations"])} }},
+          l2: {{ rows: 2, slot: [0, 0], cf: [0, 1], t0: [0, 0], t1: [10, 10] }} }};
+const row = {{ name: {json.dumps(l2[1] + "/slot[0]")}, kind: "l2_slot" }};
+const v7 = [l2CfOfRow(row), l2CopyAt(0, 5, l2CfOfRow(row))];
+R.m.version = 6;
+const v6 = [l2CfOfRow(row), l2CopyAt(0, 5, l2CfOfRow(row))];
+process.stdout.write(JSON.stringify([v7, v6]));""", encoding="utf-8")
+        p = subprocess.run([node, str(js)], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout), [[1, 1], [-1, 0]])
+
     def test_a_port_row_is_one_block_per_bus(self):
         # The page drew a port against "engines attached", so eight concurrent transfers read as
         # a legal 100%. It must draw two buses, each against a capacity of one block.

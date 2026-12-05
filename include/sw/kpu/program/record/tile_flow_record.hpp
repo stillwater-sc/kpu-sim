@@ -140,6 +140,7 @@ struct L2Residency {
     // What holds it, besides the program's stagings and partials (copy = 0).
     static constexpr std::uint8_t kOperandCopy = 1;   // an operand's copy for its call: one Feed
     static constexpr std::uint8_t kResult = 2;        // a result's slot: drained into, written back, never fed
+    static constexpr std::uint8_t kHeld = 3;          // (version 7) a copy held to the end (`reads 0`): fed any number of times
     std::uint32_t tile = 0;
     std::uint32_t cf = 0, slot = 0;    // the L2 address: the compute tile's L2, and the slot in it
     Cycle t0 = 0, t1 = 0;

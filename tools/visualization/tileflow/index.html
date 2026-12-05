@@ -167,6 +167,8 @@ const MOVERS = ["dma", "block-mover", "streamer", "noc"];
 const OPKIND = ["FEED", "DRAIN", "MATMUL_ACCUM", "LU_DIAG_FACTOR", "PIVOT_APPLY", "TRSM_LL", "TRSM_UR", "BIAS_ADD", "ACTIVATION"];   // enum TileOpKind, in order (version 3: an op is an L0 op)
 // Version 4 is a CSP program's record: an op is one of the program's ACTIONS (enum Action::Kind, in order).
 const ACTIONKIND = ["LOAD", "STORE", "MOVE", "WRITEBACK", "FEED", "DRAIN", "CALL", "RELEASE", "INHERIT", "RETAIN"];
+// Version 7: an op is one of a csp 2 program's actions (enum MeshAction::Kind, in order).
+const MESHKIND = ["LOAD", "PUSH", "FEED", "DRAIN", "STORE", "CALL"];
 
 // ------------------------------------------------------------------ loading
 function col(buf, cols, name, n) {
@@ -185,11 +187,15 @@ function parse(files) {
   // Version 6: two tables more -- each staged L2 copy (its slot, credit to L2Release, and its Feeds)
   // and each gemm chain's phases on the fabric -- and pyramid rows per L2 slot and per compute tile's
   // operand and result streams (l2-reuse-and-fabric-pipeline-view step 4).
-  const VERSIONS = [3, 4, 5, 6];
-  if (m.format !== "kpu-tflow" || !VERSIONS.includes(m.version)) throw new Error("not a version-3 to -6 kpu-tflow bundle (re-record with kpu-run --tflow)");
-  if (m.version >= 4 && m.ops !== "csp-actions") throw new Error(`a version-${m.version} bundle must say its ops are csp-actions`);
+  // Version 7: a csp 2 program's record (the one-format migration's M3b): version 6's tables, an op one of its
+  // actions ("ops": "csp2-actions"), and its stations per node (l3[n], l2[n], l1[n], cf[n]): a residency's L3
+  // module and an L2 copy's compute tile are its node. kpu-run writes it in a csp 2 run's directory (tflow/).
+  const VERSIONS = [3, 4, 5, 6, 7];
+  if (m.format !== "kpu-tflow" || !VERSIONS.includes(m.version)) throw new Error("not a version-3 to -7 kpu-tflow bundle (re-record it with this build's kpu-run)");
+  const OPS = m.version === 7 ? "csp2-actions" : "csp-actions";
+  if (m.version >= 4 && m.ops !== OPS) throw new Error(`a version-${m.version} bundle must say its ops are ${OPS}`);
   if (m.version >= 5 && !(Number.isInteger(m.l3_banks) && m.l3_banks >= 1)) throw new Error(`a version-${m.version} bundle must say its L3 banks (l3_banks)`);
-  if (m.version === 6 && !(Number.isInteger(m.l2_slots) && m.l2_slots >= 0)) throw new Error("a version-6 bundle must say its L2 slots (l2_slots)");
+  if (m.version >= 6 && !(Number.isInteger(m.l2_slots) && m.l2_slots >= 0)) throw new Error(`a version-${m.version} bundle must say its L2 slots (l2_slots)`);
   const R = { m };
   const tb = (name, extra) => {
     const t = m.tables[name], buf = files[t.file];
@@ -210,7 +216,7 @@ function parse(files) {
   R.res = tb("residency");
   R.tr = tb("transit");
   R.co = tb("compute");
-  R.l2 = m.version === 6 ? tb("l2_residency") : { rows: 0 };
+  R.l2 = m.version >= 6 ? tb("l2_residency") : { rows: 0 };
   // The optional merges column (#455) defaults to zero on its own, as the C++ reader does: a
   // bundle may carry `partial` without it.
   if (!R.l2.merges) R.l2.merges = new Array(R.l2.rows).fill(0);
@@ -218,12 +224,14 @@ function parse(files) {
   // by the Combiner, written back, never fed. Not a staged copy.
   R.l2.isPartial = i => !!(R.l2.partial && R.l2.partial[i]);
   // A copy the walker places (#387's optional column `copy`; absent from older bundles): 1 an
-  // operand's copy for its call (fed once), 2 a result's slot (drained into, written back).
+  // operand's copy for its call (fed once), 2 a result's slot (drained into, written back), 3 (version 7) a copy
+  // held to the program's end (`reads 0`), fed any number of times.
   R.l2.copyKind = i => (R.l2.copy ? R.l2.copy[i] : 0);
-  R.l2.staged = 0; R.l2.partials = 0; R.l2.copies = 0; R.l2.results = 0;
+  R.l2.staged = 0; R.l2.partials = 0; R.l2.copies = 0; R.l2.results = 0; R.l2.held = 0;
   for (let i = 0; i < R.l2.rows; i++) {
     const k = R.l2.copyKind(i);
     if (R.l2.isPartial(i)) R.l2.partials++;
+    else if (k === 3) R.l2.held++;
     else if (k === 2) R.l2.results++;
     else if (k === 1) R.l2.copies++;
     else R.l2.staged++;
@@ -233,7 +241,7 @@ function parse(files) {
   R.l2.partialIv = new Map();
   for (let i = 0; i < R.l2.rows; i++) {
     if (!R.l2.isPartial(i) || !(R.l2.t1[i] > R.l2.t0[i])) continue;
-    const s = R.l2.slot[i];
+    const s = l2Key(m.version === 7 ? R.l2.cf[i] : -1, R.l2.slot[i]);
     if (!R.l2.partialIv.has(s)) R.l2.partialIv.set(s, []);
     R.l2.partialIv.get(s).push([R.l2.t0[i], R.l2.t1[i]]);
   }
@@ -250,7 +258,7 @@ function parse(files) {
     }
     R.l2.partialIv.set(s, merged);
   }
-  R.ch = m.version === 6 ? tb("chain") : { rows: 0, n: 0 };
+  R.ch = m.version >= 6 ? tb("chain") : { rows: 0, n: 0 };
   {
     const t = m.tables.op_tiles, buf = files[t.file];
     R.ops = { rows: t.rows, kind: col(buf, t.columns, "kind", t.rows), offset: col(buf, t.columns, "offset", t.rows + 1) };
@@ -484,15 +492,15 @@ function start() {
     ["level", m.level], ["device", `${m.device} (${m.device_label})`], ["makespan", fmt(m.makespan) + " cycles"],
     ["L3 capacity", l3cap ? fmt(l3cap) + " tiles" : "unbounded"],
     ["L3 slots", m.version >= 5 ? `addressed: ${fmt(l3cap)} slots, ${esc(m.l3_banks)} bank${m.l3_banks > 1 ? "s" : ""} (one row each)` : "pooled (no addresses before version 5)"],
-    ["compute tiles", nCF],
-    ["L2", m.version === 6 ? (m.l2_slots ? `${fmt(m.l2_slots)} slots (one row per slot): ${fmt(R.l2.staged)} staged cop${esc(R.l2.staged === 1 ? "y" : "ies")}, ${fmt(R.l2.partials)} accumulator partial${esc(R.l2.partials === 1 ? "" : "s")}, ${fmt(R.l2.copies)} operand cop${esc(R.l2.copies === 1 ? "y" : "ies")}, ${fmt(R.l2.results)} result${esc(R.l2.results === 1 ? "" : "s")}` : "none (the program holds nothing in L2)") : "not recorded before version 6"],
-    ["fabric chains", m.version === 6 ? fmt(R.ch.rows) : "not recorded before version 6"],
+    ["compute tiles", nCF + (m.version === 7 ? " (one per node)" : "")],
+    ["L2", m.version >= 6 ? (m.l2_slots ? `${fmt(m.l2_slots)} slots (one row per slot): ${fmt(R.l2.staged)} staged cop${esc(R.l2.staged === 1 ? "y" : "ies")}, ${fmt(R.l2.partials)} accumulator partial${esc(R.l2.partials === 1 ? "" : "s")}, ${fmt(R.l2.copies)} operand cop${esc(R.l2.copies === 1 ? "y" : "ies")}, ${fmt(R.l2.results)} result${esc(R.l2.results === 1 ? "" : "s")}${esc(R.l2.held ? ", " + fmt(R.l2.held) + " held to the end" : "")}${esc(m.version === 7 ? " (per node, each compute tile's own slots)" : "")}` : "none (the program holds nothing in L2)") : "not recorded before version 6"],
+    ["fabric chains", m.version >= 6 ? fmt(R.ch.rows) : "not recorded before version 6"],
     ["tiles", fmt(m.tiles.length)], ["transits", fmt(R.tr.rows)], ["computes", fmt(R.co.rows)],
     ["lanes", lanes || "—"], ["floorplan", R.fp ? R.fp.source : "none loaded"],
     ["binding", R.B ? `derived · ${esc(R.B.engines.length)} DMA engines · ${esc(R.B.l3.tiles.length)} L3 tiles · ${esc(R.B.l3.overflow)} L3 over · ${esc(R.B.dma ? R.B.dma.overloaded : 0)} DMA over` : "none (pooled rows)"]
   ].map(([k, v]) => `<span class="chip">${k} <b>${esc(v)}</b></span>`).join("") +
     (m.unmodelled && m.unmodelled.length ? `<span class="chip warn">not modelled <b>${esc(m.unmodelled.join(", "))}</b></span>` : "");
-  $("honesty").textContent = (R.bindingIgnored ? R.bindingIgnored + " " : "") + (R.B ? (m.version >= 5 ? `At ${m.level} each L3 residency's PROGRAM slot is recorded (one swimlane row per slot, from the record); which physical L3 tile holds it is not. ` : "") + `At ${m.level} the executor binds moves to lanes, not places, and does not place L3 on the floorplan's tiles. The per-resource rows and floorplan fills here come from a DERIVED binding (bind.py): ${R.B.policies.l3}; ${R.B.policies.dma}; ${R.B.policies.noc}. Timing is the executor's; only the place is derived. ${R.B.notes.join(" ")}` : (m.version >= 5 ? `At ${m.level}, every L3 residency carries the address the program placed it at (module, slot, bank): the swimlanes draw one row per slot. A slot is an address in the program's L3, not a physical L3 tile, so the floorplan still draws L3 pooled across every L3 block; moves are bound to lanes of a mover pool, not to places. ` : `At ${m.level}, L3 is one pooled capacity and moves are bound to lanes of a mover pool, not to places: the floorplan draws L3 and the movers as pooled fills across every block of their kind, never as per-tile values this record does not hold. `) + (m.version === 6 ? `Each staged L2 copy is drawn in its slot from its stage Move's credit to its L2Release, with the Feeds that read it (its reuse count, from the record). Each copy the walker places is drawn in its slot too: an operand's copy for its call, fed once, and a result's slot, from its opening call to its L2Release (on one compute tile; on more, ${m.level} runs those copies unplaced and does not draw them). An L2 accumulator's partial is drawn in its slot from its first merge to its L2Release; the Combiner merges each call's result into it, and nothing feeds it. Each compute tile has two rows: its chains' operands entering [in0, in1) and their results leaving [in1, out1), uncalibrated. An output-stationary chain holds C and drains north; a weight- or input-stationary call (#395) starts with a PRELOAD of the held tile and its partial sums leave south. ` : "") + `Invariants are checked by tools/trace/tflow_check.py, not here.`);
+  $("honesty").textContent = (m.version === 7 ? `This is a csp 2 program's run at ${m.level}: every action is a tile move on a named process, timed at L-T1's per-tile costs, in the order L-B ran the program. Its stations are per node, l3[n], l2[n], l1[n] and cf[n], each node's L3 and L2 drawn with their own slots; a hop between nodes is a BlockMover move from one node's L3 to another's. The Streamer is implicit: its operand streams and result drains are its calls' legs. ` : "") + (R.bindingIgnored ? R.bindingIgnored + " " : "") + (R.B ? (m.version >= 5 ? `At ${m.level} each L3 residency's PROGRAM slot is recorded (one swimlane row per slot, from the record); which physical L3 tile holds it is not. ` : "") + `At ${m.level} the executor binds moves to lanes, not places, and does not place L3 on the floorplan's tiles. The per-resource rows and floorplan fills here come from a DERIVED binding (bind.py): ${R.B.policies.l3}; ${R.B.policies.dma}; ${R.B.policies.noc}. Timing is the executor's; only the place is derived. ${R.B.notes.join(" ")}` : (m.version >= 5 ? `At ${m.level}, every L3 residency carries the address the program placed it at (module, slot, bank): the swimlanes draw one row per slot. A slot is an address in the program's L3, not a physical L3 tile, so the floorplan still draws L3 pooled across every L3 block; moves are bound to lanes of a mover pool, not to places. ` : `At ${m.level}, L3 is one pooled capacity and moves are bound to lanes of a mover pool, not to places: the floorplan draws L3 and the movers as pooled fills across every block of their kind, never as per-tile values this record does not hold. `) + (m.version >= 6 ? `Each staged L2 copy is drawn in its slot from its stage Move's credit to its L2Release, with the Feeds that read it (its reuse count, from the record). Each copy the walker places is drawn in its slot too: an operand's copy for its call, fed once, and a result's slot, from its opening call to its L2Release (on one compute tile; on more, ${m.level} runs those copies unplaced and does not draw them). An L2 accumulator's partial is drawn in its slot from its first merge to its L2Release; the Combiner merges each call's result into it, and nothing feeds it. Each compute tile has two rows: its chains' operands entering [in0, in1) and their results leaving [in1, out1), uncalibrated. An output-stationary chain holds C and drains north; a weight- or input-stationary call (#395) starts with a PRELOAD of the held tile and its partial sums leave south. ` : "") + `Invariants are checked by tools/trace/tflow_check.py, not here.`);
   viewA = 0; viewB = Math.max(1, m.makespan); zoomHistory.length = 0;
   const sc = $("scrub"); sc.max = m.makespan; sc.value = 0;
   T = Math.floor(m.makespan * 0.4);
@@ -655,8 +663,8 @@ $("fp").addEventListener("mousemove", e => {
 $("fp").addEventListener("mouseleave", hideTip);
 
 function opText(op) {
-  const v4 = R.m.version >= 4;                    // versions 4 and 5: an op is one of the program's actions
-  const k = (v4 ? ACTIONKIND : OPKIND)[R.ops.kind[op]] || ("kind " + R.ops.kind[op]);
+  const v4 = R.m.version >= 4;                    // versions 4 to 7: an op is one of the program's actions
+  const k = (R.m.version === 7 ? MESHKIND : v4 ? ACTIONKIND : OPKIND)[R.ops.kind[op]] || ("kind " + R.ops.kind[op]);
   const ts = [];
   for (let j = R.ops.offset[op]; j < R.ops.offset[op + 1]; j++) { const t = R.m.tiles[R.ops.tile[j]]; ts.push(`${esc(t[0])}[${esc(t[1])},${esc(t[2])}]`); }
   return `${v4 ? "action" : "op"} ${op} ${k} ${ts.join(" ")}`;
@@ -704,6 +712,7 @@ function drawLanes() {
     ctx.fillStyle = tok("--grid"); ctx.fillRect(gutter, y + rh - 1, pw, 1);
     if (!row.modelled) { hatchRect(ctx, gutter, y + 1, pw, rh - 3); return; }
     const cap = row.capacity, slot = row.kind === "l2_slot" && R.l2.partials ? slotOfRow(row) : -1;
+    const slotCf = row.kind === "l2_slot" ? l2CfOfRow(row) : -1;
     for (let b = b0; b <= b1; b++) {
       const i = r * lv.bins + b, x0 = Math.max(gutter, X(b * width)), x1 = Math.min(gutter + pw, X((b + 1) * width));
       if (x1 <= x0) continue;
@@ -713,7 +722,7 @@ function drawLanes() {
       else {
         // An L2 slot holding an accumulator's partial anywhere in this bin is drawn on its own
         // ramp (#456): an overlap test over the whole bin, by binary search.
-        const acc = slot >= 0 && partialOverlaps(slot, b * width, (b + 1) * width);
+        const acc = slot >= 0 && partialOverlaps(slot, b * width, (b + 1) * width, slotCf);
         ctx.fillStyle = ramp(cap ? occ / (width * cap) : Math.min(1, occ / width), acc);
       }
       ctx.fillRect(x0, y + 1, Math.max(1, x1 - x0), rh - 3);
@@ -757,7 +766,7 @@ $("lanes").addEventListener("mousemove", e => {
     return showTip(e, `${esc(row.name)}<br>cycle ${fmt(Math.round(h.t))}: ${i >= 0 ? tileText(R.res.tile[i]) + " (bank " + R.res.bank[i] + ")" : "free"}`);
   }
   if (row.kind === "l2_slot") {
-    const i = l2CopyAt(slotOfRow(row), h.t);
+    const i = l2CopyAt(slotOfRow(row), h.t, l2CfOfRow(row));
     return showTip(e, `${esc(row.name)}<br>cycle ${fmt(Math.round(h.t))}: ${i < 0 ? "free" : tileText(R.l2.tile[i]) + " " + esc(l2What(i))}`);
   }
   if (row.kind === "cf_in" || row.kind === "cf_out") {
@@ -958,6 +967,18 @@ $("dram").addEventListener("click", e => {
 // tile_flow_lod.cpp builds it), and the residency it holds at cycle t (-1: free).
 function slotOfRow(row) { return +row.name.slice(row.name.lastIndexOf("[") + 1, -1); }
 function stationOfRow(row) { const n = row.name.slice(0, row.name.lastIndexOf("/slot[")); return R.m.stations.findIndex(s => s.name === n); }
+// Version 7: one L2 station per node, the k-th the k-th compute tile's, so an L2 slot row holds its node's copies
+// only. Before, one pooled L2 station holds every compute tile's (-1: any).
+function l2CfOfRow(row) {
+  if (R.m.version !== 7) return -1;
+  const s = stationOfRow(row);
+  let k = 0;
+  for (let i = 0; i < s; i++) if (R.m.stations[i].kind === "l2") k++;
+  return k;
+}
+function l2Here(i, cf) { return cf < 0 || R.l2.cf[i] === cf; }
+// A partial's key: its slot, and (version 7) its compute tile, whose L2 numbers its slots on its own.
+function l2Key(cf, slot) { return cf < 0 ? String(slot) : cf + ":" + slot; }
 function slotResidencyAt(station, slot, t) {
   for (let i = 0; i < R.res.rows; i++)
     if (R.res.station[i] === station && R.res.slot[i] === slot && R.res.t0[i] <= t && t < R.res.t1[i]) return i;
@@ -970,6 +991,7 @@ function slotResidencyAt(station, slot, t) {
 function l2What(i) {
   if (R.l2.isPartial(i)) return `accumulator partial, ${R.l2.merges[i]} merges`;
   const k = R.l2.copyKind(i);
+  if (k === 3) return `held to the end, fed ${R.l2.feeds[i]}x`;
   if (k === 2) return "result, drained in and written back";
   if (k === 1) return `operand copy for its call, fed ${R.l2.feeds[i]}x`;
   return `staged copy, fed ${R.l2.feeds[i]}x`;
@@ -977,15 +999,15 @@ function l2What(i) {
 
 // Whether a partial in L2 slot `slot` overlaps [a, b): a binary search over the slot's merged,
 // disjoint partial intervals (so sorted by end as well as by start).
-function partialOverlaps(slot, a, b) {
-  const v = R.l2.partialIv.get(slot);
+function partialOverlaps(slot, a, b, cf = -1) {
+  const v = R.l2.partialIv.get(l2Key(cf, slot));
   if (!v) return false;
   let lo = 0, hi = v.length;                       // the first interval that ends after a
   while (lo < hi) { const mid = (lo + hi) >> 1; if (v[mid][1] > a) hi = mid; else lo = mid + 1; }
   return lo < v.length && v[lo][0] < b;
 }
-function l2CopyAt(slot, t) {
-  for (let i = 0; i < R.l2.rows; i++) if (R.l2.slot[i] === slot && R.l2.t0[i] <= t && t < R.l2.t1[i]) return i;
+function l2CopyAt(slot, t, cf = -1) {
+  for (let i = 0; i < R.l2.rows; i++) if (R.l2.slot[i] === slot && l2Here(i, cf) && R.l2.t0[i] <= t && t < R.l2.t1[i]) return i;
   return -1;
 }
 function cfOfRow(row) { const n = row.name.slice(0, row.name.lastIndexOf("/")); return R.m.stations.findIndex(s => s.name === n); }
@@ -1013,10 +1035,10 @@ function chainPhase(c, t) {
 function inspectRow(r) {
   const row = R.lod.rows[r], top = R.lod.levels[R.lod.levels.length - 1];
   if (row.kind === "l2_slot") {
-    const slot = slotOfRow(row), held = [];
-    for (let i = 0; i < R.l2.rows; i++) if (R.l2.slot[i] === slot) held.push(i);
+    const slot = slotOfRow(row), cf = l2CfOfRow(row), held = [];
+    for (let i = 0; i < R.l2.rows; i++) if (R.l2.slot[i] === slot && l2Here(i, cf)) held.push(i);
     held.sort((a, b) => R.l2.t0[a] - R.l2.t0[b]);
-    const now = l2CopyAt(slot, T);
+    const now = l2CopyAt(slot, T, cf);
     let feeds = 0, merges = 0, partials = 0;
     for (const i of held) R.l2.isPartial(i) ? (partials++, merges += R.l2.merges[i]) : (feeds += R.l2.feeds[i]);
     const what = l2What;
@@ -1128,7 +1150,35 @@ function renderDiag() {
 addEventListener("resize", () => { if (R) drawAll(); });
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (R) drawAll(); });
 
-// An embedded bundle (pack.py) loads itself.
+// A bundle a server names (?bundle=<the bundle directory's URL>; the debug server links a run's tflow/ so), from this
+// page's own server only, so a link cannot point the page at another site: its manifest, its lod.json and binding.json
+// when present, and every table file they name.
+async function openServed(v) {
+  let base;
+  try { base = new URL(v.endsWith("/") ? v : v + "/", location.href); } catch (e) { $("loadMsg").textContent = "Not a URL: " + v; return; }
+  if (base.origin !== location.origin) { $("loadMsg").textContent = "Not reading " + base.origin + ": ?bundle= names a bundle on this page's server"; return; }
+  const get = async (name, text) => {
+    const r = await fetch(new URL(name, base).href, { cache: "no-store" });
+    if (!r.ok) throw new Error(name + ": HTTP " + r.status);
+    return text ? r.text() : r.arrayBuffer();
+  };
+  try {
+    const files = { "manifest.json": await get("manifest.json", true) };
+    const bin = n => typeof n === "string" && /^[\w.-]+\.bin$/.test(n);   // a file of the bundle, never a path
+    for (const t of Object.values(JSON.parse(files["manifest.json"]).tables || {}))
+      if (t && bin(t.file)) files[t.file] = await get(t.file);
+    for (const extra of ["lod.json", "binding.json"]) {
+      try { files[extra] = await get(extra, true); } catch (e) { continue; }   // optional
+      const f = JSON.parse(files[extra]).file;
+      if (bin(f)) files[f] = await get(f);
+    }
+    loadFrom(files);
+  } catch (e) { $("loadMsg").textContent = "Cannot read the bundle at " + base.pathname + ": " + e.message; }
+}
+const servedBundle = new URLSearchParams(location.search).get("bundle");
+
+// An embedded bundle (pack.py) loads itself; a served one, from its URL.
+if (servedBundle && !window.TFLOW_EMBED) openServed(servedBundle);
 if (window.TFLOW_EMBED) {
   const E = window.TFLOW_EMBED, files = { "manifest.json": E.manifest, "lod.json": E.lod };
   if (E.binding) files["binding.json"] = E.binding;

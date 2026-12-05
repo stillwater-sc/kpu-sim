@@ -50,7 +50,8 @@ Invariants:
                         (#455; the optional columns partial and merges) shares the slots, and is
                         merged into at least once and never fed instead; a copy the walker
                         places (#387; the optional column copy) is fed exactly once if it is an
-                        operand's (1) and never if it is a result's slot (2)
+                        operand's (1) and never if it is a result's slot (2); version 7's copy held to the end
+                        (3: `reads 0`) is fed any number of times, none included
     TF14 the fabric's phases (version 6) each chain runs on a compute tile with PEs and calls;
                         a weight- or input-stationary chain (#395; the optional columns dataflow,
                         preload, streamed) follows PRELOAD R, S rows streamed and its W columns:
@@ -409,7 +410,15 @@ def check(rec):
                 continue
             tile = tr["tile"][i]
             ends = [x for x in (tr["src"][i], tr["dst"][i]) if x in l3] if per_station else [None]
-            if not all(held(tile, tr["t0"][i], tr["t1"][i], x) for x in ends):
+            # Version 7: a permuted feed carries the tile it lands, renamed, while its source L3 holds the tile it read:
+            # at a source station, any tile the action reads, held there, is the source (CodeRabbit on #787).
+            reads = [opt[j] for j in range(off[tr["op"][i]], off[tr["op"][i] + 1]) if not ot["written"][j]] \
+                if per_station else []
+            def through(x):
+                if held(tile, tr["t0"][i], tr["t1"][i], x):
+                    return True
+                return x is not None and x == tr["src"][i] and any(held(t, tr["t0"][i], tr["t1"][i], x) for t in reads)
+            if not all(through(x) for x in ends):
                 r.fail("TF6", f"action {tr['op'][i]} moves {tile_name(tile)} through L3 over "
                               f"[{int(tr['t0'][i])}, {int(tr['t1'][i])}) without it holding an L3 slot -- "
                               f"released before its last L3 reader finished")
@@ -561,6 +570,8 @@ def check(rec):
                                    f"is merged into, never fed")
                 if merges[i] < 1:
                     r.fail("TF13", f"{who}'s partial in L2 slot {slot} is never merged into")
+            elif copy[i] == 3:
+                pass   # version 7: a copy held to the end (`reads 0`), fed any number of times, none included
             elif copy[i] == 2:
                 if l2r["feeds"][i]:
                     r.fail("TF13", f"{who}'s result in L2 slot {slot} is fed {l2r['feeds'][i]} times; a result "
