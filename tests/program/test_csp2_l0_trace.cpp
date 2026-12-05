@@ -1,0 +1,216 @@
+// ============================================================================
+// tests/program/test_csp2_l0_trace.cpp
+// The L0 trace of a csp 2 program (the one-format migration's M3a, csp/distributed_l0.hpp): L-B runs the program,
+// the trace follows the order it ran the actions in, and TileProgramReference replays the trace to the values L-B
+// left in DRAM, bit for bit, with every L3 and L2 transaction placed as L-B placed it.
+//
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
+// ============================================================================
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+
+#include <sw/kpu/program/csp/distributed_behavioral.hpp>
+#include <sw/kpu/program/csp/distributed_l0.hpp>
+#include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
+#include <sw/kpu/program/csp/gen/distributed_reduction.hpp>
+#include <sw/kpu/program/csp/gen/generate.hpp>
+#include <sw/kpu/program/csp/lang/distributed_text.hpp>
+#include <sw/kpu/program/csp/translate_flat.hpp>
+#include <sw/kpu/program/driver/csp_run.hpp>
+#include <sw/kpu/program/platform/deployment_json.hpp>
+#include <sw/kpu/program/tile_program_reference.hpp>
+
+#include <fstream>
+#include <sstream>
+#include <string>
+
+using namespace sw::kpu::program;
+namespace csp = sw::kpu::program::csp;
+using Catch::Matchers::ContainsSubstring;
+
+namespace {
+
+platform::DeviceSpecification deck(const std::string& name) {
+    return platform::read_spec_file("tests/program/deploy/" + name).device(0);
+}
+
+// Run `p` at L-B, take its trace, replay it: the replay must place every transaction and leave L-B's values.
+void check_trace(const csp::DistributedProgram& p, const TileProgram& inputs) {
+    csp::DistributedBehavioral lb;
+    lb.run(p, inputs);
+    TileProgram trace = csp::distributed_l0(p, inputs, lb.executed());
+    CHECK(trace.ops().size() > 0);
+    TileProgramReference ref;
+    REQUIRE_NOTHROW(ref.run(trace));
+    INFO(csp::compare_values(trace, lb.result()));
+    CHECK(csp::compare_values(trace, lb.result()).empty());
+}
+
+TileProgram inputs_for(const csp::DistributedProgram& p, const std::string& flat = "") {
+    TileProgram in = flat.empty() ? csp::distributed_inputs(p, 3) : driver::csp_inputs(csp::lang::parse(flat));
+    const TileProgram declared = csp::distributed_inputs(p, 3);
+    for (const auto& name : declared.operand_order())
+        if (!in.has_operand(name)) in.add_operand(declared.operand(name));
+    return in;
+}
+
+std::string read_file(const std::string& path) {
+    std::ifstream in(path);
+    REQUIRE(in.good());
+    std::stringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+}  // namespace
+
+TEST_CASE("M3a: P1's gemm, every init, int8 and fp32, on 1x1, 2x2 and 4x4: its trace replays to L-B's values",
+          "[program][csp][l0][m3a]") {
+    for (const char* mesh : {"1x1", "2x2", "4x4"})
+        for (const char* dtype : {"int8", "fp32"})
+            for (const char* init : {"none", "bias", "bias-row", "accumulate"}) {
+                CAPTURE(mesh, dtype, init);
+                // The fp32 decks where they exist (1x1, 4x4); else the int8 deck with an fp32 MAC, as #771's oracle.
+                const bool fp32 = std::string(dtype) == "fp32", has_fp32_deck = std::string(mesh) != "2x2";
+                platform::DeviceSpecification d = deck(std::string("kpu_dmm_") + mesh + (fp32 && has_fp32_deck ? "_fp32.json" : ".json"));
+                if (fp32) d.cluster->compute_tile.fabric.mac = "fp32";
+                if (std::string(mesh) == "1x1") d.cluster->compute_tile.l2.slots = 12;   // an init's slot, as #771's oracle
+                csp::gen::DistributedGemm g;
+                g.m = g.n = g.k = std::string(mesh) == "4x4" ? 64 : 32;   // what each deck's L3 holds with an init
+                g.tile = 16;
+                g.ab_type = dtype;
+                g.c_type = std::string(dtype) == "int8" ? "int32" : "fp32";
+                g.init = init;
+                const csp::DistributedProgram p = csp::gen::generate_distributed_gemm(g, d);
+                check_trace(p, csp::distributed_inputs(p, 3));
+            }
+}
+
+TEST_CASE("M3a: every translated flat generator variant's trace replays to L-B's values", "[program][csp][l0][m3a]") {
+    const auto translated = [](const csp::gen::Options& o) {
+        const std::string flat = csp::gen::generate(o);
+        const csp::DistributedProgram p = csp::translate_flat(csp::lang::parse(flat));
+        check_trace(p, inputs_for(p, flat));
+    };
+    for (const char* dtype : {"int8", "fp32"})
+        for (const char* init : {"none", "bias", "bias-row", "accumulate"})
+            for (const char* orient : {"col", "row"}) {
+                CAPTURE(dtype, init, orient);
+                csp::gen::Options o;
+                o.algo = "matmul";
+                o.size = 48;
+                o.tile = 16;
+                o.l3 = 128;
+                o.dtype = dtype;
+                o.init = init;
+                o.orient = orient;
+                translated(o);
+                if (std::string(orient) == "row") {
+                    o.stage_a = true;
+                    translated(o);
+                }
+            }
+    SECTION("requantized, by one scale and per channel") {
+        csp::gen::Options o;
+        o.algo = "matmul";
+        o.size = 48;
+        o.tile = 16;
+        o.l3 = 128;
+        o.dtype = "int8";
+        o.requant = true;
+        o.requant_m = 3;
+        o.requant_shift = 4;
+        translated(o);
+        o.requant_channels = true;
+        translated(o);
+    }
+    SECTION("linear, each epilogue place, and a block format") {
+        for (const char* place : {"fabric", "combiner", "bm.egress"}) {
+            CAPTURE(place);
+            csp::gen::Options o;
+            o.algo = "linear";
+            o.size = 32;
+            o.tile = 16;
+            o.l3 = 128;
+            o.place = place;
+            translated(o);
+        }
+        csp::gen::Options o;
+        o.algo = "linear";
+        o.size = 32;
+        o.tile = 16;
+        o.l3 = 128;
+        o.place = "combiner";
+        o.format = "mxint8";
+        translated(o);
+    }
+    SECTION("LU, 1 to 5 tiles a side") {
+        for (const Dim size : {Dim{16}, Dim{32}, Dim{80}}) {
+            CAPTURE(size);
+            csp::gen::Options o;
+            o.algo = "lu";
+            o.size = size;
+            o.tile = 16;
+            o.l3 = 128;
+            translated(o);
+        }
+    }
+}
+
+TEST_CASE("M3a: the hand-written flat programs the migration carries: each trace replays to L-B's values",
+          "[program][csp][l0][m3a]") {
+    for (const char* f : {"examples/program/matmul_48_stage_a.csp", "tests/program/corpus/linear_64_t16_relu.csp",
+                          "tests/program/corpus/lu_64_t16.csp", "tests/program/corpus/matmul_32x32x32_t16.csp",
+                          "tests/program/corpus/matmul_48x48x48_t16.csp", "tests/program/csp/matmul_6x4x8_t2x2x4.csp",
+                          "tests/program/csp/matmul_7x5x6_t3x2x4.csp", "tests/program/csp/matmul_int8_16_t4_bias_row.csp",
+                          "tests/program/dflow/streamed_lowest.csp", "tests/program/tilecmd/matmul_int8_4.csp",
+                          "tests/program/tilecmd/matmul_int8_8_t4.csp", "tests/program/tilecmd/matmul_int8_nested_acc.csp"}) {
+        CAPTURE(f);
+        const std::string flat = read_file(f);
+        const csp::DistributedProgram p = csp::translate_flat(csp::lang::parse(flat));
+        check_trace(p, inputs_for(p, flat));
+    }
+}
+
+TEST_CASE("M3a: what L0 has no op for is refused by name", "[program][csp][l0][m3a]") {
+    SECTION("a reduction's calls") {
+        const csp::DistributedProgram p = csp::gen::generate_distributed_rowsum({32, 32, 16}, deck("kpu_dmm_2x2.json"));
+        csp::DistributedBehavioral lb;
+        lb.run(p, csp::distributed_inputs(p, 3));
+        CHECK_THROWS_WITH(csp::distributed_l0(p, csp::distributed_inputs(p, 3), lb.executed()), ContainsSubstring("has no L0 op"));
+    }
+    SECTION("the bound LU's renaming feeds") {
+        const csp::DistributedProgram p = csp::lang::parse_distributed(read_file("tests/program/csp/distributed/lu_2x2_64_cyclic.dcsp"));
+        csp::DistributedBehavioral lb;
+        lb.run(p, csp::distributed_inputs(p, 3));
+        CHECK_THROWS_WITH(csp::distributed_l0(p, csp::distributed_inputs(p, 3), lb.executed()), ContainsSubstring("no L0 op"));
+    }
+}
+
+TEST_CASE("M3a: the replay holds a tile once per L3 module and per L2, so a mesh trace's copies are placed",
+          "[program][csp][l0][m3a]") {
+    TileProgram t("copies");
+    TensorOperand a("A", 16, 16, 16, 16);
+    t.add_operand(a);
+    const auto l3op = [](TileOpKind k, std::uint32_t module, std::uint32_t slot) {
+        TileOp op;
+        op.kind = k;
+        op.outputs = {TileCoord{"A", 0, 0}};
+        op.l3 = L3Address{module, slot, 0};
+        return op;
+    };
+    t.push(l3op(TileOpKind::L3Load, 0, 0));
+    t.push(l3op(TileOpKind::L3Writeback, 1, 0));   // a push: the same tile on another node
+    t.push(l3op(TileOpKind::L3Release, 0, 0));
+    t.push(l3op(TileOpKind::L3Release, 1, 0));
+    TileProgramReference ref;
+    CHECK_NOTHROW(ref.run(t));
+
+    TileProgram twice = t;
+    twice.push(l3op(TileOpKind::L3Load, 0, 0));
+    twice.push(l3op(TileOpKind::L3Load, 0, 1));    // twice in one module: refused, as the flat machine refuses it
+    TileProgramReference ref2;
+    CHECK_THROWS_AS(ref2.run(twice), PlacementError);
+}

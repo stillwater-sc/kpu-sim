@@ -18,7 +18,9 @@
 // It also replays PLACEMENT (opset 1.2; ADR 0004 §5): a trace's L3 transactions run on an
 // addressed L3 of tags, and a write into a live slot, a read of a slot holding another tile, or a
 // release of a free one throws PlacementError, as L-B refuses them. A trace without L3 ops (opset
-// 1.1 and older) replays as before.
+// 1.1 and older) replays as before. A tile is resident once per L3 module and staged once per compute
+// tile's L2: a mesh program's trace (csp/distributed_l0.hpp) holds copies of one tile on several nodes,
+// and the flat machine has one of each, so its traces replay exactly as before.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -173,7 +175,8 @@ private:
             if (it != l2_.end())
                 throw PlacementError(where + " " + t + ": " + addr + " holds " + it->second.tile + ", which is live");
             for (const auto& [k, slot] : l2_)
-                if (slot.tile == t) throw PlacementError(where + " " + t + ": " + t + " is already in L2 at " + slot.addr);
+                if (k.first == at.first && slot.tile == t)
+                    throw PlacementError(where + " " + t + ": " + t + " is already in L2 at " + slot.addr);
             l2_[at] = Tag{t, addr};
             return;
         }
@@ -194,7 +197,8 @@ private:
             if (it != l2_.end())
                 throw PlacementError(where + " " + t + ": " + addr + " holds " + it->second.tile + ", which is live");
             for (const auto& [k, slot] : l2_)
-                if (slot.tile == t) throw PlacementError(where + " " + t + ": " + t + " is already staged at " + slot.addr);
+                if (k.first == at.first && slot.tile == t)
+                    throw PlacementError(where + " " + t + ": " + t + " is already staged at " + slot.addr);
             l2_[at] = Tag{t, addr};
             return;
         }
@@ -218,7 +222,7 @@ private:
             case TileOpKind::L3Writeback:
                 if (it == l3_.end()) {
                     for (const auto& [k, slot] : l3_)
-                        if (slot.tile == t)
+                        if (k.first == at.first && slot.tile == t)
                             throw PlacementError(where + " " + t + ": " + addr + ": " + t + " is already resident at " +
                                                  slot.addr);
                     l3_[at] = Tag{t, addr};
