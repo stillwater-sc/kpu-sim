@@ -330,6 +330,75 @@ class TflowCheckSelfTest(unittest.TestCase):
         self.assertEqual(code, 2)
 
 
+class TflowCheckV7SelfTest(unittest.TestCase):
+    """Version 7 (a csp 2 program's record, its stations per node; the one-format migration's M3b): every per-station
+    rule must FAIL on a bundle that breaks it. Run on a version-7 bundle, by its class name."""
+
+    def setUp(self):
+        self.b = Bundle(BUNDLE)
+        if self.b.manifest.get("version") != 7:
+            self.skipTest("a version-7 bundle's rules")
+
+    def tearDown(self):
+        self.b.close()
+
+    assertFails = TflowCheckSelfTest.assertFails
+
+    def l3_stations(self):
+        return [i for i, s in enumerate(self.b.manifest["stations"]) if s["kind"] == "l3"]
+
+    def test_clean_bundle_passes(self):
+        code, report = run(self.b.dir)
+        self.assertEqual(code, 0, report and report["violations"])
+        for inv in ("TF5", "TF6", "TF12", "TF13", "TF14"):
+            self.assertIn(inv, report["checked"])
+
+    def test_tf5_one_station_holds_a_tile_once(self):
+        self.assertGreater(self.b.manifest["tables"]["residency"]["rows"], 1)
+        for col in ("tile", "station", "l3_tile", "t0", "t1"):
+            self.b.set("residency", col, 1, self.b.get("residency", col, 0))
+        self.assertFails("TF5")
+
+    def test_tf12_module_is_the_node(self):
+        st = self.l3_stations()
+        self.assertGreater(len(st), 1)
+        node = st.index(self.b.get("residency", "station", 0))
+        self.b.set("residency", "l3_tile", 0, (node + 1) % len(st))
+        self.assertFails("TF12")
+
+    def test_tf6_a_move_into_a_node_its_tile_is_not_held_on(self):
+        # A DMA arrival re-aimed at another node's L3, where its tile has no residency then.
+        st = self.l3_stations()
+        res = self.b.manifest["tables"]["residency"]["rows"]
+        for i in range(self.b.manifest["tables"]["transit"]["rows"]):
+            if self.b.get("transit", "hop", i) != 0:
+                continue
+            tile, dst = self.b.get("transit", "tile", i), self.b.get("transit", "dst", i)
+            t0, t1 = self.b.get("transit", "t0", i), self.b.get("transit", "t1", i)
+            for other in st:
+                if other == dst:
+                    continue
+                held = any(self.b.get("residency", "tile", r) == tile and self.b.get("residency", "station", r) == other
+                           and self.b.get("residency", "t0", r) <= t0 and t1 <= self.b.get("residency", "t1", r)
+                           for r in range(res))
+                if not held:
+                    self.b.set("transit", "dst", i, other)
+                    self.assertFails("TF6")
+                    return
+        self.fail("no DMA arrival to re-aim")
+
+    def test_tf13_a_compute_tiles_own_slots(self):
+        # Shrink the L2 of the compute tile that holds the highest slot below it.
+        l2r = self.b.manifest["tables"]["l2_residency"]["rows"]
+        self.assertGreater(l2r, 0)
+        i = max(range(l2r), key=lambda k: self.b.get("l2_residency", "slot", k))
+        cf, slot = self.b.get("l2_residency", "cf", i), self.b.get("l2_residency", "slot", i)
+        l2 = [s for s in self.b.manifest["stations"] if s["kind"] == "l2"]
+        l2[cf]["capacity"] = slot
+        self.b.save_manifest()
+        self.assertFails("TF13")
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         print(__doc__)

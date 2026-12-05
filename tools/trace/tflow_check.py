@@ -165,21 +165,24 @@ def load(path):
         # Version 2's hop 5 is the old DMA read of L3; reading it as an ejection would be wrong.
         raise Unreadable("a version-2 bundle records writeback as a DMA read (hop 5 = "
                          "dma:l3->dram); re-record it with this build's kpu-run --tflow")
-    if m.get("version") not in (3, 4, 5, 6):
-        raise Unreadable(f"version {m.get('version')!r} is not one this checker reads (3, 4, 5, 6)")
+    if m.get("version") not in (3, 4, 5, 6, 7):
+        raise Unreadable(f"version {m.get('version')!r} is not one this checker reads (3 to 7)")
+    if m.get("version") == 7 and m.get("ops") != "csp2-actions":
+        # Version 7: a csp 2 program's record (the one-format migration's M3b), its stations per node.
+        raise Unreadable('a version-7 bundle must say what its ops are ("ops": "csp2-actions")')
     if m.get("version") in (4, 5, 6) and m.get("ops") != "csp-actions":
         # Versions 4 to 6 are a CSP program's record: an op is one of the program's actions. A
         # bundle that does not say so cannot be read as one, or TF6 would be checked under the wrong rule.
         raise Unreadable(f'a version-{m.get("version")} bundle must say what its ops are ("ops": "csp-actions")')
-    if m.get("version") in (5, 6):
+    if m.get("version") in (5, 6, 7):
         # Version 5: every residency carries its L3 address; the banks make the bank checkable.
         b = m.get("l3_banks")
         if type(b) is not int or b < 1:
             raise Unreadable(f"a version-{m.get('version')} bundle must say its L3 banks (l3_banks), not {b!r}")
-    if m.get("version") == 6:
+    if m.get("version") in (6, 7):
         n = m.get("l2_slots")
         if type(n) is not int or n < 0:
-            raise Unreadable(f"a version-6 bundle must say its L2 slots (l2_slots), not {n!r}")
+            raise Unreadable(f"a version-{m.get('version')} bundle must say its L2 slots (l2_slots), not {n!r}")
     rec = {"manifest": m}
     _named(m.get("stations"), "manifest stations")
     movers = m.get("movers", [])
@@ -188,7 +191,7 @@ def load(path):
         raise Unreadable("manifest movers need a string name each")
     try:
         names = ("residency", "transit", "compute", "op_tiles") + \
-                (("l2_residency", "chain") if m.get("version") == 6 else ())
+                (("l2_residency", "chain") if m.get("version") in (6, 7) else ())
         for name in names:
             t = m["tables"][name]
             blob = (d / t["file"]).read_bytes()
@@ -196,7 +199,7 @@ def load(path):
             cols = {}
             declared = {c["name"]: c["dtype"] for c in t["columns"]}
             schema = dict(SCHEMA.get(name) or SCHEMA_V6[name],
-                          **(SCHEMA_V5.get(name, {}) if m.get("version") in (5, 6) else {}))
+                          **(SCHEMA_V5.get(name, {}) if m.get("version") in (5, 6, 7) else {}))
             for col, dtype in schema.items():
                 if declared.get(col) != dtype:
                     raise Unreadable(f"{name}.{col} is declared {declared.get(col)!r}, "
@@ -365,17 +368,25 @@ def check(rec):
             r.fail("TF4", f"{st[s_index]['name']}: ops {a} and {b} compute at once at cycle {int(t)}")
 
     # TF5 / TF6 --------------------------------------------------------------
+    # Version 7 (a csp 2 program on a mesh): a tile may be held on several nodes at once, each its own L3 station, so
+    # TF5 and TF6 hold per station: one slot of a node's L3 at a time, and a move into or out of a node's L3 while
+    # that node holds it.
+    per_station = m.get("version") == 7
     by_tile = {}
     for i in range(nres):
-        by_tile.setdefault(res["tile"][i], []).append((res["t0"][i], res["t1"][i], i))
+        key = (res["tile"][i], res["station"][i]) if per_station else res["tile"][i]
+        by_tile.setdefault(key, []).append((res["t0"][i], res["t1"][i], i))
     r.ran("TF5")
-    for tile, ivs in by_tile.items():
+    for key, ivs in by_tile.items():
+        tile = key[0] if per_station else key
         for a, b, t in _overlaps(ivs):
             r.fail("TF5", f"{tile_name(tile)} holds two L3 slots at cycle {int(t)} (residencies {a}, {b})")
     starts = {t: sorted(ivs) for t, ivs in by_tile.items()}
     keys = {t: [iv[0] for iv in ivs] for t, ivs in starts.items()}
 
-    def held(tile, t0, t1):
+    def held(tile, t0, t1, station=None):
+        if per_station:
+            tile = (tile, station)
         ivs = starts.get(tile)
         if not ivs:
             return False
@@ -386,8 +397,8 @@ def check(rec):
     off, opt = ot["offset"], ot["tile"]
     def op_tiles(op):
         return opt[off[op]:off[op + 1]]
-    if m.get("version") in (4, 5, 6):
-        # A CSP PROGRAM's record (versions 4 to 6): an op is one action, and L3 holds a tile only between
+    if m.get("version") in (4, 5, 6, 7):
+        # A CSP PROGRAM's record (versions 4 to 7): an op is one action, and L3 holds a tile only between
         # its program's credit and Release. An accumulator lives in the fabric with no L3 slot,
         # and a Feed reads L2 -- often after the L3 copy was released, which is the point of a
         # release. So the rule is the program's: every transit INTO or OUT OF L3 runs while its
@@ -397,7 +408,8 @@ def check(rec):
             if tr["src"][i] not in l3 and tr["dst"][i] not in l3:
                 continue
             tile = tr["tile"][i]
-            if not held(tile, tr["t0"][i], tr["t1"][i]):
+            ends = [x for x in (tr["src"][i], tr["dst"][i]) if x in l3] if per_station else [None]
+            if not all(held(tile, tr["t0"][i], tr["t1"][i], x) for x in ends):
                 r.fail("TF6", f"action {tr['op'][i]} moves {tile_name(tile)} through L3 over "
                               f"[{int(tr['t0'][i])}, {int(tr['t1'][i])}) without it holding an L3 slot -- "
                               f"released before its last L3 reader finished")
@@ -455,7 +467,7 @@ def check(rec):
         # Only a hop that really ends in L3 fills an L3 slot; TF7 reports the mislabelled ones.
         # Version 4 (a CSP program): a result reaches L3 by its Writeback (hop 4), not by being
         # computed there, so that hop fills a slot too.
-        fills = (DMA_IN, L3_TO_L3, WRITEBACK) if m.get("version") in (4, 5, 6) else (DMA_IN, L3_TO_L3)
+        fills = (DMA_IN, L3_TO_L3, WRITEBACK) if m.get("version") in (4, 5, 6, 7) else (DMA_IN, L3_TO_L3)
         if tr["hop"][i] in fills and tr["dst"][i] < len(st) and \
                 st[tr["dst"][i]]["kind"] == "l3":
             arrivals.setdefault(tr["tile"][i], []).append(tr["t0"][i])
@@ -480,18 +492,22 @@ def check(rec):
                           f"was released earlier and the slot was re-taken by a reader")
 
     # TF12 ------------------------------------------------------------------
-    if m.get("version") in (5, 6):
+    if m.get("version") in (5, 6, 7):
         r.ran("TF12")
         banks = m["l3_banks"]
         by_slot = {}
+        # Version 7: each node's L3 is a station of its own, in node order, and a residency's module is its node.
+        l3_node = {s_i: k for k, s_i in enumerate(i for i, s in enumerate(st) if s.get("kind") == "l3")}
         for i in range(nres):
             s_i = res["station"][i]
             if s_i >= len(st) or st[s_i].get("kind") != "l3":
                 continue
             slot, bank, cap = res["slot"][i], res["bank"][i], st[s_i].get("capacity", 0)
-            if res["l3_tile"][i] != 0:
-                r.fail("TF12", f"{tile_name(res['tile'][i])} is placed in L3 module {res['l3_tile'][i]}; a "
-                               f"version-5 record is the program's flat L3 (module 0)")
+            module = l3_node.get(s_i, 0) if per_station else 0
+            if res["l3_tile"][i] != module:
+                r.fail("TF12", f"{tile_name(res['tile'][i])} is placed in L3 module {res['l3_tile'][i]} of station "
+                               f"{st[s_i]['name']}, whose module is {module}" + ("" if per_station else
+                               "; a version-5 record is the program's flat L3 (module 0)"))
                 continue
             if cap and slot >= cap:
                 r.fail("TF12", f"{tile_name(res['tile'][i])} is placed in slot {slot} of an L3 with {cap} slots")
@@ -510,10 +526,12 @@ def check(rec):
                                    f"two tiles in one slot")
 
     # TF13 ------------------------------------------------------------------
-    if m.get("version") == 6:
+    if m.get("version") in (6, 7):
         r.ran("TF13")
         l2r, nl2 = rec["l2_residency"], rec["l2_residency_rows"]
         cap = m["l2_slots"]
+        # Version 7: each compute tile's L2 is a station of its own, in node order, with its own slots.
+        l2_caps = [s.get("capacity", 0) for s in st if s.get("kind") == "l2"] if per_station else []
         part = l2r.get("partial") or [0] * nl2          # #455; absent from older records, which had none
         merges = l2r.get("merges") or [0] * nl2
         copy = l2r.get("copy") or [0] * nl2             # #387: 1 an operand's copy, 2 a result; absent: none
@@ -521,8 +539,9 @@ def check(rec):
         for i in range(nl2):
             who = f"{tile_name(l2r['tile'][i])}" if l2r["tile"][i] < len(tiles) else f"tile {l2r['tile'][i]}"
             t0, t1, slot = l2r["t0"][i], l2r["t1"][i], l2r["slot"][i]
-            if slot >= cap:
-                r.fail("TF13", f"{who} is staged in L2 slot {slot} of a program with {cap} L2 slots")
+            slots = l2_caps[l2r["cf"][i]] if per_station and l2r["cf"][i] < len(l2_caps) else cap
+            if slot >= slots:
+                r.fail("TF13", f"{who} is staged in L2 slot {slot} of an L2 with {slots} slots")
                 continue
             if not (0 <= t0 <= t1 <= makespan):
                 r.fail("TF13", f"{who} holds L2 slot {slot} over [{t0}, {t1}), not inside [0, {makespan}]")
@@ -544,7 +563,7 @@ def check(rec):
                 r.fail("TF13", f"{who} is staged in L2 slot {slot} and never fed")
             if t1 > t0:
                 by_slot.setdefault((l2r["cf"][i], slot), []).append((t0, t1, i))
-                ev += [(t0, 1, i), (t1, -1, i)]
+                ev += [(t0, 1, i, l2r["cf"][i]), (t1, -1, i, l2r["cf"][i])]
         for (cf, slot), iv in by_slot.items():
             iv.sort()
             for (a0, a1, a), (b0, _b1, b) in zip(iv, iv[1:]):
@@ -553,14 +572,17 @@ def check(rec):
                                    f"[{int(a0)}, {int(a1)}) and {tile_name(l2r['tile'][b])} from {int(b0)}: two "
                                    f"copies in one slot")
         ev.sort(key=lambda e: (e[0], e[1]))
-        cur = 0
-        for t, d, i in ev:
-            cur += d
-            if cur > cap:
-                r.fail("TF13", f"{cur} staged copies held at cycle {int(t)}, more than the program's {cap} L2 slots")
+        cur = {}
+        for t, d, i, cf in ev:
+            key = cf if per_station else 0
+            cur[key] = cur.get(key, 0) + d
+            limit = l2_caps[cf] if per_station and cf < len(l2_caps) else cap
+            if cur[key] > limit:
+                r.fail("TF13", f"{cur[key]} staged copies held at cycle {int(t)}, more than the {limit} L2 slots"
+                               + (f" of compute tile {cf}" if per_station else " of the program"))
 
     # TF14 ------------------------------------------------------------------
-    if m.get("version") == 6:
+    if m.get("version") in (6, 7):
         r.ran("TF14")
         ch, nch = rec["chain"], rec["chain_rows"]
         # #395: each chain's dataflow (1 os, 2 ws, 3 is), and a stationary one's PRELOAD and rows
@@ -638,16 +660,19 @@ def check(rec):
         # compared against nothing and pass.
         want_rows = [(s["name"], s["kind"]) for s in st] + \
                     [("mover:" + mv["name"], "mover") for mv in m.get("movers", [])]
-        if m.get("version") in (5, 6):
+        # The k-th L2 station is compute tile k's L2 (version 7: one per node; before, compute tile 0's).
+        l2_station_cf = {s_i: k for k, s_i in enumerate(i for i, s in enumerate(st) if s.get("kind") == "l2")}
+        if m.get("version") in (5, 6, 7):
             # One row per L3 slot, after the stations and movers (tile_flow_lod.cpp).
             for s in st:
                 if s.get("kind") == "l3":
                     want_rows += [(f"{s['name']}/slot[{k}]", "l3_slot") for k in range(s.get("capacity", 0))]
-        if m.get("version") == 6:
-            # Then one row per L2 slot, and two per compute tile: its chains in and out.
+        if m.get("version") in (6, 7):
+            # Then one row per L2 slot (version 7: each station's own), and two per compute tile: its chains in and out.
             for s in st:
                 if s.get("kind") == "l2":
-                    want_rows += [(f"{s['name']}/slot[{k}]", "l2_slot") for k in range(m["l2_slots"])]
+                    n_slots = (s.get("capacity", 0) or m["l2_slots"]) if m.get("version") == 7 else m["l2_slots"]
+                    want_rows += [(f"{s['name']}/slot[{k}]", "l2_slot") for k in range(n_slots)]
             for s in st:
                 if s.get("kind") == "cf":
                     want_rows += [(f"{s['name']}/in", "cf_in"), (f"{s['name']}/out", "cf_out")]
@@ -698,13 +723,16 @@ def check(rec):
             elif info["kind"] == "mover":
                 pool = MOVER_NAMES.index(info["name"].split(":", 1)[1])
                 iv = [(tr["t0"][i], tr["t1"][i]) for i in range(ntr) if tr["mover"][i] == pool]
-            elif info["kind"] == "l2" and m.get("version") == 6 and m["l2_slots"] > 0:
-                l2r = rec["l2_residency"]
-                iv = [(l2r["t0"][i], l2r["t1"][i]) for i in range(rec["l2_residency_rows"])]
+            elif info["kind"] == "l2" and m.get("version") in (6, 7) and m["l2_slots"] > 0:
+                l2r, cf = rec["l2_residency"], l2_station_cf.get(row, 0)
+                iv = [(l2r["t0"][i], l2r["t1"][i]) for i in range(rec["l2_residency_rows"]) if l2r["cf"][i] == cf]
             elif info["kind"] == "l2_slot":
                 slot = int(info["name"][info["name"].rindex("[") + 1:-1])
-                l2r = rec["l2_residency"]
-                iv = [(l2r["t0"][i], l2r["t1"][i]) for i in range(rec["l2_residency_rows"]) if l2r["slot"][i] == slot]
+                owner = info["name"][:info["name"].rindex("/slot[")]
+                s_own = next((k for k, s in enumerate(st) if s["name"] == owner), -1)
+                l2r, cf = rec["l2_residency"], l2_station_cf.get(s_own, 0)
+                iv = [(l2r["t0"][i], l2r["t1"][i]) for i in range(rec["l2_residency_rows"])
+                      if l2r["slot"][i] == slot and l2r["cf"][i] == cf]
             elif info["kind"] in ("cf_in", "cf_out"):
                 owner = info["name"][:info["name"].rindex("/")]
                 s_own = next((k for k, s in enumerate(st) if s["name"] == owner), -1)

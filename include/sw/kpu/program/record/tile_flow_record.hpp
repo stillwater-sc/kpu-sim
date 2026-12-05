@@ -82,6 +82,8 @@
 // ============================================================================
 #pragma once
 
+#include <sw/kpu/program/csp/distributed.hpp>
+#include <sw/kpu/program/csp/distributed_transactional.hpp>
 #include <sw/kpu/program/csp/lang/parse.hpp>
 #include <sw/kpu/program/driver/csp_run.hpp>
 #include <sw/kpu/program/driver/execution_level.hpp>
@@ -190,7 +192,7 @@ struct MoverPool {
 };
 
 struct TileFlowRecord {
-    std::string op_space = "l0";       // what an op is: "l0" (version 3) or "csp-actions" (4)
+    std::string op_space = "l0";       // what an op is: "l0" (version 3), "csp-actions" (4-6), "csp2-actions" (7)
     std::string level;                 // short name of the level that ran
     std::string device;                // device name in the deployment
     std::string device_label;          // DeviceDescriptor::label()
@@ -223,6 +225,12 @@ struct TileFlowRecord {
 // RecordError for an outcome that is not an L-T1 run.
 TileFlowRecord build_csp_record(const csp::lang::Program& ast, const driver::CspLevelOutcome& outcome,
                                 const TileProgram& operands, const platform::DeploymentSpec& spec, Dim device = 0);
+
+// Build the record of a csp 2 program's run at L-T1 (version 7; the one-format migration's M3b): `lt` timed `p`, whose
+// operands' shapes `operands` holds, on device `device` of `spec`. The stations are per node (l3[n], l2[n], l1[n],
+// cf[n]), so a residency's L3 module and an L2 hold's compute tile are its node; an op is one of p's actions.
+TileFlowRecord build_csp2_record(const csp::DistributedProgram& p, const csp::DistributedTransactional& lt,
+                                 const TileProgram& operands, const platform::DeploymentSpec& spec, Dim device = 0);
 
 // Write `dir` (created if needed) as a .tflow bundle, with its level-of-detail pyramid
 // (tile_flow_lod.hpp) beside it; read the record back. Byte-deterministic: the same record

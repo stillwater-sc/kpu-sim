@@ -117,6 +117,14 @@ Lod build_lod_rows(std::vector<LodRow> rows, const std::vector<std::vector<Inter
     return lod;
 }
 
+// Which compute tile's L2 the station `s` is: its place among the L2 stations.
+static std::uint32_t l2_index(const TileFlowRecord& rec, std::size_t s) {
+    std::uint32_t k = 0;
+    for (std::size_t i = 0; i < s; ++i)
+        if (rec.stations[i].kind == "l2") ++k;
+    return k;
+}
+
 Lod build_lod(const TileFlowRecord& rec, std::uint64_t max_base_bins) {
     std::vector<LodRow> rows;
     for (const Station& s : rec.stations)
@@ -137,7 +145,11 @@ Lod build_lod(const TileFlowRecord& rec, std::uint64_t max_base_bins) {
                 for (const Compute& c : rec.computes)
                     if (c.station == r) iv[r].emplace_back(c.t0, c.t1);
             } else if (kind == "l2" && rec.l2_slots > 0) {    // version 6: the staged copies
-                for (const L2Residency& x : rec.l2_residency) iv[r].emplace_back(x.t0, x.t1);
+                // The k-th L2 station is compute tile k's L2 (a flat record has one, compute tile 0's;
+                // a csp 2 record, version 7, one per node).
+                const std::uint32_t cf = l2_index(rec, r);
+                for (const L2Residency& x : rec.l2_residency)
+                    if (x.cf == cf) iv[r].emplace_back(x.t0, x.t1);
             }
         } else {
             const std::string& pool = rec.movers[r - rec.stations.size()].name;
@@ -167,12 +179,14 @@ Lod build_lod(const TileFlowRecord& rec, std::uint64_t max_base_bins) {
     if (rec.phases) {
         for (std::size_t s = 0; s < rec.stations.size(); ++s) {
             if (rec.stations[s].kind != "l2") continue;
-            for (std::uint32_t slot = 0; slot < rec.l2_slots; ++slot) {
+            const std::uint32_t cf = l2_index(rec, s);
+            const std::uint64_t slots = rec.stations[s].capacity ? rec.stations[s].capacity : rec.l2_slots;
+            for (std::uint32_t slot = 0; slot < slots; ++slot) {
                 rows.push_back({rec.stations[s].name + "/slot[" + std::to_string(slot) + "]", "l2_slot", 1, true});
                 iv.emplace_back();
                 constant.push_back(0);
                 for (const L2Residency& x : rec.l2_residency)
-                    if (x.slot == slot) iv.back().emplace_back(x.t0, x.t1);
+                    if (x.cf == cf && x.slot == slot) iv.back().emplace_back(x.t0, x.t1);
             }
         }
         for (std::size_t s = 0; s < rec.stations.size(); ++s) {

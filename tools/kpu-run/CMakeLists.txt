@@ -830,6 +830,32 @@ if(KPU_BUILD_TESTS)
         set_tests_properties(tflow_check_shared_reader tflow_check_selftest tileflow_viewer_smoke
             csp_gen_t64_matmul kpu_run_csp_tflow_t64 tileflow_bind_t64
             PROPERTIES LABELS "program;tileflow")
+
+        # L-T1 on csp 2 (the one-format migration's M3b-2): a mesh program's run directory holds its tile-flow
+        # record, tflow/ (version 7, its stations per node), which tflow_check holds to the invariants, and the
+        # checker's own version-7 rules fail on a bundle that breaks them.
+        set(_dmm2 ${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_2x2.json)
+        add_test(NAME csp_gen_dcsp_p1_2x2
+            COMMAND $<TARGET_FILE:csp-gen> --algo matmul --distributed --size 64 --tile 16 --target ${_dmm2}
+                    -o ${CMAKE_CURRENT_BINARY_DIR}/p1_2x2.dcsp)
+        set_tests_properties(csp_gen_dcsp_p1_2x2 PROPERTIES FIXTURES_SETUP dcsp_p1_program)
+        add_test(NAME kpu_run_dcsp_p1_tflow
+            COMMAND ${CMAKE_COMMAND}
+                -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/p1_2x2.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${_dmm2}$<SEMICOLON>--run-dir$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1
+                -DEXPECT_CODE=0
+                -DMUST_MATCH=every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B.s.*L-T1..makespan.[0-9]+.cycles
+                -DMUST_NOT_MATCH=FAILED|not.timed
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_dcsp_p1_tflow PROPERTIES FIXTURES_REQUIRED dcsp_p1_program FIXTURES_SETUP dcsp_p1_tflow)
+        add_test(NAME tflow_check_dcsp_p1
+            COMMAND ${KPU_PYTHON3} ${_tflow_check} ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1/tflow)
+        add_test(NAME tflow_check_v7_selftest
+            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_tflow_check.py
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1/tflow TflowCheckV7SelfTest)
+        set_tests_properties(tflow_check_dcsp_p1 tflow_check_v7_selftest PROPERTIES FIXTURES_REQUIRED dcsp_p1_tflow)
+        set_tests_properties(csp_gen_dcsp_p1_2x2 kpu_run_dcsp_p1_tflow tflow_check_dcsp_p1 tflow_check_v7_selftest
+            PROPERTIES LABELS "program;tileflow;csp;dmm;migration")
     endif()
 
     # The options that fed the L0 L-T1 executor are refused by name for an L0 program, with
