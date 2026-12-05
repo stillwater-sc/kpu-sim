@@ -635,6 +635,16 @@ set_tests_properties(test_csp2_migration PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}     # reads tests/program/deploy/*.json
 )
 
+# The L0 trace of a csp 2 program (M3a): L-B's run, replayed by TileProgramReference to its values
+kpu_add_component_test(test_csp2_l0_trace "program"
+    test_csp2_l0_trace.cpp
+)
+
+set_tests_properties(test_csp2_l0_trace PROPERTIES
+    LABELS "program;csp;l0;migration;v0.10"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}     # reads tests/program/deploy/*.json and the hand-written programs
+)
+
 # L-T1 on csp 2 (M3b): every tile move costs what today's L-T1 charges, leg for leg
 kpu_add_component_test(test_csp2_lt1 "program"
     test_csp2_lt1.cpp
