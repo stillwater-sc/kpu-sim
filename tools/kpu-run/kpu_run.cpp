@@ -1916,6 +1916,17 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
                     return 2;
                 }
             }
+            // Nor a bundle inside another (local review of #789): a sibling's removal of its stale bundle would take it.
+            for (const std::string& other : bundles) {
+                if (other == bundle) continue;
+                const std::filesystem::path at = resolved_path(run_dir + "/" + other);
+                const auto rel = at.lexically_relative(in);
+                if (!rel.empty() && *rel.begin() != ".." && rel != ".") {
+                    std::cerr << "kpu-run: the run directory's " << other << " lies inside its " << bundle << " bundle ("
+                              << at.string() << "), which the run writes or removes whole\n";
+                    return 2;
+                }
+            }
         }
         manifest.emplace(run_dir, a, device.name, "dmm");
         manifest->j["program"] = p.name;
