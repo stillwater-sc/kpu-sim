@@ -153,6 +153,7 @@ private:
     std::map<std::size_t, std::vector<Cycle>> stored_;  //   and every store's finish (a store-buffer credit each)
     std::map<std::size_t, std::size_t> pushes_;         //   and how many pushes it has taken
     std::map<std::string, Cycle> dram_ready_;           // a tile stored to DRAM: when it is there
+    std::map<std::string, Cycle> dram_read_;            // a tile loaded from DRAM: when its latest load ended
 
     void reset() {
         records_.clear();
@@ -167,6 +168,7 @@ private:
         stored_.clear();
         pushes_.clear();
         dram_ready_.clear();
+        dram_read_.clear();
         owner_.clear();   // each run's program's own processes (CodeRabbit, local review of M3b-1)
     }
 
@@ -317,6 +319,7 @@ private:
                 Record& r = on_process(i, Leg::Load, proc, a.tile, ready, transfer(dev_.dma_bytes_per_cycle, tile_bytes(a.tile)));
                 r.slot = *a.to;
                 fill(*a.to, a.tile, a.reads, r.finish);
+                dram_read_[a.tile.to_string()] = std::max(dram_read_[a.tile.to_string()], r.finish);
                 return;
             }
             case MeshAction::Kind::Feed:
@@ -368,7 +371,9 @@ private:
             case MeshAction::Kind::Store: {
                 auto& q = pushed_[a.channel];
                 if (q.empty()) throw std::logic_error("L-T1: a store with nothing pushed");
-                const Cycle ready = q.front();
+                // After its push, and after every earlier load of the tile has read DRAM (a write after a read; loads
+                // of one tile stay concurrent) (CodeRabbit, local review of M3b-1).
+                const Cycle ready = std::max(q.front(), dram_read_[a.tile.to_string()]);
                 q.pop_front();
                 Record& r = on_process(i, Leg::Store, proc, a.tile, ready, transfer(dev_.dma_bytes_per_cycle, tile_bytes(a.tile)));
                 stored_[a.channel].push_back(r.finish);

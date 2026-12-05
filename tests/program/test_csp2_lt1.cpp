@@ -377,3 +377,65 @@ program inter machine mesh(1x1) {
     for (const auto& ch : lt.chains())
         if (ch.tile.operand == "C") CHECK(ch.calls == 1);
 }
+
+TEST_CASE("M3b: a store of a tile waits for an earlier load of it, on another DMA engine", "[program][csp][lt1][m3b]") {
+    // dma[0, 0] loads C early in L-B's order but late in time, behind a large tile; dma[0, 1] stores the C the gemm
+    // computes. The store writes DRAM after the load has read it (CodeRabbit, local review of M3b-1).
+    const csp::DistributedProgram p = csp::lang::parse_distributed(R"(csp 2
+program war machine mesh(1x1) {
+  tensor A[16,16] fp32 tile 16x16 in;
+  tensor B[16,16] fp32 tile 16x16 in;
+  tensor X[256,256] fp32 tile 256x256 in;
+  tensor C[16,16] fp32 tile 16x16 inout;
+
+  channel la : dma[0, 2] -> l3[0] slots 0, 1;
+  channel ld : dma[0, 0] -> l3[0] slots 2, 8;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel fb : bm.b[0] -> l2[0] slots 1;
+  channel cc : cf[0] -> l2[0] slots 2;
+  channel dc : bm.c[0] -> l3[0] slots 9;
+  channel st : bm.N[0] -> dma[0, 1] credits 2;
+
+  process dma[0, 2] {
+    load A[0,0] to l3[0]:0 reads 1 via la;
+    load B[0,0] to l3[0]:1 reads 1 via la;
+  }
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:2 reads 0 via ld;
+    load C[0,0] to l3[0]:8 reads 0 via ld;
+  }
+  process dma[0, 1] {
+    store C[0,0] via st;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;
+  }
+  process bm.b[0] {
+    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb;
+  }
+  process cf[0] {
+    call gemm(A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc;
+  }
+  process bm.c[0] {
+    drain C[0,0] from l2[0]:2 to l3[0]:9 reads 1 via dc;
+  }
+  process bm.N[0] {
+    push C[0,0] from l3[0]:9 to dma[0, 1] via st;
+  }
+}
+)");
+    const TileProgram in = csp::distributed_inputs(p, 3);
+    csp::DistributedBehavioral lb;
+    lb.run(p, in);
+    csp::DistributedTransactional lt(descriptor(deck("kpu_dmm_1x1.json")));
+    lt.run(p, in, lb.executed());
+    std::uint64_t loaded = 0, stored = 0;
+    bool load_first = false;
+    for (const auto& r : lt.records()) {
+        if (r.leg == Leg::Load && r.tile.operand == "C") { loaded = r.finish; load_first = stored == 0; }
+        if (r.leg == Leg::Store && r.tile.operand == "C") stored = r.start;
+    }
+    REQUIRE(loaded > 0);
+    REQUIRE(load_first);   // the load comes first in L-B's order
+    CHECK(stored >= loaded);
+}
