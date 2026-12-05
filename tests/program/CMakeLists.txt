@@ -635,6 +635,16 @@ set_tests_properties(test_csp2_migration PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}     # reads tests/program/deploy/*.json
 )
 
+# The L0 trace of a csp 2 program (M3a): L-B's run, replayed by TileProgramReference to its values
+kpu_add_component_test(test_csp2_l0_trace "program"
+    test_csp2_l0_trace.cpp
+)
+
+set_tests_properties(test_csp2_l0_trace PROPERTIES
+    LABELS "program;csp;l0;migration;v0.10"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}     # reads tests/program/deploy/*.json and the hand-written programs
+)
+
 # TileProgram characterization (tile-DAG concurrency + modeled metrics)
 kpu_add_component_test(test_tile_characterize "program"
     test_tile_characterize.cpp
