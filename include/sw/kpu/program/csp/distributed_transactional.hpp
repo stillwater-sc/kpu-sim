@@ -333,6 +333,10 @@ private:
                 else dram_.idx_read[a.rows] = std::max(dram_.idx_read[a.rows], f);
                 const std::string& o = a.rows.empty() ? a.tile.operand : a.rows;
                 dram_.any_read[o] = std::max(dram_.any_read[o], f);
+                if (!a.rows.empty()) {   // a gather reads its index vector from DRAM too (CodeRabbit on #785)
+                    dram_.idx_read[a.index] = std::max(dram_.idx_read[a.index], f);
+                    dram_.any_read[a.index] = std::max(dram_.any_read[a.index], f);
+                }
                 return;
             }
             case MeshAction::Kind::Feed:
@@ -403,6 +407,10 @@ private:
                 if (a.rows.empty()) dram_.tile_write[t] = std::max(dram_.tile_write[t], r.finish);
                 else dram_.idx_write[o] = std::max(dram_.idx_write[o], r.finish);
                 dram_.any_write[o] = std::max(dram_.any_write[o], r.finish);
+                if (!a.rows.empty()) {   // a scatter reads its index vector too
+                    dram_.idx_read[a.index] = std::max(dram_.idx_read[a.index], r.finish);
+                    dram_.any_read[a.index] = std::max(dram_.any_read[a.index], r.finish);
+                }
                 return;
             }
             case MeshAction::Kind::Call:
@@ -447,7 +455,7 @@ private:
         if (c != kNoChain && chains_[c].closed) c = kNoChain;
         // A gemm timed as one leg takes the node's array too: the chain open there has had its calls (CodeRabbit on
         // #785), so it closes, and a later call of it is one leg in turn.
-        if (c == kNoChain && a.op == "gemm" && fabric()) {
+        if (c == kNoChain && (a.op == "gemm" || a.op == "gemm_sub") && fabric()) {   // gemm_sub runs on the array too
             Streamer& s = streamer(node);
             if (s.chain != kNoChain && !chains_[s.chain].closed) close_chain(chains_[s.chain]);
         }

@@ -120,7 +120,9 @@ void check_costs(const std::string& what, const std::string& flat, const platfor
     const Legs b = new_legs(p, inputs_for(p, flat), d, new_span);
     // Exactly today's legs, kind by kind: new_legs sets aside only the feeds of the translator's epilogue copies, by
     // their slot and tile (CodeRabbit on #785 and its local review).
-    for (const Leg leg : {Leg::Load, Leg::Feed, Leg::Stream, Leg::Compute, Leg::DrainOut, Leg::Drain, Leg::Push, Leg::Store}) {
+    // Hop too: on 1x1 there is none, and today's L-T1 has none (CodeRabbit on #785).
+    for (const Leg leg : {Leg::Load, Leg::Feed, Leg::Stream, Leg::Compute, Leg::DrainOut, Leg::Drain, Leg::Push, Leg::Store,
+                          Leg::Hop}) {
         CAPTURE(csp::DistributedTransactional::name(leg));
         const auto& x = a.count(leg) ? a.at(leg) : std::multiset<std::string>{};
         const auto& y = b.count(leg) ? b.at(leg) : std::multiset<std::string>{};
@@ -601,6 +603,43 @@ program gi machine mesh(1x1) {
 )");
         CHECK(leg_of(rs, Leg::Load, "G[0,0]").start >= leg_of(rs, Leg::Store, "idx[0,0]").finish);
     }
+    SECTION("a store to an index vector after a gather has read it") {
+        // The gather reads idx from DRAM: a later store to idx, on another engine, waits for that read (CodeRabbit on
+        // #785).
+        const auto rs = lt1_of(R"(csp 2
+program ir machine mesh(1x1) {
+  tensor Y[256,256] fp32 tile 256x256 in;
+  tensor G[16,16] fp32 tile 16x16 out;
+  tensor T[16,16] fp32 tile 16x16 in;
+  vector idx[16] int32 tile 16 in;
+  tensor X[4,1] fp32 tile 1x1 in;
+
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1;
+  channel li : dma[0, 2] -> l3[0] slots 2;
+  channel lx : dma[0, 1] -> l3[0] slots 3, 4, 5, 6;
+  channel st : bm.N[0] -> dma[0, 1] credits 2;
+
+  process dma[0, 0] {
+    load Y[0,0] to l3[0]:0 reads 0 via ld;
+    load G[0,0] gather T by idx to l3[0]:1 reads 0 via ld;
+  }
+  process dma[0, 2] {
+    load idx[0,0] to l3[0]:2 reads 1 via li;
+  }
+  process bm.N[0] {
+    push idx[0,0] from l3[0]:2 to dma[0, 1] via st;
+  }
+  process dma[0, 1] {
+    load X[0,0] to l3[0]:3 reads 0 via lx;
+    load X[1,0] to l3[0]:4 reads 0 via lx;
+    load X[2,0] to l3[0]:5 reads 0 via lx;
+    load X[3,0] to l3[0]:6 reads 0 via lx;
+    store idx[0,0] via st;
+  }
+}
+)");
+        CHECK(leg_of(rs, Leg::Store, "idx[0,0]").start >= leg_of(rs, Leg::Load, "G[0,0]").finish);
+    }
     SECTION("a second store of a tile after its first has landed") {
         const auto rs = lt1_of(R"(csp 2
 program waw machine mesh(1x1) {
@@ -693,5 +732,62 @@ program big machine mesh(1x1) {
 )");
     REQUIRE(leg_of(rs, Leg::Compute, "C[0,0]", 0).chain != csp::DistributedTransactional::kNoChain);   // C opens one
     CHECK(leg_of(rs, Leg::Compute, "D[0,0]").chain == csp::DistributedTransactional::kNoChain);
+    CHECK(leg_of(rs, Leg::Compute, "C[0,0]", 1).chain == csp::DistributedTransactional::kNoChain);
+}
+
+TEST_CASE("M3b: a gemm_sub on the array closes the gemm chain open there", "[program][csp][lt1][m3b]") {
+    // gemm_sub runs on the PE array, so C's merge after it is one leg, not a continuation of a chain whose array was in
+    // use (CodeRabbit on #785).
+    const auto rs = lt1_of(R"(csp 2
+program sub machine mesh(1x1) {
+  tensor A[16,16] fp32 tile 16x16 in;
+  tensor B[16,16] fp32 tile 16x16 in;
+  tensor E[16,16] fp32 tile 16x16 inout;
+  tensor C[16,16] fp32 tile 16x16 out;
+
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1, 2;
+  channel fa : bm.a[0] -> l2[0] slots 0, 3;
+  channel fb : bm.b[0] -> l2[0] slots 1, 4;
+  channel fx : bm.x[0] -> l2[0] slots 2;
+  channel cc : cf[0] -> l2[0] slots 5, 6;
+  channel dc : bm.c[0] -> l3[0] slots 3, 4;
+  channel st : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 3 via ld;
+    load B[0,0] to l3[0]:1 reads 3 via ld;
+    load E[0,0] to l3[0]:2 reads 1 via ld;
+    store E[0,0] via st;
+    store C[0,0] via st;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;
+    feed A[0,0] from l3[0]:0 to l2[0]:3 reads 1 via fa;
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;
+  }
+  process bm.b[0] {
+    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb;
+    feed B[0,0] from l3[0]:1 to l2[0]:4 reads 1 via fb;
+    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb;
+  }
+  process bm.x[0] {
+    feed E[0,0] from l3[0]:2 to l2[0]:2 reads 1 via fx;
+  }
+  process cf[0] {
+    call gemm(A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) to C[0,0] at l2[0]:5 merges 1 reads 1 via cc;
+    call gemm_sub(E[0,0] at l2[0]:2, A[0,0] at l2[0]:3, B[0,0] at l2[0]:4) to E[0,0] at l2[0]:6 reads 1 via cc;
+    call gemm(A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) acc l2[0]:5;
+  }
+  process bm.c[0] {
+    drain E[0,0] from l2[0]:6 to l3[0]:4 reads 1 via dc;
+    drain C[0,0] from l2[0]:5 to l3[0]:3 reads 1 via dc;
+  }
+  process bm.N[0] {
+    push E[0,0] from l3[0]:4 to dma[0, 0] via st;
+    push C[0,0] from l3[0]:3 to dma[0, 0] via st;
+  }
+}
+)");
+    REQUIRE(leg_of(rs, Leg::Compute, "C[0,0]", 0).chain != csp::DistributedTransactional::kNoChain);
     CHECK(leg_of(rs, Leg::Compute, "C[0,0]", 1).chain == csp::DistributedTransactional::kNoChain);
 }
