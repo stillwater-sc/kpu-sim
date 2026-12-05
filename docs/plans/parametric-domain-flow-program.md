@@ -561,6 +561,65 @@ Everything migrates in v0.10.0 (B2). Before the old format can be deleted, these
   the flat parser.
 - `test_csp2_migration`'s M2 cases list every file, so a new flat file must be placed in one list or the other.
 
+**M3–M6, as decided (2026-12-04/05).**
+
+**D3 revised (the user, 2026-12-05): L-T1 stays, ported onto `csp 2`.** L-T1 moves whole tiles. That is the
+first transaction view of the machine, at a complexity a person can check: anyone can work out roughly how many
+clocks a tile move takes. With it, the tile-flow view shows whether a schedule's and an allocation's broad
+strokes are right. Cycle displays (L-CA) are not for reasoning about a schedule. L-T2 decomposes a tile move into
+its hardware transactions (unimplemented, #283), and L-CA does the cycle accounting.
+
+On `csp 2`, every action is already a tile move on a named process, channel and slots, so L-T1 is native to it:
+- one lane per process;
+- each action timed by the per-tile costs of today's L-T1;
+- credits taken from the channels' slots;
+- a push between nodes is a tile-sized hop.
+
+The old L-T1 is deleted in M6, once the new one carries its work.
+
+**The debug viewer stays in lock step (the user, 2026-12-05).** The views are how the team checks a domain-flow
+program and how new members learn the machine. Every PR that changes what a level produces keeps each view's
+input alive on the `csp 2` path, with the run directory linking to it, and ports the view's tests in the same PR.
+No view goes dark between PRs:
+
+| View | Reads | On the `csp 2` path |
+|---|---|---|
+| Tile-flow | `.tflow` | written by L-T1 on `csp 2` (M3b), linked from the run directory |
+| Domain-flow | `.dflow` v7 | already written (L-B and L-CA, `--run-dir`). The mesh test moves off the old v6 reference (M3d) |
+| Memory-side, DRAM timing, bank, swimlanes, block | `.mflow` | written by the mesh machine run (M3c) |
+| Machine, floorplan | the run API, `structure.json` | already written |
+| Occupancy | to be checked in M3d | ported or rewired in M3d |
+
+**The user's other decisions (2026-12-04):**
+- **The L0 trace is ported:** `csp 2`'s L-B records it, and `TileProgramReference` replays it, so L-B stays the
+  one place a program becomes an L0 trace.
+- **The memory and compute records are ported, the modes retire.** The mesh machine run writes `.mflow` and the
+  counters, so the LPDDR5 invariant checks run on real programs. `--memory-subsystem`, `--compute-subsystem` and
+  `--system` retire with the flat cycle-core paths.
+- **`.dflow` v7 is the record.** The v6 options retire. `--step` on `csp 2`'s L-B is filed as #781 and sweeps as
+  #782, both for v0.11.0.
+- **CTE's L-CA goes:** `--level cycle-accurate`, `--window` and `--dflow-lca`. The mesh machine replaces it.
+
+**The sequence:**
+1. **M3a, the L0 trace from `csp 2`'s L-B,** replayed bit-exact by `TileProgramReference`.
+2. **M3b, L-T1 on `csp 2`.**
+   - It writes `.tflow`, which the tile-flow viewer reads; the `.tflow` tests port.
+   - **Its proof:** for each translated program on 1x1, every tile move costs what the old L-T1 charges.
+     Makespans may differ where `csp 2` states its concurrency per process, and each difference is explained.
+3. **M3c, `.mflow` and the counters from the mesh machine run,** under `--run-dir`.
+4. **M3d, `kpu-run` routes a flat program through the translator** onto the one `csp 2` path:
+   - L-B, L-T1 and L-CA;
+   - `--emit-l0*` and `--inputs`;
+   - the run directory's records, with every view linked.
+
+   The old flags are refused with their reason, and their tests move or go in the same PR.
+5. **M4, the library users:**
+   - the loadable's CSP path and the tile-command lowering are deleted (D4; #774, #397);
+   - the virtual platform and the orchestrator move to `csp 2` or wait for v0.13.0.
+6. **M5, the remaining tests,** rewritten on `csp 2` or deleted where they test only the old machinery.
+7. **M6, the deletion:** the old IR, parser, walker, placer, L-B, L-T1, CTE's CSP driver, the flat cycle-core
+   paths, and the v6 writer.
+
 **The PR sequence as first proposed** (each its own PR, each kept green), kept for its inventory:
 1. **M1, the generators.** Each flat algorithm emits `csp 2` on a 1x1 mesh, as P1 already does for matmul:
    - matmul's `--stage-a` (L2 staging as feeds with `reads`), `--orient row`, and ws and is (the order of the
@@ -591,7 +650,7 @@ Everything migrates in v0.10.0 (B2). Before the old format can be deleted, these
 |---|---|---|
 | D1 | The Streamer stays implicit: a call's operands are its Streamer's reads | No `str[t]` process now. It arrives with dataflow selection (#395, v0.11.0; #775), when there is a Streamer schedule to state |
 | D2 | `retain` and `inherit` are deferred | Filed for v0.13.0 (host orchestration, #773). Their two files and their tests leave v0.10.0 |
-| D3 | L-T1 retires | M3 runs L-B and L-CA only. `transactional.hpp` and L-T1's records are deleted in M6 |
+| D3 | L-T1 retires. **Revised 2026-12-05: L-T1 stays, ported onto `csp 2`** (below) | M3b ports it; the old `transactional.hpp` is deleted in M6 |
 | D4 | The RTL lowering (#397) and `.kpuld`'s CSP path move out of v0.10.0 | #397 is in v0.11.0 already; the loadable's CSP path is filed for v0.13.0 (#774). Their code on the old IR is deleted in M6 |
 | D5 | Migrate by translating the old walker's action stream into `csp 2` on a 1x1 mesh | M1 is the translator. M2 runs it over every generator variant and hand-written file, each checked by the side-by-side oracle (#771) |
 
