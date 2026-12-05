@@ -241,6 +241,16 @@ class CheckDmmRunDirSelfTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("optionally", out)
 
+    def test_a_malformed_tflow_value_is_reported(self):
+        for bad in ([], {}, 3, None):
+            with self.subTest(tflow=bad):
+                m = json.loads(json.dumps(self.m))
+                m.setdefault("artifacts", {})["tflow"] = bad
+                (self.d / "run.json").write_text(json.dumps(m))
+                code, out = run(self.d)
+                self.assertEqual(code, 1, out)
+                self.assertIn("optionally", out)   # reported as an artifact, not a crash (run() reads stdout)
+
     def test_a_tflow_without_its_manifest_fails(self):
         self._has_tflow()
         (self.d / "tflow" / "manifest.json").unlink()

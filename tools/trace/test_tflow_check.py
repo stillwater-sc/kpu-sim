@@ -387,6 +387,33 @@ class TflowCheckV7SelfTest(unittest.TestCase):
                     return
         self.fail("no DMA arrival to re-aim")
 
+    def test_tf9_a_fill_fills_its_own_nodes_residency(self):
+        # A residency moved to another node's L3, where nothing delivers its tile: a fill on its own node does not
+        # count there (local review of M3b-2).
+        st = self.l3_stations()
+        self.assertGreater(len(st), 1)
+        res = self.b.manifest["tables"]["residency"]["rows"]
+        for i in range(res):
+            if self.b.get("residency", "flags", i) & 1 or self.b.get("residency", "t1", i) <= self.b.get("residency", "t0", i):
+                continue
+            tile, here = self.b.get("residency", "tile", i), self.b.get("residency", "station", i)
+            held_elsewhere = {self.b.get("residency", "station", r) for r in range(res)
+                              if self.b.get("residency", "tile", r) == tile and r != i}
+            for other in st:
+                if other != here and other not in held_elsewhere:
+                    self.b.set("residency", "station", i, other)
+                    self.b.set("residency", "l3_tile", i, st.index(other))
+                    self.assertFails("TF9")
+                    return
+        self.fail("no residency to move")
+
+    def test_tf13_an_l2_hold_on_an_undeclared_compute_tile(self):
+        l2 = [s for s in self.b.manifest["stations"] if s["kind"] == "l2"]
+        self.assertGreater(self.b.manifest["tables"]["l2_residency"]["rows"], 0)
+        self.b.set("l2_residency", "cf", 0, len(l2))
+        self.b.set("l2_residency", "slot", 0, 0)
+        self.assertFails("TF13")
+
     def test_tf13_a_compute_tiles_own_slots(self):
         # Shrink the L2 of the compute tile that holds the highest slot below it.
         l2r = self.b.manifest["tables"]["l2_residency"]["rows"]

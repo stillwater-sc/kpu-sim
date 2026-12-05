@@ -18,6 +18,7 @@
 #include <sw/kpu/program/csp/translate_flat.hpp>
 #include <sw/kpu/program/driver/csp_run.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
+#include <sw/kpu/program/record/tile_flow_record.hpp>
 
 #include <fstream>
 #include <iostream>
@@ -790,4 +791,36 @@ program sub machine mesh(1x1) {
 )");
     REQUIRE(leg_of(rs, Leg::Compute, "C[0,0]", 0).chain != csp::DistributedTransactional::kNoChain);
     CHECK(leg_of(rs, Leg::Compute, "C[0,0]", 1).chain == csp::DistributedTransactional::kNoChain);
+}
+
+TEST_CASE("M3b: a csp 2 run's tile-flow record names getrf's pivot as written by its op", "[program][csp][lt1][m3b]") {
+    // The pivot is getrf's second result: its op writes it, as it writes the factored tile (local review of M3b-2).
+    csp::gen::Options o;
+    o.algo = "lu";
+    o.size = 32;
+    o.tile = 16;
+    o.l3 = 128;
+    const std::string flat = csp::gen::generate(o);
+    const csp::DistributedProgram p = csp::translate_flat(csp::lang::parse(flat));
+    const TileProgram in = inputs_for(p, flat);
+    csp::DistributedBehavioral lb;
+    lb.run(p, in);
+    const platform::DeploymentSpec spec = platform::read_spec_file("tests/program/deploy/kpu_dmm_1x1.json");
+    csp::DistributedTransactional lt(spec.device_view(0));
+    lt.run(p, in, lb.executed());
+    const record::TileFlowRecord rec = record::build_csp2_record(p, lt, in, spec, 0);
+    std::size_t getrfs = 0;
+    for (std::size_t i = 0; i < p.actions.size(); ++i) {
+        const csp::MeshAction& a = p.actions[i];
+        if (a.kind != csp::MeshAction::Kind::Call || a.op != "getrf") continue;
+        ++getrfs;
+        const record::Op& op = rec.ops.at(i);
+        bool pivot_written = false;
+        for (std::size_t k = 0; k < op.tiles.size(); ++k) {
+            const record::Tile& t = rec.tiles.at(op.tiles[k]);
+            if (t.operand == a.tile2->operand && t.ti == a.tile2->ti && t.tj == a.tile2->tj) pivot_written = op.written[k] == 1;
+        }
+        CHECK(pivot_written);
+    }
+    CHECK(getrfs > 0);
 }

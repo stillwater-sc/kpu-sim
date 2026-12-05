@@ -306,6 +306,7 @@ TileFlowRecord build_csp2_record(const csp::DistributedProgram& p, const csp::Di
         if (r.leg == Leg::Compute) {
             rec.computes.push_back({static_cast<std::uint32_t>(r.action), cf(n), r.start, r.finish});
             touch(r.action, r.tile, true);
+            if (a.tile2) touch(r.action, *a.tile2, true);   // a second result (getrf's pivot): written too
             continue;
         }
         Hop h = Hop::DmaDramToL3;

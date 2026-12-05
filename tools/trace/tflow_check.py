@@ -470,7 +470,9 @@ def check(rec):
         fills = (DMA_IN, L3_TO_L3, WRITEBACK) if m.get("version") in (4, 5, 6, 7) else (DMA_IN, L3_TO_L3)
         if tr["hop"][i] in fills and tr["dst"][i] < len(st) and \
                 st[tr["dst"][i]]["kind"] == "l3":
-            arrivals.setdefault(tr["tile"][i], []).append(tr["t0"][i])
+            # Version 7: a fill lands in its node's L3 station, so it fills that station's residency only.
+            key = (tr["tile"][i], tr["dst"][i]) if per_station else tr["tile"][i]
+            arrivals.setdefault(key, []).append(tr["t0"][i])
     writes = {}
     wr = ot["written"]
     for i in range(nco):
@@ -486,7 +488,8 @@ def check(rec):
         # Half-open, like the residency itself: an event at t1 belongs to whatever holds the
         # slot next. A zero-length residency is filled by an event at its one instant.
         inside = lambda ts: any(t0 <= t < t1 or t0 == t == t1 for t in ts)
-        if not (inside(arrivals.get(tile, ())) or inside(writes.get(tile, ()))):
+        key = (tile, res["station"][i]) if per_station else tile
+        if not (inside(arrivals.get(key, ())) or inside(writes.get(tile, ()))):
             r.fail("TF9", f"{tile_name(tile)} holds an L3 slot over [{int(t0)}, {int(t1)}) that "
                           f"nothing filled: no DMA delivers it and no op writes it -- its data "
                           f"was released earlier and the slot was re-taken by a reader")
@@ -539,7 +542,12 @@ def check(rec):
         for i in range(nl2):
             who = f"{tile_name(l2r['tile'][i])}" if l2r["tile"][i] < len(tiles) else f"tile {l2r['tile'][i]}"
             t0, t1, slot = l2r["t0"][i], l2r["t1"][i], l2r["slot"][i]
-            slots = l2_caps[l2r["cf"][i]] if per_station and l2r["cf"][i] < len(l2_caps) else cap
+            if per_station and l2r["cf"][i] >= len(l2_caps):
+                # Version 7: every L2 hold names a compute tile whose L2 is a station of the record.
+                r.fail("TF13", f"{who} is held in the L2 of compute tile {l2r['cf'][i]}, which the record has no "
+                               f"station for ({len(l2_caps)} L2 stations)")
+                continue
+            slots = l2_caps[l2r["cf"][i]] if per_station else cap
             if slot >= slots:
                 r.fail("TF13", f"{who} is staged in L2 slot {slot} of an L2 with {slots} slots")
                 continue

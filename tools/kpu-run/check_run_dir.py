@@ -94,8 +94,10 @@ def check(d, want_status):
         arts = m.get("artifacts", {})
         optional = OPTIONAL.get(kind, {})
         named = arts if isinstance(arts, dict) else {}
-        extra = {k: v for k, v in named.items() if k in optional}
-        if {k: v for k, v in named.items() if k not in optional} != want or any(optional[k] != v for k, v in extra.items()):
+        # Only an optional entry under its own name is inspected; any other value is a diagnostic below, not a path.
+        extra = {k: v for k, v in named.items() if k in optional and v == optional[k]}
+        wrong = {k: v for k, v in named.items() if k in optional and v != optional[k]}
+        if {k: v for k, v in named.items() if k not in optional} != want or wrong:
             bad.append(f"artifacts are {arts}, expected {want}" + (f" (and optionally {optional})" if optional else ""))
         for key, name in {**want, **extra}.items():
             there = (d / name).is_dir() if key in DIRECTORIES else (d / name).is_file()
