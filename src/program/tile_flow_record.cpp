@@ -336,7 +336,7 @@ TileFlowRecord build_csp2_record(const csp::DistributedProgram& p, const csp::Di
     for (const auto& hd : lt.holds()) {
         const Dim n = hd.slot.node;
         if (hd.slot.pool == csp::SlotRef::Pool::L3) {
-            rec.residency.push_back({tile_id(hd.tile), l3(n), hd.t0, hd.t1, hd.held ? Residency::Held : std::uint8_t{0},
+            rec.residency.push_back({tile_id(hd.tile), l3(n), hd.t0, hd.t1, static_cast<std::uint8_t>(hd.held ? Residency::Held : 0),
                                      static_cast<std::uint32_t>(n), hd.slot.slot, 0});
         } else {
             // A result's slot is drained, never fed; an operand's copy is fed once; a staged copy, by every call.

@@ -631,9 +631,26 @@ No view goes dark between PRs:
        - **Shorter on `csp 2` (LU):** each named mover (`bm.a`, `bm.c`, `bm.N`) issues in its own order, so
          independent feeds and writebacks overlap.
      - **On meshes:** it times P1 on 2x2 and 4x4, with every hop at the link rate.
-   - **M3b-2: `.tflow` v7 from it.** The tile-flow viewer, its binder and checker read it, and the debug
-     server links it from the run directory; the `.tflow` tests port.
-   - **M3b-3: `kpu-run` writes it for `csp 2` programs** (if not folded into M3b-2).
+   - **M3b-2 (done): the record, `.tflow` version 7, and `kpu-run` writes it.**
+     - **The record:** version 6's tables, its ops the `csp 2` actions (`"ops": "csp2-actions"`), and its
+       stations per node (`l3[n]`, `l2[n]`, `l1[n]`, `cf[n]`). A residency's L3 module and an L2 hold's compute
+       tile are its node.
+     - **The interpreter's holds:** each slot is held from the leg that takes its credit to its last read, and
+       a `reads 0` residency to the end.
+     - **`kpu-run`:** a `csp 2` run times L-T1 beside L-CA, prints its makespan, and writes `tflow/` in the run
+       directory. A program whose calls L-T1 can't cost yet says so, and the run goes on.
+     - **`tflow_check.py` reads version 7:**
+       - TF5 and TF6 per L3 station: a tile may be held on several nodes at once, and a move into or out of
+         a node's L3 runs while that node holds it;
+       - TF12 checks the module is the node;
+       - TF13 sizes each compute tile's L2 by its own station;
+       - TF8 follows the pyramid's per-station L2 rows.
+
+       Its self-test has a version-7 class that breaks each per-station rule.
+     - **Not yet:** the tile-flow viewer reads versions 3–6 only (M3b-3). The bound LU gets no record:
+       `kpu-run` stops at L-CA's refusal of trsm before L-T1 runs (M3d lets L-T1 run anyway).
+   - **M3b-3: the tile-flow viewer reads version 7,** and the debug server links `tflow/` from the run
+     directory; its tests run on a `csp 2` record.
 3. **M3c, `.mflow` and the counters from the mesh machine run,** under `--run-dir`.
 4. **M3d, `kpu-run` routes a flat program through the translator** onto the one `csp 2` path:
    - L-B, L-T1 and L-CA;

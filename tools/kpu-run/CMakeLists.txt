@@ -854,8 +854,15 @@ if(KPU_BUILD_TESTS)
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_tflow_check.py
                     ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1/tflow TflowCheckV7SelfTest)
         set_tests_properties(tflow_check_dcsp_p1 tflow_check_v7_selftest PROPERTIES FIXTURES_REQUIRED dcsp_p1_tflow)
+        # check_run_dir.py's self-test on a run directory that holds tflow/: the optional bundle, named and whole.
+        add_test(NAME kpu_run_dcsp_p1_run_dir_check_selftest
+            COMMAND ${KPU_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_check_run_dir.py
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/memory_s1 ${CMAKE_CURRENT_BINARY_DIR}/runs/compute_s1
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1 CheckDmmRunDirSelfTest)
+        set_tests_properties(kpu_run_dcsp_p1_run_dir_check_selftest PROPERTIES
+                             FIXTURES_REQUIRED "memory_s1_run_dir;compute_s1_run_dir;dcsp_p1_tflow")
         set_tests_properties(csp_gen_dcsp_p1_2x2 kpu_run_dcsp_p1_tflow tflow_check_dcsp_p1 tflow_check_v7_selftest
-            PROPERTIES LABELS "program;tileflow;csp;dmm;migration")
+            kpu_run_dcsp_p1_run_dir_check_selftest PROPERTIES LABELS "program;tileflow;csp;dmm;migration")
     endif()
 
     # The options that fed the L0 L-T1 executor are refused by name for an L0 program, with
