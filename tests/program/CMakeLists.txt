@@ -645,6 +645,16 @@ set_tests_properties(test_csp2_l0_trace PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}     # reads tests/program/deploy/*.json and the hand-written programs
 )
 
+# L-T1 on csp 2 (M3b): every tile move costs what today's L-T1 charges, leg for leg
+kpu_add_component_test(test_csp2_lt1 "program"
+    test_csp2_lt1.cpp
+)
+
+set_tests_properties(test_csp2_lt1 PROPERTIES
+    LABELS "program;csp;lt1;migration;v0.10"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}     # reads tests/program/deploy/*.json and the hand-written programs
+)
+
 # TileProgram characterization (tile-DAG concurrency + modeled metrics)
 kpu_add_component_test(test_tile_characterize "program"
     test_tile_characterize.cpp

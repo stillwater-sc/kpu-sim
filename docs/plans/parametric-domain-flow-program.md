@@ -614,10 +614,26 @@ No view goes dark between PRs:
      - the 12 carried hand-written files.
    - **Refused by name:** the calls with no L0 op (reductions, box filters, transpose, `add`), gathers and
      scatters, and the bound LU's renaming feeds.
-2. **M3b, L-T1 on `csp 2`.**
-   - It writes `.tflow`, which the tile-flow viewer reads; the `.tflow` tests port.
-   - **Its proof:** for each translated program on 1x1, every tile move costs what the old L-T1 charges.
-     Makespans may differ where `csp 2` states its concurrency per process, and each difference is explained.
+2. **M3b, L-T1 on `csp 2`,** in three PRs:
+   - **M3b-1 (done): the interpreter,** `csp/distributed_transactional.hpp`.
+     - **Its costs are today's L-T1's, leg for leg, from the same device descriptor.** The Streamer stays
+       implicit (D1): each call's operand streams and its result's drain out of the array are its legs. A push
+       between nodes is a tile-sized hop at `noc_bytes_per_cycle`.
+     - **Its schedule is one pass in L-B's executed order,** where every dependency points backwards.
+     - **Shown:** each translated program on 1x1 has the same multiset of (tile, cost) per leg kind as today's
+       L-T1. That covers matmul (every init, both orders, staged), linear (every epilogue place), LU and the
+       corpus files. Feeds may add the translator's epilogue-operand feeds.
+     - **The makespans differ in two explained ways.** Today's L-T1 pools lanes per process kind: on the 1x1
+       deck, dma 1, bm 8, str 1, cf 1, all BlockMover legs in one program order.
+       - **Longer on `csp 2` (matmul, linear):** every copy holds its L2 slot's credit until its call reads
+         it, where today's L-T1 lets an unstaged copy hold none. So a feed waits for its slot, and the
+         translator's double buffering is what bounds it. `csp 2`'s figure is the stricter one.
+       - **Shorter on `csp 2` (LU):** each named mover (`bm.a`, `bm.c`, `bm.N`) issues in its own order, so
+         independent feeds and writebacks overlap.
+     - **On meshes:** it times P1 on 2x2 and 4x4, with every hop at the link rate.
+   - **M3b-2: `.tflow` v7 from it.** The tile-flow viewer, its binder and checker read it, and the debug
+     server links it from the run directory; the `.tflow` tests port.
+   - **M3b-3: `kpu-run` writes it for `csp 2` programs** (if not folded into M3b-2).
 3. **M3c, `.mflow` and the counters from the mesh machine run,** under `--run-dir`.
 4. **M3d, `kpu-run` routes a flat program through the translator** onto the one `csp 2` path:
    - L-B, L-T1 and L-CA;
