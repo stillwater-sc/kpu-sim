@@ -58,6 +58,16 @@ class ServerTest(unittest.TestCase):
         for name, v in (("lb.dflow", 6), ("machine.dflow", 7), ("future.dflow", 8)):
             (root / name).mkdir()
             (root / name / "manifest.json").write_text(json.dumps({"format": "kpu-dflow", "version": v, "tables": {}}))
+        # A csp 2 run's directory with its L-T1 record, tflow/ (the one-format migration's M3b), and a bare .tflow.
+        dmm = root / "2026-12-05-p1"
+        (dmm / "tflow").mkdir(parents=True)
+        (dmm / "tflow" / "manifest.json").write_text(json.dumps({"format": "kpu-tflow", "version": 7, "tables": {}}))
+        (dmm / "run.json").write_text(json.dumps({
+            "format": "kpu-run", "version": 1, "kind": "dmm", "status": "ok", "device": "dmm2x2",
+            "started": "2026-12-05T10:00:00Z", "seconds": 1.0, "build": "0.10.0", "git": "unavailable",
+            "artifacts": {"tflow": "tflow"}}))
+        (root / "run.tflow").mkdir()
+        (root / "run.tflow" / "manifest.json").write_text(json.dumps({"format": "kpu-tflow", "version": 6, "tables": {}}))
         (root / "notes.json").write_text('{"just": "data"}')
         # Markup in a manifest's field (portable: Windows forbids < and > in file names).
         hostile = root / "hostile"
@@ -142,6 +152,13 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(runs["machine.dflow"]["kind"], "dflow")   # a mesh program's (domain-flow step 2)
         self.assertEqual([v["viewer"] for v in runs["machine.dflow"]["artifacts"][0]["views"]], ["domainflow"])
         self.assertEqual((runs["future.dflow"]["kind"], runs["future.dflow"]["artifacts"][0]["views"]), ("dflow?", []))
+        # A csp 2 run's tile-flow record opens in the tile-flow viewer, linked from the run (the lock-step rule, M3b),
+        # and so does a bare .tflow bundle.
+        p1 = {a["name"]: a for a in runs["2026-12-05-p1"]["artifacts"]}
+        self.assertEqual(p1["tflow"]["kind"], "tflow")
+        self.assertEqual(p1["tflow"]["views"],
+                         [{"viewer": "tileflow", "href": "/view/tileflow/index.html?bundle=/files/2026-12-05-p1/tflow/"}])
+        self.assertEqual([v["viewer"] for v in runs["run.tflow"]["artifacts"][0]["views"]], ["tileflow"])
 
     def test_symlinks_are_not_followed_into_runs(self):
         if not self.symlink:

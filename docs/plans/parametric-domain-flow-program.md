@@ -631,9 +631,41 @@ No view goes dark between PRs:
        - **Shorter on `csp 2` (LU):** each named mover (`bm.a`, `bm.c`, `bm.N`) issues in its own order, so
          independent feeds and writebacks overlap.
      - **On meshes:** it times P1 on 2x2 and 4x4, with every hop at the link rate.
-   - **M3b-2: `.tflow` v7 from it.** The tile-flow viewer, its binder and checker read it, and the debug
-     server links it from the run directory; the `.tflow` tests port.
-   - **M3b-3: `kpu-run` writes it for `csp 2` programs** (if not folded into M3b-2).
+   - **M3b-2 (done): the record, `.tflow` version 7, written by `kpu-run`, read by the tile-flow viewer.** Under
+     the lock-step rule, the viewer comes in the same PR as the record (CodeRabbit on #787 held the PR to it, and
+     M3b-3 folded in).
+     - **The record:** version 6's tables, its ops the `csp 2` actions (`"ops": "csp2-actions"`), and its
+       stations per node (`l3[n]`, `l2[n]`, `l1[n]`, `cf[n]`). A residency's L3 module and an L2 hold's compute
+       tile are its node.
+       - Each op names every tile it reads: its legs', a call's operands, an epilogue's operands, a permuted
+         feed's pivot, and a pivot in an unnamed slot, from the slot's hold.
+       - A copy held to the end (`reads 0`) is marked `copy = 3`.
+     - **`kpu-run`:** a `csp 2` run times L-T1 before L-CA, prints its makespan, and writes `tflow/` in the run
+       directory.
+       - A program L-CA refuses still gets its tile view. The bound LU's trsm is refused until LU's steps 6–7,
+         and its record is written and named in the manifest.
+       - A program whose calls L-T1 can't cost yet (a reduction's `add`) says so.
+       - A `tflow/` that can't be written is noted, and the run keeps its machine artifacts.
+     - **`tflow_check.py` reads version 7,** its rules per station:
+       - TF5 and TF6: a tile may be held on several nodes. A move into or out of a node's L3 runs while that node
+         holds it, and a permuted feed's source holds what it reads.
+       - TF9: a fill counts only for its own node's residency.
+       - TF12: the module is the node.
+       - TF13: each compute tile's L2 has its own slots, a hold names a compute tile the record has, and a held
+         copy may go unfed.
+       - TF8: the pyramid's per-node L2 rows.
+
+       Its self-test has a version-7 class.
+     - **The tile-flow viewer reads version 7:**
+       - `csp 2`'s action kinds;
+       - L2 slot rows per node (the drawing, the hover and the inspector);
+       - held copies;
+       - a note on the per-node stations;
+       - `?bundle=` loading.
+
+       The debug server links a run's `tflow/` to it. Its tests run on P1's and the bound LU's records.
+     - **The pyramid** draws L2 per node for version 7 only; older records keep their pooled L2.
+     - **`check_run_dir.py`** takes `tflow/` as an optional bundle.
 3. **M3c, `.mflow` and the counters from the mesh machine run,** under `--run-dir`.
 4. **M3d, `kpu-run` routes a flat program through the translator** onto the one `csp 2` path:
    - L-B, L-T1 and L-CA;

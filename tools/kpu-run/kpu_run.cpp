@@ -26,6 +26,8 @@
 #include <sw/kpu/program/record/tile_flow_record.hpp>
 #include <sw/kpu/program/record/timed_record.hpp>
 #include <sw/kpu/program/csp/bubbles.hpp>
+#include <sw/kpu/program/csp/distributed_behavioral.hpp>
+#include <sw/kpu/program/csp/distributed_transactional.hpp>
 #include <sw/kpu/program/csp/tile_commands.hpp>
 #include <sw/kpu/program/csp/lang/compile.hpp>
 #include <sw/kpu/program/csp/lang/context.hpp>
@@ -1894,12 +1896,13 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         if (!distinct_artifacts({{"the run directory's structure.json", run_dir + "/structure.json"},
                                  {"the run directory's xue", run_dir + "/xue"},
                                  {"the run directory's dflow", run_dir + "/dflow"},
-                                 {"the run directory's lb.dflow", run_dir + "/lb.dflow"}},
+                                 {"the run directory's lb.dflow", run_dir + "/lb.dflow"},
+                                 {"the run directory's tflow", run_dir + "/tflow"}},
                                 run_dir))
             return 2;
         // Nor may a file destination lie inside a bundle (#707): structure.json linked to
         // dflow/manifest.json would replace the bundle's manifest after the bundle is written.
-        for (const char* bundle : {"dflow", "xue", "lb.dflow"}) {
+        for (const char* bundle : {"dflow", "xue", "lb.dflow", "tflow"}) {
             const std::filesystem::path in = resolved_path(run_dir + "/" + bundle);
             for (const char* file : {"structure.json", "summary.txt", "run.json", "run.json.tmp"}) {
                 const std::filesystem::path at = resolved_path(run_dir + "/" + file);
@@ -1916,9 +1919,49 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         manifest->j["bin_ps"] = bin_ps;   // what xue/ was asked for; check_run_dir.py holds the record to it
         if (!manifest->write()) return 2;
     }
+    // L-T1 (the one-format migration's M3b): the tile-level view, at today's L-T1 tile-move costs, timed in the
+    // order L-B runs the program; its record (tflow/) is the tile-flow view's. It runs before L-CA, so a program L-CA
+    // refuses (the bound LU's trsm, until LU's steps 6-7) still has its tile view. A program with calls L-T1 has no
+    // cost for yet (a reduction, a box filter) says so, and the run goes on.
+    std::optional<record::TileFlowRecord> tflow;
+    std::string lt1_line;
+    try {
+        const TileProgram in = csp::distributed_inputs(p, 1);
+        csp::DistributedBehavioral lb;
+        lb.run(p, in);
+        csp::DistributedTransactional lt(spec->device_view(0));
+        const auto lt1 = lt.run(p, in, lb.executed());
+        std::ostringstream o;
+        o << "  L-T1  makespan " << lt1.makespan << " cycles, " << lt1.legs << " tile moves and computes, " << lt1.chains
+          << " chains (uncalibrated)\n";
+        lt1_line = o.str();
+        if (manifest) tflow = record::build_csp2_record(p, lt, in, *spec, 0);
+    } catch (const std::exception& e) {
+        lt1_line = std::string("  L-T1  not timed: ") + e.what() + "\n";
+    }
+    // Its record, beside the machine's, or alone when L-CA refused: a failure to write it is noted, and the run keeps
+    // what it has (local review of M3b-2). The name it is written under, or empty.
+    const auto write_tflow_record = [&](std::string& note) -> bool {
+        if (!tflow) return false;
+        try {
+            record::write_tflow(*tflow, run_dir + "/tflow");
+            return true;
+        } catch (const std::exception& e) {
+            note = std::string("  L-T1's record (tflow/) is not written: ") + e.what() + "\n";
+            return false;
+        }
+    };
     const auto fail = [&](const std::string& why, int code) {
         std::cerr << "kpu-run: " << why << "\n";
+        std::cout << lt1_line;
         if (manifest) {
+            std::string note;
+            if (write_tflow_record(note)) {
+                manifest->j["artifacts"] = {{"tflow", "tflow"}};
+                std::cout << "  run directory: " << run_dir << " (its tile-flow record, tflow/: open it with tools/debug-server)\n";
+            } else if (!note.empty()) {
+                std::cout << note;
+            }
             manifest->j["error"] = why;
             manifest->finish("error", code);
         }
@@ -1948,6 +1991,7 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
     }
     if (mr.records.recorded && !mr.records.lb_recorded)
         summary << "  L-B's record (lb.dflow) is not written: " << mr.records.lb_error << "\n";
+    summary << lt1_line;
     std::cout << summary.str();
     const int code = r.ok ? 0 : 1;
     if (manifest) {
@@ -1955,6 +1999,14 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
             nlohmann::json arts = {{"summary", "summary.txt"}};
             if (mr.records.recorded)
                 for (const auto& [k, v] : sw::kpu::cycle::write_machine_records(mr.records, run_dir)) arts[k] = v;
+            // The L-T1 record is the tile-flow view's, beside the machine's: a failure to write it is noted, and the
+            // run keeps its machine artifacts and its result (as lb.dflow's failure is; local review of M3b-2).
+            std::string note;
+            if (write_tflow_record(note)) arts["tflow"] = "tflow";
+            else if (!note.empty()) {
+                std::cout << note;
+                summary << note;
+            }
             std::ofstream out(run_dir + "/summary.txt");
             out << summary.str();
             out.close();

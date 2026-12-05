@@ -34,8 +34,11 @@ ARTIFACTS = {
     # what the debug server's Machine view reads.
     "dmm": {"summary": "summary.txt", "structure": "structure.json", "xue": "xue", "dflow": "dflow", "lb_dflow": "lb.dflow"},
 }
+# Artifacts a run of the kind writes when it can: a mesh program's L-T1 record (the tile-flow view's, version 7; the
+# one-format migration's M3b-2), written when L-T1 can time the program, not when its calls have no L-T1 cost yet.
+OPTIONAL = {"dmm": {"tflow": "tflow"}}
 STATUSES = ("running", "ok", "failed", "error")
-DIRECTORIES = {"mflow", "xue", "dflow", "lb_dflow"}   # the artifacts that are bundles (directories), not files
+DIRECTORIES = {"mflow", "xue", "dflow", "lb_dflow", "tflow"}   # the artifacts that are bundles (directories), not files
 
 
 def check_xue_bin(d, m):
@@ -89,9 +92,14 @@ def check(d, want_status):
     if m.get("status") in ("ok", "failed") and kind in ARTIFACTS:
         want = ARTIFACTS[kind]
         arts = m.get("artifacts", {})
-        if arts != want:
-            bad.append(f"artifacts are {arts}, expected {want}")
-        for key, name in want.items():
+        optional = OPTIONAL.get(kind, {})
+        named = arts if isinstance(arts, dict) else {}
+        # Only an optional entry under its own name is inspected; any other value is a diagnostic below, not a path.
+        extra = {k: v for k, v in named.items() if k in optional and v == optional[k]}
+        wrong = {k: v for k, v in named.items() if k in optional and v != optional[k]}
+        if {k: v for k, v in named.items() if k not in optional} != want or wrong:
+            bad.append(f"artifacts are {arts}, expected {want}" + (f" (and optionally {optional})" if optional else ""))
+        for key, name in {**want, **extra}.items():
             there = (d / name).is_dir() if key in DIRECTORIES else (d / name).is_file()
             if not there:
                 bad.append(f"{name} is named but is not there as a {'directory' if key in DIRECTORIES else 'file'}")

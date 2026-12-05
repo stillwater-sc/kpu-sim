@@ -830,6 +830,74 @@ if(KPU_BUILD_TESTS)
         set_tests_properties(tflow_check_shared_reader tflow_check_selftest tileflow_viewer_smoke
             csp_gen_t64_matmul kpu_run_csp_tflow_t64 tileflow_bind_t64
             PROPERTIES LABELS "program;tileflow")
+
+        # L-T1 on csp 2 (the one-format migration's M3b-2): a mesh program's run directory holds its tile-flow
+        # record, tflow/ (version 7, its stations per node), which tflow_check holds to the invariants, and the
+        # checker's own version-7 rules fail on a bundle that breaks them.
+        set(_dmm2 ${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_2x2.json)
+        add_test(NAME csp_gen_dcsp_p1_2x2
+            COMMAND $<TARGET_FILE:csp-gen> --algo matmul --distributed --size 64 --tile 16 --target ${_dmm2}
+                    -o ${CMAKE_CURRENT_BINARY_DIR}/p1_2x2.dcsp)
+        set_tests_properties(csp_gen_dcsp_p1_2x2 PROPERTIES FIXTURES_SETUP dcsp_p1_program)
+        add_test(NAME kpu_run_dcsp_p1_tflow
+            COMMAND ${CMAKE_COMMAND}
+                -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/p1_2x2.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${_dmm2}$<SEMICOLON>--run-dir$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1
+                -DEXPECT_CODE=0
+                -DMUST_MATCH=every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B.s.*L-T1..makespan.[0-9]+.cycles
+                -DMUST_NOT_MATCH=FAILED|not.timed
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_dcsp_p1_tflow PROPERTIES FIXTURES_REQUIRED dcsp_p1_program FIXTURES_SETUP dcsp_p1_tflow)
+        add_test(NAME tflow_check_dcsp_p1
+            COMMAND ${KPU_PYTHON3} ${_tflow_check} ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1/tflow)
+        add_test(NAME tflow_check_v7_selftest
+            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_tflow_check.py
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1/tflow TflowCheckV7SelfTest)
+        set_tests_properties(tflow_check_dcsp_p1 tflow_check_v7_selftest PROPERTIES FIXTURES_REQUIRED dcsp_p1_tflow)
+        # check_run_dir.py's self-test on a run directory that holds tflow/: the optional bundle, named and whole.
+        add_test(NAME kpu_run_dcsp_p1_run_dir_check_selftest
+            COMMAND ${KPU_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_check_run_dir.py
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/memory_s1 ${CMAKE_CURRENT_BINARY_DIR}/runs/compute_s1
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1 CheckDmmRunDirSelfTest)
+        set_tests_properties(kpu_run_dcsp_p1_run_dir_check_selftest PROPERTIES
+                             FIXTURES_REQUIRED "memory_s1_run_dir;compute_s1_run_dir;dcsp_p1_tflow")
+        # A tflow/ that cannot be written (here a file in its way) is noted; the run keeps its machine artifacts and
+        # its result (local review of M3b-2).
+        add_test(NAME kpu_run_dcsp_p1_tflow_unwritable
+            COMMAND ${KPU_PYTHON3} -c "import json, os, shutil, subprocess, sys; d = sys.argv[1]; shutil.rmtree(d, ignore_errors=True); os.makedirs(d); open(os.path.join(d, 'tflow'), 'w').write('in the way'); p = subprocess.run(sys.argv[2:], capture_output=True, text=True); m = json.load(open(os.path.join(d, 'run.json'))); a = m.get('artifacts', {}); ok = p.returncode == 0 and m.get('status') == 'ok' and 'dflow' in a and 'tflow' not in a and 'tflow/) is not written' in p.stdout; print(p.stdout[-400:], m.get('status'), sorted(a)); sys.exit(0 if ok else 1)"
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1_unwritable $<TARGET_FILE:run> --program ${CMAKE_CURRENT_BINARY_DIR}/p1_2x2.dcsp
+                    --deploy ${_dmm2} --run-dir ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1_unwritable)
+        set_tests_properties(kpu_run_dcsp_p1_tflow_unwritable PROPERTIES FIXTURES_REQUIRED dcsp_p1_program)
+        # The bound LU: L-CA refuses its trsm (until LU's steps 6-7), and L-T1, which runs first, still writes its
+        # tile-flow record: its permuted feeds carry their renamed tiles, which TF6 checks against what they read.
+        add_test(NAME kpu_run_dcsp_lu_tflow
+            COMMAND ${CMAKE_COMMAND}
+                -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/lu_2x2_64_cyclic.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${_dmm2}$<SEMICOLON>--run-dir$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_lu
+                -DEXPECT_CODE=1
+                -DMUST_MATCH=L-T1..makespan.[0-9]+.cycles.*its.tile-flow.record
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_dcsp_lu_tflow PROPERTIES FIXTURES_SETUP dcsp_lu_tflow)
+        add_test(NAME tflow_check_dcsp_lu
+            COMMAND ${KPU_PYTHON3} ${_tflow_check} ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_lu/tflow)
+        set_tests_properties(tflow_check_dcsp_lu PROPERTIES FIXTURES_REQUIRED dcsp_lu_tflow)
+        add_test(NAME tflow_check_v7_selftest_lu
+            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_tflow_check.py
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_lu/tflow TflowCheckV7SelfTest)
+        set_tests_properties(tflow_check_v7_selftest_lu PROPERTIES FIXTURES_REQUIRED dcsp_lu_tflow)
+        # The tile-flow viewer on version-7 records (the lock-step rule): it reads what kpu-run writes.
+        add_test(NAME tileflow_viewer_v7
+            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/tileflow/test_viewer.py
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1/tflow)
+        set_tests_properties(tileflow_viewer_v7 PROPERTIES FIXTURES_REQUIRED dcsp_p1_tflow)
+        add_test(NAME tileflow_viewer_v7_lu
+            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/tileflow/test_viewer.py
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_lu/tflow)
+        set_tests_properties(tileflow_viewer_v7_lu PROPERTIES FIXTURES_REQUIRED dcsp_lu_tflow)
+        set_tests_properties(csp_gen_dcsp_p1_2x2 kpu_run_dcsp_p1_tflow tflow_check_dcsp_p1 tflow_check_v7_selftest
+            kpu_run_dcsp_p1_run_dir_check_selftest kpu_run_dcsp_p1_tflow_unwritable kpu_run_dcsp_lu_tflow
+            tflow_check_dcsp_lu tflow_check_v7_selftest_lu tileflow_viewer_v7 tileflow_viewer_v7_lu
+            PROPERTIES LABELS "program;tileflow;csp;dmm;migration")
     endif()
 
     # The options that fed the L0 L-T1 executor are refused by name for an L0 program, with

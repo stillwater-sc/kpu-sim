@@ -181,6 +181,111 @@ class ViewerSmokeTest(unittest.TestCase):
         want = json.dumps(bind.bundle_identity(json.loads(manifest)), separators=(",", ":"))
         self.assertEqual(p.stdout, want)
 
+    def test_a_version_7_l2_slot_row_holds_its_own_nodes_copies(self):
+        # Version 7 (a csp 2 run; the one-format migration's M3b): one L2 station per node, each numbering its own
+        # slots, so an L2 slot row's copies are its node's. Two copies in slot 0 at once, on nodes 0 and 1: node 1's
+        # row finds node 1's; as version 6 (one pooled L2), the row takes either.
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node.js not on PATH")
+        # Two nodes' stations of its own, so any bundle runs it (CodeRabbit on #787).
+        m = {"stations": [{"name": "d/l3[0]", "kind": "l3"}, {"name": "d/l2[0]", "kind": "l2"}, {"name": "d/cf[0]", "kind": "cf"},
+                          {"name": "d/l3[1]", "kind": "l3"}, {"name": "d/l2[1]", "kind": "l2"}, {"name": "d/cf[1]", "kind": "cf"}]}
+        page = (HERE / "index.html").read_text(encoding="utf-8")
+        fns = []
+        for name in ("slotOfRow", "stationOfRow", "l2CfOfRow", "l2Here", "l2Key", "l2CopyAt"):
+            f = re.search(r"function " + name + r"\(.*?\n\}|function " + name + r"\(.*?\}\n", page, re.S)
+            self.assertIsNotNone(f, name)
+            fns.append(f.group(0))
+        l2 = [s["name"] for s in m["stations"] if s["kind"] == "l2"]
+        js = self.tmp / "l2rows.js"
+        js.write_text("\n".join(fns) + f"""
+let R = {{ m: {{ version: 7, stations: {json.dumps(m["stations"])} }},
+          l2: {{ rows: 2, slot: [0, 0], cf: [0, 1], t0: [0, 0], t1: [10, 10] }} }};
+const row = {{ name: {json.dumps(l2[1] + "/slot[0]")}, kind: "l2_slot" }};
+const v7 = [l2CfOfRow(row), l2CopyAt(0, 5, l2CfOfRow(row))];
+R.m.version = 6;
+const v6 = [l2CfOfRow(row), l2CopyAt(0, 5, l2CfOfRow(row))];
+process.stdout.write(JSON.stringify([v7, v6]));""", encoding="utf-8")
+        p = subprocess.run([node, str(js)], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout), [[1, 1], [-1, 0]])
+
+    def test_a_served_bundle_arriving_late_does_not_replace_a_later_pick(self):
+        # openServed fetches in several steps; a bundle the user picks meanwhile wins (local review of M3b-2).
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node.js not on PATH")
+        page = (HERE / "index.html").read_text(encoding="utf-8")
+        fn = re.search(r"async function openServed\(v\) \{.*?\n\}", page, re.S)
+        self.assertIsNotNone(fn)
+        js = self.tmp / "served.js"
+        js.write_text("""
+let loadSeq = 0; const loaded = [];
+function loadFrom(files) { ++loadSeq; loaded.push(files["manifest.json"] ? "served" : "picked"); }
+const $ = () => ({ textContent: "" });
+const location = { href: "http://h/view/tileflow/index.html", origin: "http://h" };
+let release; const gate = new Promise(r => { release = r; });
+async function fetch(url) {
+  await gate;
+  const name = url.slice(url.lastIndexOf("/") + 1);
+  if (name === "manifest.json") return { ok: true, text: async () => JSON.stringify({ tables: {} }) };
+  return { ok: false, status: 404 };
+}
+""" + fn.group(0) + """
+const p = openServed("/files/run/tflow/");
+loadFrom({});            // the user picks another bundle while the served one is arriving
+release();
+p.then(() => process.stdout.write(JSON.stringify(loaded)));""", encoding="utf-8")
+        p = subprocess.run([node, str(js)], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout), ["picked"])
+
+    def test_a_version_7_occupancy_sums_every_nodes_l3(self):
+        # Version 7 has an L3 station per node: the pooled displays sum them all; an older record's one pooled
+        # station stays (CodeRabbit on #787).
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node.js not on PATH")
+        page = (HERE / "index.html").read_text(encoding="utf-8")
+        f = re.search(r"function l3StationsOf\(m\) \{.*?\n\}", page, re.S)
+        self.assertIsNotNone(f)
+        st = [{"kind": "dram"}, {"kind": "l3"}, {"kind": "l2"}, {"kind": "l3"}, {"kind": "l2"}]
+        js = self.tmp / "l3.js"
+        js.write_text(f.group(0) + f"""
+const st = {json.dumps(st)};
+process.stdout.write(JSON.stringify([[...l3StationsOf({{ version: 7, stations: st }})],
+                                     [...l3StationsOf({{ version: 6, stations: st }})]]));""", encoding="utf-8")
+        p = subprocess.run([node, str(js)], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout), [[1, 3], [1]])
+
+    def test_a_superseded_served_load_reports_no_error(self):
+        # A served load that fails after the user picked another bundle says nothing about the bundle shown
+        # (CodeRabbit on #787).
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node.js not on PATH")
+        page = (HERE / "index.html").read_text(encoding="utf-8")
+        fn = re.search(r"async function openServed\(v\) \{.*?\n\}", page, re.S)
+        self.assertIsNotNone(fn)
+        js = self.tmp / "served_err.js"
+        js.write_text("""
+let loadSeq = 0; const msg = { textContent: "" };
+function loadFrom(files) { ++loadSeq; }
+const $ = () => msg;
+const location = { href: "http://h/view/tileflow/index.html", origin: "http://h" };
+let release; const gate = new Promise(r => { release = r; });
+async function fetch(url) { await gate; return { ok: false, status: 500 }; }
+""" + fn.group(0) + """
+const p = openServed("/files/run/tflow/");
+loadFrom({});            // the user picks another bundle while the served one is failing
+release();
+p.then(() => process.stdout.write(JSON.stringify(msg.textContent)));""", encoding="utf-8")
+        p = subprocess.run([node, str(js)], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout), "")
+
     def test_a_port_row_is_one_block_per_bus(self):
         # The page drew a port against "engines attached", so eight concurrent transfers read as
         # a legal 100%. It must draw two buses, each against a capacity of one block.
