@@ -1,0 +1,204 @@
+// ============================================================================
+// tests/program/test_csp2_lt1.cpp
+// L-T1 on csp 2 (the one-format migration's M3b, csp/distributed_transactional.hpp). Its proof, while both L-T1s
+// exist: for each translated flat program on the 1x1 deck, every tile move costs what today's L-T1 charges, leg for
+// leg. Makespans may differ where csp 2 states its concurrency per process; each run's are printed side by side.
+//
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
+// ============================================================================
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <sw/kpu/program/csp/distributed_behavioral.hpp>
+#include <sw/kpu/program/csp/distributed_transactional.hpp>
+#include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
+#include <sw/kpu/program/csp/gen/generate.hpp>
+#include <sw/kpu/program/csp/translate_flat.hpp>
+#include <sw/kpu/program/driver/csp_run.hpp>
+#include <sw/kpu/program/platform/deployment_json.hpp>
+
+#include <fstream>
+#include <iostream>
+#include <algorithm>
+#include <map>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using namespace sw::kpu::program;
+namespace csp = sw::kpu::program::csp;
+using Leg = csp::DistributedTransactional::Leg;
+
+namespace {
+
+platform::DeviceSpecification deck(const std::string& name) {
+    return platform::read_spec_file("tests/program/deploy/" + name).device(0);
+}
+
+characterize::DeviceDescriptor descriptor(const platform::DeviceSpecification& d) {
+    platform::DeploymentSpec one;
+    one.devices = {d};
+    return one.device_view(0);
+}
+
+// Each leg kind's (tile, cost) pairs, sorted: a multiset to compare.
+using Legs = std::map<Leg, std::multiset<std::string>>;
+
+Legs old_legs(const std::string& flat, const platform::DeviceSpecification& d, std::uint64_t& makespan) {
+    const csp::lang::Program ast = csp::lang::parse(flat);
+    const driver::CspLevelOutcome o =
+        driver::csp_run_level(driver::ExecutionLevel::BlockSequential, ast, &d, driver::csp_inputs(ast));
+    REQUIRE_FALSE(o.skipped.has_value());
+    makespan = o.makespan;
+    Legs out;
+    std::map<std::size_t, int> store_leg;   // a Store's two records: its eject, then its DMA write
+    for (const auto& r : o.records) {
+        using K = csp::Action::Kind;
+        Leg leg;
+        switch (r.kind) {
+            case K::Load: leg = Leg::Load; break;
+            case K::Move: leg = Leg::Feed; break;
+            case K::Feed: leg = Leg::Stream; break;
+            case K::Call: leg = Leg::Compute; break;
+            case K::Drain: leg = Leg::DrainOut; break;
+            case K::Writeback: leg = Leg::Drain; break;
+            case K::Store: leg = store_leg[r.action]++ == 0 ? Leg::Push : Leg::Store; break;
+            default: continue;   // zero-length: releases
+        }
+        out[leg].insert(r.tile.to_string() + " " + std::to_string(r.finish - r.start));
+    }
+    return out;
+}
+
+Legs new_legs(const csp::DistributedProgram& p, const TileProgram& inputs, const platform::DeviceSpecification& d,
+              std::uint64_t& makespan) {
+    csp::DistributedBehavioral lb;
+    lb.run(p, inputs);
+    csp::DistributedTransactional lt(descriptor(d));
+    makespan = lt.run(p, inputs, lb.executed()).makespan;
+    Legs out;
+    for (const auto& r : lt.records()) out[r.leg].insert(r.tile.to_string() + " " + std::to_string(r.finish - r.start));
+    return out;
+}
+
+TileProgram inputs_for(const csp::DistributedProgram& p, const std::string& flat) {
+    TileProgram in = driver::csp_inputs(csp::lang::parse(flat));
+    const TileProgram declared = csp::distributed_inputs(p, 3);
+    for (const auto& name : declared.operand_order())
+        if (!in.has_operand(name)) in.add_operand(declared.operand(name));
+    return in;
+}
+
+// Every leg today's L-T1 charges, the new one charges the same, kind by kind. Feeds may be more: the translator feeds
+// an epilogue's L3 operands into L2, which today's L-T1 reads from L3.
+void check_costs(const std::string& what, const std::string& flat, const platform::DeviceSpecification& d) {
+    CAPTURE(what);
+    const csp::DistributedProgram p = csp::translate_flat(csp::lang::parse(flat));
+    std::uint64_t old_span = 0, new_span = 0;
+    const Legs a = old_legs(flat, d, old_span);
+    const Legs b = new_legs(p, inputs_for(p, flat), d, new_span);
+    for (const Leg leg : {Leg::Load, Leg::Feed, Leg::Stream, Leg::Compute, Leg::DrainOut, Leg::Drain, Leg::Push, Leg::Store}) {
+        CAPTURE(csp::DistributedTransactional::name(leg));
+        const auto& x = a.count(leg) ? a.at(leg) : std::multiset<std::string>{};
+        const auto& y = b.count(leg) ? b.at(leg) : std::multiset<std::string>{};
+        if (leg == Leg::Feed) CHECK(std::includes(y.begin(), y.end(), x.begin(), x.end()));
+        else CHECK(x == y);
+    }
+    std::cout << "  L-T1 makespan  " << what << ": today's " << old_span << ", on csp 2 " << new_span << "\n";
+}
+
+std::string read_file(const std::string& path) {
+    std::ifstream in(path);
+    REQUIRE(in.good());
+    std::stringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+}  // namespace
+
+TEST_CASE("M3b: L-T1 on csp 2 charges every tile move what today's L-T1 charges, leg for leg (1x1)",
+          "[program][csp][lt1][m3b]") {
+    const platform::DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    {
+        const characterize::DeviceDescriptor dev = descriptor(d);
+        std::cout << "  today's L-T1 pools lanes per process kind: dma " << dev.dma_engines << ", bm " << dev.block_movers
+                  << ", str " << dev.streamers << ", cf " << dev.compute_tiles
+                  << "; csp 2 names each mover, one lane each, issuing in its own order\n";
+    }
+    for (const char* init : {"none", "bias", "bias-row", "accumulate"})
+        for (const char* orient : {"col", "row"}) {
+            csp::gen::Options o;
+            o.algo = "matmul";
+            o.size = 48;
+            o.tile = 16;
+            o.l3 = 128;
+            o.dtype = "int8";
+            o.init = init;
+            o.orient = orient;
+            check_costs(std::string("matmul ") + init + " " + orient, csp::gen::generate(o), d);
+            if (std::string(orient) == "row") {
+                o.stage_a = true;
+                check_costs(std::string("matmul ") + init + " staged", csp::gen::generate(o), d);
+            }
+        }
+    for (const char* place : {"fabric", "combiner", "bm.egress"}) {
+        csp::gen::Options o;
+        o.algo = "linear";
+        o.size = 32;
+        o.tile = 16;
+        o.l3 = 128;
+        o.place = place;
+        check_costs(std::string("linear ") + place, csp::gen::generate(o), d);
+    }
+    for (const Dim size : {Dim{32}, Dim{64}}) {
+        csp::gen::Options o;
+        o.algo = "lu";
+        o.size = size;
+        o.tile = 16;
+        o.l3 = 128;
+        check_costs("lu " + std::to_string(size), csp::gen::generate(o), d);
+    }
+    for (const char* f : {"tests/program/corpus/matmul_48x48x48_t16.csp", "tests/program/corpus/linear_64_t16_relu.csp",
+                          "tests/program/corpus/lu_64_t16.csp", "examples/program/matmul_48_stage_a.csp"})
+        check_costs(f, read_file(f), d);
+}
+
+TEST_CASE("M3b: L-T1 on csp 2 times a mesh program: every action placed, NoC hops at the link rate",
+          "[program][csp][lt1][m3b]") {
+    for (const char* mesh : {"1x1", "2x2", "4x4"}) {
+        CAPTURE(mesh);
+        const platform::DeviceSpecification d = deck(std::string("kpu_dmm_") + mesh + ".json");
+        csp::gen::DistributedGemm g;
+        g.m = g.n = g.k = std::string(mesh) == "4x4" ? 64 : 32;
+        g.tile = 16;
+        g.ab_type = "int8";
+        g.c_type = "int32";
+        const csp::DistributedProgram p = csp::gen::generate_distributed_gemm(g, d);
+        const TileProgram in = csp::distributed_inputs(p, 3);
+        csp::DistributedBehavioral lb;
+        lb.run(p, in);
+        csp::DistributedTransactional lt(descriptor(d));
+        const auto sum = lt.run(p, in, lb.executed());
+        CHECK(sum.actions == p.actions.size());
+        CHECK(sum.makespan > 0);
+        const characterize::DeviceDescriptor dev = descriptor(d);
+        std::size_t hops = 0;
+        for (const auto& r : lt.records()) {
+            CHECK(r.finish >= r.start);
+            CHECK(r.start >= r.ready);
+            if (r.leg == Leg::Hop) {
+                ++hops;
+                const TensorOperand& o = in.operand(r.tile.operand);
+                const double bytes = double(o.row_end(r.tile.ti) - o.row_begin(r.tile.ti)) *
+                                     double(o.col_end(r.tile.tj) - o.col_begin(r.tile.tj)) * dev.element_bytes;
+                CHECK(r.finish - r.start == quantize_cycles(bytes / std::max(1.0, dev.noc_bytes_per_cycle), bytes > 0));
+            }
+        }
+        if (std::string(mesh) != "1x1") CHECK(hops > 0);
+        std::cout << "  L-T1 makespan  P1 " << mesh << ": " << sum.makespan << " (" << sum.legs << " legs, " << hops
+                  << " hops, " << sum.chains << " chains)\n";
+    }
+}
