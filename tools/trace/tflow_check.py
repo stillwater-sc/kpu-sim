@@ -412,8 +412,11 @@ def check(rec):
             ends = [x for x in (tr["src"][i], tr["dst"][i]) if x in l3] if per_station else [None]
             # Version 7: a permuted feed carries the tile it lands, renamed, while its source L3 holds the tile it read:
             # at a source station, any tile the action reads, held there, is the source (CodeRabbit on #787).
-            reads = [opt[j] for j in range(off[tr["op"][i]], off[tr["op"][i] + 1]) if not ot["written"][j]] \
-                if per_station else []
+            op = tr["op"][i]
+            if per_station and op + 1 >= len(off):
+                r.fail("TF6", f"transit {i} names action {op}, past the record's {len(off) - 1} actions")
+                continue
+            reads = [opt[j] for j in range(off[op], off[op + 1]) if not ot["written"][j]] if per_station else []
             def through(x):
                 if held(tile, tr["t0"][i], tr["t1"][i], x):
                     return True
@@ -570,7 +573,7 @@ def check(rec):
                                    f"is merged into, never fed")
                 if merges[i] < 1:
                     r.fail("TF13", f"{who}'s partial in L2 slot {slot} is never merged into")
-            elif copy[i] == 3:
+            elif copy[i] == 3 and per_station:
                 pass   # version 7: a copy held to the end (`reads 0`), fed any number of times, none included
             elif copy[i] == 2:
                 if l2r["feeds"][i]:
@@ -692,7 +695,7 @@ def check(rec):
             # Then one row per L2 slot (version 7: each station's own), and two per compute tile: its chains in and out.
             for s in st:
                 if s.get("kind") == "l2":
-                    n_slots = (s.get("capacity", 0) or m["l2_slots"]) if m.get("version") == 7 else m["l2_slots"]
+                    n_slots = s.get("capacity", 0) if m.get("version") == 7 else m["l2_slots"]
                     want_rows += [(f"{s['name']}/slot[{k}]", "l2_slot") for k in range(n_slots)]
             for s in st:
                 if s.get("kind") == "cf":

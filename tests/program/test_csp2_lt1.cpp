@@ -1037,3 +1037,26 @@ program held machine mesh(1x1) {
         }
     CHECK(seen);
 }
+
+TEST_CASE("M3b: a version-7 node with no L2 slots draws none", "[program][csp][lt1][m3b]") {
+    // Node 0 has no L2 channels, node 1 two slots: node 0's station draws no slot rows (local review of M3b-2).
+    record::TileFlowRecord rec;
+    rec.op_space = "csp2-actions";
+    rec.phases = true;
+    rec.l3_banks = 1;
+    rec.l2_slots = 2;
+    rec.makespan = 8;
+    rec.stations = {{"d/dram", "dram", 0, false, true},  {"d/l3[0]", "l3", 1, false, true}, {"d/l2[0]", "l2", 0, false, true},
+                    {"d/cf[0]", "cf", 1, false, true},    {"d/l3[1]", "l3", 1, false, true}, {"d/l2[1]", "l2", 2, false, true},
+                    {"d/cf[1]", "cf", 1, false, true}};
+    rec.tiles = {{"A", 0, 0}};
+    rec.l2_residency.push_back({0, 1, 1, 0, 8, 1, 0, 0, 0});
+    const record::Lod lod = record::build_lod(rec);
+    std::size_t node0 = 0, node1 = 0;
+    for (const auto& row : lod.rows) {
+        if (row.name.rfind("d/l2[0]/slot[", 0) == 0) ++node0;
+        if (row.name.rfind("d/l2[1]/slot[", 0) == 0) ++node1;
+    }
+    CHECK(node0 == 0);
+    CHECK(node1 == 2);
+}

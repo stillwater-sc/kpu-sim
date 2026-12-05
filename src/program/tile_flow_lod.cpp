@@ -183,7 +183,8 @@ Lod build_lod(const TileFlowRecord& rec, std::uint64_t max_base_bins) {
             if (rec.stations[s].kind != "l2") continue;
             const bool per_node = rec.op_space == "csp2-actions";
             const std::uint32_t cf = l2_index(rec, s);
-            const std::uint64_t slots = per_node && rec.stations[s].capacity ? rec.stations[s].capacity : rec.l2_slots;
+            // Version 7: the station's own slots, none included; an older record's pooled L2 has the program's.
+            const std::uint64_t slots = per_node ? rec.stations[s].capacity : rec.l2_slots;
             for (std::uint32_t slot = 0; slot < slots; ++slot) {
                 rows.push_back({rec.stations[s].name + "/slot[" + std::to_string(slot) + "]", "l2_slot", 1, true});
                 iv.emplace_back();

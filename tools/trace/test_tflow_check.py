@@ -437,6 +437,27 @@ class TflowCheckV7SelfTest(unittest.TestCase):
             return
         self.skipTest("no computed tile's residency to move")
 
+    def test_tf6_a_transit_past_the_actions_is_reported(self):
+        # An op index past the record's actions is a TF6 violation, not a crash (local review of M3b-2).
+        self.b.set("transit", "op", 0, 10**6)
+        self.assertFails("TF6")
+
+    def test_tf13_a_held_copy_is_version_7s(self):
+        # copy = 3 (held to the end, fed any number of times) is version 7's: in a version-6 record, an unfed copy is
+        # still a staged copy never fed (local review of M3b-2).
+        rows = self.b.manifest["tables"]["l2_residency"]["rows"]
+        self.assertGreater(rows, 0)
+        self.b.set("l2_residency", "copy", 0, 3)
+        self.b.set("l2_residency", "feeds", 0, 0)
+        self.b.set("l2_residency", "partial", 0, 0)
+        self.b.manifest["version"] = 6
+        self.b.manifest["ops"] = "csp-actions"
+        self.b.save_manifest()
+        code, report = run(self.b.dir)
+        self.assertEqual(code, 1)
+        never_fed = [v for v in report["violations"] if v["invariant"] == "TF13" and "never fed" in json.dumps(v)]
+        self.assertTrue(never_fed, f"violations were {report['violations']}")
+
     def test_tf13_an_l2_hold_on_an_undeclared_compute_tile(self):
         l2 = [s for s in self.b.manifest["stations"] if s["kind"] == "l2"]
         self.assertGreater(self.b.manifest["tables"]["l2_residency"]["rows"], 0)
