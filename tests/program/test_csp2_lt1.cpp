@@ -74,14 +74,31 @@ Legs old_legs(const std::string& flat, const platform::DeviceSpecification& d, s
     return out;
 }
 
+// The copies the translator feeds for an epilogue, as (slot, tile): what an epilogue reads, beyond its call's own
+// operands. Today's L-T1 reads these from L3, so their feeds are the translator's, not a cost to compare.
+std::set<std::string> epilogue_copies(const csp::DistributedProgram& p) {
+    std::set<std::string> out;
+    for (const csp::MeshAction& act : p.actions) {
+        if (act.epilogue.empty()) continue;
+        const std::size_t first = act.kind == csp::MeshAction::Kind::Call ? 2 + (act.init ? 1 : 0) : 0;
+        for (std::size_t k = first; k < act.args.size(); ++k)
+            if (const TileCoord* t = act.arg_tile(k)) out.insert(act.args[k].to_string() + " " + t->to_string());
+    }
+    return out;
+}
+
 Legs new_legs(const csp::DistributedProgram& p, const TileProgram& inputs, const platform::DeviceSpecification& d,
               std::uint64_t& makespan) {
     csp::DistributedBehavioral lb;
     lb.run(p, inputs);
     csp::DistributedTransactional lt(descriptor(d));
     makespan = lt.run(p, inputs, lb.executed()).makespan;
+    const std::set<std::string> epi = epilogue_copies(p);
     Legs out;
-    for (const auto& r : lt.records()) out[r.leg].insert(r.tile.to_string() + " " + std::to_string(r.finish - r.start));
+    for (const auto& r : lt.records()) {
+        if (r.leg == Leg::Feed && r.slot && epi.count(r.slot->to_string() + " " + r.tile.to_string())) continue;
+        out[r.leg].insert(r.tile.to_string() + " " + std::to_string(r.finish - r.start));
+    }
     return out;
 }
 
@@ -101,21 +118,12 @@ void check_costs(const std::string& what, const std::string& flat, const platfor
     std::uint64_t old_span = 0, new_span = 0;
     const Legs a = old_legs(flat, d, old_span);
     const Legs b = new_legs(p, inputs_for(p, flat), d, new_span);
-    // The feeds the translator adds: an epilogue's operands, which today's L-T1 reads from L3 (CodeRabbit on #785).
-    std::set<std::string> epilogue_tiles;
-    for (const csp::MeshAction& act : p.actions) {
-        if (act.epilogue.empty()) continue;
-        const std::size_t first = act.kind == csp::MeshAction::Kind::Call ? 2 + (act.init ? 1 : 0) : 0;
-        for (std::size_t k = first; k < act.args.size(); ++k)
-            if (const TileCoord* t = act.arg_tile(k)) epilogue_tiles.insert(t->to_string());
-    }
+    // Exactly today's legs, kind by kind: new_legs sets aside only the feeds of the translator's epilogue copies, by
+    // their slot and tile (CodeRabbit on #785 and its local review).
     for (const Leg leg : {Leg::Load, Leg::Feed, Leg::Stream, Leg::Compute, Leg::DrainOut, Leg::Drain, Leg::Push, Leg::Store}) {
         CAPTURE(csp::DistributedTransactional::name(leg));
         const auto& x = a.count(leg) ? a.at(leg) : std::multiset<std::string>{};
-        std::multiset<std::string> y = b.count(leg) ? b.at(leg) : std::multiset<std::string>{};
-        if (leg == Leg::Feed)   // exactly today's feeds, once the translator's epilogue feeds are set aside
-            for (auto it = y.begin(); it != y.end();)
-                it = epilogue_tiles.count(it->substr(0, it->find(' '))) ? y.erase(it) : std::next(it);
+        const auto& y = b.count(leg) ? b.at(leg) : std::multiset<std::string>{};
         CHECK(x == y);
     }
     std::cout << "  L-T1 makespan  " << what << ": today's " << old_span << ", on csp 2 " << new_span << "\n";
@@ -320,7 +328,9 @@ TEST_CASE("M3b: a permuted feed waits for its pivot and reads it", "[program][cs
         const csp::MeshAction& a = p.actions[r.action];
         if (r.leg == Leg::Feed && a.permute_from) {
             ++permuted;
-            CHECK(r.start >= filled[a.permute_from->to_string()]);
+            const auto f = filled.find(a.permute_from->to_string());   // its pivot's producer, recorded before it
+            REQUIRE(f != filled.end());
+            CHECK(r.start >= f->second);
         }
         if (r.slot) filled[r.slot->to_string()] = r.finish;
     }
@@ -329,51 +339,55 @@ TEST_CASE("M3b: a permuted feed waits for its pivot and reads it", "[program][cs
 
 TEST_CASE("M3b: an accumulator coming back to an array another took is one leg, its chain closed once",
           "[program][csp][lt1][m3b]") {
-    // C opens with a merge to come; D opens and completes on the same array; C's merge then lands. Today's L-T1 times
-    // it as one leg (accumulators interleaved on one array), and C's chain is not extended after its close
-    // (CodeRabbit, local review of M3b-1).
+    // C opens with a merge to come; D, a 1x1 tile a cycle's work, opens and completes on the same array; C's merge then
+    // lands. Today's L-T1 times it as one leg (accumulators interleaved on one array), C's chain is not extended after
+    // its close, and the merge reads C's partial only after it left the array (CodeRabbit, local reviews of M3b-1).
     const csp::DistributedProgram p = csp::lang::parse_distributed(R"(csp 2
 program inter machine mesh(1x1) {
   tensor A[16,16] fp32 tile 16x16 in;
   tensor B[16,16] fp32 tile 16x16 in;
+  tensor E[1,1] fp32 tile 1x1 in;
+  tensor F[1,1] fp32 tile 1x1 in;
   tensor C[16,16] fp32 tile 16x16 out;
-  tensor D[16,16] fp32 tile 16x16 out;
+  tensor D[1,1] fp32 tile 1x1 out;
 
-  channel ld : dma[0, 0] -> l3[0] slots 0, 1;
-  channel fa : bm.a[0] -> l2[0] slots 0;
-  channel fb : bm.b[0] -> l2[0] slots 1;
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1, 2, 3;
+  channel fa : bm.a[0] -> l2[0] slots 0, 4;
+  channel fb : bm.b[0] -> l2[0] slots 1, 5;
   channel cc : cf[0] -> l2[0] slots 2, 3;
-  channel dc : bm.c[0] -> l3[0] slots 2, 3;
+  channel dc : bm.c[0] -> l3[0] slots 4, 5;
   channel st : bm.N[0] -> dma[0, 0] credits 2;
 
   process dma[0, 0] {
-    load A[0,0] to l3[0]:0 reads 3 via ld;
-    load B[0,0] to l3[0]:1 reads 3 via ld;
+    load A[0,0] to l3[0]:0 reads 2 via ld;
+    load B[0,0] to l3[0]:1 reads 2 via ld;
+    load E[0,0] to l3[0]:2 reads 1 via ld;
+    load F[0,0] to l3[0]:3 reads 1 via ld;
     store D[0,0] via st;
     store C[0,0] via st;
   }
   process bm.a[0] {
     feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;
-    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;
+    feed E[0,0] from l3[0]:2 to l2[0]:4 reads 1 via fa;
     feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;
   }
   process bm.b[0] {
     feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb;
-    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb;
+    feed F[0,0] from l3[0]:3 to l2[0]:5 reads 1 via fb;
     feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb;
   }
   process cf[0] {
     call gemm(A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) to C[0,0] at l2[0]:2 merges 1 reads 1 via cc;
-    call gemm(A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) to D[0,0] at l2[0]:3 reads 1 via cc;
+    call gemm(E[0,0] at l2[0]:4, F[0,0] at l2[0]:5) to D[0,0] at l2[0]:3 reads 1 via cc;
     call gemm(A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) acc l2[0]:2;
   }
   process bm.c[0] {
-    drain D[0,0] from l2[0]:3 to l3[0]:3 reads 1 via dc;
-    drain C[0,0] from l2[0]:2 to l3[0]:2 reads 1 via dc;
+    drain D[0,0] from l2[0]:3 to l3[0]:5 reads 1 via dc;
+    drain C[0,0] from l2[0]:2 to l3[0]:4 reads 1 via dc;
   }
   process bm.N[0] {
-    push D[0,0] from l3[0]:3 to dma[0, 0] via st;
-    push C[0,0] from l3[0]:2 to dma[0, 0] via st;
+    push D[0,0] from l3[0]:5 to dma[0, 0] via st;
+    push C[0,0] from l3[0]:4 to dma[0, 0] via st;
   }
 }
 )");
@@ -383,14 +397,21 @@ program inter machine mesh(1x1) {
     csp::DistributedTransactional lt(descriptor(deck("kpu_dmm_1x1.json")));
     lt.run(p, in, lb.executed());
     std::size_t c_calls = 0;
+    std::uint32_t c_chain = csp::DistributedTransactional::kNoChain;
     for (const auto& r : lt.records())
         if (r.leg == Leg::Compute && r.tile.operand == "C") {
             ++c_calls;
-            if (c_calls == 2) CHECK(r.chain == csp::DistributedTransactional::kNoChain);
+            if (c_calls == 1) c_chain = r.chain;   // C opens a chain (so its closing is what is tested)
+            if (c_calls == 2) {
+                CHECK(r.chain == csp::DistributedTransactional::kNoChain);
+                // ...and its merge reads the partial after the chain's results left the array (local review).
+                REQUIRE(c_chain != csp::DistributedTransactional::kNoChain);
+                CHECK(r.start >= lt.chains().at(c_chain).out1);
+            }
         }
     CHECK(c_calls == 2);
-    for (const auto& ch : lt.chains())
-        if (ch.tile.operand == "C") CHECK(ch.calls == 1);
+    REQUIRE(c_chain != csp::DistributedTransactional::kNoChain);
+    CHECK(lt.chains().at(c_chain).calls == 1);
 }
 
 TEST_CASE("M3b: a store of a tile waits for an earlier load of it, on another DMA engine", "[program][csp][lt1][m3b]") {
@@ -547,6 +568,39 @@ program ga machine mesh(1x1) {
 )");
         CHECK(leg_of(rs, Leg::Store, "T[0,0]").start >= leg_of(rs, Leg::Load, "G[0,0]").finish);
     }
+    SECTION("a gather after a store to its index vector") {
+        // The gather reads idx from DRAM when it runs (CodeRabbit, local review of M3b-1).
+        const auto rs = lt1_of(R"(csp 2
+program gi machine mesh(1x1) {
+  tensor Y[256,256] fp32 tile 256x256 in;
+  tensor G[16,16] fp32 tile 16x16 out;
+  tensor T[16,16] fp32 tile 16x16 in;
+  vector idx[16] int32 tile 16 in;
+  tensor X[4,1] fp32 tile 1x1 in;
+
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1;
+  channel lx : dma[0, 1] -> l3[0] slots 3, 4, 5, 6, 7;
+  channel st : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load Y[0,0] to l3[0]:0 reads 0 via ld;
+    load idx[0,0] to l3[0]:1 reads 1 via ld;
+    store idx[0,0] via st;
+  }
+  process bm.N[0] {
+    push idx[0,0] from l3[0]:1 to dma[0, 0] via st;
+  }
+  process dma[0, 1] {
+    load X[0,0] to l3[0]:3 reads 0 via lx;
+    load X[1,0] to l3[0]:4 reads 0 via lx;
+    load X[2,0] to l3[0]:5 reads 0 via lx;
+    load X[3,0] to l3[0]:6 reads 0 via lx;
+    load G[0,0] gather T by idx to l3[0]:7 reads 0 via lx;
+  }
+}
+)");
+        CHECK(leg_of(rs, Leg::Load, "G[0,0]").start >= leg_of(rs, Leg::Store, "idx[0,0]").finish);
+    }
     SECTION("a second store of a tile after its first has landed") {
         const auto rs = lt1_of(R"(csp 2
 program waw machine mesh(1x1) {
@@ -637,6 +691,7 @@ program big machine mesh(1x1) {
   }
 }
 )");
+    REQUIRE(leg_of(rs, Leg::Compute, "C[0,0]", 0).chain != csp::DistributedTransactional::kNoChain);   // C opens one
     CHECK(leg_of(rs, Leg::Compute, "D[0,0]").chain == csp::DistributedTransactional::kNoChain);
     CHECK(leg_of(rs, Leg::Compute, "C[0,0]", 1).chain == csp::DistributedTransactional::kNoChain);
 }

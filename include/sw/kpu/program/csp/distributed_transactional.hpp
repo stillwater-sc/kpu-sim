@@ -324,7 +324,7 @@ private:
                 const std::string t = a.tile.to_string();
                 const Cycle ready = std::max(get(free_, *a.to), a.rows.empty()
                     ? std::max(dram_.tile_write[t], dram_.idx_write[a.tile.operand])
-                    : dram_.any_write[a.rows]);
+                    : std::max(dram_.any_write[a.rows], dram_.any_write[a.index]));   // its index, read from DRAM too
                 Record& r = on_process(i, Leg::Load, proc, a.tile, ready, transfer(dev_.dma_bytes_per_cycle, tile_bytes(a.tile)));
                 r.slot = *a.to;
                 fill(*a.to, a.tile, a.reads, r.finish);
@@ -396,7 +396,7 @@ private:
                 const std::string& o = a.rows.empty() ? a.tile.operand : a.rows;
                 const Cycle ready = std::max(q.front(), a.rows.empty()
                     ? std::max({dram_.tile_read[t], dram_.tile_write[t], dram_.idx_read[o], dram_.idx_write[o]})
-                    : std::max(dram_.any_read[o], dram_.any_write[o]));
+                    : std::max({dram_.any_read[o], dram_.any_write[o], dram_.any_write[a.index]}));
                 q.pop_front();
                 Record& r = on_process(i, Leg::Store, proc, a.tile, ready, transfer(dev_.dma_bytes_per_cycle, tile_bytes(a.tile)));
                 stored_[a.channel].push_back(r.finish);
@@ -453,6 +453,13 @@ private:
         }
         Cycle f = 0;
         if (c == kNoChain) {
+            // A merge timed as one leg reads its partial: after the update before it, and, when its chain was closed
+            // by another taking the array, after the chain's results left it (CodeRabbit, local review of M3b-1).
+            if (a.accumulate) {
+                const Slot& res = slot(*a.to);
+                ready = std::max(ready, res.result_done);
+                if (res.chain != kNoChain && chains_[res.chain].closed) ready = std::max(ready, chains_[res.chain].out1);
+            }
             Record& r = on_process(i, Leg::Compute, proc, y, ready, quantize_cycles(w.macs / std::max(1.0, dev_.fabric_macs_per_cycle), w.macs > 0.0));
             if (!a.accumulate) r.slot = *a.to;
             f = r.finish;
