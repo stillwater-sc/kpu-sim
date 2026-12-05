@@ -326,12 +326,23 @@ TileFlowRecord build_csp2_record(const csp::DistributedProgram& p, const csp::Di
         const std::string key = std::to_string(mover) + "|" + r.process + "#" + std::to_string(r.lane);
         auto it = lane_of.find(key);
         if (it == lane_of.end()) it = lane_of.emplace(key, static_cast<std::uint32_t>(lanes[mover]++)).first;
-        rec.transits.push_back({tile_id(r.tile), static_cast<std::uint32_t>(r.action), static_cast<std::uint8_t>(h), mover,
+        // A permuted feed lands its tile under its new name (`as`): the transit carries what lands, as the L2 hold
+        // names it, and the source is read.
+        const bool renamed = a.as && (r.leg == Leg::Feed || r.leg == Leg::Push || r.leg == Leg::Drain);
+        const TileCoord landed = renamed ? a.written() : r.tile;
+        rec.transits.push_back({tile_id(landed), static_cast<std::uint32_t>(r.action), static_cast<std::uint8_t>(h), mover,
                                 it->second, r.start, r.finish, src, dst});
         // A leg into L3 or L2 writes its tile there (TF9: a residency is filled); one out of it reads it.
-        touch(r.action, r.tile, dst != DMABUF && dst != DRAM && h != Hop::StreamerL2ToL1);
+        if (renamed) touch(r.action, r.tile, false);
+        touch(r.action, landed, dst != DMABUF && dst != DRAM && h != Hop::StreamerL2ToL1);
     }
     for (const auto& [mover, n] : lanes) rec.movers.push_back({to_string(static_cast<Mover>(mover)), n});
+    // A laswp reads its pivot, which no leg moves (the panel unit's swaps): its op names the pivot as read.
+    for (std::size_t i = 0; i < p.actions.size(); ++i) {
+        const csp::MeshAction& a = p.actions[i];
+        if (a.kind == csp::MeshAction::Kind::Call && a.op == "laswp")
+            if (const TileCoord* pv = a.arg_tile(0)) touch(i, *pv, false);
+    }
 
     // ---- residencies: each L3 slot's holds, its node the module; each L2 slot's, its node the compute tile
     for (const auto& hd : lt.holds()) {

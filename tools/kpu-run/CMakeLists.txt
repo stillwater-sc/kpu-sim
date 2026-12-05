@@ -861,8 +861,16 @@ if(KPU_BUILD_TESTS)
                     ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1 CheckDmmRunDirSelfTest)
         set_tests_properties(kpu_run_dcsp_p1_run_dir_check_selftest PROPERTIES
                              FIXTURES_REQUIRED "memory_s1_run_dir;compute_s1_run_dir;dcsp_p1_tflow")
+        # A tflow/ that cannot be written (here a file in its way) is noted; the run keeps its machine artifacts and
+        # its result (local review of M3b-2).
+        add_test(NAME kpu_run_dcsp_p1_tflow_unwritable
+            COMMAND ${KPU_PYTHON3} -c "import json, os, shutil, subprocess, sys; d = sys.argv[1]; shutil.rmtree(d, ignore_errors=True); os.makedirs(d); open(os.path.join(d, 'tflow'), 'w').write('in the way'); p = subprocess.run(sys.argv[2:], capture_output=True, text=True); m = json.load(open(os.path.join(d, 'run.json'))); a = m.get('artifacts', {}); ok = p.returncode == 0 and m.get('status') == 'ok' and 'dflow' in a and 'tflow' not in a and 'tflow/) is not written' in p.stdout; print(p.stdout[-400:], m.get('status'), sorted(a)); sys.exit(0 if ok else 1)"
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1_unwritable $<TARGET_FILE:run> --program ${CMAKE_CURRENT_BINARY_DIR}/p1_2x2.dcsp
+                    --deploy ${_dmm2} --run-dir ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1_unwritable)
+        set_tests_properties(kpu_run_dcsp_p1_tflow_unwritable PROPERTIES FIXTURES_REQUIRED dcsp_p1_program)
         set_tests_properties(csp_gen_dcsp_p1_2x2 kpu_run_dcsp_p1_tflow tflow_check_dcsp_p1 tflow_check_v7_selftest
-            kpu_run_dcsp_p1_run_dir_check_selftest PROPERTIES LABELS "program;tileflow;csp;dmm;migration")
+            kpu_run_dcsp_p1_run_dir_check_selftest kpu_run_dcsp_p1_tflow_unwritable
+            PROPERTIES LABELS "program;tileflow;csp;dmm;migration")
     endif()
 
     # The options that fed the L0 L-T1 executor are refused by name for an L0 program, with

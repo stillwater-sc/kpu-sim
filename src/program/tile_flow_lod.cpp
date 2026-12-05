@@ -147,9 +147,11 @@ Lod build_lod(const TileFlowRecord& rec, std::uint64_t max_base_bins) {
             } else if (kind == "l2" && rec.l2_slots > 0) {    // version 6: the staged copies
                 // The k-th L2 station is compute tile k's L2 (a flat record has one, compute tile 0's;
                 // a csp 2 record, version 7, one per node).
+                // Version 7: one L2 station per node, each its compute tile's. Before, one pooled station holds all.
+                const bool per_node = rec.op_space == "csp2-actions";
                 const std::uint32_t cf = l2_index(rec, r);
                 for (const L2Residency& x : rec.l2_residency)
-                    if (x.cf == cf) iv[r].emplace_back(x.t0, x.t1);
+                    if (!per_node || x.cf == cf) iv[r].emplace_back(x.t0, x.t1);
             }
         } else {
             const std::string& pool = rec.movers[r - rec.stations.size()].name;
@@ -179,14 +181,15 @@ Lod build_lod(const TileFlowRecord& rec, std::uint64_t max_base_bins) {
     if (rec.phases) {
         for (std::size_t s = 0; s < rec.stations.size(); ++s) {
             if (rec.stations[s].kind != "l2") continue;
+            const bool per_node = rec.op_space == "csp2-actions";
             const std::uint32_t cf = l2_index(rec, s);
-            const std::uint64_t slots = rec.stations[s].capacity ? rec.stations[s].capacity : rec.l2_slots;
+            const std::uint64_t slots = per_node && rec.stations[s].capacity ? rec.stations[s].capacity : rec.l2_slots;
             for (std::uint32_t slot = 0; slot < slots; ++slot) {
                 rows.push_back({rec.stations[s].name + "/slot[" + std::to_string(slot) + "]", "l2_slot", 1, true});
                 iv.emplace_back();
                 constant.push_back(0);
                 for (const L2Residency& x : rec.l2_residency)
-                    if (x.cf == cf && x.slot == slot) iv.back().emplace_back(x.t0, x.t1);
+                    if ((!per_node || x.cf == cf) && x.slot == slot) iv.back().emplace_back(x.t0, x.t1);
             }
         }
         for (std::size_t s = 0; s < rec.stations.size(); ++s) {

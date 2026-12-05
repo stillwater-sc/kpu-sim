@@ -18,6 +18,7 @@
 #include <sw/kpu/program/csp/translate_flat.hpp>
 #include <sw/kpu/program/driver/csp_run.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
+#include <sw/kpu/program/record/tile_flow_lod.hpp>
 #include <sw/kpu/program/record/tile_flow_record.hpp>
 
 #include <fstream>
@@ -823,4 +824,94 @@ TEST_CASE("M3b: a csp 2 run's tile-flow record names getrf's pivot as written by
         CHECK(pivot_written);
     }
     CHECK(getrfs > 0);
+}
+
+namespace {
+
+record::TileFlowRecord lt1_record(const csp::DistributedProgram& p, const TileProgram& in, const std::string& deck_file) {
+    csp::DistributedBehavioral lb;
+    lb.run(p, in);
+    const platform::DeploymentSpec spec = platform::read_spec_file("tests/program/deploy/" + deck_file);
+    csp::DistributedTransactional lt(spec.device_view(0));
+    lt.run(p, in, lb.executed());
+    return record::build_csp2_record(p, lt, in, spec, 0);
+}
+
+// Does op `op` name `t`, and does it write it?
+std::optional<bool> op_names(const record::TileFlowRecord& rec, std::size_t op, const TileCoord& t) {
+    const record::Op& o = rec.ops.at(op);
+    for (std::size_t k = 0; k < o.tiles.size(); ++k) {
+        const record::Tile& x = rec.tiles.at(o.tiles[k]);
+        if (x.operand == t.operand && x.ti == t.ti && x.tj == t.tj) return o.written[k] == 1;
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+TEST_CASE("M3b: a laswp's op names the pivot it reads", "[program][csp][lt1][m3b]") {
+    // No leg moves the pivot (the panel unit's swaps), so the record names it for the op (local review of M3b-2).
+    csp::gen::Options o;
+    o.algo = "lu";
+    o.size = 32;
+    o.tile = 16;
+    o.l3 = 128;
+    const std::string flat = csp::gen::generate(o);
+    const csp::DistributedProgram p = csp::translate_flat(csp::lang::parse(flat));
+    const record::TileFlowRecord rec = lt1_record(p, inputs_for(p, flat), "kpu_dmm_1x1.json");
+    std::size_t laswps = 0;
+    for (std::size_t i = 0; i < p.actions.size(); ++i)
+        if (p.actions[i].kind == csp::MeshAction::Kind::Call && p.actions[i].op == "laswp") {
+            ++laswps;
+            const auto named = op_names(rec, i, *p.actions[i].arg_tile(0));
+            REQUIRE(named.has_value());
+            CHECK_FALSE(*named);   // read, not written
+        }
+    CHECK(laswps > 0);
+}
+
+TEST_CASE("M3b: a permuted feed's transit carries the tile it lands, and its op reads the source",
+          "[program][csp][lt1][m3b]") {
+    // The bound LU's permuted feeds land their tile under a new name (`as`), which the L2 hold names (local review).
+    std::ifstream f("tests/program/csp/distributed/lu_2x2_64_cyclic.dcsp");
+    REQUIRE(f.good());
+    std::stringstream ss;
+    ss << f.rdbuf();
+    const csp::DistributedProgram p = csp::lang::parse_distributed(ss.str());
+    const record::TileFlowRecord rec = lt1_record(p, csp::distributed_inputs(p, 3), "kpu_dmm_2x2.json");
+    std::size_t permuted = 0;
+    for (const record::Transit& tr : rec.transits) {
+        const csp::MeshAction& a = p.actions.at(tr.op);
+        if (a.kind != csp::MeshAction::Kind::Feed || !a.as) continue;
+        ++permuted;
+        const record::Tile& x = rec.tiles.at(tr.tile);
+        CHECK((x.operand == a.as->operand && x.ti == a.as->ti && x.tj == a.as->tj));
+        CHECK(op_names(rec, tr.op, *a.as) == std::optional<bool>(true));
+        CHECK(op_names(rec, tr.op, a.tile) == std::optional<bool>(false));
+    }
+    CHECK(permuted > 0);
+}
+
+TEST_CASE("M3b: an older record's one pooled L2 draws every compute tile's copies", "[program][csp][lt1][m3b]") {
+    // Version 6: one L2 station, a copy on compute tile 1. Only a csp 2 record (version 7) draws L2 per node (local
+    // review of M3b-2).
+    record::TileFlowRecord rec;
+    rec.op_space = "csp-actions";
+    rec.phases = true;
+    rec.l3_banks = 1;
+    rec.l2_slots = 2;
+    rec.makespan = 8;
+    rec.stations = {{"d/dram", "dram", 0, false, true}, {"d/l3[*]", "l3", 4, true, true}, {"d/l2[*]", "l2", 2, true, true},
+                    {"d/l1[*]", "l1", 0, true, false}, {"d/cf[0]", "cf", 1, false, true}, {"d/cf[1]", "cf", 1, false, true}};
+    rec.tiles = {{"A", 0, 0}};
+    rec.l2_residency.push_back({0, 1, 0, 0, 8, 1, 0, 0, 0});
+    const record::Lod lod = record::build_lod(rec);
+    const auto occ = [&](const std::string& name) {
+        for (std::size_t r = 0; r < lod.rows.size(); ++r)
+            if (lod.rows[r].name == name) return lod.levels.back().occ.at(r);
+        FAIL("no row " << name);
+        return 0.0;
+    };
+    CHECK(occ("d/l2[*]") > 0.0);
+    CHECK(occ("d/l2[*]/slot[0]") > 0.0);
 }

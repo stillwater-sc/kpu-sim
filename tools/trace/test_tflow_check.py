@@ -336,11 +336,9 @@ class TflowCheckV7SelfTest(unittest.TestCase):
 
     def setUp(self):
         self.b = Bundle(BUNDLE)
+        self.addCleanup(self.b.close)   # runs when setUp skips, as tearDown would not (local review of M3b-2)
         if self.b.manifest.get("version") != 7:
             self.skipTest("a version-7 bundle's rules")
-
-    def tearDown(self):
-        self.b.close()
 
     assertFails = TflowCheckSelfTest.assertFails
 
@@ -406,6 +404,38 @@ class TflowCheckV7SelfTest(unittest.TestCase):
                     self.assertFails("TF9")
                     return
         self.fail("no residency to move")
+
+    def test_tf9_a_compute_elsewhere_does_not_fill(self):
+        # A computed tile's residency moved to a node where nothing delivers it, with the tile's compute inside the
+        # residency: on csp 2 a computed tile reaches a node's L3 only by a move into it (local review of M3b-2).
+        st = self.l3_stations()
+        ot = self.b.manifest["tables"]["op_tiles"]
+        written = {}
+        for op in range(ot["rows"]):
+            for j in range(self.b.get("op_tiles", "offset", op), self.b.get("op_tiles", "offset", op + 1)):
+                if self.b.get("op_tiles", "written", j):
+                    written.setdefault(self.b.get("op_tiles", "tile", j), set()).add(op)
+        computes = self.b.manifest["tables"]["compute"]["rows"]
+        res = self.b.manifest["tables"]["residency"]["rows"]
+        for i in range(res):
+            tile = self.b.get("residency", "tile", i)
+            ops = written.get(tile, set())
+            c = next((c for c in range(computes) if self.b.get("compute", "op", c) in ops), None)
+            if c is None or self.b.get("residency", "flags", i) & 1:
+                continue
+            here = self.b.get("residency", "station", i)
+            held = {self.b.get("residency", "station", r) for r in range(res) if self.b.get("residency", "tile", r) == tile}
+            other = next((x for x in st if x != here and x not in held), None)
+            if other is None:
+                continue
+            t0 = self.b.get("residency", "t0", i)
+            self.b.set("residency", "station", i, other)
+            self.b.set("residency", "l3_tile", i, st.index(other))
+            self.b.set("compute", "t0", c, t0)
+            self.b.set("compute", "t1", c, max(t0, self.b.get("compute", "t1", c)))
+            self.assertFails("TF9")
+            return
+        self.skipTest("no computed tile's residency to move")
 
     def test_tf13_an_l2_hold_on_an_undeclared_compute_tile(self):
         l2 = [s for s in self.b.manifest["stations"] if s["kind"] == "l2"]

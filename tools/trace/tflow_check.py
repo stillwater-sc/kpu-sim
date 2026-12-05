@@ -489,7 +489,9 @@ def check(rec):
         # slot next. A zero-length residency is filled by an event at its one instant.
         inside = lambda ts: any(t0 <= t < t1 or t0 == t == t1 for t in ts)
         key = (tile, res["station"][i]) if per_station else tile
-        if not (inside(arrivals.get(key, ())) or inside(writes.get(tile, ()))):
+        # Version 7: a computed tile reaches a node's L3 only by a move into it (a drain's writeback, a hop), so only
+        # an arrival at the residency's own station fills it; a compute on another node does not.
+        if not (inside(arrivals.get(key, ())) or (not per_station and inside(writes.get(tile, ())))):
             r.fail("TF9", f"{tile_name(tile)} holds an L3 slot over [{int(t0)}, {int(t1)}) that "
                           f"nothing filled: no DMA delivers it and no op writes it -- its data "
                           f"was released earlier and the slot was re-taken by a reader")
@@ -733,14 +735,15 @@ def check(rec):
                 iv = [(tr["t0"][i], tr["t1"][i]) for i in range(ntr) if tr["mover"][i] == pool]
             elif info["kind"] == "l2" and m.get("version") in (6, 7) and m["l2_slots"] > 0:
                 l2r, cf = rec["l2_residency"], l2_station_cf.get(row, 0)
-                iv = [(l2r["t0"][i], l2r["t1"][i]) for i in range(rec["l2_residency_rows"]) if l2r["cf"][i] == cf]
+                iv = [(l2r["t0"][i], l2r["t1"][i]) for i in range(rec["l2_residency_rows"])
+                      if not per_station or l2r["cf"][i] == cf]
             elif info["kind"] == "l2_slot":
                 slot = int(info["name"][info["name"].rindex("[") + 1:-1])
                 owner = info["name"][:info["name"].rindex("/slot[")]
                 s_own = next((k for k, s in enumerate(st) if s["name"] == owner), -1)
                 l2r, cf = rec["l2_residency"], l2_station_cf.get(s_own, 0)
                 iv = [(l2r["t0"][i], l2r["t1"][i]) for i in range(rec["l2_residency_rows"])
-                      if l2r["slot"][i] == slot and l2r["cf"][i] == cf]
+                      if l2r["slot"][i] == slot and (not per_station or l2r["cf"][i] == cf)]
             elif info["kind"] in ("cf_in", "cf_out"):
                 owner = info["name"][:info["name"].rindex("/")]
                 s_own = next((k for k, s in enumerate(st) if s["name"] == owner), -1)

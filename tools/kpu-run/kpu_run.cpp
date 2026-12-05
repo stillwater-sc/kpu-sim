@@ -1976,9 +1976,17 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
             nlohmann::json arts = {{"summary", "summary.txt"}};
             if (mr.records.recorded)
                 for (const auto& [k, v] : sw::kpu::cycle::write_machine_records(mr.records, run_dir)) arts[k] = v;
+            // The L-T1 record is the tile-flow view's, beside the machine's: a failure to write it is noted, and the
+            // run keeps its machine artifacts and its result (as lb.dflow's failure is; local review of M3b-2).
             if (tflow) {
-                record::write_tflow(*tflow, run_dir + "/tflow");
-                arts["tflow"] = "tflow";
+                try {
+                    record::write_tflow(*tflow, run_dir + "/tflow");
+                    arts["tflow"] = "tflow";
+                } catch (const std::exception& e) {
+                    const std::string note = std::string("  L-T1's record (tflow/) is not written: ") + e.what() + "\n";
+                    std::cout << note;
+                    summary << note;
+                }
             }
             std::ofstream out(run_dir + "/summary.txt");
             out << summary.str();
