@@ -38,6 +38,7 @@
 
 #include <sw/kpu/cycle/system/machine_run.hpp>
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
+#include <sw/kpu/program/csp/distributed_check.hpp>
 #include <sw/kpu/program/csp/distributed_l0.hpp>
 #include <sw/kpu/program/csp/distributed_transactional.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
@@ -54,6 +55,8 @@
 #include <sw/kpu/program/platform/state_snapshot.hpp>
 #include <sw/kpu/program/serialize/l0_format.hpp>
 
+#include <atomic>
+#include <cstdint>
 #include <deque>
 #include <memory>
 #include <set>
@@ -163,12 +166,15 @@ public:
     MeshProgramHandle() = default;
     bool valid() const { return valid_; }
     std::size_t index() const { return index_; }
-    bool operator==(const MeshProgramHandle& o) const { return valid_ == o.valid_ && index_ == o.index_; }
+    bool operator==(const MeshProgramHandle& o) const {
+        return valid_ == o.valid_ && index_ == o.index_ && owner_ == o.owner_;
+    }
 
 private:
     friend class VirtualPlatform;
-    explicit MeshProgramHandle(std::size_t i) : index_(i), valid_(true) {}
+    MeshProgramHandle(std::size_t i, std::uint64_t owner) : index_(i), owner_(owner), valid_(true) {}
     std::size_t index_ = 0;
+    std::uint64_t owner_ = 0;   // the platform that loaded it: another platform refuses it (local review of M4-2)
     bool valid_ = false;
 };
 
@@ -290,6 +296,11 @@ public:
         require_single_device();
         if (std::string bad = csp::validate_structure(p); !bad.empty())
             throw std::invalid_argument("platform: csp 2 " + p.name + ": " + bad);
+        // And against the deployment (D0-D4: its mesh, its slots, its channels), so no level runs a program on a
+        // machine it does not fit (local review of M4-2).
+        if (const auto v = csp::check_distributed(p, spec_.device(0)); !v.empty())
+            throw std::invalid_argument("platform: csp 2 " + p.name + " does not fit the deployment: " + v.front().rule + " " +
+                                        v.front().message);
         MeshEntry e;
         e.text = csp::lang::print_distributed(p);
         e.digest = digest_of(e.text);
@@ -299,7 +310,7 @@ public:
         e.program = std::move(p);
         e.inputs = std::move(inputs);
         mesh_.push_back(std::move(e));
-        return MeshProgramHandle(mesh_.size() - 1);
+        return MeshProgramHandle(mesh_.size() - 1, id_);
     }
     // A flat program, translated onto a 1x1 mesh (csp::translate_flat), with its own operands' inputs; the operands
     // the translation adds (a pivot) are synthesized.
@@ -601,6 +612,7 @@ private:
 
     std::size_t checked(MeshProgramHandle h) const {
         if (!h.valid()) throw std::invalid_argument("platform: an unset MeshProgramHandle names no program");
+        if (h.owner_ != id_) throw std::invalid_argument("platform: the MeshProgramHandle is another platform's");
         if (h.index() >= mesh_.size())
             throw std::invalid_argument("platform: MeshProgramHandle " + std::to_string(h.index()) + " is not loaded");
         return h.index();
@@ -641,6 +653,13 @@ private:
         std::string text, digest, inputs_digest;
     };
     std::deque<MeshEntry> mesh_;
+    // This platform's identity, which its mesh handles carry (local review of M4-2: an index alone ran another
+    // platform's program).
+    static std::uint64_t next_id() {
+        static std::atomic<std::uint64_t> n{0};
+        return ++n;
+    }
+    std::uint64_t id_ = next_id();
 };
 
 } // namespace sw::kpu::program::platform

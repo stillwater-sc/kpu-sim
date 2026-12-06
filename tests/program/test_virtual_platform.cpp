@@ -794,9 +794,28 @@ TEST_CASE("Platform: a csp 2 handle is checked, and what the platform cannot run
         csp::lang::parse_distributed(read_text("tests/program/csp/distributed/gemm_one_tile_node1.dcsp"));
     const MeshProgramHandle h = vp.load_mesh(p, csp::distributed_inputs(p, 1));
     VirtualPlatform other(read_spec_file("tests/program/deploy/kpu_dmm_2x2.json"));
-    CHECK_THROWS_WITH(other.mesh_text(h), Catch::Matchers::ContainsSubstring("is not loaded"));
+    CHECK_THROWS_WITH(other.mesh_text(h), Catch::Matchers::ContainsSubstring("another platform's"));
     CHECK_THROWS_WITH(vp.run_mesh(h, ExecutionLevel::ResourceTransactional), Catch::Matchers::ContainsSubstring("#283"));
     // A program whose structure does not hold is refused at load.
     p.actions.front().channel = 999;
     CHECK_THROWS_AS(vp.load_mesh(p, csp::distributed_inputs(p, 1)), std::invalid_argument);
+}
+
+TEST_CASE("Platform: a csp 2 handle runs only on its platform, and a program must fit the deployment",
+          "[program][platform][mesh][m4]") {
+    // The local review of M4-2: two platforms each with a program both hand out index 0, and one's handle ran the
+    // other's program; and a 2x2 program ran at L-B and L-T1 against a 1x1 deck.
+    const csp::DistributedProgram p =
+        csp::lang::parse_distributed(read_text("tests/program/csp/distributed/gemm_one_tile_node1.dcsp"));
+    VirtualPlatform a(read_spec_file("tests/program/deploy/kpu_dmm_2x2.json"));
+    VirtualPlatform b(read_spec_file("tests/program/deploy/kpu_dmm_2x2.json"));
+    const MeshProgramHandle ha = a.load_mesh(p, csp::distributed_inputs(p, 1));
+    const MeshProgramHandle hb = b.load_mesh(p, csp::distributed_inputs(p, 2));
+    CHECK(ha.index() == hb.index());
+    CHECK_THROWS_WITH(b.run_mesh(ha, ExecutionLevel::Behavioral), Catch::Matchers::ContainsSubstring("another platform's"));
+    CHECK_NOTHROW(a.run_mesh(ha, ExecutionLevel::Behavioral));
+    VirtualPlatform one(read_spec_file("tests/program/deploy/kpu_dmm_1x1.json"));
+    CHECK_THROWS_WITH(one.load_mesh(p, csp::distributed_inputs(p, 1)),
+                      Catch::Matchers::ContainsSubstring("does not fit the deployment: D0"));
+    CHECK(one.mesh_program_count() == 0);
 }
