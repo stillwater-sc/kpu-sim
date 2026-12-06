@@ -55,9 +55,13 @@ class ServerTest(unittest.TestCase):
         (root / "dram.json").write_text('[{"ph": "X", "name": "ACTIVATE", "cat": "LPDDR5_BANK"}]')
         # kpu-run --dflow's bundles: version 6, a mesh program's version 7 (both the domain-flow viewer's), and
         # a version it does not read.
+        # The machine's is timed (L-CA, in picoseconds), so the occupancy viewer reads it too (M3d-1); L-B's is not.
         for name, v in (("lb.dflow", 6), ("machine.dflow", 7), ("future.dflow", 8)):
             (root / name).mkdir()
-            (root / name / "manifest.json").write_text(json.dumps({"format": "kpu-dflow", "version": v, "tables": {}}))
+            m = {"format": "kpu-dflow", "version": v, "tables": {}}
+            if name != "lb.dflow":
+                m["time"] = {"unit": "ps", "end_ps": 1000}
+            (root / name / "manifest.json").write_text(json.dumps(m))
         # A csp 2 run's directory with its L-T1 record, tflow/ (the one-format migration's M3b), and a bare .tflow.
         dmm = root / "2026-12-05-p1"
         (dmm / "tflow").mkdir(parents=True)
@@ -154,7 +158,9 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(runs["lb.dflow"]["artifacts"][0]["views"],
                          [{"viewer": "domainflow", "href": "/view/domainflow/index.html?bundle=/files/lb.dflow/"}])
         self.assertEqual(runs["machine.dflow"]["kind"], "dflow")   # a mesh program's (domain-flow step 2)
-        self.assertEqual([v["viewer"] for v in runs["machine.dflow"]["artifacts"][0]["views"]], ["domainflow"])
+        self.assertEqual([v["viewer"] for v in runs["machine.dflow"]["artifacts"][0]["views"]], ["domainflow", "occupancy"])
+        self.assertIn({"viewer": "occupancy", "href": "/view/occupancy/index.html?bundle=/files/machine.dflow/"},
+                      runs["machine.dflow"]["artifacts"][0]["views"])
         self.assertEqual((runs["future.dflow"]["kind"], runs["future.dflow"]["artifacts"][0]["views"]), ("dflow?", []))
         # A csp 2 run's tile-flow record opens in the tile-flow viewer, linked from the run (the lock-step rule, M3b),
         # and so does a bare .tflow bundle.

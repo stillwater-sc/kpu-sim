@@ -17,6 +17,12 @@
 // slot to node * 2^32 + slot (dflow-v7-level2.md §2.2). A result is a COMBINE (a vector command's) or a DRAIN (the array's). A DMA Load's
 // receive at its edge node is the DMA's; a Store's push to its engine is the engine's DMA.
 //
+// THE SLOTS (the one-format migration's M3d-1). An event's L3 and L2 addresses are its step's slots, node * 2^32 +
+// slot, as a MESH's are: a load's landing slot, a feed's source and landing, a drain's, a call's result slot (its
+// DRAIN or COMBINE). A store's DMA reads the slot its engine's push to it read from, and names the store's tile. A
+// stream's and a vector command's operands are several slots, so they keep none. The occupancy view rebuilds each
+// slot's holdings from them (placement is behavior, ADR 0004 §5).
+//
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 // ============================================================================
@@ -143,18 +149,53 @@ inline program::record::DflowMeshRecord machine_dflow(const program::csp::Distri
         r.events.push_back(e);
     };
 
+    // The L3 slot each Store's tile was pushed to its engine from: the push sends on the channel the Store receives
+    // from, so they pair by channel and tile, in executed order.
+    std::map<std::pair<std::size_t, std::string>, std::vector<dist::SlotRef>> store_from;
+    for (std::size_t ai : executed) {
+        const A& a = p.actions[ai];
+        if (a.kind == A::Kind::Push && !a.to && a.from)   // a push to a DMA engine
+            store_from[{a.channel, a.tile.to_string()}].push_back(*a.from);
+    }
+    std::map<std::pair<std::size_t, std::string>, std::size_t> store_next;
+    const auto addr = [](const dist::SlotRef& s) { return (std::uint64_t(s.node) << 32) + s.slot; };
+    // The event just written, placed by its step's slots: `src` and `dst` when its layers are the slots' pools.
+    const auto place = [&](std::uint64_t step) {
+        R::Event& e = r.events.back();
+        if (step == R::kNone64) return;
+        const A& a = p.actions.at(executed.at(step));
+        const auto put = [&](std::uint8_t lay, std::uint64_t& at, const std::optional<dist::SlotRef>& s) {
+            if (!s || at != R::kNone64) return;
+            if ((s->pool == dist::SlotRef::Pool::L3 && lay == layer("l3")) || (s->pool == dist::SlotRef::Pool::L2 && lay == layer("l2")))
+                at = addr(*s);
+        };
+        put(e.src, e.src_addr, a.from);
+        put(e.dst, e.dst_addr, a.to);
+        if (a.kind == A::Kind::Store) {
+            if (e.tile == R::kNone32) e.tile = tile(a.tile);
+            const auto k = std::make_pair(a.channel, a.tile.to_string());
+            const auto f = store_from.find(k);
+            std::size_t& i = store_next[k];
+            if (f != store_from.end() && i < f->second.size()) put(e.src, e.src_addr, f->second[i++]);
+        }
+    };
+
     const std::vector<MachineTransaction> tx = machine_transactions(m, plan.program);
     const std::vector<Picoseconds> hop_end = mesh_hop_ends(tx);
     for (std::size_t ti = 0; ti < tx.size(); ++ti) {
         const MachineTransaction& t = tx[ti];
         if (t.kind == "DMA_LOAD") {
-            event("DMA", t, join([&](const A& a, const dist::ProcessId& id) {
-                      return a.kind == A::Kind::Load && engine_of(id) == *t.engine && key_of(a.tile) == *t.tile;
-                  }), "dram", "l3", 0, t.to);
+            const std::uint64_t s = join([&](const A& a, const dist::ProcessId& id) {
+                return a.kind == A::Kind::Load && engine_of(id) == *t.engine && key_of(a.tile) == *t.tile;
+            });
+            event("DMA", t, s, "dram", "l3", 0, t.to);
+            place(s);
         } else if (t.kind == "DMA_STORE") {
-            event("DMA", t, join([&](const A& a, const dist::ProcessId& id) {
-                      return a.kind == A::Kind::Store && engine_of(id) == *t.engine;
-                  }), "l3", "dram", 0, t.to);
+            const std::uint64_t s = join([&](const A& a, const dist::ProcessId& id) {
+                return a.kind == A::Kind::Store && engine_of(id) == *t.engine;
+            });
+            event("DMA", t, s, "l3", "dram", 0, t.to);
+            place(s);
         } else if (t.kind == "MESH_PUSH") {
             const std::uint64_t s = join([&](const A& a, const dist::ProcessId& id) {
                 return a.kind == A::Kind::Push && a.to && a.to->node == *t.to_node && id.node == *t.node &&
@@ -165,18 +206,23 @@ inline program::record::DflowMeshRecord machine_dflow(const program::csp::Distri
             r.events.back().dst_addr = (std::uint64_t(*t.to_node) << 32) + *t.to_slot;
         } else if (t.kind == "BLOCK_MOVE" || t.kind == "WRITEBACK") {
             const bool wb = t.kind == "WRITEBACK";
-            event("BLOCK_MOVE", t, join([&](const A& a, const dist::ProcessId& id) {
-                      // A feed by its own mover (#680): two feeds of one tile can run in either order.
-                      return a.kind == (wb ? A::Kind::Drain : A::Kind::Feed) && id.node == *t.node && key_of(a.tile) == *t.tile &&
-                             (wb || feed_port(id.role) == *t.mover);
-                  }), wb ? "l2" : "l3", wb ? "l3" : "l2", 1, t.to);
+            const std::uint64_t s = join([&](const A& a, const dist::ProcessId& id) {
+                // A feed by its own mover (#680): two feeds of one tile can run in either order.
+                return a.kind == (wb ? A::Kind::Drain : A::Kind::Feed) && id.node == *t.node && key_of(a.tile) == *t.tile &&
+                       (wb || feed_port(id.role) == *t.mover);
+            });
+            event("BLOCK_MOVE", t, s, wb ? "l2" : "l3", wb ? "l3" : "l2", 1, t.to);
+            place(s);
         } else if (t.kind == "STREAM" || t.kind == "VECTOR" || t.kind == "RESULT") {
             const auto& calls = calls_at[*t.node];
             const std::uint64_t s = *t.command < calls.size() ? b.step_of(calls[*t.command]) : R::kNone64;
             const bool vector = plan.program.nodes.at(*t.node).commands.at(*t.command).vector.has_value();
             if (t.kind == "STREAM") event("STREAM", t, s, "l2", "l1", 2, t.to);
             else if (t.kind == "VECTOR") event("VECTOR", t, s, "l2", "vec", 2, t.to);
-            else event(vector ? "COMBINE" : "DRAIN", t, s, vector ? "vec" : "acc", "l2", 3, t.to);
+            else {
+                event(vector ? "COMBINE" : "DRAIN", t, s, vector ? "vec" : "acc", "l2", 3, t.to);
+                place(s);   // the call's result slot
+            }
         }
         // DMA_FILL has no program action on a mesh; MESH_RECV is its push's MESH (or its Load's DMA);
         // STORE_PUSH is its engine's DMA.

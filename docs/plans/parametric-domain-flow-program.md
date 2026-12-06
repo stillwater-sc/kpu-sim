@@ -588,7 +588,7 @@ No view goes dark between PRs:
 | Domain-flow | `.dflow` v7 | already written (L-B and L-CA, `--run-dir`). The mesh test moves off the old v6 reference (M3d) |
 | Memory-side, DRAM timing, bank, swimlanes, block | `.mflow` | written by the mesh machine run (M3c) |
 | Machine, floorplan | the run API, `structure.json` | already written |
-| Occupancy | to be checked in M3d | ported or rewired in M3d |
+| Occupancy | `.dflow` v7 (a run's `dflow/`) | ported in M3d-1, linked from the run directory |
 
 **The user's other decisions (2026-12-04):**
 - **The L0 trace is ported:** `csp 2`'s L-B records it, and `TileProgramReference` replays it, so L-B stays the
@@ -681,7 +681,23 @@ No view goes dark between PRs:
      debugger, DRAM timing, bank, swimlanes, block). `check_run_dir.py` requires `counters.json` for a `dmm` run
      and takes the engine records as optional bundles. Each 2x2 matmul engine's record is checked by
      `mflow_check.py` in ctest.
-4. **M3d, `kpu-run` routes a flat program through the translator** onto the one `csp 2` path:
+4. **M3d, `kpu-run` routes a flat program through the translator** onto the one `csp 2` path. **Decided
+   2026-12-05:**
+   - **A flat program needs a mesh deck.** `kpu-run` refuses a plain deck for a flat program and names the 1x1 mesh
+     deck to use. A 1x1 mesh deck sized like `kpu_s1` is added, so the moved tests keep their machine.
+   - **The occupancy viewer is ported to `.dflow` v7 first,** in its own PR (M3d-1), so no view goes dark.
+   - **`--timeline` and `--bubbles` are refused with their reason** and filed for v0.11.0 (#791, #792).
+     `--tile-commands` is refused per D4 (#397).
+
+   **M3d-1 (done): the occupancy viewer reads `.dflow` v7.**
+   - **The record:** each L-CA event carries its step's slots (`machine_dflow`). A load's landing slot, a feed's
+     source and landing, a drain's, and a call's result slot are each written as node * 2^32 + slot. A store's DMA
+     names its tile and the slot its push to the engine read. Before, only `MESH` events had addresses.
+   - **The viewer:** lanes on the run's blocks, picoseconds, and each node's L3 and L2 slots on their own lanes.
+     With no credits in v7, a holding ends at its tile's last read out of the slot or at the slot's next landing.
+     The debug server links a timed `.dflow` (a run's `dflow/`) to the viewer, and not L-B's untimed one.
+
+   **M3d-2: the routing,** onto:
    - L-B, L-T1 and L-CA;
    - `--emit-l0*` and `--inputs`;
    - the run directory's records, with every view linked.

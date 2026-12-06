@@ -421,3 +421,54 @@ TEST_CASE("Machine run: a run cut at its limit records no wait past its makespan
     }
     CHECK(waits > 0);
 }
+
+TEST_CASE("Machine dflow: each event carries its step's slots, and a store its tile (M3d-1)", "[cycle][dmm][dflow7]") {
+    // The occupancy view rebuilds each slot's holdings from the events' addresses; only MESH carried any, and a
+    // store's DMA named no tile.
+    const std::string which = GENERATE(std::string("add"), std::string("gemm"), std::string("gather"));
+    CAPTURE(which);
+    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_2x2.json");
+    const pf::DeviceSpecification& d = s.device(0);
+    const dist::DistributedProgram p = which == "add"    ? dist::gen::generate_distributed_add({32, 32, 16}, d)
+                                       : which == "gemm" ? dist::gen::generate_distributed_gemm({64, 64, 64, 16}, d)
+                                                         : dist::gen::generate_distributed_gather({32, 16, 64, 32, 16}, d);
+    dist::DistributedBehavioral lb;
+    lb.run(p, dist::distributed_inputs(p, 1));
+    const MachineRun mr = run_machine(p, s, 0, dist::distributed_inputs(p, 1));
+    REQUIRE(mr.run.ok);
+    const rec::DflowMeshRecord& r = mr.records.dflow;
+    const auto& kinds = rec::dflow7_event_kinds();
+    const auto& layers = rec::dflow7_layers();
+    const auto at = [](const dist::SlotRef& x) { return (std::uint64_t(x.node) << 32) + x.slot; };
+    std::map<std::size_t, std::vector<dist::SlotRef>> pushed;   // a push to an engine's source, by channel
+    for (std::size_t ai : lb.executed())
+        if (p.actions[ai].kind == dist::MeshAction::Kind::Push && !p.actions[ai].to) pushed[p.actions[ai].channel].push_back(*p.actions[ai].from);
+    std::size_t stores = 0, placed = 0;
+    for (const auto& e : r.events) {
+        if (e.action == rec::DflowMeshRecord::kNone64) continue;
+        const dist::MeshAction& a = p.actions.at(lb.executed().at(e.action));
+        const std::string k = kinds.at(e.kind), src = e.src < layers.size() ? layers[e.src] : "-",
+                          dst = e.dst < layers.size() ? layers[e.dst] : "-";
+        CAPTURE(k, src, dst, a.line);
+        if (k == "DMA" && a.kind == dist::MeshAction::Kind::Load) {
+            CHECK(e.dst_addr == at(*a.to));
+            ++placed;
+        } else if (k == "DMA" && a.kind == dist::MeshAction::Kind::Store) {
+            ++stores;
+            CHECK(e.tile != rec::DflowMeshRecord::kNone32);
+            REQUIRE(r.tiles.at(e.tile).operand < r.operands.size());
+            CHECK(r.operands[r.tiles[e.tile].operand].name == a.tile.operand);
+            const auto& from = pushed.at(a.channel);
+            CHECK(std::any_of(from.begin(), from.end(), [&](const dist::SlotRef& x) { return at(x) == e.src_addr; }));
+        } else if (k == "BLOCK_MOVE") {
+            CHECK(e.src_addr == at(*a.from));
+            CHECK(e.dst_addr == at(*a.to));
+            ++placed;
+        } else if ((k == "DRAIN" || k == "COMBINE") && a.to) {
+            CHECK(e.dst_addr == at(*a.to));
+            ++placed;
+        }
+    }
+    CHECK(stores > 0);
+    CHECK(placed > 0);
+}

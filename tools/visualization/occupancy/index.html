@@ -7,7 +7,8 @@
 <!--
   tools/visualization/occupancy/index.html -- the resource-occupancy viewer (#390, MVP).
 
-  A timed .dflow record (version 6; kpu-run --dflow-lt1 / --dflow-lca, or the RTL's) on one clock
+  A timed .dflow record (version 6: kpu-run --dflow-lt1 / --dflow-lca, or the RTL's; version 7: a csp 2 run's dflow/,
+  which the debug server opens as index.html?bundle=<its url>) on one clock
   axis: a lane per process instance (each DMA engine, BlockMover, Streamer and compute tile) holding
   its transactions, and a lane per L3 and L2 slot holding the tiles in it, from the transaction that
   fills it to the credit that frees it. Select a tile to light its whole life across every lane;
@@ -78,10 +79,14 @@ canvas { display: block; width: 100%; touch-action: none; cursor: grab; }
 <script id="occ-core">
 "use strict";
 globalThis.OccCore = (() => {
-  const LAYERS = ["dram", "l3", "l2", "acc", "l1"];
-  const KINDS = ["DMA", "BLOCK_MOVE", "STREAM", "COMPUTE", "DRAIN", "CREDIT", "TOKEN", "BM_ROW", "STR_ROW", "DRAIN_ROW"];
-  const TX = new Set([0, 1, 2, 3, 4]);
-  const ROWS = new Set([7, 8, 9]);
+  const LAYERS = ["dram", "l3", "l2", "acc", "l1", "vec"];
+  const KINDS = ["DMA", "BLOCK_MOVE", "STREAM", "COMPUTE", "DRAIN", "CREDIT", "TOKEN", "BM_ROW", "STR_ROW", "DRAIN_ROW",
+                 "MESH", "VECTOR", "COMBINE", "DMA_ROW", "INDEX"];
+  // Transactions: a bar on a process lane. Version 7 adds a push between nodes (MESH), the vector unit's and the
+  // Combiner's work.
+  const TX = new Set([0, 1, 2, 3, 4, 10, 11, 12]);
+  const ROWS = new Set([7, 8, 9, 13]);
+  const NODE = 4294967296;   // version 7's slot address: node * 2^32 + slot
   const L3 = 1, L2 = 2, DRAM = 0;
   const NONE8 = 255, NONE32 = 0xFFFFFFFF;
   const TYPED = { u8: Uint8Array, u16: Uint16Array, u32: Uint32Array, u64: BigUint64Array, i64: BigInt64Array, f32: Float32Array, f64: Float64Array };
@@ -118,13 +123,17 @@ globalThis.OccCore = (() => {
     return "rows";
   }
 
-  // files: { "manifest.json": text, "<table>.bin": ArrayBuffer }. A timed version-6 record.
+  // files: { "manifest.json": text, "<table>.bin": ArrayBuffer }. A timed version-6 record, or a mesh program's
+  // version-7 record (a csp 2 run's dflow/: its events on the run's blocks, timed in picoseconds; the one-format
+  // migration's M3d-1).
   function parse(files) {
     const m = JSON.parse(files["manifest.json"]);
     if (m.format !== "kpu-dflow") throw new Error("not a .dflow bundle");
-    if (m.version !== 6) throw new Error(`a version-${m.version} record: occupancy needs version 6's events`);
+    if (m.version !== 6 && m.version !== 7)
+      throw new Error(`a version-${m.version} record: occupancy reads version 6's and version 7's events`);
     if (!m.time) throw new Error(`a ${m.level} record has no time: occupancy needs a timed level (L-T1, L-CA, RTL)`);
-    const R = { m, level: m.level, producer: m.producer, cycles: m.time.cycles };
+    if (m.version === 7) return parse7(files, m);
+    const R = { m, level: m.level, producer: m.producer, cycles: m.time.cycles, unit: "cycles" };
     const E = table(files, m, "events");
     if (!E.cycle) throw new Error("the events have no cycle column");
     R.E = E;
@@ -190,6 +199,86 @@ globalThis.OccCore = (() => {
     return R;
   }
 
+  // Version 7: lanes are the run's blocks (manifest lanes), times are picoseconds, and a slot's address is
+  // node * 2^32 + slot, so each node's L3 and L2 slots have their own lanes. The record has no credits: a holding
+  // opens when a transaction lands its tile in the slot and closes at the end of the last transaction that reads it
+  // out of that slot before the next landing there (its credit returns then); a tile nothing reads out again is
+  // held until the next landing there, or to the record's end.
+  function parse7(files, m) {
+    if (m.time.unit !== "ps" || !Number.isFinite(m.time.end_ps))
+      throw new Error("a version-7 record's time is in picoseconds, with its end (time.end_ps)");
+    const R = { m, level: m.level, producer: m.producer, cycles: m.time.end_ps, unit: "ps" };
+    const E = table(files, m, "events");
+    if (!E.cycle || !E.end) throw new Error("the events have no cycle or end column");
+    R.E = E;
+    R.n = E.rows;
+    const T = table(files, m, "tiles"), S = table(files, m, "steps");
+    const ops = (m.operands || []).map(o => o.name);
+    R.tileName = t => (t >= 0 && t < T.rows && t !== NONE32) ? `${ops[T.operand[t]] ?? "?"}[${T.ti[t]},${T.tj[t]}]` : "-";
+    R.tiles = T.rows;
+    // An event's position is its step (the action, in L-B's executed order) and that action's source line.
+    R.where = a => (a >= 0 && a < S.rows) ? { line: S.line[a], loops: [["step", a]] } : { line: null, loops: [] };
+    R.whereOf = e => R.where(E.action[e]);
+    R.procs = m.processes || [];
+    const blocks = (m.lanes || []).map(l => (l && typeof l.block === "string") ? l.block : "?");
+    const order = { dma: 0, bm: 1, str: 2, cf: 3 };
+    const lanes = new Map();
+    for (let e = 0; e < R.n; e++) {
+      if (!TX.has(E.kind[e])) continue;
+      const k = blocks[E.lane[e]] ?? `lane ${E.lane[e]}`;
+      if (!lanes.has(k)) lanes.set(k, { name: k, kind: "process", proc: R.procs[E.process[e]] ?? "?", items: [] });
+      lanes.get(k).items.push(e);
+    }
+    const procLanes = [...lanes.values()].sort((a, b) => (order[a.proc] ?? 9) - (order[b.proc] ?? 9) || a.name.localeCompare(b.name, "en", { numeric: true }));
+    const slotted = l => l === L3 || l === L2;
+    const lands = new Map(), reads = new Map();   // "layer/addr" -> events, by start
+    for (let e = 0; e < R.n; e++) {
+      if (!TX.has(E.kind[e])) continue;
+      if (slotted(E.dst[e]) && E.dst_addr[e] >= 0) {
+        const k = `${E.dst[e]}/${E.dst_addr[e]}`;
+        if (!lands.has(k)) lands.set(k, []);
+        lands.get(k).push(e);
+      }
+      if (slotted(E.src[e]) && E.src_addr[e] >= 0) {
+        const k = `${E.src[e]}/${E.src_addr[e]}`;
+        if (!reads.has(k)) reads.set(k, []);
+        reads.get(k).push(e);
+      }
+    }
+    const holds = [];
+    for (const [k, ls] of lands) {
+      ls.sort((a, b) => E.end[a] - E.end[b] || a - b);
+      const rs = (reads.get(k) || []).slice().sort((a, b) => E.cycle[a] - E.cycle[b] || a - b);
+      for (let i = 0; i < ls.length; i++) {
+        const e = ls[i], from = E.end[e], next = i + 1 < ls.length ? E.end[ls[i + 1]] : Infinity;
+        let to = -1, last = -1;
+        for (const r of rs)
+          if (E.tile[r] === E.tile[e] && E.cycle[r] >= from && E.cycle[r] < next && E.end[r] >= to) { to = E.end[r]; last = r; }
+        const addr = E.dst_addr[e];
+        // A read's event runs past its read of the slot (a feed's lasts until its write into L2 ends), and the slot's
+        // next landing proves its credit had returned: a holding ends no later than that landing. Nothing reads it out
+        // again: held until then, or to the end.
+        holds.push({ layer: E.dst[e], node: Math.floor(addr / NODE), slot: addr % NODE, tile: E.tile[e], from,
+                     to: Math.min(last >= 0 ? to : Infinity, next, R.cycles), ev: e, credit: -1, read: last });
+      }
+    }
+    const slotLanes = new Map();
+    for (const h of holds) {
+      const name = `${LAYERS[h.layer]}[${h.node}] slot ${h.slot}`;
+      if (!slotLanes.has(name)) slotLanes.set(name, { name, kind: LAYERS[h.layer], node: h.node, slot: h.slot, layer: h.layer, items: [] });
+      slotLanes.get(name).items.push(h);
+    }
+    const slots = [...slotLanes.values()].sort((a, b) => a.layer - b.layer || a.node - b.node || a.slot - b.slot);
+    R.lanes = [...procLanes, ...slots];
+    R.holds = holds;
+    R.geometry = { l3: { modelled: true, slots: true }, l2: { modelled: true, slots: true } };
+    R.notes = ["Version 7 records no credits: a slot's holding ends when the last transaction that reads its tile out " +
+               "of the slot ends, or the slot's next landing, whichever is first (a feed's event runs on past its read, into " +
+               "L2). A tile nothing reads out again (a call's operands: a stream names no one slot) is held until the slot's " +
+               "next landing, or to the end."];
+    return R;
+  }
+
   // An event's identity key (§5.3), spelled the same in any record: kind, process, tile by name,
   // layers by name, addresses (but not a layer in `drop`), the position's line and loop indices,
   // row, beat. As dflow_diff.py builds it.
@@ -197,7 +286,7 @@ globalThis.OccCore = (() => {
     const E = R.E;
     const ln = l => l < LAYERS.length ? LAYERS[l] : null;
     const addr = (l, a) => (a < 0 || drop.has(ln(l))) ? "" : String(a);
-    const w = R.where(E.where[e]);
+    const w = R.whereOf ? R.whereOf(e) : R.where(E.where[e]);
     return [KINDS[E.kind[e]], E.process[e] === NONE8 ? "" : (R.procs[E.process[e]] ?? ""), R.tileName(E.tile[e]),
             ln(E.src[e]), addr(E.src[e], E.src_addr[e]), ln(E.dst[e]), addr(E.dst[e], E.dst_addr[e]),
             w.line ?? "", w.loops.map(x => x.join("=")).join(" "),
@@ -208,6 +297,9 @@ globalThis.OccCore = (() => {
   // are joined without their addresses. The first divergence: the earliest of A's matched events
   // whose start or duration differs.
   function join(A, B) {
+    if (A.m.version !== B.m.version)
+      throw new Error(`a version-${A.m.version} record and a version-${B.m.version} one name their events differently, ` +
+                      "so they cannot be joined");
     // L2's and the accumulator's addresses are placement, not identity (§5.3; #401), as in dflow_diff.py.
     const drop = new Set(["l2", "acc", ...LAYERS.filter(l => form(A.geometry, l) !== form(B.geometry, l))]);
     // Distinct in its own record, a key can coincide with another once addresses are dropped: an
@@ -278,14 +370,15 @@ globalThis.OccCore = (() => {
   }
   function header() {
     const R = A;
-    $("meta").textContent = `${R.level} · ${R.producer} · program ${R.m.program.name} · ${R.cycles.toLocaleString("en")} cycles to result · ` +
-      `${R.n.toLocaleString("en")} events · ${R.lanes.length} lanes` + (B ? `   |   B: ${B.level}, ${B.cycles.toLocaleString("en")} cycles` : "");
+    $("meta").textContent = `${R.level} · ${R.producer} · program ${R.m.program.name} · ${R.cycles.toLocaleString("en")} ${R.unit} to result · ` +
+      `${R.n.toLocaleString("en")} events · ${R.lanes.length} lanes` + (B ? `   |   B: ${B.level}, ${B.cycles.toLocaleString("en")} ${B.unit}` : "");
     const s = $("tile");
     s.replaceChildren(new Option("none", "-1"));
     for (let t = 0; t < R.tiles; t++) s.append(new Option(R.tileName(t), String(t)));
     s.value = String(sel);
     const nm = (R.m.not_modelled || []).map(x => "· " + x);
-    $("notes").textContent = nm.length ? "Not modelled by this record:\n" + nm.join("\n") : "";
+    $("notes").textContent = (nm.length ? "Not modelled by this record:\n" + nm.join("\n") : "") +
+      (R.notes ? (nm.length ? "\n" : "") + R.notes.join("\n") : "");
   }
   function fit() { if (A) view = { t0: 0, t1: Math.max(1, A.cycles) }; draw(); }
   const X = t => GUTTER + (t - view.t0) / (view.t1 - view.t0) * (cv.clientWidth - GUTTER - 8);
@@ -358,8 +451,9 @@ globalThis.OccCore = (() => {
   function inspectHold(hd) {
     {
       sel = hd.tile;
-      $("inspector").textContent = `${C.LAYERS[hd.layer]} slot ${hd.slot}: ${A.tileName(hd.tile)}, held [${hd.from}, ${hd.to})` +
-        (hd.credit < 0 ? ", to the record's end" : `, freed by event ${hd.credit}`);
+      const where = hd.node === undefined ? `${C.LAYERS[hd.layer]} slot ${hd.slot}` : `${C.LAYERS[hd.layer]}[${hd.node}] slot ${hd.slot}`;
+      $("inspector").textContent = `${where}: ${A.tileName(hd.tile)}, held [${hd.from}, ${hd.to}) ${A.unit}` +
+        (hd.credit >= 0 ? `, freed by event ${hd.credit}` : hd.read >= 0 ? `, last read by event ${hd.read}` : ", to the record's end");
     }
     $("tile").value = String(sel);
     draw();
@@ -367,11 +461,11 @@ globalThis.OccCore = (() => {
   function inspectEvent(e) {
     const E = A.E;
     {
-      const w = A.where(E.where[e]);
+      const w = A.whereOf ? A.whereOf(e) : A.where(E.where[e]);
       sel = E.tile[e];
       let s = `event ${e}: ${C.KINDS[E.kind[e]]} ${A.tileName(E.tile[e])} ${C.LAYERS[E.src[e]]}` +
         (E.src_addr[e] >= 0 ? `@${E.src_addr[e]}` : "") + ` -> ${C.LAYERS[E.dst[e]]}` + (E.dst_addr[e] >= 0 ? `@${E.dst_addr[e]}` : "") +
-        `  [${E.cycle[e]}, ${E.end[e]})  ${A.procs[E.process[e]] ?? "-"}[${E.lane[e]}]  action ${E.action[e]}` +
+        `  [${E.cycle[e]}, ${E.end[e]}) ${A.unit}  ${A.m.version === 7 ? (A.m.lanes?.[E.lane[e]]?.block ?? "-") : `${A.procs[E.process[e]] ?? "-"}[${E.lane[e]}]`}  action ${E.action[e]}` +
         (w.line !== null ? `  line ${w.line}` : "") + (w.loops.length ? "  " + w.loops.map(x => x.join("=")).join(" ") : "");
       if (J) {
         const b = J.match[e];
@@ -441,16 +535,42 @@ globalThis.OccCore = (() => {
     if ((which === "a" && g !== gen.a) || (which === "b" && (g !== gen.b || ga !== gen.a))) return;   // stale
     load(files, which);
   }
+  // A record the debug server names (?bundle=<url of the bundle's directory>, a csp 2 run's dflow/), from this page's
+  // own server only: its manifest, then every table file the manifest names (M3d-1). A pick made while it loads wins.
+  async function openServed(v) {
+    const g = (gen.b++, ++gen.a);
+    let base;
+    try { base = new URL(v.endsWith("/") ? v : v + "/", location.href); } catch (e) { fail("Not a URL: " + v); return; }
+    if (base.origin !== location.origin) { fail("Not reading " + base.origin + ": ?bundle= names a bundle on this page's server"); return; }
+    try {
+      const get = async (name, how) => {
+        const r = await fetch(new URL(name, base).href, { cache: "no-store" });
+        if (!r.ok) throw new Error(name + ": HTTP " + r.status);
+        return how === "text" ? r.text() : r.arrayBuffer();
+      };
+      const files = { "manifest.json": await get("manifest.json", "text") };
+      const names = new Set();
+      for (const t of Object.values(JSON.parse(files["manifest.json"]).tables || {}))
+        if (t && typeof t.file === "string" && /^[\w.-]+\.bin$/.test(t.file)) names.add(t.file);   // a file of the bundle, never a path
+      for (const n of names) files[n] = await get(n);
+      if (g !== gen.a) return;   // a folder was picked meanwhile
+      load(files, "a");
+    } catch (e) {
+      if (g !== gen.a) return;
+      fail("Cannot read the bundle at " + base.pathname + ": " + e.message);
+    }
+  }
   $("pick").onchange = ev => pick(ev, "a");
   $("pickb").onchange = ev => pick(ev, "b");
   // Bundles pack.py embedded: A, and optionally B.
   const b64 = s => { const bin = atob(s), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u.buffer; };
   const unpack = E => { const files = { "manifest.json": E.manifest }; for (const [n, d] of Object.entries(E.bins)) files[n] = b64(d); return files; };
+  const served = new URLSearchParams(location.search).get("bundle");
   if (window.OCC_EMBED) {
     $("loader").hidden = true;
     load(unpack(window.OCC_EMBED.a), "a");
     if (window.OCC_EMBED.b) load(unpack(window.OCC_EMBED.b), "b");
-  }
+  } else if (served) openServed(served);
 })();
 </script>
 </body>

@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""
+Self-test of the resource-occupancy viewer on a mesh program's record (.dflow version 7: a csp 2 run's
+dflow/; the one-format migration's M3d-1). Its data layer runs in Node on the record, against this
+script's own reading of the same files.
+
+Usage: python3 test_viewer_v7.py <run dir's dflow/> [<a version-6 timed .dflow>]
+
+The version-6 record, when given, is only the other side of a join the page must refuse.
+
+SPDX-License-Identifier: MIT
+Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
+"""
+
+import json
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+NODE = shutil.which("node")
+V7 = V6 = None
+NODE_SLOT = 1 << 32
+TX = {0, 1, 2, 3, 4, 10, 11, 12}          # the transactions: DMA ... DRAIN, MESH, VECTOR, COMBINE
+L3, L2 = 1, 2
+
+HARNESS = r"""
+const fs = require("fs"), path = require("path");
+eval(fs.readFileSync(process.argv[2], "utf8"));
+const C = globalThis.OccCore;
+function files(dir) {
+  const m = JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8")), out = { "manifest.json": fs.readFileSync(path.join(dir, "manifest.json"), "utf8") };
+  for (const t of Object.values(m.tables)) { const b = fs.readFileSync(path.join(dir, t.file)); out[t.file] = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); }
+  return out;
+}
+const out = {};
+const r = C.parse(files(process.argv[3]));
+out.n = r.n; out.cycles = r.cycles; out.unit = r.unit; out.level = r.level;
+out.process_lanes = r.lanes.filter(l => l.kind === "process").map(l => [l.name, l.proc, l.items]);
+out.slot_lanes = r.lanes.filter(l => l.kind !== "process").map(l => [l.name, l.items.map(h => [h.tile, h.from, h.to, h.ev, h.read])]);
+out.notes = r.notes || [];
+const J = C.join(r, r);
+out.self = { matched: J.matched, onlyA: J.onlyA, onlyB: J.onlyB, first: J.first };
+out.mixed = undefined;
+if (process.argv[4]) try { C.join(r, C.parse(files(process.argv[4]))); out.mixed = null; } catch (e) { out.mixed = String(e.message); }
+const bad = files(process.argv[3]), m = JSON.parse(bad["manifest.json"]);
+m.version = 8; bad["manifest.json"] = JSON.stringify(m);
+try { C.parse(bad); out.v8 = null; } catch (e) { out.v8 = String(e.message); }
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+def core_script():
+    page = (HERE / "index.html").read_text(encoding="utf-8")
+    m = re.search(r'<script id="occ-core">(.*?)</script>', page, re.S)
+    assert m, "index.html has no occ-core script"
+    return m.group(1)
+
+
+def read_events(d):
+    """The record's events, read here (not by the page): {column: [values]}, and the manifest."""
+    m = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
+    t = m["tables"]["events"]
+    buf = (d / t["file"]).read_bytes()
+    fmt = {"u64": "Q", "u32": "I", "u8": "B"}
+    cols = {}
+    for c in t["columns"]:
+        f = fmt[c["dtype"]]
+        cols[c["name"]] = list(struct.unpack_from(f"<{t['rows']}{f}", buf, c["offset"]))
+    return m, cols, t["rows"]
+
+
+class ViewerV7(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp())
+        cls.out = None
+        if NODE:
+            core = cls.tmp / "core.js"
+            core.write_text(core_script(), encoding="utf-8")
+            h = cls.tmp / "h.js"
+            h.write_text(HARNESS, encoding="utf-8")
+            p = subprocess.run([NODE, str(h), str(core), str(V7), *([str(V6)] if V6 else [])], capture_output=True, text=True)
+            if p.returncode:
+                raise AssertionError(f"node: {p.stderr[-2000:]}")
+            cls.out = json.loads(p.stdout)
+        cls.m, cls.E, cls.n = read_events(V7)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def setUp(self):
+        if not NODE:
+            self.skipTest("Node.js is not on PATH")
+
+    def test_it_reads_the_record_on_its_clock(self):
+        self.assertEqual(self.m["version"], 7)
+        self.assertEqual((self.out["n"], self.out["cycles"], self.out["unit"], self.out["level"]),
+                         (self.n, self.m["time"]["end_ps"], "ps", self.m["level"]))
+
+    def test_every_transaction_sits_on_its_blocks_lane(self):
+        blocks = [l["block"] for l in self.m["lanes"]]
+        want = {}
+        for e in range(self.n):
+            if self.E["kind"][e] in TX:
+                want.setdefault(blocks[self.E["lane"][e]], []).append(e)
+        got = {name: items for name, _, items in self.out["process_lanes"]}
+        self.assertEqual(got, want)
+        for name, proc, _ in self.out["process_lanes"]:
+            self.assertIn(proc, self.m["processes"], name)
+
+    def test_each_node_has_its_own_slot_lanes(self):
+        names = [n for n, _ in self.out["slot_lanes"]]
+        nodes = {int(re.match(r"l[23]\[(\d+)\] slot \d+$", n).group(1)) for n in names}
+        self.assertGreater(len(nodes), 1, names)   # the 2x2 run uses more than one node's slots
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_holdings_open_at_a_landing_and_close_at_its_tiles_last_read(self):
+        E = self.E
+        none = (1 << 64) - 1
+        lands, reads = {}, {}
+        for e in range(self.n):
+            if E["kind"][e] not in TX:
+                continue
+            if E["dst"][e] in (L3, L2) and E["dst_addr"][e] != none:
+                lands.setdefault((E["dst"][e], E["dst_addr"][e]), []).append(e)
+            if E["src"][e] in (L3, L2) and E["src_addr"][e] != none:
+                reads.setdefault((E["src"][e], E["src_addr"][e]), []).append(e)
+        want = {}
+        for (layer, addr), ls in lands.items():
+            ls.sort(key=lambda e: (E["end"][e], e))
+            name = f"{'l3' if layer == L3 else 'l2'}[{addr // NODE_SLOT}] slot {addr % NODE_SLOT}"
+            for i, e in enumerate(ls):
+                frm, nxt = E["end"][e], E["end"][ls[i + 1]] if i + 1 < len(ls) else float("inf")
+                rs = [r for r in reads.get((layer, addr), []) if E["tile"][r] == E["tile"][e] and frm <= E["cycle"][r] < nxt]
+                end = self.m["time"]["end_ps"]
+                to = min(max((E["end"][r] for r in rs), default=float("inf")), nxt, end)
+                want.setdefault(name, []).append((E["tile"][e], frm, to, e))
+        got = {name: sorted((t, f, to, ev) for t, f, to, ev, _ in items) for name, items in self.out["slot_lanes"]}
+        self.assertEqual(got, {k: sorted(v) for k, v in want.items()})
+
+    def test_a_slot_holds_one_tile_at_a_time(self):
+        for name, items in self.out["slot_lanes"]:
+            iv = sorted((f, to) for _, f, to, _, _ in items)
+            for (f0, t0), (f1, _) in zip(iv, iv[1:]):
+                self.assertLessEqual(t0, f1, f"{name}: [{f0}, {t0}) overlaps the next holding from {f1}")
+            for f, to in iv:
+                self.assertLessEqual(f, to, name)
+                self.assertLessEqual(to, self.m["time"]["end_ps"], name)
+
+    def test_the_page_says_how_it_ends_a_holding(self):
+        self.assertTrue(any("no credits" in s for s in self.out["notes"]), self.out["notes"])
+
+    def test_a_record_joins_itself_and_not_a_version_6_one(self):
+        s = self.out["self"]
+        self.assertEqual((s["matched"], s["onlyA"], s["onlyB"], s["first"]), (self.n, 0, 0, -1))
+        if not V6:
+            self.skipTest("no version-6 record given")
+        self.assertIsNotNone(self.out["mixed"])
+        self.assertIn("cannot be joined", self.out["mixed"])
+
+    def test_another_version_is_refused(self):
+        self.assertIsNotNone(self.out["v8"])
+        self.assertIn("version-8", self.out["v8"])
+
+    def test_a_served_record_loads_and_a_pick_made_meanwhile_wins(self):
+        # The debug server opens it as index.html?bundle=<url> (M3d-1). A folder picked while the served record
+        # loads is the one shown, and a superseded load's failure is not reported.
+        page = (HERE / "index.html").read_text(encoding="utf-8")
+        fn = re.search(r"  async function openServed\(v\) \{.*?\n  \}\n", page, re.S)
+        self.assertIsNotNone(fn)
+        js = self.tmp / "served.js"
+        js.write_text("""
+const gen = { a: 0, b: 0 }; const loaded = []; let failed = "";
+const fail = m => { failed = m; };
+const load = (files, which) => loaded.push([Object.keys(files).sort(), which]);
+const location = { href: "http://h/view/occupancy/index.html", origin: "http://h" };
+const manifest = JSON.stringify({ tables: { events: { file: "events.bin" }, odd: { file: "../x.bin" } } });
+let release; const gate = new Promise(r => { release = r; });
+let mode = "ok";
+async function fetch(url) {
+  await gate;
+  if (mode === "fail") return { ok: false, status: 500 };
+  return { ok: true, text: async () => manifest, arrayBuffer: async () => new ArrayBuffer(1) };
+}
+""" + fn.group(0) + """
+(async () => {
+  let p = openServed("/files/run/dflow/"); release(); await p;
+  const first = JSON.parse(JSON.stringify(loaded));
+  loaded.length = 0;
+  let r2; const gate2 = new Promise(r => { r2 = r; });
+  globalThis.fetch = async () => { await gate2; return { ok: false, status: 500 }; };
+  p = openServed("/files/run/dflow/");
+  gen.a++;                // the user picks a folder meanwhile
+  r2(); await p;
+  const x = await openServed("http://elsewhere/dflow/");
+  process.stdout.write(JSON.stringify({ first, after: loaded, failed }));
+})();""", encoding="utf-8")
+        p = subprocess.run([NODE, str(js)], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = json.loads(p.stdout)
+        self.assertEqual(out["first"], [[["events.bin", "manifest.json"], "a"]])   # never a path outside the bundle
+        self.assertEqual(out["after"], [])
+        self.assertIn("this page's server", out["failed"])   # the superseded failure said nothing; the foreign URL did
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    V7 = Path(sys.argv[1]).resolve()
+    V6 = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None
+    sys.argv = sys.argv[:1]
+    unittest.main(verbosity=2)
