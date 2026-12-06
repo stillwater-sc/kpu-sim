@@ -312,10 +312,9 @@ Look for:
 ### About `examples/`
 
 The program path above, as code: [`examples/program/`](../examples/program/README.md).
-`program_run_levels` loads a `.csp` program on the virtual platform, runs it at every level,
-checks every operand per tile against L-B, and with `--placement` checks that L-T1 and L-CA
-execute the walker's L3 and L2 slots. Read `run_levels.cpp` to see the API that `kpu-run` is
-built on.
+`program_run_levels` loads a `.csp` program on the virtual platform (`load_mesh`), which translates it onto
+`csp 2`. It runs the program at every level, and checks L-B's L0 trace against L-B and the mesh machine's tiles against
+L-B's. Read `run_levels.cpp` to see the platform API.
 
 The rest of `examples/` (basic, behavioral, blas, …) predates the CSP program stack. It
 exercises the hardware components' APIs directly, not the program path. Use it to learn a

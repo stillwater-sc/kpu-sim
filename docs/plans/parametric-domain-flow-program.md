@@ -755,8 +755,13 @@ No view goes dark between PRs:
      schema and the golden `.kpuld` files stay. The tile-command lowering is deleted (D4, #397); its reference
      executor, `tools/trace/tile_cmds_run.py`, stays for #397. FlatBuffers, which built only the loadable, leaves the
      build.
-   - **M4-2: the virtual platform's CSP path** (`load_csp`, `run_csp`, `csp_reference`) runs a program as `csp 2`, as
-     `kpu-run` does: the corpus test, `examples/program` and its other users move with it.
+   - **M4-2 (done): the virtual platform runs `csp 2`.** `load_mesh` takes a `csp 2` program, or a flat one it
+     translates. `run_mesh` runs it at L-B (its values), L-T1 (its makespan) or the mesh machine (its agreement
+     with L-B, or why it did not run). `mesh_reference` is the oracle: L-B, its trace, and the replay. The corpus
+     test, `examples/program` and the platform tests use it, and the corpus programs reproduce their recorded
+     results through it. The flat API (`load_csp`, `run_csp`, `csp_reference`) stays for the tests of the flat
+     machinery until M5 moves or deletes them, and M6 deletes it. `examples/program`'s `--placement` (the walker's
+     slots, executed) went with the walker: in `csp 2`, a program's slots are its own.
 6. **M5, the remaining tests,** rewritten on `csp 2` or deleted where they test only the old machinery.
 7. **M6, the deletion:** the old IR, parser, walker, placer, L-B, L-T1, CTE's CSP driver, the flat cycle-core
    paths, and the v6 writer.

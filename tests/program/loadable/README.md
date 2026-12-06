@@ -60,6 +60,10 @@ files were at least human-readable. `-diff` keeps git from trying to render a bi
 transactions, `docs/plans/l3-placement-at-lb.md` step 4). The container format did not change;
 its embedded L0 text did, which a reader older than opset 1.2.0 refuses by op name.
 
+**Suspended until the reader returns (v0.13.0):** the regeneration duties below, at every release tag, and
+`test_loadable`'s `canonical_fixture()`, describe the reader and its test, which were removed in M4-1. They are the
+fixtures' history, and they apply again when the loadable comes back.
+
 It was regenerated again on 2026-11-16 for the v0.9.0 tag, which moved the build's version: two
 bytes changed, `producer_version` 0.8.0 → 0.9.0 (offset 0x38) and the embedded L0 text's
 `PRODUCER kpu-sim` line. The format did not change. **Every release tag needs this

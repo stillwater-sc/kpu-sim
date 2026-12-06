@@ -551,6 +551,7 @@ kpu_add_component_test(test_virtual_platform "program"
 
 set_tests_properties(test_virtual_platform PROPERTIES
     LABELS "program;platform;v0.9"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}     # reads tests/program/deploy and csp/distributed (M4-2)
 )
 
 # The driver seam: one function maps a level to an interpreter (#285)

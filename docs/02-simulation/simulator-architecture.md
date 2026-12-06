@@ -63,7 +63,7 @@ flowchart TD
     lt1 --> bub["bubble report<br/>csp/bubbles.hpp"]
     lca -->|"events matched to actions<br/>timing/csp_records.hpp"| bub
     lca --> step["--step replays<br/>driver/csp_step.hpp"]
-    walk --> cmds["kpu-tile-cmds (RTL)<br/>csp/tile_commands.hpp"]
+    walk --> cmds["kpu-tile-cmds (RTL)<br/>retired: D4, #397"]
     dflow --> viewers["viewers and checkers<br/>tools/visualization/, tools/trace/"]
     tflow --> viewers
 ```
@@ -200,7 +200,7 @@ reads the program and the deployment, and calls the platform. The platform owns 
 | Timeline (`--timeline`): Chrome-trace intervals, one per leg | `driver/csp_timeline.hpp`, from L-T1 | any Chrome-trace viewer |
 | Bubble report (`--bubbles`): each compute lane's idle time and its cause, the reuse stated, each process's load | `csp/bubbles.hpp`, from L-T1, and from L-CA through `timing/csp_records.hpp` | text |
 | Steps (`--step`): L-B one action per step; L-T1 one record; L-CA one cycle | `driver/csp_step.hpp` | text |
-| `kpu-tile-cmds` (`--tile-commands`): the program as the RTL's tile command stream | `csp/tile_commands.hpp` | `tools/trace/tile_cmds_run.py`; the RTL (branes-ai/embodied-ai-soc-generator#49) |
+| `kpu-tile-cmds` (`--tile-commands`): the program as the RTL's tile command stream | retired (D4): the lowering, `csp/tile_commands.hpp`, was deleted in M4-1, and returns on `csp 2` with #397 | its reference executor, `tools/trace/tile_cmds_run.py`, stays; the RTL (branes-ai/embodied-ai-soc-generator#49) |
 
 ## 4. What `kpu-run` does, in order
 
