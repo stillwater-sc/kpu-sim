@@ -42,7 +42,7 @@ const out = {};
 const r = C.parse(files(process.argv[3]));
 out.n = r.n; out.cycles = r.cycles; out.unit = r.unit; out.level = r.level;
 out.process_lanes = r.lanes.filter(l => l.kind === "process").map(l => [l.name, l.proc, l.items]);
-out.slot_lanes = r.lanes.filter(l => l.kind !== "process").map(l => [l.name, l.items.map(h => [h.tile, h.from, h.to, h.ev, h.read])]);
+out.slot_lanes = r.lanes.filter(l => l.kind !== "process").map(l => [l.name, l.items.map(h => [h.tile, h.from, h.to, h.ev, h.read, h.until])]);
 out.notes = r.notes || [];
 const J = C.join(r, r);
 out.self = { matched: J.matched, onlyA: J.onlyA, onlyB: J.onlyB, first: J.first };
@@ -142,17 +142,32 @@ class ViewerV7(unittest.TestCase):
                 end = self.m["time"]["end_ps"]
                 to = min(max((E["end"][r] for r in rs), default=float("inf")), nxt, end)
                 want.setdefault(name, []).append((E["tile"][e], frm, to, e))
-        got = {name: sorted((t, f, to, ev) for t, f, to, ev, _ in items) for name, items in self.out["slot_lanes"]}
+        got = {name: sorted((t, f, to, ev) for t, f, to, ev, _, _ in items) for name, items in self.out["slot_lanes"]}
         self.assertEqual(got, {k: sorted(v) for k, v in want.items()})
 
     def test_a_slot_holds_one_tile_at_a_time(self):
         for name, items in self.out["slot_lanes"]:
-            iv = sorted((f, to) for _, f, to, _, _ in items)
+            iv = sorted((f, to) for _, f, to, _, _, _ in items)
             for (f0, t0), (f1, _) in zip(iv, iv[1:]):
                 self.assertLessEqual(t0, f1, f"{name}: [{f0}, {t0}) overlaps the next holding from {f1}")
             for f, to in iv:
                 self.assertLessEqual(f, to, name)
                 self.assertLessEqual(to, self.m["time"]["end_ps"], name)
+
+    def test_each_holding_says_what_ended_it(self):
+        # The local review of M3d-1: a holding closed at the slot's next landing said "to the record's end".
+        end = self.m["time"]["end_ps"]
+        seen = set()
+        for name, items in self.out["slot_lanes"]:
+            for _, f, to, _, read, until in items:
+                seen.add(until)
+                self.assertIn(until, ("read", "landing", "end"), name)
+                self.assertEqual(read >= 0, until == "read", name)
+                if until == "end":
+                    self.assertEqual(to, end, name)
+                if until == "landing":
+                    self.assertLess(to, end, name)
+        self.assertTrue({"read", "landing"} <= seen, seen)
 
     def test_the_page_says_how_it_ends_a_holding(self):
         self.assertTrue(any("no credits" in s for s in self.out["notes"]), self.out["notes"])
@@ -194,20 +209,21 @@ async function fetch(url) {
   let p = openServed("/files/run/dflow/"); release(); await p;
   const first = JSON.parse(JSON.stringify(loaded));
   loaded.length = 0;
-  let r2; const gate2 = new Promise(r => { r2 = r; });
-  globalThis.fetch = async () => { await gate2; return { ok: false, status: 500 }; };
+  mode = "fail";          // the next load fails (HTTP 500) ...
   p = openServed("/files/run/dflow/");
-  gen.a++;                // the user picks a folder meanwhile
-  r2(); await p;
-  const x = await openServed("http://elsewhere/dflow/");
-  process.stdout.write(JSON.stringify({ first, after: loaded, failed }));
+  gen.a++;                // ... after the user picks a folder
+  await p;
+  const superseded = failed;
+  await openServed("http://elsewhere/dflow/");
+  process.stdout.write(JSON.stringify({ first, after: loaded, superseded, failed }));
 })();""", encoding="utf-8")
         p = subprocess.run([NODE, str(js)], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
         out = json.loads(p.stdout)
         self.assertEqual(out["first"], [[["events.bin", "manifest.json"], "a"]])   # never a path outside the bundle
         self.assertEqual(out["after"], [])
-        self.assertIn("this page's server", out["failed"])   # the superseded failure said nothing; the foreign URL did
+        self.assertEqual(out["superseded"], "")               # the superseded failure says nothing
+        self.assertIn("this page's server", out["failed"])   # a foreign URL is refused
 
 
 if __name__ == "__main__":
