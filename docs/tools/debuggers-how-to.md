@@ -99,12 +99,13 @@ cause. Exit **2** means the bundle could not be read, so there are no violations
 # served: the debug server links a run's tflow/ to the tile-flow viewer
 python3 tools/debug-server/kpu_debug_server.py --root runs
 
-# or one self-contained page
-python3 tools/visualization/tileflow/pack.py runs/p1/tflow -o run.html
+# or one self-contained page, with the deployment's floorplan
+build/tools/floorplan/kpu-floorplan --deploy tests/program/deploy/kpu_dmm_2x2.json --json fp.json
+python3 tools/visualization/tileflow/pack.py runs/p1/tflow --floorplan fp.json -o run.html
 ```
 
 Open the server's link, or `run.html`. Alternatively, open `tools/visualization/tileflow/index.html` and choose the
-bundle folder with the picker.
+bundle folder, and `fp.json` for the floorplan, with the pickers.
 
 **What you see:**
 - the floorplan at the cursor;
@@ -114,11 +115,12 @@ bundle folder with the picker.
 - station swimlanes, as occupancy over capacity per time bin;
 - the pooled L3 occupancy against capacity.
 
-**What it will not invent:** at L-T1, L3 and the movers are *pooled*. The record holds a
-pool's occupancy, not a per-tile one, so the page draws pools as pools and hatches what is not
-modelled (L2, L1). `bind.py` derives per-resource places (DRAM layout, DMA engine, home L3
-tile, BlockMover, NoC route) by stated policies. Every derived row is labelled as derived: the
-timing is the executor's, the place is a policy.
+**What it will not invent.** A version-7 record has each node's L3, L2, L1 and compute tile as stations of their own,
+with the program's slots. The movers are still pooled lanes, and the floorplan's L3 fill and the occupancy strip sum
+every node's L3. In versions 3 to 6, L3 and the movers are *pooled*: the record holds a pool's occupancy, not a
+per-tile one, so the page draws pools as pools and hatches what is not modelled (L2, L1). In both, `bind.py` derives
+per-resource places (DRAM layout, DMA engine, home L3 tile, BlockMover, NoC route) by stated policies. Every derived
+row is labelled as derived: the timing is the executor's, the place is a policy.
 
 ### 2.4 Stepping a run
 

@@ -5,7 +5,7 @@ program's L-B run as domains moving through the program's channels, one CSP acti
 
 ```bash
 # a program, and its run: lb.dflow/ is L-B's record, with every tile's values, and dflow/ the mesh machine's
-kpu-csp-gen --algo matmul --size 64 --tile 16 --l3 32 -o mm.csp
+kpu-csp-gen --algo matmul --size 64 --tile 16 --l3 32 --dtype int8 -o mm.csp   # int8: the mesh machine runs it
 kpu-run --program mm.csp --deploy tests/program/deploy/kpu_dmm_1x1_s1.json --run-dir runs/mm
 
 # check it, then look at it
@@ -45,7 +45,8 @@ takes them from `lb.dflow/` beside it. `docs/02-simulation/debugging-a-machine-r
   and a readout of any element in tile and operand coordinates. "At this step" shows the value the
   latest recorded action left it with, and in which channel; "final" shows its value when the run
   ended. Every operand's final values are always recorded. A run's `lb.dflow/` holds every tile's value
-  at each action. A version-6 record holds them for the tiles kpu-sim's retired `--dflow-values` selected,
+  at each action, under a 64 MiB cap that keeps the finals first: past the cap, the record says from which step its
+  snapshots stop, and a later action shows the latest snapshot recorded before it. A version-6 record holds them for the tiles kpu-sim's retired `--dflow-values` selected,
   under its byte cap (the checked-in records in `tests/fixtures/v6`). Before version 6 the elements are float32; from version 6 they
   are a byte payload decoded by each operand's element type (int8, int32, fp16, bf16, fp32,
   fp8_e4m3, fp8_e5m2). The page refuses a format or type it doesn't know rather than misread it.

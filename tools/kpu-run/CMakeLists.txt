@@ -376,15 +376,17 @@ if(KPU_BUILD_TESTS)
         set_tests_properties(kpu_run_junction_clean PROPERTIES FIXTURES_SETUP junction_dirs)
         set_tests_properties(kpu_run_junction_setup PROPERTIES FIXTURES_SETUP junction_dirs DEPENDS kpu_run_junction_clean)
         set_tests_properties(kpu_run_junction_link PROPERTIES FIXTURES_SETUP junction_dirs DEPENDS kpu_run_junction_setup)
-        add_test(NAME kpu_run_system_artifacts_through_a_junction
+        # Two L0 outputs naming one file through the junction (the flat machine's --system outputs did, until they
+        # retired in M3d-2b-2; CodeRabbit on #800).
+        add_test(NAME kpu_run_emit_outputs_through_a_junction
             COMMAND ${CMAKE_COMMAND}
                 -DCMD=$<TARGET_FILE:run>
-                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_32x32x32_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_s1.json$<SEMICOLON>--system$<SEMICOLON>--system-trace$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/junction/logs/t.json$<SEMICOLON>--system-counters$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/junction/latest/t.json
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_32x32x32_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_s1.json$<SEMICOLON>--emit-l0$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/junction/logs/t.l0$<SEMICOLON>--emit-l0-result$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/junction/latest/t.l0
                 -DEXPECT_CODE=2
                 -DMUST_MATCH=name.the.same.file
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
-        set_tests_properties(kpu_run_system_artifacts_through_a_junction
-                             PROPERTIES LABELS "program;driver;cycle;system" FIXTURES_REQUIRED junction_dirs)
+        set_tests_properties(kpu_run_emit_outputs_through_a_junction
+                             PROPERTIES LABELS "program;driver;csp" FIXTURES_REQUIRED junction_dirs)
         # And a relative directory symlink below a junction to a deeper directory (#711's review): latest ->
         # data\deep, and data\deep\up -> ..\out, so latest\up\t.json is data\out\t.json on disk; applied to
         # the unexpanded junction, the target would give junction2\out\t.json. A symbolic link needs the
@@ -402,15 +404,15 @@ if(KPU_BUILD_TESTS)
         # from the build directory ../out names no directory, so it would make a file link (#711's review).
         set_tests_properties(kpu_run_junction2_relative_link PROPERTIES FIXTURES_SETUP junction2_dirs DEPENDS kpu_run_junction2_link
                              WORKING_DIRECTORY ${_j2}/data/deep)
-        add_test(NAME kpu_run_system_artifacts_through_a_junction_and_a_relative_link
+        add_test(NAME kpu_run_emit_outputs_through_a_junction_and_a_relative_link
             COMMAND ${CMAKE_COMMAND}
                 -DCMD=$<TARGET_FILE:run>
-                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_32x32x32_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_s1.json$<SEMICOLON>--system$<SEMICOLON>--system-trace$<SEMICOLON>${_j2}/data/out/t.json$<SEMICOLON>--system-counters$<SEMICOLON>${_j2}/latest/up/t.json
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_32x32x32_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_s1.json$<SEMICOLON>--emit-l0$<SEMICOLON>${_j2}/data/out/t.l0$<SEMICOLON>--emit-l0-result$<SEMICOLON>${_j2}/latest/up/t.l0
                 -DEXPECT_CODE=2
                 -DMUST_MATCH=name.the.same.file
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
-        set_tests_properties(kpu_run_system_artifacts_through_a_junction_and_a_relative_link
-                             PROPERTIES LABELS "program;driver;cycle;system" FIXTURES_REQUIRED junction2_dirs)
+        set_tests_properties(kpu_run_emit_outputs_through_a_junction_and_a_relative_link
+                             PROPERTIES LABELS "program;driver;csp" FIXTURES_REQUIRED junction2_dirs)
     endif()
 
 
