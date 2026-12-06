@@ -115,8 +115,8 @@ bundle folder, and `fp.json` for the floorplan, with the pickers.
 - station swimlanes, as occupancy over capacity per time bin;
 - the pooled L3 occupancy against capacity.
 
-**What it will not invent.** A version-7 record has each node's L3, L2, L1 and compute tile as stations of their own,
-with the program's slots. The movers are still pooled lanes, and the floorplan's L3 fill and the occupancy strip sum
+**What it will not invent.** A version-7 record has each node's L3, L2, L1 and compute tile as stations of their own.
+L3 and L2 hold the program's slots; L1 is a station with no capacity, not modelled. The movers are still pooled lanes, and the floorplan's L3 fill and the occupancy strip sum
 every node's L3. In versions 3 to 6, L3 and the movers are *pooled*: the record holds a pool's occupancy, not a
 per-tile one, so the page draws pools as pools and hatches what is not modelled (L2, L1). In both, `bind.py` derives
 per-resource places (DRAM layout, DMA engine, home L3 tile, BlockMover, NoC route) by stated policies. Every derived

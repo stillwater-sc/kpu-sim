@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **`kpu-run` runs every program as `csp 2`** (#796, #800; the one-format migration's M3d, the user's decisions of
+  2026-12-05). **Breaking for the flat options.**
+  - **A CSP program is translated onto a 1x1 mesh** (`translate_flat`) and runs at L-B, L-T1 and the mesh machine, with
+    `--run-dir`, `--inputs` and `--emit-l0*`.
+  - **It needs a mesh deck:** `tests/program/deploy/kpu_dmm_1x1_s1.json` is `kpu_s1`'s machine. A plain deck is refused,
+    with that deck named.
+  - **Every run replays L-B's L0 trace** against L-B.
+  - **A program the mesh machine does not model yet** (an fp32 gemm, #794) reports `L-CA not run: <reason>` and passes
+    on L-B and the replay; `run.json` says why. L-T1 on `csp 2` computes no values yet (#795).
+  - **The flat machine's path retired whole:** its levels, its sweep, and the memory, compute and system run modes.
+    Each of its 27 options is refused by name with where its job went: `--step` #781, sweeps #782, `--timeline` #791,
+    `--bubbles` #792, `--tile-commands` #397.
+- **`check_run_dir.py`** keeps the machine run's kind alone (#800). A run whose L-CA did not run is a summary and its
+  `tflow/` (#796).
+
+### Added
+
+- **The tile-flow record of a `csp 2` run, version 7** (#787): stations per node, written by L-T1 into the run
+  directory, read by the tile-flow viewer and checked by `tflow_check.py`'s per-station rules.
+- **L-T1 on `csp 2`** (#785): every action timed at today's tile-move costs, in the order L-B ran them.
+- **The L0 trace of a `csp 2` program**, from its L-B run (#784): `TileProgramReference` replays it to L-B's values.
+- **Each DMA engine's memory-flow record and the machine's counters** (#789): `mem.mflow`, `mem.dma<e>.mflow` and
+  `counters.json` in a machine run's directory. `mflow_check.py` checks each record, and `kpu-run` checks the
+  operational laws on the counters.
+- **The occupancy viewer reads `.dflow` version 7** (#793), a run's `dflow/`. The machine's events now carry their
+  steps' slots, and the debug server links the viewer.
+- **Checked-in version-6 records** (#798): `tests/fixtures/v6/records.tar.gz`, unpacked by `v6_fixtures_extract`. The
+  version-6 readers' tests run on them since their producer retired.
+
+### Fixed
+
+- **The translator gave an L3 slot two versions of one tile** (#796): LU's A[2,3] in place, which the mesh machine's
+  D4 refuses. A writeback now never shares a slot with its earlier version, and a reload adds no slot.
+- **`tflow_check.py`'s TF7 assumed one streamer** (#796). In version 7, an op's tiles may move in parallel.
+- **A run removes only its own stale bundles** (#800): `lb.dflow` or an engine's `.mflow`, by its manifest's
+  top-level format. A run directory whose such path holds anything else is refused, and kept.
+- **A cut run's DMA waits reach its makespan** (#789): `mflow_check`'s M7 and M8 both hold.
+
 ### Added
 
 - **Every hand-written flat program through the translator** (#779, the migration's M2).
