@@ -123,6 +123,8 @@ DistributedProgram passes(const gen::DistributedGemm& g, const char* deploy) {
     const L0Check l0 = check_l0(p, in);
     INFO(l0.bad << l0.no_trace);
     CHECK(l0.bad.empty());
+    CHECK(l0.no_trace.empty());   // every epilogue here has an L0 form, and its trace must replay
+    CHECK(l0.trace.has_value());
     REQUIRE(l0.lb_result);
     const TileProgram want = reference(g, in, *l0.lb_result);
     const OperandsCheck c = check_operands(*l0.lb_result, want);
