@@ -735,9 +735,18 @@ No view goes dark between PRs:
 
    Every one of those tests passes with the producers' outputs removed.
 
-   **M3d-2b-2: the old flat path retires whole.** Its options are refused with their reason (`--step` #781, sweeps
-   #782, `--timeline` #791, `--bubbles` #792, `--tile-commands` #397). Its tests move or go, and the v6 checkers'
-   and viewers' tests get their inputs another way, in the same PR.
+   **M3d-2b-2 (done): the old flat path retired whole.** `kpu-run`'s flat path (`run_csp_program`, its sweep, and the
+   memory, compute and system run modes) is deleted, and every one of its options is refused with where its job went:
+   `--step` (#781), sweeps (#782), `--timeline` (#791), `--bubbles` (#792), `--tile-commands` (#397); the run modes
+   because the mesh machine's run directory carries their records (M3c); `--level`, `--window` and the v6 records
+   because a run runs every level and `--run-dir` writes version 7.
+   - **Tests:** about 100 go with the path. The run-directory failure tests (a summary or a manifest that cannot be
+     written) and `check_run_dir`'s self-test move to the `csp 2` path. The checker keeps the `dmm` kind alone.
+     `mflow_check`'s M8 run-directory self-test goes until a machine run states each engine's counts (#799). The
+     converter's self-test reads its decks with `kpu-floorplan`, since `kpu-run` runs mesh decks.
+   - **Docs:** ONBOARDING (steps 4–6), the debuggers how-to, the debugging guides, the viewers' and tools' READMEs,
+     CLAUDE.md and the architecture guide's §4 teach the `csp 2` path.
+
 5. **M4, the library users:**
    - the loadable's CSP path and the tile-command lowering are deleted (D4; #774, #397);
    - the virtual platform and the orchestrator move to `csp 2` or wait for v0.13.0.

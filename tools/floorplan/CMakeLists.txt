@@ -23,6 +23,8 @@ if(KPU_BUILD_TESTS)
             -DMUST_MATCH=folded.2D.torus:.4.row.loops.x.4.column.loops,.60.wires,.16.fold-end.ports
             -P ${_expect}
     )
+    # The tile-flow viewer's binding test reads the T64's floorplan: a fixture, so it runs alone too.
+    set_tests_properties(kpu_floorplan_t64 PROPERTIES FIXTURES_SETUP t64_floorplan)
     add_test(NAME kpu_floorplan_t64_import
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:floorplan>

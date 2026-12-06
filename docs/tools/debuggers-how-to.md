@@ -6,7 +6,7 @@ The simulator has two record-and-view debuggers. They cover the two halves of th
 |---|---|---|
 | **Question it answers** | Where was every tile, and when? | What did the DRAM, controllers, DMA engines and their buffers do? |
 | **Scope** | The whole program: DRAM -> L3 -> compute and back | Outside the NoC: DRAM, MCs, DMA engines, store buffers; NoC ports stubbed |
-| **Producer** | `kpu-run --program file.csp --tflow` (L-T1, block-sequential) | `kpu-memsim --out` (CSP memory side, hosted LPDDR5 controller) |
+| **Producer** | `kpu-run --program <file> --run-dir <dir>` (L-T1: `<dir>/tflow`) | `kpu-memsim --out` (CSP memory side, hosted LPDDR5 controller); a machine run's `<dir>/mem.mflow` |
 | **Record** | `.tflow` bundle (tile residency, transits, computes) | `.mflow` bundle (bursts, DRAM commands, requests, buffers, port events) |
 | **Grain** | one tile move | one DRAM burst and one DRAM command |
 | **Checker** | `tools/trace/tflow_check.py` (TF1-TF9) | `tools/trace/mflow_check.py` (TF10, TF11, M1-M5) |
@@ -53,20 +53,21 @@ of the machine's timing mixed in.
 
 ### 2.1 Record
 
-A CSP program's L-T1 run records a **version-4** bundle. Its ops are the program's actions,
-and its L3 residencies are the program's own slots:
+A run records a **version-7** bundle, `tflow/` in its run directory. Its ops are the `csp 2` program's actions (a CSP
+program runs translated onto a 1x1 mesh), and its stations are each node's L3, L2, L1 and compute tile, with the
+program's own slots:
 
 ```bash
-build/tools/csp-gen/kpu-csp-gen --algo matmul --size 512 --tile 64 \
-    --target tests/program/deploy/kpu_t4.json -o t4.csp
-build/tools/kpu-run/kpu-run --program t4.csp --deploy tests/program/deploy/kpu_t4.json \
-    --level block-sequential --tflow run.tflow
+build/tools/csp-gen/kpu-csp-gen --algo matmul --distributed --size 64 --tile 16 \
+    --target tests/program/deploy/kpu_dmm_2x2.json -o p1.dcsp
+build/tools/kpu-run/kpu-run --program p1.dcsp --deploy tests/program/deploy/kpu_dmm_2x2.json --run-dir runs/p1
 ```
 
-- `--tflow` records the L-T1 run, so `--level` must include `block-sequential`.
-- `--deploy` takes the machine from a deployment spec. The fixtures are in
-  `tests/program/deploy/`: `kpu_t4.json` (the reference SKU), `kpu_t16.json` and
-  `kpu_t64.json`.
+- L-T1 times every action at the tile-move costs, in the order L-B ran them; the record is the tile-flow view's.
+- `--deploy` takes the machine from a deployment spec, a mesh: `tests/program/deploy/kpu_dmm_1x1_s1.json` (kpu_s1's
+  machine), `kpu_dmm_2x2.json`, `kpu_dmm_4x4.json`.
+- The flat machine's path, which wrote versions 4 to 6, retired (the one-format migration, M3d-2b). The checker and the
+  viewer still read them; the tests read the checked-in records in `tests/fixtures/v6`.
 - An L0 program is a trace and runs at L-B only, so it has no record. Version 3, an L0 run's
   record, came from the L0 L-T1 executor, which retired in kpu-run-csp-programs step 4e. The
   checker and the viewer still read version 3 (`tests/program/tflow/shared_reader_v3.tflow`).
@@ -74,7 +75,7 @@ build/tools/kpu-run/kpu-run --program t4.csp --deploy tests/program/deploy/kpu_t
 ### 2.2 Check
 
 ```bash
-python3 tools/trace/tflow_check.py run.tflow            # add --json or --verbose
+python3 tools/trace/tflow_check.py runs/p1/tflow       # add --json or --verbose
 ```
 
 Exit **0** means every invariant holds. Exit **1** means violations: read them and fix the root
@@ -95,16 +96,16 @@ cause. Exit **2** means the bundle could not be read, so there are no violations
 ### 2.3 View
 
 ```bash
-# optional: the floorplan, and the derived per-resource binding
-build/tools/floorplan/kpu-floorplan --deploy tests/program/deploy/kpu_t4.json --json t4_floorplan.json
-python3 tools/visualization/tileflow/bind.py run.tflow --floorplan t4_floorplan.json
+# served: the debug server links a run's tflow/ to the tile-flow viewer
+python3 tools/debug-server/kpu_debug_server.py --root runs
 
-# one self-contained page
-python3 tools/visualization/tileflow/pack.py run.tflow --floorplan t4_floorplan.json -o run.html
+# or one self-contained page, with the deployment's floorplan
+build/tools/floorplan/kpu-floorplan --deploy tests/program/deploy/kpu_dmm_2x2.json --json fp.json
+python3 tools/visualization/tileflow/pack.py runs/p1/tflow --floorplan fp.json -o run.html
 ```
 
-Open `run.html`. Alternatively, open `tools/visualization/tileflow/index.html` and choose the
-bundle folder (and the floorplan) with the pickers.
+Open the server's link, or `run.html`. Alternatively, open `tools/visualization/tileflow/index.html` and choose the
+bundle folder, and `fp.json` for the floorplan, with the pickers.
 
 **What you see:**
 - the floorplan at the cursor;
@@ -114,30 +115,18 @@ bundle folder (and the floorplan) with the pickers.
 - station swimlanes, as occupancy over capacity per time bin;
 - the pooled L3 occupancy against capacity.
 
-**What it will not invent:** at L-T1, L3 and the movers are *pooled*. The record holds a
-pool's occupancy, not a per-tile one, so the page draws pools as pools and hatches what is not
-modelled (L2, L1). `bind.py` derives per-resource places (DRAM layout, DMA engine, home L3
-tile, BlockMover, NoC route) by stated policies. Every derived row is labelled as derived: the
-timing is the executor's, the place is a policy.
+**What it will not invent.** A version-7 record has each node's L3, L2, L1 and compute tile as stations of their own,
+with the program's slots. The movers are still pooled lanes, and the floorplan's L3 fill and the occupancy strip sum
+every node's L3. In versions 3 to 6, L3 and the movers are *pooled*: the record holds a pool's occupancy, not a
+per-tile one, so the page draws pools as pools and hatches what is not modelled (L2, L1). In both, `bind.py` derives
+per-resource places (DRAM layout, DMA engine, home L3 tile, BlockMover, NoC route) by stated policies. Every derived
+row is labelled as derived: the timing is the executor's, the place is a policy.
 
-### 2.4 Step and timeline, in a terminal or a trace viewer
+### 2.4 Stepping a run
 
-A CSP program can also be walked without the page:
-
-```bash
-# L-T1: the run's records in start order, with lanes busy and L3 slots held at each cycle
-build/tools/kpu-run/kpu-run --program t4.csp --deploy tests/program/deploy/kpu_t4.json \
-    --level block-sequential --step --step-limit 60
-# L-B: one action per step, applied; tiles held in L3, L2 and the fabric after each
-build/tools/kpu-run/kpu-run --program t4.csp --level behavioral --step
-# the L-T1 run as Chrome-trace events, one per leg (chrome://tracing, Perfetto)
-build/tools/kpu-run/kpu-run --program t4.csp --level block-sequential --timeline run.json
-```
-
-- `--step` uses the finest of L-B and L-T1 that ran. `--step-limit 0` shows every step.
-- An L-T1 step's occupancy is at its **start** cycle. A Load's slot is held from its credit,
-  which can come before its DMA starts, so L3 can show slots held before any transfer runs.
-- L-CA's step is a cycle (#283), so `--step` and `--timeline` refuse a run with only L-CA.
+Stepping a run in a terminal (`--step`) and the L-T1 legs as a Chrome trace (`--timeline`) retired with the flat
+machine's path; on `csp 2` they are #781 and #791 (v0.11.0). The domain-flow debugger steps L-B's run (its `lb.dflow`)
+one action at a time, in the browser.
 
 ---
 

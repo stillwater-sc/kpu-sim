@@ -69,18 +69,18 @@ A level that can't run the program at all (L-T2 today) is reported as skipped. C
 `example_program_run_levels` (the corpus matmul) and `example_program_placement` (the staged
 program with `--placement`).
 
-## Where the bubbles and records come from
+## Where the records come from
 
 `kpu-run` runs the same program and writes what a run leaves behind:
 
 ```bash
-P=examples/program/matmul_48_stage_a.csp; D=tests/program/deploy/kpu_s1.json
-build/tools/kpu-run/kpu-run --program $P --deploy $D --bubbles     # the reuse and bubble report, L-T1 and L-CA
-build/tools/kpu-run/kpu-run --program $P --deploy $D --tflow lt1.tflow   # L-T1's tile-flow record
-build/tools/kpu-run/kpu-run --program $P --deploy $D --dflow mm.dflow    # L-B's domain-flow record
+P=examples/program/matmul_48_stage_a.csp; D=tests/program/deploy/kpu_dmm_1x1_s1.json
+build/tools/kpu-run/kpu-run --program $P --deploy $D --run-dir runs/mm   # run.json, summary.txt, tflow/ (L-T1)
 ```
 
-The bubble report says why each compute lane sat idle, for example "BlockMover lanes busy" or "a
-result's way out ahead of it". It also reports the reuse (feeds per load), and the largest bubbles
-with the chain of actions each one waited on. `docs/ONBOARDING.md` §4 walks through reading the
-records with the viewers.
+The run directory holds every record the run wrote, and the debug server opens each in its view. This program is
+fp32, which the mesh machine does not run yet (#794), so its run writes L-T1's `tflow/` and no machine records; an int8
+program (`tests/program/tilecmd/matmul_int8_8_t4.csp`) also writes `dflow/`, `lb.dflow/`, `xue/`, `structure.json`,
+`counters.json` and `mem.mflow/`.
+`docs/ONBOARDING.md` §4 walks through reading them. The bubble report, which says why each compute lane
+sat idle and what reuse each operand's program states, is #792 on `csp 2` (v0.11.0).

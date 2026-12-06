@@ -6,8 +6,9 @@ with the debug server:
 - the die (the floorplan viewer);
 - the program step by step (the domain-flow debugger).
 
-The single-L3 subsystem runs (`--memory-subsystem`, `--compute-subsystem`, `--system`) and their `.mflow`
-views are in the companion guide, `debugging-a-cycle-core-run.md`; the debug server serves both kinds.
+The single-L3 subsystem runs (`--memory-subsystem`, `--compute-subsystem`, `--system`) retired with the flat
+machine's path (the one-format migration, M3d-2b). A machine run's directory holds each DMA engine's `.mflow`
+record, whose views the companion guide, `debugging-a-cycle-core-run.md`, describes.
 
 **The plans behind this:** `docs/plans/debug-server-hierarchy-views.md` (the Machine view) and
 `docs/plans/domain-flow-level2-and-machine-runs.md` (machine runs from kpu-run, and the domain-flow
@@ -204,8 +205,8 @@ RTL generator's (`tools/trace/structure_from_floorplan.py`).
   debugger takes them from `lb.dflow/` beside it, whose steps are the same.
 - Step with the arrow keys, Home and End, or **run to next** an action of one kind.
 
-**A flat-machine program's record** (`kpu-run --program p.csp --dflow run.dflow`, and `--dflow-lt1` and `--dflow-lca` at
-the timed levels) shows one tile program's channels, its L3 slots, L2 and fabric, with tile values. Its
+**A flat-machine program's record** (version 6: the RTL's, or the checked-in records in `tests/fixtures/v6`, which
+kpu-sim's retired flat path wrote) shows one tile program's channels, its L3 slots, L2 and fabric, with tile values. Its
 own README is `tools/visualization/domainflow/README.md`.
 
 ## 5. Two ways in

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-Check a kpu-run --run-dir directory (docs/plans/cycle-mflow-and-debug-server.md step 3; a compute
-run's, #547): its
-run.json says what ran, how it ended and where its artifacts are, and every artifact it names is
-there, under the fixed names.
+Check a kpu-run --run-dir directory (docs/plans/cycle-mflow-and-debug-server.md step 3): its run.json says what
+ran, how it ended and where its artifacts are, and every artifact it names is there, under the fixed names. A run
+directory is a mesh program's machine run (kind "dmm"); the flat machine's memory, compute and system runs retired
+with its path (the one-format migration, M3d-2b-2).
 
 Usage:
     python3 check_run_dir.py <run-dir> [--status ok|failed|error]
@@ -22,14 +22,8 @@ import re
 import sys
 from pathlib import Path
 
-# The artifacts a run directory holds, under its fixed names, by the run's kind: a --memory-subsystem
-# run's, and a --compute-subsystem run's (#547).
+# The artifacts a run directory holds, under its fixed names, by the run's kind.
 ARTIFACTS = {
-    "memory-subsystem": {"summary": "summary.txt", "counters": "counters.json", "perfetto": "trace.json",
-                         "mflow": "mem.mflow"},
-    "compute-subsystem": {"summary": "summary.txt", "counters": "counters.json", "perfetto": "trace.json",
-                          "heatmap": "heatmap.json", "heatmap_svg": "heatmap.svg"},
-    "system": {"summary": "summary.txt", "counters": "counters.json", "perfetto": "trace.json"},
     # A mesh (dcsp) program's machine run (docs/plans/domain-flow-level2-and-machine-runs.md step 1):
     # what the debug server's Machine view reads.
     "dmm": {"summary": "summary.txt", "structure": "structure.json", "xue": "xue", "dflow": "dflow", "lb_dflow": "lb.dflow",
@@ -135,15 +129,6 @@ def check(d, want_status):
                 bad.append(f"{name} has no manifest.json")
         if kind == "dmm" and not not_run:
             bad += check_xue_bin(d, m)
-        if "heatmap" in want and (d / "heatmap.json").is_file():
-            try:
-                h = json.loads((d / "heatmap.json").read_text())
-            except (OSError, ValueError) as e:
-                bad.append(f"heatmap.json: {e}")
-            else:
-                if (not isinstance(h, dict) or h.get("format") != "kpu-array-heatmap"
-                        or not isinstance(h.get("useful"), list) or len(h["useful"]) != h.get("rows")):
-                    bad.append("heatmap.json is not a kpu-array-heatmap with a row per PE row")
         res = m.get("result")
         if not isinstance(res, dict) or not isinstance(res.get("finished"), bool):
             bad.append("a run that ran states its result")

@@ -1,8 +1,12 @@
 # Debugging a cycle-core run
 
-How to run a program's memory traffic (and its compute traffic, §1) on the cycle core, check what it recorded, serve the
-records to a browser on your laptop, and read them in the views. The plan behind this is
+How to run a program on the cycle core's machine, check the memory side it recorded (each DMA engine's `.mflow`), serve
+the records to a browser on your laptop, and read them in the views. The plan behind this is
 `docs/plans/cycle-mflow-and-debug-server.md`.
+
+The flat machine's single-L3 runs (`--memory-subsystem`, `--compute-subsystem` and `--system`) retired with its path (the
+one-format migration, M3d-2b). Every program now runs on the mesh machine: a CSP program translated onto a 1x1 mesh, and a
+`csp 2` program as written. Its run directory holds each DMA engine's memory-flow record and the machine's counters.
 
 For a program bound to a mesh (`.dcsp`) on the DMM machine (P1–P9), and its views (the Machine view, the floorplan viewer and
 the domain-flow debugger), see `debugging-a-machine-run.md`.
@@ -11,81 +15,33 @@ Every command below runs from the repository root, against a configured `build/`
 
 ## 1. Run
 
-Build the two tools, write a program, and run its L3 traffic on the cycle core's memory
-subsystem (the DMA engine, the LPDDR5 channel and the L3 tile), with every artifact in one
-run directory:
+Build the two tools, write a program, and run it on the mesh machine, with every record in one run directory:
 
 ```bash
 cmake --build build --target run csp-gen
 mkdir -p build/runs
 ./build/tools/csp-gen/kpu-csp-gen --algo matmul --size 64 --tile 16 --dtype int8 \
     --target tests/program/deploy/kpu_s1.json -o build/runs/mm64.csp
-./build/tools/kpu-run/kpu-run --program build/runs/mm64.csp --deploy tests/program/deploy/kpu_s1.json \
-    --memory-subsystem --run-dir build/runs/mm64
+./build/tools/kpu-run/kpu-run --program build/runs/mm64.csp --deploy tests/program/deploy/kpu_dmm_1x1_s1.json \
+    --run-dir build/runs/mm64
 ```
 
-`kpu-run` prints the run's summary: whether every slot and stored tile was right bit for bit,
-whether the operational laws hold, and each component's throughput, utilization and stalls. It
-exits 0 only when the data and the laws both hold. `build/runs/mm64/` then holds:
+`kpu-run` prints the run's summary: whether every tile the machine left in L3, L2 and DRAM matches L-B's, whether L-B's
+L0 trace replays to its values, and whether the operational laws hold. It exits 0 only when the checks of every level that
+ran hold. A program the mesh machine does not model yet (an fp32 gemm, #794) says `L-CA not run`, and its exit 0 then
+covers L-B and the replay alone: this int8 program runs at every level.
+`build/runs/mm64/` then holds, among the machine run's other records (`debugging-a-machine-run.md`):
 
 | File | What it is | Read by |
 |------|------------|---------|
-| `run.json` | the command, build, device, status, result and the artifacts' names | the debug server, `check_run_dir.py`, `mflow_check.py` (M8) |
+| `run.json` | the command, build, device, status, result and the artifacts' names | the debug server, `check_run_dir.py` |
 | `summary.txt` | the summary `kpu-run` printed | you |
-| `counters.json` | every component's and link's counters | `tests/cycle/check_trace.py` |
-| `trace.json` | the cycle core's Perfetto trace: a track per component and link, each domain's clock, a lane per L3 slot | Perfetto |
-| `mem.mflow/` | the memory-flow record: every burst, DRAM command, request, store-buffer change and DMA wait | `mflow_check.py`, the views |
+| `counters.json` | every component's and link's counters, the operational laws' input | you, the laws |
+| `mem.mflow/` | DMA engine 0's memory-flow record: every burst, DRAM command, request, store-buffer change and DMA wait | `mflow_check.py`, the views |
+| `mem.dma<e>.mflow/` | engine e's, one per engine (each has its own LPDDR5 channel) | the same |
 
-Use `--deploy tests/program/deploy/kpu_t4.json` (and a program written for it) for the T4,
-whose L3 traffic crosses its NoC.
-
-### The compute subsystem
-
-`--compute-subsystem` runs the same program's compute traffic: the BlockMover, the L2, the
-Streamer, the L1 lanes, the deployment's PE array and the Combiner, with the L3 starting with A
-and B in place (`docs/plans/cycle-based-kpu-prototype.md` §5). It takes an int8 OS gemm whose L3
-slots each hold one residency, so give the generator an L3 that large:
-
-```bash
-./build/tools/csp-gen/kpu-csp-gen --algo matmul --size 64 --tile 16 --dtype int8 --l3 96 \
-    --target tests/program/deploy/kpu_s1.json -o build/runs/mm64c.csp
-./build/tools/kpu-run/kpu-run --program build/runs/mm64c.csp --deploy tests/program/deploy/kpu_s1.json \
-    --compute-subsystem --run-dir build/runs/mm64c
-```
-
-Its summary has:
-- every result tile checked against L-B's, and the laws;
-- the array's utilization and its PE-clocks by cause: useful, padded (a column past the tile),
-  draining (a result passing north) and waiting on L1;
-- each L2 bank's port use and reads in flight;
-- the Streamer's and the BlockMover's stalls;
-- the Combiner's occupancy.
-
-`check_run_dir.py` and `check_trace.py` check its directory as they do a memory run's. It holds
-`summary.txt`, `counters.json`, `trace.json` and `run.json`, and `heatmap.json` and `heatmap.svg`
-in place of `mem.mflow/`:
-
-- **`trace.json`** has lanes for each L1 lane buffer and PE row (`cmd n` while it streams or
-  multiplies), each north FIFO's occupancy and each L2 bank's reads in flight (counter tracks), and
-  each L2 slot's tile.
-- **`heatmap.json`** has each PE's clocks by cause.
-- **`heatmap.svg`** shades each PE by its useful fraction; hover a cell for its counts.
-
-### The joined machine
-
-`--system` runs the whole program on one simulator, the memory subsystem and the compute subsystem
-joined (`docs/plans/cycle-based-kpu-prototype.md` §6): DRAM → L3 → array → L3 → DRAM. No L3 size
-limit applies here; the L3's slots are reused as the program releases them:
-
-```bash
-./build/tools/csp-gen/kpu-csp-gen --algo matmul --size 64 --tile 16 --dtype int8 --l3 9 \
-    --target tests/program/deploy/kpu_s1.json -o build/runs/mm64s.csp
-./build/tools/kpu-run/kpu-run --program build/runs/mm64s.csp --deploy tests/program/deploy/kpu_s1.json \
-    --system --run-dir build/runs/mm64s
-```
-
-It checks DRAM against L-B, bit for bit, and prints both subsystems' lines. The run directory holds
-`summary.txt`, `counters.json`, `trace.json` and `run.json`.
+A program on a larger mesh (`kpu-csp-gen --distributed --target tests/program/deploy/kpu_dmm_2x2.json`, run on that deck)
+has a memory-flow record per DMA engine.
 
 ## 2. Check
 
@@ -94,7 +50,6 @@ Check before you look: a check that fails names the burst, command or request to
 ```bash
 python3 tools/kpu-run/check_run_dir.py build/runs/mm64 --status ok
 python3 tools/trace/mflow_check.py build/runs/mm64/mem.mflow --summary
-python3 tests/cycle/check_trace.py build/runs/mm64/trace.json build/runs/mm64/counters.json
 ```
 
 - **`check_run_dir.py`**: `run.json` says what ran and how it ended, and every artifact it names
@@ -102,12 +57,11 @@ python3 tests/cycle/check_trace.py build/runs/mm64/trace.json build/runs/mm64/co
 - **`mflow_check.py`**: the record against the memory side's invariants. TF10 and TF11 are the
   banks' row state and the data bus. M1–M4 are the engine's windows, the store buffer, the order
   within a request, and the bursts. M5 is DRAM timing against the device's own table, in
-  controller ticks. M6 is arbitration, M7 the waits, M8 the record against `run.json`'s counts,
-  and M9–M11 each command's burst, the order within a burst, and refresh. Its docstring defines
+  controller ticks. M6 is arbitration, M7 the waits, M8 the record against `run.json`'s counts (a machine run's
+  `run.json` states no engine's counts yet, so M8 does not run on it), and M9–M11 each command's burst, the order within a burst, and refresh. Its docstring defines
   each check; `patterns/memory/lpddr5/INVARIANTS.md` maps the LPDDR5 invariants to them.
   `--summary` adds what the run did: page outcomes, throughput against the ceiling, each bank's
   commands, and the bursts' latency.
-- **`check_trace.py`**: the Perfetto trace is well formed and agrees with the counters.
 
 Each checker exits 0 when everything holds, 1 when something is violated, and 2 when it cannot
 read its input. On 1, parse the violations and fix the root cause. On 2 there are no
@@ -166,15 +120,14 @@ python3 tools/visualization/dram/pack.py timing build/runs/mm64/mem.mflow -o bui
 ```
 
 `tools/visualization/dram/pack.py` packs `timing`, `bank_analyzer`, `swimlane` or
-`blockdiagram`. The cycle core's own trace, `trace.json`, opens in Perfetto: use the index's
-button, or drag the file into https://ui.perfetto.dev.
+`blockdiagram`.
 
 ## 5. When something is wrong
 
 Start with the simplest run that shows it. Use one tile and one engine before reuse, and reuse
 before a larger machine. Then find the first rung where the records diverge.
 
-1. **The data is wrong** (`kpu-run` reports a slot or stored tile that is not bit for bit). The
+1. **The data is wrong** (`kpu-run` reports a tile that is not L-B's). The
    values answer to L-B. Check which tile and slot, then use the swimlanes to find the request
    that moved it.
 2. **A check fails.** Its message names the burst, command or request, and its cycle. Open the
