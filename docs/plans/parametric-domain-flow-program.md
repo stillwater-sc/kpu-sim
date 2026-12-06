@@ -762,7 +762,29 @@ No view goes dark between PRs:
      results through it. The flat API (`load_csp`, `run_csp`, `csp_reference`) stays for the tests of the flat
      machinery until M5 moves or deletes them, and M6 deletes it. `examples/program`'s `--placement` (the walker's
      slots, executed) went with the walker: in `csp 2`, a program's slots are its own.
-6. **M5, the remaining tests,** rewritten on `csp 2` or deleted where they test only the old machinery.
+6. **M5, the remaining tests,** rewritten on `csp 2` or deleted where they test only the old machinery. **Decided
+   2026-12-06:**
+   - **The old format (`csp 1.x`) retires.** The translator runs the old walker, so M6 cannot delete one without the
+     other. The 14 checked-in flat files are translated once and checked in as `csp 2` (M5-3). `kpu-csp-gen` emits
+     `csp 2` by default, and `kpu-run` refuses `csp 1.x` with the reason. M6 then deletes the parser, the walker and
+     the translator with the rest.
+   - **Tests of features `csp 2` cannot express yet are deleted:** ws/is (#395), retain/inherit (#773), an L2
+     accumulator's init, and an init from a staged copy. Their properties go into the issues, so they are rewritten
+     when the feature lands.
+
+   **M5-1 (done): the tests of the old machinery alone are deleted,** 20 files:
+   - the flat cycle-core rungs: `test_cycle_csp_l3`, the memory, compute and system subsystems, and the L3 demo;
+   - CTE's driver and its linear;
+   - the flat language, program, generator, driver and structure tests;
+   - the placement passes at every level;
+   - the bubble report and the v6 timed record;
+   - retain/inherit (#773, with its properties).
+
+   Their `csp 2` counterparts are in the run, machine-dflow, L0, L-T1 and migration tests. Not carried, and noted
+   here: the deck's DRAM write batching on the mesh machine (the memory subsystem's case), LU through every path of
+   the flat generator, and the flat validator's symbolic pass over a 1M² program.
+   **M5-2:** the files that mix the old machinery and properties `csp 2` must keep: each one's old cases deleted and its
+   properties rewritten on `csp 2`. **M5-3:** the format change.
 7. **M6, the deletion:** the old IR, parser, walker, placer, L-B, L-T1, CTE's CSP driver, the flat cycle-core
    paths, and the v6 writer.
 
