@@ -704,8 +704,10 @@ No view goes dark between PRs:
    machine), with `--run-dir`, `--bin-ps`, `--inputs` and `--emit-l0*`, on a mesh deck. `kpu_dmm_1x1_s1.json` is
    `kpu_s1`'s machine as a 1x1 mesh: a 128x64 array, 8 DMA engines, 128 L3 slots, its address folds. A plain deck,
    or none, is refused, with the mesh deck to use.
-   - **The run's value checks.** L-B's L0 trace is replayed (`TileProgramReference`) on every run, beside L-CA. It
-     is the only check beside L-B when L-CA does not run, until L-T1 computes values (#795).
+   - **The run's value checks.** L-B's L0 trace is replayed (`TileProgramReference`) on every run that has one,
+     beside L-CA. When L-CA does not run, the replay is the only check beside L-B, until L-T1 computes values
+     (#795). A program with no L0 form has no trace, and says so: the bound LU's renaming getrf, or a gather's
+     rows. When such a program's L-CA does not run either, L-B is its only value level, and L-T1 times it.
    - **L-CA not run (decided 2026-12-05).** The mesh machine computes int8 gemm, fp32 getrf and some fp32 vector
      calls. A program it does not model yet (an fp32 gemm, #794; LU's laswp) reports "L-CA not run: <reason>"
      and passes on L-B and the replay. run.json states it (`lca_not_run`), and `check_run_dir.py` takes the

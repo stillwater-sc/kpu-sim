@@ -1959,6 +1959,12 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path,
         return 2;
     }
     const platform::DeviceSpecification& device = spec->device(0);
+    // The L0 outputs, each its own file, and none of them a file the run directory holds or lies inside one of its
+    // bundles: checked before anything is written (local review of M3d-2a: --emit-l0 and --emit-l0-result naming one
+    // file wrote the trace over the results, and exit 0).
+    const std::vector<std::pair<std::string, std::string>> emits = {
+        {"--emit-l0", emit_trace}, {"--emit-l0-kernel", emit_kernel}, {"--emit-l0-result", emit_result}};
+    if (run_dir.empty() && !distinct_artifacts(emits, "")) return 2;
     std::optional<RunManifest> manifest;
     if (!run_dir.empty()) {
         std::error_code ec;
@@ -1977,17 +1983,23 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path,
         std::vector<std::pair<std::string, std::string>> outs = {
             {"the run directory's structure.json", run_dir + "/structure.json"},
             {"the run directory's counters.json", run_dir + "/counters.json"}};
+        outs.insert(outs.end(), emits.begin(), emits.end());
         for (const std::string& b : bundles) outs.push_back({"the run directory's " + b, run_dir + "/" + b});
         if (!distinct_artifacts(outs, run_dir)) return 2;
         // Nor may a file destination lie inside a bundle (#707): structure.json linked to
         // dflow/manifest.json would replace the bundle's manifest after the bundle is written.
+        std::vector<std::pair<std::string, std::string>> files;   // what it is, where
+        for (const char* file : {"structure.json", "summary.txt", "run.json", "run.json.tmp", "counters.json"})
+            files.push_back({std::string("the run directory's ") + file, run_dir + "/" + file});
+        for (const auto& [what, path] : emits)
+            if (!path.empty()) files.push_back({what + " " + path, path});
         for (const std::string& bundle : bundles) {
             const std::filesystem::path in = resolved_path(run_dir + "/" + bundle);
-            for (const char* file : {"structure.json", "summary.txt", "run.json", "run.json.tmp", "counters.json"}) {
-                const std::filesystem::path at = resolved_path(run_dir + "/" + file);
+            for (const auto& [file, path] : files) {
+                const std::filesystem::path at = resolved_path(path);
                 const auto rel = at.lexically_relative(in);
                 if (!rel.empty() && *rel.begin() != ".." && rel != ".") {
-                    std::cerr << "kpu-run: the run directory's " << file << " names a file inside its " << bundle
+                    std::cerr << "kpu-run: " << file << " names a file inside the run directory's " << bundle
                               << " bundle (" << at.string() << "), which the run writes whole\n";
                     return 2;
                 }
@@ -2150,7 +2162,9 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path,
                     std::ofstream out(file, std::ios::binary);
                     serialize::WriteOptions opt;
                     opt.include_values = values;
-                    if (!(out << serialize::to_string(t, opt))) throw std::runtime_error("cannot write '" + file + "'");
+                    out << serialize::to_string(t, opt);
+                    out.close();   // a failure flushing the last bytes is the write's failure too (local review of M3d-2a)
+                    if (!out) throw std::runtime_error("cannot write '" + file + "'");
                     std::cout << "wrote  " << file << "  (" << what << ")\n";
                 };
                 if (!emit_result.empty() && !lb_result) throw std::runtime_error("--emit-l0-result: L-B did not run: " + trace_note);
