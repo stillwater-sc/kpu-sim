@@ -1,6 +1,11 @@
 # The `.kpuld` golden corpus
 
-Checked-in loadables that CI **loads**, so the container cannot rot quietly (#305).
+Checked-in loadables, the container's evidence (#305).
+
+> **No reader loads them until v0.13.0.** The loadable library and the host orchestration built on it (`KpuDevice`, the
+> orchestrator, MMIO) were removed in the one-format migration's M4 (decided 2026-12-06), since their operators carried
+> flat CSP programs. They come back on `csp 2` with the host orchestration (#773, #774), and these files are then loaded
+> again, or replaced with a version bump. The schema is `schemas/kpu_loadable.fbs`.
 
 | File | Role |
 |---|---|

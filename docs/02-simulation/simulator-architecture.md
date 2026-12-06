@@ -226,8 +226,9 @@ reads the program and the deployment, and calls the platform. The platform owns 
 
 - **An L0 program from a file** (`kpu-run --program p.l0`, `run_l0_program`) runs at L-B only.
   It is a trace, the oracle CSP runs answer to, not a program the timed levels execute.
-- **The orchestration and loadable path** (ADR 0003; `include/sw/kpu/orchestration/`, `.kpuld`)
-  carries `.csp` text in its operators and runs them through the same platform.
+- **The orchestration and loadable path** (ADR 0003; `.kpuld`): removed in the one-format migration's M4, since its
+  operators carried flat CSP programs. It comes back on `csp 2` with the host orchestration in v0.13.0 (#773, #774);
+  its schema, `schemas/kpu_loadable.fbs`, and its golden files, `tests/program/loadable/`, stay.
 - **Frozen or retiring:** the DMProgram executors and `include/sw/kpu/models/dataflow/` (ADR 0001
   D6, #266) move tile identity and credit state but never values. Do not use them as a template.
   `TileTransactionExecutor`, the L0 L-T1 executor, retired in kpu-run-csp-programs step 4e.

@@ -122,15 +122,6 @@ set_tests_properties(test_timed_record PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
-# One program on both sides: a CSP program as the KPU RTL's tile command stream (#397)
-kpu_add_component_test(test_tile_commands "program"
-    test_tile_commands.cpp
-)
-
-set_tests_properties(test_tile_commands PROPERTIES
-    LABELS "program;csp;tilecmd;v0.9"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-)
 
 # The KPU RTL generator's machine as a deployment (#396): kpu_soc_2x2.json, one tile of the
 # generator's kpu_2x2_systolic, read and run; and the converter keeps it in step with the vendored
@@ -451,35 +442,8 @@ set_tests_properties(test_l0_corpus PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
-# The deciding orchestrator: descriptors, status, program-order acquisition (#305 inc. 2)
-kpu_add_component_test(test_orchestrator "program"
-    test_orchestrator.cpp
-)
 
-set_tests_properties(test_orchestrator PROPERTIES
-    LABELS "program;orchestration;v0.9"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}     # reads tests/program/csp/*.csp
-)
 
-# The call ABI as MMIO: rings, doorbell, status registers, the payload-free bus (#305 inc. 3)
-kpu_add_component_test(test_orchestration_mmio "program"
-    test_orchestration_mmio.cpp
-)
-
-set_tests_properties(test_orchestration_mmio PROPERTIES
-    LABELS "program;orchestration;v0.9"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}     # reads tests/program/csp/*.csp
-)
-
-# Reserve-then-launch: R1-R4, the freedom, and sufficiency (#305 inc. 3; CSP operators, 4d.2)
-kpu_add_component_test(test_reservation "program"
-    test_reservation.cpp
-)
-
-set_tests_properties(test_reservation PROPERTIES
-    LABELS "program;orchestration;v0.9"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}     # reads tests/program/csp/*.csp
-)
 
 # The tile-flow record and its .tflow bundle (#286 step 2)
 kpu_add_component_test(test_tile_flow_record "program"
@@ -559,15 +523,6 @@ set_tests_properties(test_floorplan PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
-# The KPU loadable container: the unit of deployment (#305 increment 1)
-kpu_add_component_test(test_loadable "program"
-    test_loadable.cpp
-)
-
-set_tests_properties(test_loadable PROPERTIES
-    LABELS "program;loadable;v0.9"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-)
 
 # A deployment is data: one machine description, JSON at its edge (#282)
 kpu_add_component_test(test_deployment_spec "program"
