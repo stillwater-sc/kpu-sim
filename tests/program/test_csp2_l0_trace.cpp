@@ -825,3 +825,23 @@ program chained machine mesh(1x1) {
     CHECK(csp::compare_trace(p, trace, lb.result()).empty());
     CHECK_FALSE(csp::compare_values(trace, lb.result()).empty());   // the temp is what differs
 }
+
+TEST_CASE("M3d-2a: a run's L0 check tells a program with no trace from a replay that fails", "[program][csp][l0][m3d]") {
+    // CodeRabbit, local review of M3d-2a: a replay that threw read as "no trace", and the run passed.
+    const csp::DistributedProgram p1 = csp::lang::parse_distributed(read_file("tests/program/csp/distributed/vector_to_node3.dcsp"));
+    const TileProgram in = csp::distributed_inputs(p1, 3);
+    const csp::L0Check clean = csp::check_l0(p1, in);
+    CHECK(clean.trace.has_value());
+    CHECK(clean.bad.empty());
+    CHECK(clean.no_trace.empty());
+    const csp::L0Check thrown = csp::check_l0(p1, in, [](TileProgram&) { throw std::runtime_error("slot 3 left held"); });
+    CHECK(thrown.trace.has_value());
+    CHECK(thrown.bad.find("replay: slot 3 left held") != std::string::npos);
+    // The bound LU renames its factors (getrf): no L0 form, which is not a failure.
+    const csp::DistributedProgram lu = csp::lang::parse_distributed(read_file("tests/program/csp/distributed/lu_2x2_64_cyclic.dcsp"));
+    const csp::L0Check none = csp::check_l0(lu, csp::distributed_inputs(lu, 3));
+    CHECK_FALSE(none.trace.has_value());
+    CHECK(none.bad.empty());
+    CHECK(none.no_trace.find("renaming call") != std::string::npos);
+    CHECK(none.lb_result.has_value());
+}

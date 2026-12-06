@@ -419,13 +419,43 @@ TEST_CASE("M3d-2a: no L3 slot of a translated program receives one tile twice, s
         const auto v = csp::check_distributed(p, s.device(0));
         for (const auto& x : v) INFO(x.rule << " " << x.message);
         CHECK(v.empty());
-        std::map<std::string, std::set<std::string>> got;   // an L3 slot -> the tiles it receives
+        // A writeback is an in-place update, a new value under the tile's name: no slot receives two of one tile.
+        std::map<std::string, std::set<std::string>> got;   // an L3 slot -> the tiles written back into it
         std::map<std::string, std::size_t> twice;
         for (const csp::MeshAction& a : p.actions) {
-            if (!a.to || a.to->pool != csp::SlotRef::Pool::L3) continue;
+            if (a.kind != csp::MeshAction::Kind::Drain || !a.to || a.to->pool != csp::SlotRef::Pool::L3) continue;
             const std::string at = a.to->to_string(), t = a.written().to_string();
             if (!got[at].insert(t).second) ++twice[at + " " + t];
         }
         CHECK(twice.empty());
     }
+}
+
+TEST_CASE("M3d-2a: an L3 life prefers a slot that has not held its tile, and never needs more slots than it holds at once",
+          "[program][csp][migration][translate][m3d]") {
+    namespace td = csp::translate_detail;
+    // A tile loaded and released 129 times, one copy at a time: one slot (CodeRabbit, local review of M3d-2a: 129).
+    std::vector<td::Life> again(129);
+    std::vector<td::Life*> lives;
+    for (std::size_t i = 0; i < again.size(); ++i) {
+        again[i] = td::Life{2 * i, 2 * i + 1, 0, "A[0,0]"};
+        lives.push_back(&again[i]);
+    }
+    CHECK(td::allocate(lives) == 1);
+    // A and B in slots 0 and 1, both freed; A again: slot 1, which has not held A, not the lowest.
+    td::Life a{0, 1, 0, "A[0,0]"}, b{0, 1, 0, "B[0,0]"}, a2{2, 3, 0, "A[0,0]"};
+    CHECK(td::allocate({&a, &b, &a2}) == 2);
+    CHECK(a.slot == 0);
+    CHECK(b.slot == 1);
+    CHECK(a2.slot == 1);
+    // Versions (writebacks): a tile rewritten in place never shares a slot with its earlier value, even when that
+    // takes a new slot.
+    std::vector<td::Life> v(3);
+    std::vector<td::Life*> vl;
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        v[i] = td::Life{2 * i, 2 * i + 1, 0, "A[2,3]"};
+        vl.push_back(&v[i]);
+    }
+    CHECK(td::allocate(vl, /*versions=*/true) == 3);
+    CHECK(td::allocate(vl) == 1);
 }

@@ -2072,21 +2072,11 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path,
     // L-B's L0 trace and its replay (distributed_l0.hpp, M3a): a value check beside L-CA's on every run, and the only
     // one beside L-B when L-CA does not run (fp32 gemm, #794; L-T1 computes no values yet, #795). A program with no
     // L0 form (a gather's rows) has none, and says so.
-    std::optional<TileProgram> trace, lb_result;
-    std::string replay_bad, trace_note;
-    try {
-        csp::DistributedBehavioral lb;
-        lb.run(p, inputs);
-        lb_result = lb.result();
-        trace = csp::distributed_l0(p, inputs, lb.executed());
-        TileProgram replayed = *trace;
-        TileProgramReference ref;
-        ref.run(replayed);
-        replay_bad = csp::compare_trace(p, replayed, *lb_result);
-    } catch (const std::exception& e) {
-        trace.reset();
-        trace_note = e.what();
-    }
+    const csp::L0Check l0 = csp::check_l0(p, inputs);
+    const std::optional<TileProgram>& trace = l0.trace;
+    const std::optional<TileProgram>& lb_result = l0.lb_result;
+    const std::string& replay_bad = l0.bad;
+    const std::string& trace_note = l0.no_trace;
     // L-CA, the mesh machine. A program it does not model yet is not run, and says why (decided 2026-12-05); any
     // other failure is the run's.
     sw::kpu::cycle::MachineRun mr;
@@ -2120,14 +2110,12 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path,
             for (std::size_t i = 1; i < r.mismatches.size() && i < 20; ++i) summary << "          " << r.mismatches[i] << "\n";
         }
     }
-    if (trace) {
-        if (replay_bad.empty())
-            summary << "  L-B's L0 trace (" << trace->ops().size() << " ops) replays to L-B's values\n";
-        else
-            summary << "  FAILED: L-B's L0 trace does not replay to L-B's values: " << replay_bad << "\n";
-    } else {
+    if (!replay_bad.empty())
+        summary << "  FAILED: L-B's L0 check: " << replay_bad << "\n";
+    else if (trace)
+        summary << "  L-B's L0 trace (" << trace->ops().size() << " ops) replays to L-B's values\n";
+    else
         summary << "  L-B's L0 trace is not made: " << trace_note << "\n";
-    }
     if (mr.records.recorded && !mr.records.lb_recorded)
         summary << "  L-B's record (lb.dflow) is not written: " << mr.records.lb_error << "\n";
     // The operational laws on the machine's counters (M3c), as the memory, compute and system runs check theirs.

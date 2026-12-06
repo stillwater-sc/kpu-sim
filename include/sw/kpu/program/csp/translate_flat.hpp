@@ -74,13 +74,18 @@ struct Life {
     std::string tile{};                 // an L3 life: the tile it holds, by name (empty: none to keep apart)
 };
 
-// One writer's slots, allocated over its lives: each takes the lowest slot free at its opening that has never held
-// its tile (an L3 life names it). An L3 slot that received one tile twice would hold two copies of one name, and its
-// readers by name, several processes, could each take either: D4 refuses it (the translated LU, M3d-2a, rewrote A[2,3]
-// in place into the L3 slot it had just freed). An L2 slot's copies are read by one process (the compute tile; a
-// result, its drain), so they need no names kept apart. A life opened and closed at one index holds its slot through
-// that action. Returns how many slots the writer needs.
-inline std::uint32_t allocate(std::vector<Life*> lives) {
+// One writer's slots, allocated over its lives: each takes the lowest slot free at its opening, preferring one that
+// has never held its tile (an L3 life names it).
+// - `versions` (the writebacks: each an in-place update, a new value under the tile's name): a slot never receives
+//   one tile twice. Two versions of one name in one slot, read by name by several processes, are ambiguous: D4
+//   refuses it (the translated LU, M3d-2a, rewrote A[2,3] in place into the slot it had just freed). So a tile updated
+//   in place k times can need k of these slots, which the deployment's L3 capacity check bounds.
+// - otherwise (the DMA's loads: a reload brings the same value back) the preference never adds a slot: when every free
+//   slot has held the tile, the lowest free one is taken, so the writer needs no more slots than it holds at once
+//   (CodeRabbit, local review of M3d-2a: a tile loaded and released 129 times needed 129 slots).
+// An L2 slot's copies are read by one process (the compute tile; a result, its drain), so they need no names kept
+// apart. A life opened and closed at one index holds its slot through that action. Returns how many slots it needs.
+inline std::uint32_t allocate(std::vector<Life*> lives, bool versions = false) {
     struct Ev { std::size_t at; bool close; Life* life; };
     std::vector<Ev> ev;
     for (Life* l : lives) {
@@ -99,6 +104,10 @@ inline std::uint32_t allocate(std::vector<Life*> lives) {
         const std::string& t = v.life->tile;
         std::uint32_t k = 0;
         while (k < busy.size() && (busy[k] || (!t.empty() && held[k].count(t)))) ++k;
+        if (k == busy.size() && !versions) {   // every free slot has held it: the lowest free one, if any
+            k = 0;
+            while (k < busy.size() && busy[k]) ++k;
+        }
         if (k == busy.size()) {
             busy.push_back(false);
             held.emplace_back();
@@ -527,7 +536,7 @@ inline DistributedProgram translate_flat(const lang::Program& ast) {
             l2c.push_back(&c.pivot_life);
         }
     }
-    const std::uint32_t n_dma = allocate(dma_l3), n_bmc = allocate(bmc_l3);
+    const std::uint32_t n_dma = allocate(dma_l3), n_bmc = allocate(bmc_l3, /*versions=*/true);
     const std::uint32_t n_a = allocate(l2a), n_b = allocate(l2b), n_x = allocate(l2x), n_c = allocate(l2c);
     const std::uint32_t b_base = n_a, x_base = b_base + n_b, c_base = x_base + n_x;
     const auto range = [](std::uint32_t base, std::uint32_t count) {
