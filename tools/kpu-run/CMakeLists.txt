@@ -16,6 +16,9 @@ kpu_add_tool(run
 # NOTE: the guard is KPU_BUILD_TESTS, not BUILD_TESTING. BUILD_TESTING is empty in this
 # project (it never includes CTest), so a `if(BUILD_TESTING)` block silently registers
 # nothing — which is how examples/characterize's smoke test went unregistered.
+# The checked-in version-6 records, unpacked (v6_fixtures_extract, at the end of this file).
+set(KPU_V6 ${CMAKE_BINARY_DIR}/v6_fixtures)
+
 if(KPU_BUILD_TESTS)
     # kpu-run is the simulator: it runs a program and does not write one
     # (kpu-run-csp-programs step 5). The derivation flags are refused by name, with where their
@@ -799,7 +802,7 @@ if(KPU_BUILD_TESTS)
         set_tests_properties(kpu_run_csp_tflow_t64 PROPERTIES DEPENDS csp_gen_t64_matmul)
         add_test(NAME tileflow_bind_t64
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/tileflow/test_bind.py
-                    ${CMAKE_CURRENT_BINARY_DIR}/csp_t64.tflow
+                    ${KPU_V6}/csp_t64.tflow
                     ${CMAKE_BINARY_DIR}/tools/floorplan/t64_floorplan.json)
         set_tests_properties(tileflow_bind_t64 PROPERTIES DEPENDS "kpu_run_csp_tflow_t64;kpu_floorplan_t64")
         # ---- version 4/5: a CSP program's record (kpu-run-csp-programs step 4b); version 5 carries ----
@@ -820,25 +823,25 @@ if(KPU_BUILD_TESTS)
                     --deploy ${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_s1.json
                     --tflow ${CMAKE_CURRENT_BINARY_DIR}/csp_linear.tflow)
         add_test(NAME tflow_check_csp_t4
-            COMMAND ${KPU_PYTHON3} ${_tflow_check} ${CMAKE_CURRENT_BINARY_DIR}/csp_t4.tflow)
+            COMMAND ${KPU_PYTHON3} ${_tflow_check} ${KPU_V6}/csp_t4.tflow)
         set_tests_properties(tflow_check_csp_t4 PROPERTIES DEPENDS kpu_run_csp_tflow_t4)
         add_test(NAME tflow_check_csp_linear
-            COMMAND ${KPU_PYTHON3} ${_tflow_check} ${CMAKE_CURRENT_BINARY_DIR}/csp_linear.tflow)
+            COMMAND ${KPU_PYTHON3} ${_tflow_check} ${KPU_V6}/csp_linear.tflow)
         set_tests_properties(tflow_check_csp_linear PROPERTIES DEPENDS kpu_run_csp_tflow_linear)
         add_test(NAME tflow_check_v4_selftest
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_tflow_check_v4.py
-                    ${CMAKE_CURRENT_BINARY_DIR}/csp_linear.tflow)
+                    ${KPU_V6}/csp_linear.tflow)
         set_tests_properties(tflow_check_v4_selftest PROPERTIES DEPENDS kpu_run_csp_tflow_linear)
         # The staged matmul's record: L2 stagings, the walker's operand copies and results (#387),
         # and small enough to embed (pack.py's 12 MiB). The linear run's record grew past it once
         # its copies were drawn in L2.
         add_test(NAME tileflow_viewer_csp_smoke
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/tileflow/test_viewer.py
-                    ${CMAKE_CURRENT_BINARY_DIR}/csp_staged.tflow)
+                    ${KPU_V6}/csp_staged.tflow)
         set_tests_properties(tileflow_viewer_csp_smoke PROPERTIES FIXTURES_REQUIRED dflow_staged)
         add_test(NAME tileflow_bind_csp_t4
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/tileflow/test_bind.py
-                    ${CMAKE_CURRENT_BINARY_DIR}/csp_t4.tflow
+                    ${KPU_V6}/csp_t4.tflow
                     ${CMAKE_BINARY_DIR}/tools/floorplan/t4_floorplan.json)
         set_tests_properties(tileflow_bind_csp_t4 PROPERTIES DEPENDS "kpu_run_csp_tflow_t4;kpu_floorplan_t4")
         # Residency across operators (step 4d): an inherited slot is Seeded, a retained one Held,
@@ -849,7 +852,7 @@ if(KPU_BUILD_TESTS)
                         --deploy ${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_s1.json
                         --level block-sequential --tflow ${CMAKE_CURRENT_BINARY_DIR}/csp_${_chain}.tflow)
             add_test(NAME tflow_check_csp_${_chain}
-                COMMAND ${KPU_PYTHON3} ${_tflow_check} ${CMAKE_CURRENT_BINARY_DIR}/csp_${_chain}.tflow)
+                COMMAND ${KPU_PYTHON3} ${_tflow_check} ${KPU_V6}/csp_${_chain}.tflow)
             set_tests_properties(tflow_check_csp_${_chain} PROPERTIES DEPENDS kpu_run_csp_tflow_${_chain})
             set_tests_properties(kpu_run_csp_tflow_${_chain} tflow_check_csp_${_chain}
                 PROPERTIES LABELS "program;tileflow;csp")
@@ -1441,7 +1444,7 @@ if(KPU_BUILD_TESTS)
                 COMMAND run --program ${_corpus}/${_p}.csp
                         --dflow ${CMAKE_CURRENT_BINARY_DIR}/csp_${_p}.dflow ${_vals})
             add_test(NAME dflow_check_${_p}
-                COMMAND ${KPU_PYTHON3} ${_dflow_check} ${CMAKE_CURRENT_BINARY_DIR}/csp_${_p}.dflow)
+                COMMAND ${KPU_PYTHON3} ${_dflow_check} ${KPU_V6}/csp_${_p}.dflow)
             set_tests_properties(kpu_run_csp_dflow_${_p} PROPERTIES FIXTURES_SETUP dflow_${_p})
             set_tests_properties(dflow_check_${_p} PROPERTIES FIXTURES_REQUIRED dflow_${_p})
             list(APPEND _dflow_tests kpu_run_csp_dflow_${_p} dflow_check_${_p})
@@ -1453,7 +1456,7 @@ if(KPU_BUILD_TESTS)
                     --level block-sequential --dflow-values all
                     --dflow ${CMAKE_CURRENT_BINARY_DIR}/csp_matmul_int8.dflow)
         add_test(NAME dflow_check_matmul_int8
-            COMMAND ${KPU_PYTHON3} ${_dflow_check} ${CMAKE_CURRENT_BINARY_DIR}/csp_matmul_int8.dflow)
+            COMMAND ${KPU_PYTHON3} ${_dflow_check} ${KPU_V6}/csp_matmul_int8.dflow)
         set_tests_properties(kpu_run_csp_dflow_matmul_int8 PROPERTIES FIXTURES_SETUP dflow_matmul_int8)
         set_tests_properties(dflow_check_matmul_int8 PROPERTIES FIXTURES_REQUIRED dflow_matmul_int8)
         list(APPEND _dflow_tests kpu_run_csp_dflow_matmul_int8 dflow_check_matmul_int8)
@@ -1462,7 +1465,7 @@ if(KPU_BUILD_TESTS)
                 COMMAND run --program ${_csp}/${_p}.csp --deploy ${_deploy}/kpu_s1.json --level behavioral
                         --dflow ${CMAKE_CURRENT_BINARY_DIR}/csp_${_p}.dflow)
             add_test(NAME dflow_check_${_p}
-                COMMAND ${KPU_PYTHON3} ${_dflow_check} ${CMAKE_CURRENT_BINARY_DIR}/csp_${_p}.dflow)
+                COMMAND ${KPU_PYTHON3} ${_dflow_check} ${KPU_V6}/csp_${_p}.dflow)
             set_tests_properties(kpu_run_csp_dflow_${_p} PROPERTIES FIXTURES_SETUP dflow_${_p})
             set_tests_properties(dflow_check_${_p} PROPERTIES FIXTURES_REQUIRED dflow_${_p})
             list(APPEND _dflow_tests kpu_run_csp_dflow_${_p} dflow_check_${_p})
@@ -1476,7 +1479,7 @@ if(KPU_BUILD_TESTS)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
         )
         add_test(NAME dflow_check_cut
-            COMMAND ${KPU_PYTHON3} ${_dflow_check} ${CMAKE_CURRENT_BINARY_DIR}/csp_cut.dflow)
+            COMMAND ${KPU_PYTHON3} ${_dflow_check} ${KPU_V6}/csp_cut.dflow)
         set_tests_properties(kpu_run_csp_dflow_cut PROPERTIES FIXTURES_SETUP dflow_cut)
         set_tests_properties(dflow_check_cut PROPERTIES FIXTURES_REQUIRED dflow_cut)
         add_test(NAME csp_gen_dflow_reference
@@ -1491,7 +1494,7 @@ if(KPU_BUILD_TESTS)
         set_tests_properties(kpu_run_csp_dflow_reference PROPERTIES
             FIXTURES_REQUIRED dflow_reference_csp FIXTURES_SETUP dflow_reference)
         add_test(NAME dflow_check_reference
-            COMMAND ${KPU_PYTHON3} ${_dflow_check} ${CMAKE_CURRENT_BINARY_DIR}/csp_reference.dflow)
+            COMMAND ${KPU_PYTHON3} ${_dflow_check} ${KPU_V6}/csp_reference.dflow)
         set_tests_properties(dflow_check_reference PROPERTIES FIXTURES_REQUIRED dflow_reference)
         # L2 staging (l2-reuse-and-fabric-pipeline-view.md step 3): kpu-csp-gen --stage-a, recorded
         # with its L-T1 overlay and checked (S1-S4), and read by the viewer.
@@ -1505,17 +1508,17 @@ if(KPU_BUILD_TESTS)
                     --dflow-values A[1,0],A[1,2],C[1,1]
                     --tflow ${CMAKE_CURRENT_BINARY_DIR}/csp_staged.tflow)
         add_test(NAME dflow_check_staged
-            COMMAND ${KPU_PYTHON3} ${_dflow_check} ${CMAKE_CURRENT_BINARY_DIR}/csp_staged.dflow)
+            COMMAND ${KPU_PYTHON3} ${_dflow_check} ${KPU_V6}/csp_staged.dflow)
         # Its tile-flow record (version 6, step 4): the staged L2 copies and the fabric's chains,
         # checked (TF13, TF14), self-tested, and read by the tile-flow viewer.
         add_test(NAME tflow_check_staged
-            COMMAND ${KPU_PYTHON3} ${_tflow_check} ${CMAKE_CURRENT_BINARY_DIR}/csp_staged.tflow)
+            COMMAND ${KPU_PYTHON3} ${_tflow_check} ${KPU_V6}/csp_staged.tflow)
         add_test(NAME tflow_check_v6_selftest
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_tflow_check_v6.py
-                    ${CMAKE_CURRENT_BINARY_DIR}/csp_staged.tflow)
+                    ${KPU_V6}/csp_staged.tflow)
         add_test(NAME tileflow_viewer_staged
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/tileflow/test_viewer.py
-                    ${CMAKE_CURRENT_BINARY_DIR}/csp_staged.tflow)
+                    ${KPU_V6}/csp_staged.tflow)
         set_tests_properties(tflow_check_staged tflow_check_v6_selftest tileflow_viewer_staged
             PROPERTIES FIXTURES_REQUIRED dflow_staged)
         set_tests_properties(csp_gen_dflow_staged PROPERTIES FIXTURES_SETUP dflow_staged_csp)
@@ -1550,12 +1553,12 @@ if(KPU_BUILD_TESTS)
                     --dflow ${CMAKE_CURRENT_BINARY_DIR}/csp_l2acc.dflow
                     --tflow ${CMAKE_CURRENT_BINARY_DIR}/csp_l2acc.tflow)
         add_test(NAME dflow_check_l2acc
-            COMMAND ${KPU_PYTHON3} ${_dflow_check} ${CMAKE_CURRENT_BINARY_DIR}/csp_l2acc.dflow)
+            COMMAND ${KPU_PYTHON3} ${_dflow_check} ${KPU_V6}/csp_l2acc.dflow)
         add_test(NAME tflow_check_l2acc
-            COMMAND ${KPU_PYTHON3} ${_tflow_check} ${CMAKE_CURRENT_BINARY_DIR}/csp_l2acc.tflow)
+            COMMAND ${KPU_PYTHON3} ${_tflow_check} ${KPU_V6}/csp_l2acc.tflow)
         add_test(NAME l2acc_checks_selftest
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_l2acc_checks.py
-                    ${CMAKE_CURRENT_BINARY_DIR}/csp_l2acc.dflow ${CMAKE_CURRENT_BINARY_DIR}/csp_l2acc.tflow)
+                    ${KPU_V6}/csp_l2acc.dflow ${KPU_V6}/csp_l2acc.tflow)
         set_tests_properties(csp_gen_dflow_l2acc PROPERTIES FIXTURES_SETUP dflow_l2acc_csp)
         # The timed levels' own records (#402, version 6.2): L-T1's and L-CA's events with their
         # cycles, L2 and the accumulator by slot. The L2 accumulator's program at both levels, the
@@ -1578,7 +1581,7 @@ if(KPU_BUILD_TESTS)
         set_tests_properties(kpu_run_csp_dflow_timed_lu PROPERTIES FIXTURES_SETUP dflow_timed_lu)
         foreach(_t l2acc_lt1 l2acc_lca linear_lt1 linear_lca lu_lt1)
             add_test(NAME dflow_check_timed_${_t}
-                COMMAND ${KPU_PYTHON3} ${_dflow_check} ${CMAKE_CURRENT_BINARY_DIR}/timed_${_t}.dflow)
+                COMMAND ${KPU_PYTHON3} ${_dflow_check} ${KPU_V6}/timed_${_t}.dflow)
         endforeach()
         set_tests_properties(dflow_check_timed_l2acc_lt1 dflow_check_timed_l2acc_lca PROPERTIES
             FIXTURES_REQUIRED dflow_timed_l2acc)
@@ -1600,11 +1603,11 @@ if(KPU_BUILD_TESTS)
             FIXTURES_REQUIRED dflow_rtl_sample_abc FIXTURES_SETUP dflow_timed_sample)
         add_test(NAME dflow_diff_selftest
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_dflow_diff.py
-                    ${CMAKE_CURRENT_BINARY_DIR}/timed_linear_lt1.dflow
-                    ${CMAKE_CURRENT_BINARY_DIR}/timed_linear_lca.dflow
+                    ${KPU_V6}/timed_linear_lt1.dflow
+                    ${KPU_V6}/timed_linear_lca.dflow
                     ${CMAKE_CURRENT_BINARY_DIR}/rtl_sample_abc.dflow
-                    ${CMAKE_CURRENT_BINARY_DIR}/timed_sample_lca.dflow
-                    ${CMAKE_CURRENT_BINARY_DIR}/csp_matmul_48x48x48_t16.dflow)
+                    ${KPU_V6}/timed_sample_lca.dflow
+                    ${KPU_V6}/csp_matmul_48x48x48_t16.dflow)
         set_tests_properties(dflow_diff_selftest PROPERTIES FIXTURES_REQUIRED
             "dflow_timed_linear;dflow_rtl_sample_abc;dflow_timed_sample;dflow_matmul_48x48x48_t16"
             LABELS "program;csp;domainflow")
@@ -1612,12 +1615,12 @@ if(KPU_BUILD_TESTS)
         # program, overlaid, and the RTL sample; an L-B record (no time) is refused.
         add_test(NAME occupancy_viewer
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/occupancy/test_viewer.py
-                    ${CMAKE_CURRENT_BINARY_DIR}/timed_l2acc_lca.dflow
-                    ${CMAKE_CURRENT_BINARY_DIR}/timed_l2acc_lt1.dflow
+                    ${KPU_V6}/timed_l2acc_lca.dflow
+                    ${KPU_V6}/timed_l2acc_lt1.dflow
                     ${CMAKE_CURRENT_BINARY_DIR}/rtl_sample.dflow
                     ${CMAKE_CURRENT_BINARY_DIR}/rtl_sample_addressed.dflow
-                    --lb ${CMAKE_CURRENT_BINARY_DIR}/csp_matmul_48x48x48_t16.dflow
-                    --ambiguous ${CMAKE_CURRENT_BINARY_DIR}/timed_sample_lca.dflow
+                    --lb ${KPU_V6}/csp_matmul_48x48x48_t16.dflow
+                    --ambiguous ${KPU_V6}/timed_sample_lca.dflow
                     ${CMAKE_CURRENT_BINARY_DIR}/rtl_sample_abc.dflow)
         set_tests_properties(occupancy_viewer PROPERTIES FIXTURES_REQUIRED
             "dflow_timed_l2acc;dflow_rtl_sample;dflow_rtl_sample_addressed;dflow_matmul_48x48x48_t16;dflow_timed_sample;dflow_rtl_sample_abc"
@@ -1626,7 +1629,7 @@ if(KPU_BUILD_TESTS)
         # M3d-1): lanes on the run's blocks, each node's slots, holdings from the events' slots.
         add_test(NAME occupancy_viewer_v7
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/occupancy/test_viewer_v7.py
-                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1/dflow ${CMAKE_CURRENT_BINARY_DIR}/timed_l2acc_lca.dflow)
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1/dflow ${KPU_V6}/timed_l2acc_lca.dflow)
         set_tests_properties(occupancy_viewer_v7 PROPERTIES FIXTURES_REQUIRED "dcsp_p1_tflow;dflow_timed_l2acc"
             LABELS "program;csp;domainflow;viewer;dmm")
         # A standalone tile (#473): operands the host placed in L3 (inherit), a result kept there
@@ -1639,9 +1642,9 @@ if(KPU_BUILD_TESTS)
         set_tests_properties(kpu_run_csp_dflow_standalone PROPERTIES FIXTURES_SETUP dflow_standalone)
         add_test(NAME dflow_standalone_selftest
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_dflow_standalone.py
-                    ${CMAKE_CURRENT_BINARY_DIR}/standalone_lb.dflow
-                    ${CMAKE_CURRENT_BINARY_DIR}/standalone_lt1.dflow
-                    ${CMAKE_CURRENT_BINARY_DIR}/timed_linear_lt1.dflow)
+                    ${KPU_V6}/standalone_lb.dflow
+                    ${KPU_V6}/standalone_lt1.dflow
+                    ${KPU_V6}/timed_linear_lt1.dflow)
         set_tests_properties(dflow_standalone_selftest PROPERTIES
             FIXTURES_REQUIRED "dflow_standalone;dflow_timed_linear" LABELS "program;csp;domainflow")
         # A timed record needs its level: --dflow-lca without L-CA is refused by name.
@@ -1657,13 +1660,13 @@ if(KPU_BUILD_TESTS)
         # without Playwright), showing the partials and their merges for what they are.
         add_test(NAME l2acc_views
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/test_l2acc_views.py
-                    ${CMAKE_CURRENT_BINARY_DIR}/csp_l2acc.dflow ${CMAKE_CURRENT_BINARY_DIR}/csp_l2acc.tflow)
+                    ${KPU_V6}/csp_l2acc.dflow ${KPU_V6}/csp_l2acc.tflow)
         set_tests_properties(dflow_check_l2acc tflow_check_l2acc l2acc_checks_selftest l2acc_views
             PROPERTIES FIXTURES_REQUIRED dflow_l2acc)
         add_test(NAME dflow_check_selftest
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_dflow_check.py
-                    ${CMAKE_CURRENT_BINARY_DIR}/csp_linear_64_t16_relu.dflow
-                    ${CMAKE_CURRENT_BINARY_DIR}/csp_staged.dflow)
+                    ${KPU_V6}/csp_linear_64_t16_relu.dflow
+                    ${KPU_V6}/csp_staged.dflow)
         set_tests_properties(dflow_check_selftest PROPERTIES FIXTURES_REQUIRED "dflow_linear_64_t16_relu;dflow_staged")
         # The L-T1 overlay's slot waits (step 5): a stream that reuses its slots early.
         add_test(NAME kpu_run_csp_dflow_streamed
@@ -1676,7 +1679,7 @@ if(KPU_BUILD_TESTS)
         )
         set_tests_properties(kpu_run_csp_dflow_streamed PROPERTIES FIXTURES_SETUP dflow_streamed)
         add_test(NAME dflow_check_streamed
-            COMMAND ${KPU_PYTHON3} ${_dflow_check} ${CMAKE_CURRENT_BINARY_DIR}/csp_streamed.dflow)
+            COMMAND ${KPU_PYTHON3} ${_dflow_check} ${KPU_V6}/csp_streamed.dflow)
         set_tests_properties(dflow_check_streamed PROPERTIES FIXTURES_REQUIRED dflow_streamed)
         # A value selection that names no operand is refused, and writes nothing.
         add_test(NAME kpu_run_csp_dflow_values_refuses
@@ -1713,9 +1716,9 @@ if(KPU_BUILD_TESTS)
         add_test(NAME dflow_check_v6_selftest
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_dflow_check_v6.py
                     ${CMAKE_CURRENT_BINARY_DIR}/rtl_sample.dflow
-                    ${CMAKE_CURRENT_BINARY_DIR}/csp_matmul_48x48x48_t16.dflow
+                    ${KPU_V6}/csp_matmul_48x48x48_t16.dflow
                     ${CMAKE_CURRENT_BINARY_DIR}/rtl_sample_addressed.dflow
-                    ${CMAKE_CURRENT_BINARY_DIR}/timed_l2acc_lca.dflow)
+                    ${KPU_V6}/timed_l2acc_lca.dflow)
         set_tests_properties(dflow_check_rtl_sample dflow_result_rtl_sample PROPERTIES FIXTURES_REQUIRED dflow_rtl_sample)
         set_tests_properties(dflow_check_v6_selftest PROPERTIES FIXTURES_REQUIRED
             "dflow_rtl_sample;dflow_matmul_48x48x48_t16;dflow_rtl_sample_addressed;dflow_timed_l2acc")
@@ -1725,22 +1728,22 @@ if(KPU_BUILD_TESTS)
         # Playwright).
         add_test(NAME domainflow_playback
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/domainflow/test_playback.py
-                    ${CMAKE_CURRENT_BINARY_DIR}/csp_reference.dflow)
+                    ${KPU_V6}/csp_reference.dflow)
         set_tests_properties(domainflow_playback PROPERTIES FIXTURES_REQUIRED dflow_reference
             LABELS "program;csp;domainflow")
         add_test(NAME domainflow_viewer
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/domainflow/test_viewer.py
-                    ${CMAKE_CURRENT_BINARY_DIR}/csp_reference.dflow
-                    ${CMAKE_CURRENT_BINARY_DIR}/csp_matmul_relu_retain_32_t16.dflow
-                    ${CMAKE_CURRENT_BINARY_DIR}/csp_lu_64_t16.dflow
-                    ${CMAKE_CURRENT_BINARY_DIR}/csp_cut.dflow
-                    ${CMAKE_CURRENT_BINARY_DIR}/csp_linear_64_t16_relu.dflow
-                    ${CMAKE_CURRENT_BINARY_DIR}/csp_streamed.dflow
-                    ${CMAKE_CURRENT_BINARY_DIR}/csp_staged.dflow
+                    ${KPU_V6}/csp_reference.dflow
+                    ${KPU_V6}/csp_matmul_relu_retain_32_t16.dflow
+                    ${KPU_V6}/csp_lu_64_t16.dflow
+                    ${KPU_V6}/csp_cut.dflow
+                    ${KPU_V6}/csp_linear_64_t16_relu.dflow
+                    ${KPU_V6}/csp_streamed.dflow
+                    ${KPU_V6}/csp_staged.dflow
                     ${CMAKE_CURRENT_BINARY_DIR}/rtl_sample.dflow
                     ${CMAKE_CURRENT_BINARY_DIR}/rtl_sample_addressed.dflow
-                    ${CMAKE_CURRENT_BINARY_DIR}/csp_l2acc.dflow
-                    ${CMAKE_CURRENT_BINARY_DIR}/timed_l2acc_lca.dflow)
+                    ${KPU_V6}/csp_l2acc.dflow
+                    ${KPU_V6}/timed_l2acc_lca.dflow)
         set_tests_properties(domainflow_viewer PROPERTIES FIXTURES_REQUIRED
             "dflow_reference;dflow_matmul_relu_retain_32_t16;dflow_lu_64_t16;dflow_cut;dflow_linear_64_t16_relu;dflow_streamed;dflow_staged;dflow_rtl_sample;dflow_rtl_sample_addressed;dflow_l2acc;dflow_timed_l2acc")
         set_tests_properties(${_dflow_tests} kpu_run_csp_dflow_cut dflow_check_cut csp_gen_dflow_reference
@@ -1943,3 +1946,50 @@ if(KPU_BUILD_TESTS)
     set_tests_properties(kpu_run_rejects_bad_number PROPERTIES
         LABELS "program;driver")
 endif()
+
+# The version-6 records (tests/fixtures/v6, decided 2026-12-06): kpu-run's flat path, their only producer in
+# kpu-sim, retires in the one-format migration's M3d-2b, and the version-6 readers' tests read these checked-in
+# records instead, unpacked into ${KPU_V6} by v6_fixtures_extract. Its consumers are tests: with tests off, a
+# cached KPU_PYTHON3 must not reach them (local review of M3d-2b-1).
+if(KPU_BUILD_TESTS AND KPU_PYTHON3)
+    # The producers that wrote these records until they retire (M3d-2b-2): a consumer reads the checked-in record, so
+    # it no longer waits on its producer's fixture (local review of M3d-2b-1: a failed producer skipped a checker
+    # whose input was there). Collected from the producers themselves.
+    set(_v6_producer_fixtures "")
+    foreach(_p kpu_run_csp_tflow_t64 kpu_run_csp_tflow_t4 kpu_run_csp_tflow_linear
+               kpu_run_csp_tflow_matmul_relu_retain_32_t16 kpu_run_csp_tflow_bias_inherit_32_t16
+               kpu_run_csp_dflow_matmul_48x48x48_t16 kpu_run_csp_dflow_linear_64_t16_relu kpu_run_csp_dflow_lu_64_t16
+               kpu_run_csp_dflow_matmul_relu_retain_32_t16 kpu_run_csp_dflow_bias_inherit_32_t16
+               kpu_run_csp_dflow_matmul_int8 kpu_run_csp_dflow_reference kpu_run_csp_dflow_staged
+               kpu_run_csp_dflow_l2acc kpu_run_csp_dflow_timed_l2acc kpu_run_csp_dflow_timed_linear
+               kpu_run_csp_dflow_timed_lu kpu_run_csp_dflow_timed_sample kpu_run_csp_dflow_standalone
+               kpu_run_csp_dflow_cut kpu_run_csp_dflow_streamed)
+        if(NOT TEST ${_p})
+            message(FATAL_ERROR "the v6 records' producer ${_p} is not a test")
+        endif()
+        get_property(_fx TEST ${_p} PROPERTY FIXTURES_SETUP)
+        list(APPEND _v6_producer_fixtures ${_fx})
+    endforeach()
+    add_test(NAME v6_fixtures_extract
+        COMMAND ${CMAKE_COMMAND} -DARCHIVE=${CMAKE_SOURCE_DIR}/tests/fixtures/v6/records.tar.gz -DDEST=${KPU_V6}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/extract_v6.cmake)
+    set_tests_properties(v6_fixtures_extract PROPERTIES FIXTURES_SETUP v6_records LABELS "program;domainflow;tileflow")
+    foreach(_t tileflow_bind_t64 tflow_check_csp_t4 tflow_check_csp_linear tflow_check_v4_selftest tileflow_viewer_csp_smoke tileflow_bind_csp_t4 dflow_check_matmul_int8 dflow_check_reference dflow_check_staged tflow_check_staged tflow_check_v6_selftest tileflow_viewer_staged dflow_check_l2acc tflow_check_l2acc l2acc_checks_selftest dflow_diff_selftest occupancy_viewer occupancy_viewer_v7 dflow_standalone_selftest l2acc_views dflow_check_selftest dflow_check_v6_selftest domainflow_playback domainflow_viewer
+               dflow_check_matmul_48x48x48_t16 dflow_check_linear_64_t16_relu dflow_check_lu_64_t16
+               dflow_check_matmul_relu_retain_32_t16 dflow_check_bias_inherit_32_t16
+               tflow_check_csp_matmul_relu_retain_32_t16 tflow_check_csp_bias_inherit_32_t16
+               dflow_check_cut dflow_check_streamed dflow_check_timed_l2acc_lt1 dflow_check_timed_l2acc_lca
+               dflow_check_timed_linear_lt1 dflow_check_timed_linear_lca dflow_check_timed_lu_lt1)
+        if(TEST ${_t})
+            get_property(_req TEST ${_t} PROPERTY FIXTURES_REQUIRED)
+            if(_req AND _v6_producer_fixtures)
+                list(REMOVE_ITEM _req ${_v6_producer_fixtures})
+            endif()
+            list(APPEND _req v6_records)
+            set_property(TEST ${_t} PROPERTY FIXTURES_REQUIRED ${_req})
+        else()
+            message(FATAL_ERROR "the v6 records' consumer ${_t} is not a test")
+        endif()
+    endforeach()
+endif()
+
