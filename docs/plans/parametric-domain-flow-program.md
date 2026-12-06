@@ -723,7 +723,19 @@ No view goes dark between PRs:
      the v6 records, `--step`, `--timeline`, `--bubbles`, `--tile-commands`, sweeps) keep the old path in M3d-2a,
      so their checker and viewer tests keep their inputs.
 
-   **M3d-2b: the old flat path retires whole.** Its options are refused with their reason (`--step` #781, sweeps
+   **M3d-2b-1 (done): the version-6 readers read checked-in records (decided 2026-12-06).** `kpu-run`'s flat path
+   is kpu-sim's only producer of version-6 `.dflow` and `.tflow`. Its readers stay: the RTL writes version-6
+   `.dflow`, and a reader's version-6 support retires on purpose. So 26 records it wrote at `b1d804b3` are checked in
+   as `tests/fixtures/v6/records.tar.gz`, 3.4 MB; as files they would be 250 MB, mostly `.tflow` LOD pyramids. The
+   ctest `v6_fixtures_extract` unpacks them, and about 40 reader tests read them there:
+   - `dflow_check` and `dflow_diff`;
+   - `tflow_check` v4–v6;
+   - the domain-flow, occupancy and tile-flow viewers;
+   - the debug server's v6 link.
+
+   Every one of those tests passes with the producers' outputs removed.
+
+   **M3d-2b-2: the old flat path retires whole.** Its options are refused with their reason (`--step` #781, sweeps
    #782, `--timeline` #791, `--bubbles` #792, `--tile-commands` #397). Its tests move or go, and the v6 checkers'
    and viewers' tests get their inputs another way, in the same PR.
 5. **M4, the library users:**

@@ -32,12 +32,13 @@ if(KPU_PYTHON3)
     add_test(NAME kpu_domainflow_mesh COMMAND ${KPU_PYTHON3} ${KPU_DFLOW_L2})
     set_tests_properties(kpu_domainflow_mesh PROPERTIES LABELS "tools;debug-server;viewer")
     if(TARGET test_cycle_machine_dflow)
-        # With a version-6 record too (kpu-run's reference run): a flat-machine program's record after a mesh one.
+        # With a version-6 record too (the checked-in reference run, tests/fixtures/v6): a flat-machine program's
+        # record after a mesh one.
         add_test(NAME kpu_domainflow_mesh_p4
             COMMAND ${KPU_PYTHON3} ${KPU_DFLOW_L2} ${CMAKE_BINARY_DIR}/tests/cycle/machine_run_p4
-                    ${CMAKE_BINARY_DIR}/tools/kpu-run/csp_reference.dflow)
+                    ${CMAKE_BINARY_DIR}/v6_fixtures/csp_reference.dflow)
         set_tests_properties(kpu_domainflow_mesh_p4 PROPERTIES LABELS "tools;debug-server;viewer;dmm"
-                             FIXTURES_REQUIRED "machine_dflow;dflow_reference")
+                             FIXTURES_REQUIRED "machine_dflow;v6_records")
         # And on the GEMM run, whose chains accumulate (`acc`): a merge into a live result, not a read.
         add_test(NAME kpu_domainflow_mesh_gemm
             COMMAND ${KPU_PYTHON3} ${KPU_DFLOW_L2} ${CMAKE_BINARY_DIR}/tests/cycle/machine_run_gemm)
