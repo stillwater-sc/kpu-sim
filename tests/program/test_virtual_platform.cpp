@@ -819,3 +819,19 @@ TEST_CASE("Platform: a csp 2 handle runs only on its platform, and a program mus
                       Catch::Matchers::ContainsSubstring("does not fit the deployment: D0"));
     CHECK(one.mesh_program_count() == 0);
 }
+
+TEST_CASE("Platform: a copied platform is another platform: the original's handles do not run on it",
+          "[program][platform][mesh][m4]") {
+    // The local review of M4-2: a copy kept the original's identity, so after each loaded a different program at one
+    // index, a handle of one ran the other's program.
+    const csp::DistributedProgram p =
+        csp::lang::parse_distributed(read_text("tests/program/csp/distributed/gemm_one_tile_node1.dcsp"));
+    VirtualPlatform a(read_spec_file("tests/program/deploy/kpu_dmm_2x2.json"));
+    VirtualPlatform b = a;
+    const MeshProgramHandle ha = a.load_mesh(p, csp::distributed_inputs(p, 1));
+    (void)b.load_mesh(p, csp::distributed_inputs(p, 2));
+    CHECK_THROWS_WITH(b.run_mesh(ha, ExecutionLevel::Behavioral), Catch::Matchers::ContainsSubstring("another platform's"));
+    VirtualPlatform c(read_spec_file("tests/program/deploy/kpu_dmm_2x2.json"));
+    c = a;   // assigned: still its own platform
+    CHECK_THROWS_WITH(c.run_mesh(ha, ExecutionLevel::Behavioral), Catch::Matchers::ContainsSubstring("another platform's"));
+}

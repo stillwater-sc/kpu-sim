@@ -19,7 +19,7 @@
 //
 // The deployment is a mesh (dmm_mesh): tests/program/deploy/kpu_dmm_1x1_s1.json is kpu_s1's machine.
 //
-// Exit codes: 0 = every level that ran agrees with L-B; 1 = a level disagrees, or L-B's trace does not replay;
+// Exit codes: 0 = every level that checks values agrees with L-B; 1 = a level disagrees, or L-B's trace does not replay;
 // 2 = bad arguments, program or spec.
 //
 // SPDX-License-Identifier: MIT
@@ -124,6 +124,8 @@ int main(int argc, char** argv) {
                 break;
         }
     }
-    std::cout << "\n" << (ok ? "every level that ran agrees with L-B" : "a level DISAGREES with L-B") << "\n";
+    // L-T1 times the program and computes no values yet (#795), so it is not counted as agreeing.
+    std::cout << "\n" << (ok ? "every level that checks values agrees with L-B; L-T1 timed it only"
+                             : "a level DISAGREES with L-B") << "\n";
     return ok ? 0 : 1;
 }

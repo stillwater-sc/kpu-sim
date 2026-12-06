@@ -91,7 +91,8 @@ TEST_CASE("CSP corpus: every program runs at every level it can, and computes it
         for (const auto& name : expected.operand_order()) {
             CAPTURE(name);
             const TileCheck rec = check_tiles(*lb.values, expected, name, {}, Proximity{kAtol, kRtol});
-            const TileCheck same = check_tiles(*lb.values, *oracle.lb_result, name);
+            // The same computation repeated: bit equality (CLAUDE.md), not a tolerance (local review of M4-2).
+            const TileCheck same = check_tiles(*lb.values, *oracle.lb_result, name, {}, Proximity{0.0, 0.0});
             CAPTURE(rec.summary(), same.summary());
             CHECK(rec.pass);
             CHECK(same.pass);

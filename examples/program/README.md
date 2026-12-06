@@ -43,7 +43,7 @@ block-sequential        makespan 97 cycles (no values yet, #795)
 resource-transactional  skipped: L-T2 does not exist yet (#283)
 cycle-accurate          makespan 1025 KPU cycles; every tile it left is L-B's
 
-every level that ran agrees with L-B
+every level that checks values agrees with L-B; L-T1 timed it only
 ```
 
 L-T1 is uncalibrated, and L-CA is the timing reference, so their makespans differ.

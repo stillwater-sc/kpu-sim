@@ -654,12 +654,20 @@ private:
     };
     std::deque<MeshEntry> mesh_;
     // This platform's identity, which its mesh handles carry (local review of M4-2: an index alone ran another
-    // platform's program).
-    static std::uint64_t next_id() {
-        static std::atomic<std::uint64_t> n{0};
-        return ++n;
-    }
-    std::uint64_t id_ = next_id();
+    // platform's program). A copy is another platform, with an identity of its own: the original's handles do not
+    // run on it, since the two may load different programs at one index.
+    struct PlatformId {
+        std::uint64_t v = next();
+        PlatformId() = default;
+        PlatformId(const PlatformId&) : v(next()) {}
+        PlatformId& operator=(const PlatformId&) { return *this; }   // keeps its own
+        operator std::uint64_t() const { return v; }
+        static std::uint64_t next() {
+            static std::atomic<std::uint64_t> n{0};
+            return ++n;
+        }
+    };
+    PlatformId id_;
 };
 
 } // namespace sw::kpu::program::platform
