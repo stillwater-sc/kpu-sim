@@ -120,6 +120,9 @@ public:
         build();
     }
 
+    // The controller's configuration, as built (a recorder's manifest states its timing).
+    [[nodiscard]] const Controller::Config& config() const { return config_; }
+
     void connect(Link<DramRequest>& in, Link<DramResponse>& out) {
         in_ = &in;
         out_ = &out;

@@ -62,10 +62,14 @@ class ServerTest(unittest.TestCase):
         dmm = root / "2026-12-05-p1"
         (dmm / "tflow").mkdir(parents=True)
         (dmm / "tflow" / "manifest.json").write_text(json.dumps({"format": "kpu-tflow", "version": 7, "tables": {}}))
+        # And its DMA engines' memory-flow records (M3c): engine 0's mem.mflow, engine 1's mem.dma1.mflow.
+        for b in ("mem.mflow", "mem.dma1.mflow"):
+            (dmm / b).mkdir()
+            (dmm / b / "manifest.json").write_text(json.dumps(MANIFEST))
         (dmm / "run.json").write_text(json.dumps({
             "format": "kpu-run", "version": 1, "kind": "dmm", "status": "ok", "device": "dmm2x2",
             "started": "2026-12-05T10:00:00Z", "seconds": 1.0, "build": "0.10.0", "git": "unavailable",
-            "artifacts": {"tflow": "tflow"}}))
+            "artifacts": {"tflow": "tflow", "mflow": "mem.mflow", "mflow_dma1": "mem.dma1.mflow"}}))
         (root / "run.tflow").mkdir()
         (root / "run.tflow" / "manifest.json").write_text(json.dumps({"format": "kpu-tflow", "version": 6, "tables": {}}))
         (root / "notes.json").write_text('{"just": "data"}')
@@ -159,6 +163,13 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(p1["tflow"]["views"],
                          [{"viewer": "tileflow", "href": "/view/tileflow/index.html?bundle=/files/2026-12-05-p1/tflow/"}])
         self.assertEqual([v["viewer"] for v in runs["run.tflow"]["artifacts"][0]["views"]], ["tileflow"])
+        # Its engines' memory-flow records open in the memory-side views, engine e's under its run key mflow_dma<e>
+        # too (M3c, the lock-step rule).
+        mem = {"memflow", "dram-timing", "dram-bank", "dram-swim", "dram-block"}
+        for key, b in (("mflow", "mem.mflow"), ("mflow_dma1", "mem.dma1.mflow")):
+            self.assertEqual(p1[key]["kind"], "mflow", key)
+            self.assertTrue(mem <= {v["viewer"] for v in p1[key]["views"]}, (key, p1[key]["views"]))
+            self.assertIn(f"bundle=/files/2026-12-05-p1/{b}/", p1[key]["views"][0]["href"])
 
     def test_symlinks_are_not_followed_into_runs(self):
         if not self.symlink:

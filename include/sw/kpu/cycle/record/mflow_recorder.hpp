@@ -49,6 +49,7 @@
 #include <sw/kpu/cycle/time.hpp>
 #include <sw/kpu/program/record/memory_flow_record.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -316,8 +317,13 @@ public:
         }
         rec.commands = commands_;
         rec.buffers = buffers_;
-        for (const Wait& w : waits_)
+        // A wait reported in the cycle a run stopped in (a run cut at its limit) is a cycle the run executed: the
+        // record covers it, so the makespan reaches the wait's end, and the waits keep every cycle the engine counted
+        // (M7 and M8 both hold; CodeRabbit on #789).
+        for (const Wait& w : waits_) {
+            rec.makespan = std::max(rec.makespan, w.to);
             rec.waits.push_back({w.engine, static_cast<Record::WaitReason>(w.why), w.from, w.to});
+        }
         return rec;
     }
 

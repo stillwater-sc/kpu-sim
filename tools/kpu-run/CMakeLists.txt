@@ -595,6 +595,38 @@ if(KPU_BUILD_TESTS)
         set_tests_properties(kpu_run_dcsp_dangling_bundle_setup PROPERTIES FIXTURES_SETUP alias_dirs DEPENDS kpu_run_alias_clean)
         set_tests_properties(kpu_run_dcsp_dangling_bundle_link PROPERTIES FIXTURES_SETUP alias_dirs DEPENDS kpu_run_dcsp_dangling_bundle_setup)
         set_tests_properties(kpu_run_dcsp_dangling_bundle_file_link PROPERTIES FIXTURES_SETUP alias_dirs DEPENDS kpu_run_dcsp_dangling_bundle_link)
+        # CodeRabbit on #789: and one whose counters.json is a link into engine 1's memory-flow record, a bundle the
+        # run writes after the counters (engine 0's alone was guarded).
+        add_test(NAME kpu_run_dcsp_engine_bundle_link_setup COMMAND ${CMAKE_COMMAND} -E make_directory ${_alias}/dcsp_eng/mem.dma1.mflow)
+        add_test(NAME kpu_run_dcsp_engine_bundle_link
+            COMMAND ${CMAKE_COMMAND} -E create_symlink ${_alias}/dcsp_eng/mem.dma1.mflow/manifest.json ${_alias}/dcsp_eng/counters.json)
+        set_tests_properties(kpu_run_dcsp_engine_bundle_link_setup PROPERTIES FIXTURES_SETUP alias_dirs DEPENDS kpu_run_alias_clean)
+        set_tests_properties(kpu_run_dcsp_engine_bundle_link PROPERTIES FIXTURES_SETUP alias_dirs DEPENDS kpu_run_dcsp_engine_bundle_link_setup)
+        add_test(NAME kpu_run_dcsp_counters_inside_an_engine_bundle
+            COMMAND ${CMAKE_COMMAND}
+                -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/vector_to_node3.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_2x2.json$<SEMICOLON>--run-dir$<SEMICOLON>${_alias}/dcsp_eng
+                -DEXPECT_CODE=2
+                -DMUST_MATCH=counters.json.names.a.file.inside.its.mem.dma1.mflow.bundle
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_dcsp_counters_inside_an_engine_bundle PROPERTIES FIXTURES_REQUIRED alias_dirs
+                             LABELS "program;driver;cycle;dmm")
+        # The local review of #789: and one whose mem.mflow is a link into engine 1's bundle, which the run removes when
+        # engine 1 has no record.
+        add_test(NAME kpu_run_dcsp_nested_bundle_setup COMMAND ${CMAKE_COMMAND} -E make_directory ${_alias}/dcsp_nest/mem.dma1.mflow/engine0)
+        add_test(NAME kpu_run_dcsp_nested_bundle_link
+            COMMAND ${CMAKE_COMMAND} -E create_symlink ${_alias}/dcsp_nest/mem.dma1.mflow/engine0 ${_alias}/dcsp_nest/mem.mflow)
+        set_tests_properties(kpu_run_dcsp_nested_bundle_setup PROPERTIES FIXTURES_SETUP alias_dirs DEPENDS kpu_run_alias_clean)
+        set_tests_properties(kpu_run_dcsp_nested_bundle_link PROPERTIES FIXTURES_SETUP alias_dirs DEPENDS kpu_run_dcsp_nested_bundle_setup)
+        add_test(NAME kpu_run_dcsp_bundle_inside_an_engine_bundle
+            COMMAND ${CMAKE_COMMAND}
+                -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/vector_to_node3.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_2x2.json$<SEMICOLON>--run-dir$<SEMICOLON>${_alias}/dcsp_nest
+                -DEXPECT_CODE=2
+                -DMUST_MATCH=mem.mflow.lies.inside.its.mem.dma1.mflow.bundle
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_dcsp_bundle_inside_an_engine_bundle PROPERTIES FIXTURES_REQUIRED alias_dirs
+                             LABELS "program;driver;cycle;dmm")
         add_test(NAME kpu_run_dcsp_artifact_inside_a_dangling_bundle
             COMMAND ${CMAKE_COMMAND}
                 -DCMD=$<TARGET_FILE:run>
@@ -854,6 +886,13 @@ if(KPU_BUILD_TESTS)
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_tflow_check.py
                     ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1/tflow TflowCheckV7SelfTest)
         set_tests_properties(tflow_check_dcsp_p1 tflow_check_v7_selftest PROPERTIES FIXTURES_REQUIRED dcsp_p1_tflow)
+        # Each DMA engine's memory-flow record (M3c), one an engine as its LPDDR5 channel is: the 2x2 machine has four,
+        # mem.mflow and mem.dma<e>.mflow, and each answers to the memory-side invariants (mflow_check.py).
+        foreach(_e mem.mflow mem.dma1.mflow mem.dma2.mflow mem.dma3.mflow)
+            add_test(NAME mflow_check_dcsp_p1_${_e}
+                COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/mflow_check.py ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1/${_e})
+            set_tests_properties(mflow_check_dcsp_p1_${_e} PROPERTIES FIXTURES_REQUIRED dcsp_p1_tflow LABELS "memory;dmm")
+        endforeach()
         # check_run_dir.py's self-test on a run directory that holds tflow/: the optional bundle, named and whole.
         add_test(NAME kpu_run_dcsp_p1_run_dir_check_selftest
             COMMAND ${KPU_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_check_run_dir.py

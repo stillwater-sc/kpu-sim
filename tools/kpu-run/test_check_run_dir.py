@@ -258,6 +258,46 @@ class CheckDmmRunDirSelfTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("tflow has no manifest.json", out)
 
+    # The machine's counters (M3c): required; each DMA engine's memory-flow record: optional, under its own name.
+    def _has_engines(self, n):
+        arts = self.m.get("artifacts", {})
+        if "mflow" not in arts or (n > 1 and "mflow_dma1" not in arts):
+            self.skipTest(f"this machine run wrote no record for {n} engines")
+
+    def test_the_counters_are_required(self):
+        self.m["artifacts"].pop("counters", None)
+        (self.d / "run.json").write_text(json.dumps(self.m))
+        code, out = run(self.d)
+        self.assertEqual(code, 1, out)
+        self.assertIn("'counters': 'counters.json'", out)
+
+    def test_the_engine_records_are_optional(self):
+        self._has_engines(1)
+        for k in [k for k in self.m["artifacts"] if k.startswith("mflow")]:
+            shutil.rmtree(self.d / self.m["artifacts"].pop(k))
+        (self.d / "run.json").write_text(json.dumps(self.m))
+        code, out = run(self.d, "--status", "ok")
+        self.assertEqual(code, 0, out)
+
+    def test_an_engine_record_named_elsewhere_fails(self):
+        self._has_engines(2)
+        for key, bad in (("mflow", "mem.dma1.mflow"), ("mflow_dma1", "mem.mflow"), ("mflow_dma01", "mem.dma1.mflow"),
+                         ("mflow_dma1", [])):
+            with self.subTest(key=key, value=bad):
+                m = json.loads(json.dumps(self.m))
+                m["artifacts"][key] = bad
+                (self.d / "run.json").write_text(json.dumps(m))
+                code, out = run(self.d)
+                self.assertEqual(code, 1, out)
+                self.assertIn("optionally", out)
+
+    def test_an_engine_record_without_its_manifest_fails(self):
+        self._has_engines(2)
+        (self.d / "mem.dma1.mflow" / "manifest.json").unlink()
+        code, out = run(self.d)
+        self.assertEqual(code, 1, out)
+        self.assertIn("mem.dma1.mflow has no manifest.json", out)
+
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:

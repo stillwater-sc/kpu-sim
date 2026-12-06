@@ -666,7 +666,21 @@ No view goes dark between PRs:
        The debug server links a run's `tflow/` to it. Its tests run on P1's and the bound LU's records.
      - **The pyramid** draws L2 per node for version 7 only; older records keep their pooled L2.
      - **`check_run_dir.py`** takes `tflow/` as an optional bundle.
-3. **M3c, `.mflow` and the counters from the mesh machine run,** under `--run-dir`.
+3. **M3c (done): `.mflow` and the counters from the mesh machine run,** under `--run-dir`.
+   - **The memory-flow record, one per DMA engine:** each engine has its own LPDDR5 channel, so each gets
+     its own recorder, the one the memory-subsystem run uses. Engine 0's record is `mem.mflow`, and engine e's
+     is `mem.dma<e>.mflow`, named in run.json as `mflow_dma<e>`.
+     - **Its cycles are the engine's,** the memory controller's clock. Recorded in the KPU's clock, two of an
+       engine's reports fell in one cycle, and one cause's waits overlapped. `mflow_check`'s M7 found it.
+     - **A gather's or scatter's rows** have no `.mflow` form yet. That engine's record is refused, and the
+       summary says why. The run and the other engines' records stand.
+   - **The counters:** `counters.json`, every component's and link's counters. `kpu-run` checks the
+     operational laws on them, as the memory, compute and system runs check theirs. A broken law fails the run,
+     and run.json's result states `law_errors`.
+   - **Lock step:** the debug server links each engine's record to the memory-side views (the memory-flow
+     debugger, DRAM timing, bank, swimlanes, block). `check_run_dir.py` requires `counters.json` for a `dmm` run
+     and takes the engine records as optional bundles. Each 2x2 matmul engine's record is checked by
+     `mflow_check.py` in ctest.
 4. **M3d, `kpu-run` routes a flat program through the translator** onto the one `csp 2` path:
    - L-B, L-T1 and L-CA;
    - `--emit-l0*` and `--inputs`;

@@ -23,6 +23,9 @@
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -309,4 +312,112 @@ TEST_CASE("Machine dflow: a push pairs with the receive of its own slot, whateve
     CHECK(end[0] == 60);   // slot 0's receive
     CHECK(end[1] == 40);   // slot 1's
     CHECK(end[2] == 40);   // a receive keeps its own end
+}
+
+TEST_CASE("Machine run: its counters hold the laws, and each DMA engine has its memory-flow record (M3c)",
+          "[cycle][dmm][mflow]") {
+    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_2x2.json");
+    const pf::DeviceSpecification& d = s.device(0);
+    const dist::DistributedProgram p = dist::gen::generate_distributed_gemm({32, 32, 32, 16}, d);
+    const MachineRun mr = run_machine(p, s, 0, dist::distributed_inputs(p, 1));
+    REQUIRE(mr.run.ok);
+    REQUIRE(mr.records.recorded);
+    CHECK(mr.records.counters.find("\"rows\":[") != std::string::npos);
+    CHECK_FALSE(mr.records.rows.empty());
+    CHECK(mr.records.law_errors.empty());
+    REQUIRE(mr.records.mflow.size() == 4);   // 2 controllers x 2 engines, one LPDDR5 channel each
+    const double ghz = pf::controller_ghz(d);
+    std::size_t bursts = 0;
+    for (std::size_t e = 0; e < mr.records.mflow.size(); ++e) {
+        CAPTURE(e, mr.records.mflow[e].error);
+        REQUIRE(mr.records.mflow[e].record);
+        const rec::MemoryFlowRecord& r = *mr.records.mflow[e].record;
+        CHECK(r.source == "cycle-core");
+        bursts += r.bursts.size();   // an engine the program gives nothing to has none (engine 3 here)
+        // Its cycles are its engine's, the controller's clock: the makespan is the run's time in them. Recorded in
+        // the KPU's clock, two of the engine's reports fell in one cycle and one cause's waits overlapped (M7).
+        const double want = static_cast<double>(mr.run.time) * ghz / 1000.0;
+        CHECK(std::abs(static_cast<double>(r.makespan) - want) <= 1.0);
+        std::map<int, std::vector<std::pair<sw::kpu::cycle::Cycle, sw::kpu::cycle::Cycle>>> by;
+        for (const auto& w : r.waits) by[static_cast<int>(w.reason)].push_back({w.from, w.to});
+        for (auto& [why, iv] : by) {
+            std::sort(iv.begin(), iv.end());
+            for (std::size_t i = 1; i < iv.size(); ++i) CHECK(iv[i - 1].second <= iv[i].first);
+        }
+    }
+    CHECK(bursts > 0);
+    // This gemm's engines never wait; the generated matmul's do, and mflow_check's M7 checks them there
+    // (mflow_check_dcsp_p1_*, which failed with the KPU's clock).
+}
+
+TEST_CASE("Machine run: an engine whose actions the record has no form for has none, and the run stands (M3c)",
+          "[cycle][dmm][mflow]") {
+    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_2x2.json");
+    const dist::DistributedProgram p = dist::gen::generate_distributed_gather({32, 16, 64, 32, 16}, s.device(0));
+    MachineRun mr = run_machine(p, s, 0, dist::distributed_inputs(p, 1));
+    REQUIRE(mr.run.ok);
+    REQUIRE(mr.records.mflow.size() == 4);
+    std::size_t refused = 0;
+    for (const auto& f : mr.records.mflow)
+        if (!f.record) {
+            ++refused;
+            CHECK(f.error.find("gathers or scatters") != std::string::npos);
+        }
+    REQUIRE(refused >= 1);
+    REQUIRE(refused < 4);
+    // Written: the engines that have a record, under their names; an engine without one leaves no bundle, not even
+    // an earlier run's.
+    const std::string dir = std::string(KPU_BINARY_DIR) + "/machine_run_mflow";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    for (std::size_t e = 0; e < 4; ++e) std::filesystem::create_directories(dir + "/" + mflow_artifact(e).second);
+    const auto arts = write_machine_records(mr.records, dir);
+    CHECK(arts.at("counters") == "counters.json");
+    CHECK(std::filesystem::is_regular_file(dir + "/counters.json"));
+    for (std::size_t e = 0; e < 4; ++e) {
+        const auto [key, name] = mflow_artifact(e);
+        CAPTURE(e, key, name);
+        if (mr.records.mflow[e].record) {
+            CHECK(arts.at(key) == name);
+            CHECK(rec::read_mflow(dir + "/" + name).bursts.size() == mr.records.mflow[e].record->bursts.size());
+        } else {
+            CHECK(arts.count(key) == 0);
+            CHECK_FALSE(std::filesystem::exists(dir + "/" + name));
+        }
+    }
+    CHECK(mflow_artifact(0) == std::pair<std::string, std::string>{"mflow", "mem.mflow"});
+    CHECK(mflow_artifact(2) == std::pair<std::string, std::string>{"mflow_dma2", "mem.dma2.mflow"});
+}
+
+TEST_CASE("Machine run: a run cut at its limit records no wait past its makespan (M3c)", "[cycle][dmm][mflow]") {
+    // CodeRabbit on #789: a wait reported in the cycle the run stopped in ended one cycle after the makespan, and,
+    // clipped, the record fell a cycle short of the engine's count (M8). The
+    // generated 64x64 matmul (csp-gen's P1) waits on slot credits; cut at every 25 ns, some cut lands on a wait.
+    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_2x2.json");
+    const dist::DistributedProgram p = dist::gen::generate_distributed_gemm({64, 64, 64, 16}, s.device(0));
+    std::size_t waits = 0;
+    for (Picoseconds limit = 25'000; limit <= 2'400'000; limit += 25'000) {
+        MachineRunOptions o;
+        o.limit = limit;
+        o.states = false;
+        const MachineRun mr = run_machine(p, s, 0, dist::distributed_inputs(p, 1), o);
+        if (!mr.records.recorded) continue;
+        for (const auto& f : mr.records.mflow) {
+            if (!f.record) continue;
+            std::array<std::uint64_t, kDmaWaits> cycles{};
+            for (const auto& w : f.record->waits) {
+                ++waits;
+                CAPTURE(limit, w.from, w.to, f.record->makespan);
+                CHECK(w.to <= f.record->makespan);   // M7: inside the run
+                CHECK(w.from < w.to);
+                cycles[static_cast<std::size_t>(w.reason)] += w.to - w.from;
+            }
+            // M8: every cycle the engine counted, the one it stopped in too (CodeRabbit on #789: clipped, it was short).
+            for (std::size_t k = 0; k < kDmaWaits; ++k) {
+                CAPTURE(limit, k);
+                CHECK(cycles[k] == f.counts.waits[k]);
+            }
+        }
+    }
+    CHECK(waits > 0);
 }

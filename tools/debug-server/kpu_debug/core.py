@@ -218,6 +218,8 @@ def _run(root, d, m, version):
             kind = _dflow_kind(p)   # its version decides which viewer reads it
         elif p.is_dir() and _bundle_format(p) == "kpu-tflow":
             kind = "tflow"          # the tile-flow view's, whatever its run calls it
+        elif p.is_dir() and _bundle_format(p) == "kpu-mflow":
+            kind = "mflow"          # the memory-side views', whatever its run calls it (a mesh run's mflow_dma<e>)
         arts.append(_artifact(root, p, kind, name))
     rid = _rel(root, d)
     # A machine run (its structure record and XUE series, kpu_debug/machine.py) opens in the Machine
