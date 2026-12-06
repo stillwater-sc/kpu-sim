@@ -27,7 +27,10 @@
 #include <sw/kpu/program/record/timed_record.hpp>
 #include <sw/kpu/program/csp/bubbles.hpp>
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
+#include <sw/kpu/program/csp/distributed_l0.hpp>
 #include <sw/kpu/program/csp/distributed_transactional.hpp>
+#include <sw/kpu/program/csp/translate_flat.hpp>
+#include <sw/kpu/program/tile_program_reference.hpp>
 #include <sw/kpu/program/csp/tile_commands.hpp>
 #include <sw/kpu/program/csp/lang/compile.hpp>
 #include <sw/kpu/program/csp/lang/context.hpp>
@@ -73,8 +76,15 @@ void usage() {
 R"(kpu-run — the simulator: execute a program at one or more levels and compare them.
 kpu-run runs a program; it does not write one. kpu-csp-gen writes CSP programs.
 
-  --program <file.csp>      execute a CSP PROGRAM (docs/plans/kpu-run-csp-programs.md): the
-                            program configures the data path, and every level executes it
+  --program <file.csp>      execute a CSP PROGRAM (docs/plans/kpu-run-csp-programs.md). It runs
+                            TRANSLATED ONTO csp 2, on a 1x1 mesh (the one-format migration, M3d):
+                            L-B, L-T1 and the mesh machine (L-CA), on a dmm_mesh --deploy, such as
+                            tests/program/deploy/kpu_dmm_1x1_s1.json (kpu_s1's machine); it takes
+                            --run-dir, --bin-ps, --inputs and --emit-l0*, as a csp 2 program does.
+                            A program the mesh machine does not model yet (an fp32 gemm, #794)
+                            runs at L-B and L-T1, checked by its L0 trace's replay, and says why
+                            L-CA did not run. The options below (the flat machine's levels and
+                            records) keep the flat machine's path until it retires (M3d-2b)
   --deploy <file.json>      the machine, as a deployment spec (ADR 0002 §3.5). L-CA builds
                             its machine from it; without it L-CA is skipped. REPEATED, it is a
                             sweep: the program runs on each deployment, every level is checked
@@ -1832,19 +1842,26 @@ bool is_dcsp(const std::string& path) {
     }
 }
 
-int run_dcsp_program(const std::vector<std::string>& a, const std::string& path) {
+int run_dcsp_program(const std::vector<std::string>& a, const std::string& path, const csp::lang::Program* flat = nullptr) {
+    // A flat (csp) program comes here translated onto a 1x1 mesh (translate_flat.hpp; the one-format migration's
+    // M3d): the one csp 2 path, with its inputs (synthesized from the flat program, or an L0 file's) and its L0
+    // outputs, written only after every level agreed.
     static const std::set<std::string> kDcsp = {"--program", "--deploy", "--run-dir", "--bin-ps"};
-    for (const std::string& t : a)
-        if (t.rfind("--", 0) == 0 && !kDcsp.count(t)) {
-            std::cerr << "kpu-run: " << t
-                      << " does not apply to a program bound to a mesh (csp 2), which takes --deploy, --run-dir and --bin-ps\n";
-            return 2;
-        }
-    std::string err, run_dir;
+    static const std::set<std::string> kFlat = {"--inputs", "--emit-l0", "--emit-l0-kernel", "--emit-l0-result"};
+    for (const std::string& t : a) {
+        if (t.rfind("--", 0) != 0 || kDcsp.count(t) || (flat && kFlat.count(t))) continue;
+        std::cerr << "kpu-run: " << t
+                  << (flat ? " does not apply to a CSP program, which takes --deploy, --run-dir, --bin-ps, --inputs and --emit-l0*\n"
+                           : " does not apply to a program bound to a mesh (csp 2), which takes --deploy, --run-dir and --bin-ps\n");
+        return 2;
+    }
+    std::string err, run_dir, inputs_path, emit_result, emit_trace, emit_kernel;
     std::vector<std::string> deploys;
     std::uint32_t bin_ps = 1000;   // the XUE series' bin (#715: a dcsp run had no option for it)
     if (!arg_all(a, "--deploy", deploys, err) || !arg_required(a, "--run-dir", run_dir, err) ||
-        !parse_dim(a, "--bin-ps", 1000, bin_ps, err)) {
+        !parse_dim(a, "--bin-ps", 1000, bin_ps, err) || !arg_required(a, "--inputs", inputs_path, err) ||
+        !arg_required(a, "--emit-l0-result", emit_result, err) || !arg_required(a, "--emit-l0", emit_trace, err) ||
+        !arg_required(a, "--emit-l0-kernel", emit_kernel, err)) {
         std::cerr << "kpu-run: " << err << "\n";
         return 2;
     }
@@ -1853,7 +1870,10 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         return 2;
     }
     if (deploys.empty()) {
-        std::cerr << "kpu-run: a csp 2 program needs --deploy: the DMM machine it runs on (a dmm_mesh deployment)\n";
+        std::cerr << "kpu-run: a " << (flat ? "CSP" : "csp 2") << " program needs --deploy: the DMM machine it runs on "
+                  << "(a dmm_mesh deployment" << (flat ? "; a flat program runs on a 1x1 mesh, such as "
+                                                        "tests/program/deploy/kpu_dmm_1x1_s1.json, kpu_s1's machine" : "")
+                  << ")\n";
         return 2;
     }
     if (deploys.size() > 1) {   // #704: the first was run and the others ignored
@@ -1872,10 +1892,66 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
     csp::DistributedProgram p;
     try {
         spec.emplace(platform::read_spec_file(deploy_path));
-        p = csp::lang::parse_distributed(text.str());
+        if (flat) {
+            // A flat program runs on a mesh deck: the one deck format (M3d, decided 2026-12-05).
+            for (const auto& dv : spec->devices)
+                if (dv.topology != "dmm_mesh") {
+                    std::cerr << "kpu-run: " << deploy_path << " is a '" << dv.topology << "' deployment; a CSP program "
+                              << "runs translated onto csp 2, on a 1x1 mesh (a dmm_mesh deployment), such as "
+                                 "tests/program/deploy/kpu_dmm_1x1_s1.json, kpu_s1's machine\n";
+                    return 2;
+                }
+            p = csp::translate_flat(*flat);
+        } else {
+            p = csp::lang::parse_distributed(text.str());
+        }
     } catch (const std::exception& e) {
         std::cerr << "kpu-run: " << e.what() << "\n";
         return 2;
+    }
+    // The inputs: a flat program's are synthesized from its own operands, as before it was translated, or an L0
+    // file's; the operands the translation adds (a pivot) are csp 2's. A csp 2 program's are csp 2's.
+    TileProgram inputs = csp::distributed_inputs(p, 1);
+    std::string inputs_note = "synthesized";
+    if (flat) {
+        try {
+            TileProgram in = csp_inputs(*flat);
+            if (!inputs_path.empty()) {
+                std::ifstream vin(inputs_path, std::ios::binary);
+                if (!vin) {
+                    std::cerr << "kpu-run: cannot read '" << inputs_path << "'\n";
+                    return 2;
+                }
+                serialize::LoadInfo vinfo;
+                const TileProgram values = serialize::read_l0(vin, &vinfo);
+                if (!vinfo.has_values) {
+                    std::cerr << "kpu-run: " << inputs_path << " carries no values (VALUES none)\n";
+                    return 2;
+                }
+                for (const auto& name : in.operand_order()) {
+                    auto& t = in.operand(name);
+                    if (!values.has_operand(name)) {
+                        std::cerr << "kpu-run: " << inputs_path << " has no operand '" << name << "'\n";
+                        return 2;
+                    }
+                    const auto& v = values.operand(name);
+                    if (v.rows != t.rows || v.cols != t.cols || v.type != t.type) {
+                        std::cerr << "kpu-run: " << inputs_path << ": operand '" << name << "' is " << v.type << " "
+                                  << v.rows << "x" << v.cols << "; the program declares " << t.type << " " << t.rows
+                                  << "x" << t.cols << "\n";
+                        return 2;
+                    }
+                    t.values = v.values;
+                }
+                inputs_note = "from " + inputs_path;
+            }
+            for (const auto& name : inputs.operand_order())
+                if (!in.has_operand(name)) in.add_operand(inputs.operand(name));
+            inputs = std::move(in);
+        } catch (const std::exception& e) {
+            std::cerr << "kpu-run: " << e.what() << "\n";
+            return 2;
+        }
     }
     if (spec->devices.size() != 1) {   // #704: device 0 was run and the others ignored
         std::cerr << "kpu-run: the deployment has " << spec->devices.size()
@@ -1940,7 +2016,7 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
     std::optional<record::TileFlowRecord> tflow;
     std::string lt1_line;
     try {
-        const TileProgram in = csp::distributed_inputs(p, 1);
+        const TileProgram& in = inputs;
         csp::DistributedBehavioral lb;
         lb.run(p, in);
         csp::DistributedTransactional lt(spec->device_view(0));
@@ -1981,27 +2057,64 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         }
         return code;
     };
+    // L-B's L0 trace and its replay (distributed_l0.hpp, M3a): a value check beside L-CA's on every run, and the only
+    // one beside L-B when L-CA does not run (fp32 gemm, #794; L-T1 computes no values yet, #795). A program with no
+    // L0 form (a gather's rows) has none, and says so.
+    std::optional<TileProgram> trace, lb_result;
+    std::string replay_bad, trace_note;
+    try {
+        csp::DistributedBehavioral lb;
+        lb.run(p, inputs);
+        lb_result = lb.result();
+        trace = csp::distributed_l0(p, inputs, lb.executed());
+        TileProgram replayed = *trace;
+        TileProgramReference ref;
+        ref.run(replayed);
+        replay_bad = csp::compare_trace(p, replayed, *lb_result);
+    } catch (const std::exception& e) {
+        trace.reset();
+        trace_note = e.what();
+    }
+    // L-CA, the mesh machine. A program it does not model yet is not run, and says why (decided 2026-12-05); any
+    // other failure is the run's.
     sw::kpu::cycle::MachineRun mr;
+    std::string lca_not_run;
     try {
         sw::kpu::cycle::MachineRunOptions o;
         o.producer = std::string("kpu-run ") + std::string(sw::kpu::VERSION_FULL);
         o.bin_ps = bin_ps;
-        mr = sw::kpu::cycle::run_machine(p, *spec, 0, csp::distributed_inputs(p, 1), o);
+        mr = sw::kpu::cycle::run_machine(p, *spec, 0, inputs, o);
+    } catch (const sw::kpu::cycle::DistributedUnsupported& e) {
+        lca_not_run = e.what();
     } catch (const std::exception& e) {
-        return fail(std::string("csp 2 ") + p.name + ": " + e.what(), 1);
+        return fail(std::string(flat ? "csp " : "csp 2 ") + p.name + ": " + e.what(), 1);
     }
     std::ostringstream summary;
     const auto& r = mr.run;
-    summary << "csp 2 " << p.name << " on " << device.name << " (" << p.node_count() << " nodes, " << p.processes.size()
-            << " processes, " << p.actions.size() << " actions)\n";
-    if (mr.records.recorded)
-        summary << "  L-CA  " << (r.finished ? "" : "did not finish: stopped at ") << std::fixed << std::setprecision(3) << r.time / 1000.0 << " ns, " << r.kpu_cycles << " kpu cycles, "
-                << mr.records.dflow.events.size() << " transactions, " << mr.records.dflow.steps.size() << " steps, XUE bins of "
-                << mr.records.xue.bin_ps << " ps\n";
-    if (r.ok) summary << "  every tile the machine left in L3, L2 and DRAM matches L-B's\n";
-    else {
-        summary << "  FAILED: " << r.failure << "\n";
-        for (std::size_t i = 1; i < r.mismatches.size() && i < 20; ++i) summary << "          " << r.mismatches[i] << "\n";
+    summary << (flat ? "csp " : "csp 2 ") << p.name << (flat ? ", translated onto csp 2," : "") << " on " << device.name
+            << " (" << p.node_count() << " nodes, " << p.processes.size() << " processes, " << p.actions.size()
+            << " actions; inputs " << inputs_note << ")\n";
+    if (!lca_not_run.empty()) {
+        summary << "  L-CA  not run: " << lca_not_run << "\n";
+    } else {
+        if (mr.records.recorded)
+            summary << "  L-CA  " << (r.finished ? "" : "did not finish: stopped at ") << std::fixed << std::setprecision(3)
+                    << r.time / 1000.0 << " ns, " << r.kpu_cycles << " kpu cycles, " << mr.records.dflow.events.size()
+                    << " transactions, " << mr.records.dflow.steps.size() << " steps, XUE bins of " << mr.records.xue.bin_ps
+                    << " ps\n";
+        if (r.ok) summary << "  every tile the machine left in L3, L2 and DRAM matches L-B's\n";
+        else {
+            summary << "  FAILED: " << r.failure << "\n";
+            for (std::size_t i = 1; i < r.mismatches.size() && i < 20; ++i) summary << "          " << r.mismatches[i] << "\n";
+        }
+    }
+    if (trace) {
+        if (replay_bad.empty())
+            summary << "  L-B's L0 trace (" << trace->ops().size() << " ops) replays to L-B's values\n";
+        else
+            summary << "  FAILED: L-B's L0 trace does not replay to L-B's values: " << replay_bad << "\n";
+    } else {
+        summary << "  L-B's L0 trace is not made: " << trace_note << "\n";
     }
     if (mr.records.recorded && !mr.records.lb_recorded)
         summary << "  L-B's record (lb.dflow) is not written: " << mr.records.lb_error << "\n";
@@ -2022,8 +2135,37 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
                     << ") is not written: " << mr.records.mflow[e].error << "\n";
     summary << lt1_line;
     std::cout << summary.str();
-    const bool good = r.ok && laws.empty();
+    const bool lca_good = !lca_not_run.empty() || (r.ok && laws.empty());
+    const bool good = lca_good && replay_bad.empty();
     const int code = good ? 0 : 1;
+    // The L0 outputs (a flat program's --emit-l0, --emit-l0-kernel, --emit-l0-result), written only after every level
+    // that ran agreed: L-B's trace, once its replay reproduced L-B, and L-B's values.
+    if (!emit_result.empty() || !emit_trace.empty() || !emit_kernel.empty()) {
+        if (!good) {
+            std::cout << "  the L0 outputs are not written: they are written only when every level that ran agrees\n";
+        } else {
+            try {
+                const auto write = [&](const std::string& file, const TileProgram& t, bool values, const std::string& what) {
+                    if (file.empty()) return;
+                    std::ofstream out(file, std::ios::binary);
+                    serialize::WriteOptions opt;
+                    opt.include_values = values;
+                    if (!(out << serialize::to_string(t, opt))) throw std::runtime_error("cannot write '" + file + "'");
+                    std::cout << "wrote  " << file << "  (" << what << ")\n";
+                };
+                if (!emit_result.empty() && !lb_result) throw std::runtime_error("--emit-l0-result: L-B did not run: " + trace_note);
+                if ((!emit_trace.empty() || !emit_kernel.empty()) && !trace)
+                    throw std::runtime_error("--emit-l0: the program has no L0 trace (" + trace_note + ")");
+                if (lb_result) write(emit_result, *lb_result, true, "every operand, as the program leaves them");
+                if (trace) {
+                    write(emit_trace, *trace, true, "the program's L0 trace, " + std::to_string(trace->ops().size()) + " ops, inputs inline");
+                    write(emit_kernel, *trace, false, "the program's L0 trace, " + std::to_string(trace->ops().size()) + " ops, structure only");
+                }
+            } catch (const std::exception& e) {
+                return fail(std::string("the L0 outputs: ") + e.what(), 2);
+            }
+        }
+    }
     if (manifest) {
         try {
             nlohmann::json arts = {{"summary", "summary.txt"}};
@@ -2045,10 +2187,13 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         } catch (const std::exception& e) {
             return fail(e.what(), 2);
         }
-        // As the other runs state theirs (check_run_dir.py): finished, and the tiles unlike L-B's.
-        manifest->j["result"] = {{"finished", r.finished}, {"end_ps", r.time}, {"kpu_cycles", r.kpu_cycles},
-                                 {"data_errors", r.mismatches.size()}, {"failure", r.failure},
-                                 {"law_errors", laws.size()}};
+        // As the other runs state theirs (check_run_dir.py): finished, and the tiles unlike L-B's. A run whose L-CA
+        // did not run states why (lca_not_run), and has no machine records.
+        manifest->j["result"] = {{"finished", lca_not_run.empty() ? r.finished : false}, {"end_ps", r.time},
+                                 {"kpu_cycles", r.kpu_cycles}, {"data_errors", r.mismatches.size()},
+                                 {"failure", r.failure}, {"law_errors", laws.size()},
+                                 {"replay_errors", replay_bad.empty() ? 0 : 1}};
+        if (!lca_not_run.empty()) manifest->j["result"]["lca_not_run"] = lca_not_run;
         if (!manifest->finish(good ? "ok" : "failed", code)) return 2;
         std::cout << "  run directory: " << run_dir << " (open it with tools/debug-server)\n";
     }
@@ -2083,6 +2228,38 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (is_dcsp(program_path)) return run_dcsp_program(a, program_path);
-    if (ends_with(program_path, ".csp")) return run_csp_program(a, program_path);
+    if (ends_with(program_path, ".csp")) {
+        // A CSP program runs translated onto csp 2 (the one-format migration's M3d-2a). What only the flat machine's
+        // levels do (its run modes, its level choice, its v6 records, stepping, the timeline and bubbles, the tile
+        // commands, a sweep over deployments) keeps the old path until it retires whole (M3d-2b).
+        static const std::set<std::string> kOld = {
+            "--memory-subsystem", "--memory-trace", "--memory-counters", "--memory-mflow", "--compute-subsystem",
+            "--compute-trace", "--compute-counters", "--compute-heatmap", "--system", "--system-trace", "--system-counters",
+            "--level", "--window", "--trace-limit", "--no-compare", "--tflow", "--dflow", "--dflow-limit", "--dflow-values",
+            "--dflow-values-cap", "--dflow-lt1", "--dflow-lca", "--step", "--step-limit", "--timeline", "--bubbles",
+            "--tile-commands"};
+        std::size_t deploys = 0;
+        for (const std::string& t : a) {
+            if (kOld.count(t)) return run_csp_program(a, program_path);
+            deploys += t == "--deploy";
+        }
+        if (deploys > 1) return run_csp_program(a, program_path);   // a sweep
+        std::ifstream fin(program_path);
+        if (!fin) {
+            std::cerr << "kpu-run: cannot read " << program_path << "\n";
+            return 2;
+        }
+        std::stringstream ftext;
+        ftext << fin.rdbuf();
+        csp::lang::Program ast;
+        try {
+            ast = csp::lang::parse(ftext.str());
+            (void)csp::lang::validate(ast);   // the program's own errors first, before what it runs on
+        } catch (const std::exception& e) {
+            std::cerr << "kpu-run: " << program_path << ": " << e.what() << "\n";
+            return 2;
+        }
+        return run_dcsp_program(a, program_path, &ast);
+    }
     return run_l0_program(a, program_path);
 }

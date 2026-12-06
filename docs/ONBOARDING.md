@@ -185,51 +185,69 @@ are `default`, `unit`, `integration` and `performance`.
 ### Step 1: run one program at every level
 
 ```bash
-build/tools/kpu-run/kpu-run --program tests/program/corpus/matmul_48x48x48_t16.csp \
-    --deploy tests/program/deploy/kpu_s1.json --level all
+build/tools/kpu-run/kpu-run --program tests/program/tilecmd/matmul_int8_8_t4.csp \
+    --deploy tests/program/deploy/kpu_dmm_1x1_s1.json --run-dir runs/mm8
 ```
 
 Look for:
 - **The program and the machine.** Open the `.csp` file: tensors, loops, `resident` and
   `release` (the program's own data movement), `acc ... in fabric` and `call gemm`. Open
-  `kpu_s1.json`: the machine's compute tiles, DMA engines, movers, streamers and memories.
-- **One line per level.** L-B reports no time; L-T1 and L-CA report a makespan in cycles; L-T2
-  is skipped, as it is not built yet.
-- **`unmodelled:` lines.** Each says what a level does not model for this machine. They are part
-  of the result, not noise.
-- **The calibration line.** It is L-T1's makespan over L-CA's, reported, never held to a
-  tolerance: L-T1 is not yet calibrated against L-CA.
-- **"values vs L-B".** Every level within bound, and the final `OK`. This is the line that must
-  never regress.
+  `kpu_dmm_1x1_s1.json`: `kpu_s1`'s machine as a 1x1 mesh, with its L3 and compute tiles, DMA
+  engines, block movers, streamers and DRAM.
+- **"translated onto csp 2".** `kpu-run` runs a CSP program translated into `csp 2`, the one program
+  format: processes, channels and slots (`docs/plans/parametric-domain-flow-program.md`). Every level
+  then executes that one program.
+- **One line per level.** L-CA is the mesh machine, cycle by cycle: its time in ns and KPU cycles.
+  L-T1 moves whole tiles and reports a makespan, uncalibrated. L-B computes the values and reports
+  no time.
+- **"every tile the machine left ... matches L-B's"** and **"replays to L-B's values".** The machine's
+  tiles against L-B's, and L-B's L0 trace replayed against L-B. These are the lines that must never
+  regress.
+- **"the operational laws hold".** Every component's and link's counters obey flow balance, U = XS and
+  N = XR.
 
-### Step 2: record the run, check the records
+Now run the corpus's fp32 matmul the same way
+(`--program tests/program/corpus/matmul_48x48x48_t16.csp`). The mesh machine computes int8 gemm so
+far, so the run says `L-CA not run:`, gives the reason (#794), and passes on L-B and the replay.
+
+### Step 2: check the records
+
+The run directory holds every record the run wrote, under fixed names: `run.json` names them.
 
 ```bash
-build/tools/kpu-run/kpu-run --program tests/program/corpus/matmul_48x48x48_t16.csp \
-    --deploy tests/program/deploy/kpu_s1.json --level all \
-    --dflow mm.dflow --dflow-lt1 lt1.dflow --dflow-lca lca.dflow
-python3 tools/trace/dflow_check.py mm.dflow
-python3 tools/trace/dflow_check.py lca.dflow
+python3 tools/kpu-run/check_run_dir.py runs/mm8 --status ok
+python3 tools/trace/dflow_mesh_check.py runs/mm8/dflow --structure runs/mm8/structure.json
+python3 tools/trace/tflow_check.py runs/mm8/tflow
+python3 tools/trace/mflow_check.py runs/mm8/mem.mflow --summary
 ```
 
-`mm.dflow` is L-B's record: every action as a state transition, with placement. `lt1.dflow` and
-`lca.dflow` are the timed levels' own records. The checker should print `OK`. Its rule codes
-(G1, E2, …) are documented at the top of `dflow_check.py`.
+- **`dflow/`** is L-CA's domain-flow record, one event per transaction, on the machine's blocks;
+  **`lb.dflow/`** is L-B's, with every tile's values.
+- **`tflow/`** is L-T1's tile-flow record.
+- **`mem.mflow/`** is the DMA engine's memory flow: every burst and DRAM command. Each other engine
+  has its own `mem.dma<e>.mflow/`.
+- **`counters.json`** holds the machine's counters, and **`xue/`** and **`structure.json`** are the
+  Machine view's input.
+
+Each checker prints `OK` or `PASS`. Its rule codes are documented at the top of the file.
 
 ### Step 3: look at them
 
 ```bash
-python3 tools/visualization/domainflow/pack.py mm.dflow -o mm.html
-python3 tools/visualization/occupancy/pack.py lca.dflow --overlay lt1.dflow -o occ.html
+python3 tools/debug-server/kpu_debug_server.py --root runs
 ```
 
-Each writes one self-contained HTML file; open it in a browser.
-- **The domain-flow viewer** (`mm.html`) steps through L-B's run one action at a time: the
-  machine, the program line and loop indices, and the L3 slots. Watch a `resident` fill slots,
-  and a `release` return their credits.
-- **The occupancy viewer** (`occ.html`) puts L-CA's run on one clock axis: a lane per process
-  instance and per buffer slot, with L-T1's run overlaid. Find where the two levels' timing
-  diverges.
+Open the address it prints (through an SSH tunnel from a laptop: `tools/debug-server/README.md`).
+Each run lists its records, each with the views that read it:
+- **The Machine view** shows the run on the machine's floorplan, block by block, over time.
+- **The domain-flow viewer** steps through L-B's run (`lb.dflow`) one action at a time: the machine,
+  the program line, and the slots. Watch a load fill a slot, and its last read return its credit.
+- **The tile-flow viewer** (`tflow`) shows L-T1's whole-tile moves per node: L3, L2, the compute
+  tile, and the transits between them.
+- **The occupancy viewer** puts L-CA's run (`dflow`) on one clock axis, with a lane per machine
+  block and per L3 and L2 slot.
+- **The memory-side views** (`mem.mflow`) show the memory-flow debugger, DRAM timing, banks,
+  swimlanes and the block diagram.
 
 Each viewer's `README.md` explains every panel.
 

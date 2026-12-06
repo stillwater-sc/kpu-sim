@@ -51,6 +51,7 @@
 #include <map>
 #include <optional>
 #include <stdexcept>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -70,10 +71,15 @@ inline constexpr std::size_t kOpen = static_cast<std::size_t>(-1);   // never re
 struct Life {
     std::size_t open = 0, close = kOpen;
     std::uint32_t slot = 0;             // the writer's slot, once allocated
+    std::string tile{};                 // an L3 life: the tile it holds, by name (empty: none to keep apart)
 };
 
-// One writer's slots, allocated over its lives: each takes the lowest slot free at its opening. A life opened and
-// closed at one index holds its slot through that action. Returns how many slots the writer needs.
+// One writer's slots, allocated over its lives: each takes the lowest slot free at its opening that has never held
+// its tile (an L3 life names it). An L3 slot that received one tile twice would hold two copies of one name, and its
+// readers by name, several processes, could each take either: D4 refuses it (the translated LU, M3d-2a, rewrote A[2,3]
+// in place into the L3 slot it had just freed). An L2 slot's copies are read by one process (the compute tile; a
+// result, its drain), so they need no names kept apart. A life opened and closed at one index holds its slot through
+// that action. Returns how many slots the writer needs.
 inline std::uint32_t allocate(std::vector<Life*> lives) {
     struct Ev { std::size_t at; bool close; Life* life; };
     std::vector<Ev> ev;
@@ -84,15 +90,21 @@ inline std::uint32_t allocate(std::vector<Life*> lives) {
     // In index order; at one index, opens before closes, so no slot passes between lives within one action.
     std::stable_sort(ev.begin(), ev.end(), [](const Ev& x, const Ev& y) { return x.at != y.at ? x.at < y.at : !x.close && y.close; });
     std::vector<bool> busy;
+    std::vector<std::set<std::string>> held;   // each slot's tiles so far
     for (const Ev& v : ev) {
         if (v.close) {
             busy[v.life->slot] = false;
             continue;
         }
+        const std::string& t = v.life->tile;
         std::uint32_t k = 0;
-        while (k < busy.size() && busy[k]) ++k;
-        if (k == busy.size()) busy.push_back(false);
+        while (k < busy.size() && (busy[k] || (!t.empty() && held[k].count(t)))) ++k;
+        if (k == busy.size()) {
+            busy.push_back(false);
+            held.emplace_back();
+        }
         busy[k] = true;
+        if (!t.empty()) held[k].insert(t);
         v.life->slot = k;
     }
     return static_cast<std::uint32_t>(busy.size());
@@ -499,6 +511,7 @@ inline DistributedProgram translate_flat(const lang::Program& ast) {
         // A residency nobody reads is written `reads 0`, which every level holds to the program's end: its slot is
         // never free for a later writer, whatever the walker's Release says.
         if (r.reads == 0) r.life.close = kOpen;
+        r.life.tile = r.tile.to_string();
         (r.by_dma ? dma_l3 : bmc_l3).push_back(&r.life);
     }
     for (Copy& c : copies) {

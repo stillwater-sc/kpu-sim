@@ -11,6 +11,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
+#include <sw/kpu/program/csp/distributed_check.hpp>
 #include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
 #include <sw/kpu/program/csp/gen/generate.hpp>
 #include <sw/kpu/program/csp/lang/compile.hpp>
@@ -20,6 +21,8 @@
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
 #include <fstream>
+#include <map>
+#include <set>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -401,4 +404,28 @@ TEST_CASE("M2: the hand-written flat programs the migration does not carry are r
     refused("tests/program/csp/linear_64_t16_unfused_gelu.csp", "unfused");
     // Not flat programs: ksplit4_loops.csp is csp 2 already, and leaves_resident.csp is an invalid program, kept to
     // test the flat parser's error.
+}
+
+TEST_CASE("M3d-2a: no L3 slot of a translated program receives one tile twice, so a reader by name takes one copy",
+          "[program][csp][migration][translate][m3d]") {
+    // The translated LU rewrote A[2,3] in place into the L3 slot it had just freed, and three processes read A[2,3]
+    // there: D4 refused it at the mesh machine (M2 checked values at L-B alone).
+    const platform::DeploymentSpec s =
+        platform::read_spec_file(std::string(kDeploy) + "kpu_dmm_1x1_s1.json");
+    for (const char* f : {"tests/program/corpus/lu_64_t16.csp", "tests/program/corpus/matmul_48x48x48_t16.csp",
+                          "tests/program/corpus/linear_64_t16_relu.csp", "examples/program/matmul_48_stage_a.csp"}) {
+        CAPTURE(f);
+        const csp::DistributedProgram p = csp::translate_flat(csp::lang::parse(read_repo_file(f)));
+        const auto v = csp::check_distributed(p, s.device(0));
+        for (const auto& x : v) INFO(x.rule << " " << x.message);
+        CHECK(v.empty());
+        std::map<std::string, std::set<std::string>> got;   // an L3 slot -> the tiles it receives
+        std::map<std::string, std::size_t> twice;
+        for (const csp::MeshAction& a : p.actions) {
+            if (!a.to || a.to->pool != csp::SlotRef::Pool::L3) continue;
+            const std::string at = a.to->to_string(), t = a.written().to_string();
+            if (!got[at].insert(t).second) ++twice[at + " " + t];
+        }
+        CHECK(twice.empty());
+    }
 }
