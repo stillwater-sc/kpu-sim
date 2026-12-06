@@ -49,6 +49,7 @@ add_library(kpu_program
     tile_flow_record.cpp
     tile_flow_lod.cpp
     memory_flow_record.cpp
+    bundle_format.cpp
     domain_flow_record.cpp
     xue_record.cpp
     dflow_mesh.cpp

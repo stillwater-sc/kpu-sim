@@ -31,6 +31,7 @@
 #include <sw/kpu/cycle/system/run_distributed.hpp>
 #include <sw/kpu/program/csp/distributed_record.hpp>
 #include <sw/kpu/program/platform/deployment_spec.hpp>
+#include <sw/kpu/program/record/bundle_format.hpp>
 #include <sw/kpu/program/record/dflow_mesh.hpp>
 #include <sw/kpu/program/record/xue_record.hpp>
 
@@ -39,8 +40,6 @@
 #include <map>
 #include <memory>
 #include <optional>
-#include <regex>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -185,25 +184,9 @@ inline MachineRun run_machine(const program::csp::DistributedProgram& p, const p
     return out;
 }
 
-// What `dir` holds as a record bundle: "absent" (nothing there), "empty" (an empty directory), the format its manifest
-// names ("kpu-mflow", ...), or "other" (a file, or a directory that is not a bundle). A run writes into, and removes,
-// only its own bundles (local review of M3d-2b-2: a stale engine's mem.mflow was removed whatever it held).
-inline std::string bundle_kind(const std::string& dir) {
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    const fs::file_status st = fs::status(dir, ec);   // through a link, as the run's writes go
-    if (ec || !fs::exists(st)) return "absent";
-    if (!fs::is_directory(st)) return "other";
-    if (fs::is_empty(dir, ec)) return "empty";
-    std::ifstream in(dir + "/manifest.json");
-    if (!in) return "other";
-    std::stringstream text;
-    text << in.rdbuf();
-    static const std::regex format(R"re("format"\s*:\s*"(kpu-[a-z]+)")re");
-    std::smatch m;
-    const std::string t = text.str();
-    return std::regex_search(t, m, format) ? m[1].str() : "other";
-}
+// What `dir` holds as a record bundle (record/bundle_format.hpp): a run writes into, and removes, only its own bundles
+// (local review of M3d-2b-2: a stale engine's mem.mflow was removed whatever it held).
+inline std::string bundle_kind(const std::string& dir) { return program::record::bundle_format(dir); }
 
 // Remove a run's own stale bundle of `format`: nothing there is fine; anything that is not that kind of bundle is
 // refused, never removed.

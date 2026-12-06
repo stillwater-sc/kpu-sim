@@ -102,8 +102,9 @@ kpu-run runs a program; it does not write one. kpu-csp-gen writes CSP programs.
                             DMM machine at L-CA, with L-B as the oracle: the inputs loaded, every
                             tile the machine leaves in L3, L2 and DRAM checked against L-B's.
                             Needs --deploy (a dmm_mesh deployment); takes --run-dir, which writes
-                            the records the debug server's views read: always run.json and
-                            summary.txt; tflow/ (L-T1's tile-flow record, .tflow 7) when L-T1 can
+                            the records the debug server's views read: run.json, which names the
+                            ones this run wrote and, for a run that failed, why; summary.txt;
+                            tflow/ (L-T1's tile-flow record, .tflow 7) when L-T1 can
                             time the program; and when the mesh machine runs it, structure.json
                             (the block tree and floorplan), xue/ (the XUE series and state runs),
                             dflow/ (.dflow 7: the program's steps and the machine's transactions),

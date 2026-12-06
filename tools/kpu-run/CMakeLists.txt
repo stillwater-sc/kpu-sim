@@ -438,7 +438,7 @@ if(KPU_BUILD_TESTS)
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/tileflow/test_bind.py
                     ${KPU_V6}/csp_t64.tflow
                     ${CMAKE_BINARY_DIR}/tools/floorplan/t64_floorplan.json)
-        set_tests_properties(tileflow_bind_t64 PROPERTIES DEPENDS "kpu_run_csp_tflow_t64;kpu_floorplan_t64")
+        set_tests_properties(tileflow_bind_t64 PROPERTIES FIXTURES_REQUIRED t64_floorplan)
         add_test(NAME tflow_check_csp_t4
             COMMAND ${KPU_PYTHON3} ${_tflow_check} ${KPU_V6}/csp_t4.tflow)
         set_tests_properties(tflow_check_csp_t4 PROPERTIES DEPENDS kpu_run_csp_tflow_t4)
@@ -459,7 +459,7 @@ if(KPU_BUILD_TESTS)
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/tileflow/test_bind.py
                     ${KPU_V6}/csp_t4.tflow
                     ${CMAKE_BINARY_DIR}/tools/floorplan/t4_floorplan.json)
-        set_tests_properties(tileflow_bind_csp_t4 PROPERTIES DEPENDS "kpu_run_csp_tflow_t4;kpu_floorplan_t4")
+        set_tests_properties(tileflow_bind_csp_t4 PROPERTIES FIXTURES_REQUIRED t4_floorplan)
         # Residency across operators (step 4d): an inherited slot is Seeded, a retained one Held,
         # and both records keep all nine invariants.
         foreach(_chain matmul_relu_retain_32_t16 bias_inherit_32_t16)

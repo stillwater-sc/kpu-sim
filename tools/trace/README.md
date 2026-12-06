@@ -15,7 +15,8 @@ path). Each has a self-test that breaks a clean record and sees every check fail
 ## mflow_check.py
 
 The LPDDR5 patterns, `kpu-memsim --out` and a `kpu-run --run-dir` machine run (each DMA engine's
-`mem.mflow`, `mem.dma<e>.mflow`) write `.mflow` bundles. The checker's docstring lists every check (TF10, TF11, M1–M11);
+`mem.mflow`, `mem.dma<e>.mflow`) write `.mflow` bundles. A machine run writes an engine's record only when its recorder
+can (a gather's or scatter's rows have no `.mflow` form yet): its `run.json` names the ones it wrote. The checker's docstring lists every check (TF10, TF11, M1–M11);
 `patterns/memory/lpddr5/INVARIANTS.md` maps the LPDDR5 invariants to them.
 
 ```bash
