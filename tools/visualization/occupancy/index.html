@@ -245,23 +245,29 @@ globalThis.OccCore = (() => {
         reads.get(k).push(e);
       }
     }
+    // Each read goes to the residency it consumes: the latest landing of its own tile in that slot that had landed
+    // by the time the read ended. Its start is no guide: a feed's event starts while it waits, before the load it
+    // reads has landed (CodeRabbit on #793).
     const holds = [];
     for (const [k, ls] of lands) {
       ls.sort((a, b) => E.end[a] - E.end[b] || a - b);
-      const rs = (reads.get(k) || []).slice().sort((a, b) => E.cycle[a] - E.cycle[b] || a - b);
-      let c = 0;   // the landings' intervals [from, next) rise, so one cursor over the reads by start serves them all
+      const lastRead = new Float64Array(ls.length).fill(-1), lastEv = new Int32Array(ls.length).fill(-1);
+      for (const r of reads.get(k) || []) {
+        let lo = 0, hi = ls.length;   // the first landing that ends after the read: those before it had landed
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (E.end[ls[mid]] <= E.end[r]) lo = mid + 1; else hi = mid; }
+        for (let i = lo - 1; i >= 0; i--)
+          if (E.tile[ls[i]] === E.tile[r]) {
+            if (E.end[r] >= lastRead[i]) { lastRead[i] = E.end[r]; lastEv[i] = r; }
+            break;
+          }
+      }
       for (let i = 0; i < ls.length; i++) {
         const e = ls[i], from = E.end[e], next = i + 1 < ls.length ? E.end[ls[i + 1]] : Infinity;
-        let to = -1, last = -1;
-        while (c < rs.length && E.cycle[rs[c]] < from) c++;
-        for (; c < rs.length && E.cycle[rs[c]] < next; c++) {
-          const r = rs[c];
-          if (E.tile[r] === E.tile[e] && E.end[r] >= to) { to = E.end[r]; last = r; }
-        }
-        const addr = E.dst_addr[e];
+        const last = lastEv[i], to = lastRead[i];
         // A read's event runs past its read of the slot (a feed's lasts until its write into L2 ends), and the slot's
         // next landing proves its credit had returned: a holding ends no later than that landing. Nothing reads it out
         // again: held until then, or to the end.
+        const addr = E.dst_addr[e];
         const end = Math.min(last >= 0 ? to : Infinity, next, R.cycles);
         // What ended it: its last read, the slot's next landing, or the record's end.
         const until = last >= 0 && end === to ? "read" : end === next ? "landing" : "end";

@@ -62,6 +62,48 @@ def core_script():
     return m.group(1)
 
 
+def write_bundle(d, end_ps, events):
+    """A minimal version-7 bundle: one operand A of two tiles, a step per event, one lane per event's kind."""
+    d.mkdir(parents=True, exist_ok=True)
+    none = (1 << 64) - 1
+    n = len(events)
+
+    def table(name, cols):
+        rows = len(next(iter(cols.values()))[1])
+        buf, out, off = bytearray(), [], 0
+        for c, (dt, vals) in cols.items():
+            f = {"u64": "Q", "u32": "I", "u8": "B"}[dt]
+            b = struct.pack(f"<{rows}{f}", *vals)
+            out.append({"name": c, "dtype": dt, "offset": off})
+            buf += b
+            off += len(b)
+            while off % 8:
+                buf += b"\0"
+                off += 1
+        (d / f"{name}.bin").write_bytes(bytes(buf))
+        return {"file": f"{name}.bin", "rows": rows, "columns": out}
+
+    tables = {
+        "tiles": table("tiles", {"operand": ("u32", [0, 0]), "ti": ("u32", [0, 1]), "tj": ("u32", [0, 0])}),
+        "steps": table("steps", {"kind": ("u8", [0] * n), "process": ("u8", [0] * n), "node": ("u32", [0] * n),
+                                 "tile": ("u32", [e[1] for e in events]), "line": ("u32", list(range(1, n + 1)))}),
+        "events": table("events", {
+            "id": ("u64", list(range(n))), "parent": ("u64", [none] * n), "action": ("u64", list(range(n))),
+            "src_addr": ("u64", [none if e[4] is None else e[4] for e in events]),
+            "dst_addr": ("u64", [none if e[5] is None else e[5] for e in events]),
+            "tile": ("u32", [e[1] for e in events]), "lane": ("u32", [e[0] for e in events]),
+            "row": ("u32", [0xFFFFFFFF] * n), "beat": ("u32", [0xFFFFFFFF] * n),
+            "kind": ("u8", [e[0] for e in events]), "process": ("u8", [0 if e[0] == 0 else 1 for e in events]),
+            "src": ("u8", [e[2] for e in events]), "dst": ("u8", [e[3] for e in events]),
+            "cycle": ("u64", [e[6] for e in events]), "end": ("u64", [e[7] for e in events])}),
+    }
+    m = {"format": "kpu-dflow", "version": 7, "level": "L-CA", "producer": "test", "program": {"name": "early"},
+         "processes": ["dma", "bm", "str", "cf"], "operands": [{"name": "A"}],
+         "lanes": [{"block": "d/mc[0]/dma[0]"}, {"block": "d/l3[0]/bm[0]"}],
+         "time": {"unit": "ps", "end_ps": end_ps}, "tables": tables}
+    (d / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
+
+
 def read_events(d):
     """The record's events, read here (not by the page): {column: [values]}, and the manifest."""
     m = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
@@ -133,15 +175,23 @@ class ViewerV7(unittest.TestCase):
             if E["src"][e] in (L3, L2) and E["src_addr"][e] != none:
                 reads.setdefault((E["src"][e], E["src_addr"][e]), []).append(e)
         want = {}
+        end = self.m["time"]["end_ps"]
         for (layer, addr), ls in lands.items():
             ls.sort(key=lambda e: (E["end"][e], e))
             name = f"{'l3' if layer == L3 else 'l2'}[{addr // NODE_SLOT}] slot {addr % NODE_SLOT}"
+            last = [None] * len(ls)
+            for r in reads.get((layer, addr), []):
+                # the latest landing of the read's tile that had landed by the time the read ended
+                for i in range(len(ls) - 1, -1, -1):
+                    if E["end"][ls[i]] <= E["end"][r] and E["tile"][ls[i]] == E["tile"][r]:
+                        last[i] = max(last[i] or 0, E["end"][r])
+                        break
+                    if E["end"][ls[i]] <= E["end"][r] and E["tile"][ls[i]] != E["tile"][r]:
+                        continue
             for i, e in enumerate(ls):
-                frm, nxt = E["end"][e], E["end"][ls[i + 1]] if i + 1 < len(ls) else float("inf")
-                rs = [r for r in reads.get((layer, addr), []) if E["tile"][r] == E["tile"][e] and frm <= E["cycle"][r] < nxt]
-                end = self.m["time"]["end_ps"]
-                to = min(max((E["end"][r] for r in rs), default=float("inf")), nxt, end)
-                want.setdefault(name, []).append((E["tile"][e], frm, to, e))
+                nxt = E["end"][ls[i + 1]] if i + 1 < len(ls) else float("inf")
+                to = min(last[i] if last[i] is not None else float("inf"), nxt, end)
+                want.setdefault(name, []).append((E["tile"][e], E["end"][e], to, e))
         got = {name: sorted((t, f, to, ev) for t, f, to, ev, _, _ in items) for name, items in self.out["slot_lanes"]}
         self.assertEqual(got, {k: sorted(v) for k, v in want.items()})
 
@@ -168,6 +218,28 @@ class ViewerV7(unittest.TestCase):
                 if until == "landing":
                     self.assertLess(to, end, name)
         self.assertTrue({"read", "landing"} <= seen, seen)
+
+    def test_a_read_that_starts_before_its_landing_is_attributed_to_it(self):
+        # CodeRabbit on #793: a feed's event starts while it waits, before the load it reads has landed. Load A lands
+        # in l3[0] slot 3 at 100; the feed of A starts at 50 and ends at 150; load B lands there at 300.
+        d = self.tmp / "early.dflow"
+        write_bundle(d, end_ps=1000, events=[
+            # kind, tile, src, dst, src_addr, dst_addr, cycle, end
+            (0, 0, 0, L3, None, 3, 10, 100),      # DMA: A -> l3[0]:3
+            (1, 0, L3, L2, 3, 0, 50, 150),        # BLOCK_MOVE: A out of l3[0]:3, from 50 (waiting) to 150
+            (0, 1, 0, L3, None, 3, 200, 300),     # DMA: B -> l3[0]:3
+        ])
+        js = self.tmp / "early.js"
+        js.write_text(core_script() + """
+const fs = require("fs"), path = require("path"), dir = process.argv[2];
+const m = JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8")), f = { "manifest.json": JSON.stringify(m) };
+for (const t of Object.values(m.tables)) { const b = fs.readFileSync(path.join(dir, t.file)); f[t.file] = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); }
+const r = globalThis.OccCore.parse(f);
+process.stdout.write(JSON.stringify(r.holds.map(h => [h.tile, h.from, h.to, h.until])));""", encoding="utf-8")
+        p = subprocess.run([NODE, str(js), str(d)], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        # A's holding of l3[0]:3 ends at the feed's end; the feed's copy in l2[0]:0 and B are held to the end.
+        self.assertEqual(sorted(json.loads(p.stdout)), [[0, 100, 150, "read"], [0, 150, 1000, "end"], [1, 300, 1000, "end"]])
 
     def test_the_page_says_how_it_ends_a_holding(self):
         self.assertTrue(any("no credits" in s for s in self.out["notes"]), self.out["notes"])

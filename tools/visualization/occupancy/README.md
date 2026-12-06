@@ -26,7 +26,9 @@ python3 tools/debug-server/kpu-debug-server.py --root runs
 
 Version 7 changes three things. Lanes are the run's blocks, times are picoseconds, and each node's L3 and L2 slots have
 their own lanes. Its events carry their steps' slots, but it records no credits, so a holding ends at the end of the
-last transaction that reads its tile out of the slot, or at the slot's next landing, whichever comes first. A feed's
+last transaction that reads its tile out of the slot, or at the slot's next landing, whichever comes first. A read
+goes to the residency it consumes, the latest landing of its tile that had landed by the time the read ended: a
+feed's event starts while it waits, before the load it reads has landed. A feed's
 event runs on past its read, into L2. A tile nothing reads out again is held until the slot's next landing, or to the
 end. A call's operands are like that: a stream names no single slot. A version-7 record joins only another version-7
 record.

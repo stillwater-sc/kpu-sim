@@ -694,7 +694,10 @@ No view goes dark between PRs:
      source and landing, a drain's, and a call's result slot are each written as node * 2^32 + slot. A store's DMA
      names its tile and the slot its push to the engine read. Before, only `MESH` events had addresses.
    - **The viewer:** lanes on the run's blocks, picoseconds, and each node's L3 and L2 slots on their own lanes.
-     With no credits in v7, a holding ends at its tile's last read out of the slot or at the slot's next landing.
+     With no credits in v7, a holding ends at its tile's last read out of the slot or at the slot's next landing,
+     whichever is first. A read goes to the residency it consumes, the latest landing of its tile that had landed by
+     the read's end (a feed's event starts while it waits, before its load lands). A tile nothing reads out again is
+     held until the slot's next landing, or to the end.
      The debug server links a timed `.dflow` (a run's `dflow/`) to the viewer, and not L-B's untimed one.
 
    **M3d-2: the routing,** onto:
