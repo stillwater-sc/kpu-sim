@@ -31,7 +31,6 @@
 #include <sw/kpu/program/csp/distributed_transactional.hpp>
 #include <sw/kpu/program/csp/translate_flat.hpp>
 #include <sw/kpu/program/tile_program_reference.hpp>
-#include <sw/kpu/program/csp/tile_commands.hpp>
 #include <sw/kpu/program/csp/lang/compile.hpp>
 #include <sw/kpu/program/csp/lang/context.hpp>
 #include <sw/kpu/cycle/compute/compute_subsystem.hpp>

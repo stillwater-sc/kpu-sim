@@ -747,9 +747,16 @@ No view goes dark between PRs:
    - **Docs:** ONBOARDING (steps 4–6), the debuggers how-to, the debugging guides, the viewers' and tools' READMEs,
      CLAUDE.md and the architecture guide's §4 teach the `csp 2` path.
 
-5. **M4, the library users:**
-   - the loadable's CSP path and the tile-command lowering are deleted (D4; #774, #397);
-   - the virtual platform and the orchestrator move to `csp 2` or wait for v0.13.0.
+5. **M4, the library users. Decided 2026-12-06: the virtual platform moves to `csp 2` now, and the host waits for
+   v0.13.0.**
+   - **M4-1 (done): the host waits.** The loadable library (`.kpuld`), whose operators carried flat CSP programs, and
+     the host orchestration built on it are removed, along with their tests: `KpuDevice`, the orchestrator, the
+     call ABI and MMIO, and reservation. They come back on `csp 2` with v0.13.0's host orchestration (#773, #774). The
+     schema and the golden `.kpuld` files stay. The tile-command lowering is deleted (D4, #397); its reference
+     executor, `tools/trace/tile_cmds_run.py`, stays for #397. FlatBuffers, which built only the loadable, leaves the
+     build.
+   - **M4-2: the virtual platform's CSP path** (`load_csp`, `run_csp`, `csp_reference`) runs a program as `csp 2`, as
+     `kpu-run` does: the corpus test, `examples/program` and its other users move with it.
 6. **M5, the remaining tests,** rewritten on `csp 2` or deleted where they test only the old machinery.
 7. **M6, the deletion:** the old IR, parser, walker, placer, L-B, L-T1, CTE's CSP driver, the flat cycle-core
    paths, and the v6 writer.
