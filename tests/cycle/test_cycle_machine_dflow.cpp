@@ -11,6 +11,7 @@
 // ============================================================================
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
 #include <sw/kpu/cycle/record/xue_recorder.hpp>
@@ -385,6 +386,17 @@ TEST_CASE("Machine run: an engine whose actions the record has no form for has n
             CHECK_FALSE(std::filesystem::exists(dir + "/" + name));
         }
     }
+    // A stale engine bundle is removed only when it is one (local review of M3d-2b-2): a directory of the same name
+    // that holds something else is refused, and kept.
+    for (std::size_t e = 0; e < 4; ++e)
+        if (!mr.records.mflow[e].record) {
+            const std::string foreign = dir + "/" + mflow_artifact(e).second;
+            std::filesystem::create_directories(foreign);
+            std::ofstream(foreign + "/notes.txt") << "keep\n";
+            CHECK_THROWS_WITH(write_machine_records(mr.records, dir), Catch::Matchers::ContainsSubstring("is not a kpu-mflow bundle"));
+            CHECK(std::filesystem::exists(foreign + "/notes.txt"));
+            std::filesystem::remove_all(foreign);
+        }
     CHECK(mflow_artifact(0) == std::pair<std::string, std::string>{"mflow", "mem.mflow"});
     CHECK(mflow_artifact(2) == std::pair<std::string, std::string>{"mflow_dma2", "mem.dma2.mflow"});
 }

@@ -39,6 +39,8 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <regex>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -183,6 +185,36 @@ inline MachineRun run_machine(const program::csp::DistributedProgram& p, const p
     return out;
 }
 
+// What `dir` holds as a record bundle: "absent" (nothing there), "empty" (an empty directory), the format its manifest
+// names ("kpu-mflow", ...), or "other" (a file, or a directory that is not a bundle). A run writes into, and removes,
+// only its own bundles (local review of M3d-2b-2: a stale engine's mem.mflow was removed whatever it held).
+inline std::string bundle_kind(const std::string& dir) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::file_status st = fs::status(dir, ec);   // through a link, as the run's writes go
+    if (ec || !fs::exists(st)) return "absent";
+    if (!fs::is_directory(st)) return "other";
+    if (fs::is_empty(dir, ec)) return "empty";
+    std::ifstream in(dir + "/manifest.json");
+    if (!in) return "other";
+    std::stringstream text;
+    text << in.rdbuf();
+    static const std::regex format(R"re("format"\s*:\s*"(kpu-[a-z]+)")re");
+    std::smatch m;
+    const std::string t = text.str();
+    return std::regex_search(t, m, format) ? m[1].str() : "other";
+}
+
+// Remove a run's own stale bundle of `format`: nothing there is fine; anything that is not that kind of bundle is
+// refused, never removed.
+inline void remove_own_bundle(const std::string& dir, const std::string& format) {
+    const std::string k = bundle_kind(dir);
+    if (k == "absent") return;
+    if (k != format && k != "empty")
+        throw std::runtime_error("write_machine_records: " + dir + " is not a " + format + " bundle; it is not removed");
+    std::filesystem::remove_all(dir);
+}
+
 // Engine e's memory-flow record in a run directory: its run.json key and its bundle's name.
 inline std::pair<std::string, std::string> mflow_artifact(std::size_t e) {
     if (e == 0) return {"mflow", "mem.mflow"};
@@ -196,7 +228,7 @@ inline std::map<std::string, std::string> write_machine_records(const MachineRec
     std::filesystem::create_directories(dir);
     program::record::write_dflow_mesh(r.dflow, dir + "/dflow");
     if (r.lb_recorded) program::record::write_dflow_mesh(r.lb, dir + "/lb.dflow");
-    else std::filesystem::remove_all(dir + "/lb.dflow");   // #714's review: not an earlier run's, beside this one
+    else remove_own_bundle(dir + "/lb.dflow", "kpu-dflow");   // #714's review: not an earlier run's, beside this one
     program::record::write_xue(r.xue, dir + "/xue");
     {
         std::ofstream out(dir + "/structure.json");
@@ -219,7 +251,7 @@ inline std::map<std::string, std::string> write_machine_records(const MachineRec
             program::record::write_mflow(*r.mflow[e].record, dir + "/" + name);
             arts[key] = name;
         } else {
-            std::filesystem::remove_all(dir + "/" + name);   // not an earlier run's, beside this one
+            remove_own_bundle(dir + "/" + name, "kpu-mflow");   // not an earlier run's, beside this one
         }
     }
     return arts;

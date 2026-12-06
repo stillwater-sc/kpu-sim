@@ -102,14 +102,15 @@ kpu-run runs a program; it does not write one. kpu-csp-gen writes CSP programs.
                             DMM machine at L-CA, with L-B as the oracle: the inputs loaded, every
                             tile the machine leaves in L3, L2 and DRAM checked against L-B's.
                             Needs --deploy (a dmm_mesh deployment); takes --run-dir, which writes
-                            the records the debug server's views read: run.json, summary.txt,
-                            structure.json (the block tree and floorplan), xue/ (the XUE series
-                            and state runs), dflow/ (.dflow 7: the program's steps and the
-                            machine's transactions), lb.dflow/ (L-B's record: its steps and every
-                            tile's values), tflow/ (L-T1's tile-flow record, .tflow 7),
-                            counters.json (every component's and link's counters, the laws'
-                            input) and each DMA engine's memory-flow record (mem.mflow/,
-                            mem.dma<e>.mflow/). A file is a program bound to a mesh
+                            the records the debug server's views read: always run.json and
+                            summary.txt; tflow/ (L-T1's tile-flow record, .tflow 7) when L-T1 can
+                            time the program; and when the mesh machine runs it, structure.json
+                            (the block tree and floorplan), xue/ (the XUE series and state runs),
+                            dflow/ (.dflow 7: the program's steps and the machine's transactions),
+                            lb.dflow/ (L-B's record: its steps and every tile's values) when the
+                            record can carry its types, counters.json (every component's and
+                            link's counters, the laws' input) and each DMA engine's memory-flow
+                            record (mem.mflow/, mem.dma<e>.mflow/) when its recorder can record it. A file is a program bound to a mesh
                             when its text starts with "csp 2" (the one bound format), or its name
                             ends in .dcsp
   --bin-ps <ps>             a dcsp run's XUE bin, in picoseconds: xue/'s finest time step, and
@@ -714,6 +715,21 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path,
                 }
             }
         }
+        // The bundles a run removes when it has no record for them (L-B's, and an engine's memory flow) are its own:
+        // absent, empty, or a bundle of their kind from an earlier run. Anything else is refused before anything is
+        // written, so a run never removes what it cannot identify as its own (local review of M3d-2b-2).
+        for (const std::string& b : bundles) {
+            const bool mflow = b.size() > 6 && b.compare(b.size() - 6, 6, ".mflow") == 0;
+            if (b != "lb.dflow" && !mflow) continue;
+            const std::string want = mflow ? "kpu-mflow" : "kpu-dflow";
+            const std::string k = sw::kpu::cycle::bundle_kind(run_dir + "/" + b);
+            if (k != "absent" && k != "empty" && k != want) {
+                std::cerr << "kpu-run: the run directory's " << b << " holds something that is not a " << want
+                          << " bundle; the run writes and removes only its own records there. Move it, or use another "
+                             "--run-dir\n";
+                return 2;
+            }
+        }
         manifest.emplace(run_dir, a, device.name, "dmm");
         manifest->j["program"] = p.name;
         manifest->j["bin_ps"] = bin_ps;   // what xue/ was asked for; check_run_dir.py holds the record to it
@@ -941,7 +957,7 @@ int main(int argc, char** argv) {
             {"--dflow-limit", "--run-dir writes dflow/ and lb.dflow/ (version 7); the v6 options retired"},
             {"--dflow-values", "--run-dir writes lb.dflow/ with every tile's values; the v6 options retired"},
             {"--dflow-values-cap", "--run-dir writes lb.dflow/ with every tile's values; the v6 options retired"},
-            {"--dflow-lt1", "--run-dir writes the run's dflow/ (version 7); the v6 options retired"},
+            {"--dflow-lt1", "L-T1's own timed .dflow retired; --run-dir writes L-T1's tile-flow record, tflow/, when L-T1 can time the program"},
             {"--dflow-lca", "--run-dir writes the mesh machine's dflow/ (version 7); the v6 options retired"},
             {"--step", "stepping csp 2's L-B is #781 (v0.11.0)"},
             {"--step-limit", "stepping csp 2's L-B is #781 (v0.11.0)"},

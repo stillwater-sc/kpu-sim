@@ -75,9 +75,12 @@ program with `--placement`).
 
 ```bash
 P=examples/program/matmul_48_stage_a.csp; D=tests/program/deploy/kpu_dmm_1x1_s1.json
-build/tools/kpu-run/kpu-run --program $P --deploy $D --run-dir runs/mm   # every record: tflow/, dflow/, lb.dflow/, ...
+build/tools/kpu-run/kpu-run --program $P --deploy $D --run-dir runs/mm   # run.json, summary.txt, tflow/ (L-T1)
 ```
 
-The run directory holds every record the run wrote, and the debug server opens each in its view.
+The run directory holds every record the run wrote, and the debug server opens each in its view. This program is
+fp32, which the mesh machine does not run yet (#794), so its run writes L-T1's `tflow/` and no machine records; an int8
+program (`tests/program/tilecmd/matmul_int8_8_t4.csp`) also writes `dflow/`, `lb.dflow/`, `xue/`, `structure.json`,
+`counters.json` and `mem.mflow/`.
 `docs/ONBOARDING.md` §4 walks through reading them. The bubble report, which says why each compute lane
 sat idle and what reuse each operand's program states, is #792 on `csp 2` (v0.11.0).

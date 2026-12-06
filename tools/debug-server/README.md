@@ -42,7 +42,7 @@ To keep a tunnel open in the background without a shell, use `ssh -N -L 8080:loc
 
 **What counts as a run:**
 - **A run directory:** a directory holding a `run.json` written by `kpu-run --run-dir`. Its artifacts are the files the manifest names.
-- **A bare artifact:** any `.mflow` or `.tflow` bundle, or Chrome/Perfetto trace `.json`, found elsewhere under the root. Each is listed as a run of its own.
+- **A bare artifact:** any `.mflow`, `.tflow` or `.dflow` bundle, or Chrome/Perfetto trace `.json`, found elsewhere under the root. Each is listed as a run of its own.
 - **Not followed:** symlinks.
 
 **Which viewers open what:**

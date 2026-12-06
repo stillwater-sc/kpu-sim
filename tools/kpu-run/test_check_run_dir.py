@@ -8,7 +8,8 @@ Usage: python3 test_check_run_dir.py <clean-dmm-run-dir>
 
 The run directory is a mesh program's machine run (kpu-run --program <file.dcsp or file.csp> --run-dir), the one kind
 since the flat machine's run modes retired (the one-format migration, M3d-2b-2): the checks every run directory
-answers to, and a machine run's own.
+answers to, and a machine run's own. It must be a successful run whose L-CA ran (its structure.json, counters.json,
+xue/ and dflow/ there), such as the P4 or P1 fixture: a run whose L-CA did not run has none of them to break.
 
 SPDX-License-Identifier: MIT
 Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -311,4 +312,9 @@ if __name__ == "__main__":
         print(__doc__)
         sys.exit(2)
     RUN_DIR = DMM_DIR = Path(sys.argv.pop(1))
+    missing = [n for n in ("run.json", "structure.json", "counters.json", "xue", "dflow") if not (RUN_DIR / n).exists()]
+    if missing:   # a run whose L-CA did not run, say: the checks below would break what is not there
+        print(f"test_check_run_dir: {RUN_DIR} is not a machine run whose L-CA ran (no {', '.join(missing)}); "
+              "give a successful run's directory, such as the P4 or P1 fixture")
+        sys.exit(2)
     unittest.main()

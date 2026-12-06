@@ -39,12 +39,16 @@ After the L3 slot rows, the swimlanes draw:
   `<cf>/out`, their results leaving `[in1, out1)`. Hovering names the chain and its phase (fill,
   steady, tail). These are L-T1's output-stationary phases, uncalibrated.
 
+A version-6 record of a staged program is checked in, `csp_staged.tflow` in `tests/fixtures/v6`:
+
 ```bash
-kpu-csp-gen --algo matmul --size 512 --tile 64 --l3 17 --stage-a -o mm512s.csp
-kpu-run --program mm512s.csp --deploy tests/program/deploy/kpu_dmm_1x1_s1.json --run-dir runs/mm512s
-python3 tools/trace/tflow_check.py runs/mm512s/tflow   # TF1-TF14
-python3 tools/visualization/tileflow/pack.py runs/mm512s/tflow -o mm512s.html
+(cd build && ctest -R v6_fixtures_extract)
+python3 tools/trace/tflow_check.py build/v6_fixtures/csp_staged.tflow   # TF1-TF14
+python3 tools/visualization/tileflow/pack.py build/v6_fixtures/csp_staged.tflow -o staged.html
 ```
+
+The same program run today (`kpu-csp-gen ... --stage-a`, then `kpu-run --run-dir`) writes a version-7 record, whose
+stations are each node's L3, L2, L1 and compute tile.
 
 **Per-resource rows need a binding.** The L-T1 executor pools L3 and binds moves to lanes,
 not places. `bind.py` derives the places by stated policies:

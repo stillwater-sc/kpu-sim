@@ -859,6 +859,32 @@ if(KPU_BUILD_TESTS)
             -DEXPECT_CODE=2
             -DMUST_MATCH=--deploy.is.given.2.times:.a.sweep.over.deployments.on.csp.2.is.#782
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    # A run directory whose bundle path holds something that is not that bundle is refused before anything is
+    # written, and what is there is kept (local review of M3d-2b-2: a stale engine's mem.mflow was removed whatever
+    # it held).
+    set(_foreign ${CMAKE_CURRENT_BINARY_DIR}/runs/csp_foreign)
+    add_test(NAME kpu_run_csp_foreign_bundle_clean
+        COMMAND ${CMAKE_COMMAND} -E rm -rf ${_foreign})   # a rerun starts without the last run's records
+    add_test(NAME kpu_run_csp_foreign_bundle_setup
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${_foreign}/mem.mflow)
+    set_tests_properties(kpu_run_csp_foreign_bundle_clean PROPERTIES FIXTURES_SETUP csp_foreign)
+    add_test(NAME kpu_run_csp_foreign_bundle_file
+        COMMAND ${CMAKE_COMMAND} -E touch ${_foreign}/mem.mflow/notes.txt)
+    set_tests_properties(kpu_run_csp_foreign_bundle_setup PROPERTIES FIXTURES_SETUP csp_foreign
+                         DEPENDS kpu_run_csp_foreign_bundle_clean)
+    set_tests_properties(kpu_run_csp_foreign_bundle_file PROPERTIES FIXTURES_SETUP csp_foreign DEPENDS kpu_run_csp_foreign_bundle_setup)
+    add_test(NAME kpu_run_csp_refuses_a_foreign_bundle_path
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/tilecmd/matmul_int8_8_t4.csp$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--run-dir$<SEMICOLON>${_foreign}
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=mem.mflow.holds.something.that.is.not.a.kpu-mflow.bundle
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    add_test(NAME kpu_run_csp_foreign_bundle_kept
+        COMMAND ${CMAKE_COMMAND} -DFILE=${_foreign}/mem.mflow/notes.txt -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_file.cmake)
+    set_tests_properties(kpu_run_csp_refuses_a_foreign_bundle_path PROPERTIES FIXTURES_REQUIRED csp_foreign
+                         FIXTURES_SETUP csp_foreign_run)
+    set_tests_properties(kpu_run_csp_foreign_bundle_kept PROPERTIES FIXTURES_REQUIRED csp_foreign_run)
     add_test(NAME kpu_run_csp_needs_a_mesh_deck
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
