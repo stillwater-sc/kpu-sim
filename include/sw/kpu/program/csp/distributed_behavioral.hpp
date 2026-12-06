@@ -74,6 +74,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <set>
 #include <memory>
 #include <optional>
 #include <string>
@@ -97,8 +98,37 @@ private:
 // by the operand, so no two inputs hold the same values (an X + X would not pass for X + Y); `out`
 // operands start at zero. An index vector a gather or scatter reads (#616) holds rows of every
 // operand it indexes, in the same varied pattern, so the program runs as generated.
+// The operands a per-channel scale reads (`scale(qm[j], qs[j])`, #759), whose values have a domain: its
+// multipliers (1) and its shifts (2), found by the stage's named tiles or else by the operands fed into the slots
+// it reads. A vector that is a shift anywhere is a shift: [22, 28] is a valid multiplier too. (The flat form's
+// operand roles, csp_inputs, carried into csp 2 by the one-format migration's M5-2a.)
+inline std::map<std::string, int> scale_roles(const DistributedProgram& p) {
+    std::map<std::string, std::set<std::string>> fed;   // an L2 slot -> the operands fed into it
+    for (const MeshAction& a : p.actions)
+        if (a.kind == MeshAction::Kind::Feed && a.to) fed[a.to->to_string()].insert(a.written().operand);
+    std::map<std::string, int> role;
+    for (const MeshAction& a : p.actions) {
+        std::size_t i = a.args.size() - std::min<std::size_t>(a.epilogue_operands(), a.args.size());
+        for (const EpilogueStage& st : a.epilogue) {
+            if (st.op == "scale" && st.operands == 2 && i + 1 < a.args.size())
+                for (std::size_t q = 0; q < 2; ++q) {
+                    std::set<std::string> names;
+                    if (const TileCoord* named = a.arg_tile(i + q)) names.insert(named->operand);
+                    else if (const auto f = fed.find(a.args[i + q].to_string()); f != fed.end()) names = f->second;
+                    for (const std::string& n : names) {
+                        if (q == 1) role[n] = 2;
+                        else role.emplace(n, 1);
+                    }
+                }
+            i += st.operands;
+        }
+    }
+    return role;
+}
+
 inline TileProgram distributed_inputs(const DistributedProgram& p, std::uint64_t seed = 1) {
     TileProgram t(p.name);
+    const std::map<std::string, int> roles = scale_roles(p);
     std::map<std::string, Dim> bound;                          // index vector -> the fewest rows it indexes
     for (const MeshAction& a : p.actions)
         if (!a.rows.empty())
@@ -121,6 +151,20 @@ inline TileProgram distributed_inputs(const DistributedProgram& p, std::uint64_t
         else if (!op.fp32())
             for (Dim r = 0; r < o.rows; ++r)
                 for (Dim c = 0; c < o.cols; ++c) op.set_value(r, c, 0.0);
+        // A per-channel scale's multipliers keep to [2^14, 2^15) and its shifts to [22, 28] (requantize takes
+        // (-2^31, 2^31) and 0..62): together they map an int8 accumulator (|x| up to about 2^20) across an int8
+        // result, with some saturation, so rounding and clamping are both exercised.
+        if (const auto role = roles.find(o.name); role != roles.end() && o.io != "out" && o.io != "temp") {
+            const std::uint64_t lo = role->second == 1 ? (1u << 14) : 22, span = role->second == 1 ? (1u << 14) : 7;
+            for (Dim r = 0; r < o.rows; ++r)
+                for (Dim c = 0; c < o.cols; ++c) {
+                    std::uint32_t k = static_cast<std::uint32_t>((r + seed) * 2654435761u) ^ static_cast<std::uint32_t>(c * 3266489917u);
+                    k ^= k >> 15;
+                    k *= 2246822519u;
+                    k ^= k >> 13;
+                    op.set_value(r, c, static_cast<double>(lo + k % span));
+                }
+        }
         t.add_operand(op);
     }
     return t;

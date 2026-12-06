@@ -59,6 +59,20 @@ struct DistributedGemm {
     std::string ab_type = "int8", c_type = "int32";
     std::string name = "gemm";
     std::string init = "none";   // none | bias | bias-row | accumulate (above)
+    // The epilogue (#759; the flat linear's and requantized matmul's, ported natively in the one-format
+    // migration's M5-2a), in the Combiner's order: a bias row, a requantization, an activation, a block format.
+    // Each column vector it reads (b, qm, qs) streams in with B, as a bias row's init does, and is fed into L2 per
+    // chain by bm.x.
+    bool bias = false;             // add(b): b[N], a column's element added down its rows, in C's accumulator's system
+    std::string requant = "none";  // none | scale: by m and shift | channels: by the int32 vectors qm[N] and qs[N]
+    std::int64_t requant_m = 1;
+    int requant_shift = 0;
+    std::string acc_type{};        // with a requant: C accumulates in it (int32), and is c_type once scaled
+    std::string act{};             // relu | gelu | silu | atan; an integer result takes relu only
+    std::string format{};          // mxint8 | mxfp8: an fp32 result, converted after its activation
+    // Where it runs: combiner, on the gemm's whole result; or bm.egress, on the BlockMover's drain into L3. A
+    // requantized result is scaled on the Combiner, so its epilogue runs there.
+    std::string at = "combiner";
 };
 
 class DistributedGenError : public std::invalid_argument {
@@ -87,18 +101,62 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
     const bool row_init = g.init == "bias-row", tile_init = g.init == "bias" || g.init == "accumulate";
     const bool any_init = row_init || tile_init;
     const std::string X = g.init == "accumulate" ? "C" : "D";   // a tile init's operand
+    // The epilogue's checks, each refused by name before anything is built.
+    if (g.requant != "none" && g.requant != "scale" && g.requant != "channels")
+        return fail("requant '" + g.requant + "': none, scale or channels");
+    const bool requant = g.requant != "none";
+    if (requant != !g.acc_type.empty())
+        return fail(requant ? "a requantized C needs its accumulator's number system (acc_type)"
+                            : "C accumulates in " + g.acc_type + " only to be requantized into " + g.c_type + " (requant)");
+    if (requant && g.acc_type == g.c_type) return fail("a requantization takes C from its accumulator's " + g.acc_type + " into another system");
+    if (requant && g.init == "accumulate")
+        return fail("init accumulate starts C from its stored " + g.c_type + " values, not its accumulator's " + g.acc_type);
+    if (!g.act.empty() && g.act != "relu" && g.act != "gelu" && g.act != "silu" && g.act != "atan")
+        return fail("act '" + g.act + "': relu, gelu, silu or atan");
+    if (!g.act.empty() && g.act != "relu" && g.c_type != "fp32")
+        return fail("an " + g.c_type + " result takes relu only; " + g.act + " needs real values");
+    if (!g.format.empty() && g.format != "mxint8" && g.format != "mxfp8") return fail("format '" + g.format + "': mxint8 or mxfp8");
+    if (!g.format.empty() && g.c_type != "fp32") return fail("a block format converts an fp32 result, and C is " + g.c_type);
+    if (g.at != "combiner" && g.at != "bm.egress") return fail("at '" + g.at + "': combiner or bm.egress");
+    if (requant && g.at != "combiner") return fail("a requantized C is scaled on the Combiner, so its epilogue runs there (at combiner)");
+    if (g.bias && row_init) return fail("a bias row as the init and as the epilogue's add would both be b");
+    if (g.bias && g.c_type != "fp32" && !requant)
+        return fail("a bias adds to an fp32 result, or to an accumulator before its requantization; C is " + g.c_type);
+    // The accumulator's number system: an init's, and a bias's.
+    const std::string acc = g.acc_type.empty() ? g.c_type : g.acc_type;
+    // The epilogue's stages, and the column vectors they read, in order; on the gemm or on the drain.
+    std::vector<EpilogueStage> stages;
+    std::vector<std::string> vecs;
+    if (g.bias) {
+        stages.push_back(EpilogueStage{"add", 1, 1, 0});
+        vecs.push_back("b");
+    }
+    if (g.requant == "scale") stages.push_back(EpilogueStage{"scale", 0, g.requant_m, g.requant_shift});
+    if (g.requant == "channels") {
+        stages.push_back(EpilogueStage{"scale", 2, 1, 0});
+        vecs.push_back("qm");
+        vecs.push_back("qs");
+    }
+    if (!g.act.empty()) stages.push_back(EpilogueStage{g.act, 0, 1, 0});
+    if (!g.format.empty()) stages.push_back(EpilogueStage{g.format, 0, 1, 0});
+    const bool on_drain = g.at == "bm.egress";
+    const auto nv = static_cast<std::uint32_t>(vecs.size());
     // Pools, and the room the cluster gives them. The init pool (I0) holds every init tile a node sees: a bias
     // row's b tiles, or a tile init's tiles of this node's block and of every column east of it.
     const std::uint32_t pa = 2 * a, pb = 2 * b, pc = 2, pt = 2;
     const std::uint32_t A0 = 0, B0 = pa, C0 = pa + pb, T0 = C0 + pc, I0 = T0 + (R > 1 ? pt : 0);
     const auto init_pool = [&](Dim r) -> std::uint32_t { return row_init ? b : tile_init ? a * b * (R - r) : 0; };
+    // The epilogue's column vectors, after the init's: each vector's b tiles of this node's columns, every node.
+    const auto V0 = [&](Dim r) -> std::uint32_t { return I0 + init_pool(r); };
     const Dim l3 = d.cluster->l3_tile.capacity_tiles, l2 = d.cluster->compute_tile.l2.slots;
-    if (I0 + init_pool(0) > l3)
-        return fail("a node needs " + std::to_string(I0 + init_pool(0)) + " L3 slots, and the tile has " + std::to_string(l3));
-    const std::uint32_t L2I = a + b + a * b;   // the two init slots in L2, after the accumulators
-    if (L2I + (any_init ? 2 : 0) > l2)
-        return fail("a compute tile needs " + std::to_string(L2I + (any_init ? 2 : 0)) + " L2 slots, and it has " +
-                    std::to_string(l2));
+    if (V0(0) + nv * b > l3)
+        return fail("a node needs " + std::to_string(V0(0) + nv * b) + " L3 slots, and the tile has " + std::to_string(l3));
+    // In L2, after the accumulators: the two init slots, then two rounds of the epilogue's vectors (a chain's
+    // operands, while the next chain's are fed).
+    const std::uint32_t L2I = a + b + a * b;
+    const std::uint32_t L2E = L2I + (any_init ? 2 : 0), L2X = (any_init ? 2 : 0) + 2 * nv;
+    if (L2I + L2X > l2)
+        return fail("a compute tile needs " + std::to_string(L2I + L2X) + " L2 slots, and it has " + std::to_string(l2));
     const Dim mcs = d.memory.controllers.value_or(1), per_mc = d.dma.engines / mcs;
     const Dim inputs = R + C - 1;
     if (inputs > d.dma.engines)
@@ -112,8 +170,11 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
     p.operands = {MeshOperand{"A", false, g.m, g.k, g.tile, g.tile, g.ab_type, "in"},
                   MeshOperand{"B", false, g.k, g.n, g.tile, g.tile, g.ab_type, "in"},
                   MeshOperand{"C", false, g.m, g.n, g.tile, g.tile, g.c_type, g.init == "accumulate" ? "inout" : "out"}};
-    if (row_init) p.operands.push_back(MeshOperand{"b", true, g.n, 1, g.tile, 1, g.c_type, "in"});
-    if (g.init == "bias") p.operands.push_back(MeshOperand{"D", false, g.m, g.n, g.tile, g.tile, g.c_type, "in"});
+    p.operands.back().acc = g.acc_type;
+    if (row_init) p.operands.push_back(MeshOperand{"b", true, g.n, 1, g.tile, 1, acc, "in"});
+    if (g.init == "bias") p.operands.push_back(MeshOperand{"D", false, g.m, g.n, g.tile, g.tile, acc, "in"});
+    for (const std::string& v : vecs)   // a bias in the accumulator's system; a scale's multipliers and shifts, int32
+        p.operands.push_back(MeshOperand{v, true, g.n, 1, g.tile, 1, v == "b" ? acc : "int32", "in"});
     const auto node = [&](Dim r, Dim c) { return L->node(r, c); };
     const auto L3s = [](Dim t, std::uint32_t s) { return SlotRef{SlotRef::Pool::L3, t, s}; };
     const auto L2s = [](Dim t, std::uint32_t s) { return SlotRef{SlotRef::Pool::L2, t, s}; };
@@ -162,15 +223,15 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
                 std::vector<std::uint32_t> slots;
                 if (c == 0) slots = pool(A0, pa);
                 if (r == 0) for (std::uint32_t s : pool(B0, pb)) slots.push_back(s);
-                if (any_init && r == 0)   // the init enters here, with B
-                    for (std::uint32_t s : pool(I0, init_pool(r))) slots.push_back(s);
+                if (r == 0)   // the init and the epilogue's vectors enter here, with B
+                    for (std::uint32_t s : pool(I0, init_pool(r) + nv * b)) slots.push_back(s);
                 const std::size_t ch = channel("in" + sfx, engine_of.at(t), MeshChannel::To::L3, t, 0, 0, slots, 0);
                 if (c == 0) a_in[t] = ch;
                 if (r == 0) b_in[t] = ch;
             }
-            // B's hop south carries the init too, in its own slot range.
+            // B's hop south carries the init and the epilogue's vectors too, each in its own slot range.
             std::vector<std::uint32_t> b_slots = pool(B0, pb);
-            for (std::uint32_t s : pool(I0, init_pool(r))) b_slots.push_back(s);
+            for (std::uint32_t s : pool(I0, init_pool(r) + nv * b)) b_slots.push_back(s);
             if (c > 0) a_in[t] = channel("a" + std::to_string(node(r, c - 1)) + "to" + sfx, mover(Role::SendE, node(r, c - 1)),
                                          MeshChannel::To::L3, t, 0, 0, pool(A0, pa), 0);
             if (r > 0) b_in[t] = channel("b" + std::to_string(node(r - 1, c)) + "to" + sfx, mover(Role::SendS, node(r - 1, c)),
@@ -250,6 +311,33 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
                     }
                 }
             }
+            // The epilogue's vectors: loaded at row 0, each tile read by this column's a chains here and pushed on
+            // south; every node holds its own copy to the end of its chains.
+            for (std::uint32_t v = 0; v < nv; ++v)
+                for (Dim jj = 0; jj < b; ++jj) {
+                    const TileCoord tile{vecs[v], c * b + jj, 0};
+                    const std::uint32_t at = v * static_cast<std::uint32_t>(b) + static_cast<std::uint32_t>(jj);
+                    if (r == 0) {
+                        MeshAction x;
+                        x.kind = MeshAction::Kind::Load;
+                        x.tile = tile;
+                        x.to = L3s(t, V0(r) + at);
+                        x.reads = a + (r + 1 < R ? 1 : 0);
+                        x.channel = b_in.at(t);
+                        act(engine_of.at(t), x);
+                    }
+                    if (r + 1 < R) {
+                        const Dim south = node(r + 1, c);
+                        MeshAction x;
+                        x.kind = MeshAction::Kind::Push;
+                        x.tile = tile;
+                        x.from = L3s(t, V0(r) + at);
+                        x.to = L3s(south, V0(r + 1) + at);
+                        x.reads = a + (r + 2 < R ? 1 : 0);
+                        x.channel = b_in.at(south);
+                        act(mover(Role::SendS, t), x);
+                    }
+                }
             // Loads at the edge, k outer: this k's A tiles, then its B tiles.
             if (r == 0 || c == 0)
                 for (Dim k = 0; k < Kt; ++k) {
@@ -313,13 +401,39 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
             const std::size_t cc = channel("cc" + sfx, ProcessId{Role::Compute, t, 0, 0}, MeshChannel::To::L2, t, 0, 0,
                                            pool(a + b, a * b), 0);
             const std::size_t dc = channel("dc" + sfx, mover(Role::Drain, t), MeshChannel::To::L3, t, 0, 0, pool(C0, pc), 0);
-            // The init into L2: bm.x feeds each chain's init into one of two slots, in the order the chains open.
-            if (any_init) {
-                const std::size_t fx = channel("fx" + sfx, mover(Role::FeedX, t), MeshChannel::To::L2, t, 0, 0, pool(L2I, 2), 0);
+            // The epilogue's vectors of chain n (its column's tiles), into the second round's slots when n is odd.
+            const auto feed_vecs = [&](std::size_t fx, Dim n) {
+                for (std::uint32_t v = 0; v < nv; ++v) {
+                    const Dim jj = n % b;
+                    MeshAction x;
+                    x.kind = MeshAction::Kind::Feed;
+                    x.tile = TileCoord{vecs[v], c * b + jj, 0};
+                    x.from = L3s(t, V0(r) + v * static_cast<std::uint32_t>(b) + static_cast<std::uint32_t>(jj));
+                    x.to = L2s(t, L2E + static_cast<std::uint32_t>(n % 2) * nv + v);
+                    x.reads = 1;
+                    x.channel = fx;
+                    act(mover(Role::FeedX, t), x);
+                }
+            };
+            const auto vec_slots = [&](Dim n) {
+                std::vector<SlotRef> v;
+                for (std::uint32_t e = 0; e < nv; ++e) v.push_back(L2s(t, L2E + static_cast<std::uint32_t>(n % 2) * nv + e));
+                return v;
+            };
+            const std::size_t fx = L2X ? channel("fx" + sfx, mover(Role::FeedX, t), MeshChannel::To::L2, t, 0, 0, pool(L2I, L2X), 0)
+                                       : kNoChannel;
+            // The init into L2: bm.x feeds each chain's init into one of two slots, in the order the chains open,
+            // and with it the chain's epilogue vectors when the gemm reads them. A drain's are fed after every
+            // init, since the drains run after every chain has opened.
+            if (any_init || (nv && !on_drain)) {
                 const auto tiles = init_tiles(r, c);
                 std::uint32_t n = 0;
                 for (Dim ii = 0; ii < a; ++ii)
                     for (Dim jj = 0; jj < b; ++jj, ++n) {
+                        if (!any_init) {
+                            feed_vecs(fx, n);
+                            continue;
+                        }
                         // This chain's init: b[jj] of this column, or X[ii, jj] of this node's block.
                         std::size_t at = 0;
                         for (std::size_t q = 0; q < tiles.size(); ++q)
@@ -336,8 +450,11 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
                         x.reads = 1;
                         x.channel = fx;
                         act(mover(Role::FeedX, t), x);
+                        if (!on_drain) feed_vecs(fx, n);
                     }
             }
+            if (nv && on_drain)
+                for (Dim n = 0; n < a * b; ++n) feed_vecs(fx, n);
             for (Dim k = 0; k < Kt; ++k) {
                 for (Dim ii = 0; ii < a; ++ii) {
                     MeshAction x;
@@ -371,6 +488,10 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
                                 x.args.push_back(L2s(t, L2I + (ii * b + jj) % 2));
                                 x.init = true;
                             }
+                            if (!on_drain && !stages.empty()) {   // the Combiner's epilogue, its vectors last
+                                for (const SlotRef& e : vec_slots(ii * b + jj)) x.args.push_back(e);
+                                x.epilogue = stages;
+                            }
                             x.tile = TileCoord{"C", r * a + ii, c * b + jj};
                             x.merges = Kt - 1;
                             x.reads = 1;
@@ -389,6 +510,10 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
                 x.to = L3s(t, C0 + q % pc);
                 x.reads = 1;
                 x.channel = dc;
+                if (on_drain && !stages.empty()) {   // the BlockMover's epilogue on its write to L3
+                    x.args = vec_slots(q);
+                    x.epilogue = stages;
+                }
                 act(mover(Role::Drain, t), x);
             }
         }

@@ -170,6 +170,32 @@ if(KPU_BUILD_TESTS)
             -DMUST_MATCH=program.gather.machine.mesh.2x2.*load.G.0,0..gather.E.by.idx.*store.Z.0,0..scatter.W.by.jdx
             -P ${_expect}
     )
+    # The native gemm's epilogue (one format, M5-2a): a linear's bias, activation and block format on the drain, and
+    # a matmul requantized per channel on the Combiner; an option of another operator is refused.
+    add_test(NAME csp_gen_distributed_linear
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:csp-gen>
+            -DARGS=--algo$<SEMICOLON>linear$<SEMICOLON>--size$<SEMICOLON>32$<SEMICOLON>--tile$<SEMICOLON>16$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_dmm_2x2.json$<SEMICOLON>--distributed$<SEMICOLON>--act$<SEMICOLON>gelu$<SEMICOLON>--place$<SEMICOLON>bm.egress$<SEMICOLON>--format$<SEMICOLON>mxint8
+            -DEXPECT_CODE=0
+            -DMUST_MATCH=program.linear.machine.mesh.2x2.*tensor.C.32,32..fp32.*vector.b.32..fp32.*drain.C.0,0..*then.add.l2.0.:3.,.gelu,.mxint8
+            -P ${_expect}
+    )
+    add_test(NAME csp_gen_distributed_requant_channels
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:csp-gen>
+            -DARGS=--algo$<SEMICOLON>matmul$<SEMICOLON>--size$<SEMICOLON>32$<SEMICOLON>--tile$<SEMICOLON>16$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json$<SEMICOLON>--distributed$<SEMICOLON>--requant$<SEMICOLON>3,4$<SEMICOLON>--requant-channels
+            -DEXPECT_CODE=0
+            -DMUST_MATCH=tensor.C.32,32..int8.acc.int32.*vector.qm.32..int32.*vector.qs.32..int32.*call.gemm.*then.scale.l2.0.:
+            -P ${_expect}
+    )
+    add_test(NAME csp_gen_distributed_refuses_act_on_matmul
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:csp-gen>
+            -DARGS=--algo$<SEMICOLON>matmul$<SEMICOLON>--size$<SEMICOLON>32$<SEMICOLON>--tile$<SEMICOLON>16$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_dmm_2x2.json$<SEMICOLON>--distributed$<SEMICOLON>--act$<SEMICOLON>relu
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=--act.does.not.apply.to.--distributed.--algo.matmul
+            -P ${_expect}
+    )
     # The help says what --distributed's dtype default is (#638's review).
     add_test(NAME csp_gen_distributed_dtype_documented
         COMMAND ${CMAKE_COMMAND}
@@ -183,5 +209,6 @@ if(KPU_BUILD_TESTS)
         csp_gen_distributed_broadcast csp_gen_distributed_add csp_gen_distributed_rowsum csp_gen_distributed_box3x3
         csp_gen_distributed_box3x3_tile csp_gen_distributed_transpose
         csp_gen_distributed_chained csp_gen_distributed_append csp_gen_distributed_gather
+        csp_gen_distributed_linear csp_gen_distributed_requant_channels csp_gen_distributed_refuses_act_on_matmul
         PROPERTIES LABELS "program;csp;distributed;gen")
 endif()

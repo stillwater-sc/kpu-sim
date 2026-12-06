@@ -120,7 +120,11 @@ R"(kpu-csp-gen -- write a CSP program: an operator's canonical schedule, as .csp
                                 --algo matmul: the P1
                                 edge-streamed systolic schedule, A east, B south, C north, one hop at
                                 a time (#608); M = N = K = --size, A and B in --dtype (default
-                                int8, C int32: the KPU's own case)
+                                int8, C int32: the KPU's own case). Its epilogue: --requant (C int8,
+                                accumulating in int32; with --requant-channels, by qm and qs),
+                                --format, and --place combiner or bm.egress. --algo linear: the same
+                                with a bias row b and --act (default relu), in fp32 unless
+                                requantized
   -o <file>                     write here                           (default: stdout)
 
 The program is validated before it is written; a schedule that does not fit the L3, or a
@@ -179,16 +183,21 @@ int main(int argc, char** argv) {
     if (!number("--tile", tile)) return usage("--tile: a positive integer");
     // A program bound to a mesh (#608): its own generator and its own text form.
     if (a.count("--distributed")) {
-        if (o.algo != "matmul" && o.algo != "broadcast" && o.algo != "add" && o.algo != "rowsum" && o.algo != "box3x3" &&
-            o.algo != "transpose" && o.algo != "chained" && o.algo != "append" && o.algo != "gather")
-            return usage("--distributed writes matmul (P1), broadcast (P5), add (P6), rowsum (P3), box3x3 (P2), transpose (P7), "
-                         "chained (P8), append (P9) or gather (P4); --algo is '" + o.algo + "'");
+        if (o.algo != "matmul" && o.algo != "linear" && o.algo != "broadcast" && o.algo != "add" && o.algo != "rowsum" &&
+            o.algo != "box3x3" && o.algo != "transpose" && o.algo != "chained" && o.algo != "append" && o.algo != "gather")
+            return usage("--distributed writes matmul (P1), linear (P1 with its epilogue), broadcast (P5), add (P6), rowsum (P3), "
+                         "box3x3 (P2), transpose (P7), chained (P8), append (P9) or gather (P4); --algo is '" + o.algo + "'");
         if (!a.count("--target")) return usage("--distributed needs --target, a dmm_mesh deployment");
-        for (const auto& [k, v] : a)
+        const bool gemm = o.algo == "matmul" || o.algo == "linear";
+        for (const auto& [k, v] : a) {
+            const bool epilogue = k == "--requant" || k == "--requant-channels" || k == "--place" || k == "--format";
             if (k != "--algo" && k != "--size" && k != "--tile" && k != "--target" && k != "--dtype" && k != "--distributed" &&
-                k != "-o" && !(k == "--init" && o.algo == "matmul"))
-                return usage(k + " does not apply to --distributed");
-        const std::string dt = a.count("--dtype") ? a["--dtype"] : "int8";
+                k != "-o" && !(k == "--init" && o.algo == "matmul") && !(epilogue && gemm) && !(k == "--act" && o.algo == "linear"))
+                return usage(k + " does not apply to --distributed --algo " + o.algo);
+        }
+        if (a.count("--requant-channels") && !a.count("--requant")) return usage("--requant-channels goes with --requant");
+        // A linear computes in fp32 unless it is requantized; a matmul is the KPU's own int8 case.
+        const std::string dt = a.count("--dtype") ? a["--dtype"] : o.algo == "linear" && !a.count("--requant") ? "fp32" : "int8";
         if (dt != "int8" && dt != "fp32") return usage("--dtype: fp32 or int8");
         std::string text;
         try {
@@ -277,6 +286,39 @@ int main(int argc, char** argv) {
                 else { g.ab_type = g.c_type = "fp32"; }
                 g.name = "matmul";
                 if (a.count("--init")) g.init = a["--init"];   // bias, bias-row or accumulate (#759)
+                // The epilogue (#759; M5-2a): a linear's bias and activation, a requantization, a block format.
+                if (o.algo == "linear") {
+                    g.name = "linear";
+                    g.bias = true;
+                    g.act = a.count("--act") ? a["--act"] : "relu";
+                }
+                if (a.count("--place")) {
+                    const std::string& pl = a["--place"];
+                    if (pl != "fabric" && pl != "combiner" && pl != "bm.egress")
+                        return usage("--place '" + pl + "' with --distributed: fabric or combiner (the gemm's whole result, on "
+                                     "the Combiner), or bm.egress (the drain into L3)");
+                    g.at = pl == "bm.egress" ? "bm.egress" : "combiner";
+                }
+                if (a.count("--format") && a["--format"] != "none") g.format = a["--format"];
+                if (a.count("--requant")) {
+                    const std::string& v = a["--requant"];
+                    const auto comma = v.find(',');
+                    try {
+                        if (comma == std::string::npos) throw std::invalid_argument("no comma");
+                        std::size_t used = 0;
+                        g.requant_m = std::stoll(v.substr(0, comma), &used);
+                        if (used != comma) throw std::invalid_argument("m");
+                        const std::string sh = v.substr(comma + 1);
+                        g.requant_shift = std::stoi(sh, &used);
+                        if (used != sh.size()) throw std::invalid_argument("shift");
+                    } catch (const std::exception&) {
+                        return usage("--requant '" + v + "': m,shift (integers)");
+                    }
+                    if (dt != "int8") return usage("--requant takes an int8 C from its int32 accumulator; --dtype is " + dt);
+                    g.requant = a.count("--requant-channels") ? "channels" : "scale";
+                    g.c_type = "int8";
+                    g.acc_type = "int32";
+                }
                 text = lang::print_distributed(gen::generate_distributed_gemm(g, spec.device(0)));
             }
         } catch (const std::exception& e) {
