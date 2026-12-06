@@ -655,12 +655,16 @@ private:
     std::deque<MeshEntry> mesh_;
     // This platform's identity, which its mesh handles carry (local review of M4-2: an index alone ran another
     // platform's program). A copy is another platform, with an identity of its own: the original's handles do not
-    // run on it, since the two may load different programs at one index.
+    // run on it, since the two may load different programs at one index. An assignment replaces the destination's
+    // programs, so it takes a fresh identity too: the handles it gave out before no longer run (#804's review).
     struct PlatformId {
         std::uint64_t v = next();
         PlatformId() = default;
         PlatformId(const PlatformId&) : v(next()) {}
-        PlatformId& operator=(const PlatformId&) { return *this; }   // keeps its own
+        PlatformId& operator=(const PlatformId&) {
+            v = next();
+            return *this;
+        }
         operator std::uint64_t() const { return v; }
         static std::uint64_t next() {
             static std::atomic<std::uint64_t> n{0};

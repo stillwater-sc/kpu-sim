@@ -22,6 +22,7 @@
 #include <sw/kpu/program/tile_check.hpp>
 
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <optional>
 #include <sstream>
@@ -91,11 +92,14 @@ TEST_CASE("CSP corpus: every program runs at every level it can, and computes it
         for (const auto& name : expected.operand_order()) {
             CAPTURE(name);
             const TileCheck rec = check_tiles(*lb.values, expected, name, {}, Proximity{kAtol, kRtol});
-            // The same computation repeated: bit equality (CLAUDE.md), not a tolerance (local review of M4-2).
-            const TileCheck same = check_tiles(*lb.values, *oracle.lb_result, name, {}, Proximity{0.0, 0.0});
-            CAPTURE(rec.summary(), same.summary());
+            CAPTURE(rec.summary());
             CHECK(rec.pass);
-            CHECK(same.pass);
+            // The same computation repeated: bit equality (CLAUDE.md), the raw words, so +0 and -0 differ (#804's
+            // review; a zero tolerance compares numbers).
+            const auto& x = lb.values->operand(name).values;
+            const auto& y = oracle.lb_result->operand(name).values;
+            REQUIRE(x.size() == y.size());
+            CHECK(std::memcmp(x.data(), y.data(), x.size() * sizeof(x[0])) == 0);
         }
         CHECK(vp.run_mesh(h, ExecutionLevel::BlockSequential).makespan > 0);
         const auto lca = vp.run_mesh(h, ExecutionLevel::CycleAccurate);

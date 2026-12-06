@@ -832,6 +832,8 @@ TEST_CASE("Platform: a copied platform is another platform: the original's handl
     (void)b.load_mesh(p, csp::distributed_inputs(p, 2));
     CHECK_THROWS_WITH(b.run_mesh(ha, ExecutionLevel::Behavioral), Catch::Matchers::ContainsSubstring("another platform's"));
     VirtualPlatform c(read_spec_file("tests/program/deploy/kpu_dmm_2x2.json"));
-    c = a;   // assigned: still its own platform
+    const MeshProgramHandle hc = c.load_mesh(p, csp::distributed_inputs(p, 3));   // c's own, before the assignment
+    c = a;   // assigned: a's programs replace c's, under a fresh identity (#804's review)
     CHECK_THROWS_WITH(c.run_mesh(ha, ExecutionLevel::Behavioral), Catch::Matchers::ContainsSubstring("another platform's"));
+    CHECK_THROWS_WITH(c.run_mesh(hc, ExecutionLevel::Behavioral), Catch::Matchers::ContainsSubstring("another platform's"));
 }
