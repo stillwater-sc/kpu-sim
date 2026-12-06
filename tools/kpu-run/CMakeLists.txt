@@ -1504,6 +1504,13 @@ if(KPU_BUILD_TESTS)
         set_tests_properties(occupancy_viewer PROPERTIES FIXTURES_REQUIRED
             "dflow_timed_l2acc;dflow_rtl_sample;dflow_rtl_sample_addressed;dflow_matmul_48x48x48_t16;dflow_timed_sample;dflow_rtl_sample_abc"
             LABELS "program;csp;domainflow;viewer")
+        # And on a mesh program's record (.dflow version 7, the 2x2 matmul's dflow/; the one-format migration's
+        # M3d-1): lanes on the run's blocks, each node's slots, holdings from the events' slots.
+        add_test(NAME occupancy_viewer_v7
+            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/occupancy/test_viewer_v7.py
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1/dflow ${CMAKE_CURRENT_BINARY_DIR}/timed_l2acc_lca.dflow)
+        set_tests_properties(occupancy_viewer_v7 PROPERTIES FIXTURES_REQUIRED "dcsp_p1_tflow;dflow_timed_l2acc"
+            LABELS "program;csp;domainflow;viewer;dmm")
         # A standalone tile (#473): operands the host placed in L3 (inherit), a result kept there
         # (retain), nothing through DRAM. Its L-B and L-T1 records pass with DRAM not modelled, and a
         # LOAD written for the host's placement is refused by E5, pointing to INHERIT.

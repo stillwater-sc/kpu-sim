@@ -16,6 +16,23 @@ build/tools/kpu-run/kpu-run --program p.csp --deploy d.json --level all \
 python3 tools/visualization/occupancy/pack.py lca.dflow --overlay lt1.dflow -o view.html
 ```
 
+A `csp 2` program's run directory holds a timed record too, its `dflow/` (version 7, from the mesh machine's run). The
+debug server links it here (`index.html?bundle=<its url>`):
+
+```bash
+build/tools/kpu-run/kpu-run --program p.dcsp --deploy tests/program/deploy/kpu_dmm_2x2.json --run-dir runs/p
+python3 tools/debug-server/kpu-debug-server.py --root runs
+```
+
+Version 7 changes three things. Lanes are the run's blocks, times are picoseconds, and each node's L3 and L2 slots have
+their own lanes. Its events carry their steps' slots, but it records no credits, so a holding ends at the end of the
+last transaction that reads its tile out of the slot, or at the slot's next landing, whichever comes first. A read
+goes to the residency it consumes, the latest landing of its tile that had landed by the time the read ended: a
+feed's event starts while it waits, before the load it reads has landed. A feed's
+event runs on past its read, into L2. A tile nothing reads out again is held until the slot's next landing, or to the
+end. A call's operands are like that: a stream names no single slot. A version-7 record joins only another version-7
+record.
+
 Or open `index.html` and choose a bundle folder, then an overlay. The records can be kpu-sim's
 timed levels (`--dflow-lt1`, `--dflow-lca`), the RTL's, or `tools/trace/dflow_rtl_sample.py`'s.
 An L-B record has no time, and is refused.

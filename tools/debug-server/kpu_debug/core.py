@@ -38,7 +38,7 @@ VIEWERS = {
     "tileflow": {"dir": REPO / "tools" / "visualization" / "tileflow", "page": "index.html",
                  "title": "Tile-flow viewer", "reads": "tflow", "param": "bundle"},
     "occupancy": {"dir": REPO / "tools" / "visualization" / "occupancy", "page": "index.html",
-                  "title": "Occupancy viewer", "reads": None, "param": None},
+                  "title": "Occupancy viewer", "reads": "dflow-timed", "param": "bundle"},
     "floorplan": {"dir": REPO / "tools" / "visualization" / "floorplan", "page": "index.html",
                   "title": "Floorplan viewer", "reads": "structure", "param": "structure"},
     "domainflow": {"dir": REPO / "tools" / "visualization" / "domainflow", "page": "index.html",
@@ -152,11 +152,25 @@ def links(kind, url):
     return out
 
 
+def _timed_dflow(p):
+    """Whether `p` is a .dflow bundle of a timed level, version 6 or 7 (an L-CA or L-T1 record, a mesh run's
+    dflow/): the occupancy viewer's input (M3d-1). L-B's record has no time."""
+    if not p.is_dir():
+        return False
+    mf = p / "manifest.json"
+    if mf.is_symlink():
+        return False
+    m = _json(mf)
+    return (isinstance(m, dict) and m.get("format") == "kpu-dflow" and m.get("version") in (6, 7)
+            and isinstance(m.get("time"), dict))
+
+
 def _artifact(root, p, kind, name=None):
     rel = _rel(root, p)
     url = "/files/" + quote(rel, safe="/") + ("/" if p.is_dir() else "")
+    views = links(kind, url) + (links("dflow-timed", url) if kind == "dflow" and _timed_dflow(p) else [])
     return {"name": name or p.name, "kind": kind, "path": rel, "url": url,
-            "views": [{"viewer": v, "href": h} for v, h in links(kind, url)]}
+            "views": [{"viewer": v, "href": h} for v, h in views]}
 
 
 def discover_runs(root):
