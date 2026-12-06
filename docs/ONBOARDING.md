@@ -260,15 +260,14 @@ Each viewer's `README.md` explains every panel.
 
 ### Step 4: compare two levels
 
-The level-to-level diff reads version-6 records, which the flat machine's levels write; `kpu-run`
-keeps that path for the options that ask for them until it retires (the one-format migration's
-M3d-2b):
+The level-to-level diff reads version-6 records. kpu-sim's flat machine wrote them until it retired
+(the one-format migration's M3d-2b); the RTL still writes them, and the checked-in records the tests
+read are in `tests/fixtures/v6`. Unpack them and diff L-T1's record of the linear program against
+L-CA's:
 
 ```bash
-build/tools/kpu-run/kpu-run --program tests/program/corpus/matmul_48x48x48_t16.csp \
-    --deploy tests/program/deploy/kpu_s1.json --level all \
-    --dflow-lt1 lt1.dflow --dflow-lca lca.dflow
-python3 tools/trace/dflow_diff.py lt1.dflow lca.dflow
+(cd build && ctest -R v6_fixtures_extract)
+python3 tools/trace/dflow_diff.py build/v6_fixtures/timed_linear_lt1.dflow build/v6_fixtures/timed_linear_lca.dflow
 ```
 
 The diff joins the two records event by event on what each event *is* (kind, process, tile,
@@ -276,50 +275,39 @@ layers, program line, loop indices), not on when it happened, then reports what 
 record has and where the timing first diverges. The same tool joins a kpu-sim record with the
 RTL's. Exit status 1 here is expected: the levels are meant to differ in time.
 
-### Step 5: write your own program, and read its bubbles
+### Step 5: write your own program, and run it
 
 ```bash
-build/tools/csp-gen/kpu-csp-gen --algo matmul --size 64 --tile 16 --l3 32 --dataflow os -o os.csp
-build/tools/csp-gen/kpu-csp-gen --algo matmul --size 64 --tile 16 --l3 32 --dataflow ws -o ws.csp
-for p in os ws; do
-  build/tools/kpu-run/kpu-run --program $p.csp \
-      --deploy tests/program/deploy/kpu_s1_combiner.json --level all --bubbles
-done
+build/tools/csp-gen/kpu-csp-gen --algo matmul --size 32 --tile 8 --l3 32 --dtype int8 -o mm.csp
+build/tools/kpu-run/kpu-run --program mm.csp --deploy tests/program/deploy/kpu_dmm_1x1_s1.json \
+    --run-dir runs/mm
+build/tools/csp-gen/kpu-csp-gen --algo matmul --distributed --size 64 --tile 16 \
+    --target tests/program/deploy/kpu_dmm_2x2.json -o p1.dcsp
+build/tools/kpu-run/kpu-run --program p1.dcsp --deploy tests/program/deploy/kpu_dmm_2x2.json \
+    --run-dir runs/p1
 ```
 
-`kpu-csp-gen --help` lists the operators (`matmul`, `linear`, `lu`) and the options: dataflow,
-accumulator initialization, number type, epilogue placement, requantization.
+`kpu-csp-gen --help` lists the operators (`matmul`, `linear`, `lu`) and the options: accumulator
+initialization, number type, epilogue placement, requantization, and `--distributed`, which writes a
+`csp 2` program bound to a mesh.
 
 Look for:
-- **The programs' differences.** Diff `os.csp` against `ws.csp`: where `C`'s partials live
-  (the fabric against L2 slots, merged by the Combiner), and what each stages.
-- **The bubble report.** For each compute lane: how long it sat idle before each call, and
-  *why*. The causes include an operand's transfer, a slot's credit, a busy process lane, a
-  result's way out ahead of it, and in-order issue. Each bubble lists the chain of actions the
-  report walked back through.
-- **Reuse.** The report lists the reuse each operand's program states: feeds per load, feeds per
-  move. A program that needs more reuse than it states shows it here as bubbles.
+- **The two programs' forms.** `mm.csp` is a flat program, which `kpu-run` translates onto a 1x1 mesh;
+  `p1.dcsp` is `csp 2` itself: processes, channels and slots on each of the 2x2 mesh's nodes.
+- **The runs' views.** Open both run directories in the debug server (Step 3). In the tile-flow
+  view, the 2x2 run moves tiles between nodes (its transits through the NoC); in the Machine
+  view, each node's blocks are busy in turn.
 
-### Step 6: single-step
+### Step 6: read a test, then change something
 
-```bash
-build/tools/kpu-run/kpu-run --program os.csp --deploy tests/program/deploy/kpu_s1.json \
-    --level behavioral --step --step-limit 20
-```
-
-`--step` single-steps the finest level that ran. At L-B, a step is one action: its slot, its
-process and edge, its program line and loop indices, and the buffers' occupancy. At
-`--level cycle-accurate`, a step is one clock, with its protocol events and the transfers in
-flight.
-
-### Step 7: read a test, then change something
-
-- `tests/program/test_csp_corpus.cpp` runs the corpus at every level and states the two claims
-  the corpus makes.
-- `tests/program/test_csp_bubbles.cpp` shows how a bubble's cause is asserted.
-- A good first change: run a corpus program on another machine (`kpu_t4.json`, `kpu_t16.json`,
-  or several `--deploy` flags at once, which is a sweep) and explain the makespans' differences
-  from the bubble reports.
+- `tests/program/test_csp2_migration.cpp` translates each flat program onto `csp 2` and checks its
+  values against the flat machine's L-B.
+- `tests/cycle/test_cycle_machine_dflow.cpp` runs programs on the mesh machine and checks its
+  records: the steps joined to the machine's transactions, each DMA engine's memory flow, the
+  counters' laws.
+- A good first change: run `p1.dcsp` on `kpu_dmm_4x4.json` (generate it with
+  `--target tests/program/deploy/kpu_dmm_4x4.json`) and explain the makespan's difference from the
+  2x2's in the tile-flow and Machine views.
 
 ### About `examples/`
 

@@ -142,18 +142,14 @@ class Convert(unittest.TestCase):
 
     def test_every_deployment_it_writes_kpu_sim_reads(self):
         # Over a spread of memory systems: each conversion is either refused by the converter, or
-        # read by kpu-sim and run. A deployment kpu-sim refuses is the converter's bug.
-        kpu_run = os.environ.get("KPU_RUN")
-        if not kpu_run:
-            self.skipTest("KPU_RUN (the kpu-run binary) not given")
-        program = ("csp 1.1\nprogram t machine flat(l3 = 3, l2 = 8) {\n  tensor A[4,4] int8 tile 4x4 in;\n"
-                   "  tensor B[4,4] int8 tile 4x4 in;\n  tensor C[4,4] int32 tile 4x4 out;\n"
-                   "  resident A[0, 0], B[0, 0];\n  acc C[0, 0] in fabric { call gemm(A[0, 0], B[0, 0]) +-> C[0, 0]; }\n"
-                   "  store C[0, 0];\n  release A[0, 0], B[0, 0];\n}\n")
+        # read by kpu-sim and laid out. A deployment kpu-sim refuses is the converter's bug. kpu-floorplan
+        # reads it as every tool does (read_spec_file, the deck's checks); kpu-run runs programs on mesh decks
+        # since the one-format migration's M3d, and the converter writes a single-tile one.
+        floorplan = os.environ.get("KPU_FLOORPLAN")
+        if not floorplan:
+            self.skipTest("KPU_FLOORPLAN (the kpu-floorplan binary) not given")
         written = 0
         with tempfile.TemporaryDirectory() as d:
-            prog = Path(d) / "t.csp"
-            prog.write_text(program, encoding="utf-8")
             for tech, bus, controllers in itertools.product(("lpddr5", "ddr5", "hbm3"), (16, 32, 48, 64, 96, 128),
                                                             (1, 2, 3, 4)):
                 doc = copy.deepcopy(self.doc)
@@ -167,7 +163,7 @@ class Convert(unittest.TestCase):
                 path = Path(d) / f"{tech}_{bus}_{controllers}.json"
                 path.write_text(json.dumps(dep), encoding="utf-8")
                 with self.subTest(tech=tech, bus=bus, controllers=controllers):
-                    p = subprocess.run([kpu_run, "--program", str(prog), "--deploy", str(path), "--level", "all"],
+                    p = subprocess.run([floorplan, "--deploy", str(path), "--json", str(Path(d) / "fp.json")],
                                        capture_output=True, text=True)
                     self.assertEqual(p.returncode, 0, p.stderr[-600:])
                 written += 1

@@ -11,9 +11,10 @@ A timed domain-flow record on one clock axis.
   The first divergence is one click away.
 
 ```bash
-build/tools/kpu-run/kpu-run --program p.csp --deploy d.json --level all \
-    --dflow-lca lca.dflow --dflow-lt1 lt1.dflow
-python3 tools/visualization/occupancy/pack.py lca.dflow --overlay lt1.dflow -o view.html
+# two version-6 records of one program, L-CA's and L-T1's (the checked-in records: tests/fixtures/v6)
+(cd build && ctest -R v6_fixtures_extract)
+python3 tools/visualization/occupancy/pack.py build/v6_fixtures/timed_linear_lca.dflow \
+    --overlay build/v6_fixtures/timed_linear_lt1.dflow -o view.html
 ```
 
 A `csp 2` program's run directory holds a timed record too, its `dflow/` (version 7, from the mesh machine's run). The
@@ -33,8 +34,9 @@ event runs on past its read, into L2. A tile nothing reads out again is held unt
 end. A call's operands are like that: a stream names no single slot. A version-7 record joins only another version-7
 record.
 
-Or open `index.html` and choose a bundle folder, then an overlay. The records can be kpu-sim's
-timed levels (`--dflow-lt1`, `--dflow-lca`), the RTL's, or `tools/trace/dflow_rtl_sample.py`'s.
+Or open `index.html` and choose a bundle folder, then an overlay. The records can be a run's `dflow/` (version 7), the
+RTL's, `tools/trace/dflow_rtl_sample.py`'s, or the checked-in version-6 records of kpu-sim's retired flat levels
+(`tests/fixtures/v6`).
 An L-B record has no time, and is refused.
 
 ## What it shows

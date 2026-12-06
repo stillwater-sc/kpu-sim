@@ -9,9 +9,9 @@ The walkthroughs, from a run to its views: `docs/02-simulation/debugging-a-cycle
 ## Run it on the server
 
 ```bash
-# A run directory per experiment: summary, counters, Perfetto trace, .mflow bundle, run.json
-kpu-run --program mm.csp --deploy tests/program/deploy/kpu_s1.json \
-        --memory-subsystem --run-dir ~/runs/2026-11-25-mm64
+# A run directory per experiment: the summary, run.json, and every record the run wrote
+kpu-run --program mm.csp --deploy tests/program/deploy/kpu_dmm_1x1_s1.json \
+        --run-dir ~/runs/2026-11-25-mm64
 
 # Serve every run under ~/runs
 python3 tools/debug-server/kpu_debug_server.py --root ~/runs            # --port 8080 by default
@@ -50,8 +50,8 @@ To keep a tunnel open in the background without a shell, use `ssh -N -L 8080:loc
 - **A Chrome/Perfetto trace** has no browser view of its own: its **Open in Perfetto** button sends it to Perfetto. (The LPDDR5 controller's Chrome DRAM trace is retired; its views read the `.mflow` record.)
 - **A structure record** (a run's `structure` artifact, `kpu-structure`) opens in the floorplan viewer (`/view/floorplan/index.html?structure=...`): the die, its blocks and its networks, from either producer.
 - **A machine run** (below) opens as a whole in the Machine view (`/view/machine/index.html?run=<run>`), linked from its row as `[machine view]`. The Machine view links the run's other views (its floorplan) under its title.
-- **A `.dflow` bundle** (`kpu-run --dflow`, `--dflow-lt1`, `--dflow-lca`; listed on its own, or a run's `dflow` artifact) opens in the domain-flow debugger (`/view/domainflow/index.html?bundle=...`), for the versions it reads (1 to 7). A mesh program's record (version 7, a machine run's) shows its dcsp program, the die with each step's transactions lit, the L3 and L2 residency after each step, and links each transaction to the Machine view (`?run=<run>&event=<id>`, which opens the flow lens on it).
-- **The other viewers** (tile flow, occupancy) are served as pages that open their own files.
+- **A `.dflow` bundle** (a run's `dflow` and `lb.dflow` artifacts, or a bundle listed on its own: the RTL's, or the checked-in version-6 records in `tests/fixtures/v6`) opens in the domain-flow debugger (`/view/domainflow/index.html?bundle=...`), for the versions it reads (1 to 7). A mesh program's record (version 7, a machine run's) shows its dcsp program, the die with each step's transactions lit, the L3 and L2 residency after each step, and links each transaction to the Machine view (`?run=<run>&event=<id>`, which opens the flow lens on it).
+- **A `.tflow` bundle** (a run's `tflow` artifact) opens in the tile-flow viewer, and a timed `.dflow` (a run's `dflow`) in the occupancy viewer too.
 
 ## Machine runs: the windowed API
 

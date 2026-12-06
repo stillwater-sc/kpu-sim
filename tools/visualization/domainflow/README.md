@@ -4,17 +4,19 @@ Step 3 of the domain-flow debugger (#363; `docs/plans/domain-flow-debugger.md`).
 program's L-B run as domains moving through the program's channels, one CSP action per step.
 
 ```bash
-# a program, its L-B run recorded as a .dflow bundle
-kpu-csp-gen --algo matmul --size 512 --tile 64 --l3 17 -o mm512.csp
-kpu-run --program mm512.csp --deploy tests/program/deploy/kpu_s1.json \
-        --level block-sequential --dflow mm512.dflow --dflow-values "C[2,3],A[2,0],B[0,3]"
+# a program, and its run: lb.dflow/ is L-B's record, with every tile's values, and dflow/ the mesh machine's
+kpu-csp-gen --algo matmul --size 64 --tile 16 --l3 32 -o mm.csp
+kpu-run --program mm.csp --deploy tests/program/deploy/kpu_dmm_1x1_s1.json --run-dir runs/mm
 
 # check it, then look at it
-python3 tools/trace/dflow_check.py mm512.dflow
-python3 tools/visualization/domainflow/pack.py mm512.dflow -o mm512.html
+python3 tools/trace/dflow_mesh_check.py runs/mm/lb.dflow
+python3 tools/visualization/domainflow/pack.py runs/mm/lb.dflow -o mm.html
 ```
 
-Open `mm512.html` in a browser. It needs no server and no other file. Alternatively, open
+A flat machine's record (version 6 and below) is the RTL's, or one of the checked-in records in `tests/fixtures/v6`,
+which kpu-sim's retired flat path wrote (the one-format migration, M3d-2b); `tools/trace/dflow_check.py` checks it.
+
+Open `mm.html` in a browser. It needs no server and no other file. Alternatively, open
 `index.html` and choose the bundle folder with the file picker.
 
 On the debug server (`tools/debug-server/`), a `.dflow` bundle under its root opens here from the runs

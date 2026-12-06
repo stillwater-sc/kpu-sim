@@ -77,8 +77,8 @@ should not exist.
 ## Usage
 
 ```bash
-kpu-csp-gen --algo matmul --size 64 --tile 16 --l3 32 --dataflow ws -o ws.csp
-kpu-run --program ws.csp --deploy tests/program/deploy/kpu_s1_combiner.json --level all --bubbles
+kpu-csp-gen --algo matmul --size 64 --tile 16 --l3 32 -o mm.csp
+kpu-run --program mm.csp --deploy tests/program/deploy/kpu_dmm_1x1_s1.json --run-dir runs/mm
 ```
 
 - `--algo`, `--size` and `--tile` are required, and so is one of `--l3` or `--target <spec.json>`

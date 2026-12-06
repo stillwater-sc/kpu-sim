@@ -243,7 +243,8 @@ python3 tools/trace/mflow_check.py <bundle.mflow> [--summary]
 ```
 
 The `.mflow` record is what the LPDDR5 patterns (`build/patterns/memory/lpddr5/<name>.mflow`),
-`kpu-memsim --out` and `kpu-run --memory-subsystem --memory-mflow` write. Add `--json` for
+`kpu-memsim --out` and a `kpu-run --run-dir` machine run write (each DMA engine's `mem.mflow`,
+`mem.dma<e>.mflow`). Add `--json` for
 machine-readable output and `--summary` for what the run did (throughput, page outcomes, each
 bank's commands, burst latency). Exit codes are distinct and must be handled differently:
 **1** = invariants violated, so parse the violations and fix the root cause, never the

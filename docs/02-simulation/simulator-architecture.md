@@ -3,6 +3,13 @@
 **Status:** current as of 2026-11-16 (v0.10 development). It describes the code on `main`. When
 a stage below changes, update its section.
 
+> **Since the one-format migration's M3d (2026-12), `kpu-run` runs every program as `csp 2`.** A CSP program is
+> translated onto a 1x1 mesh (`csp/translate_flat.hpp`), then run at L-B (`csp/distributed_behavioral.hpp`), L-T1
+> (`csp/distributed_transactional.hpp`) and the mesh machine (`cycle/system/machine_run.hpp`); §4 is that path. §3 still
+> describes the flat pipeline the library carries until the migration's M6 deletes it: its walker, L-B, L-T1 and CTE's
+> L-CA, which the virtual platform (`test_csp_corpus`) runs. The records in §3.9 are read, no longer written: kpu-sim's
+> producers of them retired, and the checked-in ones are in `tests/fixtures/v6`.
+
 **Scope:** the path a CSP program takes through kpu-sim, from its source to the records the
 viewers read. It names the code path of each stage. The *machine* being simulated, the KPU, is
 described in `docs/01-architecture/` (`kpu-execution-model.md`, `kpu-architecture.md`,
@@ -197,23 +204,23 @@ reads the program and the deployment, and calls the platform. The platform owns 
 
 ## 4. What `kpu-run` does, in order
 
-`kpu-run --program p.csp --deploy m.json [--level ...]`, in `run_csp_program`:
-1. Parse the program, and read the deployment or deployments. A repeated `--deploy` is a sweep
-   (`run_csp_sweep`): steps 2 to 7 and 9 run once per deployment, with `--bubbles` printed for
-   each. A sweep refuses, by name, the options that record one run: `--dflow`, `--tflow`,
-   `--timeline`, `--tile-commands`, `--step` and the `--emit-l0` files. Run each deployment
-   alone for those.
-2. Choose the levels: `all`, or one named. A named level that cannot run this program on this
-   machine is refused with its reason (`csp_level_supported`).
-3. Prepare the inputs: synthesized, or `--inputs file.l0`.
-4. Load the program onto the platform (`load_csp`), validating it against the device.
-5. Run the oracle (`csp_reference`): L-B, its trace, and the trace's replay.
-6. Run each level (`run_csp`), each with its run identity.
-7. Print each level's makespan, traffic and occupancy, and what it does not model.
-8. Write the records asked for: `--dflow`, `--tflow`, `--timeline`, `--tile-commands`,
-   `--bubbles`, `--step`.
-9. Compare every level's values with L-B's. Exit 1 on a disagreement.
-10. Only then write `--emit-l0-result`, `--emit-l0` and `--emit-l0-kernel`.
+`kpu-run --program p.csp --deploy m.json [--run-dir d]`: a CSP program translated onto `csp 2`. A `csp 2` program
+(`p.dcsp`, or text that starts `csp 2`) skips step 1. In `run_dcsp_program`:
+
+1. Translate the program onto a 1x1 mesh (`translate_flat`), and refuse a deployment that is not a mesh (`dmm_mesh`):
+   `tests/program/deploy/kpu_dmm_1x1_s1.json` is kpu_s1's machine. The flat machine's own options are refused, by name,
+   with where their job went.
+2. Make the inputs: a CSP program's from its own operands (`csp_inputs`), or from `--inputs`; a `csp 2` program's
+   synthesized (`distributed_inputs`).
+3. L-T1: time every action at the tile-move costs, in the order L-B runs them (`DistributedTransactional`), and build its
+   tile-flow record (`.tflow` version 7).
+4. L-B and its L0 trace (`check_l0`): L-B runs the program, its trace is made (`distributed_l0`), and the trace's replay
+   (`TileProgramReference`) must reproduce L-B. A program with no L0 form has no trace, and says so.
+5. L-CA, the mesh machine (`run_machine`): every tile it leaves in L3, L2 and DRAM against L-B's, the operational laws on
+   its counters, and its records. A program it does not model yet (an fp32 gemm, #794) is not run, and says why.
+6. With `--emit-l0*`, write L-B's trace and values, once every level that ran agreed.
+7. With `--run-dir`, write the records: `run.json`, `summary.txt`, `structure.json`, `xue/`, `dflow/`, `lb.dflow/`,
+   `tflow/`, `counters.json`, and each DMA engine's `mem.mflow/`. The debug server opens each in its views.
 
 ## 5. Outside this pipeline
 

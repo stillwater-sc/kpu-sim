@@ -4,17 +4,18 @@ Step 1 of the tile-flow debugger (#286; `docs/plans/tile-flow-debugger.md`): whe
 was, and when, on the physical floorplan and as station swimlanes.
 
 ```bash
-# a program, its L-T1 run, and the floorplan of the same deployment
-kpu-csp-gen --algo matmul --size 256 --tile 32 --target tests/program/deploy/kpu_t64.json -o t64.csp
-kpu-run --program t64.csp --level block-sequential \
-        --deploy tests/program/deploy/kpu_t64.json --tflow run.tflow
-kpu-floorplan --deploy tests/program/deploy/kpu_t64.json --json t64_floorplan.json
+# a program bound to a 2x2 mesh, and its run: tflow/ is L-T1's record (version 7, each node's stations)
+kpu-csp-gen --algo matmul --distributed --size 64 --tile 16 --target tests/program/deploy/kpu_dmm_2x2.json -o p1.dcsp
+kpu-run --program p1.dcsp --deploy tests/program/deploy/kpu_dmm_2x2.json --run-dir runs/p1
 
-# check it, derive a spatial binding, then look at it
-python3 tools/trace/tflow_check.py run.tflow
-python3 tools/visualization/tileflow/bind.py run.tflow --floorplan t64_floorplan.json
-python3 tools/visualization/tileflow/pack.py run.tflow --floorplan t64_floorplan.json -o run.html
+# check it, then look at it
+python3 tools/trace/tflow_check.py runs/p1/tflow
+python3 tools/visualization/tileflow/pack.py runs/p1/tflow -o run.html
 ```
+
+The debug server links a run's `tflow/` here (`index.html?bundle=<its url>`). Records of versions 3 to 6, which
+kpu-sim's retired flat path wrote (the one-format migration, M3d-2b), still open; the checked-in ones are in
+`tests/fixtures/v6`, and `bind.py` derives a spatial binding for them against a floorplan (`kpu-floorplan --json`).
 
 Open `run.html` in a browser. It needs no server and no other file. Alternatively, open
 `index.html` and choose the bundle folder (and floorplan) with the file pickers.
@@ -40,9 +41,9 @@ After the L3 slot rows, the swimlanes draw:
 
 ```bash
 kpu-csp-gen --algo matmul --size 512 --tile 64 --l3 17 --stage-a -o mm512s.csp
-kpu-run --program mm512s.csp --deploy tests/program/deploy/kpu_s1.json --level block-sequential --tflow mm512s.tflow
-python3 tools/trace/tflow_check.py mm512s.tflow        # TF1-TF14
-python3 tools/visualization/tileflow/pack.py mm512s.tflow -o mm512s.html
+kpu-run --program mm512s.csp --deploy tests/program/deploy/kpu_dmm_1x1_s1.json --run-dir runs/mm512s
+python3 tools/trace/tflow_check.py runs/mm512s/tflow   # TF1-TF14
+python3 tools/visualization/tileflow/pack.py runs/mm512s/tflow -o mm512s.html
 ```
 
 **Per-resource rows need a binding.** The L-T1 executor pools L3 and binds moves to lanes,

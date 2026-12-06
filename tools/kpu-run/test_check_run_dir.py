@@ -4,7 +4,11 @@ Self-test for check_run_dir.py (docs/plans/cycle-mflow-and-debug-server.md step 
 directory passes, and each way a directory can disagree with its run.json fails; a malformed
 run.json or heatmap.json is reported, never a traceback (#547's review).
 
-Usage: python3 test_check_run_dir.py <clean-memory-run-dir> [<clean-compute-run-dir> [<clean-dmm-run-dir>]]
+Usage: python3 test_check_run_dir.py <clean-dmm-run-dir>
+
+The run directory is a mesh program's machine run (kpu-run --program <file.dcsp or file.csp> --run-dir), the one kind
+since the flat machine's run modes retired (the one-format migration, M3d-2b-2): the checks every run directory
+answers to, and a machine run's own.
 
 SPDX-License-Identifier: MIT
 Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -20,9 +24,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CHECK = HERE / "check_run_dir.py"
-RUN_DIR = None
-COMPUTE_DIR = None
-DMM_DIR = None   # a mesh program's machine run (#715)
+RUN_DIR = None   # a mesh program's machine run, for the checks every run directory answers to
+DMM_DIR = None   # the same run, for a machine run's own checks (#715)
 
 
 def run(d, *extra):
@@ -61,7 +64,7 @@ class CheckRunDirSelfTest(unittest.TestCase):
         self.assertFails("summary.txt is named but is not there as a file")
 
     def test_a_file_artifact_that_is_a_directory_fails(self):
-        for name in ("summary.txt", "counters.json", "trace.json"):
+        for name in ("summary.txt", "counters.json", "structure.json"):
             with self.subTest(artifact=name):
                 (self.d / name).unlink()
                 (self.d / name).mkdir()
@@ -88,8 +91,8 @@ class CheckRunDirSelfTest(unittest.TestCase):
                 self.assertFails("git is")
 
     def test_a_bundle_without_its_manifest_fails(self):
-        (self.d / "mem.mflow" / "manifest.json").unlink()
-        self.assertFails("mem.mflow has no manifest.json")
+        (self.d / "dflow" / "manifest.json").unlink()   # a bundle every machine run has (a gather's has no mem.mflow)
+        self.assertFails("dflow has no manifest.json")
 
     def test_a_status_that_contradicts_the_exit_code_fails(self):
         self.m["exit_code"] = 1
@@ -141,40 +144,6 @@ class CheckRunDirSelfTest(unittest.TestCase):
         self.save()
         code, _ = run(self.d)
         self.assertEqual(code, 2)
-
-
-class CheckComputeRunDirSelfTest(unittest.TestCase):
-    def setUp(self):
-        # Decided after the arguments are parsed: a unittest option (-v) is not a compute directory.
-        if COMPUTE_DIR is None:
-            self.skipTest("no compute run directory given")
-        self.tmp = Path(tempfile.mkdtemp(prefix="compute-run-dir-selftest-"))
-        self.d = self.tmp / "run"
-        shutil.copytree(COMPUTE_DIR, self.d)
-
-    def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
-
-    def test_the_clean_directory_passes(self):
-        code, out = run(self.d, "--status", "ok")
-        self.assertEqual(code, 0, out)
-
-    def test_a_missing_heatmap_fails(self):
-        (self.d / "heatmap.svg").unlink()
-        code, out = run(self.d)
-        self.assertEqual(code, 1, out)
-        self.assertIn("heatmap.svg is named but is not there", out)
-
-    def test_a_malformed_heatmap_is_reported(self):
-        # Valid JSON of the wrong shape: reported through the checker, never a traceback.
-        for bad in ("[]", '{"format": "kpu-array-heatmap", "useful": null, "rows": 4}', "3", "not json"):
-            with self.subTest(heatmap=bad):
-                (self.d / "heatmap.json").write_text(bad)
-                code, out = run(self.d)
-                self.assertEqual(code, 1, out)
-                self.assertNotIn("Traceback", out)
-                self.assertIn("heatmap.json", out)
-
 
 
 class CheckDmmRunDirSelfTest(unittest.TestCase):
@@ -341,9 +310,5 @@ if __name__ == "__main__":
     if len(sys.argv) < 2:
         print(__doc__)
         sys.exit(2)
-    RUN_DIR = Path(sys.argv.pop(1))
-    if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
-        COMPUTE_DIR = Path(sys.argv.pop(1))
-    if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
-        DMM_DIR = Path(sys.argv.pop(1))
+    RUN_DIR = DMM_DIR = Path(sys.argv.pop(1))
     unittest.main()
