@@ -1949,8 +1949,27 @@ endif()
 
 # The version-6 records (tests/fixtures/v6, decided 2026-12-06): kpu-run's flat path, their only producer in
 # kpu-sim, retires in the one-format migration's M3d-2b, and the version-6 readers' tests read these checked-in
-# records instead, unpacked into ${KPU_V6} by v6_fixtures_extract.
-if(KPU_PYTHON3)
+# records instead, unpacked into ${KPU_V6} by v6_fixtures_extract. Its consumers are tests: with tests off, a
+# cached KPU_PYTHON3 must not reach them (local review of M3d-2b-1).
+if(KPU_BUILD_TESTS AND KPU_PYTHON3)
+    # The producers that wrote these records until they retire (M3d-2b-2): a consumer reads the checked-in record, so
+    # it no longer waits on its producer's fixture (local review of M3d-2b-1: a failed producer skipped a checker
+    # whose input was there). Collected from the producers themselves.
+    set(_v6_producer_fixtures "")
+    foreach(_p kpu_run_csp_tflow_t64 kpu_run_csp_tflow_t4 kpu_run_csp_tflow_linear
+               kpu_run_csp_tflow_matmul_relu_retain_32_t16 kpu_run_csp_tflow_bias_inherit_32_t16
+               kpu_run_csp_dflow_matmul_48x48x48_t16 kpu_run_csp_dflow_linear_64_t16_relu kpu_run_csp_dflow_lu_64_t16
+               kpu_run_csp_dflow_matmul_relu_retain_32_t16 kpu_run_csp_dflow_bias_inherit_32_t16
+               kpu_run_csp_dflow_matmul_int8 kpu_run_csp_dflow_reference kpu_run_csp_dflow_staged
+               kpu_run_csp_dflow_l2acc kpu_run_csp_dflow_timed_l2acc kpu_run_csp_dflow_timed_linear
+               kpu_run_csp_dflow_timed_lu kpu_run_csp_dflow_timed_sample kpu_run_csp_dflow_standalone
+               kpu_run_csp_dflow_cut kpu_run_csp_dflow_streamed)
+        if(NOT TEST ${_p})
+            message(FATAL_ERROR "the v6 records' producer ${_p} is not a test")
+        endif()
+        get_property(_fx TEST ${_p} PROPERTY FIXTURES_SETUP)
+        list(APPEND _v6_producer_fixtures ${_fx})
+    endforeach()
     add_test(NAME v6_fixtures_extract
         COMMAND ${CMAKE_COMMAND} -DARCHIVE=${CMAKE_SOURCE_DIR}/tests/fixtures/v6/records.tar.gz -DDEST=${KPU_V6}
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/extract_v6.cmake)
@@ -1962,7 +1981,12 @@ if(KPU_PYTHON3)
                dflow_check_cut dflow_check_streamed dflow_check_timed_l2acc_lt1 dflow_check_timed_l2acc_lca
                dflow_check_timed_linear_lt1 dflow_check_timed_linear_lca dflow_check_timed_lu_lt1)
         if(TEST ${_t})
-            set_property(TEST ${_t} APPEND PROPERTY FIXTURES_REQUIRED v6_records)
+            get_property(_req TEST ${_t} PROPERTY FIXTURES_REQUIRED)
+            if(_req AND _v6_producer_fixtures)
+                list(REMOVE_ITEM _req ${_v6_producer_fixtures})
+            endif()
+            list(APPEND _req v6_records)
+            set_property(TEST ${_t} PROPERTY FIXTURES_REQUIRED ${_req})
         else()
             message(FATAL_ERROR "the v6 records' consumer ${_t} is not a test")
         endif()
