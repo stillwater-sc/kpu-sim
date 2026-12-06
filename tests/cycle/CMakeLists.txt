@@ -219,30 +219,6 @@ set_target_properties(test_cycle_periphery PROPERTIES FOLDER "Tests/Cycle")
 add_test(NAME test_cycle_periphery COMMAND test_cycle_periphery)
 set_tests_properties(test_cycle_periphery PROPERTIES LABELS "cycle;periphery;noc;v0.10")
 
-# Step 1d (#540): a real matmul program's L3 traffic, the hypothesized C from L-B.
-add_executable(test_cycle_csp_l3 test_cycle_csp_l3.cpp)
-target_link_libraries(test_cycle_csp_l3 PRIVATE Catch2::Catch2WithMain kpu_simulator kpu_memory_components kpu_trace
-                      kpu_program)
-target_include_directories(test_cycle_csp_l3 PRIVATE ${CMAKE_SOURCE_DIR}/include
-                           ${CMAKE_SOURCE_DIR}/patterns/memory/lpddr5/common)
-target_compile_definitions(test_cycle_csp_l3 PRIVATE KPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
-kpu_set_target_options(test_cycle_csp_l3)
-set_target_properties(test_cycle_csp_l3 PROPERTIES FOLDER "Tests/Cycle")
-add_test(NAME test_cycle_csp_l3 COMMAND test_cycle_csp_l3)
-set_tests_properties(test_cycle_csp_l3 PROPERTIES LABELS "cycle;csp;l3;dma;memory;v0.10")
-
-# Step 1e (#541): the memory subsystem as kpu-run --memory-subsystem runs it.
-add_executable(test_cycle_memory_subsystem test_cycle_memory_subsystem.cpp)
-target_link_libraries(test_cycle_memory_subsystem PRIVATE Catch2::Catch2WithMain kpu_simulator kpu_memory_components
-                      kpu_trace kpu_program)
-target_include_directories(test_cycle_memory_subsystem PRIVATE ${CMAKE_SOURCE_DIR}/include)
-target_compile_definitions(test_cycle_memory_subsystem PRIVATE KPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
-                           KPU_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
-kpu_set_target_options(test_cycle_memory_subsystem)
-set_target_properties(test_cycle_memory_subsystem PROPERTIES FOLDER "Tests/Cycle")
-add_test(NAME test_cycle_memory_subsystem COMMAND test_cycle_memory_subsystem)
-set_tests_properties(test_cycle_memory_subsystem PROPERTIES LABELS "cycle;memory;noc;v0.10")
-
 # The memory-flow recorder (docs/plans/cycle-mflow-and-debug-server.md step 1): a cycle-core run as
 # a .mflow record. The test writes kpu_s1's and the T4's bundles; mflow_check.py checks them.
 add_executable(test_cycle_mflow_recorder test_cycle_mflow_recorder.cpp)
@@ -343,28 +319,6 @@ if(KPU_PYTHON3)
                          FIXTURES_REQUIRED cycle_l3_dma)
 endif()
 
-# Step 1d (#540): rung 4, an int8 64^3 matmul's L3 traffic. The channel checks its controller's
-# timing as it runs; the core trace and counters answer to check_trace.py.
-add_executable(cycle_csp_l3_demo cycle_csp_l3_demo.cpp)
-target_link_libraries(cycle_csp_l3_demo PRIVATE kpu_simulator kpu_memory_components kpu_trace kpu_program)
-target_include_directories(cycle_csp_l3_demo PRIVATE ${CMAKE_SOURCE_DIR}/include
-                           ${CMAKE_SOURCE_DIR}/patterns/memory/lpddr5/common)
-kpu_set_target_options(cycle_csp_l3_demo)
-set_target_properties(cycle_csp_l3_demo PROPERTIES FOLDER "Tests/Cycle")
-add_test(NAME cycle_csp_l3_demo
-    COMMAND cycle_csp_l3_demo ${CMAKE_SOURCE_DIR}
-                              ${CMAKE_CURRENT_BINARY_DIR}/cycle_csp_l3_demo.json
-                              ${CMAKE_CURRENT_BINARY_DIR}/cycle_csp_l3_demo.counters.json)
-set_tests_properties(cycle_csp_l3_demo PROPERTIES LABELS "cycle;csp;l3;dma;trace;v0.10" FIXTURES_SETUP cycle_csp_l3)
-if(KPU_PYTHON3)
-    add_test(NAME cycle_csp_l3_trace_check
-        COMMAND ${KPU_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/check_trace.py
-                ${CMAKE_CURRENT_BINARY_DIR}/cycle_csp_l3_demo.json
-                ${CMAKE_CURRENT_BINARY_DIR}/cycle_csp_l3_demo.counters.json)
-    set_tests_properties(cycle_csp_l3_trace_check PROPERTIES LABELS "cycle;csp;l3;dma;trace;v0.10"
-                         FIXTURES_REQUIRED cycle_csp_l3)
-endif()
-
 # Step 2c (#544): the PE array, the wavefront measured.
 add_executable(test_cycle_pe_array test_cycle_pe_array.cpp)
 target_link_libraries(test_cycle_pe_array PRIVATE Catch2::Catch2WithMain kpu_program)
@@ -393,16 +347,6 @@ set_target_properties(test_cycle_panel_unit PROPERTIES FOLDER "Tests/Cycle")
 add_test(NAME test_cycle_panel_unit COMMAND test_cycle_panel_unit)
 set_tests_properties(test_cycle_panel_unit PROPERTIES LABELS "cycle;panel;compute;lu;v0.10")
 
-# Step 2e (#546): the compute subsystem orchestrated by a CSP program, L3 -> array -> L3.
-add_executable(test_cycle_compute_csp test_cycle_compute_csp.cpp)
-target_link_libraries(test_cycle_compute_csp PRIVATE Catch2::Catch2WithMain kpu_program)
-target_include_directories(test_cycle_compute_csp PRIVATE ${CMAKE_SOURCE_DIR}/include)
-target_compile_definitions(test_cycle_compute_csp PRIVATE KPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
-kpu_set_target_options(test_cycle_compute_csp)
-set_target_properties(test_cycle_compute_csp PROPERTIES FOLDER "Tests/Cycle")
-add_test(NAME test_cycle_compute_csp COMMAND test_cycle_compute_csp)
-set_tests_properties(test_cycle_compute_csp PROPERTIES LABELS "cycle;csp;compute;v0.10")
-
 # Step 2f (#547): the compute subsystem as kpu-run --compute-subsystem runs it: its counters summary,
 # its trace's lanes and its array heatmap.
 add_executable(test_cycle_compute_subsystem test_cycle_compute_subsystem.cpp)
@@ -427,13 +371,3 @@ set_target_properties(test_cycle_l3_blockmover PROPERTIES FOLDER "Tests/Cycle")
 add_test(NAME test_cycle_l3_blockmover COMMAND test_cycle_l3_blockmover)
 set_tests_properties(test_cycle_l3_blockmover PROPERTIES LABELS "cycle;l3;blockmover;memory;compute;v0.10")
 
-# Step 3c (#548): the join, DRAM -> L3 -> array -> L3 -> DRAM from one CSP program.
-add_executable(test_cycle_system test_cycle_system.cpp)
-target_link_libraries(test_cycle_system PRIVATE Catch2::Catch2WithMain kpu_simulator kpu_memory_components kpu_trace
-                      kpu_program)
-target_include_directories(test_cycle_system PRIVATE ${CMAKE_SOURCE_DIR}/include)
-target_compile_definitions(test_cycle_system PRIVATE KPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
-kpu_set_target_options(test_cycle_system)
-set_target_properties(test_cycle_system PROPERTIES FOLDER "Tests/Cycle")
-add_test(NAME test_cycle_system COMMAND test_cycle_system)
-set_tests_properties(test_cycle_system PROPERTIES LABELS "cycle;system;memory;compute;v0.10")

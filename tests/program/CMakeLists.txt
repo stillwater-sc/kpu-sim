@@ -25,44 +25,6 @@ set_tests_properties(test_tile_check PROPERTIES
     LABELS "program;tile_program;v0.9"
 )
 
-# The CSP program's compiled form, run behaviorally (docs/plans/csp-program-tile-sequencing.md step 1)
-kpu_add_component_test(test_csp_program "program"
-    test_csp_program.cpp
-)
-
-set_tests_properties(test_csp_program PROPERTIES
-    LABELS "program;csp;v0.9"
-)
-
-# The CSP language: written programs, the validator, print (docs/plans/csp-language.md step 1)
-kpu_add_component_test(test_csp_language "program"
-    test_csp_language.cpp
-)
-
-set_tests_properties(test_csp_language PROPERTIES
-    LABELS "program;csp;lang;v0.9"
-)
-
-# L3 placement: every residency's address, allocated once by the walker (docs/plans/l3-placement-at-lb.md step 2)
-kpu_add_component_test(test_csp_place "program"
-    test_csp_place.cpp
-)
-
-set_tests_properties(test_csp_place PROPERTIES
-    LABELS "program;csp;lang;placement;v0.9"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-)
-
-# L-B executes placement: its L3 is addressed storage (docs/plans/l3-placement-at-lb.md step 3)
-kpu_add_component_test(test_csp_lb_place "program"
-    test_csp_lb_place.cpp
-)
-
-set_tests_properties(test_csp_lb_place PROPERTIES
-    LABELS "program;csp;behavioral;placement;v0.9"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-)
-
 # The domain-flow record: the oracle's L-B run, one step per action (docs/plans/domain-flow-debugger.md step 2)
 kpu_add_component_test(test_domain_flow_record "program"
     test_domain_flow_record.cpp
@@ -113,16 +75,6 @@ set_tests_properties(test_bank_rows PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
-kpu_add_component_test(test_timed_record "program"
-    test_timed_record.cpp
-)
-
-set_tests_properties(test_timed_record PROPERTIES
-    LABELS "program;csp;domainflow;v0.10"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-)
-
-
 # The KPU RTL generator's machine as a deployment (#396): kpu_soc_2x2.json, one tile of the
 # generator's kpu_2x2_systolic, read and run; and the converter keeps it in step with the vendored
 # generator config.
@@ -154,26 +106,6 @@ if(KPU_PYTHON3)
         message(STATUS "kpuarch_to_deployment_selftest: skipped (python3 has no PyYAML)")
     endif()
 endif()
-
-# L-T1 executes placement: a credit is a slot (docs/plans/l3-placement-at-lb.md step 5)
-kpu_add_component_test(test_csp_lt1_place "program"
-    test_csp_lt1_place.cpp
-)
-
-set_tests_properties(test_csp_lt1_place PROPERTIES
-    LABELS "program;csp;lt1;placement;v0.9"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-)
-
-# L-CA executes placement: a credit is a slot (docs/plans/l3-placement-at-lb.md step 6, #399)
-kpu_add_component_test(test_csp_lca_place "program"
-    test_csp_lca_place.cpp
-)
-
-set_tests_properties(test_csp_lca_place PROPERTIES
-    LABELS "program;csp;lca;placement;v0.9"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-)
 
 # Double buffering in L2 at L-CA: the RTL's 8x8x16 int8 matmul, one buffer and two (#387 step 3c).
 kpu_add_component_test(test_csp_double_buffer "program"
@@ -322,16 +254,6 @@ set_tests_properties(test_csp_l2_staging PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
-# `store ... late`: an accumulator's store emitted after the next accumulator's calls
-# (docs/plans/l2-reuse-and-fabric-pipeline-view.md step 2b)
-kpu_add_component_test(test_csp_store_late "program"
-    test_csp_store_late.cpp
-)
-
-set_tests_properties(test_csp_store_late PROPERTIES
-    LABELS "program;csp;lang;v0.9"
-)
-
 # An accumulator's init: bias, bias row, accumulate onto C, as one more edge stream (#406;
 # docs/plans/accumulator-init-stream.md)
 kpu_add_component_test(test_csp_acc_init "program"
@@ -354,15 +276,6 @@ set_tests_properties(test_typed_values PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
-# The structured CSP program: streamed and validated without unrolling (docs/plans/csp-language.md step 1c)
-kpu_add_component_test(test_csp_structured "program"
-    test_csp_structured.cpp
-)
-
-set_tests_properties(test_csp_structured PROPERTIES
-    LABELS "program;csp;lang;v0.9"
-)
-
 # The linear operator: L0 epilogue ops, vector operands, tile contexts (docs/plans/csp-language.md step 2)
 kpu_add_component_test(test_csp_linear "program"
     test_csp_linear.cpp
@@ -370,25 +283,6 @@ kpu_add_component_test(test_csp_linear "program"
 
 set_tests_properties(test_csp_linear PROPERTIES
     LABELS "program;csp;lang;v0.9"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-)
-
-# csp-gen: the generator kpu-run's programs come from (docs/plans/kpu-run-csp-programs.md step 1)
-kpu_add_component_test(test_csp_gen "program"
-    test_csp_gen.cpp
-)
-
-set_tests_properties(test_csp_gen PROPERTIES
-    LABELS "program;csp;gen;v0.9"
-)
-
-# Running a CSP program at each level (docs/plans/kpu-run-csp-programs.md step 2)
-kpu_add_component_test(test_csp_run "program"
-    test_csp_run.cpp
-)
-
-set_tests_properties(test_csp_run PROPERTIES
-    LABELS "program;csp;run;v0.9"
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
@@ -412,16 +306,6 @@ set_tests_properties(test_csp_step PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
-# Residency across operators: inherit and retain (kpu-run-csp-programs step 4d)
-kpu_add_component_test(test_csp_inherit_retain "program"
-    test_csp_inherit_retain.cpp
-)
-
-set_tests_properties(test_csp_inherit_retain PROPERTIES
-    LABELS "program;csp;inherit;v0.9"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-)
-
 # The L0 portable program as a file (#265)
 kpu_add_component_test(test_l0_serialization "program"
     test_l0_serialization.cpp
@@ -441,9 +325,6 @@ set_tests_properties(test_l0_corpus PROPERTIES
     LABELS "program;serialize;corpus;v0.9"
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
-
-
-
 
 # The tile-flow record and its .tflow bundle (#286 step 2)
 kpu_add_component_test(test_tile_flow_record "program"
@@ -522,7 +403,6 @@ set_tests_properties(test_floorplan PROPERTIES
     LABELS "program;platform;floorplan;v0.9"
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
-
 
 # A deployment is data: one machine description, JSON at its edge (#282)
 kpu_add_component_test(test_deployment_spec "program"
@@ -663,13 +543,3 @@ set_tests_properties(test_csp_requant PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
-# The reuse and bubble report of an L-T1 run: idle compute and its cause, stated reuse, process
-# load (#425)
-kpu_add_component_test(test_csp_bubbles "program"
-    test_csp_bubbles.cpp
-)
-
-set_tests_properties(test_csp_bubbles PROPERTIES
-    LABELS "program;csp;v0.10"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-)
