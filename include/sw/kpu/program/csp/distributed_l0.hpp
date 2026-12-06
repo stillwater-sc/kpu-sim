@@ -55,13 +55,17 @@
 
 #include <sw/kpu/program/csp/csp_program.hpp>
 #include <sw/kpu/program/csp/distributed.hpp>
+#include <sw/kpu/program/csp/distributed_behavioral.hpp>
 #include <sw/kpu/program/tile_program.hpp>
+#include <sw/kpu/program/tile_program_reference.hpp>
 
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -452,6 +456,49 @@ inline std::string compare_trace(const DistributedProgram& p, const TileProgram&
             return "operand " + o.name + " differs";
     }
     return {};
+}
+
+// A run's L0 check (kpu-run's, M3d-2a): L-B runs `p` from `inputs`, its trace is made, and the trace is replayed. A
+// program with no L0 form (L0TraceError: a renaming call, a gather's rows) has no trace, and says so in `no_trace`,
+// which is not a failure. Anything else is: an L-B that throws, a replay that throws (PlacementError: a slot left
+// held), or a replay unlike L-B (`bad`; CodeRabbit, local review of M3d-2a: a throwing replay read as "no trace").
+// `replay` is TileProgramReference's run, by default.
+struct L0Check {
+    std::optional<TileProgram> trace, lb_result;
+    std::string no_trace;   // why there is no trace (none: empty)
+    std::string bad;        // why the check failed (none: empty)
+};
+inline L0Check check_l0(const DistributedProgram& p, const TileProgram& inputs,
+                        const std::function<void(TileProgram&)>& replay = [](TileProgram& t) {
+                            TileProgramReference ref;
+                            ref.run(t);
+                        }) {
+    L0Check c;
+    DistributedBehavioral lb;
+    try {
+        lb.run(p, inputs);
+    } catch (const std::exception& e) {
+        c.bad = std::string("L-B: ") + e.what();
+        return c;
+    }
+    c.lb_result = lb.result();
+    try {
+        c.trace = distributed_l0(p, inputs, lb.executed());
+    } catch (const L0TraceError& e) {
+        c.no_trace = e.what();
+        return c;
+    } catch (const std::exception& e) {
+        c.bad = std::string("the L0 trace: ") + e.what();
+        return c;
+    }
+    try {
+        TileProgram replayed = *c.trace;
+        replay(replayed);
+        c.bad = compare_trace(p, replayed, *c.lb_result);
+    } catch (const std::exception& e) {
+        c.bad = std::string("the L0 trace's replay: ") + e.what();
+    }
+    return c;
 }
 
 }  // namespace sw::kpu::program::csp

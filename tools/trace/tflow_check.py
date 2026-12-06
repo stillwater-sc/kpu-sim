@@ -28,7 +28,8 @@ Invariants:
                         record; an op is one action): every transit into or out of L3 runs
                         while its tile holds an L3 slot -- an accumulator has none, and a Feed
                         reads L2 after the program released the L3 copy.
-    TF7  hop order      an op's hops do not overlap; each hop moves between the station kinds
+    TF7  hop order      an op's hops do not overlap (version 7: one tile's, since an op's tiles move on their own
+                        movers and streamers); each hop moves between the station kinds
                         its type names (a DMA in goes dram -> l3, ...); and a tile's hops for
                         one op form a chain, each starting where the previous one ended
     TF8  pyramid        each level of lod.bin is the exact merge of the level below, and the
@@ -459,13 +460,16 @@ def check(rec):
         if (st[src]["kind"], st[dst]["kind"]) != HOP_KINDS[hop]:
             r.fail("TF7", f"transit {i}: hop {hop} should move {HOP_KINDS[hop][0]} -> "
                           f"{HOP_KINDS[hop][1]}, not {st[src]['kind']} -> {st[dst]['kind']}")
-        chains.setdefault(tr["op"][i], []).append((tr["t0"][i], tr["t1"][i], hop))
+        # Version 7: an op's tiles move through their own movers and streamers, so two tiles' hops may overlap (a
+        # call streams its operands on two streamers at once, kpu_s1's machine; M3d-2a). One tile's never do.
+        chains.setdefault((tr["op"][i], tr["tile"][i]) if per_station else tr["op"][i], []).append((tr["t0"][i], tr["t1"][i], hop))
         links.setdefault((tr["op"][i], tr["tile"][i]), []).append((tr["t0"][i], tr["t1"][i], src, dst))
-    for op, hops in chains.items():
+    for key, hops in chains.items():
+        op, of = (key[0], f" ({tile_name(key[1])})") if per_station else (key, "")
         hops.sort()
         for (a0, a1, ah), (b0, b1, bh) in zip(hops, hops[1:]):
             if b0 < a1:
-                r.fail("TF7", f"op {op}: hop {bh} starts at {int(b0)} before hop {ah} finishes at {int(a1)}")
+                r.fail("TF7", f"op {op}{of}: hop {bh} starts at {int(b0)} before hop {ah} finishes at {int(a1)}")
     # Order, not just disjointness: DMA in, then a streamer, then a BlockMover can be disjoint
     # in time and still impossible. A tile's hops for one op must be a connected chain.
     for (op, tile), hops in links.items():

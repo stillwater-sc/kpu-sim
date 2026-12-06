@@ -1,0 +1,81 @@
+{
+  "name": "dmm1x1_s1",
+  "topology": "dmm_mesh",
+  "array": {
+    "rows": 1,
+    "cols": 1
+  },
+  "cluster": {
+    "l3_tile": {
+      "capacity_tiles": 128,
+      "banks": 4,
+      "bank_ports": 1,
+      "block_movers": {
+        "bytes_per_cycle": 64
+      },
+      "noc_ports": 4,
+      "l2_ports": 4
+    },
+    "compute_tile": {
+      "l2": {
+        "slots": 16,
+        "banks": 4
+      },
+      "streamers": {
+        "count": 2,
+        "bytes_per_cycle": 256
+      },
+      "l1": {
+        "vectors": 2
+      },
+      "fabric": {
+        "pe_rows": 128,
+        "pe_cols": 64,
+        "dataflow": "os",
+        "element_bytes": 4
+      }
+    }
+  },
+  "noc": {
+    "link_bytes_per_cycle": 64,
+    "link_queue_blocks": 2,
+    "credit_queue": 2
+  },
+  "memory": {
+    "controllers": 1,
+    "dram": {
+      "technology": "lpddr5x",
+      "channels": 2,
+      "channel_width_bits": 16,
+      "ranks": 1,
+      "bank_groups": 4,
+      "banks_per_group": 4,
+      "page_bytes": 2048,
+      "burst_bytes": 64,
+      "data_rate_mtps": 8533,
+      "capacity_bytes": 4294967296,
+      "map": "co:ch:rk:bg:ba:mc:ro",
+      "xor_folds": [
+        {
+          "into": "ba",
+          "from": "ro",
+          "bits": 2
+        },
+        {
+          "into": "bg",
+          "from": "ro",
+          "bits": 2,
+          "from_lsb": 2
+        }
+      ]
+    },
+    "dma": {
+      "engines_per_controller": 8,
+      "bytes_per_cycle": 64
+    },
+    "periphery": {
+      "topology": "ring",
+      "queue_blocks": 2
+    }
+  }
+}

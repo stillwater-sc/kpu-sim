@@ -258,6 +258,44 @@ class CheckDmmRunDirSelfTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("tflow has no manifest.json", out)
 
+    # A run whose L-CA did not run (M3d-2a): it states why, and has its summary (and L-T1's record) alone.
+    def _not_run(self, why):
+        keep = {"summary", "tflow"}
+        for k, v in list(self.m["artifacts"].items()):
+            if k not in keep:
+                p = self.d / v
+                shutil.rmtree(p) if p.is_dir() else p.unlink()
+                del self.m["artifacts"][k]
+        self.m["result"] = dict(self.m["result"], finished=False, lca_not_run=why)
+        (self.d / "run.json").write_text(json.dumps(self.m))
+
+    def test_a_run_whose_lca_did_not_run_has_its_summary_alone(self):
+        self._not_run("run_distributed: a gemm into fp32 operand C")
+        code, out = run(self.d, "--status", "ok")
+        self.assertEqual(code, 0, out)
+
+    def test_a_run_whose_lca_did_not_run_says_why(self):
+        for bad in ("", 3, None, []):
+            with self.subTest(lca_not_run=bad):
+                self._not_run(bad)
+                code, out = run(self.d)
+                self.assertEqual(code, 1, out)
+                self.assertIn("not the reason L-CA did not run", out)
+
+    def test_an_unfinished_run_that_says_nothing_of_lca_is_not_ok(self):
+        self.m["result"] = dict(self.m["result"], finished=False)
+        (self.d / "run.json").write_text(json.dumps(self.m))
+        code, out = run(self.d)
+        self.assertEqual(code, 1, out)
+        self.assertIn("status ok, but the result says", out)
+
+    def test_a_replay_that_failed_is_not_ok(self):
+        self.m["result"] = dict(self.m["result"], replay_errors=1)
+        (self.d / "run.json").write_text(json.dumps(self.m))
+        code, out = run(self.d)
+        self.assertEqual(code, 1, out)
+        self.assertIn("status ok, but the result says", out)
+
     # The machine's counters (M3c): required; each DMA engine's memory-flow record: optional, under its own name.
     def _has_engines(self, n):
         arts = self.m.get("artifacts", {})

@@ -700,12 +700,32 @@ No view goes dark between PRs:
      held until the slot's next landing, or to the end.
      The debug server links a timed `.dflow` (a run's `dflow/`) to the viewer, and not L-B's untimed one.
 
-   **M3d-2: the routing,** onto:
-   - L-B, L-T1 and L-CA;
-   - `--emit-l0*` and `--inputs`;
-   - the run directory's records, with every view linked.
+   **M3d-2a (done): the routing.** `kpu-run` runs a CSP program translated onto `csp 2` (L-B, L-T1, the mesh
+   machine), with `--run-dir`, `--bin-ps`, `--inputs` and `--emit-l0*`, on a mesh deck. `kpu_dmm_1x1_s1.json` is
+   `kpu_s1`'s machine as a 1x1 mesh: a 128x64 array, 8 DMA engines, 128 L3 slots, its address folds. A plain deck,
+   or none, is refused, with the mesh deck to use.
+   - **The run's value checks.** L-B's L0 trace is replayed (`TileProgramReference`) on every run that has one,
+     beside L-CA. When L-CA does not run, the replay is the only check beside L-B, until L-T1 computes values
+     (#795). A program with no L0 form has no trace, and says so: the bound LU's renaming getrf, or a gather's
+     rows. When such a program's L-CA does not run either, L-B is its only value level, and L-T1 times it.
+   - **L-CA not run (decided 2026-12-05).** The mesh machine computes int8 gemm, fp32 getrf and some fp32 vector
+     calls. A program it does not model yet (an fp32 gemm, #794; LU's laswp) reports "L-CA not run: <reason>"
+     and passes on L-B and the replay. run.json states it (`lca_not_run`), and `check_run_dir.py` takes the
+     summary alone. This applies to `csp 2` programs too: the bound LU's run exits 0.
+   - **A translator bug it found:** an L3 slot received one tile twice (LU rewrites A[2,3] in place into the slot it
+     had just freed), so a reader by name could take either copy, and D4 refused it at the machine. An L3 slot now
+     never receives one tile twice. M2 had checked values at L-B alone.
+   - **The tests that moved:** the plain runs (matmul, the linear with `--inputs`, LU, per-channel requant) run on
+     the new deck. Retain and inherit are refused with #773, and the weight-stationary requant with #395. New
+     tests cover an int8 matmul at every level, with its run directory checked; the deck refusals; an emitted
+     trace run as an L0 program; and the LU's run directory without L-CA.
+   - **Re-cut from the first split:** the options only the flat machine's levels serve (its run modes, `--level`,
+     the v6 records, `--step`, `--timeline`, `--bubbles`, `--tile-commands`, sweeps) keep the old path in M3d-2a,
+     so their checker and viewer tests keep their inputs.
 
-   The old flags are refused with their reason, and their tests move or go in the same PR.
+   **M3d-2b: the old flat path retires whole.** Its options are refused with their reason (`--step` #781, sweeps
+   #782, `--timeline` #791, `--bubbles` #792, `--tile-commands` #397). Its tests move or go, and the v6 checkers'
+   and viewers' tests get their inputs another way, in the same PR.
 5. **M4, the library users:**
    - the loadable's CSP path and the tile-command lowering are deleted (D4; #774, #397);
    - the virtual platform and the orchestrator move to `csp 2` or wait for v0.13.0.

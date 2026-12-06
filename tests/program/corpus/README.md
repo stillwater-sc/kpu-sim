@@ -147,13 +147,19 @@ checks placement as L-B executes it. The version question, answered:
 
 ```
 kpu-run --program tests/program/corpus/matmul_48x48x48_t16.csp \
-        --deploy tests/program/deploy/kpu_s1.json \
+        --deploy tests/program/deploy/kpu_dmm_1x1_s1.json \
         --emit-l0 tests/program/corpus/matmul_48x48x48_t16.l0 \
         --emit-l0-result tests/program/corpus/matmul_48x48x48_t16.result.l0
 kpu-run --program tests/program/corpus/matmul_32x32x32_t16.csp \
-        --deploy tests/program/deploy/kpu_s1.json \
+        --deploy tests/program/deploy/kpu_dmm_1x1_s1.json \
         --emit-l0-kernel tests/program/corpus/matmul_32x32x32_t16_kernel.l0
 ```
+
+**Since the one-format migration's M3d-2a,** `kpu-run` runs a CSP program translated onto `csp 2`, on a mesh deck
+(`kpu_dmm_1x1_s1.json` is `kpu_s1`'s machine). The trace it writes is `csp 2`'s L-B's, in the order L-B ran the
+actions and at the translator's slots, so regenerating changes every trace's op order and placement, though not its
+values. The checked-in traces are the flat machine's until `test_csp_corpus` reads `csp 2` (the migration's M4, the
+virtual platform). Regenerate them then, not before.
 
 The inputs are the ones kpu-run synthesizes from the operand names (`csp_inputs`): exact
 multiples of 1/8, so the bytes are the same on every host.

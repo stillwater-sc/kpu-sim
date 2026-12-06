@@ -191,7 +191,7 @@ if(KPU_BUILD_TESTS)
         set_tests_properties(kpu_run_manifest_full_published_nothing PROPERTIES LABELS "program;driver;cycle;memory"
                              FIXTURES_REQUIRED manifest_full_run)
     endif()
-    foreach(_flag memory-mflow run-dir)
+    foreach(_flag memory-mflow)
         add_test(NAME kpu_run_${_flag}_needs_the_run
             COMMAND ${CMAKE_COMMAND}
                 -DCMD=$<TARGET_FILE:run>
@@ -607,7 +607,7 @@ if(KPU_BUILD_TESTS)
                 -DCMD=$<TARGET_FILE:run>
                 -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/vector_to_node3.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_2x2.json$<SEMICOLON>--run-dir$<SEMICOLON>${_alias}/dcsp_eng
                 -DEXPECT_CODE=2
-                -DMUST_MATCH=counters.json.names.a.file.inside.its.mem.dma1.mflow.bundle
+                -DMUST_MATCH=counters.json.names.a.file.inside.the.run.directory.s.mem.dma1.mflow.bundle
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
         set_tests_properties(kpu_run_dcsp_counters_inside_an_engine_bundle PROPERTIES FIXTURES_REQUIRED alias_dirs
                              LABELS "program;driver;cycle;dmm")
@@ -632,7 +632,7 @@ if(KPU_BUILD_TESTS)
                 -DCMD=$<TARGET_FILE:run>
                 -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/vector_to_node3.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_2x2.json$<SEMICOLON>--run-dir$<SEMICOLON>${_alias}/dcsp_dangling
                 -DEXPECT_CODE=2
-                -DMUST_MATCH=structure.json.names.a.file.inside.its.dflow.bundle
+                -DMUST_MATCH=structure.json.names.a.file.inside.the.run.directory.s.dflow.bundle
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
         set_tests_properties(kpu_run_dcsp_artifact_inside_a_dangling_bundle PROPERTIES FIXTURES_REQUIRED alias_dirs
                              LABELS "program;driver;cycle;dmm")
@@ -641,7 +641,7 @@ if(KPU_BUILD_TESTS)
                 -DCMD=$<TARGET_FILE:run>
                 -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/vector_to_node3.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_2x2.json$<SEMICOLON>--run-dir$<SEMICOLON>${_alias}/dcsp_in
                 -DEXPECT_CODE=2
-                -DMUST_MATCH=structure.json.names.a.file.inside.its.dflow.bundle
+                -DMUST_MATCH=structure.json.names.a.file.inside.the.run.directory.s.dflow.bundle
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
         set_tests_properties(kpu_run_dcsp_artifact_inside_a_bundle PROPERTIES FIXTURES_REQUIRED alias_dirs
                              LABELS "program;driver;cycle;dmm")
@@ -913,8 +913,9 @@ if(KPU_BUILD_TESTS)
             COMMAND ${CMAKE_COMMAND}
                 -DCMD=$<TARGET_FILE:run>
                 -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/lu_2x2_64_cyclic.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${_dmm2}$<SEMICOLON>--run-dir$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_lu
-                -DEXPECT_CODE=1
-                -DMUST_MATCH=L-T1..makespan.[0-9]+.cycles.*its.tile-flow.record
+                -DEXPECT_CODE=0
+                -DMUST_MATCH=L-CA..not.run:.*trsm.*L-B.s.L0.trace.is.not.made:.*renaming.call.*L-T1..makespan.[0-9]+.cycles
+                -DMUST_NOT_MATCH=FAILED
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
         set_tests_properties(kpu_run_dcsp_lu_tflow PROPERTIES FIXTURES_SETUP dcsp_lu_tflow)
         add_test(NAME tflow_check_dcsp_lu
@@ -1095,9 +1096,9 @@ if(KPU_BUILD_TESTS)
     add_test(NAME kpu_run_csp_matmul
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${_corpus}/matmul_48x48x48_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_s1.json
+            -DARGS=--program$<SEMICOLON>${_corpus}/matmul_48x48x48_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json
             -DEXPECT_CODE=0
-            -DMUST_MATCH=oracle...L-B.*L0.trace.*replayed.bit-exact.*cycle-accurate.*L-CA..makespan.*cycle-accurate.+within.bound.*OK:.every.level
+            -DMUST_MATCH=translated.onto.csp.2,.on.dmm1x1_s1.*L-CA..not.run:.*fp32.*L0.trace..[0-9]+.ops..replays.to.L-B.s.values.*L-T1..makespan
             -DMUST_NOT_MATCH=FAILED
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
     )
@@ -1115,9 +1116,9 @@ if(KPU_BUILD_TESTS)
     add_test(NAME kpu_run_csp_emit_result
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${_corpus}/linear_64_t16_relu.csp$<SEMICOLON>--inputs$<SEMICOLON>${_corpus}/linear_64_t16_relu.l0$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_s1.json$<SEMICOLON>--emit-l0-result$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/linear_csp.result.l0
+            -DARGS=--program$<SEMICOLON>${_corpus}/linear_64_t16_relu.csp$<SEMICOLON>--inputs$<SEMICOLON>${_corpus}/linear_64_t16_relu.l0$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json$<SEMICOLON>--emit-l0-result$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/linear_csp.result.l0
             -DEXPECT_CODE=0
-            -DMUST_MATCH=run.id.L-CA.prog:.*schedule:window=256.*OK:.every.level.*wrote
+            -DMUST_MATCH=inputs.from.*linear_64_t16_relu.l0.*replays.to.L-B.s.values.*wrote.*every.operand
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
     )
     # L-T1 from the program (step 3): the program's credits, timed per process.
@@ -1200,10 +1201,9 @@ if(KPU_BUILD_TESTS)
     add_test(NAME kpu_run_csp_linear_requant
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/linear_requant.csp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_s1_combiner.json
-            -DEXPECT_CODE=0
-            -DMUST_MATCH=L0.trace.*replayed.bit-exact.*int8.exact.*cycle-accurate.+within.bound.*OK:.every.level
-            -DMUST_NOT_MATCH=FAILED
+            -DARGS=--program$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/linear_requant.csp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=weight-.or.input-stationary.*deferred.to.v0.11.0.*#395
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
     )
     # A fixture, not DEPENDS: `ctest -R kpu_run_csp_linear_requant` alone must still generate it.
@@ -1231,9 +1231,9 @@ if(KPU_BUILD_TESTS)
     add_test(NAME kpu_run_csp_requant_channels_synthesized
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/linear_requant_channels.csp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_s1_combiner.json
+            -DARGS=--program$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/linear_requant_channels.csp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json
             -DEXPECT_CODE=0
-            -DMUST_MATCH=OK:.every.level
+            -DMUST_MATCH=L-CA..not.run:.*L0.trace..[0-9]+.ops..replays.to.L-B.s.values
             -DMUST_NOT_MATCH=outside.0..62
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
     )
@@ -1242,11 +1242,129 @@ if(KPU_BUILD_TESTS)
     add_test(NAME kpu_run_csp_lu_skips_lca
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${_corpus}/lu_64_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_s1.json
+            -DARGS=--program$<SEMICOLON>${_corpus}/lu_64_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json
             -DEXPECT_CODE=0
-            -DMUST_MATCH=L-CA..skipped:.L-CA.runs.matmul.*OK:.every.level
+            -DMUST_MATCH=L-CA..not.run:.*laswp.*L0.trace..[0-9]+.ops..replays.to.L-B.s.values
+            -DMUST_NOT_MATCH=FAILED
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
     )
+    # A CSP program runs translated onto csp 2 (the one-format migration's M3d-2a), on a mesh deck: an int8 matmul at
+    # every level, its run directory whole and its records held to the invariants; a plain deck, or none, refused
+    # with the mesh deck to use; the L0 trace it writes runs as an L0 program; a program L-CA does not model yet (the
+    # LU's laswp) runs at L-B and L-T1, and its run directory says why L-CA did not run.
+    set(_s1m ${_deploy}/kpu_dmm_1x1_s1.json)
+    add_test(NAME kpu_run_csp_int8_every_level
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/tilecmd/matmul_int8_8_t4.csp$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--run-dir$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/csp_int8
+            -DEXPECT_CODE=0
+            -DMUST_MATCH=translated.onto.csp.2.*L-CA..[0-9.]+.ns.*every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B.s.*replays.to.L-B.s.values.*operational.laws.hold
+            -DMUST_NOT_MATCH=FAILED|not.run
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    set_tests_properties(kpu_run_csp_int8_every_level PROPERTIES FIXTURES_SETUP csp_int8_run LABELS "program;driver;csp;dmm")
+    if(KPU_PYTHON3)
+        add_test(NAME kpu_run_csp_int8_run_dir_check
+            COMMAND ${KPU_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/check_run_dir.py ${CMAKE_CURRENT_BINARY_DIR}/runs/csp_int8 --status ok)
+        add_test(NAME mflow_check_csp_int8
+            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/mflow_check.py ${CMAKE_CURRENT_BINARY_DIR}/runs/csp_int8/mem.mflow)
+        add_test(NAME dflow_mesh_check_csp_int8
+            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/dflow_mesh_check.py ${CMAKE_CURRENT_BINARY_DIR}/runs/csp_int8/dflow
+                    --structure ${CMAKE_CURRENT_BINARY_DIR}/runs/csp_int8/structure.json)
+        add_test(NAME tflow_check_csp_int8
+            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/tflow_check.py ${CMAKE_CURRENT_BINARY_DIR}/runs/csp_int8/tflow)
+        # Its record has calls that stream A and B at once (two streamers, kpu_s1's machine): TF7's version-7 rule.
+        add_test(NAME tflow_check_v7_selftest_csp_int8
+            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_tflow_check.py
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/csp_int8/tflow TflowCheckV7SelfTest)
+        set_tests_properties(kpu_run_csp_int8_run_dir_check mflow_check_csp_int8 dflow_mesh_check_csp_int8
+                             tflow_check_csp_int8 tflow_check_v7_selftest_csp_int8 PROPERTIES
+                             FIXTURES_REQUIRED csp_int8_run LABELS "program;driver;csp;dmm;memory")
+        add_test(NAME kpu_run_csp_lu_run_dir
+            COMMAND ${CMAKE_COMMAND}
+                -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${_corpus}/lu_64_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--run-dir$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/csp_lu
+                -DEXPECT_CODE=0
+                -DMUST_MATCH=L-CA..not.run
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        add_test(NAME kpu_run_csp_lu_run_dir_check
+            COMMAND ${KPU_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/check_run_dir.py ${CMAKE_CURRENT_BINARY_DIR}/runs/csp_lu --status ok)
+        add_test(NAME tflow_check_csp_lu
+            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/tflow_check.py ${CMAKE_CURRENT_BINARY_DIR}/runs/csp_lu/tflow)
+        set_tests_properties(tflow_check_csp_lu PROPERTIES FIXTURES_REQUIRED csp_lu_run LABELS "program;driver;csp;dmm")
+        set_tests_properties(kpu_run_csp_lu_run_dir PROPERTIES FIXTURES_SETUP csp_lu_run LABELS "program;driver;csp;dmm")
+        set_tests_properties(kpu_run_csp_lu_run_dir_check PROPERTIES FIXTURES_REQUIRED csp_lu_run LABELS "program;driver;csp;dmm")
+    endif()
+    add_test(NAME kpu_run_dcsp_unknown_number_system
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/unknown_type.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_dmm_1x1.json
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=.typo..is.not.a.registered.number.system
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    add_test(NAME kpu_run_csp_needs_a_mesh_deck
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${_corpus}/matmul_48x48x48_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_s1.json
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=kpu_s1.json.is.a..single..deployment.*1x1.mesh.*kpu_dmm_1x1_s1.json
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    add_test(NAME kpu_run_csp_needs_a_deployment
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${_corpus}/matmul_48x48x48_t16.csp$<SEMICOLON>--run-dir$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/csp_nodeck
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=a.CSP.program.needs.--deploy.*kpu_dmm_1x1_s1.json
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    add_test(NAME kpu_run_csp_emit_trace
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${_corpus}/matmul_48x48x48_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--emit-l0$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/csp2_matmul.l0$<SEMICOLON>--emit-l0-kernel$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/csp2_matmul_kernel.l0
+            -DEXPECT_CODE=0
+            -DMUST_MATCH=wrote.*csp2_matmul.l0.*inputs.inline.*wrote.*csp2_matmul_kernel.l0.*structure.only
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    add_test(NAME kpu_run_csp_emitted_trace_runs
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/csp2_matmul.l0
+            -DEXPECT_CODE=0
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    # Each L0 output its own file, and none inside the run directory's bundles, checked before anything is written
+    # (local review of M3d-2a).
+    add_test(NAME kpu_run_csp_emit_outputs_are_distinct
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${_corpus}/matmul_48x48x48_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--emit-l0$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/csp2_same.l0$<SEMICOLON>--emit-l0-result$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/csp2_same.l0
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=--emit-l0.and.--emit-l0-result.name.the.same.file
+            -DMUST_NOT_MATCH=wrote
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    add_test(NAME kpu_run_csp_emit_outside_the_run_dir_bundles
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${_corpus}/matmul_48x48x48_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--run-dir$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/csp_emit_in$<SEMICOLON>--emit-l0$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/csp_emit_in/tflow/x.l0
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=--emit-l0.*names.a.file.inside.the.run.directory.s.tflow.bundle
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    add_test(NAME kpu_run_csp_emit_is_not_the_summary
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${_corpus}/matmul_48x48x48_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--run-dir$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/csp_emit_sum$<SEMICOLON>--emit-l0$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/csp_emit_sum/summary.txt
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=summary.txt.and.--emit-l0.name.the.same.file|--emit-l0.and.the.run.directory.s.summary.txt.name.the.same.file
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    # A write whose last bytes fail to flush is the write's failure (/dev/full: every write fails, "no space").
+    if(EXISTS /dev/full)
+        add_test(NAME kpu_run_csp_emit_reports_a_failed_flush
+            COMMAND ${CMAKE_COMMAND}
+                -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/tilecmd/matmul_int8_8_t4.csp$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--emit-l0-result$<SEMICOLON>/dev/full
+                -DEXPECT_CODE=2
+                -DMUST_MATCH=cannot.write.*/dev/full
+                -DMUST_NOT_MATCH=wrote
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    endif()
+    set_tests_properties(kpu_run_csp_emit_trace PROPERTIES FIXTURES_SETUP csp2_emitted_trace)
+    set_tests_properties(kpu_run_csp_emitted_trace_runs PROPERTIES FIXTURES_REQUIRED csp2_emitted_trace)
     # ...and a level named explicitly that cannot run is a usage error, with the reason.
     add_test(NAME kpu_run_csp_refuses_lca_on_t4
         COMMAND ${CMAKE_COMMAND}
@@ -1664,22 +1782,22 @@ if(KPU_BUILD_TESTS)
             kpu_run_tile_commands_nested tile_cmds_run_nested PROPERTIES
             LABELS "program;csp;tilecmd")
     endif()
-    # Residency across operators (step 4d): the first operator of a chain retains its result
-    # (no stores), the second inherits it (no loads of it), each at every level.
-    add_test(NAME kpu_run_csp_retain
+    # Residency across operators (step 4d): retain and inherit, a contract between programs, are v0.13.0's host
+    # orchestration (D2, #773); the translator refuses them by name (M3d-2a).
+    add_test(NAME kpu_run_csp_retain_deferred
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${_csp}/matmul_relu_retain_32_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_s1.json
-            -DEXPECT_CODE=0
-            -DMUST_MATCH=0.stores,.4.retained.*L-CA..makespan.*DRAM..12.loads,.0.stores.*cycle-accurate.+within.bound.*OK
+            -DARGS=--program$<SEMICOLON>${_csp}/matmul_relu_retain_32_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=retain.and.inherit.are.deferred.to.v0.13.0.*#773
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
     )
-    add_test(NAME kpu_run_csp_inherit
+    add_test(NAME kpu_run_csp_inherit_deferred
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${_csp}/bias_inherit_32_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_s1.json
-            -DEXPECT_CODE=0
-            -DMUST_MATCH=4.inherited.*L-CA..makespan.*DRAM..2.loads,.4.stores.*cycle-accurate.+within.bound.*OK
+            -DARGS=--program$<SEMICOLON>${_csp}/bias_inherit_32_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=retain.and.inherit.are.deferred.to.v0.13.0.*#773
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
     )
     add_test(NAME kpu_run_csp_rejects_algo
@@ -1736,7 +1854,7 @@ if(KPU_BUILD_TESTS)
         kpu_run_csp_lu_skips_lca kpu_run_csp_refuses_lca_on_t4 kpu_run_csp_rejects_algo
         kpu_run_csp_refuses_invalid_program kpu_run_l0_refuses_lca
         kpu_run_csp_step_lt1 kpu_run_csp_step_lb kpu_run_csp_step_lca
-        kpu_run_csp_timeline kpu_run_csp_timeline_needs_lt1 kpu_run_csp_retain kpu_run_csp_inherit
+        kpu_run_csp_timeline kpu_run_csp_timeline_needs_lt1 kpu_run_csp_retain_deferred kpu_run_csp_inherit_deferred
         kpu_run_csp_sweep kpu_run_csp_sweep_refuses_one_run_records kpu_run_csp_sweep_bubbles_needs_lt1
         csp_gen_linear_requant kpu_run_csp_linear_requant kpu_run_csp_bubbles_lca
         csp_gen_linear_requant_channels kpu_run_csp_requant_channels_synthesized

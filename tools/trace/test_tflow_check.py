@@ -357,9 +357,43 @@ class TflowCheckV7SelfTest(unittest.TestCase):
             self.b.set("residency", col, 1, self.b.get("residency", col, 0))
         self.assertFails("TF5")
 
+    def _two_streams_of_one_op(self):
+        """Two hop-2 transits (L2 -> L1) of one op, of different tiles, made to overlap: [t0, t0 + 10) and
+        [t0 + 5, t0 + 15)."""
+        n = self.b.manifest["tables"]["transit"]["rows"]
+        by_op = {}
+        for i in range(n):
+            if self.b.get("transit", "hop", i) == 2:
+                by_op.setdefault(self.b.get("transit", "op", i), []).append(i)
+        pair = next((v for v in by_op.values() if len(v) >= 2 and
+                     self.b.get("transit", "tile", v[0]) != self.b.get("transit", "tile", v[1])), None)
+        if pair is None:
+            self.skipTest("no op streams two tiles in this record")
+        i, j = pair[:2]
+        t0 = self.b.get("transit", "t0", i)
+        self.b.set("transit", "t1", i, t0 + 10)
+        self.b.set("transit", "t0", j, t0 + 5)
+        self.b.set("transit", "t1", j, t0 + 15)
+        return i, j
+
+    def test_tf7_an_ops_two_tiles_may_stream_at_once(self):
+        # kpu_s1's machine has two streamers: a call streams A and B together (M3d-2a), which version 6's one-chain
+        # rule refused.
+        self._two_streams_of_one_op()
+        code, report = run(self.b.dir)
+        self.assertEqual([v for v in report["violations"] if v["invariant"] == "TF7"], [])
+
+    def test_tf7_one_tiles_hops_never_overlap(self):
+        i, j = self._two_streams_of_one_op()
+        self.b.set("transit", "tile", j, self.b.get("transit", "tile", i))
+        code, report = run(self.b.dir)
+        self.assertEqual(code, 1, report)
+        self.assertTrue(any(v["invariant"] == "TF7" and "starts at" in v["message"] for v in report["violations"]), report)
+
     def test_tf12_module_is_the_node(self):
         st = self.l3_stations()
-        self.assertGreater(len(st), 1)
+        if len(st) < 2:
+            self.skipTest("a one-node record: no other node to aim at")
         node = st.index(self.b.get("residency", "station", 0))
         self.b.set("residency", "l3_tile", 0, (node + 1) % len(st))
         self.assertFails("TF12")
@@ -367,6 +401,8 @@ class TflowCheckV7SelfTest(unittest.TestCase):
     def test_tf6_a_move_into_a_node_its_tile_is_not_held_on(self):
         # A DMA arrival re-aimed at another node's L3, where its tile has no residency then.
         st = self.l3_stations()
+        if len(st) < 2:
+            self.skipTest("a one-node record: no other node to aim at")
         res = self.b.manifest["tables"]["residency"]["rows"]
         for i in range(self.b.manifest["tables"]["transit"]["rows"]):
             if self.b.get("transit", "hop", i) != 0:
@@ -389,7 +425,8 @@ class TflowCheckV7SelfTest(unittest.TestCase):
         # A residency moved to another node's L3, where nothing delivers its tile: a fill on its own node does not
         # count there (local review of M3b-2).
         st = self.l3_stations()
-        self.assertGreater(len(st), 1)
+        if len(st) < 2:
+            self.skipTest("a one-node record: no other node to aim at")
         res = self.b.manifest["tables"]["residency"]["rows"]
         for i in range(res):
             if self.b.get("residency", "flags", i) & 1 or self.b.get("residency", "t1", i) <= self.b.get("residency", "t0", i):

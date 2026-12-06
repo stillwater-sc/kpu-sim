@@ -108,8 +108,14 @@ def check(d, want_status):
     kind = m.get("kind") if isinstance(m.get("kind"), str) else None
     if isinstance(m.get("kind"), str) and kind not in ARTIFACTS:
         bad.append(f"kind {kind!r} is not one of {', '.join(ARTIFACTS)}")
+    res0 = m.get("result") if isinstance(m.get("result"), dict) else {}
+    # A mesh run whose L-CA did not run (a program the machine does not model yet; M3d-2a, decided 2026-12-05) states
+    # why, as a non-empty string, and has no machine records: its summary, and its L-T1 record when L-T1 timed it.
+    not_run = kind == "dmm" and "lca_not_run" in res0
+    if not_run and (not isinstance(res0["lca_not_run"], str) or not res0["lca_not_run"]):
+        bad.append(f"result's lca_not_run is {res0['lca_not_run']!r}, not the reason L-CA did not run")
     if m.get("status") in ("ok", "failed") and kind in ARTIFACTS:
-        want = ARTIFACTS[kind]
+        want = {"summary": "summary.txt"} if not_run else ARTIFACTS[kind]
         arts = m.get("artifacts", {})
         optional = OPTIONAL.get(kind, {})
         named = arts if isinstance(arts, dict) else {}
@@ -127,7 +133,7 @@ def check(d, want_status):
                 bad.append(f"{name} is named but is not there as a {'directory' if is_directory(key) else 'file'}")
             elif is_directory(key) and not (d / name / "manifest.json").is_file():
                 bad.append(f"{name} has no manifest.json")
-        if kind == "dmm":
+        if kind == "dmm" and not not_run:
             bad += check_xue_bin(d, m)
         if "heatmap" in want and (d / "heatmap.json").is_file():
             try:
@@ -141,7 +147,8 @@ def check(d, want_status):
         res = m.get("result")
         if not isinstance(res, dict) or not isinstance(res.get("finished"), bool):
             bad.append("a run that ran states its result")
-        elif m["status"] == "ok" and (not res["finished"] or res.get("data_errors") or res.get("law_errors")
+        elif m["status"] == "ok" and ((not res["finished"] and not not_run) or res.get("data_errors")
+                                      or res.get("law_errors") or res.get("replay_errors")
                                       or res.get("deadlock") or res.get("violation")):
             bad.append(f"status ok, but the result says {res}")
     if (d / "run.json.tmp").exists():
