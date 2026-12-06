@@ -44,9 +44,9 @@ takes them from `lb.dflow/` beside it. `docs/02-simulation/debugging-a-machine-r
   heatmap (diverging about zero; a value that is not finite is marked), with its min, max, mean
   and a readout of any element in tile and operand coordinates. "At this step" shows the value the
   latest recorded action left it with, and in which channel; "final" shows its value when the run
-  ended. Every operand's final values are always recorded; a tile's value at each action only when
-  `--dflow-values` selected it (`C[2,3],A[2,0]`, an operand name, or `all`), under
-  `--dflow-values-cap` (64 MiB). Before version 6 the elements are float32; from version 6 they
+  ended. Every operand's final values are always recorded. A run's `lb.dflow/` holds every tile's value
+  at each action. A version-6 record holds them for the tiles kpu-sim's retired `--dflow-values` selected,
+  under its byte cap (the checked-in records in `tests/fixtures/v6`). Before version 6 the elements are float32; from version 6 they
   are a byte payload decoded by each operand's element type (int8, int32, fp16, bf16, fp32,
   fp8_e4m3, fp8_e5m2). The page refuses a format or type it doesn't know rather than misread it.
 
@@ -62,8 +62,8 @@ takes them from `lb.dflow/` beside it. `docs/02-simulation/debugging-a-machine-r
     its expected value, and the readout shows both.
   - `tools/trace/dflow_rtl_sample.py` writes a hand-written RTL-level sample to try it on.
 
-- **The L-T1 overlay (step 5):** when L-T1 ran in the same `kpu-run` (`--level block-sequential`
-  or `all`), the record carries its run joined on the action index. The inspector lists the
+- **The L-T1 overlay (step 5):** a version-6 record of a run in which the retired flat path also ran L-T1 carries
+  that run joined on the action index (`tests/fixtures/v6`: `csp_linear_64_t16_relu.dflow`, `csp_streamed.dflow`). The inspector lists the
   current action's legs (process, lane, start and finish in L-T1 cycles), says when a Load's L3
   slot decided its start and what the wait cost, and shows the tile's proximity to L-B under L-T1
   (max |a - o|, max relative error, within bound or not). The axis can switch to L-T1 cycles: the
@@ -126,8 +126,8 @@ fails if any panel moves or changes size.
 
 **Honesty rules (plan §3.7):** the axis is the step, not time, because L-B has no time; L-T1
 timing is a later overlay (step 5). Every residency, address, occupancy and loop index is read from
-the record; the page computes none of them. A cut bundle (`kpu-run --dflow-limit`) shows its steps
-up to the cut, while the ribbon and the slot histories still cover the whole run. A run L-B
+the record; the page computes none of them. A cut bundle (the checked-in `csp_cut.dflow`, which the retired
+`--dflow-limit` wrote) shows its steps up to the cut, while the ribbon and the slot histories still cover the whole run. A run L-B
 refused shows the refusal. The page does not check invariants: that is `dflow_check.py`'s job.
 
 `test_viewer.py` packs bundles, and runs the page's data layer (`<script id="dflow-core">`, which
