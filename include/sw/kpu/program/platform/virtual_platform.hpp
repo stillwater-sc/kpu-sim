@@ -36,7 +36,14 @@
 // ============================================================================
 #pragma once
 
+#include <sw/kpu/cycle/system/machine_run.hpp>
+#include <sw/kpu/program/csp/distributed_behavioral.hpp>
+#include <sw/kpu/program/csp/distributed_check.hpp>
+#include <sw/kpu/program/csp/distributed_l0.hpp>
+#include <sw/kpu/program/csp/distributed_transactional.hpp>
+#include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/csp/lang/format.hpp>
+#include <sw/kpu/program/csp/translate_flat.hpp>
 #include <sw/kpu/program/driver/csp_run.hpp>
 #include <sw/kpu/program/driver/csp_step.hpp>
 #include <sw/kpu/program/driver/execution_level.hpp>
@@ -48,6 +55,8 @@
 #include <sw/kpu/program/platform/state_snapshot.hpp>
 #include <sw/kpu/program/serialize/l0_format.hpp>
 
+#include <atomic>
+#include <cstdint>
 #include <deque>
 #include <memory>
 #include <set>
@@ -150,6 +159,40 @@ struct CspPlatformRun {
     RunIdentity identity;
 };
 
+// A csp 2 program on the platform (the one-format migration's M4-2): a program bound to a mesh, or a flat program
+// translated onto a 1x1 one. Its handle is its own type, so a flat program's handle cannot run it.
+class MeshProgramHandle {
+public:
+    MeshProgramHandle() = default;
+    bool valid() const { return valid_; }
+    std::size_t index() const { return index_; }
+    bool operator==(const MeshProgramHandle& o) const {
+        return valid_ == o.valid_ && index_ == o.index_ && owner_ == o.owner_;
+    }
+
+private:
+    friend class VirtualPlatform;
+    MeshProgramHandle(std::size_t i, std::uint64_t owner) : index_(i), owner_(owner), valid_(true) {}
+    std::size_t index_ = 0;
+    std::uint64_t owner_ = 0;   // the platform that loaded it: another platform refuses it (local review of M4-2)
+    bool valid_ = false;
+};
+
+// What a level did with a csp 2 program, as kpu-run reports it:
+//   L-B (Behavioral)          its values: every operand as the program leaves it, the oracle;
+//   L-T1 (BlockSequential)    its makespan in cycles, at the tile-move costs (no values yet, #795);
+//   L-CA (CycleAccurate)      the mesh machine: its time, and the tiles it left unlike L-B's (none: it agreed), or
+//                             why it did not run (a program it does not model yet, #794).
+struct MeshPlatformRun {
+    RunIdentity identity;
+    std::optional<TileProgram> values;          // L-B's
+    std::uint64_t makespan = 0;                 // L-T1: its cycles; L-CA: KPU cycles
+    std::optional<std::string> not_run;         // L-CA: why it did not run
+    std::vector<std::string> mismatches;        // L-CA: tiles unlike L-B's
+    std::string failure;                        // L-CA: a refusal by its checks, a deadlock
+    bool ok() const { return !not_run && mismatches.empty() && failure.empty(); }
+};
+
 struct PlatformRunResult {
     RunOutcome outcome{};
     RunIdentity identity{};
@@ -244,6 +287,93 @@ public:
                                        driver::CspObserver* observer = nullptr) const {
         const CspEntry& e = csp_.at(checked(h));
         return driver::csp_reference(e.ast, e.inputs, trace_limit, observer);
+    }
+
+    // ---- csp 2 programs (the one-format migration's M4-2) -----------------------------------------
+    // A csp 2 program and its inputs (csp::distributed_inputs makes synthesized ones). A run is a pure function of
+    // (program, inputs, deployment, level), as a flat program's is. The program's identity is its canonical text.
+    MeshProgramHandle load_mesh(csp::DistributedProgram p, TileProgram inputs) {
+        require_single_device();
+        if (std::string bad = csp::validate_structure(p); !bad.empty())
+            throw std::invalid_argument("platform: csp 2 " + p.name + ": " + bad);
+        // And against the deployment (D0-D4: its mesh, its slots, its channels), so no level runs a program on a
+        // machine it does not fit (local review of M4-2).
+        if (const auto v = csp::check_distributed(p, spec_.device(0)); !v.empty())
+            throw std::invalid_argument("platform: csp 2 " + p.name + " does not fit the deployment: " + v.front().rule + " " +
+                                        v.front().message);
+        MeshEntry e;
+        e.text = csp::lang::print_distributed(p);
+        e.digest = digest_of(e.text);
+        serialize::WriteOptions values;
+        values.include_values = true;
+        e.inputs_digest = digest_of(serialize::to_string(inputs, values));
+        e.program = std::move(p);
+        e.inputs = std::move(inputs);
+        mesh_.push_back(std::move(e));
+        return MeshProgramHandle(mesh_.size() - 1, id_);
+    }
+    // A flat program, translated onto a 1x1 mesh (csp::translate_flat), with its own operands' inputs; the operands
+    // the translation adds (a pivot) are synthesized.
+    MeshProgramHandle load_mesh(const csp::lang::Program& flat, TileProgram inputs) {
+        csp::DistributedProgram p = csp::translate_flat(flat);
+        const TileProgram declared = csp::distributed_inputs(p, 1);
+        for (const auto& name : declared.operand_order())
+            if (!inputs.has_operand(name)) inputs.add_operand(declared.operand(name));
+        return load_mesh(std::move(p), std::move(inputs));
+    }
+
+    std::size_t mesh_program_count() const { return mesh_.size(); }
+    const csp::DistributedProgram& mesh_program(MeshProgramHandle h) const { return mesh_.at(checked(h)).program; }
+    const TileProgram& mesh_inputs(MeshProgramHandle h) const { return mesh_.at(checked(h)).inputs; }
+    const std::string& mesh_text(MeshProgramHandle h) const { return mesh_.at(checked(h)).text; }
+
+    // L-B's run, its L0 trace and the trace's replay (csp::check_l0): the oracle and its check.
+    csp::L0Check mesh_reference(MeshProgramHandle h) const {
+        const MeshEntry& e = mesh_.at(checked(h));
+        return csp::check_l0(e.program, e.inputs);
+    }
+
+    MeshPlatformRun run_mesh(MeshProgramHandle h, ExecutionLevel level) const {
+        require_single_device();
+        const MeshEntry& e = mesh_.at(checked(h));
+        MeshPlatformRun r;
+        r.identity.program_digest = e.digest;
+        r.identity.snapshot_digest = e.inputs_digest;
+        r.identity.deployment_digest = deployment_digest_;
+        r.identity.placement = "mesh";
+        r.identity.level = level;
+        switch (level) {
+            case ExecutionLevel::Behavioral: {
+                csp::DistributedBehavioral lb;
+                lb.run(e.program, e.inputs);
+                r.values = lb.result();
+                return r;
+            }
+            case ExecutionLevel::BlockSequential: {
+                csp::DistributedBehavioral lb;
+                lb.run(e.program, e.inputs);
+                csp::DistributedTransactional lt(spec_.device_view(0));
+                r.makespan = lt.run(e.program, e.inputs, lb.executed()).makespan;
+                return r;
+            }
+            case ExecutionLevel::CycleAccurate: {
+                try {
+                    cycle::MachineRunOptions o;
+                    o.states = false;
+                    const cycle::MachineRun mr = cycle::run_machine(e.program, spec_, 0, e.inputs, o);
+                    r.makespan = mr.run.kpu_cycles;
+                    r.mismatches = mr.run.mismatches;
+                    r.failure = mr.run.failure;
+                } catch (const cycle::DistributedUnsupported& x) {
+                    r.not_run = x.what();
+                }
+                return r;
+            }
+            case ExecutionLevel::ResourceTransactional:
+                break;
+        }
+        throw std::invalid_argument(std::string("platform: running a csp 2 program at ") + driver::to_string(level) +
+                                    " is not implemented: L-T2 does not exist yet (#283)");
     }
 
     // Stepping a CSP program (kpu-run-csp-programs step 4c): one action per step at L-B,
@@ -480,6 +610,14 @@ private:
         return h.index();
     }
 
+    std::size_t checked(MeshProgramHandle h) const {
+        if (!h.valid()) throw std::invalid_argument("platform: an unset MeshProgramHandle names no program");
+        if (h.owner_ != id_) throw std::invalid_argument("platform: the MeshProgramHandle is another platform's");
+        if (h.index() >= mesh_.size())
+            throw std::invalid_argument("platform: MeshProgramHandle " + std::to_string(h.index()) + " is not loaded");
+        return h.index();
+    }
+
     std::size_t checked(ProgramHandle h) const {
         if (!h.valid())
             throw std::invalid_argument("platform: an unset ProgramHandle names no program");
@@ -508,6 +646,32 @@ private:
         std::string text, digest, inputs_digest;
     };
     std::deque<CspEntry> csp_;
+
+    struct MeshEntry {
+        csp::DistributedProgram program;
+        TileProgram inputs;
+        std::string text, digest, inputs_digest;
+    };
+    std::deque<MeshEntry> mesh_;
+    // This platform's identity, which its mesh handles carry (local review of M4-2: an index alone ran another
+    // platform's program). A copy is another platform, with an identity of its own: the original's handles do not
+    // run on it, since the two may load different programs at one index. An assignment replaces the destination's
+    // programs, so it takes a fresh identity too: the handles it gave out before no longer run (#804's review).
+    struct PlatformId {
+        std::uint64_t v = next();
+        PlatformId() = default;
+        PlatformId(const PlatformId&) : v(next()) {}
+        PlatformId& operator=(const PlatformId&) {
+            v = next();
+            return *this;
+        }
+        operator std::uint64_t() const { return v; }
+        static std::uint64_t next() {
+            static std::atomic<std::uint64_t> n{0};
+            return ++n;
+        }
+    };
+    PlatformId id_;
 };
 
 } // namespace sw::kpu::program::platform

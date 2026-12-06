@@ -93,8 +93,8 @@ give.
      ┌────────────┼──────────────────┬──────────────────────┐
      ▼            ▼                  ▼                      ▼
     L-B          L-T1               L-T2                   L-CA
-  functional    1x1 only until      (not built)           every cycle of every
-                extended (A4)                             resource (DmmMachine)
+  functional    tile moves, any     (not built)           every cycle of every
+                mesh (makespan)                           resource (DmmMachine)
      └────────────┴─────────┬────────┴──────────────────────┘
                             ▼
               ONE RECORD  (.dflow v8 = v6 ∪ v7)  →  one debugger panel
@@ -416,8 +416,8 @@ gives the flat action sequence the levels execute. The printer and the reader ro
   today), and evaluates every fabric operator and epilogue functionally, in the operands' number systems
   (the shared L0 kernels). It computes the values every other level answers to, and it writes the record
   with them. One L-B replaces today's two.
-- **L-T1** runs the one format on a 1x1 mesh only, until it is extended (A4), and refuses a larger mesh by
-  name.
+- **L-T1** times the one format on any mesh (M3b: per-node streamers, a tile-sized hop between nodes), and reports a
+  makespan; it computes no values yet (#795). The 1x1 limit A4 first set was lifted.
 - **L-CA** models every cycle of every resource: `DmmMachine` runs the one format on any mesh, the 1x1 node
   included. The flat path (`CspDriver` on `ConcurrentTimingExecutor`) retires, as
   `retire-concurrent-timing-executor.md` already decided.
@@ -499,7 +499,7 @@ every model lowers to. The format track does not depend on the model chosen.
        engines), as the migration needs it.
 5. **L-B on the one format**, merging the CSP interpreter and `DistributedBehavioral`.
 6. **L-CA on the one format** through `DmmMachine` on every mesh, 1x1 included; the flat path retires.
-   **L-T1** reads the one format on 1x1 and refuses larger meshes.
+   **L-T1** times the one format on any mesh (as built in M3b; A4's 1x1 limit was lifted).
 7. **`.dflow` v8**, its checker, and the debugger's one panel.
 
 **Then:**
@@ -755,8 +755,13 @@ No view goes dark between PRs:
      schema and the golden `.kpuld` files stay. The tile-command lowering is deleted (D4, #397); its reference
      executor, `tools/trace/tile_cmds_run.py`, stays for #397. FlatBuffers, which built only the loadable, leaves the
      build.
-   - **M4-2: the virtual platform's CSP path** (`load_csp`, `run_csp`, `csp_reference`) runs a program as `csp 2`, as
-     `kpu-run` does: the corpus test, `examples/program` and its other users move with it.
+   - **M4-2 (done): the virtual platform runs `csp 2`.** `load_mesh` takes a `csp 2` program, or a flat one it
+     translates. `run_mesh` runs it at L-B (its values), L-T1 (its makespan) or the mesh machine (its agreement
+     with L-B, or why it did not run). `mesh_reference` is the oracle: L-B, its trace, and the replay. The corpus
+     test, `examples/program` and the platform tests use it, and the corpus programs reproduce their recorded
+     results through it. The flat API (`load_csp`, `run_csp`, `csp_reference`) stays for the tests of the flat
+     machinery until M5 moves or deletes them, and M6 deletes it. `examples/program`'s `--placement` (the walker's
+     slots, executed) went with the walker: in `csp 2`, a program's slots are its own.
 6. **M5, the remaining tests,** rewritten on `csp 2` or deleted where they test only the old machinery.
 7. **M6, the deletion:** the old IR, parser, walker, placer, L-B, L-T1, CTE's CSP driver, the flat cycle-core
    paths, and the v6 writer.
@@ -775,7 +780,7 @@ No view goes dark between PRs:
    files that use `retain` and `inherit` (`matmul_relu_retain_32_t16.csp`, `bias_inherit_32_t16.csp`) wait
    for decision D2 below.
 3. **M3, the levels on `csp 2`** (#760, #761):
-   - `kpu-run`'s one path reads `csp 2`, at L-B (`DistributedBehavioral`), L-T1 (1x1) and L-CA
+   - `kpu-run`'s one path reads `csp 2`, at L-B (`DistributedBehavioral`), L-T1 (any mesh) and L-CA
      (`DmmMachine`);
    - the old `--level` path, the flat cycle-core paths and CTE's driver are no longer reached.
 4. **M4, the library users:** the loadable, the device, the virtual platform and the orchestrator, the
@@ -846,7 +851,7 @@ two review rounds a PR). M1 and M2 can start once D5 is decided; M3 to M6 depend
 - **L-CA:** every program runs on `DmmMachine` with every tile checked against L-B; a 1x1 run's timing is
   compared with today's flat L-CA, and every difference is explained (they are different simulators of the
   same node).
-- **L-T1:** 1x1 programs run as today; a larger mesh is refused by name.
+- **L-T1:** any mesh, timed at the tile-move costs (M3b lifted A4's 1x1 limit).
 - **The record:** v8 bundles pass the merged checker; a v6 bundle still reads (Q3).
 - **The compiler:** for P1 on 1x1, 2x2, 4x4 and 8x8, the compiled program equals the generator's, action for
   action, and every level gives the same values; a binding past S or L2 is refused with the constraint

@@ -10,6 +10,7 @@
 // ============================================================================
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <sw/kpu/program/csp/gen/generate.hpp>
 #include <sw/kpu/program/csp/lang/parse.hpp>
@@ -20,6 +21,8 @@
 #include "trace_fixtures.hpp"
 
 #include <cstring>
+#include <fstream>
+#include <sstream>
 #include <set>
 #include <string>
 #include <vector>
@@ -745,4 +748,92 @@ TEST_CASE("a sweep list reports the cause it actually found", "[program][driver]
     CHECK(why("-2").find("non-negative") != std::string::npos);
     CHECK(why("32,64") == "<accepted>");
     CHECK(parse_ints("32,64") == std::vector<std::uint32_t>{32, 64});
+}
+
+// ---- csp 2 programs on the platform (the one-format migration's M4-2) ------------------------------------------
+namespace {
+std::string read_text(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    REQUIRE(in.good());
+    std::ostringstream s;
+    s << in.rdbuf();
+    return s.str();
+}
+}  // namespace
+
+TEST_CASE("Platform: a csp 2 program loads, and every level runs it against L-B", "[program][platform][mesh][m4]") {
+    VirtualPlatform vp(read_spec_file("tests/program/deploy/kpu_dmm_2x2.json"));
+    const csp::DistributedProgram p =
+        csp::lang::parse_distributed(read_text("tests/program/csp/distributed/gemm_one_tile_node1.dcsp"));
+    const MeshProgramHandle h = vp.load_mesh(p, csp::distributed_inputs(p, 1));
+    CHECK(vp.mesh_program_count() == 1);
+    CHECK(vp.mesh_text(h) == csp::lang::print_distributed(p));
+    const csp::L0Check oracle = vp.mesh_reference(h);
+    INFO(oracle.bad);
+    REQUIRE(oracle.bad.empty());
+    const MeshPlatformRun lb = vp.run_mesh(h, ExecutionLevel::Behavioral);
+    REQUIRE(lb.values.has_value());
+    CHECK(check_operands(*lb.values, *oracle.lb_result).pass);
+    CHECK(vp.run_mesh(h, ExecutionLevel::BlockSequential).makespan > 0);
+    const MeshPlatformRun lca = vp.run_mesh(h, ExecutionLevel::CycleAccurate);
+    INFO(lca.failure);
+    CHECK(lca.ok());
+    CHECK(lca.identity.placement == "mesh");
+    // A fresh platform on the same deck gives the same program the same identity.
+    VirtualPlatform vp2(read_spec_file("tests/program/deploy/kpu_dmm_2x2.json"));
+    const MeshProgramHandle h2 = vp2.load_mesh(p, csp::distributed_inputs(p, 1));
+    CHECK(vp2.run_mesh(h2, ExecutionLevel::CycleAccurate).identity == lca.identity);
+}
+
+TEST_CASE("Platform: a csp 2 handle is checked, and what the platform cannot run is refused by name",
+          "[program][platform][mesh][m4]") {
+    VirtualPlatform vp(read_spec_file("tests/program/deploy/kpu_dmm_2x2.json"));
+    CHECK_THROWS_WITH(vp.run_mesh(MeshProgramHandle{}, ExecutionLevel::Behavioral),
+                      Catch::Matchers::ContainsSubstring("unset MeshProgramHandle"));
+    csp::DistributedProgram p =
+        csp::lang::parse_distributed(read_text("tests/program/csp/distributed/gemm_one_tile_node1.dcsp"));
+    const MeshProgramHandle h = vp.load_mesh(p, csp::distributed_inputs(p, 1));
+    VirtualPlatform other(read_spec_file("tests/program/deploy/kpu_dmm_2x2.json"));
+    CHECK_THROWS_WITH(other.mesh_text(h), Catch::Matchers::ContainsSubstring("another platform's"));
+    CHECK_THROWS_WITH(vp.run_mesh(h, ExecutionLevel::ResourceTransactional), Catch::Matchers::ContainsSubstring("#283"));
+    // A program whose structure does not hold is refused at load.
+    p.actions.front().channel = 999;
+    CHECK_THROWS_AS(vp.load_mesh(p, csp::distributed_inputs(p, 1)), std::invalid_argument);
+}
+
+TEST_CASE("Platform: a csp 2 handle runs only on its platform, and a program must fit the deployment",
+          "[program][platform][mesh][m4]") {
+    // The local review of M4-2: two platforms each with a program both hand out index 0, and one's handle ran the
+    // other's program; and a 2x2 program ran at L-B and L-T1 against a 1x1 deck.
+    const csp::DistributedProgram p =
+        csp::lang::parse_distributed(read_text("tests/program/csp/distributed/gemm_one_tile_node1.dcsp"));
+    VirtualPlatform a(read_spec_file("tests/program/deploy/kpu_dmm_2x2.json"));
+    VirtualPlatform b(read_spec_file("tests/program/deploy/kpu_dmm_2x2.json"));
+    const MeshProgramHandle ha = a.load_mesh(p, csp::distributed_inputs(p, 1));
+    const MeshProgramHandle hb = b.load_mesh(p, csp::distributed_inputs(p, 2));
+    CHECK(ha.index() == hb.index());
+    CHECK_THROWS_WITH(b.run_mesh(ha, ExecutionLevel::Behavioral), Catch::Matchers::ContainsSubstring("another platform's"));
+    CHECK_NOTHROW(a.run_mesh(ha, ExecutionLevel::Behavioral));
+    VirtualPlatform one(read_spec_file("tests/program/deploy/kpu_dmm_1x1.json"));
+    CHECK_THROWS_WITH(one.load_mesh(p, csp::distributed_inputs(p, 1)),
+                      Catch::Matchers::ContainsSubstring("does not fit the deployment: D0"));
+    CHECK(one.mesh_program_count() == 0);
+}
+
+TEST_CASE("Platform: a copied platform is another platform: the original's handles do not run on it",
+          "[program][platform][mesh][m4]") {
+    // The local review of M4-2: a copy kept the original's identity, so after each loaded a different program at one
+    // index, a handle of one ran the other's program.
+    const csp::DistributedProgram p =
+        csp::lang::parse_distributed(read_text("tests/program/csp/distributed/gemm_one_tile_node1.dcsp"));
+    VirtualPlatform a(read_spec_file("tests/program/deploy/kpu_dmm_2x2.json"));
+    VirtualPlatform b = a;
+    const MeshProgramHandle ha = a.load_mesh(p, csp::distributed_inputs(p, 1));
+    (void)b.load_mesh(p, csp::distributed_inputs(p, 2));
+    CHECK_THROWS_WITH(b.run_mesh(ha, ExecutionLevel::Behavioral), Catch::Matchers::ContainsSubstring("another platform's"));
+    VirtualPlatform c(read_spec_file("tests/program/deploy/kpu_dmm_2x2.json"));
+    const MeshProgramHandle hc = c.load_mesh(p, csp::distributed_inputs(p, 3));   // c's own, before the assignment
+    c = a;   // assigned: a's programs replace c's, under a fresh identity (#804's review)
+    CHECK_THROWS_WITH(c.run_mesh(ha, ExecutionLevel::Behavioral), Catch::Matchers::ContainsSubstring("another platform's"));
+    CHECK_THROWS_WITH(c.run_mesh(hc, ExecutionLevel::Behavioral), Catch::Matchers::ContainsSubstring("another platform's"));
 }

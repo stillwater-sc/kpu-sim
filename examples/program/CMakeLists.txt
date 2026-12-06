@@ -10,11 +10,13 @@ set_target_properties(program_run_levels PROPERTIES FOLDER "Examples/Program")
 
 # KPU_BUILD_TESTS, not BUILD_TESTING (empty in this project). Each fails on a value mismatch.
 if(KPU_BUILD_TESTS)
-    # A corpus matmul at L-B, L-T1 and L-CA.
+    # A corpus matmul as csp 2: L-B and its trace's replay, L-T1, and L-CA not run (fp32, #794).
     add_test(NAME example_program_run_levels COMMAND program_run_levels)
-    # A program that stages A's row panel in L2: the walker's L3 and L2 slots, executed.
-    add_test(NAME example_program_placement COMMAND program_run_levels
-        --program ${CMAKE_CURRENT_SOURCE_DIR}/matmul_48_stage_a.csp --placement)
-    set_tests_properties(example_program_run_levels example_program_placement PROPERTIES
+    # An int8 matmul at every level: the mesh machine runs it, every tile it leaves is L-B's.
+    add_test(NAME example_program_int8 COMMAND program_run_levels
+        --program ${CMAKE_SOURCE_DIR}/tests/program/tilecmd/matmul_int8_8_t4.csp)
+    set_tests_properties(example_program_int8 PROPERTIES
+        PASS_REGULAR_EXPRESSION "every tile it left is L-B's.*every level that checks values agrees with L-B")
+    set_tests_properties(example_program_run_levels example_program_int8 PROPERTIES
         LABELS "program;example" TIMEOUT 120)
 endif()
