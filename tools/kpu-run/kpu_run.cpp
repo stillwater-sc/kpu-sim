@@ -1911,7 +1911,15 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path,
     }
     // The inputs: a flat program's are synthesized from its own operands, as before it was translated, or an L0
     // file's; the operands the translation adds (a pivot) are csp 2's. A csp 2 program's are csp 2's.
-    TileProgram inputs = csp::distributed_inputs(p, 1);
+    // Synthesized: an operand's number system the numeric registry does not know throws here (CodeRabbit on #796: it
+    // left the runner and aborted).
+    TileProgram inputs;
+    try {
+        inputs = csp::distributed_inputs(p, 1);
+    } catch (const std::exception& e) {
+        std::cerr << "kpu-run: " << e.what() << "\n";
+        return 2;
+    }
     std::string inputs_note = "synthesized";
     if (flat) {
         try {

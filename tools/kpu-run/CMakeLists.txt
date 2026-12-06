@@ -1294,6 +1294,13 @@ if(KPU_BUILD_TESTS)
         set_tests_properties(kpu_run_csp_lu_run_dir PROPERTIES FIXTURES_SETUP csp_lu_run LABELS "program;driver;csp;dmm")
         set_tests_properties(kpu_run_csp_lu_run_dir_check PROPERTIES FIXTURES_REQUIRED csp_lu_run LABELS "program;driver;csp;dmm")
     endif()
+    add_test(NAME kpu_run_dcsp_unknown_number_system
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/unknown_type.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_dmm_1x1.json
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=.typo..is.not.a.registered.number.system
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     add_test(NAME kpu_run_csp_needs_a_mesh_deck
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>

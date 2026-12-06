@@ -206,9 +206,16 @@ Look for:
 - **"the operational laws hold".** Every component's and link's counters obey flow balance, U = XS and
   N = XR.
 
-Now run the corpus's fp32 matmul the same way
-(`--program tests/program/corpus/matmul_48x48x48_t16.csp`). The mesh machine computes int8 gemm so
-far, so the run says `L-CA not run:`, gives the reason (#794), and passes on L-B and the replay.
+Now run the corpus's fp32 matmul, into a run directory of its own:
+
+```bash
+build/tools/kpu-run/kpu-run --program tests/program/corpus/matmul_48x48x48_t16.csp \
+    --deploy tests/program/deploy/kpu_dmm_1x1_s1.json --run-dir runs/mm48_fp32
+```
+
+The mesh machine computes int8 gemm so far, so the run says `L-CA not run:`, gives the reason
+(#794), and passes on L-B and the replay. Its run directory holds its summary and L-T1's record
+alone.
 
 ### Step 2: check the records
 
@@ -253,7 +260,14 @@ Each viewer's `README.md` explains every panel.
 
 ### Step 4: compare two levels
 
+The level-to-level diff reads version-6 records, which the flat machine's levels write; `kpu-run`
+keeps that path for the options that ask for them until it retires (the one-format migration's
+M3d-2b):
+
 ```bash
+build/tools/kpu-run/kpu-run --program tests/program/corpus/matmul_48x48x48_t16.csp \
+    --deploy tests/program/deploy/kpu_s1.json --level all \
+    --dflow-lt1 lt1.dflow --dflow-lca lca.dflow
 python3 tools/trace/dflow_diff.py lt1.dflow lca.dflow
 ```
 

@@ -1,0 +1,6 @@
+// An operand in a number system the numeric registry does not know: kpu-run reports it (CodeRabbit on #796: input
+// synthesis threw outside every handler, and the runner aborted).
+csp 2
+program unknown_type machine mesh(1x1) {
+  tensor A[1,1] typo tile 1x1 in;
+}
