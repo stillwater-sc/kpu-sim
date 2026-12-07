@@ -1570,50 +1570,55 @@ TEST_CASE("run_distributed: a deck's L2 rows per slot and row bytes size the nod
                       ContainsSubstring("does not fit an L2 slot of 16 rows"));
 }
 
-TEST_CASE("run_distributed: a flat matmul, translated into csp 2 (D5), runs at L-CA on 1x1 as L-B computes it, staged or not",
-          "[cycle][dmm][run][translate]") {
+TEST_CASE("run_distributed: a matmul runs at L-CA on 1x1 as L-B computes it, every init, either order, staged or not",
+          "[cycle][dmm][run][gen]") {
+    // The native gemm generator's (M5-2a, M5-2b), as the flat generator's translated programs ran here before the flat
+    // format retired (the one-format migration's M5-3b): 48^3 in 16 x 16 tiles on one node, its 3 x 3 block in
+    // sub-blocks, a row or a column of them after another, or A's panel staged.
     for (const char* dtype : {"int8", "fp32"})
         for (const char* init : {"none", "bias", "bias-row", "accumulate"})
-            for (const char* orient : {"col", "row", "row+stage-a"}) {
-                CAPTURE(dtype, init, orient);
-                DeviceSpecification d = deck(std::string(dtype) == "int8" ? "kpu_dmm_1x1.json" : "kpu_dmm_1x1_fp32.json");
-                dist::gen::Options o;
-                o.algo = "matmul";
-                o.size = 48;
-                o.tile = 16;
-                o.l3 = 128;
-                o.dtype = dtype;
-                o.init = init;
-                o.orient = std::string(orient) == "col" ? "col" : "row";
-                o.stage_a = std::string(orient) == "row+stage-a";   // M1b: A's row panel staged in L2, one feed per tile
-                const std::string flat = dist::gen::generate(o);
-                const dist::DistributedProgram p = dist::translate_flat(dist::lang::parse(flat));
-                const DistributedRun r = run_distributed(p, d, sw::kpu::program::driver::csp_inputs(dist::lang::parse(flat)));
+            for (const char* order : {"col", "row", "row+stage-a"}) {
+                CAPTURE(dtype, init, order);
+                const bool int8 = std::string(dtype) == "int8";
+                DeviceSpecification d = deck("kpu_dmm_1x1_s1.json");   // its L3 holds a node's panels
+                d.cluster->compute_tile.fabric.mac = dtype;
+                sw::kpu::program::csp::gen::DistributedGemm g;
+                g.m = g.n = g.k = 48;
+                g.tile = 16;
+                g.ab_type = dtype;
+                g.c_type = int8 ? "int32" : "fp32";
+                g.init = init;
+                g.order = std::string(order) == "col" ? "col" : "row";
+                g.stage_a = std::string(order) == "row+stage-a";
+                // int8 sub-blocks of 1 x 3, their chains interleaved k by k in L2; fp32's one chain at a time (1 x 1), as
+                // the machine keeps an fp32 reduction in the array's open chain, each product fused, as L-B computes it.
+                g.sub_rows = 1;
+                g.sub_cols = int8 ? 3 : 1;
+                const dist::DistributedProgram p = sw::kpu::program::csp::gen::generate_distributed_gemm(g, d);
+                const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 5));
                 INFO(report(r));
                 CHECK(r.ok);
                 CHECK(r.mismatches.empty());
             }
 }
 
-TEST_CASE("run_distributed: the hand-written flat matmuls, translated (M2), run at L-CA on 1x1 as L-B computes them",
-          "[cycle][dmm][run][translate]") {
-    // Not here, though each agrees at L-B (test_csp2_migration's M2): streamed_lowest.csp, whose 32x32 tiles do not
-    // fit the 1x1 deck's L2 slot (16 rows); the linear corpus program, whose bias add the cycle Combiner does not
-    // apply yet (#761); and the LU corpus program, whose laswp and trsms wait on LU's steps 6-7 (v0.12.0).
-    for (const char* f : {"examples/program/matmul_48_stage_a.csp", "tests/program/corpus/matmul_32x32x32_t16.csp",
-                          "tests/program/corpus/matmul_48x48x48_t16.csp", "tests/program/csp/matmul_6x4x8_t2x2x4.csp",
-                          "tests/program/csp/matmul_7x5x6_t3x2x4.csp", "tests/program/csp/matmul_int8_16_t4_bias_row.csp",
-                          "tests/program/tilecmd/matmul_int8_4.csp", "tests/program/tilecmd/matmul_int8_8_t4.csp",
-                          "tests/program/tilecmd/matmul_int8_nested_acc.csp"}) {
+TEST_CASE("run_distributed: the checked-in csp 2 matmuls run at L-CA on 1x1 as L-B computes them", "[cycle][dmm][run][csp2]") {
+    // tests/program/csp2, translated once from the flat originals (M5-3a). Not here, though each agrees at L-B
+    // (test_csp2_files): streamed_lowest.csp, whose 32x32 tiles do not fit the 1x1 deck's L2 slot (16 rows); the
+    // linear corpus program, whose bias add the cycle Combiner does not apply yet (#794); and the LU programs, whose
+    // laswp and trsms wait on LU's steps 6-7 (v0.12.0).
+    for (const char* f : {"matmul_48_stage_a.csp", "matmul_32x32x32_t16.csp", "matmul_48x48x48_t16.csp",
+                          "matmul_6x4x8_t2x2x4.csp", "matmul_7x5x6_t3x2x4.csp", "matmul_int8_16_t4_bias_row.csp",
+                          "matmul_int8_4.csp", "matmul_int8_8_t4.csp", "matmul_int8_nested_acc.csp"}) {
         CAPTURE(f);
-        std::ifstream in(std::string(KPU_SOURCE_DIR) + "/" + f);
+        std::ifstream in(std::string(KPU_SOURCE_DIR) + "/tests/program/csp2/" + f);
         REQUIRE(in.good());
         std::stringstream ss;
         ss << in.rdbuf();
-        const auto ast = dist::lang::parse(ss.str());
+        const dist::DistributedProgram p = dist::lang::parse_distributed(ss.str());
         const bool int8 = ss.str().find(" int8 ") != std::string::npos;
         const DeviceSpecification d = deck(int8 ? "kpu_dmm_1x1.json" : "kpu_dmm_1x1_fp32.json");
-        const DistributedRun r = run_distributed(dist::translate_flat(ast), d, sw::kpu::program::driver::csp_inputs(ast));
+        const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 5));
         INFO(report(r));
         CHECK(r.ok);
         CHECK(r.mismatches.empty());

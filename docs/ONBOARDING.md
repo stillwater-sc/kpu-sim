@@ -185,7 +185,7 @@ are `default`, `unit`, `integration` and `performance`.
 ### Step 1: run one program at every level
 
 ```bash
-build/tools/kpu-run/kpu-run --program tests/program/tilecmd/matmul_int8_8_t4.csp \
+build/tools/kpu-run/kpu-run --program tests/program/csp2/matmul_int8_8_t4.csp \
     --deploy tests/program/deploy/kpu_dmm_1x1_s1.json --run-dir runs/mm8
 ```
 
@@ -194,9 +194,9 @@ Look for:
   `release` (the program's own data movement), `acc ... in fabric` and `call gemm`. Open
   `kpu_dmm_1x1_s1.json`: `kpu_s1`'s machine as a 1x1 mesh, with its L3 and compute tiles, DMA
   engines, block movers, streamers and DRAM.
-- **"translated onto csp 2".** `kpu-run` runs a CSP program translated into `csp 2`, the one program
-  format: processes, channels and slots (`docs/plans/parametric-domain-flow-program.md`). Every level
-  then executes that one program.
+- **"csp 2".** The program is `csp 2`, the one program format: processes, channels and slots
+  (`docs/plans/parametric-domain-flow-program.md`). Every level executes that one program. The programs in
+  `tests/program/csp2/` were translated once from the retired flat format (`csp 1.x`), which `kpu-run` refuses.
 - **One line per level.** L-CA is the mesh machine, cycle by cycle: its time in ns and KPU cycles.
   L-T1 moves whole tiles and reports a makespan, uncalibrated. L-B computes the values and reports
   no time.
@@ -209,7 +209,7 @@ Look for:
 Now run the corpus's fp32 matmul, into a run directory of its own:
 
 ```bash
-build/tools/kpu-run/kpu-run --program tests/program/corpus/matmul_48x48x48_t16.csp \
+build/tools/kpu-run/kpu-run --program tests/program/csp2/matmul_48x48x48_t16.csp \
     --deploy tests/program/deploy/kpu_dmm_1x1_s1.json --run-dir runs/mm48_fp32
 ```
 

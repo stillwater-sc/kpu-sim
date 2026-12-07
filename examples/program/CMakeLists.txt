@@ -14,7 +14,7 @@ if(KPU_BUILD_TESTS)
     add_test(NAME example_program_run_levels COMMAND program_run_levels)
     # An int8 matmul at every level: the mesh machine runs it, every tile it leaves is L-B's.
     add_test(NAME example_program_int8 COMMAND program_run_levels
-        --program ${CMAKE_SOURCE_DIR}/tests/program/tilecmd/matmul_int8_8_t4.csp)
+        --program ${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8_t4.csp)
     set_tests_properties(example_program_int8 PROPERTIES
         PASS_REGULAR_EXPRESSION "every tile it left is L-B's.*every level that checks values agrees with L-B")
     set_tests_properties(example_program_run_levels example_program_int8 PROPERTIES

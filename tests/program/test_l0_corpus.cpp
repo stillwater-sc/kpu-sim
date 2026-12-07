@@ -82,6 +82,26 @@ const std::vector<Case>& cases() {
 
 // The trace kpu-sim produces TODAY from a case's program, on the inputs kpu-run synthesizes:
 // what `kpu-run --emit-l0` would write now.
+// The recorded inputs' values, into the operands the program declares. A recorded operand must be shaped as the
+// program declares it, since its values are indexed by the program's shape (CodeRabbit on #816: a program that
+// changed a shape would read past the recorded values). Empty, or why not.
+std::string take_recorded(TileProgram& in, const TileProgram& recorded) {
+    const auto shape = [](const TensorOperand& o) {
+        return std::to_string(o.rows) + "x" + std::to_string(o.cols) + " in " + std::to_string(o.tile_rows) + "x" +
+               std::to_string(o.tile_cols) + " tiles, " + std::to_string(o.values.size()) + " values";
+    };
+    for (const auto& name : recorded.operand_order()) {
+        if (!in.has_operand(name)) continue;
+        TensorOperand& to = in.operand(name);
+        const TensorOperand& from = recorded.operand(name);
+        if (shape(to) != shape(from))
+            return "its operand " + name + " is recorded " + shape(from) + ", and the program declares it " + shape(to);
+    }
+    for (const auto& name : recorded.operand_order())
+        if (in.has_operand(name)) in.operand(name).values = recorded.operand(name).values;
+    return "";
+}
+
 // The program is the case's csp 2 form (tests/program/csp2, translated once from the flat original: the one-format
 // migration's M5-3a), and its inputs are the ones the case's file records, so a regenerated corpus keeps its inputs
 // and its recorded answers. A case with no recorded inputs (the kernel) runs on csp 2's synthesized ones.
@@ -90,8 +110,8 @@ TileProgram trace_of(const char* program, const char* input = nullptr) {
     TileProgram in = csp::distributed_inputs(p);
     if (input) {
         const TileProgram recorded = from_string(read_file(std::string(kCorpus) + input));
-        for (const auto& name : recorded.operand_order())
-            if (in.has_operand(name)) in.operand(name).values = recorded.operand(name).values;
+        const std::string why = take_recorded(in, recorded);
+        if (!why.empty()) FAIL(std::string(input) + " for " + program + ": " + why);
     }
     const csp::L0Check c = csp::check_l0(p, in);
     INFO(c.bad << c.no_trace);
@@ -330,4 +350,19 @@ TEST_CASE("the corpus's kernel case carries no values, and runs once they are sy
     bool produced = false;
     for (float v : filled.operand("C").values) produced = produced || (v != 0.0f);
     CHECK(produced);
+}
+
+TEST_CASE("a recorded input shaped unlike the program's operand is refused, naming both", "[program][serialize][corpus]") {
+    TileProgram in("p"), recorded("r");
+    in.add_operand(TensorOperand("A", 32, 32, 16, 16));
+    recorded.add_operand(TensorOperand("A", 16, 16, 16, 16));
+    const std::string why = take_recorded(in, recorded);
+    CHECK(why.find("its operand A is recorded 16x16 in 16x16 tiles, 256 values") != std::string::npos);
+    CHECK(why.find("declares it 32x32 in 16x16 tiles, 1024 values") != std::string::npos);
+    CHECK(in.operand("A").values.size() == 32 * 32);   // untouched
+    // The same shape is taken.
+    recorded.operand("A") = TensorOperand("A", 32, 32, 16, 16);
+    recorded.operand("A").values[5] = 3.0f;
+    CHECK(take_recorded(in, recorded).empty());
+    CHECK(in.operand("A").values[5] == 3.0f);
 }

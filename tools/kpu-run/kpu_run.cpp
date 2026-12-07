@@ -13,8 +13,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 // ============================================================================
-#include <sw/kpu/program/driver/csp_run.hpp>
-#include <sw/kpu/program/driver/csp_timeline.hpp>
 #include <sw/kpu/program/driver/execution_level.hpp>
 #include <sw/kpu/program/driver/program_spec.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
@@ -22,24 +20,13 @@
 #include <sw/kpu/program/platform/virtual_platform.hpp>
 #include <sw/kpu/program/driver/step_cursor.hpp>
 #include <sw/kpu/program/serialize/l0_format.hpp>
-#include <sw/kpu/program/record/domain_flow_record.hpp>
 #include <sw/kpu/program/record/tile_flow_record.hpp>
-#include <sw/kpu/program/record/timed_record.hpp>
-#include <sw/kpu/program/csp/bubbles.hpp>
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
 #include <sw/kpu/program/csp/distributed_l0.hpp>
 #include <sw/kpu/program/csp/distributed_transactional.hpp>
-#include <sw/kpu/program/csp/translate_flat.hpp>
 #include <sw/kpu/program/tile_program_reference.hpp>
-#include <sw/kpu/program/csp/lang/compile.hpp>
-#include <sw/kpu/program/csp/lang/context.hpp>
-#include <sw/kpu/cycle/compute/compute_subsystem.hpp>
-#include <sw/kpu/cycle/compute/csp_compute_program.hpp>
-#include <sw/kpu/cycle/memory/csp_l3_program.hpp>
-#include <sw/kpu/cycle/system/kpu_system.hpp>
 #include <sw/kpu/cycle/system/machine_run.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
-#include <sw/kpu/cycle/memory/memory_subsystem.hpp>
 #include <sw/kpu/cycle/record/mflow_recorder.hpp>
 #include <sw/kpu/cycle/trace.hpp>
 #include <sw/kpu/program/record/memory_flow_record.hpp>
@@ -75,15 +62,16 @@ void usage() {
 R"(kpu-run — the simulator: execute a program at one or more levels and compare them.
 kpu-run runs a program; it does not write one. kpu-csp-gen writes CSP programs.
 
-  --program <file.csp>      execute a CSP PROGRAM (docs/plans/kpu-run-csp-programs.md). It runs
-                            TRANSLATED ONTO csp 2, on a 1x1 mesh (the one-format migration, M3d),
-                            as a csp 2 program runs (below): L-B, L-T1 and the mesh machine (L-CA),
+  --program <file.csp>      execute a CSP PROGRAM in csp 2, the one program format (write one
+                            with kpu-csp-gen --distributed; tests/program/csp2 holds the programs
+                            the one-format migration carried): L-B, L-T1 and the mesh machine (L-CA),
                             on a dmm_mesh --deploy, such as tests/program/deploy/kpu_dmm_1x1_s1.json
-                            (kpu_s1's machine), with --run-dir and --bin-ps. A program the mesh
-                            machine does not model yet (an fp32 gemm, #794) runs at L-B and L-T1,
-                            checked by its L0 trace's replay, and says why L-CA did not run. The
-                            flat machine's own options retired with its path (M3d-2b-2); each is
-                            refused with where its job went
+                            (kpu_s1's machine), with --run-dir and --bin-ps (below). A program the
+                            mesh machine does not model yet (an fp32 gemm, #794) runs at L-B and
+                            L-T1, checked by its L0 trace's replay, and says why L-CA did not run.
+                            A flat (csp 1.x) program is refused: the flat format retired (M5-3b).
+                            The flat machine's own options retired with its path (M3d-2b-2); each
+                            is refused with where its job went
   --deploy <file.json>      the machine, as a deployment spec (ADR 0002 §3.5): a dmm_mesh
                             deployment, one per run
   --inputs <values.l0>      a CSP program's inputs, from an L0 file's values (default:
@@ -96,9 +84,8 @@ kpu-run runs a program; it does not write one. kpu-csp-gen writes CSP programs.
   --emit-l0-result <file.l0>  the agreed values: the corpus's expected-output half
   --run-dir <dir>           write the run's records into one directory, under fixed names (below)
 
-  --program <file.dcsp>     run a program BOUND TO A MESH (a dcsp program: processes on a DMM mesh's
-                            nodes; write one with kpu-csp-gen --distributed) on the deployment's
-                            DMM machine at L-CA, with L-B as the oracle: the inputs loaded, every
+  --program <file.dcsp>     the same, by its older name: a csp 2 program (processes on a DMM mesh's
+                            nodes) on the deployment's DMM machine at L-CA, with L-B as the oracle: the inputs loaded, every
                             tile the machine leaves in L3, L2 and DRAM checked against L-B's.
                             Needs --deploy (a dmm_mesh deployment); takes --run-dir, which writes
                             the records the debug server's views read: run.json, which names the
@@ -533,17 +520,16 @@ bool is_dcsp(const std::string& path) {
     }
 }
 
-int run_dcsp_program(const std::vector<std::string>& a, const std::string& path, const csp::lang::Program* flat = nullptr) {
-    // A flat (csp) program comes here translated onto a 1x1 mesh (translate_flat.hpp; the one-format migration's
-    // M3d): the one csp 2 path, with its inputs (synthesized from the flat program, or an L0 file's) and its L0
-    // outputs, written only after every level agreed.
-    static const std::set<std::string> kDcsp = {"--program", "--deploy", "--run-dir", "--bin-ps"};
-    static const std::set<std::string> kFlat = {"--inputs", "--emit-l0", "--emit-l0-kernel", "--emit-l0-result"};
+int run_dcsp_program(const std::vector<std::string>& a, const std::string& path) {
+    // The one program format, csp 2: its inputs (synthesized, or an L0 file's) and its L0 outputs, written only after
+    // every level agreed. (A flat program came here translated onto a 1x1 mesh until the flat format retired: the
+    // one-format migration's M5-3b.)
+    static const std::set<std::string> kOptions = {"--program", "--deploy", "--run-dir", "--bin-ps", "--inputs",
+                                                   "--emit-l0", "--emit-l0-kernel", "--emit-l0-result"};
     for (const std::string& t : a) {
-        if (t.rfind("--", 0) != 0 || kDcsp.count(t) || (flat && kFlat.count(t))) continue;
-        std::cerr << "kpu-run: " << t
-                  << (flat ? " does not apply to a CSP program, which takes --deploy, --run-dir, --bin-ps, --inputs and --emit-l0*\n"
-                           : " does not apply to a program bound to a mesh (csp 2), which takes --deploy, --run-dir and --bin-ps\n");
+        if (t.rfind("--", 0) != 0 || kOptions.count(t)) continue;
+        std::cerr << "kpu-run: " << t << " does not apply to a csp 2 program, which takes --deploy, --run-dir, --bin-ps, "
+                     "--inputs and --emit-l0*\n";
         return 2;
     }
     std::string err, run_dir, inputs_path, emit_result, emit_trace, emit_kernel;
@@ -561,10 +547,8 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path,
         return 2;
     }
     if (deploys.empty()) {
-        std::cerr << "kpu-run: a " << (flat ? "CSP" : "csp 2") << " program needs --deploy: the DMM machine it runs on "
-                  << "(a dmm_mesh deployment" << (flat ? "; a flat program runs on a 1x1 mesh, such as "
-                                                        "tests/program/deploy/kpu_dmm_1x1_s1.json, kpu_s1's machine" : "")
-                  << ")\n";
+        std::cerr << "kpu-run: a csp 2 program needs --deploy: the DMM machine it runs on (a dmm_mesh deployment, such as "
+                     "tests/program/deploy/kpu_dmm_1x1_s1.json, kpu_s1's machine)\n";
         return 2;
     }
     if (deploys.size() > 1) {   // #704: the first was run and the others ignored
@@ -583,25 +567,24 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path,
     csp::DistributedProgram p;
     try {
         spec.emplace(platform::read_spec_file(deploy_path));
-        if (flat) {
-            // A flat program runs on a mesh deck: the one deck format (M3d, decided 2026-12-05).
+        // A csp 2 program runs on a mesh deck: the one deck format (M3d, decided 2026-12-05). A deployment of several
+        // devices is refused for that below, first.
+        if (spec->devices.size() == 1)
             for (const auto& dv : spec->devices)
                 if (dv.topology != "dmm_mesh") {
-                    std::cerr << "kpu-run: " << deploy_path << " is a '" << dv.topology << "' deployment; a CSP program "
-                              << "runs translated onto csp 2, on a 1x1 mesh (a dmm_mesh deployment), such as "
+                    std::cerr << "kpu-run: " << deploy_path << " is a '" << dv.topology << "' deployment; a csp 2 program "
+                              << "runs on a mesh (a dmm_mesh deployment), such as the 1x1 mesh "
                                  "tests/program/deploy/kpu_dmm_1x1_s1.json, kpu_s1's machine\n";
                     return 2;
                 }
-            p = csp::translate_flat(*flat);
-        } else {
-            p = csp::lang::parse_distributed(text.str());
-        }
+        p = csp::lang::parse_distributed(text.str());
     } catch (const std::exception& e) {
         std::cerr << "kpu-run: " << e.what() << "\n";
         return 2;
     }
-    // The inputs: a flat program's are synthesized from its own operands, as before it was translated, or an L0
-    // file's; the operands the translation adds (a pivot) are csp 2's. A csp 2 program's are csp 2's.
+    // The inputs: csp 2's synthesized ones, or an L0 file's values (--inputs), each operand the program reads taken
+    // from the file, shaped and typed as the program declares it. An operand the program only writes (an `out`, a
+    // temp, LU's pivot) may be absent: it keeps its synthesized start.
     // Synthesized: an operand's number system the numeric registry does not know throws here (CodeRabbit on #796: it
     // left the runner and aborted).
     TileProgram inputs;
@@ -612,41 +595,40 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path,
         return 2;
     }
     std::string inputs_note = "synthesized";
-    if (flat) {
+    if (!inputs_path.empty()) {
         try {
-            TileProgram in = csp_inputs(*flat);
-            if (!inputs_path.empty()) {
-                std::ifstream vin(inputs_path, std::ios::binary);
-                if (!vin) {
-                    std::cerr << "kpu-run: cannot read '" << inputs_path << "'\n";
-                    return 2;
-                }
-                serialize::LoadInfo vinfo;
-                const TileProgram values = serialize::read_l0(vin, &vinfo);
-                if (!vinfo.has_values) {
-                    std::cerr << "kpu-run: " << inputs_path << " carries no values (VALUES none)\n";
-                    return 2;
-                }
-                for (const auto& name : in.operand_order()) {
-                    auto& t = in.operand(name);
-                    if (!values.has_operand(name)) {
-                        std::cerr << "kpu-run: " << inputs_path << " has no operand '" << name << "'\n";
-                        return 2;
-                    }
-                    const auto& v = values.operand(name);
-                    if (v.rows != t.rows || v.cols != t.cols || v.type != t.type) {
-                        std::cerr << "kpu-run: " << inputs_path << ": operand '" << name << "' is " << v.type << " "
-                                  << v.rows << "x" << v.cols << "; the program declares " << t.type << " " << t.rows
-                                  << "x" << t.cols << "\n";
-                        return 2;
-                    }
-                    t.values = v.values;
-                }
-                inputs_note = "from " + inputs_path;
+            std::ifstream vin(inputs_path, std::ios::binary);
+            if (!vin) {
+                std::cerr << "kpu-run: cannot read '" << inputs_path << "'\n";
+                return 2;
             }
-            for (const auto& name : inputs.operand_order())
-                if (!in.has_operand(name)) in.add_operand(inputs.operand(name));
-            inputs = std::move(in);
+            serialize::LoadInfo vinfo;
+            const TileProgram values = serialize::read_l0(vin, &vinfo);
+            if (!vinfo.has_values) {
+                std::cerr << "kpu-run: " << inputs_path << " carries no values (VALUES none)\n";
+                return 2;
+            }
+            for (const csp::MeshOperand& o : p.operands) {
+                auto& t = inputs.operand(o.name);
+                if (!values.has_operand(o.name)) {
+                    if (o.io == "in" || o.io == "inout") {
+                        std::cerr << "kpu-run: " << inputs_path << " has no operand '" << o.name << "', which the program reads\n";
+                        return 2;
+                    }
+                    continue;
+                }
+                const auto& v = values.operand(o.name);
+                if (v.rows != t.rows || v.cols != t.cols || v.tile_rows != t.tile_rows || v.tile_cols != t.tile_cols ||
+                    v.type != t.type || v.values.size() != t.values.size()) {
+                    std::cerr << "kpu-run: " << inputs_path << ": operand '" << o.name << "' is " << v.type << " " << v.rows
+                              << "x" << v.cols << " in " << v.tile_rows << "x" << v.tile_cols << " tiles; the program declares "
+                              << t.type << " " << t.rows << "x" << t.cols << " in " << t.tile_rows << "x" << t.tile_cols
+                              << " tiles\n";
+                    return 2;
+                }
+                t.values = v.values;
+            }
+            inputs_note = "from " + inputs_path;
         } catch (const std::exception& e) {
             std::cerr << "kpu-run: " << e.what() << "\n";
             return 2;
@@ -803,11 +785,11 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path,
     } catch (const sw::kpu::cycle::DistributedUnsupported& e) {
         lca_not_run = e.what();
     } catch (const std::exception& e) {
-        return fail(std::string(flat ? "csp " : "csp 2 ") + p.name + ": " + e.what(), 1);
+        return fail("csp 2 " + p.name + ": " + e.what(), 1);
     }
     std::ostringstream summary;
     const auto& r = mr.run;
-    summary << (flat ? "csp " : "csp 2 ") << p.name << (flat ? ", translated onto csp 2," : "") << " on " << device.name
+    summary << "csp 2 " << p.name << " on " << device.name
             << " (" << p.node_count() << " nodes, " << p.processes.size() << " processes, " << p.actions.size()
             << " actions; inputs " << inputs_note << ")\n";
     if (!lca_not_run.empty()) {
@@ -852,7 +834,7 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path,
     const bool lca_good = !lca_not_run.empty() || (r.ok && laws.empty());
     const bool good = lca_good && replay_bad.empty();
     const int code = good ? 0 : 1;
-    // The L0 outputs (a flat program's --emit-l0, --emit-l0-kernel, --emit-l0-result), written only after every level
+    // The L0 outputs (--emit-l0, --emit-l0-kernel, --emit-l0-result), written only after every level
     // that ran agreed: L-B's trace, once its replay reproduced L-B, and L-B's values.
     if (!emit_result.empty() || !emit_trace.empty() || !emit_kernel.empty()) {
         if (!good) {
@@ -943,10 +925,9 @@ int main(int argc, char** argv) {
                      "kpu-csp-gen), or an L0 trace (file.l0), which runs at L-B as the oracle\n";
         return 2;
     }
-    if (is_dcsp(program_path)) return run_dcsp_program(a, program_path);
-    if (ends_with(program_path, ".csp")) {
-        // A CSP program runs translated onto csp 2 (the one-format migration's M3d-2a); the flat machine's own path
-        // retired (M3d-2b-2), and what only it did is refused, with where its job went.
+    if (is_dcsp(program_path) || ends_with(program_path, ".csp")) {
+        // A CSP program is csp 2, the one program format. What only the flat machine's path did is refused, with where
+        // its job went (M3d-2b-2), and so is a flat (csp 1.x) program (M5-3b).
         static const std::map<std::string, std::string> kRetired = {
             {"--level", "a run runs every level: L-B, L-T1 and the mesh machine (L-CA); CTE's L-CA retired"},
             {"--window", "it sized CTE's L-CA, which retired: the mesh machine is L-CA"},
@@ -990,22 +971,23 @@ int main(int argc, char** argv) {
                          "(v0.11.0); a run takes one\n";
             return 2;
         }
-        std::ifstream fin(program_path);
-        if (!fin) {
-            std::cerr << "kpu-run: cannot read " << program_path << "\n";
+        if (!is_dcsp(program_path)) {
+            std::ifstream fin(program_path);
+            if (!fin) {
+                std::cerr << "kpu-run: cannot read " << program_path << "\n";
+                return 2;
+            }
+            std::stringstream ftext;
+            ftext << fin.rdbuf();
+            const bool flat = ftext.str().find("csp 1.") != std::string::npos;
+            std::cerr << "kpu-run: " << program_path
+                      << (flat ? " is a csp 1.x program, and the flat format retired (the one-format migration, M5-3b): "
+                                 "kpu-run reads csp 2, the one program format. The flat programs the migration carried "
+                                 "are csp 2 in tests/program/csp2/, and kpu-csp-gen --distributed writes csp 2\n"
+                               : " is not a csp 2 program: its text starts with the header `csp 2`\n");
             return 2;
         }
-        std::stringstream ftext;
-        ftext << fin.rdbuf();
-        csp::lang::Program ast;
-        try {
-            ast = csp::lang::parse(ftext.str());
-            (void)csp::lang::validate(ast);   // the program's own errors first, before what it runs on
-        } catch (const std::exception& e) {
-            std::cerr << "kpu-run: " << program_path << ": " << e.what() << "\n";
-            return 2;
-        }
-        return run_dcsp_program(a, program_path, &ast);
+        return run_dcsp_program(a, program_path);
     }
     return run_l0_program(a, program_path);
 }

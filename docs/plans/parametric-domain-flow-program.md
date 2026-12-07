@@ -915,6 +915,23 @@ No view goes dark between PRs:
      unchanged. LU names its int32 pivot operand, so its input needs a 1.3.0 reader.
    - **Retired:** `test_csp_spec_oracle` (CTE); its values oracle holds on the mesh machine.
    - **Folded in from #815:** the docs name `build/tests/v6_fixtures`.
+
+   **M5-3b-1 (done): `kpu-run` reads csp 2 only.**
+   - **A flat (`csp 1.x`) program is refused by name,** pointing at `tests/program/csp2/` and `kpu-csp-gen
+     --distributed`.
+   - **csp 2 programs take `--inputs` and `--emit-l0*`,** the flat path's options. `kpu-run` now writes the L0
+     corpus byte for byte from the csp 2 programs and the recorded inputs, and the corpus README gives the commands.
+   - **Every program** is checked for a mesh deck, and its retired options are refused with where their job went.
+   - **`kpu-run`'s 227 tests run csp 2 programs.**
+     - The requantized linears are written by `kpu-csp-gen --distributed`. The flat `ws` refusal moves to
+       `kpu-csp-gen` (M5-3b-2).
+     - The retain/inherit and invalid-flat-program tests become one "`csp 1.x` is refused" test.
+   - **Also on csp 2:** `test_csp_corpus`, the `run_levels` example, and `test_cycle_run_distributed`'s
+     generated and checked-in matmuls (the native generator at every init, order and staging).
+   - **The includes:** `kpu-run` no longer includes the flat stack's headers.
+
+   **M5-3b-2:** `kpu-csp-gen` writes csp 2 by default, refusing what csp 2 has no form for yet (ws/is, #395; LU
+   generation, v0.11.0).
    **M5-3:** the format change.
 7. **M6, the deletion:** the old IR, parser, walker, placer, L-B, L-T1, CTE's CSP driver, the flat cycle-core
    paths, and the v6 writer.
