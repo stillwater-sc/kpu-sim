@@ -25,6 +25,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <sw/kpu/cycle/system/run_distributed.hpp>
+#include <sw/kpu/program/csp/distributed_behavioral.hpp>
 #include <sw/kpu/program/csp/gen/distributed_broadcast.hpp>
 #include <sw/kpu/program/csp/gen/distributed_elementwise.hpp>
 #include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
@@ -37,6 +38,7 @@
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
 #include <cmath>
+#include <cstdint>
 #include <string>
 #include <tuple>
 
@@ -196,6 +198,103 @@ TEST_CASE("run_distributed: a ragged, non-square gemm over a 4x4 mesh gives L-B'
     const DeviceSpecification d = deck("kpu_dmm_4x4.json");
     const dist::DistributedProgram p = dist::gen::generate_distributed_gemm({m, n, k, 8}, d);
     const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 7));
+    INFO(report(r));
+    REQUIRE(r.ok);
+}
+
+namespace {
+
+// #384's value cases (the kpugen RTL's test_matmul.py): C checked twice, against an exact reference and across levels.
+// L-B's C must equal C0 + A.B computed here in int64, from the inputs alone (C0 is C's input when C is accumulated
+// into, else 0); then run_distributed checks the machine's every tile against L-B's. Checking L-B against the exact
+// reference first matters: a stale accumulator L-B shared with L-CA would pass the second check alone.
+std::string exact_c_mismatches(const dist::DistributedProgram& p, const TileProgram& in) {
+    dist::DistributedBehavioral lb;
+    lb.run(p, in);
+    const auto& a = in.operand("A");
+    const auto& b = in.operand("B");
+    const auto& c = lb.result().operand("C");
+    const bool accumulate = p.operand("C")->io == "inout";
+    std::string bad;
+    for (Dim i = 0; i < c.rows; ++i)
+        for (Dim j = 0; j < c.cols; ++j) {
+            std::int64_t want = accumulate ? static_cast<std::int64_t>(in.operand("C").value(i, j)) : 0;
+            for (Dim k = 0; k < a.cols; ++k)
+                want += static_cast<std::int64_t>(a.value(i, k)) * static_cast<std::int64_t>(b.value(k, j));
+            const double got = c.value(i, j);
+            if (got != static_cast<double>(want) && bad.size() < 400)
+                bad += "C[" + std::to_string(i) + "," + std::to_string(j) + "] = " + std::to_string(got) + ", want " +
+                       std::to_string(want) + "\n";
+        }
+    return bad;
+}
+
+}  // namespace
+
+TEST_CASE("run_distributed: #384's extreme values, -128 x -128 summed over a long K, fill int32 without overflow",
+          "[cycle][dmm][run][gemm][rtl]") {
+    // K = 2048. A's even rows are -128 and its odd rows 127 (126 at k = 0); B's even columns are -128 and its odd
+    // columns -127. So C holds the RTL's extreme, -128 x -128 summed: 2048 x 16384 = 2^25, which a 24-bit
+    // accumulator cannot hold; and 127 x -127 summed, -33,032,065: every partial sum odd (the one even product
+    // first, then odd ones 16 at a time), so past 2^24 an accumulator that rounds through fp32's 24-bit
+    // significand gives another C. Without the 126, the partial sums are multiples of 16 and fp32 holds them.
+    const DeviceSpecification d = deck("kpu_dmm_1x1_s1.json");
+    const Dim m = 16, n = 16, k = 2048;
+    const dist::DistributedProgram p = dist::gen::generate_distributed_gemm({m, n, k, 16}, d);
+    TileProgram in = dist::distributed_inputs(p, 1);
+    for (Dim i = 0; i < m; ++i)
+        for (Dim kk = 0; kk < k; ++kk) in.operand("A").set_value(i, kk, i % 2 == 0 ? -128.0 : kk == 0 ? 126.0 : 127.0);
+    for (Dim kk = 0; kk < k; ++kk)
+        for (Dim j = 0; j < n; ++j) in.operand("B").set_value(kk, j, j % 2 == 0 ? -128.0 : -127.0);
+    REQUIRE(in.operand("C").type == "int32");
+    const std::string bad = exact_c_mismatches(p, in);
+    INFO(bad);
+    REQUIRE(bad.empty());
+    const DistributedRun r = run_distributed(p, d, in);
+    INFO(report(r));
+    REQUIRE(r.ok);
+}
+
+TEST_CASE("run_distributed: #384's no stale accumulation, each C tile's first K step overwrites its accumulator",
+          "[cycle][dmm][run][gemm][rtl]") {
+    // Sixteen C tiles in 1 x 1 sub-blocks with single-buffered L2: every tile's chain opens in an L2 accumulator slot
+    // the one before it drained. A first K step that added onto the slot, instead of overwriting it, would carry the
+    // previous tile's sums into this one. C's DRAM starts as garbage, which an "out" C's store must overwrite too.
+    // Each tile's values differ (A and B are the seeded pattern), so a carried sum shows.
+    const DeviceSpecification d = deck("kpu_dmm_1x1_s1.json");
+    dist::gen::DistributedGemm g{16, 16, 12, 4};
+    g.sub_rows = g.sub_cols = 1;
+    g.l2_buffers = 1;
+    const dist::DistributedProgram p = dist::gen::generate_distributed_gemm(g, d);
+    TileProgram in = dist::distributed_inputs(p, 5);
+    for (Dim i = 0; i < 16; ++i)
+        for (Dim j = 0; j < 16; ++j) in.operand("C").set_value(i, j, 1000.0 + static_cast<double>(i * 16 + j));
+    const std::string bad = exact_c_mismatches(p, in);
+    INFO(bad);
+    REQUIRE(bad.empty());
+    const DistributedRun r = run_distributed(p, d, in);
+    INFO(report(r));
+    REQUIRE(r.ok);
+}
+
+TEST_CASE("run_distributed: #384's execute semantics, a gemm overwrites C and an accumulating gemm adds onto it",
+          "[cycle][dmm][run][gemm][rtl]") {
+    // The RTL's COMPUTE and COMPUTE_ACCUMULATE: --init none gives C = A.B whatever C held; --init accumulate
+    // gives C += A.B, C loaded from DRAM. Same A, B and starting C for both.
+    const std::string init = GENERATE(std::string("none"), std::string("accumulate"));
+    CAPTURE(init);
+    const DeviceSpecification d = deck("kpu_dmm_1x1_s1.json");
+    dist::gen::DistributedGemm g{8, 8, 8, 4};
+    g.init = init;
+    const dist::DistributedProgram p = dist::gen::generate_distributed_gemm(g, d);
+    REQUIRE(p.operand("C")->io == (init == "accumulate" ? "inout" : "out"));
+    TileProgram in = dist::distributed_inputs(p, 3);
+    for (Dim i = 0; i < 8; ++i)
+        for (Dim j = 0; j < 8; ++j) in.operand("C").set_value(i, j, 100.0 * static_cast<double>(i + 1) - static_cast<double>(j));
+    const std::string bad = exact_c_mismatches(p, in);
+    INFO(bad);
+    REQUIRE(bad.empty());
+    const DistributedRun r = run_distributed(p, d, in);
     INFO(report(r));
     REQUIRE(r.ok);
 }
