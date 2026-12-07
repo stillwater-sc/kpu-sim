@@ -21,7 +21,7 @@
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 // ============================================================================
 
-#include <sw/kpu/program/csp/behavioral.hpp>
+#include <sw/kpu/program/csp/tile_values.hpp>
 #include <sw/kpu/program/csp/distributed.hpp>
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
@@ -181,7 +181,7 @@ inline record::DflowMeshRecord behavioral_dflow(const DistributedProgram& p, con
             for (Dim tj = 0; tj < o.tile_grid_cols(); ++tj) {
                 const TileCoord t{o.name, ti, tj};
                 add(R::kNone64, t, dram, R::kNone32, R::kNone32,
-                    BehavioralInterpreter::extract_tile(lb.result().operand(o.name), ti, tj));
+                    extract_tile(lb.result().operand(o.name), ti, tj));
             }
     }
     for (const Left& x : left) add(x.step, x.tile, x.layer, x.node, x.slot, x.value);

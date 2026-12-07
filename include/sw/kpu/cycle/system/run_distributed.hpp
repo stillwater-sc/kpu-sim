@@ -48,7 +48,7 @@
 // ============================================================================
 
 #include <sw/kpu/cycle/system/dmm_machine.hpp>
-#include <sw/kpu/program/csp/behavioral.hpp>
+#include <sw/kpu/program/csp/tile_values.hpp>
 #include <sw/kpu/program/csp/distributed.hpp>
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
 #include <sw/kpu/program/csp/distributed_check.hpp>
@@ -954,7 +954,7 @@ inline DistributedRun run_distributed(const dist::DistributedProgram& p, const p
         }
         for (Dim ti = 0; ti < op.tile_grid_rows(); ++ti)
             for (Dim tj = 0; tj < op.tile_grid_cols(); ++tj) {
-                const auto b = DistributedLayout::bytes(program::csp::BehavioralInterpreter::extract_tile(values, ti, tj), w);
+                const auto b = DistributedLayout::bytes(program::csp::extract_tile(values, ti, tj), w);
                 const TileCoord t{op.name, ti, tj};
                 for (std::uint32_t e = 0; e < d.dma.engines; ++e)
                     m.channel(e).preload(L.in_base.at(op.name) + L.index(op, t) * L.stride.at(op.name), b);
@@ -1064,7 +1064,7 @@ inline DistributedRun run_distributed(const dist::DistributedProgram& p, const p
         }
         const dist::MeshOperand& op = *p.operand(a.tile.operand);
         const auto want = DistributedLayout::bytes(
-            program::csp::BehavioralInterpreter::extract_tile(lb.result().operand(op.name), a.tile.ti, a.tile.tj),
+            program::csp::extract_tile(lb.result().operand(op.name), a.tile.ti, a.tile.tj),
             DistributedLayout::width(op.type));
         const auto got = m.channel(plan.store_engine[ai]).peek(L.store_base(op) + L.index(op, a.tile) * L.stride.at(op.name),
                                                            want.size());

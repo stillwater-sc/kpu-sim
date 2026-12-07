@@ -63,7 +63,7 @@
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 // ============================================================================
 
-#include <sw/kpu/program/csp/behavioral.hpp>
+#include <sw/kpu/program/csp/tile_values.hpp>
 #include <sw/kpu/program/csp/distributed.hpp>
 #include <sw/kpu/program/tile_kernels.hpp>
 
@@ -312,7 +312,7 @@ private:
         if (a.kind == MeshAction::Kind::Store) {
             if (!a.rows.empty()) return out;   // a scatter
             const TensorOperand& op = dram_.operand(a.tile.operand);
-            out.push_back(Left{a.tile, "dram", 0xFFFFFFFFu, 0xFFFFFFFFu, BehavioralInterpreter::extract_tile(op, a.tile.ti, a.tile.tj)});
+            out.push_back(Left{a.tile, "dram", 0xFFFFFFFFu, 0xFFFFFFFFu, extract_tile(op, a.tile.ti, a.tile.tj)});
             return out;
         }
         if (a.to) in(*a.to);     // a load, feed, push or drain's slot; a call's result (fresh or accumulated)
@@ -453,7 +453,7 @@ private:
                     fill(*a.to, a.tile, std::move(v), a.reads);
                     return;
                 }
-                fill(*a.to, a.tile, BehavioralInterpreter::extract_tile(op, a.tile.ti, a.tile.tj), a.reads);
+                fill(*a.to, a.tile, extract_tile(op, a.tile.ti, a.tile.tj), a.reads);
                 return;
             }
             case MeshAction::Kind::Push:
@@ -485,7 +485,7 @@ private:
                     }
                     return;
                 }
-                BehavioralInterpreter::insert_tile(dram_.operand(pk.coord.operand), pk.coord.ti, pk.coord.tj, pk.value);
+                insert_tile(dram_.operand(pk.coord.operand), pk.coord.ti, pk.coord.tj, pk.value);
                 return;
             }
             case MeshAction::Kind::Call:

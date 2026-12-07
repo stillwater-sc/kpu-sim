@@ -196,7 +196,7 @@ TEST_CASE(".dflow v7 mesh: L-B's record holds every tile's final and each step's
                 const std::string name = o.name + "[" + std::to_string(ti) + "," + std::to_string(tj) + "]";
                 CAPTURE(name);
                 REQUIRE(finals.count(name) == 1);
-                CHECK(finals[name] == words(dist::BehavioralInterpreter::extract_tile(lb.result().operand(o.name), ti, tj)));
+                CHECK(finals[name] == words(dist::extract_tile(lb.result().operand(o.name), ti, tj)));
             }
     }
     // A snapshot after every step that leaves a tile somewhere: a load, feed, drain or call into its slot,

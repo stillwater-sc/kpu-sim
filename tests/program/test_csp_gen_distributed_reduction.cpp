@@ -63,7 +63,7 @@ void reduces_rows(const gen::DistributedRowReduction& g, const char* deploy) {
             INFO("node " << t << ", s tile " << i);
             REQUIRE(held.has_value());
             CHECK(held->first == TileCoord{"s", i, 0}.to_string());
-            const auto want_tile = BehavioralInterpreter::extract_tile(want.operand("s"), i, 0);
+            const auto want_tile = extract_tile(want.operand("s"), i, 0);
             REQUIRE(held->second.size() == want_tile.size());
             CHECK(std::memcmp(held->second.data(), want_tile.data(), want_tile.size() * sizeof(float)) == 0);
         }

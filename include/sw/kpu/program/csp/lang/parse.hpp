@@ -47,6 +47,7 @@
 #include <string>
 #include <vector>
 
+#include <sw/kpu/program/csp/lang/lex.hpp>
 #include <sw/kpu/program/numeric.hpp>
 
 namespace sw::kpu::program::csp::lang {
@@ -54,15 +55,6 @@ namespace sw::kpu::program::csp::lang {
 // csp 1.1 (2026-11-18, slot-credits-at-lca.md): every program declares its L2 slots (`l2 = N`),
 // since every tile it copies into L2 has a slot the walker places. csp 1.1 did not.
 inline constexpr const char* kVersion = "1.1";
-
-class SyntaxError : public std::runtime_error {
-public:
-    SyntaxError(int line, const std::string& what)
-        : std::runtime_error("csp line " + std::to_string(line) + ": " + what), line_(line) {}
-    int line() const { return line_; }
-private:
-    int line_;
-};
 
 // ---- AST --------------------------------------------------------------------------------------
 
@@ -155,91 +147,6 @@ struct Program {
     std::vector<Decl> decls;
     std::vector<Stmt> body;
 };
-
-// ---- lexer ------------------------------------------------------------------------------------
-
-struct Token {
-    enum class Kind : std::uint8_t { Ident, Int, Num, Sym, End } kind = Kind::End;
-    std::string text;
-    int line = 0;
-};
-
-inline std::vector<Token> lex(const std::string& src) {
-    std::vector<Token> out;
-    int line = 1;
-    std::size_t i = 0;
-    auto push = [&](Token::Kind k, std::string t) { out.push_back({k, std::move(t), line}); };
-    while (i < src.size()) {
-        const char c = src[i];
-        if (c == '\n') { ++line; ++i; continue; }
-        if (std::isspace(static_cast<unsigned char>(c))) { ++i; continue; }
-        if (c == '/' && i + 1 < src.size() && src[i + 1] == '/') {
-            while (i < src.size() && src[i] != '\n') ++i;
-            continue;
-        }
-        if (std::isdigit(static_cast<unsigned char>(c))) {
-            std::size_t j = i;
-            while (j < src.size() && std::isdigit(static_cast<unsigned char>(src[j]))) ++j;
-            // A decimal ("1.0", "0.5", "1e-07", "9.99999975e-05"), but not a range ("0..8").
-            bool real = false;
-            if (j + 1 < src.size() && src[j] == '.' && std::isdigit(static_cast<unsigned char>(src[j + 1]))) {
-                ++j;
-                while (j < src.size() && std::isdigit(static_cast<unsigned char>(src[j]))) ++j;
-                real = true;
-            }
-            if (j < src.size() && (src[j] == 'e' || src[j] == 'E')) {
-                std::size_t k = j + 1;
-                if (k < src.size() && (src[k] == '+' || src[k] == '-')) ++k;
-                if (k < src.size() && std::isdigit(static_cast<unsigned char>(src[k]))) {
-                    while (k < src.size() && std::isdigit(static_cast<unsigned char>(src[k]))) ++k;
-                    j = k;
-                    real = true;
-                }
-            }
-            if (real) {
-                push(Token::Kind::Num, src.substr(i, j - i));
-                i = j;
-                continue;
-            }
-            push(Token::Kind::Int, src.substr(i, j - i));
-            i = j;
-            // A shape "32x32": the 'x' is a separator, not the start of a name.
-            if (i + 1 < src.size() && src[i] == 'x' && std::isdigit(static_cast<unsigned char>(src[i + 1]))) {
-                push(Token::Kind::Sym, "x");
-                ++i;
-            }
-            continue;
-        }
-        if (std::isalpha(static_cast<unsigned char>(c)) || c == '_') {
-            std::size_t j = i;
-            // A name may hold single dots ("bm.egress"); ".." starts a range ("i..k").
-            while (j < src.size() && (std::isalnum(static_cast<unsigned char>(src[j])) || src[j] == '_' ||
-                                      (src[j] == '.' && !(j + 1 < src.size() && src[j + 1] == '.'))))
-                ++j;
-            while (j > i && src[j - 1] == '.') --j;
-            push(Token::Kind::Ident, src.substr(i, j - i));
-            i = j;
-            continue;
-        }
-        for (const char* s : {"+->", "->", ".."}) {
-            const std::string sym = s;
-            if (src.compare(i, sym.size(), sym) == 0) {
-                push(Token::Kind::Sym, sym);
-                i += sym.size();
-                goto next;
-            }
-        }
-        if (std::string("{}()[],;:=@+-*").find(c) != std::string::npos) {
-            push(Token::Kind::Sym, std::string(1, c));
-            ++i;
-            continue;
-        }
-        throw SyntaxError(line, std::string("unexpected character '") + c + "'");
-    next:;
-    }
-    push(Token::Kind::End, "end of file");
-    return out;
-}
 
 // ---- parser -----------------------------------------------------------------------------------
 

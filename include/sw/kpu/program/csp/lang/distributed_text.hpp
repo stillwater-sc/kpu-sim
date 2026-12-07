@@ -29,7 +29,7 @@
 // printer writes the loops back. A body without loops is printed flat, one action a line. The actions and what
 // they mean are distributed.hpp's.
 //
-// Errors are SyntaxError (parse.hpp), "csp line N: ...". Structure is checked after parsing
+// Errors are SyntaxError (lex.hpp), "csp line N: ...". Structure is checked after parsing
 // (validate_structure), and reported with the action's line.
 //
 // SPDX-License-Identifier: MIT
@@ -37,7 +37,7 @@
 // ============================================================================
 
 #include <sw/kpu/program/csp/distributed.hpp>
-#include <sw/kpu/program/csp/lang/parse.hpp>
+#include <sw/kpu/program/csp/lang/lex.hpp>
 
 #include <algorithm>
 #include <limits>

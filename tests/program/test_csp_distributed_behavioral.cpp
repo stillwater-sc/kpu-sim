@@ -111,7 +111,7 @@ TEST_CASE("one vector, hop by hop: it lands at node 3 with DRAM's values, and ev
     const auto at3 = lb.slot(SlotRef{SlotRef::Pool::L3, 3, 0});
     REQUIRE(at3.has_value());
     CHECK(at3->first == "A[0,0]");
-    CHECK(at3->second == BehavioralInterpreter::extract_tile(in.operand("A"), 0, 0));
+    CHECK(at3->second == extract_tile(in.operand("A"), 0, 0));
     CHECK_FALSE(lb.slot(SlotRef{SlotRef::Pool::L3, 0, 0}).has_value());      // read once: freed
     CHECK_FALSE(lb.slot(SlotRef{SlotRef::Pool::L3, 1, 0}).has_value());
 }
