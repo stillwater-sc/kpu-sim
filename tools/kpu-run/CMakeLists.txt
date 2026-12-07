@@ -16,8 +16,9 @@ kpu_add_tool(run
 # NOTE: the guard is KPU_BUILD_TESTS, not BUILD_TESTING. BUILD_TESTING is empty in this
 # project (it never includes CTest), so a `if(BUILD_TESTING)` block silently registers
 # nothing — which is how examples/characterize's smoke test went unregistered.
-# The checked-in version-6 records, unpacked (v6_fixtures_extract, at the end of this file).
-set(KPU_V6 ${CMAKE_BINARY_DIR}/v6_fixtures)
+# The checked-in version-6 records, unpacked here for this directory's tests (v6_fixtures_extract_kpu_run, at the
+# end of this file).
+set(KPU_V6 ${CMAKE_CURRENT_BINARY_DIR}/v6_fixtures)
 
 if(KPU_BUILD_TESTS)
     # kpu-run is the simulator: it runs a program and does not write one
@@ -1240,10 +1241,15 @@ endif()
 
 # The version-6 records (tests/fixtures/v6, decided 2026-12-06): kpu-run's flat path, their only producer in
 # kpu-sim, retires in the one-format migration's M3d-2b, and the version-6 readers' tests read these checked-in
-# records instead, unpacked into ${KPU_V6} by v6_fixtures_extract, which tests/CMakeLists.txt registers apart from
-# the tools and from Python (CodeRabbit on #814). Its consumers here are Python tests: with tests off, or without
-# Python, none is registered, and a cached KPU_PYTHON3 must not reach them (local review of M3d-2b-1).
+# records instead, unpacked into ${KPU_V6} by this directory's own setup, so a ctest run here includes it (CodeRabbit
+# on #814; tests/ and tools/debug-server unpack their own copies). Its consumers here are Python tests: with tests
+# off, or without Python, none is registered, and a cached KPU_PYTHON3 must not reach them (local review of M3d-2b-1).
 if(KPU_BUILD_TESTS AND KPU_PYTHON3)
+    add_test(NAME v6_fixtures_extract_kpu_run
+        COMMAND ${CMAKE_COMMAND} -DARCHIVE=${CMAKE_SOURCE_DIR}/tests/fixtures/v6/records.tar.gz -DDEST=${KPU_V6}
+                -P ${CMAKE_SOURCE_DIR}/tests/fixtures/v6/extract_v6.cmake)
+    set_tests_properties(v6_fixtures_extract_kpu_run PROPERTIES FIXTURES_SETUP v6_records_kpu_run
+                         LABELS "program;domainflow;tileflow")
     foreach(_t tileflow_bind_t64 tflow_check_csp_t4 tflow_check_csp_linear tflow_check_v4_selftest tileflow_viewer_csp_smoke tileflow_bind_csp_t4 dflow_check_matmul_int8 dflow_check_reference dflow_check_staged tflow_check_staged tflow_check_v6_selftest tileflow_viewer_staged dflow_check_l2acc tflow_check_l2acc l2acc_checks_selftest dflow_diff_selftest occupancy_viewer occupancy_viewer_v7 dflow_standalone_selftest l2acc_views dflow_check_selftest dflow_check_v6_selftest domainflow_playback domainflow_viewer
                dflow_check_matmul_48x48x48_t16 dflow_check_linear_64_t16_relu dflow_check_lu_64_t16
                dflow_check_matmul_relu_retain_32_t16 dflow_check_bias_inherit_32_t16
@@ -1251,7 +1257,7 @@ if(KPU_BUILD_TESTS AND KPU_PYTHON3)
                dflow_check_cut dflow_check_streamed dflow_check_timed_l2acc_lt1 dflow_check_timed_l2acc_lca
                dflow_check_timed_linear_lt1 dflow_check_timed_linear_lca dflow_check_timed_lu_lt1)
         if(TEST ${_t})
-            set_property(TEST ${_t} APPEND PROPERTY FIXTURES_REQUIRED v6_records)
+            set_property(TEST ${_t} APPEND PROPERTY FIXTURES_REQUIRED v6_records_kpu_run)
         else()
             message(FATAL_ERROR "the v6 records' consumer ${_t} is not a test")
         endif()
