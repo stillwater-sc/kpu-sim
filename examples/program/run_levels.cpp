@@ -2,10 +2,9 @@
 // examples/program/run_levels.cpp
 // One CSP program, run at every level, checked against L-B (#503; on csp 2 since the one-format migration's M4-2).
 //
-// The program is the input (ADR 0002): a .csp file says what is resident in L3, the order tiles meet the fabric, and
-// what is staged in L2. The platform translates a flat program onto a 1x1 mesh, as csp 2, the one program format, and
-// every level executes that one program. They differ in how finely they decompose a transaction, never in what they
-// compute:
+// The program is the input (ADR 0002): a csp 2 file, the one program format, says each process's actions on a mesh:
+// what moves into which L3 and L2 slot, the order tiles meet the fabric, and what each call computes. Every level
+// executes that one program. They differ in how finely they decompose a transaction, never in what they compute:
 //
 //   L-B   the behavioral model: whole moves, atomic. It computes the values, and it is the ORACLE: its L0 trace is
 //         replayed (TileProgramReference) and must reproduce it.
@@ -19,14 +18,15 @@
 //
 // The deployment is a mesh (dmm_mesh): tests/program/deploy/kpu_dmm_1x1_s1.json is kpu_s1's machine.
 //
-// Exit codes: 0 = every level that checks values agrees with L-B; 1 = a level disagrees, or L-B's trace does not replay;
+// Exit codes: 0 = every level that checks values agrees with L-B; 1 = a level disagrees or cannot run the program, or
+// L-B's trace does not replay;
 // 2 = bad arguments, program or spec.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 // ============================================================================
-#include <sw/kpu/program/csp/lang/parse.hpp>
-#include <sw/kpu/program/driver/csp_run.hpp>
+#include <sw/kpu/program/csp/distributed_behavioral.hpp>
+#include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/driver/execution_level.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 #include <sw/kpu/program/platform/virtual_platform.hpp>
@@ -46,7 +46,7 @@ using namespace sw::kpu::program;
 using driver::ExecutionLevel;
 
 int main(int argc, char** argv) {
-    std::string program_path = std::string(KPU_SOURCE_DIR) + "/tests/program/corpus/matmul_48x48x48_t16.csp";
+    std::string program_path = std::string(KPU_SOURCE_DIR) + "/tests/program/csp2/matmul_48x48x48_t16.csp";
     std::string deploy_path = std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1_s1.json";
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -58,7 +58,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    // 1. The program and the machine: the .csp text parses to an AST; the deployment describes the mesh.
+    // 1. The program and the machine: the csp 2 text reads to a program; the deployment describes the mesh.
     std::ifstream in(program_path);
     if (!in) {
         std::cerr << "cannot read " << program_path << "\n";
@@ -69,10 +69,10 @@ int main(int argc, char** argv) {
     std::optional<platform::VirtualPlatform> vp;
     platform::MeshProgramHandle handle;
     try {
-        const csp::lang::Program ast = csp::lang::parse(text.str());
+        const csp::DistributedProgram p = csp::lang::parse_distributed(text.str());
         vp.emplace(platform::read_spec_file(deploy_path));
-        // 2. Load it on the virtual platform, translated onto csp 2, with inputs synthesized from the operand names.
-        handle = vp->load_mesh(ast, driver::csp_inputs(ast));
+        // 2. Load it on the virtual platform, which checks it against the deployment, with synthesized inputs.
+        handle = vp->load_mesh(p, csp::distributed_inputs(p));
     } catch (const std::exception& e) {
         std::cerr << e.what() << "\n";
         return 2;
@@ -99,7 +99,16 @@ int main(int argc, char** argv) {
             std::cout << "skipped: L-T2 does not exist yet (#283)\n";
             continue;
         }
-        const platform::MeshPlatformRun r = vp->run_mesh(handle, level);
+        // A level that cannot run the program (L-T1 has no cost yet for a reduction's or a box filter's call) fails
+        // its line, and the levels after it still run (CodeRabbit on #817: it ended the example unhandled).
+        platform::MeshPlatformRun r;
+        try {
+            r = vp->run_mesh(handle, level);
+        } catch (const std::exception& e) {
+            std::cout << "FAILED: " << e.what() << "\n";
+            ok = false;
+            continue;
+        }
         switch (level) {
             case ExecutionLevel::Behavioral: {
                 const OperandsCheck c = check_operands(*r.values, *reference.lb_result);
@@ -126,6 +135,6 @@ int main(int argc, char** argv) {
     }
     // L-T1 times the program and computes no values yet (#795), so it is not counted as agreeing.
     std::cout << "\n" << (ok ? "every level that checks values agrees with L-B; L-T1 timed it only"
-                             : "a level DISAGREES with L-B") << "\n";
+                             : "a level FAILED or DISAGREES with L-B") << "\n";
     return ok ? 0 : 1;
 }

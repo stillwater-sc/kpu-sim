@@ -1,8 +1,8 @@
 // ============================================================================
 // tests/program/test_csp_corpus.cpp
-// The CSP corpus (docs/plans/kpu-run-csp-programs.md step 4a): checked-in .csp programs, run through the virtual
-// platform as csp 2 (translated onto a 1x1 mesh; the one-format migration's M4-2) on kpu_s1's machine
-// (kpu_dmm_1x1_s1.json), against their checked-in answers:
+// The CSP corpus (docs/plans/kpu-run-csp-programs.md step 4a): the corpus programs' csp 2 forms (tests/program/csp2,
+// translated once from the flat originals: the one-format migration's M5-3a), run through the virtual platform on
+// kpu_s1's machine (kpu_dmm_1x1_s1.json), on the inputs the corpus records, against their checked-in answers:
 //   - CROSS-MACHINE: L-B's operands are within tolerance of the recorded .result.l0 (Release builds use
 //     -march=native, so the last bits follow the host CPU);
 //   - THE ORACLE'S CHECK: L-B's L0 trace replays to L-B's values;
@@ -16,7 +16,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
-#include <sw/kpu/program/csp/lang/format.hpp>
+#include <sw/kpu/program/csp/distributed_behavioral.hpp>
+#include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/platform/virtual_platform.hpp>
 #include <sw/kpu/program/serialize/l0_format.hpp>
 #include <sw/kpu/program/tile_check.hpp>
@@ -37,6 +38,7 @@ using Catch::Matchers::ContainsSubstring;
 namespace {
 
 const char* kCorpus = "tests/program/corpus/";
+const char* kCsp2 = "tests/program/csp2/";
 
 std::string read(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
@@ -46,8 +48,10 @@ std::string read(const std::string& path) {
     return s.str();
 }
 
+csp::DistributedProgram program(const std::string& file) { return lang::parse_distributed(read(std::string(kCsp2) + file)); }
+
 struct Case {
-    const char* program;                        // .csp
+    const char* program;                        // .csp, in tests/program/csp2
     const char* inputs;                         // .l0 carrying the input values
     const char* expected;                       // .result.l0
     const char* lca_not_run;                    // nullptr: the mesh machine runs it; else why it does not
@@ -74,13 +78,17 @@ TEST_CASE("CSP corpus: every program runs at every level it can, and computes it
     platform::VirtualPlatform vp(platform::read_spec_file(kMesh));
     for (const Case& c : cases()) {
         CAPTURE(c.program);
-        const lang::Program ast = lang::parse(read(std::string(kCorpus) + c.program));
+        const csp::DistributedProgram p = program(c.program);
         const TileProgram values = serialize::from_string(read(std::string(kCorpus) + c.inputs));
         const TileProgram expected = serialize::from_string(read(std::string(kCorpus) + c.expected));
-        TileProgram inputs = driver::csp_inputs(ast);
-        for (const auto& name : inputs.operand_order()) inputs.operand(name).values = values.operand(name).values;
+        TileProgram inputs = csp::distributed_inputs(p);
+        for (const auto& name : values.operand_order()) {
+            REQUIRE(inputs.has_operand(name));
+            REQUIRE(inputs.operand(name).values.size() == values.operand(name).values.size());
+            inputs.operand(name).values = values.operand(name).values;
+        }
 
-        const auto h = vp.load_mesh(ast, inputs);
+        const auto h = vp.load_mesh(p, inputs);
         const auto oracle = vp.mesh_reference(h);
         INFO(oracle.bad);
         REQUIRE(oracle.bad.empty());
@@ -116,8 +124,8 @@ TEST_CASE("CSP corpus: every program runs at every level it can, and computes it
 TEST_CASE("CSP corpus: the mesh machine runs an int8 program, every tile it leaves is L-B's",
           "[program][csp][corpus][platform]") {
     platform::VirtualPlatform vp(platform::read_spec_file(kMesh));
-    const lang::Program ast = lang::parse(read("tests/program/tilecmd/matmul_int8_8_t4.csp"));
-    const auto h = vp.load_mesh(ast, driver::csp_inputs(ast));
+    const csp::DistributedProgram p = program("matmul_int8_8_t4.csp");
+    const auto h = vp.load_mesh(p, csp::distributed_inputs(p));
     const auto lca = vp.run_mesh(h, ExecutionLevel::CycleAccurate);
     INFO(lca.failure);
     CHECK_FALSE(lca.not_run);
@@ -128,18 +136,18 @@ TEST_CASE("CSP corpus: the mesh machine runs an int8 program, every tile it leav
 
 TEST_CASE("CSP corpus: a program's identity is its canonical text", "[program][csp][corpus][platform]") {
     platform::VirtualPlatform vp(platform::read_spec_file(kMesh));
-    const std::string text = read(std::string(kCorpus) + "matmul_48x48x48_t16.csp");
-    const lang::Program ast = lang::parse(text);
-    // The same program, spelled differently: comments, whitespace, redundant parentheses.
+    const std::string text = read(std::string(kCsp2) + "matmul_48x48x48_t16.csp");
+    const csp::DistributedProgram p = lang::parse_distributed(text);
+    // The same program, spelled differently: a comment, and its statements' spaces doubled.
     std::string respelled = "// a comment\n" + text;
-    for (std::size_t at = respelled.find("0..3"); at != std::string::npos; at = respelled.find("0..3", at + 6))
-        respelled.replace(at, 4, "(0)..(1 + 2)");
-    const lang::Program ast2 = lang::parse(respelled);
-    CHECK(lang::format(ast) == lang::format(ast2));
+    for (std::size_t at = respelled.find(" via "); at != std::string::npos; at = respelled.find(" via ", at + 6))
+        respelled.replace(at, 5, "  via  ");
+    const csp::DistributedProgram p2 = lang::parse_distributed(respelled);
+    CHECK(lang::print_distributed(p) == lang::print_distributed(p2));
 
-    const TileProgram inputs = driver::csp_inputs(ast);
-    const auto h1 = vp.load_mesh(ast, inputs);
-    const auto h2 = vp.load_mesh(ast2, inputs);
+    const TileProgram inputs = csp::distributed_inputs(p);
+    const auto h1 = vp.load_mesh(p, inputs);
+    const auto h2 = vp.load_mesh(p2, inputs);
     CHECK(vp.mesh_text(h1) == vp.mesh_text(h2));
     const auto r1 = vp.run_mesh(h1, ExecutionLevel::BlockSequential);
     const auto r2 = vp.run_mesh(h2, ExecutionLevel::BlockSequential);
@@ -149,39 +157,7 @@ TEST_CASE("CSP corpus: a program's identity is its canonical text", "[program][c
     // Different inputs are a different run of the same program.
     TileProgram other = inputs;
     other.operand("A").values[0] += 1.0f;
-    const auto h3 = vp.load_mesh(ast, other);
+    const auto h3 = vp.load_mesh(p, other);
     CHECK(vp.run_mesh(h3, ExecutionLevel::Behavioral).identity.program_digest == r1.identity.program_digest);
     CHECK_FALSE(vp.run_mesh(h3, ExecutionLevel::Behavioral).identity.snapshot_digest == r1.identity.snapshot_digest);
-}
-
-TEST_CASE("CSP format: the canonical text is a fixed point and compiles to the same program",
-          "[program][csp][format]") {
-    for (const char* f : {"matmul_48x48x48_t16.csp", "linear_64_t16_relu.csp", "lu_64_t16.csp"}) {
-        CAPTURE(f);
-        const lang::Program ast = lang::parse(read(std::string(kCorpus) + f));
-        const std::string once = lang::format(ast);
-        CHECK(lang::format(lang::parse(once)) == once);
-        const auto a = lang::compile(ast);
-        const auto b = lang::compile(once);
-        REQUIRE(a.actions.size() == b.actions.size());
-        for (std::size_t i = 0; i < a.actions.size(); ++i) {
-            CHECK(a.actions[i].kind == b.actions[i].kind);
-            CHECK(a.actions[i].tile.to_string() == b.actions[i].tile.to_string());
-        }
-    }
-    // Precedence and associativity survive: a - (b - c) keeps its parentheses, (a * b) + c drops them.
-    const std::string src = R"(csp 1.1
-program e machine flat(l3 = 8, l2 = 8) {
-  tensor A[256,32] tile 32x32 in;
-  for i in 0..2 {
-    for j in 0..2 {
-      resident A[(i * 2) + j, 0];
-      release A[4 - (j - i) + 1, 0];
-    }
-  }
-}
-)";
-    const std::string out = lang::format(lang::parse(src));
-    CHECK(out.find("resident A[i * 2 + j, 0];") != std::string::npos);
-    CHECK(out.find("release A[4 - (j - i) + 1, 0];") != std::string::npos);
 }

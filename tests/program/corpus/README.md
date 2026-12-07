@@ -145,24 +145,30 @@ checks placement as L-B executes it. The version question, answered:
 
 ## Regenerating, which is a decision and not a chore
 
-**The procedure (since 2026-12-07, the one-format migration's M5-2g).** Each case's trace is its csp 2 program,
-`tests/program/csp2/<case>.csp`, run by L-B on the inputs the case's `.l0` already records:
+**The procedure (since 2026-12-07, the one-format migration's M5-2g and M5-3b).** Each case's trace is its csp 2
+program, `tests/program/csp2/<case>.csp`, run by L-B on the inputs the case's `.l0` already records. `kpu-run`
+writes it only after every level that could run the program agreed with it:
 
-1. **Make the trace** as `test_l0_corpus`'s `trace_of` does. Parse the csp 2 program, take the operands' values
-   from the case's own `.l0`, and run `csp::check_l0`, which returns the trace once its replay reproduces L-B.
-   For the kernel, use csp 2's synthesized inputs (`csp::distributed_inputs`).
-2. **Write it** with `serialize::to_test_case` for a case, and with `serialize::to_string` (the default
-   `WriteOptions`, no values) for the kernel. Write it to `<case>.l0` in binary mode.
-3. **Leave the `.result.l0` files alone.** The inputs are the recorded ones, so the answers do not move. An answer
-   that has to move is a change to what an op computes: an op-set question (below), not a regeneration.
-4. **Validate** with `test_l0_corpus`. Its "every corpus file is still the trace kpu-sim produces from its program
-   today" case holds each file to the trace byte for byte, and its execution cases hold the recorded answers.
+```
+kpu-run --program tests/program/csp2/matmul_48x48x48_t16.csp \
+        --inputs tests/program/corpus/matmul_48x48x48_t16.l0 \
+        --deploy tests/program/deploy/kpu_dmm_1x1_s1.json \
+        --emit-l0 tests/program/corpus/matmul_48x48x48_t16.l0
+kpu-run --program tests/program/csp2/matmul_32x32x32_t16.csp \
+        --deploy tests/program/deploy/kpu_dmm_1x1_s1.json \
+        --emit-l0-kernel tests/program/corpus/matmul_32x32x32_t16_kernel.l0
+```
 
-Until `kpu-run` reads csp 2 files directly (the migration's M5-3b), no command line writes these. The steps are
-the test's own code, so the file and the check cannot drift apart.
+(`lu_64_t16` and `linear_64_t16_relu` as the first.) Leave the `.result.l0` files alone: the inputs are the
+recorded ones, so the answers do not move. An answer that has to move is a change to what an op computes, which is
+an op-set question (below), not a regeneration.
 
-The flat procedure this replaces (`kpu-run --program <case>.csp --emit-l0 ... --emit-l0-result ...` on the flat
-program, with `csp_inputs`' synthesized inputs) retired with the flat format; git history has it.
+Then run `test_l0_corpus`. Its "every corpus file is still the trace kpu-sim produces from its program today" case
+holds each file to the trace byte for byte, built as `kpu-run` builds it, and its execution cases hold the recorded
+answers. The test compares and never writes. After an edit to a csp 2 program, rerun the commands, then the test.
+
+The flat procedure this replaces (`kpu-run --program <case>.csp` on the flat program, with `csp_inputs`'
+synthesized inputs) retired with the flat format; git history has it.
 
 Before regenerating, answer this: **does the change need a version bump?**
 
@@ -202,5 +208,5 @@ What changed in the traces:
 - **LU** names its pivot operand `P` (int32), as csp 2 declares it. A typed operand needs a 1.3.0 reader, so
   `lu_64_t16.l0` is `KPUL0 1.3.0`, `MIN_CONSUMER 1.3.0`. The other cases are unchanged at 1.1.0.
 
-Until `kpu-run` reads csp 2 files directly (M5-3b), the files are rewritten by `test_l0_corpus`'s own `trace_of`
-(the program's csp 2 form on the file's recorded inputs), which the byte-for-byte check holds them to.
+The files are written by the procedure above: `kpu-run` on the program's csp 2 form and the file's recorded inputs.
+The test's byte-for-byte check holds them to that. It compares, and does not write (CodeRabbit on #816).
