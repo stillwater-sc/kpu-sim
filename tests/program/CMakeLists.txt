@@ -107,25 +107,6 @@ if(KPU_PYTHON3)
     endif()
 endif()
 
-# Double buffering in L2 at L-CA: the RTL's 8x8x16 int8 matmul, one buffer and two (#387 step 3c).
-kpu_add_component_test(test_csp_double_buffer "program"
-    test_csp_double_buffer.cpp
-)
-set_tests_properties(test_csp_double_buffer PROPERTIES
-    LABELS "csp;lca;placement;l2;v0.10"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-)
-
-# L-T1 times the fabric as a systolic pipeline (docs/plans/l2-reuse-and-fabric-pipeline-view.md step 2)
-kpu_add_component_test(test_fabric_pipeline "program"
-    test_fabric_pipeline.cpp
-)
-
-set_tests_properties(test_fabric_pipeline PROPERTIES
-    LABELS "program;csp;lt1;fabric;v0.9"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-)
-
 # L2 staging: `stage ... in l2 { }` at L-B, in the trace and at every level
 # (docs/plans/l2-reuse-and-fabric-pipeline-view.md step 3)
 kpu_add_component_test(test_csp_distributed "program"
@@ -171,6 +152,16 @@ kpu_add_component_test(test_numeric_kernels "program"
 
 set_tests_properties(test_numeric_kernels PROPERTIES
     LABELS "program;numeric;v0.10"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+
+# L-T1 on csp 2: the fabric's chain pipeline, L2 double buffering, the L2 slot credits (one format, M5-2d)
+kpu_add_component_test(test_csp2_pipeline "program"
+    test_csp2_pipeline.cpp
+)
+
+set_tests_properties(test_csp2_pipeline PROPERTIES
+    LABELS "program;csp;distributed;lt1;v0.10"
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
@@ -282,15 +273,6 @@ kpu_add_component_test(test_csp_gen_distributed_transpose "program"
 
 set_tests_properties(test_csp_gen_distributed_transpose PROPERTIES
     LABELS "program;csp;distributed;gen"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-)
-
-kpu_add_component_test(test_csp_l2_staging "program"
-    test_csp_l2_staging.cpp
-)
-
-set_tests_properties(test_csp_l2_staging PROPERTIES
-    LABELS "program;csp;lang;l2;v0.9"
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 

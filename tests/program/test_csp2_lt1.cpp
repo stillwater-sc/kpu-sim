@@ -1,8 +1,8 @@
 // ============================================================================
 // tests/program/test_csp2_lt1.cpp
-// L-T1 on csp 2 (the one-format migration's M3b, csp/distributed_transactional.hpp). Its proof, while both L-T1s
-// exist: for each translated flat program on the 1x1 deck, every tile move costs what today's L-T1 charges, leg for
-// leg. Makespans may differ where csp 2 states its concurrency per process; each run's are printed side by side.
+// L-T1 on csp 2 (the one-format migration's M3b, csp/distributed_transactional.hpp): what it times on a mesh, its
+// credits and chains, and the tile-flow record it writes. Its proof against the flat L-T1, leg for leg, retired
+// with the flat L-T1's tests (M5-2d); its fabric pipeline and L2 credits are test_csp2_pipeline's.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -47,63 +47,6 @@ characterize::DeviceDescriptor descriptor(const platform::DeviceSpecification& d
     return one.device_view(0);
 }
 
-// Each leg kind's (tile, cost) pairs, sorted: a multiset to compare.
-using Legs = std::map<Leg, std::multiset<std::string>>;
-
-Legs old_legs(const std::string& flat, const platform::DeviceSpecification& d, std::uint64_t& makespan) {
-    const csp::lang::Program ast = csp::lang::parse(flat);
-    const driver::CspLevelOutcome o =
-        driver::csp_run_level(driver::ExecutionLevel::BlockSequential, ast, &d, driver::csp_inputs(ast));
-    REQUIRE_FALSE(o.skipped.has_value());
-    makespan = o.makespan;
-    Legs out;
-    std::map<std::size_t, int> store_leg;   // a Store's two records: its eject, then its DMA write
-    for (const auto& r : o.records) {
-        using K = csp::Action::Kind;
-        Leg leg;
-        switch (r.kind) {
-            case K::Load: leg = Leg::Load; break;
-            case K::Move: leg = Leg::Feed; break;
-            case K::Feed: leg = Leg::Stream; break;
-            case K::Call: leg = Leg::Compute; break;
-            case K::Drain: leg = Leg::DrainOut; break;
-            case K::Writeback: leg = Leg::Drain; break;
-            case K::Store: leg = store_leg[r.action]++ == 0 ? Leg::Push : Leg::Store; break;
-            default: continue;   // zero-length: releases
-        }
-        out[leg].insert(r.tile.to_string() + " " + std::to_string(r.finish - r.start));
-    }
-    return out;
-}
-
-// The copies the translator feeds for an epilogue, as (slot, tile): what an epilogue reads, beyond its call's own
-// operands. Today's L-T1 reads these from L3, so their feeds are the translator's, not a cost to compare.
-std::set<std::string> epilogue_copies(const csp::DistributedProgram& p) {
-    std::set<std::string> out;
-    for (const csp::MeshAction& act : p.actions) {
-        if (act.epilogue.empty()) continue;
-        const std::size_t first = act.kind == csp::MeshAction::Kind::Call ? 2 + (act.init ? 1 : 0) : 0;
-        for (std::size_t k = first; k < act.args.size(); ++k)
-            if (const TileCoord* t = act.arg_tile(k)) out.insert(act.args[k].to_string() + " " + t->to_string());
-    }
-    return out;
-}
-
-Legs new_legs(const csp::DistributedProgram& p, const TileProgram& inputs, const platform::DeviceSpecification& d,
-              std::uint64_t& makespan) {
-    csp::DistributedBehavioral lb;
-    lb.run(p, inputs);
-    csp::DistributedTransactional lt(descriptor(d));
-    makespan = lt.run(p, inputs, lb.executed()).makespan;
-    const std::set<std::string> epi = epilogue_copies(p);
-    Legs out;
-    for (const auto& r : lt.records()) {
-        if (r.leg == Leg::Feed && r.slot && epi.count(r.slot->to_string() + " " + r.tile.to_string())) continue;
-        out[r.leg].insert(r.tile.to_string() + " " + std::to_string(r.finish - r.start));
-    }
-    return out;
-}
-
 TileProgram inputs_for(const csp::DistributedProgram& p, const std::string& flat) {
     TileProgram in = driver::csp_inputs(csp::lang::parse(flat));
     const TileProgram declared = csp::distributed_inputs(p, 3);
@@ -112,83 +55,7 @@ TileProgram inputs_for(const csp::DistributedProgram& p, const std::string& flat
     return in;
 }
 
-// Every leg today's L-T1 charges, the new one charges the same, kind by kind. Feeds may be more: the translator feeds
-// an epilogue's L3 operands into L2, which today's L-T1 reads from L3.
-void check_costs(const std::string& what, const std::string& flat, const platform::DeviceSpecification& d) {
-    CAPTURE(what);
-    const csp::DistributedProgram p = csp::translate_flat(csp::lang::parse(flat));
-    std::uint64_t old_span = 0, new_span = 0;
-    const Legs a = old_legs(flat, d, old_span);
-    const Legs b = new_legs(p, inputs_for(p, flat), d, new_span);
-    // Exactly today's legs, kind by kind: new_legs sets aside only the feeds of the translator's epilogue copies, by
-    // their slot and tile (CodeRabbit on #785 and its local review).
-    // Hop too: on 1x1 there is none, and today's L-T1 has none (CodeRabbit on #785).
-    for (const Leg leg : {Leg::Load, Leg::Feed, Leg::Stream, Leg::Compute, Leg::DrainOut, Leg::Drain, Leg::Push, Leg::Store,
-                          Leg::Hop}) {
-        CAPTURE(csp::DistributedTransactional::name(leg));
-        const auto& x = a.count(leg) ? a.at(leg) : std::multiset<std::string>{};
-        const auto& y = b.count(leg) ? b.at(leg) : std::multiset<std::string>{};
-        CHECK(x == y);
-    }
-    std::cout << "  L-T1 makespan  " << what << ": today's " << old_span << ", on csp 2 " << new_span << "\n";
-}
-
-std::string read_file(const std::string& path) {
-    std::ifstream in(path);
-    REQUIRE(in.good());
-    std::stringstream ss;
-    ss << in.rdbuf();
-    return ss.str();
-}
-
 }  // namespace
-
-TEST_CASE("M3b: L-T1 on csp 2 charges every tile move what today's L-T1 charges, leg for leg (1x1)",
-          "[program][csp][lt1][m3b]") {
-    const platform::DeviceSpecification d = deck("kpu_dmm_1x1.json");
-    {
-        const characterize::DeviceDescriptor dev = descriptor(d);
-        std::cout << "  today's L-T1 pools lanes per process kind: dma " << dev.dma_engines << ", bm " << dev.block_movers
-                  << ", str " << dev.streamers << ", cf " << dev.compute_tiles
-                  << "; csp 2 names each mover, one lane each, issuing in its own order\n";
-    }
-    for (const char* init : {"none", "bias", "bias-row", "accumulate"})
-        for (const char* orient : {"col", "row"}) {
-            csp::gen::Options o;
-            o.algo = "matmul";
-            o.size = 48;
-            o.tile = 16;
-            o.l3 = 128;
-            o.dtype = "int8";
-            o.init = init;
-            o.orient = orient;
-            check_costs(std::string("matmul ") + init + " " + orient, csp::gen::generate(o), d);
-            if (std::string(orient) == "row") {
-                o.stage_a = true;
-                check_costs(std::string("matmul ") + init + " staged", csp::gen::generate(o), d);
-            }
-        }
-    for (const char* place : {"fabric", "combiner", "bm.egress"}) {
-        csp::gen::Options o;
-        o.algo = "linear";
-        o.size = 32;
-        o.tile = 16;
-        o.l3 = 128;
-        o.place = place;
-        check_costs(std::string("linear ") + place, csp::gen::generate(o), d);
-    }
-    for (const Dim size : {Dim{32}, Dim{64}}) {
-        csp::gen::Options o;
-        o.algo = "lu";
-        o.size = size;
-        o.tile = 16;
-        o.l3 = 128;
-        check_costs("lu " + std::to_string(size), csp::gen::generate(o), d);
-    }
-    for (const char* f : {"tests/program/corpus/matmul_48x48x48_t16.csp", "tests/program/corpus/linear_64_t16_relu.csp",
-                          "tests/program/corpus/lu_64_t16.csp", "examples/program/matmul_48_stage_a.csp"})
-        check_costs(f, read_file(f), d);
-}
 
 TEST_CASE("M3b: L-T1 on csp 2 times a mesh program: every action placed, NoC hops at the link rate",
           "[program][csp][lt1][m3b]") {

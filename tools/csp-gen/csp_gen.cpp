@@ -126,7 +126,8 @@ R"(kpu-csp-gen -- write a CSP program: an operator's canonical schedule, as .csp
                                 --format, and --place combiner or bm.egress. A node's block of C
                                 tiles runs in sub-blocks: --sub RxC (default: the largest that fits
                                 its L2), --orient row|col (their order, default row), --stage-a
-                                (A's panel held in L2 for its row). --algo linear: the same
+                                (A's panel held in L2 for its row), --l2-buffers 1|2 (rounds of
+                                its L2 slots; default 1). --algo linear: the same
                                 with a bias row b and --act (default relu), in fp32 unless
                                 requantized
   -o <file>                     write here                           (default: stdout)
@@ -195,7 +196,7 @@ int main(int argc, char** argv) {
         const bool gemm = o.algo == "matmul" || o.algo == "linear";
         for (const auto& [k, v] : a) {
             const bool epilogue = k == "--requant" || k == "--requant-channels" || k == "--place" || k == "--format" ||
-                                  k == "--orient" || k == "--stage-a" || k == "--sub";
+                                  k == "--orient" || k == "--stage-a" || k == "--sub" || k == "--l2-buffers";
             if (k != "--algo" && k != "--size" && k != "--tile" && k != "--target" && k != "--dtype" && k != "--distributed" &&
                 k != "-o" && !(k == "--init" && o.algo == "matmul") && !(epilogue && gemm) && !(k == "--act" && o.algo == "linear"))
                 return usage(k + " does not apply to --distributed --algo " + o.algo);
@@ -308,6 +309,11 @@ int main(int argc, char** argv) {
                 // A node's block in sub-blocks (M5-2b): --sub RxC (default: the largest that fits the L2), --orient
                 // row or col (the order of the sub-blocks), --stage-a (A's panel held in L2 for its row).
                 if (a.count("--orient")) g.order = a["--orient"];
+                if (a.count("--l2-buffers")) {   // M5-2d: rounds of a sub-block's L2 slots
+                    if (a["--l2-buffers"] != "1" && a["--l2-buffers"] != "2")
+                        return usage("--l2-buffers is 1 (single buffering) or 2 (double)");
+                    g.l2_buffers = a["--l2-buffers"] == "2" ? 2 : 1;
+                }
                 g.stage_a = a.count("--stage-a") > 0;
                 if (a.count("--sub")) {
                     const std::string& v = a["--sub"];

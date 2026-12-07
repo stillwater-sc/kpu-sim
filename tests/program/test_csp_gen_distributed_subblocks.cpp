@@ -185,6 +185,13 @@ TEST_CASE("M5-2b: what the sub-blocks cannot be is refused by name", "[program][
     refused(g, "kpu_dmm_1x1_s1.json", "given together");
     g.sub_rows = g.sub_cols = 4;
     refused(g, "kpu_dmm_1x1_s1.json", "24 L2 slots for a 4x4 sub-block, and it has 16");
+    g.sub_rows = g.sub_cols = 0;
+    g.l2_buffers = 3;
+    refused(g, "kpu_dmm_1x1_s1.json", "l2_buffers 3: 1 or 2");
+    g.l2_buffers = 2;   // two rounds of a 2 x 2 sub-block: 2 x (2 + 2 + 4) = 16, the largest that fits
+    const DistributedProgram two = gen::generate_distributed_gemm(g, device("kpu_dmm_1x1_s1.json"));
+    for (const MeshChannel& ch : two.channels)
+        if (ch.name == "cc0") CHECK(ch.slots.size() == 8);   // two rounds of 2 x 2 accumulators
     gen::DistributedGemm big = gemm(64);   // K in 4 tiles: a staged 1 x 1 panel takes 4 + 1 + 1, and an init 2 more
     big.stage_a = true;
     big.init = "bias";
