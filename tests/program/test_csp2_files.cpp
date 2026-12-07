@@ -63,7 +63,11 @@ const std::vector<Carried>& carried() {
         {"matmul_int8_4.csp", "tests/program/tilecmd/matmul_int8_4.csp"},
         {"matmul_int8_8_t4.csp", "tests/program/tilecmd/matmul_int8_8_t4.csp"},
         {"matmul_int8_nested_acc.csp", "tests/program/tilecmd/matmul_int8_nested_acc.csp"},
+        {"lu_4_t2.csp", "", 4, 2},
+        {"lu_4_t4.csp", "", 4, 4},
         {"lu_6_t2.csp", "", 6, 2},
+        {"lu_6_t4.csp", "", 6, 4},
+        {"lu_48_t16.csp", "", 48, 16},
         {"lu_32_t16.csp", "", 32, 16},
         {"lu_64_t32.csp", "", 64, 32},
     };

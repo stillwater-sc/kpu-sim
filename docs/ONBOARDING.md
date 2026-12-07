@@ -267,7 +267,7 @@ L-CA's:
 
 ```bash
 (cd build && ctest -R v6_fixtures_extract)
-python3 tools/trace/dflow_diff.py build/v6_fixtures/timed_linear_lt1.dflow build/v6_fixtures/timed_linear_lca.dflow
+python3 tools/trace/dflow_diff.py build/tests/v6_fixtures/timed_linear_lt1.dflow build/tests/v6_fixtures/timed_linear_lca.dflow
 ```
 
 The diff joins the two records event by event on what each event *is* (kind, process, tile,

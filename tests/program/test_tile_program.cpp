@@ -53,7 +53,7 @@ float max_abs_diff(const std::vector<float>& a, const std::vector<float>& b) {
 
 // A hand-written program beside this file (tests/program/csp/): kpu-csp-gen writes square tiles.
 // Hand-written fixtures, relative to the source tree (the test runs from CMAKE_SOURCE_DIR).
-std::string fixture(const std::string& name) { return "tests/program/csp/" + name; }
+std::string fixture(const std::string& name) { return "tests/program/csp2/" + name; }
 
 // Fill an operand's value buffer (row-major) from a flat vector.
 void fill(TensorOperand& op, const std::vector<float>& v) {

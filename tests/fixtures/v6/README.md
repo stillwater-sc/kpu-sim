@@ -7,8 +7,14 @@ version-6 readers' tests:
 - the version-6 code of the domain-flow, occupancy and tile-flow viewers;
 - the debug server's domain-flow links.
 
-The ctest `v6_fixtures_extract` unpacks the archive into `<build>/v6_fixtures/`, and the readers' tests
-require it as the fixture `v6_records`.
+Each directory whose tests read the records unpacks its own copy (`extract_v6.cmake`), so a ctest run in that
+directory includes its setup:
+
+| Directory | Setup test | Copy | Fixture |
+|---|---|---|---|
+| `tests/` | `v6_fixtures_extract` | `<build>/tests/v6_fixtures/` | `v6_records` |
+| `tools/kpu-run` | `v6_fixtures_extract_kpu_run` | `<build>/tools/kpu-run/v6_fixtures/` | `v6_records_kpu_run` |
+| `tools/debug-server` | `v6_fixtures_extract_debug_server` | `<build>/tools/debug-server/v6_fixtures/` | `v6_records_debug_server` |
 
 ## Why they are checked in
 

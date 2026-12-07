@@ -11,7 +11,7 @@ The programs the one-format migration carries, in the one program format, `csp 2
 | `matmul_6x4x8_t2x2x4.csp`, `matmul_7x5x6_t3x2x4.csp` (rectangular tiles), `matmul_int8_16_t4_bias_row.csp` | `tests/program/csp/` |
 | `streamed_lowest.csp` | `tests/program/dflow/` |
 | `matmul_int8_4.csp`, `matmul_int8_8_t4.csp`, `matmul_int8_nested_acc.csp` | `tests/program/tilecmd/` |
-| `lu_6_t2.csp`, `lu_32_t16.csp`, `lu_64_t32.csp` | `kpu-csp-gen --algo lu`, at the L0 fixtures' sizes |
+| `lu_4_t2.csp`, `lu_4_t4.csp`, `lu_6_t2.csp`, `lu_6_t4.csp`, `lu_32_t16.csp`, `lu_48_t16.csp`, `lu_64_t32.csp` | `kpu-csp-gen --algo lu`, at the L0 fixtures' sizes |
 
 Everything else the generator makes, it now makes natively as csp 2, except LU. LU stays as these files until a
 native csp 2 LU generator (v0.11.0; decided 2026-12-06).

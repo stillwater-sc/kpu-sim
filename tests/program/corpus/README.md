@@ -187,3 +187,20 @@ The kernel entry is the matmul 32³ program's trace written by `--emit-l0-kernel
 default `WriteOptions`, no values. `test_l0_corpus` asserts that it equals the trace kpu-sim
 produces today, so a compiler change or a format change fails there and forces the version
 question rather than being absorbed silently.
+
+## Regenerated from csp 2 (2026-12-07)
+
+The one-format migration (docs/plans/parametric-domain-flow-program.md §4.1, M5-2g) retires the flat format, so each
+case's trace is now made from its csp 2 form, `tests/program/csp2/<case>.csp`. That form was translated once from
+the `.csp` beside it, and `test_csp2_files` holds it to the original's translation and values. The trace is made
+on the inputs the case's `.l0` already records, so the regenerated files keep their inputs and their recorded
+answers (the `.result.l0` files are unchanged).
+
+What changed in the traces:
+- **The op stream** is csp 2's L-B's, with the walker's FEED and DRAIN for each gemm's operands and result, and
+  `line N` labels from the csp 2 program.
+- **LU** names its pivot operand `P` (int32), as csp 2 declares it. A typed operand needs a 1.3.0 reader, so
+  `lu_64_t16.l0` is `KPUL0 1.3.0`, `MIN_CONSUMER 1.3.0`. The other cases are unchanged at 1.1.0.
+
+Until `kpu-run` reads csp 2 files directly (M5-3b), the files are rewritten by `test_l0_corpus`'s own `trace_of`
+(the program's csp 2 form on the file's recorded inputs), which the byte-for-byte check holds them to.

@@ -129,6 +129,10 @@ inline std::map<std::string, int> scale_roles(const DistributedProgram& p) {
 inline TileProgram distributed_inputs(const DistributedProgram& p, std::uint64_t seed = 1) {
     TileProgram t(p.name);
     const std::map<std::string, int> roles = scale_roles(p);
+    // The operands a getrf factors in place (LU's A): their diagonal is made strictly dominant below.
+    std::set<std::string> factored;
+    for (const MeshAction& a : p.actions)
+        if (a.kind == MeshAction::Kind::Call && a.op == "getrf" && !a.tile.operand.empty()) factored.insert(a.tile.operand);
     std::map<std::string, Dim> bound;                          // index vector -> the fewest rows it indexes
     for (const MeshAction& a : p.actions)
         if (!a.rows.empty())
@@ -171,6 +175,12 @@ inline TileProgram distributed_inputs(const DistributedProgram& p, std::uint64_t
                     op.set_value(r, c, static_cast<double>(lo + k % span));
                 }
         }
+        // A square fp32 operand the program factors in place (LU's A) is made STRICTLY diagonally dominant, as the
+        // flat form's csp_inputs did: every |off-diagonal| here is at most 4, so adding 9 x cols + 8 to the diagonal
+        // puts it above any row's off-diagonal sum, and no pivot is ever a near-tie a host's code generation could
+        // tip (carried into csp 2 by the one-format migration's M5-2g). An integer, so still exact.
+        if (factored.count(o.name) && o.io == "inout" && o.rows == o.cols && op.fp32())
+            for (Dim i = 0; i < o.rows; ++i) op.at(i, i) += 9.0f * static_cast<float>(o.cols) + 8.0f;
         t.add_operand(op);
     }
     return t;

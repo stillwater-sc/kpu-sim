@@ -22,8 +22,9 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <sw/kpu/program/driver/execution_level.hpp>
-#include <sw/kpu/program/csp/lang/parse.hpp>
-#include <sw/kpu/program/driver/csp_run.hpp>
+#include <sw/kpu/program/csp/distributed_behavioral.hpp>
+#include <sw/kpu/program/csp/distributed_l0.hpp>
+#include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/driver/program_spec.hpp>
 #include <sw/kpu/program/serialize/l0_format.hpp>
 #include <sw/kpu/program/tile_check.hpp>
@@ -81,11 +82,22 @@ const std::vector<Case>& cases() {
 
 // The trace kpu-sim produces TODAY from a case's program, on the inputs kpu-run synthesizes:
 // what `kpu-run --emit-l0` would write now.
-TileProgram trace_of(const char* program) {
-    const auto ast = csp::lang::parse(read_file(std::string(kCorpus) + program));
-    const CspReference ref = csp_reference(ast, csp_inputs(ast), 1'000'000);
-    REQUIRE(ref.trace.has_value());
-    return *ref.trace;
+// The program is the case's csp 2 form (tests/program/csp2, translated once from the flat original: the one-format
+// migration's M5-3a), and its inputs are the ones the case's file records, so a regenerated corpus keeps its inputs
+// and its recorded answers. A case with no recorded inputs (the kernel) runs on csp 2's synthesized ones.
+TileProgram trace_of(const char* program, const char* input = nullptr) {
+    const csp::DistributedProgram p = csp::lang::parse_distributed(read_file(std::string("tests/program/csp2/") + program));
+    TileProgram in = csp::distributed_inputs(p);
+    if (input) {
+        const TileProgram recorded = from_string(read_file(std::string(kCorpus) + input));
+        for (const auto& name : recorded.operand_order())
+            if (in.has_operand(name)) in.operand(name).values = recorded.operand(name).values;
+    }
+    const csp::L0Check c = csp::check_l0(p, in);
+    INFO(c.bad << c.no_trace);
+    REQUIRE(c.bad.empty());
+    REQUIRE(c.trace.has_value());
+    return *c.trace;
 }
 
 } // namespace
@@ -163,7 +175,7 @@ TEST_CASE("executing a corpus file is bit-identical to executing the program's t
         const DeviceSpec ds;
         const auto device = make_device(ds);
         TileProgram from_file = from_string(read_file(std::string(kCorpus) + c.input));
-        TileProgram fresh = trace_of(c.program);
+        TileProgram fresh = trace_of(c.program, c.input);
         run_at(ExecutionLevel::Behavioral, from_file, device, Placement::single(device.compute_tiles));
         run_at(ExecutionLevel::Behavioral, fresh, device, Placement::single(device.compute_tiles));
         for (const std::string& key : fresh.operand_order()) {
@@ -208,12 +220,16 @@ TEST_CASE("the corpus files declare the versions they actually need",
     // A test case carries VALUES_ROW records, so it must demand a reader that understands
     // them. If this ever reads 1.0.0 again, an older reader would skip every value record
     // and execute with zero inputs.
+    // LU's trace, made from its csp 2 program since the one-format migration (M5-2g), names its pivot operand P, an
+    // int32 operand: a typed operand needs a 1.3.0 reader, so its input demands one. Its recorded answer, written
+    // before, does not name P.
     for (const Case& c : cases()) {
         for (const char* file : {c.input, c.expected}) {
             const std::string text = read_file(std::string(kCorpus) + file);
             INFO("corpus file " << file);
             CHECK(text.find("VALUES inline\n") != std::string::npos);
-            CHECK(text.find("MIN_CONSUMER 1.1.0\n") != std::string::npos);
+            const bool typed = file == c.input && std::string(c.program) == "lu_64_t16.csp";
+            CHECK(text.find(typed ? "MIN_CONSUMER 1.3.0\n" : "MIN_CONSUMER 1.1.0\n") != std::string::npos);
         }
     }
 }
@@ -265,7 +281,7 @@ TEST_CASE("every corpus file is still the trace kpu-sim produces from its progra
     // The inputs are exact (multiples of 1/8), so the bytes are the same on every host.
     for (const Case& c : cases()) {
         INFO("corpus input " << c.input);
-        CHECK(unproduced(to_test_case(trace_of(c.program))) == unproduced(read_file(std::string(kCorpus) + c.input)));
+        CHECK(unproduced(to_test_case(trace_of(c.program, c.input))) == unproduced(read_file(std::string(kCorpus) + c.input)));
     }
 }
 

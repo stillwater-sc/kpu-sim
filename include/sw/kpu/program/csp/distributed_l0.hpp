@@ -13,14 +13,16 @@
 //   push X from l3[a]:s to l3[b]:t   L3_MOVE X @ l3[a]:s, L3_WRITEBACK X @ l3[b]:t   (a BlockMover's write into L3)
 //   push X from l3[n]:s to dma       L3_STORE X @ l3[n]:s
 //   drain X from l2[n]:r to l3[n]:s  its epilogue's ops on X, then L3_WRITEBACK X @ l3[n]:s
-//   call gemm(a, b) to C at l2[n]:r  [ACC_INIT C from its init] MATMUL_ACCUM C += A . B, L2_STAGE C @ l2[n]:r;
-//                                    each `acc` call one more MATMUL_ACCUM; the epilogue's ops after the last
+//   call gemm(a, b) to C at l2[n]:r  [FEED init (South), ACC_INIT C from its init] FEED A (West), FEED B (North),
+//                                    MATMUL_ACCUM C += A . B, L2_STAGE C @ l2[n]:r; each `acc` call its two FEEDs and
+//                                    one more MATMUL_ACCUM; after the last, the epilogue's ops and DRAIN C (South)
 //   call getrf / laswp / trsm_ll / trsm_ur / gemm_sub
 //                                    LU_DIAG_FACTOR (a pivot slot of each pivot tile's own) / PIVOT_APPLY / TRSM_LOWER_LEFT /
 //                                    TRSM_UPPER_RIGHT / MATMUL_ACCUM alpha -1, each in place on its result tile
 //   a residency's last read          L3_RELEASE or L2_RELEASE, after the op that read it
 //   a `reads 0` residency            released at the program's end
 //
+// Each op carries `line N`, the line its action was written on (a generated program's actions have none).
 // An epilogue's stages are the walker's: add is BIAS_ADD, scale REQUANT (or REQUANT_CHANNELS), an activation
 // ACTIVATION, mxint8 and mxfp8 BLOCK_CONVERT. Addresses carry the node as the L3 module and the compute tile, and
 // bank 0 (banks are untimed, #417).
@@ -226,9 +228,41 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
         }
     };
 
+    // The Streamer's legs, as the walker records them (M5-2g): a FEED for each operand a gemm streams from L2 into
+    // the array (A on the West port, B on the North, an init on the South), and a DRAIN as its result leaves the
+    // array (South), once its chain is whole and its epilogue applied. Structural: neither changes a value.
+    const auto feed = [&](const TileCoord& x, const char* port) {
+        TileOp f;
+        f.kind = TileOpKind::Feed;
+        f.port_kind = PortKind::Input;
+        f.port = port;
+        f.inputs = {x};
+        t.push(f);
+    };
+    const auto drain = [&](const TileCoord& y) {
+        TileOp d;
+        d.kind = TileOpKind::Drain;
+        d.port_kind = PortKind::Output;
+        d.port = "South";
+        d.outputs = {y};
+        t.push(d);
+    };
     for (const std::size_t ai : executed) {
         const MeshAction& a = p.actions.at(ai);
         const std::string w = "action " + std::to_string(ai) + " (" + a.tile.to_string() + "): ";
+        // Every op this action records carries its line, when it was written (a generated program's has none): the
+        // walker's labels, for a trace read beside its program.
+        const std::size_t first_op = t.ops().size();
+        struct Label {
+            TileProgram& t;
+            std::size_t from;
+            int line;
+            ~Label() {
+                if (line > 0)
+                    for (std::size_t k = from; k < t.ops().size(); ++k)
+                        if (t.ops()[k].label.empty()) t.ops()[k].label = "line " + std::to_string(line);
+            }
+        } label{t, first_op, a.line};
         if (!a.rows.empty()) throw L0TraceError(who + w + "a gather or a scatter has no L0 op");
         switch (a.kind) {
             case MeshAction::Kind::Load: {
@@ -296,6 +330,8 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                     auto r = live.find(*a.to);
                     if (r == live.end()) throw L0TraceError(who + w + "an accumulating call into " + a.to->to_string() + ", which holds no result");
                     stale(r->second.tile, r->second.version, a.to->to_string());
+                    feed(tile_at(a.args.at(0)), "West");
+                    feed(tile_at(a.args.at(1)), "North");
                     TileOp mm;
                     mm.kind = TileOpKind::MatMulAccum;
                     mm.inputs = {tile_at(a.args.at(0)), tile_at(a.args.at(1))};
@@ -308,6 +344,7 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                         for (std::size_t k = 0; k < r->second.epilogue_tiles.size(); ++k)
                             stale(r->second.epilogue_tiles[k], r->second.epilogue_versions[k], "the epilogue of " + r->second.tile.to_string());
                         epilogue(*r->second.opener, r->second.tile, r->second.epilogue_tiles);
+                        drain(r->second.tile);   // the chain is whole: its result leaves the array
                     }
                     r->second.version = ver[r->second.tile.to_string()];
                     flush();
@@ -350,6 +387,7 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                                 throw L0TraceError(who + w + "an init " + x.to_string() + " shaped unlike its result " +
                                                    y.to_string() + ": L0's ACC_INIT takes a one-column operand or a tile of its shape");
                         }
+                        feed(x, "South");   // the C stream's edge: the one its drain leaves by
                         TileOp in;
                         in.kind = TileOpKind::AccInit;
                         in.inputs = {x};
@@ -357,6 +395,8 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                         t.push(in);
                         wrote(y);
                     }
+                    feed(tile_at(a.args.at(0)), "West");
+                    feed(tile_at(a.args.at(1)), "North");
                     TileOp mm;
                     mm.kind = TileOpKind::MatMulAccum;
                     mm.inputs = {tile_at(a.args.at(0)), tile_at(a.args.at(1))};
@@ -364,7 +404,10 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                     t.push(mm);
                     wrote(y);
                     for (const SlotRef& s : a.args) read(s);   // every operand, its epilogue's too, as L-B reads them
-                    if (a.merges == 0) epilogue(a, y, epi);
+                    if (a.merges == 0) {
+                        epilogue(a, y, epi);
+                        drain(y);   // a one-call chain: its result leaves the array now
+                    }
                     // L-B reads a call's operands, freeing their slots, before it fills the result's: an init or an
                     // in-place update stages the result under the name its input copy held.
                     flush();

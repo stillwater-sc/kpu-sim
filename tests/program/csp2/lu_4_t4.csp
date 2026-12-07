@@ -1,0 +1,34 @@
+// lu_4_t4.csp: LU of a 4 x 4 matrix in 4 x 4 tiles, kpu-csp-gen's flat schedule translated once (the
+// one-format migration's M5-3a): the L0 fixtures' LU until a native csp 2 LU generator (v0.11.0).
+csp 2
+program lu machine mesh(1x1) {
+  tensor A[4,4] fp32 tile 4x4 inout;
+  vector P[4] int32 tile 4 temp;
+
+  channel ld : dma[0, 0] -> l3[0] slots 0;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel cc : cf[0] -> l2[0] slots 1, 2;
+  channel dc : bm.c[0] -> l3[0] slots 1;
+  channel st : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via ld;
+    store A[0,0] via st;
+  }
+
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;
+  }
+
+  process cf[0] {
+    call getrf(A[0,0] at l2[0]:0) to A[0,0] at l2[0]:1 reads 1, P[0] at l2[0]:2 reads 0 via cc;
+  }
+
+  process bm.c[0] {
+    drain A[0,0] from l2[0]:1 to l3[0]:1 reads 1 via dc;
+  }
+
+  process bm.N[0] {
+    push A[0,0] from l3[0]:1 to dma[0, 0] via st;
+  }
+}
