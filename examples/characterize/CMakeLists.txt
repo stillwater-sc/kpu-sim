@@ -8,6 +8,7 @@
 
 add_executable(tile_characterize tile_characterize.cpp)
 target_link_libraries(tile_characterize PRIVATE kpu_simulator)
+target_compile_definitions(tile_characterize PRIVATE KPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 set_target_properties(tile_characterize PROPERTIES FOLDER "Examples/Characterize")
 
 # Smoke test: a tiny sweep must run and functionally validate (max_err small).

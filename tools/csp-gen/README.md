@@ -43,11 +43,12 @@ The tool came out of [`docs/plans/kpu-run-csp-programs.md`](../../docs/plans/kpu
 
    | Option | Exercises |
    |---|---|
-   | `--dataflow os\|ws\|is` | where partials live: the fabric, or L2 slots merged by the Combiner |
-   | `--orient`, `--stage-a` | panel order, and L2 staging as stated reuse |
+   | `--sub`, `--orient`, `--stage-a`, `--l2-buffers` | a node's block in sub-blocks, their order, L2 staging as stated reuse, and double buffering |
    | `--init` | the accumulator's initial value, streamed in from the array's edge |
    | `--dtype`, `--requant`, `--requant-channels` | number systems, and requantization on the Combiner |
-   | `--place`, `--act` | where an epilogue runs: the fabric, the Combiner, the BlockMover's egress unit, or unfused |
+   | `--place`, `--act`, `--format` | where an epilogue runs (the Combiner, or the BlockMover's drain) and what it does |
+
+   Weight- and input-stationary dataflows (`--dataflow ws|is`) are not in csp 2 yet (#395), and are refused.
 
    The aim is to compare data paths on one operator, which is the architecture work. The plan's
    Q4 says the same: one canonical schedule per operator, and a later schedule search "belongs to
@@ -77,12 +78,19 @@ should not exist.
 ## Usage
 
 ```bash
-kpu-csp-gen --algo matmul --size 64 --tile 16 --l3 32 -o mm.csp
+kpu-csp-gen --algo matmul --size 64 --tile 16 --target tests/program/deploy/kpu_dmm_1x1_s1.json -o mm.csp
 kpu-run --program mm.csp --deploy tests/program/deploy/kpu_dmm_1x1_s1.json --run-dir runs/mm
 ```
 
-- `--algo`, `--size` and `--tile` are required, and so is one of `--l3` or `--target <spec.json>`
-  (a deployment, which also gives the vector units an epilogue's placement is checked against).
+- `--algo`, `--size`, `--tile` and `--target <spec.json>` are required. The target is a `dmm_mesh` deployment, and
+  the program is bound to its mesh.
+- **Every program is `csp 2`,** the one program format (the one-format migration, M5-3b). `--distributed` is
+  accepted, and no longer needed. The flat format's options are refused by name:
+  - `--l3`: csp 2 takes the L3 from the deck;
+  - `--dataflow ws|is`: #395;
+  - the unfused epilogue: retired;
+  - `--algo lu`: LU's csp 2 programs are checked in, in `tests/program/csp2/lu_*.csp`, until a native csp 2 LU
+    generator (v0.11.0).
 - `kpu-csp-gen --help` lists every option and the combinations each accepts.
 - [`docs/ONBOARDING.md`](../../docs/ONBOARDING.md) step 5 shows what to look for in the programs
   it writes.
@@ -91,7 +99,7 @@ kpu-run --program mm.csp --deploy tests/program/deploy/kpu_dmm_1x1_s1.json --run
 
 | Piece | Where |
 |---|---|
-| The generators, a library | `include/sw/kpu/program/csp/gen/generate.hpp` |
+| The generators, a library | `include/sw/kpu/program/csp/gen/distributed_*.hpp` (the gemm's: `distributed_gemm.hpp`) |
 | The executable, a thin wrapper | `tools/csp-gen/csp_gen.cpp` |
 | Its CLI tests | `tools/csp-gen/CMakeLists.txt` |
 

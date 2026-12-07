@@ -930,8 +930,19 @@ No view goes dark between PRs:
      generated and checked-in matmuls (the native generator at every init, order and staging).
    - **The includes:** `kpu-run` no longer includes the flat stack's headers.
 
-   **M5-3b-2:** `kpu-csp-gen` writes csp 2 by default, refusing what csp 2 has no form for yet (ws/is, #395; LU
-   generation, v0.11.0).
+   **M5-3b-2 (done): `kpu-csp-gen` writes csp 2 only.**
+   - **Every program is csp 2,** bound to the `--target` deck's mesh. `--target` is required, and `--distributed`
+     is accepted and no longer needed.
+   - **The flat format's options are refused by name:** `--l3`, `--dataflow ws|is` (#395), `--place unfused`, and
+     `--algo lu` (its csp 2 programs are checked in; a native LU generator is v0.11.0).
+   - **The flat generator** (`gen/generate.hpp`) is no longer called by any tool, only by the translator's tests,
+     which M6 deletes with it.
+   - **Also:** the usage text, the tool's README, the domain-flow README and ONBOARDING describe csp 2. And, folded
+     in from #817: ONBOARDING's reading checklist names csp 2's constructs, and `run_levels`' exit-code text says
+     that L-CA "not run" passes.
+
+   M5 is complete: no tool, example or test reads a flat file or writes flat text, except the translator's own
+   tests, which go with the translator.
    **M5-3:** the format change.
 7. **M6, the deletion:** the old IR, parser, walker, placer, L-B, L-T1, CTE's CSP driver, the flat cycle-core
    paths, and the v6 writer.

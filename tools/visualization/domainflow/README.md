@@ -5,7 +5,7 @@ program's L-B run as domains moving through the program's channels, one CSP acti
 
 ```bash
 # a program, and its run: lb.dflow/ is L-B's record, with every tile's values, and dflow/ the mesh machine's
-kpu-csp-gen --algo matmul --size 64 --tile 16 --l3 32 --dtype int8 -o mm.csp   # int8: the mesh machine runs it
+kpu-csp-gen --algo matmul --size 64 --tile 16 --target tests/program/deploy/kpu_dmm_1x1_s1.json -o mm.csp   # int8: the mesh machine runs it
 kpu-run --program mm.csp --deploy tests/program/deploy/kpu_dmm_1x1_s1.json --run-dir runs/mm
 
 # check it, then look at it

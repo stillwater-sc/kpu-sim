@@ -2,12 +2,12 @@
 // tools/csp-gen/csp_gen.cpp
 // kpu-csp-gen -- write a CSP program (docs/plans/kpu-run-csp-programs.md step 1).
 //
-// The simulator (kpu-run) executes CSP programs; this tool writes them: the canonical
-// schedule of an operator at a size, tiling and L3, as .csp text with its loops. The output
-// is an ordinary program -- read it, edit it, run it.
+// The simulator (kpu-run) executes CSP programs; this tool writes them: the canonical schedule of an operator on
+// a mesh deployment, as csp 2, the one program format. The output is an ordinary program -- read it, edit it,
+// run it. (The flat format, csp 1.x, retired: the one-format migration's M5-3b.)
 //
-//   kpu-csp-gen --algo matmul --size 256 --tile 32 --l3 128 -o matmul.csp
-//   kpu-csp-gen --algo linear --size 128 --tile 32 --target s1.json --act atan --place combiner
+//   kpu-csp-gen --algo matmul --size 256 --tile 32 --target tests/program/deploy/kpu_dmm_1x1_s1.json -o mm.csp
+//   kpu-csp-gen --algo linear --size 128 --tile 32 --target tests/program/deploy/kpu_dmm_2x2.json --act gelu
 //
 // Exit codes: 0 written; 1 the schedule or the language refused it; 2 a usage error.
 //
@@ -24,7 +24,6 @@
 #include <sw/kpu/program/csp/gen/distributed_gather.hpp>
 #include <sw/kpu/program/csp/gen/distributed_transpose.hpp>
 #include <sw/kpu/program/csp/gen/distributed_window.hpp>
-#include <sw/kpu/program/csp/gen/generate.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
@@ -45,94 +44,51 @@ namespace lang = sw::kpu::program::csp::lang;
 namespace platform = sw::kpu::program::platform;
 
 const char* kUsage =
-R"(kpu-csp-gen -- write a CSP program: an operator's canonical schedule, as .csp text.
+R"(kpu-csp-gen -- write a CSP program: an operator's canonical schedule on a mesh, as csp 2.
 
-  --algo <matmul|linear|lu|broadcast|add|rowsum|box3x3|transpose|chained|append|gather>
-                                the operator (broadcast, add, rowsum, box3x3, transpose,
-                                chained, append, gather: --distributed only)
-                                                                     (required)
-  --size <N>                    square: M = N = K = N (N for LU)     (required)
+  --algo <matmul|linear|broadcast|add|rowsum|box3x3|transpose|chained|append|gather>
+                                the operator                         (required)
+  --size <N>                    square: M = N = K = N                (required)
   --tile <T>                    T x T tiles                          (required)
-  --l3 <tiles>                  the machine's L3 capacity, in tiles
-  --target <spec.json>          a deployment: its L3 (device 0), and its vector units, which
-                                a linear epilogue's placement is checked against
-                                (one of --l3, --target is required; --l3 overrides the spec's)
-  --orient <col|row>            matmul, linear: which panel is outer   (default col)
-  --stage-a                     matmul: stage A's row panel in L2 for the loop over B's
-                                panels (the row schedule; declares l2 = tiles per panel)
+  --target <spec.json>          the deployment: a dmm_mesh (its nodes, L3 and L2 slots, and
+                                vector units)                        (required)
+  --dtype <int8|fp32>           matmul and linear: A's and B's number system; C is int32 with
+                                int8, else fp32 (default: matmul int8, the KPU's own case;
+                                linear fp32 unless --requant)
   --init <none|bias|bias-row|accumulate>
-                                matmul: where each accumulator starts, streamed into the
-                                fabric before its first call: bias C = A.B + D, bias-row
+                                matmul: where each accumulator starts: bias C = A.B + D, bias-row
                                 C = A.B + b (b broadcast down the rows), accumulate C += A.B
-                                (default none: from zero)
-  --dtype <fp32|int8>           matmul (and a requantized linear): A's and B's number system;
-                                C (and D or b) is in its registered accumulator's: int8 -> int32
-                                (default fp32; with --distributed, int8)
-  --l2-buffers <1|2>            the L2 slots the program declares (l2 = N): enough for this many
-                                rounds of what one call holds at once, its operands' copies and its
-                                result's slot, on top of what its blocks hold. 1 is single
-                                buffering, 2 double                    (default 2)
-  --dataflow <os|ws|is>         matmul, linear: the stationary operand (default os). os holds C in
-                                the fabric; ws holds B's tile, staged in L2 across the i loop;
-                                is holds A's, across the j loop. ws and is keep C's partials
-                                in L2 slots, merged by the Combiner (they declare
-                                l2 = tiles per panel + 1, take no --orient or --stage-a, and of
-                                --init take bias and bias-row, which the Combiner adds on each
-                                tile's first merge). A linear epilogue under ws or is runs @ combiner on
-                                each tile's final merge, @ bm.egress (ws), or unfused
-  --act <relu|gelu|silu|atan>   linear: the activation               (default relu)
-  --place <fabric|combiner|bm.egress|unfused>
-                                linear: where the epilogue runs      (default fabric)
-  --requant <m,shift>           matmul or linear with an integer --dtype: requantize the result
-                                into the dtype on the Combiner, round(x * m / 2^shift), ties to
-                                even, saturated; C is declared `<dtype> ... out acc <accumulator>`.
-                                A linear's epilogue is then add(b[j]), scale, relu, all @ combiner
-                                (--place combiner): b is in the accumulator's type. A matmul's
-                                --init bias or bias-row (int32) is added before the scale, for
-                                every dataflow; --init accumulate is refused
-  --requant-channels            with --requant: per channel, each column's multiplier and shift
-                                from the int32 vectors qm and qs, scale(qm[j], qs[j]); their
-                                values come with the inputs (--inputs), shifts in 0..62
-  --format <none|mxint8|mxfp8>  linear: convert the result into an OCP Microscaling block format,
-                                after the activation, at --place (combiner | bm.egress)
-                                (default none)
-  --distributed                 a program bound to a mesh (csp 2): --target, a dmm_mesh. --algo broadcast:
-                                P5, a vector of --size elements (tiles of --tile) to every node, east
-                                along row 0 and south down each column, held in every L3 and compute
-                                tile (#609); int32 with int8, else fp32. --algo add: P6, Z = X + Y,
-                                --size x --size, both operands streamed aligned into every node (#610),
-                                in int32 with int8, else fp32. --algo rowsum: P3, the sums of X's
-                                rows, chained west along each mesh row and broadcast back east (#611).
-                                --algo box3x3: P2, a 3 x 3 box filter, a row pass and a column pass
-                                with a halo exchange with four neighbours, one tile per node: --tile
-                                must be --size over the mesh's rows and columns (#612).
-                                --algo transpose: P7, Y = X^T on a square mesh, one tile per node,
-                                each routed along its row to the diagonal and on along its column;
-                                --tile as box3x3's (#613).
-                                --algo chained: P8, E = (A . B) . D, all --size x --size, T = A . B
-                                fused (resident in L2, never stored), in fp32 whatever
-                                --dtype says (#614).
-                                --algo append: P9, a KV-cache decode, a head per node: --size /
-                                --tile steps, each appending a position after 2 and re-reading a
-                                window of 3, in fp32 (#615).
-                                --algo gather: P4, --size rows, --tile wide, gathered from a
-                                --size-row table by idx and scattered by jdx at the DMA, the
-                                mesh moving only the tiles, in fp32 (#616).
-                                --algo matmul: the P1
-                                edge-streamed systolic schedule, A east, B south, C north, one hop at
-                                a time (#608); M = N = K = --size, A and B in --dtype (default
-                                int8, C int32: the KPU's own case). Its epilogue: --requant (C int8,
-                                accumulating in int32; with --requant-channels, by qm and qs),
-                                --format, and --place combiner or bm.egress. A node's block of C
-                                tiles runs in sub-blocks: --sub RxC (default: the largest that fits
-                                its L2), --orient row|col (their order, default row), --stage-a
-                                (A's panel held in L2 for its row), --l2-buffers 1|2 (rounds of
-                                its L2 slots; default 1). --algo linear: the same
-                                with a bias row b and --act (default relu), in fp32 unless
-                                requantized
+  --act <relu|gelu|silu|atan>   linear: the activation, after the bias row b (default relu)
+  --place <combiner|bm.egress>  matmul, linear: where the epilogue runs, on the Combiner (the
+                                gemm's whole result; fabric is its other name) or on the
+                                BlockMover's drain into L3                (default combiner)
+  --requant <m,shift>           matmul, linear: C int8, accumulating in int32, scaled on the
+                                Combiner by round(x * m / 2^shift), ties to even, saturated
+  --requant-channels            with --requant: per channel, by the int32 vectors qm and qs
+  --format <none|mxint8|mxfp8>  matmul, linear: convert the fp32 result into an OCP
+                                Microscaling block format, after the activation
+  --sub <RxC>                   matmul, linear: a node's block of C tiles in R x C sub-blocks
+                                (default: the largest that fits its L2)
+  --orient <row|col>            matmul, linear: the sub-blocks' order       (default row)
+  --stage-a                     matmul, linear: A's panel held in L2 for its row of sub-blocks
+  --l2-buffers <1|2>            matmul, linear: rounds of a sub-block's L2 slots (default 1)
+  --distributed                 accepted, and no longer needed: every program is csp 2
   -o <file>                     write here                           (default: stdout)
 
-The program is validated before it is written; a schedule that does not fit the L3, or a
+The operators: matmul (P1, the edge-streamed systolic schedule, A east, B south, C north, one
+hop at a time, #608); linear (P1 with its bias row and activation); broadcast (P5, a vector of
+--size elements to every node, #609); add (P6, Z = X + Y, #610); rowsum (P3, #611); box3x3 (P2,
+a 3 x 3 box filter with a halo exchange, one tile per node, #612); transpose (P7, one tile per
+node of a square mesh, #613); chained (P8, E = (A . B) . D with T = A . B fused in L2, #614);
+append (P9, a KV-cache decode, #615); gather (P4, rows gathered and scattered by index at the
+DMA, #616).
+
+Retired with the flat format (csp 1.x; the one-format migration, M5-3b), each refused by name:
+--l3 (csp 2 takes the L3 from --target), --dataflow ws and is (not in csp 2 yet, #395), the
+unfused epilogue, and --algo lu (its csp 2 programs are tests/program/csp2/lu_*.csp; a native
+csp 2 LU generator is v0.11.0).
+
+The program is validated before it is written; a schedule that does not fit the deployment, or a
 stage the target cannot run, is refused with the reason.
 )";
 
@@ -173,9 +129,10 @@ int main(int argc, char** argv) {
             return usage("unknown option '" + k + "'");
     for (const char* k : {"--algo", "--size", "--tile"})
         if (!a.count(k)) return usage(std::string(k) + " is required");
-    if (!a.count("--l3") && !a.count("--target")) return usage("--l3 or --target is required");
 
-    gen::Options o;
+    struct {
+        std::string algo;
+    } o;
     o.algo = a["--algo"];
     auto number = [&](const char* k, std::uint64_t& out) {
         const std::string& s = a[k];
@@ -183,16 +140,35 @@ int main(int argc, char** argv) {
         out = std::stoull(s);
         return out > 0;
     };
-    std::uint64_t size = 0, tile = 0, l3 = 0;
+    std::uint64_t size = 0, tile = 0;
     if (!number("--size", size)) return usage("--size: a positive integer");
     if (!number("--tile", tile)) return usage("--tile: a positive integer");
+    // What only the flat format had, refused by name (the one-format migration's M5-3b, decided 2026-12-06).
+    if (o.algo == "lu")
+        return usage("--algo lu: the flat format retired, and a native csp 2 LU generator is v0.11.0; LU's csp 2 programs "
+                     "at the corpus and fixture sizes are tests/program/csp2/lu_<size>_t<tile>.csp");
+    if (a.count("--l3"))
+        return usage("--l3 sized a flat program's L3; a csp 2 program takes its L3 from --target's deck (the flat format "
+                     "retired)");
+    if (a.count("--dataflow")) {
+        const std::string& v = a["--dataflow"];
+        if (v == "ws" || v == "is")
+            return usage("--dataflow " + v + ": weight- and input-stationary are not in csp 2 yet (#395)");
+        if (v != "os") return usage("--dataflow '" + v + "': os (output-stationary, csp 2's schedule)");
+        a.erase("--dataflow");   // os is the schedule csp 2 writes
+    }
+    if (a.count("--place") && a["--place"] == "unfused")
+        return usage("--place unfused: the unfused epilogue retired; csp 2 states fusion as an epilogue (combiner or "
+                     "bm.egress)");
+    if (a.count("--place") && a["--place"] == "str.drain") a["--place"] = "combiner";   // its deprecated spelling (#429)
+    a["--distributed"] = "";   // every program is csp 2
     // A program bound to a mesh (#608): its own generator and its own text form.
-    if (a.count("--distributed")) {
+    {
         if (o.algo != "matmul" && o.algo != "linear" && o.algo != "broadcast" && o.algo != "add" && o.algo != "rowsum" &&
             o.algo != "box3x3" && o.algo != "transpose" && o.algo != "chained" && o.algo != "append" && o.algo != "gather")
             return usage("--distributed writes matmul (P1), linear (P1 with its epilogue), broadcast (P5), add (P6), rowsum (P3), "
                          "box3x3 (P2), transpose (P7), chained (P8), append (P9) or gather (P4); --algo is '" + o.algo + "'");
-        if (!a.count("--target")) return usage("--distributed needs --target, a dmm_mesh deployment");
+        if (!a.count("--target")) return usage("--target is required: a dmm_mesh deployment, the mesh the program is bound to");
         const bool gemm = o.algo == "matmul" || o.algo == "linear";
         for (const auto& [k, v] : a) {
             const bool epilogue = k == "--requant" || k == "--requant-channels" || k == "--place" || k == "--format" ||
@@ -375,102 +351,4 @@ int main(int argc, char** argv) {
         std::cerr << "kpu-csp-gen: wrote " << a["-o"] << "\n";
         return 0;
     }
-    if (a.count("--sub")) return usage("--sub is a mesh program's sub-blocks: with --distributed");
-    o.size = static_cast<sw::kpu::program::Dim>(size);
-    o.tile = static_cast<sw::kpu::program::Dim>(tile);
-    if (a.count("--orient")) o.orient = a["--orient"];
-    if (a.count("--stage-a")) {
-        if (o.algo != "matmul") return usage("--stage-a is matmul's; --algo is '" + o.algo + "'");
-        o.stage_a = true;
-        if (!a.count("--orient")) o.orient = "row";   // A's panel outer: the schedule staging needs
-    }
-    if (a.count("--place")) o.place = a["--place"] == "str.drain" ? "combiner" : a["--place"];   // str.drain: deprecated (#429)
-    if (a.count("--init")) {
-        if (o.algo != "matmul") return usage("--init is matmul's; --algo is '" + o.algo + "'");
-        o.init = a["--init"];
-    }
-    if (a.count("--dtype")) {
-        if (o.algo != "matmul" && o.algo != "linear") return usage("--dtype is matmul's and linear's; --algo is '" + o.algo + "'");
-        o.dtype = a["--dtype"];
-    }
-    if (a.count("--requant")) {
-        if (o.algo != "matmul" && o.algo != "linear") return usage("--requant is matmul's and linear's; --algo is '" + o.algo + "'");
-        const std::string& v = a["--requant"];
-        const auto comma = v.find(',');
-        try {
-            if (comma == std::string::npos) throw std::invalid_argument("no comma");
-            std::size_t used = 0;
-            o.requant_m = std::stoll(v.substr(0, comma), &used);
-            if (used != comma) throw std::invalid_argument("m");
-            const std::string sh = v.substr(comma + 1);
-            o.requant_shift = std::stoi(sh, &used);
-            if (used != sh.size()) throw std::invalid_argument("shift");
-        } catch (const std::exception&) {
-            return usage("--requant '" + v + "': m,shift (integers)");
-        }
-        o.requant = true;
-    }
-    if (a.count("--requant-channels")) o.requant_channels = true;
-    if (a.count("--format")) {
-        if (o.algo != "linear") return usage("--format is linear's; --algo is '" + o.algo + "'");
-        o.format = a["--format"];
-    }
-    if (a.count("--l2-buffers")) {
-        const std::string v = a["--l2-buffers"];
-        if (v != "1" && v != "2") return usage("--l2-buffers is 1 (single buffering) or 2 (double)");
-        o.l2_buffers = std::stoi(v);
-    }
-    if (a.count("--dataflow")) {
-        if (o.algo != "matmul" && o.algo != "linear")
-            return usage("--dataflow is matmul's and linear's; --algo is '" + o.algo + "'");
-        o.dataflow = a["--dataflow"];
-    }
-    if (a.count("--act") && !sw::kpu::program::parse_activation(a["--act"], o.act))
-        return usage("--act '" + a["--act"] + "' (relu | gelu | silu | atan)");
-    if (o.algo != "linear" && (a.count("--act") || a.count("--place")))
-        return usage("--act and --place are the linear operator's; --algo is '" + o.algo + "'");
-    if (o.algo == "lu" && a.count("--orient")) return usage("--orient is matmul's and linear's");
-
-    std::optional<lang::Target> target;
-    try {
-        if (a.count("--target")) {
-            const platform::DeploymentSpec spec = platform::read_spec_file(a["--target"]);
-            if (spec.devices.size() != 1)
-                return usage("--target: the deployment has " + std::to_string(spec.devices.size()) +
-                             " devices; a program is bound to one");
-            const auto& d = spec.devices.front();
-            o.l3 = d.l3.capacity_tiles;
-            if (o.l3 == 0 && !a.count("--l3"))
-                return usage("--target: the deployment's L3 is unbounded (capacity_tiles 0); give --l3");
-            target = lang::target_from(d);
-        }
-        if (a.count("--l3")) {
-            if (!number("--l3", l3)) return usage("--l3: a positive integer");
-            o.l3 = static_cast<std::size_t>(l3);
-        }
-    } catch (const std::exception& e) {
-        return usage(e.what());
-    }
-
-    std::string text;
-    try {
-        text = gen::generate(o, target ? &*target : nullptr);
-    } catch (const gen::GenError& e) {
-        std::cerr << e.what() << "\n";
-        return 1;
-    } catch (const std::exception& e) {
-        std::cerr << "kpu-csp-gen: the generated program was refused: " << e.what() << "\n";
-        return 1;
-    }
-    if (!a.count("-o")) {
-        std::cout << text;
-        return 0;
-    }
-    std::ofstream f(a["-o"]);
-    if (!(f << text)) {
-        std::cerr << "kpu-csp-gen: cannot write '" << a["-o"] << "'\n";
-        return 2;
-    }
-    std::cerr << "kpu-csp-gen: wrote " << a["-o"] << "\n";
-    return 0;
 }
