@@ -78,6 +78,14 @@ add_subdirectory(dsl)
 add_subdirectory(harness)
 add_subdirectory(timing)
 add_subdirectory(coverage)
+# The checked-in version-6 records (tests/fixtures/v6), unpacked for their readers' tests: the C++ readers' here
+# and kpu-run's Python checks (tools/kpu-run). Registered with the tests, apart from the tools and from Python:
+# the extraction is CMake's own (CodeRabbit on #814).
+add_test(NAME v6_fixtures_extract
+    COMMAND ${CMAKE_COMMAND} -DARCHIVE=${CMAKE_SOURCE_DIR}/tests/fixtures/v6/records.tar.gz
+            -DDEST=${CMAKE_BINARY_DIR}/v6_fixtures -P ${CMAKE_SOURCE_DIR}/tests/fixtures/v6/extract_v6.cmake)
+set_tests_properties(v6_fixtures_extract PROPERTIES FIXTURES_SETUP v6_records LABELS "program;domainflow;tileflow")
+
 add_subdirectory(program)
 add_subdirectory(cycle)
 
