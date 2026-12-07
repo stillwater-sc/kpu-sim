@@ -193,8 +193,7 @@ TEST_CASE("A one-tile run's record: A's and B's loads, then C's store", "[cycle]
 TEST_CASE("The DMA engine's waits are intervals that add up to its counts", "[cycle][mflow]") {
     const Recorded x = record("kpu_dmm_1x1_s1.json", 64, 1);   // one read in flight: the window holds the engine up
     REQUIRE(x.run.run.ok);
-    for (const auto& f : x.run.records.mflow)
-        if (f.record && !f.record->bursts.empty()) check_engine(f, x.window);
+    for (const auto& f : x.run.records.mflow) check_engine(f, x.window);   // every engine has its record
     const MFR& r = *x.run.records.mflow[0].record;
     CHECK(x.run.records.mflow[0].counts.waited(DmaWait::Window) > 0);
     CHECK(std::any_of(r.waits.begin(), r.waits.end(), [](const auto& w) { return w.reason == MFR::WaitReason::Window; }));
@@ -294,10 +293,11 @@ TEST_CASE("Version 4 reads version 3, and refuses a request whose kind and direc
 TEST_CASE("A 2x2 mesh's records, its tiles over the NoC, agree with each engine's counts", "[cycle][mflow][noc]") {
     const Recorded x = record("kpu_dmm_2x2.json", 64);
     REQUIRE(x.run.run.ok);
+    REQUIRE(x.run.records.mflow.size() == 4);   // 2 controllers x 2 engines
     std::size_t with = 0;
     for (const auto& f : x.run.records.mflow) {
-        if (!f.record || f.record->bursts.empty()) continue;
-        check_engine(f, x.window);
+        check_engine(f, x.window);   // every engine has its record, an idle one's empty (CodeRabbit, local review)
+        if (f.record->bursts.empty()) continue;
         if (with++ == 0) {   // the first engine with bursts: the bundle mflow_check.py checks (cycle_mflow_check_2x2)
             const std::string dir = std::string(KPU_BINARY_DIR) + "/cycle_mflow_2x2.mflow";
             std::filesystem::remove_all(dir);

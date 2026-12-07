@@ -1241,8 +1241,9 @@ endif()
 # The version-6 records (tests/fixtures/v6, decided 2026-12-06): kpu-run's flat path, their only producer in
 # kpu-sim, retires in the one-format migration's M3d-2b, and the version-6 readers' tests read these checked-in
 # records instead, unpacked into ${KPU_V6} by v6_fixtures_extract. Its consumers are tests: with tests off, a
-# cached KPU_PYTHON3 must not reach them (local review of M3d-2b-1).
-if(KPU_BUILD_TESTS AND KPU_PYTHON3)
+# cached KPU_PYTHON3 must not reach them (local review of M3d-2b-1). The extraction is CMake's own (no Python):
+# the C++ readers' tests need the records too, in a build without Python (CodeRabbit, local review of M5-2f).
+if(KPU_BUILD_TESTS)
     add_test(NAME v6_fixtures_extract
         COMMAND ${CMAKE_COMMAND} -DARCHIVE=${CMAKE_SOURCE_DIR}/tests/fixtures/v6/records.tar.gz -DDEST=${KPU_V6}
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/extract_v6.cmake)
