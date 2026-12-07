@@ -947,6 +947,38 @@ No view goes dark between PRs:
 7. **M6, the deletion:** the old IR, parser, walker, placer, L-B, L-T1, CTE's CSP driver, the flat cycle-core
    paths, and the v6 writer.
 
+   **CTE itself stays.** Its engine (`concurrent_timing_executor.hpp`, its processes, credit pools and tag CAM)
+   still runs the schedule and graph runners and `kpu-memsim`; retiring it is R5/R6 of
+   `docs/plans/retire-concurrent-timing-executor.md` (v0.11.0). M6 deletes only its CSP driver
+   (`timing/csp_driver.hpp`, `csp_records.hpp`). `models/dataflow/` is not part of the flat stack (#266).
+
+   **The order** (each PR builds and passes alone):
+   - **M6-1:** the tests off the flat stack;
+   - **M6-2:** what csp 2 keeps of flat headers, moved out (the lexer, L-B's tile helpers, `VeOp`, the compute
+     rig);
+   - **M6-3:** the v6 writers and the virtual platform's flat API;
+   - **M6-4:** the flat headers;
+   - **M6-5:** the flat `.csp` files.
+
+   **M6-1 (done): no test uses the flat generator, the translator or the flat driver.**
+   - **Ported** onto csp 2 sources (each tested a csp 2 property through a flat source):
+     - `test_csp2_l0_trace`: the flat generator's variants become the native gemm's (every init, sub-blocks in
+       either order, A staged; the epilogues are `test_csp2_epilogue_trace`'s), and the carried flat files
+       become every checked-in csp 2 file;
+     - `test_csp2_lt1`: getrf's pivot, laswp's and an epilogue's operands on `tests/program/csp2`'s LU and
+       linear;
+     - `test_csp2_files`: inputs from `distributed_inputs`, which keeps the domains.
+   - **Deleted:** `test_csp2_migration` (the translator's), and `test_csp2_files`' flat-equality case.
+   - **Stale includes** dropped from `test_cycle_run_distributed` and `test_virtual_platform`.
+   - **A generator bug the port found:** a bias row's b[j] was fed into both init slots when consecutive chains
+     opened from it (down a column of chains), two live copies in one L2, which L0 refuses. Consecutive chains
+     now share the copy, fed once and read once by each, and its L3 copy's reads count the feeds.
+   - **Folded in from #818 (CodeRabbit, Minor):** an LU cell of the characterize sweep is refused when its program
+     does not fit the cell's L3; the unbounded-L3 test matches its cell's row; `kpu-csp-gen`'s header example fits
+     the s1 deck; its README's opening lists csp 2's operators and dataflow. `dflow_rtl_sample.py --program-out`
+     is documented as the one flat text kpu-sim still writes: a v6 record's own program (its test no longer
+     writes it).
+
 **The PR sequence as first proposed** (each its own PR, each kept green), kept for its inventory:
 1. **M1, the generators.** Each flat algorithm emits `csp 2` on a 1x1 mesh, as P1 already does for matmul:
    - matmul's `--stage-a` (L2 staging as feeds with `reads`), `--orient row`, and ws and is (the order of the

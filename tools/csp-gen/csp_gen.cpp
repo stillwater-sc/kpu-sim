@@ -6,7 +6,7 @@
 // a mesh deployment, as csp 2, the one program format. The output is an ordinary program -- read it, edit it,
 // run it. (The flat format, csp 1.x, retired: the one-format migration's M5-3b.)
 //
-//   kpu-csp-gen --algo matmul --size 256 --tile 32 --target tests/program/deploy/kpu_dmm_1x1_s1.json -o mm.csp
+//   kpu-csp-gen --algo matmul --size 128 --tile 32 --target tests/program/deploy/kpu_dmm_1x1_s1.json -o mm.csp
 //   kpu-csp-gen --algo linear --size 128 --tile 32 --target tests/program/deploy/kpu_dmm_2x2.json --act gelu
 //
 // Exit codes: 0 written; 1 the schedule or the language refused it; 2 a usage error.

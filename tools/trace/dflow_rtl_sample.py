@@ -27,9 +27,13 @@ Usage:
     python3 dflow_rtl_sample.py --addressed -o rtl_sample_addressed.dflow
     python3 dflow_rtl_sample.py --names A,B,C --program-out s.csp -o rtl_sample_abc.dflow
 
---names gives the operands other names, the same record otherwise (#402): L-CA maps a program's
-matrices onto A, B and C, so under A,B,C it runs the sample's program (--program-out), and
-dflow_diff.py joins its record with the sample's.
+--names gives the operands other names, the same record otherwise (#402), and dflow_diff.py joins
+the record with L-CA's of the same program (the checked-in v6 timed_sample_lca.dflow).
+
+--program-out writes the sample's program, which is csp 1.1: a version-6 record carries a flat program,
+and its steps name that program's lines. kpu-run no longer runs a flat program (the one-format
+migration's M5-3b), so the option writes the v6 record's own program for reading, the one flat text
+kpu-sim still writes.
 
 Standard library only.
 

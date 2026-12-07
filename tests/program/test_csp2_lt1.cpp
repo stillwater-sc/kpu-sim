@@ -13,10 +13,7 @@
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
 #include <sw/kpu/program/csp/distributed_transactional.hpp>
 #include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
-#include <sw/kpu/program/csp/gen/generate.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
-#include <sw/kpu/program/csp/translate_flat.hpp>
-#include <sw/kpu/program/driver/csp_run.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 #include <sw/kpu/program/record/tile_flow_lod.hpp>
 #include <sw/kpu/program/record/tile_flow_record.hpp>
@@ -47,12 +44,14 @@ characterize::DeviceDescriptor descriptor(const platform::DeviceSpecification& d
     return one.device_view(0);
 }
 
-TileProgram inputs_for(const csp::DistributedProgram& p, const std::string& flat) {
-    TileProgram in = driver::csp_inputs(csp::lang::parse(flat));
-    const TileProgram declared = csp::distributed_inputs(p, 3);
-    for (const auto& name : declared.operand_order())
-        if (!in.has_operand(name)) in.add_operand(declared.operand(name));
-    return in;
+// A checked-in csp 2 file (tests/program/csp2): the flat generator's LU and linear, translated once (the one-format
+// migration's M5-3a), which these cases took from the flat generator until M6-1.
+csp::DistributedProgram csp2_file(const std::string& name) {
+    std::ifstream in("tests/program/csp2/" + name, std::ios::binary);
+    REQUIRE(in.good());
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    return csp::lang::parse_distributed(ss.str());
 }
 
 }  // namespace
@@ -663,14 +662,8 @@ program sub machine mesh(1x1) {
 
 TEST_CASE("M3b: a csp 2 run's tile-flow record names getrf's pivot as written by its op", "[program][csp][lt1][m3b]") {
     // The pivot is getrf's second result: its op writes it, as it writes the factored tile (local review of M3b-2).
-    csp::gen::Options o;
-    o.algo = "lu";
-    o.size = 32;
-    o.tile = 16;
-    o.l3 = 128;
-    const std::string flat = csp::gen::generate(o);
-    const csp::DistributedProgram p = csp::translate_flat(csp::lang::parse(flat));
-    const TileProgram in = inputs_for(p, flat);
+    const csp::DistributedProgram p = csp2_file("lu_32_t16.csp");
+    const TileProgram in = csp::distributed_inputs(p, 3);
     csp::DistributedBehavioral lb;
     lb.run(p, in);
     const platform::DeploymentSpec spec = platform::read_spec_file("tests/program/deploy/kpu_dmm_1x1.json");
@@ -718,14 +711,8 @@ std::optional<bool> op_names(const record::TileFlowRecord& rec, std::size_t op, 
 
 TEST_CASE("M3b: a laswp's op names the pivot it reads", "[program][csp][lt1][m3b]") {
     // No leg moves the pivot (the panel unit's swaps), so the record names it for the op (local review of M3b-2).
-    csp::gen::Options o;
-    o.algo = "lu";
-    o.size = 32;
-    o.tile = 16;
-    o.l3 = 128;
-    const std::string flat = csp::gen::generate(o);
-    const csp::DistributedProgram p = csp::translate_flat(csp::lang::parse(flat));
-    const record::TileFlowRecord rec = lt1_record(p, inputs_for(p, flat), "kpu_dmm_1x1.json");
+    const csp::DistributedProgram p = csp2_file("lu_32_t16.csp");
+    const record::TileFlowRecord rec = lt1_record(p, csp::distributed_inputs(p, 3), "kpu_dmm_1x1.json");
     std::size_t laswps = 0;
     for (std::size_t i = 0; i < p.actions.size(); ++i)
         if (p.actions[i].kind == csp::MeshAction::Kind::Call && p.actions[i].op == "laswp") {
@@ -788,15 +775,8 @@ TEST_CASE("M3b: an op names every operand it reads: an epilogue's, and a pivot w
           "[program][csp][lt1][m3b]") {
     // A call's epilogue operands and a laswp's pivot produce no leg of their own (CodeRabbit on #787).
     SECTION("an epilogue's operand") {
-        csp::gen::Options o;
-        o.algo = "linear";
-        o.size = 32;
-        o.tile = 16;
-        o.l3 = 128;
-        o.place = "combiner";
-        const std::string flat = csp::gen::generate(o);
-        const csp::DistributedProgram p = csp::translate_flat(csp::lang::parse(flat));
-        const record::TileFlowRecord rec = lt1_record(p, inputs_for(p, flat), "kpu_dmm_1x1.json");
+        const csp::DistributedProgram p = csp2_file("linear_64_t16_relu.csp");
+        const record::TileFlowRecord rec = lt1_record(p, csp::distributed_inputs(p, 3), "kpu_dmm_1x1.json");
         std::size_t checked = 0;
         for (std::size_t i = 0; i < p.actions.size(); ++i) {
             const csp::MeshAction& a = p.actions[i];

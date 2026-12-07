@@ -193,6 +193,24 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
     for (const auto& [i0, j0] : blocks)
         for (Dim il = 0; il < sa; ++il)
             for (Dim jl = 0; jl < sb; ++jl) chains.push_back({i0 + il, j0 + jl});
+    // A chain's init slot, one of two. Consecutive chains that open from one init tile (a bias row's b[j], down a
+    // column of chains) share its copy: fed once, and read once by each. Two live copies of a tile in one L2 are not
+    // a program L0 can trace (one-format migration, M6-1). init_reads is a run's reads, at its first chain; 0 after.
+    std::vector<std::uint32_t> init_slot(chains.size(), 0), init_reads(chains.size(), 0);
+    for (std::size_t n = 0, first = 0, runs = 0; n < chains.size(); ++n)
+        if (n > 0 && row_init && chains[n].second == chains[n - 1].second) {
+            init_slot[n] = init_slot[n - 1];
+            ++init_reads[first];
+        } else {
+            first = n;
+            init_slot[n] = static_cast<std::uint32_t>(runs++ % 2);
+            init_reads[n] = 1;
+        }
+    // A bias row's b[jj] is fed into L2 once per run of chains it opens: its L3 copy's reads, with the push onward.
+    std::vector<std::uint32_t> row_feeds(static_cast<std::size_t>(b), 0);
+    if (row_init)
+        for (std::size_t n = 0; n < chains.size(); ++n)
+            if (init_reads[n]) ++row_feeds[static_cast<std::size_t>(chains[n].second)];
     // Pools, and the room the cluster gives them: two rounds of A and B when the block is one sub-block; every
     // tile of the node's panels when sub-blocks reuse them. The init pool (I0) holds every init tile a node sees:
     // a bias row's b tiles, or a tile init's tiles of this node's block and of every column east of it.
@@ -332,8 +350,9 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
                 for (std::size_t n = 0; n < tiles.size(); ++n) {
                     const auto& [tile, owner] = tiles[n];
                     const bool own = owner == r;
-                    // Its reads here: a feed per chain it opens (a bias row: a rows; a tile: one), a push onward.
-                    const std::uint32_t reads = (own ? (row_init ? a : 1) : 0) + (row_init ? (onward ? 1 : 0) : (own ? 0 : 1));
+                    // Its reads here: a feed per run of chains it opens (a bias row: row_feeds; a tile: one), a push onward.
+                    const std::uint32_t reads =
+                        (own ? (row_init ? row_feeds[n] : 1) : 0) + (row_init ? (onward ? 1 : 0) : (own ? 0 : 1));
                     if (enters) {
                         MeshAction x;
                         x.kind = MeshAction::Kind::Load;
@@ -353,7 +372,7 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
                         x.tile = tiles[n].first;
                         x.from = L3s(t, I0 + static_cast<std::uint32_t>(n));
                         x.to = L3s(south, I0 + static_cast<std::uint32_t>(n));
-                        x.reads = a + (r + 2 < R ? 1 : 0);
+                        x.reads = row_feeds[n] + (r + 2 < R ? 1 : 0);
                         x.channel = i_in.at(south);
                         act(mover(Role::SendS, t), x);
                     }
@@ -494,8 +513,8 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
                 const auto tiles = init_tiles(r, c);
                 for (Dim n = 0; n < chains.size(); ++n) {
                         const auto [ii, jj] = chains[n];
-                        if (!any_init) {
-                            feed_vecs(fx, n);
+                        if (!any_init || init_reads[n] == 0) {   // no init, or the run's copy is in L2 already
+                            if (!on_drain) feed_vecs(fx, n);
                             continue;
                         }
                         // This chain's init: b[jj] of this column, or X[ii, jj] of this node's block.
@@ -510,8 +529,8 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
                         x.kind = MeshAction::Kind::Feed;
                         x.tile = tiles[at].first;
                         x.from = L3s(t, I0 + static_cast<std::uint32_t>(at));
-                        x.to = L2s(t, L2I + n % 2);
-                        x.reads = 1;
+                        x.to = L2s(t, L2I + init_slot[n]);
+                        x.reads = init_reads[n];
                         x.channel = fx;
                         act(mover(Role::FeedX, t), x);
                         if (!on_drain) feed_vecs(fx, n);
@@ -561,7 +580,7 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
                             x.to = L2s(t, acc_slot(static_cast<Dim>(bi), il, jl));
                             if (k == 0) {
                                 if (any_init) {   // the chain opens from its init, in the slot it was fed to
-                                    x.args.push_back(L2s(t, L2I + static_cast<std::uint32_t>(n % 2)));
+                                    x.args.push_back(L2s(t, L2I + init_slot[n]));
                                     x.init = true;
                                 }
                                 if (!on_drain && !stages.empty()) {   // the Combiner's epilogue, its vectors last

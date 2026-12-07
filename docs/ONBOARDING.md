@@ -305,8 +305,8 @@ Look for:
 
 ### Step 6: read a test, then change something
 
-- `tests/program/test_csp2_migration.cpp` translates each flat program onto `csp 2` and checks its
-  values against the flat machine's L-B.
+- `tests/program/test_csp2_l0_trace.cpp` runs `csp 2` programs at L-B, the native gemm's variants
+  and every checked-in file in `tests/program/csp2`, and replays each one's L0 trace to L-B's values.
 - `tests/cycle/test_cycle_machine_dflow.cpp` runs programs on the mesh machine and checks its
   records: the steps joined to the machine's transactions, each DMA engine's memory flow, the
   counters' laws.

@@ -44,11 +44,21 @@ if(KPU_BUILD_TESTS)
             -DCMD=$<TARGET_FILE:tile_characterize>
             -DARGS=--algo$<SEMICOLON>matmul$<SEMICOLON>--sizes$<SEMICOLON>256$<SEMICOLON>--tiles$<SEMICOLON>32$<SEMICOLON>--compute-tiles$<SEMICOLON>1
             -DEXPECT_CODE=0
-            -DMUST_MATCH=matmul +256 +32 +1 single
+            "-DMUST_MATCH=matmul +256 +32 +1 +single"
             -DMUST_NOT_MATCH=skipped
             -P ${CMAKE_SOURCE_DIR}/tools/kpu-run/expect_exit.cmake
     )
     set_tests_properties(tile_characterize_unbounded_l3 PROPERTIES LABELS "program;characterize")
+    # An LU cell whose checked-in program does not fit the cell's L3 is refused with the reason (CodeRabbit on #818).
+    add_test(NAME tile_characterize_lu_l3
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:tile_characterize>
+            -DARGS=--algo$<SEMICOLON>lu$<SEMICOLON>--sizes$<SEMICOLON>64$<SEMICOLON>--tiles$<SEMICOLON>16$<SEMICOLON>--compute-tiles$<SEMICOLON>1$<SEMICOLON>--l3-tiles$<SEMICOLON>1
+            -DEXPECT_CODE=0
+            "-DMUST_MATCH=lu 64 t16 CF 1 single: skipped, the program needs [0-9]+ L3 slots; the L3 holds 1"
+            -P ${CMAKE_SOURCE_DIR}/tools/kpu-run/expect_exit.cmake
+    )
+    set_tests_properties(tile_characterize_lu_l3 PROPERTIES LABELS "program;characterize")
 
     # Bad numeric input must exit 2 rather than abort. These were bare std::stod/std::stoul:
     # "abc" threw uncaught (SIGABRT, indistinguishable in CI from a crash in the model) and

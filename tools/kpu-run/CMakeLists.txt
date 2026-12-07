@@ -1008,7 +1008,6 @@ if(KPU_BUILD_TESTS)
         # they join, and the diff names the first divergence); and L-T1's against L-CA's.
         add_test(NAME dflow_rtl_sample_abc
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/dflow_rtl_sample.py --names A,B,C
-                    --program-out ${CMAKE_CURRENT_BINARY_DIR}/rtl_sample_abc.csp
                     -o ${CMAKE_CURRENT_BINARY_DIR}/rtl_sample_abc.dflow)
         set_tests_properties(dflow_rtl_sample_abc PROPERTIES FIXTURES_SETUP dflow_rtl_sample_abc)
         add_test(NAME dflow_diff_selftest

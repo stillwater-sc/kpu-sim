@@ -15,13 +15,11 @@
 #include <sw/kpu/program/csp/distributed_l0.hpp>
 #include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
 #include <sw/kpu/program/csp/gen/distributed_reduction.hpp>
-#include <sw/kpu/program/csp/gen/generate.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
-#include <sw/kpu/program/csp/translate_flat.hpp>
-#include <sw/kpu/program/driver/csp_run.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 #include <sw/kpu/program/tile_program_reference.hpp>
 
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -66,14 +64,6 @@ void check_trace(const csp::DistributedProgram& p, const TileProgram& inputs) {
     CHECK(csp::compare_trace(p, trace, lb.result()).empty());
 }
 
-TileProgram inputs_for(const csp::DistributedProgram& p, const std::string& flat = "") {
-    TileProgram in = flat.empty() ? csp::distributed_inputs(p, 3) : driver::csp_inputs(csp::lang::parse(flat));
-    const TileProgram declared = csp::distributed_inputs(p, 3);
-    for (const auto& name : declared.operand_order())
-        if (!in.has_operand(name)) in.add_operand(declared.operand(name));
-    return in;
-}
-
 std::string read_file(const std::string& path) {
     std::ifstream in(path);
     REQUIRE(in.good());
@@ -106,90 +96,44 @@ TEST_CASE("M3a: P1's gemm, every init, int8 and fp32, on 1x1, 2x2 and 4x4: its t
             }
 }
 
-TEST_CASE("M3a: every translated flat generator variant's trace replays to L-B's values", "[program][csp][l0][m3a]") {
-    const auto translated = [](const csp::gen::Options& o) {
-        const std::string flat = csp::gen::generate(o);
-        const csp::DistributedProgram p = csp::translate_flat(csp::lang::parse(flat));
-        check_trace(p, inputs_for(p, flat));
-    };
+// The flat generator's variants, now the native gemm generator's (the one-format migration's M6-1): every init, in
+// sub-blocks of either order, A staged, on one node of the s1 deck. Requantization, the epilogues and a block format
+// are test_csp2_epilogue_trace's; LU is the checked-in files' (below).
+TEST_CASE("M3a: the native gemm's variants, every init, either order, A staged: each trace replays to L-B's values",
+          "[program][csp][l0][m3a]") {
     for (const char* dtype : {"int8", "fp32"})
         for (const char* init : {"none", "bias", "bias-row", "accumulate"})
-            for (const char* orient : {"col", "row"}) {
-                CAPTURE(dtype, init, orient);
-                csp::gen::Options o;
-                o.algo = "matmul";
-                o.size = 48;
-                o.tile = 16;
-                o.l3 = 128;
-                o.dtype = dtype;
-                o.init = init;
-                o.orient = orient;
-                translated(o);
-                if (std::string(orient) == "row") {
-                    o.stage_a = true;
-                    translated(o);
+            for (const char* order : {"col", "row"})
+                for (const bool stage_a : {false, true}) {
+                    if (stage_a && std::string(order) != "row") continue;
+                    CAPTURE(dtype, init, order, stage_a);
+                    const bool fp32 = std::string(dtype) == "fp32";
+                    platform::DeviceSpecification d = deck("kpu_dmm_1x1_s1.json");
+                    if (fp32) d.cluster->compute_tile.fabric.mac = "fp32";
+                    csp::gen::DistributedGemm g;
+                    g.m = g.n = g.k = 48;
+                    g.tile = 16;
+                    g.ab_type = dtype;
+                    g.c_type = fp32 ? "fp32" : "int32";
+                    g.init = init;
+                    g.order = order;
+                    g.stage_a = stage_a;
+                    const csp::DistributedProgram p = csp::gen::generate_distributed_gemm(g, d);
+                    check_trace(p, csp::distributed_inputs(p, 3));
                 }
-            }
-    SECTION("requantized, by one scale and per channel") {
-        csp::gen::Options o;
-        o.algo = "matmul";
-        o.size = 48;
-        o.tile = 16;
-        o.l3 = 128;
-        o.dtype = "int8";
-        o.requant = true;
-        o.requant_m = 3;
-        o.requant_shift = 4;
-        translated(o);
-        o.requant_channels = true;
-        translated(o);
-    }
-    SECTION("linear, each epilogue place, and a block format") {
-        for (const char* place : {"fabric", "combiner", "bm.egress"}) {
-            CAPTURE(place);
-            csp::gen::Options o;
-            o.algo = "linear";
-            o.size = 32;
-            o.tile = 16;
-            o.l3 = 128;
-            o.place = place;
-            translated(o);
-        }
-        csp::gen::Options o;
-        o.algo = "linear";
-        o.size = 32;
-        o.tile = 16;
-        o.l3 = 128;
-        o.place = "combiner";
-        o.format = "mxint8";
-        translated(o);
-    }
-    SECTION("LU, 1 to 5 tiles a side") {
-        for (const Dim size : {Dim{16}, Dim{32}, Dim{80}}) {
-            CAPTURE(size);
-            csp::gen::Options o;
-            o.algo = "lu";
-            o.size = size;
-            o.tile = 16;
-            o.l3 = 128;
-            translated(o);
-        }
-    }
 }
 
-TEST_CASE("M3a: the hand-written flat programs the migration carries: each trace replays to L-B's values",
-          "[program][csp][l0][m3a]") {
-    for (const char* f : {"examples/program/matmul_48_stage_a.csp", "tests/program/corpus/linear_64_t16_relu.csp",
-                          "tests/program/corpus/lu_64_t16.csp", "tests/program/corpus/matmul_32x32x32_t16.csp",
-                          "tests/program/corpus/matmul_48x48x48_t16.csp", "tests/program/csp/matmul_6x4x8_t2x2x4.csp",
-                          "tests/program/csp/matmul_7x5x6_t3x2x4.csp", "tests/program/csp/matmul_int8_16_t4_bias_row.csp",
-                          "tests/program/dflow/streamed_lowest.csp", "tests/program/tilecmd/matmul_int8_4.csp",
-                          "tests/program/tilecmd/matmul_int8_8_t4.csp", "tests/program/tilecmd/matmul_int8_nested_acc.csp"}) {
-        CAPTURE(f);
-        const std::string flat = read_file(f);
-        const csp::DistributedProgram p = csp::translate_flat(csp::lang::parse(flat));
-        check_trace(p, inputs_for(p, flat));
+// Every checked-in csp 2 file: the flat programs the migration carried, translated once, and LU at every size.
+TEST_CASE("M3a: the checked-in csp 2 programs: each trace replays to L-B's values", "[program][csp][l0][m3a]") {
+    std::size_t n = 0;
+    for (const auto& e : std::filesystem::directory_iterator("tests/program/csp2")) {
+        if (e.path().extension() != ".csp") continue;
+        CAPTURE(e.path().string());
+        const csp::DistributedProgram p = csp::lang::parse_distributed(read_file(e.path().string()));
+        check_trace(p, csp::distributed_inputs(p, 3));
+        ++n;
     }
+    CHECK(n == 19);
 }
 
 TEST_CASE("M3a: what L0 has no op for is refused by name", "[program][csp][l0][m3a]") {
