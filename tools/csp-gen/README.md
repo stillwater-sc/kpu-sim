@@ -88,8 +88,13 @@ kpu-csp-gen --algo matmul --size 64 --tile 16 --target tests/program/deploy/kpu_
 kpu-run --program mm.csp --deploy tests/program/deploy/kpu_dmm_1x1_s1.json --run-dir runs/mm
 ```
 
-- `--algo`, `--size`, `--tile` and `--target <spec.json>` are required. The target is a `dmm_mesh` deployment, and
+- `--algo`, `--size`, `--tile` and `--target <spec.json>` are required (`--size` not for a matmul or linear given all of
+  `--m`, `--n` and `--k`, below). The target is a `dmm_mesh` deployment, and
   the program is bound to its mesh.
+- **A matmul or linear of any shape:** `--m`, `--n` and `--k` set C's rows and columns and the reduction's length,
+  each defaulting to `--size`; with all three, `--size` may be left out. #384's edge-tile shapes, such as
+  `--m 7 --n 9 --k 6 --tile 4`, end in a partial tile in every dimension. On a mesh larger than 1x1, C's tiles
+  must divide over the nodes.
 - **Every program is `csp 2`,** the one program format (the one-format migration, M5-3b). `--distributed` is
   accepted, and no longer needed. The flat format's options are refused by name:
   - `--l3`: csp 2 takes the L3 from the deck;

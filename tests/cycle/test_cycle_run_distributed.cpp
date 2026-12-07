@@ -38,6 +38,7 @@
 
 #include <cmath>
 #include <string>
+#include <tuple>
 
 using namespace sw::kpu::cycle;
 namespace dist = sw::kpu::program::csp;
@@ -166,6 +167,34 @@ TEST_CASE("run_distributed: P1's GEMM on every node's PE array gives L-B's C, wo
     CAPTURE(name, n);
     const DeviceSpecification d = deck(name);
     const dist::DistributedProgram p = dist::gen::generate_distributed_gemm({n, n, n, 16}, d);
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 7));
+    INFO(report(r));
+    REQUIRE(r.ok);
+}
+
+TEST_CASE("run_distributed: #384's edge-tile shapes, any M, N and K, give L-B's C, word for word", "[cycle][dmm][run][gemm]") {
+    // The kpugen RTL's matmul shapes (tests/unit/test_matmul.py): every dimension ends in a partial tile, and
+    // (1, 11, 1) is one row by one reduction step. On kpu_s1's machine, the 1x1 node, as the RTL's one tile.
+    const auto [m, n, k] = GENERATE(std::make_tuple(Dim{7}, Dim{9}, Dim{6}), std::make_tuple(Dim{9}, Dim{2}, Dim{13}),
+                                    std::make_tuple(Dim{1}, Dim{11}, Dim{1}), std::make_tuple(Dim{9}, Dim{7}, Dim{10}));
+    const Dim tile = GENERATE(Dim{2}, Dim{4});
+    CAPTURE(m, n, k, tile);
+    const DeviceSpecification d = deck("kpu_dmm_1x1_s1.json");
+    const dist::DistributedProgram p = dist::gen::generate_distributed_gemm({m, n, k, tile}, d);
+    REQUIRE(p.operand("C")->rows == m);
+    REQUIRE(p.operand("C")->cols == n);
+    REQUIRE(p.operand("A")->cols == k);
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 7));
+    INFO(report(r));
+    REQUIRE(r.ok);
+}
+
+TEST_CASE("run_distributed: a ragged, non-square gemm over a 4x4 mesh gives L-B's C, word for word", "[cycle][dmm][run][gemm]") {
+    // C's 4 x 4 tiles divide over the mesh; its last row and column of tiles, and A's last tile of K, are partial.
+    const auto [m, n, k] = GENERATE(std::make_tuple(Dim{30}, Dim{29}, Dim{7}), std::make_tuple(Dim{25}, Dim{31}, Dim{13}));
+    CAPTURE(m, n, k);
+    const DeviceSpecification d = deck("kpu_dmm_4x4.json");
+    const dist::DistributedProgram p = dist::gen::generate_distributed_gemm({m, n, k, 8}, d);
     const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 7));
     INFO(report(r));
     REQUIRE(r.ok);

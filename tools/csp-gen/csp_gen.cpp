@@ -36,6 +36,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -48,7 +49,10 @@ R"(kpu-csp-gen -- write a CSP program: an operator's canonical schedule on a mes
 
   --algo <matmul|linear|broadcast|add|rowsum|box3x3|transpose|chained|append|gather>
                                 the operator                         (required)
-  --size <N>                    square: M = N = K = N                (required)
+  --size <N>                    square: M = N = K = N                (required, unless matmul
+                                or linear has all of --m, --n and --k)
+  --m <M>, --n <N>, --k <K>     matmul, linear: C is M x N, the reduction K long; each defaults
+                                to --size (#384's edge-tile shapes, such as --m 7 --n 9 --k 6)
   --tile <T>                    T x T tiles                          (required)
   --target <spec.json>          the deployment: a dmm_mesh (its nodes, L3 and L2 slots, and
                                 vector units)                        (required)
@@ -123,12 +127,15 @@ int main(int argc, char** argv) {
         a[k] = argv[++i];
     }
     for (const auto& [k, v] : a)
-        if (k != "--algo" && k != "--size" && k != "--tile" && k != "--l3" && k != "--target" && k != "--orient" &&
+        if (k != "--algo" && k != "--size" && k != "--m" && k != "--n" && k != "--k" && k != "--tile" && k != "--l3" &&
+            k != "--target" && k != "--orient" &&
             k != "--act" && k != "--place" && k != "--stage-a" && k != "--init" && k != "--dtype" &&
             k != "--dataflow" && k != "--format" && k != "--requant" && k != "--requant-channels" && k != "--l2-buffers" && k != "--distributed" && k != "--sub" && k != "-o")
             return usage("unknown option '" + k + "'");
+    // --size may be left out when --m, --n and --k give the whole shape.
+    const bool full_shape = a.count("--m") && a.count("--n") && a.count("--k");
     for (const char* k : {"--algo", "--size", "--tile"})
-        if (!a.count(k)) return usage(std::string(k) + " is required");
+        if (!a.count(k) && !(std::string(k) == "--size" && full_shape)) return usage(std::string(k) + " is required");
 
     struct {
         std::string algo;
@@ -141,7 +148,11 @@ int main(int argc, char** argv) {
         return out > 0;
     };
     std::uint64_t size = 0, tile = 0;
-    if (!number("--size", size)) return usage("--size: a positive integer");
+    if (a.count("--size") && !number("--size", size)) return usage("--size: a positive integer");
+    // A gemm's shape (#384): M, N and K each default to --size.
+    std::uint64_t dim_m = size, dim_n = size, dim_k = size;
+    for (auto [k, out] : {std::pair<const char*, std::uint64_t*>{"--m", &dim_m}, {"--n", &dim_n}, {"--k", &dim_k}})
+        if (a.count(k) && !number(k, *out)) return usage(std::string(k) + ": a positive integer");
     if (!number("--tile", tile)) return usage("--tile: a positive integer");
     // What only the flat format had, refused by name (the one-format migration's M5-3b, decided 2026-12-06).
     if (o.algo == "lu")
@@ -173,8 +184,10 @@ int main(int argc, char** argv) {
         for (const auto& [k, v] : a) {
             const bool epilogue = k == "--requant" || k == "--requant-channels" || k == "--place" || k == "--format" ||
                                   k == "--orient" || k == "--stage-a" || k == "--sub" || k == "--l2-buffers";
+            const bool shape = k == "--m" || k == "--n" || k == "--k";
             if (k != "--algo" && k != "--size" && k != "--tile" && k != "--target" && k != "--dtype" && k != "--distributed" &&
-                k != "-o" && !(k == "--init" && o.algo == "matmul") && !(epilogue && gemm) && !(k == "--act" && o.algo == "linear"))
+                k != "-o" && !(k == "--init" && o.algo == "matmul") && !((epilogue || shape) && gemm) &&
+                !(k == "--act" && o.algo == "linear"))
                 return usage(k + " does not apply to --distributed --algo " + o.algo);
         }
         if (a.count("--requant-channels") && !a.count("--requant")) return usage("--requant-channels goes with --requant");
@@ -262,7 +275,9 @@ int main(int argc, char** argv) {
                 text = lang::print_distributed(gen::generate_distributed_broadcast(g, spec.device(0)));
             } else {
                 gen::DistributedGemm g;
-                g.m = g.n = g.k = static_cast<sw::kpu::program::Dim>(size);
+                g.m = static_cast<sw::kpu::program::Dim>(dim_m);
+                g.n = static_cast<sw::kpu::program::Dim>(dim_n);
+                g.k = static_cast<sw::kpu::program::Dim>(dim_k);
                 g.tile = static_cast<sw::kpu::program::Dim>(tile);
                 if (dt == "int8") { g.ab_type = "int8"; g.c_type = "int32"; }
                 else { g.ab_type = g.c_type = "fp32"; }
