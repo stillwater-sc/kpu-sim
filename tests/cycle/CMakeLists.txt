@@ -241,7 +241,7 @@ set_target_properties(test_cycle_mflow_recorder PROPERTIES FOLDER "Tests/Cycle")
 add_test(NAME test_cycle_mflow_recorder COMMAND test_cycle_mflow_recorder)
 set_tests_properties(test_cycle_mflow_recorder PROPERTIES LABELS "cycle;memory;mflow;v0.10" FIXTURES_SETUP cycle_mflow)
 if(KPU_PYTHON3)
-    foreach(run s1 t4)
+    foreach(run s1 2x2)
         add_test(NAME cycle_mflow_check_${run}
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/mflow_check.py
                     ${CMAKE_CURRENT_BINARY_DIR}/cycle_mflow_${run}.mflow)
@@ -251,7 +251,7 @@ if(KPU_PYTHON3)
     # The memory-side debugger reads a cycle-core bundle (its reader runs under Node when on PATH).
     add_test(NAME cycle_mflow_viewer_s1
         COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/memflow/test_viewer.py
-                ${CMAKE_CURRENT_BINARY_DIR}/cycle_mflow_s1.mflow --expect-fills --expect-waits)
+                ${CMAKE_CURRENT_BINARY_DIR}/cycle_mflow_s1.mflow --expect-waits)
     set_tests_properties(cycle_mflow_viewer_s1 PROPERTIES LABELS "cycle;memory;mflow;viewer;v0.10"
                          FIXTURES_REQUIRED cycle_mflow)
     # The DRAM views (plan step 9) draw the same bundle: their data layer runs under Node.

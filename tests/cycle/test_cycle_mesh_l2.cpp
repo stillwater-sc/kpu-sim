@@ -7,7 +7,8 @@
 // L-B's.
 //
 // The flat L-CA rate test (each deck rate moves CTE's makespan) does not carry: the mesh machine takes its timing
-// from structure (the DRAM model, 64-byte beats, banks, queues), not the deck's bytes_per_cycle, which are L-T1's.
+// from structure (the DRAM model, 64-byte beats, banks, queues, and the BlockMover's bus, which it reads from the
+// deck in whole beats). The DMA's, the Streamer's and the NoC link's bytes_per_cycle are L-T1's alone.
 //
 // Paths are relative to the project root; WORKING_DIRECTORY is CMAKE_SOURCE_DIR.
 //

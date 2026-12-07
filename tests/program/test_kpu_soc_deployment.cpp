@@ -4,8 +4,9 @@
 // compute tile of the generator's kpu_2x2_systolic, converted by tools/deploy/
 // kpuarch_to_deployment.py (a ctest keeps it in step with the vendored generator config). Its
 // `systolic` block states the RTL tile's own configuration; the reader refuses it malformed, every
-// level reports it as declared but not modelled, and a program runs on the deployment at L-B, L-T1
-// and L-CA with the same values.
+// level reports it as declared but not modelled. The deck is a flat one (topology single), and csp 2 runs on a
+// mesh, so its run at every level retired with the flat machinery (the one-format migration's M5-2f); the RTL's
+// int8 rung runs on the mesh machine (test_cycle_run_distributed).
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -14,10 +15,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
-#include <sw/kpu/program/driver/csp_run.hpp>
 #include <sw/kpu/program/driver/execution_level.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
-#include <sw/kpu/timing/csp_config_from_spec.hpp>
 
 #include <fstream>
 #include <sstream>
@@ -97,41 +96,5 @@ TEST_CASE("kpu_soc_2x2: every level reports the systolic block as not modelled",
         bool named = false;
         for (const auto& u : driver::unmodelled_fields(l, spec)) named = named || u.rfind("systolic declared", 0) == 0;
         CHECK(named);
-    }
-    std::string why;
-    const auto cfg = sw::kpu::timing::csp_config_from(spec.device(0), &why);
-    CAPTURE(why);
-    REQUIRE(cfg.has_value());
-    bool noted = false;
-    for (const auto& u : cfg->unmapped) noted = noted || u.find("systolic") != std::string::npos;
-    CHECK(noted);
-}
-
-TEST_CASE("kpu_soc_2x2: an int8 program runs on the generator's tile at every level", "[program][deploy][kpu_soc]") {
-    const auto spec = platform::read_spec_file(kPath);
-    const std::string text =
-        "csp 1.1\nprogram mm8 machine flat(l3 = 12, l2 = 8) {\n"
-        "  tensor A[8,8] int8 tile 4x4 in;\n  tensor B[8,8] int8 tile 4x4 in;\n  tensor C[8,8] int32 tile 4x4 out;\n"
-        "  resident A[:, :], B[:, :];\n"
-        "  for i in 0..2 {\n    for j in 0..2 {\n"
-        "      acc C[i, j] in fabric {\n        for k in 0..2 { call gemm(A[i, k], B[k, j]) +-> C[i, j]; }\n      }\n"
-        "      store C[i, j];\n    }\n  }\n"
-        "  release A[:, :], B[:, :];\n}\n";
-    const auto ast = csp::lang::parse(text);
-    driver::CspRunRequest req{ast, &spec.device(0), driver::csp_inputs(ast),
-                              {ExecutionLevel::Behavioral, ExecutionLevel::BlockSequential, ExecutionLevel::CycleAccurate}};
-    const auto r = driver::run_csp(req);
-    REQUIRE(r.reference);
-    REQUIRE(r.levels.size() == 3);
-    // Every level computes L-B's int32 result, word for word (an int32 word is not a float).
-    const auto& want = r.reference->operand("C");
-    for (const auto& o : r.levels) {
-        CAPTURE(driver::to_string(o.level), o.skipped.value_or(""));
-        REQUIRE_FALSE(o.skipped);
-        const auto& got = o.values.operand("C");
-        std::size_t differ = 0;
-        for (Dim i = 0; i < want.rows; ++i)
-            for (Dim j = 0; j < want.cols; ++j) differ += got.word(i, j) != want.word(i, j);
-        CHECK(differ == 0);
     }
 }

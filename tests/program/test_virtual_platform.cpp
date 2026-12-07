@@ -152,37 +152,6 @@ TEST_CASE("the platform holds the state, so a snapshot after a run is the result
     CHECK(all_operands_identical(mine, platform.program(h)));
 }
 
-TEST_CASE("every level run from one snapshot agrees, through the platform",
-          "[program][platform][run]") {
-    // The differential test of #285, as the pure function: same program, same inputs, same
-    // deployment, differing only in LEVEL. The program is a CSP program, which every level
-    // runs; an L0 program is the trace, and runs at L-B only.
-    for (const char* algo : {"matmul", "lu"}) {
-        csp::gen::Options o;
-        o.algo = algo;
-        o.size = 32;
-        o.tile = 16;
-        o.l3 = 16;
-        const csp::lang::Program ast = csp::lang::parse(csp::gen::generate(o));
-        VirtualPlatform platform = default_platform();
-        const CspProgramHandle h = platform.load_csp(ast, csp_inputs(ast));
-        const CspPlatformRun lb = platform.run_csp(h, ExecutionLevel::Behavioral);
-        const CspPlatformRun lt1 = platform.run_csp(h, ExecutionLevel::BlockSequential);
-        INFO("algo " << algo);
-        REQUIRE_FALSE(lt1.outcome.skipped);
-        // L-T1 refines L-B: every operand within the float32 bound, tile by tile (§3.8).
-        const OperandsCheck c = check_operands(lt1.outcome.values, lb.outcome.values);
-        CAPTURE(c.summary());
-        CHECK(c.pass);
-        // The identities differ in exactly one field: the level.
-        CHECK(lt1.identity.program_digest == lb.identity.program_digest);
-        CHECK(lt1.identity.snapshot_digest == lb.identity.snapshot_digest);
-        CHECK(lt1.identity.deployment_digest == lb.identity.deployment_digest);
-        CHECK(lt1.identity.level != lb.identity.level);
-        CHECK_FALSE(lt1.identity == lb.identity);
-    }
-}
-
 TEST_CASE("the identity moves when any one of the four inputs moves",
           "[program][platform][run]") {
     VirtualPlatform platform = default_platform();

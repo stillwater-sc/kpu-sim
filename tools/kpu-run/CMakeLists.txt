@@ -1240,13 +1240,10 @@ endif()
 
 # The version-6 records (tests/fixtures/v6, decided 2026-12-06): kpu-run's flat path, their only producer in
 # kpu-sim, retires in the one-format migration's M3d-2b, and the version-6 readers' tests read these checked-in
-# records instead, unpacked into ${KPU_V6} by v6_fixtures_extract. Its consumers are tests: with tests off, a
-# cached KPU_PYTHON3 must not reach them (local review of M3d-2b-1).
+# records instead, unpacked into ${KPU_V6} by v6_fixtures_extract, which tests/CMakeLists.txt registers apart from
+# the tools and from Python (CodeRabbit on #814). Its consumers here are Python tests: with tests off, or without
+# Python, none is registered, and a cached KPU_PYTHON3 must not reach them (local review of M3d-2b-1).
 if(KPU_BUILD_TESTS AND KPU_PYTHON3)
-    add_test(NAME v6_fixtures_extract
-        COMMAND ${CMAKE_COMMAND} -DARCHIVE=${CMAKE_SOURCE_DIR}/tests/fixtures/v6/records.tar.gz -DDEST=${KPU_V6}
-                -P ${CMAKE_CURRENT_SOURCE_DIR}/extract_v6.cmake)
-    set_tests_properties(v6_fixtures_extract PROPERTIES FIXTURES_SETUP v6_records LABELS "program;domainflow;tileflow")
     foreach(_t tileflow_bind_t64 tflow_check_csp_t4 tflow_check_csp_linear tflow_check_v4_selftest tileflow_viewer_csp_smoke tileflow_bind_csp_t4 dflow_check_matmul_int8 dflow_check_reference dflow_check_staged tflow_check_staged tflow_check_v6_selftest tileflow_viewer_staged dflow_check_l2acc tflow_check_l2acc l2acc_checks_selftest dflow_diff_selftest occupancy_viewer occupancy_viewer_v7 dflow_standalone_selftest l2acc_views dflow_check_selftest dflow_check_v6_selftest domainflow_playback domainflow_viewer
                dflow_check_matmul_48x48x48_t16 dflow_check_linear_64_t16_relu dflow_check_lu_64_t16
                dflow_check_matmul_relu_retain_32_t16 dflow_check_bias_inherit_32_t16
