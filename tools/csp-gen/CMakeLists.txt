@@ -15,49 +15,56 @@ if(KPU_BUILD_TESTS)
     set(_expect ${CMAKE_SOURCE_DIR}/tools/kpu-run/expect_exit.cmake)
     set(_deploy ${CMAKE_SOURCE_DIR}/tests/program/deploy)
 
-    # A program is written, with its loops.
+    # A program is written as csp 2, the one program format, with no --distributed (the one-format migration's
+    # M5-3b-2): the default.
     add_test(NAME csp_gen_matmul
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:csp-gen>
+            -DARGS=--algo$<SEMICOLON>matmul$<SEMICOLON>--size$<SEMICOLON>64$<SEMICOLON>--tile$<SEMICOLON>16$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json
+            -DEXPECT_CODE=0
+            -DMUST_MATCH=csp.2.*program.matmul.machine.mesh.1x1.*tensor.A.64,64..int8
+            -P ${_expect}
+    )
+    # What only the flat format had, refused by name: LU's generation (v0.11.0; its csp 2 programs are checked in),
+    # --l3 (csp 2's L3 is the deck's), weight-stationary (#395), and the unfused epilogue.
+    add_test(NAME csp_gen_refuses_lu
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:csp-gen>
+            -DARGS=--algo$<SEMICOLON>lu$<SEMICOLON>--size$<SEMICOLON>64$<SEMICOLON>--tile$<SEMICOLON>16$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=--algo.lu:.the.flat.format.retired.*v0.11.0.*tests/program/csp2/lu_
+            -P ${_expect}
+    )
+    add_test(NAME csp_gen_refuses_l3
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:csp-gen>
             -DARGS=--algo$<SEMICOLON>matmul$<SEMICOLON>--size$<SEMICOLON>256$<SEMICOLON>--tile$<SEMICOLON>32$<SEMICOLON>--l3$<SEMICOLON>128
-            -DEXPECT_CODE=0
-            -DMUST_MATCH=program.matmul.machine.flat.l3.=.128.*for.j.in.0..8
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=--l3.sized.a.flat.program.s.L3.*--target
             -P ${_expect}
     )
-    # The machine's L3 from a deployment.
-    add_test(NAME csp_gen_lu_from_target
+    add_test(NAME csp_gen_refuses_weight_stationary
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:csp-gen>
-            -DARGS=--algo$<SEMICOLON>lu$<SEMICOLON>--size$<SEMICOLON>64$<SEMICOLON>--tile$<SEMICOLON>16$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_s1.json
-            -DEXPECT_CODE=0
-            -DMUST_MATCH=program.lu.machine.flat.l3.=.128.*call.getrf
+            -DARGS=--algo$<SEMICOLON>linear$<SEMICOLON>--size$<SEMICOLON>64$<SEMICOLON>--tile$<SEMICOLON>16$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json$<SEMICOLON>--dataflow$<SEMICOLON>ws
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=--dataflow.ws:.weight-.and.input-stationary.are.not.in.csp.2.yet..#395
             -P ${_expect}
     )
-    # A schedule that does not fit is refused with its slot count, and nothing is written.
-    add_test(NAME csp_gen_refuses_small_l3
+    add_test(NAME csp_gen_refuses_unfused
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:csp-gen>
-            -DARGS=--algo$<SEMICOLON>matmul$<SEMICOLON>--size$<SEMICOLON>256$<SEMICOLON>--tile$<SEMICOLON>32$<SEMICOLON>--l3$<SEMICOLON>16
-            -DEXPECT_CODE=1
-            -DMUST_MATCH=needs.17.L3.slots.*the.L3.holds.16
-            -DMUST_NOT_MATCH=program.matmul
-            -P ${_expect}
-    )
-    # A stage the target cannot run: S1 declares no vector units.
-    add_test(NAME csp_gen_refuses_misplaced_stage
-        COMMAND ${CMAKE_COMMAND}
-            -DCMD=$<TARGET_FILE:csp-gen>
-            -DARGS=--algo$<SEMICOLON>linear$<SEMICOLON>--size$<SEMICOLON>128$<SEMICOLON>--tile$<SEMICOLON>32$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_s1.json$<SEMICOLON>--act$<SEMICOLON>atan$<SEMICOLON>--place$<SEMICOLON>bm.egress
-            -DEXPECT_CODE=1
-            -DMUST_MATCH=add.@.bm.egress:.the.target.s.BlockMover.has.no.vector.unit
+            -DARGS=--algo$<SEMICOLON>linear$<SEMICOLON>--size$<SEMICOLON>64$<SEMICOLON>--tile$<SEMICOLON>16$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json$<SEMICOLON>--place$<SEMICOLON>unfused
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=--place.unfused:.the.unfused.epilogue.retired
             -P ${_expect}
     )
     add_test(NAME csp_gen_rejects_bad_option
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:csp-gen>
-            -DARGS=--algo$<SEMICOLON>matmul$<SEMICOLON>--size$<SEMICOLON>64$<SEMICOLON>--tile$<SEMICOLON>16$<SEMICOLON>--l3$<SEMICOLON>64$<SEMICOLON>--act$<SEMICOLON>relu
+            -DARGS=--algo$<SEMICOLON>matmul$<SEMICOLON>--size$<SEMICOLON>64$<SEMICOLON>--tile$<SEMICOLON>16$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json$<SEMICOLON>--act$<SEMICOLON>relu
             -DEXPECT_CODE=2
-            -DMUST_MATCH=--act.and.--place.are.the.linear.operator.s
+            -DMUST_MATCH=--act.does.not.apply.to.--distributed.--algo.matmul
             -P ${_expect}
     )
     # An option followed by another option has no value: refused, nothing written.
@@ -69,8 +76,8 @@ if(KPU_BUILD_TESTS)
             -DMUST_MATCH=-o:.missing.value
             -P ${_expect}
     )
-    set_tests_properties(csp_gen_matmul csp_gen_lu_from_target csp_gen_refuses_small_l3
-        csp_gen_refuses_misplaced_stage csp_gen_rejects_bad_option csp_gen_rejects_missing_value
+    set_tests_properties(csp_gen_matmul csp_gen_refuses_lu csp_gen_refuses_l3
+        csp_gen_refuses_weight_stationary csp_gen_refuses_unfused csp_gen_rejects_bad_option csp_gen_rejects_missing_value
         PROPERTIES LABELS "program;csp;gen;v0.9")
     # A matmul bound to a mesh (#608): the P1 schedule, as dcsp text.
     add_test(NAME csp_gen_distributed_matmul
@@ -253,7 +260,7 @@ if(KPU_BUILD_TESTS)
             -DCMD=$<TARGET_FILE:csp-gen>
             -DARGS=--help
             -DEXPECT_CODE=0
-            -DMUST_MATCH=default.fp32..with.--distributed,.int8
+            -DMUST_MATCH=default:.matmul.int8,.the.KPU.s.own.case.*linear.fp32.unless.--requant
             -P ${_expect}
     )
     set_tests_properties(csp_gen_distributed_matmul csp_gen_distributed_needs_a_mesh csp_gen_distributed_dtype_documented

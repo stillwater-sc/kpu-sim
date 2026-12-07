@@ -190,8 +190,10 @@ build/tools/kpu-run/kpu-run --program tests/program/csp2/matmul_int8_8_t4.csp \
 ```
 
 Look for:
-- **The program and the machine.** Open the `.csp` file: tensors, loops, `resident` and
-  `release` (the program's own data movement), `acc ... in fabric` and `call gemm`. Open
+- **The program and the machine.** Open the `.csp` file: its tensors, its channels (each a sender, a
+  destination and the slots it fills), and a process per mover. Each process lists its actions in order:
+  `load` (DRAM into an L3 slot), `feed` (L3 into L2), `call gemm` (an accumulator chain, `merges` and `acc`),
+  `drain` (L2 back to L3), `push` and `store`. That is the program's own data movement. Open
   `kpu_dmm_1x1_s1.json`: `kpu_s1`'s machine as a 1x1 mesh, with its L3 and compute tiles, DMA
   engines, block movers, streamers and DRAM.
 - **"csp 2".** The program is `csp 2`, the one program format: processes, channels and slots
@@ -288,9 +290,10 @@ build/tools/kpu-run/kpu-run --program p1.dcsp --deploy tests/program/deploy/kpu_
     --run-dir runs/p1
 ```
 
-`kpu-csp-gen --help` lists the operators (`matmul`, `linear`, `lu`) and the options: accumulator
-initialization, number type, epilogue placement, requantization, and `--distributed`, which writes a
-`csp 2` program bound to a mesh.
+`kpu-csp-gen --help` lists the operators (`matmul`, `linear`, and the mesh primitives) and the options: accumulator
+initialization, number type, the epilogue and its placement, requantization, and a node's sub-blocks. Every
+program it writes is `csp 2`, bound to the `--target` deck's mesh (`--distributed` is accepted, and no longer
+needed).
 
 Look for:
 - **The two programs.** Both are `csp 2`, the one program format: processes, channels and slots, on the 1x1
@@ -314,9 +317,9 @@ Look for:
 ### About `examples/`
 
 The program path above, as code: [`examples/program/`](../examples/program/README.md).
-`program_run_levels` loads a `.csp` program on the virtual platform (`load_mesh`), which translates it onto
-`csp 2`. It runs the program at every level, and checks L-B's L0 trace against L-B and the mesh machine's tiles against
-L-B's. Read `run_levels.cpp` to see the platform API.
+`program_run_levels` parses a `csp 2` program directly and loads it on the virtual platform (`load_mesh`), which
+checks it against the deployment. It runs the program at every level, and checks L-B's L0 trace against L-B and the
+mesh machine's tiles against L-B's. Read `run_levels.cpp` to see the platform API.
 
 The rest of `examples/` (basic, behavioral, blas, …) predates the CSP program stack. It
 exercises the hardware components' APIs directly, not the program path. Use it to learn a

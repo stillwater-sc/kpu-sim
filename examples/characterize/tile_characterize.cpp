@@ -3,8 +3,9 @@
 // Design-of-experiments harness for characterizing L0 TilePrograms.
 //
 // Sweeps (algorithm x size x tile-shape x compute-tiles x topology), for each cell:
-//   1. takes the cell's L0 -- the trace of kpu-csp-gen's program for the operator, as L-B
-//      records it -- so you can SEE the tile sequence (--disasm/--trace),
+//   1. takes the cell's L0 -- the trace of the operator's csp 2 program, as L-B records it: a matmul the
+//      native gemm generator's, an LU the checked-in file at that size (tests/program/csp2) -- so you can
+//      SEE the tile sequence (--disasm/--trace),
 //   2. runs the L0 on the platform and VALIDATES its tiles against L-B's values,
 //   3. characterizes structural + first-order modeled performance/energy metrics,
 // and emits a table (+ CSV/JSON). The compute-tiles sweep is the domain-flow analogue
@@ -22,9 +23,10 @@
 #include <sw/kpu/program/tile_program.hpp>
 #include <sw/kpu/program/tile_check.hpp>
 #include <sw/kpu/program/characterize/characterization.hpp>
-#include <sw/kpu/program/csp/gen/generate.hpp>
-#include <sw/kpu/program/csp/lang/parse.hpp>
-#include <sw/kpu/program/driver/csp_run.hpp>
+#include <sw/kpu/program/csp/distributed_behavioral.hpp>
+#include <sw/kpu/program/csp/distributed_l0.hpp>
+#include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
+#include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/stream/derive/matmul_streams.hpp>
 #include <sw/kpu/program/driver/program_spec.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
@@ -35,6 +37,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -65,28 +68,52 @@ struct Cell {
     TileProgram oracle;              // every operand as L-B leaves it
 };
 
-// The deployment's L3 sizes the schedule, as kpu-csp-gen's --target takes it. An unbounded L3
-// (capacity 0) gets the L3 the schedule needs.
-csp::gen::Options cell_options(const std::string& algo, Dim size, Dim tile, const platform::DeploymentSpec& spec) {
-    csp::gen::Options o;
-    o.algo = algo;
-    o.size = size;
-    o.tile = tile;
-    o.l3 = spec.device(0).l3.capacity_tiles;
-    if (o.l3 == 0) o.l3 = csp::gen::slots_needed(o);
-    return o;
+// The cell's csp 2 program (the one-format migration's M5-3b: the flat generator retired). A matmul is the native
+// gemm generator's, fp32, on one node of kpu_s1's mesh deck, with the cell machine's L3 (an unbounded one: as many
+// slots as the schedule needs; CodeRabbit, local review of M5-3b-2); an LU is the checked-in csp 2 file at that
+// size and tile (a native LU generator is v0.11.0). The L0 it traces then runs on the cell's own machine at L-B,
+// which takes an L0 on any deployment. Empty, with why, when there is none.
+std::optional<csp::DistributedProgram> cell_source(const std::string& algo, Dim size, Dim tile,
+                                                   const platform::DeploymentSpec& cell, std::string& why) {
+    try {
+        if (algo == "lu") {
+            const std::string path = std::string(KPU_SOURCE_DIR) + "/tests/program/csp2/lu_" + std::to_string(size) + "_t" +
+                                     std::to_string(tile) + ".csp";
+            std::ifstream in(path);
+            if (!in) {
+                why = "no checked-in csp 2 LU at this size and tile (tests/program/csp2/lu_<size>_t<tile>.csp; a native LU "
+                      "generator is v0.11.0)";
+                return std::nullopt;
+            }
+            std::ostringstream text;
+            text << in.rdbuf();
+            return csp::lang::parse_distributed(text.str());
+        }
+        platform::DeviceSpecification d =
+            platform::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1_s1.json").device(0);
+        d.cluster->compute_tile.fabric.mac = "fp32";
+        const Dim l3 = cell.device(0).l3.capacity_tiles;   // the cell machine's, all its L3 tiles together; 0 unbounded
+        d.cluster->l3_tile.capacity_tiles = l3 ? l3 : Dim{1} << 20;
+        platform::derive_mesh_views(d);
+        csp::gen::DistributedGemm g;
+        g.m = g.n = g.k = size;
+        g.tile = tile;
+        g.ab_type = g.c_type = "fp32";
+        g.name = algo;
+        return csp::gen::generate_distributed_gemm(g, d);
+    } catch (const csp::gen::DistributedGenError& e) {
+        why = e.what();   // the schedule does not fit the deck: the cell is refused
+        return std::nullopt;
+    }
 }
 
-// Any refusal here is an error: the one refusal that skips a cell (the schedule does not fit
-// the L3) is checked before this is called.
-Cell cell_program(const csp::gen::Options& o, const platform::DeploymentSpec& spec) {
-    const csp::lang::Target target = csp::lang::target_from(spec.device(0));
-    const csp::lang::Program ast = csp::lang::parse(csp::gen::generate(o, &target));
-    driver::CspReference r = driver::csp_reference(ast, driver::csp_inputs(ast),
-                                                   std::numeric_limits<std::size_t>::max());
-    if (!r.trace) throw std::runtime_error(ast.name + ": " + r.note);
-    if (!r.replay_mismatch.empty()) throw std::runtime_error(ast.name + ": " + r.replay_mismatch);
-    return Cell{std::move(*r.trace), std::move(*r.values)};
+// L-B runs it on its synthesized inputs and records the trace, which must replay to L-B's values. Any refusal here is
+// an error.
+Cell cell_program(const csp::DistributedProgram& p) {
+    const csp::L0Check c = csp::check_l0(p, csp::distributed_inputs(p));
+    if (!c.bad.empty()) throw std::runtime_error(p.name + ": " + c.bad);
+    if (!c.trace || !c.lb_result) throw std::runtime_error(p.name + " has no L0 form: " + c.no_trace);
+    return Cell{std::move(*c.trace), std::move(*c.lb_result)};
 }
 
 // EVERY EXECUTION GOES THROUGH THE PLATFORM (#282 increment 4). The characterization is a
@@ -296,18 +323,16 @@ int main(int argc, char** argv) {
                         std::cerr << "error: " << e.what() << "\n";
                         return 2;
                     }
-                    const csp::gen::Options opts = cell_options(algo, size, tile, cell);
-                    if (csp::gen::slots_needed(opts) > opts.l3) {
-                        // The schedule does not fit this machine's L3: the cell is refused, not
-                        // characterized as a program written for another machine.
+                    std::string why;
+                    const std::optional<csp::DistributedProgram> source = cell_source(algo, size, tile, cell, why);
+                    if (!source) {
                         std::cout << algo << " " << size << " t" << tile << " CF " << cf << " " << topo
-                                  << ": skipped, the schedule needs " << csp::gen::slots_needed(opts)
-                                  << " L3 slots; the L3 holds " << opts.l3 << "\n";
+                                  << ": skipped, " << why << "\n";
                         continue;
                     }
                     Cell program;
                     try {
-                        program = cell_program(opts, cell);
+                        program = cell_program(*source);
                     } catch (const std::exception& e) {
                         std::cerr << "error: " << e.what() << "\n";
                         return 1;

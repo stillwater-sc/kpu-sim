@@ -8,6 +8,7 @@
 
 add_executable(tile_characterize tile_characterize.cpp)
 target_link_libraries(tile_characterize PRIVATE kpu_simulator)
+target_compile_definitions(tile_characterize PRIVATE KPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 set_target_properties(tile_characterize PROPERTIES FOLDER "Examples/Characterize")
 
 # Smoke test: a tiny sweep must run and functionally validate (max_err small).
@@ -34,6 +35,20 @@ if(KPU_BUILD_TESTS)
             -P ${CMAKE_SOURCE_DIR}/tools/kpu-run/expect_exit.cmake
     )
     set_tests_properties(tile_characterize_deploy PROPERTIES LABELS "program;characterize")
+
+    # An unbounded L3 (--l3-tiles 0, the default) reaches the matmul's csp 2 generator: a 256^3 in 32 x 32 tiles,
+    # which needs 130 slots, is characterized, not skipped against the deck's own 128 (CodeRabbit, local review of
+    # the one-format migration's M5-3b-2).
+    add_test(NAME tile_characterize_unbounded_l3
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:tile_characterize>
+            -DARGS=--algo$<SEMICOLON>matmul$<SEMICOLON>--sizes$<SEMICOLON>256$<SEMICOLON>--tiles$<SEMICOLON>32$<SEMICOLON>--compute-tiles$<SEMICOLON>1
+            -DEXPECT_CODE=0
+            -DMUST_MATCH=matmul +256 +32 +1 single
+            -DMUST_NOT_MATCH=skipped
+            -P ${CMAKE_SOURCE_DIR}/tools/kpu-run/expect_exit.cmake
+    )
+    set_tests_properties(tile_characterize_unbounded_l3 PROPERTIES LABELS "program;characterize")
 
     # Bad numeric input must exit 2 rather than abort. These were bare std::stod/std::stoul:
     # "abc" threw uncaught (SIGABRT, indistinguishable in CI from a crash in the model) and

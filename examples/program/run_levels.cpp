@@ -18,8 +18,9 @@
 //
 // The deployment is a mesh (dmm_mesh): tests/program/deploy/kpu_dmm_1x1_s1.json is kpu_s1's machine.
 //
-// Exit codes: 0 = every level that checks values agrees with L-B; 1 = a level disagrees or cannot run the program, or
-// L-B's trace does not replay;
+// Exit codes: 0 = every level that checks values agrees with L-B, or did not run because the mesh machine does not
+// model the program yet (L-CA "not run": the run passes on L-B and its trace's replay, decided 2026-12-05); 1 = a
+// level disagrees, or fails to run the program (an exception), or L-B's trace does not replay;
 // 2 = bad arguments, program or spec.
 //
 // SPDX-License-Identifier: MIT
