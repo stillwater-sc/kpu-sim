@@ -382,7 +382,7 @@ if(KPU_BUILD_TESTS)
         add_test(NAME kpu_run_emit_outputs_through_a_junction
             COMMAND ${CMAKE_COMMAND}
                 -DCMD=$<TARGET_FILE:run>
-                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_32x32x32_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_s1.json$<SEMICOLON>--emit-l0$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/junction/logs/t.l0$<SEMICOLON>--emit-l0-result$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/junction/latest/t.l0
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_32x32x32_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_s1.json$<SEMICOLON>--emit-l0$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/junction/logs/t.l0$<SEMICOLON>--emit-l0-result$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/junction/latest/t.l0
                 -DEXPECT_CODE=2
                 -DMUST_MATCH=name.the.same.file
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
@@ -408,7 +408,7 @@ if(KPU_BUILD_TESTS)
         add_test(NAME kpu_run_emit_outputs_through_a_junction_and_a_relative_link
             COMMAND ${CMAKE_COMMAND}
                 -DCMD=$<TARGET_FILE:run>
-                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_32x32x32_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_s1.json$<SEMICOLON>--emit-l0$<SEMICOLON>${_j2}/data/out/t.l0$<SEMICOLON>--emit-l0-result$<SEMICOLON>${_j2}/latest/up/t.l0
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_32x32x32_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_s1.json$<SEMICOLON>--emit-l0$<SEMICOLON>${_j2}/data/out/t.l0$<SEMICOLON>--emit-l0-result$<SEMICOLON>${_j2}/latest/up/t.l0
                 -DEXPECT_CODE=2
                 -DMUST_MATCH=name.the.same.file
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)

@@ -18,7 +18,8 @@
 //
 // The deployment is a mesh (dmm_mesh): tests/program/deploy/kpu_dmm_1x1_s1.json is kpu_s1's machine.
 //
-// Exit codes: 0 = every level that checks values agrees with L-B; 1 = a level disagrees, or L-B's trace does not replay;
+// Exit codes: 0 = every level that checks values agrees with L-B; 1 = a level disagrees or cannot run the program, or
+// L-B's trace does not replay;
 // 2 = bad arguments, program or spec.
 //
 // SPDX-License-Identifier: MIT
@@ -98,7 +99,16 @@ int main(int argc, char** argv) {
             std::cout << "skipped: L-T2 does not exist yet (#283)\n";
             continue;
         }
-        const platform::MeshPlatformRun r = vp->run_mesh(handle, level);
+        // A level that cannot run the program (L-T1 has no cost yet for a reduction's or a box filter's call) fails
+        // its line, and the levels after it still run (CodeRabbit on #817: it ended the example unhandled).
+        platform::MeshPlatformRun r;
+        try {
+            r = vp->run_mesh(handle, level);
+        } catch (const std::exception& e) {
+            std::cout << "FAILED: " << e.what() << "\n";
+            ok = false;
+            continue;
+        }
         switch (level) {
             case ExecutionLevel::Behavioral: {
                 const OperandsCheck c = check_operands(*r.values, *reference.lb_result);
@@ -125,6 +135,6 @@ int main(int argc, char** argv) {
     }
     // L-T1 times the program and computes no values yet (#795), so it is not counted as agreeing.
     std::cout << "\n" << (ok ? "every level that checks values agrees with L-B; L-T1 timed it only"
-                             : "a level DISAGREES with L-B") << "\n";
+                             : "a level FAILED or DISAGREES with L-B") << "\n";
     return ok ? 0 : 1;
 }

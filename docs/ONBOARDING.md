@@ -278,7 +278,8 @@ RTL's. Exit status 1 here is expected: the levels are meant to differ in time.
 ### Step 5: write your own program, and run it
 
 ```bash
-build/tools/csp-gen/kpu-csp-gen --algo matmul --size 32 --tile 8 --l3 32 --dtype int8 -o mm.csp
+build/tools/csp-gen/kpu-csp-gen --algo matmul --distributed --size 32 --tile 8 \
+    --target tests/program/deploy/kpu_dmm_1x1_s1.json -o mm.csp
 build/tools/kpu-run/kpu-run --program mm.csp --deploy tests/program/deploy/kpu_dmm_1x1_s1.json \
     --run-dir runs/mm
 build/tools/csp-gen/kpu-csp-gen --algo matmul --distributed --size 64 --tile 16 \
@@ -292,8 +293,9 @@ initialization, number type, epilogue placement, requantization, and `--distribu
 `csp 2` program bound to a mesh.
 
 Look for:
-- **The two programs' forms.** `mm.csp` is a flat program, which `kpu-run` translates onto a 1x1 mesh;
-  `p1.dcsp` is `csp 2` itself: processes, channels and slots on each of the 2x2 mesh's nodes.
+- **The two programs.** Both are `csp 2`, the one program format: processes, channels and slots, on the 1x1
+  mesh's one node (`mm.csp`) and on each of the 2x2 mesh's nodes (`p1.dcsp`). The flat format (`csp 1.x`) retired,
+  and `kpu-run` refuses it.
 - **The runs' views.** Open both run directories in the debug server (Step 3). In the tile-flow
   view, the 2x2 run moves tiles between nodes (its transits through the NoC); in the Machine
   view, each node's blocks are busy in turn.
