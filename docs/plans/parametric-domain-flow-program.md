@@ -852,8 +852,25 @@ No view goes dark between PRs:
      - a third short chain queueing behind two: csp 2 holds a result's L2 slot from its chain's first call, so
        two buffers hold two results.
 
-   **M5-2e and on:** the L-CA and record files that mix the old machinery and properties `csp 2` must keep, each
-   one's old cases deleted and its properties rewritten on `csp 2`.
+   **M5-2e (done): the L-CA files.**
+   - **Retired:**
+     - the flat L-CA rate, banked-L2 and bank-rows tests;
+     - the flat compute-subsystem test;
+     - `test_slot_pool`'s tag-CAM and CTE cases (its SlotPool cases stay: the mesh machine's L2 keeps its slots in
+       one).
+   - **Now on the mesh machine,** in `test_cycle_mesh_l2`: the L2's banks time its transfers and never change a
+     value, and an L2 too narrow for the Streamer's read delay breaks the hardware's timing, which the run reports.
+   - **Moved:** the deck's bank-count validation, to `test_deployment_spec`.
+   - **Carried by issues:** per-PE clocks by cause, the array heatmap, L2 bank occupancy and the north FIFOs go to
+     #811. The bank-rows record's properties are for the occupancy view (#390).
+   - **Not carried:** "each deck rate moves L-CA's makespan", a CTE configuration property. The mesh machine takes
+     its timing from structure (the DRAM model, 64-byte beats, banks, queues), not the deck's `bytes_per_cycle`,
+     which are L-T1's. The one-node gemm is compute-bound.
+   - **Found:** the P6 add generator deadlocks at L-B with more than one tile per node, instead of refusing.
+
+   **M5-2f and on:** the record files (`.mflow` recorder, the tile-flow and domain-flow records, the L0 fixtures
+   and corpus, the virtual platform's flat cases), each one's old cases deleted and its properties rewritten on
+   `csp 2`.
    **M5-3:** the format change.
 7. **M6, the deletion:** the old IR, parser, walker, placer, L-B, L-T1, CTE's CSP driver, the flat cycle-core
    paths, and the v6 writer.

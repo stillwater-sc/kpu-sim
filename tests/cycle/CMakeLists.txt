@@ -114,6 +114,15 @@ set_target_properties(test_cycle_run_distributed PROPERTIES FOLDER "Tests/Cycle"
 add_test(NAME test_cycle_run_distributed COMMAND test_cycle_run_distributed)
 set_tests_properties(test_cycle_run_distributed PROPERTIES LABELS "cycle;dmm;run;v0.10")
 
+# The mesh machine's L2 banks and hardware timing (one format, M5-2e): banks time, never change values; a violation fails.
+add_executable(test_cycle_mesh_l2 test_cycle_mesh_l2.cpp)
+target_link_libraries(test_cycle_mesh_l2 PRIVATE Catch2::Catch2WithMain kpu_memory_components kpu_program)
+target_include_directories(test_cycle_mesh_l2 PRIVATE ${CMAKE_SOURCE_DIR}/include)
+kpu_set_target_options(test_cycle_mesh_l2)
+set_target_properties(test_cycle_mesh_l2 PROPERTIES FOLDER "Tests/Cycle")
+add_test(NAME test_cycle_mesh_l2 COMMAND test_cycle_mesh_l2)
+set_tests_properties(test_cycle_mesh_l2 PROPERTIES LABELS "cycle;dmm;l2;v0.10" WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
 # The debug views' blocks (docs/plans/debug-server-hierarchy-views.md, step 1): every component and
 # link names a block, and the run's record checks clean.
 add_executable(test_cycle_machine_structure test_cycle_machine_structure.cpp)
@@ -346,19 +355,6 @@ kpu_set_target_options(test_cycle_panel_unit)
 set_target_properties(test_cycle_panel_unit PROPERTIES FOLDER "Tests/Cycle")
 add_test(NAME test_cycle_panel_unit COMMAND test_cycle_panel_unit)
 set_tests_properties(test_cycle_panel_unit PROPERTIES LABELS "cycle;panel;compute;lu;v0.10")
-
-# Step 2f (#547): the compute subsystem as kpu-run --compute-subsystem runs it: its counters summary,
-# its trace's lanes and its array heatmap.
-add_executable(test_cycle_compute_subsystem test_cycle_compute_subsystem.cpp)
-target_link_libraries(test_cycle_compute_subsystem PRIVATE Catch2::Catch2WithMain kpu_program
-                      $<TARGET_NAME_IF_EXISTS:nlohmann_json::nlohmann_json>)
-target_include_directories(test_cycle_compute_subsystem PRIVATE ${CMAKE_SOURCE_DIR}/include)
-target_compile_definitions(test_cycle_compute_subsystem PRIVATE KPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
-                           KPU_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
-kpu_set_target_options(test_cycle_compute_subsystem)
-set_target_properties(test_cycle_compute_subsystem PROPERTIES FOLDER "Tests/Cycle")
-add_test(NAME test_cycle_compute_subsystem COMMAND test_cycle_compute_subsystem)
-set_tests_properties(test_cycle_compute_subsystem PROPERTIES LABELS "cycle;compute;counters;v0.10")
 
 # Step 3a/3b of the join (#548): the L3 tile with the BlockMover on its other side, DRAM -> L3 -> L2
 # -> L3 -> DRAM, the L3 slots' credits three ways.
