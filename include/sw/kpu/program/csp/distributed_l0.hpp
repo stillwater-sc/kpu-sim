@@ -223,6 +223,9 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                 op.act = activation_of(v);
             }
             k += st.operands;
+            // An epilogue's ops name the line that declared them, the action carrying it (a deferred epilogue's opener,
+            // not the call that completes the chain; CodeRabbit, local review of M5-2g).
+            if (a.line > 0) op.label = "line " + std::to_string(a.line);
             t.push(op);
             wrote(y);
         }

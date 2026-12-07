@@ -896,3 +896,25 @@ TEST_CASE("a repeated preamble record is refused, not silently replaced",
     opt.dataflow = known_dataflows().front();
     CHECK_NOTHROW(from_string(to_string(prog, opt)));
 }
+
+TEST_CASE("an epilogue's ops name the line that declared them, not the call that completes the chain",
+          "[program][serialize][labels]") {
+    // The checked-in linear: C[0,0]'s chain opens on line 275, which declares `then add(b[0]), relu`, and its last
+    // merge is on line 278. Its BIAS_ADD and ACTIVATION are labelled 275, its last MATMUL_ACCUM and its DRAIN 278
+    // (CodeRabbit, local review of M5-2g: both were 278).
+    const TileProgram trace = trace_fixtures::trace_of_file("tests/program/csp2/linear_64_t16_relu.csp");
+    std::size_t epilogue = 0, last = 0;
+    for (const TileOp& op : trace.ops()) {
+        if (op.outputs.empty() || op.outputs[0].to_string() != "C[0,0]") continue;
+        if (op.kind == TileOpKind::BiasAdd || op.kind == TileOpKind::Activation) {
+            ++epilogue;
+            CHECK(op.label == "line 275");
+        }
+        if (op.kind == TileOpKind::Drain) {
+            ++last;
+            CHECK(op.label == "line 278");
+        }
+    }
+    CHECK(epilogue == 2);
+    CHECK(last == 1);
+}
