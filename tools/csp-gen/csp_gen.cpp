@@ -33,6 +33,7 @@
 #include <exception>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <optional>
 #include <string>
@@ -319,6 +320,8 @@ int main(int argc, char** argv) {
                         const std::string cs = v.substr(x + 1);
                         const unsigned long c = std::stoul(cs, &used);
                         if (used != cs.size() || c == 0) throw std::invalid_argument("cols");
+                        constexpr unsigned long most = std::numeric_limits<sw::kpu::program::Dim>::max();
+                        if (r > most || c > most) throw std::invalid_argument("too large");
                         g.sub_rows = static_cast<sw::kpu::program::Dim>(r);
                         g.sub_cols = static_cast<sw::kpu::program::Dim>(c);
                     } catch (const std::exception&) {
