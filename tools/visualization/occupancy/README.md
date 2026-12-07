@@ -13,8 +13,8 @@ A timed domain-flow record on one clock axis.
 ```bash
 # two version-6 records of one program, L-CA's and L-T1's (the checked-in records: tests/fixtures/v6)
 (cd build && ctest -R v6_fixtures_extract)
-python3 tools/visualization/occupancy/pack.py build/v6_fixtures/timed_linear_lca.dflow \
-    --overlay build/v6_fixtures/timed_linear_lt1.dflow -o view.html
+python3 tools/visualization/occupancy/pack.py build/tests/v6_fixtures/timed_linear_lca.dflow \
+    --overlay build/tests/v6_fixtures/timed_linear_lt1.dflow -o view.html
 ```
 
 A `csp 2` program's run directory holds a timed record too, its `dflow/` (version 7, from the mesh machine's run). The

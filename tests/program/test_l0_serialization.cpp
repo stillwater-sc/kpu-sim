@@ -114,7 +114,8 @@ TEST_CASE("a program round-trips and then executes bit-identically",
 TEST_CASE("the file is text a human can read and diff", "[program][serialize]") {
     // §5's reason for text: a golden corpus whose rot is visible in a diff. That only
     // holds if the content is actually legible, so this pins the shape.
-    const std::string text = to_string(trace_of(gen("matmul", 32, 16)));
+    // The checked-in csp 2 matmul (tests/program/csp2), read from its text, so its ops carry the lines they ran from.
+    const std::string text = to_string(trace_fixtures::trace_of_file("tests/program/csp2/matmul_32x32x32_t16.csp"));
 
     // Pinned literally, so a version bump has to be DELIBERATE: an accidental one would
     // silently change what older readers accept, which is the failure this axis exists to
@@ -128,14 +129,16 @@ TEST_CASE("the file is text a human can read and diff", "[program][serialize]") 
     // 1.3.0 the L2 ones, which every trace records too (every copy is placed; slot-credits-at-lca.md).
     CHECK(text.find("OPSET tile 1.3.0\n") != std::string::npos);
     // An L3 transaction names its tile and its address: the first Load takes slot 0 (fifo).
-    CHECK(text.find(" l3=0 slot=0 bank=0\n") != std::string::npos);
+    CHECK(text.find("OP kind=L3_LOAD out=B:0,0 l3=0 slot=0 bank=0 label=\"line 17\"\n") != std::string::npos);
     CHECK(text.find("OP kind=L3_LOAD out=") != std::string::npos);
     CHECK(text.find("OP kind=L3_RELEASE out=") != std::string::npos);
     CHECK(text.find("VALUES none\n") != std::string::npos);   // a kernel, not a test case
     CHECK(text.find("OPERAND \"A\" rows=32 cols=32 tile_rows=16 tile_cols=16\n") !=
           std::string::npos);
-    // A trace's op names the program line it ran from.
-    CHECK(text.find("OP kind=MATMUL_ACCUM in=A:0,0;B:0,0 out=C:0,0 label=\"line 12\"\n") != std::string::npos);
+    // A trace's op names the program line it ran from: the file's first gemm is on line 58, and its operands are
+    // fed into the array (West and North) before it.
+    CHECK(text.find("OP kind=MATMUL_ACCUM in=A:0,0;B:0,0 out=C:0,0 label=\"line 58\"\n") != std::string::npos);
+    CHECK(text.find("OP kind=FEED in=A:0,0 port_kind=input port=\"West\" label=\"line 58\"\n") != std::string::npos);
     CHECK(text.find("\nEND\n") != std::string::npos);
 
     // alpha is omitted at its default, so a diff shows what differs rather than what is
@@ -892,4 +895,26 @@ TEST_CASE("a repeated preamble record is refused, not silently replaced",
     opt.include_values = true;
     opt.dataflow = known_dataflows().front();
     CHECK_NOTHROW(from_string(to_string(prog, opt)));
+}
+
+TEST_CASE("an epilogue's ops name the line that declared them, not the call that completes the chain",
+          "[program][serialize][labels]") {
+    // The checked-in linear: C[0,0]'s chain opens on line 275, which declares `then add(b[0]), relu`, and its last
+    // merge is on line 278. Its BIAS_ADD and ACTIVATION are labelled 275, its last MATMUL_ACCUM and its DRAIN 278
+    // (CodeRabbit, local review of M5-2g: both were 278).
+    const TileProgram trace = trace_fixtures::trace_of_file("tests/program/csp2/linear_64_t16_relu.csp");
+    std::size_t epilogue = 0, last = 0;
+    for (const TileOp& op : trace.ops()) {
+        if (op.outputs.empty() || op.outputs[0].to_string() != "C[0,0]") continue;
+        if (op.kind == TileOpKind::BiasAdd || op.kind == TileOpKind::Activation) {
+            ++epilogue;
+            CHECK(op.label == "line 275");
+        }
+        if (op.kind == TileOpKind::Drain) {
+            ++last;
+            CHECK(op.label == "line 278");
+        }
+    }
+    CHECK(epilogue == 2);
+    CHECK(last == 1);
 }

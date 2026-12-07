@@ -43,8 +43,8 @@ A version-6 record of a staged program is checked in, `csp_staged.tflow` in `tes
 
 ```bash
 (cd build && ctest -R v6_fixtures_extract)
-python3 tools/trace/tflow_check.py build/v6_fixtures/csp_staged.tflow   # TF1-TF14
-python3 tools/visualization/tileflow/pack.py build/v6_fixtures/csp_staged.tflow -o staged.html
+python3 tools/trace/tflow_check.py build/tests/v6_fixtures/csp_staged.tflow   # TF1-TF14
+python3 tools/visualization/tileflow/pack.py build/tests/v6_fixtures/csp_staged.tflow -o staged.html
 ```
 
 The same program run today (`kpu-csp-gen ... --stage-a`, then `kpu-run --run-dir`) writes a version-7 record, whose

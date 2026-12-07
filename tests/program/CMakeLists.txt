@@ -294,6 +294,7 @@ kpu_add_component_test(test_l0_serialization "program"
 
 set_tests_properties(test_l0_serialization PROPERTIES
     LABELS "program;serialize;v0.9"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
 # The L0 golden corpus: checked-in files that CI loads and executes (#265)
@@ -404,6 +405,7 @@ kpu_add_component_test(test_driver_run_at "program"
 
 set_tests_properties(test_driver_run_at PROPERTIES
     LABELS "program;driver;v0.9"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
 # L0 dependency model (tile + pivot-slot hazards, diagnosis)
@@ -413,6 +415,7 @@ kpu_add_component_test(test_tile_dependencies "program"
 
 set_tests_properties(test_tile_dependencies PROPERTIES
     LABELS "program;deps;v0.9"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
 # LU at L-CA, step 5a: getrf's fused update and the triangles' inverses, the panel unit's algorithms
@@ -461,6 +464,7 @@ kpu_add_component_test(test_tile_characterize "program"
 
 set_tests_properties(test_tile_characterize PROPERTIES
     LABELS "program;characterize;v0.9"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
 # L1 stream signatures (spatial/temporal layer over L0)

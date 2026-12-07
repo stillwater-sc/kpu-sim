@@ -1,10 +1,11 @@
-KPUL0 1.2.0
-MIN_CONSUMER 1.1.0
+KPUL0 1.3.0
+MIN_CONSUMER 1.3.0
 OPSET tile 1.3.0
 PRODUCER kpu-sim 0.9.0
 PROGRAM "lu"
 VALUES inline
 OPERAND "A" rows=64 cols=64 tile_rows=16 tile_cols=16
+OPERAND "P" rows=64 cols=1 tile_rows=16 tile_cols=1 type=int32
 VALUES_ROW "A" 0 623 4 7.75 6.125 0.375 1.5 -6.25 1.625 -7.5 1.875 -0.25 5.875 3.625 -1.5 -2.5 2.75 -2.25 -6.625 1.25 7.375 8.5 -4.125 -5.75 -0.625 -3.375 -5.375 7.75 6 -5 -6.625 -4.875 -2 -1.375 6.625 1.875 4.875 6.5 -0.75 -3.625 7.875 -8 1.625 -5.625 -3.625 3.75 -5.5 0 -4.125 3.375 -3.625 8.75 -6.125 -0.75 -5.25 4.625 1.625 1.375 3.375 -3.625 2.75 -8 -6.875 -7.5 -2.375
 VALUES_ROW "A" 1 8.25 623.75 -7.25 -2.25 6.875 6.125 -6.125 -0.75 7.25 3.625 -6.375 3.375 6.25 -3.5 -2.625 -7.5 -6.125 -4.75 -0.125 -1.625 -4 4.125 1.375 7.75 -6 -3.75 -1.375 -6.625 0.375 -2.5 -1.5 -5.75 -5.125 -7.5 -2.875 2.5 6.625 -6.875 8.375 -4.5 -1.875 -4.75 8 -5.75 5.5 3.75 -4.25 -1.375 5.5 4 -3.875 5.5 1.875 7.375 -1.125 8 8.875 7.625 3.375 -6 6.375 -1.125 4.625 2.125
 VALUES_ROW "A" 2 -6.75 -8 615.75 1.375 2.625 3.125 7.75 -2.375 -2 5.875 -3.625 -5.625 -6 5 8.375 -3.375 0 3 5.25 3.5 -7.875 8.75 8.375 -7.25 -1.875 -6.625 2.625 2.125 8.625 4.875 1.375 -0.75 -7.875 -3.25 -3 5.5 -3.375 -7.875 0.375 6.625 7.375 5.25 -5.375 -2.5 -0.25 -1.75 -5.625 3.75 -1.5 -0.625 -4.625 -2.75 3 -1 8 8.5 8.5 -7.375 -2.875 -5.25 6.75 5.875 3.25 0.875
@@ -69,466 +70,580 @@ VALUES_ROW "A" 60 0.5 7.375 -4.625 1.625 -5.625 1.375 0.625 -5.875 -5.5 4.875 7.
 VALUES_ROW "A" 61 -0.625 6.375 -0.625 7.5 -0.125 0.25 6.125 7.625 -7.75 0 -1.375 -2.875 7.25 0.25 -7.625 6.125 8.25 -2.125 -6.75 -2.875 3.25 6 -6.375 4.25 -3.125 -1.5 -5 0 0 -7.5 -5.375 7.75 4.5 0.5 8.125 -7.375 -5 8.625 0.25 -6.5 -5.375 4.25 5.875 8 8 7.25 -5.125 2.125 -1.25 5.875 -2 -5.5 -6.875 0.75 -6 -0.5 -7.75 3.125 2.75 -4.625 5.75 611.5 0.5 -1.875
 VALUES_ROW "A" 62 6.125 -3.25 8.125 4.375 3.5 3.875 0.25 -1.375 -3.25 -5.5 3.875 -4.875 2.75 7.125 3.75 5.5 4.125 7 3.625 5.875 -2 8 6.75 7.125 -2 5 5.875 -4 -2.75 6.375 7.25 -7.125 -2.375 4.625 -0.25 5.375 5 4.25 4.375 1.625 0.125 2 8.5 -6.875 5.375 -4.125 7.75 0.125 -2.5 7.375 -4.625 -2.25 -2.375 -6.75 4.5 -1.5 -4.25 -7.625 -2.5 -1.125 -0.25 -7 622.75 6.5
 VALUES_ROW "A" 63 8.875 3.75 7.25 8.375 4 7.125 -3.75 8.125 3.375 -7.125 7.375 -6 8.625 -4.625 -2 6.375 -3.75 7.625 -7.875 -2.375 3 5.125 -7.75 -6.5 -7.75 7.125 -4.625 -7.5 5.5 2.5 -0.125 -3.75 3.5 6.125 3.125 3.375 -7.5 -3 -5 0.875 -4.5 -4.25 7 7.875 -0.25 -1.875 -3.5 -5.25 -6.625 0.125 7.25 -7.125 -7.5 6.125 -1.625 0.875 6.75 -6.625 1.75 -0.375 1.125 2.75 6 613.375
-OP kind=L3_LOAD out=A:0,0 l3=0 slot=0 bank=0
-OP kind=L3_LOAD out=A:0,1 l3=0 slot=1 bank=0
-OP kind=L3_LOAD out=A:0,2 l3=0 slot=2 bank=0
-OP kind=L3_LOAD out=A:0,3 l3=0 slot=3 bank=0
-OP kind=L3_LOAD out=A:1,0 l3=0 slot=4 bank=0
-OP kind=L3_LOAD out=A:1,1 l3=0 slot=5 bank=0
-OP kind=L3_LOAD out=A:1,2 l3=0 slot=6 bank=0
-OP kind=L3_LOAD out=A:1,3 l3=0 slot=7 bank=0
-OP kind=L3_LOAD out=A:2,0 l3=0 slot=8 bank=0
-OP kind=L3_LOAD out=A:2,1 l3=0 slot=9 bank=0
-OP kind=L3_LOAD out=A:2,2 l3=0 slot=10 bank=0
-OP kind=L3_LOAD out=A:2,3 l3=0 slot=11 bank=0
-OP kind=L3_LOAD out=A:3,0 l3=0 slot=12 bank=0
-OP kind=L3_LOAD out=A:3,1 l3=0 slot=13 bank=0
-OP kind=L3_LOAD out=A:3,2 l3=0 slot=14 bank=0
-OP kind=L3_LOAD out=A:3,3 l3=0 slot=15 bank=0
-OP kind=L3_MOVE out=A:0,0 l3=0 slot=0 bank=0
-OP kind=L2_STAGE out=A:0,0 l2=0 slot=0
-OP kind=L2_RELEASE out=A:0,0 l2=0 slot=0
-OP kind=LU_DIAG_FACTOR out=A:0,0 pivot=0 label="line 7"
-OP kind=L2_STAGE out=A:0,0 l2=0 slot=1
-OP kind=L3_WRITEBACK out=A:0,0 l3=0 slot=0 bank=0
-OP kind=L2_RELEASE out=A:0,0 l2=0 slot=1
-OP kind=L3_MOVE out=A:0,1 l3=0 slot=1 bank=0
-OP kind=L2_STAGE out=A:0,1 l2=0 slot=2
-OP kind=L2_RELEASE out=A:0,1 l2=0 slot=2
-OP kind=PIVOT_APPLY out=A:0,1 pivot=0 label="line 9"
-OP kind=L2_STAGE out=A:0,1 l2=0 slot=3
-OP kind=L3_WRITEBACK out=A:0,1 l3=0 slot=1 bank=0
-OP kind=L2_RELEASE out=A:0,1 l2=0 slot=3
-OP kind=L3_MOVE out=A:0,2 l3=0 slot=2 bank=0
-OP kind=L2_STAGE out=A:0,2 l2=0 slot=4
-OP kind=L2_RELEASE out=A:0,2 l2=0 slot=4
-OP kind=PIVOT_APPLY out=A:0,2 pivot=0 label="line 9"
-OP kind=L2_STAGE out=A:0,2 l2=0 slot=5
-OP kind=L3_WRITEBACK out=A:0,2 l3=0 slot=2 bank=0
-OP kind=L2_RELEASE out=A:0,2 l2=0 slot=5
-OP kind=L3_MOVE out=A:0,3 l3=0 slot=3 bank=0
-OP kind=L2_STAGE out=A:0,3 l2=0 slot=6
-OP kind=L2_RELEASE out=A:0,3 l2=0 slot=6
-OP kind=PIVOT_APPLY out=A:0,3 pivot=0 label="line 9"
-OP kind=L2_STAGE out=A:0,3 l2=0 slot=7
-OP kind=L3_WRITEBACK out=A:0,3 l3=0 slot=3 bank=0
-OP kind=L2_RELEASE out=A:0,3 l2=0 slot=7
-OP kind=L3_MOVE out=A:0,0 l3=0 slot=0 bank=0
-OP kind=L2_STAGE out=A:0,0 l2=0 slot=0
-OP kind=L2_RELEASE out=A:0,0 l2=0 slot=0
-OP kind=L3_MOVE out=A:0,1 l3=0 slot=1 bank=0
-OP kind=L2_STAGE out=A:0,1 l2=0 slot=1
-OP kind=L2_RELEASE out=A:0,1 l2=0 slot=1
-OP kind=TRSM_LOWER_LEFT in=A:0,0 out=A:0,1 label="line 10"
-OP kind=L2_STAGE out=A:0,1 l2=0 slot=2
-OP kind=L3_WRITEBACK out=A:0,1 l3=0 slot=1 bank=0
-OP kind=L2_RELEASE out=A:0,1 l2=0 slot=2
-OP kind=L3_MOVE out=A:0,0 l3=0 slot=0 bank=0
-OP kind=L2_STAGE out=A:0,0 l2=0 slot=3
-OP kind=L2_RELEASE out=A:0,0 l2=0 slot=3
-OP kind=L3_MOVE out=A:0,2 l3=0 slot=2 bank=0
-OP kind=L2_STAGE out=A:0,2 l2=0 slot=4
-OP kind=L2_RELEASE out=A:0,2 l2=0 slot=4
-OP kind=TRSM_LOWER_LEFT in=A:0,0 out=A:0,2 label="line 10"
-OP kind=L2_STAGE out=A:0,2 l2=0 slot=5
-OP kind=L3_WRITEBACK out=A:0,2 l3=0 slot=2 bank=0
-OP kind=L2_RELEASE out=A:0,2 l2=0 slot=5
-OP kind=L3_MOVE out=A:0,0 l3=0 slot=0 bank=0
-OP kind=L2_STAGE out=A:0,0 l2=0 slot=6
-OP kind=L2_RELEASE out=A:0,0 l2=0 slot=6
-OP kind=L3_MOVE out=A:0,3 l3=0 slot=3 bank=0
-OP kind=L2_STAGE out=A:0,3 l2=0 slot=7
-OP kind=L2_RELEASE out=A:0,3 l2=0 slot=7
-OP kind=TRSM_LOWER_LEFT in=A:0,0 out=A:0,3 label="line 10"
-OP kind=L2_STAGE out=A:0,3 l2=0 slot=0
-OP kind=L3_WRITEBACK out=A:0,3 l3=0 slot=3 bank=0
-OP kind=L2_RELEASE out=A:0,3 l2=0 slot=0
-OP kind=L3_MOVE out=A:0,0 l3=0 slot=0 bank=0
-OP kind=L2_STAGE out=A:0,0 l2=0 slot=1
-OP kind=L2_RELEASE out=A:0,0 l2=0 slot=1
-OP kind=L3_MOVE out=A:1,0 l3=0 slot=4 bank=0
-OP kind=L2_STAGE out=A:1,0 l2=0 slot=2
-OP kind=L2_RELEASE out=A:1,0 l2=0 slot=2
-OP kind=TRSM_UPPER_RIGHT in=A:0,0 out=A:1,0 label="line 11"
-OP kind=L2_STAGE out=A:1,0 l2=0 slot=3
-OP kind=L3_WRITEBACK out=A:1,0 l3=0 slot=4 bank=0
-OP kind=L2_RELEASE out=A:1,0 l2=0 slot=3
-OP kind=L3_MOVE out=A:0,0 l3=0 slot=0 bank=0
-OP kind=L2_STAGE out=A:0,0 l2=0 slot=4
-OP kind=L2_RELEASE out=A:0,0 l2=0 slot=4
-OP kind=L3_MOVE out=A:2,0 l3=0 slot=8 bank=0
-OP kind=L2_STAGE out=A:2,0 l2=0 slot=5
-OP kind=L2_RELEASE out=A:2,0 l2=0 slot=5
-OP kind=TRSM_UPPER_RIGHT in=A:0,0 out=A:2,0 label="line 11"
-OP kind=L2_STAGE out=A:2,0 l2=0 slot=6
-OP kind=L3_WRITEBACK out=A:2,0 l3=0 slot=8 bank=0
-OP kind=L2_RELEASE out=A:2,0 l2=0 slot=6
-OP kind=L3_MOVE out=A:0,0 l3=0 slot=0 bank=0
-OP kind=L2_STAGE out=A:0,0 l2=0 slot=7
-OP kind=L2_RELEASE out=A:0,0 l2=0 slot=7
-OP kind=L3_MOVE out=A:3,0 l3=0 slot=12 bank=0
-OP kind=L2_STAGE out=A:3,0 l2=0 slot=0
-OP kind=L2_RELEASE out=A:3,0 l2=0 slot=0
-OP kind=TRSM_UPPER_RIGHT in=A:0,0 out=A:3,0 label="line 11"
-OP kind=L2_STAGE out=A:3,0 l2=0 slot=1
-OP kind=L3_WRITEBACK out=A:3,0 l3=0 slot=12 bank=0
-OP kind=L2_RELEASE out=A:3,0 l2=0 slot=1
-OP kind=L3_MOVE out=A:1,0 l3=0 slot=4 bank=0
-OP kind=L2_STAGE out=A:1,0 l2=0 slot=2
-OP kind=L2_RELEASE out=A:1,0 l2=0 slot=2
-OP kind=L3_MOVE out=A:0,1 l3=0 slot=1 bank=0
-OP kind=L2_STAGE out=A:0,1 l2=0 slot=3
-OP kind=L2_RELEASE out=A:0,1 l2=0 slot=3
-OP kind=L3_MOVE out=A:1,1 l3=0 slot=5 bank=0
-OP kind=L2_STAGE out=A:1,1 l2=0 slot=4
-OP kind=L2_RELEASE out=A:1,1 l2=0 slot=4
-OP kind=MATMUL_ACCUM in=A:1,0;A:0,1 out=A:1,1 alpha=-1 label="line 13"
-OP kind=L2_STAGE out=A:1,1 l2=0 slot=5
-OP kind=L3_WRITEBACK out=A:1,1 l3=0 slot=5 bank=0
-OP kind=L2_RELEASE out=A:1,1 l2=0 slot=5
-OP kind=L3_MOVE out=A:1,0 l3=0 slot=4 bank=0
-OP kind=L2_STAGE out=A:1,0 l2=0 slot=6
-OP kind=L2_RELEASE out=A:1,0 l2=0 slot=6
-OP kind=L3_MOVE out=A:0,2 l3=0 slot=2 bank=0
-OP kind=L2_STAGE out=A:0,2 l2=0 slot=7
-OP kind=L2_RELEASE out=A:0,2 l2=0 slot=7
-OP kind=L3_MOVE out=A:1,2 l3=0 slot=6 bank=0
-OP kind=L2_STAGE out=A:1,2 l2=0 slot=0
-OP kind=L2_RELEASE out=A:1,2 l2=0 slot=0
-OP kind=MATMUL_ACCUM in=A:1,0;A:0,2 out=A:1,2 alpha=-1 label="line 13"
-OP kind=L2_STAGE out=A:1,2 l2=0 slot=1
-OP kind=L3_WRITEBACK out=A:1,2 l3=0 slot=6 bank=0
-OP kind=L2_RELEASE out=A:1,2 l2=0 slot=1
-OP kind=L3_MOVE out=A:1,0 l3=0 slot=4 bank=0
-OP kind=L2_STAGE out=A:1,0 l2=0 slot=2
-OP kind=L2_RELEASE out=A:1,0 l2=0 slot=2
-OP kind=L3_MOVE out=A:0,3 l3=0 slot=3 bank=0
-OP kind=L2_STAGE out=A:0,3 l2=0 slot=3
-OP kind=L2_RELEASE out=A:0,3 l2=0 slot=3
-OP kind=L3_MOVE out=A:1,3 l3=0 slot=7 bank=0
-OP kind=L2_STAGE out=A:1,3 l2=0 slot=4
-OP kind=L2_RELEASE out=A:1,3 l2=0 slot=4
-OP kind=MATMUL_ACCUM in=A:1,0;A:0,3 out=A:1,3 alpha=-1 label="line 13"
-OP kind=L2_STAGE out=A:1,3 l2=0 slot=5
-OP kind=L3_WRITEBACK out=A:1,3 l3=0 slot=7 bank=0
-OP kind=L2_RELEASE out=A:1,3 l2=0 slot=5
-OP kind=L3_MOVE out=A:2,0 l3=0 slot=8 bank=0
-OP kind=L2_STAGE out=A:2,0 l2=0 slot=6
-OP kind=L2_RELEASE out=A:2,0 l2=0 slot=6
-OP kind=L3_MOVE out=A:0,1 l3=0 slot=1 bank=0
-OP kind=L2_STAGE out=A:0,1 l2=0 slot=7
-OP kind=L2_RELEASE out=A:0,1 l2=0 slot=7
-OP kind=L3_MOVE out=A:2,1 l3=0 slot=9 bank=0
-OP kind=L2_STAGE out=A:2,1 l2=0 slot=0
-OP kind=L2_RELEASE out=A:2,1 l2=0 slot=0
-OP kind=MATMUL_ACCUM in=A:2,0;A:0,1 out=A:2,1 alpha=-1 label="line 13"
-OP kind=L2_STAGE out=A:2,1 l2=0 slot=1
-OP kind=L3_WRITEBACK out=A:2,1 l3=0 slot=9 bank=0
-OP kind=L2_RELEASE out=A:2,1 l2=0 slot=1
-OP kind=L3_MOVE out=A:2,0 l3=0 slot=8 bank=0
-OP kind=L2_STAGE out=A:2,0 l2=0 slot=2
-OP kind=L2_RELEASE out=A:2,0 l2=0 slot=2
-OP kind=L3_MOVE out=A:0,2 l3=0 slot=2 bank=0
-OP kind=L2_STAGE out=A:0,2 l2=0 slot=3
-OP kind=L2_RELEASE out=A:0,2 l2=0 slot=3
-OP kind=L3_MOVE out=A:2,2 l3=0 slot=10 bank=0
-OP kind=L2_STAGE out=A:2,2 l2=0 slot=4
-OP kind=L2_RELEASE out=A:2,2 l2=0 slot=4
-OP kind=MATMUL_ACCUM in=A:2,0;A:0,2 out=A:2,2 alpha=-1 label="line 13"
-OP kind=L2_STAGE out=A:2,2 l2=0 slot=5
-OP kind=L3_WRITEBACK out=A:2,2 l3=0 slot=10 bank=0
-OP kind=L2_RELEASE out=A:2,2 l2=0 slot=5
-OP kind=L3_MOVE out=A:2,0 l3=0 slot=8 bank=0
-OP kind=L2_STAGE out=A:2,0 l2=0 slot=6
-OP kind=L2_RELEASE out=A:2,0 l2=0 slot=6
-OP kind=L3_MOVE out=A:0,3 l3=0 slot=3 bank=0
-OP kind=L2_STAGE out=A:0,3 l2=0 slot=7
-OP kind=L2_RELEASE out=A:0,3 l2=0 slot=7
-OP kind=L3_MOVE out=A:2,3 l3=0 slot=11 bank=0
-OP kind=L2_STAGE out=A:2,3 l2=0 slot=0
-OP kind=L2_RELEASE out=A:2,3 l2=0 slot=0
-OP kind=MATMUL_ACCUM in=A:2,0;A:0,3 out=A:2,3 alpha=-1 label="line 13"
-OP kind=L2_STAGE out=A:2,3 l2=0 slot=1
-OP kind=L3_WRITEBACK out=A:2,3 l3=0 slot=11 bank=0
-OP kind=L2_RELEASE out=A:2,3 l2=0 slot=1
-OP kind=L3_MOVE out=A:3,0 l3=0 slot=12 bank=0
-OP kind=L2_STAGE out=A:3,0 l2=0 slot=2
-OP kind=L2_RELEASE out=A:3,0 l2=0 slot=2
-OP kind=L3_MOVE out=A:0,1 l3=0 slot=1 bank=0
-OP kind=L2_STAGE out=A:0,1 l2=0 slot=3
-OP kind=L2_RELEASE out=A:0,1 l2=0 slot=3
-OP kind=L3_MOVE out=A:3,1 l3=0 slot=13 bank=0
-OP kind=L2_STAGE out=A:3,1 l2=0 slot=4
-OP kind=L2_RELEASE out=A:3,1 l2=0 slot=4
-OP kind=MATMUL_ACCUM in=A:3,0;A:0,1 out=A:3,1 alpha=-1 label="line 13"
-OP kind=L2_STAGE out=A:3,1 l2=0 slot=5
-OP kind=L3_WRITEBACK out=A:3,1 l3=0 slot=13 bank=0
-OP kind=L2_RELEASE out=A:3,1 l2=0 slot=5
-OP kind=L3_MOVE out=A:3,0 l3=0 slot=12 bank=0
-OP kind=L2_STAGE out=A:3,0 l2=0 slot=6
-OP kind=L2_RELEASE out=A:3,0 l2=0 slot=6
-OP kind=L3_MOVE out=A:0,2 l3=0 slot=2 bank=0
-OP kind=L2_STAGE out=A:0,2 l2=0 slot=7
-OP kind=L2_RELEASE out=A:0,2 l2=0 slot=7
-OP kind=L3_MOVE out=A:3,2 l3=0 slot=14 bank=0
-OP kind=L2_STAGE out=A:3,2 l2=0 slot=0
-OP kind=L2_RELEASE out=A:3,2 l2=0 slot=0
-OP kind=MATMUL_ACCUM in=A:3,0;A:0,2 out=A:3,2 alpha=-1 label="line 13"
-OP kind=L2_STAGE out=A:3,2 l2=0 slot=1
-OP kind=L3_WRITEBACK out=A:3,2 l3=0 slot=14 bank=0
-OP kind=L2_RELEASE out=A:3,2 l2=0 slot=1
-OP kind=L3_MOVE out=A:3,0 l3=0 slot=12 bank=0
-OP kind=L2_STAGE out=A:3,0 l2=0 slot=2
-OP kind=L2_RELEASE out=A:3,0 l2=0 slot=2
-OP kind=L3_MOVE out=A:0,3 l3=0 slot=3 bank=0
-OP kind=L2_STAGE out=A:0,3 l2=0 slot=3
-OP kind=L2_RELEASE out=A:0,3 l2=0 slot=3
-OP kind=L3_MOVE out=A:3,3 l3=0 slot=15 bank=0
-OP kind=L2_STAGE out=A:3,3 l2=0 slot=4
-OP kind=L2_RELEASE out=A:3,3 l2=0 slot=4
-OP kind=MATMUL_ACCUM in=A:3,0;A:0,3 out=A:3,3 alpha=-1 label="line 13"
-OP kind=L2_STAGE out=A:3,3 l2=0 slot=5
-OP kind=L3_WRITEBACK out=A:3,3 l3=0 slot=15 bank=0
-OP kind=L2_RELEASE out=A:3,3 l2=0 slot=5
-OP kind=L3_MOVE out=A:1,1 l3=0 slot=5 bank=0
-OP kind=L2_STAGE out=A:1,1 l2=0 slot=6
-OP kind=L2_RELEASE out=A:1,1 l2=0 slot=6
-OP kind=LU_DIAG_FACTOR out=A:1,1 pivot=1 label="line 7"
-OP kind=L2_STAGE out=A:1,1 l2=0 slot=7
-OP kind=L3_WRITEBACK out=A:1,1 l3=0 slot=5 bank=0
-OP kind=L2_RELEASE out=A:1,1 l2=0 slot=7
-OP kind=L3_MOVE out=A:1,0 l3=0 slot=4 bank=0
-OP kind=L2_STAGE out=A:1,0 l2=0 slot=0
-OP kind=L2_RELEASE out=A:1,0 l2=0 slot=0
-OP kind=PIVOT_APPLY out=A:1,0 pivot=1 label="line 8"
-OP kind=L2_STAGE out=A:1,0 l2=0 slot=1
-OP kind=L3_WRITEBACK out=A:1,0 l3=0 slot=4 bank=0
-OP kind=L2_RELEASE out=A:1,0 l2=0 slot=1
-OP kind=L3_MOVE out=A:1,2 l3=0 slot=6 bank=0
-OP kind=L2_STAGE out=A:1,2 l2=0 slot=2
-OP kind=L2_RELEASE out=A:1,2 l2=0 slot=2
-OP kind=PIVOT_APPLY out=A:1,2 pivot=1 label="line 9"
-OP kind=L2_STAGE out=A:1,2 l2=0 slot=3
-OP kind=L3_WRITEBACK out=A:1,2 l3=0 slot=6 bank=0
-OP kind=L2_RELEASE out=A:1,2 l2=0 slot=3
-OP kind=L3_MOVE out=A:1,3 l3=0 slot=7 bank=0
-OP kind=L2_STAGE out=A:1,3 l2=0 slot=4
-OP kind=L2_RELEASE out=A:1,3 l2=0 slot=4
-OP kind=PIVOT_APPLY out=A:1,3 pivot=1 label="line 9"
-OP kind=L2_STAGE out=A:1,3 l2=0 slot=5
-OP kind=L3_WRITEBACK out=A:1,3 l3=0 slot=7 bank=0
-OP kind=L2_RELEASE out=A:1,3 l2=0 slot=5
-OP kind=L3_MOVE out=A:1,1 l3=0 slot=5 bank=0
-OP kind=L2_STAGE out=A:1,1 l2=0 slot=6
-OP kind=L2_RELEASE out=A:1,1 l2=0 slot=6
-OP kind=L3_MOVE out=A:1,2 l3=0 slot=6 bank=0
-OP kind=L2_STAGE out=A:1,2 l2=0 slot=7
-OP kind=L2_RELEASE out=A:1,2 l2=0 slot=7
-OP kind=TRSM_LOWER_LEFT in=A:1,1 out=A:1,2 label="line 10"
-OP kind=L2_STAGE out=A:1,2 l2=0 slot=0
-OP kind=L3_WRITEBACK out=A:1,2 l3=0 slot=6 bank=0
-OP kind=L2_RELEASE out=A:1,2 l2=0 slot=0
-OP kind=L3_MOVE out=A:1,1 l3=0 slot=5 bank=0
-OP kind=L2_STAGE out=A:1,1 l2=0 slot=1
-OP kind=L2_RELEASE out=A:1,1 l2=0 slot=1
-OP kind=L3_MOVE out=A:1,3 l3=0 slot=7 bank=0
-OP kind=L2_STAGE out=A:1,3 l2=0 slot=2
-OP kind=L2_RELEASE out=A:1,3 l2=0 slot=2
-OP kind=TRSM_LOWER_LEFT in=A:1,1 out=A:1,3 label="line 10"
-OP kind=L2_STAGE out=A:1,3 l2=0 slot=3
-OP kind=L3_WRITEBACK out=A:1,3 l3=0 slot=7 bank=0
-OP kind=L2_RELEASE out=A:1,3 l2=0 slot=3
-OP kind=L3_MOVE out=A:1,1 l3=0 slot=5 bank=0
-OP kind=L2_STAGE out=A:1,1 l2=0 slot=4
-OP kind=L2_RELEASE out=A:1,1 l2=0 slot=4
-OP kind=L3_MOVE out=A:2,1 l3=0 slot=9 bank=0
-OP kind=L2_STAGE out=A:2,1 l2=0 slot=5
-OP kind=L2_RELEASE out=A:2,1 l2=0 slot=5
-OP kind=TRSM_UPPER_RIGHT in=A:1,1 out=A:2,1 label="line 11"
-OP kind=L2_STAGE out=A:2,1 l2=0 slot=6
-OP kind=L3_WRITEBACK out=A:2,1 l3=0 slot=9 bank=0
-OP kind=L2_RELEASE out=A:2,1 l2=0 slot=6
-OP kind=L3_MOVE out=A:1,1 l3=0 slot=5 bank=0
-OP kind=L2_STAGE out=A:1,1 l2=0 slot=7
-OP kind=L2_RELEASE out=A:1,1 l2=0 slot=7
-OP kind=L3_MOVE out=A:3,1 l3=0 slot=13 bank=0
-OP kind=L2_STAGE out=A:3,1 l2=0 slot=0
-OP kind=L2_RELEASE out=A:3,1 l2=0 slot=0
-OP kind=TRSM_UPPER_RIGHT in=A:1,1 out=A:3,1 label="line 11"
-OP kind=L2_STAGE out=A:3,1 l2=0 slot=1
-OP kind=L3_WRITEBACK out=A:3,1 l3=0 slot=13 bank=0
-OP kind=L2_RELEASE out=A:3,1 l2=0 slot=1
-OP kind=L3_MOVE out=A:2,1 l3=0 slot=9 bank=0
-OP kind=L2_STAGE out=A:2,1 l2=0 slot=2
-OP kind=L2_RELEASE out=A:2,1 l2=0 slot=2
-OP kind=L3_MOVE out=A:1,2 l3=0 slot=6 bank=0
-OP kind=L2_STAGE out=A:1,2 l2=0 slot=3
-OP kind=L2_RELEASE out=A:1,2 l2=0 slot=3
-OP kind=L3_MOVE out=A:2,2 l3=0 slot=10 bank=0
-OP kind=L2_STAGE out=A:2,2 l2=0 slot=4
-OP kind=L2_RELEASE out=A:2,2 l2=0 slot=4
-OP kind=MATMUL_ACCUM in=A:2,1;A:1,2 out=A:2,2 alpha=-1 label="line 13"
-OP kind=L2_STAGE out=A:2,2 l2=0 slot=5
-OP kind=L3_WRITEBACK out=A:2,2 l3=0 slot=10 bank=0
-OP kind=L2_RELEASE out=A:2,2 l2=0 slot=5
-OP kind=L3_MOVE out=A:2,1 l3=0 slot=9 bank=0
-OP kind=L2_STAGE out=A:2,1 l2=0 slot=6
-OP kind=L2_RELEASE out=A:2,1 l2=0 slot=6
-OP kind=L3_MOVE out=A:1,3 l3=0 slot=7 bank=0
-OP kind=L2_STAGE out=A:1,3 l2=0 slot=7
-OP kind=L2_RELEASE out=A:1,3 l2=0 slot=7
-OP kind=L3_MOVE out=A:2,3 l3=0 slot=11 bank=0
-OP kind=L2_STAGE out=A:2,3 l2=0 slot=0
-OP kind=L2_RELEASE out=A:2,3 l2=0 slot=0
-OP kind=MATMUL_ACCUM in=A:2,1;A:1,3 out=A:2,3 alpha=-1 label="line 13"
-OP kind=L2_STAGE out=A:2,3 l2=0 slot=1
-OP kind=L3_WRITEBACK out=A:2,3 l3=0 slot=11 bank=0
-OP kind=L2_RELEASE out=A:2,3 l2=0 slot=1
-OP kind=L3_MOVE out=A:3,1 l3=0 slot=13 bank=0
-OP kind=L2_STAGE out=A:3,1 l2=0 slot=2
-OP kind=L2_RELEASE out=A:3,1 l2=0 slot=2
-OP kind=L3_MOVE out=A:1,2 l3=0 slot=6 bank=0
-OP kind=L2_STAGE out=A:1,2 l2=0 slot=3
-OP kind=L2_RELEASE out=A:1,2 l2=0 slot=3
-OP kind=L3_MOVE out=A:3,2 l3=0 slot=14 bank=0
-OP kind=L2_STAGE out=A:3,2 l2=0 slot=4
-OP kind=L2_RELEASE out=A:3,2 l2=0 slot=4
-OP kind=MATMUL_ACCUM in=A:3,1;A:1,2 out=A:3,2 alpha=-1 label="line 13"
-OP kind=L2_STAGE out=A:3,2 l2=0 slot=5
-OP kind=L3_WRITEBACK out=A:3,2 l3=0 slot=14 bank=0
-OP kind=L2_RELEASE out=A:3,2 l2=0 slot=5
-OP kind=L3_MOVE out=A:3,1 l3=0 slot=13 bank=0
-OP kind=L2_STAGE out=A:3,1 l2=0 slot=6
-OP kind=L2_RELEASE out=A:3,1 l2=0 slot=6
-OP kind=L3_MOVE out=A:1,3 l3=0 slot=7 bank=0
-OP kind=L2_STAGE out=A:1,3 l2=0 slot=7
-OP kind=L2_RELEASE out=A:1,3 l2=0 slot=7
-OP kind=L3_MOVE out=A:3,3 l3=0 slot=15 bank=0
-OP kind=L2_STAGE out=A:3,3 l2=0 slot=0
-OP kind=L2_RELEASE out=A:3,3 l2=0 slot=0
-OP kind=MATMUL_ACCUM in=A:3,1;A:1,3 out=A:3,3 alpha=-1 label="line 13"
-OP kind=L2_STAGE out=A:3,3 l2=0 slot=1
-OP kind=L3_WRITEBACK out=A:3,3 l3=0 slot=15 bank=0
-OP kind=L2_RELEASE out=A:3,3 l2=0 slot=1
-OP kind=L3_MOVE out=A:2,2 l3=0 slot=10 bank=0
-OP kind=L2_STAGE out=A:2,2 l2=0 slot=2
-OP kind=L2_RELEASE out=A:2,2 l2=0 slot=2
-OP kind=LU_DIAG_FACTOR out=A:2,2 pivot=2 label="line 7"
-OP kind=L2_STAGE out=A:2,2 l2=0 slot=3
-OP kind=L3_WRITEBACK out=A:2,2 l3=0 slot=10 bank=0
-OP kind=L2_RELEASE out=A:2,2 l2=0 slot=3
-OP kind=L3_MOVE out=A:2,0 l3=0 slot=8 bank=0
-OP kind=L2_STAGE out=A:2,0 l2=0 slot=4
-OP kind=L2_RELEASE out=A:2,0 l2=0 slot=4
-OP kind=PIVOT_APPLY out=A:2,0 pivot=2 label="line 8"
-OP kind=L2_STAGE out=A:2,0 l2=0 slot=5
-OP kind=L3_WRITEBACK out=A:2,0 l3=0 slot=8 bank=0
-OP kind=L2_RELEASE out=A:2,0 l2=0 slot=5
-OP kind=L3_MOVE out=A:2,1 l3=0 slot=9 bank=0
-OP kind=L2_STAGE out=A:2,1 l2=0 slot=6
-OP kind=L2_RELEASE out=A:2,1 l2=0 slot=6
-OP kind=PIVOT_APPLY out=A:2,1 pivot=2 label="line 8"
-OP kind=L2_STAGE out=A:2,1 l2=0 slot=7
-OP kind=L3_WRITEBACK out=A:2,1 l3=0 slot=9 bank=0
-OP kind=L2_RELEASE out=A:2,1 l2=0 slot=7
-OP kind=L3_MOVE out=A:2,3 l3=0 slot=11 bank=0
-OP kind=L2_STAGE out=A:2,3 l2=0 slot=0
-OP kind=L2_RELEASE out=A:2,3 l2=0 slot=0
-OP kind=PIVOT_APPLY out=A:2,3 pivot=2 label="line 9"
-OP kind=L2_STAGE out=A:2,3 l2=0 slot=1
-OP kind=L3_WRITEBACK out=A:2,3 l3=0 slot=11 bank=0
-OP kind=L2_RELEASE out=A:2,3 l2=0 slot=1
-OP kind=L3_MOVE out=A:2,2 l3=0 slot=10 bank=0
-OP kind=L2_STAGE out=A:2,2 l2=0 slot=2
-OP kind=L2_RELEASE out=A:2,2 l2=0 slot=2
-OP kind=L3_MOVE out=A:2,3 l3=0 slot=11 bank=0
-OP kind=L2_STAGE out=A:2,3 l2=0 slot=3
-OP kind=L2_RELEASE out=A:2,3 l2=0 slot=3
-OP kind=TRSM_LOWER_LEFT in=A:2,2 out=A:2,3 label="line 10"
-OP kind=L2_STAGE out=A:2,3 l2=0 slot=4
-OP kind=L3_WRITEBACK out=A:2,3 l3=0 slot=11 bank=0
-OP kind=L2_RELEASE out=A:2,3 l2=0 slot=4
-OP kind=L3_MOVE out=A:2,2 l3=0 slot=10 bank=0
-OP kind=L2_STAGE out=A:2,2 l2=0 slot=5
-OP kind=L2_RELEASE out=A:2,2 l2=0 slot=5
-OP kind=L3_MOVE out=A:3,2 l3=0 slot=14 bank=0
-OP kind=L2_STAGE out=A:3,2 l2=0 slot=6
-OP kind=L2_RELEASE out=A:3,2 l2=0 slot=6
-OP kind=TRSM_UPPER_RIGHT in=A:2,2 out=A:3,2 label="line 11"
-OP kind=L2_STAGE out=A:3,2 l2=0 slot=7
-OP kind=L3_WRITEBACK out=A:3,2 l3=0 slot=14 bank=0
-OP kind=L2_RELEASE out=A:3,2 l2=0 slot=7
-OP kind=L3_MOVE out=A:3,2 l3=0 slot=14 bank=0
-OP kind=L2_STAGE out=A:3,2 l2=0 slot=0
-OP kind=L2_RELEASE out=A:3,2 l2=0 slot=0
-OP kind=L3_MOVE out=A:2,3 l3=0 slot=11 bank=0
-OP kind=L2_STAGE out=A:2,3 l2=0 slot=1
-OP kind=L2_RELEASE out=A:2,3 l2=0 slot=1
-OP kind=L3_MOVE out=A:3,3 l3=0 slot=15 bank=0
-OP kind=L2_STAGE out=A:3,3 l2=0 slot=2
-OP kind=L2_RELEASE out=A:3,3 l2=0 slot=2
-OP kind=MATMUL_ACCUM in=A:3,2;A:2,3 out=A:3,3 alpha=-1 label="line 13"
-OP kind=L2_STAGE out=A:3,3 l2=0 slot=3
-OP kind=L3_WRITEBACK out=A:3,3 l3=0 slot=15 bank=0
-OP kind=L2_RELEASE out=A:3,3 l2=0 slot=3
-OP kind=L3_MOVE out=A:3,3 l3=0 slot=15 bank=0
-OP kind=L2_STAGE out=A:3,3 l2=0 slot=4
-OP kind=L2_RELEASE out=A:3,3 l2=0 slot=4
-OP kind=LU_DIAG_FACTOR out=A:3,3 pivot=3 label="line 7"
-OP kind=L2_STAGE out=A:3,3 l2=0 slot=5
-OP kind=L3_WRITEBACK out=A:3,3 l3=0 slot=15 bank=0
-OP kind=L2_RELEASE out=A:3,3 l2=0 slot=5
-OP kind=L3_MOVE out=A:3,0 l3=0 slot=12 bank=0
-OP kind=L2_STAGE out=A:3,0 l2=0 slot=6
-OP kind=L2_RELEASE out=A:3,0 l2=0 slot=6
-OP kind=PIVOT_APPLY out=A:3,0 pivot=3 label="line 8"
-OP kind=L2_STAGE out=A:3,0 l2=0 slot=7
-OP kind=L3_WRITEBACK out=A:3,0 l3=0 slot=12 bank=0
-OP kind=L2_RELEASE out=A:3,0 l2=0 slot=7
-OP kind=L3_MOVE out=A:3,1 l3=0 slot=13 bank=0
-OP kind=L2_STAGE out=A:3,1 l2=0 slot=0
-OP kind=L2_RELEASE out=A:3,1 l2=0 slot=0
-OP kind=PIVOT_APPLY out=A:3,1 pivot=3 label="line 8"
-OP kind=L2_STAGE out=A:3,1 l2=0 slot=1
-OP kind=L3_WRITEBACK out=A:3,1 l3=0 slot=13 bank=0
-OP kind=L2_RELEASE out=A:3,1 l2=0 slot=1
-OP kind=L3_MOVE out=A:3,2 l3=0 slot=14 bank=0
-OP kind=L2_STAGE out=A:3,2 l2=0 slot=2
-OP kind=L2_RELEASE out=A:3,2 l2=0 slot=2
-OP kind=PIVOT_APPLY out=A:3,2 pivot=3 label="line 8"
-OP kind=L2_STAGE out=A:3,2 l2=0 slot=3
-OP kind=L3_WRITEBACK out=A:3,2 l3=0 slot=14 bank=0
-OP kind=L2_RELEASE out=A:3,2 l2=0 slot=3
-OP kind=L3_STORE out=A:0,0 l3=0 slot=0 bank=0
-OP kind=L3_STORE out=A:0,1 l3=0 slot=1 bank=0
-OP kind=L3_STORE out=A:0,2 l3=0 slot=2 bank=0
-OP kind=L3_STORE out=A:0,3 l3=0 slot=3 bank=0
-OP kind=L3_STORE out=A:1,0 l3=0 slot=4 bank=0
-OP kind=L3_STORE out=A:1,1 l3=0 slot=5 bank=0
-OP kind=L3_STORE out=A:1,2 l3=0 slot=6 bank=0
-OP kind=L3_STORE out=A:1,3 l3=0 slot=7 bank=0
-OP kind=L3_STORE out=A:2,0 l3=0 slot=8 bank=0
-OP kind=L3_STORE out=A:2,1 l3=0 slot=9 bank=0
-OP kind=L3_STORE out=A:2,2 l3=0 slot=10 bank=0
-OP kind=L3_STORE out=A:2,3 l3=0 slot=11 bank=0
-OP kind=L3_STORE out=A:3,0 l3=0 slot=12 bank=0
-OP kind=L3_STORE out=A:3,1 l3=0 slot=13 bank=0
-OP kind=L3_STORE out=A:3,2 l3=0 slot=14 bank=0
-OP kind=L3_STORE out=A:3,3 l3=0 slot=15 bank=0
-OP kind=L3_RELEASE out=A:0,0 l3=0 slot=0 bank=0
-OP kind=L3_RELEASE out=A:0,1 l3=0 slot=1 bank=0
-OP kind=L3_RELEASE out=A:0,2 l3=0 slot=2 bank=0
-OP kind=L3_RELEASE out=A:0,3 l3=0 slot=3 bank=0
-OP kind=L3_RELEASE out=A:1,0 l3=0 slot=4 bank=0
-OP kind=L3_RELEASE out=A:1,1 l3=0 slot=5 bank=0
-OP kind=L3_RELEASE out=A:1,2 l3=0 slot=6 bank=0
-OP kind=L3_RELEASE out=A:1,3 l3=0 slot=7 bank=0
-OP kind=L3_RELEASE out=A:2,0 l3=0 slot=8 bank=0
-OP kind=L3_RELEASE out=A:2,1 l3=0 slot=9 bank=0
-OP kind=L3_RELEASE out=A:2,2 l3=0 slot=10 bank=0
-OP kind=L3_RELEASE out=A:2,3 l3=0 slot=11 bank=0
-OP kind=L3_RELEASE out=A:3,0 l3=0 slot=12 bank=0
-OP kind=L3_RELEASE out=A:3,1 l3=0 slot=13 bank=0
-OP kind=L3_RELEASE out=A:3,2 l3=0 slot=14 bank=0
-OP kind=L3_RELEASE out=A:3,3 l3=0 slot=15 bank=0
+VALUES_ROW "P" 0 0
+VALUES_ROW "P" 1 0
+VALUES_ROW "P" 2 0
+VALUES_ROW "P" 3 0
+VALUES_ROW "P" 4 0
+VALUES_ROW "P" 5 0
+VALUES_ROW "P" 6 0
+VALUES_ROW "P" 7 0
+VALUES_ROW "P" 8 0
+VALUES_ROW "P" 9 0
+VALUES_ROW "P" 10 0
+VALUES_ROW "P" 11 0
+VALUES_ROW "P" 12 0
+VALUES_ROW "P" 13 0
+VALUES_ROW "P" 14 0
+VALUES_ROW "P" 15 0
+VALUES_ROW "P" 16 0
+VALUES_ROW "P" 17 0
+VALUES_ROW "P" 18 0
+VALUES_ROW "P" 19 0
+VALUES_ROW "P" 20 0
+VALUES_ROW "P" 21 0
+VALUES_ROW "P" 22 0
+VALUES_ROW "P" 23 0
+VALUES_ROW "P" 24 0
+VALUES_ROW "P" 25 0
+VALUES_ROW "P" 26 0
+VALUES_ROW "P" 27 0
+VALUES_ROW "P" 28 0
+VALUES_ROW "P" 29 0
+VALUES_ROW "P" 30 0
+VALUES_ROW "P" 31 0
+VALUES_ROW "P" 32 0
+VALUES_ROW "P" 33 0
+VALUES_ROW "P" 34 0
+VALUES_ROW "P" 35 0
+VALUES_ROW "P" 36 0
+VALUES_ROW "P" 37 0
+VALUES_ROW "P" 38 0
+VALUES_ROW "P" 39 0
+VALUES_ROW "P" 40 0
+VALUES_ROW "P" 41 0
+VALUES_ROW "P" 42 0
+VALUES_ROW "P" 43 0
+VALUES_ROW "P" 44 0
+VALUES_ROW "P" 45 0
+VALUES_ROW "P" 46 0
+VALUES_ROW "P" 47 0
+VALUES_ROW "P" 48 0
+VALUES_ROW "P" 49 0
+VALUES_ROW "P" 50 0
+VALUES_ROW "P" 51 0
+VALUES_ROW "P" 52 0
+VALUES_ROW "P" 53 0
+VALUES_ROW "P" 54 0
+VALUES_ROW "P" 55 0
+VALUES_ROW "P" 56 0
+VALUES_ROW "P" 57 0
+VALUES_ROW "P" 58 0
+VALUES_ROW "P" 59 0
+VALUES_ROW "P" 60 0
+VALUES_ROW "P" 61 0
+VALUES_ROW "P" 62 0
+VALUES_ROW "P" 63 0
+OP kind=L3_LOAD out=A:0,0 l3=0 slot=0 bank=0 label="line 17"
+OP kind=L3_MOVE out=A:0,0 l3=0 slot=0 bank=0 label="line 52"
+OP kind=L3_RELEASE out=A:0,0 l3=0 slot=0 bank=0 label="line 52"
+OP kind=L2_STAGE out=A:0,0 l2=0 slot=0 label="line 52"
+OP kind=LU_DIAG_FACTOR out=A:0,0 pivot=0 label="line 143"
+OP kind=L2_RELEASE out=A:0,0 l2=0 slot=0 label="line 143"
+OP kind=L2_STAGE out=A:0,0 l2=0 slot=3 label="line 143"
+OP kind=L2_STAGE out=P:0,0 l2=0 slot=4 label="line 143"
+OP kind=L2_RELEASE out=A:0,0 l2=0 slot=3 label="line 188"
+OP kind=L3_WRITEBACK out=A:0,0 l3=0 slot=16 bank=0 label="line 188"
+OP kind=L3_STORE out=A:0,0 l3=0 slot=16 bank=0 label="line 233"
+OP kind=L3_LOAD out=A:0,1 l3=0 slot=1 bank=0 label="line 18"
+OP kind=L3_MOVE out=A:0,1 l3=0 slot=1 bank=0 label="line 53"
+OP kind=L3_RELEASE out=A:0,1 l3=0 slot=1 bank=0 label="line 53"
+OP kind=L2_STAGE out=A:0,1 l2=0 slot=0 label="line 53"
+OP kind=PIVOT_APPLY out=A:0,1 pivot=0 label="line 144"
+OP kind=L2_RELEASE out=A:0,1 l2=0 slot=0 label="line 144"
+OP kind=L2_STAGE out=A:0,1 l2=0 slot=3 label="line 144"
+OP kind=L2_RELEASE out=A:0,1 l2=0 slot=3 label="line 189"
+OP kind=L3_WRITEBACK out=A:0,1 l3=0 slot=17 bank=0 label="line 189"
+OP kind=L3_LOAD out=A:0,2 l3=0 slot=2 bank=0 label="line 19"
+OP kind=L3_MOVE out=A:0,2 l3=0 slot=2 bank=0 label="line 54"
+OP kind=L3_RELEASE out=A:0,2 l3=0 slot=2 bank=0 label="line 54"
+OP kind=L2_STAGE out=A:0,2 l2=0 slot=0 label="line 54"
+OP kind=L3_MOVE out=A:0,1 l3=0 slot=17 bank=0 label="line 97"
+OP kind=L3_RELEASE out=A:0,1 l3=0 slot=17 bank=0 label="line 97"
+OP kind=L2_STAGE out=A:0,1 l2=0 slot=1 label="line 97"
+OP kind=PIVOT_APPLY out=A:0,2 pivot=0 label="line 145"
+OP kind=L2_RELEASE out=A:0,2 l2=0 slot=0 label="line 145"
+OP kind=L2_STAGE out=A:0,2 l2=0 slot=3 label="line 145"
+OP kind=L2_RELEASE out=A:0,2 l2=0 slot=3 label="line 190"
+OP kind=L3_WRITEBACK out=A:0,2 l3=0 slot=18 bank=0 label="line 190"
+OP kind=L3_LOAD out=A:0,3 l3=0 slot=3 bank=0 label="line 20"
+OP kind=L3_MOVE out=A:0,3 l3=0 slot=3 bank=0 label="line 55"
+OP kind=L3_RELEASE out=A:0,3 l3=0 slot=3 bank=0 label="line 55"
+OP kind=L2_STAGE out=A:0,3 l2=0 slot=0 label="line 55"
+OP kind=PIVOT_APPLY out=A:0,3 pivot=0 label="line 146"
+OP kind=L2_RELEASE out=P:0,0 l2=0 slot=4 label="line 146"
+OP kind=L2_RELEASE out=A:0,3 l2=0 slot=0 label="line 146"
+OP kind=L2_STAGE out=A:0,3 l2=0 slot=3 label="line 146"
+OP kind=L2_RELEASE out=A:0,3 l2=0 slot=3 label="line 191"
+OP kind=L3_WRITEBACK out=A:0,3 l3=0 slot=19 bank=0 label="line 191"
+OP kind=L3_LOAD out=A:1,0 l3=0 slot=4 bank=0 label="line 21"
+OP kind=L3_MOVE out=A:0,0 l3=0 slot=16 bank=0 label="line 56"
+OP kind=L2_STAGE out=A:0,0 l2=0 slot=0 label="line 56"
+OP kind=TRSM_LOWER_LEFT in=A:0,0 out=A:0,1 label="line 147"
+OP kind=L2_RELEASE out=A:0,0 l2=0 slot=0 label="line 147"
+OP kind=L2_RELEASE out=A:0,1 l2=0 slot=1 label="line 147"
+OP kind=L2_STAGE out=A:0,1 l2=0 slot=3 label="line 147"
+OP kind=L2_RELEASE out=A:0,1 l2=0 slot=3 label="line 192"
+OP kind=L3_WRITEBACK out=A:0,1 l3=0 slot=20 bank=0 label="line 192"
+OP kind=L3_STORE out=A:0,1 l3=0 slot=20 bank=0 label="line 234"
+OP kind=L3_LOAD out=A:1,1 l3=0 slot=5 bank=0 label="line 22"
+OP kind=L3_MOVE out=A:0,0 l3=0 slot=16 bank=0 label="line 57"
+OP kind=L2_STAGE out=A:0,0 l2=0 slot=0 label="line 57"
+OP kind=L3_MOVE out=A:0,2 l3=0 slot=18 bank=0 label="line 98"
+OP kind=L3_RELEASE out=A:0,2 l3=0 slot=18 bank=0 label="line 98"
+OP kind=L2_STAGE out=A:0,2 l2=0 slot=1 label="line 98"
+OP kind=L3_MOVE out=A:1,1 l3=0 slot=5 bank=0 label="line 126"
+OP kind=L3_RELEASE out=A:1,1 l3=0 slot=5 bank=0 label="line 126"
+OP kind=L2_STAGE out=A:1,1 l2=0 slot=2 label="line 126"
+OP kind=TRSM_LOWER_LEFT in=A:0,0 out=A:0,2 label="line 148"
+OP kind=L2_RELEASE out=A:0,0 l2=0 slot=0 label="line 148"
+OP kind=L2_RELEASE out=A:0,2 l2=0 slot=1 label="line 148"
+OP kind=L2_STAGE out=A:0,2 l2=0 slot=3 label="line 148"
+OP kind=L2_RELEASE out=A:0,2 l2=0 slot=3 label="line 193"
+OP kind=L3_WRITEBACK out=A:0,2 l3=0 slot=17 bank=0 label="line 193"
+OP kind=L3_LOAD out=A:1,2 l3=0 slot=6 bank=0 label="line 23"
+OP kind=L3_MOVE out=A:0,0 l3=0 slot=16 bank=0 label="line 58"
+OP kind=L2_STAGE out=A:0,0 l2=0 slot=0 label="line 58"
+OP kind=L3_MOVE out=A:0,3 l3=0 slot=19 bank=0 label="line 99"
+OP kind=L3_RELEASE out=A:0,3 l3=0 slot=19 bank=0 label="line 99"
+OP kind=L2_STAGE out=A:0,3 l2=0 slot=1 label="line 99"
+OP kind=TRSM_LOWER_LEFT in=A:0,0 out=A:0,3 label="line 149"
+OP kind=L2_RELEASE out=A:0,0 l2=0 slot=0 label="line 149"
+OP kind=L2_RELEASE out=A:0,3 l2=0 slot=1 label="line 149"
+OP kind=L2_STAGE out=A:0,3 l2=0 slot=3 label="line 149"
+OP kind=L2_RELEASE out=A:0,3 l2=0 slot=3 label="line 194"
+OP kind=L3_WRITEBACK out=A:0,3 l3=0 slot=18 bank=0 label="line 194"
+OP kind=L3_LOAD out=A:1,3 l3=0 slot=7 bank=0 label="line 24"
+OP kind=L3_MOVE out=A:0,0 l3=0 slot=16 bank=0 label="line 59"
+OP kind=L2_STAGE out=A:0,0 l2=0 slot=0 label="line 59"
+OP kind=L3_MOVE out=A:1,0 l3=0 slot=4 bank=0 label="line 100"
+OP kind=L3_RELEASE out=A:1,0 l3=0 slot=4 bank=0 label="line 100"
+OP kind=L2_STAGE out=A:1,0 l2=0 slot=1 label="line 100"
+OP kind=TRSM_UPPER_RIGHT in=A:0,0 out=A:1,0 label="line 150"
+OP kind=L2_RELEASE out=A:0,0 l2=0 slot=0 label="line 150"
+OP kind=L2_RELEASE out=A:1,0 l2=0 slot=1 label="line 150"
+OP kind=L2_STAGE out=A:1,0 l2=0 slot=3 label="line 150"
+OP kind=L2_RELEASE out=A:1,0 l2=0 slot=3 label="line 195"
+OP kind=L3_WRITEBACK out=A:1,0 l3=0 slot=19 bank=0 label="line 195"
+OP kind=L3_LOAD out=A:2,0 l3=0 slot=8 bank=0 label="line 25"
+OP kind=L3_MOVE out=A:0,0 l3=0 slot=16 bank=0 label="line 60"
+OP kind=L2_STAGE out=A:0,0 l2=0 slot=0 label="line 60"
+OP kind=L3_MOVE out=A:2,0 l3=0 slot=8 bank=0 label="line 101"
+OP kind=L3_RELEASE out=A:2,0 l3=0 slot=8 bank=0 label="line 101"
+OP kind=L2_STAGE out=A:2,0 l2=0 slot=1 label="line 101"
+OP kind=TRSM_UPPER_RIGHT in=A:0,0 out=A:2,0 label="line 151"
+OP kind=L2_RELEASE out=A:0,0 l2=0 slot=0 label="line 151"
+OP kind=L2_RELEASE out=A:2,0 l2=0 slot=1 label="line 151"
+OP kind=L2_STAGE out=A:2,0 l2=0 slot=3 label="line 151"
+OP kind=L2_RELEASE out=A:2,0 l2=0 slot=3 label="line 196"
+OP kind=L3_WRITEBACK out=A:2,0 l3=0 slot=21 bank=0 label="line 196"
+OP kind=L3_LOAD out=A:2,1 l3=0 slot=9 bank=0 label="line 26"
+OP kind=L3_MOVE out=A:0,0 l3=0 slot=16 bank=0 label="line 61"
+OP kind=L3_RELEASE out=A:0,0 l3=0 slot=16 bank=0 label="line 61"
+OP kind=L2_STAGE out=A:0,0 l2=0 slot=0 label="line 61"
+OP kind=L3_LOAD out=A:2,2 l3=0 slot=10 bank=0 label="line 27"
+OP kind=L3_LOAD out=A:2,3 l3=0 slot=11 bank=0 label="line 28"
+OP kind=L3_LOAD out=A:3,0 l3=0 slot=12 bank=0 label="line 29"
+OP kind=L3_MOVE out=A:3,0 l3=0 slot=12 bank=0 label="line 102"
+OP kind=L3_RELEASE out=A:3,0 l3=0 slot=12 bank=0 label="line 102"
+OP kind=L2_STAGE out=A:3,0 l2=0 slot=1 label="line 102"
+OP kind=TRSM_UPPER_RIGHT in=A:0,0 out=A:3,0 label="line 152"
+OP kind=L2_RELEASE out=A:0,0 l2=0 slot=0 label="line 152"
+OP kind=L2_RELEASE out=A:3,0 l2=0 slot=1 label="line 152"
+OP kind=L2_STAGE out=A:3,0 l2=0 slot=3 label="line 152"
+OP kind=L2_RELEASE out=A:3,0 l2=0 slot=3 label="line 197"
+OP kind=L3_WRITEBACK out=A:3,0 l3=0 slot=22 bank=0 label="line 197"
+OP kind=L3_LOAD out=A:3,1 l3=0 slot=13 bank=0 label="line 30"
+OP kind=L3_MOVE out=A:1,0 l3=0 slot=19 bank=0 label="line 62"
+OP kind=L2_STAGE out=A:1,0 l2=0 slot=0 label="line 62"
+OP kind=L3_MOVE out=A:0,1 l3=0 slot=20 bank=0 label="line 103"
+OP kind=L2_STAGE out=A:0,1 l2=0 slot=1 label="line 103"
+OP kind=MATMUL_ACCUM in=A:1,0;A:0,1 out=A:1,1 alpha=-1 label="line 153"
+OP kind=L2_RELEASE out=A:1,1 l2=0 slot=2 label="line 153"
+OP kind=L2_RELEASE out=A:1,0 l2=0 slot=0 label="line 153"
+OP kind=L2_RELEASE out=A:0,1 l2=0 slot=1 label="line 153"
+OP kind=L2_STAGE out=A:1,1 l2=0 slot=3 label="line 153"
+OP kind=L2_RELEASE out=A:1,1 l2=0 slot=3 label="line 198"
+OP kind=L3_WRITEBACK out=A:1,1 l3=0 slot=23 bank=0 label="line 198"
+OP kind=L3_LOAD out=A:3,2 l3=0 slot=14 bank=0 label="line 31"
+OP kind=L3_MOVE out=A:1,0 l3=0 slot=19 bank=0 label="line 63"
+OP kind=L2_STAGE out=A:1,0 l2=0 slot=0 label="line 63"
+OP kind=L3_MOVE out=A:0,2 l3=0 slot=17 bank=0 label="line 104"
+OP kind=L2_STAGE out=A:0,2 l2=0 slot=1 label="line 104"
+OP kind=L3_MOVE out=A:1,2 l3=0 slot=6 bank=0 label="line 127"
+OP kind=L3_RELEASE out=A:1,2 l3=0 slot=6 bank=0 label="line 127"
+OP kind=L2_STAGE out=A:1,2 l2=0 slot=2 label="line 127"
+OP kind=MATMUL_ACCUM in=A:1,0;A:0,2 out=A:1,2 alpha=-1 label="line 154"
+OP kind=L2_RELEASE out=A:1,2 l2=0 slot=2 label="line 154"
+OP kind=L2_RELEASE out=A:1,0 l2=0 slot=0 label="line 154"
+OP kind=L2_RELEASE out=A:0,2 l2=0 slot=1 label="line 154"
+OP kind=L2_STAGE out=A:1,2 l2=0 slot=3 label="line 154"
+OP kind=L2_RELEASE out=A:1,2 l2=0 slot=3 label="line 199"
+OP kind=L3_WRITEBACK out=A:1,2 l3=0 slot=24 bank=0 label="line 199"
+OP kind=L3_LOAD out=A:3,3 l3=0 slot=15 bank=0 label="line 32"
+OP kind=L3_MOVE out=A:1,0 l3=0 slot=19 bank=0 label="line 64"
+OP kind=L2_STAGE out=A:1,0 l2=0 slot=0 label="line 64"
+OP kind=L3_MOVE out=A:0,3 l3=0 slot=18 bank=0 label="line 105"
+OP kind=L2_STAGE out=A:0,3 l2=0 slot=1 label="line 105"
+OP kind=L3_MOVE out=A:1,3 l3=0 slot=7 bank=0 label="line 128"
+OP kind=L3_RELEASE out=A:1,3 l3=0 slot=7 bank=0 label="line 128"
+OP kind=L2_STAGE out=A:1,3 l2=0 slot=2 label="line 128"
+OP kind=MATMUL_ACCUM in=A:1,0;A:0,3 out=A:1,3 alpha=-1 label="line 155"
+OP kind=L2_RELEASE out=A:1,3 l2=0 slot=2 label="line 155"
+OP kind=L2_RELEASE out=A:1,0 l2=0 slot=0 label="line 155"
+OP kind=L2_RELEASE out=A:0,3 l2=0 slot=1 label="line 155"
+OP kind=L2_STAGE out=A:1,3 l2=0 slot=3 label="line 155"
+OP kind=L2_RELEASE out=A:1,3 l2=0 slot=3 label="line 200"
+OP kind=L3_WRITEBACK out=A:1,3 l3=0 slot=25 bank=0 label="line 200"
+OP kind=L3_MOVE out=A:2,0 l3=0 slot=21 bank=0 label="line 65"
+OP kind=L2_STAGE out=A:2,0 l2=0 slot=0 label="line 65"
+OP kind=L3_MOVE out=A:0,1 l3=0 slot=20 bank=0 label="line 106"
+OP kind=L2_STAGE out=A:0,1 l2=0 slot=1 label="line 106"
+OP kind=L3_MOVE out=A:2,1 l3=0 slot=9 bank=0 label="line 129"
+OP kind=L3_RELEASE out=A:2,1 l3=0 slot=9 bank=0 label="line 129"
+OP kind=L2_STAGE out=A:2,1 l2=0 slot=2 label="line 129"
+OP kind=MATMUL_ACCUM in=A:2,0;A:0,1 out=A:2,1 alpha=-1 label="line 156"
+OP kind=L2_RELEASE out=A:2,1 l2=0 slot=2 label="line 156"
+OP kind=L2_RELEASE out=A:2,0 l2=0 slot=0 label="line 156"
+OP kind=L2_RELEASE out=A:0,1 l2=0 slot=1 label="line 156"
+OP kind=L2_STAGE out=A:2,1 l2=0 slot=3 label="line 156"
+OP kind=L2_RELEASE out=A:2,1 l2=0 slot=3 label="line 201"
+OP kind=L3_WRITEBACK out=A:2,1 l3=0 slot=26 bank=0 label="line 201"
+OP kind=L3_STORE out=A:0,2 l3=0 slot=17 bank=0 label="line 235"
+OP kind=L3_MOVE out=A:2,0 l3=0 slot=21 bank=0 label="line 66"
+OP kind=L2_STAGE out=A:2,0 l2=0 slot=0 label="line 66"
+OP kind=L3_MOVE out=A:0,2 l3=0 slot=17 bank=0 label="line 107"
+OP kind=L2_STAGE out=A:0,2 l2=0 slot=1 label="line 107"
+OP kind=L3_MOVE out=A:2,2 l3=0 slot=10 bank=0 label="line 130"
+OP kind=L3_RELEASE out=A:2,2 l3=0 slot=10 bank=0 label="line 130"
+OP kind=L2_STAGE out=A:2,2 l2=0 slot=2 label="line 130"
+OP kind=MATMUL_ACCUM in=A:2,0;A:0,2 out=A:2,2 alpha=-1 label="line 157"
+OP kind=L2_RELEASE out=A:2,2 l2=0 slot=2 label="line 157"
+OP kind=L2_RELEASE out=A:2,0 l2=0 slot=0 label="line 157"
+OP kind=L2_RELEASE out=A:0,2 l2=0 slot=1 label="line 157"
+OP kind=L2_STAGE out=A:2,2 l2=0 slot=3 label="line 157"
+OP kind=L2_RELEASE out=A:2,2 l2=0 slot=3 label="line 202"
+OP kind=L3_WRITEBACK out=A:2,2 l3=0 slot=27 bank=0 label="line 202"
+OP kind=L3_STORE out=A:0,3 l3=0 slot=18 bank=0 label="line 236"
+OP kind=L3_MOVE out=A:2,0 l3=0 slot=21 bank=0 label="line 67"
+OP kind=L2_STAGE out=A:2,0 l2=0 slot=0 label="line 67"
+OP kind=L3_MOVE out=A:0,3 l3=0 slot=18 bank=0 label="line 108"
+OP kind=L2_STAGE out=A:0,3 l2=0 slot=1 label="line 108"
+OP kind=L3_MOVE out=A:2,3 l3=0 slot=11 bank=0 label="line 131"
+OP kind=L3_RELEASE out=A:2,3 l3=0 slot=11 bank=0 label="line 131"
+OP kind=L2_STAGE out=A:2,3 l2=0 slot=2 label="line 131"
+OP kind=MATMUL_ACCUM in=A:2,0;A:0,3 out=A:2,3 alpha=-1 label="line 158"
+OP kind=L2_RELEASE out=A:2,3 l2=0 slot=2 label="line 158"
+OP kind=L2_RELEASE out=A:2,0 l2=0 slot=0 label="line 158"
+OP kind=L2_RELEASE out=A:0,3 l2=0 slot=1 label="line 158"
+OP kind=L2_STAGE out=A:2,3 l2=0 slot=3 label="line 158"
+OP kind=L2_RELEASE out=A:2,3 l2=0 slot=3 label="line 203"
+OP kind=L3_WRITEBACK out=A:2,3 l3=0 slot=28 bank=0 label="line 203"
+OP kind=L3_MOVE out=A:3,0 l3=0 slot=22 bank=0 label="line 68"
+OP kind=L2_STAGE out=A:3,0 l2=0 slot=0 label="line 68"
+OP kind=L3_MOVE out=A:0,1 l3=0 slot=20 bank=0 label="line 109"
+OP kind=L3_RELEASE out=A:0,1 l3=0 slot=20 bank=0 label="line 109"
+OP kind=L2_STAGE out=A:0,1 l2=0 slot=1 label="line 109"
+OP kind=L3_MOVE out=A:3,1 l3=0 slot=13 bank=0 label="line 132"
+OP kind=L3_RELEASE out=A:3,1 l3=0 slot=13 bank=0 label="line 132"
+OP kind=L2_STAGE out=A:3,1 l2=0 slot=2 label="line 132"
+OP kind=MATMUL_ACCUM in=A:3,0;A:0,1 out=A:3,1 alpha=-1 label="line 159"
+OP kind=L2_RELEASE out=A:3,1 l2=0 slot=2 label="line 159"
+OP kind=L2_RELEASE out=A:3,0 l2=0 slot=0 label="line 159"
+OP kind=L2_RELEASE out=A:0,1 l2=0 slot=1 label="line 159"
+OP kind=L2_STAGE out=A:3,1 l2=0 slot=3 label="line 159"
+OP kind=L2_RELEASE out=A:3,1 l2=0 slot=3 label="line 204"
+OP kind=L3_WRITEBACK out=A:3,1 l3=0 slot=29 bank=0 label="line 204"
+OP kind=L3_MOVE out=A:3,0 l3=0 slot=22 bank=0 label="line 69"
+OP kind=L2_STAGE out=A:3,0 l2=0 slot=0 label="line 69"
+OP kind=L3_MOVE out=A:0,2 l3=0 slot=17 bank=0 label="line 110"
+OP kind=L3_RELEASE out=A:0,2 l3=0 slot=17 bank=0 label="line 110"
+OP kind=L2_STAGE out=A:0,2 l2=0 slot=1 label="line 110"
+OP kind=L3_MOVE out=A:3,2 l3=0 slot=14 bank=0 label="line 133"
+OP kind=L3_RELEASE out=A:3,2 l3=0 slot=14 bank=0 label="line 133"
+OP kind=L2_STAGE out=A:3,2 l2=0 slot=2 label="line 133"
+OP kind=MATMUL_ACCUM in=A:3,0;A:0,2 out=A:3,2 alpha=-1 label="line 160"
+OP kind=L2_RELEASE out=A:3,2 l2=0 slot=2 label="line 160"
+OP kind=L2_RELEASE out=A:3,0 l2=0 slot=0 label="line 160"
+OP kind=L2_RELEASE out=A:0,2 l2=0 slot=1 label="line 160"
+OP kind=L2_STAGE out=A:3,2 l2=0 slot=3 label="line 160"
+OP kind=L2_RELEASE out=A:3,2 l2=0 slot=3 label="line 205"
+OP kind=L3_WRITEBACK out=A:3,2 l3=0 slot=30 bank=0 label="line 205"
+OP kind=L3_MOVE out=A:3,0 l3=0 slot=22 bank=0 label="line 70"
+OP kind=L2_STAGE out=A:3,0 l2=0 slot=0 label="line 70"
+OP kind=L3_MOVE out=A:0,3 l3=0 slot=18 bank=0 label="line 111"
+OP kind=L3_RELEASE out=A:0,3 l3=0 slot=18 bank=0 label="line 111"
+OP kind=L2_STAGE out=A:0,3 l2=0 slot=1 label="line 111"
+OP kind=L3_MOVE out=A:3,3 l3=0 slot=15 bank=0 label="line 134"
+OP kind=L3_RELEASE out=A:3,3 l3=0 slot=15 bank=0 label="line 134"
+OP kind=L2_STAGE out=A:3,3 l2=0 slot=2 label="line 134"
+OP kind=MATMUL_ACCUM in=A:3,0;A:0,3 out=A:3,3 alpha=-1 label="line 161"
+OP kind=L2_RELEASE out=A:3,3 l2=0 slot=2 label="line 161"
+OP kind=L2_RELEASE out=A:3,0 l2=0 slot=0 label="line 161"
+OP kind=L2_RELEASE out=A:0,3 l2=0 slot=1 label="line 161"
+OP kind=L2_STAGE out=A:3,3 l2=0 slot=3 label="line 161"
+OP kind=L2_RELEASE out=A:3,3 l2=0 slot=3 label="line 206"
+OP kind=L3_WRITEBACK out=A:3,3 l3=0 slot=31 bank=0 label="line 206"
+OP kind=L3_MOVE out=A:1,1 l3=0 slot=23 bank=0 label="line 71"
+OP kind=L3_RELEASE out=A:1,1 l3=0 slot=23 bank=0 label="line 71"
+OP kind=L2_STAGE out=A:1,1 l2=0 slot=0 label="line 71"
+OP kind=L3_MOVE out=A:2,2 l3=0 slot=27 bank=0 label="line 135"
+OP kind=L3_RELEASE out=A:2,2 l3=0 slot=27 bank=0 label="line 135"
+OP kind=L2_STAGE out=A:2,2 l2=0 slot=2 label="line 135"
+OP kind=LU_DIAG_FACTOR out=A:1,1 pivot=1 label="line 162"
+OP kind=L2_RELEASE out=A:1,1 l2=0 slot=0 label="line 162"
+OP kind=L2_STAGE out=A:1,1 l2=0 slot=3 label="line 162"
+OP kind=L2_STAGE out=P:1,0 l2=0 slot=4 label="line 162"
+OP kind=L2_RELEASE out=A:1,1 l2=0 slot=3 label="line 207"
+OP kind=L3_WRITEBACK out=A:1,1 l3=0 slot=32 bank=0 label="line 207"
+OP kind=L3_MOVE out=A:1,0 l3=0 slot=19 bank=0 label="line 72"
+OP kind=L3_RELEASE out=A:1,0 l3=0 slot=19 bank=0 label="line 72"
+OP kind=L2_STAGE out=A:1,0 l2=0 slot=0 label="line 72"
+OP kind=PIVOT_APPLY out=A:1,0 pivot=1 label="line 163"
+OP kind=L2_RELEASE out=A:1,0 l2=0 slot=0 label="line 163"
+OP kind=L2_STAGE out=A:1,0 l2=0 slot=3 label="line 163"
+OP kind=L2_RELEASE out=A:1,0 l2=0 slot=3 label="line 208"
+OP kind=L3_WRITEBACK out=A:1,0 l3=0 slot=23 bank=0 label="line 208"
+OP kind=L3_STORE out=A:1,0 l3=0 slot=23 bank=0 label="line 237"
+OP kind=L3_RELEASE out=A:1,0 l3=0 slot=23 bank=0 label="line 237"
+OP kind=L3_MOVE out=A:1,2 l3=0 slot=24 bank=0 label="line 73"
+OP kind=L3_RELEASE out=A:1,2 l3=0 slot=24 bank=0 label="line 73"
+OP kind=L2_STAGE out=A:1,2 l2=0 slot=0 label="line 73"
+OP kind=PIVOT_APPLY out=A:1,2 pivot=1 label="line 164"
+OP kind=L2_RELEASE out=A:1,2 l2=0 slot=0 label="line 164"
+OP kind=L2_STAGE out=A:1,2 l2=0 slot=3 label="line 164"
+OP kind=L2_RELEASE out=A:1,2 l2=0 slot=3 label="line 209"
+OP kind=L3_WRITEBACK out=A:1,2 l3=0 slot=19 bank=0 label="line 209"
+OP kind=L3_STORE out=A:1,1 l3=0 slot=32 bank=0 label="line 238"
+OP kind=L3_MOVE out=A:1,3 l3=0 slot=25 bank=0 label="line 74"
+OP kind=L3_RELEASE out=A:1,3 l3=0 slot=25 bank=0 label="line 74"
+OP kind=L2_STAGE out=A:1,3 l2=0 slot=0 label="line 74"
+OP kind=L3_MOVE out=A:1,2 l3=0 slot=19 bank=0 label="line 112"
+OP kind=L3_RELEASE out=A:1,2 l3=0 slot=19 bank=0 label="line 112"
+OP kind=L2_STAGE out=A:1,2 l2=0 slot=1 label="line 112"
+OP kind=PIVOT_APPLY out=A:1,3 pivot=1 label="line 165"
+OP kind=L2_RELEASE out=P:1,0 l2=0 slot=4 label="line 165"
+OP kind=L2_RELEASE out=A:1,3 l2=0 slot=0 label="line 165"
+OP kind=L2_STAGE out=A:1,3 l2=0 slot=3 label="line 165"
+OP kind=L2_RELEASE out=A:1,3 l2=0 slot=3 label="line 210"
+OP kind=L3_WRITEBACK out=A:1,3 l3=0 slot=24 bank=0 label="line 210"
+OP kind=L3_MOVE out=A:1,1 l3=0 slot=32 bank=0 label="line 75"
+OP kind=L2_STAGE out=A:1,1 l2=0 slot=0 label="line 75"
+OP kind=TRSM_LOWER_LEFT in=A:1,1 out=A:1,2 label="line 166"
+OP kind=L2_RELEASE out=A:1,1 l2=0 slot=0 label="line 166"
+OP kind=L2_RELEASE out=A:1,2 l2=0 slot=1 label="line 166"
+OP kind=L2_STAGE out=A:1,2 l2=0 slot=3 label="line 166"
+OP kind=L2_RELEASE out=A:1,2 l2=0 slot=3 label="line 211"
+OP kind=L3_WRITEBACK out=A:1,2 l3=0 slot=25 bank=0 label="line 211"
+OP kind=L3_STORE out=A:1,2 l3=0 slot=25 bank=0 label="line 239"
+OP kind=L3_MOVE out=A:1,1 l3=0 slot=32 bank=0 label="line 76"
+OP kind=L2_STAGE out=A:1,1 l2=0 slot=0 label="line 76"
+OP kind=L3_MOVE out=A:1,3 l3=0 slot=24 bank=0 label="line 113"
+OP kind=L3_RELEASE out=A:1,3 l3=0 slot=24 bank=0 label="line 113"
+OP kind=L2_STAGE out=A:1,3 l2=0 slot=1 label="line 113"
+OP kind=TRSM_LOWER_LEFT in=A:1,1 out=A:1,3 label="line 167"
+OP kind=L2_RELEASE out=A:1,1 l2=0 slot=0 label="line 167"
+OP kind=L2_RELEASE out=A:1,3 l2=0 slot=1 label="line 167"
+OP kind=L2_STAGE out=A:1,3 l2=0 slot=3 label="line 167"
+OP kind=L2_RELEASE out=A:1,3 l2=0 slot=3 label="line 212"
+OP kind=L3_WRITEBACK out=A:1,3 l3=0 slot=19 bank=0 label="line 212"
+OP kind=L3_STORE out=A:1,3 l3=0 slot=19 bank=0 label="line 240"
+OP kind=L3_MOVE out=A:1,1 l3=0 slot=32 bank=0 label="line 77"
+OP kind=L2_STAGE out=A:1,1 l2=0 slot=0 label="line 77"
+OP kind=L3_MOVE out=A:2,1 l3=0 slot=26 bank=0 label="line 114"
+OP kind=L3_RELEASE out=A:2,1 l3=0 slot=26 bank=0 label="line 114"
+OP kind=L2_STAGE out=A:2,1 l2=0 slot=1 label="line 114"
+OP kind=TRSM_UPPER_RIGHT in=A:1,1 out=A:2,1 label="line 168"
+OP kind=L2_RELEASE out=A:1,1 l2=0 slot=0 label="line 168"
+OP kind=L2_RELEASE out=A:2,1 l2=0 slot=1 label="line 168"
+OP kind=L2_STAGE out=A:2,1 l2=0 slot=3 label="line 168"
+OP kind=L2_RELEASE out=A:2,1 l2=0 slot=3 label="line 213"
+OP kind=L3_WRITEBACK out=A:2,1 l3=0 slot=24 bank=0 label="line 213"
+OP kind=L3_MOVE out=A:1,1 l3=0 slot=32 bank=0 label="line 78"
+OP kind=L3_RELEASE out=A:1,1 l3=0 slot=32 bank=0 label="line 78"
+OP kind=L2_STAGE out=A:1,1 l2=0 slot=0 label="line 78"
+OP kind=L3_MOVE out=A:3,1 l3=0 slot=29 bank=0 label="line 115"
+OP kind=L3_RELEASE out=A:3,1 l3=0 slot=29 bank=0 label="line 115"
+OP kind=L2_STAGE out=A:3,1 l2=0 slot=1 label="line 115"
+OP kind=TRSM_UPPER_RIGHT in=A:1,1 out=A:3,1 label="line 169"
+OP kind=L2_RELEASE out=A:1,1 l2=0 slot=0 label="line 169"
+OP kind=L2_RELEASE out=A:3,1 l2=0 slot=1 label="line 169"
+OP kind=L2_STAGE out=A:3,1 l2=0 slot=3 label="line 169"
+OP kind=L2_RELEASE out=A:3,1 l2=0 slot=3 label="line 214"
+OP kind=L3_WRITEBACK out=A:3,1 l3=0 slot=26 bank=0 label="line 214"
+OP kind=L3_MOVE out=A:2,1 l3=0 slot=24 bank=0 label="line 79"
+OP kind=L2_STAGE out=A:2,1 l2=0 slot=0 label="line 79"
+OP kind=L3_MOVE out=A:1,2 l3=0 slot=25 bank=0 label="line 116"
+OP kind=L2_STAGE out=A:1,2 l2=0 slot=1 label="line 116"
+OP kind=MATMUL_ACCUM in=A:2,1;A:1,2 out=A:2,2 alpha=-1 label="line 170"
+OP kind=L2_RELEASE out=A:2,2 l2=0 slot=2 label="line 170"
+OP kind=L2_RELEASE out=A:2,1 l2=0 slot=0 label="line 170"
+OP kind=L2_RELEASE out=A:1,2 l2=0 slot=1 label="line 170"
+OP kind=L2_STAGE out=A:2,2 l2=0 slot=3 label="line 170"
+OP kind=L2_RELEASE out=A:2,2 l2=0 slot=3 label="line 215"
+OP kind=L3_WRITEBACK out=A:2,2 l3=0 slot=29 bank=0 label="line 215"
+OP kind=L3_MOVE out=A:2,1 l3=0 slot=24 bank=0 label="line 80"
+OP kind=L2_STAGE out=A:2,1 l2=0 slot=0 label="line 80"
+OP kind=L3_MOVE out=A:1,3 l3=0 slot=19 bank=0 label="line 117"
+OP kind=L2_STAGE out=A:1,3 l2=0 slot=1 label="line 117"
+OP kind=L3_MOVE out=A:2,3 l3=0 slot=28 bank=0 label="line 136"
+OP kind=L3_RELEASE out=A:2,3 l3=0 slot=28 bank=0 label="line 136"
+OP kind=L2_STAGE out=A:2,3 l2=0 slot=2 label="line 136"
+OP kind=MATMUL_ACCUM in=A:2,1;A:1,3 out=A:2,3 alpha=-1 label="line 171"
+OP kind=L2_RELEASE out=A:2,3 l2=0 slot=2 label="line 171"
+OP kind=L2_RELEASE out=A:2,1 l2=0 slot=0 label="line 171"
+OP kind=L2_RELEASE out=A:1,3 l2=0 slot=1 label="line 171"
+OP kind=L2_STAGE out=A:2,3 l2=0 slot=3 label="line 171"
+OP kind=L2_RELEASE out=A:2,3 l2=0 slot=3 label="line 216"
+OP kind=L3_WRITEBACK out=A:2,3 l3=0 slot=27 bank=0 label="line 216"
+OP kind=L3_MOVE out=A:3,1 l3=0 slot=26 bank=0 label="line 81"
+OP kind=L2_STAGE out=A:3,1 l2=0 slot=0 label="line 81"
+OP kind=L3_MOVE out=A:1,2 l3=0 slot=25 bank=0 label="line 118"
+OP kind=L3_RELEASE out=A:1,2 l3=0 slot=25 bank=0 label="line 118"
+OP kind=L2_STAGE out=A:1,2 l2=0 slot=1 label="line 118"
+OP kind=L3_MOVE out=A:3,2 l3=0 slot=30 bank=0 label="line 137"
+OP kind=L3_RELEASE out=A:3,2 l3=0 slot=30 bank=0 label="line 137"
+OP kind=L2_STAGE out=A:3,2 l2=0 slot=2 label="line 137"
+OP kind=MATMUL_ACCUM in=A:3,1;A:1,2 out=A:3,2 alpha=-1 label="line 172"
+OP kind=L2_RELEASE out=A:3,2 l2=0 slot=2 label="line 172"
+OP kind=L2_RELEASE out=A:3,1 l2=0 slot=0 label="line 172"
+OP kind=L2_RELEASE out=A:1,2 l2=0 slot=1 label="line 172"
+OP kind=L2_STAGE out=A:3,2 l2=0 slot=3 label="line 172"
+OP kind=L2_RELEASE out=A:3,2 l2=0 slot=3 label="line 217"
+OP kind=L3_WRITEBACK out=A:3,2 l3=0 slot=28 bank=0 label="line 217"
+OP kind=L3_MOVE out=A:3,1 l3=0 slot=26 bank=0 label="line 82"
+OP kind=L2_STAGE out=A:3,1 l2=0 slot=0 label="line 82"
+OP kind=L3_MOVE out=A:1,3 l3=0 slot=19 bank=0 label="line 119"
+OP kind=L3_RELEASE out=A:1,3 l3=0 slot=19 bank=0 label="line 119"
+OP kind=L2_STAGE out=A:1,3 l2=0 slot=1 label="line 119"
+OP kind=L3_MOVE out=A:3,3 l3=0 slot=31 bank=0 label="line 138"
+OP kind=L3_RELEASE out=A:3,3 l3=0 slot=31 bank=0 label="line 138"
+OP kind=L2_STAGE out=A:3,3 l2=0 slot=2 label="line 138"
+OP kind=MATMUL_ACCUM in=A:3,1;A:1,3 out=A:3,3 alpha=-1 label="line 173"
+OP kind=L2_RELEASE out=A:3,3 l2=0 slot=2 label="line 173"
+OP kind=L2_RELEASE out=A:3,1 l2=0 slot=0 label="line 173"
+OP kind=L2_RELEASE out=A:1,3 l2=0 slot=1 label="line 173"
+OP kind=L2_STAGE out=A:3,3 l2=0 slot=3 label="line 173"
+OP kind=L2_RELEASE out=A:3,3 l2=0 slot=3 label="line 218"
+OP kind=L3_WRITEBACK out=A:3,3 l3=0 slot=30 bank=0 label="line 218"
+OP kind=L3_MOVE out=A:2,2 l3=0 slot=29 bank=0 label="line 83"
+OP kind=L3_RELEASE out=A:2,2 l3=0 slot=29 bank=0 label="line 83"
+OP kind=L2_STAGE out=A:2,2 l2=0 slot=0 label="line 83"
+OP kind=L3_MOVE out=A:3,3 l3=0 slot=30 bank=0 label="line 139"
+OP kind=L3_RELEASE out=A:3,3 l3=0 slot=30 bank=0 label="line 139"
+OP kind=L2_STAGE out=A:3,3 l2=0 slot=2 label="line 139"
+OP kind=LU_DIAG_FACTOR out=A:2,2 pivot=2 label="line 174"
+OP kind=L2_RELEASE out=A:2,2 l2=0 slot=0 label="line 174"
+OP kind=L2_STAGE out=A:2,2 l2=0 slot=3 label="line 174"
+OP kind=L2_STAGE out=P:2,0 l2=0 slot=4 label="line 174"
+OP kind=L2_RELEASE out=A:2,2 l2=0 slot=3 label="line 219"
+OP kind=L3_WRITEBACK out=A:2,2 l3=0 slot=31 bank=0 label="line 219"
+OP kind=L3_MOVE out=A:2,0 l3=0 slot=21 bank=0 label="line 84"
+OP kind=L3_RELEASE out=A:2,0 l3=0 slot=21 bank=0 label="line 84"
+OP kind=L2_STAGE out=A:2,0 l2=0 slot=0 label="line 84"
+OP kind=PIVOT_APPLY out=A:2,0 pivot=2 label="line 175"
+OP kind=L2_RELEASE out=A:2,0 l2=0 slot=0 label="line 175"
+OP kind=L2_STAGE out=A:2,0 l2=0 slot=3 label="line 175"
+OP kind=L2_RELEASE out=A:2,0 l2=0 slot=3 label="line 220"
+OP kind=L3_WRITEBACK out=A:2,0 l3=0 slot=29 bank=0 label="line 220"
+OP kind=L3_STORE out=A:2,0 l3=0 slot=29 bank=0 label="line 241"
+OP kind=L3_RELEASE out=A:2,0 l3=0 slot=29 bank=0 label="line 241"
+OP kind=L3_MOVE out=A:2,1 l3=0 slot=24 bank=0 label="line 85"
+OP kind=L3_RELEASE out=A:2,1 l3=0 slot=24 bank=0 label="line 85"
+OP kind=L2_STAGE out=A:2,1 l2=0 slot=0 label="line 85"
+OP kind=PIVOT_APPLY out=A:2,1 pivot=2 label="line 176"
+OP kind=L2_RELEASE out=A:2,1 l2=0 slot=0 label="line 176"
+OP kind=L2_STAGE out=A:2,1 l2=0 slot=3 label="line 176"
+OP kind=L2_RELEASE out=A:2,1 l2=0 slot=3 label="line 221"
+OP kind=L3_WRITEBACK out=A:2,1 l3=0 slot=21 bank=0 label="line 221"
+OP kind=L3_STORE out=A:2,1 l3=0 slot=21 bank=0 label="line 242"
+OP kind=L3_RELEASE out=A:2,1 l3=0 slot=21 bank=0 label="line 242"
+OP kind=L3_MOVE out=A:2,3 l3=0 slot=27 bank=0 label="line 86"
+OP kind=L3_RELEASE out=A:2,3 l3=0 slot=27 bank=0 label="line 86"
+OP kind=L2_STAGE out=A:2,3 l2=0 slot=0 label="line 86"
+OP kind=PIVOT_APPLY out=A:2,3 pivot=2 label="line 177"
+OP kind=L2_RELEASE out=P:2,0 l2=0 slot=4 label="line 177"
+OP kind=L2_RELEASE out=A:2,3 l2=0 slot=0 label="line 177"
+OP kind=L2_STAGE out=A:2,3 l2=0 slot=3 label="line 177"
+OP kind=L2_RELEASE out=A:2,3 l2=0 slot=3 label="line 222"
+OP kind=L3_WRITEBACK out=A:2,3 l3=0 slot=24 bank=0 label="line 222"
+OP kind=L3_STORE out=A:2,2 l3=0 slot=31 bank=0 label="line 243"
+OP kind=L3_MOVE out=A:2,2 l3=0 slot=31 bank=0 label="line 87"
+OP kind=L2_STAGE out=A:2,2 l2=0 slot=0 label="line 87"
+OP kind=L3_MOVE out=A:2,3 l3=0 slot=24 bank=0 label="line 120"
+OP kind=L3_RELEASE out=A:2,3 l3=0 slot=24 bank=0 label="line 120"
+OP kind=L2_STAGE out=A:2,3 l2=0 slot=1 label="line 120"
+OP kind=TRSM_LOWER_LEFT in=A:2,2 out=A:2,3 label="line 178"
+OP kind=L2_RELEASE out=A:2,2 l2=0 slot=0 label="line 178"
+OP kind=L2_RELEASE out=A:2,3 l2=0 slot=1 label="line 178"
+OP kind=L2_STAGE out=A:2,3 l2=0 slot=3 label="line 178"
+OP kind=L2_RELEASE out=A:2,3 l2=0 slot=3 label="line 223"
+OP kind=L3_WRITEBACK out=A:2,3 l3=0 slot=33 bank=0 label="line 223"
+OP kind=L3_STORE out=A:2,3 l3=0 slot=33 bank=0 label="line 244"
+OP kind=L3_MOVE out=A:2,2 l3=0 slot=31 bank=0 label="line 88"
+OP kind=L3_RELEASE out=A:2,2 l3=0 slot=31 bank=0 label="line 88"
+OP kind=L2_STAGE out=A:2,2 l2=0 slot=0 label="line 88"
+OP kind=L3_MOVE out=A:3,2 l3=0 slot=28 bank=0 label="line 121"
+OP kind=L3_RELEASE out=A:3,2 l3=0 slot=28 bank=0 label="line 121"
+OP kind=L2_STAGE out=A:3,2 l2=0 slot=1 label="line 121"
+OP kind=TRSM_UPPER_RIGHT in=A:2,2 out=A:3,2 label="line 179"
+OP kind=L2_RELEASE out=A:2,2 l2=0 slot=0 label="line 179"
+OP kind=L2_RELEASE out=A:3,2 l2=0 slot=1 label="line 179"
+OP kind=L2_STAGE out=A:3,2 l2=0 slot=3 label="line 179"
+OP kind=L2_RELEASE out=A:3,2 l2=0 slot=3 label="line 224"
+OP kind=L3_WRITEBACK out=A:3,2 l3=0 slot=24 bank=0 label="line 224"
+OP kind=L3_MOVE out=A:3,2 l3=0 slot=24 bank=0 label="line 89"
+OP kind=L2_STAGE out=A:3,2 l2=0 slot=0 label="line 89"
+OP kind=L3_MOVE out=A:2,3 l3=0 slot=33 bank=0 label="line 122"
+OP kind=L3_RELEASE out=A:2,3 l3=0 slot=33 bank=0 label="line 122"
+OP kind=L2_STAGE out=A:2,3 l2=0 slot=1 label="line 122"
+OP kind=MATMUL_ACCUM in=A:3,2;A:2,3 out=A:3,3 alpha=-1 label="line 180"
+OP kind=L2_RELEASE out=A:3,3 l2=0 slot=2 label="line 180"
+OP kind=L2_RELEASE out=A:3,2 l2=0 slot=0 label="line 180"
+OP kind=L2_RELEASE out=A:2,3 l2=0 slot=1 label="line 180"
+OP kind=L2_STAGE out=A:3,3 l2=0 slot=3 label="line 180"
+OP kind=L2_RELEASE out=A:3,3 l2=0 slot=3 label="line 225"
+OP kind=L3_WRITEBACK out=A:3,3 l3=0 slot=27 bank=0 label="line 225"
+OP kind=L3_MOVE out=A:3,3 l3=0 slot=27 bank=0 label="line 90"
+OP kind=L3_RELEASE out=A:3,3 l3=0 slot=27 bank=0 label="line 90"
+OP kind=L2_STAGE out=A:3,3 l2=0 slot=0 label="line 90"
+OP kind=LU_DIAG_FACTOR out=A:3,3 pivot=3 label="line 181"
+OP kind=L2_RELEASE out=A:3,3 l2=0 slot=0 label="line 181"
+OP kind=L2_STAGE out=A:3,3 l2=0 slot=3 label="line 181"
+OP kind=L2_STAGE out=P:3,0 l2=0 slot=4 label="line 181"
+OP kind=L2_RELEASE out=A:3,3 l2=0 slot=3 label="line 226"
+OP kind=L3_WRITEBACK out=A:3,3 l3=0 slot=28 bank=0 label="line 226"
+OP kind=L3_MOVE out=A:3,0 l3=0 slot=22 bank=0 label="line 91"
+OP kind=L3_RELEASE out=A:3,0 l3=0 slot=22 bank=0 label="line 91"
+OP kind=L2_STAGE out=A:3,0 l2=0 slot=0 label="line 91"
+OP kind=PIVOT_APPLY out=A:3,0 pivot=3 label="line 182"
+OP kind=L2_RELEASE out=A:3,0 l2=0 slot=0 label="line 182"
+OP kind=L2_STAGE out=A:3,0 l2=0 slot=3 label="line 182"
+OP kind=L2_RELEASE out=A:3,0 l2=0 slot=3 label="line 227"
+OP kind=L3_WRITEBACK out=A:3,0 l3=0 slot=27 bank=0 label="line 227"
+OP kind=L3_STORE out=A:3,0 l3=0 slot=27 bank=0 label="line 245"
+OP kind=L3_RELEASE out=A:3,0 l3=0 slot=27 bank=0 label="line 245"
+OP kind=L3_MOVE out=A:3,1 l3=0 slot=26 bank=0 label="line 92"
+OP kind=L3_RELEASE out=A:3,1 l3=0 slot=26 bank=0 label="line 92"
+OP kind=L2_STAGE out=A:3,1 l2=0 slot=0 label="line 92"
+OP kind=PIVOT_APPLY out=A:3,1 pivot=3 label="line 183"
+OP kind=L2_RELEASE out=A:3,1 l2=0 slot=0 label="line 183"
+OP kind=L2_STAGE out=A:3,1 l2=0 slot=3 label="line 183"
+OP kind=L2_RELEASE out=A:3,1 l2=0 slot=3 label="line 228"
+OP kind=L3_WRITEBACK out=A:3,1 l3=0 slot=22 bank=0 label="line 228"
+OP kind=L3_STORE out=A:3,1 l3=0 slot=22 bank=0 label="line 246"
+OP kind=L3_RELEASE out=A:3,1 l3=0 slot=22 bank=0 label="line 246"
+OP kind=L3_MOVE out=A:3,2 l3=0 slot=24 bank=0 label="line 93"
+OP kind=L3_RELEASE out=A:3,2 l3=0 slot=24 bank=0 label="line 93"
+OP kind=L2_STAGE out=A:3,2 l2=0 slot=0 label="line 93"
+OP kind=PIVOT_APPLY out=A:3,2 pivot=3 label="line 184"
+OP kind=L2_RELEASE out=P:3,0 l2=0 slot=4 label="line 184"
+OP kind=L2_RELEASE out=A:3,2 l2=0 slot=0 label="line 184"
+OP kind=L2_STAGE out=A:3,2 l2=0 slot=3 label="line 184"
+OP kind=L2_RELEASE out=A:3,2 l2=0 slot=3 label="line 229"
+OP kind=L3_WRITEBACK out=A:3,2 l3=0 slot=26 bank=0 label="line 229"
+OP kind=L3_STORE out=A:3,2 l3=0 slot=26 bank=0 label="line 247"
+OP kind=L3_RELEASE out=A:3,2 l3=0 slot=26 bank=0 label="line 247"
+OP kind=L3_STORE out=A:3,3 l3=0 slot=28 bank=0 label="line 248"
+OP kind=L3_RELEASE out=A:3,3 l3=0 slot=28 bank=0 label="line 248"
 END

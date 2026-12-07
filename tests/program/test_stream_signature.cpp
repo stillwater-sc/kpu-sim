@@ -27,7 +27,7 @@ using trace_fixtures::trace_of_file;
 namespace {
 // A hand-written program beside this file (tests/program/csp/): kpu-csp-gen writes square tiles.
 // Hand-written fixtures, relative to the source tree (the test runs from CMAKE_SOURCE_DIR).
-std::string fixture(const std::string& name) { return "tests/program/csp/" + name; }
+std::string fixture(const std::string& name) { return "tests/program/csp2/" + name; }
 } // namespace
 
 TEST_CASE("output-stationary: A/B stream in, C evacuates North with a bubble", "[program][stream]") {

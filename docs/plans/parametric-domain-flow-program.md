@@ -901,8 +901,20 @@ No view goes dark between PRs:
    `tools/kpu-run`, `tools/debug-server`), so a ctest run in that directory includes its setup (CodeRabbit on
    #814).
 
-   **M5-2g:** the L0 fixtures (`trace_fixtures.hpp` and its seven tests), the L0 corpus and the virtual platform's
-   L0-handle cases are moved onto the csp 2 files and the native generator.
+   **M5-2g (done): the L0 fixtures.**
+   - **`trace_fixtures.hpp`** makes its traces from csp 2: a matmul is the native gemm generator's, and an LU or a
+     rectangular-tile program is a checked-in file. LU was added at 4/2, 4/4, 6/4 and 48/16. Its seven tests and
+     the virtual platform's L0-handle cases run on them.
+   - **csp 2's L0 trace gains the walker's FEED and DRAIN.** A FEED for each operand a gemm streams into the array
+     (A West, B North, an init South), and a DRAIN for its result. Each op is labelled `line N` from its action.
+     The characterization, the dependency analysis and the L0 summaries read these. M3a's trace had left them
+     out, though its header promised the walker's ops.
+   - **`distributed_inputs`** makes a factored operand (LU's A) strictly diagonally dominant, as the flat
+     `csp_inputs` did.
+   - **The L0 corpus** is regenerated from the cases' csp 2 forms on the inputs it records. Its answers are
+     unchanged. LU names its int32 pivot operand, so its input needs a 1.3.0 reader.
+   - **Retired:** `test_csp_spec_oracle` (CTE); its values oracle holds on the mesh machine.
+   - **Folded in from #815:** the docs name `build/tests/v6_fixtures`.
    **M5-3:** the format change.
 7. **M6, the deletion:** the old IR, parser, walker, placer, L-B, L-T1, CTE's CSP driver, the flat cycle-core
    paths, and the v6 writer.

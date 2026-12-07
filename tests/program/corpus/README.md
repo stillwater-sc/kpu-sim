@@ -81,7 +81,7 @@ fail for different reasons:
 **Why every fixture value must be exactly representable.** The inputs kpu-run synthesizes
 (`fill_operand`, by operand name) are integers in [-8, 8] plus a multiple of **1/8**: none of them
 needs rounding. A square operand the program factors in place (LU's `A`) is also made
-**strictly diagonally dominant** (`csp_inputs` adds 9 × cols + 8, an integer). Without that, LU
+**strictly diagonally dominant** (9 × cols + 8 added to its diagonal, an integer: `csp_inputs` did it, `distributed_inputs` does now). Without that, LU
 pivots on near-ties, which a host's code generation can tip: the first regeneration in step 5
 failed on the clang builds by exactly that. (`driver::fill`, which wrote
 the corpus before step 5, kept the same rule: matmul's `A` in quarters, `B` and LU in eighths.)
@@ -145,24 +145,24 @@ checks placement as L-B executes it. The version question, answered:
 
 ## Regenerating, which is a decision and not a chore
 
-```
-kpu-run --program tests/program/corpus/matmul_48x48x48_t16.csp \
-        --deploy tests/program/deploy/kpu_dmm_1x1_s1.json \
-        --emit-l0 tests/program/corpus/matmul_48x48x48_t16.l0 \
-        --emit-l0-result tests/program/corpus/matmul_48x48x48_t16.result.l0
-kpu-run --program tests/program/corpus/matmul_32x32x32_t16.csp \
-        --deploy tests/program/deploy/kpu_dmm_1x1_s1.json \
-        --emit-l0-kernel tests/program/corpus/matmul_32x32x32_t16_kernel.l0
-```
+**The procedure (since 2026-12-07, the one-format migration's M5-2g).** Each case's trace is its csp 2 program,
+`tests/program/csp2/<case>.csp`, run by L-B on the inputs the case's `.l0` already records:
 
-**Since the one-format migration's M3d-2a,** `kpu-run` runs a CSP program translated onto `csp 2`, on a mesh deck
-(`kpu_dmm_1x1_s1.json` is `kpu_s1`'s machine). The trace it writes is `csp 2`'s L-B's, in the order L-B ran the
-actions and at the translator's slots, so regenerating changes every trace's op order and placement, though not its
-values. The checked-in traces are the flat machine's until `test_csp_corpus` reads `csp 2` (the migration's M4, the
-virtual platform). Regenerate them then, not before.
+1. **Make the trace** as `test_l0_corpus`'s `trace_of` does. Parse the csp 2 program, take the operands' values
+   from the case's own `.l0`, and run `csp::check_l0`, which returns the trace once its replay reproduces L-B.
+   For the kernel, use csp 2's synthesized inputs (`csp::distributed_inputs`).
+2. **Write it** with `serialize::to_test_case` for a case, and with `serialize::to_string` (the default
+   `WriteOptions`, no values) for the kernel. Write it to `<case>.l0` in binary mode.
+3. **Leave the `.result.l0` files alone.** The inputs are the recorded ones, so the answers do not move. An answer
+   that has to move is a change to what an op computes: an op-set question (below), not a regeneration.
+4. **Validate** with `test_l0_corpus`. Its "every corpus file is still the trace kpu-sim produces from its program
+   today" case holds each file to the trace byte for byte, and its execution cases hold the recorded answers.
 
-The inputs are the ones kpu-run synthesizes from the operand names (`csp_inputs`): exact
-multiples of 1/8, so the bytes are the same on every host.
+Until `kpu-run` reads csp 2 files directly (the migration's M5-3b), no command line writes these. The steps are
+the test's own code, so the file and the check cannot drift apart.
+
+The flat procedure this replaces (`kpu-run --program <case>.csp --emit-l0 ... --emit-l0-result ...` on the flat
+program, with `csp_inputs`' synthesized inputs) retired with the flat format; git history has it.
 
 Before regenerating, answer this: **does the change need a version bump?**
 
@@ -187,3 +187,20 @@ The kernel entry is the matmul 32³ program's trace written by `--emit-l0-kernel
 default `WriteOptions`, no values. `test_l0_corpus` asserts that it equals the trace kpu-sim
 produces today, so a compiler change or a format change fails there and forces the version
 question rather than being absorbed silently.
+
+## Regenerated from csp 2 (2026-12-07)
+
+The one-format migration (docs/plans/parametric-domain-flow-program.md §4.1, M5-2g) retires the flat format, so each
+case's trace is now made from its csp 2 form, `tests/program/csp2/<case>.csp`. That form was translated once from
+the `.csp` beside it, and `test_csp2_files` holds it to the original's translation and values. The trace is made
+on the inputs the case's `.l0` already records, so the regenerated files keep their inputs and their recorded
+answers (the `.result.l0` files are unchanged).
+
+What changed in the traces:
+- **The op stream** is csp 2's L-B's, with the walker's FEED and DRAIN for each gemm's operands and result, and
+  `line N` labels from the csp 2 program.
+- **LU** names its pivot operand `P` (int32), as csp 2 declares it. A typed operand needs a 1.3.0 reader, so
+  `lu_64_t16.l0` is `KPUL0 1.3.0`, `MIN_CONSUMER 1.3.0`. The other cases are unchanged at 1.1.0.
+
+Until `kpu-run` reads csp 2 files directly (M5-3b), the files are rewritten by `test_l0_corpus`'s own `trace_of`
+(the program's csp 2 form on the file's recorded inputs), which the byte-for-byte check holds them to.
