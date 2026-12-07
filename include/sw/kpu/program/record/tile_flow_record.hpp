@@ -84,8 +84,6 @@
 
 #include <sw/kpu/program/csp/distributed.hpp>
 #include <sw/kpu/program/csp/distributed_transactional.hpp>
-#include <sw/kpu/program/csp/lang/parse.hpp>
-#include <sw/kpu/program/driver/csp_run.hpp>
 #include <sw/kpu/program/driver/execution_level.hpp>
 #include <sw/kpu/program/placement.hpp>
 #include <sw/kpu/program/platform/deployment_spec.hpp>
@@ -220,12 +218,6 @@ struct TileFlowRecord {
     // Index of a station by name; throws RecordError when absent.
     std::uint32_t station(const std::string& name) const;
 };
-
-// Build the record of a CSP program's run at L-T1 (version 4): `outcome` is the L-T1 outcome of
-// `ast` on `operands` (driver::csp_run_level), timed on device `device` of `spec`. Throws
-// RecordError for an outcome that is not an L-T1 run.
-TileFlowRecord build_csp_record(const csp::lang::Program& ast, const driver::CspLevelOutcome& outcome,
-                                const TileProgram& operands, const platform::DeploymentSpec& spec, Dim device = 0);
 
 // Build the record of a csp 2 program's run at L-T1 (version 7; the one-format migration's M3b): `lt` timed `p`, whose
 // operands' shapes `operands` holds, on device `device` of `spec`. The stations are per node (l3[n], l2[n], l1[n],

@@ -42,10 +42,6 @@
 #include <sw/kpu/program/csp/distributed_l0.hpp>
 #include <sw/kpu/program/csp/distributed_transactional.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
-#include <sw/kpu/program/csp/lang/format.hpp>
-#include <sw/kpu/program/csp/translate_flat.hpp>
-#include <sw/kpu/program/driver/csp_run.hpp>
-#include <sw/kpu/program/driver/csp_step.hpp>
 #include <sw/kpu/program/driver/execution_level.hpp>
 #include <sw/kpu/program/driver/step_cursor.hpp>
 // The JSON header is declaration-only, so this stays a std-only include graph; the
@@ -112,22 +108,6 @@ private:
 // annotation and a residency decision; both left with it in kpu-run-csp-programs step 4e. A
 // CSP program states its own residency, in `inherit` and `retain`, and its digest covers
 // them.)
-// A CSP program on the platform (docs/plans/kpu-run-csp-programs.md step 4a): the program is
-// the input that configures the data path, and every level runs it.
-class CspProgramHandle {
-public:
-    CspProgramHandle() = default;
-    bool valid() const { return valid_; }
-    std::size_t index() const { return index_; }
-    bool operator==(const CspProgramHandle& o) const { return valid_ == o.valid_ && index_ == o.index_; }
-
-private:
-    friend class VirtualPlatform;
-    explicit CspProgramHandle(std::size_t i) : index_(i), valid_(true) {}
-    std::size_t index_ = 0;
-    bool valid_ = false;
-};
-
 struct RunIdentity {
     std::string program_digest;      // the program's STRUCTURE (see below)
     std::string snapshot_digest;     // the coverage tag + the state it covers
@@ -153,14 +133,8 @@ struct RunIdentity {
     }
 };
 
-// A CSP program's run at one level: its outcome (values, timing) and the identity of the run.
-struct CspPlatformRun {
-    driver::CspLevelOutcome outcome;
-    RunIdentity identity;
-};
-
-// A csp 2 program on the platform (the one-format migration's M4-2): a program bound to a mesh, or a flat program
-// translated onto a 1x1 one. Its handle is its own type, so a flat program's handle cannot run it.
+// A csp 2 program on the platform (the one-format migration's M4-2): a program bound to a mesh. Its handle is its own
+// type, so an L0 program's handle cannot run it.
 class MeshProgramHandle {
 public:
     MeshProgramHandle() = default;
@@ -228,70 +202,9 @@ public:
 
     std::size_t program_count() const { return programs_.size(); }
 
-    // ---- CSP programs (kpu-run-csp-programs step 4a) ---------------------------------------
-    // A CSP program and its inputs. Validated at load against device 0's sites, so a program
-    // the machine cannot run is refused here, by line. A CSP run is a PURE FUNCTION of
-    // (program, inputs, deployment, level, schedule): it reads the inputs it was loaded with
-    // and returns its values; it does not leave state on the platform. (Cross-run residency
-    // is orchestration's, plan step 4d.)
-    // `check_placement` false validates without the machine's sites: values do not depend on
-    // where a stage runs, and a caller with no real machine (kpu-run without --deploy) runs the
-    // program at the levels that do not time it.
-    CspProgramHandle load_csp(csp::lang::Program ast, TileProgram inputs, bool check_placement = true) {
-        require_single_device();
-        const csp::lang::Target target = csp::lang::target_from(spec_.device(0));
-        (void)csp::lang::validate(ast, check_placement ? &target : nullptr);
-        CspEntry e;
-        e.text = csp::lang::format(ast);
-        e.digest = digest_of(e.text);
-        serialize::WriteOptions values;
-        values.include_values = true;
-        e.inputs_digest = digest_of(serialize::to_string(inputs, values));
-        e.ast = std::move(ast);
-        e.inputs = std::move(inputs);
-        csp_.push_back(std::move(e));
-        return CspProgramHandle(csp_.size() - 1);
-    }
-
-    std::size_t csp_program_count() const { return csp_.size(); }
-    const csp::lang::Program& csp_program(CspProgramHandle h) const { return csp_.at(checked(h)).ast; }
-    const TileProgram& csp_inputs(CspProgramHandle h) const { return csp_.at(checked(h)).inputs; }
-    // The canonical text: the program's identity (two spellings of one program are one).
-    const std::string& csp_text(CspProgramHandle h) const { return csp_.at(checked(h)).text; }
-
-    // Why `level` cannot run the program on this platform's machine, or nullopt.
-    std::optional<std::string> csp_supported(CspProgramHandle h, ExecutionLevel level) const {
-        return driver::csp_level_supported(level, csp_.at(checked(h)).ast, &spec_.device(0));
-    }
-
-    // Run the program at `level`. `window` is L-CA's driver window, a schedule option.
-    // `keep_events`: L-CA keeps its protocol events (what its step replays).
-    CspPlatformRun run_csp(CspProgramHandle h, ExecutionLevel level, std::size_t window = 256,
-                           bool keep_events = false) const {
-        require_single_device();
-        const CspEntry& e = csp_.at(checked(h));
-        CspPlatformRun r;
-        r.outcome = driver::csp_run_level(level, e.ast, &spec_.device(0), e.inputs, window, keep_events);
-        r.identity.program_digest = e.digest;
-        r.identity.snapshot_digest = e.inputs_digest;
-        r.identity.deployment_digest = deployment_digest_;
-        r.identity.placement = "single";
-        r.identity.level = level;
-        if (level == ExecutionLevel::CycleAccurate) r.identity.schedule = "window=" + std::to_string(window);
-        return r;
-    }
-
-    // The oracle for the program: its trace's L0 on its inputs, within `trace_limit` actions.
-    // `observer` watches the run action by action (the domain-flow record is written this way).
-    driver::CspReference csp_reference(CspProgramHandle h, std::size_t trace_limit = 1'000'000,
-                                       driver::CspObserver* observer = nullptr) const {
-        const CspEntry& e = csp_.at(checked(h));
-        return driver::csp_reference(e.ast, e.inputs, trace_limit, observer);
-    }
-
     // ---- csp 2 programs (the one-format migration's M4-2) -----------------------------------------
     // A csp 2 program and its inputs (csp::distributed_inputs makes synthesized ones). A run is a pure function of
-    // (program, inputs, deployment, level), as a flat program's is. The program's identity is its canonical text.
+    // (program, inputs, deployment, level). The program's identity is its canonical text.
     MeshProgramHandle load_mesh(csp::DistributedProgram p, TileProgram inputs) {
         require_single_device();
         if (std::string bad = csp::validate_structure(p); !bad.empty())
@@ -312,16 +225,6 @@ public:
         mesh_.push_back(std::move(e));
         return MeshProgramHandle(mesh_.size() - 1, id_);
     }
-    // A flat program, translated onto a 1x1 mesh (csp::translate_flat), with its own operands' inputs; the operands
-    // the translation adds (a pivot) are synthesized.
-    MeshProgramHandle load_mesh(const csp::lang::Program& flat, TileProgram inputs) {
-        csp::DistributedProgram p = csp::translate_flat(flat);
-        const TileProgram declared = csp::distributed_inputs(p, 1);
-        for (const auto& name : declared.operand_order())
-            if (!inputs.has_operand(name)) inputs.add_operand(declared.operand(name));
-        return load_mesh(std::move(p), std::move(inputs));
-    }
-
     std::size_t mesh_program_count() const { return mesh_.size(); }
     const csp::DistributedProgram& mesh_program(MeshProgramHandle h) const { return mesh_.at(checked(h)).program; }
     const TileProgram& mesh_inputs(MeshProgramHandle h) const { return mesh_.at(checked(h)).inputs; }
@@ -373,62 +276,6 @@ public:
                 break;
         }
         throw std::invalid_argument(std::string("platform: running a csp 2 program at ") + driver::to_string(level) +
-                                    " is not implemented: L-T2 does not exist yet (#283)");
-    }
-
-    // Stepping a CSP program (kpu-run-csp-programs step 4c): one action per step at L-B,
-    // applied; at L-T1 the program runs first and the cursor replays its records in start
-    // order, as an L0 program's L-T1 cursor replays its timeline. At L-CA the program runs first
-    // too, with `window`, and the cursor replays its protocol events one cycle per step (#285).
-    class CspCursor {
-    public:
-        driver::CspStepper& stepper() const { return *stepper_; }
-        bool executes() const { return stepper_->executes(); }
-        ExecutionLevel level() const { return level_; }
-        // Present only for a replay, because only a replay has a run behind it.
-        const std::optional<CspPlatformRun>& run_result() const { return run_; }
-
-        bool step() { return stepper_->step(); }
-        const driver::CspStep& current() const { return stepper_->current(); }
-        std::size_t position() const { return stepper_->position(); }
-        std::size_t size() const { return stepper_->size(); }
-        bool size_known() const { return stepper_->size_known(); }
-
-    private:
-        friend class VirtualPlatform;
-        std::unique_ptr<driver::CspStepper> stepper_;
-        ExecutionLevel level_{};
-        std::optional<CspPlatformRun> run_;
-    };
-
-    CspCursor step_begin(CspProgramHandle h, ExecutionLevel level, std::size_t window = 256) const {
-        require_single_device();
-        const CspEntry& e = csp_.at(checked(h));
-        CspCursor cur;
-        cur.level_ = level;
-        switch (level) {
-            case ExecutionLevel::Behavioral:
-                cur.stepper_ = std::make_unique<driver::CspBehavioralStepper>(e.ast, e.inputs);
-                return cur;
-            case ExecutionLevel::BlockSequential: {
-                cur.run_ = run_csp(h, level);
-                if (cur.run_->outcome.skipped)
-                    throw std::invalid_argument("platform: " + *cur.run_->outcome.skipped);
-                cur.stepper_ = std::make_unique<driver::CspReplayStepper>(cur.run_->outcome.records,
-                                                                          cur.run_->outcome.slots);
-                return cur;
-            }
-            case ExecutionLevel::CycleAccurate: {
-                cur.run_ = run_csp(h, level, window, true);
-                if (cur.run_->outcome.skipped)
-                    throw std::invalid_argument("platform: " + *cur.run_->outcome.skipped);
-                cur.stepper_ = std::make_unique<driver::CspCycleStepper>(cur.run_->outcome.events);
-                return cur;
-            }
-            case ExecutionLevel::ResourceTransactional:
-                break;
-        }
-        throw std::invalid_argument(std::string("platform: stepping a CSP program at ") + driver::to_string(level) +
                                     " is not implemented: L-T2 does not exist yet (#283)");
     }
 
@@ -539,7 +386,7 @@ public:
     // ONE TRANSACTION PER CALL, at the granularity the level defines (§3.2: "the unit of
     // stepping IS the level"). An L0 program steps at L-B, where each step applies the next op
     // for real, so the platform's state advances as you step and a caller can read values
-    // forming. A CSP program's L-T1 cursor (step_begin on a CspProgramHandle) replays records.
+    // forming.
     class Cursor {
     public:
         driver::Stepper& stepper() const { return *stepper_; }
@@ -603,13 +450,6 @@ private:
                 "schedule device 0 and ignore the rest without saying so");
     }
 
-    std::size_t checked(CspProgramHandle h) const {
-        if (!h.valid()) throw std::invalid_argument("platform: an unset CspProgramHandle names no program");
-        if (h.index() >= csp_.size())
-            throw std::invalid_argument("platform: CspProgramHandle " + std::to_string(h.index()) + " is not loaded");
-        return h.index();
-    }
-
     std::size_t checked(MeshProgramHandle h) const {
         if (!h.valid()) throw std::invalid_argument("platform: an unset MeshProgramHandle names no program");
         if (h.owner_ != id_) throw std::invalid_argument("platform: the MeshProgramHandle is another platform's");
@@ -639,13 +479,6 @@ private:
     // above is size(), operator[] or at(), all of which behave identically. Loading while
     // stepping is an ordinary thing to do, and #286 builds its event record on this cursor.
     std::deque<TileProgram> programs_;
-
-    struct CspEntry {
-        csp::lang::Program ast;
-        TileProgram inputs;
-        std::string text, digest, inputs_digest;
-    };
-    std::deque<CspEntry> csp_;
 
     struct MeshEntry {
         csp::DistributedProgram program;

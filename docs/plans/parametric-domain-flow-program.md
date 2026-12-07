@@ -992,6 +992,20 @@ No view goes dark between PRs:
    After it, csp 2's reader, L-B, L-T1, checker, L0 trace and the mesh machine include no flat header. Only its
    record reaches one, through the v6 record's writer, which M6-3 trims.
 
+   **M6-3 (done): the flat writers and the virtual platform's flat API are gone.** None had a caller after M5.
+   - **The tile-flow record:** `build_csp_record` (versions 4-6 from a flat L-T1 outcome). `read_tflow` still
+     reads every version, and csp 2 runs write version 7 (`build_csp2_record`).
+   - **The domain-flow record:** the version-6 writer (`DomainFlowRecorder`, `write_dflow`, `attach_lt1`,
+     `ValueSelection`). `read_dflow` stays, for the checked-in version-6 records; csp 2 runs write the mesh record
+     (`dflow_mesh.hpp`).
+   - **`record/timed_record.hpp`,** which nothing included.
+   - **The virtual platform:** `CspProgramHandle`, `load_csp`, `run_csp`, `csp_reference`, `csp_supported`,
+     `CspCursor` and its `step_begin`, and `load_mesh` of a flat program. Its csp 2 API (`load_mesh`, `run_mesh`,
+     `mesh_reference`, the cursors) is unchanged.
+
+   After it, no header or source outside the flat stack includes a flat header, directly or through another
+   (checked with `g++ -M` on the virtual platform, the records, the memory-side harness and the machine run).
+
 **The PR sequence as first proposed** (each its own PR, each kept green), kept for its inventory:
 1. **M1, the generators.** Each flat algorithm emits `csp 2` on a 1x1 mesh, as P1 already does for matmul:
    - matmul's `--stage-a` (L2 staging as feeds with `reads`), `--orient row`, and ws and is (the order of the
