@@ -979,6 +979,19 @@ No view goes dark between PRs:
      is documented as the one flat text kpu-sim still writes: a v6 record's own program (its test no longer
      writes it).
 
+   **M6-2 (done): what csp 2 keeps of the flat headers is in headers of its own.** No behavior changes.
+   - `csp/lang/lex.hpp`: the lexer and `SyntaxError`, out of `lang/parse.hpp`; csp 2's reader includes it, not the
+     flat parser.
+   - `csp/tile_values.hpp`: `extract_tile`, `insert_tile` and `BehavioralError`, out of the flat L-B; csp 2's
+     L-B, its record, the mesh machine and four tests call them as free functions.
+   - `csp/vocabulary.hpp`: the process kinds, `Chan`, `Place` and `VeOp`, out of the flat IR (`csp_program.hpp`);
+     the deployment spec, csp 2's IR and its L0 trace include it.
+   - `cycle/compute/compute_machine.hpp`: `ComputeOptions`, `build_compute` and `ComputeMachine`, out of the flat
+     compute subsystem; the Combiner's and panel unit's rig includes it.
+
+   After it, csp 2's reader, L-B, L-T1, checker, L0 trace and the mesh machine include no flat header. Only its
+   record reaches one, through the v6 record's writer, which M6-3 trims.
+
 **The PR sequence as first proposed** (each its own PR, each kept green), kept for its inventory:
 1. **M1, the generators.** Each flat algorithm emits `csp 2` on a 1x1 mesh, as P1 already does for matmul:
    - matmul's `--stage-a` (L2 staging as feeds with `reads`), `--orient row`, and ws and is (the order of the

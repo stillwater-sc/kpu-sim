@@ -53,7 +53,7 @@ void reaches_every_node(const gen::DistributedBroadcast& g, const char* deploy) 
             REQUIRE(held.has_value());
             CHECK(held->first == TileCoord{"b", s, 0}.to_string());
             // Words, compared as bits: an integer's word may read as a NaN float.
-            const auto want = BehavioralInterpreter::extract_tile(in.operand("b"), s, 0);
+            const auto want = extract_tile(in.operand("b"), s, 0);
             REQUIRE(held->second.size() == want.size());
             CHECK(std::memcmp(held->second.data(), want.data(), want.size() * sizeof(float)) == 0);
         }

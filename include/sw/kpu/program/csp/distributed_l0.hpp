@@ -55,7 +55,7 @@
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 // ============================================================================
 
-#include <sw/kpu/program/csp/csp_program.hpp>
+#include <sw/kpu/program/csp/vocabulary.hpp>
 #include <sw/kpu/program/csp/distributed.hpp>
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
 #include <sw/kpu/program/tile_program.hpp>

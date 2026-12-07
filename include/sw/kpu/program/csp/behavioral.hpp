@@ -41,6 +41,7 @@
 #pragma once
 
 #include <sw/kpu/program/csp/csp_program.hpp>
+#include <sw/kpu/program/csp/tile_values.hpp>
 #include <sw/kpu/program/tile_kernels.hpp>
 
 #include <array>
@@ -55,10 +56,6 @@
 
 namespace sw::kpu::program::csp {
 
-class BehavioralError : public std::runtime_error {
-public:
-    using std::runtime_error::runtime_error;
-};
 
 inline L3Geometry l3_geometry(const CspProgram& p) {
     return {static_cast<std::uint32_t>(p.channels.at(static_cast<std::size_t>(Chan::L3)).capacity), p.l3_banks};
@@ -68,8 +65,8 @@ class BehavioralInterpreter {
 public:
     // A tile's words out of an operand, and back in (row-major within the tile). Level 2's L-B
     // (distributed_behavioral.hpp) moves tiles with the same copies.
-    static std::vector<float> extract_tile(const TensorOperand& op, Dim ti, Dim tj) { return extract(op, ti, tj); }
-    static void insert_tile(TensorOperand& op, Dim ti, Dim tj, const std::vector<float>& v) { insert(op, ti, tj, v); }
+    static std::vector<float> extract_tile(const TensorOperand& op, Dim ti, Dim tj) { return csp::extract_tile(op, ti, tj); }
+    static void insert_tile(TensorOperand& op, Dim ti, Dim tj, const std::vector<float>& v) { csp::insert_tile(op, ti, tj, v); }
 
     struct Summary {
         std::size_t actions = 0, calls = 0;

@@ -14,7 +14,7 @@
 
 #include <sw/kpu/cycle/compute/block_mover.hpp>
 #include <sw/kpu/cycle/compute/combiner.hpp>
-#include <sw/kpu/cycle/compute/compute_subsystem.hpp>
+#include <sw/kpu/cycle/compute/compute_machine.hpp>
 #include <sw/kpu/cycle/compute/l1_lanes.hpp>
 #include <sw/kpu/cycle/compute/l2.hpp>
 #include <sw/kpu/cycle/compute/l2_program.hpp>

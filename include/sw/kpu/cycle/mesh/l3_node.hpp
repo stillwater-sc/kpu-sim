@@ -25,7 +25,7 @@
 //
 // THE COMPUTE TILE (#618 step 5b): a node whose program has Streamer commands also has its compute
 // tile's Streamer, PE array (cluster.compute_tile.fabric: pe_rows x pe_cols) and Combiner, wired to
-// the L2 as the single-tile system's (compute_subsystem.hpp's build_compute): the Streamer reads its
+// the L2 as the single-tile system's (compute_machine.hpp's build_compute): the Streamer reads its
 // commands' rows and feeds the array's lanes, the array's results go north to the Combiner, and the
 // Combiner writes each result tile's rows into its L2 slot. A node with no commands has none.
 //
