@@ -164,6 +164,26 @@ set_tests_properties(test_csp_gen_distributed_gemm PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
+# The number systems and element kernels, and the deployment's vector units (one format, M5-2c)
+kpu_add_component_test(test_numeric_kernels "program"
+    test_numeric_kernels.cpp
+)
+
+set_tests_properties(test_numeric_kernels PROPERTIES
+    LABELS "program;numeric;v0.10"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+
+# A csp 2 epilogue in the L0 trace: REQUANT, REQUANT_CHANNELS, BIAS_ADD, ACTIVATION, BLOCK_CONVERT (M5-2c)
+kpu_add_component_test(test_csp2_epilogue_trace "program"
+    test_csp2_epilogue_trace.cpp
+)
+
+set_tests_properties(test_csp2_epilogue_trace PROPERTIES
+    LABELS "program;csp;distributed;l0;v0.10"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+
 # The native gemm generator's sub-blocks: a node's block in sub-blocks that fit L2, in order, A staged (M5-2b)
 kpu_add_component_test(test_csp_gen_distributed_subblocks "program"
     test_csp_gen_distributed_subblocks.cpp
@@ -271,38 +291,6 @@ kpu_add_component_test(test_csp_l2_staging "program"
 
 set_tests_properties(test_csp_l2_staging PROPERTIES
     LABELS "program;csp;lang;l2;v0.9"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-)
-
-# An accumulator's init: bias, bias row, accumulate onto C, as one more edge stream (#406;
-# docs/plans/accumulator-init-stream.md)
-kpu_add_component_test(test_csp_acc_init "program"
-    test_csp_acc_init.cpp
-)
-
-set_tests_properties(test_csp_acc_init PROPERTIES
-    LABELS "program;csp;lang;v0.9"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-)
-
-# The typed value path: number systems from Universal, int8 x int8 -> int32 (#394;
-# docs/plans/typed-value-path.md)
-kpu_add_component_test(test_typed_values "program"
-    test_typed_values.cpp
-)
-
-set_tests_properties(test_typed_values PROPERTIES
-    LABELS "program;csp;numeric;v0.9"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-)
-
-# The linear operator: L0 epilogue ops, vector operands, tile contexts (docs/plans/csp-language.md step 2)
-kpu_add_component_test(test_csp_linear "program"
-    test_csp_linear.cpp
-)
-
-set_tests_properties(test_csp_linear PROPERTIES
-    LABELS "program;csp;lang;v0.9"
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
@@ -528,38 +516,5 @@ kpu_add_component_test(test_stream_signature "program"
 set_tests_properties(test_stream_signature PROPERTIES
     LABELS "program;stream;v0.9"
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}     # reads tests/program/csp/*.csp
-)
-
-# Weight- and input-stationary matmul programs, and the Combiner's merge of partials into L2
-# slots they reduce through (#430, #429; docs/01-architecture/combiner.md)
-kpu_add_component_test(test_csp_dataflow "program"
-    test_csp_dataflow.cpp
-)
-
-set_tests_properties(test_csp_dataflow PROPERTIES
-    LABELS "program;csp;lang;v0.10"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-)
-
-# The Combiner's block-format conversion into the OCP Microscaling formats (MXINT8, MXFP8), from
-# Universal through the numeric registry (#427)
-kpu_add_component_test(test_csp_block_format "program"
-    test_csp_block_format.cpp
-)
-
-set_tests_properties(test_csp_block_format PROPERTIES
-    LABELS "program;csp;numeric;v0.10"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-)
-
-# The Combiner's requantization: an int32 accumulator into an int8 result, scale(m, shift) with
-# rounding (ties to even) and saturation (#427)
-kpu_add_component_test(test_csp_requant "program"
-    test_csp_requant.cpp
-)
-
-set_tests_properties(test_csp_requant PROPERTIES
-    LABELS "program;csp;numeric;v0.10"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 

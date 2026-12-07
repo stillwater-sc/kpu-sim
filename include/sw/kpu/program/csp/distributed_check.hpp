@@ -155,6 +155,26 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
         }
     }
 
+    // An epilogue's stages run where the device has them (M5-2c; the flat language's placement check): a gemm's on
+    // the Combiner, a drain's on the BlockMover's vector unit. A unit the device does not declare is not checked,
+    // as L-T1 times an undeclared unit by default; one it declares runs the operations it lists.
+    for (const MeshProcess& pr : p.processes)
+        for (std::size_t i : pr.actions) {
+            const MeshAction& a = p.actions.at(i);
+            if (a.epilogue.empty()) continue;
+            const bool drain = a.kind == MeshAction::Kind::Drain;
+            const auto& unit = drain ? d.movers.bm_vector : d.combiner;
+            if (!unit) continue;
+            for (const EpilogueStage& st : a.epilogue)
+                if (std::find(unit->ops.begin(), unit->ops.end(), st.op) == unit->ops.end()) {
+                    std::string runs;
+                    for (const std::string& o : unit->ops) runs += (runs.empty() ? "" : ", ") + o;
+                    fail("D2", pr.id.to_string() + " " + a.tile.to_string() + ": its epilogue's " + st.op + " runs on the " +
+                                   (drain ? "BlockMover's vector unit" : "Combiner") + ", which on device \"" + d.name +
+                                   "\" runs " + (runs.empty() ? "nothing" : runs) + ", not " + st.op);
+                }
+        }
+
     // ---- D3 credits
     // A channel is used by its sender's actions; a Store receives from its channel and does not count.
     std::set<std::size_t> used;
