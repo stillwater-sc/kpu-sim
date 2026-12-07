@@ -34,9 +34,6 @@
 #include <sw/kpu/program/csp/gen/distributed_transpose.hpp>
 #include <sw/kpu/program/csp/gen/distributed_window.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
-#include <sw/kpu/program/csp/gen/generate.hpp>
-#include <sw/kpu/program/csp/translate_flat.hpp>
-#include <sw/kpu/program/driver/csp_run.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
 #include <cmath>

@@ -87,7 +87,20 @@ std::optional<csp::DistributedProgram> cell_source(const std::string& algo, Dim 
             }
             std::ostringstream text;
             text << in.rdbuf();
-            return csp::lang::parse_distributed(text.str());
+            csp::DistributedProgram p = csp::lang::parse_distributed(text.str());
+            // Its L3 slots, every node's together, against the cell machine's L3 (0: unbounded), as the matmul's
+            // generator refuses a schedule that does not fit (CodeRabbit on #818).
+            std::uint64_t slots = 0;
+            for (const csp::MeshChannel& ch : p.channels)
+                if (ch.to == csp::MeshChannel::To::L3)
+                    for (const std::uint32_t s : ch.slots) slots = std::max<std::uint64_t>(slots, std::uint64_t{s} + 1);
+            const Dim l3 = cell.device(0).l3.capacity_tiles;
+            if (l3 && slots * p.rows * p.cols > l3) {
+                why = "the program needs " + std::to_string(slots * p.rows * p.cols) + " L3 slots; the L3 holds " +
+                      std::to_string(l3);
+                return std::nullopt;
+            }
+            return p;
         }
         platform::DeviceSpecification d =
             platform::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1_s1.json").device(0);

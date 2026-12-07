@@ -1,7 +1,11 @@
 # kpu-csp-gen: a generator of test and experiment programs
 
-`kpu-csp-gen` writes CSP programs (`.csp`) for three operators, matmul, the linear operator and
-LU, at a chosen size, tiling and L3 capacity. `kpu-run` executes them.
+`kpu-csp-gen` writes CSP programs (`.csp`) in `csp 2`, the one program format, bound to a mesh
+deployment (`--target`): matmul and the linear operator, at a chosen size and tiling, and the mesh
+primitives (broadcast, add, rowsum, box3x3, transpose, chained, append, gather). Its one dataflow is
+output-stationary. `kpu-run` executes them. `--algo lu` and `--dataflow ws|is` are refused by name:
+LU's csp 2 programs are checked in (`tests/program/csp2/lu_*.csp`) until a native LU generator
+(v0.11.0), and weight- and input-stationary are not in csp 2 yet (#395).
 
 **It is not the source of the KPU's operator library.** It is a generator of test and experiment
 programs for the simulator. It stands in for the compiler's lowering until that exists. Programs
@@ -58,9 +62,11 @@ The tool came out of [`docs/plans/kpu-run-csp-programs.md`](../../docs/plans/kpu
 
 The tool has grown past the plan's original brief. The plan settled on one canonical schedule per
 operator with two options. Since then it has gained `--init`, `--dtype`, `--requant`,
-`--requant-channels`, `--stage-a` and three dataflows, so it is becoming a small compiler for
-three operators. That serves the architecture experiments well, but it is not the road to MTL5 or
-PyTorch: each new operator added here would be hand-written schedule code that ADR 0002 says
+`--requant-channels`, `--format`, and a node's sub-blocks, staging and L2 buffers. The flat
+generator also had LU and three dataflows, which retired with the flat format (the one-format
+migration; LU waits for v0.11.0, ws and is for #395). It is becoming a small compiler for matmul and
+the linear operator. That serves the architecture experiments well, but it is not the road to MTL5
+or PyTorch: each new operator added here would be hand-written schedule code that ADR 0002 says
 should not exist.
 
 **The direction** (decided 2026-11-18; `docs/plans/blocked-linear-algebra-test-set.md`, epic #479):

@@ -12,8 +12,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
-#include <sw/kpu/program/csp/gen/generate.hpp>
-#include <sw/kpu/program/csp/lang/parse.hpp>
 #include <sw/kpu/program/driver/program_spec.hpp>
 #include <sw/kpu/program/platform/virtual_platform.hpp>
 #include <sw/kpu/program/tile_check.hpp>
