@@ -230,6 +230,15 @@ if(KPU_BUILD_TESTS)
             -DMUST_MATCH=--sub.'1x-18446744073709551615'
             -P ${_expect}
     )
+    # Two rounds of a sub-block's L2 slots (M5-2d): A's, B's and the accumulator's, two each.
+    add_test(NAME csp_gen_distributed_l2_buffers
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:csp-gen>
+            -DARGS=--algo$<SEMICOLON>matmul$<SEMICOLON>--size$<SEMICOLON>32$<SEMICOLON>--tile$<SEMICOLON>16$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json$<SEMICOLON>--distributed$<SEMICOLON>--sub$<SEMICOLON>1x1$<SEMICOLON>--l2-buffers$<SEMICOLON>2
+            -DEXPECT_CODE=0
+            -DMUST_MATCH=channel.fa0.:.bm.a.0..->.l2.0..slots.0,.1[.;].*channel.fb0.:.bm.b.0..->.l2.0..slots.2,.3[.;].*channel.cc0.:.cf.0..->.l2.0..slots.4,.5[.;]
+            -P ${_expect}
+    )
     add_test(NAME csp_gen_distributed_refuses_act_on_matmul
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:csp-gen>
@@ -253,6 +262,6 @@ if(KPU_BUILD_TESTS)
         csp_gen_distributed_chained csp_gen_distributed_append csp_gen_distributed_gather
         csp_gen_distributed_linear csp_gen_distributed_requant_channels csp_gen_distributed_refuses_act_on_matmul
         csp_gen_distributed_refuses_requant_range csp_gen_distributed_subblocks csp_gen_distributed_refuses_subblock csp_gen_distributed_refuses_huge_subblock
-        csp_gen_distributed_refuses_signed_subblock
+        csp_gen_distributed_refuses_signed_subblock csp_gen_distributed_l2_buffers
         PROPERTIES LABELS "program;csp;distributed;gen")
 endif()

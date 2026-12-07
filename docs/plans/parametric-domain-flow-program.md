@@ -832,8 +832,28 @@ No view goes dark between PRs:
    - **The deferred properties:** ws/is go to #395, the L-CA tile contexts to #794, and an L2 accumulator's init
      and a staged init to #808.
 
-   **M5-2d and on:** the timing and record files that mix the old machinery and properties `csp 2` must keep,
-   each one's old cases deleted and its properties rewritten on `csp 2`.
+   **M5-2d (done): L-T1's timing files, and L2 double buffering.**
+   - **The generator** takes `l2_buffers` (1 or 2; the flat `--l2-buffers`), and `kpu-csp-gen --distributed`
+     takes `--l2-buffers`. With two, a sub-block's A, B and accumulator slots come in two rounds, alternating by
+     the node's step.
+   - **The test:** `test_csp2_pipeline` ports the flat fabric-pipeline, double-buffering and L2-staging
+     properties to L-T1 on csp 2:
+     - a chain fills and drains once;
+     - with two buffers the next chain follows right behind, and with one it waits for the result slot;
+     - a short chain queues on the top link;
+     - a C tile smaller or larger than the array, or no declared array;
+     - an L2 slot holds one residency at a time, a staged copy serving its row's calls.
+   - **On the mesh machine,** two buffers compute the same C as one, and run faster (`test_cycle_run_distributed`).
+   - **Retired:** the flat L-T1's leg-for-leg comparison in `test_csp2_lt1`.
+   - **Not carried:**
+     - the flat language's late store, and a store between chains: csp 2 states every process's order itself;
+     - "the pipeline changes timing, never values": L-T1 computes no values yet (#795);
+     - an in-place gemm's preload;
+     - a third short chain queueing behind two: csp 2 holds a result's L2 slot from its chain's first call, so
+       two buffers hold two results.
+
+   **M5-2e and on:** the L-CA and record files that mix the old machinery and properties `csp 2` must keep, each
+   one's old cases deleted and its properties rewritten on `csp 2`.
    **M5-3:** the format change.
 7. **M6, the deletion:** the old IR, parser, walker, placer, L-B, L-T1, CTE's CSP driver, the flat cycle-core
    paths, and the v6 writer.

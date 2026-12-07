@@ -594,3 +594,27 @@ TEST_CASE("a dmm_mesh's fabric names its MAC: int8 by default, fp32, and nothing
     CHECK(deployment_digest(fp32) != deployment_digest(from_json(text)));
     CHECK(to_json(from_json(text)).find("\"mac\"") == std::string::npos);
 }
+
+// From the retired flat fabric-pipeline test (the one-format migration's M5-2d): its pipeline cases are csp 2's now
+// (test_csp2_pipeline); this one is the deployment's.
+TEST_CASE("a deployment's fabric must agree with its MAC rate", "[program][deployment][fabric]") {
+    platform::DeploymentSpec spec = platform::read_spec_file("tests/program/deploy/kpu_s1.json");
+    REQUIRE(spec.devices[0].fabric.pe_rows == Dim(128));
+    REQUIRE(spec.devices[0].fabric.pe_cols == Dim(64));
+    CHECK(spec.validate().empty());
+    const auto view = spec.device_view(0);
+    CHECK(view.pe_rows == 128);
+    CHECK(view.pe_cols == 64);
+
+    platform::DeploymentSpec wrong = spec;
+    wrong.devices[0].fabric.pe_rows = 64;               // 64 x 64 = 4096, not 8192
+    CHECK(wrong.validate().find("macs_per_cycle") != std::string::npos);
+    platform::DeploymentSpec half = spec;
+    half.devices[0].fabric.pe_cols.reset();
+    CHECK(half.validate().find("declared together") != std::string::npos);
+
+    // It survives the canonical round trip.
+    const platform::DeploymentSpec back = platform::from_json(platform::to_json(spec));
+    CHECK(back.devices[0].fabric.pe_rows == Dim(128));
+    CHECK(back.devices[0].fabric.pe_cols == Dim(64));
+}

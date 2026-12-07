@@ -1410,6 +1410,28 @@ TEST_CASE("M5-2b: the machine runs a node's block in sub-blocks, in either order
         }
 }
 
+TEST_CASE("M5-2d: two L2 buffers compute the same C as one, and the machine runs them faster", "[cycle][dmm][gemm][l2]") {
+    // The flat double-buffering test's property (the RTL's one buffer and two), on csp 2: 64 x 64 int8 on one node
+    // in 1 x 1 sub-blocks, each chain whole before the next. With one buffer the next k's tiles and the next
+    // chain's accumulator wait for their slot's credit; with two they are fed while the slot before is read.
+    const auto d = deck("kpu_dmm_1x1_s1.json");
+    Cycle cycles[3] = {0, 0, 0};
+    for (const int bufs : {1, 2}) {
+        sw::kpu::program::csp::gen::DistributedGemm g;
+        g.m = g.n = g.k = 64;
+        g.tile = 16;
+        g.sub_rows = g.sub_cols = 1;
+        g.l2_buffers = bufs;
+        CAPTURE(bufs);
+        const auto q = sw::kpu::program::csp::gen::generate_distributed_gemm(g, d);
+        const DistributedRun r = run_distributed(q, d, dist::distributed_inputs(q, 6));
+        INFO(report(r));
+        CHECK(r.ok);   // every tile the machine leaves is L-B's
+        cycles[bufs] = r.kpu_cycles;
+    }
+    CHECK(cycles[2] < cycles[1]);
+}
+
 namespace {
 // C = relu(A B) on one node, int8 -> int32, K split kt ways (#759): the Combiner applies the epilogue as the
 // array's chain ends, to the whole result.
