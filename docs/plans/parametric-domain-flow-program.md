@@ -765,9 +765,19 @@ No view goes dark between PRs:
 6. **M5, the remaining tests,** rewritten on `csp 2` or deleted where they test only the old machinery. **Decided
    2026-12-06:**
    - **The old format (`csp 1.x`) retires.** The translator runs the old walker, so M6 cannot delete one without the
-     other. The 14 checked-in flat files are translated once and checked in as `csp 2` (M5-3). `kpu-csp-gen` emits
-     `csp 2` by default, and `kpu-run` refuses `csp 1.x` with the reason. M6 then deletes the parser, the walker and
-     the translator with the rest.
+     other. There are 17 checked-in `csp 1.x` files:
+     - **12 are translated** once and checked in as `csp 2` (M5-3): M2's carried set, the corpus's four, the staged
+       example, `matmul_6x4x8_t2x2x4`, `matmul_7x5x6_t3x2x4`, `matmul_int8_16_t4_bias_row`, `streamed_lowest`
+       and the three tile-command programs.
+     - **5 are deleted** with the flat parser in M6: the three retain/inherit programs (#773), the unfused linear
+       (retired), and `leaves_resident`, which tests the flat parser's own error.
+
+     `ksplit4_loops.csp` is `csp 2` already and stays. `kpu-csp-gen` emits `csp 2` by default, and `kpu-run`
+     refuses `csp 1.x` with the reason. M6 then deletes the parser, the walker and the translator with the rest.
+   - **The generators (decided 2026-12-06).** `kpu-csp-gen` made LU, the linear, requantization, block formats, a
+     staged A and the row order only as flat text the translator converted. Before the rewrites, the matmul family
+     is ported to the native `csp 2` gemm generator. LU becomes checked-in `csp 2` files at the corpus sizes, and a
+     native LU generator waits for v0.11.0.
    - **Tests of features `csp 2` cannot express yet are deleted:** ws/is (#395), retain/inherit (#773), an L2
      accumulator's init, and an init from a staged copy. Their properties go into the issues, so they are rewritten
      when the feature lands.
@@ -783,8 +793,24 @@ No view goes dark between PRs:
    Their `csp 2` counterparts are in the run, machine-dflow, L0, L-T1 and migration tests. Not carried, and noted
    here: the deck's DRAM write batching on the mesh machine (the memory subsystem's case), LU through every path of
    the flat generator, and the flat validator's symbolic pass over a 1M² program.
-   **M5-2:** the files that mix the old machinery and properties `csp 2` must keep: each one's old cases deleted and its
-   properties rewritten on `csp 2`. **M5-3:** the format change.
+   **M5-2a (done): the native gemm generator's epilogue.**
+   - **Options:** a bias row, a requantization by one scale or per channel (C declared `int8 acc int32`), an
+     activation and a block format, on the Combiner (the gemm's whole result) or on the BlockMover's drain into L3.
+     A requantized result is scaled on the Combiner, so its epilogue runs there only: `bm.egress` with a
+     requantization is refused.
+   - **Data movement:** each column vector (`b`, `qm`, `qs`) streams in with B at row 0 and is pushed south. bm.x
+     feeds it once per chain, in two rounds of L2 slots.
+   - **The CLI:** `kpu-csp-gen --distributed` takes `--algo linear`, `--requant`, `--requant-channels`, `--act`,
+     `--format` and `--place`.
+   - **Inputs:** `distributed_inputs` keeps a per-channel scale's multipliers and shifts in their domains, as the
+     flat `csp_inputs` did.
+   - **The test** checks C against an independent reference: a plain whole-matrix gemm, then each stage's scalar
+     function.
+
+   **M5-2b:** a node's block in sub-blocks that fit its L2, in row or column order, with A's panel staged; the corpus
+   sizes (64) need it on one node. **M5-2c and on:** the files that mix the old machinery and properties `csp 2`
+   must keep, each one's old cases deleted and its properties rewritten on `csp 2` with the native generator.
+   **M5-3:** the format change.
 7. **M6, the deletion:** the old IR, parser, walker, placer, L-B, L-T1, CTE's CSP driver, the flat cycle-core
    paths, and the v6 writer.
 
