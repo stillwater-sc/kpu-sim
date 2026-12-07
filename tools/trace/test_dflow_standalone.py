@@ -15,7 +15,8 @@ geometry.dram is declared not modelled. This test holds the checker to that:
 Usage: python3 test_dflow_standalone.py <standalone-lb.dflow> <standalone-timed.dflow> <loaded-timed.dflow>
 
 The first two are kpu-run's records of tests/program/csp/standalone_tile_8_t4.csp (--dflow and
---dflow-lt1); the third is a timed record of any program that loads its operands.
+--dflow-lt1), a flat program deleted with the flat format (M6-5; the records are the checked-in v6 fixtures);
+the third is a timed record of any program that loads its operands.
 
 SPDX-License-Identifier: MIT
 Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.

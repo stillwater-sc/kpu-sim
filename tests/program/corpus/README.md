@@ -25,7 +25,7 @@ refused (LU). It makes the two claims below: within tolerance of the recorded re
 machines, and bit-identical to L-B, the oracle, on one machine (L-B also writes the trace, and its replay
 must reproduce L-B before it is written).
 
-| CSP program | inputs / results |
+| CSP program (`tests/program/csp2/`) | inputs / results |
 |---|---|
 | `matmul_48x48x48_t16.csp` | `matmul_48x48x48_t16.l0` / `.result.l0` |
 | `lu_64_t16.csp` | `lu_64_t16.l0` / `.result.l0` |

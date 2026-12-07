@@ -1112,11 +1112,11 @@ if(KPU_BUILD_TESTS)
         set_tests_properties(${_dflow_tests} dflow_check_cut dflow_check_l2acc tflow_check_l2acc l2acc_checks_selftest l2acc_views dflow_check_reference dflow_check_selftest domainflow_viewer dflow_check_streamed dflow_check_staged tflow_check_staged tflow_check_v6_selftest tileflow_viewer_staged dflow_rtl_sample dflow_check_rtl_sample dflow_result_rtl_sample dflow_check_v6_selftest dflow_rtl_sample_addressed dflow_check_rtl_sample_addressed PROPERTIES LABELS "program;domainflow;csp")
     endif()
     # A flat (csp 1.x) program is refused by name, with where its csp 2 form is (the one-format migration's M5-3b,
-    # decided 2026-12-06). The flat original stays beside its csp 2 form until the flat parser goes (M6).
+    # decided 2026-12-06). The flat files were deleted in M6-5; the refusal reads a stub that is only the header.
     add_test(NAME kpu_run_refuses_csp1
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${_corpus}/matmul_48x48x48_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json
+            -DARGS=--program$<SEMICOLON>${CMAKE_CURRENT_SOURCE_DIR}/testdata/csp1_header.csp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json
             -DEXPECT_CODE=2
             -DMUST_MATCH=is.a.csp.1.x.program,.and.the.flat.format.retired.*tests/program/csp2/
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake

@@ -29,12 +29,10 @@ Every command runs from the repository root, with the `release` preset's build i
 - An **execution level** says how finely the simulator breaks the program's transactions up: L-B,
   L-T1, L-T2 or L-CA.
 
-**Today there are two CSP formats, and there must be one.** A program for the flat machine is a `.csp` file
-and a program for a mesh of nodes is a `.dcsp` file, with two IRs, two L-Bs, two L-CA paths and two record
-versions behind them. The flat machine is a 1x1 mesh node, so one format covers both: the resources' CSPs,
-on a mesh of any size. That is planned, with a parametric domain-flow program that binds to it
-([`docs/plans/parametric-domain-flow-program.md`](../plans/parametric-domain-flow-program.md)). This guide
-uses the two formats as they are today.
+**There is one CSP format, `csp 2`.** A single node is a 1x1 mesh, so one format covers every machine: the
+resources' CSPs, on a mesh of any size, with one IR, one L-B, one L-T1 and one L-CA behind it (the one-format
+migration, [`docs/plans/parametric-domain-flow-program.md`](../plans/parametric-domain-flow-program.md) §4.1). The
+step programs here keep their `.dcsp` extension; `kpu-run` reads either extension, by the `csp 2` header.
 
 You pick a program, bound to the machine you deploy, and run it at one or more execution levels.
 
@@ -59,42 +57,21 @@ planned (the same plan).
  domain-flow program    what is computed, and the rule that sequences it
         |  binding, to one machine and one size: kpu-csp-gen, a script, or you
         v
- bound CSP program      how the data moves: on a flat machine (.csp) or a mesh of nodes (.dcsp)
+ bound CSP program      how the data moves on a mesh of nodes (csp 2, a .csp file)
         |  every execution level interprets the same program
         v
  L-B   L-T1   L-T2   L-CA        values answer to L-B, timing to L-CA
 ```
 
-### Today's two formats: the flat machine, and the mesh of nodes
+### One format: `csp 2`, bound to a mesh
 
-A program **bound to a flat machine** (`csp 1.1`, a `.csp` file) sees the machine as one L3 and one
-compute fabric: `machine flat(l3 = 128, l2 = 8)`. It is written in a structured form, with loops over the
-tile indices, `resident` and `release`, and `acc` blocks. Here is part of
-[`tests/program/corpus/linear_64_t16_relu.csp`](../../tests/program/corpus/linear_64_t16_relu.csp):
+Every program is a `csp 2` program (a `.csp` file whose header is `csp 2`), bound to a mesh. One node is the
+1x1 mesh. The flat format kpu-sim had before (`csp 1.x`, one L3 and one fabric, written with loops over the
+tile indices) retired in the one-format migration (epic #763); `kpu-run` refuses it by name.
 
-```
-for j in 0..4 {
-  resident B[:, j], b[j];
-  for i in 0..4 {
-    resident A[i, :];
-    acc C[i, j] in fabric {
-      for k in 0..4 { call gemm(A[i, k], B[k, j]) +-> C[i, j]; }
-    }
-    store C[i, j] via add(b[j]) @ fabric, relu @ fabric;
-    release A[i, :];
-  }
-  release B[:, j], b[j];
-}
-```
-
-Its processes are implicit. Each statement implies the actions of the DMA, the block movers, the
-streamers and the compute fabric, and the walker places each tile in a slot of the one L3. Nothing in it
-names a node, because a flat machine has only one.
-
-A program **bound to a mesh** (`csp 2`, the one bound format, today in a `.dcsp` file) sees the machine as it is built: a mesh of
+A `csp 2` program sees the machine as it is built: a mesh of
 nodes, each an L3 with a compute tile beside it, joined by a one-hop, push-only NoC, with DRAM reached
-through DMA engines on the periphery (`machine mesh(4x4)`). It keeps the flat machine's rules, and adds a
-location to everything:
+through DMA engines on the periphery (`machine mesh(4x4)`). Everything has a location:
 
 - **Every process is named by its node and its role:** `dma[0, 0]`, `bm.E[5]`, `bm.a[10]`, `cf[10]`. Each
   lists its own actions in order. No sequencer orders the actions of different processes. A process
@@ -105,27 +82,27 @@ location to everything:
   Distance is not free: moving a tile three nodes away takes three pushes and two slots on the way.
 
 This is the distributed-memory machine (DMM) model of MPI programs. A program bound to a mesh names its
-ranks (the nodes), its data partition, and its communication. A schedule that runs well on the flat
-machine can still be a poor distributed program, because its tiles land on the wrong nodes or its
+ranks (the nodes), its data partition, and its communication. A schedule that runs well on one node
+can still be a poor distributed program, because its tiles land on the wrong nodes or its
 traffic crowds one link.
 
-The two columns below are today's two forms. They are becoming one: `csp 2`, the mesh form, is the one bound
-format, and the flat machine is its 1x1 node; the structured form retires when everything has migrated
-(epic #763, #762).
+Here is part of one node's program,
+[`tests/program/csp2/linear_64_t16_relu.csp`](../../tests/program/csp2/linear_64_t16_relu.csp): the compute
+fabric's calls, each C tile's chain of four gemms, its bias and ReLU in the Combiner as the chain completes.
 
-| | Bound to a flat machine (structured `.csp`, retiring) | Bound to a mesh (`csp 2`, today in a `.dcsp` file) |
-|---|---|---|
-| The machine it sees | one L3, one compute fabric | a mesh of nodes, each an L3 with its own compute tile |
-| Processes | implicit in each statement | named by node and role, each with its own action list |
-| Placement | the walker picks the slots of the one L3 | the program names each tile's node and slot |
-| Communication | none: there is one L3 | one-hop NoC pushes, and DMA loads and stores at the edge nodes |
-| Its form | structured: loops, `resident`, `release`, `acc` | each process's actions, in order; a body may loop (`for k in 0..4 { ... }`), its indices and slots expressions of the loop variables |
-| Written by | `kpu-csp-gen --algo ...`, or by hand | `kpu-csp-gen --distributed --algo ...`, a script such as [`make_programs.py`](programs/make_programs.py), or by hand |
-| Runs on | a flat deployment (`kpu_s1.json`) at L-B, L-T1 and L-CA | a DMM deployment (`kpu_dmm_4x4.json`) at L-B and L-CA |
-| The question it answers | is this tile schedule good on one compute tile: its tiling, dataflow, reuse, L2 staging and epilogues? | is this distribution good on the machine: its partition, its routes, its NoC and DMA traffic, its slots per node? |
+```
+process cf[0] {
+  call gemm(A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) to C[0,0] at l2[0]:3 merges 3 reads 1 via cc then add(b[0] at l2[0]:2), relu;
+  call gemm(A[0,1] at l2[0]:0, B[1,0] at l2[0]:1) acc l2[0]:3;
+  call gemm(A[0,2] at l2[0]:0, B[2,0] at l2[0]:1) acc l2[0]:3;
+  call gemm(A[0,3] at l2[0]:0, B[3,0] at l2[0]:1) acc l2[0]:3;
+  ...
+```
 
-Both compute the same thing. A distributed program computes exactly what the same operator bound to the
-flat machine computes, and both answer to L-B.
+Programs are written by `kpu-csp-gen` (matmul, linear and the mesh primitives), a script such as
+[`make_programs.py`](programs/make_programs.py), or by hand. They run on a mesh deployment
+(`kpu_dmm_1x1_s1.json` for one node, `kpu_dmm_4x4.json` for sixteen) at L-B, L-T1 and L-CA, and every level's values
+answer to L-B.
 
 **A program bound to a mesh names its processes explicitly.** Each process's body lists its actions, and may
 loop over them (`for k in 0..4 { ... }`) rather than write each one out. A structured form above it is designed
@@ -134,10 +111,9 @@ but not built: partition maps, owners, and broadcasts along rows and columns, li
 explicit per-process program, written by a generator or a script. That is why
 [`make_programs.py`](programs/make_programs.py) writes steps 4 to 7 (section 6).
 
-**This guide binds to a mesh** because each step is about where things are: a tile in the L3 of your
-choice, a NoC move and a NoC copy between nodes, and a matrix spread over the 16 nodes. A program bound to
-the flat machine cannot say any of that, since that machine has one L3 and no NoC. For the flat machine,
-see [`docs/ONBOARDING.md`](../ONBOARDING.md).
+**This guide uses a 4x4 mesh** because each step is about where things are: a tile in the L3 of your
+choice, a NoC move and a NoC copy between nodes, and a matrix spread over the 16 nodes. For one node's
+schedule (its tiling, reuse, L2 staging and epilogues), see [`docs/ONBOARDING.md`](../ONBOARDING.md).
 
 ### Execution levels: how finely a program is run
 
@@ -147,7 +123,7 @@ Every execution level interprets the same program. They differ in how far they b
 | Execution level | A transaction is | It gives you |
 |---|---|---|
 | **L-B**, behavioral | a whole move, done at once | the values: L-B is the oracle that every other level is checked against |
-| **L-T1**, block-sequential | one tile move, timed under its slot's credit | fast tile-level timing (flat-machine programs only: its work on mesh programs is frozen) |
+| **L-T1**, block-sequential | one tile move, timed under its slot's credit | fast tile-level timing; it computes no values yet (#795) |
 | **L-T2**, resource-transactional | each resource's reads and writes | not built yet |
 | **L-CA**, cycle-accurate | protocol events, cycle by cycle | the timing: every component and link, and every stall and its cause |
 
