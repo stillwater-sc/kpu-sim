@@ -1018,6 +1018,9 @@ No view goes dark between PRs:
 
    csp 2's reader refuses a `csp 1.x` header as "the flat format, retired". Comments that named the deleted
    headers, ONBOARDING's map of the code and the project CLAUDE.md's reference list now name csp 2's.
+   **Folded in from #821 (CodeRabbit, Minor):** the simulator's architecture guide
+   (`docs/02-simulation/simulator-architecture.md`) is rewritten for csp 2: the pipeline, reading and checking, the
+   platform's csp 2 API, L-B and its L0 trace, L-T1, the mesh machine, and the records a run directory holds.
 
 **The PR sequence as first proposed** (each its own PR, each kept green), kept for its inventory:
 1. **M1, the generators.** Each flat algorithm emits `csp 2` on a 1x1 mesh, as P1 already does for matmul:
