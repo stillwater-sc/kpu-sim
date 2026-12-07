@@ -30,7 +30,7 @@ kpu_add_component_test(test_domain_flow_record "program"
     test_domain_flow_record.cpp
 )
 
-target_compile_definitions(test_domain_flow_record PRIVATE KPU_V6="${CMAKE_BINARY_DIR}/v6_fixtures")
+target_compile_definitions(test_domain_flow_record PRIVATE KPU_V6="${CMAKE_BINARY_DIR}/tests/v6_fixtures")
 set_tests_properties(test_domain_flow_record PROPERTIES
     LABELS "program;record;domainflow;v0.10"
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
@@ -143,6 +143,16 @@ kpu_add_component_test(test_numeric_kernels "program"
 
 set_tests_properties(test_numeric_kernels PROPERTIES
     LABELS "program;numeric;v0.10"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+
+# The checked-in csp 2 programs, translated once from the flat files and LU (one format, M5-3a)
+kpu_add_component_test(test_csp2_files "program"
+    test_csp2_files.cpp
+)
+
+set_tests_properties(test_csp2_files PROPERTIES
+    LABELS "program;csp;csp2;v0.10"
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
@@ -302,7 +312,7 @@ kpu_add_component_test(test_tile_flow_record "program"
     test_tile_flow_record.cpp
 )
 
-target_compile_definitions(test_tile_flow_record PRIVATE KPU_V6="${CMAKE_BINARY_DIR}/v6_fixtures")
+target_compile_definitions(test_tile_flow_record PRIVATE KPU_V6="${CMAKE_BINARY_DIR}/tests/v6_fixtures")
 set_tests_properties(test_tile_flow_record PROPERTIES
     LABELS "program;record;tileflow;v0.10"
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}

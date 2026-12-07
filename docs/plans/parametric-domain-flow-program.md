@@ -891,9 +891,18 @@ No view goes dark between PRs:
    - **Not carried:** `kpu_soc_2x2`'s run at every level. The deck is flat (topology single) and csp 2 runs on a
      mesh. The RTL's int8 rung runs on the mesh machine.
 
-   **M5-3a, then M5-2g:** the 12 flat files, and LU at the fixtures' sizes, translated once and checked in as
-   csp 2. Then the L0 fixtures (`trace_fixtures.hpp` and its seven tests), the L0 corpus and the virtual
-   platform's L0-handle cases are moved onto them.
+   **M5-3a (done): the flat files, translated once.** `tests/program/csp2/` holds the 12 carried flat files and LU
+   at the L0 fixtures' sizes (6/2, 32/16, 64/32; 64/16 is the corpus's), each translated by `translate_flat` and
+   opening with a comment naming its original. `test_csp2_files` checks each one:
+   - it reads, prints back, passes D0-D4 on the s1 deck, and its L0 trace replays;
+   - while the originals exist, it is exactly their translation, with the same values word for word.
+
+   Also, each directory whose tests read the v6 records unpacks its own copy under a fixture of its own (`tests/`,
+   `tools/kpu-run`, `tools/debug-server`), so a ctest run in that directory includes its setup (CodeRabbit on
+   #814).
+
+   **M5-2g:** the L0 fixtures (`trace_fixtures.hpp` and its seven tests), the L0 corpus and the virtual platform's
+   L0-handle cases are moved onto the csp 2 files and the native generator.
    **M5-3:** the format change.
 7. **M6, the deletion:** the old IR, parser, walker, placer, L-B, L-T1, CTE's CSP driver, the flat cycle-core
    paths, and the v6 writer.

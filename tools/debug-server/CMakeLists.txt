@@ -34,11 +34,17 @@ if(KPU_PYTHON3)
     if(TARGET test_cycle_machine_dflow)
         # With a version-6 record too (the checked-in reference run, tests/fixtures/v6): a flat-machine program's
         # record after a mesh one.
+        # The v6 records unpacked here, for this directory's own ctest runs (CodeRabbit on #814).
+        add_test(NAME v6_fixtures_extract_debug_server
+            COMMAND ${CMAKE_COMMAND} -DARCHIVE=${CMAKE_SOURCE_DIR}/tests/fixtures/v6/records.tar.gz
+                    -DDEST=${CMAKE_CURRENT_BINARY_DIR}/v6_fixtures -P ${CMAKE_SOURCE_DIR}/tests/fixtures/v6/extract_v6.cmake)
+        set_tests_properties(v6_fixtures_extract_debug_server PROPERTIES FIXTURES_SETUP v6_records_debug_server
+                             LABELS "tools;debug-server")
         add_test(NAME kpu_domainflow_mesh_p4
             COMMAND ${KPU_PYTHON3} ${KPU_DFLOW_L2} ${CMAKE_BINARY_DIR}/tests/cycle/machine_run_p4
-                    ${CMAKE_BINARY_DIR}/v6_fixtures/csp_reference.dflow)
+                    ${CMAKE_CURRENT_BINARY_DIR}/v6_fixtures/csp_reference.dflow)
         set_tests_properties(kpu_domainflow_mesh_p4 PROPERTIES LABELS "tools;debug-server;viewer;dmm"
-                             FIXTURES_REQUIRED "machine_dflow;v6_records")
+                             FIXTURES_REQUIRED "machine_dflow;v6_records_debug_server")
         # And on the GEMM run, whose chains accumulate (`acc`): a merge into a live result, not a read.
         add_test(NAME kpu_domainflow_mesh_gemm
             COMMAND ${KPU_PYTHON3} ${KPU_DFLOW_L2} ${CMAKE_BINARY_DIR}/tests/cycle/machine_run_gemm)
