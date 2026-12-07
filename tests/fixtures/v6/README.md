@@ -30,7 +30,8 @@ As plain files, the records would add 250 MB to every working tree: the `.tflow`
 
 `kpu-run` wrote them at `b1d804b3`, the merge of M3d-2a, by the tests in `tools/kpu-run/CMakeLists.txt` that
 produced them then. The programs are the corpus's and `tests/program/csp/`, or programs `kpu-csp-gen` wrote. The
-deployments are `tests/program/deploy/`.
+deployments are `tests/program/deploy/`. Those flat programs were deleted with the flat format (the one-format
+migration, M6-5); the carried ones are in `tests/program/csp2/`, translated, and git history holds the originals.
 
 | Record | Program, deployment, options |
 |---|---|

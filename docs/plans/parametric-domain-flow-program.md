@@ -1022,6 +1022,22 @@ No view goes dark between PRs:
    (`docs/02-simulation/simulator-architecture.md`) is rewritten for csp 2: the pipeline, reading and checking, the
    platform's csp 2 API, L-B and its L0 trace, L-T1, the mesh machine, and the records a run directory holds.
 
+   **M6-5 (done): the flat programs are deleted,** the 17 `csp 1.1` files: `examples/program/matmul_48_stage_a.csp`,
+   the corpus's four, `tests/program/csp/`'s eight, `tests/program/dflow/streamed_lowest.csp` and
+   `tests/program/tilecmd/`'s three. The carried ones are `tests/program/csp2/`, and git history holds the originals.
+   - `kpu_run_refuses_csp1` reads a stub that is only a `csp 1.1` header (`tools/kpu-run/testdata/csp1_header.csp`).
+   - `tests/program/tilecmd/matmul_int8_8_t4.json`, the RTL tile-command golden, stays for #397, which brings the
+     lowering back on csp 2.
+   - The getting-started guide describes one format; the csp 2 files' README, the corpus README and the v6
+     fixtures' provenance say where the programs went.
+
+   **The one-format migration is complete:** one program format (`csp 2`), one IR, one L-B, one L-T1 and one L-CA
+   (the mesh machine). CTE's engine retires on its own plan (v0.11.0).
+
+   **Folded in from #822 (CodeRabbit, Minor):** the architecture guide says L-B waits on a slot not yet filled or
+   still held (credit-based execution), and fails only on a deadlock or a slot left expecting reads; ONBOARDING's
+   stack diagram shows the csp 2 pipeline and its records.
+
 **The PR sequence as first proposed** (each its own PR, each kept green), kept for its inventory:
 1. **M1, the generators.** Each flat algorithm emits `csp 2` on a 1x1 mesh, as P1 already does for matmul:
    - matmul's `--stage-a` (L2 staging as feeds with `reads`), `--orient row`, and ws and is (the order of the

@@ -122,21 +122,23 @@ Read [`docs/02-simulation/simulator-architecture.md`](02-simulation/simulator-ar
 next: it walks a program through every stage, with the code for each. In short:
 
 ```text
- kpu-csp-gen ──► .csp program ──► parse ──► validate ──┐
- (or by hand)                                          ▼
- deployment spec (.json: the machine) ──────► VirtualPlatform
-                                                       │
-                          walker: actions, L3/L2 slots, L0 ops
-                       ┌───────────────┼────────────────┐
-                       ▼               ▼                ▼
-                      L-B            L-T1             L-CA
-                  (the oracle)   (tile timing)   (cycle timing)
-                       │               │                │
-                       └─ values checked against L-B ───┘
-                       │               │                │
-                 L0 trace, .dflow   .dflow, .tflow,   .dflow, bubble
-                                    bubble report     report, --step
+ kpu-csp-gen ──► csp 2 program ──► read ──► check against the deck (D0-D4) ──┐
+ (or by hand,                                                                ▼
+  tests/program/csp2)   deployment spec (.json: a dmm_mesh) ──────► VirtualPlatform
+                                                                             │
+                                 ┌──────────────────────┼────────────────────┐
+                                 ▼                      ▼                    ▼
+                                L-B  ── its order ──►  L-T1                 L-CA
+                            (the oracle)           (tile timing)     (the mesh machine)
+                                 │                                           │
+                                 └──────── values checked against L-B ───────┘
+                                 │                      │                    │
+                        L0 trace, lb.dflow/        tflow/ (v7)      dflow/, mem.mflow/,
+                                                                    counters.json, xue/
 ```
+
+Stepping (`--step`, #781), the L-T1 timeline (#791) and the bubble report (#792) retired with the flat format and
+come back on `csp 2` in v0.11.0.
 
 The pieces you will touch most:
 

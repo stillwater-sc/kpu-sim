@@ -2,9 +2,10 @@
 
 The programs the one-format migration carries, in the one program format, `csp 2`
 (docs/plans/parametric-domain-flow-program.md §4.1, M5-3a). Each was translated once from its
-`csp 1.1` original by `csp::translate_flat`, and opens with a comment naming that original:
+`csp 1.1` original by `csp::translate_flat`, and opens with a comment naming that original. The originals and the
+translator were deleted with the flat format (M6-4, M6-5); these files are the programs now.
 
-| File | Original |
+| File | Original (deleted) |
 |---|---|
 | `matmul_48_stage_a.csp` | `examples/program/matmul_48_stage_a.csp` |
 | `linear_64_t16_relu.csp`, `lu_64_t16.csp`, `matmul_32x32x32_t16.csp`, `matmul_48x48x48_t16.csp` | `tests/program/corpus/` |
@@ -18,8 +19,7 @@ native csp 2 LU generator (v0.11.0; decided 2026-12-06).
 
 `test_csp2_files` checks every file:
 - it reads, prints back the same program, passes the checker on `kpu_dmm_1x1_s1.json` (D0-D4), and its L0 trace
-  replays to L-B's values;
-- while the flat originals exist, it is exactly its original's translation, and computes the original's values
-  word for word.
+  replays to L-B's values.
 
-Edit these files as csp 2 from now on. Their originals retire with the flat format (M5-3b, M6).
+Until M6-1, it also checked each was exactly its original's translation, computing the original's values word for
+word. Edit these files as csp 2.
