@@ -53,7 +53,7 @@ std::uint32_t TileFlowRecord::station(const std::string& name) const {
 // executor retired in kpu-run-csp-programs step 4e; read_tflow still reads those versions.
 
 // A flat CSP program's record (versions 4-6) was built here from the flat L-T1's outcome; it retired with the flat
-// format (the one-format migration, M6-3). read_tflow still reads those versions.
+// format (the one-format migration, M6-3). read_tflow still reads them (it reads versions 3-7).
 
 // ============================================================================
 // A csp 2 program's run at L-T1 (version 7)

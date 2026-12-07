@@ -993,8 +993,8 @@ No view goes dark between PRs:
    record reaches one, through the v6 record's writer, which M6-3 trims.
 
    **M6-3 (done): the flat writers and the virtual platform's flat API are gone.** None had a caller after M5.
-   - **The tile-flow record:** `build_csp_record` (versions 4-6 from a flat L-T1 outcome). `read_tflow` still
-     reads every version, and csp 2 runs write version 7 (`build_csp2_record`).
+   - **The tile-flow record:** `build_csp_record` (versions 4-6 from a flat L-T1 outcome). `read_tflow` reads
+     versions 3-7, the retired flat records (4-6) among them, and csp 2 runs write version 7 (`build_csp2_record`).
    - **The domain-flow record:** the version-6 writer (`DomainFlowRecorder`, `write_dflow`, `attach_lt1`,
      `ValueSelection`). `read_dflow` stays, for the checked-in version-6 records; csp 2 runs write the mesh record
      (`dflow_mesh.hpp`).
