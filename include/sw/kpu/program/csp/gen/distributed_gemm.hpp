@@ -558,7 +558,7 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
                             x.kind = MeshAction::Kind::Call;
                             x.op = "gemm";
                             x.args = {L2s(t, a_slot(i0 / sa, st, k, il)), L2s(t, b_slot(st, jl))};
-                            x.to = L2s(t, acc_slot(bi, il, jl));
+                            x.to = L2s(t, acc_slot(static_cast<Dim>(bi), il, jl));
                             if (k == 0) {
                                 if (any_init) {   // the chain opens from its init, in the slot it was fed to
                                     x.args.push_back(L2s(t, L2I + static_cast<std::uint32_t>(n % 2)));
