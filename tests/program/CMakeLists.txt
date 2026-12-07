@@ -30,9 +30,11 @@ kpu_add_component_test(test_domain_flow_record "program"
     test_domain_flow_record.cpp
 )
 
+target_compile_definitions(test_domain_flow_record PRIVATE KPU_V6="${CMAKE_BINARY_DIR}/v6_fixtures")
 set_tests_properties(test_domain_flow_record PROPERTIES
-    LABELS "program;csp;domainflow;v0.9"
+    LABELS "program;record;domainflow;v0.10"
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    FIXTURES_REQUIRED v6_records
 )
 
 # The shared tile-flow record's version 7 for programs bound to a mesh (docs/plans/dflow-v7-level2.md): the
@@ -275,16 +277,6 @@ set_tests_properties(test_csp_corpus PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
-# Stepping a CSP program, and its L-T1 timeline (kpu-run-csp-programs step 4c)
-kpu_add_component_test(test_csp_step "program"
-    test_csp_step.cpp
-)
-
-set_tests_properties(test_csp_step PROPERTIES
-    LABELS "program;csp;step;v0.9"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-)
-
 # The L0 portable program as a file (#265)
 kpu_add_component_test(test_l0_serialization "program"
     test_l0_serialization.cpp
@@ -310,9 +302,11 @@ kpu_add_component_test(test_tile_flow_record "program"
     test_tile_flow_record.cpp
 )
 
+target_compile_definitions(test_tile_flow_record PRIVATE KPU_V6="${CMAKE_BINARY_DIR}/v6_fixtures")
 set_tests_properties(test_tile_flow_record PROPERTIES
-    LABELS "program;record;tileflow;v0.9"
+    LABELS "program;record;tileflow;v0.10"
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    FIXTURES_REQUIRED v6_records
 )
 
 # The NoC's hubs and port controllers in the deployment (docs/plans/noc-port-arbitration.md step 2)
@@ -341,7 +335,8 @@ kpu_add_component_test(test_tile_flow_lod "program"
 )
 
 set_tests_properties(test_tile_flow_lod PROPERTIES
-    LABELS "program;record;tileflow;v0.9"
+    LABELS "program;record;tileflow;v0.10"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
 kpu_add_component_test(test_floorplan "program"

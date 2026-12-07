@@ -864,13 +864,36 @@ No view goes dark between PRs:
    - **Carried by issues:** per-PE clocks by cause, the array heatmap, L2 bank occupancy and the north FIFOs go to
      #811. The bank-rows record's properties are for the occupancy view (#390).
    - **Not carried:** "each deck rate moves L-CA's makespan", a CTE configuration property. The mesh machine takes
-     its timing from structure (the DRAM model, 64-byte beats, banks, queues), not the deck's `bytes_per_cycle`,
-     which are L-T1's. The one-node gemm is compute-bound.
+     its timing from structure: the DRAM model, 64-byte beats, banks, queues, and the BlockMover's bus
+     (`cluster.l3_tile.block_movers.bytes_per_cycle`, in whole beats dividing the L2's row). The DMA's, the
+     Streamer's and the NoC link's `bytes_per_cycle` are L-T1's alone (CodeRabbit on #812). The one-node gemm is
+     compute-bound.
    - **Found:** the P6 add generator deadlocks at L-B with more than one tile per node, instead of refusing.
 
-   **M5-2f and on:** the record files (`.mflow` recorder, the tile-flow and domain-flow records, the L0 fixtures
-   and corpus, the virtual platform's flat cases), each one's old cases deleted and its properties rewritten on
-   `csp 2`.
+   **M5-2f (done): the record files.**
+   - **The `.mflow` recorder's run cases** are on the mesh machine's runs:
+     - a one-tile run's rows;
+     - the DMA engine's waits as intervals that add up to its counts;
+     - recording changes nothing (I2);
+     - each engine's record against the engine's own counts (I3), on one node and on a 2x2 mesh;
+     - a v3 bundle read as v3.
+
+     The bundles `mflow_check.py`, the memflow viewer and the DRAM views read now come from the mesh machine. Fills
+     were the flat memory subsystem's stand-in for C, so the viewer's `--expect-fills` retired with it. The
+     recorder's own unit cases are unchanged.
+   - **The tile-flow record:** version 7 (L-T1 on csp 2) round-trips byte for byte, and the hostile-bundle cases
+     run on it. The older versions are read from the checked-in v6 record.
+   - **The level-of-detail pyramid** runs on a version-7 record. Its foreign slots go on each node's L3.
+   - **The domain-flow record:** the v6 reader's hardening runs on the checked-in v6 record. The flat L-B's
+     writer cases retired.
+   - **Retired:** the virtual platform's `load_csp`/`run_csp` case, and the stepper test (#781: stepping a csp 2
+     program).
+   - **Not carried:** `kpu_soc_2x2`'s run at every level. The deck is flat (topology single) and csp 2 runs on a
+     mesh. The RTL's int8 rung runs on the mesh machine.
+
+   **M5-3a, then M5-2g:** the 12 flat files, and LU at the fixtures' sizes, translated once and checked in as
+   csp 2. Then the L0 fixtures (`trace_fixtures.hpp` and its seven tests), the L0 corpus and the virtual
+   platform's L0-handle cases are moved onto them.
    **M5-3:** the format change.
 7. **M6, the deletion:** the old IR, parser, walker, placer, L-B, L-T1, CTE's CSP driver, the flat cycle-core
    paths, and the v6 writer.

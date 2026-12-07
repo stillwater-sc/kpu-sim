@@ -9,10 +9,11 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include <sw/kpu/program/driver/program_spec.hpp>
+#include <sw/kpu/program/csp/distributed_behavioral.hpp>
+#include <sw/kpu/program/csp/distributed_transactional.hpp>
+#include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
+#include <sw/kpu/program/platform/deployment_json.hpp>
 #include <sw/kpu/program/record/tile_flow_lod.hpp>
-#include <sw/kpu/program/csp/gen/generate.hpp>
-#include <sw/kpu/program/csp/lang/parse.hpp>
 #include <sw/kpu/program/hop.hpp>
 #include <sw/kpu/program/record/tile_flow_record.hpp>
 
@@ -25,21 +26,22 @@ using namespace sw::kpu::program::record;
 
 namespace {
 
-// A CSP matmul's L-T1 record, declaring `l3` slots, with `foreign` slots held beside it: data
-// the pyramid must count, as an orchestrated run's record would carry it.
-TileFlowRecord record_of(unsigned n, unsigned t, int l3, std::size_t foreign = 0) {
-    csp::gen::Options o;
-    o.algo = "matmul";
-    o.size = n;
-    o.tile = t;
-    o.l3 = l3;
-    const csp::lang::Program ast = csp::lang::parse(csp::gen::generate(o));
-    const TileProgram inputs = driver::csp_inputs(ast);
-    driver::DeviceSpec ds;
-    ds.dma_engines = 2;
-    const auto spec = driver::make_deployment(ds);
-    const auto out = driver::csp_run_level(driver::ExecutionLevel::BlockSequential, ast, &spec.device(0), inputs);
-    TileFlowRecord rec = build_csp_record(ast, out, inputs, spec);
+// A csp 2 matmul's L-T1 record (version 7: int8, n^3 in t x t tiles on one node of the s1 deck), with `foreign`
+// slots held beside it: data the pyramid must count, as an orchestrated run's record would carry it. (The flat
+// program's record, which declared its L3 in `l3`, retired with the flat machinery: the one-format migration's
+// M5-2f.)
+TileFlowRecord record_of(unsigned n, unsigned t, int /*l3*/, std::size_t foreign = 0) {
+    const platform::DeploymentSpec spec = platform::read_spec_file("tests/program/deploy/kpu_dmm_1x1_s1.json");
+    csp::gen::DistributedGemm g;
+    g.m = g.n = g.k = n;
+    g.tile = t;
+    const csp::DistributedProgram p = csp::gen::generate_distributed_gemm(g, spec.device(0));
+    const TileProgram in = csp::distributed_inputs(p);
+    csp::DistributedBehavioral lb;
+    lb.run(p, in);
+    csp::DistributedTransactional lt(spec.device_view(0));
+    lt.run(p, in, lb.executed());
+    TileFlowRecord rec = build_csp2_record(p, lt, in, spec, 0);
     rec.foreign_slots = foreign;
     return rec;
 }
@@ -55,7 +57,9 @@ std::vector<std::vector<std::uint32_t>> brute(const TileFlowRecord& rec, const L
                 for (std::size_t m = 0; m < rec.movers.size(); ++m)
                     if (rec.movers[m].name == to_string(static_cast<Mover>(x.mover)))
                         ++at[rec.stations.size() + m][c];
-        at[rec.station(rec.device + "/l3[*]")][c] += static_cast<std::uint32_t>(rec.foreign_slots);
+        // Foreign slots on every L3 station: a flat record's one pooled l3[*], a csp 2 record's each node's l3[n].
+        for (std::size_t st = 0; st < rec.stations.size(); ++st)
+            if (rec.stations[st].kind == "l3") at[st][c] += static_cast<std::uint32_t>(rec.foreign_slots);
         // Version 6: the L2 station's row counts every L2 hold -- stagings, partials and the
         // walker's copies (#387) -- as tile_flow_lod.cpp's does.
         if (rec.l2_slots > 0)
@@ -106,7 +110,7 @@ TEST_CASE("the coarsest bin equals the raw totals", "[program][record][lod]") {
     const TileFlowRecord rec = record_of(64, 16, 12, 2);
     const Lod lod = build_lod(rec);
     const LodLevel& top = lod.levels.back();
-    const std::uint32_t l3 = rec.station(rec.device + "/l3[*]");
+    const std::uint32_t l3 = rec.station(rec.device + "/l3[0]")   /* one node: its L3 */;
 
     double l3_occ = static_cast<double>(rec.foreign_slots) * static_cast<double>(rec.makespan);
     for (const Residency& x : rec.residency) l3_occ += static_cast<double>(x.t1 - x.t0);
@@ -162,7 +166,7 @@ TEST_CASE("a zero-length run still peaks at its foreign slots", "[program][recor
     rec.makespan = 0;
     rec.foreign_slots = 3;
     const Lod lod = build_lod(rec);
-    const std::size_t l3 = rec.station(rec.device + "/l3[*]");
+    const std::size_t l3 = rec.station(rec.device + "/l3[0]")   /* one node: its L3 */;
     REQUIRE(lod.levels.size() == 1);
     REQUIRE(lod.levels[0].bins == 1);
     CHECK(lod.levels[0].peak[l3] == peak_l3_occupancy(rec));
