@@ -101,8 +101,9 @@ process cf[0] {
 
 Programs are written by `kpu-csp-gen` (matmul, linear and the mesh primitives), a script such as
 [`make_programs.py`](programs/make_programs.py), or by hand. They run on a mesh deployment
-(`kpu_dmm_1x1_s1.json` for one node, `kpu_dmm_4x4.json` for sixteen) at L-B, L-T1 and L-CA, and every level's values
-answer to L-B.
+(`kpu_dmm_1x1_s1.json` for one node, `kpu_dmm_4x4.json` for sixteen) at L-B and L-T1, and at L-CA where the mesh
+machine models them: not yet an epilogue, or an fp32 gemm (#794), which `kpu-run` reports as "L-CA not run". The
+linear program above runs at L-B and L-T1. Every level's values answer to L-B.
 
 **A program bound to a mesh names its processes explicitly.** Each process's body lists its actions, and may
 loop over them (`for k in 0..4 { ... }`) rather than write each one out. A structured form above it is designed
