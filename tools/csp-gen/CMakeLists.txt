@@ -25,6 +25,49 @@ if(KPU_BUILD_TESTS)
             -DMUST_MATCH=csp.2.*program.matmul.machine.mesh.1x1.*tensor.A.64,64..int8
             -P ${_expect}
     )
+    # A gemm of any M, N and K (#384's edge-tile shapes): --m, --n and --k, with no --size.
+    add_test(NAME csp_gen_matmul_mnk
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:csp-gen>
+            -DARGS=--algo$<SEMICOLON>matmul$<SEMICOLON>--m$<SEMICOLON>7$<SEMICOLON>--n$<SEMICOLON>9$<SEMICOLON>--k$<SEMICOLON>6$<SEMICOLON>--tile$<SEMICOLON>4$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json
+            -DEXPECT_CODE=0
+            -DMUST_MATCH=tensor.A.7,6..int8.*tensor.B.6,9..int8.*tensor.C.7,9..int32
+            -P ${_expect}
+    )
+    # Each defaults to --size: only K given.
+    add_test(NAME csp_gen_matmul_k_defaults_to_size
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:csp-gen>
+            -DARGS=--algo$<SEMICOLON>matmul$<SEMICOLON>--size$<SEMICOLON>8$<SEMICOLON>--k$<SEMICOLON>12$<SEMICOLON>--tile$<SEMICOLON>4$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json
+            -DEXPECT_CODE=0
+            -DMUST_MATCH=tensor.A.8,12..int8.*tensor.B.12,8..int8.*tensor.C.8,8..int32
+            -P ${_expect}
+    )
+    # Without --size, all three are needed; and they are a gemm's.
+    add_test(NAME csp_gen_mnk_needs_size_or_all_three
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:csp-gen>
+            -DARGS=--algo$<SEMICOLON>matmul$<SEMICOLON>--m$<SEMICOLON>7$<SEMICOLON>--n$<SEMICOLON>9$<SEMICOLON>--tile$<SEMICOLON>4$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=--size.is.required
+            -P ${_expect}
+    )
+    add_test(NAME csp_gen_mnk_is_a_gemms
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:csp-gen>
+            -DARGS=--algo$<SEMICOLON>add$<SEMICOLON>--size$<SEMICOLON>32$<SEMICOLON>--m$<SEMICOLON>16$<SEMICOLON>--tile$<SEMICOLON>16$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=--m.does.not.apply.to.--distributed.--algo.add
+            -P ${_expect}
+    )
+    add_test(NAME csp_gen_mnk_rejects_zero
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:csp-gen>
+            -DARGS=--algo$<SEMICOLON>matmul$<SEMICOLON>--size$<SEMICOLON>8$<SEMICOLON>--n$<SEMICOLON>0$<SEMICOLON>--tile$<SEMICOLON>4$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=--n:.a.positive.integer
+            -P ${_expect}
+    )
     # What only the flat format had, refused by name: LU's generation (v0.11.0; its csp 2 programs are checked in),
     # --l3 (csp 2's L3 is the deck's), weight-stationary (#395), and the unfused epilogue.
     add_test(NAME csp_gen_refuses_lu
@@ -76,7 +119,8 @@ if(KPU_BUILD_TESTS)
             -DMUST_MATCH=-o:.missing.value
             -P ${_expect}
     )
-    set_tests_properties(csp_gen_matmul csp_gen_refuses_lu csp_gen_refuses_l3
+    set_tests_properties(csp_gen_matmul csp_gen_matmul_mnk csp_gen_matmul_k_defaults_to_size
+        csp_gen_mnk_needs_size_or_all_three csp_gen_mnk_is_a_gemms csp_gen_mnk_rejects_zero csp_gen_refuses_lu csp_gen_refuses_l3
         csp_gen_refuses_weight_stationary csp_gen_refuses_unfused csp_gen_rejects_bad_option csp_gen_rejects_missing_value
         PROPERTIES LABELS "program;csp;gen;v0.9")
     # A matmul bound to a mesh (#608): the P1 schedule, as dcsp text.
