@@ -170,8 +170,13 @@ include/sw/kpu/timing/                    # cycle-accurate: the live credit mode
 ├── tag_cam.hpp                           # out-of-order tile-arrival matching
 └── {dma,block_mover,streamer,memory_controller}_process.hpp   # push-with-credit
 
-include/sw/kpu/program/csp/               # tile granularity: a CSP program at L-T1
-└── transactional.hpp                     # one tile move per action, under the program's L3 credits
+include/sw/kpu/program/csp/               # a csp 2 program, the one program format
+├── distributed_behavioral.hpp            # L-B: every action executed, values computed
+└── distributed_transactional.hpp         # L-T1: one tile move per action, under its slots' credits
+
+include/sw/kpu/cycle/                     # L-CA: the mesh machine
+├── system/run_distributed.hpp            # a csp 2 program run cycle by cycle, checked against L-B
+└── mesh/                                 # the nodes, their L3 and L2 slot credits, the NoC
 ```
 
 **AVOID THESE:**

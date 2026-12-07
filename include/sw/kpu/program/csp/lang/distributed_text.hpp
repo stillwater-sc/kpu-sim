@@ -156,7 +156,7 @@ public:
         const std::string v = take().text;
         if (v != kDistributedVersion)
             throw SyntaxError(line(), "this reader reads csp " + std::string(kDistributedVersion) + ", the bound format, not csp " + v +
-                                          (v == "1" || v.rfind("1.", 0) == 0 ? " (a structured program, read by csp::lang::parse)" : ""));
+                                          (v == "1" || v.rfind("1.", 0) == 0 ? " (the flat format, retired: its programs are csp 2 now, tests/program/csp2)" : ""));
         expect_word("program");
         p.name = ident("a program name");
         expect_word("machine");

@@ -7,7 +7,7 @@
 // It feeds the tile-flow view. On csp 2 every action is already a tile move on a named process, channel and slots,
 // so L-T1 is native to the format.
 //
-// THE COSTS ARE TODAY'S L-T1 (csp/transactional.hpp), leg for leg, from the same device descriptor:
+// THE COSTS ARE THE FLAT L-T1'S (retired with the flat format, M6-4), leg for leg, from the same device descriptor:
 //
 //   load  X to l3[n]:s                dma[...]   DRAM -> L3        bytes / dma_bytes_per_cycle
 //   feed  X from l3 to l2             bm.*[n]    L3 -> L2          bytes / bm_bytes_per_cycle     (the old Move)

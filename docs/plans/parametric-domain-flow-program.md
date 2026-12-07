@@ -1007,6 +1007,18 @@ No view goes dark between PRs:
    (checked with `g++ -M` on the virtual platform, the records, the memory-side harness and the machine run).
    Folded in from #820 (CodeRabbit, Minor): `lex.hpp` includes `<utility>` for its `std::move`.
 
+   **M6-4 (done): the flat headers are deleted,** 24 of them, about 11,000 lines:
+   - the language: `lang/{parse, compile, context, format, place, print, validate, walk}.hpp`;
+   - the IR and its levels: `csp_program.hpp`, `behavioral.hpp` (L-B), `transactional.hpp` (L-T1), `bubbles.hpp`,
+     `translate_flat.hpp`, and the flat generator, `gen/generate.hpp`;
+   - the driver: `driver/{csp_run, csp_step, csp_timeline}.hpp`;
+   - CTE's CSP driver: `timing/{csp_driver, csp_records}.hpp`;
+   - the flat cycle paths: `cycle/memory/{csp_l3_program, memory_subsystem}.hpp`,
+     `cycle/compute/{csp_compute_program, compute_subsystem}.hpp`, `cycle/system/kpu_system.hpp`.
+
+   csp 2's reader refuses a `csp 1.x` header as "the flat format, retired". Comments that named the deleted
+   headers, ONBOARDING's map of the code and the project CLAUDE.md's reference list now name csp 2's.
+
 **The PR sequence as first proposed** (each its own PR, each kept green), kept for its inventory:
 1. **M1, the generators.** Each flat algorithm emits `csp 2` on a 1x1 mesh, as P1 already does for matmul:
    - matmul's `--stage-a` (L2 staging as feeds with `reads`), `--orient row`, and ws and is (the order of the

@@ -209,7 +209,7 @@ private:
         l2_.erase(it);
     }
 
-    // One L3 transaction, checked as L-B executes it (csp/behavioral.hpp).
+    // One L3 transaction, checked as L-B executes it (csp/distributed_behavioral.hpp).
     void place(const TileOp& op, std::size_t index) {
         const std::string where = "l0 op " + std::to_string(index) + " " + to_string(op.kind);
         if (op.outputs.size() != 1) throw PlacementError(where + ": an L3 transaction names one tile");

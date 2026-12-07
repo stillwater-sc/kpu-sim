@@ -4,7 +4,7 @@
 // One compute tile on the cycle core: L3 -> BlockMover -> L2 -> Streamer -> L1 lanes -> PE array -> north FIFOs ->
 // Combiner -> L2 -> BlockMover -> L3, in the KPU's domain (1 GHz) with the L2 in its own (250 MHz). build_compute
 // wires the path to any L3; ComputeMachine is it with the stand-in L3 (l3_standin.hpp), the rig the Combiner's and
-// the panel unit's tests drive. It came out of the flat compute subsystem (compute_subsystem.hpp), which ran a flat
+// the panel unit's tests drive. It came out of the flat compute subsystem (compute_subsystem.hpp, since deleted), which ran a flat
 // program's compute traffic, when the flat format retired (the one-format migration, M6-2).
 //
 // SPDX-License-Identifier: MIT

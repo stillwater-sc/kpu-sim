@@ -218,7 +218,7 @@ struct TileDescriptor {
     Cycle ve_cycles = 0;
     Cycle fabric_cycles = 0;
 
-    // A CSP program's action (CspDriver): ordered by the program, not only by tag match. A Feed
+    // A CSP program's action (the flat CSP driver's, retired in M6-4): ordered by the program, not only by tag match. A Feed
     // of such a tile takes the copy its own Move brought: it waits until the tile's Moves
     // scheduled before it (`after_moves`, set by the executor) have arrived in L2, so it never
     // feeds an earlier copy that is still in L2 for another purpose (a drained result on its way

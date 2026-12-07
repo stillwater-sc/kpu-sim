@@ -9,7 +9,7 @@
 //              `l3_pitch` bytes on (strided), into slot `slot`'s rows 0..rows-1, as tile `tile`
 //   Writeback  L2 -> L3: the slot's rows, back to `l3_address`, `l3_pitch` apart
 // A Move or Writeback with a DENSE layout (#548, the join) moves a tile that L3 holds densely, as
-// the memory subsystem places it (csp_l3_program.hpp): `tile_rows` x `tile_cols` elements of
+// the memory subsystem placed it: `tile_rows` x `tile_cols` elements of
 // `element_bytes`, row-major from `l3_address`, padded to whole 64-byte beats. L2's data is
 // pre-arranged, one row a lane (docs/01-architecture/memory-hierarchy-roles.md), so the
 // BlockMover transforms the tile as it writes L2, never the Streamer as it reads it:
