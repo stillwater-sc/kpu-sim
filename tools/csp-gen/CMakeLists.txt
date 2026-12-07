@@ -188,6 +188,14 @@ if(KPU_BUILD_TESTS)
             -DMUST_MATCH=tensor.C.32,32..int8.acc.int32.*vector.qm.32..int32.*vector.qs.32..int32.*call.gemm.*then.scale.l2.0.:
             -P ${_expect}
     )
+    add_test(NAME csp_gen_distributed_refuses_requant_range
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:csp-gen>
+            -DARGS=--algo$<SEMICOLON>matmul$<SEMICOLON>--size$<SEMICOLON>32$<SEMICOLON>--tile$<SEMICOLON>16$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json$<SEMICOLON>--distributed$<SEMICOLON>--requant$<SEMICOLON>2147483648,4
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=shift.in.0[.][.]62
+            -P ${_expect}
+    )
     add_test(NAME csp_gen_distributed_refuses_act_on_matmul
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:csp-gen>
@@ -210,5 +218,6 @@ if(KPU_BUILD_TESTS)
         csp_gen_distributed_box3x3_tile csp_gen_distributed_transpose
         csp_gen_distributed_chained csp_gen_distributed_append csp_gen_distributed_gather
         csp_gen_distributed_linear csp_gen_distributed_requant_channels csp_gen_distributed_refuses_act_on_matmul
+        csp_gen_distributed_refuses_requant_range
         PROPERTIES LABELS "program;csp;distributed;gen")
 endif()

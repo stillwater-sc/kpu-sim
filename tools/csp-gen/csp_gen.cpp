@@ -314,6 +314,8 @@ int main(int argc, char** argv) {
                     } catch (const std::exception&) {
                         return usage("--requant '" + v + "': m,shift (integers)");
                     }
+                    if (g.requant_m <= -(1LL << 31) || g.requant_m >= (1LL << 31) || g.requant_shift < 0 || g.requant_shift > 62)
+                        return usage("--requant '" + v + "': m in (-2^31, 2^31), shift in 0..62");
                     if (dt != "int8") return usage("--requant takes an int8 C from its int32 accumulator; --dtype is " + dt);
                     g.requant = a.count("--requant-channels") ? "channels" : "scale";
                     g.c_type = "int8";

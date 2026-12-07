@@ -277,3 +277,37 @@ TEST_CASE("M5-2a: what the epilogue cannot be is refused by name", "[program][cs
     n.format = "mxint8";
     refused(n, "a block format converts an fp32 result");
 }
+
+TEST_CASE("M5-2a: an index vector that is also a scale's shift keeps to both domains",
+          "[program][csp][distributed][epilogue][requant]") {
+    // CodeRabbit on #806: the shift's domain (22..28) overwrote the index's (the rows it indexes), so a gather
+    // refused the inputs. Both hold together in 0..min(rows, 63) - 1; a multiplier keeps its own domain.
+    for (const Dim rows : {Dim{16}, Dim{100}}) {
+        CAPTURE(rows);
+        DistributedProgram p;
+        p.name = "both";
+        p.rows = p.cols = 1;
+        p.operands = {MeshOperand{"X", false, rows, 16, 16, 16, "int32", "in"},
+                      MeshOperand{"idx", true, 16, 1, 16, 1, "int32", "in"},
+                      MeshOperand{"qm", true, 16, 1, 16, 1, "int32", "in"}};
+        MeshAction gather;   // a load that gathers X's rows by idx
+        gather.kind = MeshAction::Kind::Load;
+        gather.tile = TileCoord{"X", 0, 0};
+        gather.rows = "X";
+        gather.index = "idx";
+        MeshAction call;     // a per-channel scale reading qm (its multipliers) and idx (its shifts)
+        call.kind = MeshAction::Kind::Call;
+        call.op = "gemm";
+        call.args = {SlotRef{SlotRef::Pool::L2, 0, 0}, SlotRef{SlotRef::Pool::L2, 0, 1}};
+        call.arg_tiles = {TileCoord{"qm", 0, 0}, TileCoord{"idx", 0, 0}};
+        call.epilogue = {EpilogueStage{"scale", 2, 1, 0}};
+        p.actions = {gather, call};
+        const TileProgram in = distributed_inputs(p);
+        for (Dim r = 0; r < 16; ++r) {
+            CAPTURE(r);
+            const double i = value(in.operand("idx"), r, 0), m = value(in.operand("qm"), r, 0);
+            CHECK((i >= 0 && i < static_cast<double>(std::min<Dim>(rows, 63))));
+            CHECK((m >= 16384 && m < 32768));
+        }
+    }
+}

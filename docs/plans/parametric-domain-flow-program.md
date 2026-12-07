@@ -796,6 +796,8 @@ No view goes dark between PRs:
    **M5-2a (done): the native gemm generator's epilogue.**
    - **Options:** a bias row, a requantization by one scale or per channel (C declared `int8 acc int32`), an
      activation and a block format, on the Combiner (the gemm's whole result) or on the BlockMover's drain into L3.
+     A requantized result is scaled on the Combiner, so its epilogue runs there only: `bm.egress` with a
+     requantization is refused.
    - **Data movement:** each column vector (`b`, `qm`, `qs`) streams in with B at row 0 and is pushed south. bm.x
      feeds it once per chain, in two rounds of L2 slots.
    - **The CLI:** `kpu-csp-gen --distributed` takes `--algo linear`, `--requant`, `--requant-channels`, `--act`,

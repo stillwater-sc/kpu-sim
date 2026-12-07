@@ -142,8 +142,13 @@ inline TileProgram distributed_inputs(const DistributedProgram& p, std::uint64_t
         TensorOperand op(o.name, o.rows, o.cols, o.tile_rows, o.tile_cols);
         op.type = o.type;
         op.acc = o.acc;   // computed in another number system until an epilogue's scale (#759)
-        if (const auto b = bound.find(o.name); b != bound.end() && o.io != "out" && o.io != "temp" && b->second > 0)
-            for (Dim r = 0; r < o.rows; ++r) op.set_value(r, 0, static_cast<double>((r * 7 + seed * 5 + salt) % b->second));
+        // An index vector that is also a per-channel scale's shift keeps to both domains: rows it indexes, and 0..62.
+        const auto role = roles.find(o.name);
+        const bool shift = role != roles.end() && role->second == 2;
+        if (const auto b = bound.find(o.name); b != bound.end() && o.io != "out" && o.io != "temp" && b->second > 0) {
+            const Dim n = shift ? std::min<Dim>(b->second, 63) : b->second;
+            for (Dim r = 0; r < o.rows; ++r) op.set_value(r, 0, static_cast<double>((r * 7 + seed * 5 + salt) % n));
+        }
         else if (o.io != "out" && o.io != "temp")
             for (Dim r = 0; r < o.rows; ++r)
                 for (Dim c = 0; c < o.cols; ++c)
@@ -153,8 +158,9 @@ inline TileProgram distributed_inputs(const DistributedProgram& p, std::uint64_t
                 for (Dim c = 0; c < o.cols; ++c) op.set_value(r, c, 0.0);
         // A per-channel scale's multipliers keep to [2^14, 2^15) and its shifts to [22, 28] (requantize takes
         // (-2^31, 2^31) and 0..62): together they map an int8 accumulator (|x| up to about 2^20) across an int8
-        // result, with some saturation, so rounding and clamping are both exercised.
-        if (const auto role = roles.find(o.name); role != roles.end() && o.io != "out" && o.io != "temp") {
+        // result, with some saturation, so rounding and clamping are both exercised. An index vector keeps its rows
+        // (above), which are in a multiplier's domain, and in a shift's once kept below 63.
+        if (role != roles.end() && !bound.count(o.name) && o.io != "out" && o.io != "temp") {
             const std::uint64_t lo = role->second == 1 ? (1u << 14) : 22, span = role->second == 1 ? (1u << 14) : 7;
             for (Dim r = 0; r < o.rows; ++r)
                 for (Dim c = 0; c < o.cols; ++c) {
