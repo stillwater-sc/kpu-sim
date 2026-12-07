@@ -64,17 +64,6 @@ if(KPU_PYTHON3)
     set_tests_properties(dflow_mesh_selftest PROPERTIES LABELS "program;record;dflow7;v0.10" FIXTURES_REQUIRED dflow7_sample)
 endif()
 
-# A timed level's own domain-flow record (#402): L-T1's and L-CA's events with their cycles
-# L-CA's banked L2 in its records (#401): row events, bank waits, the bubble cause
-kpu_add_component_test(test_bank_rows "program"
-    test_bank_rows.cpp
-)
-
-set_tests_properties(test_bank_rows PROPERTIES
-    LABELS "program;csp;lca;l2;domainflow;v0.10"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-)
-
 # The KPU RTL generator's machine as a deployment (#396): kpu_soc_2x2.json, one tile of the
 # generator's kpu_2x2_systolic, read and run; and the converter keeps it in step with the vendored
 # generator config.
@@ -353,27 +342,6 @@ kpu_add_component_test(test_tile_flow_lod "program"
 
 set_tests_properties(test_tile_flow_lod PROPERTIES
     LABELS "program;record;tileflow;v0.9"
-)
-
-# The physical shape: array layout, folded-torus NoC, floorplan (#286 step 1)
-# L-CA takes the deployment's rates (#458).
-# L-CA's banked L2 from the deployment (#401 slice 1)
-kpu_add_component_test(test_lca_banked_l2 "program"
-    test_lca_banked_l2.cpp
-)
-
-set_tests_properties(test_lca_banked_l2 PROPERTIES
-    LABELS "program;csp;lca;l2;v0.10"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-)
-
-kpu_add_component_test(test_lca_rates "program"
-    test_lca_rates.cpp
-)
-
-set_tests_properties(test_lca_rates PROPERTIES
-    LABELS "program;lca;rates;v0.10"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
 kpu_add_component_test(test_floorplan "program"

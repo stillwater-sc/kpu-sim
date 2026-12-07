@@ -618,3 +618,24 @@ TEST_CASE("a deployment's fabric must agree with its MAC rate", "[program][deplo
     CHECK(back.devices[0].fabric.pe_rows == Dim(128));
     CHECK(back.devices[0].fabric.pe_cols == Dim(64));
 }
+
+// From the retired flat banked-L2 test (the one-format migration's M5-2e): its L-CA cases are the mesh machine's now
+// (test_cycle_mesh_l2); these two are the deployment's.
+TEST_CASE("Banked L2: l2.banks_per_tile and the scratchpad's banks agree, or are refused", "[program][deployment][l2][banks]") {
+    auto soc = platform::read_spec_file("tests/program/deploy/kpu_soc_2x2.json");
+    auto& d = soc.devices[0];
+    d.l2.banks_per_tile = d.systolic->sp_banks;
+    CHECK(soc.validate().empty());
+    d.l2.banks_per_tile = d.systolic->sp_banks * 2;
+    CHECK_THAT(soc.validate(), ContainsSubstring("L2's banks are the scratchpad's"));
+}
+
+TEST_CASE("Banked L2: a bank count that is not a power of two is refused (#383, esg#14)", "[program][deployment][l2][banks]") {
+    auto spec = platform::read_spec_file("tests/program/deploy/kpu_s1.json");
+    spec.devices[0].l2.banks_per_tile = 3;
+    CHECK_THAT(spec.validate(), ContainsSubstring("l2.banks_per_tile is 3"));
+    CHECK_THAT(spec.validate(), ContainsSubstring("power of two"));
+    auto soc = platform::read_spec_file("tests/program/deploy/kpu_soc_2x2.json");
+    soc.devices[0].systolic->sp_banks = 6;
+    CHECK_THAT(soc.validate(), ContainsSubstring("systolic.sp_banks is 6"));
+}
