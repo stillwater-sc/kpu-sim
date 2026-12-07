@@ -73,6 +73,13 @@ struct DistributedGemm {
     // Where it runs: combiner, on the gemm's whole result; or bm.egress, on the BlockMover's drain into L3. A
     // requantized result is scaled on the Combiner, so its epilogue runs there.
     std::string at = "combiner";
+    // A node's block of C tiles in sub-blocks (M5-2b; the flat schedule's orders and staging, natively): each
+    // sub-block's accumulators are live in L2 together, its chains run k by k, and it drains before the next opens.
+    // 0 x 0: the whole block when it fits the L2, else the largest sub-block that does. When sub-blocks reuse A's
+    // and B's tiles, every tile of the node's panels is held in L3 and fed once per sub-block that reads it.
+    Dim sub_rows = 0, sub_cols = 0;
+    std::string order = "row";     // row: a row of sub-blocks after another | col: a column after another
+    bool stage_a = false;          // A's panel of a sub-block row fed into L2 once, for every sub-block of the row
 };
 
 class DistributedGenError : public std::invalid_argument {
@@ -141,22 +148,60 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
     if (!g.format.empty()) stages.push_back(EpilogueStage{g.format, 0, 1, 0});
     const bool on_drain = g.at == "bm.egress";
     const auto nv = static_cast<std::uint32_t>(vecs.size());
-    // Pools, and the room the cluster gives them. The init pool (I0) holds every init tile a node sees: a bias
-    // row's b tiles, or a tile init's tiles of this node's block and of every column east of it.
-    const std::uint32_t pa = 2 * a, pb = 2 * b, pc = 2, pt = 2;
+    // The sub-blocks (above), and the L2 a sub-block takes: A's tiles (a staged panel: a sub-block row's, every
+    // k), B's, the accumulators, then the init's two slots and two rounds of the epilogue's vectors (L2X).
+    const Dim l3 = d.cluster->l3_tile.capacity_tiles, l2 = d.cluster->compute_tile.l2.slots;
+    const std::uint32_t L2X = (any_init ? 2 : 0) + 2 * nv;
+    if (g.order != "row" && g.order != "col") return fail("order '" + g.order + "': row or col");
+    if (g.stage_a && g.order != "row")
+        return fail("a staged A panel serves its row of sub-blocks, one after another: order row");
+    if ((g.sub_rows == 0) != (g.sub_cols == 0)) return fail("sub_rows and sub_cols are given together (0 and 0: fit the L2)");
+    if (g.sub_rows && (a % g.sub_rows != 0 || b % g.sub_cols != 0))
+        return fail("a " + std::to_string(g.sub_rows) + "x" + std::to_string(g.sub_cols) + " sub-block does not divide a node's " +
+                    std::to_string(a) + "x" + std::to_string(b) + " block of C tiles");
+    const auto l2_need = [&](Dim x, Dim y) -> Dim { return (g.stage_a ? x * Kt : x) + y + x * y + L2X; };
+    Dim sa = g.sub_rows, sb = g.sub_cols;
+    if (sa == 0)   // the largest that fits, the squarest of those, the taller of those
+        for (Dim x = 1; x <= a; ++x)
+            for (Dim y = 1; y <= b; ++y) {
+                if (a % x != 0 || b % y != 0 || l2_need(x, y) > l2) continue;
+                const auto skew = [](Dim u, Dim v) { return u > v ? u - v : v - u; };
+                if (x * y > sa * sb || (x * y == sa * sb && (skew(x, y) < skew(sa, sb) || (skew(x, y) == skew(sa, sb) && x > sa)))) {
+                    sa = x;
+                    sb = y;
+                }
+            }
+    if (sa == 0 || l2_need(sa, sb) > l2)
+        return fail("a compute tile needs " + std::to_string(l2_need(sa ? sa : 1, sb ? sb : 1)) + " L2 slots for " +
+                    (sa ? "a " + std::to_string(sa) + "x" + std::to_string(sb) : std::string("even a 1x1")) +
+                    " sub-block, and it has " + std::to_string(l2));
+    const bool sub = sa < a || sb < b;
+    // Each A tile's feeds at a node: one per sub-block column (one when staged); each B tile's: one per sub-block row.
+    const auto nA = static_cast<std::uint32_t>(g.stage_a ? 1 : b / sb), nB = static_cast<std::uint32_t>(a / sa);
+    // The sub-blocks' origins in order, and every chain (a C tile of the node's block) in the order it opens,
+    // runs and drains: the feeds, the calls, the drains and C's pushes north all follow it.
+    std::vector<std::pair<Dim, Dim>> blocks, chains;
+    for (Dim u = 0; u < (g.order == "row" ? a / sa : b / sb); ++u)
+        for (Dim v = 0; v < (g.order == "row" ? b / sb : a / sa); ++v)
+            blocks.push_back(g.order == "row" ? std::pair<Dim, Dim>{u * sa, v * sb} : std::pair<Dim, Dim>{v * sa, u * sb});
+    for (const auto& [i0, j0] : blocks)
+        for (Dim il = 0; il < sa; ++il)
+            for (Dim jl = 0; jl < sb; ++jl) chains.push_back({i0 + il, j0 + jl});
+    // Pools, and the room the cluster gives them: two rounds of A and B when the block is one sub-block; every
+    // tile of the node's panels when sub-blocks reuse them. The init pool (I0) holds every init tile a node sees:
+    // a bias row's b tiles, or a tile init's tiles of this node's block and of every column east of it.
+    const std::uint32_t pa = static_cast<std::uint32_t>(sub ? a * Kt : 2 * a), pb = static_cast<std::uint32_t>(sub ? Kt * b : 2 * b);
+    const std::uint32_t pc = 2, pt = 2;
     const std::uint32_t A0 = 0, B0 = pa, C0 = pa + pb, T0 = C0 + pc, I0 = T0 + (R > 1 ? pt : 0);
     const auto init_pool = [&](Dim r) -> std::uint32_t { return row_init ? b : tile_init ? a * b * (R - r) : 0; };
     // The epilogue's column vectors, after the init's: each vector's b tiles of this node's columns, every node.
     const auto V0 = [&](Dim r) -> std::uint32_t { return I0 + init_pool(r); };
-    const Dim l3 = d.cluster->l3_tile.capacity_tiles, l2 = d.cluster->compute_tile.l2.slots;
     if (V0(0) + nv * b > l3)
         return fail("a node needs " + std::to_string(V0(0) + nv * b) + " L3 slots, and the tile has " + std::to_string(l3));
-    // In L2, after the accumulators: the two init slots, then two rounds of the epilogue's vectors (a chain's
-    // operands, while the next chain's are fed).
-    const std::uint32_t L2I = a + b + a * b;
-    const std::uint32_t L2E = L2I + (any_init ? 2 : 0), L2X = (any_init ? 2 : 0) + 2 * nv;
-    if (L2I + L2X > l2)
-        return fail("a compute tile needs " + std::to_string(L2I + L2X) + " L2 slots, and it has " + std::to_string(l2));
+    // In L2: A's slots (LA), B's, the accumulators (ACC), the two init slots (L2I), the vectors' rounds (L2E).
+    const auto LA = static_cast<std::uint32_t>(g.stage_a ? sa * Kt : sa);
+    const std::uint32_t ACC = LA + static_cast<std::uint32_t>(sb), L2I = ACC + static_cast<std::uint32_t>(sa * sb);
+    const std::uint32_t L2E = L2I + (any_init ? 2 : 0);
     const Dim mcs = d.memory.controllers.value_or(1), per_mc = d.dma.engines / mcs;
     const Dim inputs = R + C - 1;
     if (inputs > d.dma.engines)
@@ -259,7 +304,7 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
         for (Dim c = 0; c < C; ++c) {
             const Dim t = node(r, c);
             const std::string sfx = std::to_string(t);
-            const std::uint32_t a_reads = 1 + (c + 1 < C ? 1 : 0), b_reads = 1 + (r + 1 < R ? 1 : 0);
+            const std::uint32_t a_reads = nA + (c + 1 < C ? 1 : 0), b_reads = nB + (r + 1 < R ? 1 : 0);
             // The init: loaded where it enters, then pushed on (south or east) before A's and B's streams.
             if (any_init) {
                 const auto tiles = init_tiles(r, c);
@@ -365,7 +410,7 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
             // A east and B south, one hop, into the neighbour's pool.
             if (c + 1 < C) {
                 const Dim east = node(r, c + 1);
-                const std::uint32_t reads = 1 + (c + 2 < C ? 1 : 0);
+                const std::uint32_t reads = nA + (c + 2 < C ? 1 : 0);
                 for (Dim k = 0; k < Kt; ++k)
                     for (Dim ii = 0; ii < a; ++ii) {
                         const std::uint32_t s = A0 + (k * a + ii) % pa;
@@ -381,7 +426,7 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
             }
             if (r + 1 < R) {
                 const Dim south = node(r + 1, c);
-                const std::uint32_t reads = 1 + (r + 2 < R ? 1 : 0);
+                const std::uint32_t reads = nB + (r + 2 < R ? 1 : 0);
                 for (Dim k = 0; k < Kt; ++k)
                     for (Dim jj = 0; jj < b; ++jj) {
                         const std::uint32_t s = B0 + (k * b + jj) % pb;
@@ -395,16 +440,17 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
                         act(mover(Role::SendS, t), x);
                     }
             }
-            // Feeds into the compute tile: A to L2 0..a-1 (read by b calls), B to a..a+b-1 (by a calls).
-            const std::size_t fa = channel("fa" + sfx, mover(Role::FeedA, t), MeshChannel::To::L2, t, 0, 0, pool(0, a), 0);
-            const std::size_t fb = channel("fb" + sfx, mover(Role::FeedB, t), MeshChannel::To::L2, t, 0, 0, pool(a, b), 0);
+            // Feeds into the compute tile: A to its LA slots, B after them (each read by a sub-block's calls).
+            const std::size_t fa = channel("fa" + sfx, mover(Role::FeedA, t), MeshChannel::To::L2, t, 0, 0, pool(0, LA), 0);
+            const std::size_t fb = channel("fb" + sfx, mover(Role::FeedB, t), MeshChannel::To::L2, t, 0, 0,
+                                           pool(LA, static_cast<std::uint32_t>(sb)), 0);
             const std::size_t cc = channel("cc" + sfx, ProcessId{Role::Compute, t, 0, 0}, MeshChannel::To::L2, t, 0, 0,
-                                           pool(a + b, a * b), 0);
+                                           pool(ACC, static_cast<std::uint32_t>(sa * sb)), 0);
             const std::size_t dc = channel("dc" + sfx, mover(Role::Drain, t), MeshChannel::To::L3, t, 0, 0, pool(C0, pc), 0);
             // The epilogue's vectors of chain n (its column's tiles), into the second round's slots when n is odd.
             const auto feed_vecs = [&](std::size_t fx, Dim n) {
                 for (std::uint32_t v = 0; v < nv; ++v) {
-                    const Dim jj = n % b;
+                    const Dim jj = chains[n].second;
                     MeshAction x;
                     x.kind = MeshAction::Kind::Feed;
                     x.tile = TileCoord{vecs[v], c * b + jj, 0};
@@ -427,9 +473,8 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
             // init, since the drains run after every chain has opened.
             if (any_init || (nv && !on_drain)) {
                 const auto tiles = init_tiles(r, c);
-                std::uint32_t n = 0;
-                for (Dim ii = 0; ii < a; ++ii)
-                    for (Dim jj = 0; jj < b; ++jj, ++n) {
+                for (Dim n = 0; n < chains.size(); ++n) {
+                        const auto [ii, jj] = chains[n];
                         if (!any_init) {
                             feed_vecs(fx, n);
                             continue;
@@ -454,60 +499,74 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
                     }
             }
             if (nv && on_drain)
-                for (Dim n = 0; n < a * b; ++n) feed_vecs(fx, n);
-            for (Dim k = 0; k < Kt; ++k) {
-                for (Dim ii = 0; ii < a; ++ii) {
-                    MeshAction x;
-                    x.kind = MeshAction::Kind::Feed;
-                    x.tile = TileCoord{"A", r * a + ii, k};
-                    x.from = L3s(t, A0 + (k * a + ii) % pa);
-                    x.to = L2s(t, ii);
-                    x.reads = b;
-                    x.channel = fa;
-                    act(mover(Role::FeedA, t), x);
-                }
-                for (Dim jj = 0; jj < b; ++jj) {
-                    MeshAction x;
-                    x.kind = MeshAction::Kind::Feed;
-                    x.tile = TileCoord{"B", k, c * b + jj};
-                    x.from = L3s(t, B0 + (k * b + jj) % pb);
-                    x.to = L2s(t, a + jj);
-                    x.reads = a;
-                    x.channel = fb;
-                    act(mover(Role::FeedB, t), x);
-                }
-                for (Dim ii = 0; ii < a; ++ii)
-                    for (Dim jj = 0; jj < b; ++jj) {
+                for (Dim n = 0; n < chains.size(); ++n) feed_vecs(fx, n);
+            const auto feed_a = [&](Dim ii, Dim k, std::uint32_t to, std::uint32_t reads) {
+                MeshAction x;
+                x.kind = MeshAction::Kind::Feed;
+                x.tile = TileCoord{"A", r * a + ii, k};
+                x.from = L3s(t, A0 + static_cast<std::uint32_t>((k * a + ii) % pa));
+                x.to = L2s(t, to);
+                x.reads = reads;
+                x.channel = fa;
+                act(mover(Role::FeedA, t), x);
+            };
+            for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
+                const auto [i0, j0] = blocks[bi];
+                // A staged panel: the sub-block row's A tiles for every k, read by every call of the row.
+                if (g.stage_a && j0 == 0)
+                    for (Dim k = 0; k < Kt; ++k)
+                        for (Dim il = 0; il < sa; ++il)
+                            feed_a(i0 + il, k, static_cast<std::uint32_t>(k * sa + il), static_cast<std::uint32_t>(b));
+                for (Dim k = 0; k < Kt; ++k) {
+                    if (!g.stage_a)
+                        for (Dim il = 0; il < sa; ++il)
+                            feed_a(i0 + il, k, static_cast<std::uint32_t>(il), static_cast<std::uint32_t>(sb));
+                    for (Dim jl = 0; jl < sb; ++jl) {
                         MeshAction x;
-                        x.kind = MeshAction::Kind::Call;
-                        x.op = "gemm";
-                        x.args = {L2s(t, ii), L2s(t, a + jj)};
-                        x.to = L2s(t, a + b + ii * b + jj);
-                        if (k == 0) {
-                            if (any_init) {   // the chain opens from its init, in the slot it was fed to
-                                x.args.push_back(L2s(t, L2I + (ii * b + jj) % 2));
-                                x.init = true;
-                            }
-                            if (!on_drain && !stages.empty()) {   // the Combiner's epilogue, its vectors last
-                                for (const SlotRef& e : vec_slots(ii * b + jj)) x.args.push_back(e);
-                                x.epilogue = stages;
-                            }
-                            x.tile = TileCoord{"C", r * a + ii, c * b + jj};
-                            x.merges = Kt - 1;
-                            x.reads = 1;
-                            x.channel = cc;
-                        } else {
-                            x.accumulate = true;
-                        }
-                        act(ProcessId{Role::Compute, t, 0, 0}, x);
+                        x.kind = MeshAction::Kind::Feed;
+                        x.tile = TileCoord{"B", k, c * b + j0 + jl};
+                        x.from = L3s(t, B0 + static_cast<std::uint32_t>((k * b + j0 + jl) % pb));
+                        x.to = L2s(t, LA + static_cast<std::uint32_t>(jl));
+                        x.reads = static_cast<std::uint32_t>(sa);
+                        x.channel = fb;
+                        act(mover(Role::FeedB, t), x);
                     }
+                    for (Dim il = 0; il < sa; ++il)
+                        for (Dim jl = 0; jl < sb; ++jl) {
+                            const Dim n = static_cast<Dim>(bi) * sa * sb + il * sb + jl;   // the chain's place in the order
+                            MeshAction x;
+                            x.kind = MeshAction::Kind::Call;
+                            x.op = "gemm";
+                            x.args = {L2s(t, static_cast<std::uint32_t>(g.stage_a ? k * sa + il : il)),
+                                      L2s(t, LA + static_cast<std::uint32_t>(jl))};
+                            x.to = L2s(t, ACC + static_cast<std::uint32_t>(il * sb + jl));
+                            if (k == 0) {
+                                if (any_init) {   // the chain opens from its init, in the slot it was fed to
+                                    x.args.push_back(L2s(t, L2I + static_cast<std::uint32_t>(n % 2)));
+                                    x.init = true;
+                                }
+                                if (!on_drain && !stages.empty()) {   // the Combiner's epilogue, its vectors last
+                                    for (const SlotRef& e : vec_slots(n)) x.args.push_back(e);
+                                    x.epilogue = stages;
+                                }
+                                x.tile = TileCoord{"C", r * a + i0 + il, c * b + j0 + jl};
+                                x.merges = Kt - 1;
+                                x.reads = 1;
+                                x.channel = cc;
+                            } else {
+                                x.accumulate = true;
+                            }
+                            act(ProcessId{Role::Compute, t, 0, 0}, x);
+                        }
+                }
             }
-            for (Dim q = 0; q < a * b; ++q) {
+            for (Dim q = 0; q < chains.size(); ++q) {
+                const auto [ii, jj] = chains[q];
                 MeshAction x;
                 x.kind = MeshAction::Kind::Drain;
-                x.tile = TileCoord{"C", r * a + q / b, c * b + q % b};
-                x.from = L2s(t, a + b + q);
-                x.to = L3s(t, C0 + q % pc);
+                x.tile = TileCoord{"C", r * a + ii, c * b + jj};
+                x.from = L2s(t, ACC + static_cast<std::uint32_t>((ii % sa) * sb + jj % sb));
+                x.to = L3s(t, C0 + static_cast<std::uint32_t>(q % pc));
                 x.reads = 1;
                 x.channel = dc;
                 if (on_drain && !stages.empty()) {   // the BlockMover's epilogue on its write to L3
@@ -541,16 +600,19 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
                 act(mover(Role::SendN, t), x);
                 ++sent;
             };
-            for (Dim q = 0; q < a * b; ++q) push(TileCoord{"C", r * a + q / b, c * b + q % b}, L3s(t, C0 + q % pc));
+            // Every node drains its chains in the one order, so what arrives from below comes in it too.
+            for (Dim q = 0; q < chains.size(); ++q)
+                push(TileCoord{"C", r * a + chains[q].first, c * b + chains[q].second}, L3s(t, C0 + static_cast<std::uint32_t>(q % pc)));
             std::uint32_t got = 0;                            // what arrived from below, in its order
             for (Dim below = r + 1; below < R; ++below)
-                for (Dim q = 0; q < a * b; ++q) push(TileCoord{"C", below * a + q / b, c * b + q % b}, L3s(t, T0 + got++ % pt));
+                for (Dim q = 0; q < chains.size(); ++q)
+                    push(TileCoord{"C", below * a + chains[q].first, c * b + chains[q].second}, L3s(t, T0 + got++ % pt));
             if (r == 0)
                 for (Dim below = 0; below < R; ++below)
-                    for (Dim q = 0; q < a * b; ++q) {
+                    for (Dim q = 0; q < chains.size(); ++q) {
                         MeshAction x;
                         x.kind = MeshAction::Kind::Store;
-                        x.tile = TileCoord{"C", below * a + q / b, c * b + q % b};
+                        x.tile = TileCoord{"C", below * a + chains[q].first, c * b + chains[q].second};
                         x.channel = ch;
                         act(engine_of.at(t), x);
                     }

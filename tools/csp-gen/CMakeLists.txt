@@ -196,6 +196,32 @@ if(KPU_BUILD_TESTS)
             -DMUST_MATCH=shift.in.0[.][.]62
             -P ${_expect}
     )
+    # A node's block in sub-blocks (M5-2b): 1 x 4 with A's panel staged (its four k tiles in L2 slots 0..3, B's four after them), and a
+    # sub-block that does not divide the block, refused.
+    add_test(NAME csp_gen_distributed_subblocks
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:csp-gen>
+            -DARGS=--algo$<SEMICOLON>matmul$<SEMICOLON>--size$<SEMICOLON>64$<SEMICOLON>--tile$<SEMICOLON>16$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json$<SEMICOLON>--distributed$<SEMICOLON>--sub$<SEMICOLON>1x4$<SEMICOLON>--stage-a
+            -DEXPECT_CODE=0
+            -DMUST_MATCH=channel.fa0.:.bm.a.0..->.l2.0..slots.0,.1,.2,.3[.;].*channel.fb0.:.bm.b.0..->.l2.0..slots.4,.5,.6,.7[.;].*channel.cc0.:.cf.0..->.l2.0..slots.8,.9,.10,.11[.;]
+            -P ${_expect}
+    )
+    add_test(NAME csp_gen_distributed_refuses_subblock
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:csp-gen>
+            -DARGS=--algo$<SEMICOLON>matmul$<SEMICOLON>--size$<SEMICOLON>64$<SEMICOLON>--tile$<SEMICOLON>16$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json$<SEMICOLON>--distributed$<SEMICOLON>--sub$<SEMICOLON>3x1
+            -DEXPECT_CODE=1
+            -DMUST_MATCH=does.not.divide.a.node.s.4x4.block
+            -P ${_expect}
+    )
+    add_test(NAME csp_gen_distributed_refuses_huge_subblock
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:csp-gen>
+            -DARGS=--algo$<SEMICOLON>matmul$<SEMICOLON>--size$<SEMICOLON>64$<SEMICOLON>--tile$<SEMICOLON>16$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json$<SEMICOLON>--distributed$<SEMICOLON>--sub$<SEMICOLON>4294967297x1
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=--sub.'4294967297x1'
+            -P ${_expect}
+    )
     add_test(NAME csp_gen_distributed_refuses_act_on_matmul
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:csp-gen>
@@ -218,6 +244,6 @@ if(KPU_BUILD_TESTS)
         csp_gen_distributed_box3x3_tile csp_gen_distributed_transpose
         csp_gen_distributed_chained csp_gen_distributed_append csp_gen_distributed_gather
         csp_gen_distributed_linear csp_gen_distributed_requant_channels csp_gen_distributed_refuses_act_on_matmul
-        csp_gen_distributed_refuses_requant_range
+        csp_gen_distributed_refuses_requant_range csp_gen_distributed_subblocks csp_gen_distributed_refuses_subblock csp_gen_distributed_refuses_huge_subblock
         PROPERTIES LABELS "program;csp;distributed;gen")
 endif()

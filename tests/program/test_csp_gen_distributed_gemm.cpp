@@ -84,8 +84,10 @@ TEST_CASE("P1 on a 4x4 mesh", "[program][csp][distributed][gen][p1]") {
 TEST_CASE("P1 refuses what it cannot distribute, by name", "[program][csp][distributed][gen][p1]") {
     CHECK_THROWS_WITH(gen::generate_distributed_gemm({48, 32, 32, 16}, device("kpu_dmm_2x2.json")),
                       ContainsSubstring("C's 3x2 tiles do not divide over the 2x2 mesh"));
-    CHECK_THROWS_WITH(gen::generate_distributed_gemm({48, 48, 16, 16}, device("kpu_dmm_1x1.json")),   // 3x3 C tiles: 15 L2 slots
-                      ContainsSubstring("a compute tile needs 15 L2 slots, and it has 8"));
+    gen::DistributedGemm whole{48, 48, 16, 16};   // 3x3 C tiles on one node, as one sub-block: 15 L2 slots
+    whole.sub_rows = whole.sub_cols = 3;
+    CHECK_THROWS_WITH(gen::generate_distributed_gemm(whole, device("kpu_dmm_1x1.json")),
+                      ContainsSubstring("a compute tile needs 15 L2 slots for a 3x3 sub-block, and it has 8"));
     platform::DeviceSpecification few = device("kpu_dmm_4x4.json");
     few.dma.engines = 4;                                       // the 4x4 has 7 input edge nodes
     CHECK_THROWS_WITH(gen::generate_distributed_gemm({64, 64, 16, 16}, few),

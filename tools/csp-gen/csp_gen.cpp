@@ -33,6 +33,7 @@
 #include <exception>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <optional>
 #include <string>
@@ -122,7 +123,10 @@ R"(kpu-csp-gen -- write a CSP program: an operator's canonical schedule, as .csp
                                 a time (#608); M = N = K = --size, A and B in --dtype (default
                                 int8, C int32: the KPU's own case). Its epilogue: --requant (C int8,
                                 accumulating in int32; with --requant-channels, by qm and qs),
-                                --format, and --place combiner or bm.egress. --algo linear: the same
+                                --format, and --place combiner or bm.egress. A node's block of C
+                                tiles runs in sub-blocks: --sub RxC (default: the largest that fits
+                                its L2), --orient row|col (their order, default row), --stage-a
+                                (A's panel held in L2 for its row). --algo linear: the same
                                 with a bias row b and --act (default relu), in fp32 unless
                                 requantized
   -o <file>                     write here                           (default: stdout)
@@ -164,7 +168,7 @@ int main(int argc, char** argv) {
     for (const auto& [k, v] : a)
         if (k != "--algo" && k != "--size" && k != "--tile" && k != "--l3" && k != "--target" && k != "--orient" &&
             k != "--act" && k != "--place" && k != "--stage-a" && k != "--init" && k != "--dtype" &&
-            k != "--dataflow" && k != "--format" && k != "--requant" && k != "--requant-channels" && k != "--l2-buffers" && k != "--distributed" && k != "-o")
+            k != "--dataflow" && k != "--format" && k != "--requant" && k != "--requant-channels" && k != "--l2-buffers" && k != "--distributed" && k != "--sub" && k != "-o")
             return usage("unknown option '" + k + "'");
     for (const char* k : {"--algo", "--size", "--tile"})
         if (!a.count(k)) return usage(std::string(k) + " is required");
@@ -190,7 +194,8 @@ int main(int argc, char** argv) {
         if (!a.count("--target")) return usage("--distributed needs --target, a dmm_mesh deployment");
         const bool gemm = o.algo == "matmul" || o.algo == "linear";
         for (const auto& [k, v] : a) {
-            const bool epilogue = k == "--requant" || k == "--requant-channels" || k == "--place" || k == "--format";
+            const bool epilogue = k == "--requant" || k == "--requant-channels" || k == "--place" || k == "--format" ||
+                                  k == "--orient" || k == "--stage-a" || k == "--sub";
             if (k != "--algo" && k != "--size" && k != "--tile" && k != "--target" && k != "--dtype" && k != "--distributed" &&
                 k != "-o" && !(k == "--init" && o.algo == "matmul") && !(epilogue && gemm) && !(k == "--act" && o.algo == "linear"))
                 return usage(k + " does not apply to --distributed --algo " + o.algo);
@@ -300,6 +305,29 @@ int main(int argc, char** argv) {
                     g.at = pl == "bm.egress" ? "bm.egress" : "combiner";
                 }
                 if (a.count("--format") && a["--format"] != "none") g.format = a["--format"];
+                // A node's block in sub-blocks (M5-2b): --sub RxC (default: the largest that fits the L2), --orient
+                // row or col (the order of the sub-blocks), --stage-a (A's panel held in L2 for its row).
+                if (a.count("--orient")) g.order = a["--orient"];
+                g.stage_a = a.count("--stage-a") > 0;
+                if (a.count("--sub")) {
+                    const std::string& v = a["--sub"];
+                    const auto x = v.find('x');
+                    try {
+                        if (x == std::string::npos) throw std::invalid_argument("no x");
+                        std::size_t used = 0;
+                        const unsigned long r = std::stoul(v.substr(0, x), &used);
+                        if (used != x || r == 0) throw std::invalid_argument("rows");
+                        const std::string cs = v.substr(x + 1);
+                        const unsigned long c = std::stoul(cs, &used);
+                        if (used != cs.size() || c == 0) throw std::invalid_argument("cols");
+                        constexpr unsigned long most = std::numeric_limits<sw::kpu::program::Dim>::max();
+                        if (r > most || c > most) throw std::invalid_argument("too large");
+                        g.sub_rows = static_cast<sw::kpu::program::Dim>(r);
+                        g.sub_cols = static_cast<sw::kpu::program::Dim>(c);
+                    } catch (const std::exception&) {
+                        return usage("--sub '" + v + "': RxC, C tiles (positive integers)");
+                    }
+                }
                 if (a.count("--requant")) {
                     const std::string& v = a["--requant"];
                     const auto comma = v.find(',');
@@ -339,6 +367,7 @@ int main(int argc, char** argv) {
         std::cerr << "kpu-csp-gen: wrote " << a["-o"] << "\n";
         return 0;
     }
+    if (a.count("--sub")) return usage("--sub is a mesh program's sub-blocks: with --distributed");
     o.size = static_cast<sw::kpu::program::Dim>(size);
     o.tile = static_cast<sw::kpu::program::Dim>(tile);
     if (a.count("--orient")) o.orient = a["--orient"];

@@ -1375,9 +1375,39 @@ TEST_CASE("the P1 generator refuses an unknown init, and an init that does not f
     g.init = "zero";
     CHECK_THROWS_WITH(sw::kpu::program::csp::gen::generate_distributed_gemm(g, deck("kpu_dmm_1x1.json")),
                       ContainsSubstring("none, bias, bias-row or accumulate"));
-    g.init = "bias";   // 2 x 2 tiles of C on one node: its accumulators fill L2, and the init needs two slots more
+    g.init = "bias";   // 2 x 2 tiles of C on one node as one sub-block: its accumulators fill L2, the init needs 2 more
+    g.sub_rows = g.sub_cols = 2;
     CHECK_THROWS_WITH(sw::kpu::program::csp::gen::generate_distributed_gemm(g, deck("kpu_dmm_1x1.json")),
                       ContainsSubstring("L2 slots"));
+    // Left to fit (M5-2b), the block runs in sub-blocks that do, and the machine computes L-B's C.
+    g.sub_rows = g.sub_cols = 0;
+    const auto d = deck("kpu_dmm_1x1.json");
+    const auto q = sw::kpu::program::csp::gen::generate_distributed_gemm(g, d);
+    const DistributedRun r = run_distributed(q, d, dist::distributed_inputs(q, 6));
+    INFO(report(r));
+    CHECK(r.ok);
+}
+
+TEST_CASE("M5-2b: the machine runs a node's block in sub-blocks, in either order, A staged or not", "[cycle][dmm][gemm]") {
+    // 64 x 64 int8 on one node: a 4 x 4 block of C tiles in 2 x 2 sub-blocks (and 1 x 4, A staged), every tile the
+    // machine leaves checked against L-B's.
+    const auto d = deck("kpu_dmm_1x1_s1.json");
+    for (const char* order : {"row", "col"})
+        for (const bool stage : {false, true}) {
+            if (stage && std::string(order) == "col") continue;
+            sw::kpu::program::csp::gen::DistributedGemm g;
+            g.m = g.n = g.k = 64;
+            g.tile = 16;
+            g.order = order;
+            g.stage_a = stage;
+            g.sub_rows = stage ? 1 : 2;
+            g.sub_cols = stage ? 4 : 2;
+            CAPTURE(order, stage);
+            const auto q = sw::kpu::program::csp::gen::generate_distributed_gemm(g, d);
+            const DistributedRun r = run_distributed(q, d, dist::distributed_inputs(q, 6));
+            INFO(report(r));
+            CHECK(r.ok);
+        }
 }
 
 namespace {
