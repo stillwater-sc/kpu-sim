@@ -1005,6 +1005,7 @@ No view goes dark between PRs:
 
    After it, no header or source outside the flat stack includes a flat header, directly or through another
    (checked with `g++ -M` on the virtual platform, the records, the memory-side harness and the machine run).
+   Folded in from #820 (CodeRabbit, Minor): `lex.hpp` includes `<utility>` for its `std::move`.
 
 **The PR sequence as first proposed** (each its own PR, each kept green), kept for its inventory:
 1. **M1, the generators.** Each flat algorithm emits `csp 2` on a 1x1 mesh, as P1 already does for matmul:
