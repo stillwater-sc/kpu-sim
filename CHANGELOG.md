@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **One program format: `csp 2`** (#803-#823; the one-format migration's M4-M6, decisions of 2026-12-06).
+  **Breaking.** One IR, one L-B, one L-T1 and one L-CA (the mesh machine).
+  - **`kpu-run` reads `csp 2` only** (#817). A `csp 1.x` program is refused by name, pointing at
+    `tests/program/csp2/`. `csp 2` programs take `--inputs` and `--emit-l0*`, and `kpu-run` reproduces the L0
+    corpus byte for byte.
+  - **`kpu-csp-gen` writes `csp 2` only** (#818), bound to `--target`'s mesh. `--l3`, `--dataflow ws|is` (#395),
+    `--place unfused` and `--algo lu` are refused by name. LU's programs are checked in until a native generator
+    (v0.11.0).
+  - **The virtual platform runs `csp 2`** (#804): `load_mesh`, `run_mesh`, `mesh_reference`. Its flat API retired
+    (#821).
+  - **The loadable library and host orchestration wait for v0.13.0** (#803, #773, #774). The RTL tile-command
+    lowering goes until #397 brings it back on `csp 2`.
+  - **The checked-in programs are `csp 2`** (#815): the 12 flat files the migration carried, and LU at eight sizes,
+    translated once into `tests/program/csp2/`. The L0 fixtures and corpus are traced from them (#816).
+  - **The guides** (`docs/02-simulation/simulator-architecture.md`, `docs/getting-started/`, ONBOARDING) describe
+    the `csp 2` pipeline (#822, #823).
+
 - **`kpu-run` runs every program as `csp 2`** (#796, #800; the one-format migration's M3d, the user's decisions of
   2026-12-05). **Breaking for the flat options.**
   - **A CSP program is translated onto a 1x1 mesh** (`translate_flat`) and runs at L-B, L-T1 and the mesh machine, with
@@ -26,6 +43,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The native `csp 2` gemm generator's features** (`gen/distributed_gemm.hpp`):
+  - an epilogue (#806): a bias, requantization by one scale or per channel, an activation and a block format, at the
+    Combiner or the BlockMover's drain;
+  - a node's block in sub-blocks that fit its L2, in either order, with A staged (#807);
+  - L2 double buffering (#810).
+- **The checker's D2** (#809): an epilogue stage must run on a unit the deck declares.
+- **`csp 2`'s L0 trace records the Streamer's FEED and DRAIN** (#816).
+- **Tests on `csp 2`:** `test_csp2_epilogue_trace`, `test_numeric_kernels`, `test_csp2_pipeline`,
+  `test_cycle_mesh_l2`, `test_csp2_files` (#809-#815).
 - **The tile-flow record of a `csp 2` run, version 7** (#787): stations per node, written by L-T1 into the run
   directory, read by the tile-flow viewer and checked by `tflow_check.py`'s per-station rules.
 - **L-T1 on `csp 2`** (#785): every action timed at today's tile-move costs, in the order L-B ran them.
@@ -38,8 +64,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Checked-in version-6 records** (#798): `tests/fixtures/v6/records.tar.gz`, unpacked by `v6_fixtures_extract`. The
   version-6 readers' tests run on them since their producer retired.
 
+### Removed
+
+- **The flat format (`csp 1.x`) and everything that ran it** (#805, #809-#823):
+  - its language (parse, compile, validate, walk, place, print, format), IR, L-B, L-T1, bubble report, translator
+    and generator;
+  - the flat driver, CTE's CSP driver (CTE's engine stays: v0.11.0), and the flat cycle-core paths;
+  - the v6 record writers (the readers stay, for `tests/fixtures/v6`);
+  - the 17 flat `.csp` files.
+
+  About 11,400 lines of headers (#822) and 1,500 of writers and platform API (#821), plus the tests of the old
+  machinery (#805, #809, #812, #814, #819).
+- **Tests of features `csp 2` cannot express yet**, with their properties in the issues: ws/is (#395),
+  retain/inherit (#773), and an L2 accumulator's init (#808).
+
 ### Fixed
 
+- **The `csp 2` gemm generator fed a bias row's tile into both init slots** (#819) when consecutive chains opened
+  from it, leaving two live copies in one L2, which L0 refuses. Those chains now share one copy.
+- **L2 double buffering alternated its rounds by k only** (#810); they alternate by the node's step.
+- **`csp 2`'s epilogue ops carried the completing call's line** (#816); they carry the declaring action's.
+- **The characterize sweep** sizes a matmul cell by the cell's L3, and refuses an LU cell that does not fit (#818,
+  #819).
 - **The translator gave an L3 slot two versions of one tile** (#796): LU's A[2,3] in place, which the mesh machine's
   D4 refuses. A writeback now never shares a slot with its earlier version, and a reload adds no slot.
 - **`tflow_check.py`'s TF7 assumed one streamer** (#796). In version 7, an op's tiles may move in parallel.
