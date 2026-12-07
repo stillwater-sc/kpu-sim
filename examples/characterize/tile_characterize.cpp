@@ -69,10 +69,12 @@ struct Cell {
 };
 
 // The cell's csp 2 program (the one-format migration's M5-3b: the flat generator retired). A matmul is the native
-// gemm generator's, fp32, on one node of kpu_s1's mesh deck; an LU is the checked-in csp 2 file at that size and
-// tile (a native LU generator is v0.11.0). The L0 it traces then runs on the cell's own machine at L-B, which takes
-// an L0 on any deployment. Empty, with why, when there is none.
-std::optional<csp::DistributedProgram> cell_source(const std::string& algo, Dim size, Dim tile, std::string& why) {
+// gemm generator's, fp32, on one node of kpu_s1's mesh deck, with the cell machine's L3 (an unbounded one: as many
+// slots as the schedule needs; CodeRabbit, local review of M5-3b-2); an LU is the checked-in csp 2 file at that
+// size and tile (a native LU generator is v0.11.0). The L0 it traces then runs on the cell's own machine at L-B,
+// which takes an L0 on any deployment. Empty, with why, when there is none.
+std::optional<csp::DistributedProgram> cell_source(const std::string& algo, Dim size, Dim tile,
+                                                   const platform::DeploymentSpec& cell, std::string& why) {
     try {
         if (algo == "lu") {
             const std::string path = std::string(KPU_SOURCE_DIR) + "/tests/program/csp2/lu_" + std::to_string(size) + "_t" +
@@ -90,6 +92,9 @@ std::optional<csp::DistributedProgram> cell_source(const std::string& algo, Dim 
         platform::DeviceSpecification d =
             platform::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1_s1.json").device(0);
         d.cluster->compute_tile.fabric.mac = "fp32";
+        const Dim l3 = cell.device(0).l3.capacity_tiles;   // the cell machine's, all its L3 tiles together; 0 unbounded
+        d.cluster->l3_tile.capacity_tiles = l3 ? l3 : Dim{1} << 20;
+        platform::derive_mesh_views(d);
         csp::gen::DistributedGemm g;
         g.m = g.n = g.k = size;
         g.tile = tile;
@@ -319,7 +324,7 @@ int main(int argc, char** argv) {
                         return 2;
                     }
                     std::string why;
-                    const std::optional<csp::DistributedProgram> source = cell_source(algo, size, tile, why);
+                    const std::optional<csp::DistributedProgram> source = cell_source(algo, size, tile, cell, why);
                     if (!source) {
                         std::cout << algo << " " << size << " t" << tile << " CF " << cf << " " << topo
                                   << ": skipped, " << why << "\n";
