@@ -131,7 +131,7 @@ enum class PortKind { Input, Output };
 // kernels with complete per-op tile I/O (§3a of docs/plans/kpu-program-model.md;
 // catalog + HW requirements in docs/plans/plasma-tile-algorithms.md).
 // Where a residency lives in L3 (ADR 0004 §5): the module, the tile-sized slot within it, and the
-// slot's bank. The walker allocates it (csp/lang/place.hpp); every level executes it.
+// slot's bank. The program states it (a csp 2 slot of an L3 module); every level executes it.
 struct L3Address {
     std::uint32_t l3_tile = 0;          // the L3 module (always 0 on the flat machine; a mesh program's owner)
     std::uint32_t slot = 0;             // the tile-sized buffer within the module

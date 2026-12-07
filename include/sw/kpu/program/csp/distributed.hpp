@@ -4,7 +4,7 @@
 // The CSP program BOUND TO A MESH: a distributed program for the DMM mesh (#605;
 // docs/plans/distributed-csp-programs.md §3.2).
 //
-// Level 1 (csp_program.hpp) addresses one flat L3 and one fat fabric: one process of each kind,
+// The flat format (csp 1.x, retired in the one-format migration's M6) addressed one flat L3 and one fat fabric: one process of each kind,
 // one global order. Level 2 addresses the machine as it is: a mesh of nodes, each an L3 tile with
 // its own compute tile (platform/mesh_layout.hpp). Every process has a place and a role, and runs
 // its own list of actions. There is no global order: processes meet only through the slots they

@@ -144,9 +144,9 @@ The pieces you will touch most:
 |---|---|
 | The driver, `kpu-run` | `tools/kpu-run/kpu_run.cpp` (thin: options, then the platform) |
 | The program generator, `kpu-csp-gen` | `tools/csp-gen/`, `include/sw/kpu/program/csp/gen/` |
-| The CSP language: parse, validate, walk, place | `include/sw/kpu/program/csp/lang/` |
-| L-B and L-T1 | `include/sw/kpu/program/csp/behavioral.hpp`, `transactional.hpp` |
-| L-CA: the credit model, the processes, the L2 banks | `include/sw/kpu/timing/` |
+| `csp 2`: its IR, reader and printer, and checker | `include/sw/kpu/program/csp/distributed.hpp`, `csp/lang/distributed_text.hpp`, `csp/distributed_check.hpp` |
+| L-B and L-T1 | `include/sw/kpu/program/csp/distributed_behavioral.hpp`, `distributed_transactional.hpp` |
+| L-CA: the mesh machine | `include/sw/kpu/cycle/system/run_distributed.hpp`, `include/sw/kpu/cycle/mesh/` |
 | The machines (deployment specs) | `tests/program/deploy/*.json` |
 | Records, checkers and the diff | `include/sw/kpu/program/record/`, `tools/trace/` |
 | Viewers | `tools/visualization/{domainflow,occupancy,tileflow,memflow}/` |

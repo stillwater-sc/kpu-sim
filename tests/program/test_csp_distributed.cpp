@@ -180,9 +180,9 @@ TEST_CASE("a program whose names, roles or slots do not fit is refused, naming t
     CHECK_THAT(refusal(gemm_with("call gemm", "kall gemm")), ContainsSubstring("'kall' is not an action"));
     CHECK_THAT(refusal(gemm_with("process bm.N[1]", "process bm.Q[1]")), ContainsSubstring("'bm.Q' is not a process"));
     CHECK_THAT(refusal("csp 3\nprogram x machine mesh(1x1) { }"), ContainsSubstring("reads csp 2, the bound format, not csp 3"));
-    // The mesh form's old header names the one change to make; a structured program's header is named too.
+    // The mesh form's old header names the one change to make; a flat program's header is named too.
     CHECK_THAT(refusal("dcsp 1\nprogram x machine mesh(1x1) { }"), ContainsSubstring("'dcsp 1' is now 'csp 2'"));
-    CHECK_THAT(refusal("csp 1.1\nprogram x machine mesh(1x1) { }"), ContainsSubstring("a structured program"));
+    CHECK_THAT(refusal("csp 1.1\nprogram x machine mesh(1x1) { }"), ContainsSubstring("the flat format, retired"));
     // The refusal names the action's line.
     CHECK_THAT(refusal(gemm_with("load B[0,0] to l3[1]:1", "load B[0,0] to l3[1]:5")), ContainsSubstring("line 19"));
 }

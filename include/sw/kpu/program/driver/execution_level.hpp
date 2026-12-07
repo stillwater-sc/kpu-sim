@@ -86,7 +86,7 @@ inline std::vector<ExecutionLevel> all_levels() {
 //
 // L-B only. An L0 program is a trace (ADR 0004 §4): it is the oracle every level's values
 // answer to, and L-B executes it. The timed levels execute the CSP program the trace came
-// from, through VirtualPlatform::run_csp; csp_level_supported() says which of them can. The
+// from, through VirtualPlatform::run_mesh, which says when a level does not run it. The
 // L0 L-T1 executor that once timed traces retired in kpu-run-csp-programs step 4e.
 inline bool level_implemented(ExecutionLevel l) {
     return l == ExecutionLevel::Behavioral;

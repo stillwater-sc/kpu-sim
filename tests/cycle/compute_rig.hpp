@@ -2,7 +2,7 @@
 // ============================================================================
 // tests/cycle/compute_rig.hpp
 // The compute subsystem from L3 to L3, for the tests of steps 2d-2f (#545-#547): the library's
-// ComputeMachine (compute_subsystem.hpp), the same machine kpu-run --compute-subsystem builds:
+// ComputeMachine (compute_machine.hpp), the machine the flat compute subsystem ran:
 // L3 -> BlockMover -> L2 -> Streamer -> L1 lanes -> PE array -> north FIFOs -> Combiner -> L2 ->
 // BlockMover -> L3, with the three-way check_l2_slot_credits as an invariant.
 //
