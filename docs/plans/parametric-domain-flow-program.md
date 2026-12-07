@@ -1034,6 +1034,10 @@ No view goes dark between PRs:
    **The one-format migration is complete:** one program format (`csp 2`), one IR, one L-B, one L-T1 and one L-CA
    (the mesh machine). CTE's engine retires on its own plan (v0.11.0).
 
+   **Folded in from #822 (CodeRabbit, Minor):** the architecture guide says L-B waits on a slot not yet filled or
+   still held (credit-based execution), and fails only on a deadlock or a slot left expecting reads; ONBOARDING's
+   stack diagram shows the csp 2 pipeline and its records.
+
 **The PR sequence as first proposed** (each its own PR, each kept green), kept for its inventory:
 1. **M1, the generators.** Each flat algorithm emits `csp 2` on a 1x1 mesh, as P1 already does for matmul:
    - matmul's `--stage-a` (L2 staging as feeds with `reads`), `--orient row`, and ws and is (the order of the

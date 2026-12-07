@@ -105,10 +105,12 @@ reads the program and the deployment, and calls the levels. It runs programs and
 
 ### 3.4 L-B, the oracle
 
-- **`csp/distributed_behavioral.hpp`**, `DistributedBehavioral`, runs every process's actions, an action when its
-  slots and channels allow, on addressed storage: each node's L3 slots, its L2 slots and its fabric's open chains. It
-  refuses a write into a live slot, a read of an empty one, and a program that ends with a slot still expecting reads.
-  It records the order it ran the actions (`executed()`).
+- **`csp/distributed_behavioral.hpp`**, `DistributedBehavioral`, runs every process's actions on addressed storage:
+  each node's L3 slots, its L2 slots and its fabric's open chains. A process's next action runs when its slots and
+  channels allow: an action that reads a slot its producer has not filled yet, or writes one still holding a tile,
+  waits (`wait_reason`) while the other processes advance. That is credit-based execution, not an error. A run fails
+  when no process can advance (a deadlock, reported with each process's wait) or when it ends with a slot still
+  expecting reads. It records the order it ran the actions (`executed()`).
 - A Call computes with the L0 kernels (`tile_kernels.hpp`: gemm on the registered MAC, bias, activation, merge,
   block conversion, requantization, the LU kernels). Number systems come from the registry (`numeric.hpp`, on
   Universal): fp32, int8, int32, and the MX block formats.
