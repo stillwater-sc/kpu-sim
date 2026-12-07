@@ -39,6 +39,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <vector>
 #include <string>
 #include <tuple>
 
@@ -229,6 +230,29 @@ std::string exact_c_mismatches(const dist::DistributedProgram& p, const TileProg
     return bad;
 }
 
+// run_distributed preloads DRAM with the inputs only: an `out` C's image starts as zeros, so a store that added onto
+// DRAM, instead of overwriting it, would still give A.B. These hooks fill every byte of C's output image with a
+// nonzero pattern first, at the addresses run_distributed's own plan gives it (the same plan_distributed, from the
+// same L-B order), on every DMA engine's channel, as the inputs are. `filled` reports that the bytes landed.
+DistributedHooks garbage_in_out_c(const dist::DistributedProgram& p, const DeviceSpecification& d, const TileProgram& in,
+                                  bool& filled) {
+    const dist::MeshOperand& c = *p.operand("C");
+    REQUIRE(c.io == "out");
+    dist::DistributedBehavioral lb;
+    lb.run(p, in);
+    const DistributedLayout layout = plan_distributed(p, d, lb.executed()).layout;
+    const std::uint64_t base = layout.out_base.at("C");
+    const std::uint64_t bytes = std::uint64_t(c.tile_grid_rows()) * c.tile_grid_cols() * layout.stride.at("C");
+    DistributedHooks h;
+    h.before = [base, bytes, engines = d.dma.engines, &filled](DmmMachine& m) {
+        std::vector<std::uint8_t> junk(bytes);
+        for (std::size_t q = 0; q < junk.size(); ++q) junk[q] = static_cast<std::uint8_t>(0xA5 ^ (q * 37));
+        for (std::uint32_t e = 0; e < engines; ++e) m.channel(e).preload(base, junk);
+        filled = m.channel(0).peek(base, junk.size()) == junk;
+    };
+    return h;
+}
+
 }  // namespace
 
 TEST_CASE("run_distributed: #384's extreme values, -128 x -128 summed over a long K, fill int32 without overflow",
@@ -259,28 +283,29 @@ TEST_CASE("run_distributed: #384's no stale accumulation, each C tile's first K 
           "[cycle][dmm][run][gemm][rtl]") {
     // Sixteen C tiles in 1 x 1 sub-blocks with single-buffered L2: every tile's chain opens in an L2 accumulator slot
     // the one before it drained. A first K step that added onto the slot, instead of overwriting it, would carry the
-    // previous tile's sums into this one. C's DRAM starts as garbage, which an "out" C's store must overwrite too.
-    // Each tile's values differ (A and B are the seeded pattern), so a carried sum shows.
+    // previous tile's sums into this one. C's output image in DRAM starts as garbage (garbage_in_out_c), which each
+    // store must overwrite too. Each tile's values differ (A and B are the seeded pattern), so a carried sum shows.
     const DeviceSpecification d = deck("kpu_dmm_1x1_s1.json");
     dist::gen::DistributedGemm g{16, 16, 12, 4};
     g.sub_rows = g.sub_cols = 1;
     g.l2_buffers = 1;
     const dist::DistributedProgram p = dist::gen::generate_distributed_gemm(g, d);
-    TileProgram in = dist::distributed_inputs(p, 5);
-    for (Dim i = 0; i < 16; ++i)
-        for (Dim j = 0; j < 16; ++j) in.operand("C").set_value(i, j, 1000.0 + static_cast<double>(i * 16 + j));
+    const TileProgram in = dist::distributed_inputs(p, 5);
     const std::string bad = exact_c_mismatches(p, in);
     INFO(bad);
     REQUIRE(bad.empty());
-    const DistributedRun r = run_distributed(p, d, in);
+    bool filled = false;
+    const DistributedHooks h = garbage_in_out_c(p, d, in, filled);
+    const DistributedRun r = run_distributed(p, d, in, DmmOptions{}, 10'000'000'000, &h);
     INFO(report(r));
+    REQUIRE(filled);
     REQUIRE(r.ok);
 }
 
 TEST_CASE("run_distributed: #384's execute semantics, a gemm overwrites C and an accumulating gemm adds onto it",
           "[cycle][dmm][run][gemm][rtl]") {
-    // The RTL's COMPUTE and COMPUTE_ACCUMULATE: --init none gives C = A.B whatever C held; --init accumulate
-    // gives C += A.B, C loaded from DRAM. Same A, B and starting C for both.
+    // The RTL's COMPUTE and COMPUTE_ACCUMULATE: --init none gives C = A.B whatever C's DRAM held (garbage, an `out`
+    // C's image filled by garbage_in_out_c); --init accumulate gives C += A.B, C (an `inout`) loaded from DRAM.
     const std::string init = GENERATE(std::string("none"), std::string("accumulate"));
     CAPTURE(init);
     const DeviceSpecification d = deck("kpu_dmm_1x1_s1.json");
@@ -289,13 +314,18 @@ TEST_CASE("run_distributed: #384's execute semantics, a gemm overwrites C and an
     const dist::DistributedProgram p = dist::gen::generate_distributed_gemm(g, d);
     REQUIRE(p.operand("C")->io == (init == "accumulate" ? "inout" : "out"));
     TileProgram in = dist::distributed_inputs(p, 3);
-    for (Dim i = 0; i < 8; ++i)
-        for (Dim j = 0; j < 8; ++j) in.operand("C").set_value(i, j, 100.0 * static_cast<double>(i + 1) - static_cast<double>(j));
+    if (init == "accumulate")   // C0, nonzero: what C += A.B adds onto
+        for (Dim i = 0; i < 8; ++i)
+            for (Dim j = 0; j < 8; ++j) in.operand("C").set_value(i, j, 100.0 * static_cast<double>(i + 1) - static_cast<double>(j));
     const std::string bad = exact_c_mismatches(p, in);
     INFO(bad);
     REQUIRE(bad.empty());
-    const DistributedRun r = run_distributed(p, d, in);
+    bool filled = init == "accumulate";
+    DistributedHooks h;
+    if (init == "none") h = garbage_in_out_c(p, d, in, filled);
+    const DistributedRun r = run_distributed(p, d, in, DmmOptions{}, 10'000'000'000, &h);
     INFO(report(r));
+    REQUIRE(filled);
     REQUIRE(r.ok);
 }
 
