@@ -314,6 +314,8 @@ int main(int argc, char** argv) {
                     const auto x = v.find('x');
                     try {
                         if (x == std::string::npos) throw std::invalid_argument("no x");
+                        // Digits only: stoul takes a sign, and wraps a negative count into a positive one.
+                        if (v.find_first_not_of("0123456789x") != std::string::npos) throw std::invalid_argument("not digits");
                         std::size_t used = 0;
                         const unsigned long r = std::stoul(v.substr(0, x), &used);
                         if (used != x || r == 0) throw std::invalid_argument("rows");

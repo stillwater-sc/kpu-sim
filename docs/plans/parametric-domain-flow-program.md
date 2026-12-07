@@ -818,8 +818,22 @@ No view goes dark between PRs:
      once per sub-block that reads it. The init, the epilogue's vectors and C's pushes north follow the chains'
      order.
    - **The CLI:** `kpu-csp-gen --distributed` takes `--sub RxC`, `--orient row|col` and `--stage-a`.
-   - **The mesh machine** runs sub-blocked programs, and its values match L-B's. **M5-2c and on:** the files that mix the old machinery and properties `csp 2`
-   must keep, each one's old cases deleted and its properties rewritten on `csp 2` with the native generator.
+   - **The mesh machine** runs sub-blocked programs, and its values match L-B's. **M5-2c (done): the value files.** The flat requantization, block-format, linear,
+   accumulator-init, dataflow and typed-values tests are deleted.
+   - **Now on `csp 2`:**
+     - the values: `test_csp_gen_distributed_epilogue`, M5-2a;
+     - the L0 trace: `test_csp2_epilogue_trace`. It checks REQUANT with C's accumulator, REQUANT_CHANNELS,
+       BIAS_ADD, ACTIVATION and BLOCK_CONVERT at their opsets. Each trace serializes, reads back, and replays
+       word for word, and the bad shifts, activations and formats are refused by name.
+   - **New:** the checker's D2 refuses an epilogue stage on a unit the deck declares without it, the flat
+     language's placement check. An undeclared unit is not checked.
+   - **Gathered** into `test_numeric_kernels`: the cases below the program format (the number systems, the MAC's
+     wrap, requantization, block conversion, the activations, the deck's vector units).
+   - **The deferred properties:** ws/is go to #395, the L-CA tile contexts to #794, and an L2 accumulator's init
+     and a staged init to #808.
+
+   **M5-2d and on:** the timing and record files that mix the old machinery and properties `csp 2` must keep,
+   each one's old cases deleted and its properties rewritten on `csp 2`.
    **M5-3:** the format change.
 7. **M6, the deletion:** the old IR, parser, walker, placer, L-B, L-T1, CTE's CSP driver, the flat cycle-core
    paths, and the v6 writer.

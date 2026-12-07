@@ -222,6 +222,14 @@ if(KPU_BUILD_TESTS)
             -DMUST_MATCH=--sub.'4294967297x1'
             -P ${_expect}
     )
+    add_test(NAME csp_gen_distributed_refuses_signed_subblock
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:csp-gen>
+            -DARGS=--algo$<SEMICOLON>matmul$<SEMICOLON>--size$<SEMICOLON>64$<SEMICOLON>--tile$<SEMICOLON>16$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json$<SEMICOLON>--distributed$<SEMICOLON>--sub$<SEMICOLON>1x-18446744073709551615
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=--sub.'1x-18446744073709551615'
+            -P ${_expect}
+    )
     add_test(NAME csp_gen_distributed_refuses_act_on_matmul
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:csp-gen>
@@ -245,5 +253,6 @@ if(KPU_BUILD_TESTS)
         csp_gen_distributed_chained csp_gen_distributed_append csp_gen_distributed_gather
         csp_gen_distributed_linear csp_gen_distributed_requant_channels csp_gen_distributed_refuses_act_on_matmul
         csp_gen_distributed_refuses_requant_range csp_gen_distributed_subblocks csp_gen_distributed_refuses_subblock csp_gen_distributed_refuses_huge_subblock
+        csp_gen_distributed_refuses_signed_subblock
         PROPERTIES LABELS "program;csp;distributed;gen")
 endif()
