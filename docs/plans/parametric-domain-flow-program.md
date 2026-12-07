@@ -807,8 +807,18 @@ No view goes dark between PRs:
    - **The test** checks C against an independent reference: a plain whole-matrix gemm, then each stage's scalar
      function.
 
-   **M5-2b:** a node's block in sub-blocks that fit its L2, in row or column order, with A's panel staged; the corpus
-   sizes (64) need it on one node. **M5-2c and on:** the files that mix the old machinery and properties `csp 2`
+   **M5-2b (done): a node's block in sub-blocks.**
+   - **The sub-blocks:** each sub-block's accumulators are live in L2 together, and its chains run k by k. It drains
+     before the next opens.
+   - **Their size:** given (`sub_rows x sub_cols`, dividing the block), or by default the largest that fits the
+     L2. A block that fits is one sub-block, as before, so existing programs are unchanged.
+   - **Their order:** a row of sub-blocks after another, or a column (`order`).
+   - **Staged A:** `stage_a` feeds A's panel of a sub-block row into L2 once, for every sub-block of the row.
+   - **The L3:** when sub-blocks reuse A's and B's tiles, every tile of the node's panels is held in L3 and fed
+     once per sub-block that reads it. The init, the epilogue's vectors and C's pushes north follow the chains'
+     order.
+   - **The CLI:** `kpu-csp-gen --distributed` takes `--sub RxC`, `--orient row|col` and `--stage-a`.
+   - **The mesh machine** runs sub-blocked programs, and its values match L-B's. **M5-2c and on:** the files that mix the old machinery and properties `csp 2`
    must keep, each one's old cases deleted and its properties rewritten on `csp 2` with the native generator.
    **M5-3:** the format change.
 7. **M6, the deletion:** the old IR, parser, walker, placer, L-B, L-T1, CTE's CSP driver, the flat cycle-core

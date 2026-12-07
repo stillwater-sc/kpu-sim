@@ -164,6 +164,16 @@ set_tests_properties(test_csp_gen_distributed_gemm PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
+# The native gemm generator's sub-blocks: a node's block in sub-blocks that fit L2, in order, A staged (M5-2b)
+kpu_add_component_test(test_csp_gen_distributed_subblocks "program"
+    test_csp_gen_distributed_subblocks.cpp
+)
+
+set_tests_properties(test_csp_gen_distributed_subblocks PROPERTIES
+    LABELS "program;csp;distributed;gen;v0.10"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+
 # The native gemm generator's epilogue: bias, requantization, activation, block format (one format, M5-2a)
 kpu_add_component_test(test_csp_gen_distributed_epilogue "program"
     test_csp_gen_distributed_epilogue.cpp
