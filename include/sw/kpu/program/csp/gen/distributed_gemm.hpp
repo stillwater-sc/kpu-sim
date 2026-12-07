@@ -533,7 +533,7 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
                     }
                     for (Dim il = 0; il < sa; ++il)
                         for (Dim jl = 0; jl < sb; ++jl) {
-                            const Dim n = bi * sa * sb + il * sb + jl;   // the chain's place in the order
+                            const Dim n = static_cast<Dim>(bi) * sa * sb + il * sb + jl;   // the chain's place in the order
                             MeshAction x;
                             x.kind = MeshAction::Kind::Call;
                             x.op = "gemm";
