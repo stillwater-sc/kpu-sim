@@ -208,7 +208,7 @@ python3 docs/getting-started/matmul/check_matmul.py runs/matmul/one_tile
   ok    status: matmul on dmm1x1, 287 kpu cycles at L-CA
   ok    inputs: 4 copies of input tiles equal DRAM
   ok    answer: C = A . B over 1x1 tiles of C, K in 1 tiles
-  ok    partials: 1 partial sums in L2, each init + the next k
+  ok    partials: 1 partial sums, one a gemm, each init + the next k
   ok    dataflow: C result north x1
   ok    order: 5 uses, each after its tile arrived, was fed or was written
 every check holds
@@ -219,7 +219,7 @@ every check holds
 | `status` | the run finished, and kpu-run found no differing tile, no replay error and no broken law |
 | `inputs` | every copy of A and B, wherever a step left it, equals its DRAM original: moving a tile never changes it |
 | `answer` | C = init + A · B in Python's exact integers (wrapped to int32, as the MAC wraps) |
-| `partials` | each C tile's partial sums in L2, in order: the first merge starts from the init and never from an earlier tile's result, and each later one adds the next k, none skipped and none repeated |
+| `partials` | each C tile's partial sums, one a gemm, in L-B's record and in order: the first starts from the init and never from an earlier tile's result, and each later one adds the next k, none skipped and none repeated |
 | `dataflow` | every push is one hop, in its operand's direction (the table in section 1) |
 | `order` | in L-CA's record, every tile is used only after it arrived: a push or feed after its tile reached that L3, a gemm after every slot it reads (A, B, an init) was fed, a merge into C after the previous merge into it ended, a drain, push or store of C after the gemm that last wrote it |
 
@@ -341,7 +341,7 @@ csp 2 matmul on dmm2x2 (4 nodes, 27 processes, 124 actions; inputs synthesized)
   L-CA  1023.750 ns, 1024 kpu cycles, 140 transactions, 124 steps, XUE bins of 1000 ps
   ...
   ok    answer: C = A . B over 2x4 tiles of C, K in 3 tiles
-  ok    partials: 24 partial sums in L2, each init + the next k
+  ok    partials: 24 partial sums, one a gemm, each init + the next k
   ok    dataflow: A east x6, B south x12, C result north x12
   ok    order: 102 uses, each after its tile arrived, was fed or was written
 ```
@@ -386,7 +386,40 @@ python3 docs/getting-started/matmul/check_matmul.py runs/matmul/mesh2x2_bias
 The `dataflow` line adds the init: `D south x4`. The first partial sum of each C tile now starts from D,
 and the `partials` check says so.
 
-### Rung 5: a ragged matmul on a 4 × 4 mesh
+### Rung 5: a 4 × 4 mesh, one C tile a node
+
+```bash
+build/tools/csp-gen/kpu-csp-gen --algo matmul --size 64 --tile 16 \
+    --target tests/program/deploy/kpu_dmm_4x4.json -o runs/matmul/mesh4x4.csp
+build/tools/kpu-run/kpu-run --program runs/matmul/mesh4x4.csp \
+    --deploy tests/program/deploy/kpu_dmm_4x4.json --run-dir runs/matmul/mesh4x4
+python3 docs/getting-started/matmul/check_matmul.py runs/matmul/mesh4x4
+```
+
+```
+csp 2 matmul on dmm4x4 (16 nodes, 111 processes, 392 actions; inputs synthesized)
+  L-CA  800.625 ns, 801 kpu cycles, 392 transactions, 392 steps, XUE bins of 1000 ps
+  ...
+  ok    answer: C = A . B over 4x4 tiles of C, K in 4 tiles
+  ok    partials: 64 partial sums, one a gemm, each init + the next k
+  ok    dataflow: A east x48, B south x48, C result north x40
+```
+
+Now each node owns one C tile, and its four gemms into it run back to back on the Streamer. Compare
+their transactions with the 2 × 2 run's:
+- **On the 2 × 2,** each node alternates between its two C tiles, so every gemm's results drain out of
+  the array (`DRAIN`), and the Combiner merges them into C's slot in L2.
+- **On the 4 × 4,** the four gemms form one chain: the partial sum stays in the PEs, which is what
+  output-stationary means, and C drains **once**, after the last gemm. Only that last `call` has a
+  `DRAIN` transaction.
+
+L-B records a partial sum for every gemm either way, which is what the `partials` check reads. L-CA's
+`order` check knows the difference: a merge into C waits for an earlier merge only when one wrote L2.
+
+C's tiles go north one hop a node: row r's tiles take r hops, then leave row 0 for the store, which is
+the 40 north pushes.
+
+### Rung 6: a ragged matmul on a 4 × 4 mesh
 
 ```bash
 build/tools/csp-gen/kpu-csp-gen --algo matmul --m 30 --n 29 --k 7 --tile 8 --init bias-row \

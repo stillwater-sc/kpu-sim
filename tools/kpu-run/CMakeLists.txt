@@ -255,6 +255,7 @@ if(KPU_BUILD_TESTS)
         "edge_tiles|kpu_dmm_1x1_s1|--m,7,--n,9,--k,6,--tile,4"
         "mesh2x2|kpu_dmm_2x2|--m,32,--n,64,--k,48,--tile,16"
         "mesh2x2_bias|kpu_dmm_2x2|--m,32,--n,64,--k,48,--tile,16,--init,bias"
+        "mesh4x4|kpu_dmm_4x4|--size,64,--tile,16"
         "mesh4x4_ragged|kpu_dmm_4x4|--m,30,--n,29,--k,7,--tile,8,--init,bias-row")
     foreach(_r IN LISTS _mm_runs)
         string(REPLACE "|" ";" _f "${_r}")

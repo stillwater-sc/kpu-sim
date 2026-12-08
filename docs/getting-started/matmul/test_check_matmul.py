@@ -15,6 +15,7 @@ fail, and no other (a misrouted tile fails `order` too, where it is used):
   - a gemm streaming before its A tile was fed into L2    -> order
   - a gemm streaming before its B tile was fed into L2    -> order
   - a merge into C starting before the previous one ended -> order
+  - a C tile stored before it reached L3                  -> order
   - --init asserted, and the operands saying otherwise    -> init
 
 Exit 0 when every fault is caught, 1 when one is missed.
@@ -115,10 +116,20 @@ def main(argv):
     def merges_overlap(state):
         m, T, text = state[3], state[4], state[5]
         E, K = T["events"], m["event_kinds"]
-        s = next(i for i, t in enumerate(text) if t.startswith("call ") and " acc " in t)
-        e = next(e for e in range(E["rows"]) if E["action"][e] == s and K[E["kind"][e]] == "DRAIN")
+        s, e = next((s, e) for s, t in enumerate(text) if t.startswith("call ") and " acc " in t
+                    for e in range(E["rows"]) if E["action"][e] == s and K[E["kind"][e]] == "DRAIN")
         E["cycle"][e] = 0                             # the merge starts before the partial sum it adds onto
     expect("a merge into C starting before the previous merge ended", "order", merges_overlap)
+
+    def store_early(state):
+        m, T, text = state[3], state[4], state[5]
+        E, K = T["events"], m["event_kinds"]
+        # A C tile drained in row 0, which leaves its own L3 for the store with no hop north to check.
+        s = next(i for i, t in enumerate(text) if t.startswith("drain C[")
+                 and int(t.split(" to l3[")[1].split("]")[0]) < state[6])
+        e = next(e for e in range(E["rows"]) if E["action"][e] == s and K[E["kind"][e]] == "BLOCK_MOVE")
+        E["end"][e] = 10**12                          # C reaches L3 after it was stored
+    expect("a C tile stored before it reached L3", "order", store_early)
 
     checked, fails = cm.check(run, "accumulate")      # the run is --init none
     ok = any(f.startswith("init:") for f in fails)

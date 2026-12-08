@@ -16,7 +16,8 @@ the cycle-accurate machine (L-CA) left every tile with L-B's values. This checks
             It is read from the operands the program declares; --init asserts it, and fails when
             the operands say otherwise.
   inputs    every copy of an input tile, wherever a step left it, equals that tile in DRAM.
-  partials  each C tile's copies in L2, in L-B's order, are init + A[i,0] . B[0,j], then
+  partials  each C tile's copies in L2 in L-B's record, one a gemm, in L-B's order, are
+            init + A[i,0] . B[0,j], then
             + A[i,1] . B[1,j], and so on: K/T merges, each adding the next k, none skipped and none
             repeated, and the first starting from the init, never from an earlier tile's result.
   dataflow  every push is one hop, in the direction P1's edge-streamed schedule moves its operand: A
@@ -27,7 +28,8 @@ the cycle-accurate machine (L-CA) left every tile with L-B's values. This checks
   order     L-CA's record (dflow): a tile is used only after it arrived. A push or feed out of a
             node's L3 ends after the tile's arrival there; a gemm's stream starts after every
             slot it reads (A, B, an init) was fed; a merge into C starts after the previous merge
-            into it ended; a C tile is drained, pushed and stored only after its last gemm wrote it.
+            into it ended; a C tile is drained, pushed and stored only after its last gemm wrote it,
+            and stored only after it reached the L3 it leaves from.
 
 Exit 0 when every check holds, 1 when one fails, 2 when the run cannot be read.
 """
@@ -164,7 +166,7 @@ def check_values(ops, finals, copies, init, fails, checked):
     form = {"none": "A . B", "bias": "D + A . B", "bias-row": "b + A . B", "accumulate": "C_old + A . B"}[init]
     checked.append(f"answer: C = {form} over {mt}x{nt} tiles of C, K in {kt} tiles"
                    + ("" if not wrong else f" ({wrong} wrong)"))
-    checked.append(f"partials: {merges} partial sums in L2, each init + the next k")
+    checked.append(f"partials: {merges} partial sums, one a gemm, each init + the next k")
 
 
 def la_record(run):
@@ -221,6 +223,7 @@ def check_order(m, T, text, fails, checked):
     arrived = {}        # (tile, node) -> when it arrived in that node's L3 (ps)
     in_l2 = {}          # L2 slot ("l2[n]:s") -> (the tile fed into it, when that feed ended)
     written = {}        # C tile -> when its last gemm's drain into L2 ended
+    stored_from = {}    # C tile -> the node whose L3 it leaves for the DMA engine that stores it
     n_checked = 0
 
     def need(t, s, when, what, after, how):
@@ -241,6 +244,8 @@ def check_order(m, T, text, fails, checked):
         elif t.startswith("push "):
             a = int(re.search(r"from l3\[(\d+)\]", t).group(1))
             to = re.search(r" to l3\[(\d+)\]", t)
+            if not to:
+                stored_from[key] = a                # out of the edge port, to the DMA that stores it
             sp = span(s, "MESH")
             if sp:
                 if key[0] == "C" and key in written:
@@ -269,7 +274,9 @@ def check_order(m, T, text, fails, checked):
             if dr and c:
                 # A merge adds onto the slot's partial sum: it starts after the previous merge into C ended.
                 # (The next gemm may fire before then: the Combiner merges its results as they arrive.)
-                if " acc " in t:
+                # A chain of gemms into one C, back to back on the Streamer, keeps its partial sum in the
+                # PEs (output-stationary) and drains once, at its end: then no earlier merge wrote L2.
+                if " acc " in t and c in written:
                     need(t, s, dr[0], f"{c[0]}[{c[1]},{c[2]}]'s partial sum", written.get(c), "was written")
                 written[c] = dr[1]
         elif t.startswith("drain "):
@@ -284,6 +291,10 @@ def check_order(m, T, text, fails, checked):
             sp = span(s, "DMA")
             if sp:
                 need(t, s, sp[1], f"{key[0]}[{key[1]},{key[2]}]", written.get(key), "was written")
+                # and after it reached the L3 it is stored from (its drain, or its last hop north)
+                a = stored_from.get(key)
+                need(t, s, sp[1], f"{key[0]}[{key[1]},{key[2]}] in l3[{a}]",
+                     arrived.get((key, a)) if a is not None else None, "arrived")
     checked.append(f"order: {n_checked} uses, each after its tile arrived, was fed or was written")
 
 
