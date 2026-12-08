@@ -9,7 +9,8 @@ is for, the ideas behind it, how the stack works, and a guided path through exam
 
 **Coming back to the tools?** [Getting started: eight small programs on a 4 x 4 KPU](getting-started/README.md)
 goes from matrices in DRAM to a distributed matrix multiply, one idea per program. Each program is run
-at L-B and L-CA and opened in the debug views.
+at L-B and L-CA and opened in the debug views. Then [Matmul end to end](getting-started/matmul/README.md)
+takes a generated matmul from the program to the views, and checks what a correct run looks like.
 
 Then read:
 
