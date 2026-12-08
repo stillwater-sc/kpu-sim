@@ -18,6 +18,8 @@ fail, and no other (a misrouted tile fails `order` too, where it is used):
   - a C tile stored before it reached L3                  -> order
   - an L2 slot refilled before its last reader fired       -> order
   - a gemm with no STREAM transaction in L-CA's record    -> order
+  - a C tile's last gemm with no DRAIN                    -> order
+  - a DRAIN before its own gemm fired                     -> order
   - --init asserted, and the operands saying otherwise    -> init
 
 Exit 0 when every fault is caught, 1 when one is missed.
@@ -162,6 +164,24 @@ def main(argv):
             if E["action"][e] == s and K[E["kind"][e]] == "STREAM":
                 E["parent"][e] = 0                    # no longer a top-level transaction of its step
     expect("a gemm with no STREAM transaction", "order", no_stream)
+
+    def no_final_drain(state):
+        m, T, text = state[3], state[4], state[5]
+        E, K = T["events"], m["event_kinds"]
+        s = max(i for i, t in enumerate(text) if t.startswith("call ") and " acc " in t)
+        for e in range(E["rows"]):
+            if E["action"][e] == s and K[E["kind"][e]] == "DRAIN":
+                E["parent"][e] = 0                    # the chain's last gemm never writes C into L2
+    expect("a C tile's last gemm with no DRAIN", "order", no_final_drain)
+
+    def drain_before_fire(state):
+        m, T, text = state[3], state[4], state[5]
+        E, K = T["events"], m["event_kinds"]
+        s = next(i for i, t in enumerate(text) if t.startswith("call ") and " to C[" in t)
+        st = next(e for e in range(E["rows"]) if E["action"][e] == s and K[E["kind"][e]] == "STREAM")
+        dr = next(e for e in range(E["rows"]) if E["action"][e] == s and K[E["kind"][e]] == "DRAIN")
+        E["cycle"][st] = E["end"][dr] + 1000          # the gemm fires after its results were drained
+    expect("a DRAIN before its own gemm fired", "order", drain_before_fire)
 
     checked, fails = cm.check(run, "accumulate")      # the run is --init none
     ok = any(f.startswith("init:") for f in fails)

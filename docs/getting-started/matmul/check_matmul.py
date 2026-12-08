@@ -30,7 +30,8 @@ the cycle-accurate machine (L-CA) left every tile with L-B's values. This checks
             slot it reads (A, B, an init) was fed; a merge into C starts after the previous merge
             into it ended; a C tile is drained, pushed and stored only after its last gemm wrote it,
             and stored only after it reached the L3 it leaves from. A feed that refills an L2
-            slot ends after the last gemm reading the slot's previous tile fired. Every step
+            slot ends after the last gemm reading the slot's previous tile fired. A gemm's DRAIN
+            starts after it fired, and the last gemm into each C has one. Every step
             has its transaction (a push to the DMA engine is carried by the store's).
 
 Exit 0 when every check holds, 1 when one fails, 2 when the run cannot be read.
@@ -230,6 +231,8 @@ def check_order(m, T, text, fails, checked):
                         # return: the Streamer frees an operand slot once its rows are in L1, mid-STREAM)
     written = {}        # C tile -> when its last gemm's drain into L2 ended
     stored_from = {}    # C tile -> the node whose L3 it leaves for the DMA engine that stores it
+    slot_c = {}         # L2 slot -> the C tile accumulating in it
+    last_call = {}      # C tile -> (the last call into it so far, whether it drained into L2)
     n_checked = 0
 
     def need(t, s, when, what, after, how):
@@ -284,6 +287,16 @@ def check_order(m, T, text, fails, checked):
                     what = f"{tile_in[0]}[{tile_in[1]},{tile_in[2]}] in {slot}" if tile_in else f"the tile in {slot}"
                     need(t, s, st[0], what, when, "was fed")
                     last_read[slot] = max(last_read.get(slot, 0), st[0])
+            # The C tile the call writes: named by the call that opens it, then by its slot.
+            opens = re.search(r" to C\[(\d+),(\d+)\] at (l2\[\d+\]:\d+)", t)
+            acc = re.search(r" acc (l2\[\d+\]:\d+)", t)
+            if opens:
+                slot_c[opens.group(3)] = ("C", int(opens.group(1)), int(opens.group(2)))
+            c_of = slot_c.get(opens.group(3) if opens else acc.group(1) if acc else None)
+            if c_of:
+                last_call[c_of] = (s, dr is not None)
+            if dr and st:
+                need(t, s, dr[0], "its own results", st[0], "fired")   # a DRAIN follows its own gemm
             c = next((name(E["tile"][e]) for e in by_step.get(s, []) if K[E["kind"][e]] == "DRAIN"), None)
             if dr and c:
                 # A merge adds onto the slot's partial sum: it starts after the previous merge into C ended.
@@ -298,7 +311,11 @@ def check_order(m, T, text, fails, checked):
             sp = span(s, "BLOCK_MOVE")
             if sp:
                 # A span starts when its process reaches the action, waiting included, so a drain is
-                # checked by when it ended: after the gemm that last wrote its tile.
+                # checked by when it ended: after the gemm that last wrote its tile. That gemm, the last
+                # of C's chain, drains its results into L2 (DRAIN), even when the earlier ones did not.
+                last = last_call.get(key)
+                if last and not last[1]:
+                    fails.append(f"order: step {s} ({t}): C's last gemm, step {last[0]}, has no DRAIN transaction")
                 need(t, s, sp[1], f"{key[0]}[{key[1]},{key[2]}]", written.get(key), "was written")
                 arrived[(key, n)] = sp[1]
         elif t.startswith("store "):
