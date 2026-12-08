@@ -14,7 +14,8 @@ useful if you can see, and check, that it does what the architecture says. That 
 teaches. Section 7 says what is already matched to the RTL and what is not yet.
 
 Every command runs from the repository root, against a configured `build/` directory. Every run in this
-guide is also a CTest (section 9), so the commands and outputs below can't drift from what the tools do.
+guide is also a CTest (section 9), so the commands keep running and keep passing their checks. The
+figures quoted from the outputs (cycles, actions, counts) are this release's, and may move with the model.
 
 ```
  kpu-csp-gen ──► mm.csp ──► kpu-run --run-dir ──► runs/matmul/<run>/ ──► checkers ──► kpu-debug-server ──► browser
@@ -151,7 +152,8 @@ What happened, in order:
    don't compare its 166 cycles with L-CA's 287. L-T1's values on csp 2 are #795.
 
 kpu-run exits 0 when everything matches, 1 when the run fails or a tile differs, and 2 on a usage error.
-A failed run writes its records too, so you can debug it.
+A failed run still writes `run.json`, with the reason, and the records written before it failed. When
+the machine itself throws, that can be `run.json` and `tflow/` alone, with no machine records to view.
 
 ## 3. The run directory
 
@@ -221,7 +223,7 @@ every check holds
 | `answer` | C = init + A · B in Python's exact integers (wrapped to int32, as the MAC wraps) |
 | `partials` | each C tile's partial sums, one a gemm, in L-B's record and in order: the first starts from the init and never from an earlier tile's result, and each later one adds the next k, none skipped and none repeated |
 | `dataflow` | every push is one hop, in its operand's direction (the table in section 1) |
-| `order` | in L-CA's record, every tile is used only after it arrived: a push or feed after its tile reached that L3, a gemm after every slot it reads (A, B, an init) was fed, a merge into C after the previous merge into it ended, a drain, push or store of C after the gemm that last wrote it, a store after C reached the L3 it leaves from, and a refill of an L2 slot after the gemm reading its previous tile fired. A gemm's DRAIN comes after it fired, the last gemm into each C has one, and every step has its transaction |
+| `order` | in L-CA's record, every tile is used only after it arrived, compared by when each transaction **ends** for a push, feed, drain or store (a span starts when its process reaches the action, waiting included, so its start says nothing about the data) and by when a gemm **fires** for what it reads. A move whose data started before its tile arrived, but ended after, passes: the record has no per-row times at this level. In full: a push or feed after its tile reached that L3, a gemm after every slot it reads (A, B, an init) was fed, a merge into C after the previous merge into it ended, a drain, push or store of C after the gemm that last wrote it, a store after C reached the L3 it leaves from, and a refill of an L2 slot after the gemm reading its previous tile fired. A gemm's DRAIN comes after it fired, the last gemm into each C has one, and every step has its transaction |
 
 `--init <mode>` asserts which init the run should have, and fails when the program's operands say
 otherwise.
@@ -241,7 +243,9 @@ python3 tools/debug-server/kpu_debug_server.py --root runs
 ```
 
 On your laptop, run `ssh -N -L 8080:localhost:8080 <server>` and open `http://localhost:8080`. The index
-lists each run with its status and deck, and links each record to the view that opens it.
+lists each run with its status and deck. Each record's name links to its raw files; the bracketed link
+beside it opens it in a view: `[domainflow]`, `[occupancy]`, `[tileflow]` or `[floorplan]`, and the run's
+`[machine view]`.
 
 ### What a correct one-tile run looks like
 
@@ -275,7 +279,8 @@ How to read it:
 
 ### The domain-flow debugger: the program, step by step
 
-Open the run's `dflow` (L-CA) or `lb_dflow` (L-B) link. One step is one action, in L-B's order.
+Open the `[domainflow]` link beside the run's `dflow` (L-CA) or `lb_dflow` (L-B) record. One step is one
+action, in L-B's order.
 - **The program**, with the step's line lit.
 - **The die**, with the blocks that carry out the step lit.
 - **The residency after the step:** every L3 and L2 slot holding a tile, and the reads left before its
@@ -299,10 +304,10 @@ Open the run's `[machine view]`.
 
 ### The occupancy viewer and the tile-flow viewer
 
-- **The occupancy viewer** (`dflow`, the timed record): one lane per process and one per L3 and L2 slot,
+- **The occupancy viewer** (`[occupancy]` beside `dflow`, the timed record): one lane per process and one per L3 and L2 slot,
   each slot lane showing the tiles it held, from the transaction that filled it to the credit that freed
   it. C's slot in L2 is held from the gemm that opens it to the drain.
-- **The tile-flow viewer** (`tflow`, L-T1's record): where every tile was and when, on the floorplan and
+- **The tile-flow viewer** (`[tileflow]` beside `tflow`, L-T1's record): where every tile was and when, on the floorplan and
   as station swimlanes. L-T1 is uncalibrated, so read it for the order of moves, not their times.
 
 `docs/02-simulation/debugging-a-machine-run.md` covers the views in depth.

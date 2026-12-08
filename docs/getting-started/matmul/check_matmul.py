@@ -269,7 +269,7 @@ def check_order(m, T, text, fails, checked):
                 need(t, s, sp[1], f"{key[0]}[{key[1]},{key[2]}] in l3[{n}]", arrived.get((key, n)), "arrived")
                 slot = re.search(r"to (l2\[\d+\]:\d+)", t).group(1)
                 if slot in last_read:                   # a refill: after the previous tile's last read
-                    old = in_l2[slot][0]
+                    old = in_l2.get(slot, (("?", 0, 0),))[0]
                     need(t, s, sp[1], f"{slot}, holding {old[0]}[{old[1]},{old[2]}],", last_read.pop(slot),
                          "was read by its last gemm")
                 in_l2[slot] = (key, sp[1])
@@ -286,7 +286,8 @@ def check_order(m, T, text, fails, checked):
                     tile_in, when = in_l2.get(slot, (None, None))
                     what = f"{tile_in[0]}[{tile_in[1]},{tile_in[2]}] in {slot}" if tile_in else f"the tile in {slot}"
                     need(t, s, st[0], what, when, "was fed")
-                    last_read[slot] = max(last_read.get(slot, 0), st[0])
+                    if tile_in:                         # a reader of a residency the record established
+                        last_read[slot] = max(last_read.get(slot, 0), st[0])
             # The C tile the call writes: named by the call that opens it, then by its slot.
             opens = re.search(r" to C\[(\d+),(\d+)\] at (l2\[\d+\]:\d+)", t)
             acc = re.search(r" acc (l2\[\d+\]:\d+)", t)

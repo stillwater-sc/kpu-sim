@@ -19,6 +19,7 @@ fail, and no other (a misrouted tile fails `order` too, where it is used):
   - an L2 slot refilled before its last reader fired       -> order
   - a gemm with no STREAM transaction in L-CA's record    -> order
   - a C tile's last gemm with no DRAIN                    -> order
+  - a feed with no transaction, into a slot refilled later -> order
   - a DRAIN before its own gemm fired                     -> order
   - --init asserted, and the operands saying otherwise    -> init
 
@@ -33,13 +34,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_matmul as cm  # noqa: E402
 
 
-def run_checks(state):
+def run_checks(state, messages=False):
     ops, finals, copies, m, T, text, cols, init = state
     fails, checked = [], []
     cm.check_values(ops, finals, copies, init, fails, checked)
     cm.check_dataflow(text, cols, init, fails, checked)
     cm.check_order(m, T, text, fails, checked)
-    return {f.split(":")[0] for f in fails}
+    kinds = {f.split(":")[0] for f in fails}
+    return (kinds, fails) if messages else kinds
 
 
 def main(argv):
@@ -58,11 +60,11 @@ def main(argv):
     if got:
         return 1
 
-    def expect(what, check, mutate, also=()):
+    def expect(what, check, mutate, also=(), says=None):
         state = list(copy.deepcopy(clean))
         mutate(state)
-        failed = run_checks(tuple(state))
-        ok = check in failed and failed <= {check, *also}
+        failed, messages = run_checks(tuple(state), messages=True)
+        ok = check in failed and failed <= {check, *also} and (says is None or any(says in f for f in messages))
         print(f"  {'caught' if ok else 'MISSED'}  {what}: {', '.join(sorted(failed)) or 'nothing failed'}")
         if not ok:
             missed.append(what)
@@ -120,10 +122,20 @@ def main(argv):
     def merges_overlap(state):
         m, T, text = state[3], state[4], state[5]
         E, K = T["events"], m["event_kinds"]
-        s, e = next((s, e) for s, t in enumerate(text) if t.startswith("call ") and " acc " in t
-                    for e in range(E["rows"]) if E["action"][e] == s and K[E["kind"][e]] == "DRAIN")
-        E["cycle"][e] = 0                             # the merge starts before the partial sum it adds onto
-    expect("a merge into C starting before the previous merge ended", "order", merges_overlap)
+        top = lambda s: next((e for e in range(E["rows"]) if E["action"][e] == s and K[E["kind"][e]] == "DRAIN"
+                              and E["parent"][e] == cm.NONE64), None)
+        # An accumulating gemm whose DRAIN, and the previous DRAIN into the same C slot, both exist. The
+        # previous one is made to end after this one starts: the merges overlap, while each still drains
+        # after its own gemm fired.
+        for s, t in enumerate(text):
+            if t.startswith("call ") and " acc " in t and top(s) is not None:
+                slot = t.split(" acc ")[1].rstrip(";").strip()
+                prev = max(i for i in range(s) if text[i].startswith("call ") and slot in text[i].split(")")[1]
+                           and top(i) is not None)
+                E["end"][top(prev)] = E["cycle"][top(s)] + 1000
+                return
+    expect("a merge into C starting before the previous merge ended", "order", merges_overlap,
+           says="partial sum")
 
     def store_early(state):
         m, T, text = state[3], state[4], state[5]
@@ -164,6 +176,19 @@ def main(argv):
             if E["action"][e] == s and K[E["kind"][e]] == "STREAM":
                 E["parent"][e] = 0                    # no longer a top-level transaction of its step
     expect("a gemm with no STREAM transaction", "order", no_stream)
+
+    def no_feed(state):
+        m, T, text = state[3], state[4], state[5]
+        E, K = T["events"], m["event_kinds"]
+        # The first feed into an L2 slot that is refilled later: its slot's residency is never established.
+        slots = [t.split(" to ")[1].split(" ")[0] for t in text if t.startswith("feed ")]
+        s = next(i for i, t in enumerate(text) if t.startswith("feed ")
+                 and slots.count(t.split(" to ")[1].split(" ")[0]) > 1)
+        for e in range(E["rows"]):
+            if E["action"][e] == s and K[E["kind"][e]] == "BLOCK_MOVE":
+                E["parent"][e] = 0
+    expect("a feed with no BLOCK_MOVE transaction, into a slot refilled later", "order", no_feed,
+           says="has no BLOCK_MOVE")
 
     def no_final_drain(state):
         m, T, text = state[3], state[4], state[5]
