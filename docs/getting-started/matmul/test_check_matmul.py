@@ -13,6 +13,9 @@ fail, and no other (a misrouted tile fails `order` too, where it is used):
     tile's result (stale accumulation)                    -> partials
   - an A tile pushed south                                -> dataflow
   - a gemm streaming before its A tile was fed into L2    -> order
+  - a gemm streaming before its B tile was fed into L2    -> order
+  - a merge into C starting before the previous one ended -> order
+  - --init asserted, and the operands saying otherwise    -> init
 
 Exit 0 when every fault is caught, 1 when one is missed.
 """
@@ -100,6 +103,28 @@ def main(argv):
         e = next(e for e in range(E["rows"]) if K[E["kind"][e]] == "STREAM" and E["parent"][e] == cm.NONE64)
         E["cycle"][e] = 0                             # the gemm fires before its A tile is in L2
     expect("a gemm streaming before its A tile was fed", "order", stream_early)
+
+    def b_late(state):
+        m, T, text = state[3], state[4], state[5]
+        E, K, St = T["events"], m["event_kinds"], T["steps"]
+        s = next(i for i, t in enumerate(text) if t.startswith("feed B["))
+        e = next(e for e in range(E["rows"]) if E["action"][e] == s and K[E["kind"][e]] == "BLOCK_MOVE")
+        E["end"][e] = 10**12                          # B lands in L2 long after every gemm fired
+    expect("a gemm streaming before its B tile was fed", "order", b_late)
+
+    def merges_overlap(state):
+        m, T, text = state[3], state[4], state[5]
+        E, K = T["events"], m["event_kinds"]
+        s = next(i for i, t in enumerate(text) if t.startswith("call ") and " acc " in t)
+        e = next(e for e in range(E["rows"]) if E["action"][e] == s and K[E["kind"][e]] == "DRAIN")
+        E["cycle"][e] = 0                             # the merge starts before the partial sum it adds onto
+    expect("a merge into C starting before the previous merge ended", "order", merges_overlap)
+
+    checked, fails = cm.check(run, "accumulate")      # the run is --init none
+    ok = any(f.startswith("init:") for f in fails)
+    print(f"  {'caught' if ok else 'MISSED'}  --init accumulate asserted on an --init none run")
+    if not ok:
+        missed.append("a mismatched --init")
 
     print("every fault was caught" if not missed else f"{len(missed)} fault(s) missed")
     return 1 if missed else 0

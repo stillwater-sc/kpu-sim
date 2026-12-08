@@ -221,12 +221,15 @@ every check holds
 | `answer` | C = init + A · B in Python's exact integers (wrapped to int32, as the MAC wraps) |
 | `partials` | each C tile's partial sums in L2, in order: the first merge starts from the init and never from an earlier tile's result, and each later one adds the next k, none skipped and none repeated |
 | `dataflow` | every push is one hop, in its operand's direction (the table in section 1) |
-| `order` | in L-CA's record, every tile is used only after it arrived: a push or feed after its tile reached that L3, a gemm after its A tile was fed into L2, a drain, push or store of C after the gemm that last wrote it |
+| `order` | in L-CA's record, every tile is used only after it arrived: a push or feed after its tile reached that L3, a gemm after every slot it reads (A, B, an init) was fed, a merge into C after the previous merge into it ended, a drain, push or store of C after the gemm that last wrote it |
+
+`--init <mode>` asserts which init the run should have, and fails when the program's operands say
+otherwise.
 
 The checker is itself tested: `test_check_matmul.py` breaks a clean run one way at a time (a C tile off
 by one, an input changed in L2, two partial sums swapped, a first merge starting from another tile's
-result, an A tile pushed south, a gemm fired before its operand arrived) and expects the check that names
-the fault to fail.
+result, an A tile pushed south, a gemm fired before its A or its B was fed, a merge overlapping the one
+before it, a wrong `--init`) and expects the check that names the fault to fail.
 
 ## 5. Look at it
 
@@ -256,6 +259,9 @@ are KPU cycles too):
 | `DMA` | `mc[0]/dma[0]` | 1.2 | 287.5 | store C[0,0] |
 
 How to read it:
+- **A transaction ends at the clock edge after its last cycle.** The store's last memory-controller cycle
+  (1.6 GHz) starts at 286.875 ns, so it ends at 287.5 ns. kpu-run reports the last edge the simulation
+  took, 286.875 ns.
 - **A span starts when its process reaches the action**, waiting included. Every BlockMover's first
   action is reached at 0, so its span shows the wait for its tile and its credit, then the move.
   Read the ends, and the order they come in.

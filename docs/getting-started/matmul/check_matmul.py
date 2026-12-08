@@ -13,7 +13,8 @@ the cycle-accurate machine (L-CA) left every tile with L-B's values. This checks
   answer    C = init + A . B, in exact integer arithmetic (Python's ints, so no width can overflow),
             from the values L-B recorded (lb.dflow) for A, B and the init. The init is what --init
             made: none (0), bias (D), bias-row (b, down the rows) or accumulate (C's old value).
-            It is read from the operands the program declares; --init asserts it instead.
+            It is read from the operands the program declares; --init asserts it, and fails when
+            the operands say otherwise.
   inputs    every copy of an input tile, wherever a step left it, equals that tile in DRAM.
   partials  each C tile's copies in L2, in L-B's order, are init + A[i,0] . B[0,j], then
             + A[i,1] . B[1,j], and so on: K/T merges, each adding the next k, none skipped and none
@@ -24,9 +25,9 @@ the cycle-accurate machine (L-CA) left every tile with L-B's values. This checks
             a result C moves north and leaves from row 0. ("B south" is B's direction of travel,
             not the edge it enters at: in the PE array too, B enters at the north edge.)
   order     L-CA's record (dflow): a tile is used only after it arrived. A push or feed out of a
-            node's L3 ends after the tile's arrival there; a gemm's stream starts after its A
-            tile's feed into L2 ended; a C tile is drained, pushed and stored only after its last
-            gemm wrote it.
+            node's L3 ends after the tile's arrival there; a gemm's stream starts after every
+            slot it reads (A, B, an init) was fed; a merge into C starts after the previous merge
+            into it ended; a C tile is drained, pushed and stored only after its last gemm wrote it.
 
 Exit 0 when every check holds, 1 when one fails, 2 when the run cannot be read.
 """
@@ -218,7 +219,7 @@ def check_order(m, T, text, fails, checked):
         return (min(E["cycle"][e] for e in es), max(E["end"][e] for e in es)) if es else None
 
     arrived = {}        # (tile, node) -> when it arrived in that node's L3 (ps)
-    fed = {}            # (tile, node) -> when its last feed into that node's L2 ended
+    in_l2 = {}          # L2 slot ("l2[n]:s") -> (the tile fed into it, when that feed ended)
     written = {}        # C tile -> when its last gemm's drain into L2 ended
     n_checked = 0
 
@@ -252,15 +253,24 @@ def check_order(m, T, text, fails, checked):
             sp = span(s, "BLOCK_MOVE")
             if sp:
                 need(t, s, sp[1], f"{key[0]}[{key[1]},{key[2]}] in l3[{n}]", arrived.get((key, n)), "arrived")
-                fed[(key, n)] = sp[1]
+                slot = re.search(r"to (l2\[\d+\]:\d+)", t).group(1)
+                in_l2[slot] = (key, sp[1])
         elif t.startswith("call "):
             st, dr = span(s, "STREAM"), span(s, "DRAIN")
-            n = int(re.search(r"l2\[(\d+)\]", t).group(1))
-            a_tile = next((name(E["tile"][e]) for e in by_step.get(s, []) if K[E["kind"][e]] == "STREAM"), None)
-            if st and a_tile:
-                need(t, s, st[0], f"{a_tile[0]}[{a_tile[1]},{a_tile[2]}] in l2[{n}]", fed.get((a_tile, n)), "was fed")
+            # Every slot the gemm reads (A, B, and an init) holds its tile, fed into L2, before the gemm
+            # fires: the Streamer waits for each operand's tile-ready token.
+            g = re.match(r"call gemm\((l2\[\d+\]:\d+), (l2\[\d+\]:\d+)\)(?: init (l2\[\d+\]:\d+))?", t)
+            if st and g:
+                for slot in filter(None, g.groups()):
+                    tile_in, when = in_l2.get(slot, (None, None))
+                    what = f"{tile_in[0]}[{tile_in[1]},{tile_in[2]}] in {slot}" if tile_in else f"the tile in {slot}"
+                    need(t, s, st[0], what, when, "was fed")
             c = next((name(E["tile"][e]) for e in by_step.get(s, []) if K[E["kind"][e]] == "DRAIN"), None)
             if dr and c:
+                # A merge adds onto the slot's partial sum: it starts after the previous merge into C ended.
+                # (The next gemm may fire before then: the Combiner merges its results as they arrive.)
+                if " acc " in t:
+                    need(t, s, dr[0], f"{c[0]}[{c[1]},{c[2]}]'s partial sum", written.get(c), "was written")
                 written[c] = dr[1]
         elif t.startswith("drain "):
             n = int(re.search(r"to l3\[(\d+)\]", t).group(1))
@@ -293,10 +303,11 @@ def check(run, init=None):
     ops, finals, copies = lb_values(run)
     found = detect_init(ops)
     if init and init != found:
-        checked.append(f"--init {init} asserted; the program's operands say {found}")
-    check_values(ops, finals, copies, init or found, fails, checked)
+        fails.append(f"init: --init {init} asserted, but the program's operands say {found}")
+        checked.append("init: the asserted --init")
+    check_values(ops, finals, copies, found, fails, checked)
     m, T, text, cols = la_record(run)
-    check_dataflow(text, cols, init or found, fails, checked)
+    check_dataflow(text, cols, found, fails, checked)
     check_order(m, T, text, fails, checked)
     return checked, fails
 
