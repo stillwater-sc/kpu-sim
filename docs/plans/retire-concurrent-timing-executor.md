@@ -6,6 +6,9 @@
 (2026-11-27: the NoC is a push-only, one-hop XY mesh of L3+CT nodes with a separate credit network; §7
 decision 1 is answered, and track A's path runs on that mesh)
 **Milestone:** v0.10.0 (tracks A, B and R0–R2); v0.11.0 (R3–R6), subject to review
+**Progress (2026-12-08):** R0 done (ADR 0006, #622). R2 is done by the one-format migration (#761, #763): L-CA is
+`DmmMachine` for every csp 2 program, and CTE's CSP driver is deleted (#800, #821–#823). R1 (#623), R3–R6
+(#625–#628) are open.
 
 ## 1. Problem Statement
 

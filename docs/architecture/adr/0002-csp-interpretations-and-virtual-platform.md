@@ -5,6 +5,7 @@
 | **Status** | **Accepted** (2026-09-22) |
 | **Date** | proposed and accepted 2026-09-22 |
 | **Supersedes** | the tier/engine naming in ADR 0001 D2 (not its choice of portable program) |
+| **Amended by** | **ADR 0006** (2026-12-08): L-CA is the cycle core (`DmmMachine`, `include/sw/kpu/cycle/`), not `ConcurrentTimingExecutor` (the `CycleAccurateInterpreter` row below), which is frozen until it is deleted |
 | **Context docs** | `docs/plans/kpu-program-model.md` (D6), `docs/architecture/adr/0001-program-contract-and-transactional-engine.md` |
 
 ---
