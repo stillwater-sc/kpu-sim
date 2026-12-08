@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-08
+
+v0.10.0 closes its milestone: a matmul end to end in one program format, at L-B and L-CA, so that
+L-CA can be tested as the reference for the RTL. csp 2 is the only format (epic #763). An int8
+matmul (int8 inputs, int32 results, the kpugen RTL's MAC) runs at L-B, L-T1 and L-CA on 1x1, 2x2 and
+4x4 meshes, with and without bias, every L3, L2 and DRAM tile checked against L-B (#761). The RTL's
+matmul cases pass at L-B and L-CA (#384). ADR 0006 makes the cycle core L-CA and freezes the
+ConcurrentTimingExecutor (#622). The conv2d, weight-stationary, address and second-instruction
+cases move to v0.11.0 (#400, #395, #825, #397), with fp32 at L-CA (#794) and L-T1's values (#795).
+
+### Added
+
+- **`kpu-csp-gen --m/--n/--k`: a matmul or linear of any M, N and K** (#827). Each defaults to
+  `--size`, which may be omitted when all three are given. Each must be a positive integer, and other
+  algorithms refuse them by name. On a mesh larger than 1x1, a shape whose C tiles do not divide over
+  the nodes is refused, as before.
+- **#384's matmul cases at L-B and L-CA** (`tests/cycle/test_cycle_run_distributed.cpp`):
+  - **Edge tiles in every dimension** (#827): (7, 9, 6), (9, 2, 13), (1, 11, 1) and (9, 7, 10) at
+    tiles 2 and 4 on the 1x1 node, and ragged 30x29x7 and 25x31x13 gemms over a 4x4 mesh.
+  - **Extreme values** (#828): K = 2048 of -128 × -128 and 127 × -127, so C reaches 2^25 and
+    -33,032,065, with partial sums past 2^24 that are odd. An fp32 MAC fails it.
+  - **No stale accumulation** (#828): 16 C tiles open one after another in one L2 slot, over a C
+    whose DRAM is filled with garbage before the run. A store that adds onto DRAM's old bytes fails it.
+  - **COMPUTE overwrites, COMPUTE_ACCUMULATE adds** (#828): `--init none` over garbage C, and
+    `--init accumulate` over a known C0, both checked exactly against C0 + A·B in int64.
+
+### Documentation
+
+- **ADR 0006: the cycle core is L-CA** (#829, #622). `include/sw/kpu/cycle/` (`DmmMachine`) is L-CA.
+  `include/sw/kpu/timing/` (the ConcurrentTimingExecutor) is frozen: fixes only, no new users, deleted
+  in R6 (#628). L-CA refuses what it does not model, by name, and never falls back to it. ADRs 0001
+  and 0002 are amended; CLAUDE.md, ONBOARDING, the roadmap and the CTE retirement plan point at it.
+
 ### Changed
 
 - **One program format: `csp 2`** (#803-#823; the one-format migration's M4-M6, decisions of 2026-12-06).
