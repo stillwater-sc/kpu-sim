@@ -164,25 +164,25 @@ distinction leads to incorrect implementations.
 
 **USE THESE (correct dataflow semantics):**
 ```
-include/sw/kpu/timing/                    # cycle-accurate: the live credit model
-├── concurrent_timing_executor.hpp        # credits, tag CAM, queues, tick order
-├── credit_pool.hpp                       # credit accounting (+ partitioned mode)
-├── tag_cam.hpp                           # out-of-order tile-arrival matching
-└── {dma,block_mover,streamer,memory_controller}_process.hpp   # push-with-credit
-
 include/sw/kpu/program/csp/               # a csp 2 program, the one program format
 ├── distributed_behavioral.hpp            # L-B: every action executed, values computed
 └── distributed_transactional.hpp         # L-T1: one tile move per action, under its slots' credits
 
-include/sw/kpu/cycle/                     # L-CA: the mesh machine
+include/sw/kpu/cycle/                     # L-CA, the cycle core (ADR 0006): the mesh machine
 ├── system/run_distributed.hpp            # a csp 2 program run cycle by cycle, checked against L-B
-└── mesh/                                 # the nodes, their L3 and L2 slot credits, the NoC
+├── mesh/                                 # the nodes, their L3 and L2 slot credits, the NoC
+├── memory/ compute/ noc/ periphery/      # each component on its clock domain, links carrying beats
+└── component.hpp link.hpp simulator.hpp  # the core the components are built on
 ```
 
 **AVOID THESE:**
 ```
 include/sw/kpu/behavioral/
 ├── l3_cache_model.hpp            # WRONG: cache semantics
+
+include/sw/kpu/timing/            # FROZEN, retiring (ADR 0006; deleted in R6, #628)
+├── concurrent_timing_executor.hpp #   no longer L-CA: pools and queues, not the machine's
+└── ...                           #   components; links without beats. Fixes only, no new users
 
 include/sw/kpu/models/dataflow/   # FROZEN, retiring (#266)
 ├── flow_graph_executor.hpp       # base execute_operation() is an empty default
@@ -195,8 +195,10 @@ The `models/dataflow/` path used to be listed as the reference to follow. It is 
 executors move **tile identity and credit state, never values**: the base
 `execute_operation()` is an empty default, and where the three subclasses do override it
 they update coordinates and accumulator bookkeeping. So the files model the credit *shapes*
-faithfully while computing nothing — which makes them a misleading template. Read
-`include/sw/kpu/timing/` for the credit model that carries real payloads.
+faithfully while computing nothing — which makes them a misleading template. `timing/`
+(ConcurrentTimingExecutor) carries payloads but not the machine's resources (ADR 0006). Read
+`include/sw/kpu/cycle/` for the credit model to follow: the mesh's slot credits, and components
+that move real values on their own clocks.
 
 ### Before Writing KPU Code, Ask:
 

@@ -351,6 +351,7 @@ component's interface, not as a model of how programs run.
 | CSP as a language; placement as behavior | [ADR 0004](architecture/adr/0004-csp-program-is-a-language.md) |
 | The language reference | [`plans/csp-language.md`](plans/csp-language.md) |
 | Why the viewers live here | [ADR 0005](architecture/adr/0005-viewers-and-debug-tools-live-in-the-architecture-simulator.md) |
+| Why L-CA is the cycle core, and `timing/` is frozen | [ADR 0006](architecture/adr/0006-cycle-core-is-l-ca.md) |
 | The record shared with the RTL | [`plans/shared-tile-flow-record.md`](plans/shared-tile-flow-record.md) |
 | The levels, and what each answers | [`02-simulation/fidelity-framework.md`](02-simulation/fidelity-framework.md) |
 | The Combiner | [`01-architecture/combiner.md`](01-architecture/combiner.md) |

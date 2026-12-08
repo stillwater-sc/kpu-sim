@@ -72,7 +72,7 @@ Re-scoped on 2026-12-03 (the user's goal: an end-to-end working kpu-sim for matm
   - #761 L-CA on `DmmMachine` for every mesh; the flat L-CA paths retire (supersedes #624, #458, #495, #528, #433)
   - #762 migrate everything; delete the old IR, parsers, L-B and v6 writer
 - #384 the matmul cases (its conv2d and WS cases move with #400 and #395)
-- #622 ADR 0006: the cycle core is L-CA
+- #622 ADR 0006: the cycle core is L-CA (`docs/architecture/adr/0006-cycle-core-is-l-ca.md`, accepted 2026-12-08)
 
 Moved out: dataflow (#395), conv2d (#400) and the RTL tile-test mirrors (#382, #383, #385, #388, #389, #397,
 #406, #408, #427; #415, #417) to v0.11.0; the NoC rework (#618) and LU at L-CA, steps 6–7 (#764) to v0.12.0;
