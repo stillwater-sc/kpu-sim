@@ -10,6 +10,9 @@ The single-L3 subsystem runs (`--memory-subsystem`, `--compute-subsystem`, `--sy
 machine's path (the one-format migration, M3d-2b). A machine run's directory holds each DMA engine's `.mflow`
 record, whose views the companion guide, `debugging-a-cycle-core-run.md`, describes.
 
+**A worked example from start to finish:** `docs/getting-started/matmul/README.md` takes one int8 matmul
+from `kpu-csp-gen` through `kpu-run`, its checks and these views, and says what a correct run looks like.
+
 **The plans behind this:** `docs/plans/debug-server-hierarchy-views.md` (the Machine view) and
 `docs/plans/domain-flow-level2-and-machine-runs.md` (machine runs from kpu-run, and the domain-flow
 debugger on mesh programs).
@@ -44,11 +47,18 @@ mkdir -p runs
 ```
 
 ```
-dcsp gather on dmm2x2 (4 nodes, 10 processes, 14 actions)
+csp 2 gather on dmm2x2 (4 nodes, 10 processes, 14 actions; inputs synthesized)
   L-CA  346.250 ns, 347 kpu cycles, 14 transactions, 14 steps, XUE bins of 1000 ps
   every tile the machine left in L3, L2 and DRAM matches L-B's
+  L-B's L0 trace is not made: l0 trace of gather: action 0 (G[0,0]): a gather or a scatter has no L0 op
+  the operational laws hold on all 744 components and links
+  DMA engine 0's memory-flow record (mem.mflow) is not written: MflowRecorder: action 0 gathers or scatters; the .mflow record has no form for a gather's or scatter's bursts yet
+  L-T1  not timed: L-T1: call add has no cost yet (a vector or a reduction call)
   run directory: runs/p4 (open it with tools/debug-server)
 ```
+
+A gather is a hard first example: three of its lines say what is not modelled yet, each with the reason.
+A matmul's run has none of them (`docs/getting-started/matmul/README.md`, section 2).
 
 **What happens:**
 1. L-B, the behavioral model, runs the program first. It is the oracle for values, and its order of the
@@ -56,7 +66,10 @@ dcsp gather on dmm2x2 (4 nodes, 10 processes, 14 actions)
 2. The program then runs on the deployment's `DmmMachine`, cycle by cycle: DRAM, the DMA engines, the
    periphery ring, the mesh, each node's L3, BlockMovers, L2, Streamer, PE array and Combiner.
 3. Every tile the machine leaves in L3, in L2 and in DRAM is checked against L-B's.
-4. `kpu-run` exits 0 when all of them match, 1 when the run fails or a tile differs, and 2 on a usage
+4. L-B's L0 trace is replayed against L-B, the machine's counters are checked against the operational laws
+   (flow balance, U = XS, N = XR), and L-T1 times the program's tile moves (uncalibrated). Each line says
+   when its step does not apply to the program, and why.
+5. `kpu-run` exits 0 when all of them match, 1 when the run fails or a tile differs, and 2 on a usage
    error. A failed run is recorded too, so you can debug it.
 
 **The XUE bin:** `--bin-ps <ps>` sets it (default 1000, 1 ns). It is the Machine view's finest time step,
@@ -89,6 +102,9 @@ and `xue/` grows as the run's length over it, so give a long run a larger bin.
 | `xue/` | the XUE series: each component's and link's counts (cycles, arrivals, completions, busy, idle, stalls by cause, occupancy) per bin (`--bin-ps`, 1 ns by default; `run.json` states it), level 0 of an LOD pyramid that the readers build, and each component's state runs | the Machine view |
 | `dflow/` | the `.dflow` version 7 record: the program's text, its actions in L-B's order (the steps), and the machine's transactions (DMA, MESH, BLOCK_MOVE, STREAM, VECTOR, COMBINE, DRAIN), each joined to its step, on its block's lane, in picoseconds | the Machine view, the domain-flow debugger, `dflow_check.py` |
 | `lb.dflow/` | L-B's own record of the run: the same steps, and every tile's values, where each step left it and finally in DRAM | the domain-flow debugger, `dflow_check.py` |
+| `counters.json` | every component's and link's counters over the run, the operational laws' input | kpu-run |
+| `mem.mflow`, `mem.dma<e>.mflow` | each DMA engine's DRAM commands and bursts, when its recorder can record them | the memory-side debugger and the DRAM views (`debugging-a-cycle-core-run.md`), `mflow_check.py` |
+| `tflow/` | L-T1's tile-flow record (version 7), when L-T1 can time the program | the tile-flow viewer, `tflow_check.py` |
 
 ## 2. Check
 
@@ -247,6 +263,7 @@ the first rung where the records diverge.
 
 ## 7. Not yet
 
-- **L-T1 for mesh programs.** The two-run compare is the calibration view. L-T1 joins it when it runs
-  programs bound to a mesh; that work is frozen for now.
+- **L-T1 in the two-run compare.** L-T1 times csp 2 programs and writes `tflow/`, which the tile-flow viewer
+  opens, but it is uncalibrated and computes no values yet (#795). The Machine view's compare joins two L-CA
+  runs; an L-CA against L-T1 compare waits for L-T1's calibration.
 - **Cause edges.** The `.dflow` record carries no credit or token causes yet, so the flow lens draws none.

@@ -168,6 +168,8 @@ Two terms you will meet constantly:
 For programs bound to a mesh (`.dcsp`) on a 4 x 4 DMM, see
 [Getting started: eight small programs](getting-started/README.md). It goes from one tile in DRAM to a
 distributed matrix multiply, with both execution levels' records opened in the debug views.
+[Matmul end to end](getting-started/matmul/README.md) then takes one generated int8 matmul from
+`kpu-csp-gen` through `kpu-run`, its checks and the views, and says what a correct run looks like.
 
 Every command below runs from the repository root. The paths assume the `release` preset's
 build directory, `build/`.

@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""check_matmul.py's self-test: each check catches the fault it names.
+
+    python3 test_check_matmul.py <run directory>     # a clean run of a generated matmul, --init none
+
+A checker that passes every clean run proves nothing until it is seen to fail. This loads a clean
+run, confirms every check holds, then breaks one thing at a time in memory and expects that check to
+fail, and no other (a misrouted tile fails `order` too, where it is used):
+  - a C tile's final value off by one                     -> answer
+  - an input tile changed in L2                           -> inputs
+  - two of a C tile's partial sums swapped (k out of order) -> partials
+  - a C tile's first partial sum starting from another
+    tile's result (stale accumulation)                    -> partials
+  - an A tile pushed south                                -> dataflow
+  - a gemm streaming before its A tile was fed into L2    -> order
+
+Exit 0 when every fault is caught, 1 when one is missed.
+"""
+
+import copy
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_matmul as cm  # noqa: E402
+
+
+def run_checks(state):
+    ops, finals, copies, m, T, text, cols, init = state
+    fails, checked = [], []
+    cm.check_values(ops, finals, copies, init, fails, checked)
+    cm.check_dataflow(text, cols, init, fails, checked)
+    cm.check_order(m, T, text, fails, checked)
+    return {f.split(":")[0] for f in fails}
+
+
+def main(argv):
+    if len(argv) != 2:
+        print(__doc__.strip().splitlines()[2].strip(), file=sys.stderr)
+        return 2
+    run = argv[1]
+    ops, finals, copies = cm.lb_values(run)
+    m, T, text, cols = cm.la_record(run)
+    init = cm.detect_init(ops)
+    clean = (ops, finals, copies, m, T, text, cols, init)
+    missed = []
+
+    got = run_checks(clean)
+    print(f"  clean run: {'every check holds' if not got else 'FAILS ' + ', '.join(sorted(got))}")
+    if got:
+        return 1
+
+    def expect(what, check, mutate, also=()):
+        state = list(copy.deepcopy(clean))
+        mutate(state)
+        failed = run_checks(tuple(state))
+        ok = check in failed and failed <= {check, *also}
+        print(f"  {'caught' if ok else 'MISSED'}  {what}: {', '.join(sorted(failed)) or 'nothing failed'}")
+        if not ok:
+            missed.append(what)
+
+    def c_final(state):
+        state[1][("C", 0, 0)][0][0] += 1
+    expect("C[0,0]'s final value off by one", "answer", c_final)
+
+    def input_in_l2(state):
+        a = next(k for k, v in state[2].items() if k[0] == "A" and any(layer == "l2" for _, layer, _ in v))
+        step, layer, mat = next(c for c in state[2][a] if c[1] == "l2")
+        mat[0][0] += 1
+    expect("an A tile changed in L2", "inputs", input_in_l2)
+
+    def l2_partials(state, key):
+        return [c for c in state[2][key] if c[1] == "l2"]
+
+    def swap_partials(state):
+        key = next(k for k in state[2] if k[0] == "C" and len(l2_partials(state, k)) >= 2)
+        p = l2_partials(state, key)
+        p[0][2][:], p[1][2][:] = copy.deepcopy(p[1][2]), copy.deepcopy(p[0][2])
+    expect("two partial sums of a C tile swapped", "partials", swap_partials)
+
+    def stale(state):
+        keys = [k for k in state[2] if k[0] == "C" and l2_partials(state, k)]
+        a, b = keys[0], keys[1]
+        first, other = l2_partials(state, a)[0], l2_partials(state, b)[-1]
+        first[2][:] = cm.add(first[2], other[2])     # the first merge adds onto another tile's result
+    expect("a C tile's first merge starting from another tile's result", "partials", stale)
+
+    def a_south(state):
+        text = state[5]
+        i = next(i for i, t in enumerate(text) if t.startswith("push A["))
+        a = int(text[i].split("from l3[")[1].split("]")[0])
+        head, tail = text[i].split(" to l3[")
+        text[i] = f"{head} to l3[{a + state[6]}]" + tail[tail.index("]"):]
+    # It also arrives in the wrong node, so the gemm that reads it there finds it never arrived.
+    expect("an A tile pushed south", "dataflow", a_south, also=("order",))
+
+    def stream_early(state):
+        m, T, text = state[3], state[4], state[5]
+        E, K = T["events"], m["event_kinds"]
+        e = next(e for e in range(E["rows"]) if K[E["kind"][e]] == "STREAM" and E["parent"][e] == cm.NONE64)
+        E["cycle"][e] = 0                             # the gemm fires before its A tile is in L2
+    expect("a gemm streaming before its A tile was fed", "order", stream_early)
+
+    print("every fault was caught" if not missed else f"{len(missed)} fault(s) missed")
+    return 1 if missed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

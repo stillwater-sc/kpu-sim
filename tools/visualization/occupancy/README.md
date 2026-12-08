@@ -22,7 +22,7 @@ debug server links it here (`index.html?bundle=<its url>`):
 
 ```bash
 build/tools/kpu-run/kpu-run --program p.dcsp --deploy tests/program/deploy/kpu_dmm_2x2.json --run-dir runs/p
-python3 tools/debug-server/kpu-debug-server.py --root runs
+python3 tools/debug-server/kpu_debug_server.py --root runs
 ```
 
 Version 7 changes three things. Lanes are the run's blocks, times are picoseconds, and each node's L3 and L2 slots have

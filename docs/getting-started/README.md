@@ -443,7 +443,8 @@ operators for speed:
 
 Give both `--target tests/program/deploy/kpu_dmm_4x4.json --size 64 --tile 16 -o <file.dcsp>`.
 
-Running both and comparing their makespans with steps 5 and 7 is a good next exercise.
+Running both and comparing their makespans with steps 5 and 7 is a good next exercise. The matmul generator has a guide of
+its own: [`matmul/README.md`](matmul/README.md).
 
 ## 7. What the machine does not do yet
 
@@ -457,6 +458,9 @@ architecture:
 
 ## 8. Where next
 
+- [`matmul/README.md`](matmul/README.md): a matmul from `kpu-csp-gen` to the views, from one tile on one
+  node to a ragged matmul on the 4 x 4 mesh, with an independent check of its answer, partial sums,
+  dataflow and transaction order, and what a correct run looks like in each view.
 - [`docs/02-simulation/debugging-a-machine-run.md`](../02-simulation/debugging-a-machine-run.md): the
   views in depth, and the checkers.
 - [`docs/ONBOARDING.md`](../ONBOARDING.md): the ideas behind the simulator, and programs bound to
