@@ -221,7 +221,7 @@ every check holds
 | `answer` | C = init + A · B in Python's exact integers (wrapped to int32, as the MAC wraps) |
 | `partials` | each C tile's partial sums, one a gemm, in L-B's record and in order: the first starts from the init and never from an earlier tile's result, and each later one adds the next k, none skipped and none repeated |
 | `dataflow` | every push is one hop, in its operand's direction (the table in section 1) |
-| `order` | in L-CA's record, every tile is used only after it arrived: a push or feed after its tile reached that L3, a gemm after every slot it reads (A, B, an init) was fed, a merge into C after the previous merge into it ended, a drain, push or store of C after the gemm that last wrote it |
+| `order` | in L-CA's record, every tile is used only after it arrived: a push or feed after its tile reached that L3, a gemm after every slot it reads (A, B, an init) was fed, a merge into C after the previous merge into it ended, a drain, push or store of C after the gemm that last wrote it, a store after C reached the L3 it leaves from, and a refill of an L2 slot after the gemm reading its previous tile fired. Every step has its transaction |
 
 `--init <mode>` asserts which init the run should have, and fails when the program's operands say
 otherwise.
@@ -229,7 +229,8 @@ otherwise.
 The checker is itself tested: `test_check_matmul.py` breaks a clean run one way at a time (a C tile off
 by one, an input changed in L2, two partial sums swapped, a first merge starting from another tile's
 result, an A tile pushed south, a gemm fired before its A or its B was fed, a merge overlapping the one
-before it, a wrong `--init`) and expects the check that names the fault to fail.
+before it, a C tile stored before it reached L3, an L2 slot refilled too early, a gemm with no
+transaction, a wrong `--init`) and expects the check that names the fault to fail.
 
 ## 5. Look at it
 
