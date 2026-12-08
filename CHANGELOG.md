@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+
+- **A matmul end to end: `docs/getting-started/matmul/README.md`** (#831). One int8 matmul from `kpu-csp-gen`
+  through `kpu-run`, its run directory, its checks and the debug server's views, with what a correct run
+  looks like in each, then a ladder from one tile on one node to a ragged matmul on the 4x4 mesh, with bias
+  and accumulate. It gives each operand's orientation (A enters west and moves east, B enters north and
+  moves south, results go north, an init enters the array's south edge), and says what L-CA already matches
+  of the RTL and what is v0.11.0.
+  - **`check_matmul.py`** checks a run without the simulator's arithmetic: the answer and every partial sum
+    in exact integers, every push one hop in its operand's direction, and in L-CA's record every tile used
+    only after it arrived, was fed or was written. `test_check_matmul.py` breaks a clean run 16 ways and
+    expects the check that names each fault to fail.
+  - **Every run in the guide is a CTest** (`kpu_run_matmul_guide_*`, 25 tests).
+  - **`debugging-a-machine-run.md`** is current: its sample output, its run directory's files, and L-T1 on
+    csp 2.
+
 ## [0.10.0] - 2026-12-08
 
 v0.10.0 closes its milestone: a matmul end to end in one program format, at L-B and L-CA, so that
