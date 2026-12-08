@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the RTL and what is v0.11.0.
   - **`check_matmul.py`** checks a run without the simulator's arithmetic: the answer and every partial sum
     in exact integers, every push one hop in its operand's direction, and in L-CA's record every tile used
-    only after it arrived, was fed or was written. `test_check_matmul.py` breaks a clean run 14 ways and
+    only after it arrived, was fed or was written. `test_check_matmul.py` breaks a clean run 16 ways and
     expects the check that names each fault to fail.
   - **Every run in the guide is a CTest** (`kpu_run_matmul_guide_*`, 25 tests).
   - **`debugging-a-machine-run.md`** is current: its sample output, its run directory's files, and L-T1 on
