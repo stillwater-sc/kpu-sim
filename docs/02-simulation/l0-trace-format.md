@@ -1,0 +1,186 @@
+# The L0 trace: a run, as tile operations
+
+An **L0 trace** is what L-B did when it ran a csp 2 program, written as a flat list of **tile
+operations**, in the order L-B executed the program's actions. Each operation names every tile it
+reads and writes, and the file can carry the inputs' values. It is a record of one run, not a
+program. The program is the `.csp` file: its loops state the intent, while an L0 lists every tile
+operation one by one. A 1M × 1M matmul in 32 × 32 tiles would be about 3 × 10¹³ ops, so it has no
+L0 file (ADR 0004 §4).
+
+kpu-sim is the only source of an L0: L-B writes it while it runs a program
+(`include/sw/kpu/program/csp/distributed_l0.hpp`), and no other code writes one
+(`docs/plans/retire-l0-derivations.md`).
+
+## What it is for
+
+- **The replay check.** `TileProgramReference` executes the trace on its own and must reproduce
+  L-B's values bit for bit. kpu-run's line "L-B's L0 trace (N ops) replays to L-B's values" is this
+  check. It is how L-B, the value oracle, is checked against an independent reading of what it did.
+- **The golden corpus.** Checked-in traces with their values (`--emit-l0` and `--emit-l0-result`)
+  pin what a program computes, so a change that alters the computation shows up in a diff.
+- **Debugging.** One line per operation, keyed fields, greppable and diffable. To see what a run
+  did to one tile, `grep 'C:1,0' trace.l0`. Each op's `label` names the program line that issued it.
+
+## Where to get one
+
+| How | What you get |
+|---|---|
+| `kpu-run --program p.csp --deploy d.json --run-dir <dir>` | `<dir>/trace.l0`: the trace with the inputs' values. It is written when L-B made a trace and that trace replayed to L-B's values, whatever L-CA did, and run.json names it (`"l0": "trace.l0"`) |
+| `--emit-l0 <file>` | the same file, anywhere. Like the next two, it is written only when every level that ran agreed |
+| `--emit-l0-kernel <file>` | the trace without values (`VALUES none`): the structure only |
+| `--emit-l0-result <file>` | the operands as the program leaves them: the corpus's expected-output half |
+
+A program with no L0 form, such as a gather's rows, has no trace; kpu-run says why. Run a trace
+again with `kpu-run --program trace.l0`: L-B replays it alone (an L0 is a trace, so L-T1 and L-CA,
+which run CSP programs, do not).
+
+## An example: one 16 × 16 tile
+
+`docs/getting-started/matmul/` (rung 1) writes this. With the values left out, it is:
+
+```
+KPUL0 1.3.0
+MIN_CONSUMER 1.3.0
+OPSET tile 1.3.0
+PRODUCER kpu-sim 0.10.0
+PROGRAM "matmul"
+VALUES inline
+OPERAND "A" rows=16 cols=16 tile_rows=16 tile_cols=16 type=int8
+OPERAND "B" rows=16 cols=16 tile_rows=16 tile_cols=16 type=int8
+OPERAND "C" rows=16 cols=16 tile_rows=16 tile_cols=16 type=int32
+VALUES_ROW "A" 0 2 -4 -1 2 -4 -1 2 -4 -1 2 -4 -1 2 -4 -1 2
+...                                       (16 rows each of A, B and C)
+OP kind=L3_LOAD out=A:0,0 l3=0 slot=0 bank=0 label="line 15"
+OP kind=L3_MOVE out=A:0,0 l3=0 slot=0 bank=0 label="line 21"
+OP kind=L3_RELEASE out=A:0,0 l3=0 slot=0 bank=0 label="line 21"
+OP kind=L2_STAGE out=A:0,0 l2=0 slot=0 label="line 21"
+OP kind=L3_LOAD out=B:0,0 l3=0 slot=2 bank=0 label="line 16"
+OP kind=L3_MOVE out=B:0,0 l3=0 slot=2 bank=0 label="line 25"
+OP kind=L3_RELEASE out=B:0,0 l3=0 slot=2 bank=0 label="line 25"
+OP kind=L2_STAGE out=B:0,0 l2=0 slot=1 label="line 25"
+OP kind=FEED in=A:0,0 port_kind=input port="West" label="line 29"
+OP kind=FEED in=B:0,0 port_kind=input port="North" label="line 29"
+OP kind=MATMUL_ACCUM in=A:0,0;B:0,0 out=C:0,0 label="line 29"
+OP kind=DRAIN out=C:0,0 port_kind=output port="South" label="line 29"
+OP kind=L2_RELEASE out=A:0,0 l2=0 slot=0 label="line 29"
+OP kind=L2_RELEASE out=B:0,0 l2=0 slot=1 label="line 29"
+OP kind=L2_STAGE out=C:0,0 l2=0 slot=2 label="line 29"
+OP kind=L2_RELEASE out=C:0,0 l2=0 slot=2 label="line 33"
+OP kind=L3_WRITEBACK out=C:0,0 l3=0 slot=4 bank=0 label="line 33"
+OP kind=L3_STORE out=C:0,0 l3=0 slot=4 bank=0 label="line 37"
+OP kind=L3_RELEASE out=C:0,0 l3=0 slot=4 bank=0 label="line 37"
+END
+```
+
+Read it as the run's story. A arrives in L3 slot 0 (line 15 of the program), the BlockMover moves
+it out and its L3 slot is freed, and it is staged in L2 slot 0 (line 21). B does the same. The gemm
+at line 29 feeds A and B into the fabric, accumulates C, and drains C into L2 slot 2. Then C is
+written back to L3 slot 4 and stored to DRAM. C's values in the file are zeros: the trace carries
+the program's inputs, and C starts at zero.
+
+## The format
+
+Text, one record per line, read top to bottom. The first word of a line is its keyword. An `OP`'s
+fields are `key=value` pairs in any order, so a field added later is a new key that an older reader
+ignores, and no field ever moves. Strings are double-quoted. The reader and writer are
+`include/sw/kpu/program/serialize/l0_format.hpp`.
+
+### The preamble
+
+| Record | Says |
+|---|---|
+| `KPUL0 <version>` | the magic, and the container version this file needs: which records and fields it uses |
+| `MIN_CONSUMER <version>` | the oldest reader that can load it |
+| `OPSET tile <version>` | the op set it uses: what is in this file, not what the writer knows. A matmul uses only the oldest ops, so its bytes don't change when a later build adds ops |
+| `PRODUCER kpu-sim <version>` | who wrote it |
+| `PROGRAM "<name>"` | the program's name |
+| `VALUES inline` or `VALUES none` | whether `VALUES_ROW` records follow. `none` is a kernel: the structure without data |
+| `STREAMS dataflow="<name>"` | optional: the dataflow whose L1 stream signatures go with the trace (`stream_signature.hpp`). Run traces don't write it |
+
+### Operands
+
+`OPERAND "<name>" rows=<R> cols=<C> tile_rows=<r> tile_cols=<c> type=<type> [acc=<type>]`
+
+- One record for each tensor, with its shape and its tiling. Tiles at the right and bottom edges are
+  clamped to the tensor, so a 7 × 9 tensor in 4 × 4 tiles has 2 × 3 tiles, the last ones partial.
+- `type` is the number system its elements are stored in: `int8`, `int32`, `fp32` or any other
+  name from Universal's numeric registry.
+- `acc` is the number system it accumulates in, when that differs from `type`; a requantized output
+  is one.
+
+`VALUES_ROW "<name>" <row> v0 v1 ...` gives one row of an operand's elements, the whole row across
+all its tiles. A file with `VALUES inline` carries every row of every operand.
+
+### Ops
+
+`OP kind=<KIND> [in=<tiles>] [out=<tiles>] [fields...] [label="line N"]`
+
+- A tile is `operand:ti,tj`, the tile's row and column in the operand's tiling: `C:1,0` is the
+  tile in C's second tile row and first tile column. Several tiles are separated by `;`, as in
+  `in=A:0,0;B:0,0`. A vector is an N × 1 operand, so its tiles are `b:j,0`.
+- `label` names the line of the `.csp` program whose action issued the op.
+
+| Kind | Opset | Does | Fields |
+|---|---|---|---|
+| `FEED` | 1.0 | streams an input tile into the fabric through a port | `in`, `port_kind=input`, `port` |
+| `DRAIN` | 1.0 | takes a result tile out of the fabric through a port | `out`, `port_kind=output`, `port` |
+| `MATMUL_ACCUM` | 1.0 | `out += alpha · (A · B)`; `alpha=-1` is LU's trailing update | `in=A;B`, `out`, `alpha` |
+| `LU_DIAG_FACTOR`, `PIVOT_APPLY`, `TRSM_LOWER_LEFT`, `TRSM_UPPER_RIGHT` | 1.0 | LU's tile kernels | `pivot` (the slot a factor writes and an apply reads) |
+| `BIAS_ADD`, `ACTIVATION` | 1.1 | epilogues: `Y[r, c] += b[c]`; `Y := act(Y)` | `act` |
+| `L3_LOAD`, `L3_STORE`, `L3_MOVE`, `L3_WRITEBACK`, `L3_RELEASE`, `L3_INHERIT`, `L3_RETAIN` | 1.2 | a residency's actions on its L3 slot: opened from DRAM, stored to DRAM, moved toward L2, written back from L2, freed, inherited from the operator before, kept past the program | `out` (the tile), `l3`, `slot`, `bank` |
+| `L2_STAGE`, `L2_RELEASE` | 1.3 | a tile staged in an L2 slot, and the slot freed (its credit returns upstream) | `out`, `l2`, `slot` |
+| `ACC_INIT` | 1.4 | an accumulator's starting value: a copy of a tile, a bias row broadcast down the rows, or zero with no input | `in` (none for a clear), `out` |
+| `MATMUL_MERGE` | 1.5 | the Combiner merges a partial into Y in L2: `Y := P` or `Y := Y + P` | `in=A;B`, `out`, `merge=overwrite\|accumulate`, `l2`, `slot` |
+| `BLOCK_CONVERT` | 1.6 | a conversion to an OCP Microscaling block format | `out`, `format` |
+| `REQUANT` | 1.7 | accumulator values into the output type, `round(x · m / 2^shift)` | `out`, `m`, `shift` |
+| `REQUANT_CHANNELS` | 1.9 | the same, with a multiplier and a shift for each column | `in=m;s`, `out` |
+| `MERGE_INIT` | 1.10 | an L2 accumulator's init, added on its first merge | `in`, `out` |
+
+Two kinds of op do different things:
+
+- **Compute ops** (`MATMUL_ACCUM`, the LU kernels, the epilogues, `ACC_INIT`, the Combiner's ops)
+  change values. The replay executes them.
+- **Placement ops** (`L3_*`, `L2_*`, `FEED`, `DRAIN`) record where a tile was and which port it
+  used, and compute nothing. The replay holds the L3 and L2 ops to the slots: it refuses a write into
+  a live slot, a read of a slot that holds another tile, a release of a free slot, and a trace that
+  ends with a slot neither released nor retained (`tile_program_reference.hpp`). The
+  compute-schedule analyses skip them.
+
+**Ports are logical names, not the PE array's physical edges.** A trace's `FEED` and `DRAIN` say
+which stream a tile belongs to: A on `West`, B on `North`, and the C stream, an accumulator's init
+and its drain, on `South`. Those names come from the program model's port names
+(`docs/plans/kpu-program-model.md`). In the cycle core's PE array (`pe_array.hpp`), A does enter
+at the west and B at the north, and an init enters at the south and moves north. But results leave
+the **north** edge, not the south, so the trace's `DRAIN port="South"` names the C stream, not the
+edge where results physically leave the array.
+
+### Versions
+
+The file states three versions, because they change for different reasons:
+- **The container (`KPUL0`)** changes when a record or an operand field is added: 1.1 added
+  `VALUES_ROW`, 1.2 `STREAMS`, 1.3 `type=`, and 1.4 `acc=`.
+- **The op set (`OPSET`)** changes when an op is added (the table above).
+- **The producer** records who wrote the file.
+
+Each number is the least the file needs, not what the writer knows, so a file stays loadable by the
+oldest reader that understands its content. A reader refuses an op it does not know, by name. It
+never skips one: a skipped op would compute a wrong answer without saying so.
+
+## The other records, for comparison
+
+An L0 trace says **what** was computed and **where** each tile was. It has no times. The records
+with times are the flow files in a run directory (`debugging-a-machine-run.md`):
+
+| Record | Level | Says |
+|---|---|---|
+| `trace.l0` | L-B | each tile operation, in order, with the inputs' values |
+| `lb.dflow/` | L-B | the program's steps and every tile's values |
+| `dflow/` | L-CA | the machine's transactions (DMA, MESH, BLOCK_MOVE, STREAM, DRAIN) with their times |
+| `mem.mflow`, `mem.dma<e>.mflow` | L-CA | each DMA engine's DRAM commands |
+| `tflow/` | L-T1 | each tile move, timed under its slot's credit |
+
+"L0" is a program-model layer, not a memory level. The model has two layers
+(`kpu-program-model.md`): **L0**, the tile sequence (what to compute), and **L1**, the stream
+signatures (how each tile becomes an element stream into the array, and when). L1 is computed from
+L0 and the space-time mapping (`include/sw/kpu/program/stream/stream_signature.hpp`), and nothing
+writes it as a trace file. Neither layer is the L1, L2 or L3 memory.

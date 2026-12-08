@@ -270,6 +270,10 @@ if(KPU_BUILD_TESTS)
                     -o ${CMAKE_CURRENT_BINARY_DIR}/runs/matmul_guide/${_n}.csp)
         set_tests_properties(kpu_run_matmul_guide_${_n}_gen PROPERTIES LABELS "program;driver;dmm"
                              FIXTURES_SETUP matmul_guide_${_n}_csp)
+        # Each run starts from an empty run directory, so nothing in it is left from an earlier build's run.
+        add_test(NAME kpu_run_matmul_guide_${_n}_clean COMMAND ${CMAKE_COMMAND} -E rm -rf ${_dir})
+        set_tests_properties(kpu_run_matmul_guide_${_n}_clean PROPERTIES LABELS "program;driver;dmm"
+                             FIXTURES_SETUP matmul_guide_${_n}_csp)
         add_test(NAME kpu_run_matmul_guide_${_n}
             COMMAND ${CMAKE_COMMAND}
                 -DCMD=$<TARGET_FILE:run>
@@ -280,6 +284,15 @@ if(KPU_BUILD_TESTS)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
         set_tests_properties(kpu_run_matmul_guide_${_n} PROPERTIES LABELS "program;driver;cycle;dmm"
                              FIXTURES_REQUIRED matmul_guide_${_n}_csp FIXTURES_SETUP matmul_guide_${_n})
+        # The run directory's trace.l0 is L-B's L0 trace, whole: kpu-run executes it from the file.
+        add_test(NAME kpu_run_matmul_guide_${_n}_l0
+            COMMAND ${CMAKE_COMMAND}
+                -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${_dir}/trace.l0
+                -DEXPECT_CODE=0
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_matmul_guide_${_n}_l0 PROPERTIES LABELS "program;driver;dmm"
+                             FIXTURES_REQUIRED matmul_guide_${_n})
         if(KPU_RUN_PYTHON3)
             add_test(NAME kpu_run_matmul_guide_${_n}_check
                 COMMAND ${KPU_RUN_PYTHON3} ${_mm}/check_matmul.py ${_dir})
@@ -289,6 +302,15 @@ if(KPU_BUILD_TESTS)
                                  LABELS "program;driver;cycle;dmm" FIXTURES_REQUIRED matmul_guide_${_n})
         endif()
     endforeach()
+    # A trace.l0 in the run directory that is not an L0 file is not the run's to replace: refused before the run.
+    add_test(NAME kpu_run_run_dir_l0_not_ours
+        COMMAND ${CMAKE_COMMAND} -DDIR=${CMAKE_CURRENT_BINARY_DIR}/runs/matmul_guide/l0_not_ours
+                -DCMD=$<TARGET_FILE:run>
+                -DPROGRAM=${CMAKE_CURRENT_BINARY_DIR}/runs/matmul_guide/one_tile.csp
+                -DDECK=${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/run_dir_l0_not_ours.cmake)
+    set_tests_properties(kpu_run_run_dir_l0_not_ours PROPERTIES LABELS "program;driver;dmm"
+                         FIXTURES_REQUIRED matmul_guide_one_tile_csp)
     if(KPU_RUN_PYTHON3)
         add_test(NAME kpu_run_matmul_guide_check_selftest
             COMMAND ${KPU_RUN_PYTHON3} ${_mm}/test_check_matmul.py ${CMAKE_CURRENT_BINARY_DIR}/runs/matmul_guide/mesh2x2)

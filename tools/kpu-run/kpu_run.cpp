@@ -90,6 +90,7 @@ kpu-run runs a program; it does not write one. kpu-csp-gen writes CSP programs.
                             Needs --deploy (a dmm_mesh deployment); takes --run-dir, which writes
                             the records the debug server's views read: run.json, which names the
                             ones this run wrote and, for a run that failed, why; summary.txt;
+                            trace.l0 (L-B's L0 trace, inputs inline) when its replay reproduced L-B;
                             tflow/ (L-T1's tile-flow record, .tflow 7) when L-T1 can
                             time the program; and when the mesh machine runs it, structure.json
                             (the block tree and floorplan), xue/ (the XUE series and state runs),
@@ -663,14 +664,15 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
             bundles.push_back(sw::kpu::cycle::mflow_artifact(e).second);
         std::vector<std::pair<std::string, std::string>> outs = {
             {"the run directory's structure.json", run_dir + "/structure.json"},
-            {"the run directory's counters.json", run_dir + "/counters.json"}};
+            {"the run directory's counters.json", run_dir + "/counters.json"},
+            {"the run directory's trace.l0", run_dir + "/trace.l0"}};
         outs.insert(outs.end(), emits.begin(), emits.end());
         for (const std::string& b : bundles) outs.push_back({"the run directory's " + b, run_dir + "/" + b});
         if (!distinct_artifacts(outs, run_dir)) return 2;
         // Nor may a file destination lie inside a bundle (#707): structure.json linked to
         // dflow/manifest.json would replace the bundle's manifest after the bundle is written.
         std::vector<std::pair<std::string, std::string>> files;   // what it is, where
-        for (const char* file : {"structure.json", "summary.txt", "run.json", "run.json.tmp", "counters.json"})
+        for (const char* file : {"structure.json", "summary.txt", "run.json", "run.json.tmp", "counters.json", "trace.l0"})
             files.push_back({std::string("the run directory's ") + file, run_dir + "/" + file});
         for (const auto& [what, path] : emits)
             if (!path.empty()) files.push_back({what + " " + path, path});
@@ -710,6 +712,23 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
                           << " bundle; the run writes and removes only its own records there. Move it, or use another "
                              "--run-dir\n";
                 return 2;
+            }
+        }
+        // trace.l0 is the run's too: written when L-B made a trace that replays, else removed, so a stale trace from an
+        // earlier run is never left beside this one's records. Anything there that is not an L0 file is refused.
+        {
+            const std::filesystem::path l0_path = run_dir + "/trace.l0";
+            std::error_code lec;
+            if (std::filesystem::exists(std::filesystem::symlink_status(l0_path, lec))) {
+                std::ifstream in(l0_path, std::ios::binary);
+                std::string magic(5, '\0');
+                const bool ours = std::filesystem::is_regular_file(std::filesystem::symlink_status(l0_path, lec)) &&
+                                  in.read(magic.data(), 5) && magic == serialize::kMagic;
+                if (!ours) {
+                    std::cerr << "kpu-run: the run directory's trace.l0 is not an L0 file; the run writes and removes only "
+                                 "its own records there. Move it, or use another --run-dir\n";
+                    return 2;
+                }
             }
         }
         manifest.emplace(run_dir, a, device.name, "dmm");
@@ -867,6 +886,22 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
     if (manifest) {
         try {
             nlohmann::json arts = {{"summary", "summary.txt"}};
+            // L-B's L0 trace, values inline, once its replay reproduced L-B: the run as tile operations
+            // (docs/02-simulation/l0-trace-format.md). Written whatever L-CA did, since it is L-B's, not the machine's.
+            const std::string l0_file = run_dir + "/trace.l0";
+            if (trace && replay_bad.empty()) {
+                std::ofstream out(l0_file, std::ios::binary);
+                serialize::WriteOptions opt;
+                opt.include_values = true;
+                out << serialize::to_string(*trace, opt);
+                out.close();
+                if (!out) throw std::runtime_error("cannot write " + l0_file);
+                arts["l0"] = "trace.l0";
+            } else {
+                std::error_code rec;
+                std::filesystem::remove(l0_file, rec);
+                if (rec) throw std::runtime_error("cannot remove the earlier run's " + l0_file + ": " + rec.message());
+            }
             if (mr.records.recorded)
                 for (const auto& [k, v] : sw::kpu::cycle::write_machine_records(mr.records, run_dir)) arts[k] = v;
             // The L-T1 record is the tile-flow view's, beside the machine's: a failure to write it is noted, and the

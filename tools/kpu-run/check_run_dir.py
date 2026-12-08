@@ -33,7 +33,8 @@ ARTIFACTS = {
 # one-format migration's M3b-2), written when L-T1 can time the program, not when its calls have no L-T1 cost yet.
 # And each DMA engine's memory-flow record (M3c): engine 0's mem.mflow, engine e's mem.dma<e>.mflow (key mflow_dma<e>),
 # written when the recorder can record the engine's actions, not a gather's or scatter's rows.
-OPTIONAL = {"dmm": {"tflow": "tflow", "mflow": "mem.mflow"}}
+# And L-B's L0 trace (trace.l0), written when L-B made one and its replay reproduced L-B: a gather's rows have no L0 form.
+OPTIONAL = {"dmm": {"tflow": "tflow", "mflow": "mem.mflow", "l0": "trace.l0"}}
 OPTIONAL_PATTERNS = {"dmm": [(re.compile(r"mflow_dma([1-9][0-9]*)"), "mem.dma{}.mflow")]}
 STATUSES = ("running", "ok", "failed", "error")
 DIRECTORIES = {"mflow", "xue", "dflow", "lb_dflow", "tflow"}   # the artifacts that are bundles (directories), not files
@@ -127,6 +128,10 @@ def check(d, want_status):
                 bad.append(f"{name} is named but is not there as a {'directory' if is_directory(key) else 'file'}")
             elif is_directory(key) and not (d / name / "manifest.json").is_file():
                 bad.append(f"{name} has no manifest.json")
+            elif key == "l0":
+                text = (d / name).read_bytes()
+                if not text.startswith(b"KPUL0 ") or not text.rstrip().endswith(b"\nEND"):
+                    bad.append(f"{name} is not a whole L0 file (it starts with KPUL0 and ends with END)")
         if kind == "dmm" and not not_run:
             bad += check_xue_bin(d, m)
         res = m.get("result")
