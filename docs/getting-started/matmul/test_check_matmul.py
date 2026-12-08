@@ -16,6 +16,8 @@ fail, and no other (a misrouted tile fails `order` too, where it is used):
   - a gemm streaming before its B tile was fed into L2    -> order
   - a merge into C starting before the previous one ended -> order
   - a C tile stored before it reached L3                  -> order
+  - an L2 slot refilled before its last reader fired       -> order
+  - a gemm with no STREAM transaction in L-CA's record    -> order
   - --init asserted, and the operands saying otherwise    -> init
 
 Exit 0 when every fault is caught, 1 when one is missed.
@@ -130,6 +132,36 @@ def main(argv):
         e = next(e for e in range(E["rows"]) if E["action"][e] == s and K[E["kind"][e]] == "BLOCK_MOVE")
         E["end"][e] = 10**12                          # C reaches L3 after it was stored
     expect("a C tile stored before it reached L3", "order", store_early)
+
+    def refill_early(state):
+        m, T, text = state[3], state[4], state[5]
+        E, K = T["events"], m["event_kinds"]
+        top = lambda s, kind: next(e for e in range(E["rows"]) if E["action"][e] == s and K[E["kind"][e]] == kind
+                                   and E["parent"][e] == cm.NONE64)
+        # A feed that refills an L2 slot, landing 1 ns before the gemm reading the slot's previous tile
+        # fires: after its own tile reached L3, so only the slot's reuse is wrong.
+        last, s = {}, None
+        for i, t in enumerate(text):
+            if t.startswith("call gemm("):
+                for slot in t.split("(")[1].split(")")[0].split(", "):
+                    last[slot] = i
+            elif t.startswith("feed "):
+                slot = t.split(" to ")[1].split(" ")[0]
+                if slot in last:
+                    s = i
+                    break
+        fire = E["cycle"][top(last[slot], "STREAM")]
+        E["end"][top(s, "BLOCK_MOVE")] = fire - 1000
+    expect("an L2 slot refilled before its previous tile's gemm fired", "order", refill_early)
+
+    def no_stream(state):
+        m, T, text = state[3], state[4], state[5]
+        E, K = T["events"], m["event_kinds"]
+        s = next(i for i, t in enumerate(text) if t.startswith("call "))
+        for e in range(E["rows"]):
+            if E["action"][e] == s and K[E["kind"][e]] == "STREAM":
+                E["parent"][e] = 0                    # no longer a top-level transaction of its step
+    expect("a gemm with no STREAM transaction", "order", no_stream)
 
     checked, fails = cm.check(run, "accumulate")      # the run is --init none
     ok = any(f.startswith("init:") for f in fails)

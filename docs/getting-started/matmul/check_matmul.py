@@ -29,7 +29,9 @@ the cycle-accurate machine (L-CA) left every tile with L-B's values. This checks
             node's L3 ends after the tile's arrival there; a gemm's stream starts after every
             slot it reads (A, B, an init) was fed; a merge into C starts after the previous merge
             into it ended; a C tile is drained, pushed and stored only after its last gemm wrote it,
-            and stored only after it reached the L3 it leaves from.
+            and stored only after it reached the L3 it leaves from. A feed that refills an L2
+            slot ends after the last gemm reading the slot's previous tile fired. Every step
+            has its transaction (a push to the DMA engine is carried by the store's).
 
 Exit 0 when every check holds, 1 when one fails, 2 when the run cannot be read.
 """
@@ -216,12 +218,16 @@ def check_order(m, T, text, fails, checked):
         if E["parent"][e] == NONE64:
             by_step.setdefault(E["action"][e], []).append(e)
 
-    def span(s, kind):
+    def span(s, kind, required=True):
         es = [e for e in by_step.get(s, []) if K[E["kind"][e]] == kind]
+        if not es and required:
+            fails.append(f"order: step {s} ({text[s]}) has no {kind} transaction in L-CA's record")
         return (min(E["cycle"][e] for e in es), max(E["end"][e] for e in es)) if es else None
 
     arrived = {}        # (tile, node) -> when it arrived in that node's L3 (ps)
     in_l2 = {}          # L2 slot ("l2[n]:s") -> (the tile fed into it, when that feed ended)
+    last_read = {}      # L2 slot -> when the last gemm that reads its tile fired (the record has no credit
+                        # return: the Streamer frees an operand slot once its rows are in L1, mid-STREAM)
     written = {}        # C tile -> when its last gemm's drain into L2 ended
     stored_from = {}    # C tile -> the node whose L3 it leaves for the DMA engine that stores it
     n_checked = 0
@@ -246,7 +252,7 @@ def check_order(m, T, text, fails, checked):
             to = re.search(r" to l3\[(\d+)\]", t)
             if not to:
                 stored_from[key] = a                # out of the edge port, to the DMA that stores it
-            sp = span(s, "MESH")
+            sp = span(s, "MESH", required=bool(to))   # a push to the DMA engine is the store's DMA
             if sp:
                 if key[0] == "C" and key in written:
                     need(t, s, sp[1], f"{key[0]}[{key[1]},{key[2]}]", written[key], "was written")
@@ -259,17 +265,25 @@ def check_order(m, T, text, fails, checked):
             if sp:
                 need(t, s, sp[1], f"{key[0]}[{key[1]},{key[2]}] in l3[{n}]", arrived.get((key, n)), "arrived")
                 slot = re.search(r"to (l2\[\d+\]:\d+)", t).group(1)
+                if slot in last_read:                   # a refill: after the previous tile's last read
+                    old = in_l2[slot][0]
+                    need(t, s, sp[1], f"{slot}, holding {old[0]}[{old[1]},{old[2]}],", last_read.pop(slot),
+                         "was read by its last gemm")
                 in_l2[slot] = (key, sp[1])
         elif t.startswith("call "):
-            st, dr = span(s, "STREAM"), span(s, "DRAIN")
+            # A gemm inside a chain that stays in the PEs has no DRAIN of its own (rung 5 of the guide).
+            st, dr = span(s, "STREAM"), span(s, "DRAIN", required=False)
             # Every slot the gemm reads (A, B, and an init) holds its tile, fed into L2, before the gemm
             # fires: the Streamer waits for each operand's tile-ready token.
             g = re.match(r"call gemm\((l2\[\d+\]:\d+), (l2\[\d+\]:\d+)\)(?: init (l2\[\d+\]:\d+))?", t)
+            if not g:
+                fails.append(f"order: step {s} ({t}) is a call this checker cannot read")
             if st and g:
                 for slot in filter(None, g.groups()):
                     tile_in, when = in_l2.get(slot, (None, None))
                     what = f"{tile_in[0]}[{tile_in[1]},{tile_in[2]}] in {slot}" if tile_in else f"the tile in {slot}"
                     need(t, s, st[0], what, when, "was fed")
+                    last_read[slot] = max(last_read.get(slot, 0), st[0])
             c = next((name(E["tile"][e]) for e in by_step.get(s, []) if K[E["kind"][e]] == "DRAIN"), None)
             if dr and c:
                 # A merge adds onto the slot's partial sum: it starts after the previous merge into C ended.
