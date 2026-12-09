@@ -93,7 +93,7 @@ ignores, and no field ever moves. Strings are double-quoted. The reader and writ
 | Record | Says |
 |---|---|
 | `KPUTILEOPS <version>` | the magic, and the container version this file needs: which records and fields it uses. Files written before #837 open with `KPUL0`; a reader takes them until v0.12.0, and `kpu-run` warns |
-| `MIN_CONSUMER <version>` | the oldest reader that can load it |
+| `MIN_CONSUMER <version>` | the oldest reader version that understands its records. A reader must also know the magic: one from before #837 knows only `KPUL0`, and refuses a `KPUTILEOPS` file whatever its `MIN_CONSUMER` |
 | `OPSET tile <version>` | the op set it uses: what is in this file, not what the writer knows. A matmul uses only the oldest ops, so its bytes don't change when a later build adds ops |
 | `PRODUCER kpu-sim <version>` | who wrote it |
 | `PROGRAM "<name>"` | the program's name |
@@ -110,7 +110,7 @@ ignores, and no field ever moves. Strings are double-quoted. The reader and writ
   number systems its build registers (`src/program/numeric.cpp`): today `fp32`, `int8` and `int32`.
   Any other name is refused as a malformed `OPERAND`. Registering an integer type is enough to read
   it; another real type (an `fp16`, say) is refused even when registered, until the reader
-  (`l0_format.hpp`) learns it. It is optional and defaults to `fp32`: the writer leaves it out for an
+  (`tileops_format.hpp`) learns it. It is optional and defaults to `fp32`: the writer leaves it out for an
   fp32 operand, so an all-fp32 trace (LU's, for one) has no `type=` at all.
 - `acc` is the number system it accumulates in, when that differs from `type`; a requantized output
   is one. It must be a registered integer type.
@@ -183,8 +183,8 @@ The file states three versions, because they change for different reasons:
 - **The producer** records who wrote the file.
 
 The container and op-set numbers are the least the file needs, not what the writer knows, so a file
-stays loadable by the oldest reader that understands its content. A reader checks `MIN_CONSUMER`
-against its own version; `PRODUCER` only says who wrote the file, and is never a requirement. A reader refuses an op it does not know, by name. It
+stays loadable by the oldest reader that understands its content and knows its magic (since #837,
+`KPUTILEOPS`). A reader checks `MIN_CONSUMER` against its own version; `PRODUCER` only says who wrote the file, and is never a requirement. A reader refuses an op it does not know, by name. It
 never skips one: a skipped op would compute a wrong answer without saying so.
 
 ## The other records, for comparison
