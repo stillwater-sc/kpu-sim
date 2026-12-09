@@ -21,8 +21,9 @@ if(NOT code EQUAL 2 OR NOT err MATCHES "trace.l0 is not an L0 file" OR NOT kept 
 endif()
 
 # 2. a FIFO
+# POSIX only: on Windows, an MSYS mkfifo (Git's) makes nothing Windows sees as a FIFO (CI on #833).
 find_program(MKFIFO mkfifo)
-if(MKFIFO)
+if(UNIX AND MKFIFO)
     file(REMOVE_RECURSE ${DIR})
     file(MAKE_DIRECTORY ${DIR})
     execute_process(COMMAND ${MKFIFO} ${DIR}/trace.l0 RESULT_VARIABLE made)
