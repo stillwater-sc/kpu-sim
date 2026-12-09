@@ -129,7 +129,11 @@ def check(d, want_status):
             elif is_directory(key) and not (d / name / "manifest.json").is_file():
                 bad.append(f"{name} has no manifest.json")
             elif key == "l0":
-                text = (d / name).read_bytes()
+                try:
+                    text = (d / name).read_bytes()
+                except OSError as e:   # unreadable: the record cannot be read, which is exit 2, not a violation
+                    print(f"check_run_dir: cannot read {d / name}: {e}")
+                    return 2
                 if not text.startswith(b"KPUL0 ") or not text.rstrip().endswith(b"\nEND"):
                     bad.append(f"{name} is not a whole L0 file (it starts with KPUL0 and ends with END)")
         if kind == "dmm" and not not_run:

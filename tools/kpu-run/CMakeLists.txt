@@ -93,6 +93,12 @@ if(KPU_BUILD_TESTS)
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/check_run_dir.py ${_blocked} --status error)
         set_tests_properties(kpu_run_summary_blocked_says_error PROPERTIES LABELS "program;driver;dmm"
                              FIXTURES_REQUIRED summary_blocked_run)
+        # A run that fails after L-B's trace is written keeps it, and run.json names it (local review): the trace
+        # is L-B's, written before L-CA runs, whatever happens after.
+        add_test(NAME kpu_run_summary_blocked_keeps_its_trace
+            COMMAND ${KPU_RUN_PYTHON3} -c "import json, sys; d = sys.argv[1]; m = json.load(open(d + '/run.json')); t = open(d + '/trace.l0', 'rb').read(); ok = m.get('status') == 'error' and m.get('artifacts', {}).get('l0') == 'trace.l0' and t.startswith(b'KPUL0 '); print(m.get('status'), m.get('artifacts')); sys.exit(0 if ok else 1)" ${_blocked})
+        set_tests_properties(kpu_run_summary_blocked_keeps_its_trace PROPERTIES LABELS "program;driver;dmm"
+                             FIXTURES_REQUIRED summary_blocked_run)
     endif()
 
     # A mesh program's machine run (docs/plans/domain-flow-level2-and-machine-runs.md step 1): P4,
@@ -302,7 +308,8 @@ if(KPU_BUILD_TESTS)
                                  LABELS "program;driver;cycle;dmm" FIXTURES_REQUIRED matmul_guide_${_n})
         endif()
     endforeach()
-    # A trace.l0 in the run directory that is not an L0 file is not the run's to replace: refused before the run.
+    # The run directory's trace.l0 is the run's own: one that is not an L0 file, or a FIFO, is refused before the run; a
+    # write that fails leaves the earlier one whole (run_dir_l0_not_ours.cmake).
     add_test(NAME kpu_run_run_dir_l0_not_ours
         COMMAND ${CMAKE_COMMAND} -DDIR=${CMAKE_CURRENT_BINARY_DIR}/runs/matmul_guide/l0_not_ours
                 -DCMD=$<TARGET_FILE:run>

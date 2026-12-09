@@ -16,6 +16,7 @@ Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 """
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -254,6 +255,20 @@ class CheckDmmRunDirSelfTest(unittest.TestCase):
         code, out = run(self.d)
         self.assertEqual(code, 1, out)
         self.assertIn("trace.l0 is named but is not there", out)
+
+    def test_an_unreadable_l0_trace_is_exit_2(self):
+        self._has_l0()
+        if os.geteuid() == 0:
+            self.skipTest("root reads a file without read permission")
+        (self.d / "trace.l0").write_text("KPUL0 1.3.0\nEND\n")
+        (self.d / "trace.l0").chmod(0)
+        try:
+            code, out = run(self.d)
+        finally:
+            (self.d / "trace.l0").chmod(0o644)
+        self.assertEqual(code, 2, out)
+        self.assertIn("cannot read", out)
+        self.assertNotIn("Traceback", out)
 
     def test_a_cut_l0_trace_fails(self):
         self._has_l0()
