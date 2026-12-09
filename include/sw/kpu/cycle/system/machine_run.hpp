@@ -150,6 +150,8 @@ inline MachineRun run_machine(const program::csp::DistributedProgram& p, const p
                                                                   std::to_string(nodes) + "-node mesh");
                 else if (!m.node(n).array() || !m.node(n).streamer())
                     out.records.aflow_notes.push_back("node " + std::to_string(n) + " does not compute: it has no PE array");
+                else if (const std::string why = AflowRecorder::unrecordable(*m.node(n).streamer()); !why.empty())
+                    out.records.aflow_notes.push_back("node " + std::to_string(n) + " has " + why);
                 else aflow->attach(n, m.node(n).array()->block(), *m.node(n).array(), *m.node(n).streamer());
             }
         }

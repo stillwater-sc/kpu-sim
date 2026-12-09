@@ -23,6 +23,7 @@
 #include <sw/kpu/cycle/compute/l1_lanes.hpp>
 #include <sw/kpu/cycle/compute/pe_array.hpp>
 #include <sw/kpu/cycle/compute/streamer.hpp>
+#include <sw/kpu/program/record/bundle_format.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -84,11 +85,9 @@ inline void put16(std::vector<std::uint8_t>& b, std::uint32_t v) {
 inline void put32(std::vector<std::uint8_t>& b, std::uint64_t v) {
     for (unsigned i = 0; i < 4; ++i) b.push_back(static_cast<std::uint8_t>(v >> (8 * i)));
 }
-// A clock as the record's u32: the window's clocks fit (a run of 2^32 KPU clocks is 4 s at 1 GHz).
-inline std::uint32_t clock32(Cycle c) {
-    if (c >= kAflowNever) throw std::length_error("cycle::AflowRecorder: clock " + std::to_string(c) + " is past the record's u32");
-    return static_cast<std::uint32_t>(c);
-}
+// A clock as the record's u32. The recorder stops (truncated_at) before a clock that does not fit (a run of 2^32 KPU
+// clocks is 4 s at 1 GHz), so every clock it writes does.
+inline std::uint32_t clock32(Cycle c) { return static_cast<std::uint32_t>(c); }
 }  // namespace detail
 
 class AflowRecorder {
@@ -112,8 +111,17 @@ public:
         return false;
     }
 
+    // Whether node `node`'s components fit the record's fields: its commands are u16s. "" when they do, else why not.
+    [[nodiscard]] static std::string unrecordable(const Streamer& st) {
+        if (st.program().size() > 0xFFFF)
+            return std::to_string(st.program().size()) + " Streamer commands, past the record's 65535";
+        return "";
+    }
+
     // Observe node `node`'s Streamer and array: `block` is the array's structure-record block.
     void attach(std::uint32_t node, const std::string& block, PEArray& array, Streamer& st) {
+        if (const std::string why = unrecordable(st); !why.empty())
+            throw std::invalid_argument("cycle::AflowRecorder: node " + std::to_string(node) + " has " + why);
         for (const auto& n : nodes_)
             if (n->node == node) throw std::invalid_argument("cycle::AflowRecorder: node " + std::to_string(node) + " attached twice");
         if (st.config().a_lanes != array.config().rows || st.config().b_lanes != array.config().cols)
@@ -245,10 +253,11 @@ private:
 
         static constexpr std::size_t kNone = ~std::size_t{0};
 
-        // Room for `n` more bytes under the cap, at clock `now`; past it, the recording stops at `now`.
+        // Room for `n` more bytes under the cap, at clock `now`; past it, or at a clock past the record's u32, the
+        // recording stops at `now`. The run goes on: a recorder never stops what it records.
         bool room(Cycle now, std::size_t n) {
             if (rec.truncated_at_) return false;
-            if (rec.bytes_ + n > rec.window_.cap_bytes) {
+            if (now >= kAflowNever || rec.bytes_ + n > rec.window_.cap_bytes) {
                 rec.truncated_at_ = now;
                 return false;
             }
@@ -315,9 +324,11 @@ private:
             return &rows[row];
         }
         void on_return(Cycle now, std::uint32_t row) {
+            if (rec.truncated_at_) return;   // the record stops whole at the clock it stopped
             if (Row* w = row_at(row)) w->returned = detail::clock32(now);
         }
         void on_write(Cycle now, std::uint32_t row, std::uint32_t elements, bool seamless) {
+            if (rec.truncated_at_) return;
             Row* w = row_at(row);
             if (!w) return;
             w->written = detail::clock32(now);
@@ -334,11 +345,12 @@ private:
         void on_stream(Cycle now, AflowSide side, std::uint32_t lane, std::uint32_t k, bool emptied) {
             const std::size_t l = lane_index(side, lane);
             lane_now[l].streamed_k = k;
-            if (current[l] == kNone) return;
+            if (rec.truncated_at_ || current[l] == kNone) return;
             if (Row* w = row_at(static_cast<std::uint32_t>(current[l]))) {
                 if (k == 0) w->first_out = detail::clock32(now);
                 if (emptied) w->last_out = detail::clock32(now);
             }
+            if (emptied) current[l] = kNone;   // the row is done: the buffer's next write installs its own
         }
         void on_lanes(Cycle now, const L1LaneBuffers& a, const L1LaneBuffers& b) {
             bool any = false;
@@ -392,24 +404,29 @@ private:
 };
 
 // Write `r` as the bundle `dir`: into `dir`.tmp, then renamed over `dir` (which the caller has made sure is absent or
-// its own earlier aflow bundle, and removed). Throws std::runtime_error on a write that fails.
+// its own earlier aflow bundle, and removed). A temporary already there is removed only when it is an aflow bundle
+// (or empty): the manifest is written first, so one a failed write left behind is. Anything else is refused, never
+// removed. Throws std::runtime_error on a write that fails.
 inline void write_aflow(const AflowRecord& r, const std::string& dir) {
     namespace fs = std::filesystem;
     const std::string tmp = dir + ".tmp";
     std::error_code ec;
+    const std::string k = program::record::bundle_format(tmp);
+    if (k != "absent" && k != "empty" && k != "kpu-aflow")
+        throw std::runtime_error("write_aflow: " + tmp + " is not a kpu-aflow bundle; it is not removed");
     fs::remove_all(tmp, ec);
     fs::create_directories(tmp);
-    for (const auto& [name, bytes] : r.streams) {
-        std::ofstream out(tmp + "/" + name, std::ios::binary);
-        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-        out.close();
-        if (!out) throw std::runtime_error("write_aflow: cannot write " + tmp + "/" + name);
-    }
     {
         std::ofstream out(tmp + "/manifest.json");
         out << r.manifest.dump(2) << "\n";
         out.close();
         if (!out) throw std::runtime_error("write_aflow: cannot write " + tmp + "/manifest.json");
+    }
+    for (const auto& [name, bytes] : r.streams) {
+        std::ofstream out(tmp + "/" + name, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        out.close();
+        if (!out) throw std::runtime_error("write_aflow: cannot write " + tmp + "/" + name);
     }
     fs::rename(tmp, dir, ec);
     if (ec) throw std::runtime_error("write_aflow: cannot rename " + tmp + " to " + dir + ": " + ec.message());

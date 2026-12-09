@@ -808,10 +808,14 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         // The bundles a run removes when it has no record for them (L-B's, and an engine's memory flow) are its own:
         // absent, empty, or a bundle of their kind from an earlier run. Anything else is refused before anything is
         // written, so a run never removes what it cannot identify as its own (local review of M3d-2b-2).
+        // The PE-array dataflow record (#836) and its temporary are the run's the same way, whether or not it asks for
+        // one: written, or removed (CodeRabbit's local review of #836 PR 1: a foreign aflow/ was found only after
+        // run.json and the other records had been replaced, and a foreign aflow.tmp/ was removed).
         for (const std::string& b : bundles) {
             const bool mflow = b.size() > 6 && b.compare(b.size() - 6, 6, ".mflow") == 0;
-            if (b != "lb.dflow" && !mflow) continue;
-            const std::string want = mflow ? "kpu-mflow" : "kpu-dflow";
+            const bool aflow_bundle = b == "aflow" || b == "aflow.tmp";
+            if (b != "lb.dflow" && !mflow && !aflow_bundle) continue;
+            const std::string want = mflow ? "kpu-mflow" : aflow_bundle ? "kpu-aflow" : "kpu-dflow";
             const std::string k = sw::kpu::cycle::bundle_kind(run_dir + "/" + b);
             if (k != "absent" && k != "empty" && k != want) {
                 std::cerr << "kpu-run: the run directory's " << b << " holds something that is not a " << want

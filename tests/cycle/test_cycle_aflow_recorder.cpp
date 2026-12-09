@@ -16,6 +16,7 @@
 
 #include <sw/kpu/cycle/record/aflow_recorder.hpp>
 #include <sw/kpu/cycle/system/machine_run.hpp>
+#include <sw/kpu/program/csp/gen/distributed_reduction.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
@@ -387,6 +388,23 @@ TEST_CASE("aflow: the window records only its clocks, and a cap stops the record
     }
 }
 
+TEST_CASE("aflow: a node whose commands do not fit the record's u16 is not recorded, never wrapped", "[cycle][aflow]") {
+    Simulator sim;
+    Domain& kpu = sim.add_domain(Domain::from_ghz("kpu", 1.0));
+    const TileID ta{MatrixID::A, 0, 0, 0}, tb{MatrixID::B, 0, 0, 0};
+    const StreamerCommand one{{0, ta, 0, 1}, {1, tb, 0, 1}, 1, true, true, std::nullopt};
+    const auto streamer = [&](std::size_t n) {
+        return Streamer("st" + std::to_string(n), kpu, Streamer::Config{}, StreamerProgram(n, one));
+    };
+    const Streamer fits = streamer(0xFFFF), past = streamer(0x10000);
+    CHECK(AflowRecorder::unrecordable(fits).empty());
+    CHECK_THAT(AflowRecorder::unrecordable(past), ContainsSubstring("65536 Streamer commands, past the record's 65535"));
+    Streamer big = streamer(0x10000);
+    PEArray array("array", kpu, PEArray::Config{});
+    AflowRecorder rec(AflowWindow{}, 1000, "test");
+    CHECK_THROWS_WITH(rec.attach(0, "array", array, big), ContainsSubstring("node 0 has 65536 Streamer commands"));
+}
+
 TEST_CASE("aflow: a machine run records the nodes asked for, into its run directory", "[cycle][aflow][dmm]") {
     const std::string src = std::string(KPU_SOURCE_DIR);
     const pf::DeploymentSpec s = pf::read_spec_file(src + "/tests/program/deploy/kpu_dmm_1x1.json");
@@ -451,4 +469,96 @@ TEST_CASE("aflow: a machine run records the nodes asked for, into its run direct
         CHECK_FALSE(std::filesystem::exists(dir + "/aflow"));   // the earlier run's record is not left beside this one
         CHECK(plain.run.kpu_cycles == mr.run.kpu_cycles);       // and recording changed nothing the machine did
     }
+}
+
+namespace {
+dist::DistributedProgram bias_row_program() {
+    std::ifstream in(std::string(KPU_SOURCE_DIR) + "/tests/program/csp2/matmul_int8_16_t4_bias_row.csp");
+    std::stringstream text;
+    text << in.rdbuf();
+    return dist::lang::parse_distributed(text.str());
+}
+}  // namespace
+
+TEST_CASE("aflow: a run that faults keeps its failing clock's PE frame, and says why it stopped", "[cycle][aflow][dmm]") {
+    // An init lead too short: command 0's reduction starts at a PE before its init has reached it, an L1Fault the
+    // array raises while it computes (CodeRabbit's local review of #836 PR 1: that clock's frame was lost).
+    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1.json");
+    const dist::DistributedProgram p = bias_row_program();
+    MachineRunOptions o;
+    o.machine.init_lead_adjust = -1000;
+    o.aflow = AflowWindow{};
+    const MachineRun mr = run_machine(p, s, 0, dist::distributed_inputs(p, 1), o);
+    REQUIRE_FALSE(mr.run.ok);
+    REQUIRE_THAT(mr.run.failure, ContainsSubstring("before its init has reached it"));
+    REQUIRE(mr.records.aflow);
+    const AflowRecord& ar = *mr.records.aflow;
+    CHECK(ar.manifest["failure"] == mr.run.failure);
+    // The fault names its clock ("cycle::PEArray ... at cycle N") and its PE: the record's last frame is that clock's,
+    // and holds that PE's A, the product that could not start.
+    const std::string& f = mr.run.failure;
+    const std::size_t at = f.find("at cycle ");
+    REQUIRE(at != std::string::npos);
+    const std::uint32_t clock = static_cast<std::uint32_t>(std::stoul(f.substr(at + 9)));
+    const std::size_t pe = f.find("PE(");
+    REQUIRE(pe != std::string::npos);
+    const std::uint32_t row = static_cast<std::uint32_t>(std::stoul(f.substr(pe + 3)));
+    const std::uint32_t col = static_cast<std::uint32_t>(std::stoul(f.substr(f.find(',', pe) + 1)));
+    const auto& n0 = ar.manifest["nodes"][0];
+    const Decoded d = decode(ar, 0, n0["rows"].get<std::uint32_t>() + n0["cols"].get<std::uint32_t>());
+    REQUIRE_FALSE(d.pes.empty());
+    CHECK(d.pes.back().clock == clock);
+    CHECK(std::any_of(d.pes.begin(), d.pes.end(), [&](const PeR& e) {
+        return e.clock == clock && e.row == row && e.col == col && e.loc == std::uint32_t(AflowLoc::A) &&
+               (e.flags & aflow_flag::init) != 0;
+    }));
+}
+
+TEST_CASE("aflow: a vector row's words are its operand's, a rowsum's in_cols", "[cycle][aflow][dmm]") {
+    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1.json");
+    const dist::DistributedProgram p = dist::gen::generate_distributed_rowsum({16, 16, 16}, s.device(0));
+    MachineRunOptions o;
+    o.aflow = AflowWindow{};
+    const MachineRun mr = run_machine(p, s, 0, dist::distributed_inputs(p, 1), o);
+    REQUIRE(mr.run.ok);
+    REQUIRE(mr.records.aflow);
+    const AflowRecord& ar = *mr.records.aflow;
+    const auto& n0 = ar.manifest["nodes"][0];
+    const Decoded d = decode(ar, 0, n0["rows"].get<std::uint32_t>() + n0["cols"].get<std::uint32_t>());
+    std::size_t vector_rows = 0;
+    for (const RowR& w : d.rows) {
+        if (w.side != 'V') continue;
+        ++vector_rows;
+        const auto& c = n0["commands"][w.command];
+        CAPTURE(w.command, c.dump());
+        CHECK(c["vector"] == true);
+        CHECK(w.elements == 16);   // the operand row's 16 words, not the rowsum's one-word result row
+    }
+    CHECK(vector_rows > 0);
+}
+
+TEST_CASE("aflow: the writer removes only its own temporary", "[cycle][aflow]") {
+    namespace fs = std::filesystem;
+    const std::string dir = std::string(KPU_BINARY_DIR) + "/aflow_writer";
+    fs::remove_all(dir);
+    fs::remove_all(dir + ".tmp");
+    Chain c(1);
+    AflowRecorder rec(AflowWindow{}, 1000, "test");
+    rec.attach(0, "array", c.rig.array, c.rig.st);
+    REQUIRE(c.rig.sim.run_until_idle(kLimit));
+    rec.detach();
+    const AflowRecord ar = rec.finish(c.rig.kpu.cycle());
+    // A foreign temporary is refused and kept (CodeRabbit's local review of #836 PR 1: it was removed whole).
+    fs::create_directories(dir + ".tmp");
+    { std::ofstream(dir + ".tmp/notes.txt") << "mine"; }
+    CHECK_THROWS_WITH(write_aflow(ar, dir), ContainsSubstring("is not a kpu-aflow bundle; it is not removed"));
+    CHECK(fs::is_regular_file(dir + ".tmp/notes.txt"));
+    CHECK_FALSE(fs::exists(dir));
+    // One a failed write left (its manifest written first) is the writer's own, and goes.
+    fs::remove_all(dir + ".tmp");
+    fs::create_directories(dir + ".tmp");
+    { std::ofstream(dir + ".tmp/manifest.json") << ar.manifest.dump(); }
+    write_aflow(ar, dir);
+    CHECK(fs::is_regular_file(dir + "/manifest.json"));
+    CHECK_FALSE(fs::exists(dir + ".tmp"));
 }

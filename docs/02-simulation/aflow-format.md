@@ -24,8 +24,9 @@ build/tools/kpu-run/kpu-run --program runs/matmul/one_tile.csp \
 | `from=<clock>`, `to=<clock>` | the KPU clocks `[from, to)` recorded | the whole run |
 | `cap=<MB>` | the record's size limit, in MiB | 256 |
 
-A node not in the program's mesh is refused (exit 2). A node in the mesh that does not compute has no PE array:
-kpu-run says so in its summary and records the others. A recording that reaches its cap stops at that clock, and
+A node not in the program's mesh is refused (exit 2). A node in the mesh that does not compute has no PE array, and
+a node with more than 65535 Streamer commands does not fit the record's u16 command field: kpu-run says so in its
+summary and records the others. A recording that reaches its cap stops at that clock, and
 the manifest says `truncated_at`; the run goes on, and kpu-run's summary says `TRUNCATED`. A run without `--aflow`
 writes no `aflow/`, removes an earlier run's, and runs exactly as it would have: the hooks are one null test per
 component per clock.
@@ -82,7 +83,8 @@ the view's work, in a later step of #836.
 
 ```
 u32 issued      the clock the Streamer read the row from L2
-u32 returned    the clock it came back (0xFFFFFFFF: never, the run stopped first)
+u32 returned    the clock it came back (0xFFFFFFFF, here and in the next three: not by the record's end, the run
+                or the recording having stopped first)
 u32 written     the clock it was written, whole, into its stream buffer (or onto the init links, or the vector buffer)
 u32 first_out   the clock its first element left the stream buffer; an init row: its write clock
 u32 last_out    the clock its last element left; an init row: its write clock

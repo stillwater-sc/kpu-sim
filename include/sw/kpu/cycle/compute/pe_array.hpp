@@ -194,7 +194,15 @@ public:
                 north[j] = operand(north_in_[j]->pop(now));
                 if (observer_) observer_->on_edge(now, AflowEdge::NorthIn, j, north[j].command, north[j].k, flags(north[j]));
             }
-        if (observer_) seen_.clear();
+        // The observer's frame, every PE's registers as they compute on them this clock, taken before anything can
+        // fault, and delivered at the end of the clock or, when a PE raises, as the exception leaves the array: the
+        // failing clock is in the record (CodeRabbit's local review of #836 PR 1).
+        if (observer_) {
+            seen_.clear();
+            for (std::uint32_t i = 0; i < R; ++i)
+                for (std::uint32_t j = 0; j < C; ++j) observe_pe(i, j, pe(i, j));
+        }
+        FrameOnExit frame{observer_, now, seen_};
         std::vector<Init> south(C);
         for (std::uint32_t j = 0; j < south_in_.size(); ++j)
             if (south_in_[j]->can_pop(now)) {
@@ -214,7 +222,6 @@ public:
             for (std::uint32_t j = 0; j < C; ++j) {
                 PE& p = pe(i, j);
                 busy = busy || p.a.valid || p.b.valid || p.c_up.valid || p.init.valid || p.pending.valid;
-                if (observer_) observe_pe(i, j, p);   // as the PE computes on it this clock, before anything latches
                 if (p.init.valid) {   // an init: latched here if it is this row's, else it climbs on
                     if (p.init.row == i) {
                         if (p.pending.valid)
@@ -315,7 +322,6 @@ public:
             }
         pes_ = std::move(next);
         if (busy) counters().busy();
-        if (observer_) observer_->on_pes(now, seen_);
     }
 
     [[nodiscard]] bool idle() const override {
@@ -377,6 +383,22 @@ private:
         std::uint32_t row = 0, command = 0;
         bool padded = false;
         std::size_t launch = 0;   // its launch's number: its entry in launches_, when logged
+    };
+    // Delivers a clock's frame to the observer when evaluate() leaves, normally or by an exception.
+    struct FrameOnExit {
+        ArrayObserver* observer;
+        Cycle now;
+        const std::vector<AflowPeEntry>& frame;
+        FrameOnExit(ArrayObserver* o, Cycle n, const std::vector<AflowPeEntry>& f) : observer(o), now(n), frame(f) {}
+        FrameOnExit(const FrameOnExit&) = delete;
+        FrameOnExit& operator=(const FrameOnExit&) = delete;
+        ~FrameOnExit() {
+            if (!observer) return;
+            try {
+                observer->on_pes(now, frame);
+            } catch (...) {   // a recorder never turns a fault into a terminate, nor hides it
+            }
+        }
     };
     // The accumulator's occupancy, for the observer only: open from a reduction's first product through its last.
     struct Acc {

@@ -235,6 +235,16 @@ class CheckDmmRunDirSelfTest(unittest.TestCase):
         if "aflow" not in self.m.get("artifacts", {}):
             self.skipTest("this machine run wrote no aflow/ (run it with --aflow)")
 
+    def _aflow_stream(self, key):
+        """A recorded node's `key` stream, named by the bundle's manifest, that holds something; else the test skips."""
+        self._has_aflow()
+        man = json.loads((self.d / "aflow" / "manifest.json").read_text())
+        for n in man.get("nodes", []):
+            f = self.d / "aflow" / n.get("streams", {}).get(key, "")
+            if f.is_file() and f.stat().st_size > 0:
+                return f
+        self.skipTest(f"this aflow bundle has no {key} stream with anything in it")
+
     def test_a_leftover_aflow_temporary_fails(self):
         (self.d / "aflow.tmp").mkdir()
         code, out = run(self.d)
@@ -258,19 +268,18 @@ class CheckDmmRunDirSelfTest(unittest.TestCase):
         self.assertIn("not a version-1 kpu-aflow manifest", out)
 
     def test_an_aflow_stream_cut_short_fails(self):
-        self._has_aflow()
-        rows = self.d / "aflow" / "node0.rows"
+        rows = self._aflow_stream("rows")
         rows.write_bytes(rows.read_bytes()[:-1])
         code, out = run(self.d)
         self.assertEqual(code, 1, out)
-        self.assertIn("node0.rows is not whole 32-byte records", out)
+        self.assertIn(f"{rows.name} is not whole 32-byte records", out)
 
     def test_an_aflow_stream_missing_fails(self):
-        self._has_aflow()
-        (self.d / "aflow" / "node0.pes").unlink()
+        pes = self._aflow_stream("pes")
+        pes.unlink()
         code, out = run(self.d)
         self.assertEqual(code, 1, out)
-        self.assertIn("aflow's pes stream 'node0.pes' is not there", out)
+        self.assertIn(f"aflow's pes stream '{pes.name}' is not there", out)
 
     # L-B's tile-op trace: written when its replay reproduced L-B, so optional; when named, a whole tile-op trace file there.
     def _has_trace(self):

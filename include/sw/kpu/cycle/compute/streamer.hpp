@@ -289,7 +289,8 @@ public:
                 if (!out || !out->can_push(now))
                     throw L1Fault(where(now) + ": the L1 vector buffer has no room for command " + std::to_string(w.command) +
                                   "'s " + std::string(1, w.side) + " row " + std::to_string(w.lane));
-                if (observer_) observer_->on_write(now, w.rec, c.k, false);
+                // The operand row's words: a rowsum's are in_cols, not its result's k (CodeRabbit's local review).
+                if (observer_) observer_->on_write(now, w.rec, c.vector->in_cols ? c.vector->in_cols : c.k, false);
                 out->push(now, VectorRow{++id_, w.command, w.side, w.lane, std::move(*w.bytes)});
                 --reserved_[side];
                 if (--loads_left_[w.command] == 0) {
