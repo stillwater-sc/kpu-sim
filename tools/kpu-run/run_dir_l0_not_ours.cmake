@@ -3,6 +3,7 @@
 #   2. A trace.l0 that is a FIFO: refused at once, not opened (an open would wait for a writer).
 #   3. A trace.l0.tmp that is a link: refused before the run, its target untouched and the earlier trace.l0 whole; a
 #      stale regular temporary is the run's, removed and written fresh.
+#   4. An earlier run's trace.l0, under KPUL0 or KPUTILEOPS (#837): the run's own, replaced.
 # -DDIR=<run dir> -DCMD=<kpu-run> -DPROGRAM=<program.csp> -DDECK=<deployment deck>
 macro(run_kpu)
     execute_process(COMMAND ${CMD} --program ${PROGRAM} --deploy ${DECK} --run-dir ${DIR}
@@ -59,3 +60,16 @@ if(UNIX)
         message(FATAL_ERROR "3: the next run should replace trace.l0 and leave no temporary; got exit ${code}\n${out}\n${err}")
     endif()
 endif()
+
+# 4. an earlier run's trace, under either magic, is the run's own: replaced, and written with KPUTILEOPS (#837). A run
+#    before the rename wrote KPUL0, and one since writes KPUTILEOPS, which is longer than the five bytes the check read.
+foreach(magic KPUL0 KPUTILEOPS)
+    file(REMOVE_RECURSE ${DIR})
+    file(MAKE_DIRECTORY ${DIR})
+    file(WRITE ${DIR}/trace.l0 "${magic} 1.2.0\nMIN_CONSUMER 1.0.0\nEND\n")
+    run_kpu()
+    file(STRINGS ${DIR}/trace.l0 now LIMIT_COUNT 1)
+    if(NOT code EQUAL 0 OR NOT now MATCHES "^KPUTILEOPS [0-9]")
+        message(FATAL_ERROR "4: an earlier ${magic} trace should be replaced by a KPUTILEOPS one; got exit ${code}, '${now}'\n${out}\n${err}")
+    endif()
+endforeach()

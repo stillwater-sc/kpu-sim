@@ -39,7 +39,7 @@ which run CSP programs, do not).
 `docs/getting-started/matmul/` (rung 1) writes this. With the values left out, it is:
 
 ```
-KPUL0 1.3.0
+KPUTILEOPS 1.3.0
 MIN_CONSUMER 1.3.0
 OPSET tile 1.3.0
 PRODUCER kpu-sim 0.10.0
@@ -61,7 +61,7 @@ OP kind=L2_STAGE out=B:0,0 l2=0 slot=1 label="line 25"
 OP kind=FEED in=A:0,0 port_kind=input port="West" label="line 29"
 OP kind=FEED in=B:0,0 port_kind=input port="North" label="line 29"
 OP kind=MATMUL_ACCUM in=A:0,0;B:0,0 out=C:0,0 label="line 29"
-OP kind=DRAIN out=C:0,0 port_kind=output port="South" label="line 29"
+OP kind=DRAIN out=C:0,0 port_kind=output port="North" label="line 29"
 OP kind=L2_RELEASE out=A:0,0 l2=0 slot=0 label="line 29"
 OP kind=L2_RELEASE out=B:0,0 l2=0 slot=1 label="line 29"
 OP kind=L2_STAGE out=C:0,0 l2=0 slot=2 label="line 29"
@@ -89,8 +89,8 @@ ignores, and no field ever moves. Strings are double-quoted. The reader and writ
 
 | Record | Says |
 |---|---|
-| `KPUL0 <version>` | the magic, and the container version this file needs: which records and fields it uses |
-| `MIN_CONSUMER <version>` | the oldest reader that can load it |
+| `KPUTILEOPS <version>` | the magic, and the container version this file needs: which records and fields it uses. Files written before #837 open with `KPUL0`; a reader takes them until v0.12.0, and `kpu-run` warns |
+| `MIN_CONSUMER <version>` | the oldest reader version that understands its records. A reader must also know the magic: one from before #837 knows only `KPUL0`, and refuses a `KPUTILEOPS` file whatever its `MIN_CONSUMER` |
 | `OPSET tile <version>` | the op set it uses: what is in this file, not what the writer knows. A matmul uses only the oldest ops, so its bytes don't change when a later build adds ops |
 | `PRODUCER kpu-sim <version>` | who wrote it |
 | `PROGRAM "<name>"` | the program's name |
@@ -154,18 +154,24 @@ Two kinds of op do different things:
   ends with a slot neither released nor retained (`tile_program_reference.hpp`). The
   compute-schedule analyses skip them.
 
-**Ports are logical names, not the PE array's physical edges.** A trace's `FEED` and `DRAIN` say
-which stream a tile belongs to: A on `West`, B on `North`, and the C stream, an accumulator's init
-and its drain, on `South`. Those names come from the program model's port names
-(`docs/plans/kpu-program-model.md`). In the cycle core's PE array (`pe_array.hpp`), A does enter
-at the west and B at the north, and an init enters at the south and moves north. But results leave
-the **north** edge, not the south, so the trace's `DRAIN port="South"` names the C stream, not the
-edge where results physically leave the array.
+**Ports are the PE array's edges** (`pe_array.hpp`, as the RTL builds it). A `FEED` names the
+edge a tile enters by, and a `DRAIN` the edge its result leaves by:
+
+| Stream | Port | In the array |
+|---|---|---|
+| A | `FEED` on `West` | enters west, moves east |
+| B | `FEED` on `North` | enters north, moves south |
+| an accumulator's init (D, b, or the old C) | `FEED` on `South` | enters south, climbs north to its PE |
+| the result C | `DRAIN` on `North` | moves north, leaves by the north edge |
+
+A `DRAIN` and B's `FEED` share the name `North`; their `port_kind` (`output`, `input`) tells them
+apart. Before #835 a trace's `DRAIN` said `South`, from the program model's single C-stream port;
+the name changed, and no value did.
 
 ### Versions
 
 The file states three versions, because they change for different reasons:
-- **The container (`KPUL0`)** changes when a record or an operand field is added: 1.1 added
+- **The container (`KPUTILEOPS`)** changes when a record or an operand field is added: 1.1 added
   `VALUES_ROW`, 1.2 `STREAMS`, 1.3 `type=`, and 1.4 `acc=`.
 - **The op set (`OPSET`)** changes when an op is added (the table above), or when an existing op's
   meaning changes. Opset 1.8 is such a change: it adds no op, but lets `BIAS_ADD` and `ACTIVATION`
@@ -174,8 +180,8 @@ The file states three versions, because they change for different reasons:
 - **The producer** records who wrote the file.
 
 The container and op-set numbers are the least the file needs, not what the writer knows, so a file
-stays loadable by the oldest reader that understands its content. A reader checks `MIN_CONSUMER`
-against its own version; `PRODUCER` only says who wrote the file, and is never a requirement. A reader refuses an op it does not know, by name. It
+stays loadable by the oldest reader that understands its content and knows its magic (since #837,
+`KPUTILEOPS`). A reader checks `MIN_CONSUMER` against its own version; `PRODUCER` only says who wrote the file, and is never a requirement. A reader refuses an op it does not know, by name. It
 never skips one: a skipped op would compute a wrong answer without saying so.
 
 ## The other records, for comparison

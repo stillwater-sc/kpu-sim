@@ -96,7 +96,7 @@ if(KPU_BUILD_TESTS)
         # A run that fails after L-B's trace is written keeps it, and run.json names it (local review): the trace
         # is L-B's, written before L-CA runs, whatever happens after.
         add_test(NAME kpu_run_summary_blocked_keeps_its_trace
-            COMMAND ${KPU_RUN_PYTHON3} -c "import json, sys; d = sys.argv[1]; m = json.load(open(d + '/run.json')); t = open(d + '/trace.l0', 'rb').read(); ok = m.get('status') == 'error' and m.get('artifacts', {}).get('l0') == 'trace.l0' and t.startswith(b'KPUL0 '); print(m.get('status'), m.get('artifacts')); sys.exit(0 if ok else 1)" ${_blocked})
+            COMMAND ${KPU_RUN_PYTHON3} -c "import json, sys; d = sys.argv[1]; m = json.load(open(d + '/run.json')); t = open(d + '/trace.l0', 'rb').read(); ok = m.get('status') == 'error' and m.get('artifacts', {}).get('l0') == 'trace.l0' and t.startswith(b'KPUTILEOPS '); print(m.get('status'), m.get('artifacts')); sys.exit(0 if ok else 1)" ${_blocked})
         set_tests_properties(kpu_run_summary_blocked_keeps_its_trace PROPERTIES LABELS "program;driver;dmm"
                              FIXTURES_REQUIRED summary_blocked_run)
     endif()
@@ -637,7 +637,7 @@ if(KPU_BUILD_TESTS)
         add_test(NAME kpu_run_l0_refuses_${_retired}
             COMMAND ${CMAKE_COMMAND}
                 -DCMD=$<TARGET_FILE:run>
-                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_48x48x48_t16.l0$<SEMICOLON>--${_retired}$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/should_not_exist_${_retired}
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_48x48x48_t16.tileops$<SEMICOLON>--${_retired}$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/should_not_exist_${_retired}
                 -DEXPECT_CODE=2
                 -DMUST_MATCH=--${_retired}.times.an.L0.program.s.L-T1.run,.which.retired.*kpu-csp-gen
                 -DMUST_NOT_MATCH=values.vs
@@ -651,7 +651,7 @@ if(KPU_BUILD_TESTS)
     add_test(NAME kpu_run_rejects_valueless_option
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_48x48x48_t16.l0$<SEMICOLON>--emit-l0
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_48x48x48_t16.tileops$<SEMICOLON>--emit-l0
             -DEXPECT_CODE=2
             -DMUST_MATCH=--emit-l0:.missing.value
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
@@ -663,7 +663,7 @@ if(KPU_BUILD_TESTS)
     add_test(NAME kpu_run_step_behavioral
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_48x48x48_t16.l0$<SEMICOLON>--level$<SEMICOLON>behavioral$<SEMICOLON>--step$<SEMICOLON>--step-limit$<SEMICOLON>4
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_48x48x48_t16.tileops$<SEMICOLON>--level$<SEMICOLON>behavioral$<SEMICOLON>--step$<SEMICOLON>--step-limit$<SEMICOLON>4
             -DEXPECT_CODE=0
             -DMUST_MATCH=re-executed.one.op.at.a.time
             -DMUST_NOT_MATCH=hop-start
@@ -676,7 +676,7 @@ if(KPU_BUILD_TESTS)
     add_test(NAME kpu_run_step_limit_is_exact
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_48x48x48_t16.l0$<SEMICOLON>--step$<SEMICOLON>--step-limit$<SEMICOLON>4
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_48x48x48_t16.tileops$<SEMICOLON>--step$<SEMICOLON>--step-limit$<SEMICOLON>4
             -DEXPECT_CODE=0
             -DMUST_MATCH=stopped.after.4.of
             -DMUST_NOT_MATCH=stopped.after.5.of
@@ -691,7 +691,7 @@ if(KPU_BUILD_TESTS)
     add_test(NAME kpu_run_emit_after_agreement
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_48x48x48_t16.l0$<SEMICOLON>--emit-l0$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/emit.l0$<SEMICOLON>--emit-l0-result$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/emit.result.l0
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_48x48x48_t16.tileops$<SEMICOLON>--emit-l0$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/emit.l0$<SEMICOLON>--emit-l0-result$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/emit.result.l0
             -DEXPECT_CODE=0
             -DMUST_MATCH=wrote.*emit.l0.*L-B.ran.the.oracle.*wrote.*emit.result.l0
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
@@ -708,7 +708,7 @@ if(KPU_BUILD_TESTS)
     add_test(NAME kpu_run_program_from_file
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${_corpus}/matmul_48x48x48_t16.l0
+            -DARGS=--program$<SEMICOLON>${_corpus}/matmul_48x48x48_t16.tileops
             -DEXPECT_CODE=0
             -DMUST_MATCH=values:.from.file.*behavioral.*L-B.ran.the.oracle
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
@@ -720,7 +720,7 @@ if(KPU_BUILD_TESTS)
     add_test(NAME kpu_run_program_refuses_valueless
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${_corpus}/matmul_32x32x32_t16_kernel.l0
+            -DARGS=--program$<SEMICOLON>${_corpus}/matmul_32x32x32_t16_kernel.tileops
             -DEXPECT_CODE=2
             -DMUST_MATCH=carries.no.values.*--fill-inputs
             -DMUST_NOT_MATCH=values.vs
@@ -732,7 +732,7 @@ if(KPU_BUILD_TESTS)
     add_test(NAME kpu_run_program_fill_inputs
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${_corpus}/matmul_32x32x32_t16_kernel.l0$<SEMICOLON>--fill-inputs
+            -DARGS=--program$<SEMICOLON>${_corpus}/matmul_32x32x32_t16_kernel.tileops$<SEMICOLON>--fill-inputs
             -DEXPECT_CODE=0
             -DMUST_MATCH=values:.synthesized.*behavioral.*L-B.ran.the.oracle
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
@@ -744,7 +744,7 @@ if(KPU_BUILD_TESTS)
     add_test(NAME kpu_run_program_refuses_replacing_values
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${_corpus}/matmul_48x48x48_t16.l0$<SEMICOLON>--fill-inputs
+            -DARGS=--program$<SEMICOLON>${_corpus}/matmul_48x48x48_t16.tileops$<SEMICOLON>--fill-inputs
             -DEXPECT_CODE=2
             -DMUST_MATCH=carries.its.own.values
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
@@ -757,7 +757,7 @@ if(KPU_BUILD_TESTS)
     add_test(NAME kpu_run_program_rejects_derivation_spec
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${_corpus}/matmul_48x48x48_t16.l0$<SEMICOLON>--algo$<SEMICOLON>lu
+            -DARGS=--program$<SEMICOLON>${_corpus}/matmul_48x48x48_t16.tileops$<SEMICOLON>--algo$<SEMICOLON>lu
             -DEXPECT_CODE=2
             -DMUST_MATCH=--algo.left.kpu-run
             -DMUST_NOT_MATCH=values.vs
@@ -772,7 +772,7 @@ if(KPU_BUILD_TESTS)
     add_test(NAME kpu_run_program_refuses_newer_reader
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${_corpus}/needs_a_newer_reader.l0
+            -DARGS=--program$<SEMICOLON>${_corpus}/needs_a_newer_reader.tileops
             -DEXPECT_CODE=2
             -DMUST_MATCH=requires.a.reader
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
@@ -798,9 +798,9 @@ if(KPU_BUILD_TESTS)
     add_test(NAME kpu_run_csp_emit_result
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/linear_64_t16_relu.csp$<SEMICOLON>--inputs$<SEMICOLON>${_corpus}/linear_64_t16_relu.l0$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json$<SEMICOLON>--emit-l0-result$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/linear_csp.result.l0
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/linear_64_t16_relu.csp$<SEMICOLON>--inputs$<SEMICOLON>${_corpus}/linear_64_t16_relu.tileops$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json$<SEMICOLON>--emit-l0-result$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/linear_csp.result.l0
             -DEXPECT_CODE=0
-            -DMUST_MATCH=inputs.from.*linear_64_t16_relu.l0.*replays.to.L-B.s.values.*wrote.*every.operand
+            -DMUST_MATCH=inputs.from.*linear_64_t16_relu.tileops.*replays.to.L-B.s.values.*wrote.*every.operand
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
     )
     # ...and an L0 trace, which runs at L-B on one deployment, refuses a repeated --deploy rather
@@ -808,7 +808,7 @@ if(KPU_BUILD_TESTS)
     add_test(NAME kpu_run_l0_refuses_sweep
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${_corpus}/matmul_48x48x48_t16.l0$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_s1.json$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_t4.json
+            -DARGS=--program$<SEMICOLON>${_corpus}/matmul_48x48x48_t16.tileops$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_s1.json$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_t4.json
             -DEXPECT_CODE=2
             -DMUST_MATCH=--deploy.is.repeated.*L0.trace.runs.at.L-B.on.one.deployment
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
@@ -1214,7 +1214,7 @@ if(KPU_BUILD_TESTS)
     add_test(NAME kpu_run_l0_refuses_lca
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${_corpus}/matmul_48x48x48_t16.l0$<SEMICOLON>--level$<SEMICOLON>cycle-accurate
+            -DARGS=--program$<SEMICOLON>${_corpus}/matmul_48x48x48_t16.tileops$<SEMICOLON>--level$<SEMICOLON>cycle-accurate
             -DEXPECT_CODE=2
             -DMUST_MATCH=an.L0.program.is.a.trace.*kpu-csp-gen
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
@@ -1225,7 +1225,7 @@ if(KPU_BUILD_TESTS)
     add_test(NAME kpu_run_deploy_from_spec
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_48x48x48_t16.l0$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/adr_checkerboard16.json
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_48x48x48_t16.tileops$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/adr_checkerboard16.json
             -DEXPECT_CODE=0
             -DMUST_MATCH=checkerboard.cf16.*run.id.*L-B.ran.the.oracle
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
@@ -1237,7 +1237,7 @@ if(KPU_BUILD_TESTS)
     add_test(NAME kpu_run_refuses_device_flags
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_48x48x48_t16.l0$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/canonical_single.json$<SEMICOLON>--topology$<SEMICOLON>news
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_48x48x48_t16.tileops$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/canonical_single.json$<SEMICOLON>--topology$<SEMICOLON>news
             -DEXPECT_CODE=2
             -DMUST_MATCH=--topology.left.kpu-run.*deployment.spec
             -DMUST_NOT_MATCH=run.id
@@ -1250,7 +1250,7 @@ if(KPU_BUILD_TESTS)
     add_test(NAME kpu_run_reports_unmodelled_fields
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_48x48x48_t16.l0$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/adr_checkerboard16.json
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_48x48x48_t16.tileops$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/adr_checkerboard16.json
             -DEXPECT_CODE=0
             -DMUST_MATCH=L-B.ignores:.*l3.banks.*l1.vectors
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
@@ -1262,7 +1262,7 @@ if(KPU_BUILD_TESTS)
     add_test(NAME kpu_run_refuses_multi_device
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_48x48x48_t16.l0$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/two_devices.json
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_48x48x48_t16.tileops$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/two_devices.json
             -DEXPECT_CODE=2
             -DMUST_MATCH=multi-device.execution.is.not.implemented
             -DMUST_NOT_MATCH=OK:.every.level
@@ -1273,7 +1273,7 @@ if(KPU_BUILD_TESTS)
     add_test(NAME kpu_run_deploy_missing_file
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_48x48x48_t16.l0$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/no_such_deploy.json
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_48x48x48_t16.tileops$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/no_such_deploy.json
             -DEXPECT_CODE=2
             -DMUST_MATCH=cannot.read
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
@@ -1295,7 +1295,7 @@ if(KPU_BUILD_TESTS)
     add_test(NAME kpu_run_rejects_bad_number
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_48x48x48_t16.l0$<SEMICOLON>--step-limit$<SEMICOLON>abc
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_48x48x48_t16.tileops$<SEMICOLON>--step-limit$<SEMICOLON>abc
             -DEXPECT_CODE=2
             -DMUST_MATCH=--step-limit
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake

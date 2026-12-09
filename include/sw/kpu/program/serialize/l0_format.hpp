@@ -71,7 +71,15 @@ struct Version {
     bool operator<=(const Version& o) const { return *this < o || *this == o; }
 };
 
-inline constexpr const char* kMagic = "KPUL0";
+// The magic: a tile-op trace's first word (#837). KPUTILEOPS, spelled out: never shortened to KPUTOPS, which reads as
+// TOPS. Files written before #837 open with KPUL0, from when the trace was called the L0 trace; the reader takes them
+// until v0.12.0 and says so (LoadInfo::legacy_magic), then refuses them like any other wrong magic.
+//
+// NO VERSION MOVES WITH THE MAGIC. The container version says which records a file uses (format_for), and the rename
+// adds none and changes no record's meaning. A reader from before #837 refuses a KPUTILEOPS file by its magic
+// (NotAnL0File), so the rename cannot be mis-read silently, which is what a version bump would guard against.
+inline constexpr const char* kMagic = "KPUTILEOPS";
+inline constexpr const char* kLegacyMagic = "KPUL0";   // accepted until v0.12.0 (#837)
 
 // The dataflow names this build can reconstruct, which are the SpaceTimeMap presets' own
 // names rather than the CLI's aliases -- the file records what the map calls itself, so a
@@ -648,6 +656,8 @@ inline TileOpKind parse_kind(const std::string& s) {
 // What the reader found, so a caller never infers "kernel or test case" from zeros.
 struct LoadInfo {
     bool has_values = false;     // the file declared VALUES inline and carried them
+    // The file opened with the pre-#837 magic, KPUL0: read as before, and the caller should say it is deprecated.
+    bool legacy_magic = false;
     // The L1 stream annotation, if any. The CALLER re-derives the StreamProgram from this
     // plus the program; the file stores the choice, not its consequences.
     bool has_streams = false;
@@ -664,14 +674,16 @@ inline TileProgram read_l0(std::istream& is, LoadInfo* info = nullptr) {
     // AFTER it.
     if (!std::getline(is, line))
         throw FormatError(FormatError::Cause::Truncated, "l0: empty input");
+    bool legacy_magic = false;
     {
         std::istringstream first(detail::trim(line));
         std::string magic, ver;
         first >> magic >> ver;
-        if (magic != kMagic)
+        if (magic != kMagic && magic != kLegacyMagic)
             throw FormatError(FormatError::Cause::NotAnL0File,
-                              "l0: expected magic '" + std::string(kMagic) + "', got '" +
-                              magic + "'");
+                              "l0: expected magic '" + std::string(kMagic) + "' (or the deprecated '" +
+                              std::string(kLegacyMagic) + "'), got '" + magic + "'");
+        legacy_magic = magic == kLegacyMagic;
         const Version file_format = detail::parse_version(ver, "format version");
         // A MAJOR bump means the container changed shape, so an older reader must
         // not try. Minor/patch are additive by the R5 rule.
@@ -1087,6 +1099,7 @@ inline TileProgram read_l0(std::istream& is, LoadInfo* info = nullptr) {
 
     if (info) {
         info->has_values = declares_values;
+        info->legacy_magic = legacy_magic;
         info->has_streams = !declared_dataflow.empty();
         info->dataflow = declared_dataflow;
     }

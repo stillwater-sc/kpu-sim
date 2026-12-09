@@ -1,4 +1,4 @@
-KPUL0 9.0.0
+KPUTILEOPS 9.0.0
 # The other half: a container MAJOR this reader cannot parse, so it must refuse before
 # trying. Hand-written and never regenerated, like its sibling.
 MIN_CONSUMER 1.0.0

@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The L0 trace is the tile-op trace: magic `KPUTILEOPS`, corpus files `.tileops`** (#837, the first of three
+  PRs). A trace now opens with `KPUTILEOPS` (spelled out, never `KPUTOPS`). A reader still takes a `KPUL0` file
+  until v0.12.0, and `kpu-run` warns when it reads one; `LoadInfo::legacy_magic` says which it was. No version
+  moved: the magic adds no record, and an older reader refuses the new magic rather than mis-reading it. The
+  golden corpus's files are renamed `.tileops` and its traces regenerated; `legacy_kpul0_kernel.l0` keeps a
+  pre-rename file, and a test reads it. The run directory's ownership check and `check_run_dir.py` take either
+  magic. The run directory's `trace.l0`, the `--emit-l0*` flags and the docs' naming follow in the next two PRs.
+- **A trace's `DRAIN` port is `North`, the edge the PE array's results leave by** (#835). It said `South`, from
+  the program model's single C-stream port, while the array (as the RTL builds it) drains north. A's `FEED` is
+  `West`, B's `North` and an init's `South`, as before. A port is a name: no value changed. A test holds every
+  init variant's ports to the array's edges.
+
 ### Added
 
 - **The run directory holds L-B's L0 trace, `trace.l0`** (#833). `kpu-run --run-dir` writes it whenever L-B
@@ -22,8 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The L0 trace format: `docs/02-simulation/l0-trace-format.md`** (#833). What a trace is (L-B's run as tile
   operations, not a program) and what it is for, the format record by record, every op kind with its opset,
   the versions, and how it differs from the flow records. Its FEED and DRAIN ports are the streams' logical
-  names: `DRAIN port="South"` names the C stream, while the PE array sends results out of its north edge. The
-  matmul guide reads the one-tile trace (§4).
+  names, and its `DRAIN` said `South` while the PE array sends results out of its north edge (#835 renamed it
+  `North`). The matmul guide reads the one-tile trace (§4).
 
 - **A matmul end to end: `docs/getting-started/matmul/README.md`** (#831). One int8 matmul from `kpu-csp-gen`
   through `kpu-run`, its run directory, its checks and the debug server's views, with what a correct run

@@ -15,7 +15,7 @@
 //   drain X from l2[n]:r to l3[n]:s  its epilogue's ops on X, then L3_WRITEBACK X @ l3[n]:s
 //   call gemm(a, b) to C at l2[n]:r  [FEED init (South), ACC_INIT C from its init] FEED A (West), FEED B (North),
 //                                    MATMUL_ACCUM C += A . B, L2_STAGE C @ l2[n]:r; each `acc` call its two FEEDs and
-//                                    one more MATMUL_ACCUM; after the last, the epilogue's ops and DRAIN C (South)
+//                                    one more MATMUL_ACCUM; after the last, the epilogue's ops and DRAIN C (North)
 //   call getrf / laswp / trsm_ll / trsm_ur / gemm_sub
 //                                    LU_DIAG_FACTOR (a pivot slot of each pivot tile's own) / PIVOT_APPLY / TRSM_LOWER_LEFT /
 //                                    TRSM_UPPER_RIGHT / MATMUL_ACCUM alpha -1, each in place on its result tile
@@ -233,7 +233,9 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
 
     // The Streamer's legs, as the walker records them (M5-2g): a FEED for each operand a gemm streams from L2 into
     // the array (A on the West port, B on the North, an init on the South), and a DRAIN as its result leaves the
-    // array (South), once its chain is whole and its epilogue applied. Structural: neither changes a value.
+    // array (North), once its chain is whole and its epilogue applied. Structural: neither changes a value. The ports
+    // are the PE array's edges (cycle/compute/pe_array.hpp): A enters west, B north, an init south and climbs north,
+    // and results leave north (#835). A DRAIN on North and B's FEED share the name; their port_kind tells them apart.
     const auto feed = [&](const TileCoord& x, const char* port) {
         TileOp f;
         f.kind = TileOpKind::Feed;
@@ -246,7 +248,7 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
         TileOp d;
         d.kind = TileOpKind::Drain;
         d.port_kind = PortKind::Output;
-        d.port = "South";
+        d.port = "North";
         d.outputs = {y};
         t.push(d);
     };
@@ -390,7 +392,7 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                                 throw L0TraceError(who + w + "an init " + x.to_string() + " shaped unlike its result " +
                                                    y.to_string() + ": L0's ACC_INIT takes a one-column operand or a tile of its shape");
                         }
-                        feed(x, "South");   // the C stream's edge: the one its drain leaves by
+                        feed(x, "South");   // the init's edge: it enters south and climbs to its PE
                         TileOp in;
                         in.kind = TileOpKind::AccInit;
                         in.inputs = {x};

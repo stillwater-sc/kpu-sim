@@ -249,6 +249,14 @@ class CheckDmmRunDirSelfTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("optionally", out)
 
+    def test_either_magic_is_a_trace(self):
+        # A trace written before #837 opens with KPUL0, one written since with KPUTILEOPS; anything else is not a trace.
+        self._has_l0()
+        for magic, want in (("KPUTILEOPS", 0), ("KPUL0", 0), ("KPUTOPS", 1), ("KPUL", 1)):
+            (self.d / "trace.l0").write_text(f"{magic} 1.3.0\nEND\n")
+            code, out = run(self.d)
+            self.assertEqual(code, want, f"{magic}: {out}")
+
     def test_a_missing_l0_trace_fails(self):
         self._has_l0()
         (self.d / "trace.l0").unlink()
@@ -262,7 +270,7 @@ class CheckDmmRunDirSelfTest(unittest.TestCase):
             self.skipTest("a POSIX read permission")   # Windows has no geteuid, and chmod(0) does not stop a read
         if os.geteuid() == 0:
             self.skipTest("root reads a file without read permission")
-        (self.d / "trace.l0").write_text("KPUL0 1.3.0\nEND\n")
+        (self.d / "trace.l0").write_text("KPUTILEOPS 1.3.0\nEND\n")
         (self.d / "trace.l0").chmod(0)
         try:
             code, out = run(self.d)
@@ -282,10 +290,10 @@ class CheckDmmRunDirSelfTest(unittest.TestCase):
         (self.d / "run.json").write_text(json.dumps(self.m))
         code, out = run(self.d, "--status", "error")
         self.assertEqual(code, 0, out)
-        (self.d / "trace.l0").write_text("KPUL0 1.3.0\nOP kind=FEED")
+        (self.d / "trace.l0").write_text("KPUTILEOPS 1.3.0\nOP kind=FEED")
         code, out = run(self.d, "--status", "error")
         self.assertEqual(code, 1, out)
-        self.assertIn("is not a whole L0 file", out)
+        self.assertIn("is not a whole tile-op trace", out)
         (self.d / "trace.l0").unlink()
         code, out = run(self.d, "--status", "error")
         self.assertEqual(code, 1, out)
@@ -299,7 +307,7 @@ class CheckDmmRunDirSelfTest(unittest.TestCase):
                 (self.d / "trace.l0").write_text(bad)
                 code, out = run(self.d)
                 self.assertEqual(code, 1, out)
-                self.assertIn("is not a whole L0 file", out)
+                self.assertIn("is not a whole tile-op trace", out)
 
     # A run whose L-CA did not run (M3d-2a): it states why, and has its summary (and L-T1's record) alone.
     def _not_run(self, why):

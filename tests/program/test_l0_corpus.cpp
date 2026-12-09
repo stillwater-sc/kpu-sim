@@ -71,11 +71,11 @@ struct Case {
 
 const std::vector<Case>& cases() {
     static const std::vector<Case> c = {
-        {"matmul 48^3 t16", "matmul_48x48x48_t16.csp", "matmul_48x48x48_t16.l0",
-         "matmul_48x48x48_t16.result.l0"},
-        {"tile LU 64 t16", "lu_64_t16.csp", "lu_64_t16.l0", "lu_64_t16.result.l0"},
-        {"linear 64 t16 relu", "linear_64_t16_relu.csp", "linear_64_t16_relu.l0",
-         "linear_64_t16_relu.result.l0"},
+        {"matmul 48^3 t16", "matmul_48x48x48_t16.csp", "matmul_48x48x48_t16.tileops",
+         "matmul_48x48x48_t16.result.tileops"},
+        {"tile LU 64 t16", "lu_64_t16.csp", "lu_64_t16.tileops", "lu_64_t16.result.tileops"},
+        {"linear 64 t16 relu", "linear_64_t16_relu.csp", "linear_64_t16_relu.tileops",
+         "linear_64_t16_relu.result.tileops"},
     };
     return c;
 }
@@ -206,7 +206,7 @@ TEST_CASE("executing a corpus file is bit-identical to executing the program's t
 }
 
 // The PRODUCER record names the BUILD that wrote a file (producer_version(), from the release
-// tag), not its format: the format's versions are KPUL0, MIN_CONSUMER and OPSET, which the
+// tag), not its format: the format's versions are KPUTILEOPS, MIN_CONSUMER and OPSET, which the
 // comparisons below still hold byte for byte. So the build's version is masked, and a release
 // tag does not fail these tests (v0.9.0 did: the corpus was written at 0.8.0).
 static std::string unproduced(std::string text) {
@@ -274,16 +274,16 @@ TEST_CASE("both version gates refuse, and each is exercised on its own",
     };
     // MIN_CONSUMER 9.0.0 with a container version this reader DOES support, so the only
     // thing that can refuse it is the min_consumer gate itself.
-    refuses("needs_a_newer_reader.l0");
+    refuses("needs_a_newer_reader.tileops");
     // And the container-major check, on its own.
-    refuses("needs_a_newer_container.l0");
+    refuses("needs_a_newer_container.tileops");
 
     // The first fixture must really be past the container gate, or it is the old test
     // again. Asserted by CONSTRUCTION rather than by pinning its container line to a
     // literal: lower only its MIN_CONSUMER and the same bytes must load, which proves the
     // min_consumer gate was the only thing refusing them. A literal version here would
     // stop meaning anything the moment the format reached it.
-    const std::string text = read_file(std::string(kCorpus) + "needs_a_newer_reader.l0");
+    const std::string text = read_file(std::string(kCorpus) + "needs_a_newer_reader.tileops");
     const std::string demand = "MIN_CONSUMER 9.0.0\n";
     const std::size_t at = text.find(demand);
     REQUIRE(at != std::string::npos);
@@ -310,7 +310,7 @@ TEST_CASE("the corpus's kernel case carries no values, and runs once they are sy
     // The VALUES-none mode is a mode the format supports, so something has to load a file
     // written in it. Without this entry the kernel path existed only in a round-trip test
     // that never touched a file, and a reader change could break it in CI's blind spot.
-    const std::string path = std::string(kCorpus) + "matmul_32x32x32_t16_kernel.l0";
+    const std::string path = std::string(kCorpus) + "matmul_32x32x32_t16_kernel.tileops";
     const std::string text = read_file(path);
 
     // A structure-only file must stay readable by the OLDEST reader. That is the property
@@ -365,4 +365,31 @@ TEST_CASE("a recorded input shaped unlike the program's operand is refused, nami
     recorded.operand("A").values[5] = 3.0f;
     CHECK(take_recorded(in, recorded).empty());
     CHECK(in.operand("A").values[5] == 3.0f);
+}
+
+TEST_CASE("the corpus's pre-#837 kernel, as it was checked in, still reads: the KPUL0 compatibility window",
+          "[program][serialize][corpus]") {
+    // legacy_kpul0_kernel.l0 is matmul_32x32x32_t16_kernel's bytes before #835 and #837: the magic KPUL0 and the drain
+    // port South. Never regenerated: it is the evidence that a trace written before the rename still loads, until
+    // v0.12.0 drops KPUL0. Its ops are today's kernel's but for the drain's port name, which changes no value.
+    const std::string old_text = read_file(std::string(kCorpus) + "legacy_kpul0_kernel.l0");
+    LoadInfo info;
+    const TileProgram old = from_string(old_text, &info);
+    CHECK(info.legacy_magic);
+    CHECK_FALSE(info.has_values);
+    std::size_t drains = 0;
+    for (const TileOp& o : old.ops())
+        if (o.kind == TileOpKind::Drain) {
+            CHECK(o.port == "South");
+            ++drains;
+        }
+    CHECK(drains == 4);
+
+    // Renamed by hand, it is today's kernel byte for byte (but its producer): nothing else moved.
+    REQUIRE(old_text.rfind("KPUL0 ", 0) == 0);
+    std::string renamed = "KPUTILEOPS " + old_text.substr(std::strlen("KPUL0 "));
+    const std::string from = "port_kind=output port=\"South\"", to = "port_kind=output port=\"North\"";
+    for (std::size_t at = renamed.find(from); at != std::string::npos; at = renamed.find(from, at + to.size()))
+        renamed.replace(at, from.size(), to);
+    CHECK(unproduced(renamed) == unproduced(read_file(std::string(kCorpus) + "matmul_32x32x32_t16_kernel.tileops")));
 }
