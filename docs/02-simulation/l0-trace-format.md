@@ -25,7 +25,7 @@ kpu-sim is the only source of an L0: L-B writes it while it runs a program
 
 | How | What you get |
 |---|---|
-| `kpu-run --program p.csp --deploy d.json --run-dir <dir>` | `<dir>/trace.tileops`: the trace with the inputs' values. It is written when L-B made a trace and that trace replayed to L-B's values, whatever L-CA did, and run.json names it (`"l0": "trace.tileops"`) |
+| `kpu-run --program p.csp --deploy d.json --run-dir <dir>` | `<dir>/trace.tileops`: the trace with the inputs' values. It is written when L-B made a trace and that trace replayed to L-B's values, whatever L-CA did, and run.json names it (`"tileops": "trace.tileops"`; a run before #837 wrote `"l0": "trace.l0"`) |
 | `--emit-tileops <file>` | the same file, anywhere. Like the next two, it is written only when every level that ran agreed |
 | `--emit-tileops-kernel <file>` | the trace without values (`VALUES none`): the structure only |
 | `--emit-tileops-result <file>` | the operands as the program leaves them: the corpus's expected-output half |
