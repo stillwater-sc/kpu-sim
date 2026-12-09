@@ -63,6 +63,7 @@ build_*/
 .vs/
 .vscode/
 Testing/
+runs/
 
 # Test artifacts
 *_test.csv
