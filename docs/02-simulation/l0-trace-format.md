@@ -173,8 +173,9 @@ The file states three versions, because they change for different reasons:
   does so needs a 1.8 reader.
 - **The producer** records who wrote the file.
 
-Each number is the least the file needs, not what the writer knows, so a file stays loadable by the
-oldest reader that understands its content. A reader refuses an op it does not know, by name. It
+The container and op-set numbers are the least the file needs, not what the writer knows, so a file
+stays loadable by the oldest reader that understands its content. A reader checks `MIN_CONSUMER`
+against its own version; `PRODUCER` only says who wrote the file, and is never a requirement. A reader refuses an op it does not know, by name. It
 never skips one: a skipped op would compute a wrong answer without saying so.
 
 ## The other records, for comparison

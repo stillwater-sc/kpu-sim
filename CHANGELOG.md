@@ -7,7 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The run directory holds L-B's L0 trace, `trace.l0`** (#833). `kpu-run --run-dir` writes it whenever L-B
+  made a trace and its replay reproduced L-B, before L-CA runs, so a run that fails later keeps it; run.json
+  names it (`"l0"`) and the debug server links it. It is written through a temporary created exclusively, so a
+  failed write leaves no partial file and nothing is written through a link. A run with no trace removes an
+  earlier one, and a `trace.l0` or `trace.l0.tmp` that is not the run's own is refused before the run.
+  `check_run_dir.py` holds a named trace to a whole L0 file, whatever the run's status. Each guide run now
+  starts from an empty directory and replays its trace (`kpu_run_matmul_guide_*_l0`).
+
 ### Documentation
+
+- **The L0 trace format: `docs/02-simulation/l0-trace-format.md`** (#833). What a trace is (L-B's run as tile
+  operations, not a program) and what it is for, the format record by record, every op kind with its opset,
+  the versions, and how it differs from the flow records. Its FEED and DRAIN ports are the streams' logical
+  names: `DRAIN port="South"` names the C stream, while the PE array sends results out of its north edge. The
+  matmul guide reads the one-tile trace (§4).
 
 - **A matmul end to end: `docs/getting-started/matmul/README.md`** (#831). One int8 matmul from `kpu-csp-gen`
   through `kpu-run`, its run directory, its checks and the debug server's views, with what a correct run
