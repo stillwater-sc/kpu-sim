@@ -35,11 +35,15 @@ ARTIFACTS = {
 # written when the recorder can record the engine's actions, not a gather's or scatter's rows.
 # And L-B's tile-op trace (trace.tileops), written when L-B made one and its replay reproduced L-B: a gather's rows have
 # no trace. A run before #837 named it l0, trace.l0: a run directory written then still checks.
-OPTIONAL = {"dmm": {"tflow": "tflow", "mflow": "mem.mflow", "tileops": "trace.tileops", "l0": "trace.l0"}}
+# And the PE-array dataflow record (aflow/, #836), written when the run asked for it (kpu-run --aflow).
+OPTIONAL = {"dmm": {"tflow": "tflow", "mflow": "mem.mflow", "tileops": "trace.tileops", "l0": "trace.l0",
+                    "aflow": "aflow"}}
 TRACES = (("tileops", "trace.tileops"), ("l0", "trace.l0"))   # the trace's artifact key and file, today's first
 OPTIONAL_PATTERNS = {"dmm": [(re.compile(r"mflow_dma([1-9][0-9]*)"), "mem.dma{}.mflow")]}
 STATUSES = ("running", "ok", "failed", "error")
-DIRECTORIES = {"mflow", "xue", "dflow", "lb_dflow", "tflow"}   # the artifacts that are bundles (directories), not files
+DIRECTORIES = {"mflow", "xue", "dflow", "lb_dflow", "tflow", "aflow"}
+# The fixed widths of the aflow record's streams (docs/02-simulation/aflow-format.md): a row and an edge event.
+AFLOW_ROW_BYTES, AFLOW_EDGE_BYTES = 32, 12   # the artifacts that are bundles (directories), not files
 
 
 def optional_name(kind, key):
@@ -55,6 +59,35 @@ def optional_name(kind, key):
 
 def is_directory(key):
     return key in DIRECTORIES or key.startswith("mflow_dma")
+
+
+def check_aflow(a):
+    """The aflow bundle's shape: a kpu-aflow 1 manifest, and each node's four streams there, the fixed-width ones whole.
+    Its invariants are aflow_check.py's (#836 PR 2)."""
+    bad = []
+    try:
+        man = json.loads((a / "manifest.json").read_text())
+    except (OSError, ValueError) as e:
+        return [f"aflow/manifest.json does not read: {e}"]
+    if not isinstance(man, dict) or man.get("format") != "kpu-aflow" or man.get("version") != 1:
+        return ["aflow/manifest.json is not a version-1 kpu-aflow manifest"]
+    nodes = man.get("nodes")
+    if not isinstance(nodes, list):
+        return ["aflow/manifest.json has no nodes list"]
+    for n in nodes:
+        streams = n.get("streams") if isinstance(n, dict) else None
+        if not isinstance(streams, dict) or set(streams) != {"rows", "lanes", "pes", "edges"}:
+            bad.append(f"aflow node {n.get('node') if isinstance(n, dict) else n!r} does not name its four streams")
+            continue
+        for key, name in streams.items():
+            f = a / str(name)
+            if not isinstance(name, str) or "/" in name or not f.is_file():
+                bad.append(f"aflow's {key} stream {name!r} is not there")
+                continue
+            width = {"rows": AFLOW_ROW_BYTES, "edges": AFLOW_EDGE_BYTES}.get(key)
+            if width and f.stat().st_size % width:
+                bad.append(f"aflow/{name} is not whole {width}-byte records")
+    return bad
 
 
 def check_xue_bin(d, m):
@@ -130,6 +163,8 @@ def check(d, want_status):
                 bad.append(f"{name} is named but is not there as a {'directory' if is_directory(key) else 'file'}")
             elif is_directory(key) and not (d / name / "manifest.json").is_file():
                 bad.append(f"{name} has no manifest.json")
+            elif key == "aflow":
+                bad += check_aflow(d / name)
         if kind == "dmm" and not not_run:
             bad += check_xue_bin(d, m)
         res = m.get("result")
@@ -158,8 +193,9 @@ def check(d, want_status):
                 bad.append(f"{name} is not a whole tile-op trace (it starts with KPUTILEOPS and ends with END)")
         elif m.get("status") not in ("ok", "failed") and key in arts_any:
             bad.append(f"artifact {key} is {arts_any[key]!r}, not {name}")
-    if (d / "run.json.tmp").exists():
-        bad.append("run.json.tmp was left behind")
+    for left in ("run.json.tmp", "aflow.tmp"):
+        if (d / left).exists():
+            bad.append(f"{left} was left behind")
     for b in bad:
         print(f"  {b}")
     print(f"check_run_dir: {d}: {'FAIL' if bad else 'PASS'} ({m.get('status')}, {m.get('device')})")

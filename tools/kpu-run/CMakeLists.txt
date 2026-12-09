@@ -220,6 +220,48 @@ if(KPU_BUILD_TESTS)
                     ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p4)
         set_tests_properties(kpu_run_dcsp_run_dir_check_selftest PROPERTIES LABELS "program;driver;cycle;dmm"
                              FIXTURES_REQUIRED dcsp_p4_run_dir)
+        # The PE-array dataflow record (#836): --aflow writes aflow/ into the run directory, which check_run_dir.py
+        # accepts and shape-checks, and its self-test breaks.
+        set(_aflow_run ${CMAKE_CURRENT_BINARY_DIR}/runs/aflow_bias_row)
+        set(_aflow_args --program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_16_t4_bias_row.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json)
+        add_test(NAME kpu_run_aflow_run_dir
+            COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:run>
+                -DARGS=${_aflow_args}$<SEMICOLON>--run-dir$<SEMICOLON>${_aflow_run}$<SEMICOLON>--aflow$<SEMICOLON>on
+                -DEXPECT_CODE=0 -DMUST_MATCH=aflow:.1.node,.[0-9.]+.MB -DMUST_NOT_MATCH=TRUNCATED
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_aflow_run_dir PROPERTIES FIXTURES_SETUP aflow_run_dir)
+        add_test(NAME kpu_run_aflow_run_dir_check
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/check_run_dir.py ${_aflow_run} --status ok)
+        add_test(NAME kpu_run_aflow_run_dir_check_selftest
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_check_run_dir.py ${_aflow_run})
+        set_tests_properties(kpu_run_aflow_run_dir_check kpu_run_aflow_run_dir_check_selftest PROPERTIES
+                             FIXTURES_REQUIRED aflow_run_dir)
+        # Its refusals, each before anything runs: no run directory, a node off the mesh, a spec it does not read.
+        foreach(_case "needs_run_dir|on|it.needs.--run-dir|0"
+                      "node_off_the_mesh|node=1|node.1.is.not.in.the.program.s.1-node.mesh|1"
+                      "unknown_key|nodes=0|.nodes=0..is.not.one.of.node=|1"
+                      "empty_window|from=10,to=10|from=10.is.not.before.to=10|1"
+                      "cap_zero|cap=0|cap=0..a.record.of.no.bytes|1"
+                      "node_twice|node=0,node=0|node=0.is.given.twice|1"
+                      "not_a_number|to=12ns|to=.12ns..is.not.a.non-negative.integer|1")
+            string(REPLACE "|" ";" _f "${_case}")
+            list(GET _f 0 _name)
+            list(GET _f 1 _spec)
+            list(GET _f 2 _msg)
+            list(GET _f 3 _with_dir)
+            set(_dir_args "")
+            if(_with_dir)
+                set(_dir_args $<SEMICOLON>--run-dir$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/aflow_refused_${_name})
+            endif()
+            add_test(NAME kpu_run_aflow_${_name}
+                COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:run>
+                    -DARGS=${_aflow_args}${_dir_args}$<SEMICOLON>--aflow$<SEMICOLON>${_spec}
+                    -DEXPECT_CODE=2 -DMUST_MATCH=${_msg}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+            set_tests_properties(kpu_run_aflow_${_name} PROPERTIES LABELS "program;driver;cycle;dmm;aflow")
+        endforeach()
+        set_tests_properties(kpu_run_aflow_run_dir kpu_run_aflow_run_dir_check kpu_run_aflow_run_dir_check_selftest
+                             PROPERTIES LABELS "program;driver;cycle;dmm;aflow")
         set_tests_properties(kpu_run_dcsp_p4_run_dir_check kpu_run_dcsp_p4_dflow_check kpu_run_dcsp_p4_lb_dflow_check kpu_run_dcsp_p4_served
                              kpu_run_dcsp_p4_machine_view kpu_run_dcsp_p4_domainflow PROPERTIES LABELS "program;driver;cycle;dmm"
                              FIXTURES_REQUIRED dcsp_p4_run_dir)

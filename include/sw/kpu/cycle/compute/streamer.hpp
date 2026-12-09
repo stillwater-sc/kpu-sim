@@ -35,6 +35,10 @@
 // row loaded into a lane without its credit is. The hardware cannot wait, so neither does this.
 // What D a configuration needs is measured: max_round_trip().
 //
+// THE OBSERVER (#836, the PE-array dataflow view): an optional StreamerObserver (array_observer.hpp) is told each
+// L2 row's transaction where the Streamer does each step (read, return, write into its stream buffer), each element
+// the stream buffers stream, and the buffers at the end of each clock. Null, the default, costs one test a step.
+//
 // COUNTERS. A command is an item: it arrives when it fires and completes at `completed`. The
 // Streamer is busy in a clock it has a command in flight or a lane streaming; otherwise it is
 // stalled waiting for its next command's tiles (no data).
@@ -44,6 +48,7 @@
 // ============================================================================
 
 #include <sw/kpu/cycle/component.hpp>
+#include <sw/kpu/cycle/compute/array_observer.hpp>
 #include <sw/kpu/cycle/compute/l1_lanes.hpp>
 #include <sw/kpu/cycle/compute/l2_program.hpp>
 #include <sw/kpu/cycle/compute/panel_program.hpp>
@@ -214,6 +219,8 @@ public:
     }
     // The Combiner's tokens: a merge's partial is staged, so the merging command may fire (#618).
     void connect_merge_staged(Link<SlotCredit>& staged) { merge_staged_ = &staged; }
+    // The observer of its rows and stream buffers (null: none). It must outlive the run, or be detached first.
+    void observe(StreamerObserver* o) { observer_ = o; }
 
     void evaluate(Cycle now) override {
         if (!reads_ || !data_ || !ready_) throw std::logic_error(where(now) + ": not connected");
@@ -254,6 +261,7 @@ public:
                                                              : "expected read " + std::to_string(it->id)));
             it->bytes = std::move(d.bytes);
             max_round_trip_ = std::max(max_round_trip_, now - it->issued);
+            if (observer_) observer_->on_return(now, it->rec);
         }
         // The lanes stream, before this clock's loads: a lane's last element leaves as its next
         // block loads.
@@ -281,6 +289,7 @@ public:
                 if (!out || !out->can_push(now))
                     throw L1Fault(where(now) + ": the L1 vector buffer has no room for command " + std::to_string(w.command) +
                                   "'s " + std::string(1, w.side) + " row " + std::to_string(w.lane));
+                if (observer_) observer_->on_write(now, w.rec, c.k, false);
                 out->push(now, VectorRow{++id_, w.command, w.side, w.lane, std::move(*w.bytes)});
                 --reserved_[side];
                 if (--loads_left_[w.command] == 0) {
@@ -301,6 +310,7 @@ public:
                                       std::to_string(w.lane) + " of command " + std::to_string(w.command) + "'s init");
                     init_out_[j]->push(now, InitElement{++id_, j, w.lane, w.command, v});
                 }
+                if (observer_) observer_->on_write(now, w.rec, c.b.lanes, false);
                 if (--loads_left_[w.command] == 0) {
                     records_[w.command].completed = now;
                     counters().complete();
@@ -316,8 +326,9 @@ public:
                     v |= std::uint32_t((*w.bytes)[std::size_t(k) * config_.element_bytes + i]) << (8 * i);
                 block[k] = v;
             }
-            (w.side == 'A' ? a_ : b_).load(now, w.lane, std::move(block), w.command, c.first, c.last,
-                                           c.init.lanes > 0, c.negate);
+            const bool seamless = (w.side == 'A' ? a_ : b_).load(now, w.lane, std::move(block), w.command, c.first, c.last,
+                                                                 c.init.lanes > 0, c.negate);
+            if (observer_) observer_->on_write(now, w.rec, c.k, seamless);
             if (--loads_left_[w.command] == 0) {
                 records_[w.command].completed = now;   // `completed`: the last read has landed
                 counters().complete();
@@ -327,12 +338,15 @@ public:
         }
         a_.settle();
         b_.settle();
+        if (observer_) observer_->on_lanes(now, a_, b_);
         // The reads due now.
         while (!pending_.empty() && pending_.front().at <= now) {
             const Pending p = pending_.front();
             if (p.at < now) throw std::logic_error(where(now) + ": a read due at " + std::to_string(p.at) + " not issued");
             if (p.copy) {   // lane 0's held row, again: no read
-                awaited_.push_back({0, p.side, p.lane, p.command, now, now + config_.read_delay, std::nullopt, true});
+                awaited_.push_back({0, p.side, p.lane, p.command, now, now + config_.read_delay, std::nullopt, true, rows_});
+                if (observer_) observer_->on_read(now, rows_, AflowSide::Init, p.lane, 0, p.command, p.slot, p.row, true);
+                ++rows_;
                 pending_.pop_front();
                 moved = true;
                 continue;
@@ -342,8 +356,16 @@ public:
                               std::to_string(p.lane) + " of command " + std::to_string(p.command) +
                               ": the Streamer reads on its schedule and cannot wait");
             reads_->push(now, L2RowRead{++id_, p.slot, p.row, p.tile, p.first, p.last, std::nullopt});   // bound by its token
-            awaited_.push_back({id_, p.side, p.lane, p.command, now, now + config_.read_delay, std::nullopt});
+            awaited_.push_back({id_, p.side, p.lane, p.command, now, now + config_.read_delay, std::nullopt, false, rows_});
             issues_.push_back({now, p.side, p.lane, p.command});
+            if (observer_) {
+                const bool vec = program_[p.command].vector.has_value();
+                const AflowSide side = vec ? AflowSide::Vector : p.side == 'I' ? AflowSide::Init
+                                                              : p.side == 'A' ? AflowSide::A : AflowSide::B;
+                const std::uint32_t buffer = !vec ? 0 : p.side == 'A' ? 0 : p.side == 'B' ? 1 : 2;
+                observer_->on_read(now, rows_, side, p.lane, buffer, p.command, p.slot, p.row, false);
+            }
+            ++rows_;
             pending_.pop_front();
             moved = true;
         }
@@ -415,6 +437,7 @@ public:
 
     // Queries, for the tests and the cross-component invariants.
     [[nodiscard]] const Config& config() const { return config_; }
+    [[nodiscard]] const StreamerProgram& program() const { return program_; }
     [[nodiscard]] const std::vector<Record>& records() const { return records_; }
     [[nodiscard]] const std::vector<Issue>& issues() const { return issues_; }
     [[nodiscard]] const L1LaneBuffers& a_lanes() const { return a_; }
@@ -450,6 +473,7 @@ private:
         Cycle issued, load_at;
         std::optional<std::vector<std::uint8_t>> bytes;
         bool copy = false;   // loads lane 0's row of its command's repeated init
+        std::uint32_t rec = 0;   // its number among the Streamer's rows, from 0: the observer's name for it
     };
     struct Token {
         TileID tile;
@@ -636,6 +660,8 @@ private:
         for (std::uint32_t m = 0; m < lanes.lanes(); ++m) {
             std::optional<L1Element> e = lanes.stream(now, m);
             if (!e) continue;
+            if (observer_)
+                observer_->on_stream(now, &lanes == &a_ ? AflowSide::A : AflowSide::B, m, e->k, lanes.left(m) == 0);
             if (!out[m]->can_push(now))
                 throw L1Fault(where(now) + ": the array did not take lane " + std::to_string(m) + "'s element " +
                               std::to_string(e->k) + " of command " + std::to_string(e->command) +
@@ -672,6 +698,7 @@ private:
         held_ = initial_;
         head_ = 0;
         id_ = 0;
+        rows_ = 0;
         max_round_trip_ = 0;
     }
     Config config_;
@@ -690,6 +717,8 @@ private:
     std::size_t head_ = 0;
     std::uint64_t id_ = 0;
     Cycle max_round_trip_ = 0;
+    std::uint32_t rows_ = 0;                 // rows read (or copied) so far: the next row's number
+    StreamerObserver* observer_ = nullptr;
     Link<L2RowRead>* reads_ = nullptr;
     Link<L2RowData>* data_ = nullptr;
     Link<SlotReady>* ready_ = nullptr;

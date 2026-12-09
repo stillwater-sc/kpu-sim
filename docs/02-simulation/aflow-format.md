@@ -1,0 +1,174 @@
+# The PE-array dataflow record: `aflow`, format `kpu-aflow` version 1
+
+**Tracking:** #836. **Design:** `docs/plans/pe-array-dataflow-view.md`. **Writer:**
+`include/sw/kpu/cycle/record/aflow_recorder.hpp`. **Tests:** `tests/cycle/test_cycle_aflow_recorder.cpp`.
+
+`aflow` records, for an L-CA node, the transaction that turns a wide L2 row into one element a clock (the L1
+stream buffers) and every storage location of the PE array, clock by clock. Only L-CA has that state, so only an
+L-CA machine run writes it. The record copies the components' own state where they hold it; it never rebuilds it
+from a formula.
+
+## Taking one
+
+```bash
+build/tools/kpu-run/kpu-run --program runs/matmul/one_tile.csp \
+    --deploy tests/program/deploy/kpu_dmm_1x1.json --run-dir runs/matmul/one_tile --aflow on
+```
+
+`--aflow` needs `--run-dir`, and writes `aflow/` there; `run.json` names it as the artifact `aflow`. Its value is
+`on` (node 0, the whole run, a 256 MB cap) or comma-separated keys:
+
+| Key | Meaning | Default |
+|---|---|---|
+| `node=<n>` | a node to record; repeat it for more (`node=0,node=3`) | node 0 |
+| `from=<clock>`, `to=<clock>` | the KPU clocks `[from, to)` recorded | the whole run |
+| `cap=<MB>` | the record's size limit, in MiB | 256 |
+
+A node not in the program's mesh is refused (exit 2). A node in the mesh that does not compute has no PE array:
+kpu-run says so in its summary and records the others. A recording that reaches its cap stops at that clock, and
+the manifest says `truncated_at`; the run goes on, and kpu-run's summary says `TRUNCATED`. A run without `--aflow`
+writes no `aflow/`, removes an earlier run's, and runs exactly as it would have: the hooks are one null test per
+component per clock.
+
+**Sizes, measured:** the matmul guide's one-tile run (a 16 × 16 tile on the 64 × 64 array, 287 clocks) records
+0.7 MB; its 2 × 2 mesh run with bias (`--m 32 --n 64 --k 48 --tile 16 --init bias`, 1321 clocks) 4.9 MB for node
+0 and 19.5 MB for all four nodes. The pes stream is most of it.
+
+## The bundle
+
+```
+aflow/
+├── manifest.json     format kpu-aflow, version 1
+├── node<n>.rows      each L2 row's transaction
+├── node<n>.lanes     each clock: every L1 stream buffer's state
+├── node<n>.pes       each clock: every occupied PE location
+└── node<n>.edges     each element crossing the array's edges
+```
+
+It is written into `aflow.tmp/` and renamed, so a reader never sees half a record. Every stream is little-endian
+and fixed-width (the u16s are not aligned), so a browser reads it with a `DataView`.
+
+### manifest.json
+
+```jsonc
+{
+  "format": "kpu-aflow", "version": 1,
+  "producer": "kpu-run 0.11.0",
+  "clock": { "domain": "kpu", "period_ps": 1000.0 },
+  "window": { "from": 0, "to": null },      // to: null is the whole run
+  "cap_bytes": 268435456,
+  "end": 287,                               // the KPU clock the run stopped at
+  "truncated_at": null,                     // or the clock the cap was reached at
+  "failure": "...",                         // present only when the run stopped on one (an L1Fault, say)
+  "nodes": [ {
+      "node": 0,
+      "block": "dmm1x1/cf[0]/array",        // the structure record's pe_array block
+      "rows": 64, "cols": 64,               // R and C: the array, and the A and B stream buffers
+      "lane_capacity": 64,                  // the elements a stream buffer holds: one L2 row's
+      "read_delay": 32,                     // D: the Streamer's read pipeline, from a read to its write
+      "commands": [ { "id": 0, "k": 16, "a_lanes": 16, "b_lanes": 16, "init_lanes": 0,
+                      "first": true, "last": true, "vector": false, "result": true } ],
+      "counts": { "rows": 32, "pes_frames": 109, "lanes_frames": 32, "edges": 1536 },
+      "streams": { "rows": "node0.rows", "lanes": "node0.lanes", "pes": "node0.pes", "edges": "node0.edges" }
+  } ]
+}
+```
+
+A command is the node's Streamer command, numbered from 0 in the order it fires; `commands[i]` describes command
+`i` everywhere in the streams. Joining a command to its program step (the domain-flow debugger's `STREAM` event) is
+the view's work, in a later step of #836.
+
+### node\<n\>.rows: the L1 stream-buffer transaction, 32 bytes a row
+
+```
+u32 issued      the clock the Streamer read the row from L2
+u32 returned    the clock it came back (0xFFFFFFFF: never, the run stopped first)
+u32 written     the clock it was written, whole, into its stream buffer (or onto the init links, or the vector buffer)
+u32 first_out   the clock its first element left the stream buffer; an init row: its write clock
+u32 last_out    the clock its last element left; an init row: its write clock
+u8  side        'A', 'B', 'I' (an init row) or 'V' (a vector command's row, into the L1 vector buffer)
+u16 lane        the stream buffer (A, B), the init's row (I), or the operand's row (V)
+u16 command
+u16 l2_slot, l2_row    where in L2 it was read
+u16 elements    the elements written (A, B), the init words (I), the vector row's words (V)
+u8  flags       bit 0 first, 1 last (the reduction chain's), 2 init (A and B of a command with an init),
+                3 negate, 4 seamless, 5 copy; bits 6-7 a vector row's lane of the vector buffer (0 A, 1 B, 2 C)
+```
+
+Rows are in the order the Streamer read them, and are recorded whole for the run, whatever the clock window, until
+the cap stops the recording.
+
+- **The slack** of a row is `written − returned`: the clocks it waited in the read pipeline. The narrowest over
+  the run is `read_delay − max_round_trip()`.
+- **The stagger:** lane m of a command is read at `a + 1 + m` (a, the clock the command fired) and written at
+  `issued + D`, so lane m is written one clock after lane m − 1.
+- **The stream:** an A or B row's first element leaves at `written + 1` and its last at `written + elements`.
+- **Seamless:** the row was written in the clock its stream buffer's previous row's last element left: the lane
+  streamed with no bubble.
+- **A copy** is a repeated init row's lane after the first (a bias row, #759): it reads nothing from L2 and loads
+  the row lane 0 read. Its `returned` is its `issued`.
+
+### node\<n\>.lanes: the stream buffers, one frame per clock they hold or move anything
+
+```
+frame := u32 clock, lane[R + C]            the A buffers 0..R-1, then the B buffers 0..C-1
+lane  := u16 left, u16 command, u8 credit, u8 loaded_this_clock, u16 streamed_k (0xFFFF: none)
+```
+
+Taken at the end of the clock, after its loads and the credits' return. A clock with no frame has every buffer
+empty and idle. A write shows `left` jumping to the row's length with `loaded_this_clock` set; each clock after
+it, `left` falls by one and `streamed_k` names the element that left. The elements still in a buffer are
+`[length − left, length)`. `credit` is the lane's credit (`left ≤ 1`).
+
+### node\<n\>.pes: the PE array, one frame per clock any PE holds anything
+
+```
+frame := u32 clock, u32 count, entry[count]
+entry := u16 row, u16 col, u8 loc, u8 flags, u16 command, u16 k, u16 origin_row
+```
+
+A frame holds the registers **as the PEs compute on them in that clock**: an A entry at PE(i, j) in clock t is a
+MAC at t, the clock `PEArray::macs()` logs. Entries are in row-major order and, within a PE, in `loc` order. A
+clock with no frame has every PE empty.
+
+| loc | Location | L-CA state | command, k, origin_row |
+|---|---|---|---|
+| 0 | consolidator slot A | `PE::a` | A's element |
+| 1 | consolidator slot B | `PE::b` | B's element |
+| 2 | consolidator slot C-in | `PE::pending`: an init latched, waiting for its reduction's first product | its command; origin_row its row |
+| 3 | init register | `PE::init`: an init climbing north through the PE | its command; origin_row the row it is for |
+| 4 | accumulator | live from a reduction's first product through its last (**derived**: L-CA's accumulator has no valid bit) | the reduction's command and the last k accumulated |
+| 5 | north register | `PE::c_up`: a result passing north | its command; origin_row the PE row it launched from |
+
+Flags: bit 0 first, 1 last, 2 init, 3 negate (A's and B's markers, and the MAC's on an accumulator entry), 4
+padded (a product or result of a column past the tile). On an accumulator entry, bits 5-6 are the PE's ALU class in
+the clock (#547): 0 useful, 1 padded, 2 draining, 3 waiting. An empty cell is waiting; a cell with a north entry
+and no A is draining.
+
+### node\<n\>.edges: the array's edges, 12 bytes an event
+
+```
+u32 clock, u8 edge, u16 index, u16 command, u16 k_or_row, u8 flags
+edge: 0 west (A in), 1 north-in (B in), 2 south-in (an init in), 3 north-out (a result out, to the Combiner)
+index: the row (west) or the column
+k_or_row: the element's k (west, north-in); the PE row an init is for (south-in) or a result came from (north-out)
+flags: as a pes entry's
+```
+
+Recorded where the array pops its links and pushes its results. Element k of a row enters its edge at
+`written + 2 + k`: it leaves the stream buffer at `written + 1 + k` and crosses a link of one clock.
+
+## The orientation it records
+
+A enters at the **west** edge and moves east; B enters at the **north** edge and moves south; inits enter at the
+**south** edge and climb north; results leave at the **north** edge (#835). On the rig of
+`test_cycle_aflow_recorder.cpp` the test measures the RTL's clocks from the record: PE(i, j) holds A and B of
+element k at `s + 1 + i + j + k`, s the clock row 0's element 0 enters the west edge, and column j carries row i's
+result out at `s + K + j + 2i`.
+
+## What is not in version 1
+
+- **Values.** Version 2 adds each register's bits, for the value view (the plan's §3.6).
+- **The Combiner's column buffers.** The record stops at the north edge.
+- **A command's program step.** The manifest's commands are the Streamer's; the join to `dflow`'s steps comes with
+  the view.

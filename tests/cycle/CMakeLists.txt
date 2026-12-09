@@ -147,7 +147,8 @@ endif()
 
 # A DMM run as a .dflow version 7 record (docs/plans/dflow-v7-level2.md, step 2), and its check.
 add_executable(test_cycle_machine_dflow test_cycle_machine_dflow.cpp)
-target_link_libraries(test_cycle_machine_dflow PRIVATE Catch2::Catch2WithMain kpu_memory_components kpu_program)
+target_link_libraries(test_cycle_machine_dflow PRIVATE Catch2::Catch2WithMain kpu_memory_components kpu_program
+                      $<TARGET_NAME_IF_EXISTS:nlohmann_json::nlohmann_json>)
 target_include_directories(test_cycle_machine_dflow PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_compile_definitions(test_cycle_machine_dflow PRIVATE KPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
                            KPU_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
@@ -228,11 +229,24 @@ set_target_properties(test_cycle_periphery PROPERTIES FOLDER "Tests/Cycle")
 add_test(NAME test_cycle_periphery COMMAND test_cycle_periphery)
 set_tests_properties(test_cycle_periphery PROPERTIES LABELS "cycle;periphery;noc;v0.10")
 
+# The PE-array dataflow record, aflow (#836; docs/plans/pe-array-dataflow-view.md §5, 1 to 3): the record is the
+# array's and the Streamer's own state, the RTL's clocks measured from it, its window and cap, a machine run's.
+add_executable(test_cycle_aflow_recorder test_cycle_aflow_recorder.cpp)
+target_link_libraries(test_cycle_aflow_recorder PRIVATE Catch2::Catch2WithMain kpu_memory_components kpu_program
+                      $<TARGET_NAME_IF_EXISTS:nlohmann_json::nlohmann_json>)
+target_include_directories(test_cycle_aflow_recorder PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_compile_definitions(test_cycle_aflow_recorder PRIVATE KPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+                           KPU_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+kpu_set_target_options(test_cycle_aflow_recorder)
+set_target_properties(test_cycle_aflow_recorder PROPERTIES FOLDER "Tests/Cycle")
+add_test(NAME test_cycle_aflow_recorder COMMAND test_cycle_aflow_recorder)
+set_tests_properties(test_cycle_aflow_recorder PROPERTIES LABELS "cycle;array;aflow;v0.11")
+
 # The memory-flow recorder (docs/plans/cycle-mflow-and-debug-server.md step 1): a cycle-core run as
 # a .mflow record. The test writes kpu_s1's and the T4's bundles; mflow_check.py checks them.
 add_executable(test_cycle_mflow_recorder test_cycle_mflow_recorder.cpp)
 target_link_libraries(test_cycle_mflow_recorder PRIVATE Catch2::Catch2WithMain kpu_simulator kpu_memory_components
-                      kpu_trace kpu_program)
+                      kpu_trace kpu_program $<TARGET_NAME_IF_EXISTS:nlohmann_json::nlohmann_json>)
 target_include_directories(test_cycle_mflow_recorder PRIVATE ${CMAKE_SOURCE_DIR}/include)
 target_compile_definitions(test_cycle_mflow_recorder PRIVATE KPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
                            KPU_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")

@@ -229,6 +229,49 @@ class CheckDmmRunDirSelfTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("tflow has no manifest.json", out)
 
+    # The PE-array dataflow record (#836): written when the run asked for it (--aflow), so optional; when named, a
+    # kpu-aflow 1 bundle with each node's four streams, the fixed-width ones whole.
+    def _has_aflow(self):
+        if "aflow" not in self.m.get("artifacts", {}):
+            self.skipTest("this machine run wrote no aflow/ (run it with --aflow)")
+
+    def test_a_leftover_aflow_temporary_fails(self):
+        (self.d / "aflow.tmp").mkdir()
+        code, out = run(self.d)
+        self.assertEqual(code, 1, out)
+        self.assertIn("aflow.tmp was left behind", out)
+
+    def test_an_aflow_named_but_not_there_fails(self):
+        self._has_aflow()
+        shutil.rmtree(self.d / "aflow")
+        code, out = run(self.d)
+        self.assertEqual(code, 1, out)
+        self.assertIn("aflow is named but is not there", out)
+
+    def test_an_aflow_of_another_format_fails(self):
+        self._has_aflow()
+        m = json.loads((self.d / "aflow" / "manifest.json").read_text())
+        m["format"] = "kpu-mflow"
+        (self.d / "aflow" / "manifest.json").write_text(json.dumps(m))
+        code, out = run(self.d)
+        self.assertEqual(code, 1, out)
+        self.assertIn("not a version-1 kpu-aflow manifest", out)
+
+    def test_an_aflow_stream_cut_short_fails(self):
+        self._has_aflow()
+        rows = self.d / "aflow" / "node0.rows"
+        rows.write_bytes(rows.read_bytes()[:-1])
+        code, out = run(self.d)
+        self.assertEqual(code, 1, out)
+        self.assertIn("node0.rows is not whole 32-byte records", out)
+
+    def test_an_aflow_stream_missing_fails(self):
+        self._has_aflow()
+        (self.d / "aflow" / "node0.pes").unlink()
+        code, out = run(self.d)
+        self.assertEqual(code, 1, out)
+        self.assertIn("aflow's pes stream 'node0.pes' is not there", out)
+
     # L-B's tile-op trace: written when its replay reproduced L-B, so optional; when named, a whole tile-op trace file there.
     def _has_trace(self):
         if "tileops" not in self.m.get("artifacts", {}):

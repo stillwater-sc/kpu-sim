@@ -92,7 +92,8 @@ public:
 
     // Loads `block` into `lane`; it streams from the next clock. `first` and `last` mark the block's
     // first and last elements as the reduction's. Raises L1Fault if the lane does not hold its credit.
-    void load(Cycle now, std::uint32_t lane, std::vector<std::uint32_t> block, std::uint32_t command, bool first,
+    // Returns whether the load is seamless: in the clock the lane's previous block's last element left.
+    bool load(Cycle now, std::uint32_t lane, std::vector<std::uint32_t> block, std::uint32_t command, bool first,
               bool last, bool init = false, bool negate = false) {
         Lane& l = at(lane);
         if (!l.credit)
@@ -110,7 +111,8 @@ public:
                                    " elements still to stream");
         l.credit = false;
         ++l.stats.loads;
-        if (l.emptied == now && l.stats.elements > 0) ++l.stats.seamless;
+        const bool seamless = l.emptied == now && l.stats.elements > 0;
+        if (seamless) ++l.stats.seamless;
         l.left = static_cast<std::uint32_t>(block.size());
         l.block = std::move(block);
         l.command = command;
@@ -119,6 +121,7 @@ public:
         l.init = init;
         l.negate = negate;
         l.start = now + 1;
+        return seamless;
     }
 
     // End of the clock: a lane whose `left` is at most 1 has its credit back.
