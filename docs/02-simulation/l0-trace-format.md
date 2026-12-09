@@ -103,12 +103,14 @@ ignores, and no field ever moves. Strings are double-quoted. The reader and writ
 
 - One record for each tensor, with its shape and its tiling. Tiles at the right and bottom edges are
   clamped to the tensor, so a 7 × 9 tensor in 4 × 4 tiles has 2 × 3 tiles, the last ones partial.
-- `type` is the number system its elements are stored in. A reader accepts the number systems its
-  build registers (`src/program/numeric.cpp`): today `fp32`, `int8` and `int32`. Any other name is
-  refused as a malformed `OPERAND` until it is registered there. It is optional and defaults to `fp32`: the writer leaves it out for an
+- `type` is the number system its elements are stored in. A reader accepts `fp32` and the integer
+  number systems its build registers (`src/program/numeric.cpp`): today `fp32`, `int8` and `int32`.
+  Any other name is refused as a malformed `OPERAND`. Registering an integer type is enough to read
+  it; another real type (an `fp16`, say) is refused even when registered, until the reader
+  (`l0_format.hpp`) learns it. It is optional and defaults to `fp32`: the writer leaves it out for an
   fp32 operand, so an all-fp32 trace (LU's, for one) has no `type=` at all.
 - `acc` is the number system it accumulates in, when that differs from `type`; a requantized output
-  is one.
+  is one. It must be a registered integer type.
 
 `VALUES_ROW "<name>" <row> v0 v1 ...` gives one row of an operand's elements, the whole row across
 all its tiles. A file with `VALUES inline` carries every row of every operand.
