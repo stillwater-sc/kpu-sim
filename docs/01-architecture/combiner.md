@@ -70,7 +70,7 @@ The merge is in the CSP language and at every level (#429's merge, #430's progra
   of its tiles runs the gemm on a fresh accumulator in the fabric, and its Drain carries the
   Combiner's merge into the slot: **overwrite** for the tile's first K block, **accumulate** for
   the rest (a read-modify-write in L2). The store writes the slot back through L3 to DRAM.
-- **The trace records it** as `MATMUL_MERGE` (L0 opset 1.5), with the merge mode and the
+- **The trace records it** as `MATMUL_MERGE` (opset 1.5 of the tile-op trace), with the merge mode and the
   partial's L2 slot. The replay checks the slot, as it checks a staging's.
 - **The levels execute it.** L-B merges in the tile's number system, so int8 × int8 summed in
   int32 merges exactly. L-T1 holds the slot from the first merge's credit to its L2Release,
@@ -100,7 +100,7 @@ The merge is in the CSP language and at every level (#429's merge, #430's progra
     `ldexp`) is kpu-sim's until Universal's `mxblock` is fixed (stillwater-sc/universal#2083:
     v5.17.0's `mxint8` saturates each block's largest element, and its `quantize` overflows
     below a 2^-127 scale).
-  - The trace records `BLOCK_CONVERT` (L0 opset 1.6), and every level computes the same bits.
+  - The trace records `BLOCK_CONVERT` (opset 1.6 of the tile-op trace), and every level computes the same bits.
   - `kpu-csp-gen --algo linear --format mxint8|mxfp8` appends it to the epilogue.
   - The result stays in fp32 words holding the values the format represents. Storing the
     block format itself (element bytes and scales) is not modelled yet.

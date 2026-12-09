@@ -50,7 +50,7 @@ flowchart TD
     vp --> lb["L-B: DistributedBehavioral<br/>csp/distributed_behavioral.hpp"]
     lb -->|"the order it ran the actions"| lt1["L-T1: DistributedTransactional<br/>csp/distributed_transactional.hpp"]
     vp --> lca["L-CA: the mesh machine<br/>cycle/system/run_distributed.hpp, cycle/mesh/"]
-    lb --> trace["L0 trace, replayed<br/>csp/distributed_tileops.hpp<br/>tile_program_reference.hpp"]
+    lb --> trace["tile-op trace, replayed<br/>csp/distributed_tileops.hpp<br/>tile_program_reference.hpp"]
     lb --> cmp{"values vs L-B, per tile<br/>tile_check.hpp"}
     lca --> cmp
     cmp --> out["kpu-run's report<br/>tools/kpu-run/kpu_run.cpp"]
@@ -100,8 +100,8 @@ reads the program and the deployment, and calls the levels. It runs programs and
   - `load_mesh(program, inputs)` checks the program alone and against the device, and holds it with its inputs;
   - `run_mesh(handle, level)` runs one level and returns its values (L-B), makespan (L-T1, L-CA), and any L-CA
     mismatch, refusal or "not run", with a `RunIdentity` (program, inputs, deployment, level): the run's provenance;
-  - `mesh_reference(handle)` is L-B's run, its L0 trace and the trace's replay (`check_l0`).
-- An L0 program (`load_program`, `run`, `step_begin`) is a trace, run at L-B only (§5).
+  - `mesh_reference(handle)` is L-B's run, its tile-op trace and the trace's replay (`check_tileops`).
+- A tile-op trace (`load_program`, `run`, `step_begin`) is not a program; it runs at L-B only (§5).
 
 ### 3.4 L-B, the oracle
 
@@ -111,15 +111,15 @@ reads the program and the deployment, and calls the levels. It runs programs and
   waits (`wait_reason`) while the other processes advance. That is credit-based execution, not an error. A run fails
   when no process can advance (a deadlock, reported with each process's wait) or when it ends with a slot still
   expecting reads. It records the order it ran the actions (`executed()`).
-- A Call computes with the L0 kernels (`tile_kernels.hpp`: gemm on the registered MAC, bias, activation, merge,
+- A Call computes with the tile-op kernels (`tile_kernels.hpp`: gemm on the registered MAC, bias, activation, merge,
   block conversion, requantization, the LU kernels). Number systems come from the registry (`numeric.hpp`, on
   Universal): fp32, int8, int32, and the MX block formats.
-- **The L0 trace** (`csp/distributed_tileops.hpp`). L-B's run, as L0 ops: every load, feed, call, drain and store, with
-  the slots L-B filled. `check_l0` replays it with `TileProgramReference` (`tile_program_reference.hpp`), and the
+- **The tile-op trace** (`csp/distributed_tileops.hpp`; the L0 trace before #837). L-B's run, as tile ops: every load, feed, call, drain and store, with
+  the slots L-B filled. `check_tileops` replays it with `TileProgramReference` (`tile_program_reference.hpp`), and the
   replay must reproduce L-B before the trace may be written (`kpu-run --emit-tileops`). `serialize/tileops_format.hpp` writes
-  and reads it, with an opset version (`OPSET tile 1.x`) that says which ops it uses. A program with no L0 form (a
+  and reads it, with an opset version (`OPSET tile 1.x`) that says which ops it uses. A program with no tile-op form (a
   copy read after its tile was recomputed, say) has no trace, and says why. **L-B is the one place a CSP program
-  becomes an L0 program.**
+  becomes a tile-op trace.**
 
 ### 3.5 L-T1, the tile-sequential timing
 
@@ -147,7 +147,7 @@ reads the program and the deployment, and calls the levels. It runs programs and
   L-B's, because a data path may order a reduction differently.
 - Bit equality is the bar only where the same computation is repeated: the trace's replay, a
   round trip, step against run, and L-B across deployments in a sweep.
-- `kpu-run` exits 1 when a level disagrees. Only the L0 files (`--emit-tileops`, `--emit-tileops-kernel`,
+- `kpu-run` exits 1 when a level disagrees. Only the trace files (`--emit-tileops`, `--emit-tileops-kernel`,
   `--emit-tileops-result`) wait for the levels to agree. A file that looks like an expected output must
   never come from a run that disagreed. The records (`--run-dir`) are written as the run goes, so a
   run that disagreed can leave them; its exit status says which it was.
@@ -176,11 +176,11 @@ name. In `run_dcsp_program`:
 1. Read the program and the deployment, and refuse a deployment that is not a mesh (`dmm_mesh`):
    `tests/program/deploy/kpu_dmm_1x1_s1.json` is kpu_s1's machine. The flat machine's own options are refused, by
    name, with where their job went.
-2. Make the inputs: synthesized (`distributed_inputs`), or read from an L0 file's values (`--inputs`).
+2. Make the inputs: synthesized (`distributed_inputs`), or read from a tile-op trace's values (`--inputs`).
 3. L-T1: time every action at the tile-move costs, in the order L-B runs them (`DistributedTransactional`), and build its
    tile-flow record (`.tflow` version 7).
-4. L-B and its L0 trace (`check_l0`): L-B runs the program, its trace is made (`distributed_l0`), and the trace's replay
-   (`TileProgramReference`) must reproduce L-B. A program with no L0 form has no trace, and says so.
+4. L-B and its tile-op trace (`check_tileops`): L-B runs the program, its trace is made (`distributed_tileops`), and the trace's replay
+   (`TileProgramReference`) must reproduce L-B. A program with no tile-op form has no trace, and says so.
 5. L-CA, the mesh machine (`run_machine`): every tile it leaves in L3, L2 and DRAM against L-B's, the operational laws on
    its counters, and its records. A program it does not model yet (an fp32 gemm, #794) is not run, and says why.
 6. With `--emit-tileops*`, write L-B's trace and values, once every level that ran agreed.
@@ -188,14 +188,14 @@ name. In `run_dcsp_program`:
 
 ## 5. Outside this pipeline
 
-- **An L0 program from a file** (`kpu-run --program p.l0`, `run_l0_program`) runs at L-B only.
+- **A tile-op trace from a file** (`kpu-run --program p.tileops`, `run_tileops_program`) runs at L-B only.
   It is a trace, the oracle CSP runs answer to, not a program the timed levels execute.
 - **The orchestration and loadable path** (ADR 0003; `.kpuld`): removed in the one-format migration's M4, since its
   operators carried flat CSP programs. It comes back on `csp 2` with the host orchestration in v0.13.0 (#773, #774);
   its schema, `schemas/kpu_loadable.fbs`, and its golden files, `tests/program/loadable/`, stay.
 - **Frozen or retiring:** the DMProgram executors and `include/sw/kpu/models/dataflow/` (ADR 0001
   D6, #266) move tile identity and credit state but never values. Do not use them as a template.
-  `TileTransactionExecutor`, the L0 L-T1 executor, retired in kpu-run-csp-programs step 4e.
+  `TileTransactionExecutor`, the trace's L-T1 executor, retired in kpu-run-csp-programs step 4e.
 - **CTE** (`timing/concurrent_timing_executor.hpp`, its processes, credit pools and tag CAM) still runs the schedule
   and graph runners and `kpu-memsim`. Its CSP driver retired with the flat format (M6-4), and the engine follows in
   `docs/plans/retire-concurrent-timing-executor.md` (v0.11.0).

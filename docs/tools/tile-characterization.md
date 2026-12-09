@@ -1,7 +1,7 @@
 # Tile-program characterization harness
 
 `examples/characterize/tile_characterize` is a **design-of-experiments (DoE)**
-harness that drives kpu-sim's L0 `TileProgram` layer to *validate, trace, and
+harness that drives kpu-sim's tile-op layer (`TileProgram`) to *validate, trace, and
 characterize* linear-algebra tile programs across a grid of algorithm, size, shape,
 and hardware configurations. Its purpose is to **discover the principles of the
 machine** — the domain-flow analogue of how CUDA adapts warps/occupancy to problem
@@ -11,7 +11,7 @@ time and energy?
 
 ## What it measures
 
-For each experiment cell it (1) builds the tile program, (2) runs the L0 functional
+For each experiment cell it (1) builds the tile program, (2) runs the tile-op functional
 reference and validates it against an oracle (matmul vs. naive; LU vs. `P·A=L·U`),
 and (3) computes:
 
@@ -70,7 +70,7 @@ Observability:
 
 ## Where this goes next
 
-The harness is built on the L0 DAG, so as later increments land it deepens without
+The harness is built on the tile-op DAG, so as later increments land it deepens without
 changing its interface: L1 stream signatures replace the modeled per-op cost with
 real timing; the driver-JIT placement pass (§4a) replaces the list scheduler's
 homogeneous workers with actual single/NEWS/checkerboard placement; and the PLASMA

@@ -27,7 +27,7 @@ Two consequences follow, and they are what make the levels worth having:
 
 - **Values are level-invariant.** Every level drives the same tile kernels, so decomposition
   changes *when* things happen, never *what* is computed. **L-B is the oracle**: the other
-  levels refine the behavioral model, and L-B is the one place a CSP program becomes an L0
+  levels refine the behavioral model, and L-B is the one place a CSP program becomes a tile-op
   trace. Every level's values are checked against L-B's **per tile**, read in the format the
   program intends, with every element within `|a − o| ≤ atol + rtol·|o|` (float32: 1e-6,
   1e-4; `include/sw/kpu/program/tile_check.hpp`). Floating point is not associative, and a

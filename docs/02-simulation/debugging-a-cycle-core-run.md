@@ -27,7 +27,7 @@ mkdir -p build/runs
 ```
 
 `kpu-run` prints the run's summary: whether every tile the machine left in L3, L2 and DRAM matches L-B's, whether L-B's
-L0 trace replays to its values, and whether the operational laws hold. It exits 0 only when the checks of every level that
+tile-op trace replays to its values, and whether the operational laws hold. It exits 0 only when the checks of every level that
 ran hold. A program the mesh machine does not model yet (an fp32 gemm, #794) says `L-CA not run`, and its exit 0 then
 covers L-B and the replay alone: this int8 program runs at every level.
 `build/runs/mm64/` then holds, among the machine run's other records (`debugging-a-machine-run.md`):
