@@ -128,14 +128,6 @@ def check(d, want_status):
                 bad.append(f"{name} is named but is not there as a {'directory' if is_directory(key) else 'file'}")
             elif is_directory(key) and not (d / name / "manifest.json").is_file():
                 bad.append(f"{name} has no manifest.json")
-            elif key == "l0":
-                try:
-                    text = (d / name).read_bytes()
-                except OSError as e:   # unreadable: the record cannot be read, which is exit 2, not a violation
-                    print(f"check_run_dir: cannot read {d / name}: {e}")
-                    return 2
-                if not text.startswith(b"KPUL0 ") or not text.rstrip().endswith(b"\nEND"):
-                    bad.append(f"{name} is not a whole L0 file (it starts with KPUL0 and ends with END)")
         if kind == "dmm" and not not_run:
             bad += check_xue_bin(d, m)
         res = m.get("result")
@@ -145,6 +137,23 @@ def check(d, want_status):
                                       or res.get("law_errors") or res.get("replay_errors")
                                       or res.get("deadlock") or res.get("violation")):
             bad.append(f"status ok, but the result says {res}")
+    # L-B's L0 trace, whatever the status: a run that fails after writing it keeps it and names it (CodeRabbit on #833).
+    arts_any = m.get("artifacts") if isinstance(m.get("artifacts"), dict) else {}
+    if arts_any.get("l0") == "trace.l0":
+        t = d / "trace.l0"
+        if not t.is_file():
+            if m.get("status") not in ("ok", "failed"):   # ok and failed runs report it with their artifacts above
+                bad.append("trace.l0 is named but is not there as a file")
+        else:
+            try:
+                text = t.read_bytes()
+            except OSError as e:   # unreadable: the record cannot be read, which is exit 2, not a violation
+                print(f"check_run_dir: cannot read {t}: {e}")
+                return 2
+            if not text.startswith(b"KPUL0 ") or not text.rstrip().endswith(b"\nEND"):
+                bad.append("trace.l0 is not a whole L0 file (it starts with KPUL0 and ends with END)")
+    elif m.get("status") not in ("ok", "failed") and "l0" in arts_any:
+        bad.append(f"artifact l0 is {arts_any['l0']!r}, not trace.l0")
     if (d / "run.json.tmp").exists():
         bad.append("run.json.tmp was left behind")
     for b in bad:

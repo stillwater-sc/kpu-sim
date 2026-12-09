@@ -258,6 +258,8 @@ class CheckDmmRunDirSelfTest(unittest.TestCase):
 
     def test_an_unreadable_l0_trace_is_exit_2(self):
         self._has_l0()
+        if os.name != "posix":
+            self.skipTest("a POSIX read permission")   # Windows has no geteuid, and chmod(0) does not stop a read
         if os.geteuid() == 0:
             self.skipTest("root reads a file without read permission")
         (self.d / "trace.l0").write_text("KPUL0 1.3.0\nEND\n")
@@ -269,6 +271,25 @@ class CheckDmmRunDirSelfTest(unittest.TestCase):
         self.assertEqual(code, 2, out)
         self.assertIn("cannot read", out)
         self.assertNotIn("Traceback", out)
+
+    def test_an_error_run_s_trace_is_checked(self):
+        self._has_l0()
+        self.m["status"] = "error"
+        self.m["error"] = "the machine threw"
+        self.m["exit_code"] = 1
+        self.m["artifacts"] = {"l0": "trace.l0"}
+        self.m.pop("result", None)
+        (self.d / "run.json").write_text(json.dumps(self.m))
+        code, out = run(self.d, "--status", "error")
+        self.assertEqual(code, 0, out)
+        (self.d / "trace.l0").write_text("KPUL0 1.3.0\nOP kind=FEED")
+        code, out = run(self.d, "--status", "error")
+        self.assertEqual(code, 1, out)
+        self.assertIn("is not a whole L0 file", out)
+        (self.d / "trace.l0").unlink()
+        code, out = run(self.d, "--status", "error")
+        self.assertEqual(code, 1, out)
+        self.assertIn("trace.l0 is named but is not there", out)
 
     def test_a_cut_l0_trace_fails(self):
         self._has_l0()

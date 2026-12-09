@@ -99,12 +99,13 @@ ignores, and no field ever moves. Strings are double-quoted. The reader and writ
 
 ### Operands
 
-`OPERAND "<name>" rows=<R> cols=<C> tile_rows=<r> tile_cols=<c> type=<type> [acc=<type>]`
+`OPERAND "<name>" rows=<R> cols=<C> tile_rows=<r> tile_cols=<c> [type=<type>] [acc=<type>]`
 
 - One record for each tensor, with its shape and its tiling. Tiles at the right and bottom edges are
   clamped to the tensor, so a 7 × 9 tensor in 4 × 4 tiles has 2 × 3 tiles, the last ones partial.
-- `type` is the number system its elements are stored in: `int8`, `int32`, `fp32` or any other
-  name from Universal's numeric registry.
+- `type` is the number system its elements are stored in: `int8`, `int32`, or any other name from
+  Universal's numeric registry. It is optional and defaults to `fp32`: the writer leaves it out for an
+  fp32 operand, so an all-fp32 trace (LU's, for one) has no `type=` at all.
 - `acc` is the number system it accumulates in, when that differs from `type`; a requantized output
   is one.
 
@@ -124,13 +125,13 @@ all its tiles. A file with `VALUES inline` carries every row of every operand.
 |---|---|---|---|
 | `FEED` | 1.0 | streams an input tile into the fabric through a port | `in`, `port_kind=input`, `port` |
 | `DRAIN` | 1.0 | takes a result tile out of the fabric through a port | `out`, `port_kind=output`, `port` |
-| `MATMUL_ACCUM` | 1.0 | `out += alpha · (A · B)`; `alpha=-1` is LU's trailing update | `in=A;B`, `out`, `alpha` |
+| `MATMUL_ACCUM` | 1.0 | `out += alpha · (A · B)`; `alpha=-1` is LU's trailing update | `in=A;B`, `out`, `alpha` (written only when it is not 1) |
 | `LU_DIAG_FACTOR`, `PIVOT_APPLY`, `TRSM_LOWER_LEFT`, `TRSM_UPPER_RIGHT` | 1.0 | LU's tile kernels | `pivot` (the slot a factor writes and an apply reads) |
 | `BIAS_ADD`, `ACTIVATION` | 1.1 | epilogues: `Y[r, c] += b[c]`; `Y := act(Y)` | `act` |
 | `L3_LOAD`, `L3_STORE`, `L3_MOVE`, `L3_WRITEBACK`, `L3_RELEASE`, `L3_INHERIT`, `L3_RETAIN` | 1.2 | a residency's actions on its L3 slot: opened from DRAM, stored to DRAM, moved toward L2, written back from L2, freed, inherited from the operator before, kept past the program | `out` (the tile), `l3`, `slot`, `bank` |
 | `L2_STAGE`, `L2_RELEASE` | 1.3 | a tile staged in an L2 slot, and the slot freed (its credit returns upstream) | `out`, `l2`, `slot` |
 | `ACC_INIT` | 1.4 | an accumulator's starting value: a copy of a tile, a bias row broadcast down the rows, or zero with no input | `in` (none for a clear), `out` |
-| `MATMUL_MERGE` | 1.5 | the Combiner merges a partial into Y in L2: `Y := P` or `Y := Y + P` | `in=A;B`, `out`, `merge=overwrite\|accumulate`, `l2`, `slot` |
+| `MATMUL_MERGE` | 1.5 | the Combiner merges a partial `P = alpha · (A · B)` into Y in L2: `Y := P` or `Y := Y + P` | `in=A;B`, `out`, `merge=overwrite\|accumulate`, `alpha` (written only when it is not 1), `l2`, `slot` |
 | `BLOCK_CONVERT` | 1.6 | a conversion to an OCP Microscaling block format | `out`, `format` |
 | `REQUANT` | 1.7 | accumulator values into the output type, `round(x · m / 2^shift)` | `out`, `m`, `shift` |
 | `REQUANT_CHANNELS` | 1.9 | the same, with a multiplier and a shift for each column | `in=m;s`, `out` |
@@ -159,7 +160,10 @@ edge where results physically leave the array.
 The file states three versions, because they change for different reasons:
 - **The container (`KPUL0`)** changes when a record or an operand field is added: 1.1 added
   `VALUES_ROW`, 1.2 `STREAMS`, 1.3 `type=`, and 1.4 `acc=`.
-- **The op set (`OPSET`)** changes when an op is added (the table above).
+- **The op set (`OPSET`)** changes when an op is added (the table above), or when an existing op's
+  meaning changes. Opset 1.8 is such a change: it adds no op, but lets `BIAS_ADD` and `ACTIVATION`
+  act on a requantized operand (the bias in its accumulator type, relu on its own), so a file that
+  does so needs a 1.8 reader.
 - **The producer** records who wrote the file.
 
 Each number is the least the file needs, not what the writer knows, so a file stays loadable by the

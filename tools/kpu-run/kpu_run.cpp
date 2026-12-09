@@ -40,6 +40,8 @@
 #include <ctime>
 #include <filesystem>
 #include <algorithm>
+#include <cstdio>
+#include <cerrno>
 #include <cstring>
 #include <deque>
 #include <fstream>
@@ -737,6 +739,14 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
                     return 2;
                 }
             }
+            // Its temporary: a stale one is a regular file the run removes; a link, a FIFO or a directory there is not
+            // the run's, and writing through it would change what it points at (CodeRabbit on #833).
+            const std::filesystem::file_status tst = std::filesystem::symlink_status(run_dir + "/trace.l0.tmp", lec);
+            if (std::filesystem::exists(tst) && !std::filesystem::is_regular_file(tst)) {
+                std::cerr << "kpu-run: the run directory's trace.l0.tmp is not a regular file; the run writes and removes "
+                             "only its own records there. Move it, or use another --run-dir\n";
+                return 2;
+            }
         }
         manifest.emplace(run_dir, a, device.name, "dmm");
         manifest->j["program"] = p.name;
@@ -808,13 +818,21 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         const std::string l0_file = run_dir + "/trace.l0", l0_tmp = run_dir + "/trace.l0.tmp";
         std::error_code ec;
         if (trace && replay_bad.empty()) {
-            {
-                std::ofstream out(l0_tmp, std::ios::binary | std::ios::trunc);
+            // A fresh file, created exclusively ("x": it fails if anything is there, a link included, and never follows
+            // one), after removing a stale temporary of ours (a regular file, checked before the run).
+            std::filesystem::remove(l0_tmp, ec);
+            if (!ec) {
                 serialize::WriteOptions opt;
                 opt.include_values = true;
-                out << serialize::to_string(*trace, opt);
-                out.close();
-                if (!out) ec = std::make_error_code(std::errc::io_error);
+                const std::string text = serialize::to_string(*trace, opt);
+                std::FILE* f = std::fopen(l0_tmp.c_str(), "wbx");
+                if (!f) {
+                    ec = std::error_code(errno, std::generic_category());
+                } else {
+                    const bool wrote = std::fwrite(text.data(), 1, text.size(), f) == text.size();
+                    const bool closed = std::fclose(f) == 0;   // a failure flushing the last bytes is the write's too
+                    if (!wrote || !closed) ec = std::make_error_code(std::errc::io_error);
+                }
             }
             if (!ec) std::filesystem::rename(l0_tmp, l0_file, ec);
             if (ec) {
