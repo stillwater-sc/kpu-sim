@@ -1,6 +1,6 @@
 # The L0 golden corpus
 
-Checked-in `.l0` files that CI **loads and executes**, so the format cannot rot quietly.
+Checked-in tile-op traces (`.tileops`) that CI **loads and executes**, so the format cannot rot quietly.
 
 This exists because `kernels/bin/*.kpubin` did rot: opcodes were renumbered with no version
 bump, and those files now abort with `std::get: wrong index for variant`. A version policy
@@ -11,8 +11,8 @@ that is not tested is a version policy that will be wrong.
 **Every L0 file here is a trace kpu-sim wrote** (kpu-run-csp-programs step 5). An L0 is the
 trace of a CSP execution (ADR 0004 §4), and kpu-sim is its one source. Each case is a
 `<case>.csp` program, written by `kpu-csp-gen`, beside:
-- `<case>.l0`: the program's L0 trace, with its inputs inline;
-- `<case>.result.l0`: every operand after the run.
+- `<case>.tileops`: the program's L0 trace, with its inputs inline;
+- `<case>.result.tileops`: every operand after the run.
 
 `kpu-run` wrote both files, and only after every level that could run the program agreed with
 the trace (the regeneration command is below). There is no second L0 generator to drift from
@@ -27,17 +27,17 @@ must reproduce L-B before it is written).
 
 | CSP program (`tests/program/csp2/`) | inputs / results |
 |---|---|
-| `matmul_48x48x48_t16.csp` | `matmul_48x48x48_t16.tileops` / `.result.l0` |
-| `lu_64_t16.csp` | `lu_64_t16.tileops` / `.result.l0` |
-| `linear_64_t16_relu.csp` | `linear_64_t16_relu.tileops` / `.result.l0` |
+| `matmul_48x48x48_t16.csp` | `matmul_48x48x48_t16.tileops` / `.result.tileops` |
+| `lu_64_t16.csp` | `lu_64_t16.tileops` / `.result.tileops` |
+| `linear_64_t16_relu.csp` | `linear_64_t16_relu.tileops` / `.result.tileops` |
 | `matmul_32x32x32_t16.csp` | `matmul_32x32x32_t16_kernel.tileops` (structure only) |
 
 **L0 programs:**
 
 | File | Role |
 |---|---|
-| `<case>.l0` | the program's trace with its **inputs** inline — a test case |
-| `<case>.result.l0` | every operand **after execution** — the expected outputs |
+| `<case>.tileops` | the program's trace with its **inputs** inline — a test case |
+| `<case>.result.tileops` | every operand **after execution** — the expected outputs |
 | `matmul_32x32x32_t16_kernel.tileops` | a **kernel**: structure only, `VALUES none`, `MIN_CONSUMER 1.0.0` |
 | `needs_a_newer_reader.tileops` | **hand-written**: a supported container version with `MIN_CONSUMER 9.0.0`, so only the min_consumer gate can refuse it |
 | `needs_a_newer_container.tileops` | **hand-written**: `KPUTILEOPS 9.0.0`, so only the container-major check can refuse it |
@@ -122,7 +122,7 @@ still load.
 
 ## The bytes are the evidence
 
-`*.l0` is marked `-text` in `.gitattributes`, so git never converts line endings on these
+`*.tileops` (and `*.l0`, the old-magic fixture) is marked `-text` in `.gitattributes`, so git never converts line endings on these
 files, and `--emit-l0` writes them in **binary** mode. Both are required for the same reason:
 a byte-stability check cannot survive an encoding that depends on the platform that checked
 the file out or wrote it.
@@ -147,7 +147,7 @@ checks placement as L-B executes it. The version question, answered:
 ## Regenerating, which is a decision and not a chore
 
 **The procedure (since 2026-12-07, the one-format migration's M5-2g and M5-3b).** Each case's trace is its csp 2
-program, `tests/program/csp2/<case>.csp`, run by L-B on the inputs the case's `.l0` already records. `kpu-run`
+program, `tests/program/csp2/<case>.csp`, run by L-B on the inputs the case's `.tileops` already records. `kpu-run`
 writes it only after every level that could run the program agreed with it:
 
 ```
@@ -160,7 +160,7 @@ kpu-run --program tests/program/csp2/matmul_32x32x32_t16.csp \
         --emit-l0-kernel tests/program/corpus/matmul_32x32x32_t16_kernel.tileops
 ```
 
-(`lu_64_t16` and `linear_64_t16_relu` as the first.) Leave the `.result.l0` files alone: the inputs are the
+(`lu_64_t16` and `linear_64_t16_relu` as the first.) Leave the `.result.tileops` files alone: the inputs are the
 recorded ones, so the answers do not move. An answer that has to move is a change to what an op computes, which is
 an op-set question (below), not a regeneration.
 

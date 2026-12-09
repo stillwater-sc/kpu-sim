@@ -73,7 +73,7 @@ struct Version {
 
 // The magic: a tile-op trace's first word (#837). KPUTILEOPS, spelled out: never shortened to KPUTOPS, which reads as
 // TOPS. Files written before #837 open with KPUL0, from when the trace was called the L0 trace; the reader takes them
-// for one release (v0.11.0) and says so (LoadInfo::legacy_magic), then refuses them like any other wrong magic.
+// until v0.12.0 and says so (LoadInfo::legacy_magic), then refuses them like any other wrong magic.
 //
 // NO VERSION MOVES WITH THE MAGIC. The container version says which records a file uses (format_for), and the rename
 // adds none and changes no record's meaning. A reader from before #837 refuses a KPUTILEOPS file by its magic
