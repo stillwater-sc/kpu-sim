@@ -71,6 +71,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <new>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -197,12 +198,19 @@ public:
         // The observer's frame, every PE's registers as they compute on them this clock, taken before anything can
         // fault, and delivered at the end of the clock or, when a PE raises, as the exception leaves the array: the
         // failing clock is in the record (CodeRabbit's local review of #836 PR 1).
+        ArrayObserver* deliver = observer_;
         if (observer_) {
-            seen_.clear();
-            for (std::uint32_t i = 0; i < R; ++i)
-                for (std::uint32_t j = 0; j < C; ++j) observe_pe(i, j, pe(i, j));
+            try {
+                seen_.clear();
+                for (std::uint32_t i = 0; i < R; ++i)
+                    for (std::uint32_t j = 0; j < C; ++j) observe_pe(i, j, pe(i, j));
+            } catch (const std::bad_alloc&) {   // only the recording fails, never the run (CodeRabbit on #842)
+                seen_.clear();
+                deliver = nullptr;
+                observer_->on_lost(now);
+            }
         }
-        FrameOnExit frame{observer_, now, seen_};
+        FrameOnExit frame{deliver, now, seen_};
         std::vector<Init> south(C);
         for (std::uint32_t j = 0; j < south_in_.size(); ++j)
             if (south_in_[j]->can_pop(now)) {

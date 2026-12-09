@@ -192,7 +192,16 @@ inline MachineRun run_machine(const program::csp::DistributedProgram& p, const p
         out.records.recorded = true;
     };
     out.run = run_distributed(p, d, inputs, o.machine, o.limit, &hooks);
-    if (aflow && out.records.recorded) out.records.aflow = aflow->finish(aflow_end, out.run.failure);
+    // The record is optional: one that cannot be finished is noted, and never costs the run its result (CodeRabbit on
+    // #842).
+    if (aflow && out.records.recorded) {
+        try {
+            out.records.aflow = aflow->finish(aflow_end, out.run.failure);
+        } catch (const std::exception& e) {
+            out.records.aflow.reset();
+            out.records.aflow_notes.push_back(std::string("the record could not be finished: ") + e.what());
+        }
+    }
     // The laws, as the memory, compute and system runs check theirs: a link is empty at the end only of a run that
     // finished.
     if (out.records.recorded) out.records.law_errors = check_laws(out.records.rows, out.run.finished);

@@ -404,6 +404,15 @@ TEST_CASE("aflow: a node whose commands do not fit the record's u16 is not recor
     deep.rows_per_slot = 0x10001;
     const Streamer tall("tall", kpu, deep, StreamerProgram(1, one));
     CHECK_THAT(AflowRecorder::unrecordable(tall), ContainsSubstring("past the record's u16 slot and row"));
+    // Stream buffers whose element count does not fit the record's u16 (CodeRabbit on #842: 65536 recorded as 0).
+    Streamer::Config wide;
+    wide.row_bytes = 0x10000;
+    const Streamer broad("broad", kpu, wide, StreamerProgram(1, one));
+    CHECK_THAT(AflowRecorder::unrecordable(broad), ContainsSubstring("65536 elements"));
+    Streamer::Config edge;
+    edge.row_bytes = 0xFFFF;
+    const Streamer fits_row("fits_row", kpu, edge, StreamerProgram(1, one));
+    CHECK(AflowRecorder::unrecordable(fits_row).empty());
     Streamer big = streamer(0x10000);
     PEArray array("array", kpu, PEArray::Config{});
     AflowRecorder rec(AflowWindow{}, 1000, "test");

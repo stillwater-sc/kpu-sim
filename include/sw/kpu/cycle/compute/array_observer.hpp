@@ -74,6 +74,9 @@ public:
     // k (West, NorthIn) or the PE row it is for (SouthIn) or came from (NorthOut).
     virtual void on_edge(Cycle now, AflowEdge edge, std::uint32_t index, std::uint32_t command, std::uint32_t k_or_row,
                          std::uint8_t flags) = 0;
+    // The array could not take clock `now`'s frame for the observer (out of memory): the observer stops, and says why.
+    // The run goes on.
+    virtual void on_lost(Cycle now) = 0;
 };
 
 class StreamerObserver {

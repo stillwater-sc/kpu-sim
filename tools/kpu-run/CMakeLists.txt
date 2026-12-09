@@ -1042,6 +1042,26 @@ if(KPU_BUILD_TESTS)
                              kpu_run_csp_foreign_${_bn}_kept kpu_run_csp_foreign_${_bn}_wrote_nothing
                              PROPERTIES LABELS "program;driver;dmm;aflow")
     endforeach()
+    # A run whose L-CA does not run writes no machine records, and leaves no earlier run's aflow/ beside its own
+    # (CodeRabbit on #842).
+    set(_stale ${CMAKE_CURRENT_BINARY_DIR}/runs/csp_stale_aflow)
+    add_test(NAME kpu_run_csp_stale_aflow_setup
+        COMMAND ${CMAKE_COMMAND} -DDIR=${_stale} -DBUNDLE=aflow -DOWNED=1 -P ${CMAKE_CURRENT_SOURCE_DIR}/make_foreign_bundle.cmake)
+    add_test(NAME kpu_run_csp_lca_not_run_removes_aflow
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_48x48x48_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--run-dir$<SEMICOLON>${_stale}$<SEMICOLON>--aflow$<SEMICOLON>on
+            -DEXPECT_CODE=0
+            -DMUST_MATCH=L-CA..not.run.*aflow:.not.recorded:.L-CA.did.not.run
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    add_test(NAME kpu_run_csp_stale_aflow_gone COMMAND ${CMAKE_COMMAND} -E cat ${_stale}/aflow/manifest.json)
+    set_tests_properties(kpu_run_csp_stale_aflow_gone PROPERTIES WILL_FAIL TRUE)
+    set_tests_properties(kpu_run_csp_stale_aflow_setup PROPERTIES FIXTURES_SETUP csp_stale_aflow)
+    set_tests_properties(kpu_run_csp_lca_not_run_removes_aflow PROPERTIES FIXTURES_REQUIRED csp_stale_aflow
+                         FIXTURES_SETUP csp_stale_aflow_run)
+    set_tests_properties(kpu_run_csp_stale_aflow_gone PROPERTIES FIXTURES_REQUIRED csp_stale_aflow_run)
+    set_tests_properties(kpu_run_csp_stale_aflow_setup kpu_run_csp_lca_not_run_removes_aflow kpu_run_csp_stale_aflow_gone
+                         PROPERTIES LABELS "program;driver;dmm;aflow")
     add_test(NAME kpu_run_csp_needs_a_mesh_deck
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>

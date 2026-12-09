@@ -78,6 +78,12 @@ inline constexpr unsigned buffer_shift = 6;   // bits 6-7: a vector row's lane o
 }  // namespace aflow_row_flag
 
 namespace detail {
+inline std::string out_of_memory(Cycle now) {
+    return "the recorder could not hold clock " + std::to_string(now) + "'s record (out of memory)";
+}
+inline std::string past_u32(Cycle now) {
+    return "clock " + std::to_string(now) + " is past the record's u32 clocks";
+}
 inline void put8(std::vector<std::uint8_t>& b, std::uint32_t v) { b.push_back(static_cast<std::uint8_t>(v)); }
 inline void put16(std::vector<std::uint8_t>& b, std::uint32_t v) {
     b.push_back(static_cast<std::uint8_t>(v));
@@ -112,11 +118,16 @@ public:
         return false;
     }
 
-    // Whether node `node`'s components fit the record's fields: its commands, L2 slots and L2 rows are u16s. "" when they
+    // Whether node `node`'s components fit the record's fields: its commands, elements, lanes, L2 slots and L2 rows are
+    // u16s. "" when they
     // do, else why not.
     [[nodiscard]] static std::string unrecordable(const Streamer& st) {
         if (st.program().size() > 0xFFFF)
             return std::to_string(st.program().size()) + " Streamer commands, past the record's 65535";
+        if (Streamer::elements_per_row(st.config()) > 0xFFFF || st.config().a_lanes > 0xFFFF || st.config().b_lanes > 0xFFFF)
+            return "stream buffers of " + std::to_string(Streamer::elements_per_row(st.config())) + " elements on " +
+                   std::to_string(st.config().a_lanes) + " x " + std::to_string(st.config().b_lanes) +
+                   " lanes, past the record's u16 counts";
         if (st.config().slots > 0x10000 || st.config().rows_per_slot > 0x10000)
             return "an L2 of " + std::to_string(st.config().slots) + " slots of " + std::to_string(st.config().rows_per_slot) +
                    " rows, past the record's u16 slot and row";
@@ -152,7 +163,9 @@ public:
 
     // The record as it stands: `end` is the clock the run stopped at (the manifest's "end"); `failure` the run's,
     // if it stopped on one ("" when it did not).
-    [[nodiscard]] AflowRecord finish(Cycle end, const std::string& failure = "") const {
+    // The streams are moved into the record (a second copy of a large record could fail where the recording did not),
+    // so finish() is called once, after detach().
+    [[nodiscard]] AflowRecord finish(Cycle end, const std::string& failure = "") {
         AflowRecord r;
         nlohmann::json nodes = nlohmann::json::array();
         for (const auto& n : nodes_) {
@@ -192,9 +205,9 @@ public:
                              {"streams", {{"rows", base + ".rows"}, {"lanes", base + ".lanes"}, {"pes", base + ".pes"},
                                           {"edges", base + ".edges"}}}});
             r.streams[base + ".rows"] = std::move(rows);
-            r.streams[base + ".lanes"] = n->lanes;
-            r.streams[base + ".pes"] = n->pes;
-            r.streams[base + ".edges"] = n->edges;
+            r.streams[base + ".lanes"] = std::move(n->lanes);
+            r.streams[base + ".pes"] = std::move(n->pes);
+            r.streams[base + ".edges"] = std::move(n->edges);
         }
         nlohmann::json win = {{"from", window_.from}};
         if (window_.to != std::numeric_limits<Cycle>::max()) win["to"] = window_.to;
@@ -224,18 +237,21 @@ private:
     struct Node;
     struct ArrayTap : ArrayObserver {
         explicit ArrayTap(Node& n) : node(n) {}
-        void on_pes(Cycle now, const std::vector<AflowPeEntry>& occupied) override { node.on_pes(now, occupied); }
+        void on_pes(Cycle now, const std::vector<AflowPeEntry>& occupied) override {
+            node.guarded(now, [&] { node.on_pes(now, occupied); });
+        }
         void on_edge(Cycle now, AflowEdge e, std::uint32_t index, std::uint32_t command, std::uint32_t k_or_row,
                      std::uint8_t flags) override {
-            node.on_edge(now, e, index, command, k_or_row, flags);
+            node.guarded(now, [&] { node.on_edge(now, e, index, command, k_or_row, flags); });
         }
+        void on_lost(Cycle now) override { node.rec.stop(now, detail::out_of_memory(now)); }
         Node& node;
     };
     struct StreamTap : StreamerObserver {
         explicit StreamTap(Node& n) : node(n) {}
         void on_read(Cycle now, std::uint32_t row, AflowSide side, std::uint32_t lane, std::uint32_t buffer,
                      std::uint32_t command, std::uint32_t slot, std::uint32_t l2_row, bool copy) override {
-            node.on_read(now, row, side, lane, buffer, command, slot, l2_row, copy);
+            node.guarded(now, [&] { node.on_read(now, row, side, lane, buffer, command, slot, l2_row, copy); });
         }
         void on_return(Cycle now, std::uint32_t row) override { node.on_return(now, row); }
         void on_write(Cycle now, std::uint32_t row, std::uint32_t elements, bool seamless) override {
@@ -244,7 +260,9 @@ private:
         void on_stream(Cycle now, AflowSide side, std::uint32_t lane, std::uint32_t k, bool emptied) override {
             node.on_stream(now, side, lane, k, emptied);
         }
-        void on_lanes(Cycle now, const L1LaneBuffers& a, const L1LaneBuffers& b) override { node.on_lanes(now, a, b); }
+        void on_lanes(Cycle now, const L1LaneBuffers& a, const L1LaneBuffers& b) override {
+            node.guarded(now, [&] { node.on_lanes(now, a, b); });
+        }
         Node& node;
     };
     // A lane's events this clock, for its frame.
@@ -261,11 +279,36 @@ private:
 
         static constexpr std::size_t kNone = ~std::size_t{0};
 
+        // Run `f`, which appends to the streams, as one transaction: an allocation that fails takes back what `f`
+        // appended, and stops the recording at `now`, saying why. The run goes on (CodeRabbit on #842).
+        template <class F>
+        void guarded(Cycle now, F&& f) {
+            const std::size_t np = pes.size(), nl = lanes.size(), ne = edges.size(), nr = rows.size();
+            const std::uint64_t bytes = rec.bytes_, fp = pes_frames, fl = lanes_frames, fe = edges_count;
+            try {
+                f();
+            } catch (const std::bad_alloc&) {
+                pes.resize(np);   // shrinking allocates nothing
+                lanes.resize(nl);
+                edges.resize(ne);
+                rows.resize(nr);
+                rec.bytes_ = bytes;
+                pes_frames = fp;
+                lanes_frames = fl;
+                edges_count = fe;
+                rec.stop(now, detail::out_of_memory(now));
+            }
+        }
+
         // Room for `n` more bytes under the cap, at clock `now`; past it, or at a clock past the record's u32, the
         // recording stops at `now`. The run goes on: a recorder never stops what it records.
         bool room(Cycle now, std::size_t n) {
             if (rec.truncated_at_) return false;
-            if (now >= kAflowNever || rec.bytes_ + n > rec.window_.cap_bytes) {
+            if (now >= kAflowNever) {
+                rec.stop(now, detail::past_u32(now));
+                return false;
+            }
+            if (rec.bytes_ + n > rec.window_.cap_bytes) {
                 rec.truncated_at_ = now;
                 return false;
             }
@@ -277,14 +320,6 @@ private:
         void on_pes(Cycle now, const std::vector<AflowPeEntry>& occupied) {
             if (!in_window(now) || occupied.empty()) return;
             if (!room(now, 8 + occupied.size() * kAflowPeBytes)) return;
-            const std::size_t before = pes.size();
-            try {
-                pes.reserve(before + 8 + occupied.size() * kAflowPeBytes);
-            } catch (const std::bad_alloc&) {   // the frame cannot be held: the record stops here, and says why
-                pes.resize(before);
-                rec.stop(now, "the recorder could not hold clock " + std::to_string(now) + "'s PE frame (out of memory)");
-                return;
-            }
             detail::put32(pes, detail::clock32(now));
             detail::put32(pes, occupied.size());
             for (const AflowPeEntry& e : occupied) {
@@ -344,7 +379,7 @@ private:
         bool live(Cycle now) {
             if (rec.truncated_at_) return false;   // the record stops whole at the clock it stopped
             if (now >= kAflowNever) {
-                rec.truncated_at_ = now;
+                rec.stop(now, detail::past_u32(now));
                 return false;
             }
             return true;

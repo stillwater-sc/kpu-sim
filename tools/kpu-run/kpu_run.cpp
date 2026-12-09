@@ -1006,15 +1006,19 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
             summary << "  DMA engine " << e << "'s memory-flow record (" << sw::kpu::cycle::mflow_artifact(e).second
                     << ") is not written: " << mr.records.mflow[e].error << "\n";
     // The PE-array dataflow record (#836): what it holds, and what it does not.
+    if (aflow && !mr.records.recorded) summary << "  aflow: not recorded: L-CA did not run\n";
     if (aflow && mr.records.recorded) {
         for (const std::string& n : mr.records.aflow_notes) summary << "  aflow: " << n << ", not recorded\n";
         if (mr.records.aflow) {
             const auto& m = mr.records.aflow->manifest;
             summary << "  aflow: " << m["nodes"].size() << " node" << (m["nodes"].size() == 1 ? "" : "s") << ", "
                     << std::fixed << std::setprecision(1) << mr.records.aflow->bytes() / 1e6 << " MB";
-            if (!m["truncated_at"].is_null())
-                summary << ", TRUNCATED at clock " << m["truncated_at"].get<std::uint64_t>() << " (its cap, "
-                        << aflow->cap_bytes / (1u << 20) << " MB)";
+            if (!m["truncated_at"].is_null()) {
+                summary << ", TRUNCATED at clock " << m["truncated_at"].get<std::uint64_t>() << " (";
+                if (m.contains("incomplete")) summary << m["incomplete"].get<std::string>();
+                else summary << "its cap, " << aflow->cap_bytes / (1u << 20) << " MB";
+                summary << ")";
+            }
             summary << "\n";
         }
     }
@@ -1057,8 +1061,12 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         try {
             nlohmann::json arts = {{"summary", "summary.txt"}};
             if (!tileops_artifact.empty()) arts["tileops"] = tileops_artifact;   // written before L-CA ran (above)
-            if (mr.records.recorded)
+            if (mr.records.recorded) {
                 for (const auto& [k, v] : sw::kpu::cycle::write_machine_records(mr.records, run_dir)) arts[k] = v;
+            } else {   // no machine records: an earlier run's aflow/ is not left beside this run (CodeRabbit on #842)
+                sw::kpu::cycle::remove_own_bundle(run_dir + "/aflow", "kpu-aflow");
+                sw::kpu::cycle::remove_own_bundle(run_dir + "/aflow.tmp", "kpu-aflow");
+            }
             // The L-T1 record is the tile-flow view's, beside the machine's: a failure to write it is noted, and the
             // run keeps its machine artifacts and its result (as lb.dflow's failure is; local review of M3b-2).
             std::string note;
