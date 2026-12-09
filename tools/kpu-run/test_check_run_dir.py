@@ -16,6 +16,7 @@ Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 """
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -227,6 +228,78 @@ class CheckDmmRunDirSelfTest(unittest.TestCase):
         code, out = run(self.d)
         self.assertEqual(code, 1, out)
         self.assertIn("tflow has no manifest.json", out)
+
+    # L-B's L0 trace: written when its replay reproduced L-B, so optional; when named, a whole L0 file there.
+    def _has_l0(self):
+        if "l0" not in self.m.get("artifacts", {}):
+            self.skipTest("this machine run wrote no trace.l0")
+
+    def test_the_l0_trace_is_optional(self):
+        self.m.get("artifacts", {}).pop("l0", None)
+        (self.d / "trace.l0").unlink(missing_ok=True)
+        (self.d / "run.json").write_text(json.dumps(self.m))
+        code, out = run(self.d, "--status", "ok")
+        self.assertEqual(code, 0, out)
+
+    def test_an_l0_trace_named_elsewhere_fails(self):
+        self._has_l0()
+        self.m["artifacts"]["l0"] = "other.l0"
+        (self.d / "run.json").write_text(json.dumps(self.m))
+        code, out = run(self.d)
+        self.assertEqual(code, 1, out)
+        self.assertIn("optionally", out)
+
+    def test_a_missing_l0_trace_fails(self):
+        self._has_l0()
+        (self.d / "trace.l0").unlink()
+        code, out = run(self.d)
+        self.assertEqual(code, 1, out)
+        self.assertIn("trace.l0 is named but is not there", out)
+
+    def test_an_unreadable_l0_trace_is_exit_2(self):
+        self._has_l0()
+        if os.name != "posix":
+            self.skipTest("a POSIX read permission")   # Windows has no geteuid, and chmod(0) does not stop a read
+        if os.geteuid() == 0:
+            self.skipTest("root reads a file without read permission")
+        (self.d / "trace.l0").write_text("KPUL0 1.3.0\nEND\n")
+        (self.d / "trace.l0").chmod(0)
+        try:
+            code, out = run(self.d)
+        finally:
+            (self.d / "trace.l0").chmod(0o644)
+        self.assertEqual(code, 2, out)
+        self.assertIn("cannot read", out)
+        self.assertNotIn("Traceback", out)
+
+    def test_an_error_run_s_trace_is_checked(self):
+        self._has_l0()
+        self.m["status"] = "error"
+        self.m["error"] = "the machine threw"
+        self.m["exit_code"] = 1
+        self.m["artifacts"] = {"l0": "trace.l0"}
+        self.m.pop("result", None)
+        (self.d / "run.json").write_text(json.dumps(self.m))
+        code, out = run(self.d, "--status", "error")
+        self.assertEqual(code, 0, out)
+        (self.d / "trace.l0").write_text("KPUL0 1.3.0\nOP kind=FEED")
+        code, out = run(self.d, "--status", "error")
+        self.assertEqual(code, 1, out)
+        self.assertIn("is not a whole L0 file", out)
+        (self.d / "trace.l0").unlink()
+        code, out = run(self.d, "--status", "error")
+        self.assertEqual(code, 1, out)
+        self.assertIn("trace.l0 is named but is not there", out)
+
+    def test_a_cut_l0_trace_fails(self):
+        self._has_l0()
+        text = (self.d / "trace.l0").read_text()
+        for bad in (text[: len(text) // 2], "not an L0\n" + text):
+            with self.subTest(head=bad[:10]):
+                (self.d / "trace.l0").write_text(bad)
+                code, out = run(self.d)
+                self.assertEqual(code, 1, out)
+                self.assertIn("is not a whole L0 file", out)
 
     # A run whose L-CA did not run (M3d-2a): it states why, and has its summary (and L-T1's record) alone.
     def _not_run(self, why):

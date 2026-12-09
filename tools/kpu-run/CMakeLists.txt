@@ -93,6 +93,12 @@ if(KPU_BUILD_TESTS)
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/check_run_dir.py ${_blocked} --status error)
         set_tests_properties(kpu_run_summary_blocked_says_error PROPERTIES LABELS "program;driver;dmm"
                              FIXTURES_REQUIRED summary_blocked_run)
+        # A run that fails after L-B's trace is written keeps it, and run.json names it (local review): the trace
+        # is L-B's, written before L-CA runs, whatever happens after.
+        add_test(NAME kpu_run_summary_blocked_keeps_its_trace
+            COMMAND ${KPU_RUN_PYTHON3} -c "import json, sys; d = sys.argv[1]; m = json.load(open(d + '/run.json')); t = open(d + '/trace.l0', 'rb').read(); ok = m.get('status') == 'error' and m.get('artifacts', {}).get('l0') == 'trace.l0' and t.startswith(b'KPUL0 '); print(m.get('status'), m.get('artifacts')); sys.exit(0 if ok else 1)" ${_blocked})
+        set_tests_properties(kpu_run_summary_blocked_keeps_its_trace PROPERTIES LABELS "program;driver;dmm"
+                             FIXTURES_REQUIRED summary_blocked_run)
     endif()
 
     # A mesh program's machine run (docs/plans/domain-flow-level2-and-machine-runs.md step 1): P4,
@@ -270,6 +276,10 @@ if(KPU_BUILD_TESTS)
                     -o ${CMAKE_CURRENT_BINARY_DIR}/runs/matmul_guide/${_n}.csp)
         set_tests_properties(kpu_run_matmul_guide_${_n}_gen PROPERTIES LABELS "program;driver;dmm"
                              FIXTURES_SETUP matmul_guide_${_n}_csp)
+        # Each run starts from an empty run directory, so nothing in it is left from an earlier build's run.
+        add_test(NAME kpu_run_matmul_guide_${_n}_clean COMMAND ${CMAKE_COMMAND} -E rm -rf ${_dir})
+        set_tests_properties(kpu_run_matmul_guide_${_n}_clean PROPERTIES LABELS "program;driver;dmm"
+                             FIXTURES_SETUP matmul_guide_${_n}_csp)
         add_test(NAME kpu_run_matmul_guide_${_n}
             COMMAND ${CMAKE_COMMAND}
                 -DCMD=$<TARGET_FILE:run>
@@ -280,6 +290,15 @@ if(KPU_BUILD_TESTS)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
         set_tests_properties(kpu_run_matmul_guide_${_n} PROPERTIES LABELS "program;driver;cycle;dmm"
                              FIXTURES_REQUIRED matmul_guide_${_n}_csp FIXTURES_SETUP matmul_guide_${_n})
+        # The run directory's trace.l0 is L-B's L0 trace, whole: kpu-run executes it from the file.
+        add_test(NAME kpu_run_matmul_guide_${_n}_l0
+            COMMAND ${CMAKE_COMMAND}
+                -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${_dir}/trace.l0
+                -DEXPECT_CODE=0
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_matmul_guide_${_n}_l0 PROPERTIES LABELS "program;driver;dmm"
+                             FIXTURES_REQUIRED matmul_guide_${_n})
         if(KPU_RUN_PYTHON3)
             add_test(NAME kpu_run_matmul_guide_${_n}_check
                 COMMAND ${KPU_RUN_PYTHON3} ${_mm}/check_matmul.py ${_dir})
@@ -289,6 +308,16 @@ if(KPU_BUILD_TESTS)
                                  LABELS "program;driver;cycle;dmm" FIXTURES_REQUIRED matmul_guide_${_n})
         endif()
     endforeach()
+    # The run directory's trace.l0 is the run's own: one that is not an L0 file, or a FIFO, is refused before the run; a
+    # write that fails leaves the earlier one whole (run_dir_l0_not_ours.cmake).
+    add_test(NAME kpu_run_run_dir_l0_not_ours
+        COMMAND ${CMAKE_COMMAND} -DDIR=${CMAKE_CURRENT_BINARY_DIR}/runs/matmul_guide/l0_not_ours
+                -DCMD=$<TARGET_FILE:run>
+                -DPROGRAM=${CMAKE_CURRENT_BINARY_DIR}/runs/matmul_guide/one_tile.csp
+                -DDECK=${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/run_dir_l0_not_ours.cmake)
+    set_tests_properties(kpu_run_run_dir_l0_not_ours PROPERTIES LABELS "program;driver;dmm"
+                         FIXTURES_REQUIRED matmul_guide_one_tile_csp)
     if(KPU_RUN_PYTHON3)
         add_test(NAME kpu_run_matmul_guide_check_selftest
             COMMAND ${KPU_RUN_PYTHON3} ${_mm}/test_check_matmul.py ${CMAKE_CURRENT_BINARY_DIR}/runs/matmul_guide/mesh2x2)

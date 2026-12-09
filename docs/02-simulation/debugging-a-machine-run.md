@@ -98,6 +98,7 @@ and `xue/` grows as the run's length over it, so give a long run a larger bin.
 |---|---|---|
 | `run.json` | the command, build, device, status, result and the artifacts' names (kind `dmm`) | the debug server, `check_run_dir.py` |
 | `summary.txt` | what `kpu-run` printed | you |
+| `trace.l0` | L-B's L0 trace: every tile operation, in order, with its tiles, its L3 or L2 slot and the program line that issued it, and the inputs' values; written when its replay reproduced L-B (`l0-trace-format.md`) | the replay, `kpu-run --program trace.l0` |
 | `structure.json` | the structure record: the machine's block tree (every component and link is a block), the floorplan's rects, and its networks, each link naming the links that carry it | the Machine view, the floorplan viewer, the domain-flow debugger |
 | `xue/` | the XUE series: each component's and link's counts (cycles, arrivals, completions, busy, idle, stalls by cause, occupancy) per bin (`--bin-ps`, 1 ns by default; `run.json` states it), level 0 of an LOD pyramid that the readers build, and each component's state runs | the Machine view |
 | `dflow/` | the `.dflow` version 7 record: the program's text, its actions in L-B's order (the steps), and the machine's transactions (DMA, MESH, BLOCK_MOVE, STREAM, VECTOR, COMBINE, DRAIN), each joined to its step, on its block's lane, in picoseconds | the Machine view, the domain-flow debugger, `dflow_check.py` |

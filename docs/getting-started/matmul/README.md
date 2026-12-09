@@ -145,7 +145,8 @@ What happened, in order:
 4. **"every tile the machine left in L3, L2 and DRAM matches L-B's".** The cycle core's tiles,
    compared with L-B's, every element.
 5. **"L-B's L0 trace replays to L-B's values".** L-B wrote the run as an L0 trace (the tile-level
-   instructions), and replaying that trace reproduced L-B bit for bit.
+   instructions), and replaying that trace reproduced L-B bit for bit. The trace is `trace.l0` in the
+   run directory (section 4 reads it).
 6. **"the operational laws hold".** Every component's and link's counters obey flow balance, U = XS
    and N = XR. A timing model whose counters break these is accounting wrongly, whatever its makespan.
 7. **L-T1** moved whole tiles under the same credits and reports a makespan. It is **uncalibrated**:
@@ -161,6 +162,7 @@ the machine itself throws, that can be `run.json` and `tflow/` alone, with no ma
 |---|---|---|---|
 | `run.json` | | the command, the build, the deck, the status and the result's counts (`data_errors`, `replay_errors`, `law_errors`) | the debug server, `check_run_dir.py`, `check_matmul.py` |
 | `summary.txt` | | what kpu-run printed | you |
+| `trace.l0` | L-B | the **L0 trace**: every tile operation L-B executed, in order, each naming its tiles, its L3 or L2 slot and the program line that issued it, with the inputs' values. Written when its replay reproduced L-B | the replay, `kpu-run --program trace.l0`, you |
 | `lb.dflow/` | L-B | the program's steps in L-B's order, the residency after each, and **every tile's values**: where each step left it, and finally in DRAM | the domain-flow debugger, `check_matmul.py` |
 | `dflow/` | L-CA | the same steps, and the machine's **transactions**, each on its block's lane, in picoseconds: `DMA`, `MESH`, `BLOCK_MOVE`, `STREAM` (the Streamer firing a gemm), `DRAIN` (the Combiner writing the result into L2) | the domain-flow debugger, the occupancy viewer, the Machine view, `dflow_check.py`, `check_matmul.py` |
 | `xue/` | L-CA | every block's and link's activity per time bin: busy, stalled by cause, idle, occupancy | the Machine view |
@@ -233,6 +235,47 @@ by one, an input changed in L2, two partial sums swapped, a first merge starting
 result, an A tile pushed south, a gemm fired before its A or its B was fed, a merge overlapping the one
 before it, a C tile stored before it reached L3, an L2 slot refilled too early, a gemm with no
 transaction, a chain whose last gemm never drains, a DRAIN before its gemm fired, a wrong `--init`) and expects the check that names the fault to fail.
+
+### The L0 trace: the run as tile operations
+
+`trace.l0` is the run written as what L-B did to each tile, one line an operation, in the order it ran
+the program (the format: `docs/02-simulation/l0-trace-format.md`). The one-tile run's 19 operations,
+less the values:
+
+```bash
+grep '^OP ' runs/matmul/one_tile/trace.l0
+```
+
+```
+OP kind=L3_LOAD out=A:0,0 l3=0 slot=0 bank=0 label="line 15"
+OP kind=L3_MOVE out=A:0,0 l3=0 slot=0 bank=0 label="line 21"
+OP kind=L3_RELEASE out=A:0,0 l3=0 slot=0 bank=0 label="line 21"
+OP kind=L2_STAGE out=A:0,0 l2=0 slot=0 label="line 21"
+OP kind=L3_LOAD out=B:0,0 l3=0 slot=2 bank=0 label="line 16"
+OP kind=L3_MOVE out=B:0,0 l3=0 slot=2 bank=0 label="line 25"
+OP kind=L3_RELEASE out=B:0,0 l3=0 slot=2 bank=0 label="line 25"
+OP kind=L2_STAGE out=B:0,0 l2=0 slot=1 label="line 25"
+OP kind=FEED in=A:0,0 port_kind=input port="West" label="line 29"
+OP kind=FEED in=B:0,0 port_kind=input port="North" label="line 29"
+OP kind=MATMUL_ACCUM in=A:0,0;B:0,0 out=C:0,0 label="line 29"
+OP kind=DRAIN out=C:0,0 port_kind=output port="South" label="line 29"
+OP kind=L2_RELEASE out=A:0,0 l2=0 slot=0 label="line 29"
+OP kind=L2_RELEASE out=B:0,0 l2=0 slot=1 label="line 29"
+OP kind=L2_STAGE out=C:0,0 l2=0 slot=2 label="line 29"
+OP kind=L2_RELEASE out=C:0,0 l2=0 slot=2 label="line 33"
+OP kind=L3_WRITEBACK out=C:0,0 l3=0 slot=4 bank=0 label="line 33"
+OP kind=L3_STORE out=C:0,0 l3=0 slot=4 bank=0 label="line 37"
+OP kind=L3_RELEASE out=C:0,0 l3=0 slot=4 bank=0 label="line 37"
+```
+
+It is the order and the placement, with no times: A and B loaded into L3 slots 0 and 2, moved to L2
+slots 0 and 1, fed into the fabric for the gemm at line 29, C drained into L2 slot 2, written back to
+L3 slot 4 and stored. Compare it with the one-tile transaction table in section 5, which has the same
+steps with L-CA's times. On a larger run, follow one tile with `grep 'C:1,0' trace.l0`. Replay the trace
+on its own with `kpu-run --program runs/matmul/one_tile/trace.l0`.
+
+The ports are the streams' names, not the PE array's edges: `DRAIN port="South"` names the C stream,
+while the array sends its results out of its north edge (the format page explains this).
 
 ## 5. Look at it
 
@@ -493,8 +536,9 @@ first rung where the records diverge.
 
 ## 9. It is tested
 
-Every run in this guide is a CTest: generated, run, its run directory checked, and its answer checked by
-`check_matmul.py`; and the checker's self-test runs on the 2 × 2 run.
+Every run in this guide is a CTest: generated, run from an empty run directory, its run directory
+checked, its answer checked by `check_matmul.py`, and its `trace.l0` replayed; and the checker's
+self-test runs on the 2 × 2 run.
 
 ```bash
 ctest --test-dir build -R matmul_guide
