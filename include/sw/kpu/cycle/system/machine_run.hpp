@@ -234,6 +234,19 @@ inline std::pair<std::string, std::string> mflow_artifact(std::size_t e) {
 // Returns the run.json "artifacts" entries naming them. Throws std::runtime_error on a write that fails.
 inline std::map<std::string, std::string> write_machine_records(const MachineRecords& r, const std::string& dir) {
     if (!r.recorded) throw std::runtime_error("write_machine_records: the run recorded nothing (it did not run)");
+    // Every bundle this writes or removes is checked before the first write, so a foreign one leaves the directory as
+    // it was, not half this run's (CodeRabbit's local review of #836 PR 1).
+    {
+        std::vector<std::pair<std::string, std::string>> owned = {
+            {"lb.dflow", "kpu-dflow"}, {"aflow", "kpu-aflow"}, {"aflow.tmp", "kpu-aflow"}};
+        for (std::size_t e = 0; e < r.mflow.size(); ++e) owned.push_back({mflow_artifact(e).second, "kpu-mflow"});
+        for (const auto& [name, format] : owned) {
+            const std::string k = bundle_kind(dir + "/" + name);
+            if (k != "absent" && k != "empty" && k != format)
+                throw std::runtime_error("write_machine_records: " + dir + "/" + name + " is not a " + format +
+                                         " bundle; nothing is written");
+        }
+    }
     std::filesystem::create_directories(dir);
     program::record::write_dflow_mesh(r.dflow, dir + "/dflow");
     if (r.lb_recorded) program::record::write_dflow_mesh(r.lb, dir + "/lb.dflow");
@@ -256,6 +269,7 @@ inline std::map<std::string, std::string> write_machine_records(const MachineRec
     if (r.lb_recorded) arts["lb_dflow"] = "lb.dflow";
     // The PE-array dataflow record (#836): this run's, or none; never an earlier run's beside this one.
     remove_own_bundle(dir + "/aflow", "kpu-aflow");
+    remove_own_bundle(dir + "/aflow.tmp", "kpu-aflow");   // a failed write's, which no reader takes for a record
     if (r.aflow) {
         write_aflow(*r.aflow, dir + "/aflow");
         arts["aflow"] = "aflow";

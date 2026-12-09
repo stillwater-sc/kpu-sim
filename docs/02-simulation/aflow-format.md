@@ -61,6 +61,7 @@ and fixed-width (the u16s are not aligned), so a browser reads it with a `DataVi
   "end": 287,                               // the KPU clock the run stopped at
   "truncated_at": null,                     // or the clock the cap was reached at
   "failure": "...",                         // present only when the run stopped on one (an L1Fault, say)
+  "incomplete": "...",                      // present only when the recording stopped short of its cap, and why
   "nodes": [ {
       "node": 0,
       "block": "dmm1x1/cf[0]/array",        // the structure record's pe_array block
@@ -102,8 +103,10 @@ the cap stops the recording.
 
 - **The slack** of a row is `written − returned`: the clocks it waited in the read pipeline. The narrowest over
   the run is `read_delay − max_round_trip()`.
-- **The stagger:** lane m of a command is read at `a + 1 + m` (a, the clock the command fired) and written at
-  `issued + D`, so lane m is written one clock after lane m − 1.
+- **The stagger:** lane m of a command is read at `a + 1 + lead + m` (a, the clock the command fired) and written
+  at `issued + D`, so lane m is written one clock after lane m − 1. The lead is 0, except for A and B of a command
+  with an init: its init rows are read first, at `a + 1 + m`, and A's and B's wait R clocks more (`Streamer::fire`),
+  so every init lands before its reduction starts.
 - **The stream:** an A or B row's first element leaves at `written + 1` and its last at `written + elements`.
 - **Seamless:** the row was written in the clock its stream buffer's previous row's last element left: the lane
   streamed with no bubble.

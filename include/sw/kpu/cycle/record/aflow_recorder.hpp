@@ -34,6 +34,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <new>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -111,10 +112,14 @@ public:
         return false;
     }
 
-    // Whether node `node`'s components fit the record's fields: its commands are u16s. "" when they do, else why not.
+    // Whether node `node`'s components fit the record's fields: its commands, L2 slots and L2 rows are u16s. "" when they
+    // do, else why not.
     [[nodiscard]] static std::string unrecordable(const Streamer& st) {
         if (st.program().size() > 0xFFFF)
             return std::to_string(st.program().size()) + " Streamer commands, past the record's 65535";
+        if (st.config().slots > 0x10000 || st.config().rows_per_slot > 0x10000)
+            return "an L2 of " + std::to_string(st.config().slots) + " slots of " + std::to_string(st.config().rows_per_slot) +
+                   " rows, past the record's u16 slot and row";
         return "";
     }
 
@@ -141,6 +146,8 @@ public:
     }
 
     [[nodiscard]] std::optional<Cycle> truncated_at() const { return truncated_at_; }
+    // Why the recording stopped short of its cap, if it did ("" otherwise): the manifest's "incomplete".
+    [[nodiscard]] const std::string& incomplete() const { return incomplete_; }
     [[nodiscard]] std::uint64_t bytes() const { return bytes_; }
 
     // The record as it stands: `end` is the clock the run stopped at (the manifest's "end"); `failure` the run's,
@@ -202,6 +209,7 @@ public:
                       {"nodes", nodes}};
         r.manifest["truncated_at"] = truncated_at_ ? nlohmann::json(*truncated_at_) : nlohmann::json(nullptr);
         if (!failure.empty()) r.manifest["failure"] = failure;
+        if (!incomplete_.empty()) r.manifest["incomplete"] = incomplete_;
         return r;
     }
 
@@ -269,6 +277,14 @@ private:
         void on_pes(Cycle now, const std::vector<AflowPeEntry>& occupied) {
             if (!in_window(now) || occupied.empty()) return;
             if (!room(now, 8 + occupied.size() * kAflowPeBytes)) return;
+            const std::size_t before = pes.size();
+            try {
+                pes.reserve(before + 8 + occupied.size() * kAflowPeBytes);
+            } catch (const std::bad_alloc&) {   // the frame cannot be held: the record stops here, and says why
+                pes.resize(before);
+                rec.stop(now, "the recorder could not hold clock " + std::to_string(now) + "'s PE frame (out of memory)");
+                return;
+            }
             detail::put32(pes, detail::clock32(now));
             detail::put32(pes, occupied.size());
             for (const AflowPeEntry& e : occupied) {
@@ -323,12 +339,22 @@ private:
             if (row >= rows.size()) return nullptr;   // dropped past the cap
             return &rows[row];
         }
+        // Whether a row's clock `now` may still be written: the recording has not stopped, and `now` fits the record's
+        // u32 (past it, the recording stops at `now`).
+        bool live(Cycle now) {
+            if (rec.truncated_at_) return false;   // the record stops whole at the clock it stopped
+            if (now >= kAflowNever) {
+                rec.truncated_at_ = now;
+                return false;
+            }
+            return true;
+        }
         void on_return(Cycle now, std::uint32_t row) {
-            if (rec.truncated_at_) return;   // the record stops whole at the clock it stopped
+            if (!live(now)) return;
             if (Row* w = row_at(row)) w->returned = detail::clock32(now);
         }
         void on_write(Cycle now, std::uint32_t row, std::uint32_t elements, bool seamless) {
-            if (rec.truncated_at_) return;
+            if (!live(now)) return;
             Row* w = row_at(row);
             if (!w) return;
             w->written = detail::clock32(now);
@@ -345,7 +371,7 @@ private:
         void on_stream(Cycle now, AflowSide side, std::uint32_t lane, std::uint32_t k, bool emptied) {
             const std::size_t l = lane_index(side, lane);
             lane_now[l].streamed_k = k;
-            if (rec.truncated_at_ || current[l] == kNone) return;
+            if (current[l] == kNone || !live(now)) return;
             if (Row* w = row_at(static_cast<std::uint32_t>(current[l]))) {
                 if (k == 0) w->first_out = detail::clock32(now);
                 if (emptied) w->last_out = detail::clock32(now);
@@ -401,6 +427,12 @@ private:
     std::vector<std::unique_ptr<Node>> nodes_;
     std::uint64_t bytes_ = 0;
     std::optional<Cycle> truncated_at_;
+    std::string incomplete_;
+    // Stop the recording at `now`, for `why` (not the cap): truncated_at, and the manifest says why.
+    void stop(Cycle now, std::string why) {
+        if (!truncated_at_) truncated_at_ = now;
+        if (incomplete_.empty()) incomplete_ = std::move(why);
+    }
 };
 
 // Write `r` as the bundle `dir`: into `dir`.tmp, then renamed over `dir` (which the caller has made sure is absent or

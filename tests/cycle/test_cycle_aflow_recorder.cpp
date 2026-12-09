@@ -399,6 +399,11 @@ TEST_CASE("aflow: a node whose commands do not fit the record's u16 is not recor
     const Streamer fits = streamer(0xFFFF), past = streamer(0x10000);
     CHECK(AflowRecorder::unrecordable(fits).empty());
     CHECK_THAT(AflowRecorder::unrecordable(past), ContainsSubstring("65536 Streamer commands, past the record's 65535"));
+    // An L2 whose rows or slots do not fit the record's u16 (CodeRabbit's local review of #836 PR 1).
+    Streamer::Config deep;
+    deep.rows_per_slot = 0x10001;
+    const Streamer tall("tall", kpu, deep, StreamerProgram(1, one));
+    CHECK_THAT(AflowRecorder::unrecordable(tall), ContainsSubstring("past the record's u16 slot and row"));
     Streamer big = streamer(0x10000);
     PEArray array("array", kpu, PEArray::Config{});
     AflowRecorder rec(AflowWindow{}, 1000, "test");
@@ -561,4 +566,31 @@ TEST_CASE("aflow: the writer removes only its own temporary", "[cycle][aflow]") 
     write_aflow(ar, dir);
     CHECK(fs::is_regular_file(dir + "/manifest.json"));
     CHECK_FALSE(fs::exists(dir + ".tmp"));
+}
+
+TEST_CASE("aflow: the run directory's records are written whole or not at all, and a stale temporary goes",
+          "[cycle][aflow][dmm]") {
+    namespace fs = std::filesystem;
+    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1.json");
+    const dist::DistributedProgram p = bias_row_program();
+    const MachineRun plain = run_machine(p, s, 0, dist::distributed_inputs(p, 1));
+    REQUIRE(plain.run.ok);
+    const std::string dir = std::string(KPU_BINARY_DIR) + "/aflow_records_whole";
+    SECTION("a foreign aflow/ is refused before anything is written, and kept") {
+        fs::remove_all(dir);
+        fs::create_directories(dir + "/aflow");
+        { std::ofstream(dir + "/aflow/notes.txt") << "mine"; }
+        CHECK_THROWS_WITH(write_machine_records(plain.records, dir), ContainsSubstring("aflow is not a kpu-aflow bundle"));
+        CHECK_FALSE(fs::exists(dir + "/structure.json"));
+        CHECK_FALSE(fs::exists(dir + "/dflow"));
+        CHECK(fs::is_regular_file(dir + "/aflow/notes.txt"));
+    }
+    SECTION("a run without the record removes a failed write's temporary") {
+        fs::remove_all(dir);
+        fs::create_directories(dir + "/aflow.tmp");
+        { std::ofstream(dir + "/aflow.tmp/manifest.json") << R"({"format": "kpu-aflow", "version": 1})"; }
+        write_machine_records(plain.records, dir);
+        CHECK_FALSE(fs::exists(dir + "/aflow.tmp"));
+        CHECK(fs::is_regular_file(dir + "/structure.json"));
+    }
 }
