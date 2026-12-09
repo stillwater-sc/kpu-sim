@@ -4,7 +4,7 @@
 // (include/sw/kpu/program/numeric.hpp; docs/plans/typed-value-path.md).
 //
 // The one translation unit that includes Universal: the templates are instantiated here, once,
-// and every level calls them through numeric.hpp's function pointers -- so L-B, the L0 replay,
+// and every level calls them through numeric.hpp's function pointers -- so L-B, the trace replay,
 // L-T1 and L-CA compute the same bits for every number system.
 //
 // Adding a number system: a Codec for its Universal type (word <-> the type) and a row in

@@ -2,7 +2,7 @@
 // tests/program/test_csp_gen_distributed_gemm.cpp
 // The P1 generator (#608; docs/plans/distributed-csp-programs.md §3.4): edge-streamed, systolic GEMM
 // on 1x1, 2x2 and 4x4 meshes. Every program passes D0-D4 (the checker), D5 (L-B finishes), and D6
-// (C equals the L0 kernels' C = A . B, bit for bit).
+// (C equals the tile-op kernels' C = A . B, bit for bit).
 //
 // Paths are relative to the project root; WORKING_DIRECTORY is CMAKE_SOURCE_DIR.
 //
@@ -31,7 +31,7 @@ platform::DeviceSpecification device(const char* f) {
     return platform::read_spec_file(std::string("tests/program/deploy/") + f).device(0);
 }
 
-// C = A . B by the L0 kernels, tile by tile, k ascending: the reference L-B's calls must reproduce.
+// C = A . B by the tile-op kernels, tile by tile, k ascending: the reference L-B's calls must reproduce.
 TileProgram reference(const DistributedProgram& p, const TileProgram& in) {
     TileProgram ref = in;
     const MeshOperand& c = *p.operand("C");

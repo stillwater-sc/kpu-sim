@@ -16,6 +16,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   golden corpus's files are renamed `.tileops` and its traces regenerated; `legacy_kpul0_kernel.l0` keeps a
   pre-rename file, and a test reads it. The run directory's ownership check and `check_run_dir.py` take either
   magic. The run directory's `trace.l0`, the `--emit-l0*` flags and the docs' naming follow in the next two PRs.
+- **The tile-op trace in the code, the flags and the run directory** (#837, the second of three PRs). The run
+  directory holds `trace.tileops` (the `tileops` artifact), not `trace.l0`; a run removes an earlier run's
+  `trace.l0` when it is a trace and leaves anything else under that name alone, and `check_run_dir.py` still
+  checks a run directory written before the rename. `--emit-tileops`, `--emit-tileops-kernel` and
+  `--emit-tileops-result` replace the `--emit-l0*` flags, which are read as them until v0.12.0, with a warning.
+  The headers are `serialize/tileops_format.hpp` and `csp/distributed_tileops.hpp` (`read_tileops`,
+  `write_tileops`, `check_tileops`, `TileOpsCheck`, `TileOpsTraceError`, `NotATileOpsTrace`), with no forwarding
+  headers: nothing outside kpu-sim includes them. The format's errors start `tileops:`. The code's comments and
+  messages say tile-op trace, tile-op layer and stream-signature layer for L0 and L1. The debug server serves
+  `.tileops` as text.
 - **A trace's `DRAIN` port is `North`, the edge the PE array's results leave by** (#835). It said `South`, from
   the program model's single C-stream port, while the array (as the RTL builds it) drains north. A's `FEED` is
   `West`, B's `North` and an init's `South`, as before. A port is a name: no value changed. A test holds every

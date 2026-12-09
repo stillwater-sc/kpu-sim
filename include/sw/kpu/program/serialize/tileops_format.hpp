@@ -1,12 +1,12 @@
 // ============================================================================
-// include/sw/kpu/program/serialize/l0_format.hpp
-// The L0 portable program, as a file (#265 increment 1).
+// include/sw/kpu/program/serialize/tileops_format.hpp
+// The tile-op trace, as a file (#265 increment 1).
 //
-// ADR 0001 D1 makes the L0 TileProgram the portable program, so this is the
+// ADR 0001 D1 makes the tile-op TileProgram the portable program, so this is the
 // format that has to survive: a program written today must still load and
 // execute identically later, or the "portable" claim is decoration.
 //
-// TEXT, LINE-ORIENTED, one record per line, deliberately (design note §5). L0
+// TEXT, LINE-ORIENTED, one record per line, deliberately (design note §5). tile-op trace
 // files are op lists, not weights, so being greppable, diffable and reviewable in
 // a pull request is worth more than parse speed for a format whose consumer then
 // runs a simulation orders of magnitude longer. A golden corpus whose rot shows up
@@ -77,7 +77,7 @@ struct Version {
 //
 // NO VERSION MOVES WITH THE MAGIC. The container version says which records a file uses (format_for), and the rename
 // adds none and changes no record's meaning. A reader from before #837 refuses a KPUTILEOPS file by its magic
-// (NotAnL0File), so the rename cannot be mis-read silently, which is what a version bump would guard against.
+// (NotATileOpsTrace), so the rename cannot be mis-read silently, which is what a version bump would guard against.
 inline constexpr const char* kMagic = "KPUTILEOPS";
 inline constexpr const char* kLegacyMagic = "KPUL0";   // accepted until v0.12.0 (#837)
 
@@ -222,7 +222,7 @@ inline Version producer_version() {
 class FormatError : public std::runtime_error {
 public:
     enum class Cause {
-        NotAnL0File,        // missing or wrong magic
+        NotATileOpsTrace,        // missing or wrong magic
         MalformedPreamble,  // a required preamble record missing or unparseable
         UnsupportedVersion, // the file demands a newer reader (R4)
         UnknownOp,          // an op this build does not implement (R8: refuse)
@@ -263,7 +263,7 @@ inline std::string quote(const std::string& s) {
 
 // Reserved characters in the OPERAND component of a coordinate, percent-encoded. A
 // TensorOperand name is a free string, and coord() used to write it raw -- so a name
-// containing a space, ':' or ';' produced a file write_l0() could emit and read_l0()
+// containing a space, ':' or ';' produced a file write_tileops() could emit and read_tileops()
 // could not parse. Encoding is narrow on purpose: only what the coordinate grammar and
 // the field splitter treat as structure.
 inline std::string encode_operand(const std::string& s) {
@@ -323,7 +323,7 @@ inline float parse_float(const std::string& s, const std::string& where) {
     is >> d;
     if (!is || !is.eof())
         throw FormatError(FormatError::Cause::MalformedRecord,
-                          "l0: " + where + ": '" + s + "' is not a number");
+                          "tileops: " + where + ": '" + s + "' is not a number");
     // RANGE IS CHECKED BEFORE THE CAST: narrowing a finite double outside float's range is
     // undefined behaviour, so testing the result for inf afterwards would be too late. The
     // bound is FLT_MAX plus half an ulp, the first value that rounds to inf, rather than
@@ -332,12 +332,12 @@ inline float parse_float(const std::string& s, const std::string& where) {
     constexpr double kFirstOverflow = 0x1.ffffffp+127;
     if (std::fabs(d) >= kFirstOverflow)
         throw FormatError(FormatError::Cause::MalformedRecord,
-                          "l0: " + where + ": '" + s + "' is outside the range of a float");
+                          "tileops: " + where + ": '" + s + "' is outside the range of a float");
     const float v = static_cast<float>(d);
     // Underflow to zero would silently change the value; a denormal is kept exactly.
     if (v == 0.0f && d != 0.0)
         throw FormatError(FormatError::Cause::MalformedRecord,
-                          "l0: " + where + ": '" + s + "' is too small for a float, and "
+                          "tileops: " + where + ": '" + s + "' is too small for a float, and "
                           "would read back as zero");
     return v;
 }
@@ -363,7 +363,7 @@ struct WriteOptions {
     std::string dataflow;
 };
 
-inline void write_l0(std::ostream& os, const TileProgram& prog, const WriteOptions& opt = {}) {
+inline void write_tileops(std::ostream& os, const TileProgram& prog, const WriteOptions& opt = {}) {
     os << kMagic << " " << format_for(prog).str() << "\n";
     os << "MIN_CONSUMER "
        << min_consumer_for(opt.include_values, !opt.dataflow.empty(), has_typed_operands(prog), has_acc_operands(prog)).str()
@@ -383,7 +383,7 @@ inline void write_l0(std::ostream& os, const TileProgram& prog, const WriteOptio
     // repo produces one -- every StreamProgram comes from derive_matmul_streams(prog, map)
     // -- and the reader refuses an unknown dataflow name rather than guessing.
     //
-    // VALIDATED HERE, not only on the way back in. read_l0 refuses an unknown dataflow, so
+    // VALIDATED HERE, not only on the way back in. read_tileops refuses an unknown dataflow, so
     // a writer that accepted one would emit a file ITS OWN READER REJECTS -- and the caller
     // would discover it on some other machine, from a file that is already the artifact.
     // Aliases are deliberately NOT normalized: this layer knows the canonical names in
@@ -395,7 +395,7 @@ inline void write_l0(std::ostream& os, const TileProgram& prog, const WriteOptio
             for (const std::string& k : known_dataflows())
                 known += (known.empty() ? "" : ", ") + k;
             throw FormatError(FormatError::Cause::MalformedRecord,
-                              "l0: STREAMS: refusing to write unknown dataflow '" +
+                              "tileops: STREAMS: refusing to write unknown dataflow '" +
                               opt.dataflow + "': the readable names are " + known);
         }
         os << "STREAMS dataflow=" << detail::quote(opt.dataflow) << "\n";
@@ -483,7 +483,7 @@ inline Version parse_version(const std::string& s, const std::string& where) {
     if (!(is >> v.major) || !(is >> dot1) || dot1 != '.' || !(is >> v.minor) ||
         !(is >> dot2) || dot2 != '.' || !(is >> v.patch))
         throw FormatError(FormatError::Cause::MalformedPreamble,
-                          "l0: " + where + ": '" + s + "' is not MAJOR.MINOR.PATCH");
+                          "tileops: " + where + ": '" + s + "' is not MAJOR.MINOR.PATCH");
     return v;
 }
 
@@ -542,7 +542,7 @@ inline const std::string& require(const std::map<std::string, std::string>& f,
     const auto it = f.find(key);
     if (it == f.end())
         throw FormatError(FormatError::Cause::MalformedRecord,
-                          "l0: " + where + ": missing required field '" + key + "'");
+                          "tileops: " + where + ": missing required field '" + key + "'");
     return it->second;
 }
 
@@ -558,24 +558,24 @@ inline unsigned long long to_bounded(const std::string& s, unsigned long long ma
                                      const std::string& where) {
     if (s.empty() || !std::isdigit(static_cast<unsigned char>(s[0])))
         throw FormatError(FormatError::Cause::MalformedRecord,
-                          "l0: " + where + ": '" + s +
+                          "tileops: " + where + ": '" + s +
                           "' is not a non-negative integer (no sign, no leading space)");
     try {
         std::size_t used = 0;
         const unsigned long long v = std::stoull(s, &used);
         if (used != s.size())
             throw FormatError(FormatError::Cause::MalformedRecord,
-                              "l0: " + where + ": '" + s + "' has trailing characters");
+                              "tileops: " + where + ": '" + s + "' has trailing characters");
         if (v > max_value)
             throw FormatError(FormatError::Cause::MalformedRecord,
-                              "l0: " + where + ": " + s + " exceeds the maximum " +
+                              "tileops: " + where + ": " + s + " exceeds the maximum " +
                               std::to_string(max_value) + " this field can hold");
         return v;
     } catch (const FormatError&) {
         throw;
     } catch (const std::exception&) {
         throw FormatError(FormatError::Cause::MalformedRecord,
-                          "l0: " + where + ": '" + s + "' is not representable");
+                          "tileops: " + where + ": '" + s + "' is not representable");
     }
 }
 
@@ -591,13 +591,13 @@ inline std::string decode_operand(const std::string& s, const std::string& where
         if (s[i] != '%') { out += s[i]; continue; }
         if (i + 2 >= s.size())
             throw FormatError(FormatError::Cause::MalformedRecord,
-                              "l0: " + where + ": truncated percent escape in '" + s + "'");
+                              "tileops: " + where + ": truncated percent escape in '" + s + "'");
         const auto nib = [&](char c) -> int {
             if (c >= '0' && c <= '9') return c - '0';
             if (c >= 'A' && c <= 'F') return c - 'A' + 10;
             if (c >= 'a' && c <= 'f') return c - 'a' + 10;
             throw FormatError(FormatError::Cause::MalformedRecord,
-                              "l0: " + where + ": bad percent escape in '" + s + "'");
+                              "tileops: " + where + ": bad percent escape in '" + s + "'");
         };
         out += static_cast<char>((nib(s[i + 1]) << 4) | nib(s[i + 2]));
         i += 2;
@@ -610,7 +610,7 @@ inline TileCoord parse_coord(const std::string& s, const std::string& where) {
     const auto comma = s.find(',', colon == std::string::npos ? 0 : colon);
     if (colon == std::string::npos || comma == std::string::npos)
         throw FormatError(FormatError::Cause::MalformedRecord,
-                          "l0: " + where + ": '" + s + "' is not operand:ti,tj");
+                          "tileops: " + where + ": '" + s + "' is not operand:ti,tj");
     TileCoord c;
     c.operand = decode_operand(s.substr(0, colon), where);
     c.ti = to_dim(s.substr(colon + 1, comma - colon - 1), where);
@@ -647,7 +647,7 @@ inline TileOpKind parse_kind(const std::string& s) {
                          TileOpKind::RequantChannels, TileOpKind::MergeInit})
         if (s == to_string(k)) return k;
     throw FormatError(FormatError::Cause::UnknownOp,
-                      "l0: unknown op '" + s + "': this build implements opset tile " +
+                      "tileops: unknown op '" + s + "': this build implements opset tile " +
                       opset_version().str() + ", so it cannot execute this program");
 }
 
@@ -665,7 +665,7 @@ struct LoadInfo {
 };
 
 // Read a program. Throws FormatError, never a variant or bad_alloc surprise.
-inline TileProgram read_l0(std::istream& is, LoadInfo* info = nullptr) {
+inline TileProgram read_tileops(std::istream& is, LoadInfo* info = nullptr) {
     std::string line;
     // ---- preamble -----------------------------------------------------------
     // THE MAGIC IS THE FIRST LINE, with nothing before it -- not even a comment. A file
@@ -673,15 +673,15 @@ inline TileProgram read_l0(std::istream& is, LoadInfo* info = nullptr) {
     // anything permitted in front of it defeats that. Comments are allowed on every line
     // AFTER it.
     if (!std::getline(is, line))
-        throw FormatError(FormatError::Cause::Truncated, "l0: empty input");
+        throw FormatError(FormatError::Cause::Truncated, "tileops: empty input");
     bool legacy_magic = false;
     {
         std::istringstream first(detail::trim(line));
         std::string magic, ver;
         first >> magic >> ver;
         if (magic != kMagic && magic != kLegacyMagic)
-            throw FormatError(FormatError::Cause::NotAnL0File,
-                              "l0: expected magic '" + std::string(kMagic) + "' (or the deprecated '" +
+            throw FormatError(FormatError::Cause::NotATileOpsTrace,
+                              "tileops: expected magic '" + std::string(kMagic) + "' (or the deprecated '" +
                               std::string(kLegacyMagic) + "'), got '" + magic + "'");
         legacy_magic = magic == kLegacyMagic;
         const Version file_format = detail::parse_version(ver, "format version");
@@ -689,7 +689,7 @@ inline TileProgram read_l0(std::istream& is, LoadInfo* info = nullptr) {
         // not try. Minor/patch are additive by the R5 rule.
         if (reader_version().major < file_format.major)
             throw FormatError(FormatError::Cause::UnsupportedVersion,
-                              "l0: file format " + file_format.str() +
+                              "tileops: file format " + file_format.str() +
                               " is newer than this reader (" + reader_version().str() + ")");
     }
 
@@ -725,7 +725,7 @@ inline TileProgram read_l0(std::istream& is, LoadInfo* info = nullptr) {
             kw == "OPSET" || kw == "PRODUCER") {
             if (!seen_preamble.insert(kw).second)
                 throw FormatError(FormatError::Cause::MalformedPreamble,
-                                  "l0: " + kw + " appears more than once: a second record "
+                                  "tileops: " + kw + " appears more than once: a second record "
                                   "would silently replace the first");
         }
 
@@ -738,7 +738,7 @@ inline TileProgram read_l0(std::istream& is, LoadInfo* info = nullptr) {
             const Version need = detail::parse_version(s, "MIN_CONSUMER");
             if (!(need <= reader_version()))
                 throw FormatError(FormatError::Cause::UnsupportedVersion,
-                                  "l0: file requires a reader >= " + need.str() +
+                                  "tileops: file requires a reader >= " + need.str() +
                                   "; this build is " + reader_version().str());
             declared_min = need;
             saw_min_consumer = true;
@@ -753,7 +753,7 @@ inline TileProgram read_l0(std::istream& is, LoadInfo* info = nullptr) {
             const std::string rest = detail::trim(rec.substr(kw.size()));
             if (rest != "inline" && rest != "none")
                 throw FormatError(FormatError::Cause::MalformedPreamble,
-                                  "l0: VALUES: expected 'inline' or 'none', got '" + rest +
+                                  "tileops: VALUES: expected 'inline' or 'none', got '" + rest +
                                   "'");
             declares_values = (rest == "inline");
         } else if (kw == "STREAMS") {
@@ -764,13 +764,13 @@ inline TileProgram read_l0(std::istream& is, LoadInfo* info = nullptr) {
             const auto it = f.find("dataflow");
             if (it == f.end() || it->second.empty())
                 throw FormatError(FormatError::Cause::MalformedRecord,
-                                  "l0: STREAMS: missing dataflow");
+                                  "tileops: STREAMS: missing dataflow");
             if (!is_known_dataflow(it->second)) {
                 std::string known;
                 for (const std::string& k : known_dataflows())
                     known += (known.empty() ? "" : ", ") + k;
                 throw FormatError(FormatError::Cause::MalformedRecord,
-                                  "l0: STREAMS: unknown dataflow '" + it->second +
+                                  "tileops: STREAMS: unknown dataflow '" + it->second +
                                   "': this build can reconstruct " + known);
             }
             declared_dataflow = it->second;
@@ -784,7 +784,7 @@ inline TileProgram read_l0(std::istream& is, LoadInfo* info = nullptr) {
             pr.operand = kv.count("name") ? kv["name"] : "";
             if (pr.operand.empty())
                 throw FormatError(FormatError::Cause::MalformedRecord,
-                                  "l0: VALUES_ROW: missing operand name");
+                                  "tileops: VALUES_ROW: missing operand name");
             // Skip past the quoted name to reach the positional numbers.
             std::size_t p = rest.find('"');
             if (p != std::string::npos) {
@@ -802,7 +802,7 @@ inline TileProgram read_l0(std::istream& is, LoadInfo* info = nullptr) {
             std::string tok;
             if (!(nums >> tok))
                 throw FormatError(FormatError::Cause::MalformedRecord,
-                                  "l0: VALUES_ROW \"" + pr.operand + "\": missing row index");
+                                  "tileops: VALUES_ROW \"" + pr.operand + "\": missing row index");
             pr.row = detail::to_dim(tok, "VALUES_ROW row");
             while (nums >> tok)
                 pr.values.push_back(tok);
@@ -815,7 +815,7 @@ inline TileProgram read_l0(std::istream& is, LoadInfo* info = nullptr) {
             const std::string op_name = kv.count("name") ? kv["name"] : "";
             if (op_name.empty())
                 throw FormatError(FormatError::Cause::MalformedRecord,
-                                  "l0: OPERAND: missing name");
+                                  "tileops: OPERAND: missing name");
             operands.emplace_back(op_name,
                                   detail::to_dim(detail::require(kv, "rows", "OPERAND"), "OPERAND"),
                                   detail::to_dim(detail::require(kv, "cols", "OPERAND"), "OPERAND"),
@@ -825,7 +825,7 @@ inline TileProgram read_l0(std::istream& is, LoadInfo* info = nullptr) {
                 const numeric::NumberSystem* ns = numeric::find(kv["type"]);
                 if (!ns || (ns->kind != numeric::Kind::Integer && ns->name != numeric::kFp32))
                     throw FormatError(FormatError::Cause::MalformedRecord,
-                                      "l0: OPERAND \"" + op_name + "\": type '" + kv["type"] +
+                                      "tileops: OPERAND \"" + op_name + "\": type '" + kv["type"] +
                                       "' is not a number system this build reads (" + numeric::names() + ")");
                 operands.back().type = kv["type"];
             }
@@ -833,7 +833,7 @@ inline TileProgram read_l0(std::istream& is, LoadInfo* info = nullptr) {
                 const numeric::NumberSystem* ns = numeric::find(kv["acc"]);
                 if (!ns || ns->kind != numeric::Kind::Integer)
                     throw FormatError(FormatError::Cause::MalformedRecord,
-                                      "l0: OPERAND \"" + op_name + "\": acc '" + kv["acc"] +
+                                      "tileops: OPERAND \"" + op_name + "\": acc '" + kv["acc"] +
                                       "' is not an integer number system this build reads (" + numeric::names() + ")");
                 operands.back().acc = kv["acc"];
             }
@@ -857,7 +857,7 @@ inline TileProgram read_l0(std::istream& is, LoadInfo* info = nullptr) {
                 const std::string act = detail::require(f, "act", "OP");
                 if (!parse_activation(act, op.act))
                     throw FormatError(FormatError::Cause::MalformedRecord,
-                                      "l0: OP ACTIVATION act=" + act + ": relu, gelu, silu or atan");
+                                      "tileops: OP ACTIVATION act=" + act + ": relu, gelu, silu or atan");
             }
             if (is_l3(op.kind)) {
                 // Required: an L3 transaction is its address. One tile, written out=.
@@ -872,7 +872,7 @@ inline TileProgram read_l0(std::istream& is, LoadInfo* info = nullptr) {
                 op.l3.bank = u32("bank");
                 if (op.outputs.size() != 1 || !op.inputs.empty())
                     throw FormatError(FormatError::Cause::MalformedRecord,
-                                      std::string("l0: OP ") + to_string(op.kind) + ": an L3 transaction names one "
+                                      std::string("tileops: OP ") + to_string(op.kind) + ": an L3 transaction names one "
                                       "tile, as out=");
             }
             if (is_l2(op.kind)) {
@@ -887,7 +887,7 @@ inline TileProgram read_l0(std::istream& is, LoadInfo* info = nullptr) {
                 op.l2.slot = u32("slot");
                 if (op.outputs.size() != 1 || !op.inputs.empty())
                     throw FormatError(FormatError::Cause::MalformedRecord,
-                                      std::string("l0: OP ") + to_string(op.kind) + ": an L2 transaction names one "
+                                      std::string("tileops: OP ") + to_string(op.kind) + ": an L2 transaction names one "
                                       "tile, as out=");
             }
             if (op.kind == TileOpKind::Requant) {
@@ -900,35 +900,35 @@ inline TileProgram read_l0(std::istream& is, LoadInfo* info = nullptr) {
                     op.scale_shift = std::stoi(ss, &su);
                     if (mu != ms.size() || su != ss.size()) throw std::invalid_argument("trailing characters");
                 } catch (const std::logic_error&) {
-                    throw FormatError(FormatError::Cause::MalformedRecord, "l0: OP REQUANT: m= and shift= are integers");
+                    throw FormatError(FormatError::Cause::MalformedRecord, "tileops: OP REQUANT: m= and shift= are integers");
                 }
                 if (op.outputs.size() != 1 || !op.inputs.empty())
                     throw FormatError(FormatError::Cause::MalformedRecord,
-                                      "l0: OP REQUANT: out= names the one tile it requantizes");
+                                      "tileops: OP REQUANT: out= names the one tile it requantizes");
             }
             if (op.kind == TileOpKind::MergeInit && (op.outputs.size() != 1 || op.inputs.size() != 1))
                 throw FormatError(FormatError::Cause::MalformedRecord,
-                                  "l0: OP MERGE_INIT: in= names the init's tile, out= the accumulator's");
+                                  "tileops: OP MERGE_INIT: in= names the init's tile, out= the accumulator's");
             if (op.kind == TileOpKind::RequantChannels && (op.outputs.size() != 1 || op.inputs.size() != 2))
                 throw FormatError(FormatError::Cause::MalformedRecord,
-                                  "l0: OP REQUANT_CHANNELS: in= names the multipliers' and the shifts' vector tiles, "
+                                  "tileops: OP REQUANT_CHANNELS: in= names the multipliers' and the shifts' vector tiles, "
                                   "out= the one tile it requantizes");
             if (op.kind == TileOpKind::BlockConvert) {
                 // Required: a conversion is its format, on one tile, written out=.
                 op.format = detail::require(f, "format", "OP");
                 if (!numeric::is_block_format(op.format))
                     throw FormatError(FormatError::Cause::MalformedRecord,
-                                      "l0: OP BLOCK_CONVERT format=" + op.format + ": " + numeric::block_format_names());
+                                      "tileops: OP BLOCK_CONVERT format=" + op.format + ": " + numeric::block_format_names());
                 if (op.outputs.size() != 1 || !op.inputs.empty())
                     throw FormatError(FormatError::Cause::MalformedRecord,
-                                      "l0: OP BLOCK_CONVERT: out= names the one tile it converts");
+                                      "tileops: OP BLOCK_CONVERT: out= names the one tile it converts");
             }
             if (op.kind == TileOpKind::MatMulMerge) {
                 // Required: a merge is its mode and the partial's L2 slot.
                 const std::string m = detail::require(f, "merge", "OP");
                 if (m != "overwrite" && m != "accumulate")
                     throw FormatError(FormatError::Cause::MalformedRecord,
-                                      "l0: OP MATMUL_MERGE merge=" + m + ": overwrite or accumulate");
+                                      "tileops: OP MATMUL_MERGE merge=" + m + ": overwrite or accumulate");
                 op.overwrite = m == "overwrite";
                 const auto u32 = [&](const char* key) {
                     return static_cast<std::uint32_t>(detail::to_bounded(
@@ -940,7 +940,7 @@ inline TileProgram read_l0(std::istream& is, LoadInfo* info = nullptr) {
                 op.l2.slot = u32("slot");
                 if (op.outputs.size() != 1 || op.inputs.size() != 2)
                     throw FormatError(FormatError::Cause::MalformedRecord,
-                                      "l0: OP MATMUL_MERGE: in= names A and B, out= the result tile");
+                                      "tileops: OP MATMUL_MERGE: in= names A and B, out= the result tile");
             }
             if (f.count("label")) op.label = f["label"];
             // R8, the other half: an unknown OPTIONAL FIELD is ignored, so a minor
@@ -957,11 +957,11 @@ inline TileProgram read_l0(std::istream& is, LoadInfo* info = nullptr) {
 
     if (!saw_min_consumer)
         throw FormatError(FormatError::Cause::MalformedPreamble,
-                          "l0: missing MIN_CONSUMER; refusing rather than guessing which "
+                          "tileops: missing MIN_CONSUMER; refusing rather than guessing which "
                           "reader this file was written for");
     if (!saw_end)
         throw FormatError(FormatError::Cause::Truncated,
-                          "l0: input ended before END: the file is truncated, and a "
+                          "tileops: input ended before END: the file is truncated, and a "
                           "partial program would execute a partial answer");
 
     // ---- validate against the program's own registry ------------------------
@@ -975,27 +975,27 @@ inline TileProgram read_l0(std::istream& is, LoadInfo* info = nullptr) {
     for (TensorOperand& o : operands) {
         if (out.has_operand(o.name))
             throw FormatError(FormatError::Cause::MalformedRecord,
-                              "l0: OPERAND \"" + o.name + "\" declared twice");
+                              "tileops: OPERAND \"" + o.name + "\" declared twice");
         try {
             out.add_operand(std::move(o));
         } catch (const std::exception& e) {
             // Includes an allocation the file asks for but the process cannot provide:
             // that is a property of the file, so it is reported as one.
             throw FormatError(FormatError::Cause::MalformedRecord,
-                              std::string("l0: OPERAND rejected: ") + e.what());
+                              std::string("tileops: OPERAND rejected: ") + e.what());
         }
     }
 
     auto check_coord = [&out](const TileCoord& c, const std::string& where) {
         if (!out.has_operand(c.operand))
             throw FormatError(FormatError::Cause::MalformedRecord,
-                              "l0: " + where + ": tile " + c.to_string() +
+                              "tileops: " + where + ": tile " + c.to_string() +
                               " names operand \"" + c.operand +
                               "\", which the file never declares");
         const TensorOperand& op = out.operand(c.operand);
         if (c.ti >= op.n_tile_rows() || c.tj >= op.n_tile_cols())
             throw FormatError(FormatError::Cause::MalformedRecord,
-                              "l0: " + where + ": tile " + c.to_string() +
+                              "tileops: " + where + ": tile " + c.to_string() +
                               " is outside operand \"" + c.operand + "\"'s " +
                               std::to_string(op.n_tile_rows()) + "x" +
                               std::to_string(op.n_tile_cols()) + " tile grid");
@@ -1015,7 +1015,7 @@ inline TileProgram read_l0(std::istream& is, LoadInfo* info = nullptr) {
     // tell was wrong.
     if (!rows.empty() && !declares_values)
         throw FormatError(FormatError::Cause::MalformedRecord,
-                          "l0: VALUES_ROW records present but the preamble says "
+                          "tileops: VALUES_ROW records present but the preamble says "
                           "'VALUES none': the file contradicts itself about whether it "
                           "carries inputs");
 
@@ -1027,23 +1027,23 @@ inline TileProgram read_l0(std::istream& is, LoadInfo* info = nullptr) {
         for (const PendingRow& pr : rows) {
             if (!out.has_operand(pr.operand))
                 throw FormatError(FormatError::Cause::MalformedRecord,
-                                  "l0: VALUES_ROW \"" + pr.operand +
+                                  "tileops: VALUES_ROW \"" + pr.operand +
                                   "\": no such operand is declared");
             TensorOperand& tensor = out.operand(pr.operand);
             if (pr.row >= tensor.rows)
                 throw FormatError(FormatError::Cause::MalformedRecord,
-                                  "l0: VALUES_ROW \"" + pr.operand + "\" row " +
+                                  "tileops: VALUES_ROW \"" + pr.operand + "\" row " +
                                   std::to_string(pr.row) + " is outside its " +
                                   std::to_string(tensor.rows) + " rows");
             if (pr.values.size() != tensor.cols)
                 throw FormatError(FormatError::Cause::MalformedRecord,
-                                  "l0: VALUES_ROW \"" + pr.operand + "\" row " +
+                                  "tileops: VALUES_ROW \"" + pr.operand + "\" row " +
                                   std::to_string(pr.row) + " has " +
                                   std::to_string(pr.values.size()) + " values, expected " +
                                   std::to_string(tensor.cols));
             if (filled[pr.operand][pr.row])
                 throw FormatError(FormatError::Cause::MalformedRecord,
-                                  "l0: VALUES_ROW \"" + pr.operand + "\" row " +
+                                  "tileops: VALUES_ROW \"" + pr.operand + "\" row " +
                                   std::to_string(pr.row) + " appears twice");
             if (tensor.fp32()) {
                 for (Dim c = 0; c < tensor.cols; ++c)
@@ -1059,7 +1059,7 @@ inline TileProgram read_l0(std::istream& is, LoadInfo* info = nullptr) {
                     try { v = std::stoll(tok, &used); } catch (const std::exception&) { used = 0; }
                     if (used != tok.size() || tok.empty() || v < lo || v > hi)
                         throw FormatError(FormatError::Cause::MalformedRecord,
-                                          "l0: VALUES_ROW \"" + pr.operand + "\" row " + std::to_string(pr.row) +
+                                          "tileops: VALUES_ROW \"" + pr.operand + "\" row " + std::to_string(pr.row) +
                                           ": '" + tok + "' is not a " + tensor.type + " value");
                     tensor.set_value(pr.row, c, static_cast<double>(v));
                 }
@@ -1071,7 +1071,7 @@ inline TileProgram read_l0(std::istream& is, LoadInfo* info = nullptr) {
             for (std::size_t r = 0; r < seen.size(); ++r)
                 if (!seen[r])
                     throw FormatError(FormatError::Cause::MalformedRecord,
-                                      "l0: VALUES inline, but operand \"" + key +
+                                      "tileops: VALUES inline, but operand \"" + key +
                                       "\" is missing row " + std::to_string(r) +
                                       ": a partially valued program would compute a "
                                       "partial answer");
@@ -1091,7 +1091,7 @@ inline TileProgram read_l0(std::istream& is, LoadInfo* info = nullptr) {
             min_consumer_for(declares_values, !declared_dataflow.empty(), has_typed_operands(out), has_acc_operands(out));
         if (!(needed <= declared_min))
             throw FormatError(FormatError::Cause::MalformedPreamble,
-                              "l0: the file declares MIN_CONSUMER " + declared_min.str() +
+                              "tileops: the file declares MIN_CONSUMER " + declared_min.str() +
                               " but its records need " + needed.str() +
                               ": a reader at the declared version would skip them and run "
                               "something the file does not describe");
@@ -1109,13 +1109,13 @@ inline TileProgram read_l0(std::istream& is, LoadInfo* info = nullptr) {
 // Convenience round-trip helpers, so callers do not each reinvent the streams.
 inline std::string to_string(const TileProgram& prog, const WriteOptions& opt = {}) {
     std::ostringstream os;
-    write_l0(os, prog, opt);
+    write_tileops(os, prog, opt);
     return os.str();
 }
 
 inline TileProgram from_string(const std::string& text, LoadInfo* info = nullptr) {
     std::istringstream is(text);
-    return read_l0(is, info);
+    return read_tileops(is, info);
 }
 
 // A test case carries its inputs; a kernel does not. Both are wanted, so the caller says

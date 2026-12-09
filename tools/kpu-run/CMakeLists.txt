@@ -96,7 +96,7 @@ if(KPU_BUILD_TESTS)
         # A run that fails after L-B's trace is written keeps it, and run.json names it (local review): the trace
         # is L-B's, written before L-CA runs, whatever happens after.
         add_test(NAME kpu_run_summary_blocked_keeps_its_trace
-            COMMAND ${KPU_RUN_PYTHON3} -c "import json, sys; d = sys.argv[1]; m = json.load(open(d + '/run.json')); t = open(d + '/trace.l0', 'rb').read(); ok = m.get('status') == 'error' and m.get('artifacts', {}).get('l0') == 'trace.l0' and t.startswith(b'KPUTILEOPS '); print(m.get('status'), m.get('artifacts')); sys.exit(0 if ok else 1)" ${_blocked})
+            COMMAND ${KPU_RUN_PYTHON3} -c "import json, sys; d = sys.argv[1]; m = json.load(open(d + '/run.json')); t = open(d + '/trace.tileops', 'rb').read(); ok = m.get('status') == 'error' and m.get('artifacts', {}).get('tileops') == 'trace.tileops' and t.startswith(b'KPUTILEOPS '); print(m.get('status'), m.get('artifacts')); sys.exit(0 if ok else 1)" ${_blocked})
         set_tests_properties(kpu_run_summary_blocked_keeps_its_trace PROPERTIES LABELS "program;driver;dmm"
                              FIXTURES_REQUIRED summary_blocked_run)
     endif()
@@ -290,14 +290,14 @@ if(KPU_BUILD_TESTS)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
         set_tests_properties(kpu_run_matmul_guide_${_n} PROPERTIES LABELS "program;driver;cycle;dmm"
                              FIXTURES_REQUIRED matmul_guide_${_n}_csp FIXTURES_SETUP matmul_guide_${_n})
-        # The run directory's trace.l0 is L-B's L0 trace, whole: kpu-run executes it from the file.
-        add_test(NAME kpu_run_matmul_guide_${_n}_l0
+        # The run directory's trace.tileops is L-B's tile-op trace, whole: kpu-run executes it from the file.
+        add_test(NAME kpu_run_matmul_guide_${_n}_tileops
             COMMAND ${CMAKE_COMMAND}
                 -DCMD=$<TARGET_FILE:run>
-                -DARGS=--program$<SEMICOLON>${_dir}/trace.l0
+                -DARGS=--program$<SEMICOLON>${_dir}/trace.tileops
                 -DEXPECT_CODE=0
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
-        set_tests_properties(kpu_run_matmul_guide_${_n}_l0 PROPERTIES LABELS "program;driver;dmm"
+        set_tests_properties(kpu_run_matmul_guide_${_n}_tileops PROPERTIES LABELS "program;driver;dmm"
                              FIXTURES_REQUIRED matmul_guide_${_n})
         if(KPU_RUN_PYTHON3)
             add_test(NAME kpu_run_matmul_guide_${_n}_check
@@ -308,15 +308,15 @@ if(KPU_BUILD_TESTS)
                                  LABELS "program;driver;cycle;dmm" FIXTURES_REQUIRED matmul_guide_${_n})
         endif()
     endforeach()
-    # The run directory's trace.l0 is the run's own: one that is not an L0 file, or a FIFO, is refused before the run; a
-    # write that fails leaves the earlier one whole (run_dir_l0_not_ours.cmake).
-    add_test(NAME kpu_run_run_dir_l0_not_ours
-        COMMAND ${CMAKE_COMMAND} -DDIR=${CMAKE_CURRENT_BINARY_DIR}/runs/matmul_guide/l0_not_ours
+    # The run directory's trace.tileops is the run's own: one that is not a tile-op trace, or a FIFO, is refused before the run; a
+    # write that fails leaves the earlier one whole (run_dir_trace_not_ours.cmake).
+    add_test(NAME kpu_run_run_dir_trace_not_ours
+        COMMAND ${CMAKE_COMMAND} -DDIR=${CMAKE_CURRENT_BINARY_DIR}/runs/matmul_guide/trace_not_ours
                 -DCMD=$<TARGET_FILE:run>
                 -DPROGRAM=${CMAKE_CURRENT_BINARY_DIR}/runs/matmul_guide/one_tile.csp
                 -DDECK=${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json
-                -P ${CMAKE_CURRENT_SOURCE_DIR}/run_dir_l0_not_ours.cmake)
-    set_tests_properties(kpu_run_run_dir_l0_not_ours PROPERTIES LABELS "program;driver;dmm"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/run_dir_trace_not_ours.cmake)
+    set_tests_properties(kpu_run_run_dir_trace_not_ours PROPERTIES LABELS "program;driver;dmm"
                          FIXTURES_REQUIRED matmul_guide_one_tile_csp)
     if(KPU_RUN_PYTHON3)
         add_test(NAME kpu_run_matmul_guide_check_selftest
@@ -458,12 +458,12 @@ if(KPU_BUILD_TESTS)
         set_tests_properties(kpu_run_junction_clean PROPERTIES FIXTURES_SETUP junction_dirs)
         set_tests_properties(kpu_run_junction_setup PROPERTIES FIXTURES_SETUP junction_dirs DEPENDS kpu_run_junction_clean)
         set_tests_properties(kpu_run_junction_link PROPERTIES FIXTURES_SETUP junction_dirs DEPENDS kpu_run_junction_setup)
-        # Two L0 outputs naming one file through the junction (the flat machine's --system outputs did, until they
+        # Two trace outputs naming one file through the junction (the flat machine's --system outputs did, until they
         # retired in M3d-2b-2; CodeRabbit on #800).
         add_test(NAME kpu_run_emit_outputs_through_a_junction
             COMMAND ${CMAKE_COMMAND}
                 -DCMD=$<TARGET_FILE:run>
-                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_32x32x32_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_s1.json$<SEMICOLON>--emit-l0$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/junction/logs/t.l0$<SEMICOLON>--emit-l0-result$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/junction/latest/t.l0
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_32x32x32_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_s1.json$<SEMICOLON>--emit-tileops$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/junction/logs/t.tileops$<SEMICOLON>--emit-tileops-result$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/junction/latest/t.tileops
                 -DEXPECT_CODE=2
                 -DMUST_MATCH=name.the.same.file
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
@@ -489,7 +489,7 @@ if(KPU_BUILD_TESTS)
         add_test(NAME kpu_run_emit_outputs_through_a_junction_and_a_relative_link
             COMMAND ${CMAKE_COMMAND}
                 -DCMD=$<TARGET_FILE:run>
-                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_32x32x32_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_s1.json$<SEMICOLON>--emit-l0$<SEMICOLON>${_j2}/data/out/t.l0$<SEMICOLON>--emit-l0-result$<SEMICOLON>${_j2}/latest/up/t.l0
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_32x32x32_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_s1.json$<SEMICOLON>--emit-tileops$<SEMICOLON>${_j2}/data/out/t.tileops$<SEMICOLON>--emit-tileops-result$<SEMICOLON>${_j2}/latest/up/t.tileops
                 -DEXPECT_CODE=2
                 -DMUST_MATCH=name.the.same.file
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
@@ -503,9 +503,9 @@ if(KPU_BUILD_TESTS)
     find_program(KPU_PYTHON3 NAMES python3 python)
     if(KPU_PYTHON3)
         set(_tflow_check ${CMAKE_SOURCE_DIR}/tools/trace/tflow_check.py)
-        # Version 3, an L0 run's record, is still read: the checker, its self-test and the
+        # Version 3, a trace run's record, is still read: the checker, its self-test and the
         # viewer run on a v3 bundle kept as a fixture (tests/program/tflow/README.md), since
-        # the L0 L-T1 executor that wrote it retired (kpu-run-csp-programs step 4e). It is the
+        # the trace's L-T1 executor that wrote it retired (kpu-run-csp-programs step 4e). It is the
         # #279 program: two readers of one tile, the higher-indexed one finishing first, clean
         # at L3 = 5, and the checker's TF9 is what fails it under the old release rule.
         set(_v3_bundle ${CMAKE_SOURCE_DIR}/tests/program/tflow/shared_reader_v3.tflow)
@@ -605,7 +605,7 @@ if(KPU_BUILD_TESTS)
                 -DCMD=$<TARGET_FILE:run>
                 -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/lu_2x2_64_cyclic.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${_dmm2}$<SEMICOLON>--run-dir$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_lu
                 -DEXPECT_CODE=0
-                -DMUST_MATCH=L-CA..not.run:.*trsm.*L-B.s.L0.trace.is.not.made:.*renaming.call.*L-T1..makespan.[0-9]+.cycles
+                -DMUST_MATCH=L-CA..not.run:.*trsm.*L-B.s.tile-op.trace.is.not.made:.*renaming.call.*L-T1..makespan.[0-9]+.cycles
                 -DMUST_NOT_MATCH=FAILED
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
         set_tests_properties(kpu_run_dcsp_lu_tflow PROPERTIES FIXTURES_SETUP dcsp_lu_tflow)
@@ -631,19 +631,19 @@ if(KPU_BUILD_TESTS)
             PROPERTIES LABELS "program;tileflow;csp;dmm;migration")
     endif()
 
-    # The options that fed the L0 L-T1 executor are refused by name for an L0 program, with
+    # The options that fed the trace's L-T1 executor are refused by name for a tile-op trace, with
     # where their job went (kpu-run-csp-programs step 4e), never ignored.
     foreach(_retired tflow timeline streams)
-        add_test(NAME kpu_run_l0_refuses_${_retired}
+        add_test(NAME kpu_run_tileops_refuses_${_retired}
             COMMAND ${CMAKE_COMMAND}
                 -DCMD=$<TARGET_FILE:run>
                 -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_48x48x48_t16.tileops$<SEMICOLON>--${_retired}$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/should_not_exist_${_retired}
                 -DEXPECT_CODE=2
-                -DMUST_MATCH=--${_retired}.times.an.L0.program.s.L-T1.run,.which.retired.*kpu-csp-gen
+                -DMUST_MATCH=--${_retired}.times.a.tile-op.trace.s.L-T1.run,.which.retired.*kpu-csp-gen
                 -DMUST_NOT_MATCH=values.vs
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
         )
-        set_tests_properties(kpu_run_l0_refuses_${_retired} PROPERTIES LABELS "program;driver")
+        set_tests_properties(kpu_run_tileops_refuses_${_retired} PROPERTIES LABELS "program;driver")
     endforeach()
 
     # An option present without its value must be an ERROR, not a silent absence: a
@@ -651,14 +651,14 @@ if(KPU_BUILD_TESTS)
     add_test(NAME kpu_run_rejects_valueless_option
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_48x48x48_t16.tileops$<SEMICOLON>--emit-l0
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_48x48x48_t16.tileops$<SEMICOLON>--emit-tileops
             -DEXPECT_CODE=2
-            -DMUST_MATCH=--emit-l0:.missing.value
+            -DMUST_MATCH=--emit-tileops:.missing.value
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
     )
     set_tests_properties(kpu_run_rejects_valueless_option PROPERTIES LABELS "program;driver")
 
-    # --step on an L0 program re-executes it at L-B, one op per step. (A CSP program's L-T1
+    # --step on a tile-op trace re-executes it at L-B, one op per step. (A CSP program's L-T1
     # replay is kpu_run_csp_step_lt1, below.)
     add_test(NAME kpu_run_step_behavioral
         COMMAND ${CMAKE_COMMAND}
@@ -684,16 +684,16 @@ if(KPU_BUILD_TESTS)
     )
     set_tests_properties(kpu_run_step_limit_is_exact PROPERTIES LABELS "program;driver")
 
-    # --emit-l0-result must be written only AFTER the comparison agrees, so a run whose
-    # levels disagreed cannot leave a file that looks like a golden expected output. An L0
+    # --emit-tileops-result must be written only AFTER the comparison agrees, so a run whose
+    # levels disagreed cannot leave a file that looks like a golden expected output. A tile-op trace
     # program runs at L-B alone, so there is no verdict to wait for and it is written; the
     # ordering contract (OK before wrote) is kpu_run_csp_emit_result's.
     add_test(NAME kpu_run_emit_after_agreement
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_48x48x48_t16.tileops$<SEMICOLON>--emit-l0$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/emit.l0$<SEMICOLON>--emit-l0-result$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/emit.result.l0
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/corpus/matmul_48x48x48_t16.tileops$<SEMICOLON>--emit-tileops$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/emit.tileops$<SEMICOLON>--emit-tileops-result$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/emit.result.tileops
             -DEXPECT_CODE=0
-            -DMUST_MATCH=wrote.*emit.l0.*L-B.ran.the.oracle.*wrote.*emit.result.l0
+            -DMUST_MATCH=wrote.*emit.tileops.*L-B.ran.the.oracle.*wrote.*emit.result.tileops
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
     )
     set_tests_properties(kpu_run_emit_after_agreement PROPERTIES LABELS "program;driver")
@@ -781,7 +781,7 @@ if(KPU_BUILD_TESTS)
         LABELS "program;driver")
 
     # ---- a CSP program (docs/plans/kpu-run-csp-programs.md step 2) -----------------
-    # The program is the input; L0 is its oracle. Fixtures are written by kpu-csp-gen.
+    # The program is the input; its tile-op trace is its oracle. Fixtures are written by kpu-csp-gen.
     set(_csp ${CMAKE_SOURCE_DIR}/tests/program/csp)
 
     add_test(NAME kpu_run_csp_matmul
@@ -789,7 +789,7 @@ if(KPU_BUILD_TESTS)
             -DCMD=$<TARGET_FILE:run>
             -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_48x48x48_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json
             -DEXPECT_CODE=0
-            -DMUST_MATCH=csp.2.[A-Za-z0-9_]+.on.dmm1x1_s1.*L-CA..not.run:.*fp32.*L0.trace..[0-9]+.ops..replays.to.L-B.s.values.*L-T1..makespan
+            -DMUST_MATCH=csp.2.[A-Za-z0-9_]+.on.dmm1x1_s1.*L-CA..not.run:.*fp32.*tile-op.trace..[0-9]+.ops..replays.to.L-B.s.values.*L-T1..makespan
             -DMUST_NOT_MATCH=FAILED
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
     )
@@ -798,19 +798,19 @@ if(KPU_BUILD_TESTS)
     add_test(NAME kpu_run_csp_emit_result
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/linear_64_t16_relu.csp$<SEMICOLON>--inputs$<SEMICOLON>${_corpus}/linear_64_t16_relu.tileops$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json$<SEMICOLON>--emit-l0-result$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/linear_csp.result.l0
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/linear_64_t16_relu.csp$<SEMICOLON>--inputs$<SEMICOLON>${_corpus}/linear_64_t16_relu.tileops$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json$<SEMICOLON>--emit-tileops-result$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/linear_csp.result.tileops
             -DEXPECT_CODE=0
             -DMUST_MATCH=inputs.from.*linear_64_t16_relu.tileops.*replays.to.L-B.s.values.*wrote.*every.operand
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
     )
-    # ...and an L0 trace, which runs at L-B on one deployment, refuses a repeated --deploy rather
+    # ...and a tile-op trace, which runs at L-B on one deployment, refuses a repeated --deploy rather
     # than reading the first.
-    add_test(NAME kpu_run_l0_refuses_sweep
+    add_test(NAME kpu_run_tileops_refuses_sweep
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
             -DARGS=--program$<SEMICOLON>${_corpus}/matmul_48x48x48_t16.tileops$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_s1.json$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_t4.json
             -DEXPECT_CODE=2
-            -DMUST_MATCH=--deploy.is.repeated.*L0.trace.runs.at.L-B.on.one.deployment
+            -DMUST_MATCH=--deploy.is.repeated.*tile-op.trace.runs.at.L-B.on.one.deployment
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
     )
     # The Combiner's integer epilogue (#427): a requantized linear, add(b[j]), scale and relu on the Combiner, b in
@@ -824,7 +824,7 @@ if(KPU_BUILD_TESTS)
             -DCMD=$<TARGET_FILE:run>
             -DARGS=--program$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/linear_requant.csp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json
             -DEXPECT_CODE=0
-            -DMUST_MATCH=L-CA..not.run:.*L0.trace..[0-9]+.ops..replays.to.L-B.s.values
+            -DMUST_MATCH=L-CA..not.run:.*tile-op.trace..[0-9]+.ops..replays.to.L-B.s.values
             -DMUST_NOT_MATCH=FAILED
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
     )
@@ -846,7 +846,7 @@ if(KPU_BUILD_TESTS)
             -DCMD=$<TARGET_FILE:run>
             -DARGS=--program$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/linear_requant_channels.csp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json
             -DEXPECT_CODE=0
-            -DMUST_MATCH=L-CA..not.run:.*L0.trace..[0-9]+.ops..replays.to.L-B.s.values
+            -DMUST_MATCH=L-CA..not.run:.*tile-op.trace..[0-9]+.ops..replays.to.L-B.s.values
             -DMUST_NOT_MATCH=outside.0..62
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
     )
@@ -857,13 +857,13 @@ if(KPU_BUILD_TESTS)
             -DCMD=$<TARGET_FILE:run>
             -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/lu_64_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json
             -DEXPECT_CODE=0
-            -DMUST_MATCH=L-CA..not.run:.*laswp.*L0.trace..[0-9]+.ops..replays.to.L-B.s.values
+            -DMUST_MATCH=L-CA..not.run:.*laswp.*tile-op.trace..[0-9]+.ops..replays.to.L-B.s.values
             -DMUST_NOT_MATCH=FAILED
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
     )
     # A CSP program runs translated onto csp 2 (the one-format migration's M3d-2a), on a mesh deck: an int8 matmul at
     # every level, its run directory whole and its records held to the invariants; a plain deck, or none, refused
-    # with the mesh deck to use; the L0 trace it writes runs as an L0 program; a program L-CA does not model yet (the
+    # with the mesh deck to use; the tile-op trace it writes runs as a trace; a program L-CA does not model yet (the
     # LU's laswp) runs at L-B and L-T1, and its run directory says why L-CA did not run.
     set(_s1m ${_deploy}/kpu_dmm_1x1_s1.json)
     add_test(NAME kpu_run_csp_int8_every_level
@@ -988,46 +988,54 @@ if(KPU_BUILD_TESTS)
     add_test(NAME kpu_run_csp_emit_trace
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_48x48x48_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--emit-l0$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/csp2_matmul.l0$<SEMICOLON>--emit-l0-kernel$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/csp2_matmul_kernel.l0
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_48x48x48_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--emit-tileops$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/csp2_matmul.tileops$<SEMICOLON>--emit-tileops-kernel$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/csp2_matmul_kernel.tileops
             -DEXPECT_CODE=0
-            -DMUST_MATCH=wrote.*csp2_matmul.l0.*inputs.inline.*wrote.*csp2_matmul_kernel.l0.*structure.only
+            -DMUST_MATCH=wrote.*csp2_matmul.tileops.*inputs.inline.*wrote.*csp2_matmul_kernel.tileops.*structure.only
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    # The flags' names before #837 still work until v0.12.0, and say so.
+    add_test(NAME kpu_run_csp_emit_old_flag_names
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_32x32x32_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--emit-l0$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/old_flags.tileops$<SEMICOLON>--emit-l0-kernel$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/old_flags_kernel.tileops$<SEMICOLON>--emit-l0-result$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/old_flags.result.tileops
+            -DEXPECT_CODE=0
+            -DMUST_MATCH=wrote.*old_flags.*--emit-l0.is.deprecated.*use.--emit-tileops.*--emit-l0-kernel.is.deprecated.*use.--emit-tileops-kernel.*--emit-l0-result.is.deprecated.*use.--emit-tileops-result
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     add_test(NAME kpu_run_csp_emitted_trace_runs
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/csp2_matmul.l0
+            -DARGS=--program$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/csp2_matmul.tileops
             -DEXPECT_CODE=0
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
-    # Each L0 output its own file, and none inside the run directory's bundles, checked before anything is written
+    # Each trace output its own file, and none inside the run directory's bundles, checked before anything is written
     # (local review of M3d-2a).
     add_test(NAME kpu_run_csp_emit_outputs_are_distinct
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_48x48x48_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--emit-l0$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/csp2_same.l0$<SEMICOLON>--emit-l0-result$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/csp2_same.l0
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_48x48x48_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--emit-tileops$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/csp2_same.tileops$<SEMICOLON>--emit-tileops-result$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/csp2_same.tileops
             -DEXPECT_CODE=2
-            -DMUST_MATCH=--emit-l0.and.--emit-l0-result.name.the.same.file
+            -DMUST_MATCH=--emit-tileops.and.--emit-tileops-result.name.the.same.file
             -DMUST_NOT_MATCH=wrote
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     add_test(NAME kpu_run_csp_emit_outside_the_run_dir_bundles
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_48x48x48_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--run-dir$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/csp_emit_in$<SEMICOLON>--emit-l0$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/csp_emit_in/tflow/x.l0
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_48x48x48_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--run-dir$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/csp_emit_in$<SEMICOLON>--emit-tileops$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/csp_emit_in/tflow/x.tileops
             -DEXPECT_CODE=2
-            -DMUST_MATCH=--emit-l0.*names.a.file.inside.the.run.directory.s.tflow.bundle
+            -DMUST_MATCH=--emit-tileops.*names.a.file.inside.the.run.directory.s.tflow.bundle
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     add_test(NAME kpu_run_csp_emit_is_not_the_summary
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_48x48x48_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--run-dir$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/csp_emit_sum$<SEMICOLON>--emit-l0$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/csp_emit_sum/summary.txt
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_48x48x48_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--run-dir$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/csp_emit_sum$<SEMICOLON>--emit-tileops$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/csp_emit_sum/summary.txt
             -DEXPECT_CODE=2
-            -DMUST_MATCH=summary.txt.and.--emit-l0.name.the.same.file|--emit-l0.and.the.run.directory.s.summary.txt.name.the.same.file
+            -DMUST_MATCH=summary.txt.and.--emit-tileops.name.the.same.file|--emit-tileops.and.the.run.directory.s.summary.txt.name.the.same.file
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     # A write whose last bytes fail to flush is the write's failure (/dev/full: every write fails, "no space").
     if(EXISTS /dev/full)
         add_test(NAME kpu_run_csp_emit_reports_a_failed_flush
             COMMAND ${CMAKE_COMMAND}
                 -DCMD=$<TARGET_FILE:run>
-                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8_t4.csp$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--emit-l0-result$<SEMICOLON>/dev/full
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8_t4.csp$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--emit-tileops-result$<SEMICOLON>/dev/full
                 -DEXPECT_CODE=2
                 -DMUST_MATCH=cannot.write.*/dev/full
                 -DMUST_NOT_MATCH=wrote
@@ -1210,16 +1218,16 @@ if(KPU_BUILD_TESTS)
             -DMUST_MATCH=--algo.left.kpu-run.*kpu-csp-gen
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
     )
-    # An L0 file is a trace: L-CA runs CSP programs.
-    add_test(NAME kpu_run_l0_refuses_lca
+    # A tile-op trace file is a trace: L-CA runs CSP programs.
+    add_test(NAME kpu_run_tileops_refuses_lca
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
             -DARGS=--program$<SEMICOLON>${_corpus}/matmul_48x48x48_t16.tileops$<SEMICOLON>--level$<SEMICOLON>cycle-accurate
             -DEXPECT_CODE=2
-            -DMUST_MATCH=an.L0.program.is.a.trace.*kpu-csp-gen
+            -DMUST_MATCH=a.tile-op.trace.is.a.trace.*kpu-csp-gen
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
     )
-    set_tests_properties(kpu_run_csp_matmul kpu_run_csp_emit_result kpu_run_csp_lu_skips_lca kpu_run_csp_rejects_algo kpu_run_l0_refuses_lca kpu_run_refuses_csp1 csp_gen_linear_requant kpu_run_csp_linear_requant csp_gen_linear_requant_channels kpu_run_csp_requant_channels_synthesized kpu_run_l0_refuses_sweep PROPERTIES LABELS "program;driver;csp")
+    set_tests_properties(kpu_run_csp_matmul kpu_run_csp_emit_result kpu_run_csp_lu_skips_lca kpu_run_csp_rejects_algo kpu_run_tileops_refuses_lca kpu_run_refuses_csp1 csp_gen_linear_requant kpu_run_csp_linear_requant csp_gen_linear_requant_channels kpu_run_csp_requant_channels_synthesized kpu_run_tileops_refuses_sweep PROPERTIES LABELS "program;driver;csp")
 
     # ---- the machine as a spec (#282 increment 4) ---------------------------------
     add_test(NAME kpu_run_deploy_from_spec
@@ -1232,7 +1240,7 @@ if(KPU_BUILD_TESTS)
     )
     set_tests_properties(kpu_run_deploy_from_spec PROPERTIES LABELS "program;driver")
 
-    # The device flags left with --algo (step 5): the machine is a deployment spec, and an L0
+    # The device flags left with --algo (step 5): the machine is a deployment spec, and a tile-op trace
     # program runs at L-B, which models none of it. Refused by name, never ignored.
     add_test(NAME kpu_run_refuses_device_flags
         COMMAND ${CMAKE_COMMAND}
@@ -1283,7 +1291,7 @@ if(KPU_BUILD_TESTS)
     add_test(NAME kpu_run_program_missing_file
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/no_such_program.l0
+            -DARGS=--program$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/no_such_program.tileops
             -DEXPECT_CODE=2
             -DMUST_MATCH=cannot.read
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake

@@ -1,6 +1,6 @@
 // ============================================================================
 // tests/program/test_csp2_epilogue_trace.cpp
-// A csp 2 epilogue in the L0 trace (the one-format migration's M5-2c): what the flat requantization, block-format
+// A csp 2 epilogue in the tile-op trace (the one-format migration's M5-2c): what the flat requantization, block-format
 // and linear tests checked of the trace, on programs the native gemm generator makes. Each stage is recorded as its
 // op (REQUANT with C's accumulator, REQUANT_CHANNELS, BIAS_ADD, ACTIVATION, BLOCK_CONVERT), at the opset that
 // introduced it; the trace serializes with its values, reads back, and replays to L-B's values word for word.
@@ -18,11 +18,11 @@
 
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
 #include <sw/kpu/program/csp/distributed_check.hpp>
-#include <sw/kpu/program/csp/distributed_l0.hpp>
+#include <sw/kpu/program/csp/distributed_tileops.hpp>
 #include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
 #include <sw/kpu/program/numeric.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
-#include <sw/kpu/program/serialize/l0_format.hpp>
+#include <sw/kpu/program/serialize/tileops_format.hpp>
 #include <sw/kpu/program/tile_program_reference.hpp>
 
 #include <cstring>
@@ -65,13 +65,13 @@ gen::DistributedGemm linear(const char* act, const char* at, const char* format 
     return g;
 }
 
-// The program's trace, with its values, as .l0 text.
+// The program's trace, with its values, as .tileops text.
 struct Traced {
     TileProgram trace, lb;
     std::string text;
 };
 Traced traced(const DistributedProgram& p, const TileProgram& in) {
-    const L0Check c = check_l0(p, in);
+    const TileOpsCheck c = check_tileops(p, in);
     INFO(c.bad << c.no_trace);
     REQUIRE(c.bad.empty());
     REQUIRE(c.trace);
@@ -79,14 +79,14 @@ Traced traced(const DistributedProgram& p, const TileProgram& in) {
     std::ostringstream os;
     serialize::WriteOptions with_values;
     with_values.include_values = true;
-    serialize::write_l0(os, *c.trace, with_values);
+    serialize::write_tileops(os, *c.trace, with_values);
     return Traced{*c.trace, *c.lb_result, os.str()};
 }
 
 // Read back and replayed, C is L-B's word for word.
 void replays(const Traced& t) {
     std::istringstream is(t.text);
-    TileProgram back = serialize::read_l0(is);
+    TileProgram back = serialize::read_tileops(is);
     (void)TileProgramReference().run(back);
     const auto& a = back.operand("C").values;
     const auto& b = t.lb.operand("C").values;
@@ -102,7 +102,7 @@ std::size_t count(const TileProgram& t, TileOpKind k) {
 }  // namespace
 
 TEST_CASE("csp 2 epilogue trace: REQUANT, with C's accumulator, at opset 1.7, reads back and replays",
-          "[program][csp][distributed][l0][requant]") {
+          "[program][csp][distributed][tileops][requant]") {
     const DistributedProgram p = program(requantized("scale"));
     const Traced t = traced(p, distributed_inputs(p));
     CHECK(t.trace.operand("C").acc == "int32");
@@ -119,7 +119,7 @@ TEST_CASE("csp 2 epilogue trace: REQUANT, with C's accumulator, at opset 1.7, re
 }
 
 TEST_CASE("csp 2 epilogue trace: a per-channel scale is REQUANT_CHANNELS at opset 1.9, and a bad shift is refused",
-          "[program][csp][distributed][l0][requant]") {
+          "[program][csp][distributed][tileops][requant]") {
     gen::DistributedGemm g = requantized("channels");
     g.bias = true;
     g.act = "relu";
@@ -140,7 +140,7 @@ TEST_CASE("csp 2 epilogue trace: a per-channel scale is REQUANT_CHANNELS at opse
 }
 
 TEST_CASE("csp 2 epilogue trace: a linear's BIAS_ADD and ACTIVATION, at either place, read back and replay",
-          "[program][csp][distributed][l0][linear]") {
+          "[program][csp][distributed][tileops][linear]") {
     for (const char* at : {"combiner", "bm.egress"})
         for (const char* act : {"relu", "gelu", "silu", "atan"}) {
             CAPTURE(at, act);
@@ -157,11 +157,11 @@ TEST_CASE("csp 2 epilogue trace: a linear's BIAS_ADD and ACTIVATION, at either p
     std::string text = traced(p, distributed_inputs(p)).text;
     text.replace(text.find(" act=silu"), 9, " act=tanh");
     std::istringstream is(text);
-    CHECK_THROWS_WITH(serialize::read_l0(is), ContainsSubstring("act=tanh: relu, gelu, silu or atan"));
+    CHECK_THROWS_WITH(serialize::read_tileops(is), ContainsSubstring("act=tanh: relu, gelu, silu or atan"));
 }
 
 TEST_CASE("csp 2 epilogue trace: BLOCK_CONVERT at opset 1.6 reads back and replays; an unknown format is refused",
-          "[program][csp][distributed][l0][mx]") {
+          "[program][csp][distributed][tileops][mx]") {
     for (const char* format : {"mxint8", "mxfp8"})
         for (const char* at : {"combiner", "bm.egress"}) {
             CAPTURE(format, at);
@@ -178,7 +178,7 @@ TEST_CASE("csp 2 epilogue trace: BLOCK_CONVERT at opset 1.6 reads back and repla
     std::string text = traced(p, distributed_inputs(p)).text;
     text.replace(text.find("format=mxfp8"), 12, "format=mxfp4");
     std::istringstream is(text);
-    CHECK_THROWS_WITH(serialize::read_l0(is), ContainsSubstring("BLOCK_CONVERT format=mxfp4"));
+    CHECK_THROWS_WITH(serialize::read_tileops(is), ContainsSubstring("BLOCK_CONVERT format=mxfp4"));
 }
 
 TEST_CASE("csp 2 epilogue: a stage runs where the device has it, or the program is refused (D2)",

@@ -1,10 +1,10 @@
 // ============================================================================
 // tests/program/test_tile_program.cpp
-// L0 TileProgram + functional reference: matmul (exact) and explicit tile-LU
+// tile-op TileProgram + functional reference: matmul (exact) and explicit tile-LU
 // ({GETRF,LASWP,TRSM,GEMM} kernels; P.A = L.U reconstruction). Validates that the
 // device-independent tile sequence alone computes the correct result (issue #230).
 //
-// The programs are L-B traces of CSP programs (trace_fixtures.hpp): an L0 is a trace, never
+// The programs are L-B traces of CSP programs (trace_fixtures.hpp): a tile-op trace is a trace, never
 // written by C++. The naive matmul and the reconstruction check the shared tile KERNELS that
 // L-B and the replay both run, on inputs the test chooses; they are not an oracle for a program.
 //

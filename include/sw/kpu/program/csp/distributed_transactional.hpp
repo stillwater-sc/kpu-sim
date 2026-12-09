@@ -348,7 +348,7 @@ private:
         return s.chain;
     }
 
-    // The L0 op of a call, for its work (tile_work_of: today's L-T1's MACs).
+    // The tile-op trace op of a call, for its work (tile_work_of: today's L-T1's MACs).
     TileOp op_of(const MeshAction& a, const TileCoord& y) const {
         TileOp op;
         op.outputs = {y};

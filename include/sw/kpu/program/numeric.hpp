@@ -13,7 +13,7 @@
 // Storage (plan §3): an element is a 32-bit WORD. fp32's word is the float itself, so every
 // fp32 program computes exactly what it did before. Any other number system's word is its
 // Universal bit pattern, zero-extended -- int8 -1 is 0x000000FF -- and only the code that
-// interprets values (the kernels, checks, synthesis, the L0 text, printing) decodes it. Code that
+// interprets values (the kernels, checks, synthesis, the tile-op trace text, printing) decodes it. Code that
 // moves tiles copies words and never looks.
 //
 // SPDX-License-Identifier: MIT

@@ -1,6 +1,6 @@
 // ============================================================================
 // include/sw/kpu/program/characterize/characterization.hpp
-// Structural + first-order modeled metrics for an L0 TileProgram on a device,
+// Structural + first-order modeled metrics for a tile-op TileProgram on a device,
 // plus CSV / JSON / Chrome-trace emitters for the DoE harness.
 //
 // Structural metrics (op counts, MAC/byte volume, arithmetic intensity, footprint)

@@ -229,21 +229,21 @@ class CheckDmmRunDirSelfTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("tflow has no manifest.json", out)
 
-    # L-B's L0 trace: written when its replay reproduced L-B, so optional; when named, a whole L0 file there.
-    def _has_l0(self):
-        if "l0" not in self.m.get("artifacts", {}):
-            self.skipTest("this machine run wrote no trace.l0")
+    # L-B's tile-op trace: written when its replay reproduced L-B, so optional; when named, a whole tile-op trace file there.
+    def _has_trace(self):
+        if "tileops" not in self.m.get("artifacts", {}):
+            self.skipTest("this machine run wrote no trace.tileops")
 
-    def test_the_l0_trace_is_optional(self):
-        self.m.get("artifacts", {}).pop("l0", None)
-        (self.d / "trace.l0").unlink(missing_ok=True)
+    def test_the_trace_is_optional(self):
+        self.m.get("artifacts", {}).pop("tileops", None)
+        (self.d / "trace.tileops").unlink(missing_ok=True)
         (self.d / "run.json").write_text(json.dumps(self.m))
         code, out = run(self.d, "--status", "ok")
         self.assertEqual(code, 0, out)
 
-    def test_an_l0_trace_named_elsewhere_fails(self):
-        self._has_l0()
-        self.m["artifacts"]["l0"] = "other.l0"
+    def test_a_trace_named_elsewhere_fails(self):
+        self._has_trace()
+        self.m["artifacts"]["tileops"] = "other.tileops"
         (self.d / "run.json").write_text(json.dumps(self.m))
         code, out = run(self.d)
         self.assertEqual(code, 1, out)
@@ -251,60 +251,77 @@ class CheckDmmRunDirSelfTest(unittest.TestCase):
 
     def test_either_magic_is_a_trace(self):
         # A trace written before #837 opens with KPUL0, one written since with KPUTILEOPS; anything else is not a trace.
-        self._has_l0()
+        self._has_trace()
         for magic, want in (("KPUTILEOPS", 0), ("KPUL0", 0), ("KPUTOPS", 1), ("KPUL", 1)):
-            (self.d / "trace.l0").write_text(f"{magic} 1.3.0\nEND\n")
+            (self.d / "trace.tileops").write_text(f"{magic} 1.3.0\nEND\n")
             code, out = run(self.d)
             self.assertEqual(code, want, f"{magic}: {out}")
 
-    def test_a_missing_l0_trace_fails(self):
-        self._has_l0()
-        (self.d / "trace.l0").unlink()
+    def test_a_run_before_the_rename_still_checks(self):
+        # A run directory written before #837 names its trace l0, trace.l0, opening with KPUL0: it still checks, and the
+        # same file under that name is held to the same rules.
+        self._has_trace()
+        text = (self.d / "trace.tileops").read_text().replace("KPUTILEOPS ", "KPUL0 ", 1)
+        (self.d / "trace.tileops").unlink()
+        (self.d / "trace.l0").write_text(text)
+        self.m["artifacts"].pop("tileops")
+        self.m["artifacts"]["l0"] = "trace.l0"
+        (self.d / "run.json").write_text(json.dumps(self.m))
+        code, out = run(self.d)
+        self.assertEqual(code, 0, out)
+        (self.d / "trace.l0").write_text(text[: len(text) // 2])
         code, out = run(self.d)
         self.assertEqual(code, 1, out)
-        self.assertIn("trace.l0 is named but is not there", out)
+        self.assertIn("trace.l0 is not a whole tile-op trace", out)
 
-    def test_an_unreadable_l0_trace_is_exit_2(self):
-        self._has_l0()
+    def test_a_missing_trace_fails(self):
+        self._has_trace()
+        (self.d / "trace.tileops").unlink()
+        code, out = run(self.d)
+        self.assertEqual(code, 1, out)
+        self.assertIn("trace.tileops is named but is not there", out)
+
+    def test_an_unreadable_trace_is_exit_2(self):
+        self._has_trace()
         if os.name != "posix":
             self.skipTest("a POSIX read permission")   # Windows has no geteuid, and chmod(0) does not stop a read
         if os.geteuid() == 0:
             self.skipTest("root reads a file without read permission")
-        (self.d / "trace.l0").write_text("KPUTILEOPS 1.3.0\nEND\n")
-        (self.d / "trace.l0").chmod(0)
+        (self.d / "trace.tileops").write_text("KPUTILEOPS 1.3.0\nEND\n")
+        (self.d / "trace.tileops").chmod(0)
         try:
             code, out = run(self.d)
         finally:
-            (self.d / "trace.l0").chmod(0o644)
+            (self.d / "trace.tileops").chmod(0o644)
         self.assertEqual(code, 2, out)
         self.assertIn("cannot read", out)
         self.assertNotIn("Traceback", out)
 
     def test_an_error_run_s_trace_is_checked(self):
-        self._has_l0()
+        self._has_trace()
         self.m["status"] = "error"
         self.m["error"] = "the machine threw"
         self.m["exit_code"] = 1
-        self.m["artifacts"] = {"l0": "trace.l0"}
+        self.m["artifacts"] = {"tileops": "trace.tileops"}
         self.m.pop("result", None)
         (self.d / "run.json").write_text(json.dumps(self.m))
         code, out = run(self.d, "--status", "error")
         self.assertEqual(code, 0, out)
-        (self.d / "trace.l0").write_text("KPUTILEOPS 1.3.0\nOP kind=FEED")
+        (self.d / "trace.tileops").write_text("KPUTILEOPS 1.3.0\nOP kind=FEED")
         code, out = run(self.d, "--status", "error")
         self.assertEqual(code, 1, out)
         self.assertIn("is not a whole tile-op trace", out)
-        (self.d / "trace.l0").unlink()
+        (self.d / "trace.tileops").unlink()
         code, out = run(self.d, "--status", "error")
         self.assertEqual(code, 1, out)
-        self.assertIn("trace.l0 is named but is not there", out)
+        self.assertIn("trace.tileops is named but is not there", out)
 
-    def test_a_cut_l0_trace_fails(self):
-        self._has_l0()
-        text = (self.d / "trace.l0").read_text()
-        for bad in (text[: len(text) // 2], "not an L0\n" + text):
+    def test_a_cut_trace_fails(self):
+        self._has_trace()
+        text = (self.d / "trace.tileops").read_text()
+        for bad in (text[: len(text) // 2], "not a tile-op trace\n" + text):
             with self.subTest(head=bad[:10]):
-                (self.d / "trace.l0").write_text(bad)
+                (self.d / "trace.tileops").write_text(bad)
                 code, out = run(self.d)
                 self.assertEqual(code, 1, out)
                 self.assertIn("is not a whole tile-op trace", out)

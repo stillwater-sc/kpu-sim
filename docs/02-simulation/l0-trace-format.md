@@ -8,30 +8,30 @@ operation one by one. A 1M × 1M matmul in 32 × 32 tiles would be about 3 × 10
 L0 file (ADR 0004 §4).
 
 kpu-sim is the only source of an L0: L-B writes it while it runs a program
-(`include/sw/kpu/program/csp/distributed_l0.hpp`), and no other code writes one
+(`include/sw/kpu/program/csp/distributed_tileops.hpp`), and no other code writes one
 (`docs/plans/retire-l0-derivations.md`).
 
 ## What it is for
 
 - **The replay check.** `TileProgramReference` executes the trace on its own and must reproduce
-  L-B's values bit for bit. kpu-run's line "L-B's L0 trace (N ops) replays to L-B's values" is this
+  L-B's values bit for bit. kpu-run's line "L-B's tile-op trace (N ops) replays to L-B's values" is this
   check. It is how L-B, the value oracle, is checked against an independent reading of what it did.
-- **The golden corpus.** Checked-in traces with their values (`--emit-l0` and `--emit-l0-result`)
+- **The golden corpus.** Checked-in traces with their values (`--emit-tileops` and `--emit-tileops-result`)
   pin what a program computes, so a change that alters the computation shows up in a diff.
 - **Debugging.** One line per operation, keyed fields, greppable and diffable. To see what a run
-  did to one tile, `grep 'C:1,0' trace.l0`. Each op's `label` names the program line that issued it.
+  did to one tile, `grep 'C:1,0' trace.tileops`. Each op's `label` names the program line that issued it.
 
 ## Where to get one
 
 | How | What you get |
 |---|---|
-| `kpu-run --program p.csp --deploy d.json --run-dir <dir>` | `<dir>/trace.l0`: the trace with the inputs' values. It is written when L-B made a trace and that trace replayed to L-B's values, whatever L-CA did, and run.json names it (`"l0": "trace.l0"`) |
-| `--emit-l0 <file>` | the same file, anywhere. Like the next two, it is written only when every level that ran agreed |
-| `--emit-l0-kernel <file>` | the trace without values (`VALUES none`): the structure only |
-| `--emit-l0-result <file>` | the operands as the program leaves them: the corpus's expected-output half |
+| `kpu-run --program p.csp --deploy d.json --run-dir <dir>` | `<dir>/trace.tileops`: the trace with the inputs' values. It is written when L-B made a trace and that trace replayed to L-B's values, whatever L-CA did, and run.json names it (`"tileops": "trace.tileops"`; a run before #837 wrote `"l0": "trace.l0"`) |
+| `--emit-tileops <file>` | the same file, anywhere. Like the next two, it is written only when every level that ran agreed |
+| `--emit-tileops-kernel <file>` | the trace without values (`VALUES none`): the structure only |
+| `--emit-tileops-result <file>` | the operands as the program leaves them: the corpus's expected-output half |
 
 A program with no L0 form, such as a gather's rows, has no trace; kpu-run says why. Run a trace
-again with `kpu-run --program trace.l0`: L-B replays it alone (an L0 is a trace, so L-T1 and L-CA,
+again with `kpu-run --program trace.tileops`: L-B replays it alone (an L0 is a trace, so L-T1 and L-CA,
 which run CSP programs, do not).
 
 ## An example: one 16 × 16 tile
@@ -83,7 +83,7 @@ the program's inputs, and C starts at zero.
 Text, one record per line, read top to bottom. The first word of a line is its keyword. An `OP`'s
 fields are `key=value` pairs in any order, so a field added later is a new key that an older reader
 ignores, and no field ever moves. Strings are double-quoted. The reader and writer are
-`include/sw/kpu/program/serialize/l0_format.hpp`.
+`include/sw/kpu/program/serialize/tileops_format.hpp`.
 
 ### The preamble
 
@@ -107,7 +107,7 @@ ignores, and no field ever moves. Strings are double-quoted. The reader and writ
   number systems its build registers (`src/program/numeric.cpp`): today `fp32`, `int8` and `int32`.
   Any other name is refused as a malformed `OPERAND`. Registering an integer type is enough to read
   it; another real type (an `fp16`, say) is refused even when registered, until the reader
-  (`l0_format.hpp`) learns it. It is optional and defaults to `fp32`: the writer leaves it out for an
+  (`tileops_format.hpp`) learns it. It is optional and defaults to `fp32`: the writer leaves it out for an
   fp32 operand, so an all-fp32 trace (LU's, for one) has no `type=` at all.
 - `acc` is the number system it accumulates in, when that differs from `type`; a requantized output
   is one. It must be a registered integer type.
@@ -191,7 +191,7 @@ with times are the flow files in a run directory (`debugging-a-machine-run.md`):
 
 | Record | Level | Says |
 |---|---|---|
-| `trace.l0` | L-B | each tile operation, in order, with the inputs' values |
+| `trace.tileops` | L-B | each tile operation, in order, with the inputs' values |
 | `lb.dflow/` | L-B | the program's steps and every tile's values |
 | `dflow/` | L-CA | the machine's transactions (DMA, MESH, BLOCK_MOVE, STREAM, DRAIN) with their times |
 | `mem.mflow`, `mem.dma<e>.mflow` | L-CA | each DMA engine's DRAM commands |

@@ -49,7 +49,7 @@ std::uint32_t TileFlowRecord::station(const std::string& name) const {
 // ============================================================================
 // Building
 // ============================================================================
-// An L0 run's record (versions 1-3) was built here from the L0 L-T1 executor's timeline. The
+// A trace run's record (versions 1-3) was built here from the trace's L-T1 executor's timeline. The
 // executor retired in kpu-run-csp-programs step 4e; read_tflow still reads those versions.
 
 // A flat CSP program's record (versions 4-6) was built here from the flat L-T1's outcome; it retired with the flat

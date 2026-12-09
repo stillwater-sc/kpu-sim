@@ -1504,7 +1504,7 @@ inline void ConcurrentTimingExecutor::on_drain_start(const TileID& id) {
 }
 
 // A drain's or writeback's context, on the tile's payload where the move put it. The element
-// functions are L0's (tile_kernels.hpp): the cycle-accurate level computes what L-B does.
+// functions are the tile-op trace's (tile_kernels.hpp): the cycle-accurate level computes what L-B does.
 inline void ConcurrentTimingExecutor::apply_stages(MemoryLevel level, const TileID& id, StageQueue& queue) {
     auto q = queue.find(id);
     if (q == queue.end() || q->second.empty()) return;

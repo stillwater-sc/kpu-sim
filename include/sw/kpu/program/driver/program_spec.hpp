@@ -7,7 +7,7 @@
 // DeviceDescriptor. Two copies drift, and then a bug reproduces in one tool and
 // not the other — which is the expensive kind.
 //
-// No program comes from here. An L0 is the trace L-B records from a CSP program
+// No program comes from here. A tile-op trace is the trace L-B records from a CSP program
 // (docs/plans/retire-l0-derivations.md); this header parses arguments, synthesizes input
 // values, names the dataflows, and builds the machine. It is where the NAMES agree.
 //

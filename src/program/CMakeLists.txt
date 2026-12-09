@@ -1,6 +1,6 @@
 # ============================================================================
 # src/program/CMakeLists.txt
-# Compiled units of the L0 program layer.
+# Compiled units of the tile-op layer.
 #
 # The program layer is otherwise header-only and standard-library only. This
 # library exists so the JSON edge of a DeploymentSpec can use nlohmann WITHOUT

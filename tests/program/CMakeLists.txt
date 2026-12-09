@@ -1,12 +1,12 @@
 # ============================================================================
 # tests/program/CMakeLists.txt
-# L0 portable-program layer (tile/stream program) tests
+# tile-op layer (tile/stream program) tests
 #
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 # ============================================================================
 
-# TileProgram (L0 tile-sequence) + functional reference
+# TileProgram (the tile-op layer: the tile sequence) + functional reference
 kpu_add_component_test(test_tile_program "program"
     test_tile_program.cpp
 )
@@ -166,13 +166,13 @@ set_tests_properties(test_csp2_pipeline PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
-# A csp 2 epilogue in the L0 trace: REQUANT, REQUANT_CHANNELS, BIAS_ADD, ACTIVATION, BLOCK_CONVERT (M5-2c)
+# A csp 2 epilogue in the tile-op trace: REQUANT, REQUANT_CHANNELS, BIAS_ADD, ACTIVATION, BLOCK_CONVERT (M5-2c)
 kpu_add_component_test(test_csp2_epilogue_trace "program"
     test_csp2_epilogue_trace.cpp
 )
 
 set_tests_properties(test_csp2_epilogue_trace PROPERTIES
-    LABELS "program;csp;distributed;l0;v0.10"
+    LABELS "program;csp;distributed;tileops;v0.10"
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
@@ -287,23 +287,23 @@ set_tests_properties(test_csp_corpus PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
-# The L0 portable program as a file (#265)
-kpu_add_component_test(test_l0_serialization "program"
-    test_l0_serialization.cpp
+# The tile-op trace as a file (#265)
+kpu_add_component_test(test_tileops_serialization "program"
+    test_tileops_serialization.cpp
 )
 
-set_tests_properties(test_l0_serialization PROPERTIES
+set_tests_properties(test_tileops_serialization PROPERTIES
     LABELS "program;serialize;v0.9"
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
-# The L0 golden corpus: checked-in files that CI loads and executes (#265)
-kpu_add_component_test(test_l0_corpus "program"
-    test_l0_corpus.cpp
+# The tile-op trace golden corpus: checked-in files that CI loads and executes (#265)
+kpu_add_component_test(test_tileops_corpus "program"
+    test_tileops_corpus.cpp
 )
 
 # Paths are relative to the project root, following tests/compiler's convention.
-set_tests_properties(test_l0_corpus PROPERTIES
+set_tests_properties(test_tileops_corpus PROPERTIES
     LABELS "program;serialize;corpus;v0.9"
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
@@ -373,7 +373,7 @@ kpu_add_component_test(test_deployment_spec "program"
     test_deployment_spec.cpp
 )
 
-# Paths are relative to the project root, following test_l0_corpus.
+# Paths are relative to the project root, following test_tileops_corpus.
 set_tests_properties(test_deployment_spec PROPERTIES
     LABELS "program;platform;deploy;v0.9"
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
@@ -408,7 +408,7 @@ set_tests_properties(test_driver_run_at PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
-# L0 dependency model (tile + pivot-slot hazards, diagnosis)
+# tile-op dependency model (tile + pivot-slot hazards, diagnosis)
 kpu_add_component_test(test_tile_dependencies "program"
     test_tile_dependencies.cpp
 )
@@ -427,13 +427,13 @@ set_tests_properties(test_lu_panel_kernels PROPERTIES
     LABELS "program;lu;v0.10"
 )
 
-# The L0 trace of a csp 2 program (M3a): L-B's run, replayed by TileProgramReference to its values
-kpu_add_component_test(test_csp2_l0_trace "program"
-    test_csp2_l0_trace.cpp
+# The tile-op trace of a csp 2 program (M3a): L-B's run, replayed by TileProgramReference to its values
+kpu_add_component_test(test_csp2_tileops_trace "program"
+    test_csp2_tileops_trace.cpp
 )
 
-set_tests_properties(test_csp2_l0_trace PROPERTIES
-    LABELS "program;csp;l0;migration;v0.10"
+set_tests_properties(test_csp2_tileops_trace PROPERTIES
+    LABELS "program;csp;tileops;migration;v0.10"
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}     # reads tests/program/deploy/*.json and the hand-written programs
 )
 
@@ -457,7 +457,7 @@ set_tests_properties(test_tile_characterize PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
-# L1 stream signatures (spatial/temporal layer over L0)
+# stream signatures, the stream-signature layer (spatial/temporal, over the tile-op layer)
 kpu_add_component_test(test_stream_signature "program"
     test_stream_signature.cpp
 )

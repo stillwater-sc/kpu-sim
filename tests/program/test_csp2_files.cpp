@@ -1,8 +1,8 @@
 // ============================================================================
 // tests/program/test_csp2_files.cpp
 // The checked-in csp 2 programs (tests/program/csp2; the one-format migration's M5-3a): the flat files the
-// migration carries, and LU at the L0 fixtures' sizes, translated once. Each reads as csp 2, prints back the same
-// program, passes the checker on the s1 mesh deck (D0-D4), and its L0 trace replays to L-B's values.
+// migration carries, and LU at the trace fixtures' sizes, translated once. Each reads as csp 2, prints back the same
+// program, passes the checker on the s1 mesh deck (D0-D4), and its tile-op trace replays to L-B's values.
 //
 // Until M6-1 each was also checked against its flat original's translation; the translator and the originals retired
 // with the flat format, and the files are the programs now.
@@ -17,7 +17,7 @@
 
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
 #include <sw/kpu/program/csp/distributed_check.hpp>
-#include <sw/kpu/program/csp/distributed_l0.hpp>
+#include <sw/kpu/program/csp/distributed_tileops.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
@@ -39,7 +39,7 @@ std::string read_file(const std::string& path) {
     return ss.str();
 }
 
-// The checked-in csp 2 files: the flat files the migration carried, and LU at the L0 fixtures' sizes.
+// The checked-in csp 2 files: the flat files the migration carried, and LU at the trace fixtures' sizes.
 const std::vector<const char*>& carried() {
     static const std::vector<const char*> v = {
         "matmul_48_stage_a.csp", "linear_64_t16_relu.csp", "lu_64_t16.csp", "matmul_32x32x32_t16.csp",
@@ -67,9 +67,9 @@ TEST_CASE("M5-3a: every checked-in csp 2 program reads, prints back, checks and 
         INFO(v);
         CHECK(v.empty());
         // Its inputs in its operands' domains (a per-channel scale's, LU's dominant diagonal), as csp 2 declares them.
-        const csp::L0Check l0 = csp::check_l0(p, csp::distributed_inputs(p, 11));
-        INFO(l0.bad << l0.no_trace);
-        CHECK(l0.bad.empty());
-        CHECK(l0.trace.has_value());
+        const csp::TileOpsCheck tc = csp::check_tileops(p, csp::distributed_inputs(p, 11));
+        INFO(tc.bad << tc.no_trace);
+        CHECK(tc.bad.empty());
+        CHECK(tc.trace.has_value());
     }
 }

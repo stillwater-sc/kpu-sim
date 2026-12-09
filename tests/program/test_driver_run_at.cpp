@@ -1,7 +1,7 @@
 // ============================================================================
 // tests/program/test_driver_run_at.cpp
 // The run_at seam (#285 §D2): one function maps a level to an interpreter, and
-// it refuses a level it cannot run rather than substituting one it can. An L0 program
+// it refuses a level it cannot run rather than substituting one it can. A tile-op trace
 // runs at L-B only (kpu-run-csp-programs step 4e): the timed levels run CSP programs.
 //
 // SPDX-License-Identifier: MIT
@@ -13,7 +13,7 @@
 #include <sw/kpu/program/driver/execution_level.hpp>
 #include <sw/kpu/program/driver/program_spec.hpp>
 #include <sw/kpu/program/driver/step_cursor.hpp>
-#include <sw/kpu/program/serialize/l0_format.hpp>
+#include <sw/kpu/program/serialize/tileops_format.hpp>
 
 #include "trace_fixtures.hpp"
 
@@ -62,7 +62,7 @@ TEST_CASE("a level with no interpreter is refused, never substituted",
         REQUIRE_FALSE(level_implemented(l));
         CHECK_THROWS_AS(run_at(l, p, device, Placement::single(1)), std::invalid_argument);
         // The refusal has to say where to follow it up, or it is just a dead end: L-T2's is
-        // #283; L-T1 and L-CA run CSP programs, not this L0 trace (kpu-run-csp-programs 4e).
+        // #283; L-T1 and L-CA run CSP programs, not a tile-op trace (kpu-run-csp-programs 4e).
         CHECK(not_implemented_reason(l).find(l == ExecutionLevel::ResourceTransactional ? "#283" : "kpu-csp-gen") !=
               std::string::npos);
     }
@@ -175,7 +175,7 @@ TEST_CASE("a repeated option yields every value, in order", "[program][driver]")
 // ============================================================================
 // Increment 3 — single-stepping (§D4)
 //
-// One step is one transaction AT THAT LEVEL. An L0 program steps at L-B, by executing;
+// One step is one transaction AT THAT LEVEL. A tile-op trace steps at L-B, by executing;
 // a CSP program's L-T1 replay is csp_step.hpp's, tested with the CSP driver.
 // ============================================================================
 
@@ -296,7 +296,7 @@ TEST_CASE("synthesized inputs are the same on every call", "[program][driver][fi
 
 TEST_CASE("a kernel from a file, filled, computes what the same program computes in memory",
           "[program][driver][file]") {
-    // The path the driver takes for `--program kernel.l0 --fill-inputs`: nothing here
+    // The path the driver takes for `--program kernel.tileops --fill-inputs`: nothing here
     // uses the trace's own inputs, because a loaded kernel carries none to use.
     using namespace sw::kpu::program::serialize;
     for (const char* algo : {"matmul", "lu"}) {
@@ -338,7 +338,7 @@ TEST_CASE("a kernel from a file, filled, computes what the same program computes
 
 TEST_CASE("a test case from a file runs without being filled at all",
           "[program][driver][file]") {
-    // `--program case.l0` with no --fill-inputs, and the driver REFUSES the other
+    // `--program case.tileops` with no --fill-inputs, and the driver REFUSES the other
     // combination: a file carrying values must not have them replaced, or the run is no
     // longer the one the file describes.
     using namespace sw::kpu::program::serialize;

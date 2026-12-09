@@ -33,8 +33,10 @@ ARTIFACTS = {
 # one-format migration's M3b-2), written when L-T1 can time the program, not when its calls have no L-T1 cost yet.
 # And each DMA engine's memory-flow record (M3c): engine 0's mem.mflow, engine e's mem.dma<e>.mflow (key mflow_dma<e>),
 # written when the recorder can record the engine's actions, not a gather's or scatter's rows.
-# And L-B's L0 trace (trace.l0), written when L-B made one and its replay reproduced L-B: a gather's rows have no L0 form.
-OPTIONAL = {"dmm": {"tflow": "tflow", "mflow": "mem.mflow", "l0": "trace.l0"}}
+# And L-B's tile-op trace (trace.tileops), written when L-B made one and its replay reproduced L-B: a gather's rows have
+# no trace. A run before #837 named it l0, trace.l0: a run directory written then still checks.
+OPTIONAL = {"dmm": {"tflow": "tflow", "mflow": "mem.mflow", "tileops": "trace.tileops", "l0": "trace.l0"}}
+TRACES = (("tileops", "trace.tileops"), ("l0", "trace.l0"))   # the trace's artifact key and file, today's first
 OPTIONAL_PATTERNS = {"dmm": [(re.compile(r"mflow_dma([1-9][0-9]*)"), "mem.dma{}.mflow")]}
 STATUSES = ("running", "ok", "failed", "error")
 DIRECTORIES = {"mflow", "xue", "dflow", "lb_dflow", "tflow"}   # the artifacts that are bundles (directories), not files
@@ -137,14 +139,15 @@ def check(d, want_status):
                                       or res.get("law_errors") or res.get("replay_errors")
                                       or res.get("deadlock") or res.get("violation")):
             bad.append(f"status ok, but the result says {res}")
-    # L-B's L0 trace, whatever the status: a run that fails after writing it keeps it and names it (CodeRabbit on #833).
+    # L-B's tile-op trace, whatever the status: a run that fails after writing it keeps it and names it (CodeRabbit on #833).
     arts_any = m.get("artifacts") if isinstance(m.get("artifacts"), dict) else {}
-    if arts_any.get("l0") == "trace.l0":
-        t = d / "trace.l0"
-        if not t.is_file():
-            if m.get("status") not in ("ok", "failed"):   # ok and failed runs report it with their artifacts above
-                bad.append("trace.l0 is named but is not there as a file")
-        else:
+    for key, name in TRACES:
+        if arts_any.get(key) == name:
+            t = d / name
+            if not t.is_file():
+                if m.get("status") not in ("ok", "failed"):   # ok and failed runs report it with their artifacts above
+                    bad.append(f"{name} is named but is not there as a file")
+                continue
             try:
                 text = t.read_bytes()
             except OSError as e:   # unreadable: the record cannot be read, which is exit 2, not a violation
@@ -152,9 +155,9 @@ def check(d, want_status):
                 return 2
             # Its magic is KPUTILEOPS, or KPUL0 from a run before the rename (#837).
             if not text.startswith((b"KPUTILEOPS ", b"KPUL0 ")) or not text.rstrip().endswith(b"\nEND"):
-                bad.append("trace.l0 is not a whole tile-op trace (it starts with KPUTILEOPS and ends with END)")
-    elif m.get("status") not in ("ok", "failed") and "l0" in arts_any:
-        bad.append(f"artifact l0 is {arts_any['l0']!r}, not trace.l0")
+                bad.append(f"{name} is not a whole tile-op trace (it starts with KPUTILEOPS and ends with END)")
+        elif m.get("status") not in ("ok", "failed") and key in arts_any:
+            bad.append(f"artifact {key} is {arts_any[key]!r}, not {name}")
     if (d / "run.json.tmp").exists():
         bad.append("run.json.tmp was left behind")
     for b in bad:

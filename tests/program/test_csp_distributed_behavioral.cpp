@@ -1,7 +1,7 @@
 // ============================================================================
 // tests/program/test_csp_distributed_behavioral.cpp
 // L-B for programs bound to a mesh (#606; docs/plans/distributed-csp-programs.md §3.3): the samples run with
-// real values and reproduce the L0 kernels' result bit for bit (D6); credits bound every channel; the
+// real values and reproduce the tile-op kernels' result bit for bit (D6); credits bound every channel; the
 // result does not depend on the order the processes are listed in; and a program that cannot finish
 // is reported with its stuck processes (D5). LU bound to a mesh (getrf, laswp, trsm_ll, trsm_ur, gemm_sub,
 // the pivot travelling with its factored tile) reproduces the flat machine's LU bit for bit.
@@ -48,7 +48,7 @@ std::string with(std::string t, const std::string& from, const std::string& to) 
     return t;
 }
 
-// The L0 reference: the same kernels on the whole operands, C := sum over k of A[i,k] . B[k,j].
+// The tile-op reference: the same kernels on the whole operands, C := sum over k of A[i,k] . B[k,j].
 TileProgram gemm_reference(const TileProgram& inputs, Dim kt) {
     TileProgram ref = inputs;
     for (Dim k = 0; k < kt; ++k) {
@@ -62,7 +62,7 @@ TileProgram gemm_reference(const TileProgram& inputs, Dim kt) {
     return ref;
 }
 
-// The flat machine's LU on the whole operand, in its order (kpu-csp-gen --algo lu): the L0 kernels, the pivot
+// The flat machine's LU on the whole operand, in its order (kpu-csp-gen --algo lu): the tile-op kernels, the pivot
 // search confined to the diagonal tile, the swaps replayed on the rest of its row of tiles.
 TileProgram lu_reference(const TileProgram& inputs, Dim nt) {
     TileProgram ref = inputs;
@@ -116,7 +116,7 @@ TEST_CASE("one vector, hop by hop: it lands at node 3 with DRAM's values, and ev
     CHECK_FALSE(lb.slot(SlotRef{SlotRef::Pool::L3, 1, 0}).has_value());
 }
 
-TEST_CASE("one gemm tile on node 1 reproduces the L0 kernels bit for bit (D6)", "[program][csp][distributed][behavioral]") {
+TEST_CASE("one gemm tile on node 1 reproduces the tile-op kernels bit for bit (D6)", "[program][csp][distributed][behavioral]") {
     const DistributedProgram p = parse_distributed(read_file("gemm_one_tile_node1.dcsp"));
     const TileProgram in = distributed_inputs(p);
     DistributedBehavioral lb;
@@ -615,7 +615,7 @@ std::string gemm_init_text(const std::string& ab, const std::string& c, bool row
     return s;
 }
 
-// The flat machine's computation: AccInit from the init's tile, then the gemm (the L0 kernels).
+// The flat machine's computation: AccInit from the init's tile, then the gemm (the tile-op kernels).
 TileProgram gemm_init_reference(const TileProgram& inputs, bool row) {
     TileProgram ref = inputs;
     TileKernelState st;

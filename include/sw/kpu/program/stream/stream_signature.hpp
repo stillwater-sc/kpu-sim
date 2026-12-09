@@ -1,11 +1,11 @@
 // ============================================================================
 // include/sw/kpu/program/stream/stream_signature.hpp
-// L1 stream signatures — the spatial/temporal (timing) layer over an L0 TileProgram.
+// stream signatures (the stream-signature layer) — the spatial/temporal (timing) layer over a tile-op TileProgram.
 //
 // The streams are a FUNCTION OF THE SPACE-TIME MAPPING (which operand is stationary),
 // so L1 is parameterized by a SpaceTimeMap (schedule vector τ + projection u) and also
 // records the NETWORK the resulting streams require (a 2-D mesh vs. a hexagonal
-// overlay). L1 never changes values — it is derived from L0 + the mapping. See
+// overlay). The stream-signature layer never changes values — it is derived from the tile-op layer + the mapping. See
 // docs/plans/l1-stream-signatures.md and kpu-program-model.md §3.
 //
 // SPDX-License-Identifier: MIT
@@ -149,7 +149,7 @@ namespace detail {
 // digested: `rate` values 1.0 and 1.0000001 rendered identically, so two annotations that
 // schedule differently shared an identity.
 //
-// This is the same mistake #265 increment 2 found in the L0 format, where `alpha` at six
+// This is the same mistake #265 increment 2 found in the tile-op trace format, where `alpha` at six
 // digits wrote 1.0000001f as "1" and the reloaded program computed a different answer. The
 // fix is the same -- max_digits10 through a CLASSIC-LOCALE stream, since an imbued locale
 // writes "1,5" -- and it is duplicated here rather than shared because serialize/ sits ABOVE
@@ -165,13 +165,13 @@ inline std::string exact(double v) {
 } // namespace detail
 
 // ============================================================================
-// StreamProgram — the L1 layer over an L0 matmul TileProgram for one SpaceTimeMap.
+// StreamProgram — the stream-signature layer over a matmul tile-op TileProgram for one SpaceTimeMap.
 // ============================================================================
 struct StreamProgram {
     SpaceTimeMap map;
     std::map<std::string, StreamSignature> signatures;   // by variable name
     NetworkOverlay network;
-    std::map<std::size_t, WavefrontTiming> computes;     // by L0 op index
+    std::map<std::size_t, WavefrontTiming> computes;     // by trace op index
     Dim array_rows = 0, array_cols = 0;
 
     const StreamSignature* signature(const std::string& var) const {

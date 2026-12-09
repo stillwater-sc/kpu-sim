@@ -31,7 +31,7 @@
 // Store, Move, Writeback, Feed, Drain, Call, Release). Each movement action is one transit (a
 // Store two: the ejection, then the DMA write), each Call one compute, and the residency
 // intervals are the program's own slots, credit to Release. Versions 1-3 were the records of an
-// L0 program's run at L-T1; the executor that made them retired (kpu-run-csp-programs step 4e),
+// tile-op trace's run at L-T1; the executor that made them retired (kpu-run-csp-programs step 4e),
 // so they are read and no longer written.
 //
 // VERSION 5 (docs/plans/l3-placement-at-lb.md step 5b): a CSP program's record whose residencies

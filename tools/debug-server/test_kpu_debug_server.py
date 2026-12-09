@@ -43,6 +43,8 @@ class ServerTest(unittest.TestCase):
         (run / "mem.mflow" / "manifest.json").write_text(json.dumps(MANIFEST))
         (run / "mem.mflow" / "bursts.bin").write_bytes(bytes(range(256)) * 4)
         (run / "summary.txt").write_bytes(SUMMARY)   # bytes: text mode writes \r\n on Windows
+        (run / "trace.tileops").write_bytes(b"KPUTILEOPS 1.2.0\nEND\n")   # a tile-op trace (#837), and one before it
+        (run / "trace.l0").write_bytes(b"KPUL0 1.2.0\nEND\n")
         (run / "counters.json").write_text("{}")
         (run / "trace.json").write_text('{"traceEvents": [{"ph": "X", "name": "x"}]}')
         (run / "run.json").write_text(json.dumps({
@@ -226,6 +228,8 @@ class ServerTest(unittest.TestCase):
     # -- files ---------------------------------------------------------------
     def test_a_file_under_the_root_is_served_with_its_type(self):
         for path, ctype in (("/files/2026-11-25-mm64/summary.txt", "text/plain; charset=utf-8"),
+                            ("/files/2026-11-25-mm64/trace.tileops", "text/plain; charset=utf-8"),
+                            ("/files/2026-11-25-mm64/trace.l0", "text/plain; charset=utf-8"),
                             ("/files/2026-11-25-mm64/mem.mflow/manifest.json", "application/json"),
                             ("/files/2026-11-25-mm64/mem.mflow/bursts.bin", "application/octet-stream")):
             with self.subTest(path=path):

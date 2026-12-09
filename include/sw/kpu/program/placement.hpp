@@ -1,9 +1,9 @@
 // ============================================================================
 // include/sw/kpu/program/placement.hpp
-// Where an L0 program's work runs — the driver JIT's output, modelled as a real
+// Where a tile-op trace's work runs — the driver JIT's output, modelled as a real
 // object from the start.
 //
-// The spatial layout is deliberately NOT in L0 (D6 §4a): one device-independent
+// The spatial layout is deliberately NOT in the tile-op layer (D6 §4a): one device-independent
 // TileProgram runs on a single L3/CF set, on a NEWS arrangement, or on a
 // checkerboard, and only the JIT mapping differs. Until the placement pass
 // exists (#230 increment 3), `Placement::single(device)` supplies the default

@@ -1,6 +1,6 @@
 // ============================================================================
 // include/sw/kpu/program/tile_dependencies.hpp
-// The dependency model of an L0 TileProgram — the single recovery of "what must
+// The dependency model of a tile-op TileProgram — the single recovery of "what must
 // be ordered", shared by every consumer.
 //
 // Because every TileOp declares its COMPLETE tile I/O (§3a of

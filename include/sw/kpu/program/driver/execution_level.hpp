@@ -81,13 +81,13 @@ inline std::vector<ExecutionLevel> all_levels() {
             ExecutionLevel::ResourceTransactional, ExecutionLevel::CycleAccurate};
 }
 
-// Which levels run an L0 PROGRAM today. Stated as data rather than as a comment so a
+// Which levels run a tile-op trace today. Stated as data rather than as a comment so a
 // caller can enumerate what it may run instead of discovering it by failing.
 //
-// L-B only. An L0 program is a trace (ADR 0004 §4): it is the oracle every level's values
+// L-B only. A tile-op trace is a trace (ADR 0004 §4): it is the oracle every level's values
 // answer to, and L-B executes it. The timed levels execute the CSP program the trace came
 // from, through VirtualPlatform::run_mesh, which says when a level does not run it. The
-// L0 L-T1 executor that once timed traces retired in kpu-run-csp-programs step 4e.
+// trace's L-T1 executor that once timed traces retired in kpu-run-csp-programs step 4e.
 inline bool level_implemented(ExecutionLevel l) {
     return l == ExecutionLevel::Behavioral;
 }
@@ -101,7 +101,7 @@ inline std::string not_implemented_reason(ExecutionLevel l) {
             return "the L-T2 resource-transactional interpreter is not implemented (#283)";
         case ExecutionLevel::BlockSequential:
         case ExecutionLevel::CycleAccurate:
-            return std::string("an L0 program is a trace; ") + short_name(l) +
+            return std::string("a tile-op trace is a trace; ") + short_name(l) +
                    " runs a CSP program (--program file.csp; write one with kpu-csp-gen)";
         default:
             return "";

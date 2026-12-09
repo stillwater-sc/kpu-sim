@@ -1,6 +1,6 @@
 // ============================================================================
 // tests/program/test_stream_signature.cpp
-// L1 stream signatures: the space-time-mapping taxonomy (which operand is
+// stream signatures (the stream-signature layer): the space-time-mapping taxonomy (which operand is
 // stationary), the output-stationary result-evacuation bubble, the mesh-vs-hex
 // network requirement, wavefront latency, and value-orthogonality.
 //
@@ -32,8 +32,8 @@ std::string fixture(const std::string& name) { return "tests/program/csp2/" + na
 
 TEST_CASE("output-stationary: A/B stream in, C evacuates North with a bubble", "[program][stream]") {
     const Dim T = 16;
-    TileProgram l0 = trace_of(gen("matmul", 64, T));
-    StreamProgram sp = derive_matmul_streams(l0, SpaceTimeMap::output_stationary());
+    TileProgram trace = trace_of(gen("matmul", 64, T));
+    StreamProgram sp = derive_matmul_streams(trace, SpaceTimeMap::output_stationary());
 
     const StreamSignature* A = sp.signature("A");
     const StreamSignature* B = sp.signature("B");
@@ -67,8 +67,8 @@ TEST_CASE("output-stationary: A/B stream in, C evacuates North with a bubble", "
 
 TEST_CASE("weight(B)-stationary: B is held, C exits East dense", "[program][stream]") {
     const Dim T = 16;
-    TileProgram l0 = trace_of(gen("matmul", 64, T));
-    StreamProgram sp = derive_matmul_streams(l0, SpaceTimeMap::b_stationary());
+    TileProgram trace = trace_of(gen("matmul", 64, T));
+    StreamProgram sp = derive_matmul_streams(trace, SpaceTimeMap::b_stationary());
 
     CHECK(sp.signature("B")->role == FlowRole::Stationary);
     CHECK(sp.signature("A")->role == FlowRole::StreamIn);
@@ -81,8 +81,8 @@ TEST_CASE("weight(B)-stationary: B is held, C exits East dense", "[program][stre
 }
 
 TEST_CASE("A-stationary: A is held, mesh network", "[program][stream]") {
-    TileProgram l0 = trace_of(gen("matmul", 64, 16));
-    StreamProgram sp = derive_matmul_streams(l0, SpaceTimeMap::a_stationary());
+    TileProgram trace = trace_of(gen("matmul", 64, 16));
+    StreamProgram sp = derive_matmul_streams(trace, SpaceTimeMap::a_stationary());
     CHECK(sp.signature("A")->role == FlowRole::Stationary);
     CHECK(sp.signature("B")->role == FlowRole::StreamIn);
     CHECK(sp.signature("C")->role == FlowRole::StreamOut);
@@ -91,9 +91,9 @@ TEST_CASE("A-stationary: A is held, mesh network", "[program][stream]") {
 
 TEST_CASE("fully-streaming: hexagonal network, all operands stream, no bubbles",
           "[program][stream]") {
-    TileProgram l0 = trace_of(gen("matmul", 64, 16));
+    TileProgram trace = trace_of(gen("matmul", 64, 16));
     SpaceTimeMap hex = SpaceTimeMap::fully_streaming();
-    StreamProgram sp = derive_matmul_streams(l0, hex);
+    StreamProgram sp = derive_matmul_streams(trace, hex);
 
     // τ ∥ proj = [1,1,1]  -> aligned, contention-free
     CHECK(hex.aligned());
@@ -126,9 +126,9 @@ TEST_CASE("wavefront latency is the systolic fill+reduce+drain (incl. clamped ti
     }
 
     // N=40 -> trailing 8x8x8 corner tile
-    TileProgram l0 = trace_of(gen("matmul", 40, T));
-    StreamProgram sp = derive_matmul_streams(l0);
-    const auto& ops = l0.ops();
+    TileProgram trace = trace_of(gen("matmul", 40, T));
+    StreamProgram sp = derive_matmul_streams(trace);
+    const auto& ops = trace.ops();
     bool saw_corner = false;
     for (const auto& [idx, w] : sp.computes) {
         const auto& out = ops[idx].outputs[0];
@@ -143,28 +143,28 @@ TEST_CASE("wavefront latency is the systolic fill+reduce+drain (incl. clamped ti
     CHECK(saw_corner);
 }
 
-TEST_CASE("L1 is value-orthogonal (deriving streams does not change L0 results)",
+TEST_CASE("the stream-signature layer is value-orthogonal (deriving streams does not change the tile-op trace's results)",
           "[program][stream]") {
     const Dim M = 6, N = 4, K = 8;      // in Ti = 2, Tj = 2, Tk = 4
-    TileProgram l0 = trace_of_file(fixture("matmul_6x4x8_t2x2x4.csp"));
+    TileProgram trace = trace_of_file(fixture("matmul_6x4x8_t2x2x4.csp"));
 
     std::vector<float> A(static_cast<std::size_t>(M) * K), B(static_cast<std::size_t>(K) * N);
     for (Dim i = 0; i < M; ++i)
         for (Dim k = 0; k < K; ++k) A[static_cast<std::size_t>(i) * K + k] = float((i + 2 * k) % 7);
     for (Dim k = 0; k < K; ++k)
         for (Dim j = 0; j < N; ++j) B[static_cast<std::size_t>(k) * N + j] = float((3 * k + j) % 5);
-    l0.operand("A").values = A;
-    l0.operand("B").values = B;
+    trace.operand("A").values = A;
+    trace.operand("B").values = B;
 
-    // deriving any mapping's L1 must not touch the L0 program (const&)
-    StreamProgram sp = derive_matmul_streams(l0, SpaceTimeMap::fully_streaming());
+    // deriving any mapping's stream signatures must not touch the tile-op trace (const&)
+    StreamProgram sp = derive_matmul_streams(trace, SpaceTimeMap::fully_streaming());
     CHECK(!sp.signatures.empty());
 
     TileProgramReference ref;
-    ref.run(l0);
+    ref.run(trace);
 
     float max_err = 0.0f;
-    const auto& C = l0.operand("C").values;
+    const auto& C = trace.operand("C").values;
     for (Dim i = 0; i < M; ++i)
         for (Dim j = 0; j < N; ++j) {
             float acc = 0.0f;
@@ -176,14 +176,14 @@ TEST_CASE("L1 is value-orthogonal (deriving streams does not change L0 results)"
 
 TEST_CASE("StreamProgram disassembly names mapping, roles, bubbles, and network",
           "[program][stream]") {
-    TileProgram l0 = trace_of(gen("matmul", 32, 16));
-    const std::string os = derive_matmul_streams(l0, SpaceTimeMap::output_stationary()).disassemble();
+    TileProgram trace = trace_of(gen("matmul", 32, 16));
+    const std::string os = derive_matmul_streams(trace, SpaceTimeMap::output_stationary()).disassemble();
     CHECK(os.find("output-stationary") != std::string::npos);
     CHECK(os.find("network=Mesh2D") != std::string::npos);
     CHECK(os.find("bubble=1") != std::string::npos);
     CHECK(os.find("wavefront") != std::string::npos);
 
-    const std::string hx = derive_matmul_streams(l0, SpaceTimeMap::fully_streaming()).disassemble();
+    const std::string hx = derive_matmul_streams(trace, SpaceTimeMap::fully_streaming()).disassemble();
     CHECK(hx.find("Hexagonal") != std::string::npos);
     CHECK(hx.find("overlay-on-mesh") != std::string::npos);
 }

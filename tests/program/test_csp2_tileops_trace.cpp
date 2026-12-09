@@ -1,6 +1,6 @@
 // ============================================================================
-// tests/program/test_csp2_l0_trace.cpp
-// The L0 trace of a csp 2 program (the one-format migration's M3a, csp/distributed_l0.hpp): L-B runs the program,
+// tests/program/test_csp2_tileops_trace.cpp
+// The tile-op trace of a csp 2 program (the one-format migration's M3a, csp/distributed_tileops.hpp): L-B runs the program,
 // the trace follows the order it ran the actions in, and TileProgramReference replays the trace to the values L-B
 // left in DRAM, bit for bit, with every L3 and L2 transaction placed as L-B placed it.
 //
@@ -12,7 +12,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
-#include <sw/kpu/program/csp/distributed_l0.hpp>
+#include <sw/kpu/program/csp/distributed_tileops.hpp>
 #include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
 #include <sw/kpu/program/csp/gen/distributed_reduction.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
@@ -38,7 +38,7 @@ platform::DeviceSpecification deck(const std::string& name) {
 void check_trace(const csp::DistributedProgram& p, const TileProgram& inputs) {
     csp::DistributedBehavioral lb;
     lb.run(p, inputs);
-    TileProgram trace = csp::distributed_l0(p, inputs, lb.executed());
+    TileProgram trace = csp::distributed_tileops(p, inputs, lb.executed());
     CHECK(trace.ops().size() > 0);
     // Every slot L-B filled, in the order it filled them, is a slot the trace opens with the same tile: placement is
     // behavior, so the trace records L-B's addresses (CodeRabbit on #784).
@@ -75,7 +75,7 @@ std::string read_file(const std::string& path) {
 }  // namespace
 
 TEST_CASE("M3a: P1's gemm, every init, int8 and fp32, on 1x1, 2x2 and 4x4: its trace replays to L-B's values",
-          "[program][csp][l0][m3a]") {
+          "[program][csp][tileops][m3a]") {
     for (const char* mesh : {"1x1", "2x2", "4x4"})
         for (const char* dtype : {"int8", "fp32"})
             for (const char* init : {"none", "bias", "bias-row", "accumulate"}) {
@@ -99,7 +99,7 @@ TEST_CASE("M3a: P1's gemm, every init, int8 and fp32, on 1x1, 2x2 and 4x4: its t
 // The trace's ports are the PE array's edges (cycle/compute/pe_array.hpp, after the RTL): A enters west, B north, an
 // accumulator's init south (it climbs north to its PE), and a result leaves north (#835: the drain said South).
 TEST_CASE("the trace's ports are the PE array's edges: A West, B North, an init South, a result's drain North",
-          "[program][csp][l0]") {
+          "[program][csp][tileops]") {
     for (const char* init : {"none", "bias", "bias-row", "accumulate"}) {
         CAPTURE(init);
         platform::DeviceSpecification d = deck("kpu_dmm_1x1.json");
@@ -111,7 +111,7 @@ TEST_CASE("the trace's ports are the PE array's edges: A West, B North, an init 
         g.c_type = "int32";
         g.init = init;
         const csp::DistributedProgram p = csp::gen::generate_distributed_gemm(g, d);
-        const csp::L0Check c = csp::check_l0(p, csp::distributed_inputs(p, 3));
+        const csp::TileOpsCheck c = csp::check_tileops(p, csp::distributed_inputs(p, 3));
         REQUIRE(c.bad.empty());
         REQUIRE(c.trace);
         std::size_t feeds_a = 0, feeds_b = 0, feeds_init = 0, drains = 0;
@@ -148,7 +148,7 @@ TEST_CASE("the trace's ports are the PE array's edges: A West, B North, an init 
 // sub-blocks of either order, A staged, on one node of the s1 deck. Requantization, the epilogues and a block format
 // are test_csp2_epilogue_trace's; LU is the checked-in files' (below).
 TEST_CASE("M3a: the native gemm's variants, every init, either order, A staged: each trace replays to L-B's values",
-          "[program][csp][l0][m3a]") {
+          "[program][csp][tileops][m3a]") {
     for (const char* dtype : {"int8", "fp32"})
         for (const char* init : {"none", "bias", "bias-row", "accumulate"})
             for (const char* order : {"col", "row"})
@@ -172,7 +172,7 @@ TEST_CASE("M3a: the native gemm's variants, every init, either order, A staged: 
 }
 
 // Every checked-in csp 2 file: the flat programs the migration carried, translated once, and LU at every size.
-TEST_CASE("M3a: the checked-in csp 2 programs: each trace replays to L-B's values", "[program][csp][l0][m3a]") {
+TEST_CASE("M3a: the checked-in csp 2 programs: each trace replays to L-B's values", "[program][csp][tileops][m3a]") {
     std::size_t n = 0;
     for (const auto& e : std::filesystem::directory_iterator("tests/program/csp2")) {
         if (e.path().extension() != ".csp") continue;
@@ -184,23 +184,23 @@ TEST_CASE("M3a: the checked-in csp 2 programs: each trace replays to L-B's value
     CHECK(n == 19);
 }
 
-TEST_CASE("M3a: what L0 has no op for is refused by name", "[program][csp][l0][m3a]") {
+TEST_CASE("M3a: what the tile-op trace has no op for is refused by name", "[program][csp][tileops][m3a]") {
     SECTION("a reduction's calls") {
         const csp::DistributedProgram p = csp::gen::generate_distributed_rowsum({32, 32, 16}, deck("kpu_dmm_2x2.json"));
         csp::DistributedBehavioral lb;
         lb.run(p, csp::distributed_inputs(p, 3));
-        CHECK_THROWS_WITH(csp::distributed_l0(p, csp::distributed_inputs(p, 3), lb.executed()), ContainsSubstring("has no L0 op"));
+        CHECK_THROWS_WITH(csp::distributed_tileops(p, csp::distributed_inputs(p, 3), lb.executed()), ContainsSubstring("has no trace op"));
     }
     SECTION("the bound LU's renaming feeds") {
         const csp::DistributedProgram p = csp::lang::parse_distributed(read_file("tests/program/csp/distributed/lu_2x2_64_cyclic.dcsp"));
         csp::DistributedBehavioral lb;
         lb.run(p, csp::distributed_inputs(p, 3));
-        CHECK_THROWS_WITH(csp::distributed_l0(p, csp::distributed_inputs(p, 3), lb.executed()), ContainsSubstring("no L0 op"));
+        CHECK_THROWS_WITH(csp::distributed_tileops(p, csp::distributed_inputs(p, 3), lb.executed()), ContainsSubstring("no trace op"));
     }
 }
 
 TEST_CASE("M3a: the replay holds a tile once per L3 module and per L2, so a mesh trace's copies are placed",
-          "[program][csp][l0][m3a]") {
+          "[program][csp][tileops][m3a]") {
     TileProgram t("copies");
     TensorOperand a("A", 16, 16, 16, 16);
     t.add_operand(a);
@@ -242,8 +242,8 @@ std::string trace_refusal(const std::string& text) {
     csp::DistributedBehavioral lb;
     lb.run(p, in);
     try {
-        (void)csp::distributed_l0(p, in, lb.executed());
-    } catch (const csp::L0TraceError& e) {
+        (void)csp::distributed_tileops(p, in, lb.executed());
+    } catch (const csp::TileOpsTraceError& e) {
         return e.what();
     }
     return {};
@@ -251,10 +251,10 @@ std::string trace_refusal(const std::string& text) {
 
 }  // namespace
 
-TEST_CASE("M3a: a copy read after its tile was recomputed is refused: L0 holds one value per tile",
-          "[program][csp][l0][m3a]") {
+TEST_CASE("M3a: a copy read after its tile was recomputed is refused: the tile-op trace holds one value per tile",
+          "[program][csp][tileops][m3a]") {
     // C is loaded once and fed twice, through one L2 slot: as the init of C's own gemm, then, once that gemm has freed
-    // the slot, as the init of D's. L-B starts D from C's loaded value; L0's replay would read C's buffer,
+    // the slot, as the init of D's. L-B starts D from C's loaded value; the tile-op trace's replay would read C's buffer,
     // recomputed by then (CodeRabbit, local review of M3a).
     const std::string twice = R"(csp 2
 program twov machine mesh(1x1) {
@@ -304,10 +304,10 @@ program twov machine mesh(1x1) {
   }
 }
 )";
-    CHECK_THAT(trace_refusal(twice), ContainsSubstring("L0 holds one value per tile"));
+    CHECK_THAT(trace_refusal(twice), ContainsSubstring("the tile-op trace holds one value per tile"));
 }
 
-TEST_CASE("M3a: a stored pivot tile is refused: L0 has no values for it", "[program][csp][l0][m3a]") {
+TEST_CASE("M3a: a stored pivot tile is refused: the tile-op trace has no values for it", "[program][csp][tileops][m3a]") {
     // The replay keeps getrf's row swaps in its own state, not in P's buffer, so a stored P would replay stale
     // (CodeRabbit, local review of M3a).
     const std::string stored = R"(csp 2
@@ -345,7 +345,7 @@ program piv machine mesh(1x1) {
     CHECK_THAT(trace_refusal(stored), ContainsSubstring("pivot tile"));
 }
 
-TEST_CASE("M3a: two factored operands' pivots keep their own replay slots", "[program][csp][l0][m3a]") {
+TEST_CASE("M3a: two factored operands' pivots keep their own replay slots", "[program][csp][tileops][m3a]") {
     // P[0] and Q[0] share a row index; each getrf's swaps are replayed for its own laswp, after the other getrf has
     // run (CodeRabbit, local review of M3a).
     const std::string two = R"(csp 2
@@ -401,8 +401,8 @@ program twopiv machine mesh(1x1) {
     check_trace(p, csp::distributed_inputs(p, 3));
 }
 
-TEST_CASE("M3a: a fresh gemm onto a tile loaded with values is refused: L0's MATMUL_ACCUM would add onto them",
-          "[program][csp][l0][m3a]") {
+TEST_CASE("M3a: a fresh gemm onto a tile loaded with values is refused: the tile-op trace's MATMUL_ACCUM would add onto them",
+          "[program][csp][tileops][m3a]") {
     const std::string loaded = R"(csp 2
 program fresh machine mesh(1x1) {
   tensor A[16,16] fp32 tile 16x16 in;
@@ -441,7 +441,7 @@ program fresh machine mesh(1x1) {
     CHECK_THAT(trace_refusal(loaded), ContainsSubstring("whose values are not zero"));
 }
 
-TEST_CASE("M3a: a load before the recomputed value is stored is refused: L-B loads DRAM's", "[program][csp][l0][m3a]") {
+TEST_CASE("M3a: a load before the recomputed value is stored is refused: L-B loads DRAM's", "[program][csp][tileops][m3a]") {
     // C is computed, then reloaded from DRAM before its own store: L-B reads DRAM's old C, the replay the new one
     // (CodeRabbit on #784).
     CHECK_THAT(trace_refusal(R"(csp 2
@@ -489,7 +489,7 @@ program reload machine mesh(1x1) {
 )"), ContainsSubstring("before its recomputed value is stored"));
 }
 
-TEST_CASE("M3a: a computed tile left unstored is refused: L-B's DRAM keeps the old value", "[program][csp][l0][m3a]") {
+TEST_CASE("M3a: a computed tile left unstored is refused: L-B's DRAM keeps the old value", "[program][csp][tileops][m3a]") {
     CHECK_THAT(trace_refusal(R"(csp 2
 program unstored machine mesh(1x1) {
   tensor A[16,16] fp32 tile 16x16 in;
@@ -519,7 +519,7 @@ program unstored machine mesh(1x1) {
 }
 
 TEST_CASE("M3a: two live copies of a tile in one L3 module are refused by the trace, not the replay",
-          "[program][csp][l0][m3a]") {
+          "[program][csp][tileops][m3a]") {
     CHECK_THAT(trace_refusal(R"(csp 2
 program copies machine mesh(1x1) {
   tensor A[16,16] fp32 tile 16x16 in;
@@ -558,7 +558,7 @@ program copies machine mesh(1x1) {
 )"), ContainsSubstring("two live copies of A[0,0]"));
 }
 
-TEST_CASE("M3a: laswp takes its getrf's swaps by provenance and row block", "[program][csp][l0][m3a]") {
+TEST_CASE("M3a: laswp takes its getrf's swaps by provenance and row block", "[program][csp][tileops][m3a]") {
     const auto lu = [](const std::string& lw_pivot, const std::string& target) {
         return std::string(R"(csp 2
 program piv machine mesh(1x1) {
@@ -608,8 +608,8 @@ program piv machine mesh(1x1) {
     CHECK_THAT(trace_refusal(lu("P[1,0] at l2[0]:5", "A[0,1]")), ContainsSubstring("in another row block"));
 }
 
-TEST_CASE("M3a: a fresh gemm onto a tile LU has updated is refused", "[program][csp][l0][m3a]") {
-    // gemm_sub writes C in place; a fresh gemm onto C afterwards would add onto it in L0 (CodeRabbit on #784).
+TEST_CASE("M3a: a fresh gemm onto a tile LU has updated is refused", "[program][csp][tileops][m3a]") {
+    // gemm_sub writes C in place; a fresh gemm onto C afterwards would add onto it in the tile-op trace (CodeRabbit on #784).
     CHECK_THAT(trace_refusal(R"(csp 2
 program subfresh machine mesh(1x1) {
   tensor A[16,16] fp32 tile 16x16 in;
@@ -655,7 +655,7 @@ program subfresh machine mesh(1x1) {
 )"), ContainsSubstring("which the trace has written"));
 }
 
-TEST_CASE("M3a: an init shaped unlike its result, and not a vector, is refused", "[program][csp][l0][m3a]") {
+TEST_CASE("M3a: an init shaped unlike its result, and not a vector, is refused", "[program][csp][tileops][m3a]") {
     // X[0,1] is X's edge tile, one column wide: L-B, which runs the kernel on the tile alone, takes it as a bias
     // row; the replay sees X's 17 columns (CodeRabbit on #784).
     CHECK_THAT(trace_refusal(R"(csp 2
@@ -702,7 +702,7 @@ program rowinit machine mesh(1x1) {
 }
 
 TEST_CASE("M3a: the replay keeps one L2 partial of a tile across frames: a merge is checked globally",
-          "[program][csp][l0][m3a]") {
+          "[program][csp][tileops][m3a]") {
     // Two compute tiles' partials of one tile would share its operand buffer (CodeRabbit on #784).
     TileProgram t("frames");
     TensorOperand a("A", 16, 16, 16, 16), y("Y", 16, 16, 16, 16);
@@ -723,7 +723,7 @@ TEST_CASE("M3a: the replay keeps one L2 partial of a tile across frames: a merge
     CHECK_THROWS_WITH(ref.run(t), ContainsSubstring("is already in L2"));
 }
 
-TEST_CASE("M3a: an LU call that reads its result tile as another input is refused", "[program][csp][l0][m3a]") {
+TEST_CASE("M3a: an LU call that reads its result tile as another input is refused", "[program][csp][tileops][m3a]") {
     // trsm_ll(T, T) and gemm_sub(T, T, U): L-B gives each input its own copy; the replay's kernel overwrites the one
     // buffer as it reads it (CodeRabbit on #784).
     const auto lu = [](const std::string& call) {
@@ -767,7 +767,7 @@ program alias machine mesh(1x1) {
 }
 
 TEST_CASE("M3a: a temp left unstored replays, and its comparison with L-B leaves the temps out",
-          "[program][csp][l0][m3a]") {
+          "[program][csp][tileops][m3a]") {
     // T = A . B lives only in the node (a temp); C = T . B is stored. L-B's DRAM keeps T's input value, the replay's
     // buffer what it computed: compare_trace leaves the temps out (CodeRabbit on #784).
     const csp::DistributedProgram p = csp::lang::parse_distributed(R"(csp 2
@@ -811,27 +811,27 @@ program chained machine mesh(1x1) {
     const TileProgram in = csp::distributed_inputs(p, 3);
     csp::DistributedBehavioral lb;
     lb.run(p, in);
-    TileProgram trace = csp::distributed_l0(p, in, lb.executed());
+    TileProgram trace = csp::distributed_tileops(p, in, lb.executed());
     TileProgramReference ref;
     REQUIRE_NOTHROW(ref.run(trace));
     CHECK(csp::compare_trace(p, trace, lb.result()).empty());
     CHECK_FALSE(csp::compare_values(trace, lb.result()).empty());   // the temp is what differs
 }
 
-TEST_CASE("M3d-2a: a run's L0 check tells a program with no trace from a replay that fails", "[program][csp][l0][m3d]") {
+TEST_CASE("M3d-2a: a run's tile-op trace check tells a program with no trace from a replay that fails", "[program][csp][tileops][m3d]") {
     // CodeRabbit, local review of M3d-2a: a replay that threw read as "no trace", and the run passed.
     const csp::DistributedProgram p1 = csp::lang::parse_distributed(read_file("tests/program/csp/distributed/vector_to_node3.dcsp"));
     const TileProgram in = csp::distributed_inputs(p1, 3);
-    const csp::L0Check clean = csp::check_l0(p1, in);
+    const csp::TileOpsCheck clean = csp::check_tileops(p1, in);
     CHECK(clean.trace.has_value());
     CHECK(clean.bad.empty());
     CHECK(clean.no_trace.empty());
-    const csp::L0Check thrown = csp::check_l0(p1, in, [](TileProgram&) { throw std::runtime_error("slot 3 left held"); });
+    const csp::TileOpsCheck thrown = csp::check_tileops(p1, in, [](TileProgram&) { throw std::runtime_error("slot 3 left held"); });
     CHECK(thrown.trace.has_value());
     CHECK(thrown.bad.find("replay: slot 3 left held") != std::string::npos);
-    // The bound LU renames its factors (getrf): no L0 form, which is not a failure.
+    // The bound LU renames its factors (getrf): no tile-op trace form, which is not a failure.
     const csp::DistributedProgram lu = csp::lang::parse_distributed(read_file("tests/program/csp/distributed/lu_2x2_64_cyclic.dcsp"));
-    const csp::L0Check none = csp::check_l0(lu, csp::distributed_inputs(lu, 3));
+    const csp::TileOpsCheck none = csp::check_tileops(lu, csp::distributed_inputs(lu, 3));
     CHECK_FALSE(none.trace.has_value());
     CHECK(none.bad.empty());
     CHECK(none.no_trace.find("renaming call") != std::string::npos);
