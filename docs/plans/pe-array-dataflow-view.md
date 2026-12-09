@@ -1,4 +1,4 @@
-# The PE-array dataflow view: occupancy first
+# The PE-array dataflow view: the L1 stream buffers and the PEs, occupancy first
 
 **Date:** 2026-12-09
 **Status:** Design
@@ -16,8 +16,37 @@ and nothing in the debugger could settle it from a run:
 - The PE array's log (`PEArray::macs()`, `launches()`) is used only by the tests. The mesh nodes build their
   arrays with `log = false` (`l3_node.hpp:249`), so a machine run keeps no log at all.
 
-This plan covers the **occupancy view**: clock by clock, which storage locations in the L1 lanes and in each
-PE hold an A, a B or a C element, and which command and element it is. A **value view**, showing the numbers
+### The transaction the schedule depends on: a wide L2 row into an L1 stream buffer
+
+The array consumes one element per lane per clock. L2 delivers wide rows, on its own slower clock, through
+banks. The **L1 stream buffer** is where one becomes the other, and that transaction decides whether the
+schedule works (`streamer.hpp`):
+
+1. **Read.** For a command that fires at clock `a`, the Streamer reads lane m's row from L2 at `a + 1 + m`:
+   A's row m, or B's row m. B is pre-arranged in L2 as one row per column.
+2. **Return.** The row comes back from L2 after a latency that is not fixed, because of the L2's clock, its
+   banks' ports and the clock crossings. It waits in the Streamer's read pipeline.
+3. **Parallel write.** At `a + 1 + D + m`, where D is the read pipeline's depth, the whole row is written into
+   lane m's stream buffer **in one clock**.
+4. **Stream.** From the next clock, the buffer streams the row **one element a clock** into the array's
+   west edge (A) or north edge (B). The one-clock stagger between lanes is the array's skew.
+
+The schedule holds only when:
+- every row is back from L2 before its write clock (if not, `L1Fault`: "not back from L2 by its load");
+- each buffer's next row lands in the clock its last element leaves, using the lane's credit (if not,
+  `L1Fault`: "without its credit").
+
+Today a run shows this only when it fails, as a fault, or as one number, `max_round_trip()`. A schedule
+that works with one clock of slack looks exactly like one that works with thirty.
+
+The init rows have the same shape, spread across columns instead of over time: one L2 row is read, and its
+word j is pushed onto column j's south link, all C words in one clock.
+
+This plan covers the **occupancy view**:
+- **the L1 stream-buffer transaction**, per row: read, return, parallel write, element-wise stream, and the
+  slack between return and write;
+- clock by clock, which storage locations in the L1 stream buffers and in each PE hold an A, a B or a C
+  element, and which command and element it is. A **value view**, showing the numbers
 held in those same locations, follows on the same record (§3.6). It is designed for here but not built in
 this plan's PRs.
 
@@ -29,8 +58,8 @@ Only **L-CA** has the state:
 |---|---|---|
 | L-B | whole-tile calls; no clock | no |
 | L-T1 | one tile move or compute per action, timed under its slot's credit | no: a compute is one interval, with no lanes or PEs inside it |
-| L-T2 | an enum and a contract (`execution_level.hpp`); no executor | not today. At its decomposition (a `read`, `write` or `push` per resource) it could show a lane's block as an interval, never a PE's register |
-| **L-CA** | every lane buffer and PE register, every clock, with the element's command, `k` and value | **yes** |
+| L-T2 | an enum and a contract (`execution_level.hpp`); no executor | not today. At its decomposition (a `read`, `write` or `push` per resource) it could show an L1 row's read and write as intervals, never the element stream or a PE's register |
+| **L-CA** | every L2 row read and its return, every stream buffer and PE register, every clock, with the element's command, `k` and value | **yes** |
 
 So the record is L-CA's, written by the components that hold the state. Nothing reconstructs it from
 formulas, and nothing re-simulates the array in the browser. A view that shifted registers in JavaScript
@@ -39,17 +68,19 @@ would be a second model of the array, and could disagree with the one it claims 
 ## 2. Architecture
 
 ```
- L-CA node n (l3_node.hpp)                                     run directory
- ┌──────────────────────────────────────────────────┐
- │  Streamer ── L1 A lanes (R) ──► west  ┌────────┐ │
- │     │      ── L1 B lanes (C) ──► north│PEArray │ │          aflow/
- │     │      ── init rows ──────► south │ R x C  │ │          ├── manifest.json   format kpu-aflow 1
- │     │                                └───┬────┘ │          ├── node<n>.lanes   per clock: each lane's block
- │     │  lanes' state, each clock            │      │          ├── node<n>.pes     per clock: each occupied register
- │     ▼                                      ▼      │          └── node<n>.edges   ingress and egress, per clock
- │  ArrayRecorder  ◄──── array's registers, each clock  │
- │  (window: nodes, clocks; a byte cap)           │  ──────►   run.json  artifacts.aflow = "aflow"
- └──────────────────────────────────────────────────┘
+ L-CA node n (l3_node.hpp)                                                  run directory
+ ┌───────────────────────────────────────────────────────────────────┐
+ │  L2 ◄── row read (a+1+m) ── Streamer                                │       aflow/
+ │   │                         read pipeline (D)                       │       ├── manifest.json  format kpu-aflow 1
+ │   └── wide row returns ──►  ──► parallel write (a+1+D+m)            │       ├── node<n>.rows   each L2 row: read, return,
+ │                                  │                                  │       │                  write, first and last element
+ │        L1 A stream buffers (R) ──┴─ one element a clock ─► west ┌──────┐│       ├── node<n>.lanes  per clock: each buffer's contents
+ │        L1 B stream buffers (C) ──── one element a clock ─► north│ PE   ││       ├── node<n>.pes    per clock: each occupied register
+ │        init row ── C words in one clock ──────────────────► south│array ││       └── node<n>.edges  ingress and egress
+ │                                                                 └──────┘│
+ │  AflowRecorder ◄── rows, buffers and registers, as they happen      │  ──►  run.json  artifacts.aflow = "aflow"
+ │  (window: nodes, clocks; a byte cap)                                │
+ └───────────────────────────────────────────────────────────────────┘
                                                                      │
           tools/trace/aflow_check.py  ◄──────────────────────────────┤  orientation and conservation
                                                                      ▼
@@ -73,8 +104,10 @@ registers in those terms, so the view will still read correctly once the PE grow
 
 | Location | L-CA state | Holds | Colour |
 |---|---|---|---|
-| L1 A lane `i` | `L1LaneBuffers` "A", lane `i` | a block of up to a row's elements: `left`, command, credit | A |
-| L1 B lane `j` | `L1LaneBuffers` "B", lane `j` | the same, one column's | B |
+| L2 row read, in flight | the Streamer's `awaited_`, before its row returns | lane m's row: command, side, L2 slot and row | A or B, hollow |
+| read pipeline | `awaited_`, row returned, before its write clock | the whole row, waiting: the schedule's slack | A or B, hatched |
+| L1 A stream buffer `i` | `L1LaneBuffers` "A", lane `i` | a row of up to `lane_capacity` elements, written in one clock; the elements not yet streamed, and the credit | A |
+| L1 B stream buffer `j` | `L1LaneBuffers` "B", lane `j` | the same, column j's | B |
 | init link `j` | the Streamer's `init_out_[j]` | one init element on its way into the south edge | C (init) |
 | PE consolidator, slot A | `PE::a` | A's element: command, `k`, `first`/`last`/`init`/`negate` | A |
 | PE consolidator, slot B | `PE::b` | B's element: command, `k` | B |
@@ -108,10 +141,32 @@ with `DataView` and does not parse text.
     { "node": 0, "block": "dmm1x1/cf[0]/array",   // the structure record's block (kind pe_array): the Machine view's link
       "rows": 64, "cols": 64, "lane_capacity": 64,
       "commands": [ { "id": 0, "step": 5, "label": "mm.csp:14" } ],   // joins to dflow's STREAM events
-      "streams": { "lanes": "node0.lanes", "pes": "node0.pes", "edges": "node0.edges" } }
+      "read_delay": 32,                                // D, the read pipeline's depth
+      "streams": { "rows": "node0.rows", "lanes": "node0.lanes", "pes": "node0.pes", "edges": "node0.edges" } }
   ]
 }
 ```
+
+**`node<n>.rows`: the L1 stream-buffer transaction, one record per L2 row.**
+
+```
+row    := u32 issued, u32 returned, u32 written, u32 first_out, u32 last_out,
+          u8 side (A, B, I init, V vector), u16 lane, u16 command, u16 l2_slot, u16 l2_row, u16 elements,
+          u8 flags (first, last, init, negate, seamless, copy)
+          returned = 0xFFFFFFFF: never returned (the run faulted on it)
+          first_out, last_out: the clocks its first and last element left the buffer (A, B);
+                               for an init row, its write clock (all C words leave at once)
+```
+
+Each record is a complete transaction, at 32 bytes. The view and the checker read the following from it:
+- the **slack**, `written − returned`;
+- the **stagger**, lane m written one clock after lane m − 1;
+- **seamless**, a row written in the clock its lane's previous row's last element left;
+- the **stream**, `first_out = written + 1` and `last_out = written + elements`.
+
+A repeated init row's copies (`copy`) read nothing from L2: they load the row that lane 0 read, and are
+recorded so that the counts add up. Vector commands' rows (`V`) go to the L1 vector buffer and the
+Combiner, not to the array. They are recorded and listed, but the array view does not draw them.
 
 **`node<n>.pes`: one frame per clock, holding the occupied locations only.**
 
@@ -135,9 +190,11 @@ frame  := u32 clock, lane[R + C]               A lanes, then B lanes
 lane   := u16 left, u16 command, u8 credit, u8 loaded_this_clock, u16 streamed_k (0xFFFF: none)
 ```
 
-This is the "loading in parallel, streaming every element" animation. A load shows `left` jumping to the
-block's length with `loaded_this_clock` set, and each clock after it streams one element, showing `left`
-falling by one and `streamed_k` naming the element that went west or north. The frame is dense because
+This is the "written in parallel, streamed element by element" animation. A write shows `left` jumping to
+the row's length with `loaded_this_clock` set. In each clock after it the buffer streams one element:
+`left` falls by one, and `streamed_k` names the element that went west or north. The elements still in the
+buffer are `[length − left, length)`, so the view draws each buffer as a strip of cells. The strip fills in
+one clock and empties from its array end, one cell a clock. The frame is dense because
 lanes are few (R + C, 128 at 64 × 64) and change almost every clock while streaming.
 
 **`node<n>.edges`: the array's ingress and egress, one record per event.**
@@ -176,6 +233,13 @@ CORRECT: record what was asked for, and say in the manifest exactly what was not
 
 ### 3.4 The recorder
 
+The rows come from the Streamer, at the three places that already handle them:
+- the read, where it pushes an `L2RowRead` (`streamer.hpp`, "The reads due now");
+- the return, where it pops an `L2RowData` into `awaited_`;
+- the write, where it loads the row into its lane, pushes an init row's words, or pushes a vector row.
+
+The first and last element's clocks come from the lane's `stream()`.
+
 ```cpp
 // include/sw/kpu/cycle/record/aflow_recorder.hpp
 class AflowRecorder {
@@ -187,7 +251,11 @@ public:
 
 // in PEArray::evaluate, at the end of the clock, after the registers latch:
 if (observer_) observer_->on_array(now, pes_view());   // a read-only view of the register file
-// in Streamer::evaluate, after the lanes settle:
+// in Streamer::evaluate: each row's read, return and write, as each happens
+if (observer_) observer_->on_read(now, side, lane, command, slot, row, id);
+if (observer_) observer_->on_return(now, id);
+if (observer_) observer_->on_write(now, id, elements, seamless);
+// and after the lanes settle:
 if (observer_) observer_->on_lanes(now, a_, b_, streamed_this_clock_);
 ```
 
@@ -203,13 +271,38 @@ CORRECT: copy the registers the array latched. The formula is a test of the reco
 `tools/visualization/array/`: `index.html`, plus `array_data.js`, which reads the record and builds frames.
 `array_data.js` is pure and tested under Node, like the other views' data layers.
 
+The view has two panels with one clock cursor: the **L1 stream-buffer schedule** and the **array**.
+
+**The L1 stream-buffer schedule**: one row per lane (R A lanes, C B lanes, the init row), with clocks
+across. Each L2 row's transaction is drawn as its four phases:
+
 ```
-            B lanes (C bars, filling on a load and draining one element a clock)
+             clock →   a+1        a+1+D            a+1+D+K
+  A lane 0   ░░░░░░░░░░▒▒▒▒▒▒█▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓█▓▓▓▓…    ░ read in flight to L2
+  A lane 1    ░░░░░░░░░░░▒▒▒▒▒█▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓█▓▓▓…    ▒ back, waiting in the read pipeline (slack)
+  A lane 2     ░░░░░░░░░░░░░▒▒▒█▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓█▓▓…    █ parallel write into the stream buffer
+  …                                                          ▓ streaming, one element a clock
+  B lane 0   ░░░░░░░░░▒▒▒▒▒▒▒█▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓█▓▓▓▓…
+  init       ░░░░░░░░░░▒▒▒▒▒▒█  (C words onto the south links at once)
+```
+
+- **The staircase** of writes, lane m one clock after lane m − 1, is the array's skew, read off the run.
+- **The slack** of each row is the length of its waiting phase. The narrowest is marked, per lane and over
+  the run. A row that came back late, on a run that faulted, is drawn in place, with the fault.
+- **Seamless** writes, a row landing in the clock its lane's last element leaves, join their streaming bars
+  without a gap. A gap is a bubble: the lane was empty and the array's edge got nothing.
+- Hovering a transaction shows its command, side, L2 slot and row, and its five clocks.
+
+**The array** (below), with each L1 stream buffer drawn at its edge as a strip of cells that fills in one
+clock and empties, one cell a clock, into the array:
+
+```
+            L1 B stream buffers (C strips: written whole, emptied one element a clock, southward)
           ┌─────────────────────────────────────────────┐
-  A lanes │  ┌──┬──┬──┬──┐                               │   north-out: results leaving,
-  (R bars)│  │▣▣│▣ │  │  │  each PE: a 2 × 3 grid of     │   per column, into the
-          │  ├──┼──┼──┼──┤  slots (A, B, C-in / init,    │   Combiner's buffers
-  west  ─►│  │▣ │▣▣│▣ │  │  acc, north), coloured A, B, C │
+  L1 A    │  ┌──┬──┬──┬──┐                               │   north-out: results leaving,
+  stream  │  │▣▣│▣ │  │  │  each PE: a 2 × 3 grid of     │   per column, into the
+  buffers │  ├──┼──┼──┼──┤  slots (A, B, C-in / init,    │   Combiner's buffers
+  (R) ──► │  │▣ │▣▣│▣ │  │  acc, north), coloured A, B, C │
           │  ├──┼──┼──┼──┤  border: the ALU's class      │
           │  │  │▣ │▣▣│▣ │                               │
           │  └──┴──┴──┴──┘                               │
@@ -251,7 +344,8 @@ Each step is one PR (memory: pr-cadence, one concern and under about 20 files).
 
 1. **The record.** Adds:
    - `include/sw/kpu/cycle/record/aflow_recorder.hpp`;
-   - observer hooks in `pe_array.hpp`, `streamer.hpp` and `l1_lanes.hpp` (a `streamed_k` read);
+   - observer hooks in `pe_array.hpp`, `streamer.hpp` (each row's read, return and write) and `l1_lanes.hpp`
+     (a `streamed_k` read);
    - the attachment in `l3_node.hpp` and `machine_run.hpp`;
    - kpu-run's `--aflow` window, the artifact `aflow` in `run.json`, and `check_run_dir.py`'s optional artifact;
    - the format document `docs/02-simulation/aflow-format.md`, and a row in `debugging-a-machine-run.md`'s table.
@@ -259,7 +353,8 @@ Each step is one PR (memory: pr-cadence, one concern and under about 20 files).
    Its tests are §5's 1 to 3.
 2. **The checker:** `tools/trace/aflow_check.py`, with self-tests that break a clean record (§5, 4).
 3. **The occupancy view.** Adds:
-   - `tools/visualization/array/` (`index.html`, `array_data.js`) and its Node tests;
+   - `tools/visualization/array/` (`index.html`, `array_data.js`) and its Node tests: the L1 stream-buffer
+     schedule and the array, on one cursor;
    - the debug server's listing and MIME types;
    - the Machine view's link from the `pe_array` block;
    - the domain-flow debugger's link from a `STREAM` event.
@@ -272,11 +367,12 @@ Each step is one PR (memory: pr-cadence, one concern and under about 20 files).
 1. **The record is the array's own state.** On the one-tile matmul, with `log = true`, the recorded
    accumulator entries carrying `first` correspond one to one with `PEArray::macs()` where `k` is the
    command's first. Every `north` entry's origin and leaving clock match `launches()`. Every L1 lane's
-   loads match `L1LaneBuffers::stats()`.
+   loads match `L1LaneBuffers::stats()`, seamless ones included. The `rows` records match the Streamer's   `issues()` one for one. The narrowest slack equals `D − max_round_trip()`.
 2. **The orientation, measured from the record.** On the one-tile run, the test checks the RTL's clocks
    against the record, not the other way round:
    - PE(i, j) holds A and B of element k at clock `s + 1 + i + j + k`;
-   - column j carries row i's result at `s + K + j + 2i`.
+   - column j carries row i's result at `s + K + j + 2i`;
+   - lane m's row is read at `a + 1 + m` and written at `a + 1 + D + m`.
 3. **The window and the cap.**
    - `node=` records only those nodes.
    - `from` and `to` record only those clocks.
@@ -290,11 +386,19 @@ Each step is one PR (memory: pr-cadence, one concern and under about 20 files).
    - A3: inits and results only move north;
    - A4: every result leaves the north edge in row order per column;
    - A5: every MAC has its A and B of the same command and `k`, or is padded;
-   - A6: each lane's `left` falls by exactly one a clock while it streams, and a load happens only with the lane's credit.
+   - A6: each lane's `left` falls by exactly one a clock while it streams, and a load happens only with the lane's credit;
+   - A7: every row is back from L2 at or before its write clock (`returned ≤ written`), and is written exactly
+     `D` clocks after its read;
+   - A8: a row streams on consecutive clocks: element k leaves its buffer at `written + 1 + k`, and is the
+     `edges` ingress of that clock on its lane's edge, with the same command and `k`;
+   - A9: an init row's C words enter the south edge in its write clock, word j on column j.
+
+   `--summary` reports, per lane and over the run, the narrowest slack, the seamless writes and the bubbles.
 
    Each self-test takes a clean record, breaks one invariant, and sees exactly that check fail.
 5. **The view's data layer** runs under Node: frames from a small hand-made record, the occupancy grid at a
-   clock, the jump targets, and a truncated record shown as truncated.
+   clock, each row's four phases and its slack, the bubbles, the jump targets, and a truncated record shown
+   as truncated.
 6. The full gcc and clang suites, and the guide's commands run as written.
 
 ## 6. Key Invariants
@@ -305,17 +409,19 @@ Each step is one PR (memory: pr-cadence, one concern and under about 20 files).
 - **Off costs nothing.** A run without `--aflow` executes the same code path apart from one null check per
   component per clock, and its counters are unchanged.
 - **The manifest says what is not there:** the nodes, the clock window, and a truncation.
+- **Every L2 row is one transaction, read to written to streamed**, recorded where the Streamer does each
+  step. The view's slack and staircase are those clocks, not a model of the L2's latency.
 - **The names follow the machine's orientation:** A west, B north, init south, results north (#835).
   "South" never means where B enters.
 - **Every view stays linked** (lockstep): the array view is reachable from the runs index, the Machine
   view's `pe_array` block, and a `STREAM` event.
 
-## 7. Open questions
+## 7. Decisions and open questions
 
-1. **The name.** This plan uses `aflow` (array flow), after `dflow`, `tflow` and `mflow`. The alternative is
-   `peflow`, which is more explicit but breaks the four-letter pattern.
-2. **The default node.** This plan records node 0. A mesh run might be better served by the busiest node,
-   but that is only known after the run, so the default would be a guess.
-3. **The Combiner's column buffers.** Results leave the north edge into them. This plan stops the record at
+Decided on 2026-12-09: the record is `aflow` (array flow), after `dflow`, `tflow` and `mflow`, and
+`--aflow` records node 0 when it names none. The L1 stream-buffer transaction is part of the occupancy
+view, not a later addition.
+
+1. **The Combiner's column buffers.** Results leave the north edge into them. This plan stops the record at
    the edge (`north-out`). Adding the buffers' occupancy would carry the picture through to L2, as one more
    stream in a later version.
