@@ -1,6 +1,6 @@
 # Tile-flow fixtures
 
-- `shared_reader.l0`: the #279 program. Two ops read one tile, and the higher-indexed one
+- `shared_reader.tileops`: the #279 program. Two ops read one tile, and the higher-indexed one
   finishes first.
 - `shared_reader_v3.tflow/`: that program's L-T1 record, `.tflow` version 3. It was written by
   the L0 L-T1 executor with `--compute-tiles 2 --l3-tiles 5`, and it passes all nine

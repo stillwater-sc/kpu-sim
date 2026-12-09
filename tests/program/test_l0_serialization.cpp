@@ -120,7 +120,7 @@ TEST_CASE("the file is text a human can read and diff", "[program][serialize]") 
     // Pinned literally, so a version bump has to be DELIBERATE: an accidental one would
     // silently change what older readers accept, which is the failure this axis exists to
     // prevent. 1.2.0 added the STREAMS record; 1.1.0 added VALUES_ROW.
-    CHECK(text.rfind("KPUL0 1.2.0", 0) == 0);           // magic first, version with it
+    CHECK(text.rfind("KPUTILEOPS 1.2.0", 0) == 0);      // magic first, version with it
     // A kernel is still readable by a 1.0.0 reader, because nothing was added to it.
     CHECK(text.find("MIN_CONSUMER 1.0.0\n") != std::string::npos);
     // The op set is versioned separately: a new container record is not a new operator. The
@@ -213,36 +213,36 @@ TEST_CASE("an unreadable file is refused with a cause, never mis-parsed",
     }
     SECTION("a version this reader is too old for") {
         // A MAJOR bump means the container changed shape, so trying would mis-parse.
-        CHECK(cause_of("KPUL0 2.0.0\nMIN_CONSUMER 2.0.0\nEND\n") ==
+        CHECK(cause_of("KPUTILEOPS 2.0.0\nMIN_CONSUMER 2.0.0\nEND\n") ==
               FormatError::Cause::UnsupportedVersion);
         // And MIN_CONSUMER is the gate even when the container version looks fine.
-        CHECK(cause_of("KPUL0 1.0.0\nMIN_CONSUMER 1.5.0\nEND\n") ==
+        CHECK(cause_of("KPUTILEOPS 1.0.0\nMIN_CONSUMER 1.5.0\nEND\n") ==
               FormatError::Cause::UnsupportedVersion);
     }
     SECTION("a preamble that cannot be trusted") {
-        CHECK(cause_of("KPUL0 1.0.0\nEND\n") == FormatError::Cause::MalformedPreamble);
-        CHECK(cause_of("KPUL0 1.x\nEND\n") == FormatError::Cause::MalformedPreamble);
+        CHECK(cause_of("KPUTILEOPS 1.0.0\nEND\n") == FormatError::Cause::MalformedPreamble);
+        CHECK(cause_of("KPUTILEOPS 1.x\nEND\n") == FormatError::Cause::MalformedPreamble);
     }
     SECTION("an op this build does not implement") {
         // Refused rather than skipped: executing a program with an op you do not
         // understand computes the wrong answer silently.
-        CHECK(cause_of("KPUL0 1.0.0\nMIN_CONSUMER 1.0.0\n"
+        CHECK(cause_of("KPUTILEOPS 1.0.0\nMIN_CONSUMER 1.0.0\n"
                        "OP kind=CONV2D_DIRECT out=C:0,0\nEND\n") ==
               FormatError::Cause::UnknownOp);
     }
     SECTION("a record missing a required field") {
-        CHECK(cause_of("KPUL0 1.0.0\nMIN_CONSUMER 1.0.0\n"
+        CHECK(cause_of("KPUTILEOPS 1.0.0\nMIN_CONSUMER 1.0.0\n"
                        "OPERAND \"A\" rows=16 cols=16\nEND\n") ==
               FormatError::Cause::MalformedRecord);
-        CHECK(cause_of("KPUL0 1.0.0\nMIN_CONSUMER 1.0.0\nOP out=C:0,0\nEND\n") ==
+        CHECK(cause_of("KPUTILEOPS 1.0.0\nMIN_CONSUMER 1.0.0\nOP out=C:0,0\nEND\n") ==
               FormatError::Cause::MalformedRecord);
-        CHECK(cause_of("KPUL0 1.0.0\nMIN_CONSUMER 1.0.0\n"
+        CHECK(cause_of("KPUTILEOPS 1.0.0\nMIN_CONSUMER 1.0.0\n"
                        "OP kind=FEED in=A-0-0\nEND\n") ==
               FormatError::Cause::MalformedRecord);
     }
     SECTION("a truncated file") {
         // A partial program would execute a partial answer, which is the worst outcome.
-        CHECK(cause_of("KPUL0 1.0.0\nMIN_CONSUMER 1.0.0\nOPERAND \"A\" rows=16 cols=16 "
+        CHECK(cause_of("KPUTILEOPS 1.0.0\nMIN_CONSUMER 1.0.0\nOPERAND \"A\" rows=16 cols=16 "
                        "tile_rows=16 tile_cols=16\n") == FormatError::Cause::Truncated);
     }
 }
@@ -252,7 +252,7 @@ TEST_CASE("an unknown optional field is ignored, so a minor bump stays readable"
     // The other half of R8. An added attribute that carries no semantics this build needs
     // must not break the load, or every producer bump becomes a breaking change.
     const TileProgram p = from_string(
-        "KPUL0 1.0.0\nMIN_CONSUMER 1.0.0\nOPSET tile 1.0.0\n"
+        "KPUTILEOPS 1.0.0\nMIN_CONSUMER 1.0.0\nOPSET tile 1.0.0\n"
         "FUTURE_RECORD something=1\n"
         "PROGRAM \"forward-compatible\"\n"
         "OPERAND \"A\" rows=16 cols=16 tile_rows=16 tile_cols=16 future_attr=7\n"
@@ -359,7 +359,7 @@ TEST_CASE("a hostile number cannot become an enormous allocation",
         FAIL("expected a FormatError");
         return FormatError::Cause::Truncated;
     };
-    const std::string pre = "KPUL0 1.0.0\nMIN_CONSUMER 1.0.0\n";
+    const std::string pre = "KPUTILEOPS 1.0.0\nMIN_CONSUMER 1.0.0\n";
 
     // std::stoul accepts a sign: "-1" would become ULONG_MAX, the cast to Dim would make
     // it UINT32_MAX, and TensorOperand would then try to allocate rows*cols floats -- an
@@ -389,7 +389,7 @@ TEST_CASE("the reader validates a program against its own registry",
         FAIL("expected a FormatError");
         return FormatError::Cause::Truncated;
     };
-    const std::string pre = "KPUL0 1.0.0\nMIN_CONSUMER 1.0.0\n";
+    const std::string pre = "KPUTILEOPS 1.0.0\nMIN_CONSUMER 1.0.0\n";
     const std::string a16 = "OPERAND \"A\" rows=16 cols=16 tile_rows=16 tile_cols=16\n";
 
     SECTION("a duplicate operand is a FormatError, not a foreign exception") {
@@ -520,9 +520,9 @@ TEST_CASE("a value a float cannot hold is refused, not silently changed",
         FAIL("expected a FormatError");
         return FormatError::Cause::Truncated;
     };
-    const std::string valued = "KPUL0 1.1.0\nMIN_CONSUMER 1.1.0\nVALUES inline\n"
+    const std::string valued = "KPUTILEOPS 1.1.0\nMIN_CONSUMER 1.1.0\nVALUES inline\n"
                                "OPERAND \"A\" rows=1 cols=1 tile_rows=1 tile_cols=1\n";
-    const std::string kernel = "KPUL0 1.0.0\nMIN_CONSUMER 1.0.0\n"
+    const std::string kernel = "KPUTILEOPS 1.0.0\nMIN_CONSUMER 1.0.0\n"
                                "OPERAND \"A\" rows=16 cols=16 tile_rows=16 tile_cols=16\n"
                                "OPERAND \"B\" rows=16 cols=16 tile_rows=16 tile_cols=16\n"
                                "OPERAND \"C\" rows=16 cols=16 tile_rows=16 tile_cols=16\n";
@@ -576,12 +576,12 @@ TEST_CASE("a partially or inconsistently valued file is refused",
         FAIL("expected a FormatError");
         return FormatError::Cause::Truncated;
     };
-    const std::string pre = "KPUL0 1.0.0\nMIN_CONSUMER 1.0.0\n";
+    const std::string pre = "KPUTILEOPS 1.0.0\nMIN_CONSUMER 1.0.0\n";
     // A preamble that DEMANDS what its records need. Every section below that carries
     // VALUES inline uses this one, so each is refused for the reason it is testing rather
     // than for an inconsistent preamble -- a fixture that fails the wrong gate guards
     // nothing, which the two version fixtures already taught this file once.
-    const std::string pre_valued = "KPUL0 1.1.0\nMIN_CONSUMER 1.1.0\n";
+    const std::string pre_valued = "KPUTILEOPS 1.1.0\nMIN_CONSUMER 1.1.0\n";
     const std::string a2 = "OPERAND \"A\" rows=2 cols=2 tile_rows=2 tile_cols=2\n";
 
     SECTION("a missing row: a partial test case would compute a partial answer") {
@@ -664,7 +664,7 @@ TEST_CASE("a test case demands a reader that understands values, a kernel does n
     // trap the corpus refusal fixture hit.
     const Version newer{reader_version().major, reader_version().minor + 1, 0};
     try {
-        from_string("KPUL0 " + reader_version().str() + "\nMIN_CONSUMER " + newer.str() +
+        from_string("KPUTILEOPS " + reader_version().str() + "\nMIN_CONSUMER " + newer.str() +
                     "\nEND\n");
         FAIL("expected a refusal for MIN_CONSUMER " + newer.str());
     } catch (const FormatError& e) {
@@ -766,7 +766,7 @@ TEST_CASE("a dataflow this build cannot reconstruct is refused, not ignored",
         FAIL("expected a FormatError");
         return FormatError::Cause::Truncated;
     };
-    const std::string pre = "KPUL0 1.2.0\nMIN_CONSUMER 1.2.0\n";
+    const std::string pre = "KPUTILEOPS 1.2.0\nMIN_CONSUMER 1.2.0\n";
     CHECK(cause_of(pre + "STREAMS dataflow=\"diagonal-hopping\"\nEND\n") ==
           FormatError::Cause::MalformedRecord);
     CHECK(cause_of(pre + "STREAMS\nEND\n") == FormatError::Cause::MalformedRecord);
@@ -839,19 +839,19 @@ TEST_CASE("a preamble that does not cover its own records is refused",
         return FormatError::Cause::Truncated;
     };
 
-    CHECK(cause_of("KPUL0 1.2.0\nMIN_CONSUMER 1.1.0\nVALUES none\n"
+    CHECK(cause_of("KPUTILEOPS 1.2.0\nMIN_CONSUMER 1.1.0\nVALUES none\n"
                    "STREAMS dataflow=\"" + known_dataflows().front() + "\"\n" + a2 +
                    "END\n") == FormatError::Cause::MalformedPreamble);
 
     // The same rule, one version down: values under a 1.0.0 demand.
-    CHECK(cause_of("KPUL0 1.1.0\nMIN_CONSUMER 1.0.0\nVALUES inline\n" + a2 +
+    CHECK(cause_of("KPUTILEOPS 1.1.0\nMIN_CONSUMER 1.0.0\nVALUES inline\n" + a2 +
                    "VALUES_ROW \"A\" 0 1 2\nVALUES_ROW \"A\" 1 3 4\nEND\n") ==
           FormatError::Cause::MalformedPreamble);
 
     // ONE-DIRECTIONAL: demanding MORE than the content needs is fine. A conservative
     // producer, or a fixture built to exercise the gate, must still load -- and the refusal
     // fixture in the corpus depends on exactly this.
-    CHECK_NOTHROW(from_string("KPUL0 1.2.0\nMIN_CONSUMER " + reader_version().str() +
+    CHECK_NOTHROW(from_string("KPUTILEOPS 1.2.0\nMIN_CONSUMER " + reader_version().str() +
                               "\nVALUES none\n" + a2 + "END\n"));
 }
 
@@ -873,18 +873,18 @@ TEST_CASE("a repeated preamble record is refused, not silently replaced",
     };
     REQUIRE(known_dataflows().size() >= 2);
 
-    CHECK(cause_of("KPUL0 1.2.0\nMIN_CONSUMER 1.2.0\nVALUES none\n"
+    CHECK(cause_of("KPUTILEOPS 1.2.0\nMIN_CONSUMER 1.2.0\nVALUES none\n"
                    "STREAMS dataflow=\"" + known_dataflows()[0] + "\"\n"
                    "STREAMS dataflow=\"" + known_dataflows()[1] + "\"\n" + a2 + "END\n") ==
           FormatError::Cause::MalformedPreamble);
 
     // Not special to STREAMS: a second PROGRAM would rename the program, a second VALUES
     // would flip whether it carries inputs.
-    CHECK(cause_of("KPUL0 1.0.0\nMIN_CONSUMER 1.0.0\nPROGRAM \"one\"\nPROGRAM \"two\"\n"
+    CHECK(cause_of("KPUTILEOPS 1.0.0\nMIN_CONSUMER 1.0.0\nPROGRAM \"one\"\nPROGRAM \"two\"\n"
                    "VALUES none\n" + a2 + "END\n") == FormatError::Cause::MalformedPreamble);
-    CHECK(cause_of("KPUL0 1.0.0\nMIN_CONSUMER 1.0.0\nVALUES none\nVALUES none\n" + a2 +
+    CHECK(cause_of("KPUTILEOPS 1.0.0\nMIN_CONSUMER 1.0.0\nVALUES none\nVALUES none\n" + a2 +
                    "END\n") == FormatError::Cause::MalformedPreamble);
-    CHECK(cause_of("KPUL0 1.0.0\nMIN_CONSUMER 1.0.0\nMIN_CONSUMER 1.0.0\nVALUES none\n" +
+    CHECK(cause_of("KPUTILEOPS 1.0.0\nMIN_CONSUMER 1.0.0\nMIN_CONSUMER 1.0.0\nVALUES none\n" +
                    a2 + "END\n") == FormatError::Cause::MalformedPreamble);
 
     // A file written by this build must of course still load -- the rule catches malformed
@@ -917,4 +917,35 @@ TEST_CASE("an epilogue's ops name the line that declared them, not the call that
     }
     CHECK(epilogue == 2);
     CHECK(last == 1);
+}
+
+TEST_CASE("a tile-op trace opens with KPUTILEOPS, and a pre-#837 KPUL0 file still reads and says so",
+          "[program][serialize]") {
+    const std::string text = to_string(trace_fixtures::trace_of_file("tests/program/csp2/matmul_32x32x32_t16.csp"));
+    REQUIRE(text.rfind("KPUTILEOPS ", 0) == 0);   // spelled out: never KPUTOPS, which reads as TOPS
+    LoadInfo now;
+    const TileProgram a = from_string(text, &now);
+    CHECK_FALSE(now.legacy_magic);
+
+    // The same file under the magic it had before the rename: read the same, and flagged, so kpu-run can warn.
+    const std::string old = "KPUL0" + text.substr(std::strlen("KPUTILEOPS"));
+    LoadInfo was;
+    const TileProgram b = from_string(old, &was);
+    CHECK(was.legacy_magic);
+    CHECK(to_string(b) == to_string(a));
+
+    // Nothing else is a trace: a near miss is refused by its magic, as any wrong magic is.
+    const auto cause_of = [](const std::string& t) {
+        try {
+            from_string(t);
+        } catch (const FormatError& e) {
+            return e.cause();
+        }
+        FAIL("accepted: " << t.substr(0, 20));
+        return FormatError::Cause::Truncated;
+    };
+    for (const char* magic : {"KPUTOPS", "KPUL", "KPUTILEOP", "kputileops", "KPUL00"}) {
+        CAPTURE(magic);
+        CHECK(cause_of(magic + text.substr(std::strlen("KPUTILEOPS"))) == FormatError::Cause::NotAnL0File);
+    }
 }

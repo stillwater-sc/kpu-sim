@@ -96,6 +96,54 @@ TEST_CASE("M3a: P1's gemm, every init, int8 and fp32, on 1x1, 2x2 and 4x4: its t
             }
 }
 
+// The trace's ports are the PE array's edges (cycle/compute/pe_array.hpp, after the RTL): A enters west, B north, an
+// accumulator's init south (it climbs north to its PE), and a result leaves north (#835: the drain said South).
+TEST_CASE("the trace's ports are the PE array's edges: A West, B North, an init South, a result's drain North",
+          "[program][csp][l0]") {
+    for (const char* init : {"none", "bias", "bias-row", "accumulate"}) {
+        CAPTURE(init);
+        platform::DeviceSpecification d = deck("kpu_dmm_1x1.json");
+        d.cluster->compute_tile.l2.slots = 12;   // an init's slot, as above
+        csp::gen::DistributedGemm g;
+        g.m = g.n = g.k = 32;
+        g.tile = 16;
+        g.ab_type = "int8";
+        g.c_type = "int32";
+        g.init = init;
+        const csp::DistributedProgram p = csp::gen::generate_distributed_gemm(g, d);
+        const csp::L0Check c = csp::check_l0(p, csp::distributed_inputs(p, 3));
+        REQUIRE(c.bad.empty());
+        REQUIRE(c.trace);
+        std::size_t feeds_a = 0, feeds_b = 0, feeds_init = 0, drains = 0;
+        for (const TileOp& op : c.trace->ops()) {
+            if (op.kind == TileOpKind::Feed) {
+                REQUIRE(op.inputs.size() == 1);
+                const std::string& x = op.inputs.front().operand;
+                CAPTURE(x, op.port);
+                CHECK(op.port_kind == PortKind::Input);
+                if (x == "A") {
+                    CHECK(op.port == "West");
+                    ++feeds_a;
+                } else if (x == "B") {
+                    CHECK(op.port == "North");
+                    ++feeds_b;
+                } else {
+                    CHECK(op.port == "South");   // anything else a gemm streams in is its init
+                    ++feeds_init;
+                }
+            } else if (op.kind == TileOpKind::Drain) {
+                CHECK(op.port_kind == PortKind::Output);
+                CHECK(op.port == "North");
+                ++drains;
+            }
+        }
+        CHECK(feeds_a > 0);
+        CHECK(feeds_b > 0);
+        CHECK(drains == 4);   // C is 2 x 2 tiles
+        CHECK((feeds_init > 0) == (std::string(init) != "none"));
+    }
+}
+
 // The flat generator's variants, now the native gemm generator's (the one-format migration's M6-1): every init, in
 // sub-blocks of either order, A staged, on one node of the s1 deck. Requantization, the epilogues and a block format
 // are test_csp2_epilogue_trace's; LU is the checked-in files' (below).

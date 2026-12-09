@@ -59,9 +59,9 @@ struct Case {
 
 const std::vector<Case>& cases() {
     static const std::vector<Case> c = {
-        {"matmul_48x48x48_t16.csp", "matmul_48x48x48_t16.l0", "matmul_48x48x48_t16.result.l0", "fp32"},
-        {"linear_64_t16_relu.csp", "linear_64_t16_relu.l0", "linear_64_t16_relu.result.l0", "epilogue"},
-        {"lu_64_t16.csp", "lu_64_t16.l0", "lu_64_t16.result.l0", "laswp"},
+        {"matmul_48x48x48_t16.csp", "matmul_48x48x48_t16.tileops", "matmul_48x48x48_t16.result.tileops", "fp32"},
+        {"linear_64_t16_relu.csp", "linear_64_t16_relu.tileops", "linear_64_t16_relu.result.tileops", "epilogue"},
+        {"lu_64_t16.csp", "lu_64_t16.tileops", "lu_64_t16.result.tileops", "laswp"},
     };
     return c;
 }

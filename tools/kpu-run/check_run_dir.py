@@ -150,8 +150,9 @@ def check(d, want_status):
             except OSError as e:   # unreadable: the record cannot be read, which is exit 2, not a violation
                 print(f"check_run_dir: cannot read {t}: {e}")
                 return 2
-            if not text.startswith(b"KPUL0 ") or not text.rstrip().endswith(b"\nEND"):
-                bad.append("trace.l0 is not a whole L0 file (it starts with KPUL0 and ends with END)")
+            # Its magic is KPUTILEOPS, or KPUL0 from a run before the rename (#837).
+            if not text.startswith((b"KPUTILEOPS ", b"KPUL0 ")) or not text.rstrip().endswith(b"\nEND"):
+                bad.append("trace.l0 is not a whole tile-op trace (it starts with KPUTILEOPS and ends with END)")
     elif m.get("status") not in ("ok", "failed") and "l0" in arts_any:
         bad.append(f"artifact l0 is {arts_any['l0']!r}, not trace.l0")
     if (d / "run.json.tmp").exists():

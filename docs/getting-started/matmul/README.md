@@ -258,7 +258,7 @@ OP kind=L2_STAGE out=B:0,0 l2=0 slot=1 label="line 25"
 OP kind=FEED in=A:0,0 port_kind=input port="West" label="line 29"
 OP kind=FEED in=B:0,0 port_kind=input port="North" label="line 29"
 OP kind=MATMUL_ACCUM in=A:0,0;B:0,0 out=C:0,0 label="line 29"
-OP kind=DRAIN out=C:0,0 port_kind=output port="South" label="line 29"
+OP kind=DRAIN out=C:0,0 port_kind=output port="North" label="line 29"
 OP kind=L2_RELEASE out=A:0,0 l2=0 slot=0 label="line 29"
 OP kind=L2_RELEASE out=B:0,0 l2=0 slot=1 label="line 29"
 OP kind=L2_STAGE out=C:0,0 l2=0 slot=2 label="line 29"
@@ -274,8 +274,8 @@ L3 slot 4 and stored. Compare it with the one-tile transaction table in section 
 steps with L-CA's times. On a larger run, follow one tile with `grep 'C:1,0' trace.l0`. Replay the trace
 on its own with `kpu-run --program runs/matmul/one_tile/trace.l0`.
 
-The ports are the streams' names, not the PE array's edges: `DRAIN port="South"` names the C stream,
-while the array sends its results out of its north edge (the format page explains this).
+The ports are the PE array's edges: A is fed in on `West`, B on `North`, and C drains out of `North`,
+the edge the array's results leave by. A bias or an old C, when the gemm has one, is fed in on `South`.
 
 ## 5. Look at it
 

@@ -27,10 +27,10 @@ must reproduce L-B before it is written).
 
 | CSP program (`tests/program/csp2/`) | inputs / results |
 |---|---|
-| `matmul_48x48x48_t16.csp` | `matmul_48x48x48_t16.l0` / `.result.l0` |
-| `lu_64_t16.csp` | `lu_64_t16.l0` / `.result.l0` |
-| `linear_64_t16_relu.csp` | `linear_64_t16_relu.l0` / `.result.l0` |
-| `matmul_32x32x32_t16.csp` | `matmul_32x32x32_t16_kernel.l0` (structure only) |
+| `matmul_48x48x48_t16.csp` | `matmul_48x48x48_t16.tileops` / `.result.l0` |
+| `lu_64_t16.csp` | `lu_64_t16.tileops` / `.result.l0` |
+| `linear_64_t16_relu.csp` | `linear_64_t16_relu.tileops` / `.result.l0` |
+| `matmul_32x32x32_t16.csp` | `matmul_32x32x32_t16_kernel.tileops` (structure only) |
 
 **L0 programs:**
 
@@ -38,12 +38,13 @@ must reproduce L-B before it is written).
 |---|---|
 | `<case>.l0` | the program's trace with its **inputs** inline — a test case |
 | `<case>.result.l0` | every operand **after execution** — the expected outputs |
-| `matmul_32x32x32_t16_kernel.l0` | a **kernel**: structure only, `VALUES none`, `MIN_CONSUMER 1.0.0` |
-| `needs_a_newer_reader.l0` | **hand-written**: a supported container version with `MIN_CONSUMER 9.0.0`, so only the min_consumer gate can refuse it |
-| `needs_a_newer_container.l0` | **hand-written**: `KPUL0 9.0.0`, so only the container-major check can refuse it |
+| `matmul_32x32x32_t16_kernel.tileops` | a **kernel**: structure only, `VALUES none`, `MIN_CONSUMER 1.0.0` |
+| `needs_a_newer_reader.tileops` | **hand-written**: a supported container version with `MIN_CONSUMER 9.0.0`, so only the min_consumer gate can refuse it |
+| `needs_a_newer_container.tileops` | **hand-written**: `KPUTILEOPS 9.0.0`, so only the container-major check can refuse it |
+| `legacy_kpul0_kernel.l0` | the kernel's bytes **before #835 and #837**: magic `KPUL0`, drain port `South`. Never regenerated: the evidence that a trace written before the rename still reads, until v0.12.0 drops `KPUL0` |
 
 Two refusal fixtures rather than one, because a single file cannot test both gates. An
-earlier draft declared `KPUL0 9.0.0` *and* `MIN_CONSUMER 9.0.0` — and the reader rejects the
+earlier draft declared `KPUL0 9.0.0` (the magic before #837) *and* `MIN_CONSUMER 9.0.0` — and the reader rejects the
 container major **before** reading `MIN_CONSUMER`, so the fixture passed with
 `UnsupportedVersion` even if the min_consumer gate were broken. A test that passes for the
 wrong reason guards nothing.
@@ -151,12 +152,12 @@ writes it only after every level that could run the program agreed with it:
 
 ```
 kpu-run --program tests/program/csp2/matmul_48x48x48_t16.csp \
-        --inputs tests/program/corpus/matmul_48x48x48_t16.l0 \
+        --inputs tests/program/corpus/matmul_48x48x48_t16.tileops \
         --deploy tests/program/deploy/kpu_dmm_1x1_s1.json \
-        --emit-l0 tests/program/corpus/matmul_48x48x48_t16.l0
+        --emit-l0 tests/program/corpus/matmul_48x48x48_t16.tileops
 kpu-run --program tests/program/csp2/matmul_32x32x32_t16.csp \
         --deploy tests/program/deploy/kpu_dmm_1x1_s1.json \
-        --emit-l0-kernel tests/program/corpus/matmul_32x32x32_t16_kernel.l0
+        --emit-l0-kernel tests/program/corpus/matmul_32x32x32_t16_kernel.tileops
 ```
 
 (`lu_64_t16` and `linear_64_t16_relu` as the first.) Leave the `.result.l0` files alone: the inputs are the
@@ -182,17 +183,35 @@ load, because they were written by the same code that reads them.
 
 The magic is the **first line**, with nothing before it — not even a comment — because a
 file has to be identifiable by its opening bytes. Comments are allowed on every line after
-it. The first draft of `needs_a_newer_reader.l0` put a comment first, and the corpus test
+it. The first draft of `needs_a_newer_reader.tileops` put a comment first, and the corpus test
 caught it on the day it was written: the file was refused as `NotAnL0File` when the point of
 the fixture was to exercise `UnsupportedVersion`.
 
-`needs_a_newer_reader.l0` is never regenerated. It is hand-written on purpose, so no tool
+`needs_a_newer_reader.tileops` is never regenerated. It is hand-written on purpose, so no tool
 can quietly bring it in line with the current version.
 
 The kernel entry is the matmul 32³ program's trace written by `--emit-l0-kernel`: the
 default `WriteOptions`, no values. `test_l0_corpus` asserts that it equals the trace kpu-sim
 produces today, so a compiler change or a format change fails there and forces the version
 question rather than being absorbed silently.
+
+## Renamed and regenerated for the tile-op trace (2026-12-09, #835 and #837)
+
+The L0 trace became the **tile-op trace**: the files are `.tileops`, and the magic is `KPUTILEOPS`
+(spelled out, never `KPUTOPS`, which reads as TOPS). In the same change a `DRAIN`'s port became
+`North`, the edge the PE array's results leave by (#835); it said `South`. The version question,
+answered:
+- **No version moved.** The magic adds no record and changes no record's meaning, and a reader from
+  before the rename refuses a `KPUTILEOPS` file by its magic (`NotAnL0File`), so it cannot mis-read
+  one. A port is a name: the replay and every level ignore it, and no value changed.
+- **The traces were regenerated** by the procedure below. Each differs from the one before in its
+  magic, its `DRAIN` ports and its `PRODUCER` line, and in nothing else.
+- **The `.result.tileops` files were not regenerated.** Their magic was changed by hand, and their
+  values are the ones recorded. Today's `--emit-l0-result` also writes LU's pivot operand `P`, which
+  the recorded LU result never carried; adding it is a change to what the corpus records, not part
+  of a rename.
+- **The hand-written fixtures** (`needs_a_newer_*`) and `tests/program/tflow/shared_reader.tileops`
+  had their magic, and the latter its `DRAIN` ports, changed by hand.
 
 ## Regenerated from csp 2 (2026-12-07)
 
@@ -206,7 +225,7 @@ What changed in the traces:
 - **The op stream** is csp 2's L-B's, with the walker's FEED and DRAIN for each gemm's operands and result, and
   `line N` labels from the csp 2 program.
 - **LU** names its pivot operand `P` (int32), as csp 2 declares it. A typed operand needs a 1.3.0 reader, so
-  `lu_64_t16.l0` is `KPUL0 1.3.0`, `MIN_CONSUMER 1.3.0`. The other cases are unchanged at 1.1.0.
+  `lu_64_t16.tileops` is `KPUL0 1.3.0`, `MIN_CONSUMER 1.3.0`. The other cases are unchanged at 1.1.0.
 
 The files are written by the procedure above: `kpu-run` on the program's csp 2 form and the file's recorded inputs.
 The test's byte-for-byte check holds them to that. It compares, and does not write (CodeRabbit on #816).

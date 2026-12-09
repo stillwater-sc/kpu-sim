@@ -1,4 +1,4 @@
-# The L0 golden corpus: the BYTES ARE THE EVIDENCE.
+# The tile-op trace golden corpus (.tileops; .l0 before #837): the BYTES ARE THE EVIDENCE.
 #
 # These files are compared byte for byte by tests/program/test_l0_corpus, so git must never
 # transform them on checkout. Without this, a Windows checkout rewrites every LF as CRLF and
@@ -6,6 +6,7 @@
 # happened in CI on #299: three builds red on a corpus that was green locally.
 #
 # A golden corpus whose bytes depend on the platform that checked it out is not golden.
+*.tileops -text
 *.l0 -text
 
 # Deployment spec fixtures, for the same reason: test_deployment_spec compares the canonical

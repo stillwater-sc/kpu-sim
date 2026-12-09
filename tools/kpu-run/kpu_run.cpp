@@ -316,6 +316,10 @@ int run_l0_program(const std::vector<std::string>& a, const std::string& program
             return 2;
         }
     }
+    if (info.legacy_magic)
+        std::cerr << "kpu-run: warning: " << program_path << " opens with the deprecated magic "
+                  << serialize::kLegacyMagic << "; it reads until v0.12.0. Rewrite it with --emit-l0 for "
+                  << serialize::kMagic << " (#837)\n";
 
     // Inputs. A program that carries no values would execute on zeros and report success,
     // which is the one outcome worse than refusing.
@@ -607,6 +611,9 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
             }
             serialize::LoadInfo vinfo;
             const TileProgram values = serialize::read_l0(vin, &vinfo);
+            if (vinfo.legacy_magic)
+                std::cerr << "kpu-run: warning: " << inputs_path << " opens with the deprecated magic "
+                          << serialize::kLegacyMagic << "; it reads until v0.12.0 (#837)\n";
             if (!vinfo.has_values) {
                 std::cerr << "kpu-run: " << inputs_path << " carries no values (VALUES none)\n";
                 return 2;
@@ -729,9 +736,13 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
                 // read what is not the run's (local review).
                 bool ours = std::filesystem::is_regular_file(st);
                 if (ours) {
+                    // Its first word, either magic (#837): an earlier run's trace may predate the rename.
                     std::ifstream in(l0_path, std::ios::binary);
-                    std::string magic(5, '\0');
-                    ours = in.read(magic.data(), 5) && magic == serialize::kMagic;
+                    std::string head(std::char_traits<char>::length(serialize::kMagic) + 1, '\0');
+                    in.read(head.data(), static_cast<std::streamsize>(head.size()));
+                    head.resize(static_cast<std::size_t>(in.gcount()));
+                    const auto opens_with = [&](const char* m) { return head.rfind(std::string(m) + " ", 0) == 0; };
+                    ours = opens_with(serialize::kMagic) || opens_with(serialize::kLegacyMagic);
                 }
                 if (!ours) {
                     std::cerr << "kpu-run: the run directory's trace.l0 is not an L0 file; the run writes and removes only "
