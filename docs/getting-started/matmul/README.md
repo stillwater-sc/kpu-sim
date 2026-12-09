@@ -129,7 +129,7 @@ build/tools/kpu-run/kpu-run --program runs/matmul/one_tile.csp \
 csp 2 matmul on dmm1x1 (1 nodes, 6 processes, 8 actions; inputs synthesized)
   L-CA  286.875 ns, 287 kpu cycles, 8 transactions, 8 steps, XUE bins of 1000 ps
   every tile the machine left in L3, L2 and DRAM matches L-B's
-  L-B's L0 trace (19 ops) replays to L-B's values
+  L-B's tile-op trace (19 ops) replays to L-B's values
   the operational laws hold on all 306 components and links
   L-T1  makespan 166 cycles, 11 tile moves and computes, 1 chains (uncalibrated)
   run directory: runs/matmul/one_tile (open it with tools/debug-server)
@@ -137,14 +137,14 @@ csp 2 matmul on dmm1x1 (1 nodes, 6 processes, 8 actions; inputs synthesized)
 
 What happened, in order:
 1. **The inputs.** A and B are synthesized from a fixed seed, so every run of the program sees the same
-   values. `--inputs <values.l0>` gives your own.
+   values. `--inputs <values.tileops>` gives your own.
 2. **L-B** ran the program and computed every tile. Its order of the actions is the one every record uses.
 3. **L-CA** ran the program on the deck's `DmmMachine`, cycle by cycle: DRAM and its controller, the
    DMA engine, the L3 and its BlockMovers, the L2, the Streamer, the 64 × 64 PE array, and the Combiner.
    One C tile took 287 cycles of the 1 GHz KPU clock.
 4. **"every tile the machine left in L3, L2 and DRAM matches L-B's".** The cycle core's tiles,
    compared with L-B's, every element.
-5. **"L-B's L0 trace replays to L-B's values".** L-B wrote the run as an L0 trace (the tile-level
+5. **"L-B's tile-op trace replays to L-B's values".** L-B wrote the run as a tile-op trace (the tile-level
    instructions), and replaying that trace reproduced L-B bit for bit. The trace is `trace.tileops` in the
    run directory (section 4 reads it).
 6. **"the operational laws hold".** Every component's and link's counters obey flow balance, U = XS
@@ -162,7 +162,7 @@ the machine itself throws, that can be `run.json` and `tflow/` alone, with no ma
 |---|---|---|---|
 | `run.json` | | the command, the build, the deck, the status and the result's counts (`data_errors`, `replay_errors`, `law_errors`) | the debug server, `check_run_dir.py`, `check_matmul.py` |
 | `summary.txt` | | what kpu-run printed | you |
-| `trace.tileops` | L-B | the **L0 trace**: every tile operation L-B executed, in order, each naming its tiles, its L3 or L2 slot and the program line that issued it, with the inputs' values. Written when its replay reproduced L-B | the replay, `kpu-run --program trace.tileops`, you |
+| `trace.tileops` | L-B | the **tile-op trace**: every tile operation L-B executed, in order, each naming its tiles, its L3 or L2 slot and the program line that issued it, with the inputs' values. Written when its replay reproduced L-B | the replay, `kpu-run --program trace.tileops`, you |
 | `lb.dflow/` | L-B | the program's steps in L-B's order, the residency after each, and **every tile's values**: where each step left it, and finally in DRAM | the domain-flow debugger, `check_matmul.py` |
 | `dflow/` | L-CA | the same steps, and the machine's **transactions**, each on its block's lane, in picoseconds: `DMA`, `MESH`, `BLOCK_MOVE`, `STREAM` (the Streamer firing a gemm), `DRAIN` (the Combiner writing the result into L2) | the domain-flow debugger, the occupancy viewer, the Machine view, `dflow_check.py`, `check_matmul.py` |
 | `xue/` | L-CA | every block's and link's activity per time bin: busy, stalled by cause, idle, occupancy | the Machine view |
@@ -236,10 +236,10 @@ result, an A tile pushed south, a gemm fired before its A or its B was fed, a me
 before it, a C tile stored before it reached L3, an L2 slot refilled too early, a gemm with no
 transaction, a chain whose last gemm never drains, a DRAIN before its gemm fired, a wrong `--init`) and expects the check that names the fault to fail.
 
-### The L0 trace: the run as tile operations
+### The tile-op trace: the run as tile operations
 
 `trace.tileops` is the run written as what L-B did to each tile, one line an operation, in the order it ran
-the program (the format: `docs/02-simulation/l0-trace-format.md`). The one-tile run's 19 operations,
+the program (the format: `docs/02-simulation/tileops-trace-format.md`). The one-tile run's 19 operations,
 less the values:
 
 ```bash

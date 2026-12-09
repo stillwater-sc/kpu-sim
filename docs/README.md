@@ -46,7 +46,7 @@ Simulation framework documentation - fidelity levels, calibration, configuration
 | [functional-simulation-gaps.md](02-simulation/functional-simulation-gaps.md) | Gap analysis |
 | [behavioral-execution-model.md](02-simulation/behavioral-execution-model.md) | Behavioral tier execution |
 | [tracing-system.md](02-simulation/tracing-system.md) | Trace generation |
-| [l0-trace-format.md](02-simulation/l0-trace-format.md) | **The L0 trace:** a run as tile operations, its format, and what it is for |
+| [tileops-trace-format.md](02-simulation/tileops-trace-format.md) | **The tile-op trace** (formerly the L0 trace): a run as tile operations, its format, and what it is for |
 | [configuration-architecture.md](02-simulation/configuration-architecture.md) | Configuration system |
 
 ### [03-memory-subsystem/](03-memory-subsystem/)

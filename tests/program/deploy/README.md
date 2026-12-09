@@ -56,11 +56,11 @@ L-T1 times their calls as one leg each, as before
 `tests/program/deploy/*.json` is marked `-text` in `.gitattributes`, so git never converts
 line endings here. Without it a Windows checkout rewrites every LF as CRLF and the
 byte-comparison fails there and nowhere else — the failure that cost `#299` several CI
-rounds on the L0 corpus. Verified by converting the fixture locally and watching exactly
+rounds on the trace corpus (then the L0 corpus). Verified by converting the fixture locally and watching exactly
 that assertion break.
 
 ## Regenerating
 
 `canonical_single.json` is `to_json(DeploymentSpec{})`. Before regenerating, answer the same
-question the L0 corpus asks: **is the change to the canonical form intentional?** A
+question the tile-op trace corpus asks: **is the change to the canonical form intentional?** A
 regenerated fixture always passes, because the code that writes it is the code that reads it.

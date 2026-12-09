@@ -8,7 +8,7 @@ The run directory is what `kpu-run --program <matmul>.csp --run-dir <dir>` wrote
 `kpu-csp-gen --algo matmul` (docs/getting-started/matmul/README.md). kpu-run has already checked that
 the cycle-accurate machine (L-CA) left every tile with L-B's values. This checks the rest:
 
-  status    run.json: the run finished, no tile differed from L-B's, the L0 trace's replay agreed,
+  status    run.json: the run finished, no tile differed from L-B's, the tile-op trace's replay agreed,
             and the operational laws held.
   answer    C = init + A . B, in exact integer arithmetic (Python's ints, so no width can overflow),
             from the values L-B recorded (lb.dflow) for A, B and the init. The init is what --init

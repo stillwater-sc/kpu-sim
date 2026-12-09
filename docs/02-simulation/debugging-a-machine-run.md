@@ -50,7 +50,7 @@ mkdir -p runs
 csp 2 gather on dmm2x2 (4 nodes, 10 processes, 14 actions; inputs synthesized)
   L-CA  346.250 ns, 347 kpu cycles, 14 transactions, 14 steps, XUE bins of 1000 ps
   every tile the machine left in L3, L2 and DRAM matches L-B's
-  L-B's L0 trace is not made: l0 trace of gather: action 0 (G[0,0]): a gather or a scatter has no L0 op
+  L-B's tile-op trace is not made: tile-op trace of gather: action 0 (G[0,0]): a gather or a scatter has no trace op
   the operational laws hold on all 744 components and links
   DMA engine 0's memory-flow record (mem.mflow) is not written: MflowRecorder: action 0 gathers or scatters; the .mflow record has no form for a gather's or scatter's bursts yet
   L-T1  not timed: L-T1: call add has no cost yet (a vector or a reduction call)
@@ -66,7 +66,7 @@ A matmul's run has none of them (`docs/getting-started/matmul/README.md`, sectio
 2. The program then runs on the deployment's `DmmMachine`, cycle by cycle: DRAM, the DMA engines, the
    periphery ring, the mesh, each node's L3, BlockMovers, L2, Streamer, PE array and Combiner.
 3. Every tile the machine leaves in L3, in L2 and in DRAM is checked against L-B's.
-4. L-B's L0 trace is replayed against L-B, the machine's counters are checked against the operational laws
+4. L-B's tile-op trace is replayed against L-B, the machine's counters are checked against the operational laws
    (flow balance, U = XS, N = XR), and L-T1 times the program's tile moves (uncalibrated). Each line says
    when its step does not apply to the program, and why.
 5. `kpu-run` exits 0 when all of them match, 1 when the run fails or a tile differs, and 2 on a usage
@@ -98,7 +98,7 @@ and `xue/` grows as the run's length over it, so give a long run a larger bin.
 |---|---|---|
 | `run.json` | the command, build, device, status, result and the artifacts' names (kind `dmm`) | the debug server, `check_run_dir.py` |
 | `summary.txt` | what `kpu-run` printed | you |
-| `trace.tileops` | L-B's L0 trace: every tile operation, in order, with its tiles, its L3 or L2 slot and the program line that issued it, and the inputs' values; written when its replay reproduced L-B (`l0-trace-format.md`) | the replay, `kpu-run --program trace.tileops` |
+| `trace.tileops` | L-B's tile-op trace: every tile operation, in order, with its tiles, its L3 or L2 slot and the program line that issued it, and the inputs' values; written when its replay reproduced L-B (`tileops-trace-format.md`) | the replay, `kpu-run --program trace.tileops` |
 | `structure.json` | the structure record: the machine's block tree (every component and link is a block), the floorplan's rects, and its networks, each link naming the links that carry it | the Machine view, the floorplan viewer, the domain-flow debugger |
 | `xue/` | the XUE series: each component's and link's counts (cycles, arrivals, completions, busy, idle, stalls by cause, occupancy) per bin (`--bin-ps`, 1 ns by default; `run.json` states it), level 0 of an LOD pyramid that the readers build, and each component's state runs | the Machine view |
 | `dflow/` | the `.dflow` version 7 record: the program's text, its actions in L-B's order (the steps), and the machine's transactions (DMA, MESH, BLOCK_MOVE, STREAM, VECTOR, COMBINE, DRAIN), each joined to its step, on its block's lane, in picoseconds | the Machine view, the domain-flow debugger, `dflow_check.py` |

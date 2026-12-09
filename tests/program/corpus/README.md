@@ -1,4 +1,6 @@
-# The L0 golden corpus
+# The tile-op trace golden corpus
+
+*The L0 corpus before #837.*
 
 Checked-in tile-op traces (`.tileops`) that CI **loads and executes**, so the format cannot rot quietly.
 
@@ -8,14 +10,14 @@ that is not tested is a version policy that will be wrong.
 
 ## What is here
 
-**Every L0 file here is a trace kpu-sim wrote** (kpu-run-csp-programs step 5). An L0 is the
+**Every trace here is one kpu-sim wrote** (kpu-run-csp-programs step 5). A tile-op trace is the
 trace of a CSP execution (ADR 0004 §4), and kpu-sim is its one source. Each case is a
 `<case>.csp` program, written by `kpu-csp-gen`, beside:
-- `<case>.tileops`: the program's L0 trace, with its inputs inline;
+- `<case>.tileops`: the program's tile-op trace, with its inputs inline;
 - `<case>.result.tileops`: every operand after the run.
 
 `kpu-run` wrote both files, and only after every level that could run the program agreed with
-the trace (the regeneration command is below). There is no second L0 generator to drift from
+the trace (the regeneration command is below). There is no second trace generator to drift from
 it. Before step 5 these files were written by `driver::derive`, a C++ derivation, which was a
 second source. The derivations were deleted in retire-l0-derivations PR 3.
 
@@ -32,7 +34,7 @@ must reproduce L-B before it is written).
 | `linear_64_t16_relu.csp` | `linear_64_t16_relu.tileops` / `.result.tileops` |
 | `matmul_32x32x32_t16.csp` | `matmul_32x32x32_t16_kernel.tileops` (structure only) |
 
-**L0 programs:**
+**The traces:**
 
 | File | Role |
 |---|---|

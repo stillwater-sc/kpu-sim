@@ -28,7 +28,7 @@ build/examples/program/program_run_levels --program <file.csp> --deploy <spec.js
 **What.** It reads a `csp 2` program, the one program format, and a deployment (a mesh:
 `tests/program/deploy/kpu_dmm_1x1_s1.json` is kpu_s1's machine), and loads the program on the `VirtualPlatform`
 (`load_mesh`), which checks it against the deployment. Then:
-- **The oracle** (`mesh_reference`): L-B runs it, its L0 trace is made, and the trace's replay must reproduce L-B.
+- **The oracle** (`mesh_reference`): L-B runs it, its tile-op trace is made, and the trace's replay must reproduce L-B.
 - **Every level** (`run_mesh`): L-B's values, L-T1's makespan, and the mesh machine (L-CA), every tile it leaves in
   L3, L2 and DRAM checked against L-B's. A program the machine does not model yet (an fp32 gemm, #794) is not run,
   and the example says why.

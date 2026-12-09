@@ -4,6 +4,10 @@
 #229). Supersedes the earlier "serialize `ScheduleResult`" framing of Phase 0 —
 `DMProgram` and `ScheduleResult` both mismodel the program (see §5).
 
+**Names (#837):** the layers were called **L0** and **L1**, which read as memory levels. They are
+the **tile-op layer** (the tile sequence; L-B's tile-op trace is one) and the **stream-signature
+layer**. "L1" elsewhere in this document is the L1 memory: the streams' buffers.
+
 **Motivation:** the KPU is a **reactive dataflow fabric** — it computes when streams
 arrive and *bubbles* a wavefront when its inputs aren't there yet. The program should
 therefore **articulate the streams** into/out of the fabric and the fabric's own
@@ -44,7 +48,7 @@ JIT (§4).
 
 Two levels, deliberately separable by **fidelity**:
 
-### L0 — tile sequences (the "outer loop") — *functional*
+### The tile-op layer (L0 before #837) — tile sequences (the "outer loop") — *functional*
 The ordered sequence of **tiles** pushed into / pulled from each fabric port over the
 operator's tiled iteration. For matmul `C = A·B`, tiled `Ti×Tj×Tk`:
 
@@ -59,29 +63,29 @@ for (ti, tj) over output tiles:          # outer loop
 
 **Key property (why this is first):** processing the tile sequence with the operator's
 **tile-level compute** produces the *correct result* — no streams, no wavefront, no
-timing needed. So **L0 is a pure functional reference calculation**. It is
+timing needed. So **the tile-op layer is a pure functional reference calculation**. It is
 device-independent (parameterized by tiling; no engine/bank ids). On-chip **reuse**
 (a `B[tk,tj]` reused across a column of output tiles, or shared across compute tiles)
 appears here as tile *residency + re-injection* in the sequence — the "on-chip block
 moves to reuse tiles among compute tiles" become tile-lifetime facts, not engine ops.
 
-### L1 — stream signatures — *spatial/temporal (timing)*
-How each L0 tile becomes an **element stream** into the array: injection order (which
-row/col edge, in what element order), rate, and the wavefront timing. Derived from L0
-+ the affine **schedule** and the array mapping. L1 adds the spatial/temporal behavior
+### The stream-signature layer (L1 before #837) — *spatial/temporal (timing)*
+How each tile of the tile-op layer becomes an **element stream** into the array: injection order (which
+row/col edge, in what element order), rate, and the wavefront timing. Derived from the tile-op layer
++ the affine **schedule** and the array mapping. The stream-signature layer adds the spatial/temporal behavior
 the cycle-accurate model needs; it does **not** change the functional result.
 
 ### compute recurrence — the domain-flow program
 The fabric's computation (the SURE / recurrence + array dims). Device-independent
 (parameterized by array size). This is domain_flow's native form.
 
-**Fidelity mapping:** L0 tile-sequences → BEHAVIORAL/functional validation;
-L0+L1 → TRANSACTIONAL/CYCLE_ACCURATE timing. This is exactly the multi-fidelity tier
+**Fidelity mapping:** the tile-op layer's tile sequences → BEHAVIORAL/functional validation;
+the tile-op layer + the stream-signature layer → TRANSACTIONAL/CYCLE_ACCURATE timing. This is exactly the multi-fidelity tier
 split (`docs/SIMULATION_FIDELITY_FRAMEWORK.md`).
 
 ## 3a. Explicit tile propagation — every op declares its full tile I/O
 
-**Rule:** every L0 `TileOp` declares the *complete* set of tiles it reads and
+**Rule:** every `TileOp` of the tile-op layer declares the *complete* set of tiles it reads and
 writes, and its kernel touches **no tile it did not declare**. The program stays
 a flat, valid serial order, but because tile I/O is complete, the driver JIT can
 recover the **tile-dependency DAG** (RAW/WAR/WAW over tiles) and thus which ops
@@ -119,7 +123,7 @@ tiles; a **binary** tree instead reduces adjacent tiles pairwise up the column f
 more parallelism (the strict nearest-neighbor variant). The tree is a scheduling
 degree of freedom; either way `P·A = L·U` with `P` a product of these local
 tile-pair exchanges, and no op ever touches more than two column tiles. (The first
-L0 cut — issue #230, PR #238 — took a shortcut: a single `LU_PANEL_FACTOR A[k,k]`
+cut of the tile-op layer (then called L0) — issue #230, PR #238 — took a shortcut: a single `LU_PANEL_FACTOR A[k,k]`
 op whose kernel reaches the whole column through the shared matrix buffer. Correct
 numbers, but the multi-tile propagation is invisible. This section is the corrected
 model to implement.)
@@ -128,8 +132,8 @@ model to implement.)
 
 **Streams are derivable from the DFG operators** (domain_flow already has the math):
 for an operator with domain of computation `D`, affine operand access `f_A: D→idx(A)`,
-and affine schedule `σ: D→t`, the **tile sequence** (L0) is `f_A` projected to tile
-granularity over the iteration nest, and the **stream** (L1) is
+and affine schedule `σ: D→t`, the **tile sequence** (the tile-op layer) is `f_A` projected to tile
+granularity over the iteration nest, and the **stream** (the stream-signature layer) is
 `stream_port(t) = { A[f_A(x)] : σ(x)=t }`. domain_flow's `IndexSpace`, `AffineMap`,
 `schedule`, `wavefront`, and `RecurrenceVariable`/SURE are exactly these primitives.
 
@@ -151,7 +155,7 @@ on failure it re-tiles/re-schedules (which changes the stream) or refuses. It ma
 
 ## 4a. Device descriptor + placement (the driver JIT's target)
 
-**The spatial layout is not in L0 — by design.** One device-independent
+**The spatial layout is not in the tile-op layer — by design.** One device-independent
 `TileProgram` runs on a single L3/CF set, on a NEWS arrangement, or on a
 checkerboard; only the **driver-JIT mapping** differs, never the program. The
 placement is specified by two things the JIT owns (neither exists yet — this is
@@ -164,12 +168,12 @@ increment 3):
 - per-tile **capacities** (L3/L2/L1 bytes), **mover capability** (BM/Streamer
   reshape / gather / fan-out), and credit/buffer counts.
 
-**(2) Placement pass** (in the driver JIT) — maps the L0 program onto that device:
+**(2) Placement pass** (in the driver JIT) — maps the tile-op trace onto that device:
 - recover the tile-dependency DAG from each op's declared tile I/O (§3a);
-- assign L0 logical tiles → physical L3 tiles and L0 compute ops → physical CF
+- assign the trace's logical tiles → physical L3 tiles and its compute ops → physical CF
   tiles over space **and** time (a space-time schedule);
 - check feasibility (capacity / mover-capability / deadlock, §4) — infeasible ⇒
-  re-tile (a different L0) or refuse;
+  re-tile (a different trace) or refuse;
 - emit the data-path config (`.kpubin`, the SASS-analog).
 
 **The same LU/matmul program on each topology:**
@@ -177,7 +181,7 @@ increment 3):
 | Topology | How the placement pass maps it |
 |---|---|
 | **single L3/CF** | the whole DAG is time-multiplexed through one L3 + one CF; independent tile ops serialize |
-| **NEWS + 1 central CF** | operand tiles staged on the surrounding N/E/W/S L3 tiles feed the central CF's West/North input ports; results drain South — matching the port names L0 already uses |
+| **NEWS + 1 central CF** | operand tiles staged on the surrounding N/E/W/S L3 tiles feed the central CF's West/North input ports; results drain South — the port names the trace used when this was written; since #835 its `DRAIN` port is `North`, the edge the PE array drains by |
 | **checkerboard** | independent tile ops (e.g. the trailing-update GEMMs for different `(i,j)`) run on **different CF tiles concurrently**; inter-tile reuse becomes on-chip **L3→L3 block moves** between neighbors |
 
 **Simulator coupling:** the checkerboard mapping is only *executable/measurable*
@@ -194,14 +198,14 @@ target; the executor work is *what runs it*.
 | `ScheduleResult` | flat movement ops (LOAD/MOVE/FEED/…/COMPUTE) with engine ids | movement-centric + device-scalar + single-compute-tile; over-specifies compute sequencing the reactive fabric doesn't need |
 
 Neither is the **portable tile/stream program**. `ScheduleResult` is the closest
-starting point for **L0** (it already enumerates tile transfers into ports) but must
+starting point for **the tile-op layer** (it already enumerates tile transfers into ports) but must
 be reframed as *tile sequences into fabric ports* with engine/bank ids **removed**
 (they belong to the JIT output), and grown to carry compute-tile placement + inter-
 tile reuse (the multi-tile gaps).
 
 ## 6. Reshaped Phase 0 (supersedes "serialize ScheduleResult")
 
-1. **L0 tile-sequence representation + functional reference** — a device-independent
+1. **The tile-op layer's tile-sequence representation + functional reference** — a device-independent
    tile-sequence program (a fresh `TileProgram` type — see §7) with **explicit tile
    propagation (§3a)**: every op declares its full tile I/O, and multi-tile
    operators (LU panel factorization) are decomposed into tile-LU ops, not
@@ -210,10 +214,10 @@ tile reuse (the multi-tile gaps).
    *Status:* first cut landed (PR #238, matmul + neighbor-pivot LU); **remaining:
    refactor the LU panel to the explicit tile-LU form of §3a** (the shortcut noted
    there).
-2. **L1 stream signatures** — add the spatial/temporal stream layer for timing;
+2. **The stream-signature layer** — add the spatial/temporal stream layer for timing;
    drive the cycle-accurate CSP model from it (replacing inline generation).
 3. **Driver JIT** (modeled in kpu-sim) — the **device descriptor + placement pass
-   (§4a)**: lower L0/L1 → device data-path config for a chosen topology
+   (§4a)**: lower the tile-op and stream-signature layers → device data-path config for a chosen topology
    (single / NEWS / checkerboard) with the feasibility analysis (§4); + the
    **`.kpubin` disassembler** showing the per-engine DMA / BlockMover / Streamer
    programs (the JIT output).
@@ -227,7 +231,7 @@ program, tracked apart from the format/serializer.
 
 ## 7. Open questions
 
-- ~~L0 tile-sequence concrete schema: extend/reframe `ScheduleResult`, or a fresh
+- ~~The tile-op layer's tile-sequence concrete schema: extend/reframe `ScheduleResult`, or a fresh
   `TileProgram` type?~~ **Resolved:** a fresh `TileProgram` type (PR #238),
   leaving `ScheduleResult` as an internal CSP artifact.
 - `TS_PIV` numerics: tile-pairwise (neighbor) pivoting is stable enough for the

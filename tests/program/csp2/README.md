@@ -12,13 +12,13 @@ translator were deleted with the flat format (M6-4, M6-5); these files are the p
 | `matmul_6x4x8_t2x2x4.csp`, `matmul_7x5x6_t3x2x4.csp` (rectangular tiles), `matmul_int8_16_t4_bias_row.csp` | `tests/program/csp/` |
 | `streamed_lowest.csp` | `tests/program/dflow/` |
 | `matmul_int8_4.csp`, `matmul_int8_8_t4.csp`, `matmul_int8_nested_acc.csp` | `tests/program/tilecmd/` |
-| `lu_4_t2.csp`, `lu_4_t4.csp`, `lu_6_t2.csp`, `lu_6_t4.csp`, `lu_32_t16.csp`, `lu_48_t16.csp`, `lu_64_t32.csp` | `kpu-csp-gen --algo lu` (the flat generator, now retired), at the L0 fixtures' sizes |
+| `lu_4_t2.csp`, `lu_4_t4.csp`, `lu_6_t2.csp`, `lu_6_t4.csp`, `lu_32_t16.csp`, `lu_48_t16.csp`, `lu_64_t32.csp` | `kpu-csp-gen --algo lu` (the flat generator, now retired), at the trace fixtures' sizes |
 
 Everything else the generator makes, it now makes natively as csp 2, except LU. LU stays as these files until a
 native csp 2 LU generator (v0.11.0; decided 2026-12-06).
 
 `test_csp2_files` checks every file:
-- it reads, prints back the same program, passes the checker on `kpu_dmm_1x1_s1.json` (D0-D4), and its L0 trace
+- it reads, prints back the same program, passes the checker on `kpu_dmm_1x1_s1.json` (D0-D4), and its tile-op trace
   replays to L-B's values.
 
 Until M6-1, it also checked each was exactly its original's translation, computing the original's values word for

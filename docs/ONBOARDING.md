@@ -112,8 +112,8 @@ is how the RTL is held to the architecture.
 
 ### 2.8 kpu-sim writes the traces
 
-L-B is the one place a CSP program becomes an L0 trace (the program's low-level operation
-list). No C++ code writes an L0 by hand, and the golden corpus in `tests/program/corpus/` is
+L-B is the one place a CSP program becomes a tile-op trace (the program's low-level operation
+list). No C++ code writes a trace by hand, and the golden corpus in `tests/program/corpus/` is
 `kpu-run`'s output, kept only after every level agreed with it.
 
 ## 3. How the stack works
@@ -133,7 +133,7 @@ next: it walks a program through every stage, with the code for each. In short:
                                  │                                           │
                                  └──────── values checked against L-B ───────┘
                                  │                      │                    │
-                        L0 trace, lb.dflow/        tflow/ (v7)      dflow/, mem.mflow/,
+                        tile-op trace, lb.dflow/        tflow/ (v7)      dflow/, mem.mflow/,
                                                                     counters.json, xue/
 ```
 
@@ -207,7 +207,7 @@ Look for:
   L-T1 moves whole tiles and reports a makespan, uncalibrated. L-B computes the values and reports
   no time.
 - **"every tile the machine left ... matches L-B's"** and **"replays to L-B's values".** The machine's
-  tiles against L-B's, and L-B's L0 trace replayed against L-B. These are the lines that must never
+  tiles against L-B's, and L-B's tile-op trace replayed against L-B. These are the lines that must never
   regress.
 - **"the operational laws hold".** Every component's and link's counters obey flow balance, U = XS and
   N = XR.
@@ -310,7 +310,7 @@ Look for:
 ### Step 6: read a test, then change something
 
 - `tests/program/test_csp2_tileops_trace.cpp` runs `csp 2` programs at L-B, the native gemm's variants
-  and every checked-in file in `tests/program/csp2`, and replays each one's L0 trace to L-B's values.
+  and every checked-in file in `tests/program/csp2`, and replays each one's tile-op trace to L-B's values.
 - `tests/cycle/test_cycle_machine_dflow.cpp` runs programs on the mesh machine and checks its
   records: the steps joined to the machine's transactions, each DMA engine's memory flow, the
   counters' laws.
@@ -322,7 +322,7 @@ Look for:
 
 The program path above, as code: [`examples/program/`](../examples/program/README.md).
 `program_run_levels` parses a `csp 2` program directly and loads it on the virtual platform (`load_mesh`), which
-checks it against the deployment. It runs the program at every level, and checks L-B's L0 trace against L-B and the
+checks it against the deployment. It runs the program at every level, and checks L-B's tile-op trace against L-B and the
 mesh machine's tiles against L-B's. Read `run_levels.cpp` to see the platform API.
 
 The rest of `examples/` (basic, behavioral, blas, …) predates the CSP program stack. It

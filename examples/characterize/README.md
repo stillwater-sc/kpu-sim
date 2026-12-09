@@ -7,8 +7,8 @@ kernel context see `docs/plans/plasma-tile-algorithms.md`.
 
 Each invocation selects **one** algorithm via `--algo`; the harness then sweeps
 **(size × tile-shape × compute-tiles × topology)** and, for each cell, (1) takes the
-L0 tile program: kpu-csp-gen writes the operator's CSP program for the cell's L3, and L-B
-runs it and records the trace; (2) runs that L0 on the platform and **validates** its
+tile-op trace: kpu-csp-gen writes the operator's CSP program for the cell's L3, and L-B
+runs it and records the trace; (2) runs that trace on the platform and **validates** its
 tiles against L-B's values, within a proximity bound; and (3) reports structural +
 first-order modeled performance/energy metrics.
 Comparing matmul vs. LU is two separate invocations.
@@ -195,7 +195,7 @@ tile_characterize --algo matmul --sizes 256 --tiles 32 --compute-tiles 4 \
 ## 7. Caveats
 
 Performance and energy are **first-order models** (all coefficients are CLI knobs)
-because the L0 layer is timing-free. Use the numbers for **relative** comparison
+because the tile-op layer is timing-free. Use the numbers for **relative** comparison
 across the experiment grid, not as absolute cycle/energy counts. The models sharpen
 as later increments land (L1 stream timing; the driver-JIT placement pass for real
 single/NEWS/checkerboard placement — `docs/plans/kpu-program-model.md` §4a) without

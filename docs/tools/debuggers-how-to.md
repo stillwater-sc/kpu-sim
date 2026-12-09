@@ -68,8 +68,8 @@ build/tools/kpu-run/kpu-run --program p1.dcsp --deploy tests/program/deploy/kpu_
   machine), `kpu_dmm_2x2.json`, `kpu_dmm_4x4.json`.
 - The flat machine's path, which wrote versions 4 to 6, retired (the one-format migration, M3d-2b). The checker and the
   viewer still read them; the tests read the checked-in records in `tests/fixtures/v6`.
-- An L0 program is a trace and runs at L-B only, so it has no record. Version 3, an L0 run's
-  record, came from the L0 L-T1 executor, which retired in kpu-run-csp-programs step 4e. The
+- A tile-op trace runs at L-B only, so it has no record. Version 3, a trace run's
+  record, came from the trace's L-T1 executor, which retired in kpu-run-csp-programs step 4e. The
   checker and the viewer still read version 3 (`tests/program/tflow/shared_reader_v3.tflow`).
 
 ### 2.2 Check

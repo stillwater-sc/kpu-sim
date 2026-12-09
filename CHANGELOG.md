@@ -43,6 +43,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- **The tile-op trace in the docs; the program model's tile-op and stream-signature layers** (#837, the last of
+  three PRs). The format page is `docs/02-simulation/tileops-trace-format.md`, with a stub at the old path. The
+  live docs (CLAUDE.md, ONBOARDING, the simulation and architecture pages, the matmul guide, the tools pages and
+  the fixtures' READMEs) say tile-op trace. `kpu-program-model.md` renames its layers L0 and L1 to the tile-op
+  layer and the stream-signature layer, and its "L1" elsewhere stays the L1 memory. ADRs, session logs, the
+  dated plans and `docs/analysis/` keep L0 as written.
+
 - **The L0 trace format: `docs/02-simulation/l0-trace-format.md`** (#833). What a trace is (L-B's run as tile
   operations, not a program) and what it is for, the format record by record, every op kind with its opset,
   the versions, and how it differs from the flow records. Its FEED and DRAIN ports are the streams' logical

@@ -37,7 +37,7 @@ decomposes a CSP transaction**.
 address (module, slot, bank), allocated once by the walker; L-B models it, the trace records it,
 and no level allocates a slot of its own. **Being implemented** (`docs/plans/l3-placement-at-lb.md`):
 L-B executes the walker's addresses (step 3: its L3 is addressed storage, and it refuses a write
-into a live slot or a read of the wrong one), and the L0 trace records them (step 4: opset 1.2's
+into a live slot or a read of the wrong one), and the tile-op trace records them (step 4: opset 1.2's
 `L3_*` ops, which the replay checks and the compute-schedule analyses skip), and L-T1 times them
 (step 5a: a Load waits for its own slot's Release) and records them (step 5b: `.tflow` version 5
 carries each residency's slot, one swimlane row per slot), and L-CA executes them (step 6, #399:
@@ -80,8 +80,8 @@ A behavioral component that only models timing is wrong.
 
 **Authorities:** values answer to **L-B**, the behavioral model, timing to **L-CA**, the
 cycle-accurate level. L-T1, L-T2 and L-CA refine the behavioral model, so L-B is the oracle and
-the one place a CSP program becomes an L0 trace; `TileProgramReference` replays that trace to
-validate it (`docs/plans/retire-l0-derivations.md` §3.2). No C++ code writes an L0: the
+the one place a CSP program becomes a tile-op trace (the L0 trace before #837); `TileProgramReference` replays that trace to
+validate it (`docs/plans/retire-l0-derivations.md` §3.2). No C++ code writes a trace: the
 derivations (`program/derive/`), `csp::lower` and the L0 → `.csp` emitter are retired.
 Values are checked **per tile**, read in the program's format, every element within
 `|a − o| ≤ atol + rtol·|o|` of L-B's (`include/sw/kpu/program/tile_check.hpp`;
