@@ -14,7 +14,7 @@ kpu-sim is the only source of an L0: L-B writes it while it runs a program
 ## What it is for
 
 - **The replay check.** `TileProgramReference` executes the trace on its own and must reproduce
-  L-B's values bit for bit. kpu-run's line "L-B's L0 trace (N ops) replays to L-B's values" is this
+  L-B's values bit for bit. kpu-run's line "L-B's tile-op trace (N ops) replays to L-B's values" is this
   check. It is how L-B, the value oracle, is checked against an independent reading of what it did.
 - **The golden corpus.** Checked-in traces with their values (`--emit-tileops` and `--emit-tileops-result`)
   pin what a program computes, so a change that alters the computation shows up in a diff.
@@ -107,7 +107,7 @@ ignores, and no field ever moves. Strings are double-quoted. The reader and writ
   number systems its build registers (`src/program/numeric.cpp`): today `fp32`, `int8` and `int32`.
   Any other name is refused as a malformed `OPERAND`. Registering an integer type is enough to read
   it; another real type (an `fp16`, say) is refused even when registered, until the reader
-  (`l0_format.hpp`) learns it. It is optional and defaults to `fp32`: the writer leaves it out for an
+  (`tileops_format.hpp`) learns it. It is optional and defaults to `fp32`: the writer leaves it out for an
   fp32 operand, so an all-fp32 trace (LU's, for one) has no `type=` at all.
 - `acc` is the number system it accumulates in, when that differs from `type`; a requantized output
   is one. It must be a registered integer type.
