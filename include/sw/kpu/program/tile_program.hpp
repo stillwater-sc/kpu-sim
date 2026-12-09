@@ -1,6 +1,6 @@
 // ============================================================================
 // include/sw/kpu/program/tile_program.hpp
-// L0 tile-sequence program — the device-independent "outer loop" of a tiled
+// tile-op layer's tile sequence program — the device-independent "outer loop" of a tiled
 // linear-algebra operator.
 //
 // This is the *portable program* layer (D6, docs/plans/kpu-program-model.md):
@@ -8,7 +8,7 @@
 // ports plus the tile-level compute over them. It carries NO engine/bank ids and
 // NO stream/timing information — those belong to L1 (stream signatures) and the
 // driver JIT (data-path config). Because processing the tile sequence with the
-// operator's tile-level compute produces the correct numeric result, L0 alone is
+// operator's tile-level compute produces the correct numeric result, the tile-op layer alone is
 // a *pure functional reference* (see tile_program_reference.hpp).
 //
 // L3 placement is the exception to "no bank ids" (ADR 0004 §5; docs/plans/l3-placement-at-lb.md
@@ -122,7 +122,7 @@ inline std::string tile_key(const TileCoord& c) {
 enum class PortKind { Input, Output };
 
 // ----------------------------------------------------------------------------
-// TileOpKind — the tile-level compute kinds L0 expresses. These are opaque,
+// TileOpKind — the tile-level compute kinds the tile-op layer expresses. These are opaque,
 // device-independent kernels; the tile *sequence* over them is the program.
 // Grows as more operators are covered.
 // ----------------------------------------------------------------------------

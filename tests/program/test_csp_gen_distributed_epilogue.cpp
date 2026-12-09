@@ -5,7 +5,7 @@
 // BlockMover's drain, on 1x1 and 2x2 meshes. The flat generator made these only as text the translator converted;
 // the migration retires both.
 //
-// Every program passes the checker (D0-D4), L-B computes C, and its L0 trace replays to L-B's values. C is checked
+// Every program passes the checker (D0-D4), L-B computes C, and its tile-op trace replays to L-B's values. C is checked
 // against an independent reference: A . B by plain loops over the whole matrices, then its init and each stage by
 // its scalar function. It shares no data movement with the program, so a tile fed to the wrong chain, a vector of
 // the wrong column or a stage out of order shows as a wrong C.
@@ -21,7 +21,7 @@
 
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
 #include <sw/kpu/program/csp/distributed_check.hpp>
-#include <sw/kpu/program/csp/distributed_l0.hpp>
+#include <sw/kpu/program/csp/distributed_tileops.hpp>
 #include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/numeric.hpp>
@@ -107,7 +107,7 @@ TileProgram reference(const gen::DistributedGemm& g, const TileProgram& in, cons
     return want;
 }
 
-// D0-D4, L-B against the reference, the L0 trace's replay, and the text's round trip.
+// D0-D4, L-B against the reference, the tile-op trace's replay, and the text's round trip.
 DistributedProgram passes(const gen::DistributedGemm& g, const char* deploy) {
     const platform::DeviceSpecification d = device(deploy, g.ab_type == "int8" ? "int8" : "fp32");
     const DistributedProgram p = gen::generate_distributed_gemm(g, d);
@@ -120,14 +120,14 @@ DistributedProgram passes(const gen::DistributedGemm& g, const char* deploy) {
     CHECK(v.empty());
     CHECK(lang::print_distributed(lang::parse_distributed(text)) == text);
     const TileProgram in = distributed_inputs(p);
-    const L0Check l0 = check_l0(p, in);
-    INFO(l0.bad << l0.no_trace);
-    CHECK(l0.bad.empty());
-    CHECK(l0.no_trace.empty());   // every epilogue here has an L0 form, and its trace must replay
-    CHECK(l0.trace.has_value());
-    REQUIRE(l0.lb_result);
-    const TileProgram want = reference(g, in, *l0.lb_result);
-    const OperandsCheck c = check_operands(*l0.lb_result, want);
+    const TileOpsCheck tc = check_tileops(p, in);
+    INFO(tc.bad << tc.no_trace);
+    CHECK(tc.bad.empty());
+    CHECK(tc.no_trace.empty());   // every epilogue here has a tile-op trace form, and its trace must replay
+    CHECK(tc.trace.has_value());
+    REQUIRE(tc.lb_result);
+    const TileProgram want = reference(g, in, *tc.lb_result);
+    const OperandsCheck c = check_operands(*tc.lb_result, want);
     INFO(c.summary());
     CHECK(c.pass);
     return p;

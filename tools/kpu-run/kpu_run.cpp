@@ -19,10 +19,10 @@
 #include <sw/kpu/program/tile_check.hpp>
 #include <sw/kpu/program/platform/virtual_platform.hpp>
 #include <sw/kpu/program/driver/step_cursor.hpp>
-#include <sw/kpu/program/serialize/l0_format.hpp>
+#include <sw/kpu/program/serialize/tileops_format.hpp>
 #include <sw/kpu/program/record/tile_flow_record.hpp>
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
-#include <sw/kpu/program/csp/distributed_l0.hpp>
+#include <sw/kpu/program/csp/distributed_tileops.hpp>
 #include <sw/kpu/program/csp/distributed_transactional.hpp>
 #include <sw/kpu/program/tile_program_reference.hpp>
 #include <sw/kpu/cycle/system/machine_run.hpp>
@@ -46,6 +46,7 @@
 #include <deque>
 #include <fstream>
 #include <iomanip>
+#include <map>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -70,20 +71,25 @@ kpu-run runs a program; it does not write one. kpu-csp-gen writes CSP programs.
                             on a dmm_mesh --deploy, such as tests/program/deploy/kpu_dmm_1x1_s1.json
                             (kpu_s1's machine), with --run-dir and --bin-ps (below). A program the
                             mesh machine does not model yet (an fp32 gemm, #794) runs at L-B and
-                            L-T1, checked by its L0 trace's replay, and says why L-CA did not run.
+                            L-T1, checked by its tile-op trace's replay, and says why L-CA did not run.
                             A flat (csp 1.x) program is refused: the flat format retired (M5-3b).
                             The flat machine's own options retired with its path (M3d-2b-2); each
                             is refused with where its job went
   --deploy <file.json>      the machine, as a deployment spec (ADR 0002 §3.5): a dmm_mesh
                             deployment, one per run
-  --inputs <values.l0>      a CSP program's inputs, from an L0 file's values (default:
+  --inputs <values.tileops> a CSP program's inputs, from a tile-op trace's values (default:
                             synthesized from its operands)
-  --emit-l0 <file.l0>       write the program's L0 TRACE (L-B's, in the order it ran the actions),
+  --emit-tileops <file.tileops>
+                            write the program's TILE-OP TRACE (L-B's, in the order it ran the actions),
                             inputs inline, once every level that ran has agreed and the trace's
                             replay reproduced L-B: a test case, and how the golden corpus is
-                            made (kpu-sim is the one source of an L0)
-  --emit-l0-kernel <file.l0>  the trace, structure only (VALUES none)
-  --emit-l0-result <file.l0>  the agreed values: the corpus's expected-output half
+                            made (kpu-sim is the one source of a tile-op trace)
+  --emit-tileops-kernel <file.tileops>
+                            the trace, structure only (VALUES none)
+  --emit-tileops-result <file.tileops>
+                            the agreed values: the corpus's expected-output half
+                            (--emit-l0, --emit-l0-kernel and --emit-l0-result, their names before
+                            #837, are read as these until v0.12.0, with a warning)
   --run-dir <dir>           write the run's records into one directory, under fixed names (below)
 
   --program <file.dcsp>     the same, by its older name: a csp 2 program (processes on a DMM mesh's
@@ -92,7 +98,7 @@ kpu-run runs a program; it does not write one. kpu-csp-gen writes CSP programs.
                             Needs --deploy (a dmm_mesh deployment); takes --run-dir, which writes
                             the records the debug server's views read: run.json, which names the
                             ones this run wrote and, for a run that failed, why; summary.txt;
-                            trace.l0 (L-B's L0 trace, inputs inline) when its replay reproduced L-B;
+                            trace.tileops (L-B's tile-op trace, inputs inline) when its replay reproduced L-B;
                             tflow/ (L-T1's tile-flow record, .tflow 7) when L-T1 can
                             time the program; and when the mesh machine runs it, structure.json
                             (the block tree and floorplan), xue/ (the XUE series and state runs),
@@ -105,19 +111,19 @@ kpu-run runs a program; it does not write one. kpu-csp-gen writes CSP programs.
                             ends in .dcsp
   --bin-ps <ps>             a dcsp run's XUE bin, in picoseconds: xue/'s finest time step, and
                             its size, which grows as the run's length over it (default 1000, 1 ns)
-  --program <file.l0>       execute an L0 trace FROM A FILE (#265). An L0 program is the
+  --program <file.tileops>  execute a tile-op trace FROM A FILE (#265). A tile-op trace is the
                             oracle CSP runs answer to: it runs at L-B only. With it:
                             --fill-inputs (synthesize the inputs of a file that carries
-                            none), --deploy, --emit-l0 (the program before it runs),
-                            --emit-l0-result, --step, --step-limit
+                            none), --deploy, --emit-tileops (the program before it runs),
+                            --emit-tileops-result, --step, --step-limit
   -h, --help
 
 Values are checked against L-B, the oracle (the other levels refine the behavioral model),
 over EVERY operand rather than just the result: a level that scribbled on an input is a model
 bug too. Each tile is read as float32 and every element must lie within |a - o| <= 1e-6 +
 1e-4|o| of L-B's: a data path may reorder a reduction, so bit equality is not the bar
-(retire-l0-derivations §3.8). A tile out of bound exits 1. L-B also writes the program's L0
-trace, and that trace's replay must reproduce L-B bit for bit before it is written.
+(retire-l0-derivations §3.8). A tile out of bound exits 1. L-B also writes the program's
+tile-op trace, and that trace's replay must reproduce L-B bit for bit before it is written.
 )";
 }
 
@@ -131,7 +137,7 @@ void print_run(const RunOutcome& o) {
 
 // ---- a CSP program (docs/plans/kpu-run-csp-programs.md step 2) ------------------------------
 //
-// The program is the input. L0 is its oracle: the trace's ops, run by TileProgramReference on
+// The program is the input. Its tile-op trace is its oracle: the trace's ops, run by TileProgramReference on
 // the same inputs, when the program is small enough to trace.
 bool ends_with(const std::string& s, const std::string& suffix) {
     return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
@@ -271,13 +277,26 @@ bool distinct_artifacts(std::vector<std::pair<std::string, std::string>> outs, c
     return true;
 }
 
-// ---- an L0 program: the trace, run at L-B as the oracle ---------------------------------------
-int run_l0_program(const std::vector<std::string>& a, const std::string& program_path) {
-    // What an L0 program run accepts. An L0 program is a trace (ADR 0004 §4) and runs at L-B,
+// Is this a tile-op trace: a regular file (never a link, a FIFO or a device, which an open could follow or block on)
+// whose first word is the magic, KPUTILEOPS or the deprecated KPUL0 (#837)?
+bool is_trace_file(const std::filesystem::path& path) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path, ec))) return false;
+    std::ifstream in(path, std::ios::binary);
+    std::string head(std::char_traits<char>::length(serialize::kMagic) + 1, '\0');
+    in.read(head.data(), static_cast<std::streamsize>(head.size()));
+    head.resize(static_cast<std::size_t>(in.gcount()));
+    const auto opens_with = [&](const char* m) { return head.rfind(std::string(m) + " ", 0) == 0; };
+    return opens_with(serialize::kMagic) || opens_with(serialize::kLegacyMagic);
+}
+
+// ---- a tile-op trace, run at L-B as the oracle ---------------------------------------------------
+int run_tileops_program(const std::vector<std::string>& a, const std::string& program_path) {
+    // What a tile-op trace's run accepts. A trace is not a program (ADR 0004 §4), and it runs at L-B,
     // which models no machine, so the timing options are refused by name, with where their
     // job went, rather than ignored.
     static const std::set<std::string> kOptions = {"--program", "--fill-inputs", "--deploy", "--level",
-                                                   "--emit-l0", "--emit-l0-result", "--step", "--step-limit"};
+                                                   "--emit-tileops", "--emit-tileops-result", "--step", "--step-limit"};
     static const std::set<std::string> kDeviceFlags = {
         "--topology", "--compute-tiles", "--l3-tiles", "--dma-engines", "--block-movers", "--streamers",
         "--noc-links", "--dma-bytes-per-cycle", "--bm-bytes-per-cycle", "--str-bytes-per-cycle",
@@ -285,32 +304,32 @@ int run_l0_program(const std::vector<std::string>& a, const std::string& program
     for (const std::string& t : a) {
         if (t.rfind("--", 0) != 0 || kOptions.count(t)) continue;
         if (t == "--streams" || t == "--timeline" || t == "--tflow")
-            std::cerr << "kpu-run: " << t << " times an L0 program's L-T1 run, which retired: an L0 "
-                         "program is a trace and runs at L-B. Time its CSP program instead "
+            std::cerr << "kpu-run: " << t << " times a tile-op trace's L-T1 run, which retired: a tile-op trace "
+                         "runs at L-B. Time its CSP program instead "
                          "(--program file.csp; write one with kpu-csp-gen)\n";
         else if (kDeviceFlags.count(t))
             std::cerr << "kpu-run: " << t << " left kpu-run (kpu-run-csp-programs step 5): the machine "
-                         "is a deployment spec (--deploy), and an L0 program runs at L-B, which "
+                         "is a deployment spec (--deploy), and a tile-op trace runs at L-B, which "
                          "models none of it\n";
         else
-            std::cerr << "kpu-run: " << t << " does not apply to an L0 program\n";
+            std::cerr << "kpu-run: " << t << " does not apply to a tile-op trace\n";
         return 2;
     }
     std::string err;
 
     // Load it. A refusal must be a DIAGNOSTIC and an exit code -- never a variant crash
-    // and never a silent mis-parse -- which is why read_l0 throws FormatError with a cause
+    // and never a silent mis-parse -- which is why read_tileops throws FormatError with a cause
     // rather than returning a half-built program.
     std::optional<TileProgram> loaded;
     serialize::LoadInfo info;
     {
-        std::ifstream in(program_path, std::ios::binary);   // see --emit-l0 on binary mode
+        std::ifstream in(program_path, std::ios::binary);   // see --emit-tileops on binary mode
         if (!in) {
             std::cerr << "kpu-run: cannot read '" << program_path << "'\n";
             return 2;
         }
         try {
-            loaded.emplace(serialize::read_l0(in, &info));
+            loaded.emplace(serialize::read_tileops(in, &info));
         } catch (const std::exception& e) {
             std::cerr << "kpu-run: " << program_path << ": " << e.what() << "\n";
             return 2;
@@ -318,7 +337,7 @@ int run_l0_program(const std::vector<std::string>& a, const std::string& program
     }
     if (info.legacy_magic)
         std::cerr << "kpu-run: warning: " << program_path << " opens with the deprecated magic "
-                  << serialize::kLegacyMagic << "; it reads until v0.12.0. Rewrite it with --emit-l0 for "
+                  << serialize::kLegacyMagic << "; it reads until v0.12.0. Rewrite it with --emit-tileops for "
                   << serialize::kMagic << " (#837)\n";
 
     // Inputs. A program that carries no values would execute on zeros and report success,
@@ -339,20 +358,20 @@ int run_l0_program(const std::vector<std::string>& a, const std::string& program
     if (want_fill) fill_inputs(*loaded);
 
     // A file may carry a STREAMS record, a dataflow choice. Nothing here consumes it any more,
-    // but --emit-l0 and --emit-l0-result keep it, so the file a run writes still says what the
+    // but --emit-tileops and --emit-tileops-result keep it, so the file a run writes still says what the
     // file it read said.
     const std::string dataflow = info.has_streams ? info.dataflow : std::string();
     std::string emit_path, emit_result_path, deploy_path;
-    if (!arg_required(a, "--emit-l0", emit_path, err) ||
+    if (!arg_required(a, "--emit-tileops", emit_path, err) ||
         !arg_required(a, "--deploy", deploy_path, err) ||
-        !arg_required(a, "--emit-l0-result", emit_result_path, err)) {
+        !arg_required(a, "--emit-tileops-result", emit_result_path, err)) {
         std::cerr << "kpu-run: " << err << "\n";
         return 2;
     }
-    // A repeated --deploy is a sweep, which runs a CSP program: an L0 trace runs at L-B only, where
+    // A repeated --deploy is a sweep, which runs a CSP program: a tile-op trace runs at L-B only, where
     // every deployment computes the same values. Refused rather than reading the first.
     if (std::count(a.begin(), a.end(), std::string("--deploy")) > 1) {
-        std::cerr << "kpu-run: --deploy is repeated; an L0 trace runs at L-B on one deployment (a sweep over "
+        std::cerr << "kpu-run: --deploy is repeated; a tile-op trace runs at L-B on one deployment (a sweep over "
                      "deployments is #782)\n";
         return 2;
     }
@@ -363,7 +382,7 @@ int run_l0_program(const std::vector<std::string>& a, const std::string& program
         return 2;
     }
 
-    // The level: L-B, the only one an L0 program runs at. Naming another is an error with the
+    // The level: L-B, the only one a tile-op trace runs at. Naming another is an error with the
     // reason, not a silent substitution.
     const std::string level_arg = arg(a, "--level", "all");
     if (level_arg != "all") {
@@ -434,7 +453,7 @@ int run_l0_program(const std::vector<std::string>& a, const std::string& program
             std::cerr << "kpu-run: cannot write '" << path << "'\n";
             return 2;
         }
-        serialize::write_l0(out, prog, emit_options());
+        serialize::write_tileops(out, prog, emit_options());
         out.close();
         if (!out) {
             std::cerr << "kpu-run: failed while writing '" << path << "'\n";
@@ -444,7 +463,7 @@ int run_l0_program(const std::vector<std::string>& a, const std::string& program
         return 0;
     };
 
-    // --emit-l0 writes the program BEFORE it executes, so the file is an input rather than a
+    // --emit-tileops writes the program BEFORE it executes, so the file is an input rather than a
     // snapshot of a finished run.
     if (!emit_path.empty())
         if (const int rc = write_file(emit_path, *loaded, "test case, inputs inline")) return rc;
@@ -499,9 +518,9 @@ int run_l0_program(const std::vector<std::string>& a, const std::string& program
                   << " steps\n";
     }
 
-    // An L0 program is the oracle: its L-B values are the reference other levels answer to, so
+    // A tile-op trace is the oracle: its L-B values are the reference other levels answer to, so
     // there is nothing here to compare them against, and the result is written as it stands.
-    std::cout << "\nL-B ran the oracle; an L0 program has no other level to compare with\n";
+    std::cout << "\nL-B ran the oracle; a tile-op trace has no other level to compare with\n";
     if (!emit_result_path.empty())
         if (const int rc = write_file(emit_result_path, result, "results, from L-B")) return rc;
     return 0;
@@ -528,15 +547,15 @@ bool is_dcsp(const std::string& path) {
 }
 
 int run_dcsp_program(const std::vector<std::string>& a, const std::string& path) {
-    // The one program format, csp 2: its inputs (synthesized, or an L0 file's) and its L0 outputs, written only after
+    // The one program format, csp 2: its inputs (synthesized, or a tile-op trace file's) and its trace outputs, written only after
     // every level agreed. (A flat program came here translated onto a 1x1 mesh until the flat format retired: the
     // one-format migration's M5-3b.)
     static const std::set<std::string> kOptions = {"--program", "--deploy", "--run-dir", "--bin-ps", "--inputs",
-                                                   "--emit-l0", "--emit-l0-kernel", "--emit-l0-result"};
+                                                   "--emit-tileops", "--emit-tileops-kernel", "--emit-tileops-result"};
     for (const std::string& t : a) {
         if (t.rfind("--", 0) != 0 || kOptions.count(t)) continue;
         std::cerr << "kpu-run: " << t << " does not apply to a csp 2 program, which takes --deploy, --run-dir, --bin-ps, "
-                     "--inputs and --emit-l0*\n";
+                     "--inputs and --emit-tileops*\n";
         return 2;
     }
     std::string err, run_dir, inputs_path, emit_result, emit_trace, emit_kernel;
@@ -544,8 +563,8 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
     std::uint32_t bin_ps = 1000;   // the XUE series' bin (#715: a dcsp run had no option for it)
     if (!arg_all(a, "--deploy", deploys, err) || !arg_required(a, "--run-dir", run_dir, err) ||
         !parse_dim(a, "--bin-ps", 1000, bin_ps, err) || !arg_required(a, "--inputs", inputs_path, err) ||
-        !arg_required(a, "--emit-l0-result", emit_result, err) || !arg_required(a, "--emit-l0", emit_trace, err) ||
-        !arg_required(a, "--emit-l0-kernel", emit_kernel, err)) {
+        !arg_required(a, "--emit-tileops-result", emit_result, err) || !arg_required(a, "--emit-tileops", emit_trace, err) ||
+        !arg_required(a, "--emit-tileops-kernel", emit_kernel, err)) {
         std::cerr << "kpu-run: " << err << "\n";
         return 2;
     }
@@ -589,7 +608,7 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         std::cerr << "kpu-run: " << e.what() << "\n";
         return 2;
     }
-    // The inputs: csp 2's synthesized ones, or an L0 file's values (--inputs), each operand the program reads taken
+    // The inputs: csp 2's synthesized ones, or a trace's values (--inputs), each operand the program reads taken
     // from the file, shaped and typed as the program declares it. An operand the program only writes (an `out`, a
     // temp, LU's pivot) may be absent: it keeps its synthesized start.
     // Synthesized: an operand's number system the numeric registry does not know throws here (CodeRabbit on #796: it
@@ -610,7 +629,7 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
                 return 2;
             }
             serialize::LoadInfo vinfo;
-            const TileProgram values = serialize::read_l0(vin, &vinfo);
+            const TileProgram values = serialize::read_tileops(vin, &vinfo);
             if (vinfo.legacy_magic)
                 std::cerr << "kpu-run: warning: " << inputs_path << " opens with the deprecated magic "
                           << serialize::kLegacyMagic << "; it reads until v0.12.0 (#837)\n";
@@ -650,11 +669,11 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         return 2;
     }
     const platform::DeviceSpecification& device = spec->device(0);
-    // The L0 outputs, each its own file, and none of them a file the run directory holds or lies inside one of its
-    // bundles: checked before anything is written (local review of M3d-2a: --emit-l0 and --emit-l0-result naming one
+    // The trace outputs, each its own file, and none of them a file the run directory holds or lies inside one of its
+    // bundles: checked before anything is written (local review of M3d-2a: --emit-tileops and --emit-tileops-result naming one
     // file wrote the trace over the results, and exit 0).
     const std::vector<std::pair<std::string, std::string>> emits = {
-        {"--emit-l0", emit_trace}, {"--emit-l0-kernel", emit_kernel}, {"--emit-l0-result", emit_result}};
+        {"--emit-tileops", emit_trace}, {"--emit-tileops-kernel", emit_kernel}, {"--emit-tileops-result", emit_result}};
     if (run_dir.empty() && !distinct_artifacts(emits, "")) return 2;
     std::optional<RunManifest> manifest;
     if (!run_dir.empty()) {
@@ -674,16 +693,16 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         std::vector<std::pair<std::string, std::string>> outs = {
             {"the run directory's structure.json", run_dir + "/structure.json"},
             {"the run directory's counters.json", run_dir + "/counters.json"},
-            {"the run directory's trace.l0", run_dir + "/trace.l0"},
-            {"the run directory's trace.l0.tmp", run_dir + "/trace.l0.tmp"}};
+            {"the run directory's trace.tileops", run_dir + "/trace.tileops"},
+            {"the run directory's trace.tileops.tmp", run_dir + "/trace.tileops.tmp"}};
         outs.insert(outs.end(), emits.begin(), emits.end());
         for (const std::string& b : bundles) outs.push_back({"the run directory's " + b, run_dir + "/" + b});
         if (!distinct_artifacts(outs, run_dir)) return 2;
         // Nor may a file destination lie inside a bundle (#707): structure.json linked to
         // dflow/manifest.json would replace the bundle's manifest after the bundle is written.
         std::vector<std::pair<std::string, std::string>> files;   // what it is, where
-        for (const char* file : {"structure.json", "summary.txt", "run.json", "run.json.tmp", "counters.json", "trace.l0",
-                                 "trace.l0.tmp"})
+        for (const char* file : {"structure.json", "summary.txt", "run.json", "run.json.tmp", "counters.json", "trace.tileops",
+                                 "trace.tileops.tmp"})
             files.push_back({std::string("the run directory's ") + file, run_dir + "/" + file});
         for (const auto& [what, path] : emits)
             if (!path.empty()) files.push_back({what + " " + path, path});
@@ -725,37 +744,22 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
                 return 2;
             }
         }
-        // trace.l0 is the run's too: written when L-B made a trace that replays, else removed, so a stale trace from an
-        // earlier run is never left beside this one's records. Anything there that is not an L0 file is refused.
+        // trace.tileops is the run's too: written when L-B made a trace that replays, else removed, so a stale trace
+        // from an earlier run is never left beside this one's records. Anything there that is not a trace is refused.
         {
-            const std::filesystem::path l0_path = run_dir + "/trace.l0";
             std::error_code lec;
-            const std::filesystem::file_status st = std::filesystem::symlink_status(l0_path, lec);
-            if (std::filesystem::exists(st)) {
-                // The type first: opening a FIFO, a device or a link's target to read its magic could block or
-                // read what is not the run's (local review).
-                bool ours = std::filesystem::is_regular_file(st);
-                if (ours) {
-                    // Its first word, either magic (#837): an earlier run's trace may predate the rename.
-                    std::ifstream in(l0_path, std::ios::binary);
-                    std::string head(std::char_traits<char>::length(serialize::kMagic) + 1, '\0');
-                    in.read(head.data(), static_cast<std::streamsize>(head.size()));
-                    head.resize(static_cast<std::size_t>(in.gcount()));
-                    const auto opens_with = [&](const char* m) { return head.rfind(std::string(m) + " ", 0) == 0; };
-                    ours = opens_with(serialize::kMagic) || opens_with(serialize::kLegacyMagic);
-                }
-                if (!ours) {
-                    std::cerr << "kpu-run: the run directory's trace.l0 is not an L0 file; the run writes and removes only "
-                                 "its own records there. Move it, or use another --run-dir\n";
-                    return 2;
-                }
+            if (std::filesystem::exists(std::filesystem::symlink_status(run_dir + "/trace.tileops", lec)) &&
+                !is_trace_file(run_dir + "/trace.tileops")) {
+                std::cerr << "kpu-run: the run directory's trace.tileops is not a tile-op trace; the run writes and "
+                             "removes only its own records there. Move it, or use another --run-dir\n";
+                return 2;
             }
             // Its temporary: a stale one is a regular file the run removes; a link, a FIFO or a directory there is not
             // the run's, and writing through it would change what it points at (CodeRabbit on #833).
-            const std::filesystem::file_status tst = std::filesystem::symlink_status(run_dir + "/trace.l0.tmp", lec);
+            const std::filesystem::file_status tst = std::filesystem::symlink_status(run_dir + "/trace.tileops.tmp", lec);
             if (std::filesystem::exists(tst) && !std::filesystem::is_regular_file(tst)) {
-                std::cerr << "kpu-run: the run directory's trace.l0.tmp is not a regular file; the run writes and removes "
-                             "only its own records there. Move it, or use another --run-dir\n";
+                std::cerr << "kpu-run: the run directory's trace.tileops.tmp is not a regular file; the run writes and "
+                             "removes only its own records there. Move it, or use another --run-dir\n";
                 return 2;
             }
         }
@@ -796,13 +800,13 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
             return false;
         }
     };
-    std::string l0_artifact;   // trace.l0, once it is written (below): a run that fails after keeps it
+    std::string tileops_artifact;   // trace.tileops, once it is written (below): a run that fails after keeps it
     const auto fail = [&](const std::string& why, int code) {
         std::cerr << "kpu-run: " << why << "\n";
         std::cout << lt1_line;
         if (manifest) {
             std::string note;
-            if (!l0_artifact.empty()) manifest->j["artifacts"] = {{"l0", l0_artifact}};
+            if (!tileops_artifact.empty()) manifest->j["artifacts"] = {{"tileops", tileops_artifact}};
             if (write_tflow_record(note)) {
                 manifest->j["artifacts"]["tflow"] = "tflow";
                 std::cout << "  run directory: " << run_dir << " (its tile-flow record, tflow/: open it with tools/debug-server)\n";
@@ -814,29 +818,29 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         }
         return code;
     };
-    // L-B's L0 trace and its replay (distributed_l0.hpp, M3a): a value check beside L-CA's on every run, and the only
+    // L-B's tile-op trace and its replay (distributed_tileops.hpp, M3a): a value check beside L-CA's on every run, and the only
     // one beside L-B when L-CA does not run (fp32 gemm, #794; L-T1 computes no values yet, #795). A program with no
-    // L0 form (a gather's rows) has none, and says so.
-    const csp::L0Check l0 = csp::check_l0(p, inputs);
-    const std::optional<TileProgram>& trace = l0.trace;
-    const std::optional<TileProgram>& lb_result = l0.lb_result;
-    const std::string& replay_bad = l0.bad;
-    const std::string& trace_note = l0.no_trace;
-    // The run directory's trace.l0: L-B's L0 trace, values inline, once its replay reproduced L-B
+    // tile-op form (a gather's rows) has none, and says so.
+    const csp::TileOpsCheck tc = csp::check_tileops(p, inputs);
+    const std::optional<TileProgram>& trace = tc.trace;
+    const std::optional<TileProgram>& lb_result = tc.lb_result;
+    const std::string& replay_bad = tc.bad;
+    const std::string& trace_note = tc.no_trace;
+    // The run directory's trace.tileops: L-B's tile-op trace, values inline, once its replay reproduced L-B
     // (docs/02-simulation/l0-trace-format.md). Written now, before L-CA, since it is L-B's whatever the machine does,
-    // through a temporary, so a failed write never leaves a partial trace.l0; else an earlier run's is removed.
+    // through a temporary, so a failed write never leaves a partial trace.tileops; else an earlier run's is removed.
     if (manifest) {
-        const std::string l0_file = run_dir + "/trace.l0", l0_tmp = run_dir + "/trace.l0.tmp";
+        const std::string tileops_file = run_dir + "/trace.tileops", tileops_tmp = run_dir + "/trace.tileops.tmp";
         std::error_code ec;
         if (trace && replay_bad.empty()) {
             // A fresh file, created exclusively ("x": it fails if anything is there, a link included, and never follows
             // one), after removing a stale temporary of ours (a regular file, checked before the run).
-            std::filesystem::remove(l0_tmp, ec);
+            std::filesystem::remove(tileops_tmp, ec);
             if (!ec) {
                 serialize::WriteOptions opt;
                 opt.include_values = true;
                 const std::string text = serialize::to_string(*trace, opt);
-                std::FILE* f = std::fopen(l0_tmp.c_str(), "wbx");
+                std::FILE* f = std::fopen(tileops_tmp.c_str(), "wbx");
                 if (!f) {
                     ec = std::error_code(errno, std::generic_category());
                 } else {
@@ -845,16 +849,23 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
                     if (!wrote || !closed) ec = std::make_error_code(std::errc::io_error);
                 }
             }
-            if (!ec) std::filesystem::rename(l0_tmp, l0_file, ec);
+            if (!ec) std::filesystem::rename(tileops_tmp, tileops_file, ec);
             if (ec) {
                 std::error_code ignored;
-                std::filesystem::remove(l0_tmp, ignored);
-                return fail("cannot write " + l0_file + ": " + ec.message(), 2);
+                std::filesystem::remove(tileops_tmp, ignored);
+                return fail("cannot write " + tileops_file + ": " + ec.message(), 2);
             }
-            l0_artifact = "trace.l0";
+            tileops_artifact = "trace.tileops";
         } else {
-            std::filesystem::remove(l0_file, ec);
-            if (ec) return fail("cannot remove the earlier run's " + l0_file + ": " + ec.message(), 2);
+            std::filesystem::remove(tileops_file, ec);
+            if (ec) return fail("cannot remove the earlier run's " + tileops_file + ": " + ec.message(), 2);
+        }
+        // A run before #837 wrote its trace as trace.l0. One that is a trace is that run's, so it goes as the run's
+        // own would; anything else under that name is no longer a name the run writes, and is left alone.
+        const std::string old_trace = run_dir + "/trace.l0";
+        if (is_trace_file(old_trace)) {
+            std::filesystem::remove(old_trace, ec);
+            if (ec) return fail("cannot remove the earlier run's " + old_trace + ": " + ec.message(), 2);
         }
     }
     // L-CA, the mesh machine. A program it does not model yet is not run, and says why (decided 2026-12-05); any
@@ -891,11 +902,11 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         }
     }
     if (!replay_bad.empty())
-        summary << "  FAILED: L-B's L0 check: " << replay_bad << "\n";
+        summary << "  FAILED: L-B's trace check: " << replay_bad << "\n";
     else if (trace)
-        summary << "  L-B's L0 trace (" << trace->ops().size() << " ops) replays to L-B's values\n";
+        summary << "  L-B's tile-op trace (" << trace->ops().size() << " ops) replays to L-B's values\n";
     else
-        summary << "  L-B's L0 trace is not made: " << trace_note << "\n";
+        summary << "  L-B's tile-op trace is not made: " << trace_note << "\n";
     if (mr.records.recorded && !mr.records.lb_recorded)
         summary << "  L-B's record (lb.dflow) is not written: " << mr.records.lb_error << "\n";
     // The operational laws on the machine's counters (M3c), as the memory, compute and system runs check theirs.
@@ -918,11 +929,11 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
     const bool lca_good = !lca_not_run.empty() || (r.ok && laws.empty());
     const bool good = lca_good && replay_bad.empty();
     const int code = good ? 0 : 1;
-    // The L0 outputs (--emit-l0, --emit-l0-kernel, --emit-l0-result), written only after every level
+    // The trace outputs (--emit-tileops, --emit-tileops-kernel, --emit-tileops-result), written only after every level
     // that ran agreed: L-B's trace, once its replay reproduced L-B, and L-B's values.
     if (!emit_result.empty() || !emit_trace.empty() || !emit_kernel.empty()) {
         if (!good) {
-            std::cout << "  the L0 outputs are not written: they are written only when every level that ran agrees\n";
+            std::cout << "  the trace outputs are not written: they are written only when every level that ran agrees\n";
         } else {
             try {
                 const auto write = [&](const std::string& file, const TileProgram& t, bool values, const std::string& what) {
@@ -935,23 +946,23 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
                     if (!out) throw std::runtime_error("cannot write '" + file + "'");
                     std::cout << "wrote  " << file << "  (" << what << ")\n";
                 };
-                if (!emit_result.empty() && !lb_result) throw std::runtime_error("--emit-l0-result: L-B did not run: " + trace_note);
+                if (!emit_result.empty() && !lb_result) throw std::runtime_error("--emit-tileops-result: L-B did not run: " + trace_note);
                 if ((!emit_trace.empty() || !emit_kernel.empty()) && !trace)
-                    throw std::runtime_error("--emit-l0: the program has no L0 trace (" + trace_note + ")");
+                    throw std::runtime_error("--emit-tileops: the program has no tile-op trace (" + trace_note + ")");
                 if (lb_result) write(emit_result, *lb_result, true, "every operand, as the program leaves them");
                 if (trace) {
-                    write(emit_trace, *trace, true, "the program's L0 trace, " + std::to_string(trace->ops().size()) + " ops, inputs inline");
-                    write(emit_kernel, *trace, false, "the program's L0 trace, " + std::to_string(trace->ops().size()) + " ops, structure only");
+                    write(emit_trace, *trace, true, "the program's tile-op trace, " + std::to_string(trace->ops().size()) + " ops, inputs inline");
+                    write(emit_kernel, *trace, false, "the program's tile-op trace, " + std::to_string(trace->ops().size()) + " ops, structure only");
                 }
             } catch (const std::exception& e) {
-                return fail(std::string("the L0 outputs: ") + e.what(), 2);
+                return fail(std::string("the trace outputs: ") + e.what(), 2);
             }
         }
     }
     if (manifest) {
         try {
             nlohmann::json arts = {{"summary", "summary.txt"}};
-            if (!l0_artifact.empty()) arts["l0"] = l0_artifact;   // written before L-CA ran (above)
+            if (!tileops_artifact.empty()) arts["tileops"] = tileops_artifact;   // written before L-CA ran (above)
             if (mr.records.recorded)
                 for (const auto& [k, v] : sw::kpu::cycle::write_machine_records(mr.records, run_dir)) arts[k] = v;
             // The L-T1 record is the tile-flow view's, beside the machine's: a failure to write it is noted, and the
@@ -985,8 +996,24 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
 
 } // namespace
 
+// The flags that wrote an L0 trace, before it was the tile-op trace (#837): read as their new names until v0.12.0,
+// with a warning. A value never starts with '-' (arg_required), so a token here is always a flag.
+std::vector<std::string> renamed_flags(std::vector<std::string> a) {
+    static const std::map<std::string, std::string> kRenamed = {{"--emit-l0", "--emit-tileops"},
+                                                                {"--emit-l0-kernel", "--emit-tileops-kernel"},
+                                                                {"--emit-l0-result", "--emit-tileops-result"}};
+    for (std::string& s : a) {
+        const auto it = kRenamed.find(s);
+        if (it == kRenamed.end()) continue;
+        std::cerr << "kpu-run: warning: " << it->first << " is deprecated, and goes in v0.12.0: use " << it->second
+                  << " (#837)\n";
+        s = it->second;
+    }
+    return a;
+}
+
 int main(int argc, char** argv) {
-    const std::vector<std::string> a(argv + 1, argv + argc);
+    const std::vector<std::string> a = renamed_flags(std::vector<std::string>(argv + 1, argv + argc));
     if (has_flag(a, "--help") || has_flag(a, "-h")) { usage(); return 0; }
 
     // kpu-run is the simulator: it runs a program, and does not write one
@@ -1007,7 +1034,7 @@ int main(int argc, char** argv) {
     }
     if (program_path.empty()) {
         std::cerr << "kpu-run: --program is required: a CSP program (file.csp; write one with "
-                     "kpu-csp-gen), or an L0 trace (file.l0), which runs at L-B as the oracle\n";
+                     "kpu-csp-gen), or a tile-op trace (file.tileops), which runs at L-B as the oracle\n";
         return 2;
     }
     if (is_dcsp(program_path) || ends_with(program_path, ".csp")) {
@@ -1074,5 +1101,5 @@ int main(int argc, char** argv) {
         }
         return run_dcsp_program(a, program_path);
     }
-    return run_l0_program(a, program_path);
+    return run_tileops_program(a, program_path);
 }

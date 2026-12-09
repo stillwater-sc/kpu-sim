@@ -50,7 +50,7 @@ flowchart TD
     vp --> lb["L-B: DistributedBehavioral<br/>csp/distributed_behavioral.hpp"]
     lb -->|"the order it ran the actions"| lt1["L-T1: DistributedTransactional<br/>csp/distributed_transactional.hpp"]
     vp --> lca["L-CA: the mesh machine<br/>cycle/system/run_distributed.hpp, cycle/mesh/"]
-    lb --> trace["L0 trace, replayed<br/>csp/distributed_l0.hpp<br/>tile_program_reference.hpp"]
+    lb --> trace["L0 trace, replayed<br/>csp/distributed_tileops.hpp<br/>tile_program_reference.hpp"]
     lb --> cmp{"values vs L-B, per tile<br/>tile_check.hpp"}
     lca --> cmp
     cmp --> out["kpu-run's report<br/>tools/kpu-run/kpu_run.cpp"]
@@ -114,9 +114,9 @@ reads the program and the deployment, and calls the levels. It runs programs and
 - A Call computes with the L0 kernels (`tile_kernels.hpp`: gemm on the registered MAC, bias, activation, merge,
   block conversion, requantization, the LU kernels). Number systems come from the registry (`numeric.hpp`, on
   Universal): fp32, int8, int32, and the MX block formats.
-- **The L0 trace** (`csp/distributed_l0.hpp`). L-B's run, as L0 ops: every load, feed, call, drain and store, with
+- **The L0 trace** (`csp/distributed_tileops.hpp`). L-B's run, as L0 ops: every load, feed, call, drain and store, with
   the slots L-B filled. `check_l0` replays it with `TileProgramReference` (`tile_program_reference.hpp`), and the
-  replay must reproduce L-B before the trace may be written (`kpu-run --emit-l0`). `serialize/l0_format.hpp` writes
+  replay must reproduce L-B before the trace may be written (`kpu-run --emit-tileops`). `serialize/tileops_format.hpp` writes
   and reads it, with an opset version (`OPSET tile 1.x`) that says which ops it uses. A program with no L0 form (a
   copy read after its tile was recomputed, say) has no trace, and says why. **L-B is the one place a CSP program
   becomes an L0 program.**
@@ -147,8 +147,8 @@ reads the program and the deployment, and calls the levels. It runs programs and
   L-B's, because a data path may order a reduction differently.
 - Bit equality is the bar only where the same computation is repeated: the trace's replay, a
   round trip, step against run, and L-B across deployments in a sweep.
-- `kpu-run` exits 1 when a level disagrees. Only the L0 files (`--emit-l0`, `--emit-l0-kernel`,
-  `--emit-l0-result`) wait for the levels to agree. A file that looks like an expected output must
+- `kpu-run` exits 1 when a level disagrees. Only the L0 files (`--emit-tileops`, `--emit-tileops-kernel`,
+  `--emit-tileops-result`) wait for the levels to agree. A file that looks like an expected output must
   never come from a run that disagreed. The records (`--run-dir`) are written as the run goes, so a
   run that disagreed can leave them; its exit status says which it was.
 
@@ -183,7 +183,7 @@ name. In `run_dcsp_program`:
    (`TileProgramReference`) must reproduce L-B. A program with no L0 form has no trace, and says so.
 5. L-CA, the mesh machine (`run_machine`): every tile it leaves in L3, L2 and DRAM against L-B's, the operational laws on
    its counters, and its records. A program it does not model yet (an fp32 gemm, #794) is not run, and says why.
-6. With `--emit-l0*`, write L-B's trace and values, once every level that ran agreed.
+6. With `--emit-tileops*`, write L-B's trace and values, once every level that ran agreed.
 7. With `--run-dir`, write the records (§3.8).
 
 ## 5. Outside this pipeline

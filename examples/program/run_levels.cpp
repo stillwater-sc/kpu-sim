@@ -6,7 +6,7 @@
 // what moves into which L3 and L2 slot, the order tiles meet the fabric, and what each call computes. Every level
 // executes that one program. They differ in how finely they decompose a transaction, never in what they compute:
 //
-//   L-B   the behavioral model: whole moves, atomic. It computes the values, and it is the ORACLE: its L0 trace is
+//   L-B   the behavioral model: whole moves, atomic. It computes the values, and it is the ORACLE: its tile-op trace is
 //         replayed (TileProgramReference) and must reproduce it.
 //   L-T1  one tile move per transaction, at the tile-move costs. It computes no values yet (#795).
 //   L-T2  per-resource read/write. Not implemented yet (#283): reported as skipped.
@@ -79,8 +79,8 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    // 3. The oracle: L-B's run, its L0 trace, and the trace's replay, which must reproduce L-B.
-    const csp::L0Check reference = vp->mesh_reference(handle);
+    // 3. The oracle: L-B's run, its tile-op trace, and the trace's replay, which must reproduce L-B.
+    const csp::TileOpsCheck reference = vp->mesh_reference(handle);
     if (!reference.bad.empty()) {
         std::cerr << "L-B's oracle does not check: " << reference.bad << "\n";
         return 1;
@@ -88,7 +88,7 @@ int main(int argc, char** argv) {
     std::cout << "program  " << program_path << "\n"
               << "deploy   " << deploy_path << "\n"
               << "csp 2    " << vp->mesh_program(handle).actions.size() << " actions\n"
-              << "L0       " << (reference.trace ? std::to_string(reference.trace->ops().size()) + " ops, replayed to L-B"
+              << "tile-op trace       " << (reference.trace ? std::to_string(reference.trace->ops().size()) + " ops, replayed to L-B"
                                                  : "no trace (" + reference.no_trace + ")")
               << "\n\n";
 

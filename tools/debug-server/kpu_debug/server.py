@@ -55,7 +55,8 @@ WRITE_TIMEOUT = 30.0  # seconds one write to an event stream may block before th
 TYPES = {".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
          ".json": "application/json", ".html": "text/html; charset=utf-8", ".bin": "application/octet-stream",
          ".css": "text/css; charset=utf-8", ".txt": "text/plain; charset=utf-8", ".svg": "image/svg+xml",
-         ".png": "image/png", ".csv": "text/csv; charset=utf-8", ".l0": "text/plain; charset=utf-8",
+         ".png": "image/png", ".csv": "text/csv; charset=utf-8", ".tileops": "text/plain; charset=utf-8",
+         ".l0": "text/plain; charset=utf-8",
          ".csp": "text/plain; charset=utf-8", ".md": "text/plain; charset=utf-8"}
 
 

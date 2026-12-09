@@ -22,7 +22,7 @@
 //     tested; turning it into a virtual interface before the L-T2 implementation exists
 //     would be designing an interface from one example. #283 is when a second real
 //     implementation appears and the shape becomes knowable.
-//   * `CspProgram` (§3.2, #281). The program that exists is the L0 TileProgram. The
+//   * `CspProgram` (§3.2, #281). The program that exists is the tile-op TileProgram. The
 //     HANDLE is what makes that temporary: when #281 lands, the type behind the handle
 //     changes without touching a caller. Sketching the future type today would produce
 //     a name with nothing behind it.
@@ -39,7 +39,7 @@
 #include <sw/kpu/cycle/system/machine_run.hpp>
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
 #include <sw/kpu/program/csp/distributed_check.hpp>
-#include <sw/kpu/program/csp/distributed_l0.hpp>
+#include <sw/kpu/program/csp/distributed_tileops.hpp>
 #include <sw/kpu/program/csp/distributed_transactional.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/driver/execution_level.hpp>
@@ -49,7 +49,7 @@
 #include <sw/kpu/program/platform/deployment_json.hpp>
 #include <sw/kpu/program/platform/deployment_spec.hpp>
 #include <sw/kpu/program/platform/state_snapshot.hpp>
-#include <sw/kpu/program/serialize/l0_format.hpp>
+#include <sw/kpu/program/serialize/tileops_format.hpp>
 
 #include <atomic>
 #include <cstdint>
@@ -102,9 +102,9 @@ private:
 // ----------------------------------------------------------------------------
 // The four inputs, named
 // ----------------------------------------------------------------------------
-// ADR 0002 §3.5 names FOUR inputs; an L0 run takes FIVE, and the identity has to say so or it
+// ADR 0002 §3.5 names FOUR inputs; a tile-op trace run takes FIVE, and the identity has to say so or it
 // is not an identity. `placement` changes which compute tile an op lands on, so two runs
-// differing only in it must not compare equal. (The L0 L-T1 executor also took an L1 stream
+// differing only in it must not compare equal. (The trace's L-T1 executor also took an L1 stream
 // annotation and a residency decision; both left with it in kpu-run-csp-programs step 4e. A
 // CSP program states its own residency, in `inherit` and `retain`, and its digest covers
 // them.)
@@ -113,7 +113,7 @@ struct RunIdentity {
     std::string snapshot_digest;     // the coverage tag + the state it covers
     std::string deployment_digest;   // the canonical spec bytes
     std::string placement;           // the whole assignment, not its label
-    std::string schedule;             // a CSP run's schedule options (L-CA's window); empty for L0
+    std::string schedule;             // a CSP run's schedule options (L-CA's window); empty for a tile-op trace
     ExecutionLevel level{};
 
     bool operator==(const RunIdentity& o) const {
@@ -134,7 +134,7 @@ struct RunIdentity {
 };
 
 // A csp 2 program on the platform (the one-format migration's M4-2): a program bound to a mesh. Its handle is its own
-// type, so an L0 program's handle cannot run it.
+// type, so a tile-op trace's handle cannot run it.
 class MeshProgramHandle {
 public:
     MeshProgramHandle() = default;
@@ -230,10 +230,10 @@ public:
     const TileProgram& mesh_inputs(MeshProgramHandle h) const { return mesh_.at(checked(h)).inputs; }
     const std::string& mesh_text(MeshProgramHandle h) const { return mesh_.at(checked(h)).text; }
 
-    // L-B's run, its L0 trace and the trace's replay (csp::check_l0): the oracle and its check.
-    csp::L0Check mesh_reference(MeshProgramHandle h) const {
+    // L-B's run, its tile-op trace and the trace's replay (csp::check_tileops): the oracle and its check.
+    csp::TileOpsCheck mesh_reference(MeshProgramHandle h) const {
         const MeshEntry& e = mesh_.at(checked(h));
-        return csp::check_l0(e.program, e.inputs);
+        return csp::check_tileops(e.program, e.inputs);
     }
 
     MeshPlatformRun run_mesh(MeshProgramHandle h, ExecutionLevel level) const {
@@ -356,7 +356,7 @@ public:
     // Reading platform.program(h[0]) after the loop reads the INPUT that the last run's
     // restore put back, not the answer it computed. test_virtual_platform got this wrong
     // first and the assertion caught it, which is the cheapest place to learn it.
-    // An L0 program runs at L-B only (kpu-run-csp-programs step 4e): it is the trace, and the
+    // A tile-op trace runs at L-B only (kpu-run-csp-programs step 4e): it is the trace, and the
     // oracle the timed levels' CSP runs answer to. Any other level is refused by run_at() with
     // the reason.
     PlatformRunResult run(ProgramHandle h, ExecutionLevel level,
@@ -384,7 +384,7 @@ public:
 
     // ---- step ---------------------------------------------------------------
     // ONE TRANSACTION PER CALL, at the granularity the level defines (§3.2: "the unit of
-    // stepping IS the level"). An L0 program steps at L-B, where each step applies the next op
+    // stepping IS the level"). A tile-op trace steps at L-B, where each step applies the next op
     // for real, so the platform's state advances as you step and a caller can read values
     // forming.
     class Cursor {
@@ -424,7 +424,7 @@ public:
     // THE PROGRAM'S STRUCTURE, NOT ITS VALUES. Values are the `initial_state` input and
     // already have their own digest; folding them in here would make two of the four
     // inputs cover the same bytes, and "identical inputs" would stop meaning four
-    // independent things. write_l0's default WriteOptions omit values, and those bytes
+    // independent things. write_tileops's default WriteOptions omit values, and those bytes
     // are byte-stable and tested (#265 increment 3), which is why that check was worth
     // its strictness.
     static std::string program_digest(const TileProgram& prog) {

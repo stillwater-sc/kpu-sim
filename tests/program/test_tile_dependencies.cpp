@@ -1,6 +1,6 @@
 // ============================================================================
 // tests/program/test_tile_dependencies.cpp
-// The L0 dependency model: tile hazards, pivot-slot hazards, diagnosis.
+// The tile-op dependency model: tile hazards, pivot-slot hazards, diagnosis.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.

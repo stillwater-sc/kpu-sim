@@ -1,8 +1,8 @@
 // ============================================================================
 // include/sw/kpu/program/characterize/device_model.hpp
-// A first-order device + cost model for characterizing L0 TilePrograms.
+// A first-order device + cost model for characterizing tile-op TilePrograms.
 //
-// L0 is timing-free; until the L1 stream layer and the driver-JIT placement pass
+// The tile-op layer is timing-free; until the stream-signature layer and the driver-JIT placement pass
 // exist (see docs/plans/kpu-program-model.md §4a), performance and energy are
 // *modeled* from structural tile work using explicit, parameterized coefficients.
 // The point is RELATIVE comparison across (algorithm, size, shape, HW config) — the

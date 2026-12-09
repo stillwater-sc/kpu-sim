@@ -1,6 +1,6 @@
 // ============================================================================
 // include/sw/kpu/program/characterize/tile_dag.hpp
-// Recover the tile-dependency DAG from an L0 TileProgram and analyze concurrency.
+// Recover the tile-dependency DAG from a tile-op TileProgram and analyze concurrency.
 //
 // Because every TileOp declares its full tile I/O (§3a of kpu-program-model.md),
 // the dependency DAG is recoverable from tile RAW/WAR/WAW hazards (plus the pivot-

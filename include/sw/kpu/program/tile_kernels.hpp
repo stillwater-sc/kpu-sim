@@ -1,16 +1,16 @@
 // ============================================================================
 // include/sw/kpu/program/tile_kernels.hpp
-// The L0 tile kernels — the tile-level compute of each TileOpKind, and the
+// The tile-op kernels — the tile-level compute of each TileOpKind, and the
 // transient state they carry between ops (pivot slots + row permutation).
 //
-// These are the SINGLE implementation of L0 arithmetic. Every driver executes a
+// These are the SINGLE implementation of tile-op arithmetic. Every driver executes a
 // TileProgram by calling apply() per op: TileProgramReference
 // (tile_program_reference.hpp) walks ops in program order with no timing — the
 // BEHAVIORAL tier and the value oracle — and the L-B stepper applies the same ops
 // one at a time. Dependency-respecting orders cannot differ, since each op
 // declares its full tile I/O (§3a of docs/plans/kpu-program-model.md) and WAW
 // ordering on an output tile preserves accumulation order. See ADR 0001 D3.1.
-// (The L0 L-T1 executor, which fired ops in dataflow order under credits, also
+// (The trace's L-T1 executor, which fired ops in dataflow order under credits, also
 // called these kernels; it retired in kpu-run-csp-programs step 4e.)
 //
 // SPDX-License-Identifier: MIT
@@ -325,10 +325,10 @@ inline void kernel_trsm_upper_right(TileProgram& prog, const TileOp& op) {
 
 // ----------------------------------------------------------------------------
 // The linear operator's epilogue (docs/plans/csp-language.md step 2). The element functions
-// and the tile forms are shared by the L0 ops below and by the tile contexts an interpreter
+// and the tile forms are shared by the tile ops below and by the tile contexts an interpreter
 // applies on a move, so a fused epilogue and an unfused one compute the same bits.
 //
-// The transcendental forms evaluate in double and round once to float: the L0 reference and
+// The transcendental forms evaluate in double and round once to float: the tile-op reference and
 // every level agree bit for bit on one host. Across hosts a libm may differ in the last bit,
 // which is why ADR 0001 D5 gives gelu, silu and atan a tolerance and relu none.
 // ----------------------------------------------------------------------------
@@ -620,7 +620,7 @@ inline void kernel_activation(TileProgram& prog, const TileOp& op) {
 }
 
 // ============================================================================
-// apply — execute ONE tile op's compute. The whole of L0 arithmetic dispatch.
+// apply — execute ONE tile op's compute. The whole of tile-op arithmetic dispatch.
 //
 // Feed and Drain are structural: they name a tile crossing a fabric port, and
 // carry no arithmetic (L1 attaches the streams; the transactional tier attaches

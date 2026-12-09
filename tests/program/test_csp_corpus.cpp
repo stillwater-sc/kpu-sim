@@ -3,9 +3,9 @@
 // The CSP corpus (docs/plans/kpu-run-csp-programs.md step 4a): the corpus programs' csp 2 forms (tests/program/csp2,
 // translated once from the flat originals: the one-format migration's M5-3a), run through the virtual platform on
 // kpu_s1's machine (kpu_dmm_1x1_s1.json), on the inputs the corpus records, against their checked-in answers:
-//   - CROSS-MACHINE: L-B's operands are within tolerance of the recorded .result.l0 (Release builds use
+//   - CROSS-MACHINE: L-B's operands are within tolerance of the recorded .result.tileops (Release builds use
 //     -march=native, so the last bits follow the host CPU);
-//   - THE ORACLE'S CHECK: L-B's L0 trace replays to L-B's values;
+//   - THE ORACLE'S CHECK: L-B's tile-op trace replays to L-B's values;
 //   - L-T1 times it; the mesh machine runs it, and every tile it leaves is L-B's, or it says why it did not run
 //     (fp32 gemm, #794; LU's laswp), and the test asserts the reason.
 //
@@ -19,7 +19,7 @@
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/platform/virtual_platform.hpp>
-#include <sw/kpu/program/serialize/l0_format.hpp>
+#include <sw/kpu/program/serialize/tileops_format.hpp>
 #include <sw/kpu/program/tile_check.hpp>
 
 #include <cmath>
@@ -52,8 +52,8 @@ csp::DistributedProgram program(const std::string& file) { return lang::parse_di
 
 struct Case {
     const char* program;                        // .csp, in tests/program/csp2
-    const char* inputs;                         // .l0 carrying the input values
-    const char* expected;                       // .result.l0
+    const char* inputs;                         // .tileops carrying the input values
+    const char* expected;                       // .result.tileops
     const char* lca_not_run;                    // nullptr: the mesh machine runs it; else why it does not
 };
 

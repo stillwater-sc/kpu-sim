@@ -4,7 +4,7 @@
 // edge, and every other description of a device a VIEW of it.
 //
 // Paths are relative to the project root; WORKING_DIRECTORY is CMAKE_SOURCE_DIR,
-// following tests/program/test_l0_corpus.cpp.
+// following tests/program/test_tileops_corpus.cpp.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -94,7 +94,7 @@ TEST_CASE("canonical JSON round-trips byte for byte", "[program][platform][deplo
 
 TEST_CASE("a checked-in canonical spec round-trips, so a format change cannot be quiet",
           "[program][platform][deploy]") {
-    // Deliberately strict, exactly like the L0 corpus: it will fail on any change to the
+    // Deliberately strict, exactly like the tile-op trace corpus: it will fail on any change to the
     // canonical form, which is the point. The file is the evidence that an existing spec
     // still loads and still means the same machine.
     const std::string text = read_file(std::string(kDeploy) + "canonical_single.json");

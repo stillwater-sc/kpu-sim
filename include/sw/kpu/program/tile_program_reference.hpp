@@ -1,13 +1,13 @@
 // ============================================================================
 // include/sw/kpu/program/tile_program_reference.hpp
-// L0 functional reference — executes a TileProgram to the correct numeric
+// The tile-op layer's functional reference — executes a TileProgram to the correct numeric
 // result, with NO streams and NO timing.
 //
-// This is the whole point of the L0 layer (D6): processing the tile sequence
-// with the operator's tile-level compute yields the correct answer, so L0 alone
+// This is the whole point of the tile-op layer (D6): processing the tile sequence
+// with the operator's tile-level compute yields the correct answer, so the tile-op layer alone
 // is a device-independent functional oracle. The arithmetic mirrors the CSP
 // executor's ground-truth semantics (row-major, out += a[i,k]*b[k,j]) so that
-// the L1/timing lowering stays value-consistent with L0.
+// the L1/timing lowering stays value-consistent with the tile-op layer.
 //
 // The arithmetic itself lives in tile_kernels.hpp, shared with the transactional
 // tier: this class is now just the IN-ORDER driver over those kernels plus the
@@ -19,7 +19,7 @@
 // addressed L3 of tags, and a write into a live slot, a read of a slot holding another tile, or a
 // release of a free one throws PlacementError, as L-B refuses them. A trace without L3 ops (opset
 // 1.1 and older) replays as before. A tile is resident once per L3 module and staged once per compute
-// tile's L2: a mesh program's trace (csp/distributed_l0.hpp) holds copies of one tile on several nodes,
+// tile's L2: a mesh program's trace (csp/distributed_tileops.hpp) holds copies of one tile on several nodes,
 // and the flat machine has one of each, so its traces replay exactly as before.
 //
 // SPDX-License-Identifier: MIT
@@ -125,15 +125,15 @@ public:
                 case TileOpKind::L2Stage:
                 case TileOpKind::L2Release:      break;   // replayed by stage()
             }
-            apply(program, op, state_);   // the shared L0 kernels
+            apply(program, op, state_);   // the shared tile-op kernels
         }
         // A trace that records placement ends with L3 holding only what it retained.
         for (const auto& [at, slot] : l3_)
             if (!retained_.count(at))
-                throw PlacementError("l0: the trace ends with " + slot.tile + " still resident at " + slot.addr +
+                throw PlacementError("tileops: the trace ends with " + slot.tile + " still resident at " + slot.addr +
                                      " (neither released nor retained)");
         for (const auto& [at, slot] : l2_)
-            throw PlacementError("l0: the trace ends with " + slot.tile + " still staged at " + slot.addr);
+            throw PlacementError("tileops: the trace ends with " + slot.tile + " still staged at " + slot.addr);
         sum.row_swaps = state_.swaps_performed;
         sum.permutation = state_.perm;
         return sum;
@@ -165,7 +165,7 @@ private:
     // A merge's L2 slot, checked as L-B executes it: the first merge (overwrite) opens the slot
     // for Y's partial, and each later one (accumulate) must find Y there. Its L2Release frees it.
     void merge_slot(const TileOp& op, std::size_t index) {
-        const std::string where = "l0 op " + std::to_string(index) + " " + to_string(op.kind);
+        const std::string where = "trace op " + std::to_string(index) + " " + to_string(op.kind);
         if (op.outputs.size() != 1) throw PlacementError(where + ": a merge names one result tile");
         const std::string t = op.outputs[0].to_string();
         const std::string addr = op.l2.to_string();
@@ -188,7 +188,7 @@ private:
     }
 
     void stage(const TileOp& op, std::size_t index) {
-        const std::string where = "l0 op " + std::to_string(index) + " " + to_string(op.kind);
+        const std::string where = "trace op " + std::to_string(index) + " " + to_string(op.kind);
         if (op.outputs.size() != 1) throw PlacementError(where + ": an L2 transaction names one tile");
         const std::string t = op.outputs[0].to_string();
         const std::string addr = op.l2.to_string();
@@ -211,7 +211,7 @@ private:
 
     // One L3 transaction, checked as L-B executes it (csp/distributed_behavioral.hpp).
     void place(const TileOp& op, std::size_t index) {
-        const std::string where = "l0 op " + std::to_string(index) + " " + to_string(op.kind);
+        const std::string where = "trace op " + std::to_string(index) + " " + to_string(op.kind);
         if (op.outputs.size() != 1) throw PlacementError(where + ": an L3 transaction names one tile");
         const std::string t = op.outputs[0].to_string();
         const std::string addr = op.l3.to_string();

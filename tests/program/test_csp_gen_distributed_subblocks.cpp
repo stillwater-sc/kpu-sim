@@ -4,7 +4,7 @@
 // sub-blocks that fit its L2, a row or a column of sub-blocks after another, with A's panel optionally staged in
 // L2 for its row. The flat generator's orders and staging, which only the translator carried into csp 2.
 //
-// Every program passes the checker (D0-D4) and round-trips as text, and its L0 trace replays to L-B's values. C is
+// Every program passes the checker (D0-D4) and round-trips as text, and its tile-op trace replays to L-B's values. C is
 // checked against A . B by plain loops over the whole matrices, which share no data movement with the program.
 // The feeds are counted: a staged A tile is fed once, an unstaged one once per sub-block column, a B tile once
 // per sub-block row.
@@ -20,7 +20,7 @@
 
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
 #include <sw/kpu/program/csp/distributed_check.hpp>
-#include <sw/kpu/program/csp/distributed_l0.hpp>
+#include <sw/kpu/program/csp/distributed_tileops.hpp>
 #include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/numeric.hpp>
@@ -55,7 +55,7 @@ double value(const TensorOperand& t, Dim r, Dim c) {
     return t.fp32() ? static_cast<double>(t.at(r, c)) : numeric::decode(t.type, t.word(r, c));
 }
 
-// D0-D4, the text's round trip, the L0 trace's replay, and C = A . B (+ a tile init D) by plain loops.
+// D0-D4, the text's round trip, the tile-op trace's replay, and C = A . B (+ a tile init D) by plain loops.
 DistributedProgram passes(const gen::DistributedGemm& g, const platform::DeviceSpecification& d) {
     const DistributedProgram p = gen::generate_distributed_gemm(g, d);
     const std::string text = lang::print_distributed(p);
@@ -67,12 +67,12 @@ DistributedProgram passes(const gen::DistributedGemm& g, const platform::DeviceS
     CHECK(v.empty());
     CHECK(lang::print_distributed(lang::parse_distributed(text)) == text);
     const TileProgram in = distributed_inputs(p);
-    const L0Check l0 = check_l0(p, in);
-    INFO(l0.bad << l0.no_trace);
-    CHECK(l0.bad.empty());
-    CHECK(l0.trace.has_value());
-    REQUIRE(l0.lb_result);
-    TileProgram want = *l0.lb_result;
+    const TileOpsCheck tc = check_tileops(p, in);
+    INFO(tc.bad << tc.no_trace);
+    CHECK(tc.bad.empty());
+    CHECK(tc.trace.has_value());
+    REQUIRE(tc.lb_result);
+    TileProgram want = *tc.lb_result;
     TensorOperand& C = want.operand("C");
     for (Dim i = 0; i < g.m; ++i)
         for (Dim j = 0; j < g.n; ++j) {
@@ -81,7 +81,7 @@ DistributedProgram passes(const gen::DistributedGemm& g, const platform::DeviceS
             if (C.fp32()) C.at(i, j) = static_cast<float>(y);
             else C.set_word(i, j, numeric::encode(C.type, y));
         }
-    const OperandsCheck c = check_operands(*l0.lb_result, want);
+    const OperandsCheck c = check_operands(*tc.lb_result, want);
     INFO(c.summary());
     CHECK(c.pass);
     return p;
@@ -139,9 +139,9 @@ TEST_CASE("M5-2b: a block too big for the L2 is fitted with the largest sub-bloc
     r.act = "relu";
     const DistributedProgram e = gen::generate_distributed_gemm(r, d);
     const TileProgram in = distributed_inputs(e);
-    const L0Check l0 = check_l0(e, in);
-    CHECK(l0.bad.empty());
-    CHECK(l0.trace.has_value());
+    const TileOpsCheck tc = check_tileops(e, in);
+    CHECK(tc.bad.empty());
+    CHECK(tc.trace.has_value());
 }
 
 TEST_CASE("M5-2b: on a mesh, each node's block runs in sub-blocks", "[program][csp][distributed][gen][subblock]") {

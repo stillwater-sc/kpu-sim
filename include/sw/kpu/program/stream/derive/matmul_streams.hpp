@@ -1,6 +1,6 @@
 // ============================================================================
 // include/sw/kpu/program/stream/derive/matmul_streams.hpp
-// Derive L1 stream signatures for an L0 matmul TileProgram under a chosen
+// Derive stream signatures (the stream-signature layer) for a matmul tile-op TileProgram under a chosen
 // space-time mapping. The streams depend on WHICH operand is stationary:
 //
 //   output-stationary  (proj=k) : C held; A→West, B→North, C evacuates North (bubble 1)
@@ -43,9 +43,9 @@ inline StreamSignature make_sig(const std::string& var, FlowRole role, Edge edge
 }
 } // namespace detail
 
-// Derive the L1 layer for a matmul L0 program under `map` (default output-stationary).
+// Derive the stream-signature layer for a matmul tile-op trace under `map` (default output-stationary).
 // Values are untouched. Array dims are read from the (square) tile shape.
-inline StreamProgram derive_matmul_streams(const TileProgram& l0,
+inline StreamProgram derive_matmul_streams(const TileProgram& prog,
                                            SpaceTimeMap map = SpaceTimeMap::output_stationary(),
                                            const std::string& a = "A",
                                            [[maybe_unused]] const std::string& b = "B",
@@ -54,8 +54,8 @@ inline StreamProgram derive_matmul_streams(const TileProgram& l0,
     StreamProgram sp;
     sp.map = map;
 
-    const TensorOperand& C = l0.operand(c);
-    const TensorOperand& A = l0.operand(a);
+    const TensorOperand& C = prog.operand(c);
+    const TensorOperand& A = prog.operand(a);
     sp.array_rows = C.tile_rows;
     sp.array_cols = C.tile_cols;
     const Dim Ti = C.tile_rows;      // M-tile
@@ -89,13 +89,13 @@ inline StreamProgram derive_matmul_streams(const TileProgram& l0,
     }
 
     // wavefront timing per compute op (clamped trailing tiles handled)
-    const auto& ops = l0.ops();
+    const auto& ops = prog.ops();
     for (std::size_t i = 0; i < ops.size(); ++i) {
         if (ops[i].kind != TileOpKind::MatMulAccum) continue;
         const TileCoord& ac = ops[i].inputs.at(0);
         const TileCoord& cc = ops[i].outputs.at(0);
-        const TensorOperand& Aop = l0.operand(ac.operand);
-        const TensorOperand& Cop = l0.operand(cc.operand);
+        const TensorOperand& Aop = prog.operand(ac.operand);
+        const TensorOperand& Cop = prog.operand(cc.operand);
         WavefrontTiming w;
         w.array_rows = Cop.row_end(cc.ti) - Cop.row_begin(cc.ti);
         w.array_cols = Cop.col_end(cc.tj) - Cop.col_begin(cc.tj);

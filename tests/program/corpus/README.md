@@ -61,7 +61,7 @@ reason. Its **container** line is deliberately unasserted — a file that still 
 newer reader is the whole point of the version policy.
 
 It carries no expected-output half, because a program with no inputs has no answer to
-record. `test_l0_corpus` runs it the way `kpu-run --program ... --fill-inputs` does: inputs
+record. `test_tileops_corpus` runs it the way `kpu-run --program ... --fill-inputs` does: inputs
 are **synthesized** first, and the result must equal the program's trace run on the same
 inputs. Executing it as loaded would run
 on zeros, where every level agrees about nothing — which is why the driver refuses that
@@ -69,7 +69,7 @@ combination outright.
 
 ## How CI uses them
 
-`test_l0_corpus` makes **two separate claims**, and keeping them apart matters because they
+`test_tileops_corpus` makes **two separate claims**, and keeping them apart matters because they
 fail for different reasons:
 
 | Claim | Scope | Strictness |
@@ -123,7 +123,7 @@ still load.
 ## The bytes are the evidence
 
 `*.tileops` (and `*.l0`, the old-magic fixture) is marked `-text` in `.gitattributes`, so git never converts line endings on these
-files, and `--emit-l0` writes them in **binary** mode. Both are required for the same reason:
+files, and `--emit-tileops` writes them in **binary** mode. Both are required for the same reason:
 a byte-stability check cannot survive an encoding that depends on the platform that checked
 the file out or wrote it.
 
@@ -154,17 +154,17 @@ writes it only after every level that could run the program agreed with it:
 kpu-run --program tests/program/csp2/matmul_48x48x48_t16.csp \
         --inputs tests/program/corpus/matmul_48x48x48_t16.tileops \
         --deploy tests/program/deploy/kpu_dmm_1x1_s1.json \
-        --emit-l0 tests/program/corpus/matmul_48x48x48_t16.tileops
+        --emit-tileops tests/program/corpus/matmul_48x48x48_t16.tileops
 kpu-run --program tests/program/csp2/matmul_32x32x32_t16.csp \
         --deploy tests/program/deploy/kpu_dmm_1x1_s1.json \
-        --emit-l0-kernel tests/program/corpus/matmul_32x32x32_t16_kernel.tileops
+        --emit-tileops-kernel tests/program/corpus/matmul_32x32x32_t16_kernel.tileops
 ```
 
 (`lu_64_t16` and `linear_64_t16_relu` as the first.) Leave the `.result.tileops` files alone: the inputs are the
 recorded ones, so the answers do not move. An answer that has to move is a change to what an op computes, which is
 an op-set question (below), not a regeneration.
 
-Then run `test_l0_corpus`. Its "every corpus file is still the trace kpu-sim produces from its program today" case
+Then run `test_tileops_corpus`. Its "every corpus file is still the trace kpu-sim produces from its program today" case
 holds each file to the trace byte for byte, built as `kpu-run` builds it, and its execution cases hold the recorded
 answers. The test compares and never writes. After an edit to a csp 2 program, rerun the commands, then the test.
 
@@ -184,14 +184,14 @@ load, because they were written by the same code that reads them.
 The magic is the **first line**, with nothing before it — not even a comment — because a
 file has to be identifiable by its opening bytes. Comments are allowed on every line after
 it. The first draft of `needs_a_newer_reader.tileops` put a comment first, and the corpus test
-caught it on the day it was written: the file was refused as `NotAnL0File` when the point of
+caught it on the day it was written: the file was refused as `NotATileOpsTrace` when the point of
 the fixture was to exercise `UnsupportedVersion`.
 
 `needs_a_newer_reader.tileops` is never regenerated. It is hand-written on purpose, so no tool
 can quietly bring it in line with the current version.
 
-The kernel entry is the matmul 32³ program's trace written by `--emit-l0-kernel`: the
-default `WriteOptions`, no values. `test_l0_corpus` asserts that it equals the trace kpu-sim
+The kernel entry is the matmul 32³ program's trace written by `--emit-tileops-kernel`: the
+default `WriteOptions`, no values. `test_tileops_corpus` asserts that it equals the trace kpu-sim
 produces today, so a compiler change or a format change fails there and forces the version
 question rather than being absorbed silently.
 
@@ -202,12 +202,12 @@ The L0 trace became the **tile-op trace**: the files are `.tileops`, and the mag
 `North`, the edge the PE array's results leave by (#835); it said `South`. The version question,
 answered:
 - **No version moved.** The magic adds no record and changes no record's meaning, and a reader from
-  before the rename refuses a `KPUTILEOPS` file by its magic (`NotAnL0File`), so it cannot mis-read
+  before the rename refuses a `KPUTILEOPS` file by its magic (`NotATileOpsTrace`), so it cannot mis-read
   one. A port is a name: the replay and every level ignore it, and no value changed.
 - **The traces were regenerated** by the procedure below. Each differs from the one before in its
   magic, its `DRAIN` ports and its `PRODUCER` line, and in nothing else.
 - **The `.result.tileops` files were not regenerated.** Their magic was changed by hand, and their
-  values are the ones recorded. Today's `--emit-l0-result` also writes LU's pivot operand `P`, which
+  values are the ones recorded. Today's `--emit-tileops-result` also writes LU's pivot operand `P`, which
   the recorded LU result never carried; adding it is a change to what the corpus records, not part
   of a rename.
 - **The hand-written fixtures** (`needs_a_newer_*`) and `tests/program/tflow/shared_reader.tileops`

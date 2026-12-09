@@ -3,7 +3,7 @@
 // The number systems and element kernels every level computes with, and the deployment's vector units: what the
 // flat requantization, block-format, linear and typed-values tests checked below the program format, gathered
 // here when those files retired with the flat machinery (the one-format migration's M5-2c). Their program-level
-// properties are csp 2's now: test_csp_gen_distributed_epilogue (values), test_csp2_epilogue_trace (the L0
+// properties are csp 2's now: test_csp_gen_distributed_epilogue (values), test_csp2_epilogue_trace (the tile-op trace
 // trace, and a stage's placement).
 //
 // The references are computed here, independently: a requantization in double precision (exact for these

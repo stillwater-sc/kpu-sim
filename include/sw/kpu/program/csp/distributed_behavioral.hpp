@@ -27,7 +27,7 @@
 //
 // VALUES. DRAM starts with the operands' values (distributed_inputs() makes deterministic ones). A
 // load copies a tile out of DRAM, a store writes it back, and result() is DRAM at the end. Calls
-// run the shared L0 kernels (tile_kernels.hpp) in the operands' number systems, as the flat machine's L-B
+// run the shared tile-op kernels (tile_kernels.hpp) in the operands' number systems, as the flat machine's L-B
 // does: `call gemm(a, b) to C[i,j]` is C := A.B (a fresh accumulator), `acc` is C := C + A.B.
 // `call add(x, y) to Z[i,j]` is Z := X + Y, element by element in Z's number system (the Combiner's
 // merge, merge_tile; #610), and `acc` is Z := Z + X + Y. For P3's reductions (#611): `call rowsum(x)

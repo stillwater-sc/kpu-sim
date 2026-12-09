@@ -195,7 +195,7 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
             for (Dim jl = 0; jl < sb; ++jl) chains.push_back({i0 + il, j0 + jl});
     // A chain's init slot, one of two. Consecutive chains that open from one init tile (a bias row's b[j], down a
     // column of chains) share its copy: fed once, and read once by each. Two live copies of a tile in one L2 are not
-    // a program L0 can trace (one-format migration, M6-1). init_reads is a run's reads, at its first chain; 0 after.
+    // a program the tile-op trace can record (one-format migration, M6-1). init_reads is a run's reads, at its first chain; 0 after.
     std::vector<std::uint32_t> init_slot(chains.size(), 0), init_reads(chains.size(), 0);
     for (std::size_t n = 0, first = 0, runs = 0; n < chains.size(); ++n)
         if (n > 0 && row_init && chains[n].second == chains[n - 1].second) {

@@ -1,6 +1,6 @@
 // ============================================================================
-// tests/program/test_l0_serialization.cpp
-// The L0 portable program as a file (#265 increment 1).
+// tests/program/test_tileops_serialization.cpp
+// The tile-op trace as a file (#265 increment 1).
 //
 // The claim being tested is not "it parses" but "it is PORTABLE": a program
 // written to a file and read back must EXECUTE IDENTICALLY. Structural equality
@@ -17,7 +17,7 @@
 
 #include <sw/kpu/program/driver/execution_level.hpp>
 #include <sw/kpu/program/driver/program_spec.hpp>
-#include <sw/kpu/program/serialize/l0_format.hpp>
+#include <sw/kpu/program/serialize/tileops_format.hpp>
 #include <sw/kpu/program/stream/derive/matmul_streams.hpp>
 
 #include <cmath>
@@ -92,7 +92,7 @@ TEST_CASE("a program round-trips and then executes bit-identically",
             CHECK(b.label == a.label);
         }
 
-        // Then the claim that matters: same answers, at L-B, the level an L0 program runs at.
+        // Then the claim that matters: same answers, at L-B, the level a tile-op trace runs at.
         // A format that round-trips structurally but executes differently is not portable.
         const DeviceSpec ds;
         const auto device = make_device(ds);
@@ -207,9 +207,9 @@ TEST_CASE("an unreadable file is refused with a cause, never mis-parsed",
         return FormatError::Cause::MalformedRecord;
     };
 
-    SECTION("not an L0 file at all") {
-        CHECK(cause_of("# just a comment\n") == FormatError::Cause::NotAnL0File);
-        CHECK(cause_of("DFG 1.0.0\nEND\n") == FormatError::Cause::NotAnL0File);
+    SECTION("not a tile-op trace at all") {
+        CHECK(cause_of("# just a comment\n") == FormatError::Cause::NotATileOpsTrace);
+        CHECK(cause_of("DFG 1.0.0\nEND\n") == FormatError::Cause::NotATileOpsTrace);
     }
     SECTION("a version this reader is too old for") {
         // A MAJOR bump means the container changed shape, so trying would mis-parse.
@@ -302,7 +302,7 @@ TEST_CASE("control characters in a value cannot forge records",
 TEST_CASE("an operand name containing the coordinate grammar round-trips",
           "[program][serialize][adversarial]") {
     // TensorOperand names are free strings and coord() used to write them raw, so a name
-    // with a space, ':' or ';' produced a file write_l0() emitted and read_l0() refused.
+    // with a space, ':' or ';' produced a file write_tileops() emitted and read_tileops() refused.
     const std::string awkward = "odd name:with;grammar,chars";
     TileProgram p("awkward operands");
     p.add_operand(TensorOperand(awkward, 32, 32, 16, 16));
@@ -363,7 +363,7 @@ TEST_CASE("a hostile number cannot become an enormous allocation",
 
     // std::stoul accepts a sign: "-1" would become ULONG_MAX, the cast to Dim would make
     // it UINT32_MAX, and TensorOperand would then try to allocate rows*cols floats -- an
-    // oversized allocation or a length_error thrown from OUTSIDE read_l0, which a caller
+    // oversized allocation or a length_error thrown from OUTSIDE read_tileops, which a caller
     // catching FormatError would not catch.
     CHECK(cause_of(pre + "OPERAND \"A\" rows=-1 cols=16 tile_rows=16 tile_cols=16\nEND\n") ==
           FormatError::Cause::MalformedRecord);
@@ -672,12 +672,12 @@ TEST_CASE("a test case demands a reader that understands values, a kernel does n
     }
 }
 
-TEST_CASE("write_l0 keeps its two-argument form", "[program][serialize]") {
+TEST_CASE("write_tileops keeps its two-argument form", "[program][serialize]") {
     // Removing the overload would break callers compiled against increment 1 for no
     // benefit -- the default is what makes the new option additive.
     const TileProgram p = trace_of(gen("matmul", 16, 16));
     std::ostringstream two_arg;
-    write_l0(two_arg, p);                       // must compile and mean "no values"
+    write_tileops(two_arg, p);                       // must compile and mean "no values"
     CHECK(two_arg.str().find("VALUES none\n") != std::string::npos);
     CHECK(two_arg.str() == to_string(p));
 }
@@ -788,7 +788,7 @@ TEST_CASE("a dataflow this build cannot reconstruct is refused, not ignored",
 // ----------------------------------------------------------------------------
 TEST_CASE("the writer refuses a dataflow its own reader would reject",
           "[program][serialize][streams]") {
-    // read_l0 refuses an unknown dataflow, so a writer that accepted one would emit a file
+    // read_tileops refuses an unknown dataflow, so a writer that accepted one would emit a file
     // ITS OWN READER REJECTS -- discovered later, from the artifact, on someone else's
     // machine. Validating on the way out makes that impossible to produce.
     TileProgram prog("tiny");
@@ -946,6 +946,6 @@ TEST_CASE("a tile-op trace opens with KPUTILEOPS, and a pre-#837 KPUL0 file stil
     };
     for (const char* magic : {"KPUTOPS", "KPUL", "KPUTILEOP", "kputileops", "KPUL00"}) {
         CAPTURE(magic);
-        CHECK(cause_of(magic + text.substr(std::strlen("KPUTILEOPS"))) == FormatError::Cause::NotAnL0File);
+        CHECK(cause_of(magic + text.substr(std::strlen("KPUTILEOPS"))) == FormatError::Cause::NotATileOpsTrace);
     }
 }

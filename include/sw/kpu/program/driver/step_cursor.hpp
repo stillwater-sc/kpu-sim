@@ -1,12 +1,12 @@
 // ============================================================================
 // include/sw/kpu/program/driver/step_cursor.hpp
-// Single-stepping an L0 program (design note §D4).
+// Single-stepping a tile-op trace (design note §D4).
 //
-// An L0 program is a trace (ADR 0004 §4) and runs at L-B only, so its one stepper is
+// A tile-op trace is a trace (ADR 0004 §4) and runs at L-B only, so its one stepper is
 // behavioral: it holds the kernel state and applies one op per step, so values are
 // observable as they form. The timed levels step the CSP program the trace came from
-// (csp_step.hpp): L-T1 replays its records, and L-CA replays its protocol events, a cycle per step (#285). The L0 L-T1
-// replay stepper retired with the L0 L-T1 executor (kpu-run-csp-programs step 4e).
+// (csp_step.hpp): L-T1 replays its records, and L-CA replays its protocol events, a cycle per step (#285). The tile-op trace L-T1
+// replay stepper retired with the trace's L-T1 executor (kpu-run-csp-programs step 4e).
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.

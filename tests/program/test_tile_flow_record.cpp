@@ -169,7 +169,7 @@ TEST_CASE("an older .tflow bundle reads as its version says, or is refused", "[p
     // Version 4 is a CSP program's record; one that does not say its ops are actions is refused.
     with_version("4", false);
     CHECK_THROWS_WITH(read_tflow(a), ContainsSubstring("must say what its ops are"));
-    // Version 3, an L0 run's record, is still read though nothing writes it any more: its ops
+    // Version 3, a trace run's record, is still read though nothing writes it any more: its ops
     // are TileOps, not actions.
     with_version("3", false);
     CHECK(read_tflow(a).op_space == "l0");

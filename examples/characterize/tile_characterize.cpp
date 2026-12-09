@@ -1,12 +1,12 @@
 // ============================================================================
 // examples/characterize/tile_characterize.cpp
-// Design-of-experiments harness for characterizing L0 TilePrograms.
+// Design-of-experiments harness for characterizing tile-op TilePrograms.
 //
 // Sweeps (algorithm x size x tile-shape x compute-tiles x topology), for each cell:
-//   1. takes the cell's L0 -- the trace of the operator's csp 2 program, as L-B records it: a matmul the
+//   1. takes the cell's tile-op trace -- the trace of the operator's csp 2 program, as L-B records it: a matmul the
 //      native gemm generator's, an LU the checked-in file at that size (tests/program/csp2) -- so you can
 //      SEE the tile sequence (--disasm/--trace),
-//   2. runs the L0 on the platform and VALIDATES its tiles against L-B's values,
+//   2. runs the tile-op trace on the platform and VALIDATES its tiles against L-B's values,
 //   3. characterizes structural + first-order modeled performance/energy metrics,
 // and emits a table (+ CSV/JSON). The compute-tiles sweep is the domain-flow analogue
 // of CUDA's occupancy-vs-resources question: how does achievable concurrency (and
@@ -24,7 +24,7 @@
 #include <sw/kpu/program/tile_check.hpp>
 #include <sw/kpu/program/characterize/characterization.hpp>
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
-#include <sw/kpu/program/csp/distributed_l0.hpp>
+#include <sw/kpu/program/csp/distributed_tileops.hpp>
 #include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/stream/derive/matmul_streams.hpp>
@@ -59,20 +59,20 @@ using sw::kpu::program::driver::parse_ints;
 using sw::kpu::program::driver::parse_strs;
 
 // ---- the cell's program, and its validation --------------------------------
-// EACH CELL'S L0 IS A TRACE: kpu-csp-gen writes the operator's CSP program for the cell's L3,
+// EACH CELL'S tile-op trace IS A TRACE: kpu-csp-gen writes the operator's CSP program for the cell's L3,
 // and L-B runs it and records the trace (docs/plans/retire-l0-derivations.md §3.7). L-B is the
 // oracle, so it gives the cell's values too. A C++ derivation used to write these L0s, which
 // made this harness a second source of one.
 struct Cell {
-    TileProgram trace;               // the L0, on its inputs, before it runs
+    TileProgram trace;               // the tile-op trace, on its inputs, before it runs
     TileProgram oracle;              // every operand as L-B leaves it
 };
 
 // The cell's csp 2 program (the one-format migration's M5-3b: the flat generator retired). A matmul is the native
 // gemm generator's, fp32, on one node of kpu_s1's mesh deck, with the cell machine's L3 (an unbounded one: as many
 // slots as the schedule needs; CodeRabbit, local review of M5-3b-2); an LU is the checked-in csp 2 file at that
-// size and tile (a native LU generator is v0.11.0). The L0 it traces then runs on the cell's own machine at L-B,
-// which takes an L0 on any deployment. Empty, with why, when there is none.
+// size and tile (a native LU generator is v0.11.0). The tile-op trace it traces then runs on the cell's own machine at L-B,
+// which takes a tile-op trace on any deployment. Empty, with why, when there is none.
 std::optional<csp::DistributedProgram> cell_source(const std::string& algo, Dim size, Dim tile,
                                                    const platform::DeploymentSpec& cell, std::string& why) {
     try {
@@ -123,9 +123,9 @@ std::optional<csp::DistributedProgram> cell_source(const std::string& algo, Dim 
 // L-B runs it on its synthesized inputs and records the trace, which must replay to L-B's values. Any refusal here is
 // an error.
 Cell cell_program(const csp::DistributedProgram& p) {
-    const csp::L0Check c = csp::check_l0(p, csp::distributed_inputs(p));
+    const csp::TileOpsCheck c = csp::check_tileops(p, csp::distributed_inputs(p));
     if (!c.bad.empty()) throw std::runtime_error(p.name + ": " + c.bad);
-    if (!c.trace || !c.lb_result) throw std::runtime_error(p.name + " has no L0 form: " + c.no_trace);
+    if (!c.trace || !c.lb_result) throw std::runtime_error(p.name + " has no tile-op trace form: " + c.no_trace);
     return Cell{std::move(*c.trace), std::move(*c.lb_result)};
 }
 
@@ -180,7 +180,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> a(argv + 1, argv + argc);
     if (has_flag(a, "--help") || has_flag(a, "-h")) {
         std::cout <<
-            "tile_characterize — DoE harness for L0 tile programs\n"
+            "tile_characterize — DoE harness for tile programs (tile-op traces)\n"
             "  --algo matmul|lu           (default matmul)\n"
             "  --sizes N[,N...]           square problem size(s) (default 128)\n"
             "  --tiles T[,T...]           tile dimension(s)      (default 32)\n"

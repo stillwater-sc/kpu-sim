@@ -1,12 +1,12 @@
 #pragma once
 // ============================================================================
-// include/sw/kpu/program/csp/distributed_l0.hpp
-// The L0 trace of a csp 2 program, as its L-B executed it (the one-format migration's M3a; the user's decision of
+// include/sw/kpu/program/csp/distributed_tileops.hpp
+// The tile-op trace of a csp 2 program, as its L-B executed it (the one-format migration's M3a; the user's decision of
 // 2026-12-04, docs/plans/parametric-domain-flow-program.md §4.1). L-B stays the one place a CSP program becomes an
-// L0 trace: the trace follows the order DistributedBehavioral ran the actions in (executed()), and
+// tile-op trace: the trace follows the order DistributedBehavioral ran the actions in (executed()), and
 // TileProgramReference replays it to validate it, as it does a flat program's.
 //
-// Each action becomes the L0 ops a flat program's walker records for the same work:
+// Each action becomes the trace ops a flat program's walker records for the same work:
 //
 //   load X to l3[n]:s                L3_LOAD X @ l3[n]:s
 //   feed X from l3[n]:s to l2[n]:t   L3_MOVE X @ l3[n]:s, L2_STAGE X @ l2[n]:t
@@ -27,7 +27,7 @@
 // ACTIVATION, mxint8 and mxfp8 BLOCK_CONVERT. Addresses carry the node as the L3 module and the compute tile, and
 // bank 0 (banks are untimed, #417).
 //
-// ONE VALUE PER TILE. L0's replay holds one value per tile coordinate, in operand buffers that are also its DRAM,
+// ONE VALUE PER TILE. the tile-op trace's replay holds one value per tile coordinate, in operand buffers that are also its DRAM,
 // and each op updates them in place. L-B holds a copy in each slot, and changes DRAM only at a store. The two agree
 // while no read can tell them apart, and the trace refuses, by name, every program where one could (CodeRabbit on
 // M3a's local reviews and on #784):
@@ -36,20 +36,20 @@
 //     push carried. A load is refused while DRAM's version is behind the tile's (a recomputed tile not yet stored).
 //     So is a program that ends with a computed tile of a non-temp operand unstored (L-B's DRAM keeps the old one).
 //   - ONE COPY A MODULE. Two live copies of one tile in one L3 module, or in one compute tile's L2, are refused.
-//   - PIVOTS. A getrf's pivot tile holds no values in L0: the replay keeps the swaps in its own state, under the
+//   - PIVOTS. A getrf's pivot tile holds no values in the tile-op trace: the replay keeps the swaps in its own state, under the
 //     pivot's slot. Each slot that holds a pivot carries its getrf's id, through every copy. laswp takes the swaps
 //     its pivot slot names. It is refused when the swaps would land in another row block, since the replay applies
 //     them by absolute row. A numeric read of a pivot (an operand, a bias, an init) is refused, and so is a store.
-//   - FRESH RESULTS. A fresh gemm starts from zero, and L0's MATMUL_ACCUM adds. So a fresh gemm is refused onto a
+//   - FRESH RESULTS. A fresh gemm starts from zero, and the tile-op trace's MATMUL_ACCUM adds. So a fresh gemm is refused onto a
 //     tile already written, or whose values are not zero.
 //   - INITS. An init is a one-column operand, broadcast down the rows, or a tile the shape of its result.
 //   - ALIASES. An epilogue operand that is its call's own result is refused: the op that writes the result comes
 //     before it.
 //
-// NOT IN L0 (refused, by name): the calls with no L0 op (P2's box filters, P3's reductions, P7's transpose, `add`),
+// NOT IN THE TILE-OP TRACE (refused, by name): the calls with no trace op (P2's box filters, P3's reductions, P7's transpose, `add`),
 // a gather or a scatter, a renaming feed (LU's permuted feed `as`), an LU call whose result names another tile than
-// the one it updates, and a second fresh gemm onto a tile the trace has computed (L0's MATMUL_ACCUM adds; a fresh
-// result would need its buffer zeroed). The flat L0 never had these either.
+// the one it updates, and a second fresh gemm onto a tile the trace has computed (the tile-op trace's MATMUL_ACCUM adds; a fresh
+// result would need its buffer zeroed). The flat program's trace never had these either.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -74,26 +74,26 @@
 
 namespace sw::kpu::program::csp {
 
-class L0TraceError : public std::runtime_error {
+class TileOpsTraceError : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
 };
 
-namespace l0_detail {
+namespace tileops_detail {
 
 inline L3Address l3_of(const SlotRef& s) { return L3Address{static_cast<std::uint32_t>(s.node), s.slot, 0}; }
 inline L2Address l2_of(const SlotRef& s) { return L2Address{static_cast<std::uint32_t>(s.node), s.slot}; }
 
-}  // namespace l0_detail
+}  // namespace tileops_detail
 
-// The L0 trace of `p` run from `inputs` in the order `executed` (DistributedBehavioral::executed() of that run): the
+// The tile-op trace of `p` run from `inputs` in the order `executed` (DistributedBehavioral::executed() of that run): the
 // inputs' operands, then the ops. TileProgramReference over it computes what the L-B run left in DRAM.
-inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram& inputs, const std::vector<std::size_t>& executed) {
-    using namespace l0_detail;
-    const std::string who = "l0 trace of " + p.name + ": ";
+inline TileProgram distributed_tileops(const DistributedProgram& p, const TileProgram& inputs, const std::vector<std::size_t>& executed) {
+    using namespace tileops_detail;
+    const std::string who = "tile-op trace of " + p.name + ": ";
     TileProgram t(p.name);
     for (const MeshOperand& o : p.operands) {
-        if (!inputs.has_operand(o.name)) throw L0TraceError(who + "no values for operand " + o.name);
+        if (!inputs.has_operand(o.name)) throw TileOpsTraceError(who + "no values for operand " + o.name);
         t.add_operand(inputs.operand(o.name));
     }
 
@@ -119,8 +119,8 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
     const auto wrote = [&](const TileCoord& y) { ++ver[y.to_string()]; };
     const auto stale = [&](const TileCoord& tile, std::uint64_t v, const std::string& what) {
         if (ver[tile.to_string()] != v)
-            throw L0TraceError(who + what + " reads a copy of " + tile.to_string() + " made before " + tile.to_string() +
-                               " was recomputed: L0 holds one value per tile");
+            throw TileOpsTraceError(who + what + " reads a copy of " + tile.to_string() + " made before " + tile.to_string() +
+                               " was recomputed: the tile-op trace holds one value per tile");
     };
 
     const auto release = [&](const SlotRef& s) {
@@ -137,7 +137,7 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
     std::vector<SlotRef> to_free;
     const auto read = [&](const SlotRef& s) {
         auto it = live.find(s);
-        if (it == live.end()) throw L0TraceError(who + "a read of " + s.to_string() + ", which holds no tile");
+        if (it == live.end()) throw TileOpsTraceError(who + "a read of " + s.to_string() + ", which holds no tile");
         if (it->second.held) return;
         if (--it->second.reads_left == 0) to_free.push_back(s);
     };
@@ -149,12 +149,12 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
     const auto one_copy = [&](const SlotRef& s, const TileCoord& tile) {
         for (const auto& [at, l] : live)
             if (at.pool == s.pool && at.node == s.node && l.tile.to_string() == tile.to_string())
-                throw L0TraceError(who + "two live copies of " + tile.to_string() + " in " +
+                throw TileOpsTraceError(who + "two live copies of " + tile.to_string() + " in " +
                                    (s.pool == SlotRef::Pool::L3 ? "l3[" : "l2[") + std::to_string(s.node) + "] (" +
-                                   at.to_string() + ", " + s.to_string() + "): L0 holds a tile once in each");
+                                   at.to_string() + ", " + s.to_string() + "): the tile-op trace holds a tile once in each");
     };
     const auto open = [&](const SlotRef& s, const TileCoord& tile, std::uint32_t reads, int pivot = -1) {
-        if (live.count(s)) throw L0TraceError(who + s.to_string() + " is written while it holds " + live.at(s).tile.to_string());
+        if (live.count(s)) throw TileOpsTraceError(who + s.to_string() + " is written while it holds " + live.at(s).tile.to_string());
         one_copy(s, tile);
         Live l;
         l.tile = tile;
@@ -178,15 +178,15 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
     // for a numeric read, if it is a pivot.
     const auto held_at = [&](const SlotRef& s) -> const Live& {
         const auto it = live.find(s);
-        if (it == live.end()) throw L0TraceError(who + s.to_string() + " holds no tile");
+        if (it == live.end()) throw TileOpsTraceError(who + s.to_string() + " holds no tile");
         stale(it->second.tile, it->second.version, s.to_string());
         return it->second;
     };
     const auto tile_at = [&](const SlotRef& s) -> const TileCoord& {
         const Live& l = held_at(s);
         if (l.pivot >= 0)
-            throw L0TraceError(who + s.to_string() + " holds the pivot tile " + l.tile.to_string() +
-                               ", read as numbers: L0 has no values for a pivot");
+            throw TileOpsTraceError(who + s.to_string() + " holds the pivot tile " + l.tile.to_string() +
+                               ", read as numbers: the tile-op trace has no values for a pivot");
         return l.tile;
     };
     // An epilogue's operands' tiles: the action's args from `first` on, as it reads them. A gemm's are read by the
@@ -202,7 +202,7 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
         std::size_t k = 0;
         for (const EpilogueStage& st : a.epilogue) {
             VeOp v{};
-            if (!parse_veop(st.op, v)) throw L0TraceError(who + "an epilogue stage '" + st.op + "' with no L0 op");
+            if (!parse_veop(st.op, v)) throw TileOpsTraceError(who + "an epilogue stage '" + st.op + "' with no trace op");
             TileOp op;
             op.outputs = {y};
             if (v == VeOp::Add) {
@@ -268,20 +268,20 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                         if (t.ops()[k].label.empty()) t.ops()[k].label = "line " + std::to_string(line);
             }
         } label{t, first_op, a.line};
-        if (!a.rows.empty()) throw L0TraceError(who + w + "a gather or a scatter has no L0 op");
+        if (!a.rows.empty()) throw TileOpsTraceError(who + w + "a gather or a scatter has no trace op");
         switch (a.kind) {
             case MeshAction::Kind::Load: {
                 // L-B loads what DRAM holds; the replay, the tile's buffer. They agree when the tile's last version
                 // has been stored.
                 if (dram[a.tile.to_string()] != ver[a.tile.to_string()])
-                    throw L0TraceError(who + w + "a load of " + a.tile.to_string() + " before its recomputed value is "
-                                       "stored: L-B loads DRAM's, and L0 holds one value per tile");
+                    throw TileOpsTraceError(who + w + "a load of " + a.tile.to_string() + " before its recomputed value is "
+                                       "stored: L-B loads DRAM's, and the tile-op trace holds one value per tile");
                 Live l;
                 l.tile = a.tile;
                 l.reads_left = a.reads;
                 l.held = a.reads == 0;
                 l.version = ver[a.tile.to_string()];
-                if (live.count(*a.to)) throw L0TraceError(who + w + a.to->to_string() + " is loaded while it holds a tile");
+                if (live.count(*a.to)) throw TileOpsTraceError(who + w + a.to->to_string() + " is loaded while it holds a tile");
                 one_copy(*a.to, a.tile);
                 live[*a.to] = l;
                 TileOp op;
@@ -294,16 +294,16 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
             case MeshAction::Kind::Feed:
             case MeshAction::Kind::Push:
             case MeshAction::Kind::Drain: {
-                if (a.permute || a.as) throw L0TraceError(who + w + "a renaming feed (LU's permuted feed) has no L0 op");
+                if (a.permute || a.as) throw TileOpsTraceError(who + w + "a renaming feed (LU's permuted feed) has no trace op");
                 const SlotRef& from = *a.from;
                 const TileCoord src = held_at(from).tile;   // a move copies a pivot as it is; only a store reads it
                 const int pivot = live.at(from).pivot;
                 const std::uint64_t carried = live.at(from).version;
                 if (pivot >= 0 && !a.to)
-                    throw L0TraceError(who + w + "a store of the pivot tile " + src.to_string() +
-                                       ": L0 has no values for it (the replay keeps the swaps in its own state)");
+                    throw TileOpsTraceError(who + w + "a store of the pivot tile " + src.to_string() +
+                                       ": the tile-op trace has no values for it (the replay keeps the swaps in its own state)");
                 if (pivot >= 0 && !a.epilogue.empty())
-                    throw L0TraceError(who + w + "an epilogue on the pivot tile " + src.to_string() + ": L0 has no values for it");
+                    throw TileOpsTraceError(who + w + "an epilogue on the pivot tile " + src.to_string() + ": the tile-op trace has no values for it");
                 if (from.pool == SlotRef::Pool::L3) {
                     TileOp rd;
                     rd.kind = a.to ? TileOpKind::L3Move : TileOpKind::L3Store;   // into L2 or L3; or out to DRAM
@@ -322,7 +322,7 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
             case MeshAction::Kind::Store: {
                 // Its push read the slot (L3_STORE). DRAM now holds the version the push carried.
                 auto& q = packets[a.channel];
-                if (q.empty()) throw L0TraceError(who + w + "a store with nothing pushed to it");
+                if (q.empty()) throw TileOpsTraceError(who + w + "a store with nothing pushed to it");
                 dram[q.front().first.to_string()] = q.front().second;
                 q.pop_front();
                 break;
@@ -330,10 +330,10 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
             case MeshAction::Kind::Call: {
                 const bool lu = a.op == "getrf" || a.op == "laswp" || a.op == "trsm_ll" || a.op == "trsm_ur" ||
                                 a.op == "gemm_sub";
-                if (a.op != "gemm" && !lu) throw L0TraceError(who + w + "call " + a.op + " has no L0 op");
+                if (a.op != "gemm" && !lu) throw TileOpsTraceError(who + w + "call " + a.op + " has no trace op");
                 if (a.accumulate) {
                     auto r = live.find(*a.to);
-                    if (r == live.end()) throw L0TraceError(who + w + "an accumulating call into " + a.to->to_string() + ", which holds no result");
+                    if (r == live.end()) throw TileOpsTraceError(who + w + "an accumulating call into " + a.to->to_string() + ", which holds no result");
                     stale(r->second.tile, r->second.version, a.to->to_string());
                     feed(tile_at(a.args.at(0)), "West");
                     feed(tile_at(a.args.at(1)), "North");
@@ -362,21 +362,21 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                     const std::vector<TileCoord> epi = operand_tiles(a, 2 + (a.init ? 1 : 0));
                     for (const TileCoord& e : epi)
                         if (e.to_string() == y.to_string())
-                            throw L0TraceError(who + w + "an epilogue operand that is the call's own result, " +
-                                               y.to_string() + ": L0 writes the result before the epilogue reads it");
+                            throw TileOpsTraceError(who + w + "an epilogue operand that is the call's own result, " +
+                                               y.to_string() + ": the tile-op trace writes the result before the epilogue reads it");
                     const bool fresh = !a.init;
                     if (fresh && ver[y.to_string()] > 0)
-                        throw L0TraceError(who + w + "a fresh gemm onto " + y.to_string() + ", which the trace has written: "
-                                           "L0's MATMUL_ACCUM adds, and has no op to zero its tile first");
-                    // A fresh gemm starts from zero; L0's adds onto the tile's buffer, so the buffer must be zero: a
+                        throw TileOpsTraceError(who + w + "a fresh gemm onto " + y.to_string() + ", which the trace has written: "
+                                           "the tile-op trace's MATMUL_ACCUM adds, and has no op to zero its tile first");
+                    // A fresh gemm starts from zero; the tile-op trace's MATMUL_ACCUM adds onto the tile's buffer, so the buffer must be zero: a
                     // tile loaded with values (C, inout) cannot be a fresh result.
                     if (fresh) {
                         const TensorOperand& yo = t.operand(y.operand);
                         for (Dim r = yo.row_begin(y.ti); r < yo.row_end(y.ti); ++r)
                             for (Dim c = yo.col_begin(y.tj); c < yo.col_end(y.tj); ++c)
                                 if (yo.value(r, c) != 0.0)
-                                    throw L0TraceError(who + w + "a fresh gemm onto " + y.to_string() + ", whose values are "
-                                                       "not zero: L0's MATMUL_ACCUM adds onto them; start it with `init`");
+                                    throw TileOpsTraceError(who + w + "a fresh gemm onto " + y.to_string() + ", whose values are "
+                                                       "not zero: the tile-op trace's MATMUL_ACCUM adds onto them; start it with `init`");
                     }
                     if (a.init) {
                         // The replay's ACC_INIT (the shared kernel) takes a one-column operand as a bias row, broadcast
@@ -389,8 +389,8 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                             const TensorOperand& yb = t.operand(y.operand);
                             if (xb.row_end(x.ti) - xb.row_begin(x.ti) != yb.row_end(y.ti) - yb.row_begin(y.ti) ||
                                 xb.col_end(x.tj) - xb.col_begin(x.tj) != yb.col_end(y.tj) - yb.col_begin(y.tj))
-                                throw L0TraceError(who + w + "an init " + x.to_string() + " shaped unlike its result " +
-                                                   y.to_string() + ": L0's ACC_INIT takes a one-column operand or a tile of its shape");
+                                throw TileOpsTraceError(who + w + "an init " + x.to_string() + " shaped unlike its result " +
+                                                   y.to_string() + ": the tile-op trace's ACC_INIT takes a one-column operand or a tile of its shape");
                         }
                         feed(x, "South");   // the init's edge: it enters south and climbs to its PE
                         TileOp in;
@@ -429,19 +429,19 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                 const SlotRef& x = a.op == "getrf" ? a.args.at(0) : a.op == "gemm_sub" ? a.args.at(0) : a.args.at(1);
                 const TensorOperand& yb = t.operand(y.operand);
                 if (tile_at(x).to_string() != y.to_string())
-                    throw L0TraceError(who + w + a.op + " writes " + y.to_string() + " from " + tile_at(x).to_string() +
-                                       ": a renaming call has no L0 op (an L0 LU op updates its tile in place)");
+                    throw TileOpsTraceError(who + w + a.op + " writes " + y.to_string() + " from " + tile_at(x).to_string() +
+                                       ": a renaming call has no trace op (an LU op of the trace updates its tile in place)");
                 // Its other inputs must be other tiles: L-B gives each input a copy of its own, and the replay's kernel
                 // reads them from the one buffer it is overwriting (CodeRabbit on #784).
                 for (const SlotRef& in : a.args)
                     if (&in != &x && held_at(in).pivot < 0 && tile_at(in).to_string() == y.to_string())
-                        throw L0TraceError(who + w + a.op + " reads its result tile " + y.to_string() +
-                                           " as another input too: L0's kernel overwrites it in place as it reads it");
+                        throw TileOpsTraceError(who + w + a.op + " reads its result tile " + y.to_string() +
+                                           " as another input too: the tile-op trace's kernel overwrites it in place as it reads it");
                 TileOp op;
                 op.outputs = {y};
                 if (a.op == "getrf") {
                     op.kind = TileOpKind::LuDiagFactor;
-                    if (!a.tile2) throw L0TraceError(who + w + "getrf with no pivot result");
+                    if (!a.tile2) throw TileOpsTraceError(who + w + "getrf with no pivot result");
                     op.pivot_slot = static_cast<int>(pivot_rows.size());
                     pivot_rows.push_back(yb.row_begin(y.ti));
                 } else if (a.op == "laswp") {
@@ -450,10 +450,10 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
                     // loaded from DRAM carries none). They are absolute rows, so they apply to the same row block.
                     const Live& pv = held_at(a.args.at(0));
                     if (pv.pivot < 0)
-                        throw L0TraceError(who + w + "laswp reads " + pv.tile.to_string() + ", which no getrf in this run wrote");
+                        throw TileOpsTraceError(who + w + "laswp reads " + pv.tile.to_string() + ", which no getrf in this run wrote");
                     if (yb.row_begin(y.ti) != pivot_rows.at(static_cast<std::size_t>(pv.pivot)))
-                        throw L0TraceError(who + w + "laswp applies " + pv.tile.to_string() + "'s swaps to " + y.to_string() +
-                                           ", in another row block: L0 replays swaps by absolute row");
+                        throw TileOpsTraceError(who + w + "laswp applies " + pv.tile.to_string() + "'s swaps to " + y.to_string() +
+                                           ", in another row block: trace replays swaps by absolute row");
                     op.pivot_slot = pv.pivot;
                 } else if (a.op == "trsm_ll" || a.op == "trsm_ur") {
                     op.kind = a.op == "trsm_ll" ? TileOpKind::TrsmLowerLeft : TileOpKind::TrsmUpperRight;
@@ -480,7 +480,7 @@ inline TileProgram distributed_l0(const DistributedProgram& p, const TileProgram
         const std::string op = tile.substr(0, tile.find('['));
         const MeshOperand* o = p.operand(op);
         if (o && o->io != "temp")
-            throw L0TraceError(who + tile + " ends computed but not stored: L-B's DRAM keeps its old value, and L0's "
+            throw TileOpsTraceError(who + tile + " ends computed but not stored: L-B's DRAM keeps its old value, and the tile-op trace's "
                                "buffers are its DRAM");
     }
     // What the program holds to its end (`reads 0`) is released there, so the replay ends with every slot free.
@@ -506,22 +506,22 @@ inline std::string compare_trace(const DistributedProgram& p, const TileProgram&
     return {};
 }
 
-// A run's L0 check (kpu-run's, M3d-2a): L-B runs `p` from `inputs`, its trace is made, and the trace is replayed. A
-// program with no L0 form (L0TraceError: a renaming call, a gather's rows) has no trace, and says so in `no_trace`,
+// A run's tile-op trace check (kpu-run's, M3d-2a): L-B runs `p` from `inputs`, its trace is made, and the trace is replayed. A
+// program with no tile-op trace form (TileOpsTraceError: a renaming call, a gather's rows) has no trace, and says so in `no_trace`,
 // which is not a failure. Anything else is: an L-B that throws, a replay that throws (PlacementError: a slot left
 // held), or a replay unlike L-B (`bad`; CodeRabbit, local review of M3d-2a: a throwing replay read as "no trace").
 // `replay` is TileProgramReference's run, by default.
-struct L0Check {
+struct TileOpsCheck {
     std::optional<TileProgram> trace, lb_result;
     std::string no_trace;   // why there is no trace (none: empty)
     std::string bad;        // why the check failed (none: empty)
 };
-inline L0Check check_l0(const DistributedProgram& p, const TileProgram& inputs,
+inline TileOpsCheck check_tileops(const DistributedProgram& p, const TileProgram& inputs,
                         const std::function<void(TileProgram&)>& replay = [](TileProgram& t) {
                             TileProgramReference ref;
                             ref.run(t);
                         }) {
-    L0Check c;
+    TileOpsCheck c;
     DistributedBehavioral lb;
     try {
         lb.run(p, inputs);
@@ -531,12 +531,12 @@ inline L0Check check_l0(const DistributedProgram& p, const TileProgram& inputs,
     }
     c.lb_result = lb.result();
     try {
-        c.trace = distributed_l0(p, inputs, lb.executed());
-    } catch (const L0TraceError& e) {
+        c.trace = distributed_tileops(p, inputs, lb.executed());
+    } catch (const TileOpsTraceError& e) {
         c.no_trace = e.what();
         return c;
     } catch (const std::exception& e) {
-        c.bad = std::string("the L0 trace: ") + e.what();
+        c.bad = std::string("the tile-op trace: ") + e.what();
         return c;
     }
     try {
@@ -544,7 +544,7 @@ inline L0Check check_l0(const DistributedProgram& p, const TileProgram& inputs,
         replay(replayed);
         c.bad = compare_trace(p, replayed, *c.lb_result);
     } catch (const std::exception& e) {
-        c.bad = std::string("the L0 trace's replay: ") + e.what();
+        c.bad = std::string("the tile-op trace's replay: ") + e.what();
     }
     return c;
 }

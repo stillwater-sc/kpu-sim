@@ -1,6 +1,6 @@
 # The tile-op trace golden corpus (.tileops; .l0 before #837): the BYTES ARE THE EVIDENCE.
 #
-# These files are compared byte for byte by tests/program/test_l0_corpus, so git must never
+# These files are compared byte for byte by tests/program/test_tileops_corpus, so git must never
 # transform them on checkout. Without this, a Windows checkout rewrites every LF as CRLF and
 # the byte-stability check fails there while passing on Linux -- which is exactly what
 # happened in CI on #299: three builds red on a corpus that was green locally.

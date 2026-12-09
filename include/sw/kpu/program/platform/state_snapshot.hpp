@@ -27,7 +27,7 @@
 // L3 contents. The tag makes that collision impossible rather than unlikely.
 //
 // NOT A FILE FORMAT. The canonical bytes are an in-process representation: float bits
-// are copied verbatim, which is exact and not portable. L0 is the portable format
+// are copied verbatim, which is exact and not portable. The tile-op trace is the portable format
 // (#265), and a snapshot that needs to cross a machine belongs there. Nothing is lost
 // by saying so: this project builds Release with -march=native, so a result is already
 // host-specific and a cross-machine cache would be unsound for a different reason.

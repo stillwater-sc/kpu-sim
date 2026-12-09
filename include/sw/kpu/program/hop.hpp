@@ -2,7 +2,7 @@
 // include/sw/kpu/program/hop.hpp
 // The legs of the movement chain and the processes that own them.
 //
-// These outlived the L0 L-T1 executor they were written for (retired in
+// These outlived the trace's L-T1 executor they were written for (retired in
 // kpu-run-csp-programs step 4e): the tile-flow record's `hop` and `mover` columns and
 // the orchestration ABI's PLACE leg name a leg by this enum, and the values are part of
 // both formats.

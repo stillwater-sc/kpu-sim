@@ -2,7 +2,7 @@
 // tests/program/test_virtual_platform.cpp
 // A run is a pure function of (program, initial_state, deployment, level)
 // (#282 increment 2). run_at() took three of the four; the platform takes all of them
-// and restores the state FIRST. An L0 program runs at L-B only (kpu-run-csp-programs
+// and restores the state FIRST. A tile-op trace runs at L-B only (kpu-run-csp-programs
 // step 4e), so what differs by level is checked on a CSP program.
 //
 // SPDX-License-Identifier: MIT
@@ -158,7 +158,7 @@ TEST_CASE("the identity moves when any one of the four inputs moves",
     const auto base = platform.run(h, ExecutionLevel::Behavioral, initial);
 
     SECTION("a different level") {
-        // An L0 program runs at L-B only; a timed level is refused, not substituted. (The
+        // A tile-op trace runs at L-B only; a timed level is refused, not substituted. (The
         // level's place in the identity is checked on a CSP program, above.)
         CHECK_THROWS_AS(platform.run(h, ExecutionLevel::BlockSequential, initial),
                         std::invalid_argument);
@@ -542,7 +542,7 @@ TEST_CASE("every RunIdentity field is either compared or a declared label, and a
         {"snapshot_digest",   perturbed([](RunIdentity& o) { o.snapshot_digest += "x"; })},
         {"deployment_digest", perturbed([](RunIdentity& o) { o.deployment_digest += "x"; })},
         {"placement",         perturbed([](RunIdentity& o) { o.placement += "x"; })},
-        // (`residency`, `stream_digest` and the `dataflow` label were inputs of the L0 L-T1
+        // (`residency`, `stream_digest` and the `dataflow` label were inputs of the tile-op trace L-T1
         // executor, and left the identity with it in kpu-run-csp-programs step 4e.)
         // Added with CSP programs on the platform (kpu-run-csp-programs step 4a): L-CA's window
         // is a schedule option, and two runs differing only in it have different makespans.
@@ -634,7 +634,7 @@ TEST_CASE("a level with no stepper is refused, and so is a multi-device deployme
     VirtualPlatform platform = default_platform();
     const ProgramHandle h = platform.load_program(filled("matmul"));
     const StateSnapshot initial = platform.snapshot();
-    // L-T1 too: an L0 program steps at L-B; a CSP program's L-T1 cursor replays its records.
+    // L-T1 too: a tile-op trace steps at L-B; a CSP program's L-T1 cursor replays its records.
     CHECK_THROWS_AS(platform.step_begin(h, ExecutionLevel::BlockSequential, initial),
                     std::invalid_argument);
     CHECK_THROWS_AS(platform.step_begin(h, ExecutionLevel::ResourceTransactional, initial),
@@ -735,7 +735,7 @@ TEST_CASE("Platform: a csp 2 program loads, and every level runs it against L-B"
     const MeshProgramHandle h = vp.load_mesh(p, csp::distributed_inputs(p, 1));
     CHECK(vp.mesh_program_count() == 1);
     CHECK(vp.mesh_text(h) == csp::lang::print_distributed(p));
-    const csp::L0Check oracle = vp.mesh_reference(h);
+    const csp::TileOpsCheck oracle = vp.mesh_reference(h);
     INFO(oracle.bad);
     REQUIRE(oracle.bad.empty());
     const MeshPlatformRun lb = vp.run_mesh(h, ExecutionLevel::Behavioral);

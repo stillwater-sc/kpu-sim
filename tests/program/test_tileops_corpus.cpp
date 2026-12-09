@@ -1,6 +1,6 @@
 // ============================================================================
-// tests/program/test_l0_corpus.cpp
-// The golden corpus (#265 increment 3): checked-in .l0 files that CI LOADS AND
+// tests/program/test_tileops_corpus.cpp
+// The golden corpus (#265 increment 3): checked-in .tileops files that CI LOADS AND
 // EXECUTES.
 //
 // This exists because kernels/bin/*.kpubin rotted -- opcodes renumbered with no
@@ -8,9 +8,9 @@
 // variant". A version policy that is not tested is a version policy that will be
 // wrong, so the checked-in files are the evidence that old files still work.
 //
-// Every file here is a TRACE kpu-sim wrote: `kpu-run --program <case>.csp --emit-l0 ...` ran
-// the case's CSP program, and wrote its L0 once every level agreed with it (ADR 0004 §4:
-// kpu-sim is the one source of an L0; kpu-run-csp-programs step 5).
+// Every file here is a TRACE kpu-sim wrote: `kpu-run --program <case>.csp --emit-tileops ...` ran
+// the case's CSP program, and wrote its tile-op trace once every level agreed with it (ADR 0004 §4:
+// kpu-sim is the one source of a tile-op trace; kpu-run-csp-programs step 5).
 //
 // Paths are relative to the project root; the test's WORKING_DIRECTORY is set to
 // CMAKE_SOURCE_DIR, following tests/compiler's convention.
@@ -23,10 +23,10 @@
 
 #include <sw/kpu/program/driver/execution_level.hpp>
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
-#include <sw/kpu/program/csp/distributed_l0.hpp>
+#include <sw/kpu/program/csp/distributed_tileops.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/driver/program_spec.hpp>
-#include <sw/kpu/program/serialize/l0_format.hpp>
+#include <sw/kpu/program/serialize/tileops_format.hpp>
 #include <sw/kpu/program/tile_check.hpp>
 
 #include <cmath>
@@ -81,7 +81,7 @@ const std::vector<Case>& cases() {
 }
 
 // The trace kpu-sim produces TODAY from a case's program, on the inputs kpu-run synthesizes:
-// what `kpu-run --emit-l0` would write now.
+// what `kpu-run --emit-tileops` would write now.
 // The recorded inputs' values, into the operands the program declares. A recorded operand must be shaped as the
 // program declares it, since its values are indexed by the program's shape (CodeRabbit on #816: a program that
 // changed a shape would read past the recorded values). Empty, or why not.
@@ -113,7 +113,7 @@ TileProgram trace_of(const char* program, const char* input = nullptr) {
         const std::string why = take_recorded(in, recorded);
         if (!why.empty()) FAIL(std::string(input) + " for " + program + ": " + why);
     }
-    const csp::L0Check c = csp::check_l0(p, in);
+    const csp::TileOpsCheck c = csp::check_tileops(p, in);
     INFO(c.bad << c.no_trace);
     REQUIRE(c.bad.empty());
     REQUIRE(c.trace.has_value());
@@ -326,7 +326,7 @@ TEST_CASE("the corpus's kernel case carries no values, and runs once they are sy
     CHECK_FALSE(info.has_values);
     CHECK_FALSE(info.has_streams);
 
-    // Still the trace kpu-sim writes today (`kpu-run --emit-l0-kernel`) -- the same staleness
+    // Still the trace kpu-sim writes today (`kpu-run --emit-tileops-kernel`) -- the same staleness
     // check the valued cases get, and it doubles as byte stability, so a format change fails
     // here and forces the version question rather than being absorbed silently.
     const TileProgram trace = trace_of("matmul_32x32x32_t16.csp");
@@ -337,7 +337,7 @@ TEST_CASE("the corpus's kernel case carries no values, and runs once they are sy
     // about nothing, which is why the driver refuses that.
     const DeviceSpec ds;
     const auto device = make_device(ds);
-    // L-B, the level an L0 program runs at; the same program filled the same way in memory is
+    // L-B, the level a tile-op trace runs at; the same program filled the same way in memory is
     // the reference.
     TileProgram filled = kernel, fresh = trace;
     fill_inputs(filled);

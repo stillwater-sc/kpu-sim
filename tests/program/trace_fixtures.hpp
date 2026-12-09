@@ -1,11 +1,11 @@
 // ============================================================================
 // tests/program/trace_fixtures.hpp
-// L0 fixtures, taken the one way an L0 is made: L-B runs a CSP program and records its trace
+// Tile-op trace fixtures, taken the one way a tile-op trace is made: L-B runs a CSP program and records its trace
 // (docs/plans/retire-l0-derivations.md §3.1-3.2; ADR 0004 §4). The program is csp 2 (the one-format migration's
 // M5-2g): a matmul is the native gemm generator's, on one node of the s1 mesh deck; an LU, and the shapes the
 // generator does not make (rectangular tiles), are checked-in csp 2 files (tests/program/csp2).
 //
-//   WRONG    TileProgram p = derive(ps); fill(p, ps);      an L0 written by C++
+//   WRONG    TileProgram p = derive(ps); fill(p, ps);      a tile-op trace written by C++
 //   CORRECT  TileProgram p = trace_of(gen("matmul", 48, 16));
 //
 // A trace carries its inputs (distributed_inputs: small integers, a per-channel scale's within its domains, an
@@ -18,7 +18,7 @@
 #pragma once
 
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
-#include <sw/kpu/program/csp/distributed_l0.hpp>
+#include <sw/kpu/program/csp/distributed_tileops.hpp>
 #include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
@@ -69,14 +69,14 @@ inline csp::DistributedProgram program_of(const Gen& g) {
 }
 
 // L-B's run of the program on its synthesized inputs, checked: the trace (which replays to L-B) and L-B's values.
-inline csp::L0Check reference_of(const csp::DistributedProgram& p) {
-    csp::L0Check c = csp::check_l0(p, csp::distributed_inputs(p));
+inline csp::TileOpsCheck reference_of(const csp::DistributedProgram& p) {
+    csp::TileOpsCheck c = csp::check_tileops(p, csp::distributed_inputs(p));
     if (!c.bad.empty()) throw std::runtime_error("trace_fixtures: " + p.name + ": " + c.bad);
-    if (!c.trace) throw std::runtime_error("trace_fixtures: " + p.name + " has no L0 form: " + c.no_trace);
+    if (!c.trace) throw std::runtime_error("trace_fixtures: " + p.name + " has no tile-op trace form: " + c.no_trace);
     return c;
 }
 
-// The program's L0, on its inputs, before it runs: what `kpu-run --emit-l0` writes.
+// The program's tile-op trace, on its inputs, before it runs: what `kpu-run --emit-tileops` writes.
 inline TileProgram trace_of(const csp::DistributedProgram& p) { return *reference_of(p).trace; }
 inline TileProgram trace_of(const Gen& g) { return trace_of(program_of(g)); }
 inline TileProgram trace_of_file(const std::string& path) { return trace_of(program_of_file(path)); }

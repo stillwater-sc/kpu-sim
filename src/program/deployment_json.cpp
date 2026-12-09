@@ -19,7 +19,7 @@ namespace {
 
 // ORDERED, not the default. nlohmann's `json` sorts keys, which is deterministic but puts
 // "analytical" before "name" -- and a spec file is meant to be read and diffed, which is the
-// same reason the L0 format is text at all. Insertion order lets the canonical output read
+// same reason the tile-op trace format is text at all. Insertion order lets the canonical output read
 // like the ADR's example, and the writer fixes the order, so the bytes stay deterministic.
 using json = nlohmann::ordered_json;
 
@@ -842,7 +842,7 @@ std::string to_json(const DeploymentSpec& spec) {
     //
     // An earlier version of this comment claimed the opposite, left over from the sorted
     // default. Two spaces and a trailing newline make a spec file reviewable in a diff,
-    // which is the same reason the L0 format is text.
+    // which is the same reason the tile-op trace format is text.
     return root.dump(2) + "\n";
 }
 
