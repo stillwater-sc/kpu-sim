@@ -65,6 +65,7 @@ and fixed-width (the u16s are not aligned), so a browser reads it with a `DataVi
   "nodes": [ {
       "node": 0,
       "block": "dmm1x1/cf[0]/array",        // the structure record's pe_array block
+      "array": "node0.array",               // the array component's name, the one a fault message gives
       "rows": 64, "cols": 64,               // R and C: the array, and the A and B stream buffers
       "lane_capacity": 64,                  // the elements a stream buffer holds: one L2 row's
       "read_delay": 32,                     // D: the Streamer's read pipeline, from a read to its write
@@ -182,7 +183,9 @@ does the Machine view's card for a `pe_array` block. The view has two panels on 
 - **The array:** each PE's six locations, with the stream buffers filling and emptying at the west and north
   edges, the init words entering south and the results leaving north.
 
-A run that stopped on a fault opens at its clock, the PE it names outlined.
+A run that stopped on a fault opens at its clock, the PE it names outlined on the node whose array raised it (the
+manifest's `array`, the name the fault message gives). A link that names a clock (`t=`, or `ps=` from the Machine
+view's card, the window's start) opens there instead. A link to a node or block the record does not hold says so.
 
 ## The orientation it records
 

@@ -465,6 +465,7 @@ TEST_CASE("aflow: a machine run records the nodes asked for, into its run direct
     REQUIRE(ar.manifest["nodes"].size() == 1);
     const auto& n0 = ar.manifest["nodes"][0];
     CHECK(n0["block"].get<std::string>().ends_with("/cf[0]/array"));   // the structure record's pe_array block
+    CHECK(n0["array"].get<std::string>().ends_with(".array"));   // the component's name, which a fault message gives
     CHECK(ar.manifest["format"] == "kpu-aflow");
     CHECK(ar.manifest["end"] == mr.run.kpu_cycles);
     const std::uint32_t R = n0["rows"], C = n0["cols"];
@@ -545,6 +546,8 @@ TEST_CASE("aflow: a run that faults keeps its failing clock's PE frame, and says
     const std::uint32_t row = static_cast<std::uint32_t>(std::stoul(f.substr(pe + 3)));
     const std::uint32_t col = static_cast<std::uint32_t>(std::stoul(f.substr(f.find(',', pe) + 1)));
     const auto& n0 = ar.manifest["nodes"][0];
+    // The fault names the array that raised it by the name the node records, so a view outlines its PE on that node only.
+    CHECK_THAT(f, ContainsSubstring("cycle::PEArray " + n0["array"].get<std::string>() + " at cycle "));
     const Decoded d = decode(ar, 0, n0["rows"].get<std::uint32_t>() + n0["cols"].get<std::uint32_t>());
     REQUIRE_FALSE(d.pes.empty());
     CHECK(d.pes.back().clock == clock);

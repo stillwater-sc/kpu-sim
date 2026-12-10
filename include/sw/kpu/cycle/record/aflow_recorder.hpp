@@ -217,6 +217,7 @@ public:
             }
             nodes.push_back({{"node", n->node},
                              {"block", n->block},
+                             {"array", n->array_name},
                              {"rows", n->R},
                              {"cols", n->C},
                              {"lane_capacity", n->capacity},
@@ -295,7 +296,7 @@ private:
 
     struct Node {
         Node(AflowRecorder& r, std::uint32_t n, std::string b, PEArray& a, Streamer& s)
-            : rec(r), node(n), block(std::move(b)), array(&a), st(&s), program(s.program()), R(a.config().rows),
+            : rec(r), node(n), block(std::move(b)), array_name(a.name()), array(&a), st(&s), program(s.program()), R(a.config().rows),
               C(a.config().cols), capacity(s.a_lanes().capacity()), read_delay(s.config().read_delay),
               array_tap(*this), stream_tap(*this), lane_now(std::size_t(R) + C), current(std::size_t(R) + C, kNone) {}
 
@@ -466,6 +467,7 @@ private:
         AflowRecorder& rec;
         std::uint32_t node;
         std::string block;
+        std::string array_name;   // the component's name, the one a fault message names ("cycle::PEArray <name> at cycle N")
         PEArray* array;
         Streamer* st;
         StreamerProgram program;   // a copy: the record's commands outlive the run

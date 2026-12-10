@@ -170,9 +170,10 @@ class ArrayDataTest(unittest.TestCase):
         block = self.r["meta"]["block"]
         period = self.r["manifest"]["clock"]["period_ps"]
         got = node("out({byBlock: A.nodeFor(m, %s, null).node, byId: A.nodeFor(m, null, '0').node,"
-                   " none: A.nodeFor(m, 'no/such/block', null).node, t: A.clockOf(N, %d), lo: A.clockOf(N, -5),"
+                   " none: A.nodeFor(m, 'no/such/block', null), t: A.clockOf(N, %d), lo: A.clockOf(N, -5),"
                    " hi: A.clockOf(N, 1e18), from: N.from, to: N.to});" % (json.dumps(block), int(period * 100 + period / 2)))
-        self.assertEqual((got["byBlock"], got["byId"], got["none"]), (0, 0, 0))
+        self.assertEqual((got["byBlock"], got["byId"]), (0, 0))
+        self.assertIsNone(got["none"])   # a block not recorded is not replaced by node 0
         self.assertEqual(got["t"], 100)
         self.assertEqual((got["lo"], got["hi"]), (got["from"], got["to"]))
         self.assertEqual(got["to"], self.r["manifest"]["end"])
@@ -189,7 +190,7 @@ class ArrayDataTest(unittest.TestCase):
         self.assertEqual(got["steps"], [9, 4, 4, 20, None, None, 3])
 
     def test_a_fault_names_its_clock_and_pe(self):
-        got = node("N.failure = 'cycle::PEArray dmm/cf[0]/array at cycle 1234: a north collision at PE(3,7): ...';"
+        got = node("N.failure = 'cycle::PEArray ' + (N.array || 'node0.array') + ' at cycle 1234: a north collision at PE(3,7): ...';"
                    " const f = A.fault(N); N.failure = null; out({f, none: A.fault(N)});")
         self.assertEqual((got["f"]["clock"], got["f"]["pe"]), (1234, [3, 7]))
         self.assertIsNone(got["none"])
@@ -233,6 +234,44 @@ out({ big: A.bufferDepth({ rows }), real: A.bufferDepth(N), none: A.bufferDepth(
         self.assertEqual(got["big"], 96)
         self.assertEqual(got["real"], got["want"])
         self.assertEqual(got["none"], 1)
+
+    # CodeRabbit on #845: each fails on the view before its fix.
+    def test_an_unusable_t_falls_through_to_ps(self):
+        got = node("const J = A.jumps(N); out(A.openClock(N, 'abc', String(150 * N.period_ps), null, J));")
+        self.assertEqual(got, 150)
+
+    def test_an_accumulators_class_is_the_recorded_name(self):
+        got = node("out(A.ALU_CLASSES);")
+        self.assertEqual(got, ["useful", "padded", "draining", "waiting"])   # aflow-format.md, bits 5-6
+
+    def test_a_phase_the_recording_stopped_inside_stays_open(self):
+        got = node("""const V = A.NEVER;
+out({ wait: A.phases({ side: 'A', issued: 10, returned: 30, written: V, first_out: V, last_out: V }),
+      stream: A.phases({ side: 'A', issued: 10, returned: 30, written: 42, first_out: 43, last_out: V }) });""")
+        self.assertIn(["wait", 30, None], got["wait"])
+        self.assertIn(["stream", 43, None], got["stream"])
+
+    def test_a_node_not_recorded_is_not_replaced_by_another(self):
+        got = node("""out({ block: A.nodeFor(m, 'dmm/cf[9]/array', null), id: A.nodeFor(m, null, '9'),
+      none: A.nodeFor(m, null, null).node, mine: A.nodeFor(m, m.nodes[0].block, null).node });""")
+        self.assertIsNone(got["block"])
+        self.assertIsNone(got["id"])
+        self.assertEqual((got["none"], got["mine"]), (0, 0))
+
+    def test_a_fault_outlines_its_pe_on_its_own_node_only(self):
+        got = node("""const f = 'cycle::PEArray n3.array at cycle 77: PE(3,7) starts before its init has reached it';
+const mk = arr => Object.assign({}, N, { array: arr, failure: f });
+out({ other: A.fault(mk('n0.array')), own: A.fault(mk('n3.array')), legacy: A.fault(mk(null)) });""")
+        self.assertIsNone(got["other"]["pe"])
+        self.assertEqual(got["other"]["clock"], 77)   # the run's failure, still said on every node
+        self.assertEqual(got["own"]["pe"], [3, 7])
+        self.assertEqual(got["legacy"]["pe"], [3, 7])   # a record without the array's name keeps the old reading
+
+    def test_the_page_drops_a_stale_node_load(self):
+        page = (HERE / "index.html").read_text(encoding="utf-8")
+        body = page[page.index("async function openNode"):]
+        body = body[:body.index("\nfunction ")] if "\nfunction " in body else body
+        self.assertIn("mine !== loading", body)
 
     def test_the_page_spreads_no_record_into_a_call(self):
         page = (HERE / "index.html").read_text(encoding="utf-8")

@@ -26,7 +26,7 @@ const EDGE = { WEST: 0, NORTH_IN: 1, SOUTH_IN: 2, NORTH_OUT: 3 };
 const EDGE_NAMES = ["west", "north-in", "south-in", "north-out"];
 const PE_FLAG = { FIRST: 1, LAST: 2, INIT: 4, NEGATE: 8, PADDED: 16 };
 const ROW_FLAG = { FIRST: 1, LAST: 2, INIT: 4, NEGATE: 8, SEAMLESS: 16, COPY: 32 };
-const ALU_CLASSES = ["mac", "add", "max", "other"];   // an acc entry's bits 5-6
+const ALU_CLASSES = ["useful", "padded", "draining", "waiting"];   // an acc entry's bits 5-6 (#547, aflow-format.md)
 
 // ---------------------------------------------------------------------- reading the record
 function u8(b) { return b instanceof Uint8Array ? b : new Uint8Array(b); }
@@ -49,7 +49,7 @@ function manifest(m) {
 // decoded and indexed by clock. `bufs` holds the node's four streams' bytes: { rows, lanes, pes, edges }.
 function node(m, nodeEntry, bufs) {
   const R = nodeEntry.rows, C = nodeEntry.cols, D = nodeEntry.read_delay;
-  const N = { node: nodeEntry.node, block: nodeEntry.block, R, C, D, laneCapacity: nodeEntry.lane_capacity,
+  const N = { node: nodeEntry.node, block: nodeEntry.block, array: nodeEntry.array || null, R, C, D, laneCapacity: nodeEntry.lane_capacity,
               commands: nodeEntry.commands || [], period_ps: (m.clock && m.clock.period_ps) || 1000 };
   // Rows.
   const rb = view(bufs.rows), rows = [];
@@ -175,14 +175,16 @@ function laneKey(row) {
 //   wait   [returned, written)     back, waiting in the read pipeline: the row's slack
 //   write  [written, written + 1)  the parallel write into the stream buffer
 //   stream [first_out, last_out + 1)  its elements leaving, one a clock (an init row: none; it leaves at its write)
+// A phase the recording stopped inside (a capped or faulted record) ends at null: open, drawn to the record's end.
 function phases(row) {
   const out = [], has = x => x !== NEVER;
   if (has(row.issued) && has(row.returned) && row.returned > row.issued) out.push(["read", row.issued, row.returned]);
   if (has(row.issued) && !has(row.returned)) out.push(["read", row.issued, null]);   // still in flight at the end
   if (has(row.returned) && has(row.written) && row.written > row.returned) out.push(["wait", row.returned, row.written]);
+  if (has(row.returned) && !has(row.written)) out.push(["wait", row.returned, null]);   // back, not yet written
   if (has(row.written)) out.push(["write", row.written, row.written + 1]);
-  if (row.side !== "I" && has(row.first_out) && has(row.last_out) && row.last_out > row.written)
-    out.push(["stream", row.first_out, row.last_out + 1]);
+  if (row.side !== "I" && has(row.first_out))
+    out.push(["stream", row.first_out, has(row.last_out) ? row.last_out + 1 : null]);   // null: still streaming
   return out;
 }
 
@@ -259,24 +261,22 @@ function jumps(N) {
 // The clock and PE a run that stopped on a fault names, from its failure: { clock, pe: [row, col] or null }, or null
 // when the run did not stop on one. The record's last frame is the failing clock's (the recorder delivers it before
 // the exception leaves the array).
+// The PE is this node's only when the failure names this node's array ("cycle::PEArray <its name> at cycle N"): the
+// failure is the run's, copied into every node. A record without the array's name (before it was recorded) keeps it.
 function fault(N) {
   if (!N.failure) return null;
-  const pe = /PE\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)/.exec(N.failure);
+  const mine = !N.array || N.failure.includes("cycle::PEArray " + N.array + " at cycle ");
+  const pe = mine ? /PE\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)/.exec(N.failure) : null;
   const cyc = /cycle\s+(\d+)/.exec(N.failure);
   const clock = cyc ? Number(cyc[1]) : (N.pesClocks.length ? N.pesClocks[N.pesClocks.length - 1] : N.to);
   return { clock, pe: pe ? [Number(pe[1]), Number(pe[2])] : null, message: N.failure };
 }
 
-// The record's node for a block id (the Machine view's pe_array block), or its first node.
+// The record's node for a node id or a block id (the Machine view's pe_array block); the first node when neither is
+// given; null when the one asked for was not recorded (a run records node 0 unless told otherwise), never another.
 function nodeFor(m, block, nodeId) {
-  if (nodeId != null && nodeId !== "") {
-    const n = m.nodes.find(x => String(x.node) === String(nodeId));
-    if (n) return n;
-  }
-  if (block) {
-    const n = m.nodes.find(x => x.block === block);
-    if (n) return n;
-  }
+  if (nodeId != null && nodeId !== "") return m.nodes.find(x => String(x.node) === String(nodeId)) || null;
+  if (block) return m.nodes.find(x => x.block === block) || null;
   return m.nodes[0];
 }
 
@@ -293,7 +293,7 @@ function openClock(N, t, ps, fault, J) {
   const asked = t === null || t === undefined || t === "" ? NaN : Number(t);
   let c = N.from;
   if (Number.isFinite(asked)) c = asked;
-  else if ((t === null || t === undefined) && ps !== null && ps !== undefined) c = clockOf(N, ps);
+  else if (ps !== null && ps !== undefined && ps !== "") c = clockOf(N, ps);   // an unusable ?t= falls through to it
   else if (fault) c = fault.clock;
   else if (J && J.length && J[0].firstProduct !== null) c = J[0].firstProduct;
   return Number.isFinite(c) ? Math.max(N.from, Math.min(N.to, Math.round(c))) : N.from;

@@ -155,17 +155,28 @@ async function load() {
   } catch (e) { $("msg").textContent = "Cannot read the record: " + e.message; return; }
   $("node").innerHTML = S.m.nodes.map(n => '<option value="' + esc(n.node) + '">' + esc(n.node) + " · " + esc(n.block || "") + "</option>").join("");
   const pick = AD.nodeFor(S.m, params.get("block"), params.get("node"));
+  if (!pick) {   // asked for a node or block the run did not record: say so, not show another node as if it were it
+    $("msg").textContent = "Not recorded: " + (params.get("node") !== null && params.get("node") !== "" ? "node " + params.get("node")
+      : "block " + params.get("block")) + " is not in this aflow record (recorded: " +
+      S.m.nodes.map(n => "node " + n.node).join(", ") + "). Choose a recorded node above, or rerun with --aflow naming it.";
+    return;
+  }
   $("node").value = String(pick.node);
   await openNode(pick, true);
 }
 
+let loading = 0;   // the latest openNode: a slower, earlier load finishing last must not replace the node chosen
 async function openNode(entry, first) {
-  const s = entry.streams;
+  const s = entry.streams, mine = ++loading;
   let bufs;
   try {
     const [rows, lanes, pes, edges] = await Promise.all([s.rows, s.lanes, s.pes, s.edges].map(fetchBytes));
     bufs = { rows, lanes, pes, edges };
-  } catch (e) { $("msg").textContent = "Cannot read node " + entry.node + "'s streams: " + e.message; return; }
+  } catch (e) {
+    if (mine === loading) $("msg").textContent = "Cannot read node " + entry.node + "'s streams: " + e.message;
+    return;
+  }
+  if (mine !== loading) return;
   const N = AD.node(S.m, entry, bufs);
   S.N = N;
   S.cap = AD.bufferDepth(N);   // once per node, not per redraw
