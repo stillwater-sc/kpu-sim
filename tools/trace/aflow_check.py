@@ -152,8 +152,20 @@ def load(bundle):
                 inside = False
             if not inside:
                 raise Unreadable(f"node {n.get('node')!r}: its {k} stream {v!r} is not a file of the bundle")
+        commands = n.get("commands", [])
+        if not isinstance(commands, list):
+            raise Unreadable(f"node {n.get('node')!r}: its commands are {commands!r}, not a list")
+        by_id = {}
+        for c in commands:   # an id names the rows' commands; b_lanes is an init row's width
+            cid = _int(c.get("id"), 0, 0xFFFE) if isinstance(c, dict) else None
+            width = _int(c.get("b_lanes", 0), 0, C) if isinstance(c, dict) else None
+            if cid is None or width is None or cid in by_id:
+                raise Unreadable(f"node {n.get('node')!r}: a command {c!r} needs a distinct integer id (0..65534) "
+                                 f"and b_lanes 0..{C}")
+            by_id[cid] = {"b_lanes": c["b_lanes"]} if "b_lanes" in c else {}
         raw = {k: _read(d / v) for k, v in names.items()}
-        out.append({"node": n.get("node"), "R": R, "C": C, "D": D, "meta": n, "names": names, "raw": raw})
+        out.append({"node": n.get("node"), "R": R, "C": C, "D": D, "meta": n, "names": names, "raw": raw,
+                    "commands": by_id})
     return {"manifest": man, "nodes": out}
 
 
@@ -312,7 +324,7 @@ def _check_node(rep, node, lo, hi, last, limit):
     for s in shape:
         bad("A0", s)
     counts_m = node["meta"].get("counts") if isinstance(node["meta"].get("counts"), dict) else {}
-    commands = {c["id"]: c for c in node["meta"].get("commands") or [] if isinstance(c, dict) and "id" in c}
+    commands = node["commands"]   # validated by load()
     for key, got in (("rows", len(rows)), ("pes_frames", len(pes_index)), ("lanes_frames", len(lanes_index)),
                      ("edges", len(edges))):
         if key in counts_m and counts_m[key] != got:   # a stream lost whole, or cut, though its bytes are whole

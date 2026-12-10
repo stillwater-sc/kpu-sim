@@ -399,7 +399,10 @@ class AflowCheckSelfTest(unittest.TestCase):
                            ("cols a string", lambda m: m["nodes"][0].update(cols="64")),
                            ("a Windows path", lambda m: m["nodes"][0]["streams"].update(rows="..\\x.rows")),
                            ("a drive", lambda m: m["nodes"][0]["streams"].update(rows="C:x.rows")),
-                           ("a NUL", lambda m: m["nodes"][0]["streams"].update(rows="node0\0.rows"))):
+                           ("a NUL", lambda m: m["nodes"][0]["streams"].update(rows="node0\0.rows")),
+                           ("a command id not an integer", lambda m: m["nodes"][0]["commands"][0].update(id=[])),
+                           ("a width not an integer", lambda m: m["nodes"][0]["commands"][0].update(b_lanes="4")),
+                           ("commands not a list", lambda m: m["nodes"][0].update(commands={}))):
             with self.subTest(name):
                 m = json.loads(json.dumps(self.b.manifest))
                 edit(m)
