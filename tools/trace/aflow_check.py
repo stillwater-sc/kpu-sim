@@ -20,9 +20,10 @@ nothing at or after `truncated_at` is checked):
     A0  shape       every stream is whole; frames are in clock order, inside the window and the run; entries name a PE
                     of the array and a location 0..5, in row-major and location order, one entry per location
     A1  A east      an A element at PE(i, j) in clock t was at PE(i, j-1) in t-1, or (j = 0) entered the west edge on
-                    row i in t-1: same command and element
+                    row i in t-1: same command and element; and (j < C-1) it is at PE(i, j+1) in t+1, so an A the
+                    array drops is a violation wherever it drops
     A2  B south     a B element at PE(i, j) in clock t was at PE(i-1, j) in t-1, or (i = 0) entered the north edge on
-                    column j in t-1
+                    column j in t-1; and (i < R-1) it is at PE(i+1, j) in t+1
     A3  north only  a result passing north through PE(i, j) in t (its north register) came from PE(i+1, j) in t-1, passing
                     or launched there (its last product); an init climbing through PE(i, j) came from PE(i+1, j)'s init
                     register, or (i = R-1) entered the south edge on column j in t-1; an init is for its own row or one
@@ -32,12 +33,14 @@ nothing at or after `truncated_at` is checked):
     A5  operands meet  every A has its B, of the same command and element, in its PE and clock, or the product is padded
                     (and then has no B)
     A6  lanes       each stream buffer's left falls by exactly one a clock while it streams, naming the element it
-                    streamed; it is written only when it holds its credit (left <= 1 the clock before); its credit is
-                    left <= 1
+                    streamed (element n-left-1 of the n it was written); a buffer holding elements has a frame the
+                    next clock; it is written only when it holds its credit (left <= 1 the clock before); its credit
+                    is left <= 1
     A7  rows        every row is back from L2 by its write (returned <= written), and is written read_delay clocks after
-                    its read; a copy (a repeated init row) reads nothing: returned = issued
+                    its read; a copy (a repeated init row) reads nothing: returned = issued; a row is never left
+                    unwritten past its write clock, but by a run that stopped (truncated, or on a failure)
     A8  the stream  an A or B row's elements leave its stream buffer on consecutive clocks, first at written + 1 and last
-                    at written + elements, and element k enters its edge (A west, B north) on its lane at
+                    at written + elements (each, when the record covers that clock), and element k enters its edge (A west, B north) on its lane at
                     written + 2 + k, with the row's command
     A9  init rows   an init row's words enter the south edge at written + 1, word j on column j, each naming the row's
                     command and its row
@@ -95,6 +98,15 @@ def load(bundle):
     nodes = man.get("nodes")
     if not isinstance(nodes, list):
         raise Unreadable("manifest.json has no nodes list")
+    win = man.get("window")
+    if not isinstance(win, dict):
+        raise Unreadable("manifest.json has no window")
+    for where, v, may_be_null in (("window.from", win.get("from"), False), ("window.to", win.get("to"), True),
+                                  ("end", man.get("end"), False), ("truncated_at", man.get("truncated_at"), True)):
+        if v is None and may_be_null:
+            continue
+        if type(v) is not int or v < 0:
+            raise Unreadable(f"manifest.json's {where} is {v!r}, not a clock (a non-negative integer)")
     out = []
     for n in nodes:
         try:
@@ -174,10 +186,8 @@ def check(rec, limit=20):
     """Every invariant on every node. `limit`: violations kept per invariant and node (the count is exact)."""
     rep = Report()
     man = rec["manifest"]
-    win = man.get("window") or {}
-    lo = int(win.get("from") or 0)
-    end = int(man.get("end") or 0)
-    to = win.get("to")
+    win = man["window"]   # its clocks are integers: load() refuses a manifest whose are not
+    lo, end, to = win["from"], man["end"], win.get("to")
     # The clocks a frame may carry: the window's, up to the run's end, and none past the clock the recording stopped.
     last = end if to is None else min(end, int(to) - 1)
     if man.get("truncated_at") is not None:
@@ -185,12 +195,13 @@ def check(rec, limit=20):
     # The clocks checked: those, short of the one the recording stopped in (it may hold part of that clock).
     hi = last if man.get("truncated_at") is not None else last + 1
     rep.checked = [f"A{i}" for i in range(10)]
+    whole = man.get("truncated_at") is None and not man.get("failure")   # a run that stopped on nothing
     for node in rec["nodes"]:
-        _check_node(rep, node, lo, hi, last, limit)
+        _check_node(rep, node, lo, hi, last, limit, whole)
     return rep
 
 
-def _check_node(rep, node, lo, hi, last, limit):
+def _check_node(rep, node, lo, hi, last, limit, whole):
     n, R, C, D = node["node"], node["R"], node["C"], node["D"]
     rows, pes, lanes, edges, shape = decode(node)
     counts = defaultdict(int)
@@ -254,6 +265,20 @@ def _check_node(rep, node, lo, hi, last, limit):
             if not ok:
                 bad("A2", f"clock {t}: B of command {e['command']} element {e['k']} at PE({i},{j}) came from neither "
                           + (f"PE({i - 1},{j})" if i > 0 else f"the north edge on column {j}") + f" in clock {t - 1}")
+
+    # A1, A2 forward: every A short of the last column is in the next column a clock later, and every B short of the
+    # last row in the next row, so an operand the array drops is a violation wherever it drops.
+    for (t, i, j, loc), e in reg.items():
+        if loc not in (LOC_A, LOC_B) or not inside(t) or not inside(t + 1):
+            continue
+        ni, nj = (i, j + 1) if loc == LOC_A else (i + 1, j)
+        if ni >= R or nj >= C:
+            continue
+        nxt = reg.get((t + 1, ni, nj, loc))
+        if nxt is None or (nxt["command"], nxt["k"]) != (e["command"], e["k"]):
+            inv, what = ("A1", "A") if loc == LOC_A else ("A2", "B")
+            bad(inv, f"clock {t}: {what} of command {e['command']} element {e['k']} at PE({i},{j}) is not at "
+                     f"PE({ni},{nj}) in clock {t + 1}")
 
     # A3: results and inits move north only.
     def launched(t, i, j, command):   # PE(i, j)'s last product of `command` in clock t
@@ -323,11 +348,15 @@ def _check_node(rep, node, lo, hi, last, limit):
     # A6: the stream buffers.
     for m in range(R + C):
         name = (f"A lane {m}" if m < R else f"B lane {m - R}")
-        prev_t, prev = None, None
+        prev_t, prev, load_left = None, None, None
         for t in sorted(lanes):
             if not inside(t):
-                prev_t, prev = None, None
+                prev_t, prev, load_left = None, None, None
                 continue
+            # A lane holding elements streams on the next clock: a frame must follow it, without a gap.
+            if prev is not None and prev["left"] > 0 and prev_t + 1 < t:
+                bad("A6", f"clock {prev_t + 1}: {name} held {prev['left']} elements at clock {prev_t} and has no frame "
+                          f"until clock {t}")
             l = lanes[t][m]
             if l["credit"] != (1 if l["left"] <= 1 else 0):
                 bad("A6", f"clock {t}: {name} has {l['left']} elements left and {'holds' if l['credit'] else 'lacks'} its credit")
@@ -340,6 +369,11 @@ def _check_node(rep, node, lo, hi, last, limit):
                         bad("A6", f"clock {t}: {name} went from {before['left']} to {l['left']} elements left while streaming")
                     elif l["streamed_k"] == 0xFFFF:
                         bad("A6", f"clock {t}: {name} streamed but names no element")
+                    elif load_left is not None and l["streamed_k"] != load_left - before["left"]:
+                        bad("A6", f"clock {t}: {name} streamed element {l['streamed_k']}, not element "
+                                  f"{load_left - before['left']} of the {load_left} it was written")
+            if l["loaded"]:
+                load_left = l["left"]   # the row's elements, as written: element k streams when left falls to n-1-k
             prev_t, prev = t, l
         # A lane holding elements at its last frame streams on the next clock: a frame must follow.
         if prev is not None and prev["left"] > 0 and prev_t + 1 < hi and prev_t + 1 not in lanes:
@@ -351,8 +385,11 @@ def _check_node(rep, node, lo, hi, last, limit):
         if w["issued"] >= hi:
             continue
         written = w["written"]
-        if written == NEVER:
-            continue   # the run stopped before its write
+        if written == NEVER:   # never written: only a run that stopped (truncated, or on a failure) leaves one
+            if whole and w["issued"] + D < hi:
+                bad("A7", f"{ident} read at {w['issued']} and never written, though the record runs past its write "
+                          f"clock {w['issued'] + D}")
+            continue
         if written >= hi:
             continue
         if w["returned"] == NEVER or w["returned"] > written:
@@ -363,10 +400,10 @@ def _check_node(rep, node, lo, hi, last, limit):
         if w["flags"] & R_COPY and w["returned"] != w["issued"]:
             bad("A7", f"{ident} is a copy, which reads nothing, but returned at {w['returned']} after its read at {w['issued']}")
         if w["side"] in "AB":
-            if w["first_out"] != NEVER and w["first_out"] < hi and w["first_out"] != written + 1:
-                bad("A8", f"{ident}: its first element left at {w['first_out']}, not the clock after its write ({written + 1})")
-            if w["last_out"] != NEVER and w["last_out"] < hi and w["last_out"] != written + w["elements"]:
-                bad("A8", f"{ident}: its last element left at {w['last_out']}, not {written} + {w['elements']}")
+            for what, got, want in (("first", w["first_out"], written + 1), ("last", w["last_out"], written + w["elements"])):
+                if (got != NEVER and got < hi and got != want) or (got == NEVER and want < hi):
+                    bad("A8", f"{ident}: its {what} element left at {'no clock' if got == NEVER else got}, not "
+                              f"{want} (written at {written}, {w['elements']} elements)")
             edge = WEST if w["side"] == "A" else NORTH_IN
             for k in range(w["elements"]):
                 t = written + 2 + k

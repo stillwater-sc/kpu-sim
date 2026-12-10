@@ -241,6 +241,51 @@ class AflowCheckSelfTest(unittest.TestCase):
         e["k_or_row"] = (w["lane"] + 1) % self.b.node["R"] if self.b.node["R"] > 1 else w["lane"]
         self.fails("A9", also=("A3",))
 
+    # The findings of the local review: each new check fails on the record it guards against.
+    def test_an_A_dropped_in_the_last_column_fails_A1(self):
+        C = self.b.node["C"]
+        t, e = self.b.entries(ac.LOC_A, lambda t, e: e["col"] == C - 1 and t - 1 in self.b.pes)[0]
+        self.b.pes[t].remove(e)
+        self.fails("A1")
+
+    def test_a_B_dropped_in_the_last_row_fails_A2(self):
+        R = self.b.node["R"]
+        t, e = self.b.entries(ac.LOC_B, lambda t, e: e["row"] == R - 1)[0]
+        self.b.pes[t].remove(e)
+        self.fails("A2", also=("A5",))
+
+    def test_a_lane_frame_missing_mid_stream_fails_A6(self):
+        t = next(t for t in sorted(self.b.lanes) if self.b.lanes[t][0]["left"] > 2 and t + 1 in self.b.lanes
+                 and t + 2 in self.b.lanes and not self.b.lanes[t + 1][0]["loaded"])
+        del self.b.lanes[t + 1]
+        self.fails("A6")
+
+    def test_a_lane_that_names_the_wrong_element_fails_A6(self):
+        t = next(t for t in sorted(self.b.lanes) if not self.b.lanes[t][0]["loaded"]
+                 and self.b.lanes[t][0]["streamed_k"] not in (0xFFFF, 0))
+        self.b.lanes[t][0]["streamed_k"] -= 1
+        self.fails("A6")
+
+    def test_a_row_never_written_fails_A7(self):
+        w = next(w for w in self.b.rows if w["side"] == "A")
+        w["written"] = w["first_out"] = w["last_out"] = ac.NEVER
+        self.fails("A7")
+
+    def test_a_row_that_never_streamed_fails_A8(self):
+        w = next(w for w in self.b.rows if w["side"] == "B")
+        w["last_out"] = ac.NEVER
+        self.fails("A8")
+
+    def test_a_clock_that_is_not_an_integer_exits_2(self):
+        for where, v in (("from", "0"), ("from", True), ("end", -1), ("end", 1.5)):
+            with self.subTest(where=where, v=v):
+                m = json.loads(json.dumps(self.b.manifest))
+                (m["window"] if where == "from" else m)[where] = v
+                (self.b.dir / "manifest.json").write_text(json.dumps(m))
+                code, _, err = run(self.b.dir)
+                self.assertEqual(code, 2, err)
+                self.assertIn("not a clock", err)
+
     # The window: a truncated record checks only what it holds.
     def test_a_truncated_record_checks_what_it_holds(self):
         cut = (min(self.b.pes) + max(self.b.pes)) // 2
