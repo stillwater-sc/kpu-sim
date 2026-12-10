@@ -1,7 +1,7 @@
 # The PE-array dataflow view: the L1 stream buffers and the PEs, occupancy first
 
 **Date:** 2026-12-09
-**Status:** In Progress (step 1, the record)
+**Status:** In Progress (step 1, the record, merged in #842; step 2, the checker)
 **Tracking:** #836. Related: #835 (the trace's `DRAIN` port is `North`), #547 (the PE clock classes), #594 (the PE array).
 
 ## 1. Problem Statement

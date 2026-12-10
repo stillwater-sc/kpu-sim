@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""
+Self-test for aflow_check.py (#836 step 2): the clean record passes, and every invariant FAILS on a copy of it that
+breaks that invariant. A checker that passes everything is not a checker. The invariants overlap (an element moved
+off its clock breaks its path and its meeting both), so each case names the invariant it must fail and the ones it
+may also fail, and nothing else may fail.
+
+Usage: python3 test_aflow_check.py <clean-aflow-bundle>   (one with init rows: kpu-run --aflow on a bias-row matmul)
+
+SPDX-License-Identifier: MIT
+Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
+"""
+
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import aflow_check as ac  # noqa: E402
+
+CHECK = HERE / "aflow_check.py"
+BUNDLE = None
+
+
+def run(path, *extra):
+    p = subprocess.run([sys.executable, str(CHECK), str(path), "--json", "--verbose", *extra],
+                       capture_output=True, text=True)
+    report = json.loads(p.stdout) if p.returncode in (0, 1) else None
+    return p.returncode, report, p.stderr
+
+
+class Bundle:
+    """A writable copy of the clean bundle: node 0's streams decoded, edited as records, and written back."""
+
+    def __init__(self, src):
+        self.tmp = Path(tempfile.mkdtemp(prefix="aflow-selftest-"))
+        self.dir = self.tmp / "aflow"
+        shutil.copytree(src, self.dir)
+        self.manifest = json.loads((self.dir / "manifest.json").read_text())
+        rec = ac.load(self.dir)
+        self.node = rec["nodes"][0]
+        self.rows, self.pes, self.lanes, self.edges, bad = ac.decode(self.node)
+        assert not bad, bad
+
+    def path(self, key):
+        return self.dir / self.node["names"][key]
+
+    def save(self):
+        (self.dir / "manifest.json").write_text(json.dumps(self.manifest))
+        b = bytearray()
+        for w in self.rows:
+            b += ac.ROW.pack(w["issued"], w["returned"], w["written"], w["first_out"], w["last_out"], ord(w["side"]),
+                             w["lane"], w["command"], w["slot"], w["l2_row"], w["elements"], w["flags"])
+        self.path("rows").write_bytes(bytes(b))
+        b = bytearray()
+        for t in sorted(self.pes):
+            es = self.pes[t]
+            b += ac.FRAME.pack(t, len(es))
+            for e in es:
+                b += ac.PE.pack(e["row"], e["col"], e["loc"], e["flags"], e["command"], e["k"], e["origin"])
+        self.path("pes").write_bytes(bytes(b))
+        b = bytearray()
+        for t in sorted(self.lanes):
+            b += ac.CLOCK.pack(t)
+            for l in self.lanes[t]:
+                b += ac.LANE.pack(l["left"], l["command"], l["credit"], l["loaded"], l["streamed_k"])
+        self.path("lanes").write_bytes(bytes(b))
+        b = bytearray()
+        for e in self.edges:
+            b += ac.EDGE.pack(e["clock"], e["edge"], e["index"], e["command"], e["k_or_row"], e["flags"])
+        self.path("edges").write_bytes(bytes(b))
+        return self.dir
+
+    def entries(self, loc, pred=lambda t, e: True):
+        """Every (clock, entry) at location `loc`, in clock order, that `pred` admits."""
+        return [(t, e) for t in sorted(self.pes) for e in self.pes[t] if e["loc"] == loc and pred(t, e)]
+
+    def close(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+class AflowCheckSelfTest(unittest.TestCase):
+    def setUp(self):
+        self.b = Bundle(BUNDLE)
+
+    def tearDown(self):
+        self.b.close()
+
+    def fails(self, inv, also=()):
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 1, f"expected {inv} to fail; exit {code}: {err or rep}")
+        got = {v["invariant"] for v in rep["violations"]}
+        self.assertIn(inv, got, rep["violations"][:5])
+        self.assertLessEqual(got, {inv, *also}, rep["violations"][:5])
+
+    # The clean record.
+    def test_the_clean_record_passes(self):
+        code, rep, err = run(BUNDLE, "--summary")
+        self.assertEqual(code, 0, rep["violations"][:5] if rep else err)
+        s = rep["summary"][0]
+        self.assertEqual(s["rows"], len(self.b.rows))
+        self.assertIsNotNone(s["narrowest_slack"])
+        self.assertTrue(any(w["side"] == "I" for w in self.b.rows), "the fixture must carry init rows (A9)")
+
+    # A0: the shape.
+    def test_a_cut_row_stream_fails_A0(self):
+        p = self.b.path("rows")
+        self.b.save()
+        p.write_bytes(p.read_bytes()[:-1])
+        code, rep, _ = run(self.b.dir)
+        self.assertEqual(code, 1)
+        self.assertEqual({v["invariant"] for v in rep["violations"]}, {"A0"})
+
+    def test_a_location_twice_fails_A0(self):
+        t = next(t for t in sorted(self.b.pes) if self.b.pes[t])
+        e = self.b.pes[t][0]
+        self.b.pes[t].insert(1, dict(e))
+        self.fails("A0")
+
+    def test_an_entry_off_the_array_fails_A0(self):
+        t = max(self.b.pes)
+        self.b.pes[t].append(dict(self.b.pes[t][-1], row=self.b.node["R"], col=0))
+        self.fails("A0")
+
+    # A1: A moves east. Its element at PE(i, j > 0) relabelled breaks its path into and out of the PE, and its meeting.
+    def test_an_A_off_its_path_fails_A1(self):
+        t, e = self.b.entries(ac.LOC_A, lambda t, e: e["col"] > 0)[len(self.b.entries(ac.LOC_A)) // 3]
+        e["k"] ^= 1
+        self.fails("A1", also=("A5",))
+
+    # A2: B moves south.
+    def test_a_B_off_its_path_fails_A2(self):
+        t, e = self.b.entries(ac.LOC_B, lambda t, e: e["row"] > 0)[len(self.b.entries(ac.LOC_B)) // 3]
+        e["k"] ^= 1
+        self.fails("A2", also=("A5",))
+
+    # A3: north only.
+    def test_a_result_from_its_own_row_fails_A3(self):
+        t, e = self.b.entries(ac.LOC_NORTH)[0]
+        e["origin"] = e["row"]
+        self.fails("A3")
+
+    def test_an_init_below_its_row_fails_A3(self):
+        found = self.b.entries(ac.LOC_INIT, lambda t, e: e["row"] + 1 < self.b.node["R"])
+        if not found:
+            self.skipTest("no init climbing above the bottom row")
+        t, e = found[0]
+        e["origin"] = e["row"] + 1
+        self.fails("A3")
+
+    # A4: row order on a column.
+    def test_results_out_of_row_order_fail_A4(self):
+        outs = [e for e in self.b.edges if e["edge"] == ac.NORTH_OUT]
+        a = outs[0]
+        b = next(e for e in outs if e["index"] == a["index"] and e["command"] == a["command"] and e["k_or_row"] != a["k_or_row"])
+        a["k_or_row"], b["k_or_row"] = b["k_or_row"], a["k_or_row"]
+        self.fails("A4", also=("A3",))
+
+    # A5: the operands meet. A useful product marked padded has a B it should not.
+    def test_a_padded_product_with_its_B_fails_A5(self):
+        t, acc = self.b.entries(ac.LOC_ACC, lambda t, e: not e["flags"] & ac.F_PADDED and any(
+            x["loc"] == ac.LOC_B and (x["row"], x["col"]) == (e["row"], e["col"]) for x in self.b.pes[t]))[0]
+        acc["flags"] |= ac.F_PADDED
+        self.fails("A5")
+
+    # A6: the stream buffers.
+    def test_a_lane_that_skips_an_element_fails_A6(self):
+        R = self.b.node["R"]
+        for t in sorted(self.b.lanes):
+            l = self.b.lanes[t][0]
+            prev = self.b.lanes.get(t - 1)
+            if prev and prev[0]["left"] > 2 and not l["loaded"]:
+                l["left"] -= 1
+                l["credit"] = 1 if l["left"] <= 1 else 0
+                break
+        else:
+            self.skipTest(f"A lane 0 never streams three elements running (R = {R})")
+        self.fails("A6")
+
+    def test_a_write_without_the_credit_fails_A6(self):
+        # The clock before a write of A lane 0: the lane holds 5 more elements, so it has no credit.
+        t = next(t for t in sorted(self.b.lanes) if self.b.lanes[t][0]["loaded"] and t - 1 > min(self.b.lanes))
+        if t - 1 not in self.b.lanes:   # every buffer empty that clock: its frame, as the writer would have left it
+            self.b.lanes[t - 1] = [{"left": 0, "command": 0, "credit": 1, "loaded": 0, "streamed_k": 0xFFFF}
+                                   for _ in self.b.lanes[t]]
+        self.b.lanes[t - 1][0].update(left=5, credit=0)
+        self.fails("A6")
+
+    def test_a_credit_that_disagrees_with_left_fails_A6(self):
+        t = next(t for t in sorted(self.b.lanes) if self.b.lanes[t][0]["left"] > 1)
+        self.b.lanes[t][0]["credit"] = 1
+        self.fails("A6")
+
+    # A7: the rows' transactions.
+    def test_a_row_not_back_by_its_write_fails_A7(self):
+        w = next(w for w in self.b.rows if w["side"] == "A")
+        w["returned"] = w["written"] + 1
+        self.fails("A7")
+
+    def test_a_row_written_off_its_read_delay_fails_A7(self):
+        w = next(w for w in self.b.rows if w["side"] == "A")
+        w["issued"] -= 1
+        w["returned"] = min(w["returned"], w["issued"] + 1)
+        self.fails("A7")
+
+    def test_a_copy_that_read_fails_A7(self):
+        w = next((w for w in self.b.rows if w["flags"] & ac.R_COPY), None)
+        if w is None:
+            self.skipTest("the fixture has no repeated init row")
+        w["returned"] = w["issued"] + 1
+        self.fails("A7")
+
+    # A8: the stream.
+    def test_a_stream_that_starts_late_fails_A8(self):
+        w = next(w for w in self.b.rows if w["side"] == "B")
+        w["first_out"] += 1
+        self.fails("A8")
+
+    def test_an_element_that_never_entered_its_edge_fails_A8(self):
+        w = next(w for w in self.b.rows if w["side"] == "A" and w["lane"] > 0)
+        t = w["written"] + 2
+        self.b.edges = [e for e in self.b.edges if not (e["edge"] == ac.WEST and e["clock"] == t and e["index"] == w["lane"]
+                                                        and e["command"] == w["command"])]
+        self.fails("A8", also=("A1",))
+
+    # A9: an init row's words.
+    def test_an_init_row_that_trickles_out_fails_A9(self):
+        w = next(w for w in self.b.rows if w["side"] == "I")
+        w["last_out"] = w["written"] + 3
+        self.fails("A9")
+
+    def test_an_init_word_on_the_wrong_column_fails_A9(self):
+        w = next(w for w in self.b.rows if w["side"] == "I" and w["elements"] > 1)
+        e = next(e for e in self.b.edges if e["edge"] == ac.SOUTH_IN and e["clock"] == w["written"] + 1
+                 and e["command"] == w["command"] and e["k_or_row"] == w["lane"] and e["index"] == 0)
+        e["k_or_row"] = (w["lane"] + 1) % self.b.node["R"] if self.b.node["R"] > 1 else w["lane"]
+        self.fails("A9", also=("A3",))
+
+    # The window: a truncated record checks only what it holds.
+    def test_a_truncated_record_checks_what_it_holds(self):
+        cut = (min(self.b.pes) + max(self.b.pes)) // 2
+        self.b.pes = {t: es for t, es in self.b.pes.items() if t <= cut}
+        self.b.lanes = {t: ls for t, ls in self.b.lanes.items() if t <= cut}
+        self.b.edges = [e for e in self.b.edges if e["clock"] <= cut]
+        self.b.manifest["truncated_at"] = cut
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 0, rep["violations"][:5] if rep else err)
+
+    def test_a_record_past_the_window_fails_A0(self):
+        self.b.manifest["window"]["to"] = max(self.b.pes) - 10
+        self.fails("A0")
+
+    # Unreadable: exit 2, with no violations to parse.
+    def test_an_unreadable_bundle_exits_2(self):
+        for name, edit in (("another version", lambda m: m.update(version=2)),
+                           ("another format", lambda m: m.update(format="kpu-mflow")),
+                           ("a stream outside the bundle", lambda m: m["nodes"][0]["streams"].update(rows="../x"))):
+            with self.subTest(name):
+                m = json.loads(json.dumps(self.b.manifest))
+                edit(m)
+                (self.b.dir / "manifest.json").write_text(json.dumps(m))
+                code, rep, err = run(self.b.dir)
+                self.assertEqual(code, 2, err)
+                self.assertIn("cannot read", err)
+        (self.b.dir / "manifest.json").write_text(json.dumps(self.b.manifest))
+        self.b.path("pes").unlink()
+        code, _, err = run(self.b.dir)
+        self.assertEqual(code, 2, err)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        print(__doc__)
+        sys.exit(2)
+    BUNDLE = Path(sys.argv.pop(1))
+    unittest.main()

@@ -234,8 +234,15 @@ if(KPU_BUILD_TESTS)
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/check_run_dir.py ${_aflow_run} --status ok)
         add_test(NAME kpu_run_aflow_run_dir_check_selftest
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_check_run_dir.py ${_aflow_run})
-        set_tests_properties(kpu_run_aflow_run_dir_check kpu_run_aflow_run_dir_check_selftest PROPERTIES
-                             FIXTURES_REQUIRED aflow_run_dir)
+        # aflow_check.py (#836 step 2): the record's orientation and conservation, its summary, and its self-test,
+        # which breaks the clean record one invariant at a time (the fixture carries init rows, for A9).
+        add_test(NAME aflow_check_bias_row
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/aflow_check.py ${_aflow_run}/aflow --summary)
+        add_test(NAME aflow_check_selftest
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_aflow_check.py ${_aflow_run}/aflow)
+        set_tests_properties(kpu_run_aflow_run_dir_check kpu_run_aflow_run_dir_check_selftest aflow_check_bias_row
+                             aflow_check_selftest PROPERTIES FIXTURES_REQUIRED aflow_run_dir
+                             LABELS "program;driver;cycle;dmm;aflow")
         # Its refusals, each before anything runs: no run directory, a node off the mesh, a spec it does not read.
         foreach(_case "needs_run_dir|on|it.needs.--run-dir|0"
                       "node_off_the_mesh|node=1|node.1.is.not.in.the.program.s.1-node.mesh|1"
