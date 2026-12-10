@@ -206,6 +206,38 @@ def ac_loc_name(loc):
 
 
 class PageTest(unittest.TestCase):
+    def test_the_opening_clock_is_a_clock_of_the_run(self):
+        # A ?t= that is not a finite number falls through to the default; any clock is clamped into the run, so the
+        # schedule's window never starts at NaN or Infinity (CodeRabbit on #836 PR 3).
+        got = node("""
+const J = A.jumps(N), d = A.openClock(N, null, null, null, J);
+out({ d, from: N.from, to: N.to, abc: A.openClock(N, 'abc', null, null, J), inf: A.openClock(N, 'Infinity', null, null, J),
+      big: A.openClock(N, '1e300', null, null, J), neg: A.openClock(N, '-5', null, null, J),
+      t: A.openClock(N, '140', null, null, J), ps: A.openClock(N, null, String(150 * N.period_ps), null, J),
+      fault: A.openClock(N, null, null, { clock: 77 }, J), nanps: A.openClock(N, null, 'x', null, J) });
+""")
+        self.assertEqual(got["abc"], got["d"])
+        self.assertEqual(got["inf"], got["d"])
+        self.assertEqual(got["big"], got["to"])
+        self.assertEqual(got["neg"], got["from"])
+        self.assertEqual((got["t"], got["ps"], got["fault"]), (140, 150, 77))
+        self.assertEqual(got["nanps"], got["from"])
+
+    def test_the_buffer_depth_reads_a_large_record(self):
+        # The longest A or B row, by a loop: a spread of 200000 rows into Math.max throws RangeError in V8.
+        got = node("""
+const rows = []; for (let i = 0; i < 200000; i++) rows.push({ side: i % 3 ? 'A' : 'I', elements: i % 97 });
+out({ big: A.bufferDepth({ rows }), real: A.bufferDepth(N), none: A.bufferDepth({ rows: [] }),
+      want: Math.max(1, ...N.rows.filter(r => r.side === 'A' || r.side === 'B').map(r => r.elements)) });
+""")
+        self.assertEqual(got["big"], 96)
+        self.assertEqual(got["real"], got["want"])
+        self.assertEqual(got["none"], 1)
+
+    def test_the_page_spreads_no_record_into_a_call(self):
+        page = (HERE / "index.html").read_text(encoding="utf-8")
+        self.assertNotRegex(page, r"Math\.(max|min)\([^)]*\.\.\.\s*N\.")
+
     def test_the_pages_script_parses(self):
         exe = shutil.which("node")
         if not exe:

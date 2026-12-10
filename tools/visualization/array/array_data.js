@@ -286,6 +286,27 @@ function clockOf(N, ps) {
   return Math.max(N.from, Math.min(N.to, Number.isFinite(t) ? t : N.from));
 }
 
+// The clock the view opens at: ?t= when it is a number, else ?ps= (another view's cursor), else the fault, else the
+// first command's first product, else the first clock; clamped to the clocks recorded. A ?t= that is not a finite
+// number (abc, Infinity) is not a clock: it falls through to the rest.
+function openClock(N, t, ps, fault, J) {
+  const asked = t === null || t === undefined || t === "" ? NaN : Number(t);
+  let c = N.from;
+  if (Number.isFinite(asked)) c = asked;
+  else if ((t === null || t === undefined) && ps !== null && ps !== undefined) c = clockOf(N, ps);
+  else if (fault) c = fault.clock;
+  else if (J && J.length && J[0].firstProduct !== null) c = J[0].firstProduct;
+  return Number.isFinite(c) ? Math.max(N.from, Math.min(N.to, Math.round(c))) : N.from;
+}
+
+// The stream buffers' depth: the longest A or B row, at least 1. A loop: a spread of every row into Math.max
+// overflows the engine's argument limit on a large record.
+function bufferDepth(N) {
+  let d = 1;
+  for (const r of N.rows) if ((r.side === "A" || r.side === "B") && r.elements > d) d = r.elements;
+  return d;
+}
+
 // The next and previous clock with anything recorded (a PE frame, a lane frame or an edge event), for stepping
 // past idle stretches.
 function activity(N) {
@@ -330,7 +351,7 @@ function describeEntry(e) {
 
 const API = { NEVER, LOC, LOC_NAMES, EDGE, EDGE_NAMES, PE_FLAG, ROW_FLAG, ALU_CLASSES,
               manifest, node, pes, grid, dominant, lanes, edgesAt, laneKey, phases, slack, schedule, jumps, fault,
-              nodeFor, clockOf, activity, nextActive, describeRow, describeEntry };
+              nodeFor, clockOf, openClock, bufferDepth, activity, nextActive, describeRow, describeEntry };
 if (typeof module !== "undefined" && module.exports) module.exports = API;
 else root.ArrayData = API;
 })(typeof self !== "undefined" ? self : this);

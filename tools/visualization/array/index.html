@@ -168,6 +168,7 @@ async function openNode(entry, first) {
   } catch (e) { $("msg").textContent = "Cannot read node " + entry.node + "'s streams: " + e.message; return; }
   const N = AD.node(S.m, entry, bufs);
   S.N = N;
+  S.cap = AD.bufferDepth(N);   // once per node, not per redraw
   S.sched = AD.schedule(N);
   S.act = AD.activity(N);
   S.fault = AD.fault(N);
@@ -192,11 +193,7 @@ async function openNode(entry, first) {
   }
   if (S.fault) opts.unshift(["the fault", S.fault.clock]);
   $("jump").innerHTML = '<option value="">…</option>' + opts.map(([l, t]) => '<option value="' + t + '">' + esc(l) + " · " + t + "</option>").join("");
-  let t = N.from;
-  if (first && params.get("t") !== null) t = Number(params.get("t"));
-  else if (first && params.get("ps") !== null) t = AD.clockOf(N, params.get("ps"));
-  else if (S.fault) t = S.fault.clock;
-  else if (J.length && J[0].firstProduct !== null) t = J[0].firstProduct;
+  const t = AD.openClock(N, first ? params.get("t") : null, first ? params.get("ps") : null, S.fault, J);
   // The schedule opens around the clock: a few hundred clocks, the read delay's transactions readable.
   const span = Math.max(120, 8 * N.D);
   S.v0 = Math.max(N.from, t - span / 4); S.v1 = S.v0 + span;
@@ -338,7 +335,7 @@ function drawArray() {
   const N = S.N, cv = $("array");
   if (!N) return;
   const s = Number($("zoom").value), R = N.R, C = N.C;
-  const cap = Math.max(1, ...N.rows.filter(r => r.side === "A" || r.side === "B").map(r => r.elements));
+  const cap = S.cap;
   const bs = Math.max(2, Math.min(s, Math.floor(160 / cap)));   // a stream-buffer cell
   const left = cap * bs + 10, top = 8 + cap * bs + 8, W = left + C * s + 20, H = top + R * s + 20;
   const dpr = window.devicePixelRatio || 1;
