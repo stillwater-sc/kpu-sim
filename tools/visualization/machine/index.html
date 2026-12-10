@@ -524,6 +524,9 @@ function cardHtml(row, r0, comps, links, nc, nl, ev, kids) {
   h += '<div class="card-id">' + esc(id) + (row.id ? " · " + esc(S.T.byId.get(row.id).kind) : "") +
        (row.self ? " · own resources" : row.members ? " · a layer, its members' own resources" : row.kids ? " · subtree" : "") + "</div>";
   h += '<div class="card-id">window [' + fmtPs(r0.t0_ps) + ", " + fmtPs(r0.t1_ps) + "), in whole bins of " + fmtPs(r0.bin_width_ps) + "</div>";
+  // A PE array the run recorded (its aflow/, #836): the PE-array view, on this block's node, from the window's start.
+  if (row.id && S.T.byId.get(row.id).kind === "pe_array" && S.aflow)
+    h += '<div class="card-id"><a href="' + esc(arrayHref(row.id, r0.t0_ps)) + '">PE-array view</a> of this array, from ' + fmtPs(r0.t0_ps) + "</div>";
   if (!nc) h += '<p class="empty">No components counted here.</p>';
   else {
     h += "<table><tr><th>components (" + nc + ")</th><th>value</th><th></th></tr>" +
@@ -571,6 +574,10 @@ function cardHtml(row, r0, comps, links, nc, nl, ev, kids) {
          }).join("") + "</tr>").join("") + "</table></div>";
   }
   return h;
+}
+function arrayHref(block, ps) {
+  return "/view/array/index.html?bundle=" + encodeURIComponent(S.aflow.url) + "&block=" + encodeURIComponent(block) +
+         "&ps=" + encodeURIComponent(Math.max(0, Math.floor(ps)));
 }
 function tr(k, v, t) { return "<tr><td>" + k + "</td><td class=n>" + v + '</td><td class="what">' + esc(t) + "</td></tr>"; }
 
@@ -1026,11 +1033,14 @@ async function loadFloorplan(me) {
   } catch (e) { /* the treemap stays */ }
 }
 
-const VIEWER_TITLES = { floorplan: "Floorplan", domainflow: "Domain flow", memflow: "Memory side", tileflow: "Tile flow" };
+const VIEWER_TITLES = { floorplan: "Floorplan", domainflow: "Domain flow", memflow: "Memory side", tileflow: "Tile flow",
+                        array: "PE array" };
 async function listOthers() {
   try {
     const all = (await (await fetch("/api/runs", { cache: "no-store" })).json()).runs;
     const me = all.find(x => x.id === run), title = id => (VIEWER_TITLES[id] || id);
+    S.aflow = me ? me.artifacts.find(x => x.kind === "aflow") || null : null;   // the card's PE-array link
+    if (S.aflow) card();
     const views = me ? me.artifacts.flatMap(a => (a.views || []).map(v => ({ a, v }))) : [];
     if (views.length) {
       $("also").innerHTML = "Also: " + views.map(({ a, v }) => '<a href="' + esc(v.href) + '">' + esc(title(v.viewer)) +

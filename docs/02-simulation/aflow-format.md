@@ -65,6 +65,7 @@ and fixed-width (the u16s are not aligned), so a browser reads it with a `DataVi
   "nodes": [ {
       "node": 0,
       "block": "dmm1x1/cf[0]/array",        // the structure record's pe_array block
+      "array": "node0.array",               // the array component's name, the one a fault message gives
       "rows": 64, "cols": 64,               // R and C: the array, and the A and B stream buffers
       "lane_capacity": 64,                  // the elements a stream buffer holds: one L2 row's
       "read_delay": 32,                     // D: the Streamer's read pipeline, from a read to its write
@@ -172,6 +173,19 @@ python3 tools/trace/aflow_check.py runs/matmul/one_tile/aflow --summary
 `tools/trace/aflow_check.py` holds the record to the orientation below and to conservation (A0-A9: every element's
 path, operands that meet, the stream buffers' credit, every row's schedule), exiting 0, 1 (violations) or 2 (the
 record cannot be read). `--summary` gives each node's narrowest slack, seamless writes and bubbles.
+
+## Viewing it
+
+On the debug server, a run's `aflow` artifact links to the PE-array view (`tools/visualization/array/`), and so
+does the Machine view's card for a `pe_array` block. The view has two panels on one clock:
+- **The L1 stream-buffer schedule:** each L2 row's read, wait (its slack), parallel write and element stream, a
+  row per lane. It shows the writes' staircase, the narrowest slack and the bubbles.
+- **The array:** each PE's six locations, with the stream buffers filling and emptying at the west and north
+  edges, the init words entering south and the results leaving north.
+
+A run that stopped on a fault opens at its clock, the PE it names outlined on the node whose array raised it (the
+manifest's `array`, the name the fault message gives). A link that names a clock (`t=`, or `ps=` from the Machine
+view's card, the window's start) opens there instead. A link to a node or block the record does not hold says so.
 
 ## The orientation it records
 

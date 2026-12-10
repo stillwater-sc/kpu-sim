@@ -240,8 +240,11 @@ if(KPU_BUILD_TESTS)
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/aflow_check.py ${_aflow_run}/aflow --summary)
         add_test(NAME aflow_check_selftest
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_aflow_check.py ${_aflow_run}/aflow)
+        # The PE-array view (#836 step 3): its data layer, under Node, against this record (node on PATH, else it skips).
+        add_test(NAME aflow_array_view
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/array/test_viewer.py ${_aflow_run}/aflow)
         set_tests_properties(kpu_run_aflow_run_dir_check kpu_run_aflow_run_dir_check_selftest aflow_check_bias_row
-                             aflow_check_selftest PROPERTIES FIXTURES_REQUIRED aflow_run_dir
+                             aflow_check_selftest aflow_array_view PROPERTIES FIXTURES_REQUIRED aflow_run_dir
                              LABELS "program;driver;cycle;dmm;aflow")
         # Its refusals, each before anything runs: no run directory, a node off the mesh, a spec it does not read.
         foreach(_case "needs_run_dir|on|it.needs.--run-dir|0"

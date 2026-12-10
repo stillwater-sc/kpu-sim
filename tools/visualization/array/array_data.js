@@ -1,0 +1,357 @@
+// ============================================================================
+// tools/visualization/array/array_data.js
+// The PE-array view's data layer (#836 step 3; docs/plans/pe-array-dataflow-view.md §3.5): it reads an aflow
+// record (docs/02-simulation/aflow-format.md) and answers what the page draws. The L1 stream-buffer schedule (each
+// L2 row's read, wait, parallel write and element stream), each clock's stream-buffer contents and PE registers,
+// the edges' events, the slack and bubbles, and the clocks worth jumping to. No drawing and no fetching here: the
+// page (index.html) does those, and test_viewer.py runs this file under Node against a real record.
+//
+// The record is L-CA's own state. Nothing here re-simulates the array: a clock with no PE frame had nothing in any
+// register, and a clock with no lane frame had every stream buffer empty (the writer writes neither then).
+//
+// KPU terms: buffers, credits, slots and streams. Nothing here says hit, miss or evict.
+//
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
+(function (root) {
+"use strict";
+
+const NEVER = 0xFFFFFFFF;
+const ROW_BYTES = 32, PE_BYTES = 12, LANE_BYTES = 8, EDGE_BYTES = 12, FRAME_BYTES = 8;
+// The PE locations, in the record's order: the consolidator's A and B slots, the C-in slot (a result arriving from
+// below), the init register, the accumulator, and the north register (a result passing north).
+const LOC = { A: 0, B: 1, CIN: 2, INIT: 3, ACC: 4, NORTH: 5 };
+const LOC_NAMES = ["A", "B", "C-in", "init", "acc", "north"];
+const EDGE = { WEST: 0, NORTH_IN: 1, SOUTH_IN: 2, NORTH_OUT: 3 };
+const EDGE_NAMES = ["west", "north-in", "south-in", "north-out"];
+const PE_FLAG = { FIRST: 1, LAST: 2, INIT: 4, NEGATE: 8, PADDED: 16 };
+const ROW_FLAG = { FIRST: 1, LAST: 2, INIT: 4, NEGATE: 8, SEAMLESS: 16, COPY: 32 };
+const ALU_CLASSES = ["useful", "padded", "draining", "waiting"];   // an acc entry's bits 5-6 (#547, aflow-format.md)
+
+// ---------------------------------------------------------------------- reading the record
+function u8(b) { return b instanceof Uint8Array ? b : new Uint8Array(b); }
+function view(b) { const a = u8(b); return new DataView(a.buffer, a.byteOffset, a.byteLength); }
+
+// The manifest as the view needs it; throws on one it cannot read.
+function manifest(m) {
+  if (!m || m.format !== "kpu-aflow") throw new Error("not a kpu-aflow manifest");
+  if (m.version !== 1) throw new Error("aflow version " + m.version + "; this view reads version 1");
+  if (!Array.isArray(m.nodes) || !m.nodes.length) throw new Error("the record names no node");
+  for (const n of m.nodes) {
+    for (const k of ["rows", "cols", "read_delay"])
+      if (!Number.isInteger(n[k]) || n[k] < 0) throw new Error("node " + n.node + "'s " + k + " is not an integer");
+    if (!n.streams) throw new Error("node " + n.node + " names no streams");
+  }
+  return m;
+}
+
+// One node of the record: its rows decoded, its PE and lane frames indexed (decoded when asked for), its edges
+// decoded and indexed by clock. `bufs` holds the node's four streams' bytes: { rows, lanes, pes, edges }.
+function node(m, nodeEntry, bufs) {
+  const R = nodeEntry.rows, C = nodeEntry.cols, D = nodeEntry.read_delay;
+  const N = { node: nodeEntry.node, block: nodeEntry.block, array: nodeEntry.array || null, R, C, D, laneCapacity: nodeEntry.lane_capacity,
+              commands: nodeEntry.commands || [], period_ps: (m.clock && m.clock.period_ps) || 1000 };
+  // Rows.
+  const rb = view(bufs.rows), rows = [];
+  for (let at = 0; at + ROW_BYTES <= rb.byteLength; at += ROW_BYTES) {
+    const flags = rb.getUint8(at + 31);
+    rows.push({ index: rows.length, issued: rb.getUint32(at, true), returned: rb.getUint32(at + 4, true),
+                written: rb.getUint32(at + 8, true), first_out: rb.getUint32(at + 12, true),
+                last_out: rb.getUint32(at + 16, true), side: String.fromCharCode(rb.getUint8(at + 20)),
+                lane: rb.getUint16(at + 21, true), command: rb.getUint16(at + 23, true),
+                slot: rb.getUint16(at + 25, true), l2_row: rb.getUint16(at + 27, true),
+                elements: rb.getUint16(at + 29, true), flags, buffer: flags >> 6 });
+  }
+  N.rows = rows;
+  // PE frames: clock -> [offset, count].
+  const pb = view(bufs.pes), pesAt = new Map(), pesClocks = [];
+  for (let at = 0; at + FRAME_BYTES <= pb.byteLength;) {
+    const clock = pb.getUint32(at, true), count = pb.getUint32(at + 4, true);
+    at += FRAME_BYTES;
+    if (!count || at + count * PE_BYTES > pb.byteLength) break;
+    if (!pesAt.has(clock)) { pesAt.set(clock, [at, count]); pesClocks.push(clock); }
+    at += count * PE_BYTES;
+  }
+  N.pb = pb; N.pesAt = pesAt; N.pesClocks = pesClocks;
+  // Lane frames: clock -> offset.
+  const lb = view(bufs.lanes), width = 4 + (R + C) * LANE_BYTES, lanesAt = new Map(), laneClocks = [];
+  for (let at = 0; at + width <= lb.byteLength; at += width) {
+    const clock = lb.getUint32(at, true);
+    if (!lanesAt.has(clock)) { lanesAt.set(clock, at); laneClocks.push(clock); }
+  }
+  N.lb = lb; N.lanesAt = lanesAt; N.laneClocks = laneClocks;
+  // Edges, by clock.
+  const eb = view(bufs.edges), edges = [], edgesAt = new Map();
+  for (let at = 0; at + EDGE_BYTES <= eb.byteLength; at += EDGE_BYTES) {
+    const e = { clock: eb.getUint32(at, true), edge: eb.getUint8(at + 4), index: eb.getUint16(at + 5, true),
+                command: eb.getUint16(at + 7, true), k_or_row: eb.getUint16(at + 9, true), flags: eb.getUint8(at + 11) };
+    edges.push(e);
+    if (!edgesAt.has(e.clock)) edgesAt.set(e.clock, []);
+    edgesAt.get(e.clock).push(e);
+  }
+  N.edges = edges; N.edgesAt = edgesAt;
+  // The clocks the view runs over: the record's first clock to its last, inside the window.
+  const win = m.window || {};
+  const last = [m.end, win.to == null ? null : win.to - 1, m.truncated_at].filter(x => x != null);
+  N.from = win.from || 0;
+  N.to = Math.max(N.from, Math.min(...last));
+  N.truncatedAt = m.truncated_at == null ? null : m.truncated_at;
+  N.failure = m.failure || null;
+  N.incomplete = m.incomplete || null;
+  return N;
+}
+
+// Every occupied PE location in clock t: [{ row, col, loc, flags, command, k, origin }], row-major. A clock with no
+// frame had none.
+function pes(N, t) {
+  const w = N.pesAt.get(t);
+  if (!w) return [];
+  const [at, count] = w, out = new Array(count);
+  for (let i = 0; i < count; i++) {
+    const o = at + i * PE_BYTES;
+    out[i] = { row: N.pb.getUint16(o, true), col: N.pb.getUint16(o + 2, true), loc: N.pb.getUint8(o + 4),
+               flags: N.pb.getUint8(o + 5), command: N.pb.getUint16(o + 6, true), k: N.pb.getUint16(o + 8, true),
+               origin: N.pb.getUint16(o + 10, true) };
+  }
+  return out;
+}
+
+// Clock t's registers as a grid: cells[row * C + col] = { A, B, CIN, INIT, ACC, NORTH } (each an entry or absent).
+function grid(N, t) {
+  const cells = new Array(N.R * N.C);
+  for (const e of pes(N, t)) {
+    if (e.row >= N.R || e.col >= N.C) continue;
+    const i = e.row * N.C + e.col;
+    (cells[i] || (cells[i] = {}))[LOC_NAMES[e.loc]] = e;
+  }
+  return cells;
+}
+
+// A cell's dominant occupant, for a PE drawn a few pixels across: a product (A meeting B) first, then a result
+// passing or arriving (C), the init, an operand alone, the accumulator holding. Its slot name, or null when empty.
+function dominant(cell) {
+  if (!cell) return null;
+  if (cell.A && cell.B) return "product";
+  if (cell.north) return "north";
+  if (cell["C-in"]) return "C-in";
+  if (cell.init) return "init";
+  if (cell.A) return "A";
+  if (cell.B) return "B";
+  if (cell.acc) return "acc";
+  return null;
+}
+
+// Each stream buffer in clock t: R A lanes then C B lanes, { left, command, credit, loaded, streamed_k }. A clock
+// with no frame had every buffer empty, with its credit.
+function lanes(N, t) {
+  const n = N.R + N.C, at = N.lanesAt.get(t), out = new Array(n);
+  for (let m = 0; m < n; m++) {
+    if (at === undefined) { out[m] = { left: 0, command: 0, credit: 1, loaded: 0, streamed_k: null }; continue; }
+    const o = at + 4 + m * LANE_BYTES, k = N.lb.getUint16(o + 6, true);
+    out[m] = { left: N.lb.getUint16(o, true), command: N.lb.getUint16(o + 2, true), credit: N.lb.getUint8(o + 4),
+               loaded: N.lb.getUint8(o + 5), streamed_k: k === 0xFFFF ? null : k };
+  }
+  return out;
+}
+
+// The edges' events in clock t, by edge: { west: [...], "north-in": [...], "south-in": [...], "north-out": [...] }.
+function edgesAt(N, t) {
+  const out = { west: [], "north-in": [], "south-in": [], "north-out": [] };
+  for (const e of N.edgesAt.get(t) || []) out[EDGE_NAMES[e.edge]].push(e);
+  return out;
+}
+
+// ---------------------------------------------------------------------- the stream-buffer schedule
+// The schedule's lanes, in the order drawn: A0..A(R-1), B0..B(C-1), the init row, and the vector buffer's when the
+// record has vector rows. Each has its transactions, in issue order, and its stats.
+function laneKey(row) {
+  if (row.side === "A" || row.side === "B") return row.side + row.lane;
+  if (row.side === "I") return "init";
+  return "vec" + row.buffer;
+}
+
+// A row's phases, the clocks a bar is drawn over (each [t0, t1), clipped to what the row recorded):
+//   read   [issued, returned)      in flight to L2 and back
+//   wait   [returned, written)     back, waiting in the read pipeline: the row's slack
+//   write  [written, written + 1)  the parallel write into the stream buffer
+//   stream [first_out, last_out + 1)  its elements leaving, one a clock (an init row: none; it leaves at its write)
+// A phase the recording stopped inside (a capped or faulted record) ends at null: open, drawn to the record's end.
+function phases(row) {
+  const out = [], has = x => x !== NEVER;
+  if (has(row.issued) && has(row.returned) && row.returned > row.issued) out.push(["read", row.issued, row.returned]);
+  if (has(row.issued) && !has(row.returned)) out.push(["read", row.issued, null]);   // still in flight at the end
+  if (has(row.returned) && has(row.written) && row.written > row.returned) out.push(["wait", row.returned, row.written]);
+  if (has(row.returned) && !has(row.written)) out.push(["wait", row.returned, null]);   // back, not yet written
+  if (has(row.written)) out.push(["write", row.written, row.written + 1]);
+  if (row.side !== "I" && has(row.first_out))
+    out.push(["stream", row.first_out, has(row.last_out) ? row.last_out + 1 : null]);   // null: still streaming
+  return out;
+}
+
+function slack(row) {
+  return row.written !== NEVER && row.returned !== NEVER && !(row.flags & ROW_FLAG.COPY) ? row.written - row.returned : null;
+}
+
+function schedule(N) {
+  const by = new Map();
+  const order = [];
+  for (let i = 0; i < N.R; i++) order.push("A" + i);
+  for (let j = 0; j < N.C; j++) order.push("B" + j);
+  for (const r of N.rows) {
+    const k = laneKey(r);
+    if (!by.has(k)) by.set(k, []);
+    by.get(k).push(r);
+  }
+  if (by.has("init")) order.push("init");
+  for (const k of [...by.keys()].filter(k => k.startsWith("vec")).sort()) order.push(k);
+  const lanesOut = order.filter(k => by.has(k) || !k.startsWith("vec")).map(k => {
+    const rows = by.get(k) || [];
+    let narrowest = null, seamless = 0, bubbles = 0, bubbleClocks = 0, lastOut = null;
+    for (const r of rows) {
+      const s = slack(r);
+      if (s !== null && (narrowest === null || s < narrowest.slack)) narrowest = { slack: s, row: r.index };
+      if (r.flags & ROW_FLAG.SEAMLESS) seamless++;
+      if (r.side === "A" || r.side === "B") {
+        if (lastOut !== null && r.first_out !== NEVER && r.first_out > lastOut + 1) {
+          bubbles++;
+          bubbleClocks += r.first_out - lastOut - 1;
+        }
+        if (r.last_out !== NEVER) lastOut = r.last_out;
+      }
+    }
+    return { key: k, rows, narrowest, seamless, bubbles, bubbleClocks };
+  });
+  let narrowest = null;
+  for (const l of lanesOut) if (l.narrowest && (narrowest === null || l.narrowest.slack < narrowest.slack)) narrowest = { ...l.narrowest, lane: l.key };
+  return { lanes: lanesOut, narrowest };
+}
+
+// ---------------------------------------------------------------------- where to look
+// Per command: its first and last product (A meeting B in some PE) and its first and last result leaving the north
+// edge, as clocks. Products need the PE frames, decoded once here.
+function jumps(N) {
+  const by = new Map();
+  const get = c => by.get(c) || (by.set(c, { command: c, firstProduct: null, lastProduct: null, firstResult: null,
+                                              lastResult: null }), by.get(c));
+  for (const t of N.pesClocks) {
+    const cells = new Map();
+    for (const e of pes(N, t)) {
+      if (e.loc !== LOC.A && e.loc !== LOC.B) continue;
+      const key = e.row * N.C + e.col, c = cells.get(key) || {};
+      c[e.loc] = e;
+      cells.set(key, c);
+    }
+    for (const c of cells.values()) {
+      const a = c[LOC.A], b = c[LOC.B];
+      if (!a || !b || a.command !== b.command) continue;
+      const j = get(a.command);
+      if (j.firstProduct === null || t < j.firstProduct) j.firstProduct = t;
+      if (j.lastProduct === null || t > j.lastProduct) j.lastProduct = t;
+    }
+  }
+  for (const e of N.edges) {
+    if (e.edge !== EDGE.NORTH_OUT) continue;
+    const j = get(e.command);
+    if (j.firstResult === null || e.clock < j.firstResult) j.firstResult = e.clock;
+    if (j.lastResult === null || e.clock > j.lastResult) j.lastResult = e.clock;
+  }
+  return [...by.values()].sort((x, y) => x.command - y.command);
+}
+
+// The clock and PE a run that stopped on a fault names, from its failure: { clock, pe: [row, col] or null }, or null
+// when the run did not stop on one. The record's last frame is the failing clock's (the recorder delivers it before
+// the exception leaves the array).
+// The PE is this node's only when the failure names this node's array ("cycle::PEArray <its name> at cycle N"): the
+// failure is the run's, copied into every node. A record without the array's name (before it was recorded) keeps it.
+function fault(N) {
+  if (!N.failure) return null;
+  const mine = !N.array || N.failure.includes("cycle::PEArray " + N.array + " at cycle ");
+  const pe = mine ? /PE\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)/.exec(N.failure) : null;
+  const cyc = /cycle\s+(\d+)/.exec(N.failure);
+  const clock = cyc ? Number(cyc[1]) : (N.pesClocks.length ? N.pesClocks[N.pesClocks.length - 1] : N.to);
+  return { clock, pe: pe ? [Number(pe[1]), Number(pe[2])] : null, message: N.failure };
+}
+
+// The record's node for a node id or a block id (the Machine view's pe_array block); the first node when neither is
+// given; null when the one asked for was not recorded (a run records node 0 unless told otherwise), never another.
+function nodeFor(m, block, nodeId) {
+  if (nodeId != null && nodeId !== "") return m.nodes.find(x => String(x.node) === String(nodeId)) || null;
+  if (block) return m.nodes.find(x => x.block === block) || null;
+  return m.nodes[0];
+}
+
+// A time in picoseconds (another view's cursor) as the record's clock, clamped to the clocks recorded.
+function clockOf(N, ps) {
+  const t = Math.floor(Number(ps) / N.period_ps);
+  return Math.max(N.from, Math.min(N.to, Number.isFinite(t) ? t : N.from));
+}
+
+// The clock the view opens at: ?t= when it is a number, else ?ps= (another view's cursor), else the fault, else the
+// first command's first product, else the first clock; clamped to the clocks recorded. A ?t= that is not a finite
+// number (abc, Infinity) is not a clock: it falls through to the rest.
+function openClock(N, t, ps, fault, J) {
+  const asked = t === null || t === undefined || t === "" ? NaN : Number(t);
+  let c = N.from;
+  if (Number.isFinite(asked)) c = asked;
+  else if (ps !== null && ps !== undefined && ps !== "") c = clockOf(N, ps);   // an unusable ?t= falls through to it
+  else if (fault) c = fault.clock;
+  else if (J && J.length && J[0].firstProduct !== null) c = J[0].firstProduct;
+  return Number.isFinite(c) ? Math.max(N.from, Math.min(N.to, Math.round(c))) : N.from;
+}
+
+// The stream buffers' depth: the longest A or B row, at least 1. A loop: a spread of every row into Math.max
+// overflows the engine's argument limit on a large record.
+function bufferDepth(N) {
+  let d = 1;
+  for (const r of N.rows) if ((r.side === "A" || r.side === "B") && r.elements > d) d = r.elements;
+  return d;
+}
+
+// The next and previous clock with anything recorded (a PE frame, a lane frame or an edge event), for stepping
+// past idle stretches.
+function activity(N) {
+  const s = new Set([...N.pesClocks, ...N.laneClocks, ...N.edgesAt.keys()]);
+  return [...s].sort((a, b) => a - b);
+}
+function nextActive(clocks, t, dir) {
+  let lo = 0, hi = clocks.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (clocks[mid] <= t) lo = mid + 1; else hi = mid; }
+  // clocks[lo - 1] <= t < clocks[lo]
+  if (dir > 0) return lo < clocks.length ? clocks[lo] : null;
+  const i = clocks[lo - 1] === t ? lo - 2 : lo - 1;
+  return i >= 0 ? clocks[i] : null;
+}
+
+// A row's description, for a hover.
+function describeRow(N, r) {
+  const f = x => (x === NEVER ? "—" : String(x));
+  const kind = r.side === "A" ? "A" : r.side === "B" ? "B" : r.side === "I" ? "init" : "vector";
+  return { title: kind + " lane " + r.lane + ", command " + r.command,
+           lines: ["L2 slot " + r.slot + ", row " + r.l2_row + ", " + r.elements + (r.side === "I" ? " words" : " elements"),
+                   "read " + f(r.issued) + " · back " + f(r.returned) + " · written " + f(r.written) +
+                   " · first " + f(r.first_out) + " · last " + f(r.last_out),
+                   "slack " + (slack(r) === null ? "—" : slack(r)) + " clocks" +
+                   (r.flags & ROW_FLAG.SEAMLESS ? " · seamless" : "") + (r.flags & ROW_FLAG.COPY ? " · a copy (reads nothing)" : "")] };
+}
+
+// A PE location's description, for a hover.
+function describeEntry(e) {
+  const f = [];
+  if (e.flags & PE_FLAG.FIRST) f.push("first");
+  if (e.flags & PE_FLAG.LAST) f.push("last");
+  if (e.flags & PE_FLAG.INIT) f.push("init");
+  if (e.flags & PE_FLAG.NEGATE) f.push("negate");
+  if (e.flags & PE_FLAG.PADDED) f.push("padded");
+  const name = LOC_NAMES[e.loc];
+  const what = e.loc === LOC.A || e.loc === LOC.B ? "element " + e.k
+             : e.loc === LOC.ACC ? ALU_CLASSES[(e.flags >> 5) & 3]
+             : "row " + e.origin;
+  return name + ": command " + e.command + ", " + what + (f.length ? " (" + f.join(", ") + ")" : "");
+}
+
+const API = { NEVER, LOC, LOC_NAMES, EDGE, EDGE_NAMES, PE_FLAG, ROW_FLAG, ALU_CLASSES,
+              manifest, node, pes, grid, dominant, lanes, edgesAt, laneKey, phases, slack, schedule, jumps, fault,
+              nodeFor, clockOf, openClock, bufferDepth, activity, nextActive, describeRow, describeEntry };
+if (typeof module !== "undefined" && module.exports) module.exports = API;
+else root.ArrayData = API;
+})(typeof self !== "undefined" ? self : this);

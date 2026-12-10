@@ -1,0 +1,440 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KPU PE-array view</title>
+<!--
+  tools/visualization/array/index.html -- the PE-array view, occupancy first (#836 step 3;
+  docs/plans/pe-array-dataflow-view.md §3.5). It reads an aflow record (kpu-run --run-dir <dir> --aflow ...;
+  docs/02-simulation/aflow-format.md): L-CA's own L1 stream buffers and PE registers, clock by clock.
+
+  Served by the debug server as /view/array/index.html?bundle=<the aflow bundle's URL>, plus any of
+    node=<n>     the node to show (the record's first by default)
+    block=<id>   the node whose PE array this block is (the Machine view's pe_array block)
+    t=<clock>    the clock to open at; ps=<picoseconds> the same, from another view's cursor
+
+  TWO PANELS, ONE CLOCK.
+  The L1 stream-buffer schedule: a row per lane (the R A lanes, the C B lanes, the init row), clocks across. Each L2
+  row's transaction is drawn as its phases: the read in flight to L2, the wait in the read pipeline (its slack), the
+  parallel write into the stream buffer, and its elements streaming out, one a clock. The writes' staircase is the
+  array's skew; a gap between two streams on a lane is a bubble; the narrowest slack is marked.
+    drag: pan    wheel: zoom    click: move the clock there    hover: a row's command, slot and clocks
+  The array: each PE's six locations (the consolidator's A and B slots, C-in, the init register, the accumulator,
+  the north register), with the A stream buffers at the west edge, the B buffers at the north, each filling in one
+  clock and emptying one element a clock into the array; the init words entering south and the results leaving
+  north are marked at their edges. At a few pixels a PE shows its dominant occupant; zoom in for every slot.
+    keys: left / right one clock, shift: to the next clock with activity, space: play
+
+  A run that stopped on a fault opens at its clock, the PE it names outlined.
+
+  KPU terms: buffers, credits, slots and streams.
+
+  SPDX-License-Identifier: MIT
+  Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
+-->
+<style>
+:root {
+  --bg: #f4f5f6; --panel: #fcfcfb; --ink: #15181c; --ink-2: #4a5059; --ink-3: #7b828c;
+  --line: #d9dce0; --grid: #e8eaed; --lane: #f0f2f4; --accent: #2a5db0; --empty: #eceef0;
+  --a: #2a78d6; --b: #d9822b; --c-in: #1f9d6b; --init: #7fc8a9; --acc: #0f6b4a; --north: #34c38f;
+  --read: #c9d3df; --wait: #e7c66b; --write: #15181c; --stream: #2a78d6; --stream-b: #d9822b; --fault: #d03b3b;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #121416; --panel: #1a1c1f; --ink: #eef0f2; --ink-2: #b9bfc7; --ink-3: #8a919b;
+    --line: #2e3237; --grid: #25292d; --lane: #1f2226; --accent: #7aa7ea; --empty: #24272b;
+    --a: #3987e5; --b: #ec9a45; --c-in: #2fb980; --init: #8fd8b8; --acc: #1f8f64; --north: #5fe0ad;
+    --read: #3a4452; --wait: #b8962f; --write: #eef0f2; --stream: #3987e5; --stream-b: #ec9a45; --fault: #ef6b6b;
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 13px/1.4 system-ui, sans-serif; background: var(--bg); color: var(--ink); }
+header { padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+h1 { font-size: 16px; margin: 0 0 4px; }
+.sub { color: var(--ink-2); }
+#msg { color: var(--fault); }
+.bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 16px; background: var(--panel);
+       border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; }
+.bar button { min-width: 30px; }
+.bar input[type=range] { flex: 1; min-width: 200px; }
+#clock { width: 7em; }
+main { padding: 8px 16px; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; margin-bottom: 10px; }
+.panel h2 { font-size: 13px; margin: 0; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.panel h2 .what { font-weight: normal; color: var(--ink-2); }
+#schedWrap { max-height: 46vh; overflow-y: auto; }
+canvas { display: block; }
+#sched { width: 100%; cursor: grab; }
+#arrayWrap { overflow: auto; max-height: 70vh; }
+.legend { display: flex; flex-wrap: wrap; gap: 10px; padding: 6px 10px; color: var(--ink-2); }
+.legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 4px;
+                       vertical-align: -1px; background: var(--c); border-radius: 2px; }
+#tip { position: fixed; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 4px;
+       padding: 6px 8px; box-shadow: 0 2px 8px rgba(0,0,0,.15); max-width: 420px; z-index: 5; white-space: pre-line; }
+.stats { padding: 6px 10px; color: var(--ink-2); }
+</style>
+</head>
+<body>
+<header>
+  <h1>PE-array view <span class="sub" id="what"></span></h1>
+  <div class="sub" id="info">Open it from the debug server: a run's aflow record, ?bundle=&lt;its URL&gt;.</div>
+  <div id="msg"></div>
+</header>
+<div class="bar">
+  <label>node <select id="node"></select></label>
+  <button id="prevAct" title="the previous clock with activity (shift + left)">◄◄</button>
+  <button id="prev" title="one clock back (left)">◄</button>
+  <button id="play" title="play (space)">▶</button>
+  <button id="next" title="one clock on (right)">►</button>
+  <button id="nextAct" title="the next clock with activity (shift + right)">►►</button>
+  <input type="range" id="slider" min="0" max="0" value="0" aria-label="clock">
+  <label>clock <input type="number" id="clock" min="0" value="0"></label> <span id="of" class="sub"></span>
+  <label>jump <select id="jump"><option value="">…</option></select></label>
+  <label><input type="checkbox" id="showA" checked> A</label>
+  <label><input type="checkbox" id="showB" checked> B</label>
+  <label><input type="checkbox" id="showC" checked> C</label>
+  <label>PE size <input type="range" id="zoom" min="3" max="40" value="10"></label>
+  <label title="lanes the program never writes"><input type="checkbox" id="idle"> idle lanes</label>
+</div>
+<main>
+  <div class="panel">
+    <h2>L1 stream-buffer schedule <span class="what">each L2 row: read, wait (slack), parallel write, stream</span></h2>
+    <div class="legend">
+      <span style="--c: var(--read)">read in flight to L2</span>
+      <span style="--c: var(--wait)">back, waiting (slack)</span>
+      <span style="--c: var(--write)">parallel write</span>
+      <span style="--c: var(--stream)">A streaming</span>
+      <span style="--c: var(--stream-b)">B streaming</span>
+      <span style="--c: var(--fault)">narrowest slack</span>
+    </div>
+    <div id="schedWrap"><canvas id="sched"></canvas></div>
+    <div class="stats" id="schedStats"></div>
+  </div>
+  <div class="panel">
+    <h2>The array <span class="what">A enters west, B north, inits south; results leave north</span></h2>
+    <div class="legend">
+      <span style="--c: var(--a)">A</span><span style="--c: var(--b)">B</span>
+      <span style="--c: var(--c-in)">C-in</span><span style="--c: var(--init)">init</span>
+      <span style="--c: var(--acc)">accumulator</span><span style="--c: var(--north)">north (a result passing)</span>
+    </div>
+    <div id="arrayWrap"><canvas id="array"></canvas></div>
+    <div class="stats" id="arrayStats"></div>
+  </div>
+</main>
+<div id="tip" hidden></div>
+<script src="array_data.js"></script>
+<script>
+"use strict";
+const AD = window.ArrayData;
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+const S = { m: null, base: null, N: null, sched: null, act: [], t: 0, v0: 0, v1: 100, playing: null, fault: null,
+            hits: [], cellHits: null };
+const params = new URLSearchParams(location.search);
+
+// ------------------------------------------------------------------ loading
+async function fetchBytes(name) {
+  const r = await fetch(new URL(name, S.base).href, { cache: "no-store" });
+  if (!r.ok) throw new Error(name + ": " + r.status);
+  return new Uint8Array(await r.arrayBuffer());
+}
+
+async function load() {
+  const b = params.get("bundle");
+  if (!b) return;
+  S.base = new URL(b.endsWith("/") ? b : b + "/", location.href);
+  if (S.base.origin !== location.origin) { $("msg").textContent = "Not reading " + S.base.origin + ": ?bundle= names a bundle on this page's server"; return; }
+  try {
+    const r = await fetch(new URL("manifest.json", S.base).href, { cache: "no-store" });
+    if (!r.ok) throw new Error("manifest.json: " + r.status);
+    S.m = AD.manifest(await r.json());
+  } catch (e) { $("msg").textContent = "Cannot read the record: " + e.message; return; }
+  $("node").innerHTML = S.m.nodes.map(n => '<option value="' + esc(n.node) + '">' + esc(n.node) + " · " + esc(n.block || "") + "</option>").join("");
+  const pick = AD.nodeFor(S.m, params.get("block"), params.get("node"));
+  if (!pick) {   // asked for a node or block the run did not record: say so, not show another node as if it were it
+    $("msg").textContent = "Not recorded: " + (params.get("node") !== null && params.get("node") !== "" ? "node " + params.get("node")
+      : "block " + params.get("block")) + " is not in this aflow record (recorded: " +
+      S.m.nodes.map(n => "node " + n.node).join(", ") + "). Choose a recorded node above, or rerun with --aflow naming it.";
+    return;
+  }
+  $("node").value = String(pick.node);
+  await openNode(pick, true);
+}
+
+let loading = 0;   // the latest openNode: a slower, earlier load finishing last must not replace the node chosen
+async function openNode(entry, first) {
+  const s = entry.streams, mine = ++loading;
+  let bufs;
+  try {
+    const [rows, lanes, pes, edges] = await Promise.all([s.rows, s.lanes, s.pes, s.edges].map(fetchBytes));
+    bufs = { rows, lanes, pes, edges };
+  } catch (e) {
+    if (mine === loading) $("msg").textContent = "Cannot read node " + entry.node + "'s streams: " + e.message;
+    return;
+  }
+  if (mine !== loading) return;
+  const N = AD.node(S.m, entry, bufs);
+  S.N = N;
+  S.cap = AD.bufferDepth(N);   // once per node, not per redraw
+  S.sched = AD.schedule(N);
+  S.act = AD.activity(N);
+  S.fault = AD.fault(N);
+  $("what").textContent = "· node " + N.node + " · " + (N.block || "");
+  const notes = [];
+  notes.push(N.R + " × " + N.C + " PEs, read delay " + N.D + " clocks, " + N.rows.length + " L2 rows, clocks " + N.from + "–" + N.to);
+  if (N.truncatedAt !== null) notes.push("the recording stopped at clock " + N.truncatedAt + (N.incomplete ? " (" + N.incomplete + ")" : " (its cap)"));
+  $("info").textContent = notes.join(" · ");
+  $("msg").textContent = S.fault ? "The run stopped on a fault: " + S.fault.message : "";
+  $("slider").min = N.from; $("slider").max = N.to; $("clock").min = N.from; $("clock").max = N.to;
+  $("of").textContent = "/ " + N.to;
+  const J = AD.jumps(N);
+  const opts = [];
+  for (const j of J) {
+    if (j.firstProduct !== null) opts.push(["command " + j.command + ": first product", j.firstProduct]);
+    if (j.lastProduct !== null) opts.push(["command " + j.command + ": last product", j.lastProduct]);
+    if (j.firstResult !== null) opts.push(["command " + j.command + ": first result out", j.firstResult]);
+  }
+  if (S.sched.narrowest) {
+    const r = N.rows[S.sched.narrowest.row];
+    opts.unshift(["the narrowest slack (" + S.sched.narrowest.slack + " clocks, " + S.sched.narrowest.lane + ")", r.returned]);
+  }
+  if (S.fault) opts.unshift(["the fault", S.fault.clock]);
+  $("jump").innerHTML = '<option value="">…</option>' + opts.map(([l, t]) => '<option value="' + t + '">' + esc(l) + " · " + t + "</option>").join("");
+  const t = AD.openClock(N, first ? params.get("t") : null, first ? params.get("ps") : null, S.fault, J);
+  // The schedule opens around the clock: a few hundred clocks, the read delay's transactions readable.
+  const span = Math.max(120, 8 * N.D);
+  S.v0 = Math.max(N.from, t - span / 4); S.v1 = S.v0 + span;
+  setClock(t, true);
+}
+
+// ------------------------------------------------------------------ the clock
+function setClock(t, center) {
+  const N = S.N;
+  if (!N) return;
+  S.t = Math.max(N.from, Math.min(N.to, Math.round(Number(t) || 0)));
+  $("slider").value = S.t; $("clock").value = S.t;
+  if (center && (S.t < S.v0 || S.t > S.v1)) { const w = S.v1 - S.v0; S.v0 = S.t - w / 2; S.v1 = S.t + w / 2; }
+  drawSchedule();
+  drawArray();
+}
+$("slider").oninput = e => setClock(e.target.value);
+$("clock").onchange = e => setClock(e.target.value, true);
+$("prev").onclick = () => setClock(S.t - 1, true);
+$("next").onclick = () => setClock(S.t + 1, true);
+$("prevAct").onclick = () => { const t = AD.nextActive(S.act, S.t, -1); if (t !== null) setClock(t, true); };
+$("nextAct").onclick = () => { const t = AD.nextActive(S.act, S.t, 1); if (t !== null) setClock(t, true); };
+$("jump").onchange = e => { if (e.target.value !== "") setClock(e.target.value, true); };
+$("play").onclick = togglePlay;
+for (const id of ["showA", "showB", "showC", "zoom"]) $(id).oninput = () => drawArray();
+$("idle").oninput = () => drawSchedule();
+$("node").onchange = e => openNode(S.m.nodes.find(n => String(n.node) === e.target.value), false);
+function togglePlay() {
+  if (S.playing) { clearInterval(S.playing); S.playing = null; $("play").textContent = "▶"; return; }
+  $("play").textContent = "❚❚";
+  S.playing = setInterval(() => { if (!S.N || S.t >= S.N.to) return togglePlay(); setClock(S.t + 1, true); }, 120);
+}
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+  if (e.key === "ArrowLeft") { e.shiftKey ? $("prevAct").onclick() : setClock(S.t - 1, true); e.preventDefault(); }
+  else if (e.key === "ArrowRight") { e.shiftKey ? $("nextAct").onclick() : setClock(S.t + 1, true); e.preventDefault(); }
+  else if (e.key === " ") { togglePlay(); e.preventDefault(); }
+});
+
+// ------------------------------------------------------------------ the stream-buffer schedule
+const LABEL_W = 56, AXIS_H = 18;
+let ROW_H = 6;
+function drawSchedule() {
+  const N = S.N, cv = $("sched");
+  if (!N) return;
+  const lanes = $("idle").checked ? S.sched.lanes : S.sched.lanes.filter(l => l.rows.length);
+  ROW_H = lanes.length <= 24 ? 14 : 6;   // a few lanes: tall enough to read and hover
+  const W = cv.parentElement.clientWidth, H = AXIS_H + lanes.length * ROW_H + 4;
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + "px";
+  const g = cv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = css("--panel"); g.fillRect(0, 0, W, H);
+  const x = t => LABEL_W + (t - S.v0) / (S.v1 - S.v0) * (W - LABEL_W - 4);
+  // The axis.
+  g.fillStyle = css("--ink-3"); g.font = "10px system-ui";
+  const span = S.v1 - S.v0, step = Math.pow(10, Math.floor(Math.log10(Math.max(1, span / 8))));
+  const tick = span / step > 40 ? step * 5 : span / step > 16 ? step * 2 : step;
+  for (let t = Math.ceil(S.v0 / tick) * tick; t <= S.v1; t += tick) {
+    g.fillRect(x(t), AXIS_H - 4, 1, 4); g.fillText(String(t), x(t) + 2, 10);
+  }
+  S.hits = [];
+  const colours = { read: css("--read"), wait: css("--wait"), write: css("--write") };
+  const narrow = S.sched.narrowest;
+  lanes.forEach((l, i) => {
+    const y = AXIS_H + i * ROW_H;
+    if (i % 2) { g.fillStyle = css("--lane"); g.fillRect(LABEL_W, y, W - LABEL_W, ROW_H); }
+    if (lanes.length <= 24 || i % 4 === 0 || l.key === "init" || l.key === "A0" || l.key === "B0") {
+      g.fillStyle = css("--ink-2"); g.font = "9px system-ui"; g.fillText(l.key, 2, y + ROW_H);
+    }
+    for (const r of l.rows) {
+      for (const [ph, t0, t1raw] of AD.phases(r)) {
+        const t1 = t1raw === null ? N.to + 1 : t1raw;
+        if (t1 < S.v0 || t0 > S.v1) continue;
+        const x0 = Math.max(LABEL_W, x(t0)), x1 = Math.max(x0 + 1, x(t1));
+        g.fillStyle = ph === "stream" ? (r.side === "B" ? css("--stream-b") : css("--stream")) : colours[ph];
+        g.fillRect(x0, y + 1, x1 - x0, ROW_H - 2);
+      }
+      if (narrow && narrow.row === r.index) {
+        g.strokeStyle = css("--fault"); g.lineWidth = 1.5;
+        g.strokeRect(x(r.returned) - 1, y, Math.max(3, x(r.written) - x(r.returned) + 2), ROW_H);
+      }
+      const t0 = r.issued, t1 = r.last_out !== AD.NEVER ? r.last_out + 1 : r.written !== AD.NEVER ? r.written + 1 : N.to + 1;
+      S.hits.push({ y, x0: x(t0), x1: x(t1), r });
+    }
+  });
+  // The fault and the cursor.
+  if (S.fault) { g.fillStyle = css("--fault"); g.fillRect(x(S.fault.clock), AXIS_H, 2, H - AXIS_H); }
+  g.fillStyle = css("--accent"); g.fillRect(x(S.t), 0, 1.5, H);
+  const st = S.sched;
+  const hidden = S.sched.lanes.length - lanes.length;
+  $("schedStats").textContent = (hidden ? hidden + " idle lanes hidden · " : "") + "narrowest slack: " + (st.narrowest ? st.narrowest.slack + " clocks (" + st.narrowest.lane + ")" : "—") +
+    " · seamless writes: " + st.lanes.reduce((s, l) => s + l.seamless, 0) +
+    " · bubbles: " + st.lanes.reduce((s, l) => s + l.bubbles, 0) + " (" + st.lanes.reduce((s, l) => s + l.bubbleClocks, 0) + " lane-clocks empty between rows)";
+}
+(function scheduleInput() {
+  const cv = $("sched");
+  let drag = null;
+  const tAt = ev => { const r = cv.getBoundingClientRect(); return S.v0 + (ev.clientX - r.left - LABEL_W) / (r.width - LABEL_W - 4) * (S.v1 - S.v0); };
+  cv.addEventListener("mousedown", ev => { drag = { x: ev.clientX, v0: S.v0, v1: S.v1, moved: false }; cv.style.cursor = "grabbing"; });
+  window.addEventListener("mouseup", ev => {
+    if (drag && !drag.moved && ev.target === cv) setClock(tAt(ev));
+    drag = null; cv.style.cursor = "grab";
+  });
+  cv.addEventListener("mousemove", ev => {
+    if (drag) {
+      const r = cv.getBoundingClientRect(), dt = (ev.clientX - drag.x) / (r.width - LABEL_W - 4) * (drag.v1 - drag.v0);
+      if (Math.abs(ev.clientX - drag.x) > 3) drag.moved = true;
+      S.v0 = drag.v0 - dt; S.v1 = drag.v1 - dt; drawSchedule(); return;
+    }
+    const r = cv.getBoundingClientRect(), mx = ev.clientX - r.left, my = ev.clientY - r.top;
+    const h = S.hits.find(h => my >= h.y && my < h.y + ROW_H && mx >= h.x0 && mx <= h.x1);
+    if (!h) { $("tip").hidden = true; return; }
+    const d = AD.describeRow(S.N, h.r);
+    showTip(ev, d.title + "\n" + d.lines.join("\n"));
+  });
+  cv.addEventListener("mouseleave", () => { $("tip").hidden = true; });
+  cv.addEventListener("wheel", ev => {
+    ev.preventDefault();
+    const t = tAt(ev), k = ev.deltaY > 0 ? 1.25 : 0.8;
+    S.v0 = t - (t - S.v0) * k; S.v1 = t + (S.v1 - t) * k;
+    if (S.v1 - S.v0 < 8) { S.v1 = S.v0 + 8; }
+    drawSchedule();
+  }, { passive: false });
+})();
+function showTip(ev, text) {
+  const tip = $("tip");
+  tip.textContent = text;
+  tip.hidden = false;
+  tip.style.left = Math.min(window.innerWidth - 430, ev.clientX + 14) + "px";
+  tip.style.top = (ev.clientY + 14) + "px";
+}
+
+// ------------------------------------------------------------------ the array
+// Layout: north-out marks, then the B stream buffers (a column of cells per B lane), then the PEs; the A stream
+// buffers to the west (a row of cells per A lane); the south-in marks below.
+const SLOTS = [["A", "--a"], ["B", "--b"], ["C-in", "--c-in"], ["init", "--init"], ["acc", "--acc"], ["north", "--north"]];
+function drawArray() {
+  const N = S.N, cv = $("array");
+  if (!N) return;
+  const s = Number($("zoom").value), R = N.R, C = N.C;
+  const cap = S.cap;
+  const bs = Math.max(2, Math.min(s, Math.floor(160 / cap)));   // a stream-buffer cell
+  const left = cap * bs + 10, top = 8 + cap * bs + 8, W = left + C * s + 20, H = top + R * s + 20;
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = W * dpr; cv.height = H * dpr; cv.style.width = W + "px"; cv.style.height = H + "px";
+  const g = cv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = css("--panel"); g.fillRect(0, 0, W, H);
+  const show = { A: $("showA").checked, B: $("showB").checked, C: $("showC").checked };
+  const colour = {}; for (const [k, v] of SLOTS) colour[k] = css(v);
+  const lanes = AD.lanes(N, S.t), ev = AD.edgesAt(N, S.t);
+  // The stream buffers: filled cells are the elements left to stream; the cell nearest the array is the next out.
+  for (let i = 0; i < R; i++) {
+    const l = lanes[i], y = top + i * s + Math.max(0, (s - bs) / 2);
+    for (let c = 0; c < cap; c++) {
+      const x = left - 6 - (c + 1) * bs;
+      g.fillStyle = c < l.left && show.A ? colour.A : css("--empty");
+      g.fillRect(x, y, bs - 1, Math.min(bs, s) - 1);
+    }
+    if (l.loaded) { g.fillStyle = css("--write"); g.fillRect(left - 6 - cap * bs - 3, y, 2, Math.min(bs, s) - 1); }
+  }
+  for (let j = 0; j < C; j++) {
+    const l = lanes[R + j], x = left + j * s + Math.max(0, (s - bs) / 2);
+    for (let c = 0; c < cap; c++) {
+      const y = top - 6 - (c + 1) * bs;
+      g.fillStyle = c < l.left && show.B ? colour.B : css("--empty");
+      g.fillRect(x, y, Math.min(bs, s) - 1, bs - 1);
+    }
+    if (l.loaded) { g.fillStyle = css("--write"); g.fillRect(x, top - 6 - cap * bs - 3, Math.min(bs, s) - 1, 2); }
+  }
+  // The PEs.
+  const cells = AD.grid(N, S.t);
+  S.cellHits = { left, top, s };
+  for (let i = 0; i < R; i++) for (let j = 0; j < C; j++) {
+    const x = left + j * s, y = top + i * s, cell = cells[i * C + j];
+    g.fillStyle = css("--empty"); g.fillRect(x, y, s - 1, s - 1);
+    if (!cell) continue;
+    if (s >= 15) {   // every slot: a 2 x 3 grid, A B / C-in init / acc north
+      const sw = (s - 1) / 2, sh = (s - 1) / 3;
+      SLOTS.forEach(([k], n) => {
+        if (!cell[k]) return;
+        const isC = k !== "A" && k !== "B";
+        if ((k === "A" && !show.A) || (k === "B" && !show.B) || (isC && !show.C)) return;
+        g.fillStyle = colour[k];
+        g.fillRect(x + (n % 2) * sw, y + Math.floor(n / 2) * sh, sw - 0.5, sh - 0.5);
+      });
+    } else {
+      const d = AD.dominant(cell);
+      if (d === "product") {
+        if (show.A) { g.fillStyle = colour.A; g.fillRect(x, y, (s - 1) / 2, s - 1); }
+        if (show.B) { g.fillStyle = colour.B; g.fillRect(x + (s - 1) / 2, y, (s - 1) / 2, s - 1); }
+      } else if (d) {
+        const isC = d !== "A" && d !== "B";
+        if ((d === "A" && show.A) || (d === "B" && show.B) || (isC && show.C)) { g.fillStyle = colour[d]; g.fillRect(x, y, s - 1, s - 1); }
+      }
+    }
+  }
+  // The edges this clock: results leaving north (above the B buffers), init words entering south (below).
+  g.fillStyle = colour.north;
+  for (const e of ev["north-out"]) g.fillRect(left + e.index * s, 1, s - 1, 4);
+  g.fillStyle = colour.init;
+  for (const e of ev["south-in"]) g.fillRect(left + e.index * s, top + R * s + 4, s - 1, 4);
+  // The fault's PE.
+  if (S.fault && S.fault.pe && S.t === S.fault.clock) {
+    const [fi, fj] = S.fault.pe;
+    g.strokeStyle = css("--fault"); g.lineWidth = 2; g.strokeRect(left + fj * s - 1, top + fi * s - 1, s + 1, s + 1);
+  }
+  const occupied = cells.filter(Boolean).length;
+  $("arrayStats").textContent = "clock " + S.t + ": " + occupied + " of " + R * C + " PEs hold something · " +
+    ev.west.length + " A and " + ev["north-in"].length + " B elements entering, " + ev["south-in"].length + " init words, " +
+    ev["north-out"].length + " results leaving";
+}
+$("array").addEventListener("mousemove", ev => {
+  if (!S.N || !S.cellHits) return;
+  const r = $("array").getBoundingClientRect(), { left, top, s } = S.cellHits;
+  const j = Math.floor((ev.clientX - r.left - left) / s), i = Math.floor((ev.clientY - r.top - top) / s);
+  if (i < 0 || j < 0 || i >= S.N.R || j >= S.N.C) {
+    const lanes = AD.lanes(S.N, S.t);
+    if (i >= 0 && i < S.N.R && j < 0) { const l = lanes[i]; return showTip(ev, "A lane " + i + ": " + l.left + " elements to stream" + (l.streamed_k !== null ? ", streamed element " + l.streamed_k : "") + (l.loaded ? ", written this clock" : "")); }
+    if (j >= 0 && j < S.N.C && i < 0) { const l = lanes[S.N.R + j]; return showTip(ev, "B lane " + j + ": " + l.left + " elements to stream" + (l.streamed_k !== null ? ", streamed element " + l.streamed_k : "") + (l.loaded ? ", written this clock" : "")); }
+    $("tip").hidden = true; return;
+  }
+  const cell = AD.grid(S.N, S.t)[i * S.N.C + j];
+  const lines = cell ? Object.values(cell).map(AD.describeEntry) : ["empty"];
+  showTip(ev, "PE(" + i + "," + j + ") at clock " + S.t + "\n" + lines.join("\n"));
+});
+$("array").addEventListener("mouseleave", () => { $("tip").hidden = true; });
+window.addEventListener("resize", () => drawSchedule());
+load();
+</script>
+</body>
+</html>

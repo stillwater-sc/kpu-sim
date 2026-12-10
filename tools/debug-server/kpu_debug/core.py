@@ -5,7 +5,7 @@ full server (docs/plans/kpu-debug-server-full.md) reuses them unchanged.
 
     confine(base, rel)      the file `rel` names under `base`, or None if it is outside it
     discover_runs(root)     every run under `root`: run directories (their run.json) and bare
-                            artifacts (an .mflow or .tflow bundle, a trace .json)
+                            artifacts (an .mflow, .tflow or aflow bundle, a trace .json)
     changes(before, after)  the events between two discoveries: a run added, changed or removed
     VIEWERS                 the viewers, where they live, and what each reads
 
@@ -37,6 +37,9 @@ VIEWERS = {
     # one-format migration's M3b), or one picked by hand.
     "tileflow": {"dir": REPO / "tools" / "visualization" / "tileflow", "page": "index.html",
                  "title": "Tile-flow viewer", "reads": "tflow", "param": "bundle"},
+    # The PE-array view (#836): an L-CA node's L1 stream buffers and PE registers, clock by clock, from a run's aflow/.
+    "array": {"dir": REPO / "tools" / "visualization" / "array", "page": "index.html",
+              "title": "PE-array view", "reads": "aflow", "param": "bundle"},
     "occupancy": {"dir": REPO / "tools" / "visualization" / "occupancy", "page": "index.html",
                   "title": "Occupancy viewer", "reads": "dflow-timed", "param": "bundle"},
     "floorplan": {"dir": REPO / "tools" / "visualization" / "floorplan", "page": "index.html",
@@ -202,8 +205,8 @@ def discover_runs(root):
             p = Path(e.path)
             if e.is_dir():
                 fmt = _bundle_format(p)
-                if fmt in ("kpu-mflow", "kpu-tflow"):
-                    runs.append(_bare(root, p, "mflow" if fmt == "kpu-mflow" else "tflow"))
+                if fmt in ("kpu-mflow", "kpu-tflow", "kpu-aflow"):
+                    runs.append(_bare(root, p, {"kpu-mflow": "mflow", "kpu-tflow": "tflow", "kpu-aflow": "aflow"}[fmt]))
                 elif fmt == "kpu-dflow":   # kpu-run --dflow's bundle: the domain-flow viewer's
                     runs.append(_bare(root, p, _dflow_kind(p)))
                 elif depth < MAX_DEPTH:
@@ -234,6 +237,8 @@ def _run(root, d, m, version):
             kind = "tflow"          # the tile-flow view's, whatever its run calls it
         elif p.is_dir() and _bundle_format(p) == "kpu-mflow":
             kind = "mflow"          # the memory-side views', whatever its run calls it (a mesh run's mflow_dma<e>)
+        elif p.is_dir() and _bundle_format(p) == "kpu-aflow":
+            kind = "aflow"          # the PE-array view's
         arts.append(_artifact(root, p, kind, name))
     rid = _rel(root, d)
     # A machine run (its structure record and XUE series, kpu_debug/machine.py) opens in the Machine

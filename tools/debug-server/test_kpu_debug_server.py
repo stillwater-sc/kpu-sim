@@ -72,10 +72,16 @@ class ServerTest(unittest.TestCase):
         for b in ("mem.mflow", "mem.dma1.mflow"):
             (dmm / b).mkdir()
             (dmm / b / "manifest.json").write_text(json.dumps(MANIFEST))
+        # And its PE-array dataflow record (#836): aflow/, the PE-array view's, with a binary stream.
+        (dmm / "aflow").mkdir()
+        (dmm / "aflow" / "manifest.json").write_text(json.dumps({"format": "kpu-aflow", "version": 1, "nodes": []}))
+        (dmm / "aflow" / "node0.pes").write_bytes(b"\x00" * 8)
         (dmm / "run.json").write_text(json.dumps({
             "format": "kpu-run", "version": 1, "kind": "dmm", "status": "ok", "device": "dmm2x2",
             "started": "2026-12-05T10:00:00Z", "seconds": 1.0, "build": "0.10.0", "git": "unavailable",
-            "artifacts": {"tflow": "tflow", "mflow": "mem.mflow", "mflow_dma1": "mem.dma1.mflow"}}))
+            "artifacts": {"tflow": "tflow", "mflow": "mem.mflow", "mflow_dma1": "mem.dma1.mflow", "aflow": "aflow"}}))
+        (root / "bare.aflow").mkdir()
+        (root / "bare.aflow" / "manifest.json").write_text(json.dumps({"format": "kpu-aflow", "version": 1, "nodes": []}))
         (root / "run.tflow").mkdir()
         (root / "run.tflow" / "manifest.json").write_text(json.dumps({"format": "kpu-tflow", "version": 6, "tables": {}}))
         (root / "notes.json").write_text('{"just": "data"}')
@@ -171,6 +177,12 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(p1["tflow"]["views"],
                          [{"viewer": "tileflow", "href": "/view/tileflow/index.html?bundle=/files/2026-12-05-p1/tflow/"}])
         self.assertEqual([v["viewer"] for v in runs["run.tflow"]["artifacts"][0]["views"]], ["tileflow"])
+        # Its PE-array record opens in the PE-array view (#836), and so does a bare aflow bundle.
+        self.assertEqual(p1["aflow"]["kind"], "aflow")
+        self.assertEqual(p1["aflow"]["views"],
+                         [{"viewer": "array", "href": "/view/array/index.html?bundle=/files/2026-12-05-p1/aflow/"}])
+        self.assertEqual((runs["bare.aflow"]["kind"], [v["viewer"] for v in runs["bare.aflow"]["artifacts"][0]["views"]]),
+                         ("aflow", ["array"]))
         # Its engines' memory-flow records open in the memory-side views, engine e's under its run key mflow_dma<e>
         # too (M3c, the lock-step rule).
         mem = {"memflow", "dram-timing", "dram-bank", "dram-swim", "dram-block"}
@@ -231,7 +243,8 @@ class ServerTest(unittest.TestCase):
                             ("/files/2026-11-25-mm64/trace.tileops", "text/plain; charset=utf-8"),
                             ("/files/2026-11-25-mm64/trace.l0", "text/plain; charset=utf-8"),
                             ("/files/2026-11-25-mm64/mem.mflow/manifest.json", "application/json"),
-                            ("/files/2026-11-25-mm64/mem.mflow/bursts.bin", "application/octet-stream")):
+                            ("/files/2026-11-25-mm64/mem.mflow/bursts.bin", "application/octet-stream"),
+                            ("/files/2026-12-05-p1/aflow/node0.pes", "application/octet-stream")):
             with self.subTest(path=path):
                 status, r, body = self.get(path)
                 self.assertEqual(status, 200)

@@ -33,6 +33,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The PE-array view, `tools/visualization/array/`** (#836, step 3 of `docs/plans/pe-array-dataflow-view.md`). The
+  debug server opens a run's aflow record in it. It has two panels on one clock:
+  - the L1 stream-buffer schedule, each L2 row's read, wait (its slack), parallel write and element stream, a row per
+    lane, with the writes' staircase, the narrowest slack and the bubbles;
+  - the array: each PE's six locations, with the A and B stream buffers filling in one clock and emptying one element
+    a clock at their edges, and the init words entering south and the results leaving north.
+
+  It steps, plays and jumps to each command's first and last product and first result, and to the narrowest slack.
+  A run that stopped on a fault opens at its clock with the PE outlined, on the node whose array raised it: the aflow
+  manifest now names each node's array component (`array`, the name a fault message gives). The Machine view's card for a `pe_array`
+  block links to it on that node. Its data layer, `array_data.js`, decodes the PE frames a clock at a time, and
+  its tests hold every answer to the record as `aflow_check.py` decodes it.
 - **The aflow checker, `tools/trace/aflow_check.py`** (#836, step 2 of `docs/plans/pe-array-dataflow-view.md`).
   It holds an aflow record to the machine's orientation and to conservation: A moves east from the west edge, B
   south from the north edge, and inits and results only north, one PE a clock (A1–A4); every A meets its B, or the
