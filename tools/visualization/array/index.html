@@ -317,7 +317,8 @@ function drawSchedule() {
       S.v0 = drag.v0 - dt; S.v1 = drag.v1 - dt; drawSchedule(); return;
     }
     const r = cv.getBoundingClientRect(), mx = ev.clientX - r.left, my = ev.clientY - r.top;
-    const h = S.hits.find(h => my >= h.y && my < h.y + ROW_H && mx >= h.x0 && mx <= h.x1);
+    // The last drawn: a lane's next row is read while the one before it still streams, and is drawn over it.
+    const h = S.hits.findLast(h => my >= h.y && my < h.y + ROW_H && mx >= h.x0 && mx <= h.x1);
     if (!h) { $("tip").hidden = true; return; }
     const d = AD.describeRow(S.N, h.r);
     showTip(ev, d.title + "\n" + d.lines.join("\n"));

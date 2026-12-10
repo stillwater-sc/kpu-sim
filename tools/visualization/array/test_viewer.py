@@ -272,6 +272,9 @@ out({ open: e({ side: 'A', issued: 10, returned: 30, written: 42, first_out: 43,
     def test_the_page_hovers_a_rows_extent(self):
         page = PAGE.read_text(encoding="utf-8")
         self.assertIn("AD.extent(N, r)", page)
+        # Overlapping hits on one lane (the next row's read under a stream): the row drawn last, on top, answers.
+        self.assertIn("S.hits.findLast(", page)
+        self.assertNotIn("S.hits.find(", page)
 
     def test_not_recorded_leaves_no_node_chosen(self):
         # #846: the select must not show a node it has not loaded, or choosing that node fires no onchange.
