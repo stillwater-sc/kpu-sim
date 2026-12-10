@@ -511,11 +511,13 @@ def _check_node(rep, node, lo, hi, last, limit):
                 if l["loaded"]:
                     if before["left"] > 1:
                         bad("A6", f"clock {t}: {name} was written with {before['left']} elements still to stream (no credit)")
-                    elif before["left"] == 1 and load_left[m] is not None:   # a seamless write: the old row's last
-                        if l["streamed_k"] != load_left[m] - 1:
-                            got = "no element" if l["streamed_k"] == 0xFFFF else f"element {l['streamed_k']}"
-                            bad("A6", f"clock {t}: {name} was written seamlessly and streamed {got}, not the old row's "
-                                      f"last, element {load_left[m] - 1}")
+                    elif before["left"] == 1:   # a seamless write: the write clock streams the old row's last
+                        if l["streamed_k"] == 0xFFFF:   # whether or not the old row's length is known (#844)
+                            bad("A6", f"clock {t}: {name} was written seamlessly and streamed no element, not the old "
+                                      f"row's last")
+                        elif load_left[m] is not None and l["streamed_k"] != load_left[m] - 1:
+                            bad("A6", f"clock {t}: {name} was written seamlessly and streamed element "
+                                      f"{l['streamed_k']}, not the old row's last, element {load_left[m] - 1}")
                 elif before["left"] > 0:
                     if l["command"] != before["command"]:   # a row keeps its command until the next write
                         bad("A6", f"clock {t}: {name} streamed command {before['command']}'s row and holds command "

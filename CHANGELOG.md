@@ -80,6 +80,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `check_run_dir.py` holds a named trace to a whole L0 file, whatever the run's status. Each guide run now
   starts from an empty directory and replays its trace (`kpu_run_matmul_guide_*_l0`).
 
+### Fixed
+
+- **`aflow_check.py`'s A6 rejects a seamless write that streams no element when the old row was written before the
+  recording's window** (#844). It checked the element only when it knew the old row's length.
+
 ### Documentation
 
 - **The tile-op trace in the docs; the program model's tile-op and stream-signature layers** (#837, the last of
