@@ -116,13 +116,13 @@ P1 is the same orientation at both scales: the mesh's nodes, and the PEs inside 
 
 So C[0,0] is in PE(0,0), as in the RTL: PE(i,j) multiplies its k-th pair at clock s + 1 + i + j + k.
 The generator's help says "A east, B south, C north": that is the direction each one **travels**, not
-the edge it enters at.
+the edge it enters at. Section 5's PE-array view shows it on the run, a clock at a time.
 
 ## 2. Run it
 
 ```bash
 build/tools/kpu-run/kpu-run --program runs/matmul/one_tile.csp \
-    --deploy tests/program/deploy/kpu_dmm_1x1.json --run-dir runs/matmul/one_tile
+    --deploy tests/program/deploy/kpu_dmm_1x1.json --run-dir runs/matmul/one_tile --aflow on
 ```
 
 ```
@@ -131,6 +131,7 @@ csp 2 matmul on dmm1x1 (1 nodes, 6 processes, 8 actions; inputs synthesized)
   every tile the machine left in L3, L2 and DRAM matches L-B's
   L-B's tile-op trace (19 ops) replays to L-B's values
   the operational laws hold on all 306 components and links
+  aflow: 1 node, 0.7 MB
   L-T1  makespan 166 cycles, 11 tile moves and computes, 1 chains (uncalibrated)
   run directory: runs/matmul/one_tile (open it with tools/debug-server)
 ```
@@ -149,7 +150,9 @@ What happened, in order:
    run directory (section 4 reads it).
 6. **"the operational laws hold".** Every component's and link's counters obey flow balance, U = XS
    and N = XR. A timing model whose counters break these is accounting wrongly, whatever its makespan.
-7. **L-T1** moved whole tiles under the same credits and reports a makespan. It is **uncalibrated**:
+7. **"aflow: 1 node, 0.7 MB".** `--aflow on` recorded node 0's L1 stream buffers and PE array, every
+   clock, into `aflow/` (section 5 reads it). Without it, nothing is recorded and the run is unchanged.
+8. **L-T1** moved whole tiles under the same credits and reports a makespan. It is **uncalibrated**:
    don't compare its 166 cycles with L-CA's 287. L-T1's values on csp 2 are #795.
 
 kpu-run exits 0 when everything matches, 1 when the run fails or a tile differs, and 2 on a usage error.
@@ -170,6 +173,7 @@ the machine itself throws, that can be `run.json` and `tflow/` alone, with no ma
 | `structure.json` | the machine | the block tree, each block's place on the die, and the networks | the floorplan viewer, the Machine view, `structure_check.py` |
 | `mem.mflow`, `mem.dma<e>.mflow` | L-CA | each DMA engine's DRAM commands and bursts | the memory-side debugger and the DRAM views, `mflow_check.py` |
 | `tflow/` | L-T1 | where every tile was, and when, station by station | the tile-flow viewer, `tflow_check.py` |
+| `aflow/` | L-CA | with `--aflow`: each L2 row's trip into its L1 stream buffer (read, return, parallel write, stream), and every PE register and edge crossing, each clock (`docs/02-simulation/aflow-format.md`) | the PE-array view, `aflow_check.py` |
 
 ## 4. Check it
 
@@ -181,6 +185,7 @@ python3 tools/trace/dflow_check.py runs/matmul/one_tile/dflow --structure runs/m
 python3 tools/trace/structure_check.py runs/matmul/one_tile/structure.json
 python3 tools/trace/tflow_check.py runs/matmul/one_tile/tflow
 python3 tools/trace/mflow_check.py runs/matmul/one_tile/mem.mflow --summary
+python3 tools/trace/aflow_check.py runs/matmul/one_tile/aflow --summary
 ```
 
 - **`check_run_dir.py`**: `run.json` says what ran and how it ended, and every artifact it names is there.
@@ -196,6 +201,14 @@ python3 tools/trace/mflow_check.py runs/matmul/one_tile/mem.mflow --summary
   ```
 
   Those cycles are the memory controller's (1.6 GHz): 459 of them are the 287 ns of the run.
+- **`aflow_check.py`**: the PE array's record holds to the machine's orientation and to conservation: A
+  moves east from the west edge and B south from the north edge, one PE a clock; every A meets its B;
+  each L1 stream buffer streams one element a clock; and every L2 row is back from L2 by its write.
+  `--summary` says how close the L2 came to starving the array:
+
+  ```
+    node 0: 32 rows, narrowest slack 6, 0 seamless writes, 0 bubbles (0 clocks)
+  ```
 
 Each exits 0 when everything holds, 1 on a violation, and 2 when it cannot read its input.
 
@@ -287,8 +300,8 @@ python3 tools/debug-server/kpu_debug_server.py --root runs
 
 On your laptop, run `ssh -N -L 8080:localhost:8080 <server>` and open `http://localhost:8080`. The index
 lists each run with its status and deck. Each record's name links to its raw files; the bracketed link
-beside it opens it in a view: `[domainflow]`, `[occupancy]`, `[tileflow]` or `[floorplan]`, and the run's
-`[machine view]`.
+beside it opens it in a view: `[domainflow]`, `[occupancy]`, `[tileflow]`, `[floorplan]` or `[array]`, and
+the run's `[machine view]`.
 
 ### What a correct one-tile run looks like
 
@@ -352,6 +365,43 @@ Open the run's `[machine view]`.
   it. C's slot in L2 is held from the gemm that opens it to the drain.
 - **The tile-flow viewer** (`[tileflow]` beside `tflow`, L-T1's record): where every tile was and when, on the floorplan and
   as station swimlanes. L-T1 is uncalibrated, so read it for the order of moves, not their times.
+
+### The PE-array view: which way the operands go, on the run
+
+Open `[array]` beside `aflow`, or the Machine view's card for the `pe_array` block. It is node 0's array,
+from the record: nothing in it is modelled by the view.
+
+![The PE-array view on the one-tile run at clock 140](img/array-view-one-tile.png)
+
+- **The L1 stream-buffer schedule** (top): one row per L1 lane, A's 16 then B's 16 (the other 96 lanes
+  are idle on a 16 × 16 tile; tick `idle lanes` to see them). Each L2 row is one transaction: read from
+  L2 (grey), back and waiting (yellow, its slack), written into the stream buffer in one clock (black),
+  and streamed one element a clock (blue for A, orange for B).
+- **The array** (below): the A stream buffers at the west edge, the B stream buffers at the north edge,
+  and each PE's registers. Results leaving the north edge are drawn above it.
+
+The three clocks to look at (pick them from `jump`):
+
+| Clock | What happens | Where to look |
+|---:|---|---|
+| 114 | **command 0's first product**: A[0][0] and B[0][0] meet in PE(0, 0), the north-west corner | A enters from the left, B from the top. Nothing enters at the south edge: this run has no init |
+| 129 | **the first result out**: C[0][0] leaves the north edge of column 0 | results go north, the way B came in, not out of the south edge |
+| 159 | **the last product**: PE(15, 15) multiplies its k = 15 pair | the wavefront has crossed the 16 × 16 tile diagonally |
+
+They are the RTL's clocks. The gemm fires at a = 78 (the `STREAM` in section 5's table): lane m's L2 row
+is read at a + 1 + m and written into its stream buffer 32 clocks later, at a + 33 + m, the array's read
+delay. So the writes make a staircase, one lane a clock, which is the array's skew. Lane 0 streams its
+first element at 112, it enters the west edge at s = 113, and then:
+- PE(i, j) multiplies its k-th pair at s + 1 + i + j + k: 114 for PE(0, 0) and k = 0, 159 for PE(15, 15) and k = 15;
+- column j carries row i's result out at s + K + j + 2i: 129 for row 0 on column 0.
+
+**The slack** is how long a row waited between coming back from L2 and its write: the L2's margin. Its
+narrowest, 6 clocks on lane A1, is outlined in red, and it is `aflow_check.py`'s summary number. A row
+that came back after its write clock would be a fault, and the run would open at it.
+
+At clock 140 (the screenshot), A's first element has crossed 26 columns of row 0, B's has come 26 rows
+down column 0, and the first results are leaving north. A keeps moving east past column 15, and B south past row 15, through
+PEs that hold nothing to multiply: the tile is 16 × 16 on a 64 × 64 array.
 
 `docs/02-simulation/debugging-a-machine-run.md` covers the views in depth.
 
@@ -538,7 +588,8 @@ first rung where the records diverge.
 
 Every run in this guide is a CTest: generated, run from an empty run directory, its run directory
 checked, its answer checked by `check_matmul.py`, and its `trace.tileops` replayed; and the checker's
-self-test runs on the 2 × 2 run.
+self-test runs on the 2 × 2 run. The one-tile run records `aflow/`, which `aflow_check.py` checks (with
+the narrowest slack quoted in section 5) and the PE-array view's data layer is held to.
 
 ```bash
 ctest --test-dir build -R matmul_guide
