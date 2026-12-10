@@ -84,6 +84,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`aflow_check.py`'s A6 rejects a seamless write that streams no element when the old row was written before the
   recording's window** (#844). It checked the element only when it knew the old row's length.
+- **The PE-array view's loose ends** (#846, from #845's review):
+  - **Hover:** an unfinished stream's hover now runs to the record's end, as it is drawn (`extent()` in
+    `array_data.js`).
+  - **"Not recorded":** the node select is left empty, so choosing node 0 there loads it.
+  - **`aflow-format.md`:** a recording bounded before its fault opens at its last recorded clock, with no PE outlined;
+    a record made before the manifest's `array` outlines the fault's PE on every node.
 
 ### Documentation
 

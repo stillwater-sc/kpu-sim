@@ -186,6 +186,11 @@ does the Machine view's card for a `pe_array` block. The view has two panels on 
 A run that stopped on a fault opens at its clock, the PE it names outlined on the node whose array raised it (the
 manifest's `array`, the name the fault message gives). A link that names a clock (`t=`, or `ps=` from the Machine
 view's card, the window's start) opens there instead. A link to a node or block the record does not hold says so.
+- **A bounded recording:** the opening clock is clamped to the clocks recorded. A recording that reached its window's
+  end (`to`) or its cap (`truncated_at`) before the fault opens at its last recorded clock, and outlines no PE there:
+  the record holds no frame of the fault's clock.
+- **A record made before #845** has no `array` in its manifest. The view cannot tell which node's array raised the
+  fault, so it outlines the PE the failure names on every node.
 
 ## The orientation it records
 
