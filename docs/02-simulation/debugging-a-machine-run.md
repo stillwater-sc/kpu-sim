@@ -106,6 +106,7 @@ and `xue/` grows as the run's length over it, so give a long run a larger bin.
 | `counters.json` | every component's and link's counters over the run, the operational laws' input | kpu-run |
 | `mem.mflow`, `mem.dma<e>.mflow` | each DMA engine's DRAM commands and bursts, when its recorder can record them | the memory-side debugger and the DRAM views (`debugging-a-cycle-core-run.md`), `mflow_check.py` |
 | `tflow/` | L-T1's tile-flow record (version 7), when L-T1 can time the program | the tile-flow viewer, `tflow_check.py` |
+| `aflow/` | the PE-array dataflow record, when the run asked for it with `--aflow`: each L2 row's read, return, parallel write into its L1 stream buffer and element stream, and every occupied PE register each clock, for node 0 or the nodes named (`aflow-format.md`) | `check_run_dir.py` (its shape); the array view and `aflow_check.py` follow (#836) |
 
 ## 2. Check
 

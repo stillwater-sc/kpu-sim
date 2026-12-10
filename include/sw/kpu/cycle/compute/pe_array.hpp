@@ -45,6 +45,11 @@
 // and element, or none has (a padded column). A skew off by a clock does neither, and is a defect of
 // the caller's, raised by name.
 //
+// THE OBSERVER (#836, the PE-array dataflow view): an optional ArrayObserver (array_observer.hpp) is told every
+// occupied register each clock, as the PEs compute on it, and every element crossing the edges. Null, the default,
+// costs one test a clock. The accumulator has no valid bit; it is reported live from a reduction's first product
+// through its last, the one location whose occupancy is derived (§3.1 of docs/plans/pe-array-dataflow-view.md).
+//
 // COUNTERS. The array is busy in a clock any PE holds an operand or a result; an item is a result,
 // arriving when it launches and completing when it leaves the north edge. Each PE's clocks are
 // counted by what it does (#547, the utilization heatmap): a MAC of A and B (`useful`); a MAC of A
@@ -56,6 +61,7 @@
 // ============================================================================
 
 #include <sw/kpu/cycle/component.hpp>
+#include <sw/kpu/cycle/compute/array_observer.hpp>
 #include <sw/kpu/cycle/compute/l1_lanes.hpp>
 #include <sw/kpu/cycle/link.hpp>
 #include <sw/kpu/cycle/trace.hpp>
@@ -65,6 +71,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <new>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -167,15 +174,43 @@ public:
                                             domain().name()));
     }
 
+    // The observer of the array's registers and edges (null: none). It must outlive the run, or be detached first.
+    void observe(ArrayObserver* o) {
+        acc_.assign(o ? pes_.size() : 0, Acc{});   // first: an observer is never published without its state
+        observer_ = o;
+    }
+
     void evaluate(Cycle now) override {
         if (west_.empty()) throw std::logic_error(where(now) + ": not connected");
         const std::uint32_t R = config_.rows, C = config_.cols;
         // The edges' inputs this clock.
         std::vector<Operand> west(R), north(C);
         for (std::uint32_t i = 0; i < R; ++i)
-            if (west_[i]->can_pop(now)) west[i] = operand(west_[i]->pop(now));
+            if (west_[i]->can_pop(now)) {
+                west[i] = operand(west_[i]->pop(now));
+                if (observer_) observer_->on_edge(now, AflowEdge::West, i, west[i].command, west[i].k, flags(west[i]));
+            }
         for (std::uint32_t j = 0; j < C; ++j)
-            if (north_in_[j]->can_pop(now)) north[j] = operand(north_in_[j]->pop(now));
+            if (north_in_[j]->can_pop(now)) {
+                north[j] = operand(north_in_[j]->pop(now));
+                if (observer_) observer_->on_edge(now, AflowEdge::NorthIn, j, north[j].command, north[j].k, flags(north[j]));
+            }
+        // The observer's frame, every PE's registers as they compute on them this clock, taken before anything can
+        // fault, and delivered at the end of the clock or, when a PE raises, as the exception leaves the array: the
+        // failing clock is in the record (CodeRabbit's local review of #836 PR 1).
+        ArrayObserver* deliver = observer_;
+        if (observer_) {
+            try {
+                seen_.clear();
+                for (std::uint32_t i = 0; i < R; ++i)
+                    for (std::uint32_t j = 0; j < C; ++j) observe_pe(i, j, pe(i, j));
+            } catch (const std::bad_alloc&) {   // only the recording fails, never the run (CodeRabbit on #842)
+                seen_.clear();
+                deliver = nullptr;
+                observer_->on_lost(now);
+            }
+        }
+        FrameOnExit frame{deliver, now, seen_};
         std::vector<Init> south(C);
         for (std::uint32_t j = 0; j < south_in_.size(); ++j)
             if (south_in_[j]->can_pop(now)) {
@@ -184,6 +219,7 @@ public:
                     throw std::logic_error(where(now) + ": an init for PE(" + std::to_string(e.row) + "," +
                                            std::to_string(e.col) + ") on column " + std::to_string(j) + "'s link");
                 south[j] = Init{true, static_cast<std::int32_t>(e.bits), e.row, e.command};
+                if (observer_) observer_->on_edge(now, AflowEdge::SouthIn, j, e.command, e.row, 0);
             }
         std::vector<Init> climb(std::size_t(R) * C);   // what each PE's init register passes north
 
@@ -276,6 +312,7 @@ public:
                 throw L1Fault(where(now) + ": column " + std::to_string(j) + "'s result buffer did not take PE(" +
                               std::to_string(r.row) + "," + std::to_string(j) + ")'s result (the array cannot wait)");
             north_out_[j]->push(now, ArrayResult{++id_, r.row, j, r.command, r.value, r.padded});
+            if (observer_) observer_->on_edge(now, AflowEdge::NorthOut, j, r.command, r.row, r.padded ? aflow_flag::padded : 0);
             if (config_.log) launches_[r.launch].left = now;
             counters().complete();
         }
@@ -355,6 +392,28 @@ private:
         bool padded = false;
         std::size_t launch = 0;   // its launch's number: its entry in launches_, when logged
     };
+    // Delivers a clock's frame to the observer when evaluate() leaves, normally or by an exception.
+    struct FrameOnExit {
+        ArrayObserver* observer;
+        Cycle now;
+        const std::vector<AflowPeEntry>& frame;
+        FrameOnExit(ArrayObserver* o, Cycle n, const std::vector<AflowPeEntry>& f) : observer(o), now(n), frame(f) {}
+        FrameOnExit(const FrameOnExit&) = delete;
+        FrameOnExit& operator=(const FrameOnExit&) = delete;
+        ~FrameOnExit() {
+            if (!observer) return;
+            try {
+                observer->on_pes(now, frame);
+            } catch (...) {   // a recorder never turns a fault into a terminate, nor hides it
+            }
+        }
+    };
+    // The accumulator's occupancy, for the observer only: open from a reduction's first product through its last.
+    struct Acc {
+        bool open = false;
+        std::uint32_t command = 0, k = 0;
+        bool padded = false;
+    };
     struct PE {
         Operand a, b;
         Result c_up;
@@ -375,6 +434,35 @@ private:
         if (!config_.fp32 && bits < 32 && (e.bits >> (bits - 1)) & 1u) v -= std::int64_t(1) << bits;   // sign-extend
         return {true, static_cast<std::int32_t>(v), e.k, e.command, e.first, e.last, e.init, e.negate};
     }
+    static std::uint8_t flags(const Operand& o) {
+        return std::uint8_t((o.first ? aflow_flag::first : 0) | (o.last ? aflow_flag::last : 0) |
+                            (o.init ? aflow_flag::init : 0) | (o.negate ? aflow_flag::negate : 0));
+    }
+    static std::uint16_t u16(std::uint32_t v) { return static_cast<std::uint16_t>(v); }
+    // PE(i, j)'s occupied locations this clock, in AflowLoc order, onto seen_; and its accumulator's occupancy on.
+    void observe_pe(std::uint32_t i, std::uint32_t j, const PE& p) {
+        const auto add = [&](AflowLoc loc, std::uint8_t f, std::uint32_t command, std::uint32_t k, std::uint32_t origin) {
+            seen_.push_back({u16(i), u16(j), loc, f, u16(command), u16(k), u16(origin)});
+        };
+        if (p.a.valid) add(AflowLoc::A, flags(p.a), p.a.command, p.a.k, 0);
+        if (p.b.valid) add(AflowLoc::B, flags(p.b), p.b.command, p.b.k, 0);
+        if (p.pending.valid) add(AflowLoc::CIn, 0, p.pending.command, 0, p.pending.row);
+        if (p.init.valid) add(AflowLoc::Init, 0, p.init.command, 0, p.init.row);
+        Acc& acc = acc_[std::size_t(i) * config_.cols + j];
+        if (p.a.valid) {   // a product this clock: the accumulator is live, and stays open unless this is the last
+            const bool padded = p.a.first ? !p.b.valid : p.padded;
+            const std::uint8_t alu = padded ? 1 : 0;
+            add(AflowLoc::Acc, std::uint8_t(flags(p.a) | (padded ? aflow_flag::padded : 0) | (alu << aflow_flag::alu_shift)),
+                p.a.command, p.a.k, 0);
+            acc = Acc{!p.a.last, p.a.command, p.a.k, padded};
+        } else if (acc.open) {   // between a reduction's products: the partial sum held
+            const std::uint8_t alu = p.c_up.valid ? 2 : 3;
+            add(AflowLoc::Acc, std::uint8_t((acc.padded ? aflow_flag::padded : 0) | (alu << aflow_flag::alu_shift)),
+                acc.command, acc.k, 0);
+        }
+        if (p.c_up.valid) add(AflowLoc::North, p.c_up.padded ? aflow_flag::padded : 0, p.c_up.command, 0, p.c_up.row);
+    }
+
     static std::string describe(const Operand& o, const char* side) {
         if (!o.valid) return std::string(side) + " none";
         return std::string(side) + " of command " + std::to_string(o.command) + " element " + std::to_string(o.k);
@@ -388,6 +476,7 @@ private:
         launches_.clear();
         launched_ = 0;
         id_ = 0;
+        acc_.assign(observer_ ? pes_.size() : 0, Acc{});
     }
 
     Config config_;
@@ -403,6 +492,9 @@ private:
     std::vector<Link<ArrayResult>*> north_out_;
     Tracer* tracer_ = nullptr;
     std::vector<std::uint32_t> lanes_;
+    ArrayObserver* observer_ = nullptr;
+    std::vector<Acc> acc_;                 // by PE, while observed
+    std::vector<AflowPeEntry> seen_;       // this clock's occupied locations, while observed
 };
 
 }  // namespace sw::kpu::cycle

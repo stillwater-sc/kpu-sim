@@ -33,6 +33,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The PE-array dataflow record, `aflow`** (#836, step 1 of `docs/plans/pe-array-dataflow-view.md`).
+  `kpu-run --run-dir <dir> --aflow on` records an L-CA node's L1 stream buffers and PE array into `<dir>/aflow/`
+  (format `kpu-aflow` 1, `docs/02-simulation/aflow-format.md`): each L2 row's read, return, parallel write into
+  its stream buffer and element stream (the transaction the schedule depends on, with its slack); each clock's
+  stream-buffer state; every occupied PE location each clock (the consolidator's A, B and C-in slots, the init
+  register, the accumulator, the north register); and every element crossing the array's edges. The Streamer and
+  the array report their own state through an observer (`cycle/compute/array_observer.hpp`), null by default.
+  `--aflow` takes the nodes (node 0 by default), a clock window and a size cap (256 MB), and a record that reaches
+  its cap says where it stopped (`truncated_at`). run.json names it as the artifact `aflow`, and
+  `check_run_dir.py` checks its shape. The guide's one-tile run records 0.7 MB. A test measures the RTL's clocks
+  from the record and holds it to the array's own log. The checker and the view follow.
 - **The run directory holds L-B's L0 trace, `trace.l0`** (#833). `kpu-run --run-dir` writes it whenever L-B
   made a trace and its replay reproduced L-B, before L-CA runs, so a run that fails later keeps it; run.json
   names it (`"l0"`) and the debug server links it. It is written through a temporary created exclusively, so a

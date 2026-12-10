@@ -91,6 +91,13 @@ kpu-run runs a program; it does not write one. kpu-csp-gen writes CSP programs.
                             (--emit-l0, --emit-l0-kernel and --emit-l0-result, their names before
                             #837, are read as these until v0.12.0, with a warning)
   --run-dir <dir>           write the run's records into one directory, under fixed names (below)
+  --aflow <spec>            with --run-dir, record the PE-array dataflow (#836) into aflow/: each
+                            L2 row's read, return, parallel write into its L1 stream buffer and its
+                            element stream, and every PE register each clock. <spec> is "on" (node 0,
+                            the whole run, a 256 MB cap) or comma-separated keys: node=<n> (repeat
+                            it for more nodes), from=<clock>, to=<clock> (the clocks [from, to)),
+                            cap=<MB>. A record that reaches its cap stops there, and says so
+                            (docs/02-simulation/aflow-format.md)
 
   --program <file.dcsp>     the same, by its older name: a csp 2 program (processes on a DMM mesh's
                             nodes) on the deployment's DMM machine at L-CA, with L-B as the oracle: the inputs loaded, every
@@ -546,27 +553,94 @@ bool is_dcsp(const std::string& path) {
     }
 }
 
+// --aflow's <spec> (#836): "on", or comma-separated node=<n> (repeated for more nodes), from=<clock>, to=<clock> and
+// cap=<MB>. Node 0, the whole run and 256 MB when not given.
+bool parse_aflow(const std::string& spec, sw::kpu::cycle::AflowWindow& w, std::string& err) {
+    if (spec == "on") return true;
+    const auto number = [&](const std::string& key, const std::string& v, std::uint64_t& out) {
+        if (v.empty() || v.find_first_not_of("0123456789") != std::string::npos || v.size() > 12) {
+            err = key + "='" + v + "' is not a non-negative integer";
+            return false;
+        }
+        out = std::stoull(v);
+        return true;
+    };
+    bool nodes = false, from = false, to = false, cap = false;
+    std::stringstream ss(spec);
+    std::string item;
+    while (std::getline(ss, item, ',')) {
+        const std::size_t eq = item.find('=');
+        const std::string key = item.substr(0, eq), val = eq == std::string::npos ? "" : item.substr(eq + 1);
+        std::uint64_t v = 0;
+        if (eq == std::string::npos || !(key == "node" || key == "from" || key == "to" || key == "cap")) {
+            err = "'" + item + "' is not one of node=<n>, from=<clock>, to=<clock>, cap=<MB> (or the whole spec \"on\")";
+            return false;
+        }
+        if (!number(key, val, v)) return false;
+        if (key == "node") {
+            if (!nodes) w.nodes.clear();
+            nodes = true;
+            if (v > 0xFFFFFFFFull) { err = "node=" + val + " is out of range"; return false; }
+            if (std::find(w.nodes.begin(), w.nodes.end(), std::uint32_t(v)) != w.nodes.end()) {
+                err = "node=" + val + " is given twice";
+                return false;
+            }
+            w.nodes.push_back(static_cast<std::uint32_t>(v));
+            continue;
+        }
+        bool& seen = key == "from" ? from : key == "to" ? to : cap;
+        if (seen) { err = key + " is given twice"; return false; }
+        seen = true;
+        if (key == "from") w.from = v;
+        else if (key == "to") w.to = v;
+        else {
+            if (v == 0) { err = "cap=0: a record of no bytes"; return false; }
+            w.cap_bytes = v << 20;
+        }
+    }
+    if (spec.empty() || spec.back() == ',' || spec.front() == ',') { err = "'" + spec + "' has an empty item"; return false; }
+    if (w.from >= w.to) { err = "from=" + std::to_string(w.from) + " is not before to=" + std::to_string(w.to); return false; }
+    return true;
+}
+
 int run_dcsp_program(const std::vector<std::string>& a, const std::string& path) {
     // The one program format, csp 2: its inputs (synthesized, or a tile-op trace file's) and its trace outputs, written only after
     // every level agreed. (A flat program came here translated onto a 1x1 mesh until the flat format retired: the
     // one-format migration's M5-3b.)
     static const std::set<std::string> kOptions = {"--program", "--deploy", "--run-dir", "--bin-ps", "--inputs",
-                                                   "--emit-tileops", "--emit-tileops-kernel", "--emit-tileops-result"};
+                                                   "--emit-tileops", "--emit-tileops-kernel", "--emit-tileops-result",
+                                                   "--aflow"};
     for (const std::string& t : a) {
         if (t.rfind("--", 0) != 0 || kOptions.count(t)) continue;
         std::cerr << "kpu-run: " << t << " does not apply to a csp 2 program, which takes --deploy, --run-dir, --bin-ps, "
-                     "--inputs and --emit-tileops*\n";
+                     "--inputs, --aflow and --emit-tileops*\n";
         return 2;
     }
-    std::string err, run_dir, inputs_path, emit_result, emit_trace, emit_kernel;
+    std::string err, run_dir, inputs_path, emit_result, emit_trace, emit_kernel, aflow_spec;
     std::vector<std::string> deploys;
     std::uint32_t bin_ps = 1000;   // the XUE series' bin (#715: a dcsp run had no option for it)
     if (!arg_all(a, "--deploy", deploys, err) || !arg_required(a, "--run-dir", run_dir, err) ||
         !parse_dim(a, "--bin-ps", 1000, bin_ps, err) || !arg_required(a, "--inputs", inputs_path, err) ||
         !arg_required(a, "--emit-tileops-result", emit_result, err) || !arg_required(a, "--emit-tileops", emit_trace, err) ||
-        !arg_required(a, "--emit-tileops-kernel", emit_kernel, err)) {
+        !arg_required(a, "--emit-tileops-kernel", emit_kernel, err) || !arg_required(a, "--aflow", aflow_spec, err)) {
         std::cerr << "kpu-run: " << err << "\n";
         return 2;
+    }
+    std::optional<sw::kpu::cycle::AflowWindow> aflow;
+    if (std::count(a.begin(), a.end(), std::string("--aflow")) > 1) {   // one spec: node= repeats inside it
+        std::cerr << "kpu-run: --aflow is given twice; name every node in one spec (--aflow node=0,node=1)\n";
+        return 2;
+    }
+    if (sw::kpu::program::driver::arg_present(a, "--aflow")) {
+        if (run_dir.empty()) {
+            std::cerr << "kpu-run: --aflow writes into the run directory: it needs --run-dir\n";
+            return 2;
+        }
+        aflow.emplace();
+        if (!parse_aflow(aflow_spec, *aflow, err)) {
+            std::cerr << "kpu-run: --aflow: " << err << "\n";
+            return 2;
+        }
     }
     if (bin_ps == 0) {
         std::cerr << "kpu-run: --bin-ps: an XUE bin is at least 1 ps\n";
@@ -669,6 +743,12 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         return 2;
     }
     const platform::DeviceSpecification& device = spec->device(0);
+    if (aflow)
+        for (std::uint32_t n : aflow->nodes)
+            if (n >= p.node_count()) {
+                std::cerr << "kpu-run: --aflow: node " << n << " is not in the program's " << p.node_count() << "-node mesh\n";
+                return 2;
+            }
     // The trace outputs, each its own file, and none of them a file the run directory holds or lies inside one of its
     // bundles: checked before anything is written (local review of M3d-2a: --emit-tileops and --emit-tileops-result naming one
     // file wrote the trace over the results, and exit 0).
@@ -687,7 +767,7 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         // summary.txt was overwritten by the summary).
         // The bundles it writes: the machine's, L-T1's, and every DMA engine's memory-flow record (CodeRabbit on #789:
         // engine 1's was left out, so counters.json linked into it passed).
-        std::vector<std::string> bundles = {"dflow", "xue", "lb.dflow", "tflow"};
+        std::vector<std::string> bundles = {"dflow", "xue", "lb.dflow", "tflow", "aflow", "aflow.tmp"};
         for (std::uint32_t e = 0; e < std::max<std::uint32_t>(device.dma.engines, 1); ++e)
             bundles.push_back(sw::kpu::cycle::mflow_artifact(e).second);
         std::vector<std::pair<std::string, std::string>> outs = {
@@ -732,10 +812,14 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         // The bundles a run removes when it has no record for them (L-B's, and an engine's memory flow) are its own:
         // absent, empty, or a bundle of their kind from an earlier run. Anything else is refused before anything is
         // written, so a run never removes what it cannot identify as its own (local review of M3d-2b-2).
+        // The PE-array dataflow record (#836) and its temporary are the run's the same way, whether or not it asks for
+        // one: written, or removed (CodeRabbit's local review of #836 PR 1: a foreign aflow/ was found only after
+        // run.json and the other records had been replaced, and a foreign aflow.tmp/ was removed).
         for (const std::string& b : bundles) {
             const bool mflow = b.size() > 6 && b.compare(b.size() - 6, 6, ".mflow") == 0;
-            if (b != "lb.dflow" && !mflow) continue;
-            const std::string want = mflow ? "kpu-mflow" : "kpu-dflow";
+            const bool aflow_bundle = b == "aflow" || b == "aflow.tmp";
+            if (b != "lb.dflow" && !mflow && !aflow_bundle) continue;
+            const std::string want = mflow ? "kpu-mflow" : aflow_bundle ? "kpu-aflow" : "kpu-dflow";
             const std::string k = sw::kpu::cycle::bundle_kind(run_dir + "/" + b);
             if (k != "absent" && k != "empty" && k != want) {
                 std::cerr << "kpu-run: the run directory's " << b << " holds something that is not a " << want
@@ -876,6 +960,7 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         sw::kpu::cycle::MachineRunOptions o;
         o.producer = std::string("kpu-run ") + std::string(sw::kpu::VERSION_FULL);
         o.bin_ps = bin_ps;
+        o.aflow = aflow;
         mr = sw::kpu::cycle::run_machine(p, *spec, 0, inputs, o);
     } catch (const sw::kpu::cycle::DistributedUnsupported& e) {
         lca_not_run = e.what();
@@ -924,6 +1009,23 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         if (!mr.records.mflow[e].record)
             summary << "  DMA engine " << e << "'s memory-flow record (" << sw::kpu::cycle::mflow_artifact(e).second
                     << ") is not written: " << mr.records.mflow[e].error << "\n";
+    // The PE-array dataflow record (#836): what it holds, and what it does not.
+    if (aflow && !mr.records.recorded) summary << "  aflow: not recorded: L-CA did not run\n";
+    if (aflow && mr.records.recorded) {
+        for (const std::string& n : mr.records.aflow_notes) summary << "  aflow: " << n << ", not recorded\n";
+        if (mr.records.aflow) {
+            const auto& m = mr.records.aflow->manifest;
+            summary << "  aflow: " << m["nodes"].size() << " node" << (m["nodes"].size() == 1 ? "" : "s") << ", "
+                    << std::fixed << std::setprecision(1) << mr.records.aflow->bytes() / 1e6 << " MB";
+            if (!m["truncated_at"].is_null()) {
+                summary << ", TRUNCATED at clock " << m["truncated_at"].get<std::uint64_t>() << " (";
+                if (m.contains("incomplete")) summary << m["incomplete"].get<std::string>();
+                else summary << "its cap, " << aflow->cap_bytes / (1u << 20) << " MB";
+                summary << ")";
+            }
+            summary << "\n";
+        }
+    }
     summary << lt1_line;
     std::cout << summary.str();
     const bool lca_good = !lca_not_run.empty() || (r.ok && laws.empty());
@@ -963,8 +1065,12 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         try {
             nlohmann::json arts = {{"summary", "summary.txt"}};
             if (!tileops_artifact.empty()) arts["tileops"] = tileops_artifact;   // written before L-CA ran (above)
-            if (mr.records.recorded)
+            if (mr.records.recorded) {
                 for (const auto& [k, v] : sw::kpu::cycle::write_machine_records(mr.records, run_dir)) arts[k] = v;
+            } else {   // no machine records: an earlier run's aflow/ is not left beside this run (CodeRabbit on #842)
+                sw::kpu::cycle::remove_own_bundle(run_dir + "/aflow", "kpu-aflow");
+                sw::kpu::cycle::remove_own_bundle(run_dir + "/aflow.tmp", "kpu-aflow");
+            }
             // The L-T1 record is the tile-flow view's, beside the machine's: a failure to write it is noted, and the
             // run keeps its machine artifacts and its result (as lb.dflow's failure is; local review of M3b-2).
             std::string note;

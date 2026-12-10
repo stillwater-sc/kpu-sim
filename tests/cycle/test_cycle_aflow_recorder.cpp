@@ -1,0 +1,631 @@
+// ============================================================================
+// tests/cycle/test_cycle_aflow_recorder.cpp
+// The PE-array dataflow record, aflow (#836; docs/plans/pe-array-dataflow-view.md §5, 1 to 3): the record is the
+// array's and the Streamer's own state, the RTL's clocks are measured from it (never the other way round), and its
+// window and cap record exactly what they say. The rig's array keeps its log (macs(), launches()), the record's
+// independent witness; a machine run's arrays keep none, so there the record answers to the counters.
+//
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
+// ============================================================================
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+
+#include "array_rig.hpp"
+
+#include <sw/kpu/cycle/record/aflow_recorder.hpp>
+#include <sw/kpu/cycle/system/machine_run.hpp>
+#include <sw/kpu/program/csp/gen/distributed_reduction.hpp>
+#include <sw/kpu/program/csp/lang/distributed_text.hpp>
+#include <sw/kpu/program/platform/deployment_json.hpp>
+
+#include <algorithm>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <set>
+#include <sstream>
+#include <string>
+#include <tuple>
+#include <vector>
+
+using namespace sw::kpu::cycle;
+using namespace sw::kpu::cycle::test;
+using Catch::Matchers::ContainsSubstring;
+using sw::kpu::isa::MatrixID;
+namespace dist = sw::kpu::program::csp;
+namespace pf = sw::kpu::program::platform;
+
+namespace {
+
+constexpr Picoseconds kLimit = 1'000'000'000;
+
+// The record's streams, read back as the view and the checker will: little-endian, fixed width.
+struct Reader {
+    const std::vector<std::uint8_t>& b;
+    std::size_t at = 0;
+    [[nodiscard]] bool done() const { return at >= b.size(); }
+    std::uint32_t u8() { return b.at(at++); }
+    std::uint32_t u16() {
+        const std::uint32_t v = b.at(at) | (std::uint32_t(b.at(at + 1)) << 8);
+        at += 2;
+        return v;
+    }
+    std::uint32_t u32() {
+        std::uint32_t v = 0;
+        for (unsigned i = 0; i < 4; ++i) v |= std::uint32_t(b.at(at + i)) << (8 * i);
+        at += 4;
+        return v;
+    }
+};
+struct RowR {
+    std::uint32_t issued, returned, written, first_out, last_out;
+    char side;
+    std::uint32_t lane, command, slot, l2_row, elements, flags;
+};
+struct PeR {
+    std::uint32_t clock = 0, row = 0, col = 0, loc = 0, flags = 0, command = 0, k = 0, origin = 0;
+};
+struct LaneR {
+    std::uint32_t clock = 0, lane = 0, left = 0, command = 0, credit = 0, loaded = 0, streamed_k = 0;
+};
+struct EdgeR {
+    std::uint32_t clock, edge, index, command, k_or_row, flags;
+};
+struct Decoded {
+    std::vector<RowR> rows;
+    std::vector<PeR> pes;
+    std::vector<LaneR> lanes;
+    std::vector<EdgeR> edges;
+};
+Decoded decode(const AflowRecord& r, std::uint32_t node, std::uint32_t lanes_per_frame) {
+    Decoded d;
+    const std::string base = "node" + std::to_string(node);
+    Reader rows{r.streams.at(base + ".rows")};
+    REQUIRE(rows.b.size() % kAflowRowBytes == 0);
+    while (!rows.done()) {
+        RowR w{};
+        w.issued = rows.u32();
+        w.returned = rows.u32();
+        w.written = rows.u32();
+        w.first_out = rows.u32();
+        w.last_out = rows.u32();
+        w.side = static_cast<char>(rows.u8());
+        w.lane = rows.u16();
+        w.command = rows.u16();
+        w.slot = rows.u16();
+        w.l2_row = rows.u16();
+        w.elements = rows.u16();
+        w.flags = rows.u8();
+        d.rows.push_back(w);
+    }
+    Reader pes{r.streams.at(base + ".pes")};
+    while (!pes.done()) {
+        const std::uint32_t clock = pes.u32(), n = pes.u32();
+        REQUIRE(n > 0);   // a frame is written only for a clock that holds something
+        for (std::uint32_t i = 0; i < n; ++i) {
+            PeR e;
+            e.clock = clock;
+            e.row = pes.u16();
+            e.col = pes.u16();
+            e.loc = pes.u8();
+            e.flags = pes.u8();
+            e.command = pes.u16();
+            e.k = pes.u16();
+            e.origin = pes.u16();
+            d.pes.push_back(e);
+        }
+    }
+    Reader lanes{r.streams.at(base + ".lanes")};
+    REQUIRE(lanes.b.size() % (4 + std::size_t(lanes_per_frame) * kAflowLaneBytes) == 0);
+    while (!lanes.done()) {
+        const std::uint32_t clock = lanes.u32();
+        for (std::uint32_t i = 0; i < lanes_per_frame; ++i) {
+            LaneR l;
+            l.clock = clock;
+            l.lane = i;
+            l.left = lanes.u16();
+            l.command = lanes.u16();
+            l.credit = lanes.u8();
+            l.loaded = lanes.u8();
+            l.streamed_k = lanes.u16();
+            d.lanes.push_back(l);
+        }
+    }
+    Reader edges{r.streams.at(base + ".edges")};
+    REQUIRE(edges.b.size() % kAflowEdgeBytes == 0);
+    while (!edges.done()) {
+        EdgeR e{};
+        e.clock = edges.u32();
+        e.edge = edges.u8();
+        e.index = edges.u16();
+        e.command = edges.u16();
+        e.k_or_row = edges.u16();
+        e.flags = edges.u8();
+        d.edges.push_back(e);
+    }
+    return d;
+}
+
+// The whole path's rig (test_cycle_pe_array.cpp): A (4 x 16 blocks) and B in L2, a chain of `blocks` commands.
+struct Chain {
+    ArrayRig rig;
+    explicit Chain(std::uint32_t blocks) : rig(program(blocks), commands(blocks), ArrayRig::Options{}) {
+        constexpr std::uint64_t kA = 0x10000, kB = 0x20000;
+        for (std::uint32_t n = 0; n < blocks; ++n)
+            for (std::uint32_t m = 0; m < 4; ++m) {
+                std::vector<std::uint8_t> ra(16), rb(16);
+                for (std::uint32_t k = 0; k < 16; ++k) {
+                    ra[k] = static_cast<std::uint8_t>(m * 7 + k + n);
+                    rb[k] = static_cast<std::uint8_t>(m * 3 + 2 * k + n);
+                }
+                rig.l3.load(kA + std::uint64_t(n * 4 + m) * 16, ra);
+                rig.l3.load(kB + std::uint64_t(n * 4 + m) * 16, rb);
+            }
+    }
+    static constexpr std::uint64_t kA = 0x10000, kB = 0x20000;
+    static TileID ta() { return TileID{MatrixID::A, 0, 0, 0}; }
+    static TileID tb() { return TileID{MatrixID::B, 0, 0, 0}; }
+    static L2Program program(std::uint32_t blocks) {
+        L2Program p{l2_move(0, ta(), kA, 16, 4 * blocks), l2_move(1, tb(), kB, 16, 4 * blocks)};
+        for (std::uint32_t n = 0; n < blocks; ++n) {
+            p.push_back(l2_feed(0, ta(), 4));
+            p.push_back(l2_feed(1, tb(), 4));
+        }
+        p.push_back(l2_release(0, ta()));
+        p.push_back(l2_release(1, tb()));
+        return p;
+    }
+    static StreamerProgram commands(std::uint32_t blocks) {
+        StreamerProgram cmds;
+        for (std::uint32_t n = 0; n < blocks; ++n)
+            cmds.push_back({{0, ta(), n * 4, 4}, {1, tb(), n * 4, 4}, 16, n == 0, n + 1 == blocks, std::nullopt});
+        return cmds;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("aflow: the record is the array's and the Streamer's own state", "[cycle][aflow]") {
+    const std::uint32_t blocks = 3;
+    Chain c(blocks);
+    ArrayRig& r = c.rig;
+    AflowRecorder rec(AflowWindow{}, r.kpu.period_ps(), "test");
+    rec.attach(0, "array", r.array, r.st);
+    REQUIRE(r.sim.run_until_idle(kLimit));
+    rec.detach();
+    const AflowRecord ar = rec.finish(r.kpu.cycle());
+    CHECK_FALSE(rec.truncated_at());
+    const std::uint32_t R = 4, C = 4, D = r.st.config().read_delay;
+    const Decoded d = decode(ar, 0, R + C);
+
+    SECTION("every A entry is a MAC the array logged, and every MAC is an A entry, with its B") {
+        std::set<std::tuple<std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t>> a, b, macs;
+        for (const PeR& e : d.pes) {
+            if (e.loc == std::uint32_t(AflowLoc::A)) a.insert({e.clock, e.row, e.col, e.command, e.k});
+            if (e.loc == std::uint32_t(AflowLoc::B)) b.insert({e.clock, e.row, e.col, e.command, e.k});
+        }
+        for (const auto& m : r.array.macs()) macs.insert({std::uint32_t(m.at), m.row, m.col, m.command, m.k});
+        CHECK(a == macs);
+        CHECK(b == macs);   // the tile fills the array: every MAC has its B, of the same command and element
+        // The accumulator is live at every MAC, and the reduction's first product is flagged first.
+        std::size_t firsts = 0, acc_at_mac = 0;
+        for (const PeR& e : d.pes)
+            if (e.loc == std::uint32_t(AflowLoc::Acc)) {
+                acc_at_mac += macs.count({e.clock, e.row, e.col, e.command, e.k});
+                firsts += (e.flags & aflow_flag::first) != 0;
+            }
+        CHECK(acc_at_mac == macs.size());
+        CHECK(firsts == std::size_t(R) * C);   // one reduction a PE, over the chain
+    }
+    SECTION("every result leaves the north edge where and when the array's log says") {
+        std::set<std::tuple<std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t>> out, launched;
+        for (const EdgeR& e : d.edges)
+            if (e.edge == std::uint32_t(AflowEdge::NorthOut)) out.insert({e.clock, e.index, e.k_or_row, e.command});
+        for (const auto& l : r.array.launches()) launched.insert({std::uint32_t(l.left), l.col, l.row, l.command});
+        CHECK(out == launched);
+        // A result passing north is in the north register of each PE above its own, one row a clock.
+        for (const auto& l : r.array.launches())
+            for (std::uint32_t i = 0; i < l.row; ++i) {
+                CAPTURE(l.row, l.col, i);
+                const std::uint32_t at = std::uint32_t(l.at) + (l.row - i);
+                CHECK(std::any_of(d.pes.begin(), d.pes.end(), [&](const PeR& e) {
+                    return e.loc == std::uint32_t(AflowLoc::North) && e.clock == at && e.row == i && e.col == l.col &&
+                           e.origin == l.row && e.command == l.command;
+                }));
+            }
+    }
+    SECTION("the rows are the Streamer's reads, one for one, written D clocks after their reads") {
+        const auto& issues = r.st.issues();
+        REQUIRE(d.rows.size() == issues.size());
+        Cycle slack = ~Cycle{0};
+        for (std::size_t i = 0; i < issues.size(); ++i) {
+            const RowR& w = d.rows[i];
+            CAPTURE(i);
+            CHECK(w.issued == issues[i].at);
+            CHECK(w.side == issues[i].side);
+            CHECK(w.lane == issues[i].lane);
+            CHECK(w.command == issues[i].command);
+            CHECK(w.written == w.issued + D);
+            CHECK(w.returned <= w.written);
+            CHECK(w.elements == 16);
+            CHECK(w.first_out == w.written + 1);           // the stream starts the clock after the parallel write
+            CHECK(w.last_out == w.written + w.elements);   // one element a clock
+            slack = std::min<Cycle>(slack, w.written - w.returned);
+            // Lane m of command n is read at a + 1 + m, a the clock the command fired.
+            CHECK(w.issued == r.st.records()[w.command].accepted + 1 + w.lane);
+        }
+        CHECK(slack == D - r.st.max_round_trip());   // the narrowest slack is the read pipeline's spare depth
+    }
+    SECTION("the lanes' loads and seamless writes are the stream buffers' own counts") {
+        std::map<std::uint32_t, std::uint64_t> loads, seamless;
+        for (const LaneR& l : d.lanes) loads[l.lane] += l.loaded;
+        for (const RowR& w : d.rows)
+            seamless[(w.side == 'A' ? 0u : R) + w.lane] += (w.flags & aflow_row_flag::seamless) != 0;
+        for (std::uint32_t m = 0; m < R; ++m) {
+            CAPTURE(m);
+            CHECK(loads[m] == r.st.a_lanes().stats(m).loads);
+            CHECK(loads[R + m] == r.st.b_lanes().stats(m).loads);
+            CHECK(seamless[m] == r.st.a_lanes().stats(m).seamless);
+            CHECK(seamless[R + m] == r.st.b_lanes().stats(m).seamless);
+            CHECK(seamless[m] == blocks - 1);   // the chain streams with no gap
+        }
+        // While a lane streams, its left falls by one a clock, and the element it streamed is named.
+        std::map<std::uint32_t, LaneR> prev;
+        for (const LaneR& l : d.lanes) {
+            const auto p = prev.find(l.lane);
+            if (p != prev.end() && p->second.clock + 1 == l.clock && !l.loaded && p->second.left > 0) {
+                CAPTURE(l.clock, l.lane);
+                CHECK(l.left + 1 == p->second.left);
+                CHECK(l.streamed_k == 16 - p->second.left);
+            }
+            prev[l.lane] = l;
+        }
+    }
+    SECTION("the orientation, measured: A enters west, B north, element k at PE(i, j) at s + 1 + i + j + k") {
+        // s: the clock row 0's first element of command 0 enters the west edge, read from the record.
+        Cycle s = 0;
+        bool found = false;
+        for (const EdgeR& e : d.edges)
+            if (e.edge == std::uint32_t(AflowEdge::West) && e.index == 0 && e.command == 0 && e.k_or_row == 0) {
+                s = e.clock;
+                found = true;
+                break;
+            }
+        REQUIRE(found);
+        const std::uint32_t K = 16;
+        for (const PeR& e : d.pes) {
+            if (e.command != 0 || (e.loc != std::uint32_t(AflowLoc::A) && e.loc != std::uint32_t(AflowLoc::B))) continue;
+            CAPTURE(e.row, e.col, e.k, e.loc);
+            CHECK(e.clock == s + 1 + e.row + e.col + e.k);
+        }
+        // Element k of lane m enters its edge the clock after it leaves its stream buffer: a link of one clock.
+        for (const EdgeR& e : d.edges) {
+            if (e.edge != std::uint32_t(AflowEdge::West) && e.edge != std::uint32_t(AflowEdge::NorthIn)) continue;
+            const char side = e.edge == std::uint32_t(AflowEdge::West) ? 'A' : 'B';
+            const auto w = std::find_if(d.rows.begin(), d.rows.end(), [&](const RowR& x) {
+                return x.side == side && x.lane == e.index && x.command == e.command;
+            });
+            REQUIRE(w != d.rows.end());
+            CAPTURE(e.clock, e.edge, e.index, e.command, e.k_or_row);
+            CHECK(e.clock == w->written + 2 + e.k_or_row);
+        }
+        // Column j carries row i's result at s + K + j + 2i (one command's reduction, the chain's whole K).
+        const Cycle s0 = s;
+        for (const EdgeR& e : d.edges)
+            if (e.edge == std::uint32_t(AflowEdge::NorthOut))
+                CHECK(e.clock == s0 + K * blocks + e.index + 2 * e.k_or_row);
+    }
+}
+
+TEST_CASE("aflow: a recorder changes nothing the run does", "[cycle][aflow]") {
+    Chain plain(2), recorded(2);
+    AflowRecorder rec(AflowWindow{}, recorded.rig.kpu.period_ps(), "test");
+    rec.attach(0, "array", recorded.rig.array, recorded.rig.st);
+    REQUIRE(plain.rig.sim.run_until_idle(kLimit));
+    REQUIRE(recorded.rig.sim.run_until_idle(kLimit));
+    rec.detach();
+    CHECK(plain.rig.sim.now() == recorded.rig.sim.now());
+    REQUIRE(plain.rig.array.macs().size() == recorded.rig.array.macs().size());
+    for (std::size_t i = 0; i < plain.rig.array.macs().size(); ++i) {
+        const auto& x = plain.rig.array.macs()[i];
+        const auto& y = recorded.rig.array.macs()[i];
+        CHECK(std::tie(x.at, x.row, x.col, x.command, x.k) == std::tie(y.at, y.row, y.col, y.command, y.k));
+    }
+    REQUIRE(plain.rig.array.launches().size() == recorded.rig.array.launches().size());
+    for (std::size_t i = 0; i < plain.rig.array.launches().size(); ++i) {
+        CHECK(plain.rig.array.launches()[i].left == recorded.rig.array.launches()[i].left);
+        CHECK(plain.rig.array.launches()[i].value == recorded.rig.array.launches()[i].value);
+    }
+    CHECK(plain.rig.array.counters().counts().busy == recorded.rig.array.counters().counts().busy);
+}
+
+TEST_CASE("aflow: the window records only its clocks, and a cap stops the recording, saying where", "[cycle][aflow]") {
+    SECTION("from and to") {
+        Chain c(2);
+        AflowWindow w;
+        w.from = 60;
+        w.to = 80;
+        AflowRecorder rec(w, c.rig.kpu.period_ps(), "test");
+        rec.attach(0, "array", c.rig.array, c.rig.st);
+        REQUIRE(c.rig.sim.run_until_idle(kLimit));
+        rec.detach();
+        const AflowRecord ar = rec.finish(c.rig.kpu.cycle());
+        const Decoded d = decode(ar, 0, 8);
+        REQUIRE_FALSE(d.pes.empty());
+        for (const PeR& e : d.pes) CHECK((e.clock >= 60 && e.clock < 80));
+        for (const LaneR& l : d.lanes) CHECK((l.clock >= 60 && l.clock < 80));
+        for (const EdgeR& e : d.edges) CHECK((e.clock >= 60 && e.clock < 80));
+        CHECK(d.rows.size() == c.rig.st.issues().size());   // the rows are whole, whatever the window
+        CHECK(ar.manifest["window"]["from"] == 60);
+        CHECK(ar.manifest["window"]["to"] == 80);
+        CHECK(ar.manifest["truncated_at"].is_null());
+    }
+    SECTION("a cap that is too small") {
+        Chain c(2);
+        AflowWindow w;
+        w.cap_bytes = 2000;
+        AflowRecorder rec(w, c.rig.kpu.period_ps(), "test");
+        rec.attach(0, "array", c.rig.array, c.rig.st);
+        REQUIRE(c.rig.sim.run_until_idle(kLimit));   // the run goes on; the recording stops
+        rec.detach();
+        const AflowRecord ar = rec.finish(c.rig.kpu.cycle());
+        REQUIRE(rec.truncated_at());
+        CHECK(ar.manifest["truncated_at"] == *rec.truncated_at());
+        CHECK(ar.bytes() <= 2000);
+        const Decoded d = decode(ar, 0, 8);
+        for (const PeR& e : d.pes) CHECK(e.clock <= *rec.truncated_at());
+    }
+    SECTION("an empty window and a cap of nothing are refused") {
+        AflowWindow w;
+        w.from = w.to = 5;
+        CHECK_THROWS_WITH(AflowRecorder(w, 1000, "test"), ContainsSubstring("an empty clock window"));
+        AflowWindow z;
+        z.cap_bytes = 0;
+        CHECK_THROWS_WITH(AflowRecorder(z, 1000, "test"), ContainsSubstring("a cap of 0 bytes"));
+    }
+}
+
+TEST_CASE("aflow: a row the recorder cannot hold stops the recording, and the run goes on", "[cycle][aflow]") {
+    // The third row's append fails as an allocation would. The recording stops at that read, keeping the two rows
+    // before it; the reads after it are counted dropped, in sequence, so none of them throws (CodeRabbit on #842).
+    Chain plain(2), c(2);
+    REQUIRE(c.rig.st.issues().empty());
+    AflowRecorder rec(AflowWindow{}, c.rig.kpu.period_ps(), "test");
+    rec.attach(0, "array", c.rig.array, c.rig.st);
+    detail::aflow_fail_row = 3;
+    bool ran = false;
+    REQUIRE_NOTHROW(ran = c.rig.sim.run_until_idle(kLimit));
+    detail::aflow_fail_row = 0;
+    REQUIRE(ran);
+    REQUIRE(plain.rig.sim.run_until_idle(kLimit));
+    rec.detach();
+    CHECK(c.rig.sim.now() == plain.rig.sim.now());   // the run is the run without a recorder
+    CHECK(c.rig.array.macs().size() == plain.rig.array.macs().size());
+    REQUIRE(c.rig.st.issues().size() > 3);
+    const AflowRecord ar = rec.finish(c.rig.kpu.cycle());
+    REQUIRE(rec.truncated_at());
+    CHECK(*rec.truncated_at() == c.rig.st.issues()[2].at);
+    CHECK_THAT(rec.incomplete(), ContainsSubstring("out of memory"));
+    CHECK(ar.manifest["incomplete"] == rec.incomplete());
+    const Decoded d = decode(ar, 0, 8);
+    CHECK(d.rows.size() == 2);
+}
+
+TEST_CASE("aflow: a node whose commands do not fit the record's u16 is not recorded, never wrapped", "[cycle][aflow]") {
+    Simulator sim;
+    Domain& kpu = sim.add_domain(Domain::from_ghz("kpu", 1.0));
+    const TileID ta{MatrixID::A, 0, 0, 0}, tb{MatrixID::B, 0, 0, 0};
+    const StreamerCommand one{{0, ta, 0, 1}, {1, tb, 0, 1}, 1, true, true, std::nullopt};
+    const auto streamer = [&](std::size_t n) {
+        return Streamer("st" + std::to_string(n), kpu, Streamer::Config{}, StreamerProgram(n, one));
+    };
+    const Streamer fits = streamer(0xFFFF), past = streamer(0x10000);
+    CHECK(AflowRecorder::unrecordable(fits).empty());
+    CHECK_THAT(AflowRecorder::unrecordable(past), ContainsSubstring("65536 Streamer commands, past the record's 65535"));
+    // An L2 whose rows or slots do not fit the record's u16 (CodeRabbit's local review of #836 PR 1).
+    Streamer::Config deep;
+    deep.rows_per_slot = 0x10001;
+    const Streamer tall("tall", kpu, deep, StreamerProgram(1, one));
+    CHECK_THAT(AflowRecorder::unrecordable(tall), ContainsSubstring("past the record's u16 slot and row"));
+    // Stream buffers whose element count does not fit the record's u16 (CodeRabbit on #842: 65536 recorded as 0).
+    Streamer::Config wide;
+    wide.row_bytes = 0x10000;
+    const Streamer broad("broad", kpu, wide, StreamerProgram(1, one));
+    CHECK_THAT(AflowRecorder::unrecordable(broad), ContainsSubstring("65536 elements"));
+    Streamer::Config edge;
+    edge.row_bytes = 0xFFFF;
+    const Streamer fits_row("fits_row", kpu, edge, StreamerProgram(1, one));
+    CHECK(AflowRecorder::unrecordable(fits_row).empty());
+    Streamer big = streamer(0x10000);
+    PEArray array("array", kpu, PEArray::Config{});
+    AflowRecorder rec(AflowWindow{}, 1000, "test");
+    CHECK_THROWS_WITH(rec.attach(0, "array", array, big), ContainsSubstring("node 0 has 65536 Streamer commands"));
+}
+
+TEST_CASE("aflow: a machine run records the nodes asked for, into its run directory", "[cycle][aflow][dmm]") {
+    const std::string src = std::string(KPU_SOURCE_DIR);
+    const pf::DeploymentSpec s = pf::read_spec_file(src + "/tests/program/deploy/kpu_dmm_1x1.json");
+    std::ifstream in(src + "/tests/program/csp2/matmul_int8_16_t4_bias_row.csp");
+    std::stringstream text;
+    text << in.rdbuf();
+    const dist::DistributedProgram p = dist::lang::parse_distributed(text.str());
+    MachineRunOptions o;
+    AflowWindow w;
+    w.nodes = {0, 3};
+    o.aflow = w;
+    const MachineRun mr = run_machine(p, s, 0, dist::distributed_inputs(p, 1), o);
+    REQUIRE(mr.run.ok);
+    REQUIRE(mr.records.aflow);
+    REQUIRE(mr.records.aflow_notes.size() == 1);
+    CHECK_THAT(mr.records.aflow_notes[0], ContainsSubstring("node 3 is not in the 1-node mesh"));
+    const AflowRecord& ar = *mr.records.aflow;
+    REQUIRE(ar.manifest["nodes"].size() == 1);
+    const auto& n0 = ar.manifest["nodes"][0];
+    CHECK(n0["block"].get<std::string>().ends_with("/cf[0]/array"));   // the structure record's pe_array block
+    CHECK(ar.manifest["format"] == "kpu-aflow");
+    CHECK(ar.manifest["end"] == mr.run.kpu_cycles);
+    const std::uint32_t R = n0["rows"], C = n0["cols"];
+    const Decoded d = decode(ar, 0, R + C);
+    // The bias row: its init rows, read once by lane 0 and copied down the rest, each onto the south links at once.
+    std::size_t init_rows = 0, copies = 0, south = 0;
+    for (const RowR& w2 : d.rows)
+        if (w2.side == 'I') {
+            ++init_rows;
+            copies += (w2.flags & aflow_row_flag::copy) != 0;
+            CHECK(w2.first_out == w2.written);
+            CHECK(w2.last_out == w2.written);
+        }
+    for (const EdgeR& e : d.edges) south += e.edge == std::uint32_t(AflowEdge::SouthIn);
+    CHECK(init_rows > 0);
+    CHECK(copies > 0);
+    std::size_t init_words = 0;
+    for (const RowR& w2 : d.rows)
+        if (w2.side == 'I') init_words += w2.elements;
+    CHECK(south == init_words);   // every init word enters the south edge
+    // Every PE's MACs are its A entries: the array's own count (a machine run keeps no log).
+    std::map<std::pair<std::uint32_t, std::uint32_t>, std::uint64_t> a;
+    for (const PeR& e : d.pes)
+        if (e.loc == std::uint32_t(AflowLoc::A)) ++a[{e.row, e.col}];
+    std::uint64_t total = 0;
+    for (const auto& [rc, n] : a) total += n;
+    CHECK(total > 0);
+
+    SECTION("written into the run directory, and a run without it leaves none behind") {
+        const std::string dir = std::string(KPU_BINARY_DIR) + "/aflow_machine_run";
+        std::filesystem::remove_all(dir);
+        const auto arts = write_machine_records(mr.records, dir);
+        CHECK(arts.at("aflow") == "aflow");
+        CHECK(std::filesystem::is_regular_file(dir + "/aflow/manifest.json"));
+        CHECK(std::filesystem::is_regular_file(dir + "/aflow/node0.pes"));
+        CHECK_FALSE(std::filesystem::exists(dir + "/aflow.tmp"));
+        CHECK(sw::kpu::program::record::bundle_format(dir + "/aflow") == "kpu-aflow");
+        const MachineRun plain = run_machine(p, s, 0, dist::distributed_inputs(p, 1));
+        CHECK_FALSE(plain.records.aflow);
+        const auto arts2 = write_machine_records(plain.records, dir);
+        CHECK_FALSE(arts2.count("aflow"));
+        CHECK_FALSE(std::filesystem::exists(dir + "/aflow"));   // the earlier run's record is not left beside this one
+        CHECK(plain.run.kpu_cycles == mr.run.kpu_cycles);       // and recording changed nothing the machine did
+    }
+}
+
+namespace {
+dist::DistributedProgram bias_row_program() {
+    std::ifstream in(std::string(KPU_SOURCE_DIR) + "/tests/program/csp2/matmul_int8_16_t4_bias_row.csp");
+    std::stringstream text;
+    text << in.rdbuf();
+    return dist::lang::parse_distributed(text.str());
+}
+}  // namespace
+
+TEST_CASE("aflow: a run that faults keeps its failing clock's PE frame, and says why it stopped", "[cycle][aflow][dmm]") {
+    // An init lead too short: command 0's reduction starts at a PE before its init has reached it, an L1Fault the
+    // array raises while it computes (CodeRabbit's local review of #836 PR 1: that clock's frame was lost).
+    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1.json");
+    const dist::DistributedProgram p = bias_row_program();
+    MachineRunOptions o;
+    o.machine.init_lead_adjust = -1000;
+    o.aflow = AflowWindow{};
+    const MachineRun mr = run_machine(p, s, 0, dist::distributed_inputs(p, 1), o);
+    REQUIRE_FALSE(mr.run.ok);
+    REQUIRE_THAT(mr.run.failure, ContainsSubstring("before its init has reached it"));
+    REQUIRE(mr.records.aflow);
+    const AflowRecord& ar = *mr.records.aflow;
+    CHECK(ar.manifest["failure"] == mr.run.failure);
+    // The fault names its clock ("cycle::PEArray ... at cycle N") and its PE: the record's last frame is that clock's,
+    // and holds that PE's A, the product that could not start.
+    const std::string& f = mr.run.failure;
+    const std::size_t at = f.find("at cycle ");
+    REQUIRE(at != std::string::npos);
+    const std::uint32_t clock = static_cast<std::uint32_t>(std::stoul(f.substr(at + 9)));
+    const std::size_t pe = f.find("PE(");
+    REQUIRE(pe != std::string::npos);
+    const std::uint32_t row = static_cast<std::uint32_t>(std::stoul(f.substr(pe + 3)));
+    const std::uint32_t col = static_cast<std::uint32_t>(std::stoul(f.substr(f.find(',', pe) + 1)));
+    const auto& n0 = ar.manifest["nodes"][0];
+    const Decoded d = decode(ar, 0, n0["rows"].get<std::uint32_t>() + n0["cols"].get<std::uint32_t>());
+    REQUIRE_FALSE(d.pes.empty());
+    CHECK(d.pes.back().clock == clock);
+    CHECK(std::any_of(d.pes.begin(), d.pes.end(), [&](const PeR& e) {
+        return e.clock == clock && e.row == row && e.col == col && e.loc == std::uint32_t(AflowLoc::A) &&
+               (e.flags & aflow_flag::init) != 0;
+    }));
+}
+
+TEST_CASE("aflow: a vector row's words are its operand's, a rowsum's in_cols", "[cycle][aflow][dmm]") {
+    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1.json");
+    const dist::DistributedProgram p = dist::gen::generate_distributed_rowsum({16, 16, 16}, s.device(0));
+    MachineRunOptions o;
+    o.aflow = AflowWindow{};
+    const MachineRun mr = run_machine(p, s, 0, dist::distributed_inputs(p, 1), o);
+    REQUIRE(mr.run.ok);
+    REQUIRE(mr.records.aflow);
+    const AflowRecord& ar = *mr.records.aflow;
+    const auto& n0 = ar.manifest["nodes"][0];
+    const Decoded d = decode(ar, 0, n0["rows"].get<std::uint32_t>() + n0["cols"].get<std::uint32_t>());
+    std::size_t vector_rows = 0;
+    for (const RowR& w : d.rows) {
+        if (w.side != 'V') continue;
+        ++vector_rows;
+        const auto& c = n0["commands"][w.command];
+        CAPTURE(w.command, c.dump());
+        CHECK(c["vector"] == true);
+        CHECK(w.elements == 16);   // the operand row's 16 words, not the rowsum's one-word result row
+    }
+    CHECK(vector_rows > 0);
+}
+
+TEST_CASE("aflow: the writer removes only its own temporary", "[cycle][aflow]") {
+    namespace fs = std::filesystem;
+    const std::string dir = std::string(KPU_BINARY_DIR) + "/aflow_writer";
+    fs::remove_all(dir);
+    fs::remove_all(dir + ".tmp");
+    Chain c(1);
+    AflowRecorder rec(AflowWindow{}, 1000, "test");
+    rec.attach(0, "array", c.rig.array, c.rig.st);
+    REQUIRE(c.rig.sim.run_until_idle(kLimit));
+    rec.detach();
+    const AflowRecord ar = rec.finish(c.rig.kpu.cycle());
+    // A foreign temporary is refused and kept (CodeRabbit's local review of #836 PR 1: it was removed whole).
+    fs::create_directories(dir + ".tmp");
+    { std::ofstream(dir + ".tmp/notes.txt") << "mine"; }
+    CHECK_THROWS_WITH(write_aflow(ar, dir), ContainsSubstring("is not a kpu-aflow bundle; it is not removed"));
+    CHECK(fs::is_regular_file(dir + ".tmp/notes.txt"));
+    CHECK_FALSE(fs::exists(dir));
+    // One a failed write left (its manifest written first) is the writer's own, and goes.
+    fs::remove_all(dir + ".tmp");
+    fs::create_directories(dir + ".tmp");
+    { std::ofstream(dir + ".tmp/manifest.json") << ar.manifest.dump(); }
+    write_aflow(ar, dir);
+    CHECK(fs::is_regular_file(dir + "/manifest.json"));
+    CHECK_FALSE(fs::exists(dir + ".tmp"));
+}
+
+TEST_CASE("aflow: the run directory's records are written whole or not at all, and a stale temporary goes",
+          "[cycle][aflow][dmm]") {
+    namespace fs = std::filesystem;
+    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1.json");
+    const dist::DistributedProgram p = bias_row_program();
+    const MachineRun plain = run_machine(p, s, 0, dist::distributed_inputs(p, 1));
+    REQUIRE(plain.run.ok);
+    const std::string dir = std::string(KPU_BINARY_DIR) + "/aflow_records_whole";
+    SECTION("a foreign aflow/ is refused before anything is written, and kept") {
+        fs::remove_all(dir);
+        fs::create_directories(dir + "/aflow");
+        { std::ofstream(dir + "/aflow/notes.txt") << "mine"; }
+        CHECK_THROWS_WITH(write_machine_records(plain.records, dir), ContainsSubstring("aflow is not a kpu-aflow bundle"));
+        CHECK_FALSE(fs::exists(dir + "/structure.json"));
+        CHECK_FALSE(fs::exists(dir + "/dflow"));
+        CHECK(fs::is_regular_file(dir + "/aflow/notes.txt"));
+    }
+    SECTION("a run without the record removes a failed write's temporary") {
+        fs::remove_all(dir);
+        fs::create_directories(dir + "/aflow.tmp");
+        { std::ofstream(dir + "/aflow.tmp/manifest.json") << R"({"format": "kpu-aflow", "version": 1})"; }
+        write_machine_records(plain.records, dir);
+        CHECK_FALSE(fs::exists(dir + "/aflow.tmp"));
+        CHECK(fs::is_regular_file(dir + "/structure.json"));
+    }
+}

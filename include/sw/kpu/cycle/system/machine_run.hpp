@@ -23,6 +23,7 @@
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 // ============================================================================
 
+#include <sw/kpu/cycle/record/aflow_recorder.hpp>
 #include <sw/kpu/cycle/record/mflow_recorder.hpp>
 #include <sw/kpu/cycle/record/xue_recorder.hpp>
 #include <sw/kpu/cycle/report.hpp>
@@ -66,6 +67,10 @@ struct MachineRecords {
         DmaCounts counts;                    // the engine's own counts: its record's bursts and waits answer to them
     };
     std::vector<EngineFlow> mflow;           // one per DMA engine
+    // The PE-array dataflow record (#836), when the run asked for one (MachineRunOptions::aflow); `aflow_notes` names
+    // each node asked for and not recorded, and why (one that does not compute, or is not in the mesh).
+    std::optional<AflowRecord> aflow;
+    std::vector<std::string> aflow_notes;
 };
 
 namespace detail {
@@ -117,6 +122,7 @@ struct MachineRunOptions {
     bool states = true;          // record the components' state runs
     Picoseconds limit = 10'000'000'000;
     std::string producer = "kpu-sim";
+    std::optional<AflowWindow> aflow;   // record the PE-array dataflow (#836): these nodes and clocks
 };
 
 // Run `p` on device `device` of deployment `s`, from `inputs`, and record it.
@@ -131,9 +137,28 @@ inline MachineRun run_machine(const program::csp::DistributedProgram& p, const p
     // overlap, M7).
     std::vector<std::unique_ptr<MflowRecorder>> mflow;
     std::vector<std::unique_ptr<detail::GuardedEvents>> guards;
+    std::unique_ptr<AflowRecorder> aflow;
+    Cycle aflow_end = 0;
     DistributedHooks hooks;
     hooks.before = [&](DmmMachine& m) {
         xue = std::make_unique<XueRecorder>(m.sim(), o.bin_ps, XueRecorder::Options{o.states});
+        if (o.aflow) {
+            aflow = std::make_unique<AflowRecorder>(*o.aflow, m.kpu().period_ps(), o.producer);
+            const std::uint32_t nodes = static_cast<std::uint32_t>(m.layout().node_count());
+            for (std::uint32_t n : o.aflow->nodes) {
+                if (n >= nodes) out.records.aflow_notes.push_back("node " + std::to_string(n) + " is not in the " +
+                                                                  std::to_string(nodes) + "-node mesh");
+                else if (!m.node(n).array() || !m.node(n).streamer())
+                    out.records.aflow_notes.push_back("node " + std::to_string(n) + " does not compute: it has no PE array");
+                else if (const std::string why = AflowRecorder::unrecordable(*m.node(n).streamer()); !why.empty())
+                    out.records.aflow_notes.push_back("node " + std::to_string(n) + " has " + why);
+                else try {   // a recorder never costs the run: a node it cannot attach is a note (CodeRabbit on #842)
+                    aflow->attach(n, m.node(n).array()->block(), *m.node(n).array(), *m.node(n).streamer());
+                } catch (const std::exception& e) {
+                    out.records.aflow_notes.push_back("node " + std::to_string(n) + " is not recorded: " + e.what());
+                }
+            }
+        }
         for (std::uint32_t e = 0; e < m.engines(); ++e) {
             mflow.push_back(std::make_unique<MflowRecorder>(MflowSetup{m.engine_block(e), o.machine.window, o.machine.window,
                                                                        o.machine.store_buffer_beats, m.channel(e).config()}));
@@ -144,6 +169,10 @@ inline MachineRun run_machine(const program::csp::DistributedProgram& p, const p
         }
     };
     hooks.after = [&](DmmMachine& m, const DistributedPlan& plan, const std::vector<std::size_t>& executed) {
+        if (aflow) {   // the components die with the machine; the record is finished below, with the run's failure
+            aflow->detach();
+            aflow_end = m.kpu().cycle();
+        }
         out.records.xue = xue->finish();
         out.records.counters = counters_json(m.sim());
         out.records.rows = report(m.sim());
@@ -167,6 +196,16 @@ inline MachineRun run_machine(const program::csp::DistributedProgram& p, const p
         out.records.recorded = true;
     };
     out.run = run_distributed(p, d, inputs, o.machine, o.limit, &hooks);
+    // The record is optional: one that cannot be finished is noted, and never costs the run its result (CodeRabbit on
+    // #842).
+    if (aflow && out.records.recorded) {
+        try {
+            out.records.aflow = aflow->finish(aflow_end, out.run.failure);
+        } catch (const std::exception& e) {
+            out.records.aflow.reset();
+            out.records.aflow_notes.push_back(std::string("the record could not be finished: ") + e.what());
+        }
+    }
     // The laws, as the memory, compute and system runs check theirs: a link is empty at the end only of a run that
     // finished.
     if (out.records.recorded) out.records.law_errors = check_laws(out.records.rows, out.run.finished);
@@ -208,6 +247,19 @@ inline std::pair<std::string, std::string> mflow_artifact(std::size_t e) {
 // Returns the run.json "artifacts" entries naming them. Throws std::runtime_error on a write that fails.
 inline std::map<std::string, std::string> write_machine_records(const MachineRecords& r, const std::string& dir) {
     if (!r.recorded) throw std::runtime_error("write_machine_records: the run recorded nothing (it did not run)");
+    // Every bundle this writes or removes is checked before the first write, so a foreign one leaves the directory as
+    // it was, not half this run's (CodeRabbit's local review of #836 PR 1).
+    {
+        std::vector<std::pair<std::string, std::string>> owned = {
+            {"lb.dflow", "kpu-dflow"}, {"aflow", "kpu-aflow"}, {"aflow.tmp", "kpu-aflow"}};
+        for (std::size_t e = 0; e < r.mflow.size(); ++e) owned.push_back({mflow_artifact(e).second, "kpu-mflow"});
+        for (const auto& [name, format] : owned) {
+            const std::string k = bundle_kind(dir + "/" + name);
+            if (k != "absent" && k != "empty" && k != format)
+                throw std::runtime_error("write_machine_records: " + dir + "/" + name + " is not a " + format +
+                                         " bundle; nothing is written");
+        }
+    }
     std::filesystem::create_directories(dir);
     program::record::write_dflow_mesh(r.dflow, dir + "/dflow");
     if (r.lb_recorded) program::record::write_dflow_mesh(r.lb, dir + "/lb.dflow");
@@ -228,6 +280,13 @@ inline std::map<std::string, std::string> write_machine_records(const MachineRec
     std::map<std::string, std::string> arts = {{"structure", "structure.json"}, {"xue", "xue"}, {"dflow", "dflow"},
                                                {"counters", "counters.json"}};
     if (r.lb_recorded) arts["lb_dflow"] = "lb.dflow";
+    // The PE-array dataflow record (#836): this run's, or none; never an earlier run's beside this one.
+    remove_own_bundle(dir + "/aflow", "kpu-aflow");
+    remove_own_bundle(dir + "/aflow.tmp", "kpu-aflow");   // a failed write's, which no reader takes for a record
+    if (r.aflow) {
+        write_aflow(*r.aflow, dir + "/aflow");
+        arts["aflow"] = "aflow";
+    }
     for (std::size_t e = 0; e < r.mflow.size(); ++e) {
         const auto [key, name] = mflow_artifact(e);
         if (r.mflow[e].record) {
