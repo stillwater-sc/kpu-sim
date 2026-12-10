@@ -37,8 +37,8 @@ def run(path, *extra):
 class Bundle:
     """A writable copy of the clean bundle: node 0's streams decoded, edited as records, and written back."""
 
-    def __init__(self, src):
-        self.tmp = Path(tempfile.mkdtemp(prefix="aflow-selftest-"))
+    def __init__(self, src, parent=None):
+        self.tmp = Path(tempfile.mkdtemp(prefix="aflow-selftest-", dir=parent))
         try:   # a fixture that does not read leaves no copy behind
             self.dir = self.tmp / "aflow"
             shutil.copytree(src, self.dir)
@@ -55,6 +55,9 @@ class Bundle:
         return self.dir / self.node["names"][key]
 
     def save(self):
+        # The manifest counts what the streams hold (A0 checks it): kept in step with the edits a test makes.
+        self.manifest["nodes"][0]["counts"] = {"rows": len(self.rows), "pes_frames": len(self.pes),
+                                               "lanes_frames": len(self.lanes), "edges": len(self.edges)}
         (self.dir / "manifest.json").write_text(json.dumps(self.manifest))
         b = bytearray()
         for w in self.rows:
@@ -395,7 +398,8 @@ class AflowCheckSelfTest(unittest.TestCase):
                            ("rows past a float", lambda m: m["nodes"][0].update(rows=1e309)),
                            ("cols a string", lambda m: m["nodes"][0].update(cols="64")),
                            ("a Windows path", lambda m: m["nodes"][0]["streams"].update(rows="..\\x.rows")),
-                           ("a drive", lambda m: m["nodes"][0]["streams"].update(rows="C:x.rows"))):
+                           ("a drive", lambda m: m["nodes"][0]["streams"].update(rows="C:x.rows")),
+                           ("a NUL", lambda m: m["nodes"][0]["streams"].update(rows="node0\0.rows"))):
             with self.subTest(name):
                 m = json.loads(json.dumps(self.b.manifest))
                 edit(m)
@@ -406,14 +410,64 @@ class AflowCheckSelfTest(unittest.TestCase):
                 self.assertNotIn("Traceback", err)
 
     def test_a_fixture_that_does_not_read_leaves_no_copy(self):
-        empty = Path(tempfile.mkdtemp(prefix="aflow-empty-"))
-        try:
-            before = set(Path(tempfile.gettempdir()).glob("aflow-selftest-*"))
+        empty, parent = Path(tempfile.mkdtemp(prefix="aflow-empty-")), Path(tempfile.mkdtemp(prefix="aflow-parent-"))
+        try:   # its own parent: no other test's fixture can come or go there
             with self.assertRaises(Exception):
-                Bundle(empty)
-            self.assertEqual(set(Path(tempfile.gettempdir()).glob("aflow-selftest-*")), before)
+                Bundle(empty, parent)
+            self.assertEqual(list(parent.iterdir()), [])
         finally:
             shutil.rmtree(empty, ignore_errors=True)
+            shutil.rmtree(parent, ignore_errors=True)
+
+    # CodeRabbit on #843, its second review: each check below fails on the checker before it.
+    def cut_window(self, to):
+        """The record of a window ending at `to`: frames and edges at or after it dropped (rows stay whole)."""
+        self.b.manifest["window"]["to"] = to
+        self.b.pes = {t: es for t, es in self.b.pes.items() if t < to}
+        self.b.lanes = {t: ls for t, ls in self.b.lanes.items() if t < to}
+        self.b.edges = [e for e in self.b.edges if e["clock"] < to]
+
+    def test_a_stream_lost_whole_fails_A0(self):
+        p = self.b.save()
+        (p / self.b.node["names"]["rows"]).write_bytes(b"")   # whole bytes, and none of the rows the manifest counts
+        code, rep, err = run(p)
+        self.assertEqual(code, 1, err)
+        self.assertIn("A0", {v["invariant"] for v in rep["violations"]})
+        self.assertTrue(any("the manifest counts" in v["message"] for v in rep["violations"]))
+
+    def test_a_top_row_result_lost_with_its_accumulator_fails_A3(self):
+        t, a = self.b.entries(ac.LOC_A, lambda t, e: e["row"] == 0 and e["flags"] & ac.F_LAST)[0]
+        self.b.pes[t] = [x for x in self.b.pes[t] if not (x["loc"] == ac.LOC_ACC and (x["row"], x["col"]) == (0, a["col"]))]
+        self.b.edges = [e for e in self.b.edges if not (e["edge"] == ac.NORTH_OUT and e["clock"] == t
+                                                        and e["index"] == a["col"] and e["command"] == a["command"])]
+        self.fails("A3", also=("A4",))
+
+    def test_a_row_naming_a_lane_off_the_array_fails_A0(self):
+        w = next(w for w in self.b.rows if w["side"] == "B")
+        w["lane"] = self.b.node["C"]
+        self.fails("A0", also=("A8",))
+
+    def test_a_write_whose_frame_holds_another_row_fails_A6(self):
+        w = next(w for w in self.b.rows if w["side"] == "A" and w["written"] in self.b.lanes)
+        self.b.lanes[w["written"]][w["lane"]]["command"] = (w["command"] + 1) % 0xFFFF
+        self.fails("A6")
+
+    def test_an_overdue_write_under_a_later_cut_fails_A7(self):
+        w = next(w for w in self.b.rows if w["side"] == "B")
+        w["written"] = w["first_out"] = w["last_out"] = ac.NEVER
+        self.b.manifest["truncated_at"] = max(self.b.pes)
+        self.fails("A7")
+
+    def test_a_write_with_no_return_fails_A7(self):
+        w = next(w for w in self.b.rows if w["side"] == "A" and w["written"] > min(self.b.pes) + 40)
+        self.cut_window(w["written"] - 2)   # the write falls past the window, its row recorded whole
+        w["returned"] = ac.NEVER
+        self.fails("A7")
+
+    def test_an_init_row_short_a_word_fails_A9(self):
+        w = next(w for w in self.b.rows if w["side"] == "I" and w["elements"] > 1)
+        w["elements"] -= 1
+        self.fails("A9")
 
     # The window: a truncated record checks only what it holds.
     def test_a_truncated_record_checks_what_it_holds(self):

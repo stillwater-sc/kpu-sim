@@ -391,8 +391,8 @@ Each step is one PR (memory: pr-cadence, one concern and under about 20 files).
      `D` clocks after its read;
    - A8: a row streams on consecutive clocks: element k leaves its buffer at `written + 1 + k`, and enters the
      array a clock later, as the `edges` ingress at `written + 2 + k` on its lane's edge, with the same command and `k`;
-   - A9: an init row leaves its buffer in its write clock, and its C words enter the south edge a clock later, at
-     `written + 1`, word j on column j.
+   - A9: an init row leaves its buffer in its write clock, and its words, one per active B column of its command,
+     enter the south edge a clock later, at `written + 1`, word j on column j.
 
    `--summary` reports, per lane and over the run, the narrowest slack, the seamless writes and the bubbles.
 
