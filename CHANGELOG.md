@@ -33,6 +33,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The aflow checker, `tools/trace/aflow_check.py`** (#836, step 2 of `docs/plans/pe-array-dataflow-view.md`).
+  It holds an aflow record to the machine's orientation and to conservation: A moves east from the west edge, B
+  south from the north edge, and inits and results only north, one PE a clock (A1–A4); every A meets its B, or the
+  product is padded (A5); each L1 stream buffer streams one element a clock and is written only when it holds its
+  credit (A6); and every L2 row is back by its write, written `read_delay` clocks after its read, and streamed onto
+  its edge on its schedule (A7–A9). A truncated or windowed record is checked for what it holds. It exits 0, 1 or 2,
+  as the other checkers do. `--summary` gives each node's narrowest slack, its seamless writes, and its bubbles: the
+  guide's programs stream no row seamlessly yet. Its self-test breaks a clean record (one with init rows) for each
+  invariant.
 - **The PE-array dataflow record, `aflow`** (#836, step 1 of `docs/plans/pe-array-dataflow-view.md`).
   `kpu-run --run-dir <dir> --aflow on` records an L-CA node's L1 stream buffers and PE array into `<dir>/aflow/`
   (format `kpu-aflow` 1, `docs/02-simulation/aflow-format.md`): each L2 row's read, return, parallel write into

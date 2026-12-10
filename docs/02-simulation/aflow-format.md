@@ -163,6 +163,16 @@ flags: as a pes entry's
 Recorded where the array pops its links and pushes its results. Element k of a row enters its edge at
 `written + 2 + k`: it leaves the stream buffer at `written + 1 + k` and crosses a link of one clock.
 
+## Checking it
+
+```bash
+python3 tools/trace/aflow_check.py runs/matmul/one_tile/aflow --summary
+```
+
+`tools/trace/aflow_check.py` holds the record to the orientation below and to conservation (A0-A9: every element's
+path, operands that meet, the stream buffers' credit, every row's schedule), exiting 0, 1 (violations) or 2 (the
+record cannot be read). `--summary` gives each node's narrowest slack, seamless writes and bubbles.
+
 ## The orientation it records
 
 A enters at the **west** edge and moves east; B enters at the **north** edge and moves south; inits enter at the

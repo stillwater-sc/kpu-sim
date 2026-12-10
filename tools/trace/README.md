@@ -11,6 +11,25 @@ path). Each has a self-test that breaks a clean record and sees every check fail
 | `tflow_check.py` | `.tflow`, the tile flow | `test_tflow_check*.py` |
 | `dflow_check.py` | `.dflow`, the domain flow (`dflow_diff.py` joins two) | `test_dflow_check*.py` |
 | `structure_check.py` | the structure record (`structure_diff.py` compares two) | `test_structure_check.py` |
+| `aflow_check.py` | `aflow/`, the PE-array dataflow: the L1 stream buffers' rows and every PE register, each clock | `test_aflow_check.py` |
+
+## aflow_check.py
+
+A `kpu-run --run-dir <dir> --aflow ...` machine run writes `<dir>/aflow/` (`docs/02-simulation/aflow-format.md`). The
+checker holds it to the machine's orientation and to conservation: A moves east from the west edge, B south from the
+north edge, inits and results only north (A1-A4); every A meets its B (A5); each stream buffer streams one element a
+clock and is written only with its credit (A6); and every L2 row is back by its write, written `read_delay` clocks
+after its read, and streamed onto its edge on its schedule (A7-A9). The docstring states each check. A truncated or
+windowed record is checked for what it holds.
+
+```bash
+python3 tools/trace/aflow_check.py <dir>/aflow [--summary] [--json] [--verbose]
+```
+
+`--summary` reports each node's narrowest slack, over every row that read L2: the recorded write clock less the
+return clock (`written - returned`, the clocks a row waited once back). While the write schedule holds (A7) that is
+`read_delay` less the row's round trip; a late write shows as more slack, and as an A7 violation. It also reports the
+seamless writes and the bubbles (clocks a lane sat empty between two of its rows).
 
 ## mflow_check.py
 

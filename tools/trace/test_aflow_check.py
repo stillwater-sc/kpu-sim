@@ -1,0 +1,549 @@
+#!/usr/bin/env python3
+"""
+Self-test for aflow_check.py (#836 step 2): the clean record passes, and every invariant FAILS on a copy of it that
+breaks that invariant. A checker that passes everything is not a checker. The invariants overlap (an element moved
+off its clock breaks its path and its meeting both), so each case names the invariant it must fail and the ones it
+may also fail, and nothing else may fail.
+
+Usage: python3 test_aflow_check.py <clean-aflow-bundle>   (one with init rows: kpu-run --aflow on a bias-row matmul)
+
+SPDX-License-Identifier: MIT
+Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
+"""
+
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import aflow_check as ac  # noqa: E402
+
+CHECK = HERE / "aflow_check.py"
+BUNDLE = None
+
+
+def run(path, *extra):
+    p = subprocess.run([sys.executable, str(CHECK), str(path), "--json", "--verbose", *extra],
+                       capture_output=True, text=True)
+    report = json.loads(p.stdout) if p.returncode in (0, 1) else None
+    return p.returncode, report, p.stderr
+
+
+class Bundle:
+    """A writable copy of the clean bundle: node 0's streams decoded, edited as records, and written back."""
+
+    def __init__(self, src, parent=None):
+        self.tmp = Path(tempfile.mkdtemp(prefix="aflow-selftest-", dir=parent))
+        try:   # a fixture that does not read leaves no copy behind
+            self.dir = self.tmp / "aflow"
+            shutil.copytree(src, self.dir)
+            self.manifest = json.loads((self.dir / "manifest.json").read_text())
+            rec = ac.load(self.dir)
+            self.node = rec["nodes"][0]
+            self.rows, self.pes, self.lanes, self.edges, bad = ac.decode(self.node)
+            assert not bad, bad
+        except BaseException:
+            shutil.rmtree(self.tmp, ignore_errors=True)
+            raise
+
+    def path(self, key):
+        return self.dir / self.node["names"][key]
+
+    def save(self):
+        # The manifest counts what the streams hold (A0 checks it): kept in step with the edits a test makes.
+        self.manifest["nodes"][0]["counts"] = {"rows": len(self.rows), "pes_frames": len(self.pes),
+                                               "lanes_frames": len(self.lanes), "edges": len(self.edges)}
+        (self.dir / "manifest.json").write_text(json.dumps(self.manifest))
+        b = bytearray()
+        for w in self.rows:
+            b += ac.ROW.pack(w["issued"], w["returned"], w["written"], w["first_out"], w["last_out"], ord(w["side"]),
+                             w["lane"], w["command"], w["slot"], w["l2_row"], w["elements"], w["flags"])
+        self.path("rows").write_bytes(bytes(b))
+        b = bytearray()
+        for t in sorted(self.pes):
+            es = self.pes[t]
+            b += ac.FRAME.pack(t, len(es))
+            for e in es:
+                b += ac.PE.pack(e["row"], e["col"], e["loc"], e["flags"], e["command"], e["k"], e["origin"])
+        self.path("pes").write_bytes(bytes(b))
+        b = bytearray()
+        for t in sorted(self.lanes):
+            b += ac.CLOCK.pack(t)
+            for l in self.lanes[t]:
+                b += ac.LANE.pack(l["left"], l["command"], l["credit"], l["loaded"], l["streamed_k"])
+        self.path("lanes").write_bytes(bytes(b))
+        b = bytearray()
+        for e in self.edges:
+            b += ac.EDGE.pack(e["clock"], e["edge"], e["index"], e["command"], e["k_or_row"], e["flags"])
+        self.path("edges").write_bytes(bytes(b))
+        return self.dir
+
+    def entries(self, loc, pred=lambda t, e: True):
+        """Every (clock, entry) at location `loc`, in clock order, that `pred` admits."""
+        return [(t, e) for t in sorted(self.pes) for e in self.pes[t] if e["loc"] == loc and pred(t, e)]
+
+    def close(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+class AflowCheckSelfTest(unittest.TestCase):
+    def setUp(self):
+        self.b = Bundle(BUNDLE)
+
+    def tearDown(self):
+        self.b.close()
+
+    def fails(self, inv, also=()):
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 1, f"expected {inv} to fail; exit {code}: {err or rep}")
+        got = {v["invariant"] for v in rep["violations"]}
+        self.assertIn(inv, got, rep["violations"][:5])
+        self.assertLessEqual(got, {inv, *also}, rep["violations"][:5])
+
+    # The clean record.
+    def test_the_clean_record_passes(self):
+        code, rep, err = run(BUNDLE, "--summary")
+        self.assertEqual(code, 0, rep["violations"][:5] if rep else err)
+        s = rep["summary"][0]
+        self.assertEqual(s["rows"], len(self.b.rows))
+        self.assertIsNotNone(s["narrowest_slack"])
+        self.assertTrue(any(w["side"] == "I" for w in self.b.rows), "the fixture must carry init rows (A9)")
+
+    # A0: the shape.
+    def test_a_cut_row_stream_fails_A0(self):
+        p = self.b.path("rows")
+        self.b.save()
+        p.write_bytes(p.read_bytes()[:-1])
+        code, rep, _ = run(self.b.dir)
+        self.assertEqual(code, 1)
+        self.assertEqual({v["invariant"] for v in rep["violations"]}, {"A0"})
+
+    def test_a_location_twice_fails_A0(self):
+        t = next(t for t in sorted(self.b.pes) if self.b.pes[t])
+        e = self.b.pes[t][0]
+        self.b.pes[t].insert(1, dict(e))
+        self.fails("A0")
+
+    def test_an_entry_off_the_array_fails_A0(self):
+        t = max(self.b.pes)
+        self.b.pes[t].append(dict(self.b.pes[t][-1], row=self.b.node["R"], col=0))
+        self.fails("A0")
+
+    # A1: A moves east. Its element at PE(i, j > 0) relabelled breaks its path into and out of the PE, and its meeting.
+    def test_an_A_off_its_path_fails_A1(self):
+        t, e = self.b.entries(ac.LOC_A, lambda t, e: e["col"] > 0)[len(self.b.entries(ac.LOC_A)) // 3]
+        e["k"] ^= 1
+        self.fails("A1", also=("A5",))
+
+    # A2: B moves south.
+    def test_a_B_off_its_path_fails_A2(self):
+        t, e = self.b.entries(ac.LOC_B, lambda t, e: e["row"] > 0)[len(self.b.entries(ac.LOC_B)) // 3]
+        e["k"] ^= 1
+        self.fails("A2", also=("A5",))
+
+    # A3: north only.
+    def test_a_result_from_its_own_row_fails_A3(self):
+        t, e = self.b.entries(ac.LOC_NORTH)[0]
+        e["origin"] = e["row"]
+        self.fails("A3")
+
+    def test_an_init_below_its_row_fails_A3(self):
+        found = self.b.entries(ac.LOC_INIT, lambda t, e: e["row"] + 1 < self.b.node["R"])
+        if not found:
+            self.skipTest("no init climbing above the bottom row")
+        t, e = found[0]
+        e["origin"] = e["row"] + 1
+        self.fails("A3")
+
+    # A4: row order on a column.
+    def test_results_out_of_row_order_fail_A4(self):
+        outs = [e for e in self.b.edges if e["edge"] == ac.NORTH_OUT]
+        a = outs[0]
+        b = next(e for e in outs if e["index"] == a["index"] and e["command"] == a["command"] and e["k_or_row"] != a["k_or_row"])
+        a["k_or_row"], b["k_or_row"] = b["k_or_row"], a["k_or_row"]
+        self.fails("A4", also=("A3",))
+
+    # A5: the operands meet. A useful product marked padded has a B it should not.
+    def test_a_padded_product_with_its_B_fails_A5(self):
+        t, acc = self.b.entries(ac.LOC_ACC, lambda t, e: not e["flags"] & ac.F_PADDED and any(
+            x["loc"] == ac.LOC_B and (x["row"], x["col"]) == (e["row"], e["col"]) for x in self.b.pes[t]))[0]
+        acc["flags"] |= ac.F_PADDED
+        self.fails("A5")
+
+    # A6: the stream buffers.
+    def test_a_lane_that_skips_an_element_fails_A6(self):
+        R = self.b.node["R"]
+        for t in sorted(self.b.lanes):
+            l = self.b.lanes[t][0]
+            prev = self.b.lanes.get(t - 1)
+            if prev and prev[0]["left"] > 2 and not l["loaded"]:
+                l["left"] -= 1
+                l["credit"] = 1 if l["left"] <= 1 else 0
+                break
+        else:
+            self.skipTest(f"A lane 0 never streams three elements running (R = {R})")
+        self.fails("A6")
+
+    def test_a_write_without_the_credit_fails_A6(self):
+        # The clock before a write of A lane 0: the lane holds 5 more elements, so it has no credit.
+        t = next(t for t in sorted(self.b.lanes) if self.b.lanes[t][0]["loaded"] and t - 1 > min(self.b.lanes))
+        if t - 1 not in self.b.lanes:   # every buffer empty that clock: its frame, as the writer would have left it
+            self.b.lanes[t - 1] = [{"left": 0, "command": 0, "credit": 1, "loaded": 0, "streamed_k": 0xFFFF}
+                                   for _ in self.b.lanes[t]]
+        self.b.lanes[t - 1][0].update(left=5, credit=0)
+        self.fails("A6")
+
+    def test_a_credit_that_disagrees_with_left_fails_A6(self):
+        t = next(t for t in sorted(self.b.lanes) if self.b.lanes[t][0]["left"] > 1)
+        self.b.lanes[t][0]["credit"] = 1
+        self.fails("A6")
+
+    # A7: the rows' transactions.
+    def test_a_row_not_back_by_its_write_fails_A7(self):
+        w = next(w for w in self.b.rows if w["side"] == "A")
+        w["returned"] = w["written"] + 1
+        self.fails("A7")
+
+    def test_a_row_written_off_its_read_delay_fails_A7(self):
+        w = next(w for w in self.b.rows if w["side"] == "A")
+        w["issued"] -= 1
+        w["returned"] = min(w["returned"], w["issued"] + 1)
+        self.fails("A7")
+
+    def test_a_copy_that_read_fails_A7(self):
+        w = next((w for w in self.b.rows if w["flags"] & ac.R_COPY), None)
+        if w is None:
+            self.skipTest("the fixture has no repeated init row")
+        w["returned"] = w["issued"] + 1
+        self.fails("A7")
+
+    # A8: the stream.
+    def test_a_stream_that_starts_late_fails_A8(self):
+        w = next(w for w in self.b.rows if w["side"] == "B")
+        w["first_out"] += 1
+        self.fails("A8")
+
+    def test_an_element_that_never_entered_its_edge_fails_A8(self):
+        w = next(w for w in self.b.rows if w["side"] == "A" and w["lane"] > 0)
+        t = w["written"] + 2
+        self.b.edges = [e for e in self.b.edges if not (e["edge"] == ac.WEST and e["clock"] == t and e["index"] == w["lane"]
+                                                        and e["command"] == w["command"])]
+        self.fails("A8", also=("A1",))
+
+    # A9: an init row's words.
+    def test_an_init_row_that_trickles_out_fails_A9(self):
+        w = next(w for w in self.b.rows if w["side"] == "I")
+        w["last_out"] = w["written"] + 3
+        self.fails("A9")
+
+    def test_an_init_word_on_the_wrong_column_fails_A9(self):
+        w = next(w for w in self.b.rows if w["side"] == "I" and w["elements"] > 1)
+        e = next(e for e in self.b.edges if e["edge"] == ac.SOUTH_IN and e["clock"] == w["written"] + 1
+                 and e["command"] == w["command"] and e["k_or_row"] == w["lane"] and e["index"] == 0)
+        e["k_or_row"] = (w["lane"] + 1) % self.b.node["R"] if self.b.node["R"] > 1 else w["lane"]
+        self.fails("A9", also=("A3",))
+
+    # The findings of the local review: each new check fails on the record it guards against.
+    def test_an_A_dropped_in_the_last_column_fails_A1(self):
+        C = self.b.node["C"]
+        t, e = self.b.entries(ac.LOC_A, lambda t, e: e["col"] == C - 1 and t - 1 in self.b.pes)[0]
+        self.b.pes[t].remove(e)
+        self.fails("A1")
+
+    def test_a_B_dropped_in_the_last_row_fails_A2(self):
+        R = self.b.node["R"]
+        t, e = self.b.entries(ac.LOC_B, lambda t, e: e["row"] == R - 1)[0]
+        self.b.pes[t].remove(e)
+        self.fails("A2", also=("A5",))
+
+    def test_a_lane_frame_missing_mid_stream_fails_A6(self):
+        t = next(t for t in sorted(self.b.lanes) if self.b.lanes[t][0]["left"] > 2 and t + 1 in self.b.lanes
+                 and t + 2 in self.b.lanes and not self.b.lanes[t + 1][0]["loaded"])
+        del self.b.lanes[t + 1]
+        self.fails("A6")
+
+    def test_a_lane_that_names_the_wrong_element_fails_A6(self):
+        t = next(t for t in sorted(self.b.lanes) if not self.b.lanes[t][0]["loaded"]
+                 and self.b.lanes[t][0]["streamed_k"] not in (0xFFFF, 0))
+        self.b.lanes[t][0]["streamed_k"] -= 1
+        self.fails("A6")
+
+    def test_a_row_never_written_fails_A7(self):
+        w = next(w for w in self.b.rows if w["side"] == "A")
+        w["written"] = w["first_out"] = w["last_out"] = ac.NEVER
+        self.fails("A7")
+
+    def test_a_row_that_never_streamed_fails_A8(self):
+        w = next(w for w in self.b.rows if w["side"] == "B")
+        w["last_out"] = ac.NEVER
+        self.fails("A8")
+
+    def test_a_clock_that_is_not_an_integer_exits_2(self):
+        for where, v in (("from", "0"), ("from", True), ("end", -1), ("end", 1.5)):
+            with self.subTest(where=where, v=v):
+                m = json.loads(json.dumps(self.b.manifest))
+                (m["window"] if where == "from" else m)[where] = v
+                (self.b.dir / "manifest.json").write_text(json.dumps(m))
+                code, _, err = run(self.b.dir)
+                self.assertEqual(code, 2, err)
+                self.assertIn("not a clock", err)
+
+    # CodeRabbit on #843: each check below fails on the checker before it.
+    def test_an_A_lost_before_its_first_PE_fails_A1(self):
+        e = next(e for e in self.b.edges if e["edge"] == ac.WEST)
+        for t in self.b.pes:   # every register of that element, along its row
+            self.b.pes[t] = [x for x in self.b.pes[t] if not (x["loc"] == ac.LOC_A and x["row"] == e["index"]
+                                                            and (x["command"], x["k"]) == (e["command"], e["k_or_row"]))]
+        self.fails("A1")
+
+    def test_an_init_that_never_entered_a_PE_fails_A3(self):
+        e = next(e for e in self.b.edges if e["edge"] == ac.SOUTH_IN)
+        for t in self.b.pes:
+            self.b.pes[t] = [x for x in self.b.pes[t] if not (x["loc"] == ac.LOC_INIT and x["col"] == e["index"]
+                                                            and (x["command"], x["origin"]) == (e["command"], e["k_or_row"]))]
+        self.fails("A3")
+
+    def test_a_result_that_never_left_fails_A3(self):
+        e = next(e for e in self.b.edges if e["edge"] == ac.NORTH_OUT)
+        self.b.edges.remove(e)
+        self.fails("A3")
+
+    def test_a_result_dropped_on_its_way_north_fails_A3(self):
+        t, e = self.b.entries(ac.LOC_NORTH, lambda t, e: e["row"] > 0 and e["origin"] > e["row"] + 1)[0]
+        self.b.pes[t].remove(e)
+        self.fails("A3")
+
+    def test_an_empty_lanes_stream_fails_A6(self):
+        self.b.lanes = {}
+        self.fails("A6")
+
+    def test_a_seamless_write_that_streams_nothing_fails_A6(self):
+        # Lane 0's write at t made seamless: one element was still to stream the clock before, so the write clock
+        # streams the old row's last element; this one names none.
+        # The second write of lane 0 (the first's row length is known); the clock before it has no frame (every
+        # buffer empty), so make one, as the writer would have, holding that one element.
+        t = [t for t in sorted(self.b.lanes) if self.b.lanes[t][0]["loaded"]][1]
+        if t - 1 not in self.b.lanes:
+            self.b.lanes[t - 1] = [{"left": 0, "command": 0, "credit": 1, "loaded": 0, "streamed_k": 0xFFFF}
+                                   for _ in self.b.lanes[t]]
+        self.b.lanes[t - 1][0].update(left=1, credit=1)
+        self.b.lanes[t][0]["streamed_k"] = 0xFFFF
+        self.fails("A6")
+
+    def test_a_write_past_the_window_still_meets_its_deadline_or_fails_A7(self):
+        self.b.manifest["window"]["to"] = max(self.b.pes) + 1
+        w = next(w for w in self.b.rows if w["side"] == "A")
+        w["written"] = self.b.manifest["end"] + 10
+        self.fails("A7", also=("A6", "A8"))
+
+    def test_a_first_element_reported_past_the_record_fails_A8(self):
+        w = next(w for w in self.b.rows if w["side"] == "B")
+        w["first_out"] = self.b.manifest["end"] + 5
+        self.fails("A8")
+
+    def test_a_record_cut_at_the_first_unexecuted_clock_passes(self):
+        # A run stopped by its limit: `end` is the first clock it did not execute, so an element streamed in the
+        # last executed clock enters its edge at no clock the record must hold.
+        w = next(w for w in self.b.rows if w["side"] == "A" and w["elements"] > 2 and w["written"] > min(self.b.pes) + 40)
+        end = w["written"] + 2   # its element 0 would enter the west edge in this clock
+        self.b.pes = {t: es for t, es in self.b.pes.items() if t <= end}
+        self.b.lanes = {t: ls for t, ls in self.b.lanes.items() if t <= end}
+        self.b.edges = [e for e in self.b.edges if e["clock"] < end]
+        self.b.manifest["end"] = end
+        for r in self.b.rows:   # what the run had not done by its end
+            for k in ("issued", "returned", "written", "first_out", "last_out"):
+                if r[k] != ac.NEVER and r[k] >= end:
+                    r[k] = ac.NEVER
+        self.b.manifest["failure"] = "the run stopped at its limit"
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 0, rep["violations"][:5] if rep else err)
+
+    def test_the_window_end_is_checked_when_truncation_comes_later(self):
+        t = sorted(self.b.lanes)[len(self.b.lanes) // 2]
+        self.b.manifest["window"]["to"] = t + 1
+        self.b.manifest["truncated_at"] = t + 20
+        self.b.pes = {c: es for c, es in self.b.pes.items() if c <= t}
+        self.b.lanes = {c: ls for c, ls in self.b.lanes.items() if c <= t}
+        self.b.edges = [e for e in self.b.edges if e["clock"] <= t]
+        l = self.b.lanes[t][0]
+        l["credit"] = 0 if l["left"] <= 1 else 1   # the window's last clock, wrong
+        self.fails("A6")
+
+    def test_the_fail_line_counts_every_violation(self):
+        for w in self.b.rows:
+            if w["side"] in "AB":
+                w["issued"] -= 1   # every row written a clock late: one A7 each, more than the 20 shown
+        p = self.b.save()
+        out = subprocess.run([sys.executable, str(CHECK), str(p)], capture_output=True, text=True).stdout
+        code, rep, _ = run(p)
+        self.assertGreater(rep["total"], 21)
+        self.assertEqual(rep["total"], len(rep["violations"]))   # --verbose keeps them all
+        self.assertIn(f"FAIL: {rep['total']} violation(s) (", out)
+
+    def test_the_summary_slack_counts_init_rows(self):
+        w = next(w for w in self.b.rows if w["side"] == "I" and not w["flags"] & ac.R_COPY)
+        w["returned"] = w["written"]   # back in its write clock: no slack
+        code, rep, err = run(self.b.save(), "--summary")
+        self.assertEqual(code, 0, rep["violations"][:5] if rep else err)
+        self.assertEqual(rep["summary"][0]["narrowest_slack"], 0)
+
+    def test_a_manifest_that_is_not_the_records_exits_2(self):
+        for name, edit in (("version true", lambda m: m.update(version=True)),
+                           ("version 1.0", lambda m: m.update(version=1.0)),
+                           ("rows past a float", lambda m: m["nodes"][0].update(rows=1e309)),
+                           ("cols a string", lambda m: m["nodes"][0].update(cols="64")),
+                           ("a Windows path", lambda m: m["nodes"][0]["streams"].update(rows="..\\x.rows")),
+                           ("a drive", lambda m: m["nodes"][0]["streams"].update(rows="C:x.rows")),
+                           ("a NUL", lambda m: m["nodes"][0]["streams"].update(rows="node0\0.rows")),
+                           ("a command id not an integer", lambda m: m["nodes"][0]["commands"][0].update(id=[])),
+                           ("a width not an integer", lambda m: m["nodes"][0]["commands"][0].update(b_lanes="4")),
+                           ("commands not a list", lambda m: m["nodes"][0].update(commands={}))):
+            with self.subTest(name):
+                m = json.loads(json.dumps(self.b.manifest))
+                edit(m)
+                (self.b.dir / "manifest.json").write_text(json.dumps(m))
+                code, _, err = run(self.b.dir)
+                self.assertEqual(code, 2, err)
+                self.assertIn("cannot read", err)
+                self.assertNotIn("Traceback", err)
+
+    def test_a_fixture_that_does_not_read_leaves_no_copy(self):
+        empty, parent = Path(tempfile.mkdtemp(prefix="aflow-empty-")), Path(tempfile.mkdtemp(prefix="aflow-parent-"))
+        try:   # its own parent: no other test's fixture can come or go there
+            with self.assertRaises(Exception):
+                Bundle(empty, parent)
+            self.assertEqual(list(parent.iterdir()), [])
+        finally:
+            shutil.rmtree(empty, ignore_errors=True)
+            shutil.rmtree(parent, ignore_errors=True)
+
+    # CodeRabbit on #843, its second review: each check below fails on the checker before it.
+    def cut_window(self, to):
+        """The record of a window ending at `to`: frames and edges at or after it dropped (rows stay whole)."""
+        self.b.manifest["window"]["to"] = to
+        self.b.pes = {t: es for t, es in self.b.pes.items() if t < to}
+        self.b.lanes = {t: ls for t, ls in self.b.lanes.items() if t < to}
+        self.b.edges = [e for e in self.b.edges if e["clock"] < to]
+
+    def test_a_stream_lost_whole_fails_A0(self):
+        p = self.b.save()
+        (p / self.b.node["names"]["rows"]).write_bytes(b"")   # whole bytes, and none of the rows the manifest counts
+        code, rep, err = run(p)
+        self.assertEqual(code, 1, err)
+        self.assertIn("A0", {v["invariant"] for v in rep["violations"]})
+        self.assertTrue(any("the manifest counts" in v["message"] for v in rep["violations"]))
+
+    def test_a_top_row_result_lost_with_its_accumulator_fails_A3(self):
+        t, a = self.b.entries(ac.LOC_A, lambda t, e: e["row"] == 0 and e["flags"] & ac.F_LAST)[0]
+        self.b.pes[t] = [x for x in self.b.pes[t] if not (x["loc"] == ac.LOC_ACC and (x["row"], x["col"]) == (0, a["col"]))]
+        self.b.edges = [e for e in self.b.edges if not (e["edge"] == ac.NORTH_OUT and e["clock"] == t
+                                                        and e["index"] == a["col"] and e["command"] == a["command"])]
+        self.fails("A3", also=("A4",))
+
+    def test_a_row_naming_a_lane_off_the_array_fails_A0(self):
+        w = next(w for w in self.b.rows if w["side"] == "B")
+        w["lane"] = self.b.node["C"]
+        self.fails("A0", also=("A8",))
+
+    def empty_lanes(self, t):
+        """Clock t's lane frame, made as the writer would have left it if every buffer was empty that clock."""
+        if t not in self.b.lanes:
+            n = len(next(iter(self.b.lanes.values())))
+            self.b.lanes[t] = [{"left": 0, "command": 0, "credit": 1, "loaded": 0, "streamed_k": 0xFFFF}
+                               for _ in range(n)]
+        return self.b.lanes[t]
+
+    def test_elements_that_appear_in_an_empty_lane_fail_A6(self):
+        # A lane 0, empty at t-1 and t+1 and written at none of them, shows one element at t, streamed at t+1 as
+        # the last row's last element would be: no rule but the empty lane's catches it.
+        writes = sorted(t for t in self.b.lanes if self.b.lanes[t][0]["loaded"])
+        n = self.b.lanes[writes[0]][0]["left"]
+        lo = min(self.b.lanes)
+        empty = lambda t: t not in self.b.lanes or (self.b.lanes[t][0]["left"] == 0 and not self.b.lanes[t][0]["loaded"])
+        t = next(t for t in range(writes[0] + n + 2, writes[1]) if t - 1 > lo and all(empty(u) for u in (t - 1, t, t + 1, t + 2)))
+        self.empty_lanes(t)[0].update(left=1, credit=1)
+        self.empty_lanes(t + 1)[0].update(streamed_k=n - 1)
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 1, err or rep)
+        self.assertTrue(any(v["invariant"] == "A6" and "empty the clock before" in v["message"]
+                            for v in rep["violations"]), rep["violations"][:5])
+
+    def test_a_lane_whose_command_changes_mid_row_fails_A6(self):
+        t = next(t for t in sorted(self.b.lanes) if not self.b.lanes[t][0]["loaded"] and self.b.lanes[t][0]["left"] > 0
+                 and t - 1 in self.b.lanes and self.b.lanes[t - 1][0]["left"] > 1)
+        self.b.lanes[t][0]["command"] = (self.b.lanes[t][0]["command"] + 1) % 0xFFFF
+        self.fails("A6")
+
+    def test_a_vector_command_wider_than_the_array_reads(self):
+        p = self.b.save()
+        m = json.loads((p / "manifest.json").read_text())
+        m["nodes"][0]["commands"][0]["b_lanes"] = m["nodes"][0]["cols"] + 4   # a vector command counts L2 rows
+        (p / "manifest.json").write_text(json.dumps(m))
+        code, rep, err = run(p)
+        self.assertNotEqual(code, 2, err)
+
+    def test_a_write_whose_frame_holds_another_row_fails_A6(self):
+        w = next(w for w in self.b.rows if w["side"] == "A" and w["written"] in self.b.lanes)
+        self.b.lanes[w["written"]][w["lane"]]["command"] = (w["command"] + 1) % 0xFFFF
+        self.fails("A6")
+
+    def test_an_overdue_write_under_a_later_cut_fails_A7(self):
+        w = next(w for w in self.b.rows if w["side"] == "B")
+        w["written"] = w["first_out"] = w["last_out"] = ac.NEVER
+        self.b.manifest["truncated_at"] = max(self.b.pes)
+        self.fails("A7")
+
+    def test_a_write_with_no_return_fails_A7(self):
+        w = next(w for w in self.b.rows if w["side"] == "A" and w["written"] > min(self.b.pes) + 40)
+        self.cut_window(w["written"] - 2)   # the write falls past the window, its row recorded whole
+        w["returned"] = ac.NEVER
+        self.fails("A7")
+
+    def test_an_init_row_short_a_word_fails_A9(self):
+        w = next(w for w in self.b.rows if w["side"] == "I" and w["elements"] > 1)
+        w["elements"] -= 1
+        self.fails("A9")
+
+    # The window: a truncated record checks only what it holds.
+    def test_a_truncated_record_checks_what_it_holds(self):
+        cut = (min(self.b.pes) + max(self.b.pes)) // 2
+        self.b.pes = {t: es for t, es in self.b.pes.items() if t <= cut}
+        self.b.lanes = {t: ls for t, ls in self.b.lanes.items() if t <= cut}
+        self.b.edges = [e for e in self.b.edges if e["clock"] <= cut]
+        self.b.manifest["truncated_at"] = cut
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 0, rep["violations"][:5] if rep else err)
+
+    def test_a_record_past_the_window_fails_A0(self):
+        self.b.manifest["window"]["to"] = max(self.b.pes) - 10
+        self.fails("A0")
+
+    # Unreadable: exit 2, with no violations to parse.
+    def test_an_unreadable_bundle_exits_2(self):
+        for name, edit in (("another version", lambda m: m.update(version=2)),
+                           ("another format", lambda m: m.update(format="kpu-mflow")),
+                           ("a stream outside the bundle", lambda m: m["nodes"][0]["streams"].update(rows="../x"))):
+            with self.subTest(name):
+                m = json.loads(json.dumps(self.b.manifest))
+                edit(m)
+                (self.b.dir / "manifest.json").write_text(json.dumps(m))
+                code, rep, err = run(self.b.dir)
+                self.assertEqual(code, 2, err)
+                self.assertIn("cannot read", err)
+        (self.b.dir / "manifest.json").write_text(json.dumps(self.b.manifest))
+        self.b.path("pes").unlink()
+        code, _, err = run(self.b.dir)
+        self.assertEqual(code, 2, err)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        print(__doc__)
+        sys.exit(2)
+    BUNDLE = Path(sys.argv.pop(1))
+    unittest.main()
