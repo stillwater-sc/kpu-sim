@@ -82,6 +82,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`aflow_check.py`'s A6 rejects a seamless write that streams no element when the old row was written before the
+  recording's window** (#844). It checked the element only when it knew the old row's length.
 - **The PE-array view's loose ends** (#846, from #845's review):
   - **Hover:** an unfinished stream's hover now runs to the record's end, as it is drawn (`extent()` in
     `array_data.js`).

@@ -335,6 +335,21 @@ class AflowCheckSelfTest(unittest.TestCase):
         self.b.lanes[t][0]["streamed_k"] = 0xFFFF
         self.fails("A6")
 
+    def test_a_seamless_write_after_a_row_written_before_the_window_fails_A6(self):
+        # #844: the window opens the clock before lane 0's second write, so the old row's length is not recorded; that
+        # clock holds its last element, and the write streams none. The cut record alone is clean.
+        w1 = [t for t in sorted(self.b.lanes) if self.b.lanes[t][0]["loaded"]][1]
+        f = w1 - 1
+        self.b.manifest["window"]["from"] = f
+        self.b.pes = {t: es for t, es in self.b.pes.items() if t >= f}
+        self.b.lanes = {t: ls for t, ls in self.b.lanes.items() if t >= f}
+        self.b.edges = [e for e in self.b.edges if e["clock"] >= f]
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 0, rep["violations"][:5] if rep else err)
+        self.empty_lanes(f)[0].update(left=1, credit=1, command=self.b.lanes[w1][0]["command"])
+        self.b.lanes[w1][0]["streamed_k"] = 0xFFFF
+        self.fails("A6")
+
     def test_a_write_past_the_window_still_meets_its_deadline_or_fails_A7(self):
         self.b.manifest["window"]["to"] = max(self.b.pes) + 1
         w = next(w for w in self.b.rows if w["side"] == "A")
