@@ -202,8 +202,8 @@ python3 tools/trace/aflow_check.py runs/matmul/one_tile/aflow --summary
 
   Those cycles are the memory controller's (1.6 GHz): 459 of them are the 287 ns of the run.
 - **`aflow_check.py`**: the PE array's record holds to the machine's orientation and to conservation: A
-  moves east from the west edge and B south from the north edge, one PE a clock; every A meets its B;
-  each L1 stream buffer streams one element a clock; and every L2 row is back from L2 by its write.
+  moves east from the west edge and B south from the north edge, one PE a clock; every A meets its B, or
+  its product is padded (A passing columns with no B, past column 15 here); each L1 stream buffer streams one element a clock; and every L2 row is back from L2 by its write.
   `--summary` says how close the L2 came to starving the array:
 
   ```
@@ -397,7 +397,8 @@ first element at 112, it enters the west edge at s = 113, and then:
 
 **The slack** is how long a row waited between coming back from L2 and its write: the L2's margin. Its
 narrowest, 6 clocks on lane A1, is outlined in red, and it is `aflow_check.py`'s summary number. A row
-that came back after its write clock would be a fault, and the run would open at it.
+that came back after its write clock would be a fault, and the `[array]` link would open at it (the
+Machine view's link opens at its own cursor's time instead).
 
 At clock 140 (the screenshot), A's first element has crossed 26 columns of row 0, B's has come 26 rows
 down column 0, and the first results are leaving north. A keeps moving east past column 15, and B south past row 15, through
@@ -590,6 +591,7 @@ Every run in this guide is a CTest: generated, run from an empty run directory, 
 checked, its answer checked by `check_matmul.py`, and its `trace.tileops` replayed; and the checker's
 self-test runs on the 2 × 2 run. The one-tile run records `aflow/`, which `aflow_check.py` checks (with
 the narrowest slack quoted in section 5) and the PE-array view's data layer is held to.
+That last check runs under Node.js: put `node` on PATH, or it skips.
 
 ```bash
 ctest --test-dir build -R matmul_guide
