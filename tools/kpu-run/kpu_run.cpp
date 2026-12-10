@@ -627,6 +627,10 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         return 2;
     }
     std::optional<sw::kpu::cycle::AflowWindow> aflow;
+    if (std::count(a.begin(), a.end(), std::string("--aflow")) > 1) {   // one spec: node= repeats inside it
+        std::cerr << "kpu-run: --aflow is given twice; name every node in one spec (--aflow node=0,node=1)\n";
+        return 2;
+    }
     if (sw::kpu::program::driver::arg_present(a, "--aflow")) {
         if (run_dir.empty()) {
             std::cerr << "kpu-run: --aflow writes into the run directory: it needs --run-dir\n";

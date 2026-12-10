@@ -69,7 +69,8 @@ def check_aflow(a):
         man = json.loads((a / "manifest.json").read_text())
     except (OSError, ValueError) as e:
         return [f"aflow/manifest.json does not read: {e}"]
-    if not isinstance(man, dict) or man.get("format") != "kpu-aflow" or man.get("version") != 1:
+    if not isinstance(man, dict) or man.get("format") != "kpu-aflow" or type(man.get("version")) is not int \
+            or man["version"] != 1:
         return ["aflow/manifest.json is not a version-1 kpu-aflow manifest"]
     nodes = man.get("nodes")
     if not isinstance(nodes, list):
@@ -79,9 +80,16 @@ def check_aflow(a):
         if not isinstance(streams, dict) or set(streams) != {"rows", "lanes", "pes", "edges"}:
             bad.append(f"aflow node {n.get('node') if isinstance(n, dict) else n!r} does not name its four streams")
             continue
+        if len({str(v) for v in streams.values()}) != 4:
+            bad.append(f"aflow node {n.get('node')} names one file for two of its streams: {streams}")
+            continue
         for key, name in streams.items():
-            f = a / str(name)
-            if not isinstance(name, str) or "/" in name or not f.is_file():
+            # A stream is a file of the bundle: a bare name, on every platform (no separator, drive, root or ..).
+            if not isinstance(name, str) or not name or any(c in name for c in "/\\:") or name in (".", ".."):
+                bad.append(f"aflow's {key} stream {name!r} is not a file name of the bundle")
+                continue
+            f = a / name
+            if not f.is_file():
                 bad.append(f"aflow's {key} stream {name!r} is not there")
                 continue
             width = {"rows": AFLOW_ROW_BYTES, "edges": AFLOW_EDGE_BYTES}.get(key)
@@ -165,6 +173,8 @@ def check(d, want_status):
                 bad.append(f"{name} has no manifest.json")
             elif key == "aflow":
                 bad += check_aflow(d / name)
+        if not_run and "aflow" in named:   # a run whose L-CA did not run recorded no PE array
+            bad.append("artifacts name aflow, but L-CA did not run")
         if kind == "dmm" and not not_run:
             bad += check_xue_bin(d, m)
         res = m.get("result")

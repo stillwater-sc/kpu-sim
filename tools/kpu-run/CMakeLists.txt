@@ -243,6 +243,7 @@ if(KPU_BUILD_TESTS)
                       "empty_window|from=10,to=10|from=10.is.not.before.to=10|1"
                       "cap_zero|cap=0|cap=0..a.record.of.no.bytes|1"
                       "node_twice|node=0,node=0|node=0.is.given.twice|1"
+                      "aflow_twice|node=0$<SEMICOLON>--aflow$<SEMICOLON>node=0|--aflow.is.given.twice|1"
                       "not_a_number|to=12ns|to=.12ns..is.not.a.non-negative.integer|1")
             string(REPLACE "|" ";" _f "${_case}")
             list(GET _f 0 _name)
@@ -1032,12 +1033,11 @@ if(KPU_BUILD_TESTS)
         add_test(NAME kpu_run_csp_foreign_${_bn}_kept
             COMMAND ${CMAKE_COMMAND} -DFILE=${_fa}/${_b}/notes.txt -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_file.cmake)
         add_test(NAME kpu_run_csp_foreign_${_bn}_wrote_nothing   # no run.json: refused before anything is written
-            COMMAND ${CMAKE_COMMAND} -E cat ${_fa}/run.json)
+            COMMAND ${CMAKE_COMMAND} -DFILE=${_fa}/run.json -DABSENT=1 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_file.cmake)
         set_tests_properties(kpu_run_csp_refuses_a_foreign_${_bn} PROPERTIES FIXTURES_REQUIRED csp_foreign_${_bn}
                              FIXTURES_SETUP csp_foreign_${_bn}_run)
         set_tests_properties(kpu_run_csp_foreign_${_bn}_kept kpu_run_csp_foreign_${_bn}_wrote_nothing PROPERTIES
                              FIXTURES_REQUIRED csp_foreign_${_bn}_run)
-        set_tests_properties(kpu_run_csp_foreign_${_bn}_wrote_nothing PROPERTIES WILL_FAIL TRUE)
         set_tests_properties(kpu_run_csp_foreign_${_bn}_setup kpu_run_csp_refuses_a_foreign_${_bn}
                              kpu_run_csp_foreign_${_bn}_kept kpu_run_csp_foreign_${_bn}_wrote_nothing
                              PROPERTIES LABELS "program;driver;dmm;aflow")
@@ -1054,8 +1054,8 @@ if(KPU_BUILD_TESTS)
             -DEXPECT_CODE=0
             -DMUST_MATCH=L-CA..not.run.*aflow:.not.recorded:.L-CA.did.not.run
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
-    add_test(NAME kpu_run_csp_stale_aflow_gone COMMAND ${CMAKE_COMMAND} -E cat ${_stale}/aflow/manifest.json)
-    set_tests_properties(kpu_run_csp_stale_aflow_gone PROPERTIES WILL_FAIL TRUE)
+    add_test(NAME kpu_run_csp_stale_aflow_gone
+        COMMAND ${CMAKE_COMMAND} -DFILE=${_stale}/aflow -DABSENT=1 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_file.cmake)
     set_tests_properties(kpu_run_csp_stale_aflow_setup PROPERTIES FIXTURES_SETUP csp_stale_aflow)
     set_tests_properties(kpu_run_csp_lca_not_run_removes_aflow PROPERTIES FIXTURES_REQUIRED csp_stale_aflow
                          FIXTURES_SETUP csp_stale_aflow_run)

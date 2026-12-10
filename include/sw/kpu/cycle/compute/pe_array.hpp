@@ -176,8 +176,8 @@ public:
 
     // The observer of the array's registers and edges (null: none). It must outlive the run, or be detached first.
     void observe(ArrayObserver* o) {
+        acc_.assign(o ? pes_.size() : 0, Acc{});   // first: an observer is never published without its state
         observer_ = o;
-        acc_.assign(o ? pes_.size() : 0, Acc{});
     }
 
     void evaluate(Cycle now) override {

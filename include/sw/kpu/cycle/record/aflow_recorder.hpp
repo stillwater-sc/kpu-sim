@@ -149,8 +149,15 @@ public:
         if (st.config().a_lanes != array.config().rows || st.config().b_lanes != array.config().cols)
             throw std::invalid_argument("cycle::AflowRecorder: node " + std::to_string(node) + "'s Streamer and array disagree on the lanes");
         nodes_.push_back(std::make_unique<Node>(*this, node, block, array, st));
-        array.observe(&nodes_.back()->array_tap);
-        st.observe(&nodes_.back()->stream_tap);
+        try {
+            array.observe(&nodes_.back()->array_tap);
+            st.observe(&nodes_.back()->stream_tap);
+        } catch (...) {   // a node is attached whole or not at all: nothing observes a node the record drops
+            array.observe(nullptr);
+            st.observe(nullptr);
+            nodes_.pop_back();
+            throw;
+        }
     }
     // Stop observing: every component's observer back to null. Idempotent.
     void detach() {
@@ -169,6 +176,7 @@ public:
         switch (stop_why_) {
             case StopWhy::out_of_memory: return detail::out_of_memory(stopped_at_);
             case StopWhy::past_u32: return detail::past_u32(stopped_at_);
+            case StopWhy::cap:
             case StopWhy::none: break;
         }
         return {};
@@ -236,7 +244,7 @@ public:
                       {"nodes", nodes}};
         r.manifest["truncated_at"] = truncated_at_ ? nlohmann::json(*truncated_at_) : nlohmann::json(nullptr);
         if (!failure.empty()) r.manifest["failure"] = failure;
-        if (stop_why_ != StopWhy::none) r.manifest["incomplete"] = incomplete();
+        if (const std::string why = incomplete(); !why.empty()) r.manifest["incomplete"] = why;
         return r;
     }
 
@@ -323,7 +331,7 @@ private:
                 return false;
             }
             if (rec.bytes_ + n > rec.window_.cap_bytes) {
-                rec.truncated_at_ = now;
+                rec.stop(now, StopWhy::cap);
                 return false;
             }
             rec.bytes_ += n;
@@ -478,17 +486,17 @@ private:
     std::vector<std::unique_ptr<Node>> nodes_;
     std::uint64_t bytes_ = 0;
     std::optional<Cycle> truncated_at_;
-    enum class StopWhy : std::uint8_t { none, out_of_memory, past_u32 };
+    enum class StopWhy : std::uint8_t { none, cap, out_of_memory, past_u32 };
     StopWhy stop_why_ = StopWhy::none;
     Cycle stopped_at_ = 0;
-    // Stop the recording at `now`, for `why` (not the cap): truncated_at, and the manifest says why. It allocates
-    // nothing, so an out-of-memory handler can call it (CodeRabbit on #842).
+    // Stop the recording at `now`, for `why`: truncated_at, and (but for the cap) the manifest's "incomplete". The
+    // first stop is the record's, clock and cause together; a later one changes nothing. It allocates nothing, so an
+    // out-of-memory handler can call it (CodeRabbit on #842).
     void stop(Cycle now, StopWhy why) noexcept {
-        if (!truncated_at_) truncated_at_ = now;
-        if (stop_why_ == StopWhy::none) {
-            stop_why_ = why;
-            stopped_at_ = now;
-        }
+        if (truncated_at_) return;
+        truncated_at_ = now;
+        stop_why_ = why;
+        stopped_at_ = now;
     }
 };
 
@@ -504,6 +512,7 @@ inline void write_aflow(const AflowRecord& r, const std::string& dir) {
     if (k != "absent" && k != "empty" && k != "kpu-aflow")
         throw std::runtime_error("write_aflow: " + tmp + " is not a kpu-aflow bundle; it is not removed");
     fs::remove_all(tmp, ec);
+    if (ec) throw std::runtime_error("write_aflow: cannot remove the earlier " + tmp + ": " + ec.message());
     fs::create_directories(tmp);
     {
         std::ofstream out(tmp + "/manifest.json");
