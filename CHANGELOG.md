@@ -80,6 +80,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `check_run_dir.py` holds a named trace to a whole L0 file, whatever the run's status. Each guide run now
   starts from an empty directory and replays its trace (`kpu_run_matmul_guide_*_l0`).
 
+### Fixed
+
+- **The PE-array view's loose ends** (#846, from #845's review):
+  - **Hover:** an unfinished stream's hover now runs to the record's end, as it is drawn (`extent()` in
+    `array_data.js`).
+  - **"Not recorded":** the node select is left empty, so choosing node 0 there loads it.
+  - **`aflow-format.md`:** a recording bounded before its fault opens at its last recorded clock, with no PE outlined;
+    a record made before the manifest's `array` outlines the fault's PE on every node.
+
 ### Documentation
 
 - **The tile-op trace in the docs; the program model's tile-op and stream-signature layers** (#837, the last of
