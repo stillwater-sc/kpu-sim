@@ -173,6 +173,17 @@ python3 tools/trace/aflow_check.py runs/matmul/one_tile/aflow --summary
 path, operands that meet, the stream buffers' credit, every row's schedule), exiting 0, 1 (violations) or 2 (the
 record cannot be read). `--summary` gives each node's narrowest slack, seamless writes and bubbles.
 
+## Viewing it
+
+On the debug server, a run's `aflow` artifact links to the PE-array view (`tools/visualization/array/`), and so
+does the Machine view's card for a `pe_array` block. The view has two panels on one clock:
+- **The L1 stream-buffer schedule:** each L2 row's read, wait (its slack), parallel write and element stream, a
+  row per lane. It shows the writes' staircase, the narrowest slack and the bubbles.
+- **The array:** each PE's six locations, with the stream buffers filling and emptying at the west and north
+  edges, the init words entering south and the results leaving north.
+
+A run that stopped on a fault opens at its clock, the PE it names outlined.
+
 ## The orientation it records
 
 A enters at the **west** edge and moves east; B enters at the **north** edge and moves south; inits enter at the

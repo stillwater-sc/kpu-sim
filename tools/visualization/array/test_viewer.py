@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""
+Tests for the PE-array view (#836 step 3; docs/plans/pe-array-dataflow-view.md §3.5): its data layer, array_data.js,
+run under Node against a real aflow record, and the page's script syntax-checked.
+
+Usage: python3 test_viewer.py <aflow bundle>   (kpu_run_aflow_run_dir's: a bias-row matmul, with init rows)
+
+Every answer the view draws from is held to the record as tools/trace/aflow_check.py decodes it, independently:
+  - the node's rows, PE frames, lane frames and edges, as many as the manifest counts;
+  - each clock's PE registers and stream buffers, entry for entry (a clock with no frame: empty, with credit);
+  - the schedule's phases, each the row's own clocks, and its narrowest slack, seamless writes and bubbles, the
+    checker's --summary numbers;
+  - each command's first and last product and first result, found here from the decoded frames and edges;
+  - a node picked by block, a clock from picoseconds, stepping to the next clock with activity, a fault's clock and PE.
+
+Node.js is needed (put it on PATH); without it the tests skip.
+
+SPDX-License-Identifier: MIT
+Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
+"""
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+MODULE = HERE / "array_data.js"
+PAGE = HERE / "index.html"
+sys.path.insert(0, str(HERE.parents[1] / "trace"))
+import aflow_check as ac  # noqa: E402
+
+BUNDLE = None
+
+
+def node(source):
+    """Run `source` under Node with `A` the module and `N` node 0 of BUNDLE read through it; its stdout as JSON."""
+    exe = shutil.which("node")
+    if not exe:
+        raise unittest.SkipTest("Node.js not on PATH")
+    prelude = """
+const A = require(%s), fs = require('fs'), path = require('path');
+const B = %s, m = A.manifest(JSON.parse(fs.readFileSync(path.join(B, 'manifest.json'), 'utf8')));
+const e0 = m.nodes[0], rd = k => fs.readFileSync(path.join(B, e0.streams[k]));
+const N = A.node(m, e0, { rows: rd('rows'), lanes: rd('lanes'), pes: rd('pes'), edges: rd('edges') });
+const out = x => process.stdout.write(JSON.stringify(x));
+""" % (json.dumps(str(MODULE)), json.dumps(str(BUNDLE)))
+    with tempfile.TemporaryDirectory(prefix="array-view-") as tmp:
+        js = Path(tmp) / "t.js"
+        js.write_text(prelude + source, encoding="utf-8")
+        p = subprocess.run([exe, str(js)], capture_output=True, text=True)
+    if p.returncode != 0:
+        raise AssertionError(p.stderr)
+    return json.loads(p.stdout)
+
+
+class Record:
+    """Node 0 of BUNDLE, as the checker decodes it."""
+    loaded = None
+
+    @classmethod
+    def get(cls):
+        if cls.loaded is None:
+            rec = ac.load(BUNDLE)
+            n = rec["nodes"][0]
+            rows, pes, lanes, edges, bad = ac.decode(n)
+            assert not bad, bad
+            cls.loaded = {"manifest": rec["manifest"], "meta": n["meta"], "R": n["R"], "C": n["C"], "rows": rows,
+                          "pes": pes, "lanes": lanes, "edges": edges}
+        return cls.loaded
+
+
+class ArrayDataTest(unittest.TestCase):
+    def setUp(self):
+        self.r = Record.get()
+
+    def test_the_node_reads_every_record_the_manifest_counts(self):
+        got = node("out({rows: N.rows.length, pes: N.pesClocks.length, lanes: N.laneClocks.length, edges: N.edges.length,"
+                   " R: N.R, C: N.C, D: N.D, block: N.block});")
+        counts = self.r["meta"]["counts"]
+        self.assertEqual((got["rows"], got["pes"], got["lanes"], got["edges"]),
+                         (counts["rows"], counts["pes_frames"], counts["lanes_frames"], counts["edges"]))
+        self.assertEqual((got["R"], got["C"], got["D"], got["block"]),
+                         (self.r["R"], self.r["C"], self.r["meta"]["read_delay"], self.r["meta"]["block"]))
+
+    def test_each_clocks_registers_are_the_records(self):
+        clocks = sorted(self.r["pes"])
+        sample = clocks[:: max(1, len(clocks) // 40)] + [clocks[-1], clocks[0] - 1]
+        got = node("out(%s.map(t => A.pes(N, t)));" % json.dumps(sample))
+        for t, entries in zip(sample, got):
+            self.assertEqual(entries, self.r["pes"].get(t, []), t)
+
+    def test_the_grid_puts_each_entry_in_its_pe_and_slot(self):
+        t = max(self.r["pes"], key=lambda t: len(self.r["pes"][t]))
+        got = node("const g = A.grid(N, %d); out(g.map((c, i) => c ? [i, Object.keys(c).sort()] : null).filter(Boolean));" % t)
+        want = {}
+        for e in self.r["pes"][t]:
+            want.setdefault(e["row"] * self.r["C"] + e["col"], []).append(ac_loc_name(e["loc"]))
+        self.assertEqual({i: names for i, names in got}, {i: sorted(v) for i, v in want.items()})
+
+    def test_each_clocks_stream_buffers_are_the_records(self):
+        clocks = sorted(self.r["lanes"])
+        absent = next(t for t in range(clocks[0], clocks[-1]) if t not in self.r["lanes"])
+        sample = clocks[:: max(1, len(clocks) // 30)] + [absent]
+        got = node("out(%s.map(t => A.lanes(N, t)));" % json.dumps(sample))
+        for t, frame in zip(sample, got):
+            if t == absent:
+                self.assertTrue(all(l == {"left": 0, "command": 0, "credit": 1, "loaded": 0, "streamed_k": None}
+                                    for l in frame), t)
+                continue
+            want = [dict(l, streamed_k=None if l["streamed_k"] == 0xFFFF else l["streamed_k"]) for l in self.r["lanes"][t]]
+            self.assertEqual(frame, want, t)
+
+    def test_each_rows_phases_are_its_own_clocks(self):
+        got = node("out(N.rows.map(r => A.phases(r)));")
+        N = ac.NEVER
+        for w, ph in zip(self.r["rows"], got):
+            p = {name: (t0, t1) for name, t0, t1 in ph}
+            if w["returned"] != N and w["returned"] > w["issued"]:
+                self.assertEqual(p["read"], (w["issued"], w["returned"]), w["index"])
+            if w["written"] != N:
+                self.assertEqual(p["write"], (w["written"], w["written"] + 1), w["index"])
+                if w["written"] > w["returned"] != N:
+                    self.assertEqual(p["wait"], (w["returned"], w["written"]), w["index"])
+            if w["side"] in "AB" and w["first_out"] != N:
+                self.assertEqual(p["stream"], (w["first_out"], w["last_out"] + 1), w["index"])
+            if w["side"] == "I":
+                self.assertNotIn("stream", p, w["index"])   # an init row leaves at its write
+
+    def test_the_schedule_says_what_the_checker_says(self):
+        got = node("const s = A.schedule(N); out({narrowest: s.narrowest, keys: s.lanes.map(l => l.key),"
+                   " seamless: s.lanes.reduce((x, l) => x + l.seamless, 0), bubbles: s.lanes.reduce((x, l) => x + l.bubbles, 0),"
+                   " clocks: s.lanes.reduce((x, l) => x + l.bubbleClocks, 0)});")
+        rep = ac.check(ac.load(BUNDLE))
+        self.assertEqual(rep.violations, [])
+        summary = rep.summary[0]
+        self.assertEqual(got["narrowest"]["slack"], summary["narrowest_slack"])
+        self.assertEqual((got["seamless"], got["bubbles"], got["clocks"]),
+                         (summary["seamless"], summary["bubbles"], summary["bubble_clocks"]))
+        R, C = self.r["R"], self.r["C"]
+        self.assertEqual(got["keys"][: R + C], [f"A{i}" for i in range(R)] + [f"B{j}" for j in range(C)])
+        self.assertEqual("init" in got["keys"], any(w["side"] == "I" for w in self.r["rows"]))
+
+    def test_the_jumps_are_each_commands_first_and_last(self):
+        got = {j["command"]: j for j in node("out(A.jumps(N));")}
+        want = {}
+        for t, entries in self.r["pes"].items():
+            at = {}
+            for e in entries:
+                at.setdefault((e["row"], e["col"]), {})[e["loc"]] = e
+            for c in at.values():
+                a, b = c.get(ac.LOC_A), c.get(ac.LOC_B)
+                if a and b and a["command"] == b["command"]:
+                    w = want.setdefault(a["command"], {"fp": t, "lp": t, "fr": None})
+                    w["fp"], w["lp"] = min(w["fp"], t), max(w["lp"], t)
+        for e in self.r["edges"]:
+            if e["edge"] == ac.NORTH_OUT:
+                w = want.setdefault(e["command"], {"fp": None, "lp": None, "fr": e["clock"]})
+                w["fr"] = e["clock"] if w["fr"] is None else min(w["fr"], e["clock"])
+        self.assertEqual(set(got), set(want))
+        for c, w in want.items():
+            self.assertEqual((got[c]["firstProduct"], got[c]["lastProduct"], got[c]["firstResult"]),
+                             (w["fp"], w["lp"], w["fr"]), c)
+
+    def test_a_node_by_block_and_a_clock_from_picoseconds(self):
+        block = self.r["meta"]["block"]
+        period = self.r["manifest"]["clock"]["period_ps"]
+        got = node("out({byBlock: A.nodeFor(m, %s, null).node, byId: A.nodeFor(m, null, '0').node,"
+                   " none: A.nodeFor(m, 'no/such/block', null).node, t: A.clockOf(N, %d), lo: A.clockOf(N, -5),"
+                   " hi: A.clockOf(N, 1e18), from: N.from, to: N.to});" % (json.dumps(block), int(period * 100 + period / 2)))
+        self.assertEqual((got["byBlock"], got["byId"], got["none"]), (0, 0, 0))
+        self.assertEqual(got["t"], 100)
+        self.assertEqual((got["lo"], got["hi"]), (got["from"], got["to"]))
+        self.assertEqual(got["to"], self.r["manifest"]["end"])
+
+    def test_stepping_goes_to_the_next_clock_with_activity(self):
+        active = sorted(set(self.r["pes"]) | set(self.r["lanes"]) | {e["clock"] for e in self.r["edges"]})
+        # The record's own activity clocks, and stepping over a list with idle stretches (this record has none: its
+        # accumulators hold from the first product on).
+        got = node("const c = A.activity(N), s = [3, 4, 9, 20];"
+                   " out({n: c.length, first: c[0], last: c[c.length - 1],"
+                   " steps: [A.nextActive(s, 5, 1), A.nextActive(s, 5, -1), A.nextActive(s, 9, -1), A.nextActive(s, 9, 1),"
+                   " A.nextActive(s, 20, 1), A.nextActive(s, 3, -1), A.nextActive(s, 0, 1)]});")
+        self.assertEqual((got["n"], got["first"], got["last"]), (len(active), active[0], active[-1]))
+        self.assertEqual(got["steps"], [9, 4, 4, 20, None, None, 3])
+
+    def test_a_fault_names_its_clock_and_pe(self):
+        got = node("N.failure = 'cycle::PEArray dmm/cf[0]/array at cycle 1234: a north collision at PE(3,7): ...';"
+                   " const f = A.fault(N); N.failure = null; out({f, none: A.fault(N)});")
+        self.assertEqual((got["f"]["clock"], got["f"]["pe"]), (1234, [3, 7]))
+        self.assertIsNone(got["none"])
+
+    def test_a_manifest_it_cannot_read_is_refused(self):
+        got = node("const r = []; for (const bad of [{format: 'kpu-mflow'}, {format: 'kpu-aflow', version: 2, nodes: [{}]},"
+                   " {format: 'kpu-aflow', version: 1, nodes: []}, {format: 'kpu-aflow', version: 1, nodes: [{rows: 'x'}]}])"
+                   " { try { A.manifest(bad); r.push('read'); } catch (e) { r.push('refused'); } } out(r);")
+        self.assertEqual(got, ["refused"] * 4)
+
+
+def ac_loc_name(loc):
+    return ["A", "B", "C-in", "init", "acc", "north"][loc]
+
+
+class PageTest(unittest.TestCase):
+    def test_the_pages_script_parses(self):
+        exe = shutil.which("node")
+        if not exe:
+            raise unittest.SkipTest("Node.js not on PATH")
+        page = PAGE.read_text(encoding="utf-8")
+        scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
+        self.assertEqual(len(scripts), 1)
+        with tempfile.TemporaryDirectory(prefix="array-page-") as tmp:
+            js = Path(tmp) / "page.js"
+            js.write_text(scripts[0], encoding="utf-8")
+            p = subprocess.run([exe, "--check", str(js)], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('<script src="array_data.js"></script>', page)
+
+    def test_record_text_reaches_the_page_escaped(self):
+        # The record's strings (a block id, a failure) reach innerHTML only through esc(); everything else set as
+        # HTML is the page's own markup or numbers.
+        page = PAGE.read_text(encoding="utf-8")
+        for m in re.finditer(r"innerHTML = (.*?);\n", page, re.S):
+            expr = m.group(1)
+            for raw in re.findall(r"\+ ([A-Za-z_][\w.]*(?:\([^)]*\))?) \+", expr):
+                self.assertTrue(raw.startswith("esc(") or raw in {"t"}, (raw, expr[:120]))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        print(__doc__)
+        sys.exit(2)
+    BUNDLE = Path(sys.argv.pop(1)).resolve()
+    unittest.main()

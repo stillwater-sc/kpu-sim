@@ -42,7 +42,7 @@ To keep a tunnel open in the background without a shell, use `ssh -N -L 8080:loc
 
 **What counts as a run:**
 - **A run directory:** a directory holding a `run.json` written by `kpu-run --run-dir`. Its artifacts are the files the manifest names.
-- **A bare artifact:** any `.mflow`, `.tflow` or `.dflow` bundle, or Chrome/Perfetto trace `.json`, found elsewhere under the root. Each is listed as a run of its own.
+- **A bare artifact:** any `.mflow`, `.tflow`, `.dflow` or aflow bundle, or Chrome/Perfetto trace `.json`, found elsewhere under the root. Each is listed as a run of its own.
 - **Not followed:** symlinks.
 
 **Which viewers open what:**
@@ -52,6 +52,7 @@ To keep a tunnel open in the background without a shell, use `ssh -N -L 8080:loc
 - **A machine run** (below) opens as a whole in the Machine view (`/view/machine/index.html?run=<run>`), linked from its row as `[machine view]`. The Machine view links the run's other views (its floorplan) under its title.
 - **A `.dflow` bundle** (a run's `dflow` and `lb.dflow` artifacts, or a bundle listed on its own: the RTL's, or the checked-in version-6 records in `tests/fixtures/v6`) opens in the domain-flow debugger (`/view/domainflow/index.html?bundle=...`), for the versions it reads (1 to 7). A mesh program's record (version 7, a machine run's) shows its dcsp program, the die with each step's transactions lit, the L3 and L2 residency after each step, and links each transaction to the Machine view (`?run=<run>&event=<id>`, which opens the flow lens on it).
 - **A `.tflow` bundle** (a run's `tflow` artifact) opens in the tile-flow viewer, and a timed `.dflow` (a run's `dflow`) in the occupancy viewer too.
+- **An aflow bundle** (a run's `aflow` artifact, `kpu-run --aflow`) opens in the PE-array view (`/view/array/index.html?bundle=...`, plus `node=`, `block=`, `t=` or `ps=`): an L-CA node's L1 stream-buffer schedule and its PE registers, clock by clock. Its binary streams are served as `application/octet-stream`. The Machine view's card for a `pe_array` block links to it, on that node, from the window's start.
 
 ## Machine runs: the windowed API
 
