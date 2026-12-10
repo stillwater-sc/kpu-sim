@@ -104,7 +104,10 @@ class ArrayDataTest(unittest.TestCase):
 
     def test_each_clocks_stream_buffers_are_the_records(self):
         clocks = sorted(self.r["lanes"])
-        absent = next(t for t in range(clocks[0], clocks[-1]) if t not in self.r["lanes"])
+        # A clock with no frame: a gap between frames, or else the clock before the first (a record whose lanes are
+        # busy on every clock from their first to their last, as the guide's one-tile run's are, has no gap).
+        absent = next((t for t in range(clocks[0], clocks[-1]) if t not in self.r["lanes"]),
+                      clocks[0] - 1 if clocks[0] > 0 else clocks[-1] + 1)
         sample = clocks[:: max(1, len(clocks) // 30)] + [absent]
         got = node("out(%s.map(t => A.lanes(N, t)));" % json.dumps(sample))
         for t, frame in zip(sample, got):

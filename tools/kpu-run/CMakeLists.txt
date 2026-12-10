@@ -309,8 +309,8 @@ if(KPU_BUILD_TESTS)
     # breaks the 2x2 run one way at a time and expects the check that names the fault to fail.
     set(_mm ${CMAKE_SOURCE_DIR}/docs/getting-started/matmul)
     file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/runs/matmul_guide)   # where the generated programs go
-    set(_mm_runs                             # name|deck|kpu-csp-gen's arguments, comma-separated
-        "one_tile|kpu_dmm_1x1|--size,16,--tile,16"
+    set(_mm_runs                             # name|deck|kpu-csp-gen's arguments[|kpu-run's extra arguments], comma-separated
+        "one_tile|kpu_dmm_1x1|--size,16,--tile,16|--aflow,on"
         "edge_tiles|kpu_dmm_1x1_s1|--m,7,--n,9,--k,6,--tile,4"
         "mesh2x2|kpu_dmm_2x2|--m,32,--n,64,--k,48,--tile,16"
         "mesh2x2_bias|kpu_dmm_2x2|--m,32,--n,64,--k,48,--tile,16,--init,bias"
@@ -322,6 +322,12 @@ if(KPU_BUILD_TESTS)
         list(GET _f 1 _deck)
         list(GET _f 2 _gen)
         string(REPLACE "," ";" _gen "${_gen}")
+        set(_run_extra "")
+        list(LENGTH _f _nf)
+        if(_nf GREATER 3)
+            list(GET _f 3 _run_extra)
+            string(REPLACE "," "$<SEMICOLON>" _run_extra "$<SEMICOLON>${_run_extra}")
+        endif()
         set(_dir ${CMAKE_CURRENT_BINARY_DIR}/runs/matmul_guide/${_n})
         add_test(NAME kpu_run_matmul_guide_${_n}_gen
             COMMAND $<TARGET_FILE:csp-gen> --algo matmul ${_gen}
@@ -336,7 +342,7 @@ if(KPU_BUILD_TESTS)
         add_test(NAME kpu_run_matmul_guide_${_n}
             COMMAND ${CMAKE_COMMAND}
                 -DCMD=$<TARGET_FILE:run>
-                -DARGS=--program$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/matmul_guide/${_n}.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/${_deck}.json$<SEMICOLON>--run-dir$<SEMICOLON>${_dir}
+                -DARGS=--program$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/matmul_guide/${_n}.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/${_deck}.json$<SEMICOLON>--run-dir$<SEMICOLON>${_dir}${_run_extra}
                 -DEXPECT_CODE=0
                 -DMUST_MATCH=every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B.s.*replays.to.L-B.s.values.*operational.laws.hold.*L-T1.+makespan
                 -DMUST_NOT_MATCH=FAILED|not.run
@@ -361,6 +367,20 @@ if(KPU_BUILD_TESTS)
                                  LABELS "program;driver;cycle;dmm" FIXTURES_REQUIRED matmul_guide_${_n})
         endif()
     endforeach()
+    # The guide's PE-array record (section 5, "The PE-array view"): the one-tile run's aflow/ checked, with the
+    # narrowest slack the guide quotes, and the view's data layer held to it (node on PATH, else it skips).
+    if(KPU_RUN_PYTHON3)
+        set(_one_aflow ${CMAKE_CURRENT_BINARY_DIR}/runs/matmul_guide/one_tile/aflow)
+        add_test(NAME kpu_run_matmul_guide_one_tile_aflow
+            COMMAND ${CMAKE_COMMAND} -DCMD=${KPU_RUN_PYTHON3}
+                -DARGS=${CMAKE_SOURCE_DIR}/tools/trace/aflow_check.py$<SEMICOLON>${_one_aflow}$<SEMICOLON>--summary
+                -DEXPECT_CODE=0 -DMUST_MATCH=node.0:.32.rows,.narrowest.slack.6,.0.seamless.writes,.0.bubbles
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        add_test(NAME kpu_run_matmul_guide_one_tile_array_view
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/array/test_viewer.py ${_one_aflow})
+        set_tests_properties(kpu_run_matmul_guide_one_tile_aflow kpu_run_matmul_guide_one_tile_array_view PROPERTIES
+                             LABELS "program;driver;cycle;dmm;aflow" FIXTURES_REQUIRED matmul_guide_one_tile)
+    endif()
     # The run directory's trace.tileops is the run's own: one that is not a tile-op trace, or a FIFO, is refused before the run; a
     # write that fails leaves the earlier one whole (run_dir_trace_not_ours.cmake).
     add_test(NAME kpu_run_run_dir_trace_not_ours

@@ -33,6 +33,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The matmul guide reads the PE array on its one-tile run** (#836, step 4 of
+  `docs/plans/pe-array-dataflow-view.md`). The run records `--aflow on`, section 4 checks it with
+  `aflow_check.py`, and section 5's "The PE-array view" shows a screenshot and the three clocks to look at:
+  command 0's first product in PE(0, 0) at 114, its first result leaving the north edge at 129, and its last
+  product in PE(15, 15) at 159, each the RTL's formula from the gemm's start; and the L1 stream-buffer
+  staircase and its narrowest slack, 6 clocks. The guide's CTests check the record, with that slack, and hold
+  the view's data layer to it.
 - **The PE-array view, `tools/visualization/array/`** (#836, step 3 of `docs/plans/pe-array-dataflow-view.md`). The
   debug server opens a run's aflow record in it. It has two panels on one clock:
   - the L1 stream-buffer schedule, each L2 row's read, wait (its slack), parallel write and element stream, a row per
