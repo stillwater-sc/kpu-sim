@@ -26,8 +26,10 @@ windowed record is checked for what it holds.
 python3 tools/trace/aflow_check.py <dir>/aflow [--summary] [--json] [--verbose]
 ```
 
-`--summary` reports each node's narrowest slack (the clocks a row waited in the read pipeline: `read_delay` less the
-slowest round trip), its seamless writes, and its bubbles (clocks a lane sat empty between two of its rows).
+`--summary` reports each node's narrowest slack, over every row that read L2: the recorded write clock less the
+return clock (`written - returned`, the clocks a row waited once back). While the write schedule holds (A7) that is
+`read_delay` less the row's round trip; a late write shows as more slack, and as an A7 violation. It also reports the
+seamless writes and the bubbles (clocks a lane sat empty between two of its rows).
 
 ## mflow_check.py
 

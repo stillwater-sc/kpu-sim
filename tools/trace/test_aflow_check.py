@@ -39,13 +39,17 @@ class Bundle:
 
     def __init__(self, src):
         self.tmp = Path(tempfile.mkdtemp(prefix="aflow-selftest-"))
-        self.dir = self.tmp / "aflow"
-        shutil.copytree(src, self.dir)
-        self.manifest = json.loads((self.dir / "manifest.json").read_text())
-        rec = ac.load(self.dir)
-        self.node = rec["nodes"][0]
-        self.rows, self.pes, self.lanes, self.edges, bad = ac.decode(self.node)
-        assert not bad, bad
+        try:   # a fixture that does not read leaves no copy behind
+            self.dir = self.tmp / "aflow"
+            shutil.copytree(src, self.dir)
+            self.manifest = json.loads((self.dir / "manifest.json").read_text())
+            rec = ac.load(self.dir)
+            self.node = rec["nodes"][0]
+            self.rows, self.pes, self.lanes, self.edges, bad = ac.decode(self.node)
+            assert not bad, bad
+        except BaseException:
+            shutil.rmtree(self.tmp, ignore_errors=True)
+            raise
 
     def path(self, key):
         return self.dir / self.node["names"][key]
@@ -285,6 +289,131 @@ class AflowCheckSelfTest(unittest.TestCase):
                 code, _, err = run(self.b.dir)
                 self.assertEqual(code, 2, err)
                 self.assertIn("not a clock", err)
+
+    # CodeRabbit on #843: each check below fails on the checker before it.
+    def test_an_A_lost_before_its_first_PE_fails_A1(self):
+        e = next(e for e in self.b.edges if e["edge"] == ac.WEST)
+        for t in self.b.pes:   # every register of that element, along its row
+            self.b.pes[t] = [x for x in self.b.pes[t] if not (x["loc"] == ac.LOC_A and x["row"] == e["index"]
+                                                            and (x["command"], x["k"]) == (e["command"], e["k_or_row"]))]
+        self.fails("A1")
+
+    def test_an_init_that_never_entered_a_PE_fails_A3(self):
+        e = next(e for e in self.b.edges if e["edge"] == ac.SOUTH_IN)
+        for t in self.b.pes:
+            self.b.pes[t] = [x for x in self.b.pes[t] if not (x["loc"] == ac.LOC_INIT and x["col"] == e["index"]
+                                                            and (x["command"], x["origin"]) == (e["command"], e["k_or_row"]))]
+        self.fails("A3")
+
+    def test_a_result_that_never_left_fails_A3(self):
+        e = next(e for e in self.b.edges if e["edge"] == ac.NORTH_OUT)
+        self.b.edges.remove(e)
+        self.fails("A3")
+
+    def test_a_result_dropped_on_its_way_north_fails_A3(self):
+        t, e = self.b.entries(ac.LOC_NORTH, lambda t, e: e["row"] > 0 and e["origin"] > e["row"] + 1)[0]
+        self.b.pes[t].remove(e)
+        self.fails("A3")
+
+    def test_an_empty_lanes_stream_fails_A6(self):
+        self.b.lanes = {}
+        self.fails("A6")
+
+    def test_a_seamless_write_that_streams_nothing_fails_A6(self):
+        # Lane 0's write at t made seamless: one element was still to stream the clock before, so the write clock
+        # streams the old row's last element; this one names none.
+        # The second write of lane 0 (the first's row length is known); the clock before it has no frame (every
+        # buffer empty), so make one, as the writer would have, holding that one element.
+        t = [t for t in sorted(self.b.lanes) if self.b.lanes[t][0]["loaded"]][1]
+        if t - 1 not in self.b.lanes:
+            self.b.lanes[t - 1] = [{"left": 0, "command": 0, "credit": 1, "loaded": 0, "streamed_k": 0xFFFF}
+                                   for _ in self.b.lanes[t]]
+        self.b.lanes[t - 1][0].update(left=1, credit=1)
+        self.b.lanes[t][0]["streamed_k"] = 0xFFFF
+        self.fails("A6")
+
+    def test_a_write_past_the_window_still_meets_its_deadline_or_fails_A7(self):
+        self.b.manifest["window"]["to"] = max(self.b.pes) + 1
+        w = next(w for w in self.b.rows if w["side"] == "A")
+        w["written"] = self.b.manifest["end"] + 10
+        self.fails("A7", also=("A6", "A8"))
+
+    def test_a_first_element_reported_past_the_record_fails_A8(self):
+        w = next(w for w in self.b.rows if w["side"] == "B")
+        w["first_out"] = self.b.manifest["end"] + 5
+        self.fails("A8")
+
+    def test_a_record_cut_at_the_first_unexecuted_clock_passes(self):
+        # A run stopped by its limit: `end` is the first clock it did not execute, so an element streamed in the
+        # last executed clock enters its edge at no clock the record must hold.
+        w = next(w for w in self.b.rows if w["side"] == "A" and w["elements"] > 2 and w["written"] > min(self.b.pes) + 40)
+        end = w["written"] + 2   # its element 0 would enter the west edge in this clock
+        self.b.pes = {t: es for t, es in self.b.pes.items() if t <= end}
+        self.b.lanes = {t: ls for t, ls in self.b.lanes.items() if t <= end}
+        self.b.edges = [e for e in self.b.edges if e["clock"] < end]
+        self.b.manifest["end"] = end
+        for r in self.b.rows:   # what the run had not done by its end
+            for k in ("issued", "returned", "written", "first_out", "last_out"):
+                if r[k] != ac.NEVER and r[k] >= end:
+                    r[k] = ac.NEVER
+        self.b.manifest["failure"] = "the run stopped at its limit"
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 0, rep["violations"][:5] if rep else err)
+
+    def test_the_window_end_is_checked_when_truncation_comes_later(self):
+        t = sorted(self.b.lanes)[len(self.b.lanes) // 2]
+        self.b.manifest["window"]["to"] = t + 1
+        self.b.manifest["truncated_at"] = t + 20
+        self.b.pes = {c: es for c, es in self.b.pes.items() if c <= t}
+        self.b.lanes = {c: ls for c, ls in self.b.lanes.items() if c <= t}
+        self.b.edges = [e for e in self.b.edges if e["clock"] <= t]
+        l = self.b.lanes[t][0]
+        l["credit"] = 0 if l["left"] <= 1 else 1   # the window's last clock, wrong
+        self.fails("A6")
+
+    def test_the_fail_line_counts_every_violation(self):
+        for w in self.b.rows:
+            if w["side"] in "AB":
+                w["issued"] -= 1   # every row written a clock late: one A7 each, more than the 20 shown
+        p = self.b.save()
+        out = subprocess.run([sys.executable, str(CHECK), str(p)], capture_output=True, text=True).stdout
+        code, rep, _ = run(p)
+        self.assertGreater(rep["total"], 21)
+        self.assertEqual(rep["total"], len(rep["violations"]))   # --verbose keeps them all
+        self.assertIn(f"FAIL: {rep['total']} violation(s) (", out)
+
+    def test_the_summary_slack_counts_init_rows(self):
+        w = next(w for w in self.b.rows if w["side"] == "I" and not w["flags"] & ac.R_COPY)
+        w["returned"] = w["written"]   # back in its write clock: no slack
+        code, rep, err = run(self.b.save(), "--summary")
+        self.assertEqual(code, 0, rep["violations"][:5] if rep else err)
+        self.assertEqual(rep["summary"][0]["narrowest_slack"], 0)
+
+    def test_a_manifest_that_is_not_the_records_exits_2(self):
+        for name, edit in (("version true", lambda m: m.update(version=True)),
+                           ("version 1.0", lambda m: m.update(version=1.0)),
+                           ("rows past a float", lambda m: m["nodes"][0].update(rows=1e309)),
+                           ("cols a string", lambda m: m["nodes"][0].update(cols="64")),
+                           ("a Windows path", lambda m: m["nodes"][0]["streams"].update(rows="..\\x.rows")),
+                           ("a drive", lambda m: m["nodes"][0]["streams"].update(rows="C:x.rows"))):
+            with self.subTest(name):
+                m = json.loads(json.dumps(self.b.manifest))
+                edit(m)
+                (self.b.dir / "manifest.json").write_text(json.dumps(m))
+                code, _, err = run(self.b.dir)
+                self.assertEqual(code, 2, err)
+                self.assertIn("cannot read", err)
+                self.assertNotIn("Traceback", err)
+
+    def test_a_fixture_that_does_not_read_leaves_no_copy(self):
+        empty = Path(tempfile.mkdtemp(prefix="aflow-empty-"))
+        try:
+            before = set(Path(tempfile.gettempdir()).glob("aflow-selftest-*"))
+            with self.assertRaises(Exception):
+                Bundle(empty)
+            self.assertEqual(set(Path(tempfile.gettempdir()).glob("aflow-selftest-*")), before)
+        finally:
+            shutil.rmtree(empty, ignore_errors=True)
 
     # The window: a truncated record checks only what it holds.
     def test_a_truncated_record_checks_what_it_holds(self):

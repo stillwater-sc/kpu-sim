@@ -15,38 +15,50 @@ Exit codes (the same contract as mflow_check.py, dflow_check.py and tflow_check.
     1  one or more invariants are violated -- parse them and fix the root cause
     2  the bundle could not be read -- there are no violations to parse
 
-Invariants (per recorded node; a check that needs the clock before is skipped at the window's first clock, and
-nothing at or after `truncated_at` is checked):
+Invariants (per recorded node). The clocks checked are the complete ones: from the window's start, short of the
+window's end, the run's end (the first clock it did not execute) and `truncated_at` (the recording may hold part of
+that clock); a check that needs the clock before or after skips a clock whose neighbour is not one. Rows are recorded
+whole, so their clocks are checked wherever they fall:
     A0  shape       every stream is whole; frames are in clock order, inside the window and the run; entries name a PE
                     of the array and a location 0..5, in row-major and location order, one entry per location
     A1  A east      an A element at PE(i, j) in clock t was at PE(i, j-1) in t-1, or (j = 0) entered the west edge on
-                    row i in t-1: same command and element; and (j < C-1) it is at PE(i, j+1) in t+1, so an A the
-                    array drops is a violation wherever it drops
+                    row i in t-1: same command and element; and (j < C-1) it is at PE(i, j+1) in t+1; and an A that
+                    entered the west edge on row i in t-1 is at PE(i, 0) in t. An A the array drops is a violation
+                    wherever it drops
     A2  B south     a B element at PE(i, j) in clock t was at PE(i-1, j) in t-1, or (i = 0) entered the north edge on
-                    column j in t-1; and (i < R-1) it is at PE(i+1, j) in t+1
+                    column j in t-1; and (i < R-1) it is at PE(i+1, j) in t+1; and a B that entered the north edge on
+                    column j in t-1 is at PE(0, j) in t
     A3  north only  a result passing north through PE(i, j) in t (its north register) came from PE(i+1, j) in t-1, passing
                     or launched there (its last product); an init climbing through PE(i, j) came from PE(i+1, j)'s init
                     register, or (i = R-1) entered the south edge on column j in t-1; an init is for its own row or one
                     above it; every result leaving the north edge on column j in t was PE(0, j)'s, passing or launched,
-                    in t
+                    in t. And forward: a result passing or launched at PE(i > 0, j) in t passes PE(i-1, j) in t+1, and
+                    one at PE(0, j) leaves the north edge in t; an init short of its row climbs to PE(i-1, j) in t+1,
+                    and an init word that entered the south edge on column j in t-1 is at PE(R-1, j) in t
     A4  row order   on each column, a command's results leave the north edge in row order
     A5  operands meet  every A has its B, of the same command and element, in its PE and clock, or the product is padded
                     (and then has no B)
     A6  lanes       each stream buffer's left falls by exactly one a clock while it streams, naming the element it
-                    streamed (element n-left-1 of the n it was written); a buffer holding elements has a frame the
-                    next clock; it is written only when it holds its credit (left <= 1 the clock before); its credit
-                    is left <= 1
+                    streamed (element n-left-1 of the n it was written; on a seamless write, the old row's last); a
+                    buffer holding elements has a frame the next clock; it is written only when it holds its credit
+                    (left <= 1 the clock before), and in each A or B row's write clock; its credit is left <= 1
     A7  rows        every row is back from L2 by its write (returned <= written), and is written read_delay clocks after
-                    its read; a copy (a repeated init row) reads nothing: returned = issued; a row is never left
+                    its read (wherever that falls); a copy (a repeated init row) reads nothing: returned = issued; a row is never left
                     unwritten past its write clock, but by a run that stopped (truncated, or on a failure)
     A8  the stream  an A or B row's elements leave its stream buffer on consecutive clocks, first at written + 1 and last
-                    at written + elements (each, when the record covers that clock), and element k enters its edge (A west, B north) on its lane at
+                    at written + elements (a clock recorded is that clock; one not recorded is a violation when the
+                    record covers it), and element k enters its edge (A west, B north) on its lane at
                     written + 2 + k, with the row's command
     A9  init rows   an init row's words enter the south edge at written + 1, word j on column j, each naming the row's
                     command and its row
 
---summary adds, per lane and over the run: the narrowest slack (written - returned), the seamless writes, and the
-bubbles (clocks a lane sat empty between two of its rows).
+--summary adds, per lane and over the run: the narrowest slack (written - returned, the clocks a row waited for its
+write once back: read_delay less its round trip, while the write schedule holds), over every row that read L2 (an
+init or vector row's too); and per A and B lane, the seamless writes and the bubbles (clocks a lane sat empty between
+two of its rows).
+
+The PE stream, the record's largest, is held as it was read and decoded a few clocks at a time, so the checker's
+memory stays near the record's own size.
 
 SPDX-License-Identifier: MIT
 Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -84,8 +96,18 @@ def _read(path):
         raise Unreadable(str(e)) from e
 
 
+def _int(v, lo, hi):
+    """`v` when it is an integer (not a bool) in [lo, hi], else None."""
+    return v if type(v) is int and lo <= v <= hi else None
+
+
+def _stream_name(name):
+    """Whether `name` is a file of the bundle, on every platform: a bare name, no separator, drive, root or dots."""
+    return isinstance(name, str) and name not in ("", ".", "..") and not any(c in name for c in "/\\:")
+
+
 def load(bundle):
-    """The bundle: its manifest and, per node, its decoded streams. Raises Unreadable."""
+    """The bundle: its manifest and, per node, its streams' bytes. Raises Unreadable."""
     d = Path(bundle)
     try:
         man = json.loads((d / "manifest.json").read_text())
@@ -93,8 +115,8 @@ def load(bundle):
         raise Unreadable(f"manifest.json: {e}") from e
     if not isinstance(man, dict) or man.get("format") != "kpu-aflow":
         raise Unreadable("manifest.json is not a kpu-aflow manifest")
-    if man.get("version") != 1:
-        raise Unreadable(f"version {man.get('version')!r}; this checker reads version 1")
+    if _int(man.get("version"), 1, 1) is None:
+        raise Unreadable(f"version {man.get('version')!r}; this checker reads version 1 (the integer)")
     nodes = man.get("nodes")
     if not isinstance(nodes, list):
         raise Unreadable("manifest.json has no nodes list")
@@ -105,70 +127,105 @@ def load(bundle):
                                   ("end", man.get("end"), False), ("truncated_at", man.get("truncated_at"), True)):
         if v is None and may_be_null:
             continue
-        if type(v) is not int or v < 0:
+        if _int(v, 0, 2**64) is None:
             raise Unreadable(f"manifest.json's {where} is {v!r}, not a clock (a non-negative integer)")
+    root = d.resolve()
     out = []
     for n in nodes:
-        try:
-            R, C, D = int(n["rows"]), int(n["cols"]), int(n["read_delay"])
-            streams = n["streams"]
-            names = {k: str(streams[k]) for k in ("rows", "lanes", "pes", "edges")}
-        except (KeyError, TypeError, ValueError) as e:
-            raise Unreadable(f"a node entry lacks {e}") from e
-        if any("/" in v or v.startswith(".") for v in names.values()):
-            raise Unreadable(f"node {n.get('node')}: a stream name outside the bundle")
+        if not isinstance(n, dict):
+            raise Unreadable(f"a node entry is {n!r}, not an object")
+        # The record's u16 PE coordinates bound the array; read_delay is a u32 clock count.
+        R, C, D = _int(n.get("rows"), 1, 0xFFFF), _int(n.get("cols"), 1, 0xFFFF), _int(n.get("read_delay"), 0, NEVER)
+        if R is None or C is None or D is None:
+            raise Unreadable(f"node {n.get('node')!r}: rows {n.get('rows')!r}, cols {n.get('cols')!r} and read_delay "
+                             f"{n.get('read_delay')!r} are not the array's (integers, rows and cols 1..65535)")
+        streams = n.get("streams")
+        if not isinstance(streams, dict) or not all(k in streams for k in ("rows", "lanes", "pes", "edges")):
+            raise Unreadable(f"node {n.get('node')!r} does not name its four streams")
+        names = {k: streams[k] for k in ("rows", "lanes", "pes", "edges")}
+        for k, v in names.items():
+            if not _stream_name(v) or (d / v).resolve().parent != root:
+                raise Unreadable(f"node {n.get('node')!r}: its {k} stream {v!r} is not a file of the bundle")
         raw = {k: _read(d / v) for k, v in names.items()}
         out.append({"node": n.get("node"), "R": R, "C": C, "D": D, "meta": n, "names": names, "raw": raw})
     return {"manifest": man, "nodes": out}
 
 
-def decode(node):
-    """A node's streams as records, plus shape problems found reading them (A0)."""
-    R, C = node["R"], node["C"]
-    raw, bad = node["raw"], []
+ROW_KEYS = ("issued", "returned", "written", "first_out", "last_out", "side", "lane", "command", "slot", "l2_row",
+            "elements", "flags")
+PE_KEYS = ("row", "col", "loc", "flags", "command", "k", "origin")
+LANE_KEYS = ("left", "command", "credit", "loaded", "streamed_k")
+EDGE_KEYS = ("clock", "edge", "index", "command", "k_or_row", "flags")
+
+
+def _rows(raw, bad):
     rows = []
-    if len(raw["rows"]) % ROW.size:
-        bad.append(f"rows is {len(raw['rows'])} bytes, not whole {ROW.size}-byte rows")
-    for i in range(0, len(raw["rows"]) - ROW.size + 1, ROW.size):
-        f = ROW.unpack_from(raw["rows"], i)
-        rows.append(dict(zip(("issued", "returned", "written", "first_out", "last_out", "side", "lane", "command",
-                              "slot", "l2_row", "elements", "flags"), f), index=len(rows)))
+    if len(raw) % ROW.size:
+        bad.append(f"rows is {len(raw)} bytes, not whole {ROW.size}-byte rows")
+    for i in range(0, len(raw) - ROW.size + 1, ROW.size):
+        rows.append(dict(zip(ROW_KEYS, ROW.unpack_from(raw, i)), index=len(rows)))
         rows[-1]["side"] = chr(rows[-1]["side"])
-    pes, b, at = {}, raw["pes"], 0
-    while at < len(b):
-        if at + FRAME.size > len(b):
+    return rows
+
+
+def _pes_index(raw, bad):
+    """The PE stream's frames as {clock: (byte offset, entries)}, in the stream's order; nothing decoded."""
+    index, at = {}, 0
+    while at < len(raw):
+        if at + FRAME.size > len(raw):
             bad.append(f"pes ends inside a frame header at byte {at}")
             break
-        clock, count = FRAME.unpack_from(b, at)
+        clock, count = FRAME.unpack_from(raw, at)
         at += FRAME.size
-        if count == 0 or at + count * PE.size > len(b):
+        if count == 0 or at + count * PE.size > len(raw):
             bad.append(f"pes frame at clock {clock} holds {count} entries, past the stream's end or none")
             break
-        if clock in pes:
+        if clock in index:
             bad.append(f"pes has two frames for clock {clock}")
-        entries = [PE.unpack_from(b, at + k * PE.size) for k in range(count)]
+        else:
+            index[clock] = (at, count)
         at += count * PE.size
-        pes[clock] = [dict(zip(("row", "col", "loc", "flags", "command", "k", "origin"), e)) for e in entries]
-    lanes, b, width = {}, raw["lanes"], CLOCK.size + (R + C) * LANE.size
-    if len(b) % width:
-        bad.append(f"lanes is {len(b)} bytes, not whole {width}-byte frames of {R + C} lanes")
-    for at in range(0, len(b) - width + 1, width):
-        (clock,) = CLOCK.unpack_from(b, at)
-        if clock in lanes:
+    return index
+
+
+def _pe_entries(raw, where):
+    at, count = where
+    return [dict(zip(PE_KEYS, PE.unpack_from(raw, at + k * PE.size))) for k in range(count)]
+
+
+def _lanes_index(raw, width, bad):
+    index = {}
+    if len(raw) % width:
+        bad.append(f"lanes is {len(raw)} bytes, not whole {width}-byte frames")
+    for at in range(0, len(raw) - width + 1, width):
+        (clock,) = CLOCK.unpack_from(raw, at)
+        if clock in index:
             bad.append(f"lanes has two frames for clock {clock}")
-        lanes[clock] = [dict(zip(("left", "command", "credit", "loaded", "streamed_k"),
-                                 LANE.unpack_from(b, at + CLOCK.size + m * LANE.size))) for m in range(R + C)]
-    edges = []
-    if len(raw["edges"]) % EDGE.size:
-        bad.append(f"edges is {len(raw['edges'])} bytes, not whole {EDGE.size}-byte events")
-    for i in range(0, len(raw["edges"]) - EDGE.size + 1, EDGE.size):
-        edges.append(dict(zip(("clock", "edge", "index", "command", "k_or_row", "flags"), EDGE.unpack_from(raw["edges"], i))))
-    # The order the writer keeps: frames in clock order (the stream's own order, which a dict keeps).
-    for name, frames in (("pes", list(pes)), ("lanes", list(lanes))):
-        if frames != sorted(frames):
-            bad.append(f"{name} frames are not in clock order")
-    if [e["clock"] for e in edges] != sorted(e["clock"] for e in edges):
-        bad.append("edges are not in clock order")
+        else:
+            index[clock] = at
+    return index
+
+
+def _lane_frame(raw, at, lanes):
+    return [dict(zip(LANE_KEYS, LANE.unpack_from(raw, at + CLOCK.size + m * LANE.size))) for m in range(lanes)]
+
+
+def _edges(raw, bad):
+    if len(raw) % EDGE.size:
+        bad.append(f"edges is {len(raw)} bytes, not whole {EDGE.size}-byte events")
+    return [EDGE.unpack_from(raw, i) for i in range(0, len(raw) - EDGE.size + 1, EDGE.size)]
+
+
+def decode(node):
+    """A node's streams, every one decoded into records (the self-test edits these), plus shape problems (A0). The
+    checker itself decodes the PE and lane streams a few frames at a time."""
+    raw, bad = node["raw"], []
+    rows = _rows(raw["rows"], bad)
+    pes = {t: _pe_entries(raw["pes"], w) for t, w in _pes_index(raw["pes"], bad).items()}
+    width = CLOCK.size + (node["R"] + node["C"]) * LANE.size
+    lanes = {t: _lane_frame(raw["lanes"], at, node["R"] + node["C"])
+             for t, at in _lanes_index(raw["lanes"], width, bad).items()}
+    edges = [dict(zip(EDGE_KEYS, e)) for e in _edges(raw["edges"], bad)]
     return rows, pes, lanes, edges, bad
 
 
@@ -177,52 +234,87 @@ class Report:
         self.violations = []
         self.checked = []
         self.summary = []
+        self.total = 0   # every violation, the ones the limit kept out of `violations` included
 
     def bad(self, inv, node, msg):
         self.violations.append({"invariant": inv, "node": node, "message": msg})
 
 
 def check(rec, limit=20):
-    """Every invariant on every node. `limit`: violations kept per invariant and node (the count is exact)."""
+    """Every invariant on every node. `limit`: violations kept per invariant and node (`total` counts them all)."""
     rep = Report()
     man = rec["manifest"]
     win = man["window"]   # its clocks are integers: load() refuses a manifest whose are not
-    lo, end, to = win["from"], man["end"], win.get("to")
-    # The clocks a frame may carry: the window's, up to the run's end, and none past the clock the recording stopped.
-    last = end if to is None else min(end, int(to) - 1)
-    if man.get("truncated_at") is not None:
-        last = min(last, int(man["truncated_at"]))
-    # The clocks checked: those, short of the one the recording stopped in (it may hold part of that clock).
-    hi = last if man.get("truncated_at") is not None else last + 1
+    lo, end, to, cut = win["from"], man["end"], win.get("to"), man.get("truncated_at")
+    # The clocks a record may carry: the window's, up to the run's end, and none past the clock the recording stopped
+    # (which may hold part of its clock: a fault's frame, or what came before the cap).
+    last = min(x for x in (end, None if to is None else to - 1, cut) if x is not None)
+    # The complete clocks, the ones checked: [lo, hi), short of the window's end, the run's end (the first clock it
+    # did not execute) and the clock the recording stopped in.
+    hi = min(x for x in (end, to, cut) if x is not None)
     rep.checked = [f"A{i}" for i in range(10)]
-    whole = man.get("truncated_at") is None and not man.get("failure")   # a run that stopped on nothing
+    whole = cut is None and not man.get("failure")   # a run that stopped on nothing
     for node in rec["nodes"]:
         _check_node(rep, node, lo, hi, last, limit, whole)
     return rep
 
 
+class _Frames:
+    """The PE frames a few clocks at a time: each decoded into {(row, col, loc): entry} when first asked for, and
+    dropped once the checks have moved past it."""
+
+    def __init__(self, raw, index, R, C):
+        self.raw, self.index, self.R, self.C = raw, index, R, C
+        self.cache = {}
+
+    def __call__(self, t):
+        f = self.cache.get(t)
+        if f is None:
+            f = {}
+            w = self.index.get(t)
+            if w is not None:
+                for e in _pe_entries(self.raw, w):
+                    if e["row"] < self.R and e["col"] < self.C and e["loc"] <= LOC_NORTH:   # the rest is A0's
+                        f[(e["row"], e["col"], e["loc"])] = e
+            self.cache[t] = f
+        return f
+
+    def keep_from(self, t):
+        for k in [k for k in self.cache if k < t]:
+            del self.cache[k]
+
+
 def _check_node(rep, node, lo, hi, last, limit, whole):
     n, R, C, D = node["node"], node["R"], node["C"], node["D"]
-    rows, pes, lanes, edges, shape = decode(node)
+    raw, shape = node["raw"], []
+    rows = _rows(raw["rows"], shape)
+    pes_index = _pes_index(raw["pes"], shape)
+    width = CLOCK.size + (R + C) * LANE.size
+    lanes_index = _lanes_index(raw["lanes"], width, shape)
+    edges = _edges(raw["edges"], shape)
     counts = defaultdict(int)
 
     def bad(inv, msg):
         counts[inv] += 1
+        rep.total += 1
         if counts[inv] <= limit:
             rep.bad(inv, n, msg)
 
-    def inside(t):   # a clock the record covers, and its checks may use
+    def inside(t):   # a complete clock: the checks use it
         return lo <= t < hi
 
+    # A0: the shape. The streams' order, each record's clock, and every PE frame's entries (decoded once, kept not).
     for s in shape:
         bad("A0", s)
-    for t in list(pes) + list(lanes) + [e["clock"] for e in edges]:
-        if not lo <= t <= last:
-            bad("A0", f"a record at clock {t}, outside the clocks recorded ({lo} to {last})")
-    for t, entries in pes.items():
-        seen = set()
-        last = None
-        for e in entries:
+    for name, clocks in (("pes", list(pes_index)), ("lanes", list(lanes_index)), ("edges", [e[0] for e in edges])):
+        if clocks != sorted(clocks):
+            bad("A0", f"{name} are not in clock order")
+        for t in clocks:
+            if not lo <= t <= last:
+                bad("A0", f"a {name} record at clock {t}, outside the clocks recorded ({lo} to {last})")
+    for t, w in pes_index.items():
+        seen, prev = set(), None
+        for e in _pe_entries(raw["pes"], w):
             if e["row"] >= R or e["col"] >= C or e["loc"] > LOC_NORTH:
                 bad("A0", f"clock {t}: an entry at PE({e['row']},{e['col']}) location {e['loc']}, outside the {R}x{C} array")
                 continue
@@ -230,186 +322,226 @@ def _check_node(rep, node, lo, hi, last, limit, whole):
             if key in seen:
                 bad("A0", f"clock {t}: PE({e['row']},{e['col']}) has location {e['loc']} twice")
             seen.add(key)
-            if last is not None and key < last:
+            if prev is not None and key < prev:
                 bad("A0", f"clock {t}: entries out of row-major, location order at PE({e['row']},{e['col']})")
-            last = key
+            prev = key
 
-    # The register file as a map: (clock, row, col, loc) -> entry.
-    reg = {}
-    for t, entries in pes.items():
-        for e in entries:
-            if e["row"] < R and e["col"] < C and e["loc"] <= LOC_NORTH:   # the rest is A0's
-                reg[(t, e["row"], e["col"], e["loc"])] = e
-    ingress = defaultdict(list)   # (clock, edge, index) -> events
-    for e in edges:
-        ingress[(e["clock"], e["edge"], e["index"])].append(e)
+    # The edges, indexed by clock: (edge, index) -> [(command, k_or_row)].
+    by_clock = defaultdict(lambda: defaultdict(list))
+    for clock, edge, index, command, k_or_row, _ in edges:
+        by_clock[clock][(edge, index)].append((command, k_or_row))
 
     def has_edge(t, edge, index, command, k_or_row):
-        return any(x["command"] == command and x["k_or_row"] == k_or_row for x in ingress.get((t, edge, index), []))
+        return (command, k_or_row) in by_clock.get(t, {}).get((edge, index), ())
 
-    # A1, A2: A moves east, B south, one PE a clock, from their edges.
-    for (t, i, j, loc), e in reg.items():
-        if loc not in (LOC_A, LOC_B) or not inside(t) or not inside(t - 1):
-            continue
-        if loc == LOC_A:
-            src = reg.get((t - 1, i, j - 1, LOC_A)) if j > 0 else None
-            ok = (src is not None and (src["command"], src["k"]) == (e["command"], e["k"])) if j > 0 else \
-                has_edge(t - 1, WEST, i, e["command"], e["k"])
-            if not ok:
-                bad("A1", f"clock {t}: A of command {e['command']} element {e['k']} at PE({i},{j}) came from neither "
-                          + (f"PE({i},{j - 1})" if j > 0 else f"the west edge on row {i}") + f" in clock {t - 1}")
-        else:
-            src = reg.get((t - 1, i - 1, j, LOC_B)) if i > 0 else None
-            ok = (src is not None and (src["command"], src["k"]) == (e["command"], e["k"])) if i > 0 else \
-                has_edge(t - 1, NORTH_IN, j, e["command"], e["k"])
-            if not ok:
-                bad("A2", f"clock {t}: B of command {e['command']} element {e['k']} at PE({i},{j}) came from neither "
-                          + (f"PE({i - 1},{j})" if i > 0 else f"the north edge on column {j}") + f" in clock {t - 1}")
+    frame = _Frames(raw["pes"], pes_index, R, C)
 
-    # A1, A2 forward: every A short of the last column is in the next column a clock later, and every B short of the
-    # last row in the next row, so an operand the array drops is a violation wherever it drops.
-    for (t, i, j, loc), e in reg.items():
-        if loc not in (LOC_A, LOC_B) or not inside(t) or not inside(t + 1):
-            continue
-        ni, nj = (i, j + 1) if loc == LOC_A else (i + 1, j)
-        if ni >= R or nj >= C:
-            continue
-        nxt = reg.get((t + 1, ni, nj, loc))
-        if nxt is None or (nxt["command"], nxt["k"]) != (e["command"], e["k"]):
-            inv, what = ("A1", "A") if loc == LOC_A else ("A2", "B")
-            bad(inv, f"clock {t}: {what} of command {e['command']} element {e['k']} at PE({i},{j}) is not at "
-                     f"PE({ni},{nj}) in clock {t + 1}")
+    def same(e, x, keys=("command", "k")):
+        return x is not None and all(e[k] == x[k] for k in keys)
 
-    # A3: results and inits move north only.
-    def launched(t, i, j, command):   # PE(i, j)'s last product of `command` in clock t
-        a = reg.get((t, i, j, LOC_ACC))
-        return a is not None and a["command"] == command and a["flags"] & F_LAST and reg.get((t, i, j, LOC_A)) is not None
+    def launched(f, i, j, command):   # PE(i, j)'s last product of `command`, in frame f
+        a = f.get((i, j, LOC_ACC))
+        return a is not None and a["command"] == command and bool(a["flags"] & F_LAST) and (i, j, LOC_A) in f
 
-    for (t, i, j, loc), e in reg.items():
-        if not inside(t):
-            continue
-        if loc == LOC_NORTH:
-            if e["origin"] <= i:
-                bad("A3", f"clock {t}: a result from PE row {e['origin']} passing north through row {i}")
-            elif inside(t - 1) and i + 1 < R:
-                below = reg.get((t - 1, i + 1, j, LOC_NORTH))
-                passing = below is not None and (below["command"], below["origin"]) == (e["command"], e["origin"])
-                if not passing and not (e["origin"] == i + 1 and launched(t - 1, i + 1, j, e["command"])):
-                    bad("A3", f"clock {t}: PE({i},{j})'s north register holds command {e['command']}'s result from row "
-                              f"{e['origin']}, which PE({i + 1},{j}) neither passed nor launched in clock {t - 1}")
-            elif i + 1 >= R:
-                bad("A3", f"clock {t}: a result in the bottom row's north register, PE({i},{j}), from below the array")
-        elif loc == LOC_INIT:
-            if e["origin"] > i:
-                bad("A3", f"clock {t}: an init for row {e['origin']} at row {i}, below it: inits climb north")
-            elif inside(t - 1):
-                if i + 1 < R:
-                    below = reg.get((t - 1, i + 1, j, LOC_INIT))
-                    ok = below is not None and (below["command"], below["origin"]) == (e["command"], e["origin"])
-                else:
-                    ok = has_edge(t - 1, SOUTH_IN, j, e["command"], e["origin"])
-                if not ok:
-                    bad("A3", f"clock {t}: an init for row {e['origin']} at PE({i},{j}) came from neither "
-                              + (f"PE({i + 1},{j})" if i + 1 < R else f"the south edge on column {j}") + f" in clock {t - 1}")
-    for e in edges:
-        if e["edge"] != NORTH_OUT or not inside(e["clock"]):
-            continue
-        t, j, r = e["clock"], e["index"], e["k_or_row"]
-        top = reg.get((t, 0, j, LOC_NORTH))
-        passing = top is not None and (top["command"], top["origin"]) == (e["command"], r)
-        if not passing and not (r == 0 and launched(t, 0, j, e["command"])):
-            bad("A3", f"clock {t}: column {j} drove command {e['command']}'s result from row {r} out of the north edge, "
-                      f"which PE(0,{j}) neither passed nor launched")
-
-    # A4: per column and command, results leave in row order.
+    # A1-A5, clock by clock over every complete clock a frame or an edge names (a frame is written only when a PE holds
+    # something, so an edge's destination clock may have none, and must be visited for the ingress checks).
+    clocks = sorted({t for t in pes_index if inside(t)} |
+                    {c + 1 for c in by_clock if inside(c + 1)} | {c for c in by_clock if inside(c)})
     last_row = {}
-    for e in edges:
-        if e["edge"] != NORTH_OUT or not inside(e["clock"]):
-            continue
-        key = (e["index"], e["command"])
-        if key in last_row and e["k_or_row"] <= last_row[key]:
-            bad("A4", f"clock {e['clock']}: column {e['index']} drove command {e['command']}'s row {e['k_or_row']} out "
-                      f"after its row {last_row[key]}")
-        last_row[key] = e["k_or_row"]
-
-    # A5: the operands meet.
-    for (t, i, j, loc), a in reg.items():
-        if loc != LOC_A or not inside(t):
-            continue
-        b = reg.get((t, i, j, LOC_B))
-        acc = reg.get((t, i, j, LOC_ACC))
-        padded = acc is not None and bool(acc["flags"] & F_PADDED)
-        if padded and b is not None:
-            bad("A5", f"clock {t}: PE({i},{j})'s product is padded, but B of command {b['command']} element {b['k']} is there")
-        elif not padded and (b is None or (b["command"], b["k"]) != (a["command"], a["k"])):
-            bad("A5", f"clock {t}: at PE({i},{j}) A of command {a['command']} element {a['k']} meets "
-                      + ("no B" if b is None else f"B of command {b['command']} element {b['k']}"))
-
-    # A6: the stream buffers.
-    for m in range(R + C):
-        name = (f"A lane {m}" if m < R else f"B lane {m - R}")
-        prev_t, prev, load_left = None, None, None
-        for t in sorted(lanes):
-            if not inside(t):
-                prev_t, prev, load_left = None, None, None
+    for t in clocks:
+        frame.keep_from(t - 1)
+        cur, prv = frame(t), (frame(t - 1) if inside(t - 1) else None)
+        nxt = frame(t + 1) if inside(t + 1) else None
+        ev_prev = by_clock.get(t - 1, {}) if prv is not None else {}
+        for (i, j, loc), e in cur.items():
+            if loc == LOC_A:
+                if prv is not None:   # A1 backward
+                    ok = same(e, prv.get((i, j - 1, LOC_A))) if j > 0 else has_edge(t - 1, WEST, i, e["command"], e["k"])
+                    if not ok:
+                        bad("A1", f"clock {t}: A of command {e['command']} element {e['k']} at PE({i},{j}) came from "
+                                  f"neither " + (f"PE({i},{j - 1})" if j > 0 else f"the west edge on row {i}") +
+                                  f" in clock {t - 1}")
+                if nxt is not None and j + 1 < C and not same(e, nxt.get((i, j + 1, LOC_A))):   # A1 forward
+                    bad("A1", f"clock {t}: A of command {e['command']} element {e['k']} at PE({i},{j}) is not at "
+                              f"PE({i},{j + 1}) in clock {t + 1}")
+                b, acc = cur.get((i, j, LOC_B)), cur.get((i, j, LOC_ACC))   # A5
+                padded = acc is not None and bool(acc["flags"] & F_PADDED)
+                if padded and b is not None:
+                    bad("A5", f"clock {t}: PE({i},{j})'s product is padded, but B of command {b['command']} element "
+                              f"{b['k']} is there")
+                elif not padded and not same(e, b):
+                    bad("A5", f"clock {t}: at PE({i},{j}) A of command {e['command']} element {e['k']} meets "
+                              + ("no B" if b is None else f"B of command {b['command']} element {b['k']}"))
+            elif loc == LOC_B:
+                if prv is not None:   # A2 backward
+                    ok = same(e, prv.get((i - 1, j, LOC_B))) if i > 0 else has_edge(t - 1, NORTH_IN, j, e["command"], e["k"])
+                    if not ok:
+                        bad("A2", f"clock {t}: B of command {e['command']} element {e['k']} at PE({i},{j}) came from "
+                                  f"neither " + (f"PE({i - 1},{j})" if i > 0 else f"the north edge on column {j}") +
+                                  f" in clock {t - 1}")
+                if nxt is not None and i + 1 < R and not same(e, nxt.get((i + 1, j, LOC_B))):   # A2 forward
+                    bad("A2", f"clock {t}: B of command {e['command']} element {e['k']} at PE({i},{j}) is not at "
+                              f"PE({i + 1},{j}) in clock {t + 1}")
+            elif loc == LOC_NORTH:   # A3: a result passing north
+                if e["origin"] <= i:
+                    bad("A3", f"clock {t}: a result from PE row {e['origin']} passing north through row {i}")
+                elif i + 1 >= R:
+                    bad("A3", f"clock {t}: a result in the bottom row's north register, PE({i},{j}), from below the array")
+                elif prv is not None:
+                    below = prv.get((i + 1, j, LOC_NORTH))
+                    if not same(e, below, ("command", "origin")) and \
+                            not (e["origin"] == i + 1 and launched(prv, i + 1, j, e["command"])):
+                        bad("A3", f"clock {t}: PE({i},{j})'s north register holds command {e['command']}'s result from "
+                                  f"row {e['origin']}, which PE({i + 1},{j}) neither passed nor launched in clock {t - 1}")
+            elif loc == LOC_INIT:   # A3: an init climbing
+                if e["origin"] > i:
+                    bad("A3", f"clock {t}: an init for row {e['origin']} at row {i}, below it: inits climb north")
+                else:
+                    if prv is not None:
+                        ok = same(e, prv.get((i + 1, j, LOC_INIT)), ("command", "origin")) if i + 1 < R else \
+                            has_edge(t - 1, SOUTH_IN, j, e["command"], e["origin"])
+                        if not ok:
+                            bad("A3", f"clock {t}: an init for row {e['origin']} at PE({i},{j}) came from neither "
+                                      + (f"PE({i + 1},{j})" if i + 1 < R else f"the south edge on column {j}")
+                                      + f" in clock {t - 1}")
+                    if nxt is not None and e["origin"] < i and \
+                            not same(e, nxt.get((i - 1, j, LOC_INIT)), ("command", "origin")):
+                        bad("A3", f"clock {t}: an init for row {e['origin']} at PE({i},{j}) did not climb to "
+                                  f"PE({i - 1},{j}) in clock {t + 1}")
+        # A3 forward for results: one passing or launched short of the top passes the row above a clock later; one at
+        # the top leaves the north edge in its clock.
+        for j in range(C):
+            for i in range(R):
+                up = cur.get((i, j, LOC_NORTH))
+                acc = cur.get((i, j, LOC_ACC))
+                moving = []
+                if up is not None and up["origin"] > i:
+                    moving.append((up["command"], up["origin"]))
+                if acc is not None and launched(cur, i, j, acc["command"]):
+                    moving.append((acc["command"], i))
+                for command, origin in moving:
+                    if i == 0:
+                        if not has_edge(t, NORTH_OUT, j, command, origin):
+                            bad("A3", f"clock {t}: command {command}'s result from row {origin} is at the top of column "
+                                      f"{j} and did not leave the north edge")
+                    elif nxt is not None:
+                        x = nxt.get((i - 1, j, LOC_NORTH))
+                        if x is None or (x["command"], x["origin"]) != (command, origin):
+                            bad("A3", f"clock {t}: command {command}'s result from row {origin} at PE({i},{j}) did not "
+                                      f"pass PE({i - 1},{j}) in clock {t + 1}")
+        # The edges' ingress: what entered in t-1 is at its first PE in t.
+        for (edge, index), evs in ev_prev.items():
+            for command, k_or_row in evs:
+                if edge == WEST and not same({"command": command, "k": k_or_row}, cur.get((index, 0, LOC_A))):
+                    bad("A1", f"clock {t}: A of command {command} element {k_or_row} entered the west edge on row "
+                              f"{index} in clock {t - 1} and is not at PE({index},0)")
+                elif edge == NORTH_IN and not same({"command": command, "k": k_or_row}, cur.get((0, index, LOC_B))):
+                    bad("A2", f"clock {t}: B of command {command} element {k_or_row} entered the north edge on column "
+                              f"{index} in clock {t - 1} and is not at PE(0,{index})")
+                elif edge == SOUTH_IN and not same({"command": command, "origin": k_or_row},
+                                                   cur.get((R - 1, index, LOC_INIT)), ("command", "origin")):
+                    bad("A3", f"clock {t}: an init for row {k_or_row} of command {command} entered the south edge on "
+                              f"column {index} in clock {t - 1} and is not at PE({R - 1},{index})")
+        # The north edge's events in t: each was PE(0, j)'s (A3), in row order per column and command (A4).
+        for (edge, j), evs in by_clock.get(t, {}).items():
+            if edge != NORTH_OUT:
                 continue
-            # A lane holding elements streams on the next clock: a frame must follow it, without a gap.
-            if prev is not None and prev["left"] > 0 and prev_t + 1 < t:
-                bad("A6", f"clock {prev_t + 1}: {name} held {prev['left']} elements at clock {prev_t} and has no frame "
-                          f"until clock {t}")
-            l = lanes[t][m]
+            for command, r in evs:
+                top = cur.get((0, j, LOC_NORTH))
+                passing = top is not None and (top["command"], top["origin"]) == (command, r)
+                if not passing and not (r == 0 and launched(cur, 0, j, command)):
+                    bad("A3", f"clock {t}: column {j} drove command {command}'s result from row {r} out of the north "
+                              f"edge, which PE(0,{j}) neither passed nor launched")
+                key = (j, command)
+                if key in last_row and r <= last_row[key]:
+                    bad("A4", f"clock {t}: column {j} drove command {command}'s row {r} out after its row {last_row[key]}")
+                last_row[key] = r
+
+    # A6: the stream buffers, frame by frame over the complete clocks.
+    lane_name = [f"A lane {m}" if m < R else f"B lane {m - R}" for m in range(R + C)]
+    prev_t, prev, load_left = None, None, [None] * (R + C)
+    written_at = defaultdict(set)   # clock -> lanes an A or B row was written into
+    for w in rows:
+        if w["side"] in "AB" and w["written"] != NEVER and inside(w["written"]):
+            written_at[w["written"]].add(w["lane"] if w["side"] == "A" else R + w["lane"])
+    for t in sorted(t for t in lanes_index if inside(t)):
+        cur = _lane_frame(raw["lanes"], lanes_index[t], R + C)
+        for m, l in enumerate(cur):
+            name = lane_name[m]
+            if prev is not None and prev[m]["left"] > 0 and prev_t + 1 < t:
+                bad("A6", f"clock {prev_t + 1}: {name} held {prev[m]['left']} elements at clock {prev_t} and has no "
+                          f"frame until clock {t}")
             if l["credit"] != (1 if l["left"] <= 1 else 0):
-                bad("A6", f"clock {t}: {name} has {l['left']} elements left and {'holds' if l['credit'] else 'lacks'} its credit")
-            before = prev if prev_t == t - 1 else (None if prev_t is None and t == lo else {"left": 0})
+                bad("A6", f"clock {t}: {name} has {l['left']} elements left and {'holds' if l['credit'] else 'lacks'} "
+                          f"its credit")
+            if prev is not None and prev_t == t - 1:
+                before = prev[m]
+            elif t == lo:
+                before = None   # the window's first clock: the clock before is not recorded
+            else:
+                before = {"left": 0}   # no frame: every buffer empty that clock
             if before is not None:
-                if l["loaded"] and before["left"] > 1:
-                    bad("A6", f"clock {t}: {name} was written with {before['left']} elements still to stream (no credit)")
-                if not l["loaded"] and before["left"] > 0:
+                if l["loaded"]:
+                    if before["left"] > 1:
+                        bad("A6", f"clock {t}: {name} was written with {before['left']} elements still to stream (no credit)")
+                    elif before["left"] == 1 and load_left[m] is not None:   # a seamless write: the old row's last
+                        if l["streamed_k"] != load_left[m] - 1:
+                            got = "no element" if l["streamed_k"] == 0xFFFF else f"element {l['streamed_k']}"
+                            bad("A6", f"clock {t}: {name} was written seamlessly and streamed {got}, not the old row's "
+                                      f"last, element {load_left[m] - 1}")
+                elif before["left"] > 0:
                     if l["left"] + 1 != before["left"]:
                         bad("A6", f"clock {t}: {name} went from {before['left']} to {l['left']} elements left while streaming")
                     elif l["streamed_k"] == 0xFFFF:
                         bad("A6", f"clock {t}: {name} streamed but names no element")
-                    elif load_left is not None and l["streamed_k"] != load_left - before["left"]:
+                    elif load_left[m] is not None and l["streamed_k"] != load_left[m] - before["left"]:
                         bad("A6", f"clock {t}: {name} streamed element {l['streamed_k']}, not element "
-                                  f"{load_left - before['left']} of the {load_left} it was written")
+                                  f"{load_left[m] - before['left']} of the {load_left[m]} it was written")
             if l["loaded"]:
-                load_left = l["left"]   # the row's elements, as written: element k streams when left falls to n-1-k
-            prev_t, prev = t, l
-        # A lane holding elements at its last frame streams on the next clock: a frame must follow.
-        if prev is not None and prev["left"] > 0 and prev_t + 1 < hi and prev_t + 1 not in lanes:
-            bad("A6", f"clock {prev_t + 1}: {name} held {prev['left']} elements at clock {prev_t} and has no frame after it")
+                load_left[m] = l["left"]   # the row's elements, as written: element k streams when left falls to n-1-k
+            elif before is None:
+                load_left[m] = None
+        for m in written_at.pop(t, ()):
+            if not cur[m]["loaded"]:
+                bad("A6", f"clock {t}: a row was written into {lane_name[m]}, whose frame shows no write")
+        prev_t, prev = t, cur
+    for t, ms in sorted(written_at.items()):   # a write in a clock with no lane frame at all
+        for m in sorted(ms):
+            bad("A6", f"clock {t}: a row was written into {lane_name[m]}, and the lanes stream has no frame for it")
+    if prev is not None:
+        for m in range(R + C):
+            if prev[m]["left"] > 0 and prev_t + 1 < hi:
+                bad("A6", f"clock {prev_t + 1}: {lane_name[m]} held {prev[m]['left']} elements at clock {prev_t} and "
+                          f"has no frame after it")
 
-    # A7, A8, A9: the rows.
+    # A7, A8, A9: the rows, recorded whole: a clock they record is checked wherever it falls.
     for w in rows:
         ident = f"row {w['index']} ({w['side']} lane {w['lane']} of command {w['command']})"
-        if w["issued"] >= hi:
-            continue
-        written = w["written"]
+        written, due = w["written"], w["issued"] + D
         if written == NEVER:   # never written: only a run that stopped (truncated, or on a failure) leaves one
-            if whole and w["issued"] + D < hi:
+            if whole and due < hi:
                 bad("A7", f"{ident} read at {w['issued']} and never written, though the record runs past its write "
-                          f"clock {w['issued'] + D}")
+                          f"clock {due}")
             continue
-        if written >= hi:
-            continue
-        if w["returned"] == NEVER or w["returned"] > written:
+        if written != due:
+            bad("A7", f"{ident} read at {w['issued']} and written at {written}, not {D} clocks after ({due})")
+        if (w["returned"] == NEVER and written < hi) or (w["returned"] != NEVER and w["returned"] > written):
             bad("A7", f"{ident} written at clock {written} before it was back from L2 (returned "
                       f"{'never' if w['returned'] == NEVER else w['returned']})")
-        if written != w["issued"] + D:
-            bad("A7", f"{ident} read at {w['issued']} and written at {written}, not {D} clocks after")
         if w["flags"] & R_COPY and w["returned"] != w["issued"]:
-            bad("A7", f"{ident} is a copy, which reads nothing, but returned at {w['returned']} after its read at {w['issued']}")
+            bad("A7", f"{ident} is a copy, which reads nothing, but returned at {w['returned']} after its read at "
+                      f"{w['issued']}")
         if w["side"] in "AB":
             for what, got, want in (("first", w["first_out"], written + 1), ("last", w["last_out"], written + w["elements"])):
-                if (got != NEVER and got < hi and got != want) or (got == NEVER and want < hi):
+                if (got != NEVER and got != want) or (got == NEVER and want < hi):
                     bad("A8", f"{ident}: its {what} element left at {'no clock' if got == NEVER else got}, not "
                               f"{want} (written at {written}, {w['elements']} elements)")
             edge = WEST if w["side"] == "A" else NORTH_IN
             for k in range(w["elements"]):
                 t = written + 2 + k
                 if inside(t) and not has_edge(t, edge, w["lane"], w["command"], k):
-                    bad("A8", f"{ident}: element {k} did not enter the {'west' if edge == WEST else 'north'} edge on lane "
-                              f"{w['lane']} at clock {t}")
+                    bad("A8", f"{ident}: element {k} did not enter the {'west' if edge == WEST else 'north'} edge on "
+                              f"lane {w['lane']} at clock {t}")
         elif w["side"] == "I":
             t = written + 1
             if inside(t):
@@ -424,10 +556,14 @@ def _check_node(rep, node, lo, hi, last, limit, whole):
         if c > limit:
             rep.bad(inv, n, f"... and {c - limit} more")
 
-    # The summary: per lane, the narrowest slack, seamless writes and bubbles.
-    lanes_sum = {}
+    # The summary: the narrowest slack over every row that read L2; per A and B lane, seamless writes and bubbles.
+    lanes_sum, slacks = {}, []
     for w in rows:
-        if w["side"] not in "AB" or w["written"] == NEVER or w["returned"] == NEVER:
+        if w["written"] == NEVER or w["returned"] == NEVER:
+            continue
+        if not w["flags"] & R_COPY:
+            slacks.append(w["written"] - w["returned"])
+        if w["side"] not in "AB":
             continue
         s = lanes_sum.setdefault((w["side"], w["lane"]), {"rows": 0, "slack": None, "seamless": 0, "bubbles": 0,
                                                           "bubble_clocks": 0, "last": None})
@@ -440,10 +576,9 @@ def _check_node(rep, node, lo, hi, last, limit, whole):
             s["bubble_clocks"] += w["first_out"] - s["last"] - 1
         if w["last_out"] != NEVER:
             s["last"] = w["last_out"]
-    slacks = [s["slack"] for s in lanes_sum.values() if s["slack"] is not None]
     rep.summary.append({
-        "node": n, "rows": len(rows), "pes_frames": len(pes), "lanes_frames": len(lanes), "edges": len(edges),
-        "narrowest_slack": min(slacks) if slacks else None,
+        "node": n, "rows": len(rows), "pes_frames": len(pes_index), "lanes_frames": len(lanes_index),
+        "edges": len(edges), "narrowest_slack": min(slacks) if slacks else None,
         "seamless": sum(s["seamless"] for s in lanes_sum.values()),
         "bubbles": sum(s["bubbles"] for s in lanes_sum.values()),
         "bubble_clocks": sum(s["bubble_clocks"] for s in lanes_sum.values()),
@@ -467,7 +602,8 @@ def main():
     rep = check(rec, limit=10**9 if args.verbose else 20)
     ok = not rep.violations
     if args.json:
-        out = {"bundle": args.bundle, "passed": ok, "checked": rep.checked, "violations": rep.violations}
+        out = {"bundle": args.bundle, "passed": ok, "checked": rep.checked, "total": rep.total,
+               "violations": rep.violations}
         if args.summary:
             out["summary"] = rep.summary
         print(json.dumps(out, indent=1))
@@ -486,7 +622,9 @@ def main():
                               f"{v['bubbles']} bubbles")
         for v in rep.violations:
             print(f"  {v['invariant']}  node {v['node']}: {v['message']}")
-        print("  PASS" if ok else f"  FAIL: {len(rep.violations)} violation(s)")
+        shown = sum(1 for v in rep.violations if not v["message"].startswith("... and "))
+        print("  PASS" if ok else f"  FAIL: {rep.total} violation(s)" +
+              (f" ({shown} shown; --verbose shows every one)" if shown < rep.total else ""))
     sys.exit(0 if ok else 1)
 
 
