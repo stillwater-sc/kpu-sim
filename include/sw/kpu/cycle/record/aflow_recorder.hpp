@@ -78,6 +78,12 @@ inline constexpr unsigned buffer_shift = 6;   // bits 6-7: a vector row's lane o
 }  // namespace aflow_row_flag
 
 namespace detail {
+// A test's fault point: when set to n > 0, the n-th row the recorder appends from then on fails as an allocation
+// would (std::bad_alloc), so a test can drive the recorder's out-of-memory path. 0, the default, never fails.
+inline thread_local std::uint64_t aflow_fail_row = 0;
+inline void aflow_fault_point() {
+    if (aflow_fail_row > 0 && --aflow_fail_row == 0) throw std::bad_alloc();
+}
 inline std::string out_of_memory(Cycle now) {
     return "the recorder could not hold clock " + std::to_string(now) + "'s record (out of memory)";
 }
@@ -157,8 +163,16 @@ public:
     }
 
     [[nodiscard]] std::optional<Cycle> truncated_at() const { return truncated_at_; }
-    // Why the recording stopped short of its cap, if it did ("" otherwise): the manifest's "incomplete".
-    [[nodiscard]] const std::string& incomplete() const { return incomplete_; }
+    // Why the recording stopped short of its cap, if it did ("" otherwise): the manifest's "incomplete". Formatted
+    // here, after the run, since the stop itself allocates nothing (it may be an allocation's failure).
+    [[nodiscard]] std::string incomplete() const {
+        switch (stop_why_) {
+            case StopWhy::out_of_memory: return detail::out_of_memory(stopped_at_);
+            case StopWhy::past_u32: return detail::past_u32(stopped_at_);
+            case StopWhy::none: break;
+        }
+        return {};
+    }
     [[nodiscard]] std::uint64_t bytes() const { return bytes_; }
 
     // The record as it stands: `end` is the clock the run stopped at (the manifest's "end"); `failure` the run's,
@@ -222,7 +236,7 @@ public:
                       {"nodes", nodes}};
         r.manifest["truncated_at"] = truncated_at_ ? nlohmann::json(*truncated_at_) : nlohmann::json(nullptr);
         if (!failure.empty()) r.manifest["failure"] = failure;
-        if (!incomplete_.empty()) r.manifest["incomplete"] = incomplete_;
+        if (stop_why_ != StopWhy::none) r.manifest["incomplete"] = incomplete();
         return r;
     }
 
@@ -244,7 +258,7 @@ private:
                      std::uint8_t flags) override {
             node.guarded(now, [&] { node.on_edge(now, e, index, command, k_or_row, flags); });
         }
-        void on_lost(Cycle now) override { node.rec.stop(now, detail::out_of_memory(now)); }
+        void on_lost(Cycle now) override { node.rec.stop(now, StopWhy::out_of_memory); }
         Node& node;
     };
     struct StreamTap : StreamerObserver {
@@ -296,7 +310,7 @@ private:
                 pes_frames = fp;
                 lanes_frames = fl;
                 edges_count = fe;
-                rec.stop(now, detail::out_of_memory(now));
+                rec.stop(now, StopWhy::out_of_memory);
             }
         }
 
@@ -305,7 +319,7 @@ private:
         bool room(Cycle now, std::size_t n) {
             if (rec.truncated_at_) return false;
             if (now >= kAflowNever) {
-                rec.stop(now, detail::past_u32(now));
+                rec.stop(now, StopWhy::past_u32);
                 return false;
             }
             if (rec.bytes_ + n > rec.window_.cap_bytes) {
@@ -350,10 +364,10 @@ private:
             if (row != rows.size() + dropped)
                 throw std::logic_error("cycle::AflowRecorder: node " + std::to_string(node) + "'s row " + std::to_string(row) +
                                        " read out of order");
-            if (!room(now, kAflowRowBytes)) {
-                ++dropped;
-                return;
-            }
+            // Counted dropped until its append succeeds: an append that fails (and stops the recording) leaves the row
+            // dropped, so the reads after it keep their sequence (CodeRabbit on #842).
+            ++dropped;
+            if (!room(now, kAflowRowBytes)) return;
             Row w;
             w.issued = detail::clock32(now);
             if (copy) w.returned = w.issued;   // a copy reads nothing from L2: it has its row as it is "read"
@@ -368,7 +382,9 @@ private:
                                    (!init_row && c.init.lanes > 0 ? aflow_row_flag::init : 0) |
                                    (c.negate ? aflow_row_flag::negate : 0) | (copy ? aflow_row_flag::copy : 0) |
                                    ((buffer & 3u) << aflow_row_flag::buffer_shift));
+            detail::aflow_fault_point();
             rows.push_back(w);
+            --dropped;
         }
         Row* row_at(std::uint32_t row) {
             if (row >= rows.size()) return nullptr;   // dropped past the cap
@@ -379,7 +395,7 @@ private:
         bool live(Cycle now) {
             if (rec.truncated_at_) return false;   // the record stops whole at the clock it stopped
             if (now >= kAflowNever) {
-                rec.stop(now, detail::past_u32(now));
+                rec.stop(now, StopWhy::past_u32);
                 return false;
             }
             return true;
@@ -462,11 +478,17 @@ private:
     std::vector<std::unique_ptr<Node>> nodes_;
     std::uint64_t bytes_ = 0;
     std::optional<Cycle> truncated_at_;
-    std::string incomplete_;
-    // Stop the recording at `now`, for `why` (not the cap): truncated_at, and the manifest says why.
-    void stop(Cycle now, std::string why) {
+    enum class StopWhy : std::uint8_t { none, out_of_memory, past_u32 };
+    StopWhy stop_why_ = StopWhy::none;
+    Cycle stopped_at_ = 0;
+    // Stop the recording at `now`, for `why` (not the cap): truncated_at, and the manifest says why. It allocates
+    // nothing, so an out-of-memory handler can call it (CodeRabbit on #842).
+    void stop(Cycle now, StopWhy why) noexcept {
         if (!truncated_at_) truncated_at_ = now;
-        if (incomplete_.empty()) incomplete_ = std::move(why);
+        if (stop_why_ == StopWhy::none) {
+            stop_why_ = why;
+            stopped_at_ = now;
+        }
     }
 };
 

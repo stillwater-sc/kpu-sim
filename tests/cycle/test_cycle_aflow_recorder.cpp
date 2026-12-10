@@ -388,6 +388,32 @@ TEST_CASE("aflow: the window records only its clocks, and a cap stops the record
     }
 }
 
+TEST_CASE("aflow: a row the recorder cannot hold stops the recording, and the run goes on", "[cycle][aflow]") {
+    // The third row's append fails as an allocation would. The recording stops at that read, keeping the two rows
+    // before it; the reads after it are counted dropped, in sequence, so none of them throws (CodeRabbit on #842).
+    Chain plain(2), c(2);
+    REQUIRE(c.rig.st.issues().empty());
+    AflowRecorder rec(AflowWindow{}, c.rig.kpu.period_ps(), "test");
+    rec.attach(0, "array", c.rig.array, c.rig.st);
+    detail::aflow_fail_row = 3;
+    bool ran = false;
+    REQUIRE_NOTHROW(ran = c.rig.sim.run_until_idle(kLimit));
+    detail::aflow_fail_row = 0;
+    REQUIRE(ran);
+    REQUIRE(plain.rig.sim.run_until_idle(kLimit));
+    rec.detach();
+    CHECK(c.rig.sim.now() == plain.rig.sim.now());   // the run is the run without a recorder
+    CHECK(c.rig.array.macs().size() == plain.rig.array.macs().size());
+    REQUIRE(c.rig.st.issues().size() > 3);
+    const AflowRecord ar = rec.finish(c.rig.kpu.cycle());
+    REQUIRE(rec.truncated_at());
+    CHECK(*rec.truncated_at() == c.rig.st.issues()[2].at);
+    CHECK_THAT(rec.incomplete(), ContainsSubstring("out of memory"));
+    CHECK(ar.manifest["incomplete"] == rec.incomplete());
+    const Decoded d = decode(ar, 0, 8);
+    CHECK(d.rows.size() == 2);
+}
+
 TEST_CASE("aflow: a node whose commands do not fit the record's u16 is not recorded, never wrapped", "[cycle][aflow]") {
     Simulator sim;
     Domain& kpu = sim.add_domain(Domain::from_ghz("kpu", 1.0));
