@@ -254,6 +254,35 @@ out({ wait: A.phases({ side: 'A', issued: 10, returned: 30, written: V, first_ou
         self.assertIn(["wait", 30, None], got["wait"])
         self.assertIn(["stream", 43, None], got["stream"])
 
+    def test_the_hover_covers_what_is_drawn(self):
+        # #846: an unfinished stream is drawn to the record's end, so its hover runs there too; a finished one stops
+        # at its last element, an init row at its write, a read not back at the end.
+        got = node("""const V = A.NEVER, e = r => A.extent(N, r);
+out({ open: e({ side: 'A', issued: 10, returned: 30, written: 42, first_out: 43, last_out: V }),
+      done: e({ side: 'A', issued: 10, returned: 30, written: 42, first_out: 43, last_out: 58 }),
+      init: e({ side: 'I', issued: 10, returned: 30, written: 42, first_out: 42, last_out: 42 }),
+      read: e({ side: 'B', issued: 10, returned: V, written: V, first_out: V, last_out: V }),
+      none: e({ side: 'B', issued: V, returned: V, written: V, first_out: V, last_out: V }), to: N.to });""")
+        self.assertEqual(got["open"], [10, got["to"] + 1])
+        self.assertEqual(got["done"], [10, 59])
+        self.assertEqual(got["init"], [10, 43])
+        self.assertEqual(got["read"], [10, got["to"] + 1])
+        self.assertIsNone(got["none"])
+
+    def test_the_page_hovers_a_rows_extent(self):
+        page = PAGE.read_text(encoding="utf-8")
+        self.assertIn("AD.extent(N, r)", page)
+        # Overlapping hits on one lane (the next row's read under a stream): the row drawn last, on top, answers.
+        self.assertIn("S.hits.findLast(", page)
+        self.assertNotIn("S.hits.find(", page)
+
+    def test_not_recorded_leaves_no_node_chosen(self):
+        # #846: the select must not show a node it has not loaded, or choosing that node fires no onchange.
+        page = PAGE.read_text(encoding="utf-8")
+        branch = page[page.index("if (!pick)"):]
+        branch = branch[:branch.index("return;")]
+        self.assertIn('$("node").value = ""', branch)
+
     def test_a_node_not_recorded_is_not_replaced_by_another(self):
         got = node("""out({ block: A.nodeFor(m, 'dmm/cf[9]/array', null), id: A.nodeFor(m, null, '9'),
       none: A.nodeFor(m, null, null).node, mine: A.nodeFor(m, m.nodes[0].block, null).node });""")

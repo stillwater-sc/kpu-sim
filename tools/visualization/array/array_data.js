@@ -188,6 +188,17 @@ function phases(row) {
   return out;
 }
 
+// The clocks a row's drawn phases cover, [t0, t1) with t1 exclusive: what the schedule draws for it and what its
+// hover answers to. A phase still open at the record's end (a stream with no last element, a read not back) runs to
+// the end, N.to + 1. null for a row with nothing to draw.
+function extent(N, row) {
+  const ph = phases(row);
+  if (!ph.length) return null;
+  let t0 = Infinity, t1 = -Infinity;
+  for (const [, a, b] of ph) { t0 = Math.min(t0, a); t1 = Math.max(t1, b === null ? N.to + 1 : b); }
+  return [t0, t1];
+}
+
 function slack(row) {
   return row.written !== NEVER && row.returned !== NEVER && !(row.flags & ROW_FLAG.COPY) ? row.written - row.returned : null;
 }
@@ -350,7 +361,7 @@ function describeEntry(e) {
 }
 
 const API = { NEVER, LOC, LOC_NAMES, EDGE, EDGE_NAMES, PE_FLAG, ROW_FLAG, ALU_CLASSES,
-              manifest, node, pes, grid, dominant, lanes, edgesAt, laneKey, phases, slack, schedule, jumps, fault,
+              manifest, node, pes, grid, dominant, lanes, edgesAt, laneKey, phases, extent, slack, schedule, jumps, fault,
               nodeFor, clockOf, openClock, bufferDepth, activity, nextActive, describeRow, describeEntry };
 if (typeof module !== "undefined" && module.exports) module.exports = API;
 else root.ArrayData = API;

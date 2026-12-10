@@ -159,6 +159,7 @@ async function load() {
     $("msg").textContent = "Not recorded: " + (params.get("node") !== null && params.get("node") !== "" ? "node " + params.get("node")
       : "block " + params.get("block")) + " is not in this aflow record (recorded: " +
       S.m.nodes.map(n => "node " + n.node).join(", ") + "). Choose a recorded node above, or rerun with --aflow naming it.";
+    $("node").value = "";   // no node shown: choosing any recorded one, the first included, fires onchange and loads it
     return;
   }
   $("node").value = String(pick.node);
@@ -287,8 +288,8 @@ function drawSchedule() {
         g.strokeStyle = css("--fault"); g.lineWidth = 1.5;
         g.strokeRect(x(r.returned) - 1, y, Math.max(3, x(r.written) - x(r.returned) + 2), ROW_H);
       }
-      const t0 = r.issued, t1 = r.last_out !== AD.NEVER ? r.last_out + 1 : r.written !== AD.NEVER ? r.written + 1 : N.to + 1;
-      S.hits.push({ y, x0: x(t0), x1: x(t1), r });
+      const ext = AD.extent(N, r);   // the hover covers what is drawn, an unfinished stream to the record's end
+      if (ext) S.hits.push({ y, x0: x(ext[0]), x1: x(ext[1]), r });
     }
   });
   // The fault and the cursor.
@@ -316,7 +317,8 @@ function drawSchedule() {
       S.v0 = drag.v0 - dt; S.v1 = drag.v1 - dt; drawSchedule(); return;
     }
     const r = cv.getBoundingClientRect(), mx = ev.clientX - r.left, my = ev.clientY - r.top;
-    const h = S.hits.find(h => my >= h.y && my < h.y + ROW_H && mx >= h.x0 && mx <= h.x1);
+    // The last drawn: a lane's next row is read while the one before it still streams, and is drawn over it.
+    const h = S.hits.findLast(h => my >= h.y && my < h.y + ROW_H && mx >= h.x0 && mx <= h.x1);
     if (!h) { $("tip").hidden = true; return; }
     const d = AD.describeRow(S.N, h.r);
     showTip(ev, d.title + "\n" + d.lines.join("\n"));
