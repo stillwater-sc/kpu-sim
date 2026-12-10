@@ -158,10 +158,11 @@ def load(bundle):
         by_id = {}
         for c in commands:   # an id names the rows' commands; b_lanes is an init row's width
             cid = _int(c.get("id"), 0, 0xFFFE) if isinstance(c, dict) else None
-            width = _int(c.get("b_lanes", 0), 0, C) if isinstance(c, dict) else None
+            # a count, not bounded by the array: a vector command's b_lanes counts L2 rows, not columns
+            width = _int(c.get("b_lanes", 0), 0, 0xFFFF) if isinstance(c, dict) else None
             if cid is None or width is None or cid in by_id:
                 raise Unreadable(f"node {n.get('node')!r}: a command {c!r} needs a distinct integer id (0..65534) "
-                                 f"and b_lanes 0..{C}")
+                                 f"and an integer b_lanes")
             by_id[cid] = {"b_lanes": c["b_lanes"]} if "b_lanes" in c else {}
         raw = {k: _read(d / v) for k, v in names.items()}
         out.append({"node": n.get("node"), "R": R, "C": C, "D": D, "meta": n, "names": names, "raw": raw,
@@ -516,6 +517,9 @@ def _check_node(rep, node, lo, hi, last, limit):
                             bad("A6", f"clock {t}: {name} was written seamlessly and streamed {got}, not the old row's "
                                       f"last, element {load_left[m] - 1}")
                 elif before["left"] > 0:
+                    if l["command"] != before["command"]:   # a row keeps its command until the next write
+                        bad("A6", f"clock {t}: {name} streamed command {before['command']}'s row and holds command "
+                                  f"{l['command']}, with no write")
                     if l["left"] + 1 != before["left"]:
                         bad("A6", f"clock {t}: {name} went from {before['left']} to {l['left']} elements left while streaming")
                     elif l["streamed_k"] == 0xFFFF:
@@ -523,6 +527,8 @@ def _check_node(rep, node, lo, hi, last, limit):
                     elif load_left[m] is not None and l["streamed_k"] != load_left[m] - before["left"]:
                         bad("A6", f"clock {t}: {name} streamed element {l['streamed_k']}, not element "
                                   f"{load_left[m] - before['left']} of the {load_left[m]} it was written")
+                elif l["left"] > 0:   # empty the clock before, and no write: nothing can appear
+                    bad("A6", f"clock {t}: {name} holds {l['left']} elements, empty the clock before and not written")
             if l["loaded"]:
                 load_left[m] = l["left"]   # the row's elements, as written: element k streams when left falls to n-1-k
             elif before is None:

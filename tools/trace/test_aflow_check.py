@@ -450,6 +450,43 @@ class AflowCheckSelfTest(unittest.TestCase):
         w["lane"] = self.b.node["C"]
         self.fails("A0", also=("A8",))
 
+    def empty_lanes(self, t):
+        """Clock t's lane frame, made as the writer would have left it if every buffer was empty that clock."""
+        if t not in self.b.lanes:
+            n = len(next(iter(self.b.lanes.values())))
+            self.b.lanes[t] = [{"left": 0, "command": 0, "credit": 1, "loaded": 0, "streamed_k": 0xFFFF}
+                               for _ in range(n)]
+        return self.b.lanes[t]
+
+    def test_elements_that_appear_in_an_empty_lane_fail_A6(self):
+        # A lane 0, empty at t-1 and t+1 and written at none of them, shows one element at t, streamed at t+1 as
+        # the last row's last element would be: no rule but the empty lane's catches it.
+        writes = sorted(t for t in self.b.lanes if self.b.lanes[t][0]["loaded"])
+        n = self.b.lanes[writes[0]][0]["left"]
+        lo = min(self.b.lanes)
+        empty = lambda t: t not in self.b.lanes or (self.b.lanes[t][0]["left"] == 0 and not self.b.lanes[t][0]["loaded"])
+        t = next(t for t in range(writes[0] + n + 2, writes[1]) if t - 1 > lo and all(empty(u) for u in (t - 1, t, t + 1, t + 2)))
+        self.empty_lanes(t)[0].update(left=1, credit=1)
+        self.empty_lanes(t + 1)[0].update(streamed_k=n - 1)
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 1, err or rep)
+        self.assertTrue(any(v["invariant"] == "A6" and "empty the clock before" in v["message"]
+                            for v in rep["violations"]), rep["violations"][:5])
+
+    def test_a_lane_whose_command_changes_mid_row_fails_A6(self):
+        t = next(t for t in sorted(self.b.lanes) if not self.b.lanes[t][0]["loaded"] and self.b.lanes[t][0]["left"] > 0
+                 and t - 1 in self.b.lanes and self.b.lanes[t - 1][0]["left"] > 1)
+        self.b.lanes[t][0]["command"] = (self.b.lanes[t][0]["command"] + 1) % 0xFFFF
+        self.fails("A6")
+
+    def test_a_vector_command_wider_than_the_array_reads(self):
+        p = self.b.save()
+        m = json.loads((p / "manifest.json").read_text())
+        m["nodes"][0]["commands"][0]["b_lanes"] = m["nodes"][0]["cols"] + 4   # a vector command counts L2 rows
+        (p / "manifest.json").write_text(json.dumps(m))
+        code, rep, err = run(p)
+        self.assertNotEqual(code, 2, err)
+
     def test_a_write_whose_frame_holds_another_row_fails_A6(self):
         w = next(w for w in self.b.rows if w["side"] == "A" and w["written"] in self.b.lanes)
         self.b.lanes[w["written"]][w["lane"]]["command"] = (w["command"] + 1) % 0xFFFF
