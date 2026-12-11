@@ -8,3 +8,6 @@ reviews:
   auto_review:
     enabled: true
     drafts: true
+    # Session logs are docs only and merge on green CI: never spend an included review on one.
+    ignore_title_keywords:
+      - "docs(session)"
