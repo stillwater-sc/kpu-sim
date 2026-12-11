@@ -246,6 +246,9 @@ if(KPU_BUILD_TESTS)
         set_tests_properties(kpu_run_aflow_run_dir_check kpu_run_aflow_run_dir_check_selftest aflow_check_bias_row
                              aflow_check_selftest aflow_array_view PROPERTIES FIXTURES_REQUIRED aflow_run_dir
                              LABELS "program;driver;cycle;dmm;aflow")
+        # The self-test runs the whole checker on a broken copy of the record about 80 times: some 105 s here, twice
+        # that on the Windows runner, against CTest's default 300 s.
+        set_tests_properties(aflow_check_selftest PROPERTIES TIMEOUT 600)
         # The values on the fp32 MAC (#836, the value view): a reduction over two commands, every sum checked against
         # the fused MAC (A12) on the record's own operands.
         set(_aflow_fp32 ${CMAKE_CURRENT_BINARY_DIR}/runs/aflow_fp32)

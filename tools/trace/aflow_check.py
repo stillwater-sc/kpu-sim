@@ -497,18 +497,19 @@ def _check_node(rep, node, lo, hi, last, limit):
         elif w["words_at"] + w["elements"] > len(words):
             bad("A0", f"row {w['index']}'s {w['elements']} words at {w['words_at']} run past the words stream's "
                       f"{len(words)}")
-    for t, w in pes_index.items():
+    pes_view = memoryview(raw["pes"])
+    for t, (at, count) in pes_index.items():   # the entries' places only: unpacked as tuples, not decoded into records
         seen, prev = set(), None
-        for e in _pe_entries(raw["pes"], w, L):
-            if e["row"] >= R or e["col"] >= C or e["loc"] > LOC_NORTH:
-                bad("A0", f"clock {t}: an entry at PE({e['row']},{e['col']}) location {e['loc']}, outside the {R}x{C} array")
+        for key in ((x[0], x[1], x[2]) for x in L.pe.iter_unpack(pes_view[at:at + count * L.pe.size])):
+            row, col, loc = key
+            if row >= R or col >= C or loc > LOC_NORTH:
+                bad("A0", f"clock {t}: an entry at PE({row},{col}) location {loc}, outside the {R}x{C} array")
                 continue
-            key = (e["row"], e["col"], e["loc"])
             if key in seen:
-                bad("A0", f"clock {t}: PE({e['row']},{e['col']}) has location {e['loc']} twice")
+                bad("A0", f"clock {t}: PE({row},{col}) has location {loc} twice")
             seen.add(key)
             if prev is not None and key < prev:
-                bad("A0", f"clock {t}: entries out of row-major, location order at PE({e['row']},{e['col']})")
+                bad("A0", f"clock {t}: entries out of row-major, location order at PE({row},{col})")
             prev = key
 
     # The edges, indexed by clock: (edge, index) -> [(command, k_or_row)].
@@ -524,6 +525,7 @@ def _check_node(rep, node, lo, hi, last, limit):
         return (command, k_or_row) in by_clock.get(t, {}).get((edge, index), ())
 
     frame = _Frames(raw["pes"], pes_index, R, C, L)
+    arith = Arith(node["values"]) if L.values else None   # version 2: A10 and A12 run in the same pass, on its frames
 
     def same(e, x, keys=("command", "k")):
         return x is not None and all(e[k] == x[k] for k in keys)
@@ -642,6 +644,8 @@ def _check_node(rep, node, lo, hi, last, limit):
                 if key in last_row and r <= last_row[key]:
                     bad("A4", f"clock {t}: column {j} drove command {command}'s row {r} out after its row {last_row[key]}")
                 last_row[key] = r
+        if arith is not None:
+            _values_at(bad, t, cur, prv, R, by_clock, edge_value, same, launched, arith)
 
     # A6: the stream buffers, frame by frame over the complete clocks.
     lane_name = [f"A lane {m}" if m < R else f"B lane {m - R}" for m in range(R + C)]
@@ -768,11 +772,6 @@ def _check_node(rep, node, lo, hi, last, limit):
                 bad("A9", f"{ident}: an init row leaves at once, in its write clock {written}; the record says "
                           f"{w['first_out']} to {w['last_out']}")
 
-    arith = Arith(node["values"]) if L.values else None
-    if L.values:
-        _check_values(bad, frame_of=_Frames(raw["pes"], pes_index, R, C, L), clocks=clocks, inside=inside, R=R,
-                      by_clock=by_clock, edge_value=edge_value, same=same, launched=launched, arith=arith)
-
     for inv, c in counts.items():
         if c > limit:
             rep.bad(inv, n, f"... and {c - limit} more")
@@ -839,71 +838,68 @@ def _check_mac(bad, what, cur, prv, i, j, a, acc, arith):
                    + (f"{b['value']:#x}" if has_b else "no B (padded)"))
 
 
-def _check_values(bad, frame_of, clocks, inside, R, by_clock, edge_value, same, launched, arith):
-    """A10 and A12 over the complete clocks: each value is the one its element came with, and each product's sum is
-    the MAC of what the PE held."""
-    def at_edge(t, edge, index, command, k):
-        return edge_value.get((t, edge, index, command, k))
+def _values_at(bad, t, cur, prv, R, by_clock, edge_value, same, launched, arith):
+    """A10 and A12 at complete clock t (frame `cur`; `prv` the clock before's, None when it is not complete): each
+    value is the one its element came with, and each product's sum is the MAC of what the PE held."""
+    def at_edge(tt, edge, index, command, k):
+        return edge_value.get((tt, edge, index, command, k))
 
-    for t in clocks:
-        frame_of.keep_from(t - 1)
-        cur, prv = frame_of(t), (frame_of(t - 1) if inside(t - 1) else None)
-        for (i, j, loc), e in cur.items():
-            what = f"clock {t}: PE({i},{j})'s"
-            if loc == LOC_A:   # A12: every product has its accumulator entry, holding the MAC of what the PE held
-                acc = cur.get((i, j, LOC_ACC))
-                if acc is None or (acc["command"], acc["k"]) != (e["command"], e["k"]):
-                    bad("A12", f"{what} product of command {e['command']} element {e['k']} has no accumulator entry"
-                               + ("" if acc is None else f" (it names command {acc['command']} element {acc['k']})"))
-                else:
-                    _check_mac(bad, what, cur, prv, i, j, e, acc, arith)
-            elif loc == LOC_ACC:   # A12: between products, the sum held
-                if (i, j, LOC_A) not in cur and prv is not None and (i, j, LOC_ACC) in prv \
-                        and prv[(i, j, LOC_ACC)]["value"] != e["value"]:
-                    bad("A12", f"{what} accumulator holds {e['value']:#x} between products, after "
-                               f"{prv[(i, j, LOC_ACC)]['value']:#x} in clock {t - 1}")
-                continue
-            if prv is None:
-                continue
-            src = None   # the value the element came with, from where its identity says it came
-            if loc == LOC_A:
-                x = prv.get((i, j - 1, LOC_A)) if j > 0 else None
-                src = (x["value"] if same(e, x) else None) if j > 0 else at_edge(t - 1, WEST, i, e["command"], e["k"])
-            elif loc == LOC_B:
-                x = prv.get((i - 1, j, LOC_B)) if i > 0 else None
-                src = (x["value"] if same(e, x) else None) if i > 0 else at_edge(t - 1, NORTH_IN, j, e["command"], e["k"])
-            elif loc == LOC_INIT:
-                x = prv.get((i + 1, j, LOC_INIT)) if i + 1 < R else None
-                src = (x["value"] if same(e, x, ("command", "origin")) else None) if i + 1 < R else \
-                    at_edge(t - 1, SOUTH_IN, j, e["command"], e["origin"])
-            elif loc == LOC_CIN:
-                x, y = prv.get((i, j, LOC_CIN)), prv.get((i, j, LOC_INIT))
-                if x is not None and x["command"] == e["command"]:
-                    src = x["value"]
-                elif y is not None and y["command"] == e["command"] and y["origin"] == i:
-                    src = y["value"]
-            elif loc == LOC_NORTH and i + 1 < R:
-                x = prv.get((i + 1, j, LOC_NORTH))
-                if same(e, x, ("command", "origin")):
-                    src = x["value"]
-                elif e["origin"] == i + 1 and launched(prv, i + 1, j, e["command"]) and (i + 1, j, LOC_ACC) in prv:
-                    src = prv[(i + 1, j, LOC_ACC)]["value"]
-            if src is not None and src != e["value"]:
-                bad("A10", f"{what} {LOC_NAMES[loc]} of command {e['command']} holds {e['value']:#x}, not the "
-                           f"{src:#x} it came with")
-        for (edge, j), evs in by_clock.get(t, {}).items():   # A10: what leaves the north edge
-            if edge != NORTH_OUT:
-                continue
-            for command, r in evs:
-                top, src = cur.get((0, j, LOC_NORTH)), None
-                if top is not None and (top["command"], top["origin"]) == (command, r):
-                    src = top["value"]
-                elif r == 0 and launched(cur, 0, j, command) and (0, j, LOC_ACC) in cur:
-                    src = cur[(0, j, LOC_ACC)]["value"]
-                got = edge_value[(t, NORTH_OUT, j, command, r)]
-                if src is not None and src != got:
-                    bad("A10", f"clock {t}: command {command}'s result from row {r} left column {j} holding {got:#x}, "
-                               f"not PE(0,{j})'s {src:#x}")
+    for (i, j, loc), e in cur.items():
+        what = f"clock {t}: PE({i},{j})'s"
+        if loc == LOC_A:   # A12: every product has its accumulator entry, holding the MAC of what the PE held
+            acc = cur.get((i, j, LOC_ACC))
+            if acc is None or (acc["command"], acc["k"]) != (e["command"], e["k"]):
+                bad("A12", f"{what} product of command {e['command']} element {e['k']} has no accumulator entry"
+                           + ("" if acc is None else f" (it names command {acc['command']} element {acc['k']})"))
+            else:
+                _check_mac(bad, what, cur, prv, i, j, e, acc, arith)
+        elif loc == LOC_ACC:   # A12: between products, the sum held
+            if (i, j, LOC_A) not in cur and prv is not None and (i, j, LOC_ACC) in prv \
+                    and prv[(i, j, LOC_ACC)]["value"] != e["value"]:
+                bad("A12", f"{what} accumulator holds {e['value']:#x} between products, after "
+                           f"{prv[(i, j, LOC_ACC)]['value']:#x} in clock {t - 1}")
+            continue
+        if prv is None:
+            continue
+        src = None   # the value the element came with, from where its identity says it came
+        if loc == LOC_A:
+            x = prv.get((i, j - 1, LOC_A)) if j > 0 else None
+            src = (x["value"] if same(e, x) else None) if j > 0 else at_edge(t - 1, WEST, i, e["command"], e["k"])
+        elif loc == LOC_B:
+            x = prv.get((i - 1, j, LOC_B)) if i > 0 else None
+            src = (x["value"] if same(e, x) else None) if i > 0 else at_edge(t - 1, NORTH_IN, j, e["command"], e["k"])
+        elif loc == LOC_INIT:
+            x = prv.get((i + 1, j, LOC_INIT)) if i + 1 < R else None
+            src = (x["value"] if same(e, x, ("command", "origin")) else None) if i + 1 < R else \
+                at_edge(t - 1, SOUTH_IN, j, e["command"], e["origin"])
+        elif loc == LOC_CIN:
+            x, y = prv.get((i, j, LOC_CIN)), prv.get((i, j, LOC_INIT))
+            if x is not None and x["command"] == e["command"]:
+                src = x["value"]
+            elif y is not None and y["command"] == e["command"] and y["origin"] == i:
+                src = y["value"]
+        elif loc == LOC_NORTH and i + 1 < R:
+            x = prv.get((i + 1, j, LOC_NORTH))
+            if same(e, x, ("command", "origin")):
+                src = x["value"]
+            elif e["origin"] == i + 1 and launched(prv, i + 1, j, e["command"]) and (i + 1, j, LOC_ACC) in prv:
+                src = prv[(i + 1, j, LOC_ACC)]["value"]
+        if src is not None and src != e["value"]:
+            bad("A10", f"{what} {LOC_NAMES[loc]} of command {e['command']} holds {e['value']:#x}, not the "
+                       f"{src:#x} it came with")
+    for (edge, j), evs in by_clock.get(t, {}).items():   # A10: what leaves the north edge
+        if edge != NORTH_OUT:
+            continue
+        for command, r in evs:
+            top, src = cur.get((0, j, LOC_NORTH)), None
+            if top is not None and (top["command"], top["origin"]) == (command, r):
+                src = top["value"]
+            elif r == 0 and launched(cur, 0, j, command) and (0, j, LOC_ACC) in cur:
+                src = cur[(0, j, LOC_ACC)]["value"]
+            got = edge_value[(t, NORTH_OUT, j, command, r)]
+            if src is not None and src != got:
+                bad("A10", f"clock {t}: command {command}'s result from row {r} left column {j} holding {got:#x}, "
+                           f"not PE(0,{j})'s {src:#x}")
 
 
 def main():
