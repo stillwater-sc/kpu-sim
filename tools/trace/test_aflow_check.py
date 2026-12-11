@@ -650,6 +650,11 @@ class AflowCheckSelfTest(unittest.TestCase):
         self.b.pes[t].sort(key=lambda x: (x["row"], x["col"], x["loc"]))
         self.fails("A12", also=("A3", "A10"))   # the moved init breaks its own path
 
+    def test_a_first_product_whose_init_is_nowhere_fails_A12(self):   # CodeRabbit on #855, its second review
+        t, a = next((t, a) for t, a in self.b.entries(ac.LOC_A) if a["flags"] & ac.F_FIRST and a["flags"] & ac.F_INIT)
+        self.b.pes[t] = [x for x in self.b.pes[t] if (x["row"], x["col"], x["loc"]) != (a["row"], a["col"], ac.LOC_CIN)]
+        self.fails("A12")
+
     def test_number_systems_the_checker_cannot_compute_are_named_not_checked(self):
         self.b.manifest["nodes"][0]["values"] = {"element": "posit8", "accumulator": "posit32"}
         t, e = next((t, e) for t, e in self.b.entries(ac.LOC_ACC))

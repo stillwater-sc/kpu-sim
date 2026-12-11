@@ -822,8 +822,10 @@ def _check_mac(bad, what, cur, prv, i, j, a, acc, arith):
                 start = cin["value"]
             elif init is not None and init["command"] == a["command"] and init["origin"] == i:
                 start = init["value"]
-            else:
-                start = None
+            else:   # the array holds one or the other for such a product: a record with neither is inconsistent
+                bad("A12", f"{what} product of command {a['command']} element {a['k']} starts a reduction from an "
+                           f"init, but neither its C-in nor its init register holds that init")
+                return
     elif prv is not None and (i, j, LOC_ACC) in prv:
         start = prv[(i, j, LOC_ACC)]["value"]
     if start is None or not arith.ok:
