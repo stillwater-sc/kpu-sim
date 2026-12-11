@@ -33,6 +33,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The domain-flow debugger's `STREAM` event opens the PE-array view, and the view links back** (#836, the
+  last link of `docs/plans/pe-array-dataflow-view.md`). The aflow manifest's commands name their program step
+  (`step`, optional: version 1 still), the one the run's `dflow` gives the command's `STREAM` event;
+  `machine_command_steps` computes it for both records, so the join is one rule. A `STREAM` event in the mesh
+  view links to the array view on its node, at its start, with `command=` outlining the command's rows; the
+  view's bar shows the command's step and links to the debugger at it (`#step=<s>`, which the mesh view now
+  opens at). Clicking a row marks its command, and a row's hover names its step. `aflow_check.py` reads `step`
+  (an integer >= 0 or null; anything else exits 2) and A0 holds that the steps rise with the ids.
 - **The matmul guide reads the PE array on its one-tile run** (#836, step 4 of
   `docs/plans/pe-array-dataflow-view.md`). The run records `--aflow on`, section 4 checks it with
   `aflow_check.py`, and section 5's "The PE-array view" shows a screenshot and the three clocks to look at:

@@ -64,6 +64,28 @@ def out(expr):
     return "process.stdout.write(JSON.stringify(%s));" % expr
 
 
+class ArrayLinkTest(unittest.TestCase):
+    """#836: a STREAM event links to the PE-array view on its node, at its start, marking the command whose step it is."""
+
+    AFLOW = {"format": "kpu-aflow", "nodes": [{"node": 0, "commands": [{"id": 0, "step": 7}, {"id": 1, "step": 12}]},
+                                              {"node": 2, "commands": [{"id": 0}]}]}
+
+    def test_the_link_names_the_node_the_clock_and_the_command(self):
+        got = node(out("[L.arrayLink(D, '/files/r/aflow/', 0, 12, 1500.7), L.arrayLink(D, '/files/r/aflow/', 0, 9, 0),"
+                       " L.arrayLink(D, '/files/r/aflow/', 2, 3, 10), L.arrayLink(D, '/files/r/aflow/', 1, 7, 0),"
+                       " L.arrayLink(null, '/files/r/aflow/', 0, 7, 0), L.arrayLink(D, '/files/a&b/aflow/', 0, 7, -5)]"),
+                   self.AFLOW)
+        self.assertEqual(got[0], "/view/array/index.html?bundle=/files/r/aflow/&node=0&ps=1500&command=1")
+        self.assertEqual(got[1], "/view/array/index.html?bundle=/files/r/aflow/&node=0&ps=0")   # no command at that step
+        self.assertEqual(got[2], "/view/array/index.html?bundle=/files/r/aflow/&node=2&ps=10")  # a record before the steps
+        self.assertEqual(got[3:5], [None, None])   # a node not recorded, or no record: no link
+        self.assertEqual(got[5], "/view/array/index.html?bundle=/files/a%26b/aflow/&node=0&ps=0&command=0")
+
+    def test_a_step_in_the_hash(self):
+        got = node(out("['#step=41', '#x=1&step=3', '#step=', '', '#steps=4'].map(L.stepOfHash)"))
+        self.assertEqual(got, [41, 3, None, None, None])
+
+
 class SlotsTest(unittest.TestCase):
     """An action's line says which slot it writes, how many reads release it, and what it reads."""
 
@@ -271,7 +293,7 @@ class RunTest(unittest.TestCase):
                     if (run / "lb.dflow" / "manifest.json").is_file():   # step 3b: L-B's values beside it
                         self.assertTrue(page.is_visible("#meshvalbox"), s)
                         self.assertTrue(page.is_visible("#meshheat"), s)
-                    hrefs = page.eval_on_selector_all("#meshev a", "e => e.map(x => x.getAttribute('href'))")
+                    hrefs = page.eval_on_selector_all("#meshev a:not(.arraylink)", "e => e.map(x => x.getAttribute('href'))")
                     for h in hrefs:
                         self.assertRegex(h, r"^/view/machine/index\.html\?run=" + run.name + r"&event=\d+$")
                 self.assertEqual(errors, [])

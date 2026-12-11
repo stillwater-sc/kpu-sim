@@ -21,7 +21,8 @@ that clock); a check that needs the clock before or after skips a clock whose ne
 whole, so their clocks are checked wherever they fall:
     A0  shape       every stream is whole, and holds as many records as the manifest counts; frames are in clock
                     order, inside the window and the run; entries name a PE of the array and a location 0..5, in
-                    row-major and location order, one entry per location; an A or B row names a lane of the array
+                    row-major and location order, one entry per location; an A or B row names a lane of the array;
+                    the commands' program steps, where named, rise with their ids
     A1  A east      an A element at PE(i, j) in clock t was at PE(i, j-1) in t-1, or (j = 0) entered the west edge on
                     row i in t-1: same command and element; and (j < C-1) it is at PE(i, j+1) in t+1; and an A that
                     entered the west edge on row i in t-1 is at PE(i, 0) in t. An A the array drops is a violation
@@ -163,7 +164,14 @@ def load(bundle):
             if cid is None or width is None or cid in by_id:
                 raise Unreadable(f"node {n.get('node')!r}: a command {c!r} needs a distinct integer id (0..65534) "
                                  f"and an integer b_lanes")
+            # its program step, the dflow's (#836): absent in a record before it, null for a command with none
+            step = c.get("step")
+            if step is not None and _int(step, 0, 2 ** 64 - 1) is None:
+                raise Unreadable(f"node {n.get('node')!r}: command {cid}'s step {step!r} is not a step (an integer >= 0, "
+                                 f"or null)")
             by_id[cid] = {"b_lanes": c["b_lanes"]} if "b_lanes" in c else {}
+            if step is not None:
+                by_id[cid]["step"] = step
         raw = {k: _read(d / v) for k, v in names.items()}
         out.append({"node": n.get("node"), "R": R, "C": C, "D": D, "meta": n, "names": names, "raw": raw,
                     "commands": by_id})
@@ -330,6 +338,14 @@ def _check_node(rep, node, lo, hi, last, limit):
                      ("edges", len(edges))):
         if key in counts_m and counts_m[key] != got:   # a stream lost whole, or cut, though its bytes are whole
             bad("A0", f"the manifest counts {counts_m[key]} {key}; the stream holds {got}")
+    prev = None   # the commands' steps: a node's commands fire in its calls' order, so their steps rise with the id
+    for cid in sorted(commands):
+        step = commands[cid].get("step")
+        if step is None:
+            continue
+        if prev is not None and step <= prev[1]:
+            bad("A0", f"command {cid} names step {step}, not after command {prev[0]}'s step {prev[1]}")
+        prev = (cid, step)
     for name, clocks in (("pes", list(pes_index)), ("lanes", list(lanes_index)), ("edges", [e[0] for e in edges])):
         if clocks != sorted(clocks):
             bad("A0", f"{name} are not in clock order")

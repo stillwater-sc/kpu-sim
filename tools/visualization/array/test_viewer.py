@@ -25,6 +25,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -299,6 +300,45 @@ out({ other: A.fault(mk('n0.array')), own: A.fault(mk('n3.array')), legacy: A.fa
         self.assertEqual(got["own"]["pe"], [3, 7])
         self.assertEqual(got["legacy"]["pe"], [3, 7])   # a record without the array's name keeps the old reading
 
+    # #836's STREAM link: each command names its program step, and the view links back to the domain-flow debugger.
+    def test_each_command_names_its_step(self):
+        cmds = Record.get()["meta"]["commands"]
+        got = node("out({steps: N.commands.map(c => A.commandStep(N, c.id)), none: A.commandStep(N, 65535),"
+                   " title: A.describeRow(N, N.rows[0]).title, cmd0: N.rows[0].command});")
+        self.assertEqual(got["steps"], [c["step"] for c in cmds])
+        self.assertTrue(all(isinstance(x, int) for x in got["steps"]), "the fixture's commands name their steps")
+        self.assertIsNone(got["none"])
+        step = next(c["step"] for c in cmds if c["id"] == got["cmd0"])
+        self.assertIn("command %d (step %d)" % (got["cmd0"], step), got["title"])
+
+    def test_a_record_without_steps_names_none(self):
+        got = node("N.commands = N.commands.map(c => { const d = Object.assign({}, c); delete d.step; return d; });"
+                   " N.commands[0] && (N.commands[0].step = null);"
+                   " out({s: A.commandStep(N, 0), title: A.describeRow(N, N.rows[0]).title});")
+        self.assertIsNone(got["s"])
+        self.assertNotIn("step", got["title"])
+
+    def test_the_command_parameter_is_a_command_id_or_nothing(self):
+        got = node("out(['3', '0', '', null, '-1', '1.5', 'x', '99999999999999999999'].map(A.commandParam));")
+        self.assertEqual(got, [3, 0, None, None, None, None, None, None])
+
+    def test_the_link_back_is_the_runs_dflow_at_the_step(self):
+        got = node("out([A.dflowHref('/files/2026-12-10-a/aflow/', 41), A.dflowHref('/files/runs/x/aflow', 0),"
+                   " A.dflowHref('/files/r/aflow/', null), A.dflowHref('/elsewhere/aflow/', 3),"
+                   " A.dflowHref('/files/a&b/aflow/', 2)]);")
+        self.assertEqual(got[0], "/view/domainflow/index.html?bundle=/files/2026-12-10-a/dflow/#step=41")
+        self.assertEqual(got[1], "/view/domainflow/index.html?bundle=/files/runs/x/dflow/#step=0")
+        self.assertEqual(got[2:4], [None, None])   # no step, or a bundle that is not a run's: no link
+        self.assertEqual(got[4], "/view/domainflow/index.html?bundle=/files/a%26b/dflow/#step=2")   # a query-safe run
+
+    def test_the_marked_command_is_its_nodes_and_drawn_only_in_view(self):
+        # CodeRabbit on #853: a selection names its node, and a marked row outside the view draws no outline.
+        page = PAGE.read_text(encoding="utf-8")
+        self.assertIn("S.cmdNode === S.N.node", page)
+        self.assertIn("S.cmdNode = S.N.node", page)
+        self.assertIn("ext[1] >= S.v0 && ext[0] <= S.v1", page)
+        self.assertNotIn("r.command === S.cmd", page)   # drawn through marked(), never the bare id
+
     def test_the_page_drops_a_stale_node_load(self):
         page = (HERE / "index.html").read_text(encoding="utf-8")
         body = page[page.index("async function openNode"):]
@@ -331,6 +371,60 @@ out({ other: A.fault(mk('n0.array')), own: A.fault(mk('n3.array')), legacy: A.fa
             expr = m.group(1)
             for raw in re.findall(r"\+ ([A-Za-z_][\w.]*(?:\([^)]*\))?) \+", expr):
                 self.assertTrue(raw.startswith("esc(") or raw in {"t"}, (raw, expr[:120]))
+
+
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:   # the browser check is optional
+    sync_playwright = None
+
+
+@unittest.skipIf(sync_playwright is None, "Playwright is not installed: the browser check is skipped")
+class StreamLinkTest(unittest.TestCase):
+    """#836: the domain-flow debugger's STREAM event opens this view on its command, and the view links back to the
+    debugger at that command's step, on the run the fixture's aflow bundle belongs to (its dflow beside it)."""
+
+    def test_a_stream_event_and_the_view_link_each_other(self):
+        run = BUNDLE.parent
+        if not (run / "dflow" / "manifest.json").is_file():
+            self.skipTest("the aflow bundle is not in a run directory with a dflow record")
+        sys.path.insert(0, str(HERE.parents[1] / "debug-server"))
+        from kpu_debug.server import make_server
+        man = json.loads((BUNDLE / "manifest.json").read_text())
+        n0 = man["nodes"][0]
+        streams = [c for c in n0["commands"] if not c["vector"]]
+        if not streams:
+            self.skipTest("the record has no stream command")
+        cmd = next((c for c in streams if c["id"] > 0), streams[0])   # past command 0 when there is one: an id carried
+        srv = make_server(run.parent, port=0, poll=3600)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        try:
+            with sync_playwright() as p:
+                try:
+                    b = p.chromium.launch()
+                except Exception as e:
+                    self.skipTest(f"Chromium is not installed for Playwright: {e}")
+                page = b.new_page(viewport={"width": 1400, "height": 900})
+                errors = []
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                page.goto(f"{base}/view/domainflow/index.html?bundle=/files/{run.name}/dflow/#step={cmd['step']}")
+                page.wait_for_selector("#meshev a.arraylink", timeout=10000)
+                self.assertEqual(page.text_content("#meshpos"), str(cmd["step"]))   # the deep link's step
+                hrefs = page.eval_on_selector_all("#meshev a.arraylink", "e => e.map(x => x.getAttribute('href'))")
+                self.assertEqual(len(hrefs), 1, hrefs)
+                self.assertRegex(hrefs[0], r"^/view/array/index\.html\?bundle=/files/" + re.escape(run.name) +
+                                 r"/aflow/&node=%d&ps=\d+&command=%d$" % (n0["node"], cmd["id"]))
+                page.click("#meshev a.arraylink")
+                page.wait_for_selector("#dflowlink", timeout=10000)
+                self.assertIn("command %d · step %d" % (cmd["id"], cmd["step"]), page.text_content("#cmd"))
+                back = page.get_attribute("#dflowlink", "href")
+                self.assertEqual(back, f"/view/domainflow/index.html?bundle=/files/{run.name}/dflow/#step={cmd['step']}")
+                self.assertEqual(errors, [])
+                b.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":

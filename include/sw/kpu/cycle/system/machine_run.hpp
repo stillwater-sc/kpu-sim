@@ -172,6 +172,11 @@ inline MachineRun run_machine(const program::csp::DistributedProgram& p, const p
         if (aflow) {   // the components die with the machine; the record is finished below, with the run's failure
             aflow->detach();
             aflow_end = m.kpu().cycle();
+            try {   // the commands' steps, the dflow's: optional, like the record, so a failure never costs the run
+                aflow->command_steps(machine_command_steps(p, executed));
+            } catch (const std::exception& e) {   // the commands name no step (CodeRabbit on #853)
+                out.records.aflow_notes.push_back(std::string("the commands' program steps could not be joined: ") + e.what());
+            }
         }
         out.records.xue = xue->finish();
         out.records.counters = counters_json(m.sim());

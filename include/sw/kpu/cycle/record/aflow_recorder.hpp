@@ -169,6 +169,11 @@ public:
         }
     }
 
+    // Each node's commands' program steps (machine_command_steps: node n's command c is its c-th call): the manifest
+    // names command c's step, the domain-flow debugger's for its STREAM event, so the two views link to each other. A
+    // command with none (a node not given, a command past its steps) names null.
+    void command_steps(std::map<std::uint32_t, std::vector<std::uint64_t>> steps) { steps_ = std::move(steps); }
+
     [[nodiscard]] std::optional<Cycle> truncated_at() const { return truncated_at_; }
     // Why the recording stopped short of its cap, if it did ("" otherwise): the manifest's "incomplete". Formatted
     // here, after the run, since the stop itself allocates nothing (it may be an allocation's failure).
@@ -209,11 +214,14 @@ public:
                 detail::put8(rows, w.flags);
             }
             nlohmann::json commands = nlohmann::json::array();
+            const auto steps = steps_.find(n->node);
             for (std::size_t i = 0; i < n->program.size(); ++i) {
                 const StreamerCommand& c = n->program[i];
+                const nlohmann::json step = steps != steps_.end() && i < steps->second.size() ? nlohmann::json(steps->second[i])
+                                                                                              : nlohmann::json(nullptr);
                 commands.push_back({{"id", i}, {"k", c.k}, {"a_lanes", c.a.lanes}, {"b_lanes", c.b.lanes},
                                     {"init_lanes", c.init.lanes}, {"first", c.first}, {"last", c.last},
-                                    {"vector", c.vector.has_value()}, {"result", c.result.has_value()}});
+                                    {"vector", c.vector.has_value()}, {"result", c.result.has_value()}, {"step", step}});
             }
             nodes.push_back({{"node", n->node},
                              {"block", n->block},
@@ -486,6 +494,7 @@ private:
     double period_ps_;
     std::string producer_;
     std::vector<std::unique_ptr<Node>> nodes_;
+    std::map<std::uint32_t, std::vector<std::uint64_t>> steps_;   // command_steps()
     std::uint64_t bytes_ = 0;
     std::optional<Cycle> truncated_at_;
     enum class StopWhy : std::uint8_t { none, cap, out_of_memory, past_u32 };

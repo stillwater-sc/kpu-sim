@@ -580,6 +580,78 @@ TEST_CASE("aflow: a vector row's words are its operand's, a rowsum's in_cols", "
     CHECK(vector_rows > 0);
 }
 
+TEST_CASE("aflow: each command names its program step, its STREAM event's in the dflow", "[cycle][aflow][dmm]") {
+    // The domain-flow debugger's STREAM event links to the PE-array view by its step (#836): the manifest's command c
+    // names the step its dflow event carries, node 0's c-th call.
+    namespace rec = sw::kpu::program::record;
+    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1.json");
+    const dist::DistributedProgram p = bias_row_program();
+    MachineRunOptions o;
+    o.aflow = AflowWindow{};
+    const MachineRun mr = run_machine(p, s, 0, dist::distributed_inputs(p, 1), o);
+    REQUIRE(mr.run.ok);
+    REQUIRE(mr.records.aflow);
+    const auto& cmds = mr.records.aflow->manifest["nodes"][0]["commands"];
+    REQUIRE(cmds.size() > 1);   // more than one, so a command off by one names another's step
+    const rec::DflowMeshRecord& df = mr.records.dflow;
+    const auto& kinds = rec::dflow7_event_kinds();
+    const auto stream = static_cast<std::uint8_t>(std::find(kinds.begin(), kinds.end(), "STREAM") - kinds.begin());
+    std::vector<std::uint64_t> stream_steps;   // node 0's STREAM events' steps, by start
+    for (const auto& e : df.events)
+        if (e.kind == stream && e.action != rec::DflowMeshRecord::kNone64 && df.steps.at(e.action).node == 0)
+            stream_steps.push_back(e.action);
+    std::vector<std::uint64_t> named;
+    for (const auto& c : cmds) {
+        CAPTURE(c.dump());
+        REQUIRE(c["step"].is_number_unsigned());
+        const std::uint64_t step = c["step"];
+        REQUIRE(step < df.steps.size());
+        CHECK(df.steps[step].kind == 5);   // a call (dflow7_step_kinds)
+        CHECK(df.steps[step].node == 0);
+        if (!named.empty()) CHECK(step > named.back());   // in the order the commands fire
+        if (!c["vector"].get<bool>()) named.push_back(step);
+    }
+    std::sort(stream_steps.begin(), stream_steps.end());
+    CHECK(named == stream_steps);   // one STREAM event a command, at the step its command names
+
+    SECTION("a recorder told no steps names none") {
+        Chain c(1);
+        AflowRecorder r(AflowWindow{}, 1000, "test");
+        r.attach(0, "array", c.rig.array, c.rig.st);
+        REQUIRE(c.rig.sim.run_until_idle(kLimit));
+        r.detach();
+        const AflowRecord ar = r.finish(c.rig.kpu.cycle());
+        CHECK(ar.manifest["nodes"][0]["commands"][0]["step"].is_null());
+    }
+}
+
+TEST_CASE("aflow: a getrf takes no Streamer command's step", "[cycle][aflow]") {
+    // CodeRabbit on #853: a getrf is the panel unit's, so the Streamer's command 0 after it is the call after it. On
+    // node 0: a load, a getrf, a gemm, a sum; on node 1: a gemm. Steps are the places in the executed order.
+    using A = dist::MeshAction;
+    dist::DistributedProgram p;
+    const auto act = [&](A::Kind k, const char* op) {
+        A a;
+        a.kind = k;
+        a.op = op;
+        p.actions.push_back(a);
+        return p.actions.size() - 1;
+    };
+    dist::MeshProcess n0, n1;
+    n0.id.role = dist::Role::Compute;
+    n0.id.node = 0;
+    n1.id.role = dist::Role::Compute;
+    n1.id.node = 1;
+    const std::size_t load = act(A::Kind::Load, ""), getrf = act(A::Kind::Call, "getrf"), gemm = act(A::Kind::Call, "gemm"),
+                      sum = act(A::Kind::Call, "sum"), gemm1 = act(A::Kind::Call, "gemm");
+    n0.actions = {load, getrf, gemm, sum};
+    n1.actions = {gemm1};
+    p.processes = {n0, n1};
+    const auto steps = machine_command_steps(p, {load, gemm1, getrf, gemm, sum});
+    CHECK(steps.at(0) == std::vector<std::uint64_t>{3, 4});   // the gemm and the sum, not the getrf at step 2
+    CHECK(steps.at(1) == std::vector<std::uint64_t>{1});
+}
+
 TEST_CASE("aflow: the writer removes only its own temporary", "[cycle][aflow]") {
     namespace fs = std::filesystem;
     const std::string dir = std::string(KPU_BINARY_DIR) + "/aflow_writer";
