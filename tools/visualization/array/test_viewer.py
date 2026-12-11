@@ -331,6 +331,14 @@ out({ other: A.fault(mk('n0.array')), own: A.fault(mk('n3.array')), legacy: A.fa
         self.assertEqual(got[2:4], [None, None])   # no step, or a bundle that is not a run's: no link
         self.assertEqual(got[4], "/view/domainflow/index.html?bundle=/files/a%26b/dflow/#step=2")   # a query-safe run
 
+    def test_the_marked_command_is_its_nodes_and_drawn_only_in_view(self):
+        # CodeRabbit on #853: a selection names its node, and a marked row outside the view draws no outline.
+        page = PAGE.read_text(encoding="utf-8")
+        self.assertIn("S.cmdNode === S.N.node", page)
+        self.assertIn("S.cmdNode = S.N.node", page)
+        self.assertIn("ext[1] >= S.v0 && ext[0] <= S.v1", page)
+        self.assertNotIn("r.command === S.cmd", page)   # drawn through marked(), never the bare id
+
     def test_the_page_drops_a_stale_node_load(self):
         page = (HERE / "index.html").read_text(encoding="utf-8")
         body = page[page.index("async function openNode"):]

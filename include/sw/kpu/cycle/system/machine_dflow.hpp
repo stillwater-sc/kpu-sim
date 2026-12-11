@@ -11,7 +11,8 @@
 //   DMA_LOAD    a load of its tile, by a DMA process          DMA_STORE   its engine's next store
 //   MESH_PUSH   a push of its tile, by its node's mover on its side, to its neighbour
 //   BLOCK_MOVE  a feed of its tile at its node, by its mover   WRITEBACK   a drain of its tile at its node
-//   STREAM, VECTOR, RESULT   its node's c-th call, for its command c (one command a call, in order)
+//   STREAM, VECTOR, RESULT   its node's c-th Streamer call, for its command c (one command a call, in order; a getrf
+//                            is the panel unit's, and makes none)
 // A push and the receive that lands it are one MESH event, the push's start to the receive's end (one
 // data step, E2), paired by its flow (the tile, and the node and slot it lands in), from node * 2^32 +
 // slot to node * 2^32 + slot (dflow-v7-level2.md §2.2). A result is a COMBINE (a vector command's) or a DRAIN (the array's). A DMA Load's
@@ -69,8 +70,9 @@ inline std::vector<Picoseconds> mesh_hop_ends(const std::vector<MachineTransacti
     return end;
 }
 
-// Each node's Streamer commands' program steps (#836): node n's command c is its c-th call, in L-B's executed order,
-// and a step is an action's place in that order (MeshRecordBuilder's steps). The join below gives a STREAM, VECTOR or
+// Each node's Streamer commands' program steps (#836): node n's command c is its c-th call the Streamer runs, in L-B's
+// executed order, and a step is an action's place in that order (MeshRecordBuilder's steps). A getrf is the panel
+// unit's (run_distributed.hpp): it makes a panel command, not a Streamer one, so it is not counted (CodeRabbit, #853). The join below gives a STREAM, VECTOR or
 // RESULT event its step by it, and the aflow record's manifest names each command's step by it, so the PE-array view
 // and the domain-flow debugger link to each other.
 inline std::map<std::uint32_t, std::vector<std::uint64_t>> machine_command_steps(const program::csp::DistributedProgram& p,
@@ -81,7 +83,8 @@ inline std::map<std::uint32_t, std::vector<std::uint64_t>> machine_command_steps
     std::map<std::uint32_t, std::vector<std::uint64_t>> out;
     for (std::size_t step = 0; step < executed.size(); ++step) {
         const std::size_t ai = executed[step];
-        if (p.actions.at(ai).kind != program::csp::MeshAction::Kind::Call) continue;
+        const auto& a = p.actions.at(ai);
+        if (a.kind != program::csp::MeshAction::Kind::Call || a.op == "getrf") continue;
         const auto n = node_of.find(ai);
         if (n != node_of.end()) out[n->second].push_back(step);
     }

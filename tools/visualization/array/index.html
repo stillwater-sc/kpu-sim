@@ -137,7 +137,10 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;"
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 const S = { m: null, base: null, N: null, sched: null, act: [], t: 0, v0: 0, v1: 100, playing: null, fault: null,
-            hits: [], cellHits: null, cmd: null };
+            hits: [], cellHits: null, cmd: null, cmdNode: null };
+// The marked command, on the node shown: a command is its node's (CodeRabbit on #853: a click on the old node's
+// schedule while another node loads must not mark the new node's command of that id).
+const marked = () => S.N && S.cmd !== null && S.cmdNode === S.N.node ? S.cmd : null;
 const params = new URLSearchParams(location.search);
 
 // ------------------------------------------------------------------ loading
@@ -168,6 +171,7 @@ async function load() {
   }
   $("node").value = String(pick.node);
   S.cmd = AD.commandParam(params.get("command"));   // the node asked for: another node's commands are not this one's
+  S.cmdNode = pick.node;
   await openNode(pick, true);
 }
 
@@ -221,10 +225,10 @@ async function openNode(entry, first) {
 // The marked command: its id and step, and the domain-flow debugger at that step (a machine run's dflow, beside its
 // aflow). Its rows are outlined in the schedule.
 function showCommand() {
-  const el = $("cmd");
-  if (!S.N || S.cmd === null) { el.textContent = ""; return; }
-  const step = AD.commandStep(S.N, S.cmd), href = AD.dflowHref(S.base.pathname, step);
-  el.innerHTML = "command " + esc(S.cmd) + (step === null ? "" : " · step " + esc(step)) +
+  const el = $("cmd"), c = marked();
+  if (c === null) { el.textContent = ""; return; }
+  const step = AD.commandStep(S.N, c), href = AD.dflowHref(S.base.pathname, step);
+  el.innerHTML = "command " + esc(c) + (step === null ? "" : " · step " + esc(step)) +
     (href ? ' <a id="dflowlink" href="' + esc(href) + '" title="Open the domain-flow debugger at this command\'s step">domain flow</a>' : "");
 }
 
@@ -285,7 +289,7 @@ function drawSchedule() {
   }
   S.hits = [];
   const colours = { read: css("--read"), wait: css("--wait"), write: css("--write") };
-  const narrow = S.sched.narrowest;
+  const narrow = S.sched.narrowest, cmd = marked();
   lanes.forEach((l, i) => {
     const y = AXIS_H + i * ROW_H;
     if (i % 2) { g.fillStyle = css("--lane"); g.fillRect(LABEL_W, y, W - LABEL_W, ROW_H); }
@@ -306,7 +310,7 @@ function drawSchedule() {
       }
       const ext = AD.extent(N, r);   // the hover covers what is drawn, an unfinished stream to the record's end
       if (ext) S.hits.push({ y, x0: x(ext[0]), x1: x(ext[1]), r });
-      if (ext && S.cmd !== null && r.command === S.cmd) {   // the marked command's rows
+      if (ext && cmd !== null && r.command === cmd && ext[1] >= S.v0 && ext[0] <= S.v1) {   // the marked command's rows in view
         g.strokeStyle = css("--accent"); g.lineWidth = 1.5;
         g.strokeRect(Math.max(LABEL_W, x(ext[0])) - 0.5, y + 0.5, Math.max(2, x(ext[1]) - Math.max(LABEL_W, x(ext[0])) + 1), ROW_H - 1);
       }
@@ -333,7 +337,7 @@ function drawSchedule() {
   window.addEventListener("mouseup", ev => {
     if (drag && !drag.moved && ev.target === cv) {   // a click: the clock there, and the row's command marked
       const h = hitAt(ev);
-      if (h) { S.cmd = h.r.command; showCommand(); }
+      if (h) { S.cmd = h.r.command; S.cmdNode = S.N.node; showCommand(); }
       setClock(tAt(ev));
     }
     drag = null; cv.style.cursor = "grab";

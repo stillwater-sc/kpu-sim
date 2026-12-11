@@ -625,6 +625,33 @@ TEST_CASE("aflow: each command names its program step, its STREAM event's in the
     }
 }
 
+TEST_CASE("aflow: a getrf takes no Streamer command's step", "[cycle][aflow]") {
+    // CodeRabbit on #853: a getrf is the panel unit's, so the Streamer's command 0 after it is the call after it. On
+    // node 0: a load, a getrf, a gemm, a sum; on node 1: a gemm. Steps are the places in the executed order.
+    using A = dist::MeshAction;
+    dist::DistributedProgram p;
+    const auto act = [&](A::Kind k, const char* op) {
+        A a;
+        a.kind = k;
+        a.op = op;
+        p.actions.push_back(a);
+        return p.actions.size() - 1;
+    };
+    dist::MeshProcess n0, n1;
+    n0.id.role = dist::Role::Compute;
+    n0.id.node = 0;
+    n1.id.role = dist::Role::Compute;
+    n1.id.node = 1;
+    const std::size_t load = act(A::Kind::Load, ""), getrf = act(A::Kind::Call, "getrf"), gemm = act(A::Kind::Call, "gemm"),
+                      sum = act(A::Kind::Call, "sum"), gemm1 = act(A::Kind::Call, "gemm");
+    n0.actions = {load, getrf, gemm, sum};
+    n1.actions = {gemm1};
+    p.processes = {n0, n1};
+    const auto steps = machine_command_steps(p, {load, gemm1, getrf, gemm, sum});
+    CHECK(steps.at(0) == std::vector<std::uint64_t>{3, 4});   // the gemm and the sum, not the getrf at step 2
+    CHECK(steps.at(1) == std::vector<std::uint64_t>{1});
+}
+
 TEST_CASE("aflow: the writer removes only its own temporary", "[cycle][aflow]") {
     namespace fs = std::filesystem;
     const std::string dir = std::string(KPU_BINARY_DIR) + "/aflow_writer";
