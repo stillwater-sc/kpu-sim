@@ -131,7 +131,7 @@ csp 2 matmul on dmm1x1 (1 nodes, 6 processes, 8 actions; inputs synthesized)
   every tile the machine left in L3, L2 and DRAM matches L-B's
   L-B's tile-op trace (19 ops) replays to L-B's values
   the operational laws hold on all 306 components and links
-  aflow: 1 node, 0.7 MB
+  aflow: 1 node, 0.9 MB
   L-T1  makespan 166 cycles, 11 tile moves and computes, 1 chains (uncalibrated)
   run directory: runs/matmul/one_tile (open it with tools/debug-server)
 ```
@@ -150,7 +150,7 @@ What happened, in order:
    run directory (section 4 reads it).
 6. **"the operational laws hold".** Every component's and link's counters obey flow balance, U = XS
    and N = XR. A timing model whose counters break these is accounting wrongly, whatever its makespan.
-7. **"aflow: 1 node, 0.7 MB".** `--aflow on` recorded node 0's L1 stream buffers and PE array, every
+7. **"aflow: 1 node, 0.9 MB".** `--aflow on` recorded node 0's L1 stream buffers and PE array, every
    clock, into `aflow/` (section 5 reads it). Without it, nothing is recorded and the run is unchanged.
 8. **L-T1** moved whole tiles under the same credits and reports a makespan. It is **uncalibrated**:
    don't compare its 166 cycles with L-CA's 287. L-T1's values on csp 2 are #795.
@@ -204,10 +204,12 @@ python3 tools/trace/aflow_check.py runs/matmul/one_tile/aflow --summary
 - **`aflow_check.py`**: the PE array's record holds to the machine's orientation and to conservation: A
   moves east from the west edge and B south from the north edge, one PE a clock; every A meets its B, or
   its product is padded (A passing columns with no B, past column 15 here); each L1 stream buffer streams one element a clock; and every L2 row is back from L2 by its write.
-  `--summary` says how close the L2 came to starving the array:
+  It also checks the values: each element keeps its value from its L2 row to every PE it passes, and each
+  accumulator's partial sum is the int8 into int32 MAC of the A and B its PE held.
+  `--summary` says how close the L2 came to starving the array, and the number systems it checked:
 
   ```
-    node 0: 32 rows, narrowest slack 6, 0 seamless writes, 0 bubbles (0 clocks)
+    node 0: 32 rows, narrowest slack 6, 0 seamless writes, 0 bubbles (0 clocks); values int8 into int32
   ```
 
 Each exits 0 when everything holds, 1 on a violation, and 2 when it cannot read its input.

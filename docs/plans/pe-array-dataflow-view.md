@@ -2,7 +2,8 @@
 
 **Date:** 2026-12-09
 **Status:** In Progress (step 1, the record, merged in #842; step 2, the checker, merged in #843; step 3, the occupancy view, merged in #845; step 4, the guide, merged in #848; the domain-flow debugger's
-`STREAM` link: each manifest command names its program step)
+`STREAM` link: each manifest command names its program step; step 5, the value view: its record, format version 2,
+with the checker's value invariants A10-A12)
 **Tracking:** #836. Related: #835 (the trace's `DRAIN` port is `North`), #547 (the PE clock classes), #594 (the PE array).
 
 ## 1. Problem Statement
@@ -324,10 +325,10 @@ clock and empties, one cell a clock, into the array:
 
 ### 3.6 Built on the same record later: the value view
 
-Version 2 of the format adds a `u32 value` to each `pes` entry, the register's bits, plus the lanes' block
-words. The occupancy view ignores it, and the value view prints it in each slot. The value view then shows
-the accumulator's partial sums growing along a reduction, and a result's bits leaving the north edge. It is
-a separate PR and a format bump, because it adds a field.
+Version 2 of the format, recorded since #855, adds a `u32 value` to each `pes` entry and edge event, the
+register's bits, plus the rows' words (`node<n>.words`). The occupancy view ignores them. The value view, still to
+come, prints them in each slot: the accumulator's partial sums growing along a reduction, and a result's bits
+leaving the north edge. It reads the version-2 record as it is: the display needs no further format change.
 
 ### 3.7 How it fits the debug server and the other views
 

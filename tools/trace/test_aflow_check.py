@@ -46,6 +46,7 @@ class Bundle:
             rec = ac.load(self.dir)
             self.node = rec["nodes"][0]
             self.rows, self.pes, self.lanes, self.edges, bad = ac.decode(self.node)
+            self.words = ac.decode_words(self.node)   # version 2's: each written row's words
             assert not bad, bad
         except BaseException:
             shutil.rmtree(self.tmp, ignore_errors=True)
@@ -56,20 +57,24 @@ class Bundle:
 
     def save(self):
         # The manifest counts what the streams hold (A0 checks it): kept in step with the edits a test makes.
-        self.manifest["nodes"][0]["counts"] = {"rows": len(self.rows), "pes_frames": len(self.pes),
-                                               "lanes_frames": len(self.lanes), "edges": len(self.edges)}
+        # Written in the manifest's version: a test may turn the copy into a version-1 record (version1()).
+        L = ac.LAYOUTS[self.manifest["version"]]
+        counts = {"rows": len(self.rows), "pes_frames": len(self.pes), "lanes_frames": len(self.lanes),
+                  "edges": len(self.edges)}
+        if L.values:
+            counts["words"] = len(self.words)
+        self.manifest["nodes"][0]["counts"] = counts
         (self.dir / "manifest.json").write_text(json.dumps(self.manifest))
         b = bytearray()
         for w in self.rows:
-            b += ac.ROW.pack(w["issued"], w["returned"], w["written"], w["first_out"], w["last_out"], ord(w["side"]),
-                             w["lane"], w["command"], w["slot"], w["l2_row"], w["elements"], w["flags"])
+            b += L.row.pack(*[ord(w[k]) if k == "side" else w[k] for k in L.row_keys])
         self.path("rows").write_bytes(bytes(b))
         b = bytearray()
         for t in sorted(self.pes):
             es = self.pes[t]
             b += ac.FRAME.pack(t, len(es))
             for e in es:
-                b += ac.PE.pack(e["row"], e["col"], e["loc"], e["flags"], e["command"], e["k"], e["origin"])
+                b += L.pe.pack(*[e[k] for k in L.pe_keys])
         self.path("pes").write_bytes(bytes(b))
         b = bytearray()
         for t in sorted(self.lanes):
@@ -79,9 +84,19 @@ class Bundle:
         self.path("lanes").write_bytes(bytes(b))
         b = bytearray()
         for e in self.edges:
-            b += ac.EDGE.pack(e["clock"], e["edge"], e["index"], e["command"], e["k_or_row"], e["flags"])
+            b += L.edge.pack(*[e[k] for k in L.edge_keys])
         self.path("edges").write_bytes(bytes(b))
+        if L.values:
+            self.path("words").write_bytes(b"".join(w.to_bytes(4, "little") for w in self.words))
         return self.dir
+
+    def version1(self):
+        """The copy as a version-1 record, written before the values: no words stream, no values."""
+        n = self.manifest["nodes"][0]
+        self.path("words").unlink()
+        self.manifest["version"] = 1
+        n.pop("values")
+        n["streams"].pop("words")
 
     def entries(self, loc, pred=lambda t, e: True):
         """Every (clock, entry) at location `loc`, in clock order, that `pred` admits."""
@@ -154,7 +169,7 @@ class AflowCheckSelfTest(unittest.TestCase):
     def test_an_A_off_its_path_fails_A1(self):
         t, e = self.b.entries(ac.LOC_A, lambda t, e: e["col"] > 0)[len(self.b.entries(ac.LOC_A)) // 3]
         e["k"] ^= 1
-        self.fails("A1", also=("A5",))
+        self.fails("A1", also=("A5", "A12"))   # its product no longer matches its accumulator
 
     # A2: B moves south.
     def test_a_B_off_its_path_fails_A2(self):
@@ -189,7 +204,7 @@ class AflowCheckSelfTest(unittest.TestCase):
         t, acc = self.b.entries(ac.LOC_ACC, lambda t, e: not e["flags"] & ac.F_PADDED and any(
             x["loc"] == ac.LOC_B and (x["row"], x["col"]) == (e["row"], e["col"]) for x in self.b.pes[t]))[0]
         acc["flags"] |= ac.F_PADDED
-        self.fails("A5")
+        self.fails("A5", also=("A12",))   # and its sum is no longer a padded product's (version 2)
 
     # A6: the stream buffers.
     def test_a_lane_that_skips_an_element_fails_A6(self):
@@ -477,7 +492,7 @@ class AflowCheckSelfTest(unittest.TestCase):
         self.b.pes[t] = [x for x in self.b.pes[t] if not (x["loc"] == ac.LOC_ACC and (x["row"], x["col"]) == (0, a["col"]))]
         self.b.edges = [e for e in self.b.edges if not (e["edge"] == ac.NORTH_OUT and e["clock"] == t
                                                         and e["index"] == a["col"] and e["command"] == a["command"])]
-        self.fails("A3", also=("A4",))
+        self.fails("A3", also=("A4", "A12"))   # a product with no accumulator entry
 
     def test_a_row_naming_a_lane_off_the_array_fails_A0(self):
         w = next(w for w in self.b.rows if w["side"] == "B")
@@ -557,9 +572,103 @@ class AflowCheckSelfTest(unittest.TestCase):
         self.b.manifest["window"]["to"] = max(self.b.pes) - 10
         self.fails("A0")
 
+    # Version 2: the values (the value view). The fixture is an int8 run: its operands are int8, its sums int32.
+    def test_the_fixture_carries_values(self):
+        self.assertEqual(self.b.manifest["version"], 2)
+        self.assertEqual(self.b.manifest["nodes"][0]["values"], {"element": "int8", "accumulator": "int32"})
+        code, rep, err = run(BUNDLE, "--summary")
+        self.assertEqual(rep["checked"], [f"A{i}" for i in range(13)])
+        self.assertEqual(rep["summary"][0]["values"], "int8 into int32")
+        sums = [e["value"] for _, e in self.b.entries(ac.LOC_ACC)]
+        self.assertTrue(any(v not in (0, 1) for v in sums), "the fixture's sums must be worth checking (A12)")
+
+    def test_a_version_1_record_passes_with_its_checks(self):
+        self.b.version1()
+        code, rep, err = run(self.b.save(), "--summary")
+        self.assertEqual(code, 0, rep["violations"][:5] if rep else err)
+        self.assertEqual(rep["checked"], [f"A{i}" for i in range(10)])
+        self.assertIn("version-1", rep["summary"][0]["values"])
+
+    def test_an_A_whose_value_changes_on_its_path_fails_A10(self):
+        t, e = next((t, e) for t, e in self.b.entries(ac.LOC_A, lambda t, e: e["col"] > 0))
+        e["value"] ^= 0x01
+        self.fails("A10", also=("A12",))   # its product is off too
+
+    def test_an_init_latched_with_another_value_fails_A10(self):
+        t, e = self.b.entries(ac.LOC_CIN)[0]
+        e["value"] ^= 0x100
+        self.fails("A10", also=("A12",))
+
+    def test_a_result_that_leaves_with_another_value_fails_A10(self):
+        e = next(e for e in self.b.edges if e["edge"] == ac.NORTH_OUT)
+        e["value"] ^= 0x10
+        self.fails("A10")
+
+    def test_a_row_word_that_never_reached_its_edge_fails_A11(self):
+        w = next(w for w in self.b.rows if w["side"] == "A")
+        self.b.words[w["words_at"] + 3] ^= 0x7F
+        self.fails("A11")
+
+    def test_an_init_word_that_never_reached_its_edge_fails_A11(self):
+        w = next(w for w in self.b.rows if w["side"] == "I")
+        self.b.words[w["words_at"]] ^= 0x7F
+        self.fails("A11")
+
+    def test_a_written_row_with_no_words_fails_A11(self):
+        next(w for w in self.b.rows if w["side"] == "B")["words_at"] = ac.NEVER
+        self.fails("A11")
+
+    def test_words_past_the_stream_fail_A0(self):
+        next(w for w in self.b.rows if w["side"] == "B")["words_at"] = len(self.b.words)
+        self.fails("A0")
+
+    def test_an_accumulator_off_its_sum_fails_A12(self):
+        a = {(t, e["row"], e["col"]) for t, e in self.b.entries(ac.LOC_A, lambda t, e: not e["flags"] & ac.F_LAST)}
+        t, e = next((t, e) for t, e in self.b.entries(ac.LOC_ACC) if (t, e["row"], e["col"]) in a)
+        e["value"] = (e["value"] + 1) & 0xFFFFFFFF   # this product's sum, and the next one's start
+        self.fails("A12")
+
+    def test_a_first_product_that_ignores_its_init_fails_A12(self):
+        t, e = next((t, e) for t, e in self.b.entries(ac.LOC_A) if e["flags"] & ac.F_FIRST and e["flags"] & ac.F_INIT)
+        cin = next(x for x in self.b.pes[t] if (x["row"], x["col"], x["loc"]) == (e["row"], e["col"], ac.LOC_CIN))
+        acc = next(x for x in self.b.pes[t] if (x["row"], x["col"], x["loc"]) == (e["row"], e["col"], ac.LOC_ACC))
+        acc["value"] = (acc["value"] - cin["value"]) & 0xFFFFFFFF   # started from zero, not the init
+        self.fails("A12", also=("A10",) if cin["value"] == 0 else ())
+
+    def test_a_product_without_its_accumulator_fails_A12(self):   # CodeRabbit on #855: a wrong result passed
+        t, a = next((t, a) for t, a in self.b.entries(ac.LOC_A, lambda t, e: e["row"] == 0 and e["flags"] & ac.F_LAST))
+        self.b.pes[t] = [x for x in self.b.pes[t] if (x["row"], x["col"], x["loc"]) != (0, a["col"], ac.LOC_ACC)]
+        out = next(e for e in self.b.edges if e["edge"] == ac.NORTH_OUT and e["clock"] == t and e["index"] == a["col"])
+        out["value"] ^= 1   # and the result that leaves is not the sum
+        self.fails("A12")
+
+    def test_an_init_that_arrives_with_its_first_product_is_its_start(self):   # CodeRabbit on #855
+        t, a = next((t, a) for t, a in self.b.entries(ac.LOC_A) if a["flags"] & ac.F_FIRST and a["flags"] & ac.F_INIT)
+        cin = next(x for x in self.b.pes[t] if (x["row"], x["col"], x["loc"]) == (a["row"], a["col"], ac.LOC_CIN))
+        cin["loc"] = ac.LOC_INIT   # it reached its PE this clock: latched and spent within it, never in C-in
+        cin["value"] ^= 1          # and is not the start the first sum was made from: the first product is checked
+        self.b.pes[t].sort(key=lambda x: (x["row"], x["col"], x["loc"]))
+        self.fails("A12", also=("A3", "A10"))   # the moved init breaks its own path
+
+    def test_a_first_product_whose_init_is_nowhere_fails_A12(self):   # CodeRabbit on #855, its second review
+        t, a = next((t, a) for t, a in self.b.entries(ac.LOC_A) if a["flags"] & ac.F_FIRST and a["flags"] & ac.F_INIT)
+        self.b.pes[t] = [x for x in self.b.pes[t] if (x["row"], x["col"], x["loc"]) != (a["row"], a["col"], ac.LOC_CIN)]
+        self.fails("A12")
+
+    def test_number_systems_the_checker_cannot_compute_are_named_not_checked(self):
+        self.b.manifest["nodes"][0]["values"] = {"element": "posit8", "accumulator": "posit32"}
+        t, e = next((t, e) for t, e in self.b.entries(ac.LOC_ACC))
+        e["value"] ^= 0xFF   # not checked: the summary says so
+        code, rep, err = run(self.b.save(), "--summary")
+        self.assertNotIn("A12", {v["invariant"] for v in rep["violations"]}, rep["violations"][:5])
+        self.assertIn("not checked", rep["summary"][0]["values"])
+
     # Unreadable: exit 2, with no violations to parse.
     def test_an_unreadable_bundle_exits_2(self):
-        for name, edit in (("another version", lambda m: m.update(version=2)),
+        for name, edit in (("another version", lambda m: m.update(version=3)),
+                           ("no number systems", lambda m: m["nodes"][0].pop("values")),
+                           ("an accumulator unnamed", lambda m: m["nodes"][0]["values"].update(accumulator="")),
+                           ("no words stream", lambda m: m["nodes"][0]["streams"].pop("words")),
                            ("another format", lambda m: m.update(format="kpu-mflow")),
                            ("a stream outside the bundle", lambda m: m["nodes"][0]["streams"].update(rows="../x"))):
             with self.subTest(name):
@@ -573,6 +682,41 @@ class AflowCheckSelfTest(unittest.TestCase):
         self.b.path("pes").unlink()
         code, _, err = run(self.b.dir)
         self.assertEqual(code, 2, err)
+
+
+class ArithTest(unittest.TestCase):
+    """The checker's MAC (A12) on its own: the int8 into int32 wrap, and fp32 fused with one rounding."""
+
+    def f(self, x):
+        return ac._f32_bits(x)
+
+    def test_int8_into_int32(self):
+        m = ac.Arith({"element": "int8", "accumulator": "int32"})
+        self.assertTrue(m.ok)
+        self.assertEqual(m.mac(5, 0xFF, 0x02, False, True), 3)                       # 5 + (-1) * 2
+        self.assertEqual(m.mac(5, 0xFF, 0x02, True, True), 7)                        # negated
+        self.assertEqual(m.mac(5, 0xFF, 0x02, False, False), 5)                      # padded: no B
+        self.assertEqual(m.mac(0x7FFFFFFF, 0x01, 0x01, False, True), 0x80000000)     # wraps
+        self.assertEqual(m.mac(0, 0x80, 0x80, False, True), 0x4000)                  # -128 * -128
+
+    def test_fp32_fused_rounds_once(self):
+        m = ac.Arith({"element": "fp32", "accumulator": "fp32"})
+        f = self.f
+        self.assertEqual(m.mac(f(0.25), f(1.5), f(2.0), False, True), f(3.25))
+        self.assertEqual(m.mac(f(0.25), f(1.5), f(2.0), True, True), f(-2.75))
+        # (1 + 2^-12)^2 - 1: fused keeps the 2^-24 term that a rounded product loses.
+        a, c = f(1 + 2 ** -12), f(-1.0)
+        self.assertEqual(ac.fma32(a, a, c), f(2 ** -11 + 2 ** -24))
+        self.assertEqual(ac.fma32(f(-0.0), f(1.0), f(-0.0)), 0x80000000)   # -0 + -0
+        self.assertEqual(ac.fma32(f(1.0), f(1.0), f(-1.0)), 0)              # an exact cancellation is +0
+        self.assertEqual(ac.fma32(f(3e38), f(10.0), 0), 0x7F800000)         # past the largest: infinity
+        self.assertEqual(ac.fma32(1, f(0.5), 0), 0)                          # half the least subnormal: to even
+        self.assertTrue(m.same(0x7FC00000, 0x7FC00001))                      # two NaNs hold the same value
+
+    def test_a_pair_it_cannot_compute(self):
+        m = ac.Arith({"element": "posit8", "accumulator": "posit32"})
+        self.assertFalse(m.ok)
+        self.assertIn("not checked", m.describe())
 
 
 if __name__ == "__main__":
