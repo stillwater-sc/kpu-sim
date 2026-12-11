@@ -169,7 +169,7 @@ class AflowCheckSelfTest(unittest.TestCase):
     def test_an_A_off_its_path_fails_A1(self):
         t, e = self.b.entries(ac.LOC_A, lambda t, e: e["col"] > 0)[len(self.b.entries(ac.LOC_A)) // 3]
         e["k"] ^= 1
-        self.fails("A1", also=("A5",))
+        self.fails("A1", also=("A5", "A12"))   # its product no longer matches its accumulator
 
     # A2: B moves south.
     def test_a_B_off_its_path_fails_A2(self):
@@ -492,7 +492,7 @@ class AflowCheckSelfTest(unittest.TestCase):
         self.b.pes[t] = [x for x in self.b.pes[t] if not (x["loc"] == ac.LOC_ACC and (x["row"], x["col"]) == (0, a["col"]))]
         self.b.edges = [e for e in self.b.edges if not (e["edge"] == ac.NORTH_OUT and e["clock"] == t
                                                         and e["index"] == a["col"] and e["command"] == a["command"])]
-        self.fails("A3", also=("A4",))
+        self.fails("A3", also=("A4", "A12"))   # a product with no accumulator entry
 
     def test_a_row_naming_a_lane_off_the_array_fails_A0(self):
         w = next(w for w in self.b.rows if w["side"] == "B")
@@ -634,6 +634,21 @@ class AflowCheckSelfTest(unittest.TestCase):
         acc = next(x for x in self.b.pes[t] if (x["row"], x["col"], x["loc"]) == (e["row"], e["col"], ac.LOC_ACC))
         acc["value"] = (acc["value"] - cin["value"]) & 0xFFFFFFFF   # started from zero, not the init
         self.fails("A12", also=("A10",) if cin["value"] == 0 else ())
+
+    def test_a_product_without_its_accumulator_fails_A12(self):   # CodeRabbit on #855: a wrong result passed
+        t, a = next((t, a) for t, a in self.b.entries(ac.LOC_A, lambda t, e: e["row"] == 0 and e["flags"] & ac.F_LAST))
+        self.b.pes[t] = [x for x in self.b.pes[t] if (x["row"], x["col"], x["loc"]) != (0, a["col"], ac.LOC_ACC)]
+        out = next(e for e in self.b.edges if e["edge"] == ac.NORTH_OUT and e["clock"] == t and e["index"] == a["col"])
+        out["value"] ^= 1   # and the result that leaves is not the sum
+        self.fails("A12")
+
+    def test_an_init_that_arrives_with_its_first_product_is_its_start(self):   # CodeRabbit on #855
+        t, a = next((t, a) for t, a in self.b.entries(ac.LOC_A) if a["flags"] & ac.F_FIRST and a["flags"] & ac.F_INIT)
+        cin = next(x for x in self.b.pes[t] if (x["row"], x["col"], x["loc"]) == (a["row"], a["col"], ac.LOC_CIN))
+        cin["loc"] = ac.LOC_INIT   # it reached its PE this clock: latched and spent within it, never in C-in
+        cin["value"] ^= 1          # and is not the start the first sum was made from: the first product is checked
+        self.b.pes[t].sort(key=lambda x: (x["row"], x["col"], x["loc"]))
+        self.fails("A12", also=("A3", "A10"))   # the moved init breaks its own path
 
     def test_number_systems_the_checker_cannot_compute_are_named_not_checked(self):
         self.b.manifest["nodes"][0]["values"] = {"element": "posit8", "accumulator": "posit32"}

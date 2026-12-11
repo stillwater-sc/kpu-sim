@@ -111,8 +111,10 @@ class ArrayDataTest(unittest.TestCase):
         clocks = sorted(self.r["pes"])
         sample = clocks[:: max(1, len(clocks) // 40)] + [clocks[-1], clocks[0] - 1]
         got = node("out(%s.map(t => A.pes(N, t)));" % json.dumps(sample))
+        values = self.r["manifest"]["version"] >= 2   # a version-1 entry has no value: the view says null
         for t, entries in zip(sample, got):
-            self.assertEqual(entries, self.r["pes"].get(t, []), t)
+            want = self.r["pes"].get(t, []) if values else [dict(e, value=None) for e in self.r["pes"].get(t, [])]
+            self.assertEqual(entries, want, t)
 
     def test_the_grid_puts_each_entry_in_its_pe_and_slot(self):
         t = max(self.r["pes"], key=lambda t: len(self.r["pes"][t]))

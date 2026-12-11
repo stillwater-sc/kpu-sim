@@ -194,8 +194,8 @@ value: the element's bits as its row holds them (west, north-in), the init word 
 
 Each written A, B or init row's words, in the order the rows were written, little-endian u32s: row r's are
 `words[words_at, words_at + elements)`. An A or B row's are its elements' bits (`element` wide, zero-extended);
-an init row's are its accumulator words, word j for column j. The view prints a stream buffer's cells from them:
-the elements still in a buffer are its row's words `[length − left, length)`.
+an init row's are its accumulator words, word j for column j. The elements still in a stream buffer are its row's
+words `[length − left, length)`: the value view (still to come) prints a buffer's cells from them.
 
 Recorded where the array pops its links and pushes its results. Element k of a row enters its edge at
 `written + 2 + k`: it leaves the stream buffer at `written + 1 + k` and crosses a link of one clock.

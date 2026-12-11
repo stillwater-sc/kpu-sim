@@ -269,10 +269,11 @@ class CheckDmmRunDirSelfTest(unittest.TestCase):
 
     def test_an_aflow_stream_cut_short_fails(self):
         rows = self._aflow_stream("rows")
+        version = json.loads((self.d / "aflow" / "manifest.json").read_text()).get("version")
         rows.write_bytes(rows.read_bytes()[:-1])
         code, out = run(self.d)
         self.assertEqual(code, 1, out)
-        self.assertIn(f"{rows.name} is not whole 36-byte records", out)
+        self.assertIn(f"{rows.name} is not whole {32 if version == 1 else 36}-byte records", out)
 
     def test_an_aflow_stream_missing_fails(self):
         pes = self._aflow_stream("pes")
@@ -290,6 +291,9 @@ class CheckDmmRunDirSelfTest(unittest.TestCase):
         return run(self.d)
 
     def test_an_aflow_without_its_words_fails(self):   # version 2's values: each written row's words
+        self._has_aflow()
+        if json.loads((self.d / "aflow" / "manifest.json").read_text()).get("version") == 1:
+            self.skipTest("a version-1 aflow has no words stream")
         code, out = self._aflow_manifest(lambda m: m["nodes"][0]["streams"].pop("words"))
         self.assertEqual(code, 1, out)
         self.assertIn("does not name its 5 streams", out)

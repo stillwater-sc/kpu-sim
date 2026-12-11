@@ -325,10 +325,10 @@ clock and empties, one cell a clock, into the array:
 
 ### 3.6 Built on the same record later: the value view
 
-Version 2 of the format adds a `u32 value` to each `pes` entry, the register's bits, plus the lanes' block
-words. The occupancy view ignores it, and the value view prints it in each slot. The value view then shows
-the accumulator's partial sums growing along a reduction, and a result's bits leaving the north edge. It is
-a separate PR and a format bump, because it adds a field.
+Version 2 of the format, recorded since #855, adds a `u32 value` to each `pes` entry and edge event, the
+register's bits, plus the rows' words (`node<n>.words`). The occupancy view ignores them. The value view, still to
+come, prints them in each slot: the accumulator's partial sums growing along a reduction, and a result's bits
+leaving the north edge. It reads the version-2 record as it is: the display needs no further format change.
 
 ### 3.7 How it fits the debug server and the other views
 

@@ -63,8 +63,9 @@ to check):
                     the north edge holds what PE(0, j) passed or launched
     A11 words       each written A, B or init row has its words in the words stream; element k of an A or B row
                     enters its edge holding the row's word k, and an init row's word j enters column j holding word j
-    A12 the MAC     the accumulator after a product is its sum before (the held sum, or on a reduction's first
-                    product the init in C-in, or zero) plus A x B (minus, when negated; nothing, when padded), in the
+    A12 the MAC     every product (an A) has its accumulator entry, of its command and element, and the
+                    accumulator after it is its sum before (the held sum, or on a reduction's first product the
+                    init in C-in, or in the init register when it reaches its PE that clock, or zero) plus A x B (minus, when negated; nothing, when padded), in the
                     node's number systems: an integer element into int32 with wrap, or fp32 fused (one rounding);
                     between products it holds its sum. A pair of number systems this checker cannot compute is
                     reported in the summary and not checked
@@ -808,6 +809,34 @@ def _check_node(rep, node, lo, hi, last, limit):
     })
 
 
+def _check_mac(bad, what, cur, prv, i, j, a, acc, arith):
+    """A12 for one product: the accumulator `acc` after A `a` is its start plus (+-A) x B. The start is the sum held
+    the clock before; on a reduction's first product, zero or its init: in C-in, or (an init that reaches its PE in
+    the product's clock, latched and spent within it) in the init register, for this row."""
+    start = None
+    if a["flags"] & F_FIRST:
+        start = 0
+        if a["flags"] & F_INIT and not acc["flags"] & F_PADDED:
+            cin, init = cur.get((i, j, LOC_CIN)), cur.get((i, j, LOC_INIT))
+            if cin is not None and cin["command"] == a["command"]:
+                start = cin["value"]
+            elif init is not None and init["command"] == a["command"] and init["origin"] == i:
+                start = init["value"]
+            else:
+                start = None
+    elif prv is not None and (i, j, LOC_ACC) in prv:
+        start = prv[(i, j, LOC_ACC)]["value"]
+    if start is None or not arith.ok:
+        return
+    b = cur.get((i, j, LOC_B))
+    has_b = b is not None and not acc["flags"] & F_PADDED
+    want = arith.mac(start, a["value"], b["value"] if has_b else 0, bool(a["flags"] & F_NEGATE), has_b)
+    if not arith.same(acc["value"], want):
+        bad("A12", f"{what} accumulator after command {a['command']} element {a['k']} holds {acc['value']:#x}, not "
+                   f"{want:#x}: {start:#x} + {'-' if a['flags'] & F_NEGATE else ''}{a['value']:#x} x "
+                   + (f"{b['value']:#x}" if has_b else "no B (padded)"))
+
+
 def _check_values(bad, frame_of, clocks, inside, R, by_clock, edge_value, same, launched, arith):
     """A10 and A12 over the complete clocks: each value is the one its element came with, and each product's sum is
     the MAC of what the PE held."""
@@ -819,27 +848,16 @@ def _check_values(bad, frame_of, clocks, inside, R, by_clock, edge_value, same, 
         cur, prv = frame_of(t), (frame_of(t - 1) if inside(t - 1) else None)
         for (i, j, loc), e in cur.items():
             what = f"clock {t}: PE({i},{j})'s"
-            if loc == LOC_ACC:   # A12
-                a = cur.get((i, j, LOC_A))
-                if a is not None and a["command"] == e["command"]:   # a product this clock
-                    start = None
-                    if a["flags"] & F_FIRST:
-                        start = 0
-                        if a["flags"] & F_INIT and not e["flags"] & F_PADDED:
-                            cin = cur.get((i, j, LOC_CIN))
-                            start = cin["value"] if cin is not None and cin["command"] == a["command"] else None
-                    elif prv is not None and (i, j, LOC_ACC) in prv:
-                        start = prv[(i, j, LOC_ACC)]["value"]
-                    if start is None or not arith.ok:
-                        continue
-                    b = cur.get((i, j, LOC_B))
-                    has_b = b is not None and not e["flags"] & F_PADDED
-                    want = arith.mac(start, a["value"], b["value"] if has_b else 0, bool(a["flags"] & F_NEGATE), has_b)
-                    if not arith.same(e["value"], want):
-                        bad("A12", f"{what} accumulator after command {a['command']} element {a['k']} holds "
-                                   f"{e['value']:#x}, not {want:#x}: {start:#x} + {'-' if a['flags'] & F_NEGATE else ''}"
-                                   f"{a['value']:#x} x " + (f"{b['value']:#x}" if has_b else "no B (padded)"))
-                elif prv is not None and (i, j, LOC_ACC) in prv and prv[(i, j, LOC_ACC)]["value"] != e["value"]:
+            if loc == LOC_A:   # A12: every product has its accumulator entry, holding the MAC of what the PE held
+                acc = cur.get((i, j, LOC_ACC))
+                if acc is None or (acc["command"], acc["k"]) != (e["command"], e["k"]):
+                    bad("A12", f"{what} product of command {e['command']} element {e['k']} has no accumulator entry"
+                               + ("" if acc is None else f" (it names command {acc['command']} element {acc['k']})"))
+                else:
+                    _check_mac(bad, what, cur, prv, i, j, e, acc, arith)
+            elif loc == LOC_ACC:   # A12: between products, the sum held
+                if (i, j, LOC_A) not in cur and prv is not None and (i, j, LOC_ACC) in prv \
+                        and prv[(i, j, LOC_ACC)]["value"] != e["value"]:
                     bad("A12", f"{what} accumulator holds {e['value']:#x} between products, after "
                                f"{prv[(i, j, LOC_ACC)]['value']:#x} in clock {t - 1}")
                 continue
