@@ -20,6 +20,7 @@
 #include <sw/kpu/cycle/time.hpp>
 
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace sw::kpu::cycle {
@@ -56,6 +57,10 @@ struct AflowPeEntry {
     std::uint8_t flags = 0;
     std::uint16_t command = 0, k = 0;
     std::uint16_t origin_row = 0;   // a result's PE row (North), an init's target row (Init, CIn); else 0
+    // The location's value (format version 2, the value view): A and B, the element's bits as its row holds them
+    // (element_bytes wide, in the array's element format); C-in, Init and North, the accumulator word; the
+    // accumulator, its word after this clock's product, or the partial sum it holds between products.
+    std::uint32_t value = 0;
 };
 
 // The array's edges.
@@ -71,9 +76,10 @@ public:
     // The array's occupied registers in clock `now`, row-major, in AflowLoc order within a PE.
     virtual void on_pes(Cycle now, const std::vector<AflowPeEntry>& occupied) = 0;
     // An element crossing an edge in clock `now`: `index` is the row (West) or column; `k_or_row` the element's
-    // k (West, NorthIn) or the PE row it is for (SouthIn) or came from (NorthOut).
+    // k (West, NorthIn) or the PE row it is for (SouthIn) or came from (NorthOut); `value` its bits: an element's as
+    // its row holds them (West, NorthIn), the accumulator word (SouthIn, NorthOut).
     virtual void on_edge(Cycle now, AflowEdge edge, std::uint32_t index, std::uint32_t command, std::uint32_t k_or_row,
-                         std::uint8_t flags) = 0;
+                         std::uint8_t flags, std::uint32_t value) = 0;
     // The array could not take clock `now`'s frame for the observer (out of memory): the observer stops, and says why.
     // The run goes on.
     virtual void on_lost(Cycle now) = 0;
@@ -90,7 +96,11 @@ public:
     virtual void on_return(Cycle now, std::uint32_t row) = 0;
     // Written whole: `elements` into the lane's stream buffer (A, B), words onto the init links, or the row's
     // bytes into the vector buffer. `seamless`: in the clock its lane's previous row's last element left.
-    virtual void on_write(Cycle now, std::uint32_t row, std::uint32_t elements, bool seamless) = 0;
+    // `bytes` and `word_bytes`: the row as it was written, little-endian words of `word_bytes` each: an A or B row's
+    // elements (element_bytes wide) or an init row's 4-byte accumulator words. A vector row's are empty: its bytes
+    // are the Combiner's. The observer decodes them, so the Streamer allocates nothing for it.
+    virtual void on_write(Cycle now, std::uint32_t row, std::uint32_t elements, bool seamless,
+                          std::span<const std::uint8_t> bytes, std::uint32_t word_bytes) = 0;
     // Stream buffer `lane` of side A or B streamed element `k` in clock `now`; `emptied`: it was the row's last.
     virtual void on_stream(Cycle now, AflowSide side, std::uint32_t lane, std::uint32_t k, bool emptied) = 0;
     // The stream buffers at the end of clock `now`, after its loads and the credits' return.

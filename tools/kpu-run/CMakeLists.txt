@@ -246,6 +246,22 @@ if(KPU_BUILD_TESTS)
         set_tests_properties(kpu_run_aflow_run_dir_check kpu_run_aflow_run_dir_check_selftest aflow_check_bias_row
                              aflow_check_selftest aflow_array_view PROPERTIES FIXTURES_REQUIRED aflow_run_dir
                              LABELS "program;driver;cycle;dmm;aflow")
+        # The values on the fp32 MAC (#836, the value view): a reduction over two commands, every sum checked against
+        # the fused MAC (A12) on the record's own operands.
+        set(_aflow_fp32 ${CMAKE_CURRENT_BINARY_DIR}/runs/aflow_fp32)
+        add_test(NAME kpu_run_aflow_fp32
+            COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_32x32x32_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_fp32.json$<SEMICOLON>--run-dir$<SEMICOLON>${_aflow_fp32}$<SEMICOLON>--aflow$<SEMICOLON>on
+                -DEXPECT_CODE=0 -DMUST_MATCH=aflow:.1.node -DMUST_NOT_MATCH=TRUNCATED
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_aflow_fp32 PROPERTIES FIXTURES_SETUP aflow_fp32)
+        add_test(NAME aflow_check_fp32
+            COMMAND ${CMAKE_COMMAND} -DCMD=${KPU_RUN_PYTHON3}
+                -DARGS=${CMAKE_SOURCE_DIR}/tools/trace/aflow_check.py$<SEMICOLON>${_aflow_fp32}/aflow$<SEMICOLON>--summary
+                -DEXPECT_CODE=0 -DMUST_MATCH=A12.*values.fp32.into.fp32.*PASS
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_aflow_fp32 aflow_check_fp32 PROPERTIES LABELS "program;driver;cycle;dmm;aflow")
+        set_tests_properties(aflow_check_fp32 PROPERTIES FIXTURES_REQUIRED aflow_fp32)
         # Its refusals, each before anything runs: no run directory, a node off the mesh, a spec it does not read.
         foreach(_case "needs_run_dir|on|it.needs.--run-dir|0"
                       "node_off_the_mesh|node=1|node.1.is.not.in.the.program.s.1-node.mesh|1"

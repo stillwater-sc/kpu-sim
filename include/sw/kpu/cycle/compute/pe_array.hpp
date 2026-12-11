@@ -49,6 +49,8 @@
 // occupied register each clock, as the PEs compute on it, and every element crossing the edges. Null, the default,
 // costs one test a clock. The accumulator has no valid bit; it is reported live from a reduction's first product
 // through its last, the one location whose occupancy is derived (§3.1 of docs/plans/pe-array-dataflow-view.md).
+// Each location and edge element carries its value (aflow version 2, the value view): an operand's bits as its row
+// holds them, an accumulator word otherwise, and the accumulator's word after the clock's product.
 //
 // COUNTERS. The array is busy in a clock any PE holds an operand or a result; an item is a result,
 // arriving when it launches and completing when it leaves the north edge. Each PE's clocks are
@@ -188,12 +190,12 @@ public:
         for (std::uint32_t i = 0; i < R; ++i)
             if (west_[i]->can_pop(now)) {
                 west[i] = operand(west_[i]->pop(now));
-                if (observer_) observer_->on_edge(now, AflowEdge::West, i, west[i].command, west[i].k, flags(west[i]));
+                if (observer_) observer_->on_edge(now, AflowEdge::West, i, west[i].command, west[i].k, flags(west[i]), raw(west[i]));
             }
         for (std::uint32_t j = 0; j < C; ++j)
             if (north_in_[j]->can_pop(now)) {
                 north[j] = operand(north_in_[j]->pop(now));
-                if (observer_) observer_->on_edge(now, AflowEdge::NorthIn, j, north[j].command, north[j].k, flags(north[j]));
+                if (observer_) observer_->on_edge(now, AflowEdge::NorthIn, j, north[j].command, north[j].k, flags(north[j]), raw(north[j]));
             }
         // The observer's frame, every PE's registers as they compute on them this clock, taken before anything can
         // fault, and delivered at the end of the clock or, when a PE raises, as the exception leaves the array: the
@@ -202,6 +204,7 @@ public:
         if (observer_) {
             try {
                 seen_.clear();
+                acc_at_.assign(pes_.size(), kNoEntry);
                 for (std::uint32_t i = 0; i < R; ++i)
                     for (std::uint32_t j = 0; j < C; ++j) observe_pe(i, j, pe(i, j));
             } catch (const std::bad_alloc&) {   // only the recording fails, never the run (CodeRabbit on #842)
@@ -219,7 +222,7 @@ public:
                     throw std::logic_error(where(now) + ": an init for PE(" + std::to_string(e.row) + "," +
                                            std::to_string(e.col) + ") on column " + std::to_string(j) + "'s link");
                 south[j] = Init{true, static_cast<std::int32_t>(e.bits), e.row, e.command};
-                if (observer_) observer_->on_edge(now, AflowEdge::SouthIn, j, e.command, e.row, 0);
+                if (observer_) observer_->on_edge(now, AflowEdge::SouthIn, j, e.command, e.row, 0, e.bits);
             }
         std::vector<Init> climb(std::size_t(R) * C);   // what each PE's init register passes north
 
@@ -281,6 +284,9 @@ public:
                         if (p.a.negate) product = -product;
                         total = wrap(std::int64_t(start) + product);
                     }
+                    // The accumulator's entry carries its word after this product (its occupancy was taken before it).
+                    if (deliver &&acc_at_[std::size_t(i) * C + j] != kNoEntry)
+                        seen_[acc_at_[std::size_t(i) * C + j]].value = static_cast<std::uint32_t>(total);
                     if (config_.log) macs_.push_back({now, i, j, p.a.command, p.a.k});
                     ++mac_count_[std::size_t(i) * C + j];
                     if (tracer_)
@@ -312,7 +318,8 @@ public:
                 throw L1Fault(where(now) + ": column " + std::to_string(j) + "'s result buffer did not take PE(" +
                               std::to_string(r.row) + "," + std::to_string(j) + ")'s result (the array cannot wait)");
             north_out_[j]->push(now, ArrayResult{++id_, r.row, j, r.command, r.value, r.padded});
-            if (observer_) observer_->on_edge(now, AflowEdge::NorthOut, j, r.command, r.row, r.padded ? aflow_flag::padded : 0);
+            if (observer_) observer_->on_edge(now, AflowEdge::NorthOut, j, r.command, r.row, r.padded ? aflow_flag::padded : 0,
+                                              static_cast<std::uint32_t>(r.value));
             if (config_.log) launches_[r.launch].left = now;
             counters().complete();
         }
@@ -439,28 +446,39 @@ private:
                             (o.init ? aflow_flag::init : 0) | (o.negate ? aflow_flag::negate : 0));
     }
     static std::uint16_t u16(std::uint32_t v) { return static_cast<std::uint16_t>(v); }
+    static std::uint32_t word(std::int32_t v) { return static_cast<std::uint32_t>(v); }
+    // An operand's bits as its row holds them: element_bytes wide, before the integer MAC's sign extension.
+    [[nodiscard]] std::uint32_t raw(const Operand& o) const {
+        const std::uint32_t bits = 8 * config_.element_bytes;
+        return bits >= 32 ? word(o.v) : word(o.v) & ((std::uint32_t(1) << bits) - 1);
+    }
+    static constexpr std::size_t kNoEntry = ~std::size_t{0};
     // PE(i, j)'s occupied locations this clock, in AflowLoc order, onto seen_; and its accumulator's occupancy on.
     void observe_pe(std::uint32_t i, std::uint32_t j, const PE& p) {
-        const auto add = [&](AflowLoc loc, std::uint8_t f, std::uint32_t command, std::uint32_t k, std::uint32_t origin) {
-            seen_.push_back({u16(i), u16(j), loc, f, u16(command), u16(k), u16(origin)});
+        const auto add = [&](AflowLoc loc, std::uint8_t f, std::uint32_t command, std::uint32_t k, std::uint32_t origin,
+                             std::uint32_t value) {
+            seen_.push_back({u16(i), u16(j), loc, f, u16(command), u16(k), u16(origin), value});
         };
-        if (p.a.valid) add(AflowLoc::A, flags(p.a), p.a.command, p.a.k, 0);
-        if (p.b.valid) add(AflowLoc::B, flags(p.b), p.b.command, p.b.k, 0);
-        if (p.pending.valid) add(AflowLoc::CIn, 0, p.pending.command, 0, p.pending.row);
-        if (p.init.valid) add(AflowLoc::Init, 0, p.init.command, 0, p.init.row);
+        if (p.a.valid) add(AflowLoc::A, flags(p.a), p.a.command, p.a.k, 0, raw(p.a));
+        if (p.b.valid) add(AflowLoc::B, flags(p.b), p.b.command, p.b.k, 0, raw(p.b));
+        if (p.pending.valid) add(AflowLoc::CIn, 0, p.pending.command, 0, p.pending.row, word(p.pending.v));
+        if (p.init.valid) add(AflowLoc::Init, 0, p.init.command, 0, p.init.row, word(p.init.v));
         Acc& acc = acc_[std::size_t(i) * config_.cols + j];
         if (p.a.valid) {   // a product this clock: the accumulator is live, and stays open unless this is the last
             const bool padded = p.a.first ? !p.b.valid : p.padded;
             const std::uint8_t alu = padded ? 1 : 0;
+            // Its word after this product is set where the PE computes it (evaluate); until then, the sum it held.
+            acc_at_[std::size_t(i) * config_.cols + j] = seen_.size();
             add(AflowLoc::Acc, std::uint8_t(flags(p.a) | (padded ? aflow_flag::padded : 0) | (alu << aflow_flag::alu_shift)),
-                p.a.command, p.a.k, 0);
+                p.a.command, p.a.k, 0, word(p.c));
             acc = Acc{!p.a.last, p.a.command, p.a.k, padded};
         } else if (acc.open) {   // between a reduction's products: the partial sum held
             const std::uint8_t alu = p.c_up.valid ? 2 : 3;
             add(AflowLoc::Acc, std::uint8_t((acc.padded ? aflow_flag::padded : 0) | (alu << aflow_flag::alu_shift)),
-                acc.command, acc.k, 0);
+                acc.command, acc.k, 0, word(p.c));
         }
-        if (p.c_up.valid) add(AflowLoc::North, p.c_up.padded ? aflow_flag::padded : 0, p.c_up.command, 0, p.c_up.row);
+        if (p.c_up.valid)
+            add(AflowLoc::North, p.c_up.padded ? aflow_flag::padded : 0, p.c_up.command, 0, p.c_up.row, word(p.c_up.value));
     }
 
     static std::string describe(const Operand& o, const char* side) {
@@ -495,6 +513,7 @@ private:
     ArrayObserver* observer_ = nullptr;
     std::vector<Acc> acc_;                 // by PE, while observed
     std::vector<AflowPeEntry> seen_;       // this clock's occupied locations, while observed
+    std::vector<std::size_t> acc_at_;      // by PE: its accumulator entry in seen_ on a product clock (kNoEntry: none)
 };
 
 }  // namespace sw::kpu::cycle

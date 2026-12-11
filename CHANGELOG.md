@@ -33,6 +33,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The aflow record carries values: format version 2** (#836, the value view's record). Each PE location and
+  edge element holds its 32-bit word, and a new `node<n>.words` stream holds each written row's words. A and B
+  hold the element's bits as its row holds them, and C-in, init and north hold accumulator words. The accumulator
+  holds its word after the clock's product, so a reduction's partial sums can be read clock by clock. The
+  manifest's `values` name the number systems (`int8` into `int32`, or `fp32` into `fp32`). `aflow_check.py` reads
+  versions 1 and 2. On version 2 it checks A10 (each element keeps its value along its path), A11 (each row's
+  words reach its edge) and A12 (each sum is the MAC of what its PE held: int32 with wrap, or fp32 fused with one
+  rounding). An fp32 run is checked in CTest (`aflow_check_fp32`). `check_run_dir.py` and the PE-array view read
+  both versions. The view does not print the values yet; that is the next PR.
 - **The domain-flow debugger's `STREAM` event opens the PE-array view, and the view links back** (#836, the
   last link of `docs/plans/pe-array-dataflow-view.md`). The aflow manifest's commands name their program step
   (`step`, optional: version 1 still), the one the run's `dflow` gives the command's `STREAM` event;

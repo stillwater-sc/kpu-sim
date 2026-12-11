@@ -55,6 +55,20 @@ whole, so their clocks are checked wherever they fall:
     A9  init rows   an init row has one word per active B column of its command (its b_lanes), and they enter the
                     south edge at written + 1, word j on column j, each naming the row's command and its row
 
+Version 2 records carry values (the value view), and three more invariants hold them (a version-1 record has none
+to check):
+    A10 values move  an element keeps its value along its path: an A, a B, an init and a result passing north hold
+                    the value they held a PE before (or crossed the edge with), an init latched in C-in holds the
+                    word that climbed to it, a launched result holds its accumulator's last sum, and a result leaving
+                    the north edge holds what PE(0, j) passed or launched
+    A11 words       each written A, B or init row has its words in the words stream; element k of an A or B row
+                    enters its edge holding the row's word k, and an init row's word j enters column j holding word j
+    A12 the MAC     the accumulator after a product is its sum before (the held sum, or on a reduction's first
+                    product the init in C-in, or zero) plus A x B (minus, when negated; nothing, when padded), in the
+                    node's number systems: an integer element into int32 with wrap, or fp32 fused (one rounding);
+                    between products it holds its sum. A pair of number systems this checker cannot compute is
+                    reported in the summary and not checked
+
 --summary adds, per lane and over the run: the narrowest slack (written - returned, the clocks a row waited for its
 write once back: read_delay less its round trip, while the write schedule holds), over every row that read L2 (an
 init or vector row's too); and per A and B lane, the seamless writes and the bubbles (clocks a lane sat empty between
@@ -69,20 +83,22 @@ Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 
 import argparse
 import json
+import math
+import re
 import struct
 import sys
 from collections import defaultdict
+from fractions import Fraction
 from pathlib import Path
 
 NEVER = 0xFFFFFFFF
-ROW = struct.Struct("<5IBHHHHHB")      # 32 bytes
-PE = struct.Struct("<HHBBHHH")          # 12 bytes
 LANE = struct.Struct("<HHBBH")          # 8 bytes
-EDGE = struct.Struct("<IBHHHB")         # 12 bytes
 FRAME = struct.Struct("<II")            # a pes frame's clock and count
 CLOCK = struct.Struct("<I")
+VERSIONS = (1, 2)
 
 LOC_A, LOC_B, LOC_CIN, LOC_INIT, LOC_ACC, LOC_NORTH = range(6)
+LOC_NAMES = ("A", "B", "C-in", "init", "accumulator", "north register")
 WEST, NORTH_IN, SOUTH_IN, NORTH_OUT = range(4)
 F_FIRST, F_LAST, F_INIT, F_NEGATE, F_PADDED = 1, 2, 4, 8, 16
 R_SEAMLESS, R_COPY = 16, 32
@@ -90,6 +106,83 @@ R_SEAMLESS, R_COPY = 16, 32
 
 class Unreadable(Exception):
     pass
+
+
+def _f32(bits):
+    return struct.unpack("<f", struct.pack("<I", bits & 0xFFFFFFFF))[0]
+
+
+def _f32_bits(x):
+    return struct.unpack("<I", struct.pack("<f", x))[0]
+
+
+def _round_f32(x):
+    """The fp32 nearest the exact rational `x` (ties to even), as bits: one rounding, as a fused MAC rounds."""
+    neg, x = x < 0, abs(x)
+    e = x.numerator.bit_length() - x.denominator.bit_length()   # 2**e <= x < 2**(e+1), after the adjustment
+    if Fraction(2) ** e > x:
+        e -= 1
+    quantum = Fraction(2) ** (max(e, -126) - 23)                 # below 2**-126, the subnormals' 2**-149
+    m = x / quantum
+    q = m.numerator // m.denominator
+    rem = m - q
+    if rem > Fraction(1, 2) or (rem == Fraction(1, 2) and q % 2):
+        q += 1
+    v = q * quantum
+    bits = 0x7F800000 if v >= Fraction(2) ** 128 else _f32_bits(float(v))   # past the largest finite: infinity
+    return bits | (0x80000000 if neg else 0)
+
+
+def fma32(a, b, c):
+    """fp32 a * b + c with one rounding, on the words' bits (IEEE 754 fusedMultiplyAdd, round to nearest even)."""
+    fa, fb, fc = _f32(a), _f32(b), _f32(c)
+    if not all(math.isfinite(v) for v in (fa, fb, fc)):
+        return _f32_bits(fa * fb + fc)   # infinities and NaNs: the float64 result is the fp32 one
+    x = Fraction(fa) * Fraction(fb) + Fraction(fc)
+    if x == 0:   # an exact zero: -0 only when both addends are -0 (round to nearest)
+        product_negative = (math.copysign(1, fa) < 0) != (math.copysign(1, fb) < 0)
+        both_negative_zero = fa * fb == 0 and fc == 0 and product_negative and math.copysign(1, fc) < 0
+        return 0x80000000 if both_negative_zero else 0
+    return _round_f32(x)
+
+
+class Arith:
+    """The MAC of a node's number systems (its manifest's values), on 32-bit words: an integer element (intN,
+    sign-extended) into int32 with wrap, or fp32 into fp32 fused. `ok` is False for a pair it cannot compute."""
+
+    def __init__(self, values):
+        self.element, self.accumulator = values["element"], values["accumulator"]
+        m = re.fullmatch(r"int(\d+)", self.element)
+        if m and 2 <= int(m.group(1)) <= 32 and self.accumulator == "int32":
+            self.kind, self.bits = "int", int(m.group(1))
+        elif self.element == self.accumulator == "fp32":
+            self.kind, self.bits = "fp32", 32
+        else:
+            self.kind, self.bits = None, 0
+        self.ok = self.kind is not None
+
+    def _sext(self, v, bits):
+        v &= (1 << bits) - 1
+        return v - (1 << bits) if v >> (bits - 1) else v
+
+    def mac(self, start, a, b, negate, has_b):
+        """The accumulator's word after start + (+-a) * b; with no B (a padded product), start's."""
+        if self.kind == "int":
+            product = self._sext(a, self.bits) * self._sext(b, self.bits) if has_b else 0
+            return (self._sext(start, 32) + (-product if negate else product)) & 0xFFFFFFFF
+        if not has_b:
+            return start & 0xFFFFFFFF
+        return fma32(a ^ 0x80000000 if negate else a, b, start)
+
+    def same(self, got, want):
+        """Whether two words hold the same value: the same bits, or (fp32) both NaN."""
+        if got == want:
+            return True
+        return self.kind == "fp32" and math.isnan(_f32(got)) and math.isnan(_f32(want))
+
+    def describe(self):
+        return f"{self.element} into {self.accumulator}" if self.ok else \
+            f"not checked: the MAC of {self.element} into {self.accumulator} is not one this checker computes"
 
 
 def _read(path):
@@ -118,8 +211,9 @@ def load(bundle):
         raise Unreadable(f"manifest.json: {e}") from e
     if not isinstance(man, dict) or man.get("format") != "kpu-aflow":
         raise Unreadable("manifest.json is not a kpu-aflow manifest")
-    if _int(man.get("version"), 1, 1) is None:
-        raise Unreadable(f"version {man.get('version')!r}; this checker reads version 1 (the integer)")
+    if _int(man.get("version"), VERSIONS[0], VERSIONS[-1]) is None:
+        raise Unreadable(f"version {man.get('version')!r}; this checker reads versions 1 and 2 (the integers)")
+    L = LAYOUTS[man["version"]]
     nodes = man.get("nodes")
     if not isinstance(nodes, list):
         raise Unreadable("manifest.json has no nodes list")
@@ -143,9 +237,14 @@ def load(bundle):
             raise Unreadable(f"node {n.get('node')!r}: rows {n.get('rows')!r}, cols {n.get('cols')!r} and read_delay "
                              f"{n.get('read_delay')!r} are not the array's (integers, rows and cols 1..65535)")
         streams = n.get("streams")
-        if not isinstance(streams, dict) or not all(k in streams for k in ("rows", "lanes", "pes", "edges")):
-            raise Unreadable(f"node {n.get('node')!r} does not name its four streams")
-        names = {k: streams[k] for k in ("rows", "lanes", "pes", "edges")}
+        if not isinstance(streams, dict) or not all(k in streams for k in L.streams):
+            raise Unreadable(f"node {n.get('node')!r} does not name its {len(L.streams)} streams ({', '.join(L.streams)})")
+        names = {k: streams[k] for k in L.streams}
+        values = n.get("values") if L.values else None   # the number systems its values are in
+        if L.values and not (isinstance(values, dict) and all(isinstance(values.get(k), str) and values[k]
+                                                              for k in ("element", "accumulator"))):
+            raise Unreadable(f"node {n.get('node')!r}: its values {values!r} do not name the element and accumulator "
+                             f"number systems")
         for k, v in names.items():
             try:
                 inside = _stream_name(v) and (d / v).resolve().parent == root
@@ -174,7 +273,7 @@ def load(bundle):
                 by_id[cid]["step"] = step
         raw = {k: _read(d / v) for k, v in names.items()}
         out.append({"node": n.get("node"), "R": R, "C": C, "D": D, "meta": n, "names": names, "raw": raw,
-                    "commands": by_id})
+                    "commands": by_id, "L": L, "values": values})
     return {"manifest": man, "nodes": out}
 
 
@@ -185,19 +284,41 @@ LANE_KEYS = ("left", "command", "credit", "loaded", "streamed_k")
 EDGE_KEYS = ("clock", "edge", "index", "command", "k_or_row", "flags")
 
 
-def _rows(raw, bad):
-    rows = []
+class Layout:
+    """A format version's fixed-width records: version 2 appends a row's words_at, and a PE entry's and an edge
+    event's value, each a u32."""
+
+    def __init__(self, version):
+        self.version = version
+        self.values = version >= 2
+        extra = "I" if self.values else ""
+        self.row = struct.Struct("<5IBHHHHHB" + extra)   # 32 bytes; 36 in version 2
+        self.pe = struct.Struct("<HHBBHHH" + extra)      # 12 bytes; 16
+        self.edge = struct.Struct("<IBHHHB" + extra)     # 12 bytes; 16
+        self.row_keys = ROW_KEYS + (("words_at",) if self.values else ())
+        self.pe_keys = PE_KEYS + (("value",) if self.values else ())
+        self.edge_keys = EDGE_KEYS + (("value",) if self.values else ())
+        self.streams = ("rows", "lanes", "pes", "edges") + (("words",) if self.values else ())
+
+
+LAYOUTS = {v: Layout(v) for v in VERSIONS}
+# The current version's, the one kpu-run writes.
+ROW, PE, EDGE = LAYOUTS[VERSIONS[-1]].row, LAYOUTS[VERSIONS[-1]].pe, LAYOUTS[VERSIONS[-1]].edge
+
+
+def _rows(raw, bad, L):
+    rows, ROW = [], L.row
     if len(raw) % ROW.size:
         bad.append(f"rows is {len(raw)} bytes, not whole {ROW.size}-byte rows")
     for i in range(0, len(raw) - ROW.size + 1, ROW.size):
-        rows.append(dict(zip(ROW_KEYS, ROW.unpack_from(raw, i)), index=len(rows)))
+        rows.append(dict(zip(L.row_keys, ROW.unpack_from(raw, i)), index=len(rows)))
         rows[-1]["side"] = chr(rows[-1]["side"])
     return rows
 
 
-def _pes_index(raw, bad):
+def _pes_index(raw, bad, L):
     """The PE stream's frames as {clock: (byte offset, entries)}, in the stream's order; nothing decoded."""
-    index, at = {}, 0
+    index, at, PE = {}, 0, L.pe
     while at < len(raw):
         if at + FRAME.size > len(raw):
             bad.append(f"pes ends inside a frame header at byte {at}")
@@ -215,9 +336,9 @@ def _pes_index(raw, bad):
     return index
 
 
-def _pe_entries(raw, where):
+def _pe_entries(raw, where, L):
     at, count = where
-    return [dict(zip(PE_KEYS, PE.unpack_from(raw, at + k * PE.size))) for k in range(count)]
+    return [dict(zip(L.pe_keys, L.pe.unpack_from(raw, at + k * L.pe.size))) for k in range(count)]
 
 
 def _lanes_index(raw, width, bad):
@@ -237,23 +358,35 @@ def _lane_frame(raw, at, lanes):
     return [dict(zip(LANE_KEYS, LANE.unpack_from(raw, at + CLOCK.size + m * LANE.size))) for m in range(lanes)]
 
 
-def _edges(raw, bad):
+def _edges(raw, bad, L):
+    EDGE = L.edge
     if len(raw) % EDGE.size:
         bad.append(f"edges is {len(raw)} bytes, not whole {EDGE.size}-byte events")
     return [EDGE.unpack_from(raw, i) for i in range(0, len(raw) - EDGE.size + 1, EDGE.size)]
 
 
+def _words(raw, bad):
+    if len(raw) % 4:
+        bad.append(f"words is {len(raw)} bytes, not whole 4-byte words")
+    return struct.unpack_from(f"<{len(raw) // 4}I", raw) if raw else ()
+
+
 def decode(node):
     """A node's streams, every one decoded into records (the self-test edits these), plus shape problems (A0). The
     checker itself decodes the PE and lane streams a few frames at a time."""
-    raw, bad = node["raw"], []
-    rows = _rows(raw["rows"], bad)
-    pes = {t: _pe_entries(raw["pes"], w) for t, w in _pes_index(raw["pes"], bad).items()}
+    raw, bad, L = node["raw"], [], node["L"]
+    rows = _rows(raw["rows"], bad, L)
+    pes = {t: _pe_entries(raw["pes"], w, L) for t, w in _pes_index(raw["pes"], bad, L).items()}
     width = CLOCK.size + (node["R"] + node["C"]) * LANE.size
     lanes = {t: _lane_frame(raw["lanes"], at, node["R"] + node["C"])
              for t, at in _lanes_index(raw["lanes"], width, bad).items()}
-    edges = [dict(zip(EDGE_KEYS, e)) for e in _edges(raw["edges"], bad)]
+    edges = [dict(zip(L.edge_keys, e)) for e in _edges(raw["edges"], bad, L)]
     return rows, pes, lanes, edges, bad
+
+
+def decode_words(node):
+    """A version-2 node's words stream, as a list (the self-test edits it); [] for version 1."""
+    return list(_words(node["raw"]["words"], [])) if node["L"].values else []
 
 
 class Report:
@@ -279,7 +412,8 @@ def check(rec, limit=20):
     # The complete clocks, the ones checked: [lo, hi), short of the window's end, the run's end (the first clock it
     # did not execute) and the clock the recording stopped in.
     hi = min(x for x in (end, to, cut) if x is not None)
-    rep.checked = [f"A{i}" for i in range(10)]
+    values = all(node["L"].values for node in rec["nodes"]) and rec["nodes"]
+    rep.checked = [f"A{i}" for i in range(13 if values else 10)]
     for node in rec["nodes"]:
         _check_node(rep, node, lo, hi, last, limit)
     return rep
@@ -289,8 +423,8 @@ class _Frames:
     """The PE frames a few clocks at a time: each decoded into {(row, col, loc): entry} when first asked for, and
     dropped once the checks have moved past it."""
 
-    def __init__(self, raw, index, R, C):
-        self.raw, self.index, self.R, self.C = raw, index, R, C
+    def __init__(self, raw, index, R, C, L):
+        self.raw, self.index, self.R, self.C, self.L = raw, index, R, C, L
         self.cache = {}
 
     def __call__(self, t):
@@ -299,7 +433,7 @@ class _Frames:
             f = {}
             w = self.index.get(t)
             if w is not None:
-                for e in _pe_entries(self.raw, w):
+                for e in _pe_entries(self.raw, w, self.L):
                     if e["row"] < self.R and e["col"] < self.C and e["loc"] <= LOC_NORTH:   # the rest is A0's
                         f[(e["row"], e["col"], e["loc"])] = e
             self.cache[t] = f
@@ -311,13 +445,14 @@ class _Frames:
 
 
 def _check_node(rep, node, lo, hi, last, limit):
-    n, R, C, D = node["node"], node["R"], node["C"], node["D"]
+    n, R, C, D, L = node["node"], node["R"], node["C"], node["D"], node["L"]
     raw, shape = node["raw"], []
-    rows = _rows(raw["rows"], shape)
-    pes_index = _pes_index(raw["pes"], shape)
+    rows = _rows(raw["rows"], shape, L)
+    pes_index = _pes_index(raw["pes"], shape, L)
     width = CLOCK.size + (R + C) * LANE.size
     lanes_index = _lanes_index(raw["lanes"], width, shape)
-    edges = _edges(raw["edges"], shape)
+    edges = _edges(raw["edges"], shape, L)
+    words = _words(raw["words"], shape) if L.values else ()
     counts = defaultdict(int)
 
     def bad(inv, msg):
@@ -335,7 +470,7 @@ def _check_node(rep, node, lo, hi, last, limit):
     counts_m = node["meta"].get("counts") if isinstance(node["meta"].get("counts"), dict) else {}
     commands = node["commands"]   # validated by load()
     for key, got in (("rows", len(rows)), ("pes_frames", len(pes_index)), ("lanes_frames", len(lanes_index)),
-                     ("edges", len(edges))):
+                     ("edges", len(edges))) + ((("words", len(words)),) if L.values else ()):
         if key in counts_m and counts_m[key] != got:   # a stream lost whole, or cut, though its bytes are whole
             bad("A0", f"the manifest counts {counts_m[key]} {key}; the stream holds {got}")
     prev = None   # the commands' steps: a node's commands fire in its calls' order, so their steps rise with the id
@@ -352,9 +487,18 @@ def _check_node(rep, node, lo, hi, last, limit):
         for t in clocks:
             if not lo <= t <= last:
                 bad("A0", f"a {name} record at clock {t}, outside the clocks recorded ({lo} to {last})")
+    for w in rows if L.values else ():   # every written A, B or init row's words are in the words stream
+        if w["side"] not in "ABI" or w["written"] == NEVER:
+            continue
+        if w["words_at"] == NEVER:
+            bad("A11", f"row {w['index']} ({w['side']} lane {w['lane']} of command {w['command']}) was written and "
+                       f"has no words")
+        elif w["words_at"] + w["elements"] > len(words):
+            bad("A0", f"row {w['index']}'s {w['elements']} words at {w['words_at']} run past the words stream's "
+                      f"{len(words)}")
     for t, w in pes_index.items():
         seen, prev = set(), None
-        for e in _pe_entries(raw["pes"], w):
+        for e in _pe_entries(raw["pes"], w, L):
             if e["row"] >= R or e["col"] >= C or e["loc"] > LOC_NORTH:
                 bad("A0", f"clock {t}: an entry at PE({e['row']},{e['col']}) location {e['loc']}, outside the {R}x{C} array")
                 continue
@@ -368,13 +512,17 @@ def _check_node(rep, node, lo, hi, last, limit):
 
     # The edges, indexed by clock: (edge, index) -> [(command, k_or_row)].
     by_clock = defaultdict(lambda: defaultdict(list))
-    for clock, edge, index, command, k_or_row, _ in edges:
+    edge_value = {}   # version 2: (clock, edge, index, command, k_or_row) -> its value
+    for e in edges:
+        clock, edge, index, command, k_or_row = e[:5]
         by_clock[clock][(edge, index)].append((command, k_or_row))
+        if L.values:
+            edge_value[(clock, edge, index, command, k_or_row)] = e[6]
 
     def has_edge(t, edge, index, command, k_or_row):
         return (command, k_or_row) in by_clock.get(t, {}).get((edge, index), ())
 
-    frame = _Frames(raw["pes"], pes_index, R, C)
+    frame = _Frames(raw["pes"], pes_index, R, C, L)
 
     def same(e, x, keys=("command", "k")):
         return x is not None and all(e[k] == x[k] for k in keys)
@@ -596,6 +744,11 @@ def _check_node(rep, node, lo, hi, last, limit):
                 if inside(t) and not has_edge(t, edge, w["lane"], w["command"], k):
                     bad("A8", f"{ident}: element {k} did not enter the {'west' if edge == WEST else 'north'} edge on "
                               f"lane {w['lane']} at clock {t}")
+                elif inside(t) and L.values and w["words_at"] != NEVER and w["words_at"] + k < len(words):
+                    got, want = edge_value[(t, edge, w["lane"], w["command"], k)], words[w["words_at"] + k]
+                    if got != want:
+                        bad("A11", f"{ident}: element {k} entered its edge at clock {t} holding {got:#x}, not the "
+                                   f"row's word {want:#x}")
         elif w["side"] == "I":
             width = commands.get(w["command"], {}).get("b_lanes")
             if width is not None and w["elements"] != width:   # one word per active B column
@@ -605,9 +758,19 @@ def _check_node(rep, node, lo, hi, last, limit):
                 for j in range(width if width is not None else w["elements"]):
                     if not has_edge(t, SOUTH_IN, j, w["command"], w["lane"]):
                         bad("A9", f"{ident}: word {j} did not enter the south edge on column {j} at clock {t}")
+                    elif L.values and w["words_at"] != NEVER and w["words_at"] + j < len(words):
+                        got, want = edge_value[(t, SOUTH_IN, j, w["command"], w["lane"])], words[w["words_at"] + j]
+                        if got != want:
+                            bad("A11", f"{ident}: word {j} entered the south edge at clock {t} holding {got:#x}, not "
+                                       f"the row's word {want:#x}")
             if w["first_out"] != written or w["last_out"] != written:
                 bad("A9", f"{ident}: an init row leaves at once, in its write clock {written}; the record says "
                           f"{w['first_out']} to {w['last_out']}")
+
+    arith = Arith(node["values"]) if L.values else None
+    if L.values:
+        _check_values(bad, frame_of=_Frames(raw["pes"], pes_index, R, C, L), clocks=clocks, inside=inside, R=R,
+                      by_clock=by_clock, edge_value=edge_value, same=same, launched=launched, arith=arith)
 
     for inv, c in counts.items():
         if c > limit:
@@ -639,9 +802,88 @@ def _check_node(rep, node, lo, hi, last, limit):
         "seamless": sum(s["seamless"] for s in lanes_sum.values()),
         "bubbles": sum(s["bubbles"] for s in lanes_sum.values()),
         "bubble_clocks": sum(s["bubble_clocks"] for s in lanes_sum.values()),
+        "values": arith.describe() if arith else "none (a version-1 record)",
         "lanes": {f"{side}{lane}": {k: v for k, v in s.items() if k != "last"}
                   for (side, lane), s in sorted(lanes_sum.items())},
     })
+
+
+def _check_values(bad, frame_of, clocks, inside, R, by_clock, edge_value, same, launched, arith):
+    """A10 and A12 over the complete clocks: each value is the one its element came with, and each product's sum is
+    the MAC of what the PE held."""
+    def at_edge(t, edge, index, command, k):
+        return edge_value.get((t, edge, index, command, k))
+
+    for t in clocks:
+        frame_of.keep_from(t - 1)
+        cur, prv = frame_of(t), (frame_of(t - 1) if inside(t - 1) else None)
+        for (i, j, loc), e in cur.items():
+            what = f"clock {t}: PE({i},{j})'s"
+            if loc == LOC_ACC:   # A12
+                a = cur.get((i, j, LOC_A))
+                if a is not None and a["command"] == e["command"]:   # a product this clock
+                    start = None
+                    if a["flags"] & F_FIRST:
+                        start = 0
+                        if a["flags"] & F_INIT and not e["flags"] & F_PADDED:
+                            cin = cur.get((i, j, LOC_CIN))
+                            start = cin["value"] if cin is not None and cin["command"] == a["command"] else None
+                    elif prv is not None and (i, j, LOC_ACC) in prv:
+                        start = prv[(i, j, LOC_ACC)]["value"]
+                    if start is None or not arith.ok:
+                        continue
+                    b = cur.get((i, j, LOC_B))
+                    has_b = b is not None and not e["flags"] & F_PADDED
+                    want = arith.mac(start, a["value"], b["value"] if has_b else 0, bool(a["flags"] & F_NEGATE), has_b)
+                    if not arith.same(e["value"], want):
+                        bad("A12", f"{what} accumulator after command {a['command']} element {a['k']} holds "
+                                   f"{e['value']:#x}, not {want:#x}: {start:#x} + {'-' if a['flags'] & F_NEGATE else ''}"
+                                   f"{a['value']:#x} x " + (f"{b['value']:#x}" if has_b else "no B (padded)"))
+                elif prv is not None and (i, j, LOC_ACC) in prv and prv[(i, j, LOC_ACC)]["value"] != e["value"]:
+                    bad("A12", f"{what} accumulator holds {e['value']:#x} between products, after "
+                               f"{prv[(i, j, LOC_ACC)]['value']:#x} in clock {t - 1}")
+                continue
+            if prv is None:
+                continue
+            src = None   # the value the element came with, from where its identity says it came
+            if loc == LOC_A:
+                x = prv.get((i, j - 1, LOC_A)) if j > 0 else None
+                src = (x["value"] if same(e, x) else None) if j > 0 else at_edge(t - 1, WEST, i, e["command"], e["k"])
+            elif loc == LOC_B:
+                x = prv.get((i - 1, j, LOC_B)) if i > 0 else None
+                src = (x["value"] if same(e, x) else None) if i > 0 else at_edge(t - 1, NORTH_IN, j, e["command"], e["k"])
+            elif loc == LOC_INIT:
+                x = prv.get((i + 1, j, LOC_INIT)) if i + 1 < R else None
+                src = (x["value"] if same(e, x, ("command", "origin")) else None) if i + 1 < R else \
+                    at_edge(t - 1, SOUTH_IN, j, e["command"], e["origin"])
+            elif loc == LOC_CIN:
+                x, y = prv.get((i, j, LOC_CIN)), prv.get((i, j, LOC_INIT))
+                if x is not None and x["command"] == e["command"]:
+                    src = x["value"]
+                elif y is not None and y["command"] == e["command"] and y["origin"] == i:
+                    src = y["value"]
+            elif loc == LOC_NORTH and i + 1 < R:
+                x = prv.get((i + 1, j, LOC_NORTH))
+                if same(e, x, ("command", "origin")):
+                    src = x["value"]
+                elif e["origin"] == i + 1 and launched(prv, i + 1, j, e["command"]) and (i + 1, j, LOC_ACC) in prv:
+                    src = prv[(i + 1, j, LOC_ACC)]["value"]
+            if src is not None and src != e["value"]:
+                bad("A10", f"{what} {LOC_NAMES[loc]} of command {e['command']} holds {e['value']:#x}, not the "
+                           f"{src:#x} it came with")
+        for (edge, j), evs in by_clock.get(t, {}).items():   # A10: what leaves the north edge
+            if edge != NORTH_OUT:
+                continue
+            for command, r in evs:
+                top, src = cur.get((0, j, LOC_NORTH)), None
+                if top is not None and (top["command"], top["origin"]) == (command, r):
+                    src = top["value"]
+                elif r == 0 and launched(cur, 0, j, command) and (0, j, LOC_ACC) in cur:
+                    src = cur[(0, j, LOC_ACC)]["value"]
+                got = edge_value[(t, NORTH_OUT, j, command, r)]
+                if src is not None and src != got:
+                    bad("A10", f"clock {t}: command {command}'s result from row {r} left column {j} holding {got:#x}, "
+                               f"not PE(0,{j})'s {src:#x}")
 
 
 def main():
@@ -672,7 +914,8 @@ def main():
         if args.summary:
             for s in rep.summary:
                 print(f"  node {s['node']}: {s['rows']} rows, narrowest slack {s['narrowest_slack']}, "
-                      f"{s['seamless']} seamless writes, {s['bubbles']} bubbles ({s['bubble_clocks']} clocks)")
+                      f"{s['seamless']} seamless writes, {s['bubbles']} bubbles ({s['bubble_clocks']} clocks); "
+                      f"values {s['values']}")
                 if args.verbose:
                     for lane, v in s["lanes"].items():
                         print(f"    {lane}: {v['rows']} rows, slack {v['slack']}, {v['seamless']} seamless, "
