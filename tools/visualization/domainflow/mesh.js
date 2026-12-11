@@ -287,8 +287,26 @@ function nextOfKind(R, s, kind) {
   return -1;
 }
 
+// The PE-array view at a STREAM event (#836): `aflow` the run's aflow manifest, `base` its bundle's URL path, and the
+// event's step s on node `node`, from t0 ps. null when the run did not record that node. The command marked is the one
+// whose step is s; a record written before the steps names none, and the link opens at the clock alone.
+function arrayLink(aflow, base, node, s, t0) {
+  if (!aflow || !Array.isArray(aflow.nodes) || typeof base !== "string") return null;
+  const n = aflow.nodes.find(x => x && x.node === node);
+  if (!n) return null;
+  const c = (Array.isArray(n.commands) ? n.commands : []).find(x => x && x.step === s);
+  return "/view/array/index.html?bundle=" + encodeURIComponent(base).replace(/%2F/g, "/") + "&node=" + node +
+         "&ps=" + Math.max(0, Math.floor(Number(t0) || 0)) + (c && Number.isInteger(c.id) ? "&command=" + c.id : "");
+}
+
+// The step a link asks for (#step=<s> in the page's hash), or null.
+function stepOfHash(hash) {
+  const m = /(?:^#|&)step=(\d+)/.exec(hash || "");
+  return m ? Number(m[1]) : null;
+}
+
 const MeshRecord = { parse, table, tileName, slotsOf, residency, residencyRows, step, litBlocks, placedLit, nextOfKind,
-                 decode, elements, valueAt, finalOf, adoptValues, capped, heatColor };
+                 decode, elements, valueAt, finalOf, adoptValues, capped, heatColor, arrayLink, stepOfHash };
 if (typeof module !== "undefined" && module.exports) module.exports = MeshRecord;
 else root.MeshRecord = MeshRecord;
 })(typeof window !== "undefined" ? window : globalThis);

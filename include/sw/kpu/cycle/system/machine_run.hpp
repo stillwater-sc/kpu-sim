@@ -172,6 +172,7 @@ inline MachineRun run_machine(const program::csp::DistributedProgram& p, const p
         if (aflow) {   // the components die with the machine; the record is finished below, with the run's failure
             aflow->detach();
             aflow_end = m.kpu().cycle();
+            aflow->command_steps(machine_command_steps(p, executed));   // the commands' steps, the dflow's
         }
         out.records.xue = xue->finish();
         out.records.counters = counters_json(m.sim());

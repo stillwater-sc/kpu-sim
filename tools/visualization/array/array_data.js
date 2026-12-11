@@ -333,11 +333,33 @@ function nextActive(clocks, t, dir) {
   return i >= 0 ? clocks[i] : null;
 }
 
+// A command's program step, the domain-flow debugger's for its STREAM event (#836), or null: a record written before
+// the steps, or a command with none.
+function commandStep(N, c) {
+  const e = N.commands.find(x => x && x.id === c);
+  return e && Number.isInteger(e.step) && e.step >= 0 ? e.step : null;
+}
+// ?command= as a command id, or null when it is not one (absent, empty, not a whole number >= 0).
+function commandParam(v) {
+  if (v === null || v === undefined || !/^\d+$/.test(String(v))) return null;
+  const c = Number(v);
+  return Number.isSafeInteger(c) ? c : null;
+}
+// The domain-flow debugger at a step, from the aflow bundle's URL path: a machine run's dflow sits beside its aflow
+// (/files/<run>/aflow/ -> /files/<run>/dflow/). null for a bundle that is not a run's, or no step.
+function dflowHref(bundlePath, step) {
+  if (step === null || step === undefined) return null;
+  const m = /^(\/files\/.+\/)aflow\/?$/.exec(bundlePath || "");
+  if (!m) return null;
+  return "/view/domainflow/index.html?bundle=" + encodeURIComponent(m[1] + "dflow/").replace(/%2F/g, "/") + "#step=" + step;
+}
+
 // A row's description, for a hover.
 function describeRow(N, r) {
   const f = x => (x === NEVER ? "—" : String(x));
   const kind = r.side === "A" ? "A" : r.side === "B" ? "B" : r.side === "I" ? "init" : "vector";
-  return { title: kind + " lane " + r.lane + ", command " + r.command,
+  const step = commandStep(N, r.command);
+  return { title: kind + " lane " + r.lane + ", command " + r.command + (step === null ? "" : " (step " + step + ")"),
            lines: ["L2 slot " + r.slot + ", row " + r.l2_row + ", " + r.elements + (r.side === "I" ? " words" : " elements"),
                    "read " + f(r.issued) + " · back " + f(r.returned) + " · written " + f(r.written) +
                    " · first " + f(r.first_out) + " · last " + f(r.last_out),
@@ -362,7 +384,8 @@ function describeEntry(e) {
 
 const API = { NEVER, LOC, LOC_NAMES, EDGE, EDGE_NAMES, PE_FLAG, ROW_FLAG, ALU_CLASSES,
               manifest, node, pes, grid, dominant, lanes, edgesAt, laneKey, phases, extent, slack, schedule, jumps, fault,
-              nodeFor, clockOf, openClock, bufferDepth, activity, nextActive, describeRow, describeEntry };
+              nodeFor, clockOf, openClock, bufferDepth, activity, nextActive, commandStep, commandParam, dflowHref,
+              describeRow, describeEntry };
 if (typeof module !== "undefined" && module.exports) module.exports = API;
 else root.ArrayData = API;
 })(typeof self !== "undefined" ? self : this);

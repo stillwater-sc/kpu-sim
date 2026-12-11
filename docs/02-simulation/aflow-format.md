@@ -70,7 +70,8 @@ and fixed-width (the u16s are not aligned), so a browser reads it with a `DataVi
       "lane_capacity": 64,                  // the elements a stream buffer holds: one L2 row's
       "read_delay": 32,                     // D: the Streamer's read pipeline, from a read to its write
       "commands": [ { "id": 0, "k": 16, "a_lanes": 16, "b_lanes": 16, "init_lanes": 0,
-                      "first": true, "last": true, "vector": false, "result": true } ],
+                      "first": true, "last": true, "vector": false, "result": true,
+                      "step": 41 } ],          // its program step: the dflow's STREAM event's (null: none)
       "counts": { "rows": 32, "pes_frames": 109, "lanes_frames": 32, "edges": 1536 },
       "streams": { "rows": "node0.rows", "lanes": "node0.lanes", "pes": "node0.pes", "edges": "node0.edges" }
   } ]
@@ -78,8 +79,11 @@ and fixed-width (the u16s are not aligned), so a browser reads it with a `DataVi
 ```
 
 A command is the node's Streamer command, numbered from 0 in the order it fires; `commands[i]` describes command
-`i` everywhere in the streams. Joining a command to its program step (the domain-flow debugger's `STREAM` event) is
-the view's work, in a later step of #836.
+`i` everywhere in the streams. Its `step` is its program step, the one the run's `dflow` record gives its `STREAM`
+(or `VECTOR`) event: node n's command c is its c-th call in L-B's executed order (`machine_command_steps`). The steps
+rise with the ids (`aflow_check.py` A0). A command with no call to join names `null`, and a record written before
+the steps (#836's `STREAM` link) has no `step` at all; a reader takes both as no step. The field is optional, so the
+version stays 1. The domain-flow debugger links a `STREAM` event to the PE-array view by it, and the view links back.
 
 ### node\<n\>.rows: the L1 stream-buffer transaction, 32 bytes a row
 
@@ -204,5 +208,3 @@ result out at `s + K + j + 2i`.
 
 - **Values.** Version 2 adds each register's bits, for the value view (the plan's §3.6).
 - **The Combiner's column buffers.** The record stops at the north edge.
-- **A command's program step.** The manifest's commands are the Streamer's; the join to `dflow`'s steps comes with
-  the view.

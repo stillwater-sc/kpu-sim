@@ -123,6 +123,22 @@ class AflowCheckSelfTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual({v["invariant"] for v in rep["violations"]}, {"A0"})
 
+    def test_the_fixture_names_its_commands_steps(self):   # the step tests below need them (#836's STREAM link)
+        self.assertTrue(all(isinstance(c.get("step"), int) for c in self.b.manifest["nodes"][0]["commands"]))
+
+    def test_a_command_whose_step_does_not_rise_fails_A0(self):
+        cmds = self.b.manifest["nodes"][0]["commands"]
+        cmds.append(dict(cmds[-1], id=max(c["id"] for c in cmds) + 1))   # a later command naming the last one's step
+        self.fails("A0")
+
+    def test_a_record_without_steps_passes(self):   # one written before the steps (#836), or a command with none
+        cmds = self.b.manifest["nodes"][0]["commands"]
+        for c in cmds:
+            c.pop("step", None)
+        cmds[0]["step"] = None
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 0, rep["violations"][:5] if rep else err)
+
     def test_a_location_twice_fails_A0(self):
         t = next(t for t in sorted(self.b.pes) if self.b.pes[t])
         e = self.b.pes[t][0]
@@ -417,6 +433,9 @@ class AflowCheckSelfTest(unittest.TestCase):
                            ("a NUL", lambda m: m["nodes"][0]["streams"].update(rows="node0\0.rows")),
                            ("a command id not an integer", lambda m: m["nodes"][0]["commands"][0].update(id=[])),
                            ("a width not an integer", lambda m: m["nodes"][0]["commands"][0].update(b_lanes="4")),
+                           ("a step not an integer", lambda m: m["nodes"][0]["commands"][0].update(step="3")),
+                           ("a step below 0", lambda m: m["nodes"][0]["commands"][0].update(step=-1)),
+                           ("a step a bool", lambda m: m["nodes"][0]["commands"][0].update(step=True)),
                            ("commands not a list", lambda m: m["nodes"][0].update(commands={}))):
             with self.subTest(name):
                 m = json.loads(json.dumps(self.b.manifest))

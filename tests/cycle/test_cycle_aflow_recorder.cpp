@@ -580,6 +580,51 @@ TEST_CASE("aflow: a vector row's words are its operand's, a rowsum's in_cols", "
     CHECK(vector_rows > 0);
 }
 
+TEST_CASE("aflow: each command names its program step, its STREAM event's in the dflow", "[cycle][aflow][dmm]") {
+    // The domain-flow debugger's STREAM event links to the PE-array view by its step (#836): the manifest's command c
+    // names the step its dflow event carries, node 0's c-th call.
+    namespace rec = sw::kpu::program::record;
+    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1.json");
+    const dist::DistributedProgram p = bias_row_program();
+    MachineRunOptions o;
+    o.aflow = AflowWindow{};
+    const MachineRun mr = run_machine(p, s, 0, dist::distributed_inputs(p, 1), o);
+    REQUIRE(mr.run.ok);
+    REQUIRE(mr.records.aflow);
+    const auto& cmds = mr.records.aflow->manifest["nodes"][0]["commands"];
+    REQUIRE(cmds.size() > 1);   // more than one, so a command off by one names another's step
+    const rec::DflowMeshRecord& df = mr.records.dflow;
+    const auto& kinds = rec::dflow7_event_kinds();
+    const auto stream = static_cast<std::uint8_t>(std::find(kinds.begin(), kinds.end(), "STREAM") - kinds.begin());
+    std::vector<std::uint64_t> stream_steps;   // node 0's STREAM events' steps, by start
+    for (const auto& e : df.events)
+        if (e.kind == stream && e.action != rec::DflowMeshRecord::kNone64 && df.steps.at(e.action).node == 0)
+            stream_steps.push_back(e.action);
+    std::vector<std::uint64_t> named;
+    for (const auto& c : cmds) {
+        CAPTURE(c.dump());
+        REQUIRE(c["step"].is_number_unsigned());
+        const std::uint64_t step = c["step"];
+        REQUIRE(step < df.steps.size());
+        CHECK(df.steps[step].kind == 5);   // a call (dflow7_step_kinds)
+        CHECK(df.steps[step].node == 0);
+        if (!named.empty()) CHECK(step > named.back());   // in the order the commands fire
+        if (!c["vector"].get<bool>()) named.push_back(step);
+    }
+    std::sort(stream_steps.begin(), stream_steps.end());
+    CHECK(named == stream_steps);   // one STREAM event a command, at the step its command names
+
+    SECTION("a recorder told no steps names none") {
+        Chain c(1);
+        AflowRecorder r(AflowWindow{}, 1000, "test");
+        r.attach(0, "array", c.rig.array, c.rig.st);
+        REQUIRE(c.rig.sim.run_until_idle(kLimit));
+        r.detach();
+        const AflowRecord ar = r.finish(c.rig.kpu.cycle());
+        CHECK(ar.manifest["nodes"][0]["commands"][0]["step"].is_null());
+    }
+}
+
 TEST_CASE("aflow: the writer removes only its own temporary", "[cycle][aflow]") {
     namespace fs = std::filesystem;
     const std::string dir = std::string(KPU_BINARY_DIR) + "/aflow_writer";

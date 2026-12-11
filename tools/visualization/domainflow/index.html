@@ -1678,7 +1678,7 @@ globalThis.DflowCore = (() => {
   let servedBase = null;   // the served bundle's URL: a machine run's structure record is beside it
 
   // ---- a mesh program: a .dflow 7 record (mesh.js; docs/plans/domain-flow-level2-and-machine-runs.md) ----
-  const Mesh = { R: null, s: 0, rec: null, run: null, gen: 0, final: false, shown: null };
+  const Mesh = { R: null, s: 0, rec: null, run: null, gen: 0, final: false, shown: null, aflow: null, aflowBase: null };
   // A bundle's files from its URL (a directory, served): its manifest and every table it names.
   async function fetchBundle(base) {
     const get = async (n, text) => {
@@ -1696,7 +1696,7 @@ globalThis.DflowCore = (() => {
     let R2;
     try { R2 = LV.parse(files); } catch (e) { fail("Cannot read this mesh program's record: " + e.message); return; }
     // This record's own machine context only: an earlier one's die and run never carry over.
-    Mesh.R = R2; Mesh.rec = null; Mesh.run = null; Mesh.s = 0; Mesh.final = false;
+    Mesh.R = R2; Mesh.rec = null; Mesh.run = null; Mesh.s = 0; Mesh.final = false; Mesh.aflow = null; Mesh.aflowBase = null;
     // A flat-machine program's record's notices and chips describe it, not this one.
     for (const id of ["cutnote", "refusal", "lbnote", "lt1chip"]) $(id).hidden = true;
     endLevel1();
@@ -1722,6 +1722,13 @@ globalThis.DflowCore = (() => {
         if (gen !== Mesh.gen) return;   // a newer record was loaded meanwhile: this structure is not its
         if (rec && FP && !FP.refuse(rec) && FP.placed(rec)) Mesh.rec = rec;
       } catch (e) { /* no die: the residency and the transactions still show */ }
+      // The run's PE-array record (aflow/, #836), when it made one: each STREAM event links to the array view.
+      try {
+        const a = new URL("aflow/", dir), r = await fetch(new URL("manifest.json", a).href, { cache: "no-store" });
+        const am = r.ok ? await r.json() : null;
+        if (gen !== Mesh.gen) return;
+        if (am && am.format === "kpu-aflow") { Mesh.aflow = am; Mesh.aflowBase = a.pathname; }
+      } catch (e) { /* no aflow record: no array links */ }
       // A timed level's record carries no values; L-B's, beside it (lb.dflow), does, and its steps are these.
       if (!R.values) {
         try {
@@ -1742,7 +1749,8 @@ globalThis.DflowCore = (() => {
       $("meshkv").innerHTML = "<dt>steps</dt><dd>none: this record has no actions to show</dd>";
       return;
     }
-    goMesh(0);
+    const want = LV.stepOfHash(location.hash);   // a link to a step: ...#step=123 (the PE-array view's, #836)
+    goMesh(want === null ? 0 : want);
   }
   function goMesh(s) {
     const R = Mesh.R, LV = window.MeshRecord, FP = window.Floorplan;
@@ -1781,9 +1789,13 @@ globalThis.DflowCore = (() => {
     const ns = t => (t / 1000).toFixed(1);
     const link = e => Mesh.run !== null ? ' <a href="/view/machine/index.html?run=' + encodeURIComponent(Mesh.run).replace(/%2F/g, "/") +
       "&event=" + e.id + '" title="Open the Machine view at this transaction">machine view</a>' : "";
+    const arr = e => {   // a STREAM: the PE-array view on its node, at its start, its command marked (#836)
+      const h = e.kind === "STREAM" ? LV.arrayLink(Mesh.aflow, Mesh.aflowBase, st.node, s, e.t0) : null;
+      return h ? ' <a class="arraylink" href="' + esc(h) + '" title="Open the PE-array view at this stream">array</a>' : "";
+    };
     $("meshev").innerHTML = st.events.length ? "<table><tr><th>kind</th><th>lane</th><th>ns</th><th></th></tr>" + st.events.map(e =>
       "<tr><td>" + esc(e.kind) + '</td><td class="mono">' + esc((e.lane || "").split("/").slice(1).join("/")) + '</td><td class="num">' +
-      ns(e.t0) + "–" + ns(e.t1) + "</td><td>" + link(e) + "</td></tr>").join("") + "</table>"
+      ns(e.t0) + "–" + ns(e.t1) + "</td><td>" + link(e) + arr(e) + "</td></tr>").join("") + "</table>"
       : '<p class="note">No transaction carries this step out at this level (a level without events, or a push into a DMA engine, which its store\'s DMA carries).</p>';
     drawMeshValue();
   }

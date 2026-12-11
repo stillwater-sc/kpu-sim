@@ -69,6 +69,25 @@ inline std::vector<Picoseconds> mesh_hop_ends(const std::vector<MachineTransacti
     return end;
 }
 
+// Each node's Streamer commands' program steps (#836): node n's command c is its c-th call, in L-B's executed order,
+// and a step is an action's place in that order (MeshRecordBuilder's steps). The join below gives a STREAM, VECTOR or
+// RESULT event its step by it, and the aflow record's manifest names each command's step by it, so the PE-array view
+// and the domain-flow debugger link to each other.
+inline std::map<std::uint32_t, std::vector<std::uint64_t>> machine_command_steps(const program::csp::DistributedProgram& p,
+                                                                                const std::vector<std::size_t>& executed) {
+    std::map<std::size_t, std::uint32_t> node_of;   // a call -> the node of the process that runs it
+    for (const auto& pr : p.processes)
+        for (std::size_t ai : pr.actions) node_of[ai] = static_cast<std::uint32_t>(pr.id.node);
+    std::map<std::uint32_t, std::vector<std::uint64_t>> out;
+    for (std::size_t step = 0; step < executed.size(); ++step) {
+        const std::size_t ai = executed[step];
+        if (p.actions.at(ai).kind != program::csp::MeshAction::Kind::Call) continue;
+        const auto n = node_of.find(ai);
+        if (n != node_of.end()) out[n->second].push_back(step);
+    }
+    return out;
+}
+
 inline program::record::DflowMeshRecord machine_dflow(const program::csp::DistributedProgram& p,
                                                         const std::vector<std::size_t>& executed,
                                                         const DistributedPlan& plan,
@@ -112,9 +131,7 @@ inline program::record::DflowMeshRecord machine_dflow(const program::csp::Distri
         return r == dist::Role::FeedA ? 0 : r == dist::Role::FeedB ? 1 : 2;
     };
     const auto engine_of = [&](const dist::ProcessId& id) { return static_cast<std::uint32_t>(id.mc * per + id.engine); };
-    std::map<std::uint32_t, std::vector<std::size_t>> calls_at;   // node -> its calls, in executed order
-    for (std::size_t ai : executed)
-        if (p.actions[ai].kind == A::Kind::Call) calls_at[static_cast<std::uint32_t>(b.owner(ai).id.node)].push_back(ai);
+    const auto command_steps = machine_command_steps(p, executed);   // node -> its commands' steps
 
     std::map<std::string, std::uint32_t> lane_at;
     const auto lane = [&](const std::string& block) {
@@ -214,8 +231,9 @@ inline program::record::DflowMeshRecord machine_dflow(const program::csp::Distri
             event("BLOCK_MOVE", t, s, wb ? "l2" : "l3", wb ? "l3" : "l2", 1, t.to);
             place(s);
         } else if (t.kind == "STREAM" || t.kind == "VECTOR" || t.kind == "RESULT") {
-            const auto& calls = calls_at[*t.node];
-            const std::uint64_t s = *t.command < calls.size() ? b.step_of(calls[*t.command]) : R::kNone64;
+            const auto at = command_steps.find(*t.node);
+            const std::uint64_t s =
+                at != command_steps.end() && *t.command < at->second.size() ? at->second[*t.command] : R::kNone64;
             const bool vector = plan.program.nodes.at(*t.node).commands.at(*t.command).vector.has_value();
             if (t.kind == "STREAM") event("STREAM", t, s, "l2", "l1", 2, t.to);
             else if (t.kind == "VECTOR") event("VECTOR", t, s, "l2", "vec", 2, t.to);

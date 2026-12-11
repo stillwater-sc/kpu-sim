@@ -368,8 +368,10 @@ Open the run's `[machine view]`.
 
 ### The PE-array view: which way the operands go, on the run
 
-Open `[array]` beside `aflow`, or the Machine view's card for the `pe_array` block. It is node 0's array,
-from the record: nothing in it is modelled by the view.
+Open `[array]` beside `aflow`, or the Machine view's card for the `pe_array` block, or the `array` link
+beside the `STREAM` event in the domain-flow debugger (the gemm's step). It is node 0's array, from the
+record: nothing in it is modelled by the view. Opened from the `STREAM` event, the gemm's rows are outlined,
+and `domain flow` in the bar goes back to its step.
 
 ![The PE-array view on the one-tile run at clock 140](img/array-view-one-tile.png)
 

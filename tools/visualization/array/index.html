@@ -13,13 +13,16 @@
     node=<n>     the node to show (the record's first by default)
     block=<id>   the node whose PE array this block is (the Machine view's pe_array block)
     t=<clock>    the clock to open at; ps=<picoseconds> the same, from another view's cursor
+    command=<c>  the command to mark (the domain-flow debugger's STREAM event's); its rows are outlined, and the bar
+                 links back to the debugger at its program step
 
   TWO PANELS, ONE CLOCK.
   The L1 stream-buffer schedule: a row per lane (the R A lanes, the C B lanes, the init row), clocks across. Each L2
   row's transaction is drawn as its phases: the read in flight to L2, the wait in the read pipeline (its slack), the
   parallel write into the stream buffer, and its elements streaming out, one a clock. The writes' staircase is the
   array's skew; a gap between two streams on a lane is a bubble; the narrowest slack is marked.
-    drag: pan    wheel: zoom    click: move the clock there    hover: a row's command, slot and clocks
+    drag: pan    wheel: zoom    click: move the clock there, and mark the row's command    hover: a row's command,
+    its step, slot and clocks
   The array: each PE's six locations (the consolidator's A and B slots, C-in, the init register, the accumulator,
   the north register), with the A stream buffers at the west edge, the B buffers at the north, each filling in one
   clock and emptying one element a clock into the array; the init words entering south and the results leaving
@@ -92,6 +95,7 @@ canvas { display: block; }
   <input type="range" id="slider" min="0" max="0" value="0" aria-label="clock">
   <label>clock <input type="number" id="clock" min="0" value="0"></label> <span id="of" class="sub"></span>
   <label>jump <select id="jump"><option value="">…</option></select></label>
+  <span id="cmd" class="sub"></span>
   <label><input type="checkbox" id="showA" checked> A</label>
   <label><input type="checkbox" id="showB" checked> B</label>
   <label><input type="checkbox" id="showC" checked> C</label>
@@ -133,7 +137,7 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;"
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 const S = { m: null, base: null, N: null, sched: null, act: [], t: 0, v0: 0, v1: 100, playing: null, fault: null,
-            hits: [], cellHits: null };
+            hits: [], cellHits: null, cmd: null };
 const params = new URLSearchParams(location.search);
 
 // ------------------------------------------------------------------ loading
@@ -163,6 +167,7 @@ async function load() {
     return;
   }
   $("node").value = String(pick.node);
+  S.cmd = AD.commandParam(params.get("command"));   // the node asked for: another node's commands are not this one's
   await openNode(pick, true);
 }
 
@@ -210,6 +215,17 @@ async function openNode(entry, first) {
   const span = Math.max(120, 8 * N.D);
   S.v0 = Math.max(N.from, t - span / 4); S.v1 = S.v0 + span;
   setClock(t, true);
+  showCommand();
+}
+
+// The marked command: its id and step, and the domain-flow debugger at that step (a machine run's dflow, beside its
+// aflow). Its rows are outlined in the schedule.
+function showCommand() {
+  const el = $("cmd");
+  if (!S.N || S.cmd === null) { el.textContent = ""; return; }
+  const step = AD.commandStep(S.N, S.cmd), href = AD.dflowHref(S.base.pathname, step);
+  el.innerHTML = "command " + esc(S.cmd) + (step === null ? "" : " · step " + esc(step)) +
+    (href ? ' <a id="dflowlink" href="' + esc(href) + '" title="Open the domain-flow debugger at this command\'s step">domain flow</a>' : "");
 }
 
 // ------------------------------------------------------------------ the clock
@@ -232,7 +248,7 @@ $("jump").onchange = e => { if (e.target.value !== "") setClock(e.target.value, 
 $("play").onclick = togglePlay;
 for (const id of ["showA", "showB", "showC", "zoom"]) $(id).oninput = () => drawArray();
 $("idle").oninput = () => drawSchedule();
-$("node").onchange = e => openNode(S.m.nodes.find(n => String(n.node) === e.target.value), false);
+$("node").onchange = e => { S.cmd = null; openNode(S.m.nodes.find(n => String(n.node) === e.target.value), false); };
 function togglePlay() {
   if (S.playing) { clearInterval(S.playing); S.playing = null; $("play").textContent = "▶"; return; }
   $("play").textContent = "❚❚";
@@ -290,6 +306,10 @@ function drawSchedule() {
       }
       const ext = AD.extent(N, r);   // the hover covers what is drawn, an unfinished stream to the record's end
       if (ext) S.hits.push({ y, x0: x(ext[0]), x1: x(ext[1]), r });
+      if (ext && S.cmd !== null && r.command === S.cmd) {   // the marked command's rows
+        g.strokeStyle = css("--accent"); g.lineWidth = 1.5;
+        g.strokeRect(Math.max(LABEL_W, x(ext[0])) - 0.5, y + 0.5, Math.max(2, x(ext[1]) - Math.max(LABEL_W, x(ext[0])) + 1), ROW_H - 1);
+      }
     }
   });
   // The fault and the cursor.
@@ -306,8 +326,16 @@ function drawSchedule() {
   let drag = null;
   const tAt = ev => { const r = cv.getBoundingClientRect(); return S.v0 + (ev.clientX - r.left - LABEL_W) / (r.width - LABEL_W - 4) * (S.v1 - S.v0); };
   cv.addEventListener("mousedown", ev => { drag = { x: ev.clientX, v0: S.v0, v1: S.v1, moved: false }; cv.style.cursor = "grabbing"; });
+  const hitAt = ev => {   // the last drawn: a lane's next row is read while the one before it still streams, drawn over it
+    const r = cv.getBoundingClientRect(), mx = ev.clientX - r.left, my = ev.clientY - r.top;
+    return S.hits.findLast(h => my >= h.y && my < h.y + ROW_H && mx >= h.x0 && mx <= h.x1);
+  };
   window.addEventListener("mouseup", ev => {
-    if (drag && !drag.moved && ev.target === cv) setClock(tAt(ev));
+    if (drag && !drag.moved && ev.target === cv) {   // a click: the clock there, and the row's command marked
+      const h = hitAt(ev);
+      if (h) { S.cmd = h.r.command; showCommand(); }
+      setClock(tAt(ev));
+    }
     drag = null; cv.style.cursor = "grab";
   });
   cv.addEventListener("mousemove", ev => {
@@ -316,9 +344,7 @@ function drawSchedule() {
       if (Math.abs(ev.clientX - drag.x) > 3) drag.moved = true;
       S.v0 = drag.v0 - dt; S.v1 = drag.v1 - dt; drawSchedule(); return;
     }
-    const r = cv.getBoundingClientRect(), mx = ev.clientX - r.left, my = ev.clientY - r.top;
-    // The last drawn: a lane's next row is read while the one before it still streams, and is drawn over it.
-    const h = S.hits.findLast(h => my >= h.y && my < h.y + ROW_H && mx >= h.x0 && mx <= h.x1);
+    const h = hitAt(ev);
     if (!h) { $("tip").hidden = true; return; }
     const d = AD.describeRow(S.N, h.r);
     showTip(ev, d.title + "\n" + d.lines.join("\n"));
