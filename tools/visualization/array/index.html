@@ -31,6 +31,11 @@
 
   A run that stopped on a fault opens at its clock, the PE it names outlined.
 
+  THE VALUES (a version-2 record; aflow-format.md). "values" prints each slot's number, as the record's number systems
+  read it (an operand in the element's, the rest in the accumulator's), once a PE is large enough to hold the text,
+  and the elements left in each stream buffer. The hovers always give them: a PE's slots, its accumulator's partial
+  sums back to the reduction's first product, a buffer's elements still to stream. A version-1 record has none.
+
   KPU terms: buffers, credits, slots and streams.
 
   SPDX-License-Identifier: MIT
@@ -99,7 +104,8 @@ canvas { display: block; }
   <label><input type="checkbox" id="showA" checked> A</label>
   <label><input type="checkbox" id="showB" checked> B</label>
   <label><input type="checkbox" id="showC" checked> C</label>
-  <label>PE size <input type="range" id="zoom" min="3" max="40" value="10"></label>
+  <label id="valuesLabel" title="each slot's number (zoom in to fit it); a version-2 record"><input type="checkbox" id="showV"> values</label>
+  <label>PE size <input type="range" id="zoom" min="3" max="64" value="10"></label>
   <label title="lanes the program never writes"><input type="checkbox" id="idle"> idle lanes</label>
 </div>
 <main>
@@ -195,6 +201,9 @@ async function openNode(entry, first) {
   S.act = AD.activity(N);
   S.fault = AD.fault(N);
   $("what").textContent = "· node " + N.node + " · " + (N.block || "");
+  $("showV").disabled = !N.values;   // a version-1 record carries no values
+  $("valuesLabel").title = N.values ? "each slot's number, " + N.values.element + " operands into " +
+    N.values.accumulator + " sums (zoom in to fit it)" : "this record has no values (aflow version 1)";
   const notes = [];
   notes.push(N.R + " × " + N.C + " PEs, read delay " + N.D + " clocks, " + N.rows.length + " L2 rows, clocks " + N.from + "–" + N.to);
   if (N.truncatedAt !== null) notes.push("the recording stopped at clock " + N.truncatedAt + (N.incomplete ? " (" + N.incomplete + ")" : " (its cap)"));
@@ -251,7 +260,7 @@ $("prevAct").onclick = () => { const t = AD.nextActive(S.act, S.t, -1); if (t !=
 $("nextAct").onclick = () => { const t = AD.nextActive(S.act, S.t, 1); if (t !== null) setClock(t, true); };
 $("jump").onchange = e => { if (e.target.value !== "") setClock(e.target.value, true); };
 $("play").onclick = togglePlay;
-for (const id of ["showA", "showB", "showC", "zoom"]) $(id).oninput = () => drawArray();
+for (const id of ["showA", "showB", "showC", "showV", "zoom"]) $(id).oninput = () => drawArray();
 $("idle").oninput = () => drawSchedule();
 $("node").onchange = e => { S.cmd = null; openNode(S.m.nodes.find(n => String(n.node) === e.target.value), false); };
 function togglePlay() {
@@ -387,25 +396,43 @@ function drawArray() {
   const g = cv.getContext("2d");
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.fillStyle = css("--panel"); g.fillRect(0, 0, W, H);
-  const show = { A: $("showA").checked, B: $("showB").checked, C: $("showC").checked };
+  const show = { A: $("showA").checked, B: $("showB").checked, C: $("showC").checked,
+                  V: $("showV").checked && !!N.values };
+  // A value's text in a box: drawn only where it fits, on a pale fill of its slot's colour.
+  const label = (text, x, y, w, h) => {
+    const px = Math.min(11, Math.floor(h * 0.8));
+    if (text === null || px < 7) return;
+    g.font = px + "px ui-monospace, monospace";
+    if (g.measureText(text).width > w - 2) return;
+    g.fillStyle = css("--ink"); g.textBaseline = "middle"; g.textAlign = "center";
+    g.fillText(text, x + w / 2, y + h / 2);
+  };
+  const pale = (colourOf, on) => { g.globalAlpha = on ? 0.35 : 1; g.fillStyle = colourOf; };
   const colour = {}; for (const [k, v] of SLOTS) colour[k] = css(v);
   const lanes = AD.lanes(N, S.t), ev = AD.edgesAt(N, S.t);
   // The stream buffers: filled cells are the elements left to stream; the cell nearest the array is the next out.
+  // With the values, a cell prints its element: cell c, counted from the array, is the c-th still to stream.
   for (let i = 0; i < R; i++) {
     const l = lanes[i], y = top + i * s + Math.max(0, (s - bs) / 2);
+    const vals = show.V && show.A && l.left ? AD.laneValues(N, S.t, i) : [];
     for (let c = 0; c < cap; c++) {
-      const x = left - 6 - (c + 1) * bs;
-      g.fillStyle = c < l.left && show.A ? colour.A : css("--empty");
+      const x = left - 6 - (c + 1) * bs, full = c < l.left && show.A;
+      if (full) pale(colour.A, vals.length > 0); else g.fillStyle = css("--empty");
       g.fillRect(x, y, bs - 1, Math.min(bs, s) - 1);
+      g.globalAlpha = 1;
+      if (full && c < vals.length) label(AD.formatValue(vals[c], N.values.element), x, y, bs - 1, Math.min(bs, s) - 1);
     }
     if (l.loaded) { g.fillStyle = css("--write"); g.fillRect(left - 6 - cap * bs - 3, y, 2, Math.min(bs, s) - 1); }
   }
   for (let j = 0; j < C; j++) {
     const l = lanes[R + j], x = left + j * s + Math.max(0, (s - bs) / 2);
+    const vals = show.V && show.B && l.left ? AD.laneValues(N, S.t, R + j) : [];
     for (let c = 0; c < cap; c++) {
-      const y = top - 6 - (c + 1) * bs;
-      g.fillStyle = c < l.left && show.B ? colour.B : css("--empty");
+      const y = top - 6 - (c + 1) * bs, full = c < l.left && show.B;
+      if (full) pale(colour.B, vals.length > 0); else g.fillStyle = css("--empty");
       g.fillRect(x, y, Math.min(bs, s) - 1, bs - 1);
+      g.globalAlpha = 1;
+      if (full && c < vals.length) label(AD.formatValue(vals[c], N.values.element), x, y, Math.min(bs, s) - 1, bs - 1);
     }
     if (l.loaded) { g.fillStyle = css("--write"); g.fillRect(x, top - 6 - cap * bs - 3, Math.min(bs, s) - 1, 2); }
   }
@@ -422,8 +449,11 @@ function drawArray() {
         if (!cell[k]) return;
         const isC = k !== "A" && k !== "B";
         if ((k === "A" && !show.A) || (k === "B" && !show.B) || (isC && !show.C)) return;
-        g.fillStyle = colour[k];
-        g.fillRect(x + (n % 2) * sw, y + Math.floor(n / 2) * sh, sw - 0.5, sh - 0.5);
+        const sx = x + (n % 2) * sw, sy = y + Math.floor(n / 2) * sh;
+        pale(colour[k], show.V);
+        g.fillRect(sx, sy, sw - 0.5, sh - 0.5);
+        g.globalAlpha = 1;
+        if (show.V) label(AD.entryValue(N, cell[k]), sx, sy, sw - 0.5, sh - 0.5);
       });
     } else {
       const d = AD.dominant(cell);
@@ -447,9 +477,13 @@ function drawArray() {
     g.strokeStyle = css("--fault"); g.lineWidth = 2; g.strokeRect(left + fj * s - 1, top + fi * s - 1, s + 1, s + 1);
   }
   const occupied = cells.filter(Boolean).length;
+  // The results leaving this clock, with their values (a few; the hover on the north edge gives each).
+  const out = N.values ? ev["north-out"].slice(0, 4).map(e => "C(" + e.k_or_row + "," + e.index + ") = " +
+    AD.formatValue(e.value, N.values.accumulator)) : [];
   $("arrayStats").textContent = "clock " + S.t + ": " + occupied + " of " + R * C + " PEs hold something · " +
     ev.west.length + " A and " + ev["north-in"].length + " B elements entering, " + ev["south-in"].length + " init words, " +
-    ev["north-out"].length + " results leaving";
+    ev["north-out"].length + " results leaving" + (out.length ? ": " + out.join(", ") +
+    (ev["north-out"].length > out.length ? ", …" : "") : "");
 }
 $("array").addEventListener("mousemove", ev => {
   if (!S.N || !S.cellHits) return;
@@ -457,12 +491,22 @@ $("array").addEventListener("mousemove", ev => {
   const j = Math.floor((ev.clientX - r.left - left) / s), i = Math.floor((ev.clientY - r.top - top) / s);
   if (i < 0 || j < 0 || i >= S.N.R || j >= S.N.C) {
     const lanes = AD.lanes(S.N, S.t);
-    if (i >= 0 && i < S.N.R && j < 0) { const l = lanes[i]; return showTip(ev, "A lane " + i + ": " + l.left + " elements to stream" + (l.streamed_k !== null ? ", streamed element " + l.streamed_k : "") + (l.loaded ? ", written this clock" : "")); }
-    if (j >= 0 && j < S.N.C && i < 0) { const l = lanes[S.N.R + j]; return showTip(ev, "B lane " + j + ": " + l.left + " elements to stream" + (l.streamed_k !== null ? ", streamed element " + l.streamed_k : "") + (l.loaded ? ", written this clock" : "")); }
+    const laneTip = (side, n, m) => {   // a stream buffer: its state, and its elements still to stream
+      const l = lanes[m], vals = S.N.values ? AD.laneValues(S.N, S.t, m) : [];
+      return side + " lane " + n + ": " + l.left + " elements to stream" + (l.streamed_k !== null ? ", streamed element " + l.streamed_k : "") +
+        (l.loaded ? ", written this clock" : "") + (vals.length ? "\nnext out: " + vals.slice(0, 16).map(v => AD.formatValue(v, S.N.values.element)).join(", ") +
+        (vals.length > 16 ? ", …" : "") : "");
+    };
+    if (i >= 0 && i < S.N.R && j < 0) return showTip(ev, laneTip("A", i, i));
+    if (j >= 0 && j < S.N.C && i < 0) return showTip(ev, laneTip("B", j, S.N.R + j));
     $("tip").hidden = true; return;
   }
   const cell = AD.grid(S.N, S.t)[i * S.N.C + j];
-  const lines = cell ? Object.values(cell).map(AD.describeEntry) : ["empty"];
+  const lines = cell ? Object.values(cell).map(e => AD.describeEntry(e, S.N)) : ["empty"];
+  if (cell && cell.acc && S.N.values) {   // the reduction so far: its accumulator after each product
+    const sums = AD.partialSums(S.N, i, j, S.t, 24);
+    if (sums.length) lines.push("partial sums: " + sums.map(p => "k" + p.k + " " + AD.formatValue(p.value, S.N.values.accumulator)).join(" → "));
+  }
   showTip(ev, "PE(" + i + "," + j + ") at clock " + S.t + "\n" + lines.join("\n"));
 });
 $("array").addEventListener("mouseleave", () => { $("tip").hidden = true; });
