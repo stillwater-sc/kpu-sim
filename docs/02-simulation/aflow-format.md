@@ -223,7 +223,7 @@ does the Machine view's card for a `pe_array` block. The view has two panels on 
   edges, the init words entering south and the results leaving north.
 - **The values** (a version-2 record): `values` prints each slot's number, read in the manifest's number systems,
   where it fits (zoom in), and each stream buffer's elements. A PE's hover gives its slots' values and its
-  accumulator's partial sums back to the reduction's first product; a buffer's, its elements still to stream; the
+  accumulator's partial sums back to the reduction's first product (its latest 64, marked when cut); a buffer's, its elements still to stream; the
   panel's footer, the results leaving north. A version-1 record opens with `values` off.
 
 A run that stopped on a fault opens at its clock, the PE it names outlined on the node whose array raised it (the

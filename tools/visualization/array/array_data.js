@@ -446,14 +446,15 @@ function entryAt(N, t, i, j, loc) {
 
 // PE(i, j)'s partial sums up to clock t: its accumulator after each product of the reduction it holds at t, oldest
 // first, back to the reduction's first product (or `limit` products, or the record's first clock). Each is
-// { clock, command, k, value } (value: the word). [] when its accumulator holds nothing at t.
+// { clock, command, k, value, first } (value: the word; first: the reduction's first product, so a list whose
+// head is not first was cut short). [] when its accumulator holds nothing at t.
 function partialSums(N, i, j, t, limit = 64) {
   const out = [];
   for (let c = t; c >= N.from && c > t - 65536 && out.length < limit; c--) {   // a bounded walk, for a hover
     const e = entryAt(N, c, i, j, LOC.ACC);
     if (!e) break;
     if (((e.flags >> 5) & 3) < 2) {   // a product's clock (useful or padded), not a held one
-      out.push({ clock: c, command: e.command, k: e.k, value: e.value });
+      out.push({ clock: c, command: e.command, k: e.k, value: e.value, first: !!(e.flags & PE_FLAG.FIRST) });
       if (e.flags & PE_FLAG.FIRST) break;
     }
   }

@@ -131,9 +131,16 @@ out([A.formatValue(0xFF, 'int8'), A.formatValue(0x7F, 'int8'), A.formatValue(0xF
         products = [(c, x) for c in sorted(self.r["pes"]) if c <= t for x in self.r["pes"][c]
                     if (x["row"], x["col"], x["loc"]) == (e["row"], e["col"], 4) and (x["flags"] >> 5) & 3 < 2]
         first = max(i for i, (c, x) in enumerate(products) if x["flags"] & 1)
-        want = [{"clock": c, "command": x["command"], "k": x["k"], "value": x["value"]} for c, x in products[first:]][-64:]
+        want = [{"clock": c, "command": x["command"], "k": x["k"], "value": x["value"], "first": bool(x["flags"] & 1)}
+                for c, x in products[first:]][-64:]
         self.assertEqual(got, want)
         self.assertEqual(got[-1]["value"], e["value"])
+        self.assertTrue(got[0]["first"])   # the whole reduction: it starts at its first product
+        # A shorter limit keeps the latest products, and says it does not reach the first (CodeRabbit's local review).
+        short = node("out(A.partialSums(N, %d, %d, %d, 2));" % (e["row"], e["col"], t))
+        self.assertEqual(short, want[-2:])
+        if len(want) > 2:
+            self.assertFalse(short[0]["first"])
 
     def test_a_buffers_values_are_the_elements_it_streams_next(self):
         self._values()
@@ -505,6 +512,7 @@ class StreamLinkTest(unittest.TestCase):
             srv.server_close()
 
 
+@unittest.skipIf(sync_playwright is None, "Playwright is not installed: the browser check is skipped")
 class ValueViewTest(unittest.TestCase):
     """#836's value view in the page: the values toggle prints each slot's number, and a PE's hover gives its
     accumulator's partial sums, on the fixture's run served by the debug server."""

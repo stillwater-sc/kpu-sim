@@ -504,8 +504,9 @@ $("array").addEventListener("mousemove", ev => {
   const cell = AD.grid(S.N, S.t)[i * S.N.C + j];
   const lines = cell ? Object.values(cell).map(e => AD.describeEntry(e, S.N)) : ["empty"];
   if (cell && cell.acc && S.N.values) {   // the reduction so far: its accumulator after each product
-    const sums = AD.partialSums(S.N, i, j, S.t, 24);
-    if (sums.length) lines.push("partial sums: " + sums.map(p => "k" + p.k + " " + AD.formatValue(p.value, S.N.values.accumulator)).join(" → "));
+    const sums = AD.partialSums(S.N, i, j, S.t, 64);   // a long reduction shows its latest 64, marked as cut
+    if (sums.length) lines.push("partial sums" + (sums[0].first ? "" : " (the last " + sums.length + "; earlier ones not shown)") +
+      ": " + (sums[0].first ? "" : "… → ") + sums.map(p => "k" + p.k + " " + AD.formatValue(p.value, S.N.values.accumulator)).join(" → "));
   }
   showTip(ev, "PE(" + i + "," + j + ") at clock " + S.t + "\n" + lines.join("\n"));
 });
