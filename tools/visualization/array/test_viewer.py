@@ -550,6 +550,16 @@ class ValueViewTest(unittest.TestCase):
                 self.assertIn("PE(%d,%d) at clock %d" % (e["row"], e["col"], t), tip)
                 self.assertIn("acc = ", tip)
                 self.assertIn("partial sums: ", tip)
+                # A result leaving north: its marker's hover gives its value (CodeRabbit on #858: the footer lists a few).
+                o = next((x for x in r["edges"] if x["edge"] == 3), None)
+                if o is not None:
+                    page.evaluate("t => setClock(t)", o["clock"])
+                    page.evaluate("() => { $('showV').checked = true; drawArray(); }")
+                    left, s = page.evaluate("() => [S.cellHits.left, S.cellHits.s]")
+                    page.mouse.move(box["x"] + left + o["index"] * s + s / 2, box["y"] + 3)
+                    tip = page.text_content("#tip")
+                    self.assertIn("column %d at clock %d: results leaving north" % (o["index"], o["clock"]), tip)
+                    self.assertIn("C(%d,%d), command %d = " % (o["k_or_row"], o["index"], o["command"]), tip)
                 self.assertEqual(errors, [])
                 b.close()
         finally:

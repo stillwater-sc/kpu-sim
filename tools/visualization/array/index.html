@@ -477,7 +477,7 @@ function drawArray() {
     g.strokeStyle = css("--fault"); g.lineWidth = 2; g.strokeRect(left + fj * s - 1, top + fi * s - 1, s + 1, s + 1);
   }
   const occupied = cells.filter(Boolean).length;
-  // The results leaving this clock, with their values (a few; the hover on the north edge gives each).
+  // The results leaving this clock, with their values (a few; the hover on a north-edge marker gives its column's).
   const out = N.values ? ev["north-out"].slice(0, 4).map(e => "C(" + e.k_or_row + "," + e.index + ") = " +
     AD.formatValue(e.value, N.values.accumulator)) : [];
   $("arrayStats").textContent = "clock " + S.t + ": " + occupied + " of " + R * C + " PEs hold something · " +
@@ -490,6 +490,13 @@ $("array").addEventListener("mousemove", ev => {
   const r = $("array").getBoundingClientRect(), { left, top, s } = S.cellHits;
   const j = Math.floor((ev.clientX - r.left - left) / s), i = Math.floor((ev.clientY - r.top - top) / s);
   if (i < 0 || j < 0 || i >= S.N.R || j >= S.N.C) {
+    const y = ev.clientY - r.top;
+    if (j >= 0 && j < S.N.C && y < 7) {   // the north-out markers, above the B buffers: the results leaving column j
+      const out = AD.edgesAt(S.N, S.t)["north-out"].filter(e => e.index === j);
+      if (!out.length) { $("tip").hidden = true; return; }
+      return showTip(ev, "column " + j + " at clock " + S.t + ": results leaving north\n" + out.map(e => "C(" + e.k_or_row + "," + j +
+        "), command " + e.command + (S.N.values ? " = " + AD.formatValue(e.value, S.N.values.accumulator) : "")).join("\n"));
+    }
     const lanes = AD.lanes(S.N, S.t);
     const laneTip = (side, n, m) => {   // a stream buffer: its state, and its elements still to stream
       const l = lanes[m], vals = S.N.values ? AD.laneValues(S.N, S.t, m) : [];
