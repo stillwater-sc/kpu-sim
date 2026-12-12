@@ -180,8 +180,9 @@ async function openNode(entry, first) {
   const s = entry.streams, mine = ++loading;
   let bufs;
   try {
-    const [rows, lanes, pes, edges] = await Promise.all([s.rows, s.lanes, s.pes, s.edges].map(fetchBytes));
-    bufs = { rows, lanes, pes, edges };
+    const names = [s.rows, s.lanes, s.pes, s.edges].concat(s.words ? [s.words] : []);   // version 2 adds the words
+    const [rows, lanes, pes, edges, words] = await Promise.all(names.map(fetchBytes));
+    bufs = { rows, lanes, pes, edges, words };
   } catch (e) {
     if (mine === loading) $("msg").textContent = "Cannot read node " + entry.node + "'s streams: " + e.message;
     return;

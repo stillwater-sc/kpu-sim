@@ -1,4 +1,4 @@
-# The PE-array dataflow record: `aflow`, format `kpu-aflow` version 1
+# The PE-array dataflow record: `aflow`, format `kpu-aflow` version 2
 
 **Tracking:** #836. **Design:** `docs/plans/pe-array-dataflow-view.md`. **Writer:**
 `include/sw/kpu/cycle/record/aflow_recorder.hpp`. **Tests:** `tests/cycle/test_cycle_aflow_recorder.cpp`.
@@ -7,6 +7,10 @@
 stream buffers) and every storage location of the PE array, clock by clock. Only L-CA has that state, so only an
 L-CA machine run writes it. The record copies the components' own state where they hold it; it never rebuilds it
 from a formula.
+
+**Version 2** adds the values, for the value view: each PE location's and edge element's 32-bit word, and each
+written row's words (a new `words` stream). The readers (`aflow_check.py`, `check_run_dir.py`, the PE-array view)
+read version 1 too, with no values.
 
 ## Taking one
 
@@ -32,18 +36,20 @@ writes no `aflow/`, removes an earlier run's, and runs exactly as it would have:
 component per clock.
 
 **Sizes, measured:** the matmul guide's one-tile run (a 16 × 16 tile on the 64 × 64 array, 287 clocks) records
-0.7 MB; its 2 × 2 mesh run with bias (`--m 32 --n 64 --k 48 --tile 16 --init bias`, 1321 clocks) 4.9 MB for node
-0 and 19.5 MB for all four nodes. The pes stream is most of it.
+0.9 MB; its 2 × 2 mesh run with bias (`--m 32 --n 64 --k 48 --tile 16 --init bias`, 1321 clocks) 6.4 MB for node
+0 and 25.8 MB for all four nodes. The pes stream is most of it. Version 2's values add about a third to version 1's
+(0.7, 4.9 and 19.5 MB).
 
 ## The bundle
 
 ```
 aflow/
-├── manifest.json     format kpu-aflow, version 1
+├── manifest.json     format kpu-aflow, version 2
 ├── node<n>.rows      each L2 row's transaction
 ├── node<n>.lanes     each clock: every L1 stream buffer's state
 ├── node<n>.pes       each clock: every occupied PE location
-└── node<n>.edges     each element crossing the array's edges
+├── node<n>.edges     each element crossing the array's edges
+└── node<n>.words     each written row's words (version 2)
 ```
 
 It is written into `aflow.tmp/` and renamed, so a reader never sees half a record. Every stream is little-endian
@@ -53,7 +59,7 @@ and fixed-width (the u16s are not aligned), so a browser reads it with a `DataVi
 
 ```jsonc
 {
-  "format": "kpu-aflow", "version": 1,
+  "format": "kpu-aflow", "version": 2,
   "producer": "kpu-run 0.11.0",
   "clock": { "domain": "kpu", "period_ps": 1000.0 },
   "window": { "from": 0, "to": null },      // to: null is the whole run
@@ -69,11 +75,14 @@ and fixed-width (the u16s are not aligned), so a browser reads it with a `DataVi
       "rows": 64, "cols": 64,               // R and C: the array, and the A and B stream buffers
       "lane_capacity": 64,                  // the elements a stream buffer holds: one L2 row's
       "read_delay": 32,                     // D: the Streamer's read pipeline, from a read to its write
+      "values": { "element": "int8",        // the number systems of the values (version 2), as universal_dtypes
+                  "accumulator": "int32" }, //   names them: int8 into int32, or fp32 into fp32
       "commands": [ { "id": 0, "k": 16, "a_lanes": 16, "b_lanes": 16, "init_lanes": 0,
                       "first": true, "last": true, "vector": false, "result": true,
                       "step": 41 } ],          // its program step: the dflow's STREAM event's (null: none)
-      "counts": { "rows": 32, "pes_frames": 109, "lanes_frames": 32, "edges": 1536 },
-      "streams": { "rows": "node0.rows", "lanes": "node0.lanes", "pes": "node0.pes", "edges": "node0.edges" }
+      "counts": { "rows": 32, "pes_frames": 109, "lanes_frames": 32, "edges": 1536, "words": 512 },
+      "streams": { "rows": "node0.rows", "lanes": "node0.lanes", "pes": "node0.pes", "edges": "node0.edges",
+                   "words": "node0.words" }
   } ]
 }
 ```
@@ -85,7 +94,7 @@ rise with the ids (`aflow_check.py` A0). A command with no call to join names `n
 the steps (#836's `STREAM` link) has no `step` at all; a reader takes both as no step. The field is optional, so the
 version stays 1. The domain-flow debugger links a `STREAM` event to the PE-array view by it, and the view links back.
 
-### node\<n\>.rows: the L1 stream-buffer transaction, 32 bytes a row
+### node\<n\>.rows: the L1 stream-buffer transaction, 36 bytes a row (32 in version 1)
 
 ```
 u32 issued      the clock the Streamer read the row from L2
@@ -101,6 +110,8 @@ u16 l2_slot, l2_row    where in L2 it was read
 u16 elements    the elements written (A, B), the init words (I), the vector row's words (V)
 u8  flags       bit 0 first, 1 last (the reduction chain's), 2 init (A and B of a command with an init),
                 3 negate, 4 seamless, 5 copy; bits 6-7 a vector row's lane of the vector buffer (0 A, 1 B, 2 C)
+u32 words_at    (version 2) its first word in node<n>.words; 0xFFFFFFFF: none (a vector row, whose bytes are the
+                Combiner's, or a row not written by the record's end). An A, B or init row written has `elements` words
 ```
 
 Rows are in the order the Streamer read them, and are recorded whole for the run, whatever the clock window, until
@@ -134,7 +145,7 @@ it, `left` falls by one and `streamed_k` names the element that left. The elemen
 
 ```
 frame := u32 clock, u32 count, entry[count]
-entry := u16 row, u16 col, u8 loc, u8 flags, u16 command, u16 k, u16 origin_row
+entry := u16 row, u16 col, u8 loc, u8 flags, u16 command, u16 k, u16 origin_row, u32 value (version 2)
 ```
 
 A frame holds the registers **as the PEs compute on them in that clock**: an A entry at PE(i, j) in clock t is a
@@ -155,15 +166,36 @@ padded (a product or result of a column past the tile). On an accumulator entry,
 the clock (#547): 0 useful, 1 padded, 2 draining, 3 waiting. An empty cell is waiting; a cell with a north entry
 and no A is draining.
 
-### node\<n\>.edges: the array's edges, 12 bytes an event
+**The value** (version 2) is the location's 32-bit word, read with the manifest's `values`:
+
+| loc | value |
+|---|---|
+| A, B | the element's bits as its row holds them, `element` wide (an int8's low byte, not sign-extended; an fp32's word) |
+| C-in, init | the init word, an `accumulator` |
+| accumulator | its word **after** this clock's product; between products, the partial sum it holds |
+| north | the result's word, an `accumulator` |
+
+So a reduction's partial sums are its accumulator entries in clock order, and its result is the last one's value,
+the word that then passes north and leaves the north edge. On the clock an exception leaves the array, a PE the
+array had not yet reached reports the sum it held.
+
+### node\<n\>.edges: the array's edges, 16 bytes an event (12 in version 1)
 
 ```
-u32 clock, u8 edge, u16 index, u16 command, u16 k_or_row, u8 flags
+u32 clock, u8 edge, u16 index, u16 command, u16 k_or_row, u8 flags, u32 value (version 2)
 edge: 0 west (A in), 1 north-in (B in), 2 south-in (an init in), 3 north-out (a result out, to the Combiner)
 index: the row (west) or the column
 k_or_row: the element's k (west, north-in); the PE row an init is for (south-in) or a result came from (north-out)
 flags: as a pes entry's
+value: the element's bits as its row holds them (west, north-in), the init word (south-in), the result (north-out)
 ```
+
+### node\<n\>.words: the rows' words, 4 bytes each (version 2)
+
+Each written A, B or init row's words, in the order the rows were written, little-endian u32s: row r's are
+`words[words_at, words_at + elements)`. An A or B row's are its elements' bits (`element` wide, zero-extended);
+an init row's are its accumulator words, word j for column j. The elements still in a stream buffer are its row's
+words `[length − left, length)`: the value view (still to come) prints a buffer's cells from them.
 
 Recorded where the array pops its links and pushes its results. Element k of a row enters its edge at
 `written + 2 + k`: it leaves the stream buffer at `written + 1 + k` and crosses a link of one clock.
@@ -176,7 +208,10 @@ python3 tools/trace/aflow_check.py runs/matmul/one_tile/aflow --summary
 
 `tools/trace/aflow_check.py` holds the record to the orientation below and to conservation (A0-A9: every element's
 path, operands that meet, the stream buffers' credit, every row's schedule), exiting 0, 1 (violations) or 2 (the
-record cannot be read). `--summary` gives each node's narrowest slack, seamless writes and bubbles.
+record cannot be read). `--summary` gives each node's narrowest slack, seamless writes and bubbles. On a version-2
+record it also checks the values (A10-A12): each element keeps its value along its path, each row's words reach its
+edge, and each accumulator entry is the MAC of what its PE held, in the manifest's number systems (int8 into int32
+with wrap, fp32 into fp32 fused, with one rounding). A pair it cannot compute is named in the summary, not checked.
 
 ## Viewing it
 
@@ -204,7 +239,7 @@ A enters at the **west** edge and moves east; B enters at the **north** edge and
 element k at `s + 1 + i + j + k`, s the clock row 0's element 0 enters the west edge, and column j carries row i's
 result out at `s + K + j + 2i`.
 
-## What is not in version 1
+## What is not in the record
 
-- **Values.** Version 2 adds each register's bits, for the value view (the plan's §3.6).
 - **The Combiner's column buffers.** The record stops at the north edge.
+- **A vector row's words.** Its bytes go to the Combiner, which the record does not follow.

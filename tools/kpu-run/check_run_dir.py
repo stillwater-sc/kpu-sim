@@ -42,8 +42,10 @@ TRACES = (("tileops", "trace.tileops"), ("l0", "trace.l0"))   # the trace's arti
 OPTIONAL_PATTERNS = {"dmm": [(re.compile(r"mflow_dma([1-9][0-9]*)"), "mem.dma{}.mflow")]}
 STATUSES = ("running", "ok", "failed", "error")
 DIRECTORIES = {"mflow", "xue", "dflow", "lb_dflow", "tflow", "aflow"}
-# The fixed widths of the aflow record's streams (docs/02-simulation/aflow-format.md): a row and an edge event.
-AFLOW_ROW_BYTES, AFLOW_EDGE_BYTES = 32, 12   # the artifacts that are bundles (directories), not files
+# The aflow record's versions, each one's streams and fixed widths (docs/02-simulation/aflow-format.md): a row, an
+# edge event and a word. Version 2 adds the values: a row's words_at, an edge's value, and the words stream.
+AFLOW_STREAMS = {1: ("rows", "lanes", "pes", "edges"), 2: ("rows", "lanes", "pes", "edges", "words")}
+AFLOW_WIDTHS = {1: {"rows": 32, "edges": 12}, 2: {"rows": 36, "edges": 16, "words": 4}}
 
 
 def optional_name(kind, key):
@@ -62,25 +64,27 @@ def is_directory(key):
 
 
 def check_aflow(a):
-    """The aflow bundle's shape: a kpu-aflow 1 manifest, and each node's four streams there, the fixed-width ones whole.
-    Its invariants are aflow_check.py's (#836 PR 2)."""
+    """The aflow bundle's shape: a kpu-aflow 1 or 2 manifest, and each node's streams there (four; five in version 2),
+    the fixed-width ones whole. Its invariants are aflow_check.py's (#836 PR 2)."""
     bad = []
     try:
         man = json.loads((a / "manifest.json").read_text())
     except (OSError, ValueError) as e:
         return [f"aflow/manifest.json does not read: {e}"]
     if not isinstance(man, dict) or man.get("format") != "kpu-aflow" or type(man.get("version")) is not int \
-            or man["version"] != 1:
-        return ["aflow/manifest.json is not a version-1 kpu-aflow manifest"]
+            or man["version"] not in AFLOW_STREAMS:
+        return ["aflow/manifest.json is not a version-1 or version-2 kpu-aflow manifest"]
+    want, widths = AFLOW_STREAMS[man["version"]], AFLOW_WIDTHS[man["version"]]
     nodes = man.get("nodes")
     if not isinstance(nodes, list):
         return ["aflow/manifest.json has no nodes list"]
     for n in nodes:
         streams = n.get("streams") if isinstance(n, dict) else None
-        if not isinstance(streams, dict) or set(streams) != {"rows", "lanes", "pes", "edges"}:
-            bad.append(f"aflow node {n.get('node') if isinstance(n, dict) else n!r} does not name its four streams")
+        if not isinstance(streams, dict) or set(streams) != set(want):
+            bad.append(f"aflow node {n.get('node') if isinstance(n, dict) else n!r} does not name its {len(want)} "
+                       f"streams ({', '.join(want)})")
             continue
-        if len({str(v) for v in streams.values()}) != 4:
+        if len({str(v) for v in streams.values()}) != len(want):
             bad.append(f"aflow node {n.get('node')} names one file for two of its streams: {streams}")
             continue
         for key, name in streams.items():
@@ -92,7 +96,7 @@ def check_aflow(a):
             if not f.is_file():
                 bad.append(f"aflow's {key} stream {name!r} is not there")
                 continue
-            width = {"rows": AFLOW_ROW_BYTES, "edges": AFLOW_EDGE_BYTES}.get(key)
+            width = widths.get(key)
             if width and f.stat().st_size % width:
                 bad.append(f"aflow/{name} is not whole {width}-byte records")
     return bad

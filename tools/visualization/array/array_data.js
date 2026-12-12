@@ -17,7 +17,9 @@
 "use strict";
 
 const NEVER = 0xFFFFFFFF;
-const ROW_BYTES = 32, PE_BYTES = 12, LANE_BYTES = 8, EDGE_BYTES = 12, FRAME_BYTES = 8;
+const LANE_BYTES = 8, FRAME_BYTES = 8;
+// Each version's fixed widths: version 2 appends a u32 to a row (its words_at), a PE entry and an edge (their value).
+const LAYOUT = { 1: { row: 32, pe: 12, edge: 12, values: false }, 2: { row: 36, pe: 16, edge: 16, values: true } };
 // The PE locations, in the record's order: the consolidator's A and B slots, the C-in slot (a result arriving from
 // below), the init register, the accumulator, and the north register (a result passing north).
 const LOC = { A: 0, B: 1, CIN: 2, INIT: 3, ACC: 4, NORTH: 5 };
@@ -35,7 +37,8 @@ function view(b) { const a = u8(b); return new DataView(a.buffer, a.byteOffset, 
 // The manifest as the view needs it; throws on one it cannot read.
 function manifest(m) {
   if (!m || m.format !== "kpu-aflow") throw new Error("not a kpu-aflow manifest");
-  if (m.version !== 1) throw new Error("aflow version " + m.version + "; this view reads version 1");
+  if (!LAYOUT[m.version] || !Number.isInteger(m.version))
+    throw new Error("aflow version " + m.version + "; this view reads versions 1 and 2");
   if (!Array.isArray(m.nodes) || !m.nodes.length) throw new Error("the record names no node");
   for (const n of m.nodes) {
     for (const k of ["rows", "cols", "read_delay"])
@@ -46,31 +49,37 @@ function manifest(m) {
 }
 
 // One node of the record: its rows decoded, its PE and lane frames indexed (decoded when asked for), its edges
-// decoded and indexed by clock. `bufs` holds the node's four streams' bytes: { rows, lanes, pes, edges }.
+// decoded and indexed by clock. `bufs` holds the node's streams' bytes: { rows, lanes, pes, edges }, and in version 2
+// words. A version-2 record's values are in N.values (the element and accumulator number systems), each PE entry's
+// and edge's `value`, and each row's words (rowWords); a version-1 record's are null.
 function node(m, nodeEntry, bufs) {
-  const R = nodeEntry.rows, C = nodeEntry.cols, D = nodeEntry.read_delay;
+  const R = nodeEntry.rows, C = nodeEntry.cols, D = nodeEntry.read_delay, L = LAYOUT[m.version] || LAYOUT[1];
   const N = { node: nodeEntry.node, block: nodeEntry.block, array: nodeEntry.array || null, R, C, D, laneCapacity: nodeEntry.lane_capacity,
-              commands: nodeEntry.commands || [], period_ps: (m.clock && m.clock.period_ps) || 1000 };
+              commands: nodeEntry.commands || [], period_ps: (m.clock && m.clock.period_ps) || 1000, L,
+              values: L.values && nodeEntry.values ? nodeEntry.values : null };
   // Rows.
   const rb = view(bufs.rows), rows = [];
-  for (let at = 0; at + ROW_BYTES <= rb.byteLength; at += ROW_BYTES) {
+  for (let at = 0; at + L.row <= rb.byteLength; at += L.row) {
     const flags = rb.getUint8(at + 31);
     rows.push({ index: rows.length, issued: rb.getUint32(at, true), returned: rb.getUint32(at + 4, true),
                 written: rb.getUint32(at + 8, true), first_out: rb.getUint32(at + 12, true),
                 last_out: rb.getUint32(at + 16, true), side: String.fromCharCode(rb.getUint8(at + 20)),
                 lane: rb.getUint16(at + 21, true), command: rb.getUint16(at + 23, true),
                 slot: rb.getUint16(at + 25, true), l2_row: rb.getUint16(at + 27, true),
-                elements: rb.getUint16(at + 29, true), flags, buffer: flags >> 6 });
+                elements: rb.getUint16(at + 29, true), flags, buffer: flags >> 6,
+                words_at: L.values ? rb.getUint32(at + 32, true) : NEVER });
   }
+  // The rows' words (version 2), little-endian u32s.
+  N.wb = L.values && bufs.words ? view(bufs.words) : null;
   N.rows = rows;
   // PE frames: clock -> [offset, count].
   const pb = view(bufs.pes), pesAt = new Map(), pesClocks = [];
   for (let at = 0; at + FRAME_BYTES <= pb.byteLength;) {
     const clock = pb.getUint32(at, true), count = pb.getUint32(at + 4, true);
     at += FRAME_BYTES;
-    if (!count || at + count * PE_BYTES > pb.byteLength) break;
+    if (!count || at + count * L.pe > pb.byteLength) break;
     if (!pesAt.has(clock)) { pesAt.set(clock, [at, count]); pesClocks.push(clock); }
-    at += count * PE_BYTES;
+    at += count * L.pe;
   }
   N.pb = pb; N.pesAt = pesAt; N.pesClocks = pesClocks;
   // Lane frames: clock -> offset.
@@ -82,9 +91,10 @@ function node(m, nodeEntry, bufs) {
   N.lb = lb; N.lanesAt = lanesAt; N.laneClocks = laneClocks;
   // Edges, by clock.
   const eb = view(bufs.edges), edges = [], edgesAt = new Map();
-  for (let at = 0; at + EDGE_BYTES <= eb.byteLength; at += EDGE_BYTES) {
+  for (let at = 0; at + L.edge <= eb.byteLength; at += L.edge) {
     const e = { clock: eb.getUint32(at, true), edge: eb.getUint8(at + 4), index: eb.getUint16(at + 5, true),
-                command: eb.getUint16(at + 7, true), k_or_row: eb.getUint16(at + 9, true), flags: eb.getUint8(at + 11) };
+                command: eb.getUint16(at + 7, true), k_or_row: eb.getUint16(at + 9, true), flags: eb.getUint8(at + 11),
+                value: L.values ? eb.getUint32(at + 12, true) : null };
     edges.push(e);
     if (!edgesAt.has(e.clock)) edgesAt.set(e.clock, []);
     edgesAt.get(e.clock).push(e);
@@ -101,18 +111,27 @@ function node(m, nodeEntry, bufs) {
   return N;
 }
 
-// Every occupied PE location in clock t: [{ row, col, loc, flags, command, k, origin }], row-major. A clock with no
-// frame had none.
+// Every occupied PE location in clock t: [{ row, col, loc, flags, command, k, origin, value }], row-major (value: its
+// 32-bit word in version 2, else null). A clock with no frame had none.
 function pes(N, t) {
   const w = N.pesAt.get(t);
   if (!w) return [];
   const [at, count] = w, out = new Array(count);
   for (let i = 0; i < count; i++) {
-    const o = at + i * PE_BYTES;
+    const o = at + i * N.L.pe;
     out[i] = { row: N.pb.getUint16(o, true), col: N.pb.getUint16(o + 2, true), loc: N.pb.getUint8(o + 4),
                flags: N.pb.getUint8(o + 5), command: N.pb.getUint16(o + 6, true), k: N.pb.getUint16(o + 8, true),
-               origin: N.pb.getUint16(o + 10, true) };
+               origin: N.pb.getUint16(o + 10, true), value: N.L.values ? N.pb.getUint32(o + 12, true) : null };
   }
+  return out;
+}
+
+// Row r's words, as the Streamer wrote them (version 2): [] when the record carries none (version 1, a vector row,
+// a row not written), or when they run past the words stream.
+function rowWords(N, r) {
+  if (!N.wb || r.words_at === NEVER || (r.words_at + r.elements) * 4 > N.wb.byteLength) return [];
+  const out = new Array(r.elements);
+  for (let k = 0; k < r.elements; k++) out[k] = N.wb.getUint32((r.words_at + k) * 4, true);
   return out;
 }
 
@@ -382,7 +401,7 @@ function describeEntry(e) {
   return name + ": command " + e.command + ", " + what + (f.length ? " (" + f.join(", ") + ")" : "");
 }
 
-const API = { NEVER, LOC, LOC_NAMES, EDGE, EDGE_NAMES, PE_FLAG, ROW_FLAG, ALU_CLASSES,
+const API = { NEVER, LAYOUT, rowWords, LOC, LOC_NAMES, EDGE, EDGE_NAMES, PE_FLAG, ROW_FLAG, ALU_CLASSES,
               manifest, node, pes, grid, dominant, lanes, edgesAt, laneKey, phases, extent, slack, schedule, jumps, fault,
               nodeFor, clockOf, openClock, bufferDepth, activity, nextActive, commandStep, commandParam, dflowHref,
               describeRow, describeEntry };

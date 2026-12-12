@@ -63,22 +63,29 @@ struct Reader {
 struct RowR {
     std::uint32_t issued, returned, written, first_out, last_out;
     char side;
-    std::uint32_t lane, command, slot, l2_row, elements, flags;
+    std::uint32_t lane, command, slot, l2_row, elements, flags, words_at;
 };
 struct PeR {
-    std::uint32_t clock = 0, row = 0, col = 0, loc = 0, flags = 0, command = 0, k = 0, origin = 0;
+    std::uint32_t clock = 0, row = 0, col = 0, loc = 0, flags = 0, command = 0, k = 0, origin = 0, value = 0;
 };
 struct LaneR {
     std::uint32_t clock = 0, lane = 0, left = 0, command = 0, credit = 0, loaded = 0, streamed_k = 0;
 };
 struct EdgeR {
-    std::uint32_t clock, edge, index, command, k_or_row, flags;
+    std::uint32_t clock, edge, index, command, k_or_row, flags, value;
 };
 struct Decoded {
     std::vector<RowR> rows;
     std::vector<PeR> pes;
     std::vector<LaneR> lanes;
     std::vector<EdgeR> edges;
+    std::vector<std::uint32_t> words;
+    // Row `w`'s word k (version 2): the words stream at the row's words_at.
+    [[nodiscard]] std::uint32_t word(const RowR& w, std::uint32_t k) const {
+        REQUIRE(w.words_at != kAflowNever);
+        REQUIRE(k < w.elements);
+        return words.at(std::size_t(w.words_at) + k);
+    }
 };
 Decoded decode(const AflowRecord& r, std::uint32_t node, std::uint32_t lanes_per_frame) {
     Decoded d;
@@ -99,6 +106,7 @@ Decoded decode(const AflowRecord& r, std::uint32_t node, std::uint32_t lanes_per
         w.l2_row = rows.u16();
         w.elements = rows.u16();
         w.flags = rows.u8();
+        w.words_at = rows.u32();
         d.rows.push_back(w);
     }
     Reader pes{r.streams.at(base + ".pes")};
@@ -115,6 +123,7 @@ Decoded decode(const AflowRecord& r, std::uint32_t node, std::uint32_t lanes_per
             e.command = pes.u16();
             e.k = pes.u16();
             e.origin = pes.u16();
+            e.value = pes.u32();
             d.pes.push_back(e);
         }
     }
@@ -144,8 +153,12 @@ Decoded decode(const AflowRecord& r, std::uint32_t node, std::uint32_t lanes_per
         e.command = edges.u16();
         e.k_or_row = edges.u16();
         e.flags = edges.u8();
+        e.value = edges.u32();
         d.edges.push_back(e);
     }
+    Reader words{r.streams.at(base + ".words")};
+    REQUIRE(words.b.size() % 4 == 0);
+    while (!words.done()) d.words.push_back(words.u32());
     return d;
 }
 
@@ -320,6 +333,91 @@ TEST_CASE("aflow: the record is the array's and the Streamer's own state", "[cyc
     }
 }
 
+TEST_CASE("aflow: each location holds the value the array computes with (version 2)", "[cycle][aflow]") {
+    const std::uint32_t blocks = 3;
+    Chain c(blocks);
+    ArrayRig& r = c.rig;
+    AflowRecorder rec(AflowWindow{}, r.kpu.period_ps(), "test");
+    rec.attach(0, "array", r.array, r.st);
+    REQUIRE(r.sim.run_until_idle(kLimit));
+    rec.detach();
+    const AflowRecord ar = rec.finish(r.kpu.cycle());
+    const std::uint32_t R = 4, C = 4, K = 16;
+    const Decoded d = decode(ar, 0, R + C);
+    CHECK(ar.manifest["version"] == 2);
+    CHECK(ar.manifest["nodes"][0]["values"] == nlohmann::json{{"element", "int8"}, {"accumulator", "int32"}});
+    CHECK(ar.manifest["nodes"][0]["counts"]["words"] == d.words.size());
+
+    // The rig's operands, as Chain loads them into L3: A row m of block n, element k; B the same.
+    const auto a_of = [](std::uint32_t n, std::uint32_t m, std::uint32_t k) { return (m * 7 + k + n) & 0xFFu; };
+    const auto b_of = [](std::uint32_t n, std::uint32_t m, std::uint32_t k) { return (m * 3 + 2 * k + n) & 0xFFu; };
+    const auto row_of = [&](char side, std::uint32_t lane, std::uint32_t command) {
+        const auto w = std::find_if(d.rows.begin(), d.rows.end(), [&](const RowR& x) {
+            return x.side == side && x.lane == lane && x.command == command;
+        });
+        REQUIRE(w != d.rows.end());
+        return *w;
+    };
+
+    SECTION("each row's words are the elements L3 held") {
+        REQUIRE(d.rows.size() == std::size_t(blocks) * (R + C));
+        for (const RowR& w : d.rows)
+            for (std::uint32_t k = 0; k < w.elements; ++k) {
+                CAPTURE(w.side, w.lane, w.command, k);
+                CHECK(d.word(w, k) == (w.side == 'A' ? a_of(w.command, w.lane, k) : b_of(w.command, w.lane, k)));
+            }
+    }
+    SECTION("an operand carries its row's element, at the edge and through every PE") {
+        std::size_t seen = 0;
+        for (const EdgeR& e : d.edges) {
+            if (e.edge != std::uint32_t(AflowEdge::West) && e.edge != std::uint32_t(AflowEdge::NorthIn)) continue;
+            const char side = e.edge == std::uint32_t(AflowEdge::West) ? 'A' : 'B';
+            CAPTURE(e.clock, e.edge, e.index, e.command, e.k_or_row);
+            CHECK(e.value == d.word(row_of(side, e.index, e.command), e.k_or_row));
+            ++seen;
+        }
+        CHECK(seen == std::size_t(blocks) * K * (R + C));
+        for (const PeR& e : d.pes) {
+            if (e.loc != std::uint32_t(AflowLoc::A) && e.loc != std::uint32_t(AflowLoc::B)) continue;
+            CAPTURE(e.clock, e.row, e.col, e.loc, e.command, e.k);
+            CHECK(e.value == (e.loc == std::uint32_t(AflowLoc::A) ? a_of(e.command, e.row, e.k) : b_of(e.command, e.col, e.k)));
+        }
+    }
+    SECTION("the accumulator holds its partial sum, and the result that leaves is its last") {
+        // The partial sum of PE(i, j) through block n's element k: the chain is one reduction.
+        const auto sum_to = [&](std::uint32_t i, std::uint32_t j, std::uint32_t n, std::uint32_t k) {
+            std::int64_t s = 0;
+            for (std::uint32_t nn = 0; nn <= n; ++nn)
+                for (std::uint32_t kk = 0; kk < (nn == n ? k + 1 : K); ++kk)
+                    s += std::int64_t(std::int8_t(a_of(nn, i, kk))) * std::int8_t(b_of(nn, j, kk));
+            return static_cast<std::uint32_t>(s);
+        };
+        std::size_t products = 0;
+        for (const PeR& e : d.pes) {
+            if (e.loc != std::uint32_t(AflowLoc::Acc)) continue;
+            CAPTURE(e.clock, e.row, e.col, e.command, e.k);
+            CHECK(e.value == sum_to(e.row, e.col, e.command, e.k));   // a product clock's, or the sum it holds
+            ++products;
+        }
+        CHECK(products >= std::size_t(blocks) * K * R * C);
+        std::size_t results = 0;
+        for (const EdgeR& e : d.edges)
+            if (e.edge == std::uint32_t(AflowEdge::NorthOut)) {
+                CAPTURE(e.index, e.k_or_row);
+                CHECK(e.value == sum_to(e.k_or_row, e.index, blocks - 1, K - 1));
+                ++results;
+            }
+        CHECK(results == std::size_t(R) * C);
+        for (const auto& l : r.array.launches()) {
+            CAPTURE(l.row, l.col);
+            CHECK(static_cast<std::uint32_t>(l.value) == sum_to(l.row, l.col, blocks - 1, K - 1));
+        }
+        // A result passing north carries its value.
+        for (const PeR& e : d.pes)
+            if (e.loc == std::uint32_t(AflowLoc::North)) CHECK(e.value == sum_to(e.origin, e.col, blocks - 1, K - 1));
+    }
+}
+
 TEST_CASE("aflow: a recorder changes nothing the run does", "[cycle][aflow]") {
     Chain plain(2), recorded(2);
     AflowRecorder rec(AflowWindow{}, recorded.rig.kpu.period_ps(), "test");
@@ -486,6 +584,27 @@ TEST_CASE("aflow: a machine run records the nodes asked for, into its run direct
     for (const RowR& w2 : d.rows)
         if (w2.side == 'I') init_words += w2.elements;
     CHECK(south == init_words);   // every init word enters the south edge
+    // Each init word carries its row's word onto its column, a copy its lane 0's, and is the value its PE latches.
+    const auto init_word = [&](std::uint32_t command, std::uint32_t row, std::uint32_t col) {
+        const auto w2 = std::find_if(d.rows.begin(), d.rows.end(), [&](const RowR& x) {
+            return x.side == 'I' && x.command == command && x.lane == row;
+        });
+        REQUIRE(w2 != d.rows.end());
+        return d.word(*w2, col);
+    };
+    std::size_t latched = 0;
+    for (const EdgeR& e : d.edges)
+        if (e.edge == std::uint32_t(AflowEdge::SouthIn)) CHECK(e.value == init_word(e.command, e.k_or_row, e.index));
+    for (const PeR& e : d.pes)
+        if (e.loc == std::uint32_t(AflowLoc::CIn) || e.loc == std::uint32_t(AflowLoc::Init)) {
+            CAPTURE(e.clock, e.row, e.col, e.loc);
+            CHECK(e.value == init_word(e.command, e.origin, e.col));
+            latched += e.loc == std::uint32_t(AflowLoc::CIn);
+        }
+    CHECK(latched > 0);
+    const RowR& first_init = *std::find_if(d.rows.begin(), d.rows.end(), [](const RowR& x) { return x.side == 'I'; });
+    CHECK(std::any_of(d.words.begin() + first_init.words_at, d.words.begin() + first_init.words_at + first_init.elements,
+                      [](std::uint32_t v) { return v != 0; }));   // the bias is not all zeros, so the check above bites
     // Every PE's MACs are its A entries: the array's own count (a machine run keeps no log).
     std::map<std::pair<std::uint32_t, std::uint32_t>, std::uint64_t> a;
     for (const PeR& e : d.pes)
@@ -576,6 +695,7 @@ TEST_CASE("aflow: a vector row's words are its operand's, a rowsum's in_cols", "
         CAPTURE(w.command, c.dump());
         CHECK(c["vector"] == true);
         CHECK(w.elements == 16);   // the operand row's 16 words, not the rowsum's one-word result row
+        CHECK(w.words_at == kAflowNever);   // its bytes are the Combiner's: the record carries no words for it
     }
     CHECK(vector_rows > 0);
 }

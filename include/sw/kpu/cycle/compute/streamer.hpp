@@ -290,7 +290,7 @@ public:
                     throw L1Fault(where(now) + ": the L1 vector buffer has no room for command " + std::to_string(w.command) +
                                   "'s " + std::string(1, w.side) + " row " + std::to_string(w.lane));
                 // The operand row's words: a rowsum's are in_cols, not its result's k (CodeRabbit's local review).
-                if (observer_) observer_->on_write(now, w.rec, c.vector->in_cols ? c.vector->in_cols : c.k, false);
+                if (observer_) observer_->on_write(now, w.rec, c.vector->in_cols ? c.vector->in_cols : c.k, false, {}, 0);
                 out->push(now, VectorRow{++id_, w.command, w.side, w.lane, std::move(*w.bytes)});
                 --reserved_[side];
                 if (--loads_left_[w.command] == 0) {
@@ -311,7 +311,7 @@ public:
                                       std::to_string(w.lane) + " of command " + std::to_string(w.command) + "'s init");
                     init_out_[j]->push(now, InitElement{++id_, j, w.lane, w.command, v});
                 }
-                if (observer_) observer_->on_write(now, w.rec, c.b.lanes, false);
+                if (observer_) observer_->on_write(now, w.rec, c.b.lanes, false, *w.bytes, 4);
                 if (--loads_left_[w.command] == 0) {
                     records_[w.command].completed = now;
                     counters().complete();
@@ -329,7 +329,7 @@ public:
             }
             const bool seamless = (w.side == 'A' ? a_ : b_).load(now, w.lane, std::move(block), w.command, c.first, c.last,
                                                                  c.init.lanes > 0, c.negate);
-            if (observer_) observer_->on_write(now, w.rec, c.k, seamless);
+            if (observer_) observer_->on_write(now, w.rec, c.k, seamless, *w.bytes, config_.element_bytes);
             if (--loads_left_[w.command] == 0) {
                 records_[w.command].completed = now;   // `completed`: the last read has landed
                 counters().complete();

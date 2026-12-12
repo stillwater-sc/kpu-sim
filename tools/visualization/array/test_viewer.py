@@ -47,7 +47,8 @@ def node(source):
 const A = require(%s), fs = require('fs'), path = require('path');
 const B = %s, m = A.manifest(JSON.parse(fs.readFileSync(path.join(B, 'manifest.json'), 'utf8')));
 const e0 = m.nodes[0], rd = k => fs.readFileSync(path.join(B, e0.streams[k]));
-const N = A.node(m, e0, { rows: rd('rows'), lanes: rd('lanes'), pes: rd('pes'), edges: rd('edges') });
+const N = A.node(m, e0, { rows: rd('rows'), lanes: rd('lanes'), pes: rd('pes'), edges: rd('edges'),
+                         words: e0.streams.words ? rd('words') : undefined });
 const out = x => process.stdout.write(JSON.stringify(x));
 """ % (json.dumps(str(MODULE)), json.dumps(str(BUNDLE)))
     with tempfile.TemporaryDirectory(prefix="array-view-") as tmp:
@@ -71,13 +72,31 @@ class Record:
             rows, pes, lanes, edges, bad = ac.decode(n)
             assert not bad, bad
             cls.loaded = {"manifest": rec["manifest"], "meta": n["meta"], "R": n["R"], "C": n["C"], "rows": rows,
-                          "pes": pes, "lanes": lanes, "edges": edges}
+                          "pes": pes, "lanes": lanes, "edges": edges, "words": ac.decode_words(n)}
         return cls.loaded
 
 
 class ArrayDataTest(unittest.TestCase):
     def setUp(self):
         self.r = Record.get()
+
+    def test_the_values_are_the_records(self):   # version 2: each location's and edge's word, each row's words
+        if self.r["manifest"]["version"] < 2:
+            self.skipTest("a version-1 record carries no values")
+        t = max(self.r["pes"], key=lambda c: len(self.r["pes"][c]))   # the fullest clock
+        got = node("const rows = N.rows.filter(r => r.words_at !== A.NEVER);"
+                   " out({values: N.values, pes: A.pes(N, %d).map(e => [e.row, e.col, e.loc, e.value]),"
+                   " edges: N.edges.map(e => e.value), words: rows.map(r => [r.index, A.rowWords(N, r)]),"
+                   " vector: N.rows.filter(r => r.side === 'V').map(r => A.rowWords(N, r).length)});" % t)
+        self.assertEqual(got["values"], self.r["meta"]["values"])
+        self.assertEqual(got["pes"], [[e["row"], e["col"], e["loc"], e["value"]] for e in self.r["pes"][t]])
+        self.assertEqual(got["edges"], [e["value"] for e in self.r["edges"]])
+        w = self.r["words"]
+        self.assertTrue(got["words"])
+        for index, words in got["words"]:
+            row = self.r["rows"][index]
+            self.assertEqual(words, list(w[row["words_at"]:row["words_at"] + row["elements"]]))
+        self.assertTrue(all(n == 0 for n in got["vector"]))
 
     def test_the_node_reads_every_record_the_manifest_counts(self):
         got = node("out({rows: N.rows.length, pes: N.pesClocks.length, lanes: N.laneClocks.length, edges: N.edges.length,"
@@ -92,8 +111,10 @@ class ArrayDataTest(unittest.TestCase):
         clocks = sorted(self.r["pes"])
         sample = clocks[:: max(1, len(clocks) // 40)] + [clocks[-1], clocks[0] - 1]
         got = node("out(%s.map(t => A.pes(N, t)));" % json.dumps(sample))
+        values = self.r["manifest"]["version"] >= 2   # a version-1 entry has no value: the view says null
         for t, entries in zip(sample, got):
-            self.assertEqual(entries, self.r["pes"].get(t, []), t)
+            want = self.r["pes"].get(t, []) if values else [dict(e, value=None) for e in self.r["pes"].get(t, [])]
+            self.assertEqual(entries, want, t)
 
     def test_the_grid_puts_each_entry_in_its_pe_and_slot(self):
         t = max(self.r["pes"], key=lambda t: len(self.r["pes"][t]))
@@ -200,7 +221,7 @@ class ArrayDataTest(unittest.TestCase):
         self.assertIsNone(got["none"])
 
     def test_a_manifest_it_cannot_read_is_refused(self):
-        got = node("const r = []; for (const bad of [{format: 'kpu-mflow'}, {format: 'kpu-aflow', version: 2, nodes: [{}]},"
+        got = node("const r = []; for (const bad of [{format: 'kpu-mflow'}, {format: 'kpu-aflow', version: 3, nodes: [{rows: 4, cols: 4, read_delay: 1, streams: {}}]},"
                    " {format: 'kpu-aflow', version: 1, nodes: []}, {format: 'kpu-aflow', version: 1, nodes: [{rows: 'x'}]}])"
                    " { try { A.manifest(bad); r.push('read'); } catch (e) { r.push('refused'); } } out(r);")
         self.assertEqual(got, ["refused"] * 4)
