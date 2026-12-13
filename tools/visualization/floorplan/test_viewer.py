@@ -228,6 +228,19 @@ class BrowserTest(unittest.TestCase):
         self.assertEqual(errors, [])
         page.close()
 
+    def test_no_given_value_is_lost(self):   # CodeRabbit on #861: three ways a given value went missing
+        pn = {"vendor": "", "foundry": "TSMC", "name": "N7", "confidence": "theoretical", "source": "the catalog",
+              "densities": {"hp_logic": {"library_name": "HD", "voltage_v": 0.7, "source": "s"},
+                            "lp_logic": {"voltage_v": 0.55}}}
+        page, errors = self.open(self.process_record(pn), "nolost")
+        rows = {r[0]: r[1:] for r in page.evaluate("pn => processRows(pn).rows", pn)}
+        self.assertEqual(rows["vendor"][0], "TSMC")                       # an empty vendor, the foundry given
+        self.assertEqual(rows["node"], ["N7", "theoretical", "the catalog"])   # the node's source
+        self.assertEqual(rows["fast logic (hp_logic)"][0], "HD · voltage 0.7 V")   # a field densityText has no rule for
+        self.assertEqual(rows["low power logic (lp_logic)"][0], "voltage 0.55 V")
+        self.assertEqual(errors, [])
+        page.close()
+
     def test_each_sample_names_its_node_and_the_rest_is_not_given(self):
         for f in sorted(Path(SAMPLES).glob("*.structure.json")):
             rec = json.loads(f.read_text())

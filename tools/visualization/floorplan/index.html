@@ -257,17 +257,24 @@ function valueText(v) {
   }
   return String(v);
 }
-// A density entry (the catalog's densities.<class>): its library, track height, transistor and gate densities.
+// A density entry (the catalog's densities.<class>): its library, track height, transistor and gate densities,
+// then every other field it gives (its confidence and source aside), so none is dropped.
 function densityText(e) {
-  if (!e || typeof e !== "object") return valueText(e);
-  const parts = [];
-  if (given(e.library_name)) parts.push(e.library_name);
-  if (typeof e.track_height === "number") parts.push(e.track_height + " T");
-  if (typeof e.bitcell_um2 === "number") parts.push("bitcell " + e.bitcell_um2 + " µm²");
-  if (typeof e.mtx_per_mm2 === "number") parts.push(e.mtx_per_mm2 + " Mtx/mm²");
+  if (!e || typeof e !== "object" || Array.isArray(e)) return valueText(e);
+  const parts = [], read = new Set(META);
+  const take = (k, text) => { read.add(k); parts.push(text); };
+  if (given(e.library_name)) take("library_name", e.library_name);
+  if (typeof e.track_height === "number") take("track_height", e.track_height + " T");
+  if (typeof e.bitcell_um2 === "number") take("bitcell_um2", "bitcell " + e.bitcell_um2 + " µm²");
+  if (typeof e.mtx_per_mm2 === "number") take("mtx_per_mm2", e.mtx_per_mm2 + " Mtx/mm²");
   for (const [k, x] of Object.entries(e))   // gates, NAND2-equivalent, however the schema names them (#142)
-    if (/gate/.test(k) && typeof x === "number") parts.push(x + " " + (/^m/.test(k) ? "MGates" : "gates") + "/mm²");
-  return parts.length ? parts.join(" · ") : valueText(e);
+    if (/gate/.test(k) && typeof x === "number") take(k, x + " " + (/^m/.test(k) ? "MGates" : "gates") + "/mm²");
+  for (const [k, x] of Object.entries(e)) {   // the rest, as any field is shown (CodeRabbit on #861)
+    if (read.has(k)) continue;
+    const t = fieldText(k, x);
+    if (t !== null) parts.push(labelOf(k) + " " + t);
+  }
+  return parts.length ? parts.join(" · ") : null;
 }
 // A field's name as a label (its unit suffix dropped), and its value with the unit: "fo4_inverter_ps" 9.5 is
 // "fo4 inverter", "9.5 ps".
@@ -287,8 +294,8 @@ function processRows(pn) {
   const row = (label, key, v, text) => { if (key) used.add(key); return [label, text === undefined ? valueText(v) : text, given(v) ? conf(v) : null, given(v) ? src(v) : null]; };
   const pick = keys => { const k = keys.find(k => given(pn[k])); return [k || keys[0], k ? pn[k] : undefined]; };
   const rows = [];
-  rows.push(row("vendor", null, pn.vendor ?? pn.foundry));
-  rows.push(["node", nodeName(pn) || null, conf(pn), null]);
+  rows.push(row("vendor", null, pick(["vendor", "foundry"])[1]));   // an empty vendor falls back to the foundry
+  rows.push(["node", nodeName(pn) || null, conf(pn), src(pn)]);
   let [k, v] = pick(["metal_layers", "metal_stack"]);
   let text;
   if (typeof v === "number") text = v + " layers";
