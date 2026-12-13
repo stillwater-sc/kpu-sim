@@ -322,6 +322,10 @@ function processRows(pn) {
     rows.push(row("delay", k, v));
   }
   const more = Object.keys(pn).filter(x => !used.has(x)).sort().map(x => row(labelOf(x), null, pn[x], fieldText(x, pn[x])));
+  // The density classes no row drew (analog, io, ...): each in "more", so the panel hides none of them.
+  const drawn = new Set([...LOGIC.map(([, c]) => c), ...srams]);
+  const rest = [...new Set([...Object.keys(dens), ...Object.keys(libs)])].filter(c => !drawn.has(c)).sort();
+  for (const c of rest) { const e = libs[c] ?? dens[c]; more.push(row(c.replace(/_/g, " ") + " density", null, e, densityText(e))); }
   return { rows, more };
 }
 

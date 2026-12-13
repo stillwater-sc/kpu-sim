@@ -218,8 +218,9 @@ class BrowserTest(unittest.TestCase):
         self.assertEqual(rows["delay fo4 inverter"][0], "9.5 ps")
         self.assertEqual(rows["delay ss"][0], "nand2 fo4 14 ps · vdd 0.675 V · temp 125 °C")
         self.assertEqual(rows["delay tt"][1], "measured")
-        more = page.evaluate("pn => processRows(pn).more.map(r => r[0])", self.FULL)
-        self.assertEqual(more, ["leakage vdd exponent"])   # a field with no row of its own is still shown
+        more = {r[0]: r[1] for r in page.evaluate("pn => processRows(pn).more", self.FULL)}
+        # A field with no row of its own is still shown, and so is a density class no row draws (local review).
+        self.assertEqual(more, {"leakage vdd exponent": "4.5", "analog density": "8 Mtx/mm²"})
         text = page.inner_text("#proc")
         self.assertIn("13 layers: 1x/2x/4x/thick", text)
         self.assertIn("not given", text)
