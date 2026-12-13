@@ -412,3 +412,33 @@ TEST_CASE("L-T2: a schedule its values cannot run in names L-T2", "[program][csp
     CHECK_THAT(why, ContainsSubstring("L-T2's schedule starts"));
     CHECK_THAT(why, ContainsSubstring("holds nothing yet"));
 }
+
+TEST_CASE("L-T2: a permuted feed's mover holds the pivot before it writes a block", "[program][csp][lt2]") {
+    // The bound LU's laswp is a permuted feed: its BlockMover reads the pivot, then writes the tile's rows in the
+    // pivot's order, so every write of the tile starts after the pivot's last read (CodeRabbit, local review of
+    // step 2).
+    std::ifstream f("tests/program/csp/distributed/lu_2x2_64_cyclic.dcsp");
+    REQUIRE(f.good());
+    std::stringstream ss;
+    ss << f.rdbuf();
+    const csp::DistributedProgram p = csp::lang::parse_distributed(ss.str());
+    const platform::DeviceSpecification d = deck("kpu_dmm_2x2.json");
+    const TileProgram in = csp::distributed_inputs(p, 3);
+    csp::DistributedBehavioral lb;
+    lb.run(p, in);
+    csp::DistributedResource lt(d);
+    lt.run(p, in, lb.executed());
+    REQUIRE(lt.value_failure().empty());
+    std::map<std::size_t, double> pivot_in, first_write;
+    for (const auto& t : lt.transactions()) {
+        if (t.txn.leg != Leg::Feed || t.txn.resource.kind != ResourceKind::BlockMover) continue;
+        if (t.txn.side) pivot_in[t.txn.action] = std::max(pivot_in[t.txn.action], t.finish);
+        else if (!first_write.count(t.txn.action) || t.start < first_write[t.txn.action]) first_write[t.txn.action] = t.start;
+    }
+    REQUIRE_FALSE(pivot_in.empty());
+    for (const auto& [a, t] : pivot_in) {
+        CAPTURE(a);
+        REQUIRE(first_write.count(a));
+        CHECK(first_write[a] >= t);
+    }
+}

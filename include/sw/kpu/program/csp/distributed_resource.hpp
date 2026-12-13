@@ -150,6 +150,7 @@ struct ResourceTxn {
     std::uint32_t hop = 0;       // its place on the leg's path
     std::uint32_t block = 0, blocks = 1;
     std::uint32_t bytes = 0;     // the block's bytes: kLt2BlockBytes, or the tile's remainder; 0 for a compute
+    bool side = false;           // a side operand's read (LegPath::side)
 };
 
 // The transactions of one leg, block by block, each block hop by hop.
@@ -160,7 +161,7 @@ inline std::vector<ResourceTxn> expand(const LegPath& l) {
         const std::uint64_t done = std::uint64_t(b) * kLt2BlockBytes;
         const auto bytes = static_cast<std::uint32_t>(l.bytes == 0 ? 0 : std::min<std::uint64_t>(kLt2BlockBytes, l.bytes - done));
         for (std::uint32_t h = 0; h < l.path.size(); ++h)
-            out.push_back(ResourceTxn{l.action, l.leg, l.path[h].resource, l.path[h].verb, l.tile, h, b, l.blocks, bytes});
+            out.push_back(ResourceTxn{l.action, l.leg, l.path[h].resource, l.path[h].verb, l.tile, h, b, l.blocks, bytes, l.side});
     }
     return out;
 }
@@ -388,7 +389,9 @@ inline std::vector<LegPath> decompose(const DistributedProgram& p, const TilePro
 //     go in order), on the port of its resource that frees first, and holds that port bytes / rate cycles;
 //   - the compute tile's pushes of a stream and of a drain-out take no time of their own: the Streamer's rate
 //     governs them. Its compute holds the tile for L-T1's duration (its chain model: the fabric is not decomposed);
-//   - a leg's side operands are read from the same start, and the leg finishes when its last transaction does.
+//   - a leg's side operands are read first, from the same start, and its tile's blocks start once they are in (a
+//     mover permutes or applies an epilogue only with its operands); a call's side operands, the Combiner's, are
+//     read beside its compute. The leg finishes when its last transaction does.
 // A list schedule: legs take their resources in L-B's order, and a later leg does not fill an earlier gap. Times
 // are kept fractional, so a 64-byte block on a 256-byte-a-cycle Streamer costs a quarter cycle, and a leg's start
 // and finish are rounded out to whole cycles.
@@ -444,16 +447,21 @@ protected:
         it->second.pop_front();
         const double t0 = double(earliest);
         double first = std::numeric_limits<double>::infinity(), last = t0;
-        const auto run_path = [&](const LegPath& lp) {
-            const auto [s, f] = leg == Leg::Compute && !lp.side ? compute(lp, t0, double(duration)) : blocks(lp, t0);
+        const auto run_path = [&](const LegPath& lp, double from) {
+            const auto [s, f] = leg == Leg::Compute && !lp.side ? compute(lp, from, double(duration)) : blocks(lp, from);
             first = std::min(first, s);
             last = std::max(last, f);
+            return f;
         };
-        run_path(l);
+        // Its side operands first: a mover writes a permuted tile, or one with an epilogue, only once it holds the
+        // pivot or the operands (CodeRabbit, local review of step 2). A call's are the Combiner's, for its result on
+        // the way out, so its compute need not wait for them.
+        double sides = t0;
         if (const auto sd = side_.find({action, leg}); sd != side_.end()) {
-            for (const std::size_t k : sd->second) run_path(legs_[k]);
+            for (const std::size_t k : sd->second) sides = std::max(sides, run_path(legs_[k], t0));
             side_.erase(sd);
         }
+        run_path(l, leg == Leg::Compute ? t0 : sides);
         if (!std::isfinite(first)) first = t0;
         const auto start = static_cast<Cycle>(std::floor(first));
         return Placed{start, std::max(start, static_cast<Cycle>(std::ceil(last - 1e-9)))};
@@ -515,7 +523,7 @@ private:
             const bool free_push = hop.resource.kind == ResourceKind::Fabric;   // the Streamer's rate governs it
             double prev_start = t0;
             for (std::uint32_t b = 0; b < l.blocks; ++b) {
-                ResourceTxn tx{l.action, l.leg, hop.resource, hop.verb, l.tile, h, b, l.blocks, 0};
+                ResourceTxn tx{l.action, l.leg, hop.resource, hop.verb, l.tile, h, b, l.blocks, 0, l.side};
                 const std::uint64_t done = std::uint64_t(b) * kLt2BlockBytes;
                 tx.bytes = static_cast<std::uint32_t>(std::min<std::uint64_t>(kLt2BlockBytes, l.bytes - done));
                 const double ready = std::max(left[b], prev_start);

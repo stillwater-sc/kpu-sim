@@ -173,6 +173,9 @@ cannot disagree on a rule, only on a leg's time. Further choices:
 - **The compute tile** is not decomposed. Its compute holds `cf[n]` for L-T1's duration (the chain model), and
   its pushes of a stream or a drain-out take no time of their own, since the Streamer's rate governs them.
 - **No backfill:** legs take their resources in L-B's order, so a later leg does not fill an earlier gap.
+- **Side reads first:** a mover writes a permuted tile, or one with an epilogue, only once it holds the pivot or
+  the operands, so a leg's side reads run before its tile's blocks. A call's side reads, for the Combiner, run
+  beside its compute.
 
 ### 3.4 Values: #866's machinery, unchanged
 
