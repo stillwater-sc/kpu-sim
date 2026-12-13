@@ -33,6 +33,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The PE-array view shows the values** (#836, the value view, on aflow version 2 from #855). `values` prints
+  each PE slot's number and each stream buffer's elements, where they fit. Operands are read in the element's
+  number system and the rest in the accumulator's: int8 and int32 as signed decimals, fp32 as the shortest
+  decimal that reads back to the same float. A PE's hover gives its slots' values and its accumulator's partial
+  sums back to the reduction's first product. A buffer's hover gives the elements it has still to stream, and the
+  array's footer the results leaving north. The data layer's `formatValue`, `entryAt`, `partialSums` and
+  `laneValues` are tested under Node against the record, and the page in a browser. A version-1 record opens with
+  `values` off.
 - **The aflow record carries values: format version 2** (#836, the value view's record). Each PE location and
   edge element holds its 32-bit word, and a new `node<n>.words` stream holds each written row's words. A and B
   hold the element's bits as its row holds them, and C-in, init and north hold accumulator words. The accumulator

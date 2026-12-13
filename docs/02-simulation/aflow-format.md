@@ -195,7 +195,7 @@ value: the element's bits as its row holds them (west, north-in), the init word 
 Each written A, B or init row's words, in the order the rows were written, little-endian u32s: row r's are
 `words[words_at, words_at + elements)`. An A or B row's are its elements' bits (`element` wide, zero-extended);
 an init row's are its accumulator words, word j for column j. The elements still in a stream buffer are its row's
-words `[length − left, length)`: the value view (still to come) prints a buffer's cells from them.
+words `[length − left, length)`: the view prints a buffer's cells from them.
 
 Recorded where the array pops its links and pushes its results. Element k of a row enters its edge at
 `written + 2 + k`: it leaves the stream buffer at `written + 1 + k` and crosses a link of one clock.
@@ -221,6 +221,10 @@ does the Machine view's card for a `pe_array` block. The view has two panels on 
   row per lane. It shows the writes' staircase, the narrowest slack and the bubbles.
 - **The array:** each PE's six locations, with the stream buffers filling and emptying at the west and north
   edges, the init words entering south and the results leaving north.
+- **The values** (a version-2 record): `values` prints each slot's number, read in the manifest's number systems,
+  where it fits (zoom in), and each stream buffer's elements. A PE's hover gives its slots' values and its
+  accumulator's partial sums back to the reduction's first product (its latest 64, marked when cut); a buffer's, its elements still to stream; the
+  panel's footer, the results leaving north. A version-1 record opens with `values` off.
 
 A run that stopped on a fault opens at its clock, the PE it names outlined on the node whose array raised it (the
 manifest's `array`, the name the fault message gives). A link that names a clock (`t=`, or `ps=` from the Machine

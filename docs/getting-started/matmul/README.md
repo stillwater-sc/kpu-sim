@@ -408,6 +408,12 @@ At clock 140 (the screenshot), A's first element has crossed 26 columns of row 0
 down column 0, and the first results are leaving north. A keeps moving east past column 15, and B south past row 15, through
 PEs that hold nothing to multiply: the tile is 16 × 16 on a 64 × 64 array.
 
+**The values.** Tick `values` and widen `PE size` until the numbers fit: each slot prints the number it holds,
+A and B as int8 and the accumulator as an int32 sum. Hover a PE for its slots' values and its accumulator's
+partial sums, one per product back to k = 0; hover a stream buffer for the elements it has still to stream.
+At clock 159, PE(15, 15)'s last partial sum is C[15][15], the number that leaves the north edge of column 15
+15 clocks later, the same number `check_matmul.py` checks.
+
 `docs/02-simulation/debugging-a-machine-run.md` covers the views in depth.
 
 ## 6. Climb the ladder

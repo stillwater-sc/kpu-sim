@@ -386,8 +386,98 @@ function describeRow(N, r) {
                    (r.flags & ROW_FLAG.SEAMLESS ? " · seamless" : "") + (r.flags & ROW_FLAG.COPY ? " · a copy (reads nothing)" : "")] };
 }
 
-// A PE location's description, for a hover.
-function describeEntry(e) {
+// ---------------------------------------------------------------------- the values (format version 2)
+// A 32-bit word as its number system shows it: an intN (2..32) as a signed decimal, an fp32 as the shortest decimal
+// that reads back to the same float, anything else as hex. null for no value (a version-1 record).
+const F32 = new DataView(new ArrayBuffer(4));
+function formatValue(bits, system) {
+  if (bits === null || bits === undefined) return null;
+  bits = bits >>> 0;
+  const m = /^int(\d+)$/.exec(system || "");
+  if (m && +m[1] >= 2 && +m[1] <= 32) {
+    const sh = 32 - Number(m[1]);
+    return String(sh ? (bits << sh) >> sh : bits | 0);
+  }
+  if (system === "fp32") {
+    F32.setUint32(0, bits);
+    const f = F32.getFloat32(0);
+    if (Number.isNaN(f)) return "NaN";
+    if (!Number.isFinite(f)) return f > 0 ? "inf" : "-inf";
+    if (f === 0) return Object.is(f, -0) ? "-0" : "0";
+    for (let p = 1; p <= 9; p++) {   // the shortest that reads back: fp32 needs at most 9 digits
+      const d = Number(f.toPrecision(p));
+      if (Math.fround(d) === f) return String(d);
+    }
+    return String(f);
+  }
+  return "0x" + bits.toString(16).padStart(8, "0");
+}
+
+// The number system of a location's value: an operand's (A, B) is the element's, every other the accumulator's.
+function systemOf(N, loc) {
+  if (!N.values) return null;
+  return loc === LOC.A || loc === LOC.B ? N.values.element : N.values.accumulator;
+}
+
+// A PE entry's value as text, or null when the record has none.
+function entryValue(N, e) {
+  return N && N.values && e.value !== null && e.value !== undefined ? formatValue(e.value, systemOf(N, e.loc)) : null;
+}
+
+// PE(i, j)'s entry at location `loc` in clock t, read straight from the frame (its entries are in row-major,
+// location order, so a binary search finds it): null when it holds nothing there. Cheap enough for a hover.
+function entryAt(N, t, i, j, loc) {
+  const w = N.pesAt.get(t);
+  if (!w) return null;
+  const [at, count] = w, pe = N.L.pe, want = (i * 65536 + j) * 8 + loc;
+  let lo = 0, hi = count - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1, o = at + mid * pe;
+    const key = (N.pb.getUint16(o, true) * 65536 + N.pb.getUint16(o + 2, true)) * 8 + N.pb.getUint8(o + 4);
+    if (key === want) {
+      return { row: i, col: j, loc, flags: N.pb.getUint8(o + 5), command: N.pb.getUint16(o + 6, true),
+               k: N.pb.getUint16(o + 8, true), origin: N.pb.getUint16(o + 10, true),
+               value: N.L.values ? N.pb.getUint32(o + 12, true) : null };
+    }
+    if (key < want) lo = mid + 1; else hi = mid - 1;
+  }
+  return null;
+}
+
+// PE(i, j)'s partial sums up to clock t: its accumulator after each product of the reduction it holds at t, oldest
+// first, back to the reduction's first product (or `limit` products, or the record's first clock). Each is
+// { clock, command, k, value, first } (value: the word; first: the reduction's first product, so a list whose
+// head is not first was cut short). [] when its accumulator holds nothing at t.
+function partialSums(N, i, j, t, limit = 64) {
+  const out = [];
+  for (let c = t; c >= N.from && c > t - 65536 && out.length < limit; c--) {   // a bounded walk, for a hover
+    const e = entryAt(N, c, i, j, LOC.ACC);
+    if (!e) break;
+    if (((e.flags >> 5) & 3) < 2) {   // a product's clock (useful or padded), not a held one
+      out.push({ clock: c, command: e.command, k: e.k, value: e.value, first: !!(e.flags & PE_FLAG.FIRST) });
+      if (e.flags & PE_FLAG.FIRST) break;
+    }
+  }
+  return out.reverse();
+}
+
+// The words still in stream buffer m (A lanes 0..R-1, then B) at the end of clock t, the next to leave first: its
+// row's words [length - left, length). [] for an empty buffer or a record without words.
+function laneValues(N, t, m) {
+  const l = lanes(N, t)[m];
+  if (!l || !l.left || !N.wb) return [];
+  const side = m < N.R ? "A" : "B", lane = m < N.R ? m : m - N.R;
+  let row = null;
+  for (const r of N.rows)
+    if (r.side === side && r.lane === lane && r.command === l.command && r.written !== NEVER && r.written <= t &&
+        (!row || r.written > row.written)) row = r;
+  if (!row) return [];
+  const words = rowWords(N, row);
+  return words.slice(Math.max(0, words.length - l.left));
+}
+
+// A PE location's description, for a hover; with N, its value too.
+function describeEntry(e, N) {
   const f = [];
   if (e.flags & PE_FLAG.FIRST) f.push("first");
   if (e.flags & PE_FLAG.LAST) f.push("last");
@@ -398,13 +488,15 @@ function describeEntry(e) {
   const what = e.loc === LOC.A || e.loc === LOC.B ? "element " + e.k
              : e.loc === LOC.ACC ? ALU_CLASSES[(e.flags >> 5) & 3]
              : "row " + e.origin;
-  return name + ": command " + e.command + ", " + what + (f.length ? " (" + f.join(", ") + ")" : "");
+  const v = entryValue(N, e);
+  return name + (v === null ? "" : " = " + v) + ": command " + e.command + ", " + what +
+         (f.length ? " (" + f.join(", ") + ")" : "");
 }
 
 const API = { NEVER, LAYOUT, rowWords, LOC, LOC_NAMES, EDGE, EDGE_NAMES, PE_FLAG, ROW_FLAG, ALU_CLASSES,
               manifest, node, pes, grid, dominant, lanes, edgesAt, laneKey, phases, extent, slack, schedule, jumps, fault,
               nodeFor, clockOf, openClock, bufferDepth, activity, nextActive, commandStep, commandParam, dflowHref,
-              describeRow, describeEntry };
+              describeRow, describeEntry, formatValue, systemOf, entryValue, entryAt, partialSums, laneValues };
 if (typeof module !== "undefined" && module.exports) module.exports = API;
 else root.ArrayData = API;
 })(typeof self !== "undefined" ? self : this);

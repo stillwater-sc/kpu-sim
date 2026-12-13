@@ -98,6 +98,70 @@ class ArrayDataTest(unittest.TestCase):
             self.assertEqual(words, list(w[row["words_at"]:row["words_at"] + row["elements"]]))
         self.assertTrue(all(n == 0 for n in got["vector"]))
 
+    # The value view (#836): the values as the record's number systems read them.
+    def test_a_value_reads_in_its_number_system(self):
+        got = node("""
+const f = x => { const d = new DataView(new ArrayBuffer(4)); d.setFloat32(0, x); return d.getUint32(0); };
+out([A.formatValue(0xFF, 'int8'), A.formatValue(0x7F, 'int8'), A.formatValue(0xFFFFFFFE, 'int32'),
+     A.formatValue(f(0.1), 'fp32'), A.formatValue(f(-2.75), 'fp32'), A.formatValue(0x80000000, 'fp32'),
+     A.formatValue(0x7FC00000, 'fp32'), A.formatValue(0xFF800000, 'fp32'), A.formatValue(f(1 / 3), 'fp32'),
+     A.formatValue(5, 'posit8'), A.formatValue(null, 'int8')]);
+""")
+        self.assertEqual(got, ["-1", "127", "-2", "0.1", "-2.75", "-0", "NaN", "-inf", "0.33333334", "0x00000005", None])
+
+    def _values(self):
+        if self.r["manifest"]["version"] < 2:
+            self.skipTest("a version-1 record carries no values")
+
+    def test_an_entry_found_in_its_frame_is_the_records(self):
+        self._values()
+        t = max(self.r["pes"], key=lambda c: len(self.r["pes"][c]))
+        want = self.r["pes"][t][:: max(1, len(self.r["pes"][t]) // 30)]
+        got = node("out(%s.map(([i, j, l]) => A.entryAt(N, %d, i, j, l)));"
+                   % (json.dumps([[e["row"], e["col"], e["loc"]] for e in want]), t))
+        self.assertEqual(got, want)
+        self.assertIsNone(node("out(A.entryAt(N, %d, 65535, 0, 0));" % t))
+
+    def test_the_partial_sums_are_the_accumulators_back_to_the_reductions_first_product(self):
+        self._values()
+        acc = [(t, e) for t in sorted(self.r["pes"]) for e in self.r["pes"][t]
+               if e["loc"] == 4 and e["flags"] & 2]   # a reduction's last product
+        t, e = acc[len(acc) // 2]
+        got = node("out(A.partialSums(N, %d, %d, %d));" % (e["row"], e["col"], t))
+        products = [(c, x) for c in sorted(self.r["pes"]) if c <= t for x in self.r["pes"][c]
+                    if (x["row"], x["col"], x["loc"]) == (e["row"], e["col"], 4) and (x["flags"] >> 5) & 3 < 2]
+        first = max(i for i, (c, x) in enumerate(products) if x["flags"] & 1)
+        want = [{"clock": c, "command": x["command"], "k": x["k"], "value": x["value"], "first": bool(x["flags"] & 1)}
+                for c, x in products[first:]][-64:]
+        self.assertEqual(got, want)
+        self.assertEqual(got[-1]["value"], e["value"])
+        self.assertTrue(got[0]["first"])   # the whole reduction: it starts at its first product
+        # A shorter limit keeps the latest products, and says it does not reach the first (CodeRabbit's local review).
+        short = node("out(A.partialSums(N, %d, %d, %d, 2));" % (e["row"], e["col"], t))
+        self.assertEqual(short, want[-2:])
+        if len(want) > 2:
+            self.assertFalse(short[0]["first"])
+
+    def test_a_buffers_values_are_the_elements_it_streams_next(self):
+        self._values()
+        R = self.r["R"]
+        west = {(e["clock"], e["index"], e["command"], e["k_or_row"]): e["value"] for e in self.r["edges"] if e["edge"] == 0}
+        t, m, l = next((t, m, l) for t in sorted(self.r["lanes"]) for m, l in enumerate(self.r["lanes"][t][:R])
+                       if l["left"] > 1)
+        got = node("out(A.laneValues(N, %d, %d));" % (t, m))
+        self.assertEqual(len(got), l["left"])
+        n = next(r["elements"] for r in self.r["rows"] if r["side"] == "A" and r["lane"] == m and r["command"] == l["command"])
+        for c, v in enumerate(got):   # element n - left + c leaves at t + 1 + c and enters the west edge a clock later
+            self.assertEqual(v, west[(t + 2 + c, m, l["command"], n - l["left"] + c)])
+        self.assertEqual(node("out(A.laneValues(N, %d, 0));" % (min(self.r["pes"]) - 10**6)), [])
+
+    def test_a_hover_gives_a_locations_value(self):
+        self._values()
+        t = max(self.r["pes"], key=lambda c: len(self.r["pes"][c]))
+        got = node("out(A.pes(N, %d).map(e => A.describeEntry(e, N)));" % t)
+        self.assertTrue(all(" = " in d for d in got), got[:3])
+        self.assertTrue(all(" = " not in d for d in node("out(A.pes(N, %d).map(e => A.describeEntry(e)));" % t)))
+
     def test_the_node_reads_every_record_the_manifest_counts(self):
         got = node("out({rows: N.rows.length, pes: N.pesClocks.length, lanes: N.laneClocks.length, edges: N.edges.length,"
                    " R: N.R, C: N.C, D: N.D, block: N.block});")
@@ -441,6 +505,61 @@ class StreamLinkTest(unittest.TestCase):
                 self.assertIn("command %d · step %d" % (cmd["id"], cmd["step"]), page.text_content("#cmd"))
                 back = page.get_attribute("#dflowlink", "href")
                 self.assertEqual(back, f"/view/domainflow/index.html?bundle=/files/{run.name}/dflow/#step={cmd['step']}")
+                self.assertEqual(errors, [])
+                b.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+@unittest.skipIf(sync_playwright is None, "Playwright is not installed: the browser check is skipped")
+class ValueViewTest(unittest.TestCase):
+    """#836's value view in the page: the values toggle prints each slot's number, and a PE's hover gives its
+    accumulator's partial sums, on the fixture's run served by the debug server."""
+
+    def test_the_values_print_and_the_hover_sums(self):
+        man = json.loads((BUNDLE / "manifest.json").read_text())
+        if man["version"] < 2:
+            self.skipTest("a version-1 record carries no values")
+        r = Record.get()
+        t, e = next((t, e) for t in sorted(r["pes"]) for e in r["pes"][t]
+                    if e["loc"] == 4 and (e["flags"] >> 5) & 3 < 2 and not e["flags"] & 1)   # a product past the first
+        run = BUNDLE.parent
+        sys.path.insert(0, str(HERE.parents[1] / "debug-server"))
+        from kpu_debug.server import make_server
+        srv = make_server(run.parent, port=0, poll=3600)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        try:
+            with sync_playwright() as p:
+                try:
+                    b = p.chromium.launch()
+                except Exception as ex:
+                    self.skipTest(f"Chromium is not installed for Playwright: {ex}")
+                page = b.new_page(viewport={"width": 1600, "height": 1000})
+                errors = []
+                page.on("pageerror", lambda x: errors.append(str(x)))
+                page.goto(f"{base}/view/array/index.html?bundle=/files/{run.name}/{BUNDLE.name}/&t={t}")
+                page.wait_for_function("() => typeof S !== 'undefined' && S.N && S.cellHits", timeout=10000)
+                self.assertFalse(page.is_disabled("#showV"))
+                page.evaluate("() => { $('zoom').value = 64; $('showV').checked = true; drawArray(); }")
+                box = page.locator("#array").bounding_box()
+                left, top, s = page.evaluate("() => [S.cellHits.left, S.cellHits.top, S.cellHits.s]")
+                page.mouse.move(box["x"] + left + e["col"] * s + s / 2, box["y"] + top + e["row"] * s + s / 2)
+                tip = page.text_content("#tip")
+                self.assertIn("PE(%d,%d) at clock %d" % (e["row"], e["col"], t), tip)
+                self.assertIn("acc = ", tip)
+                self.assertIn("partial sums: ", tip)
+                # A result leaving north: its marker's hover gives its value (CodeRabbit on #858: the footer lists a few).
+                o = next((x for x in r["edges"] if x["edge"] == 3), None)
+                if o is not None:
+                    page.evaluate("t => setClock(t)", o["clock"])
+                    page.evaluate("() => { $('showV').checked = true; drawArray(); }")
+                    left, s = page.evaluate("() => [S.cellHits.left, S.cellHits.s]")
+                    page.mouse.move(box["x"] + left + o["index"] * s + s / 2, box["y"] + 3)
+                    tip = page.text_content("#tip")
+                    self.assertIn("column %d at clock %d: results leaving north" % (o["index"], o["clock"]), tip)
+                    self.assertIn("C(%d,%d), command %d = " % (o["k_or_row"], o["index"], o["command"]), tip)
                 self.assertEqual(errors, [])
                 b.close()
         finally:
