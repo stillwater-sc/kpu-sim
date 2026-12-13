@@ -8,7 +8,8 @@
 //
 //   L-B   the behavioral model: whole moves, atomic. It computes the values, and it is the ORACLE: its tile-op trace is
 //         replayed (TileProgramReference) and must reproduce it.
-//   L-T1  one tile move per transaction, at the tile-move costs. It computes no values yet (#795).
+//   L-T1  one tile move per transaction, at the tile-move costs. It applies the values in its own timed order (#795),
+//         and every slot and DRAM is checked against L-B's, bit for bit.
 //   L-T2  per-resource read/write. Not implemented yet (#283): reported as skipped.
 //   L-CA  the mesh machine, cycle by cycle, on the machine the deployment describes: every tile it leaves in L3, L2
 //         and DRAM is checked against L-B's. A program it does not model yet (an fp32 gemm, #794) is not run, and
@@ -118,7 +119,12 @@ int main(int argc, char** argv) {
                 break;
             }
             case ExecutionLevel::BlockSequential:
-                std::cout << "makespan " << r.makespan << " cycles (no values yet, #795)\n";
+                if (r.ok()) {
+                    std::cout << "makespan " << r.makespan << " cycles; its values, in its timed order, are L-B's\n";
+                } else {
+                    std::cout << "FAILED: " << (r.failure.empty() ? r.mismatches.front() : r.failure) << "\n";
+                    ok = false;
+                }
                 break;
             case ExecutionLevel::CycleAccurate:
                 if (r.not_run) {
@@ -134,8 +140,7 @@ int main(int argc, char** argv) {
                 break;
         }
     }
-    // L-T1 times the program and computes no values yet (#795), so it is not counted as agreeing.
-    std::cout << "\n" << (ok ? "every level that checks values agrees with L-B; L-T1 timed it only"
+    std::cout << "\n" << (ok ? "every level that checks values agrees with L-B"
                              : "a level FAILED or DISAGREES with L-B") << "\n";
     return ok ? 0 : 1;
 }

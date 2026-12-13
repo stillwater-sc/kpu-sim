@@ -46,6 +46,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **L-T1 on csp 2 computes values** (#795). Every level computes values, and L-T1 now does too:
+  - **In its own timed order.** Each action takes effect at its main leg (its load, feed, drain, push, hop or store
+    leg, or a call's compute leg). At the leg's start its sources must hold their tiles and its destination must be
+    free; at the leg's finish it runs. A schedule that reads a slot before its fill, or refills a slot before its last
+    read, fails, naming the action and the cycle.
+  - **Checked against L-B, bit for bit**, since it repeats L-B's computation: every slot either level leaves a tile
+    in, and DRAM (`csp::value_differences`).
+  - **Reported by `kpu-run`** ("L-T1's values, applied in its timed order, match L-B's in every slot and in DRAM"),
+    which fails the run (exit 1) on a difference. `run_mesh` at L-T1 now returns its values and mismatches. An fp32
+    gemm, which L-CA does not run (#794), is now checked by a second level besides L-B's trace replay.
+  - **No second copy of the tile functions.** L-B's per-action value code moved into `csp::ActionValues`
+    (`action_values.hpp`), which both levels run. L-B keeps when an action runs; L-T1 decides when by its schedule.
+
 - **The floorplan viewer shows the process** (#856). A Process panel reads `provenance.details.process_node`,
   the process-node catalog entry kpu-gen writes, and shows:
   - vendor and node;
@@ -131,6 +144,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   starts from an empty directory and replays its trace (`kpu_run_matmul_guide_*_l0`).
 
 ### Fixed
+
+- **L-B refuses a tile pushed into a DMA store buffer that no store took** (from CodeRabbit's local review of #865).
+  It finished such a program with DRAM unchanged.
 
 - **`aflow_check.py`'s A10 rejects a C-in that came from nowhere** (#857, from CodeRabbit on #855). A C-in
   whose PE held neither a pending C-in of its command nor this row's init in the complete clock before was skipped,

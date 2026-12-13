@@ -363,7 +363,7 @@ if(KPU_BUILD_TESTS)
                 -DCMD=$<TARGET_FILE:run>
                 -DARGS=--program$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/matmul_guide/${_n}.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/${_deck}.json$<SEMICOLON>--run-dir$<SEMICOLON>${_dir}${_run_extra}
                 -DEXPECT_CODE=0
-                -DMUST_MATCH=every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B.s.*replays.to.L-B.s.values.*operational.laws.hold.*L-T1.+makespan
+                -DMUST_MATCH=every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B.s.*replays.to.L-B.s.values.*operational.laws.hold.*L-T1.+makespan.*L-T1.s.values,.applied.in.its.timed.order,.match.L-B.s
                 -DMUST_NOT_MATCH=FAILED|not.run
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
         set_tests_properties(kpu_run_matmul_guide_${_n} PROPERTIES LABELS "program;driver;cycle;dmm"
@@ -661,7 +661,7 @@ if(KPU_BUILD_TESTS)
                 -DCMD=$<TARGET_FILE:run>
                 -DARGS=--program$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/p1_2x2.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${_dmm2}$<SEMICOLON>--run-dir$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1
                 -DEXPECT_CODE=0
-                -DMUST_MATCH=every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B.s.*L-T1..makespan.[0-9]+.cycles
+                -DMUST_MATCH=every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B.s.*L-T1..makespan.[0-9]+.cycles.*L-T1.s.values,.applied.in.its.timed.order,.match.L-B.s
                 -DMUST_NOT_MATCH=FAILED|not.timed
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
         set_tests_properties(kpu_run_dcsp_p1_tflow PROPERTIES FIXTURES_REQUIRED dcsp_p1_program FIXTURES_SETUP dcsp_p1_tflow)
@@ -697,7 +697,7 @@ if(KPU_BUILD_TESTS)
                 -DCMD=$<TARGET_FILE:run>
                 -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/lu_2x2_64_cyclic.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${_dmm2}$<SEMICOLON>--run-dir$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_lu
                 -DEXPECT_CODE=0
-                -DMUST_MATCH=L-CA..not.run:.*trsm.*L-B.s.tile-op.trace.is.not.made:.*renaming.call.*L-T1..makespan.[0-9]+.cycles
+                -DMUST_MATCH=L-CA..not.run:.*trsm.*L-B.s.tile-op.trace.is.not.made:.*renaming.call.*L-T1..makespan.[0-9]+.cycles.*L-T1.s.values,.applied.in.its.timed.order,.match.L-B.s
                 -DMUST_NOT_MATCH=FAILED
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
         set_tests_properties(kpu_run_dcsp_lu_tflow PROPERTIES FIXTURES_SETUP dcsp_lu_tflow)
@@ -881,7 +881,7 @@ if(KPU_BUILD_TESTS)
             -DCMD=$<TARGET_FILE:run>
             -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_48x48x48_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json
             -DEXPECT_CODE=0
-            -DMUST_MATCH=csp.2.[A-Za-z0-9_]+.on.dmm1x1_s1.*L-CA..not.run:.*fp32.*tile-op.trace..[0-9]+.ops..replays.to.L-B.s.values.*L-T1..makespan
+            -DMUST_MATCH=csp.2.[A-Za-z0-9_]+.on.dmm1x1_s1.*L-CA..not.run:.*fp32.*tile-op.trace..[0-9]+.ops..replays.to.L-B.s.values.*L-T1..makespan.*L-T1.s.values,.applied.in.its.timed.order,.match.L-B.s
             -DMUST_NOT_MATCH=FAILED
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
     )

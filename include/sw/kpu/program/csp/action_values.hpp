@@ -114,6 +114,7 @@ public:
     }
 
     const TileProgram& dram() const { return dram_; }
+    const std::map<SlotRef, Live>& slots() const { return slots_; }   // every live residency
     std::size_t calls() const { return calls_; }
     std::size_t peak_live() const { return peak_live_; }   // slots holding a residency at once
     // What a slot holds now: its tile's name and words, or nullopt when it is free.
