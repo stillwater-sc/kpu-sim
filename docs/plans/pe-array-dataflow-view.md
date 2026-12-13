@@ -1,9 +1,10 @@
 # The PE-array dataflow view: the L1 stream buffers and the PEs, occupancy first
 
 **Date:** 2026-12-09
-**Status:** In Progress (step 1, the record, merged in #842; step 2, the checker, merged in #843; step 3, the occupancy view, merged in #845; step 4, the guide, merged in #848; the domain-flow debugger's
-`STREAM` link: each manifest command names its program step; step 5, the value view: its record, format version 2,
-with the checker's value invariants A10-A12, merged in #855, and the view's values and partial sums)
+**Status:** Implemented (step 1, the record, #842; step 2, the checker, #843; step 3, the occupancy view, #845;
+step 4, the guide, #848; the domain-flow debugger's `STREAM` link, #853; step 5, the value view: its record, format
+version 2, with the checker's value invariants A10-A12, #855, A10's C-in, #860, and the view's values and partial
+sums, #858). Still open, for a later version: the Combiner's column buffers (§7, 1).
 **Tracking:** #836. Related: #835 (the trace's `DRAIN` port is `North`), #547 (the PE clock classes), #594 (the PE array).
 
 ## 1. Problem Statement
