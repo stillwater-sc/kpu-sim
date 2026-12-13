@@ -33,6 +33,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The floorplan viewer shows the process** (#856). A Process panel reads `provenance.details.process_node`,
+  the process-node catalog entry kpu-gen writes, and shows:
+  - vendor and node;
+  - the metal stack and backside power;
+  - the fast, nominal and low-power logic libraries, with their densities;
+  - the SRAM families, the I/O pad, and the delays per corner.
+
+  Each value is marked with its confidence, and its source is in its hover. A missing value reads "not given",
+  and fields with no row of their own are listed under "more". The header names the node beside the
+  configuration. The fields beyond today's `{id, name}` arrive with branes-ai/embodied-ai-soc-generator#135 and
+  branes-ai/embodied-ai-schemas#142. The panel reads the catalog's field names and needs no change when they
+  arrive.
 - **The PE-array view shows the values** (#836, the value view, on aflow version 2 from #855). `values` prints
   each PE slot's number and each stream buffer's elements, where they fit. Operands are read in the element's
   number system and the rest in the accumulator's: int8 and int32 as signed decimals, fp32 as the shortest

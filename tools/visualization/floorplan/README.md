@@ -39,6 +39,18 @@ own server, and offers a reload when the run is rewritten.
   area, its sites, whether the RTL generates it, its resources, and the network nodes (routers)
   that stand for it.
 - **Provenance:** who wrote the record, from what configuration, converted from what.
+- **Process:** the manufacturing node the floorplan was estimated for, from `provenance.details.process_node`
+  (kpu-gen writes the catalog's `ProcessNodeEntry` there; branes-ai/embodied-ai-soc-generator#135). The rows:
+  - vendor and node;
+  - the metal stack and backside power;
+  - the fast, nominal and low-power logic libraries: name, track height, and transistor and gate densities;
+  - the SRAM families: bitcell area and density;
+  - the I/O pad;
+  - the delays, one row per corner.
+
+  Each value carries its confidence, and hovering it shows its source. A value the record does not give reads
+  "not given". A field with no row of its own is listed under "more". The header names the node beside the
+  configuration.
 
 An estimated floorplan says so: the model's is on an illustrative pitch, and the RTL generator's
 is an area model's estimate, not a layout.
@@ -57,4 +69,6 @@ loads headlessly, and the test checks:
 - the blocks and network paths drawn;
 - the inspector, the layer toggles and presets, zoom and fit, and Compare;
 - that another format is refused on the page;
-- that a record's strings cannot inject markup or script.
+- that a record's strings cannot inject markup or script, the Process panel's included;
+- the Process panel: every row of a full entry, the samples' `{id, name}` with the rest "not given", and a record
+  that names no node.
