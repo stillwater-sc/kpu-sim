@@ -59,7 +59,8 @@ Version 2 records carry values (the value view), and three more invariants hold 
 to check):
     A10 values move  an element keeps its value along its path: an A, a B, an init and a result passing north hold
                     the value they held a PE before (or crossed the edge with), an init latched in C-in holds the
-                    word that climbed to it, a launched result holds its accumulator's last sum, and a result leaving
+                    word that climbed to it (a C-in with neither a pending C-in nor this row's init in the complete
+                    clock before came from nowhere), a launched result holds its accumulator's last sum, and a result leaving
                     the north edge holds what PE(0, j) passed or launched
     A11 words       each written A, B or init row has its words in the words stream; element k of an A or B row
                     enters its edge holding the row's word k, and an init row's word j enters column j holding word j
@@ -872,12 +873,16 @@ def _values_at(bad, t, cur, prv, R, by_clock, edge_value, same, launched, arith)
             x = prv.get((i + 1, j, LOC_INIT)) if i + 1 < R else None
             src = (x["value"] if same(e, x, ("command", "origin")) else None) if i + 1 < R else \
                 at_edge(t - 1, SOUTH_IN, j, e["command"], e["origin"])
-        elif loc == LOC_CIN:
+        elif loc == LOC_CIN:   # pending from the clock before, or latched from this row's init in the init register
             x, y = prv.get((i, j, LOC_CIN)), prv.get((i, j, LOC_INIT))
             if x is not None and x["command"] == e["command"]:
                 src = x["value"]
             elif y is not None and y["command"] == e["command"] and y["origin"] == i:
                 src = y["value"]
+            else:   # neither, in a complete clock before: its value came from nowhere, and A12 would start from it (#857)
+                bad("A10", f"{what} C-in of command {e['command']} holds {e['value']:#x}, but in clock {t - 1} it "
+                           f"held no C-in of that command and its init register no init for row {i}")
+                continue
         elif loc == LOC_NORTH and i + 1 < R:
             x = prv.get((i + 1, j, LOC_NORTH))
             if same(e, x, ("command", "origin")):
