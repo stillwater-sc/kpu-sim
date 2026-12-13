@@ -116,6 +116,13 @@ TEST_CASE("CSP corpus: every program runs at every level it can, and computes it
         CHECK(lt1.ok());
         REQUIRE(lt1.values.has_value());
         CHECK(sw::kpu::program::csp::compare_values(*lt1.values, *lb.values).empty());
+        // L-T2 (#283): its values, in its own timed order, are L-B's too.
+        const auto lt2 = vp.run_mesh(h, ExecutionLevel::ResourceTransactional);
+        CHECK(lt2.makespan > 0);
+        INFO(lt2.failure);
+        CHECK(lt2.ok());
+        REQUIRE(lt2.values.has_value());
+        CHECK(sw::kpu::program::csp::compare_values(*lt2.values, *lb.values).empty());
         const auto lca = vp.run_mesh(h, ExecutionLevel::CycleAccurate);
         if (c.lca_not_run) {
             REQUIRE(lca.not_run);
@@ -137,7 +144,10 @@ TEST_CASE("CSP corpus: the mesh machine runs an int8 program, every tile it leav
     CHECK_FALSE(lca.not_run);
     CHECK(lca.ok());
     CHECK(lca.makespan > 0);
-    CHECK_THROWS_WITH(vp.run_mesh(h, ExecutionLevel::ResourceTransactional), ContainsSubstring("#283"));
+    const auto lt2 = vp.run_mesh(h, ExecutionLevel::ResourceTransactional);   // L-T2 runs it too (#283)
+    INFO(lt2.failure);
+    CHECK(lt2.ok());
+    CHECK(lt2.makespan > 0);
 }
 
 TEST_CASE("CSP corpus: a program's identity is its canonical text", "[program][csp][corpus][platform]") {

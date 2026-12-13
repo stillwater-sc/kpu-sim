@@ -246,3 +246,169 @@ TEST_CASE("L-T2: a side operand is read into its mover, beside the leg's tile", 
         CHECK(sides > 0);
     }
 }
+
+// ---- step 2: the schedule and the values ----
+
+namespace {
+
+struct Lt2Run {
+    std::string failure;
+    std::vector<std::string> diffs;
+    csp::DistributedTransactional::Cycle makespan = 0, lt1_makespan = 0;
+    std::map<csp::ResourceId, csp::DistributedResource::Use> use;
+    std::size_t transactions = 0;
+};
+
+// L-B, then L-T1 and L-T2 on its order: L-T2's values, applied in its timed order, against L-B's.
+Lt2Run lt2_of(const csp::DistributedProgram& p, const platform::DeviceSpecification& d) {
+    const TileProgram in = csp::distributed_inputs(p, 3);
+    csp::DistributedBehavioral lb;
+    lb.run(p, in);
+    csp::DistributedResource lt(d);
+    Lt2Run out;
+    out.makespan = lt.run(p, in, lb.executed()).makespan;
+    out.failure = lt.value_failure();
+    if (out.failure.empty()) out.diffs = csp::value_differences(lt.values(), lb.values());
+    out.use = lt.use();
+    out.transactions = lt.transactions().size();
+    for (const auto& r : lt.records()) {
+        CHECK(r.start >= r.ready);
+        CHECK(r.finish >= r.start);
+    }
+    for (const auto& t : lt.transactions()) CHECK(t.finish >= t.start);
+    csp::DistributedTransactional l1(descriptor(d));
+    out.lt1_makespan = l1.run(p, in, lb.executed()).makespan;
+    return out;
+}
+
+// Two tiles loaded into L3 slots 0 and `b_slot`, fed to L2 by two movers, multiplied, drained and stored. The
+// feed of A runs while B is loaded, so the two share a bank when `b_slot` is in A's.
+std::string two_feeds(std::uint32_t b_slot) {
+    const std::string b = std::to_string(b_slot);
+    return R"(csp 2
+program two_feeds machine mesh(1x1) {
+  tensor A[16,16] fp32 tile 16x16 in;
+  tensor B[16,16] fp32 tile 16x16 in;
+  tensor C[16,16] fp32 tile 16x16 out;
+
+  channel ld : dma[0, 0] -> l3[0] slots 0, )" + b + R"(;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel fb : bm.b[0] -> l2[0] slots 1;
+  channel cc : cf[0] -> l2[0] slots 5;
+  channel dc : bm.c[0] -> l3[0] slots 2;
+  channel st : bm.N[0] -> dma[0, 0] credits 1;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via ld;
+    load B[0,0] to l3[0]:)" + b + R"( reads 1 via ld;
+    store C[0,0] via st;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;
+  }
+  process bm.b[0] {
+    feed B[0,0] from l3[0]:)" + b + R"( to l2[0]:1 reads 1 via fb;
+  }
+  process cf[0] {
+    call gemm(A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) to C[0,0] at l2[0]:5 reads 1 via cc;
+  }
+  process bm.c[0] {
+    drain C[0,0] from l2[0]:5 to l3[0]:2 reads 1 via dc;
+  }
+  process bm.N[0] {
+    push C[0,0] from l3[0]:2 to dma[0, 0] via st;
+  }
+}
+)";
+}
+
+// The time L3 banks' transactions waited behind another leg's.
+double l3_contended(const Lt2Run& r) {
+    double w = 0.0;
+    for (const auto& [id, u] : r.use)
+        if (id.kind == ResourceKind::L3Bank) w += u.contended;
+    return w;
+}
+
+}  // namespace
+
+TEST_CASE("L-T2: a port's rate comes from the deployment, in KPU cycles", "[program][csp][lt2]") {
+    const platform::DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const csp::Resources res(d, 1);
+    // A DRAM channel: 8533 MT/s across 16 bits, at L-CA's 1 GHz KPU clock.
+    CHECK(res.rate(ResourceKind::Memory) == 8533.0 * 16.0 / 8.0 / 1000.0);
+    CHECK(res.rate(ResourceKind::L3Bank) == 64.0);                         // a beat a cycle
+    CHECK(res.rate(ResourceKind::L2Bank) == 256.0 * 0.25);                 // a 256-byte row a 250 MHz cycle
+    CHECK(res.rate(ResourceKind::DmaEngine) == d.dma.bytes_per_cycle);
+    CHECK(res.rate(ResourceKind::Streamer) == d.cluster->compute_tile.streamers.bytes_per_cycle);
+    CHECK_THROWS_WITH(res.rate(ResourceKind::Fabric), ContainsSubstring("no rate"));
+    // A faster L2 clock moves its rows faster.
+    CHECK(csp::Resources(d, 1, csp::Lt2Clocks{1.0, 0.5}).rate(ResourceKind::L2Bank) == 128.0);
+    CHECK_THROWS_WITH(csp::Resources(d, 1, csp::Lt2Clocks{0.0, 0.25}), ContainsSubstring("positive"));
+}
+
+TEST_CASE("L-T2's values, applied in its timed order, are L-B's in every slot and in DRAM", "[program][csp][lt2]") {
+    SECTION("gemm on 1x1, 2x2 and 4x4 meshes, K split") {
+        for (const char* mesh : {"1x1", "2x2", "4x4"}) {
+            CAPTURE(mesh);
+            const platform::DeviceSpecification d = deck(std::string("kpu_dmm_") + mesh + ".json");
+            const Lt2Run r = lt2_of(gemm_on(d, std::string(mesh) == "4x4" ? 64 : 32, 64), d);
+            INFO(r.failure);
+            CHECK(r.failure.empty());
+            CHECK(r.diffs.empty());
+            CHECK(r.makespan > 0);
+            CHECK(r.transactions > 0);
+        }
+    }
+    SECTION("the checked-in csp 2 programs: LU (its pivots and swaps), fp32 and int8 matmuls, epilogues") {
+        for (const char* f : {"lu_32_t16.csp", "lu_64_t16.csp", "matmul_48x48x48_t16.csp", "matmul_7x5x6_t3x2x4.csp",
+                              "linear_64_t16_relu.csp", "matmul_int8_16_t4_bias_row.csp", "matmul_int8_nested_acc.csp",
+                              "matmul_48_stage_a.csp"}) {
+            CAPTURE(f);
+            const Lt2Run r = lt2_of(csp2_file(f), deck("kpu_dmm_1x1.json"));
+            INFO(r.failure);
+            CHECK(r.failure.empty());
+            CAPTURE(r.diffs);
+            CHECK(r.diffs.empty());
+        }
+    }
+}
+
+TEST_CASE("L-T2: a feed and a load on one L3 bank wait for each other; on two banks they do not", "[program][csp][lt2]") {
+    const platform::DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    REQUIRE(d.cluster);
+    const std::uint32_t banks = d.cluster->l3_tile.banks;
+    REQUIRE(banks > 1);
+    // B in slot `banks` shares A's bank 0; in slot 1 it has its own.
+    const Lt2Run same = lt2_of(csp::lang::parse_distributed(two_feeds(banks)), d);
+    const Lt2Run apart = lt2_of(csp::lang::parse_distributed(two_feeds(1)), d);
+    INFO(same.failure << apart.failure);
+    REQUIRE(same.failure.empty());
+    REQUIRE(apart.failure.empty());
+    CHECK(same.diffs.empty());
+    CHECK(apart.diffs.empty());
+    // A feed of A reads bank 0 while the load of B writes B's slot: the same bank, or another.
+    CHECK(l3_contended(same) > 0.0);
+    CHECK(l3_contended(apart) == 0.0);
+    // L-T1 cannot see the bank: one tile move costs the same in either slot.
+    CHECK(same.lt1_makespan == apart.lt1_makespan);
+}
+
+TEST_CASE("L-T2: a schedule its values cannot run in names L-T2", "[program][csp][lt2]") {
+    // apply_timed with L-T2's name: a feed moved before its load fails, as L-T1's does (#795), naming the level.
+    const platform::DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const csp::DistributedProgram p = csp::lang::parse_distributed(two_feeds(1));
+    const TileProgram in = csp::distributed_inputs(p, 3);
+    csp::DistributedBehavioral lb;
+    lb.run(p, in);
+    csp::DistributedResource lt(d);
+    lt.run(p, in, lb.executed());
+    REQUIRE(lt.value_failure().empty());
+    std::vector<csp::DistributedTransactional::Span> spans = lt.spans(lb.executed());
+    for (auto& s : spans)
+        if (p.actions[s.action].kind == csp::MeshAction::Kind::Feed) s.start = 0, s.finish = 1;
+    csp::ActionValues v;
+    const std::string why = csp::DistributedTransactional::apply_timed(v, p, in, spans, "L-T2");
+    CHECK_THAT(why, ContainsSubstring("L-T2's schedule starts"));
+    CHECK_THAT(why, ContainsSubstring("holds nothing yet"));
+}

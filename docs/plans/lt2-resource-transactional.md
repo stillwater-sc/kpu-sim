@@ -1,7 +1,7 @@
 # L-T2 on csp 2: the resource-transactional level (#283)
 
 **Date:** 2026-12-13
-**Status:** In Progress (step 1: `csp/distributed_resource.hpp`)
+**Status:** In Progress (steps 1 and 2: `csp/distributed_resource.hpp`)
 
 v0.11.0's exit criterion (`roadmap-to-v1.md`): **L-T2 runs every program L-T1 runs, with values bit-equal to
 L-B's, and per-resource read/write/push events in the spatial viewer.** This plan covers the first two parts.
@@ -161,6 +161,19 @@ Cycle l3_free[node];
 std::map<ResourceId, std::vector<Cycle>> free_at;   // one entry per port of the resource
 ```
 
+**As built (step 2).** `DistributedResource` derives from L-T1's `DistributedTransactional`, which applies
+every action-level rule and asks a virtual `place(action, leg, tile, earliest, duration)` where each leg runs. L-T1
+answers `[earliest, earliest + duration)`. L-T2 runs the leg's transactions from `earliest`. So the two levels
+cannot disagree on a rule, only on a leg's time. Further choices:
+
+- **Rates in KPU cycles:** a DRAM channel is `data_rate_mtps × width / 8` bytes a µs. An L3 bank moves a beat a
+  cycle, and an L2 bank a row a cycle of its own clock. The clocks are L-CA's defaults (`kpu_ghz` 1.0, `l2_ghz`
+  0.25, `Lt2Clocks`), since the spec declares neither. Times are fractional inside a leg, and a leg's start and
+  finish round out to whole cycles.
+- **The compute tile** is not decomposed. Its compute holds `cf[n]` for L-T1's duration (the chain model), and
+  its pushes of a stream or a drain-out take no time of their own, since the Streamer's rate governs them.
+- **No backfill:** legs take their resources in L-B's order, so a later leg does not fill an earlier gap.
+
 ### 3.4 Values: #866's machinery, unchanged
 
 Each action's span is its **main leg**: the first transaction's start to the last transaction's finish. The main
@@ -180,6 +193,9 @@ struct Summary {
     std::size_t actions, transactions;
     std::map<ResourceId, Cycle> busy;              // per resource: the bottleneck question
     std::map<ResourceId, Cycle> waited;            // cycles transactions waited for this resource's ports
+    // As built (step 2): DistributedResource::use() gives, per resource, busy, waited, and contended: the part of
+    // waited spent behind ANOTHER leg's transaction. A leg's own blocks queueing behind each other (two DRAM channels
+    // feeding one DMA engine) is waited, not contended.
 };
 const std::vector<ResourceTxn>& transactions() const;   // with start/finish: #286's record, and step()'s unit
 ```
