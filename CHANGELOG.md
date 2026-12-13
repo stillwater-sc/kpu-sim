@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
-- **The `KPUL0` magic and the `--emit-l0*` flags** (#837's compatibility window, which closed in v0.12.0).
+- **The `KPUL0` magic and the `--emit-l0*` flags** (#837's compatibility window, now closed).
   - **The reader** refuses a trace that opens with `KPUL0` (`NotATileOpsTrace`), and its message names the rename
     and `kpu-run --emit-tileops`. `LoadInfo::legacy_magic` and `kLegacyMagic` are gone, and with them kpu-run's
     warning.
@@ -24,17 +24,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **The L0 trace is the tile-op trace: magic `KPUTILEOPS`, corpus files `.tileops`** (#837, the first of three
-  PRs). A trace now opens with `KPUTILEOPS` (spelled out, never `KPUTOPS`). A reader still takes a `KPUL0` file
-  until v0.12.0, and `kpu-run` warns when it reads one; `LoadInfo::legacy_magic` says which it was. No version
-  moved: the magic adds no record, and an older reader refuses the new magic rather than mis-reading it. The
-  golden corpus's files are renamed `.tileops` and its traces regenerated; `legacy_kpul0_kernel.l0` keeps a
+  PRs). A trace now opens with `KPUTILEOPS` (spelled out, never `KPUTOPS`). A reader took a `KPUL0` file for a
+  compatibility window (closed under Removed, above), and `kpu-run` warned when it read one. No version moved: the
+  magic adds no record, and an older reader refuses the new magic rather than mis-reading it. The golden corpus's files are renamed `.tileops` and its traces regenerated; `legacy_kpul0_kernel.l0` keeps a
   pre-rename file, and a test reads it. The run directory's ownership check and `check_run_dir.py` take either
   magic. The run directory's `trace.l0`, the `--emit-l0*` flags and the docs' naming follow in the next two PRs.
 - **The tile-op trace in the code, the flags and the run directory** (#837, the second of three PRs). The run
   directory holds `trace.tileops` (the `tileops` artifact), not `trace.l0`; a run removes an earlier run's
   `trace.l0` when it is a trace and leaves anything else under that name alone, and `check_run_dir.py` still
   checks a run directory written before the rename. `--emit-tileops`, `--emit-tileops-kernel` and
-  `--emit-tileops-result` replace the `--emit-l0*` flags, which are read as them until v0.12.0, with a warning.
+  `--emit-tileops-result` replace the `--emit-l0*` flags, which were read as them for the window, with a warning.
   The headers are `serialize/tileops_format.hpp` and `csp/distributed_tileops.hpp` (`read_tileops`,
   `write_tileops`, `check_tileops`, `TileOpsCheck`, `TileOpsTraceError`, `NotATileOpsTrace`), with no forwarding
   headers: nothing outside kpu-sim includes them. The format's errors start `tileops:`. The code's comments and

@@ -4,7 +4,7 @@
 #   3. A trace.tileops.tmp that is a link: refused before the run, its target untouched and the earlier trace.tileops whole; a
 #      stale regular temporary is the run's, removed and written fresh.
 #   4. An earlier run's trace.tileops: the run's own, replaced. One under KPUL0, the magic before #837, is no longer a
-#      trace (v0.12.0): refused like case 1.
+#      trace: refused like case 1.
 #   5. A trace.l0, the name a run gave its trace before #837: no longer a name the run writes or removes, left alone.
 # -DDIR=<run dir> -DCMD=<kpu-run> -DPROGRAM=<program.csp> -DDECK=<deployment deck>
 macro(run_kpu)
@@ -73,7 +73,7 @@ file(STRINGS ${DIR}/trace.tileops now LIMIT_COUNT 1)
 if(NOT code EQUAL 0 OR NOT now MATCHES "^KPUTILEOPS [0-9]")
     message(FATAL_ERROR "4: an earlier trace should be replaced by a KPUTILEOPS one; got exit ${code}, '${now}'\n${out}\n${err}")
 endif()
-#    One under KPUL0, the magic before #837, is no longer a trace (v0.12.0): refused like any file that is not, untouched.
+#    One under KPUL0, the magic before #837, is no longer a trace: refused like any file that is not, untouched.
 file(WRITE ${DIR}/trace.tileops "KPUL0 1.2.0\nMIN_CONSUMER 1.0.0\nEND\n")
 run_kpu()
 file(READ ${DIR}/trace.tileops kept)

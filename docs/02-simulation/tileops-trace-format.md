@@ -1,7 +1,7 @@
 # The tile-op trace: a run, as tile operations
 
 *Formerly the L0 trace (`.l0`, magic `KPUL0`), renamed in #837. The old magic and the `--emit-l0*` flags were
-accepted until v0.12.0, and are refused since.*
+accepted for a compatibility window after it, and are refused now.*
 
 A **tile-op trace** is what L-B did when it ran a csp 2 program, written as a flat list of **tile
 operations**, in the order L-B executed the program's actions. Each operation names every tile it
@@ -93,7 +93,7 @@ ignores, and no field ever moves. Strings are double-quoted. The reader and writ
 
 | Record | Says |
 |---|---|
-| `KPUTILEOPS <version>` | the magic, and the container version this file needs: which records and fields it uses. Files written before #837 open with `KPUL0`, which the reader refuses since v0.12.0, its message naming the rename: write the trace again with `kpu-run --emit-tileops` |
+| `KPUTILEOPS <version>` | the magic, and the container version this file needs: which records and fields it uses. Files written before #837 open with `KPUL0`, which the reader refuses now, its message naming the rename: write the trace again with `kpu-run --emit-tileops` |
 | `MIN_CONSUMER <version>` | the oldest reader version that understands its records. A reader must also know the magic: one from before #837 knows only `KPUL0`, and refuses a `KPUTILEOPS` file whatever its `MIN_CONSUMER` |
 | `OPSET tile <version>` | the op set it uses: what is in this file, not what the writer knows. A matmul uses only the oldest ops, so its bytes don't change when a later build adds ops |
 | `PRODUCER kpu-sim <version>` | who wrote it |

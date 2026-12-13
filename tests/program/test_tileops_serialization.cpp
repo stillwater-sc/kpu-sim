@@ -926,7 +926,7 @@ TEST_CASE("a tile-op trace opens with KPUTILEOPS, and a pre-#837 KPUL0 file is r
     const TileProgram a = from_string(text);
     CHECK(to_string(a) == text);
 
-    // The same file under the magic it had before the rename: refused since v0.12.0, and the message says why.
+    // The same file under the magic it had before the rename: refused now that #837's window has closed, and the message says why.
     const std::string old = "KPUL0" + text.substr(std::strlen("KPUTILEOPS"));
     try {
         from_string(old);

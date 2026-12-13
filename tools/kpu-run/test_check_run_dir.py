@@ -347,7 +347,7 @@ class CheckDmmRunDirSelfTest(unittest.TestCase):
         self.assertIn("optionally", out)
 
     def test_only_the_magic_is_a_trace(self):
-        # KPUTILEOPS is a trace; KPUL0, the magic before #837, is not since v0.12.0, nor is a near miss.
+        # KPUTILEOPS is a trace; KPUL0, the magic before #837, is not any more, nor is a near miss.
         self._has_trace()
         for magic, want in (("KPUTILEOPS", 0), ("KPUL0", 1), ("KPUTOPS", 1), ("KPUL", 1)):
             (self.d / "trace.tileops").write_text(f"{magic} 1.3.0\nEND\n")
@@ -355,7 +355,7 @@ class CheckDmmRunDirSelfTest(unittest.TestCase):
             self.assertEqual(code, want, f"{magic}: {out}")
 
     def test_a_run_before_the_rename_no_longer_checks(self):
-        # A run directory written before #837 named its trace l0, trace.l0: an artifact no run writes since v0.12.0.
+        # A run directory written before #837 named its trace l0, trace.l0: an artifact no run writes now.
         self._has_trace()
         (self.d / "trace.tileops").rename(self.d / "trace.l0")
         self.m["artifacts"].pop("tileops")
@@ -363,14 +363,14 @@ class CheckDmmRunDirSelfTest(unittest.TestCase):
         (self.d / "run.json").write_text(json.dumps(self.m))
         code, out = run(self.d)
         self.assertEqual(code, 1, out)
-        self.assertIn("retired in v0.12.0", out)
+        self.assertIn("name before #837, retired", out)
         # At any status: a run that ended in error skips the artifact-set check, not this one (local review).
         self.m.update(status="error", exit_code=2)
         (self.d / "trace.l0").unlink()
         (self.d / "run.json").write_text(json.dumps(self.m))
         code, out = run(self.d)
         self.assertEqual(code, 1, out)
-        self.assertIn("retired in v0.12.0", out)
+        self.assertIn("name before #837, retired", out)
 
     def test_a_missing_trace_fails(self):
         self._has_trace()

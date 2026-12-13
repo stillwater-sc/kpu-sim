@@ -367,10 +367,10 @@ TEST_CASE("a recorded input shaped unlike the program's operand is refused, nami
     CHECK(in.operand("A").values[5] == 3.0f);
 }
 
-TEST_CASE("the corpus's pre-#837 kernel, as it was checked in, is refused: the KPUL0 window closed in v0.12.0",
+TEST_CASE("the corpus's pre-#837 kernel, as it was checked in, is refused: the KPUL0 window has closed",
           "[program][serialize][corpus]") {
     // legacy_kpul0_kernel.l0 is matmul_32x32x32_t16_kernel's bytes before #835 and #837: the magic KPUL0 and the drain
-    // port South. Never regenerated. It read until v0.12.0; now it is refused by its magic, and the message says how to
+    // port South. Never regenerated. It read during the window; now it is refused by its magic, and the message says how to
     // get today's trace.
     const std::string old_text = read_file(std::string(kCorpus) + "legacy_kpul0_kernel.l0");
     try {

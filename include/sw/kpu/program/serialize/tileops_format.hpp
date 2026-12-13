@@ -73,7 +73,7 @@ struct Version {
 
 // The magic: a tile-op trace's first word (#837). KPUTILEOPS, spelled out: never shortened to KPUTOPS, which reads as
 // TOPS. Files written before #837 opened with KPUL0, from when the trace was called the L0 trace. The reader took them
-// until v0.12.0 and refuses them now, like any other wrong magic; its message names the rename.
+// for a compatibility window and refuses them now, like any other wrong magic; its message names the rename.
 //
 // NO VERSION MOVES WITH THE MAGIC. The container version says which records a file uses (format_for), and the rename
 // adds none and changes no record's meaning. A reader from before #837 refuses a KPUTILEOPS file by its magic
@@ -675,7 +675,7 @@ inline TileProgram read_tileops(std::istream& is, LoadInfo* info = nullptr) {
         std::istringstream first(detail::trim(line));
         std::string magic, ver;
         first >> magic >> ver;
-        if (magic != kMagic)   // KPUL0, the magic before #837, too: its window closed in v0.12.0
+        if (magic != kMagic)   // KPUL0, the magic before #837, too: its window has closed
             throw FormatError(FormatError::Cause::NotATileOpsTrace,
                               "tileops: expected magic '" + std::string(kMagic) + "', got '" + magic + "'" +
                               (magic == "KPUL0" ? " (a trace from before #837, which renamed the magic KPUTILEOPS; "

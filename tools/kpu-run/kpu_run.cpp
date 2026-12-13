@@ -1086,9 +1086,9 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
 
 } // namespace
 
-// The flags that wrote an L0 trace, before it was the tile-op trace (#837). They were read as their new names until
-// v0.12.0; now they are refused, by name, with the name to use. A value never starts with '-' (arg_required), so a
-// token here is always a flag. True when one was given.
+// The flags that wrote an L0 trace, before it was the tile-op trace (#837). They were read as their new names for a
+// compatibility window; now they are refused, by name, with the name to use. A value never starts with '-'
+// (arg_required), so a token here is always a flag. True when one was given.
 bool removed_flag(const std::vector<std::string>& a) {
     static const std::map<std::string, std::string> kRenamed = {{"--emit-l0", "--emit-tileops"},
                                                                 {"--emit-l0-kernel", "--emit-tileops-kernel"},
@@ -1096,7 +1096,7 @@ bool removed_flag(const std::vector<std::string>& a) {
     for (const std::string& s : a) {
         const auto it = kRenamed.find(s);
         if (it == kRenamed.end()) continue;
-        std::cerr << "kpu-run: " << it->first << " is gone (renamed in #837, removed in v0.12.0): use " << it->second
+        std::cerr << "kpu-run: " << it->first << " is gone (renamed in #837): use " << it->second
                   << "\n";
         return true;
     }

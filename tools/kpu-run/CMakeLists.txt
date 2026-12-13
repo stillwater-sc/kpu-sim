@@ -1132,13 +1132,13 @@ if(KPU_BUILD_TESTS)
             -DEXPECT_CODE=0
             -DMUST_MATCH=wrote.*csp2_matmul.tileops.*inputs.inline.*wrote.*csp2_matmul_kernel.tileops.*structure.only
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
-    # The flags' names before #837 are refused since v0.12.0, each naming its replacement.
+    # The flags' names before #837 are refused, each naming its replacement.
     add_test(NAME kpu_run_csp_emit_old_flag_names
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
             -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_32x32x32_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--emit-l0$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/old_flags.tileops$<SEMICOLON>--emit-l0-kernel$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/old_flags_kernel.tileops$<SEMICOLON>--emit-l0-result$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/old_flags.result.tileops
             -DEXPECT_CODE=2
-            -DMUST_MATCH=--emit-l0.is.gone.*renamed.in.#837.*removed.in.v0.12.0.*use.--emit-tileops
+            -DMUST_MATCH=--emit-l0.is.gone.*renamed.in.#837.*use.--emit-tileops
             -DMUST_NOT_MATCH=wrote
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     add_test(NAME kpu_run_csp_emitted_trace_runs
