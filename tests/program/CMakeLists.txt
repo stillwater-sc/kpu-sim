@@ -447,6 +447,16 @@ set_tests_properties(test_csp2_lt1 PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}     # reads tests/program/deploy/*.json and the hand-written programs
 )
 
+# L-T2 on csp 2 (#283, docs/plans/lt2-resource-transactional.md): the resources and each leg's transactions
+kpu_add_component_test(test_csp2_lt2 "program"
+    test_csp2_lt2.cpp
+)
+
+set_tests_properties(test_csp2_lt2 PROPERTIES
+    LABELS "program;csp;lt2;v0.11"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}     # reads tests/program/deploy/*.json and the hand-written programs
+)
+
 # TileProgram characterization (tile-DAG concurrency + modeled metrics)
 kpu_add_component_test(test_tile_characterize "program"
     test_tile_characterize.cpp
