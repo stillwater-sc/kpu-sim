@@ -189,6 +189,8 @@ def check(d, want_status):
             bad.append(f"status ok, but the result says {res}")
     # L-B's tile-op trace, whatever the status: a run that fails after writing it keeps it and names it (CodeRabbit on #833).
     arts_any = m.get("artifacts") if isinstance(m.get("artifacts"), dict) else {}
+    if "l0" in arts_any:   # the trace's name before #837, at any status: no run writes it since v0.12.0
+        bad.append(f"artifact l0 ({arts_any['l0']!r}) is the tile-op trace's name before #837, retired in v0.12.0")
     for key, name in TRACES:
         if arts_any.get(key) == name:
             t = d / name

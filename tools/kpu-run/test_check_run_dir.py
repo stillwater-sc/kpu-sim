@@ -363,7 +363,14 @@ class CheckDmmRunDirSelfTest(unittest.TestCase):
         (self.d / "run.json").write_text(json.dumps(self.m))
         code, out = run(self.d)
         self.assertEqual(code, 1, out)
-        self.assertIn("l0", out)
+        self.assertIn("retired in v0.12.0", out)
+        # At any status: a run that ended in error skips the artifact-set check, not this one (local review).
+        self.m.update(status="error", exit_code=2)
+        (self.d / "trace.l0").unlink()
+        (self.d / "run.json").write_text(json.dumps(self.m))
+        code, out = run(self.d)
+        self.assertEqual(code, 1, out)
+        self.assertIn("retired in v0.12.0", out)
 
     def test_a_missing_trace_fails(self):
         self._has_trace()
