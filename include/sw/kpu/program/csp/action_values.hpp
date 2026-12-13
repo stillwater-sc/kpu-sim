@@ -66,8 +66,14 @@ public:
 
     // DRAM starts as `values` (an operand per declared operand, of its declared type, accumulator, shape and
     // tiling); every slot is free and every store buffer empty.
+    // The program's structure (validate_structure) and its call forms are checked first, as L-B always has.
+    // Nothing of `p` is kept: it need not outlive this state (CodeRabbit, local review of #795 PR 1).
     void reset(const DistributedProgram& p, const TileProgram& values) {
-        p_ = &p;
+        if (const std::string bad = validate_structure(p); !bad.empty())
+            throw BehavioralError("dcsp " + p.name + ": " + bad);
+        refuse_unrunnable_calls(p);
+        name_ = p.name;
+        channels_ = p.channels;
         dram_ = values;
         for (const MeshOperand& o : p.operands) {
             if (!dram_.has_operand(o.name)) throw BehavioralError("dcsp " + p.name + ": no values for operand " + o.name);
@@ -88,14 +94,20 @@ public:
         peak_live_ = 0;
     }
 
-    // At the end: a residency still expecting merges, or reads (its credit would never return), is refused.
+    // At the end: a residency still expecting merges, or reads (its credit would never return), is refused, and so is
+    // a tile pushed into a DMA engine's store buffer that no store took (CodeRabbit, local review of #795 PR 1).
     void check_end() const {
+        for (std::size_t c = 0; c < buffers_.size(); ++c)
+            if (!buffers_[c].empty())
+                throw BehavioralError("dcsp " + name_ + ": the program ends with " + std::to_string(buffers_[c].size()) +
+                                      " tile(s) in channel " + channels_.at(c).name + "'s store buffer (" +
+                                      buffers_[c].front().coord.to_string() + " first), which no store took");
         for (const auto& [at, s] : slots_) {
             if (s.merges_left > 0)
-                throw BehavioralError("dcsp " + p_->name + ": the program ends with " + s.tile + " in " + at.to_string() +
+                throw BehavioralError("dcsp " + name_ + ": the program ends with " + s.tile + " in " + at.to_string() +
                                       " still expecting " + std::to_string(s.merges_left) + " merge(s)");
             if (s.reads_left > 0)
-                throw BehavioralError("dcsp " + p_->name + ": the program ends with " + s.tile + " in " + at.to_string() +
+                throw BehavioralError("dcsp " + name_ + ": the program ends with " + s.tile + " in " + at.to_string() +
                                       " still expecting " + std::to_string(s.reads_left) +
                                       " read(s), so its credit never returns");
         }
@@ -131,6 +143,36 @@ public:
         return out;              // empty: a push into a DMA engine's store buffer
     }
 
+    // Calls whose form no level runs (L-B, L-T1), found before the run: otherwise an `acc` form would wait for a result
+    // that expects merges, and be reported as a deadlock rather than for what it is.
+    //   - a tile function that writes a fresh result, in its `acc` form (transpose, box3*, LU's five);
+    //   - an LU call whose result expects merges: getrf's pivot describes the values it factored, and a merge
+    //     would change them; the other four write finished tiles too.
+    static void refuse_unrunnable_calls(const DistributedProgram& p) {
+        const auto lu = [](const std::string& op) {
+            return op == "getrf" || op == "laswp" || op == "trsm_ll" || op == "trsm_ur" || op == "gemm_sub";
+        };
+        for (const MeshProcess& pr : p.processes)
+            for (std::size_t ai : pr.actions) {
+                const MeshAction& a = p.actions.at(ai);
+                if (a.kind != MeshAction::Kind::Call) continue;
+                const bool fresh_only = lu(a.op) || a.op == "transpose" || a.op.rfind("box3", 0) == 0;
+                if (a.accumulate && fresh_only)
+                    throw BehavioralError(where(pr, a) + ": " + a.op + " writes a fresh result; it does not accumulate");
+                if (lu(a.op) && a.merges)
+                    throw BehavioralError(where(pr, a) + ": " + a.op + "'s result is complete, so it expects no merges");
+                if (a.op == "getrf" && !a.to2)
+                    throw BehavioralError(where(pr, a) + ": getrf writes two results, the factors and the pivot: " +
+                                          "to LU[k,k] at s reads n, P[k] at s2 reads n2");
+                if (a.op != "getrf" && a.to2)
+                    throw BehavioralError(where(pr, a) + ": " + a.op + " writes one result; only getrf writes a second");
+            }
+    }
+
+    static std::string where(const MeshProcess& pr, const MeshAction& a) {
+        return pr.id.to_string() + (a.line ? ", line " + std::to_string(a.line) : std::string());
+    }
+
     // Empty when `a` can run now; otherwise what it waits for.
     std::string wait_reason(const MeshAction& a) const {
         const auto holds = [&](const SlotRef& s, const TileCoord* t) -> std::string {
@@ -164,7 +206,7 @@ public:
             }
             return {};
         }
-        const MeshChannel& c = p_->channels.at(a.channel);
+        const MeshChannel& c = channels_.at(a.channel);
         if (a.kind == MeshAction::Kind::Push) {                       // to a DMA engine's store buffer
             if (buffers_.at(a.channel).size() >= c.credits)
                 return "channel " + c.name + "'s store buffer is full (" + std::to_string(c.credits) + ")";
@@ -236,7 +278,8 @@ public:
     }
 
 private:
-    const DistributedProgram* p_ = nullptr;
+    std::string name_;                          // the program's, for its errors
+    std::vector<MeshChannel> channels_;         // its channels: a store buffer's name and credits
     TileProgram dram_;
     std::map<SlotRef, Live> slots_;
     std::vector<std::deque<Packet>> buffers_;   // per channel into a DMA engine: its store buffer

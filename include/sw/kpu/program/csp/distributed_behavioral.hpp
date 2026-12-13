@@ -216,11 +216,8 @@ public:
     // what the program stored. Throws DistributedDeadlock (D5), or BehavioralError for a program
     // the run cannot execute (an unknown tile function, a residency left expecting reads).
     Summary run(const DistributedProgram& p, const TileProgram& values) {
-        if (const std::string bad = validate_structure(p); !bad.empty())
-            throw BehavioralError("dcsp " + p.name + ": " + bad);
-        refuse_unrunnable_calls(p);
+        v_.reset(p, values);   // the program's structure, its call forms and its values, checked
         p_ = &p;
-        v_.reset(p, values);
         pc_.assign(p.processes.size(), 0);
         sum_ = Summary{};
         executed_.clear();
@@ -233,7 +230,7 @@ public:
                 left = true;
                 const MeshAction& a = p.actions.at(pr.actions[pc_[i]]);
                 if (v_.wait_reason(a).empty()) {
-                    v_.execute(a, where(pr, a));
+                    v_.execute(a, ActionValues::where(pr, a));
                     executed_.push_back(pr.actions[pc_[i]]);
                     if (observer_) observer_(pr.actions[pc_[i]], v_.leaves(a));
                     ++pc_[i];
@@ -275,36 +272,6 @@ private:
     std::vector<std::size_t> pc_;
     Summary sum_;
 
-    // Calls whose form L-B refuses, found before the run: otherwise an `acc` form would wait for a result
-    // that expects merges, and be reported as a deadlock rather than for what it is.
-    //   - a tile function that writes a fresh result, in its `acc` form (transpose, box3*, LU's five);
-    //   - an LU call whose result expects merges: getrf's pivot describes the values it factored, and a merge
-    //     would change them; the other four write finished tiles too.
-    static void refuse_unrunnable_calls(const DistributedProgram& p) {
-        const auto lu = [](const std::string& op) {
-            return op == "getrf" || op == "laswp" || op == "trsm_ll" || op == "trsm_ur" || op == "gemm_sub";
-        };
-        for (const MeshProcess& pr : p.processes)
-            for (std::size_t ai : pr.actions) {
-                const MeshAction& a = p.actions.at(ai);
-                if (a.kind != MeshAction::Kind::Call) continue;
-                const bool fresh_only = lu(a.op) || a.op == "transpose" || a.op.rfind("box3", 0) == 0;
-                if (a.accumulate && fresh_only)
-                    throw BehavioralError(where(pr, a) + ": " + a.op + " writes a fresh result; it does not accumulate");
-                if (lu(a.op) && a.merges)
-                    throw BehavioralError(where(pr, a) + ": " + a.op + "'s result is complete, so it expects no merges");
-                if (a.op == "getrf" && !a.to2)
-                    throw BehavioralError(where(pr, a) + ": getrf writes two results, the factors and the pivot: " +
-                                          "to LU[k,k] at s reads n, P[k] at s2 reads n2");
-                if (a.op != "getrf" && a.to2)
-                    throw BehavioralError(where(pr, a) + ": " + a.op + " writes one result; only getrf writes a second");
-            }
-    }
-
-    static std::string where(const MeshProcess& pr, const MeshAction& a) {
-        return pr.id.to_string() + (a.line ? ", line " + std::to_string(a.line) : std::string());
-    }
-
     [[noreturn]] void deadlock() const {
         std::vector<std::string> stuck;
         std::string msg = "dcsp " + p_->name + ": deadlock (D5), no process can run:";
@@ -312,7 +279,7 @@ private:
             const MeshProcess& pr = p_->processes[i];
             if (pc_[i] == pr.actions.size()) continue;
             const MeshAction& a = p_->actions.at(pr.actions[pc_[i]]);
-            stuck.push_back(where(pr, a) + ": " + v_.wait_reason(a));
+            stuck.push_back(ActionValues::where(pr, a) + ": " + v_.wait_reason(a));
             msg += "\n  " + stuck.back();
         }
         throw DistributedDeadlock(msg, stuck);
