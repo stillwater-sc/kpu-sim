@@ -56,7 +56,6 @@ TYPES = {".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; char
          ".json": "application/json", ".html": "text/html; charset=utf-8", ".bin": "application/octet-stream",
          ".css": "text/css; charset=utf-8", ".txt": "text/plain; charset=utf-8", ".svg": "image/svg+xml",
          ".png": "image/png", ".csv": "text/csv; charset=utf-8", ".tileops": "text/plain; charset=utf-8",
-         ".l0": "text/plain; charset=utf-8",
          ".csp": "text/plain; charset=utf-8", ".md": "text/plain; charset=utf-8",
          # An aflow bundle's binary streams (node<n>.rows, .lanes, .pes, .edges; docs/02-simulation/aflow-format.md).
          ".rows": "application/octet-stream", ".lanes": "application/octet-stream",

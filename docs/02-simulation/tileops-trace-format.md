@@ -1,6 +1,7 @@
 # The tile-op trace: a run, as tile operations
 
-*Formerly the L0 trace (`.l0`, magic `KPUL0`), renamed in #837.*
+*Formerly the L0 trace (`.l0`, magic `KPUL0`), renamed in #837. The old magic and the `--emit-l0*` flags were
+accepted until v0.12.0, and are refused since.*
 
 A **tile-op trace** is what L-B did when it ran a csp 2 program, written as a flat list of **tile
 operations**, in the order L-B executed the program's actions. Each operation names every tile it
@@ -34,8 +35,8 @@ kpu-sim is the only source of a tile-op trace: L-B writes it while it runs a pro
 
 A program with no tile-op form, such as a gather's rows, has no trace; kpu-run says why. Run a trace
 again with `kpu-run --program trace.tileops`: L-B replays it alone (a trace is not a program, so L-T1
-and L-CA, which run CSP programs, do not). The flags' names before #837, `--emit-l0*`, still work
-until v0.12.0, with a warning.
+and L-CA, which run CSP programs, do not). The flags' names before #837, `--emit-l0*`, are refused,
+each naming the flag to use.
 
 ## An example: one 16 × 16 tile
 
@@ -92,7 +93,7 @@ ignores, and no field ever moves. Strings are double-quoted. The reader and writ
 
 | Record | Says |
 |---|---|
-| `KPUTILEOPS <version>` | the magic, and the container version this file needs: which records and fields it uses. Files written before #837 open with `KPUL0`; a reader takes them until v0.12.0, and `kpu-run` warns |
+| `KPUTILEOPS <version>` | the magic, and the container version this file needs: which records and fields it uses. Files written before #837 open with `KPUL0`, which the reader refuses since v0.12.0, its message naming the rename: write the trace again with `kpu-run --emit-tileops` |
 | `MIN_CONSUMER <version>` | the oldest reader version that understands its records. A reader must also know the magic: one from before #837 knows only `KPUL0`, and refuses a `KPUTILEOPS` file whatever its `MIN_CONSUMER` |
 | `OPSET tile <version>` | the op set it uses: what is in this file, not what the writer knows. A matmul uses only the oldest ops, so its bytes don't change when a later build adds ops |
 | `PRODUCER kpu-sim <version>` | who wrote it |

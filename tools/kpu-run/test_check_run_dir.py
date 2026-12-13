@@ -346,30 +346,24 @@ class CheckDmmRunDirSelfTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("optionally", out)
 
-    def test_either_magic_is_a_trace(self):
-        # A trace written before #837 opens with KPUL0, one written since with KPUTILEOPS; anything else is not a trace.
+    def test_only_the_magic_is_a_trace(self):
+        # KPUTILEOPS is a trace; KPUL0, the magic before #837, is not since v0.12.0, nor is a near miss.
         self._has_trace()
-        for magic, want in (("KPUTILEOPS", 0), ("KPUL0", 0), ("KPUTOPS", 1), ("KPUL", 1)):
+        for magic, want in (("KPUTILEOPS", 0), ("KPUL0", 1), ("KPUTOPS", 1), ("KPUL", 1)):
             (self.d / "trace.tileops").write_text(f"{magic} 1.3.0\nEND\n")
             code, out = run(self.d)
             self.assertEqual(code, want, f"{magic}: {out}")
 
-    def test_a_run_before_the_rename_still_checks(self):
-        # A run directory written before #837 names its trace l0, trace.l0, opening with KPUL0: it still checks, and the
-        # same file under that name is held to the same rules.
+    def test_a_run_before_the_rename_no_longer_checks(self):
+        # A run directory written before #837 named its trace l0, trace.l0: an artifact no run writes since v0.12.0.
         self._has_trace()
-        text = (self.d / "trace.tileops").read_text().replace("KPUTILEOPS ", "KPUL0 ", 1)
-        (self.d / "trace.tileops").unlink()
-        (self.d / "trace.l0").write_text(text)
+        (self.d / "trace.tileops").rename(self.d / "trace.l0")
         self.m["artifacts"].pop("tileops")
         self.m["artifacts"]["l0"] = "trace.l0"
         (self.d / "run.json").write_text(json.dumps(self.m))
         code, out = run(self.d)
-        self.assertEqual(code, 0, out)
-        (self.d / "trace.l0").write_text(text[: len(text) // 2])
-        code, out = run(self.d)
         self.assertEqual(code, 1, out)
-        self.assertIn("trace.l0 is not a whole tile-op trace", out)
+        self.assertIn("l0", out)
 
     def test_a_missing_trace_fails(self):
         self._has_trace()

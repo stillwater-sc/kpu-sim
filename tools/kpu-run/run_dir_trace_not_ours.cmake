@@ -1,10 +1,11 @@
-# The run directory's trace.tileops (#837; trace.l0 before) is the run's own, and kpu-run never writes a partial one.
+# The run directory's trace.tileops (#837) is the run's own, and kpu-run never writes a partial one.
 #   1. A trace.tileops that is not a tile-op trace: refused (exit 2) before the run, and left as it was.
 #   2. A trace.tileops that is a FIFO: refused at once, not opened (an open would wait for a writer).
 #   3. A trace.tileops.tmp that is a link: refused before the run, its target untouched and the earlier trace.tileops whole; a
 #      stale regular temporary is the run's, removed and written fresh.
-#   4. An earlier run's trace.tileops, under KPUTILEOPS or KPUL0: the run's own, replaced.
-#   5. A trace.l0, the name a run gave its trace before #837: removed when it is a trace, left alone when not.
+#   4. An earlier run's trace.tileops: the run's own, replaced. One under KPUL0, the magic before #837, is no longer a
+#      trace (v0.12.0): refused like case 1.
+#   5. A trace.l0, the name a run gave its trace before #837: no longer a name the run writes or removes, left alone.
 # -DDIR=<run dir> -DCMD=<kpu-run> -DPROGRAM=<program.csp> -DDECK=<deployment deck>
 macro(run_kpu)
     execute_process(COMMAND ${CMD} --program ${PROGRAM} --deploy ${DECK} --run-dir ${DIR}
@@ -62,31 +63,32 @@ if(UNIX)
     endif()
 endif()
 
-# 4. an earlier run's trace, under either magic, is the run's own: replaced, and written with KPUTILEOPS. A trace written
-#    before #837 opens with KPUL0, and KPUTILEOPS is longer than the five bytes the check once read (#838).
-foreach(magic KPUL0 KPUTILEOPS)
-    file(REMOVE_RECURSE ${DIR})
-    file(MAKE_DIRECTORY ${DIR})
-    file(WRITE ${DIR}/trace.tileops "${magic} 1.2.0\nMIN_CONSUMER 1.0.0\nEND\n")
-    run_kpu()
-    file(STRINGS ${DIR}/trace.tileops now LIMIT_COUNT 1)
-    if(NOT code EQUAL 0 OR NOT now MATCHES "^KPUTILEOPS [0-9]")
-        message(FATAL_ERROR "4: an earlier ${magic} trace should be replaced by a KPUTILEOPS one; got exit ${code}, '${now}'\n${out}\n${err}")
-    endif()
-endforeach()
-
-# 5. trace.l0, the name before #837: an earlier run's trace there is removed, as the run's own would be; anything else
-#    under that name is no longer a name the run writes, and is left alone.
+# 4. an earlier run's trace is the run's own: replaced, and written with KPUTILEOPS (longer than the five bytes the check
+#    once read, #838).
 file(REMOVE_RECURSE ${DIR})
 file(MAKE_DIRECTORY ${DIR})
-file(WRITE ${DIR}/trace.l0 "KPUL0 1.2.0\nMIN_CONSUMER 1.0.0\nEND\n")
+file(WRITE ${DIR}/trace.tileops "KPUTILEOPS 1.2.0\nMIN_CONSUMER 1.0.0\nEND\n")
 run_kpu()
-if(NOT code EQUAL 0 OR EXISTS ${DIR}/trace.l0 OR NOT EXISTS ${DIR}/trace.tileops)
-    message(FATAL_ERROR "5: an earlier run's trace.l0 should be removed, and trace.tileops written; got exit ${code}\n${out}\n${err}")
+file(STRINGS ${DIR}/trace.tileops now LIMIT_COUNT 1)
+if(NOT code EQUAL 0 OR NOT now MATCHES "^KPUTILEOPS [0-9]")
+    message(FATAL_ERROR "4: an earlier trace should be replaced by a KPUTILEOPS one; got exit ${code}, '${now}'\n${out}\n${err}")
 endif()
-file(WRITE ${DIR}/trace.l0 "someone's notes\n")
+#    One under KPUL0, the magic before #837, is no longer a trace (v0.12.0): refused like any file that is not, untouched.
+file(WRITE ${DIR}/trace.tileops "KPUL0 1.2.0\nMIN_CONSUMER 1.0.0\nEND\n")
 run_kpu()
-file(READ ${DIR}/trace.l0 kept)
-if(NOT code EQUAL 0 OR NOT kept STREQUAL "someone's notes\n")
-    message(FATAL_ERROR "5: a trace.l0 that is not a trace should be left alone; got exit ${code}\n${out}\n${err}")
+file(READ ${DIR}/trace.tileops kept)
+if(NOT code EQUAL 2 OR NOT kept STREQUAL "KPUL0 1.2.0\nMIN_CONSUMER 1.0.0\nEND\n")
+    message(FATAL_ERROR "4: a KPUL0 trace.tileops should be refused and left alone; got exit ${code}\n${out}\n${err}")
 endif()
+
+# 5. trace.l0, the name before #837, trace or not: no longer a name the run writes or removes, so it is left alone.
+foreach(content "KPUL0 1.2.0\nMIN_CONSUMER 1.0.0\nEND\n" "someone's notes\n")
+    file(REMOVE_RECURSE ${DIR})
+    file(MAKE_DIRECTORY ${DIR})
+    file(WRITE ${DIR}/trace.l0 "${content}")
+    run_kpu()
+    file(READ ${DIR}/trace.l0 kept)
+    if(NOT code EQUAL 0 OR NOT kept STREQUAL "${content}" OR NOT EXISTS ${DIR}/trace.tileops)
+        message(FATAL_ERROR "5: a trace.l0 should be left alone, and trace.tileops written; got exit ${code}\n${out}\n${err}")
+    endif()
+endforeach()

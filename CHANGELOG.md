@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **The `KPUL0` magic and the `--emit-l0*` flags** (#837's compatibility window, which closed in v0.12.0).
+  - **The reader** refuses a trace that opens with `KPUL0` (`NotATileOpsTrace`), and its message names the rename
+    and `kpu-run --emit-tileops`. `LoadInfo::legacy_magic` and `kLegacyMagic` are gone, and with them kpu-run's
+    warning.
+  - **`kpu-run`** refuses `--emit-l0`, `--emit-l0-kernel` and `--emit-l0-result` (exit 2), each naming its
+    `--emit-tileops*` replacement.
+  - **The run directory:** a run no longer removes an earlier run's `trace.l0`. `check_run_dir.py` no longer
+    checks a run directory written before #837 (its `l0` artifact). The debug server no longer serves `.l0` as
+    text.
+  - **The corpus's `legacy_kpul0_kernel.l0`** stays, as the evidence that a pre-rename trace is refused for its
+    magic alone.
+
 ### Changed
 
 - **The L0 trace is the tile-op trace: magic `KPUTILEOPS`, corpus files `.tileops`** (#837, the first of three
