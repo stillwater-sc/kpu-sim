@@ -196,6 +196,48 @@ TEST_CASE("a program that ends with a residency still expecting reads is refused
                       ContainsSubstring("ends with A[0,0] in l3[0]:0 still expecting 1 read(s), so its credit never returns"));
 }
 
+TEST_CASE("a program that ends with a tile in a store buffer that no store took is refused (CodeRabbit, local review of "
+          "#795 PR 1)", "[program][csp][distributed][behavioral]") {
+    const DistributedProgram p = parse_distributed(with(read_file("gemm_one_tile_node1.dcsp"), "    store C[0,0] via st;\n", ""));
+    DistributedBehavioral lb;
+    CHECK_THROWS_WITH(lb.run(p, distributed_inputs(p)),
+                      ContainsSubstring("ends with 1 tile(s) in channel st's store buffer (C[0,0] first), which no store took"));
+}
+
+TEST_CASE("ActionValues keeps nothing of the program it was reset with, and refuses what L-B refuses (CodeRabbit, local "
+          "review of #795 PR 1)", "[program][csp][distributed][behavioral]") {
+    const std::string text = read_file("gemm_one_tile_node1.dcsp");
+    const TileProgram in = distributed_inputs(parse_distributed(text));
+    ActionValues v;
+    v.reset(parse_distributed(text), in);   // a temporary: its channels are copied, not pointed at
+    const DistributedProgram p = parse_distributed(text);
+    const MeshAction* store = nullptr;
+    for (const MeshAction& a : p.actions)
+        if (a.kind == MeshAction::Kind::Store) store = &a;
+    REQUIRE(store);
+    CHECK(v.wait_reason(*store) == "channel st has delivered nothing yet");
+    // A getrf without its pivot result is refused at reset, before any action runs on the state.
+    const std::string lu = R"(csp 2
+program g machine mesh(1x1) {
+  tensor A[4,4] fp32 tile 4x4 in;
+  tensor LU[4,4] fp32 tile 4x4 out;
+  channel ld : dma[0, 0] -> l3[0] slots 0;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel cc : cf[0] -> l2[0] slots 1;
+  channel dc : bm.c[0] -> l3[0] slots 1;
+  channel st : bm.N[0] -> dma[0, 0] credits 1;
+  process dma[0, 0] { load A[0,0] to l3[0]:0 reads 1 via ld; store LU[0,0] via st; }
+  process bm.a[0] { feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa; }
+  process cf[0] { call getrf(l2[0]:0) to LU[0,0] at l2[0]:1 reads 1 via cc; }
+  process bm.c[0] { drain LU[0,0] from l2[0]:1 to l3[0]:1 reads 1 via dc; }
+  process bm.N[0] { push LU[0,0] from l3[0]:1 to dma[0, 0] via st; }
+}
+)";
+    const DistributedProgram g = parse_distributed(lu);
+    ActionValues w;
+    CHECK_THROWS_WITH(w.reset(g, distributed_inputs(g)), ContainsSubstring("getrf writes two results, the factors and the pivot"));
+}
+
 TEST_CASE("L-B refuses what it cannot run: an unknown tile function, an operand without values", "[program][csp][distributed][behavioral]") {
     const DistributedProgram p = parse_distributed(with(read_file("gemm_one_tile_node1.dcsp"), "call gemm(", "call conv("));
     DistributedBehavioral lb;
