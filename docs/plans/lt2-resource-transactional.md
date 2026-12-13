@@ -1,7 +1,7 @@
 # L-T2 on csp 2: the resource-transactional level (#283)
 
 **Date:** 2026-12-13
-**Status:** Design
+**Status:** In Progress (step 1: `csp/distributed_resource.hpp`)
 
 v0.11.0's exit criterion (`roadmap-to-v1.md`): **L-T2 runs every program L-T1 runs, with values bit-equal to
 L-B's, and per-resource read/write/push events in the spatial viewer.** This plan covers the first two parts.
@@ -44,7 +44,7 @@ into the transactions the resources perform, and queues each transaction on its 
                                                 │     every txn: one resource, one verb
                                                 │     from §3.3: read | write | push
                                                 ├─ schedule: one queue per resource    (§3.3)
-                                                │     DRAM channel, DMA engine, L3 bank,
+                                                │     memory, DMA engine, L3 bank,  
                                                 │     L3 port, BlockMover, L2 bank,
                                                 │     Streamer, fabric, NoC link
                                                 ├─ spans(): each action's main leg     (§3.4)
@@ -71,7 +71,7 @@ the program's or the spec's, never the interpreter's).
 
 | Resource | Instance | Verbs | Spec source |
 |---|---|---|---|
-| DRAM channel | per controller × channel | `read`, `write` | `memory.dram` (burst bytes, data rate) |
+| Memory | per controller, one port per channel | `read`, `write` | `memory.dram` (channels, burst bytes, data rate) |
 | DMA engine | per controller × engine | `read`, `write` | `memory.dma.bytes_per_cycle` |
 | L3 bank | per node × bank, `bank = slot mod banks` (as `mesh_slots.hpp`) | `read`, `write` | `l3_tile.banks`, `bank_ports` |
 | BlockMover | per node, each named mover (`bm.a`, `bm.b`, `bm.x`, `bm.c`, `bm.N/E/S/W`) | `read`, `write` | `l3_tile.block_movers.bytes_per_cycle` |
@@ -86,7 +86,7 @@ struct Txn { std::string device; std::string op; };          // "cf", "drain_rea
 
 // CORRECT: the closed vocabulary of ADR 0002 §3.3, by construction.
 enum class Verb : std::uint8_t { Read, Write, Push };
-enum class ResourceKind : std::uint8_t { DramChannel, DmaEngine, L3Bank, BlockMover, NocLink, L2Bank, Streamer, Fabric };
+enum class ResourceKind : std::uint8_t { Memory, DmaEngine, L3Bank, BlockMover, NocLink, L2Bank, Streamer, Fabric };
 constexpr bool allowed(ResourceKind k, Verb v) {
     return k == ResourceKind::Fabric ? v == Verb::Push : v != Verb::Push;
 }
@@ -110,15 +110,25 @@ all of its hops" (ADR 0002 §3.3): every leg keeps every resource on its path.
 
 | L-T1 leg | L-T2 transactions, per block, in order |
 |---|---|
-| Load (DRAM→L3) | DRAM channel `read` → DMA engine `read`, `write` → L3 bank `write` |
-| Feed (L3→L2) | L3 bank `read` → BlockMover `read`, `write` → L2 bank `write` |
-| Stream (L2→L1, a call's operand) | L2 bank `read` → Streamer `read`, `write` → fabric `push` (in) |
+| Load (DRAM→L3) | memory `read` → DMA engine `write` → L3 bank `write` |
+| Feed (L3→L2), Drain (L2→L3), Push (to a slot) | source bank `read` → BlockMover `write` → destination bank `write` |
+| Hop (L3→L3, another node) | L3 bank `read` → BlockMover `write` → NoC link `write` → the neighbour's L3 bank `write` |
+| Push (L3→DMA buffer) | L3 bank `read` → BlockMover `write` → DMA engine `read` (into its store buffer) |
+| Store (buffer→DRAM) | DMA engine `write` → memory `write` |
+| Stream (L2→L1, a call's operand) | L2 bank `read` → Streamer `write` → fabric `push` (in) |
 | Compute | fabric `push`: one transaction per call, timed as L-T1 times the chain |
 | DrainOut (L1→L2, a call's result) | fabric `push` (out) → Streamer `write` → L2 bank `write` |
-| Drain (L2→L3) | L2 bank `read` → BlockMover `read`, `write` → L3 bank `write` |
-| Push (L3→DMA buffer) | L3 bank `read` → BlockMover `read`, `write` (into the engine's store buffer) |
-| Store (buffer→DRAM) | DMA engine `read`, `write` → DRAM channel `write` |
-| Hop (L3→L3) | L3 bank `read` → BlockMover `read` → NoC link `write` → L3 bank `write` (the neighbour's) |
+
+What a verb means (step 1): a memory or bank `read`s a block out and `write`s one in; a mover (BlockMover,
+Streamer, NoC link) `write`s a block on, and `read`s a side operand in; a DMA engine `read`s a block from the mesh
+into its store buffer and `write`s one on. Each resource appears once on a path.
+
+**Side operands** are their own legs, read into the mover that uses them: a drain's or push's epilogue operands
+and a permuted feed's pivot (bank `read` → BlockMover `read`), and a call's operands it does not stream, an
+epilogue's (applied by the Combiner on the result path) and a laswp's pivot (L2 bank `read` → Streamer `read`).
+
+**The DRAM is its controller's channels**, one port each, not its banks and pages. Those, and the periphery ring a
+DMA flow crosses, are L-CA's, which calibrates L-T2 (step 6).
 
 **A `Drain` is observably a push followed by writes** (#283's definition of done): the DrainOut row starts with
 the fabric's `push` out, and no row reads the fabric.
