@@ -21,6 +21,10 @@
       with show/hide and opacity; they default to 45% so they read as context.
     - The die's size and its area breakdown, and the change from a second record (Compare).
     - The selected block's footprint, area, kind, resources and the routers that stand for it.
+    - The process the floorplan was estimated for (provenance.details.process_node, kpu-gen's; #856): vendor,
+      node, metal stack, backside power, the logic libraries' and SRAM families' densities, the I/O pad, the
+      delays per corner, each value with its confidence. A value the record does not give says "not given";
+      a field this page has no row for is listed under "more", so nothing the record carries is hidden.
   It draws what the record holds and nothing else; an estimated floorplan says so.
 
   SPDX-License-Identifier: MIT
@@ -92,6 +96,13 @@ button.on { border-color: var(--accent); color: var(--accent); }
 table.kv { border-collapse: collapse; width: 100%; font-size: 13px; }
 table.kv td { padding: 2px 4px; vertical-align: top; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 table.kv td:first-child { color: var(--ink-2); white-space: nowrap; width: 40%; }
+.conf { font: 11px var(--font-ui); color: var(--ink-3); border: 1px solid var(--line); border-radius: 3px; padding: 0 3px; margin-left: 4px; white-space: nowrap; }
+.missing { color: var(--ink-3); font-style: italic; }
+details.more summary { cursor: pointer; color: var(--ink-2); font-size: 12px; margin-top: 6px; }
+/* The process panel, in the narrow column: each row its label above its value, at the column's width. */
+#proc table.kv tr { display: block; padding: 3px 0; border-bottom: 1px solid var(--line); }
+#proc table.kv td { display: block; width: auto; border: 0; padding: 0 2px; white-space: normal; }
+#proc table.kv td:first-child { font-size: 12px; }
 .num { font-family: var(--font-data); }
 .bar { height: 8px; border-radius: 2px; background: var(--accent); }
 .note { font-size: 12px; color: var(--ink-3); }
@@ -123,6 +134,7 @@ body.over #drop { display: block; }
         </div>
       </section>
       <section class="panel"><h2>Provenance</h2><div id="prov" class="note">No record.</div></section>
+      <section class="panel"><h2>Process</h2><div id="proc" class="note">No record.</div></section>
     </div>
     <div id="stage">
       <div id="empty">No record loaded.</div>
@@ -163,10 +175,11 @@ function load(rec, name) {
   S.rec = rec; S.sel = null;
   ({ W: S.W, H: S.H } = FP.dieSize(rec));
   S.layers = FP.layers(rec);
-  const p = rec.provenance || {};
-  $("what").textContent = (p.configuration || name) + " — " + (p.source === "rtl" ? "the RTL generator's" : "the model's") +
+  const p = rec.provenance || {}, node = nodeName(processNode(rec));
+  $("what").textContent = (p.configuration || name) + (node ? " · " + node : "") + " — " +
+    (p.source === "rtl" ? "the RTL generator's" : "the model's") +
     " floorplan" + (rec.floorplan && rec.floorplan.estimated ? " (estimated)" : "");
-  fit(); renderLayers(); renderProv(); renderSize(); renderInsp(); draw();
+  fit(); renderLayers(); renderProv(); renderProcess(); renderSize(); renderInsp(); draw();
 }
 
 function show(msg) {
@@ -204,6 +217,124 @@ function renderProv() {
   const rows = [["producer", p.producer], ["source", p.source], ["configuration", p.configuration],
     ["digest", p.configuration_digest], ["converted from", p.from]].filter(r => r[1]);
   $("prov").innerHTML = '<table class="kv">' + rows.map(r => "<tr><td>" + esc(r[0]) + '</td><td class="num">' + esc(r[1]) + "</td></tr>").join("") + "</table>";
+}
+
+// ---- the process (#856) ----
+// The process node the record names: kpu-gen writes it in provenance.details.process_node, the catalog's
+// ProcessNodeEntry (branes-ai/embodied-ai-schemas), {id, name} at the least. null when the record names none.
+function processNode(rec) {
+  const d = rec && rec.provenance && rec.provenance.details, pn = d && d.process_node;
+  return pn && typeof pn === "object" && !Array.isArray(pn) ? pn : null;
+}
+const given = v => v !== undefined && v !== null && v !== "";
+// The node as the header shows it: its name, with its feature size when that adds to it ("N7", "Intel 3 (3 nm)").
+function nodeName(pn) {
+  if (!pn) return "";
+  const name = [pn.node_name, pn.name, pn.node, pn.id].find(v => typeof v === "string" && v) || "";
+  const nm = typeof pn.node_nm === "number" ? pn.node_nm + " nm" : "";
+  return name && nm && !name.includes(String(pn.node_nm)) ? name + " (" + nm + ")" : name || nm;
+}
+const META = new Set(["confidence", "source", "notes", "circuit_class"]);
+const UNITS = [[/_um2$/, " µm²"], [/_um$/, " µm"], [/_mm2$/, " mm²"], [/_ps$/, " ps"], [/_v$/, " V"], [/_c$/, " °C"], [/_nm$/, " nm"]];
+// A value as text: a number, a string, a list, or an object's fields (its confidence and source aside), each with
+// its unit from its name's suffix. null for a value not given.
+function valueText(v) {
+  if (!given(v)) return null;
+  if (typeof v === "number") return isFinite(v) ? String(+v.toPrecision(6)) : String(v);
+  if (typeof v === "boolean") return v ? "yes" : "no";
+  if (typeof v === "string") return v;
+  if (Array.isArray(v)) return v.map(x => valueText(x) ?? "not given").join(", ");
+  if (typeof v === "object") {
+    const parts = [];
+    for (const [k, x] of Object.entries(v)) {
+      if (META.has(k)) continue;
+      const t = valueText(x);
+      if (t === null) continue;
+      const u = UNITS.find(([re]) => re.test(k));
+      parts.push(labelOf(k) + " " + t + (u && typeof x === "number" ? u[1] : ""));
+    }
+    return parts.length ? parts.join(" · ") : null;
+  }
+  return String(v);
+}
+// A density entry (the catalog's densities.<class>): its library, track height, transistor and gate densities.
+function densityText(e) {
+  if (!e || typeof e !== "object") return valueText(e);
+  const parts = [];
+  if (given(e.library_name)) parts.push(e.library_name);
+  if (typeof e.track_height === "number") parts.push(e.track_height + " T");
+  if (typeof e.bitcell_um2 === "number") parts.push("bitcell " + e.bitcell_um2 + " µm²");
+  if (typeof e.mtx_per_mm2 === "number") parts.push(e.mtx_per_mm2 + " Mtx/mm²");
+  for (const [k, x] of Object.entries(e))   // gates, NAND2-equivalent, however the schema names them (#142)
+    if (/gate/.test(k) && typeof x === "number") parts.push(x + " " + (/^m/.test(k) ? "MGates" : "gates") + "/mm²");
+  return parts.length ? parts.join(" · ") : valueText(e);
+}
+// A field's name as a label (its unit suffix dropped), and its value with the unit: "fo4_inverter_ps" 9.5 is
+// "fo4 inverter", "9.5 ps".
+const labelOf = k => k.replace(/_(um2|um|mm2|ps|v|c|nm)$/, "").replace(/_/g, " ");
+function fieldText(k, x) {
+  const t = valueText(x), u = UNITS.find(([re]) => re.test(k));
+  return t !== null && u && typeof x === "number" ? t + u[1] : t;
+}
+const LOGIC = [["fast", "hp_logic"], ["nominal", "balanced_logic"], ["low power", "lp_logic"]];
+// The panel's rows: [label, text or null (not given), confidence or null, source or null]. Every row the issue
+// names is there, given or not; then each field of the entry no row read ("more").
+function processRows(pn) {
+  if (!pn) return { rows: [], more: [] };
+  const used = new Set(["id", "name", "node_name", "node_nm", "node", "foundry", "vendor", "confidence", "source"]);
+  const conf = v => (v && typeof v === "object" && given(v.confidence) ? String(v.confidence) : given(pn.confidence) ? String(pn.confidence) : null);
+  const src = v => (v && typeof v === "object" && given(v.source) ? String(v.source) : null);
+  const row = (label, key, v, text) => { if (key) used.add(key); return [label, text === undefined ? valueText(v) : text, given(v) ? conf(v) : null, given(v) ? src(v) : null]; };
+  const pick = keys => { const k = keys.find(k => given(pn[k])); return [k || keys[0], k ? pn[k] : undefined]; };
+  const rows = [];
+  rows.push(row("vendor", null, pn.vendor ?? pn.foundry));
+  rows.push(["node", nodeName(pn) || null, conf(pn), null]);
+  let [k, v] = pick(["metal_layers", "metal_stack"]);
+  let text;
+  if (typeof v === "number") text = v + " layers";
+  else if (v && typeof v === "object" && !Array.isArray(v)) {
+    const stack = Array.isArray(v.stack) ? v.stack.join("/") : v.stack;
+    text = [typeof v.count === "number" ? v.count + " layers" : null, given(stack) ? stack : null].filter(Boolean).join(": ") || valueText(v);
+  }
+  rows.push(row("metal stack", k, v, text));
+  [k, v] = pick(["backside_power"]);
+  rows.push(row("backside power", k, v));
+  const dens = pn.densities && typeof pn.densities === "object" ? pn.densities : {};
+  const libs = pn.libraries && typeof pn.libraries === "object" ? pn.libraries : {};
+  if (given(pn.densities)) used.add("densities");
+  if (given(pn.libraries)) used.add("libraries");
+  for (const [label, cls] of LOGIC) {
+    const e = libs[cls] ?? dens[cls];
+    rows.push(row(label + " logic (" + cls + ")", null, e, given(e) ? densityText(e) : undefined));
+  }
+  const srams = [...new Set([...Object.keys(dens), ...Object.keys(libs)])].filter(c => /^(sram|rf|register)/.test(c)).sort();
+  if (!srams.length) rows.push(["SRAM", null, null, null]);
+  for (const c of srams) { const e = libs[c] ?? dens[c]; rows.push(row(c.replace(/_/g, " "), null, e, densityText(e))); }
+  [k, v] = pick(["pad", "io_pad"]);
+  rows.push(row("I/O pad", k, v));
+  [k, v] = pick(["delays", "delay"]);
+  if (v && typeof v === "object" && !Array.isArray(v)) {   // one row per corner, and the FO4 inverter's
+    used.add(k);
+    const entries = Object.entries(v).filter(([n]) => !META.has(n));
+    if (!entries.length) rows.push(row("delay", null, undefined));
+    for (const [n, x] of entries) rows.push(row("delay " + labelOf(n), null, x, fieldText(n, x)));
+  } else {
+    rows.push(row("delay", k, v));
+  }
+  const more = Object.keys(pn).filter(x => !used.has(x)).sort().map(x => row(labelOf(x), null, pn[x], fieldText(x, pn[x])));
+  return { rows, more };
+}
+
+function renderProcess() {
+  const pn = processNode(S.rec);
+  if (!pn) { $("proc").innerHTML = '<span class="note">This record names no process node.</span>'; return; }
+  const { rows, more } = processRows(pn);
+  const tr = ([label, text, conf, src]) => "<tr><td>" + esc(label) + "</td><td" + (src ? ' title="' + esc(src) + '"' : "") + ">" +
+    (text === null ? '<span class="missing">not given</span>' : '<span class="num">' + esc(text) + "</span>") +
+    (conf ? '<span class="conf">' + esc(conf) + "</span>" : "") + "</td></tr>";
+  let h = '<table class="kv">' + rows.map(tr).join("") + "</table>";
+  if (more.length) h += '<details class="more"><summary>more (' + more.length + ')</summary><table class="kv">' + more.map(tr).join("") + "</table></details>";
+  $("proc").innerHTML = h;
 }
 
 function breakdown(rec) {
