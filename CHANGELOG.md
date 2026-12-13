@@ -107,6 +107,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`aflow_check.py`'s A10 rejects a C-in that came from nowhere** (#857, from CodeRabbit on #855). A C-in
+  whose PE held neither a pending C-in of its command nor this row's init in the complete clock before was skipped,
+  so A12 took its value as the reduction's start: a record that dropped a C-in and changed it passed. Two self-tests
+  break a clean record this way; both fail without the fix. The window's first clock, with no complete clock before it, is still skipped.
+
 - **`aflow_check.py`'s A6 rejects a seamless write that streams no element when the old row was written before the
   recording's window** (#844). It checked the element only when it knew the old row's length.
 - **The PE-array view's loose ends** (#846, from #845's review):

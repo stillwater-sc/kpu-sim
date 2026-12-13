@@ -337,7 +337,7 @@ class AflowCheckSelfTest(unittest.TestCase):
         for t in self.b.pes:
             self.b.pes[t] = [x for x in self.b.pes[t] if not (x["loc"] == ac.LOC_INIT and x["col"] == e["index"]
                                                             and (x["command"], x["origin"]) == (e["command"], e["k_or_row"]))]
-        self.fails("A3")
+        self.fails("A3", also=("A10",))   # the C-in it would have latched comes from nowhere (#857)
 
     def test_a_result_that_never_left_fails_A3(self):
         e = next(e for e in self.b.edges if e["edge"] == ac.NORTH_OUT)
@@ -597,6 +597,31 @@ class AflowCheckSelfTest(unittest.TestCase):
     def test_an_init_latched_with_another_value_fails_A10(self):
         t, e = self.b.entries(ac.LOC_CIN)[0]
         e["value"] ^= 0x100
+        self.fails("A10", also=("A12",))
+
+    def _pending_cin(self):
+        """A C-in held pending at clock t and at t - 1: (t, the entry at t, the frame at t - 1's)."""
+        key = lambda x: (x["row"], x["col"], x["loc"], x["command"])
+        for t, e in self.b.entries(ac.LOC_CIN):
+            before = next((x for x in self.b.pes.get(t - 1, []) if key(x) == key(e)), None)
+            if before is not None:
+                return t, e, before
+        self.skipTest("the fixture holds no C-in pending for two clocks")
+
+    def test_a_C_in_with_no_predecessor_fails_A10(self):   # #857: its value came from nowhere
+        t, e, before = self._pending_cin()
+        self.b.pes[t - 1].remove(before)
+        self.fails("A10")
+
+    def test_a_C_in_from_nowhere_with_another_start_fails_A10(self):   # #857, the issue's case: a changed start
+        t, e, before = self._pending_cin()
+        self.b.pes[t - 1].remove(before)
+        key = (e["row"], e["col"], ac.LOC_CIN, e["command"])
+        for c in sorted(self.b.pes):   # the C-in from t on holds another word, consistently: only its source is wrong
+            if c >= t:
+                for x in self.b.pes[c]:
+                    if (x["row"], x["col"], x["loc"], x["command"]) == key:
+                        x["value"] ^= 0x40
         self.fails("A10", also=("A12",))
 
     def test_a_result_that_leaves_with_another_value_fails_A10(self):
