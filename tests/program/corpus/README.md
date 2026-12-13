@@ -43,7 +43,7 @@ must reproduce L-B before it is written).
 | `matmul_32x32x32_t16_kernel.tileops` | a **kernel**: structure only, `VALUES none`, `MIN_CONSUMER 1.0.0` |
 | `needs_a_newer_reader.tileops` | **hand-written**: a supported container version with `MIN_CONSUMER 9.0.0`, so only the min_consumer gate can refuse it |
 | `needs_a_newer_container.tileops` | **hand-written**: `KPUTILEOPS 9.0.0`, so only the container-major check can refuse it |
-| `legacy_kpul0_kernel.l0` | the kernel's bytes **before #835 and #837**: magic `KPUL0`, drain port `South`. Never regenerated: the evidence that a trace written before the rename still reads, until v0.12.0 drops `KPUL0` |
+| `legacy_kpul0_kernel.l0` | the kernel's bytes **before #835 and #837**: magic `KPUL0`, drain port `South`. Never regenerated. It read during #837's compatibility window; now it is the evidence that a trace from before the rename is refused by its magic alone, with a message naming the rename |
 
 Two refusal fixtures rather than one, because a single file cannot test both gates. An
 earlier draft declared `KPUL0 9.0.0` (the magic before #837) *and* `MIN_CONSUMER 9.0.0` — and the reader rejects the

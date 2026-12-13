@@ -367,25 +367,24 @@ TEST_CASE("a recorded input shaped unlike the program's operand is refused, nami
     CHECK(in.operand("A").values[5] == 3.0f);
 }
 
-TEST_CASE("the corpus's pre-#837 kernel, as it was checked in, still reads: the KPUL0 compatibility window",
+TEST_CASE("the corpus's pre-#837 kernel, as it was checked in, is refused: the KPUL0 window has closed",
           "[program][serialize][corpus]") {
     // legacy_kpul0_kernel.l0 is matmul_32x32x32_t16_kernel's bytes before #835 and #837: the magic KPUL0 and the drain
-    // port South. Never regenerated: it is the evidence that a trace written before the rename still loads, until
-    // v0.12.0 drops KPUL0. Its ops are today's kernel's but for the drain's port name, which changes no value.
+    // port South. Never regenerated. It read during the window; now it is refused by its magic, and the message says how to
+    // get today's trace.
     const std::string old_text = read_file(std::string(kCorpus) + "legacy_kpul0_kernel.l0");
-    LoadInfo info;
-    const TileProgram old = from_string(old_text, &info);
-    CHECK(info.legacy_magic);
-    CHECK_FALSE(info.has_values);
-    std::size_t drains = 0;
-    for (const TileOp& o : old.ops())
-        if (o.kind == TileOpKind::Drain) {
-            CHECK(o.port == "South");
-            ++drains;
-        }
-    CHECK(drains == 4);
+    try {
+        from_string(old_text);
+        FAIL("a KPUL0 trace was read");
+    } catch (const FormatError& e) {
+        CHECK(e.cause() == FormatError::Cause::NotATileOpsTrace);
+        const std::string why = e.what();
+        CHECK(why.find("before #837") != std::string::npos);
+        CHECK(why.find("--emit-tileops") != std::string::npos);
+    }
 
-    // Renamed by hand, it is today's kernel byte for byte (but its producer): nothing else moved.
+    // It is refused for its magic alone: renamed by hand, it is today's kernel byte for byte (but its producer and the
+    // drain's port name, which changes no value).
     REQUIRE(old_text.rfind("KPUL0 ", 0) == 0);
     std::string renamed = "KPUTILEOPS " + old_text.substr(std::strlen("KPUL0 "));
     const std::string from = "port_kind=output port=\"South\"", to = "port_kind=output port=\"North\"";

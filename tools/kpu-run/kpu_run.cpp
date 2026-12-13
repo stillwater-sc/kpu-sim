@@ -88,8 +88,6 @@ kpu-run runs a program; it does not write one. kpu-csp-gen writes CSP programs.
                             the trace, structure only (VALUES none)
   --emit-tileops-result <file.tileops>
                             the agreed values: the corpus's expected-output half
-                            (--emit-l0, --emit-l0-kernel and --emit-l0-result, their names before
-                            #837, are read as these until v0.12.0, with a warning)
   --run-dir <dir>           write the run's records into one directory, under fixed names (below)
   --aflow <spec>            with --run-dir, record the PE-array dataflow (#836) into aflow/: each
                             L2 row's read, return, parallel write into its L1 stream buffer and its
@@ -285,7 +283,7 @@ bool distinct_artifacts(std::vector<std::pair<std::string, std::string>> outs, c
 }
 
 // Is this a tile-op trace: a regular file (never a link, a FIFO or a device, which an open could follow or block on)
-// whose first word is the magic, KPUTILEOPS or the deprecated KPUL0 (#837)?
+// whose first word is the magic, KPUTILEOPS?
 bool is_trace_file(const std::filesystem::path& path) {
     std::error_code ec;
     if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path, ec))) return false;
@@ -294,7 +292,7 @@ bool is_trace_file(const std::filesystem::path& path) {
     in.read(head.data(), static_cast<std::streamsize>(head.size()));
     head.resize(static_cast<std::size_t>(in.gcount()));
     const auto opens_with = [&](const char* m) { return head.rfind(std::string(m) + " ", 0) == 0; };
-    return opens_with(serialize::kMagic) || opens_with(serialize::kLegacyMagic);
+    return opens_with(serialize::kMagic);
 }
 
 // ---- a tile-op trace, run at L-B as the oracle ---------------------------------------------------
@@ -342,10 +340,6 @@ int run_tileops_program(const std::vector<std::string>& a, const std::string& pr
             return 2;
         }
     }
-    if (info.legacy_magic)
-        std::cerr << "kpu-run: warning: " << program_path << " opens with the deprecated magic "
-                  << serialize::kLegacyMagic << "; it reads until v0.12.0. Rewrite it with --emit-tileops for "
-                  << serialize::kMagic << " (#837)\n";
 
     // Inputs. A program that carries no values would execute on zeros and report success,
     // which is the one outcome worse than refusing.
@@ -704,9 +698,6 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
             }
             serialize::LoadInfo vinfo;
             const TileProgram values = serialize::read_tileops(vin, &vinfo);
-            if (vinfo.legacy_magic)
-                std::cerr << "kpu-run: warning: " << inputs_path << " opens with the deprecated magic "
-                          << serialize::kLegacyMagic << "; it reads until v0.12.0 (#837)\n";
             if (!vinfo.has_values) {
                 std::cerr << "kpu-run: " << inputs_path << " carries no values (VALUES none)\n";
                 return 2;
@@ -944,13 +935,6 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
             std::filesystem::remove(tileops_file, ec);
             if (ec) return fail("cannot remove the earlier run's " + tileops_file + ": " + ec.message(), 2);
         }
-        // A run before #837 wrote its trace as trace.l0. One that is a trace is that run's, so it goes as the run's
-        // own would; anything else under that name is no longer a name the run writes, and is left alone.
-        const std::string old_trace = run_dir + "/trace.l0";
-        if (is_trace_file(old_trace)) {
-            std::filesystem::remove(old_trace, ec);
-            if (ec) return fail("cannot remove the earlier run's " + old_trace + ": " + ec.message(), 2);
-        }
     }
     // L-CA, the mesh machine. A program it does not model yet is not run, and says why (decided 2026-12-05); any
     // other failure is the run's.
@@ -1102,24 +1086,26 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
 
 } // namespace
 
-// The flags that wrote an L0 trace, before it was the tile-op trace (#837): read as their new names until v0.12.0,
-// with a warning. A value never starts with '-' (arg_required), so a token here is always a flag.
-std::vector<std::string> renamed_flags(std::vector<std::string> a) {
+// The flags that wrote an L0 trace, before it was the tile-op trace (#837). They were read as their new names for a
+// compatibility window; now they are refused, by name, with the name to use. A value never starts with '-'
+// (arg_required), so a token here is always a flag. True when one was given.
+bool removed_flag(const std::vector<std::string>& a) {
     static const std::map<std::string, std::string> kRenamed = {{"--emit-l0", "--emit-tileops"},
                                                                 {"--emit-l0-kernel", "--emit-tileops-kernel"},
                                                                 {"--emit-l0-result", "--emit-tileops-result"}};
-    for (std::string& s : a) {
+    for (const std::string& s : a) {
         const auto it = kRenamed.find(s);
         if (it == kRenamed.end()) continue;
-        std::cerr << "kpu-run: warning: " << it->first << " is deprecated, and goes in v0.12.0: use " << it->second
-                  << " (#837)\n";
-        s = it->second;
+        std::cerr << "kpu-run: " << it->first << " is gone (renamed in #837): use " << it->second
+                  << "\n";
+        return true;
     }
-    return a;
+    return false;
 }
 
 int main(int argc, char** argv) {
-    const std::vector<std::string> a = renamed_flags(std::vector<std::string>(argv + 1, argv + argc));
+    const std::vector<std::string> a(argv + 1, argv + argc);
+    if (removed_flag(a)) return 2;
     if (has_flag(a, "--help") || has_flag(a, "-h")) { usage(); return 0; }
 
     // kpu-run is the simulator: it runs a program, and does not write one

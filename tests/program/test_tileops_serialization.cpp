@@ -919,20 +919,22 @@ TEST_CASE("an epilogue's ops name the line that declared them, not the call that
     CHECK(last == 1);
 }
 
-TEST_CASE("a tile-op trace opens with KPUTILEOPS, and a pre-#837 KPUL0 file still reads and says so",
+TEST_CASE("a tile-op trace opens with KPUTILEOPS, and a pre-#837 KPUL0 file is refused, naming the rename",
           "[program][serialize]") {
     const std::string text = to_string(trace_fixtures::trace_of_file("tests/program/csp2/matmul_32x32x32_t16.csp"));
     REQUIRE(text.rfind("KPUTILEOPS ", 0) == 0);   // spelled out: never KPUTOPS, which reads as TOPS
-    LoadInfo now;
-    const TileProgram a = from_string(text, &now);
-    CHECK_FALSE(now.legacy_magic);
+    const TileProgram a = from_string(text);
+    CHECK(to_string(a) == text);
 
-    // The same file under the magic it had before the rename: read the same, and flagged, so kpu-run can warn.
+    // The same file under the magic it had before the rename: refused now that #837's window has closed, and the message says why.
     const std::string old = "KPUL0" + text.substr(std::strlen("KPUTILEOPS"));
-    LoadInfo was;
-    const TileProgram b = from_string(old, &was);
-    CHECK(was.legacy_magic);
-    CHECK(to_string(b) == to_string(a));
+    try {
+        from_string(old);
+        FAIL("a KPUL0 trace was read");
+    } catch (const FormatError& e) {
+        CHECK(e.cause() == FormatError::Cause::NotATileOpsTrace);
+        CHECK(std::string(e.what()).find("before #837") != std::string::npos);
+    }
 
     // Nothing else is a trace: a near miss is refused by its magic, as any wrong magic is.
     const auto cause_of = [](const std::string& t) {

@@ -34,11 +34,10 @@ ARTIFACTS = {
 # And each DMA engine's memory-flow record (M3c): engine 0's mem.mflow, engine e's mem.dma<e>.mflow (key mflow_dma<e>),
 # written when the recorder can record the engine's actions, not a gather's or scatter's rows.
 # And L-B's tile-op trace (trace.tileops), written when L-B made one and its replay reproduced L-B: a gather's rows have
-# no trace. A run before #837 named it l0, trace.l0: a run directory written then still checks.
+# no trace. (A run before #837 named it l0, trace.l0; such a run directory no longer checks.)
 # And the PE-array dataflow record (aflow/, #836), written when the run asked for it (kpu-run --aflow).
-OPTIONAL = {"dmm": {"tflow": "tflow", "mflow": "mem.mflow", "tileops": "trace.tileops", "l0": "trace.l0",
-                    "aflow": "aflow"}}
-TRACES = (("tileops", "trace.tileops"), ("l0", "trace.l0"))   # the trace's artifact key and file, today's first
+OPTIONAL = {"dmm": {"tflow": "tflow", "mflow": "mem.mflow", "tileops": "trace.tileops", "aflow": "aflow"}}
+TRACES = (("tileops", "trace.tileops"),)   # the trace's artifact key and file
 OPTIONAL_PATTERNS = {"dmm": [(re.compile(r"mflow_dma([1-9][0-9]*)"), "mem.dma{}.mflow")]}
 STATUSES = ("running", "ok", "failed", "error")
 DIRECTORIES = {"mflow", "xue", "dflow", "lb_dflow", "tflow", "aflow"}
@@ -190,6 +189,8 @@ def check(d, want_status):
             bad.append(f"status ok, but the result says {res}")
     # L-B's tile-op trace, whatever the status: a run that fails after writing it keeps it and names it (CodeRabbit on #833).
     arts_any = m.get("artifacts") if isinstance(m.get("artifacts"), dict) else {}
+    if "l0" in arts_any:   # the trace's name before #837, at any status: no run writes it now
+        bad.append(f"artifact l0 ({arts_any['l0']!r}) is the tile-op trace's name before #837, retired")
     for key, name in TRACES:
         if arts_any.get(key) == name:
             t = d / name
@@ -202,8 +203,8 @@ def check(d, want_status):
             except OSError as e:   # unreadable: the record cannot be read, which is exit 2, not a violation
                 print(f"check_run_dir: cannot read {t}: {e}")
                 return 2
-            # Its magic is KPUTILEOPS, or KPUL0 from a run before the rename (#837).
-            if not text.startswith((b"KPUTILEOPS ", b"KPUL0 ")) or not text.rstrip().endswith(b"\nEND"):
+            # Its magic is KPUTILEOPS (#837; KPUL0, the magic before it, is refused).
+            if not text.startswith(b"KPUTILEOPS ") or not text.rstrip().endswith(b"\nEND"):
                 bad.append(f"{name} is not a whole tile-op trace (it starts with KPUTILEOPS and ends with END)")
         elif m.get("status") not in ("ok", "failed") and key in arts_any:
             bad.append(f"artifact {key} is {arts_any[key]!r}, not {name}")
