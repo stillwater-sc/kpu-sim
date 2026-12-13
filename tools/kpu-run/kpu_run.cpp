@@ -847,8 +847,10 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
     // order L-B runs the program; its record (tflow/) is the tile-flow view's. It runs before L-CA, so a program L-CA
     // refuses (the bound LU's trsm, until LU's steps 6-7) still has its tile view. A program with calls L-T1 has no
     // cost for yet (a reduction, a box filter) says so, and the run goes on.
+    // Its values (#795), applied in its own timed order, are checked against L-B's, every slot and DRAM bit for bit,
+    // as L-CA's are: a difference, or a schedule its values cannot run in, fails the run (exit 1).
     std::optional<record::TileFlowRecord> tflow;
-    std::string lt1_line;
+    std::string lt1_line, lt1_bad;
     try {
         const TileProgram& in = inputs;
         csp::DistributedBehavioral lb;
@@ -858,6 +860,16 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         std::ostringstream o;
         o << "  L-T1  makespan " << lt1.makespan << " cycles, " << lt1.legs << " tile moves and computes, " << lt1.chains
           << " chains (uncalibrated)\n";
+        std::vector<std::string> diffs;
+        if (lt.value_failure().empty()) diffs = csp::value_differences(lt.values(), lb.values());
+        if (!lt.value_failure().empty()) lt1_bad = lt.value_failure();
+        else if (!diffs.empty()) lt1_bad = "L-T1's values: " + diffs.front();
+        if (lt1_bad.empty()) {
+            o << "  L-T1's values, applied in its timed order, match L-B's in every slot and in DRAM\n";
+        } else {
+            o << "  FAILED: " << lt1_bad << "\n";
+            for (std::size_t i = 1; i < diffs.size() && i < 20; ++i) o << "          " << diffs[i] << "\n";
+        }
         lt1_line = o.str();
         if (manifest) tflow = record::build_csp2_record(p, lt, in, *spec, 0);
     } catch (const std::exception& e) {
@@ -893,8 +905,8 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         }
         return code;
     };
-    // L-B's tile-op trace and its replay (distributed_tileops.hpp, M3a): a value check beside L-CA's on every run, and the only
-    // one beside L-B when L-CA does not run (fp32 gemm, #794; L-T1 computes no values yet, #795). A program with no
+    // L-B's tile-op trace and its replay (distributed_tileops.hpp, M3a): a value check beside L-CA's and L-T1's on every
+    // run, and beside L-T1's the only one when L-CA does not run (fp32 gemm, #794). A program with no
     // tile-op form (a gather's rows) has none, and says so.
     const csp::TileOpsCheck tc = csp::check_tileops(p, inputs);
     const std::optional<TileProgram>& trace = tc.trace;
@@ -1013,7 +1025,7 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
     summary << lt1_line;
     std::cout << summary.str();
     const bool lca_good = !lca_not_run.empty() || (r.ok && laws.empty());
-    const bool good = lca_good && replay_bad.empty();
+    const bool good = lca_good && replay_bad.empty() && lt1_bad.empty();
     const int code = good ? 0 : 1;
     // The trace outputs (--emit-tileops, --emit-tileops-kernel, --emit-tileops-result), written only after every level
     // that ran agreed: L-B's trace, once its replay reproduced L-B, and L-B's values.

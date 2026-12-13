@@ -996,3 +996,136 @@ TEST_CASE("M3b: a call's unnamed operands are the tiles its slots hold when it c
     CHECK(op_names(rec, second, TileCoord{"b", 1, 0}).has_value());
     CHECK_FALSE(op_names(rec, second, TileCoord{"b", 0, 0}).has_value());
 }
+
+// ---- #795: L-T1 computes values, in its own timed order ----
+
+namespace {
+
+struct Lt1Values {
+    std::string failure;
+    std::vector<std::string> diffs;
+};
+
+// L-B, then L-T1 on its order: L-T1's values, applied in its timed order, against L-B's.
+Lt1Values lt1_values(const csp::DistributedProgram& p, const TileProgram& in, const characterize::DeviceDescriptor& dev) {
+    csp::DistributedBehavioral lb;
+    lb.run(p, in);
+    csp::DistributedTransactional lt(dev);
+    lt.run(p, in, lb.executed());
+    Lt1Values out;
+    out.failure = lt.value_failure();
+    if (out.failure.empty()) out.diffs = csp::value_differences(lt.values(), lb.values());
+    return out;
+}
+
+csp::DistributedProgram gemm_on(const platform::DeviceSpecification& d, Dim n, Dim k) {
+    csp::gen::DistributedGemm g;
+    g.m = g.n = n;
+    g.k = k;
+    g.tile = 16;
+    g.ab_type = "int8";
+    g.c_type = "int32";
+    return csp::gen::generate_distributed_gemm(g, d);
+}
+
+}  // namespace
+
+TEST_CASE("#795: L-T1's values, applied in its timed order, are L-B's in every slot and in DRAM", "[program][csp][lt1]") {
+    SECTION("gemm on 1x1, 2x2 and 4x4 meshes, K split") {
+        for (const char* mesh : {"1x1", "2x2", "4x4"}) {
+            CAPTURE(mesh);
+            const platform::DeviceSpecification d = deck(std::string("kpu_dmm_") + mesh + ".json");
+            const csp::DistributedProgram p = gemm_on(d, std::string(mesh) == "4x4" ? 64 : 32, 64);
+            const Lt1Values v = lt1_values(p, csp::distributed_inputs(p, 3), descriptor(d));
+            INFO(v.failure);
+            CHECK(v.failure.empty());
+            CHECK(v.diffs.empty());
+        }
+    }
+    SECTION("the checked-in csp 2 programs L-T1 times: LU, fp32 matmul, an epilogue, int8 with a bias row") {
+        for (const char* f : {"lu_32_t16.csp", "lu_64_t16.csp", "matmul_48x48x48_t16.csp", "matmul_7x5x6_t3x2x4.csp",
+                              "linear_64_t16_relu.csp", "matmul_int8_16_t4_bias_row.csp", "matmul_int8_nested_acc.csp",
+                              "matmul_48_stage_a.csp"}) {
+            CAPTURE(f);
+            const csp::DistributedProgram p = csp2_file(f);
+            const Lt1Values v = lt1_values(p, csp::distributed_inputs(p, 3), descriptor(deck("kpu_dmm_1x1.json")));
+            INFO(v.failure);
+            CHECK(v.failure.empty());
+            CAPTURE(v.diffs);
+            CHECK(v.diffs.empty());
+        }
+    }
+}
+
+TEST_CASE("#795: a schedule that reads a slot before its fill has run fails, naming the action and the cycle",
+          "[program][csp][lt1]") {
+    const platform::DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const csp::DistributedProgram p = gemm_on(d, 32, 32);
+    const TileProgram in = csp::distributed_inputs(p, 3);
+    csp::DistributedBehavioral lb;
+    lb.run(p, in);
+    csp::DistributedTransactional lt(descriptor(d));
+    lt.run(p, in, lb.executed());
+    REQUIRE(lt.value_failure().empty());
+    std::vector<csp::DistributedTransactional::Span> s = lt.spans(lb.executed());
+    // The first feed, started and finished before the load that fills its source.
+    std::size_t feed = s.size();
+    for (std::size_t k = 0; k < s.size() && feed == s.size(); ++k)
+        if (p.actions[s[k].action].kind == csp::MeshAction::Kind::Feed) feed = k;
+    REQUIRE(feed < s.size());
+    s[feed].start = 0;
+    s[feed].finish = 1;
+    csp::ActionValues v;
+    const std::string why = csp::DistributedTransactional::apply_timed(v, p, in, s);
+    CHECK(why.find("L-T1's schedule starts bm.") == 0);
+    CHECK(why.find(" at cycle 0, where its values cannot run yet: its source l3[0]:") != std::string::npos);
+    CHECK(why.find("holds nothing yet") != std::string::npos);
+}
+
+TEST_CASE("#795: a schedule that fills a slot before its last read has run fails", "[program][csp][lt1]") {
+    // K split over a 1x1 mesh: the loads of later k reuse the L3 slots, each after the feed that read the slot last.
+    const platform::DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const csp::DistributedProgram p = gemm_on(d, 16, 64);
+    const TileProgram in = csp::distributed_inputs(p, 3);
+    csp::DistributedBehavioral lb;
+    lb.run(p, in);
+    csp::DistributedTransactional lt(descriptor(d));
+    lt.run(p, in, lb.executed());
+    REQUIRE(lt.value_failure().empty());
+    std::vector<csp::DistributedTransactional::Span> s = lt.spans(lb.executed());
+    // A load into a slot an earlier load filled: moved to start and finish just before that slot's last reader
+    // finishes, so it fills the slot while the earlier tile still has a read left.
+    std::map<csp::SlotRef, std::size_t> last_reader;   // the slot -> its latest reader's span so far
+    std::size_t refill = s.size(), reader = s.size();
+    for (std::size_t k = 0; k < s.size() && refill == s.size(); ++k) {
+        const csp::MeshAction& a = p.actions[s[k].action];
+        if (a.kind == csp::MeshAction::Kind::Load && a.to && last_reader.count(*a.to)) {
+            refill = k;
+            reader = last_reader[*a.to];
+        }
+        if (a.from) last_reader[*a.from] = k;
+    }
+    REQUIRE(refill < s.size());
+    REQUIRE(s[reader].finish > 1);
+    s[refill].start = s[reader].finish - 2;
+    s[refill].finish = s[reader].finish - 1;
+    csp::ActionValues v;
+    const std::string why = csp::DistributedTransactional::apply_timed(v, p, in, s);
+    INFO(why);
+    CHECK(why.find("L-T1's schedule ") == 0);
+    CHECK(why.find("where its values cannot run yet: its destination l3[0]:") != std::string::npos);
+    CHECK(why.find("read(s) left") != std::string::npos);
+}
+
+TEST_CASE("#795: value_differences names each slot and DRAM unlike L-B's, and nothing when they agree",
+          "[program][csp][lt1]") {
+    const platform::DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const csp::DistributedProgram p = gemm_on(d, 16, 16);
+    csp::DistributedBehavioral a, b;
+    a.run(p, csp::distributed_inputs(p, 3));
+    b.run(p, csp::distributed_inputs(p, 4));   // other inputs: other words in every slot left, and in DRAM
+    CHECK(csp::value_differences(a.values(), a.values()).empty());
+    const std::vector<std::string> diffs = csp::value_differences(a.values(), b.values());
+    REQUIRE_FALSE(diffs.empty());
+    CHECK(diffs.back().find("DRAM: ") == 0);
+}

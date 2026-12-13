@@ -109,7 +109,13 @@ TEST_CASE("CSP corpus: every program runs at every level it can, and computes it
             REQUIRE(x.size() == y.size());
             CHECK(std::memcmp(x.data(), y.data(), x.size() * sizeof(x[0])) == 0);
         }
-        CHECK(vp.run_mesh(h, ExecutionLevel::BlockSequential).makespan > 0);
+        // L-T1 computes values (#795): in its timed order, they are L-B's.
+        const auto lt1 = vp.run_mesh(h, ExecutionLevel::BlockSequential);
+        CHECK(lt1.makespan > 0);
+        INFO(lt1.failure);
+        CHECK(lt1.ok());
+        REQUIRE(lt1.values.has_value());
+        CHECK(sw::kpu::program::csp::compare_values(*lt1.values, *lb.values).empty());
         const auto lca = vp.run_mesh(h, ExecutionLevel::CycleAccurate);
         if (c.lca_not_run) {
             REQUIRE(lca.not_run);

@@ -248,6 +248,8 @@ public:
     }
 
     const TileProgram& result() const { return v_.dram(); }
+    // The values at the end: DRAM, and every slot's residency (L-T1's values are checked against these, #795).
+    const ActionValues& values() const { return v_; }
 
     // The actions in the order this run executed them: one valid interleaving of the processes, which
     // a level that needs a single order where the program has none (a node's L2 program at L-CA, whose

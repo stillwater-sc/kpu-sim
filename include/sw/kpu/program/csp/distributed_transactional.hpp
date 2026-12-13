@@ -37,18 +37,30 @@
 //
 // UNCALIBRATED, as L-T1 always says.
 //
+// THE VALUES (#795): every level computes values. L-T1 applies each action's values (ActionValues, the same code L-B
+// runs) in ITS OWN TIMED ORDER, not in L-B's: each action at its main leg (the load, feed, drain, push, hop or store
+// leg, or a call's compute leg; never a stream or a drain-out). At the leg's start, the action must be able to run
+// on the values then (its sources hold their tiles, its destination is free, a store's packet is at the front of
+// its buffer); at the leg's finish it runs. At one cycle, the actions that finish run before those that start, so a
+// slot filled at t can be read from t, as the schedule allows. A schedule that reads a slot before its fill has run,
+// or fills a slot before its last read has, therefore fails here, naming the action and the cycle; one that is right
+// leaves every slot and DRAM as L-B does, bit for bit (the same computation repeated: CLAUDE.md), which
+// value_differences() checks.
+//
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 // ============================================================================
 
 #include <sw/kpu/program/characterize/device_model.hpp>
 #include <sw/kpu/program/csp/distributed.hpp>
+#include <sw/kpu/program/csp/distributed_behavioral.hpp>
 #include <sw/kpu/program/tile_program.hpp>
 #include <sw/kpu/program/tile_work.hpp>
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <deque>
 #include <limits>
 #include <map>
@@ -115,19 +127,96 @@ public:
         std::map<std::string, Cycle> busy;   // by process kind: dma, bm, str, cf
     };
 
+    // One action's main leg in the schedule: when the action takes effect (THE VALUES, above).
+    struct Span {
+        std::size_t action = 0;
+        Cycle start = 0, finish = 0;
+    };
+
     explicit DistributedTransactional(const characterize::DeviceDescriptor& dev) : dev_(dev) {}
 
-    // Time `p`, whose operands' shapes `shapes` holds, in the order `executed` (L-B's run of it).
-    Summary run(const DistributedProgram& p, const TileProgram& shapes, const std::vector<std::size_t>& executed) {
+    // Time `p`, whose operands' shapes and values `inputs` holds, in the order `executed` (L-B's run of it), then
+    // apply its values in the timed order: value_failure() says why they could not be, and values() holds them.
+    Summary run(const DistributedProgram& p, const TileProgram& inputs, const std::vector<std::size_t>& executed) {
         p_ = &p;
-        shapes_ = &shapes;
+        shapes_ = &inputs;
         reset();
         for (const std::size_t i : executed) step(i);
         for (Chain& c : chains_)
             if (!c.closed) close_chain(c);
         for (const auto& [s, l] : live_) close_hold(s, l, true);   // held to the end (`reads 0`)
         sum_.chains = chains_.size();
+        value_failure_ = apply_timed(values_, p, inputs, spans(executed));
         return sum_;
+    }
+
+    // The values the timed order left (DRAM and every slot), and why it could not run them (empty: it did).
+    const ActionValues& values() const { return values_; }
+    const std::string& value_failure() const { return value_failure_; }
+
+    // Each action's main leg, in the order `executed`: a call's compute leg, any other action's only leg.
+    std::vector<Span> spans(const std::vector<std::size_t>& executed) const {
+        std::map<std::size_t, Span> main;
+        for (const Record& r : records_)
+            if (r.leg != Leg::Stream && r.leg != Leg::DrainOut) main[r.action] = Span{r.action, r.start, r.finish};
+        std::vector<Span> out;
+        for (const std::size_t i : executed) {
+            const auto it = main.find(i);
+            if (it == main.end()) throw std::logic_error("L-T1: action " + std::to_string(i) + " has no leg of its own");
+            out.push_back(it->second);
+        }
+        return out;
+    }
+
+    // Apply `p`'s actions to `v`, from `inputs`, in the order the spans' cycles give (THE VALUES, above); ties at one
+    // cycle in the spans' order. Empty when every action could run when the schedule says; otherwise the first that
+    // could not, with its cycle and the reason.
+    static std::string apply_timed(ActionValues& v, const DistributedProgram& p, const TileProgram& inputs,
+                                   const std::vector<Span>& spans) {
+        try {
+            v.reset(p, inputs);
+        } catch (const std::exception& e) {
+            return std::string("L-T1's values: ") + e.what();
+        }
+        std::map<std::size_t, const MeshProcess*> owner;
+        for (const MeshProcess& pr : p.processes)
+            for (const std::size_t k : pr.actions) owner[k] = &pr;
+        struct Event {
+            Cycle t;
+            bool start;        // the check at the leg's start; else the action runs, at its finish
+            std::size_t k;     // its span
+        };
+        std::vector<Event> ev;
+        for (std::size_t k = 0; k < spans.size(); ++k) {
+            // A leg of no duration runs at once; its run checks it as a start would.
+            if (spans[k].start < spans[k].finish) ev.push_back(Event{spans[k].start, true, k});
+            ev.push_back(Event{spans[k].finish, false, k});
+        }
+        std::stable_sort(ev.begin(), ev.end(), [](const Event& x, const Event& y) {
+            if (x.t != y.t) return x.t < y.t;
+            if (x.start != y.start) return !x.start;   // what finishes at t runs before what starts at t
+            return x.k < y.k;
+        });
+        for (const Event& e : ev) {
+            const MeshAction& a = p.actions.at(spans[e.k].action);
+            const auto pr = owner.find(spans[e.k].action);
+            const std::string w = pr == owner.end() ? "action " + std::to_string(spans[e.k].action) : ActionValues::where(*pr->second, a);
+            if (const std::string why = v.wait_reason(a); !why.empty())
+                return "L-T1's schedule " + std::string(e.start ? "starts " : "finishes ") + w + " at cycle " +
+                       std::to_string(e.t) + ", where its values cannot run yet: " + why;
+            if (e.start) continue;
+            try {
+                v.execute(a, w);
+            } catch (const std::exception& x) {
+                return std::string("L-T1's values: ") + x.what();
+            }
+        }
+        try {
+            v.check_end();
+        } catch (const std::exception& x) {
+            return std::string("L-T1's values: ") + x.what();
+        }
+        return {};
     }
 
     const std::vector<Record>& records() const { return records_; }
@@ -153,6 +242,8 @@ public:
 
 private:
     characterize::DeviceDescriptor dev_;
+    ActionValues values_;
+    std::string value_failure_;
     const DistributedProgram* p_ = nullptr;
     const TileProgram* shapes_ = nullptr;
     std::vector<Record> records_;
@@ -211,6 +302,7 @@ private:
         pushes_.clear();
         dram_ = DramOrder{};
         owner_.clear();   // each run's program's own processes (CodeRabbit, local review of M3b-1)
+        value_failure_.clear();
     }
 
     static Cycle get(const std::map<SlotRef, Cycle>& m, const SlotRef& k) {
@@ -563,5 +655,23 @@ private:
         }
     }
 };
+
+// L-T1's values against L-B's, bit for bit (the same computation repeated): every slot either leaves a residency in,
+// its tile and its words, and DRAM. Empty when they agree; otherwise each difference, DRAM's first only.
+inline std::vector<std::string> value_differences(const ActionValues& got, const ActionValues& want) {
+    std::vector<std::string> out;
+    for (const auto& [s, l] : want.slots()) {
+        const auto g = got.slots().find(s);
+        if (g == got.slots().end()) out.push_back(s.to_string() + " should hold " + l.tile);
+        else if (g->second.tile != l.tile) out.push_back(s.to_string() + " holds " + g->second.tile + ", not " + l.tile);
+        else if (g->second.value.size() != l.value.size() ||
+                 std::memcmp(g->second.value.data(), l.value.data(), l.value.size() * sizeof(float)) != 0)
+            out.push_back(s.to_string() + ": " + l.tile + "'s words differ from L-B's");
+    }
+    for (const auto& [s, l] : got.slots())
+        if (!want.slots().count(s)) out.push_back(s.to_string() + " holds " + l.tile + "; L-B leaves it free");
+    if (const std::string d = compare_values(got.dram(), want.dram()); !d.empty()) out.push_back("DRAM: " + d);
+    return out;
+}
 
 }  // namespace sw::kpu::program::csp

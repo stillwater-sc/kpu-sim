@@ -154,16 +154,18 @@ private:
 
 // What a level did with a csp 2 program, as kpu-run reports it:
 //   L-B (Behavioral)          its values: every operand as the program leaves it, the oracle;
-//   L-T1 (BlockSequential)    its makespan in cycles, at the tile-move costs (no values yet, #795);
+//   L-T1 (BlockSequential)    its makespan in cycles, at the tile-move costs, and its values, applied in its timed
+//                             order, with the tiles it left unlike L-B's (none: it agreed; #795);
 //   L-CA (CycleAccurate)      the mesh machine: its time, and the tiles it left unlike L-B's (none: it agreed), or
 //                             why it did not run (a program it does not model yet, #794).
 struct MeshPlatformRun {
     RunIdentity identity;
-    std::optional<TileProgram> values;          // L-B's
+    std::optional<TileProgram> values;          // L-B's DRAM; L-T1's, in its timed order (#795)
     std::uint64_t makespan = 0;                 // L-T1: its cycles; L-CA: KPU cycles
     std::optional<std::string> not_run;         // L-CA: why it did not run
-    std::vector<std::string> mismatches;        // L-CA: tiles unlike L-B's
-    std::string failure;                        // L-CA: a refusal by its checks, a deadlock
+    std::vector<std::string> mismatches;        // L-T1, L-CA: tiles unlike L-B's
+    std::string failure;                        // L-T1: a schedule its values cannot run in; L-CA: a refusal by its
+                                                // checks, a deadlock; either: the first mismatch
     bool ok() const { return !not_run && mismatches.empty() && failure.empty(); }
 };
 
@@ -257,6 +259,11 @@ public:
                 lb.run(e.program, e.inputs);
                 csp::DistributedTransactional lt(spec_.device_view(0));
                 r.makespan = lt.run(e.program, e.inputs, lb.executed()).makespan;
+                // Its values, in its timed order, against L-B's (#795).
+                r.values = lt.values().dram();
+                r.failure = lt.value_failure();
+                if (r.failure.empty()) r.mismatches = csp::value_differences(lt.values(), lb.values());
+                if (r.failure.empty() && !r.mismatches.empty()) r.failure = r.mismatches.front();
                 return r;
             }
             case ExecutionLevel::CycleAccurate: {
