@@ -1,7 +1,7 @@
 # L-T2 on csp 2: the resource-transactional level (#283)
 
 **Date:** 2026-12-13
-**Status:** In Progress (steps 1 and 2: `csp/distributed_resource.hpp`; step 3: `kpu-run`, `--level`, the example and the guide)
+**Status:** In Progress (steps 1 and 2: `csp/distributed_resource.hpp`; step 3: `kpu-run`, `--level`, the example and the guide; step 4: the ordering contract, in `test_csp2_lt2`)
 
 v0.11.0's exit criterion (`roadmap-to-v1.md`): **L-T2 runs every program L-T1 runs, with values bit-equal to
 L-B's, and per-resource read/write/push events in the spatial viewer.** This plan covers the first two parts.
@@ -233,6 +233,15 @@ Each step is one PR, under ~20 files, with the affected tests in each round.
 4. **The ordering contract** (ADR 0002 §2.3.3). A test runs L-T1 and L-T2 on the corpus and checks that every
    process issues its actions in the same order at both levels. With no contention configured (one bank per
    slot, enough ports), each leg's L-T2 time must be within the pipeline's fill of L-T1's.
+   *As built:* the test runs the agreement set (gemm 1×1, 2×2, 4×4; LU 32, 64 and the bound LU on 2×2; the
+   fp32, int8 and epilogue matmuls) and checks three things. Every process issues its legs in the same order at
+   both levels, and in L-B's order. No leg is shorter at L-T2 than at L-T1. A leg that waited behind no other
+   leg's transaction (`Timed::contended`, new) takes at most its own pipeline: its side operands' reads, then the
+   slowest hop's time per block plus the other hops' fill. The bound is L-T2's own bottleneck, not L-T1's rate,
+   because the two differ. On the corpus, L-T2's legs take 1× to 4.25× L-T1's, and the slowest hop is often one L-T1
+   does not see: a stream is bound by its L2 bank's 250 MHz rows (64 B a cycle, against the Streamer's 256), and a
+   load by the DRAM channels. Contention needs no special deck: the record says which legs waited, and 2727 of
+   the corpus's 3016 legs did not.
 5. **`step()` by transaction.** The VirtualPlatform cursor steps L-T2 one resource transaction at a time
    (ADR 0002 §3.2: "the unit of stepping is the level").
 6. **Calibration** (after v0.11.0's exit criterion, or as the user decides). Compare L-T2's per-resource busy

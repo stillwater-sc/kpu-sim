@@ -400,10 +400,12 @@ inline std::vector<LegPath> decompose(const DistributedProgram& p, const TilePro
 // bit, and a failure names L-T2. UNCALIBRATED: L-CA's transactions calibrate it (the plan's step 6).
 class DistributedResource : public DistributedTransactional {
 public:
-    // One transaction, as it ran.
+    // One transaction, as it ran, and how long it waited for a port held by another leg's transaction (contention;
+    // its own leg's blocks queueing behind each other is the pipeline, not contention).
     struct Timed {
         ResourceTxn txn;
         double start = 0.0, finish = 0.0;
+        double contended = 0.0;
     };
     // Per resource: its transactions' time on a port; the time they waited for a port once their block was there; and
     // of that, the time they waited behind another leg's transaction (contention, not a leg's own blocks queueing).
@@ -490,8 +492,9 @@ private:
         return one.device_view(0);
     }
 
-    // Take the port of `r` that frees first, from `ready`, for `dur`, for leg `leg`: when the transaction starts.
-    double take(const ResourceId& r, double ready, double dur, std::size_t leg) {
+    // Take the port of `r` that frees first, from `ready`, for `dur`, for leg `leg`: when the transaction starts. Adds
+    // to `contended` the wait behind another leg's transaction.
+    double take(const ResourceId& r, double ready, double dur, std::size_t leg, double& contended) {
         std::vector<Port>& ports = free_at_[r];
         if (ports.empty()) ports.assign(res_->ports(r), Port{});
         const auto p = std::min_element(ports.begin(), ports.end(), [](const Port& a, const Port& b) { return a.free < b.free; });
@@ -499,7 +502,10 @@ private:
         Use& u = use_[r];
         u.busy += dur;
         u.waited += start - ready;
-        if (p->leg != leg) u.contended += start - ready;
+        if (p->leg != leg) {
+            u.contended += start - ready;
+            contended += start - ready;
+        }
         ++u.transactions;
         p->free = start + dur;
         p->leg = leg;
@@ -509,8 +515,9 @@ private:
     // A compute: the tile's one push, for L-T1's duration.
     std::pair<double, double> compute(const LegPath& l, double t0, double dur) {
         const ResourceTxn tx = expand(l).front();
-        const double s = take(tx.resource, t0, dur, index(l));
-        timed_.push_back(Timed{tx, s, s + dur});
+        double waited = 0.0;
+        const double s = take(tx.resource, t0, dur, index(l), waited);
+        timed_.push_back(Timed{tx, s, s + dur, waited});
         return {s, s + dur};
     }
 
@@ -527,16 +534,16 @@ private:
                 const std::uint64_t done = std::uint64_t(b) * kLt2BlockBytes;
                 tx.bytes = static_cast<std::uint32_t>(std::min<std::uint64_t>(kLt2BlockBytes, l.bytes - done));
                 const double ready = std::max(left[b], prev_start);
-                double s = ready, dur = 0.0;
+                double s = ready, dur = 0.0, waited = 0.0;
                 if (!free_push) {
                     dur = double(tx.bytes) / res_->rate(hop.resource.kind);
-                    s = take(hop.resource, ready, dur, index(l));
+                    s = take(hop.resource, ready, dur, index(l), waited);
                 }
                 prev_start = s;
                 left[b] = s + dur;
                 first = std::min(first, s);
                 last = std::max(last, s + dur);
-                timed_.push_back(Timed{tx, s, s + dur});
+                timed_.push_back(Timed{tx, s, s + dur, waited});
             }
         }
         return {first, last};
