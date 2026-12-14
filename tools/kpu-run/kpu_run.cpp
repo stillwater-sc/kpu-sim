@@ -1082,6 +1082,14 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
             } else if (!note.empty()) {
                 std::cout << note;
             }
+            // A failed run names no machine records, so it leaves none of an earlier run's either (#872; CodeRabbit's
+            // local review: a failed trace output returned before the removal). They were checked to be the run's own
+            // before the first write.
+            try {
+                sw::kpu::cycle::remove_machine_records(run_dir, device.dma.engines);
+            } catch (const std::exception& e) {
+                std::cerr << "kpu-run: " << e.what() << "\n";
+            }
             manifest->j["error"] = why;
             manifest->finish("error", code);
         }

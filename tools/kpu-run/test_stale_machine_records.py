@@ -4,10 +4,12 @@
 Usage: test_stale_machine_records.py <run-dir> <kpu-run> <args...>
 
 1. A run of every level (L-CA runs) writes the machine's records.
-2. The same run with --level resource-transactional (L-CA does not run) removes them, and run.json names none.
-3. A structure.json that is not the run's own is refused before anything is written (exit 2), and kept.
+2. The same run with --level resource-transactional (L-CA does not run) removes them, an earlier deployment's
+   extra engine's mem.dma12.mflow among them, and run.json names none.
+3. A run that fails on its trace output (/dev/full) removes them too, and run.json says it failed.
+4. A structure.json that is not the run's own is refused before anything is written (exit 2), and kept.
 
-Exit 0 when all three hold.
+Exit 0 when all four hold.
 """
 import json
 import os
@@ -16,6 +18,12 @@ import subprocess
 import sys
 
 MACHINE = ["dflow", "xue", "lb.dflow", "structure.json", "counters.json", "mem.mflow"]
+
+
+def present(d: str) -> list:
+    """The machine records in `d`: MACHINE's, and every engine's memory-flow bundle."""
+    return sorted(set(m for m in MACHINE if os.path.exists(os.path.join(d, m))) |
+                  set(n for n in os.listdir(d) if n.startswith("mem.") and n.endswith(".mflow")))
 
 
 def main() -> int:
@@ -28,12 +36,25 @@ def main() -> int:
     if a.returncode != 0 or written != MACHINE:
         bad.append(f"the full run: exit {a.returncode}, wrote {written}, want {MACHINE}")
 
+    # An earlier run on a deployment with more DMA engines left engine 12's record too.
+    shutil.copytree(os.path.join(d, "mem.mflow"), os.path.join(d, "mem.dma12.mflow"))
+
     b = subprocess.run(cmd + ["--level", "resource-transactional"], capture_output=True, text=True)
-    left = [m for m in MACHINE if os.path.exists(os.path.join(d, m))]
+    left = present(d)
     arts = json.load(open(os.path.join(d, "run.json"))).get("artifacts", {})
     named = [k for k in ("dflow", "xue", "lb_dflow", "structure", "counters", "mflow") if k in arts]
     if b.returncode != 0 or left or named:
         bad.append(f"the run without L-CA: exit {b.returncode}, left {left}, run.json names {named}\n{b.stderr[-400:]}")
+
+    # A run whose trace output fails (the disk is full) fails before its records are written: it too leaves none
+    # of the earlier run's.
+    full = subprocess.run(cmd, capture_output=True, text=True)
+    e = subprocess.run(cmd + ["--level", "resource-transactional", "--emit-tileops-result", "/dev/full"],
+                       capture_output=True, text=True)
+    left = present(d)
+    status = json.load(open(os.path.join(d, "run.json"))).get("status")
+    if full.returncode != 0 or e.returncode != 2 or left or status != "error":
+        bad.append(f"a failed trace output: exit {full.returncode}, then {e.returncode}, status {status}, left {left}")
 
     foreign = os.path.join(d, "structure.json")
     with open(foreign, "w") as f:

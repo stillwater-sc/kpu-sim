@@ -269,18 +269,38 @@ struct MachineRecordName {
     bool file = false;
 };
 inline std::pair<std::string, std::string> mflow_artifact(std::size_t e);
-inline std::vector<MachineRecordName> machine_record_names(std::size_t engines) {
+
+// The engine-e memory-flow bundles `dir` holds, of any engine: an earlier run on a deployment with more DMA engines
+// left mem.dma<e>.mflow beyond this one's (CodeRabbit's local review of #872).
+inline std::vector<std::string> mflow_bundles_in(const std::string& dir) {
+    std::vector<std::string> out;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string n = it->path().filename().string();
+        if (n.size() > 12 && n.compare(0, 7, "mem.dma") == 0 && n.compare(n.size() - 6, 6, ".mflow") == 0 &&
+            n.find_first_not_of("0123456789", 7) == n.size() - 6)
+            out.push_back(n);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+inline std::vector<MachineRecordName> machine_record_names(const std::string& dir, std::size_t engines) {
     std::vector<MachineRecordName> out = {{"dflow", "kpu-dflow", false},         {"lb.dflow", "kpu-dflow", false},
                                           {"xue", "kpu-xue", false},             {"aflow", "kpu-aflow", false},
                                           {"aflow.tmp", "kpu-aflow", false},     {"structure.json", "kpu-structure", true},
                                           {"counters.json", "kpu-counters", true}};
-    for (std::size_t e = 0; e < std::max<std::size_t>(engines, 1); ++e) out.push_back({mflow_artifact(e).second, "kpu-mflow", false});
+    std::vector<std::string> mflow;
+    for (std::size_t e = 0; e < std::max<std::size_t>(engines, 1); ++e) mflow.push_back(mflow_artifact(e).second);
+    for (const std::string& n : mflow_bundles_in(dir))
+        if (std::find(mflow.begin(), mflow.end(), n) == mflow.end()) mflow.push_back(n);
+    for (const std::string& n : mflow) out.push_back({n, "kpu-mflow", false});
     return out;
 }
 
 // Empty when every machine record in `dir` is absent or the run's own; otherwise the first that is not.
 inline std::string foreign_machine_record(const std::string& dir, std::size_t engines) {
-    for (const MachineRecordName& m : machine_record_names(engines)) {
+    for (const MachineRecordName& m : machine_record_names(dir, engines)) {
         const std::string at = dir + "/" + m.name;
         const std::string k = m.file ? machine_file_kind(at) : bundle_kind(at);
         if (k != "absent" && k != m.kind && !(!m.file && k == "empty")) return m.name;
@@ -293,7 +313,7 @@ inline std::string foreign_machine_record(const std::string& dir, std::size_t en
 inline void remove_machine_records(const std::string& dir, std::size_t engines) {
     if (const std::string f = foreign_machine_record(dir, engines); !f.empty())
         throw std::runtime_error("remove_machine_records: " + dir + "/" + f + " is not the run's own record; nothing is removed");
-    for (const MachineRecordName& m : machine_record_names(engines)) {
+    for (const MachineRecordName& m : machine_record_names(dir, engines)) {
         std::error_code ec;
         std::filesystem::remove_all(dir + "/" + m.name, ec);
         if (ec) throw std::runtime_error("remove_machine_records: cannot remove " + dir + "/" + m.name + ": " + ec.message());
@@ -316,6 +336,7 @@ inline std::map<std::string, std::string> write_machine_records(const MachineRec
         std::vector<std::pair<std::string, std::string>> owned = {
             {"lb.dflow", "kpu-dflow"}, {"aflow", "kpu-aflow"}, {"aflow.tmp", "kpu-aflow"}};
         for (std::size_t e = 0; e < r.mflow.size(); ++e) owned.push_back({mflow_artifact(e).second, "kpu-mflow"});
+        for (const std::string& n : mflow_bundles_in(dir)) owned.push_back({n, "kpu-mflow"});   // an earlier run's engines
         for (const auto& [name, format] : owned) {
             const std::string k = bundle_kind(dir + "/" + name);
             if (k != "absent" && k != "empty" && k != format)
@@ -358,6 +379,12 @@ inline std::map<std::string, std::string> write_machine_records(const MachineRec
         } else {
             remove_own_bundle(dir + "/" + name, "kpu-mflow");   // not an earlier run's, beside this one
         }
+    }
+    // An earlier run's engines beyond this deployment's (CodeRabbit's local review of #872).
+    for (const std::string& n : mflow_bundles_in(dir)) {
+        bool ours = false;
+        for (std::size_t e = 0; e < r.mflow.size(); ++e) ours = ours || mflow_artifact(e).second == n;
+        if (!ours) remove_own_bundle(dir + "/" + n, "kpu-mflow");
     }
     return arts;
 }
