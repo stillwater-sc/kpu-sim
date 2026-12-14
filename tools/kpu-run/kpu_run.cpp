@@ -632,8 +632,9 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         std::cerr << "kpu-run: --level is given twice; a run times every level, or the one it names\n";
         return 2;
     }
+    // Absent, or all: every level. A value given empty (`--level "$LEVEL"` unset) is not all: it is refused below.
     std::optional<ExecutionLevel> only;
-    if (!level_arg.empty() && level_arg != "all") {
+    if (sw::kpu::program::driver::arg_present(a, "--level") && level_arg != "all") {
         only = parse_level(level_arg);
         if (!only) {
             std::cerr << "kpu-run: unknown --level '" << level_arg << "': behavioral, block-sequential, "
@@ -945,8 +946,17 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
     }
     // Its record, beside the machine's, or alone when L-CA refused: a failure to write it is noted, and the run keeps
     // what it has (local review of M3b-2). The name it is written under, or empty.
+    // A run with no record of its own (L-T1 not selected by --level, or not timed) removes an earlier run's tflow/, so a
+    // viewer opened on the directory never shows another run's tiles (CodeRabbit's local review of #283 step 3). Only
+    // a tile-flow bundle, or an empty directory, is removed: anything else there is left as it is.
     const auto write_tflow_record = [&](std::string& note) -> bool {
-        if (!tflow) return false;
+        if (!tflow) {
+            const std::string stale = run_dir + "/tflow", k = sw::kpu::cycle::bundle_kind(stale);
+            std::error_code ec;
+            if (k == "kpu-tflow" || k == "empty") std::filesystem::remove_all(stale, ec);
+            if (ec) note = "  the earlier run's tflow/ is not removed: " + ec.message() + "\n";
+            return false;
+        }
         try {
             record::write_tflow(*tflow, run_dir + "/tflow");
             return true;

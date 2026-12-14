@@ -1062,6 +1062,21 @@ if(KPU_BUILD_TESTS)
             -DEXPECT_CODE=2
             -DMUST_MATCH=--level.is.given.twice
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    if(KPU_PYTHON3)
+        # A value given empty (`--level "$LEVEL"` with LEVEL unset) is not all: refused, not every level run (CodeRabbit's
+        # local review of #283 step 3). Through Python: expect_exit.cmake's argument list drops an empty argument.
+        add_test(NAME kpu_run_csp_level_empty
+            COMMAND ${KPU_PYTHON3} -c "import subprocess, sys; p = subprocess.run(sys.argv[1:] + ['--level', ''], capture_output=True, text=True); print(p.returncode, p.stderr[-300:]); sys.exit(0 if p.returncode == 2 and \"unknown --level ''\" in p.stderr else 1)"
+                    $<TARGET_FILE:run> --program ${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8_t4.csp --deploy ${_s1m})
+        # A run that writes no tile-flow record (--level without L-T1) removes an earlier run's tflow/ from its run
+        # directory, and run.json does not name one (CodeRabbit's local review of #283 step 3).
+        add_test(NAME kpu_run_csp_level_removes_stale_tflow
+            COMMAND ${KPU_PYTHON3} -c "import json, os, shutil, subprocess, sys; d = sys.argv[1]; shutil.rmtree(d, ignore_errors=True); cmd = sys.argv[2:] + ['--run-dir', d]; a = subprocess.run(cmd, capture_output=True, text=True); had = os.path.isdir(os.path.join(d, 'tflow')); b = subprocess.run(cmd + ['--level', 'resource-transactional'], capture_output=True, text=True); m = json.load(open(os.path.join(d, 'run.json'))); ok = a.returncode == 0 and had and b.returncode == 0 and not os.path.exists(os.path.join(d, 'tflow')) and 'tflow' not in m.get('artifacts', {}); print(a.returncode, had, b.returncode, os.path.exists(os.path.join(d, 'tflow')), sorted(m.get('artifacts', {}))); sys.exit(0 if ok else 1)"
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/csp_level_stale_tflow $<TARGET_FILE:run>
+                    --program ${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8_t4.csp --deploy ${_s1m})
+        set_tests_properties(kpu_run_csp_level_empty kpu_run_csp_level_removes_stale_tflow
+                             PROPERTIES LABELS "program;driver;csp;lt2")
+    endif()
     set_tests_properties(kpu_run_csp_level_lt2 kpu_run_csp_level_lt1 kpu_run_csp_level_unknown kpu_run_csp_level_twice
                          PROPERTIES LABELS "program;driver;csp;lt2")
     add_test(NAME kpu_run_csp_sweep_is_782
