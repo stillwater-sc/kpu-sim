@@ -8,9 +8,10 @@ Usage: test_stale_machine_records.py <run-dir> <kpu-run> <args...>
    extra engine's mem.dma12.mflow among them, and run.json names none.
 3. A run that fails on its trace output (/dev/full) removes them too, and run.json says it failed.
 4. A file named mem.dma.mflow (no engine number) is no machine record: kept, and the run is not refused.
-5. A structure.json that is not the run's own is refused before anything is written (exit 2), and kept.
+5. A counters.json, or a structure.json, that is not the run's own is refused before anything is written (exit 2),
+   and kept.
 
-Exit 0 when all five hold.
+Exit 0 when all hold.
 """
 import json
 import os
@@ -65,6 +66,17 @@ def main() -> int:
     if g.returncode != 0 or not os.path.exists(stray):
         bad.append(f"a stray mem.dma.mflow: exit {g.returncode}, kept {os.path.exists(stray)}, stderr {g.stderr[-300:]!r}")
     os.remove(stray)
+
+    # A counters.json with the counters' two arrays and more is someone else's: refused, and kept.
+    counters = os.path.join(d, "counters.json")
+    with open(counters, "w") as f:
+        json.dump({"domains": [], "rows": [], "note": "mine"}, f)
+    h = subprocess.run(cmd + ["--level", "resource-transactional"], capture_output=True, text=True)
+    kept = os.path.exists(counters)
+    if h.returncode != 2 or "counters.json is not a record this run writes" not in h.stderr or not kept:
+        bad.append(f"a foreign counters.json: exit {h.returncode}, kept {kept}, stderr {h.stderr[-300:]!r}")
+    if kept:
+        os.remove(counters)
 
     foreign = os.path.join(d, "structure.json")
     with open(foreign, "w") as f:

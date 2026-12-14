@@ -246,8 +246,8 @@ inline void remove_own_bundle(const std::string& dir, const std::string& format)
 }
 
 // What a machine-record FILE holds (structure.json, counters.json): "absent", the run's own kind ("kpu-structure": its
-// top-level format; "kpu-counters": the counters' top-level "domains" and "rows" arrays, since that file names no
-// format), or "other". A run writes and removes only its own (#872). Links are followed, as a run's writes follow them.
+// top-level format; "kpu-counters": exactly the counters' top-level "domains" and "rows" arrays, since that file
+// names no format), or "other". A run writes and removes only its own (#872). Links are followed, as a run's writes follow them.
 inline std::string machine_file_kind(const std::string& path) {
     std::error_code ec;
     if (!std::filesystem::exists(path, ec)) return "absent";
@@ -256,8 +256,9 @@ inline std::string machine_file_kind(const std::string& path) {
     const nlohmann::json j = nlohmann::json::parse(in, nullptr, false);
     if (j.is_discarded() || !j.is_object()) return "other";
     if (j.contains("format") && j["format"] == "kpu-structure") return "kpu-structure";
-    if (!j.contains("format") && j.contains("domains") && j["domains"].is_array() && j.contains("rows") &&
-        j["rows"].is_array())
+    // The counters' writer emits exactly these two keys: a file with more is someone else's (CodeRabbit on #877).
+    if (!j.contains("format") && j.size() == 2 && j.contains("domains") && j["domains"].is_array() &&
+        j.contains("rows") && j["rows"].is_array())
         return "kpu-counters";
     return "other";
 }
