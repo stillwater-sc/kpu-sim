@@ -2,7 +2,8 @@
 // tests/program/test_csp2_lt2.cpp
 // L-T2 on csp 2 (#283; docs/plans/lt2-resource-transactional.md): the resources a deployment names, and each leg
 // decomposed into ADR 0002 §3.3's transactions (step 1); the schedule and its values (step 2); and the ordering
-// contract with L-T1 (step 4, ADR 0002 §2.3.3).
+// contract with L-T1 (step 4, ADR 0002 §2.3.3); and stepping, L-T2 a transaction a step and L-B an action a step
+// (step 5, csp/distributed_step.hpp).
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -14,6 +15,7 @@
 #include <sw/kpu/cycle/mesh/mesh_beat.hpp>
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
 #include <sw/kpu/program/csp/distributed_resource.hpp>
+#include <sw/kpu/program/csp/distributed_step.hpp>
 #include <sw/kpu/program/csp/distributed_transactional.hpp>
 #include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
@@ -664,4 +666,105 @@ TEST_CASE("L-T2's ordering contract names the process, or the leg, that breaks i
         REQUIRE_FALSE(v.violations.empty());
         CHECK_THAT(v.violations.front(), ContainsSubstring("over its pipeline's"));
     }
+}
+
+// ---- step 5: stepping (csp/distributed_step.hpp) ----------------------------------------------------------------
+
+TEST_CASE("L-B steps an action at a time, executing each, in L-B's order", "[program][csp][lt2][step]") {
+    const platform::DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const csp::DistributedProgram p = csp::lang::parse_distributed(two_feeds(1));
+    const TileProgram in = csp::distributed_inputs(p, 3);
+    csp::DistributedBehavioral lb;
+    lb.run(p, in);
+    const auto st = csp::make_mesh_stepper(driver::ExecutionLevel::Behavioral, p, in, d);
+    REQUIRE(st->size() == lb.executed().size());
+    bool loaded = false;
+    for (std::size_t k = 0; st->step(); ++k) {
+        const csp::MeshStep& s = st->current();
+        CHECK(s.kind == csp::MeshStep::Kind::Action);
+        CHECK(s.action == lb.executed()[k]);
+        CHECK(s.applied == std::vector<std::size_t>{s.action});
+        CHECK(st->position() == k + 1);
+        // The step executes its action: the first load's slot holds its tile from that step on.
+        const csp::MeshAction& a = p.actions[s.action];
+        if (!loaded && a.kind == csp::MeshAction::Kind::Load) {
+            REQUIRE(a.to);
+            CHECK(st->values().slot(*a.to).has_value());
+            loaded = true;
+        }
+    }
+    CHECK(loaded);
+    CHECK(st->position() == st->size());
+    CHECK_FALSE(st->step());
+    CHECK(csp::value_differences(st->values(), lb.values()).empty());
+}
+
+TEST_CASE("L-T2 steps a resource transaction at a time; an action's values take effect once it finishes",
+          "[program][csp][lt2][step]") {
+    std::vector<std::pair<std::string, std::pair<csp::DistributedProgram, platform::DeviceSpecification>>> cases;
+    cases.push_back({"two feeds", {csp::lang::parse_distributed(two_feeds(1)), deck("kpu_dmm_1x1.json")}});
+    for (const char* f : {"lu_32_t16.csp", "matmul_48x48x48_t16.csp", "linear_64_t16_relu.csp"})
+        cases.push_back({f, {csp2_file(f), deck("kpu_dmm_1x1.json")}});
+    {
+        const platform::DeviceSpecification d2 = deck("kpu_dmm_2x2.json");
+        cases.push_back({"gemm on 2x2", {gemm_on(d2, 32, 64), d2}});
+    }
+    for (const auto& [name, pd] : cases) {
+        CAPTURE(name);
+        const auto& [p, d] = pd;
+        const TileProgram in = csp::distributed_inputs(p, 3);
+        csp::DistributedBehavioral lb;
+        lb.run(p, in);
+        csp::DistributedResource lt(d);
+        lt.run(p, in, lb.executed());
+        REQUIRE(lt.value_failure().empty());
+        std::map<std::size_t, csp::DistributedTransactional::Cycle> finish;
+        for (const auto& sp : lt.spans(lb.executed())) finish[sp.action] = sp.finish;
+
+        const auto st = csp::make_mesh_stepper(driver::ExecutionLevel::ResourceTransactional, p, in, d);
+        REQUIRE(st->size() == lt.transactions().size());
+        std::map<std::size_t, std::size_t> runs;   // each action's runs
+        double at = 0.0;
+        bool ok = true;
+        while (st->step()) {
+            const csp::MeshStep& s = st->current();
+            ok = ok && s.kind == csp::MeshStep::Kind::Transaction && s.txn && s.txn->txn.action == s.action;
+            ok = ok && s.at >= at;   // in the order the transactions start
+            at = s.at;
+            for (const std::size_t k : s.applied) ++runs[k];
+            // After a step, the actions that have run are exactly those finished by its start (all, after the last).
+            if (st->position() < st->size())
+                for (const auto& [k, f] : finish) ok = ok && (runs.count(k) != 0) == (double(f) <= s.at);
+        }
+        CHECK(ok);
+        CHECK(st->position() == st->size());
+        CHECK(runs.size() == finish.size());
+        for (const auto& [k, n] : runs) CHECK(n == 1);
+        // Stepped to the end, the values are L-T2's: L-B's, bit for bit.
+        CHECK(csp::value_differences(st->values(), lb.values()).empty());
+    }
+}
+
+TEST_CASE("L-T2's stepper refuses what a run fails: a schedule's failure, or values unlike L-B's", "[program][csp][lt2][step]") {
+    // CodeRabbit on #874: the stepper refused only a schedule its values could not run in, while run_mesh() also
+    // fails values that differ from L-B's. disagreement() is the stepper's check; values from other inputs differ.
+    const platform::DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const csp::DistributedProgram p = csp::lang::parse_distributed(two_feeds(1));
+    csp::DistributedBehavioral want, other;
+    want.run(p, csp::distributed_inputs(p, 3));
+    other.run(p, csp::distributed_inputs(p, 4));
+    CHECK(csp::disagreement("", want.values(), want.values()).empty());
+    CHECK_THAT(csp::disagreement("L-T2's schedule starts ...", want.values(), want.values()), ContainsSubstring("starts"));
+    const std::string why = csp::disagreement("", other.values(), want.values());
+    CHECK_FALSE(why.empty());
+    CHECK(why == csp::value_differences(other.values(), want.values()).front());
+}
+
+TEST_CASE("L-T1 and L-CA do not step a csp 2 program yet, and say so", "[program][csp][lt2][step]") {
+    const platform::DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const csp::DistributedProgram p = csp::lang::parse_distributed(two_feeds(1));
+    const TileProgram in = csp::distributed_inputs(p, 3);
+    CHECK_THROWS_WITH(csp::make_mesh_stepper(driver::ExecutionLevel::BlockSequential, p, in, d),
+                      ContainsSubstring("L-T2 a resource transaction"));
+    CHECK_THROWS_WITH(csp::make_mesh_stepper(driver::ExecutionLevel::CycleAccurate, p, in, d), ContainsSubstring("#285"));
 }
