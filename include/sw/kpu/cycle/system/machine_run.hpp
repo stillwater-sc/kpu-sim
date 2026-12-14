@@ -36,6 +36,9 @@
 #include <sw/kpu/program/record/dflow_mesh.hpp>
 #include <sw/kpu/program/record/xue_record.hpp>
 
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -240,6 +243,61 @@ inline void remove_own_bundle(const std::string& dir, const std::string& format)
     if (k != format && k != "empty")
         throw std::runtime_error("write_machine_records: " + dir + " is not a " + format + " bundle; it is not removed");
     std::filesystem::remove_all(dir);
+}
+
+// What a machine-record FILE holds (structure.json, counters.json): "absent", the run's own kind ("kpu-structure": its
+// top-level format; "kpu-counters": the counters' top-level "domains" and "rows" arrays, since that file names no
+// format), or "other". A run writes and removes only its own (#872). Links are followed, as a run's writes follow them.
+inline std::string machine_file_kind(const std::string& path) {
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) return "absent";
+    if (!std::filesystem::is_regular_file(path, ec)) return "other";
+    std::ifstream in(path, std::ios::binary);
+    const nlohmann::json j = nlohmann::json::parse(in, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) return "other";
+    if (j.contains("format") && j["format"] == "kpu-structure") return "kpu-structure";
+    if (!j.contains("format") && j.contains("domains") && j["domains"].is_array() && j.contains("rows") &&
+        j["rows"].is_array())
+        return "kpu-counters";
+    return "other";
+}
+
+// A run's machine records in a run directory, and the kind each must be to be the run's own: its bundles' formats
+// (bundle_kind) and its files' kinds (machine_file_kind). `engines`: the deployment's DMA engines, one mflow each.
+struct MachineRecordName {
+    std::string name, kind;
+    bool file = false;
+};
+inline std::pair<std::string, std::string> mflow_artifact(std::size_t e);
+inline std::vector<MachineRecordName> machine_record_names(std::size_t engines) {
+    std::vector<MachineRecordName> out = {{"dflow", "kpu-dflow", false},         {"lb.dflow", "kpu-dflow", false},
+                                          {"xue", "kpu-xue", false},             {"aflow", "kpu-aflow", false},
+                                          {"aflow.tmp", "kpu-aflow", false},     {"structure.json", "kpu-structure", true},
+                                          {"counters.json", "kpu-counters", true}};
+    for (std::size_t e = 0; e < std::max<std::size_t>(engines, 1); ++e) out.push_back({mflow_artifact(e).second, "kpu-mflow", false});
+    return out;
+}
+
+// Empty when every machine record in `dir` is absent or the run's own; otherwise the first that is not.
+inline std::string foreign_machine_record(const std::string& dir, std::size_t engines) {
+    for (const MachineRecordName& m : machine_record_names(engines)) {
+        const std::string at = dir + "/" + m.name;
+        const std::string k = m.file ? machine_file_kind(at) : bundle_kind(at);
+        if (k != "absent" && k != m.kind && !(!m.file && k == "empty")) return m.name;
+    }
+    return {};
+}
+
+// A run that recorded no machine data (L-CA did not run) leaves none from an earlier run (#872): each record there is
+// removed when it is the run's own kind. Anything else is refused before anything is removed, never removed.
+inline void remove_machine_records(const std::string& dir, std::size_t engines) {
+    if (const std::string f = foreign_machine_record(dir, engines); !f.empty())
+        throw std::runtime_error("remove_machine_records: " + dir + "/" + f + " is not the run's own record; nothing is removed");
+    for (const MachineRecordName& m : machine_record_names(engines)) {
+        std::error_code ec;
+        std::filesystem::remove_all(dir + "/" + m.name, ec);
+        if (ec) throw std::runtime_error("remove_machine_records: cannot remove " + dir + "/" + m.name + ": " + ec.message());
+    }
 }
 
 // Engine e's memory-flow record in a run directory: its run.json key and its bundle's name.

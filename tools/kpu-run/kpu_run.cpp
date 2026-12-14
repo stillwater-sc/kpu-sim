@@ -929,6 +929,14 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
                 return 2;
             }
         }
+        // The machine's records are the run's the same way (#872): written when L-CA runs, else removed, so an earlier
+        // run's die, values and counters are never left beside this run's. dflow/, xue/, structure.json and
+        // counters.json too, then: anything there that is not the run's own kind is refused before anything is written.
+        if (const std::string f = sw::kpu::cycle::foreign_machine_record(run_dir, device.dma.engines); !f.empty()) {
+            std::cerr << "kpu-run: the run directory's " << f << " is not a record this run writes; the run writes and "
+                         "removes only its own records there. Move it, or use another --run-dir\n";
+            return 2;
+        }
         // trace.tileops is the run's too: written when L-B made a trace that replays, else removed, so a stale trace
         // from an earlier run is never left beside this one's records. Anything there that is not a trace is refused.
         {
@@ -1239,9 +1247,8 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
             if (!tileops_artifact.empty()) arts["tileops"] = tileops_artifact;   // written before L-CA ran (above)
             if (mr.records.recorded) {
                 for (const auto& [k, v] : sw::kpu::cycle::write_machine_records(mr.records, run_dir)) arts[k] = v;
-            } else {   // no machine records: an earlier run's aflow/ is not left beside this run (CodeRabbit on #842)
-                sw::kpu::cycle::remove_own_bundle(run_dir + "/aflow", "kpu-aflow");
-                sw::kpu::cycle::remove_own_bundle(run_dir + "/aflow.tmp", "kpu-aflow");
+            } else {   // no machine records: none of an earlier run's is left beside this run's (CodeRabbit on #842; #872)
+                sw::kpu::cycle::remove_machine_records(run_dir, device.dma.engines);
             }
             // The L-T1 record is the tile-flow view's, beside the machine's: a failure to write it is noted, and the
             // run keeps its machine artifacts and its result (as lb.dflow's failure is; local review of M3b-2).
