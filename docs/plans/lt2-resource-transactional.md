@@ -249,7 +249,7 @@ Each step is one PR, under ~20 files, with the affected tests in each round.
    steps one transaction a step, by start. An action's values take effect once the steps pass its main leg's
    finish, in `apply_timed`'s order, so stepping to the end leaves L-T2's values, which are L-B's. L-B steps one
    action a step, executed for real (#781's stepper; `kpu-run --step` walks either level). L-T1 and L-CA
-   refuse, L-CA's naming #285.
+   refuse, L-CA's naming #625 (R3; #285, the driver, is closed).
 6. **Calibration** (after v0.11.0's exit criterion, or as the user decides). Compare L-T2's per-resource busy
    time with L-CA's `machine_transactions` on the same program, and report the ratio as L-T2's provenance.
 

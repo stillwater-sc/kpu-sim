@@ -132,7 +132,7 @@ row is labelled as derived: the timing is the executor's, the place is a policy.
   `@3.00 l3[0].bank[0] read block 1/1 of B[0,0], feed of bm.b[0], line 74`. An action's values take effect once the
   steps pass its finish, and a `ran ...` line says so.
 
-L-T1 and L-CA do not step yet (L-CA's protocol events are #285), and `--step` refuses them. The L-T1 legs as a Chrome
+L-T1 and L-CA do not step yet (L-CA's protocol events are #625, R3), and `--step` refuses them. The L-T1 legs as a Chrome
 trace (`--timeline`) retired with the flat machine's path; on `csp 2` it is #791 (v0.11.0). The domain-flow debugger
 steps L-B's run (its `lb.dflow`) one action at a time, in the browser.
 

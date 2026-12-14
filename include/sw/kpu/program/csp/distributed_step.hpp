@@ -10,7 +10,7 @@
 //         start has run, in the order L-T2's values check runs them (apply_timed: by finish, ties in L-B's order).
 //         After the last step, every action has run, so the values are L-T2's, which are L-B's.
 //
-// L-T1 and L-CA do not step yet; L-CA's protocol events are #285's.
+// L-T1 and L-CA do not step yet; L-CA's protocol events are #625's (R3).
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -176,7 +176,7 @@ inline std::unique_ptr<MeshStepper> make_mesh_stepper(driver::ExecutionLevel lev
     throw std::invalid_argument(std::string("stepping a csp 2 program at ") + driver::to_string(level) +
                                 " is not implemented: L-B steps an action at a time, and L-T2 a resource transaction"
                                 " at a time" +
-                                (level == driver::ExecutionLevel::CycleAccurate ? "; L-CA's protocol events are #285" : ""));
+                                (level == driver::ExecutionLevel::CycleAccurate ? "; L-CA's protocol events are #625" : ""));
 }
 
 }  // namespace sw::kpu::program::csp

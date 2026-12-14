@@ -766,5 +766,5 @@ TEST_CASE("L-T1 and L-CA do not step a csp 2 program yet, and say so", "[program
     const TileProgram in = csp::distributed_inputs(p, 3);
     CHECK_THROWS_WITH(csp::make_mesh_stepper(driver::ExecutionLevel::BlockSequential, p, in, d),
                       ContainsSubstring("L-T2 a resource transaction"));
-    CHECK_THROWS_WITH(csp::make_mesh_stepper(driver::ExecutionLevel::CycleAccurate, p, in, d), ContainsSubstring("#285"));
+    CHECK_THROWS_WITH(csp::make_mesh_stepper(driver::ExecutionLevel::CycleAccurate, p, in, d), ContainsSubstring("#625"));
 }
