@@ -134,6 +134,9 @@ public:
     };
 
     explicit DistributedTransactional(const characterize::DeviceDescriptor& dev) : dev_(dev) {}
+    virtual ~DistributedTransactional() = default;
+    DistributedTransactional(const DistributedTransactional&) = default;
+    DistributedTransactional& operator=(const DistributedTransactional&) = default;
 
     // Time `p`, whose operands' shapes and values `inputs` holds, in the order `executed` (L-B's run of it), then
     // apply its values in the timed order: value_failure() says why they could not be, and values() holds them.
@@ -146,7 +149,7 @@ public:
             if (!c.closed) close_chain(c);
         for (const auto& [s, l] : live_) close_hold(s, l, true);   // held to the end (`reads 0`)
         sum_.chains = chains_.size();
-        value_failure_ = apply_timed(values_, p, inputs, spans(executed));
+        value_failure_ = apply_timed(values_, p, inputs, spans(executed), level_);
         return sum_;
     }
 
@@ -172,11 +175,11 @@ public:
     // cycle in the spans' order. Empty when every action could run when the schedule says; otherwise the first that
     // could not, with its cycle and the reason.
     static std::string apply_timed(ActionValues& v, const DistributedProgram& p, const TileProgram& inputs,
-                                   const std::vector<Span>& spans) {
+                                   const std::vector<Span>& spans, const std::string& level = "L-T1") {
         try {
             v.reset(p, inputs);
         } catch (const std::exception& e) {
-            return std::string("L-T1's values: ") + e.what();
+            return level + "'s values: " + e.what();
         }
         std::map<std::size_t, const MeshProcess*> owner;
         for (const MeshProcess& pr : p.processes)
@@ -202,19 +205,19 @@ public:
             const auto pr = owner.find(spans[e.k].action);
             const std::string w = pr == owner.end() ? "action " + std::to_string(spans[e.k].action) : ActionValues::where(*pr->second, a);
             if (const std::string why = v.wait_reason(a); !why.empty())
-                return "L-T1's schedule " + std::string(e.start ? "starts " : "finishes ") + w + " at cycle " +
+                return level + "'s schedule " + std::string(e.start ? "starts " : "finishes ") + w + " at cycle " +
                        std::to_string(e.t) + ", where its values cannot run yet: " + why;
             if (e.start) continue;
             try {
                 v.execute(a, w);
             } catch (const std::exception& x) {
-                return std::string("L-T1's values: ") + x.what();
+                return level + "'s values: " + x.what();
             }
         }
         try {
             v.check_end();
         } catch (const std::exception& x) {
-            return std::string("L-T1's values: ") + x.what();
+            return level + "'s values: " + x.what();
         }
         return {};
     }
@@ -238,6 +241,20 @@ public:
             if (h.slot == s && h.t0 <= start && finish <= h.t1 && (!best || h.t0 > best->t0)) best = &h;
         if (best) return best->tile;
         return tile_in(s, start);
+    }
+
+protected:
+    // The level, for the messages of its values (L-T2 times the same legs: distributed_resource.hpp).
+    std::string level_ = "L-T1";
+
+    // Where a leg runs, once it may start at `earliest` (its data, its slot's credit, its process or lane): L-T1 runs
+    // it then, for `duration`, its tile move's cost. A finer level decomposes the leg and times it on its own
+    // resources (L-T2, DistributedResource), keeping every rule above, which this class applies.
+    struct Placed {
+        Cycle start = 0, finish = 0;
+    };
+    virtual Placed place(std::size_t /*action*/, Leg /*leg*/, const TileCoord& /*tile*/, Cycle earliest, Cycle duration) {
+        return Placed{earliest, earliest + duration};
     }
 
 private:
@@ -351,10 +368,10 @@ private:
     }
     // One leg on a named process (one lane, in order).
     Record& on_process(std::size_t action, Leg leg, const std::string& process, const TileCoord& tile, Cycle ready, Cycle duration) {
-        const Cycle start = std::max({ready, proc_free_[process], proc_last_start_[process]});
-        proc_free_[process] = start + duration;
-        proc_last_start_[process] = start;
-        return record(action, leg, process, 0, tile, ready, start, duration);
+        const Placed at = place(action, leg, tile, std::max({ready, proc_free_[process], proc_last_start_[process]}), duration);
+        proc_free_[process] = at.finish;
+        proc_last_start_[process] = at.start;
+        return record(action, leg, process, 0, tile, ready, at.start, at.finish - at.start);
     }
     // One leg on a node's implicit Streamer: a feed lane, or a drain lane (a declared fabric's results).
     Record& on_streamer(std::size_t action, Leg leg, Dim node, const TileCoord& tile, Cycle ready, Cycle duration, bool drain) {
@@ -363,10 +380,11 @@ private:
         auto& lanes = own ? s.drain : s.feed;
         Cycle& issue = own ? s.drain_last : s.feed_last;
         const auto i = static_cast<std::size_t>(std::min_element(lanes.begin(), lanes.end()) - lanes.begin());
-        const Cycle start = std::max({ready, lanes[i], issue});
-        lanes[i] = start + duration;
-        issue = start;
-        return record(action, leg, "str[" + std::to_string(node) + "]", own ? s.feed.size() + i : i, tile, ready, start, duration);
+        const Placed at = place(action, leg, tile, std::max({ready, lanes[i], issue}), duration);
+        lanes[i] = at.finish;
+        issue = at.start;
+        return record(action, leg, "str[" + std::to_string(node) + "]", own ? s.feed.size() + i : i, tile, ready, at.start,
+                      at.finish - at.start);
     }
 
     // A slot read by a leg that finishes at `t`: its last read frees it.

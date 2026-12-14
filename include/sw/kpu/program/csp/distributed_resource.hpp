@@ -1,9 +1,9 @@
 #pragma once
 // ============================================================================
 // include/sw/kpu/program/csp/distributed_resource.hpp
-// L-T2 on csp 2, step 1 (#283; docs/plans/lt2-resource-transactional.md §3.1, §3.2): the resources a deployment
-// names, and each L-T1 leg decomposed into the transactions those resources perform. Untimed: the schedule and the
-// values are step 2.
+// L-T2 on csp 2 (#283; docs/plans/lt2-resource-transactional.md): the resources a deployment names, each L-T1 leg
+// decomposed into the transactions those resources perform (step 1, §3.1, §3.2), and DistributedResource, which
+// times them on their resources and applies the values in that order (step 2, §3.3, §3.4; below).
 //
 // THE VOCABULARY is ADR 0002 §3.3's, closed: every resource reads and writes, except the compute tile, which only
 // pushes. A transaction is made only through make_hop(), which refuses any other pairing, so no transaction can read
@@ -53,12 +53,18 @@
 #include <sw/kpu/program/platform/deployment_spec.hpp>
 #include <sw/kpu/program/tile_program.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
+#include <limits>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace sw::kpu::program::csp {
@@ -144,6 +150,7 @@ struct ResourceTxn {
     std::uint32_t hop = 0;       // its place on the leg's path
     std::uint32_t block = 0, blocks = 1;
     std::uint32_t bytes = 0;     // the block's bytes: kLt2BlockBytes, or the tile's remainder; 0 for a compute
+    bool side = false;           // a side operand's read (LegPath::side)
 };
 
 // The transactions of one leg, block by block, each block hop by hop.
@@ -154,15 +161,22 @@ inline std::vector<ResourceTxn> expand(const LegPath& l) {
         const std::uint64_t done = std::uint64_t(b) * kLt2BlockBytes;
         const auto bytes = static_cast<std::uint32_t>(l.bytes == 0 ? 0 : std::min<std::uint64_t>(kLt2BlockBytes, l.bytes - done));
         for (std::uint32_t h = 0; h < l.path.size(); ++h)
-            out.push_back(ResourceTxn{l.action, l.leg, l.path[h].resource, l.path[h].verb, l.tile, h, b, l.blocks, bytes});
+            out.push_back(ResourceTxn{l.action, l.leg, l.path[h].resource, l.path[h].verb, l.tile, h, b, l.blocks, bytes, l.side});
     }
     return out;
 }
 
-// The resources of one dmm_mesh device (§3.1), and how many transactions each serves at once.
+// The clocks a rate is converted with, in GHz: L-CA's defaults (DmmMachine's options), since the spec declares
+// neither. L-T2 counts KPU cycles, as L-T1 does.
+struct Lt2Clocks {
+    double kpu_ghz = 1.0;   // the L3 tile, its movers and the fabric
+    double l2_ghz = 0.25;   // the compute tile's L2 banks
+};
+
+// The resources of one dmm_mesh device (§3.1): how many transactions each serves at once, and its rate per port.
 class Resources {
 public:
-    Resources(const platform::DeviceSpecification& d, Dim nodes) : element_bytes_(d.element_bytes) {
+    Resources(const platform::DeviceSpecification& d, Dim nodes, Lt2Clocks clk = {}) : element_bytes_(d.element_bytes) {
         if (d.topology != "dmm_mesh")
             throw std::invalid_argument("L-T2: a csp 2 program runs on a dmm_mesh; this device is '" + d.topology + "'");
         if (!d.memory.dram)
@@ -173,6 +187,23 @@ public:
         if (l3_banks_ == 0 || l2_banks_ == 0 || c.l3_tile.bank_ports == 0 || c.compute_tile.streamers.count == 0 ||
             d.memory.dram->channels == 0 || element_bytes_ == 0)
             throw std::invalid_argument("L-T2: the deployment declares a resource with no banks, ports or channels");
+        if (!(clk.kpu_ghz > 0.0) || !(clk.l2_ghz > 0.0)) throw std::invalid_argument("L-T2: a clock must be positive");
+        const platform::DeviceSpecification::MeshNoc noc = d.mesh_noc.value_or(platform::DeviceSpecification::MeshNoc{});
+        // Bytes a port moves in a KPU cycle: a DRAM channel's data rate across its width; an L3 bank a beat a cycle
+        // (mesh_slots.hpp); an L2 bank a row a cycle of its own clock; the movers at their declared rates.
+        const double dram = double(d.memory.dram->data_rate_mtps) * double(d.memory.dram->channel_width_bits) / 8.0 /
+                            (1000.0 * clk.kpu_ghz);
+        rate_[ResourceKind::Memory] = dram;
+        rate_[ResourceKind::DmaEngine] = d.dma.bytes_per_cycle;
+        rate_[ResourceKind::L3Bank] = kLt2BlockBytes;
+        rate_[ResourceKind::BlockMover] = c.l3_tile.block_movers.bytes_per_cycle;
+        rate_[ResourceKind::NocLink] = noc.link_bytes_per_cycle;
+        rate_[ResourceKind::L2Bank] = double(c.compute_tile.l2.row_bytes) * clk.l2_ghz / clk.kpu_ghz;
+        rate_[ResourceKind::Streamer] = c.compute_tile.streamers.bytes_per_cycle;
+        for (const auto& [k, r] : rate_)
+            if (!(r > 0.0) || !std::isfinite(r))
+                throw std::invalid_argument("L-T2: the deployment gives " + ResourceId{k, 0, 0}.to_string() +
+                                            " no positive rate");
         const Dim mcs = d.memory.controllers.value_or(1);
         const Dim engines = d.dma.engines / std::max<Dim>(1, mcs);
         for (Dim mc = 0; mc < mcs; ++mc) {
@@ -198,6 +229,12 @@ public:
         return it->second;
     }
     bool has(const ResourceId& r) const { return ports_.count(r) != 0; }
+    // Bytes a port moves in a KPU cycle. The compute tile has no rate: its compute is timed as L-T1 times it.
+    double rate(ResourceKind k) const {
+        const auto it = rate_.find(k);
+        if (it == rate_.end()) throw std::logic_error("L-T2: " + ResourceId{k, 0, 0}.to_string() + " has no rate");
+        return it->second;
+    }
     const std::map<ResourceId, std::uint32_t>& all() const { return ports_; }
 
     ResourceId bank(const SlotRef& s) const {
@@ -208,6 +245,7 @@ public:
 
 private:
     std::map<ResourceId, std::uint32_t> ports_;
+    std::map<ResourceKind, double> rate_;
     std::uint32_t l3_banks_ = 1, l2_banks_ = 1;
     Dim element_bytes_ = 4;
 
@@ -338,5 +376,171 @@ inline std::vector<LegPath> decompose(const DistributedProgram& p, const TilePro
     }
     return out;
 }
+
+
+// ---------------------------------------------------------------------------
+// L-T2 (#283, step 2; the plan's §3.3, §3.4): L-T1's schedule, each leg timed on its resources.
+// ---------------------------------------------------------------------------
+// Every rule L-T1 applies stays: an action waits for its data, its slot's credit, its process (in order, one leg at
+// a time) or Streamer lane, DRAM's order, and a store buffer's credit. What changes is how long a leg takes: L-T1
+// charges its tile move's cost on one lane; L-T2 runs the leg's transactions (decompose(), above) on the resources
+// they name, from the cycle L-T1's rules let the leg start:
+//   - block b at hop h starts once block b has left hop h-1 and once block b-1 has started at hop h (a leg's blocks
+//     go in order), on the port of its resource that frees first, and holds that port bytes / rate cycles;
+//   - the compute tile's pushes of a stream and of a drain-out take no time of their own: the Streamer's rate
+//     governs them. Its compute holds the tile for L-T1's duration (its chain model: the fabric is not decomposed);
+//   - a leg's side operands are read first, from the same start, and its tile's blocks start once they are in (a
+//     mover permutes or applies an epilogue only with its operands); a call's side operands, the Combiner's, are
+//     read beside its compute. The leg finishes when its last transaction does.
+// A list schedule: legs take their resources in L-B's order, and a later leg does not fill an earlier gap. Times
+// are kept fractional, so a 64-byte block on a 256-byte-a-cycle Streamer costs a quarter cycle, and a leg's start
+// and finish are rounded out to whole cycles.
+//
+// The values are L-T1's machinery unchanged (apply_timed on these spans), so they are checked against L-B's bit for
+// bit, and a failure names L-T2. UNCALIBRATED: L-CA's transactions calibrate it (the plan's step 6).
+class DistributedResource : public DistributedTransactional {
+public:
+    // One transaction, as it ran.
+    struct Timed {
+        ResourceTxn txn;
+        double start = 0.0, finish = 0.0;
+    };
+    // Per resource: its transactions' time on a port; the time they waited for a port once their block was there; and
+    // of that, the time they waited behind another leg's transaction (contention, not a leg's own blocks queueing).
+    struct Use {
+        double busy = 0.0, waited = 0.0, contended = 0.0;
+        std::size_t transactions = 0;
+    };
+
+    explicit DistributedResource(const platform::DeviceSpecification& d, Lt2Clocks clk = {})
+        : DistributedTransactional(view(d)), spec_(d), clk_(clk) {
+        level_ = "L-T2";
+    }
+
+    Summary run(const DistributedProgram& p, const TileProgram& inputs, const std::vector<std::size_t>& executed) {
+        res_.emplace(spec_, p.node_count(), clk_);
+        legs_ = decompose(p, inputs, executed, *res_);
+        main_.clear();
+        side_.clear();
+        for (std::size_t k = 0; k < legs_.size(); ++k) {
+            const LegPath& l = legs_[k];
+            if (l.side) side_[{l.action, l.leg}].push_back(k);
+            else main_[{l.action, l.leg, l.tile.to_string()}].push_back(k);
+        }
+        free_at_.clear();
+        use_.clear();
+        timed_.clear();
+        return DistributedTransactional::run(p, inputs, executed);
+    }
+
+    const std::vector<Timed>& transactions() const { return timed_; }
+    const std::map<ResourceId, Use>& use() const { return use_; }
+    const Resources& resources() const { return *res_; }
+
+protected:
+    Placed place(std::size_t action, Leg leg, const TileCoord& tile, Cycle earliest, Cycle duration) override {
+        const auto it = main_.find({action, leg, tile.to_string()});
+        if (it == main_.end() || it->second.empty())
+            throw std::logic_error("L-T2: action " + std::to_string(action) + "'s " + DistributedTransactional::name(leg) +
+                                   " leg of " + tile.to_string() + " was not decomposed");
+        const LegPath& l = legs_[it->second.front()];
+        it->second.pop_front();
+        const double t0 = double(earliest);
+        double first = std::numeric_limits<double>::infinity(), last = t0;
+        const auto run_path = [&](const LegPath& lp, double from) {
+            const auto [s, f] = leg == Leg::Compute && !lp.side ? compute(lp, from, double(duration)) : blocks(lp, from);
+            first = std::min(first, s);
+            last = std::max(last, f);
+            return f;
+        };
+        // Its side operands first: a mover writes a permuted tile, or one with an epilogue, only once it holds the
+        // pivot or the operands (CodeRabbit, local review of step 2). A call's are the Combiner's, for its result on
+        // the way out, so its compute need not wait for them.
+        double sides = t0;
+        if (const auto sd = side_.find({action, leg}); sd != side_.end()) {
+            for (const std::size_t k : sd->second) sides = std::max(sides, run_path(legs_[k], t0));
+            side_.erase(sd);
+        }
+        run_path(l, leg == Leg::Compute ? t0 : sides);
+        if (!std::isfinite(first)) first = t0;
+        const auto start = static_cast<Cycle>(std::floor(first));
+        return Placed{start, std::max(start, static_cast<Cycle>(std::ceil(last - 1e-9)))};
+    }
+
+private:
+    platform::DeviceSpecification spec_;
+    Lt2Clocks clk_;
+    std::optional<Resources> res_;
+    std::vector<LegPath> legs_;
+    std::map<std::tuple<std::size_t, Leg, std::string>, std::deque<std::size_t>> main_;
+    std::map<std::pair<std::size_t, Leg>, std::vector<std::size_t>> side_;
+    struct Port {
+        double free = 0.0;
+        std::size_t leg = std::numeric_limits<std::size_t>::max();   // the leg that last held it
+    };
+    std::map<ResourceId, std::vector<Port>> free_at_;   // per resource, when each port frees, and for which leg
+    std::map<ResourceId, Use> use_;
+    std::vector<Timed> timed_;
+
+    std::size_t index(const LegPath& l) const { return static_cast<std::size_t>(&l - legs_.data()); }
+
+    static characterize::DeviceDescriptor view(const platform::DeviceSpecification& d) {
+        platform::DeploymentSpec one;
+        one.devices = {d};
+        return one.device_view(0);
+    }
+
+    // Take the port of `r` that frees first, from `ready`, for `dur`, for leg `leg`: when the transaction starts.
+    double take(const ResourceId& r, double ready, double dur, std::size_t leg) {
+        std::vector<Port>& ports = free_at_[r];
+        if (ports.empty()) ports.assign(res_->ports(r), Port{});
+        const auto p = std::min_element(ports.begin(), ports.end(), [](const Port& a, const Port& b) { return a.free < b.free; });
+        const double start = std::max(ready, p->free);
+        Use& u = use_[r];
+        u.busy += dur;
+        u.waited += start - ready;
+        if (p->leg != leg) u.contended += start - ready;
+        ++u.transactions;
+        p->free = start + dur;
+        p->leg = leg;
+        return start;
+    }
+
+    // A compute: the tile's one push, for L-T1's duration.
+    std::pair<double, double> compute(const LegPath& l, double t0, double dur) {
+        const ResourceTxn tx = expand(l).front();
+        const double s = take(tx.resource, t0, dur, index(l));
+        timed_.push_back(Timed{tx, s, s + dur});
+        return {s, s + dur};
+    }
+
+    // A movement: its blocks through its path, pipelined.
+    std::pair<double, double> blocks(const LegPath& l, double t0) {
+        std::vector<double> left(l.blocks, t0);   // when each block left the previous hop
+        double first = std::numeric_limits<double>::infinity(), last = t0;
+        for (std::uint32_t h = 0; h < l.path.size(); ++h) {
+            const Hop& hop = l.path[h];
+            const bool free_push = hop.resource.kind == ResourceKind::Fabric;   // the Streamer's rate governs it
+            double prev_start = t0;
+            for (std::uint32_t b = 0; b < l.blocks; ++b) {
+                ResourceTxn tx{l.action, l.leg, hop.resource, hop.verb, l.tile, h, b, l.blocks, 0, l.side};
+                const std::uint64_t done = std::uint64_t(b) * kLt2BlockBytes;
+                tx.bytes = static_cast<std::uint32_t>(std::min<std::uint64_t>(kLt2BlockBytes, l.bytes - done));
+                const double ready = std::max(left[b], prev_start);
+                double s = ready, dur = 0.0;
+                if (!free_push) {
+                    dur = double(tx.bytes) / res_->rate(hop.resource.kind);
+                    s = take(hop.resource, ready, dur, index(l));
+                }
+                prev_start = s;
+                left[b] = s + dur;
+                first = std::min(first, s);
+                last = std::max(last, s + dur);
+                timed_.push_back(Timed{tx, s, s + dur});
+            }
+        }
+        return {first, last};
+    }
+};
 
 }  // namespace sw::kpu::program::csp

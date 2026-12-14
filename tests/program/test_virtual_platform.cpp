@@ -752,7 +752,7 @@ TEST_CASE("Platform: a csp 2 program loads, and every level runs it against L-B"
     CHECK(vp2.run_mesh(h2, ExecutionLevel::CycleAccurate).identity == lca.identity);
 }
 
-TEST_CASE("Platform: a csp 2 handle is checked, and what the platform cannot run is refused by name",
+TEST_CASE("Platform: a csp 2 handle is checked, L-T2 runs it, and a broken program is refused at load",
           "[program][platform][mesh][m4]") {
     VirtualPlatform vp(read_spec_file("tests/program/deploy/kpu_dmm_2x2.json"));
     CHECK_THROWS_WITH(vp.run_mesh(MeshProgramHandle{}, ExecutionLevel::Behavioral),
@@ -762,7 +762,12 @@ TEST_CASE("Platform: a csp 2 handle is checked, and what the platform cannot run
     const MeshProgramHandle h = vp.load_mesh(p, csp::distributed_inputs(p, 1));
     VirtualPlatform other(read_spec_file("tests/program/deploy/kpu_dmm_2x2.json"));
     CHECK_THROWS_WITH(other.mesh_text(h), Catch::Matchers::ContainsSubstring("another platform's"));
-    CHECK_THROWS_WITH(vp.run_mesh(h, ExecutionLevel::ResourceTransactional), Catch::Matchers::ContainsSubstring("#283"));
+    // L-T2 runs it (#283), and its values are L-B's.
+    const MeshPlatformRun lt2 = vp.run_mesh(h, ExecutionLevel::ResourceTransactional);
+    INFO(lt2.failure);
+    CHECK(lt2.ok());
+    CHECK(lt2.makespan > 0);
+    CHECK(lt2.identity.level == ExecutionLevel::ResourceTransactional);
     // A program whose structure does not hold is refused at load.
     p.actions.front().channel = 999;
     CHECK_THROWS_AS(vp.load_mesh(p, csp::distributed_inputs(p, 1)), std::invalid_argument);

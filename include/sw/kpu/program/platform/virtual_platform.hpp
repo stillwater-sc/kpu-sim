@@ -41,6 +41,7 @@
 #include <sw/kpu/program/csp/distributed_check.hpp>
 #include <sw/kpu/program/csp/distributed_tileops.hpp>
 #include <sw/kpu/program/csp/distributed_transactional.hpp>
+#include <sw/kpu/program/csp/distributed_resource.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/driver/execution_level.hpp>
 #include <sw/kpu/program/driver/step_cursor.hpp>
@@ -156,15 +157,16 @@ private:
 //   L-B (Behavioral)          its values: every operand as the program leaves it, the oracle;
 //   L-T1 (BlockSequential)    its makespan in cycles, at the tile-move costs, and its values, applied in its timed
 //                             order, with the tiles it left unlike L-B's (none: it agreed; #795);
+//   L-T2 (ResourceTransactional)  the same, each leg's transactions timed on the deployment's resources (#283);
 //   L-CA (CycleAccurate)      the mesh machine: its time, and the tiles it left unlike L-B's (none: it agreed), or
 //                             why it did not run (a program it does not model yet, #794).
 struct MeshPlatformRun {
     RunIdentity identity;
-    std::optional<TileProgram> values;          // L-B's DRAM; L-T1's, in its timed order (#795)
-    std::uint64_t makespan = 0;                 // L-T1: its cycles; L-CA: KPU cycles
+    std::optional<TileProgram> values;          // L-B's DRAM; L-T1's and L-T2's, in their timed orders (#795, #283)
+    std::uint64_t makespan = 0;                 // L-T1, L-T2: their cycles; L-CA: KPU cycles
     std::optional<std::string> not_run;         // L-CA: why it did not run
-    std::vector<std::string> mismatches;        // L-T1, L-CA: tiles unlike L-B's
-    std::string failure;                        // L-T1: a schedule its values cannot run in; L-CA: a refusal by its
+    std::vector<std::string> mismatches;        // L-T1, L-T2, L-CA: tiles unlike L-B's
+    std::string failure;                        // L-T1, L-T2: a schedule its values cannot run in; L-CA: a refusal by its
                                                 // checks, a deadlock; either: the first mismatch
     bool ok() const { return !not_run && mismatches.empty() && failure.empty(); }
 };
@@ -279,11 +281,21 @@ public:
                 }
                 return r;
             }
-            case ExecutionLevel::ResourceTransactional:
-                break;
+            case ExecutionLevel::ResourceTransactional: {
+                // L-T2 (#283): L-T1's schedule, each leg's transactions timed on the deployment's resources.
+                csp::DistributedBehavioral lb;
+                lb.run(e.program, e.inputs);
+                csp::DistributedResource lt(spec_.device(0));
+                r.makespan = lt.run(e.program, e.inputs, lb.executed()).makespan;
+                r.values = lt.values().dram();
+                r.failure = lt.value_failure();
+                if (r.failure.empty()) r.mismatches = csp::value_differences(lt.values(), lb.values());
+                if (r.failure.empty() && !r.mismatches.empty()) r.failure = r.mismatches.front();
+                return r;
+            }
         }
         throw std::invalid_argument(std::string("platform: running a csp 2 program at ") + driver::to_string(level) +
-                                    " is not implemented: L-T2 does not exist yet (#283)");
+                                    " is not implemented");
     }
 
     const TileProgram& program(ProgramHandle h) const { return programs_.at(checked(h)); }
