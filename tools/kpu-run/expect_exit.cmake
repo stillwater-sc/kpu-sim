@@ -4,9 +4,9 @@
 #
 # Why this exists: CTest's PASS_REGULAR_EXPRESSION makes CTest IGNORE the exit
 # code, so an output-matching test cannot tell a refusal from a successful run
-# that merely mentions the same words. kpu-run prints "not implemented (#283)" in
-# its normal header on every run, so matching that string alone would pass even if
-# the tool silently fell back to a level that works -- the exact failure the test
+# that merely mentions the same words. kpu-run prints the levels it did not run
+# ("not run: ...") in its normal report, so matching that string alone would pass even
+# if the tool silently fell back to a level that works -- the exact failure the test
 # exists to catch.
 #
 # Usage:

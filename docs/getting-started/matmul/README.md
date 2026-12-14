@@ -131,8 +131,12 @@ csp 2 matmul on dmm1x1 (1 nodes, 6 processes, 8 actions; inputs synthesized)
   every tile the machine left in L3, L2 and DRAM matches L-B's
   L-B's tile-op trace (19 ops) replays to L-B's values
   the operational laws hold on all 306 components and links
-  aflow: 1 node, 0.9 MB
+  aflow: 1 node, 1.0 MB
   L-T1  makespan 166 cycles, 11 tile moves and computes, 1 chains (uncalibrated)
+  L-T1's values, applied in its timed order, match L-B's in every slot and in DRAM
+  L-T2  makespan 251 cycles, 465 resource transactions in 11 tile moves and computes (uncalibrated)
+  L-T2's busiest resources: memory[0] 35.9%, dma[0, 0] 25.5%, l3[0].bank[0] 25.5%
+  L-T2's values, applied in its timed order, match L-B's in every slot and in DRAM
   run directory: runs/matmul/one_tile (open it with tools/debug-server)
 ```
 
@@ -150,10 +154,17 @@ What happened, in order:
    run directory (section 4 reads it).
 6. **"the operational laws hold".** Every component's and link's counters obey flow balance, U = XS
    and N = XR. A timing model whose counters break these is accounting wrongly, whatever its makespan.
-7. **"aflow: 1 node, 0.9 MB".** `--aflow on` recorded node 0's L1 stream buffers and PE array, every
+7. **"aflow: 1 node, 1.0 MB".** `--aflow on` recorded node 0's L1 stream buffers and PE array, every
    clock, into `aflow/` (section 5 reads it). Without it, nothing is recorded and the run is unchanged.
 8. **L-T1** moved whole tiles under the same credits and reports a makespan. It is **uncalibrated**:
-   don't compare its 166 cycles with L-CA's 287. L-T1's values on csp 2 are #795.
+   don't compare its 166 cycles with L-CA's 287. It applies L-B's values in its own timed order, and
+   every slot and DRAM must come out as L-B's.
+9. **L-T2** runs L-T1's schedule with each tile move split into 64-byte blocks, read and written on the
+   deck's resources (DRAM channels, the DMA engine, the L3 and L2 banks, the BlockMovers, the NoC links,
+   the Streamers) and pushed into the compute tile. It reports its makespan and its three busiest resources
+   (their time on their ports over the makespan's), and checks its values as L-T1 does. It is uncalibrated too.
+   `--level resource-transactional` runs it alone beside L-B; `--level` names any one level
+   (`behavioral`, `block-sequential`, `resource-transactional`, `cycle-accurate`), and every level runs by default.
 
 kpu-run exits 0 when everything matches, 1 when the run fails or a tile differs, and 2 on a usage error.
 A failed run still writes `run.json`, with the reason, and the records written before it failed. When

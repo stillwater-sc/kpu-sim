@@ -8,7 +8,7 @@ fidelity level executes that one program:
 |---|---|---|
 | L-B behavioral | a whole move, atomic | computes the values: **the oracle** |
 | L-T1 block-sequential | one tile move, at the tile-move costs | timing, fast; its values, in its timed order, checked against L-B |
-| L-T2 resource-transactional | read/write per resource | not implemented yet (#283) |
+| L-T2 resource-transactional | read/write per resource, push into the compute tile | timing per resource; its values, in its timed order, checked against L-B |
 | L-CA cycle-accurate | the mesh machine, per cycle | **the timing reference** |
 
 Every level must compute L-B's values. A level that times a program without computing it is
@@ -30,7 +30,8 @@ build/examples/program/program_run_levels --program <file.csp> --deploy <spec.js
 (`load_mesh`), which checks it against the deployment. Then:
 - **The oracle** (`mesh_reference`): L-B runs it, its tile-op trace is made, and the trace's replay must reproduce L-B.
 - **Every level** (`run_mesh`): L-B's values; L-T1's makespan, and its values, applied in its timed order and
-  checked against L-B's in every slot and in DRAM; and the mesh machine (L-CA), every tile it leaves in L3, L2 and DRAM
+  checked against L-B's in every slot and in DRAM; L-T2's, the same with each tile move timed as 64-byte blocks on
+  the deployment's resources; and the mesh machine (L-CA), every tile it leaves in L3, L2 and DRAM
   checked against L-B's. A program the machine does not model yet (an fp32 gemm, #794) is not run,
   and the example says why.
 
@@ -41,13 +42,13 @@ A program's slots are its own in `csp 2`: every level executes the slots the pro
 ```text
 behavioral              values: the oracle
 block-sequential        makespan 97 cycles; its values, in its timed order, are L-B's
-resource-transactional  skipped: L-T2 does not exist yet (#283)
+resource-transactional  makespan 171 cycles; its values, in its timed order, are L-B's
 cycle-accurate          makespan 1025 KPU cycles; every tile it left is L-B's
 
 every level that checks values agrees with L-B
 ```
 
-L-T1 is uncalibrated, and L-CA is the timing reference, so their makespans differ.
+L-T1 and L-T2 are uncalibrated, and L-CA is the timing reference, so their makespans differ.
 
 `example_program_run_levels` (the corpus matmul) and `example_program_int8` (the int8 matmul at every level) run it in
 ctest.

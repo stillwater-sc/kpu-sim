@@ -27,8 +27,8 @@ ADR 0002 above all.
   | Level | Interpreter | A transaction is | Computes values |
   |---|---|---|---|
   | **L-B** behavioral | `csp::DistributedBehavioral` | a whole move, atomic | yes, and it is the oracle |
-  | **L-T1** block-sequential | `csp::DistributedTransactional` | one tile move, timed under its own slot's credit | not yet (#795): timing only |
-  | **L-T2** resource-transactional | not built (#283) | per-resource reads and writes | — |
+  | **L-T1** block-sequential | `csp::DistributedTransactional` | one tile move, timed under its own slot's credit | yes, in its timed order (#795) |
+  | **L-T2** resource-transactional | `csp::DistributedResource` | per-resource reads and writes of 64-byte blocks; a push into the compute tile | yes, in its timed order (#283) |
   | **L-CA** cycle-accurate | the mesh machine (`cycle::run_distributed`) | protocol events, cycle by cycle | yes |
 
 - **Values answer to L-B; timing answers to L-CA.** Every level computes values, and every

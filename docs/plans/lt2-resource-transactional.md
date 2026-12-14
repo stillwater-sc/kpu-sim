@@ -1,7 +1,7 @@
 # L-T2 on csp 2: the resource-transactional level (#283)
 
 **Date:** 2026-12-13
-**Status:** In Progress (steps 1 and 2: `csp/distributed_resource.hpp`)
+**Status:** In Progress (steps 1 and 2: `csp/distributed_resource.hpp`; step 3: `kpu-run`, `--level`, the example and the guide)
 
 v0.11.0's exit criterion (`roadmap-to-v1.md`): **L-T2 runs every program L-T1 runs, with values bit-equal to
 L-B's, and per-resource read/write/push events in the spatial viewer.** This plan covers the first two parts.

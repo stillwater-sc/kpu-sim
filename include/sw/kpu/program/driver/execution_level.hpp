@@ -10,8 +10,9 @@
 // signal by construction rather than a judgement call.
 //
 // run_at() is deliberately the only function that names a level (design note
-// §D2). VirtualPlatform (#282) takes this seam over, and the L-T2 interpreter
-// (#283) adds a case here; nothing else in the driver learns an executor type.
+// §D2). VirtualPlatform (#282) took this seam over: the timed levels (L-T1, L-T2, L-CA)
+// run a CSP program through VirtualPlatform::run_mesh; nothing else in the driver learns
+// an executor type.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -97,9 +98,8 @@ inline bool level_implemented(ExecutionLevel l) {
 // which is worse than refusing.
 inline std::string not_implemented_reason(ExecutionLevel l) {
     switch (l) {
-        case ExecutionLevel::ResourceTransactional:
-            return "the L-T2 resource-transactional interpreter is not implemented (#283)";
         case ExecutionLevel::BlockSequential:
+        case ExecutionLevel::ResourceTransactional:
         case ExecutionLevel::CycleAccurate:
             return std::string("a tile-op trace is a trace; ") + short_name(l) +
                    " runs a CSP program (--program file.csp; write one with kpu-csp-gen)";

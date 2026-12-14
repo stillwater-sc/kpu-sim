@@ -47,7 +47,7 @@ The levels differ only in how finely they break up a transaction (ADR 0002):
 |---|---|---|---|
 | **L-B** | behavioral | one whole move, atomic | fastest |
 | **L-T1** | block-sequential | one tile move, timed under its slot's credit | fast |
-| **L-T2** | resource-transactional | per-resource reads and writes (not built yet, #283) | — |
+| **L-T2** | resource-transactional | per-resource reads and writes, 64-byte blocks; a push into the compute tile | fast |
 | **L-CA** | cycle-accurate | protocol events, clock by clock | the baseline |
 
 CSP is the *program layer*, not one of the levels. There is no "CSP model" to compare against

@@ -363,7 +363,7 @@ if(KPU_BUILD_TESTS)
                 -DCMD=$<TARGET_FILE:run>
                 -DARGS=--program$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/matmul_guide/${_n}.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/${_deck}.json$<SEMICOLON>--run-dir$<SEMICOLON>${_dir}${_run_extra}
                 -DEXPECT_CODE=0
-                -DMUST_MATCH=every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B.s.*replays.to.L-B.s.values.*operational.laws.hold.*L-T1.+makespan.*L-T1.s.values,.applied.in.its.timed.order,.match.L-B.s
+                -DMUST_MATCH=every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B.s.*replays.to.L-B.s.values.*operational.laws.hold.*L-T1.+makespan.*L-T1.s.values,.applied.in.its.timed.order,.match.L-B.s.*L-T2..makespan.[0-9]+.cycles.*L-T2.s.values,.applied.in.its.timed.order,.match.L-B.s
                 -DMUST_NOT_MATCH=FAILED|not.run
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
         set_tests_properties(kpu_run_matmul_guide_${_n} PROPERTIES LABELS "program;driver;cycle;dmm"
@@ -661,7 +661,7 @@ if(KPU_BUILD_TESTS)
                 -DCMD=$<TARGET_FILE:run>
                 -DARGS=--program$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/p1_2x2.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${_dmm2}$<SEMICOLON>--run-dir$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1
                 -DEXPECT_CODE=0
-                -DMUST_MATCH=every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B.s.*L-T1..makespan.[0-9]+.cycles.*L-T1.s.values,.applied.in.its.timed.order,.match.L-B.s
+                -DMUST_MATCH=every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B.s.*L-T1..makespan.[0-9]+.cycles.*L-T1.s.values,.applied.in.its.timed.order,.match.L-B.s.*L-T2..makespan.[0-9]+.cycles.*L-T2.s.values,.applied.in.its.timed.order,.match.L-B.s
                 -DMUST_NOT_MATCH=FAILED|not.timed
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
         set_tests_properties(kpu_run_dcsp_p1_tflow PROPERTIES FIXTURES_REQUIRED dcsp_p1_program FIXTURES_SETUP dcsp_p1_tflow)
@@ -697,7 +697,7 @@ if(KPU_BUILD_TESTS)
                 -DCMD=$<TARGET_FILE:run>
                 -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/lu_2x2_64_cyclic.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${_dmm2}$<SEMICOLON>--run-dir$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_lu
                 -DEXPECT_CODE=0
-                -DMUST_MATCH=L-CA..not.run:.*trsm.*L-B.s.tile-op.trace.is.not.made:.*renaming.call.*L-T1..makespan.[0-9]+.cycles.*L-T1.s.values,.applied.in.its.timed.order,.match.L-B.s
+                -DMUST_MATCH=L-CA..not.run:.*trsm.*L-B.s.tile-op.trace.is.not.made:.*renaming.call.*L-T1..makespan.[0-9]+.cycles.*L-T1.s.values,.applied.in.its.timed.order,.match.L-B.s.*L-T2..makespan.[0-9]+.cycles.*L-T2.s.values,.applied.in.its.timed.order,.match.L-B.s
                 -DMUST_NOT_MATCH=FAILED
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
         set_tests_properties(kpu_run_dcsp_lu_tflow PROPERTIES FIXTURES_SETUP dcsp_lu_tflow)
@@ -881,7 +881,7 @@ if(KPU_BUILD_TESTS)
             -DCMD=$<TARGET_FILE:run>
             -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_48x48x48_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json
             -DEXPECT_CODE=0
-            -DMUST_MATCH=csp.2.[A-Za-z0-9_]+.on.dmm1x1_s1.*L-CA..not.run:.*fp32.*tile-op.trace..[0-9]+.ops..replays.to.L-B.s.values.*L-T1..makespan.*L-T1.s.values,.applied.in.its.timed.order,.match.L-B.s
+            -DMUST_MATCH=csp.2.[A-Za-z0-9_]+.on.dmm1x1_s1.*L-CA..not.run:.*fp32.*tile-op.trace..[0-9]+.ops..replays.to.L-B.s.values.*L-T1..makespan.*L-T1.s.values,.applied.in.its.timed.order,.match.L-B.s.*L-T2..makespan.[0-9]+.cycles.*L-T2.s.values,.applied.in.its.timed.order,.match.L-B.s
             -DMUST_NOT_MATCH=FAILED
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
     )
@@ -1007,7 +1007,7 @@ if(KPU_BUILD_TESTS)
             -DMUST_MATCH=.typo..is.not.a.registered.number.system
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     # The flat machine's options retired with its path (M3d-2b-2): each is refused by name, with where its job went.
-    foreach(_opt level window trace-limit no-compare tflow dflow dflow-limit dflow-values dflow-values-cap dflow-lt1
+    foreach(_opt window trace-limit no-compare tflow dflow dflow-limit dflow-values dflow-values-cap dflow-lt1
                  dflow-lca step step-limit timeline bubbles tile-commands memory-subsystem memory-trace memory-counters
                  memory-mflow compute-subsystem compute-trace compute-counters compute-heatmap system system-trace
                  system-counters)
@@ -1030,6 +1030,80 @@ if(KPU_BUILD_TESTS)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
         set_tests_properties(kpu_run_csp_retired_${_opt} PROPERTIES LABELS "program;driver;csp")
     endforeach()
+    # --level selects one timed level beside L-B, the oracle (#283): resource-transactional runs L-T2 alone, and says
+    # the others were not run; every level runs by default. An unknown level, or two, is refused.
+    add_test(NAME kpu_run_csp_level_lt2
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_48x48x48_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--level$<SEMICOLON>resource-transactional
+            -DEXPECT_CODE=0
+            -DMUST_MATCH=L-CA..not.run:.--level.resource-transactional.selects.L-T2.only.*replays.to.L-B.s.values.*L-T1..not.run:.--level.resource-transactional.selects.L-T2.only.*L-T2..makespan.[0-9]+.cycles,.[0-9]+.resource.transactions.*L-T2.s.busiest.resources:.*%.*L-T2.s.values,.applied.in.its.timed.order,.match.L-B.s
+            -DMUST_NOT_MATCH=FAILED|not.timed|L-T1..makespan
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    add_test(NAME kpu_run_csp_level_lt1
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_48x48x48_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--level$<SEMICOLON>L-T1
+            -DEXPECT_CODE=0
+            -DMUST_MATCH=L-CA..not.run:.--level.block-sequential.selects.L-T1.only.*L-T1..makespan.[0-9]+.cycles.*L-T2..not.run:.--level.block-sequential
+            -DMUST_NOT_MATCH=FAILED|L-T2..makespan
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    add_test(NAME kpu_run_csp_level_unknown
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_48x48x48_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--level$<SEMICOLON>lt3
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=unknown.--level..lt3.
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    add_test(NAME kpu_run_csp_level_twice
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_48x48x48_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--level$<SEMICOLON>lt1$<SEMICOLON>--level$<SEMICOLON>lt2
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=--level.is.given.twice
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    if(KPU_PYTHON3)
+        # A value given empty (`--level "$LEVEL"` with LEVEL unset) is not all: refused, not every level run (CodeRabbit's
+        # local review of #283 step 3). Through Python: expect_exit.cmake's argument list drops an empty argument.
+        add_test(NAME kpu_run_csp_level_empty
+            COMMAND ${KPU_PYTHON3} -c "import subprocess, sys; p = subprocess.run(sys.argv[1:] + ['--level', ''], capture_output=True, text=True); print(p.returncode, p.stderr[-300:]); sys.exit(0 if p.returncode == 2 and \"unknown --level ''\" in p.stderr else 1)"
+                    $<TARGET_FILE:run> --program ${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8_t4.csp --deploy ${_s1m})
+        # A run that writes no tile-flow record (--level without L-T1) removes an earlier run's tflow/ from its run
+        # directory, and run.json does not name one (CodeRabbit's local review of #283 step 3).
+        add_test(NAME kpu_run_csp_level_removes_stale_tflow
+            COMMAND ${KPU_PYTHON3} -c "import json, os, shutil, subprocess, sys; d = sys.argv[1]; shutil.rmtree(d, ignore_errors=True); cmd = sys.argv[2:] + ['--run-dir', d]; a = subprocess.run(cmd, capture_output=True, text=True); had = os.path.isdir(os.path.join(d, 'tflow')); b = subprocess.run(cmd + ['--level', 'resource-transactional'], capture_output=True, text=True); m = json.load(open(os.path.join(d, 'run.json'))); ok = a.returncode == 0 and had and b.returncode == 0 and not os.path.exists(os.path.join(d, 'tflow')) and 'tflow' not in m.get('artifacts', {}); print(a.returncode, had, b.returncode, os.path.exists(os.path.join(d, 'tflow')), sorted(m.get('artifacts', {}))); sys.exit(0 if ok else 1)"
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/csp_level_stale_tflow $<TARGET_FILE:run>
+                    --program ${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8_t4.csp --deploy ${_s1m})
+        set_tests_properties(kpu_run_csp_level_empty kpu_run_csp_level_removes_stale_tflow
+                             PROPERTIES LABELS "program;driver;csp;lt2")
+    endif()
+    # A timed level that cannot run the program on the deployment fails the run (CodeRabbit on #871): a 2x2 LU on a
+    # 1x1 deck names memory controllers L-T2 does not have. A call with no cost yet (P3's rowsum) is only "not timed",
+    # at L-T1 and L-T2, and the run passes on L-CA's check.
+    add_test(NAME kpu_run_csp_lt2_deploy_mismatch
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/lu_2x2_64_cyclic.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_dmm_1x1.json$<SEMICOLON>--level$<SEMICOLON>resource-transactional
+            -DEXPECT_CODE=1
+            -DMUST_MATCH=FAILED:.L-T2:.the.deployment.has.no.memory
+            -DMUST_NOT_MATCH=L-T2..not.timed
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    add_test(NAME kpu_run_csp_rowsum_gen
+        COMMAND $<TARGET_FILE:csp-gen> --distributed --algo rowsum --size 32 --tile 16 --target ${_deploy}/kpu_dmm_2x2.json
+                -o ${CMAKE_CURRENT_BINARY_DIR}/rowsum_2x2.csp)
+    set_tests_properties(kpu_run_csp_rowsum_gen PROPERTIES FIXTURES_SETUP kpu_run_rowsum LABELS "program;driver;csp;lt2")
+    add_test(NAME kpu_run_csp_no_cost_not_timed
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/rowsum_2x2.csp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_dmm_2x2.json
+            -DEXPECT_CODE=0
+            -DMUST_MATCH=every.tile.the.machine.left.*L-T1..not.timed:.*no.cost.yet.*L-T2..not.timed:.*no.cost.yet
+            -DMUST_NOT_MATCH=FAILED
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    set_tests_properties(kpu_run_csp_no_cost_not_timed PROPERTIES FIXTURES_REQUIRED kpu_run_rowsum TIMEOUT 120)
+    set_tests_properties(kpu_run_csp_level_lt2 kpu_run_csp_level_lt1 kpu_run_csp_level_unknown kpu_run_csp_level_twice
+                         kpu_run_csp_lt2_deploy_mismatch kpu_run_csp_no_cost_not_timed
+                         PROPERTIES LABELS "program;driver;csp;lt2")
     add_test(NAME kpu_run_csp_sweep_is_782
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
@@ -1368,6 +1442,16 @@ if(KPU_BUILD_TESTS)
             -DMUST_MATCH=a.tile-op.trace.is.a.trace.*kpu-csp-gen
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
     )
+    # A tile-op trace is a trace: L-T2 runs CSP programs too (#283).
+    add_test(NAME kpu_run_tileops_refuses_lt2
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${_corpus}/matmul_48x48x48_t16.tileops$<SEMICOLON>--level$<SEMICOLON>resource-transactional
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=a.tile-op.trace.is.a.trace.*L-T2.runs.a.CSP.program
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake
+    )
+    set_tests_properties(kpu_run_tileops_refuses_lt2 PROPERTIES LABELS "program;driver;csp;lt2")
     set_tests_properties(kpu_run_csp_matmul kpu_run_csp_emit_result kpu_run_csp_lu_skips_lca kpu_run_csp_rejects_algo kpu_run_tileops_refuses_lca kpu_run_refuses_csp1 csp_gen_linear_requant kpu_run_csp_linear_requant csp_gen_linear_requant_channels kpu_run_csp_requant_channels_synthesized kpu_run_tileops_refuses_sweep PROPERTIES LABELS "program;driver;csp")
 
     # ---- the machine as a spec (#282 increment 4) ---------------------------------

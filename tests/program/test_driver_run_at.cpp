@@ -61,10 +61,10 @@ TEST_CASE("a level with no interpreter is refused, never substituted",
                              ExecutionLevel::CycleAccurate}) {
         REQUIRE_FALSE(level_implemented(l));
         CHECK_THROWS_AS(run_at(l, p, device, Placement::single(1)), std::invalid_argument);
-        // The refusal has to say where to follow it up, or it is just a dead end: L-T2's is
-        // #283; L-T1 and L-CA run CSP programs, not a tile-op trace (kpu-run-csp-programs 4e).
-        CHECK(not_implemented_reason(l).find(l == ExecutionLevel::ResourceTransactional ? "#283" : "kpu-csp-gen") !=
-              std::string::npos);
+        // The refusal has to say where to follow it up, or it is just a dead end: L-T1, L-T2 and
+        // L-CA run CSP programs, not a tile-op trace (kpu-run-csp-programs 4e; L-T2, #283).
+        CHECK(not_implemented_reason(l).find("kpu-csp-gen") != std::string::npos);
+        CHECK(not_implemented_reason(l).find(short_name(l)) != std::string::npos);
     }
     CHECK(level_implemented(ExecutionLevel::Behavioral));
     // And nothing ran: the operand is bit-for-bit what the trace's inputs left there.
