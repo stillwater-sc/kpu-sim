@@ -897,9 +897,17 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
             for (std::size_t i = 1; i < diffs.size() && i < 20; ++i) o << "          " << diffs[i] << "\n";
         }
         lt1_line = o.str();
-        if (manifest) tflow = record::build_csp2_record(p, lt, in, *spec, 0);
-    } catch (const std::exception& e) {
+        // Its record is the view's, not a check: a record it cannot build is noted, and the run goes on (as before #871).
+        if (manifest) try {
+            tflow = record::build_csp2_record(p, lt, in, *spec, 0);
+        } catch (const std::exception& e) {
+            lt1_line += std::string("  L-T1's record (tflow/) is not built: ") + e.what() + "\n";
+        }
+    } catch (const csp::NotTimed& e) {
         lt1_line = std::string("  L-T1  not timed: ") + e.what() + "\n";
+    } catch (const std::exception& e) {   // not a cost it lacks: a schedule it cannot run, which fails the run
+        lt1_bad = e.what();
+        lt1_line = std::string("  FAILED: ") + lt1_bad + "\n";
     }
     // L-T2 (#283): L-T1's schedule, each leg's transactions (64-byte blocks, read and write per resource, push into the
     // compute tile) timed on the deployment's resources. Its values, applied in its own timed order, are checked
@@ -941,8 +949,11 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
             for (std::size_t i = 1; i < diffs.size() && i < 20; ++i) o << "          " << diffs[i] << "\n";
         }
         lt2_line = o.str();
-    } catch (const std::exception& e) {
+    } catch (const csp::NotTimed& e) {
         lt2_line = std::string("  L-T2  not timed: ") + e.what() + "\n";
+    } catch (const std::exception& e) {   // as L-T1's: a resource the deployment lacks fails the run (CodeRabbit on #871)
+        lt2_bad = e.what();
+        lt2_line = std::string("  FAILED: ") + lt2_bad + "\n";
     }
     // Its record, beside the machine's, or alone when L-CA refused: a failure to write it is noted, and the run keeps
     // what it has (local review of M3b-2). The name it is written under, or empty.

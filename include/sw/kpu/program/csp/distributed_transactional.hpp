@@ -71,6 +71,13 @@
 
 namespace sw::kpu::program::csp {
 
+// A program the timed levels (L-T1, L-T2) have no cost for yet: a vector or a reduction call. It is not the
+// program's failure, and a run reports the level "not timed". Every other exception from these levels (a slot read
+// that holds nothing, a resource the deployment does not have) is the run's failure (CodeRabbit on #871).
+struct NotTimed : std::logic_error {
+    using std::logic_error::logic_error;
+};
+
 class DistributedTransactional {
 public:
     using Cycle = std::uint64_t;
@@ -469,7 +476,7 @@ private:
         else if (a.op == "laswp") op.kind = TileOpKind::PivotApply;
         else if (a.op == "trsm_ll") { op.kind = TileOpKind::TrsmLowerLeft; op.inputs = {t(0)}; }
         else if (a.op == "trsm_ur") { op.kind = TileOpKind::TrsmUpperRight; op.inputs = {t(0)}; }
-        else throw std::logic_error("L-T1: call " + a.op + " has no cost yet (a vector or a reduction call)");
+        else throw NotTimed("L-T1: call " + a.op + " has no cost yet (a vector or a reduction call)");
         return op;
     }
 

@@ -1077,7 +1077,32 @@ if(KPU_BUILD_TESTS)
         set_tests_properties(kpu_run_csp_level_empty kpu_run_csp_level_removes_stale_tflow
                              PROPERTIES LABELS "program;driver;csp;lt2")
     endif()
+    # A timed level that cannot run the program on the deployment fails the run (CodeRabbit on #871): a 2x2 LU on a
+    # 1x1 deck names memory controllers L-T2 does not have. A call with no cost yet (P3's rowsum) is only "not timed",
+    # at L-T1 and L-T2, and the run passes on L-CA's check.
+    add_test(NAME kpu_run_csp_lt2_deploy_mismatch
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/lu_2x2_64_cyclic.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_dmm_1x1.json$<SEMICOLON>--level$<SEMICOLON>resource-transactional
+            -DEXPECT_CODE=1
+            -DMUST_MATCH=FAILED:.L-T2:.the.deployment.has.no.memory
+            -DMUST_NOT_MATCH=L-T2..not.timed
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    add_test(NAME kpu_run_csp_rowsum_gen
+        COMMAND $<TARGET_FILE:csp-gen> --distributed --algo rowsum --size 32 --tile 16 --target ${_deploy}/kpu_dmm_2x2.json
+                -o ${CMAKE_CURRENT_BINARY_DIR}/rowsum_2x2.csp)
+    set_tests_properties(kpu_run_csp_rowsum_gen PROPERTIES FIXTURES_SETUP kpu_run_rowsum LABELS "program;driver;csp;lt2")
+    add_test(NAME kpu_run_csp_no_cost_not_timed
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/rowsum_2x2.csp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_dmm_2x2.json
+            -DEXPECT_CODE=0
+            -DMUST_MATCH=every.tile.the.machine.left.*L-T1..not.timed:.*no.cost.yet.*L-T2..not.timed:.*no.cost.yet
+            -DMUST_NOT_MATCH=FAILED
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    set_tests_properties(kpu_run_csp_no_cost_not_timed PROPERTIES FIXTURES_REQUIRED kpu_run_rowsum TIMEOUT 120)
     set_tests_properties(kpu_run_csp_level_lt2 kpu_run_csp_level_lt1 kpu_run_csp_level_unknown kpu_run_csp_level_twice
+                         kpu_run_csp_lt2_deploy_mismatch kpu_run_csp_no_cost_not_timed
                          PROPERTIES LABELS "program;driver;csp;lt2")
     add_test(NAME kpu_run_csp_sweep_is_782
         COMMAND ${CMAKE_COMMAND}
