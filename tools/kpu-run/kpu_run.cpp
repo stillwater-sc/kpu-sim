@@ -25,6 +25,7 @@
 #include <sw/kpu/program/csp/distributed_tileops.hpp>
 #include <sw/kpu/program/csp/distributed_transactional.hpp>
 #include <sw/kpu/program/csp/distributed_resource.hpp>
+#include <sw/kpu/program/csp/distributed_step.hpp>
 #include <sw/kpu/program/tile_program_reference.hpp>
 #include <sw/kpu/cycle/system/machine_run.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
@@ -121,6 +122,11 @@ kpu-run runs a program; it does not write one. kpu-csp-gen writes CSP programs.
                             ends in .dcsp
   --bin-ps <ps>             a dcsp run's XUE bin, in picoseconds: xue/'s finest time step, and
                             its size, which grows as the run's length over it (default 1000, 1 ns)
+  --step                    after the run, walk a csp 2 program a step at a time: at L-B an action a
+                            step, executed (the default), or with --level resource-transactional at
+                            L-T2 a resource transaction a step, each action's values taking effect
+                            once it finishes. L-T1 and L-CA do not step yet
+  --step-limit <n>          the steps --step shows (default 40; 0: every step)
   --program <file.tileops>  execute a tile-op trace FROM A FILE (#265). A tile-op trace is the
                             oracle CSP runs answer to: it runs at L-B only. With it:
                             --fill-inputs (synthesize the inputs of a file that carries
@@ -602,23 +608,80 @@ bool parse_aflow(const std::string& spec, sw::kpu::cycle::AflowWindow& w, std::s
     return true;
 }
 
+// One action, as --step names it: "load A[0,0] to l3[0]:0", "call gemm to C[0,0] at l2[0]:5".
+std::string describe_action(const csp::MeshAction& a) {
+    using K = csp::MeshAction::Kind;
+    std::string s;
+    switch (a.kind) {
+        case K::Load: s = "load"; break;
+        case K::Push: s = "push"; break;
+        case K::Feed: s = "feed"; break;
+        case K::Drain: s = "drain"; break;
+        case K::Store: s = "store"; break;
+        case K::Call: s = "call " + a.op + (a.accumulate ? " (accumulate)" : ""); break;
+    }
+    if (a.kind == K::Call) {
+        if (!a.tile.operand.empty()) s += " to " + a.tile.to_string();
+        if (a.to) s += " at " + a.to->to_string();
+        return s;
+    }
+    s += " " + a.tile.to_string();
+    if (a.from) s += " from " + a.from->to_string();
+    if (a.to) s += " to " + a.to->to_string();
+    return s;
+}
+
+// --step's walk: one line a step, up to `limit` (0: every step), then where it stopped.
+void print_steps(csp::MeshStepper* st, const std::string& note, ExecutionLevel level, std::uint32_t limit) {
+    const bool lt2 = level == ExecutionLevel::ResourceTransactional;
+    std::cout << "\nstepping " << short_name(level);
+    if (!st) {
+        std::cout << ": not stepped: " << note << "\n";
+        return;
+    }
+    std::cout << ": " << st->size() << " steps (" << (lt2 ? "a resource transaction" : "an action, executed") << " a step)"
+              << (limit && st->size() > limit ? ", showing the first " + std::to_string(limit) : "") << "\n";
+    // The limit is checked BEFORE advancing: a step is not free, it executes.
+    while (!limit || st->position() < limit) {
+        if (!st->step()) break;
+        const csp::MeshStep& s = st->current();
+        std::ostringstream line;
+        line << "  " << std::setw(5) << std::right << st->position() << "  ";
+        if (lt2 && s.txn) {
+            const auto& t = s.txn->txn;
+            line << "@" << std::left << std::setw(10) << std::fixed << std::setprecision(2) << s.at << " "
+                 << t.resource.to_string() << " " << csp::name(t.verb) << " block " << t.block + 1 << "/" << t.blocks
+                 << " of " << t.tile.to_string() << (t.side ? " (side)" : "") << ", "
+                 << csp::DistributedTransactional::name(t.leg) << " of " << st->where(s.action);
+            for (const std::size_t k : s.applied)
+                line << "\n" << std::string(16, ' ') << "ran " << st->where(k) << ": " << describe_action(st->program().actions.at(k));
+        } else {
+            line << st->where(s.action) << ": " << describe_action(st->program().actions.at(s.action));
+        }
+        std::cout << line.str() << "\n";
+    }
+    std::cout << "  stopped after " << st->position() << " of " << st->size() << " steps\n";
+}
+
 int run_dcsp_program(const std::vector<std::string>& a, const std::string& path) {
     // The one program format, csp 2: its inputs (synthesized, or a tile-op trace file's) and its trace outputs, written only after
     // every level agreed. (A flat program came here translated onto a 1x1 mesh until the flat format retired: the
     // one-format migration's M5-3b.)
     static const std::set<std::string> kOptions = {"--program", "--deploy", "--run-dir", "--bin-ps", "--inputs",
                                                    "--emit-tileops", "--emit-tileops-kernel", "--emit-tileops-result",
-                                                   "--aflow", "--level"};
+                                                   "--aflow", "--level", "--step", "--step-limit"};
     for (const std::string& t : a) {
         if (t.rfind("--", 0) != 0 || kOptions.count(t)) continue;
         std::cerr << "kpu-run: " << t << " does not apply to a csp 2 program, which takes --deploy, --level, --run-dir, "
-                     "--bin-ps, --inputs, --aflow and --emit-tileops*\n";
+                     "--bin-ps, --inputs, --aflow, --step, --step-limit and --emit-tileops*\n";
         return 2;
     }
     std::string err, run_dir, inputs_path, emit_result, emit_trace, emit_kernel, aflow_spec, level_arg;
     std::vector<std::string> deploys;
     std::uint32_t bin_ps = 1000;   // the XUE series' bin (#715: a dcsp run had no option for it)
+    std::uint32_t step_limit = 40;  // --step's steps shown (0: every one)
     if (!arg_all(a, "--deploy", deploys, err) || !arg_required(a, "--run-dir", run_dir, err) ||
+        !parse_dim(a, "--step-limit", 40, step_limit, err) ||
         !parse_dim(a, "--bin-ps", 1000, bin_ps, err) || !arg_required(a, "--inputs", inputs_path, err) ||
         !arg_required(a, "--emit-tileops-result", emit_result, err) || !arg_required(a, "--emit-tileops", emit_trace, err) ||
         !arg_required(a, "--emit-tileops-kernel", emit_kernel, err) || !arg_required(a, "--aflow", aflow_spec, err) ||
@@ -765,6 +828,28 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
                 std::cerr << "kpu-run: --aflow: node " << n << " is not in the program's " << p.node_count() << "-node mesh\n";
                 return 2;
             }
+    // --step (#781; #283 step 5): walk the program a step at a time, at L-B (an action a step, the default) or at
+    // the level --level names when it steps (L-T2: a resource transaction a step). A level that does not step is a
+    // usage error, refused before anything runs. A program the stepper cannot walk is reported with the steps, and
+    // the run reports it as it fails.
+    const bool do_step = has_flag(a, "--step");
+    if (!do_step && sw::kpu::program::driver::arg_present(a, "--step-limit")) {
+        std::cerr << "kpu-run: --step-limit limits --step, which is not given\n";
+        return 2;
+    }
+    std::unique_ptr<csp::MeshStepper> stepper;
+    std::string step_note;
+    const ExecutionLevel step_level = only ? *only : ExecutionLevel::Behavioral;
+    if (do_step) {
+        try {
+            stepper = csp::make_mesh_stepper(step_level, p, inputs, device);
+        } catch (const std::invalid_argument& e) {
+            std::cerr << "kpu-run: --step: " << e.what() << "\n";
+            return 2;
+        } catch (const std::exception& e) {
+            step_note = e.what();
+        }
+    }
     // The trace outputs, each its own file, and none of them a file the run directory holds or lies inside one of its
     // bundles: checked before anything is written (local review of M3d-2a: --emit-tileops and --emit-tileops-result naming one
     // file wrote the trace over the results, and exit 0).
@@ -1114,6 +1199,7 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
     }
     summary << lt1_line << lt2_line;
     std::cout << summary.str();
+    if (do_step) print_steps(stepper.get(), step_note, step_level, step_limit);
     const bool lca_good = !lca_not_run.empty() || (r.ok && laws.empty());
     const bool good = lca_good && replay_bad.empty() && lt1_bad.empty() && lt2_bad.empty();
     const int code = good ? 0 : 1;
@@ -1245,8 +1331,6 @@ int main(int argc, char** argv) {
             {"--dflow-values-cap", "the v6 options retired: --run-dir writes lb.dflow/ with every tile's values when the mesh machine runs the program and the record carries its types"},
             {"--dflow-lt1", "L-T1's own timed .dflow retired; --run-dir writes L-T1's tile-flow record, tflow/, when L-T1 can time the program"},
             {"--dflow-lca", "--run-dir writes the mesh machine's dflow/ (version 7); the v6 options retired"},
-            {"--step", "stepping csp 2's L-B is #781 (v0.11.0)"},
-            {"--step-limit", "stepping csp 2's L-B is #781 (v0.11.0)"},
             {"--timeline", "the L-T1 legs as a Chrome trace on csp 2 is #791 (v0.11.0); the tile-flow view (tflow/) shows them"},
             {"--bubbles", "the reuse and bubble report on csp 2 is #792 (v0.11.0)"},
             {"--tile-commands", "the RTL tile-command lowering moved out of v0.10.0 (D4, #397)"},

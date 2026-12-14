@@ -137,8 +137,9 @@ next: it walks a program through every stage, with the code for each. In short:
                                                                     counters.json, xue/
 ```
 
-Stepping (`--step`, #781), the L-T1 timeline (#791) and the bubble report (#792) retired with the flat format and
-come back on `csp 2` in v0.11.0.
+`--step` walks a `csp 2` program after its run: at L-B an action a step, executed, or with
+`--level resource-transactional` at L-T2 a resource transaction a step (#781, #283). The L-T1 timeline (#791) and the
+bubble report (#792) retired with the flat format and come back on `csp 2` in v0.11.0.
 
 The pieces you will touch most:
 

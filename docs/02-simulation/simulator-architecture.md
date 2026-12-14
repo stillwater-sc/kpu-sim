@@ -165,8 +165,8 @@ reads the program and the deployment, and calls the levels. It runs programs and
 | `counters.json`, `xue/`, `structure.json`, `run.json`, `summary.txt` | `cycle/system/machine_run.hpp` | the debug server |
 | `.dflow` v6, `.tflow` v4-6: the flat format's records | no longer written (M6-3); `read_dflow`, `read_tflow` read them | `tests/fixtures/v6` |
 
-Retired with the flat format and coming back on `csp 2`: stepping (`--step`, #781), the L-T1 timeline (`--timeline`,
-#791), the bubble report (`--bubbles`, #792), and the RTL tile-command lowering (`--tile-commands`, D4, #397).
+Stepping (`--step`) is back on `csp 2`: L-B an action a step, L-T2 a resource transaction a step (#781, #283).
+Retired with the flat format and coming back on `csp 2`: the L-T1 timeline (`--timeline`, #791), the bubble report (`--bubbles`, #792), and the RTL tile-command lowering (`--tile-commands`, D4, #397).
 
 ## 4. What `kpu-run` does, in order
 
