@@ -173,6 +173,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A run without L-CA leaves no earlier run's machine records in `--run-dir`** (#872, #877). L-CA does not run on
+  an fp32 gemm (#794) or when `--level` names another level. Such a run removed only an earlier run's `aflow/`. Its
+  `dflow/`, `xue/`, `lb.dflow/`, `structure.json`, `counters.json` and `mem*.mflow/` stayed, and a viewer opened on
+  one bundle reads its siblings. Now:
+  - a run that records no machine data, or that fails, removes each earlier record of its own kind (a bundle by
+    its format; `structure.json` by `kpu-structure`; `counters.json` by exactly its `domains` and `rows`);
+  - this includes `mem.dma<e>.mflow` from a deployment with more DMA engines;
+  - anything else is refused before the first write (exit 2), and kept.
 - **L-B refuses a tile pushed into a DMA store buffer that no store took** (from CodeRabbit's local review of #865).
   It finished such a program with DRAM unchanged.
 
