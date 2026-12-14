@@ -7,9 +7,10 @@ Usage: test_stale_machine_records.py <run-dir> <kpu-run> <args...>
 2. The same run with --level resource-transactional (L-CA does not run) removes them, an earlier deployment's
    extra engine's mem.dma12.mflow among them, and run.json names none.
 3. A run that fails on its trace output (/dev/full) removes them too, and run.json says it failed.
-4. A structure.json that is not the run's own is refused before anything is written (exit 2), and kept.
+4. A file named mem.dma.mflow (no engine number) is no machine record: kept, and the run is not refused.
+5. A structure.json that is not the run's own is refused before anything is written (exit 2), and kept.
 
-Exit 0 when all four hold.
+Exit 0 when all five hold.
 """
 import json
 import os
@@ -55,6 +56,15 @@ def main() -> int:
     status = json.load(open(os.path.join(d, "run.json"))).get("status")
     if full.returncode != 0 or e.returncode != 2 or left or status != "error":
         bad.append(f"a failed trace output: exit {full.returncode}, then {e.returncode}, status {status}, left {left}")
+
+    # A name that is no engine's (mem.dma.mflow: no number) is not a machine record: kept, and not refused.
+    stray = os.path.join(d, "mem.dma.mflow")
+    with open(stray, "w") as f:
+        f.write("not a record\n")
+    g = subprocess.run(cmd + ["--level", "resource-transactional"], capture_output=True, text=True)
+    if g.returncode != 0 or not os.path.exists(stray):
+        bad.append(f"a stray mem.dma.mflow: exit {g.returncode}, kept {os.path.exists(stray)}, stderr {g.stderr[-300:]!r}")
+    os.remove(stray)
 
     foreign = os.path.join(d, "structure.json")
     with open(foreign, "w") as f:

@@ -277,7 +277,8 @@ inline std::vector<std::string> mflow_bundles_in(const std::string& dir) {
     std::error_code ec;
     for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
         const std::string n = it->path().filename().string();
-        if (n.size() > 12 && n.compare(0, 7, "mem.dma") == 0 && n.compare(n.size() - 6, 6, ".mflow") == 0 &&
+        // mem.dma<digits>.mflow, at least one digit: mem.dma.mflow is no engine's (CodeRabbit's local review of #872).
+        if (n.size() > 13 && n.compare(0, 7, "mem.dma") == 0 && n.compare(n.size() - 6, 6, ".mflow") == 0 &&
             n.find_first_not_of("0123456789", 7) == n.size() - 6)
             out.push_back(n);
     }
