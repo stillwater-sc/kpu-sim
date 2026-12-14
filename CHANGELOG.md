@@ -46,6 +46,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **L-T2, the resource-transactional level, on csp 2** (#283; `docs/plans/lt2-resource-transactional.md`, #868).
+  Each leg L-T1 times as one tile move, L-T2 times as ADR 0002 §3.3's transactions, in 64-byte blocks across the
+  resources on the leg's path.
+  - **The resources and the decomposition** (#869, `csp/distributed_resource.hpp`). The resources come from the
+    deployment: DRAM channels, DMA engines, L3 and L2 banks, BlockMovers, Streamers, NoC links and the compute
+    tile. Each has its ports and its rate in KPU cycles. Every transaction has one resource and an allowed verb, and
+    the compute tile only pushes.
+  - **The schedule and its values** (#870). Each leg's blocks pipeline through their path on the port that frees
+    first, under all of L-T1's rules (data, slot credits, process order). `use()` gives each resource's busy,
+    waited and contended time. The values are applied in L-T2's own timed order and checked bit for bit against
+    L-B's. A feed and a load on one L3 bank wait for each other; on two banks they do not.
+  - **In `kpu-run`** (#871). L-T2 joins a run's levels and prints its makespan, its three busiest resources and its
+    values line. A mismatch, or any failure other than a call with no cost yet (`csp::NotTimed`), fails the run.
+    `--level <level>` runs one timed level beside L-B, and an unknown, empty or repeated `--level` exits 2.
+    `run_levels` and the matmul guide show L-T2.
+  - **The ordering contract with L-T1** (#873, ADR 0002 §2.3.3). On the agreement set, every process issues its
+    legs in the same order at both levels and in L-B's order. No leg is shorter at L-T2 than at L-T1. A leg that
+    waited behind no other leg (`Timed::contended`, new) takes at most its own pipeline. That bound is L-T2's own
+    bottleneck, not L-T1's rate: L-T2's legs take 1x to 4.25x L-T1's, because its slowest hop is often one L-T1
+    does not model, such as an L2 bank's 250 MHz rows or the DRAM channels.
+  - **Stepping** (#874, `csp/distributed_step.hpp`, `VirtualPlatform::step_mesh_begin`). L-T2 steps one resource
+    transaction a step, in start order. An action's values take effect once the steps pass its finish. L-B steps one
+    action a step, executed. A stepper refuses a run that fails, including values unlike L-B's.
+  - **UNCALIBRATED**, as L-T1 is: calibration against L-CA's transactions is the plan's step 6.
+- **`kpu-run --step` on csp 2** (#781, #875). It walks the program after its run: at L-B, one action a step with
+  its source line; with `--level resource-transactional`, at L-T2, one transaction a step, with a `ran ...` line
+  when an action's values take effect. L-T1 and L-CA refuse `--step` (exit 2), and `--step-limit` without `--step`
+  is a usage error.
 - **L-T1 on csp 2 computes values** (#795). Every level computes values, and L-T1 now does too:
   - **In its own timed order.** Each action takes effect at its main leg (its load, feed, drain, push, hop or store
     leg, or a call's compute leg). At the leg's start its sources must hold their tiles and its destination must be
