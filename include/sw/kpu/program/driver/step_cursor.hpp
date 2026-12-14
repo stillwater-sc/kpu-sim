@@ -5,7 +5,7 @@
 // A tile-op trace is a trace (ADR 0004 §4) and runs at L-B only, so its one stepper is
 // behavioral: it holds the kernel state and applies one op per step, so values are
 // observable as they form. A csp 2 program steps through csp/distributed_step.hpp instead: L-B an
-// action a step, L-T2 a resource transaction a step (#283, step 5); L-CA's protocol events are #285.
+// action a step, L-T2 a resource transaction a step (#283, step 5); L-CA's protocol events are #625's (R3).
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.

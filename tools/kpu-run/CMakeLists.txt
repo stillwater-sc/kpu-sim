@@ -1060,7 +1060,7 @@ if(KPU_BUILD_TESTS)
             -DCMD=$<TARGET_FILE:run>
             -DARGS=--program$<SEMICOLON>${_step_prog}$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--level$<SEMICOLON>cycle-accurate$<SEMICOLON>--step
             -DEXPECT_CODE=2
-            -DMUST_MATCH=--step:.stepping.a.csp.2.program.at.cycle-accurate.is.not.implemented.*.285
+            -DMUST_MATCH=--step:.stepping.a.csp.2.program.at.cycle-accurate.is.not.implemented.*.625
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     add_test(NAME kpu_run_csp_step_limit_alone
         COMMAND ${CMAKE_COMMAND}
