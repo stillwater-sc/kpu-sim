@@ -1,7 +1,8 @@
 // ============================================================================
 // tests/program/test_csp2_lt2.cpp
-// L-T2 on csp 2 (#283; docs/plans/lt2-resource-transactional.md), step 1: the resources a deployment names, and each
-// leg decomposed into ADR 0002 §3.3's transactions (csp/distributed_resource.hpp). Untimed.
+// L-T2 on csp 2 (#283; docs/plans/lt2-resource-transactional.md): the resources a deployment names, and each leg
+// decomposed into ADR 0002 §3.3's transactions (step 1); the schedule and its values (step 2); and the ordering
+// contract with L-T1 (step 4, ADR 0002 §2.3.3).
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -19,6 +20,7 @@
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -440,5 +442,226 @@ TEST_CASE("L-T2: a permuted feed's mover holds the pivot before it writes a bloc
         CAPTURE(a);
         REQUIRE(first_write.count(a));
         CHECK(first_write[a] >= t);
+    }
+}
+
+namespace {
+
+using Record = csp::DistributedTransactional::Record;
+using LegKey = std::tuple<std::size_t, Leg, std::string>;   // (action, leg, tile)
+
+std::string leg_name(const LegKey& k) {
+    return "action " + std::to_string(std::get<0>(k)) + "'s " + csp::DistributedTransactional::name(std::get<1>(k)) +
+           " of " + std::get<2>(k);
+}
+
+// Each process's issue order: its legs by start, ties in the walker's order. A Streamer's drain-outs are their own
+// queue (with the fabric's own drain lanes they issue apart from its feeds).
+std::map<std::string, std::vector<LegKey>> issue_order(const std::vector<Record>& rs) {
+    std::map<std::string, std::vector<std::pair<std::size_t, std::size_t>>> by;   // (start, index)
+    for (std::size_t k = 0; k < rs.size(); ++k)
+        by[rs[k].process + (rs[k].leg == Leg::DrainOut ? "/drain" : "")].emplace_back(rs[k].start, k);
+    std::map<std::string, std::vector<LegKey>> out;
+    for (auto& [proc, v] : by) {
+        std::sort(v.begin(), v.end());
+        for (const auto& [start, k] : v) out[proc].emplace_back(rs[k].action, rs[k].leg, rs[k].tile.to_string());
+    }
+    return out;
+}
+
+// The contract's inputs: one program's L-T1 and L-T2 runs, on L-B's order.
+struct Both {
+    std::vector<std::size_t> executed;
+    std::vector<Record> lt1, lt2;
+    std::vector<csp::DistributedResource::Timed> timed;
+    std::vector<csp::LegPath> legs;
+    std::map<csp::ResourceKind, double> rate;
+};
+
+Both both_of(const csp::DistributedProgram& p, const platform::DeviceSpecification& d) {
+    const TileProgram in = csp::distributed_inputs(p, 3);
+    csp::DistributedBehavioral lb;
+    lb.run(p, in);
+    Both b;
+    b.executed = lb.executed();
+    csp::DistributedTransactional l1(descriptor(d));
+    l1.run(p, in, b.executed);
+    b.lt1 = l1.records();
+    csp::DistributedResource l2(d);
+    l2.run(p, in, b.executed);
+    REQUIRE(l2.value_failure().empty());
+    b.lt2 = l2.records();
+    b.timed = l2.transactions();
+    csp::Resources res(d, p.node_count());
+    b.legs = csp::decompose(p, in, b.executed, res);
+    for (const auto& [id, ports] : res.all())
+        if (id.kind != ResourceKind::Fabric) b.rate[id.kind] = res.rate(id.kind);
+    return b;
+}
+
+struct Verdict {
+    std::vector<std::string> violations;
+    std::size_t legs = 0, uncontended = 0, slower = 0;
+};
+
+// ADR 0002 §2.3.3's ordering contract, as the plan's step 4 states it:
+//   1. every process issues its legs in the same order at L-T1 and at L-T2, and in L-B's order of their actions;
+//   2. no leg is shorter at L-T2 than at L-T1: L-T2 times every hop of the leg, L-T1's lane among them;
+//   3. a leg that never waited behind another leg's transaction takes at most its own pipeline: its side operands'
+//      reads, then its blocks through its path, the slowest hop's time per block plus the other hops' fill.
+// Bound 3 is L-T2's own bottleneck and not L-T1's rate: L-T2's slowest hop is often one L-T1 does not see (an L2
+// bank's 250 MHz rows under a stream, a DRAM channel under a load).
+Verdict contract(const Both& b) {
+    Verdict v;
+    // 1. The order.
+    const auto o1 = issue_order(b.lt1), o2 = issue_order(b.lt2);
+    std::map<std::size_t, std::size_t> pos;
+    for (std::size_t k = 0; k < b.executed.size(); ++k) pos[b.executed[k]] = k;
+    for (const auto& [proc, seq] : o2) {
+        const auto it = o1.find(proc);
+        if (it == o1.end()) {
+            v.violations.push_back(proc + " runs legs at L-T2 and none at L-T1");
+            continue;
+        }
+        for (std::size_t k = 0; k < std::max(seq.size(), it->second.size()); ++k) {
+            if (k >= seq.size() || k >= it->second.size() || seq[k] != it->second[k]) {
+                v.violations.push_back(proc + "'s leg " + std::to_string(k) + " is " +
+                                       (k < seq.size() ? leg_name(seq[k]) : "missing") + " at L-T2 and " +
+                                       (k < it->second.size() ? leg_name(it->second[k]) : "missing") + " at L-T1");
+                break;
+            }
+            if (k > 0 && pos.at(std::get<0>(seq[k])) < pos.at(std::get<0>(seq[k - 1])))
+                v.violations.push_back(proc + " issues " + leg_name(seq[k]) + " before " + leg_name(seq[k - 1]) +
+                                       ", against L-B's order");
+        }
+    }
+    for (const auto& [proc, seq] : o1)
+        if (!o2.count(proc)) v.violations.push_back(proc + " runs legs at L-T1 and none at L-T2");
+
+    // 2 and 3. The time of each leg.
+    std::map<LegKey, csp::DistributedTransactional::Cycle> lt1_time;
+    for (const Record& r : b.lt1) lt1_time[{r.action, r.leg, r.tile.to_string()}] = r.finish - r.start;
+    const auto pipeline = [&](const csp::LegPath& l, double compute) {
+        if (l.leg == Leg::Compute && !l.side) return compute;
+        double fill = 0.0, slowest = 0.0;
+        for (const csp::Hop& h : l.path) {
+            if (h.resource.kind == ResourceKind::Fabric) continue;   // its pushes ride the Streamer's rate
+            const double t = double(std::min<std::uint64_t>(csp::kLt2BlockBytes, l.bytes)) / b.rate.at(h.resource.kind);
+            fill += t;
+            slowest = std::max(slowest, t);
+        }
+        return fill + double(l.blocks - 1) * slowest;
+    };
+    std::map<LegKey, double> own;                                       // its main path's pipeline
+    std::map<std::pair<std::size_t, Leg>, double> sides;                // its side operands' longest read
+    std::map<LegKey, double> waited;                                    // behind other legs: its main path's ...
+    std::map<std::pair<std::size_t, Leg>, double> side_waited;          // ... and its side operands'
+    for (const Record& r : b.lt2) {
+        const LegKey k{r.action, r.leg, r.tile.to_string()};
+        const auto t1 = lt1_time.find(k);
+        if (t1 == lt1_time.end()) continue;   // reported by the order check
+        for (const csp::LegPath& l : b.legs) {
+            if (l.action != r.action || l.leg != r.leg) continue;
+            if (l.side) sides[{l.action, l.leg}] = std::max(sides[{l.action, l.leg}], pipeline(l, 0.0));
+            else if (l.tile.to_string() == std::get<2>(k)) own[k] = std::max(own[k], pipeline(l, double(t1->second)));
+        }
+    }
+    for (const auto& t : b.timed) {
+        if (t.txn.side) side_waited[{t.txn.action, t.txn.leg}] += t.contended;
+        else waited[{t.txn.action, t.txn.leg, t.txn.tile.to_string()}] += t.contended;
+    }
+    for (const Record& r : b.lt2) {
+        const LegKey k{r.action, r.leg, r.tile.to_string()};
+        const auto t1 = lt1_time.find(k);
+        if (t1 == lt1_time.end()) continue;
+        ++v.legs;
+        const auto t2 = r.finish - r.start;
+        if (t2 < t1->second)
+            v.violations.push_back(leg_name(k) + " takes " + std::to_string(t2) + " cycles at L-T2, under L-T1's " +
+                                   std::to_string(t1->second));
+        if (t2 > t1->second) ++v.slower;
+        const std::pair<std::size_t, Leg> a{r.action, r.leg};
+        if (waited[k] > 0.0 || side_waited[a] > 0.0) continue;
+        ++v.uncontended;
+        const double side = sides.count(a) ? sides.at(a) : 0.0;
+        const double bound = r.leg == Leg::Compute ? std::max(side, own[k]) : side + own[k];
+        if (double(t2) > std::ceil(bound - 1e-9))
+            v.violations.push_back(leg_name(k) + " waited behind no other leg, yet takes " + std::to_string(t2) +
+                                   " cycles at L-T2, over its pipeline's " + std::to_string(bound));
+    }
+    return v;
+}
+
+}  // namespace
+
+TEST_CASE("L-T2 keeps L-T1's order, and times each leg within its own pipeline (ADR 0002 §2.3.3)", "[program][csp][lt2]") {
+    std::vector<std::pair<std::string, Both>> runs;
+    for (const char* mesh : {"1x1", "2x2", "4x4"}) {
+        const platform::DeviceSpecification d = deck(std::string("kpu_dmm_") + mesh + ".json");
+        runs.emplace_back(std::string("gemm on ") + mesh, both_of(gemm_on(d, std::string(mesh) == "4x4" ? 64 : 32, 64), d));
+    }
+    for (const char* f : {"lu_32_t16.csp", "lu_64_t16.csp", "matmul_48x48x48_t16.csp", "matmul_7x5x6_t3x2x4.csp",
+                          "linear_64_t16_relu.csp", "matmul_int8_16_t4_bias_row.csp", "matmul_int8_nested_acc.csp",
+                          "matmul_48_stage_a.csp"})
+        runs.emplace_back(f, both_of(csp2_file(f), deck("kpu_dmm_1x1.json")));
+    {
+        std::ifstream f("tests/program/csp/distributed/lu_2x2_64_cyclic.dcsp");
+        REQUIRE(f.good());
+        std::stringstream ss;
+        ss << f.rdbuf();
+        runs.emplace_back("the bound LU on 2x2", both_of(csp::lang::parse_distributed(ss.str()), deck("kpu_dmm_2x2.json")));
+    }
+    std::size_t uncontended = 0, slower = 0;
+    for (const auto& [name, b] : runs) {
+        CAPTURE(name);
+        const Verdict v = contract(b);
+        CAPTURE(v.violations);
+        CHECK(v.violations.empty());
+        CHECK(v.legs == b.lt1.size());
+        uncontended += v.uncontended;
+        slower += v.slower;
+    }
+    // Neither bound is empty: legs ran free of contention, and L-T2 saw hops slower than L-T1's lane.
+    CHECK(uncontended > 0);
+    CHECK(slower > 0);
+}
+
+TEST_CASE("L-T2's ordering contract names the process, or the leg, that breaks it", "[program][csp][lt2]") {
+    const platform::DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const Both clean = both_of(csp::lang::parse_distributed(two_feeds(1)), d);
+    REQUIRE(contract(clean).violations.empty());
+    const auto find = [](const std::vector<Record>& rs, Leg leg) {
+        return static_cast<std::size_t>(std::find_if(rs.begin(), rs.end(), [&](const Record& r) { return r.leg == leg; }) -
+                                        rs.begin());
+    };
+    SECTION("a process issuing its second load first") {
+        Both b = clean;
+        std::size_t first = b.lt2.size(), second = b.lt2.size();
+        for (std::size_t k = 0; k < b.lt2.size(); ++k)
+            if (b.lt2[k].leg == Leg::Load) (first == b.lt2.size() ? first : second) = k;
+        REQUIRE(second < b.lt2.size());
+        std::swap(b.lt2[first].start, b.lt2[second].start);
+        const Verdict v = contract(b);
+        REQUIRE_FALSE(v.violations.empty());
+        CHECK_THAT(v.violations.front(), ContainsSubstring("dma[0, 0]'s leg 0"));
+    }
+    SECTION("a leg shorter at L-T2 than at L-T1") {
+        Both b = clean;
+        const std::size_t k = find(b.lt2, Leg::Feed);
+        REQUIRE(k < b.lt2.size());
+        b.lt2[k].finish = b.lt2[k].start;
+        const Verdict v = contract(b);
+        REQUIRE_FALSE(v.violations.empty());
+        CHECK_THAT(v.violations.front(), ContainsSubstring("feed of"));
+        CHECK_THAT(v.violations.front(), ContainsSubstring("under L-T1's"));
+    }
+    SECTION("an uncontended leg over its pipeline") {
+        Both b = clean;
+        const std::size_t k = find(b.lt2, Leg::Store);
+        REQUIRE(k < b.lt2.size());
+        b.lt2[k].finish += 1000;
+        const Verdict v = contract(b);
+        REQUIRE_FALSE(v.violations.empty());
+        CHECK_THAT(v.violations.front(), ContainsSubstring("over its pipeline's"));
     }
 }
