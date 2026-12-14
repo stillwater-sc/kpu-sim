@@ -1008,13 +1008,11 @@ if(KPU_BUILD_TESTS)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     # The flat machine's options retired with its path (M3d-2b-2): each is refused by name, with where its job went.
     foreach(_opt window trace-limit no-compare tflow dflow dflow-limit dflow-values dflow-values-cap dflow-lt1
-                 dflow-lca step step-limit timeline bubbles tile-commands memory-subsystem memory-trace memory-counters
+                 dflow-lca timeline bubbles tile-commands memory-subsystem memory-trace memory-counters
                  memory-mflow compute-subsystem compute-trace compute-counters compute-heatmap system system-trace
                  system-counters)
         set(_why ".")
-        if(_opt MATCHES "^step")
-            set(_why ".*#781")
-        elseif(_opt STREQUAL "timeline")
+        if(_opt STREQUAL "timeline")
             set(_why ".*#791")
         elseif(_opt STREQUAL "bubbles")
             set(_why ".*#792")
@@ -1030,6 +1028,49 @@ if(KPU_BUILD_TESTS)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
         set_tests_properties(kpu_run_csp_retired_${_opt} PROPERTIES LABELS "program;driver;csp")
     endforeach()
+    # --step walks a csp 2 program after its run (#781; #283 step 5): at L-B an action a step, executed (the default),
+    # and with --level resource-transactional at L-T2 a resource transaction a step, each action's values taking effect
+    # once it finishes. L-T1 and L-CA do not step yet, and --step-limit alone is a usage error.
+    set(_step_prog ${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_7x5x6_t3x2x4.csp)
+    add_test(NAME kpu_run_csp_step_lb
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${_step_prog}$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--step$<SEMICOLON>--step-limit$<SEMICOLON>6
+            -DEXPECT_CODE=0
+            -DMUST_MATCH=stepping.L-B:.[0-9]+.steps..an.action,.executed.a.step.,.showing.the.first.6.*1..dma.0,.0.,.line.[0-9]+:.load.[AB].0,0..to.l3.0.:[0-9].*stopped.after.6.of.[0-9]+.steps
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    add_test(NAME kpu_run_csp_step_lt2
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${_step_prog}$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--level$<SEMICOLON>resource-transactional$<SEMICOLON>--step$<SEMICOLON>--step-limit$<SEMICOLON>12
+            -DEXPECT_CODE=0
+            -DMUST_MATCH=stepping.L-T2:.[0-9]+.steps..a.resource.transaction.a.step.,.showing.the.first.12.*1..@0.00.+memory.0..read.block.1/1.of.[AB].0,0.,.load.of.dma.0,.0.,.line.*ran.dma.0,.0.,.line.[0-9]+:.load.*stopped.after.12.of.[0-9]+.steps
+            -DMUST_NOT_MATCH=stepping.L-B
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    add_test(NAME kpu_run_csp_step_lt1
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${_step_prog}$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--level$<SEMICOLON>block-sequential$<SEMICOLON>--step
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=--step:.stepping.a.csp.2.program.at.block-sequential.is.not.implemented
+            -DMUST_NOT_MATCH=L-T1..makespan
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    add_test(NAME kpu_run_csp_step_lca
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${_step_prog}$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--level$<SEMICOLON>cycle-accurate$<SEMICOLON>--step
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=--step:.stepping.a.csp.2.program.at.cycle-accurate.is.not.implemented.*.285
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    add_test(NAME kpu_run_csp_step_limit_alone
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${_step_prog}$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--step-limit$<SEMICOLON>3
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=--step-limit.limits.--step,.which.is.not.given
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    set_tests_properties(kpu_run_csp_step_lb kpu_run_csp_step_lt2 kpu_run_csp_step_lt1 kpu_run_csp_step_lca
+                         kpu_run_csp_step_limit_alone PROPERTIES LABELS "program;driver;csp;lt2;step")
     # --level selects one timed level beside L-B, the oracle (#283): resource-transactional runs L-T2 alone, and says
     # the others were not run; every level runs by default. An unknown level, or two, is refused.
     add_test(NAME kpu_run_csp_level_lt2

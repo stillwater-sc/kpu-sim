@@ -124,9 +124,17 @@ row is labelled as derived: the timing is the executor's, the place is a policy.
 
 ### 2.4 Stepping a run
 
-Stepping a run in a terminal (`--step`) and the L-T1 legs as a Chrome trace (`--timeline`) retired with the flat
-machine's path; on `csp 2` they are #781 and #791 (v0.11.0). The domain-flow debugger steps L-B's run (its `lb.dflow`)
-one action at a time, in the browser.
+`kpu-run --step` walks a `csp 2` program in a terminal after its run, `--step-limit <n>` steps at a time (default
+40; 0: every step):
+
+- at L-B (the default), one action a step, executed for real: `dma[0, 0], line 17: load B[0,0] to l3[0]:0`;
+- with `--level resource-transactional`, at L-T2, one resource transaction a step, in the order they start:
+  `@3.00 l3[0].bank[0] read block 1/1 of B[0,0], feed of bm.b[0], line 74`. An action's values take effect once the
+  steps pass its finish, and a `ran ...` line says so.
+
+L-T1 and L-CA do not step yet (L-CA's protocol events are #285), and `--step` refuses them. The L-T1 legs as a Chrome
+trace (`--timeline`) retired with the flat machine's path; on `csp 2` it is #791 (v0.11.0). The domain-flow debugger
+steps L-B's run (its `lb.dflow`) one action at a time, in the browser.
 
 ---
 
