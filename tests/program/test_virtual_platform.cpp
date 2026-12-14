@@ -773,6 +773,30 @@ TEST_CASE("Platform: a csp 2 handle is checked, L-T2 runs it, and a broken progr
     CHECK_THROWS_AS(vp.load_mesh(p, csp::distributed_inputs(p, 1)), std::invalid_argument);
 }
 
+TEST_CASE("Platform: a csp 2 program steps at L-B and at L-T2, and the stepper outlives later loads",
+          "[program][platform][mesh][step]") {
+    VirtualPlatform vp(read_spec_file("tests/program/deploy/kpu_dmm_2x2.json"));
+    const csp::DistributedProgram p =
+        csp::lang::parse_distributed(read_text("tests/program/csp/distributed/gemm_one_tile_node1.dcsp"));
+    const MeshProgramHandle h = vp.load_mesh(p, csp::distributed_inputs(p, 1));
+    const MeshPlatformRun lb = vp.run_mesh(h, ExecutionLevel::Behavioral);
+    REQUIRE(lb.values.has_value());
+    for (const ExecutionLevel l : {ExecutionLevel::Behavioral, ExecutionLevel::ResourceTransactional}) {
+        CAPTURE(driver::to_string(l));
+        auto st = vp.step_mesh_begin(h, l);
+        REQUIRE(st->size() > 0);
+        // Loads that grow the platform's program list do not move what the stepper reads.
+        for (int k = 0; k < 8; ++k) vp.load_mesh(p, csp::distributed_inputs(p, 1));
+        while (st->step()) {}
+        CHECK(st->position() == st->size());
+        CHECK(check_operands(st->values().dram(), *lb.values).pass);
+    }
+    CHECK_THROWS_WITH(vp.step_mesh_begin(h, ExecutionLevel::BlockSequential),
+                      Catch::Matchers::ContainsSubstring("not implemented"));
+    CHECK_THROWS_WITH(vp.step_mesh_begin(MeshProgramHandle{}, ExecutionLevel::Behavioral),
+                      Catch::Matchers::ContainsSubstring("unset MeshProgramHandle"));
+}
+
 TEST_CASE("Platform: a csp 2 handle runs only on its platform, and a program must fit the deployment",
           "[program][platform][mesh][m4]") {
     // The local review of M4-2: two platforms each with a program both hand out index 0, and one's handle ran the

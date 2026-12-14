@@ -45,6 +45,7 @@
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/driver/execution_level.hpp>
 #include <sw/kpu/program/driver/step_cursor.hpp>
+#include <sw/kpu/program/csp/distributed_step.hpp>
 // The JSON header is declaration-only, so this stays a std-only include graph; the
 // definition of deployment_digest() lives in kpu_program, which kpu_simulator links.
 #include <sw/kpu/program/platform/deployment_json.hpp>
@@ -438,6 +439,15 @@ public:
         cur.stepper_ = driver::make_stepper(level, programs_[i]);   // refuses all but L-B
         restore(initial);
         return cur;
+    }
+
+    // A csp 2 program, stepped at `level` (csp/distributed_step.hpp): L-B an action a step, L-T2 a resource
+    // transaction a step (#283, step 5). The stepper owns its copy of the program and its inputs, so it outlives a
+    // later load_mesh(). The same guard as run_mesh(): stepping is execution.
+    std::unique_ptr<csp::MeshStepper> step_mesh_begin(MeshProgramHandle h, ExecutionLevel level) const {
+        require_single_device();
+        const MeshEntry& e = mesh_.at(checked(h));
+        return csp::make_mesh_stepper(level, e.program, e.inputs, spec_.device(0));
     }
 
     // THE PROGRAM'S STRUCTURE, NOT ITS VALUES. Values are the `initial_state` input and
