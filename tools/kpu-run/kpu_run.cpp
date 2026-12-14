@@ -24,6 +24,7 @@
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
 #include <sw/kpu/program/csp/distributed_tileops.hpp>
 #include <sw/kpu/program/csp/distributed_transactional.hpp>
+#include <sw/kpu/program/csp/distributed_resource.hpp>
 #include <sw/kpu/program/tile_program_reference.hpp>
 #include <sw/kpu/cycle/system/machine_run.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
@@ -67,11 +68,11 @@ kpu-run runs a program; it does not write one. kpu-csp-gen writes CSP programs.
 
   --program <file.csp>      execute a CSP PROGRAM in csp 2, the one program format (write one
                             with kpu-csp-gen --distributed; tests/program/csp2 holds the programs
-                            the one-format migration carried): L-B, L-T1 and the mesh machine (L-CA),
+                            the one-format migration carried): L-B, L-T1, L-T2 and the mesh machine (L-CA),
                             on a dmm_mesh --deploy, such as tests/program/deploy/kpu_dmm_1x1_s1.json
                             (kpu_s1's machine), with --run-dir and --bin-ps (below). A program the
-                            mesh machine does not model yet (an fp32 gemm, #794) runs at L-B and
-                            L-T1, checked by its tile-op trace's replay, and says why L-CA did not run.
+                            mesh machine does not model yet (an fp32 gemm, #794) runs at L-B, L-T1
+                            and L-T2, checked by its tile-op trace's replay, and says why L-CA did not run.
                             A flat (csp 1.x) program is refused: the flat format retired (M5-3b).
                             The flat machine's own options retired with its path (M3d-2b-2); each
                             is refused with where its job went
@@ -88,6 +89,10 @@ kpu-run runs a program; it does not write one. kpu-csp-gen writes CSP programs.
                             the trace, structure only (VALUES none)
   --emit-tileops-result <file.tileops>
                             the agreed values: the corpus's expected-output half
+  --level <level>           a csp 2 program: the one timed level to run, beside L-B, the oracle:
+                            behavioral (L-B), block-sequential (L-T1), resource-transactional (L-T2)
+                            or cycle-accurate (L-CA). Default all: every level. A tile-op trace runs
+                            at L-B only
   --run-dir <dir>           write the run's records into one directory, under fixed names (below)
   --aflow <spec>            with --run-dir, record the PE-array dataflow (#836) into aflow/: each
                             L2 row's read, return, parallel write into its L1 stream buffer and its
@@ -603,23 +608,42 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
     // one-format migration's M5-3b.)
     static const std::set<std::string> kOptions = {"--program", "--deploy", "--run-dir", "--bin-ps", "--inputs",
                                                    "--emit-tileops", "--emit-tileops-kernel", "--emit-tileops-result",
-                                                   "--aflow"};
+                                                   "--aflow", "--level"};
     for (const std::string& t : a) {
         if (t.rfind("--", 0) != 0 || kOptions.count(t)) continue;
-        std::cerr << "kpu-run: " << t << " does not apply to a csp 2 program, which takes --deploy, --run-dir, --bin-ps, "
-                     "--inputs, --aflow and --emit-tileops*\n";
+        std::cerr << "kpu-run: " << t << " does not apply to a csp 2 program, which takes --deploy, --level, --run-dir, "
+                     "--bin-ps, --inputs, --aflow and --emit-tileops*\n";
         return 2;
     }
-    std::string err, run_dir, inputs_path, emit_result, emit_trace, emit_kernel, aflow_spec;
+    std::string err, run_dir, inputs_path, emit_result, emit_trace, emit_kernel, aflow_spec, level_arg;
     std::vector<std::string> deploys;
     std::uint32_t bin_ps = 1000;   // the XUE series' bin (#715: a dcsp run had no option for it)
     if (!arg_all(a, "--deploy", deploys, err) || !arg_required(a, "--run-dir", run_dir, err) ||
         !parse_dim(a, "--bin-ps", 1000, bin_ps, err) || !arg_required(a, "--inputs", inputs_path, err) ||
         !arg_required(a, "--emit-tileops-result", emit_result, err) || !arg_required(a, "--emit-tileops", emit_trace, err) ||
-        !arg_required(a, "--emit-tileops-kernel", emit_kernel, err) || !arg_required(a, "--aflow", aflow_spec, err)) {
+        !arg_required(a, "--emit-tileops-kernel", emit_kernel, err) || !arg_required(a, "--aflow", aflow_spec, err) ||
+        !arg_required(a, "--level", level_arg, err)) {
         std::cerr << "kpu-run: " << err << "\n";
         return 2;
     }
+    // The level (#283): every level by default; a named one runs beside L-B, which always runs, since it is the oracle
+    // the others' values answer to and the one place the program becomes a tile-op trace.
+    if (std::count(a.begin(), a.end(), std::string("--level")) > 1) {
+        std::cerr << "kpu-run: --level is given twice; a run times every level, or the one it names\n";
+        return 2;
+    }
+    std::optional<ExecutionLevel> only;
+    if (!level_arg.empty() && level_arg != "all") {
+        only = parse_level(level_arg);
+        if (!only) {
+            std::cerr << "kpu-run: unknown --level '" << level_arg << "': behavioral, block-sequential, "
+                         "resource-transactional, cycle-accurate or all\n";
+            return 2;
+        }
+    }
+    const auto runs = [&](ExecutionLevel l) { return !only || *only == l; };
+    const std::string not_selected =
+        only ? std::string("--level ") + to_string(*only) + " selects " + short_name(*only) + " only" : std::string();
     std::optional<sw::kpu::cycle::AflowWindow> aflow;
     if (std::count(a.begin(), a.end(), std::string("--aflow")) > 1) {   // one spec: node= repeats inside it
         std::cerr << "kpu-run: --aflow is given twice; name every node in one spec (--aflow node=0,node=1)\n";
@@ -851,7 +875,8 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
     // as L-CA's are: a difference, or a schedule its values cannot run in, fails the run (exit 1).
     std::optional<record::TileFlowRecord> tflow;
     std::string lt1_line, lt1_bad;
-    try {
+    if (!runs(ExecutionLevel::BlockSequential)) lt1_line = "  L-T1  not run: " + not_selected + "\n";
+    else try {
         const TileProgram& in = inputs;
         csp::DistributedBehavioral lb;
         lb.run(p, in);
@@ -875,6 +900,49 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
     } catch (const std::exception& e) {
         lt1_line = std::string("  L-T1  not timed: ") + e.what() + "\n";
     }
+    // L-T2 (#283): L-T1's schedule, each leg's transactions (64-byte blocks, read and write per resource, push into the
+    // compute tile) timed on the deployment's resources. Its values, applied in its own timed order, are checked
+    // against L-B's as L-T1's are: a difference, or a schedule its values cannot run in, fails the run (exit 1).
+    std::string lt2_line, lt2_bad;
+    if (!runs(ExecutionLevel::ResourceTransactional)) lt2_line = "  L-T2  not run: " + not_selected + "\n";
+    else try {
+        const TileProgram& in = inputs;
+        csp::DistributedBehavioral lb;
+        lb.run(p, in);
+        csp::DistributedResource lt(spec->device(0));
+        const auto lt2 = lt.run(p, in, lb.executed());
+        std::ostringstream o;
+        o << "  L-T2  makespan " << lt2.makespan << " cycles, " << lt.transactions().size() << " resource transactions in "
+          << lt2.legs << " tile moves and computes (uncalibrated)\n";
+        // Its busiest resources: each one's time on its ports over the makespan's, the three highest.
+        std::vector<std::pair<double, std::string>> busiest;
+        for (const auto& [r, u] : lt.use())
+            if (lt2.makespan > 0 && u.busy > 0.0)
+                busiest.emplace_back(u.busy / (static_cast<double>(lt.resources().ports(r)) * lt2.makespan), r.to_string());
+        std::sort(busiest.begin(), busiest.end(), [](const auto& x, const auto& y) {
+            return x.first != y.first ? x.first > y.first : x.second < y.second;
+        });
+        if (!busiest.empty()) {
+            o << "  L-T2's busiest resources:";
+            for (std::size_t i = 0; i < busiest.size() && i < 3; ++i)
+                o << (i ? ", " : " ") << busiest[i].second << " " << std::fixed << std::setprecision(1)
+                  << 100.0 * busiest[i].first << "%";
+            o << "\n";
+        }
+        std::vector<std::string> diffs;
+        if (lt.value_failure().empty()) diffs = csp::value_differences(lt.values(), lb.values());
+        if (!lt.value_failure().empty()) lt2_bad = lt.value_failure();
+        else if (!diffs.empty()) lt2_bad = "L-T2's values: " + diffs.front();
+        if (lt2_bad.empty()) {
+            o << "  L-T2's values, applied in its timed order, match L-B's in every slot and in DRAM\n";
+        } else {
+            o << "  FAILED: " << lt2_bad << "\n";
+            for (std::size_t i = 1; i < diffs.size() && i < 20; ++i) o << "          " << diffs[i] << "\n";
+        }
+        lt2_line = o.str();
+    } catch (const std::exception& e) {
+        lt2_line = std::string("  L-T2  not timed: ") + e.what() + "\n";
+    }
     // Its record, beside the machine's, or alone when L-CA refused: a failure to write it is noted, and the run keeps
     // what it has (local review of M3b-2). The name it is written under, or empty.
     const auto write_tflow_record = [&](std::string& note) -> bool {
@@ -890,7 +958,7 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
     std::string tileops_artifact;   // trace.tileops, once it is written (below): a run that fails after keeps it
     const auto fail = [&](const std::string& why, int code) {
         std::cerr << "kpu-run: " << why << "\n";
-        std::cout << lt1_line;
+        std::cout << lt1_line << lt2_line;
         if (manifest) {
             std::string note;
             if (!tileops_artifact.empty()) manifest->j["artifacts"] = {{"tileops", tileops_artifact}};
@@ -952,7 +1020,8 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
     // other failure is the run's.
     sw::kpu::cycle::MachineRun mr;
     std::string lca_not_run;
-    try {
+    if (!runs(ExecutionLevel::CycleAccurate)) lca_not_run = not_selected;
+    else try {
         sw::kpu::cycle::MachineRunOptions o;
         o.producer = std::string("kpu-run ") + std::string(sw::kpu::VERSION_FULL);
         o.bin_ps = bin_ps;
@@ -1022,10 +1091,10 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
             summary << "\n";
         }
     }
-    summary << lt1_line;
+    summary << lt1_line << lt2_line;
     std::cout << summary.str();
     const bool lca_good = !lca_not_run.empty() || (r.ok && laws.empty());
-    const bool good = lca_good && replay_bad.empty() && lt1_bad.empty();
+    const bool good = lca_good && replay_bad.empty() && lt1_bad.empty() && lt2_bad.empty();
     const int code = good ? 0 : 1;
     // The trace outputs (--emit-tileops, --emit-tileops-kernel, --emit-tileops-result), written only after every level
     // that ran agreed: L-B's trace, once its replay reproduced L-B, and L-B's values.
@@ -1145,7 +1214,6 @@ int main(int argc, char** argv) {
         // A CSP program is csp 2, the one program format. What only the flat machine's path did is refused, with where
         // its job went (M3d-2b-2), and so is a flat (csp 1.x) program (M5-3b).
         static const std::map<std::string, std::string> kRetired = {
-            {"--level", "a run runs every level: L-B, L-T1 and the mesh machine (L-CA); CTE's L-CA retired"},
             {"--window", "it sized CTE's L-CA, which retired: the mesh machine is L-CA"},
             {"--trace-limit", "it capped CTE's L-CA trace, which retired"},
             {"--no-compare", "a run always checks every level against L-B"},

@@ -10,7 +10,9 @@
 //         replayed (TileProgramReference) and must reproduce it.
 //   L-T1  one tile move per transaction, at the tile-move costs. It applies the values in its own timed order (#795),
 //         and every slot and DRAM is checked against L-B's, bit for bit.
-//   L-T2  per-resource read/write. Not implemented yet (#283): reported as skipped.
+//   L-T2  per-resource read and write, push into the compute tile (#283): L-T1's schedule, each tile move as its
+//         64-byte blocks on the deployment's DMA engines, banks, movers, links and streamers. Its values, in its own
+//         timed order, are checked against L-B's as L-T1's are.
 //   L-CA  the mesh machine, cycle by cycle, on the machine the deployment describes: every tile it leaves in L3, L2
 //         and DRAM is checked against L-B's. A program it does not model yet (an fp32 gemm, #794) is not run, and
 //         the example says why.
@@ -97,10 +99,6 @@ int main(int argc, char** argv) {
     bool ok = true;
     for (ExecutionLevel level : driver::all_levels()) {
         std::cout << std::left << std::setw(24) << driver::to_string(level);
-        if (level == ExecutionLevel::ResourceTransactional) {
-            std::cout << "skipped: L-T2 does not exist yet (#283)\n";
-            continue;
-        }
         // A level that cannot run the program (L-T1 has no cost yet for a reduction's or a box filter's call) fails
         // its line, and the levels after it still run (CodeRabbit on #817: it ended the example unhandled).
         platform::MeshPlatformRun r;
@@ -119,6 +117,7 @@ int main(int argc, char** argv) {
                 break;
             }
             case ExecutionLevel::BlockSequential:
+            case ExecutionLevel::ResourceTransactional:
                 if (r.ok()) {
                     std::cout << "makespan " << r.makespan << " cycles; its values, in its timed order, are L-B's\n";
                 } else {
@@ -135,8 +134,6 @@ int main(int argc, char** argv) {
                     std::cout << "FAILED: " << (r.failure.empty() ? r.mismatches.front() : r.failure) << "\n";
                     ok = false;
                 }
-                break;
-            default:
                 break;
         }
     }
