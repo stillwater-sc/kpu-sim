@@ -34,6 +34,14 @@
 
 namespace sw::kpu::program::csp {
 
+// Why a timed level's run disagrees with L-B's, as run_mesh() fails it: its schedule's values could not run
+// (`failure`), or they ran and differ from L-B's (the first difference). Empty: they agree, bit for bit.
+inline std::string disagreement(const std::string& failure, const ActionValues& got, const ActionValues& want) {
+    if (!failure.empty()) return failure;
+    const std::vector<std::string> d = value_differences(got, want);
+    return d.empty() ? std::string() : d.front();
+}
+
 // One step of a csp 2 program's walk.
 struct MeshStep {
     enum class Kind : std::uint8_t { Action, Transaction };
@@ -114,8 +122,10 @@ public:
         lb.run(p_, inputs_);
         DistributedResource lt(d);
         lt.run(p_, inputs_, lb.executed());
-        // A schedule its values cannot run in is refused before a step, as a run fails on it.
-        if (!lt.value_failure().empty()) throw std::runtime_error(lt.value_failure());
+        // A run that fails is refused before a step: a schedule its values cannot run in, or values unlike L-B's
+        // (CodeRabbit on #874: only the first was refused, so a walk could end on values a run fails).
+        if (const std::string why = disagreement(lt.value_failure(), lt.values(), lb.values()); !why.empty())
+            throw std::runtime_error("L-T2's run disagrees with L-B's: " + why);
         txns_ = lt.transactions();
         std::stable_sort(txns_.begin(), txns_.end(),
                          [](const DistributedResource::Timed& a, const DistributedResource::Timed& b) { return a.start < b.start; });

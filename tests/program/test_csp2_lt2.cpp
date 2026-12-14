@@ -745,6 +745,21 @@ TEST_CASE("L-T2 steps a resource transaction at a time; an action's values take 
     }
 }
 
+TEST_CASE("L-T2's stepper refuses what a run fails: a schedule's failure, or values unlike L-B's", "[program][csp][lt2][step]") {
+    // CodeRabbit on #874: the stepper refused only a schedule its values could not run in, while run_mesh() also
+    // fails values that differ from L-B's. disagreement() is the stepper's check; values from other inputs differ.
+    const platform::DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const csp::DistributedProgram p = csp::lang::parse_distributed(two_feeds(1));
+    csp::DistributedBehavioral want, other;
+    want.run(p, csp::distributed_inputs(p, 3));
+    other.run(p, csp::distributed_inputs(p, 4));
+    CHECK(csp::disagreement("", want.values(), want.values()).empty());
+    CHECK_THAT(csp::disagreement("L-T2's schedule starts ...", want.values(), want.values()), ContainsSubstring("starts"));
+    const std::string why = csp::disagreement("", other.values(), want.values());
+    CHECK_FALSE(why.empty());
+    CHECK(why == csp::value_differences(other.values(), want.values()).front());
+}
+
 TEST_CASE("L-T1 and L-CA do not step a csp 2 program yet, and say so", "[program][csp][lt2][step]") {
     const platform::DeviceSpecification d = deck("kpu_dmm_1x1.json");
     const csp::DistributedProgram p = csp::lang::parse_distributed(two_feeds(1));
