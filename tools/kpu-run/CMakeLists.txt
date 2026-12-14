@@ -1115,7 +1115,14 @@ if(KPU_BUILD_TESTS)
             COMMAND ${KPU_PYTHON3} -c "import json, os, shutil, subprocess, sys; d = sys.argv[1]; shutil.rmtree(d, ignore_errors=True); cmd = sys.argv[2:] + ['--run-dir', d]; a = subprocess.run(cmd, capture_output=True, text=True); had = os.path.isdir(os.path.join(d, 'tflow')); b = subprocess.run(cmd + ['--level', 'resource-transactional'], capture_output=True, text=True); m = json.load(open(os.path.join(d, 'run.json'))); ok = a.returncode == 0 and had and b.returncode == 0 and not os.path.exists(os.path.join(d, 'tflow')) and 'tflow' not in m.get('artifacts', {}); print(a.returncode, had, b.returncode, os.path.exists(os.path.join(d, 'tflow')), sorted(m.get('artifacts', {}))); sys.exit(0 if ok else 1)"
                     ${CMAKE_CURRENT_BINARY_DIR}/runs/csp_level_stale_tflow $<TARGET_FILE:run>
                     --program ${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8_t4.csp --deploy ${_s1m})
+        # A run without L-CA leaves none of an earlier run's machine records (#872): dflow/, xue/, lb.dflow/,
+        # structure.json, counters.json and mem.mflow/ go, and a structure.json that is not the run's own is refused.
+        add_test(NAME kpu_run_csp_removes_stale_machine_records
+            COMMAND ${KPU_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_stale_machine_records.py
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/csp_stale_machine_records $<TARGET_FILE:run>
+                    --program ${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8_t4.csp --deploy ${_s1m})
         set_tests_properties(kpu_run_csp_level_empty kpu_run_csp_level_removes_stale_tflow
+                             kpu_run_csp_removes_stale_machine_records
                              PROPERTIES LABELS "program;driver;csp;lt2")
     endif()
     # A timed level that cannot run the program on the deployment fails the run (CodeRabbit on #871): a 2x2 LU on a
