@@ -867,8 +867,10 @@ def _check_fires(bad, fires, rows, commands, end, cut, crossed):
     for i, f in enumerate(fires):
         cid = f["command"]
         what = f"command {cid}'s fire (clock {f['fired']})"
-        if f["fired"] >= end:   # A13: a fire is a clock the run executed
+        if f["fired"] >= end:   # A13: a fire is a clock the run executed, and the recording reached
             bad("A13", f"{what} is at or after the run's end, clock {end}, the first it did not execute")
+        elif cut is not None and f["fired"] > cut:   # the cut's own clock may be partly recorded
+            bad("A13", f"{what} is after the clock the recording stopped, {cut}")
         if cid != i:   # A13: one fire per command, in the order they fire, from command 0
             bad("A13", f"fire {i} names command {cid}: the commands fire in id order, one each")
         if prev is not None and f["fired"] <= prev:

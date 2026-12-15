@@ -115,6 +115,17 @@ class Bundle:
         n.pop("values")
         n["streams"].pop("words")
 
+    def stop_at(self, cut):
+        """The rows and fires as a recording that stopped at clock `cut` keeps them: none read or fired after it, and
+        no clock of a row's after it."""
+        self.fires = [f for f in self.fires if f["fired"] <= cut]
+        self.rows = [w for w in self.rows if w["issued"] <= cut]
+        for i, w in enumerate(self.rows):
+            w["index"] = i
+            for k in ("returned", "written", "first_out", "last_out"):
+                if w[k] != ac.NEVER and w[k] > cut:
+                    w[k] = ac.NEVER
+
     def entries(self, loc, pred=lambda t, e: True):
         """Every (clock, entry) at location `loc`, in clock order, that `pred` admits."""
         return [(t, e) for t in sorted(self.pes) for e in self.pes[t] if e["loc"] == loc and pred(t, e)]
@@ -431,6 +442,7 @@ class AflowCheckSelfTest(unittest.TestCase):
         t = sorted(self.b.lanes)[len(self.b.lanes) // 2]
         self.b.manifest["window"]["to"] = t + 1
         self.b.manifest["truncated_at"] = t + 20
+        self.b.stop_at(t + 20)
         self.b.pes = {c: es for c, es in self.b.pes.items() if c <= t}
         self.b.lanes = {c: ls for c, ls in self.b.lanes.items() if c <= t}
         self.b.edges = [e for e in self.b.edges if e["clock"] <= t]
@@ -569,6 +581,20 @@ class AflowCheckSelfTest(unittest.TestCase):
         self.assertIn(f"command {cid}'s elements crossed the array's edges, and it has no fire",
                       [v["message"] for v in rep["violations"] if v["invariant"] == "A14"])
 
+    def test_a_fire_after_the_recording_stopped_fails_A13(self):   # CodeRabbit's local review
+        cut = self.b.fires[-1]["fired"] - 1
+        self.b.manifest["truncated_at"] = cut
+        self.b.pes = {t: es for t, es in self.b.pes.items() if t <= cut}
+        self.b.lanes = {t: ls for t, ls in self.b.lanes.items() if t <= cut}
+        self.b.edges = [e for e in self.b.edges if e["clock"] <= cut]
+        fires = self.b.fires
+        self.b.stop_at(cut)
+        self.b.fires = fires   # but the fires kept past the stop
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 1, err)
+        self.assertIn(f"is after the clock the recording stopped, {cut}",
+                      " ".join(v["message"] for v in rep["violations"] if v["invariant"] == "A13"))
+
     def test_a_fire_at_the_runs_end_fails_A13(self):   # CodeRabbit's local review: a clock the run never executed
         last = self.b.fires[-1]
         self.b.fires.append(dict(last, command=last["command"] + 1, fired=self.b.manifest["end"],
@@ -693,6 +719,7 @@ class AflowCheckSelfTest(unittest.TestCase):
         self.b.pes = {t: es for t, es in self.b.pes.items() if t <= cut}
         self.b.lanes = {t: ls for t, ls in self.b.lanes.items() if t <= cut}
         self.b.edges = [e for e in self.b.edges if e["clock"] <= cut]
+        self.b.stop_at(cut)
         self.b.manifest["truncated_at"] = cut
         code, rep, err = run(self.b.save())
         self.assertEqual(code, 0, rep["violations"][:5] if rep else err)
