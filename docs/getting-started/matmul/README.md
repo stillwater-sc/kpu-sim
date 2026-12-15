@@ -388,7 +388,12 @@ and `domain flow` in the bar goes back to its step.
 
 ![The PE-array view on the one-tile run at clock 140](img/array-view-one-tile.png)
 
-- **The L1 stream-buffer schedule** (top): one row per L1 lane, A's 16 then B's 16 (the other 96 lanes
+- **The array schedule** (top, a version-3 record): the whole run's commands, each one's tile drawn from its first
+  element entering the array to its last, and before it, in yellow, the clocks it waited past its own pace, labelled
+  with what it waited on (an operand's tile not yet in L2, its result slot, the drain rule). Under it, a strip per PE
+  row shows its useful products each clock. Hover a tile for its fire and its wait, and click it to move the clock to
+  its fire. A gap between two tiles is a bubble, and the label says why. On the one-tile run there is one tile.
+- **The L1 stream-buffer schedule** (below it): one row per L1 lane, A's 16 then B's 16 (the other 96 lanes
   are idle on a 16 × 16 tile; tick `idle lanes` to see them). Each L2 row is one transaction: read from
   L2 (grey), back and waiting (yellow, its slack), written into the stream buffer in one clock (black),
   and streamed one element a clock (blue for A, orange for B).
