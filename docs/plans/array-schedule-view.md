@@ -26,7 +26,7 @@ A command fires in the first clock all of these hold:
 | Gate | Holds when | What a wait on it means |
 |---|---|---|
 | order | the previous command has fired (one a clock) | nothing: the queue is in order |
-| interval | the previous command's interval has passed (its lead + max(K, h, w)) | nothing: the array's own pace, the L1 credit |
+| interval | the previous command's interval has passed (its lead + I: max(K, h, w) and its halo's and init's terms, `aflow-format.md`) | nothing: the array's own pace, the L1 credit |
 | a, b, init, halo | the operand's tile-ready token has arrived from L2 | its tile was not in L2 yet: the BlockMover, L3, DMA |
 | slot | its result slot's credit is back (or a merge's partial is staged) | the previous result has not left L2 |
 | drain | the drain rule lets a reduction-ending command go | results would collide on the north links |
@@ -70,7 +70,7 @@ struct AflowFire {
 The Streamer keeps each gate's clock where it already handles the gate: a token's arrival (`Token::at`), a credit's
 return (`held_at_`), a staged partial's (`staged_at_`), the first clock the head had room in the vector buffer
 (`buffer_at_`). The interval and drain gates are its own countdowns, read exactly
-(`accepted + lead + I`; `accepted + 1 + wait − K`).
+(`accepted + lead + I`, I as `Streamer::fire` keeps it; `accepted + 1 + wait − K`).
 
 WRONG: infer what a command waited on from the gaps between its rows, or from the DMA's and the BlockMover's records.
 CORRECT: record the Streamer's own gates as it decides. The record's invariant (A13) then holds the decision to them:

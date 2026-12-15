@@ -243,9 +243,9 @@ public:
         }
         // The result slots' credits, back from their Releases.
         while (merge_staged_ && merge_staged_->can_pop(now)) {
-            const std::uint32_t s = merge_staged_->pop(now).slot;
-            ++staged_[s];
-            staged_at_[s].push_back(now);   // its arrival, for the observer's slot gate (#879)
+            // Each staged partial is held as its arrival clock: their count admits the merges, the oldest is the
+            // observer's slot gate (#879). One record, so the count and the clocks cannot disagree.
+            staged_[merge_staged_->pop(now).slot].push_back(now);
         }
         while (credits_ && credits_->can_pop(now)) {
             const SlotCredit c = credits_->pop(now);
@@ -386,7 +386,7 @@ public:
             const bool tiles = holds(c.a) && (c.b.lanes == 0 || holds(c.b)) && (c.halo2.lanes == 0 || holds(c.halo2)) &&
                                (c.init.lanes == 0 || holds(c.init));
             // A merge fires on its partial's staged token (combiner.hpp), so its results never wait.
-            const bool slot = !c.result || (c.result->merge ? staged_[c.result->slot] > 0 : held_[c.result->slot]);
+            const bool slot = !c.result || (c.result->merge ? !staged_[c.result->slot].empty() : held_[c.result->slot]);
             const bool drain = c.vector || !c.last || std::int64_t(c.k) >= drain_left(now);
             // A vector command's rows go to the L1 vector buffer, so it fires only with room for them all.
             const bool buffer = !c.vector || vector_room(now, c);
@@ -662,8 +662,7 @@ private:
         }
         if (c.result && !c.result->merge) held_[c.result->slot] = false;   // the ACQUIRE, as it starts
         if (c.result && c.result->merge) {                                 // its partial's token, spent
-            --staged_[c.result->slot];
-            staged_at_[c.result->slot].pop_front();
+            staged_[c.result->slot].pop_front();
         }
         fired_ = now;
         buffer_at_.reset();
@@ -705,7 +704,7 @@ private:
         f.halo = token(c.halo2);
         if (c.result) {
             f.merge = c.result->merge;
-            f.slot = f.merge ? staged_at_.at(c.result->slot).front() : held_at_[c.result->slot];
+            f.slot = f.merge ? staged_.at(c.result->slot).front() : held_at_[c.result->slot];
         }
         // The drain rule lets it go once K >= drain_left(t): t >= accepted + 1 + wait - K (drain_left's countdown).
         if (!c.vector && c.last)
@@ -728,7 +727,6 @@ private:
 
     void clear() {
         staged_.clear();
-        staged_at_.clear();
         held_at_.assign(config_.slots, 0);
         fired_.reset();
         buffer_at_.reset();
@@ -775,10 +773,10 @@ private:
     Link<SlotCredit>* merge_staged_ = nullptr;       // the Combiner's: a merge's partial is staged
     Link<VectorRow>* vector_out_[3] = {nullptr, nullptr, nullptr};   // the L1 vector buffer's lanes A, B, C
     std::uint32_t reserved_[3] = {0, 0, 0};                         // rows fired for, not yet loaded into it
-    std::map<std::uint32_t, std::uint32_t> staged_;  // by slot: merges' partials staged, not yet fired
-    // The gates' clocks, for the observer (#879): by slot, each staged partial's arrival and the credit's last return
-    // (0 for a credit held from the start); the previous command's fire clock; the head's first clock with room.
-    std::map<std::uint32_t, std::deque<Cycle>> staged_at_;
+    // By slot: the merges' partials staged and not yet fired for, each as the clock it was staged (#879's slot gate).
+    std::map<std::uint32_t, std::deque<Cycle>> staged_;
+    // The gates' clocks, for the observer (#879): by slot, the credit's last return (0 for a credit held from the
+    // start); the previous command's fire clock; the head's first clock with room in the vector buffer.
     std::vector<Cycle> held_at_;
     std::optional<Cycle> fired_, buffer_at_;
     std::vector<Link<L1Element>*> a_out_, b_out_;

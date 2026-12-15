@@ -215,7 +215,9 @@ Recorded where the array pops its links and pushes its results. Element k of a r
 ```
 u32 fired      the clock the command fired; its first row is read at fired + 1
 u32 order      the clock after the previous command fired (0 for the first): one command a clock, in order
-u32 interval   the previous command's fire + its lead + I, I = max(K, h, w): the L1 credit (0 for the first)
+u32 interval   the previous command's fire + its lead + I, the L1 credit (0 for the first); I as Streamer::fire
+               keeps it: max(K, h, w, w' + c), with h and w its A and B lanes, c a second halo's lanes and
+               w' = max(h, w); and with an init at least h + w − R + 1, R the array's rows
 u32 a, b, init, halo   the clock each operand's tile-ready token reached the Streamer: its tile was in L2
 u32 slot       the clock the result slot's credit came back (its Release), or a merge's partial was staged
 u32 drain      the clock the drain rule let a reduction-ending command go (its K covers the countdown left)

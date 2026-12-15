@@ -16,6 +16,7 @@
 
 #include <sw/kpu/cycle/record/aflow_recorder.hpp>
 #include <sw/kpu/cycle/system/machine_run.hpp>
+#include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
 #include <sw/kpu/program/csp/gen/distributed_reduction.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
@@ -772,6 +773,40 @@ TEST_CASE("aflow: a run that faults keeps its failing clock's PE frame, and says
         return e.clock == clock && e.row == row && e.col == col && e.loc == std::uint32_t(AflowLoc::A) &&
                (e.flags & aflow_flag::init) != 0;
     }));
+}
+
+TEST_CASE("aflow: a merge's fire waits on its staged partial, the slot gate (version 3)", "[cycle][aflow][dmm]") {
+    // C += A.B (--init accumulate): each result merges into the partial its L2 slot holds, admitted by the Combiner's
+    // staged token, not a credit. The Streamer keeps each staged partial as its arrival clock (CodeRabbit's local
+    // review of #879: one record, so the count that admits a merge and the clock it reports cannot disagree).
+    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1.json");
+    dist::gen::DistributedGemm g;
+    g.m = g.n = g.k = 32;
+    g.tile = 16;
+    g.init = "accumulate";
+    const dist::DistributedProgram p = dist::gen::generate_distributed_gemm(g, s.device(0));
+    MachineRunOptions o;
+    o.aflow = AflowWindow{};
+    const MachineRun mr = run_machine(p, s, 0, dist::distributed_inputs(p, 1), o);
+    REQUIRE(mr.run.ok);
+    REQUIRE(mr.records.aflow);
+    const AflowRecord& ar = *mr.records.aflow;
+    const auto& n0 = ar.manifest["nodes"][0];
+    const Decoded d = decode(ar, 0, n0["rows"].get<std::uint32_t>() + n0["cols"].get<std::uint32_t>());
+    REQUIRE(d.fires.size() == n0["commands"].size());
+    check_fires(d);
+    std::size_t merges = 0;
+    for (const FireR& f : d.fires) {
+        const auto& r = n0["commands"][f.command]["result_tile"];
+        if (r.is_null() || !r["merge"].get<bool>()) continue;
+        CAPTURE(f.command, f.fired, f.slot);
+        ++merges;
+        CHECK((f.binding & aflow_gate::merge) != 0);
+        CHECK(f.slot != kAflowNever);
+        CHECK(f.slot > 0);   // a staged partial arrives in a clock the run executed: never the start's credit
+        CHECK(f.slot <= f.fired);
+    }
+    CHECK(merges > 0);
 }
 
 TEST_CASE("aflow: a vector row's words are its operand's, a rowsum's in_cols", "[cycle][aflow][dmm]") {

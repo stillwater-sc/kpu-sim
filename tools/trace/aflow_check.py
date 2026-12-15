@@ -460,7 +460,7 @@ def check(rec, limit=20):
     fires = all(node["L"].fires for node in rec["nodes"]) and rec["nodes"]
     rep.checked = [f"A{i}" for i in range(15 if fires else 13 if values else 10)]
     for node in rec["nodes"]:
-        _check_node(rep, node, lo, hi, last, limit)
+        _check_node(rep, node, lo, hi, last, limit, end, cut)
     return rep
 
 
@@ -489,7 +489,7 @@ class _Frames:
             del self.cache[k]
 
 
-def _check_node(rep, node, lo, hi, last, limit):
+def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut):
     n, R, C, D, L = node["node"], node["R"], node["C"], node["D"], node["L"]
     raw, shape = node["raw"], []
     rows = _rows(raw["rows"], shape, L)
@@ -545,7 +545,7 @@ def _check_node(rep, node, lo, hi, last, limit):
             bad("A0", f"row {w['index']}'s {w['elements']} words at {w['words_at']} run past the words stream's "
                       f"{len(words)}")
     if L.fires:
-        _check_fires(bad, fires, rows, commands)
+        _check_fires(bad, fires, rows, commands, rec_end, rec_cut)
     pes_view = memoryview(raw["pes"])
     for t, (at, count) in pes_index.items():   # the entries' places only: unpacked as tuples, not decoded into records
         seen, prev = set(), None
@@ -859,12 +859,15 @@ def _check_node(rep, node, lo, hi, last, limit):
     })
 
 
-def _check_fires(bad, fires, rows, commands):
-    """A13 and A14 on a version-3 node's fires."""
+def _check_fires(bad, fires, rows, commands, end, cut):
+    """A13 and A14 on a version-3 node's fires. `end`: the run's first unexecuted clock; `cut`: the clock the recording
+    stopped (None: it did not). Fires and rows are recorded whole, whatever the clock window, until the recording stops."""
     prev = None
     for i, f in enumerate(fires):
         cid = f["command"]
         what = f"command {cid}'s fire (clock {f['fired']})"
+        if f["fired"] >= end:   # A13: a fire is a clock the run executed
+            bad("A13", f"{what} is at or after the run's end, clock {end}, the first it did not execute")
         if cid != i:   # A13: one fire per command, in the order they fire, from command 0
             bad("A13", f"fire {i} names command {cid}: the commands fire in id order, one each")
         if prev is not None and f["fired"] <= prev:
@@ -903,6 +906,13 @@ def _check_fires(bad, fires, rows, commands):
             bad("A14", f"command {cid} read rows from clock {t} and has no fire")
         elif t != fired[cid] + 1:
             bad("A14", f"command {cid}'s first row was read at clock {t}, not {fired[cid] + 1}, the clock after its fire")
+    # And forward: every command reads a row (an operand's, an init's or a copy), so a fire whose read clock the run
+    # executed, before the recording stopped, has its first row recorded.
+    for cid, t in sorted(fired.items()):
+        read = t + 1
+        if cid not in first and read < end and (cut is None or read < cut):
+            bad("A14", f"command {cid} fired at clock {t} and no row of it was read at {read}, a clock the run executed "
+                       f"and the record holds")
 
 
 def _gate_names(bits):

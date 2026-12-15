@@ -548,6 +548,24 @@ class AflowCheckSelfTest(unittest.TestCase):
         self.assertEqual(code, 1, err)
         self.assertIn("A14", {v["invariant"] for v in rep["violations"]})
 
+    def test_a_fire_with_no_rows_read_fails_A14(self):   # CodeRabbit's local review: a command's rows lost whole
+        cid = self.b.fires[1]["command"]
+        self.b.rows = [w for w in self.b.rows if w["command"] != cid]
+        for i, w in enumerate(self.b.rows):
+            w["index"] = i
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 1, err)
+        self.assertIn(f"command {cid} fired at clock", " ".join(v["message"] for v in rep["violations"]
+                                                               if v["invariant"] == "A14"))
+
+    def test_a_fire_at_the_runs_end_fails_A13(self):   # CodeRabbit's local review: a clock the run never executed
+        last = self.b.fires[-1]
+        self.b.fires.append(dict(last, command=last["command"] + 1, fired=self.b.manifest["end"],
+                                 order=last["fired"] + 1))
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 1, err)
+        self.assertIn("at or after the run's end", " ".join(v["message"] for v in rep["violations"]))
+
     def test_a_version_2_record_passes_without_A13_A14(self):
         self.b.version2()
         code, rep, err = run(self.b.save())
