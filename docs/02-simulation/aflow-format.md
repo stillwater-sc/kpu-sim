@@ -251,8 +251,9 @@ record it also checks the values (A10-A12): each element keeps its value along i
 edge, and each accumulator entry is the MAC of what its PE held, in the manifest's number systems (int8 into int32
 with wrap, fp32 into fp32 fused, with one rounding). A pair it cannot compute is named in the summary, not checked.
 On a version-3 record it checks the fires (A13-A14): one fire per command in order, each at the latest of exactly
-the gates its command has, its binding bits the gates that held at its clock; and each command's first row read the
-clock after its fire. `--summary` adds the commands' waits past their interval, by the gates that bound them:
+the gates its command has, its binding bits the gates that held at its clock, and each in a clock the run executed (on a
+run that failed, the clock it failed in included: it ran up to the component that threw); and each command's first row
+read the clock after its fire. `--summary` adds the commands' waits past their interval, by the gates that bound them:
 
 ```
     8 fires; 8 waited past their interval, 891 clocks: drain 4 (444), slot 3 (349), b 1 (98)
