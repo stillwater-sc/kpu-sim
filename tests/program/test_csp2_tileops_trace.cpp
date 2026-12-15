@@ -182,8 +182,8 @@ TEST_CASE("M3a: the checked-in csp 2 programs: each trace replays to L-B's value
         check_trace(p, csp::distributed_inputs(p, 3));
         ++n;
     }
-    CHECK(n == 22);   // the 19 the migration carried, #879's two kpu-csp-gen gemms (l2b1, l2b2), and the first tile-pipelining
-                      // rung (matmul_int8_32x16x32_t16_pe16, on a 16 x 16 array)
+    CHECK(n == 24);   // the 19 the migration carried, #879's two kpu-csp-gen gemms (l2b1, l2b2), and the tile-pipelining
+                      // rungs on a 16 x 16 array: rung 1 (32x16x32), rung 2 in the PEs (k64) and in L2 (l2acc)
 }
 
 TEST_CASE("M3a: what the tile-op trace has no op for is refused by name", "[program][csp][tileops][m3a]") {
