@@ -186,6 +186,16 @@ set_tests_properties(test_csp_gen_distributed_subblocks PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
+# The native gemm generator's K tile: A tile x tile_k, B tile_k x tile, each call reducing tile_k in the PEs (#887)
+kpu_add_component_test(test_csp_gen_distributed_tile_k "program"
+    test_csp_gen_distributed_tile_k.cpp
+)
+
+set_tests_properties(test_csp_gen_distributed_tile_k PROPERTIES
+    LABELS "program;csp;distributed;gen;v0.11"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+
 # The native gemm generator's epilogue: bias, requantization, activation, block format (one format, M5-2a)
 kpu_add_component_test(test_csp_gen_distributed_epilogue "program"
     test_csp_gen_distributed_epilogue.cpp

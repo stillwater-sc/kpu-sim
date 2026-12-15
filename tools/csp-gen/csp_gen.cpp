@@ -54,6 +54,10 @@ R"(kpu-csp-gen -- write a CSP program: an operator's canonical schedule on a mes
   --m <M>, --n <N>, --k <K>     matmul, linear: C is M x N, the reduction K long; each defaults
                                 to --size (#384's edge-tile shapes, such as --m 7 --n 9 --k 6)
   --tile <T>                    T x T tiles                          (required)
+  --tile-k <Tk>                 matmul, linear: K's tile, A in T x Tk tiles and B in Tk x T, each
+                                call reducing Tk of K in the PEs; --tile-k K is one call per C
+                                tile (#887). Refused unless A's and B's tiles fit an L2 slot (a
+                                lane a row) and an L3 slot                 (default: --tile)
   --target <spec.json>          the deployment: a dmm_mesh (its nodes, L3 and L2 slots, and
                                 vector units)                        (required)
   --dtype <int8|fp32>           matmul and linear: A's and B's number system; C is int32 with
@@ -127,7 +131,7 @@ int main(int argc, char** argv) {
         a[k] = argv[++i];
     }
     for (const auto& [k, v] : a)
-        if (k != "--algo" && k != "--size" && k != "--m" && k != "--n" && k != "--k" && k != "--tile" && k != "--l3" &&
+        if (k != "--algo" && k != "--size" && k != "--m" && k != "--n" && k != "--k" && k != "--tile" && k != "--tile-k" && k != "--l3" &&
             k != "--target" && k != "--orient" &&
             k != "--act" && k != "--place" && k != "--stage-a" && k != "--init" && k != "--dtype" &&
             k != "--dataflow" && k != "--format" && k != "--requant" && k != "--requant-channels" && k != "--l2-buffers" && k != "--distributed" && k != "--sub" && k != "-o")
@@ -184,7 +188,7 @@ int main(int argc, char** argv) {
         for (const auto& [k, v] : a) {
             const bool epilogue = k == "--requant" || k == "--requant-channels" || k == "--place" || k == "--format" ||
                                   k == "--orient" || k == "--stage-a" || k == "--sub" || k == "--l2-buffers";
-            const bool shape = k == "--m" || k == "--n" || k == "--k";
+            const bool shape = k == "--m" || k == "--n" || k == "--k" || k == "--tile-k";
             if (k != "--algo" && k != "--size" && k != "--tile" && k != "--target" && k != "--dtype" && k != "--distributed" &&
                 k != "-o" && !(k == "--init" && o.algo == "matmul") && !((epilogue || shape) && gemm) &&
                 !(k == "--act" && o.algo == "linear"))
@@ -279,6 +283,11 @@ int main(int argc, char** argv) {
                 g.n = static_cast<sw::kpu::program::Dim>(dim_n);
                 g.k = static_cast<sw::kpu::program::Dim>(dim_k);
                 g.tile = static_cast<sw::kpu::program::Dim>(tile);
+                if (a.count("--tile-k")) {   // #887: K's tile, so a call reduces more of K in the PEs
+                    std::uint64_t tk = 0;
+                    if (!number("--tile-k", tk)) return usage("--tile-k: a positive integer");
+                    g.tile_k = static_cast<sw::kpu::program::Dim>(tk);
+                }
                 if (dt == "int8") { g.ab_type = "int8"; g.c_type = "int32"; }
                 else { g.ab_type = g.c_type = "fp32"; }
                 g.name = "matmul";

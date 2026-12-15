@@ -25,7 +25,7 @@ one after another. Written by `kpu-csp-gen`, with the command in its header.
 
 Rung 2 is C[32,32] = A[32,64] B[64,32] on the same array, twice:
 - `matmul_int8_32x64x32_k64_pe16.csp`: four gemms, one per C tile, each reducing K = 64 in the PEs (A tiled 16 x 64,
-  B 64 x 16). It is rung 1's program with A's and B's tiles widened, since `kpu-csp-gen` tiles square.
+  B 64 x 16), written by `kpu-csp-gen --tile-k 64` (#887).
 - `matmul_int8_32x64x32_t16_pe16_l2acc.csp`, written by `kpu-csp-gen`: 16 x 16 tiles with the K loop outermost, so
   each of 16 gemms' partials leaves the array and the Combiner merges k = 1..3 into its L2 slot.
 
