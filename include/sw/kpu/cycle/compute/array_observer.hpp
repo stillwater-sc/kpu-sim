@@ -85,9 +85,31 @@ public:
     virtual void on_lost(Cycle now) = 0;
 };
 
+// A command's firing (#879, the array schedule view), as the Streamer decides it: the clock it fired, and the first
+// clock each of its gates held. A command fires in the first clock all its gates hold, so `fired` is the latest of
+// them, and the gates at `fired` are what it waited on (aflow_check.py A13). Each gate is the Streamer's own state:
+//   order     the clock after the previous command fired: the queue is in order, one command a clock (0: the first);
+//   interval  the previous command's interval passed: its fire clock + lead + I (the L1 credit), 0 for the first;
+//   a, b, init, halo   the clock its operand's tile-ready token arrived from the L2 (the tile was in L2);
+//   slot      the clock its result slot's credit came back (a Release), or a merge's partial was staged;
+//   drain     the clock the drain rule let a reduction-ending command go (its K covers what is left);
+//   buffer    the first clock, while it was the head, the L1 vector buffer had room for all its rows.
+// kAflowGateNone: the gate is not the command's (no B, no result, not reduction-ending, not a vector command).
+inline constexpr Cycle kAflowGateNone = ~Cycle{0};
+struct AflowFire {
+    std::uint32_t command = 0;
+    Cycle fired = 0;
+    Cycle order = 0, interval = 0;
+    Cycle a = kAflowGateNone, b = kAflowGateNone, init = kAflowGateNone, halo = kAflowGateNone;
+    Cycle slot = kAflowGateNone, drain = kAflowGateNone, buffer = kAflowGateNone;
+    bool merge = false;   // the slot gate is a merge's staged partial, not a credit
+};
+
 class StreamerObserver {
 public:
     virtual ~StreamerObserver() = default;
+    // Command `f.command` fired in clock `f.fired`, the clock it read nothing yet: its first row is read at f.fired + 1.
+    virtual void on_fire(const AflowFire& f) = 0;
     // Row `row` (the Streamer's count of its rows, from 0) read from L2 slot `slot`, row `l2_row`, in clock `now`.
     // A copy (a repeated init row's lane after the first) reads nothing: it loads the row its lane 0 read.
     // `buffer`: a Vector row's lane of the L1 vector buffer (0 A, 1 B, 2 C); 0 for the others.

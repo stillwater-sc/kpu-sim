@@ -1,4 +1,4 @@
-# The PE-array dataflow record: `aflow`, format `kpu-aflow` version 2
+# The PE-array dataflow record: `aflow`, format `kpu-aflow` version 3
 
 **Tracking:** #836. **Design:** `docs/plans/pe-array-dataflow-view.md`. **Writer:**
 `include/sw/kpu/cycle/record/aflow_recorder.hpp`. **Tests:** `tests/cycle/test_cycle_aflow_recorder.cpp`.
@@ -11,6 +11,11 @@ from a formula.
 **Version 2** adds the values, for the value view: each PE location's and edge element's 32-bit word, and each
 written row's words (a new `words` stream). The readers (`aflow_check.py`, `check_run_dir.py`, the PE-array view)
 read version 1 too, with no values.
+
+**Version 3** (#879, the array schedule view) adds each Streamer command's **fire**: the clock it fired, and the first
+clock each of the conditions it waits on held. A command fires in the first clock all of them hold, so the ones that
+held last are what it waited on, and every bubble between two commands names its cause (a tile not yet in L2, the
+result slot's credit, the drain rule, the L1 credit). The readers read versions 1 and 2 too, with no fires.
 
 ## Taking one
 
@@ -49,7 +54,8 @@ aflow/
 ├── node<n>.lanes     each clock: every L1 stream buffer's state
 ├── node<n>.pes       each clock: every occupied PE location
 ├── node<n>.edges     each element crossing the array's edges
-└── node<n>.words     each written row's words (version 2)
+├── node<n>.words     each written row's words (version 2)
+└── node<n>.fires     each Streamer command's fire, and what it waited on (version 3)
 ```
 
 It is written into `aflow.tmp/` and renamed, so a reader never sees half a record. Every stream is little-endian
@@ -59,7 +65,7 @@ and fixed-width (the u16s are not aligned), so a browser reads it with a `DataVi
 
 ```jsonc
 {
-  "format": "kpu-aflow", "version": 2,
+  "format": "kpu-aflow", "version": 3,
   "producer": "kpu-run 0.11.0",
   "clock": { "domain": "kpu", "period_ps": 1000.0 },
   "window": { "from": 0, "to": null },      // to: null is the whole run
@@ -79,10 +85,14 @@ and fixed-width (the u16s are not aligned), so a browser reads it with a `DataVi
                   "accumulator": "int32" }, //   names them: int8 into int32, or fp32 into fp32
       "commands": [ { "id": 0, "k": 16, "a_lanes": 16, "b_lanes": 16, "init_lanes": 0,
                       "first": true, "last": true, "vector": false, "result": true,
-                      "step": 41 } ],          // its program step: the dflow's STREAM event's (null: none)
-      "counts": { "rows": 32, "pes_frames": 109, "lanes_frames": 32, "edges": 1536, "words": 512 },
+                      "step": 41,              // its program step: the dflow's STREAM event's (null: none)
+                      // version 3: the L2 slots its operands are read from, and its result's (null: none); the
+                      // tiles themselves are named by its step, the program's call
+                      "operands": { "a": { "slot": 0 }, "b": { "slot": 1 } },
+                      "result_tile": { "slot": 2, "merge": false } } ],
+      "counts": { "rows": 32, "pes_frames": 109, "lanes_frames": 32, "edges": 1536, "words": 512, "fires": 1 },
       "streams": { "rows": "node0.rows", "lanes": "node0.lanes", "pes": "node0.pes", "edges": "node0.edges",
-                   "words": "node0.words" }
+                   "words": "node0.words", "fires": "node0.fires" }
   } ]
 }
 ```
@@ -200,6 +210,34 @@ words `[length − left, length)`: the view prints a buffer's cells from them.
 Recorded where the array pops its links and pushes its results. Element k of a row enters its edge at
 `written + 2 + k`: it leaves the stream buffer at `written + 1 + k` and crosses a link of one clock.
 
+### node\<n\>.fires: each command's fire, 44 bytes a command (version 3)
+
+```
+u32 fired      the clock the command fired; its first row is read at fired + 1
+u32 order      the clock after the previous command fired (0 for the first): one command a clock, in order
+u32 interval   the previous command's fire + its lead + I, the L1 credit (0 for the first); I as Streamer::fire
+               keeps it: max(K, h, w, w' + c), with h and w its A and B lanes, c a second halo's lanes and
+               w' = max(h, w); and with an init at least h + w − R + 1, R the array's rows
+u32 a, b, init, halo   the clock each operand's tile-ready token reached the Streamer: its tile was in L2
+u32 slot       the clock the result slot's credit came back (its Release), or a merge's partial was staged
+u32 drain      the clock the drain rule let a reduction-ending command go (its K covers the countdown left)
+u32 buffer     the first clock, as the head command, the L1 vector buffer had room for all its rows
+u16 command
+u16 binding    bit i: gate i (order, interval, a, b, init, halo, slot, drain, buffer) held at `fired`;
+               bit 15: the slot gate is a merge's staged partial, not a credit
+```
+
+A gate the command does not have is `0xFFFFFFFF`: no B (a sum), no init, no halo, no result tile, not the end of a
+reduction (no drain rule), not a vector command (no buffer). Each clock is the Streamer's own state as it held it:
+the token's arrival, the credit's return, the interval and the drain countdown it keeps. None is inferred from the
+timing afterwards. Fires are recorded whole, whatever the clock window, as the rows are, until the cap stops the
+recording.
+
+**What a command waited on.** It fired in the first clock all its gates held, so `fired` is the latest of them, and
+`binding` names the ones that held last. Its **wait** is `fired − max(order, interval)`: the clocks it waited past the
+array's own pace. On a pipelined tile sequence, that wait is the bubble between this command's tile and the one
+before it, and its binding gates are the bubble's cause. `aflow_check.py --summary` totals the waits by cause.
+
 ## Checking it
 
 ```bash
@@ -212,6 +250,14 @@ record cannot be read). `--summary` gives each node's narrowest slack, seamless 
 record it also checks the values (A10-A12): each element keeps its value along its path, each row's words reach its
 edge, and each accumulator entry is the MAC of what its PE held, in the manifest's number systems (int8 into int32
 with wrap, fp32 into fp32 fused, with one rounding). A pair it cannot compute is named in the summary, not checked.
+On a version-3 record it checks the fires (A13-A14): one fire per command in order, each at the latest of exactly
+the gates its command has, its binding bits the gates that held at its clock, and each in a clock the run executed (on a
+run that failed, the clock it failed in included: it ran up to the component that threw); and each command's first row
+read the clock after its fire. `--summary` adds the commands' waits past their interval, by the gates that bound them:
+
+```
+    8 fires; 8 waited past their interval, 891 clocks: drain 4 (444), slot 3 (349), b 1 (98)
+```
 
 ## Viewing it
 

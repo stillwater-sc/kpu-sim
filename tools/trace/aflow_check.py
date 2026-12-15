@@ -97,7 +97,11 @@ NEVER = 0xFFFFFFFF
 LANE = struct.Struct("<HHBBH")          # 8 bytes
 FRAME = struct.Struct("<II")            # a pes frame's clock and count
 CLOCK = struct.Struct("<I")
-VERSIONS = (1, 2)
+FIRE = struct.Struct("<10IHH")          # version 3: a command's firing, 44 bytes
+# A fire's gates, in the stream's order after `fired`, and their binding bits (bit i: GATES[i]); bit 15: a merge.
+GATES = ("order", "interval", "a", "b", "init", "halo", "slot", "drain", "buffer")
+G_MERGE = 1 << 15
+VERSIONS = (1, 2, 3)
 
 LOC_A, LOC_B, LOC_CIN, LOC_INIT, LOC_ACC, LOC_NORTH = range(6)
 LOC_NAMES = ("A", "B", "C-in", "init", "accumulator", "north register")
@@ -214,7 +218,7 @@ def load(bundle):
     if not isinstance(man, dict) or man.get("format") != "kpu-aflow":
         raise Unreadable("manifest.json is not a kpu-aflow manifest")
     if _int(man.get("version"), VERSIONS[0], VERSIONS[-1]) is None:
-        raise Unreadable(f"version {man.get('version')!r}; this checker reads versions 1 and 2 (the integers)")
+        raise Unreadable(f"version {man.get('version')!r}; this checker reads versions 1 to 3 (the integers)")
     L = LAYOUTS[man["version"]]
     nodes = man.get("nodes")
     if not isinstance(nodes, list):
@@ -273,10 +277,35 @@ def load(bundle):
             by_id[cid] = {"b_lanes": c["b_lanes"]} if "b_lanes" in c else {}
             if step is not None:
                 by_id[cid]["step"] = step
+            if L.fires:   # version 3: the gates a command has, for A13
+                by_id[cid]["gates"] = _command_gates(n.get("node"), cid, c)
         raw = {k: _read(d / v) for k, v in names.items()}
         out.append({"node": n.get("node"), "R": R, "C": C, "D": D, "meta": n, "names": names, "raw": raw,
                     "commands": by_id, "L": L, "values": values})
     return {"manifest": man, "nodes": out}
+
+
+def _command_gates(node, cid, c):
+    """The gates a version-3 command has (A13), from its manifest entry, and whether its result merges. Raises
+    Unreadable on an entry that does not say."""
+    lanes = {k: _int(c.get(k, 0), 0, 0xFFFF) for k in ("a_lanes", "b_lanes", "init_lanes")}
+    ops, res = c.get("operands"), c.get("result_tile")
+    flags = {k: c.get(k) for k in ("last", "vector", "result")}
+    if (None in lanes.values() or not isinstance(ops, dict) or not all(isinstance(v, bool) for v in flags.values())
+            or (res is not None and not (isinstance(res, dict) and isinstance(res.get("merge"), bool)))
+            or flags["result"] != (res is not None)):
+        raise Unreadable(f"node {node!r}: command {cid} does not say its operands, result and kind (version 3)")
+    have = {"order", "interval"}
+    have |= {g for g, k in (("a", "a_lanes"), ("b", "b_lanes"), ("init", "init_lanes")) if lanes[k] > 0}
+    if "halo" in ops:
+        have.add("halo")
+    if flags["result"]:
+        have.add("slot")
+    if flags["last"] and not flags["vector"]:
+        have.add("drain")
+    if flags["vector"]:
+        have.add("buffer")
+    return {"have": have, "merge": bool(res and res["merge"])}
 
 
 ROW_KEYS = ("issued", "returned", "written", "first_out", "last_out", "side", "lane", "command", "slot", "l2_row",
@@ -293,6 +322,7 @@ class Layout:
     def __init__(self, version):
         self.version = version
         self.values = version >= 2
+        self.fires = version >= 3
         extra = "I" if self.values else ""
         self.row = struct.Struct("<5IBHHHHHB" + extra)   # 32 bytes; 36 in version 2
         self.pe = struct.Struct("<HHBBHHH" + extra)      # 12 bytes; 16
@@ -300,7 +330,8 @@ class Layout:
         self.row_keys = ROW_KEYS + (("words_at",) if self.values else ())
         self.pe_keys = PE_KEYS + (("value",) if self.values else ())
         self.edge_keys = EDGE_KEYS + (("value",) if self.values else ())
-        self.streams = ("rows", "lanes", "pes", "edges") + (("words",) if self.values else ())
+        self.streams = (("rows", "lanes", "pes", "edges") + (("words",) if self.values else ()) +
+                        (("fires",) if self.fires else ()))
 
 
 LAYOUTS = {v: Layout(v) for v in VERSIONS}
@@ -373,6 +404,17 @@ def _words(raw, bad):
     return struct.unpack_from(f"<{len(raw) // 4}I", raw) if raw else ()
 
 
+def _fires(raw, bad):
+    """A version-3 node's fires: {"command", "binding", "fired", and each gate's clock (NEVER: not the command's)}."""
+    if len(raw) % FIRE.size:
+        bad.append(f"fires is {len(raw)} bytes, not whole {FIRE.size}-byte fires")
+    out = []
+    for i in range(0, len(raw) - FIRE.size + 1, FIRE.size):
+        v = FIRE.unpack_from(raw, i)
+        out.append(dict(zip(("fired",) + GATES, v[:10]), command=v[10], binding=v[11]))
+    return out
+
+
 def decode(node):
     """A node's streams, every one decoded into records (the self-test edits these), plus shape problems (A0). The
     checker itself decodes the PE and lane streams a few frames at a time."""
@@ -415,9 +457,10 @@ def check(rec, limit=20):
     # did not execute) and the clock the recording stopped in.
     hi = min(x for x in (end, to, cut) if x is not None)
     values = all(node["L"].values for node in rec["nodes"]) and rec["nodes"]
-    rep.checked = [f"A{i}" for i in range(13 if values else 10)]
+    fires = all(node["L"].fires for node in rec["nodes"]) and rec["nodes"]
+    rep.checked = [f"A{i}" for i in range(15 if fires else 13 if values else 10)]
     for node in rec["nodes"]:
-        _check_node(rep, node, lo, hi, last, limit)
+        _check_node(rep, node, lo, hi, last, limit, end, cut, "failure" in man)
     return rep
 
 
@@ -446,7 +489,7 @@ class _Frames:
             del self.cache[k]
 
 
-def _check_node(rep, node, lo, hi, last, limit):
+def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
     n, R, C, D, L = node["node"], node["R"], node["C"], node["D"], node["L"]
     raw, shape = node["raw"], []
     rows = _rows(raw["rows"], shape, L)
@@ -455,6 +498,7 @@ def _check_node(rep, node, lo, hi, last, limit):
     lanes_index = _lanes_index(raw["lanes"], width, shape)
     edges = _edges(raw["edges"], shape, L)
     words = _words(raw["words"], shape) if L.values else ()
+    fires = _fires(raw["fires"], shape) if L.fires else []
     counts = defaultdict(int)
 
     def bad(inv, msg):
@@ -471,8 +515,10 @@ def _check_node(rep, node, lo, hi, last, limit):
         bad("A0", s)
     counts_m = node["meta"].get("counts") if isinstance(node["meta"].get("counts"), dict) else {}
     commands = node["commands"]   # validated by load()
-    for key, got in (("rows", len(rows)), ("pes_frames", len(pes_index)), ("lanes_frames", len(lanes_index)),
-                     ("edges", len(edges))) + ((("words", len(words)),) if L.values else ()):
+    sizes = ((("rows", len(rows)), ("pes_frames", len(pes_index)), ("lanes_frames", len(lanes_index)),
+              ("edges", len(edges))) + ((("words", len(words)),) if L.values else ()) +
+             ((("fires", len(fires)),) if L.fires else ()))
+    for key, got in sizes:
         if key in counts_m and counts_m[key] != got:   # a stream lost whole, or cut, though its bytes are whole
             bad("A0", f"the manifest counts {counts_m[key]} {key}; the stream holds {got}")
     prev = None   # the commands' steps: a node's commands fire in its calls' order, so their steps rise with the id
@@ -498,6 +544,8 @@ def _check_node(rep, node, lo, hi, last, limit):
         elif w["words_at"] + w["elements"] > len(words):
             bad("A0", f"row {w['index']}'s {w['elements']} words at {w['words_at']} run past the words stream's "
                       f"{len(words)}")
+    if L.fires:
+        _check_fires(bad, fires, rows, commands, rec_end, rec_cut, {e[3] for e in edges}, failed)
     pes_view = memoryview(raw["pes"])
     for t, (at, count) in pes_index.items():   # the entries' places only: unpacked as tuples, not decoded into records
         seen, prev = set(), None
@@ -797,6 +845,7 @@ def _check_node(rep, node, lo, hi, last, limit):
             s["bubble_clocks"] += w["first_out"] - s["last"] - 1
         if w["last_out"] != NEVER:
             s["last"] = w["last_out"]
+    waits = _waits(fires)
     rep.summary.append({
         "node": n, "rows": len(rows), "pes_frames": len(pes_index), "lanes_frames": len(lanes_index),
         "edges": len(edges), "narrowest_slack": min(slacks) if slacks else None,
@@ -804,9 +853,98 @@ def _check_node(rep, node, lo, hi, last, limit):
         "bubbles": sum(s["bubbles"] for s in lanes_sum.values()),
         "bubble_clocks": sum(s["bubble_clocks"] for s in lanes_sum.values()),
         "values": arith.describe() if arith else "none (a version-1 record)",
+        "fires": len(fires) if L.fires else None, "waits": waits,
         "lanes": {f"{side}{lane}": {k: v for k, v in s.items() if k != "last"}
                   for (side, lane), s in sorted(lanes_sum.items())},
     })
+
+
+def _check_fires(bad, fires, rows, commands, end, cut, crossed, failed=False):
+    """A13 and A14 on a version-3 node's fires. `end`: the run's first unexecuted clock, or with `failed` (the manifest
+    records a failure) the clock it failed in, which ran up to the component that threw: a fire in it is the run's
+    (CodeRabbit on #882), and its rows, read the next clock, are not; `cut`: the clock the recording stopped (None: it
+    did not); `crossed`: the commands whose elements crossed the array's edges. Fires and rows are recorded whole,
+    whatever the clock window, until the recording stops."""
+    prev = None
+    for i, f in enumerate(fires):
+        cid = f["command"]
+        what = f"command {cid}'s fire (clock {f['fired']})"
+        if f["fired"] > end or (f["fired"] == end and not failed):   # A13: a clock the run executed, the recording reached
+            bad("A13", f"{what} is at or after the run's end, clock {end}, the first it did not execute")
+        elif cut is not None and f["fired"] > cut:   # the cut's own clock may be partly recorded
+            bad("A13", f"{what} is after the clock the recording stopped, {cut}")
+        if cid != i:   # A13: one fire per command, in the order they fire, from command 0
+            bad("A13", f"fire {i} names command {cid}: the commands fire in id order, one each")
+        if prev is not None and f["fired"] <= prev:
+            bad("A13", f"{what} is not after the previous command's, at {prev}")
+        want = 0 if prev is None else prev + 1
+        if f["order"] != want:
+            bad("A13", f"{what}: its order gate is {f['order']}, not {want}, the clock after the previous fire")
+        prev = f["fired"]
+        spec = commands.get(cid, {}).get("gates")
+        if spec is None:
+            bad("A13", f"{what}: the manifest has no command {cid}")
+            continue
+        present = {g for g in GATES if f[g] != NEVER}
+        if present != spec["have"]:
+            bad("A13", f"{what} has the gates {sorted(present)}; command {cid} has {sorted(spec['have'])}")
+        late = [g for g in present if f[g] > f["fired"]]
+        if late:
+            bad("A13", f"{what}: {', '.join(late)} held after it fired: a command fires only once every gate holds")
+        held = [f[g] for g in present]
+        if held and max(held) != f["fired"]:
+            bad("A13", f"{what}: its gates all held by clock {max(held)}, and it did not fire until {f['fired']}")
+        binding = sum(1 << GATES.index(g) for g in present if f[g] == f["fired"])
+        if f["binding"] & ~G_MERGE != binding:
+            bad("A13", f"{what}: its binding gates are {_gate_names(f['binding'])}, not the ones that held at its fire "
+                       f"clock, {_gate_names(binding)}")
+        if bool(f["binding"] & G_MERGE) != spec["merge"]:
+            bad("A13", f"{what}: its merge bit says {bool(f['binding'] & G_MERGE)}; command {cid}'s result merge is "
+                       f"{spec['merge']}")
+    fired = {f["command"]: f["fired"] for f in fires}
+    first = {}
+    for w in rows:   # a row's read is recorded with the row, so its issue clock is always a clock
+        if w["issued"] != NEVER:
+            first[w["command"]] = min(first.get(w["command"], w["issued"]), w["issued"])
+    for cid in sorted(crossed - set(fired)):   # A14: a command whose elements entered the array fired first
+        bad("A14", f"command {cid}'s elements crossed the array's edges, and it has no fire")
+    for cid, t in sorted(first.items()):   # A14: a command's first row is read the clock after it fires
+        if cid not in fired:
+            bad("A14", f"command {cid} read rows from clock {t} and has no fire")
+        elif t != fired[cid] + 1:
+            bad("A14", f"command {cid}'s first row was read at clock {t}, not {fired[cid] + 1}, the clock after its fire")
+    # And forward: every command reads a row (an operand's, an init's or a copy), so a fire whose read clock the run
+    # executed, before the recording stopped, has its first row recorded.
+    for cid, t in sorted(fired.items()):
+        read = t + 1
+        if cid not in first and read < end and (cut is None or read < cut):
+            bad("A14", f"command {cid} fired at clock {t} and no row of it was read at {read}, a clock the run executed "
+                       f"and the record holds")
+
+
+def _gate_names(bits):
+    names = [g for i, g in enumerate(GATES) if bits >> i & 1]
+    return "+".join(names) if names else "none"
+
+
+def _waits(fires):
+    """Each command's wait past its own pace (the later of its order and interval gates: the clock the L1 credit let
+    it go), by the gates that bound it: {"commands", "clocks", "by": {gates: [commands, clocks]}}. None for a record
+    without fires."""
+    if not fires:
+        return None
+    out = {"commands": 0, "clocks": 0, "by": {}}
+    for f in fires:
+        wait = f["fired"] - max(f["order"], f["interval"])
+        if wait <= 0:
+            continue
+        key = _gate_names(f["binding"] & ~G_MERGE)
+        out["commands"] += 1
+        out["clocks"] += wait
+        by = out["by"].setdefault(key, [0, 0])
+        by[0] += 1
+        by[1] += wait
+    return out
 
 
 def _check_mac(bad, what, cur, prv, i, j, a, acc, arith):
@@ -937,6 +1075,11 @@ def main():
                 print(f"  node {s['node']}: {s['rows']} rows, narrowest slack {s['narrowest_slack']}, "
                       f"{s['seamless']} seamless writes, {s['bubbles']} bubbles ({s['bubble_clocks']} clocks); "
                       f"values {s['values']}")
+                w = s.get("waits")
+                if w is not None:
+                    by = ", ".join(f"{g} {c} ({t})" for g, (c, t) in sorted(w["by"].items(), key=lambda x: -x[1][1]))
+                    print(f"    {s['fires']} fires; {w['commands']} waited past their interval, {w['clocks']} clocks"
+                          + (f": {by}" if by else ""))
                 if args.verbose:
                     for lane, v in s["lanes"].items():
                         print(f"    {lane}: {v['rows']} rows, slack {v['slack']}, {v['seamless']} seamless, "

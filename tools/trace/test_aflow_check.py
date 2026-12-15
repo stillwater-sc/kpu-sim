@@ -47,6 +47,8 @@ class Bundle:
             self.node = rec["nodes"][0]
             self.rows, self.pes, self.lanes, self.edges, bad = ac.decode(self.node)
             self.words = ac.decode_words(self.node)   # version 2's: each written row's words
+            # version 3's: each command's firing and its gates (#879)
+            self.fires = ac._fires(self.node["raw"]["fires"], bad) if self.node["L"].fires else []
             assert not bad, bad
         except BaseException:
             shutil.rmtree(self.tmp, ignore_errors=True)
@@ -63,6 +65,8 @@ class Bundle:
                   "edges": len(self.edges)}
         if L.values:
             counts["words"] = len(self.words)
+        if L.fires:
+            counts["fires"] = len(self.fires)
         self.manifest["nodes"][0]["counts"] = counts
         (self.dir / "manifest.json").write_text(json.dumps(self.manifest))
         b = bytearray()
@@ -88,15 +92,39 @@ class Bundle:
         self.path("edges").write_bytes(bytes(b))
         if L.values:
             self.path("words").write_bytes(b"".join(w.to_bytes(4, "little") for w in self.words))
+        if L.fires:
+            self.path("fires").write_bytes(b"".join(
+                ac.FIRE.pack(f["fired"], *[f[g] for g in ac.GATES], f["command"], f["binding"]) for f in self.fires))
         return self.dir
+
+    def version2(self):
+        """The copy as a version-2 record, written before the fires: no fires stream."""
+        n = self.manifest["nodes"][0]
+        if "fires" in n["streams"]:
+            self.path("fires").unlink()
+            n["streams"].pop("fires")
+        self.manifest["version"] = 2
+        self.fires = []
 
     def version1(self):
         """The copy as a version-1 record, written before the values: no words stream, no values."""
+        self.version2()
         n = self.manifest["nodes"][0]
         self.path("words").unlink()
         self.manifest["version"] = 1
         n.pop("values")
         n["streams"].pop("words")
+
+    def stop_at(self, cut):
+        """The rows and fires as a recording that stopped at clock `cut` keeps them: none read or fired after it, and
+        no clock of a row's after it."""
+        self.fires = [f for f in self.fires if f["fired"] <= cut]
+        self.rows = [w for w in self.rows if w["issued"] <= cut]
+        for i, w in enumerate(self.rows):
+            w["index"] = i
+            for k in ("returned", "written", "first_out", "last_out"):
+                if w[k] != ac.NEVER and w[k] > cut:
+                    w[k] = ac.NEVER
 
     def entries(self, loc, pred=lambda t, e: True):
         """Every (clock, entry) at location `loc`, in clock order, that `pred` admits."""
@@ -405,6 +433,7 @@ class AflowCheckSelfTest(unittest.TestCase):
             for k in ("issued", "returned", "written", "first_out", "last_out"):
                 if r[k] != ac.NEVER and r[k] >= end:
                     r[k] = ac.NEVER
+        self.b.fires = [f for f in self.b.fires if f["fired"] < end]   # nor fired
         self.b.manifest["failure"] = "the run stopped at its limit"
         code, rep, err = run(self.b.save())
         self.assertEqual(code, 0, rep["violations"][:5] if rep else err)
@@ -413,6 +442,7 @@ class AflowCheckSelfTest(unittest.TestCase):
         t = sorted(self.b.lanes)[len(self.b.lanes) // 2]
         self.b.manifest["window"]["to"] = t + 1
         self.b.manifest["truncated_at"] = t + 20
+        self.b.stop_at(t + 20)
         self.b.pes = {c: es for c, es in self.b.pes.items() if c <= t}
         self.b.lanes = {c: ls for c, ls in self.b.lanes.items() if c <= t}
         self.b.edges = [e for e in self.b.edges if e["clock"] <= t]
@@ -472,6 +502,150 @@ class AflowCheckSelfTest(unittest.TestCase):
             shutil.rmtree(parent, ignore_errors=True)
 
     # CodeRabbit on #843, its second review: each check below fails on the checker before it.
+    # A13 and A14: each command's firing (version 3, #879).
+    def fire(self, pred):
+        """The first fire `pred` admits, past the first command (whose order and interval gates are 0)."""
+        return next(f for f in self.b.fires[1:] if pred(f))
+
+    def test_the_fixture_records_a_fire_per_command(self):
+        self.assertEqual(len(self.b.fires), len(self.b.manifest["nodes"][0]["commands"]))
+        self.assertTrue(all(f["binding"] & 0x1FF for f in self.b.fires), "every fire names what it waited on")
+
+    def test_a_fire_after_all_its_gates_held_fails_A13(self):
+        f = self.fire(lambda f: True)
+        f["fired"] += 3   # its gates held by its old clock; its rows are read from the old clock's next too
+        self.fails("A13", also=("A14",))
+
+    def test_a_gate_that_held_after_the_fire_fails_A13(self):
+        f = self.fire(lambda f: f["a"] != ac.NEVER)
+        f["a"] = f["fired"] + 2
+        self.fails("A13")
+
+    def test_binding_gates_that_did_not_bind_fail_A13(self):
+        f = self.fire(lambda f: f["interval"] < f["fired"])
+        f["binding"] ^= 1 << ac.GATES.index("interval")   # says the interval bound it; it held earlier
+        self.fails("A13")
+
+    def test_a_gate_the_command_does_not_have_fails_A13(self):
+        f = self.fire(lambda f: f["halo"] == ac.NEVER)
+        f["halo"] = f["fired"] - 1
+        self.fails("A13")
+
+    def test_a_missing_gate_fails_A13(self):
+        f = self.fire(lambda f: f["a"] != ac.NEVER and f["a"] < f["fired"])
+        f["a"] = ac.NEVER
+        self.fails("A13")
+
+    def test_an_order_gate_off_the_previous_fire_fails_A13(self):
+        f = self.fire(lambda f: f["order"] < f["fired"])
+        f["order"] -= 1
+        self.fails("A13")
+
+    def test_fires_out_of_command_order_fail_A13(self):
+        self.b.fires[1], self.b.fires[2] = self.b.fires[2], self.b.fires[1]
+        self.fails("A13")
+
+    def test_a_command_read_with_no_fire_fails_A14(self):
+        self.b.fires.pop()
+        self.fails("A14")
+
+    def test_a_first_read_off_its_fire_fails_A14(self):
+        cid = self.b.fires[1]["command"]
+        for w in self.b.rows:   # every row of the command read a clock later: its stagger kept, its fire not
+            if w["command"] == cid:
+                for k in ("issued", "returned", "written", "first_out", "last_out"):
+                    if w[k] != ac.NEVER:
+                        w[k] += 1
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 1, err)
+        self.assertIn("A14", {v["invariant"] for v in rep["violations"]})
+
+    def test_a_fire_with_no_rows_read_fails_A14(self):   # CodeRabbit's local review: a command's rows lost whole
+        cid = self.b.fires[1]["command"]
+        self.b.rows = [w for w in self.b.rows if w["command"] != cid]
+        for i, w in enumerate(self.b.rows):
+            w["index"] = i
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 1, err)
+        self.assertIn(f"command {cid} fired at clock", " ".join(v["message"] for v in rep["violations"]
+                                                               if v["invariant"] == "A14"))
+
+    def test_a_command_lost_from_rows_and_fires_fails_A14(self):   # CodeRabbit's local review: both lost together
+        cid = self.b.fires[-1]["command"]
+        self.b.fires.pop()
+        self.b.rows = [w for w in self.b.rows if w["command"] != cid]
+        for i, w in enumerate(self.b.rows):
+            w["index"] = i
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 1, err)
+        self.assertIn(f"command {cid}'s elements crossed the array's edges, and it has no fire",
+                      [v["message"] for v in rep["violations"] if v["invariant"] == "A14"])
+
+    def test_a_fire_after_the_recording_stopped_fails_A13(self):   # CodeRabbit's local review
+        cut = self.b.fires[-1]["fired"] - 1
+        self.b.manifest["truncated_at"] = cut
+        self.b.pes = {t: es for t, es in self.b.pes.items() if t <= cut}
+        self.b.lanes = {t: ls for t, ls in self.b.lanes.items() if t <= cut}
+        self.b.edges = [e for e in self.b.edges if e["clock"] <= cut]
+        fires = self.b.fires
+        self.b.stop_at(cut)
+        self.b.fires = fires   # but the fires kept past the stop
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 1, err)
+        self.assertIn(f"is after the clock the recording stopped, {cut}",
+                      " ".join(v["message"] for v in rep["violations"] if v["invariant"] == "A13"))
+
+    def test_a_fire_in_the_clock_a_run_failed_in_passes(self):   # CodeRabbit on #882: its clock is partly executed
+        end = self.b.fires[len(self.b.fires) // 2]["fired"]   # a later component throws in the clock this one fired
+        self.b.pes = {t: es for t, es in self.b.pes.items() if t <= end}
+        self.b.lanes = {t: ls for t, ls in self.b.lanes.items() if t <= end}
+        self.b.edges = [e for e in self.b.edges if e["clock"] < end]
+        self.b.manifest["end"] = end
+        for r in self.b.rows:
+            for k in ("issued", "returned", "written", "first_out", "last_out"):
+                if r[k] != ac.NEVER and r[k] >= end:
+                    r[k] = ac.NEVER
+        self.b.fires = [f for f in self.b.fires if f["fired"] <= end]   # the fire in the failing clock kept
+        self.b.manifest["failure"] = "a component threw in clock %d" % end
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 0, rep["violations"][:5] if rep else err)
+        del self.b.manifest["failure"]   # without a failure, `end` is a clock the run never began
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 1, err)
+        self.assertIn("at or after the run's end", " ".join(v["message"] for v in rep["violations"]))
+
+    def test_a_fire_at_the_runs_end_fails_A13(self):   # CodeRabbit's local review: a clock the run never executed
+        last = self.b.fires[-1]
+        self.b.fires.append(dict(last, command=last["command"] + 1, fired=self.b.manifest["end"],
+                                 order=last["fired"] + 1))
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 1, err)
+        self.assertIn("at or after the run's end", " ".join(v["message"] for v in rep["violations"]))
+
+    def test_a_version_2_record_passes_without_A13_A14(self):
+        self.b.version2()
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 0, rep["violations"][:5] if rep else err)
+        self.assertNotIn("A13", rep["checked"])
+
+    def test_the_summary_attributes_every_wait(self):
+        code, rep, err = run(BUNDLE, "--summary")
+        self.assertEqual(code, 0, err)
+        w = rep["summary"][0]["waits"]
+        self.assertEqual(w["commands"], sum(c for c, _ in w["by"].values()))
+        self.assertEqual(w["clocks"], sum(t for _, t in w["by"].values()))
+        want = sum(max(0, f["fired"] - max(f["order"], f["interval"])) for f in self.b.fires)
+        self.assertEqual(w["clocks"], want)
+        self.assertGreater(w["clocks"], 0, "the fixture's commands wait on their tiles")
+
+    def test_a_command_that_does_not_say_its_operands_exits_2(self):
+        self.b.save()
+        self.b.manifest["nodes"][0]["commands"][0].pop("operands")
+        (self.b.dir / "manifest.json").write_text(json.dumps(self.b.manifest))
+        code, _, err = run(self.b.dir)
+        self.assertEqual(code, 2, err)
+        self.assertIn("operands", err)
+
     def cut_window(self, to):
         """The record of a window ending at `to`: frames and edges at or after it dropped (rows stay whole)."""
         self.b.manifest["window"]["to"] = to
@@ -564,6 +738,7 @@ class AflowCheckSelfTest(unittest.TestCase):
         self.b.pes = {t: es for t, es in self.b.pes.items() if t <= cut}
         self.b.lanes = {t: ls for t, ls in self.b.lanes.items() if t <= cut}
         self.b.edges = [e for e in self.b.edges if e["clock"] <= cut]
+        self.b.stop_at(cut)
         self.b.manifest["truncated_at"] = cut
         code, rep, err = run(self.b.save())
         self.assertEqual(code, 0, rep["violations"][:5] if rep else err)
@@ -574,10 +749,10 @@ class AflowCheckSelfTest(unittest.TestCase):
 
     # Version 2: the values (the value view). The fixture is an int8 run: its operands are int8, its sums int32.
     def test_the_fixture_carries_values(self):
-        self.assertEqual(self.b.manifest["version"], 2)
+        self.assertEqual(self.b.manifest["version"], 3)
         self.assertEqual(self.b.manifest["nodes"][0]["values"], {"element": "int8", "accumulator": "int32"})
         code, rep, err = run(BUNDLE, "--summary")
-        self.assertEqual(rep["checked"], [f"A{i}" for i in range(13)])
+        self.assertEqual(rep["checked"], [f"A{i}" for i in range(15)])
         self.assertEqual(rep["summary"][0]["values"], "int8 into int32")
         sums = [e["value"] for _, e in self.b.entries(ac.LOC_ACC)]
         self.assertTrue(any(v not in (0, 1) for v in sums), "the fixture's sums must be worth checking (A12)")
@@ -690,7 +865,8 @@ class AflowCheckSelfTest(unittest.TestCase):
 
     # Unreadable: exit 2, with no violations to parse.
     def test_an_unreadable_bundle_exits_2(self):
-        for name, edit in (("another version", lambda m: m.update(version=3)),
+        for name, edit in (("another version", lambda m: m.update(version=4)),
+                           ("no fires stream", lambda m: m["nodes"][0]["streams"].pop("fires")),
                            ("no number systems", lambda m: m["nodes"][0].pop("values")),
                            ("an accumulator unnamed", lambda m: m["nodes"][0]["values"].update(accumulator="")),
                            ("no words stream", lambda m: m["nodes"][0]["streams"].pop("words")),

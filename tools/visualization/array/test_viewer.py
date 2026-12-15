@@ -48,7 +48,8 @@ const A = require(%s), fs = require('fs'), path = require('path');
 const B = %s, m = A.manifest(JSON.parse(fs.readFileSync(path.join(B, 'manifest.json'), 'utf8')));
 const e0 = m.nodes[0], rd = k => fs.readFileSync(path.join(B, e0.streams[k]));
 const N = A.node(m, e0, { rows: rd('rows'), lanes: rd('lanes'), pes: rd('pes'), edges: rd('edges'),
-                         words: e0.streams.words ? rd('words') : undefined });
+                         words: e0.streams.words ? rd('words') : undefined,
+                         fires: e0.streams.fires ? rd('fires') : undefined });
 const out = x => process.stdout.write(JSON.stringify(x));
 """ % (json.dumps(str(MODULE)), json.dumps(str(BUNDLE)))
     with tempfile.TemporaryDirectory(prefix="array-view-") as tmp:
@@ -72,13 +73,23 @@ class Record:
             rows, pes, lanes, edges, bad = ac.decode(n)
             assert not bad, bad
             cls.loaded = {"manifest": rec["manifest"], "meta": n["meta"], "R": n["R"], "C": n["C"], "rows": rows,
-                          "pes": pes, "lanes": lanes, "edges": edges, "words": ac.decode_words(n)}
+                          "pes": pes, "lanes": lanes, "edges": edges, "words": ac.decode_words(n),
+                          "fires": ac._fires(n["raw"]["fires"], []) if n["L"].fires else []}
         return cls.loaded
 
 
 class ArrayDataTest(unittest.TestCase):
     def setUp(self):
         self.r = Record.get()
+
+    def test_the_fires_are_the_records(self):   # version 3 (#879): each command's fire and its gates, as the checker reads them
+        if self.r["manifest"]["version"] < 3:
+            self.skipTest("a record before version 3 carries no fires")
+        got = node("out(N.fires.map(f => [f.command, f.fired, f.binding, A.GATES.map(g => f[g]), f.bound]));")
+        want = [[f["command"], f["fired"], f["binding"], [f[g] for g in ac.GATES],
+                 [g for i, g in enumerate(ac.GATES) if f["binding"] >> i & 1]] for f in self.r["fires"]]
+        self.assertTrue(want)
+        self.assertEqual(got, want)
 
     def test_the_values_are_the_records(self):   # version 2: each location's and edge's word, each row's words
         if self.r["manifest"]["version"] < 2:
@@ -285,7 +296,7 @@ out([A.formatValue(0xFF, 'int8'), A.formatValue(0x7F, 'int8'), A.formatValue(0xF
         self.assertIsNone(got["none"])
 
     def test_a_manifest_it_cannot_read_is_refused(self):
-        got = node("const r = []; for (const bad of [{format: 'kpu-mflow'}, {format: 'kpu-aflow', version: 3, nodes: [{rows: 4, cols: 4, read_delay: 1, streams: {}}]},"
+        got = node("const r = []; for (const bad of [{format: 'kpu-mflow'}, {format: 'kpu-aflow', version: 4, nodes: [{rows: 4, cols: 4, read_delay: 1, streams: {}}]},"
                    " {format: 'kpu-aflow', version: 1, nodes: []}, {format: 'kpu-aflow', version: 1, nodes: [{rows: 'x'}]}])"
                    " { try { A.manifest(bad); r.push('read'); } catch (e) { r.push('refused'); } } out(r);")
         self.assertEqual(got, ["refused"] * 4)

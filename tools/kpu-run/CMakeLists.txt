@@ -265,6 +265,30 @@ if(KPU_BUILD_TESTS)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
         set_tests_properties(kpu_run_aflow_fp32 aflow_check_fp32 PROPERTIES LABELS "program;driver;cycle;dmm;aflow")
         set_tests_properties(aflow_check_fp32 PROPERTIES FIXTURES_REQUIRED aflow_fp32)
+        # What each command waited on (#879, version 3's fires): the same 2 x 2 x 2-tile int8 gemm with one round of L2
+        # slots and with two. With one, each command waits on the drain rule or its result slot's credit; with two,
+        # mostly on B's tile reaching L2. The summary lists the causes by the clocks they cost, the largest first.
+        foreach(_case "l2b1@waited.past.their.interval,.[0-9]+.clocks:.(drain|slot)"
+                      "l2b2@waited.past.their.interval,.[0-9]+.clocks:.b.[0-9]")
+            string(REPLACE "@" ";" _parts "${_case}")
+            list(GET _parts 0 _b)
+            list(GET _parts 1 _waits)
+            set(_run ${CMAKE_CURRENT_BINARY_DIR}/runs/aflow_waits_${_b})
+            add_test(NAME kpu_run_aflow_waits_${_b}
+                COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:run>
+                    -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_32_t16_${_b}.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json$<SEMICOLON>--level$<SEMICOLON>cycle-accurate$<SEMICOLON>--run-dir$<SEMICOLON>${_run}$<SEMICOLON>--aflow$<SEMICOLON>on
+                    -DEXPECT_CODE=0 -DMUST_MATCH=every.tile.the.machine.left.*matches -DMUST_NOT_MATCH=TRUNCATED
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+            set_tests_properties(kpu_run_aflow_waits_${_b} PROPERTIES FIXTURES_SETUP aflow_waits_${_b})
+            add_test(NAME aflow_check_waits_${_b}
+                COMMAND ${CMAKE_COMMAND} -DCMD=${KPU_RUN_PYTHON3}
+                    -DARGS=${CMAKE_SOURCE_DIR}/tools/trace/aflow_check.py$<SEMICOLON>${_run}/aflow$<SEMICOLON>--summary
+                    -DEXPECT_CODE=0 -DMUST_MATCH=A13.A14.*8.fires.*${_waits}.*PASS
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+            set_tests_properties(aflow_check_waits_${_b} PROPERTIES FIXTURES_REQUIRED aflow_waits_${_b})
+            set_tests_properties(kpu_run_aflow_waits_${_b} aflow_check_waits_${_b} PROPERTIES
+                                 LABELS "program;driver;cycle;dmm;aflow")
+        endforeach()
         # Its refusals, each before anything runs: no run directory, a node off the mesh, a spec it does not read.
         foreach(_case "needs_run_dir|on|it.needs.--run-dir|0"
                       "node_off_the_mesh|node=1|node.1.is.not.in.the.program.s.1-node.mesh|1"

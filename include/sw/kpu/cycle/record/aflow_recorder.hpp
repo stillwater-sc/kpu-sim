@@ -10,8 +10,11 @@
 //   lanes   each clock the stream buffers hold or move anything: every lane's state at the end of the clock;
 //   pes     each clock any PE holds anything: every occupied location, as the PEs compute on it;
 //   edges   every element that crosses the array's edges: west and north in, south in (inits), north out (results);
-//   words   each written row's words, as the Streamer wrote them (version 2).
+//   words   each written row's words, as the Streamer wrote them (version 2);
+//   fires   each Streamer command's firing: its clock, and the first clock each of its gates held (version 3).
 // Version 2 adds the values, for the value view: each PE location's and edge element's bits, and the rows' words.
+// Version 3 adds the fires, for the array schedule view (#879): what each command waited on, so a bubble names its
+// cause.
 //
 // It copies the components' state; it never rebuilds it from a formula (the RTL's clocks are a test of the record,
 // test_cycle_aflow_recorder.cpp). It records what the window asks for, the nodes and the clocks [from, to), and stops
@@ -65,9 +68,10 @@ struct AflowRecord {
     }
 };
 
-inline constexpr std::uint32_t kAflowVersion = 2;
+inline constexpr std::uint32_t kAflowVersion = 3;
 inline constexpr std::uint32_t kAflowNever = 0xFFFFFFFFu;   // a row clock that never came (the run stopped first)
-inline constexpr std::size_t kAflowRowBytes = 36, kAflowPeBytes = 16, kAflowLaneBytes = 8, kAflowEdgeBytes = 16;
+inline constexpr std::size_t kAflowRowBytes = 36, kAflowPeBytes = 16, kAflowLaneBytes = 8, kAflowEdgeBytes = 16,
+                             kAflowFireBytes = 44;
 
 // A row's flags.
 namespace aflow_row_flag {
@@ -79,6 +83,21 @@ inline constexpr std::uint8_t seamless = 1u << 4;
 inline constexpr std::uint8_t copy = 1u << 5;
 inline constexpr unsigned buffer_shift = 6;   // bits 6-7: a vector row's lane of the L1 vector buffer (0 A, 1 B, 2 C)
 }  // namespace aflow_row_flag
+
+// A fire's binding gates (version 3, #879): the gates that held last, in the clock the command fired. Bit 15: the slot
+// gate is a merge's staged partial.
+namespace aflow_gate {
+inline constexpr std::uint16_t order = 1u << 0;
+inline constexpr std::uint16_t interval = 1u << 1;
+inline constexpr std::uint16_t a = 1u << 2;
+inline constexpr std::uint16_t b = 1u << 3;
+inline constexpr std::uint16_t init = 1u << 4;
+inline constexpr std::uint16_t halo = 1u << 5;
+inline constexpr std::uint16_t slot = 1u << 6;
+inline constexpr std::uint16_t drain = 1u << 7;
+inline constexpr std::uint16_t buffer = 1u << 8;
+inline constexpr std::uint16_t merge = 1u << 15;
+}  // namespace aflow_gate
 
 namespace detail {
 // A test's fault point: when set to n > 0, the n-th row the recorder appends from then on fails as an allocation
@@ -217,15 +236,34 @@ public:
                 detail::put8(rows, w.flags);
                 detail::put32(rows, w.words_at);
             }
+            std::vector<std::uint8_t> fires;
+            fires.reserve(n->fires.size() * kAflowFireBytes);
+            for (const Fire& f : n->fires) {
+                for (std::uint32_t v : f.clocks) detail::put32(fires, v);
+                detail::put16(fires, f.command);
+                detail::put16(fires, f.binding);
+            }
             nlohmann::json commands = nlohmann::json::array();
             const auto steps = steps_.find(n->node);
             for (std::size_t i = 0; i < n->program.size(); ++i) {
                 const StreamerCommand& c = n->program[i];
                 const nlohmann::json step = steps != steps_.end() && i < steps->second.size() ? nlohmann::json(steps->second[i])
                                                                                               : nlohmann::json(nullptr);
+                // Version 3: the L2 slot each operand is read from and the result's, so a fire's gate names the
+                // slot it waited on. The tiles are named by the command's program step (the dflow's STREAM event):
+                // the machine's own tile ids are its residencies', not the program's tensor coordinates.
+                nlohmann::json operands = nlohmann::json::object();
+                const std::pair<const char*, const StreamerCommand::Operand*> ops[] = {
+                    {"a", &c.a}, {"b", &c.b}, {"init", &c.init}, {"halo", &c.halo2}};
+                for (const auto& [key, o] : ops)
+                    if (o->lanes > 0) operands[key] = {{"slot", o->slot}};
+                nlohmann::json result = nullptr;
+                if (c.result)
+                    result = {{"slot", c.result->slot}, {"merge", c.result->merge}};
                 commands.push_back({{"id", i}, {"k", c.k}, {"a_lanes", c.a.lanes}, {"b_lanes", c.b.lanes},
                                     {"init_lanes", c.init.lanes}, {"first", c.first}, {"last", c.last},
-                                    {"vector", c.vector.has_value()}, {"result", c.result.has_value()}, {"step", step}});
+                                    {"vector", c.vector.has_value()}, {"result", c.result.has_value()}, {"step", step},
+                                    {"operands", operands}, {"result_tile", result}});
             }
             nodes.push_back({{"node", n->node},
                              {"block", n->block},
@@ -238,14 +276,16 @@ public:
                              {"commands", commands},
                              {"counts", {{"rows", n->rows.size()}, {"pes_frames", n->pes_frames},
                                          {"lanes_frames", n->lanes_frames}, {"edges", n->edges_count},
-                                         {"words", n->words.size() / 4}}},
+                                         {"words", n->words.size() / 4}, {"fires", n->fires.size()}}},
                              {"streams", {{"rows", base + ".rows"}, {"lanes", base + ".lanes"}, {"pes", base + ".pes"},
-                                          {"edges", base + ".edges"}, {"words", base + ".words"}}}});
+                                          {"edges", base + ".edges"}, {"words", base + ".words"},
+                                          {"fires", base + ".fires"}}}});
             r.streams[base + ".rows"] = std::move(rows);
             r.streams[base + ".lanes"] = std::move(n->lanes);
             r.streams[base + ".pes"] = std::move(n->pes);
             r.streams[base + ".edges"] = std::move(n->edges);
             r.streams[base + ".words"] = std::move(n->words);
+            r.streams[base + ".fires"] = std::move(fires);
         }
         nlohmann::json win = {{"from", window_.from}};
         if (window_.to != std::numeric_limits<Cycle>::max()) win["to"] = window_.to;
@@ -273,6 +313,12 @@ private:
         std::uint8_t flags = 0;
         std::uint32_t words_at = kAflowNever;   // its first word in the words stream (kAflowNever: none recorded)
     };
+    // A fire's clocks, in the stream's order: fired, order, interval, a, b, init, halo, slot, drain, buffer
+    // (kAflowNever: a gate the command does not have).
+    struct Fire {
+        std::uint32_t clocks[10] = {};
+        std::uint16_t command = 0, binding = 0;
+    };
     struct Node;
     struct ArrayTap : ArrayObserver {
         explicit ArrayTap(Node& n) : node(n) {}
@@ -293,6 +339,9 @@ private:
             node.guarded(now, [&] { node.on_read(now, row, side, lane, buffer, command, slot, l2_row, copy); });
         }
         void on_return(Cycle now, std::uint32_t row) override { node.on_return(now, row); }
+        void on_fire(const AflowFire& f) override {
+            node.guarded(f.fired, [&] { node.on_fire(f); });
+        }
         void on_write(Cycle now, std::uint32_t row, std::uint32_t elements, bool seamless,
                       std::span<const std::uint8_t> bytes, std::uint32_t word_bytes) override {
             node.guarded(now, [&] { node.on_write(now, row, elements, seamless, bytes, word_bytes); });
@@ -324,7 +373,8 @@ private:
         // appended, and stops the recording at `now`, saying why. The run goes on (CodeRabbit on #842).
         template <class F>
         void guarded(Cycle now, F&& f) {
-            const std::size_t np = pes.size(), nl = lanes.size(), ne = edges.size(), nr = rows.size(), nw = words.size();
+            const std::size_t np = pes.size(), nl = lanes.size(), ne = edges.size(), nr = rows.size(), nw = words.size(),
+                              nf = fires.size();
             const std::uint64_t bytes = rec.bytes_, fp = pes_frames, fl = lanes_frames, fe = edges_count;
             try {
                 f();
@@ -334,6 +384,7 @@ private:
                 edges.resize(ne);
                 rows.resize(nr);
                 words.resize(nw);
+                fires.resize(nf);
                 rec.bytes_ = bytes;
                 pes_frames = fp;
                 lanes_frames = fl;
@@ -415,6 +466,28 @@ private:
             detail::aflow_fault_point();
             rows.push_back(w);
             --dropped;
+        }
+        // Fires are recorded whole, whatever the clock window (44 bytes each), as rows are, until the cap stops the
+        // recording. The binding gates are the ones that held last: the ones at the fire clock.
+        void on_fire(const AflowFire& f) {
+            if (f.command != fires.size() + fires_dropped)
+                throw std::logic_error("cycle::AflowRecorder: node " + std::to_string(node) + "'s command " +
+                                       std::to_string(f.command) + " fired out of order");
+            // Counted dropped until its append succeeds, as a row is (on_read).
+            ++fires_dropped;
+            if (!room(f.fired, kAflowFireBytes)) return;
+            const Cycle gate[9] = {f.order, f.interval, f.a, f.b, f.init, f.halo, f.slot, f.drain, f.buffer};
+            Fire w;
+            w.clocks[0] = detail::clock32(f.fired);
+            for (unsigned i = 0; i < 9; ++i) {
+                // A gate holds no later than the fire (it fired in the first clock all held), so each fits the u32.
+                w.clocks[i + 1] = gate[i] == kAflowGateNone ? kAflowNever : detail::clock32(gate[i]);
+                if (gate[i] == f.fired) w.binding |= std::uint16_t(1u << i);
+            }
+            if (f.merge) w.binding |= aflow_gate::merge;
+            w.command = static_cast<std::uint16_t>(f.command);
+            fires.push_back(w);   // guarded: an allocation that fails here stops the recording, as a row's does
+            --fires_dropped;
         }
         Row* row_at(std::uint32_t row) {
             if (row >= rows.size()) return nullptr;   // dropped past the cap
@@ -516,6 +589,8 @@ private:
         ArrayTap array_tap;
         StreamTap stream_tap;
         std::vector<Row> rows;
+        std::vector<Fire> fires;
+        std::size_t fires_dropped = 0;   // fires after the cap stopped the recording
         std::size_t dropped = 0;   // rows read after the cap stopped the recording
         std::vector<std::uint8_t> pes, lanes, edges, words;
         std::uint64_t pes_frames = 0, lanes_frames = 0, edges_count = 0;

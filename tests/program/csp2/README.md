@@ -14,6 +14,10 @@ translator were deleted with the flat format (M6-4, M6-5); these files are the p
 | `matmul_int8_4.csp`, `matmul_int8_8_t4.csp`, `matmul_int8_nested_acc.csp` | `tests/program/tilecmd/` |
 | `lu_4_t2.csp`, `lu_4_t4.csp`, `lu_6_t2.csp`, `lu_6_t4.csp`, `lu_32_t16.csp`, `lu_48_t16.csp`, `lu_64_t32.csp` | `kpu-csp-gen --algo lu` (the flat generator, now retired), at the trace fixtures' sizes |
 
+Two files are written by `kpu-csp-gen`, not translated: `matmul_int8_32_t16_l2b1.csp` and
+`matmul_int8_32_t16_l2b2.csp` (#879), the same 2 x 2 x 2-tile int8 gemm with one round of L2 slots and with two.
+The array schedule view's tests run them at L-CA, and each names the command it writes it with.
+
 Everything else the generator makes, it now makes natively as csp 2, except LU. LU stays as these files until a
 native csp 2 LU generator (v0.11.0; decided 2026-12-06).
 
