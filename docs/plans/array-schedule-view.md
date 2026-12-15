@@ -1,7 +1,7 @@
 # The array schedule view: the PE array over time, and what every bubble waited on
 
 **Date:** 2026-12-14
-**Status:** In Progress (step 1, the record: version 3 of `aflow`, the commands' fires)
+**Status:** In Progress (step 1, the record: version 3 of `aflow`, the commands' fires, #882; step 2, the view)
 **Tracking:** #879. Builds on the PE-array dataflow record (#836, `docs/plans/pe-array-dataflow-view.md`). Feeds
 #880 (the checkerboard demo) and #425 (the reuse and bubble view). Related: #811, #792.
 
@@ -82,18 +82,27 @@ link to: the machine's own tile ids are its residencies', not the program's tens
 
 ### 3.2 The view (step 2)
 
-`tools/visualization/array/`, a third panel, **the array schedule**, on the same clock cursor as the others:
+`tools/visualization/array/`, a third panel at the top, **the array schedule**, on the same clock cursor as the
+others and on the stream-buffer schedule's clocks (one pan and zoom for both):
 
-- Clocks across the whole run. One row per command, its tile's span drawn from its first row's write to its last
-  element's entry into the array, so consecutive tiles show as a staircase, and each gap between them is visible.
-- Under it, the array's activity per PE row (or per PE, zoomed in), coloured by cause from the `pes` frames: useful,
-  padded, draining, waiting (#547's classes; empty is waiting).
-- Each command's wait past its own pace (`fired − max(order, interval)`) drawn before it and labelled with its
-  binding gates and the slot: "waited 116 clocks: result slot 4's credit".
-- Clicking a tile jumps the clock cursor, so the other two panels show the stream buffers and the PEs then.
+- A lane of the commands: each one's tile drawn from its first element entering the array (its first A or B row's
+  write + 2) to its last (the latest row's last element out + 1), and a tick at its fire. A gap between two tiles is
+  a bubble.
+- Each command's wait past its own pace (`fired − max(order, interval)`) drawn before its fire, labelled with the
+  kind of gate that bound it: "the drain rule", "B's tile in L2", "its partial staged in L2". The hover names the
+  slot too: "waited 117 clocks past its own pace (clock 622) on its partial staged in L2 (slot 5)". The order and
+  interval gates are the array's own pace, so they name a wait only when nothing else bound it.
+- Under it, a strip per PE row that ever held a product, from the `pes` frames: its useful products each clock
+  (an A entry with its B), darker for more, padded products (an A with no B) in grey, and results draining north (a
+  north register in a PE with no product). Empty is waiting.
+- The totals: the waits by kind of gate (commands and clocks), and the useful products as a share of the array's
+  PE-clocks. The `jump` list gains the longest wait.
+- Clicking a tile, or its wait, moves the clock to its fire and marks its command, so the other two panels show the
+  stream buffers and the PEs then.
 
-`array_data.js` computes the schedule (pure, tested under Node against the checker's decoding), and `index.html`
-draws it.
+`array_data.js` computes the schedule (`arraySchedule`, `describeTile`, `waitCause`: pure, tested under Node against
+the checker's decoding and summary), and `index.html` draws it. A record before version 3 has no fires: the panel
+says so and still draws the PE rows.
 
 ## 4. Implementation Steps
 
@@ -101,7 +110,9 @@ draws it.
    `aflow_recorder.hpp` (the `fires` stream, version 3), `aflow_check.py` (A13, A14, the waits summary), the readers
    (`check_run_dir.py`, `array_data.js` decode version 3), the format document, and two test programs:
    `matmul_int8_32_t16_l2b1.csp` and `matmul_int8_32_t16_l2b2.csp`.
-2. **The view**: the schedule panel, its data layer and its tests (`test_viewer.py`), and the guide.
+2. **The view**: the schedule panel, its data layer and its tests (`test_viewer.py`: the schedule against
+   `aflow_check.py`'s summary and the record's frames, each wait naming its gate and slot, a record without fires,
+   and in the browser a tile's hover and click), and the guide (`docs/getting-started/matmul/README.md`).
 
 ## 5. Verification
 

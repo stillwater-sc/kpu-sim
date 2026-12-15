@@ -91,6 +91,47 @@ class ArrayDataTest(unittest.TestCase):
         self.assertTrue(want)
         self.assertEqual(got, want)
 
+    def test_the_array_schedule_says_what_the_checker_says(self):   # #879: the waits, the tiles, the products
+        if self.r["manifest"]["version"] < 3:
+            self.skipTest("a record before version 3 carries no fires")
+        got = node("const s = A.arraySchedule(N); out({waits: s.waits, tiles: s.tiles,"
+                   " useful: s.rows.reduce((x, r) => x + r.useful.reduce((a, v) => a + v, 0), 0),"
+                   " padded: s.rows.reduce((x, r) => x + r.padded.reduce((a, v) => a + v, 0), 0)});")
+        rep = ac.check(ac.load(BUNDLE))
+        self.assertEqual(rep.violations, [])
+        w = rep.summary[0]["waits"]
+        self.assertEqual((got["waits"]["commands"], got["waits"]["clocks"]), (w["commands"], w["clocks"]))
+        self.assertEqual(sum(n for n, _ in got["waits"]["by"].values()), w["commands"])
+        fires = {f["command"]: f for f in self.r["fires"]}
+        for t in got["tiles"]:
+            f = fires[t["command"]]
+            self.assertEqual(t["fired"], f["fired"])
+            self.assertEqual(t["wait"], max(0, f["fired"] - max(f["order"], f["interval"])))
+            ab = [x for x in self.r["rows"] if x["command"] == t["command"] and x["side"] in "AB" and x["written"] != ac.NEVER]
+            self.assertEqual(t["start"], min(x["written"] for x in ab) + 2 if ab else None)
+        # The products: every A entry is one, useful with its B, padded without (A5).
+        a = [e for es in self.r["pes"].values() for e in es if e["loc"] == ac.LOC_A]
+        self.assertEqual(got["useful"], sum(1 for e in a if not e["flags"] & ac.F_PADDED))
+        self.assertEqual(got["padded"], sum(1 for e in a if e["flags"] & ac.F_PADDED))
+        self.assertGreater(got["useful"], 0)
+
+    def test_a_wait_names_its_gate_and_slot(self):
+        if self.r["manifest"]["version"] < 3:
+            self.skipTest("a record before version 3 carries no fires")
+        got = node("out(A.arraySchedule(N).tiles.filter(t => t.wait > 0).map(t => [t.command, t.bound, t.cause, t.kind]));")
+        self.assertTrue(got, "the fixture's commands wait on their tiles")
+        cmds = {c["id"]: c for c in self.r["meta"]["commands"]}
+        for cid, bound, cause, kind in got:
+            for g in bound:
+                if g in ("a", "b", "init", "halo"):
+                    self.assertIn(f"(slot {cmds[cid]['operands'][g]['slot']})", cause)
+            self.assertNotIn("(slot", kind)   # the totals group by the kind of gate, not by its slot
+            self.assertIn(kind.split(" (")[0], cause)
+
+    def test_a_record_without_fires_still_draws_its_rows(self):   # a version-2 record: no tiles, the products still
+        got = node("N.fires = []; const s = A.arraySchedule(N); out([s.tiles.length, s.waits.clocks, s.rows.length > 0]);")
+        self.assertEqual(got, [0, 0, True])
+
     def test_the_values_are_the_records(self):   # version 2: each location's and edge's word, each row's words
         if self.r["manifest"]["version"] < 2:
             self.skipTest("a version-1 record carries no values")
@@ -554,6 +595,7 @@ class ValueViewTest(unittest.TestCase):
                 page.wait_for_function("() => typeof S !== 'undefined' && S.N && S.cellHits", timeout=10000)
                 self.assertFalse(page.is_disabled("#showV"))
                 page.evaluate("() => { $('zoom').value = 64; $('showV').checked = true; drawArray(); }")
+                page.locator("#array").scroll_into_view_if_needed()   # below the two schedules (#879)
                 box = page.locator("#array").bounding_box()
                 left, top, s = page.evaluate("() => [S.cellHits.left, S.cellHits.top, S.cellHits.s]")
                 page.mouse.move(box["x"] + left + e["col"] * s + s / 2, box["y"] + top + e["row"] * s + s / 2)
@@ -571,6 +613,55 @@ class ValueViewTest(unittest.TestCase):
                     tip = page.text_content("#tip")
                     self.assertIn("column %d at clock %d: results leaving north" % (o["index"], o["clock"]), tip)
                     self.assertIn("C(%d,%d), command %d = " % (o["k_or_row"], o["index"], o["command"]), tip)
+                self.assertEqual(errors, [])
+                b.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+@unittest.skipIf(sync_playwright is None, "Playwright is not installed: the browser check is skipped")
+class ArrayScheduleTest(unittest.TestCase):
+    """#879's array schedule in the page: its totals, a tile's hover naming what it waited on, and a click that moves
+    the clock to the tile's fire and marks its command, on the fixture's run served by the debug server."""
+
+    def test_a_tile_says_what_it_waited_on_and_a_click_goes_to_its_fire(self):
+        if json.loads((BUNDLE / "manifest.json").read_text())["version"] < 3:
+            self.skipTest("a record before version 3 carries no fires")
+        run = BUNDLE.parent
+        sys.path.insert(0, str(HERE.parents[1] / "debug-server"))
+        from kpu_debug.server import make_server
+        srv = make_server(run.parent, port=0, poll=3600)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        try:
+            with sync_playwright() as p:
+                try:
+                    b = p.chromium.launch()
+                except Exception as ex:
+                    self.skipTest(f"Chromium is not installed for Playwright: {ex}")
+                page = b.new_page(viewport={"width": 1600, "height": 1000})
+                errors = []
+                page.on("pageerror", lambda x: errors.append(str(x)))
+                page.goto(f"{base}/view/array/index.html?bundle=/files/{run.name}/{BUNDLE.name}/")
+                page.wait_for_function("() => typeof S !== 'undefined' && S.N && S.asched", timeout=10000)
+                stats = page.text_content("#aschedStats")
+                self.assertIn("waited past their pace", stats)
+                self.assertIn("useful products: ", stats)
+                # The first waiting tile, in view: hover its wait, then click it.
+                t = page.evaluate("() => { const t = S.asched.tiles.find(x => x.wait > 0); S.v0 = t.pace - 20;"
+                                  " S.v1 = t.fired + 200; drawTimelines(); return t; }")
+                h = page.evaluate("c => S.ahits.find(x => x.t.command === c && x.x1 > x.x0 + 2)", t["command"])
+                self.assertIsNotNone(h, "the tile's wait is drawn")
+                box = page.locator("#asched").bounding_box()
+                page.mouse.move(box["x"] + (h["x0"] + h["x1"]) / 2, box["y"] + h["y"] + 4)
+                tip = page.text_content("#tip")
+                self.assertIn(f"command {t['command']}", tip)
+                self.assertIn(f"waited {t['wait']} clocks", tip)
+                self.assertIn(t["cause"], tip)
+                page.mouse.click(box["x"] + (h["x0"] + h["x1"]) / 2, box["y"] + h["y"] + 4)
+                self.assertEqual(page.evaluate("() => [S.t, marked()]"), [t["fired"], t["command"]])
+                self.assertIn("the longest wait", page.inner_html("#jump"))
                 self.assertEqual(errors, [])
                 b.close()
         finally:

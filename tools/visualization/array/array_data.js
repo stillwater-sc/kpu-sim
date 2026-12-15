@@ -514,7 +514,98 @@ function describeEntry(e, N) {
          (f.length ? " (" + f.join(", ") + ")" : "");
 }
 
-const API = { NEVER, LAYOUT, GATES, rowWords, LOC, LOC_NAMES, EDGE, EDGE_NAMES, PE_FLAG, ROW_FLAG, ALU_CLASSES,
+// ---------------------------------------------------------------------- the array schedule (format version 3, #879)
+// What each gate means, when a command waited on it (aflow-format.md, node<n>.fires).
+const GATE_WORDS = { order: "the previous command", interval: "its interval (the L1 credit)", a: "A's tile in L2",
+                     b: "B's tile in L2", init: "its init's tile in L2", halo: "its halo's tile in L2",
+                     slot: "its result slot's credit", drain: "the drain rule", buffer: "room in the L1 vector buffer" };
+
+// The gates fire `f` waited on, in words, with the L2 slot each names: "B's tile in L2 (slot 3)" (`slots` false:
+// without the slots, the cause's kind, as the totals group them). The order and interval gates are the array's own
+// pace, so they name a wait only when nothing else bound it.
+function waitCause(N, f, slots = true) {
+  const cmd = N.commands.find(c => c && c.id === f.command) || {};
+  const ops = cmd.operands || {}, res = cmd.result_tile || null;
+  const named = f.bound.filter(g => g !== "order" && g !== "interval");
+  const words = (named.length ? named : f.bound).map(g => {
+    if (!slots) return g === "slot" && f.merge ? "its partial staged in L2" : GATE_WORDS[g] || g;
+    if (g === "slot" && res) return (f.merge ? "its partial staged in L2" : GATE_WORDS.slot) + " (slot " + res.slot + ")";
+    if (ops[g] && Number.isInteger(ops[g].slot)) return GATE_WORDS[g] + " (slot " + ops[g].slot + ")";
+    return GATE_WORDS[g] || g;
+  });
+  return words.join(" and ");
+}
+
+// The schedule of the array over the run, from the fires and the PE frames:
+//   tiles   per command, in the order they fired: its fire, the clock its own pace let it go (the later of its order
+//           and interval gates), its wait past that and what it waited on, and its span on the array, from its
+//           first element entering an edge (written + 2) to its last (last_out + 1); null where it did not happen
+//   waits   the waits' totals, by the kind of gate that bound them: { commands, clocks, by: { kind: [commands, clocks] } }
+//   rows    per PE row that ever held a product: its PEs' useful products (an A with its B), padded products (an A
+//           with no B) and results draining north (a north register, no product) each clock, from `from`
+//   util    useful products over R x C x the clocks recorded
+// A record before version 3 has no fires: tiles and waits are empty, and the rows are still drawn.
+function arraySchedule(N) {
+  const span = new Map();
+  for (const r of N.rows) {
+    if ((r.side !== "A" && r.side !== "B") || r.written === NEVER) continue;
+    const s = span.get(r.command) || [Infinity, -Infinity, true];
+    s[0] = Math.min(s[0], r.written + 2);
+    if (r.last_out === NEVER) s[2] = false; else s[1] = Math.max(s[1], r.last_out + 1);
+    span.set(r.command, s);
+  }
+  const waits = { commands: 0, clocks: 0, by: {} };
+  const tiles = N.fires.map(f => {
+    const pace = Math.max(f.order, f.interval), wait = Math.max(0, f.fired - pace), s = span.get(f.command);
+    const t = { command: f.command, step: commandStep(N, f.command), fired: f.fired, pace, wait, bound: f.bound,
+                cause: wait > 0 ? waitCause(N, f) : null, kind: wait > 0 ? waitCause(N, f, false) : null,
+                start: s ? s[0] : null, end: s && s[2] ? s[1] : null };
+    if (wait > 0) {
+      const w = waits.by[t.kind] || (waits.by[t.kind] = [0, 0]);
+      w[0]++; w[1] += wait; waits.commands++; waits.clocks += wait;
+    }
+    return t;
+  });
+  const n = N.to - N.from + 1, rows = new Map();
+  let useful = 0;
+  const rowOf = i => {
+    let r = rows.get(i);
+    if (!r) rows.set(i, r = { row: i, useful: new Uint16Array(n), padded: new Uint16Array(n), draining: new Uint16Array(n) });
+    return r;
+  };
+  for (const t of N.pesClocks) {
+    if (t < N.from || t > N.to) continue;
+    const [at, count] = N.pesAt.get(t);
+    let pe = -1, product = false;
+    for (let k = 0; k < count; k++) {   // row-major, in location order: a PE's A comes before its north register
+      const o = at + k * N.L.pe, i = N.pb.getUint16(o, true), j = N.pb.getUint16(o + 2, true);
+      const loc = N.pb.getUint8(o + 4), flags = N.pb.getUint8(o + 5), id = i * N.C + j;
+      if (id !== pe) { pe = id; product = false; }
+      if (loc === LOC.A) {
+        product = true;
+        const r = rowOf(i);
+        if (flags & PE_FLAG.PADDED) r.padded[t - N.from]++;
+        else { r.useful[t - N.from]++; useful++; }
+      } else if (loc === LOC.NORTH && !product) {
+        rowOf(i).draining[t - N.from]++;
+      }
+    }
+  }
+  return { tiles, waits, rows: [...rows.values()].sort((a, b) => a.row - b.row), from: N.from, clocks: n,
+           util: n > 0 ? useful / (N.R * N.C * n) : 0 };
+}
+
+// A tile's hover: its command, its fire, and what it waited on.
+function describeTile(N, t) {
+  const lines = ["fired at clock " + t.fired + (t.step === null ? "" : ", program step " + t.step)];
+  if (t.wait > 0) lines.push("waited " + t.wait + " clocks past its own pace (clock " + t.pace + ") on " + t.cause);
+  else lines.push("fired at its own pace: " + waitCause(N, { command: t.command, bound: t.bound, merge: false }));
+  lines.push(t.start === null ? "no element entered the array" :
+    "on the array from clock " + t.start + (t.end === null ? " (still streaming at the record's end)" : " to " + t.end));
+  return { title: "command " + t.command, lines };
+}
+
+const API = { NEVER, LAYOUT, GATES, GATE_WORDS, arraySchedule, describeTile, waitCause, rowWords, LOC, LOC_NAMES, EDGE, EDGE_NAMES, PE_FLAG, ROW_FLAG, ALU_CLASSES,
               manifest, node, pes, grid, dominant, lanes, edgesAt, laneKey, phases, extent, slack, schedule, jumps, fault,
               nodeFor, clockOf, openClock, bufferDepth, activity, nextActive, commandStep, commandParam, dflowHref,
               describeRow, describeEntry, formatValue, systemOf, entryValue, entryAt, partialSums, laneValues };
