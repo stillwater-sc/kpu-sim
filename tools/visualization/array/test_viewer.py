@@ -126,7 +126,23 @@ class ArrayDataTest(unittest.TestCase):
                 if g in ("a", "b", "init", "halo"):
                     self.assertIn(f"(slot {cmds[cid]['operands'][g]['slot']})", cause)
             self.assertNotIn("(slot", kind)   # the totals group by the kind of gate, not by its slot
-            self.assertIn(kind.split(" (")[0], cause)
+            for gate in kind.split(" and "):   # each gate's words in the cause, its slot after it (two may bind)
+                self.assertIn(gate, cause)
+
+    def test_a_long_window_costs_its_active_clocks_only(self):   # CodeRabbit on #879's view: no per-clock arrays
+        got = node("const a = A.arraySchedule(N); N.to = N.from + 4e9; const b = A.arraySchedule(N);"
+                   " out([a.rows.map(r => r.at.length), b.rows.map(r => r.at.length), b.rows.every(r => r.at.length <= N.pesClocks.length)]);")
+        self.assertEqual(got[0], got[1])
+        self.assertTrue(got[2])
+
+    def test_a_merge_at_its_own_pace_names_its_staged_partial(self):   # CodeRabbit on #879's view: the merge flag kept
+        got = node("const c = N.commands.find(c => c && c.result_tile); if (!c) { out(null); } else {"
+                   " const t = { command: c.id, step: null, fired: 9, pace: 9, wait: 0, bound: ['slot'], merge: true, start: null, end: null };"
+                   " out([A.describeTile(N, t).lines[1], A.describeTile(N, Object.assign({}, t, { merge: false })).lines[1]]); }")
+        if got is None:
+            self.skipTest("the fixture's commands have no result tile")
+        self.assertIn("its partial staged in L2", got[0])
+        self.assertIn("its result slot's credit", got[1])
 
     def test_a_record_without_fires_still_draws_its_rows(self):   # a version-2 record: no tiles, the products still
         got = node("N.fires = []; const s = A.arraySchedule(N); out([s.tiles.length, s.waits.clocks, s.rows.length > 0]);")
@@ -653,13 +669,16 @@ class ArrayScheduleTest(unittest.TestCase):
                                   " S.v1 = t.fired + 200; drawTimelines(); return t; }")
                 h = page.evaluate("c => S.ahits.find(x => x.t.command === c && x.x1 > x.x0 + 2)", t["command"])
                 self.assertIsNotNone(h, "the tile's wait is drawn")
+                # A wait and a tile never share a band: a later wait drawn over an earlier tile does not take its hover.
+                bands = page.evaluate("() => S.ahits.map(x => [x.y, x.h])")
+                self.assertEqual(len({(y, hh) for y, hh in bands}), 2, bands)
                 box = page.locator("#asched").bounding_box()
-                page.mouse.move(box["x"] + (h["x0"] + h["x1"]) / 2, box["y"] + h["y"] + 4)
+                page.mouse.move(box["x"] + (h["x0"] + h["x1"]) / 2, box["y"] + h["y"] + h["h"] / 2)
                 tip = page.text_content("#tip")
                 self.assertIn(f"command {t['command']}", tip)
                 self.assertIn(f"waited {t['wait']} clocks", tip)
                 self.assertIn(t["cause"], tip)
-                page.mouse.click(box["x"] + (h["x0"] + h["x1"]) / 2, box["y"] + h["y"] + 4)
+                page.mouse.click(box["x"] + (h["x0"] + h["x1"]) / 2, box["y"] + h["y"] + h["h"] / 2)
                 self.assertEqual(page.evaluate("() => [S.t, marked()]"), [t["fired"], t["command"]])
                 self.assertIn("the longest wait", page.inner_html("#jump"))
                 self.assertEqual(errors, [])

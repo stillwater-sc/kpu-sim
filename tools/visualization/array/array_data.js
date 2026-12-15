@@ -541,8 +541,9 @@ function waitCause(N, f, slots = true) {
 //           and interval gates), its wait past that and what it waited on, and its span on the array, from its
 //           first element entering an edge (written + 2) to its last (last_out + 1); null where it did not happen
 //   waits   the waits' totals, by the kind of gate that bound them: { commands, clocks, by: { kind: [commands, clocks] } }
-//   rows    per PE row that ever held a product: its PEs' useful products (an A with its B), padded products (an A
-//           with no B) and results draining north (a north register, no product) each clock, from `from`
+//   rows    per PE row that ever held a product: the clocks it held something (`at`, ascending) and, for each, its
+//           PEs' useful products (an A with its B), padded products (an A with no B) and results draining north (a
+//           north register, no product). Sparse: a long window's idle clocks cost nothing (CodeRabbit on #879's view)
 //   util    useful products over R x C x the clocks recorded
 // A record before version 3 has no fires: tiles and waits are empty, and the rows are still drawn.
 function arraySchedule(N) {
@@ -558,7 +559,7 @@ function arraySchedule(N) {
   const tiles = N.fires.map(f => {
     const pace = Math.max(f.order, f.interval), wait = Math.max(0, f.fired - pace), s = span.get(f.command);
     const t = { command: f.command, step: commandStep(N, f.command), fired: f.fired, pace, wait, bound: f.bound,
-                cause: wait > 0 ? waitCause(N, f) : null, kind: wait > 0 ? waitCause(N, f, false) : null,
+                merge: f.merge, cause: wait > 0 ? waitCause(N, f) : null, kind: wait > 0 ? waitCause(N, f, false) : null,
                 start: s ? s[0] : null, end: s && s[2] ? s[1] : null };
     if (wait > 0) {
       const w = waits.by[t.kind] || (waits.by[t.kind] = [0, 0]);
@@ -568,12 +569,13 @@ function arraySchedule(N) {
   });
   const n = N.to - N.from + 1, rows = new Map();
   let useful = 0;
-  const rowOf = i => {
+  const rowOf = (i, t) => {   // row i's entry for clock t, the clocks visited in ascending order
     let r = rows.get(i);
-    if (!r) rows.set(i, r = { row: i, useful: new Uint16Array(n), padded: new Uint16Array(n), draining: new Uint16Array(n) });
+    if (!r) rows.set(i, r = { row: i, at: [], useful: [], padded: [], draining: [] });
+    if (r.at[r.at.length - 1] !== t) { r.at.push(t); r.useful.push(0); r.padded.push(0); r.draining.push(0); }
     return r;
   };
-  for (const t of N.pesClocks) {
+  for (const t of [...N.pesClocks].sort((a, b) => a - b)) {
     if (t < N.from || t > N.to) continue;
     const [at, count] = N.pesAt.get(t);
     let pe = -1, product = false;
@@ -583,11 +585,12 @@ function arraySchedule(N) {
       if (id !== pe) { pe = id; product = false; }
       if (loc === LOC.A) {
         product = true;
-        const r = rowOf(i);
-        if (flags & PE_FLAG.PADDED) r.padded[t - N.from]++;
-        else { r.useful[t - N.from]++; useful++; }
+        const r = rowOf(i, t), last = r.at.length - 1;
+        if (flags & PE_FLAG.PADDED) r.padded[last]++;
+        else { r.useful[last]++; useful++; }
       } else if (loc === LOC.NORTH && !product) {
-        rowOf(i).draining[t - N.from]++;
+        const r = rowOf(i, t);
+        r.draining[r.at.length - 1]++;
       }
     }
   }
@@ -599,7 +602,7 @@ function arraySchedule(N) {
 function describeTile(N, t) {
   const lines = ["fired at clock " + t.fired + (t.step === null ? "" : ", program step " + t.step)];
   if (t.wait > 0) lines.push("waited " + t.wait + " clocks past its own pace (clock " + t.pace + ") on " + t.cause);
-  else lines.push("fired at its own pace: " + waitCause(N, { command: t.command, bound: t.bound, merge: false }));
+  else lines.push("fired at its own pace: " + waitCause(N, t));
   lines.push(t.start === null ? "no element entered the array" :
     "on the array from clock " + t.start + (t.end === null ? " (still streaming at the record's end)" : " to " + t.end));
   return { title: "command " + t.command, lines };

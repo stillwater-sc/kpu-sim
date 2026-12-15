@@ -328,7 +328,7 @@ function drawArraySchedule() {
       g.fillStyle = css("--wait"); g.fillRect(x0, ty + 2, x1 - x0, TILE_H / 2 - 2);
       g.font = "9px system-ui";
       if (g.measureText(t.kind).width < x1 - x0 - 4) { g.fillStyle = css("--ink"); g.fillText(t.kind, x0 + 2, ty + TILE_H / 2 - 2); }
-      S.ahits.push({ y: ty, h: TILE_H, x0, x1, t });
+      S.ahits.push({ y: ty, h: TILE_H / 2, x0, x1, t });   // the upper band: a later wait never hides a tile
     }
     if (t.start !== null && end >= S.v0 && t.start <= S.v1) {
       const x0 = Math.max(LABEL_W, x(t.start)), x1 = Math.max(x0 + 2, x(end));
@@ -337,7 +337,7 @@ function drawArraySchedule() {
       g.font = "9px system-ui";
       const label = "c" + t.command;
       if (g.measureText(label).width < x1 - x0 - 2) { g.fillStyle = css("--panel"); g.fillText(label, x0 + 1, ty + TILE_H - 3); }
-      S.ahits.push({ y: ty, h: TILE_H, x0, x1, t });
+      S.ahits.push({ y: ty + TILE_H / 2, h: TILE_H / 2, x0, x1, t });   // the lower band, as drawn
     }
     if (t.fired >= S.v0 && t.fired <= S.v1) { g.fillStyle = css("--ink-2"); g.fillRect(x(t.fired), ty, 1, TILE_H); }
   }
@@ -349,13 +349,18 @@ function drawArraySchedule() {
     const y = top + i * rh;
     if (i % 2) { g.fillStyle = css("--lane"); g.fillRect(LABEL_W, y, W - LABEL_W, rh); }
     if (rh >= 8 || i % 4 === 0) { g.fillStyle = css("--ink-2"); g.font = "9px system-ui"; g.fillText("row " + r.row, 2, y + rh - 1); }
-    const c0 = Math.max(0, Math.floor(S.v0) - A.from), c1 = Math.min(A.clocks - 1, Math.ceil(S.v1) - A.from);
-    const step = Math.max(1, Math.floor(1 / px));   // clocks under a pixel
-    for (let c = c0 - (c0 % step); c <= c1; c += step) {
-      let u = 0, p = 0, d = 0;
-      for (let k = c; k < c + step && k < A.clocks; k++) { u = Math.max(u, r.useful[k]); p = Math.max(p, r.padded[k]); d = Math.max(d, r.draining[k]); }
+    // The row's clocks in view, a bucket per `step` clocks (those under a pixel), each the most of its clocks.
+    const step = Math.max(1, Math.floor(1 / px)), buckets = new Map();
+    for (let k = 0; k < r.at.length; k++) {
+      const t = r.at[k];
+      if (t < S.v0 - step || t > S.v1) continue;
+      const c = Math.floor((t - A.from) / step), b = buckets.get(c) || [0, 0, 0];
+      b[0] = Math.max(b[0], r.useful[k]); b[1] = Math.max(b[1], r.padded[k]); b[2] = Math.max(b[2], r.draining[k]);
+      buckets.set(c, b);
+    }
+    for (const [c, [u, p, d]] of buckets) {
       if (!u && !p && !d) continue;
-      const x0 = Math.max(LABEL_W, x(A.from + c)), w = Math.max(1, step * px);
+      const x0 = Math.max(LABEL_W, x(A.from + c * step)), w = Math.max(1, step * px);
       if (u) { g.globalAlpha = 0.25 + 0.75 * u / peak; g.fillStyle = acc; }
       else if (p) { g.globalAlpha = 0.6; g.fillStyle = padded; }
       else { g.globalAlpha = 0.6; g.fillStyle = north; }
