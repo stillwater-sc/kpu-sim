@@ -558,6 +558,17 @@ class AflowCheckSelfTest(unittest.TestCase):
         self.assertIn(f"command {cid} fired at clock", " ".join(v["message"] for v in rep["violations"]
                                                                if v["invariant"] == "A14"))
 
+    def test_a_command_lost_from_rows_and_fires_fails_A14(self):   # CodeRabbit's local review: both lost together
+        cid = self.b.fires[-1]["command"]
+        self.b.fires.pop()
+        self.b.rows = [w for w in self.b.rows if w["command"] != cid]
+        for i, w in enumerate(self.b.rows):
+            w["index"] = i
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 1, err)
+        self.assertIn(f"command {cid}'s elements crossed the array's edges, and it has no fire",
+                      [v["message"] for v in rep["violations"] if v["invariant"] == "A14"])
+
     def test_a_fire_at_the_runs_end_fails_A13(self):   # CodeRabbit's local review: a clock the run never executed
         last = self.b.fires[-1]
         self.b.fires.append(dict(last, command=last["command"] + 1, fired=self.b.manifest["end"],

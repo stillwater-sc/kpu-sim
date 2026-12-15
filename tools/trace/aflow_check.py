@@ -545,7 +545,7 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut):
             bad("A0", f"row {w['index']}'s {w['elements']} words at {w['words_at']} run past the words stream's "
                       f"{len(words)}")
     if L.fires:
-        _check_fires(bad, fires, rows, commands, rec_end, rec_cut)
+        _check_fires(bad, fires, rows, commands, rec_end, rec_cut, {e[3] for e in edges})
     pes_view = memoryview(raw["pes"])
     for t, (at, count) in pes_index.items():   # the entries' places only: unpacked as tuples, not decoded into records
         seen, prev = set(), None
@@ -859,9 +859,10 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut):
     })
 
 
-def _check_fires(bad, fires, rows, commands, end, cut):
+def _check_fires(bad, fires, rows, commands, end, cut, crossed):
     """A13 and A14 on a version-3 node's fires. `end`: the run's first unexecuted clock; `cut`: the clock the recording
-    stopped (None: it did not). Fires and rows are recorded whole, whatever the clock window, until the recording stops."""
+    stopped (None: it did not); `crossed`: the commands whose elements crossed the array's edges. Fires and rows are
+    recorded whole, whatever the clock window, until the recording stops."""
     prev = None
     for i, f in enumerate(fires):
         cid = f["command"]
@@ -901,6 +902,8 @@ def _check_fires(bad, fires, rows, commands, end, cut):
     for w in rows:   # a row's read is recorded with the row, so its issue clock is always a clock
         if w["issued"] != NEVER:
             first[w["command"]] = min(first.get(w["command"], w["issued"]), w["issued"])
+    for cid in sorted(crossed - set(fired)):   # A14: a command whose elements entered the array fired first
+        bad("A14", f"command {cid}'s elements crossed the array's edges, and it has no fire")
     for cid, t in sorted(first.items()):   # A14: a command's first row is read the clock after it fires
         if cid not in fired:
             bad("A14", f"command {cid} read rows from clock {t} and has no fire")
