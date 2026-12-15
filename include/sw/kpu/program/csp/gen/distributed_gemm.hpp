@@ -19,6 +19,11 @@
 // Every edge node that takes a stream in (row 0 and column 0) has one DMA engine, on one channel
 // (D1: one CSP per flow): the corner's carries A and B. A program needs that many engines.
 //
+// THE K TILE (#887): A is tiled tile x tile_k and B tile_k x tile, so each call reduces tile_k of K in the PEs, and
+// a C tile's chain is K / tile_k calls, merged in L2 as above. tile_k = K: one call per C tile, the whole reduction
+// in the output-stationary array. 0: tile_k = tile, square tiles. Given, A's and B's tiles must fit an L2 slot as the
+// machine holds them (a lane a row: A by its rows, B by its columns, tile lanes of tile_k elements) and an L3 slot.
+//
 // THE SLOTS, per node. L3: A in 2a, B in 2b, C's drains in 2, C in transit from the south in 2 (rows
 // above the last). L2: a for A, b for B, a*b for the accumulators. A tile in a pool goes to slot
 // n % pool, for the n-th tile of its stream; the reads it serves are its consumers: a feed, plus the
@@ -56,6 +61,7 @@ namespace sw::kpu::program::csp::gen {
 
 struct DistributedGemm {
     Dim m = 0, n = 0, k = 0, tile = 0;
+    Dim tile_k = 0;   // K's tile (above): 0 is tile
     std::string ab_type = "int8", c_type = "int32";
     std::string name = "gemm";
     std::string init = "none";   // none | bias | bias-row | accumulate (above)
@@ -102,7 +108,22 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
     if (!L) return fail("not a mesh: " + why);
     const Dim R = L->rows(), C = L->cols();
     const auto tiles = [&](Dim x) { return x / g.tile + (x % g.tile != 0); };
-    const Dim Mt = tiles(g.m), Nt = tiles(g.n), Kt = tiles(g.k);
+    const Dim tk = g.tile_k ? g.tile_k : g.tile;
+    const Dim Mt = tiles(g.m), Nt = tiles(g.n), Kt = g.k / tk + (g.k % tk != 0);
+    if (g.tile_k) {   // A's and B's tiles as the machine holds them (run_distributed's operand layout)
+        const auto& ct = d.cluster->compute_tile.l2;
+        const std::uint64_t w = g.ab_type == "int8" ? 1 : 4;
+        const std::string shape = std::to_string(g.tile) + " x " + std::to_string(tk);
+        const std::string tiles_named = "A's " + shape + " and B's " + std::to_string(tk) + " x " + std::to_string(g.tile) + " tiles";
+        if (g.tile > ct.rows_per_slot || tk * w > ct.row_bytes)
+            return fail("--tile-k " + std::to_string(tk) + ": " + tiles_named + " do not fit an L2 slot of " +
+                        std::to_string(ct.rows_per_slot) + " rows of " + std::to_string(ct.row_bytes) + " bytes, a lane a row (" +
+                        std::to_string(g.tile) + " lanes of " + std::to_string(tk * w) + " bytes)");
+        const std::uint64_t bytes = (std::uint64_t(g.tile) * tk * w + 63) / 64 * 64;
+        if (bytes > d.cluster->l3_tile.slot_bytes)
+            return fail("--tile-k " + std::to_string(tk) + ": " + tiles_named + " are " + std::to_string(bytes) +
+                        " bytes each, larger than an L3 slot's " + std::to_string(d.cluster->l3_tile.slot_bytes));
+    }
     if (Mt % R != 0 || Nt % C != 0)
         return fail("C's " + std::to_string(Mt) + "x" + std::to_string(Nt) + " tiles do not divide over the " + std::to_string(R) +
                     "x" + std::to_string(C) + " mesh");
@@ -249,8 +270,8 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
     p.name = g.name;
     p.rows = R;
     p.cols = C;
-    p.operands = {MeshOperand{"A", false, g.m, g.k, g.tile, g.tile, g.ab_type, "in"},
-                  MeshOperand{"B", false, g.k, g.n, g.tile, g.tile, g.ab_type, "in"},
+    p.operands = {MeshOperand{"A", false, g.m, g.k, g.tile, tk, g.ab_type, "in"},
+                  MeshOperand{"B", false, g.k, g.n, tk, g.tile, g.ab_type, "in"},
                   MeshOperand{"C", false, g.m, g.n, g.tile, g.tile, g.c_type, g.init == "accumulate" ? "inout" : "out"}};
     p.operands.back().acc = g.acc_type;
     if (row_init) p.operands.push_back(MeshOperand{"b", true, g.n, 1, g.tile, 1, acc, "in"});
