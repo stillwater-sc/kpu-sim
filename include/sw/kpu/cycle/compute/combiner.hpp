@@ -7,7 +7,9 @@
 //
 // THE NORTH FIFOs, one per column, take the result each column of the array drives out of its north
 // edge. A ROW LEAVES when every column of its tile has its element: the FIFOs turn the array's
-// columns back into rows. A padded result (a column past the tile's, pe_array.hpp) is dropped. The
+// columns back into rows. Two tiles' results interleave in a column when the second reduction ends
+// an odd gap after the first (the Streamer's drain rule, #890), so a FIFO keeps its results by tile,
+// and a later tile's row may leave before an earlier tile's last; the FIFO's depth counts them all. A padded result (a column past the tile's, pe_array.hpp) is dropped. The
 // fabric has no flow control, so results never wait: a FIFO past its depth is an L1Fault, and so
 // is a result for a command that produces no result tile (the RTL's RESULT_WITHOUT_COMMAND).
 //
@@ -15,9 +17,10 @@
 // applying the tile's epilogue: bias[j] added to column j, then ReLU. A row is the tile's w int32
 // results, little-endian, in the L2's row. The tile's first row ACQUIREs the slot in the L2 and its
 // last SIGNALs it READY. RESULT is the clock the Combiner writes the tile's last row: the slot is
-// then the BlockMover's to write back. The Combiner's write port has the L2's banks first; a row
-// it cannot hand to the L2 at once is an L1Fault, as the hardware cannot wait. (The merge of
-// partials is below.)
+// then the BlockMover's to write back. The Combiner's write port has the L2's banks first. An array
+// tile's whole row waits in the FIFOs while the crossing into the L2 is full (write_waits): two tiles'
+// rows come up to one a clock, more than the L2's banks may take. A vector tile's row cannot wait: one
+// the L2 does not take at once is an L1Fault. (The merge of partials is below.)
 //
 // THE MERGE OF A PARTIAL (#618; docs/01-architecture/combiner.md): a result tile whose command says
 // `merge` is added into the tile its slot holds, an L2 accumulator's read-modify-write. As the tile comes
@@ -158,7 +161,7 @@ public:
                     continue;
                 }
                 const auto it = by_command_.find(r.command);
-                if (it == by_command_.end() || it->second < head_)
+                if (it == by_command_.end() || done_[it->second])
                     throw L1Fault(where(now) + ": a result from PE(" + std::to_string(r.row) + "," +
                                   std::to_string(j) + ") for command " + std::to_string(r.command) +
                                   ", which produces no result tile still to write");
@@ -209,51 +212,7 @@ public:
         if (head_ < tiles_.size() && tiles_[head_].vector) {
             vector_tile(now, moved);
         } else if (head_ < tiles_.size()) {
-        // The head tile's next row leaves when every column of the tile has its element (and, a merge,
-        // when its whole partial is in).
-            const Tile& t = tiles_[head_];
-            Record& rec = records_[head_];
-            const std::uint32_t row = static_cast<std::uint32_t>(rec.rows.size());
-            bool whole = !t.merge || (stage_ == head_ && partial_in_ == t.rows);
-            for (std::uint32_t j = 0; j < t.cols; ++j) whole = whole && !fifos_[j].empty();
-            if (whole) {
-                std::vector<std::uint8_t> bytes(config_.row_bytes, 0);
-                for (std::uint32_t j = 0; j < t.cols; ++j) {
-                    const ArrayResult r = fifos_[j].front();
-                    if (r.command != t.command || r.row != row)
-                        throw std::logic_error(where(now) + ": column " + std::to_string(j) + "'s FIFO holds PE(" +
-                                               std::to_string(r.row) + ")'s result for command " +
-                                               std::to_string(r.command) + ", row " + std::to_string(row) +
-                                               " of command " + std::to_string(t.command) + " expected");
-                    fifos_[j].pop_front();
-                    std::int64_t v = r.value;
-                    std::uint32_t u = 0;
-                    if (t.merge) {   // the partial plus the result, int32 with wrap
-                        std::uint32_t p = 0;
-                        for (std::uint32_t b = 0; b < 4; ++b) p |= std::uint32_t((*partial_[row])[std::size_t(j) * 4 + b]) << (8 * b);
-                        u = p + static_cast<std::uint32_t>(v);
-                    } else {
-                        if (!t.epilogue.bias.empty()) v += t.epilogue.bias[j];
-                        std::int32_t out = static_cast<std::int32_t>(static_cast<std::uint32_t>(v));
-                        if (t.epilogue.relu) out = std::max<std::int32_t>(out, 0);
-                        u = static_cast<std::uint32_t>(out);
-                    }
-                    for (std::uint32_t b = 0; b < 4; ++b) bytes[std::size_t(j) * 4 + b] = static_cast<std::uint8_t>(u >> (8 * b));
-                }
-                if (!writes_->can_push(now))
-                    throw L1Fault(where(now) + ": the L2 did not take row " + std::to_string(row) + " of " +
-                                  t.tile.to_string() + " (the result path cannot wait)");
-                writes_->push(now, L2RowWrite{++id_, t.slot, row, t.rows, t.tile, std::move(bytes), t.merge});
-                rec.rows.push_back(now);
-                moved = true;
-                if (rec.rows.size() == t.rows) {
-                    rec.result = now;   // `result`: the tile's last row is written
-                    counters().complete();
-                    const bool merged = t.merge;
-                    ++head_;
-                    if (merged) start_partial();
-                }
-            }
+            array_row(now, moved);
         }
         bool held = false;
         for (const auto& f : fifos_) held = held || !f.empty();
@@ -292,6 +251,8 @@ public:
     [[nodiscard]] const Config& config() const { return config_; }
     [[nodiscard]] const std::vector<Record>& records() const { return records_; }
     [[nodiscard]] std::uint64_t dropped() const { return dropped_; }
+    // Clocks an array tile's whole row waited in the FIFOs for room in the crossing into the L2.
+    [[nodiscard]] std::uint64_t write_waits() const { return write_waits_; }
     // Column j's FIFO: the results it holds now, and the most it held.
     [[nodiscard]] std::size_t fifo(std::uint32_t j) const { return fifos_.at(j).size(); }
     [[nodiscard]] std::size_t fifo_max(std::uint32_t j) const { return fifo_max_.at(j); }
@@ -431,14 +392,83 @@ private:
             vrows_[0].clear();
             vrows_[1].clear();
             vrows_[2].clear();
-            ++head_;
-            if (merged) start_partial();
+            done_[head_] = true;
+            const std::size_t at = head_;
+            advance();
+            if (merged) start_partial(at + 1);
         }
     }
 
-    // The next merge at or after the head: its partial to stage, its rows asked for and in.
-    void start_partial() {
-        stage_ = head_;
+    // An array tile's next row, when every column of the tile has its element (and, a merge, its whole partial is
+    // in): the oldest tile's that has one, among the head and the array tiles behind it up to the next vector tile.
+    // Two tiles' results interleave in a column (streamer.hpp's drain rule, #890), so a column's FIFO keeps them
+    // by tile, each tile's in row order, and a later tile's row may be written before an earlier tile's last.
+    // One row a clock goes to the L2.
+    void array_row(Cycle now, bool& moved) {
+        for (std::size_t n = head_; n < tiles_.size() && !tiles_[n].vector; ++n) {
+            if (done_[n]) continue;
+            const Tile& t = tiles_[n];
+            Record& rec = records_[n];
+            const std::uint32_t row = static_cast<std::uint32_t>(rec.rows.size());
+            if (t.merge && !(stage_ == n && partial_in_ == t.rows)) continue;
+            // Each column's first result of this tile's.
+            std::vector<std::deque<ArrayResult>::iterator> at(t.cols);
+            bool whole = true;
+            for (std::uint32_t j = 0; j < t.cols && whole; ++j) {
+                at[j] = std::find_if(fifos_[j].begin(), fifos_[j].end(),
+                                     [&](const ArrayResult& r) { return r.command == t.command; });
+                whole = at[j] != fifos_[j].end();
+            }
+            if (!whole) continue;
+            // The row waits in the FIFOs while the crossing into the L2 is full: two tiles' rows can come one a
+            // clock, faster than the L2's banks take them. A FIFO past its depth is still a fault.
+            if (!writes_->can_push(now)) {
+                ++write_waits_;
+                return;
+            }
+            std::vector<std::uint8_t> bytes(config_.row_bytes, 0);
+            for (std::uint32_t j = 0; j < t.cols; ++j) {
+                const ArrayResult r = *at[j];
+                if (r.row != row)
+                    throw std::logic_error(where(now) + ": column " + std::to_string(j) + "'s FIFO holds PE(" +
+                                           std::to_string(r.row) + ")'s result for command " + std::to_string(r.command) +
+                                           " first, row " + std::to_string(row) + " expected");
+                fifos_[j].erase(at[j]);
+                std::int64_t v = r.value;
+                std::uint32_t u = 0;
+                if (t.merge) {   // the partial plus the result, int32 with wrap
+                    std::uint32_t p = 0;
+                    for (std::uint32_t b = 0; b < 4; ++b) p |= std::uint32_t((*partial_[row])[std::size_t(j) * 4 + b]) << (8 * b);
+                    u = p + static_cast<std::uint32_t>(v);
+                } else {
+                    if (!t.epilogue.bias.empty()) v += t.epilogue.bias[j];
+                    std::int32_t out = static_cast<std::int32_t>(static_cast<std::uint32_t>(v));
+                    if (t.epilogue.relu) out = std::max<std::int32_t>(out, 0);
+                    u = static_cast<std::uint32_t>(out);
+                }
+                for (std::uint32_t b = 0; b < 4; ++b) bytes[std::size_t(j) * 4 + b] = static_cast<std::uint8_t>(u >> (8 * b));
+            }
+            writes_->push(now, L2RowWrite{++id_, t.slot, row, t.rows, t.tile, std::move(bytes), t.merge});
+            rec.rows.push_back(now);
+            moved = true;
+            if (rec.rows.size() == t.rows) {
+                rec.result = now;   // `result`: the tile's last row is written
+                counters().complete();
+                done_[n] = true;
+                advance();
+                if (t.merge) start_partial(n + 1);
+            }
+            return;
+        }
+    }
+    // The head past every tile written.
+    void advance() {
+        while (head_ < tiles_.size() && done_[head_]) ++head_;
+    }
+
+    // The next merge at or after `from`: its partial to stage, its rows asked for and in.
+    void start_partial(std::size_t from = 0) {
+        stage_ = from;
         while (stage_ < tiles_.size() && !tiles_[stage_].merge) ++stage_;
         asked_ = partial_in_ = 0;
         token_sent_ = false;
@@ -452,6 +482,7 @@ private:
         fifo_max_.assign(config_.cols, 0);
         records_.assign(tiles_.size(), Record{});
         started_.assign(tiles_.size(), false);
+        done_.assign(tiles_.size(), false);
         by_command_.clear();
         for (std::size_t i = 0; i < tiles_.size(); ++i) {
             records_[i].command = tiles_[i].command;
@@ -460,6 +491,7 @@ private:
         head_ = 0;
         id_ = 0;
         dropped_ = 0;
+        write_waits_ = 0;
         vrows_[0].clear();
         vrows_[1].clear();
         vrows_[2].clear();
@@ -472,9 +504,9 @@ private:
     std::vector<std::deque<ArrayResult>> fifos_;
     std::vector<std::size_t> fifo_max_;
     std::vector<Record> records_;
-    std::vector<bool> started_;
+    std::vector<bool> started_, done_;   // by tile: its first result in; its last row written
     std::size_t head_ = 0;
-    std::uint64_t id_ = 0, dropped_ = 0;
+    std::uint64_t id_ = 0, dropped_ = 0, write_waits_ = 0;
     std::vector<Link<ArrayResult>*> north_;
     Link<L2RowWrite>* writes_ = nullptr;
     Link<L2RowRead>* merge_reads_ = nullptr;

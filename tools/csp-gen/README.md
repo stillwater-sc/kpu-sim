@@ -100,7 +100,7 @@ kpu-run --program mm.csp --deploy tests/program/deploy/kpu_dmm_1x1_s1.json --run
   PEs. `--tile-k K` writes one call per C tile, the whole reduction in the output-stationary array; a smaller `Tk`
   writes `K / Tk` calls per C tile, merged in L2. A `Tk` whose tiles do not fit an L2 slot (a lane a row: `T` lanes of
   `Tk` elements) or an L3 slot is refused. Without it, every tile is `T x T`. On `kpu_dmm_1x1_pe16.json`'s 16 x 16
-  array, `--m 32 --n 32 --k 64 --tile 16 --tile-k 64` takes 644 clocks at L-CA, and without `--tile-k` 1887.
+  array, `--m 32 --n 32 --k 64 --tile 16 --tile-k 64` takes 644 clocks at L-CA, and without `--tile-k` 1936.
 - **Every program is `csp 2`,** the one program format (the one-format migration, M5-3b). `--distributed` is
   accepted, and no longer needed. The flat format's options are refused by name:
   - `--l3`: csp 2 takes the L3 from the deck;

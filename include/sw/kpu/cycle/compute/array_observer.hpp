@@ -92,7 +92,8 @@ public:
 //   interval  the previous command's interval passed: its fire clock + lead + I (the L1 credit), 0 for the first;
 //   a, b, init, halo   the clock its operand's tile-ready token arrived from the L2 (the tile was in L2);
 //   slot      the clock its result slot's credit came back (a Release), or a merge's partial was staged;
-//   drain     the clock the drain rule let a reduction-ending command go (its K covers what is left);
+//   drain     the clock from which the drain rule let a reduction-ending command go: no reduction still draining
+//             ends an even gap of 2..2h - 2 before it (streamer.hpp, #890);
 //   buffer    the first clock, while it was the head, the L1 vector buffer had room for all its rows.
 // kAflowGateNone: the gate is not the command's (no B, no result, not reduction-ending, not a vector command).
 inline constexpr Cycle kAflowGateNone = ~Cycle{0};
