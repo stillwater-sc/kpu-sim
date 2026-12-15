@@ -595,6 +595,25 @@ class AflowCheckSelfTest(unittest.TestCase):
         self.assertIn(f"is after the clock the recording stopped, {cut}",
                       " ".join(v["message"] for v in rep["violations"] if v["invariant"] == "A13"))
 
+    def test_a_fire_in_the_clock_a_run_failed_in_passes(self):   # CodeRabbit on #882: its clock is partly executed
+        end = self.b.fires[len(self.b.fires) // 2]["fired"]   # a later component throws in the clock this one fired
+        self.b.pes = {t: es for t, es in self.b.pes.items() if t <= end}
+        self.b.lanes = {t: ls for t, ls in self.b.lanes.items() if t <= end}
+        self.b.edges = [e for e in self.b.edges if e["clock"] < end]
+        self.b.manifest["end"] = end
+        for r in self.b.rows:
+            for k in ("issued", "returned", "written", "first_out", "last_out"):
+                if r[k] != ac.NEVER and r[k] >= end:
+                    r[k] = ac.NEVER
+        self.b.fires = [f for f in self.b.fires if f["fired"] <= end]   # the fire in the failing clock kept
+        self.b.manifest["failure"] = "a component threw in clock %d" % end
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 0, rep["violations"][:5] if rep else err)
+        del self.b.manifest["failure"]   # without a failure, `end` is a clock the run never began
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 1, err)
+        self.assertIn("at or after the run's end", " ".join(v["message"] for v in rep["violations"]))
+
     def test_a_fire_at_the_runs_end_fails_A13(self):   # CodeRabbit's local review: a clock the run never executed
         last = self.b.fires[-1]
         self.b.fires.append(dict(last, command=last["command"] + 1, fired=self.b.manifest["end"],

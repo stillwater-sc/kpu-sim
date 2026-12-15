@@ -460,7 +460,7 @@ def check(rec, limit=20):
     fires = all(node["L"].fires for node in rec["nodes"]) and rec["nodes"]
     rep.checked = [f"A{i}" for i in range(15 if fires else 13 if values else 10)]
     for node in rec["nodes"]:
-        _check_node(rep, node, lo, hi, last, limit, end, cut)
+        _check_node(rep, node, lo, hi, last, limit, end, cut, "failure" in man)
     return rep
 
 
@@ -489,7 +489,7 @@ class _Frames:
             del self.cache[k]
 
 
-def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut):
+def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
     n, R, C, D, L = node["node"], node["R"], node["C"], node["D"], node["L"]
     raw, shape = node["raw"], []
     rows = _rows(raw["rows"], shape, L)
@@ -545,7 +545,7 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut):
             bad("A0", f"row {w['index']}'s {w['elements']} words at {w['words_at']} run past the words stream's "
                       f"{len(words)}")
     if L.fires:
-        _check_fires(bad, fires, rows, commands, rec_end, rec_cut, {e[3] for e in edges})
+        _check_fires(bad, fires, rows, commands, rec_end, rec_cut, {e[3] for e in edges}, failed)
     pes_view = memoryview(raw["pes"])
     for t, (at, count) in pes_index.items():   # the entries' places only: unpacked as tuples, not decoded into records
         seen, prev = set(), None
@@ -859,15 +859,17 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut):
     })
 
 
-def _check_fires(bad, fires, rows, commands, end, cut, crossed):
-    """A13 and A14 on a version-3 node's fires. `end`: the run's first unexecuted clock; `cut`: the clock the recording
-    stopped (None: it did not); `crossed`: the commands whose elements crossed the array's edges. Fires and rows are
-    recorded whole, whatever the clock window, until the recording stops."""
+def _check_fires(bad, fires, rows, commands, end, cut, crossed, failed=False):
+    """A13 and A14 on a version-3 node's fires. `end`: the run's first unexecuted clock, or with `failed` (the manifest
+    records a failure) the clock it failed in, which ran up to the component that threw: a fire in it is the run's
+    (CodeRabbit on #882), and its rows, read the next clock, are not; `cut`: the clock the recording stopped (None: it
+    did not); `crossed`: the commands whose elements crossed the array's edges. Fires and rows are recorded whole,
+    whatever the clock window, until the recording stops."""
     prev = None
     for i, f in enumerate(fires):
         cid = f["command"]
         what = f"command {cid}'s fire (clock {f['fired']})"
-        if f["fired"] >= end:   # A13: a fire is a clock the run executed, and the recording reached
+        if f["fired"] > end or (f["fired"] == end and not failed):   # A13: a clock the run executed, the recording reached
             bad("A13", f"{what} is at or after the run's end, clock {end}, the first it did not execute")
         elif cut is not None and f["fired"] > cut:   # the cut's own clock may be partly recorded
             bad("A13", f"{what} is after the clock the recording stopped, {cut}")
