@@ -23,6 +23,15 @@ four 16 x 16 output tiles, one gemm each, on `deploy/kpu_dmm_1x1_pe16.json`, who
 output-stationary array. The tile and the array are the same size, so the four tiles stream through the whole array
 one after another. Written by `kpu-csp-gen`, with the command in its header.
 
+Rung 2 is C[32,32] = A[32,64] B[64,32] on the same array, twice:
+- `matmul_int8_32x64x32_k64_pe16.csp`: four gemms, one per C tile, each reducing K = 64 in the PEs (A tiled 16 x 64,
+  B 64 x 16). It is rung 1's program with A's and B's tiles widened, since `kpu-csp-gen` tiles square.
+- `matmul_int8_32x64x32_t16_pe16_l2acc.csp`, written by `kpu-csp-gen`: 16 x 16 tiles with the K loop outermost, so
+  each of 16 gemms' partials leaves the array and the Combiner merges k = 1..3 into its L2 slot.
+
+At L-CA the first takes 644 clocks, its four tiles back to back once the first B tile arrives; the second takes 1887,
+each merge waiting about 112 clocks for its staged partial.
+
 Everything else the generator makes, it now makes natively as csp 2, except LU. LU stays as these files until a
 native csp 2 LU generator (v0.11.0; decided 2026-12-06).
 
