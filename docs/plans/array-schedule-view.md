@@ -1,7 +1,7 @@
 # The array schedule view: the PE array over time, and what every bubble waited on
 
 **Date:** 2026-12-14
-**Status:** In Progress (step 1, the record: version 3 of `aflow`, the commands' fires, #882; step 2, the view)
+**Status:** Implemented (step 1, the record: version 3 of `aflow`, the commands' fires, #882; step 2, the view)
 **Tracking:** #879. Builds on the PE-array dataflow record (#836, `docs/plans/pe-array-dataflow-view.md`). Feeds
 #880 (the checkerboard demo) and #425 (the reuse and bubble view). Related: #811, #792.
 
