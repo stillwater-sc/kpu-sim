@@ -23,6 +23,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The Streamer's drain rule is the exact north-collision condition** (#890, #893). The RTL's rule made every
+  reduction-ending command wait K + 2R - 2 after the last, so results left the array 2R - 1 clocks apart.
+  - **The rule.** Row i' of a reduction ending at e passes PE(i, j) at e + j + 2i' - i, and row i of one ending g
+    later launches there at e + g + i + j. They meet only for an even gap g of 2..2h - 2, h the earlier tile's rows.
+    The Streamer holds a reduction-ending command off exactly those gaps. A sweep over every gap on a 4 x 4 array
+    shows each even gap below 2R - 1 colliding and every other running clean.
+  - **What it gains.** K = 16 on a 16 x 16 array takes 17 clocks a tile, not 31: rung 1 runs in 499 clocks, not 516.
+  - **The Combiner takes two tiles' results.** They now interleave in a column. The north FIFOs keep them by tile,
+    and a later tile's row may be written before an earlier tile's last.
+  - **A whole row waits in the FIFOs while the crossing into L2 is full** (`write_waits()`). Two tiles' rows come
+    up to one a clock, more than the L2's banks take when the rows meet in a bank; a FIFO past its depth is still
+    an `L1Fault`. So rung 2's L2-merge program goes from 1887 clocks to 1936: its rows queue at the L2 and a B
+    tile's slot comes back later. That limit is #891's to design.
+  - **The record.** aflow's drain gate is now the clock after the last one the rule refused, and `drain_adjust`
+    offsets the gap the rule checks (for the collision tests).
+
 - **The L0 trace is the tile-op trace: magic `KPUTILEOPS`, corpus files `.tileops`** (#837, the first of three
   PRs). A trace now opens with `KPUTILEOPS` (spelled out, never `KPUTOPS`). A reader took a `KPUL0` file for a
   compatibility window (closed under Removed, above), and `kpu-run` warned when it read one. No version moved: the
@@ -45,6 +61,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   init variant's ports to the array's edges.
 
 ### Added
+
+- **Tile pipelining on a small array: a 16 x 16 PE deployment and its first rungs** (#886, #888).
+  `tests/program/deploy/kpu_dmm_1x1_pe16.json` is `kpu_dmm_1x1.json` with a 16 x 16 output-stationary array, so a
+  matmul larger than one tile streams its tiles through the array.
+  - **Rung 1** (#886), `matmul_int8_32x16x32_t16_pe16.csp`: C[32,32] = A[32,16] B[16,32], four C tiles of one gemm
+    each.
+  - **Rung 2** (#888), C[32,32] = A[32,64] B[64,32], twice:
+    - `matmul_int8_32x64x32_k64_pe16.csp`: four gemms, each reducing K = 64 in the PEs. Its tiles overlap on the
+      array with no bubble; 644 clocks at L-CA.
+    - `matmul_int8_32x64x32_t16_pe16_l2acc.csp`: 16 x 16 tiles with K outermost, so 16 gemms whose partials the
+      Combiner merges in L2; 1936 clocks, each merge waiting for its staged partial.
+- **`kpu-csp-gen --tile-k N`, K's tile** (#887, #889). A gemm tiles A as T x Tk and B as Tk x T, so one call reduces
+  Tk of K in the PEs instead of T, and a C tile needs K / Tk calls instead of K / T. Without it, or with Tk = T, the
+  output is unchanged. It refuses a Tk whose tiles do not fit an L2 slot (a lane a row) or an L3 slot, and any
+  algorithm but matmul. `--tile-k 64` writes rung 2's first program exactly.
 
 - **L-T2, the resource-transactional level, on csp 2** (#283; `docs/plans/lt2-resource-transactional.md`, #868).
   Each leg L-T1 times as one tile move, L-T2 times as ADR 0002 §3.3's transactions, in 64-byte blocks across the
