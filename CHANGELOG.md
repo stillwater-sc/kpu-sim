@@ -99,6 +99,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   configuration. The fields beyond today's `{id, name}` arrive with branes-ai/embodied-ai-soc-generator#135 and
   branes-ai/embodied-ai-schemas#142. The panel reads the catalog's field names and needs no change when they
   arrive.
+- **The array schedule: each tile on the PE array, and what it waited on** (#879;
+  `docs/plans/array-schedule-view.md`).
+  - **The record, aflow version 3** (#882). Each node gains `node<n>.fires`, one 44-byte record per Streamer
+    command: the clock it fired, and the clock each of its gates held:
+    - order, interval, the A, B, init and halo tiles;
+    - the result slot's credit (or, for a merge, its staged partial);
+    - the drain rule, and room in the vector buffer.
+
+    A gate the command does not have is `0xFFFFFFFF`, and a binding mask names the gates that held at the fire.
+    These are the Streamer's own clocks, never inferred from the timing. The manifest's commands name their
+    operands' and result's L2 slots.
+  - **The checks** (#882). `aflow_check.py` checks A13: one fire per command in order, at the latest of exactly its
+    gates, in a clock the run executed. It checks A14: each command's first row is read the clock after its fire,
+    and every command whose elements crossed the array has a fire. `--summary` adds the waits past each command's
+    interval by the gates that bound them.
+  - **The test programs.** Two gemms, `matmul_int8_32_t16_l2b1.csp` and `..._l2b2.csp`, are checked in CTest:
+    - one round of L2 slots: 891 clocks of waits, mostly the drain rule and the staged partials;
+    - two rounds: 438 clocks, mostly B's tile.
+  - **The view** (#884). The PE-array view gains a panel at the top, on the stream-buffer schedule's timeline:
+    - a lane of the commands, each tile from its first element entering the array to its last;
+    - before each tile, the clocks it waited past its own pace, labelled with what it waited on; the hover names
+      the slot;
+    - a strip per PE row of its useful products each clock.
+
+    A click moves the clock to the tile's fire, so the panels below show that clock. The totals give the waits by
+    kind and the useful products' share of the array.
 - **The PE-array view shows the values** (#836, the value view, on aflow version 2 from #855). `values` prints
   each PE slot's number and each stream buffer's elements, where they fit. Operands are read in the element's
   number system and the rest in the accumulator's: int8 and int32 as signed decimals, fp32 as the shortest
@@ -173,6 +199,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The L-CA stepping references** named the closed driver issue #285; they name #625 (R3) (#881).
 - **A run without L-CA leaves no earlier run's machine records in `--run-dir`** (#872, #877). L-CA does not run on
   an fp32 gemm (#794) or when `--level` names another level. Such a run removed only an earlier run's `aflow/`. Its
   `dflow/`, `xue/`, `lb.dflow/`, `structure.json`, `counters.json` and `mem*.mflow/` stayed, and a viewer opened on
