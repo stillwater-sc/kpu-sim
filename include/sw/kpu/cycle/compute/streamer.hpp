@@ -37,7 +37,8 @@
 //
 // THE OBSERVER (#836, the PE-array dataflow view): an optional StreamerObserver (array_observer.hpp) is told each
 // L2 row's transaction where the Streamer does each step (read, return, write into its stream buffer), each element
-// the stream buffers stream, and the buffers at the end of each clock. Null, the default, costs one test a step.
+// the stream buffers stream, and the buffers at the end of each clock; and each command's firing, with the clock each
+// of its gates first held (#879: what the command waited on). Null, the default, costs one test a step.
 //
 // COUNTERS. A command is an item: it arrives when it fires and completes at `completed`. The
 // Streamer is busy in a clock it has a command in flight or a lane streaming; otherwise it is
@@ -238,16 +239,21 @@ public:
                                        (tokens_.size() > t.slot && tokens_[t.slot]
                                             ? ", which still holds " + tokens_[t.slot]->tile.to_string() + "'s"
                                             : std::string()));
-            tokens_[t.slot] = Token{t.tile, t.feeds};
+            tokens_[t.slot] = Token{t.tile, t.feeds, now};
         }
         // The result slots' credits, back from their Releases.
-        while (merge_staged_ && merge_staged_->can_pop(now)) ++staged_[merge_staged_->pop(now).slot];
+        while (merge_staged_ && merge_staged_->can_pop(now)) {
+            const std::uint32_t s = merge_staged_->pop(now).slot;
+            ++staged_[s];
+            staged_at_[s].push_back(now);   // its arrival, for the observer's slot gate (#879)
+        }
         while (credits_ && credits_->can_pop(now)) {
             const SlotCredit c = credits_->pop(now);
             if (c.slot >= config_.slots || held_[c.slot])
                 throw std::logic_error(where(now) + ": a credit for slot " + std::to_string(c.slot) + ", which " +
                                        (c.slot >= config_.slots ? "does not exist" : "it already holds"));
             held_[c.slot] = true;
+            held_at_[c.slot] = now;
         }
         // Rows back from L2, in the order they were asked for, into the read pipeline.
         while (data_->can_pop(now)) {
@@ -384,6 +390,7 @@ public:
             const bool drain = c.vector || !c.last || std::int64_t(c.k) >= drain_left(now);
             // A vector command's rows go to the L1 vector buffer, so it fires only with room for them all.
             const bool buffer = !c.vector || vector_room(now, c);
+            if (c.vector && buffer && !buffer_at_) buffer_at_ = now;   // the first clock it had room, as the head
             if (interval && tiles && slot && drain && buffer) {
                 fire(now, c);
                 moved = true;
@@ -479,6 +486,7 @@ private:
     struct Token {
         TileID tile;
         std::uint32_t feeds;   // the commands it still admits
+        Cycle at = 0;          // the clock it arrived: its commands' tile gate (#879)
     };
     struct Last {
         Cycle accepted;
@@ -597,6 +605,7 @@ private:
 
     void fire(Cycle now, const StreamerCommand& c) {
         const std::uint32_t n = static_cast<std::uint32_t>(head_);
+        if (observer_) observer_->on_fire(gates(now, n, c));
         const std::uint32_t reads = std::max(c.a.lanes, c.b.lanes);
         std::vector<Pending> due;
         // An init's rows read first, one a clock; A's and B's then wait a lead of R clocks. Init row i loads
@@ -652,7 +661,12 @@ private:
             reserved_[2] += c.halo2.lanes;
         }
         if (c.result && !c.result->merge) held_[c.result->slot] = false;   // the ACQUIRE, as it starts
-        if (c.result && c.result->merge) --staged_[c.result->slot];        // its partial's token, spent
+        if (c.result && c.result->merge) {                                 // its partial's token, spent
+            --staged_[c.result->slot];
+            staged_at_[c.result->slot].pop_front();
+        }
+        fired_ = now;
+        buffer_at_.reset();
         counters().accept();
         ++head_;
     }
@@ -672,6 +686,36 @@ private:
         }
     }
 
+    // Command `n`'s gates as it fires at `now` (array_observer.hpp's AflowFire): taken before fire() changes the state
+    // they are read from (the previous command's interval and drain countdown, the operands' tokens, the staged merges).
+    [[nodiscard]] AflowFire gates(Cycle now, std::uint32_t n, const StreamerCommand& c) const {
+        AflowFire f;
+        f.command = n;
+        f.fired = now;
+        f.order = fired_ ? *fired_ + 1 : 0;
+        f.interval = last_ ? Cycle(std::max<std::int64_t>(
+                                 0, std::int64_t(last_->accepted) + last_->interval + config_.interval_adjust))
+                           : 0;
+        const auto token = [&](const StreamerCommand::Operand& o) {
+            return o.lanes == 0 ? kAflowGateNone : tokens_[o.slot]->at;
+        };
+        f.a = token(c.a);
+        f.b = token(c.b);
+        f.init = token(c.init);
+        f.halo = token(c.halo2);
+        if (c.result) {
+            f.merge = c.result->merge;
+            f.slot = f.merge ? staged_at_.at(c.result->slot).front() : held_at_[c.result->slot];
+        }
+        // The drain rule lets it go once K >= drain_left(t): t >= accepted + 1 + wait - K (drain_left's countdown).
+        if (!c.vector && c.last)
+            f.drain = drain_ ? Cycle(std::max<std::int64_t>(0, std::int64_t(drain_->accepted) + 1 + drain_->wait -
+                                                                  std::int64_t(c.k)))
+                             : 0;
+        if (c.vector) f.buffer = *buffer_at_;
+        return f;
+    }
+
     // Room in the vector buffer for every row of `c`, beyond the rows already fired for.
     [[nodiscard]] bool vector_room(Cycle now, const StreamerCommand& c) {
         const auto room = [&](std::size_t side, std::uint32_t rows) {
@@ -684,6 +728,10 @@ private:
 
     void clear() {
         staged_.clear();
+        staged_at_.clear();
+        held_at_.assign(config_.slots, 0);
+        fired_.reset();
+        buffer_at_.reset();
         reserved_[0] = reserved_[1] = reserved_[2] = 0;
         a_ = L1LaneBuffers("A", config_.a_lanes, elements_per_row(config_));
         b_ = L1LaneBuffers("B", config_.b_lanes, elements_per_row(config_));
@@ -728,6 +776,11 @@ private:
     Link<VectorRow>* vector_out_[3] = {nullptr, nullptr, nullptr};   // the L1 vector buffer's lanes A, B, C
     std::uint32_t reserved_[3] = {0, 0, 0};                         // rows fired for, not yet loaded into it
     std::map<std::uint32_t, std::uint32_t> staged_;  // by slot: merges' partials staged, not yet fired
+    // The gates' clocks, for the observer (#879): by slot, each staged partial's arrival and the credit's last return
+    // (0 for a credit held from the start); the previous command's fire clock; the head's first clock with room.
+    std::map<std::uint32_t, std::deque<Cycle>> staged_at_;
+    std::vector<Cycle> held_at_;
+    std::optional<Cycle> fired_, buffer_at_;
     std::vector<Link<L1Element>*> a_out_, b_out_;
     std::vector<Link<InitElement>*> init_out_;   // the array's south edge (step 2)
     bool takes_init_ = false;                    // a command streams an init: init_out_ must be connected

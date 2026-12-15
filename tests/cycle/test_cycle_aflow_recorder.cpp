@@ -74,7 +74,14 @@ struct LaneR {
 struct EdgeR {
     std::uint32_t clock, edge, index, command, k_or_row, flags, value;
 };
+// A command's firing (version 3, #879): its clock, and each gate's (kAflowNever: not the command's).
+struct FireR {
+    std::uint32_t fired = 0, order = 0, interval = 0, a = 0, b = 0, init = 0, halo = 0, slot = 0, drain = 0, buffer = 0;
+    std::uint32_t command = 0, binding = 0;
+    [[nodiscard]] std::vector<std::uint32_t> gates() const { return {order, interval, a, b, init, halo, slot, drain, buffer}; }
+};
 struct Decoded {
+    std::vector<FireR> fires;
     std::vector<RowR> rows;
     std::vector<PeR> pes;
     std::vector<LaneR> lanes;
@@ -159,7 +166,38 @@ Decoded decode(const AflowRecord& r, std::uint32_t node, std::uint32_t lanes_per
     Reader words{r.streams.at(base + ".words")};
     REQUIRE(words.b.size() % 4 == 0);
     while (!words.done()) d.words.push_back(words.u32());
+    Reader fires{r.streams.at(base + ".fires")};
+    REQUIRE(fires.b.size() % kAflowFireBytes == 0);
+    while (!fires.done()) {
+        FireR f;
+        for (std::uint32_t* v : {&f.fired, &f.order, &f.interval, &f.a, &f.b, &f.init, &f.halo, &f.slot, &f.drain, &f.buffer})
+            *v = fires.u32();
+        f.command = fires.u16();
+        f.binding = fires.u16();
+        d.fires.push_back(f);
+    }
     return d;
+}
+
+// What every fire holds to (aflow_check.py A13): in command order, at the latest of its gates, binding exactly the
+// gates that held at its clock.
+void check_fires(const Decoded& d) {
+    for (std::size_t i = 0; i < d.fires.size(); ++i) {
+        const FireR& f = d.fires[i];
+        CAPTURE(i, f.fired);
+        CHECK(f.command == i);
+        CHECK(f.order == (i == 0 ? 0 : d.fires[i - 1].fired + 1));
+        std::uint32_t latest = 0, binding = 0;
+        const std::vector<std::uint32_t> g = f.gates();
+        for (std::size_t k = 0; k < g.size(); ++k) {
+            if (g[k] == kAflowNever) continue;
+            CHECK(g[k] <= f.fired);
+            latest = std::max(latest, g[k]);
+            if (g[k] == f.fired) binding |= 1u << k;
+        }
+        CHECK(latest == f.fired);
+        CHECK((f.binding & ~std::uint32_t(aflow_gate::merge)) == binding);
+    }
 }
 
 // The whole path's rig (test_cycle_pe_array.cpp): A (4 x 16 blocks) and B in L2, a chain of `blocks` commands.
@@ -333,6 +371,51 @@ TEST_CASE("aflow: the record is the array's and the Streamer's own state", "[cyc
     }
 }
 
+TEST_CASE("aflow: each command's fire is the Streamer's, with the clock each gate held (version 3)", "[cycle][aflow]") {
+    // A chain of 3 commands on one A and one B residency: both tiles arrive once, so command 0 waits on them and the
+    // rest on the interval, the L1 credit (I = max(K, h, w) = 16).
+    const std::uint32_t blocks = 3;
+    Chain c(blocks);
+    ArrayRig& r = c.rig;
+    AflowRecorder rec(AflowWindow{}, r.kpu.period_ps(), "test");
+    rec.attach(0, "array", r.array, r.st);
+    REQUIRE(r.sim.run_until_idle(kLimit));
+    rec.detach();
+    const AflowRecord ar = rec.finish(r.kpu.cycle());
+    const Decoded d = decode(ar, 0, 8);
+    REQUIRE(d.fires.size() == blocks);
+    CHECK(ar.manifest["nodes"][0]["counts"]["fires"] == blocks);
+    CHECK(ar.manifest["version"] == 3);
+    check_fires(d);
+    for (std::uint32_t n = 0; n < blocks; ++n) {
+        const FireR& f = d.fires[n];
+        CAPTURE(n);
+        CHECK(f.fired == r.st.records().at(n).accepted);   // the Streamer's own record of when it fired
+        // Its first row is read the clock after (aflow_check.py A14).
+        std::uint32_t first = kAflowNever;
+        for (const RowR& w : d.rows)
+            if (w.command == n) first = std::min(first, w.issued);
+        CHECK(first == f.fired + 1);
+        CHECK(f.a == d.fires[0].a);   // one residency each: its token arrived once
+        CHECK(f.b == d.fires[0].b);
+        CHECK(f.init == kAflowNever);
+        CHECK(f.halo == kAflowNever);
+        CHECK(f.slot == kAflowNever);     // no result tile
+        CHECK(f.buffer == kAflowNever);   // not a vector command
+        CHECK((f.drain != kAflowNever) == (n + 1 == blocks));   // only the reduction's last
+    }
+    CHECK((d.fires[0].binding & (aflow_gate::a | aflow_gate::b)) != 0);   // the first waited on its tiles
+    for (std::uint32_t n = 1; n < blocks; ++n) {
+        CHECK(d.fires[n].interval == d.fires[n - 1].fired + 16);
+        CHECK(d.fires[n].binding == aflow_gate::interval);   // the rest, on the L1 credit alone
+    }
+    const auto& cmds = ar.manifest["nodes"][0]["commands"];
+    CHECK(cmds[0]["operands"]["a"]["slot"] == 0);
+    CHECK(cmds[0]["operands"]["b"]["slot"] == 1);
+    CHECK_FALSE(cmds[0]["operands"].contains("init"));
+    CHECK(cmds[0]["result_tile"].is_null());
+}
+
 TEST_CASE("aflow: each location holds the value the array computes with (version 2)", "[cycle][aflow]") {
     const std::uint32_t blocks = 3;
     Chain c(blocks);
@@ -344,7 +427,7 @@ TEST_CASE("aflow: each location holds the value the array computes with (version
     const AflowRecord ar = rec.finish(r.kpu.cycle());
     const std::uint32_t R = 4, C = 4, K = 16;
     const Decoded d = decode(ar, 0, R + C);
-    CHECK(ar.manifest["version"] == 2);
+    CHECK(ar.manifest["version"] == 3);   // version 3 keeps version 2's values (#879 adds the fires)
     CHECK(ar.manifest["nodes"][0]["values"] == nlohmann::json{{"element", "int8"}, {"accumulator", "int32"}});
     CHECK(ar.manifest["nodes"][0]["counts"]["words"] == d.words.size());
 
@@ -612,6 +695,21 @@ TEST_CASE("aflow: a machine run records the nodes asked for, into its run direct
     std::uint64_t total = 0;
     for (const auto& [rc, n] : a) total += n;
     CHECK(total > 0);
+    // Version 3 (#879): a fire per command, each at its latest gate; the merges' slot gate is the staged partial.
+    REQUIRE(d.fires.size() == n0["commands"].size());
+    check_fires(d);
+    std::size_t results = 0, inits = 0;
+    for (const FireR& f : d.fires) {
+        const auto& cmd = n0["commands"][f.command];
+        CHECK((f.init != kAflowNever) == (cmd["init_lanes"].get<std::uint32_t>() > 0));
+        CHECK((f.slot != kAflowNever) == cmd["result"].get<bool>());
+        const bool merge = !cmd["result_tile"].is_null() && cmd["result_tile"]["merge"].get<bool>();
+        CHECK(((f.binding & aflow_gate::merge) != 0) == merge);
+        results += f.slot != kAflowNever;
+        inits += f.init != kAflowNever;
+    }
+    CHECK(results > 0);   // the fixture's reductions end in result tiles, so the slot gate is exercised
+    CHECK(inits > 0);
 
     SECTION("written into the run directory, and a run without it leaves none behind") {
         const std::string dir = std::string(KPU_BINARY_DIR) + "/aflow_machine_run";

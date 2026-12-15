@@ -18,8 +18,15 @@
 
 const NEVER = 0xFFFFFFFF;
 const LANE_BYTES = 8, FRAME_BYTES = 8;
-// Each version's fixed widths: version 2 appends a u32 to a row (its words_at), a PE entry and an edge (their value).
-const LAYOUT = { 1: { row: 32, pe: 12, edge: 12, values: false }, 2: { row: 36, pe: 16, edge: 16, values: true } };
+// Each version's fixed widths: version 2 appends a u32 to a row (its words_at), a PE entry and an edge (their value);
+// version 3 adds the fires stream (#879), 44 bytes a command.
+const LAYOUT = { 1: { row: 32, pe: 12, edge: 12, values: false, fires: false },
+                 2: { row: 36, pe: 16, edge: 16, values: true, fires: false },
+                 3: { row: 36, pe: 16, edge: 16, values: true, fires: true } };
+const FIRE_BYTES = 44;
+// A fire's gates, in the stream's order after its clock (aflow-format.md, version 3); bit i of its binding is GATES[i].
+const GATES = ["order", "interval", "a", "b", "init", "halo", "slot", "drain", "buffer"];
+const GATE_MERGE = 1 << 15;
 // The PE locations, in the record's order: the consolidator's A and B slots, the C-in slot (a result arriving from
 // below), the init register, the accumulator, and the north register (a result passing north).
 const LOC = { A: 0, B: 1, CIN: 2, INIT: 3, ACC: 4, NORTH: 5 };
@@ -38,7 +45,7 @@ function view(b) { const a = u8(b); return new DataView(a.buffer, a.byteOffset, 
 function manifest(m) {
   if (!m || m.format !== "kpu-aflow") throw new Error("not a kpu-aflow manifest");
   if (!LAYOUT[m.version] || !Number.isInteger(m.version))
-    throw new Error("aflow version " + m.version + "; this view reads versions 1 and 2");
+    throw new Error("aflow version " + m.version + "; this view reads versions 1 to 3");
   if (!Array.isArray(m.nodes) || !m.nodes.length) throw new Error("the record names no node");
   for (const n of m.nodes) {
     for (const k of ["rows", "cols", "read_delay"])
@@ -100,6 +107,20 @@ function node(m, nodeEntry, bufs) {
     edgesAt.get(e.clock).push(e);
   }
   N.edges = edges; N.edgesAt = edgesAt;
+  // The commands' fires (version 3, #879): each one's clock and the first clock each gate held; NEVER: not its gate.
+  // `bound` names the gates that held last, the ones it waited on.
+  const fires = [];
+  if (L.fires && bufs.fires) {
+    const fb = view(bufs.fires);
+    for (let at = 0; at + FIRE_BYTES <= fb.byteLength; at += FIRE_BYTES) {
+      const f = { fired: fb.getUint32(at, true), command: fb.getUint16(at + 40, true), binding: fb.getUint16(at + 42, true) };
+      GATES.forEach((g, i) => { f[g] = fb.getUint32(at + 4 + 4 * i, true); });
+      f.merge = (f.binding & GATE_MERGE) !== 0;
+      f.bound = GATES.filter((g, i) => (f.binding >> i) & 1);
+      fires.push(f);
+    }
+  }
+  N.fires = fires;
   // The clocks the view runs over: the record's first clock to its last, inside the window.
   const win = m.window || {};
   const last = [m.end, win.to == null ? null : win.to - 1, m.truncated_at].filter(x => x != null);
@@ -493,7 +514,7 @@ function describeEntry(e, N) {
          (f.length ? " (" + f.join(", ") + ")" : "");
 }
 
-const API = { NEVER, LAYOUT, rowWords, LOC, LOC_NAMES, EDGE, EDGE_NAMES, PE_FLAG, ROW_FLAG, ALU_CLASSES,
+const API = { NEVER, LAYOUT, GATES, rowWords, LOC, LOC_NAMES, EDGE, EDGE_NAMES, PE_FLAG, ROW_FLAG, ALU_CLASSES,
               manifest, node, pes, grid, dominant, lanes, edgesAt, laneKey, phases, extent, slack, schedule, jumps, fault,
               nodeFor, clockOf, openClock, bufferDepth, activity, nextActive, commandStep, commandParam, dflowHref,
               describeRow, describeEntry, formatValue, systemOf, entryValue, entryAt, partialSums, laneValues };

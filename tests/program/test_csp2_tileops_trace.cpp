@@ -171,7 +171,8 @@ TEST_CASE("M3a: the native gemm's variants, every init, either order, A staged: 
                 }
 }
 
-// Every checked-in csp 2 file: the flat programs the migration carried, translated once, and LU at every size.
+// Every checked-in csp 2 file: the flat programs the migration carried, translated once, LU at every size, and the
+// array schedule view's pair (#879).
 TEST_CASE("M3a: the checked-in csp 2 programs: each trace replays to L-B's values", "[program][csp][tileops][m3a]") {
     std::size_t n = 0;
     for (const auto& e : std::filesystem::directory_iterator("tests/program/csp2")) {
@@ -181,7 +182,7 @@ TEST_CASE("M3a: the checked-in csp 2 programs: each trace replays to L-B's value
         check_trace(p, csp::distributed_inputs(p, 3));
         ++n;
     }
-    CHECK(n == 19);
+    CHECK(n == 21);   // the 19 the migration carried, and #879's two kpu-csp-gen gemms (l2b1, l2b2)
 }
 
 TEST_CASE("M3a: what the tile-op trace has no op for is refused by name", "[program][csp][tileops][m3a]") {
