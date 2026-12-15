@@ -18,6 +18,11 @@ Two files are written by `kpu-csp-gen`, not translated: `matmul_int8_32_t16_l2b1
 `matmul_int8_32_t16_l2b2.csp` (#879), the same 2 x 2 x 2-tile int8 gemm with one round of L2 slots and with two.
 The array schedule view's tests run them at L-CA, and each names the command it writes it with.
 
+`matmul_int8_32x16x32_t16_pe16.csp` is the first rung of tile pipelining on the array: C[32,32] = A[32,16] B[16,32] as
+four 16 x 16 output tiles, one gemm each, on `deploy/kpu_dmm_1x1_pe16.json`, whose compute tile has a 16 x 16
+output-stationary array. The tile and the array are the same size, so the four tiles stream through the whole array
+one after another. Written by `kpu-csp-gen`, with the command in its header.
+
 Everything else the generator makes, it now makes natively as csp 2, except LU. LU stays as these files until a
 native csp 2 LU generator (v0.11.0; decided 2026-12-06).
 
