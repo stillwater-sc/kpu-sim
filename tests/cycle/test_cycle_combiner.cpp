@@ -6,7 +6,8 @@
 // against the int8 operands' product, int32 exact, on the whole path from L3 to L3.
 //
 // Rung 3: a K chain writes only at its end. Rung 4: back-to-back commands run with no bubble, and the
-// Streamer's drain rule spaces reduction ends 2R - 1 clocks apart, where a forced 2R - 2 collides.
+// Streamer's drain rule (#890) holds a reduction end off every even gap of 2..2R - 2 after the last, where
+// a forced even gap collides; the two tiles' results interleave, and the Combiner writes both.
 // Every clock is measured from the run: each row leaves the FIFOs at s + K + C + 2i, `result` is its
 // last, and `completed` comes before it (early release).
 //
@@ -27,6 +28,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -208,10 +210,11 @@ TEST_CASE("Rung 4: back-to-back commands run with no bubble, two result tiles", 
         CHECK(r.combiner.records()[1].rows[i] == r.combiner.records()[0].rows[i] + 16);
 }
 
-TEST_CASE("Rung 4: the drain rule spaces reduction ends 2R - 1 apart; a forced 2R - 2 collides",
+TEST_CASE("Rung 4: the drain rule holds a reduction end off an even gap; a forced even gap collides",
           "[cycle][combiner]") {
-    // One-element reductions: their interval is max(K, h, w) = 4, but their results must leave the
-    // array 2R - 1 = 7 clocks apart, so the Streamer holds the second command for the drain.
+    // One-element reductions: their interval is max(K, h, w) = 4, an even gap below 2R - 1 = 7 that would
+    // collide, so the Streamer holds the second command one clock, to the odd gap of 5 (the RTL's rule held it
+    // to 7). Its results then interleave with the first's in each column, and the Combiner writes both tiles.
     const TileID ta = tile(MatrixID::A, 0), b0 = tile(MatrixID::B, 0), c0 = tile(MatrixID::C, 0),
                  c1 = tile(MatrixID::C, 1);
     const L2Program p{l2_move(0, ta, kA, 16, 4), l2_move(1, b0, kB, 16, 4), l2_feed(0, ta, 4), l2_feed(1, b0, 4),
@@ -232,12 +235,74 @@ TEST_CASE("Rung 4: the drain rule spaces reduction ends 2R - 1 apart; a forced 2
     {
         auto r = rig(0);
         REQUIRE(r->sim.run_until_idle(kLimit));
-        CHECK(r->st.records()[1].accepted - r->st.records()[0].accepted == 2 * 4 - 1);
+        CHECK(r->st.records()[1].accepted - r->st.records()[0].accepted == 5);
+        // The second tile's row 0 is written before the first tile's row 3: they interleave.
+        CHECK(r->combiner.records()[1].rows[0] < r->combiner.records()[0].rows[3]);
         CHECK(read_result(r->l3, kC, 4, 4) == product(a, b));
         CHECK(read_result(r->l3, kC + 0x1000, 4, 4) == product(a, b));
     }
-    auto r = rig(-1);
+    auto r = rig(1);   // every even gap seen as odd: the second fires at 4
     REQUIRE_THROWS_WITH(r->sim.run_until_idle(kLimit), ContainsSubstring("a north collision at PE(0,0)"));
+}
+
+// Four one-element reductions into slots 2..5, back to back (#890): each fires the odd gap of 5 after the last,
+// their results interleave in every column, and each tile is written whole. `result_link` is the Combiner's
+// crossing into the L2, and `depth` its north FIFOs'.
+struct Four {
+    std::unique_ptr<ComputeRig> r;
+    Matrix a, b;
+};
+Four four(std::size_t result_link, std::uint32_t depth) {
+    const TileID ta = tile(MatrixID::A, 0), tb = tile(MatrixID::B, 0);
+    L2Program p{l2_move(0, ta, kA, 16, 4), l2_move(1, tb, kB, 16, 4)};
+    StreamerProgram cmds;
+    for (std::uint32_t n = 0; n < 4; ++n) {
+        p.push_back(l2_feed(0, ta, 4));
+        p.push_back(l2_feed(1, tb, 4));
+        p.push_back(l2_result(2 + n, tile(MatrixID::C, n), 4));
+        cmds.push_back({{0, ta, 0, 4}, {1, tb, 0, 4}, 1, true, true, StreamerCommand::Result{2 + n, tile(MatrixID::C, n), {}}});
+    }
+    p.push_back(l2_release(0, ta));
+    p.push_back(l2_release(1, tb));
+    for (std::uint32_t n = 0; n < 4; ++n) {
+        p.push_back(l2_writeback(2 + n, tile(MatrixID::C, n), kC + 0x1000 * n, 16, 4));
+        p.push_back(l2_release(2 + n, tile(MatrixID::C, n)));
+    }
+    ComputeRig::Options o;
+    o.result_link = result_link;
+    o.fifo_depth = depth;
+    Four f{std::make_unique<ComputeRig>(p, cmds, o), operand(20, 4, 1), operand(21, 1, 4)};
+    load_lanes(f.r->l3, kA, f.a, 1);
+    load_lanes(f.r->l3, kB, transpose(f.b), 1);
+    return f;
+}
+
+TEST_CASE("Four tiles back to back: each 5 clocks after the last, their results interleaved, every tile exact",
+          "[cycle][combiner]") {
+    Four f = four(16, 0);
+    REQUIRE(f.r->sim.run_until_idle(kLimit));
+    const auto& rec = f.r->st.records();
+    REQUIRE(rec.size() == 4);
+    for (std::size_t n = 1; n < 4; ++n) CHECK(rec[n].accepted - rec[n - 1].accepted == 5);
+    for (std::uint32_t n = 0; n < 4; ++n) CHECK(read_result(f.r->l3, kC + 0x1000 * n, 4, 4) == product(f.a, f.b));
+    for (std::size_t n = 1; n < 4; ++n)
+        CHECK(f.r->combiner.records()[n].rows[0] < f.r->combiner.records()[n - 1].rows[3]);   // interleaved
+    for (std::uint32_t j = 0; j < 4; ++j) CHECK(f.r->combiner.fifo_max(j) <= 4);
+}
+
+TEST_CASE("A full crossing into the L2: whole rows wait in the north FIFOs, and a FIFO past its depth faults",
+          "[cycle][combiner]") {
+    // A one-entry crossing takes a row only once the L2 has taken the last, one an L2 clock (4 KPU clocks), slower
+    // than the four tiles' rows come: the rows wait in the FIFOs, and the tiles are still exact.
+    {
+        Four f = four(1, 16);
+        REQUIRE(f.r->sim.run_until_idle(kLimit));
+        CHECK(f.r->combiner.write_waits() > 0);
+        for (std::uint32_t n = 0; n < 4; ++n) CHECK(read_result(f.r->l3, kC + 0x1000 * n, 4, 4) == product(f.a, f.b));
+    }
+    // With FIFOs of 4 the wait overflows one: the array cannot wait, so that is an L1Fault.
+    Four f = four(1, 4);
+    REQUIRE_THROWS_WITH(f.r->sim.run_until_idle(kLimit), ContainsSubstring("north FIFO overflows"));
 }
 
 TEST_CASE("The Combiner applies the tile's epilogue as it writes: bias, then ReLU", "[cycle][combiner]") {

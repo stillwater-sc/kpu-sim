@@ -20,10 +20,15 @@
 //   - a command that produces a result tile (#545) holds its result slot's credit, and spends it as
 //     it starts: the RTL's ACQUIRE as the COMPUTE starts. The L2 returns the credit when the slot
 //     is released, and the Combiner writes the tile's rows (combiner.hpp);
-//   - a command that ends a reduction (and so launches results north) keeps the RTL's DRAIN RULE
-//     (streamer.py): each sets a countdown of K + 2R - 2, and the next fires only when its own K
-//     covers what is left. Their results then leave the array 2R - 1 clocks apart or more, and the
-//     north links never collide.
+//   - a command that ends a reduction (and so launches results north) keeps the DRAIN RULE, exactly
+//     (#890). Its reduction ends at e = fired + lead + K, and its row i launches at PE(i, j) at e + i + j
+//     (plus the read pipeline, the same for every command); row i' passes PE(i, j) at e + j + 2i' - i.
+//     A later reduction ending at e' collides with it only when e' - e = 2(i' - i) for some i < i' < h,
+//     h the earlier tile's rows: an EVEN gap from 2 to 2h - 2. So a reduction-ending command fires in
+//     no clock that puts its end an even gap of 2..2h - 2 after a reduction still draining, and any odd
+//     gap, or one of 2h - 1 or more, is free. (The RTL's rule, streamer.py, waited 2R - 1 for every
+//     gap: K = 16 on a 16 x 16 array took 31 clocks a tile, where the exact rule takes 17.) Results of
+//     two tiles then interleave on a column's north link, and the Combiner takes both (combiner.hpp).
 //
 // ITS SCHEDULE is the RTL's, built as state: read slot m (A row m if m < h, B row m if m < w) goes to
 // L2 at a + 1 + m. Each row returns through the Streamer's read pipeline, `read_delay` (D) clocks
@@ -151,8 +156,8 @@ public:
         // Added to every interval, for the tests of the credit only: a negative value fires commands
         // early, and the lanes must fault.
         std::int32_t interval_adjust = 0;
-        // Added to the drain rule's countdown, for the tests of the north drain only: -1 lets
-        // results leave 2R - 2 clocks apart, and the array must fault.
+        // Added to each gap the drain rule checks, for the tests of the north drain only: 1 makes
+        // every colliding (even) gap look odd, so commands fire into a collision and the array must fault.
         std::int32_t drain_adjust = 0;
         // Added to an init's lead (R clocks), for the tests of the init stream only: below -2 an init
         // reaches PE(0, 0) after its reduction starts, and the array must fault.
@@ -387,7 +392,7 @@ public:
                                (c.init.lanes == 0 || holds(c.init));
             // A merge fires on its partial's staged token (combiner.hpp), so its results never wait.
             const bool slot = !c.result || (c.result->merge ? !staged_[c.result->slot].empty() : held_[c.result->slot]);
-            const bool drain = c.vector || !c.last || std::int64_t(c.k) >= drain_left(now);
+            const bool drain = c.vector || !c.last || !collides(now, c);
             // A vector command's rows go to the L1 vector buffer, so it fires only with room for them all.
             const bool buffer = !c.vector || vector_room(now, c);
             if (c.vector && buffer && !buffer_at_) buffer_at_ = now;   // the first clock it had room, as the head
@@ -492,17 +497,33 @@ private:
         Cycle accepted;
         std::int64_t interval;
     };
-    // The drain rule's countdown: K + 2R - 2 at the clock after a reduction-ending command fired,
-    // one less each clock after.
-    [[nodiscard]] std::int64_t drain_left(Cycle now) const {
-        if (!drain_) return 0;
-        const std::int64_t gone = std::int64_t(now) - std::int64_t(drain_->accepted) - 1;
-        return std::max<std::int64_t>(0, drain_->wait - gone);
-    }
+    // A reduction still draining north: the clock it ends (fired + lead + K) and its tile's rows.
     struct Drain {
-        Cycle accepted;
-        std::int64_t wait;
+        std::int64_t end;
+        std::int64_t rows;
     };
+    // A gap from a draining reduction's end that collides: even, from 2 to 2h - 2 (the drain rule, above).
+    [[nodiscard]] bool colliding(std::int64_t gap, const Drain& d) const {
+        gap += config_.drain_adjust;
+        return gap >= 2 && gap <= 2 * (d.rows - 1) && gap % 2 == 0;
+    }
+    // The lead of a command's A and B reads behind its init's (fire(), below): R clocks, or none.
+    [[nodiscard]] std::uint32_t lead_of(const StreamerCommand& c) const {
+        return c.init.lanes > 0
+                   ? static_cast<std::uint32_t>(std::max<std::int64_t>(0, std::int64_t(config_.a_lanes) + config_.init_lead_adjust))
+                   : 0;
+    }
+    // The clock reduction-ending command `c` would end, fired at `now`.
+    [[nodiscard]] std::int64_t end_of(Cycle now, const StreamerCommand& c) const {
+        return std::int64_t(now) + lead_of(c) + std::int64_t(c.k);
+    }
+    // Fired at `now`, `c`'s results would collide with a reduction still draining.
+    [[nodiscard]] bool collides(Cycle now, const StreamerCommand& c) const {
+        const std::int64_t e = end_of(now, c);
+        for (const Drain& d : drains_)
+            if (colliding(e - d.end, d)) return true;
+        return false;
+    }
 
     [[nodiscard]] std::string where(Cycle now) const {
         return "cycle::Streamer " + name() + " at cycle " + std::to_string(now);
@@ -613,9 +634,7 @@ private:
         // PE(i, j) by now + D + R + 1. A's element 0 reaches PE(i, j) at now + lead + D + 3 + i + j, so a lead
         // of R - 2 or more lands every init first, and R also keeps the init's reads clear of A's and B's
         // (two a clock, the read link's most), since an init has at most R rows.
-        const std::uint32_t lead =
-            c.init.lanes > 0 ? static_cast<std::uint32_t>(std::max<std::int64_t>(0, std::int64_t(config_.a_lanes) + config_.init_lead_adjust))
-                             : 0;
+        const std::uint32_t lead = lead_of(c);
         // A repeated row (a bias row, #759) is read once, by lane 0, and held: its other lanes load the same row.
         for (std::uint32_t m = 0; m < c.init.lanes; ++m) {
             Pending p{now + 1 + m, 'I', m, n, c.init.slot, c.init.row + (c.init.repeat ? 0 : m), c.init.tile, m == 0,
@@ -653,8 +672,13 @@ private:
         if (c.init.lanes > 0)
             interval = std::max<std::int64_t>(interval, std::int64_t(c.a.lanes) + c.b.lanes - std::int64_t(config_.a_lanes) + 1);
         last_ = Last{now, std::int64_t(lead) + interval};
-        if (c.last && !c.vector)
-            drain_ = Drain{now + lead, std::int64_t(c.k) + 2 * std::int64_t(config_.a_lanes) - 2 + config_.drain_adjust};
+        if (c.last && !c.vector) {
+            // Ends only grow (each command fires after the last one's interval, which covers its K), so a drain more
+            // than 2h - 2 behind this end can collide with nothing later.
+            const std::int64_t e = end_of(now, c);
+            std::erase_if(drains_, [&](const Drain& d) { return e - d.end > 2 * (d.rows - 1); });
+            drains_.push_back(Drain{e, std::int64_t(c.a.lanes)});
+        }
         if (c.vector) {
             reserved_[0] += c.a.lanes;
             reserved_[1] += c.b.lanes;
@@ -706,11 +730,19 @@ private:
             f.merge = c.result->merge;
             f.slot = f.merge ? staged_.at(c.result->slot).front() : held_at_[c.result->slot];
         }
-        // The drain rule lets it go once K >= drain_left(t): t >= accepted + 1 + wait - K (drain_left's countdown).
-        if (!c.vector && c.last)
-            f.drain = drain_ ? Cycle(std::max<std::int64_t>(0, std::int64_t(drain_->accepted) + 1 + drain_->wait -
-                                                                  std::int64_t(c.k)))
-                             : 0;
+        // The drain rule holds from the clock after the last one, before `now`, it did not: for each reduction still
+        // draining, the largest colliding gap below this clock's (0 when none ever did).
+        if (!c.vector && c.last) {
+            const std::int64_t e = end_of(now, c);
+            std::int64_t held = 0;
+            for (const Drain& d : drains_) {
+                // The largest even gap, adjusted, of 2..2h - 2 below this clock's gap.
+                std::int64_t g = std::min(e - d.end - 1 + config_.drain_adjust, 2 * (d.rows - 1));
+                if (g % 2 != 0) --g;
+                if (g >= 2) held = std::max(held, std::int64_t(now) - (e - d.end - (g - config_.drain_adjust)) + 1);
+            }
+            f.drain = Cycle(std::max<std::int64_t>(0, held));
+        }
         if (c.vector) f.buffer = *buffer_at_;
         return f;
     }
@@ -741,7 +773,7 @@ private:
         records_.assign(program_.size(), Record{});
         issues_.clear();
         last_.reset();
-        drain_.reset();
+        drains_.clear();
         held_ = initial_;
         head_ = 0;
         id_ = 0;
@@ -759,7 +791,7 @@ private:
     std::vector<Record> records_;
     std::vector<Issue> issues_;
     std::optional<Last> last_;
-    std::optional<Drain> drain_;
+    std::vector<Drain> drains_;   // the reductions whose results may still meet a later one's
     std::vector<bool> initial_, held_;   // by slot: the result slots' credits, at the start and now
     std::size_t head_ = 0;
     std::uint64_t id_ = 0;

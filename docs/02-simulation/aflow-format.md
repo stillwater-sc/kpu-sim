@@ -220,7 +220,8 @@ u32 interval   the previous command's fire + its lead + I, the L1 credit (0 for 
                w' = max(h, w); and with an init at least h + w − R + 1, R the array's rows
 u32 a, b, init, halo   the clock each operand's tile-ready token reached the Streamer: its tile was in L2
 u32 slot       the clock the result slot's credit came back (its Release), or a merge's partial was staged
-u32 drain      the clock the drain rule let a reduction-ending command go (its K covers the countdown left)
+u32 drain      the clock from which the drain rule let a reduction-ending command go: no reduction still draining
+               ends an even gap of 2..2h - 2 before it, h that tile's rows (#890)
 u32 buffer     the first clock, as the head command, the L1 vector buffer had room for all its rows
 u16 command
 u16 binding    bit i: gate i (order, interval, a, b, init, halo, slot, drain, buffer) held at `fired`;
@@ -229,7 +230,7 @@ u16 binding    bit i: gate i (order, interval, a, b, init, halo, slot, drain, bu
 
 A gate the command does not have is `0xFFFFFFFF`: no B (a sum), no init, no halo, no result tile, not the end of a
 reduction (no drain rule), not a vector command (no buffer). Each clock is the Streamer's own state as it held it:
-the token's arrival, the credit's return, the interval and the drain countdown it keeps. None is inferred from the
+the token's arrival, the credit's return, the interval, and the reductions still draining that it keeps. None is inferred from the
 timing afterwards. Fires are recorded whole, whatever the clock window, as the rows are, until the cap stops the
 recording.
 

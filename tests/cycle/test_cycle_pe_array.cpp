@@ -278,6 +278,28 @@ TEST_CASE("The north drain: results 2R - 1 clocks apart never collide; 2R - 2 ap
                                             ContainsSubstring("PE(3,0)'s for command 0 passed it"));
 }
 
+TEST_CASE("The north drain, exactly (#890): only an even gap below 2R - 1 collides", "[cycle][array]") {
+    // Row i' of a reduction ending at e passes PE(i, j) at e + j + 2i' - i, and row i of one ending g clocks
+    // later launches there at e + g + i + j: they meet only when g = 2(i' - i), an even gap of 2 to 2R - 2. Every
+    // gap from 1 to 2R is run on a 4 x 4 array, with one-element and four-element reductions.
+    for (const std::uint32_t K : {1u, 4u}) {
+        const Matrix a = operand(8, 4, K), b = operand(9, K, 4);
+        for (std::uint32_t g = std::max(1u, K); g <= 2 * 4; ++g) {
+            CAPTURE(K, g);
+            Bench r(4, 4);
+            r.drv.stream(1, a, b, 0, true, true);
+            r.drv.stream(1 + g, a, b, 1, true, true);
+            if (g % 2 == 0 && g <= 2 * 4 - 2) {
+                REQUIRE_THROWS_WITH(r.sim.run_until_idle(kLimit), ContainsSubstring("a north collision"));
+            } else {
+                REQUIRE(r.sim.run_until_idle(kLimit));
+                check_wavefront(r.array, r.north, 0, 4, 4, K, product(a, b));
+                check_wavefront(r.array, r.north, 1, 4, 4, K, product(a, b));
+            }
+        }
+    }
+}
+
 TEST_CASE("Operands that do not meet are a defect of the skew, raised by name", "[cycle][array]") {
     const Matrix a = operand(10, 4, 8), b = operand(11, 8, 4);
     Bench r(4, 4);
