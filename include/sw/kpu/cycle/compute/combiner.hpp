@@ -66,6 +66,7 @@
 #include <array>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <map>
 #include <cstddef>
 #include <cstdint>
@@ -289,6 +290,14 @@ private:
         const auto no_tile = [&] {
             return L1Fault(where(now) + ": " + from + ", which produces no result tile still to write");
         };
+        // The bit against the clock (result-path.md §3.2): a word of phase p reaches column j in a clock of parity
+        // p + j + the path's latency, the same for every word. The first word sets it; a word whose bit disagrees
+        // is a wrong bit, even on a tile that shares its column with none (where steering by order would not notice).
+        const std::uint32_t parity = static_cast<std::uint32_t>((now + j + p) & 1);
+        if (!parity_) parity_ = parity;
+        if (parity != *parity_)
+            throw L1Fault(where(now) + ": " + from + " carries phase bit " + std::to_string(p) +
+                          ", which disagrees with the clock it reached column " + std::to_string(j) + " in");
         Place& at = place_[j][p];
         if (at.at == order_[p].size()) {   // the column has no tile of this phase open
             if (j != 0)
@@ -563,6 +572,7 @@ private:
             live_max_[p] = 0;
         }
         next_ = 0;
+        parity_.reset();
         records_.assign(tiles_.size(), Record{});
         started_.assign(tiles_.size(), false);
         done_.assign(tiles_.size(), false);
@@ -593,6 +603,7 @@ private:
     std::size_t written_[2] = {0, 0};
     std::size_t live_max_[2] = {0, 0};
     std::size_t next_ = 0;                                  // the next result tile a phase may open
+    std::optional<std::uint32_t> parity_;                   // (clock + column + phase) mod 2, set by the first word
     std::vector<Record> records_;
     std::vector<bool> started_, done_;   // by tile: its first result in; its last row written
     std::size_t head_ = 0;
@@ -623,6 +634,10 @@ private:
 //   - the next kPhaseTiles tiles of its phase end an even gap after X and after each other, each at least the drain
 //     rule's 2h - 1 of the one before: G_1 = even(max(2h_X - 1, S(X, Y_1))), G_k = G_(k-1) + even(max(2h_(Y_(k-1))
 //     - 1, S(Y_(k-1), Y_k))), and at least even(S(X, Y_k)).
+//   - a VECTOR result ahead of X holds X's rows until it is written (the receiver writes no array row behind an
+//     unwritten vector tile): its rows load one a clock from its fire, D + 1 + m (the Streamer faults on a late one),
+//     so it is written by pos_V - K_V + rows_V + 2 in the same frame, and X stays until then and its own rows after,
+//     2h + h / 2 more (CodeRabbit's local review on #891 step 2).
 // If the last of them can open while X is there, the program is refused. A wait for the L2 can still stretch X's
 // stay (the L2's banks are the placement's to keep free: §3.4), and the receiver's fault stays the guard for that.
 inline std::string receiver_refusal(const StreamerProgram& cmds) {
@@ -644,9 +659,19 @@ inline std::string receiver_refusal(const StreamerProgram& cmds) {
         const StreamerCommand& c = cmds[tiles[i]];
         return std::to_string(c.a.lanes) + " x " + std::to_string(c.b.lanes) + ", K = " + std::to_string(c.k);
     };
+    // The latest clock, in the same frame, that a vector result before each command is written by.
+    std::vector<std::int64_t> held(n, std::numeric_limits<std::int64_t>::min());
+    for (std::size_t m = 0; m < n; ++m) {
+        if (m > 0) held[m] = held[m - 1];
+        const StreamerCommand& c = cmds[m];
+        if (c.vector && c.result)
+            held[m] = std::max(held[m], pos[m] - std::int64_t(c.k) + std::int64_t(c.a.lanes) + 2);
+    }
     for (std::size_t x = 0; x < tiles.size(); ++x) {
         const std::int64_t hx = rows(x);
-        const std::int64_t stay = std::int64_t(cmds[tiles[x]].b.lanes) + 2 * hx - 3 + (hx + 1) / 2;
+        std::int64_t stay = std::int64_t(cmds[tiles[x]].b.lanes) + 2 * hx - 3 + (hx + 1) / 2;
+        if (tiles[x] > 0 && held[tiles[x] - 1] != std::numeric_limits<std::int64_t>::min())
+            stay = std::max(stay, held[tiles[x] - 1] - pos[tiles[x]] + 2 * hx + (hx + 1) / 2);
         // The later tiles of X's phase, chosen in order, each within X's stay: a depth-first search, bounded by the
         // stay (every tile ends at least a clock after the one before).
         std::vector<std::size_t> chosen{x};

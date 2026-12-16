@@ -307,9 +307,9 @@ TEST_CASE("The receiver steers by the phase bit (#891): two tiles a column, one 
         }
         for (std::uint32_t p = 0; p < 2; ++p) CHECK(f.r->combiner.phase_tiles_max(p) == 1);   // equal tiles: one at a time
     }
-    // The second tile's bit inverted: its results land in the first tile's FIFOs, and the shadow check names it.
+    // The second tile's bit inverted: its results disagree with the clock they arrive in.
     Four f = four(16, 0, 1);
-    REQUIRE_THROWS_WITH(f.r->sim.run_until_idle(kLimit), ContainsSubstring("was steered by its phase bit"));
+    REQUIRE_THROWS_WITH(f.r->sim.run_until_idle(kLimit), ContainsSubstring("disagrees with the clock"));
 }
 
 // Tiles of the given shapes on an 8 x 8 array, each its own result: h x K of A times K x w of B, A and B one 8 x 8
@@ -322,7 +322,7 @@ struct Seq {
     Matrix a, b;
     StreamerProgram cmds;
 };
-Seq seq(const std::vector<Shape>& shapes) {
+Seq seq(const std::vector<Shape>& shapes, std::int64_t phase_flip = -1) {
     const TileID ta = tile(MatrixID::A, 0), tb = tile(MatrixID::B, 0);
     L2Program p{l2_move(0, ta, kA, 32, 8), l2_move(1, tb, kB, 32, 8)};
     StreamerProgram cmds;
@@ -344,6 +344,7 @@ Seq seq(const std::vector<Shape>& shapes) {
     o.lanes = 8;
     o.bus_bytes = 32;
     o.read_delay = 160;   // every tile reads A's and B's row 0, both in bank 0: the reads queue
+    o.phase_flip = phase_flip;
     Seq q{std::make_unique<ComputeRig>(p, cmds, o), operand(22, 8, 8), operand(23, 8, 8), cmds};
     const Matrix bt = transpose(q.b);
     for (std::uint32_t m = 0; m < 8; ++m) {
@@ -377,6 +378,22 @@ Matrix part(const Matrix& a, const Matrix& b, const Shape& s) {
     for (std::uint32_t k = 0; k < s.k; ++k)
         for (std::uint32_t j = 0; j < s.w; ++j) y[k][j] = b[k][j];
     return product(x, y);
+}
+
+TEST_CASE("A wrong phase bit on a tile that shares its column with none is caught by the clock (#891)",
+          "[cycle][combiner]") {
+    // Two 2 x 2, K = 8 tiles end 8 apart: an even gap past the first's 3 clocks on a column, so both are phase 0 and
+    // never interleave. The second's bit inverted steers it consistently (the next tile, row by row), so only the
+    // bit against its arrival clock shows it (CodeRabbit's local review).
+    const std::vector<Shape> s{{2, 2, 8}, {2, 2, 8}};
+    {
+        Seq q = seq(s);
+        REQUIRE(q.r->sim.run_until_idle(kLimit));
+        CHECK(q.r->st.records()[0].phase == q.r->st.records()[1].phase);
+        for (std::uint32_t n = 0; n < 2; ++n) CHECK(read_wide(q.r->l3, kC + 0x1000 * n, 2, 2) == part(q.a, q.b, s[n]));
+    }
+    Seq q = seq(s, 1);
+    REQUIRE_THROWS_WITH(q.r->sim.run_until_idle(kLimit), ContainsSubstring("disagrees with the clock it reached column 0"));
 }
 
 TEST_CASE("Short tiles behind a tall one (#891): a phase holds three tiles, and a fourth is an L1Fault",
@@ -536,7 +553,7 @@ TEST_CASE("A north FIFO past its depth is an L1Fault: results never wait", "[cyc
         Link<ArrayResult>* out = nullptr;
         std::uint32_t sent = 0;
         void evaluate(Cycle now) override {
-            if (sent < 3 && out->can_push(now)) {
+            if (sent < 3 && now % 2 == 0 && out->can_push(now)) {   // a column's results come every other clock
                 ++sent;
                 out->push(now, ArrayResult{sent, sent - 1, 0, 0, 1, false});
             }
@@ -630,6 +647,15 @@ TEST_CASE("The receiver's depth, checked before anything runs (#891): equal and 
     const std::string why = receiver_refusal(shaped(s));
     CHECK_THAT(why, ContainsSubstring("commands 0, 1, 2 and 3"));
     CHECK_THAT(why, ContainsSubstring("16 x 16, K = 16"));
+    // A vector result holds the array tiles behind it until it is written, which the bound counts. Its interval
+    // covers its rows, so it holds them a clock or two: a 16-row vector result with seven 1 x 1 tiles behind it
+    // cannot put four tiles in a phase (CodeRabbit's local review asked).
+    StreamerProgram v;
+    StreamerCommand sum{{0, tile(MatrixID::A, 1), 0, 16}, {}, 1, true, true, StreamerCommand::Result{9, tile(MatrixID::C, 9), {}}};
+    sum.vector = StreamerCommand::Vector{StreamerCommand::Vector::Op::Sum, false};
+    v.push_back(sum);
+    for (std::uint32_t n = 0; n < 7; ++n) v.push_back(shaped({{1, 1, 1}}).front());
+    CHECK(receiver_refusal(v).empty());
 }
 
 TEST_CASE("The receiver's depth check is sound (#891): every sequence that opens a fourth tile of a phase is refused",
