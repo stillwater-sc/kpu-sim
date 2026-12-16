@@ -1,283 +1,310 @@
-# The result path: drain a tile while the next one computes, at any K
+# The result path: two tiles on one north chain, told apart by a phase bit
 
-**Date:** 2026-12-15
+**Date:** 2026-12-15, rewritten 2026-12-16
 **Status:** Design
 **Tracking:** #891. Follows #890 (the exact drain rule, merged in #893). Feeds #880 (the checkerboard demo). Related:
 #879 (the array schedule view), `docs/plans/systolic-tile-at-lca.md` (where the RTL's result path was adopted),
 `docs/01-architecture/combiner.md`.
 
+**Decided (2026-12-16):**
+- **The odd-gap rule (#893) is the propagation design.** A column has one north chain, results climb one PE a
+  clock, and nothing in a PE counts. A reduction may not end an even gap of 2..2h − 2 after one still draining.
+- **Two tiles' results interleave on a column**, and the receiving L1 stream buffer tells them apart by a
+  **phase bit**: the parity of the reduction's end clock.
+- **The L2's write capacity stays measured.** Placement on the banks has to enable two concurrent vector reads and
+  two concurrent vector writes: the BlockMover's push from L3, and now and then a result row from the Combiner.
+- **The array first**, then the result side's record and view.
+
+The first version of this plan (#895) recommended sampling and shifting a column out as a block. That is withdrawn,
+and §3.1 says why.
+
 ## 1. Problem Statement
 
-An output-stationary tile ends its reduction on the A stream's `last` flag. The PE then **launches** its accumulator
-north, and the next tile's `first` overwrites the accumulator, so a new reduction starts the next clock. Compute
-already overlaps the drain. What does not overlap cleanly is the results' **way out**.
+An output-stationary tile ends its reduction on the A stream's `last` flag:
+- the PE **launches** its accumulator north into its result register (`PE::c_up`, `pe_array.hpp`);
+- the next tile's `first` overwrites the accumulator, so compute overlaps the drain;
+- each clock, `c_up` takes the result from the PE to its south, so a result climbs one PE a clock.
 
-### 1.1 The north chain (today's PE)
+### 1.1 Why the chain needs a rule
 
-Each PE has one north result register (`PE::c_up`, `include/sw/kpu/cycle/compute/pe_array.hpp`). A result climbs
-one PE a clock, and a launch into a register that holds a passing result is a `NORTH_COLLISION`.
+A and B have one source per register (west, north), so they are pure shift registers and cannot collide. `c_up`
+has **two** sources: the result passing from the south, and the PE's own launch. Within a tile, row i launches at
+e + i + j (e = fired + lead + K) and climbs i hops. It reaches the edge at e + j + 2i: every other clock, 2h − 1
+clocks a tile.
 
-- B flows south and C flows north on separate links: **B and C never contend.**
-- **C contends with C.** Row i launches at PE(i, j) at e + i + j (e: the reduction's end, fired + lead + K) and climbs
-  i hops, so it reaches the north edge at e + j + 2i. A tile's results fill every other slot of the column for
-  2h − 1 clocks.
-- #890 made the Streamer's rule exact: the next reduction's end may not fall an **even gap of 2..2h − 2** after a
-  reduction still draining.
-- So at K = 16 on a 16 × 16 array, a tile takes **17 clocks, not the interval's 16**: an even interval costs a clock a
-  tile. (The RTL's rule cost 15: 31 clocks a tile.)
+The next tile's launch wavefront starts at row 0 and sweeps south behind the climbing results, closing at 2 PEs a
+clock. Row r's result passes row s at e + j + 2r − s, and the next tile's row s launches at e + g + j + s. These
+meet when g = 2(r − s).
 
-### 1.2 The row buffer and the L2 (today's Combiner)
+On a 16 × 16 array at K = 16:
+- tile n's row 8 launches at 24;
+- it reaches row 0 at 32;
+- tile n+1's row 0 launches at 32 into the same register.
 
-The results are collected into rows before they reach the L2: **this is modelled** (checked 2026-12-15).
+At an odd gap they cross between clocks. #893's Streamer refuses an even gap of 2..2h − 2. At K = 16 a tile takes
+17 clocks, where the RTL's old rule took 31.
 
-- One **north FIFO per column** (`combiner.hpp`) takes each result the column drives out of its north edge.
-- A **row leaves only when every column of its tile holds its element**: a vector of w words (N for a full tile on
-  an N × N array).
-- The row is written into the result's L2 slot as one row, after the epilogue (bias, ReLU) or the merge with its
-  partial.
-- The element stream's skew and gaps are absorbed there: the L2 sees whole rows.
-- The FIFOs are modelled inside the Combiner component. Architecturally they are the result side of L1 (fabric → L1
-  → Combiner → L2).
+### 1.2 What the receiver does today, and why it is not hardware
 
-**What is missing is the record and the view.** aflow records the A and B stream buffers, the PEs and the edges.
-Results appear only as marks leaving the north edge. The FIFOs' occupancy, a row's assembly, and its write into the
-L2 (or its wait for the crossing) are in no record and on no screen.
+At an odd gap, tile n+1's results fill tile n's empty slots, so a column delivers two tiles interleaved.
+- **The receiver is modelled.** The Combiner has one north FIFO per column (`combiner.hpp`). A row of w words
+  leaves only when every column holds its element, and it is written into the L2 as one row, after the epilogue or
+  the merge.
+- **Its tags are not hardware.** Each `ArrayResult` carries its full `command` and `row`, and `array_row()` (#893)
+  searches each column's FIFO for the tile's next element by command. The hardware's north link carries a 32-bit
+  word and a valid bit, not a command number and a row index.
 
-**The exact rule exposed the L2's write rate** (#893). Two tiles' results now interleave in a column, so whole rows
-reach the L2 up to one a KPU clock. The L2 has 4 banks at 250 MHz with one write port each: one row a KPU clock at
-best.
+### 1.3 What is not recorded or shown
 
-- Each slot is 16 rows, and every slot starts at bank 0 (`L2::bank()`: (slot · 16 + row) mod 4). So two tiles' rows
-  meet in a bank, and the L2 takes about three rows an L2 clock.
+aflow records the A and B stream buffers, the PEs and the edges. Results appear only as marks leaving the north
+edge. The receiving buffer is in no record and on no screen:
+- its FIFOs' occupancy;
+- a row's assembly from its skewed, interleaved elements;
+- the row's write into the L2, or its wait for the crossing.
+
+So the viewer does not show how the gaps in the element stream collapse into whole rows.
+
+### 1.4 The L2's banks
+
+Interleaved results reach the L2 as rows up to one a KPU clock. The L2 has 4 banks at 250 MHz, with 2 read ports
+and 1 write port each.
+- Slot s's row k is in bank (16s + k) mod 4 = k mod 4, so **every slot starts at bank 0**. Two tiles' rows meet in
+  a bank.
 - The 16-entry crossing fills, and rows wait in the FIFOs (`write_waits()`).
-- The L2 program is in order, so a later Release comes back late. The L2-merge contrast program went from 1887
-  clocks to 1936.
+- The L2-merge contrast program went from 1887 clocks to 1936.
 
-### 1.3 What this plan settles
+That is a placement question, not a capacity one: decision 3.
 
-1. A result path with **no bubble at any K**: a tile every max(K, h, w) clocks, the interval the L1 credit already
-   sets.
-2. **One tile on a column at a time**, so its rows arrive in order and the L2's banks take them in turn.
-3. **The result side recorded and shown**: the row buffer, each row's assembly and its write, so the viewer shows what
-   the model does.
-4. **The L2's write capacity sized** against what the array produces and the BlockMover moves.
+### 1.5 What this plan settles
+
+1. **A phase bit** on every result, from the edge streams: the only thing besides the word that the north link
+   carries.
+2. **A receiver** that sorts each column by phase, builds rows from the FIFO heads, and knows each row's tile from
+   the order the Streamer fired. No command or row number travels with a result.
+3. **The bank placement measured** against two reads and two writes in flight, and a placement change filed if the
+   measurement asks for one.
+4. **The result side recorded and shown.**
 
 ## 2. Architecture
 
 ```
-                 B (south)                                     L2 (250 MHz, 4 banks x 1 write port)
-                    |                                               ^
-                    v                                               | whole rows, one a clock, bank r mod 4
-   A (east) -> [ PE(i,j): acc, SAMPLE, north reg ] ---+       [ Combiner: epilogue / merge ]
-                    ^          |                      |                     ^
-                    |          | launch at            |                     | a row of w words when every
-                    |          | last + (h - 1 - i)   |                     | column holds its element
-                    |          v                      |       [ north FIFOs, one a column ]  <- the row buffer
-                 init (north, from the south edge)    +--------> north edge (column j: row i at e + j + h - 1 + i)
-
-   Today:     launch at `last`; row i at the edge at e + j + 2i (every other clock, 2h - 1 clocks a tile)
-   Proposed:  SAMPLE at `last`; launch h - 1 - i clocks later; row i at the edge at e + j + h - 1 + i
-              (every clock, h clocks a tile, rows in order)
+            B (south)
+               |
+               v
+A (east) -> [ PE(i,j): acc, c_up ]          A's `last` element carries the phase bit p = parity(e)
+               ^      |                     a launch writes { word, valid, p } into c_up
+               |      | climbs one PE a clock (one chain a column; the odd-gap rule keeps it collision free)
+               |      v
+      init (from the south edge)
+                      |  column j: tile with phase p at e + j + 2i, the other phase in the odd slots between
+                      v
+  +----------------------- the receiving L1 stream buffer (in the Combiner) ------------------------+
+  |  column 0            column 1                    column w-1                                      |
+  |  [FIFO p=0][FIFO p=1] [FIFO p=0][FIFO p=1]  ...  [FIFO p=0][FIFO p=1]   <- steered by the bit       |
+  |      \________________________|____________________________/                                     |
+  |                               | row i of phase p is whole when every column's p-FIFO has a head   |
+  |  phase queues:  p=0: [cmd n,   cmd n+2 ...]    <- filled in fire order by the Streamer            |
+  |                 p=1: [cmd n+1, ...]            the head names the row's tile, slot, epilogue, rows |
+  +---------------------------------------------------------------------------------------------------+
+                      | one vector of w words: epilogue or merge
+                      v
+                L2 (250 MHz, 4 banks: 2 read ports, 1 write port each) <- the BlockMover's pushes share the write ports
 ```
 
 ## 3. Design
 
-### 3.1 The candidates (#891)
+### 3.1 The candidates, and the decision
 
-| | Candidate | Per PE | Tile period | Rows reach the L2 |
-|---|---|---|---|---|
-| A | Today, with #890's exact rule | — | max(K, h, w), plus 1 when the gap would be even and below 2h − 1 | two tiles interleaved, up to 1 a clock; banks conflict |
-| B | Two north chains a column, tiles alternating | a second 32-bit north register, a mux, a second north link a column | max(K, h, w) when K ≥ h (a chain's own gap is 2P, even, so it needs 2P ≥ 2h − 1) | two chains into two FIFO sets; up to 1 a clock, interleaved |
-| C | **Sample and shift out** (recommended) | a 32-bit sample register, a ⌈log2 R⌉-bit delay counter | max(K, h, w) for equal tiles; ≥ 2h − h′ before a shorter tile | one tile at a time, in row order, 1 a clock |
-| D | Free-slot insertion: the sample joins the chain at the next empty slot | a sample register, an empty-slot test | max(K, h, w) on average | variable latency; the Combiner's order is lost |
-| E | Leave the PE; the generator picks K ≥ 2h − 1 (`--tile-k`, #887) | — | K | as A, rarely interleaved |
+| | Candidate | Per PE | Verdict |
+|---|---|---|---|
+| A | **One chain, the odd-gap rule (#893), a phase bit** | 1 bit on the A element and in `c_up` | **Decided.** Pure propagation, no counter; one clock a tile at an even K |
+| B | Sample and shift a column out as one block | a sample register, a delay counter | Withdrawn: a counter in every PE, and a column-wide schedule that the propagation does not need |
+| C | One-entry hold: the sample waits for a free slot | a hold register, an empty-slot test | Not taken: variable latency, and the rule is simpler |
+| D | Two north chains a column | a second register and link | Not taken: twice the wires for a clock a tile |
+| E | The generator picks K ≥ 2h − 1 | — | Not taken: small K is what small arrays and #880 need |
 
-**Recommendation: C.** It is the start/end-flag design:
-- `first` resets (overwrites) the accumulator;
-- `last` samples it into the sample register, and the next tile accumulates at once;
-- each row's results leave the column in one packed run.
+### 3.2 At most two tiles a column, of opposite phase
 
-B costs a whole extra chain and still interleaves two tiles' rows at the L2. D's variable latency breaks the fixed
-schedule the array relies on (the hardware cannot wait). E leaves the bubble at the small K that small arrays and
-the checkerboard demo need.
+Take the phase of a reduction as **p = parity(e)**, e being its end clock (fired + lead + K). Its results reach
+column j's edge at e + j + 2i, so every word of that tile arrives in a clock of parity p + j.
 
-### 3.2 Candidate C, exactly
+- **Two tiles of the same phase never overlap in a column.** Their gap is even, so the rule makes it at least
+  2h − 1, h being the earlier one's rows. The earlier one's last row leaves at e + j + 2h − 2, before the later one's
+  first.
+- **Two tiles of opposite phase may overlap**, and they occupy alternate clocks.
+- So each phase delivers one tile at a time, in row order, to each column.
 
-PE(i, j) samples its accumulator on `last`, at e + i + j. It **launches** the sample into its north register
-d_i = h − 1 − i clocks later, at e + j + h − 1. That clock is **the same for every row of column j**. So the
-column's h results enter the chain in one clock, then shift north together, one PE a clock.
-
-- **Arrivals.** Row i reaches the north edge at e + j + h − 1 + i: one a clock, row 0 first, h clocks a tile.
-- **No collision on the way.** All of a column's results move in lockstep from the same clock, so none launches
-  into an occupied register.
-- **The next tile** (h′ rows, its end g after this one's) launches at e + g + j + h′ − 1. This tile's row i′ is in
-  PE(i, j)'s north register until e + j + 2h − 2 − i. The worst case is row 0. So the rule is
-  g ≥ 2h − h′, which is **g ≥ h for equal tiles**: the interval max(K, h, w) already holds it. The drain gate binds
-  only before a shorter tile.
-- **The sample register** holds from e + i + j to e + j + h − 1, and the next tile samples at e + g + i + j. So
-  g ≥ h − 1 − i suffices: one sample register a PE.
-- **Everything streams from the edges.** d_i = h − 1 − i needs h, the tile's rows. h travels on A's `last`
-  element, as `first`, `last` and `negate` do. i is the PE's own row.
-- **Latency.** The tile's last row arrives when it does today (e + j + 2h − 2). Row 0 arrives h − 1 clocks later
-  than today. `result` (the last row written) does not move.
-
-**WRONG** (a broadcast load, a global write into the array):
+**WRONG** (a bit that toggles per tile):
 
 ```cpp
-// every PE of column j loads its sample when PE(h-1, j) sees `last`: a column-wide wire
-if (column_load[j]) north_ = sample_;
+// Fails for unequal tiles. Tile n is 16 x 16; tile n+1, 2 x 2 with K = 2, ends 17 after it; the rule puts
+// tile n+2 4 after n+1 (2 would collide with n+1, 3 makes 20 with n, even). n+2 ends 21 after n, inside n's
+// 31 clocks: n and n+2 overlap in a column with the same toggle bit, and their rows mix in one FIFO.
+// By parity, n+2 (21 after n, odd) has n+1's phase, and n+1's last row has left before n+2's first.
+phase_ = !phase_;
 ```
 
-**CORRECT** (each PE's own delay, from what the A stream carried):
+**CORRECT** (the bit is the parity of the reduction's end, which is what the rule's parity is about):
 
 ```cpp
-// On `last` (from the west, with the tile's rows h): sample, and count down h - 1 - i clocks.
-if (a.valid && a.last) { sample_ = acc_after_this_mac; launch_in_ = a.rows - 1 - row_; sampled_ = true; }
-// Each clock: the chain shifts; a sample whose count reached 0 enters the register the shift just emptied.
-north_next = from_south;                       // the result passing, if any
-if (sampled_ && launch_in_ == 0) {
-    if (north_next.valid) throw L1Fault("a north collision ...");   // the Streamer's rule must prevent it
-    north_next = sample_; sampled_ = false;
-} else if (sampled_) --launch_in_;
+// streamer.hpp, when a reduction-ending command fires: its end e, and the phase its results arrive in.
+const std::int64_t e = std::int64_t(now) + lead_of(c) + c.k;
+const bool phase = (e & 1) != 0;          // written on every A element of the command, like `last` and `negate`
 ```
 
-`NORTH_COLLISION` stays as the proof, with the rule's test hook (`drain_adjust`) able to force one.
+The bit travels on the A elements (`L1Element::phase`), as `first`, `last`, `init` and `negate` do. The PE copies
+it into `c_up` on `last`, and `ArrayResult::phase` carries it to the receiver. Everything still streams from the
+edges.
 
-### 3.3 The Streamer's rule under C
+**The bit is redundant with time, on purpose.** A word of phase p reaches column j's FIFO in a clock of parity
+p + j + (the link's latency). A receiver could derive the phase from its own clock and so carry no wire. The model
+carries the bit and **checks it against the arrival clock**, a fault on a mismatch. The RTL may keep the wire or
+derive it, with the same check as its acceptance.
+
+### 3.3 The receiver
 
 ```cpp
-// A reduction-ending command with h' rows may end at e' only when, for each reduction still draining (end e, rows h):
-//     e' - e >= 2h - h'          (equal tiles: e' - e >= h, which the interval already gives)
-bool collides(Cycle now, const StreamerCommand& c) const;   // the same entry point as #890's
+// combiner.hpp: the result side of L1, per column j and phase p
+std::array<std::deque<Word>, 2> fifo_[C];   // Word: { value, padded }; no command, no row
+std::array<std::deque<std::size_t>, 2> queue_;   // the result tiles of each phase, in fire order (indices into tiles_)
+std::array<std::uint32_t, 2> row_;           // the next row of each phase's head tile
 ```
 
-Today's `drains_` list and the aflow drain gate carry over. Only `colliding()` changes: no parity, one bound.
+- **Steering.** A word goes into `fifo_[j][phase]`. A word with no tile in its phase's queue is an `L1Fault`. A word
+  past the depth is a fault, as today.
+- **The queues.** When the Streamer fires a reduction-ending command, it pushes the tile onto `queue_[phase]`: the
+  Combiner already learns the program's result tiles up front, and the phase is what is new. The head of
+  `queue_[p]` is the tile whose rows phase p is delivering.
+- **A row.** Row `row_[p]` of phase p's head tile is whole when `fifo_[j][p]` has a head for every column j of
+  that tile (w columns). The heads are popped together, and the epilogue or the merge is applied. The row is written
+  as one vector, or waits in the FIFOs while the L2's crossing is full (`write_waits()`, as #893 does).
+- **The next tile.** After row h − 1, `queue_[p]` pops and `row_[p]` resets.
+- **The skew.** For a few clocks, column 0 may hold the next same-phase tile's row 0 behind the current tile's row
+  h − 1, while column w − 1 is still finishing. Order keeps them apart. The heads are always one tile's one row,
+  and a column's new tile is behind its old one in the FIFO.
+- **Two phases, two rows ready.** When both phases have a whole row in one clock, the older tile's goes first: the
+  L2 program is in order, and the Release behind it is what waits.
+- **Merges.** A merge tile needs its partial staged (`start_partial`). The partials stay in fire order, so a
+  merge tile of one phase may wait in its FIFOs behind the other phase's. The depth bounds that, and the fault
+  stays.
 
-### 3.4 The row buffer under C
+**The queue's depth.** For equal tiles a phase's queue holds at most 2: the tile finishing in the far columns and
+the next of its phase starting in column 0. Unequal tiles can need more (a short tile behind a tall one). The depth
+is a parameter, and its overflow is a fault, tested with a short tile behind a tall one.
 
-Rows now arrive in order, one tile at a time per column. So:
-- the Combiner's per-tile search (`array_row()`, #893) becomes the common case of a FIFO head;
-- column j's FIFO holds at most w − j results (row i's column 0 waits w − 1 clocks for its column w − 1). A depth of
-  C still suffices.
+**What the model keeps, for checking only.** `ArrayResult` keeps `command` and `row` as shadow fields, which the
+receiver may not read to steer. After it builds a row, it **asserts** that every word's shadow command and row are
+its head tile's and `row_[p]`. A receiver that steers wrongly then faults on the first wrong word, not on a wrong
+value tiles later.
 
-The search stays, for a smaller tile behind a larger one.
+### 3.4 The L2's banks: placement, not capacity
 
-### 3.5 The L2's write capacity
+The L2 has 4 banks, each with 2 read ports and 1 write port, at 250 MHz: 8 row reads and 4 row writes an L2 clock,
+which is 2 reads and 1 write a KPU clock. The capacity stays. **The placement has to let the concurrent rows meet
+different banks:**
+- **The reads:** the Streamer's A row and B row, every KPU clock.
+- **The writes:** the BlockMover's push from L3, and the Combiner's result rows, now from two tiles interleaved.
 
-The demand, per tile period P = max(K, h, w):
+Today every slot starts at bank 0, so slot choice cannot spread them. The plan measures per bank on rungs 1 and 2:
+- the conflicts (`BankStats::stalls`), split by the reader or writer that waited;
+- the Combiner's `write_waits()`;
+- the BlockMover's write waits.
 
-| Writer | Rows each P | Rung 1 (K = 16, h = w = 16, P = 16) |
-|---|---|---|
-| The Combiner (C) | h | 16: one row a clock, the L2's whole write rate |
-| The BlockMover (A and B moved in, when not reused) | h + w | up to 32 |
+Then it compares slot s's base bank at 0 (today) with a base bank of s mod 4. If the measurement asks for a
+placement change, that is its own issue: the bank is derived from the slot, so the change is the L2's slot-to-bank
+map in the deployment, and the program does not change.
 
-The supply is banks · write_ports · f_L2 / f_KPU rows a KPU clock: 4 · 1 · 0.25 / 1 = **1**.
+### 3.5 The result side, recorded and shown
 
-- **Under C the bank conflict goes away.** One tile's rows arrive in order, so consecutive rows land on banks
-  r mod 4 in turn.
-- **The rate does not.** At P = h the Combiner alone takes every write port, and the BlockMover's Moves wait (the
-  Combiner writes first). This is the next limit, and the plan sizes it rather than hides it. The options, each a
-  deployment change measured on rungs 1 and 2:
-  1. **Write ports:** 2 a bank, so the BlockMover writes alongside the Combiner.
-  2. **Banks:** 8, at the same row size.
-  3. **Rows that fill the L2's row.** A C row of 16 int32 is 64 bytes in a 256-byte L2 row, so 4 C rows would make
-     one write. This changes a result slot's layout, and so the Writeback's and the merge's reads: the widest of the
-     three.
-  4. **Slots' base banks:** slot s starting at bank s mod 4. It helps A's interleaving, and is not needed under C.
+aflow version 4 adds, per node, **`node<n>.results`**, with each result row's:
+- tile, row, phase and slot;
+- the clock its first word entered a FIFO;
+- the clock it was whole;
+- the clock it was written into the L2's crossing;
+- its wait (clocks whole but not written).
 
-### 3.6 The result side, recorded and shown
+It also adds each column's **phase FIFOs' occupancy** in the clocks recorded.
 
-aflow version 4 adds, per node:
-
-- `node<n>.results`: each result row's clocks:
-  - its first element into its FIFO;
-  - when it was whole (every column in);
-  - when it was written into the crossing to the L2;
-  - and its tile, row, slot and wait (clocks whole but not written).
-- The north FIFOs' occupancy, per column, in the clocks recorded: the row buffer's fill.
-
-The array view gains:
-- a **row buffer** strip above the north edge: each column's FIFO and the row being assembled;
-- a row marker when a row leaves for the L2.
-
-The array schedule gains each tile's **rows-written** span after its array span. Then a gap in the element stream
-can be seen to collapse into whole rows, and a row waiting for the L2 shows as a wait, not as nothing.
+The array view gains a **receiving-buffer strip** above the north edge: each column's two phase FIFOs, coloured by
+tile, and the row being assembled. A row marker shows when a row leaves for the L2. The array schedule gains each
+tile's **rows-written** span. Then the interleave shows as two colours alternating on a column, collapsing into
+whole rows. A row waiting for the L2 shows as a wait.
 
 `aflow_check.py` gains:
 - **A15:** a row is whole only when every column of its tile holds its element, and it is written no earlier.
-- **A16:** the FIFOs' occupancy is the elements in minus the elements out, never past the depth.
+- **A16:** each phase FIFO's occupancy is its words in minus its words out, never past the depth.
+- **A17:** a column's words of one phase belong to one tile at a time, in row order. A tile's words all arrive in
+  clocks of parity p + j (+ the link's latency).
 
 ## 4. Implementation Steps
 
-1. **Record and show the result side** (independent of C; first, so the change can be seen):
-   - `cycle/compute/combiner.hpp`: a `CombinerObserver` (`on_result_in`, `on_row_whole`, `on_row_written`), null by
-     default.
-   - `cycle/record/aflow_recorder.hpp`: version 4, `node<n>.results`.
-   - `docs/02-simulation/aflow-format.md`.
-   - `tools/trace/aflow_check.py`: A15 and A16, each with a test that breaks a clean record.
-   - `tools/visualization/array/`: the row buffer strip, and the rows-written span in the schedule.
-   - The viewer's tests (`test_viewer.py`).
-2. **Sample and shift out in the PE** (`cycle/compute/pe_array.hpp`):
-   - the sample register and the delay counter;
-   - `rows` on the A element (`l1_lanes.hpp`'s `L1Element`, written by the Streamer);
-   - the measured wavefront updated (`check_wavefront`: row i at e + j + h − 1 + i);
-   - the gap sweep rewritten for C's bound.
-3. **The Streamer's rule** (`cycle/compute/streamer.hpp`):
-   - `colliding()` becomes e′ − e < 2h − h′;
-   - the tests: back-to-back equal tiles at the interval, with no drain wait, and a short tile behind a tall one held
-     to 2h − h′.
-4. **The Combiner**:
-   - the in-order fast path;
-   - the FIFO depth's bound tested (w − j per column).
-5. **Rungs 1 and 2 at L-CA**:
-   - rung 1's tiles at the interval (16 clocks), no drain wait;
-   - the L2 write rate measured: the Combiner's share, the BlockMover's waits, `write_waits()`;
-   - the numbers in `tests/program/csp2/README.md`.
-6. **The L2's write capacity**: the options of §3.5, measured on rungs 1 and 2. The deployment change is the user's
-   decision (§7, Q2).
-7. **L-T1**: its chains are already spaced `rows` apart (`distributed_transactional.hpp`, `close_chain`), which is
-   C's spacing for equal tiles. Check the out1 clock against C's and align them, with a test.
-8. **The RTL**: hand the sample-and-shift PE and the Streamer's rule to embodied-ai-soc-generator (`pe.py`,
-   `streamer.py`), with these tests as its acceptance.
+The array first (decision 4), each step its own PR.
+
+1. **The phase bit, from the edge:**
+   - `l1_lanes.hpp`: `L1Element::phase`;
+   - `streamer.hpp`: p = parity(e) on a reduction-ending command's A elements;
+   - `pe_array.hpp`: `Result::phase`, copied on `last`, and `ArrayResult::phase`. `command` and `row` become
+     shadow fields, documented as not on the wire;
+   - tests: a tile's words all carry its p; two interleaved tiles carry opposite bits; each arrives in its parity's
+     clocks.
+2. **The receiver** (`combiner.hpp`):
+   - the phase FIFOs, the phase queues, the row build from the heads, the older-first rule and the queue's depth
+     fault;
+   - `array_row()`'s search by command goes; the shadow check takes its place;
+   - tests: rung 4's interleave and #893's four-tile case, now steered by phase. A short tile behind a tall one. A
+     forced wrong bit (a test hook, like `drain_adjust`) faults. The FIFO depth's high-water mark.
+3. **Rungs 1 and 2 at L-CA**: values against L-B, and the clocks unchanged from #893's (rung 1 at 499, rung 2 at
+   644, l2acc at 1936). The receiver changes what steers, not when.
+4. **The bank placement measured** (§3.4): per bank, per reader and writer, base bank 0 against s mod 4, with the
+   numbers in `tests/program/csp2/README.md`. A follow-up issue if it asks for a change.
+5. **The record:**
+   - `combiner.hpp`: a `CombinerObserver` (`on_word_in`, `on_row_whole`, `on_row_written`), null by default;
+   - `cycle/record/aflow_recorder.hpp`: version 4;
+   - `docs/02-simulation/aflow-format.md`;
+   - `tools/trace/aflow_check.py`: A15 to A17, each with a test that breaks a clean record.
+6. **The view:** `tools/visualization/array/` (`array_data.js`, `index.html`): the receiving-buffer strip, row
+   markers, the rows-written span; `test_viewer.py`.
+7. **L-T1:** its chains are spaced `rows` apart (`distributed_transactional.hpp`, `close_chain`). Compare its out1
+   with L-CA's interleaved rows on rungs 1 and 2, and align them with a test, or record why L-T1's bound holds.
+8. **The RTL:** hand the phase bit, the PE's copy into `c_up`, the receiver and the odd-gap rule to
+   embodied-ai-soc-generator (`pe.py`, `streamer.py`), with these tests as its acceptance.
 
 ## 5. Verification
 
 ```bash
 cmake --build build -j12 && (cd build && ctest -j12 --output-on-failure)        # then build_clang
-build/tests/cycle/test_cycle_pe_array        # the wavefront under C: row i at e + j + h - 1 + i; no collision at any g >= h
-build/tests/cycle/test_cycle_combiner        # rows in order; FIFO depth <= w - j; the L2 crossing's waits
+build/tests/cycle/test_cycle_pe_array      # phase = parity(e) on every word; arrival parity p + j; the even-gap sweep unchanged
+build/tests/cycle/test_cycle_combiner      # rows built by phase; short behind tall; a wrong bit faults; queue depth
 build/tools/kpu-run/kpu-run --program tests/program/csp2/matmul_int8_32x16x32_t16_pe16.csp \
     --deploy tests/program/deploy/kpu_dmm_1x1_pe16.json --run-dir runs/rung1 --aflow on
-python3 tools/trace/aflow_check.py runs/rung1/aflow           # PASS, A0-A16
+python3 tools/trace/aflow_check.py runs/rung1/aflow           # PASS, A0-A17
 ```
 
 Expected:
-- **Rung 1:** the four tiles 16 clocks apart, with no drain wait.
-- **Rung 2:** K in the PEs (644) unchanged or better.
-- **Rung 2, K in L2:** the bank conflicts gone. `write_waits()` either 0, or measured and named against the L2's
-  write rate.
-- **The array view:** the row buffer filling and each row leaving whole.
+- **Rung 1:** the tiles 17 clocks apart (the odd-gap rule), the interleave visible and steered by phase, 499 clocks.
+- **Rung 2:** 644 clocks, with K in the PEs.
+- **l2acc:** 1936 clocks, with the bank conflicts measured per writer.
 - **Values:** every L-CA run's values match L-B's.
+- **The array view:** two phases alternating on a column, and whole rows leaving the receiving buffer.
 
 ## 6. Key Invariants
 
-- **No bubble from the result path at any K:** equal tiles issue at max(K, h, w). The drain rule binds only before
-  a shorter tile (2h − h′).
-- **One tile on a column's north chain at a time.** Its rows leave in row order, one a clock.
-- **No collision, proved, not assumed:** `NORTH_COLLISION` stays an `L1Fault`, and a forced violation of the rule
-  raises it.
-- **Everything streams from the edges:** the launch delay comes from the A stream's `rows` and the PE's own row; no
-  column-wide control.
-- **A row is written whole**, never an element at a time. The row buffer absorbs the element stream's skew and gaps.
-  A row may wait for the L2, and a FIFO past its depth is a fault.
-- **The result side is in the record:** every row's assembly and write is in aflow and on the viewer, so the view
-  shows what the model does.
+- **Pure propagation:** one north chain a column, one PE a clock, no counter in a PE. The odd-gap rule keeps it
+  collision free, and `NORTH_COLLISION` stays as the proof.
+- **The phase is the parity of the reduction's end.** At most one tile of each phase is in a column at a time, and
+  its words arrive in row order.
+- **The wire carries a word, a valid bit and the phase bit.** The receiver steers by the phase and by order alone.
+  The shadow command and row are checked, never read to steer.
+- **Everything streams from the edges:** the phase rides the A stream with `first` and `last`.
+- **A row is written whole**, never a word at a time, and the older tile's row first. A row may wait for the L2,
+  and a FIFO or a phase queue past its depth is a fault.
+- **The L2's capacity is fixed and measured.** Concurrency comes from where the slots sit on the banks.
+- **The result side is in the record:** every row's assembly and write is in aflow and on the viewer.
 - **Values unchanged:** every level's values match L-B's per tile.
 
-## 7. Open questions (the user's)
+## 7. Open questions
 
-- **Q1. Candidate C?** Sample and shift out, as recommended, or B (two chains), or E (the generator picks K).
-- **Q2. The L2's write capacity** (§3.5). Which option the deployments take: write ports, banks, or C rows packed into
-  the L2's row. Or leave it as the next measured limit.
-- **Q3. Step 1 first?** The result side's record and view do not depend on C. They make today's behaviour visible and
-  could ship before it.
+- **Q1. The phase bit's wire.** The model carries the bit and checks it against the arrival clock (§3.2). Should the
+  RTL keep the wire, or derive the phase at the receiver from its clock and column?
+- **Q2. The phase queue's depth.** It is 2 for equal tiles. Is a short tile behind a tall one a case the
+  generator emits, or can the depth be fixed at 2 with a fault as the guard?
