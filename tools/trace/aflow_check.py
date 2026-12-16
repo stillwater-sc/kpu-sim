@@ -1028,7 +1028,8 @@ def _check_receiver(bad, node, results, rwords, fifos, inside, end, cut, failed=
         c = commands.get(w["command"])
         if w["col"] >= C or w["phase"] > 1 or c is None or c.get("vector", True) or w["row"] >= c.get("a_lanes", 0):
             return False
-        return bool(w["flags"] & RW_PADDED) or w["col"] < c.get("b_lanes", 0)
+        # a padded word is past its tile's columns; a useful one, in them (CodeRabbit on #901)
+        return w["col"] >= c.get("b_lanes", 0) if w["flags"] & RW_PADDED else w["col"] < c.get("b_lanes", 0)
 
     for w in rwords:
         if not placed(w):
@@ -1089,14 +1090,20 @@ def _check_receiver(bad, node, results, rwords, fifos, inside, end, cut, failed=
                 bad("A15", f"{what} was written at {r['written']}, before it was whole at {r['whole']}")
     for key in sorted(set(words) - seen):
         bad("A15", f"row {key[1]} of command {key[0]} has words in the receiver and no result row")
-    by_cmd = defaultdict(list)
+    by_cmd, by_clock = defaultdict(list), defaultdict(list)
     for r in results:
         if r["written"] != NEVER:
             by_cmd[r["command"]].append((r["written"], r["row"]))
+            by_clock[r["written"]].append(r)
+    for t, rs in sorted(by_clock.items()):   # one array row a clock goes to the L2 (CodeRabbit on #901)
+        if len(rs) > 1:
+            bad("A15", f"clock {t}: {len(rs)} result rows written ("
+                       + ", ".join(f"row {r['row']} of command {r['command']}" for r in rs[:4]) + "); one goes a clock")
     for cid, ws in sorted(by_cmd.items()):
+        # A tile's rows go in row order from row 0, each the next: the rows written are a prefix (CodeRabbit on #901).
         order = [row for _, row in sorted(ws)]
-        if order != sorted(order):
-            bad("A15", f"command {cid}'s rows are written in the order {order[:8]}, not row order")
+        if order != list(range(len(order))):
+            bad("A15", f"command {cid}'s rows are written in the order {order[:8]}, not row order from row 0")
 
     # A16: the occupancy, from the words in and the rows out, in the complete clocks.
     ins, outs = defaultdict(lambda: [0] * (2 * C)), defaultdict(lambda: [0] * (2 * C))
