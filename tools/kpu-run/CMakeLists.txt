@@ -129,6 +129,24 @@ if(KPU_BUILD_TESTS)
             -DMUST_MATCH=csp.2.ksplit4.on.dmm1x1.*every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B.s
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     set_tests_properties(kpu_run_csp2_by_header PROPERTIES LABELS "program;driver;cycle;dmm")
+    # The tile-pipelining rungs on a 16 x 16 array, at L-CA (#891 step 3): the receiver steers results by their phase
+    # bit, which changes what steers and not when, so each keeps its values (L-B's) and its clocks
+    # (tests/program/csp2/README.md).
+    foreach(_rung "matmul_int8_32x16x32_t16_pe16@499" "matmul_int8_32x64x32_k64_pe16@644"
+                  "matmul_int8_32x64x32_t16_pe16_l2acc@1936")
+        string(REPLACE "@" ";" _r "${_rung}")
+        list(GET _r 0 _file)
+        list(GET _r 1 _clocks)
+        add_test(NAME kpu_run_rung_${_file}
+            COMMAND ${CMAKE_COMMAND}
+                -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/${_file}.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_pe16.json$<SEMICOLON>--level$<SEMICOLON>cycle-accurate
+                -DEXPECT_CODE=0
+                -DMUST_MATCH=L-CA.*[^0-9]${_clocks}.kpu.cycles.*every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B.s
+                -DMUST_NOT_MATCH=FAILED
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_rung_${_file} PROPERTIES LABELS "program;driver;cycle;dmm")
+    endforeach()
     add_test(NAME kpu_run_dcsp_needs_a_deployment
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>

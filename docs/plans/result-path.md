@@ -279,7 +279,9 @@ The array first (decision 4), each step its own PR.
    - tests: rung 4's interleave and #893's four-tile case, now steered by phase. A short tile behind a tall one. A
      forced wrong bit (a test hook, like `drain_adjust`) faults. The FIFO depth's high-water mark.
 3. **Rungs 1 and 2 at L-CA**: values against L-B, and the clocks unchanged from #893's (rung 1 at 499, rung 2 at
-   644, l2acc at 1936). The receiver changes what steers, not when.
+   644, l2acc at 1936). The receiver changes what steers, not when. **Done** (2026-12-16): all three at those clocks, every tile
+   L-B's, pinned by `kpu_run_rung_*`. Steps 5 and 6 come next, then step 4 (reordered 2026-12-16: the view helps
+   read the placement's measurement).
 4. **The bank placement measured** (§3.4): per bank, per reader and writer, base bank 0 against s mod 4, with the
    numbers in `tests/program/csp2/README.md`. A follow-up issue if it asks for a change.
 5. **The record:**
