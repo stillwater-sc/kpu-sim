@@ -11,10 +11,14 @@
 //   pes     each clock any PE holds anything: every occupied location, as the PEs compute on it;
 //   edges   every element that crosses the array's edges: west and north in, south in (inits), north out (results);
 //   words   each written row's words, as the Streamer wrote them (version 2);
-//   fires   each Streamer command's firing: its clock, and the first clock each of its gates held (version 3).
+//   fires   each Streamer command's firing: its clock, and the first clock each of its gates held (version 3);
+//   results each array result row in the receiving L1 stream buffer: its first word in, whole, and written (version 4);
+//   rwords  every result word into a phase FIFO, steered to its tile and row (version 4);
+//   fifos   each clock the phase FIFOs hold anything or change: every column's two FIFOs' occupancy (version 4).
 // Version 2 adds the values, for the value view: each PE location's and edge element's bits, and the rows' words.
 // Version 3 adds the fires, for the array schedule view (#879): what each command waited on, so a bubble names its
-// cause.
+// cause. Version 4 adds the result side (#891 step 5, docs/plans/result-path.md §3.5): the Combiner's receiving
+// buffer, so a result's interleave with the other phase, its assembly into a row and its wait for the L2 are seen.
 //
 // It copies the components' state; it never rebuilds it from a formula (the RTL's clocks are a test of the record,
 // test_cycle_aflow_recorder.cpp). It records what the window asks for, the nodes and the clocks [from, to), and stops
@@ -25,6 +29,7 @@
 // ============================================================================
 
 #include <sw/kpu/cycle/compute/array_observer.hpp>
+#include <sw/kpu/cycle/compute/combiner.hpp>
 #include <sw/kpu/cycle/compute/l1_lanes.hpp>
 #include <sw/kpu/cycle/compute/pe_array.hpp>
 #include <sw/kpu/cycle/compute/streamer.hpp>
@@ -68,10 +73,19 @@ struct AflowRecord {
     }
 };
 
-inline constexpr std::uint32_t kAflowVersion = 3;
+inline constexpr std::uint32_t kAflowVersion = 4;
 inline constexpr std::uint32_t kAflowNever = 0xFFFFFFFFu;   // a row clock that never came (the run stopped first)
 inline constexpr std::size_t kAflowRowBytes = 36, kAflowPeBytes = 16, kAflowLaneBytes = 8, kAflowEdgeBytes = 16,
-                             kAflowFireBytes = 44;
+                             kAflowFireBytes = 44, kAflowResultBytes = 20, kAflowRwordBytes = 12;
+
+// A result row's flags (version 4).
+namespace aflow_result_flag {
+inline constexpr std::uint8_t merge = 1u << 0;   // added to its slot's partial before the write
+}  // namespace aflow_result_flag
+// A result word's flags (version 4).
+namespace aflow_rword_flag {
+inline constexpr std::uint8_t padded = 1u << 0;   // a column past its tile's: counted and dropped, never held
+}  // namespace aflow_rword_flag
 
 // A row's flags.
 namespace aflow_row_flag {
@@ -162,21 +176,26 @@ public:
         return "";
     }
 
-    // Observe node `node`'s Streamer and array: `block` is the array's structure-record block.
-    void attach(std::uint32_t node, const std::string& block, PEArray& array, Streamer& st) {
+    // Observe node `node`'s Streamer and array, and its Combiner's receiving buffer when given (version 4's result
+    // side; a node without one records none): `block` is the array's structure-record block.
+    void attach(std::uint32_t node, const std::string& block, PEArray& array, Streamer& st, Combiner* combiner = nullptr) {
         if (const std::string why = unrecordable(st); !why.empty())
             throw std::invalid_argument("cycle::AflowRecorder: node " + std::to_string(node) + " has " + why);
         for (const auto& n : nodes_)
             if (n->node == node) throw std::invalid_argument("cycle::AflowRecorder: node " + std::to_string(node) + " attached twice");
         if (st.config().a_lanes != array.config().rows || st.config().b_lanes != array.config().cols)
             throw std::invalid_argument("cycle::AflowRecorder: node " + std::to_string(node) + "'s Streamer and array disagree on the lanes");
-        nodes_.push_back(std::make_unique<Node>(*this, node, block, array, st));
+        if (combiner && combiner->config().cols != array.config().cols)
+            throw std::invalid_argument("cycle::AflowRecorder: node " + std::to_string(node) + "'s Combiner and array disagree on the columns");
+        nodes_.push_back(std::make_unique<Node>(*this, node, block, array, st, combiner));
         try {
             array.observe(&nodes_.back()->array_tap);
             st.observe(&nodes_.back()->stream_tap);
+            if (combiner) combiner->observe(&nodes_.back()->combiner_tap);
         } catch (...) {   // a node is attached whole or not at all: nothing observes a node the record drops
             array.observe(nullptr);
             st.observe(nullptr);
+            if (combiner) combiner->observe(nullptr);
             nodes_.pop_back();
             throw;
         }
@@ -186,8 +205,10 @@ public:
         for (auto& n : nodes_) {
             if (n->array) n->array->observe(nullptr);
             if (n->st) n->st->observe(nullptr);
+            if (n->combiner) n->combiner->observe(nullptr);
             n->array = nullptr;
             n->st = nullptr;
+            n->combiner = nullptr;
         }
     }
 
@@ -243,6 +264,18 @@ public:
                 detail::put16(fires, f.command);
                 detail::put16(fires, f.binding);
             }
+            std::vector<std::uint8_t> results;
+            results.reserve(n->results.size() * kAflowResultBytes);
+            for (const Result& w : n->results) {
+                detail::put32(results, w.first_in);
+                detail::put32(results, w.whole);
+                detail::put32(results, w.written);
+                detail::put16(results, w.command);
+                detail::put16(results, w.row);
+                detail::put16(results, w.slot);
+                detail::put8(results, w.phase);
+                detail::put8(results, w.flags);
+            }
             nlohmann::json commands = nlohmann::json::array();
             const auto steps = steps_.find(n->node);
             for (std::size_t i = 0; i < n->program.size(); ++i) {
@@ -274,18 +307,28 @@ public:
                              {"read_delay", n->read_delay},
                              {"values", {{"element", n->element_format}, {"accumulator", n->accumulator_format}}},
                              {"commands", commands},
+                             // Version 4: the receiving buffer's shape (null: the node's Combiner was not observed).
+                             {"receiver", n->fifo_depth ? nlohmann::json{{"fifo_depth", n->fifo_depth},
+                                                                         {"phase_tiles", Combiner::kPhaseTiles}}
+                                                        : nlohmann::json(nullptr)},
                              {"counts", {{"rows", n->rows.size()}, {"pes_frames", n->pes_frames},
                                          {"lanes_frames", n->lanes_frames}, {"edges", n->edges_count},
-                                         {"words", n->words.size() / 4}, {"fires", n->fires.size()}}},
+                                         {"words", n->words.size() / 4}, {"fires", n->fires.size()},
+                                         {"results", n->results.size()}, {"rwords", n->rwords_count},
+                                         {"fifos_frames", n->fifos_frames}}},
                              {"streams", {{"rows", base + ".rows"}, {"lanes", base + ".lanes"}, {"pes", base + ".pes"},
                                           {"edges", base + ".edges"}, {"words", base + ".words"},
-                                          {"fires", base + ".fires"}}}});
+                                          {"fires", base + ".fires"}, {"results", base + ".results"},
+                                          {"rwords", base + ".rwords"}, {"fifos", base + ".fifos"}}}});
             r.streams[base + ".rows"] = std::move(rows);
             r.streams[base + ".lanes"] = std::move(n->lanes);
             r.streams[base + ".pes"] = std::move(n->pes);
             r.streams[base + ".edges"] = std::move(n->edges);
             r.streams[base + ".words"] = std::move(n->words);
             r.streams[base + ".fires"] = std::move(fires);
+            r.streams[base + ".results"] = std::move(results);
+            r.streams[base + ".rwords"] = std::move(n->rwords);
+            r.streams[base + ".fifos"] = std::move(n->fifos);
         }
         nlohmann::json win = {{"from", window_.from}};
         if (window_.to != std::numeric_limits<Cycle>::max()) win["to"] = window_.to;
@@ -319,7 +362,30 @@ private:
         std::uint32_t clocks[10] = {};
         std::uint16_t command = 0, binding = 0;
     };
+    // A result row in the receiving buffer (version 4): its first word's clock, the clock its last column's word came
+    // (whole), and its write into the L2's crossing (kAflowNever: not yet, when the run stopped).
+    struct Result {
+        std::uint32_t first_in = kAflowNever, whole = kAflowNever, written = kAflowNever;
+        std::uint16_t command = 0, row = 0, slot = 0;
+        std::uint8_t phase = 0, flags = 0;
+        std::uint32_t words = 0;   // its columns' words in so far (not in the stream)
+    };
     struct Node;
+    struct CombinerTap : CombinerObserver {
+        explicit CombinerTap(Node& n) : node(n) {}
+        void on_word_in(Cycle now, std::uint32_t col, std::uint32_t phase, std::uint32_t command, std::uint32_t row,
+                        bool padded) override {
+            node.guarded(now, [&] { node.on_word_in(now, col, phase, command, row, padded); });
+        }
+        void on_row_written(Cycle now, std::uint32_t command, std::uint32_t row, std::uint32_t phase, std::uint32_t slot,
+                            bool merge) override {
+            node.guarded(now, [&] { node.on_row_written(now, command, row, phase, slot, merge); });
+        }
+        void on_fifos(Cycle now, std::span<const std::uint16_t> occupancy) override {
+            node.guarded(now, [&] { node.on_fifos(now, occupancy); });
+        }
+        Node& node;
+    };
     struct ArrayTap : ArrayObserver {
         explicit ArrayTap(Node& n) : node(n) {}
         void on_pes(Cycle now, const std::vector<AflowPeEntry>& occupied) override {
@@ -361,11 +427,12 @@ private:
     };
 
     struct Node {
-        Node(AflowRecorder& r, std::uint32_t n, std::string b, PEArray& a, Streamer& s)
-            : rec(r), node(n), block(std::move(b)), array_name(a.name()), array(&a), st(&s), program(s.program()), R(a.config().rows),
+        Node(AflowRecorder& r, std::uint32_t n, std::string b, PEArray& a, Streamer& s, Combiner* c)
+            : rec(r), node(n), block(std::move(b)), array_name(a.name()), array(&a), st(&s), combiner(c),
+              fifo_depth(c ? c->config().fifo_depth : 0), program(s.program()), R(a.config().rows),
               C(a.config().cols), capacity(s.a_lanes().capacity()), read_delay(s.config().read_delay),
               element_format(a.config().fp32 ? "fp32" : "int" + std::to_string(8 * a.config().element_bytes)),
-              accumulator_format(a.config().fp32 ? "fp32" : "int32"), array_tap(*this), stream_tap(*this), lane_now(std::size_t(R) + C), current(std::size_t(R) + C, kNone) {}
+              accumulator_format(a.config().fp32 ? "fp32" : "int32"), array_tap(*this), stream_tap(*this), combiner_tap(*this), lane_now(std::size_t(R) + C), current(std::size_t(R) + C, kNone) {}
 
         static constexpr std::size_t kNone = ~std::size_t{0};
 
@@ -374,8 +441,10 @@ private:
         template <class F>
         void guarded(Cycle now, F&& f) {
             const std::size_t np = pes.size(), nl = lanes.size(), ne = edges.size(), nr = rows.size(), nw = words.size(),
-                              nf = fires.size();
-            const std::uint64_t bytes = rec.bytes_, fp = pes_frames, fl = lanes_frames, fe = edges_count;
+                              nf = fires.size(), nres = results.size(), nrw = rwords.size(), nff = fifos.size();
+            const std::uint64_t bytes = rec.bytes_, fp = pes_frames, fl = lanes_frames, fe = edges_count,
+                                frw = rwords_count, fff = fifos_frames;
+            const std::size_t open_rows = open.size();
             try {
                 f();
             } catch (const std::bad_alloc&) {
@@ -385,10 +454,16 @@ private:
                 rows.resize(nr);
                 words.resize(nw);
                 fires.resize(nf);
+                results.resize(nres);
+                rwords.resize(nrw);
+                fifos.resize(nff);
                 rec.bytes_ = bytes;
                 pes_frames = fp;
                 lanes_frames = fl;
                 edges_count = fe;
+                rwords_count = frw;
+                fifos_frames = fff;
+                if (open.size() != open_rows) open.clear();   // a row's index the failed append took back: none kept
                 rec.stop(now, StopWhy::out_of_memory);
             }
         }
@@ -573,6 +648,61 @@ private:
             }
             for (LaneNow& l : lane_now) l = LaneNow{};
         }
+        // The result side (version 4). Words and result rows are recorded whole, whatever the clock window, as rows
+        // are; the FIFOs' frames in the window. A result row's "whole" is the clock its tile's last column's word came
+        // in: the receiver writes it no earlier (aflow_check.py A15).
+        void on_word_in(Cycle now, std::uint32_t col, std::uint32_t phase, std::uint32_t command, std::uint32_t row,
+                        bool padded) {
+            if (!room(now, kAflowRwordBytes)) return;
+            detail::put32(rwords, detail::clock32(now));
+            detail::put16(rwords, col);
+            detail::put16(rwords, command);
+            detail::put16(rwords, row);
+            detail::put8(rwords, phase);
+            detail::put8(rwords, padded ? aflow_rword_flag::padded : 0);
+            ++rwords_count;
+            if (padded) return;
+            const std::uint64_t key = (std::uint64_t(command) << 32) | row;
+            auto it = open.find(key);
+            if (it == open.end()) {
+                if (!room(now, kAflowResultBytes)) return;
+                Result w;
+                w.first_in = detail::clock32(now);
+                w.command = static_cast<std::uint16_t>(command);
+                w.row = static_cast<std::uint16_t>(row);
+                w.phase = static_cast<std::uint8_t>(phase);
+                detail::aflow_fault_point();
+                results.push_back(w);
+                it = open.emplace(key, results.size() - 1).first;
+            }
+            Result& w = results[it->second];
+            if (++w.words == program.at(command).b.lanes) w.whole = detail::clock32(now);
+        }
+        void on_row_written(Cycle now, std::uint32_t command, std::uint32_t row, std::uint32_t phase, std::uint32_t slot,
+                            bool merge) {
+            (void)phase;   // the row's, from its first word
+            if (!live(now)) return;
+            const auto it = open.find((std::uint64_t(command) << 32) | row);
+            if (it == open.end()) return;   // dropped past the cap
+            Result& w = results[it->second];
+            w.written = detail::clock32(now);
+            w.slot = static_cast<std::uint16_t>(slot);
+            if (merge) w.flags |= aflow_result_flag::merge;
+            open.erase(it);
+        }
+        void on_fifos(Cycle now, std::span<const std::uint16_t> occupancy) {
+            bool any = false;
+            for (std::uint16_t v : occupancy) any = any || v != 0;
+            // A frame when the FIFOs hold anything, and the first clock they hold nothing again: so a clock with no
+            // frame held nothing.
+            if (!any && !fifos_held) return;
+            fifos_held = any;
+            if (!in_window(now) || !room(now, 4 + occupancy.size() * 2)) return;
+            detail::put32(fifos, detail::clock32(now));
+            for (std::uint16_t v : occupancy) detail::put16(fifos, v);
+            ++fifos_frames;
+        }
+
         [[nodiscard]] std::size_t lane_index(AflowSide side, std::uint32_t lane) const {
             return side == AflowSide::A ? lane : std::size_t(R) + lane;
         }
@@ -583,12 +713,20 @@ private:
         std::string array_name;   // the component's name, the one a fault message names ("cycle::PEArray <name> at cycle N")
         PEArray* array;
         Streamer* st;
+        Combiner* combiner;
+        std::uint32_t fifo_depth;   // its phase FIFOs' depth; 0: no Combiner observed
         StreamerProgram program;   // a copy: the record's commands outlive the run
         std::uint32_t R, C, capacity, read_delay;
         std::string element_format, accumulator_format;   // the values' number systems, as universal_dtypes names them
         ArrayTap array_tap;
         StreamTap stream_tap;
+        CombinerTap combiner_tap;
         std::vector<Row> rows;
+        std::vector<Result> results;
+        std::map<std::uint64_t, std::size_t> open;   // (command, row) -> its result row, until written
+        std::vector<std::uint8_t> rwords, fifos;
+        std::uint64_t rwords_count = 0, fifos_frames = 0;
+        bool fifos_held = false;   // the last frame held a word
         std::vector<Fire> fires;
         std::size_t fires_dropped = 0;   // fires after the cap stopped the recording
         std::size_t dropped = 0;   // rows read after the cap stopped the recording

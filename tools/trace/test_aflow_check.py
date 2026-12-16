@@ -13,6 +13,7 @@ Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 
 import json
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -49,6 +50,11 @@ class Bundle:
             self.words = ac.decode_words(self.node)   # version 2's: each written row's words
             # version 3's: each command's firing and its gates (#879)
             self.fires = ac._fires(self.node["raw"]["fires"], bad) if self.node["L"].fires else []
+            # version 4's: the receiving buffer's result rows, words and FIFO frames (#891 step 5)
+            rx = self.node["L"].receiver
+            self.results = ac._results(self.node["raw"]["results"], bad) if rx else []
+            self.rwords = ac._rwords(self.node["raw"]["rwords"], bad) if rx else []
+            self.fifos = ac._fifos(self.node["raw"]["fifos"], self.node["C"], bad) if rx else []
             assert not bad, bad
         except BaseException:
             shutil.rmtree(self.tmp, ignore_errors=True)
@@ -67,6 +73,9 @@ class Bundle:
             counts["words"] = len(self.words)
         if L.fires:
             counts["fires"] = len(self.fires)
+        if L.receiver:
+            self._fit_receiver()
+            counts.update(results=len(self.results), rwords=len(self.rwords), fifos_frames=len(self.fifos))
         self.manifest["nodes"][0]["counts"] = counts
         (self.dir / "manifest.json").write_text(json.dumps(self.manifest))
         b = bytearray()
@@ -95,10 +104,44 @@ class Bundle:
         if L.fires:
             self.path("fires").write_bytes(b"".join(
                 ac.FIRE.pack(f["fired"], *[f[g] for g in ac.GATES], f["command"], f["binding"]) for f in self.fires))
+        if L.receiver:
+            self.path("results").write_bytes(b"".join(ac.RESULT.pack(*[r[k] for k in ac.RESULT_KEYS]) for r in self.results))
+            self.path("rwords").write_bytes(b"".join(ac.RWORD.pack(*[w[k] for k in ac.RWORD_KEYS]) for w in self.rwords))
+            C = self.node["C"]
+            self.path("fifos").write_bytes(b"".join(struct.pack(f"<I{2 * C}H", t, *occ) for t, occ in self.fifos))
         return self.dir
+
+    def _fit_receiver(self):
+        """The receiver's streams as the recorder keeps them under the manifest a test edited: its words and result rows
+        whole up to the run's end and the clock the recording stopped, its FIFO frames in the window too. The tests
+        that cut a record or move its end or window break the other streams; these follow, so only what they break
+        fails."""
+        m = self.manifest
+        stop = min(x for x in (m["end"], m.get("truncated_at")) if x is not None)
+        to = m["window"].get("to")
+        last = min(x for x in (stop, None if to is None else to - 1) if x is not None)
+        self.rwords = [w for w in self.rwords if w["clock"] <= stop]
+        self.results = [r for r in self.results if r["first_in"] <= stop]
+        for r in self.results:
+            for k in ("whole", "written"):
+                if r[k] != ac.NEVER and r[k] > stop:
+                    r[k] = ac.NEVER
+        self.fifos = [(t, occ) for t, occ in self.fifos if m["window"]["from"] <= t <= last]
+
+    def version3(self):
+        """The copy as a version-3 record, written before the result side: no results, rwords or fifos."""
+        n = self.manifest["nodes"][0]
+        for k in ("results", "rwords", "fifos"):
+            if k in n["streams"]:
+                self.path(k).unlink()
+                n["streams"].pop(k)
+        n.pop("receiver", None)
+        self.manifest["version"] = 3
+        self.results, self.rwords, self.fifos = [], [], []
 
     def version2(self):
         """The copy as a version-2 record, written before the fires: no fires stream."""
+        self.version3()
         n = self.manifest["nodes"][0]
         if "fires" in n["streams"]:
             self.path("fires").unlink()
@@ -628,6 +671,67 @@ class AflowCheckSelfTest(unittest.TestCase):
         self.assertEqual(code, 0, rep["violations"][:5] if rep else err)
         self.assertNotIn("A13", rep["checked"])
 
+    # A15 to A17: the receiving buffer (version 4, #891 step 5).
+    def test_the_fixture_records_the_receiver(self):
+        self.assertTrue(self.b.results and self.b.rwords and self.b.fifos, "the fixture's results pass the receiver")
+
+    def test_a_row_whole_late_fails_A15(self):
+        r = next(r for r in self.b.results if r["written"] != ac.NEVER)
+        r["whole"] += 1
+        self.fails("A15")
+
+    def test_a_row_written_before_it_is_whole_fails_A15(self):
+        r = next(r for r in self.b.results if r["written"] != ac.NEVER)
+        r["written"] = r["whole"] - 1
+        self.fails("A15", also=("A16",))   # its words leave the FIFOs a clock early too
+
+    def test_a_row_missing_a_column_fails_A15(self):
+        cmd = next(r["command"] for r in self.b.results if self.b.node["commands"][r["command"]].get("b_lanes", 0) > 1)
+        i = next(i for i, w in enumerate(self.b.rwords) if w["command"] == cmd and w["col"] == 1
+                 and not w["flags"] & ac.RW_PADDED)
+        self.b.rwords[i]["flags"] |= ac.RW_PADDED   # the word counted and dropped: the row lacks its column 1
+        self.fails("A15", also=("A16",))
+
+    def test_a_FIFO_off_its_words_fails_A16(self):
+        t, occ = next(f for f in self.b.fifos if any(f[1]))
+        k = next(i for i, v in enumerate(occ) if v)
+        occ[k] += 1
+        self.fails("A16")
+
+    def test_a_FIFO_past_its_depth_fails_A16(self):
+        most = max(max(occ) for _, occ in self.b.fifos)
+        self.b.manifest["nodes"][0]["receiver"]["fifo_depth"] = most - 1
+        self.fails("A16")
+
+    def test_a_frame_lost_while_the_FIFOs_hold_words_fails_A16(self):
+        i = next(i for i, (t, occ) in enumerate(self.b.fifos) if any(occ) and i > 0)
+        del self.b.fifos[i]   # a clock with no frame held nothing: its words would have left, and come back
+        self.fails("A16")
+
+    def test_words_out_of_row_order_fail_A17(self):
+        ws = [w for w in self.b.rwords if w["col"] == 0 and w["phase"] == 0]
+        ws[0]["row"], ws[1]["row"] = ws[1]["row"], ws[0]["row"]
+        self.fails("A17", also=("A15", "A16"))
+
+    def test_a_word_off_its_phase_parity_fails_A17(self):
+        w = self.b.rwords[len(self.b.rwords) // 2]
+        w["phase"] ^= 1   # its bit disagrees with its clock
+        self.fails("A17", also=("A0", "A15", "A16"))
+
+    def test_a_version_3_record_passes_without_A15_A17(self):
+        self.b.version3()
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 0, rep["violations"][:5] if rep else err)
+        self.assertIn("A14", rep["checked"])
+        self.assertNotIn("A15", rep["checked"])
+
+    def test_the_summary_reports_the_receiver(self):
+        code, rep, err = run(BUNDLE, "--summary")
+        self.assertEqual(code, 0, err)
+        r = rep["summary"][0]["receiver"]
+        self.assertEqual(r["rows"], len(self.b.results))
+        self.assertLessEqual(r["fifo_max"], r["fifo_depth"])
+
     def test_the_summary_attributes_every_wait(self):
         code, rep, err = run(BUNDLE, "--summary")
         self.assertEqual(code, 0, err)
@@ -749,10 +853,10 @@ class AflowCheckSelfTest(unittest.TestCase):
 
     # Version 2: the values (the value view). The fixture is an int8 run: its operands are int8, its sums int32.
     def test_the_fixture_carries_values(self):
-        self.assertEqual(self.b.manifest["version"], 3)
+        self.assertEqual(self.b.manifest["version"], 4)
         self.assertEqual(self.b.manifest["nodes"][0]["values"], {"element": "int8", "accumulator": "int32"})
         code, rep, err = run(BUNDLE, "--summary")
-        self.assertEqual(rep["checked"], [f"A{i}" for i in range(15)])
+        self.assertEqual(rep["checked"], [f"A{i}" for i in range(18)])
         self.assertEqual(rep["summary"][0]["values"], "int8 into int32")
         sums = [e["value"] for _, e in self.b.entries(ac.LOC_ACC)]
         self.assertTrue(any(v not in (0, 1) for v in sums), "the fixture's sums must be worth checking (A12)")
@@ -865,7 +969,7 @@ class AflowCheckSelfTest(unittest.TestCase):
 
     # Unreadable: exit 2, with no violations to parse.
     def test_an_unreadable_bundle_exits_2(self):
-        for name, edit in (("another version", lambda m: m.update(version=4)),
+        for name, edit in (("another version", lambda m: m.update(version=5)),
                            ("no fires stream", lambda m: m["nodes"][0]["streams"].pop("fires")),
                            ("no number systems", lambda m: m["nodes"][0].pop("values")),
                            ("an accumulator unnamed", lambda m: m["nodes"][0]["values"].update(accumulator="")),

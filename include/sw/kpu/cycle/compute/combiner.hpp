@@ -54,6 +54,7 @@
 // ============================================================================
 
 #include <sw/kpu/cycle/component.hpp>
+#include <sw/kpu/cycle/compute/array_observer.hpp>
 #include <sw/kpu/cycle/compute/block_mover.hpp>
 #include <sw/kpu/cycle/compute/l1_lanes.hpp>
 #include <sw/kpu/cycle/compute/l2.hpp>
@@ -207,7 +208,17 @@ public:
         bool held = false;
         for (const auto& f : fifos_) held = held || !f[0].empty() || !f[1].empty();
         if (moved || held) counters().busy();
+        if (observer_) {   // the FIFOs at the end of the clock, for the record (aflow version 4)
+            occupancy_.resize(std::size_t(config_.cols) * 2);
+            for (std::uint32_t j = 0; j < config_.cols; ++j)
+                for (std::uint32_t p = 0; p < 2; ++p)
+                    occupancy_[2 * j + p] = static_cast<std::uint16_t>(fifos_[j][p].size());
+            observer_->on_fifos(now, occupancy_);
+        }
     }
+
+    // The receiving buffer's observer (array_observer.hpp): null, the default, observes nothing.
+    void observe(CombinerObserver* o) { observer_ = o; }
 
     [[nodiscard]] bool idle() const override {
         for (const auto& f : fifos_)
@@ -326,6 +337,7 @@ private:
             throw L1Fault(where(now) + ": " + from + " was steered by its phase bit (" + std::to_string(p) + ") to row " +
                           std::to_string(row) + " of command " + std::to_string(t.command) + "'s tile");
         }
+        if (observer_) observer_->on_word_in(now, j, p, t.command, row, r.padded);
         if (r.padded) {   // a column past the tile's: counted, and dropped
             ++dropped_;
             return;
@@ -533,6 +545,7 @@ private:
             for (std::uint32_t b = 0; b < 4; ++b) bytes[std::size_t(j) * 4 + b] = static_cast<std::uint8_t>(u >> (8 * b));
         }
         writes_->push(now, L2RowWrite{++id_, t.slot, row, t.rows, t.tile, std::move(bytes), t.merge});
+        if (observer_) observer_->on_row_written(now, t.command, row, p, t.slot, t.merge);
         rec.rows.push_back(now);
         moved = true;
         if (rec.rows.size() == t.rows) {
@@ -615,6 +628,8 @@ private:
     Link<VectorRow>* vector_in_[3] = {nullptr, nullptr, nullptr};   // the L1 vector buffer's lanes A, B, C
     std::map<std::uint32_t, std::vector<std::uint8_t>> vrows_[3];   // the head vector tile's rows, by row
     Link<SlotCredit>* merge_staged_ = nullptr;
+    CombinerObserver* observer_ = nullptr;
+    std::vector<std::uint16_t> occupancy_;   // on_fifos' frame, kept so a clock allocates nothing
     std::size_t stage_ = 0;            // the merge whose partial is staged (or being staged)
     bool token_sent_ = false;
     std::uint32_t asked_ = 0, partial_in_ = 0;

@@ -42,11 +42,15 @@ OPTIONAL_PATTERNS = {"dmm": [(re.compile(r"mflow_dma([1-9][0-9]*)"), "mem.dma{}.
 STATUSES = ("running", "ok", "failed", "error")
 DIRECTORIES = {"mflow", "xue", "dflow", "lb_dflow", "tflow", "aflow"}
 # The aflow record's versions, each one's streams and fixed widths (docs/02-simulation/aflow-format.md): a row, an
-# edge event and a word. Version 2 adds the values: a row's words_at, an edge's value, and the words stream.
+# edge event and a word. Version 2 adds the values: a row's words_at, an edge's value, and the words stream. Version 3
+# adds the fires; version 4 the receiving buffer's result rows, result words and FIFO frames (a frame's width is the
+# node's: 4 + 4 bytes a column).
 AFLOW_STREAMS = {1: ("rows", "lanes", "pes", "edges"), 2: ("rows", "lanes", "pes", "edges", "words"),
-                 3: ("rows", "lanes", "pes", "edges", "words", "fires")}
+                 3: ("rows", "lanes", "pes", "edges", "words", "fires"),
+                 4: ("rows", "lanes", "pes", "edges", "words", "fires", "results", "rwords", "fifos")}
 AFLOW_WIDTHS = {1: {"rows": 32, "edges": 12}, 2: {"rows": 36, "edges": 16, "words": 4},
-                3: {"rows": 36, "edges": 16, "words": 4, "fires": 44}}
+                3: {"rows": 36, "edges": 16, "words": 4, "fires": 44},
+                4: {"rows": 36, "edges": 16, "words": 4, "fires": 44, "results": 20, "rwords": 12}}
 
 
 def optional_name(kind, key):
@@ -65,8 +69,8 @@ def is_directory(key):
 
 
 def check_aflow(a):
-    """The aflow bundle's shape: a kpu-aflow 1, 2 or 3 manifest, and each node's streams there (four; five in version 2,
-    with the words; six in version 3, with the fires),
+    """The aflow bundle's shape: a kpu-aflow 1 to 4 manifest, and each node's streams there (four; five in version 2,
+    with the words; six in version 3, with the fires; nine in version 4, with the receiving buffer's),
     the fixed-width ones whole. Its invariants are aflow_check.py's (#836 PR 2)."""
     bad = []
     try:
@@ -75,7 +79,7 @@ def check_aflow(a):
         return [f"aflow/manifest.json does not read: {e}"]
     if not isinstance(man, dict) or man.get("format") != "kpu-aflow" or type(man.get("version")) is not int \
             or man["version"] not in AFLOW_STREAMS:
-        return ["aflow/manifest.json is not a version-1, 2 or 3 kpu-aflow manifest"]
+        return ["aflow/manifest.json is not a version-1, 2, 3 or 4 kpu-aflow manifest"]
     want, widths = AFLOW_STREAMS[man["version"]], AFLOW_WIDTHS[man["version"]]
     nodes = man.get("nodes")
     if not isinstance(nodes, list):
