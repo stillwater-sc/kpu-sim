@@ -248,9 +248,12 @@ SRAM clock  bank:  0          1          2          3        │  4          5  
   4 rows of each operand every clock.
 - **Reads across a command boundary.** Each operand's reads form one queue, so the last rows of command c and the
   first rows of command c+1 can share an SRAM clock. The rule that covers every boundary, at any SRAM-clock phase:
-  **each operand's read stream walks its group's banks round-robin without a break.** Read n of the stream is in
-  bank g·G + (n mod G). Then any G consecutive reads are in G different banks, wherever the SRAM clock's edges
-  fall. Full tiles keep the walk unbroken: 16 rows end at bank G−1, and the next tile's row 0 is at bank 0. A tile
+  **each operand's read stream walks its group's banks round-robin by issue slot, without a break.** Number the
+  stream's issue slots n = 0, 1, 2, ..., one an array clock, counting empty slots (the padding below) as well as
+  reads. The read in slot n is in bank g·G + (n mod G). The G issue slots of one SRAM clock are G consecutive
+  slots, so the reads among them (G or fewer) are in different banks, wherever the SRAM clock's edges fall. A bank
+  can repeat between consecutive reads around a padding gap: a 6-row tile's rows 4 and 5, then the next tile's
+  rows 0 and 1, use banks 0, 1, 0, 1. Those reads are then in different SRAM clocks. Full tiles keep the walk unbroken: 16 rows end at bank G−1, and the next tile's row 0 is at bank 0. A tile
   of R rows with R mod G ≠ 0 would break it, for example 6 rows ending at bank 1 followed by row 0 at bank 0. Such a
   tile's reads are padded to a multiple of G: the Streamer leaves G − (R mod G) issue slots empty after its last
   row. That costs at most G−1 array clocks a short tile and never a bank wait. Design A has the same rule for a
@@ -370,8 +373,8 @@ done   # every record PASS, 0 violations, no FAILED line (the record's name: ste
    during it are in four different groups, by placement and not by timing.
 4. **Design B: a bank's read port serves only reads, and its write port only writes,** one each per clock.
 5. **The Streamer never waits for a bank.** Its reads are served in the SRAM clock they are requested in. Each
-   operand's read stream walks its group's banks round-robin without a break, across command boundaries too
-   (§3.3).
+   operand's stream walks its group's banks round-robin by issue slot, padding included, across command boundaries
+   too, so the reads of one SRAM clock are in different banks (§3.3).
 6. **A fill starts on its slot's credit,** which the Streamer's Release returns. The credit separates a slot's write
    from its reads in time, and the group separates them in space.
 7. **Every level computes L-B's values.** A placement moves rows between banks and never changes a value.
