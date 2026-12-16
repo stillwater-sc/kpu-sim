@@ -638,7 +638,9 @@ private:
 //     unwritten vector tile): its rows load one a clock from its fire, D + 1 + m (the Streamer faults on a late one),
 //     and it is written only after every result tile before it, then its rows one a clock. So it is written by
 //     max(pos_V - K_V, the earlier tiles' stays) + rows_V + 2 in the same frame, and X stays until then and its own
-//     rows after, 2h + h / 2 more (CodeRabbit's local reviews on #891 step 2).
+//     rows after, 2h + h / 2 more (CodeRabbit's local reviews on #891 step 2);
+//   - the write port is one for both phases, older tile first, so X is not written before every older tile is, and
+//     then its own h rows: X stays until the latest older tile's write, plus h (CodeRabbit on #899).
 // If the last of them can open while X is there, the program is refused. A wait for the L2 can still stretch X's
 // stay (the L2's banks are the placement's to keep free: §3.4), and the receiver's fault stays the guard for that.
 inline std::string receiver_refusal(const StreamerProgram& cmds) {
@@ -682,6 +684,10 @@ inline std::string receiver_refusal(const StreamerProgram& cmds) {
         const std::int64_t hx = c.a.lanes;
         std::int64_t stay = std::int64_t(c.b.lanes) + 2 * hx - 3 + (hx + 1) / 2;
         if (vector_written != kNone) stay = std::max(stay, vector_written - pos[m] + 2 * hx + (hx + 1) / 2);
+        // One write port for both phases, older first: X's rows can wait behind every older tile's rows still unwritten,
+        // so X is written by the last of them plus its own h (CodeRabbit on #899: an 8 x 8 and a 5 x 1 tile ahead hold
+        // a run of 1 x 1 tiles).
+        if (all_written != kNone) stay = std::max(stay, all_written - pos[m] + hx);
         stays[x++] = stay;
         all_written = std::max(all_written, pos[m] + stay);
     }

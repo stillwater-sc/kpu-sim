@@ -665,6 +665,16 @@ TEST_CASE("The receiver's depth, checked before anything runs (#891): equal and 
     w.push_back(one);
     for (std::uint32_t n = 0; n < 4; ++n) w.push_back(shaped({{1, 1, 1}}).front());
     CHECK_THAT(receiver_refusal(w), ContainsSubstring("commands 2, 3, 4 and 5"));
+    // One write port for both phases: an 8 x 8 tile and a 5 x 1 reduction (K = 15 then K = 1) still being written
+    // hold the 1 x 1 tiles behind them, which then fill a phase (CodeRabbit on #899).
+    StreamerProgram x = shaped({{8, 8, 8}});
+    StreamerProgram five = shaped({{5, 1, 15}, {5, 1, 1}});
+    five[0].last = false;
+    five[0].result.reset();
+    five[1].first = false;
+    x.insert(x.end(), five.begin(), five.end());
+    for (std::uint32_t n = 0; n < 5; ++n) x.push_back(shaped({{1, 1, 1}}).front());
+    CHECK_FALSE(receiver_refusal(x).empty());
 }
 
 TEST_CASE("The receiver's depth check is sound (#891): every sequence that opens a fourth tile of a phase is refused",
@@ -680,7 +690,13 @@ TEST_CASE("The receiver's depth check is sound (#891): every sequence that opens
     const std::uint32_t dims[] = {1, 2, 4, 8};
     std::uint32_t faulted = 0, refused = 0;
     // KPU_TRIALS widens the sweep by hand (1200 were run when the check was written: 29 needed a fourth tile).
-    const std::uint32_t kTrials = std::getenv("KPU_TRIALS") ? std::uint32_t(std::atoi(std::getenv("KPU_TRIALS"))) : 120;
+    std::uint32_t kTrials = 120;
+    if (const char* env = std::getenv("KPU_TRIALS")) {
+        char* end = nullptr;
+        const long v = std::strtol(env, &end, 10);
+        REQUIRE((end != env && *end == '\0' && v > 0 && v <= 100000));   // a whole count, 1..100000
+        kTrials = static_cast<std::uint32_t>(v);
+    }
     for (std::uint32_t trial = 0; trial < kTrials; ++trial) {
         std::vector<Shape> s;
         const bool tall = trial % 2 == 0;
