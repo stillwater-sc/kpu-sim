@@ -401,7 +401,9 @@ function bufferDepth(N) {
 // The next and previous clock with anything recorded (a PE frame, a lane frame or an edge event), for stepping
 // past idle stretches.
 function activity(N) {
-  const s = new Set([...N.pesClocks, ...N.laneClocks, ...N.edgesAt.keys()]);
+  // the receiving buffer's too (version 4): a row's write can come after the last result leaves the array
+  const X = N.receiver;
+  const s = new Set([...N.pesClocks, ...N.laneClocks, ...N.edgesAt.keys(), ...(X ? [...X.fifosAt.keys(), ...X.written.keys()] : [])]);
   return [...s].sort((a, b) => a - b);
 }
 function nextActive(clocks, t, dir) {

@@ -78,7 +78,8 @@ class Record:
             cls.loaded = {"manifest": rec["manifest"], "meta": n["meta"], "R": n["R"], "C": n["C"], "rows": rows,
                           "pes": pes, "lanes": lanes, "edges": edges, "words": ac.decode_words(n),
                           "fires": ac._fires(n["raw"]["fires"], []) if n["L"].fires else [],
-                          "results": ac._results(n["raw"]["results"], []) if n["L"].receiver else []}
+                          "results": ac._results(n["raw"]["results"], []) if n["L"].receiver else [],
+                          "fifos": ac._fifos(n["raw"]["fifos"], n["C"], []) if n["L"].receiver else []}
         return cls.loaded
 
 
@@ -149,6 +150,13 @@ const d = A.describeReceiver(N, t, 0), r = A.receiver(N, t);
 out({t, d, head: (r.cols[0][0][0] || r.cols[0][1][0])});""")
         self.assertIn(f"column 0's receiving buffer at clock {got['t']}", got["d"]["title"])
         self.assertIn(f"command {got['head']['command']} rows {got['head']['row']}", " ".join(got["d"]["lines"]))
+
+    def test_stepping_reaches_every_row_write(self):
+        # Shift-stepping walks the activity clocks: every clock a row is written into the L2 is one, so the last rows,
+        # written after the last result leaves the array, are reached (CodeRabbit on #891 step 6).
+        self._receiver()
+        got = node("const a = new Set(A.activity(N)); out(N.receiver.results.filter(r => r.written !== A.NEVER && !a.has(r.written)).length);")
+        self.assertEqual(got, 0)
 
     def test_a_record_before_version_4_has_no_receiver(self):
         got = node("const m3 = Object.assign({}, m, {version: 3}); const N3 = A.node(m3, e0, { rows: rd('rows'), lanes: rd('lanes'),"
@@ -400,7 +408,9 @@ out([A.formatValue(0xFF, 'int8'), A.formatValue(0x7F, 'int8'), A.formatValue(0xF
         self.assertEqual(got["to"], self.r["manifest"]["end"])
 
     def test_stepping_goes_to_the_next_clock_with_activity(self):
-        active = sorted(set(self.r["pes"]) | set(self.r["lanes"]) | {e["clock"] for e in self.r["edges"]})
+        active = sorted(set(self.r["pes"]) | set(self.r["lanes"]) | {e["clock"] for e in self.r["edges"]}
+                        # the receiving buffer's (version 4): its frames, and its rows' writes
+                        | {t for t, _ in self.r["fifos"]} | {r["written"] for r in self.r["results"] if r["written"] != ac.NEVER})
         # The record's own activity clocks, and stepping over a list with idle stretches (this record has none: its
         # accumulators hold from the first product on).
         got = node("const c = A.activity(N), s = [3, 4, 9, 20];"
@@ -701,7 +711,6 @@ class ValueViewTest(unittest.TestCase):
             srv.server_close()
 
 
-@unittest.skipIf(sync_playwright is None, "Playwright is not installed: the browser check is skipped")
 def S_RECEIVER(bundle):
     """Whether the bundle's node 0 records its receiving buffer (version 4, a Combiner observed)."""
     m = json.loads((bundle / "manifest.json").read_text())
@@ -756,6 +765,7 @@ class ReceiverPageTest(unittest.TestCase):
             srv.server_close()
 
 
+@unittest.skipIf(sync_playwright is None, "Playwright is not installed: the browser check is skipped")
 class ArrayScheduleTest(unittest.TestCase):
     """#879's array schedule in the page: its totals, a tile's hover naming what it waited on, and a click that moves
     the clock to the tile's fire and marks its command, on the fixture's run served by the debug server."""
