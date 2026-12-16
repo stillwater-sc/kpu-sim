@@ -246,6 +246,16 @@ SRAM clock  bank:  0          1          2          3        │  4          5  
 - **The Streamer's read-ahead.** The Streamer keeps at least 16 requests in flight (read delay 32 array clocks). It
   issues rows in order, and any 4 consecutive rows of a slot hit 4 different banks. So the 250 MHz arbiter can serve
   4 rows of each operand every clock.
+- **Reads across a command boundary.** Each operand's reads form one queue, so the last rows of command c and the
+  first rows of command c+1 can share an SRAM clock. The rule that covers every boundary, at any SRAM-clock phase:
+  **each operand's read stream walks its group's banks round-robin without a break.** Read n of the stream is in
+  bank g·G + (n mod G). Then any G consecutive reads are in G different banks, wherever the SRAM clock's edges
+  fall. Full tiles keep the walk unbroken: 16 rows end at bank G−1, and the next tile's row 0 is at bank 0. A tile
+  of R rows with R mod G ≠ 0 would break it, for example 6 rows ending at bank 1 followed by row 0 at bank 0. Such a
+  tile's reads are padded to a multiple of G: the Streamer leaves G − (R mod G) issue slots empty after its last
+  row. That costs at most G−1 array clocks a short tile and never a bank wait. Design A has the same rule for a
+  reused slot read by consecutive commands. Reads of the other group (the double buffer's swap) cannot meet the
+  previous command's banks at all.
 
 ### 3.4 Validating no contention
 
@@ -334,10 +344,14 @@ All from the repository's root.
 # The allocation refuses a program whose operands share a group, or (1RW) whose concurrent streams share a group
 (cd build && ctest -R "csp_gen.*bank|run_distributed.*bank" --output-on-failure)
 
-# The rungs on both decks: L-B's values, zero feed and fill waits
-./build/tools/kpu-run/run --program tests/program/csp2/matmul_int8_32x16x32_t16_pe16.csp \
-    --deploy tests/program/deploy/kpu_dmm_1x1_pe16_l2a.json --level cycle-accurate --run-dir build/runs/l2a
-python3 tools/trace/l2_bank_check.py build/runs/l2a/l2.bank   # PASS, 0 violations (the record's name: step 5)
+# Every rung on both decks: L-B's values, zero feed and fill waits, each record checked
+for deck in l2a l2b; do
+  for rung in matmul_int8_32x16x32_t16_pe16 matmul_int8_32x64x32_k64_pe16 matmul_int8_32x64x32_t16_pe16_l2acc; do
+    ./build/tools/kpu-run/run --program tests/program/csp2/$rung.csp \
+        --deploy tests/program/deploy/kpu_dmm_1x1_pe16_$deck.json --level cycle-accurate --run-dir build/runs/$deck/$rung &&
+    python3 tools/trace/l2_bank_check.py build/runs/$deck/$rung/l2.bank || echo "FAILED: $rung on $deck"
+  done
+done   # every record PASS, 0 violations, no FAILED line (the record's name: step 5)
 ```
 
 **Expected outcomes:**
@@ -355,7 +369,9 @@ python3 tools/trace/l2_bank_check.py build/runs/l2a/l2.bank   # PASS, 0 violatio
 3. **Design A: every stream in flight has a group of its own.** A command's two reads and the fills in flight
    during it are in four different groups, by placement and not by timing.
 4. **Design B: a bank's read port serves only reads, and its write port only writes,** one each per clock.
-5. **The Streamer never waits for a bank.** Its reads are served in the SRAM clock they are requested in.
+5. **The Streamer never waits for a bank.** Its reads are served in the SRAM clock they are requested in. Each
+   operand's read stream walks its group's banks round-robin without a break, across command boundaries too
+   (§3.3).
 6. **A fill starts on its slot's credit,** which the Streamer's Release returns. The credit separates a slot's write
    from its reads in time, and the group separates them in space.
 7. **Every level computes L-B's values.** A placement moves rows between banks and never changes a value.
