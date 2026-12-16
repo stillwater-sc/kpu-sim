@@ -95,6 +95,7 @@ INDEX="$ROOT/INDEX.md"
 ROWS=$(mktemp)
 trap 'rm -f "$ROWS"' EXIT
 failed=0
+REV=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
 
 for c in "${CASES[@]}"; do
     IFS='|' read -r name deck aflow prog <<<"$c"
@@ -108,7 +109,7 @@ for c in "${CASES[@]}"; do
             # shellcheck disable=SC2086
             if ! "$GEN" --algo matmul --dtype int8 ${prog#gen:} --target "$deck" -o "$program" >"$ROOT/programs/$name.gen.log" 2>&1; then
                 echo "   csp-gen refused: $(tail -1 "$ROOT/programs/$name.gen.log")"
-                printf '| %s | %s | refused by csp-gen | | | |\n' "$name" "$(basename "$deck")" >>"$ROWS"
+                printf '| %s | %s | %s | %s | refused by csp-gen | | | |\n' "$name" "$(basename "$deck")" "$LEVEL" "$REV" >>"$ROWS"
                 failed=$((failed + 1))
                 continue
             fi ;;
@@ -128,20 +129,21 @@ for c in "${CASES[@]}"; do
     fires=$(grep -oE '[0-9]+ fires; [0-9]+ waited[^:]*(: .*)?' <<<"$check" | head -1)
     printf '%s\n' "$check" >"$dir/aflow_check.txt"
     echo "   $clocks clocks, values $values, aflow $verdict; node 0: ${fires:-no fires}"
-    printf '| %s | %s | %s | %s | %s | %s |\n' "$name" "$(basename "$deck")" "${clocks:-?}" "$values" "$verdict" "${fires:-}" >>"$ROWS"
+    printf '| %s | %s | %s | %s | %s | %s | %s | %s |\n' "$name" "$(basename "$deck")" "$LEVEL" "$REV" "${clocks:-?}" "$values" \
+        "$verdict" "${fires:-}" >>"$ROWS"
 done
 
 [ -f "$INDEX" ] && mv "$INDEX" "$INDEX.old"
 {
     echo "# Runs"
     echo
-    echo "Written by \`scripts/regenerate-runs.sh\` on $(date -u '+%Y-%m-%d %H:%M UTC') at $(git rev-parse --short HEAD)."
-    echo "Each run is kpu-run at --level $LEVEL with its PE-array record. KPU clocks are L-CA's, and values are"
-    echo "every level's against L-B's (kpu-run's exit). \`<run>/summary.txt\` has the levels, and"
-    echo "\`<run>/aflow_check.txt\` has the array record's check."
+    echo "Written by \`scripts/regenerate-runs.sh\`, last run $(date -u '+%Y-%m-%d %H:%M UTC')."
+    echo "A partial rerun keeps the other cases' rows, so each row says the kpu-run level and the revision it ran at."
+    echo "KPU clocks are L-CA's, and values are every level's that ran, against L-B's (kpu-run's exit)."
+    echo "\`<run>/summary.txt\` has the levels, and \`<run>/aflow_check.txt\` has the array record's check."
     echo
-    echo "| run | deck | KPU clocks | values | aflow A0-A17 | node 0: fires, and the waits past their interval |"
-    echo "|---|---|---|---|---|---|"
+    echo "| run | deck | level | revision | KPU clocks | values | aflow A0-A17 | node 0: fires, and the waits past their interval |"
+    echo "|---|---|---|---|---|---|---|---|"
     # A partial rerun keeps the other cases' rows from the last index, in the cases' order.
     for c in "${CASES[@]}"; do
         IFS='|' read -r name _ <<<"$c"
