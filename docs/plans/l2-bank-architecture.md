@@ -178,15 +178,19 @@ groups (§3.5):
 **Design A (1RW, separation by bank):**
 1. **The operands are in different groups.** A command's A slot and B slot never share a group.
 2. **The fill is in a different group from every slot being read.** While command c reads A in group g, the next A
-   is filled into a group ≠ g. With A0 in G0 and A1 in G2 (and B0 in G1, B1 in G3), alternating A0/A1 and B0/B1 on
-   successive tiles satisfies both rules.
-3. **A reused tile stays where it is.** A reuse is stated in the program's data movement (no implicit reuse): the
+   is filled into a group ≠ g.
+3. **Two fills in flight are in different groups.** Filling the next A and the next B into one free group would
+   put both streams on the same four single-port banks. So each operand has its own pair of groups: A in G0 and G2,
+   B in G1 and G3. Every stream in flight (two reads and two fills) then has a group of its own. Alternating A0/A1
+   and B0/B1 on successive tiles satisfies rules 1 to 3.
+4. **A reused tile stays where it is.** A reuse is stated in the program's data movement (no implicit reuse): the
    residency keeps its slot, and the alternation continues with the next new tile.
 
 **Design B (1R1W, separation by port):**
-1. **The operands are in different groups.** A in G0, B in G1, every slot of the operand in its group.
+1. **The operands are in different groups.** A in G0, B in G1, every slot of the operand in its group. That also
+   keeps the two fills apart: A's fill uses G0's write ports and B's uses G1's.
 2. **No other rule.** The Streamer uses only read ports and the BlockMover only write ports, so any slot in the
-   group works for the fill, and triple buffering is a third slot in the group.
+   operand's group works for the fill, and triple buffering is a third slot in the group.
 
 ```cpp
 // WRONG: the next A tile into any free slot. With Design A it can be the group being read, and with either design
@@ -245,15 +249,27 @@ SRAM clock  bank:  0          1          2          3        │  4          5  
 
 ### 3.4 Validating no contention
 
-Each L2 access is recorded as (SRAM clock, bank, port kind, client, slot, row). The checker then asserts:
+Each L2 access is recorded as (requested clock, served clock, bank, index, port kind, client, slot, row): the SRAM
+clock the request reached the L2 and the clock a port served it, the bank and index the L2 actually used. The
+checks come in two kinds.
 
-1. **Per clock, per bank, per port: no more accesses than the macro allows.** 1RW: one access in total. 1R1W: one
+**Placement, from the program, whatever the timing.** A placement that is safe only because a fill happened to
+arrive late is still wrong:
+
+1. **The slots respect their groups.** Each slot is in the group the deployment gives it.
+2. **Concurrent streams are in different groups.** For each command, take its A and B slots (the reads) and the
+   fills that can be in flight during it: the Moves between the previous command's Release of the slot and this
+   command's last read. Design A: all of them are in different groups. Design B: the two operands are in different
+   groups. This is `l2_bank_refusal(plan)` (step 4), checked again on the record by the slots each access names.
+
+**Accesses, from the record, clock by clock:**
+
+3. **Per clock, per bank, per port: no more accesses than the macro allows.** 1RW: one access in total. 1R1W: one
    read and one write.
-2. **The slots respect their groups.** Every access to slot s is in s's group, at the bank and index of §3.1.
-3. **Design A: no group is read and written in one clock.** This is stronger than rule 1. It catches a placement
-   that is conflict-free only because the fill happened to be late.
-4. **Every operand row the Streamer requested is served in the SRAM clock it was requested in.** No bank wait on
-   the feed path: the Streamer's fixed read delay depends on it.
+4. **Every access is where its slot and row say.** Its recorded bank and index equal §3.1's `bank(s, k)` and
+   `index(s, k)`, which catches a wrong map in the L2 and not only in the formula.
+5. **Every operand row the Streamer requested is served in the SRAM clock it was requested in.** Served equals
+   requested: no bank wait on the feed path, which the Streamer's fixed read delay depends on.
 
 The L-CA model counts conflicts in `BankStats::waited` by client (#891 step 4). **The pass bar is zero waits for the
 Streamer's reads and the BlockMover's fills** on every rung, under both designs.
@@ -297,7 +313,8 @@ This is decision 2 (§7).
    - A planning check in `include/sw/kpu/cycle/system/run_distributed.hpp`, `l2_bank_refusal(plan)`, refuses a
      program whose operands share a group, or (Design A) whose fill group is a group being read. csp-gen runs it, as
      it runs `receiver_refusal`.
-5. **The access record.** An `L2Observer` (`on_access(clock, bank, port, client, slot, row)`) on the L2, and a
+5. **The access record.** An `L2Observer` (`on_access(requested, served, bank, index, port, client, slot, row)`) on
+   the L2, and a
    recorded stream: an aflow version-5 stream, or a record of its own, to be decided in step 5's PR.
    - `tools/trace/l2_bank_check.py` checks §3.4's invariants on it.
    - Its self-tests break a clean record for each invariant.
@@ -308,17 +325,19 @@ This is decision 2 (§7).
 
 ## 5. Verification
 
+All from the repository's root.
+
 ```bash
 # The map and the macros: each slot's rows in its group, round-robin; the ports per macro
-cd build && ctest -R test_cycle_l2_bank --output-on-failure
+(cd build && ctest -R test_cycle_l2_bank --output-on-failure)
 
-# The allocation refuses a program whose operands share a group, or (1RW) whose fill shares a read group
-ctest -R "csp_gen.*bank|run_distributed.*bank" --output-on-failure
+# The allocation refuses a program whose operands share a group, or (1RW) whose concurrent streams share a group
+(cd build && ctest -R "csp_gen.*bank|run_distributed.*bank" --output-on-failure)
 
 # The rungs on both decks: L-B's values, zero feed and fill waits
 ./build/tools/kpu-run/run --program tests/program/csp2/matmul_int8_32x16x32_t16_pe16.csp \
-    --deploy tests/program/deploy/kpu_dmm_1x1_pe16_l2a.json --level cycle-accurate --run-dir /tmp/l2a
-python3 tools/trace/l2_bank_check.py /tmp/l2a/<record>          # PASS, 0 violations
+    --deploy tests/program/deploy/kpu_dmm_1x1_pe16_l2a.json --level cycle-accurate --run-dir build/runs/l2a
+python3 tools/trace/l2_bank_check.py build/runs/l2a/l2.bank   # PASS, 0 violations (the record's name: step 5)
 ```
 
 **Expected outcomes:**
@@ -333,8 +352,8 @@ python3 tools/trace/l2_bank_check.py /tmp/l2a/<record>          # PASS, 0 violat
 1. **A slot belongs to one group.** Its row k is in bank `g·G + k mod G`, at index `p·R/G + k/G`. No two rows of any
    slots share a bank row.
 2. **The operands of a command are in different groups.**
-3. **Design A: a group is read or written in a clock, never both.** The fill of the next tile is in a group the
-   Streamer is not reading.
+3. **Design A: every stream in flight has a group of its own.** A command's two reads and the fills in flight
+   during it are in four different groups, by placement and not by timing.
 4. **Design B: a bank's read port serves only reads, and its write port only writes,** one each per clock.
 5. **The Streamer never waits for a bank.** Its reads are served in the SRAM clock they are requested in.
 6. **A fill starts on its slot's credit,** which the Streamer's Release returns. The credit separates a slot's write
