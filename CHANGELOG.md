@@ -62,6 +62,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The result path: a tile's results drain while the next computes, at any K** (#891; `docs/plans/result-path.md`,
+  #895, #896).
+  - **The phase bit** (#897). A reduction-ending command's phase is p = parity(e), e its end clock. It rides the A
+    elements into the PEs and out of the north edge on every result. Two reductions of one phase are an even gap
+    apart, which the drain rule makes 2h − 1 or more, so on one column the two tiles in flight always differ in
+    phase. A per-tile toggle fails for unequal tiles.
+  - **The receiver** (#899). The Combiner's north side has two FIFOs per column, one per phase, steered by the bit
+    alone. The command and row fields are only checked.
+    - Column 0 opens tiles in program order, and a row is written when it heads every column's FIFO of its phase.
+      When both phases are ready, the older tile goes first.
+    - Depth 3 tiles a phase. `receiver_refusal` bounds the depth from the Streamer's program, and `run_distributed`
+      and `kpu-csp-gen` refuse a program that could need a fourth tile, before it runs. A 1200-trial sweep refused
+      every sequence that would have opened one.
+  - **The rungs at L-CA** (#900). Rungs 1 and 2 keep L-B's values and their clocks, 499, 644 and 1936, pinned by
+    `kpu_run_rung_*`.
+  - **The record: aflow version 4** (#901). Three new streams: each result row's clocks (first word in, whole,
+    written), each word into a phase FIFO, and the FIFOs' occupancy frames. `aflow_check` adds A15 (rows whole
+    before written, in row order, one phase), A16 (occupancy conserved, within depth) and A17 (one tile at a time
+    per FIFO, tiles in program order).
+  - **The view** (#902). The PE-array view draws the receiving buffer above the north edge: each column's two
+    phase FIFOs, a cell per word in its tile's colour, and a marker for each row written into L2. The array
+    schedule adds each tile's rows-written span. On l2acc, all 16 columns hold two tiles at once.
+  - **The L2's bank placement, measured** (#903). `L2::Config::bank_skew` and conflicts by who waited
+    (`BankStats::waited`). Starting slot s at bank s mod 4 spreads the conflicts (bank 0: 54 to at most 37), but
+    the total stays and it gains 0.5%: no change for today's 2R1W model.
+  - **The L2 from SRAM macros, a design** (#903, `docs/plans/l2-bank-architecture.md`). Two designs: 16 single-port
+    banks, or 8 two-port (1R1W) banks. Slots sit in bank groups, the operands and fills are placed apart, and a
+    checker validates the address sequences. Its decisions are open for review.
+  - **Filed:** #898, a value-free L-B order for the planning checks (v0.12.0).
 - **Tile pipelining on a small array: a 16 x 16 PE deployment and its first rungs** (#886, #888).
   `tests/program/deploy/kpu_dmm_1x1_pe16.json` is `kpu_dmm_1x1.json` with a 16 x 16 output-stationary array, so a
   matmul larger than one tile streams its tiles through the array.
