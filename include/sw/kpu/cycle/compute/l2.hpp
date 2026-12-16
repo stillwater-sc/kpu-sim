@@ -7,7 +7,10 @@
 //
 // ROWS AND BANKS. The L2 is `slots` x `rows_per_slot` rows of `row_bytes`, numbered slot-major; row
 // n is in bank n mod `banks`, at index n / `banks` in it (docs/plans/banked-l2-at-lca.md §3: slot
-// s's row k is in bank (s * rows_per_slot + k) mod banks). Each L2 clock, a bank serves at most
+// s's row k is in bank (s * rows_per_slot + k) mod banks). With `bank_skew` (docs/plans/result-path.md
+// §3.4), slot s's rows start at bank s mod banks instead: row k is in bank (s * rows_per_slot + k + s)
+// mod banks, at the same index, so two slots' rows k meet in different banks. It needs rows_per_slot
+// a multiple of the banks (each slot then fills whole bank rows). Each L2 clock, a bank serves at most
 // `read_ports` reads and `write_ports` writes. Requests are served in arrival order, reads and
 // writes each: one whose bank has no port left this clock waits, and so does every request behind
 // it (a stall, counted on its bank).
@@ -82,6 +85,7 @@
 #include <sw/kpu/timing/slot_pool.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -106,12 +110,22 @@ public:
         std::uint32_t read_ports = 2;     // per bank, per clock
         std::uint32_t write_ports = 1;
         std::uint32_t movers = 1;         // BlockMover ports
+        bool bank_skew = false;           // slot s's rows start at bank s mod banks (§ ROWS AND BANKS)
     };
+    // Who waited for a bank's port: each reader's and each writer's bank conflicts (result-path.md §3.4).
+    enum class Waiter : std::uint32_t { StreamerRead, WritebackRead, PartialRead, PanelRead, ResultWrite, MoverWrite, PanelWrite };
+    static constexpr std::size_t kWaiters = 7;
+    [[nodiscard]] static const char* to_string(Waiter w) {
+        static constexpr const char* names[kWaiters] = {"streamer read", "writeback read", "partial read", "panel read",
+                                                        "result write", "mover write", "panel write"};
+        return names[static_cast<std::size_t>(w)];
+    }
     using State = sw::kpu::timing::SlotPool::State;
     // Each bank's accesses, waits and reads in flight, over the run.
     struct BankStats {
         std::uint64_t reads = 0, writes = 0;
         std::uint64_t stalls = 0;               // bank conflicts: clocks a head request waited for this bank's port
+        std::array<std::uint64_t, kWaiters> waited{};   // the same, by who waited (they sum to stalls)
         std::uint64_t in_flight_integral = 0;   // the sum over clocks of the reads in flight
         std::uint64_t max_in_flight = 0;
     };
@@ -123,6 +137,10 @@ public:
             throw std::invalid_argument("cycle::L2 " + this->name() +
                                         ": slots, rows, banks, row bytes, the read latency, the ports and the "
                                         "BlockMover ports must be positive");
+        if (cfg.bank_skew && cfg.rows_per_slot % cfg.banks != 0)   // else two slots' rows could share a bank row
+            throw std::invalid_argument("cycle::L2 " + this->name() + ": a bank skew needs a slot's " +
+                                        std::to_string(cfg.rows_per_slot) + " rows a multiple of the " +
+                                        std::to_string(cfg.banks) + " banks");
         validate_l2_program(program, cfg.slots, cfg.rows_per_slot, cfg.row_bytes, "cycle::L2 " + this->name());
         for (std::size_t i = 0; i < program.size(); ++i) {
             const L2Action& a = program[i];
@@ -262,13 +280,14 @@ public:
         // round taking one head row from every port that can write it, in a priority that rotates by
         // one port a clock, until a round writes nothing. A port whose head's bank is taken is done for
         // the clock: its bank conflict, counted.
-        const auto try_write = [&](Link<L2RowWrite>* writes) -> bool {
+        const auto try_write = [&](Link<L2RowWrite>* writes, Waiter who) -> bool {
             if (!writes || !writes->can_pop(now)) return false;
             const L2RowWrite& w = writes->peek(now);
             check_row(now, w.slot, w.row, "the write of " + w.tile.to_string());
             const std::uint32_t b = bank(w.slot, w.row);
             if (writes_now_[b] == config_.write_ports) {
                 ++banks_[b].stalls;
+                ++banks_[b].waited[static_cast<std::size_t>(who)];
                 waiting(Stall::BankBusy);
                 return false;
             }
@@ -278,7 +297,7 @@ public:
             moved = true;
             return true;
         };
-        while (try_write(result_writes_)) {
+        while (try_write(result_writes_, Waiter::ResultWrite)) {
         }
         // The panel unit's writes take their turn as one more port.
         const std::uint32_t writers = config_.movers + (panel_writes_ ? 1 : 0);
@@ -288,7 +307,8 @@ public:
             for (std::uint32_t t = 0; t < writers; ++t) {
                 const std::uint32_t k = static_cast<std::uint32_t>((now + t) % writers);
                 if (done[k]) continue;
-                if (try_write(k < config_.movers ? writes_[k] : panel_writes_)) round = true;
+                if (k < config_.movers ? try_write(writes_[k], Waiter::MoverWrite) : try_write(panel_writes_, Waiter::PanelWrite))
+                    round = true;
                 else done[k] = true;
             }
         }
@@ -298,13 +318,14 @@ public:
         // (its read delay is fixed); the others take turns at the ports it leaves, the first rotating
         // clock by clock.
         Reader& streamer = readers_[config_.movers];
-        if (streamer.reads) serve(now, streamer, moved, waiting);
+        if (streamer.reads) serve(now, streamer, Waiter::StreamerRead, moved, waiting);
         const std::size_t others = readers_.size() - 1;
         for (std::size_t turn = 0; turn < others; ++turn) {
             std::size_t k = (now + turn) % others;
             if (k >= config_.movers) ++k;                // past the Streamer's
             Reader& rd = readers_[k];
-            if (rd.reads) serve(now, rd, moved, waiting);
+            const Waiter who = k < config_.movers ? Waiter::WritebackRead : k == config_.movers + 1 ? Waiter::PartialRead : Waiter::PanelRead;
+            if (rd.reads) serve(now, rd, who, moved, waiting);
         }
 
         // Tile-ready tokens to the Streamer, in order, while its link has a credit.
@@ -447,7 +468,7 @@ public:
     [[nodiscard]] std::uint32_t readers(std::uint32_t slot) const { return pool_.readers(slot); }
     // The bank a slot's row is in, and its index there.
     [[nodiscard]] std::uint32_t bank(std::uint32_t slot, std::uint32_t row) const {
-        return static_cast<std::uint32_t>(global(slot, row) % config_.banks);
+        return static_cast<std::uint32_t>((global(slot, row) + (config_.bank_skew ? slot : 0)) % config_.banks);
     }
     [[nodiscard]] std::uint32_t index(std::uint32_t slot, std::uint32_t row) const {
         return static_cast<std::uint32_t>(global(slot, row) / config_.banks);
@@ -501,7 +522,7 @@ private:
     };
 
     template <class Waiting>
-    void serve(Cycle now, Reader& rd, bool& moved, Waiting&& waiting) {
+    void serve(Cycle now, Reader& rd, Waiter who, bool& moved, Waiting&& waiting) {
         while (!rd.held && rd.reads->can_pop(now)) {
             const L2RowRead& r = rd.reads->peek(now);
             check_row(now, r.slot, r.row, "the read of " + r.tile.to_string());
@@ -530,6 +551,7 @@ private:
             const std::uint32_t b = bank(r.slot, r.row);
             if (reads_now_[b] == config_.read_ports) {
                 ++banks_[b].stalls;
+                ++banks_[b].waited[static_cast<std::size_t>(who)];
                 waiting(Stall::BankBusy);
                 return;
             }

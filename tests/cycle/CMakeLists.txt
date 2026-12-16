@@ -381,3 +381,13 @@ set_target_properties(test_cycle_l3_blockmover PROPERTIES FOLDER "Tests/Cycle")
 add_test(NAME test_cycle_l3_blockmover COMMAND test_cycle_l3_blockmover)
 set_tests_properties(test_cycle_l3_blockmover PROPERTIES LABELS "cycle;l3;blockmover;memory;compute;v0.10")
 
+
+# The L2's bank placement measured (#891 step 4; docs/plans/result-path.md §3.4).
+add_executable(test_cycle_l2_bank_placement test_cycle_l2_bank_placement.cpp)
+target_link_libraries(test_cycle_l2_bank_placement PRIVATE Catch2::Catch2WithMain kpu_memory_components kpu_program)
+target_include_directories(test_cycle_l2_bank_placement PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_compile_definitions(test_cycle_l2_bank_placement PRIVATE KPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+kpu_set_target_options(test_cycle_l2_bank_placement)
+set_target_properties(test_cycle_l2_bank_placement PROPERTIES FOLDER "Tests/Cycle")
+add_test(NAME test_cycle_l2_bank_placement COMMAND test_cycle_l2_bank_placement)
+set_tests_properties(test_cycle_l2_bank_placement PROPERTIES LABELS "cycle;dmm;l2;v0.10")

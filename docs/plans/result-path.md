@@ -283,7 +283,12 @@ The array first (decision 4), each step its own PR.
    L-B's, pinned by `kpu_run_rung_*`. Steps 5 and 6 come next, then step 4 (reordered 2026-12-16: the view helps
    read the placement's measurement).
 4. **The bank placement measured** (§3.4): per bank, per reader and writer, base bank 0 against s mod 4, with the
-   numbers in `tests/program/csp2/README.md`. A follow-up issue if it asks for a change.
+   numbers in `tests/program/csp2/README.md`. A follow-up issue if it asks for a change. **Done** (2026-12-16):
+   `L2::Config::bank_skew` and each bank's conflicts by who waited (`BankStats::waited`), measured by
+   `test_cycle_l2_bank_placement`. On l2acc, the skew spreads the conflicts over the banks: bank 0 goes from 54 to
+   at most 37 a bank. The total stays (117 to 119), and so do the result rows' conflicts (16 to 15): two tiles'
+   rows at one a KPU clock are the L2's whole write capacity. The gain is 9 clocks of 1936, and 3 of 499 on
+   rung 1. It does not ask for a change, so there is no follow-up issue.
 5. **The record:**
    - `combiner.hpp`: a `CombinerObserver` (`on_word_in`, `on_row_whole`, `on_row_written`), null by default;
    - `cycle/record/aflow_recorder.hpp`: version 4;
