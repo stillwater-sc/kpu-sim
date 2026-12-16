@@ -1012,16 +1012,32 @@ def _check_receiver(bad, node, results, rwords, fifos, inside, end, cut, failed=
             if r[k] != NEVER and not ran(r[k]):
                 bad("A0", f"result row {r['row']} of command {r['command']}: its {k} clock {r[k]} is one the run did "
                           f"not execute or the recording did not reach (end {end}, stopped {cut})")
+    def row_of_tile(r):
+        c = commands.get(r["command"])
+        return c is not None and not c.get("vector", True) and r["row"] < c.get("a_lanes", 0)
+
     for r in results:
         if r["phase"] > 1:
             bad("A0", f"result row {r['row']} of command {r['command']} is phase {r['phase']}, not 0 or 1")
-    results = [r for r in results if r["phase"] <= 1]
-    for w in rwords:
+        elif not row_of_tile(r):
+            bad("A0", f"result row {r['row']} of command {r['command']}: not a row of an array tile of the node")
+    results = [r for r in results if r["phase"] <= 1 and row_of_tile(r)]
+    def placed(w):
+        """Whether word `w` is on a column and phase of the node, for an array command, in a row of its tile, and, a
+        useful word, in a column of its tile (a padded one is past them)."""
         c = commands.get(w["command"])
-        if w["col"] >= C or w["phase"] > 1 or c is None or c.get("vector", True):
-            bad("A0", f"a result word at clock {w['clock']} on column {w['col']}, phase {w['phase']}, for command "
-                      f"{w['command']}: not a column, phase and array command of the node")
-    rwords = [w for w in rwords if w["col"] < C and w["phase"] <= 1 and not commands.get(w["command"], {}).get("vector", True)]
+        if w["col"] >= C or w["phase"] > 1 or c is None or c.get("vector", True) or w["row"] >= c.get("a_lanes", 0):
+            return False
+        return bool(w["flags"] & RW_PADDED) or w["col"] < c.get("b_lanes", 0)
+
+    for w in rwords:
+        if not placed(w):
+            bad("A0", f"a result word at clock {w['clock']} on column {w['col']}, phase {w['phase']}, for row "
+                      f"{w['row']} of command {w['command']}: not a column, phase and row of an array tile of the node")
+    rwords = [w for w in rwords if placed(w)]
+    frame_clocks = [t for t, _ in fifos]
+    if len(set(frame_clocks)) != len(frame_clocks):
+        bad("A0", "fifos has two frames of one clock")
     for _, occ in fifos:
         if any(v > depth for v in occ):
             bad("A16", f"a phase FIFO holds {max(occ)} words, past the receiver's depth of {depth}")

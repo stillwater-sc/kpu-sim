@@ -653,7 +653,12 @@ private:
         // in: the receiver writes it no earlier (aflow_check.py A15).
         void on_word_in(Cycle now, std::uint32_t col, std::uint32_t phase, std::uint32_t command, std::uint32_t row,
                         bool padded) {
-            if (!room(now, kAflowRwordBytes)) return;
+            // A word that opens a row takes its result row's bytes too, in one reservation: the cap keeps both or
+            // neither, so a record it stops holds no word without its row (CodeRabbit's local review).
+            const std::uint64_t key = (std::uint64_t(command) << 32) | row;
+            auto it = padded ? open.end() : open.find(key);
+            const bool opens = !padded && it == open.end();
+            if (!room(now, kAflowRwordBytes + (opens ? kAflowResultBytes : 0))) return;
             detail::put32(rwords, detail::clock32(now));
             detail::put16(rwords, col);
             detail::put16(rwords, command);
@@ -662,10 +667,7 @@ private:
             detail::put8(rwords, padded ? aflow_rword_flag::padded : 0);
             ++rwords_count;
             if (padded) return;
-            const std::uint64_t key = (std::uint64_t(command) << 32) | row;
-            auto it = open.find(key);
-            if (it == open.end()) {
-                if (!room(now, kAflowResultBytes)) return;
+            if (opens) {
                 Result w;
                 w.first_in = detail::clock32(now);
                 w.command = static_cast<std::uint16_t>(command);

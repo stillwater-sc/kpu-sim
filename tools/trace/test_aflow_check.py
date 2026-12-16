@@ -739,6 +739,16 @@ class AflowCheckSelfTest(unittest.TestCase):
         r["phase"] = 2
         self.fails("A0", also=("A15", "A16"))
 
+    def test_a_row_past_its_tile_fails_A0(self):   # CodeRabbit's local review: rows bounded by the tile's
+        r = next(r for r in self.b.results if r["written"] != ac.NEVER)
+        r["row"] = self.b.node["commands"][r["command"]]["a_lanes"]
+        self.fails("A0", also=("A15", "A16"))   # dropped, its write no longer takes its words out of the FIFOs
+
+    def test_two_FIFO_frames_of_one_clock_fail_A0(self):   # CodeRabbit's local review
+        i = next(i for i, (t, occ) in enumerate(self.b.fifos) if any(occ))
+        self.b.fifos.insert(i, (self.b.fifos[i][0], [0] * len(self.b.fifos[i][1])))
+        self.fails("A0", also=("A16",))
+
     def test_a_version_3_record_passes_without_A15_A17(self):
         self.b.version3()
         code, rep, err = run(self.b.save())
