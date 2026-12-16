@@ -5,13 +5,24 @@
 // prototype.md §5.1, step 2d; the RTL's result path, embodied-ai-soc-generator b57c881,
 // tiles/systolic/controller/result_path.py): the array's results into the result's L2 slot.
 //
-// THE NORTH FIFOs, one per column, take the result each column of the array drives out of its north
-// edge. A ROW LEAVES when every column of its tile has its element: the FIFOs turn the array's
-// columns back into rows. Two tiles' results interleave in a column when the second reduction ends
-// an odd gap after the first (the Streamer's drain rule, #890), so a FIFO keeps its results by tile,
-// and a later tile's row may leave before an earlier tile's last; the FIFO's depth counts them all. A padded result (a column past the tile's, pe_array.hpp) is dropped. The
-// fabric has no flow control, so results never wait: a FIFO past its depth is an L1Fault, and so
-// is a result for a command that produces no result tile (the RTL's RESULT_WITHOUT_COMMAND).
+// THE RECEIVING L1 STREAM BUFFER (#891, docs/plans/result-path.md §3.3) takes the result each column of the
+// array drives out of its north edge, and turns the columns back into rows. Two tiles' results interleave in a
+// column when the second reduction ends an odd gap after the first (the Streamer's drain rule, #890), and they
+// have opposite PHASES (the bit on the wire, the parity of the reduction's end: streamer.hpp). So each column has
+// TWO FIFOs, one a phase, and a word goes into its phase's. It is steered by the bit and by order alone:
+//   - two tiles of one phase never share a column, and a tile's words reach column 0 before any other column, in
+//     the order the reductions end, which is the program's. So when column 0 takes a phase's word with no tile of
+//     that phase open, the word opens the next result tile in program order for that phase;
+//   - every column takes h words of each tile (a column past the tile's takes padded ones, counted and dropped),
+//     so a column moves on to its phase's next tile after h words, and a word's row is its count.
+// A ROW LEAVES when every column of its tile holds its element at the head of its phase's FIFO; when both phases
+// have one, the older tile's goes first. A phase holds at most THREE tiles in the receiver (kPhaseTiles): equal
+// tiles need one, and a tile finishing in the far columns with the next of its phase starting in column 0 two, but
+// the rows are written one a clock, older first, so a tile can stay longer behind another's. A fourth is an
+// L1Fault, and a program that can need one is refused before it runs (receiver_refusal, below; decided 2026-12-16). The fabric has no flow control, so results never wait: a FIFO past its depth is
+// an L1Fault, and so is a result with no result tile to go to (the RTL's RESULT_WITHOUT_COMMAND).
+// The wire's shadow fields (ArrayResult's command and row) are never read to steer: each word is CHECKED against
+// the tile and row the receiver gave it, and a mismatch (a wrong phase bit) is an L1Fault.
 //
 // THE COMBINER writes each row as it leaves into the result tile's L2 slot (a Result, l2_program.hpp),
 // applying the tile's epilogue: bias[j] added to column j, then ReLU. A row is the tile's w int32
@@ -52,7 +63,9 @@
 #include <sw/kpu/cycle/link.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <cstddef>
 #include <cstdint>
@@ -70,7 +83,7 @@ class Combiner : public Component {
 public:
     struct Config {
         std::uint32_t cols = 4;         // C: the array's columns, one FIFO each
-        std::uint32_t fifo_depth = 4;   // results a FIFO holds
+        std::uint32_t fifo_depth = 4;   // results each of a column's two phase FIFOs holds
         std::uint32_t row_bytes = 16;   // the L2's row: at least 4 bytes a column of a tile
         // The PE array's MAC is fp32 (fused): its result words pass through as they are. A merge into an L2
         // partial, and the int32 epilogue, are refused on its results: L-B fuses each product of a reduction
@@ -151,35 +164,11 @@ public:
     void evaluate(Cycle now) override {
         if (!writes_) throw std::logic_error(where(now) + ": not connected");
         bool moved = false;
-        // Each column's result into its FIFO; a padded one is dropped.
+        // Each column's results into its phase's FIFO, steered by the bit and by order (above).
         for (std::uint32_t j = 0; j < config_.cols; ++j)
             while (north_[j]->can_pop(now)) {
-                const ArrayResult r = north_[j]->pop(now);
+                take(now, j, north_[j]->pop(now));
                 moved = true;
-                if (r.padded) {
-                    ++dropped_;
-                    continue;
-                }
-                const auto it = by_command_.find(r.command);
-                if (it == by_command_.end() || done_[it->second])
-                    throw L1Fault(where(now) + ": a result from PE(" + std::to_string(r.row) + "," +
-                                  std::to_string(j) + ") for command " + std::to_string(r.command) +
-                                  ", which produces no result tile still to write");
-                const Tile& t = tiles_[it->second];
-                if (j >= t.cols || r.row >= t.rows)
-                    throw std::logic_error(where(now) + ": a result from PE(" + std::to_string(r.row) + "," +
-                                           std::to_string(j) + ") for command " + std::to_string(r.command) +
-                                           ", past its " + std::to_string(t.rows) + " x " + std::to_string(t.cols) +
-                                           " tile");
-                if (!started_[it->second]) {
-                    started_[it->second] = true;
-                    counters().accept();
-                }
-                fifos_[j].push_back(r);
-                fifo_max_[j] = std::max(fifo_max_[j], fifos_[j].size());
-                if (fifos_[j].size() > config_.fifo_depth)
-                    throw L1Fault(where(now) + ": column " + std::to_string(j) + "'s north FIFO overflows its " +
-                                  std::to_string(config_.fifo_depth) + " results");
             }
         // The next merge's partial, staged: its rows read and taken as they come back, then its token.
         if (stage_ < tiles_.size()) {
@@ -215,13 +204,13 @@ public:
             array_row(now, moved);
         }
         bool held = false;
-        for (const auto& f : fifos_) held = held || !f.empty();
+        for (const auto& f : fifos_) held = held || !f[0].empty() || !f[1].empty();
         if (moved || held) counters().busy();
     }
 
     [[nodiscard]] bool idle() const override {
         for (const auto& f : fifos_)
-            if (!f.empty()) return false;
+            if (!f[0].empty() || !f[1].empty()) return false;
         // No partial's read still out, and no staged partial's token still to send.
         const bool unsent = stage_ < tiles_.size() && partial_in_ == tiles_[stage_].rows && !token_sent_;
         return asked_ == partial_in_ && !unsent;
@@ -229,9 +218,14 @@ public:
 
     void check(Cycle now) const override {
         for (std::uint32_t j = 0; j < config_.cols; ++j)
-            if (fifos_[j].size() > config_.fifo_depth)
-                throw std::logic_error(where(now) + ": column " + std::to_string(j) + "'s FIFO holds " +
-                                       std::to_string(fifos_[j].size()) + " results");
+            for (std::uint32_t p = 0; p < 2; ++p)
+                if (fifos_[j][p].size() > config_.fifo_depth)
+                    throw std::logic_error(where(now) + ": column " + std::to_string(j) + "'s phase-" + std::to_string(p) +
+                                           " FIFO holds " + std::to_string(fifos_[j][p].size()) + " results");
+        for (std::uint32_t p = 0; p < 2; ++p)
+            if (live(p) > kPhaseTiles)
+                throw std::logic_error(where(now) + ": phase " + std::to_string(p) + " holds " + std::to_string(live(p)) +
+                                       " tiles");
     }
 
     void reset() override { clear(); }
@@ -243,8 +237,8 @@ public:
                                   ": " + std::to_string(records_[head_].rows.size()) + " of " +
                                   std::to_string(tiles_[head_].rows) + " rows written)"
                             : "all " + std::to_string(tiles_.size()) + " result tiles written";
-        d += "; FIFOs:";
-        for (const auto& f : fifos_) d += " " + std::to_string(f.size());
+        d += "; FIFOs (phase 0/1):";
+        for (const auto& f : fifos_) d += " " + std::to_string(f[0].size()) + "/" + std::to_string(f[1].size());
         return d;
     }
 
@@ -253,9 +247,16 @@ public:
     [[nodiscard]] std::uint64_t dropped() const { return dropped_; }
     // Clocks an array tile's whole row waited in the FIFOs for room in the crossing into the L2.
     [[nodiscard]] std::uint64_t write_waits() const { return write_waits_; }
-    // Column j's FIFO: the results it holds now, and the most it held.
-    [[nodiscard]] std::size_t fifo(std::uint32_t j) const { return fifos_.at(j).size(); }
+    // Column j's FIFOs: the results they hold now, and the most they held at once; and each phase's alone.
+    [[nodiscard]] std::size_t fifo(std::uint32_t j) const { return fifos_.at(j)[0].size() + fifos_.at(j)[1].size(); }
     [[nodiscard]] std::size_t fifo_max(std::uint32_t j) const { return fifo_max_.at(j); }
+    [[nodiscard]] std::size_t fifo(std::uint32_t j, std::uint32_t phase) const { return fifos_.at(j).at(phase).size(); }
+    [[nodiscard]] std::size_t fifo_max(std::uint32_t j, std::uint32_t phase) const { return phase_max_.at(j).at(phase); }
+    // The most result tiles a phase held in the receiver at once (at most kPhaseTiles).
+    [[nodiscard]] std::size_t phase_tiles_max(std::uint32_t phase) const { return live_max_[phase & 1]; }
+    // The result tiles a phase holds: a queue entry each (its slot, rows and epilogue). 600 random sequences on an
+    // 8 x 8 array needed at most 3 (docs/plans/result-path.md §3.3).
+    static constexpr std::size_t kPhaseTiles = 3;
 
 private:
     struct Tile {
@@ -266,6 +267,74 @@ private:
         bool merge = false;   // into the partial the slot holds
         std::optional<StreamerCommand::Vector> vector;   // a vector command's: rows from the vector buffer
     };
+    // A word in a phase FIFO: its value, and the tile and row the receiver gave it (its own counts, not the wire's).
+    struct Word {
+        std::int32_t value = 0;
+        std::size_t tile = 0;
+        std::uint32_t row = 0;
+    };
+    // Where column j is in a phase: the index of its tile in that phase's order, and the words of it taken.
+    struct Place {
+        std::size_t at = 0;
+        std::uint32_t taken = 0;
+    };
+    // The tiles a phase holds in the receiver: opened, not yet written.
+    [[nodiscard]] std::size_t live(std::uint32_t p) const { return order_[p].size() - written_[p]; }
+
+    // Column j's result `r`, steered by its phase bit and the column's count (above), checked against the shadow.
+    void take(Cycle now, std::uint32_t j, const ArrayResult& r) {
+        const std::uint32_t p = r.phase ? 1 : 0;
+        const std::string from = "a result from PE(" + std::to_string(r.row) + "," + std::to_string(j) + ") for command " +
+                                 std::to_string(r.command);
+        const auto no_tile = [&] {
+            return L1Fault(where(now) + ": " + from + ", which produces no result tile still to write");
+        };
+        Place& at = place_[j][p];
+        if (at.at == order_[p].size()) {   // the column has no tile of this phase open
+            if (j != 0)
+                throw L1Fault(where(now) + ": " + from + ", phase " + std::to_string(p) + ", reached column " +
+                              std::to_string(j) + " before any reached column 0");
+            while (next_ < tiles_.size() && tiles_[next_].vector) ++next_;
+            if (next_ == tiles_.size()) throw no_tile();
+            order_[p].push_back(next_++);
+            live_max_[p] = std::max(live_max_[p], live(p));
+            if (live(p) > kPhaseTiles)
+                throw L1Fault(where(now) + ": " + from + " opens tile " + std::to_string(live(p)) + " of phase " +
+                              std::to_string(p) + " in the receiving buffer, which holds " + std::to_string(kPhaseTiles) +
+                              " a phase");
+        }
+        const std::size_t n = order_[p][at.at];
+        const Tile& t = tiles_[n];
+        const std::uint32_t row = at.taken;
+        if (++at.taken == t.rows) {
+            ++at.at;
+            at.taken = 0;
+        }
+        // The shadow check: the tile and row the bit and the count gave the word are its own.
+        if (r.command != t.command || r.row != row) {
+            const auto it = by_command_.find(r.command);
+            if (it == by_command_.end() || done_[it->second]) throw no_tile();
+            throw L1Fault(where(now) + ": " + from + " was steered by its phase bit (" + std::to_string(p) + ") to row " +
+                          std::to_string(row) + " of command " + std::to_string(t.command) + "'s tile");
+        }
+        if (r.padded) {   // a column past the tile's: counted, and dropped
+            ++dropped_;
+            return;
+        }
+        if (j >= t.cols)
+            throw std::logic_error(where(now) + ": " + from + ", past its " + std::to_string(t.rows) + " x " +
+                                   std::to_string(t.cols) + " tile");
+        if (!started_[n]) {
+            started_[n] = true;
+            counters().accept();
+        }
+        fifos_[j][p].push_back(Word{r.value, n, row});
+        phase_max_[j][p] = std::max(phase_max_[j][p], fifos_[j][p].size());
+        fifo_max_[j] = std::max(fifo_max_[j], fifo(j));
+        if (fifos_[j][p].size() > config_.fifo_depth)
+            throw L1Fault(where(now) + ": column " + std::to_string(j) + "'s north FIFO overflows its " +
+                          std::to_string(config_.fifo_depth) + " results (phase " + std::to_string(p) + ")");
+    }
     static std::uint32_t word(const std::vector<std::uint8_t>& b, std::size_t j) {
         std::uint32_t v = 0;
         for (std::uint32_t k = 0; k < 4; ++k) v |= std::uint32_t(b[j * 4 + k]) << (8 * k);
@@ -399,66 +468,72 @@ private:
         }
     }
 
-    // An array tile's next row, when every column of the tile has its element (and, a merge, its whole partial is
-    // in): the oldest tile's that has one, among the head and the array tiles behind it up to the next vector tile.
-    // Two tiles' results interleave in a column (streamer.hpp's drain rule, #890), so a column's FIFO keeps them
-    // by tile, each tile's in row order, and a later tile's row may be written before an earlier tile's last.
-    // One row a clock goes to the L2.
+    // An array tile's next row: phase p's oldest open tile's, when every column of the tile holds its element at the
+    // head of its phase-p FIFO (and, a merge, its whole partial is in). Both phases ready: the older tile's first. A
+    // tile behind a vector tile not yet written waits (the L2 program is in order). One row a clock goes to the L2.
     void array_row(Cycle now, bool& moved) {
-        for (std::size_t n = head_; n < tiles_.size() && !tiles_[n].vector; ++n) {
-            if (done_[n]) continue;
+        std::optional<std::uint32_t> pick;
+        for (std::uint32_t p = 0; p < 2; ++p) {
+            if (front_[p] == order_[p].size()) continue;
+            const std::size_t n = order_[p][front_[p]];
             const Tile& t = tiles_[n];
-            Record& rec = records_[n];
-            const std::uint32_t row = static_cast<std::uint32_t>(rec.rows.size());
+            bool behind_vector = false;
+            for (std::size_t m = head_; m < n && !behind_vector; ++m) behind_vector = tiles_[m].vector && !done_[m];
+            if (behind_vector) continue;
             if (t.merge && !(stage_ == n && partial_in_ == t.rows)) continue;
-            // Each column's first result of this tile's.
-            std::vector<std::deque<ArrayResult>::iterator> at(t.cols);
+            const std::uint32_t row = static_cast<std::uint32_t>(records_[n].rows.size());
             bool whole = true;
             for (std::uint32_t j = 0; j < t.cols && whole; ++j) {
-                at[j] = std::find_if(fifos_[j].begin(), fifos_[j].end(),
-                                     [&](const ArrayResult& r) { return r.command == t.command; });
-                whole = at[j] != fifos_[j].end();
+                const auto& f = fifos_[j][p];
+                whole = !f.empty() && f.front().tile == n;
+                if (whole && f.front().row != row)
+                    throw std::logic_error(where(now) + ": column " + std::to_string(j) + "'s phase-" + std::to_string(p) +
+                                           " FIFO holds row " + std::to_string(f.front().row) + " of command " +
+                                           std::to_string(t.command) + " first, row " + std::to_string(row) + " expected");
             }
-            if (!whole) continue;
-            // The row waits in the FIFOs while the crossing into the L2 is full: two tiles' rows can come one a
-            // clock, faster than the L2's banks take them. A FIFO past its depth is still a fault.
-            if (!writes_->can_push(now)) {
-                ++write_waits_;
-                return;
-            }
-            std::vector<std::uint8_t> bytes(config_.row_bytes, 0);
-            for (std::uint32_t j = 0; j < t.cols; ++j) {
-                const ArrayResult r = *at[j];
-                if (r.row != row)
-                    throw std::logic_error(where(now) + ": column " + std::to_string(j) + "'s FIFO holds PE(" +
-                                           std::to_string(r.row) + ")'s result for command " + std::to_string(r.command) +
-                                           " first, row " + std::to_string(row) + " expected");
-                fifos_[j].erase(at[j]);
-                std::int64_t v = r.value;
-                std::uint32_t u = 0;
-                if (t.merge) {   // the partial plus the result, int32 with wrap
-                    std::uint32_t p = 0;
-                    for (std::uint32_t b = 0; b < 4; ++b) p |= std::uint32_t((*partial_[row])[std::size_t(j) * 4 + b]) << (8 * b);
-                    u = p + static_cast<std::uint32_t>(v);
-                } else {
-                    if (!t.epilogue.bias.empty()) v += t.epilogue.bias[j];
-                    std::int32_t out = static_cast<std::int32_t>(static_cast<std::uint32_t>(v));
-                    if (t.epilogue.relu) out = std::max<std::int32_t>(out, 0);
-                    u = static_cast<std::uint32_t>(out);
-                }
-                for (std::uint32_t b = 0; b < 4; ++b) bytes[std::size_t(j) * 4 + b] = static_cast<std::uint8_t>(u >> (8 * b));
-            }
-            writes_->push(now, L2RowWrite{++id_, t.slot, row, t.rows, t.tile, std::move(bytes), t.merge});
-            rec.rows.push_back(now);
-            moved = true;
-            if (rec.rows.size() == t.rows) {
-                rec.result = now;   // `result`: the tile's last row is written
-                counters().complete();
-                done_[n] = true;
-                advance();
-                if (t.merge) start_partial(n + 1);
-            }
+            if (whole && (!pick || n < order_[*pick][front_[*pick]])) pick = p;
+        }
+        if (!pick) return;
+        // The row waits in the FIFOs while the crossing into the L2 is full: two tiles' rows can come one a clock,
+        // faster than the L2's banks take them. A FIFO past its depth is still a fault.
+        if (!writes_->can_push(now)) {
+            ++write_waits_;
             return;
+        }
+        const std::uint32_t p = *pick;
+        const std::size_t n = order_[p][front_[p]];
+        const Tile& t = tiles_[n];
+        Record& rec = records_[n];
+        const std::uint32_t row = static_cast<std::uint32_t>(rec.rows.size());
+        std::vector<std::uint8_t> bytes(config_.row_bytes, 0);
+        for (std::uint32_t j = 0; j < t.cols; ++j) {
+            const Word w = fifos_[j][p].front();
+            fifos_[j][p].pop_front();
+            std::int64_t v = w.value;
+            std::uint32_t u = 0;
+            if (t.merge) {   // the partial plus the result, int32 with wrap
+                std::uint32_t q = 0;
+                for (std::uint32_t b = 0; b < 4; ++b) q |= std::uint32_t((*partial_[row])[std::size_t(j) * 4 + b]) << (8 * b);
+                u = q + static_cast<std::uint32_t>(v);
+            } else {
+                if (!t.epilogue.bias.empty()) v += t.epilogue.bias[j];
+                std::int32_t out = static_cast<std::int32_t>(static_cast<std::uint32_t>(v));
+                if (t.epilogue.relu) out = std::max<std::int32_t>(out, 0);
+                u = static_cast<std::uint32_t>(out);
+            }
+            for (std::uint32_t b = 0; b < 4; ++b) bytes[std::size_t(j) * 4 + b] = static_cast<std::uint8_t>(u >> (8 * b));
+        }
+        writes_->push(now, L2RowWrite{++id_, t.slot, row, t.rows, t.tile, std::move(bytes), t.merge});
+        rec.rows.push_back(now);
+        moved = true;
+        if (rec.rows.size() == t.rows) {
+            rec.result = now;   // `result`: the tile's last row is written
+            counters().complete();
+            done_[n] = true;
+            ++front_[p];
+            ++written_[p];
+            advance();
+            if (t.merge) start_partial(n + 1);
         }
     }
     // The head past every tile written.
@@ -480,6 +555,14 @@ private:
     void clear() {
         fifos_.assign(config_.cols, {});
         fifo_max_.assign(config_.cols, 0);
+        phase_max_.assign(config_.cols, {0, 0});
+        place_.assign(config_.cols, {});
+        for (std::uint32_t p = 0; p < 2; ++p) {
+            order_[p].clear();
+            front_[p] = written_[p] = 0;
+            live_max_[p] = 0;
+        }
+        next_ = 0;
         records_.assign(tiles_.size(), Record{});
         started_.assign(tiles_.size(), false);
         done_.assign(tiles_.size(), false);
@@ -501,8 +584,15 @@ private:
     Config config_;
     std::vector<Tile> tiles_;
     std::map<std::uint32_t, std::size_t> by_command_;   // a command's result tile
-    std::vector<std::deque<ArrayResult>> fifos_;
-    std::vector<std::size_t> fifo_max_;
+    std::vector<std::array<std::deque<Word>, 2>> fifos_;   // per column, one FIFO a phase
+    std::vector<std::size_t> fifo_max_;                     // per column, both phases' at once
+    std::vector<std::array<std::size_t, 2>> phase_max_;
+    std::vector<std::array<Place, 2>> place_;               // per column, where it is in each phase
+    std::vector<std::size_t> order_[2];                     // each phase's tiles, in the order column 0 opened them
+    std::size_t front_[2] = {0, 0};                         // each phase's oldest tile not yet written
+    std::size_t written_[2] = {0, 0};
+    std::size_t live_max_[2] = {0, 0};
+    std::size_t next_ = 0;                                  // the next result tile a phase may open
     std::vector<Record> records_;
     std::vector<bool> started_, done_;   // by tile: its first result in; its last row written
     std::size_t head_ = 0;
@@ -519,6 +609,77 @@ private:
     std::uint32_t asked_ = 0, partial_in_ = 0;
     std::vector<std::optional<std::vector<std::uint8_t>>> partial_;
 };
+
+// Whether a Streamer program can put more tiles of one phase in the receiving buffer than it holds (#891;
+// docs/plans/result-path.md §3.3): empty when it cannot, else why. Checked from the commands alone, before anything
+// runs, as a bound every schedule meets (the Streamer's rules give the least gaps; memory only widens them):
+//   - command m ends at E_m = F_m + lead_m + K_m and the next fires at F_m + lead_m + I_m or later, I_m = max(K, h, w)
+//     at least; so E_n - E_m >= S(m, n) = I_m + ... + I_(n-1) + K_n - K_m (the leads only add);
+//   - result tile X (h x w) is in the receiver from its end until its last row is written: w + 2h - 3 clocks for the
+//     row to be whole at its far column, and then the rows ahead of it, written one a clock, older first, which the
+//     bound allows h / 2 clocks (rounded up). The sweep in test_cycle_combiner.cpp runs random sequences through the
+//     receiver and finds every one that needs a fourth tile refused, with this term or none; a full h would refuse a
+//     ragged edge with a short K (16 x 16, 16 x 4, 4 x 16, 4 x 4 at K = 4, then 16 x 16);
+//   - the next kPhaseTiles tiles of its phase end an even gap after X and after each other, each at least the drain
+//     rule's 2h - 1 of the one before: G_1 = even(max(2h_X - 1, S(X, Y_1))), G_k = G_(k-1) + even(max(2h_(Y_(k-1))
+//     - 1, S(Y_(k-1), Y_k))), and at least even(S(X, Y_k)).
+// If the last of them can open while X is there, the program is refused. A wait for the L2 can still stretch X's
+// stay (the L2's banks are the placement's to keep free: §3.4), and the receiver's fault stays the guard for that.
+inline std::string receiver_refusal(const StreamerProgram& cmds) {
+    constexpr std::size_t kHeld = Combiner::kPhaseTiles;
+    const std::size_t n = cmds.size();
+    std::vector<std::int64_t> pos(n);   // E_m's lower bound, up to a constant: the intervals before it, plus K_m
+    std::int64_t before = 0;
+    for (std::size_t m = 0; m < n; ++m) {
+        const StreamerCommand& c = cmds[m];
+        pos[m] = before + std::int64_t(c.k);
+        before += std::int64_t(std::max({c.k, c.a.lanes, c.b.lanes}));
+    }
+    std::vector<std::size_t> tiles;   // the array's result tiles, in command order
+    for (std::size_t m = 0; m < n; ++m)
+        if (cmds[m].result && !cmds[m].vector && cmds[m].last) tiles.push_back(m);
+    const auto even = [](std::int64_t g) { return g % 2 == 0 ? g : g + 1; };
+    const auto rows = [&](std::size_t i) { return std::int64_t(cmds[tiles[i]].a.lanes); };
+    const auto shape = [&](std::size_t i) {
+        const StreamerCommand& c = cmds[tiles[i]];
+        return std::to_string(c.a.lanes) + " x " + std::to_string(c.b.lanes) + ", K = " + std::to_string(c.k);
+    };
+    for (std::size_t x = 0; x < tiles.size(); ++x) {
+        const std::int64_t hx = rows(x);
+        const std::int64_t stay = std::int64_t(cmds[tiles[x]].b.lanes) + 2 * hx - 3 + (hx + 1) / 2;
+        // The later tiles of X's phase, chosen in order, each within X's stay: a depth-first search, bounded by the
+        // stay (every tile ends at least a clock after the one before).
+        std::vector<std::size_t> chosen{x};
+        std::vector<std::int64_t> at{0};
+        const std::function<std::string(std::size_t)> grow = [&](std::size_t from) -> std::string {
+            if (chosen.size() == kHeld + 1) {
+                std::string names, shapes;
+                for (std::size_t i = 0; i < chosen.size(); ++i) {
+                    names += (i ? i + 1 == chosen.size() ? " and " : ", " : "") + std::to_string(tiles[chosen[i]]);
+                    shapes += (i ? "; " : "") + shape(chosen[i]);
+                }
+                return "commands " + names + " (result tiles " + shapes + ") can be in the receiving buffer in one phase at "
+                       "once, the last ending " + std::to_string(at.back()) + " clocks after the first, within its " +
+                       std::to_string(stay) + " clocks there: the receiver holds " + std::to_string(kHeld) +
+                       " tiles a phase (docs/plans/result-path.md §3.3)";
+            }
+            for (std::size_t y = from; y < tiles.size() && pos[tiles[y]] - pos[tiles[x]] <= stay; ++y) {
+                const std::size_t prev = chosen.back();
+                const std::int64_t g = std::max(at.back() + even(std::max(2 * rows(prev) - 1, pos[tiles[y]] - pos[tiles[prev]])),
+                                                even(pos[tiles[y]] - pos[tiles[x]]));
+                if (g > stay) continue;
+                chosen.push_back(y);
+                at.push_back(g);
+                if (std::string why = grow(y + 1); !why.empty()) return why;
+                chosen.pop_back();
+                at.pop_back();
+            }
+            return {};
+        };
+        if (std::string why = grow(x + 1); !why.empty()) return why;
+    }
+    return {};
+}
 
 // The slots' credits, every cycle: each slot's is held by the BlockMover or the Streamer, never
 // both, and by neither while the L2's slot is live.

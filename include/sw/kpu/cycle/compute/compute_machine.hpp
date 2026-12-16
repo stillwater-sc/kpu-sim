@@ -43,6 +43,7 @@ struct ComputeOptions {
     bool log = true;                         // the array's MAC and launch log
     std::uint32_t read_delay = 32;
     std::int32_t drain_adjust = 0;
+    std::int64_t phase_flip = -1;            // the command whose phase bit is inverted, for the receiver's tests (#891)
     std::uint32_t bus_bytes = 16;
     double kpu_ghz = 1.0;
     double l2_ghz = 0.25;
@@ -82,7 +83,7 @@ inline ComputeParts build_compute(Simulator& sim, Domain& kpu, Domain& l2d, Comp
     p.l2 = &sim.add<L2>("l2", l2d, o.l2, program);
     p.st = &sim.add<Streamer>("st", kpu,
                               Streamer::Config{o.lanes, cols, o.l2.slots, o.l2.rows_per_slot, o.l2.row_bytes, 1,
-                                               o.read_delay, 0, o.drain_adjust},
+                                               o.read_delay, 0, o.drain_adjust, 0, o.phase_flip},
                               commands, program);
     p.array = &sim.add<PEArray>("array", kpu, PEArray::Config{o.lanes, cols, 1, o.log});
     p.combiner = &sim.add<Combiner>("combiner", kpu, Combiner::Config{cols, o.fifo_depth ? o.fifo_depth : cols, o.l2.row_bytes},

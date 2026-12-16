@@ -899,6 +899,30 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
     return out;
 }
 
+// Whether a plan's Streamer programs can put more tiles of one phase in a node's receiving buffer than it holds
+// (#891): empty when none can, else the node and why (combiner.hpp's receiver_refusal). run_distributed refuses
+// such a program before the machine runs, and csp-gen (below) before it writes one.
+inline std::string receiver_refusal(const DistributedPlan& plan) {
+    for (std::size_t t = 0; t < plan.program.nodes.size(); ++t)
+        if (std::string why = receiver_refusal(plan.program.nodes[t].commands); !why.empty())
+            return "node " + std::to_string(t) + "'s " + why;
+    return {};
+}
+
+// The same for a program, as L-CA would plan it: L-B runs it on synthesized inputs for its order, and the plan is
+// built from that. Empty also when L-CA cannot plan the program at all (DistributedUnsupported): what is refused
+// here is only what the receiver cannot hold.
+inline std::string receiver_refusal(const dist::DistributedProgram& p, const program::platform::DeviceSpecification& d) {
+    if (!dist::validate_structure(p).empty() || !unsupported(p, d).empty()) return {};
+    dist::DistributedBehavioral lb;
+    lb.run(p, dist::distributed_inputs(p, 1));
+    try {
+        return receiver_refusal(plan_distributed(p, d, lb.executed()));
+    } catch (const DistributedUnsupported&) {
+        return {};
+    }
+}
+
 // Callbacks around the machine's run, for a caller that records it (machine_run.hpp): `before` once
 // the machine is built and its channels loaded, `after` once it has run, finished or not, so a run
 // that deadlocks is recorded too.
@@ -933,6 +957,8 @@ inline DistributedRun run_distributed(const dist::DistributedProgram& p, const p
     dist::DistributedBehavioral lb;   // the oracle, and the order the L2 programs take
     lb.run(p, inputs);
     const DistributedPlan plan = plan_distributed(p, d, lb.executed());
+    if (std::string why = receiver_refusal(plan); !why.empty())   // before the machine runs, not a fault mid-run
+        throw DistributedUnsupported("run_distributed: dcsp " + p.name + ": " + why);
     const DistributedLayout& L = plan.layout;
     DmmMachine m(d, plan.program, o);
 

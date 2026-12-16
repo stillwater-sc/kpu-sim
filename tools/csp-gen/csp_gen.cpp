@@ -24,6 +24,7 @@
 #include <sw/kpu/program/csp/gen/distributed_gather.hpp>
 #include <sw/kpu/program/csp/gen/distributed_transpose.hpp>
 #include <sw/kpu/program/csp/gen/distributed_window.hpp>
+#include <sw/kpu/cycle/system/run_distributed.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
@@ -43,6 +44,8 @@ namespace {
 namespace gen = sw::kpu::program::csp::gen;
 namespace lang = sw::kpu::program::csp::lang;
 namespace platform = sw::kpu::program::platform;
+namespace csp = sw::kpu::program::csp;
+namespace cycle = sw::kpu::cycle;
 
 const char* kUsage =
 R"(kpu-csp-gen -- write a CSP program: an operator's canonical schedule on a mesh, as csp 2.
@@ -201,12 +204,20 @@ int main(int argc, char** argv) {
         std::string text;
         try {
             const platform::DeploymentSpec spec = platform::read_spec_file(a["--target"]);
+            // A program is written only if L-CA's receiving buffer can hold its tiles' results (#891): L-B runs it once
+            // for the order L-CA plans in, and a sequence that can put more tiles of one phase in a node's receiver than
+            // it holds is refused with the reason (docs/plans/result-path.md §3.3).
+            const auto emit = [&](const csp::DistributedProgram& p) {
+                if (std::string why = cycle::receiver_refusal(p, spec.device(0)); !why.empty())
+                    throw std::runtime_error("the schedule's results cannot be received at L-CA: " + why);
+                return lang::print_distributed(p);
+            };
             if (o.algo == "gather") {
                 // P4 (#616): --size rows of a --size-row table, --tile wide, gathered and scattered by index.
                 gen::DistributedGather g;
                 g.m = g.table_rows = g.out_rows = static_cast<sw::kpu::program::Dim>(size);
                 g.cols = g.tile = static_cast<sw::kpu::program::Dim>(tile);
-                text = lang::print_distributed(gen::generate_distributed_gather(g, spec.device(0)));
+                text = emit(gen::generate_distributed_gather(g, spec.device(0)));
             } else if (o.algo == "append") {
                 // P9 (#615): --size / --tile positions decoded, each appended and its window of 3 re-read.
                 if (size % tile != 0 || size / tile < 1) {
@@ -218,14 +229,14 @@ int main(int argc, char** argv) {
                 g.prefix = 2;
                 g.window = 3;
                 g.tile = static_cast<sw::kpu::program::Dim>(tile);
-                text = lang::print_distributed(gen::generate_distributed_append(g, spec.device(0)));
+                text = emit(gen::generate_distributed_append(g, spec.device(0)));
             } else if (o.algo == "chained") {
                 // P8 (#614): E = (A . B) . D, every operand --size x --size, T = A . B fused in L2.
                 gen::DistributedChainedGemm g;
                 g.m = g.k = g.n = g.p = static_cast<sw::kpu::program::Dim>(size);
                 g.tile = static_cast<sw::kpu::program::Dim>(tile);
                 g.type = "fp32";
-                text = lang::print_distributed(gen::generate_distributed_chained_gemm(g, spec.device(0)));
+                text = emit(gen::generate_distributed_chained_gemm(g, spec.device(0)));
             } else if (o.algo == "transpose") {
                 // P7 (#613): Y = X^T, --size x --size, one tile per node of a square mesh.
                 const auto& dv = spec.device(0);
@@ -239,7 +250,7 @@ int main(int argc, char** argv) {
                 gen::DistributedTranspose g;
                 g.m = g.n = static_cast<sw::kpu::program::Dim>(size);
                 g.type = dt == "int8" ? "int32" : "fp32";
-                text = lang::print_distributed(gen::generate_distributed_transpose(g, spec.device(0)));
+                text = emit(gen::generate_distributed_transpose(g, spec.device(0)));
             } else if (o.algo == "box3x3") {
                 // P2 (#612): a 3 x 3 box filter of a --size x --size X, one tile per node: the tile is
                 // the mesh's, so --tile must be it (not silently another).
@@ -254,21 +265,21 @@ int main(int argc, char** argv) {
                 gen::DistributedWindow g;
                 g.m = g.n = static_cast<sw::kpu::program::Dim>(size);
                 g.type = dt == "int8" ? "int32" : "fp32";
-                text = lang::print_distributed(gen::generate_distributed_box3x3(g, spec.device(0)));
+                text = emit(gen::generate_distributed_box3x3(g, spec.device(0)));
             } else if (o.algo == "rowsum") {
                 // P3 (#611): s = the sums of X's rows, --size x --size, chained west and broadcast back.
                 gen::DistributedRowReduction g;
                 g.m = g.n = static_cast<sw::kpu::program::Dim>(size);
                 g.tile = static_cast<sw::kpu::program::Dim>(tile);
                 g.type = dt == "int8" ? "int32" : "fp32";
-                text = lang::print_distributed(gen::generate_distributed_rowsum(g, spec.device(0)));
+                text = emit(gen::generate_distributed_rowsum(g, spec.device(0)));
             } else if (o.algo == "add") {
                 // P6 (#610): Z = X + Y, --size x --size, both operands streamed aligned into every node.
                 gen::DistributedElementwise g;
                 g.m = g.n = static_cast<sw::kpu::program::Dim>(size);
                 g.tile = static_cast<sw::kpu::program::Dim>(tile);
                 g.type = dt == "int8" ? "int32" : "fp32";
-                text = lang::print_distributed(gen::generate_distributed_add(g, spec.device(0)));
+                text = emit(gen::generate_distributed_add(g, spec.device(0)));
             } else if (o.algo == "broadcast") {
                 // P5 (#609): a vector of --size elements in tiles of --tile, to every node. An int8
                 // program's vector is int32, as a bias or a scale in its accumulator's system.
@@ -276,7 +287,7 @@ int main(int argc, char** argv) {
                 g.length = static_cast<sw::kpu::program::Dim>(size);
                 g.tile = static_cast<sw::kpu::program::Dim>(tile);
                 g.type = dt == "int8" ? "int32" : "fp32";
-                text = lang::print_distributed(gen::generate_distributed_broadcast(g, spec.device(0)));
+                text = emit(gen::generate_distributed_broadcast(g, spec.device(0)));
             } else {
                 gen::DistributedGemm g;
                 g.m = static_cast<sw::kpu::program::Dim>(dim_m);
@@ -357,7 +368,7 @@ int main(int argc, char** argv) {
                     g.c_type = "int8";
                     g.acc_type = "int32";
                 }
-                text = lang::print_distributed(gen::generate_distributed_gemm(g, spec.device(0)));
+                text = emit(gen::generate_distributed_gemm(g, spec.device(0)));
             }
         } catch (const std::exception& e) {
             std::cerr << "kpu-csp-gen: " << e.what() << "\n";

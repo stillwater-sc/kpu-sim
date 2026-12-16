@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -252,7 +253,7 @@ struct Four {
     std::unique_ptr<ComputeRig> r;
     Matrix a, b;
 };
-Four four(std::size_t result_link, std::uint32_t depth) {
+Four four(std::size_t result_link, std::uint32_t depth, std::int64_t phase_flip = -1) {
     const TileID ta = tile(MatrixID::A, 0), tb = tile(MatrixID::B, 0);
     L2Program p{l2_move(0, ta, kA, 16, 4), l2_move(1, tb, kB, 16, 4)};
     StreamerProgram cmds;
@@ -271,6 +272,7 @@ Four four(std::size_t result_link, std::uint32_t depth) {
     ComputeRig::Options o;
     o.result_link = result_link;
     o.fifo_depth = depth;
+    o.phase_flip = phase_flip;
     Four f{std::make_unique<ComputeRig>(p, cmds, o), operand(20, 4, 1), operand(21, 1, 4)};
     load_lanes(f.r->l3, kA, f.a, 1);
     load_lanes(f.r->l3, kB, transpose(f.b), 1);
@@ -288,6 +290,124 @@ TEST_CASE("Four tiles back to back: each 5 clocks after the last, their results 
     for (std::size_t n = 1; n < 4; ++n)
         CHECK(f.r->combiner.records()[n].rows[0] < f.r->combiner.records()[n - 1].rows[3]);   // interleaved
     for (std::uint32_t j = 0; j < 4; ++j) CHECK(f.r->combiner.fifo_max(j) <= 4);
+}
+
+TEST_CASE("The receiver steers by the phase bit (#891): two tiles a column, one FIFO a phase, a wrong bit faults",
+          "[cycle][combiner]") {
+    {
+        Four f = four(16, 0);
+        REQUIRE(f.r->sim.run_until_idle(kLimit));
+        for (std::uint32_t n = 0; n < 4; ++n) CHECK(read_result(f.r->l3, kC + 0x1000 * n, 4, 4) == product(f.a, f.b));
+        const auto& rec = f.r->st.records();
+        for (std::size_t n = 1; n < 4; ++n) CHECK(rec[n].phase != rec[n - 1].phase);
+        for (std::uint32_t j = 0; j < 4; ++j) {   // both phases' FIFOs carried results, on every column
+            CAPTURE(j);
+            CHECK(f.r->combiner.fifo_max(j, 0) > 0);
+            CHECK(f.r->combiner.fifo_max(j, 1) > 0);
+        }
+        for (std::uint32_t p = 0; p < 2; ++p) CHECK(f.r->combiner.phase_tiles_max(p) == 1);   // equal tiles: one at a time
+    }
+    // The second tile's bit inverted: its results land in the first tile's FIFOs, and the shadow check names it.
+    Four f = four(16, 0, 1);
+    REQUIRE_THROWS_WITH(f.r->sim.run_until_idle(kLimit), ContainsSubstring("was steered by its phase bit"));
+}
+
+// Tiles of the given shapes on an 8 x 8 array, each its own result: h x K of A times K x w of B, A and B one 8 x 8
+// operand each (slots 0 and 1), tile n in slot 2 + n, written back to kC + 0x1000 n. Rows are 32 bytes: 8 int32.
+struct Shape {
+    std::uint32_t h, w, k;
+};
+struct Seq {
+    std::unique_ptr<ComputeRig> r;
+    Matrix a, b;
+    StreamerProgram cmds;
+};
+Seq seq(const std::vector<Shape>& shapes) {
+    const TileID ta = tile(MatrixID::A, 0), tb = tile(MatrixID::B, 0);
+    L2Program p{l2_move(0, ta, kA, 32, 8), l2_move(1, tb, kB, 32, 8)};
+    StreamerProgram cmds;
+    for (std::uint32_t n = 0; n < shapes.size(); ++n) {
+        const Shape& s = shapes[n];
+        p.push_back(l2_feed(0, ta, s.h));
+        p.push_back(l2_feed(1, tb, s.w));
+        p.push_back(l2_result(2 + n, tile(MatrixID::C, n), s.h));
+        cmds.push_back({{0, ta, 0, s.h}, {1, tb, 0, s.w}, s.k, true, true, StreamerCommand::Result{2 + n, tile(MatrixID::C, n), {}}});
+    }
+    p.push_back(l2_release(0, ta));
+    p.push_back(l2_release(1, tb));
+    for (std::uint32_t n = 0; n < shapes.size(); ++n) {
+        p.push_back(l2_writeback(2 + n, tile(MatrixID::C, n), kC + 0x1000 * n, 32, shapes[n].h));
+        p.push_back(l2_release(2 + n, tile(MatrixID::C, n)));
+    }
+    ComputeRig::Options o;
+    o.l2 = L2::Config{std::uint32_t(2 + shapes.size()), 16, 4, 32, 4, 2, 1};
+    o.lanes = 8;
+    o.bus_bytes = 32;
+    o.read_delay = 160;   // every tile reads A's and B's row 0, both in bank 0: the reads queue
+    Seq q{std::make_unique<ComputeRig>(p, cmds, o), operand(22, 8, 8), operand(23, 8, 8), cmds};
+    const Matrix bt = transpose(q.b);
+    for (std::uint32_t m = 0; m < 8; ++m) {
+        std::vector<std::uint8_t> ra(32, 0), rb(32, 0);
+        for (std::uint32_t e = 0; e < 8; ++e) {
+            ra[e] = static_cast<std::uint8_t>(q.a[m][e]);
+            rb[e] = static_cast<std::uint8_t>(bt[m][e]);
+        }
+        q.r->l3.load(kA + std::uint64_t(m) * 32, ra);
+        q.r->l3.load(kB + std::uint64_t(m) * 32, rb);
+    }
+    return q;
+}
+// Tile n's result as written back: h rows of w int32 in 32-byte rows.
+Matrix read_wide(const L3Standin& l3, std::uint64_t at, std::uint32_t h, std::uint32_t w) {
+    Matrix c(h, std::vector<std::int32_t>(w));
+    for (std::uint32_t i = 0; i < h; ++i) {
+        const auto row = l3.peek(at + std::uint64_t(i) * 32, 32);
+        for (std::uint32_t j = 0; j < w; ++j) {
+            std::uint32_t u = 0;
+            for (std::uint32_t b = 0; b < 4; ++b) u |= std::uint32_t(row[j * 4 + b]) << (8 * b);
+            c[i][j] = static_cast<std::int32_t>(u);
+        }
+    }
+    return c;
+}
+Matrix part(const Matrix& a, const Matrix& b, const Shape& s) {
+    Matrix x(s.h, std::vector<std::int32_t>(s.k)), y(s.k, std::vector<std::int32_t>(s.w));
+    for (std::uint32_t i = 0; i < s.h; ++i)
+        for (std::uint32_t k = 0; k < s.k; ++k) x[i][k] = a[i][k];
+    for (std::uint32_t k = 0; k < s.k; ++k)
+        for (std::uint32_t j = 0; j < s.w; ++j) y[k][j] = b[k][j];
+    return product(x, y);
+}
+
+TEST_CASE("Short tiles behind a tall one (#891): a phase holds three tiles, and a fourth is an L1Fault",
+          "[cycle][combiner]") {
+    // An 8 x 8, K = 8 tile, then 1 x 1, K = 1 tiles. The tall one is in the receiver until its last row leaves its
+    // far column, 7 + 14 clocks after it ends; the drain rule keeps the short ones off its even gaps of 2..14, so the
+    // ones of its phase end 16, 18, 20... after it, and wait behind its rows in column 0's FIFO, written one a clock.
+    // The short ones end at odd gaps first (1, 3, ... 15: the other phase, written at once); from 16 on they share
+    // its phase. Eleven shorts put three tiles in phase 0, every one exact; thirteen open a fourth, and the receiver
+    // faults. The check before the run refuses both: it is a bound, and refuses more than the receiver needs.
+    const Shape tall{8, 8, 8}, one{1, 1, 1};
+    const auto shapes = [&](std::uint32_t shorts) {
+        std::vector<Shape> s{tall};
+        s.insert(s.end(), shorts, one);
+        return s;
+    };
+    {
+        const auto s = shapes(11);
+        Seq q = seq(s);
+        REQUIRE(q.r->sim.run_until_idle(kLimit));
+        CHECK(q.r->st.records()[0].phase == false);
+        CHECK(q.r->combiner.phase_tiles_max(0) == 3);
+        CHECK(q.r->combiner.phase_tiles_max(1) == 1);
+        for (std::uint32_t n = 0; n < s.size(); ++n) {
+            CAPTURE(n);
+            CHECK(read_wide(q.r->l3, kC + 0x1000 * n, s[n].h, s[n].w) == part(q.a, q.b, s[n]));
+        }
+    }
+    Seq q = seq(shapes(13));
+    CHECK_THAT(receiver_refusal(q.cmds), ContainsSubstring("the receiver holds 3 tiles a phase"));   // refused before
+    REQUIRE_THROWS_WITH(q.r->sim.run_until_idle(kLimit), ContainsSubstring("opens tile 4 of phase 0"));
 }
 
 TEST_CASE("A full crossing into the L2: whole rows wait in the north FIFOs, and a FIFO past its depth faults",
@@ -481,3 +601,84 @@ TEST_CASE("Combiner: on the fp32 MAC, a merge into an L2 partial and the int32 e
     CHECK_THROWS_WITH(Combiner("cmb", d, Combiner::Config{4, 4, 64, true}, {relu}), ContainsSubstring("int32 epilogue"));
     CHECK_NOTHROW(Combiner("cmb", d, Combiner::Config{4, 4, 64, false}, {merge}));
 }
+
+namespace {
+// A Streamer program of result tiles of the given shapes, as receiver_refusal reads it (no operands needed).
+StreamerProgram shaped(const std::vector<Shape>& shapes) {
+    StreamerProgram cmds;
+    for (std::uint32_t n = 0; n < shapes.size(); ++n)
+        cmds.push_back({{0, tile(MatrixID::A, 0), 0, shapes[n].h}, {1, tile(MatrixID::B, 0), 0, shapes[n].w}, shapes[n].k, true, true,
+                        StreamerCommand::Result{2 + n, tile(MatrixID::C, n), {}}});
+    return cmds;
+}
+}  // namespace
+
+TEST_CASE("The receiver's depth, checked before anything runs (#891): equal and ragged tiles pass, a tall tile "
+          "with short ones behind it is refused", "[cycle][combiner]") {
+    // A 16 x 16 array's programs: equal tiles, a ragged edge in M, N and both, a short K, all accepted.
+    const Shape t16{16, 16, 16};
+    CHECK(receiver_refusal(shaped(std::vector<Shape>(8, t16))).empty());
+    CHECK(receiver_refusal(shaped({t16, {16, 4, 16}, {4, 16, 16}, {4, 4, 16}, t16, {16, 4, 16}, {4, 16, 16}, {4, 4, 16}})).empty());
+    CHECK(receiver_refusal(shaped({{16, 16, 4}, {16, 4, 4}, {4, 16, 4}, {4, 4, 4}, {16, 16, 4}})).empty());
+    CHECK(receiver_refusal(shaped({t16, {1, 16, 16}, t16, {16, 1, 16}, {1, 1, 16}})).empty());
+    // A tall tile, then single-element tiles: two behind it pass (three tiles a phase at most), three are refused,
+    // naming the four.
+    std::vector<Shape> s{t16};
+    s.insert(s.end(), 2, Shape{1, 1, 1});
+    CHECK(receiver_refusal(shaped(s)).empty());
+    s.push_back(Shape{1, 1, 1});
+    const std::string why = receiver_refusal(shaped(s));
+    CHECK_THAT(why, ContainsSubstring("commands 0, 1, 2 and 3"));
+    CHECK_THAT(why, ContainsSubstring("16 x 16, K = 16"));
+}
+
+TEST_CASE("The receiver's depth check is sound (#891): every sequence that opens a fourth tile of a phase is refused",
+          "[cycle][combiner]") {
+    // Random sequences of tile shapes on an 8 x 8 array, run through the receiver itself: a run that faults on a fourth
+    // tile must be one the check refused. (Refusing more is allowed: the check is a bound.) Half the sequences are a
+    // tall tile and small ones behind it, which is what fills a phase; the rest are any shapes.
+    std::uint64_t seed = 12345;
+    const auto next = [&](std::uint32_t n) {
+        seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+        return static_cast<std::uint32_t>((seed >> 33) % n);
+    };
+    const std::uint32_t dims[] = {1, 2, 4, 8};
+    std::uint32_t faulted = 0, refused = 0;
+    // KPU_TRIALS widens the sweep by hand (1200 were run when the check was written: 29 needed a fourth tile).
+    const std::uint32_t kTrials = std::getenv("KPU_TRIALS") ? std::uint32_t(std::atoi(std::getenv("KPU_TRIALS"))) : 120;
+    for (std::uint32_t trial = 0; trial < kTrials; ++trial) {
+        std::vector<Shape> s;
+        const bool tall = trial % 2 == 0;
+        const std::uint32_t len = tall ? 8 + next(14) : 3 + next(10);
+        for (std::uint32_t i = 0; i < len; ++i)
+            s.push_back(tall ? Shape{dims[next(2)], dims[next(2)], dims[next(2)]} : Shape{dims[next(4)], dims[next(4)], dims[next(4)]});
+        if (tall) s.front() = Shape{8, 8, 8};
+        const bool refuse = !receiver_refusal(shaped(s)).empty();
+        refused += refuse;
+        Seq q = seq(s);
+        bool third = false;
+        try {
+            q.r->sim.run_until_idle(kLimit);
+        } catch (const std::exception& e) {
+            third = std::string(e.what()).find("opens tile 4") != std::string::npos;
+        }
+        faulted += third;
+        CAPTURE(trial, len);
+        if (third && !refuse) {
+            std::string d;
+            for (std::size_t i = 0; i < s.size(); ++i) {
+                d += std::to_string(s[i].h) + "x" + std::to_string(s[i].w) + "k" + std::to_string(s[i].k) + " fired " +
+                     std::to_string(q.r->st.records()[i].accepted) + " p" + std::to_string(q.r->st.records()[i].phase);
+                const auto& cr = q.r->combiner.records()[i];
+                d += " rows";
+                for (auto c : cr.rows) d += " " + std::to_string(c);
+                d += "\n";
+            }
+            WARN(d);
+        }
+        if (third) CHECK(refuse);
+    }
+    CHECK(faulted > 0);   // not vacuous: some sequences do need a fourth tile
+    WARN("receiver depth sweep: " << faulted << " of " << kTrials << " opened a fourth tile, " << refused << " refused");
+}
+
