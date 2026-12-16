@@ -366,6 +366,65 @@ TEST_CASE("The whole path, L3 to the array: one command's int32 results exact, a
     SECTION("a chain of three commands") { run(3); }
 }
 
+TEST_CASE("The phase bit (#891): each result carries the parity of its reduction's end, and interleaved tiles differ",
+          "[cycle][array][streamer]") {
+    // Four K = 4 reductions on a 4 x 4 array: the interval is 4, an even gap the drain rule refuses, so they fire 5
+    // apart and two tiles' results interleave on every column. The receiving buffer can tell them apart by the
+    // phase alone: a tile's results all carry its phase, consecutive tiles' differ, and a result of phase p reaches
+    // column j in a clock of parity p + j (plus a constant, the path's).
+    constexpr std::uint64_t kA = 0x10000, kB = 0x20000;
+    constexpr std::uint32_t K = 4, kTiles = 4;
+    const TileID ta{MatrixID::A, 0, 0, 0}, tb{MatrixID::B, 0, 0, 0};
+    const Matrix a = operand(14, 4, K), b = operand(15, K, 4), c = product(a, b);
+    L2Program p{l2_move(0, ta, kA, 16, 4), l2_move(1, tb, kB, 16, 4)};
+    StreamerProgram cmds;
+    for (std::uint32_t n = 0; n < kTiles; ++n) {
+        p.push_back(l2_feed(0, ta, 4));
+        p.push_back(l2_feed(1, tb, 4));
+        cmds.push_back({{0, ta, 0, 4}, {1, tb, 0, 4}, K, true, true, std::nullopt});
+    }
+    p.push_back(l2_release(0, ta));
+    p.push_back(l2_release(1, tb));
+    ArrayRig r(p, cmds, ArrayRig::Options{});
+    for (std::uint32_t m = 0; m < 4; ++m) {
+        std::vector<std::uint8_t> ra(16, 0), rb(16, 0);
+        for (std::uint32_t k = 0; k < K; ++k) {
+            ra[k] = static_cast<std::uint8_t>(a[m][k]);
+            rb[k] = static_cast<std::uint8_t>(b[k][m]);
+        }
+        r.l3.load(kA + std::uint64_t(m) * 16, ra);
+        r.l3.load(kB + std::uint64_t(m) * 16, rb);
+    }
+    REQUIRE(r.sim.run_until_idle(kLimit));
+
+    const auto& rec = r.st.records();
+    for (std::uint32_t n = 1; n < kTiles; ++n) {
+        CAPTURE(n);
+        const Cycle gap = rec[n].accepted - rec[n - 1].accepted;
+        CHECK(gap == 5);                              // the drain rule's odd gap
+        CHECK(rec[n].phase != rec[n - 1].phase);      // so the phases alternate
+    }
+    REQUIRE(r.north.got().size() == std::size_t(kTiles) * 16);
+    std::optional<std::uint32_t> parity;
+    std::map<std::uint32_t, std::uint32_t> interleaved;   // per column: results that left between another tile's
+    std::map<std::uint32_t, std::uint32_t> last_command;
+    for (const auto& g : r.north.got()) {
+        CAPTURE(g.at, g.r.col, g.r.row, g.r.command);
+        CHECK(g.r.phase == rec[g.r.command].phase);   // every result carries its reduction's phase
+        CHECK(g.r.value == c[g.r.row][g.r.col]);
+        const std::uint32_t q = static_cast<std::uint32_t>((g.at + g.r.col + (g.r.phase ? 1 : 0)) % 2);
+        if (!parity) parity = q;
+        CHECK(q == *parity);                          // phase p at column j: clocks of one parity, p + j
+        if (last_command.count(g.r.col) && last_command[g.r.col] != g.r.command) ++interleaved[g.r.col];
+        last_command[g.r.col] = g.r.command;
+    }
+    // Not vacuous: on every column the tiles' results alternate (more switches than the three a sequence needs).
+    for (std::uint32_t j = 0; j < 4; ++j) {
+        CAPTURE(j);
+        CHECK(interleaved[j] > kTiles - 1);
+    }
+}
+
 TEST_CASE("The array is sized from the deployment's fabric", "[cycle][array]") {
     const auto device = [](const std::string& f) {
         return sw::kpu::program::platform::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/" + f)
@@ -421,4 +480,64 @@ TEST_CASE("The array's Perfetto lanes: a span per multiply, one lane per PE", "[
     REQUIRE(r.sim.run_until_idle(kLimit));
     CHECK(r.array.macs().size() == 2 * 2 * 4);
     CHECK_NOTHROW(t.finish());
+}
+
+TEST_CASE("The phase is the end's parity, not a toggle (#891): a tall tile and two short ones behind it",
+          "[cycle][array][streamer]") {
+    // An 8 x 8, K = 8 tile, then two 1 x 1, K = 1 tiles. The drain rule spaces the reductions' ENDS (fired + K): the
+    // first short one fires at the interval, 8 after the tall one, and ends 1 after it; the second can fire a clock
+    // later but would end 2 after the tall one, an even gap below 15, so it fires 2 later and ends 3 after it. Both
+    // short tiles' results reach column 0 while the tall tile's are still leaving it. A toggle would give the tall
+    // tile and the second short one the same bit while they share the column; by parity they differ, and the two
+    // short ones, which share a phase, never share the column (each is one result).
+    constexpr std::uint64_t kA = 0x10000, kB = 0x20000;
+    const TileID ta{MatrixID::A, 0, 0, 0}, tb{MatrixID::B, 0, 0, 0};
+    const Matrix a = operand(16, 8, 8), b = operand(17, 8, 8), c = product(a, b);
+    L2Program p{l2_move(0, ta, kA, 16, 8), l2_move(1, tb, kB, 16, 8)};
+    StreamerProgram cmds;
+    for (std::uint32_t n = 0; n < 3; ++n) {
+        p.push_back(l2_feed(0, ta, n == 0 ? 8 : 1));
+        p.push_back(l2_feed(1, tb, n == 0 ? 8 : 1));
+        const std::uint32_t lanes = n == 0 ? 8 : 1, K = n == 0 ? 8 : 1;
+        cmds.push_back({{0, ta, 0, lanes}, {1, tb, 0, lanes}, K, true, true, std::nullopt});
+    }
+    p.push_back(l2_release(0, ta));
+    p.push_back(l2_release(1, tb));
+    ArrayRig::Options o;
+    o.lanes = 8;
+    ArrayRig r(p, cmds, o);
+    for (std::uint32_t m = 0; m < 8; ++m) {
+        std::vector<std::uint8_t> ra(16, 0), rb(16, 0);
+        for (std::uint32_t k = 0; k < 8; ++k) {
+            ra[k] = static_cast<std::uint8_t>(a[m][k]);
+            rb[k] = static_cast<std::uint8_t>(b[k][m]);
+        }
+        r.l3.load(kA + std::uint64_t(m) * 16, ra);
+        r.l3.load(kB + std::uint64_t(m) * 16, rb);
+    }
+    REQUIRE(r.sim.run_until_idle(kLimit));
+
+    const auto& rec = r.st.records();
+    const auto end = [&](std::uint32_t n) { return rec[n].accepted + cmds[n].k; };   // no init: no lead
+    CHECK(rec[1].accepted - rec[0].accepted == 8);
+    CHECK(rec[2].accepted - rec[1].accepted == 2);
+    CHECK(end(1) - end(0) == 1);
+    CHECK(end(2) - end(0) == 3);
+    for (std::uint32_t n = 0; n < 3; ++n) CHECK(rec[n].phase == (end(n) % 2 == 1));
+    CHECK(rec[0].phase != rec[1].phase);
+    CHECK(rec[1].phase == rec[2].phase);   // an even gap between the short ones
+    CHECK(rec[0].phase != rec[2].phase);   // a toggle would make these equal
+    // Column 0: the tall tile's last result leaves after the second short one's, so they share the column.
+    Cycle tall_last = 0, second = 0, first_short = 0;
+    for (const auto& g : r.north.got()) {
+        CAPTURE(g.at, g.r.col, g.r.row, g.r.command);
+        CHECK(g.r.phase == rec[g.r.command].phase);
+        if (!g.r.padded && g.r.command == 0) CHECK(g.r.value == c[g.r.row][g.r.col]);
+        if (g.r.col != 0) continue;
+        if (g.r.command == 0) tall_last = std::max(tall_last, g.at);
+        if (g.r.command == 1) first_short = g.at;
+        if (g.r.command == 2) second = g.at;
+    }
+    CHECK(second < tall_last);
+    CHECK(first_short < second);
 }

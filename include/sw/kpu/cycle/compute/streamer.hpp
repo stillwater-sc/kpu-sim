@@ -30,6 +30,13 @@
 //     gap: K = 16 on a 16 x 16 array took 31 clocks a tile, where the exact rule takes 17.) Results of
 //     two tiles then interleave on a column's north link, and the Combiner takes both (combiner.hpp).
 //
+// THE PHASE (#891, docs/plans/result-path.md §3.2): a reduction-ending command's results reach column j's north
+// edge at e + j + 2i, every one in a clock of the same parity, so the Streamer writes p = parity(e) on the command's
+// A elements (L1Element::phase), and the PE copies it into each result on `last`. Two reductions of one phase are an
+// even gap apart, which the drain rule makes 2h - 1 or more: one has left a column before the other reaches it. So
+// two tiles interleaved on a column always have opposite phases, and the receiving L1 stream buffer sorts by the
+// bit. A bit that toggled per tile would not do: unequal tiles can put tiles n and n + 2 on a column at once.
+//
 // ITS SCHEDULE is the RTL's, built as state: read slot m (A row m if m < h, B row m if m < w) goes to
 // L2 at a + 1 + m. Each row returns through the Streamer's read pipeline, `read_delay` (D) clocks
 // deep, and loads into its lane at a + 1 + D + m, whole; the lane streams from the next clock, one
@@ -167,6 +174,8 @@ public:
     struct Record {
         Cycle accepted = 0;
         std::optional<Cycle> completed;
+        // A reduction-ending command's phase (#891): the parity of its end clock, written on its A elements.
+        bool phase = false;
     };
     // One read to L2.
     struct Issue {
@@ -339,7 +348,8 @@ public:
                 block[k] = v;
             }
             const bool seamless = (w.side == 'A' ? a_ : b_).load(now, w.lane, std::move(block), w.command, c.first, c.last,
-                                                                 c.init.lanes > 0, c.negate);
+                                                                 c.init.lanes > 0, c.negate,
+                                                                 w.side == 'A' && records_[w.command].phase);
             if (observer_) observer_->on_write(now, w.rec, c.k, seamless, *w.bytes, config_.element_bytes);
             if (--loads_left_[w.command] == 0) {
                 records_[w.command].completed = now;   // `completed`: the last read has landed
@@ -678,6 +688,7 @@ private:
             const std::int64_t e = end_of(now, c);
             std::erase_if(drains_, [&](const Drain& d) { return e - d.end > 2 * (d.rows - 1); });
             drains_.push_back(Drain{e, std::int64_t(c.a.lanes)});
+            records_[n].phase = (e & 1) != 0;   // the phase its results arrive in (#891)
         }
         if (c.vector) {
             reserved_[0] += c.a.lanes;
