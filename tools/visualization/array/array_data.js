@@ -19,13 +19,14 @@
 const NEVER = 0xFFFFFFFF;
 const LANE_BYTES = 8, FRAME_BYTES = 8;
 // Each version's fixed widths: version 2 appends a u32 to a row (its words_at), a PE entry and an edge (their value);
-// version 3 adds the fires stream (#879), 44 bytes a command; version 4 the receiving buffer's streams (#891), which the
-// view does not draw yet (step 6 of docs/plans/result-path.md).
+// version 3 adds the fires stream (#879), 44 bytes a command; version 4 the receiving buffer's streams (#891): result
+// rows (20 bytes), result words (12) and the phase FIFOs' frames (4 + 4 bytes a column).
 const LAYOUT = { 1: { row: 32, pe: 12, edge: 12, values: false, fires: false },
                  2: { row: 36, pe: 16, edge: 16, values: true, fires: false },
                  3: { row: 36, pe: 16, edge: 16, values: true, fires: true },
-                 4: { row: 36, pe: 16, edge: 16, values: true, fires: true } };
-const FIRE_BYTES = 44;
+                 4: { row: 36, pe: 16, edge: 16, values: true, fires: true, receiver: true } };
+const FIRE_BYTES = 44, RESULT_BYTES = 20, RWORD_BYTES = 12;
+const RWORD_PADDED = 1, RESULT_MERGE = 1;
 // A fire's gates, in the stream's order after its clock (aflow-format.md, version 3); bit i of its binding is GATES[i].
 const GATES = ["order", "interval", "a", "b", "init", "halo", "slot", "drain", "buffer"];
 const GATE_MERGE = 1 << 15;
@@ -123,6 +124,43 @@ function node(m, nodeEntry, bufs) {
     }
   }
   N.fires = fires;
+  // The receiving buffer (version 4, #891): each result row's clocks, each word into a phase FIFO, and the FIFOs'
+  // frames. N.receiver is null before version 4, or when the node's Combiner was not recorded.
+  N.receiver = null;
+  if (L.receiver && nodeEntry.receiver && bufs.results && bufs.rwords && bufs.fifos) {
+    const results = [], byRow = new Map(), xb = view(bufs.results);
+    for (let at = 0; at + RESULT_BYTES <= xb.byteLength; at += RESULT_BYTES) {
+      const r = { first_in: xb.getUint32(at, true), whole: xb.getUint32(at + 4, true), written: xb.getUint32(at + 8, true),
+                  command: xb.getUint16(at + 12, true), row: xb.getUint16(at + 14, true), slot: xb.getUint16(at + 16, true),
+                  phase: xb.getUint8(at + 18), merge: (xb.getUint8(at + 19) & RESULT_MERGE) !== 0 };
+      r.wait = r.written !== NEVER && r.whole !== NEVER ? r.written - r.whole : null;
+      results.push(r);
+      byRow.set(r.command * 65536 + r.row, r);
+    }
+    // Each column's words of each phase, in arrival order, with the clock their row left (NEVER: still held). A FIFO
+    // gives its words up in the order it took them, so the words held at t are one run of each list.
+    const fifo = [], wb = view(bufs.rwords);
+    for (let j = 0; j < C; j++) fifo.push([[], []]);
+    let words = 0;
+    for (let at = 0; at + RWORD_BYTES <= wb.byteLength; at += RWORD_BYTES) {
+      const w = { clock: wb.getUint32(at, true), col: wb.getUint16(at + 4, true), command: wb.getUint16(at + 6, true),
+                  row: wb.getUint16(at + 8, true), phase: wb.getUint8(at + 10), padded: (wb.getUint8(at + 11) & RWORD_PADDED) !== 0 };
+      words++;
+      if (w.padded || w.col >= C || w.phase > 1) continue;
+      const r = byRow.get(w.command * 65536 + w.row);
+      w.left = r ? r.written : NEVER;
+      fifo[w.col][w.phase].push(w);
+    }
+    const fb = view(bufs.fifos), width = 4 + 4 * C, fifosAt = new Map();
+    for (let at = 0; at + width <= fb.byteLength; at += width) fifosAt.set(fb.getUint32(at, true), at);
+    const written = new Map();   // clock -> the rows written in it
+    for (const r of results) if (r.written !== NEVER) {
+      if (!written.has(r.written)) written.set(r.written, []);
+      written.get(r.written).push(r);
+    }
+    N.receiver = { depth: nodeEntry.receiver.fifo_depth, phaseTiles: nodeEntry.receiver.phase_tiles, results, byRow,
+                   fifo, words, fb, fifosAt, written };
+  }
   // The clocks the view runs over: the record's first clock to its last, inside the window.
   const win = m.window || {};
   const last = [m.end, win.to == null ? null : win.to - 1, m.truncated_at].filter(x => x != null);
@@ -557,12 +595,21 @@ function arraySchedule(N) {
     if (r.last_out === NEVER) s[2] = false; else s[1] = Math.max(s[1], r.last_out + 1);
     span.set(r.command, s);
   }
+  // Each tile's rows into the L2 (version 4): its first row's write to its last's, and its rows' waits whole.
+  const out = new Map();
+  if (N.receiver) for (const r of N.receiver.results) {
+    if (r.written === NEVER) continue;
+    const o = out.get(r.command) || { first: Infinity, last: -Infinity, rows: 0, waited: 0, wait: 0 };
+    o.first = Math.min(o.first, r.written); o.last = Math.max(o.last, r.written); o.rows++;
+    if (r.wait > 0) { o.waited++; o.wait = Math.max(o.wait, r.wait); }
+    out.set(r.command, o);
+  }
   const waits = { commands: 0, clocks: 0, by: {} };
   const tiles = N.fires.map(f => {
     const pace = Math.max(f.order, f.interval), wait = Math.max(0, f.fired - pace), s = span.get(f.command);
     const t = { command: f.command, step: commandStep(N, f.command), fired: f.fired, pace, wait, bound: f.bound,
                 merge: f.merge, cause: wait > 0 ? waitCause(N, f) : null, kind: wait > 0 ? waitCause(N, f, false) : null,
-                start: s ? s[0] : null, end: s && s[2] ? s[1] : null };
+                start: s ? s[0] : null, end: s && s[2] ? s[1] : null, written: out.get(f.command) || null };
     if (wait > 0) {
       const w = waits.by[t.kind] || (waits.by[t.kind] = [0, 0]);
       w[0]++; w[1] += wait; waits.commands++; waits.clocks += wait;
@@ -600,6 +647,55 @@ function arraySchedule(N) {
            util: n > 0 ? useful / (N.R * N.C * n) : 0 };
 }
 
+// ---------------------------------------------------------------------- the receiving buffer (format version 4)
+// The receiving buffer at the end of clock t: per column j, per phase p, the words its FIFO holds, oldest first, each
+// { command, row, clock } (its arrival); and `written`, the rows written into the L2 in clock t. null before version 4.
+// The words are the record's rwords less those whose row was written by t: aflow_check A16 holds them to the frames.
+function lowerBound(a, pred) {   // the first index of a sorted list at which pred holds
+  let lo = 0, hi = a.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (pred(a[mid])) hi = mid; else lo = mid + 1; }
+  return lo;
+}
+function receiver(N, t) {
+  const X = N.receiver;
+  if (!X) return null;
+  const cols = X.fifo.map(ph => ph.map(ws => {
+    // Taken by t, and its row not yet written by t. Both clocks rise along a FIFO, so this is one run.
+    const end = lowerBound(ws, w => w.clock > t), start = lowerBound(ws, w => w.left === NEVER || w.left > t);
+    return ws.slice(start, Math.max(start, end)).map(w => ({ command: w.command, row: w.row, clock: w.clock }));
+  }));
+  return { cols, written: X.written.get(t) || [] };
+}
+// Column j's FIFOs at the end of clock t, as the record's frame has them: [phase 0, phase 1] (a clock with no frame
+// held nothing). The test holds receiver() to it.
+function fifoFrame(N, t, j) {
+  const X = N.receiver;
+  if (!X || !X.fifosAt.has(t)) return [0, 0];
+  const at = X.fifosAt.get(t) + 4 + 4 * j;
+  return [X.fb.getUint16(at, true), X.fb.getUint16(at + 2, true)];
+}
+// A tile's colour index: its command (the page maps it to a hue), so a tile has one colour on every column.
+function describeReceiver(N, t, j) {
+  const r = receiver(N, t);
+  if (!r) return null;
+  const lines = [0, 1].map(p => {
+    const ws = r.cols[j][p];
+    if (!ws.length) return "phase " + p + ": empty";
+    const runs = [];
+    for (const w of ws) {
+      const last = runs[runs.length - 1];
+      if (last && last.command === w.command) last.rows.push(w.row);
+      else runs.push({ command: w.command, rows: [w.row] });
+    }
+    return "phase " + p + ": " + ws.length + " of " + N.receiver.depth + " — " + runs.map(x => "command " + x.command + " rows " +
+      x.rows[0] + (x.rows.length > 1 ? "–" + x.rows[x.rows.length - 1] : "")).join(", ");
+  });
+  const out = r.written.filter(x => j < ((N.commands[x.command] || {}).b_lanes || 0));
+  if (out.length) lines.push("written into the L2 this clock: " + out.map(x => "row " + x.row + " of command " + x.command +
+    (x.wait ? " (waited " + x.wait + " clocks whole)" : "")).join(", "));
+  return { title: "column " + j + "'s receiving buffer at clock " + t, lines };
+}
+
 // A tile's hover: its command, its fire, and what it waited on.
 function describeTile(N, t) {
   const lines = ["fired at clock " + t.fired + (t.step === null ? "" : ", program step " + t.step)];
@@ -607,10 +703,12 @@ function describeTile(N, t) {
   else lines.push("fired at its own pace: " + waitCause(N, t));
   lines.push(t.start === null ? "no element entered the array" :
     "on the array from clock " + t.start + (t.end === null ? " (still streaming at the record's end)" : " to " + t.end));
+  if (t.written) lines.push("its " + t.written.rows + " rows written into the L2 from clock " + t.written.first + " to " + t.written.last +
+    (t.written.waited ? "; " + t.written.waited + " waited whole, at most " + t.written.wait + " clocks" : ""));
   return { title: "command " + t.command, lines };
 }
 
-const API = { NEVER, LAYOUT, GATES, GATE_WORDS, arraySchedule, describeTile, waitCause, rowWords, LOC, LOC_NAMES, EDGE, EDGE_NAMES, PE_FLAG, ROW_FLAG, ALU_CLASSES,
+const API = { NEVER, LAYOUT, GATES, GATE_WORDS, arraySchedule, describeTile, receiver, fifoFrame, describeReceiver, waitCause, rowWords, LOC, LOC_NAMES, EDGE, EDGE_NAMES, PE_FLAG, ROW_FLAG, ALU_CLASSES,
               manifest, node, pes, grid, dominant, lanes, edgesAt, laneKey, phases, extent, slack, schedule, jumps, fault,
               nodeFor, clockOf, openClock, bufferDepth, activity, nextActive, commandStep, commandParam, dflowHref,
               describeRow, describeEntry, formatValue, systemOf, entryValue, entryAt, partialSums, laneValues };

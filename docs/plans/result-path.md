@@ -294,7 +294,10 @@ The array first (decision 4), each step its own PR.
    clock its last column's word came in, and its wait is `written − whole`. On l2acc, 16 rows waited, at most
    9 clocks, and the FIFOs held at most 12 of 16.
 6. **The view:** `tools/visualization/array/` (`array_data.js`, `index.html`): the receiving-buffer strip, row
-   markers, the rows-written span; `test_viewer.py`.
+   markers, the rows-written span; `test_viewer.py`. **Done** (2026-12-16). The strip draws each column's two phase
+   FIFOs from the record's words and rows, held to its frames clock by clock, in each tile's colour. The row markers
+   and the rows-written span use the same colours. On l2acc the first tiles' interleave shows on all 16 columns at
+   once (clock 248).
 7. **L-T1:** its chains are spaced `rows` apart (`distributed_transactional.hpp`, `close_chain`). Compare its out1
    with L-CA's interleaved rows on rungs 1 and 2, and align them with a test, or record why L-T1's bound holds.
 8. **The RTL:** hand the phase bit, the PE's copy into `c_up`, the receiver and the odd-gap rule to

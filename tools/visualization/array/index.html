@@ -33,6 +33,11 @@
   the north register), with the A stream buffers at the west edge, the B buffers at the north, each filling in one
   clock and emptying one element a clock into the array; the init words entering south and the results leaving
   north are marked at their edges. At a few pixels a PE shows its dominant occupant; zoom in for every slot.
+  The receiving buffer (a version-4 record, #891; docs/plans/result-path.md §3.5), above the north edge: each
+  column's two phase FIFOs, phase 0 on the left, a cell per result word in its tile's colour, the oldest on top. Two
+  tiles interleaving on a column show as two colours, one a phase; a row is written into the L2 when every column of
+  its tile holds it at the head, marked above. In the array schedule, each tile's rows-written span, in its colour.
+    hover: a column's FIFOs, tile by tile, and the rows written into the L2 that clock
     keys: left / right one clock, shift: to the next clock with activity, space: play
 
   A run that stopped on a fault opens at its clock, the PE it names outlined.
@@ -124,6 +129,7 @@ canvas { display: block; }
       <span style="--c: var(--acc)">useful products (a PE row)</span>
       <span style="--c: var(--ink-3)">padded products</span>
       <span style="--c: var(--north)">results draining north</span>
+      <span style="--c: var(--write)">rows written into the L2 (a version-4 record)</span>
     </div>
     <div id="aschedWrap"><canvas id="asched"></canvas></div>
     <div class="stats" id="aschedStats"></div>
@@ -205,10 +211,10 @@ async function openNode(entry, first) {
   const s = entry.streams, mine = ++loading;
   let bufs;
   try {
-    // version 2 adds the words, version 3 the fires
-    const names = [s.rows, s.lanes, s.pes, s.edges, s.words, s.fires];
-    const [rows, lanes, pes, edges, words, fires] = await Promise.all(names.map(n => n ? fetchBytes(n) : undefined));
-    bufs = { rows, lanes, pes, edges, words, fires };
+    // version 2 adds the words, version 3 the fires, version 4 the receiving buffer's results, words and FIFOs
+    const names = [s.rows, s.lanes, s.pes, s.edges, s.words, s.fires, s.results, s.rwords, s.fifos];
+    const [rows, lanes, pes, edges, words, fires, results, rwords, fifos] = await Promise.all(names.map(n => n ? fetchBytes(n) : undefined));
+    bufs = { rows, lanes, pes, edges, words, fires, results, rwords, fifos };
   } catch (e) {
     if (mine === loading) $("msg").textContent = "Cannot read node " + entry.node + "'s streams: " + e.message;
     return;
@@ -302,11 +308,13 @@ document.addEventListener("keydown", e => {
 
 // ------------------------------------------------------------------ the array schedule (#879)
 const LABEL_W = 56, AXIS_H = 18, TILE_H = 22;
+// A result tile's colour, by its command: the same on every column of the receiving buffer and in the array schedule.
+function tileColour(c) { return "hsl(" + ((c * 137.508) % 360).toFixed(1) + " 60% " + (window.matchMedia("(prefers-color-scheme: dark)").matches ? 62 : 48) + "%)"; }
 function drawArraySchedule() {
   const N = S.N, cv = $("asched"), A = S.asched;
   if (!N || !A) return;
-  const rh = A.rows.length <= 24 ? 10 : 5;
-  const W = cv.parentElement.clientWidth, H = AXIS_H + TILE_H + 4 + A.rows.length * rh + 4;
+  const rh = A.rows.length <= 24 ? 10 : 5, OUT_H = N.receiver ? 6 : 0;   // the rows-written band (version 4)
+  const W = cv.parentElement.clientWidth, H = AXIS_H + TILE_H + OUT_H + 4 + A.rows.length * rh + 4;
   const dpr = window.devicePixelRatio || 1;
   cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + "px";
   const g = cv.getContext("2d");
@@ -340,10 +348,18 @@ function drawArraySchedule() {
       S.ahits.push({ y: ty + TILE_H / 2, h: TILE_H / 2, x0, x1, t });   // the lower band, as drawn
     }
     if (t.fired >= S.v0 && t.fired <= S.v1) { g.fillStyle = css("--ink-2"); g.fillRect(x(t.fired), ty, 1, TILE_H); }
+    // Its rows into the L2, first write to last (version 4): under the tile, in the tile's colour, as the receiving
+    // buffer draws it.
+    const w = t.written;
+    if (OUT_H && w && w.last + 1 >= S.v0 && w.first <= S.v1) {
+      const x0 = Math.max(LABEL_W, x(w.first)), x1 = Math.max(x0 + 2, x(w.last + 1));
+      g.fillStyle = tileColour(t.command); g.fillRect(x0, ty + TILE_H + 1, x1 - x0, OUT_H - 2);
+      S.ahits.push({ y: ty + TILE_H, h: OUT_H, x0, x1, t });
+    }
   }
   // Each PE row's products: darker for more useful products in the clocks under a pixel (the most of them).
   const peak = Math.max(1, ...A.rows.map(r => r.useful.reduce((m, v) => Math.max(m, v), 0)));
-  const top = AXIS_H + TILE_H + 4, px = (W - LABEL_W - 4) / (S.v1 - S.v0);
+  const top = AXIS_H + TILE_H + OUT_H + 4, px = (W - LABEL_W - 4) / (S.v1 - S.v0);
   const acc = css("--acc"), padded = css("--ink-3"), north = css("--north");
   A.rows.forEach((r, i) => {
     const y = top + i * rh;
@@ -499,7 +515,13 @@ function drawArray() {
   const s = Number($("zoom").value), R = N.R, C = N.C;
   const cap = S.cap;
   const bs = Math.max(2, Math.min(s, Math.floor(160 / cap)));   // a stream-buffer cell
-  const left = cap * bs + 10, top = 8 + cap * bs + 8, W = left + C * s + 20, H = top + R * s + 20;
+  // The receiving buffer (version 4), above the north edge: each column's two phase FIFOs side by side, phase 0 left,
+  // a cell per word in its tile's colour, the oldest (the next to leave for the L2) on top; above them, a marker for
+  // each row written into the L2 this clock, across its tile's columns.
+  const X = N.receiver, rx = X ? AD.receiver(N, S.t) : null;
+  const shown = X ? Math.min(X.depth, 16) : 0, rs = Math.max(2, Math.min(6, Math.floor(s / 2)));
+  const y0 = X ? 6 + shown * rs + 4 : 0;
+  const left = cap * bs + 10, top = y0 + 8 + cap * bs + 8, W = left + C * s + 20, H = top + R * s + 20;
   const dpr = window.devicePixelRatio || 1;
   cv.width = W * dpr; cv.height = H * dpr; cv.style.width = W + "px"; cv.style.height = H + "px";
   const g = cv.getContext("2d");
@@ -545,9 +567,22 @@ function drawArray() {
     }
     if (l.loaded) { g.fillStyle = css("--write"); g.fillRect(x, top - 6 - cap * bs - 3, Math.min(bs, s) - 1, 2); }
   }
+  if (rx) {
+    const hw = Math.max(1, (s - 1) / 2);
+    for (let j = 0; j < C; j++) for (let p = 0; p < 2; p++) {
+      const ws = rx.cols[j][p], x = left + j * s + p * hw;
+      g.fillStyle = css("--empty"); g.fillRect(x, 6, hw - 0.5, shown * rs);
+      ws.slice(0, shown).forEach((w, k) => { g.fillStyle = tileColour(w.command); g.fillRect(x, 6 + k * rs, hw - 0.5, rs - 0.5); });
+      if (ws.length > shown) { g.fillStyle = css("--fault"); g.fillRect(x, 6 + shown * rs - 1, hw - 0.5, 1); }   // more than drawn
+    }
+    for (const r of rx.written) {   // a row leaves for the L2: a marker across its tile's columns
+      const cols = Math.min(C, (N.commands[r.command] || {}).b_lanes || 0);
+      g.fillStyle = tileColour(r.command); g.fillRect(left, 0, cols * s - 1, 4);
+    }
+  }
   // The PEs.
   const cells = AD.grid(N, S.t);
-  S.cellHits = { left, top, s };
+  S.cellHits = { left, top, s, y0 };
   for (let i = 0; i < R; i++) for (let j = 0; j < C; j++) {
     const x = left + j * s, y = top + i * s, cell = cells[i * C + j];
     g.fillStyle = css("--empty"); g.fillRect(x, y, s - 1, s - 1);
@@ -577,7 +612,7 @@ function drawArray() {
   }
   // The edges this clock: results leaving north (above the B buffers), init words entering south (below).
   g.fillStyle = colour.north;
-  for (const e of ev["north-out"]) g.fillRect(left + e.index * s, 1, s - 1, 4);
+  for (const e of ev["north-out"]) g.fillRect(left + e.index * s, y0 + 1, s - 1, 4);
   g.fillStyle = colour.init;
   for (const e of ev["south-in"]) g.fillRect(left + e.index * s, top + R * s + 4, s - 1, 4);
   // The fault's PE.
@@ -592,15 +627,21 @@ function drawArray() {
   $("arrayStats").textContent = "clock " + S.t + ": " + occupied + " of " + R * C + " PEs hold something · " +
     ev.west.length + " A and " + ev["north-in"].length + " B elements entering, " + ev["south-in"].length + " init words, " +
     ev["north-out"].length + " results leaving" + (out.length ? ": " + out.join(", ") +
-    (ev["north-out"].length > out.length ? ", …" : "") : "");
+    (ev["north-out"].length > out.length ? ", …" : "") : "") +
+    (rx ? " · receiving buffer: " + rx.cols.reduce((n, c) => n + c[0].length + c[1].length, 0) + " words held, " +
+          rx.written.length + " rows written into the L2" : "");
 }
 $("array").addEventListener("mousemove", ev => {
   if (!S.N || !S.cellHits) return;
-  const r = $("array").getBoundingClientRect(), { left, top, s } = S.cellHits;
+  const r = $("array").getBoundingClientRect(), { left, top, s, y0 } = S.cellHits;
   const j = Math.floor((ev.clientX - r.left - left) / s), i = Math.floor((ev.clientY - r.top - top) / s);
   if (i < 0 || j < 0 || i >= S.N.R || j >= S.N.C) {
     const y = ev.clientY - r.top;
-    if (j >= 0 && j < S.N.C && y < 7) {   // the north-out markers, above the B buffers: the results leaving column j
+    if (j >= 0 && j < S.N.C && y < y0) {   // the receiving buffer: column j's two phase FIFOs, and the rows written
+      const d = AD.describeReceiver(S.N, S.t, j);
+      return d ? showTip(ev, d.title + "\n" + d.lines.join("\n")) : ($("tip").hidden = true);
+    }
+    if (j >= 0 && j < S.N.C && y >= y0 && y < y0 + 7) {   // the north-out markers, above the B buffers: the results leaving column j
       const out = AD.edgesAt(S.N, S.t)["north-out"].filter(e => e.index === j);
       if (!out.length) { $("tip").hidden = true; return; }
       return showTip(ev, "column " + j + " at clock " + S.t + ": results leaving north\n" + out.map(e => "C(" + e.k_or_row + "," + j +

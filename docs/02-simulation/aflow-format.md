@@ -338,8 +338,7 @@ On a version-4 record it checks the receiving buffer (A15-A17):
 ## Viewing it
 
 On the debug server, a run's `aflow` artifact links to the PE-array view (`tools/visualization/array/`), and so
-does the Machine view's card for a `pe_array` block. It reads versions 1 to 4. It does not draw version 4's result
-side yet: the receiving-buffer strip is step 6 of `docs/plans/result-path.md`. The view has two panels on one clock:
+does the Machine view's card for a `pe_array` block. It reads versions 1 to 4. The view has these panels on one clock:
 - **The L1 stream-buffer schedule:** each L2 row's read, wait (its slack), parallel write and element stream, a
   row per lane. It shows the writes' staircase, the narrowest slack and the bubbles.
 - **The array:** each PE's six locations, with the stream buffers filling and emptying at the west and north
@@ -348,6 +347,12 @@ side yet: the receiving-buffer strip is step 6 of `docs/plans/result-path.md`. T
   where it fits (zoom in), and each stream buffer's elements. A PE's hover gives its slots' values and its
   accumulator's partial sums back to the reduction's first product (its latest 64, marked when cut); a buffer's, its elements still to stream; the
   panel's footer, the results leaving north. A version-1 record opens with `values` off.
+- **The receiving buffer** (a version-4 record), above the array's north edge: each column's two phase FIFOs side by
+  side, phase 0 on the left, a cell per result word in its tile's colour, the oldest on top. Two tiles interleaving
+  on a column are two colours, one a phase. A marker above the strip shows each row written into the L2 that clock,
+  across its tile's columns. A column's hover lists its FIFOs tile by tile, and the rows written. The array schedule
+  adds each tile's **rows-written** span under its tile, in its colour, from its first row's write to its last; its
+  hover counts the rows that waited whole for the L2.
 
 A run that stopped on a fault opens at its clock, the PE it names outlined on the node whose array raised it (the
 manifest's `array`, the name the fault message gives). A link that names a clock (`t=`, or `ps=` from the Machine
