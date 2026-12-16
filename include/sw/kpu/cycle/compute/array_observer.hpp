@@ -130,4 +130,23 @@ public:
     virtual void on_lanes(Cycle now, const L1LaneBuffers& a, const L1LaneBuffers& b) = 0;
 };
 
+// The receiving L1 stream buffer, the Combiner's north side (#891 step 5; docs/plans/result-path.md §3.5), as it
+// steers and writes: each result word into its column's phase FIFO, each array row into the L2's crossing, and the
+// FIFOs' occupancy at the end of each clock. The tile and row a word is given are the receiver's own count (its
+// shadow command and row are only checked), so the record shows what the receiver did, not what the wire said.
+class CombinerObserver {
+public:
+    virtual ~CombinerObserver() = default;
+    // A result word into column `col`'s phase-`phase` FIFO in clock `now`: row `row` of command `command`'s tile.
+    // `padded`: a column past the tile's, counted by the column and dropped, never held.
+    virtual void on_word_in(Cycle now, std::uint32_t col, std::uint32_t phase, std::uint32_t command, std::uint32_t row,
+                            bool padded) = 0;
+    // Row `row` of command `command`'s array tile, from the phase-`phase` FIFOs, written into the L2's crossing for
+    // slot `slot` in clock `now` (a merge: added to its partial first).
+    virtual void on_row_written(Cycle now, std::uint32_t command, std::uint32_t row, std::uint32_t phase,
+                                std::uint32_t slot, bool merge) = 0;
+    // The phase FIFOs at the end of clock `now`: `occupancy[2 j + p]`, the words column j's phase-p FIFO holds.
+    virtual void on_fifos(Cycle now, std::span<const std::uint16_t> occupancy) = 0;
+};
+
 }  // namespace sw::kpu::cycle

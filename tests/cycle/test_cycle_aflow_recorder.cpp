@@ -386,7 +386,9 @@ TEST_CASE("aflow: each command's fire is the Streamer's, with the clock each gat
     const Decoded d = decode(ar, 0, 8);
     REQUIRE(d.fires.size() == blocks);
     CHECK(ar.manifest["nodes"][0]["counts"]["fires"] == blocks);
-    CHECK(ar.manifest["version"] == 3);
+    CHECK(ar.manifest["version"] == kAflowVersion);
+    CHECK(ar.manifest["nodes"][0]["receiver"].is_null());   // no Combiner attached: no result side
+    CHECK(ar.streams.at("node0.results").empty());
     check_fires(d);
     for (std::uint32_t n = 0; n < blocks; ++n) {
         const FireR& f = d.fires[n];
@@ -428,7 +430,7 @@ TEST_CASE("aflow: each location holds the value the array computes with (version
     const AflowRecord ar = rec.finish(r.kpu.cycle());
     const std::uint32_t R = 4, C = 4, K = 16;
     const Decoded d = decode(ar, 0, R + C);
-    CHECK(ar.manifest["version"] == 3);   // version 3 keeps version 2's values (#879 adds the fires)
+    CHECK(ar.manifest["version"] == 4);   // version 4 keeps version 2's values and 3's fires (#891 adds the result side)
     CHECK(ar.manifest["nodes"][0]["values"] == nlohmann::json{{"element", "int8"}, {"accumulator", "int32"}});
     CHECK(ar.manifest["nodes"][0]["counts"]["words"] == d.words.size());
 
@@ -956,4 +958,114 @@ TEST_CASE("aflow: the run directory's records are written whole or not at all, a
         CHECK_FALSE(fs::exists(dir + "/aflow.tmp"));
         CHECK(fs::is_regular_file(dir + "/structure.json"));
     }
+}
+
+TEST_CASE("aflow: the receiving buffer's result rows, words and FIFOs, across both phases (version 4)", "[cycle][aflow][dmm]") {
+    // Rung 2 merged in L2 on a 16 x 16 array (#891): its first tiles interleave their results on the north chain, so
+    // both phases' FIFOs hold words, and rows wait for the L2's banks. The record is the Combiner's own steering:
+    // every word into a phase FIFO, each row's first word, whole and write, and the FIFOs' occupancy.
+    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1_pe16.json");
+    std::ifstream in(std::string(KPU_SOURCE_DIR) + "/tests/program/csp2/matmul_int8_32x64x32_t16_pe16_l2acc.csp");
+    std::stringstream text;
+    text << in.rdbuf();
+    const dist::DistributedProgram p = dist::lang::parse_distributed(text.str());
+    MachineRunOptions o;
+    o.aflow = AflowWindow{};
+    const MachineRun mr = run_machine(p, s, 0, dist::distributed_inputs(p, 1), o);
+    REQUIRE(mr.run.ok);
+    REQUIRE(mr.records.aflow);
+    const AflowRecord& ar = *mr.records.aflow;
+    const auto& n0 = ar.manifest["nodes"][0];
+    REQUIRE(ar.manifest["version"] == 4);
+    REQUIRE(n0["receiver"].is_object());
+    const std::uint32_t depth = n0["receiver"]["fifo_depth"].get<std::uint32_t>(), C = n0["cols"].get<std::uint32_t>();
+    CHECK(n0["receiver"]["phase_tiles"] == Combiner::kPhaseTiles);
+
+    struct Res { std::uint32_t first_in, whole, written, command, row, slot, phase, flags; };
+    std::vector<Res> res;
+    Reader rr{ar.streams.at("node0.results")};
+    REQUIRE(rr.b.size() % kAflowResultBytes == 0);
+    while (!rr.done()) {
+        Res x{};
+        x.first_in = rr.u32();
+        x.whole = rr.u32();
+        x.written = rr.u32();
+        x.command = rr.u16();
+        x.row = rr.u16();
+        x.slot = rr.u16();
+        x.phase = rr.u8();
+        x.flags = rr.u8();
+        res.push_back(x);
+    }
+    struct Word { std::uint32_t clock, col, command, row, phase, flags; };
+    std::vector<Word> words;
+    Reader rw{ar.streams.at("node0.rwords")};
+    REQUIRE(rw.b.size() % kAflowRwordBytes == 0);
+    while (!rw.done()) {
+        Word w{};
+        w.clock = rw.u32();
+        w.col = rw.u16();
+        w.command = rw.u16();
+        w.row = rw.u16();
+        w.phase = rw.u8();
+        w.flags = rw.u8();
+        words.push_back(w);
+    }
+    // 16 tiles of 16 x 16, each row's 16 columns.
+    REQUIRE(res.size() == 256);
+    CHECK(words.size() == 256 * 16);
+    CHECK(n0["counts"]["results"] == res.size());
+    CHECK(n0["counts"]["rwords"] == words.size());
+    std::map<std::pair<std::uint32_t, std::uint32_t>, std::vector<std::uint32_t>> clocks;
+    std::set<std::uint32_t> phases;
+    for (const Word& w : words) {
+        CHECK((w.flags & aflow_rword_flag::padded) == 0);
+        clocks[{w.command, w.row}].push_back(w.clock);
+        phases.insert(w.phase);
+    }
+    CHECK(phases == std::set<std::uint32_t>{0, 1});
+    std::uint32_t waited = 0, merges = 0;
+    for (const Res& x : res) {
+        CAPTURE(x.command, x.row, x.first_in, x.whole, x.written);
+        const auto& cs = clocks.at({x.command, x.row});
+        REQUIRE(cs.size() == 16);
+        CHECK(x.first_in == *std::min_element(cs.begin(), cs.end()));
+        CHECK(x.whole == *std::max_element(cs.begin(), cs.end()));
+        REQUIRE(x.written != kAflowNever);
+        CHECK(x.written >= x.whole);
+        CHECK(x.slot == n0["commands"][x.command]["result_tile"]["slot"].get<std::uint32_t>());
+        waited += x.written > x.whole;
+        merges += (x.flags & aflow_result_flag::merge) != 0;
+    }
+    CHECK(waited > 0);    // the interleaved rows queue at the L2's banks (tests/program/csp2/README.md)
+    CHECK(merges == 192);   // k = 1..3 merge into the partial: 12 of the 16 tiles
+    // The FIFOs' frames: never past the depth, and holding words in both phases' FIFOs at some clock.
+    const auto& f = ar.streams.at("node0.fifos");
+    const std::size_t width = 4 + 4 * std::size_t(C);
+    REQUIRE(f.size() % width == 0);
+    CHECK(n0["counts"]["fifos_frames"] == f.size() / width);
+    bool both = false;
+    for (std::size_t at = 0; at < f.size(); at += width) {
+        bool p0 = false, p1 = false;
+        for (std::uint32_t j = 0; j < 2 * C; ++j) {
+            const std::uint32_t v = f[at + 4 + 2 * j] | (std::uint32_t(f[at + 5 + 2 * j]) << 8);
+            CHECK(v <= depth);
+            (j % 2 ? p1 : p0) = (j % 2 ? p1 : p0) || v > 0;
+        }
+        both = both || (p0 && p1);
+    }
+    CHECK(both);
+}
+
+TEST_CASE("aflow: a Combiner whose FIFOs the record cannot count is refused at attach (version 4)", "[cycle][aflow]") {
+    // A frame's occupancy is a u16: phase FIFOs deeper than 65535 words would write a record its readers refuse, so
+    // the attach refuses them, and leaves nothing observed (CodeRabbit on #901).
+    Chain c(1);
+    ArrayRig& r = c.rig;
+    Combiner deep("deep", r.kpu, Combiner::Config{r.array.config().cols, 0x10000, 64}, r.st.program());
+    AflowRecorder rec(AflowWindow{}, r.kpu.period_ps(), "test");
+    CHECK_THROWS_WITH(rec.attach(0, "array", r.array, r.st, &deep), ContainsSubstring("past the record's u16 occupancy"));
+    Combiner ok("ok", r.kpu, Combiner::Config{r.array.config().cols, 0xFFFF, 64}, r.st.program());
+    CHECK_NOTHROW(rec.attach(0, "array", r.array, r.st, &ok));
+    rec.detach();
 }

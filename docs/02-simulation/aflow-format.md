@@ -1,4 +1,4 @@
-# The PE-array dataflow record: `aflow`, format `kpu-aflow` version 3
+# The PE-array dataflow record: `aflow`, format `kpu-aflow` version 4
 
 **Tracking:** #836. **Design:** `docs/plans/pe-array-dataflow-view.md`. **Writer:**
 `include/sw/kpu/cycle/record/aflow_recorder.hpp`. **Tests:** `tests/cycle/test_cycle_aflow_recorder.cpp`.
@@ -16,6 +16,16 @@ read version 1 too, with no values.
 clock each of the conditions it waits on held. A command fires in the first clock all of them hold, so the ones that
 held last are what it waited on, and every bubble between two commands names its cause (a tile not yet in L2, the
 result slot's credit, the drain rule, the L1 credit). The readers read versions 1 and 2 too, with no fires.
+
+**Version 4** (#891 step 5, `docs/plans/result-path.md` §3.5) adds the **result side**: the Combiner's receiving L1
+stream buffer, where each column's results are steered by their phase bit into one of two FIFOs and assembled into
+rows for the L2. It adds three streams:
+- `results`: each array result row's first word in, the clock it was whole, and its write;
+- `rwords`: every result word into a phase FIFO, with the tile and row the receiver gave it;
+- `fifos`: the FIFOs' occupancy.
+
+So the interleave of two tiles' results, each row's assembly and its wait for the L2 are in the record. The readers
+read versions 1 to 3 too, with no result side.
 
 ## Taking one
 
@@ -55,7 +65,10 @@ aflow/
 ├── node<n>.pes       each clock: every occupied PE location
 ├── node<n>.edges     each element crossing the array's edges
 ├── node<n>.words     each written row's words (version 2)
-└── node<n>.fires     each Streamer command's fire, and what it waited on (version 3)
+├── node<n>.fires     each Streamer command's fire, and what it waited on (version 3)
+├── node<n>.results   each array result row in the receiving buffer: in, whole, written (version 4)
+├── node<n>.rwords    each result word into a phase FIFO (version 4)
+└── node<n>.fifos     each clock the phase FIFOs hold anything: every column's two occupancies (version 4)
 ```
 
 It is written into `aflow.tmp/` and renamed, so a reader never sees half a record. Every stream is little-endian
@@ -65,7 +78,7 @@ and fixed-width (the u16s are not aligned), so a browser reads it with a `DataVi
 
 ```jsonc
 {
-  "format": "kpu-aflow", "version": 3,
+  "format": "kpu-aflow", "version": 4,
   "producer": "kpu-run 0.11.0",
   "clock": { "domain": "kpu", "period_ps": 1000.0 },
   "window": { "from": 0, "to": null },      // to: null is the whole run
@@ -90,9 +103,14 @@ and fixed-width (the u16s are not aligned), so a browser reads it with a `DataVi
                       // tiles themselves are named by its step, the program's call
                       "operands": { "a": { "slot": 0 }, "b": { "slot": 1 } },
                       "result_tile": { "slot": 2, "merge": false } } ],
-      "counts": { "rows": 32, "pes_frames": 109, "lanes_frames": 32, "edges": 1536, "words": 512, "fires": 1 },
+      // version 4: the receiving buffer (null when the node's Combiner was not observed): each phase FIFO's depth,
+      // and the result tiles a phase holds at once
+      "receiver": { "fifo_depth": 64, "phase_tiles": 3 },
+      "counts": { "rows": 32, "pes_frames": 109, "lanes_frames": 32, "edges": 1536, "words": 512, "fires": 1,
+                  "results": 16, "rwords": 1024, "fifos_frames": 40 },
       "streams": { "rows": "node0.rows", "lanes": "node0.lanes", "pes": "node0.pes", "edges": "node0.edges",
-                   "words": "node0.words", "fires": "node0.fires" }
+                   "words": "node0.words", "fires": "node0.fires", "results": "node0.results",
+                   "rwords": "node0.rwords", "fifos": "node0.fifos" }
   } ]
 }
 ```
@@ -239,6 +257,49 @@ recording.
 array's own pace. On a pipelined tile sequence, that wait is the bubble between this command's tile and the one
 before it, and its binding gates are the bubble's cause. `aflow_check.py --summary` totals the waits by cause.
 
+### node\<n\>.results: each array result row in the receiving buffer, 20 bytes a row (version 4)
+
+```
+u32 first_in   the clock its first word entered a phase FIFO
+u32 whole      the clock its tile's last column's word came in: every column then holds it (0xFFFFFFFF: not yet)
+u32 written    the clock it was written into the L2's crossing (0xFFFFFFFF: not, when the run stopped)
+u16 command    its tile's command
+u16 row        its row of the tile
+u16 slot       the L2 slot it is written into
+u8  phase      its phase, the parity of its reduction's end (result-path.md §3.2)
+u8  flags      bit 0: a merge, added to the slot's partial before the write
+```
+
+A row's **wait** is `written − whole`: the clocks it was whole and not yet written. It waits behind an older tile's
+rows (one row a clock goes to the L2, the older tile's first), for a merge's partial, or for room in the crossing
+into the L2. A vector command's rows come from the L1 vector buffer, not the array, and have no entry. Result rows
+are recorded whole, whatever the clock window, as the rows are.
+
+### node\<n\>.rwords: each result word into a phase FIFO, 12 bytes a word (version 4)
+
+```
+u32 clock      the clock it reached the receiver
+u16 col        its column
+u16 command    the command of the tile the receiver steered it to
+u16 row        the row of that tile, the column's own count
+u8  phase      its phase bit
+u8  flags      bit 0: padded, a column past its tile's: counted by the column and dropped, never held
+```
+
+The command and row are what the receiver gave the word: its phase bit chose the FIFO, and the column's count the
+row. They are checked against the word's shadow command and row, which the receiver never reads to steer
+(`combiner.hpp`). Words are recorded whole, whatever the clock window.
+
+### node\<n\>.fifos: the phase FIFOs, one frame per clock they hold anything (version 4)
+
+```
+u32 clock
+then, per column j, per phase p (p fastest): u16 the words column j's phase-p FIFO holds at the end of the clock
+```
+
+A frame is written each clock the FIFOs hold a word, and the first clock they hold none again. A clock with no
+frame held nothing. Frames are recorded in the clock window.
+
 ## Checking it
 
 ```bash
@@ -260,10 +321,25 @@ read the clock after its fire. `--summary` adds the commands' waits past their i
     8 fires; 8 waited past their interval, 891 clocks: drain 4 (444), slot 3 (349), b 1 (98)
 ```
 
+On a version-4 record it checks the receiving buffer (A15-A17):
+- **A15:** each result row is whole in the clock its tile's last column's word came, with one word from each
+  column, and it is written no earlier; a tile's rows are written in row order.
+- **A16:** each FIFO holds what it held the clock before, plus the words in, less the words out, and never more than
+  the depth.
+- **A17:** a column's words of one phase belong to one tile at a time, in row order, with the tiles in program
+  order. Every word's clock, column and phase have one parity: the phase bit agrees with the clock.
+
+`--summary` adds the receiver:
+
+```
+    receiver: 256 result rows (4096 words, phases [0, 1]); 16 waited for the L2, at most 9 clocks; FIFOs held at most 12 of 16
+```
+
 ## Viewing it
 
 On the debug server, a run's `aflow` artifact links to the PE-array view (`tools/visualization/array/`), and so
-does the Machine view's card for a `pe_array` block. The view has two panels on one clock:
+does the Machine view's card for a `pe_array` block. It reads versions 1 to 4. It does not draw version 4's result
+side yet: the receiving-buffer strip is step 6 of `docs/plans/result-path.md`. The view has two panels on one clock:
 - **The L1 stream-buffer schedule:** each L2 row's read, wait (its slack), parallel write and element stream, a
   row per lane. It shows the writes' staircase, the narrowest slack and the bubbles.
 - **The array:** each PE's six locations, with the stream buffers filling and emptying at the west and north
@@ -292,5 +368,6 @@ result out at `s + K + j + 2i`.
 
 ## What is not in the record
 
-- **The Combiner's column buffers.** The record stops at the north edge.
+- **The Combiner's vector side and merges.** Version 4 records the array's results through the receiving buffer.
+  A vector tile's rows, and a merge's partial reads, are not followed.
 - **A vector row's words.** Its bytes go to the Combiner, which the record does not follow.

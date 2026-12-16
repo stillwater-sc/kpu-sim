@@ -267,6 +267,23 @@ if(KPU_BUILD_TESTS)
         # The self-test runs the whole checker on a broken copy of the record about 80 times: some 105 s here, twice
         # that on the Windows runner, against CTest's default 300 s.
         set_tests_properties(aflow_check_selftest PROPERTIES TIMEOUT 600)
+        # The receiving buffer (#891 step 5, aflow version 4): rung 2 merged in L2 on a 16 x 16 array interleaves its
+        # first tiles' results, so both phases' FIFOs hold words and rows wait for the L2 (A15-A17 on both phases).
+        set(_aflow_l2acc ${CMAKE_CURRENT_BINARY_DIR}/runs/aflow_l2acc)
+        add_test(NAME kpu_run_aflow_l2acc
+            COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_32x64x32_t16_pe16_l2acc.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_pe16.json$<SEMICOLON>--level$<SEMICOLON>cycle-accurate$<SEMICOLON>--run-dir$<SEMICOLON>${_aflow_l2acc}$<SEMICOLON>--aflow$<SEMICOLON>on
+                -DEXPECT_CODE=0 -DMUST_MATCH=aflow:.1.node -DMUST_NOT_MATCH=TRUNCATED
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_aflow_l2acc PROPERTIES FIXTURES_SETUP aflow_l2acc LABELS "program;driver;cycle;dmm;aflow")
+        add_test(NAME aflow_check_l2acc_receiver
+            COMMAND ${CMAKE_COMMAND} -DCMD=${KPU_RUN_PYTHON3}
+                -DARGS=${CMAKE_SOURCE_DIR}/tools/trace/aflow_check.py$<SEMICOLON>${_aflow_l2acc}/aflow$<SEMICOLON>--summary
+                -DEXPECT_CODE=0
+                -DMUST_MATCH=checked.A0.*A15.A16.A17.*receiver:.256.result.rows.*phases.\\[0,.1\\].*PASS
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(aflow_check_l2acc_receiver PROPERTIES FIXTURES_REQUIRED aflow_l2acc
+                             LABELS "program;driver;cycle;dmm;aflow")
         # The values on the fp32 MAC (#836, the value view): a reduction over two commands, every sum checked against
         # the fused MAC (A12) on the record's own operands.
         set(_aflow_fp32 ${CMAKE_CURRENT_BINARY_DIR}/runs/aflow_fp32)

@@ -289,6 +289,10 @@ The array first (decision 4), each step its own PR.
    - `cycle/record/aflow_recorder.hpp`: version 4;
    - `docs/02-simulation/aflow-format.md`;
    - `tools/trace/aflow_check.py`: A15 to A17, each with a test that breaks a clean record.
+   **Done** (2026-12-16). The Combiner reports each word into a phase FIFO, each row's write and the FIFOs at
+   the end of each clock. aflow version 4 records them as `results`, `rwords` and `fifos`. A row's "whole" is the
+   clock its last column's word came in, and its wait is `written − whole`. On l2acc, 16 rows waited, at most
+   9 clocks, and the FIFOs held at most 12 of 16.
 6. **The view:** `tools/visualization/array/` (`array_data.js`, `index.html`): the receiving-buffer strip, row
    markers, the rows-written span; `test_viewer.py`.
 7. **L-T1:** its chains are spaced `rows` apart (`distributed_transactional.hpp`, `close_chain`). Compare its out1

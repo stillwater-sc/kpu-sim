@@ -71,6 +71,18 @@ to check):
                     between products it holds its sum. A pair of number systems this checker cannot compute is
                     reported in the summary and not checked
 
+Version 4 records carry the result side, the Combiner's receiving L1 stream buffer (#891 step 5;
+docs/plans/result-path.md §3.5), and three more invariants hold it:
+    A15 rows whole  a result row is whole in the clock its tile's last column's word came in (its first_in the first
+                    word's), with one word from each of its tile's columns, and it is written no earlier; a written row
+                    was whole; a tile's rows are written in row order; every word steered to a row has its result row
+    A16 occupancy   each phase FIFO holds, at the end of a clock, what it held the clock before plus the words in less
+                    the words out (a row's write takes one from each of its tile's columns), and never past the
+                    receiver's depth; a clock with no frame held nothing
+    A17 steering    a column's words of one phase belong to one tile at a time, in row order from row 0, and the tiles
+                    in program order; every word's clock + column + phase has one parity (the phase bit agrees with the
+                    clock, result-path.md §3.2)
+
 --summary adds, per lane and over the run: the narrowest slack (written - returned, the clocks a row waited for its
 write once back: read_delay less its round trip, while the write schedule holds), over every row that read L2 (an
 init or vector row's too); and per A and B lane, the seamless writes and the bubbles (clocks a lane sat empty between
@@ -98,10 +110,15 @@ LANE = struct.Struct("<HHBBH")          # 8 bytes
 FRAME = struct.Struct("<II")            # a pes frame's clock and count
 CLOCK = struct.Struct("<I")
 FIRE = struct.Struct("<10IHH")          # version 3: a command's firing, 44 bytes
+RESULT = struct.Struct("<3IHHHBB")      # version 4: a result row in the receiving buffer, 20 bytes
+RWORD = struct.Struct("<IHHHBB")        # version 4: a result word into a phase FIFO, 12 bytes
+RESULT_KEYS = ("first_in", "whole", "written", "command", "row", "slot", "phase", "flags")
+RWORD_KEYS = ("clock", "col", "command", "row", "phase", "flags")
+RW_PADDED = 1
 # A fire's gates, in the stream's order after `fired`, and their binding bits (bit i: GATES[i]); bit 15: a merge.
 GATES = ("order", "interval", "a", "b", "init", "halo", "slot", "drain", "buffer")
 G_MERGE = 1 << 15
-VERSIONS = (1, 2, 3)
+VERSIONS = (1, 2, 3, 4)
 
 LOC_A, LOC_B, LOC_CIN, LOC_INIT, LOC_ACC, LOC_NORTH = range(6)
 LOC_NAMES = ("A", "B", "C-in", "init", "accumulator", "north register")
@@ -218,7 +235,7 @@ def load(bundle):
     if not isinstance(man, dict) or man.get("format") != "kpu-aflow":
         raise Unreadable("manifest.json is not a kpu-aflow manifest")
     if _int(man.get("version"), VERSIONS[0], VERSIONS[-1]) is None:
-        raise Unreadable(f"version {man.get('version')!r}; this checker reads versions 1 to 3 (the integers)")
+        raise Unreadable(f"version {man.get('version')!r}; this checker reads versions 1 to 4 (the integers)")
     L = LAYOUTS[man["version"]]
     nodes = man.get("nodes")
     if not isinstance(nodes, list):
@@ -275,13 +292,24 @@ def load(bundle):
                 raise Unreadable(f"node {n.get('node')!r}: command {cid}'s step {step!r} is not a step (an integer >= 0, "
                                  f"or null)")
             by_id[cid] = {"b_lanes": c["b_lanes"]} if "b_lanes" in c else {}
+            if L.receiver:   # version 4: a result tile's rows (A15, A17), and whether it is the array's
+                h = _int(c.get("a_lanes", 0), 0, 0xFFFF)
+                if h is None or not isinstance(c.get("vector"), bool):
+                    raise Unreadable(f"node {n.get('node')!r}: command {cid} does not say its a_lanes and kind (version 4)")
+                by_id[cid]["a_lanes"] = h
+                by_id[cid]["vector"] = c["vector"]
             if step is not None:
                 by_id[cid]["step"] = step
             if L.fires:   # version 3: the gates a command has, for A13
                 by_id[cid]["gates"] = _command_gates(n.get("node"), cid, c)
+        receiver = n.get("receiver") if L.receiver else None   # version 4: null when no Combiner was observed
+        if receiver is not None and not (isinstance(receiver, dict) and _int(receiver.get("fifo_depth"), 1, 0xFFFF)
+                                         and _int(receiver.get("phase_tiles"), 1, 0xFFFF)):
+            raise Unreadable(f"node {n.get('node')!r}: its receiver {receiver!r} does not say its fifo_depth and "
+                             f"phase_tiles (positive integers)")
         raw = {k: _read(d / v) for k, v in names.items()}
         out.append({"node": n.get("node"), "R": R, "C": C, "D": D, "meta": n, "names": names, "raw": raw,
-                    "commands": by_id, "L": L, "values": values})
+                    "commands": by_id, "L": L, "values": values, "receiver": receiver})
     return {"manifest": man, "nodes": out}
 
 
@@ -323,6 +351,7 @@ class Layout:
         self.version = version
         self.values = version >= 2
         self.fires = version >= 3
+        self.receiver = version >= 4
         extra = "I" if self.values else ""
         self.row = struct.Struct("<5IBHHHHHB" + extra)   # 32 bytes; 36 in version 2
         self.pe = struct.Struct("<HHBBHHH" + extra)      # 12 bytes; 16
@@ -331,7 +360,7 @@ class Layout:
         self.pe_keys = PE_KEYS + (("value",) if self.values else ())
         self.edge_keys = EDGE_KEYS + (("value",) if self.values else ())
         self.streams = (("rows", "lanes", "pes", "edges") + (("words",) if self.values else ()) +
-                        (("fires",) if self.fires else ()))
+                        (("fires",) if self.fires else ()) + (("results", "rwords", "fifos") if self.receiver else ()))
 
 
 LAYOUTS = {v: Layout(v) for v in VERSIONS}
@@ -415,6 +444,30 @@ def _fires(raw, bad):
     return out
 
 
+def _records(raw, bad, st, keys, name):
+    """A version-4 stream of fixed-width records, each a dict of `keys`."""
+    if len(raw) % st.size:
+        bad.append(f"{name} is {len(raw)} bytes, not whole {st.size}-byte records")
+    return [dict(zip(keys, st.unpack_from(raw, i))) for i in range(0, len(raw) - st.size + 1, st.size)]
+
+
+def _results(raw, bad):
+    return _records(raw, bad, RESULT, RESULT_KEYS, "results")
+
+
+def _rwords(raw, bad):
+    return _records(raw, bad, RWORD, RWORD_KEYS, "rwords")
+
+
+def _fifos(raw, C, bad):
+    """A version-4 node's FIFO frames: [(clock, [occupancy of column j's phase p at 2j + p])]."""
+    width = CLOCK.size + 4 * C
+    if len(raw) % width:
+        bad.append(f"fifos is {len(raw)} bytes, not whole {width}-byte frames")
+    occ = struct.Struct(f"<I{2 * C}H")
+    return [(v[0], list(v[1:])) for v in (occ.unpack_from(raw, i) for i in range(0, len(raw) - width + 1, width))]
+
+
 def decode(node):
     """A node's streams, every one decoded into records (the self-test edits these), plus shape problems (A0). The
     checker itself decodes the PE and lane streams a few frames at a time."""
@@ -458,7 +511,8 @@ def check(rec, limit=20):
     hi = min(x for x in (end, to, cut) if x is not None)
     values = all(node["L"].values for node in rec["nodes"]) and rec["nodes"]
     fires = all(node["L"].fires for node in rec["nodes"]) and rec["nodes"]
-    rep.checked = [f"A{i}" for i in range(15 if fires else 13 if values else 10)]
+    receiver = all(node["L"].receiver for node in rec["nodes"]) and rec["nodes"]
+    rep.checked = [f"A{i}" for i in range(18 if receiver else 15 if fires else 13 if values else 10)]
     for node in rec["nodes"]:
         _check_node(rep, node, lo, hi, last, limit, end, cut, "failure" in man)
     return rep
@@ -499,6 +553,9 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
     edges = _edges(raw["edges"], shape, L)
     words = _words(raw["words"], shape) if L.values else ()
     fires = _fires(raw["fires"], shape) if L.fires else []
+    results = _results(raw["results"], shape) if L.receiver else []
+    rwords = _rwords(raw["rwords"], shape) if L.receiver else []
+    fifos = _fifos(raw["fifos"], C, shape) if L.receiver else []
     counts = defaultdict(int)
 
     def bad(inv, msg):
@@ -517,7 +574,8 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
     commands = node["commands"]   # validated by load()
     sizes = ((("rows", len(rows)), ("pes_frames", len(pes_index)), ("lanes_frames", len(lanes_index)),
               ("edges", len(edges))) + ((("words", len(words)),) if L.values else ()) +
-             ((("fires", len(fires)),) if L.fires else ()))
+             ((("fires", len(fires)),) if L.fires else ()) +
+             ((("results", len(results)), ("rwords", len(rwords)), ("fifos_frames", len(fifos))) if L.receiver else ()))
     for key, got in sizes:
         if key in counts_m and counts_m[key] != got:   # a stream lost whole, or cut, though its bytes are whole
             bad("A0", f"the manifest counts {counts_m[key]} {key}; the stream holds {got}")
@@ -529,7 +587,8 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
         if prev is not None and step <= prev[1]:
             bad("A0", f"command {cid} names step {step}, not after command {prev[0]}'s step {prev[1]}")
         prev = (cid, step)
-    for name, clocks in (("pes", list(pes_index)), ("lanes", list(lanes_index)), ("edges", [e[0] for e in edges])):
+    for name, clocks in (("pes", list(pes_index)), ("lanes", list(lanes_index)), ("edges", [e[0] for e in edges]),
+                         ("fifos", [f[0] for f in fifos])):
         if clocks != sorted(clocks):
             bad("A0", f"{name} are not in clock order")
         for t in clocks:
@@ -546,6 +605,9 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
                       f"{len(words)}")
     if L.fires:
         _check_fires(bad, fires, rows, commands, rec_end, rec_cut, {e[3] for e in edges}, failed)
+    receiver_sum = None
+    if L.receiver:
+        receiver_sum = _check_receiver(bad, node, results, rwords, fifos, inside, rec_end, rec_cut, failed)
     pes_view = memoryview(raw["pes"])
     for t, (at, count) in pes_index.items():   # the entries' places only: unpacked as tuples, not decoded into records
         seen, prev = set(), None
@@ -853,7 +915,7 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
         "bubbles": sum(s["bubbles"] for s in lanes_sum.values()),
         "bubble_clocks": sum(s["bubble_clocks"] for s in lanes_sum.values()),
         "values": arith.describe() if arith else "none (a version-1 record)",
-        "fires": len(fires) if L.fires else None, "waits": waits,
+        "fires": len(fires) if L.fires else None, "waits": waits, "receiver": receiver_sum,
         "lanes": {f"{side}{lane}": {k: v for k, v in s.items() if k != "last"}
                   for (side, lane), s in sorted(lanes_sum.items())},
     })
@@ -920,6 +982,176 @@ def _check_fires(bad, fires, rows, commands, end, cut, crossed, failed=False):
         if cid not in first and read < end and (cut is None or read < cut):
             bad("A14", f"command {cid} fired at clock {t} and no row of it was read at {read}, a clock the run executed "
                        f"and the record holds")
+
+
+def _check_receiver(bad, node, results, rwords, fifos, inside, end, cut, failed=False):
+    """A15 to A17 on a version-4 node's receiving buffer. Returns the summary's receiver entry (None: no Combiner
+    observed). Words and result rows are recorded whole; the FIFO frames in the window, so A16 checks complete clocks."""
+    C, commands, meta = node["C"], node["commands"], node["receiver"]
+    if meta is None:
+        if results or rwords or fifos:
+            bad("A0", "the node records a receiving buffer, and its manifest's receiver is null")
+        return None
+    depth = meta["fifo_depth"]
+
+    def ran(t):
+        """Whether clock `t` is one the run executed and the recording reached: words and result rows are recorded
+        whole, whatever the window, so their clocks are bounded by the run, not the window. `end` is the first clock
+        the run did not execute; a run that failed executed it up to the component that threw (as A13 has it)."""
+        return (t < end or (t == end and failed)) and (cut is None or t <= cut)
+
+    clocks = [w["clock"] for w in rwords]
+    if clocks != sorted(clocks):
+        bad("A0", "rwords are not in clock order")
+    for t in clocks:
+        if not ran(t):
+            bad("A0", f"a result word at clock {t}, a clock the run did not execute or the recording did not reach "
+                      f"(end {end}, stopped {cut})")
+    for r in results:
+        for k in ("first_in", "whole", "written"):
+            if r[k] != NEVER and not ran(r[k]):
+                bad("A0", f"result row {r['row']} of command {r['command']}: its {k} clock {r[k]} is one the run did "
+                          f"not execute or the recording did not reach (end {end}, stopped {cut})")
+    def row_of_tile(r):
+        c = commands.get(r["command"])
+        return c is not None and not c.get("vector", True) and r["row"] < c.get("a_lanes", 0)
+
+    for r in results:
+        if r["phase"] > 1:
+            bad("A0", f"result row {r['row']} of command {r['command']} is phase {r['phase']}, not 0 or 1")
+        elif not row_of_tile(r):
+            bad("A0", f"result row {r['row']} of command {r['command']}: not a row of an array tile of the node")
+    results = [r for r in results if r["phase"] <= 1 and row_of_tile(r)]
+    def placed(w):
+        """Whether word `w` is on a column and phase of the node, for an array command, in a row of its tile, and, a
+        useful word, in a column of its tile (a padded one is past them)."""
+        c = commands.get(w["command"])
+        if w["col"] >= C or w["phase"] > 1 or c is None or c.get("vector", True) or w["row"] >= c.get("a_lanes", 0):
+            return False
+        # a padded word is past its tile's columns; a useful one, in them (CodeRabbit on #901)
+        return w["col"] >= c.get("b_lanes", 0) if w["flags"] & RW_PADDED else w["col"] < c.get("b_lanes", 0)
+
+    for w in rwords:
+        if not placed(w):
+            bad("A0", f"a result word at clock {w['clock']} on column {w['col']}, phase {w['phase']}, for row "
+                      f"{w['row']} of command {w['command']}: not a column, phase and row of an array tile of the node")
+    rwords = [w for w in rwords if placed(w)]
+    frame_clocks = [t for t, _ in fifos]
+    if len(set(frame_clocks)) != len(frame_clocks):
+        bad("A0", "fifos has two frames of one clock")
+    for _, occ in fifos:
+        if any(v > depth for v in occ):
+            bad("A16", f"a phase FIFO holds {max(occ)} words, past the receiver's depth of {depth}")
+
+    def cols(cid):
+        return commands[cid].get("b_lanes", 0)
+
+    def rows_of(cid):
+        return commands[cid].get("a_lanes", 0)
+
+    # A15: each row's words, and its result row.
+    words = defaultdict(list)
+    for w in rwords:
+        if not w["flags"] & RW_PADDED:
+            words[(w["command"], w["row"])].append(w)
+    seen = set()
+    for r in results:
+        key = (r["command"], r["row"])
+        what = f"result row {r['row']} of command {r['command']}"
+        if r["command"] not in commands or commands[r["command"]].get("vector", True):
+            bad("A0", f"{what}: not an array command of the node")
+            continue
+        if key in seen:
+            bad("A15", f"{what} is recorded twice")
+        seen.add(key)
+        ws = words.get(key, [])
+        if not ws:
+            bad("A15", f"{what} has no words")
+            continue
+        if r["first_in"] != min(w["clock"] for w in ws):
+            bad("A15", f"{what}'s first word came at {min(w['clock'] for w in ws)}, not its first_in {r['first_in']}")
+        other = sorted({w["phase"] for w in ws} - {r["phase"]})
+        if other:
+            bad("A15", f"{what} is phase {r['phase']}, and words of it are phase {other}")
+        got = sorted(w["col"] for w in ws)
+        if r["whole"] != NEVER:
+            if got != list(range(cols(r["command"]))):
+                bad("A15", f"{what} is whole at {r['whole']} with words from columns {got}, not one from each of its "
+                           f"tile's {cols(r['command'])}")
+            elif r["whole"] != max(w["clock"] for w in ws):
+                bad("A15", f"{what} is whole at {r['whole']}; its last column's word came at "
+                           f"{max(w['clock'] for w in ws)}")
+        elif len(got) >= cols(r["command"]):
+            bad("A15", f"{what} has its {cols(r['command'])} columns' words and is never whole")
+        if r["written"] != NEVER:
+            if r["whole"] == NEVER:
+                bad("A15", f"{what} was written at {r['written']} and was never whole")
+            elif r["written"] < r["whole"]:
+                bad("A15", f"{what} was written at {r['written']}, before it was whole at {r['whole']}")
+    for key in sorted(set(words) - seen):
+        bad("A15", f"row {key[1]} of command {key[0]} has words in the receiver and no result row")
+    by_cmd, by_clock = defaultdict(list), defaultdict(list)
+    for r in results:
+        if r["written"] != NEVER:
+            by_cmd[r["command"]].append((r["written"], r["row"]))
+            by_clock[r["written"]].append(r)
+    for t, rs in sorted(by_clock.items()):   # one array row a clock goes to the L2 (CodeRabbit on #901)
+        if len(rs) > 1:
+            bad("A15", f"clock {t}: {len(rs)} result rows written ("
+                       + ", ".join(f"row {r['row']} of command {r['command']}" for r in rs[:4]) + "); one goes a clock")
+    for cid, ws in sorted(by_cmd.items()):
+        # A tile's rows go in row order from row 0, each the next: the rows written are a prefix (CodeRabbit on #901).
+        order = [row for _, row in sorted(ws)]
+        if order != list(range(len(order))):
+            bad("A15", f"command {cid}'s rows are written in the order {order[:8]}, not row order from row 0")
+
+    # A16: the occupancy, from the words in and the rows out, in the complete clocks.
+    ins, outs = defaultdict(lambda: [0] * (2 * C)), defaultdict(lambda: [0] * (2 * C))
+    for w in rwords:
+        if not w["flags"] & RW_PADDED:
+            ins[w["clock"]][2 * w["col"] + w["phase"]] += 1
+    for r in results:
+        if r["written"] != NEVER and r["command"] in commands:
+            for j in range(min(cols(r["command"]), C)):
+                outs[r["written"]][2 * j + r["phase"]] += 1
+    frames = dict(fifos)
+    zero = [0] * (2 * C)
+    clocks = set(frames) | set(ins) | set(outs) | {t + 1 for t, occ in fifos if any(occ)}
+    for t in sorted(clocks):
+        if not (inside(t) and inside(t - 1)):
+            continue
+        prev, now = frames.get(t - 1, zero), frames.get(t, zero)
+        want = [p + i - o for p, i, o in zip(prev, ins.get(t, zero), outs.get(t, zero))]
+        if now != want:
+            k = next(i for i in range(2 * C) if now[i] != want[i])
+            bad("A16", f"clock {t}: column {k // 2}'s phase-{k % 2} FIFO holds {now[k]}; it held {prev[k]}, took "
+                       f"{ins.get(t, zero)[k]} and gave {outs.get(t, zero)[k]}, so {want[k]}")
+
+    # A17: each column's words of one phase, one tile at a time in row order, the tiles in program order; one parity.
+    parity = None
+    seq = {}
+    for w in rwords:
+        par = (w["clock"] + w["col"] + w["phase"]) & 1
+        if parity is None:
+            parity = par
+        elif par != parity:
+            bad("A17", f"a word of phase {w['phase']} reached column {w['col']} at clock {w['clock']}: its clock, "
+                       f"column and phase have the other parity from the record's first word")
+        key = (w["col"], w["phase"])
+        cur = (w["command"], w["row"])
+        prev = seq.get(key)
+        ok = (cur[1] == 0) if prev is None else (
+            (cur[0] == prev[0] and cur[1] == prev[1] + 1) or
+            (prev[1] + 1 == rows_of(prev[0]) and cur[1] == 0 and cur[0] > prev[0]))
+        if not ok:
+            bad("A17", f"column {w['col']}'s phase-{w['phase']} words go from "
+                       + (f"row {prev[1]} of command {prev[0]}" if prev else "nothing") +
+                       f" to row {cur[1]} of command {cur[0]} at clock {w['clock']}: not one tile at a time in row order")
+        seq[key] = cur
+    waits = [r["written"] - r["whole"] for r in results if r["written"] != NEVER and r["whole"] != NEVER]
+    return {"rows": len(results), "words": len(rwords), "phases": sorted({r["phase"] for r in results}),
+            "waited_rows": sum(1 for x in waits if x > 0), "max_wait": max(waits) if waits else None,
+            "fifo_max": max((max(occ) for _, occ in fifos), default=0), "fifo_depth": depth}
 
 
 def _gate_names(bits):
@@ -1080,6 +1312,11 @@ def main():
                     by = ", ".join(f"{g} {c} ({t})" for g, (c, t) in sorted(w["by"].items(), key=lambda x: -x[1][1]))
                     print(f"    {s['fires']} fires; {w['commands']} waited past their interval, {w['clocks']} clocks"
                           + (f": {by}" if by else ""))
+                r = s.get("receiver")
+                if r is not None:
+                    print(f"    receiver: {r['rows']} result rows ({r['words']} words, phases {r['phases']}); "
+                          f"{r['waited_rows']} waited for the L2, at most {r['max_wait']} clocks; FIFOs held at most "
+                          f"{r['fifo_max']} of {r['fifo_depth']}")
                 if args.verbose:
                     for lane, v in s["lanes"].items():
                         print(f"    {lane}: {v['rows']} rows, slack {v['slack']}, {v['seamless']} seamless, "
