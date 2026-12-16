@@ -288,7 +288,9 @@ The array first (decision 4), each step its own PR.
    `test_cycle_l2_bank_placement`. On l2acc, the skew spreads the conflicts over the banks: bank 0 goes from 54 to
    at most 37 a bank. The total stays (117 to 119), and so do the result rows' conflicts (16 to 15): two tiles'
    rows at one a KPU clock are the L2's whole write capacity. The gain is 9 clocks of 1936, and 3 of 499 on
-   rung 1. It does not ask for a change, so there is no follow-up issue.
+   rung 1. It does not ask for a change, so there is no follow-up issue. The verdict is about today's model only:
+   4 banks of 2 read ports and 1 write port. `docs/plans/l2-bank-architecture.md` replaces that model with real
+   SRAM macros and grouped placement.
 5. **The record:**
    - `combiner.hpp`: a `CombinerObserver` (`on_word_in`, `on_row_whole`, `on_row_written`), null by default;
    - `cycle/record/aflow_recorder.hpp`: version 4;

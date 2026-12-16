@@ -59,6 +59,12 @@ each, at 250 MHz). Whichever bank a row goes to, it meets another write there. T
 and 9 on l2acc (0.5%), so the measurement does not ask for a placement change. The cost that remains is the write
 capacity at the interleave's peak, which the plan keeps fixed (decision 3).
 
+This measures today's model: 4 banks with 2 read ports and 1 write port each. The second read port is why the
+Streamer's A and B rows never conflict, even though row k of each is in bank k mod 4. Such a bank is not a 250 MHz
+macro we would build. `docs/plans/l2-bank-architecture.md` designs the L2 from real macros: 16 single-port banks,
+or 8 two-port (1R1W) banks. There, a slot belongs to a bank group, and the operands and their fills are placed
+apart. Its rungs replace these numbers once it is implemented.
+
 Everything else the generator makes, it now makes natively as csp 2, except LU. LU stays as these files until a
 native csp 2 LU generator (v0.11.0; decided 2026-12-06).
 
