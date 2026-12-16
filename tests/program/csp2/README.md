@@ -35,6 +35,9 @@ exact drain rule, #890. That rule let the second's first four tiles interleave t
 at the L2's banks, which take about three a bank clock when two tiles' rows meet. So its B tile's slot came back
 later, and it took 1936 where the RTL's rule gave 1887.)
 
+With the receiver steering results by their phase bit (#891 step 2), all three keep L-B's values and their clocks,
+499, 644 and 1936: the bit changes what steers a result, not when it moves. `kpu_run_rung_*` (tools/kpu-run) pins each.
+
 Everything else the generator makes, it now makes natively as csp 2, except LU. LU stays as these files until a
 native csp 2 LU generator (v0.11.0; decided 2026-12-06).
 
