@@ -49,7 +49,10 @@ const B = %s, m = A.manifest(JSON.parse(fs.readFileSync(path.join(B, 'manifest.j
 const e0 = m.nodes[0], rd = k => fs.readFileSync(path.join(B, e0.streams[k]));
 const N = A.node(m, e0, { rows: rd('rows'), lanes: rd('lanes'), pes: rd('pes'), edges: rd('edges'),
                          words: e0.streams.words ? rd('words') : undefined,
-                         fires: e0.streams.fires ? rd('fires') : undefined });
+                         fires: e0.streams.fires ? rd('fires') : undefined,
+                         results: e0.streams.results ? rd('results') : undefined,
+                         rwords: e0.streams.rwords ? rd('rwords') : undefined,
+                         fifos: e0.streams.fifos ? rd('fifos') : undefined });
 const out = x => process.stdout.write(JSON.stringify(x));
 """ % (json.dumps(str(MODULE)), json.dumps(str(BUNDLE)))
     with tempfile.TemporaryDirectory(prefix="array-view-") as tmp:
@@ -74,7 +77,9 @@ class Record:
             assert not bad, bad
             cls.loaded = {"manifest": rec["manifest"], "meta": n["meta"], "R": n["R"], "C": n["C"], "rows": rows,
                           "pes": pes, "lanes": lanes, "edges": edges, "words": ac.decode_words(n),
-                          "fires": ac._fires(n["raw"]["fires"], []) if n["L"].fires else []}
+                          "fires": ac._fires(n["raw"]["fires"], []) if n["L"].fires else [],
+                          "results": ac._results(n["raw"]["results"], []) if n["L"].receiver else [],
+                          "fifos": ac._fifos(n["raw"]["fifos"], n["C"], []) if n["L"].receiver else []}
         return cls.loaded
 
 
@@ -90,6 +95,73 @@ class ArrayDataTest(unittest.TestCase):
                  [g for i, g in enumerate(ac.GATES) if f["binding"] >> i & 1]] for f in self.r["fires"]]
         self.assertTrue(want)
         self.assertEqual(got, want)
+
+    # The receiving buffer (version 4, #891 step 6).
+    def _receiver(self):
+        if self.r["manifest"]["version"] < 4:
+            self.skipTest("a record before version 4 carries no receiving buffer")
+
+    def test_the_receiver_holds_what_its_frames_hold(self):
+        # Every clock of the record: each column's two phase FIFOs, as the view builds them from the words and rows,
+        # hold as many words as the record's frame says (a clock with no frame, none).
+        self._receiver()
+        got = node("""let bad = [], held = 0, phases = new Set();
+for (let t = N.from; t <= N.to; t++) {
+  const r = A.receiver(N, t);
+  for (let j = 0; j < N.C; j++) {
+    const f = A.fifoFrame(N, t, j);
+    for (let p = 0; p < 2; p++) {
+      held += r.cols[j][p].length;
+      if (r.cols[j][p].length) phases.add(p);
+      if (r.cols[j][p].length !== f[p] && bad.length < 5) bad.push([t, j, p, r.cols[j][p].length, f[p]]);
+      // One tile at a time per phase FIFO, its rows in order: the head is the oldest row.
+      const ws = r.cols[j][p];
+      for (let k = 1; k < ws.length; k++)
+        if (!(ws[k].command > ws[k - 1].command || (ws[k].command === ws[k - 1].command && ws[k].row === ws[k - 1].row + 1)) && bad.length < 5)
+          bad.push(['order', t, j, p]);
+    }
+  }
+}
+out({bad, held, phases: [...phases]});""")
+        self.assertEqual(got["bad"], [])
+        self.assertGreater(got["held"], 0, "the fixture's results pass through the receiving buffer")
+
+    def test_the_rows_written_are_the_records(self):
+        self._receiver()
+        got = node("const s = A.arraySchedule(N); out(s.tiles.filter(t => t.written).map(t => [t.command, t.written]));")
+        want = {}
+        for r in self.r["results"]:
+            if r["written"] == ac.NEVER:
+                continue
+            w = want.setdefault(r["command"], {"first": r["written"], "last": r["written"], "rows": 0, "waited": 0, "wait": 0})
+            w["first"], w["last"] = min(w["first"], r["written"]), max(w["last"], r["written"])
+            w["rows"] += 1
+            if r["written"] > r["whole"]:
+                w["waited"] += 1
+                w["wait"] = max(w["wait"], r["written"] - r["whole"])
+        self.assertTrue(want)
+        self.assertEqual({c: w for c, w in got}, want)
+
+    def test_the_receivers_hover_names_its_tiles(self):
+        self._receiver()
+        got = node("""let t = N.from;
+while (t <= N.to && !A.receiver(N, t).cols[0][0].length && !A.receiver(N, t).cols[0][1].length) t++;
+const d = A.describeReceiver(N, t, 0), r = A.receiver(N, t);
+out({t, d, head: (r.cols[0][0][0] || r.cols[0][1][0])});""")
+        self.assertIn(f"column 0's receiving buffer at clock {got['t']}", got["d"]["title"])
+        self.assertIn(f"command {got['head']['command']} rows {got['head']['row']}", " ".join(got["d"]["lines"]))
+
+    def test_stepping_reaches_every_row_write(self):
+        # Shift-stepping walks the activity clocks: every clock a row is written into the L2 is one, so the last rows,
+        # written after the last result leaves the array, are reached (CodeRabbit on #891 step 6).
+        self._receiver()
+        got = node("const a = new Set(A.activity(N)); out(N.receiver.results.filter(r => r.written !== A.NEVER && !a.has(r.written)).length);")
+        self.assertEqual(got, 0)
+
+    def test_a_record_before_version_4_has_no_receiver(self):
+        got = node("const m3 = Object.assign({}, m, {version: 3}); const N3 = A.node(m3, e0, { rows: rd('rows'), lanes: rd('lanes'),"
+                   " pes: rd('pes'), edges: rd('edges') }); out({r: N3.receiver, x: A.receiver(N3, 0), d: A.describeReceiver(N3, 0, 0)});")
+        self.assertEqual(got, {"r": None, "x": None, "d": None})
 
     def test_the_array_schedule_says_what_the_checker_says(self):   # #879: the waits, the tiles, the products
         if self.r["manifest"]["version"] < 3:
@@ -336,7 +408,9 @@ out([A.formatValue(0xFF, 'int8'), A.formatValue(0x7F, 'int8'), A.formatValue(0xF
         self.assertEqual(got["to"], self.r["manifest"]["end"])
 
     def test_stepping_goes_to_the_next_clock_with_activity(self):
-        active = sorted(set(self.r["pes"]) | set(self.r["lanes"]) | {e["clock"] for e in self.r["edges"]})
+        active = sorted(set(self.r["pes"]) | set(self.r["lanes"]) | {e["clock"] for e in self.r["edges"]}
+                        # the receiving buffer's (version 4): its frames, and its rows' writes
+                        | {t for t, _ in self.r["fifos"]} | {r["written"] for r in self.r["results"] if r["written"] != ac.NEVER})
         # The record's own activity clocks, and stepping over a list with idle stretches (this record has none: its
         # accumulators hold from the first product on).
         got = node("const c = A.activity(N), s = [3, 4, 9, 20];"
@@ -624,11 +698,66 @@ class ValueViewTest(unittest.TestCase):
                 if o is not None:
                     page.evaluate("t => setClock(t)", o["clock"])
                     page.evaluate("() => { $('showV').checked = true; drawArray(); }")
-                    left, s = page.evaluate("() => [S.cellHits.left, S.cellHits.s]")
-                    page.mouse.move(box["x"] + left + o["index"] * s + s / 2, box["y"] + 3)
+                    # the markers sit under the receiving buffer (version 4), at y0
+                    left, s, y0 = page.evaluate("() => [S.cellHits.left, S.cellHits.s, S.cellHits.y0 || 0]")
+                    page.mouse.move(box["x"] + left + o["index"] * s + s / 2, box["y"] + y0 + 3)
                     tip = page.text_content("#tip")
                     self.assertIn("column %d at clock %d: results leaving north" % (o["index"], o["clock"]), tip)
                     self.assertIn("C(%d,%d), command %d = " % (o["k_or_row"], o["index"], o["command"]), tip)
+                self.assertEqual(errors, [])
+                b.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+def S_RECEIVER(bundle):
+    """Whether the bundle's node 0 records its receiving buffer (version 4, a Combiner observed)."""
+    m = json.loads((bundle / "manifest.json").read_text())
+    return m["version"] >= 4 and m["nodes"][0].get("receiver") is not None
+
+
+class ReceiverPageTest(unittest.TestCase):
+    """#891 step 6: the receiving buffer in the page, above the north edge: drawn, and its hover naming a column's
+    tiles, on the fixture's run served by the debug server."""
+
+    def test_the_strip_is_drawn_and_hovers(self):
+        if sync_playwright is None:
+            self.skipTest("Playwright is not installed: the browser check is skipped")
+        if not S_RECEIVER(BUNDLE):
+            self.skipTest("a record without a receiving buffer")
+        run = BUNDLE.parent
+        sys.path.insert(0, str(HERE.parents[1] / "debug-server"))
+        from kpu_debug.server import make_server
+        srv = make_server(run.parent, port=0, poll=3600)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        try:
+            with sync_playwright() as p:
+                try:
+                    b = p.chromium.launch()
+                except Exception as ex:
+                    self.skipTest(f"Chromium is not installed for Playwright: {ex}")
+                page = b.new_page(viewport={"width": 1600, "height": 1000})
+                errors = []
+                page.on("pageerror", lambda x: errors.append(str(x)))
+                page.goto(f"{base}/view/array/index.html?bundle=/files/{run.name}/{BUNDLE.name}/")
+                page.wait_for_function("() => typeof S !== 'undefined' && S.N && S.asched", timeout=10000)
+                # The first clock column 0 holds a word: move there, and hover its FIFOs.
+                t = page.evaluate("() => { let t = S.N.from; while (t <= S.N.to && !AD.receiver(S.N, t).cols[0].some(x => x.length)) t++;"
+                                  " setClock(t); return t; }")
+                self.assertIn("receiving buffer: ", page.text_content("#arrayStats"))
+                hits = page.evaluate("() => S.cellHits")
+                box = page.locator("#array").bounding_box()
+                page.mouse.move(box["x"] + hits["left"] + 2, box["y"] + 8)
+                tip = page.text_content("#tip")
+                self.assertIn(f"column 0's receiving buffer at clock {t}", tip)
+                self.assertIn("phase 0", tip)
+                # The array schedule draws each tile's rows-written span.
+                drawn = page.evaluate("() => { const t = S.asched.tiles.find(x => x.written); S.v0 = t.written.first - 20;"
+                                      " S.v1 = t.written.last + 20; drawTimelines();"
+                                      " return S.ahits.some(h => h.t.command === t.command && h.h === 6); }")
+                self.assertTrue(drawn, "a rows-written span is drawn, and hovers as its tile")
                 self.assertEqual(errors, [])
                 b.close()
         finally:
@@ -671,7 +800,9 @@ class ArrayScheduleTest(unittest.TestCase):
                 self.assertIsNotNone(h, "the tile's wait is drawn")
                 # A wait and a tile never share a band: a later wait drawn over an earlier tile does not take its hover.
                 bands = page.evaluate("() => S.ahits.map(x => [x.y, x.h])")
-                self.assertEqual(len({(y, hh) for y, hh in bands}), 2, bands)
+                # the wait, the tile, and (version 4) the rows written into the L2, when in view: one band each
+                got_bands = {(y, hh) for y, hh in bands}
+                self.assertTrue({(18, 11), (29, 11)} <= got_bands <= {(18, 11), (29, 11), (40, 6)}, bands)
                 box = page.locator("#asched").bounding_box()
                 page.mouse.move(box["x"] + (h["x0"] + h["x1"]) / 2, box["y"] + h["y"] + h["h"] / 2)
                 tip = page.text_content("#tip")

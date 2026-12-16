@@ -284,6 +284,12 @@ if(KPU_BUILD_TESTS)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
         set_tests_properties(aflow_check_l2acc_receiver PROPERTIES FIXTURES_REQUIRED aflow_l2acc
                              LABELS "program;driver;cycle;dmm;aflow")
+        # The view of it (#891 step 6): the receiving buffer drawn from its words and rows, held to its frames, on a
+        # record whose two phases interleave (node on PATH, else the data layer's checks skip).
+        add_test(NAME aflow_array_view_l2acc
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/array/test_viewer.py ${_aflow_l2acc}/aflow)
+        set_tests_properties(aflow_array_view_l2acc PROPERTIES FIXTURES_REQUIRED aflow_l2acc
+                             LABELS "program;driver;cycle;dmm;aflow")
         # The values on the fp32 MAC (#836, the value view): a reduction over two commands, every sum checked against
         # the fused MAC (A12) on the record's own operands.
         set(_aflow_fp32 ${CMAKE_CURRENT_BINARY_DIR}/runs/aflow_fp32)
