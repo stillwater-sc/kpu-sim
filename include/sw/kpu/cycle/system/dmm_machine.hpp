@@ -62,6 +62,9 @@ struct DmmOptions {
     std::uint64_t deadlock_window = 10'000;
     // Added to the Streamer's init lead (streamer.hpp), for the tests of the init stream's timing only.
     std::int32_t init_lead_adjust = 0;
+    // Each node's L2 slots start at bank s mod banks (L2::Config::bank_skew), for the bank-placement measurement only
+    // (docs/plans/result-path.md §3.4): a placement the deployment adopts is its own change.
+    bool l2_bank_skew = false;
 };
 
 class DmmMachine {
@@ -97,6 +100,7 @@ public:
         for (std::uint32_t t = 0; t < nodes; ++t) {
             NodeConfig c = NodeConfig::from(d, t);
             c.init_lead_adjust = o.init_lead_adjust;
+            c.l2.bank_skew = o.l2_bank_skew;
             node_.push_back(std::make_unique<L3Node>(sim_, *kpu_, *l2_, c, p.nodes[t]));
         }
         // The mesh: each directed adjacency's data link and its credit link, reversed.

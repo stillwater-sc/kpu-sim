@@ -38,6 +38,33 @@ later, and it took 1936 where the RTL's rule gave 1887.)
 With the receiver steering results by their phase bit (#891 step 2), all three keep L-B's values and their clocks,
 499, 644 and 1936: the bit changes what steers a result, not when it moves. `kpu_run_rung_*` (tools/kpu-run) pins each.
 
+The L2's bank placement, measured on the rungs (#891 step 4; `docs/plans/result-path.md` §3.4;
+`test_cycle_l2_bank_placement` pins the numbers). Every L2 slot starts at bank 0 today: slot s's row k is in bank
+k mod 4. The other placement starts slot s at bank s mod 4. The values are L-B's both ways. Bank conflicts are L2
+clocks a request waited for its bank's port; write waits are KPU clocks a whole row waited in the receiver's FIFOs.
+
+| program | base bank | KPU clocks | bank conflicts (banks 0-3) | of them, result rows | Combiner write waits |
+|---|---|---|---|---|---|
+| rung 1 (`32x16x32_t16_pe16`) | 0 | 499 | 19 (5 3 4 7) | 16 | 15 |
+| | s mod 4 | 496 | 19 (8 3 3 5) | 15 | 10 |
+| rung 2, k64 | 0 | 644 | 1 (0 1 0 0) | 0 | 0 |
+| | s mod 4 | 644 | 1 (1 0 0 0) | 0 | 0 |
+| rung 2, l2acc | 0 | 1936 | 117 (54 20 22 21) | 16 | 15 |
+| | s mod 4 | 1927 | 119 (27 25 30 37) | 15 | 10 |
+
+On l2acc, the base-0 conflicts are mostly the BlockMover's writes (72), and bank 0 holds 54 of the 117. The skew
+spreads them over the banks, but the total does not fall. The result rows' conflicts barely move (16 to 15): two
+tiles' rows reach the L2 at up to one a KPU clock, which is the L2's whole write capacity (4 banks, 1 write port
+each, at 250 MHz). Whichever bank a row goes to, it meets another write there. The skew gains 3 clocks on rung 1
+and 9 on l2acc (0.5%), so the measurement does not ask for a placement change. The cost that remains is the write
+capacity at the interleave's peak, which the plan keeps fixed (decision 3).
+
+This measures today's model: 4 banks with 2 read ports and 1 write port each. The second read port is why the
+Streamer's A and B rows never conflict, even though row k of each is in bank k mod 4. Such a bank is not a 250 MHz
+macro we would build. `docs/plans/l2-bank-architecture.md` designs the L2 from real macros: 16 single-port banks,
+or 8 two-port (1R1W) banks. There, a slot belongs to a bank group, and the operands and their fills are placed
+apart. Its rungs replace these numbers once it is implemented.
+
 Everything else the generator makes, it now makes natively as csp 2, except LU. LU stays as these files until a
 native csp 2 LU generator (v0.11.0; decided 2026-12-06).
 
