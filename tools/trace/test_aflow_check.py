@@ -694,7 +694,7 @@ class AflowCheckSelfTest(unittest.TestCase):
         i = next(i for i, w in enumerate(self.b.rwords) if w["command"] == cmd and w["col"] == 1
                  and not w["flags"] & ac.RW_PADDED)
         self.b.rwords[i]["flags"] |= ac.RW_PADDED   # the word counted and dropped: the row lacks its column 1
-        self.fails("A15", also=("A16",))
+        self.fails("A15", also=("A0", "A16", "A17"))   # a padded word inside its tile is A0 too (CodeRabbit on #901)
 
     def test_a_FIFO_off_its_words_fails_A16(self):
         t, occ = next(f for f in self.b.fifos if any(f[1]))
@@ -743,6 +743,24 @@ class AflowCheckSelfTest(unittest.TestCase):
         r = next(r for r in self.b.results if r["written"] != ac.NEVER)
         r["row"] = self.b.node["commands"][r["command"]]["a_lanes"]
         self.fails("A0", also=("A15", "A16"))   # dropped, its write no longer takes its words out of the FIFOs
+
+    def test_two_rows_written_in_one_clock_fail_A15(self):   # CodeRabbit on #901: one row a clock goes to the L2
+        ws = sorted((r for r in self.b.results if r["written"] != ac.NEVER), key=lambda r: r["written"])
+        a, b = ws[0], ws[1]
+        b["written"] = a["written"]
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 1, err)
+        self.assertIn("one goes a clock", " ".join(v["message"] for v in rep["violations"]))
+
+    def test_a_row_written_past_an_unwritten_one_fails_A15(self):   # CodeRabbit on #901: the rows written are a prefix
+        r = next(r for r in self.b.results if r["written"] != ac.NEVER and r["row"] == 0)
+        r["written"] = ac.NEVER
+        self.fails("A15", also=("A16",))
+
+    def test_a_padded_word_inside_its_tile_fails_A0(self):   # CodeRabbit on #901
+        w = next(w for w in self.b.rwords if not w["flags"] & ac.RW_PADDED)
+        w["flags"] |= ac.RW_PADDED
+        self.fails("A0", also=("A15", "A16", "A17"))
 
     def test_two_FIFO_frames_of_one_clock_fail_A0(self):   # CodeRabbit's local review
         i = next(i for i, (t, occ) in enumerate(self.b.fifos) if any(occ))

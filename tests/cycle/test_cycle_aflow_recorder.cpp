@@ -1056,3 +1056,16 @@ TEST_CASE("aflow: the receiving buffer's result rows, words and FIFOs, across bo
     }
     CHECK(both);
 }
+
+TEST_CASE("aflow: a Combiner whose FIFOs the record cannot count is refused at attach (version 4)", "[cycle][aflow]") {
+    // A frame's occupancy is a u16: phase FIFOs deeper than 65535 words would write a record its readers refuse, so
+    // the attach refuses them, and leaves nothing observed (CodeRabbit on #901).
+    Chain c(1);
+    ArrayRig& r = c.rig;
+    Combiner deep("deep", r.kpu, Combiner::Config{r.array.config().cols, 0x10000, 64}, r.st.program());
+    AflowRecorder rec(AflowWindow{}, r.kpu.period_ps(), "test");
+    CHECK_THROWS_WITH(rec.attach(0, "array", r.array, r.st, &deep), ContainsSubstring("past the record's u16 occupancy"));
+    Combiner ok("ok", r.kpu, Combiner::Config{r.array.config().cols, 0xFFFF, 64}, r.st.program());
+    CHECK_NOTHROW(rec.attach(0, "array", r.array, r.st, &ok));
+    rec.detach();
+}

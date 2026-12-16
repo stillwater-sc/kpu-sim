@@ -187,6 +187,9 @@ public:
             throw std::invalid_argument("cycle::AflowRecorder: node " + std::to_string(node) + "'s Streamer and array disagree on the lanes");
         if (combiner && combiner->config().cols != array.config().cols)
             throw std::invalid_argument("cycle::AflowRecorder: node " + std::to_string(node) + "'s Combiner and array disagree on the columns");
+        if (combiner && combiner->config().fifo_depth > 0xFFFF)   // a frame's occupancy is a u16 (CodeRabbit on #901)
+            throw std::invalid_argument("cycle::AflowRecorder: node " + std::to_string(node) + "'s phase FIFOs hold " +
+                                        std::to_string(combiner->config().fifo_depth) + " words, past the record's u16 occupancy");
         nodes_.push_back(std::make_unique<Node>(*this, node, block, array, st, combiner));
         try {
             array.observe(&nodes_.back()->array_tap);
