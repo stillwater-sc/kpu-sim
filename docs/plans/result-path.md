@@ -158,8 +158,8 @@ edges.
 
 **The bit is redundant with time, on purpose.** A word of phase p reaches column j's FIFO in a clock of parity
 p + j + (the link's latency). A receiver could derive the phase from its own clock and so carry no wire. The model
-carries the bit and **checks it against the arrival clock**, a fault on a mismatch. The RTL may keep the wire or
-derive it, with the same check as its acceptance.
+carries the bit and **checks it against the arrival clock**, a fault on a mismatch. **The RTL carries the wire**
+(decided 2026-12-16); deriving it from the clock is an optimization for later, with this check as its acceptance.
 
 ### 3.3 The receiver
 
@@ -188,9 +188,17 @@ std::array<std::uint32_t, 2> row_;           // the next row of each phase's hea
   merge tile of one phase may wait in its FIFOs behind the other phase's. The depth bounds that, and the fault
   stays.
 
-**The queue's depth.** For equal tiles a phase's queue holds at most 2: the tile finishing in the far columns and
-the next of its phase starting in column 0. Unequal tiles can need more (a short tile behind a tall one). The depth
-is a parameter, and its overflow is a fault, tested with a short tile behind a tall one.
+**The queue's depth is 2** (decided 2026-12-16): the tile finishing in the far columns and the next of its phase
+starting in column 0, which is all equal tiles need. Unequal tiles could need more: three tiles of one phase in the
+receiver at once. **csp-gen refuses to generate such a sequence**, and the receiver faults on a third tile as the
+guard. The refusal's condition is on the tiles' shapes, derived in step 2:
+- a tile is in the receiver from its end e until its last row leaves its far column, w + 2h − 3 clocks later;
+- the next tile of its phase ends at least 2h − 1 later (the drain rule), and every command between them adds its
+  interval max(K, h, w);
+- so the condition is checked against a sweep of shapes on the receiver itself.
+
+If the condition would refuse a shape the generator needs (a ragged edge tile, say), that is reported before the
+refusal lands, not worked around.
 
 **What the model keeps, for checking only.** `ArrayResult` keeps `command` and `row` as shadow fields, which the
 receiver may not read to steer. After it builds a row, it **asserts** that every word's shadow command and row are
@@ -249,7 +257,9 @@ The array first (decision 4), each step its own PR.
      clocks.
 2. **The receiver** (`combiner.hpp`):
    - the phase FIFOs, the phase queues, the row build from the heads, the older-first rule and the queue's depth
-     fault;
+     fault (depth 2);
+   - `tools/csp-gen`: refuse a node's tile sequence that can put three tiles of one phase in the receiver (§3.3),
+     with a test of a refused shape and an accepted one;
    - `array_row()`'s search by command goes; the shadow check takes its place;
    - tests: rung 4's interleave and #893's four-tile case, now steered by phase. A short tile behind a tall one. A
      forced wrong bit (a test hook, like `drain_adjust`) faults. The FIFO depth's high-water mark.
@@ -302,9 +312,9 @@ Expected:
 - **The result side is in the record:** every row's assembly and write is in aflow and on the viewer.
 - **Values unchanged:** every level's values match L-B's per tile.
 
-## 7. Open questions
+## 7. Decisions (2026-12-16)
 
-- **Q1. The phase bit's wire.** The model carries the bit and checks it against the arrival clock (§3.2). Should the
-  RTL keep the wire, or derive the phase at the receiver from its clock and column?
-- **Q2. The phase queue's depth.** It is 2 for equal tiles. Is a short tile behind a tall one a case the
-  generator emits, or can the depth be fixed at 2 with a fault as the guard?
+- **The phase bit's wire: the RTL carries it.** Deriving it at the receiver from the clock and column is an
+  optimization for later. The model's check of the bit against the arrival clock stays either way.
+- **The phase queue's depth is 2**, and csp-gen refuses a sequence that would need more (§3.3). It lands with step 2,
+  where the queue is.
