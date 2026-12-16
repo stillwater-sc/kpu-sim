@@ -52,6 +52,10 @@ struct L1Element {
     // from the init its PE latched from the south (pe_array.hpp), not from zero. `negate`: the MAC's sign
     // bit, each product subtracted.
     bool init = false, negate = false;
+    // `phase` (#891): the parity of the reduction's end clock, written by the Streamer on a reduction-ending
+    // command's A elements. The PE copies it into its result on `last`, and the receiving L1 stream buffer sorts a
+    // column's results by it: two tiles interleaved on one north chain always have opposite phases (result-path.md).
+    bool phase = false;
 };
 
 // One accumulator init element, into the array's south edge (pe_array.hpp): it climbs its column one PE
@@ -83,7 +87,7 @@ public:
         if (l.left == 0 || now < l.start) return std::nullopt;
         const std::uint32_t k = static_cast<std::uint32_t>(l.block.size()) - l.left;
         L1Element e{++id_, lane, l.command, k, l.block[k], l.first && k == 0, l.last && l.left == 1,
-                    l.init && l.first && k == 0, l.negate};
+                    l.init && l.first && k == 0, l.negate, l.phase};
         --l.left;
         ++l.stats.elements;
         if (l.left == 0) l.emptied = now;
@@ -91,10 +95,11 @@ public:
     }
 
     // Loads `block` into `lane`; it streams from the next clock. `first` and `last` mark the block's
-    // first and last elements as the reduction's. Raises L1Fault if the lane does not hold its credit.
+    // first and last elements as the reduction's; `phase` goes on every element of the block. Raises L1Fault if the
+    // lane does not hold its credit.
     // Returns whether the load is seamless: in the clock the lane's previous block's last element left.
     bool load(Cycle now, std::uint32_t lane, std::vector<std::uint32_t> block, std::uint32_t command, bool first,
-              bool last, bool init = false, bool negate = false) {
+              bool last, bool init = false, bool negate = false, bool phase = false) {
         Lane& l = at(lane);
         if (!l.credit)
             throw L1Fault("cycle::L1LaneBuffers " + who_ + " at cycle " + std::to_string(now) + ": a load into lane " +
@@ -120,6 +125,7 @@ public:
         l.last = last;
         l.init = init;
         l.negate = negate;
+        l.phase = phase;
         l.start = now + 1;
         return seamless;
     }
@@ -159,7 +165,7 @@ private:
         std::uint32_t left = 0;
         std::uint32_t command = 0;
         bool first = false, last = false;
-        bool init = false, negate = false;
+        bool init = false, negate = false, phase = false;
         bool credit = true;
         Cycle start = 0;                         // the clock its block starts streaming
         Cycle emptied = ~Cycle{0};               // the clock its last element left

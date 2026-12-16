@@ -28,6 +28,9 @@
 // passing is a NORTH COLLISION, an L1Fault (the RTL's out_collision; the Streamer's drain rule
 // prevents it, step 2d). The array has no skew registers: its callers, the L1 lanes, stagger their
 // streams (l1_lanes.hpp).
+// A result carries its reduction's PHASE (#891), the bit A's `last` element brought: the parity of the reduction's
+// end clock, which the Streamer writes. Two tiles interleaved on a column have opposite phases, and the receiving L1
+// stream buffer sorts by it (ArrayResult, below).
 //
 // THE EDGES. Each clock the array takes one element from each row's west link and each column's
 // north link (an element presented at clock t is in the edge PE's register at t + 1), and drives
@@ -83,12 +86,18 @@
 namespace sw::kpu::cycle {
 
 // One result leaving the array's north edge: PE(row, col)'s reduction for `command`.
+//
+// ON THE WIRE (#891, docs/plans/result-path.md): the word, its valid bit (the link's), `padded` and `phase`, the parity
+// of its reduction's end clock (the Streamer's, on the A stream). `phase` is what the receiving L1 stream buffer sorts
+// a column by. `id`, `row`, `col` and `command` are SHADOW fields: the model's, for checking and for the record, and
+// not in the hardware. A receiver may check them, never steer by them.
 struct ArrayResult {
     std::uint64_t id = 0;
     std::uint32_t row = 0, col = 0;
     std::uint32_t command = 0;
     std::int32_t value = 0;
     bool padded = false;   // a column past the tile's: no B in any product
+    bool phase = false;    // its reduction's phase, copied from A's `last` element
 };
 
 class PEArray : public Component {
@@ -299,7 +308,7 @@ public:
                                           std::to_string(p.a.command) + " launched while PE(" +
                                           std::to_string(p.c_up.row) + "," + std::to_string(j) + ")'s for command " +
                                           std::to_string(p.c_up.command) + " passed it");
-                        out = Result{true, total, i, p.a.command, padded, launched_};
+                        out = Result{true, total, i, p.a.command, padded, launched_, p.a.phase};
                         if (config_.log) launches_.push_back({now, 0, i, j, p.a.command, total, padded});
                         ++launched_;
                         counters().accept();
@@ -317,7 +326,7 @@ public:
             if (!north_out_[j]->can_push(now))
                 throw L1Fault(where(now) + ": column " + std::to_string(j) + "'s result buffer did not take PE(" +
                               std::to_string(r.row) + "," + std::to_string(j) + ")'s result (the array cannot wait)");
-            north_out_[j]->push(now, ArrayResult{++id_, r.row, j, r.command, r.value, r.padded});
+            north_out_[j]->push(now, ArrayResult{++id_, r.row, j, r.command, r.value, r.padded, r.phase});
             if (observer_) observer_->on_edge(now, AflowEdge::NorthOut, j, r.command, r.row, r.padded ? aflow_flag::padded : 0,
                                               static_cast<std::uint32_t>(r.value));
             if (config_.log) launches_[r.launch].left = now;
@@ -385,6 +394,7 @@ private:
         std::uint32_t k = 0, command = 0;
         bool first = false, last = false;
         bool init = false, negate = false;
+        bool phase = false;   // the reduction's phase (#891), read on `last`
     };
     // An init element on its way north, or held at its PE.
     struct Init {
@@ -398,6 +408,7 @@ private:
         std::uint32_t row = 0, command = 0;
         bool padded = false;
         std::size_t launch = 0;   // its launch's number: its entry in launches_, when logged
+        bool phase = false;       // on the wire with the word (#891)
     };
     // Delivers a clock's frame to the observer when evaluate() leaves, normally or by an exception.
     struct FrameOnExit {
@@ -439,7 +450,7 @@ private:
         const std::uint32_t bits = 8 * config_.element_bytes;
         std::int64_t v = e.bits;
         if (!config_.fp32 && bits < 32 && (e.bits >> (bits - 1)) & 1u) v -= std::int64_t(1) << bits;   // sign-extend
-        return {true, static_cast<std::int32_t>(v), e.k, e.command, e.first, e.last, e.init, e.negate};
+        return {true, static_cast<std::int32_t>(v), e.k, e.command, e.first, e.last, e.init, e.negate, e.phase};
     }
     static std::uint8_t flags(const Operand& o) {
         return std::uint8_t((o.first ? aflow_flag::first : 0) | (o.last ? aflow_flag::last : 0) |
