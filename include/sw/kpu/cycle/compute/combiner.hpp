@@ -636,8 +636,9 @@ private:
 //     - 1, S(Y_(k-1), Y_k))), and at least even(S(X, Y_k)).
 //   - a VECTOR result ahead of X holds X's rows until it is written (the receiver writes no array row behind an
 //     unwritten vector tile): its rows load one a clock from its fire, D + 1 + m (the Streamer faults on a late one),
-//     so it is written by pos_V - K_V + rows_V + 2 in the same frame, and X stays until then and its own rows after,
-//     2h + h / 2 more (CodeRabbit's local review on #891 step 2).
+//     and it is written only after every result tile before it, then its rows one a clock. So it is written by
+//     max(pos_V - K_V, the earlier tiles' stays) + rows_V + 2 in the same frame, and X stays until then and its own
+//     rows after, 2h + h / 2 more (CodeRabbit's local reviews on #891 step 2).
 // If the last of them can open while X is there, the program is refused. A wait for the L2 can still stretch X's
 // stay (the L2's banks are the placement's to keep free: §3.4), and the receiver's fault stays the guard for that.
 inline std::string receiver_refusal(const StreamerProgram& cmds) {
@@ -659,19 +660,33 @@ inline std::string receiver_refusal(const StreamerProgram& cmds) {
         const StreamerCommand& c = cmds[tiles[i]];
         return std::to_string(c.a.lanes) + " x " + std::to_string(c.b.lanes) + ", K = " + std::to_string(c.k);
     };
-    // The latest clock, in the same frame, that a vector result before each command is written by.
-    std::vector<std::int64_t> held(n, std::numeric_limits<std::int64_t>::min());
-    for (std::size_t m = 0; m < n; ++m) {
-        if (m > 0) held[m] = held[m - 1];
+    // Each array tile's stay, in command order: its own, or until the last vector result ahead of it is written, and
+    // its rows after. A vector tile is written only once every result tile before it is (the receiver takes tiles in
+    // order), and then its rows one a clock: so it is written by the later of its own rows' loads and the earlier
+    // tiles' stays, plus its rows (CodeRabbit's second local review).
+    constexpr std::int64_t kNone = std::numeric_limits<std::int64_t>::min();
+    std::vector<std::int64_t> stays(tiles.size());
+    std::int64_t vector_written = kNone, all_written = kNone;
+    for (std::size_t m = 0, x = 0; m < n; ++m) {
         const StreamerCommand& c = cmds[m];
-        if (c.vector && c.result)
-            held[m] = std::max(held[m], pos[m] - std::int64_t(c.k) + std::int64_t(c.a.lanes) + 2);
+        if (!c.result) continue;
+        if (c.vector) {
+            const std::int64_t rv = c.a.lanes;
+            std::int64_t done = pos[m] - std::int64_t(c.k) + rv + 2;
+            if (all_written != kNone) done = std::max(done, all_written + rv);
+            vector_written = std::max(vector_written, done);
+            all_written = std::max(all_written, done);
+            continue;
+        }
+        if (!c.last) continue;
+        const std::int64_t hx = c.a.lanes;
+        std::int64_t stay = std::int64_t(c.b.lanes) + 2 * hx - 3 + (hx + 1) / 2;
+        if (vector_written != kNone) stay = std::max(stay, vector_written - pos[m] + 2 * hx + (hx + 1) / 2);
+        stays[x++] = stay;
+        all_written = std::max(all_written, pos[m] + stay);
     }
     for (std::size_t x = 0; x < tiles.size(); ++x) {
-        const std::int64_t hx = rows(x);
-        std::int64_t stay = std::int64_t(cmds[tiles[x]].b.lanes) + 2 * hx - 3 + (hx + 1) / 2;
-        if (tiles[x] > 0 && held[tiles[x] - 1] != std::numeric_limits<std::int64_t>::min())
-            stay = std::max(stay, held[tiles[x] - 1] - pos[tiles[x]] + 2 * hx + (hx + 1) / 2);
+        const std::int64_t stay = stays[x];
         // The later tiles of X's phase, chosen in order, each within X's stay: a depth-first search, bounded by the
         // stay (every tile ends at least a clock after the one before).
         std::vector<std::size_t> chosen{x};

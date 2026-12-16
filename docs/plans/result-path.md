@@ -209,6 +209,10 @@ std::array<std::uint32_t, 2> row_;           // the next row of each phase's hea
   needed a fourth tile (29 of them) had been refused.
 - **What it still accepts.** Equal tiles, and ragged edges in M, N and both, at full and short K. A full h for the
   written-ahead term would refuse a ragged edge at K = 4.
+- **What it does not cover: the L2 stalling.** The bound assumes the crossing into the L2 takes the rows. While it
+  stays full, rows wait in the FIFOs and no tile is written. Then even single-element tiles 2 clocks apart can
+  fill a phase. The receiver's fault is the guard for that, and keeping the L2's banks free is the placement's job
+  (§3.4).
 
 **What the model keeps, for checking only.** `ArrayResult` keeps `command` and `row` as shadow fields, which the
 receiver may not read to steer. After it builds a row, it **asserts** that every word's shadow command and row are

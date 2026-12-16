@@ -344,6 +344,7 @@ Seq seq(const std::vector<Shape>& shapes, std::int64_t phase_flip = -1) {
     o.lanes = 8;
     o.bus_bytes = 32;
     o.read_delay = 160;   // every tile reads A's and B's row 0, both in bank 0: the reads queue
+    o.streamer_link = 512;   // and so do they on the Streamer's link to the L2
     o.phase_flip = phase_flip;
     Seq q{std::make_unique<ComputeRig>(p, cmds, o), operand(22, 8, 8), operand(23, 8, 8), cmds};
     const Matrix bt = transpose(q.b);
@@ -656,6 +657,14 @@ TEST_CASE("The receiver's depth, checked before anything runs (#891): equal and 
     v.push_back(sum);
     for (std::uint32_t n = 0; n < 7; ++n) v.push_back(shaped({{1, 1, 1}}).front());
     CHECK(receiver_refusal(v).empty());
+    // But a vector result is written only after the tiles before it: behind an 8 x 1, K = 8 tile, a one-row vector
+    // holds the four 1 x 1 tiles after it until the tall tile's rows are out, and they can fill a phase.
+    StreamerProgram w = shaped({{8, 1, 8}});
+    StreamerCommand one = sum;
+    one.a.lanes = 1;
+    w.push_back(one);
+    for (std::uint32_t n = 0; n < 4; ++n) w.push_back(shaped({{1, 1, 1}}).front());
+    CHECK_THAT(receiver_refusal(w), ContainsSubstring("commands 2, 3, 4 and 5"));
 }
 
 TEST_CASE("The receiver's depth check is sound (#891): every sequence that opens a fourth tile of a phase is refused",
@@ -682,12 +691,17 @@ TEST_CASE("The receiver's depth check is sound (#891): every sequence that opens
         const bool refuse = !receiver_refusal(shaped(s)).empty();
         refused += refuse;
         Seq q = seq(s);
-        bool third = false;
+        bool third = false, idle = false;
+        std::string other;
         try {
-            q.r->sim.run_until_idle(kLimit);
+            idle = q.r->sim.run_until_idle(kLimit);
         } catch (const std::exception& e) {
             third = std::string(e.what()).find("opens tile 4") != std::string::npos;
+            if (!third) other = e.what();
         }
+        // Every trial reaches one of the two outcomes under test: it finishes, or it opens a fourth tile.
+        INFO("trial " << trial << " ended with: " << (other.empty() ? "not idle" : other));
+        CHECK((idle || third));
         faulted += third;
         CAPTURE(trial, len);
         if (third && !refuse) {
