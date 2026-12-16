@@ -188,17 +188,31 @@ std::array<std::uint32_t, 2> row_;           // the next row of each phase's hea
   merge tile of one phase may wait in its FIFOs behind the other phase's. The depth bounds that, and the fault
   stays.
 
-**The queue's depth is 2** (decided 2026-12-16): the tile finishing in the far columns and the next of its phase
-starting in column 0, which is all equal tiles need. Unequal tiles could need more: three tiles of one phase in the
-receiver at once. **csp-gen refuses to generate such a sequence**, and the receiver faults on a third tile as the
-guard. The refusal's condition is on the tiles' shapes, derived in step 2:
-- a tile is in the receiver from its end e until its last row leaves its far column, w + 2h − 3 clocks later;
-- the next tile of its phase ends at least 2h − 1 later (the drain rule), and every command between them adds its
-  interval max(K, h, w);
-- so the condition is checked against a sweep of shapes on the receiver itself.
-
-If the condition would refuse a shape the generator needs (a ragged edge tile, say), that is reported before the
-refusal lands, not worked around.
+**The queue's depth is 3** (decided 2026-12-16, revised from 2 the same day).
+- **What tiles need.** Equal tiles need one tile a phase, and a tile finishing in the far columns with the next of
+  its phase starting in column 0 need two. The receiver also writes one row a clock, older tile first, so a tile
+  can stay up to 8 clocks past its rows being whole (13 when the L2 makes rows wait). In 600 random sequences of
+  shapes on an 8 × 8 array, 46 needed three tiles in a phase and none needed four.
+- **Why not 2.** At depth 2, no check made from the commands alone was both sound and tight. Each extra entry is a
+  slot, a row count and an epilogue: a few dozen bits.
+- **The guard.** The receiver faults on a fourth tile.
+- **The check before a run.** `receiver_refusal` (combiner.hpp) refuses a Streamer program that can put a fourth
+  tile of one phase in the receiver, from the commands alone, as a bound every schedule meets:
+  - a tile is in the receiver from its end e until its last row is written: w + 2h − 3 clocks for the row to be
+    whole at its far column, plus ⌈h/2⌉ for the rows written ahead of it;
+  - each later tile of its phase ends an even gap after the one before, at least that one's 2h − 1 (the drain
+    rule);
+  - every command between them adds its interval, max(K, h, w).
+- **Who runs it.** L-CA's planning (run_distributed refuses before the machine runs), and **csp-gen before it
+  writes a program**: csp-gen runs L-B once, for the order L-CA plans in (decided 2026-12-16).
+- **The check is tested against the receiver itself.** A random sweep of 1200 sequences found that every one which
+  needed a fourth tile (29 of them) had been refused.
+- **What it still accepts.** Equal tiles, and ragged edges in M, N and both, at full and short K. A full h for the
+  written-ahead term would refuse a ragged edge at K = 4.
+- **What it does not cover: the L2 stalling.** The bound assumes the crossing into the L2 takes the rows. While it
+  stays full, rows wait in the FIFOs and no tile is written. Then even single-element tiles 2 clocks apart can
+  fill a phase. The receiver's fault is the guard for that, and keeping the L2's banks free is the placement's job
+  (§3.4).
 
 **What the model keeps, for checking only.** `ArrayResult` keeps `command` and `row` as shadow fields, which the
 receiver may not read to steer. After it builds a row, it **asserts** that every word's shadow command and row are
@@ -257,9 +271,10 @@ The array first (decision 4), each step its own PR.
      clocks.
 2. **The receiver** (`combiner.hpp`):
    - the phase FIFOs, the phase queues, the row build from the heads, the older-first rule and the queue's depth
-     fault (depth 2);
-   - `tools/csp-gen`: refuse a node's tile sequence that can put three tiles of one phase in the receiver (§3.3),
-     with a test of a refused shape and an accepted one;
+     fault (depth 3);
+   - `receiver_refusal`, run by L-CA's planning and by `tools/csp-gen` before it writes: refuse a node's tile
+     sequence that can put a fourth tile of one phase in the receiver (§3.3), tested on refused and accepted shapes
+     and against the receiver by a random sweep;
    - `array_row()`'s search by command goes; the shadow check takes its place;
    - tests: rung 4's interleave and #893's four-tile case, now steered by phase. A short tile behind a tall one. A
      forced wrong bit (a test hook, like `drain_adjust`) faults. The FIFO depth's high-water mark.
@@ -316,5 +331,6 @@ Expected:
 
 - **The phase bit's wire: the RTL carries it.** Deriving it at the receiver from the clock and column is an
   optimization for later. The model's check of the bit against the arrival clock stays either way.
-- **The phase queue's depth is 2**, and csp-gen refuses a sequence that would need more (§3.3). It lands with step 2,
-  where the queue is.
+- **The phase queue's depth is 3**, revised from 2 when the receiver's own row writes were measured (§3.3). L-CA's
+  planning refuses a sequence that would need more, and csp-gen runs that check (with L-B, for L-CA's order)
+  before it writes a program.

@@ -169,6 +169,9 @@ public:
         // Added to an init's lead (R clocks), for the tests of the init stream only: below -2 an init
         // reaches PE(0, 0) after its reduction starts, and the array must fault.
         std::int32_t init_lead_adjust = 0;
+        // The command whose phase is written inverted, for the tests of the receiver only (#891): its results reach
+        // the receiving buffer with the other tile's bit, and the receiver must fault (-1: none).
+        std::int64_t phase_flip = -1;
     };
     // A command's clocks: when it fired and when its last row loaded.
     struct Record {
@@ -688,7 +691,7 @@ private:
             const std::int64_t e = end_of(now, c);
             std::erase_if(drains_, [&](const Drain& d) { return e - d.end > 2 * (d.rows - 1); });
             drains_.push_back(Drain{e, std::int64_t(c.a.lanes)});
-            records_[n].phase = (e & 1) != 0;   // the phase its results arrive in (#891)
+            records_[n].phase = ((e & 1) != 0) != (std::int64_t(n) == config_.phase_flip);   // its results' (#891)
         }
         if (c.vector) {
             reserved_[0] += c.a.lanes;
