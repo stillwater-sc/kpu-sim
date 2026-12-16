@@ -607,8 +607,7 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
         _check_fires(bad, fires, rows, commands, rec_end, rec_cut, {e[3] for e in edges}, failed)
     receiver_sum = None
     if L.receiver:
-        stop = min(x for x in (rec_end, rec_cut) if x is not None)   # words are recorded whole, whatever the window
-        receiver_sum = _check_receiver(bad, node, results, rwords, fifos, inside, stop)
+        receiver_sum = _check_receiver(bad, node, results, rwords, fifos, inside, rec_end, rec_cut, failed)
     pes_view = memoryview(raw["pes"])
     for t, (at, count) in pes_index.items():   # the entries' places only: unpacked as tuples, not decoded into records
         seen, prev = set(), None
@@ -985,7 +984,7 @@ def _check_fires(bad, fires, rows, commands, end, cut, crossed, failed=False):
                        f"and the record holds")
 
 
-def _check_receiver(bad, node, results, rwords, fifos, inside, stop):
+def _check_receiver(bad, node, results, rwords, fifos, inside, end, cut, failed=False):
     """A15 to A17 on a version-4 node's receiving buffer. Returns the summary's receiver entry (None: no Combiner
     observed). Words and result rows are recorded whole; the FIFO frames in the window, so A16 checks complete clocks."""
     C, commands, meta = node["C"], node["commands"], node["receiver"]
@@ -994,12 +993,29 @@ def _check_receiver(bad, node, results, rwords, fifos, inside, stop):
             bad("A0", "the node records a receiving buffer, and its manifest's receiver is null")
         return None
     depth = meta["fifo_depth"]
-    for name, clocks in (("rwords", [w["clock"] for w in rwords]),):
-        if clocks != sorted(clocks):
-            bad("A0", f"{name} are not in clock order")
-        for t in clocks:
-            if t > stop:
-                bad("A0", f"a {name} record at clock {t}, after the run's end or the recording's stop ({stop})")
+
+    def ran(t):
+        """Whether clock `t` is one the run executed and the recording reached: words and result rows are recorded
+        whole, whatever the window, so their clocks are bounded by the run, not the window. `end` is the first clock
+        the run did not execute; a run that failed executed it up to the component that threw (as A13 has it)."""
+        return (t < end or (t == end and failed)) and (cut is None or t <= cut)
+
+    clocks = [w["clock"] for w in rwords]
+    if clocks != sorted(clocks):
+        bad("A0", "rwords are not in clock order")
+    for t in clocks:
+        if not ran(t):
+            bad("A0", f"a result word at clock {t}, a clock the run did not execute or the recording did not reach "
+                      f"(end {end}, stopped {cut})")
+    for r in results:
+        for k in ("first_in", "whole", "written"):
+            if r[k] != NEVER and not ran(r[k]):
+                bad("A0", f"result row {r['row']} of command {r['command']}: its {k} clock {r[k]} is one the run did "
+                          f"not execute or the recording did not reach (end {end}, stopped {cut})")
+    for r in results:
+        if r["phase"] > 1:
+            bad("A0", f"result row {r['row']} of command {r['command']} is phase {r['phase']}, not 0 or 1")
+    results = [r for r in results if r["phase"] <= 1]
     for w in rwords:
         c = commands.get(w["command"])
         if w["col"] >= C or w["phase"] > 1 or c is None or c.get("vector", True):
@@ -1037,8 +1053,9 @@ def _check_receiver(bad, node, results, rwords, fifos, inside, stop):
             continue
         if r["first_in"] != min(w["clock"] for w in ws):
             bad("A15", f"{what}'s first word came at {min(w['clock'] for w in ws)}, not its first_in {r['first_in']}")
-        if r["phase"] != ws[0]["phase"]:
-            bad("A15", f"{what} is phase {r['phase']}, and its words are phase {ws[0]['phase']}")
+        other = sorted({w["phase"] for w in ws} - {r["phase"]})
+        if other:
+            bad("A15", f"{what} is phase {r['phase']}, and words of it are phase {other}")
         got = sorted(w["col"] for w in ws)
         if r["whole"] != NEVER:
             if got != list(range(cols(r["command"]))):

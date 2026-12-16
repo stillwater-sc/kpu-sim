@@ -671,6 +671,11 @@ private:
                 w.command = static_cast<std::uint16_t>(command);
                 w.row = static_cast<std::uint16_t>(row);
                 w.phase = static_cast<std::uint8_t>(phase);
+                // Its destination from its command, so a row still in the FIFOs when the run stops names its slot.
+                if (const auto& res = program.at(command).result) {
+                    w.slot = static_cast<std::uint16_t>(res->slot);
+                    if (res->merge) w.flags |= aflow_result_flag::merge;
+                }
                 detail::aflow_fault_point();
                 results.push_back(w);
                 it = open.emplace(key, results.size() - 1).first;

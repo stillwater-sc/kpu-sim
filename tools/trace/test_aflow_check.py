@@ -74,7 +74,8 @@ class Bundle:
         if L.fires:
             counts["fires"] = len(self.fires)
         if L.receiver:
-            self._fit_receiver()
+            if self.fit:
+                self._fit_receiver()
             counts.update(results=len(self.results), rwords=len(self.rwords), fifos_frames=len(self.fifos))
         self.manifest["nodes"][0]["counts"] = counts
         (self.dir / "manifest.json").write_text(json.dumps(self.manifest))
@@ -111,15 +112,18 @@ class Bundle:
             self.path("fifos").write_bytes(b"".join(struct.pack(f"<I{2 * C}H", t, *occ) for t, occ in self.fifos))
         return self.dir
 
+    fit = True   # a test of the receiver's own clocks turns it off: the fit would take back what it breaks
+
     def _fit_receiver(self):
         """The receiver's streams as the recorder keeps them under the manifest a test edited: its words and result rows
         whole up to the run's end and the clock the recording stopped, its FIFO frames in the window too. The tests
         that cut a record or move its end or window break the other streams; these follow, so only what they break
         fails."""
         m = self.manifest
-        stop = min(x for x in (m["end"], m.get("truncated_at")) if x is not None)
+        # the run executed clocks before its end (and its end, when it failed there), up to where the recording stopped
+        stop = min(x for x in (m["end"] if "failure" in m else m["end"] - 1, m.get("truncated_at")) if x is not None)
         to = m["window"].get("to")
-        last = min(x for x in (stop, None if to is None else to - 1) if x is not None)
+        last = min(x for x in (m["end"], m.get("truncated_at"), None if to is None else to - 1) if x is not None)
         self.rwords = [w for w in self.rwords if w["clock"] <= stop]
         self.results = [r for r in self.results if r["first_in"] <= stop]
         for r in self.results:
@@ -717,6 +721,23 @@ class AflowCheckSelfTest(unittest.TestCase):
         w = self.b.rwords[len(self.b.rwords) // 2]
         w["phase"] ^= 1   # its bit disagrees with its clock
         self.fails("A17", also=("A0", "A15", "A16"))
+
+    def test_a_row_split_across_the_phases_fails_A15(self):   # CodeRabbit's local review: every word's phase
+        r = next(r for r in self.b.results if self.b.node["commands"][r["command"]].get("b_lanes", 0) > 1)
+        w = next(w for w in self.b.rwords if (w["command"], w["row"]) == (r["command"], r["row"]) and w["col"] == 1)
+        w["phase"] ^= 1
+        self.fails("A15", also=("A16", "A17"))
+
+    def test_a_row_written_after_the_runs_end_fails_A0(self):   # CodeRabbit's local review: result clocks bounded
+        r = max((r for r in self.b.results if r["written"] != ac.NEVER), key=lambda r: r["written"])
+        r["written"] = self.b.manifest["end"] + 10
+        self.b.fit = False
+        self.fails("A0", also=("A16",))
+
+    def test_a_result_row_of_a_third_phase_fails_A0_and_reads(self):   # CodeRabbit's local review: no IndexError
+        r = next(r for r in self.b.results if r["written"] != ac.NEVER)
+        r["phase"] = 2
+        self.fails("A0", also=("A15", "A16"))
 
     def test_a_version_3_record_passes_without_A15_A17(self):
         self.b.version3()

@@ -208,8 +208,7 @@ public:
         bool held = false;
         for (const auto& f : fifos_) held = held || !f[0].empty() || !f[1].empty();
         if (moved || held) counters().busy();
-        if (observer_) {   // the FIFOs at the end of the clock, for the record (aflow version 4)
-            occupancy_.resize(std::size_t(config_.cols) * 2);
+        if (observer_) {   // the FIFOs at the end of the clock, for the record (aflow version 4); sized in observe()
             for (std::uint32_t j = 0; j < config_.cols; ++j)
                 for (std::uint32_t p = 0; p < 2; ++p)
                     occupancy_[2 * j + p] = static_cast<std::uint16_t>(fifos_[j][p].size());
@@ -217,8 +216,13 @@ public:
         }
     }
 
-    // The receiving buffer's observer (array_observer.hpp): null, the default, observes nothing.
-    void observe(CombinerObserver* o) { observer_ = o; }
+    // The receiving buffer's observer (array_observer.hpp): null, the default, observes nothing. The frame it is
+    // given each clock is sized here, before the observer is set, so a clock allocates nothing (an allocation that
+    // fails, fails the attach, not the run).
+    void observe(CombinerObserver* o) {
+        if (o) occupancy_.resize(std::size_t(config_.cols) * 2);
+        observer_ = o;
+    }
 
     [[nodiscard]] bool idle() const override {
         for (const auto& f : fifos_)
