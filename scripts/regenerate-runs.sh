@@ -133,26 +133,32 @@ for c in "${CASES[@]}"; do
         "$verdict" "${fires:-}" >>"$ROWS"
 done
 
-[ -f "$INDEX" ] && mv "$INDEX" "$INDEX.old"
-{
-    echo "# Runs"
-    echo
-    echo "Written by \`scripts/regenerate-runs.sh\`, last run $(date -u '+%Y-%m-%d %H:%M UTC')."
-    echo "A partial rerun keeps the other cases' rows, so each row says the kpu-run level and the revision it ran at."
-    echo "KPU clocks are L-CA's, and values are every level's that ran, against L-B's (kpu-run's exit)."
-    echo "\`<run>/summary.txt\` has the levels, and \`<run>/aflow_check.txt\` has the array record's check."
-    echo
-    echo "| run | deck | level | revision | KPU clocks | values | aflow A0-A17 | node 0: fires, and the waits past their interval |"
-    echo "|---|---|---|---|---|---|---|---|"
-    # A partial rerun keeps the other cases' rows from the last index, in the cases' order.
-    for c in "${CASES[@]}"; do
-        IFS='|' read -r name _ <<<"$c"
-        row=$(grep -m1 "^| $name |" "$ROWS")
-        if [ -z "$row" ] && [ -f "$INDEX.old" ]; then row=$(grep -m1 "^| $name |" "$INDEX.old"); fi
-        [ -n "$row" ] && printf '%s\n' "$row"
-    done
-} >"$INDEX"
-rm -f "$INDEX.old"
+# The new index is written beside the old one and replaces it only when every write succeeded, so a failed write
+# (a full disk) keeps the old index and the rows a partial rerun did not touch.
+NEW="$INDEX.tmp.$$"
+# A partial rerun keeps the other cases' rows from the last index, in the cases' order.
+body=""
+for c in "${CASES[@]}"; do
+    IFS='|' read -r name _ <<<"$c"
+    row=$(grep -m1 "^| $name |" "$ROWS")
+    if [ -z "$row" ] && [ -f "$INDEX" ]; then row=$(grep -m1 "^| $name |" "$INDEX"); fi
+    [ -n "$row" ] && body+="$row"$'\n'
+done
+header="# Runs
+
+Written by \`scripts/regenerate-runs.sh\`, last run $(date -u '+%Y-%m-%d %H:%M UTC').
+A partial rerun keeps the other cases' rows, so each row says the kpu-run level and the revision it ran at.
+KPU clocks are L-CA's, and values are every level's that ran, against L-B's (kpu-run's exit).
+\`<run>/summary.txt\` has the levels, and \`<run>/aflow_check.txt\` has the array record's check.
+
+| run | deck | level | revision | KPU clocks | values | aflow A0-A17 | node 0: fires, and the waits past their interval |
+|---|---|---|---|---|---|---|---|"
+# One write, whose status says whether it all reached the file; then the rename.
+if ! printf '%s\n%s' "$header" "$body" >"$NEW" || ! mv -f "$NEW" "$INDEX"; then
+    rm -f "$NEW"
+    echo "regenerate-runs: could not write $INDEX; the previous index is kept" >&2
+    exit 1
+fi
 echo
 echo "wrote $INDEX"
 [ "$failed" = 0 ] || { echo "regenerate-runs: $failed problem(s); see above" >&2; exit 1; }
