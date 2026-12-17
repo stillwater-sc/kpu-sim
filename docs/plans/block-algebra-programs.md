@@ -313,7 +313,7 @@ goes first.
 
 ```bash
 cmake --build --preset release
-cd build && TMPDIR=$PWD/.tmp ctest -R "cycle|csp2|dfp|level_models|viewer|kpu_debug_server" --output-on-failure
+(cd build && TMPDIR=$PWD/.tmp ctest -R "cycle|csp2|dfp|level_models|viewer|kpu_debug_server" --output-on-failure)   # a subshell: the rest runs from the root
 
 # Part 1: the 16 x 96 chain (one command a tile), and a single call over a sequence of tiles (4 vectors a lane)
 ./build/tools/csp-gen/kpu-csp-gen --algo matmul --m 16 --n 16 --k 96 --tile 16 --dtype int8 --l2-buffers 2 \
