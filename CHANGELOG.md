@@ -23,6 +23,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **L1 lanes as deep as the array; a command's tiles stream one vector a tile** (#907, block-algebra step 1a,
+  `docs/plans/block-algebra-programs.md`).
+  - **The depth.** A stream buffer is as deep as its side of the array: R for the A lanes, C for the B lanes (the
+    user's A1). It was one L2 row, 256 int8 on the pe16 decks, so a long command streamed blocks no stream buffer
+    could hold.
+  - **The schedule.** A command consumes a sequence of tiles. Under an output-stationary schedule, lane m streams
+    row m of each A tile (column m of each B tile) in turn, and the Streamer reads one vector per lane per tile,
+    one A read and one B read a clock (A10). Each vector lands in the clock the previous one's last element
+    leaves, so every element leaves the lane when it did before.
+  - **What it costs.** The k64 program (64 x 64 x 64, one call per C tile) goes from 644 clocks to 756, because a command's
+    interval now covers every vector read its lanes need. Its L2 sees 29 bank conflicts at base bank 0 and 77 at
+    s mod 4 (`tests/program/csp2/README.md`).
+  - **The record.** aflow version 5 carries `a_lane_depth` and `b_lane_depth` in place of `lane_capacity`; check
+    A18 holds them to the array's sides, and no A or B row may be deeper. The PE-array view draws each side's
+    buffers at its own depth.
+  - **Left for step 1b:** the L2's layout (`docs/plans/l2-bank-architecture.md`). Each L2 row still holds a lane's
+    elements of every tile, and a vector read takes its slice.
+
 - **The Streamer's drain rule is the exact north-collision condition** (#890, #893). The RTL's rule made every
   reduction-ending command wait K + 2R - 2 after the last, so results left the array 2R - 1 clocks apart.
   - **The rule.** Row i' of a reduction ending at e passes PE(i, j) at e + j + 2i' - i, and row i of one ending g
@@ -61,6 +79,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   init variant's ports to the array's edges.
 
 ### Added
+
+- **`scripts/regenerate-runs.sh` and the 4 x 4 pe16 deck** (#905). The script generates and runs the standard
+  cases into `runs/` at every level, checks each PE-array record, and writes `runs/INDEX.md`; it exits 1 when a
+  case mismatches L-B or fails its check. `tests/program/deploy/kpu_dmm_4x4_pe16.json` is `kpu_dmm_4x4.json` with a
+  16 x 16 array, for the mesh cases.
 
 - **The result path: a tile's results drain while the next computes, at any K** (#891; `docs/plans/result-path.md`,
   #895, #896).
@@ -286,6 +309,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     a record made before the manifest's `array` outlines the fault's PE on every node.
 
 ### Documentation
+
+- **How to run the simulator and debug a run** (#905, `how-to-run-sim-and-debug-workflow.md`): from `kpu-csp-gen`
+  through `kpu-run --run-dir --aflow`, the record checkers, the debug server and an SSH tunnel to its views.
+  `how-to-run-data-mover-harness.txt`, a pasted summary nothing linked to, is removed.
+- **The block-algebra plan** (#906, `docs/plans/block-algebra-programs.md`): L1 lanes as deep as the array
+  (step 1a done in #907), matmul written as its block composition and compiled to CSP (v0.12.0), and a Program
+  view linked to the records. The user's decisions A1–A11 are in its §7.
 
 - **The tile-op trace in the docs; the program model's tile-op and stream-signature layers** (#837, the last of
   three PRs). The format page is `docs/02-simulation/tileops-trace-format.md`, with a stub at the old path. The
