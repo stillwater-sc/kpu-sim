@@ -117,14 +117,15 @@ public:
     virtual void on_read(Cycle now, std::uint32_t row, AflowSide side, std::uint32_t lane, std::uint32_t buffer,
                          std::uint32_t command, std::uint32_t slot, std::uint32_t l2_row, bool copy) = 0;
     virtual void on_return(Cycle now, std::uint32_t row) = 0;
-    // Written whole: `elements` into the lane's stream buffer (A, B), words onto the init links, or the row's
+    // Written whole: `elements` into the lane's stream buffer (A, B: one vector, at most the lane's depth), words onto the init links, or the row's
     // bytes into the vector buffer. `seamless`: in the clock its lane's previous row's last element left.
     // `bytes` and `word_bytes`: the row as it was written, little-endian words of `word_bytes` each: an A or B row's
     // elements (element_bytes wide) or an init row's 4-byte accumulator words. A vector row's are empty: its bytes
     // are the Combiner's. The observer decodes them, so the Streamer allocates nothing for it.
     virtual void on_write(Cycle now, std::uint32_t row, std::uint32_t elements, bool seamless,
                           std::span<const std::uint8_t> bytes, std::uint32_t word_bytes) = 0;
-    // Stream buffer `lane` of side A or B streamed element `k` in clock `now`; `emptied`: it was the row's last.
+    // Stream buffer `lane` of side A or B streamed element `k` of the row written into it (its place in the vector,
+    // not in the command's stream) in clock `now`; `emptied`: it was the row's last.
     virtual void on_stream(Cycle now, AflowSide side, std::uint32_t lane, std::uint32_t k, bool emptied) = 0;
     // The stream buffers at the end of clock `now`, after its loads and the credits' return.
     virtual void on_lanes(Cycle now, const L1LaneBuffers& a, const L1LaneBuffers& b) = 0;

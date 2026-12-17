@@ -29,7 +29,7 @@ Rung 2 is C[32,32] = A[32,64] B[64,32] on the same array, twice:
 - `matmul_int8_32x64x32_t16_pe16_l2acc.csp`, written by `kpu-csp-gen`: 16 x 16 tiles with the K loop outermost, so
   each of 16 gemms' partials leaves the array and the Combiner merges k = 1..3 into its L2 slot.
 
-At L-CA the first takes 644 clocks, its four tiles back to back once the first B tile arrives; the second takes 1936,
+At L-CA the first takes 756 clocks (644 before the lanes were as deep as the array: see below); the second takes 1936,
 each merge waiting about 128 clocks for its staged partial. (Rung 1 takes 499, its tiles 17 clocks apart under the
 exact drain rule, #890. That rule let the second's first four tiles interleave their results, and their rows queue
 at the L2's banks, which take about three a bank clock when two tiles' rows meet. So its B tile's slot came back
@@ -37,6 +37,13 @@ later, and it took 1936 where the RTL's rule gave 1887.)
 
 With the receiver steering results by their phase bit (#891 step 2), all three keep L-B's values and their clocks,
 499, 644 and 1936: the bit changes what steers a result, not when it moves. `kpu_run_rung_*` (tools/kpu-run) pins each.
+
+With the L1 lanes as deep as the array (`docs/plans/block-algebra-programs.md` §3.1, step 1a), each k64 command's
+sequence of 4 tiles streams into each lane as 4 vectors of 16, one a tile, one L2 read each, 16 clocks apart, where
+it was one read of the whole row. So the k64 rung's operand tiles stay in their L2 slots until their last vector is
+read, 48 clocks later than before, and with two slots an operand the next tile's Move waits for them: 756 clocks,
+not 644. Its Writebacks and the Streamer's reads also meet at the banks for longer (the table below). The t16 rungs'
+commands consume one tile each, one vector a lane, and keep their clocks. Where the vectors go in L2's banks is step 1b's, with `docs/plans/l2-bank-architecture.md`.
 
 The L2's bank placement, measured on the rungs (#891 step 4; `docs/plans/result-path.md` §3.4;
 `test_cycle_l2_bank_placement` pins the numbers). Every L2 slot starts at bank 0 today: slot s's row k is in bank
@@ -47,8 +54,8 @@ clocks a request waited for its bank's port; write waits are KPU clocks a whole 
 |---|---|---|---|---|---|
 | rung 1 (`32x16x32_t16_pe16`) | 0 | 499 | 19 (5 3 4 7) | 16 | 15 |
 | | s mod 4 | 496 | 19 (8 3 3 5) | 15 | 10 |
-| rung 2, k64 | 0 | 644 | 1 (0 1 0 0) | 0 | 0 |
-| | s mod 4 | 644 | 1 (1 0 0 0) | 0 | 0 |
+| rung 2, k64 | 0 | 756 | 29 (28 1 0 0) | 0 | 0 |
+| | s mod 4 | 756 | 77 (29 32 0 16) | 0 | 0 |
 | rung 2, l2acc | 0 | 1936 | 117 (54 20 22 21) | 16 | 15 |
 | | s mod 4 | 1927 | 119 (27 25 30 37) | 15 | 10 |
 
@@ -58,6 +65,10 @@ tiles' rows reach the L2 at up to one a KPU clock, which is the L2's whole write
 each, at 250 MHz). Whichever bank a row goes to, it meets another write there. The skew gains 3 clocks on rung 1
 and 9 on l2acc (0.5%), so the measurement does not ask for a placement change. The cost that remains is the write
 capacity at the interleave's peak, which the plan keeps fixed (decision 3).
+
+On k64 the conflicts are the vector reads' (step 1a): at base 0, the 29 are the Writebacks' reads, 28 of them waiting for bank 0, where
+the Streamer reads each lane's row 4 times; at s mod 4, 48 more are the Streamer's own A and B reads meeting in one
+bank. The run keeps its read delay (no L1Fault), but it is the contention the bank plan's layout removes.
 
 This measures today's model: 4 banks with 2 read ports and 1 write port each. The second read port is why the
 Streamer's A and B rows never conflict, even though row k of each is in bank k mod 4. Such a bank is not a 250 MHz

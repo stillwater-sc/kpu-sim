@@ -132,7 +132,7 @@ if(KPU_BUILD_TESTS)
     # The tile-pipelining rungs on a 16 x 16 array, at L-CA (#891 step 3): the receiver steers results by their phase
     # bit, which changes what steers and not when, so each keeps its values (L-B's) and its clocks
     # (tests/program/csp2/README.md).
-    foreach(_rung "matmul_int8_32x16x32_t16_pe16@499" "matmul_int8_32x64x32_k64_pe16@644"
+    foreach(_rung "matmul_int8_32x16x32_t16_pe16@499" "matmul_int8_32x64x32_k64_pe16@756"
                   "matmul_int8_32x64x32_t16_pe16_l2acc@1936")
         string(REPLACE "@" ";" _r "${_rung}")
         list(GET _r 0 _file)
@@ -258,6 +258,20 @@ if(KPU_BUILD_TESTS)
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/aflow_check.py ${_aflow_run}/aflow --summary)
         add_test(NAME aflow_check_selftest
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_aflow_check.py ${_aflow_run}/aflow)
+        # A sequence of tiles through lanes as deep as the array (docs/plans/block-algebra-programs.md §3.1, aflow
+        # version 5): rung 2's k64 commands each consume 4 tiles on a 16 x 16 array, one vector a tile into each lane,
+        # each one L2 read, and the record holds each vector as a row of its own; aflow_check.py follows each element
+        # to its place in the lane's stream (A8) and checks the depths (A18).
+        set(_aflow_long_k ${CMAKE_CURRENT_BINARY_DIR}/runs/aflow_long_k)
+        add_test(NAME kpu_run_aflow_long_k
+            COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_32x64x32_k64_pe16.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_pe16.json$<SEMICOLON>--level$<SEMICOLON>cycle-accurate$<SEMICOLON>--run-dir$<SEMICOLON>${_aflow_long_k}$<SEMICOLON>--aflow$<SEMICOLON>on
+                -DEXPECT_CODE=0 -DMUST_NOT_MATCH=TRUNCATED
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_aflow_long_k PROPERTIES LABELS "program;driver;cycle;dmm" FIXTURES_SETUP aflow_long_k)
+        add_test(NAME aflow_check_long_k
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/aflow_check.py ${_aflow_long_k}/aflow --summary)
+        set_tests_properties(aflow_check_long_k PROPERTIES LABELS "program;driver;cycle;dmm" FIXTURES_REQUIRED aflow_long_k)
         # The PE-array view (#836 step 3): its data layer, under Node, against this record (node on PATH, else it skips).
         add_test(NAME aflow_array_view
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/array/test_viewer.py ${_aflow_run}/aflow)

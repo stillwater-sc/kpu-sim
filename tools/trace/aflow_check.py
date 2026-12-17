@@ -50,8 +50,9 @@ whole, so their clocks are checked wherever they fall:
                     unwritten past its write clock, when the record's complete clocks reach it
     A8  the stream  an A or B row's elements leave its stream buffer on consecutive clocks, first at written + 1 and last
                     at written + elements (a clock recorded is that clock; one not recorded is a violation when the
-                    record covers it), and element k enters its edge (A west, B north) on its lane at
-                    written + 2 + k, with the row's command
+                    record covers it), and its element k enters its edge (A west, B north) on its lane at
+                    written + 2 + k, with the row's command, as element k0 + k of the lane's stream: k0 the elements
+                    of the lane's earlier rows of the command (version 5: one vector a tile, in turn)
     A9  init rows   an init row has one word per active B column of its command (its b_lanes), and they enter the
                     south edge at written + 1, word j on column j, each naming the row's command and its row
 
@@ -82,6 +83,11 @@ docs/plans/result-path.md §3.5), and three more invariants hold it:
     A17 steering    a column's words of one phase belong to one tile at a time, in row order from row 0, and the tiles
                     in program order; every word's clock + column + phase has one parity (the phase bit agrees with the
                     clock, result-path.md §3.2)
+
+Version 5 records (docs/plans/block-algebra-programs.md §3.1) have version 4's streams, and stream buffers as deep as
+the array's sides: an A or B row is one vector, a tile's row or column, and one more invariant holds it:
+    A18 depth       the manifest's a_lane_depth and b_lane_depth are R and C, and no A or B row holds more elements
+                    than its side's depth
 
 --summary adds, per lane and over the run: the narrowest slack (written - returned, the clocks a row waited for its
 write once back: read_delay less its round trip, while the write schedule holds), over every row that read L2 (an
@@ -118,7 +124,7 @@ RW_PADDED = 1
 # A fire's gates, in the stream's order after `fired`, and their binding bits (bit i: GATES[i]); bit 15: a merge.
 GATES = ("order", "interval", "a", "b", "init", "halo", "slot", "drain", "buffer")
 G_MERGE = 1 << 15
-VERSIONS = (1, 2, 3, 4)
+VERSIONS = (1, 2, 3, 4, 5)
 
 LOC_A, LOC_B, LOC_CIN, LOC_INIT, LOC_ACC, LOC_NORTH = range(6)
 LOC_NAMES = ("A", "B", "C-in", "init", "accumulator", "north register")
@@ -235,7 +241,7 @@ def load(bundle):
     if not isinstance(man, dict) or man.get("format") != "kpu-aflow":
         raise Unreadable("manifest.json is not a kpu-aflow manifest")
     if _int(man.get("version"), VERSIONS[0], VERSIONS[-1]) is None:
-        raise Unreadable(f"version {man.get('version')!r}; this checker reads versions 1 to 4 (the integers)")
+        raise Unreadable(f"version {man.get('version')!r}; this checker reads versions 1 to 5 (the integers)")
     L = LAYOUTS[man["version"]]
     nodes = man.get("nodes")
     if not isinstance(nodes, list):
@@ -307,9 +313,15 @@ def load(bundle):
                                          and _int(receiver.get("phase_tiles"), 1, 0xFFFF)):
             raise Unreadable(f"node {n.get('node')!r}: its receiver {receiver!r} does not say its fifo_depth and "
                              f"phase_tiles (positive integers)")
+        depths = None
+        if L.depths:   # version 5: each side's stream buffer depth
+            depths = (_int(n.get("a_lane_depth"), 1, 0xFFFF), _int(n.get("b_lane_depth"), 1, 0xFFFF))
+            if None in depths:
+                raise Unreadable(f"node {n.get('node')!r}: a_lane_depth {n.get('a_lane_depth')!r} and b_lane_depth "
+                                 f"{n.get('b_lane_depth')!r} are not depths (integers 1..65535, version 5)")
         raw = {k: _read(d / v) for k, v in names.items()}
         out.append({"node": n.get("node"), "R": R, "C": C, "D": D, "meta": n, "names": names, "raw": raw,
-                    "commands": by_id, "L": L, "values": values, "receiver": receiver})
+                    "commands": by_id, "L": L, "values": values, "receiver": receiver, "depths": depths})
     return {"manifest": man, "nodes": out}
 
 
@@ -352,6 +364,7 @@ class Layout:
         self.values = version >= 2
         self.fires = version >= 3
         self.receiver = version >= 4
+        self.depths = version >= 5   # the stream buffers' depths, R and C; a row is one vector (A18)
         extra = "I" if self.values else ""
         self.row = struct.Struct("<5IBHHHHHB" + extra)   # 32 bytes; 36 in version 2
         self.pe = struct.Struct("<HHBBHHH" + extra)      # 12 bytes; 16
@@ -512,7 +525,8 @@ def check(rec, limit=20):
     values = all(node["L"].values for node in rec["nodes"]) and rec["nodes"]
     fires = all(node["L"].fires for node in rec["nodes"]) and rec["nodes"]
     receiver = all(node["L"].receiver for node in rec["nodes"]) and rec["nodes"]
-    rep.checked = [f"A{i}" for i in range(18 if receiver else 15 if fires else 13 if values else 10)]
+    depths = all(node["L"].depths for node in rec["nodes"]) and rec["nodes"]
+    rep.checked = [f"A{i}" for i in range(19 if depths else 18 if receiver else 15 if fires else 13 if values else 10)]
     for node in rec["nodes"]:
         _check_node(rep, node, lo, hi, last, limit, end, cut, "failure" in man)
     return rep
@@ -832,8 +846,25 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
                 bad("A6", f"clock {prev_t + 1}: {lane_name[m]} held {prev[m]['left']} elements at clock {prev_t} and "
                           f"has no frame after it")
 
-    # A7, A8, A9: the rows, recorded whole: a clock they record is checked wherever it falls.
+    # A18 (version 5): the stream buffers are as deep as the array's sides, and no row is deeper than its side's.
+    if node.get("depths") is not None:
+        da, db = node["depths"]
+        if (da, db) != (R, C):
+            bad("A18", f"the stream buffers are {da} (A) and {db} (B) deep, not the array's {R} rows and {C} columns")
+        for w in rows:
+            if w["side"] in "AB" and w["elements"] > (da if w["side"] == "A" else db):
+                bad("A18", f"row {w['index']} ({w['side']} lane {w['lane']} of command {w['command']}) holds "
+                           f"{w['elements']} elements, deeper than its stream buffer's {da if w['side'] == 'A' else db}")
+
+    # A7, A8, A9: the rows, recorded whole: a clock they record is checked wherever it falls. A lane's rows of a command
+    # are its vectors in turn: a row's first element is element k0 of the reduction, k0 its earlier rows' elements.
+    k_before = defaultdict(int)   # (side, lane, command) -> the elements of the rows before
     for w in rows:
+        k0 = 0
+        if w["side"] in "AB":
+            key = (w["side"], w["lane"], w["command"])
+            k0 = k_before[key]
+            k_before[key] += w["elements"]
         ident = f"row {w['index']} ({w['side']} lane {w['lane']} of command {w['command']})"
         written, due = w["written"], w["issued"] + D
         if written == NEVER:   # never written: only a row whose write clock the record does not reach
@@ -857,14 +888,14 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
             edge = WEST if w["side"] == "A" else NORTH_IN
             for k in range(w["elements"]):
                 t = written + 2 + k
-                if inside(t) and not has_edge(t, edge, w["lane"], w["command"], k):
-                    bad("A8", f"{ident}: element {k} did not enter the {'west' if edge == WEST else 'north'} edge on "
-                              f"lane {w['lane']} at clock {t}")
+                if inside(t) and not has_edge(t, edge, w["lane"], w["command"], k0 + k):
+                    bad("A8", f"{ident}: element {k0 + k} did not enter the {'west' if edge == WEST else 'north'} edge "
+                              f"on lane {w['lane']} at clock {t}")
                 elif inside(t) and L.values and w["words_at"] != NEVER and w["words_at"] + k < len(words):
-                    got, want = edge_value[(t, edge, w["lane"], w["command"], k)], words[w["words_at"] + k]
+                    got, want = edge_value[(t, edge, w["lane"], w["command"], k0 + k)], words[w["words_at"] + k]
                     if got != want:
-                        bad("A11", f"{ident}: element {k} entered its edge at clock {t} holding {got:#x}, not the "
-                                   f"row's word {want:#x}")
+                        bad("A11", f"{ident}: element {k0 + k} entered its edge at clock {t} holding {got:#x}, not the "
+                                   f"row's word {k}, {want:#x}")
         elif w["side"] == "I":
             width = commands.get(w["command"], {}).get("b_lanes")
             if width is not None and w["elements"] != width:   # one word per active B column

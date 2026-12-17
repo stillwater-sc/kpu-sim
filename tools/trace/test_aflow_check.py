@@ -389,6 +389,25 @@ class AflowCheckSelfTest(unittest.TestCase):
         w["last_out"] = ac.NEVER
         self.fails("A8")
 
+    # A18 (version 5): the stream buffers as deep as the array's sides, and no row deeper than its side's.
+    def test_stream_buffers_off_the_arrays_sides_fail_A18(self):
+        self.assertGreaterEqual(self.b.manifest["version"], 5)
+        self.b.manifest["nodes"][0]["b_lane_depth"] = self.b.node["C"] + 1
+        self.fails("A18")
+
+    def test_a_row_deeper_than_its_stream_buffer_fails_A18(self):
+        w = next(w for w in self.b.rows if w["side"] == "A")
+        w["elements"] = self.b.node["R"] + 1   # what the lanes held before version 5: every tile's elements in one row
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 1, err or rep)
+        a18 = [v["message"] for v in rep["violations"] if v["invariant"] == "A18"]
+        self.assertTrue(any("deeper than its stream buffer" in m for m in a18), rep["violations"][:5])
+
+    def test_a_depth_that_is_not_an_integer_exits_2(self):
+        self.b.manifest["nodes"][0]["a_lane_depth"] = "16"
+        code, _, err = run(self.b.save())
+        self.assertEqual(code, 2, err)
+
     def test_a_clock_that_is_not_an_integer_exits_2(self):
         for where, v in (("from", "0"), ("from", True), ("end", -1), ("end", 1.5)):
             with self.subTest(where=where, v=v):
@@ -902,10 +921,10 @@ class AflowCheckSelfTest(unittest.TestCase):
 
     # Version 2: the values (the value view). The fixture is an int8 run: its operands are int8, its sums int32.
     def test_the_fixture_carries_values(self):
-        self.assertEqual(self.b.manifest["version"], 4)
+        self.assertEqual(self.b.manifest["version"], 5)
         self.assertEqual(self.b.manifest["nodes"][0]["values"], {"element": "int8", "accumulator": "int32"})
         code, rep, err = run(BUNDLE, "--summary")
-        self.assertEqual(rep["checked"], [f"A{i}" for i in range(18)])
+        self.assertEqual(rep["checked"], [f"A{i}" for i in range(19)])
         self.assertEqual(rep["summary"][0]["values"], "int8 into int32")
         sums = [e["value"] for _, e in self.b.entries(ac.LOC_ACC)]
         self.assertTrue(any(v not in (0, 1) for v in sums), "the fixture's sums must be worth checking (A12)")
@@ -1018,7 +1037,7 @@ class AflowCheckSelfTest(unittest.TestCase):
 
     # Unreadable: exit 2, with no violations to parse.
     def test_an_unreadable_bundle_exits_2(self):
-        for name, edit in (("another version", lambda m: m.update(version=5)),
+        for name, edit in (("another version", lambda m: m.update(version=6)),
                            ("no fires stream", lambda m: m["nodes"][0]["streams"].pop("fires")),
                            ("no number systems", lambda m: m["nodes"][0].pop("values")),
                            ("an accumulator unnamed", lambda m: m["nodes"][0]["values"].update(accumulator="")),

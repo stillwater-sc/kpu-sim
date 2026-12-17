@@ -20,11 +20,13 @@ const NEVER = 0xFFFFFFFF;
 const LANE_BYTES = 8, FRAME_BYTES = 8;
 // Each version's fixed widths: version 2 appends a u32 to a row (its words_at), a PE entry and an edge (their value);
 // version 3 adds the fires stream (#879), 44 bytes a command; version 4 the receiving buffer's streams (#891): result
-// rows (20 bytes), result words (12) and the phase FIFOs' frames (4 + 4 bytes a column).
+// rows (20 bytes), result words (12) and the phase FIFOs' frames (4 + 4 bytes a column). Version 5 has version 4's
+// widths, and stream buffers as deep as the array's sides (a_lane_depth, b_lane_depth): a row is one vector.
 const LAYOUT = { 1: { row: 32, pe: 12, edge: 12, values: false, fires: false },
                  2: { row: 36, pe: 16, edge: 16, values: true, fires: false },
                  3: { row: 36, pe: 16, edge: 16, values: true, fires: true },
-                 4: { row: 36, pe: 16, edge: 16, values: true, fires: true, receiver: true } };
+                 4: { row: 36, pe: 16, edge: 16, values: true, fires: true, receiver: true },
+                 5: { row: 36, pe: 16, edge: 16, values: true, fires: true, receiver: true, depths: true } };
 const FIRE_BYTES = 44, RESULT_BYTES = 20, RWORD_BYTES = 12;
 const RWORD_PADDED = 1, RESULT_MERGE = 1;
 // A fire's gates, in the stream's order after its clock (aflow-format.md, version 3); bit i of its binding is GATES[i].
@@ -48,7 +50,7 @@ function view(b) { const a = u8(b); return new DataView(a.buffer, a.byteOffset, 
 function manifest(m) {
   if (!m || m.format !== "kpu-aflow") throw new Error("not a kpu-aflow manifest");
   if (!LAYOUT[m.version] || !Number.isInteger(m.version))
-    throw new Error("aflow version " + m.version + "; this view reads versions 1 to 4");
+    throw new Error("aflow version " + m.version + "; this view reads versions 1 to 5");
   if (!Array.isArray(m.nodes) || !m.nodes.length) throw new Error("the record names no node");
   for (const n of m.nodes) {
     for (const k of ["rows", "cols", "read_delay"])
@@ -64,7 +66,7 @@ function manifest(m) {
 // and edge's `value`, and each row's words (rowWords); a version-1 record's are null.
 function node(m, nodeEntry, bufs) {
   const R = nodeEntry.rows, C = nodeEntry.cols, D = nodeEntry.read_delay, L = LAYOUT[m.version] || LAYOUT[1];
-  const N = { node: nodeEntry.node, block: nodeEntry.block, array: nodeEntry.array || null, R, C, D, laneCapacity: nodeEntry.lane_capacity,
+  const N = { node: nodeEntry.node, block: nodeEntry.block, array: nodeEntry.array || null, R, C, D, laneDepth: L.depths ? { A: nodeEntry.a_lane_depth, B: nodeEntry.b_lane_depth } : null,
               commands: nodeEntry.commands || [], period_ps: (m.clock && m.clock.period_ps) || 1000, L,
               values: L.values && nodeEntry.values ? nodeEntry.values : null };
   // Rows.
@@ -390,11 +392,18 @@ function openClock(N, t, ps, fault, J) {
   return Number.isFinite(c) ? Math.max(N.from, Math.min(N.to, Math.round(c))) : N.from;
 }
 
-// The stream buffers' depth: the longest A or B row, at least 1. A loop: a spread of every row into Math.max
+// The stream buffers' depth on side `side` ("A" or "B"; either, the deeper): the record's own (version 5, the
+// array's rows and columns), else the longest such row, at least 1. A loop: a spread of every row into Math.max
 // overflows the engine's argument limit on a large record.
-function bufferDepth(N) {
+function bufferDepth(N, side) {
+  if (N.laneDepth) {
+    const a = N.laneDepth.A, b = N.laneDepth.B;
+    if (Number.isInteger(a) && Number.isInteger(b) && a > 0 && b > 0)
+      return side === "A" ? a : side === "B" ? b : Math.max(a, b);
+  }
   let d = 1;
-  for (const r of N.rows) if ((r.side === "A" || r.side === "B") && r.elements > d) d = r.elements;
+  for (const r of N.rows)
+    if ((side ? r.side === side : r.side === "A" || r.side === "B") && r.elements > d) d = r.elements;
   return d;
 }
 

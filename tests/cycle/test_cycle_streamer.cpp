@@ -4,7 +4,9 @@
 // docs/plans/cycle-based-kpu-prototype.md §5.1, §7; docs/plans/systolic-tile-at-lca.md §3.2-3.3).
 //
 // The operands go L3 -> L2 by the BlockMover (step 2a), and the Streamer's commands read them, one A
-// row and one B row a clock, into the L1 lane buffers, which stream them to a stand-in for the array.
+// vector and one B vector a clock, into the L1 lane buffers, which stream them to a stand-in for the array.
+// The rig's array is 4 x 4, so a lane is 4 elements deep, and a command of 16 elements a lane is a sequence of
+// 4 tiles, streamed as 4 vectors a lane, one a tile (docs/plans/block-algebra-programs.md §3.1).
 // Every clock the lanes check their credit is conserved (it is held exactly when left <= 1), the L2
 // its banks' ports and slot states, and the rig that the BlockMover holds no live slot's credit.
 // Every clock below is measured from the run, never computed by the component from a formula: the
@@ -112,7 +114,7 @@ StreamerRig::Options options() { return StreamerRig::Options{}; }
 
 }  // namespace
 
-TEST_CASE("One command: one A row and one B row a clock, loaded D later, streamed with the array's skew",
+TEST_CASE("One command: one A vector and one B vector a clock, loaded D later, streamed with the array's skew",
           "[cycle][streamer][l1]") {
     const Chain c{4, 4, 16, 1};
     StreamerRig r(l2_program(c), commands(c), options());
@@ -122,19 +124,28 @@ TEST_CASE("One command: one A row and one B row a clock, loaded D later, streame
     REQUIRE(r.st.records().size() == 1);
     const Cycle a = r.st.records()[0].accepted;
 
-    // Read slot m reads A row m and B row m at a + 1 + m: one of each per clock, never more.
+    // Lane m's vector v (A and B) is read at a + 1 + m + 4v: one of each per clock, never more, 16 clocks of
+    // reads with 4 in flight a side.
     std::map<std::pair<Cycle, char>, int> per_clock;
     for (const auto& i : r.st.issues()) {
-        CAPTURE(i.at, i.side, i.lane);
-        CHECK(i.at == a + 1 + i.lane);
+        CAPTURE(i.at, i.side, i.lane, i.v);
+        CHECK(i.v < 4);
+        CHECK(i.at == a + 1 + i.lane + 4 * i.v);
         ++per_clock[{i.at, i.side}];
     }
-    CHECK(r.st.issues().size() == 8);
+    CHECK(r.st.issues().size() == 32);
     for (const auto& [key, n] : per_clock) CHECK(n == 1);
+    // No lane ever holds more than its depth, the array's side.
+    CHECK(r.st.a_lanes().capacity() == 4);
+    CHECK(r.st.b_lanes().capacity() == 4);
+    for (std::uint32_t m = 0; m < 4; ++m) {
+        CHECK(r.st.a_lanes().stats(m).loads == 4);
+        CHECK(r.st.a_lanes().stats(m).seamless == 3);   // each vector after the first, as the one before it leaves
+    }
 
-    // `completed` is the clock the last row loaded: the last read's, D later.
+    // `completed` is the clock the last vector loaded: the last read's (lane 3's vector 3), D later.
     REQUIRE(r.st.records()[0].completed);
-    CHECK(*r.st.records()[0].completed == a + D + 4);
+    CHECK(*r.st.records()[0].completed == a + D + 16);
     CHECK(r.st.max_round_trip() <= D);
 
     // Lane m loads at a + 1 + D + m and streams from the next clock; the sink takes each element a
@@ -161,9 +172,9 @@ TEST_CASE("A tile smaller than the array runs on its corner: L = max(h, w) read 
     const Cycle a = r.st.records()[0].accepted, D = r.st.config().read_delay;
     std::uint32_t reads_a = 0, reads_b = 0;
     for (const auto& i : r.st.issues()) (i.side == 'A' ? reads_a : reads_b)++;
-    CHECK(reads_a == 2);
-    CHECK(reads_b == 4);
-    CHECK(*r.st.records()[0].completed == a + D + 4);
+    CHECK(reads_a == 4);   // 8 elements a lane: two tiles, two vectors a lane
+    CHECK(reads_b == 8);
+    CHECK(*r.st.records()[0].completed == a + D + 8);   // B lane 3's vector 1, read at a + 1 + 3 + 4
     for (std::uint32_t m = 0; m < 2; ++m) check_lane(r, c, 'A', m);
     for (std::uint32_t m = 0; m < 4; ++m) check_lane(r, c, 'B', m);
     CHECK(r.sink.lane('A', 2).empty());   // the lanes past the tile idle
@@ -206,15 +217,15 @@ TEST_CASE("A K chain of commands back to back: every lane streams with no gap, t
     REQUIRE(rec.size() == 3);
     for (std::size_t n = 0; n < 3; ++n) {
         CAPTURE(n);
-        if (n > 0) CHECK(rec[n].accepted == rec[n - 1].accepted + 16);   // I = max(K, h, w)
-        CHECK(*rec[n].completed == rec[n].accepted + D + 4);
+        if (n > 0) CHECK(rec[n].accepted == rec[n - 1].accepted + 16);   // I = max(k, h, w, the reads' span)
+        CHECK(*rec[n].completed == rec[n].accepted + D + 16);
     }
     for (std::uint32_t m = 0; m < 4; ++m) {
         check_lane(r, c, 'A', m);   // 48 elements a lane, consecutive clocks
         check_lane(r, c, 'B', m);
-        // Each block after the first loaded in the clock its lane's last element left.
-        CHECK(r.st.a_lanes().stats(m).seamless == 2);
-        CHECK(r.st.b_lanes().stats(m).seamless == 2);
+        // Each vector after the first (12 a lane: 3 commands of 4) loaded in the clock its lane's last element left.
+        CHECK(r.st.a_lanes().stats(m).seamless == 11);
+        CHECK(r.st.b_lanes().stats(m).seamless == 11);
     }
 }
 
@@ -313,7 +324,7 @@ TEST_CASE("The L2's two readers share its banks' ports: a Writeback of A while t
     CHECK(both);
     std::uint64_t reads = 0;
     for (const auto& b : r.l2.banks()) reads += b.reads;
-    CHECK(reads == 12);   // the Streamer's 8 and the Writeback's 4
+    CHECK(reads == 36);   // the Streamer's 32 (4 vectors a lane) and the Writeback's 4
     CHECK(r.l2.state(0) == L2::State::Free);
 }
 

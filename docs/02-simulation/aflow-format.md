@@ -1,4 +1,4 @@
-# The PE-array dataflow record: `aflow`, format `kpu-aflow` version 4
+# The PE-array dataflow record: `aflow`, format `kpu-aflow` version 5
 
 **Tracking:** #836. **Design:** `docs/plans/pe-array-dataflow-view.md`. **Writer:**
 `include/sw/kpu/cycle/record/aflow_recorder.hpp`. **Tests:** `tests/cycle/test_cycle_aflow_recorder.cpp`.
@@ -26,6 +26,14 @@ rows for the L2. It adds three streams:
 
 So the interleave of two tiles' results, each row's assembly and its wait for the L2 are in the record. The readers
 read versions 1 to 3 too, with no result side.
+
+**Version 5** (`docs/plans/block-algebra-programs.md` §3.1) has version 4's streams and widths, and stream buffers
+as deep as the array's sides: an A stream buffer holds R elements and a B one C. One L2 read writes one **vector**
+into one buffer, which streams it out one element a clock. A command consumes a sequence of tiles, so an A or B row
+is one vector, a tile's row (A) or column (B): a command's lane is written with one row a tile, in turn (a partial
+tile's may be shorter), and an element's `k` (in the pes and edges streams) is its place in the lane's stream for the
+command. The manifest's `a_lane_depth` and `b_lane_depth` replace `lane_capacity`. The readers read versions 1 to 4
+too, where an A or B row holds the lane's elements of the command's every tile.
 
 ## Taking one
 
@@ -78,7 +86,7 @@ and fixed-width (the u16s are not aligned), so a browser reads it with a `DataVi
 
 ```jsonc
 {
-  "format": "kpu-aflow", "version": 4,
+  "format": "kpu-aflow", "version": 5,
   "producer": "kpu-run 0.11.0",
   "clock": { "domain": "kpu", "period_ps": 1000.0 },
   "window": { "from": 0, "to": null },      // to: null is the whole run
@@ -92,7 +100,8 @@ and fixed-width (the u16s are not aligned), so a browser reads it with a `DataVi
       "block": "dmm1x1/cf[0]/array",        // the structure record's pe_array block
       "array": "node0.array",               // the array component's name, the one a fault message gives
       "rows": 64, "cols": 64,               // R and C: the array, and the A and B stream buffers
-      "lane_capacity": 64,                  // the elements a stream buffer holds: one L2 row's
+      "a_lane_depth": 64, "b_lane_depth": 64,   // version 5: the elements a stream buffer holds, one vector: R and C
+                                            //   (lane_capacity before version 5: one L2 row's)
       "read_delay": 32,                     // D: the Streamer's read pipeline, from a read to its write
       "values": { "element": "int8",        // the number systems of the values (version 2), as universal_dtypes
                   "accumulator": "int32" }, //   names them: int8 into int32, or fp32 into fp32
@@ -135,12 +144,17 @@ u8  side        'A', 'B', 'I' (an init row) or 'V' (a vector command's row, into
 u16 lane        the stream buffer (A, B), the init's row (I), or the operand's row (V)
 u16 command
 u16 l2_slot, l2_row    where in L2 it was read
-u16 elements    the elements written (A, B), the init words (I), the vector row's words (V)
+u16 elements    the elements written (A, B: one vector, at most the side's depth), the init words (I), the vector
+                row's words (V)
 u8  flags       bit 0 first, 1 last (the reduction chain's), 2 init (A and B of a command with an init),
                 3 negate, 4 seamless, 5 copy; bits 6-7 a vector row's lane of the vector buffer (0 A, 1 B, 2 C)
 u32 words_at    (version 2) its first word in node<n>.words; 0xFFFFFFFF: none (a vector row, whose bytes are the
                 Combiner's, or a row not written by the record's end). An A, B or init row written has `elements` words
 ```
+
+A lane's A or B rows of one command are its vectors, one a tile, in the tiles' order (version 5): a row's first
+element is element k0 of the lane's stream, k0 the elements of the lane's earlier rows of the command. Its words are elements k0 to
+k0 + elements - 1, and a lanes frame's `streamed_k` is the element's place in its row.
 
 Rows are in the order the Streamer read them, and are recorded whole for the run, whatever the clock window, until
 the cap stops the recording.
@@ -335,10 +349,13 @@ On a version-4 record it checks the receiving buffer (A15-A17):
     receiver: 256 result rows (4096 words, phases [0, 1]); 16 waited for the L2, at most 9 clocks; FIFOs held at most 12 of 16
 ```
 
+On a version-5 record it checks the depth (A18): the manifest's depths are the array's R and C, and no A or B row
+holds more than its side's depth.
+
 ## Viewing it
 
 On the debug server, a run's `aflow` artifact links to the PE-array view (`tools/visualization/array/`), and so
-does the Machine view's card for a `pe_array` block. It reads versions 1 to 4. The view has these panels on one clock:
+does the Machine view's card for a `pe_array` block. It reads versions 1 to 5, and draws each side's stream buffers at their depth. The view has these panels on one clock:
 - **The L1 stream-buffer schedule:** each L2 row's read, wait (its slack), parallel write and element stream, a
   row per lane. It shows the writes' staircase, the narrowest slack and the bubbles.
 - **The array:** each PE's six locations, with the stream buffers filling and emptying at the west and north

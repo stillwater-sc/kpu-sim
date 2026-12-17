@@ -3,13 +3,22 @@
 // include/sw/kpu/cycle/compute/streamer.hpp
 // The Streamer on the cycle core (#543; docs/plans/cycle-based-kpu-prototype.md §5.1, step 2b;
 // docs/plans/systolic-tile-at-lca.md §3.2): a command queue. An OS COMPUTE reads its two operands
-// from L2, one A row and one B row per clock, and loads the returning rows into the L1 lane buffers
-// (l1_lanes.hpp), which stream them into the array. It signals `completed` when its last read lands.
+// from L2, one A vector and one B vector per clock, and loads each returning vector into its L1 lane buffer
+// (l1_lanes.hpp), which streams it into the array. It signals `completed` when its last read lands.
 //
 // A COMMAND names its A and B operands (a slot, its tile, the first row, and the lanes: h A rows, w
-// B rows, B pre-arranged in L2 as one row per column), and K, the elements each lane streams (at
-// most a row's). A reduction over K longer than a row is a chain of commands; only the chain's first
-// command marks its elements `first` and only its last marks them `last` (cmd_chain MORE/CONTINUES).
+// B rows, B pre-arranged in L2 as one row per column), and `k`, the elements each lane streams (at
+// most an L2 row's: the row holds the lane's elements of every tile in the command's sequence until
+// docs/plans/block-algebra-programs.md step 1b). A longer sequence is a chain of commands; only the
+// chain's first command marks its elements `first` and only its last marks them `last` (cmd_chain
+// MORE/CONTINUES).
+//
+// THE VECTORS (block-algebra-programs.md §3.1, decisions A1 and A10): an L1 lane is as deep as its side of
+// the array, an A lane R elements (`lane_depth`) and a B lane C. A command consumes a sequence of tiles, and
+// lane m streams row m of each A tile (column m of each B tile) in turn: one VECTOR a tile, one L2 read of
+// `depth` elements (a partial tile's may be shorter), each written into the lane as the one before it leaves.
+// The read of lane m's vector v is the L2 read of elements [v depth, (v + 1) depth) of the lane's row; it
+// returns the row's slice, and the L2 counts it as one read (step 1b gives each vector an L2 row of its own).
 //
 // WHEN A COMMAND FIRES (streamer.py:408-414), at clock a:
 //   - the Streamer holds the tile-ready tokens of both its operands (SlotReady, from the L2: the tag
@@ -37,12 +46,16 @@
 // two tiles interleaved on a column always have opposite phases, and the receiving L1 stream buffer sorts by the
 // bit. A bit that toggled per tile would not do: unequal tiles can put tiles n and n + 2 on a column at once.
 //
-// ITS SCHEDULE is the RTL's, built as state: read slot m (A row m if m < h, B row m if m < w) goes to
-// L2 at a + 1 + m. Each row returns through the Streamer's read pipeline, `read_delay` (D) clocks
-// deep, and loads into its lane at a + 1 + D + m, whole; the lane streams from the next clock, one
-// element a clock, so the lanes' stagger is the array's skew. `completed` is the clock the last row
-// loads, a + D + L with L = max(h, w): the operands' slots can be released then, before the array has
-// finished. The L2's latency is not fixed (its own clock, its banks' ports, the crossings): a row
+// ITS SCHEDULE is the RTL's, built as state: the read of lane m's vector v (A if m < h, B if m < w) goes
+// to L2 at a + 1 + m + v d, d the side's lane depth: one A read and one B read a clock, R reads in flight
+// on the A side and C on the B side. Each vector returns through the Streamer's read pipeline, `read_delay`
+// (D) clocks deep, and loads into its lane at a + 1 + D + m + v d, whole, in the clock its vector v - 1's
+// last element leaves; the lane streams from the next clock, one element a clock, so element k of lane m's
+// stream leaves at a + 2 + D + m + k and the lanes' stagger is the array's skew. `completed` is the clock
+// the last vector loads: the operands' slots can be released then, before the array has finished. A
+// partial last tile's short vector still takes a read slot, so a command's reads span
+// (lanes - 1) + (vectors - 1) d + 1 clocks, which can be more than its elements a lane: the interval keeps
+// the span, so two commands' reads never share a clock on one side. The L2's latency is not fixed (its own clock, its banks' ports, the crossings): a row
 // that returns early waits in the pipeline, and a row not back by its load clock is an L1Fault, as a
 // row loaded into a lane without its credit is. The hardware cannot wait, so neither does this.
 // What D a configuration needs is measured: max_round_trip().
@@ -74,6 +87,7 @@
 #include <deque>
 #include <map>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -185,6 +199,7 @@ public:
         Cycle at;
         char side;   // 'A', 'B' or 'C' (a box pass's second halo, the vector buffer's third lane)
         std::uint32_t lane, command;
+        std::uint32_t v = 0;   // an A or B read's vector in its lane
     };
 
     // `l2`: the L2's program, which says the result slots whose credit the Streamer holds at the
@@ -193,8 +208,8 @@ public:
         : Component(std::move(name), d),
           config_(cfg),
           program_(std::move(program)),
-          a_("A", cfg.a_lanes ? cfg.a_lanes : 1, elements_per_row(cfg)),
-          b_("B", cfg.b_lanes ? cfg.b_lanes : 1, elements_per_row(cfg)) {
+          a_("A", cfg.a_lanes ? cfg.a_lanes : 1, cfg.a_lanes ? cfg.a_lanes : 1),
+          b_("B", cfg.b_lanes ? cfg.b_lanes : 1, cfg.b_lanes ? cfg.b_lanes : 1) {
         if (cfg.a_lanes == 0 || cfg.b_lanes == 0 || cfg.slots == 0 || cfg.rows_per_slot == 0 || cfg.read_delay == 0)
             throw std::invalid_argument("cycle::Streamer " + this->name() +
                                         ": the lanes, slots, rows and the read delay must be positive");
@@ -343,17 +358,27 @@ public:
                 moved = true;
                 continue;
             }
-            std::vector<std::uint32_t> block(c.k);
-            for (std::uint32_t k = 0; k < c.k; ++k) {
+            // The vector: tile v's elements of the lane, [k0, k0 + n) of its stream, the slice of its row this read
+            // returned.
+            const std::uint32_t d = lane_depth(config_, w.side);
+            const std::uint32_t k0 = w.v * d, n = std::min(d, c.k - k0);
+            const bool closing = w.v + 1 == vectors(config_, w.side, c.k);
+            std::vector<std::uint32_t> block(n);
+            for (std::uint32_t k = 0; k < n; ++k) {
                 std::uint32_t v = 0;
                 for (std::uint32_t i = 0; i < config_.element_bytes; ++i)
-                    v |= std::uint32_t((*w.bytes)[std::size_t(k) * config_.element_bytes + i]) << (8 * i);
+                    v |= std::uint32_t((*w.bytes)[std::size_t(k0 + k) * config_.element_bytes + i]) << (8 * i);
                 block[k] = v;
             }
-            const bool seamless = (w.side == 'A' ? a_ : b_).load(now, w.lane, std::move(block), w.command, c.first, c.last,
+            const bool seamless = (w.side == 'A' ? a_ : b_).load(now, w.lane, std::move(block), w.command,
+                                                                 c.first && w.v == 0, c.last && closing,
                                                                  c.init.lanes > 0, c.negate,
-                                                                 w.side == 'A' && records_[w.command].phase);
-            if (observer_) observer_->on_write(now, w.rec, c.k, seamless, *w.bytes, config_.element_bytes);
+                                                                 w.side == 'A' && records_[w.command].phase, k0);
+            if (observer_)
+                observer_->on_write(now, w.rec, n, seamless,
+                                    std::span<const std::uint8_t>(*w.bytes).subspan(std::size_t(k0) * config_.element_bytes,
+                                                                                    std::size_t(n) * config_.element_bytes),
+                                    config_.element_bytes);
             if (--loads_left_[w.command] == 0) {
                 records_[w.command].completed = now;   // `completed`: the last read has landed
                 counters().complete();
@@ -381,8 +406,8 @@ public:
                               std::to_string(p.lane) + " of command " + std::to_string(p.command) +
                               ": the Streamer reads on its schedule and cannot wait");
             reads_->push(now, L2RowRead{++id_, p.slot, p.row, p.tile, p.first, p.last, std::nullopt});   // bound by its token
-            awaited_.push_back({id_, p.side, p.lane, p.command, now, now + config_.read_delay, std::nullopt, false, rows_});
-            issues_.push_back({now, p.side, p.lane, p.command});
+            awaited_.push_back({id_, p.side, p.lane, p.command, now, now + config_.read_delay, std::nullopt, false, rows_, p.v});
+            issues_.push_back({now, p.side, p.lane, p.command, p.v});
             if (observer_) {
                 const bool vec = program_[p.command].vector.has_value();
                 const AflowSide side = vec ? AflowSide::Vector : p.side == 'I' ? AflowSide::Init
@@ -474,6 +499,14 @@ public:
     // Holds slot `slot`'s credit: free for the result tile of a command still to fire.
     [[nodiscard]] bool holds_credit(std::uint32_t slot) const { return held_.at(slot); }
 
+    // A lane's depth, the elements one vector holds (decision A1): R on the A side, C on the B side.
+    static std::uint32_t lane_depth(const Config& c, char side) { return side == 'A' ? c.a_lanes : c.b_lanes; }
+    // The vectors (one a tile) a lane of side `side` streams for a command of `k` elements a lane.
+    static std::uint32_t vectors(const Config& c, char side, std::uint32_t k) {
+        const std::uint32_t d = lane_depth(c, side);
+        return (k + d - 1) / d;
+    }
+
     // The commands' elements per lane, at most: one L2 row's.
     static std::uint32_t elements_per_row(const Config& c) {
         if (c.element_bytes != 1 && c.element_bytes != 2 && c.element_bytes != 4)
@@ -491,6 +524,7 @@ private:
         TileID tile;
         bool first, last;
         bool copy = false;   // a repeated init row's lane after the first: no read, lane 0's row again (#759)
+        std::uint32_t v = 0; // an A or B read's vector in its lane
     };
     struct Awaited {
         std::uint64_t id;
@@ -500,6 +534,7 @@ private:
         std::optional<std::vector<std::uint8_t>> bytes;
         bool copy = false;   // loads lane 0's row of its command's repeated init
         std::uint32_t rec = 0;   // its number among the Streamer's rows, from 0: the observer's name for it
+        std::uint32_t v = 0;     // an A or B read's vector in its lane
     };
     struct Token {
         TileID tile;
@@ -655,12 +690,22 @@ private:
             p.copy = c.init.repeat && m > 0;
             due.push_back(p);
         }
-        for (std::uint32_t m = 0; m < reads; ++m) {
-            if (m < c.a.lanes)
-                due.push_back({now + 1 + lead + m, 'A', m, n, c.a.slot, c.a.row + m, c.a.tile, m == 0, m + 1 == c.a.lanes});
-            if (m < c.b.lanes)
-                due.push_back({now + 1 + lead + m, 'B', m, n, c.b.slot, c.b.row + m, c.b.tile, m == 0, m + 1 == c.b.lanes});
-        }
+        // An array command's lanes read one vector a tile (above): lane m's vector v at now + 1 + lead + m + v d.
+        // The L2's first read of an operand is lane 0's vector 0, its last lane h - 1's last vector, in time too.
+        // A vector command's rows go whole to the vector buffer: one read a lane.
+        const auto lane_reads = [&](const StreamerCommand::Operand& o, char side) {
+            const std::uint32_t d = c.vector ? 1 : lane_depth(config_, side);
+            const std::uint32_t nv = c.vector ? 1 : vectors(config_, side, c.k);
+            for (std::uint32_t v = 0; v < nv; ++v)
+                for (std::uint32_t m = 0; m < o.lanes; ++m) {
+                    Pending p{now + 1 + lead + m + v * d, side, m, n, o.slot, o.row + m, o.tile, m == 0 && v == 0,
+                              m + 1 == o.lanes && v + 1 == nv};
+                    p.v = v;
+                    due.push_back(p);
+                }
+        };
+        lane_reads(c.a, 'A');
+        lane_reads(c.b, 'B');
         // A box pass's second halo (lane C) reads after A's and B's: two reads a clock, as any command's,
         // since the Streamer reads on its schedule and its read link cannot take a third.
         for (std::uint32_t m = 0; m < c.halo2.lanes; ++m)
@@ -674,10 +719,17 @@ private:
         }
         for (const StreamerCommand::Operand* o : {&c.a, &c.b, &c.halo2, &c.init})
             if (o->lanes > 0 && --tokens_[o->slot]->feeds == 0) tokens_[o->slot].reset();   // the residency's last Feed
-        loads_left_[n] = c.a.lanes + c.b.lanes + c.halo2.lanes + c.init.lanes;
+        const std::uint32_t nva = c.vector ? 1 : vectors(config_, 'A', c.k), nvb = c.vector ? 1 : vectors(config_, 'B', c.k);
+        loads_left_[n] = c.a.lanes * nva + c.b.lanes * nvb + c.halo2.lanes + c.init.lanes;
         records_[n].accepted = now;
         // The lead shifts the whole command: its interval, and the drain rule's countdown, start that much later.
-        std::int64_t interval = std::int64_t(std::max({c.k, c.a.lanes, c.b.lanes, reads + c.halo2.lanes}));
+        // An array command's reads on a side span (lanes - 1) + (vectors - 1) d + 1 clocks (above): the next
+        // command's reads start after them.
+        const auto span = [&](const StreamerCommand::Operand& o, char side, std::uint32_t nv) -> std::uint32_t {
+            return o.lanes == 0 || c.vector ? 0 : o.lanes + (nv - 1) * lane_depth(config_, side);
+        };
+        std::int64_t interval = std::int64_t(std::max({c.k, c.a.lanes, c.b.lanes, reads + c.halo2.lanes,
+                                                       span(c.a, 'A', nva), span(c.b, 'B', nvb)}));
         // An init stays pending until its reduction starts: at PE(h - 1, w - 1), lead + D + h + w + 2 clocks after
         // this command fires. The next command's init reaches every row D + R + 2 clocks after that one fires, so
         // it must fire more than lead + h + w - R clocks after this one, or its init would find this one's still
@@ -713,7 +765,8 @@ private:
             std::optional<L1Element> e = lanes.stream(now, m);
             if (!e) continue;
             if (observer_)
-                observer_->on_stream(now, &lanes == &a_ ? AflowSide::A : AflowSide::B, m, e->k, lanes.left(m) == 0);
+                observer_->on_stream(now, &lanes == &a_ ? AflowSide::A : AflowSide::B, m, e->k - lanes.k0(m),
+                                     lanes.left(m) == 0);
             if (!out[m]->can_push(now))
                 throw L1Fault(where(now) + ": the array did not take lane " + std::to_string(m) + "'s element " +
                               std::to_string(e->k) + " of command " + std::to_string(e->command) +
@@ -777,8 +830,8 @@ private:
         fired_.reset();
         buffer_at_.reset();
         reserved_[0] = reserved_[1] = reserved_[2] = 0;
-        a_ = L1LaneBuffers("A", config_.a_lanes, elements_per_row(config_));
-        b_ = L1LaneBuffers("B", config_.b_lanes, elements_per_row(config_));
+        a_ = L1LaneBuffers("A", config_.a_lanes, lane_depth(config_, 'A'));
+        b_ = L1LaneBuffers("B", config_.b_lanes, lane_depth(config_, 'B'));
         tokens_.assign(config_.slots, std::nullopt);
         repeated_.clear();
         pending_.clear();

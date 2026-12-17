@@ -222,7 +222,7 @@ async function openNode(entry, first) {
   if (mine !== loading) return;
   const N = AD.node(S.m, entry, bufs);
   S.N = N;
-  S.cap = AD.bufferDepth(N);   // once per node, not per redraw
+  S.cap = { A: AD.bufferDepth(N, "A"), B: AD.bufferDepth(N, "B") };   // once per node, not per redraw
   S.sched = AD.schedule(N);
   S.asched = AD.arraySchedule(N);
   S.act = AD.activity(N);
@@ -513,15 +513,16 @@ function drawArray() {
   const N = S.N, cv = $("array");
   if (!N) return;
   const s = Number($("zoom").value), R = N.R, C = N.C;
-  const cap = S.cap;
-  const bs = Math.max(2, Math.min(s, Math.floor(160 / cap)));   // a stream-buffer cell
+  // Each side's stream buffers as deep as they are (version 5: R for A, C for B), drawn at one cell size.
+  const capA = S.cap.A, capB = S.cap.B;
+  const bs = Math.max(2, Math.min(s, Math.floor(160 / Math.max(capA, capB))));   // a stream-buffer cell
   // The receiving buffer (version 4), above the north edge: each column's two phase FIFOs side by side, phase 0 left,
   // a cell per word in its tile's colour, the oldest (the next to leave for the L2) on top; above them, a marker for
   // each row written into the L2 this clock, across its tile's columns.
   const X = N.receiver, rx = X ? AD.receiver(N, S.t) : null;
   const shown = X ? Math.min(X.depth, 16) : 0, rs = Math.max(2, Math.min(6, Math.floor(s / 2)));
   const y0 = X ? 6 + shown * rs + 4 : 0;
-  const left = cap * bs + 10, top = y0 + 8 + cap * bs + 8, W = left + C * s + 20, H = top + R * s + 20;
+  const left = capA * bs + 10, top = y0 + 8 + capB * bs + 8, W = left + C * s + 20, H = top + R * s + 20;
   const dpr = window.devicePixelRatio || 1;
   cv.width = W * dpr; cv.height = H * dpr; cv.style.width = W + "px"; cv.style.height = H + "px";
   const g = cv.getContext("2d");
@@ -546,26 +547,26 @@ function drawArray() {
   for (let i = 0; i < R; i++) {
     const l = lanes[i], y = top + i * s + Math.max(0, (s - bs) / 2);
     const vals = show.V && show.A && l.left ? AD.laneValues(N, S.t, i) : [];
-    for (let c = 0; c < cap; c++) {
+    for (let c = 0; c < capA; c++) {
       const x = left - 6 - (c + 1) * bs, full = c < l.left && show.A;
       if (full) pale(colour.A, vals.length > 0); else g.fillStyle = css("--empty");
       g.fillRect(x, y, bs - 1, Math.min(bs, s) - 1);
       g.globalAlpha = 1;
       if (full && c < vals.length) label(AD.formatValue(vals[c], N.values.element), x, y, bs - 1, Math.min(bs, s) - 1);
     }
-    if (l.loaded) { g.fillStyle = css("--write"); g.fillRect(left - 6 - cap * bs - 3, y, 2, Math.min(bs, s) - 1); }
+    if (l.loaded) { g.fillStyle = css("--write"); g.fillRect(left - 6 - capA * bs - 3, y, 2, Math.min(bs, s) - 1); }
   }
   for (let j = 0; j < C; j++) {
     const l = lanes[R + j], x = left + j * s + Math.max(0, (s - bs) / 2);
     const vals = show.V && show.B && l.left ? AD.laneValues(N, S.t, R + j) : [];
-    for (let c = 0; c < cap; c++) {
+    for (let c = 0; c < capB; c++) {
       const y = top - 6 - (c + 1) * bs, full = c < l.left && show.B;
       if (full) pale(colour.B, vals.length > 0); else g.fillStyle = css("--empty");
       g.fillRect(x, y, Math.min(bs, s) - 1, bs - 1);
       g.globalAlpha = 1;
       if (full && c < vals.length) label(AD.formatValue(vals[c], N.values.element), x, y, Math.min(bs, s) - 1, bs - 1);
     }
-    if (l.loaded) { g.fillStyle = css("--write"); g.fillRect(x, top - 6 - cap * bs - 3, Math.min(bs, s) - 1, 2); }
+    if (l.loaded) { g.fillStyle = css("--write"); g.fillRect(x, top - 6 - capB * bs - 3, Math.min(bs, s) - 1, 2); }
   }
   if (rx) {
     const hw = Math.max(1, (s - 1) / 2);
