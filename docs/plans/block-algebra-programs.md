@@ -219,7 +219,7 @@ written where it is made:
 
 | The nest says | The machine does |
 |---|---|
-| a `k` loop innermost, under a fixed C block | one chain in the PEs: the C block is output-stationary, its K blocks streamed through L2, one Streamer command per block, and only the chain's last command writes C |
+| a `k` loop innermost, under a fixed C block | the C block is output-stationary and accumulates its whole sequence of A and B tiles in the PEs, each tile streamed through L2 one vector a lane. Two command forms do this, with the same values: **one Streamer command over the whole sequence** (the generator's `tile_k = K`, the compiler's first form), or **a chain of one command per tile** (the 16 x 96 run in §1). Either way only the last command writes C |
 | a `k` loop outside the C block's loops | C's partials live across it, so each C block is an L2 accumulator: each product's result is merged by the Combiner (the K-in-L2 schedule) |
 | an operand block whose indices do not change across a loop | it may be reused across that loop. It is held only when a `hold` says so, or when the outer-product rule makes the reuse the loop order's whole point: A[i, k] and B[k, j] are held across the `i, j` loop under `for k` |
 | a streamed operand | its blocks rotate through `buffer` rounds of L2 slots (default 2), so the next block lands while this one is read |
@@ -244,7 +244,7 @@ chain), triangular and data-dependent loops (LU's pivot), and loop bounds that a
 
 | Loop nest | `DistributedGemm` |
 |---|---|
-| inner product | `tile_k = K`, `sub 1x1`: one call per C tile, its K streamed as successive vectors (§3.1) |
+| inner product | `tile_k = K`, `sub 1x1`: one call per C tile, consuming the tile's whole sequence of A and B tiles, one vector a tile per lane (§3.1). The chain form (one command a tile) is the same nest; the compiler emits the single call |
 | outer product | `tile_k = T`, `sub` = the node's block |
 | blocked K, `kc` blocks | `tile_k = kc · T`: each call reduces kc blocks of K in the PEs, merged in L2 |
 | `hold A[i, :]` | `stage_a` |
@@ -315,12 +315,12 @@ goes first.
 cmake --build --preset release
 cd build && TMPDIR=$PWD/.tmp ctest -R "cycle|csp2|dfp|level_models|viewer|kpu_debug_server" --output-on-failure
 
-# Part 1: the 16 x 96 chain of 16 x 16 calls, and a 16 x 128 call streamed as 8 vectors a lane
+# Part 1: the 16 x 96 chain (one command a tile), and a single call over a sequence of tiles (4 vectors a lane)
 ./build/tools/csp-gen/kpu-csp-gen --algo matmul --m 16 --n 16 --k 96 --tile 16 --dtype int8 --l2-buffers 2 \
     --target tests/program/deploy/kpu_dmm_1x1_pe16.json -o /tmp/c.csp
 ./build/tools/kpu-run/kpu-run --program /tmp/c.csp --deploy tests/program/deploy/kpu_dmm_1x1_pe16.json \
     --run-dir runs/chain96 --aflow on                       # every level matches L-B
-python3 tools/trace/aflow_check.py runs/chain96/aflow --summary   # PASS; lane capacity 16
+python3 tools/trace/aflow_check.py runs/chain96/aflow --summary   # PASS; lane depths 16, 16
 ./build/tools/csp-gen/kpu-csp-gen --algo matmul --size 64 --tile 16 --tile-k 64 --dtype int8 \
     --target tests/program/deploy/kpu_dmm_1x1_pe16.json -o /tmp/k64.csp
 ./build/tools/kpu-run/kpu-run --program /tmp/k64.csp --deploy tests/program/deploy/kpu_dmm_1x1_pe16.json \
