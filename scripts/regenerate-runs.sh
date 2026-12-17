@@ -156,7 +156,7 @@ A partial rerun keeps the other cases' rows, so each row says the kpu-run level 
 KPU clocks are L-CA's, and values are every level's that ran, against L-B's (kpu-run's exit).
 \`<run>/summary.txt\` has the levels, and \`<run>/aflow_check.txt\` has the array record's check.
 
-| run | deck | level | revision | KPU clocks | values | aflow A0-A17 | node 0: fires, and the waits past their interval |
+| run | deck | level | revision | KPU clocks | values | aflow A0-A18 | node 0: fires, and the waits past their interval |
 |---|---|---|---|---|---|---|---|"
 # One write, whose status says whether it all reached the file; then the rename.
 if ! printf '%s\n%s' "$header" "$body" >"$NEW" || ! mv -f "$NEW" "$INDEX"; then

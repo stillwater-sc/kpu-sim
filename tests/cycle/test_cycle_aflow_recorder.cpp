@@ -302,12 +302,12 @@ TEST_CASE("aflow: the record is the array's and the Streamer's own state", "[cyc
             CHECK(w.command == issues[i].command);
             CHECK(w.written == w.issued + D);
             CHECK(w.returned <= w.written);
-            CHECK(w.elements == 16);
+            CHECK(w.elements == 4);                        // one vector: the lane's depth, the array's side
             CHECK(w.first_out == w.written + 1);           // the stream starts the clock after the parallel write
             CHECK(w.last_out == w.written + w.elements);   // one element a clock
             slack = std::min<Cycle>(slack, w.written - w.returned);
-            // Lane m of command n is read at a + 1 + m, a the clock the command fired.
-            CHECK(w.issued == r.st.records()[w.command].accepted + 1 + w.lane);
+            // Lane m's vector v of command n is read at a + 1 + m + 4v, a the clock the command fired.
+            CHECK(w.issued == r.st.records()[w.command].accepted + 1 + w.lane + 4 * issues[i].v);
         }
         CHECK(slack == D - r.st.max_round_trip());   // the narrowest slack is the read pipeline's spare depth
     }
@@ -322,7 +322,7 @@ TEST_CASE("aflow: the record is the array's and the Streamer's own state", "[cyc
             CHECK(loads[R + m] == r.st.b_lanes().stats(m).loads);
             CHECK(seamless[m] == r.st.a_lanes().stats(m).seamless);
             CHECK(seamless[R + m] == r.st.b_lanes().stats(m).seamless);
-            CHECK(seamless[m] == blocks - 1);   // the chain streams with no gap
+            CHECK(seamless[m] == 4 * blocks - 1);   // the chain's vectors, 4 a command, stream with no gap
         }
         // While a lane streams, its left falls by one a clock, and the element it streamed is named.
         std::map<std::uint32_t, LaneR> prev;
@@ -331,7 +331,7 @@ TEST_CASE("aflow: the record is the array's and the Streamer's own state", "[cyc
             if (p != prev.end() && p->second.clock + 1 == l.clock && !l.loaded && p->second.left > 0) {
                 CAPTURE(l.clock, l.lane);
                 CHECK(l.left + 1 == p->second.left);
-                CHECK(l.streamed_k == 16 - p->second.left);
+                CHECK(l.streamed_k == 4 - p->second.left);   // its place in the vector written
             }
             prev[l.lane] = l;
         }
@@ -430,28 +430,41 @@ TEST_CASE("aflow: each location holds the value the array computes with (version
     const AflowRecord ar = rec.finish(r.kpu.cycle());
     const std::uint32_t R = 4, C = 4, K = 16;
     const Decoded d = decode(ar, 0, R + C);
-    CHECK(ar.manifest["version"] == 4);   // version 4 keeps version 2's values and 3's fires (#891 adds the result side)
+    CHECK(ar.manifest["version"] == 5);   // version 5 keeps version 2's values, 3's fires and 4's result side
+    CHECK(ar.manifest["nodes"][0]["a_lane_depth"] == R);   // the stream buffers as deep as the array's sides
+    CHECK(ar.manifest["nodes"][0]["b_lane_depth"] == C);
     CHECK(ar.manifest["nodes"][0]["values"] == nlohmann::json{{"element", "int8"}, {"accumulator", "int32"}});
     CHECK(ar.manifest["nodes"][0]["counts"]["words"] == d.words.size());
 
     // The rig's operands, as Chain loads them into L3: A row m of block n, element k; B the same.
     const auto a_of = [](std::uint32_t n, std::uint32_t m, std::uint32_t k) { return (m * 7 + k + n) & 0xFFu; };
     const auto b_of = [](std::uint32_t n, std::uint32_t m, std::uint32_t k) { return (m * 3 + 2 * k + n) & 0xFFu; };
-    const auto row_of = [&](char side, std::uint32_t lane, std::uint32_t command) {
-        const auto w = std::find_if(d.rows.begin(), d.rows.end(), [&](const RowR& x) {
-            return x.side == side && x.lane == lane && x.command == command;
-        });
-        REQUIRE(w != d.rows.end());
-        return *w;
+    // A lane's rows of a command are its vectors in turn, 4 elements each: element k is in vector k / 4.
+    const auto vector_of = [&](const RowR& w) {
+        std::uint32_t v = 0;
+        for (const RowR& x : d.rows) {
+            if (&x == &w) break;
+            v += x.side == w.side && x.lane == w.lane && x.command == w.command;
+        }
+        return v;
+    };
+    const auto row_of = [&](char side, std::uint32_t lane, std::uint32_t command, std::uint32_t k) {
+        std::uint32_t v = 0;
+        for (const RowR& x : d.rows)
+            if (x.side == side && x.lane == lane && x.command == command && v++ == k / 4) return x;
+        FAIL("no row of " << side << " lane " << lane << " command " << command << " holds element " << k);
+        return RowR{};
     };
 
     SECTION("each row's words are the elements L3 held") {
-        REQUIRE(d.rows.size() == std::size_t(blocks) * (R + C));
-        for (const RowR& w : d.rows)
+        REQUIRE(d.rows.size() == std::size_t(blocks) * (R + C) * (K / 4));
+        for (const RowR& w : d.rows) {
+            const std::uint32_t k0 = 4 * vector_of(w);
             for (std::uint32_t k = 0; k < w.elements; ++k) {
-                CAPTURE(w.side, w.lane, w.command, k);
-                CHECK(d.word(w, k) == (w.side == 'A' ? a_of(w.command, w.lane, k) : b_of(w.command, w.lane, k)));
+                CAPTURE(w.side, w.lane, w.command, k0, k);
+                CHECK(d.word(w, k) == (w.side == 'A' ? a_of(w.command, w.lane, k0 + k) : b_of(w.command, w.lane, k0 + k)));
             }
+        }
     }
     SECTION("an operand carries its row's element, at the edge and through every PE") {
         std::size_t seen = 0;
@@ -459,7 +472,7 @@ TEST_CASE("aflow: each location holds the value the array computes with (version
             if (e.edge != std::uint32_t(AflowEdge::West) && e.edge != std::uint32_t(AflowEdge::NorthIn)) continue;
             const char side = e.edge == std::uint32_t(AflowEdge::West) ? 'A' : 'B';
             CAPTURE(e.clock, e.edge, e.index, e.command, e.k_or_row);
-            CHECK(e.value == d.word(row_of(side, e.index, e.command), e.k_or_row));
+            CHECK(e.value == d.word(row_of(side, e.index, e.command, e.k_or_row), e.k_or_row % 4));
             ++seen;
         }
         CHECK(seen == std::size_t(blocks) * K * (R + C));
@@ -777,6 +790,72 @@ TEST_CASE("aflow: a run that faults keeps its failing clock's PE frame, and says
     }));
 }
 
+TEST_CASE("aflow: a long K streams through stream buffers as deep as the array, vector by vector (version 5)",
+          "[cycle][aflow][dmm]") {
+    // docs/plans/block-algebra-programs.md §3.1 (decisions A1, A10): 16 x 16 x 128 at tile 16 with K's tile 128 on the
+    // 16 x 16 pe16 array is one command, A's tile 16 x 128. Each stream buffer holds 16 elements, so each lane's K
+    // streams as 8 vectors of 16, one L2 read each, written as the one before it leaves; the run computes L-B's values.
+    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1_pe16.json");
+    dist::gen::DistributedGemm g;
+    g.m = g.n = 16;
+    g.k = 128;
+    g.tile = 16;
+    g.tile_k = 128;
+    const dist::DistributedProgram p = dist::gen::generate_distributed_gemm(g, s.device(0));
+    MachineRunOptions o;
+    o.aflow = AflowWindow{};
+    const MachineRun mr = run_machine(p, s, 0, dist::distributed_inputs(p, 1), o);
+    INFO(mr.run.failure);
+    REQUIRE(mr.run.ok);   // every tile within the bound of L-B's
+    REQUIRE(mr.records.aflow);
+    const AflowRecord& ar = *mr.records.aflow;
+    const auto& n0 = ar.manifest["nodes"][0];
+    const std::uint32_t R = n0["rows"].get<std::uint32_t>(), C = n0["cols"].get<std::uint32_t>();
+    REQUIRE(R == 16);
+    REQUIRE(C == 16);
+    CHECK(n0["a_lane_depth"] == R);
+    CHECK(n0["b_lane_depth"] == C);
+    CHECK_FALSE(n0.contains("lane_capacity"));
+    const Decoded d = decode(ar, 0, R + C);
+    // The array commands with K = 128: each of their lanes has 8 rows, each a vector of 16, read 16 clocks apart and
+    // written in the clock the one before it leaves.
+    std::size_t long_k = 0;
+    for (const auto& c : n0["commands"]) {
+        if (c["vector"].get<bool>() || c["k"].get<std::uint32_t>() != 128) continue;
+        ++long_k;
+        const std::uint32_t id = c["id"].get<std::uint32_t>();
+        for (const char side : {'A', 'B'})
+            for (std::uint32_t m = 0; m < (side == 'A' ? c["a_lanes"] : c["b_lanes"]).get<std::uint32_t>(); ++m) {
+                CAPTURE(id, side, m);
+                std::vector<RowR> v;
+                for (const RowR& w : d.rows)
+                    if (w.side == side && w.lane == m && w.command == id) v.push_back(w);
+                REQUIRE(v.size() == 8);
+                for (std::size_t i = 0; i < v.size(); ++i) {
+                    CAPTURE(i);
+                    CHECK(v[i].elements == 16);
+                    if (i == 0) continue;
+                    CHECK(v[i].issued == v[i - 1].issued + 16);
+                    CHECK(v[i].written == v[i - 1].last_out);   // seamless: as the one before it leaves
+                    CHECK((v[i].flags & aflow_row_flag::seamless) != 0);
+                }
+            }
+    }
+    CHECK(long_k == 1);
+    // No stream buffer ever holds more than its depth.
+    for (const LaneR& l : d.lanes) CHECK(l.left <= 16);
+    // Element k of the reduction enters the west edge as the place in K, 0 to 127, each once a lane.
+    std::map<std::pair<std::uint32_t, std::uint32_t>, std::set<std::uint32_t>> west;
+    for (const EdgeR& e : d.edges)
+        if (e.edge == std::uint32_t(AflowEdge::West)) west[{e.command, e.index}].insert(e.k_or_row);
+    for (const auto& [key, ks] : west) {
+        CAPTURE(key.first, key.second);
+        if (n0["commands"][key.first]["k"].get<std::uint32_t>() != 128) continue;
+        CHECK(ks.size() == 128);
+        CHECK(*ks.rbegin() == 127);
+    }
+}
+
 TEST_CASE("aflow: a merge's fire waits on its staged partial, the slot gate (version 3)", "[cycle][aflow][dmm]") {
     // C += A.B (--init accumulate): each result merges into the partial its L2 slot holds, admitted by the Combiner's
     // staged token, not a credit. The Streamer keeps each staged partial as its arrival clock (CodeRabbit's local
@@ -976,7 +1055,7 @@ TEST_CASE("aflow: the receiving buffer's result rows, words and FIFOs, across bo
     REQUIRE(mr.records.aflow);
     const AflowRecord& ar = *mr.records.aflow;
     const auto& n0 = ar.manifest["nodes"][0];
-    REQUIRE(ar.manifest["version"] == 4);
+    REQUIRE(ar.manifest["version"] == 5);
     REQUIRE(n0["receiver"].is_object());
     const std::uint32_t depth = n0["receiver"]["fifo_depth"].get<std::uint32_t>(), C = n0["cols"].get<std::uint32_t>();
     CHECK(n0["receiver"]["phase_tiles"] == Combiner::kPhaseTiles);

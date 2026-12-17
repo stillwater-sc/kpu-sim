@@ -19,6 +19,10 @@
 // Version 3 adds the fires, for the array schedule view (#879): what each command waited on, so a bubble names its
 // cause. Version 4 adds the result side (#891 step 5, docs/plans/result-path.md §3.5): the Combiner's receiving
 // buffer, so a result's interleave with the other phase, its assembly into a row and its wait for the L2 are seen.
+// Version 5 (docs/plans/block-algebra-programs.md §3.1) has version 4's streams and widths, and a stream buffer as deep
+// as its side of the array: an A or B row is one vector of a lane's K, so a command's lane is written with
+// ceil(K / depth) rows in turn, and an element's k is its place in K. The manifest's a_lane_depth and b_lane_depth
+// replace lane_capacity.
 //
 // It copies the components' state; it never rebuilds it from a formula (the RTL's clocks are a test of the record,
 // test_cycle_aflow_recorder.cpp). It records what the window asks for, the nodes and the clocks [from, to), and stops
@@ -73,7 +77,7 @@ struct AflowRecord {
     }
 };
 
-inline constexpr std::uint32_t kAflowVersion = 4;
+inline constexpr std::uint32_t kAflowVersion = 5;
 inline constexpr std::uint32_t kAflowNever = 0xFFFFFFFFu;   // a row clock that never came (the run stopped first)
 inline constexpr std::size_t kAflowRowBytes = 36, kAflowPeBytes = 16, kAflowLaneBytes = 8, kAflowEdgeBytes = 16,
                              kAflowFireBytes = 44, kAflowResultBytes = 20, kAflowRwordBytes = 12;
@@ -306,7 +310,9 @@ public:
                              {"array", n->array_name},
                              {"rows", n->R},
                              {"cols", n->C},
-                             {"lane_capacity", n->capacity},
+                             // Version 5: each side's stream buffers' depth, the elements one vector holds (R and C).
+                             {"a_lane_depth", n->a_depth},
+                             {"b_lane_depth", n->b_depth},
                              {"read_delay", n->read_delay},
                              {"values", {{"element", n->element_format}, {"accumulator", n->accumulator_format}}},
                              {"commands", commands},
@@ -433,7 +439,7 @@ private:
         Node(AflowRecorder& r, std::uint32_t n, std::string b, PEArray& a, Streamer& s, Combiner* c)
             : rec(r), node(n), block(std::move(b)), array_name(a.name()), array(&a), st(&s), combiner(c),
               fifo_depth(c ? c->config().fifo_depth : 0), program(s.program()), R(a.config().rows),
-              C(a.config().cols), capacity(s.a_lanes().capacity()), read_delay(s.config().read_delay),
+              C(a.config().cols), a_depth(s.a_lanes().capacity()), b_depth(s.b_lanes().capacity()), read_delay(s.config().read_delay),
               element_format(a.config().fp32 ? "fp32" : "int" + std::to_string(8 * a.config().element_bytes)),
               accumulator_format(a.config().fp32 ? "fp32" : "int32"), array_tap(*this), stream_tap(*this), combiner_tap(*this), lane_now(std::size_t(R) + C), current(std::size_t(R) + C, kNone) {}
 
@@ -726,7 +732,7 @@ private:
         Combiner* combiner;
         std::uint32_t fifo_depth;   // its phase FIFOs' depth; 0: no Combiner observed
         StreamerProgram program;   // a copy: the record's commands outlive the run
-        std::uint32_t R, C, capacity, read_delay;
+        std::uint32_t R, C, a_depth, b_depth, read_delay;
         std::string element_format, accumulator_format;   // the values' number systems, as universal_dtypes names them
         ArrayTap array_tap;
         StreamTap stream_tap;

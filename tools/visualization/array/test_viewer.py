@@ -427,7 +427,7 @@ out([A.formatValue(0xFF, 'int8'), A.formatValue(0x7F, 'int8'), A.formatValue(0xF
         self.assertIsNone(got["none"])
 
     def test_a_manifest_it_cannot_read_is_refused(self):
-        got = node("const r = []; for (const bad of [{format: 'kpu-mflow'}, {format: 'kpu-aflow', version: 5, nodes: [{rows: 4, cols: 4, read_delay: 1, streams: {}}]},"
+        got = node("const r = []; for (const bad of [{format: 'kpu-mflow'}, {format: 'kpu-aflow', version: 6, nodes: [{rows: 4, cols: 4, read_delay: 1, streams: {}}]},"
                    " {format: 'kpu-aflow', version: 1, nodes: []}, {format: 'kpu-aflow', version: 1, nodes: [{rows: 'x'}]}])"
                    " { try { A.manifest(bad); r.push('read'); } catch (e) { r.push('refused'); } } out(r);")
         self.assertEqual(got, ["refused"] * 4)
@@ -460,10 +460,13 @@ out({ d, from: N.from, to: N.to, abc: A.openClock(N, 'abc', null, null, J), inf:
         got = node("""
 const rows = []; for (let i = 0; i < 200000; i++) rows.push({ side: i % 3 ? 'A' : 'I', elements: i % 97 });
 out({ big: A.bufferDepth({ rows }), real: A.bufferDepth(N), none: A.bufferDepth({ rows: [] }),
-      want: Math.max(1, ...N.rows.filter(r => r.side === 'A' || r.side === 'B').map(r => r.elements)) });
+      want: Math.max(N.laneDepth.A, N.laneDepth.B), a: A.bufferDepth(N, 'A'), b: A.bufferDepth(N, 'B'),
+      R: N.R, C: N.C, rows: Math.max(1, ...N.rows.filter(r => r.side === 'A' || r.side === 'B').map(r => r.elements)) });
 """)
         self.assertEqual(got["big"], 96)
-        self.assertEqual(got["real"], got["want"])
+        self.assertEqual(got["real"], got["want"])   # version 5: the record's depths, the array's sides
+        self.assertEqual((got["a"], got["b"]), (got["R"], got["C"]))
+        self.assertLessEqual(got["rows"], got["want"])   # no row deeper than its buffer
         self.assertEqual(got["none"], 1)
 
     # CodeRabbit on #845: each fails on the view before its fix.

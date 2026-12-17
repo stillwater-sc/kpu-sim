@@ -265,7 +265,7 @@ class CheckDmmRunDirSelfTest(unittest.TestCase):
         (self.d / "aflow" / "manifest.json").write_text(json.dumps(m))
         code, out = run(self.d)
         self.assertEqual(code, 1, out)
-        self.assertIn("not a version-1, 2, 3 or 4 kpu-aflow manifest", out)
+        self.assertIn("not a version-1, 2, 3, 4 or 5 kpu-aflow manifest", out)
 
     def test_an_aflow_stream_cut_short_fails(self):
         rows = self._aflow_stream("rows")
@@ -298,12 +298,12 @@ class CheckDmmRunDirSelfTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("does not name its", out)
 
-    def test_an_aflow_version_that_is_not_the_integer_1_to_4_fails(self):
-        for v in (True, 1.0, "1", 5):
+    def test_an_aflow_version_that_is_not_the_integer_1_to_5_fails(self):
+        for v in (True, 1.0, "1", 6):
             with self.subTest(version=v):
                 code, out = self._aflow_manifest(lambda m: m.update(version=v))
                 self.assertEqual(code, 1, out)
-                self.assertIn("not a version-1, 2, 3 or 4 kpu-aflow manifest", out)
+                self.assertIn("not a version-1, 2, 3, 4 or 5 kpu-aflow manifest", out)
 
     def test_an_aflow_naming_one_file_for_two_streams_fails(self):
         code, out = self._aflow_manifest(lambda m: m["nodes"][0]["streams"].update(lanes=m["nodes"][0]["streams"]["rows"]))

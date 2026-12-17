@@ -108,7 +108,7 @@ kpu-run exits non-zero when any level's values differ from L-B's, or a run fails
 **Check the records.** kpu-run's checks are the values. These tools check the records' invariants:
 
 ```bash
-python3 tools/trace/aflow_check.py runs/mm96/aflow --summary   # PE array: A0-A17, then fires, waits, receiver
+python3 tools/trace/aflow_check.py runs/mm96/aflow --summary   # PE array: A0-A18, then fires, waits, receiver
 python3 tools/trace/mflow_check.py runs/mm96/mem.mflow --summary
 python3 tools/kpu-run/check_run_dir.py runs/mm96               # every artifact run.json names is there
 ```

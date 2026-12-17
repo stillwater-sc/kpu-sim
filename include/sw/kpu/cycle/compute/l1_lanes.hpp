@@ -3,7 +3,13 @@
 // include/sw/kpu/cycle/compute/l1_lanes.hpp
 // The L1 lane buffers on the cycle core (#543; docs/plans/cycle-based-kpu-prototype.md §5.1, step
 // 2b; docs/plans/systolic-tile-at-lca.md §3.3): one buffer per array lane, each holding one block of
-// up to a row's elements, streaming it one element per clock with the `first` and `last` markers.
+// elements, streaming it one element per clock with the `first` and `last` markers.
+//
+// THE DEPTH (docs/plans/block-algebra-programs.md §3.1, decision A1): a lane holds one vector, as deep as its side
+// of the array: an A lane R elements, a B lane C. It is the parallel-to-serial stage: one L2 read writes one vector
+// into one lane, and the lane streams it out one element per array clock. A reduction longer than the depth is a
+// sequence of vectors into the lane, each written as the one before it leaves (the credit, below); a block's first
+// element is element `k0` of the reduction, so the elements it streams are numbered by their place in K.
 //
 // THE CREDIT. Each lane has one, and the credit is `left <= 1`: the buffer is empty, or its last
 // element leaves this clock. A block loaded in that clock streams on from the next, with no gap.
@@ -45,7 +51,7 @@ struct L1Element {
     std::uint64_t id = 0;
     std::uint32_t lane = 0;
     std::uint32_t command = 0;          // the Streamer command whose block it is
-    std::uint32_t k = 0;                // its place in the block
+    std::uint32_t k = 0;                // its place in the reduction: its block's k0, plus its place in the block
     std::uint32_t bits = 0;             // the element, from its row's bytes, little-endian
     bool first = false, last = false;   // the reduction's first and last element
     // (docs/plans/lu-at-lca.md, step 2) `init`: on the reduction's first element, the accumulator starts
@@ -74,7 +80,7 @@ public:
         std::uint64_t seamless = 0;   // loads in the clock the lane's previous block's last element left
     };
 
-    // `who` names the buffers in faults ("A" or "B" lanes); `capacity`: the elements a block holds.
+    // `who` names the buffers in faults ("A" or "B" lanes); `capacity`: the elements a block holds, the lane's depth.
     L1LaneBuffers(std::string who, std::uint32_t lanes, std::uint32_t capacity)
         : who_(std::move(who)), capacity_(capacity), lanes_(lanes) {
         if (lanes == 0 || capacity == 0)
@@ -86,7 +92,7 @@ public:
         Lane& l = at(lane);
         if (l.left == 0 || now < l.start) return std::nullopt;
         const std::uint32_t k = static_cast<std::uint32_t>(l.block.size()) - l.left;
-        L1Element e{++id_, lane, l.command, k, l.block[k], l.first && k == 0, l.last && l.left == 1,
+        L1Element e{++id_, lane, l.command, l.k0 + k, l.block[k], l.first && k == 0, l.last && l.left == 1,
                     l.init && l.first && k == 0, l.negate, l.phase};
         --l.left;
         ++l.stats.elements;
@@ -95,11 +101,11 @@ public:
     }
 
     // Loads `block` into `lane`; it streams from the next clock. `first` and `last` mark the block's
-    // first and last elements as the reduction's; `phase` goes on every element of the block. Raises L1Fault if the
-    // lane does not hold its credit.
+    // first and last elements as the reduction's; `phase` goes on every element of the block; `k0` is the block's
+    // first element's place in the reduction. Raises L1Fault if the lane does not hold its credit.
     // Returns whether the load is seamless: in the clock the lane's previous block's last element left.
     bool load(Cycle now, std::uint32_t lane, std::vector<std::uint32_t> block, std::uint32_t command, bool first,
-              bool last, bool init = false, bool negate = false, bool phase = false) {
+              bool last, bool init = false, bool negate = false, bool phase = false, std::uint32_t k0 = 0) {
         Lane& l = at(lane);
         if (!l.credit)
             throw L1Fault("cycle::L1LaneBuffers " + who_ + " at cycle " + std::to_string(now) + ": a load into lane " +
@@ -126,6 +132,7 @@ public:
         l.init = init;
         l.negate = negate;
         l.phase = phase;
+        l.k0 = k0;
         l.start = now + 1;
         return seamless;
     }
@@ -152,6 +159,8 @@ public:
     [[nodiscard]] bool credit(std::uint32_t lane) const { return lanes_.at(lane).credit; }
     [[nodiscard]] std::uint32_t left(std::uint32_t lane) const { return lanes_.at(lane).left; }
     [[nodiscard]] std::uint32_t command(std::uint32_t lane) const { return lanes_.at(lane).command; }
+    // The place in the reduction of lane `lane`'s block's first element.
+    [[nodiscard]] std::uint32_t k0(std::uint32_t lane) const { return lanes_.at(lane).k0; }
     [[nodiscard]] const LaneStats& stats(std::uint32_t lane) const { return lanes_.at(lane).stats; }
     [[nodiscard]] bool empty() const {
         for (const Lane& l : lanes_)
@@ -164,6 +173,7 @@ private:
         std::vector<std::uint32_t> block;
         std::uint32_t left = 0;
         std::uint32_t command = 0;
+        std::uint32_t k0 = 0;                    // its block's first element's place in the reduction
         bool first = false, last = false;
         bool init = false, negate = false, phase = false;
         bool credit = true;
