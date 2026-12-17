@@ -85,7 +85,7 @@ and fixed-width (the u16s are not aligned), so a browser reads it with a `DataVi
 
 ```jsonc
 {
-  "format": "kpu-aflow", "version": 4,
+  "format": "kpu-aflow", "version": 5,
   "producer": "kpu-run 0.11.0",
   "clock": { "domain": "kpu", "period_ps": 1000.0 },
   "window": { "from": 0, "to": null },      // to: null is the whole run
