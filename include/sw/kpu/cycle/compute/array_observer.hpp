@@ -125,7 +125,7 @@ public:
     virtual void on_write(Cycle now, std::uint32_t row, std::uint32_t elements, bool seamless,
                           std::span<const std::uint8_t> bytes, std::uint32_t word_bytes) = 0;
     // Stream buffer `lane` of side A or B streamed element `k` of the row written into it (its place in the vector,
-    // not in K) in clock `now`; `emptied`: it was the row's last.
+    // not in the command's stream) in clock `now`; `emptied`: it was the row's last.
     virtual void on_stream(Cycle now, AflowSide side, std::uint32_t lane, std::uint32_t k, bool emptied) = 0;
     // The stream buffers at the end of clock `now`, after its loads and the credits' return.
     virtual void on_lanes(Cycle now, const L1LaneBuffers& a, const L1LaneBuffers& b) = 0;

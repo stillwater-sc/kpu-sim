@@ -258,10 +258,10 @@ if(KPU_BUILD_TESTS)
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/aflow_check.py ${_aflow_run}/aflow --summary)
         add_test(NAME aflow_check_selftest
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_aflow_check.py ${_aflow_run}/aflow)
-        # A long K through lanes as deep as the array (docs/plans/block-algebra-programs.md §3.1, aflow version 5): rung
-        # 2's K = 64 on a 16 x 16 array streams as 4 vectors a lane, each one L2 read, and the record holds each
-        # vector as a row of its own; aflow_check.py follows each element to its place in K (A8) and checks the depths
-        # (A18).
+        # A sequence of tiles through lanes as deep as the array (docs/plans/block-algebra-programs.md §3.1, aflow
+        # version 5): rung 2's k64 commands each consume 4 tiles on a 16 x 16 array, one vector a tile into each lane,
+        # each one L2 read, and the record holds each vector as a row of its own; aflow_check.py follows each element
+        # to its place in the lane's stream (A8) and checks the depths (A18).
         set(_aflow_long_k ${CMAKE_CURRENT_BINARY_DIR}/runs/aflow_long_k)
         add_test(NAME kpu_run_aflow_long_k
             COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:run>

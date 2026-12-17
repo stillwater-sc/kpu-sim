@@ -397,7 +397,7 @@ class AflowCheckSelfTest(unittest.TestCase):
 
     def test_a_row_deeper_than_its_stream_buffer_fails_A18(self):
         w = next(w for w in self.b.rows if w["side"] == "A")
-        w["elements"] = self.b.node["R"] + 1   # what the lanes held before version 5: a lane's whole K in one row
+        w["elements"] = self.b.node["R"] + 1   # what the lanes held before version 5: every tile's elements in one row
         code, rep, err = run(self.b.save())
         self.assertEqual(code, 1, err or rep)
         a18 = [v["message"] for v in rep["violations"] if v["invariant"] == "A18"]

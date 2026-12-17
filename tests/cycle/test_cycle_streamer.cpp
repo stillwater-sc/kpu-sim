@@ -5,8 +5,8 @@
 //
 // The operands go L3 -> L2 by the BlockMover (step 2a), and the Streamer's commands read them, one A
 // vector and one B vector a clock, into the L1 lane buffers, which stream them to a stand-in for the array.
-// The rig's array is 4 x 4, so a lane is 4 elements deep and a lane's K = 16 streams as 4 vectors
-// (docs/plans/block-algebra-programs.md §3.1).
+// The rig's array is 4 x 4, so a lane is 4 elements deep, and a command of 16 elements a lane is a sequence of
+// 4 tiles, streamed as 4 vectors a lane, one a tile (docs/plans/block-algebra-programs.md §3.1).
 // Every clock the lanes check their credit is conserved (it is held exactly when left <= 1), the L2
 // its banks' ports and slot states, and the rig that the BlockMover holds no live slot's credit.
 // Every clock below is measured from the run, never computed by the component from a formula: the
@@ -172,7 +172,7 @@ TEST_CASE("A tile smaller than the array runs on its corner: L = max(h, w) read 
     const Cycle a = r.st.records()[0].accepted, D = r.st.config().read_delay;
     std::uint32_t reads_a = 0, reads_b = 0;
     for (const auto& i : r.st.issues()) (i.side == 'A' ? reads_a : reads_b)++;
-    CHECK(reads_a == 4);   // K = 8: two vectors a lane
+    CHECK(reads_a == 4);   // 8 elements a lane: two tiles, two vectors a lane
     CHECK(reads_b == 8);
     CHECK(*r.st.records()[0].completed == a + D + 8);   // B lane 3's vector 1, read at a + 1 + 3 + 4
     for (std::uint32_t m = 0; m < 2; ++m) check_lane(r, c, 'A', m);
@@ -217,7 +217,7 @@ TEST_CASE("A K chain of commands back to back: every lane streams with no gap, t
     REQUIRE(rec.size() == 3);
     for (std::size_t n = 0; n < 3; ++n) {
         CAPTURE(n);
-        if (n > 0) CHECK(rec[n].accepted == rec[n - 1].accepted + 16);   // I = max(K, h, w, the reads' span)
+        if (n > 0) CHECK(rec[n].accepted == rec[n - 1].accepted + 16);   // I = max(k, h, w, the reads' span)
         CHECK(*rec[n].completed == rec[n].accepted + D + 16);
     }
     for (std::uint32_t m = 0; m < 4; ++m) {

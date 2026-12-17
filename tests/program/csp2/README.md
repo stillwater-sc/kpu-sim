@@ -38,12 +38,12 @@ later, and it took 1936 where the RTL's rule gave 1887.)
 With the receiver steering results by their phase bit (#891 step 2), all three keep L-B's values and their clocks,
 499, 644 and 1936: the bit changes what steers a result, not when it moves. `kpu_run_rung_*` (tools/kpu-run) pins each.
 
-With the L1 lanes as deep as the array (`docs/plans/block-algebra-programs.md` §3.1, step 1a), a lane's K = 64
-streams as 4 vectors of 16, one L2 read each, 16 clocks apart, where it was one read of the whole row. So the k64
-rung's operand tiles stay in their L2 slots until their last vector is read, 48 clocks later than before, and with
-two slots an operand the next tile's Move waits for them: 756 clocks, not 644. Its Writebacks and the Streamer's
-reads also meet at the banks for longer (the table below). The K = 16 rungs read one vector a lane and keep their
-clocks. Where the vectors go in L2's banks is step 1b's, with `docs/plans/l2-bank-architecture.md`.
+With the L1 lanes as deep as the array (`docs/plans/block-algebra-programs.md` §3.1, step 1a), each k64 command's
+sequence of 4 tiles streams into each lane as 4 vectors of 16, one a tile, one L2 read each, 16 clocks apart, where
+it was one read of the whole row. So the k64 rung's operand tiles stay in their L2 slots until their last vector is
+read, 48 clocks later than before, and with two slots an operand the next tile's Move waits for them: 756 clocks,
+not 644. Its Writebacks and the Streamer's reads also meet at the banks for longer (the table below). The t16 rungs'
+commands consume one tile each, one vector a lane, and keep their clocks. Where the vectors go in L2's banks is step 1b's, with `docs/plans/l2-bank-architecture.md`.
 
 The L2's bank placement, measured on the rungs (#891 step 4; `docs/plans/result-path.md` §3.4;
 `test_cycle_l2_bank_placement` pins the numbers). Every L2 slot starts at bank 0 today: slot s's row k is in bank

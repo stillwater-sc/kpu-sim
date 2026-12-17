@@ -29,10 +29,11 @@ read versions 1 to 3 too, with no result side.
 
 **Version 5** (`docs/plans/block-algebra-programs.md` §3.1) has version 4's streams and widths, and stream buffers
 as deep as the array's sides: an A stream buffer holds R elements and a B one C. One L2 read writes one **vector**
-into one buffer, which streams it out one element a clock. So an A or B row is one vector of its lane's K, a command's
-lane is written with ceil(K / depth) rows in turn (the last may be shorter), and an element's `k` (in the pes and
-edges streams) is its place in K. The manifest's `a_lane_depth` and `b_lane_depth` replace `lane_capacity`. The
-readers read versions 1 to 4 too, where an A or B row holds its lane's whole K.
+into one buffer, which streams it out one element a clock. A command consumes a sequence of tiles, so an A or B row
+is one vector, a tile's row (A) or column (B): a command's lane is written with one row a tile, in turn (a partial
+tile's may be shorter), and an element's `k` (in the pes and edges streams) is its place in the lane's stream for the
+command. The manifest's `a_lane_depth` and `b_lane_depth` replace `lane_capacity`. The readers read versions 1 to 4
+too, where an A or B row holds the lane's elements of the command's every tile.
 
 ## Taking one
 
@@ -151,8 +152,8 @@ u32 words_at    (version 2) its first word in node<n>.words; 0xFFFFFFFF: none (a
                 Combiner's, or a row not written by the record's end). An A, B or init row written has `elements` words
 ```
 
-A lane's A or B rows of one command are its vectors in K order (version 5): a row's first element is element k0 of
-the reduction, k0 the elements of the lane's earlier rows of the command. Its words are elements k0 to
+A lane's A or B rows of one command are its vectors, one a tile, in the tiles' order (version 5): a row's first
+element is element k0 of the lane's stream, k0 the elements of the lane's earlier rows of the command. Its words are elements k0 to
 k0 + elements - 1, and a lanes frame's `streamed_k` is the element's place in its row.
 
 Rows are in the order the Streamer read them, and are recorded whole for the run, whatever the clock window, until

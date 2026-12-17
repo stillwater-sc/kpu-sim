@@ -51,8 +51,8 @@ whole, so their clocks are checked wherever they fall:
     A8  the stream  an A or B row's elements leave its stream buffer on consecutive clocks, first at written + 1 and last
                     at written + elements (a clock recorded is that clock; one not recorded is a violation when the
                     record covers it), and its element k enters its edge (A west, B north) on its lane at
-                    written + 2 + k, with the row's command, as element k0 + k of the reduction: k0 the elements of
-                    the lane's earlier rows of the command (version 5: a lane's K is its vectors in turn)
+                    written + 2 + k, with the row's command, as element k0 + k of the lane's stream: k0 the elements
+                    of the lane's earlier rows of the command (version 5: one vector a tile, in turn)
     A9  init rows   an init row has one word per active B column of its command (its b_lanes), and they enter the
                     south edge at written + 1, word j on column j, each naming the row's command and its row
 
@@ -85,7 +85,7 @@ docs/plans/result-path.md §3.5), and three more invariants hold it:
                     clock, result-path.md §3.2)
 
 Version 5 records (docs/plans/block-algebra-programs.md §3.1) have version 4's streams, and stream buffers as deep as
-the array's sides: an A or B row is one vector of its lane's K, and one more invariant holds it:
+the array's sides: an A or B row is one vector, a tile's row or column, and one more invariant holds it:
     A18 depth       the manifest's a_lane_depth and b_lane_depth are R and C, and no A or B row holds more elements
                     than its side's depth
 

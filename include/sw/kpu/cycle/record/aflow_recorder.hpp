@@ -20,9 +20,9 @@
 // cause. Version 4 adds the result side (#891 step 5, docs/plans/result-path.md §3.5): the Combiner's receiving
 // buffer, so a result's interleave with the other phase, its assembly into a row and its wait for the L2 are seen.
 // Version 5 (docs/plans/block-algebra-programs.md §3.1) has version 4's streams and widths, and a stream buffer as deep
-// as its side of the array: an A or B row is one vector of a lane's K, so a command's lane is written with
-// ceil(K / depth) rows in turn, and an element's k is its place in K. The manifest's a_lane_depth and b_lane_depth
-// replace lane_capacity.
+// as its side of the array: an A or B row is one vector, one tile's row (A) or column (B), so a command's lane is
+// written with one row a tile of its sequence, in turn, and an element's k is its place in the command's stream. The
+// manifest's a_lane_depth and b_lane_depth replace lane_capacity.
 //
 // It copies the components' state; it never rebuilds it from a formula (the RTL's clocks are a test of the record,
 // test_cycle_aflow_recorder.cpp). It records what the window asks for, the nodes and the clocks [from, to), and stops

@@ -7,17 +7,18 @@
 // (l1_lanes.hpp), which streams it into the array. It signals `completed` when its last read lands.
 //
 // A COMMAND names its A and B operands (a slot, its tile, the first row, and the lanes: h A rows, w
-// B rows, B pre-arranged in L2 as one row per column), and K, the elements each lane streams (at
-// most a row's: the L2 row holds a lane's K, docs/plans/block-algebra-programs.md step 1b). A reduction
-// over K longer than a row is a chain of commands; only the chain's first command marks its elements
-// `first` and only its last marks them `last` (cmd_chain MORE/CONTINUES).
+// B rows, B pre-arranged in L2 as one row per column), and `k`, the elements each lane streams (at
+// most an L2 row's: the row holds the lane's elements of every tile in the command's sequence until
+// docs/plans/block-algebra-programs.md step 1b). A longer sequence is a chain of commands; only the
+// chain's first command marks its elements `first` and only its last marks them `last` (cmd_chain
+// MORE/CONTINUES).
 //
 // THE VECTORS (block-algebra-programs.md §3.1, decisions A1 and A10): an L1 lane is as deep as its side of
-// the array, an A lane R elements (`lane_depth`) and a B lane C. So a lane's K streams as ceil(K / depth)
-// VECTORS, each one L2 read of `depth` elements (the last may be shorter), each written into the lane as the
-// one before it leaves. The read of lane m's vector v is the L2 read of elements [v depth, (v + 1) depth) of
-// the lane's row; it returns the row's slice, and the L2 counts it as one read (step 1b gives each vector an
-// L2 row of its own).
+// the array, an A lane R elements (`lane_depth`) and a B lane C. A command consumes a sequence of tiles, and
+// lane m streams row m of each A tile (column m of each B tile) in turn: one VECTOR a tile, one L2 read of
+// `depth` elements (a partial tile's may be shorter), each written into the lane as the one before it leaves.
+// The read of lane m's vector v is the L2 read of elements [v depth, (v + 1) depth) of the lane's row; it
+// returns the row's slice, and the L2 counts it as one read (step 1b gives each vector an L2 row of its own).
 //
 // WHEN A COMMAND FIRES (streamer.py:408-414), at clock a:
 //   - the Streamer holds the tile-ready tokens of both its operands (SlotReady, from the L2: the tag
@@ -49,12 +50,12 @@
 // to L2 at a + 1 + m + v d, d the side's lane depth: one A read and one B read a clock, R reads in flight
 // on the A side and C on the B side. Each vector returns through the Streamer's read pipeline, `read_delay`
 // (D) clocks deep, and loads into its lane at a + 1 + D + m + v d, whole, in the clock its vector v - 1's
-// last element leaves; the lane streams from the next clock, one element a clock, so element k of lane m
-// leaves at a + 2 + D + m + k and the lanes' stagger is the array's skew. `completed` is the clock the
-// last vector loads: the operands' slots can be released then, before the array has finished. A short
-// last vector (K not a multiple of d) still takes a read slot, so a command's reads span
-// (lanes - 1) + (vectors - 1) d + 1 clocks, which can be more than K: the interval keeps the span, so two
-// commands' reads never share a clock on one side. The L2's latency is not fixed (its own clock, its banks' ports, the crossings): a row
+// last element leaves; the lane streams from the next clock, one element a clock, so element k of lane m's
+// stream leaves at a + 2 + D + m + k and the lanes' stagger is the array's skew. `completed` is the clock
+// the last vector loads: the operands' slots can be released then, before the array has finished. A
+// partial last tile's short vector still takes a read slot, so a command's reads span
+// (lanes - 1) + (vectors - 1) d + 1 clocks, which can be more than its elements a lane: the interval keeps
+// the span, so two commands' reads never share a clock on one side. The L2's latency is not fixed (its own clock, its banks' ports, the crossings): a row
 // that returns early waits in the pipeline, and a row not back by its load clock is an L1Fault, as a
 // row loaded into a lane without its credit is. The hardware cannot wait, so neither does this.
 // What D a configuration needs is measured: max_round_trip().
@@ -357,7 +358,8 @@ public:
                 moved = true;
                 continue;
             }
-            // The vector: elements [k0, k0 + n) of the lane's K, the slice of its row this read returned.
+            // The vector: tile v's elements of the lane, [k0, k0 + n) of its stream, the slice of its row this read
+            // returned.
             const std::uint32_t d = lane_depth(config_, w.side);
             const std::uint32_t k0 = w.v * d, n = std::min(d, c.k - k0);
             const bool closing = w.v + 1 == vectors(config_, w.side, c.k);
@@ -499,7 +501,7 @@ public:
 
     // A lane's depth, the elements one vector holds (decision A1): R on the A side, C on the B side.
     static std::uint32_t lane_depth(const Config& c, char side) { return side == 'A' ? c.a_lanes : c.b_lanes; }
-    // The vectors a lane of side `side` streams for K elements.
+    // The vectors (one a tile) a lane of side `side` streams for a command of `k` elements a lane.
     static std::uint32_t vectors(const Config& c, char side, std::uint32_t k) {
         const std::uint32_t d = lane_depth(c, side);
         return (k + d - 1) / d;
@@ -688,7 +690,7 @@ private:
             p.copy = c.init.repeat && m > 0;
             due.push_back(p);
         }
-        // An array command's lanes read their K as vectors (above): lane m's vector v at now + 1 + lead + m + v d.
+        // An array command's lanes read one vector a tile (above): lane m's vector v at now + 1 + lead + m + v d.
         // The L2's first read of an operand is lane 0's vector 0, its last lane h - 1's last vector, in time too.
         // A vector command's rows go whole to the vector buffer: one read a lane.
         const auto lane_reads = [&](const StreamerCommand::Operand& o, char side) {

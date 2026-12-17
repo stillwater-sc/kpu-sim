@@ -790,11 +790,12 @@ TEST_CASE("aflow: a run that faults keeps its failing clock's PE frame, and says
     }));
 }
 
-TEST_CASE("aflow: a long K streams through stream buffers as deep as the array, vector by vector (version 5)",
+TEST_CASE("aflow: a sequence of 8 tiles streams through stream buffers as deep as the array, a vector a tile (version 5)",
           "[cycle][aflow][dmm]") {
-    // docs/plans/block-algebra-programs.md §3.1 (decisions A1, A10): 16 x 16 x 128 at tile 16 with K's tile 128 on the
-    // 16 x 16 pe16 array is one command, A's tile 16 x 128. Each stream buffer holds 16 elements, so each lane's K
-    // streams as 8 vectors of 16, one L2 read each, written as the one before it leaves; the run computes L-B's values.
+    // docs/plans/block-algebra-programs.md §3.1 (decisions A1, A10): 16 x 16 x 128 scheduled as one command on the
+    // 16 x 16 pe16 array (the generator's --tile-k 128): a sequence of 8 A tiles and 8 B tiles, 16 x 16 each. Each
+    // stream buffer holds 16 elements, so each lane streams one vector a tile, 8 vectors of 16, one L2 read each,
+    // written as the one before it leaves; the run computes L-B's values.
     const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1_pe16.json");
     dist::gen::DistributedGemm g;
     g.m = g.n = 16;
@@ -817,8 +818,8 @@ TEST_CASE("aflow: a long K streams through stream buffers as deep as the array, 
     CHECK(n0["b_lane_depth"] == C);
     CHECK_FALSE(n0.contains("lane_capacity"));
     const Decoded d = decode(ar, 0, R + C);
-    // The array commands with K = 128: each of their lanes has 8 rows, each a vector of 16, read 16 clocks apart and
-    // written in the clock the one before it leaves.
+    // The command of 8 tiles (128 elements a lane): each of its lanes has 8 rows, each a vector of 16, read 16 clocks
+    // apart and written in the clock the one before it leaves.
     std::size_t long_k = 0;
     for (const auto& c : n0["commands"]) {
         if (c["vector"].get<bool>() || c["k"].get<std::uint32_t>() != 128) continue;
@@ -844,7 +845,7 @@ TEST_CASE("aflow: a long K streams through stream buffers as deep as the array, 
     CHECK(long_k == 1);
     // No stream buffer ever holds more than its depth.
     for (const LaneR& l : d.lanes) CHECK(l.left <= 16);
-    // Element k of the reduction enters the west edge as the place in K, 0 to 127, each once a lane.
+    // Each element enters the west edge numbered by its place in the lane's stream, 0 to 127, each once a lane.
     std::map<std::pair<std::uint32_t, std::uint32_t>, std::set<std::uint32_t>> west;
     for (const EdgeR& e : d.edges)
         if (e.edge == std::uint32_t(AflowEdge::West)) west[{e.command, e.index}].insert(e.k_or_row);

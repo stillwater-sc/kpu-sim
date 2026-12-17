@@ -100,8 +100,8 @@ TEST_CASE("L2 bank placement: the rungs at L-CA with the base bank at 0 and at s
     };
     for (const Want& w : {Want{"matmul_int8_32x16x32_t16_pe16.csp", false, 499, 19, 16, 15},
                           Want{"matmul_int8_32x16x32_t16_pe16.csp", true, 496, 19, 15, 10},
-                          // K = 64 streams as 4 vectors a lane (block-algebra-programs.md step 1a): its tiles held 48
-                          // clocks longer, and the vector reads meeting the Writebacks' at the banks
+                          // 4 tiles a command, a vector a tile into each lane (block-algebra-programs.md step 1a):
+                          // its tiles held 48 clocks longer, and the vector reads meeting the Writebacks' at the banks
                           Want{"matmul_int8_32x64x32_k64_pe16.csp", false, 756, 29, 0, 0},
                           Want{"matmul_int8_32x64x32_k64_pe16.csp", true, 756, 77, 0, 0},
                           Want{"matmul_int8_32x64x32_t16_pe16_l2acc.csp", false, 1936, 117, 16, 15},

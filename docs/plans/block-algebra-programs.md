@@ -3,7 +3,7 @@
 **Date:** 2026-12-16
 **Status:** In Progress; step 1a implemented, 1b with the L2 bank plan. The user decided A1–A11 on 2026-12-17 (§7): what sets the lane depth, an
 embedded language in Python, the generator as the first back end, double buffering by default, the milestones,
-and that the lanes never bound K.
+and that the lanes never bound a command's sequence of tiles.
 **Related:**
 - `docs/plans/parametric-domain-flow-program.md`: §3.2 Model A, algorithm and schedule separated, which is to be
   worked out first, and §7 Q6, the `.dfp` file extension. This plan is a first, narrow Model A front end, for
@@ -104,11 +104,11 @@ No view shows the program, or links an L1 command or a feed in the PE-array or t
 
  L-CA's compute tile, with array-deep lanes (§3.1):
 
-   L2 (16 x 16 A tiles of one C tile's K)    Streamer: one command a tile, one chain       L1: R lanes, R deep
+   L2 (a C tile's sequence of 16 x 16 A tiles) Streamer: one command a tile, one chain     L1: R lanes, R deep
    ┌─────┬─────┬─────┬─────┐                 ┌─────────────────────────────────┐            ┌──┐
    │ k=0 │ k=1 │ k=2 │ k=3 │ ── R vector ──► │ c0 first, c1, c2, c3 last       │ ─ 1 el/clk►│  │ ─► PE row
    └─────┴─────┴─────┴─────┘    reads,       └─────────────────────────────────┘            └──┘
-     ▲ the next K tile lands in the other     pipelined
+     ▲ the next A tile lands in the other     pipelined
        round's slot (double buffering)       (the same on B's side: C lanes, C deep)
 ```
 
@@ -124,47 +124,49 @@ array, 16 everywhere on today's square decks). Each side then needs one vector a
 4 clocks of latency that is **8 vector requests in flight**: the rate `l2-bank-architecture.md` is built for (its
 "one vector = one L2 row").
 
-**K is not bounded by the lanes (A9, the user's).** A call's K streams through each lane as `ceil(K / D)` successive
-vectors, refilled back to back while the PEs keep accumulating. How much of K a call reduces is a decision about
-what L2 holds and reuses, never about what fits in L1. A non-square array is a choice for reuse of the side that
-streams from the smaller of R and C, and is likewise independent of K.
+**The machine consumes tiles (A9, the user's).** The array consumes a sequence of A tiles and B tiles and produces
+an output subtile. Under an output-stationary schedule, lane m streams row m of each A tile (column m of each B tile)
+in turn: one vector a tile, refilled back to back while the PEs keep accumulating. Nothing in the L2 vectors, the
+L1 lanes or the array is sized by the matmul's reduction dimension: that is the schedule's decomposition of the
+matmul into tile sequences, a decision about what L2 holds and reuses, never about what fits in L1. A non-square
+array is a choice for reuse of the side that streams from the smaller of R and C.
 
-**What is wrong today.** A command reads **one** L2 row per lane, and that row holds the lane's **whole** K
-(`streamer.hpp`: a row "loads into its lane ... whole"). So the lane is as deep as K: 256 elements on the pe16
-decks, whose L2 row is 256 bytes. That is why the plan's first draft tied K to the lanes (and why Q9 was asked):
-both followed from the model's error.
+**What is wrong today.** A command reads **one** L2 row per lane, and that row holds the lane's elements of **every**
+tile in the command's sequence (`streamer.hpp`: a row "loads into its lane ... whole"). So the lane is as deep as the
+sequence: 256 elements on the pe16 decks, whose L2 row is 256 bytes. That is why the plan's first draft tied the
+sequence to the lanes (and why Q9 was asked): both followed from the model's error.
 
 **The fix**, in two parts (A11):
 - **1a, the lanes.** **The Streamer issues one A read and one B read per array clock.** Lane m's v-th vector goes
   to L2 at `a + 1 + m + v·D` and loads into its lane `read_delay` clocks later, in the clock the lane's previous
   vector's last element leaves (the lane's credit, `l1_lanes.hpp`). **A lane is D deep**, and the array record says
-  so. The L2 counts one read per vector. The L2 row still holds the lane's K, and a vector's read returns its slice.
-  A short last vector (K not a multiple of D) still takes a read slot, so a command's reads on a side span
-  `(lanes - 1) + (ceil(K / D) - 1)·D + 1` clocks; the Streamer's interval keeps that span, so two commands' reads
-  never share a clock on one side.
-- **1b, the L2 layout** (with `l2-bank-architecture.md`). **An L2 row holds one vector** of D elements, and a lane's K
-  elements span `ceil(K / D)` L2 rows, in the layout the BlockMover writes (the transform is on the write into L2,
+  so. The L2 counts one read per vector. The L2 row still holds the lane's elements of every tile, and a vector's
+  read returns its tile's slice. A partial last tile's short vector still takes a read slot, so a command of n tiles
+  reads on a side for `(lanes - 1) + (n - 1)·D + 1` clocks; the Streamer's interval keeps that span, so two
+  commands' reads never share a clock on one side.
+- **1b, the L2 layout** (with `l2-bank-architecture.md`). **An L2 row holds one vector** of D elements, one tile's
+  row or column, so a lane's vectors of a command's n tiles span n L2 rows, in the layout the BlockMover writes (the transform is on the write into L2,
   never on the Feed). It settles one row width against two data widths (an int8 operand vector of 16 bytes, an int32
   result row of 64), the 64-byte mover bus, and a non-square array's two vector widths. The bank mapping follows from
   that layout.
 
 ```cpp
-// WRONG: one read per lane per command, the row holding the lane's whole K; the lane as deep as K
+// WRONG: one read per lane per command, the row holding every tile's elements; the lane as deep as the sequence
 a_ = L1LaneBuffers("A", config_.a_lanes, elements_per_row(config_));          // 256 on the pe16 decks
 
-// CORRECT: a lane as deep as its side's vector; K arrives as successive vectors, one read a side a clock
+// CORRECT: a lane as deep as its side's vector; one vector a tile, one read a side a clock
 a_ = L1LaneBuffers("A", config_.a_lanes, config_.a_lane_depth);               // R
 b_ = L1LaneBuffers("B", config_.b_lanes, config_.b_lane_depth);               // C
 // lane m's v-th vector: read at a + 1 + m + v * D, loaded at a + 1 + D_read + m + v * D
 ```
 
-**Values.** The PEs see the same elements in the same K order, whether K arrives as one block or as successive
-vectors, so the products and their order of accumulation are unchanged. Every level's values are still checked
+**Values.** The PEs see the same elements in the same order, whether a lane's tiles arrive as one block or as one
+vector a tile, so the products and their order of accumulation are unchanged. Every level's values are still checked
 against L-B per tile.
 
 **The records.** The array record (aflow version 5, the same widths as version 4) replaces `lane_capacity` with the
-two depths. Each A or B row is one vector: a lane's rows of a command are its vectors in K order, so a row's place in K
-is the elements of the lane's earlier rows. `aflow_check.py`'s A18 checks that no row is deeper than its side, and the
+two depths. Each A or B row is one vector, a tile's row or column: a lane's rows of a command are its vectors in the
+tiles' order, so a row's place in the lane's stream is the elements of the lane's earlier rows. `aflow_check.py`'s A18 checks that no row is deeper than its side, and the
 PE-array view draws each side's buffers at its depth.
 
 ### 3.2 The block program (Part 2)
@@ -281,18 +283,18 @@ goes first.
 1. **Lanes as deep as the ingress pipeline** (§3.1; v0.11.0), in two PRs (A11).
    - **1a, the lanes:**
      - `cycle/compute/streamer.hpp`: a lane's depth is its side's (`lane_depth`: R for A, C for B); a command's
-       reads, one vector per lane per D of K, one A read and one B read a clock; each lane refilled as its last
+       reads, one vector per lane per tile, one A read and one B read a clock; each lane refilled as its last
        element leaves; the interval keeps the reads' span.
-     - `cycle/compute/l1_lanes.hpp`: each side's capacity from its depth, and each block's place in K (`k0`).
+     - `cycle/compute/l1_lanes.hpp`: each side's capacity from its depth, and each block's place in the lane's stream (`k0`).
      - `cycle/record/aflow_recorder.hpp`, `docs/02-simulation/aflow-format.md`, `tools/trace/aflow_check.py` and
        `tools/kpu-run/check_run_dir.py`: aflow v5, the two depths, a row as one vector, and A18 (no row deeper than
        its side).
      - `tools/visualization/array/`: each side's buffers drawn at its depth.
      - Tests: a 16 x 128 call streams 8 vectors a lane through 16-deep lanes with L-B's values; one A and one B
        read a clock; the pinned one-row-a-lane tests updated.
-     - `scripts/regenerate-runs.sh`: rerun; the K-in-the-PEs cases stay.
-   - **1b, the L2 layout** (with `l2-bank-architecture.md`): an L2 row is one vector, a lane's K spanning
-     `ceil(K / D)` rows (the BlockMover's write, `l2_program.hpp`'s layouts and `run_distributed.hpp`'s fit
+     - `scripts/regenerate-runs.sh`: rerun; the long-sequence cases (`--tile-k`) stay.
+   - **1b, the L2 layout** (with `l2-bank-architecture.md`): an L2 row is one vector, a lane's vectors of a
+     command's n tiles spanning n rows (the BlockMover's write, `l2_program.hpp`'s layouts and `run_distributed.hpp`'s fit
      checks); the row width against the operand and result widths; a non-square array's two vector widths.
 2. **The embedded block language and its IR** (§3.2; v0.12.0): the Python API (A8) building the loop
    nest, the IR and the classifier in `include/sw/kpu/program/dfp/`; tests that build the inner and outer
@@ -334,13 +336,13 @@ diff /tmp/inner.csp <(kpu-csp-gen ... the mapped flags ...)            # identic
 Expected:
 
 - The 16 x 96 chain at `--l2-buffers 2` takes 511 clocks, as before Part 1, because its calls are already 16 deep.
-- A call reducing K = 64 streams 4 vectors through each 16-deep lane, with L-B's values.
+- A call consuming a sequence of 4 tiles streams 4 vectors through each 16-deep lane, with L-B's values.
 - In the PE-array view, every stream buffer is drawn 16 deep on the pe16 decks.
 
 ## 6. Key Invariants
 
 - **No L1 block is deeper than its side's vector.** Every block loaded into an A lane is at most R elements and
-  into a B lane at most C; a call's K is streamed as successive vectors and is not bounded by the lanes. The array
+  into a B lane at most C; a call's sequence of tiles streams as one vector a tile and is not bounded by the lanes. The array
   record's A-check enforces the bound on every run.
 - **The block program executes only through its CSP.** No level reads a `.dfp`, and L-B on the compiled CSP is
   the oracle.
@@ -356,7 +358,7 @@ Expected:
 | # | Decision |
 |---|---|
 | A1 | The lane depth is set by the ingress bandwidth. The L1 transforms parallel to serial: the row side pipelines R vector requests from L2 into its R lanes, which stream one element a clock, and the pipeline must hide L2's read latency while delivering the array's ingress bandwidth. So the row side's lanes are R deep and the column side's C deep: on a 16 x 24 array, 16 and 24 |
-| A2 | (2026-12-17, superseded the same day by A9 and A10) a call longer than the lanes refused. The lanes do not bound K: a call's K streams as successive vectors |
+| A2 | (2026-12-17, superseded the same day by A9 and A10) a call longer than the lanes refused. The lanes do not bound a call's sequence of tiles: it streams as one vector a tile |
 | A3 | The block program (`.dfp`) is an embedded language |
 | A4 | The first back end is the generator |
 | A5 | Streamed operands are double buffered by default |
