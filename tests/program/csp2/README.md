@@ -66,7 +66,7 @@ each, at 250 MHz). Whichever bank a row goes to, it meets another write there. T
 and 9 on l2acc (0.5%), so the measurement does not ask for a placement change. The cost that remains is the write
 capacity at the interleave's peak, which the plan keeps fixed (decision 3).
 
-On k64 the conflicts are the vector reads' (step 1a): at base 0, 29 of the Writebacks' reads wait for bank 0, where
+On k64 the conflicts are the vector reads' (step 1a): at base 0, the 29 are the Writebacks' reads, 28 of them waiting for bank 0, where
 the Streamer reads each lane's row 4 times; at s mod 4, 48 more are the Streamer's own A and B reads meeting in one
 bank. The run keeps its read delay (no L1Fault), but it is the contention the bank plan's layout removes.
 
