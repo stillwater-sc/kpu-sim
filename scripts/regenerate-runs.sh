@@ -140,8 +140,13 @@ NEW="$INDEX.tmp.$$"
 body=""
 for c in "${CASES[@]}"; do
     IFS='|' read -r name _ <<<"$c"
-    row=$(grep -m1 "^| $name |" "$ROWS")
-    if [ -z "$row" ] && [ -f "$INDEX" ]; then row=$(grep -m1 "^| $name |" "$INDEX"); fi
+    # grep's 1 is no row; 2 is a file it could not read, which must not publish an index missing that file's rows
+    row=$(grep -m1 "^| $name |" "$ROWS"); st=$?
+    if [ "$st" = 1 ] && [ -e "$INDEX" ]; then row=$(grep -m1 "^| $name |" "$INDEX"); st=$?; fi
+    if [ "$st" -gt 1 ]; then
+        echo "regenerate-runs: could not read the rows for $name; the previous index is kept" >&2
+        exit 1
+    fi
     [ -n "$row" ] && body+="$row"$'\n'
 done
 header="# Runs
