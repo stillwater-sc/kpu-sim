@@ -23,6 +23,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **One vector an L2 row; a slot holds a residency's tile sequence, tile-major** (#909, block-algebra step 1b,
+  decisions A12–A14).
+  - **The layout.** A row is 64 bytes, one vector of up to 16 elements of up to 32 bits, padded. Lane m's vector v
+    of a residency is its slot's row v·D + m, D the side's lane depth (R by rows, C by columns). The BlockMover cuts
+    the lanes as it writes L2 (`L2Action::vector`), and the Streamer reads each vector from its row.
+  - **Only the array's operands are cut.** A Combiner vector op, the panel unit, an init, a drain or a merge reads a
+    lane a row, so `run_distributed` cuts a Feed only when the array alone reads it, and refuses a multi-vector
+    residency that both read. `check_feeds` checks each array read against its own Feed's Move.
+  - **Defaults.** The spec's L2 slot is 64 rows of 64 bytes (4 KiB); the pe16 decks take 256 rows. A mover bus must
+    divide the row. L-T2's L2 bank rate is a 64-byte row each L2 clock.
+  - **What it costs on today's L2.** The t16 rungs keep 499 and 1936 clocks. A k64 operand tile is 64 rows, filled
+    at about a row every 2 clocks, so the k64 rung takes 931 clocks, not 756 (`tests/program/csp2/README.md`). The
+    bank plan sizes the fill.
+
 - **L1 lanes as deep as the array; a command's tiles stream one vector a tile** (#907, block-algebra step 1a,
   `docs/plans/block-algebra-programs.md`).
   - **The depth.** A stream buffer is as deep as its side of the array: R for the A lanes, C for the B lanes (the
