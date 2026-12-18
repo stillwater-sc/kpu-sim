@@ -103,6 +103,8 @@ and fixed-width (the u16s are not aligned), so a browser reads it with a `DataVi
       "a_lane_depth": 64, "b_lane_depth": 64,   // version 5: the elements a stream buffer holds, one vector: R and C
                                             //   (lane_capacity before version 5: one L2 row's)
       "read_delay": 32,                     // D: the Streamer's read pipeline, from a read to its write
+      "schedule": { "tau": [1, 1, 1],       // the array's space-time map (#917): point x = (i, j, k) runs at tau.x,
+                    "u": [0, 0, 1] },       //   u the axis it projects out (output-stationary); absent before #917
       "values": { "element": "int8",        // the number systems of the values (version 2), as universal_dtypes
                   "accumulator": "int32" }, //   names them: int8 into int32, or fp32 into fp32
       "commands": [ { "id": 0, "k": 16, "a_lanes": 16, "b_lanes": 16, "init_lanes": 0,
@@ -353,6 +355,32 @@ On a version-4 record it checks the receiving buffer (A15-A17):
 
 On a version-5 record it checks the depth (A18): the manifest's depths are the array's R and C, and no A or B row
 holds more than its side's depth.
+
+On a record that names its array's map (each node's `schedule`, written from #917 on;
+`docs/plans/space-time-schedule.md`) it checks the map (A19): every element crossing the west edge (A, on row i) or
+the north edge (B, on column j) does so at tau.x of its boundary point, x = (i, 0, k) or (0, j, k), plus one offset per
+command, shared by all its elements on both edges:
+
+```
+clock = offset + tau_i * i + tau_k * k    (west)
+clock = offset + tau_j * j + tau_k * k    (north)
+```
+
+The offset is the command's most common one, so an element off it is named with the clock the map gives it:
+
+```
+  A19  node 0: command 3: A lane 2's element 0 entered the west edge at clock 412, not 411 (offset 409 + tau.x = 1 x 2 + 1 x 0, tau = (1, 1, 1))
+```
+
+The map must hold C (u = (0, 0, 1)), the only kind under which A and B cross those edges. A record without the map
+(one written before #917) is not checked for A19, and the checker says so rather than passing it:
+
+```
+  checked A0 A1 ... A18
+  not checked: A19: the record carries no schedule map (each node's manifest schedule, tau and u, written from #917 on)
+```
+
+`--json` lists it under `not_checked`.
 
 ## Viewing it
 

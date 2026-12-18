@@ -89,6 +89,15 @@ the array's sides: an A or B row is one vector, a tile's row or column, and one 
     A18 depth       the manifest's a_lane_depth and b_lane_depth are R and C, and no A or B row holds more elements
                     than its side's depth
 
+A record that names its array's space-time map (each node's manifest `schedule`, {"tau": [ti, tj, tk], "u": [0, 0, 1]},
+written from #917 on; docs/plans/space-time-schedule.md) has one more, the schedule's. A record without the map is
+reported as not checked for it, never as passing it:
+    A19 the map     every element crossing the west edge (A, on row i) or the north edge (B, on column j) does so at
+                    tau.x of its boundary point, x = (i, 0, k) or (0, j, k), plus one offset per command, shared by all
+                    its elements on both edges: clock = offset + tau_i i + tau_k k (west), offset + tau_j j + tau_k k
+                    (north). The offset is the command's most common one, so an element off it is named with the clock
+                    the map gives it. The map must hold C (u = (0, 0, 1)): only then do A and B cross those edges
+
 --summary adds, per lane and over the run: the narrowest slack (written - returned, the clocks a row waited for its
 write once back: read_delay less its round trip, while the write schedule holds), over every row that read L2 (an
 init or vector row's too); and per A and B lane, the seamless writes and the bubbles (clocks a lane sat empty between
@@ -319,9 +328,18 @@ def load(bundle):
             if None in depths:
                 raise Unreadable(f"node {n.get('node')!r}: a_lane_depth {n.get('a_lane_depth')!r} and b_lane_depth "
                                  f"{n.get('b_lane_depth')!r} are not depths (integers 1..65535, version 5)")
+        schedule = None   # A19: the array's map, when the record names it (#917); a record without it is not checked
+        if "schedule" in n:
+            sch = n["schedule"]
+            vec = lambda v: isinstance(v, list) and len(v) == 3 and all(_int(x, -(1 << 20), 1 << 20) is not None for x in v)
+            if not (isinstance(sch, dict) and vec(sch.get("tau")) and vec(sch.get("u"))):
+                raise Unreadable(f"node {n.get('node')!r}: its schedule {sch!r} is not a map: tau and u, three integers "
+                                 f"each (within +-2^20)")
+            schedule = {"tau": tuple(sch["tau"]), "u": tuple(sch["u"])}
         raw = {k: _read(d / v) for k, v in names.items()}
         out.append({"node": n.get("node"), "R": R, "C": C, "D": D, "meta": n, "names": names, "raw": raw,
-                    "commands": by_id, "L": L, "values": values, "receiver": receiver, "depths": depths})
+                    "commands": by_id, "L": L, "values": values, "receiver": receiver, "depths": depths,
+                    "schedule": schedule})
     return {"manifest": man, "nodes": out}
 
 
@@ -504,6 +522,7 @@ class Report:
         self.violations = []
         self.checked = []
         self.summary = []
+        self.not_checked = []   # the invariants a record cannot be checked for, and why (A19 without the map)
         self.total = 0   # every violation, the ones the limit kept out of `violations` included
 
     def bad(self, inv, node, msg):
@@ -527,6 +546,12 @@ def check(rec, limit=20):
     receiver = all(node["L"].receiver for node in rec["nodes"]) and rec["nodes"]
     depths = all(node["L"].depths for node in rec["nodes"]) and rec["nodes"]
     rep.checked = [f"A{i}" for i in range(19 if depths else 18 if receiver else 15 if fires else 13 if values else 10)]
+    # A19 only when every node names its map: a record without it is not checked, and says so (never a pass).
+    if rec["nodes"] and all(node["schedule"] is not None for node in rec["nodes"]):
+        rep.checked.append("A19")
+    else:
+        rep.not_checked.append("A19: the record carries no schedule map (each node's manifest schedule, tau and u, "
+                               "written from #917 on)")
     for node in rec["nodes"]:
         _check_node(rep, node, lo, hi, last, limit, end, cut, "failure" in man)
     return rep
@@ -855,6 +880,32 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
             if w["side"] in "AB" and w["elements"] > (da if w["side"] == "A" else db):
                 bad("A18", f"row {w['index']} ({w['side']} lane {w['lane']} of command {w['command']}) holds "
                            f"{w['elements']} elements, deeper than its stream buffer's {da if w['side'] == 'A' else db}")
+
+    # A19: every element into the west or north edge at tau.x of its boundary point plus its command's one offset.
+    if node.get("schedule") is not None:
+        tau, u = node["schedule"]["tau"], node["schedule"]["u"]
+        if u != (0, 0, 1):
+            bad("A19", f"the record's map, tau = {tau}, u = {u}, does not hold C: A crosses the west edge and B the "
+                       f"north only under a map whose u is (0, 0, 1)")
+        else:
+            seen = defaultdict(list)   # command -> [(offset, clock, edge, lane, k)]
+            for e in edges:
+                clock, edge, index, command, k = e[:5]
+                if edge == WEST:
+                    seen[command].append((clock - (tau[0] * index + tau[2] * k), clock, edge, index, k))
+                elif edge == NORTH_IN:
+                    seen[command].append((clock - (tau[1] * index + tau[2] * k), clock, edge, index, k))
+            for command, entries in sorted(seen.items()):
+                freq = defaultdict(int)   # not `counts`: bad() keeps its tally there
+                for off, *_ in entries:
+                    freq[off] += 1
+                offset = min(freq, key=lambda o: (-freq[o], o))   # the most common; the earliest on a tie
+                for off, clock, edge, index, k in entries:
+                    if off != offset:
+                        side, axis, skew = ("A", "west", tau[0]) if edge == WEST else ("B", "north", tau[1])
+                        bad("A19", f"command {command}: {side} lane {index}'s element {k} entered the {axis} edge at "
+                                   f"clock {clock}, not {offset + skew * index + tau[2] * k} (offset {offset} + tau.x "
+                                   f"= {skew} x {index} + {tau[2]} x {k}, tau = {tau})")
 
     # A7, A8, A9: the rows, recorded whole: a clock they record is checked wherever it falls. A lane's rows of a command
     # are its vectors in turn: a row's first element is element k0 of the reduction, k0 its earlier rows' elements.
@@ -1323,8 +1374,8 @@ def main():
     rep = check(rec, limit=10**9 if args.verbose else 20)
     ok = not rep.violations
     if args.json:
-        out = {"bundle": args.bundle, "passed": ok, "checked": rep.checked, "total": rep.total,
-               "violations": rep.violations}
+        out = {"bundle": args.bundle, "passed": ok, "checked": rep.checked, "not_checked": rep.not_checked,
+               "total": rep.total, "violations": rep.violations}
         if args.summary:
             out["summary"] = rep.summary
         print(json.dumps(out, indent=1))
@@ -1333,6 +1384,8 @@ def main():
         trunc = f", truncated at clock {m['truncated_at']}" if m.get("truncated_at") is not None else ""
         print(f"aflow_check: {args.bundle} ({len(rec['nodes'])} node(s), end {m.get('end')}{trunc})")
         print(f"  checked {' '.join(rep.checked)}")
+        for why in rep.not_checked:
+            print(f"  not checked: {why}")
         if args.summary:
             for s in rep.summary:
                 print(f"  node {s['node']}: {s['rows']} rows, narrowest slack {s['narrowest_slack']}, "

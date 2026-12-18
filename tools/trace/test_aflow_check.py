@@ -140,6 +140,7 @@ class Bundle:
                 self.path(k).unlink()
                 n["streams"].pop(k)
         n.pop("receiver", None)
+        n.pop("schedule", None)   # the map came with #917, after every version-3 record
         self.manifest["version"] = 3
         self.results, self.rwords, self.fifos = [], [], []
 
@@ -402,6 +403,55 @@ class AflowCheckSelfTest(unittest.TestCase):
         self.assertEqual(code, 1, err or rep)
         a18 = [v["message"] for v in rep["violations"] if v["invariant"] == "A18"]
         self.assertTrue(any("deeper than its stream buffer" in m for m in a18), rep["violations"][:5])
+
+    # A19 (#917): every element into the west or north edge at tau.x of its boundary point plus its command's offset.
+    def test_the_fixture_names_its_map(self):
+        self.assertEqual(self.b.manifest["nodes"][0]["schedule"], {"tau": [1, 1, 1], "u": [0, 0, 1]})
+
+    def test_a_lane_moved_by_one_clock_fails_A19_naming_the_lane_and_its_clock(self):
+        # Command c's A lane 2: every element it sent into the west edge, a clock late.
+        c = next(e["command"] for e in self.b.edges if e["edge"] == ac.WEST and e["index"] == 2)
+        moved = [e for e in self.b.edges if e["edge"] == ac.WEST and e["index"] == 2 and e["command"] == c]
+        for e in moved:
+            e["clock"] += 1
+        self.b.edges.sort(key=lambda e: e["clock"])
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 1, err or rep)
+        a19 = [v["message"] for v in rep["violations"] if v["invariant"] == "A19"]
+        self.assertTrue(a19, rep["violations"][:5])
+        e = min(moved, key=lambda e: e["k_or_row"])
+        want = (f"command {c}: A lane 2's element {e['k_or_row']} entered the west edge at clock {e['clock']}, "
+                f"not {e['clock'] - 1}")
+        self.assertTrue(any(m.startswith(want) for m in a19), (want, a19[:3]))
+        self.assertTrue(all("A lane 2's" in m for m in a19), a19[:3])   # the moved lane alone, never the others
+        got = {v["invariant"] for v in rep["violations"]}
+        self.assertLessEqual(got, {"A19", "A0", "A1", "A8", "A10", "A11"}, rep["violations"][:5])
+
+    def test_a_map_the_record_did_not_run_fails_A19(self):
+        self.b.manifest["nodes"][0]["schedule"]["tau"] = [2, 1, 1]   # A's lanes 2 clocks apart: the run's are 1
+        self.fails("A19")
+
+    def test_a_map_that_does_not_hold_C_fails_A19(self):
+        self.b.manifest["nodes"][0]["schedule"]["u"] = [1, 0, 0]
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 1, err or rep)
+        self.assertTrue(any("does not hold C" in v["message"] for v in rep["violations"] if v["invariant"] == "A19"))
+
+    def test_a_record_without_the_map_is_not_checked_for_A19_never_passed(self):
+        self.b.manifest["nodes"][0].pop("schedule")   # a record written before #917
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 0, err or rep)
+        self.assertNotIn("A19", rep["checked"])
+        self.assertEqual(len(rep["not_checked"]), 1)
+        self.assertTrue(rep["not_checked"][0].startswith("A19: the record carries no schedule map"), rep["not_checked"])
+        p = subprocess.run([sys.executable, str(CHECK), str(self.b.dir)], capture_output=True, text=True)
+        self.assertIn("not checked: A19: the record carries no schedule map", p.stdout)
+
+    def test_a_map_that_is_not_three_integers_exits_2(self):
+        for bad in ({"tau": [1, 1], "u": [0, 0, 1]}, {"tau": [1, 1, "1"], "u": [0, 0, 1]}, {"u": [0, 0, 1]}, [1, 1, 1]):
+            self.b.manifest["nodes"][0]["schedule"] = bad
+            code, _, err = run(self.b.save())
+            self.assertEqual(code, 2, (bad, err))
 
     def test_a_depth_that_is_not_an_integer_exits_2(self):
         self.b.manifest["nodes"][0]["a_lane_depth"] = "16"
@@ -924,7 +974,8 @@ class AflowCheckSelfTest(unittest.TestCase):
         self.assertEqual(self.b.manifest["version"], 5)
         self.assertEqual(self.b.manifest["nodes"][0]["values"], {"element": "int8", "accumulator": "int32"})
         code, rep, err = run(BUNDLE, "--summary")
-        self.assertEqual(rep["checked"], [f"A{i}" for i in range(19)])
+        self.assertEqual(rep["checked"], [f"A{i}" for i in range(20)])   # A19: the fixture names its map (#917)
+        self.assertEqual(rep["not_checked"], [])
         self.assertEqual(rep["summary"][0]["values"], "int8 into int32")
         sums = [e["value"] for _, e in self.b.entries(ac.LOC_ACC)]
         self.assertTrue(any(v not in (0, 1) for v in sums), "the fixture's sums must be worth checking (A12)")

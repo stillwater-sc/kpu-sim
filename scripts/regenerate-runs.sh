@@ -125,6 +125,10 @@ for c in "${CASES[@]}"; do
     check=$(python3 tools/trace/aflow_check.py "$dir/aflow" --summary 2>&1)
     verdict=$(tail -1 <<<"$check" | tr -d ' ')
     [ "$verdict" = PASS ] || failed=$((failed + 1))
+    # The invariants this record was checked for, on its own row: a partial rerun keeps older rows, and a record
+    # without the array's map is not checked for A19 (#917), so a column heading cannot say what each row covers.
+    covered=$(grep -oE '^  checked .*' <<<"$check" | awk '{print $2 "-" $NF}')
+    [ -n "$covered" ] && verdict="$verdict ($covered)"
     # node 0's fires: "N fires; M waited past their interval, X clocks: causes"
     fires=$(grep -oE '[0-9]+ fires; [0-9]+ waited[^:]*(: .*)?' <<<"$check" | head -1)
     printf '%s\n' "$check" >"$dir/aflow_check.txt"
@@ -154,9 +158,10 @@ header="# Runs
 Written by \`scripts/regenerate-runs.sh\`, last run $(date -u '+%Y-%m-%d %H:%M UTC').
 A partial rerun keeps the other cases' rows, so each row says the kpu-run level and the revision it ran at.
 KPU clocks are L-CA's, and values are every level's that ran, against L-B's (kpu-run's exit).
-\`<run>/summary.txt\` has the levels, and \`<run>/aflow_check.txt\` has the array record's check.
+\`<run>/summary.txt\` has the levels, and \`<run>/aflow_check.txt\` has the array record's check; each row's aflow
+verdict names the invariants its record was checked for (A19 needs a record that names its map, from #917 on).
 
-| run | deck | level | revision | KPU clocks | values | aflow A0-A18 | node 0: fires, and the waits past their interval |
+| run | deck | level | revision | KPU clocks | values | aflow (the invariants checked) | node 0: fires, and the waits past their interval |
 |---|---|---|---|---|---|---|---|"
 # One write, whose status says whether it all reached the file; then the rename.
 if ! printf '%s\n%s' "$header" "$body" >"$NEW" || ! mv -f "$NEW" "$INDEX"; then

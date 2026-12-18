@@ -314,6 +314,10 @@ public:
                              {"a_lane_depth", n->a_depth},
                              {"b_lane_depth", n->b_depth},
                              {"read_delay", n->read_delay},
+                             // The array's space-time map (#917): the clock tau.x of each point x = (i, j, k), and the
+                             // axis u it projects out. A19 checks every edge element against it.
+                             {"schedule", {{"tau", {n->map.tau[0], n->map.tau[1], n->map.tau[2]}},
+                                           {"u", {n->map.proj[0], n->map.proj[1], n->map.proj[2]}}}},
                              {"values", {{"element", n->element_format}, {"accumulator", n->accumulator_format}}},
                              {"commands", commands},
                              // Version 4: the receiving buffer's shape (null: the node's Combiner was not observed).
@@ -440,7 +444,7 @@ private:
             : rec(r), node(n), block(std::move(b)), array_name(a.name()), array(&a), st(&s), combiner(c),
               fifo_depth(c ? c->config().fifo_depth : 0), program(s.program()), R(a.config().rows),
               C(a.config().cols), a_depth(s.a_lanes().capacity()), b_depth(s.b_lanes().capacity()), read_delay(s.config().read_delay),
-              element_format(a.config().fp32 ? "fp32" : "int" + std::to_string(8 * a.config().element_bytes)),
+              map(s.derivation().map), element_format(a.config().fp32 ? "fp32" : "int" + std::to_string(8 * a.config().element_bytes)),
               accumulator_format(a.config().fp32 ? "fp32" : "int32"), array_tap(*this), stream_tap(*this), combiner_tap(*this), lane_now(std::size_t(R) + C), current(std::size_t(R) + C, kNone) {}
 
         static constexpr std::size_t kNone = ~std::size_t{0};
@@ -733,6 +737,7 @@ private:
         std::uint32_t fifo_depth;   // its phase FIFOs' depth; 0: no Combiner observed
         StreamerProgram program;   // a copy: the record's commands outlive the run
         std::uint32_t R, C, a_depth, b_depth, read_delay;
+        ::sw::kpu::schedule::SpaceTimeMap map;   // the Streamer's schedule's map (A19, #917)
         std::string element_format, accumulator_format;   // the values' number systems, as universal_dtypes names them
         ArrayTap array_tap;
         StreamTap stream_tap;
