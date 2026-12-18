@@ -637,6 +637,11 @@ inline std::string cluster_problem(const DeviceSpecification& d) {
             const std::string at = k.fabric.schedules.empty()
                                        ? "cluster.compute_tile.fabric (dataflow '" + k.fabric.dataflow + "')"
                                        : "cluster.compute_tile.fabric.schedules[" + std::to_string(i) + "]";
+            // The reader's bound, so a deck built in C++ writes only what it reads back.
+            for (const schedule::Vec3* v : {&maps[i].tau, &maps[i].u})
+                for (const int c : *v)
+                    if (c < -(1 << 20) || c > (1 << 20))
+                        return at + ": a component is " + std::to_string(c) + "; each is within +-2^20";
             try {
                 (void)schedule::derive(schedule::SpaceTimeMap{maps[i].tau, maps[i].u, "the deck's"},
                                        schedule::Rdg::matmul(), k.fabric.pe_rows, k.fabric.pe_cols,

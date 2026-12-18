@@ -706,4 +706,8 @@ TEST_CASE("the array's maps: fabric.schedules, as vectors, read, round-tripped a
                       ContainsSubstring("unknown key 'S'"));
     CHECK_THROWS_WITH(from_json(with("\"schedules\": [{\"tau\": [1, 1, 4000000], \"u\": [0, 0, 1]}]")),
                       ContainsSubstring("within +-2^20"));
+    // The same bound for a deck built in C++, so what it writes it reads back (CodeRabbit, local review).
+    CHECK_THAT(problem([](auto& d) { d.cluster->compute_tile.fabric.schedules = {{{1048577, 1, 1}, {0, 0, 1}}}; }),
+               ContainsSubstring("schedules[0]: a component is 1048577; each is within +-2^20"));
+    CHECK(problem([](auto& d) { d.cluster->compute_tile.fabric.schedules = {{{1048576, 1, 1}, {0, 0, 1}}}; }).empty());
 }
