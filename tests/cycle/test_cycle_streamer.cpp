@@ -473,7 +473,26 @@ TEST_CASE("The Streamer's program is checked before anything runs", "[cycle][str
     };
     CHECK_NOTHROW(check_feeds({five}, dense5(kDepth), kDepth, kDepth));
     CHECK_THROWS_WITH(check_feeds({five}, dense5(2), kDepth, kDepth),
-                      ContainsSubstring("slot 0: A[0,0,0] is moved into L2 in vectors of 2, and the array reads its A in vectors of 4"));
+                      ContainsSubstring("slot 0: read 0 of A[0,0,0] is moved into L2 in vectors of 2, and the array reads its A in vectors of 4"));
+    // Each read is checked against its own residency: the same tile moved into the same slot twice, once in vectors of
+    // 2 and once of 4, is refused at the read of the first, whichever comes first (CodeRabbit, #909).
+    const auto twice = [&](std::uint32_t first, std::uint32_t second) {
+        L2Program p;
+        for (const std::uint32_t va : {first, second}) {
+            p.push_back(l2_move_dense(0, kTileA, kA, 1, 5, 1, false, va));
+            p.push_back(l2_move_dense(1, kTileB, kB, 1, 5, 1, false, kDepth));
+            p.push_back(l2_feed(0, kTileA, 5));
+            p.push_back(l2_feed(1, kTileB, 5));
+            p.push_back(l2_release(0, kTileA));
+            p.push_back(l2_release(1, kTileB));
+        }
+        return p;
+    };
+    CHECK_NOTHROW(check_feeds({five, five}, twice(kDepth, kDepth), kDepth, kDepth));
+    CHECK_THROWS_WITH(check_feeds({five, five}, twice(2, kDepth), kDepth, kDepth),
+                      ContainsSubstring("slot 0: read 0 of A[0,0,0] is moved into L2 in vectors of 2"));
+    CHECK_THROWS_WITH(check_feeds({five, five}, twice(kDepth, 2), kDepth, kDepth),
+                      ContainsSubstring("slot 0: read 1 of A[0,0,0] is moved into L2 in vectors of 2"));
     CHECK_THROWS_WITH(validate_l2_program({l2_move(0, kTileA, 0, 16, 4), l2_feed(0, kTileA, 8)}, 2, 16, 16, "l2"),
                       ContainsSubstring("8 rows, but its Move wrote 4"));
     CHECK_THROWS_WITH(validate_l2_program({l2_move(0, kTileA, 0, 16, 4), l2_feed(0, kTileB, 4)}, 2, 16, 16, "l2"),

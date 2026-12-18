@@ -90,7 +90,6 @@
 #include <span>
 #include <stdexcept>
 #include <string>
-#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -925,41 +924,38 @@ inline void check_feeds(const StreamerProgram& commands, const PanelProgram& pan
                         std::uint32_t a_depth = 0, std::uint32_t b_depth = 0) {
     using Read = std::pair<std::string, std::uint64_t>;   // the tile, its rows (wide: a count never wraps)
     std::map<std::uint32_t, std::vector<Read>> feeds, reads, panel_feeds, panel_reads;
-    for (const L2Action& a : l2)
-        if (a.kind == L2Action::Kind::Feed)
+    // Each Streamer Feed's producer: the Move that opened its residency, in the L2 program's order (none: a Result).
+    std::map<std::uint32_t, const L2Action*> producer;
+    std::map<std::uint32_t, std::vector<const L2Action*>> fed_from;
+    for (const L2Action& a : l2) {
+        if (a.kind == L2Action::Kind::Move) producer[a.slot] = &a;
+        if (a.kind == L2Action::Kind::Result && !a.merge) producer[a.slot] = nullptr;
+        if (a.kind == L2Action::Kind::Feed) {
             (a.unit == L2Action::Unit::Panel ? panel_feeds : feeds)[a.slot].push_back({a.tile.to_string(), a.rows});
+            if (a.unit != L2Action::Unit::Panel) fed_from[a.slot].push_back(producer[a.slot]);
+        }
+    }
+    struct ArrayRead {
+        const StreamerCommand::Operand* o;
+        std::uint32_t depth;
+        char side;
+        std::size_t index;   // its place among the slot's reads, so its Feed's
+    };
+    std::vector<ArrayRead> array_reads;
     for (const StreamerCommand& c : commands) {
         const auto rows = [&](const StreamerCommand::Operand& o, std::uint32_t d) {
             return c.vector ? std::uint64_t(o.lanes) : L2Action::dense_l2_rows(o.lanes, c.k, d);
         };
+        if (!c.vector) array_reads.push_back({&c.a, a_depth, 'A', reads[c.a.slot].size()});
         reads[c.a.slot].push_back({c.a.tile.to_string(), rows(c.a, a_depth)});
-        if (c.b.lanes > 0) reads[c.b.slot].push_back({c.b.tile.to_string(), rows(c.b, b_depth)});   // a sum has no B
+        if (c.b.lanes > 0) {   // a sum has no B
+            if (!c.vector) array_reads.push_back({&c.b, b_depth, 'B', reads[c.b.slot].size()});
+            reads[c.b.slot].push_back({c.b.tile.to_string(), rows(c.b, b_depth)});
+        }
         if (c.halo2.lanes > 0) reads[c.halo2.slot].push_back({c.halo2.tile.to_string(), c.halo2.lanes});
         if (c.init.lanes > 0) reads[c.init.slot].push_back({c.init.tile.to_string(), c.init.rows_read()});
     }
     for (const PanelCommand& c : panel) panel_reads[c.in.slot].push_back({c.in.tile.to_string(), c.n});
-    // The rows agree only if the layout does: a dense Move the array reads cuts its lanes into vectors of the side's
-    // lane depth, or holds them a lane a row only when each is one vector (a Move cut at another depth can take as
-    // many rows, and put each vector elsewhere).
-    std::map<std::pair<std::uint32_t, std::string>, const L2Action*> moved;   // (slot, tile): its dense Move
-    for (const L2Action& a : l2)
-        if (a.kind == L2Action::Kind::Move && a.layout != L2Action::Layout::Strided)
-            moved[{a.slot, a.tile.to_string()}] = &a;
-    for (const StreamerCommand& c : commands) {
-        if (c.vector) continue;
-        for (const auto& [o, d, side] : {std::tuple{&c.a, a_depth, 'A'}, std::tuple{&c.b, b_depth, 'B'}}) {
-            if (o->lanes == 0 || d == 0) continue;
-            const auto it = moved.find({o->slot, o->tile.to_string()});
-            if (it == moved.end()) continue;
-            const L2Action& m = *it->second;
-            const bool cut = m.vectors() > 1 || L2Action::dense_vectors(m.lane_elements(), d) > 1;
-            if (cut && m.vector != d)
-                throw std::invalid_argument("check_feeds: slot " + std::to_string(o->slot) + ": " + o->tile.to_string() +
-                                            " is moved into L2 " +
-                                            (m.vector ? "in vectors of " + std::to_string(m.vector) : std::string("a lane a row")) +
-                                            ", and the array reads its " + side + " in vectors of " + std::to_string(d));
-        }
-    }
     const auto agree = [](std::map<std::uint32_t, std::vector<Read>>& feeds, std::map<std::uint32_t, std::vector<Read>>& reads,
                           const std::string& who) {
     std::map<std::uint32_t, bool> slots;
@@ -985,6 +981,20 @@ inline void check_feeds(const StreamerProgram& commands, const PanelProgram& pan
     };
     agree(feeds, reads, "");
     agree(panel_feeds, panel_reads, "the panel unit's ");
+    // The rows agree only if the layout does: a dense Move the array reads cuts its lanes into vectors of the side's
+    // lane depth, or holds them a lane a row only when each is one vector (a Move cut at another depth can take as
+    // many rows, and put each vector elsewhere). Each read is checked against its own Feed's residency.
+    for (const ArrayRead& r : array_reads) {
+        if (r.depth == 0) continue;
+        const L2Action* m = fed_from[r.o->slot].at(r.index);
+        if (!m || m->layout == L2Action::Layout::Strided) continue;
+        const bool cut = m->vectors() > 1 || L2Action::dense_vectors(m->lane_elements(), r.depth) > 1;
+        if (cut && m->vector != r.depth)
+            throw std::invalid_argument("check_feeds: slot " + std::to_string(r.o->slot) + ": read " +
+                                        std::to_string(r.index) + " of " + r.o->tile.to_string() + " is moved into L2 " +
+                                        (m->vector ? "in vectors of " + std::to_string(m->vector) : std::string("a lane a row")) +
+                                        ", and the array reads its " + r.side + " in vectors of " + std::to_string(r.depth));
+    }
 
     // 2. Step the protocol to its end, or to where nothing can proceed.
     struct Residency {
