@@ -150,17 +150,21 @@ TEST_CASE("CSP corpus: the mesh machine runs an int8 program, every tile it leav
     CHECK(lt2.makespan > 0);
 }
 
-TEST_CASE("CSP corpus: a deck whose array is not output-stationary is not run at L-CA, and says why (#913)",
+TEST_CASE("CSP corpus: a deck whose array is not output-stationary is not run at L-CA, and says why (#913, #915)",
           "[program][csp][corpus][platform]") {
     platform::DeploymentSpec spec = platform::read_spec_file(kMesh);
+    // ws is refused as a deck (#915): the PE links do not carry its flows.
     spec.device(0).cluster->compute_tile.fabric.dataflow = "ws";
-    platform::derive_mesh_views(spec.device(0));
+    CHECK_THROWS_WITH(platform::VirtualPlatform(spec), ContainsSubstring("links do not carry"));
+    // A map the links carry, tau = (2, 2, 1) holding C: the platform runs L-B and L-T1, and L-CA says why it does not.
+    spec.device(0).cluster->compute_tile.fabric.dataflow = "os";
+    spec.device(0).cluster->compute_tile.fabric.schedules = {{{2, 2, 1}, {0, 0, 1}}};
     platform::VirtualPlatform vp(spec);
     const csp::DistributedProgram p = program("matmul_int8_8_t4.csp");
     const auto h = vp.load_mesh(p, csp::distributed_inputs(p));
     const auto lca = vp.run_mesh(h, ExecutionLevel::CycleAccurate);
     REQUIRE(lca.not_run);
-    CHECK_THAT(*lca.not_run, ContainsSubstring("cluster.compute_tile.fabric.dataflow is 'ws'"));
+    CHECK_THAT(*lca.not_run, ContainsSubstring("fabric.schedules[0] is tau = (2, 2, 1)"));
 }
 
 TEST_CASE("CSP corpus: a program's identity is its canonical text", "[program][csp][corpus][platform]") {
