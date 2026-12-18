@@ -14,8 +14,12 @@ The L2 has no architecture diagram, and the model it does have is not built from
 **What L-CA models today** (`include/sw/kpu/cycle/compute/l2.hpp`, the 1×1 pe16 deck):
 - 4 banks, each with **2 read ports and 1 write port**, at 250 MHz, serving a 1 GHz array.
 - That is 8 row reads and 4 row writes per L2 clock: exactly 2 reads and 1 write per array clock.
-- Placement is slot-major: global row n = 16s + k goes in bank n mod 4. So **every slot starts at bank 0**, and row k
-  of every tile is in bank k mod 4.
+- Placement is slot-major: global row n = P·s + k goes in bank n mod 4, P the slot's rows (a multiple of 4). So
+  **every slot starts at bank 0**, and row k of every tile is in bank k mod 4.
+- **One vector an L2 row** (`block-algebra-programs.md` step 1b, A12–A14): a row is 64 bytes, and lane m's vector v
+  of a residency is its slot's row v·D + m. A k64 int8 tile is 64 rows, and the fill path above takes them at about
+  2 KPU clocks a row (each mover's crossing, the 4 write ports shared by both fills): the k64 rung waits for its
+  tiles, 931 clocks where it took 756. §2.1's fill rates are what this plan's groups provide.
 
 **What is wrong with it:**
 1. **A 2R1W bank is not a macro we would build.** A 250 MHz SRAM macro is single-port (1RW) or two-port (1R1W).

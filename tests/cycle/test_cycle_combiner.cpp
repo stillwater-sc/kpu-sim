@@ -69,16 +69,21 @@ Matrix transpose(const Matrix& m) {
 
 TileID tile(MatrixID m, std::uint32_t n) { return TileID{m, n, 0, 0}; }
 
-// An operand's lanes (A's rows, or B's columns: transpose(B)) into L3 as the L2 lays them out: row
-// n * lanes + m is lane m's K-block n, `k` int8 elements in a 16-byte row.
+// The rig's lanes are 4 deep: a command of k elements a lane reads span(lanes, k) L2 rows, one vector a row.
+constexpr std::uint32_t kDepth = 4;
+std::uint32_t span(std::uint32_t lanes, std::uint32_t k) { return vector_rows(lanes, k, kDepth); }
+
+// An operand's lanes (A's rows, or B's columns: transpose(B)) into L3 as the L2 lays them out: command n's `k`
+// int8 elements a lane from row n * span, lane m's vector v in row n * span + v * 4 + m, 16-byte rows.
 void load_lanes(L3Standin& l3, std::uint64_t at, const Matrix& lanes, std::uint32_t k) {
     const std::uint32_t blocks = static_cast<std::uint32_t>(lanes[0].size() / k);
-    for (std::uint32_t n = 0; n < blocks; ++n)
-        for (std::uint32_t m = 0; m < lanes.size(); ++m) {
-            std::vector<std::uint8_t> row(16, 0);
-            for (std::uint32_t e = 0; e < k; ++e) row[e] = static_cast<std::uint8_t>(lanes[m][n * k + e]);
-            l3.load(at + std::uint64_t(n * lanes.size() + m) * 16, row);
-        }
+    const std::uint32_t rows = span(static_cast<std::uint32_t>(lanes.size()), k);
+    for (std::uint32_t n = 0; n < blocks; ++n) {
+        std::vector<std::vector<std::uint8_t>> block(lanes.size(), std::vector<std::uint8_t>(k));
+        for (std::size_t m = 0; m < lanes.size(); ++m)
+            for (std::uint32_t e = 0; e < k; ++e) block[m][e] = static_cast<std::uint8_t>(lanes[m][n * k + e]);
+        load_vectors(l3, at + std::uint64_t(n) * rows * 16, block, kDepth, 16);
+    }
 }
 
 // The result tile written back to L3: row i is w int32, little-endian, in a 16-byte row.
@@ -113,10 +118,10 @@ struct One {
 };
 L2Program one_program(const One& o) {
     const TileID ta = tile(MatrixID::A, 0), tb = tile(MatrixID::B, 0), tc = tile(MatrixID::C, 0);
-    L2Program p{l2_move(0, ta, kA, 16, o.h * o.blocks), l2_move(1, tb, kB, 16, o.w * o.blocks)};
+    L2Program p{l2_move(0, ta, kA, 16, span(o.h, 16) * o.blocks), l2_move(1, tb, kB, 16, span(o.w, 16) * o.blocks)};
     for (std::uint32_t n = 0; n < o.blocks; ++n) {
-        p.push_back(l2_feed(0, ta, o.h));
-        p.push_back(l2_feed(1, tb, o.w));
+        p.push_back(l2_feed(0, ta, span(o.h, 16)));
+        p.push_back(l2_feed(1, tb, span(o.w, 16)));
     }
     p.push_back(l2_result(2, tc, o.h));
     p.push_back(l2_release(0, ta));
@@ -129,7 +134,8 @@ StreamerProgram one_commands(const One& o) {
     const TileID ta = tile(MatrixID::A, 0), tb = tile(MatrixID::B, 0), tc = tile(MatrixID::C, 0);
     StreamerProgram p;
     for (std::uint32_t n = 0; n < o.blocks; ++n) {
-        StreamerCommand c{{0, ta, n * o.h, o.h}, {1, tb, n * o.w, o.w}, 16, n == 0, n + 1 == o.blocks, std::nullopt};
+        StreamerCommand c{{0, ta, n * span(o.h, 16), o.h}, {1, tb, n * span(o.w, 16), o.w}, 16, n == 0, n + 1 == o.blocks,
+                          std::nullopt};
         if (n + 1 == o.blocks) c.result = StreamerCommand::Result{2, tc, o.epilogue};
         p.push_back(c);
     }
@@ -138,7 +144,7 @@ StreamerProgram one_commands(const One& o) {
 
 }  // namespace
 
-TEST_CASE("Rung 3: a K chain writes its result tile only at its end, into L2 and back to L3 exact",
+TEST_CASE("Rung 3: a chain writes its result tile only at its end, into L2 and back to L3 exact",
           "[cycle][combiner]") {
     for (std::uint32_t blocks : {1u, 3u}) {
         CAPTURE(blocks);
@@ -179,12 +185,15 @@ TEST_CASE("Rung 3: a K chain writes its result tile only at its end, into L2 and
 }
 
 TEST_CASE("Rung 4: back-to-back commands run with no bubble, two result tiles", "[cycle][combiner]") {
-    // C0 = A B0 and C1 = A B1, A read by both: the second command fires I = K clocks after the first.
+    // C0 = A B0 and C1 = A B1, A read by both: the second command fires I = K clocks after the first. One vector an
+    // L2 row: the mover fills a tile's 16 rows as fast as a command streams them, so B1 moves in before B0 and the
+    // first command fires with every tile resident.
     const TileID ta = tile(MatrixID::A, 0), b0 = tile(MatrixID::B, 0), b1 = tile(MatrixID::B, 1),
                  c0 = tile(MatrixID::C, 0), c1 = tile(MatrixID::C, 1);
-    const L2Program p{l2_move(0, ta, kA, 16, 4),    l2_move(1, b0, kB, 16, 4),         l2_move(2, b1, kB + 0x1000, 16, 4),
-                      l2_feed(0, ta, 4),            l2_feed(1, b0, 4),                 l2_feed(0, ta, 4),
-                      l2_feed(2, b1, 4),            l2_result(3, c0, 4),               l2_result(4, c1, 4),
+    const std::uint32_t v = span(4, 16);   // an operand's rows: 4 lanes of 4 vectors, one an L2 row
+    const L2Program p{l2_move(0, ta, kA, 16, v),    l2_move(2, b1, kB + 0x1000, 16, v), l2_move(1, b0, kB, 16, v),
+                      l2_feed(0, ta, v),            l2_feed(1, b0, v),                 l2_feed(0, ta, v),
+                      l2_feed(2, b1, v),            l2_result(3, c0, 4),               l2_result(4, c1, 4),
                       l2_release(0, ta),            l2_release(1, b0),                 l2_release(2, b1),
                       l2_writeback(3, c0, kC, 16, 4), l2_writeback(4, c1, kC + 0x1000, 16, 4), l2_release(3, c0),
                       l2_release(4, c1)};
@@ -481,9 +490,10 @@ TEST_CASE("A result slot used twice: the second tile's command waits for the slo
     // released, its credit routed to the Streamer (the slot's next producer is a Result).
     const TileID ta = tile(MatrixID::A, 0), tb = tile(MatrixID::B, 0), c0 = tile(MatrixID::C, 0),
                  c1 = tile(MatrixID::C, 1);
-    const L2Program p{l2_move(0, ta, kA, 16, 4),      l2_move(1, tb, kB, 16, 4),   l2_feed(0, ta, 4),
-                      l2_feed(1, tb, 4),              l2_result(2, c0, 4),         l2_writeback(2, c0, kC, 16, 4),
-                      l2_release(2, c0),              l2_feed(0, ta, 4),           l2_feed(1, tb, 4),
+    const std::uint32_t v = span(4, 16);   // an operand's rows: 4 lanes of 4 vectors, one an L2 row
+    const L2Program p{l2_move(0, ta, kA, 16, v),      l2_move(1, tb, kB, 16, v),   l2_feed(0, ta, v),
+                      l2_feed(1, tb, v),              l2_result(2, c0, 4),         l2_writeback(2, c0, kC, 16, 4),
+                      l2_release(2, c0),              l2_feed(0, ta, v),           l2_feed(1, tb, v),
                       l2_result(2, c1, 4),            l2_release(0, ta),           l2_release(1, tb),
                       l2_writeback(2, c1, kC + 0x1000, 16, 4), l2_release(2, c1)};
     const StreamerCommand::Epilogue relu{{}, true};
@@ -512,12 +522,13 @@ TEST_CASE("A slot whose first producer is a Result, then a Move: the Move waits 
     // check_feeds, which did not model the credit, refused this schedule).
     const TileID ta = tile(MatrixID::A, 0), tb = tile(MatrixID::B, 0), tc = tile(MatrixID::C, 0),
                  td = tile(MatrixID::A, 9);
-    const L2Program p{l2_move(0, ta, kA, 16, 4),   l2_move(1, tb, kB, 16, 4),   l2_feed(0, ta, 4),
-                      l2_feed(1, tb, 4),           l2_result(2, tc, 4),         l2_release(0, ta),
+    const std::uint32_t v = span(4, 16);   // an operand's rows: 4 lanes of 4 vectors, one an L2 row
+    const L2Program p{l2_move(0, ta, kA, 16, v),   l2_move(1, tb, kB, 16, v),   l2_feed(0, ta, v),
+                      l2_feed(1, tb, v),           l2_result(2, tc, 4),         l2_release(0, ta),
                       l2_release(1, tb),           l2_release(2, tc),
-                      l2_move(2, td, 0x30000, 16, 4), l2_writeback(2, td, kC + 0x2000, 16, 4), l2_release(2, td)};
+                      l2_move(2, td, 0x30000, 16, v), l2_writeback(2, td, kC + 0x2000, 16, v), l2_release(2, td)};
     const StreamerProgram cmds{{{0, ta, 0, 4}, {1, tb, 0, 4}, 16, true, true, StreamerCommand::Result{2, tc, {}}}};
-    REQUIRE_NOTHROW(check_feeds(cmds, p));
+    REQUIRE_NOTHROW(check_feeds(cmds, p, kDepth, kDepth));
     const Matrix a = operand(16, 4, 16), b = operand(17, 16, 4), d = operand(18, 4, 16);
     ComputeRig r(p, cmds, ComputeRig::Options{});
     load_lanes(r.l3, kA, a, 16);
@@ -526,7 +537,7 @@ TEST_CASE("A slot whose first producer is a Result, then a Move: the Move waits 
     REQUIRE(r.sim.run_until_idle(kLimit));
     REQUIRE(r.combiner.records()[0].result);   // C was written before D moved in
     CHECK(r.l2.acquires() == 4);
-    for (std::uint32_t i = 0; i < 4; ++i)   // D's rows, back to L3 as they came
+    for (std::uint32_t i = 0; i < v; ++i)   // D's rows, back to L3 as they came
         CHECK(r.l3.peek(kC + 0x2000 + std::uint64_t(i) * 16, 16) == r.l3.peek(0x30000 + std::uint64_t(i) * 16, 16));
     CHECK(r.bm.holds(2));
 }
@@ -594,16 +605,16 @@ TEST_CASE("The result tiles are checked before anything runs", "[cycle][combiner
     CHECK_THROWS_WITH(Combiner("cmb", d, Combiner::Config{4, 4, 8}, {c}), ContainsSubstring("8-byte row"));
     // The L2 program's Results agree with the commands' result tiles.
     const One o{4, 4, 1, {}};
-    CHECK_NOTHROW(check_feeds(one_commands(o), one_program(o)));
+    CHECK_NOTHROW(check_feeds(one_commands(o), one_program(o), kDepth, kDepth));
     L2Program fewer = one_program(o);
     fewer.erase(std::remove_if(fewer.begin(), fewer.end(),
                                [](const L2Action& x) { return x.kind == L2Action::Kind::Result; }),
                 fewer.end());
-    CHECK_THROWS(check_feeds(one_commands(o), fewer));
+    CHECK_THROWS(check_feeds(one_commands(o), fewer, kDepth, kDepth));
     L2Program rows = one_program(o);
     for (L2Action& x : rows)
         if (x.kind == L2Action::Kind::Result) x.rows = 2;
-    CHECK_THROWS_WITH(check_feeds(one_commands(o), rows), ContainsSubstring("the L2 program's Result is C[0,0,0], 2 rows"));
+    CHECK_THROWS_WITH(check_feeds(one_commands(o), rows, kDepth, kDepth), ContainsSubstring("the L2 program's Result is C[0,0,0], 2 rows"));
     CHECK_THROWS_WITH(validate_l2_program({l2_result(0, tc, 4), l2_result(0, tc, 4)}, 2, 16, 16, "l2"),
                       ContainsSubstring("no Release before this Move"));
 }

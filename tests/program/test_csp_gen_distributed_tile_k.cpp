@@ -182,19 +182,21 @@ TEST_CASE("#887: on a mesh, and in fp32", "[program][csp][distributed][gen][tile
             ++open;
         }
     CHECK(open == 4);
-    // fp32: a 16 x 64 tile is 256 bytes a lane, the L2 row's whole width.
+    // fp32: a 16 x 64 tile is 4 vectors of 16 fp32 a lane, each a 64-byte L2 row, the row's whole width.
     (void)passes(gemm(32, 32, 64, 64, "fp32"), device("kpu_dmm_1x1_pe16.json", "fp32"));
 }
 
 TEST_CASE("#887: a K tile the machine cannot hold is refused by name", "[program][csp][distributed][gen][tile_k]") {
-    platform::DeviceSpecification d = device("kpu_dmm_1x1_pe16.json");   // L2 slots of 16 rows of 256 bytes
+    platform::DeviceSpecification d = device("kpu_dmm_1x1_pe16.json");   // L2 slots of 256 rows of 64 bytes
+    // One vector an L2 row: 512 int8 elements a lane are 32 vectors of 16, (32 - 1) x 16 + 16 = 512 rows.
     refused(gemm(32, 32, 512, 512), d,
-            "--tile-k 512: A's 16 x 512 and B's 512 x 16 tiles do not fit an L2 slot of 16 rows of 256 bytes, a lane a row "
-            "(16 lanes of 512 bytes)");
-    refused(gemm(32, 32, 128, 128, "fp32"), d, "16 lanes of 512 bytes");   // 128 fp32 elements a lane
+            "--tile-k 512: A's 16 x 512 and B's 512 x 16 tiles do not fit an L2 slot of 256 rows of 64 bytes, a vector a "
+            "row (16 lanes of 32 vectors of 16 bytes: 512 rows)");
+    // 128 fp32 elements a lane are 8 vectors of 64 bytes, 128 rows: they fit L2, and the 8 KiB tile is past L3's slot.
+    refused(gemm(32, 32, 128, 128, "fp32"), d, "B's 128 x 16 tiles are 8192 bytes each, larger than an L3 slot's 4096");
     gen::DistributedGemm wide = gemm(64, 64, 64, 32);
-    wide.tile = 32;   // 32 lanes, and a slot has 16 rows
-    refused(wide, d, "A's 32 x 32 and B's 32 x 32 tiles do not fit an L2 slot of 16 rows");
+    wide.tile = 32;   // 32 lanes of 2 vectors each, and a vector's lanes are the array's 16
+    refused(wide, d, "A's 32 x 32 and B's 32 x 32 tiles do not fit an L2 slot of 256 rows");
     d.cluster->l3_tile.slot_bytes = 512;   // an L2 slot holds a 16 x 64 tile, and an L3 slot does not
     refused(gemm(32, 32, 64, 64), d, "A's 16 x 64 and B's 64 x 16 tiles are 1024 bytes each, larger than an L3 slot's 512");
     (void)gen::generate_distributed_gemm(gemm(32, 32, 32, 32), d);   // 512 bytes: it fits

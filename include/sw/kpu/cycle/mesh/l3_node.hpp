@@ -221,7 +221,7 @@ public:
         }
         std::vector<BlockMover*> movers(bm_.begin(), bm_.end());
         L2* l2 = l2_;
-        if (!p.commands.empty() || !p.panel.empty()) check_feeds(p.commands, p.panel, p.l2);
+        if (!p.commands.empty() || !p.panel.empty()) check_feeds(p.commands, p.panel, p.l2, c.fabric_rows, c.fabric_cols);
         if (!p.panel.empty()) {
             pu_ = &sim.add<PanelUnit>(n + ".panel", kpu,
                                       PanelUnit::Config{c.panel_lanes, c.panel_fma_latency, c.panel_div_latency, c.l2.slots,

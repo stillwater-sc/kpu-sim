@@ -342,12 +342,12 @@ TEST_CASE("L-T2: a port's rate comes from the deployment, in KPU cycles", "[prog
     // A DRAM channel: 8533 MT/s across 16 bits, at L-CA's 1 GHz KPU clock.
     CHECK(res.rate(ResourceKind::Memory) == 8533.0 * 16.0 / 8.0 / 1000.0);
     CHECK(res.rate(ResourceKind::L3Bank) == 64.0);                         // a beat a cycle
-    CHECK(res.rate(ResourceKind::L2Bank) == 256.0 * 0.25);                 // a 256-byte row a 250 MHz cycle
+    CHECK(res.rate(ResourceKind::L2Bank) == 64.0 * 0.25);                  // a 64-byte row (one vector) a 250 MHz cycle
     CHECK(res.rate(ResourceKind::DmaEngine) == d.dma.bytes_per_cycle);
     CHECK(res.rate(ResourceKind::Streamer) == d.cluster->compute_tile.streamers.bytes_per_cycle);
     CHECK_THROWS_WITH(res.rate(ResourceKind::Fabric), ContainsSubstring("no rate"));
     // A faster L2 clock moves its rows faster.
-    CHECK(csp::Resources(d, 1, csp::Lt2Clocks{1.0, 0.5}).rate(ResourceKind::L2Bank) == 128.0);
+    CHECK(csp::Resources(d, 1, csp::Lt2Clocks{1.0, 0.5}).rate(ResourceKind::L2Bank) == 32.0);
     CHECK_THROWS_WITH(csp::Resources(d, 1, csp::Lt2Clocks{0.0, 0.25}), ContainsSubstring("positive"));
 }
 

@@ -281,8 +281,10 @@ struct DeviceSpecification {
             Dim l2_ports = 4;                   // feeds a, b, x in; the drain out
         } l3_tile;
         struct ComputeTile {
-            // Each L2 slot: `rows_per_slot` rows of `row_bytes` (#759), a tile's lane a row.
-            struct L2 { Dim slots = 8; Dim banks = 4; Dim rows_per_slot = 16; Dim row_bytes = 256; } l2;
+            // Each L2 slot: `rows_per_slot` rows of `row_bytes` (#759). One vector an L2 row (block-algebra-programs.md
+            // step 1b, A12): a row is 64 bytes, a 16-element vector of up to 32 bits, padded when narrower, and a slot
+            // holds a residency's tile sequence, lane m's vector v in row v·D + m (cycle/compute/l2_program.hpp).
+            struct L2 { Dim slots = 8; Dim banks = 4; Dim rows_per_slot = 64; Dim row_bytes = 64; } l2;
             struct Streamers { Dim count = 1; double bytes_per_cycle = 256.0; } streamers;
             struct L1 { Dim vectors = 2; } l1;
             // `mac`: the PE array's multiply-accumulate, by its operands' number system: "int8" (int8 x int8

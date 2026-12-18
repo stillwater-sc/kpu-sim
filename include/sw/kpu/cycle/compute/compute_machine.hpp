@@ -36,7 +36,7 @@ namespace sw::kpu::cycle {
 // compute machine below (with the stand-in L3) and the joined machine (#548, with the memory
 // subsystem's L3 tile) both built, so there is one wiring of the path.
 struct ComputeOptions {
-    L2::Config l2{6, 16, 4, 16, 4, 2, 1};   // 16-byte rows: K up to 16 int8 a command, 4 int32 a result row
+    L2::Config l2{6, 64, 4, 16, 4, 2, 1};   // 16-byte rows: a vector of 4 int8 a row (64 rows a slot), 4 int32 a result row
     std::uint32_t lanes = 4;                 // R: the array's rows
     std::uint32_t cols = 0;                  // C: its columns (0: R)
     std::uint32_t fifo_depth = 0;            // the north FIFOs' (0: C)
@@ -93,7 +93,7 @@ inline ComputeParts build_compute(Simulator& sim, Domain& kpu, Domain& l2d, Comp
                                       PanelUnit::Config{o.panel_lanes, o.panel_fma_latency, o.panel_div_latency,
                                                         o.l2.slots, o.l2.row_bytes},
                                       o.panel, program);
-    check_feeds(commands, o.panel, program);
+    check_feeds(commands, o.panel, program, o.lanes, cols);
     BlockMover& bm = *p.bm;
     L2& l2 = *p.l2;
     Streamer& st = *p.st;

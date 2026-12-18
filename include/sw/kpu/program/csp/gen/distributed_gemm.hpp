@@ -22,7 +22,8 @@
 // THE K TILE (#887): A is tiled tile x tile_k and B tile_k x tile, so each call reduces tile_k of K in the PEs, and
 // a C tile's chain is K / tile_k calls, merged in L2 as above. tile_k = K: one call per C tile, the whole reduction
 // in the output-stationary array. 0: tile_k = tile, square tiles. Given, A's and B's tiles must fit an L2 slot as the
-// machine holds them (a lane a row: A by its rows, B by its columns, tile lanes of tile_k elements) and an L3 slot.
+// machine holds them (A by its rows, B by its columns, tile lanes of tile_k elements, one vector of the array's side an
+// L2 row: cycle/compute/l2_program.hpp) and an L3 slot.
 //
 // THE SLOTS, per node. L3: A in 2a, B in 2b, C's drains in 2, C in transit from the south in 2 (rows
 // above the last). L2: a for A, b for B, a*b for the accumulators. A tile in a pool goes to slot
@@ -115,10 +116,19 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
         const std::uint64_t w = g.ab_type == "int8" ? 1 : 4;
         const std::string shape = std::to_string(g.tile) + " x " + std::to_string(tk);
         const std::string tiles_named = "A's " + shape + " and B's " + std::to_string(tk) + " x " + std::to_string(g.tile) + " tiles";
-        if (g.tile > ct.rows_per_slot || tk * w > ct.row_bytes)
-            return fail("--tile-k " + std::to_string(tk) + ": " + tiles_named + " do not fit an L2 slot of " +
-                        std::to_string(ct.rows_per_slot) + " rows of " + std::to_string(ct.row_bytes) + " bytes, a lane a row (" +
-                        std::to_string(g.tile) + " lanes of " + std::to_string(tk * w) + " bytes)");
+        // One vector an L2 row (step 1b): A's lanes in vectors of the array's rows, B's of its columns, tile-major,
+        // (nv − 1)·D + lanes rows a slot, each vector one row.
+        const auto& fab = d.cluster->compute_tile.fabric;
+        for (const Dim dv : {fab.pe_rows, fab.pe_cols}) {
+            const Dim nv = tk > dv ? (tk + dv - 1) / dv : 1;
+            const Dim rows = nv == 1 ? g.tile : (nv - 1) * dv + g.tile;
+            const std::uint64_t row = std::uint64_t(nv == 1 ? tk : dv) * w;
+            if ((nv > 1 && g.tile > dv) || rows > ct.rows_per_slot || row > ct.row_bytes)
+                return fail("--tile-k " + std::to_string(tk) + ": " + tiles_named + " do not fit an L2 slot of " +
+                            std::to_string(ct.rows_per_slot) + " rows of " + std::to_string(ct.row_bytes) +
+                            " bytes, a vector a row (" + std::to_string(g.tile) + " lanes of " + std::to_string(nv) +
+                            " vectors of " + std::to_string(row) + " bytes: " + std::to_string(rows) + " rows)");
+        }
         const std::uint64_t bytes = (std::uint64_t(g.tile) * tk * w + 63) / 64 * 64;
         if (bytes > d.cluster->l3_tile.slot_bytes)
             return fail("--tile-k " + std::to_string(tk) + ": " + tiles_named + " are " + std::to_string(bytes) +

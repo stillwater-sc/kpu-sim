@@ -901,6 +901,7 @@ TEST_CASE("run_distributed: the refusals", "[cycle][dmm][run]") {
     // A feed whose tile is not whole beats of the movers' bus: a 64-byte vector tile on a 128-byte bus.
     DeviceSpecification wide = d;
     wide.cluster->l3_tile.block_movers.bytes_per_cycle = 128;
+    wide.cluster->compute_tile.l2.row_bytes = 128;   // a beat divides the L2's row
     sw::kpu::program::platform::derive_mesh_views(wide);
     const dist::DistributedProgram bcast = dist::gen::generate_distributed_broadcast({16, 16}, wide);
     CHECK_THROWS_AS(run_distributed(bcast, wide, dist::distributed_inputs(bcast, 1)), DistributedUnsupported);
@@ -1380,6 +1381,7 @@ TEST_CASE("run_distributed: a permuted feed's pivot must be whole beats of the m
     // On a 128-byte bus the 16 x 16 fp32 tile is whole beats (1024 bytes), and its 64-byte pivot is not.
     DeviceSpecification d = deck("kpu_dmm_1x1.json");
     d.cluster->l3_tile.block_movers.bytes_per_cycle = 128;
+    d.cluster->compute_tile.l2.row_bytes = 128;   // a beat divides the L2's row
     d.movers.bm_bytes_per_cycle = 128;   // the device's view of the cluster, kept consistent
     const dist::DistributedProgram p = dist::lang::parse_distributed(kPermutedFeed);
     CHECK_THAT(unsupported(p, d), ContainsSubstring("the pivot of X[0,0] is 64 bytes, not whole beats of the movers' 128-byte bus"));
@@ -1720,9 +1722,9 @@ TEST_CASE("run_distributed: a deck's L2 rows per slot and row bytes size the nod
     const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 3));
     INFO(report(r));
     CHECK(r.ok);
-    // With the default 16 rows a slot, the 32-row tile is refused before it runs.
+    // With the default 64-byte rows, the tile's 128-byte lanes are refused before it runs.
     CHECK_THROWS_WITH(run_distributed(p, deck("kpu_dmm_1x1_fp32.json"), dist::distributed_inputs(p, 3)),
-                      ContainsSubstring("does not fit an L2 slot of 16 rows"));
+                      ContainsSubstring("does not fit an L2 slot of 64 rows of 64 bytes"));
 }
 
 TEST_CASE("run_distributed: a matmul runs at L-CA on 1x1 as L-B computes it, every init, either order, staged or not",
@@ -1778,4 +1780,157 @@ TEST_CASE("run_distributed: the checked-in csp 2 matmuls run at L-CA on 1x1 as L
         CHECK(r.ok);
         CHECK(r.mismatches.empty());
     }
+}
+
+namespace {
+
+// A 16 x 32 int32 tile, added to itself on the Combiner: 16 lanes of 32 elements, one 128-byte L2 row each.
+const char* kAddWide = R"(csp 2
+program addwide machine mesh(1x1) {
+  tensor X[16,32] int32 tile 16x32 in;
+  tensor Y[16,32] int32 tile 16x32 out;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0;
+  channel fa0 : bm.a[0] -> l2[0] slots 0;
+  channel cc0 : cf[0] -> l2[0] slots 1;
+  channel dc0 : bm.c[0] -> l3[0] slots 4;
+  channel st0 : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:0 reads 1 via in0;
+    store Y[0,0] via st0;
+  }
+  process bm.a[0] {
+    feed X[0,0] from l3[0]:0 to l2[0]:0 reads 2 via fa0;
+  }
+  process cf[0] {
+    call add(l2[0]:0, l2[0]:0) to Y[0,0] at l2[0]:1 reads 1 via cc0;
+  }
+  process bm.c[0] {
+    drain Y[0,0] from l2[0]:1 to l3[0]:4 reads 1 via dc0;
+  }
+  process bm.N[0] {
+    push Y[0,0] from l3[0]:4 to dma[0, 0] via st0;
+  }
+}
+)";
+
+// A gemm's A of 16 x 32 int8 (16 lanes of 2 vectors of 16 on a 16 x 16 array), drained as well: a drain writes a lane
+// a row back.
+const char* kGemmAndDrain = R"(csp 2
+program gemmdrain machine mesh(1x1) {
+  tensor X[16,32] int8 tile 16x32 inout;
+  tensor W[32,16] int8 tile 32x16 in;
+  tensor C[16,16] int32 tile 16x16 out;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fa0 : bm.a[0] -> l2[0] slots 0;
+  channel fb0 : bm.b[0] -> l2[0] slots 1;
+  channel cc0 : cf[0] -> l2[0] slots 2;
+  channel dc0 : bm.c[0] -> l3[0] slots 4, 5;
+  channel st0 : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:0 reads 1 via in0;
+    load W[0,0] to l3[0]:1 reads 1 via in0;
+    store C[0,0] via st0;
+  }
+  process bm.a[0] {
+    feed X[0,0] from l3[0]:0 to l2[0]:0 reads 2 via fa0;
+  }
+  process bm.b[0] {
+    feed W[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb0;
+  }
+  process cf[0] {
+    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc0;
+  }
+  process bm.c[0] {
+    drain X[0,0] from l2[0]:0 to l3[0]:5 reads 0 via dc0;
+    drain C[0,0] from l2[0]:2 to l3[0]:4 reads 1 via dc0;
+  }
+  process bm.N[0] {
+    push C[0,0] from l3[0]:4 to dma[0, 0] via st0;
+  }
+}
+)";
+
+}  // namespace
+
+TEST_CASE("run_distributed: only the array's operands are cut into vectors; a vector op's stay a lane an L2 row (step 1b)",
+          "[cycle][dmm][run][vector]") {
+    // On a 16 x 16 array, a lane of 32 elements would be 2 vectors of 16, two rows apart. The Combiner reads a lane
+    // a row, so the add's operand is moved in whole, one 128-byte row a lane, and the add is L-B's.
+    DeviceSpecification d = deck("kpu_dmm_1x1_pe16.json");
+    d.cluster->compute_tile.l2.row_bytes = 128;
+    const dist::DistributedProgram p = dist::lang::parse_distributed(kAddWide);
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 9));
+    INFO(report(r));
+    CHECK(r.ok);
+}
+
+TEST_CASE("run_distributed: a tile the array reads in several vectors a lane, also read a lane a row, is refused (step 1b)",
+          "[cycle][dmm][run][gemm]") {
+    const DeviceSpecification d = deck("kpu_dmm_1x1_pe16.json");
+    const dist::DistributedProgram p = dist::lang::parse_distributed(kGemmAndDrain);
+    CHECK_THROWS_WITH(run_distributed(p, d, dist::distributed_inputs(p, 9)),
+                      ContainsSubstring("is read by the array, cut into vectors of 16 an L2 row, and a lane a row too") &&
+                          ContainsSubstring("its lanes of 32 elements are more than one vector"));
+}
+
+namespace {
+
+// An fp32 add merged into a gemm's A, 16 x 32 (16 lanes of 2 vectors of 16 on a 16 x 16 array). A merge writes the
+// residency a lane a row, so the planner would not cut it (CodeRabbit, #909); but a Feed declares no merges, so the
+// program's own check (D4) refuses it first.
+const char* kAccIntoA = R"(csp 2
+program accintoa machine mesh(1x1) {
+  tensor X[16,32] fp32 tile 16x32 in;
+  tensor Y[16,32] fp32 tile 16x32 in;
+  tensor W[32,16] fp32 tile 32x16 in;
+  tensor C[16,16] fp32 tile 16x16 out;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0, 1, 2;
+  channel fa0 : bm.a[0] -> l2[0] slots 0, 3;
+  channel fb0 : bm.b[0] -> l2[0] slots 1;
+  channel cc0 : cf[0] -> l2[0] slots 2;
+  channel dc0 : bm.c[0] -> l3[0] slots 4;
+  channel st0 : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:0 reads 1 via in0;
+    load Y[0,0] to l3[0]:1 reads 1 via in0;
+    load W[0,0] to l3[0]:2 reads 1 via in0;
+    store C[0,0] via st0;
+  }
+  process bm.a[0] {
+    feed X[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa0;
+    feed Y[0,0] from l3[0]:1 to l2[0]:3 reads 2 via fa0;
+  }
+  process bm.b[0] {
+    feed W[0,0] from l3[0]:2 to l2[0]:1 reads 1 via fb0;
+  }
+  process cf[0] {
+    call add(l2[0]:3, l2[0]:3) acc l2[0]:0;
+    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc0;
+  }
+  process bm.c[0] {
+    drain C[0,0] from l2[0]:2 to l3[0]:4 reads 1 via dc0;
+  }
+  process bm.N[0] {
+    push C[0,0] from l3[0]:4 to dma[0, 0] via st0;
+  }
+}
+)";
+
+}  // namespace
+
+TEST_CASE("run_distributed: a merge into a Feed's residency, one the array reads in vectors, is refused (step 1b)",
+          "[cycle][dmm][run][gemm]") {
+    DeviceSpecification d = deck("kpu_dmm_1x1_pe16.json");
+    d.cluster->compute_tile.fabric.mac = "fp32";
+    d.cluster->compute_tile.l2.row_bytes = 128;
+    const dist::DistributedProgram p = dist::lang::parse_distributed(kAccIntoA);
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 9));
+    CHECK_FALSE(r.ok);
+    CHECK_THAT(r.failure, ContainsSubstring("D4 slot l2[0]:0: its results expect 0 merge(s), and the program makes 1"));
 }

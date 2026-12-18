@@ -201,30 +201,32 @@ void check_fires(const Decoded& d) {
     }
 }
 
-// The whole path's rig (test_cycle_pe_array.cpp): A (4 x 16 blocks) and B in L2, a chain of `blocks` commands.
+// The whole path's rig (test_cycle_pe_array.cpp): A (4 x 16 blocks) and B in L2, a chain of `blocks` commands. One
+// vector an L2 row: a command's 4 lanes of 4 vectors are 16 rows, lane m's vector v in row 16n + 4v + m.
 struct Chain {
     ArrayRig rig;
+    static constexpr std::uint32_t kSpan = 16;
     explicit Chain(std::uint32_t blocks) : rig(program(blocks), commands(blocks), ArrayRig::Options{}) {
         constexpr std::uint64_t kA = 0x10000, kB = 0x20000;
-        for (std::uint32_t n = 0; n < blocks; ++n)
-            for (std::uint32_t m = 0; m < 4; ++m) {
-                std::vector<std::uint8_t> ra(16), rb(16);
+        for (std::uint32_t n = 0; n < blocks; ++n) {
+            std::vector<std::vector<std::uint8_t>> la(4, std::vector<std::uint8_t>(16)), lb = la;
+            for (std::uint32_t m = 0; m < 4; ++m)
                 for (std::uint32_t k = 0; k < 16; ++k) {
-                    ra[k] = static_cast<std::uint8_t>(m * 7 + k + n);
-                    rb[k] = static_cast<std::uint8_t>(m * 3 + 2 * k + n);
+                    la[m][k] = static_cast<std::uint8_t>(m * 7 + k + n);
+                    lb[m][k] = static_cast<std::uint8_t>(m * 3 + 2 * k + n);
                 }
-                rig.l3.load(kA + std::uint64_t(n * 4 + m) * 16, ra);
-                rig.l3.load(kB + std::uint64_t(n * 4 + m) * 16, rb);
-            }
+            load_vectors(rig.l3, kA + std::uint64_t(n) * kSpan * 16, la, 4, 16);
+            load_vectors(rig.l3, kB + std::uint64_t(n) * kSpan * 16, lb, 4, 16);
+        }
     }
     static constexpr std::uint64_t kA = 0x10000, kB = 0x20000;
     static TileID ta() { return TileID{MatrixID::A, 0, 0, 0}; }
     static TileID tb() { return TileID{MatrixID::B, 0, 0, 0}; }
     static L2Program program(std::uint32_t blocks) {
-        L2Program p{l2_move(0, ta(), kA, 16, 4 * blocks), l2_move(1, tb(), kB, 16, 4 * blocks)};
+        L2Program p{l2_move(0, ta(), kA, 16, kSpan * blocks), l2_move(1, tb(), kB, 16, kSpan * blocks)};
         for (std::uint32_t n = 0; n < blocks; ++n) {
-            p.push_back(l2_feed(0, ta(), 4));
-            p.push_back(l2_feed(1, tb(), 4));
+            p.push_back(l2_feed(0, ta(), kSpan));
+            p.push_back(l2_feed(1, tb(), kSpan));
         }
         p.push_back(l2_release(0, ta()));
         p.push_back(l2_release(1, tb()));
@@ -233,7 +235,7 @@ struct Chain {
     static StreamerProgram commands(std::uint32_t blocks) {
         StreamerProgram cmds;
         for (std::uint32_t n = 0; n < blocks; ++n)
-            cmds.push_back({{0, ta(), n * 4, 4}, {1, tb(), n * 4, 4}, 16, n == 0, n + 1 == blocks, std::nullopt});
+            cmds.push_back({{0, ta(), n * kSpan, 4}, {1, tb(), n * kSpan, 4}, 16, n == 0, n + 1 == blocks, std::nullopt});
         return cmds;
     }
 };
@@ -541,10 +543,15 @@ TEST_CASE("aflow: a recorder changes nothing the run does", "[cycle][aflow]") {
 
 TEST_CASE("aflow: the window records only its clocks, and a cap stops the recording, saying where", "[cycle][aflow]") {
     SECTION("from and to") {
+        // A window of 20 clocks from 5 after the array's first multiply, the clock a plain run of the chain shows.
+        Chain plain(2);
+        REQUIRE(plain.rig.sim.run_until_idle(kLimit));
+        REQUIRE_FALSE(plain.rig.array.macs().empty());
+        const std::uint32_t from = static_cast<std::uint32_t>(plain.rig.array.macs().front().at) + 5, to = from + 20;
         Chain c(2);
         AflowWindow w;
-        w.from = 60;
-        w.to = 80;
+        w.from = from;
+        w.to = to;
         AflowRecorder rec(w, c.rig.kpu.period_ps(), "test");
         rec.attach(0, "array", c.rig.array, c.rig.st);
         REQUIRE(c.rig.sim.run_until_idle(kLimit));
@@ -552,12 +559,12 @@ TEST_CASE("aflow: the window records only its clocks, and a cap stops the record
         const AflowRecord ar = rec.finish(c.rig.kpu.cycle());
         const Decoded d = decode(ar, 0, 8);
         REQUIRE_FALSE(d.pes.empty());
-        for (const PeR& e : d.pes) CHECK((e.clock >= 60 && e.clock < 80));
-        for (const LaneR& l : d.lanes) CHECK((l.clock >= 60 && l.clock < 80));
-        for (const EdgeR& e : d.edges) CHECK((e.clock >= 60 && e.clock < 80));
+        for (const PeR& e : d.pes) CHECK((e.clock >= from && e.clock < to));
+        for (const LaneR& l : d.lanes) CHECK((l.clock >= from && l.clock < to));
+        for (const EdgeR& e : d.edges) CHECK((e.clock >= from && e.clock < to));
         CHECK(d.rows.size() == c.rig.st.issues().size());   // the rows are whole, whatever the window
-        CHECK(ar.manifest["window"]["from"] == 60);
-        CHECK(ar.manifest["window"]["to"] == 80);
+        CHECK(ar.manifest["window"]["from"] == from);
+        CHECK(ar.manifest["window"]["to"] == to);
         CHECK(ar.manifest["truncated_at"].is_null());
     }
     SECTION("a cap that is too small") {

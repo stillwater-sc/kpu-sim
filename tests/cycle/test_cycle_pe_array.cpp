@@ -317,27 +317,29 @@ TEST_CASE("The whole path, L3 to the array: one command's int32 results exact, a
     const auto run = [&](std::uint32_t blocks) {
         const std::uint32_t K = 16 * blocks;
         const Matrix a = operand(12, 4, K), b = operand(13, K, 4);
-        L2Program p{l2_move(0, ta, kA, 16, 4 * blocks), l2_move(1, tb, kB, 16, 4 * blocks)};
+        // Each command's 16 elements a lane are 4 vectors of 4, one an L2 row: 16 rows a command.
+        const std::uint32_t span = vector_rows(4, 16, 4);
+        L2Program p{l2_move(0, ta, kA, 16, span * blocks), l2_move(1, tb, kB, 16, span * blocks)};
         StreamerProgram cmds;
         for (std::uint32_t n = 0; n < blocks; ++n) {
-            p.push_back(l2_feed(0, ta, 4));
-            p.push_back(l2_feed(1, tb, 4));
-            cmds.push_back({{0, ta, n * 4, 4}, {1, tb, n * 4, 4}, 16, n == 0, n + 1 == blocks, std::nullopt});
+            p.push_back(l2_feed(0, ta, span));
+            p.push_back(l2_feed(1, tb, span));
+            cmds.push_back({{0, ta, n * span, 4}, {1, tb, n * span, 4}, 16, n == 0, n + 1 == blocks, std::nullopt});
         }
         p.push_back(l2_release(0, ta));
         p.push_back(l2_release(1, tb));
         ArrayRig r(p, cmds, ArrayRig::Options{});
-        // L2 row n*4 + m holds lane m's block n: A's row m, B's column m.
-        for (std::uint32_t n = 0; n < blocks; ++n)
-            for (std::uint32_t m = 0; m < 4; ++m) {
-                std::vector<std::uint8_t> ra(16), rb(16);
+        // Command n's lane m: A's row m, B's column m, elements n*16 to n*16 + 15, in rows n*span + v*4 + m.
+        for (std::uint32_t n = 0; n < blocks; ++n) {
+            std::vector<std::vector<std::uint8_t>> la(4, std::vector<std::uint8_t>(16)), lb = la;
+            for (std::uint32_t m = 0; m < 4; ++m)
                 for (std::uint32_t k = 0; k < 16; ++k) {
-                    ra[k] = static_cast<std::uint8_t>(a[m][n * 16 + k]);
-                    rb[k] = static_cast<std::uint8_t>(b[n * 16 + k][m]);
+                    la[m][k] = static_cast<std::uint8_t>(a[m][n * 16 + k]);
+                    lb[m][k] = static_cast<std::uint8_t>(b[n * 16 + k][m]);
                 }
-                r.l3.load(kA + std::uint64_t(n * 4 + m) * 16, ra);
-                r.l3.load(kB + std::uint64_t(n * 4 + m) * 16, rb);
-            }
+            load_vectors(r.l3, kA + std::uint64_t(n) * span * 16, la, 4, 16);
+            load_vectors(r.l3, kB + std::uint64_t(n) * span * 16, lb, 4, 16);
+        }
         REQUIRE(r.sim.run_until_idle(kLimit));
         const Matrix c = product(a, b);
         if (blocks == 1) check_wavefront(r.array, r.north, 0, 4, 4, 16, c);

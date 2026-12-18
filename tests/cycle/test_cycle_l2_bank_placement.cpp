@@ -100,10 +100,12 @@ TEST_CASE("L2 bank placement: the rungs at L-CA with the base bank at 0 and at s
     };
     for (const Want& w : {Want{"matmul_int8_32x16x32_t16_pe16.csp", false, 499, 19, 16, 15},
                           Want{"matmul_int8_32x16x32_t16_pe16.csp", true, 496, 19, 15, 10},
-                          // 4 tiles a command, a vector a tile into each lane (block-algebra-programs.md step 1a):
-                          // its tiles held 48 clocks longer, and the vector reads meeting the Writebacks' at the banks
-                          Want{"matmul_int8_32x64x32_k64_pe16.csp", false, 756, 29, 0, 0},
-                          Want{"matmul_int8_32x64x32_k64_pe16.csp", true, 756, 77, 0, 0},
+                          // 4 tiles a command, a vector a tile into each lane (block-algebra-programs.md step 1a), and
+                          // one vector an L2 row (step 1b): a 16 x 64 tile is 64 rows, filled at about 2 clocks a row
+                          // through today's L2 (a mover's crossing, 4 banks of one write port for both fills), so the
+                          // second command waits for its tiles; the bank plan's groups size the fill
+                          Want{"matmul_int8_32x64x32_k64_pe16.csp", false, 931, 54, 0, 0},
+                          Want{"matmul_int8_32x64x32_k64_pe16.csp", true, 931, 84, 0, 0},
                           Want{"matmul_int8_32x64x32_t16_pe16_l2acc.csp", false, 1936, 117, 16, 15},
                           Want{"matmul_int8_32x64x32_t16_pe16_l2acc.csp", true, 1927, 119, 15, 10}}) {
         CAPTURE(w.file, w.skew);

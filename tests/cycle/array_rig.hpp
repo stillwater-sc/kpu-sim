@@ -51,7 +51,7 @@ private:
 
 struct ArrayRig {
     struct Options {
-        L2::Config l2{2, 16, 4, 16, 4, 2, 1};   // 16-byte rows: K up to 16 int8 elements a command
+        L2::Config l2{2, 64, 4, 16, 4, 2, 1};   // 16-byte rows, a vector a row: a chain's vectors in 64 rows
         std::uint32_t lanes = 4;                 // R = C
         std::uint32_t read_delay = 32;
         std::uint32_t bus_bytes = 16;
@@ -85,7 +85,7 @@ struct ArrayRig {
                                commands)),
           array(sim.add<PEArray>("array", kpu, PEArray::Config{o.lanes, o.lanes, 1, true})),
           north(sim.add<ResultSink>("north", kpu)) {
-        check_feeds(commands, program);
+        check_feeds(commands, program, o.lanes, o.lanes);
         auto& l3_reads = sim.link<L3RowRead>("bm->l3 reads", bm, l3, 2);
         auto& l3_data = sim.link<Beat>("l3->bm", l3, bm, 2);
         auto& l3_writes = sim.link<Beat>("bm->l3 writes", bm, l3, 2);
