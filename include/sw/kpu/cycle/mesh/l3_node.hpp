@@ -70,6 +70,15 @@ inline constexpr std::uint32_t l3_read_port(NodeMover m) { return static_cast<st
 // A send mover's id in its beats: its node and side (N, E, S, W = 0..3).
 inline constexpr std::uint32_t sender_id(std::uint32_t node, std::uint32_t side) { return node * kSends + side; }
 
+// The array's space-time map (#913; docs/plans/space-time-schedule.md, decision Q2): the PE array and the Streamer
+// run output-stationary, tau = (1, 1, 1) with u = (0, 0, 1), and nothing else. Why a deck's cluster asks for
+// another map, or empty: a deck that names one is refused, never run as output-stationary.
+inline std::string non_os_refusal(const program::platform::DeviceSpecification& d) {
+    if (!d.cluster || d.cluster->compute_tile.fabric.dataflow == "os") return {};
+    return "device \"" + d.name + "\": cluster.compute_tile.fabric.dataflow is '" + d.cluster->compute_tile.fabric.dataflow +
+           "'; the cycle core's PE array runs output-stationary (os) only";
+}
+
 struct NodeConfig {
     std::uint32_t node = 0;
     std::uint32_t l3_slots = 16, l3_slot_bytes = 4096, l3_banks = 4, l3_bank_ports = 1;
@@ -100,6 +109,8 @@ struct NodeConfig {
         c.node = node;
         c.device = d.name;
         const auto& k = *d.cluster;
+        if (std::string why = non_os_refusal(d); !why.empty())   // #913: never run another map as os
+            throw std::invalid_argument("cycle::NodeConfig: " + why);
         // The slots' sizes, from the deck (#759): before the movers' bus is checked against the L2's row.
         c.l3_slot_bytes = k.l3_tile.slot_bytes;
         c.l2.rows_per_slot = k.compute_tile.l2.rows_per_slot;

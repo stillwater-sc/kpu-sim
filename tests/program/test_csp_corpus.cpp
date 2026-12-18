@@ -150,6 +150,19 @@ TEST_CASE("CSP corpus: the mesh machine runs an int8 program, every tile it leav
     CHECK(lt2.makespan > 0);
 }
 
+TEST_CASE("CSP corpus: a deck whose array is not output-stationary is not run at L-CA, and says why (#913)",
+          "[program][csp][corpus][platform]") {
+    platform::DeploymentSpec spec = platform::read_spec_file(kMesh);
+    spec.device(0).cluster->compute_tile.fabric.dataflow = "ws";
+    platform::derive_mesh_views(spec.device(0));
+    platform::VirtualPlatform vp(spec);
+    const csp::DistributedProgram p = program("matmul_int8_8_t4.csp");
+    const auto h = vp.load_mesh(p, csp::distributed_inputs(p));
+    const auto lca = vp.run_mesh(h, ExecutionLevel::CycleAccurate);
+    REQUIRE(lca.not_run);
+    CHECK_THAT(*lca.not_run, ContainsSubstring("cluster.compute_tile.fabric.dataflow is 'ws'"));
+}
+
 TEST_CASE("CSP corpus: a program's identity is its canonical text", "[program][csp][corpus][platform]") {
     platform::VirtualPlatform vp(platform::read_spec_file(kMesh));
     const std::string text = read(std::string(kCsp2) + "matmul_48x48x48_t16.csp");
