@@ -568,6 +568,30 @@ class ServerTest(unittest.TestCase):
         live.unsubscribe(narrow)
         self.assertEqual(live.scans, {})
 
+    def test_discovery_checks_each_directory_at_its_read(self):
+        # The race CodeRabbit found: a database checked, then swapped for a link out of the root before its scan.
+        # Discovery is handed the stored path, and must not follow the link.
+        if not self.symlink:
+            self.skipTest("this filesystem cannot make symlinks")
+        db = self.root / "raced"
+        (db / "r1").mkdir(parents=True)
+        (db / "r1" / "run.json").write_text(run_json("s1"))
+        base = core.database(self.root, "raced")
+        self.assertIsNotNone(base)
+        shutil.rmtree(db)
+        os.symlink(self.tmp / "elsewhere", db)   # holds a kpu-run run.json (device "outside-device")
+        self.addCleanup(db.unlink)
+        self.assertEqual(core.discover_runs(self.root, base), [])
+        self.assertIsNone(core.run_manifest(base, self.root.resolve()))
+        # A directory under a database swapped the same way, below the start: not followed either.
+        sub = self.root / "raced2" / "inner"
+        sub.parent.mkdir()
+        self.addCleanup(shutil.rmtree, sub.parent, True)
+        os.symlink(self.tmp / "elsewhere", sub)
+        self.assertEqual(core.discover_runs(self.root, core.database(self.root, "raced2")), [])
+        self.assertFalse(core.unlinked(self.root.resolve(), sub))
+        self.assertTrue(core.unlinked(self.root.resolve(), self.root.resolve() / "2026-11-25-mm64"))
+
     def test_a_root_given_through_a_link_still_watches_its_databases(self):
         # macOS's temporary directory is /var, a link to /private/var; Windows' can be an 8.3 name. A poller given
         # the root as written must still see the databases core.database resolves under it.

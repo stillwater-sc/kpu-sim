@@ -190,15 +190,32 @@ def _bundle_kind(p):
     return None
 
 
-def run_manifest(d):
+def run_manifest(d, root=None):
     """Directory `d`'s run manifest: its run.json, read when it is a file and not a link (a link could publish
     a manifest from outside the root) and kept when it is a kpu-run one. None otherwise. Discovery and Open
     share it, so a directory is a run directory to both or to neither."""
     p = Path(d) / "run.json"
     if p.is_symlink() or not p.is_file():
         return None
+    if root is not None and not unlinked(root, d):
+        return None
     m = _json(p)
+    # Checked again after the read: a directory swapped for a link meanwhile does not publish what it led to.
+    if root is not None and not unlinked(root, d):
+        return None
     return m if isinstance(m, dict) and m.get("format") == "kpu-run" else None
+
+
+def unlinked(root, p):
+    """Whether `p` is the root or a path under it, reached without a link: it resolves to itself. Discovery checks
+    each directory it reads, at the read, so a directory replaced by a link (out of the root, say) after a
+    database was checked is not followed."""
+    try:
+        q = Path(p).resolve(strict=True)
+    except (OSError, RuntimeError):
+        return False
+    r = Path(root)
+    return q == Path(p) and (q == r or r in q.parents)
 
 
 def discover_runs(root, base=None):
@@ -212,9 +229,15 @@ def discover_runs(root, base=None):
     runs = []
 
     def walk(d, depth):
+        # Every directory is checked as it is read, not once for the scan: os.scandir would follow a directory
+        # replaced by a link since its parent was listed (or since the database was checked).
+        if not unlinked(root, d):
+            return
         try:
             entries = sorted(os.scandir(d), key=lambda e: e.name)
         except OSError:
+            return
+        if not unlinked(root, d):
             return
         manifest = next((e for e in entries if e.name == "run.json"), None)
         # A run.json that is a link is not read: it could publish a manifest from outside the root.
@@ -222,7 +245,7 @@ def discover_runs(root, base=None):
             # The version first: if run.json is replaced after it is read, the next poll still
             # sees a version this one did not, and sends the change.
             version = _version(Path(d) / "run.json")
-            m = run_manifest(d)
+            m = run_manifest(d, root)
             if m is not None:
                 runs.append(_run(root, Path(d), m, version))
                 return
@@ -232,19 +255,19 @@ def discover_runs(root, base=None):
             p = Path(e.path)
             if e.is_dir():
                 kind = _bundle_kind(p)
-                if kind:
+                if kind and unlinked(root, p):   # after its manifest was read
                     runs.append(_bare(root, p, kind))
                 elif depth < MAX_DEPTH:
                     walk(p, depth + 1)
             elif e.is_file() and e.name.endswith(".json"):
                 kind = _trace_kind(p)
-                if kind:
+                if kind and unlinked(root, d):
                     runs.append(_bare(root, p, kind))
 
     # A start that is itself a bundle is the run of its one artifact, as its parent lists it: a database opened
     # on a bundle, or a root that is one. A kpu-run manifest beside it makes it a run directory instead.
-    kind = _bundle_kind(start) if run_manifest(start) is None else None
-    if kind:
+    kind = _bundle_kind(start) if run_manifest(start, root) is None else None
+    if kind and unlinked(root, start):
         runs.append(_bare(root, start, kind))
     else:
         walk(start, 0)
@@ -372,7 +395,7 @@ def list_dirs(root, rel):
         if e.name.startswith(".") or e.is_symlink() or not e.is_dir():
             continue
         p = Path(e.path)
-        out.append({"name": e.name, "path": _rel(root, p), "run": run_manifest(p) is not None})
+        out.append({"name": e.name, "path": _rel(root, p), "run": run_manifest(p, root) is not None})
     here = _rel(root, d) if d != root else ""
     parent = None if d == root else (_rel(root, d.parent) if d.parent != root else "")
     return {"path": here, "parent": parent, "dirs": out}

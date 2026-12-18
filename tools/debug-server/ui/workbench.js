@@ -178,8 +178,14 @@ function renderTree(focusSelected) {
   if (sel) sel.scrollIntoView({ block: "nearest" });
   if (had) {
     const rows = [...box.querySelectorAll(".row")];
-    const back = focusSelected ? sel
+    let back = focusSelected ? sel
       : rows.find(r => (r.dataset.id && hadKey === "id:" + r.dataset.id) || (r.dataset.key && hadKey === "key:" + r.dataset.key));
+    // A row inside a closed folder is hidden and cannot take focus (a refresh can move a run into one): the
+    // outermost closed folder's own row takes it.
+    let shut = null;
+    for (let li = back && back.closest("li"); li; li = li.parentElement && li.parentElement.closest("li"))
+      if (li.classList.contains("closed")) shut = li;
+    if (shut) back = shut.querySelector(":scope > .row");
     (back || box).focus({ preventScroll: true });
   }
 }
