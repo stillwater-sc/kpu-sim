@@ -14,8 +14,13 @@
 //     at most the Streamer's crossing: its entries turn over once every `sync` L2 clocks (the synchronizer);
 //   - a fill, per operand (each has its own BlockMover): the least of the mover's bus (bytes a clock / row bytes),
 //     the L2's write ports (banks x write ports, scaled), and the mover's crossing into the L2, whose entries turn
-//     over once every `sync` L2 clocks. With the defaults that is the crossing's: 4 entries every 2 L2 clocks, 8 array
-//     clocks, 0.5 rows a clock, which is what step 1b measured (a 64-row Move in 130 to 150 clocks).
+//     over once every `sync` L2 clocks. A beat is seen at the L2's `sync`-th edge after its push, 4 to 8 array clocks
+//     with the defaults, and its credit returns 2 array clocks after the L2 takes it: about 8 clocks a turnover, and
+//     the formula takes exactly 8 (adding the credit's 2 on top would predict 0.4 rows a clock, a 64-row Move in 160
+//     clocks or more; step 1b measured 130 to 150, its start-up included). With the defaults the crossing gives 0.5
+//     rows a clock an operand;
+//   - the fills together: the two operands' movers write through the same ports, so the two fills share banks x
+//     write ports a clock (1 row an array clock on the defaults, against the 2 they need).
 //
 // A bound is a required rate above the provided one. It says the run will wait, not that it is wrong: the credits
 // hold the schedule to the slower rate.
@@ -43,6 +48,7 @@ struct ScheduleRates {
     double reads_provided = 0;         // L2 rows a clock the Streamer can read, both sides together
     double fill_needed[2] = {0, 0};    // rows a clock an operand's next tile needs, A and B (double buffering, no reuse)
     double fill_provided = 0;          // rows a clock one operand's BlockMover can write into the L2
+    double writes_provided = 0;        // rows a clock the L2's write ports take, both fills together
     std::string fill_limit;            // what sets fill_provided
     std::vector<std::string> bounds;   // each rate the schedule needs that the L2 does not give, in words
 
@@ -60,7 +66,7 @@ struct ScheduleRates {
           << ": reads A " << n(reads_needed[0]) << ", B " << n(reads_needed[1]) << " a clock (the L2 serves "
           << n(reads_provided) << "); fills A " << n(fill_needed[0]) << ", B " << n(fill_needed[1])
           << " rows a clock while a tile streams (the L2 fills " << n(fill_provided) << " an operand: " << fill_limit
-          << ")\n";
+          << "; its write ports take " << n(writes_provided) << " for both)\n";
         for (const std::string& b : bounds) o << indent << b << "\n";
         return o.str();
     }
@@ -88,6 +94,7 @@ inline ScheduleRates schedule_rates(const program::platform::DeviceSpecification
     const double ports = double(c.l2.banks) * c.l2.write_ports * per_l2;
     const double crossing = double(c.mover_l2_link) / turnover;
     r.fill_provided = std::min({bus, ports, crossing});
+    r.writes_provided = ports;
     std::ostringstream lim;
     if (r.fill_provided == crossing)
         lim << "the mover's crossing, " << c.mover_l2_link << " entries every " << sync << " L2 clocks";
@@ -110,6 +117,10 @@ inline ScheduleRates schedule_rates(const program::platform::DeviceSpecification
             r.bounds.push_back(std::string("fill-bound: ") + (s == 0 ? "A" : "B") + " needs " + n(r.fill_needed[s]) +
                                " row a clock while a tile streams, the L2 provides " + n(r.fill_provided) +
                                " (the commands wait for their tiles unless a tile is reused)");
+    const double fills = r.fill_needed[0] + r.fill_needed[1];
+    if (fills > r.writes_provided + 1e-9)
+        r.bounds.push_back("fill-bound: the two fills need " + n(fills) + " rows a clock, the L2's write ports take " +
+                           n(r.writes_provided));
     return r;
 }
 

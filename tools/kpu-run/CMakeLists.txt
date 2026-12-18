@@ -149,13 +149,14 @@ if(KPU_BUILD_TESTS)
     endforeach()
     # The schedule's rates beside the deck's L2 (#918, docs/plans/space-time-schedule.md §3.4): the k64 rung is named
     # fill-bound before it runs. Each operand needs a row a clock while its tile streams, and the mover's crossing into
-    # the L2 gives 0.5, which is #909's 756 -> 931. The reads, two rows a clock, are within the L2's.
+    # the L2 gives 0.5, which is #909's 756 -> 931; the two fills together need 2 rows a clock of the L2's write ports,
+    # which take 1. The reads, two rows a clock, are within the L2's.
     add_test(NAME kpu_run_rung_k64_fill_bound
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
             -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_32x64x32_k64_pe16.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_pe16.json$<SEMICOLON>--level$<SEMICOLON>cycle-accurate
             -DEXPECT_CODE=0
-            -DMUST_MATCH=reads.A.1,.B.1.a.clock..the.L2.serves.2.*fill-bound:.A.needs.1.row.a.clock.while.a.tile.streams,.the.L2.provides.0.5.*fill-bound:.B.needs.1.row
+            -DMUST_MATCH=reads.A.1,.B.1.a.clock..the.L2.serves.2.*fill-bound:.A.needs.1.row.a.clock.while.a.tile.streams,.the.L2.provides.0.5.*fill-bound:.B.needs.1.row.*fill-bound:.the.two.fills.need.2.rows.a.clock,.the.L2.s.write.ports.take.1
             -DMUST_NOT_MATCH=read-bound
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     set_tests_properties(kpu_run_rung_k64_fill_bound PROPERTIES LABELS "program;driver;cycle;dmm;schedule")

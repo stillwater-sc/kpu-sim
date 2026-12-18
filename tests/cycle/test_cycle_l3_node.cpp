@@ -369,18 +369,23 @@ TEST_CASE("node: the schedule's rates beside the deck's L2, and the bounds they 
     // write ports 1). So the reads are within, and each operand is fill-bound: step 1b's 756 -> 931 on k64.
     CHECK(r.reads_provided == 2.0);
     CHECK(r.fill_provided == 0.5);
+    // The two fills share the L2's write ports: 4 banks x 1 a 250 MHz clock take 1 row an array clock, and they need 2.
+    CHECK(r.writes_provided == 1.0);
     CHECK_THAT(r.fill_limit, ContainsSubstring("the mover's crossing, 4 entries every 2 L2 clocks"));
-    REQUIRE(r.bounds.size() == 2);
+    REQUIRE(r.bounds.size() == 3);
     CHECK_THAT(r.bounds[0], ContainsSubstring("fill-bound: A needs 1 row a clock while a tile streams, the L2 provides 0.5"));
     CHECK_THAT(r.bounds[1], ContainsSubstring("fill-bound: B needs 1"));
+    CHECK_THAT(r.bounds[2], ContainsSubstring("fill-bound: the two fills need 2 rows a clock, the L2's write ports take 1"));
     CHECK_THAT(r.describe(), ContainsSubstring("reads A 1, B 1 a clock (the L2 serves 2)"));
     // At 500 MHz the crossing turns over in 4 array clocks: a fill of 1 row a clock, the bus's, and no bound.
     const ScheduleRates fast = schedule_rates(d, 1.0, 0.5);
     CHECK(fast.fill_provided == 1.0);
     CHECK(fast.reads_provided == 4.0);
+    CHECK(fast.writes_provided == 2.0);
     CHECK(fast.bounds.empty());
     // At 125 MHz the reads are bound too: 4 banks x 2 ports serve 1 row an array clock, and the sides need 2.
     const ScheduleRates slow = schedule_rates(d, 1.0, 0.125);
     CHECK(slow.reads_provided == 1.0);
     CHECK_THAT(slow.bounds.front(), ContainsSubstring("read-bound: the two sides need 2 rows a clock, the L2 serves 1"));
+    CHECK_THAT(slow.bounds.back(), ContainsSubstring("the two fills need 2 rows a clock, the L2's write ports take 0.5"));
 }
