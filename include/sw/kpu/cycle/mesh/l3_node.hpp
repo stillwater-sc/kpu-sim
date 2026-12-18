@@ -112,6 +112,7 @@ struct NodeConfig {
     // fabric_rows x fabric_cols, derived by the Streamer.
     std::optional<::sw::kpu::schedule::ScheduleDerivation> array_schedule;
     std::size_t streamer_link = 32, result_link = 16;
+    std::size_t mover_l2_link = 4;   // each BlockMover's crossings into and out of the L2: entries (schedule_rates.hpp)
     std::size_t vector_rows = 16;   // the L1 vector buffer: rows each lane holds (#618, decision 7)
     // The panel unit (step 5c): its lanes (the largest diagonal tile), its latencies, and its crossings' entries.
     std::uint32_t panel_lanes = 16, panel_fma_latency = 4, panel_div_latency = 12;
@@ -247,9 +248,9 @@ public:
             auto& l3_reads = sim.link<L3RowRead>(w + " l3 reads", *bm_[k], *port_[k], 2);
             auto& l3_data = sim.link<Beat>(w + " l3 data", *port_[k], *bm_[k], 2);
             auto& l3_writes = sim.link<Beat>(w + " l3 writes", *bm_[k], *port_[k], 2);
-            auto& w2 = sim.crossing<L2RowWrite>(w + " l2 writes", *bm_[k], *l2_, 4);
-            auto& r2 = sim.crossing<L2RowRead>(w + " l2 reads", *bm_[k], *l2_, 4);
-            auto& d2 = sim.crossing<L2RowData>(w + " l2 data", *l2_, *bm_[k], 4);
+            auto& w2 = sim.crossing<L2RowWrite>(w + " l2 writes", *bm_[k], *l2_, c.mover_l2_link);
+            auto& r2 = sim.crossing<L2RowRead>(w + " l2 reads", *bm_[k], *l2_, c.mover_l2_link);
+            auto& d2 = sim.crossing<L2RowData>(w + " l2 data", *l2_, *bm_[k], c.mover_l2_link);
             auto& cr = sim.crossing<SlotCredit>(w + " l2 credits", *l2_, *bm_[k], c.l2.slots, 2, 2);
             bm_[k]->connect(l3_reads, l3_data, l3_writes, w2, r2, d2, cr);
             l2_->connect_mover(l2_port(m), w2, r2, d2, cr);

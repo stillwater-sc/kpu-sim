@@ -58,6 +58,13 @@ Per operand, 4 reads per SRAM clock. So **a bank group of 4 banks per operand st
   BlockMover, drain C     read (writeback) ≤ 4                 after a C tile is final
 ```
 
+The Streamer's and the fills' rates are derived, not assumed: they are the array's schedule's
+(`docs/plans/space-time-schedule.md` §3.3–§3.4; `schedule::ScheduleDerivation::reads_per_clock` and
+`fill_rows_per_clock`). Under output-stationary, τ = (1, 1, 1), each side reads one vector an array clock, and each
+operand's next tile, with no reuse, needs one row an array clock: 4 a 250 MHz SRAM clock. `kpu-run` prints them beside
+the deck's L2 for every run (`cycle/system/schedule_rates.hpp`, #918). Today's L2 fills an operand at 0.5 rows an array
+clock, set by the BlockMover's crossing (4 entries every 2 SRAM clocks), so every pe16 rung is named fill-bound.
+
 The operand path (the first four rows) is the user's double/triple-buffer pair: **the Streamer reads the current
 buffer while the BlockMover fills the next one.** Its peak is 8 reads + 8 writes = 16 accesses per SRAM clock. The
 result path (the last three rows) is its own pair: the Combiner writes the current C buffer while the drain reads

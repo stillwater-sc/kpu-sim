@@ -18,6 +18,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <sw/kpu/cycle/mesh/l3_node.hpp>
+#include <sw/kpu/cycle/system/schedule_rates.hpp>
 
 #include <array>
 #include <sw/kpu/cycle/simulator.hpp>
@@ -350,4 +351,41 @@ TEST_CASE("node: the refusals", "[cycle][mesh][node]") {
     no_link.sends[0] = {{0, 1, 2, 0, 1}};
     c.node = 5;
     CHECK_THROWS_WITH(L3Node(sim, kpu, l2d, c, no_link), ContainsSubstring("sends on side N, which has no link"));
+}
+
+TEST_CASE("node: the schedule's rates beside the deck's L2, and the bounds they name (#918)", "[cycle][mesh][node][schedule]") {
+    using sw::kpu::program::platform::read_spec_file;
+    const auto d = read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1_pe16.json").device(0);
+    // The machine's clocks: a 1 GHz array, a 250 MHz L2.
+    const ScheduleRates r = schedule_rates(d, 1.0, 0.25);
+    // os on 16 x 16: one vector a clock a side, and under double buffering one fill row a clock an operand.
+    CHECK(r.derivation.map.tau == sw::kpu::schedule::Vec3{1, 1, 1});
+    CHECK(r.reads_needed[0] == 1.0);
+    CHECK(r.reads_needed[1] == 1.0);
+    CHECK(r.fill_needed[0] == 1.0);
+    CHECK(r.fill_needed[1] == 1.0);
+    // The L2: 4 banks x 2 read ports a 250 MHz clock serve 2 rows an array clock, the two sides' need exactly. A fill
+    // is the mover's crossing's: 4 entries every 2 L2 clocks, 8 array clocks, 0.5 rows a clock (its bus carries 1, the
+    // write ports 1). So the reads are within, and each operand is fill-bound: step 1b's 756 -> 931 on k64.
+    CHECK(r.reads_provided == 2.0);
+    CHECK(r.fill_provided == 0.5);
+    // The two fills share the L2's write ports: 4 banks x 1 a 250 MHz clock take 1 row an array clock, and they need 2.
+    CHECK(r.writes_provided == 1.0);
+    CHECK_THAT(r.fill_limit, ContainsSubstring("the mover's crossing, 4 entries every 2 L2 clocks"));
+    REQUIRE(r.bounds.size() == 3);
+    CHECK_THAT(r.bounds[0], ContainsSubstring("fill-bound: A needs 1 row a clock while a tile streams, the L2 provides 0.5"));
+    CHECK_THAT(r.bounds[1], ContainsSubstring("fill-bound: B needs 1"));
+    CHECK_THAT(r.bounds[2], ContainsSubstring("fill-bound: the two fills need 2 rows a clock, the L2's write ports take 1"));
+    CHECK_THAT(r.describe(), ContainsSubstring("reads A 1, B 1 a clock (the L2 serves 2)"));
+    // At 500 MHz the crossing turns over in 4 array clocks: a fill of 1 row a clock, the bus's, and no bound.
+    const ScheduleRates fast = schedule_rates(d, 1.0, 0.5);
+    CHECK(fast.fill_provided == 1.0);
+    CHECK(fast.reads_provided == 4.0);
+    CHECK(fast.writes_provided == 2.0);
+    CHECK(fast.bounds.empty());
+    // At 125 MHz the reads are bound too: 4 banks x 2 ports serve 1 row an array clock, and the sides need 2.
+    const ScheduleRates slow = schedule_rates(d, 1.0, 0.125);
+    CHECK(slow.reads_provided == 1.0);
+    CHECK_THAT(slow.bounds.front(), ContainsSubstring("read-bound: the two sides need 2 rows a clock, the L2 serves 1"));
+    CHECK_THAT(slow.bounds.back(), ContainsSubstring("the two fills need 2 rows a clock, the L2's write ports take 0.5"));
 }
