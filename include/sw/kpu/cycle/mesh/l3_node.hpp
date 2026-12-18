@@ -180,6 +180,15 @@ struct NodeProgram {
 class L3Node {
 public:
     L3Node(Simulator& sim, Domain& kpu, Domain& l2d, const NodeConfig& c, const NodeProgram& p) : cfg_(c) {
+        // The PE array runs output-stationary alone, as non_os_refusal holds a deck to: a NodeConfig built directly
+        // is held to it too, before the Streamer reads on another map's clocks into an array that cannot meet them.
+        if (c.array_schedule && (c.array_schedule->map.tau != ::sw::kpu::schedule::Vec3{1, 1, 1} ||
+                                 c.array_schedule->map.proj != ::sw::kpu::schedule::Vec3{0, 0, 1}))
+            throw std::invalid_argument("cycle::L3Node: its schedule is tau = " +
+                                        ::sw::kpu::schedule::to_string(c.array_schedule->map.tau) + ", u = " +
+                                        ::sw::kpu::schedule::to_string(c.array_schedule->map.proj) +
+                                        "; the cycle core's PE array runs output-stationary, tau = (1, 1, 1), "
+                                        "u = (0, 0, 1), only");
         if (c.l2.movers != kFeeds + 1)
             throw std::invalid_argument("cycle::L3Node: an L2 of " + std::to_string(c.l2.movers) +
                                         " BlockMover ports; a node's are its feeds a, b, x and its drain");

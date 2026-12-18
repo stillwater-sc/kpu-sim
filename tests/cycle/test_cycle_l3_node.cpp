@@ -269,6 +269,15 @@ TEST_CASE("node: the refusals", "[cycle][mesh][node]") {
     w.mover = 0;
     off_port.l2 = {move(0, 1, 0, 0), w, l2_release(0, l2_tile(1))};
     CHECK_THROWS_WITH(L3Node(sim, kpu, l2d, c, off_port), ContainsSubstring("the drain (port 3) writes back"));
+    {   // A schedule the PE array cannot run, set directly (#916; CodeRabbit, local review): refused when built.
+        namespace sch = sw::kpu::schedule;
+        NodeConfig skew = c;
+        skew.array_schedule = sch::derive({{2, 2, 1}, {0, 0, 1}, "skew 2"}, sch::Rdg::matmul(), skew.fabric_rows,
+                                          skew.fabric_cols, sch::Links::pe_array());
+        CHECK_THROWS_WITH(L3Node(sim, kpu, l2d, skew, NodeProgram{}),
+                          ContainsSubstring("its schedule is tau = (2, 2, 1), u = (0, 0, 1)") &&
+                              ContainsSubstring("runs output-stationary"));
+    }
     // A feed's port takes no writes: its port has no write port.
     {
         Simulator q;
