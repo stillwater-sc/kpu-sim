@@ -7,18 +7,18 @@
 // (l1_lanes.hpp), which streams it into the array. It signals `completed` when its last read lands.
 //
 // A COMMAND names its A and B operands (a slot, its tile, the first row, and the lanes: h A rows, w
-// B rows, B pre-arranged in L2 as one row per column), and `k`, the elements each lane streams (at
-// most an L2 row's: the row holds the lane's elements of every tile in the command's sequence until
-// docs/plans/block-algebra-programs.md step 1b). A longer sequence is a chain of commands; only the
-// chain's first command marks its elements `first` and only its last marks them `last` (cmd_chain
-// MORE/CONTINUES).
+// B rows, B pre-arranged in L2 by its columns), and `k`, the elements each lane streams over the
+// command's sequence of tiles (its vectors' rows within the slot). A sequence may also run as a chain of
+// commands; only the chain's first command marks its elements `first` and only its last marks them `last`
+// (cmd_chain MORE/CONTINUES).
 //
 // THE VECTORS (block-algebra-programs.md §3.1, decisions A1 and A10): an L1 lane is as deep as its side of
 // the array, an A lane R elements (`lane_depth`) and a B lane C. A command consumes a sequence of tiles, and
 // lane m streams row m of each A tile (column m of each B tile) in turn: one VECTOR a tile, one L2 read of
 // `depth` elements (a partial tile's may be shorter), each written into the lane as the one before it leaves.
-// The read of lane m's vector v is the L2 read of elements [v depth, (v + 1) depth) of the lane's row; it
-// returns the row's slice, and the L2 counts it as one read (step 1b gives each vector an L2 row of its own).
+// ONE VECTOR AN L2 ROW (block-algebra-programs.md step 1b, A12, A13): the BlockMover wrote lane m's vector v
+// into the slot's row `row` + v·depth + m (l2_program.hpp), its elements first and the rest of the row zero. So
+// the read of lane m's vector v is one L2 read of that row, and the vector is the row's first elements.
 //
 // WHEN A COMMAND FIRES (streamer.py:408-414), at clock a:
 //   - the Streamer holds the tile-ready tokens of both its operands (SlotReady, from the L2: the tag
@@ -358,8 +358,8 @@ public:
                 moved = true;
                 continue;
             }
-            // The vector: tile v's elements of the lane, [k0, k0 + n) of its stream, the slice of its row this read
-            // returned.
+            // The vector: tile v's elements of the lane, [k0, k0 + n) of its stream, the first n of the row this read
+            // returned (one vector an L2 row).
             const std::uint32_t d = lane_depth(config_, w.side);
             const std::uint32_t k0 = w.v * d, n = std::min(d, c.k - k0);
             const bool closing = w.v + 1 == vectors(config_, w.side, c.k);
@@ -367,7 +367,7 @@ public:
             for (std::uint32_t k = 0; k < n; ++k) {
                 std::uint32_t v = 0;
                 for (std::uint32_t i = 0; i < config_.element_bytes; ++i)
-                    v |= std::uint32_t((*w.bytes)[std::size_t(k0 + k) * config_.element_bytes + i]) << (8 * i);
+                    v |= std::uint32_t((*w.bytes)[std::size_t(k) * config_.element_bytes + i]) << (8 * i);
                 block[k] = v;
             }
             const bool seamless = (w.side == 'A' ? a_ : b_).load(now, w.lane, std::move(block), w.command,
@@ -376,8 +376,7 @@ public:
                                                                  w.side == 'A' && records_[w.command].phase, k0);
             if (observer_)
                 observer_->on_write(now, w.rec, n, seamless,
-                                    std::span<const std::uint8_t>(*w.bytes).subspan(std::size_t(k0) * config_.element_bytes,
-                                                                                    std::size_t(n) * config_.element_bytes),
+                                    std::span<const std::uint8_t>(*w.bytes).first(std::size_t(n) * config_.element_bytes),
                                     config_.element_bytes);
             if (--loads_left_[w.command] == 0) {
                 records_[w.command].completed = now;   // `completed`: the last read has landed
@@ -507,7 +506,12 @@ public:
         return (k + d - 1) / d;
     }
 
-    // The commands' elements per lane, at most: one L2 row's.
+    // The slot's rows an operand of `lanes` lanes reads for a command of k elements a lane: its vectors tile-major,
+    // (nv − 1)·D + lanes (l2_program.hpp's dense_l2_rows).
+    static std::uint32_t feed_rows(const Config& c, char side, std::uint32_t k, std::uint32_t lanes) {
+        return L2Action::dense_l2_rows(lanes, k, lane_depth(c, side));
+    }
+    // The elements an L2 row holds; a lane's vector (its side's depth) must fit one.
     static std::uint32_t elements_per_row(const Config& c) {
         if (c.element_bytes != 1 && c.element_bytes != 2 && c.element_bytes != 4)
             throw std::invalid_argument("cycle::Streamer: an element is 1, 2 or 4 bytes");
@@ -584,7 +588,7 @@ private:
     // The program's own consistency, before anything runs. Raises std::invalid_argument naming the
     // command.
     void validate(const StreamerProgram& p) const {
-        const std::uint32_t kb = elements_per_row(config_);
+        (void)elements_per_row(config_);   // the element and the row checked
         bool open = false;   // within a chain
         for (std::size_t i = 0; i < p.size(); ++i) {
             const StreamerCommand& c = p[i];
@@ -649,9 +653,20 @@ private:
                 if (c.init.slot == c.a.slot || c.init.slot == c.b.slot || (c.result && c.init.slot == c.result->slot))
                     throw std::invalid_argument(at + ": the init in an operand's or the result's slot");
             }
-            if (c.k == 0 || c.k > kb)
-                throw std::invalid_argument(at + ": K = " + std::to_string(c.k) + ", a row holds 1 to " + std::to_string(kb) +
-                                            " elements");
+            // Each lane's stream: one vector a tile, lane m's vector v in the slot's row `row` + v·D + m (one vector
+            // an L2 row, l2_program.hpp), so its rows end at row + (nv − 1)·D + lanes.
+            if (c.k == 0) throw std::invalid_argument(at + ": a command streams no elements");
+            for (const auto& [o, side] : {std::pair{&c.a, 'A'}, std::pair{&c.b, 'B'}}) {
+                const std::uint64_t bytes = std::uint64_t(std::min(c.k, lane_depth(config_, side))) * config_.element_bytes;
+                if (bytes > config_.row_bytes)
+                    throw std::invalid_argument(at + ": " + side + "'s vector of " + std::to_string(bytes) +
+                                                " bytes, past the L2's " + std::to_string(config_.row_bytes) + "-byte row");
+                const std::uint64_t end = std::uint64_t(o->row) + feed_rows(config_, side, c.k, o->lanes);
+                if (end > config_.rows_per_slot)
+                    throw std::invalid_argument(at + ": " + side + "'s " + std::to_string(vectors(config_, side, c.k)) +
+                                                " vectors a lane end at row " + std::to_string(end - 1) +
+                                                ", past the slot's " + std::to_string(config_.rows_per_slot));
+            }
             if (c.result) {
                 const StreamerCommand::Result& r = *c.result;
                 if (!c.last) throw std::invalid_argument(at + ": a result tile on a command that does not end its chain");
@@ -698,7 +713,7 @@ private:
             const std::uint32_t nv = c.vector ? 1 : vectors(config_, side, c.k);
             for (std::uint32_t v = 0; v < nv; ++v)
                 for (std::uint32_t m = 0; m < o.lanes; ++m) {
-                    Pending p{now + 1 + lead + m + v * d, side, m, n, o.slot, o.row + m, o.tile, m == 0 && v == 0,
+                    Pending p{now + 1 + lead + m + v * d, side, m, n, o.slot, o.row + v * d + m, o.tile, m == 0 && v == 0,
                               m + 1 == o.lanes && v + 1 == nv};
                     p.v = v;
                     due.push_back(p);
@@ -901,17 +916,23 @@ private:
 // slot's panel Feeds against their reads, each command's results against the L2 program's panel Results, and the
 // command stepped in order (it waits for its operand's residency with a panel Feed left, and for the credit of
 // every slot it writes).
+// An array command reads an operand's lanes' vectors, one an L2 row (step 1b): (nv − 1)·D + lanes rows, D the side's
+// lane depth, `a_depth` (R) or `b_depth` (C); a depth of 0 reads a lane a row.
 // Raises std::invalid_argument naming the slot and the first read that differs, or where each of
 // the queues is stuck.
-inline void check_feeds(const StreamerProgram& commands, const PanelProgram& panel, const L2Program& l2) {
+inline void check_feeds(const StreamerProgram& commands, const PanelProgram& panel, const L2Program& l2,
+                        std::uint32_t a_depth = 0, std::uint32_t b_depth = 0) {
     using Read = std::pair<std::string, std::uint32_t>;   // the tile, its rows
     std::map<std::uint32_t, std::vector<Read>> feeds, reads, panel_feeds, panel_reads;
     for (const L2Action& a : l2)
         if (a.kind == L2Action::Kind::Feed)
             (a.unit == L2Action::Unit::Panel ? panel_feeds : feeds)[a.slot].push_back({a.tile.to_string(), a.rows});
     for (const StreamerCommand& c : commands) {
-        reads[c.a.slot].push_back({c.a.tile.to_string(), c.a.lanes});
-        if (c.b.lanes > 0) reads[c.b.slot].push_back({c.b.tile.to_string(), c.b.lanes});   // a sum has no B
+        const auto rows = [&](const StreamerCommand::Operand& o, std::uint32_t d) {
+            return c.vector ? o.lanes : L2Action::dense_l2_rows(o.lanes, c.k, d);
+        };
+        reads[c.a.slot].push_back({c.a.tile.to_string(), rows(c.a, a_depth)});
+        if (c.b.lanes > 0) reads[c.b.slot].push_back({c.b.tile.to_string(), rows(c.b, b_depth)});   // a sum has no B
         if (c.halo2.lanes > 0) reads[c.halo2.slot].push_back({c.halo2.tile.to_string(), c.halo2.lanes});
         if (c.init.lanes > 0) reads[c.init.slot].push_back({c.init.tile.to_string(), c.init.rows_read()});
     }
@@ -1186,6 +1207,9 @@ inline void check_feeds(const StreamerProgram& commands, const PanelProgram& pan
     }
 }
 
-inline void check_feeds(const StreamerProgram& commands, const L2Program& l2) { check_feeds(commands, PanelProgram{}, l2); }
+inline void check_feeds(const StreamerProgram& commands, const L2Program& l2, std::uint32_t a_depth = 0,
+                        std::uint32_t b_depth = 0) {
+    check_feeds(commands, PanelProgram{}, l2, a_depth, b_depth);
+}
 
 }  // namespace sw::kpu::cycle

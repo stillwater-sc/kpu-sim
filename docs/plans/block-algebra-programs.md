@@ -1,7 +1,7 @@
 # Block-Algebra Programs: Array-Deep L1 Lanes, Matmul Written as Its Block Composition, and the CSP Made Visible
 
 **Date:** 2026-12-16
-**Status:** In Progress; step 1a implemented, 1b with the L2 bank plan. The user decided A1–A11 on 2026-12-17 (§7): what sets the lane depth, an
+**Status:** In Progress; step 1 implemented (1a, the lanes; 1b, one vector an L2 row). The user decided A1–A14 on 2026-12-17 (§7): what sets the lane depth, an
 embedded language in Python, the generator as the first back end, double buffering by default, the milestones,
 and that the lanes never bound a command's sequence of tiles.
 **Related:**
@@ -149,6 +149,18 @@ sequence to the lanes (and why Q9 was asked): both followed from the model's err
   never on the Feed). It settles one row width against two data widths (an int8 operand vector of 16 bytes, an int32
   result row of 64), the 64-byte mover bus, and a non-square array's two vector widths. The bank mapping follows from
   that layout.
+  - **As built (A12–A14).** A row is **64 bytes**, one vector of up to 16 elements of up to 32 bits, padded when
+    narrower: an int8 operand vector uses 16 of them, an int32 result row all 64. A slot holds a residency's **whole
+    tile sequence**, tile-major: lane m's vector v is the slot's row v·D + m, D the side's lane depth (R for A's rows,
+    C for B's columns), so a tile of L lanes and nv vectors takes (nv − 1)·D + L rows; a lane of one vector is row m,
+    as before. The BlockMover cuts the lanes as it writes (`L2Action::vector`), writing the rows no lane fills as
+    zeros, and the Streamer reads lane m's vector v from that row. The spec's default slot is 64 rows (4 KiB); the
+    pe16 decks take 256, so a `--tile-k 256` int8 tile fits. The banks are today's (A14).
+  - **What it costs on today's L2.** A tile of one vector a lane keeps its 16 rows, so the t16 rungs keep their
+    clocks (499 and 1936). A k64 operand tile is 64 rows where it was 16, and today's L2 fills it at about 2 KPU clocks
+    a row (each mover's crossing, 4 banks of one write port shared by both fills), so the k64 rung waits for its
+    second command's tiles: 931 clocks, not 756 (`tests/program/csp2/README.md`). The fill rate is the bank plan's to
+    size (`l2-bank-architecture.md` §2.1: up to 4 fills an SRAM clock per operand, in groups of their own).
 
 ```cpp
 // WRONG: one read per lane per command, the row holding every tile's elements; the lane as deep as the sequence
@@ -293,9 +305,10 @@ goes first.
      - Tests: a 16 x 128 call streams 8 vectors a lane through 16-deep lanes with L-B's values; one A and one B
        read a clock; the pinned one-row-a-lane tests updated.
      - `scripts/regenerate-runs.sh`: rerun; the long-sequence cases (`--tile-k`) stay.
-   - **1b, the L2 layout** (with `l2-bank-architecture.md`): an L2 row is one vector, a lane's vectors of a
-     command's n tiles spanning n rows (the BlockMover's write, `l2_program.hpp`'s layouts and `run_distributed.hpp`'s fit
-     checks); the row width against the operand and result widths; a non-square array's two vector widths.
+   - **1b, the L2 layout** (A12–A14; done): an L2 row is one vector, lane m's vector v in row v·D + m (the
+     BlockMover's write, `l2_program.hpp`'s dense layouts, the Streamer's reads, `check_feeds`, `run_distributed.hpp`'s
+     and the generator's fit checks); a 64-byte row, padded, for every data width; each side's own vector length on a
+     non-square array. The bank map and the macros stay with `l2-bank-architecture.md`.
 2. **The embedded block language and its IR** (§3.2; v0.12.0): the Python API (A8) building the loop
    nest, the IR and the classifier in `include/sw/kpu/program/dfp/`; tests that build the inner and outer
    products and each refusal.
@@ -338,8 +351,13 @@ Expected:
 - The 16 x 96 chain at `--l2-buffers 2` takes 511 clocks, as before Part 1, because its calls are already 16 deep.
 - A call consuming a sequence of 4 tiles streams 4 vectors through each 16-deep lane, with L-B's values.
 - In the PE-array view, every stream buffer is drawn 16 deep on the pe16 decks.
+- Step 1b: every case of `scripts/regenerate-runs.sh` matches L-B at every level and passes A0–A18; the t16 rungs keep
+  499 and 1936 clocks, and the k64 rung takes 931 (its fills, on today's L2).
 
 ## 6. Key Invariants
+
+- **An L2 row holds one vector** (step 1b). Lane m's vector v of a residency is its slot's row v·D + m, D the side's
+  lane depth; a vector is at most D elements and fits the row, and a lane of several vectors has at most D lanes.
 
 - **No L1 block is deeper than its side's vector.** Every block loaded into an A lane is at most R elements and
   into a B lane at most C; a call's sequence of tiles streams as one vector a tile and is not bounded by the lanes. The array
@@ -368,5 +386,8 @@ Expected:
 | A9 | A non-square array is chosen for reuse of the side that streams from the smaller of R and C, and has nothing to do with K. K is part of deciding what L2 holds and reuses, never bounded by the lanes |
 | A10 | An L2 read of a vector is placed in a single L1 stream buffer, which streams it out one element a array clock. With L2's 4 clocks of latency and two vectors needed each clock, 8 vector requests are in flight |
 | A11 | Step 1 is two PRs: 1a, the lanes (the Streamer's vector reads, the depths, the record and the view), now; 1b, the L2 layout (one vector an L2 row, the row width, the BlockMover's layout), with the L2 bank plan |
+| A12 | An L2 row is 64 bytes, padded: one vector of up to 16 elements of up to 32 bits, operands and results alike. The BlockMover writes one row a bus beat, and C keeps sharing the L2 until the bank plan gives it banks of its own; narrower operand rows can come with the bank plan's separate macros |
+| A13 | A slot holds a residency's whole tile sequence, tile-major: lane m's vector of tile v is row v·D + m. A Feed still names one slot an operand; the deck sets the slot's rows |
+| A14 | Step 1b is the layout only, on today's banks (4 banks, 2 read ports and 1 write port each): the bank plan's macros, groups and allocation are PRs of their own, after its §7 decisions |
 
 **Open:** none from §3.1. Later steps add their own.

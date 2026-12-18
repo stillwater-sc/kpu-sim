@@ -362,6 +362,56 @@ TEST_CASE("A dense tile into L2 lanes: its rows, or its columns (the transpose),
     }
 }
 
+TEST_CASE("One vector an L2 row: a dense tile's lanes cut into vectors, lane m's vector v in row v*D + m",
+          "[cycle][l2][blockmover][dense]") {
+    // A 3 x 10 int8 tile by its rows (3 lanes of 10), and a 10 x 3 one by its columns (the transpose: 3 lanes of 10),
+    // in vectors of D = 4: 3 vectors a lane (4, 4 and 2 elements), (3 - 1) x 4 + 3 = 11 rows. Rows 3 and 7 are no
+    // lane's (m = 3 before the last vector): zeros. (block-algebra-programs.md step 1b, A12 and A13.)
+    constexpr std::uint32_t D = 4, kRows = 11;
+    for (const bool transpose : {false, true}) {
+        CAPTURE(transpose);
+        const std::uint32_t tr = transpose ? 10 : 3, tc = transpose ? 3 : 10;
+        const std::vector<std::uint8_t> t = dense_tile(tr, tc, 1);
+        const L2Action move = l2_move_dense(0, tile(0), kIn, tr, tc, 1, transpose, D);
+        REQUIRE(move.rows == kRows);
+        REQUIRE(move.vectors() == 3);
+        L2BmRig r(L2Program{move}, L2BmRig::Options{});   // no Release: the slot stays READY to be looked at
+        r.l3.load(kIn, t);
+        bool seen = false;
+        r.sim.add_invariant("vectors", [&] {
+            if (seen || (r.l2.state(0) != L2::State::Ready && r.l2.state(0) != L2::State::Reading)) return;
+            seen = true;
+            for (std::uint32_t row = 0; row < kRows; ++row) {
+                CAPTURE(row);
+                const std::uint32_t v = row / D, m = row % D;
+                const auto got = r.l2.bank_row(r.l2.bank(0, row), r.l2.index(0, row));
+                for (std::uint32_t i = 0; i < got.size(); ++i) {
+                    CAPTURE(i);
+                    const std::uint32_t k = v * D + i;   // the lane's element
+                    const bool data = m < 3 && i < D && k < 10;
+                    CHECK(got[i] == (data ? t[transpose ? k * tc + m : m * tc + k] : 0));
+                }
+            }
+        });
+        REQUIRE(r.sim.run_until_idle(kLimit));
+        CHECK(seen);
+    }
+    SECTION("refusals") {
+        L2BmRig::Options o;
+        L2Action wide = l2_move_dense(0, tile(0), kIn, 6, 10, 1, false, 4);   // 6 lanes of 3 vectors: rows 4 and 5 collide
+        CHECK_THROWS_WITH(L2BmRig(L2Program{wide}, o), ContainsSubstring("6 lanes of 3 vectors of 4, more lanes than a vector's elements"));
+        o.l2.row_bytes = 16;
+        o.l2.rows_per_slot = 64;
+        o.bus_bytes = 16;
+        CHECK_THROWS_WITH(L2BmRig(L2Program{l2_move_dense(0, tile(0), kIn, 4, 64, 4, false, 8)}, o),
+                          ContainsSubstring("a vector of 32 bytes, past the L2's 16-byte row"));
+        L2Action w = l2_writeback_dense(0, tile(0), kOut, 4, 4, 4);
+        w.vector = 4;
+        CHECK_THROWS_WITH(L2BmRig(L2Program{l2_move(0, tile(0), kIn, 16, 4), w}, o),
+                          ContainsSubstring("a Writeback writes a lane a row"));
+    }
+}
+
 TEST_CASE("A dense Writeback of int32 rows: each row's first w elements, the last beat padded", "[cycle][l2][blockmover][dense]") {
     // A 4 x 4 int32 result: 4 L2 rows whose first 16 bytes are the row, 64 bytes dense in L3.
     const std::vector<std::uint8_t> t = dense_tile(4, 4, 4);

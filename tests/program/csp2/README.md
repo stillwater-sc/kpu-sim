@@ -29,7 +29,8 @@ Rung 2 is C[32,32] = A[32,64] B[64,32] on the same array, twice:
 - `matmul_int8_32x64x32_t16_pe16_l2acc.csp`, written by `kpu-csp-gen`: 16 x 16 tiles with the K loop outermost, so
   each of 16 gemms' partials leaves the array and the Combiner merges k = 1..3 into its L2 slot.
 
-At L-CA the first takes 756 clocks (644 before the lanes were as deep as the array: see below); the second takes 1936,
+At L-CA the first takes 931 clocks (644 before the lanes were as deep as the array, 756 before one vector an L2 row:
+see below); the second takes 1936,
 each merge waiting about 128 clocks for its staged partial. (Rung 1 takes 499, its tiles 17 clocks apart under the
 exact drain rule, #890. That rule let the second's first four tiles interleave their results, and their rows queue
 at the L2's banks, which take about three a bank clock when two tiles' rows meet. So its B tile's slot came back
@@ -43,7 +44,16 @@ sequence of 4 tiles streams into each lane as 4 vectors of 16, one a tile, one L
 it was one read of the whole row. So the k64 rung's operand tiles stay in their L2 slots until their last vector is
 read, 48 clocks later than before, and with two slots an operand the next tile's Move waits for them: 756 clocks,
 not 644. Its Writebacks and the Streamer's reads also meet at the banks for longer (the table below). The t16 rungs'
-commands consume one tile each, one vector a lane, and keep their clocks. Where the vectors go in L2's banks is step 1b's, with `docs/plans/l2-bank-architecture.md`.
+commands consume one tile each, one vector a lane, and keep their clocks.
+
+With one vector an L2 row (step 1b, decisions A12 and A13), lane m's vector v is the slot's row 16v + m, a 64-byte
+row holding 16 int8 elements and zeros. A t16 tile is still 16 rows, and the t16 rungs keep their clocks. A k64
+operand tile, 16 lanes of 4 vectors, is now 64 rows where it was 16, so the BlockMover writes 4 times as many rows
+to fill it. Today's L2 takes them at about 2 KPU clocks a row: each mover's crossing into the 250 MHz L2, and 4
+banks of one write port each, shared by the A and B fills. The second command waits for its tiles (each Move about
+130 clocks), and the rung takes 931 clocks, not 756. A deeper crossing alone gives 876, the fills then waiting at the
+banks. The fill rate is the bank plan's to size (`docs/plans/l2-bank-architecture.md` §2.1: up to 4 fills an SRAM
+clock per operand, in bank groups of their own); 1b keeps today's banks (A14).
 
 The L2's bank placement, measured on the rungs (#891 step 4; `docs/plans/result-path.md` §3.4;
 `test_cycle_l2_bank_placement` pins the numbers). Every L2 slot starts at bank 0 today: slot s's row k is in bank
@@ -54,8 +64,8 @@ clocks a request waited for its bank's port; write waits are KPU clocks a whole 
 |---|---|---|---|---|---|
 | rung 1 (`32x16x32_t16_pe16`) | 0 | 499 | 19 (5 3 4 7) | 16 | 15 |
 | | s mod 4 | 496 | 19 (8 3 3 5) | 15 | 10 |
-| rung 2, k64 | 0 | 756 | 29 (28 1 0 0) | 0 | 0 |
-| | s mod 4 | 756 | 77 (29 32 0 16) | 0 | 0 |
+| rung 2, k64 | 0 | 931 | 54 (50 2 2 0) | 0 | 0 |
+| | s mod 4 | 931 | 84 (15 66 2 1) | 0 | 0 |
 | rung 2, l2acc | 0 | 1936 | 117 (54 20 22 21) | 16 | 15 |
 | | s mod 4 | 1927 | 119 (27 25 30 37) | 15 | 10 |
 
@@ -66,9 +76,9 @@ each, at 250 MHz). Whichever bank a row goes to, it meets another write there. T
 and 9 on l2acc (0.5%), so the measurement does not ask for a placement change. The cost that remains is the write
 capacity at the interleave's peak, which the plan keeps fixed (decision 3).
 
-On k64 the conflicts are the vector reads' (step 1a): at base 0, the 29 are the Writebacks' reads, 28 of them waiting for bank 0, where
-the Streamer reads each lane's row 4 times; at s mod 4, 48 more are the Streamer's own A and B reads meeting in one
-bank. The run keeps its read delay (no L1Fault), but it is the contention the bank plan's layout removes.
+On k64 (one vector an L2 row): at base 0, 48 of the 54 are the Writebacks' reads, 50 of all waiting for bank 0, and
+6 the BlockMover's writes; at s mod 4, 32 are the Streamer's own A and B reads meeting in one bank, and 48 the
+Writebacks'. The run keeps its read delay (no L1Fault), but it is the contention the bank plan's layout removes.
 
 This measures today's model: 4 banks with 2 read ports and 1 write port each. The second read port is why the
 Streamer's A and B rows never conflict, even though row k of each is in bank k mod 4. Such a bank is not a 250 MHz

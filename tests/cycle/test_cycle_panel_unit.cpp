@@ -244,16 +244,17 @@ TEST_CASE("With the panel unit on the L2's ports, a Streamer at its read delay n
     // delay, and the panel unit's reads and writes wait.
     constexpr std::uint32_t n = 16;
     const TileID ga = tile(MatrixID::A, 1), gb = tile(MatrixID::B, 0), gc = tile(MatrixID::C, 9);
-    L2Program p{l2_move_dense(0, tA, kA, n, n, 4, false), l2_move(3, ga, 0x60000, 64, 4), l2_move(4, gb, 0x70000, 64, 4),
+    const std::uint32_t v = vector_rows(4, 16, 4);   // A's and B's 4 lanes of 4 vectors, one an L2 row: 16 rows
+    L2Program p{l2_move_dense(0, tA, kA, n, n, 4, false), l2_move(3, ga, 0x60000, 64, v), l2_move(4, gb, 0x70000, 64, v),
                 l2_panel_feed(0, tA, n), l2_panel_result(1, tLU, n), l2_panel_result(2, tP, n), l2_release(0, tA)};
     StreamerProgram cmds;
     for (int k = 0; k < 4; ++k) {
-        p.push_back(l2_feed(3, ga, 4));
-        p.push_back(l2_feed(4, gb, 4));
+        p.push_back(l2_feed(3, ga, v));
+        p.push_back(l2_feed(4, gb, v));
         cmds.push_back(StreamerCommand{{3, ga, 0, 4}, {4, gb, 0, 4}, 16, k == 0, false, std::nullopt});
     }
-    p.push_back(l2_feed(3, ga, 4));
-    p.push_back(l2_feed(4, gb, 4));
+    p.push_back(l2_feed(3, ga, v));
+    p.push_back(l2_feed(4, gb, v));
     cmds.push_back(StreamerCommand{{3, ga, 0, 4}, {4, gb, 0, 4}, 16, false, true, StreamerCommand::Result{5, gc, {}}});
     p.push_back(l2_result(5, gc, 4));
     for (const L2Action& a : {l2_release(3, ga), l2_release(4, gb), l2_writeback_dense(1, tLU, kLU, n, n, 4),
@@ -261,17 +262,17 @@ TEST_CASE("With the panel unit on the L2's ports, a Streamer at its read delay n
                               l2_release(1, tLU), l2_release(2, tP), l2_release(5, gc)})
         p.push_back(a);
     // One reduction chain of five commands over the same A and B: C = 5 (A B), written by the last.
-    std::vector<std::uint8_t> ab(4 * 64, 0), bb(4 * 64, 0);
+    std::vector<std::vector<std::uint8_t>> ab(4, std::vector<std::uint8_t>(16)), bb = ab;   // the lanes
     for (int i = 0; i < 4; ++i)
         for (int k = 0; k < 16; ++k) {
-            ab[std::size_t(i) * 64 + k] = std::uint8_t(std::int8_t((i + k) % 7 - 3));
-            bb[std::size_t(i) * 64 + k] = std::uint8_t(std::int8_t((i * 3 + k) % 5 - 2));
+            ab[std::size_t(i)][std::size_t(k)] = std::uint8_t(std::int8_t((i + k) % 7 - 3));
+            bb[std::size_t(i)][std::size_t(k)] = std::uint8_t(std::int8_t((i * 3 + k) % 5 - 2));
         }
     const std::vector<float> a = random_tile(n, 11);
     ComputeRig r(p, cmds, options(getrf_commands(n)));
     r.l3.load(kA, bytes(a));
-    r.l3.load(0x60000, ab);
-    r.l3.load(0x70000, bb);
+    load_vectors(r.l3, 0x60000, ab, 4, 64);
+    load_vectors(r.l3, 0x70000, bb, 4, 64);
     REQUIRE(r.sim.run_until_idle(kLimit));   // an L1Fault, had a Streamer row come back late, would throw
 
     const auto [lu, piv] = lb_getrf(a, n);
@@ -283,7 +284,7 @@ TEST_CASE("With the panel unit on the L2's ports, a Streamer at its read delay n
         for (int j = 0; j < 4; ++j) {
             std::int32_t s = 0;
             for (int k = 0; k < 16; ++k)
-                s += std::int32_t(std::int8_t(ab[std::size_t(i) * 64 + k])) * std::int8_t(bb[std::size_t(j) * 64 + k]);
+                s += std::int32_t(std::int8_t(ab[std::size_t(i)][std::size_t(k)])) * std::int8_t(bb[std::size_t(j)][std::size_t(k)]);
             CHECK(c[std::size_t(i) * 16 + j] == 5 * s);
         }
     // The two units ran at once: the getrf's load and compute overlap the Streamer's commands.

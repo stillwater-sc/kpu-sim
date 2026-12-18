@@ -132,7 +132,7 @@ if(KPU_BUILD_TESTS)
     # The tile-pipelining rungs on a 16 x 16 array, at L-CA (#891 step 3): the receiver steers results by their phase
     # bit, which changes what steers and not when, so each keeps its values (L-B's) and its clocks
     # (tests/program/csp2/README.md).
-    foreach(_rung "matmul_int8_32x16x32_t16_pe16@499" "matmul_int8_32x64x32_k64_pe16@756"
+    foreach(_rung "matmul_int8_32x16x32_t16_pe16@499" "matmul_int8_32x64x32_k64_pe16@931"
                   "matmul_int8_32x64x32_t16_pe16_l2acc@1936")
         string(REPLACE "@" ";" _r "${_rung}")
         list(GET _r 0 _file)

@@ -25,13 +25,14 @@
 // L2 holds its reads until the slot is READY with the tile: the BlockMover never asks early.
 //
 // THE DENSE LAYOUTS (#548, the join; l2_program.hpp): L3 holds the tile densely, row-major, as the
-// memory subsystem places it, and L2 one row a lane. The transform is the BlockMover's, on its
-// write into L2 (docs/01-architecture/memory-hierarchy-roles.md), through a TILE BUFFER of one L2
-// slot's bytes:
+// memory subsystem places it, and L2 a vector a row (l2_program.hpp: lane m's vector v is row v·D + m,
+// a lane of one vector row m). The transform is the BlockMover's, on its write into L2
+// (docs/01-architecture/memory-hierarchy-roles.md), through a TILE BUFFER of one L2 slot's bytes:
 //   - a dense Move asks L3 for the whole tile in one request, and takes its beats into the tile
-//     buffer, one a clock. A DenseRows lane (the tile's row m) goes to L2 as soon as its bytes are
-//     in; a DenseColumns lane (column j, B's transpose) needs every row, so its lanes go only once
-//     the whole tile is in: the transpose's latency, built as state;
+//     buffer, one a clock. It writes the slot's rows in order: a DenseRows row (a vector of the
+//     tile's row m) goes to L2 as soon as its bytes are in; a DenseColumns row (of column j, B's
+//     transpose) needs every row, so the rows go only once the whole tile is in: the transpose's
+//     latency, built as state. A row no lane fills goes as zeros;
 //   - a dense Writeback asks L2 for the slot's rows, as a strided one does, packs each row's first
 //     tile_cols elements into the tile buffer, and writes the buffer to L3 one beat a clock, each
 //     beat as soon as its bytes are in, the last padded with zeros to the 64-byte beat.
@@ -60,6 +61,7 @@
 #include <sw/kpu/cycle/link.hpp>
 #include <sw/kpu/cycle/memory/l3_program.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -407,25 +409,33 @@ private:
     template <class Waiting>
     void move_dense(Cycle now, const L2Action& a, bool& moved, Waiting&& waiting) {
         // Sizes checked against the row and the tile buffer when the program was (validate_l2_program).
-        const auto lane = static_cast<std::uint32_t>(a.lane_bytes());
         const std::uint32_t e = a.element_bytes, whole = a.tile_rows * a.tile_cols * e;
         const bool columns = a.layout == L2Action::Layout::DenseColumns;
         const bool permuted = a.pivot_address.has_value();
-        // The next lane to L2, once its bytes are in: a row's own, or (a column) the whole tile's; a permuted
-        // Move's lane, its source row's, once the pivot has said which.
+        // L2 row `done_` is lane m's vector v (l2_program.hpp: row v·D + m), elements [k0, k1) of the lane; a row
+        // no lane fills goes as zeros. A lane of one vector is row m, whole.
+        const std::uint32_t n = a.lane_elements(), d = a.row_elements();
+        const std::uint32_t v = a.vectors() > 1 ? done_ / a.vector : 0, m = a.vectors() > 1 ? done_ % a.vector : done_;
+        const bool filler = m >= a.lanes();
+        const std::uint32_t k0 = v * d, k1 = std::min(n, k0 + d);
+        // The next row to L2, once its bytes are in: its lane's (a tile row's), or (a column) the whole tile's; a
+        // permuted Move's lane, its source row's, once the pivot has said which.
         if (done_ < a.rows && (!permuted || !source_.empty())) {
-            const std::uint32_t from = permuted ? source_[done_] : done_;
-            const std::size_t need = columns ? whole : std::size_t(from + 1) * lane;
+            const std::uint32_t from = filler ? 0 : permuted ? source_[m] : m;
+            const std::size_t need = filler ? 0 : columns ? whole : (std::size_t(from) * n + k1) * e;
             if (tile_.size() >= need) {
                 if (l2_writes_->can_push(now)) {
                     std::vector<std::uint8_t> row(config_.row_bytes, 0);
-                    if (columns)
-                        for (std::uint32_t r = 0; r < a.tile_rows; ++r)
+                    if (filler) {   // a row no lane fills: zeros
+                        (void)0;
+                    } else if (columns) {
+                        for (std::uint32_t r = k0; r < k1; ++r)
                             for (std::uint32_t b = 0; b < e; ++b)
-                                row[std::size_t(r) * e + b] = tile_[(std::size_t(r) * a.tile_cols + done_) * e + b];
-                    else
-                        std::copy(tile_.begin() + std::size_t(from) * lane, tile_.begin() + std::size_t(from + 1) * lane,
-                                  row.begin());
+                                row[std::size_t(r - k0) * e + b] = tile_[(std::size_t(r) * a.tile_cols + m) * e + b];
+                    } else {
+                        std::copy(tile_.begin() + (std::size_t(from) * n + k0) * e,
+                                  tile_.begin() + (std::size_t(from) * n + k1) * e, row.begin());
+                    }
                     l2_writes_->push(now, L2RowWrite{++id_, a.slot, done_, a.rows, a.tile, std::move(row)});
                     ++done_;
                     moved = true;

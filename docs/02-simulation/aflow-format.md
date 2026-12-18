@@ -143,7 +143,9 @@ u32 last_out    the clock its last element left; an init row: its write clock
 u8  side        'A', 'B', 'I' (an init row) or 'V' (a vector command's row, into the L1 vector buffer)
 u16 lane        the stream buffer (A, B), the init's row (I), or the operand's row (V)
 u16 command
-u16 l2_slot, l2_row    where in L2 it was read
+u16 l2_slot, l2_row    where in L2 it was read. An A or B row: lane m's vector v of a command whose operand starts at
+                the slot's row r is row r + v·D + m, D the side's lane depth (one vector an L2 row,
+                block-algebra-programs.md step 1b); runs before step 1b read r + m for every vector
 u16 elements    the elements written (A, B: one vector, at most the side's depth), the init words (I), the vector
                 row's words (V)
 u8  flags       bit 0 first, 1 last (the reduction chain's), 2 init (A and B of a command with an init),

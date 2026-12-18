@@ -36,6 +36,27 @@
 
 namespace sw::kpu::cycle::test {
 
+// One vector an L2 row (block-algebra-programs.md step 1b): a command's operand of `lanes` lanes of k elements
+// takes (nv − 1)·depth + lanes rows, lane m's vector v in row v·depth + m (l2_program.hpp).
+inline std::uint32_t vector_rows(std::uint32_t lanes, std::uint32_t k, std::uint32_t depth) {
+    return L2Action::dense_l2_rows(lanes, k, depth);
+}
+// Lays one command's lanes into L3 at `at` as the L2 rows a strided Move copies, `row_bytes` apart: lane m's
+// vector v (its elements [v·depth, (v + 1)·depth), `element_bytes` each) at the start of row v·depth + m, the rest
+// of the row and the rows no lane fills zero.
+inline void load_vectors(L3Standin& l3, std::uint64_t at, const std::vector<std::vector<std::uint8_t>>& lanes,
+                         std::uint32_t depth, std::uint32_t row_bytes, std::uint32_t element_bytes = 1) {
+    const auto n = static_cast<std::uint32_t>(lanes.empty() ? 0 : lanes[0].size() / element_bytes);
+    const std::uint32_t d = L2Action::dense_vectors(n, depth) > 1 ? depth : n;
+    std::vector<std::vector<std::uint8_t>> rows(vector_rows(static_cast<std::uint32_t>(lanes.size()), n, depth),
+                                                std::vector<std::uint8_t>(row_bytes, 0));
+    for (std::size_t m = 0; m < lanes.size(); ++m)
+        for (std::uint32_t k = 0; k < n; ++k)
+            for (std::uint32_t i = 0; i < element_bytes; ++i)
+                rows[(k / d) * depth + m][std::size_t(k % d) * element_bytes + i] = lanes[m][std::size_t(k) * element_bytes + i];
+    for (std::size_t r = 0; r < rows.size(); ++r) l3.load(at + std::uint64_t(r) * row_bytes, rows[r]);
+}
+
 using sw::kpu::cycle::L3Standin;
 
 struct L2BmRig {

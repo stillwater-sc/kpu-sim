@@ -901,6 +901,7 @@ TEST_CASE("run_distributed: the refusals", "[cycle][dmm][run]") {
     // A feed whose tile is not whole beats of the movers' bus: a 64-byte vector tile on a 128-byte bus.
     DeviceSpecification wide = d;
     wide.cluster->l3_tile.block_movers.bytes_per_cycle = 128;
+    wide.cluster->compute_tile.l2.row_bytes = 128;   // a beat divides the L2's row
     sw::kpu::program::platform::derive_mesh_views(wide);
     const dist::DistributedProgram bcast = dist::gen::generate_distributed_broadcast({16, 16}, wide);
     CHECK_THROWS_AS(run_distributed(bcast, wide, dist::distributed_inputs(bcast, 1)), DistributedUnsupported);
@@ -1380,6 +1381,7 @@ TEST_CASE("run_distributed: a permuted feed's pivot must be whole beats of the m
     // On a 128-byte bus the 16 x 16 fp32 tile is whole beats (1024 bytes), and its 64-byte pivot is not.
     DeviceSpecification d = deck("kpu_dmm_1x1.json");
     d.cluster->l3_tile.block_movers.bytes_per_cycle = 128;
+    d.cluster->compute_tile.l2.row_bytes = 128;   // a beat divides the L2's row
     d.movers.bm_bytes_per_cycle = 128;   // the device's view of the cluster, kept consistent
     const dist::DistributedProgram p = dist::lang::parse_distributed(kPermutedFeed);
     CHECK_THAT(unsupported(p, d), ContainsSubstring("the pivot of X[0,0] is 64 bytes, not whole beats of the movers' 128-byte bus"));
@@ -1720,9 +1722,9 @@ TEST_CASE("run_distributed: a deck's L2 rows per slot and row bytes size the nod
     const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 3));
     INFO(report(r));
     CHECK(r.ok);
-    // With the default 16 rows a slot, the 32-row tile is refused before it runs.
+    // With the default 64-byte rows, the tile's 128-byte lanes are refused before it runs.
     CHECK_THROWS_WITH(run_distributed(p, deck("kpu_dmm_1x1_fp32.json"), dist::distributed_inputs(p, 3)),
-                      ContainsSubstring("does not fit an L2 slot of 16 rows"));
+                      ContainsSubstring("does not fit an L2 slot of 64 rows of 64 bytes"));
 }
 
 TEST_CASE("run_distributed: a matmul runs at L-CA on 1x1 as L-B computes it, every init, either order, staged or not",

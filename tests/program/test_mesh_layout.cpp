@@ -618,9 +618,9 @@ TEST_CASE("cluster slot sizes: L3 slot_bytes, L2 rows_per_slot and row_bytes, de
         return t;
     };
     const DeploymentSpec plain = dmm2x2();
-    CHECK(plain.device(0).cluster->l3_tile.slot_bytes == 4096u);   // the defaults: today's sizes
-    CHECK(plain.device(0).cluster->compute_tile.l2.rows_per_slot == 16u);
-    CHECK(plain.device(0).cluster->compute_tile.l2.row_bytes == 256u);
+    CHECK(plain.device(0).cluster->l3_tile.slot_bytes == 4096u);   // the defaults
+    CHECK(plain.device(0).cluster->compute_tile.l2.rows_per_slot == 64u);   // one 64-byte vector a row (step 1b)
+    CHECK(plain.device(0).cluster->compute_tile.l2.row_bytes == 64u);
     CHECK(to_json(plain).find("slot_bytes") == std::string::npos);   // a default deck's bytes stay as they were
     CHECK(to_json(plain).find("rows_per_slot") == std::string::npos);
     const DeploymentSpec set = from_json(with("\"l2\": {", "\"rows_per_slot\": 32, \"row_bytes\": 128"));

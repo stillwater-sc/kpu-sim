@@ -413,17 +413,24 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
     for (const dist::MeshOperand& o : p.operands) {
         const std::uint32_t w = DistributedLayout::width(o.type);
         const Dim cols = o.is_vector ? 1 : o.tile_cols;
-        // Each orientation its residencies use: a lane a row (rows lanes of cols elements) or a column.
-        const auto fits = [&](Dim lanes, Dim lane_elems) {
-            return lanes <= node_cfg.l2.rows_per_slot && std::uint64_t(lane_elems) * w <= node_cfg.l2.row_bytes;
+        // Each orientation its residencies use: by rows (rows lanes of cols elements, the array's A side, vectors of
+        // R) or by columns (B's, vectors of C). One vector an L2 row (l2_program.hpp): the vector fits a row, and the
+        // lanes' vectors, tile-major, fit the slot.
+        const auto fits = [&](Dim lanes, Dim lane_elems, std::uint32_t d) {
+            const auto n = static_cast<std::uint32_t>(lane_elems), l = static_cast<std::uint32_t>(lanes);
+            const bool split = L2Action::dense_vectors(n, d) > 1;
+            return (!split || l <= d) && L2Action::dense_l2_rows(l, n, d) <= node_cfg.l2.rows_per_slot &&
+                   std::uint64_t(split ? d : n) * w <= node_cfg.l2.row_bytes;
         };
-        const auto too_big = [&](const char* how) {
+        const auto too_big = [&](const std::string& how) {
             return refuse("operand " + o.name + "'s " + std::to_string(o.tile_rows) + " x " + std::to_string(cols) +
                           " tile does not fit an L2 slot of " + std::to_string(node_cfg.l2.rows_per_slot) + " rows of " +
                           std::to_string(node_cfg.l2.row_bytes) + " bytes, " + how);
         };
-        if (by_rows.count(o.name) && !fits(o.tile_rows, cols)) return too_big("a lane a row");
-        if (by_columns.count(o.name) && !fits(cols, o.tile_rows)) return too_big("a lane a column");
+        if (by_rows.count(o.name) && !fits(o.tile_rows, cols, node_cfg.fabric_rows))
+            return too_big("a lane a row, a vector of " + std::to_string(node_cfg.fabric_rows) + " an L2 row");
+        if (by_columns.count(o.name) && !fits(cols, o.tile_rows, node_cfg.fabric_cols))
+            return too_big("a lane a column, a vector of " + std::to_string(node_cfg.fabric_cols) + " an L2 row");
         const std::uint32_t stride = DistributedLayout::padded(std::uint64_t(o.tile_rows) * cols * w);
         if (stride > L.slot_bytes) return refuse("operand " + o.name + "'s tile is larger than an L3 slot");
         std::uint64_t span = std::uint64_t(stride) * o.tile_grid_rows() * o.tile_grid_cols();
@@ -650,8 +657,10 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             const bool by_column = L.columns.count(ai) != 0;
             // A permuted feed's tile is new values under a new name (`as`): the slot holds that tile.
             const TileCoord& written = a.written();
+            // One vector an L2 row (step 1b): lanes cut into vectors of the side's lane depth, R by rows, C by columns.
             L2Action m = l2_move_dense(a.to->slot, tid_of(written), std::uint64_t(a.from->slot) * L.slot_bytes, sh.rows,
-                                       sh.cols, DistributedLayout::width(p.operand(a.tile.operand)->type), by_column);
+                                       sh.cols, DistributedLayout::width(p.operand(a.tile.operand)->type), by_column,
+                                       by_column ? node_cfg.fabric_cols : node_cfg.fabric_rows);
             if (a.permute) {
                 if (by_column)
                     return refuse("a permuted feed of " + a.tile.to_string() +
@@ -864,9 +873,11 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                     init = StreamerCommand::Operand{a.args[2].slot, rc->second.id, 0, h};
                 }
             }
-            np.l2.push_back(l2_feed(sa_ref.slot, ra->second.id, la));
-            np.l2.push_back(l2_feed(sb_ref.slot, rb->second.id, lb));
             const auto sa = DistributedLayout::shape(*p.operand(ta.operand), ta);
+            // Each operand's rows: its lanes' vectors, one a tile (the Streamer's feed_rows).
+            const auto ka = static_cast<std::uint32_t>(sa.cols);
+            np.l2.push_back(l2_feed(sa_ref.slot, ra->second.id, L2Action::dense_l2_rows(la, ka, node_cfg.fabric_rows)));
+            np.l2.push_back(l2_feed(sb_ref.slot, rb->second.id, L2Action::dense_l2_rows(lb, ka, node_cfg.fabric_cols)));
             StreamerCommand cmd{{sa_ref.slot, ra->second.id, 0, la},
                                 {sb_ref.slot, rb->second.id, 0, lb},
                                 static_cast<std::uint32_t>(sa.cols),

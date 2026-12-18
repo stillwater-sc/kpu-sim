@@ -693,8 +693,8 @@ json write_mesh_device(const DeviceSpecification& d) {
         if (t.slot_bytes != 4096) l3["slot_bytes"] = t.slot_bytes;
         json ct = json::object();
         ct["l2"] = json{{"slots", k.l2.slots}, {"banks", k.l2.banks}};
-        if (k.l2.rows_per_slot != 16) ct["l2"]["rows_per_slot"] = k.l2.rows_per_slot;
-        if (k.l2.row_bytes != 256) ct["l2"]["row_bytes"] = k.l2.row_bytes;
+        if (k.l2.rows_per_slot != 64) ct["l2"]["rows_per_slot"] = k.l2.rows_per_slot;
+        if (k.l2.row_bytes != 64) ct["l2"]["row_bytes"] = k.l2.row_bytes;
         ct["streamers"] = json{{"count", k.streamers.count}, {"bytes_per_cycle", k.streamers.bytes_per_cycle}};
         ct["l1"] = json{{"vectors", k.l1.vectors}};
         ct["fabric"] = json{{"pe_rows", k.fabric.pe_rows}, {"pe_cols", k.fabric.pe_cols}, {"dataflow", k.fabric.dataflow},

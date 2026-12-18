@@ -21,6 +21,7 @@
 #include <sw/kpu/cycle/simulator.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -72,6 +73,7 @@ struct Pair {
         c.node = 0;
         c.l3_banks = banks;
         c.mover_bytes = mover_bytes;
+        c.l2.row_bytes = std::max<std::uint32_t>(c.l2.row_bytes, mover_bytes);   // a beat divides the L2's row
         c.sides = {false, true, false, false};
         node = std::make_unique<L3Node>(sim, kpu, l2d, c, p);
         for (const auto& [slot, tile] : placed) node->l3().place(slot, tile, bytes_of(tile), 1);
@@ -220,7 +222,9 @@ TEST_CASE("node: its configuration is the deployment's cluster", "[cycle][mesh][
     auto other = d;
     other.cluster->l3_tile.block_movers.bytes_per_cycle = 32;
     CHECK_THROWS_WITH(NodeConfig::from(other, 0), ContainsSubstring("cluster.l3_tile.block_movers.bytes_per_cycle is 32"));
-    other.cluster->l3_tile.block_movers.bytes_per_cycle = 128;
+    other.cluster->l3_tile.block_movers.bytes_per_cycle = 128;   // a beat must divide the L2's 64-byte row
+    CHECK_THROWS_WITH(NodeConfig::from(other, 0), ContainsSubstring("dividing the L2's 64-byte row"));
+    other.cluster->compute_tile.l2.row_bytes = 128;
     CHECK(NodeConfig::from(other, 0).mover_bytes == 128);
 }
 

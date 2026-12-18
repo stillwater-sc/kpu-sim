@@ -53,17 +53,20 @@ std::uint8_t element(char side, std::uint32_t r, std::uint32_t k) {
     return static_cast<std::uint8_t>((side == 'A' ? 1 : 101) + r * 7 + k * 3);
 }
 
-// A reduction chain of `blocks` commands on an h x w tile: command n reads rows n*h.. of A's slot 0
-// and n*w.. of B's slot 1, K elements a lane.
+// A reduction chain of `blocks` commands on an h x w tile, K elements a lane. One vector an L2 row (step 1b):
+// lane m's vector v of command n is row n·span + v·4 + m of its operand's slot, span the command's rows (the
+// rig's lanes are 4 deep).
 struct Chain {
     std::uint32_t h = 4, w = 4, k = 16, blocks = 1;
 };
+constexpr std::uint32_t kDepth = 4;
+std::uint32_t span(const Chain& c, char side) { return L2Action::dense_l2_rows(side == 'A' ? c.h : c.w, c.k, kDepth); }
 
 L2Program l2_program(const Chain& c) {
-    L2Program p{l2_move(0, kTileA, kA, kRow, c.blocks * c.h), l2_move(1, kTileB, kB, kRow, c.blocks * c.w)};
+    L2Program p{l2_move(0, kTileA, kA, kRow, c.blocks * span(c, 'A')), l2_move(1, kTileB, kB, kRow, c.blocks * span(c, 'B'))};
     for (std::uint32_t n = 0; n < c.blocks; ++n) {
-        p.push_back(l2_feed(0, kTileA, c.h));
-        p.push_back(l2_feed(1, kTileB, c.w));
+        p.push_back(l2_feed(0, kTileA, span(c, 'A')));
+        p.push_back(l2_feed(1, kTileB, span(c, 'B')));
     }
     p.push_back(l2_release(0, kTileA));
     p.push_back(l2_release(1, kTileB));
@@ -73,20 +76,23 @@ L2Program l2_program(const Chain& c) {
 StreamerProgram commands(const Chain& c) {
     StreamerProgram p;
     for (std::uint32_t n = 0; n < c.blocks; ++n)
-        p.push_back({{0, kTileA, n * c.h, c.h}, {1, kTileB, n * c.w, c.w}, c.k, n == 0, n + 1 == c.blocks, std::nullopt});
+        p.push_back({{0, kTileA, n * span(c, 'A'), c.h}, {1, kTileB, n * span(c, 'B'), c.w}, c.k, n == 0, n + 1 == c.blocks,
+                     std::nullopt});
     return p;
 }
 
+// L3 holds each operand's L2 rows as the BlockMover would write them: command n's lane m, element k, the
+// operand's element (n·lanes + m, k), in row n·span + (k / 4)·4 + m at k mod 4; rows no lane fills are zero.
 void load(StreamerRig& r, const Chain& c) {
-    for (std::uint32_t row = 0; row < c.blocks * c.h; ++row) {
-        std::vector<std::uint8_t> v(kRow);
-        for (std::uint32_t k = 0; k < kRow; ++k) v[k] = element('A', row, k);
-        r.l3.load(kA + std::uint64_t(row) * kRow, v);
-    }
-    for (std::uint32_t row = 0; row < c.blocks * c.w; ++row) {
-        std::vector<std::uint8_t> v(kRow);
-        for (std::uint32_t k = 0; k < kRow; ++k) v[k] = element('B', row, k);
-        r.l3.load(kB + std::uint64_t(row) * kRow, v);
+    for (const char side : {'A', 'B'}) {
+        const std::uint32_t lanes = side == 'A' ? c.h : c.w, rows = c.blocks * span(c, side);
+        std::vector<std::vector<std::uint8_t>> l2(rows, std::vector<std::uint8_t>(kRow, 0));
+        for (std::uint32_t n = 0; n < c.blocks; ++n)
+            for (std::uint32_t m = 0; m < lanes; ++m)
+                for (std::uint32_t k = 0; k < c.k; ++k)
+                    l2[n * span(c, side) + (k / kDepth) * kDepth + m][k % kDepth] = element(side, n * lanes + m, k);
+        for (std::uint32_t row = 0; row < rows; ++row)
+            r.l3.load((side == 'A' ? kA : kB) + std::uint64_t(row) * kRow, l2[row]);
     }
 }
 
@@ -206,7 +212,7 @@ TEST_CASE("Early release: `completed` comes before the lanes finish, and the ope
     }
 }
 
-TEST_CASE("A K chain of commands back to back: every lane streams with no gap, the chain marked once",
+TEST_CASE("A chain of commands back to back: every lane streams with no gap, the chain marked once",
           "[cycle][streamer][l1]") {
     const Chain c{4, 4, 16, 3};
     StreamerRig r(l2_program(c), commands(c), options());
@@ -302,10 +308,11 @@ TEST_CASE("The lane buffer's credit is left <= 1: a load before it is a fault, a
 
 TEST_CASE("The L2's two readers share its banks' ports: a Writeback of A while the Streamer reads it",
           "[cycle][streamer][l2][blockmover]") {
-    // Both read slot 0 at once: the slot counts its two readers, and the Release waits for both.
+    // Both read slot 0 at once: the slot counts its two readers, and the Release waits for both. Each tile is
+    // 16 L2 rows: 4 lanes of 4 vectors, one an L2 row.
     const Chain c{4, 4, 16, 1};
-    L2Program p{l2_move(0, kTileA, kA, kRow, 4), l2_move(1, kTileB, kB, kRow, 4), l2_feed(0, kTileA, 4),
-                l2_feed(1, kTileB, 4), l2_writeback(0, kTileA, 0x80000, kRow, 4), l2_release(0, kTileA),
+    L2Program p{l2_move(0, kTileA, kA, kRow, 16), l2_move(1, kTileB, kB, kRow, 16), l2_feed(0, kTileA, 16),
+                l2_feed(1, kTileB, 16), l2_writeback(0, kTileA, 0x80000, kRow, 16), l2_release(0, kTileA),
                 l2_release(1, kTileB)};
     StreamerRig::Options o = options();
     o.read_delay = 64;
@@ -317,28 +324,28 @@ TEST_CASE("The L2's two readers share its banks' ports: a Writeback of A while t
     for (std::uint32_t m = 0; m < 4; ++m) {
         check_lane(r, c, 'A', m);
         check_lane(r, c, 'B', m);
-        std::vector<std::uint8_t> v(kRow);
-        for (std::uint32_t k = 0; k < kRow; ++k) v[k] = element('A', m, k);
-        CHECK(r.l3.peek(0x80000 + std::uint64_t(m) * kRow, kRow) == v);
     }
+    for (std::uint32_t row = 0; row < 16; ++row)   // the Writeback copied the slot's rows as they are
+        CHECK(r.l3.peek(0x80000 + std::uint64_t(row) * kRow, kRow) == r.l3.peek(kA + std::uint64_t(row) * kRow, kRow));
     CHECK(both);
     std::uint64_t reads = 0;
     for (const auto& b : r.l2.banks()) reads += b.reads;
-    CHECK(reads == 36);   // the Streamer's 32 (4 vectors a lane) and the Writeback's 4
+    CHECK(reads == 48);   // the Streamer's 32 (4 vectors a lane, one a row) and the Writeback's 16
     CHECK(r.l2.state(0) == L2::State::Free);
 }
 
 TEST_CASE("A tile moved into its slot again is read only after its own Move: a token admits its residency's Feeds",
           "[cycle][streamer][l2]") {
-    // A[0] and B[0] each go through their slot twice, the second time with other data (L3 rows 4-7).
+    // A[0] and B[0] each go through their slot twice, the second time with other data (L3 rows 16-31: 4 lanes of
+    // 4 vectors, one an L2 row).
     // The first residency's token must not admit the second command: it would read the first
     // residency's data, or overrun its Release's count of consumers (CodeRabbit, #593).
     L2Program p;
     for (std::uint32_t n = 0; n < 2; ++n) {
-        p.push_back(l2_move(0, kTileA, kA + std::uint64_t(n) * 4 * kRow, kRow, 4));
-        p.push_back(l2_move(1, kTileB, kB + std::uint64_t(n) * 4 * kRow, kRow, 4));
-        p.push_back(l2_feed(0, kTileA, 4));
-        p.push_back(l2_feed(1, kTileB, 4));
+        p.push_back(l2_move(0, kTileA, kA + std::uint64_t(n) * 16 * kRow, kRow, 16));
+        p.push_back(l2_move(1, kTileB, kB + std::uint64_t(n) * 16 * kRow, kRow, 16));
+        p.push_back(l2_feed(0, kTileA, 16));
+        p.push_back(l2_feed(1, kTileB, 16));
         p.push_back(l2_release(0, kTileA));
         p.push_back(l2_release(1, kTileB));
     }
@@ -389,8 +396,13 @@ TEST_CASE("The Streamer's program is checked before anything runs", "[cycle][str
     CHECK_NOTHROW(Streamer("st", d, cfg, {cmd(4, 4, 16)}));
     CHECK_THROWS_WITH(Streamer("st", d, cfg, {cmd(5, 4, 16)}), ContainsSubstring("5 A lanes, the array has 1 to 4"));
     CHECK_THROWS_WITH(Streamer("st", d, cfg, {cmd(4, 0, 16)}), ContainsSubstring("0 B lanes"));
-    CHECK_THROWS_WITH(Streamer("st", d, cfg, {cmd(4, 4, 17)}), ContainsSubstring("K = 17, a row holds 1 to 16"));
-    CHECK_THROWS_WITH(Streamer("st", d, cfg, {cmd(4, 4, 0)}), ContainsSubstring("K = 0"));
+    // One vector an L2 row: 17 elements a lane are 5 vectors of 4, rows 0 to 19 of a 16-row slot.
+    CHECK_THROWS_WITH(Streamer("st", d, cfg, {cmd(4, 4, 17)}),
+                      ContainsSubstring("A's 5 vectors a lane end at row 19, past the slot's 16"));
+    CHECK_THROWS_WITH(Streamer("st", d, cfg, {cmd(4, 4, 0)}), ContainsSubstring("a command streams no elements"));
+    Streamer::Config narrow = cfg;   // a vector of 4 int8 elements in a 2-byte row
+    narrow.row_bytes = 2;
+    CHECK_THROWS_WITH(Streamer("st", d, narrow, {cmd(4, 4, 16)}), ContainsSubstring("A's vector of 4 bytes, past the L2's 2-byte row"));
     StreamerCommand past = cmd(4, 4, 16);
     past.a.row = 13;
     CHECK_THROWS_WITH(Streamer("st", d, cfg, {past}), ContainsSubstring("A rows 13 to 16, past the slot's 16"));
@@ -407,11 +419,12 @@ TEST_CASE("The Streamer's program is checked before anything runs", "[cycle][str
     CHECK_NOTHROW(Streamer("st", d, cfg, {open, cont}));
     // The L2 program must feed what the commands read, and a Feed no more rows than its Move wrote.
     const Chain c{4, 4, 16, 2};
-    CHECK_NOTHROW(check_feeds(commands(c), l2_program(c)));
-    CHECK_THROWS_WITH(check_feeds(commands(c), l2_program(Chain{4, 4, 16, 1})),
+    // A command's rows are its lanes' vectors (one an L2 row): 4 vectors of 4 lanes, 16 rows; of 2 lanes, 14.
+    CHECK_NOTHROW(check_feeds(commands(c), l2_program(c), kDepth, kDepth));
+    CHECK_THROWS_WITH(check_feeds(commands(c), l2_program(Chain{4, 4, 16, 1}), kDepth, kDepth),
                       ContainsSubstring("slot 0: the commands read it 2 times, the L2 program's Feeds 1"));
-    CHECK_THROWS_WITH(check_feeds(commands(Chain{4, 2, 16, 2}), l2_program(c)),
-                      ContainsSubstring("slot 1: read 0 of B[0,0,0] is 2 rows by the commands, 4 by its Feed"));
+    CHECK_THROWS_WITH(check_feeds(commands(Chain{4, 2, 16, 2}), l2_program(c), kDepth, kDepth),
+                      ContainsSubstring("slot 1: read 0 of B[0,0,0] is 14 rows by the commands, 16 by its Feed"));
     // The order across a slot's tiles is checked too: commands that read A1 before A0, where the L2
     // feeds A0, releases it and only then moves A1 in, would wait forever (CodeRabbit, #593).
     const TileID a1{MatrixID::A, 1, 0, 0}, b1{MatrixID::B, 1, 0, 0};
