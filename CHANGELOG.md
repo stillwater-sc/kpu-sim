@@ -94,6 +94,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The array's space-time schedule, derived from (τ, S) and matmul's RDG** (#913–#918,
+  `docs/plans/space-time-schedule.md` steps 1–6, decisions Q1–Q5).
+  - **The derivation** (#914, `include/sw/kpu/schedule/`). `SpaceTimeMap{tau, proj}` and
+    `derive(map, Rdg::matmul(), R, C, links)` give each operand's flow. For a map that holds C, they also give the
+    lane skew and element stride, the lane depth D, each read's clock (m·skew + v·D·stride), the rates per clock and
+    the drain rule. A broadcast (τ·d = 0), a causality violation (τ·d < 0), τ·u = 0, or a flow the links lack is
+    refused.
+  - **The deck** (#915). `fabric.schedules` lists the array's maps as `{tau, u}` vectors, each derived against the
+    PE links, and `dataflow` names one of them. L-CA refuses a deck that is not output-stationary (#913); the virtual
+    platform records it as not run.
+  - **The Streamer** (#916) takes its read clocks, command interval and drain rule from the derivation. All 15
+    `regenerate-runs.sh` cases keep their clocks.
+  - **aflow A19** (#917). Each node's manifest records its map (`schedule`, `.aflow` version 5 unchanged), and
+    `aflow_check.py` checks that every edge element enters at τ·x plus its command's offset. A record without the map
+    is reported as not checked. `runs/INDEX.md` states each row's checked range.
+  - **The L2 rates** (#918, `cycle/system/schedule_rates.hpp`). kpu-run prints the reads and fills the schedule needs
+    beside what the deck's L2 provides, and names each bound. On the pe16 deck the reads fit (2 rows a clock). Each
+    fill needs 1 row a clock and gets 0.5, set by the mover's crossing into the L2, and the two fills share write
+    ports that take 1. That bound explains the k64 rung's 931 clocks.
+
 - **`scripts/regenerate-runs.sh` and the 4 x 4 pe16 deck** (#905). The script generates and runs the standard
   cases into `runs/` at every level, checks each PE-array record, and writes `runs/INDEX.md`; it exits 1 when a
   case mismatches L-B or fails its check. `tests/program/deploy/kpu_dmm_4x4_pe16.json` is `kpu_dmm_4x4.json` with a
