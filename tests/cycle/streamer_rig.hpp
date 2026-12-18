@@ -77,6 +77,7 @@ struct StreamerRig {
         double l2_ghz = 0.25;
         std::size_t streamer_link = 32;          // the Streamer's crossings' entries
         Tracer* tracer = nullptr;
+        std::optional<sw::kpu::schedule::ScheduleDerivation> schedule;   // the Streamer's (empty: os on lanes x lanes)
     };
 
     Simulator sim;
@@ -98,10 +99,10 @@ struct StreamerRig {
           l2(sim.add<L2>("l2", l2d, o.l2, program)),
           st(sim.add<Streamer>("st", kpu,
                                Streamer::Config{o.lanes, o.lanes, o.l2.slots, o.l2.rows_per_slot, o.l2.row_bytes, 1,
-                                                o.read_delay, o.interval_adjust},
+                                                o.read_delay, o.interval_adjust, 0, 0, -1, o.schedule},
                                commands)),
           sink(sim.add<LaneSink>("array", kpu)) {
-        check_feeds(commands, program, o.lanes, o.lanes);
+        check_feeds(commands, program, st.derivation().lane_depth('A'), st.derivation().lane_depth('B'));
         auto& l3_reads = sim.link<L3RowRead>("bm->l3 reads", bm, l3, 2);
         auto& l3_data = sim.link<Beat>("l3->bm", l3, bm, 2);
         auto& l3_writes = sim.link<Beat>("bm->l3 writes", bm, l3, 2);

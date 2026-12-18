@@ -46,7 +46,9 @@
 // two tiles interleaved on a column always have opposite phases, and the receiving L1 stream buffer sorts by the
 // bit. A bit that toggled per tile would not do: unequal tiles can put tiles n and n + 2 on a column at once.
 //
-// ITS SCHEDULE is the RTL's, built as state: the read of lane m's vector v (A if m < h, B if m < w) goes
+// ITS SCHEDULE is the array's space-time map's (#916; Config::schedule, schedule/schedule_derivation.hpp): the read
+// clocks, lane depths, interval span and drain rule are the derivation's, and under output-stationary, tau = (1, 1, 1)
+// with u = (0, 0, 1), they are the RTL's, built as state: the read of lane m's vector v (A if m < h, B if m < w) goes
 // to L2 at a + 1 + m + v d, d the side's lane depth: one A read and one B read a clock, R reads in flight
 // on the A side and C on the B side. Each vector returns through the Streamer's read pipeline, `read_delay`
 // (D) clocks deep, and loads into its lane at a + 1 + D + m + v d, whole, in the clock its vector v - 1's
@@ -80,6 +82,7 @@
 #include <sw/kpu/cycle/compute/panel_program.hpp>
 #include <sw/kpu/cycle/link.hpp>
 #include <sw/kpu/cycle/memory/l3_program.hpp>
+#include <sw/kpu/schedule/schedule_derivation.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -186,6 +189,10 @@ public:
         // The command whose phase is written inverted, for the tests of the receiver only (#891): its results reach
         // the receiving buffer with the other tile's bit, and the receiver must fault (-1: none).
         std::int64_t phase_flip = -1;
+        // The array's schedule (#916; docs/plans/space-time-schedule.md, step 4): its lane skews, lane depths, read
+        // clocks and drain rule are the Streamer's. Empty: output-stationary on a_lanes x b_lanes, derived when the
+        // Streamer is built. It must hold C on an a_lanes x b_lanes array, and stream an element a clock (stride 1).
+        std::optional<::sw::kpu::schedule::ScheduleDerivation> schedule{};
     };
     // A command's clocks: when it fired and when its last row loaded.
     struct Record {
@@ -213,6 +220,18 @@ public:
         if (cfg.a_lanes == 0 || cfg.b_lanes == 0 || cfg.slots == 0 || cfg.rows_per_slot == 0 || cfg.read_delay == 0)
             throw std::invalid_argument("cycle::Streamer " + this->name() +
                                         ": the lanes, slots, rows and the read delay must be positive");
+        if (!config_.schedule)
+            config_.schedule = ::sw::kpu::schedule::derive(::sw::kpu::schedule::SpaceTimeMap::output_stationary(), ::sw::kpu::schedule::Rdg::matmul(),
+                                                cfg.a_lanes, cfg.b_lanes, ::sw::kpu::schedule::Links::pe_array());
+        const ::sw::kpu::schedule::ScheduleDerivation& s = *config_.schedule;
+        if (!s.holds_c() || s.rows != cfg.a_lanes || s.cols != cfg.b_lanes)
+            throw std::invalid_argument("cycle::Streamer " + this->name() + ": its schedule (" + s.map.name +
+                                        ") must hold C on its " + std::to_string(cfg.a_lanes) + " x " +
+                                        std::to_string(cfg.b_lanes) + " array");
+        if (s.element_stride() != 1)
+            throw std::invalid_argument("cycle::Streamer " + this->name() + ": its schedule (" + s.map.name +
+                                        ") has an element stride of " + std::to_string(s.element_stride()) +
+                                        "; the L1 lanes stream one element a clock");
         validate(program_);
         takes_init_ = std::any_of(program_.begin(), program_.end(), [](const StreamerCommand& c) { return c.init.lanes > 0; });
         initial_.assign(cfg.slots, false);
@@ -498,8 +517,16 @@ public:
     // Holds slot `slot`'s credit: free for the result tile of a command still to fire.
     [[nodiscard]] bool holds_credit(std::uint32_t slot) const { return held_.at(slot); }
 
-    // A lane's depth, the elements one vector holds (decision A1): R on the A side, C on the B side.
-    static std::uint32_t lane_depth(const Config& c, char side) { return side == 'A' ? c.a_lanes : c.b_lanes; }
+    // The schedule the Streamer runs (Config::schedule, derived when it was built).
+    [[nodiscard]] const ::sw::kpu::schedule::ScheduleDerivation& derivation() const { return *config_.schedule; }
+    // A lane's depth, the elements one vector holds: the schedule's, lanes x skew / stride (decision A1 derived: R on
+    // the A side and C on the B side under output-stationary). A Config with no schedule yet is output-stationary.
+    static std::uint32_t lane_depth(const Config& c, char side) {
+        if (c.schedule) return c.schedule->lane_depth(side);
+        return ::sw::kpu::schedule::derive(::sw::kpu::schedule::SpaceTimeMap::output_stationary(), ::sw::kpu::schedule::Rdg::matmul(), c.a_lanes, c.b_lanes,
+                                ::sw::kpu::schedule::Links::pe_array())
+            .lane_depth(side);
+    }
     // The vectors (one a tile) a lane of side `side` streams for a command of `k` elements a lane.
     static std::uint32_t vectors(const Config& c, char side, std::uint32_t k) {
         const std::uint32_t d = lane_depth(c, side);
@@ -554,10 +581,9 @@ private:
         std::int64_t end;
         std::int64_t rows;
     };
-    // A gap from a draining reduction's end that collides: even, from 2 to 2h - 2 (the drain rule, above).
+    // A gap from a draining reduction's end that collides: the schedule's drain rule (os: even, from 2 to 2h - 2).
     [[nodiscard]] bool colliding(std::int64_t gap, const Drain& d) const {
-        gap += config_.drain_adjust;
-        return gap >= 2 && gap <= 2 * (d.rows - 1) && gap % 2 == 0;
+        return derivation().drain_collides(gap + config_.drain_adjust, static_cast<std::uint32_t>(d.rows));
     }
     // The lead of a command's A and B reads behind its init's (fire(), below): R clocks, or none.
     [[nodiscard]] std::uint32_t lead_of(const StreamerCommand& c) const {
@@ -567,7 +593,7 @@ private:
     }
     // The clock reduction-ending command `c` would end, fired at `now`.
     [[nodiscard]] std::int64_t end_of(Cycle now, const StreamerCommand& c) const {
-        return std::int64_t(now) + lead_of(c) + std::int64_t(c.k);
+        return std::int64_t(now) + lead_of(c) + std::int64_t(c.k) * derivation().element_stride();
     }
     // Fired at `now`, `c`'s results would collide with a reduction still draining.
     [[nodiscard]] bool collides(Cycle now, const StreamerCommand& c) const {
@@ -705,7 +731,8 @@ private:
             p.copy = c.init.repeat && m > 0;
             due.push_back(p);
         }
-        // An array command's lanes read one vector a tile (above): lane m's vector v at now + 1 + lead + m + v d.
+        // An array command's lanes read one vector a tile (above): lane m's vector v at now + 1 + lead + the schedule's
+        // read clock, m·skew + v·D·stride (os: m + v d).
         // The L2's first read of an operand is lane 0's vector 0, its last lane h - 1's last vector, in time too.
         // A vector command's rows go whole to the vector buffer: one read a lane.
         const auto lane_reads = [&](const StreamerCommand::Operand& o, char side) {
@@ -713,7 +740,8 @@ private:
             const std::uint32_t nv = c.vector ? 1 : vectors(config_, side, c.k);
             for (std::uint32_t v = 0; v < nv; ++v)
                 for (std::uint32_t m = 0; m < o.lanes; ++m) {
-                    Pending p{now + 1 + lead + m + v * d, side, m, n, o.slot, o.row + v * d + m, o.tile, m == 0 && v == 0,
+                    const Cycle at = now + 1 + lead + (c.vector ? m : derivation().read_clock(side, m, v));
+                    Pending p{at, side, m, n, o.slot, o.row + v * d + m, o.tile, m == 0 && v == 0,
                               m + 1 == o.lanes && v + 1 == nv};
                     p.v = v;
                     due.push_back(p);
@@ -738,13 +766,14 @@ private:
         loads_left_[n] = c.a.lanes * nva + c.b.lanes * nvb + c.halo2.lanes + c.init.lanes;
         records_[n].accepted = now;
         // The lead shifts the whole command: its interval, and the drain rule's countdown, start that much later.
-        // An array command's reads on a side span (lanes - 1) + (vectors - 1) d + 1 clocks (above): the next
-        // command's reads start after them.
-        const auto span = [&](const StreamerCommand::Operand& o, char side, std::uint32_t nv) -> std::uint32_t {
-            return o.lanes == 0 || c.vector ? 0 : o.lanes + (nv - 1) * lane_depth(config_, side);
+        // An array command's reads on a side span its last read clock + 1 (above; os: (lanes - 1) + (vectors - 1) d
+        // + 1): the next command's reads start after them. Its elements a lane take K strides.
+        const auto span = [&](const StreamerCommand::Operand& o, char side, std::uint32_t nv) -> std::int64_t {
+            return o.lanes == 0 || c.vector ? 0 : std::int64_t(derivation().read_clock(side, o.lanes - 1, nv - 1)) + 1;
         };
-        std::int64_t interval = std::int64_t(std::max({c.k, c.a.lanes, c.b.lanes, reads + c.halo2.lanes,
-                                                       span(c.a, 'A', nva), span(c.b, 'B', nvb)}));
+        std::int64_t interval = std::max({std::int64_t(c.k) * derivation().element_stride(), std::int64_t(c.a.lanes),
+                                          std::int64_t(c.b.lanes), std::int64_t(reads) + c.halo2.lanes,
+                                          span(c.a, 'A', nva), span(c.b, 'B', nvb)});
         // An init stays pending until its reduction starts: at PE(h - 1, w - 1), lead + D + h + w + 2 clocks after
         // this command fires. The next command's init reaches every row D + R + 2 clocks after that one fires, so
         // it must fire more than lead + h + w - R clocks after this one, or its init would find this one's still
@@ -754,9 +783,11 @@ private:
         last_ = Last{now, std::int64_t(lead) + interval};
         if (c.last && !c.vector) {
             // Ends only grow (each command fires after the last one's interval, which covers its K), so a drain more
-            // than 2h - 2 behind this end can collide with nothing later.
+            // than the drain rule's reach behind this end (os: 2h - 2) can collide with nothing later.
             const std::int64_t e = end_of(now, c);
-            std::erase_if(drains_, [&](const Drain& d) { return e - d.end > 2 * (d.rows - 1); });
+            std::erase_if(drains_, [&](const Drain& d) {
+                return e - d.end > derivation().drain_reach(static_cast<std::uint32_t>(d.rows));
+            });
             drains_.push_back(Drain{e, std::int64_t(c.a.lanes)});
             records_[n].phase = ((e & 1) != 0) != (std::int64_t(n) == config_.phase_flip);   // its results' (#891)
         }
@@ -818,10 +849,13 @@ private:
             const std::int64_t e = end_of(now, c);
             std::int64_t held = 0;
             for (const Drain& d : drains_) {
-                // The largest even gap, adjusted, of 2..2h - 2 below this clock's gap.
-                std::int64_t g = std::min(e - d.end - 1 + config_.drain_adjust, 2 * (d.rows - 1));
-                if (g % 2 != 0) --g;
-                if (g >= 2) held = std::max(held, std::int64_t(now) - (e - d.end - (g - config_.drain_adjust)) + 1);
+                // The largest colliding gap, adjusted, below this clock's gap: a multiple of the drain step up to its
+                // reach (os: the largest even gap of 2..2h - 2).
+                const std::int64_t step = derivation().drain_step();
+                std::int64_t g = std::min(e - d.end - 1 + config_.drain_adjust,
+                                          derivation().drain_reach(static_cast<std::uint32_t>(d.rows)));
+                g -= g % step;
+                if (g >= step) held = std::max(held, std::int64_t(now) - (e - d.end - (g - config_.drain_adjust)) + 1);
             }
             f.drain = Cycle(std::max<std::int64_t>(0, held));
         }
