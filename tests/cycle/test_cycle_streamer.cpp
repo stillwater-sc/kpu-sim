@@ -60,7 +60,9 @@ struct Chain {
     std::uint32_t h = 4, w = 4, k = 16, blocks = 1;
 };
 constexpr std::uint32_t kDepth = 4;
-std::uint32_t span(const Chain& c, char side) { return L2Action::dense_l2_rows(side == 'A' ? c.h : c.w, c.k, kDepth); }
+std::uint32_t span(const Chain& c, char side) {
+    return static_cast<std::uint32_t>(L2Action::dense_l2_rows(side == 'A' ? c.h : c.w, c.k, kDepth));
+}
 
 L2Program l2_program(const Chain& c) {
     L2Program p{l2_move(0, kTileA, kA, kRow, c.blocks * span(c, 'A')), l2_move(1, kTileB, kB, kRow, c.blocks * span(c, 'B'))};
