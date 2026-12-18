@@ -23,6 +23,10 @@ TEST_CASE("schedule: output-stationary gives the array's and the Streamer's numb
         CHECK(s.flow[1].step == Vec2{1, 0});
         CHECK(s.flow[2].stationary());
         for (const Flow& f : s.flow) CHECK(f.clocks_a_hop == 1);
+        // A enters by the west edge, B by the north; C enters by none (CodeRabbit, #920).
+        CHECK(s.flow[0].entry_edge() == "west");
+        CHECK(s.flow[1].entry_edge() == "north");
+        CHECK(s.flow[2].entry_edge().empty());
         // Lane m starts m clocks after lane 0, and streams an element a clock (streamer.hpp: a + 2 + D + m + k).
         CHECK(s.lane_skew('A') == 1);
         CHECK(s.lane_skew('B') == 1);
@@ -75,6 +79,7 @@ TEST_CASE("schedule: weight- and input-stationary hold B and A, on links that ca
     const ScheduleDerivation hex = derive(SpaceTimeMap::fully_streaming(), Rdg::matmul(), 16, 16, Links::any());
     CHECK(hex.stationary == 0);
     CHECK(hex.flow[2].step == Vec2{-1, -1});
+    CHECK(hex.flow[2].entry_edge() == "south+east");
 }
 
 TEST_CASE("schedule: a map the array cannot run is refused, naming why", "[schedule]") {
@@ -102,6 +107,11 @@ TEST_CASE("schedule: a map the array cannot run is refused, naming why", "[sched
     CHECK(wide.read_clock('A', 0, 1) == std::uint64_t(1) << 32);
     CHECK_THROWS_WITH(derive({{big, big, 1}, {0, 0, 1}, "deep"}, Rdg::matmul(), 16, 16, Links::pe_array()),
                       ContainsSubstring("lane depth, 4294967296 vectors, is above 2^32 - 1"));
+    // τ·u above INT_MAX: computed in 64 bits, so not a conflict, and not an overflow (CodeRabbit, #920).
+    const int imax = 2147483647;
+    const ScheduleDerivation huge = derive({{imax, imax, 2}, {1, 1, 1}, "huge"}, Rdg::matmul(), 16, 16, Links::any());
+    CHECK(huge.stationary == 0);
+    CHECK(huge.flow[0].clocks_a_hop == imax);
     // No array.
     CHECK_THROWS_WITH(derive(SpaceTimeMap::output_stationary(), Rdg::matmul(), 0, 16, Links::pe_array()),
                       ContainsSubstring("an array of 0 x 16 PEs"));

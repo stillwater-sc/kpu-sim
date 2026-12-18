@@ -13,6 +13,7 @@
 // ============================================================================
 
 #include <array>
+#include <cstdint>
 #include <string>
 
 namespace sw::kpu::schedule {
@@ -21,6 +22,10 @@ namespace sw::kpu::schedule {
 using Vec3 = std::array<int, 3>;
 
 inline int dot(const Vec3& a, const Vec3& b) { return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]; }
+// The dot product in 64 bits: τ·d and τ·u for any int τ, which can overflow int (schedule_derivation.hpp).
+inline std::int64_t dot64(const Vec3& a, const Vec3& b) {
+    return std::int64_t(a[0]) * b[0] + std::int64_t(a[1]) * b[1] + std::int64_t(a[2]) * b[2];
+}
 // parallel (same or opposite direction) for the axis/[1,1,1] vectors we use.
 inline bool parallel(const Vec3& a, const Vec3& b) {
     // cross product == 0

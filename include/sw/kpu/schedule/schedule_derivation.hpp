@@ -83,9 +83,17 @@ inline std::array<Vec3, 2> projection(const Vec3& u) {
 
 // An operand's place under a map.
 struct Flow {
-    Vec2 step{0, 0};       // S·d: its PE step a hop; (0, 0): held in place
-    int clocks_a_hop = 0;  // τ·d
+    Vec2 step{0, 0};                // S·d: its PE step a hop; (0, 0): held in place
+    std::int64_t clocks_a_hop = 0;  // τ·d
     [[nodiscard]] bool stationary() const { return step == Vec2{0, 0}; }
+    // The edge it enters the array by, the side its step moves away from: "north" for a step south (1, 0), "west"
+    // for a step east (0, 1), both joined by "+" for a diagonal ("south+east" for (-1, -1)); empty when held in place.
+    [[nodiscard]] std::string entry_edge() const {
+        std::string e = step[0] > 0 ? "north" : step[0] < 0 ? "south" : "";
+        const std::string w = step[1] > 0 ? "west" : step[1] < 0 ? "east" : "";
+        if (!w.empty()) e += (e.empty() ? "" : "+") + w;
+        return e;
+    }
 };
 
 class ScheduleDerivation {
@@ -167,7 +175,7 @@ inline ScheduleDerivation derive(const SpaceTimeMap& map, const Rdg& rdg, std::u
     const std::array<const char*, 3> name{"d_a", "d_b", "d_c"};
     const std::array<const std::vector<Vec2>*, 3> allowed{&links.a, &links.b, &links.c};
     for (std::size_t o = 0; o < 3; ++o) {
-        const int t = dot(map.tau, d[o]);
+        const std::int64_t t = dot64(map.tau, d[o]);
         if (t == 0)
             throw std::invalid_argument(at + ": tau . " + name[o] + " = 0 for " + name[o] + " = " + to_string(d[o]) +
                                         ", a broadcast: the value reaches every point along it in one clock");
@@ -175,7 +183,7 @@ inline ScheduleDerivation derive(const SpaceTimeMap& map, const Rdg& rdg, std::u
             throw std::invalid_argument(at + ": tau . " + name[o] + " = " + std::to_string(t) + " for " + name[o] +
                                         " = " + to_string(d[o]) + ": a value used before it is made");
     }
-    if (dot(map.tau, map.proj) == 0)
+    if (dot64(map.tau, map.proj) == 0)
         throw std::invalid_argument(at + ": tau . u = 0: two points on one PE share a clock");
     const std::array<Vec3, 2> S = projection(map.proj);
     ScheduleDerivation r;
@@ -185,7 +193,7 @@ inline ScheduleDerivation derive(const SpaceTimeMap& map, const Rdg& rdg, std::u
     for (std::size_t o = 0; o < 3; ++o) {
         Flow& f = r.flow[o];
         f.step = {dot(S[0], d[o]), dot(S[1], d[o])};
-        f.clocks_a_hop = dot(map.tau, d[o]);
+        f.clocks_a_hop = dot64(map.tau, d[o]);
         if (std::find(allowed[o]->begin(), allowed[o]->end(), f.step) == allowed[o]->end())
             throw std::invalid_argument(at + ": operand " + std::string(1, char('A' + o)) + " flows " +
                                         to_string(f.step) + " (S . " + name[o] +
