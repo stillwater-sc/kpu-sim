@@ -115,12 +115,13 @@ struct L2Action {
         return vector && vector < lane_elements() ? vector : lane_elements();
     }
     // The L2 rows a dense tile takes (above): (nv − 1)·D + L.
-    [[nodiscard]] std::uint32_t dense_rows() const { return dense_l2_rows(lanes(), lane_elements(), vector); }
+    [[nodiscard]] std::uint64_t dense_rows() const { return dense_l2_rows(lanes(), lane_elements(), vector); }
 
-    // A lane of n elements cut into vectors of d (0: whole), and the rows L such lanes take, tile-major.
-    static std::uint32_t dense_vectors(std::uint32_t n, std::uint32_t d) { return d && n > d ? (n + d - 1) / d : 1; }
-    static std::uint32_t dense_l2_rows(std::uint32_t lanes, std::uint32_t n, std::uint32_t d) {
-        const std::uint32_t nv = dense_vectors(n, d);
+    // A lane of n elements cut into vectors of d (0: whole), and the rows L such lanes take, tile-major. Wide: no n
+    // or d wraps either (a count past a slot's rows is refused by its size, never wrapped to a small one).
+    static std::uint32_t dense_vectors(std::uint32_t n, std::uint32_t d) { return d && n > d ? (n - 1) / d + 1 : 1; }
+    static std::uint64_t dense_l2_rows(std::uint32_t lanes, std::uint32_t n, std::uint32_t d) {
+        const std::uint64_t nv = dense_vectors(n, d);
         return nv == 1 ? lanes : (nv - 1) * d + lanes;
     }
 };
@@ -159,7 +160,7 @@ inline L2Action l2_move_dense(std::uint32_t slot, TileID tile, std::uint64_t l3_
     a.tile_cols = tile_cols;
     a.element_bytes = element_bytes;
     a.vector = vector;
-    a.rows = a.dense_rows();
+    a.rows = static_cast<std::uint32_t>(a.dense_rows());   // a count past 32 bits: refused by validate_l2_program
     return a;
 }
 // The slot's `tile_rows` rows back to L3 as a dense tile, each row's first `tile_cols` elements.

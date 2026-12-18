@@ -1781,3 +1781,98 @@ TEST_CASE("run_distributed: the checked-in csp 2 matmuls run at L-CA on 1x1 as L
         CHECK(r.mismatches.empty());
     }
 }
+
+namespace {
+
+// A 16 x 32 int32 tile, added to itself on the Combiner: 16 lanes of 32 elements, one 128-byte L2 row each.
+const char* kAddWide = R"(csp 2
+program addwide machine mesh(1x1) {
+  tensor X[16,32] int32 tile 16x32 in;
+  tensor Y[16,32] int32 tile 16x32 out;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0;
+  channel fa0 : bm.a[0] -> l2[0] slots 0;
+  channel cc0 : cf[0] -> l2[0] slots 1;
+  channel dc0 : bm.c[0] -> l3[0] slots 4;
+  channel st0 : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:0 reads 1 via in0;
+    store Y[0,0] via st0;
+  }
+  process bm.a[0] {
+    feed X[0,0] from l3[0]:0 to l2[0]:0 reads 2 via fa0;
+  }
+  process cf[0] {
+    call add(l2[0]:0, l2[0]:0) to Y[0,0] at l2[0]:1 reads 1 via cc0;
+  }
+  process bm.c[0] {
+    drain Y[0,0] from l2[0]:1 to l3[0]:4 reads 1 via dc0;
+  }
+  process bm.N[0] {
+    push Y[0,0] from l3[0]:4 to dma[0, 0] via st0;
+  }
+}
+)";
+
+// A gemm's A of 16 x 32 int8 (16 lanes of 2 vectors of 16 on a 16 x 16 array), drained as well: a drain writes a lane
+// a row back.
+const char* kGemmAndDrain = R"(csp 2
+program gemmdrain machine mesh(1x1) {
+  tensor X[16,32] int8 tile 16x32 inout;
+  tensor W[32,16] int8 tile 32x16 in;
+  tensor C[16,16] int32 tile 16x16 out;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fa0 : bm.a[0] -> l2[0] slots 0;
+  channel fb0 : bm.b[0] -> l2[0] slots 1;
+  channel cc0 : cf[0] -> l2[0] slots 2;
+  channel dc0 : bm.c[0] -> l3[0] slots 4, 5;
+  channel st0 : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:0 reads 1 via in0;
+    load W[0,0] to l3[0]:1 reads 1 via in0;
+    store C[0,0] via st0;
+  }
+  process bm.a[0] {
+    feed X[0,0] from l3[0]:0 to l2[0]:0 reads 2 via fa0;
+  }
+  process bm.b[0] {
+    feed W[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb0;
+  }
+  process cf[0] {
+    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc0;
+  }
+  process bm.c[0] {
+    drain X[0,0] from l2[0]:0 to l3[0]:5 reads 0 via dc0;
+    drain C[0,0] from l2[0]:2 to l3[0]:4 reads 1 via dc0;
+  }
+  process bm.N[0] {
+    push C[0,0] from l3[0]:4 to dma[0, 0] via st0;
+  }
+}
+)";
+
+}  // namespace
+
+TEST_CASE("run_distributed: only the array's operands are cut into vectors; a vector op's stay a lane an L2 row (step 1b)",
+          "[cycle][dmm][run][vector]") {
+    // On a 16 x 16 array, a lane of 32 elements would be 2 vectors of 16, two rows apart. The Combiner reads a lane
+    // a row, so the add's operand is moved in whole, one 128-byte row a lane, and the add is L-B's.
+    DeviceSpecification d = deck("kpu_dmm_1x1_pe16.json");
+    d.cluster->compute_tile.l2.row_bytes = 128;
+    const dist::DistributedProgram p = dist::lang::parse_distributed(kAddWide);
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 9));
+    INFO(report(r));
+    CHECK(r.ok);
+}
+
+TEST_CASE("run_distributed: a tile the array reads in several vectors a lane, also read a lane a row, is refused (step 1b)",
+          "[cycle][dmm][run][gemm]") {
+    const DeviceSpecification d = deck("kpu_dmm_1x1_pe16.json");
+    const dist::DistributedProgram p = dist::lang::parse_distributed(kGemmAndDrain);
+    CHECK_THROWS_WITH(run_distributed(p, d, dist::distributed_inputs(p, 9)),
+                      ContainsSubstring("is read by the array, cut into vectors of 16 an L2 row, and a lane a row too") &&
+                          ContainsSubstring("its lanes of 32 elements are more than one vector"));
+}

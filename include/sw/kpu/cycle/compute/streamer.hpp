@@ -503,12 +503,12 @@ public:
     // The vectors (one a tile) a lane of side `side` streams for a command of `k` elements a lane.
     static std::uint32_t vectors(const Config& c, char side, std::uint32_t k) {
         const std::uint32_t d = lane_depth(c, side);
-        return (k + d - 1) / d;
+        return k == 0 ? 0 : (k - 1) / d + 1;   // never wraps (k + d - 1 would, near 2^32)
     }
 
     // The slot's rows an operand of `lanes` lanes reads for a command of k elements a lane: its vectors tile-major,
     // (nv − 1)·D + lanes (l2_program.hpp's dense_l2_rows).
-    static std::uint32_t feed_rows(const Config& c, char side, std::uint32_t k, std::uint32_t lanes) {
+    static std::uint64_t feed_rows(const Config& c, char side, std::uint32_t k, std::uint32_t lanes) {
         return L2Action::dense_l2_rows(lanes, k, lane_depth(c, side));
     }
     // The elements an L2 row holds; a lane's vector (its side's depth) must fit one.
@@ -922,14 +922,14 @@ private:
 // the queues is stuck.
 inline void check_feeds(const StreamerProgram& commands, const PanelProgram& panel, const L2Program& l2,
                         std::uint32_t a_depth = 0, std::uint32_t b_depth = 0) {
-    using Read = std::pair<std::string, std::uint32_t>;   // the tile, its rows
+    using Read = std::pair<std::string, std::uint64_t>;   // the tile, its rows (wide: a count never wraps)
     std::map<std::uint32_t, std::vector<Read>> feeds, reads, panel_feeds, panel_reads;
     for (const L2Action& a : l2)
         if (a.kind == L2Action::Kind::Feed)
             (a.unit == L2Action::Unit::Panel ? panel_feeds : feeds)[a.slot].push_back({a.tile.to_string(), a.rows});
     for (const StreamerCommand& c : commands) {
         const auto rows = [&](const StreamerCommand::Operand& o, std::uint32_t d) {
-            return c.vector ? o.lanes : L2Action::dense_l2_rows(o.lanes, c.k, d);
+            return c.vector ? std::uint64_t(o.lanes) : L2Action::dense_l2_rows(o.lanes, c.k, d);
         };
         reads[c.a.slot].push_back({c.a.tile.to_string(), rows(c.a, a_depth)});
         if (c.b.lanes > 0) reads[c.b.slot].push_back({c.b.tile.to_string(), rows(c.b, b_depth)});   // a sum has no B

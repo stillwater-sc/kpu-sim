@@ -39,7 +39,7 @@ namespace sw::kpu::cycle::test {
 // One vector an L2 row (block-algebra-programs.md step 1b): a command's operand of `lanes` lanes of k elements
 // takes (nv − 1)·depth + lanes rows, lane m's vector v in row v·depth + m (l2_program.hpp).
 inline std::uint32_t vector_rows(std::uint32_t lanes, std::uint32_t k, std::uint32_t depth) {
-    return L2Action::dense_l2_rows(lanes, k, depth);
+    return static_cast<std::uint32_t>(L2Action::dense_l2_rows(lanes, k, depth));
 }
 // Lays one command's lanes into L3 at `at` as the L2 rows a strided Move copies, `row_bytes` apart: lane m's
 // vector v (its elements [v·depth, (v + 1)·depth), `element_bytes` each) at the start of row v·depth + m, the rest

@@ -89,6 +89,8 @@ struct DistributedLayout {
     std::map<std::string, std::uint64_t> key;                 // a tile's name -> the machine's tile tag
     std::map<std::string, TileCoord> coord;                   // a tile's name -> the tile
     std::set<std::size_t> columns;                            // Feeds whose residency a GEMM reads as B: by columns
+    std::set<std::size_t> vectors;                            // Feeds cut into vectors, one an L2 row: only the array
+                                                              // reads them (block-algebra step 1b)
     std::map<std::pair<Dim, std::uint32_t>, bool> l2_columns; // (node, L2 slot) -> its last residency by columns
     std::uint32_t slot_bytes = 4096;
 
@@ -311,6 +313,9 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
         };
         std::map<std::pair<Dim, std::uint32_t>, Res> res;
         std::vector<std::pair<std::size_t, std::size_t>> drains;   // (a drain, the Feed of what it drains)
+        // Feeds the array reads (a gemm's A or B), and those read a lane a row (a vector op, the panel unit, an
+        // init, a drain): only a Feed the array alone reads is cut into vectors, one an L2 row.
+        std::set<std::size_t> array_read, lane_read;
         for (std::size_t ai : order) {
             const MeshAction& a = p.actions.at(ai);
             if (a.kind == MeshAction::Kind::Feed) res[{a.to->node, a.to->slot}] = Res{ai, 0};
@@ -328,6 +333,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                     return refuse(a.args[2].to_string() + " is a gemm's init and read the other way too: one residency is "
                                   "laid out one way");
                 it->second.role = role;
+                if (it->second.feed) lane_read.insert(*it->second.feed);
                 if (row) L.columns.insert(*it->second.feed);   // its one column becomes one L2 row
             }
             if (a.kind == MeshAction::Kind::Call && a.op == "gemm_sub") {   // its init, by rows: c's words
@@ -338,6 +344,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                 if (it->second.feed && p.operand(p.actions.at(*it->second.feed).tile.operand)->type != "fp32")
                     return refuse("a gemm_sub's init " + p.actions.at(*it->second.feed).tile.to_string() + " is not fp32");
                 it->second.role = 'V';
+                if (it->second.feed) lane_read.insert(*it->second.feed);
             }
             if (a.kind == MeshAction::Kind::Call && !array_call) {   // a vector op: its operands by rows
                 // ... but a transpose's operand by columns: the BlockMover transposes it on its way into L2
@@ -354,6 +361,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                         return refuse("a transpose of " + arg.to_string() + ", a result: the BlockMover transposes a "
                                       "tile on its way into L2, from L3");
                     it->second.role = by_column ? 'T' : 'V';
+                    if (it->second.feed) lane_read.insert(*it->second.feed);
                     if (by_column) L.columns.insert(*it->second.feed);
                 }
             }
@@ -378,12 +386,16 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                         return refuse(f.tile.to_string() + " in " + arg.to_string() +
                                       " is read as a gemm's A and as its B: one residency is laid out one way");
                     it->second.role = role;
+                    array_read.insert(*it->second.feed);
                     if (role == 'B') L.columns.insert(*it->second.feed);
                 }
             }
             if (a.kind == MeshAction::Kind::Drain) {
                 const auto it = res.find({a.from->node, a.from->slot});
-                if (it != res.end() && it->second.feed) drains.push_back({ai, *it->second.feed});
+                if (it != res.end() && it->second.feed) {
+                    drains.push_back({ai, *it->second.feed});
+                    lane_read.insert(*it->second.feed);
+                }
             }
         }
         // Once every GEMM has said how it reads each residency: a drain of one laid out by columns, even
@@ -392,14 +404,36 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             if (L.columns.count(feed))
                 return refuse("a drain of " + p.actions[ai].from->to_string() + ", a gemm's B by its columns: the "
                               "writeback would need the transpose undone, which L-CA does not do yet");
+        // The array's Feeds are cut into vectors of its side's lane depth (R by rows, C by columns). One also read a
+        // lane a row is not, so its lanes must be one vector each: the array and the other reader see one layout.
+        for (const std::size_t f : array_read) {
+            if (!lane_read.count(f)) {
+                L.vectors.insert(f);
+                continue;
+            }
+            const MeshAction& a = p.actions.at(f);
+            const auto sh = DistributedLayout::shape(*p.operand(a.tile.operand), a.tile);
+            const bool col = L.columns.count(f) != 0;
+            const auto n = static_cast<std::uint32_t>(col ? sh.rows : sh.cols);
+            const std::uint32_t depth = col ? node_cfg.fabric_cols : node_cfg.fabric_rows;
+            if (L2Action::dense_vectors(n, depth) > 1)
+                return refuse(a.tile.to_string() + " is read by the array, cut into vectors of " + std::to_string(depth) +
+                              " an L2 row, and a lane a row too (a vector op, an init or a drain): its lanes of " +
+                              std::to_string(n) + " elements are more than one vector");
+        }
     }
     // The orientations each operand's L2 residencies use: by rows (a feed read as A or not by a GEMM, a
-    // result, a drain's source), by columns (a feed a GEMM reads as B).
-    std::set<std::string> by_rows, by_columns;
+    // result, a drain's source), by columns (a feed a GEMM reads as B); each with its vector length, the side's
+    // lane depth for a Feed cut into vectors, 0 for a lane a row.
+    std::set<std::pair<std::string, std::uint32_t>> by_rows, by_columns;
     for (std::size_t ai = 0; ai < p.actions.size(); ++ai) {
         const MeshAction& a = p.actions[ai];
-        if (a.kind == MeshAction::Kind::Feed) (L.columns.count(ai) ? by_columns : by_rows).insert(a.tile.operand);
-        if (a.kind == MeshAction::Kind::Call && !a.accumulate) by_rows.insert(a.tile.operand);
+        const bool cut = L.vectors.count(ai) != 0;
+        if (a.kind == MeshAction::Kind::Feed) {
+            if (L.columns.count(ai)) by_columns.insert({a.tile.operand, cut ? node_cfg.fabric_cols : 0});
+            else by_rows.insert({a.tile.operand, cut ? node_cfg.fabric_rows : 0});
+        }
+        if (a.kind == MeshAction::Kind::Call && !a.accumulate) by_rows.insert({a.tile.operand, 0});
     }
 
     // The operands: tiles that fit an L2 slot (a lane a row, or a column for a B), a base in DRAM each.
@@ -427,10 +461,13 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                           " tile does not fit an L2 slot of " + std::to_string(node_cfg.l2.rows_per_slot) + " rows of " +
                           std::to_string(node_cfg.l2.row_bytes) + " bytes, " + how);
         };
-        if (by_rows.count(o.name) && !fits(o.tile_rows, cols, node_cfg.fabric_rows))
-            return too_big("a lane a row, a vector of " + std::to_string(node_cfg.fabric_rows) + " an L2 row");
-        if (by_columns.count(o.name) && !fits(cols, o.tile_rows, node_cfg.fabric_cols))
-            return too_big("a lane a column, a vector of " + std::to_string(node_cfg.fabric_cols) + " an L2 row");
+        const auto how = [](const char* lane, std::uint32_t d) {
+            return std::string(lane) + (d ? ", a vector of " + std::to_string(d) + " an L2 row" : std::string());
+        };
+        for (const std::uint32_t d : {0u, node_cfg.fabric_rows})
+            if (by_rows.count({o.name, d}) && !fits(o.tile_rows, cols, d)) return too_big(how("a lane a row", d));
+        for (const std::uint32_t d : {0u, node_cfg.fabric_cols})
+            if (by_columns.count({o.name, d}) && !fits(cols, o.tile_rows, d)) return too_big(how("a lane a column", d));
         const std::uint32_t stride = DistributedLayout::padded(std::uint64_t(o.tile_rows) * cols * w);
         if (stride > L.slot_bytes) return refuse("operand " + o.name + "'s tile is larger than an L3 slot");
         std::uint64_t span = std::uint64_t(stride) * o.tile_grid_rows() * o.tile_grid_cols();
@@ -657,10 +694,11 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             const bool by_column = L.columns.count(ai) != 0;
             // A permuted feed's tile is new values under a new name (`as`): the slot holds that tile.
             const TileCoord& written = a.written();
-            // One vector an L2 row (step 1b): lanes cut into vectors of the side's lane depth, R by rows, C by columns.
+            // One vector an L2 row (step 1b): the array's lanes cut into vectors of the side's lane depth, R by rows,
+            // C by columns; any other reader's a lane a row.
+            const std::uint32_t depth = !L.vectors.count(ai) ? 0 : by_column ? node_cfg.fabric_cols : node_cfg.fabric_rows;
             L2Action m = l2_move_dense(a.to->slot, tid_of(written), std::uint64_t(a.from->slot) * L.slot_bytes, sh.rows,
-                                       sh.cols, DistributedLayout::width(p.operand(a.tile.operand)->type), by_column,
-                                       by_column ? node_cfg.fabric_cols : node_cfg.fabric_rows);
+                                       sh.cols, DistributedLayout::width(p.operand(a.tile.operand)->type), by_column, depth);
             if (a.permute) {
                 if (by_column)
                     return refuse("a permuted feed of " + a.tile.to_string() +
@@ -876,8 +914,8 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             const auto sa = DistributedLayout::shape(*p.operand(ta.operand), ta);
             // Each operand's rows: its lanes' vectors, one a tile (the Streamer's feed_rows).
             const auto ka = static_cast<std::uint32_t>(sa.cols);
-            np.l2.push_back(l2_feed(sa_ref.slot, ra->second.id, L2Action::dense_l2_rows(la, ka, node_cfg.fabric_rows)));
-            np.l2.push_back(l2_feed(sb_ref.slot, rb->second.id, L2Action::dense_l2_rows(lb, ka, node_cfg.fabric_cols)));
+            np.l2.push_back(l2_feed(sa_ref.slot, ra->second.id, static_cast<std::uint32_t>(L2Action::dense_l2_rows(la, ka, node_cfg.fabric_rows))));
+            np.l2.push_back(l2_feed(sb_ref.slot, rb->second.id, static_cast<std::uint32_t>(L2Action::dense_l2_rows(lb, ka, node_cfg.fabric_cols))));
             StreamerCommand cmd{{sa_ref.slot, ra->second.id, 0, la},
                                 {sb_ref.slot, rb->second.id, 0, lb},
                                 static_cast<std::uint32_t>(sa.cols),

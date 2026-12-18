@@ -400,6 +400,11 @@ TEST_CASE("The Streamer's program is checked before anything runs", "[cycle][str
     CHECK_THROWS_WITH(Streamer("st", d, cfg, {cmd(4, 4, 17)}),
                       ContainsSubstring("A's 5 vectors a lane end at row 19, past the slot's 16"));
     CHECK_THROWS_WITH(Streamer("st", d, cfg, {cmd(4, 4, 0)}), ContainsSubstring("a command streams no elements"));
+    // Counted wide: 2^32 - 1 elements a lane are 2^30 vectors of 4, never a count wrapped to 0 or to a small span.
+    CHECK_THROWS_WITH(Streamer("st", d, cfg, {cmd(4, 4, 0xFFFFFFFFu)}),
+                      ContainsSubstring("A's 1073741824 vectors a lane end at row 4294967295, past the slot's 16"));
+    CHECK(L2Action::dense_vectors(0xFFFFFFFFu, 4) == 1073741824u);
+    CHECK(L2Action::dense_l2_rows(4, 0xFFFFFFFFu, 4) == 4294967296ull);
     Streamer::Config narrow = cfg;   // a vector of 4 int8 elements in a 2-byte row
     narrow.row_bytes = 2;
     CHECK_THROWS_WITH(Streamer("st", d, narrow, {cmd(4, 4, 16)}), ContainsSubstring("A's vector of 4 bytes, past the L2's 2-byte row"));
