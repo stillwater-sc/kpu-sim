@@ -94,6 +94,15 @@ set_target_properties(test_cycle_l3_node PROPERTIES FOLDER "Tests/Cycle")
 add_test(NAME test_cycle_l3_node COMMAND test_cycle_l3_node)
 set_tests_properties(test_cycle_l3_node PROPERTIES LABELS "cycle;mesh;node;v0.10")
 
+# The space-time map's derivation (#914; docs/plans/space-time-schedule.md, step 2)
+add_executable(test_schedule_derivation test_schedule_derivation.cpp)
+target_link_libraries(test_schedule_derivation PRIVATE Catch2::Catch2WithMain kpu_program)
+target_include_directories(test_schedule_derivation PRIVATE ${CMAKE_SOURCE_DIR}/include)
+kpu_set_target_options(test_schedule_derivation)
+set_target_properties(test_schedule_derivation PROPERTIES FOLDER "Tests/Cycle")
+add_test(NAME test_schedule_derivation COMMAND test_schedule_derivation)
+set_tests_properties(test_schedule_derivation PROPERTIES LABELS "cycle;schedule;v0.11")
+
 # #618 step 4: the DMM machine, built from a dmm_mesh deck: DRAM, DMA, periphery, nodes, mesh.
 add_executable(test_cycle_dmm_machine test_cycle_dmm_machine.cpp)
 target_link_libraries(test_cycle_dmm_machine PRIVATE Catch2::Catch2WithMain kpu_memory_components kpu_program)
