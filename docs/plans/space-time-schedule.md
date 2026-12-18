@@ -1,7 +1,7 @@
 # The array's space-time schedule: τ and S as the source of the Streamer's timing
 
 **Date:** 2026-12-17
-**Status:** Design
+**Status:** Design; Q1–Q5 decided by the user on 2026-12-17 (§7)
 
 **Related:**
 - ADR 0002 §2.1: the Domain Flow Program, "the recurrence / SURE over an index space with an affine schedule", is the
@@ -102,7 +102,7 @@ A map (τ, S) is valid for a SURE when:
 - **No conflicts:** τ·u ≠ 0, so two points on one PE never share a clock.
 - **Links:** for each operand, S·d is a step the PE links carry (zero: stationary; ±e1, ±e2: one hop). Today's links
   are A west→east, B north→south, results south→north (`pe_array.hpp`). So the os map is the only one the RTL's
-  array can run, and ws and is need different links (§7, Q2).
+  array can run, and ws and is need different links (§7, Q2: os first).
 
 ### 3.2 What the map gives each operand
 
@@ -167,7 +167,7 @@ CORRECT  the deck states the maps its array runs, as (τ, u), and the level refu
 CORRECT  a call runs under one map; the Streamer's timing, the checks and the report are derived from it
 ```
 
-The proposal, decided in §7:
+As decided (§7, Q1 and Q4):
 
 - **The deck** states the maps its array supports, as vectors: `fabric.schedules: [{"tau": [1,1,1], "u": [0,0,1]}]`,
   with `dataflow: "os"` kept as a name for that entry. The deck is checked against the links (§3.1).
@@ -198,7 +198,7 @@ ScheduleDerivation derive(const SpaceTimeMap&, const Rdg&, std::uint32_t R, std:
 
 ## 4. Implementation Steps
 
-Each step is a PR of its own. Steps 1 and 2 change no clock.
+Each step is a PR of its own. Steps 1–4 change no clock. Steps 1–6 land before the L2 bank plan (Q5).
 
 1. **Refuse what L-CA does not run.** L-CA refuses a deck whose `fabric.dataflow` is not `os`, naming it
    (`run_distributed.hpp`, `NodeConfig::from`). This closes the silent run of §1.2, and its test uses a `ws` deck.
@@ -208,19 +208,25 @@ Each step is a PR of its own. Steps 1 and 2 change no clock.
    - ws and is give their stationary operands and flows;
    - τ = (0, 0, 1) is refused as a broadcast, naming d_a;
    - τ·u = 0 is refused.
-   `stream_signature.hpp` includes the promoted header and keeps its behaviour.
-3. **The Streamer takes its timing from the derivation.** `Streamer::Config` carries a `ScheduleDerivation`; its read
+   `stream_signature.hpp` includes the promoted header and keeps its behaviour (Q4). The RDG is matmul's,
+   hard-coded (Q3).
+3. **The deck's maps, as vectors (Q1).** `cluster.compute_tile.fabric.schedules: [{"tau": [1,1,1], "u": [0,0,1]}]`,
+   read, written and validated with the deck (`deployment_spec.hpp`, `deployment_json.cpp`). A deck without it gets
+   the os entry, so no checked-in deck changes. `dataflow` names an entry and must agree with its vectors. Validation
+   runs `derive()`, so a broadcast, τ·u = 0, or a flow the links lack is refused when the deck is read. L-CA runs a
+   deck whose one map is os, and refuses any other (Q2; step 1's check becomes this one).
+4. **The Streamer takes its timing from the derivation.** `Streamer::Config` carries a `ScheduleDerivation`; its read
    clocks, lane depths, interval and drain rule are its calls, and the constants go. Every cycle test, rung pin and
    `scripts/regenerate-runs.sh` case keeps its clocks exactly.
-4. **The L-CA check.** A new array-record invariant (A19 in `tools/trace/aflow_check.py`): every element crossing the
+5. **The L-CA check.** A new array-record invariant (A19 in `tools/trace/aflow_check.py`): every element crossing the
    west and north edges does so at the derivation's `entry_clock` plus the command's offset, one offset per command
    for all its elements. A skew off by a clock is reported against τ, not only as the array's own "A and B must meet"
    fault.
-5. **The requirements report.** `kpu-run` prints, per run, the schedule's read and fill rates beside the deck's L2
+6. **The requirements report.** `kpu-run` prints, per run, the schedule's read and fill rates beside the deck's L2
    rates, and names a fill or read bound before the run ("A fill: needs 1 row a clock, the L2 provides 0.5"). The
    bank plan's §2.1 cites the derivation.
-6. **Maps in the deck and the program** (with the bank plan, after Q2): `fabric.schedules`, the binder's check that a
-   call's map is one the deck offers, and Model A's `schedule` naming it.
+7. **A map per call** (later, once a deck offers more than one map, which needs ws or is links): the binder's check
+   that a call's map is one the deck offers, and Model A's `schedule` naming it.
 
 ## 5. Verification
 
@@ -232,12 +238,14 @@ python3 tools/trace/aflow_check.py runs/<case>/<node>.aflow    # A0–A19
 ```
 
 Expected:
-- Steps 1–3 move no clock: 499, 931 and 1936 on the rungs, and every `regenerate-runs.sh` case as before.
+- Steps 1–4 move no clock: 499, 931 and 1936 on the rungs, and every `regenerate-runs.sh` case as before.
+- A deck whose `fabric.schedules` gives τ = (0, 0, 1) is refused when read, naming the broadcast dependence; one whose
+  `dataflow` disagrees with its vectors is refused (step 3).
 - A `ws` deck is refused at L-CA, naming the map (step 1).
 - τ = (0, 0, 1) is refused, naming the broadcast dependence (step 2).
-- A19 passes on every case, and fails on a Streamer whose skew is changed by one clock, naming the lane (step 4).
+- A19 passes on every case, and fails on a Streamer whose skew is changed by one clock, naming the lane (step 5).
 - The report names the k64 rung fill-bound (each operand needs 1 row a clock, and gets about 0.5), as step 1b
-  measured (step 5).
+  measured (step 6).
 
 ## 6. Key Invariants
 
@@ -252,12 +260,15 @@ Expected:
   projections (lanes, vectors, skews, rates); the index k names the reduction only in the SURE and the schedule,
   never a lane or an L2 size.
 
-## 7. Decisions and Questions
+## 7. Decisions
 
-| # | Question | Recommendation |
+Decided by the user on 2026-12-17. The user answered them as A1–A5. They are numbered Q1–Q5 here, so they are not
+confused with `block-algebra-programs.md`'s A1–A14.
+
+| # | Question | Decision |
 |---|---|---|
-| Q1 | Where the map is stated | The deck lists the maps its array runs, as (τ, u); a call chooses one when there are several, named by the outer schedule (Model A). Not in the CSP text until a deck offers two |
-| Q2 | Which maps the array supports | os only, refused otherwise (step 1). ws and is need other links (B or A held, C flowing) and so a different PE; that is a fabric decision, outside this plan |
-| Q3 | Where the RDG comes from | Hard-coded for matmul (and gemm_sub, the same RDG) in step 2; from `domain_flow`'s `RecurrenceVariable` / `AffineMap` when Model A's front end builds the SURE |
-| Q4 | Promote `SpaceTimeMap` or write a new type | Promote it: it already holds τ and u and finds the stationary operand; the stream-signature layer keeps its uses |
-| Q5 | Order against the bank plan | Steps 1–5 before the bank plan's macros, so the bank plan sizes its groups from §3.4's derived rates rather than §2.1's assumed ones |
+| Q1 | Where the map is stated | **In the deck, as vectors.** `fabric.schedules` lists the maps the array runs as (τ, u); `dataflow` stays as a name for an entry (step 3). A call chooses one only once a deck offers several, named by the outer schedule (Model A); until then the CSP text carries no map |
+| Q2 | Which maps the array supports | **Output-stationary first.** L-CA runs os and refuses any other map (step 1). ws and is need other PE links (B or A held, C flowing), a fabric decision for later |
+| Q3 | Where the RDG comes from | **Hard-coded for matmul** (gemm and gemm_sub share it) in step 2. `domain_flow`'s `RecurrenceVariable` / `AffineMap` supply it once Model A's front end builds the SURE |
+| Q4 | Promote `SpaceTimeMap` or write a new type | **Reuse `SpaceTimeMap`.** It moves to a header the cycle core can include; the stream-signature layer keeps using it |
+| Q5 | Order against the bank plan | **Before the L2 bank plan.** Steps 1–6 land first, so the bank plan sizes its groups from §3.4's derived fill and read rates, not §2.1's assumed ones |
