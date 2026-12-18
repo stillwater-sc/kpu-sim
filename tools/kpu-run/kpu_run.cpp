@@ -28,6 +28,7 @@
 #include <sw/kpu/program/csp/distributed_step.hpp>
 #include <sw/kpu/program/tile_program_reference.hpp>
 #include <sw/kpu/cycle/system/machine_run.hpp>
+#include <sw/kpu/cycle/system/schedule_rates.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/cycle/record/mflow_recorder.hpp>
 #include <sw/kpu/cycle/trace.hpp>
@@ -1159,6 +1160,16 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
     summary << "csp 2 " << p.name << " on " << device.name
             << " (" << p.node_count() << " nodes, " << p.processes.size() << " processes, " << p.actions.size()
             << " actions; inputs " << inputs_note << ")\n";
+    // What the array's schedule asks of the L2, beside what the deck's L2 gives it (#918): from the deck alone, so a
+    // read or fill bound is named whether or not L-CA ran.
+    if (device.cluster) {
+        try {
+            const sw::kpu::cycle::DmmOptions clocks;
+            summary << sw::kpu::cycle::schedule_rates(device, clocks.kpu_ghz, clocks.l2_ghz).describe();
+        } catch (const std::exception& e) {
+            summary << "  schedule rates: not derived: " << e.what() << "\n";
+        }
+    }
     if (!lca_not_run.empty()) {
         summary << "  L-CA  not run: " << lca_not_run << "\n";
     } else {
