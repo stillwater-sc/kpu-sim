@@ -18,6 +18,8 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <sw/kpu/cycle/mesh/l3_node.hpp>
+
+#include <array>
 #include <sw/kpu/cycle/simulator.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
@@ -245,8 +247,15 @@ TEST_CASE("node: a deck whose array is not output-stationary is refused, never r
     d.cluster->compute_tile.fabric.dataflow = "os";
     d.cluster->compute_tile.fabric.schedules = {{{1, 1, 1}, {0, 0, 1}}};
     CHECK_NOTHROW(NodeConfig::from(d, 0));
-    d.cluster->compute_tile.fabric.schedules = {{{1, 1, 1}, {0, 0, 1}}, {{2, 2, 1}, {0, 0, 1}}};
-    CHECK_THROWS_WITH(NodeConfig::from(d, 0), ContainsSubstring("fabric.schedules[1] is tau = (2, 2, 1), u = (0, 0, 1)"));
+    d.cluster->compute_tile.fabric.schedules = {{{2, 2, 1}, {0, 0, 1}}};
+    CHECK_THROWS_WITH(NodeConfig::from(d, 0), ContainsSubstring("fabric.schedules[0] is tau = (2, 2, 1), u = (0, 0, 1)"));
+    // One map: a second, even os's own vectors again, is refused (CodeRabbit, #921).
+    for (const auto& second : {std::array<int, 3>{1, 1, 1}, std::array<int, 3>{2, 2, 1}}) {
+        d.cluster->compute_tile.fabric.schedules = {{{1, 1, 1}, {0, 0, 1}}, {second, {0, 0, 1}}};
+        CHECK_THROWS_WITH(NodeConfig::from(d, 0), ContainsSubstring("fabric.schedules lists 2 maps"));
+    }
+    d.cluster->compute_tile.fabric.schedules.clear();   // omitted: the one entry os names
+    CHECK_NOTHROW(NodeConfig::from(d, 0));
 }
 
 TEST_CASE("node: the refusals", "[cycle][mesh][node]") {

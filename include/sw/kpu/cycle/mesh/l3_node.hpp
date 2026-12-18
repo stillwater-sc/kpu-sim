@@ -83,6 +83,9 @@ inline std::string non_os_refusal(const program::platform::DeviceSpecification& 
                "'; the cycle core's PE array runs output-stationary (os) only";
     using Schedule = program::platform::DeviceSpecification::Cluster::ComputeTile::Schedule;
     const auto maps = f.maps();
+    if (maps.size() != 1)   // one map: the array runs under it, a second one (even a copy) chooses nothing
+        return dev + "cluster.compute_tile.fabric.schedules lists " + std::to_string(maps.size()) +
+               " maps; the cycle core's PE array runs one, output-stationary, tau = (1, 1, 1), u = (0, 0, 1)";
     for (std::size_t i = 0; i < maps.size(); ++i)
         if (!(maps[i] == Schedule{}))
             return dev + "cluster.compute_tile.fabric.schedules[" + std::to_string(i) + "] is tau = " +
