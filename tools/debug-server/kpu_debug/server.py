@@ -113,7 +113,9 @@ class Live:
     the page refetches."""
 
     def __init__(self, root, interval=POLL):
-        self.root = root
+        # Resolved, as core.database resolves a database: a root reached through a link (macOS's /var, a Windows
+        # 8.3 name) would otherwise never contain the databases under it.
+        self.root = core.Path(root).resolve()
         self.interval = interval
         self.lock = threading.Lock()
         self.subscribers = set()

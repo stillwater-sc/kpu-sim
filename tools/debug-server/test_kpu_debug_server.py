@@ -547,8 +547,8 @@ class ServerTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, db, True)
         (db / "r1" / "run.json").write_text(run_json("s1"))
         wide, narrow = live.subscribe(), live.subscribe(core.database(self.root, "watched"))
-        self.assertEqual(set(live.scans), {None, db})
-        self.assertEqual([r["id"] for r in live.scans[db]], ["watched/r1"])
+        self.assertEqual(set(live.scans), {None, db.resolve()})
+        self.assertEqual([r["id"] for r in live.scans[db.resolve()]], ["watched/r1"])
         # A run written in the database: each stream that sees it gets it once.
         (db / "r2").mkdir()
         (db / "r2" / "run.json").write_text(run_json("s1"))
@@ -564,9 +564,29 @@ class ServerTest(unittest.TestCase):
         self.assertTrue(narrow.events.empty())
         # The root's stream goes: only the database is scanned from then on.
         live.unsubscribe(wide)
-        self.assertEqual(set(live.scans), {db})
+        self.assertEqual(set(live.scans), {db.resolve()})
         live.unsubscribe(narrow)
         self.assertEqual(live.scans, {})
+
+    def test_a_root_given_through_a_link_still_watches_its_databases(self):
+        # macOS's temporary directory is /var, a link to /private/var; Windows' can be an 8.3 name. A poller given
+        # the root as written must still see the databases core.database resolves under it.
+        if not self.symlink:
+            self.skipTest("this filesystem cannot make symlinks")
+        link = self.tmp / "root-link"
+        os.symlink(self.root, link)
+        self.addCleanup(link.unlink)
+        db = self.root / "via-link"
+        (db / "r1").mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, db, True)
+        (db / "r1" / "run.json").write_text(run_json("s1"))
+        live = Live(link)
+        sub = live.subscribe(core.database(link, "via-link"))
+        (db / "r2").mkdir()
+        (db / "r2" / "run.json").write_text(run_json("s1"))
+        live.poll()
+        self.assertEqual(sub.events.get_nowait()[1]["id"], "via-link/r2")
+        live.unsubscribe(sub)
 
     def test_an_event_stream_on_a_database_outside_the_root_is_refused(self):
         self.assertEqual(self.get("/api/events?db=..")[0], 404)
