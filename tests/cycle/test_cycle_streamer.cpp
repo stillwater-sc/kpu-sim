@@ -172,6 +172,77 @@ TEST_CASE("One command: one A vector and one B vector a clock, loaded D later, s
     CHECK(r.st.counts().completions == 1);
 }
 
+TEST_CASE("The read clocks are the schedule's: a lane skew of 2 moves each lane's reads and deepens its vectors (#916)",
+          "[cycle][streamer][l1][schedule]") {
+    namespace sch = sw::kpu::schedule;
+    // tau = (2, 2, 1) holding C on the rig's 4 x 4 array: lane skew 2 a side, element stride 1, so the lanes are
+    // 4 x 2 / 1 = 8 elements deep, and lane m's vector v is read at m·2 + v·8. The PE array cannot run this map (its
+    // links move one PE a clock; the deck check refuses it at L-CA, #915): this is the Streamer alone, into a sink.
+    const sch::ScheduleDerivation s =
+        sch::derive({{2, 2, 1}, {0, 0, 1}, "skew 2"}, sch::Rdg::matmul(), 4, 4, sch::Links::pe_array());
+    REQUIRE(s.lane_depth('A') == 8);
+    constexpr std::uint32_t D = 8, h = 4, k = 16;
+    const std::uint32_t rows = static_cast<std::uint32_t>(L2Action::dense_l2_rows(h, k, D));   // (2 - 1)·8 + 4 = 12
+    const L2Program program{l2_move(0, kTileA, kA, kRow, rows), l2_move(1, kTileB, kB, kRow, rows), l2_feed(0, kTileA, rows),
+                            l2_feed(1, kTileB, rows), l2_release(0, kTileA), l2_release(1, kTileB)};
+    const StreamerProgram cmds{{{0, kTileA, 0, h}, {1, kTileB, 0, h}, k, true, true, std::nullopt}};
+    StreamerRig::Options o = options();
+    o.schedule = s;
+    StreamerRig r(program, cmds, o);
+    // Lane m's vector v in row v·8 + m, element k at k mod 8 (one vector an L2 row, at the schedule's depth).
+    for (const char side : {'A', 'B'}) {
+        std::vector<std::vector<std::uint8_t>> l2(rows, std::vector<std::uint8_t>(kRow, 0));
+        for (std::uint32_t m = 0; m < h; ++m)
+            for (std::uint32_t e = 0; e < k; ++e) l2[(e / D) * D + m][e % D] = element(side, m, e);
+        for (std::uint32_t row = 0; row < rows; ++row)
+            r.l3.load((side == 'A' ? kA : kB) + std::uint64_t(row) * kRow, l2[row]);
+    }
+    REQUIRE(r.sim.run_until_idle(kLimit));
+    REQUIRE(r.st.records().size() == 1);
+    const Cycle a = r.st.records()[0].accepted;
+    CHECK(r.st.a_lanes().capacity() == 8);
+    CHECK(r.st.b_lanes().capacity() == 8);
+    // The reads moved with the skew: lane m's vector v at a + 1 + 2m + 8v, never a + 1 + m + 4v (os's).
+    for (const auto& i : r.st.issues()) {
+        CAPTURE(i.side, i.lane, i.v);
+        CHECK(i.at == a + 1 + 2 * i.lane + 8 * i.v);
+        CHECK(i.at == a + 1 + s.read_clock(i.side, i.lane, i.v));
+    }
+    CHECK(r.st.issues().size() == 2 * h * 2);   // two vectors a lane, both sides
+    // Each lane streams its 16 elements in order, one a clock with no gap (its second vector lands as the first
+    // leaves), and lane m starts 2m clocks after lane 0: the skew.
+    const Cycle Dr = r.st.config().read_delay;
+    for (const char side : {'A', 'B'})
+        for (std::uint32_t m = 0; m < h; ++m) {
+            CAPTURE(side, m);
+            const auto got = r.sink.lane(side, m);
+            REQUIRE(got.size() == k);
+            for (std::uint32_t e = 0; e < k; ++e) {
+                CHECK(got[e].e.bits == element(side, m, e));
+                if (e > 0) CHECK(got[e].at == got[e - 1].at + 1);
+            }
+            CHECK(got.front().at == a + 3 + Dr + 2 * m);
+        }
+}
+
+TEST_CASE("A Streamer's schedule must hold C on its array and stream an element a clock (#916)", "[cycle][streamer][schedule]") {
+    namespace sch = sw::kpu::schedule;
+    Simulator sim;
+    Domain& d = sim.add_domain(Domain::from_ghz("kpu", 1.0));
+    const StreamerCommand c{{0, kTileA, 0, 4}, {1, kTileB, 0, 4}, 16, true, true, std::nullopt};
+    Streamer::Config cfg{4, 4, 2, 64, 16, 1, 32};
+    cfg.schedule = sch::derive(sch::SpaceTimeMap::output_stationary(), sch::Rdg::matmul(), 8, 4, sch::Links::pe_array());
+    CHECK_THROWS_WITH(Streamer("st", d, cfg, {c}), ContainsSubstring("must hold C on its 4 x 4 array"));
+    cfg.schedule = sch::derive(sch::SpaceTimeMap::b_stationary(), sch::Rdg::matmul(), 4, 4, sch::Links::any());
+    CHECK_THROWS_WITH(Streamer("st", d, cfg, {c}), ContainsSubstring("must hold C"));
+    cfg.schedule = sch::derive({{2, 2, 2}, {0, 0, 1}, "stride 2"}, sch::Rdg::matmul(), 4, 4, sch::Links::pe_array());
+    CHECK_THROWS_WITH(Streamer("st", d, cfg, {c}), ContainsSubstring("element stride of 2; the L1 lanes stream one element a clock"));
+    cfg.schedule.reset();   // empty: output-stationary on the lanes
+    const Streamer os("st", d, cfg, {c});
+    CHECK(os.derivation().map.tau == sch::Vec3{1, 1, 1});
+    CHECK(os.derivation().lane_depth('A') == 4);
+}
+
 TEST_CASE("A tile smaller than the array runs on its corner: L = max(h, w) read slots", "[cycle][streamer][l1]") {
     const Chain c{2, 4, 8, 1};
     StreamerRig r(l2_program(c), commands(c), options());

@@ -134,12 +134,19 @@ public:
     // L2 rows a clock an operand's fill must write, so its next tile is in by the time this one's last vector is
     // read (double buffering, no reuse): the rate it is read.
     [[nodiscard]] double fill_rows_per_clock(char side) const { return reads_per_clock(side); }
+    // The drain rule's step: two reductions' results meet on a north link when their ends are a multiple of it apart
+    // (τ_i + 1: a result climbs one row a clock while the next row's leaves τ_i later).
+    [[nodiscard]] std::int64_t drain_step() const {
+        require_c();
+        return std::int64_t(map.tau[0]) + 1;
+    }
     // Two reductions ending `gap` clocks apart, the earlier of `h` rows, meet on a north link (§3.5).
     [[nodiscard]] bool drain_collides(std::int64_t gap, std::uint32_t h) const {
-        require_c();
-        const std::int64_t step = std::int64_t(map.tau[0]) + 1;
+        const std::int64_t step = drain_step();
         return gap > 0 && gap % step == 0 && gap / step <= std::int64_t(h) - 1;
     }
+    // The farthest a reduction of `h` rows can end behind a later one and still collide with it: (h − 1) steps.
+    [[nodiscard]] std::int64_t drain_reach(std::uint32_t h) const { return drain_step() * (std::int64_t(h) - 1); }
 
     // lanes · skew / stride in 64 bits, so a large τ cannot wrap the product.
     [[nodiscard]] std::uint64_t depth64(char side) const {

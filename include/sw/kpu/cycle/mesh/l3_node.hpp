@@ -108,6 +108,9 @@ struct NodeConfig {
     std::uint32_t fabric_rows = 16, fabric_cols = 16, element_bytes = 1, read_delay = 32;
     bool fp32_mac = false;          // the PE array's MAC (cluster.compute_tile.fabric.mac): fp32, else int8
     std::int32_t init_lead_adjust = 0;   // the Streamer's init lead, adjusted: for the init stream's tests only
+    // The array's schedule (#916): the deck's map derived on the fabric (from()); empty: output-stationary on
+    // fabric_rows x fabric_cols, derived by the Streamer.
+    std::optional<::sw::kpu::schedule::ScheduleDerivation> array_schedule;
     std::size_t streamer_link = 32, result_link = 16;
     std::size_t vector_rows = 16;   // the L1 vector buffer: rows each lane holds (#618, decision 7)
     // The panel unit (step 5c): its lanes (the largest diagonal tile), its latencies, and its crossings' entries.
@@ -147,6 +150,12 @@ struct NodeConfig {
         c.fabric_rows = static_cast<std::uint32_t>(k.compute_tile.fabric.pe_rows);
         c.fabric_cols = static_cast<std::uint32_t>(k.compute_tile.fabric.pe_cols);
         c.fp32_mac = k.compute_tile.fabric.mac == "fp32";
+        {   // the deck's one map (non_os_refusal, above), derived on the fabric (#916)
+            const auto map = k.compute_tile.fabric.maps().front();
+            c.array_schedule = ::sw::kpu::schedule::derive(::sw::kpu::schedule::SpaceTimeMap{map.tau, map.u, "the deck's"},
+                                                           ::sw::kpu::schedule::Rdg::matmul(), c.fabric_rows, c.fabric_cols,
+                                                           ::sw::kpu::schedule::Links::pe_array());
+        }
         c.element_bytes = c.fp32_mac ? 4 : 1;   // the array's operands: fp32 words, or int8
         c.l2.banks = k.compute_tile.l2.banks;
         c.l2.movers = 4;
@@ -171,6 +180,15 @@ struct NodeProgram {
 class L3Node {
 public:
     L3Node(Simulator& sim, Domain& kpu, Domain& l2d, const NodeConfig& c, const NodeProgram& p) : cfg_(c) {
+        // The PE array runs output-stationary alone, as non_os_refusal holds a deck to: a NodeConfig built directly
+        // is held to it too, before the Streamer reads on another map's clocks into an array that cannot meet them.
+        if (c.array_schedule && (c.array_schedule->map.tau != ::sw::kpu::schedule::Vec3{1, 1, 1} ||
+                                 c.array_schedule->map.proj != ::sw::kpu::schedule::Vec3{0, 0, 1}))
+            throw std::invalid_argument("cycle::L3Node: its schedule is tau = " +
+                                        ::sw::kpu::schedule::to_string(c.array_schedule->map.tau) + ", u = " +
+                                        ::sw::kpu::schedule::to_string(c.array_schedule->map.proj) +
+                                        "; the cycle core's PE array runs output-stationary, tau = (1, 1, 1), "
+                                        "u = (0, 0, 1), only");
         if (c.l2.movers != kFeeds + 1)
             throw std::invalid_argument("cycle::L3Node: an L2 of " + std::to_string(c.l2.movers) +
                                         " BlockMover ports; a node's are its feeds a, b, x and its drain");
@@ -247,7 +265,9 @@ public:
         }
         std::vector<BlockMover*> movers(bm_.begin(), bm_.end());
         L2* l2 = l2_;
-        if (!p.commands.empty() || !p.panel.empty()) check_feeds(p.commands, p.panel, p.l2, c.fabric_rows, c.fabric_cols);
+        if (!p.commands.empty() || !p.panel.empty())   // the lanes' depths are the schedule's (#916; os: R and C)
+            check_feeds(p.commands, p.panel, p.l2, c.array_schedule ? c.array_schedule->lane_depth('A') : c.fabric_rows,
+                        c.array_schedule ? c.array_schedule->lane_depth('B') : c.fabric_cols);
         if (!p.panel.empty()) {
             pu_ = &sim.add<PanelUnit>(n + ".panel", kpu,
                                       PanelUnit::Config{c.panel_lanes, c.panel_fma_latency, c.panel_div_latency, c.l2.slots,
@@ -270,7 +290,7 @@ public:
             const std::uint32_t R = c.fabric_rows, C = c.fabric_cols;
             st_ = &sim.add<Streamer>(n + ".st", kpu,
                                      Streamer::Config{R, C, c.l2.slots, c.l2.rows_per_slot, c.l2.row_bytes, c.element_bytes,
-                                                      c.read_delay, 0, 0, c.init_lead_adjust},
+                                                      c.read_delay, 0, 0, c.init_lead_adjust, -1, c.array_schedule},
                                      p.commands, p.l2);
             array_ = &sim.add<PEArray>(n + ".array", kpu, PEArray::Config{R, C, c.element_bytes, false, c.fp32_mac});
             combiner_ = &sim.add<Combiner>(n + ".combiner", kpu, Combiner::Config{C, C, c.l2.row_bytes, c.fp32_mac}, p.commands);
