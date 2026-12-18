@@ -57,14 +57,16 @@ function embedHref(href) {
   return head + (head.includes("?") ? (/[?&]$/.test(head) ? "" : "&") : "?") + "embed=1" + hash;
 }
 
-// The state the URL carries: ?db=<dir>&run=<id>&view=<tab>&art=<artifact>. Empty ones are left out.
+// The state the URL carries: ?db=<dir>&run=<id>&view=<tab>&art=<artifact>. Empty ones are left out, but for
+// db: "db=" names the root, so a URL without db (the workbench opened bare) is told apart from one on the root.
 function parseState(search) {
   const q = new URLSearchParams(search || "");
   return { db: q.get("db") || "", run: q.get("run") || "", view: q.get("view") || "", art: q.get("art") || "" };
 }
 function formatState(s) {
   const q = new URLSearchParams();
-  for (const k of ["db", "run", "view", "art"]) if (s[k]) q.set(k, s[k]);
+  q.set("db", s.db || "");
+  for (const k of ["run", "view", "art"]) if (s[k]) q.set(k, s[k]);
   const t = q.toString();
   return t ? "?" + t : "";
 }

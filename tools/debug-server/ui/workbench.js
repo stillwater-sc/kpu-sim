@@ -114,10 +114,16 @@ function renderTree() {
       el("span", { class: "twisty", text: isOpen ? "▾" : "▸" }),
       el("span", { class: "name", text: n.kind === "group" ? n.name : n.name + "/" }),
       el("span", { class: "count", text: String(count(n)) }));
-    row.addEventListener("click", () => {
+    row.tabIndex = 0;
+    const flip = () => {
       if (open.has(key)) open.delete(key); else open.add(key);
       saveOpen(); renderTree();
-    });
+      const again = [...$("tree").querySelectorAll(".folder > .row, .group > .row")].find(r => r.dataset.key === key);
+      if (again) again.focus();
+    };
+    row.dataset.key = key;
+    row.addEventListener("click", flip);
+    row.addEventListener("keydown", ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); flip(); } });
     li.append(row, children(n));
     return li;
   };
@@ -129,7 +135,9 @@ function renderTree() {
       el("span", { class: "dot " + (r.status || "") }),
       el("span", { class: "name", text: M.leaf(id) }),
       el("span", { class: "cycles", text: cycles }));
+    row.tabIndex = 0;
     row.addEventListener("click", () => select(id));
+    row.addEventListener("keydown", ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); select(id); } });
     return el("li", { class: "run", role: "treeitem", "aria-selected": String(id === state.run) }, row);
   };
   const children = n => {
@@ -297,12 +305,12 @@ function renderInfo(run) {
                     el("span", { class: "kind", text: a.kind }), el("br"));
       for (const v of a.views || []) {
         const on = active && active.id === v.viewer && choice && choice.artifact === a.name;
-        li.append(el("span", { class: "chip" + (on ? " active" : ""), role: "button", tabindex: "0",
+        li.append(el("button", { type: "button", class: "chip" + (on ? " active" : ""),
           text: (data.viewers[v.viewer] || {}).title || v.viewer,
           onclick: () => { state.view = v.viewer; state.art = a.name; pushState(false); renderRun(); } }));
       }
       if (a.kind === "trace")
-        li.append(el("span", { class: "chip", role: "button", tabindex: "0", text: "Open in Perfetto",
+        li.append(el("button", { type: "button", class: "chip", text: "Open in Perfetto",
           onclick: () => KpuPerfetto.open(a.url, run.id + "/" + a.name, say) }));
       arts.append(li);
     }
@@ -406,8 +414,9 @@ for (const [cls, id] of [["no-nav", "toggle-nav"], ["no-info", "toggle-info"]]) 
 }
 document.addEventListener("keydown", ev => {
   if (!ev.altKey) return;
-  if (ev.key === "1") { ev.preventDefault(); toggle("no-nav", $("toggle-nav")); }
-  if (ev.key === "3") { ev.preventDefault(); toggle("no-info", $("toggle-info")); }
+  // The key's position, not its character: Option+1 on a Mac types another character.
+  if (ev.code === "Digit1") { ev.preventDefault(); toggle("no-nav", $("toggle-nav")); }
+  if (ev.code === "Digit3") { ev.preventDefault(); toggle("no-info", $("toggle-info")); }
 });
 
 // ------------------------------------------------------------------ live

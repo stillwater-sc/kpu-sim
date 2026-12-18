@@ -130,7 +130,9 @@ class Live:
             bases = list(self.scans)
         out = []
         for base in bases:
-            now = core.discover_runs(self.root, base)
+            # Checked again each scan: a database replaced by a link (out of the root, say) since its stream
+            # opened scans as empty, so its subscribers see its runs removed, and see them again if it returns.
+            now = core.discover_runs(self.root, base) if self._still(base) else []
             with self.lock:
                 if base not in self.scans:   # its last subscriber went meanwhile
                     continue
@@ -147,6 +149,16 @@ class Live:
                 self.poll()
             except Exception as e:  # noqa: BLE001 -- the poller must outlive one bad scan
                 sys.stderr.write(f"kpu-debug-server: poll failed: {e}\n")
+
+    def _still(self, base):
+        """Whether database `base` is still one: a directory under the root, reached without a link."""
+        if base is None:
+            return True
+        try:
+            rel = base.relative_to(self.root).as_posix()
+        except ValueError:
+            return False
+        return core.database(self.root, rel) == base
 
     def subscribe(self, base=None):
         """A stream on database `base` (a directory under the root, as core.database returns it; None for

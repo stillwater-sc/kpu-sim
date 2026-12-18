@@ -180,6 +180,16 @@ def _artifact(root, p, kind, name=None):
             "views": [{"viewer": v, "href": h} for v, h in views]}
 
 
+def _bundle_kind(p):
+    """The artifact kind of bundle directory `p` (an .mflow, .tflow, aflow or .dflow bundle), or None."""
+    fmt = _bundle_format(p)
+    if fmt in ("kpu-mflow", "kpu-tflow", "kpu-aflow"):
+        return {"kpu-mflow": "mflow", "kpu-tflow": "tflow", "kpu-aflow": "aflow"}[fmt]
+    if fmt == "kpu-dflow":   # kpu-run --dflow's bundle: the domain-flow viewer's
+        return _dflow_kind(p)
+    return None
+
+
 def discover_runs(root, base=None):
     """Every run under `root`, newest first. A run directory is one with a kpu-run run.json: its
     artifacts are the ones the manifest names, and nothing under it is listed again. Anything
@@ -210,11 +220,9 @@ def discover_runs(root, base=None):
                 continue
             p = Path(e.path)
             if e.is_dir():
-                fmt = _bundle_format(p)
-                if fmt in ("kpu-mflow", "kpu-tflow", "kpu-aflow"):
-                    runs.append(_bare(root, p, {"kpu-mflow": "mflow", "kpu-tflow": "tflow", "kpu-aflow": "aflow"}[fmt]))
-                elif fmt == "kpu-dflow":   # kpu-run --dflow's bundle: the domain-flow viewer's
-                    runs.append(_bare(root, p, _dflow_kind(p)))
+                kind = _bundle_kind(p)
+                if kind:
+                    runs.append(_bare(root, p, kind))
                 elif depth < MAX_DEPTH:
                     walk(p, depth + 1)
             elif e.is_file() and e.name.endswith(".json"):
@@ -222,7 +230,12 @@ def discover_runs(root, base=None):
                 if kind:
                     runs.append(_bare(root, p, kind))
 
-    walk(start, 0)
+    # A database that is itself a bundle is the run of its one artifact, as it would be listed from its parent.
+    kind = _bundle_kind(start) if base is not None and not (start / "run.json").is_file() else None
+    if kind:
+        runs.append(_bare(root, start, kind))
+    else:
+        walk(start, 0)
     runs.sort(key=lambda r: (r["started"] or "", r["id"]), reverse=True)
     return runs
 
@@ -308,7 +321,10 @@ def database(root, rel):
     """The directory `rel` (a path relative to `root`, "" for the root itself) names, as a database of
     runs: a directory inside the root, reached without a symlink. None otherwise."""
     root = Path(root).resolve()
-    rel = (rel or "").strip("/")
+    rel = rel or ""
+    if rel.startswith(("/", "\\")):   # an absolute path, refused before any normalization
+        return None
+    rel = rel.rstrip("/")
     if not rel:
         return root
     # The refusals confine() makes, for a directory: no absolute path, drive letter, NUL or "..".
@@ -368,10 +384,11 @@ def run_tree(runs, root, db):
 
     device = {r["id"]: r.get("device") for r in runs}
     for r in runs:
-        rel = r["id"][len(db) + 1:] if db and r["id"].startswith(db + "/") else r["id"]
         node = top
-        for part in rel.split("/")[:-1]:
-            node = folder(node, part)
+        if r["id"] != db:   # a database that is a run (or a bundle) itself holds it at the top
+            rel = r["id"][len(db) + 1:] if db and r["id"].startswith(db + "/") else r["id"]
+            for part in rel.split("/")[:-1]:
+                node = folder(node, part)
         node["runs"].append(r["id"])
 
     def finish(node):

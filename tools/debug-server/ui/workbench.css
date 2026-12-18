@@ -41,6 +41,10 @@ button[aria-pressed="false"] { opacity: .55; }
 .panes.no-nav.no-info { grid-template-columns: 0 0 1fr 0 0; }
 .panes.no-nav #nav, .panes.no-info #info, .panes.no-nav .split[data-split="left"],
 .panes.no-info .split[data-split="right"] { display: none; }
+/* Each pane in its own column, so hiding one leaves the others where they are. */
+#nav { grid-column: 1; } .split[data-split="left"] { grid-column: 2; } #center { grid-column: 3; }
+.split[data-split="right"] { grid-column: 4; } #info { grid-column: 5; }
+#nav, #center, #info, .split { grid-row: 1; }
 .split { cursor: col-resize; background: var(--line); opacity: .4; }
 .split:hover, .split.dragging { opacity: 1; background: var(--link); }
 body.resizing iframe { pointer-events: none; }   /* an iframe would take the drag's pointer */
@@ -63,7 +67,8 @@ body.resizing iframe { pointer-events: none; }   /* an iframe would take the dra
 .tree .row .name { overflow: hidden; text-overflow: ellipsis; flex: 1; }
 .tree .row .count, .tree .row .cycles { color: var(--ink-2); font-size: 11px; font-family: var(--font-data); }
 .tree .twisty { width: 10px; color: var(--ink-2); font-size: 10px; flex: none; }
-.tree .folder.closed > ul { display: none; }
+.tree .folder.closed > ul, .tree .group.closed > ul { display: none; }
+.tree .row:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; }
 .tree .run > .row.selected { background: var(--sel); border-left-color: var(--link); }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line); flex: none; }
 .dot.ok { background: var(--ok); } .dot.failed, .dot.error { background: var(--bad); }
@@ -108,6 +113,7 @@ body.resizing iframe { pointer-events: none; }   /* an iframe would take the dra
 #info ul { list-style: none; margin: 0; padding: 0; }
 #info li { padding: 3px 0; border-bottom: 1px dashed var(--line); }
 #info li:last-child { border-bottom: none; }
+button.chip { font: inherit; font-size: 11px; line-height: 1.5; }
 .chip { display: inline-block; font-size: 11px; padding: 0 6px; margin: 2px 4px 0 0; border: 1px solid var(--line);
   border-radius: 10px; background: var(--bg); cursor: pointer; color: var(--link); }
 .chip:hover { border-color: var(--link); }

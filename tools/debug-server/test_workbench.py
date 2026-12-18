@@ -130,7 +130,7 @@ class State(unittest.TestCase):
                          W.parseState("")]"""))
         self.assertEqual(r[0], {"db": "runs", "run": "runs/pe16", "view": "memflow", "art": "mflow_dma1"})
         self.assertEqual(r[1], "?db=runs&run=runs%2Fpe16+x")
-        self.assertEqual(r[2], "")
+        self.assertEqual(r[2], "?db=")   # the root, named: told apart from a URL with no db
         self.assertEqual(r[3], {"db": "", "run": "", "view": "", "art": ""})
 
     def test_an_embedded_view_is_marked(self):

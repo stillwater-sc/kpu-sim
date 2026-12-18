@@ -417,6 +417,52 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(self.get_json("/api/tree?db=linkdir")[0], 404)
             self.assertEqual(self.get_json("/api/tree?db=linkdir/runs")[0], 404)
 
+    def test_a_database_that_is_a_run_or_a_bundle_holds_it_at_the_top(self):
+        # A run directory opened as the database: its run, at the top of the tree, no folder above it.
+        _, d = self.get_json("/api/tree?db=2026-11-25-mm64")
+        self.assertEqual(list(d["runs"]), ["2026-11-25-mm64"])
+        self.assertEqual((d["tree"]["runs"], d["tree"]["dirs"]), (["2026-11-25-mm64"], []))
+        # A bundle opened as the database: the run of its one artifact, as its parent lists it.
+        for name, kind in (("bare.mflow", "mflow"), ("bare.aflow", "aflow"), ("run.tflow", "tflow"),
+                           ("machine.dflow", "dflow")):
+            status, d = self.get_json("/api/tree?db=" + name)
+            self.assertEqual(status, 200, name)
+            self.assertEqual(list(d["runs"]), [name], name)
+            self.assertEqual(d["runs"][name]["kind"], kind, name)
+            self.assertEqual(d["tree"]["runs"], [name], name)
+
+    def test_an_absolute_database_path_is_refused_even_when_the_relative_one_exists(self):
+        self.assertEqual(self.get_json("/api/tree?db=2026-11-25-mm64")[0], 200)
+        for q in ("/2026-11-25-mm64", "//2026-11-25-mm64", "%2F2026-11-25-mm64"):
+            self.assertEqual(self.get_json("/api/tree?db=" + q)[0], 404, q)
+            self.assertEqual(self.get_json("/api/dirs?path=" + q)[0], 404, q)
+        # A trailing slash is the same directory.
+        self.assertEqual(self.get_json("/api/tree?db=2026-11-25-mm64/")[1]["db"], "2026-11-25-mm64")
+
+    def test_a_watched_database_replaced_by_a_link_scans_empty(self):
+        if not self.symlink:
+            self.skipTest("this filesystem cannot make symlinks")
+        db = self.root / "swapped"
+        (db / "r1").mkdir(parents=True)
+        self.addCleanup(lambda: (db.unlink() if db.is_symlink() else shutil.rmtree(db, True)))
+        (db / "r1" / "run.json").write_text(run_json("s1"))
+        live = Live(self.root)
+        sub = live.subscribe(core.database(self.root, "swapped"))
+        # The directory goes, and a link to a run outside the root takes its name.
+        shutil.rmtree(db)
+        os.symlink(self.tmp / "elsewhere", db)
+        live.poll()
+        name, run = sub.events.get_nowait()
+        self.assertEqual((name, run["id"]), ("run-removed", "swapped/r1"))
+        self.assertTrue(sub.events.empty())   # nothing from outside the root
+        # The directory comes back: its runs are sent again.
+        db.unlink()
+        (db / "r1").mkdir(parents=True)
+        (db / "r1" / "run.json").write_text(run_json("s1"))
+        live.poll()
+        self.assertEqual([(n, r["id"]) for n, r in [sub.events.get_nowait()]], [("run-added", "swapped/r1")])
+        live.unsubscribe(sub)
+
     def test_open_lists_the_directories_under_one(self):
         status, d = self.get_json("/api/dirs")
         self.assertEqual(status, 200)
