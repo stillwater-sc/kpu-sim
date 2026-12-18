@@ -19,10 +19,16 @@ function open(url, name, say) {
     if (!r.ok) throw new Error(url + ": HTTP " + r.status);
     return r.arrayBuffer();
   });
-  let ping = 0, tries = 0;
-  const done = () => { clearInterval(ping); window.removeEventListener("message", onMessage); };
+  let ping = 0, tries = 0, over = false;
+  const done = () => { over = true; clearInterval(ping); window.removeEventListener("message", onMessage); };
+  // A trace that cannot be read is said at once, and the handshake stops: no waiting on Perfetto for it.
+  trace.catch(e => {
+    if (over) return;
+    done();
+    say("Could not fetch the trace: " + e.message);
+  });
   async function onMessage(ev) {
-    if (ev.origin !== PERFETTO || ev.source !== win || ev.data !== "PONG") return;
+    if (over || ev.origin !== PERFETTO || ev.source !== win || ev.data !== "PONG") return;
     done();
     try {
       const buffer = await trace;

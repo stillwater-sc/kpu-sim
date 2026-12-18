@@ -93,9 +93,10 @@ function filterTree(tree, runs, text) {
   return walk(tree) || Object.assign({}, tree, { dirs: [], runs: [] });
 }
 
-// A folder's key for its open/closed state: its path, and a group's device beside it.
+// A folder's key for its open/closed state, the same across refreshes: a directory's path, or a group's
+// directory and device. Structured (JSON), so no directory's name can spell a group's key.
 function folderKey(node) {
-  return node.kind === "group" ? node.path + "#" + node.name : node.path;
+  return node.kind === "group" ? JSON.stringify(["group", node.path, node.name]) : JSON.stringify(["dir", node.path]);
 }
 
 // The runs of a tree in the order the pane lists them (each folder's groups and folders first, then

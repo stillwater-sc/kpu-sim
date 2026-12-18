@@ -190,6 +190,17 @@ def _bundle_kind(p):
     return None
 
 
+def run_manifest(d):
+    """Directory `d`'s run manifest: its run.json, read when it is a file and not a link (a link could publish
+    a manifest from outside the root) and kept when it is a kpu-run one. None otherwise. Discovery and Open
+    share it, so a directory is a run directory to both or to neither."""
+    p = Path(d) / "run.json"
+    if p.is_symlink() or not p.is_file():
+        return None
+    m = _json(p)
+    return m if isinstance(m, dict) and m.get("format") == "kpu-run" else None
+
+
 def discover_runs(root, base=None):
     """Every run under `root`, newest first. A run directory is one with a kpu-run run.json: its
     artifacts are the ones the manifest names, and nothing under it is listed again. Anything
@@ -211,8 +222,8 @@ def discover_runs(root, base=None):
             # The version first: if run.json is replaced after it is read, the next poll still
             # sees a version this one did not, and sends the change.
             version = _version(Path(d) / "run.json")
-            m = _json(Path(d) / "run.json")
-            if isinstance(m, dict) and m.get("format") == "kpu-run":
+            m = run_manifest(d)
+            if m is not None:
                 runs.append(_run(root, Path(d), m, version))
                 return
         for e in entries:
@@ -230,8 +241,9 @@ def discover_runs(root, base=None):
                 if kind:
                     runs.append(_bare(root, p, kind))
 
-    # A database that is itself a bundle is the run of its one artifact, as it would be listed from its parent.
-    kind = _bundle_kind(start) if base is not None and not (start / "run.json").is_file() else None
+    # A start that is itself a bundle is the run of its one artifact, as its parent lists it: a database opened
+    # on a bundle, or a root that is one. A kpu-run manifest beside it makes it a run directory instead.
+    kind = _bundle_kind(start) if run_manifest(start) is None else None
     if kind:
         runs.append(_bare(root, start, kind))
     else:
@@ -271,8 +283,9 @@ def _run(root, d, m, version):
     command = command if isinstance(command, list) and all(isinstance(c, str) for c in command) else None
     result = m.get("result") if isinstance(m.get("result"), dict) else None
     program = m.get("program") if isinstance(m.get("program"), str) else None
+    device = m.get("device") if isinstance(m.get("device"), str) and m.get("device") else None
     return {"id": rid, "kind": m.get("kind", "run"), "status": m.get("status"),
-            "device": m.get("device"), "started": m.get("started"), "seconds": m.get("seconds"),
+            "device": device, "started": m.get("started"), "seconds": m.get("seconds"),
             "build": m.get("build"), "git": m.get("git"), "version": version, "artifacts": arts,
             "views": views, "program": program, "command": command, "result": result,
             "exit_code": m.get("exit_code") if isinstance(m.get("exit_code"), int) else None}
@@ -315,6 +328,7 @@ def changes(before, after):
 # navigation pane is the database's runs as a tree of the directories on disk. A directory holding
 # GROUP_MIN runs or more, on more than one device, groups them by device.
 GROUP_MIN = 6
+NO_DEVICE = "(no device)"   # the group of a grouped directory's runs that name no device
 
 
 def database(root, rel):
@@ -358,7 +372,7 @@ def list_dirs(root, rel):
         if e.name.startswith(".") or e.is_symlink() or not e.is_dir():
             continue
         p = Path(e.path)
-        out.append({"name": e.name, "path": _rel(root, p), "run": (p / "run.json").is_file()})
+        out.append({"name": e.name, "path": _rel(root, p), "run": run_manifest(p) is not None})
     here = _rel(root, d) if d != root else ""
     parent = None if d == root else (_rel(root, d.parent) if d.parent != root else "")
     return {"path": here, "parent": parent, "dirs": out}
@@ -369,7 +383,7 @@ def run_tree(runs, root, db):
     as a tree: {"name", "path", "kind": "dir" | "group", "dirs": [...], "runs": [run ids]}. A folder is
     a directory on the way to a run, named relative to the database; its runs and folders are in name
     order. A folder holding GROUP_MIN runs or more, on more than one device, holds them in a "group"
-    folder per device (runs with none in one named "other"), groups in name order."""
+    folder per device, in name order, and the runs with no device in a last group named NO_DEVICE."""
     db = (db or "").strip("/")
     top = {"name": db or ".", "path": db, "kind": "dir", "dirs": [], "runs": []}
 
@@ -396,14 +410,17 @@ def run_tree(runs, root, db):
         node["runs"].sort()
         for f in node["dirs"]:
             finish(f)
-        decks = {device[i] for i in node["runs"]}
+        decks = {device[i] for i in node["runs"] if isinstance(device[i], str) and device[i]}
         if len(node["runs"]) >= GROUP_MIN and len(decks) > 1:
-            groups = {}
+            groups, loose = {}, []
             for i in node["runs"]:
-                groups.setdefault(device[i] or "other", []).append(i)
+                (groups.setdefault(device[i], []) if device[i] in decks else loose).append(i)
             node["groups"] = True
-            node["dirs"] = [{"name": d, "path": node["path"], "kind": "group", "dirs": [], "runs": groups[d]}
-                            for d in sorted(groups)] + node["dirs"]
+            node["dirs"] = ([{"name": d, "path": node["path"], "kind": "group", "dirs": [], "runs": groups[d]}
+                             for d in sorted(groups)]
+                            + ([{"name": NO_DEVICE, "path": node["path"], "kind": "group", "dirs": [], "runs": loose,
+                                 "unassigned": True}] if loose else [])
+                            + node["dirs"])
             node["runs"] = []
 
     finish(top)

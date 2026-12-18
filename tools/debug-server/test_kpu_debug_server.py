@@ -463,6 +463,69 @@ class ServerTest(unittest.TestCase):
         self.assertEqual([(n, r["id"]) for n, r in [sub.events.get_nowait()]], [("run-added", "swapped/r1")])
         live.unsubscribe(sub)
 
+    def test_a_run_json_that_is_not_a_run_does_not_hide_a_bundle(self):
+        b = self.root / "odd.mflow"
+        b.mkdir()
+        self.addCleanup(shutil.rmtree, b, True)
+        (b / "manifest.json").write_text(json.dumps(MANIFEST))
+        (b / "run.json").write_text("{}")
+        # Opened directly or listed from its parent, the same run: the bundle's.
+        _, d = self.get_json("/api/tree?db=odd.mflow")
+        self.assertEqual([(i, r["kind"]) for i, r in d["runs"].items()], [("odd.mflow", "mflow")])
+        self.assertIn("odd.mflow", {r["id"] for r in core.discover_runs(self.root)})
+        # And Open does not call it a run directory.
+        _, d = self.get_json("/api/dirs")
+        self.assertFalse({x["name"]: x for x in d["dirs"]}["odd.mflow"]["run"])
+
+    def test_open_calls_a_directory_a_run_as_discovery_does(self):
+        _, d = self.get_json("/api/dirs")
+        names = {x["name"]: x["run"] for x in d["dirs"]}
+        self.assertTrue(names["2026-11-25-mm64"])
+        if self.symlink:   # its run.json is a link: discovery does not read it, and Open does not call it a run
+            self.assertFalse(names["linked-run"])
+
+    def test_a_manifest_with_an_odd_device_does_not_break_the_tree(self):
+        db = self.root / "odd-devices"
+        self.addCleanup(shutil.rmtree, db, True)
+        for i, dev in enumerate([[], 7, "a", "a", "b", "b", None]):
+            r = db / f"r{i}"
+            r.mkdir(parents=True)
+            (r / "run.json").write_text(json.dumps({"format": "kpu-run", "version": 1, "status": "ok", "device": dev,
+                                                    "started": "2026-12-18T00:00:00Z", "artifacts": {}}))
+        status, d = self.get_json("/api/tree?db=odd-devices")
+        self.assertEqual(status, 200)
+        self.assertEqual(d["runs"]["odd-devices/r0"]["device"], None)
+        self.assertEqual(d["runs"]["odd-devices/r1"]["device"], None)
+        # Two named devices: grouped, the runs naming none in a group of their own, last.
+        self.assertEqual([(g["name"], g["runs"]) for g in d["tree"]["dirs"]],
+                         [("a", ["odd-devices/r2", "odd-devices/r3"]), ("b", ["odd-devices/r4", "odd-devices/r5"]),
+                          (core.NO_DEVICE, ["odd-devices/r0", "odd-devices/r1", "odd-devices/r6"])])
+
+    def test_runs_on_one_device_and_some_on_none_are_not_grouped(self):
+        db = self.root / "one-device"
+        self.addCleanup(shutil.rmtree, db, True)
+        for i in range(5):
+            r = db / f"r{i}"
+            r.mkdir(parents=True)
+            (r / "run.json").write_text(run_json("s1"))
+        (db / "t.json").write_text('{"traceEvents": [{"ph": "X", "name": "x"}]}')   # a bare trace: no device
+        _, d = self.get_json("/api/tree?db=one-device")
+        self.assertEqual(d["tree"]["dirs"], [])
+        self.assertEqual(len(d["tree"]["runs"]), 6)
+
+    def test_a_root_that_is_a_bundle_is_its_run_to_the_tree_and_the_poller_alike(self):
+        tmp = Path(tempfile.mkdtemp(prefix="kpu-debug-bundle-root-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "manifest.json").write_text(json.dumps(MANIFEST))
+        self.assertEqual([r["id"] for r in core.discover_runs(tmp)], ["."])
+        self.assertEqual([r["id"] for r in core.discover_runs(tmp, core.database(tmp, ""))], ["."])
+        live = Live(tmp)
+        sub = live.subscribe(core.database(tmp, ""))
+        time.sleep(0.01)
+        (tmp / "manifest.json").write_text(json.dumps(dict(MANIFEST, tables={"x": 1})))
+        live.poll()
+        self.assertEqual(sub.events.get_nowait()[0], "run-changed")
+
     def test_open_lists_the_directories_under_one(self):
         status, d = self.get_json("/api/dirs")
         self.assertEqual(status, 200)

@@ -32,12 +32,30 @@ const el = (tag, props, ...kids) => {
   return e;
 };
 
+// The browser's storage, best effort: it can be disabled or full, and what it holds can be anything. A read
+// that fails or does not fit gives the default; a write that fails changes nothing but the next session.
+const store = {
+  get(key, fallback, valid) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw === null) return fallback;
+      const v = JSON.parse(raw);
+      return valid(v) ? v : fallback;
+    } catch (e) { return fallback; }
+  },
+  set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* not kept */ } },
+};
+const isObject = v => v !== null && typeof v === "object" && !Array.isArray(v);
+
 const state = M.parseState(location.search);
 let data = null;          // the last /api/tree reply: {root, db, runs, tree, viewers}
 let tabs = [];            // the selected run's tabs
 let frames = new Map();   // tab id -> {choice href, iframe}: the selected run's views made so far
-const open = new Set(JSON.parse(localStorage.getItem("kpu.wb.open") || "null") || []);
-let openTouched = localStorage.getItem("kpu.wb.open") !== null;
+let framesVersion = null; // the selected run's version when its views were made
+let tabArt = {};          // tab id -> the record last shown in it, for the selected run
+const savedOpen = store.get("kpu.wb.open", null, v => Array.isArray(v) && v.every(x => typeof x === "string"));
+const open = new Set(savedOpen || []);
+let openTouched = savedOpen !== null;
 
 function say(text) { $("live").textContent = text; }
 function pushState(replace) {
@@ -53,7 +71,10 @@ async function load() {
   try {
     r = await fetch("/api/tree?db=" + encodeURIComponent(state.db), { cache: "no-store" });
     d = await r.json();
-  } catch (e) { say("Could not read the runs: " + e.message); return; }
+  } catch (e) {
+    if (n === asked) say("Could not read the runs: " + e.message);   // a later load's status is not overwritten
+    return;
+  }
   if (n !== asked) return;   // a later load was asked for meanwhile
   if (!r.ok) {
     say("No database " + (state.db || ".") + " under the root; showing the root.");
@@ -61,6 +82,8 @@ async function load() {
     return;
   }
   data = d;
+  // The server's name for the database (db/ is db): events are matched against it.
+  if (state.db !== data.db) { state.db = data.db; pushState(true); }
   watch();
   $("db-path").textContent = data.db || ".";
   $("db-path").title = data.root + (data.db ? "/" + data.db : "");
@@ -85,7 +108,7 @@ function defaultOpen(tree) {
   };
   walk(tree, 0);
 }
-function saveOpen() { openTouched = true; localStorage.setItem("kpu.wb.open", JSON.stringify([...open])); }
+function saveOpen() { openTouched = true; store.set("kpu.wb.open", [...open]); }
 
 // Open the folders on the way to a run.
 function reveal(id) {
@@ -99,9 +122,12 @@ function reveal(id) {
 
 function count(n) { return n.runs.length + n.dirs.reduce((s, d) => s + count(d), 0); }
 
-function renderTree() {
+function renderTree(focusSelected) {
   const box = $("tree");
   if (!data) return;
+  // The tree keeps the focus it had: rebuilding it replaces the focused row. Focus never moves in from elsewhere.
+  const had = box.contains(document.activeElement) ? document.activeElement : null;
+  const hadKey = had && had.dataset ? (had.dataset.id ? "id:" + had.dataset.id : had.dataset.key ? "key:" + had.dataset.key : "") : "";
   const filter = $("filter").value;
   const tree = M.filterTree(data.tree, data.runs, filter);
   const ul = el("ul", { role: "group" });
@@ -118,9 +144,7 @@ function renderTree() {
     const flip = () => {
       if (open.has(key)) open.delete(key); else open.add(key);
       saveOpen(); renderTree();
-      const again = [...$("tree").querySelectorAll(".folder > .row, .group > .row")].find(r => r.dataset.key === key);
-      if (again) again.focus();
-    };
+      };
     row.dataset.key = key;
     row.addEventListener("click", flip);
     row.addEventListener("keydown", ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); flip(); } });
@@ -152,6 +176,12 @@ function renderTree() {
     filter ? "No run matches the filter." : "No runs in this database. Write one with kpu-run ... --run-dir <dir>, or Open another." }));
   const sel = box.querySelector(".row.selected");
   if (sel) sel.scrollIntoView({ block: "nearest" });
+  if (had) {
+    const rows = [...box.querySelectorAll(".row")];
+    const back = focusSelected ? sel
+      : rows.find(r => (r.dataset.id && hadKey === "id:" + r.dataset.id) || (r.dataset.key && hadKey === "key:" + r.dataset.key));
+    (back || box).focus({ preventScroll: true });
+  }
 }
 
 // The arrow keys step through the runs the tree shows.
@@ -163,22 +193,23 @@ $("tree").addEventListener("keydown", ev => {
   ev.preventDefault();
   const i = list.indexOf(state.run);
   const j = i < 0 ? 0 : Math.max(0, Math.min(list.length - 1, i + (ev.key === "ArrowDown" ? 1 : -1)));
-  select(list[j]);
+  select(list[j], true);
 });
 $("filter").addEventListener("input", renderTree);
 
 // ------------------------------------------------------------------ a run and its views
-function select(id) {
+function select(id, fromKeys) {
   if (id === state.run) return;
   state.run = id;
   pushState(false);
-  renderTree();
+  renderTree(fromKeys);
   renderRun();
 }
 
 function dropFrames() {
   for (const f of frames.values()) f.iframe.remove();
   frames = new Map();
+  framesVersion = null;
   $("notice").hidden = true;
 }
 
@@ -193,7 +224,10 @@ function renderRun() {
     renderInfo(null);
     return;
   }
-  if (shownRun !== run.id) { dropFrames(); shownRun = run.id; $("stage").replaceChildren(); }
+  if (shownRun !== run.id) { dropFrames(); shownRun = run.id; tabArt = {}; $("stage").replaceChildren(); }
+  // Views made from an older version of the run (rewritten while no stream was open, say) offer a reload.
+  if (frames.size && framesVersion !== null && run.version !== framesVersion && run.status !== "running")
+    notice("This run has a newer version.");
   tabs = M.tabsFor(run, data.viewers);
   const tab = M.pickTab(tabs, state.view);
   renderTabs(tab);
@@ -206,7 +240,7 @@ function renderTabs(active) {
   bar.replaceChildren(...tabs.map(t => el("button", {
     type: "button", role: "tab", "aria-selected": String(active && t.id === active.id), "data-tab": t.id,
     title: t.choices.length > 1 ? t.title + ": " + t.choices.length + " records of this run" : t.title,
-    onclick: () => { state.view = t.id; state.art = ""; pushState(false); renderRun(); },
+    onclick: () => { state.view = t.id; state.art = tabArt[t.id] || ""; pushState(false); renderRun(); },
   }, t.title, t.choices.length > 1 ? el("span", { class: "n", text: "×" + t.choices.length }) : null)));
   if (!tabs.length) bar.append(el("span", { class: "muted", text: "This run has no views." }));
 }
@@ -218,6 +252,7 @@ function showTab(tab) {
   for (const s of stage.querySelectorAll(".summary, .placeholder")) s.remove();
   if (!tab) { stage.append(el("div", { class: "placeholder", text: "This run has no views." })); return; }
   const choice = M.pickChoice(tab, state.art);
+  if (choice && choice.artifact) tabArt[tab.id] = choice.artifact;
   if (tab.choices.length > 1) {
     const sel = el("select", { "aria-label": "Which record", onchange: ev => {
       state.art = ev.target.value; pushState(false); renderRun(); } });
@@ -244,6 +279,7 @@ function showTab(tab) {
     stage.append(iframe);
     f = { href: choice.href, iframe };
     frames.set(key, f);
+    if (framesVersion === null) framesVersion = data.runs[state.run].version;
   }
   f.iframe.hidden = false;
   bar.append(el("span", { class: "muted", text: tab.title }),
@@ -252,11 +288,11 @@ function showTab(tab) {
 }
 
 // ------------------------------------------------------------------ the information pane
-const fold = JSON.parse(localStorage.getItem("kpu.wb.fold") || "{}");
+const fold = store.get("kpu.wb.fold", {}, isObject);
 function section(id, title, body, closedByDefault) {
   const d = el("details", { "data-section": id }, el("summary", { text: title }), el("div", { class: "body" }, body));
   d.open = id in fold ? !fold[id] : !closedByDefault;
-  d.addEventListener("toggle", () => { fold[id] = !d.open; localStorage.setItem("kpu.wb.fold", JSON.stringify(fold)); });
+  d.addEventListener("toggle", () => { fold[id] = !d.open; store.set("kpu.wb.fold", fold); });
   return d;
 }
 function dl(pairs) {
@@ -277,6 +313,7 @@ function renderInfo(run) {
       ["kind", run.kind], ["device", run.device], ["program", run.program], ["started", run.started, "mono"],
       ["took", typeof run.seconds === "number" ? run.seconds.toFixed(3) + " s" : null],
       ["build", run.build, "mono"], ["git", run.git ? String(run.git).slice(0, 12) : null, "mono"],
+      ["exit code", run.result ? null : run.exit_code],   // a run that failed before its result has only this
     ])));
     if (run.result) {
       out.push(section("result", "Result", dl([
@@ -340,38 +377,52 @@ function renderInfo(run) {
 }
 
 // ------------------------------------------------------------------ Open: a database under the root
-async function browse(path) {
+// Each opening of the dialog is a session, and each listing a numbered request within it: a listing that
+// arrives after a later one, or after the dialog closed, is dropped.
+let browsing = 0, session = 0;
+async function browse(path, fresh) {
+  const dlg = $("open-dialog");
+  if (fresh) session++;
+  const n = ++browsing, s = session;
   let d;
   try {
     const r = await fetch("/api/dirs?path=" + encodeURIComponent(path), { cache: "no-store" });
     if (!r.ok) throw new Error("HTTP " + r.status);
     d = await r.json();
-  } catch (e) { say("Could not list " + (path || "the root") + ": " + e.message); return; }
-  const dlg = $("open-dialog");
+  } catch (e) {
+    if (n === browsing && s === session) say("Could not list " + (path || "the root") + ": " + e.message);
+    return;
+  }
+  if (n !== browsing || s !== session || (!fresh && !dlg.open)) return;
   dlg.dataset.path = d.path;
+  // Buttons, not links: each is reached and pressed from the keyboard, and none submits the form.
+  const go = (label, to, cls) => el("button", { type: "button", class: cls, text: label, onclick: () => browse(to) });
   const crumbs = $("crumbs");
-  crumbs.replaceChildren(el("a", { text: "root", onclick: () => browse("") }));
+  crumbs.replaceChildren(go("root", "", "crumb"));
   let acc = "";
   for (const part of d.path ? d.path.split("/") : []) {
     acc = acc ? acc + "/" + part : part;
-    const to = acc;
-    crumbs.append(" / ", el("a", { text: part, onclick: () => browse(to) }));
+    crumbs.append(" / ", go(part, acc, "crumb"));
   }
   const list = $("dirs");
   list.replaceChildren();
-  if (d.parent !== null) list.append(el("li", { onclick: () => browse(d.parent) }, el("span", { text: "↑ .." })));
-  for (const x of d.dirs)
-    list.append(el("li", { title: x.run ? "a run directory" : "", onclick: () => browse(x.path) },
-      el("span", { text: x.run ? "●" : "□", class: "muted" }), el("span", { text: x.name })));
+  if (d.parent !== null) list.append(el("li", {}, go("\u2191 ..", d.parent, "dir")));
+  for (const x of d.dirs) {
+    const b = go(x.name, x.path, "dir");
+    b.prepend(el("span", { class: "muted", text: x.run ? "\u25cf " : "\u25a1 " }));
+    if (x.run) b.title = "a run directory";
+    list.append(el("li", {}, b));
+  }
   if (!d.dirs.length) list.append(el("li", { class: "empty", text: "No directories here." }));
   if (!dlg.open) dlg.showModal();
 }
-$("open").addEventListener("click", () => browse(state.db));
+$("open").addEventListener("click", () => browse(state.db, true));
+$("open-dialog").addEventListener("close", () => { session++; });
 $("open-here").addEventListener("click", () => {
   const dlg = $("open-dialog");
   state.db = dlg.dataset.path || "";
   state.run = ""; state.view = ""; state.art = "";
-  localStorage.setItem("kpu.wb.db", state.db);
+  store.set("kpu.wb.db", state.db);
   dlg.close();
   pushState(false);
   dropFrames(); shownRun = null;
@@ -380,36 +431,45 @@ $("open-here").addEventListener("click", () => {
 
 // ------------------------------------------------------------------ panes: resize and hide
 const panes = $("panes");
-const saved = JSON.parse(localStorage.getItem("kpu.wb.panes") || "{}");
-if (saved.left) panes.style.setProperty("--left", saved.left + "px");
-if (saved.right) panes.style.setProperty("--right", saved.right + "px");
+const saved = store.get("kpu.wb.panes", {}, isObject);
+for (const side of ["left", "right"])
+  if (typeof saved[side] === "number" && saved[side] >= 160) panes.style.setProperty("--" + side, saved[side] + "px");
 for (const s of document.querySelectorAll(".split")) {
   s.addEventListener("pointerdown", ev => {
     ev.preventDefault();
-    s.setPointerCapture(ev.pointerId);
+    const id = ev.pointerId;
+    s.setPointerCapture(id);
     s.classList.add("dragging"); document.body.classList.add("resizing");
     const side = s.dataset.split, box = panes.getBoundingClientRect();
     const move = e => {
+      if (e.pointerId !== id) return;
       const w = side === "left" ? e.clientX - box.left : box.right - e.clientX;
       const px = Math.max(160, Math.min(box.width * 0.5, w));
       panes.style.setProperty("--" + side, px + "px");
       saved[side] = Math.round(px);
     };
-    const up = () => {
-      s.removeEventListener("pointermove", move); s.removeEventListener("pointerup", up);
+    // One clean-up, however the drag ends: released, cancelled, or its capture lost. The resize state goes
+    // first, so the views take the pointer again whatever the storage does.
+    let ended = false;
+    const end = e => {
+      if (e.pointerId !== id || ended) return;
+      ended = true;
+      for (const [t, f] of [["pointermove", move], ["pointerup", end], ["pointercancel", end], ["lostpointercapture", end]])
+        s.removeEventListener(t, f);
       s.classList.remove("dragging"); document.body.classList.remove("resizing");
-      localStorage.setItem("kpu.wb.panes", JSON.stringify(saved));
+      store.set("kpu.wb.panes", saved);
     };
-    s.addEventListener("pointermove", move); s.addEventListener("pointerup", up);
+    s.addEventListener("pointermove", move);
+    for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) s.addEventListener(t, end);
   });
 }
 function toggle(cls, button) {
   const hidden = panes.classList.toggle(cls);
   button.setAttribute("aria-pressed", String(!hidden));
-  saved[cls] = hidden; localStorage.setItem("kpu.wb.panes", JSON.stringify(saved));
+  saved[cls] = hidden; store.set("kpu.wb.panes", saved);
 }
 for (const [cls, id] of [["no-nav", "toggle-nav"], ["no-info", "toggle-info"]]) {
-  if (saved[cls]) { panes.classList.add(cls); $(id).setAttribute("aria-pressed", "false"); }
+  if (saved[cls] === true) { panes.classList.add(cls); $(id).setAttribute("aria-pressed", "false"); }
   $(id).addEventListener("click", () => toggle(cls, $(id)));
 }
 document.addEventListener("keydown", ev => {
@@ -429,18 +489,28 @@ function notice(text) {
   n.hidden = false;
 }
 // One stream, on the database shown: the server scans only the databases a stream watches.
-let es = null, watching = null;
+let es = null, watching = null, retry = 0;
 function watch() {
   if (!window.EventSource || watching === state.db) return;
   if (es) es.close();
   watching = state.db;
   const db = state.db;
-  es = new EventSource("/api/events" + (db ? "?db=" + encodeURIComponent(db) : ""));
+  const stream = new EventSource("/api/events" + (db ? "?db=" + encodeURIComponent(db) : ""));
   // Each connection reloads the tree: events sent while no stream was open are lost.
-  es.onopen = () => { say("Live"); refreshSoon(); };
-  es.onerror = () => { say("Live updates paused; reconnecting."); };
+  es = stream;
+  stream.onopen = () => { say("Live"); refreshSoon(); };
+  stream.onerror = () => {
+    if (stream !== es) return;   // a stream already replaced
+    if (stream.readyState !== EventSource.CLOSED) { say("Live updates paused; reconnecting."); return; }
+    // Closed for good (a refused stream: its database went, say). Load again after a pause: the database is
+    // checked, the root taken if it is gone, and a new stream opened.
+    say("Live updates stopped; checking the database.");
+    if (watching === db) { watching = null; es = null; }
+    clearTimeout(retry);
+    retry = setTimeout(load, 2000);
+  };
   for (const name of ["run-added", "run-changed", "run-removed"])
-    es.addEventListener(name, ev => {
+    stream.addEventListener(name, ev => {
       let d;
       try { d = JSON.parse(ev.data); } catch (e) { return; }
       if (!d || typeof d.id !== "string" || db !== state.db || !M.inDatabase(d.id, state.db)) return;
@@ -457,8 +527,9 @@ window.addEventListener("popstate", () => {
 });
 
 // The database: the URL's, else the last one opened here.
-if (!new URLSearchParams(location.search).has("db") && localStorage.getItem("kpu.wb.db")) {
-  state.db = localStorage.getItem("kpu.wb.db");
+const lastDb = store.get("kpu.wb.db", "", v => typeof v === "string");
+if (!new URLSearchParams(location.search).has("db") && lastDb) {
+  state.db = lastDb;
   pushState(true);
 }
 load();

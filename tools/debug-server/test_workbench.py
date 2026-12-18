@@ -165,11 +165,16 @@ class Tree(unittest.TestCase):
         self.assertTrue(r[1])
 
     def test_the_arrow_keys_step_through_the_open_folders(self):
-        r = node(out("""[W.visibleRuns(D.tree), W.visibleRuns(D.tree, n => W.folderKey(n) !== "runs#dmm1x1_pe16"),
-                         W.folderKey({kind: "group", path: "runs", name: "a"}), W.folderKey({kind: "dir", path: "runs/old"})]"""),
+        r = node(out("""[W.visibleRuns(D.tree),
+                         W.visibleRuns(D.tree, n => W.folderKey(n) !== W.folderKey({kind: "group", path: "runs", name: "dmm1x1_pe16"})),
+                         W.folderKey({kind: "group", path: "lab", name: "s1"}), W.folderKey({kind: "dir", path: "lab#s1"}),
+                         W.folderKey({kind: "dir", path: "runs/old"})]"""),
                  {"tree": TREE})
-        self.assertEqual(r, [["runs/pe16", "runs/pe16_mm48", "runs/mesh4", "runs/old/pe16os", "runs/notes"],
-                             ["runs/mesh4", "runs/old/pe16os", "runs/notes"], "runs#a", "runs/old"])
+        self.assertEqual(r[0], ["runs/pe16", "runs/pe16_mm48", "runs/mesh4", "runs/old/pe16os", "runs/notes"])
+        self.assertEqual(r[1], ["runs/mesh4", "runs/old/pe16os", "runs/notes"])
+        # A group and a directory never share a key, whatever the directory is named.
+        self.assertNotEqual(r[2], r[3])
+        self.assertEqual(r[4], '["dir","runs/old"]')
 
     def test_the_page_scripts_parse(self):
         # The DOM scripts cannot run under Node, but they must parse.

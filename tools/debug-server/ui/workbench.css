@@ -34,10 +34,11 @@ button[aria-pressed="false"] { opacity: .55; }
 .spacer { flex: 1; }
 
 /* The panes */
-.panes { flex: 1; min-height: 0; display: grid;
-  grid-template-columns: var(--left) 5px minmax(240px, 1fr) 5px var(--right); }
-.panes.no-nav { grid-template-columns: 0 0 minmax(240px, 1fr) 5px var(--right); }
-.panes.no-info { grid-template-columns: var(--left) 5px minmax(240px, 1fr) 0 0; }
+/* A side pane takes its width, but never more than 30% of a narrow window: the three panes always fit. */
+.panes { flex: 1; min-height: 0; display: grid; --l: min(var(--left), 30vw); --r: min(var(--right), 30vw);
+  grid-template-columns: var(--l) 5px minmax(0, 1fr) 5px var(--r); }
+.panes.no-nav { grid-template-columns: 0 0 minmax(0, 1fr) 5px var(--r); }
+.panes.no-info { grid-template-columns: var(--l) 5px minmax(0, 1fr) 0 0; }
 .panes.no-nav.no-info { grid-template-columns: 0 0 1fr 0 0; }
 .panes.no-nav #nav, .panes.no-info #info, .panes.no-nav .split[data-split="left"],
 .panes.no-info .split[data-split="right"] { display: none; }
@@ -129,10 +130,13 @@ dialog::backdrop { background: rgba(0, 0, 0, .35); }
 .open-form h2 { margin: 0; font-size: 16px; }
 .open-form p { margin: 0; }
 .crumbs { font-family: var(--font-data); font-size: 12px; }
-.crumbs a { cursor: pointer; }
+.crumbs button.crumb { border: none; background: none; color: var(--link); padding: 0 2px; font: inherit; }
+.crumbs button.crumb:hover { text-decoration: underline; }
 .dirs { list-style: none; margin: 0; padding: 0; max-height: 50vh; overflow: auto; border: 1px solid var(--line);
   border-radius: 4px; }
-.dirs li { padding: 4px 8px; cursor: pointer; display: flex; gap: 8px; }
-.dirs li:hover { background: var(--hover); }
-.dirs .empty { color: var(--ink-2); cursor: default; }
+.dirs li { padding: 0; }
+.dirs button.dir { display: block; width: 100%; text-align: left; border: none; border-radius: 0; background: none;
+  padding: 4px 8px; }
+.dirs button.dir:hover, .dirs button.dir:focus-visible { background: var(--hover); }
+.dirs .empty { color: var(--ink-2); padding: 4px 8px; }
 .actions { display: flex; justify-content: flex-end; gap: 8px; }
