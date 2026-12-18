@@ -148,6 +148,8 @@ public:
 // calls and gathers in full before the plan refused them): empty when it can run the program.
 inline std::string unsupported(const dist::DistributedProgram& p, const program::platform::DeviceSpecification& d) {
     using dist::MeshAction;
+    // A deck whose array is not output-stationary (#913): a refusal, before NodeConfig::from would throw it.
+    if (std::string why = non_os_refusal(d); !why.empty()) return why;
     const NodeConfig node = NodeConfig::from(d, 0);
     for (const dist::MeshOperand& o : p.operands) {
         if (DistributedLayout::width(o.type) == 0)

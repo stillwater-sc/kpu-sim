@@ -916,6 +916,7 @@ TEST_CASE("run_distributed: the refusals", "[cycle][dmm][run]") {
     DeviceSpecification ws = d;
     ws.cluster->compute_tile.fabric.dataflow = "ws";
     sw::kpu::program::platform::derive_mesh_views(ws);
+    CHECK_THROWS_AS(run_distributed(add, ws, dist::distributed_inputs(add, 1)), DistributedUnsupported);
     CHECK_THROWS_WITH(run_distributed(add, ws, dist::distributed_inputs(add, 1)),
                       ContainsSubstring("cluster.compute_tile.fabric.dataflow is 'ws'"));
     // A program the checker refuses is reported, not run.
