@@ -94,6 +94,14 @@ TEST_CASE("schedule: a map the array cannot run is refused, naming why", "[sched
     // τ·u = 0: two points on one PE in one clock.
     const SpaceTimeMap clash{{1, 1, 1}, {1, -1, 0}, "clash"};
     CHECK_THROWS_WITH(derive(clash, Rdg::matmul(), 16, 16, Links::any()), ContainsSubstring("tau . u = 0"));
+    // A large τ: lanes x skew is 2^32, which a 32-bit product wraps to 0 (CodeRabbit, #914). With stride τ_k the
+    // depth is 16 and the reads are 2^32 apart; with stride 1 the depth itself is above 2^32 - 1.
+    const int big = 1 << 28;
+    const ScheduleDerivation wide = derive({{big, big, big}, {0, 0, 1}, "wide"}, Rdg::matmul(), 16, 16, Links::pe_array());
+    CHECK(wide.lane_depth('A') == 16);
+    CHECK(wide.read_clock('A', 0, 1) == std::uint64_t(1) << 32);
+    CHECK_THROWS_WITH(derive({{big, big, 1}, {0, 0, 1}, "deep"}, Rdg::matmul(), 16, 16, Links::pe_array()),
+                      ContainsSubstring("lane depth, 4294967296 vectors, is above 2^32 - 1"));
     // No array.
     CHECK_THROWS_WITH(derive(SpaceTimeMap::output_stationary(), Rdg::matmul(), 0, 16, Links::pe_array()),
                       ContainsSubstring("an array of 0 x 16 PEs"));

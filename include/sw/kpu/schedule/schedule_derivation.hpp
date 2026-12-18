@@ -40,6 +40,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -108,7 +109,7 @@ public:
     // The depth whose reads take every clock once: lanes · skew / stride.
     [[nodiscard]] std::uint32_t lane_depth(char side) const {
         require_c();
-        return lanes(side) * lane_skew(side) / element_stride();
+        return static_cast<std::uint32_t>(depth64(side));   // derive() refused a depth above UINT32_MAX
     }
     // Lane m's element e enters the array's edge at this clock, relative to the command: τ·x at the boundary point.
     [[nodiscard]] std::uint64_t entry_clock(char side, std::uint32_t lane, std::uint64_t element) const {
@@ -130,6 +131,12 @@ public:
         require_c();
         const std::int64_t step = std::int64_t(map.tau[0]) + 1;
         return gap > 0 && gap % step == 0 && gap / step <= std::int64_t(h) - 1;
+    }
+
+    // lanes · skew / stride in 64 bits, so a large τ cannot wrap the product.
+    [[nodiscard]] std::uint64_t depth64(char side) const {
+        require_c();
+        return std::uint64_t(lanes(side)) * lane_skew(side) / element_stride();
     }
 
 private:
@@ -185,12 +192,17 @@ inline ScheduleDerivation derive(const SpaceTimeMap& map, const Rdg& rdg, std::u
                                         "), which the array's links do not carry");
         if (f.stationary()) r.stationary = char('A' + o);
     }
-    if (r.holds_c())
-        for (const char side : {'A', 'B'})
+    if (r.holds_c()) {
+        for (const char side : {'A', 'B'}) {
             if ((std::uint64_t(r.lanes(side)) * r.lane_skew(side)) % r.element_stride() != 0)
                 throw std::invalid_argument(at + ": no lane depth on the " + std::string(1, side) +
                                             " side takes every read clock once (lanes x skew is not a multiple of "
                                             "the element stride)");
+            if (r.depth64(side) > std::numeric_limits<std::uint32_t>::max())
+                throw std::invalid_argument(at + ": the " + std::string(1, side) + " side's lane depth, " +
+                                            std::to_string(r.depth64(side)) + " vectors, is above 2^32 - 1");
+        }
+    }
     return r;
 }
 
