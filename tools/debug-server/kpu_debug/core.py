@@ -5,7 +5,11 @@ full server (docs/plans/kpu-debug-server-full.md) reuses them unchanged.
 
     confine(base, rel)      the file `rel` names under `base`, or None if it is outside it
     discover_runs(root)     every run under `root`: run directories (their run.json) and bare
-                            artifacts (an .mflow, .tflow or aflow bundle, a trace .json)
+                            artifacts (an .mflow, .tflow or aflow bundle, a trace .json); with
+                            `base`, only those under that directory of the root
+    database(root, rel)     the directory `rel` names under `root`, as a database of runs, or None
+    list_dirs(root, rel)    the directories directly under one, for the workbench's Open (#927)
+    run_tree(runs, root, db) a database's runs as the workbench's navigation tree (#927)
     changes(before, after)  the events between two discoveries: a run added, changed or removed
     VIEWERS                 the viewers, where they live, and what each reads
 
@@ -176,12 +180,14 @@ def _artifact(root, p, kind, name=None):
             "views": [{"viewer": v, "href": h} for v, h in views]}
 
 
-def discover_runs(root):
+def discover_runs(root, base=None):
     """Every run under `root`, newest first. A run directory is one with a kpu-run run.json: its
     artifacts are the ones the manifest names, and nothing under it is listed again. Anything
     else found is a run of its own artifact: an .mflow or .tflow bundle (a directory with its
-    manifest), or a trace .json. Symlinks are not followed."""
+    manifest), or a trace .json. Symlinks are not followed. With `base` (a directory under the
+    root, as database() returns it), only the runs under it; their ids stay relative to the root."""
     root = Path(root).resolve()
+    start = root if base is None else Path(base)
     runs = []
 
     def walk(d, depth):
@@ -216,7 +222,7 @@ def discover_runs(root):
                 if kind:
                     runs.append(_bare(root, p, kind))
 
-    walk(root, 0)
+    walk(start, 0)
     runs.sort(key=lambda r: (r["started"] or "", r["id"]), reverse=True)
     return runs
 
@@ -246,10 +252,17 @@ def _run(root, d, m, version):
     names = {a["name"] for a in arts}
     views = ([{"viewer": "machine", "href": "/view/machine/index.html?run=" + quote(rid, safe="/")}]
              if {"structure", "xue"} <= names else [])
+    # What the workbench's information pane shows (#927): the program, the command that wrote the run (to
+    # reproduce it), and its result. Taken only in the shapes kpu-run writes them.
+    command = m.get("command")
+    command = command if isinstance(command, list) and all(isinstance(c, str) for c in command) else None
+    result = m.get("result") if isinstance(m.get("result"), dict) else None
+    program = m.get("program") if isinstance(m.get("program"), str) else None
     return {"id": rid, "kind": m.get("kind", "run"), "status": m.get("status"),
             "device": m.get("device"), "started": m.get("started"), "seconds": m.get("seconds"),
             "build": m.get("build"), "git": m.get("git"), "version": version, "artifacts": arts,
-            "views": views}
+            "views": views, "program": program, "command": command, "result": result,
+            "exit_code": m.get("exit_code") if isinstance(m.get("exit_code"), int) else None}
 
 
 def _bare(root, p, kind):
@@ -262,7 +275,8 @@ def _bare(root, p, kind):
     version = _version(p / "manifest.json" if p.is_dir() else p)
     return {"id": _rel(root, p), "kind": kind, "status": None, "device": None, "started": stamp,
             "seconds": None, "build": None, "git": None, "version": version,
-            "artifacts": [_artifact(root, p, kind)], "views": []}
+            "artifacts": [_artifact(root, p, kind)], "views": [], "program": None, "command": None,
+            "result": None, "exit_code": None}
 
 
 def changes(before, after):
@@ -281,3 +295,99 @@ def changes(before, after):
             out.append(("run-changed", r))
     out.extend(("run-removed", r) for r in before if r["id"] not in new)
     return out
+
+
+# ------------------------------------------------------------------ the workbench (#927)
+# The workbench opens a database: any directory under the root, so the server stays confined. Its
+# navigation pane is the database's runs as a tree of the directories on disk. A directory holding
+# GROUP_MIN runs or more, on more than one device, groups them by device.
+GROUP_MIN = 6
+
+
+def database(root, rel):
+    """The directory `rel` (a path relative to `root`, "" for the root itself) names, as a database of
+    runs: a directory inside the root, reached without a symlink. None otherwise."""
+    root = Path(root).resolve()
+    rel = (rel or "").strip("/")
+    if not rel:
+        return root
+    # The refusals confine() makes, for a directory: no absolute path, drive letter, NUL or "..".
+    if "\0" in rel or rel.startswith("\\") or ":" in rel.split("/")[0] or ".." in rel.split("/"):
+        return None
+    written = root.joinpath(*[x for x in rel.split("/") if x not in ("", ".")])
+    try:
+        p = written.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    # Inside the root, a directory, and reached without a link: resolving changed nothing.
+    if p != written or root not in p.parents or not p.is_dir():
+        return None
+    return p
+
+
+def list_dirs(root, rel):
+    """The directories directly under the database directory `rel`, for the workbench's Open: each with
+    its path (relative to the root) and whether it is a run directory itself. Hidden directories and
+    symlinks are left out. None when `rel` is not a database()."""
+    root = Path(root).resolve()
+    d = database(root, rel)
+    if d is None:
+        return None
+    out = []
+    try:
+        entries = sorted(os.scandir(d), key=lambda e: e.name)
+    except OSError:
+        entries = []
+    for e in entries:
+        if e.name.startswith(".") or e.is_symlink() or not e.is_dir():
+            continue
+        p = Path(e.path)
+        out.append({"name": e.name, "path": _rel(root, p), "run": (p / "run.json").is_file()})
+    here = _rel(root, d) if d != root else ""
+    parent = None if d == root else (_rel(root, d.parent) if d.parent != root else "")
+    return {"path": here, "parent": parent, "dirs": out}
+
+
+def run_tree(runs, root, db):
+    """The runs (as discover_runs returns them, all under database `db`, a path relative to the root)
+    as a tree: {"name", "path", "kind": "dir" | "group", "dirs": [...], "runs": [run ids]}. A folder is
+    a directory on the way to a run, named relative to the database; its runs and folders are in name
+    order. A folder holding GROUP_MIN runs or more, on more than one device, holds them in a "group"
+    folder per device (runs with none in one named "other"), groups in name order."""
+    db = (db or "").strip("/")
+    top = {"name": db or ".", "path": db, "kind": "dir", "dirs": [], "runs": []}
+
+    def folder(parent, name):
+        for f in parent["dirs"]:
+            if f["kind"] == "dir" and f["name"] == name:
+                return f
+        path = (parent["path"] + "/" if parent["path"] else "") + name
+        f = {"name": name, "path": path, "kind": "dir", "dirs": [], "runs": []}
+        parent["dirs"].append(f)
+        return f
+
+    device = {r["id"]: r.get("device") for r in runs}
+    for r in runs:
+        rel = r["id"][len(db) + 1:] if db and r["id"].startswith(db + "/") else r["id"]
+        node = top
+        for part in rel.split("/")[:-1]:
+            node = folder(node, part)
+        node["runs"].append(r["id"])
+
+    def finish(node):
+        node["dirs"].sort(key=lambda f: f["name"])
+        node["runs"].sort()
+        for f in node["dirs"]:
+            finish(f)
+        decks = {device[i] for i in node["runs"]}
+        if len(node["runs"]) >= GROUP_MIN and len(decks) > 1:
+            groups = {}
+            for i in node["runs"]:
+                groups.setdefault(device[i] or "other", []).append(i)
+            node["groups"] = True
+            node["dirs"] = [{"name": d, "path": node["path"], "kind": "group", "dirs": [], "runs": groups[d]}
+                            for d in sorted(groups)] + node["dirs"]
+            node["runs"] = []
+
+    finish(top)
+    return top

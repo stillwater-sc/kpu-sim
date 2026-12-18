@@ -46,6 +46,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from . import core, machine
 
 HOST = "127.0.0.1"
+UI = core.REPO / "tools" / "debug-server" / "ui"   # the workbench's page and assets (#927)
 CHUNK = 1 << 20
 POLL = 1.0          # seconds between rediscoveries of the root
 HEARTBEAT = 15.0    # seconds between keep-alive comments on an idle event stream
@@ -94,38 +95,51 @@ def parse_range(header, size):
 
 
 class Subscriber:
-    """One open event stream: the events not yet sent to it, and whether it fell too far behind."""
+    """One open event stream: the database it watches (a directory under the root, None for the root
+    itself), the events not yet sent to it, and whether it fell too far behind."""
 
-    def __init__(self):
+    def __init__(self, base=None):
+        self.base = base
         self.events = queue.Queue(maxsize=BACKLOG)
         self.dropped = False
 
 
 class Live:
-    """The poller behind /api/events. It rediscovers the runs every `interval` seconds and sends
-    each change (core.changes) to every subscriber. A subscriber that falls BACKLOG events behind is
-    dropped, and its stream ends; the browser's EventSource reconnects and the page refetches."""
+    """The poller behind /api/events. Every `interval` seconds it rediscovers the runs of each database a
+    subscriber watches (the root, or a directory under it: the workbench's, #927), and sends each change
+    (core.changes) to that database's subscribers. Only the databases watched are scanned: none while no
+    stream is open, and a narrow one when the workbench opens one under a wide root. A subscriber that
+    falls BACKLOG events behind is dropped, and its stream ends; the browser's EventSource reconnects and
+    the page refetches."""
 
     def __init__(self, root, interval=POLL):
         self.root = root
         self.interval = interval
         self.lock = threading.Lock()
         self.subscribers = set()
+        self.scans = {}   # database (None: the root) -> its runs at the last scan, while a subscriber watches it
         self.stopped = threading.Event()
-        self.runs = core.discover_runs(root)
         self.thread = threading.Thread(target=self._loop, name="kpu-debug-live", daemon=True)
 
     def start(self):
         self.thread.start()
 
     def poll(self):
-        """One rediscovery: send its events, and return them."""
-        now = core.discover_runs(self.root)
-        events = core.changes(self.runs, now)
-        self.runs = now
-        for e in events:
-            self.publish(e)
-        return events
+        """One rediscovery of each database watched: send its events to its subscribers, and return them all."""
+        with self.lock:
+            bases = list(self.scans)
+        out = []
+        for base in bases:
+            now = core.discover_runs(self.root, base)
+            with self.lock:
+                if base not in self.scans:   # its last subscriber went meanwhile
+                    continue
+                events = core.changes(self.scans[base], now)
+                self.scans[base] = now
+            for e in events:
+                self.publish(e, base)
+            out.extend(events)
+        return out
 
     def _loop(self):
         while not self.stopped.wait(self.interval):
@@ -134,24 +148,43 @@ class Live:
             except Exception as e:  # noqa: BLE001 -- the poller must outlive one bad scan
                 sys.stderr.write(f"kpu-debug-server: poll failed: {e}\n")
 
-    def subscribe(self):
-        s = Subscriber()
+    def subscribe(self, base=None):
+        """A stream on database `base` (a directory under the root, as core.database returns it; None for
+        the root). Its first subscriber scans it, so the next poll sends only what changed after."""
+        if base == self.root:
+            base = None
         with self.lock:
+            known = base in self.scans
+        runs = None if known else core.discover_runs(self.root, base)
+        s = Subscriber(base)
+        with self.lock:
+            if base not in self.scans:
+                self.scans[base] = runs if runs is not None else core.discover_runs(self.root, base)
             self.subscribers.add(s)
         return s
 
     def unsubscribe(self, s):
         with self.lock:
             self.subscribers.discard(s)
+            self._forget(s.base)
 
-    def publish(self, event):
+    def _forget(self, base):
+        """Stop scanning `base` once no subscriber watches it. The lock is held."""
+        if not any(x.base == base for x in self.subscribers):
+            self.scans.pop(base, None)
+
+    def publish(self, event, base=...):
+        """Send `event` to the subscribers of database `base`; to every subscriber when no base is given."""
         with self.lock:
             for s in list(self.subscribers):
+                if base is not ... and s.base != base:
+                    continue
                 try:
                     s.events.put_nowait(event)
                 except queue.Full:
                     s.dropped = True
                     self.subscribers.discard(s)
+                    self._forget(s.base)
 
     def close(self):
         self.stopped.set()
@@ -188,11 +221,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def route(self, head):
         path = unquote(urlsplit(self.path).path)
+        # The workbench (#927): its page and assets, from tools/debug-server/ui/. The flat list is /list.html.
         if path in ("/", "/index.html"):
+            return self.send_file(core.confine(UI, "index.html"), head)
+        if path.startswith("/ui/"):
+            return self.send_file(core.confine(UI, path[len("/ui/"):]), head)
+        if path == "/list.html":
             return self.send_bytes(index_html(self.root).encode("utf-8"), "text/html; charset=utf-8", head, cache=False)
         if path == "/api/runs":
             body = json.dumps({"root": str(self.root), "runs": core.discover_runs(self.root)}, indent=1)
             return self.send_bytes(body.encode("utf-8"), "application/json", head, cache=False)
+        if path in ("/api/tree", "/api/dirs"):
+            return self.send_workbench(path, head)
         if path == "/api/events":
             return self.send_events(head)
         if path.startswith("/api/runs/"):
@@ -208,6 +248,36 @@ class Handler(BaseHTTPRequestHandler):
                 return self.redirect(f"/view/{name}/{core.VIEWERS[name]['page']}")
             return self.send_file(core.confine(base, rest), head)
         return self.not_found()
+
+    def send_workbench(self, path, head):
+        """The workbench's database APIs (#927). /api/dirs?path=<dir>: the directories under a directory of
+        the root, for Open. /api/tree?db=<dir>: that database's runs, and their tree. <dir> is relative to
+        the root, "" (or none) for the root; one outside it, or not a directory, is 404."""
+        q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query, keep_blank_values=True).items()}
+        if path == "/api/dirs":
+            body = core.list_dirs(self.root, q.get("path", ""))
+        else:
+            rel = q.get("db", "")
+            d = core.database(self.root, rel)
+            if d is None:
+                body = None
+            else:
+                runs = core.discover_runs(self.root, d)
+                db = core._rel(self.root, d) if d != self.root else ""
+                body = {"root": str(self.root), "db": db, "runs": {r["id"]: r for r in runs},
+                        "tree": core.run_tree(runs, self.root, db),
+                        "viewers": {n: {"title": v["title"], "page": v["page"], "reads": v["reads"]}
+                                    for n, v in core.VIEWERS.items()}}
+        status = HTTPStatus.OK
+        if body is None:
+            body, status = {"error": "no directory of the root named by the query"}, HTTPStatus.NOT_FOUND
+        data = json.dumps(body, separators=(",", ":")).encode("utf-8")
+        self.send_response(status)
+        self.common_headers("application/json", False)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if not head:
+            self.wfile.write(data)
 
     MACHINE = {"tree": lambda run, q: run.tree(), "xue": lambda run, q: run.xue(q),
                "states": lambda run, q: run.states_window(q), "events": lambda run, q: run.events(q),
@@ -298,6 +368,11 @@ class Handler(BaseHTTPRequestHandler):
         It ends when the client goes, the server closes, the client falls BACKLOG behind, or one
         write blocks WRITE_TIMEOUT (a client that stopped reading)."""
         live = self.server.live
+        # The database the stream watches (#927): ?db=<dir under the root>, the root by default.
+        db = parse_qs(urlsplit(self.path).query).get("db", [""])[0]
+        base = core.database(self.root, db) if db else None
+        if db and base is None:
+            return self.not_found()
         self.send_response(HTTPStatus.OK)
         self.common_headers("text/event-stream; charset=utf-8", False)
         self.end_headers()
@@ -307,7 +382,7 @@ class Handler(BaseHTTPRequestHandler):
         # handler for ever: each write gets WRITE_TIMEOUT. Only writes block here, so an idle
         # stream (a keep-alive every HEARTBEAT) is never timed out for its silence.
         self.connection.settimeout(WRITE_TIMEOUT)
-        sub = live.subscribe()
+        sub = live.subscribe(base)
         try:
             self.wfile.write(b"retry: 2000\n\n")
             self.wfile.flush()
@@ -424,9 +499,9 @@ def index_html(root):
             f'<meta name="viewport" content="width=device-width, initial-scale=1">'
             f'<title>KPU Debug Runs</title><style>{STYLE}</style></head><body>'
             f'<h1>KPU debug runs</h1><p class="sub">Runs under <code>{e(str(root))}</code>, newest first. '
-            f'Read-only; <a href="/api/runs">as JSON</a>. <span id="live"></span></p>'
+            f'Read-only; <a href="/api/runs">as JSON</a>; <a href="/">the workbench</a>. <span id="live"></span></p>'
             f'<div class="panel" id="runs">{runs}</div><h2>Viewers</h2><div class="panel"><ul>{viewers}</ul></div>'
-            f'<script>{SCRIPT}</script></body></html>')
+            f'<script src="/ui/perfetto.js"></script><script>{SCRIPT}</script></body></html>')
 
 
 # The artifact kinds Perfetto opens: a Perfetto export or any other Chrome trace.
@@ -436,14 +511,10 @@ PERFETTO_KINDS = ("trace",)
 #  - Live: /api/events names each run added, changed or removed; the list is refetched from "/"
 #    (one renderer, the server's) and the runs named are marked. Each connection refetches too,
 #    the first included, since events sent while no stream was open are lost.
-#  - Open in Perfetto: ui.perfetto.dev runs in this browser and cannot reach the server, so the
-#    page fetches the trace and hands it over with Perfetto's postMessage protocol: PING until the
-#    tab answers PONG, then {perfetto: {buffer, title, fileName}}. The trace goes only to the tab
-#    the click opened, and only to Perfetto's origin.
+#  - Open in Perfetto: /ui/perfetto.js, which the workbench uses too.
 SCRIPT = r"""
 (function () {
 "use strict";
-const PERFETTO = "https://ui.perfetto.dev";
 const live = document.getElementById("live");
 const fresh = new Set();
 let timer = 0, asked = 0, shown = 0;
@@ -454,7 +525,7 @@ function refresh() {
   timer = setTimeout(async () => {
     const n = ++asked;
     try {
-      const r = await fetch("/", { cache: "no-store" });
+      const r = await fetch("/list.html", { cache: "no-store" });
       if (!r.ok) return;
       const doc = new DOMParser().parseFromString(await r.text(), "text/html");
       const next = doc.getElementById("runs");
@@ -480,36 +551,9 @@ if (window.EventSource) {
     });
 }
 
-function openInPerfetto(url, name) {
-  // Open the tab inside the click, or the browser blocks it; fetch the trace meanwhile.
-  const win = window.open(PERFETTO + "/#!/?referrer=kpu-debug-server");
-  if (!win) { live.textContent = "The browser blocked the Perfetto tab; allow pop-ups for this page."; return; }
-  const trace = fetch(url, { cache: "no-store" }).then(r => {
-    if (!r.ok) throw new Error(url + ": HTTP " + r.status);
-    return r.arrayBuffer();
-  });
-  let ping = 0, tries = 0;
-  const done = () => { clearInterval(ping); window.removeEventListener("message", onMessage); };
-  async function onMessage(ev) {
-    if (ev.origin !== PERFETTO || ev.source !== win || ev.data !== "PONG") return;
-    done();
-    try {
-      const buffer = await trace;
-      // Transferred, not copied: a large trace is not held twice. The page does not read it again.
-      win.postMessage({ perfetto: { buffer, title: name, fileName: url.split("/").pop() } }, PERFETTO, [buffer]);
-      live.textContent = "Sent " + name + " to Perfetto.";
-    } catch (e) { live.textContent = "Could not fetch the trace: " + e.message; }
-  }
-  window.addEventListener("message", onMessage);
-  ping = setInterval(() => {
-    if (++tries > 400 || win.closed) { done(); live.textContent = "Perfetto did not answer."; return; }
-    win.postMessage("PING", PERFETTO);
-  }, 50);
-}
-
 document.addEventListener("click", ev => {
   const b = ev.target.closest("button.perfetto");
-  if (b) openInPerfetto(b.dataset.url, b.dataset.name);
+  if (b) KpuPerfetto.open(b.dataset.url, b.dataset.name, text => { live.textContent = text; });
 });
 })();
 """

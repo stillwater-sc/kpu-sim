@@ -667,8 +667,11 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(arts["structure"]["views"],
                          [{"viewer": "floorplan",
                            "href": "/view/floorplan/index.html?structure=/files/nested/hand/structure.json"}])
-        _, _, page = self.get("/")
+        _, _, page = self.get("/list.html")   # the flat list (the workbench, /, reads /api/tree)
         self.assertIn(f'href="{href}"', page.decode("utf-8"))
+        # The workbench's tree carries the run with its machine view (#927).
+        _, _, tree = self.get("/api/tree?db=nested")
+        self.assertEqual(json.loads(tree)["runs"]["nested/hand"]["views"], [{"viewer": "machine", "href": href}])
         for path in (href, "/view/machine/machine.js", "/view/common/live.js"):
             status, _, body = self.get(path)
             self.assertEqual(status, 200, path)

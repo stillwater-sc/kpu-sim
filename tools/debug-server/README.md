@@ -29,12 +29,41 @@ It needs Python 3.9 or later and no packages. It prints the URL and the tunnel c
 
 To keep a tunnel open in the background without a shell, use `ssh -N -L 8080:localhost:8080 <server>`. If port 8080 is taken on either end, pick another with `--port`, and use the same number on both sides of `-L`.
 
+## The workbench
+
+`/` is the workbench (#927), in three panes:
+
+- **Left: the runs.** The runs of a database are shown as a tree.
+  - **Opening a database:** **Open** (the button that names the database) picks any directory under `--root`. The server stays confined to the root.
+  - **The tree:** it follows the directories on disk. A directory holding 6 runs or more, on more than one device, groups them by device. Each run shows its status and its KPU clocks.
+  - **Finding a run:** type in the filter to match a run's name, device, program or status. The arrow keys step through the runs shown.
+- **Centre: the views.** Selecting a run shows its views as tabs, one in the viewport at a time.
+  - **Tabs:** the first is the run's summary. Each other tab is an existing viewer page, embedded unchanged, so each still opens on its own ("open on its own").
+  - **Records:** a viewer that reads several of the run's records (each DMA engine's `.mflow`, or L-B's and L-CA's `.dflow`) has a record picker.
+  - **Switching:** a view is loaded when its tab is first shown, and kept while the run stays selected. Switching tabs keeps each view's cursor and zoom.
+- **Right: information.** This pane shows:
+  - the run: status, kind, device, program, start, build and git;
+  - its result: KPU clocks and the value, law and replay errors;
+  - the command that wrote it, to reproduce it;
+  - its artifacts, with the views of each (a click opens one) and Open in Perfetto for a trace;
+  - the view shown, the database, and every viewer the server hosts.
+
+**The URL** holds the state: `/?db=<dir>&run=<run id>&view=<viewer>&art=<artifact>`. A link or a reload comes back to the same view.
+
+**Layout:** the panes resize by dragging their edges. ☰ and ℹ (or Alt+1 and Alt+3) hide and show the side panes. The browser remembers the widths, the folders opened and the last database.
+
+**Live:** the workbench follows `/api/events`. When a run of its database is added, changed or removed, the tree refreshes. When the selected run is rewritten, a bar offers to reload its views. The embedded views open no event stream of their own: the shell marks them `embed=1`, and `live.js` then does not watch. Each view would otherwise hold one of the browser's 6 connections to a host.
+
 ## What it serves
 
 | Route | What |
 |---|---|
-| `/` | The runs, newest first: status, device, start time, and each artifact with links to the viewers that read it |
-| `/api/runs` | The same list, as JSON |
+| `/` | The workbench (above), from `tools/debug-server/ui/` |
+| `/ui/<file>` | The workbench's scripts and stylesheet, confined to `ui/` |
+| `/list.html` | The runs as one flat list, newest first: status, device, start time, and each artifact with links to the viewers that read it |
+| `/api/runs` | The flat list, as JSON |
+| `/api/tree?db=<dir>` | A database's runs (`runs`, by id, ids relative to the root) and their tree (`tree`), with the viewers' titles. `<dir>` is relative to the root, empty for the root. A directory outside the root, reached through a link, or missing gets 404 |
+| `/api/dirs?path=<dir>` | The directories directly under one, for Open: each with its path and whether it is a run directory. Hidden directories and links are left out |
 | `/api/events` | Server-sent events: `run-added`, `run-changed` and `run-removed`, each with its run as JSON |
 | `/files/<path>` | A file under the root, confined to it. Range requests are honoured |
 | `/view/<viewer>/` | A viewer, plus `/view/common/` for the scripts the viewers share |
@@ -89,7 +118,8 @@ No browser loads such a run whole. The server answers windows of it instead (`kp
 ## Live updates
 
 The server rediscovers the runs under the root every second. It polls modification times, so it needs no inotify and works on any filesystem. Each change goes to every open page as an event:
-- **The index:** a new or rewritten run appears in the list, highlighted, without a reload.
+- **The workbench:** its tree refreshes, and a rewritten selected run offers a reload of its views (above).
+- **The flat list:** a new or rewritten run appears in the list, highlighted, without a reload.
 - **A view of a run** (the memory-side debugger, opened from the index): when that run is rewritten, a bar offers **Reload**. The view never reloads itself, so the cursor and the zoom stay until you choose. While `kpu-run` is still rewriting the run (`run.json` says `running`), there is no bar yet; it appears when the run finishes.
 
 A run directory changes when its `run.json` does, and a bare bundle when its `manifest.json` does.
@@ -113,6 +143,8 @@ The trace goes only to the tab the click opened, and only to Perfetto's origin. 
 ## Tests
 
 `python3 tools/debug-server/test_kpu_debug_server.py`, also run by CTest as `kpu_debug_server`.
+
+`python3 tools/debug-server/test_workbench.py` tests the workbench's model (`ui/model.js`: the tabs, the URL's state, the tree's filter) and `live.js`'s embedded check under Node. CTest runs it as `kpu_debug_workbench`. Put Node on `PATH`, or the checks skip.
 
 `python3 tools/debug-server/test_machine_windows.py [<P4 run directory>]` tests the windowed API on a hand-built machine run, and on the recorded P4 run when one is given. CTest runs it as `kpu_debug_server_machine`, and as `kpu_debug_server_machine_p4` on `build/tests/cycle/machine_run_p4`, which `test_cycle_machine_dflow` writes.
 
