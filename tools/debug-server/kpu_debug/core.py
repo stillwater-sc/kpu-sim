@@ -387,14 +387,20 @@ def list_dirs(root, rel):
     if d is None:
         return None
     out = []
+    # Checked at the read, as discovery checks each directory: one replaced by a link after database() passed it
+    # is not listed. Its listing is dropped when it fails before or after, and each child must pass too.
     try:
-        entries = sorted(os.scandir(d), key=lambda e: e.name)
+        entries = sorted(os.scandir(d), key=lambda e: e.name) if unlinked(root, d) else []
     except OSError:
+        entries = []
+    if not unlinked(root, d):
         entries = []
     for e in entries:
         if e.name.startswith(".") or e.is_symlink() or not e.is_dir():
             continue
         p = Path(e.path)
+        if not unlinked(root, p):
+            continue
         out.append({"name": e.name, "path": _rel(root, p), "run": run_manifest(p, root) is not None})
     here = _rel(root, d) if d != root else ""
     parent = None if d == root else (_rel(root, d.parent) if d.parent != root else "")

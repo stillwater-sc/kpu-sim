@@ -592,6 +592,32 @@ class ServerTest(unittest.TestCase):
         self.assertFalse(core.unlinked(self.root.resolve(), sub))
         self.assertTrue(core.unlinked(self.root.resolve(), self.root.resolve() / "2026-11-25-mm64"))
 
+    def test_open_does_not_list_a_directory_swapped_for_a_link(self):
+        # The same race, for Open: a directory checked as a database, then swapped for a link out of the root.
+        if not self.symlink:
+            self.skipTest("this filesystem cannot make symlinks")
+        outside = self.tmp / "outside-dirs"
+        (outside / "secret-project").mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, outside, True)
+        real = core.database
+        db = self.root / "listed"
+        db.mkdir()
+        self.addCleanup(lambda: (db.unlink() if db.is_symlink() else shutil.rmtree(db, True)))
+
+        def swapped_after_check(root, rel):   # the directory is replaced just after it passes
+            got = real(root, rel)
+            if rel == "listed" and got is not None and not db.is_symlink():
+                db.rmdir()
+                os.symlink(outside, db)
+            return got
+
+        core.database = swapped_after_check
+        try:
+            d = core.list_dirs(self.root, "listed")
+        finally:
+            core.database = real
+        self.assertEqual(d["dirs"], [])
+
     def test_a_root_given_through_a_link_still_watches_its_databases(self):
         # macOS's temporary directory is /var, a link to /private/var; Windows' can be an 8.3 name. A poller given
         # the root as written must still see the databases core.database resolves under it.
