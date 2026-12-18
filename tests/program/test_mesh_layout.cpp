@@ -649,3 +649,61 @@ TEST_CASE("cluster slot sizes are validated for a spec built in C++, as the read
     ok.devices.at(0).cluster->compute_tile.l2.rows_per_slot = 32;
     CHECK(ok.validate().empty());
 }
+
+TEST_CASE("the array's maps: fabric.schedules, as vectors, read, round-tripped and checked against the PE links (#915)",
+          "[program][platform][mesh][schedule]") {
+    using Catch::Matchers::ContainsSubstring;
+    const auto with = [](const std::string& fields) {
+        std::string t = to_json(dmm2x2());
+        const std::string key = "\"fabric\": {";
+        const auto at = t.find(key);
+        REQUIRE(at != std::string::npos);
+        t.insert(at + key.size(), fields + ", ");
+        return t;
+    };
+    // A deck without the field: the one entry its dataflow names, os, and nothing written.
+    const DeploymentSpec plain = dmm2x2();
+    const auto& f = plain.device(0).cluster->compute_tile.fabric;
+    CHECK(f.schedules.empty());
+    REQUIRE(f.maps().size() == 1);
+    CHECK(f.maps()[0].tau == sw::kpu::schedule::Vec3{1, 1, 1});
+    CHECK(f.maps()[0].u == sw::kpu::schedule::Vec3{0, 0, 1});
+    CHECK(to_json(plain).find("schedules") == std::string::npos);
+    CHECK(to_json(from_json(to_json(plain))) == to_json(plain));
+    // Stated: read and round-tripped byte for byte.
+    const DeploymentSpec os = from_json(with("\"schedules\": [{\"tau\": [1, 1, 1], \"u\": [0, 0, 1]}]"));
+    REQUIRE(os.device(0).cluster->compute_tile.fabric.schedules.size() == 1);
+    const std::string once = to_json(os);
+    CHECK(once.find("schedules") != std::string::npos);
+    CHECK(to_json(from_json(once)) == once);
+    // Another tau that holds C, which the links carry: a valid deck (L-CA refuses it until #916).
+    const DeploymentSpec slow = from_json(with("\"schedules\": [{\"tau\": [2, 2, 1], \"u\": [0, 0, 1]}]"));
+    CHECK(slow.device(0).cluster->compute_tile.fabric.maps()[0].tau == sw::kpu::schedule::Vec3{2, 2, 1});
+    // tau = (0, 0, 1): a broadcast, refused when read, naming the dependence.
+    CHECK_THROWS_WITH(from_json(with("\"schedules\": [{\"tau\": [0, 0, 1], \"u\": [0, 0, 1]}]")),
+                      ContainsSubstring("cluster.compute_tile.fabric.schedules[0]") &&
+                          ContainsSubstring("tau . d_a = 0 for d_a = (0, 1, 0), a broadcast"));
+    // tau . u = 0.
+    CHECK_THROWS_WITH(from_json(with("\"schedules\": [{\"tau\": [1, 1, 0], \"u\": [0, 0, 1]}]")),
+                      ContainsSubstring("tau . d_c = 0"));
+    // A map whose flows the PE links do not carry: ws, stated or named.
+    CHECK_THROWS_WITH(from_json(with("\"schedules\": [{\"tau\": [1, 1, 1], \"u\": [1, 0, 0]}]")),
+                      ContainsSubstring("links do not carry"));
+    CHECK_THAT(problem([](auto& d) { d.cluster->compute_tile.fabric.dataflow = "ws"; }),
+               ContainsSubstring("cluster.compute_tile.fabric (dataflow 'ws')") && ContainsSubstring("links do not carry"));
+    // dataflow names an entry: os's vectors under dataflow "is" disagree.
+    std::string is = with("\"schedules\": [{\"tau\": [1, 1, 1], \"u\": [0, 0, 1]}]");
+    const auto df = is.find("\"dataflow\": \"os\"");
+    REQUIRE(df != std::string::npos);
+    is.replace(df, std::string("\"dataflow\": \"os\"").size(), "\"dataflow\": \"is\"");
+    CHECK_THROWS_WITH(from_json(is), ContainsSubstring("dataflow 'is' names no entry of fabric.schedules: none has u = (0, 1, 0)"));
+    // The field's shape.
+    CHECK_THROWS_WITH(from_json(with("\"schedules\": []")), ContainsSubstring("non-empty array"));
+    CHECK_THROWS_WITH(from_json(with("\"schedules\": [{\"tau\": [1, 1], \"u\": [0, 0, 1]}]")),
+                      ContainsSubstring("schedules[0].tau must be three integers"));
+    CHECK_THROWS_WITH(from_json(with("\"schedules\": [{\"tau\": [1, 1, 1]}]")), ContainsSubstring("needs \"u\""));
+    CHECK_THROWS_WITH(from_json(with("\"schedules\": [{\"tau\": [1, 1, 1], \"u\": [0, 0, 1], \"S\": 1}]")),
+                      ContainsSubstring("unknown key 'S'"));
+    CHECK_THROWS_WITH(from_json(with("\"schedules\": [{\"tau\": [1, 1, 4000000], \"u\": [0, 0, 1]}]")),
+                      ContainsSubstring("within +-2^20"));
+}

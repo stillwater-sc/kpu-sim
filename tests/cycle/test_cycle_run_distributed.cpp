@@ -912,13 +912,22 @@ TEST_CASE("run_distributed: the refusals", "[cycle][dmm][run]") {
     const DistributedRun ok = run_distributed(trip, wide, dist::distributed_inputs(trip, 1));
     INFO(report(ok));
     CHECK(ok.ok);
-    // A deck whose array is not output-stationary is refused, not run as os (#913).
+    // A deck whose array is not output-stationary is refused, not run as os (#913, #915). ws is no deck at all: the
+    // PE links do not carry its flows, so the deck check refuses it before anything runs.
     DeviceSpecification ws = d;
     ws.cluster->compute_tile.fabric.dataflow = "ws";
     sw::kpu::program::platform::derive_mesh_views(ws);
-    CHECK_THROWS_AS(run_distributed(add, ws, dist::distributed_inputs(add, 1)), DistributedUnsupported);
-    CHECK_THROWS_WITH(run_distributed(add, ws, dist::distributed_inputs(add, 1)),
-                      ContainsSubstring("cluster.compute_tile.fabric.dataflow is 'ws'"));
+    const DistributedRun wr = run_distributed(add, ws, dist::distributed_inputs(add, 1));
+    CHECK_FALSE(wr.ok);
+    CHECK_THAT(wr.failure, ContainsSubstring("dataflow 'ws'") && ContainsSubstring("links do not carry"));
+    // Another map the links carry, tau = (2, 2, 1) holding C: a valid deck, which L-CA refuses until the Streamer
+    // derives its timing from tau (#916).
+    DeviceSpecification slow = d;
+    slow.cluster->compute_tile.fabric.schedules = {{{2, 2, 1}, {0, 0, 1}}};
+    CHECK_THROWS_AS(run_distributed(add, slow, dist::distributed_inputs(add, 1)), DistributedUnsupported);
+    CHECK_THROWS_WITH(run_distributed(add, slow, dist::distributed_inputs(add, 1)),
+                      ContainsSubstring("fabric.schedules[0] is tau = (2, 2, 1), u = (0, 0, 1)") &&
+                          ContainsSubstring("runs output-stationary, tau = (1, 1, 1), u = (0, 0, 1), only"));
     // A program the checker refuses is reported, not run.
     dist::DistributedProgram bad = dist::lang::parse_distributed(kRoundTrip);
     bad.channels[0].slots = {99};

@@ -38,6 +38,7 @@
 
 #include <sw/kpu/program/characterize/device_model.hpp>
 #include <sw/kpu/program/platform/digest.hpp>
+#include <sw/kpu/schedule/schedule_derivation.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -289,8 +290,33 @@ struct DeviceSpecification {
             struct L1 { Dim vectors = 2; } l1;
             // `mac`: the PE array's multiply-accumulate, by its operands' number system: "int8" (int8 x int8
             // -> int32, with wrap) or "fp32" (fp32 x fp32 -> fp32, fused: docs/plans/lu-at-lca.md, Q5).
-            struct Fabric { Dim pe_rows = 16; Dim pe_cols = 16; std::string dataflow = "os"; Dim element_bytes = 4;
-                            std::string mac = "int8"; } fabric;
+            // `schedules` (#915; docs/plans/space-time-schedule.md, step 3, decision Q1): the space-time maps the PE
+            // array runs, as vectors, (τ, u) over a matmul's (i, j, k). Empty: the one entry `dataflow` names, so a deck
+            // without the field reads and writes as before. `dataflow` names an entry: one of them holds its operand
+            // (os: u = (0, 0, 1), ws: (1, 0, 0), is: (0, 1, 0)). Each is checked against the PE links when the deck is
+            // read (cluster_problem: schedule::derive with matmul's RDG and Links::pe_array()).
+            struct Schedule {
+                schedule::Vec3 tau{1, 1, 1};
+                schedule::Vec3 u{0, 0, 1};
+                bool operator==(const Schedule& o) const { return tau == o.tau && u == o.u; }
+            };
+            struct Fabric {
+                Dim pe_rows = 16; Dim pe_cols = 16; std::string dataflow = "os"; Dim element_bytes = 4;
+                std::string mac = "int8";
+                std::vector<Schedule> schedules;
+                // The projection `dataflow` names: what it holds in place. Empty for a name that is not os, ws or is.
+                static std::optional<schedule::Vec3> projection_of(const std::string& name) {
+                    if (name == "os") return schedule::Vec3{0, 0, 1};
+                    if (name == "ws") return schedule::Vec3{1, 0, 0};
+                    if (name == "is") return schedule::Vec3{0, 1, 0};
+                    return std::nullopt;
+                }
+                // The maps the array runs: `schedules`, or the entry `dataflow` names when it is empty.
+                [[nodiscard]] std::vector<Schedule> maps() const {
+                    if (!schedules.empty()) return schedules;
+                    return {Schedule{{1, 1, 1}, projection_of(dataflow).value_or(schedule::Vec3{0, 0, 1})}};
+                }
+            } fabric;
             std::optional<Movers::VectorUnit> combiner;
         } compute_tile;
     };
@@ -602,6 +628,28 @@ inline std::string cluster_problem(const DeviceSpecification& d) {
     if (k.fabric.pe_rows == 0 || k.fabric.pe_cols == 0) return "cluster.compute_tile.fabric's pe_rows and pe_cols must be non-zero";
     if (k.fabric.dataflow != "os" && k.fabric.dataflow != "ws" && k.fabric.dataflow != "is")
         return "cluster.compute_tile.fabric.dataflow '" + k.fabric.dataflow + "' must be os, ws or is";
+    // The array's maps (#915): each one the PE links can run, and `dataflow` names one of them.
+    {
+        const auto maps = k.fabric.maps();
+        const schedule::Vec3 held = *DeviceSpecification::Cluster::ComputeTile::Fabric::projection_of(k.fabric.dataflow);
+        bool named = false;
+        for (std::size_t i = 0; i < maps.size(); ++i) {
+            const std::string at = k.fabric.schedules.empty()
+                                       ? "cluster.compute_tile.fabric (dataflow '" + k.fabric.dataflow + "')"
+                                       : "cluster.compute_tile.fabric.schedules[" + std::to_string(i) + "]";
+            try {
+                (void)schedule::derive(schedule::SpaceTimeMap{maps[i].tau, maps[i].u, "the deck's"},
+                                       schedule::Rdg::matmul(), k.fabric.pe_rows, k.fabric.pe_cols,
+                                       schedule::Links::pe_array());
+            } catch (const std::exception& e) {
+                return at + ": " + e.what();
+            }
+            named = named || maps[i].u == held;
+        }
+        if (!named)
+            return "cluster.compute_tile.fabric.dataflow '" + k.fabric.dataflow + "' names no entry of fabric.schedules: " +
+                   "none has u = " + schedule::to_string(held);
+    }
     if (k.fabric.element_bytes == 0) return "cluster.compute_tile.fabric.element_bytes must be non-zero";
     if (k.fabric.mac != "int8" && k.fabric.mac != "fp32")
         return "cluster.compute_tile.fabric.mac '" + k.fabric.mac + "' must be int8 or fp32";

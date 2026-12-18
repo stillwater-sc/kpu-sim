@@ -68,7 +68,11 @@ const std::set<std::string>& ct_streamer_keys() {
     return k;
 }
 const std::set<std::string>& ct_fabric_keys() {
-    static const std::set<std::string> k = {"pe_rows", "pe_cols", "dataflow", "element_bytes", "mac"};
+    static const std::set<std::string> k = {"pe_rows", "pe_cols", "dataflow", "element_bytes", "mac", "schedules"};
+    return k;
+}
+const std::set<std::string>& schedule_keys() {
+    static const std::set<std::string> k = {"tau", "u"};
     return k;
 }
 const std::set<std::string>& mesh_noc_keys() {
@@ -573,6 +577,37 @@ DeviceSpecification read_mesh_device(const json& obj, const std::string& where) 
                 if (k.fabric.mac != "int8" && k.fabric.mac != "fp32")
                     throw SpecError("deployment: " + wt + ".fabric.mac is \"" + k.fabric.mac +
                                     "\"; the PE array's MAC is \"int8\" (int8 x int8 -> int32) or \"fp32\" (fused)");
+                // The array's maps as vectors (#915): [{"tau": [ti, tj, tk], "u": [ui, uj, uk]}, ...]. Checked
+                // against the PE links with the rest of the cluster (cluster_problem).
+                if (x.contains("schedules")) {
+                    const json& ss = x.at("schedules");
+                    const std::string ws = wt + ".fabric.schedules";
+                    if (!ss.is_array() || ss.empty())
+                        throw SpecError("deployment: " + ws + " must be a non-empty array of {\"tau\", \"u\"} entries");
+                    for (std::size_t i = 0; i < ss.size(); ++i) {
+                        const std::string we = ws + "[" + std::to_string(i) + "]";
+                        reject_unknown(ss[i], schedule_keys(), we);
+                        const auto vec3 = [&](const char* key) {
+                            if (!ss[i].contains(key))
+                                throw SpecError("deployment: " + we + " needs \"" + key + "\", three integers");
+                            const json& v = ss[i].at(key);
+                            if (!v.is_array() || v.size() != 3)
+                                throw SpecError("deployment: " + we + "." + key + " must be three integers, over (i, j, k)");
+                            sw::kpu::schedule::Vec3 r{};
+                            for (std::size_t c = 0; c < 3; ++c) {
+                                if (!v[c].is_number_integer())
+                                    throw SpecError("deployment: " + we + "." + key + " must be three integers, over (i, j, k)");
+                                const auto n = v[c].get<std::int64_t>();
+                                if (n < -(std::int64_t(1) << 20) || n > (std::int64_t(1) << 20))
+                                    throw SpecError("deployment: " + we + "." + key + "[" + std::to_string(c) + "] is " +
+                                                    std::to_string(n) + "; a component is within +-2^20");
+                                r[c] = static_cast<int>(n);
+                            }
+                            return r;
+                        };
+                        k.fabric.schedules.push_back({vec3("tau"), vec3("u")});
+                    }
+                }
             }
             if (t.contains("combiner")) k.combiner = read_vector_unit(t.at("combiner"), wt + ".combiner");
         }
@@ -701,6 +736,13 @@ json write_mesh_device(const DeviceSpecification& d) {
                             {"element_bytes", k.fabric.element_bytes}};
         // The MAC only when it is not the default: a default deck's bytes, and its digest, stay as they were.
         if (k.fabric.mac != "int8") ct["fabric"]["mac"] = k.fabric.mac;
+        // The maps only when the deck states them (#915): a deck without the field writes as before.
+        if (!k.fabric.schedules.empty()) {
+            json ss = json::array();
+            for (const auto& m : k.fabric.schedules)
+                ss.push_back(json{{"tau", {m.tau[0], m.tau[1], m.tau[2]}}, {"u", {m.u[0], m.u[1], m.u[2]}}});
+            ct["fabric"]["schedules"] = ss;
+        }
         if (k.combiner) ct["combiner"] = unit_json(*k.combiner);
         o["cluster"] = json{{"l3_tile", l3}, {"compute_tile", ct}};
     }

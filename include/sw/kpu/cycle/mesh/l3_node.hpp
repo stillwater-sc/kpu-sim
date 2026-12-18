@@ -70,13 +70,25 @@ inline constexpr std::uint32_t l3_read_port(NodeMover m) { return static_cast<st
 // A send mover's id in its beats: its node and side (N, E, S, W = 0..3).
 inline constexpr std::uint32_t sender_id(std::uint32_t node, std::uint32_t side) { return node * kSends + side; }
 
-// The array's space-time map (#913; docs/plans/space-time-schedule.md, decision Q2): the PE array and the Streamer
-// run output-stationary, tau = (1, 1, 1) with u = (0, 0, 1), and nothing else. Why a deck's cluster asks for
-// another map, or empty: a deck that names one is refused, never run as output-stationary.
+// The array's space-time map (#913, #915; docs/plans/space-time-schedule.md, decision Q2): the PE array and the
+// Streamer run output-stationary, tau = (1, 1, 1) with u = (0, 0, 1), and nothing else. Why a deck's cluster asks for
+// another map, or empty: a deck that names one, or whose fabric.schedules hold any other map (another tau the PE
+// links could carry, which the Streamer does not derive its timing from until #916), is refused, never run as os.
 inline std::string non_os_refusal(const program::platform::DeviceSpecification& d) {
-    if (!d.cluster || d.cluster->compute_tile.fabric.dataflow == "os") return {};
-    return "device \"" + d.name + "\": cluster.compute_tile.fabric.dataflow is '" + d.cluster->compute_tile.fabric.dataflow +
-           "'; the cycle core's PE array runs output-stationary (os) only";
+    if (!d.cluster) return {};
+    const auto& f = d.cluster->compute_tile.fabric;
+    const std::string dev = "device \"" + d.name + "\": ";
+    if (f.dataflow != "os")
+        return dev + "cluster.compute_tile.fabric.dataflow is '" + f.dataflow +
+               "'; the cycle core's PE array runs output-stationary (os) only";
+    using Schedule = program::platform::DeviceSpecification::Cluster::ComputeTile::Schedule;
+    const auto maps = f.maps();
+    for (std::size_t i = 0; i < maps.size(); ++i)
+        if (!(maps[i] == Schedule{}))
+            return dev + "cluster.compute_tile.fabric.schedules[" + std::to_string(i) + "] is tau = " +
+                   schedule::to_string(maps[i].tau) + ", u = " + schedule::to_string(maps[i].u) +
+                   "; the cycle core's PE array runs output-stationary, tau = (1, 1, 1), u = (0, 0, 1), only";
+    return {};
 }
 
 struct NodeConfig {

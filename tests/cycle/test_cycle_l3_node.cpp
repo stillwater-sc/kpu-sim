@@ -241,6 +241,12 @@ TEST_CASE("node: a deck whose array is not output-stationary is refused, never r
                           ContainsSubstring("cluster.compute_tile.fabric.dataflow is '" + map + "'") &&
                               ContainsSubstring("runs output-stationary (os) only"));
     }
+    // A deck whose maps are stated (#915): os's vectors run; any other map, or a second one, is refused.
+    d.cluster->compute_tile.fabric.dataflow = "os";
+    d.cluster->compute_tile.fabric.schedules = {{{1, 1, 1}, {0, 0, 1}}};
+    CHECK_NOTHROW(NodeConfig::from(d, 0));
+    d.cluster->compute_tile.fabric.schedules = {{{1, 1, 1}, {0, 0, 1}}, {{2, 2, 1}, {0, 0, 1}}};
+    CHECK_THROWS_WITH(NodeConfig::from(d, 0), ContainsSubstring("fabric.schedules[1] is tau = (2, 2, 1), u = (0, 0, 1)"));
 }
 
 TEST_CASE("node: the refusals", "[cycle][mesh][node]") {
