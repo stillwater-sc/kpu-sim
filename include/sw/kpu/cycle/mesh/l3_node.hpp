@@ -100,6 +100,13 @@ struct NodeConfig {
         c.node = node;
         c.device = d.name;
         const auto& k = *d.cluster;
+        // The array's space-time map (#913; docs/plans/space-time-schedule.md, decision Q2): the PE array and the
+        // Streamer run output-stationary, tau = (1, 1, 1) with u = (0, 0, 1), and nothing else. A deck that names
+        // another map is refused, never run as output-stationary.
+        if (k.compute_tile.fabric.dataflow != "os")
+            throw std::invalid_argument("cycle::NodeConfig: device \"" + d.name + "\": cluster.compute_tile.fabric.dataflow is '" +
+                                        k.compute_tile.fabric.dataflow +
+                                        "'; the cycle core's PE array runs output-stationary (os) only");
         // The slots' sizes, from the deck (#759): before the movers' bus is checked against the L2's row.
         c.l3_slot_bytes = k.l3_tile.slot_bytes;
         c.l2.rows_per_slot = k.compute_tile.l2.rows_per_slot;

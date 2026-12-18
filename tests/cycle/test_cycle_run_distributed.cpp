@@ -912,6 +912,12 @@ TEST_CASE("run_distributed: the refusals", "[cycle][dmm][run]") {
     const DistributedRun ok = run_distributed(trip, wide, dist::distributed_inputs(trip, 1));
     INFO(report(ok));
     CHECK(ok.ok);
+    // A deck whose array is not output-stationary is refused, not run as os (#913).
+    DeviceSpecification ws = d;
+    ws.cluster->compute_tile.fabric.dataflow = "ws";
+    sw::kpu::program::platform::derive_mesh_views(ws);
+    CHECK_THROWS_WITH(run_distributed(add, ws, dist::distributed_inputs(add, 1)),
+                      ContainsSubstring("cluster.compute_tile.fabric.dataflow is 'ws'"));
     // A program the checker refuses is reported, not run.
     dist::DistributedProgram bad = dist::lang::parse_distributed(kRoundTrip);
     bad.channels[0].slots = {99};

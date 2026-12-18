@@ -228,6 +228,21 @@ TEST_CASE("node: its configuration is the deployment's cluster", "[cycle][mesh][
     CHECK(NodeConfig::from(other, 0).mover_bytes == 128);
 }
 
+TEST_CASE("node: a deck whose array is not output-stationary is refused, never run as os (#913)", "[cycle][mesh][node]") {
+    using sw::kpu::program::platform::read_spec_file;
+    const auto spec = read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1_pe16.json");
+    auto d = spec.device(0);
+    REQUIRE(d.cluster->compute_tile.fabric.dataflow == "os");
+    CHECK_NOTHROW(NodeConfig::from(d, 0));
+    for (const std::string map : {"ws", "is"}) {
+        CAPTURE(map);
+        d.cluster->compute_tile.fabric.dataflow = map;
+        CHECK_THROWS_WITH(NodeConfig::from(d, 0),
+                          ContainsSubstring("cluster.compute_tile.fabric.dataflow is '" + map + "'") &&
+                              ContainsSubstring("runs output-stationary (os) only"));
+    }
+}
+
 TEST_CASE("node: the refusals", "[cycle][mesh][node]") {
     Simulator sim;
     Domain& kpu = sim.add_domain(Domain::from_ghz("kpu", 1.0));
