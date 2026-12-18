@@ -314,11 +314,16 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
         std::map<std::pair<Dim, std::uint32_t>, Res> res;
         std::vector<std::pair<std::size_t, std::size_t>> drains;   // (a drain, the Feed of what it drains)
         // Feeds the array reads (a gemm's A or B), and those read a lane a row (a vector op, the panel unit, an
-        // init, a drain): only a Feed the array alone reads is cut into vectors, one an L2 row.
+        // init, a drain, or a merge into it, an acc): only a Feed the array alone reads is cut into vectors, one an
+        // L2 row.
         std::set<std::size_t> array_read, lane_read;
         for (std::size_t ai : order) {
             const MeshAction& a = p.actions.at(ai);
             if (a.kind == MeshAction::Kind::Feed) res[{a.to->node, a.to->slot}] = Res{ai, 0};
+            if (a.kind == MeshAction::Kind::Call && a.accumulate) {   // a merge writes the residency a lane a row
+                const auto it = res.find({a.to->node, a.to->slot});
+                if (it != res.end() && it->second.feed) lane_read.insert(*it->second.feed);
+            }
             if (a.kind == MeshAction::Kind::Call && !a.accumulate) res[{a.to->node, a.to->slot}] = Res{std::nullopt, 0};
             if (a.kind == MeshAction::Kind::Call && a.to2) res[{a.to2->node, a.to2->slot}] = Res{std::nullopt, 0};
             const bool array_call = a.op == "gemm" || a.op == "gemm_sub";

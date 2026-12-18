@@ -462,6 +462,16 @@ TEST_CASE("The Streamer's program is checked before anything runs", "[cycle][str
                        l2_feed(1, kTileB, 4), l2_writeback(0, kTileA, 0x80000, kRow, 4), l2_release(0, kTileA),
                        l2_release(1, kTileB)};
     CHECK_NOTHROW(check_feeds({first}, wb));
+    // The rows can agree while the layout does not: a 1 x 5 lane moved in vectors of 2 takes rows 0, 2 and 4, as many
+    // as an array of depth 4 reads (rows 0 and 4), but each vector elsewhere (CodeRabbit, #909).
+    const StreamerCommand five{{0, kTileA, 0, 1}, {1, kTileB, 0, 1}, 5, true, true, std::nullopt};
+    const auto dense5 = [&](std::uint32_t va) {
+        return L2Program{l2_move_dense(0, kTileA, kA, 1, 5, 1, false, va), l2_move_dense(1, kTileB, kB, 1, 5, 1, false, kDepth),
+                         l2_feed(0, kTileA, 5), l2_feed(1, kTileB, 5), l2_release(0, kTileA), l2_release(1, kTileB)};
+    };
+    CHECK_NOTHROW(check_feeds({five}, dense5(kDepth), kDepth, kDepth));
+    CHECK_THROWS_WITH(check_feeds({five}, dense5(2), kDepth, kDepth),
+                      ContainsSubstring("slot 0: A[0,0,0] is moved into L2 in vectors of 2, and the array reads its A in vectors of 4"));
     CHECK_THROWS_WITH(validate_l2_program({l2_move(0, kTileA, 0, 16, 4), l2_feed(0, kTileA, 8)}, 2, 16, 16, "l2"),
                       ContainsSubstring("8 rows, but its Move wrote 4"));
     CHECK_THROWS_WITH(validate_l2_program({l2_move(0, kTileA, 0, 16, 4), l2_feed(0, kTileB, 4)}, 2, 16, 16, "l2"),

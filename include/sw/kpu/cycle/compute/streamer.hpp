@@ -90,6 +90,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -937,6 +938,28 @@ inline void check_feeds(const StreamerProgram& commands, const PanelProgram& pan
         if (c.init.lanes > 0) reads[c.init.slot].push_back({c.init.tile.to_string(), c.init.rows_read()});
     }
     for (const PanelCommand& c : panel) panel_reads[c.in.slot].push_back({c.in.tile.to_string(), c.n});
+    // The rows agree only if the layout does: a dense Move the array reads cuts its lanes into vectors of the side's
+    // lane depth, or holds them a lane a row only when each is one vector (a Move cut at another depth can take as
+    // many rows, and put each vector elsewhere).
+    std::map<std::pair<std::uint32_t, std::string>, const L2Action*> moved;   // (slot, tile): its dense Move
+    for (const L2Action& a : l2)
+        if (a.kind == L2Action::Kind::Move && a.layout != L2Action::Layout::Strided)
+            moved[{a.slot, a.tile.to_string()}] = &a;
+    for (const StreamerCommand& c : commands) {
+        if (c.vector) continue;
+        for (const auto& [o, d, side] : {std::tuple{&c.a, a_depth, 'A'}, std::tuple{&c.b, b_depth, 'B'}}) {
+            if (o->lanes == 0 || d == 0) continue;
+            const auto it = moved.find({o->slot, o->tile.to_string()});
+            if (it == moved.end()) continue;
+            const L2Action& m = *it->second;
+            const bool cut = m.vectors() > 1 || L2Action::dense_vectors(m.lane_elements(), d) > 1;
+            if (cut && m.vector != d)
+                throw std::invalid_argument("check_feeds: slot " + std::to_string(o->slot) + ": " + o->tile.to_string() +
+                                            " is moved into L2 " +
+                                            (m.vector ? "in vectors of " + std::to_string(m.vector) : std::string("a lane a row")) +
+                                            ", and the array reads its " + side + " in vectors of " + std::to_string(d));
+        }
+    }
     const auto agree = [](std::map<std::uint32_t, std::vector<Read>>& feeds, std::map<std::uint32_t, std::vector<Read>>& reads,
                           const std::string& who) {
     std::map<std::uint32_t, bool> slots;

@@ -1876,3 +1876,61 @@ TEST_CASE("run_distributed: a tile the array reads in several vectors a lane, al
                       ContainsSubstring("is read by the array, cut into vectors of 16 an L2 row, and a lane a row too") &&
                           ContainsSubstring("its lanes of 32 elements are more than one vector"));
 }
+
+namespace {
+
+// An fp32 add merged into a gemm's A, 16 x 32 (16 lanes of 2 vectors of 16 on a 16 x 16 array). A merge writes the
+// residency a lane a row, so the planner would not cut it (CodeRabbit, #909); but a Feed declares no merges, so the
+// program's own check (D4) refuses it first.
+const char* kAccIntoA = R"(csp 2
+program accintoa machine mesh(1x1) {
+  tensor X[16,32] fp32 tile 16x32 in;
+  tensor Y[16,32] fp32 tile 16x32 in;
+  tensor W[32,16] fp32 tile 32x16 in;
+  tensor C[16,16] fp32 tile 16x16 out;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0, 1, 2;
+  channel fa0 : bm.a[0] -> l2[0] slots 0, 3;
+  channel fb0 : bm.b[0] -> l2[0] slots 1;
+  channel cc0 : cf[0] -> l2[0] slots 2;
+  channel dc0 : bm.c[0] -> l3[0] slots 4;
+  channel st0 : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:0 reads 1 via in0;
+    load Y[0,0] to l3[0]:1 reads 1 via in0;
+    load W[0,0] to l3[0]:2 reads 1 via in0;
+    store C[0,0] via st0;
+  }
+  process bm.a[0] {
+    feed X[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa0;
+    feed Y[0,0] from l3[0]:1 to l2[0]:3 reads 2 via fa0;
+  }
+  process bm.b[0] {
+    feed W[0,0] from l3[0]:2 to l2[0]:1 reads 1 via fb0;
+  }
+  process cf[0] {
+    call add(l2[0]:3, l2[0]:3) acc l2[0]:0;
+    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc0;
+  }
+  process bm.c[0] {
+    drain C[0,0] from l2[0]:2 to l3[0]:4 reads 1 via dc0;
+  }
+  process bm.N[0] {
+    push C[0,0] from l3[0]:4 to dma[0, 0] via st0;
+  }
+}
+)";
+
+}  // namespace
+
+TEST_CASE("run_distributed: a merge into a Feed's residency, one the array reads in vectors, is refused (step 1b)",
+          "[cycle][dmm][run][gemm]") {
+    DeviceSpecification d = deck("kpu_dmm_1x1_pe16.json");
+    d.cluster->compute_tile.fabric.mac = "fp32";
+    d.cluster->compute_tile.l2.row_bytes = 128;
+    const dist::DistributedProgram p = dist::lang::parse_distributed(kAccIntoA);
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 9));
+    CHECK_FALSE(r.ok);
+    CHECK_THAT(r.failure, ContainsSubstring("D4 slot l2[0]:0: its results expect 0 merge(s), and the program makes 1"));
+}
