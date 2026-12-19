@@ -1081,6 +1081,14 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path,
             if (ec) note += "  the earlier run's " + name + "/ is not removed: " + ec.message() + "\n";
             return false;
         }
+        // Written only over its own kind: a directory that holds anything else is left as it is, and noted (CodeRabbit's
+        // local review of #286: write_tflow would add the record's files beside whatever is there).
+        if (const std::string k = sw::kpu::cycle::bundle_kind(run_dir + "/" + name);
+            k != "absent" && k != "empty" && k != "kpu-tflow") {
+            note += std::string("  ") + level + "'s record (" + name + "/) is not written: the run directory's " + name +
+                    " holds something that is not a kpu-tflow bundle, which the run leaves as it is\n";
+            return false;
+        }
         try {
             record::write_tflow(*rec, run_dir + "/" + name);
             return true;

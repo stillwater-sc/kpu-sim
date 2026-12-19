@@ -861,6 +861,21 @@ TEST_CASE("L-T2's record holds every transaction on the deployment's resources, 
         record::write_tflow(l1, l1dir.string());
         CHECK_FALSE(std::filesystem::exists(l1dir / "transaction.bin"));
         CHECK(record::read_tflow(l1dir.string()).transactions.empty());
+        // A record that says L-T2 carries its resources and transactions: one without them is refused at both ends.
+        record::TileFlowRecord said = l1;
+        said.level = "L-T2";
+        CHECK_THROWS_WITH(record::write_tflow(said, l1dir.string()), ContainsSubstring("an L-T2 record needs"));
+        {
+            std::ifstream in_m(l1dir / "manifest.json");
+            std::stringstream ss;
+            ss << in_m.rdbuf();
+            std::string m = ss.str();
+            const auto at = m.find("\"L-T1\"");
+            REQUIRE(at != std::string::npos);
+            m.replace(at, 6, "\"L-T2\"");
+            std::ofstream(l1dir / "manifest.json", std::ios::binary | std::ios::trunc) << m;
+        }
+        CHECK_THROWS_WITH(record::read_tflow(l1dir.string()), ContainsSubstring("both its resources and its transaction table"));
         std::filesystem::remove_all(l1dir);
         // The table without the resources it indexes.
         {

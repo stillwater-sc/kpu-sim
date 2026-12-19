@@ -269,7 +269,7 @@ function parse(files) {
   }
   R.ch = m.version >= 6 ? tb("chain") : { rows: 0, n: 0 };
   // L-T2 (#286): the deployment's resources and the transaction table, both or neither (tflow_check refuses one alone).
-  if (!!m.resources !== !!m.tables.transaction) throw new Error("an L-T2 record needs both its resources and its transaction table");
+  if (!!m.resources !== !!m.tables.transaction || (m.level === "L-T2" && !m.tables.transaction)) throw new Error("an L-T2 record needs both its resources and its transaction table");
   if (m.tables.transaction) {
     if (!Array.isArray(m.resources) || !m.resources.every(r => r && typeof r.name === "string" && typeof r.kind === "string" && Number.isInteger(r.ports) && r.ports >= 1))
       throw new Error("the record's resources need a name, a kind and at least one port each");
@@ -525,9 +525,13 @@ function buildTxRows(resources, tx) {
   return rows;
 }
 // Each pixel's time per verb, in cycles, over [a, b) drawn on pw pixels: acc[v][p]. A transaction over several pixels
-// adds to each the part of it there, so a pixel's sum over the verbs, divided by its cycles, is the ports in use.
+// adds to each the part of it there, so a pixel's sum over the verbs, divided by its cycles, is the ports in use (its
+// shade). acc.peak[p] is the most in flight at any instant in the pixel (half-open, ends before starts; a push of no
+// time holds no port), so an overlap briefer than a pixel still shows over its ports (CodeRabbit's local review of #286).
 function txAccumulate(row, tx, a, b, pw) {
   const acc = [new Float64Array(pw), new Float64Array(pw), new Float64Array(pw)], span = b - a, cyc = span / pw;
+  acc.peak = new Uint32Array(pw);
+  const ev = [];
   let lo = 0, hi = row.idx.length;
   while (lo < hi) { const mid = (lo + hi) >> 1; if (tx.t0[row.idx[mid]] < a - row.longest) lo = mid + 1; else hi = mid; }
   for (let k = lo; k < row.idx.length; k++) {
@@ -537,6 +541,15 @@ function txAccumulate(row, tx, a, b, pw) {
     const x0 = (Math.max(t0, a) - a) / cyc, x1 = (Math.min(t1, b) - a) / cyc;
     const v = acc[Math.min(2, tx.verb[i])];
     for (let p = Math.floor(x0); p <= Math.min(pw - 1, Math.ceil(x1) - 1); p++) v[p] += (Math.min(x1, p + 1) - Math.max(x0, p)) * cyc;
+    ev.push([x0, 1], [x1, -1]);
+  }
+  ev.sort((u, w) => u[0] - w[0] || u[1] - w[1]);
+  let cur = 0;
+  for (let k = 0; k < ev.length; k++) {
+    cur += ev[k][1];
+    const xa = ev[k][0], xb = k + 1 < ev.length ? ev[k + 1][0] : xa;
+    if (cur <= 0 || xb <= xa) continue;
+    for (let p = Math.floor(xa); p <= Math.min(pw - 1, Math.ceil(xb) - 1); p++) acc.peak[p] = Math.max(acc.peak[p], cur);
   }
   return acc;
 }
@@ -587,9 +600,9 @@ function drawTxns() {
       const tot = acc[0][p] + acc[1][p] + acc[2][p];
       if (tot <= 1e-9) continue;
       const v = acc[0][p] >= acc[1][p] && acc[0][p] >= acc[2][p] ? 0 : acc[1][p] >= acc[2][p] ? 1 : 2;
-      const use = tot / (cyc * r.ports);
-      ctx.fillStyle = use > 1 + 1e-6 ? crit : colors[v];
-      ctx.globalAlpha = use > 1 + 1e-6 ? 1 : 0.25 + 0.75 * Math.min(1, use);
+      const use = tot / (cyc * r.ports), over = acc.peak[p] > r.ports;
+      ctx.fillStyle = over ? crit : colors[v];
+      ctx.globalAlpha = over ? 1 : 0.25 + 0.75 * Math.min(1, use);
       ctx.fillRect(gutter + p, ry + 1, 1, h - 3);
     }
     ctx.globalAlpha = 1;
@@ -616,8 +629,8 @@ $("txns").addEventListener("mousemove", e => {
   if (!r) return hideTip();
   if (r.header) return showTip(e, `${esc(r.label)}: ${fmt(r.n)} resources<br>click to ${txCollapsed.has(r.cat) ? "unfold" : "fold"}`);
   if (h.t < viewA || h.t > viewB) return hideTip();
-  const a = txAt(r, h.t);
-  showTip(e, `${esc(r.name)} (${fmt(r.ports)} port${r.ports === 1 ? "" : "s"})<br>cycle ${esc(+h.t.toFixed(2))}: ${fmt(a.length)} in flight${a.length > r.ports ? " MORE THAN ITS PORTS" : ""}` +
+  const a = txAt(r, h.t), held = a.filter(i => R.tx.t1[i] > R.tx.t0[i]).length;   // a push of no time holds no port
+  showTip(e, `${esc(r.name)} (${fmt(r.ports)} port${r.ports === 1 ? "" : "s"})<br>cycle ${esc(+h.t.toFixed(2))}: ${fmt(a.length)} in flight${held > r.ports ? " MORE THAN ITS PORTS" : ""}` +
              (a.length ? "<br>" + a.slice(0, 4).map(txText).join("<br>") : ""));
 });
 $("txns").addEventListener("mouseleave", hideTip);

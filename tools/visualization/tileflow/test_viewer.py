@@ -88,7 +88,7 @@ class ViewerSmokeTest(unittest.TestCase):
         'a.slice(0, 8).map(([, , i]) => r.kind === "l3" ? tileText(R.res.tile[i]) : r.kind === "cf" ? opText(R.co.op[i]) : transitText(i)).join("<br>") || "nothing active at the cursor"',
         # L-T2's resource rows (#286): the page's own words, and transactions through txText.
         'txCollapsed.has(r.cat) ? "unfold" : "fold"', 'r.ports === 1 ? "" : "s"',
-        'a.length > r.ports ? " MORE THAN ITS PORTS" : ""',
+        'held > r.ports ? " MORE THAN ITS PORTS" : ""',
         'a.slice(0, 8).map(txText).join("<br>") || "nothing in flight at the cursor"',
     }
     SAFE_CALL = re.compile(r"^(esc|fmt|hex|tileText|opText|transitText|txText)\(")
@@ -235,9 +235,11 @@ const rows = buildTxRows(resources, tx);
 const mem = rows.find(r => r.name === "d/memory[0]");
 const acc = txAccumulate(mem, tx, 0, 4, 4);
 const cf = txAccumulate(rows.find(r => r.name === "d/cf[0]"), tx, 0, 4, 4);
+const wide = txAccumulate(mem, tx, 0, 40, 4);   // ten cycles a pixel: [0.5, 2.5) and [2, 3) overlap for half a cycle
 process.stdout.write(JSON.stringify({
   order: rows.map(r => r.header ? "#" + r.cat : r.name), memIdx: mem.idx, longest: mem.longest, busy: mem.busy, waited: mem.waited,
-  read: Array.from(acc[0]), write: Array.from(acc[1]), push: Array.from(cf[2]) }));""", encoding="utf-8")
+  read: Array.from(acc[0]), write: Array.from(acc[1]), push: Array.from(cf[2]),
+  peak: Array.from(acc.peak), widePeak: Array.from(wide.peak), cfPeak: Array.from(cf.peak) }));""", encoding="utf-8")
         p = subprocess.run([node, str(js)], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
         got = json.loads(p.stdout)
@@ -247,6 +249,9 @@ process.stdout.write(JSON.stringify({
         self.assertEqual(got["write"], [0.5, 1, 0.5, 0])     # [0.5, 2.5)
         self.assertEqual(got["read"], [0, 0, 1, 0])          # [2, 3); the one at 9 is outside the view
         self.assertEqual(got["push"], [0, 0, 0, 0])          # a push of no time
+        self.assertEqual(got["peak"], [1, 1, 2, 0])          # the overlap [2, 2.5) is in pixel 2
+        self.assertEqual(got["widePeak"], [2, 0, 0, 0])      # in a ten-cycle pixel too, though its average is 0.4
+        self.assertEqual(got["cfPeak"], [0, 0, 0, 0])        # a push of no time holds no port
 
     def test_a_served_bundle_arriving_late_does_not_replace_a_later_pick(self):
         # openServed fetches in several steps; a bundle the user picks meanwhile wins (local review of M3b-2).

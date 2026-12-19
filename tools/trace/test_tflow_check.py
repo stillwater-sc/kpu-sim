@@ -642,6 +642,23 @@ class TflowCheckLt2SelfTest(unittest.TestCase):
         self.b.set("transaction", "block", i, 0)
         self.assertFails("TF16")
 
+    def test_tf16_one_block_count_a_leg(self):
+        # One row of a two-block hop says three blocks: the hop's rows disagree (CodeRabbit's local review of #286).
+        rows = self.rows()
+        i = next(i for i, x in enumerate(rows) if x["block"] == 1 and x["leg"] != 3)
+        self.b.set("transaction", "blocks", i, self.tx(i, "blocks") + 1)
+        self.assertFails("TF16")
+
+    def test_tf16_a_huge_block_count_is_refused_not_listed(self):
+        # Every row of one hop declares 2^32 - 1 blocks: the checker reports the missing blocks, quickly, without
+        # listing them (CodeRabbit's local review of #286).
+        rows = self.rows()
+        i = next(i for i, x in enumerate(rows) if x["leg"] != 3)
+        for k, x in enumerate(rows):
+            if (x["path"], x["hop"]) == (rows[i]["path"], rows[i]["hop"]):
+                self.b.set("transaction", "blocks", k, 0xFFFFFFFF)
+        self.assertFails("TF16")
+
     def test_tf17_a_transaction_runs_inside_its_leg(self):
         rows, m = self.rows(), self.b.manifest["makespan"]
         i = min(range(self.n), key=lambda k: rows[k]["t1"])   # the earliest: its leg ends long before the run does
@@ -651,13 +668,14 @@ class TflowCheckLt2SelfTest(unittest.TestCase):
         self.assertFails("TF17")
 
     def test_resources_without_their_table_are_unreadable(self):
-        for drop in ("resources", "table"):
+        # And an L-T2 record without either: TF15-TF17 would be skipped and it would pass (CodeRabbit's local review).
+        for drop in ("resources", "table", "both"):
             with self.subTest(drop=drop):
                 b = Bundle(self.b.dir)
                 self.addCleanup(b.close)
-                if drop == "resources":
+                if drop in ("resources", "both"):
                     del b.manifest["resources"]
-                else:
+                if drop in ("table", "both"):
                     del b.manifest["tables"]["transaction"]
                 b.save_manifest()
                 code, _ = run(b.dir)

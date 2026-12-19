@@ -354,6 +354,8 @@ void write_tflow(const TileFlowRecord& rec, const std::string& dir) {
     }
     if ((!rec.transactions.empty() || !rec.resources.empty()) && rec.op_space != "csp2-actions")
         throw RecordError("record: only a csp 2 program's record (version 7) carries L-T2's transactions");
+    if (rec.level == "L-T2" && rec.resources.empty())
+        throw RecordError("record: an L-T2 record needs its resources and their transactions");
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     if (ec) throw RecordError("record: cannot create " + dir + ": " + ec.message());
@@ -711,7 +713,8 @@ TileFlowRecord read_tflow(const std::string& dir) {
     }
     // L-T2 (#286's first slice): the deployment's resources and the transaction table, both or neither, in a version-7
     // record only.
-    if (m.contains("resources") != tables.contains("transaction"))
+    if (m.contains("resources") != tables.contains("transaction") ||
+        (m.value("level", "") == "L-T2" && !tables.contains("transaction")))
         throw RecordError("record: an L-T2 record needs both its resources and its transaction table");
     if (tables.contains("transaction")) {
         if (version != 7) throw RecordError("record: only a version-7 record carries L-T2's transactions");

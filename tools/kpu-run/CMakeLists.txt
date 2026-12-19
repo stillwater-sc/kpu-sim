@@ -967,6 +967,14 @@ if(KPU_BUILD_TESTS)
                     --deploy ${_dmm2} --run-dir ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1_levels)
         set_tests_properties(kpu_run_dcsp_p1_one_level_records PROPERTIES FIXTURES_REQUIRED dcsp_p1_program
             LABELS "program;tileflow;csp;dmm;lt2")
+        # An lt2.tflow/ that holds something else is left as it is, and noted; the run keeps its other records and its
+        # result (CodeRabbit's local review of #286: write_tflow would have added the record beside it).
+        add_test(NAME kpu_run_dcsp_p1_lt2_tflow_foreign
+            COMMAND ${KPU_PYTHON3} -c "import json, os, shutil, subprocess, sys; d = sys.argv[1]; shutil.rmtree(d, ignore_errors=True); os.makedirs(os.path.join(d, 'lt2.tflow')); open(os.path.join(d, 'lt2.tflow', 'mine.txt'), 'w').write('keep'); p = subprocess.run(sys.argv[2:], capture_output=True, text=True); m = json.load(open(os.path.join(d, 'run.json'))); a = m.get('artifacts', {}); left = sorted(os.listdir(os.path.join(d, 'lt2.tflow'))); ok = p.returncode == 0 and m.get('status') == 'ok' and 'tflow' in a and 'lt2_tflow' not in a and left == ['mine.txt'] and 'lt2.tflow/) is not written' in p.stdout; print(p.stdout[-400:], m.get('status'), sorted(a), left); sys.exit(0 if ok else 1)"
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1_lt2_foreign $<TARGET_FILE:run> --program ${CMAKE_CURRENT_BINARY_DIR}/p1_2x2.dcsp
+                    --deploy ${_dmm2} --run-dir ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1_lt2_foreign)
+        set_tests_properties(kpu_run_dcsp_p1_lt2_tflow_foreign PROPERTIES FIXTURES_REQUIRED dcsp_p1_program
+            LABELS "program;tileflow;csp;dmm;lt2")
         # Each DMA engine's memory-flow record (M3c), one an engine as its LPDDR5 channel is: the 2x2 machine has four,
         # mem.mflow and mem.dma<e>.mflow, and each answers to the memory-side invariants (mflow_check.py).
         foreach(_e mem.mflow mem.dma1.mflow mem.dma2.mflow mem.dma3.mflow)

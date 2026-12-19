@@ -244,7 +244,8 @@ def load(path):
         raise Unreadable(f"{e}") from e
     # L-T2 (#286): the deployment's resources and the transaction table, both or neither, in a version-7 record.
     tables = m.get("tables") if isinstance(m.get("tables"), dict) else {}
-    if ("resources" in m) != ("transaction" in tables):
+    if ("resources" in m) != ("transaction" in tables) or (m.get("level") == "L-T2" and "transaction" not in tables):
+        # A record that says L-T2 without them would skip TF15-TF17 and pass (CodeRabbit's local review of #286).
         raise Unreadable("an L-T2 record needs both its resources and its transaction table")
     if "transaction" in tables:
         if m.get("version") != 7:
@@ -894,7 +895,7 @@ def _check_lt2(rec, r, tile_name):
         by_hop.setdefault((p, h), []).append((b, i))
         if tx["leg"][i] != LEG_COMPUTE:     # a compute is one push, whatever its blocks
             hops_of.setdefault(p, {}).setdefault(h, []).append(b)
-            nblocks.setdefault((p, h), tx["blocks"][i])
+            nblocks.setdefault((p, h), set()).add(tx["blocks"][i])
     for (p, b), v in sorted(by_block.items()):
         v.sort()
         for (ha, a), (hb, c) in zip(v, v[1:]):
@@ -913,8 +914,14 @@ def _check_lt2(rec, r, tile_name):
             r.fail("TF16", f"leg {p}: hops {want} are not 0 to {len(want) - 1}")
             continue
         for h, bs in sorted(hops.items()):
-            if sorted(bs) != list(range(nblocks[(p, h)])):
-                r.fail("TF16", f"leg {p} hop {h}: blocks {sorted(bs)[:8]} are not each of its {nblocks[(p, h)]} once")
+            declared = nblocks[(p, h)]
+            if len(declared) != 1:   # its rows disagree on how many blocks the leg has (CodeRabbit's local review of #286)
+                r.fail("TF16", f"leg {p} hop {h}: its transactions declare {sorted(declared)[:4]} blocks, not one count")
+                continue
+            want = next(iter(declared))
+            # Compared by count first, so a declared count far past the rows present costs nothing to refuse.
+            if len(bs) != want or sorted(bs) != list(range(len(bs))):
+                r.fail("TF16", f"leg {p} hop {h}: blocks {sorted(bs)[:8]} are not each of its {want} once")
 
     # TF17 ------------------------------------------------------------------
     r.ran("TF17")
