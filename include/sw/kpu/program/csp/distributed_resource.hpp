@@ -318,6 +318,10 @@ inline std::vector<LegPath> decompose(const DistributedProgram& p, const TilePro
             if (a.op == "transpose")
                 for (const SlotRef& arg : a.args)
                     if (const auto f = feed_of(arg)) by_columns.insert(*f);
+            if (!a.accumulate) {   // a result replaces what its slots held, after its operands are classified
+                if (a.to) filled.erase(*a.to);
+                if (a.to2) filled.erase(*a.to2);
+            }
         }
     }
     std::map<SlotRef, std::size_t> fed_by;   // an L2 slot, and the feed that filled it, at this point in the order
