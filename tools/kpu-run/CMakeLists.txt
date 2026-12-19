@@ -225,7 +225,7 @@ if(KPU_BUILD_TESTS)
     if(UNIX)
         set(_sw ${CMAKE_CURRENT_BINARY_DIR}/runs/sweep_links)
         add_test(NAME kpu_run_dcsp_sweep_links_setup
-            COMMAND sh -c "rm -rf '${_sw}' && mkdir -p '${_sw}/kpu_dmm_1x1' && ln -s kpu_dmm_1x1 '${_sw}/kpu_dmm_1x1_s1' && mkdir -p '${_sw}/t' && ln -s /dev/null '${_sw}/t/sweep.txt' && mkdir -p '${_sw}/f/kpu_dmm_1x1' '${_sw}/f/kpu_dmm_1x1_s1' && ln -s ../kpu_dmm_1x1_s1/summary.txt '${_sw}/f/kpu_dmm_1x1/summary.txt'")
+            COMMAND sh -c "rm -rf '${_sw}' && mkdir -p '${_sw}/kpu_dmm_1x1' && ln -s kpu_dmm_1x1 '${_sw}/kpu_dmm_1x1_s1' && mkdir -p '${_sw}/t' && ln -s /dev/null '${_sw}/t/sweep.txt' && mkdir -p '${_sw}/f/kpu_dmm_1x1' '${_sw}/f/kpu_dmm_1x1_s1' && ln -s ../kpu_dmm_1x1_s1/summary.txt '${_sw}/f/kpu_dmm_1x1/summary.txt' && mkdir -p '${_sw}/h/kpu_dmm_1x1' '${_sw}/h/kpu_dmm_1x1_s1' && echo x > '${_sw}/h/kpu_dmm_1x1_s1/summary.txt' && ln '${_sw}/h/kpu_dmm_1x1_s1/summary.txt' '${_sw}/h/kpu_dmm_1x1/summary.txt' && mkdir -p '${_sw}/ht' && echo x > '${_sw}/ht/other' && ln '${_sw}/ht/other' '${_sw}/ht/sweep.txt'")
         set_tests_properties(kpu_run_dcsp_sweep_links_setup PROPERTIES FIXTURES_SETUP sweep_links)
         add_test(NAME kpu_run_dcsp_sweep_refuses_one_directory_twice
             COMMAND ${CMAKE_COMMAND}
@@ -251,7 +251,25 @@ if(KPU_BUILD_TESTS)
                 -DMUST_MATCH=run.directory.kpu_dmm_1x1.holds.a.link
                 "-DMUST_NOT_MATCH=== "
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
-        set_tests_properties(kpu_run_dcsp_sweep_refuses_a_linked_file PROPERTIES FIXTURES_REQUIRED sweep_links
+        # A hard link, in a run directory or as the table, is refused as a symbolic one is (CodeRabbit on #933).
+        add_test(NAME kpu_run_dcsp_sweep_refuses_a_hard_linked_file
+            COMMAND ${CMAKE_COMMAND}
+                -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8_t4.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_s1.json$<SEMICOLON>--run-dir$<SEMICOLON>${_sw}/h
+                -DEXPECT_CODE=2
+                -DMUST_MATCH=run.directory.kpu_dmm_1x1.*holds.a.link
+                "-DMUST_NOT_MATCH=== "
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        add_test(NAME kpu_run_dcsp_sweep_refuses_a_hard_linked_table
+            COMMAND ${CMAKE_COMMAND}
+                -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8_t4.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_s1.json$<SEMICOLON>--run-dir$<SEMICOLON>${_sw}/ht
+                -DEXPECT_CODE=2
+                -DMUST_MATCH=sweep.txt.is.not.a.regular.file.of.its.own
+                "-DMUST_NOT_MATCH=== "
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_dcsp_sweep_refuses_a_linked_file kpu_run_dcsp_sweep_refuses_a_hard_linked_file
+                             kpu_run_dcsp_sweep_refuses_a_hard_linked_table PROPERTIES FIXTURES_REQUIRED sweep_links
                              LABELS "program;driver;cycle;dmm")
         set_tests_properties(kpu_run_dcsp_sweep_refuses_one_directory_twice kpu_run_dcsp_sweep_refuses_a_linked_table
                              PROPERTIES FIXTURES_REQUIRED sweep_links LABELS "program;driver;cycle;dmm")
@@ -266,6 +284,31 @@ if(KPU_BUILD_TESTS)
             "-DMUST_MATCH=two_devices +- +not run .exit 2. +not run .exit 2. +not run .exit 2. +2.*kpu_dmm_1x1 +dmm1x1 +[0-9]+ +[0-9]+ +[0-9]+ +0"
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     set_tests_properties(kpu_run_dcsp_sweep_row_of_a_run_that_stops PROPERTIES LABELS "program;driver;cycle;dmm")
+    # Every run stops before making its directory, and D does not exist: the table is still written (CodeRabbit on
+    # #933). Two decks of two devices each; the second test reads the table.
+    configure_file(${CMAKE_SOURCE_DIR}/tests/program/deploy/two_devices.json ${CMAKE_CURRENT_BINARY_DIR}/sweep_decks/two_devices_b.json COPYONLY)
+    set(_sw_none ${CMAKE_CURRENT_BINARY_DIR}/runs/sweep_none_ran)
+    add_test(NAME kpu_run_dcsp_sweep_none_ran_clean COMMAND ${CMAKE_COMMAND} -E rm -rf ${_sw_none})
+    add_test(NAME kpu_run_dcsp_sweep_none_ran
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8_t4.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/two_devices.json$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/sweep_decks/two_devices_b.json$<SEMICOLON>--run-dir$<SEMICOLON>${_sw_none}
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=sweep.table:
+            -DMUST_NOT_MATCH=cannot.write
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    add_test(NAME kpu_run_dcsp_sweep_none_ran_table
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=${CMAKE_COMMAND}
+            -DARGS=-E$<SEMICOLON>cat$<SEMICOLON>${_sw_none}/sweep.txt
+            -DEXPECT_CODE=0
+            "-DMUST_MATCH=two_devices_b +- +not run .exit 2."
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    set_tests_properties(kpu_run_dcsp_sweep_none_ran_clean PROPERTIES FIXTURES_SETUP sweep_none_clean)
+    set_tests_properties(kpu_run_dcsp_sweep_none_ran PROPERTIES FIXTURES_REQUIRED sweep_none_clean FIXTURES_SETUP sweep_none_ran)
+    set_tests_properties(kpu_run_dcsp_sweep_none_ran_table PROPERTIES FIXTURES_REQUIRED sweep_none_ran)
+    set_tests_properties(kpu_run_dcsp_sweep_none_ran_clean kpu_run_dcsp_sweep_none_ran kpu_run_dcsp_sweep_none_ran_table
+                         PROPERTIES LABELS "program;driver;cycle;dmm")
     # What names one output for the run is refused in a sweep, before anything runs.
     add_test(NAME kpu_run_dcsp_sweep_refuses_one_output
         COMMAND ${CMAKE_COMMAND}

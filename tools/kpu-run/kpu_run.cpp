@@ -1380,8 +1380,9 @@ int run_dcsp_sweep(const std::vector<std::string>& a, const std::string& path, c
                 }
             seen.push_back(at);
         }
-        // Nor a link anywhere in a run directory an earlier run left: one run's file linked into another's, or to the
-        // table, would have one run write over the other's (CodeRabbit on #933). A run writes no links of its own.
+        // Nor a link anywhere in a run directory an earlier run left, symbolic or hard: one run's file linked into
+        // another's, or to the table, would have one run write over the other's (CodeRabbit on #933). A run writes no
+        // links of its own, and each of its files has one name.
         for (const std::string& d : dirs) {
             namespace fs = std::filesystem;
             std::error_code lec;
@@ -1389,7 +1390,7 @@ int run_dcsp_sweep(const std::vector<std::string>& a, const std::string& path, c
             if (!fs::is_directory(fs::symlink_status(top, lec))) continue;   // absent (or the check above's case)
             for (fs::recursive_directory_iterator it(top, fs::directory_options::none, lec), end; !lec && it != end;
                  it.increment(lec))
-                if (it->is_symlink(lec)) {
+                if (it->is_symlink(lec) || (it->is_regular_file(lec) && it->hard_link_count(lec) > 1)) {
                     std::cerr << "kpu-run: the sweep's run directory " << d << " holds a link, " << it->path().string()
                               << "; a sweep's runs write only their own files. Remove it, or use another --run-dir\n";
                     return 2;
@@ -1397,9 +1398,10 @@ int run_dcsp_sweep(const std::vector<std::string>& a, const std::string& path, c
         }
         std::error_code ec;
         const auto st = std::filesystem::symlink_status(run_dir + "/sweep.txt", ec);
-        if (std::filesystem::exists(st) && !std::filesystem::is_regular_file(st)) {
-            std::cerr << "kpu-run: the run directory's sweep.txt is not a regular file; the sweep writes its table there. "
-                         "Move it, or use another --run-dir\n";
+        if (std::filesystem::exists(st) &&
+            (!std::filesystem::is_regular_file(st) || std::filesystem::hard_link_count(run_dir + "/sweep.txt", ec) > 1)) {
+            std::cerr << "kpu-run: the run directory's sweep.txt is not a regular file of its own (a link, or a file of "
+                         "more than one name); the sweep writes its table there. Move it, or use another --run-dir\n";
             return 2;
         }
     }
@@ -1450,6 +1452,8 @@ int run_dcsp_sweep(const std::vector<std::string>& a, const std::string& path, c
     std::cout << t.str();
     const int worst = *std::max_element(codes.begin(), codes.end());
     if (!run_dir.empty()) {
+        std::error_code mec;   // every run may have stopped before making its directory, so D may not exist yet
+        std::filesystem::create_directories(run_dir, mec);
         std::ofstream out(run_dir + "/sweep.txt");
         out << t.str();
         out.close();
