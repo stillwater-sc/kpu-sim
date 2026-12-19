@@ -1081,6 +1081,7 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path,
         }
     };
     std::string tileops_artifact;   // trace.tileops, once it is written (below): a run that fails after keeps it
+    bool lca_started = false;       // L-CA was attempted: a failure from here on is L-CA's own (the sweep's cell)
     // The sweep's L-T1 and L-T2 cells: a level's makespan, or why it has none. Applied when the run's summary is made,
     // and by a run that fails before it (fail, below), so no cell is left without its state (CodeRabbit on #933).
     const auto lt_cells = [&] {
@@ -1094,7 +1095,8 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path,
     };
     const auto fail = [&](const std::string& why, int code) {
         lt_cells();
-        if (row && row->lca == "-") row->lca = "FAILED";   // the run failed before L-CA's result: its summary says why
+        // L-CA failed, or the run never reached it (a failed write before it; --level without it): CodeRabbit on #933.
+        if (row && row->lca == "-") row->lca = lca_started ? "FAILED" : "not run";
         std::cerr << "kpu-run: " << why << "\n";
         std::cout << lt1_line << lt2_line;
         if (manifest) {
@@ -1168,6 +1170,7 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path,
     std::string lca_not_run;
     if (!runs(ExecutionLevel::CycleAccurate)) lca_not_run = not_selected;
     else try {
+        lca_started = true;
         sw::kpu::cycle::MachineRunOptions o;
         o.producer = std::string("kpu-run ") + std::string(sw::kpu::VERSION_FULL);
         o.bin_ps = bin_ps;
