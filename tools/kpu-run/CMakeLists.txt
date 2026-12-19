@@ -1317,12 +1317,15 @@ if(KPU_BUILD_TESTS)
     set_tests_properties(kpu_run_csp_level_lt2 kpu_run_csp_level_lt1 kpu_run_csp_level_unknown kpu_run_csp_level_twice
                          kpu_run_csp_lt2_deploy_mismatch kpu_run_csp_no_cost_not_timed
                          PROPERTIES LABELS "program;driver;csp;lt2")
-    add_test(NAME kpu_run_csp_sweep_is_782
+    # A repeated --deploy is a sweep (#782): one deployment given twice is refused, since each runs once, in a run
+    # directory named after it.
+    add_test(NAME kpu_run_csp_sweep_takes_a_deployment_once
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
             -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_48x48x48_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}$<SEMICOLON>--deploy$<SEMICOLON>${_s1m}
             -DEXPECT_CODE=2
-            -DMUST_MATCH=--deploy.is.given.2.times:.a.sweep.over.deployments.on.csp.2.is.#782
+            -DMUST_MATCH=--deploy.names.two.deployments.called
+            "-DMUST_NOT_MATCH=== "
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     # A run directory whose bundle path holds something that is not that bundle is refused before anything is
     # written, and what is there is kept (local review of M3d-2b-2: a stale engine's mem.mflow was removed whatever
