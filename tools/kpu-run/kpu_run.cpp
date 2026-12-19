@@ -1387,7 +1387,13 @@ int run_dcsp_sweep(const std::vector<std::string>& a, const std::string& path, c
             namespace fs = std::filesystem;
             std::error_code lec;
             const fs::path top = run_dir + "/" + d;
-            if (!fs::is_directory(fs::symlink_status(top, lec))) continue;   // absent (or the check above's case)
+            const auto top_st = fs::symlink_status(top, lec);
+            if (fs::is_symlink(top_st)) {   // a run directory that is a link: what it names was never checked (CodeRabbit)
+                std::cerr << "kpu-run: the sweep's run directory " << d << " is a link, " << top.string()
+                          << "; a sweep's runs write only their own directories. Remove it, or use another --run-dir\n";
+                return 2;
+            }
+            if (!fs::is_directory(top_st)) continue;   // absent: the run makes it
             for (fs::recursive_directory_iterator it(top, fs::directory_options::none, lec), end; !lec && it != end;
                  it.increment(lec))
                 if (it->is_symlink(lec) || (it->is_regular_file(lec) && it->hard_link_count(lec) > 1)) {

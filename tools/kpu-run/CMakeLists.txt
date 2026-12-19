@@ -225,7 +225,7 @@ if(KPU_BUILD_TESTS)
     if(UNIX)
         set(_sw ${CMAKE_CURRENT_BINARY_DIR}/runs/sweep_links)
         add_test(NAME kpu_run_dcsp_sweep_links_setup
-            COMMAND sh -c "rm -rf '${_sw}' && mkdir -p '${_sw}/kpu_dmm_1x1' && ln -s kpu_dmm_1x1 '${_sw}/kpu_dmm_1x1_s1' && mkdir -p '${_sw}/t' && ln -s /dev/null '${_sw}/t/sweep.txt' && mkdir -p '${_sw}/f/kpu_dmm_1x1' '${_sw}/f/kpu_dmm_1x1_s1' && ln -s ../kpu_dmm_1x1_s1/summary.txt '${_sw}/f/kpu_dmm_1x1/summary.txt' && mkdir -p '${_sw}/h/kpu_dmm_1x1' '${_sw}/h/kpu_dmm_1x1_s1' && echo x > '${_sw}/h/kpu_dmm_1x1_s1/summary.txt' && ln '${_sw}/h/kpu_dmm_1x1_s1/summary.txt' '${_sw}/h/kpu_dmm_1x1/summary.txt' && mkdir -p '${_sw}/ht' && echo x > '${_sw}/ht/other' && ln '${_sw}/ht/other' '${_sw}/ht/sweep.txt'")
+            COMMAND sh -c "rm -rf '${_sw}' && mkdir -p '${_sw}/kpu_dmm_1x1' && ln -s kpu_dmm_1x1 '${_sw}/kpu_dmm_1x1_s1' && mkdir -p '${_sw}/t' && ln -s /dev/null '${_sw}/t/sweep.txt' && mkdir -p '${_sw}/f/kpu_dmm_1x1' '${_sw}/f/kpu_dmm_1x1_s1' && ln -s ../kpu_dmm_1x1_s1/summary.txt '${_sw}/f/kpu_dmm_1x1/summary.txt' && mkdir -p '${_sw}/h/kpu_dmm_1x1' '${_sw}/h/kpu_dmm_1x1_s1' && echo x > '${_sw}/h/kpu_dmm_1x1_s1/summary.txt' && ln '${_sw}/h/kpu_dmm_1x1_s1/summary.txt' '${_sw}/h/kpu_dmm_1x1/summary.txt' && mkdir -p '${_sw}/ht' && echo x > '${_sw}/ht/other' && ln '${_sw}/ht/other' '${_sw}/ht/sweep.txt' && mkdir -p '${_sw}/r' '${_sw}/elsewhere' && ln -s ../r/sweep.txt '${_sw}/elsewhere/summary.txt' && ln -s ../elsewhere '${_sw}/r/kpu_dmm_1x1'")
         set_tests_properties(kpu_run_dcsp_sweep_links_setup PROPERTIES FIXTURES_SETUP sweep_links)
         add_test(NAME kpu_run_dcsp_sweep_refuses_one_directory_twice
             COMMAND ${CMAKE_COMMAND}
@@ -268,6 +268,17 @@ if(KPU_BUILD_TESTS)
                 -DMUST_MATCH=sweep.txt.is.not.a.regular.file.of.its.own
                 "-DMUST_NOT_MATCH=== "
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        # A run directory that is itself a link, to a directory holding a link to the table (CodeRabbit on #933).
+        add_test(NAME kpu_run_dcsp_sweep_refuses_a_linked_run_directory
+            COMMAND ${CMAKE_COMMAND}
+                -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8_t4.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_s1.json$<SEMICOLON>--run-dir$<SEMICOLON>${_sw}/r
+                -DEXPECT_CODE=2
+                -DMUST_MATCH=run.directory.kpu_dmm_1x1.is.a.link
+                "-DMUST_NOT_MATCH=== "
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_dcsp_sweep_refuses_a_linked_run_directory PROPERTIES FIXTURES_REQUIRED sweep_links
+                             LABELS "program;driver;cycle;dmm")
         set_tests_properties(kpu_run_dcsp_sweep_refuses_a_linked_file kpu_run_dcsp_sweep_refuses_a_hard_linked_file
                              kpu_run_dcsp_sweep_refuses_a_hard_linked_table PROPERTIES FIXTURES_REQUIRED sweep_links
                              LABELS "program;driver;cycle;dmm")
