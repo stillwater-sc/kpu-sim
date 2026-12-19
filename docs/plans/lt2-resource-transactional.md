@@ -208,8 +208,8 @@ const std::vector<ResourceTxn>& transactions() const;   // with start/finish: #2
 **uncalibrated**, as L-T1 is.
 
 **Its record (#286's first slice).** With `--run-dir`, `kpu-run` writes `lt2.tflow/`: the run's version-7 tile-flow
-record built over L-T2's legs (`record::build_csp2_lt2_record`), plus the deployment's resources (manifest
-`resources`: name, kind, node, index, ports) and the `transaction` table, one row per `transactions()` entry with its
+record built over L-T2's legs (`record::build_csp2_lt2_record`), plus the resources it timed the run on (manifest
+`resources`: name, kind, node, index, ports; every one of the deployment's, and the NoC links the program's hops cross) and the `transaction` table, one row per `transactions()` entry with its
 resource, verb, action, leg, tile, decomposed leg (`path`), hop, block, bytes and its fractional `[t0, t1)` and
 contention. `tflow_check.py` holds it to TF1–TF14 and to its own TF15 (no resource has more transactions in flight than
 ports; only the compute tile pushes), TF16 (a block takes its hops in order, each once) and TF17 (each transaction lies

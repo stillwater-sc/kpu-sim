@@ -649,6 +649,33 @@ class TflowCheckLt2SelfTest(unittest.TestCase):
         self.b.set("transaction", "blocks", i, self.tx(i, "blocks") + 1)
         self.assertFails("TF16")
 
+    def test_tf16_one_block_count_across_a_legs_hops(self):
+        # A multi-block leg's last hop made to carry block 0 alone, declaring one block: each hop is consistent with
+        # itself, and its other blocks are moved to legs of their own, one block each. Only one count across the hops
+        # sees it (CodeRabbit's local review of #286).
+        rows, by = self.rows(), {}
+        for i, x in enumerate(rows):
+            if x["leg"] != 3:
+                by.setdefault(x["path"], []).append(i)
+        p = next((p for p, v in by.items() if len({rows[i]["hop"] for i in v}) >= 2 and
+                  max(rows[i]["block"] for i in v) >= 1), None)
+        self.assertIsNotNone(p, "no multi-block leg of two hops")
+        last = max(rows[i]["hop"] for i in by[p])
+        fresh = 0xFFFFFF00
+        for i in by[p]:
+            if rows[i]["hop"] != last:
+                continue
+            self.b.set("transaction", "blocks", i, 1)
+            if rows[i]["block"] >= 1:
+                self.b.set("transaction", "path", i, fresh)
+                self.b.set("transaction", "hop", i, 0)
+                self.b.set("transaction", "block", i, 0)
+                fresh += 1
+        code, report = run(self.b.dir)
+        self.assertEqual(code, 1, report)
+        tf16 = [v["message"] for v in report["violations"] if v["invariant"] == "TF16"]
+        self.assertTrue(any("not one count" in m for m in tf16), tf16)
+
     def test_tf16_a_huge_block_count_is_refused_not_listed(self):
         # Every row of one hop declares 2^32 - 1 blocks: the checker reports the missing blocks, quickly, without
         # listing them (CodeRabbit's local review of #286).

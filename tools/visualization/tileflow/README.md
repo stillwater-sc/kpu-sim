@@ -53,7 +53,8 @@ stations are each node's L3, L2, L1 and compute tile.
 **L-T2's resource rows (#286).** A run that times the program at L-T2 also writes `lt2.tflow/`: the same version-7
 record timed at L-T2, plus every resource of the deployment and each transaction it performed. Opened here, it adds a
 **Resource transactions** panel under the swimlanes: one row per resource (DRAM, DMA engines, L3 banks, BlockMovers,
-NoC links, L2 banks, Streamers, compute tiles), each pixel coloured by the verb that held it most (read, write, push)
+NoC links, L2 banks, Streamers, compute tiles; the NoC links are those the program's hops cross, since L-T2 has a link
+only once a program hops over it), each pixel coloured by the verb that held it most (read, write, push)
 and as strong as the share of the resource's ports in use; more in flight than ports is red (a bug: TF15). Hover for
 the transactions at a cycle (tile, block, action, leg, how long it waited for another leg); click for the resource's
 utilization. These rows are the record's, not derived.

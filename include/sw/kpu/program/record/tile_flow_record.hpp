@@ -53,7 +53,7 @@
 //
 // L-T2 (#286's first slice; docs/plans/lt2-resource-transactional.md §3.5): a version-7 record of a run at L-T2 is
 // version 7's tables, timed at L-T2 (its legs' spans, rounded out to whole cycles), plus each RESOURCE of the deployment
-// and each TRANSACTION it performed: a memory or bank reads or writes a 64-byte block, a mover reads it and writes it
+// (every one but the NoC links, which are the links the program's hops cross) and each TRANSACTION it performed: a memory or bank reads or writes a 64-byte block, a mover reads it and writes it
 // on, and the compute tile pushes. The manifest's `resources` lists them (name, kind, node, index, ports), and the
 // `transaction` table holds what each did, when. Its times are L-T2's own, fractional (a block on a 256-byte-a-cycle
 // Streamer takes a quarter cycle), so they are f64 and not whole cycles. A record without `resources` has no table.

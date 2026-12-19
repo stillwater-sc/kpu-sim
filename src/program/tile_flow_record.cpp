@@ -260,8 +260,10 @@ TileFlowRecord build_csp2_lt2_record(const csp::DistributedProgram& p, const csp
                                      const TileProgram& operands, const platform::DeploymentSpec& spec, Dim device) {
     TileFlowRecord rec = build_csp2_record(p, lt, operands, spec, device);
     rec.level = "L-T2";
-    // Every resource the deployment gives L-T2, in ResourceId's order, whether or not the program used it: an idle
-    // resource is a row with nothing on it, not a missing one.
+    // Every resource L-T2 timed the run on, in ResourceId's order: each memory, DMA engine, L3 and L2 bank, BlockMover,
+    // Streamer and compute tile of the deployment, used or not (an idle one is a row with nothing on it), and each NoC
+    // link the program's hops cross. L-T2 has a link only once a program hops over it (Resources::add_link), so a
+    // link no hop crosses is not listed (CodeRabbit's local review of #286).
     std::map<csp::ResourceId, std::uint32_t> index_of;
     for (const auto& [r, ports] : lt.resources().all()) {
         index_of.emplace(r, static_cast<std::uint32_t>(rec.resources.size()));

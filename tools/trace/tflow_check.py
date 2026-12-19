@@ -909,6 +909,12 @@ def _check_lt2(rec, r, tile_name):
                 r.fail("TF16", f"leg {p} hop {h}: block {bb} starts at {tx['t0'][c]:g}, before block {ba} at "
                                f"{tx['t0'][a]:g}")
     for p, hops in sorted(hops_of.items()):
+        # A movement's blocks are its tile's, the same at every hop (CodeRabbit's local review of #286): hop 0 carrying
+        # two and hop 1 one would leave block 1 with no successor, and every other check would pass.
+        counts = set().union(*(nblocks[(p, h)] for h in hops))
+        if len(counts) != 1:
+            r.fail("TF16", f"leg {p}: its hops declare {sorted(counts)[:4]} blocks, not one count")
+            continue
         want = sorted(hops)
         if want != list(range(len(want))):
             r.fail("TF16", f"leg {p}: hops {want} are not 0 to {len(want) - 1}")
