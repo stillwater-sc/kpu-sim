@@ -108,6 +108,32 @@ and `xue/` grows as the run's length over it, so give a long run a larger bin.
 | `tflow/` | L-T1's tile-flow record (version 7), when L-T1 can time the program | the tile-flow viewer, `tflow_check.py` |
 | `aflow/` | the PE-array dataflow record, when the run asked for it with `--aflow`: each L2 row's read, return, parallel write into its L1 stream buffer and element stream, and every occupied PE register each clock, for node 0 or the nodes named (`aflow-format.md`) | the PE-array view (`/view/array/`, linked from the run and from a `pe_array` block's card in the Machine view); `aflow_check.py`, and `check_run_dir.py` (its shape) |
 
+**A sweep** (#782): `--deploy` given several times runs the program once on each deployment, each a run of its own
+(every level, every check against L-B), and ends with a table of what each level gave on each:
+
+```bash
+kpu-run --program tests/program/csp2/matmul_int8_8_t4.csp \
+    --deploy tests/program/deploy/kpu_dmm_1x1_s1.json --deploy tests/program/deploy/kpu_dmm_1x1.json \
+    --deploy tests/program/deploy/kpu_dmm_1x1_pe16.json --run-dir runs/sweep
+```
+
+```
+sweep: tests/program/csp2/matmul_int8_8_t4.csp on 3 deployments
+  deployment       device      L-T1 L-T2 L-CA exit
+  kpu_dmm_1x1_s1   dmm1x1_s1     97  234  572    0
+  kpu_dmm_1x1      dmm1x1       101  258  512    0
+  kpu_dmm_1x1_pe16 dmm1x1_pe16  101  258  492    0
+```
+
+- **The run directories:** `runs/sweep/<deployment file's stem>/`, one per deployment. Each is checked as any run's is,
+  and the debug server lists them side by side. The table is `runs/sweep/sweep.txt` too.
+- **The cells:** L-T1's and L-T2's makespans (uncalibrated cycles) and L-CA's kpu cycles. A level that did not run,
+  or was not timed, says so. A failed one reads FAILED, and its run's summary above the table says why.
+- **The exit code** is the worst run's. A deployment the program does not fit fails its own run, and the sweep runs
+  the rest.
+- **Refused in a sweep:** two deployment files with one stem, and the options that name one output
+  (`--emit-tileops*`, `--step`).
+
 ## 2. Check
 
 Check before you look: a check that fails names what to look at.
