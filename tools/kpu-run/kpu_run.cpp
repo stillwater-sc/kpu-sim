@@ -385,7 +385,7 @@ int run_tileops_program(const std::vector<std::string>& a, const std::string& pr
     // every deployment computes the same values. Refused rather than reading the first.
     if (std::count(a.begin(), a.end(), std::string("--deploy")) > 1) {
         std::cerr << "kpu-run: --deploy is repeated; a tile-op trace runs at L-B on one deployment (a sweep over "
-                     "deployments is #782)\n";
+                     "deployments runs a csp 2 program)\n";
         return 2;
     }
     const bool do_step = has_flag(a, "--step");
@@ -664,7 +664,15 @@ void print_steps(csp::MeshStepper* st, const std::string& note, ExecutionLevel l
     std::cout << "  stopped after " << st->position() << " of " << st->size() << " steps\n";
 }
 
-int run_dcsp_program(const std::vector<std::string>& a, const std::string& path) {
+// One deployment's row in a sweep (#782): what each level gave, as the run's summary states it. A level that did not run,
+// or was not timed, says so; one that failed reads FAILED. The run's exit code is the sweep's to keep.
+struct SweepRow {
+    std::string deploy, device, lt1 = "-", lt2 = "-", lca = "-";
+};
+
+int run_dcsp_sweep(const std::vector<std::string>& a, const std::string& path, const std::vector<std::string>& deploys);
+
+int run_dcsp_program(const std::vector<std::string>& a, const std::string& path, SweepRow* row = nullptr) {
     // The one program format, csp 2: its inputs (synthesized, or a tile-op trace file's) and its trace outputs, written only after
     // every level agreed. (A flat program came here translated onto a 1x1 mesh until the flat format retired: the
     // one-format migration's M5-3b.)
@@ -734,10 +742,9 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
                      "tests/program/deploy/kpu_dmm_1x1_s1.json, kpu_s1's machine)\n";
         return 2;
     }
-    if (deploys.size() > 1) {   // #704: the first was run and the others ignored
-        std::cerr << "kpu-run: a csp 2 program runs on one deployment; --deploy is given " << deploys.size() << " times\n";
-        return 2;
-    }
+    // Several: a sweep (#782), one run a deployment, each in its own run directory. (#704: the first was run and the
+    // others ignored, before a sweep ran them all.)
+    if (deploys.size() > 1) return run_dcsp_sweep(a, path, deploys);
     const std::string& deploy_path = deploys.front();
     std::ifstream in(path);
     if (!in) {
@@ -823,6 +830,7 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         return 2;
     }
     const platform::DeviceSpecification& device = spec->device(0);
+    if (row) row->device = device.name;
     if (aflow)
         for (std::uint32_t n : aflow->nodes)
             if (n >= p.node_count()) {
@@ -977,6 +985,7 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         lb.run(p, in);
         csp::DistributedTransactional lt(spec->device_view(0));
         const auto lt1 = lt.run(p, in, lb.executed());
+        if (row) row->lt1 = std::to_string(lt1.makespan);
         std::ostringstream o;
         o << "  L-T1  makespan " << lt1.makespan << " cycles, " << lt1.legs << " tile moves and computes, " << lt1.chains
           << " chains (uncalibrated)\n";
@@ -1014,6 +1023,7 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         lb.run(p, in);
         csp::DistributedResource lt(spec->device(0));
         const auto lt2 = lt.run(p, in, lb.executed());
+        if (row) row->lt2 = std::to_string(lt2.makespan);
         std::ostringstream o;
         o << "  L-T2  makespan " << lt2.makespan << " cycles, " << lt.transactions().size() << " resource transactions in "
           << lt2.legs << " tile moves and computes (uncalibrated)\n";
@@ -1071,7 +1081,22 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         }
     };
     std::string tileops_artifact;   // trace.tileops, once it is written (below): a run that fails after keeps it
+    bool lca_started = false;       // L-CA was attempted: a failure from here on is L-CA's own (the sweep's cell)
+    // The sweep's L-T1 and L-T2 cells: a level's makespan, or why it has none. Applied when the run's summary is made,
+    // and by a run that fails before it (fail, below), so no cell is left without its state (CodeRabbit on #933).
+    const auto lt_cells = [&] {
+        if (!row) return;
+        const auto cell = [](std::string& c, bool ran, const std::string& line, const std::string& bad) {
+            if (!bad.empty()) c = "FAILED";
+            else if (!ran) c = line.find("not run") != std::string::npos ? "not run" : "not timed";
+        };
+        cell(row->lt1, row->lt1 != "-", lt1_line, lt1_bad);
+        cell(row->lt2, row->lt2 != "-", lt2_line, lt2_bad);
+    };
     const auto fail = [&](const std::string& why, int code) {
+        lt_cells();
+        // L-CA failed, or the run never reached it (a failed write before it; --level without it): CodeRabbit on #933.
+        if (row && row->lca == "-") row->lca = lca_started ? "FAILED" : "not run";
         std::cerr << "kpu-run: " << why << "\n";
         std::cout << lt1_line << lt2_line;
         if (manifest) {
@@ -1145,6 +1170,7 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
     std::string lca_not_run;
     if (!runs(ExecutionLevel::CycleAccurate)) lca_not_run = not_selected;
     else try {
+        lca_started = true;
         sw::kpu::cycle::MachineRunOptions o;
         o.producer = std::string("kpu-run ") + std::string(sw::kpu::VERSION_FULL);
         o.bin_ps = bin_ps;
@@ -1226,6 +1252,12 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
     }
     summary << lt1_line << lt2_line;
     std::cout << summary.str();
+    if (row) {   // the sweep's cells: L-CA's number, or why it has none (L-T1's and L-T2's: lt_cells, above)
+        lt_cells();
+        if (!lca_not_run.empty()) row->lca = "not run";
+        else if (!r.ok || !laws.empty()) row->lca = "FAILED";
+        else row->lca = std::to_string(r.kpu_cycles);
+    }
     if (do_step) print_steps(stepper.get(), step_note, step_level, step_limit);
     const bool lca_good = !lca_not_run.empty() || (r.ok && laws.empty());
     const bool good = lca_good && replay_bad.empty() && lt1_bad.empty() && lt2_bad.empty();
@@ -1296,6 +1328,184 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
         std::cout << "  run directory: " << run_dir << " (open it with tools/debug-server)\n";
     }
     return code;
+}
+
+// A sweep (#782): one csp 2 program on several deployments, each run as a run of its own (every level, every check
+// against L-B), then a table of what each level gave on each. With --run-dir D, each deployment's run is D/<its file's
+// stem>, so the debug server lists them side by side; the table is D/sweep.txt too. The sweep's exit code is its
+// worst run's. What names one output for the run (the trace outputs, --step) is refused: each run would overwrite it.
+int run_dcsp_sweep(const std::vector<std::string>& a, const std::string& path, const std::vector<std::string>& deploys) {
+    for (const char* k : {"--emit-tileops", "--emit-tileops-kernel", "--emit-tileops-result", "--step", "--step-limit"})
+        if (sw::kpu::program::driver::arg_present(a, k)) {
+            std::cerr << "kpu-run: " << k << " names one output, and a sweep (--deploy given " << deploys.size()
+                      << " times) runs the program once a deployment: run it on one deployment for that\n";
+            return 2;
+        }
+    std::string err, run_dir;
+    if (!arg_required(a, "--run-dir", run_dir, err)) {
+        std::cerr << "kpu-run: " << err << "\n";
+        return 2;
+    }
+    // Each run's directory: its deployment file's stem, distinct, so no run writes over another's.
+    std::vector<std::string> dirs;
+    for (const std::string& d : deploys) {
+        const std::string stem = std::filesystem::path(d).stem().string();
+        if (stem.empty() || stem == "." || stem == "..") {
+            std::cerr << "kpu-run: --deploy " << d << ": a sweep names each run's directory after its deployment file\n";
+            return 2;
+        }
+        if (stem == "sweep.txt") {   // the table's own name, in the same directory
+            std::cerr << "kpu-run: --deploy " << d << ": its run directory would be the sweep's table, sweep.txt; rename "
+                         "the deployment file\n";
+            return 2;
+        }
+        if (std::find(dirs.begin(), dirs.end(), stem) != dirs.end()) {
+            std::cerr << "kpu-run: --deploy names two deployments called " << stem << "; a sweep runs each deployment once, "
+                         "in a run directory named after it\n";
+            return 2;
+        }
+        dirs.push_back(stem);
+    }
+    // With a run directory: no two runs in one directory through a link, and the table's file a regular file or absent,
+    // so writing it follows no link onto another file (both checked before any run).
+    if (!run_dir.empty()) {
+        std::vector<std::string> seen;
+        for (std::size_t i = 0; i < dirs.size(); ++i) {
+            const std::string at = resolved_path(run_dir + "/" + dirs[i]);
+            for (std::size_t j = 0; j < seen.size(); ++j)
+                if (seen[j] == at) {
+                    std::cerr << "kpu-run: the sweep's run directories " << dirs[j] << " and " << dirs[i] << " are one directory ("
+                              << at << "); each deployment's run takes its own\n";
+                    return 2;
+                }
+            seen.push_back(at);
+        }
+        // Nor a link anywhere in a run directory an earlier run left, symbolic or hard: one run's file linked into
+        // another's, or to the table, would have one run write over the other's (CodeRabbit on #933). A run writes no
+        // links of its own, and each of its files has one name.
+        for (const std::string& d : dirs) {
+            namespace fs = std::filesystem;
+            std::error_code lec;
+            const fs::path top = run_dir + "/" + d;
+            const auto top_st = fs::symlink_status(top, lec);
+            if (fs::is_symlink(top_st)) {   // a run directory that is a link: what it names was never checked (CodeRabbit)
+                std::cerr << "kpu-run: the sweep's run directory " << d << " is a link, " << top.string()
+                          << "; a sweep's runs write only their own directories. Remove it, or use another --run-dir\n";
+                return 2;
+            }
+            if (!fs::is_directory(top_st)) continue;   // absent: the run makes it
+            for (fs::recursive_directory_iterator it(top, fs::directory_options::none, lec), end; !lec && it != end;
+                 it.increment(lec))
+                if (it->is_symlink(lec) || (it->is_regular_file(lec) && it->hard_link_count(lec) > 1)) {
+                    std::cerr << "kpu-run: the sweep's run directory " << d << " holds a link, " << it->path().string()
+                              << "; a sweep's runs write only their own files. Remove it, or use another --run-dir\n";
+                    return 2;
+                }
+        }
+        // Nor is the table one of the sweep's inputs: the program, a deployment or --inputs at D/sweep.txt would be
+        // overwritten by the table after the runs read it (CodeRabbit on #933).
+        {
+            const std::string table = resolved_path(run_dir + "/sweep.txt");
+            std::vector<std::string> ins = {path};
+            ins.insert(ins.end(), deploys.begin(), deploys.end());
+            for (std::size_t i = 0; i + 1 < a.size(); ++i)
+                if (a[i] == "--inputs") ins.push_back(a[i + 1]);
+            for (const std::string& in : ins) {
+                const std::string at = resolved_path(in);
+                if (at == table) {
+                    std::cerr << "kpu-run: " << in << " is the sweep's table, " << run_dir
+                              << "/sweep.txt; the sweep would write over it. Move it, or use another --run-dir\n";
+                    return 2;
+                }
+                // Nor inside a run's directory, where the run writes its summary and records: a later run would read
+                // what an earlier one wrote over it (CodeRabbit on #933).
+                // Compared component by component: a string prefix depends on the separator (Windows writes '\\').
+                const auto inside = [](const std::filesystem::path& p, const std::filesystem::path& dir) {
+                    auto pi = p.begin();
+                    for (auto di = dir.begin(); di != dir.end(); ++di, ++pi) {
+                        if (di->empty()) continue;   // a trailing separator
+                        if (pi == p.end() || *pi != *di) return false;
+                    }
+                    return pi != p.end();
+                };
+                for (const std::string& d : dirs) {
+                    if (inside(std::filesystem::path(at), std::filesystem::path(resolved_path(run_dir + "/" + d)))) {
+                        std::cerr << "kpu-run: " << in << " is inside the sweep's run directory " << d
+                                  << ", which its run writes; a later run would read what it wrote. Move it, or use "
+                                     "another --run-dir\n";
+                        return 2;
+                    }
+                }
+            }
+        }
+        std::error_code ec;
+        const auto st = std::filesystem::symlink_status(run_dir + "/sweep.txt", ec);
+        if (std::filesystem::exists(st) &&
+            (!std::filesystem::is_regular_file(st) || std::filesystem::hard_link_count(run_dir + "/sweep.txt", ec) > 1)) {
+            std::cerr << "kpu-run: the run directory's sweep.txt is not a regular file of its own (a link, or a file of "
+                         "more than one name); the sweep writes its table there. Move it, or use another --run-dir\n";
+            return 2;
+        }
+    }
+    // The run's own options, without the deployments and the run directory, which each run takes its own of.
+    std::vector<std::string> common;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (a[i] == "--deploy" || a[i] == "--run-dir") {
+            ++i;
+            continue;
+        }
+        common.push_back(a[i]);
+    }
+    std::vector<SweepRow> rows;
+    std::vector<int> codes;
+    for (std::size_t i = 0; i < deploys.size(); ++i) {
+        std::vector<std::string> one = common;
+        one.insert(one.end(), {"--deploy", deploys[i]});
+        if (!run_dir.empty()) one.insert(one.end(), {"--run-dir", run_dir + "/" + dirs[i]});
+        std::cout << "== " << deploys[i] << " (" << (i + 1) << " of " << deploys.size() << ")\n";
+        SweepRow row;
+        row.deploy = dirs[i];
+        const int code = run_dcsp_program(one, path, &row);
+        // A run that stopped before a level (a refusal of its deployment, say) ran none of what is left.
+        for (std::string* c : {&row.lt1, &row.lt2, &row.lca})
+            if (*c == "-") *c = code == 0 ? "not run" : "not run (exit " + std::to_string(code) + ")";
+        std::cout.flush();
+        rows.push_back(row);
+        codes.push_back(code);
+    }
+    // The table: L-T1's and L-T2's makespans (uncalibrated cycles), L-CA's kpu cycles, and each run's exit code.
+    std::ostringstream t;
+    t << "sweep: " << path << " on " << deploys.size() << " deployments\n";
+    const std::vector<std::string> head = {"deployment", "device", "L-T1", "L-T2", "L-CA", "exit"};
+    std::vector<std::vector<std::string>> cells = {head};
+    for (std::size_t i = 0; i < rows.size(); ++i)
+        cells.push_back({rows[i].deploy, rows[i].device.empty() ? "-" : rows[i].device, rows[i].lt1, rows[i].lt2, rows[i].lca,
+                         std::to_string(codes[i])});
+    std::vector<std::size_t> w(head.size(), 0);
+    for (const auto& c : cells)
+        for (std::size_t j = 0; j < c.size(); ++j) w[j] = std::max(w[j], c[j].size());
+    for (const auto& c : cells) {
+        t << " ";
+        for (std::size_t j = 0; j < c.size(); ++j)
+            t << " " << (j < 2 ? std::left : std::right) << std::setw(static_cast<int>(w[j])) << c[j];
+        t << "\n";
+    }
+    t << "  L-T1 and L-T2: makespans in cycles (uncalibrated); L-CA: kpu cycles; FAILED: the run's summary above says why\n";
+    std::cout << t.str();
+    const int worst = *std::max_element(codes.begin(), codes.end());
+    if (!run_dir.empty()) {
+        std::error_code mec;   // every run may have stopped before making its directory, so D may not exist yet
+        std::filesystem::create_directories(run_dir, mec);
+        std::ofstream out(run_dir + "/sweep.txt");
+        out << t.str();
+        out.close();
+        if (!out) {
+            std::cerr << "kpu-run: cannot write " << run_dir << "/sweep.txt\n";
+            return std::max(worst, 2);
+        }
+        std::cout << "  sweep table: " << run_dir << "/sweep.txt\n";
+    }
+    return worst;
 }
 
 } // namespace
@@ -1372,19 +1582,12 @@ int main(int argc, char** argv) {
             {"--system-trace", "the system mode retired: --run-dir writes the mesh machine's records"},
             {"--system-counters", "the system mode retired: --run-dir writes counters.json (M3c)"},
         };
-        std::size_t deploys = 0;
         for (const std::string& t : a) {
             if (const auto r = kRetired.find(t); r != kRetired.end()) {
                 std::cerr << "kpu-run: " << t << " retired with the flat machine's path (the one-format migration, M3d): "
                           << r->second << "\n";
                 return 2;
             }
-            deploys += t == "--deploy";
-        }
-        if (deploys > 1) {
-            std::cerr << "kpu-run: --deploy is given " << deploys << " times: a sweep over deployments on csp 2 is #782 "
-                         "(v0.11.0); a run takes one\n";
-            return 2;
         }
         if (!is_dcsp(program_path)) {
             std::ifstream fin(program_path);

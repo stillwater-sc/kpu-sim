@@ -737,7 +737,7 @@ No view goes dark between PRs:
 
    **M3d-2b-2 (done): the old flat path retired whole.** `kpu-run`'s flat path (`run_csp_program`, its sweep, and the
    memory, compute and system run modes) is deleted, and every one of its options is refused with where its job went:
-   `--step` (#781), sweeps (#782), `--timeline` (#791), `--bubbles` (#792), `--tile-commands` (#397); the run modes
+   `--step` (#781), sweeps (#782, done: `kpu-run` with several `--deploy`), `--timeline` (#791), `--bubbles` (#792), `--tile-commands` (#397); the run modes
    because the mesh machine's run directory carries their records (M3c); `--level`, `--window` and the v6 records
    because a run runs every level and `--run-dir` writes version 7.
    - **Tests:** about 100 go with the path. The run-directory failure tests (a summary or a manifest that cannot be
