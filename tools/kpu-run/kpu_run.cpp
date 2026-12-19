@@ -1410,12 +1410,25 @@ int run_dcsp_sweep(const std::vector<std::string>& a, const std::string& path, c
             ins.insert(ins.end(), deploys.begin(), deploys.end());
             for (std::size_t i = 0; i + 1 < a.size(); ++i)
                 if (a[i] == "--inputs") ins.push_back(a[i + 1]);
-            for (const std::string& in : ins)
-                if (resolved_path(in) == table) {
+            for (const std::string& in : ins) {
+                const std::string at = resolved_path(in);
+                if (at == table) {
                     std::cerr << "kpu-run: " << in << " is the sweep's table, " << run_dir
                               << "/sweep.txt; the sweep would write over it. Move it, or use another --run-dir\n";
                     return 2;
                 }
+                // Nor inside a run's directory, where the run writes its summary and records: a later run would read
+                // what an earlier one wrote over it (CodeRabbit on #933).
+                for (const std::string& d : dirs) {
+                    const std::string root = resolved_path(run_dir + "/" + d) + "/";
+                    if (at.compare(0, root.size(), root) == 0) {
+                        std::cerr << "kpu-run: " << in << " is inside the sweep's run directory " << d
+                                  << ", which its run writes; a later run would read what it wrote. Move it, or use "
+                                     "another --run-dir\n";
+                        return 2;
+                    }
+                }
+            }
         }
         std::error_code ec;
         const auto st = std::filesystem::symlink_status(run_dir + "/sweep.txt", ec);

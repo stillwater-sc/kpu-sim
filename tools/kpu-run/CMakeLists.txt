@@ -333,6 +333,22 @@ if(KPU_BUILD_TESTS)
             -DMUST_MATCH=is.the.sweep.s.table
             "-DMUST_NOT_MATCH=== "
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    # An input inside a run's directory, where the run writes (its summary.txt here), is refused too.
+    set(_sw_in2 ${CMAKE_CURRENT_BINARY_DIR}/runs/sweep_input_in_run)
+    add_test(NAME kpu_run_dcsp_sweep_input_in_run_setup
+        COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8_t4.csp ${_sw_in2}/kpu_dmm_1x1/summary.txt)
+    set_tests_properties(kpu_run_dcsp_sweep_input_in_run_setup PROPERTIES FIXTURES_SETUP sweep_input_in_run
+                         LABELS "program;driver;cycle;dmm")
+    add_test(NAME kpu_run_dcsp_sweep_refuses_an_input_in_a_run_directory
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${_sw_in2}/kpu_dmm_1x1/summary.txt$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_s1.json$<SEMICOLON>--run-dir$<SEMICOLON>${_sw_in2}
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=is.inside.the.sweep.s.run.directory.kpu_dmm_1x1
+            "-DMUST_NOT_MATCH=== "
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    set_tests_properties(kpu_run_dcsp_sweep_refuses_an_input_in_a_run_directory PROPERTIES
+                         FIXTURES_REQUIRED sweep_input_in_run LABELS "program;driver;cycle;dmm")
     add_test(NAME kpu_run_dcsp_sweep_keeps_its_input
         COMMAND ${CMAKE_COMMAND} -E compare_files ${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8_t4.csp ${_sw_in}/sweep.txt)
     set_tests_properties(kpu_run_dcsp_sweep_refuses_its_input_as_the_table PROPERTIES FIXTURES_REQUIRED sweep_input
