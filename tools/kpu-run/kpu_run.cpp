@@ -1343,12 +1343,39 @@ int run_dcsp_sweep(const std::vector<std::string>& a, const std::string& path, c
             std::cerr << "kpu-run: --deploy " << d << ": a sweep names each run's directory after its deployment file\n";
             return 2;
         }
+        if (stem == "sweep.txt") {   // the table's own name, in the same directory
+            std::cerr << "kpu-run: --deploy " << d << ": its run directory would be the sweep's table, sweep.txt; rename "
+                         "the deployment file\n";
+            return 2;
+        }
         if (std::find(dirs.begin(), dirs.end(), stem) != dirs.end()) {
             std::cerr << "kpu-run: --deploy names two deployments called " << stem << "; a sweep runs each deployment once, "
                          "in a run directory named after it\n";
             return 2;
         }
         dirs.push_back(stem);
+    }
+    // With a run directory: no two runs in one directory through a link, and the table's file a regular file or absent,
+    // so writing it follows no link onto another file (both checked before any run).
+    if (!run_dir.empty()) {
+        std::vector<std::string> seen;
+        for (std::size_t i = 0; i < dirs.size(); ++i) {
+            const std::string at = resolved_path(run_dir + "/" + dirs[i]);
+            for (std::size_t j = 0; j < seen.size(); ++j)
+                if (seen[j] == at) {
+                    std::cerr << "kpu-run: the sweep's run directories " << dirs[j] << " and " << dirs[i] << " are one directory ("
+                              << at << "); each deployment's run takes its own\n";
+                    return 2;
+                }
+            seen.push_back(at);
+        }
+        std::error_code ec;
+        const auto st = std::filesystem::symlink_status(run_dir + "/sweep.txt", ec);
+        if (std::filesystem::exists(st) && !std::filesystem::is_regular_file(st)) {
+            std::cerr << "kpu-run: the run directory's sweep.txt is not a regular file; the sweep writes its table there. "
+                         "Move it, or use another --run-dir\n";
+            return 2;
+        }
     }
     // The run's own options, without the deployments and the run directory, which each run takes its own of.
     std::vector<std::string> common;
