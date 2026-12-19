@@ -245,12 +245,18 @@ public:
     const std::map<ResourceId, std::uint32_t>& all() const { return ports_; }
 
     std::uint64_t l2_row_bytes() const { return l2_row_bytes_; }
-    // The L2 rows an r x c tile takes, as L-CA lays it out (l2_program.hpp, DistributedLayout): by rows, r lanes of
-    // c elements, or by columns (a gemm's B), c lanes of r; a lane longer than the array's side (R by rows, C by
-    // columns) is cut into vectors of that depth, one vector a row, the lanes' vectors tile-major. Simplified: L-CA
-    // cuts only a lane the array reads, and keeps another longer lane whole in one row (when its bytes fit one).
-    std::uint64_t l2_rows(Dim r, Dim c, bool by_columns) const {
+    // The L2 rows an r x c tile of `width`-byte elements takes, as L-CA lays it out (l2_program.hpp,
+    // DistributedLayout): by rows, r lanes of c elements, or by columns (a gemm's B), c lanes of r, one lane a row.
+    // A lane the array reads (`array_read`) and longer than its side (R by rows, C by columns) is cut into vectors of
+    // that depth, one vector a row, the lanes' vectors tile-major. Any other lane stays whole in one row when its
+    // bytes fit one (CodeRabbit on #940); one that does not (L-CA refuses that program) is cut by the row's elements.
+    std::uint64_t l2_rows(Dim r, Dim c, std::uint64_t width, bool by_columns, bool array_read) const {
         const std::uint64_t lanes = by_columns ? c : r, n = by_columns ? r : c;
+        if (!array_read) {
+            if (width == 0 || n * width <= l2_row_bytes_) return lanes;
+            const std::uint64_t per_row = std::max<std::uint64_t>(1, l2_row_bytes_ / width);
+            return lanes * ((n - 1) / per_row + 1);
+        }
         const std::uint64_t d = by_columns ? depth_cols_ : depth_rows_;
         const std::uint64_t vectors = d && n > d ? (n - 1) / d + 1 : 1;
         return vectors == 1 ? lanes : (vectors - 1) * d + lanes;
@@ -283,23 +289,29 @@ inline std::vector<LegPath> decompose(const DistributedProgram& p, const TilePro
 
     // Each element at its operand's width, padded to whole beats, as L-T1 and L-CA size it (#786, #415).
     const auto bytes_of = [&](const TileCoord& t) -> std::uint64_t { return tile_bytes(shapes.operand(t.operand), t); };
-    // The feeds L-CA lays out by columns: those that fill the slot a gemm reads as its B (its second operand).
-    std::set<std::size_t> by_columns;
+    // The feeds the array reads (those that fill a slot a gemm reads as its A or B), and of them those L-CA lays out
+    // by columns (a gemm's B, its second operand).
+    std::set<std::size_t> array_fed, by_columns;
     {
         std::map<SlotRef, std::size_t> filled;   // an L2 slot, and the feed that last filled it
         for (const std::size_t i : executed) {
             const MeshAction& a = p.actions.at(i);
             if (a.kind == MeshAction::Kind::Feed && a.to && a.to->pool == SlotRef::Pool::L2) filled[*a.to] = i;
-            if (a.kind == MeshAction::Kind::Call && a.op == "gemm" && a.args.size() > 1)
-                if (const auto f = filled.find(a.args[1]); f != filled.end()) by_columns.insert(f->second);
+            if (a.kind == MeshAction::Kind::Call && a.op == "gemm")
+                for (std::size_t k = 0; k < 2 && k < a.args.size(); ++k)
+                    if (const auto f = filled.find(a.args[k]); f != filled.end()) {
+                        array_fed.insert(f->second);
+                        if (k == 1) by_columns.insert(f->second);
+                    }
         }
     }
     // A bank's hop. An L2 bank's carries the rows the tile takes there (Hop::rows); an L3 bank's is timed by bytes.
-    const auto bank_hop = [&](const SlotRef& s, Verb v, const TileCoord& t, bool columns = false) {
+    const auto bank_hop = [&](const SlotRef& s, Verb v, const TileCoord& t, bool columns = false, bool array = false) {
         Hop h = make_hop(res.bank(s), v);
         if (s.pool == SlotRef::Pool::L2) {
             const TensorOperand& o = shapes.operand(t.operand);
-            h.rows = res.l2_rows(o.row_end(t.ti) - o.row_begin(t.ti), o.col_end(t.tj) - o.col_begin(t.tj), columns);
+            h.rows = res.l2_rows(o.row_end(t.ti) - o.row_begin(t.ti), o.col_end(t.tj) - o.col_begin(t.tj),
+                                 element_width(o.type), columns, array);
         }
         return h;
     };
@@ -358,7 +370,7 @@ inline std::vector<LegPath> decompose(const DistributedProgram& p, const TilePro
                         path.push_back(make_hop({ResourceKind::NocLink, from.node, static_cast<std::uint32_t>(a.to->node)}, Verb::Write));
                         if (a.kind == MeshAction::Kind::Push && a.to->pool == SlotRef::Pool::L3) l = Lt2Leg::Hop;
                     }
-                    path.push_back(bank_hop(*a.to, Verb::Write, a.written(), by_columns.count(i) != 0));
+                    path.push_back(bank_hop(*a.to, Verb::Write, a.written(), by_columns.count(i) != 0, array_fed.count(i) != 0));
                 }
                 leg(i, l, a.tile, bytes_of(a.tile), std::move(path));
                 // Its side operands: an epilogue's, a permuted feed's pivot. Each read into the mover.
@@ -380,8 +392,8 @@ inline std::vector<LegPath> decompose(const DistributedProgram& p, const TilePro
                 for (std::size_t k = first; k < own && k < a.args.size(); ++k) {
                     const TileCoord& t = tile_at(a.args[k], i);
                     leg(i, Lt2Leg::Stream, t, bytes_of(t),
-                        {bank_hop(a.args[k], Verb::Read, t, a.op == "gemm" && k == 1), make_hop(str, Verb::Write),
-                         make_hop(cf, Verb::Push)});
+                        {bank_hop(a.args[k], Verb::Read, t, a.op == "gemm" && k == 1, a.op == "gemm" && k < 2),
+                         make_hop(str, Verb::Write), make_hop(cf, Verb::Push)});
                 }
                 // The operands it does not stream (an epilogue's, which the Combiner applies on the result path; a
                 // laswp's pivot): each read from its L2 bank into the node's Streamer.

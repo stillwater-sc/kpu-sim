@@ -945,6 +945,16 @@ TEST_CASE("L-T2: an L2 bank serves a tile's L2 rows, one vector a row, whatever 
         CHECK(a_blocks == 4);
         CHECK(a_feed == Catch::Approx(16 * row_time));
     }
+    // A lane the array reads, longer than its side, is cut into vectors of the side, one a row; any other lane stays
+    // whole in one row when its bytes fit (CodeRabbit on #940). This deck's array is 64x64.
+    REQUIRE(d.cluster->compute_tile.fabric.pe_rows == 64);
+    REQUIRE(d.cluster->compute_tile.fabric.pe_cols == 64);
+    CHECK(res.l2_rows(1, 64, 1, false, false) == 1);     // an epilogue's 1x64 int8 row: one row
+    CHECK(res.l2_rows(1, 128, 1, false, true) == 65);    // read by the array: lane 0's vectors at rows 0 and 64
+    CHECK(res.l2_rows(64, 128, 1, false, true) == 128);  // 64 lanes of 2 vectors, tile-major
+    CHECK(res.l2_rows(128, 64, 1, true, true) == 128);   // by columns: 64 lanes of 128, cut at C = 64
+    CHECK(res.l2_rows(1, 32, 4, false, false) == 2);     // 128 bytes do not fit a row: two of 16 fp32 elements
+    CHECK(res.l2_rows(16, 16, 4, false, false) == 16);
     {
         // A gemm's B is laid out by its columns: B's 4x2 tile is 2 lanes of 4, 2 rows; A's 2x4 is 2 lanes, 2 rows; by
         // rows B's would be 4.

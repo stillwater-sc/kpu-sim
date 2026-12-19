@@ -33,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   L-CA's bytes.
   - **An L2 bank serves rows, not bytes.** L-CA puts one vector in a 64-byte L2 row (#909), so a 16x16 int8 tile
     takes 16 rows, as an fp32 one does. L-T2's L2 bank hops carry the rows the tile takes (`Hop::rows`: by rows, or
-    by columns for a gemm's B, a lane longer than the array's side cut into vectors), and a block holds the bank for
+    by columns for a gemm's B; a lane the array reads cut into vectors of its side, any other lane whole in a row when it fits), and a block holds the bank for
     its share of them. Every other resource is timed by bytes. Found by CodeRabbit on #940.
 
 - **One vector an L2 row; a slot holds a residency's tile sequence, tile-major** (#909, block-algebra step 1b,
