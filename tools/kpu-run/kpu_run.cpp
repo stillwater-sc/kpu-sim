@@ -1081,7 +1081,20 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path,
         }
     };
     std::string tileops_artifact;   // trace.tileops, once it is written (below): a run that fails after keeps it
+    // The sweep's L-T1 and L-T2 cells: a level's makespan, or why it has none. Applied when the run's summary is made,
+    // and by a run that fails before it (fail, below), so no cell is left without its state (CodeRabbit on #933).
+    const auto lt_cells = [&] {
+        if (!row) return;
+        const auto cell = [](std::string& c, bool ran, const std::string& line, const std::string& bad) {
+            if (!bad.empty()) c = "FAILED";
+            else if (!ran) c = line.find("not run") != std::string::npos ? "not run" : "not timed";
+        };
+        cell(row->lt1, row->lt1 != "-", lt1_line, lt1_bad);
+        cell(row->lt2, row->lt2 != "-", lt2_line, lt2_bad);
+    };
     const auto fail = [&](const std::string& why, int code) {
+        lt_cells();
+        if (row && row->lca == "-") row->lca = "FAILED";   // the run failed before L-CA's result: its summary says why
         std::cerr << "kpu-run: " << why << "\n";
         std::cout << lt1_line << lt2_line;
         if (manifest) {
@@ -1236,13 +1249,8 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path,
     }
     summary << lt1_line << lt2_line;
     std::cout << summary.str();
-    if (row) {   // the sweep's cells: a level's number, or why it has none
-        const auto cell = [](std::string& c, bool ran, const std::string& line, const std::string& bad) {
-            if (!bad.empty()) c = "FAILED";
-            else if (!ran) c = line.find("not run") != std::string::npos ? "not run" : "not timed";
-        };
-        cell(row->lt1, row->lt1 != "-", lt1_line, lt1_bad);
-        cell(row->lt2, row->lt2 != "-", lt2_line, lt2_bad);
+    if (row) {   // the sweep's cells: L-CA's number, or why it has none (L-T1's and L-T2's: lt_cells, above)
+        lt_cells();
         if (!lca_not_run.empty()) row->lca = "not run";
         else if (!r.ok || !laws.empty()) row->lca = "FAILED";
         else row->lca = std::to_string(r.kpu_cycles);
@@ -1369,6 +1377,21 @@ int run_dcsp_sweep(const std::vector<std::string>& a, const std::string& path, c
                 }
             seen.push_back(at);
         }
+        // Nor a link anywhere in a run directory an earlier run left: one run's file linked into another's, or to the
+        // table, would have one run write over the other's (CodeRabbit on #933). A run writes no links of its own.
+        for (const std::string& d : dirs) {
+            namespace fs = std::filesystem;
+            std::error_code lec;
+            const fs::path top = run_dir + "/" + d;
+            if (!fs::is_directory(fs::symlink_status(top, lec))) continue;   // absent (or the check above's case)
+            for (fs::recursive_directory_iterator it(top, fs::directory_options::none, lec), end; !lec && it != end;
+                 it.increment(lec))
+                if (it->is_symlink(lec)) {
+                    std::cerr << "kpu-run: the sweep's run directory " << d << " holds a link, " << it->path().string()
+                              << "; a sweep's runs write only their own files. Remove it, or use another --run-dir\n";
+                    return 2;
+                }
+        }
         std::error_code ec;
         const auto st = std::filesystem::symlink_status(run_dir + "/sweep.txt", ec);
         if (std::filesystem::exists(st) && !std::filesystem::is_regular_file(st)) {
@@ -1396,6 +1419,9 @@ int run_dcsp_sweep(const std::vector<std::string>& a, const std::string& path, c
         SweepRow row;
         row.deploy = dirs[i];
         const int code = run_dcsp_program(one, path, &row);
+        // A run that stopped before a level (a refusal of its deployment, say) ran none of what is left.
+        for (std::string* c : {&row.lt1, &row.lt2, &row.lca})
+            if (*c == "-") *c = code == 0 ? "not run" : "not run (exit " + std::to_string(code) + ")";
         std::cout.flush();
         rows.push_back(row);
         codes.push_back(code);

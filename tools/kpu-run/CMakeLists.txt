@@ -225,7 +225,7 @@ if(KPU_BUILD_TESTS)
     if(UNIX)
         set(_sw ${CMAKE_CURRENT_BINARY_DIR}/runs/sweep_links)
         add_test(NAME kpu_run_dcsp_sweep_links_setup
-            COMMAND sh -c "rm -rf '${_sw}' && mkdir -p '${_sw}/kpu_dmm_1x1' && ln -s kpu_dmm_1x1 '${_sw}/kpu_dmm_1x1_s1' && mkdir -p '${_sw}/t' && ln -s /dev/null '${_sw}/t/sweep.txt'")
+            COMMAND sh -c "rm -rf '${_sw}' && mkdir -p '${_sw}/kpu_dmm_1x1' && ln -s kpu_dmm_1x1 '${_sw}/kpu_dmm_1x1_s1' && mkdir -p '${_sw}/t' && ln -s /dev/null '${_sw}/t/sweep.txt' && mkdir -p '${_sw}/f/kpu_dmm_1x1' '${_sw}/f/kpu_dmm_1x1_s1' && ln -s ../kpu_dmm_1x1_s1/summary.txt '${_sw}/f/kpu_dmm_1x1/summary.txt'")
         set_tests_properties(kpu_run_dcsp_sweep_links_setup PROPERTIES FIXTURES_SETUP sweep_links)
         add_test(NAME kpu_run_dcsp_sweep_refuses_one_directory_twice
             COMMAND ${CMAKE_COMMAND}
@@ -243,9 +243,29 @@ if(KPU_BUILD_TESTS)
                 -DMUST_MATCH=sweep.txt.is.not.a.regular.file
                 "-DMUST_NOT_MATCH=== "
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        add_test(NAME kpu_run_dcsp_sweep_refuses_a_linked_file
+            COMMAND ${CMAKE_COMMAND}
+                -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8_t4.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_s1.json$<SEMICOLON>--run-dir$<SEMICOLON>${_sw}/f
+                -DEXPECT_CODE=2
+                -DMUST_MATCH=run.directory.kpu_dmm_1x1.holds.a.link
+                "-DMUST_NOT_MATCH=== "
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_dcsp_sweep_refuses_a_linked_file PROPERTIES FIXTURES_REQUIRED sweep_links
+                             LABELS "program;driver;cycle;dmm")
         set_tests_properties(kpu_run_dcsp_sweep_refuses_one_directory_twice kpu_run_dcsp_sweep_refuses_a_linked_table
                              PROPERTIES FIXTURES_REQUIRED sweep_links LABELS "program;driver;cycle;dmm")
     endif()
+    # A run that stops before its levels (a deployment of two devices) has every cell say so, not "-" (CodeRabbit on
+    # #933), and the next deployment runs.
+    add_test(NAME kpu_run_dcsp_sweep_row_of_a_run_that_stops
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8_t4.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/two_devices.json$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json
+            -DEXPECT_CODE=2
+            "-DMUST_MATCH=two_devices +- +not run .exit 2. +not run .exit 2. +not run .exit 2. +2.*kpu_dmm_1x1 +dmm1x1 +[0-9]+ +[0-9]+ +[0-9]+ +0"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    set_tests_properties(kpu_run_dcsp_sweep_row_of_a_run_that_stops PROPERTIES LABELS "program;driver;cycle;dmm")
     # What names one output for the run is refused in a sweep, before anything runs.
     add_test(NAME kpu_run_dcsp_sweep_refuses_one_output
         COMMAND ${CMAKE_COMMAND}
