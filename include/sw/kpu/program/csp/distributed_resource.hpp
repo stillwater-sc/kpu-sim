@@ -176,7 +176,7 @@ struct Lt2Clocks {
 // The resources of one dmm_mesh device (§3.1): how many transactions each serves at once, and its rate per port.
 class Resources {
 public:
-    Resources(const platform::DeviceSpecification& d, Dim nodes, Lt2Clocks clk = {}) : element_bytes_(d.element_bytes) {
+    Resources(const platform::DeviceSpecification& d, Dim nodes, Lt2Clocks clk = {}) {
         if (d.topology != "dmm_mesh")
             throw std::invalid_argument("L-T2: a csp 2 program runs on a dmm_mesh; this device is '" + d.topology + "'");
         if (!d.memory.dram)
@@ -185,7 +185,7 @@ public:
         l3_banks_ = c.l3_tile.banks;
         l2_banks_ = c.compute_tile.l2.banks;
         if (l3_banks_ == 0 || l2_banks_ == 0 || c.l3_tile.bank_ports == 0 || c.compute_tile.streamers.count == 0 ||
-            d.memory.dram->channels == 0 || element_bytes_ == 0)
+            d.memory.dram->channels == 0)
             throw std::invalid_argument("L-T2: the deployment declares a resource with no banks, ports or channels");
         if (!(clk.kpu_ghz > 0.0) || !(clk.l2_ghz > 0.0)) throw std::invalid_argument("L-T2: a clock must be positive");
         const platform::DeviceSpecification::MeshNoc noc = d.mesh_noc.value_or(platform::DeviceSpecification::MeshNoc{});
@@ -241,13 +241,11 @@ public:
         return s.pool == SlotRef::Pool::L3 ? ResourceId{ResourceKind::L3Bank, s.node, s.slot % l3_banks_}
                                            : ResourceId{ResourceKind::L2Bank, s.node, s.slot % l2_banks_};
     }
-    Dim element_bytes() const { return element_bytes_; }
 
 private:
     std::map<ResourceId, std::uint32_t> ports_;
     std::map<ResourceKind, double> rate_;
     std::uint32_t l3_banks_ = 1, l2_banks_ = 1;
-    Dim element_bytes_ = 4;
 
     void add(const ResourceId& r, std::uint32_t ports) { ports_[r] = ports; }
 };
@@ -263,11 +261,8 @@ inline std::vector<LegPath> decompose(const DistributedProgram& p, const TilePro
     std::map<SlotRef, TileCoord> held;              // what each slot holds, at this point in the order
     std::map<SlotRef, std::uint32_t> merges_left;   // a result's accumulating calls still to come
 
-    const auto bytes_of = [&](const TileCoord& t) -> std::uint64_t {
-        const TensorOperand& o = shapes.operand(t.operand);
-        return std::uint64_t(o.row_end(t.ti) - o.row_begin(t.ti)) * std::uint64_t(o.col_end(t.tj) - o.col_begin(t.tj)) *
-               res.element_bytes();
-    };
+    // Each element at its operand's width, padded to whole beats, as L-T1 and L-CA size it (#786, #415).
+    const auto bytes_of = [&](const TileCoord& t) -> std::uint64_t { return tile_bytes(shapes.operand(t.operand), t); };
     const auto tile_at = [&](const SlotRef& s, std::size_t i) -> const TileCoord& {
         const auto it = held.find(s);
         if (it == held.end())

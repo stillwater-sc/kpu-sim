@@ -114,7 +114,8 @@ TileFlowRecord build_csp2_record(const csp::DistributedProgram& p, const csp::Di
     rec.element_bytes = d.element_bytes;
     for (const std::string& name : operands.operand_order()) {
         const TensorOperand& o = operands.operand(name);
-        rec.operands.push_back({o.name, o.rows, o.cols, o.tile_rows, o.tile_cols});
+        rec.operands.push_back({o.name, o.rows, o.cols, o.tile_rows, o.tile_cols,
+                                static_cast<Dim>(csp::element_width(o.type))});
     }
 
     // ---- tiles, and the node each action runs on (its process's)
@@ -401,9 +402,11 @@ void write_tflow(const TileFlowRecord& rec, const std::string& dir) {
     m["movers"] = mv;
     m["element_bytes"] = rec.element_bytes;
     json opd = json::array();
-    for (const OperandShape& o : rec.operands)
-        opd.push_back(json{{"name", o.name}, {"rows", o.rows}, {"cols", o.cols},
-                           {"tile_rows", o.tile_rows}, {"tile_cols", o.tile_cols}});
+    for (const OperandShape& o : rec.operands) {
+        json j{{"name", o.name}, {"rows", o.rows}, {"cols", o.cols}, {"tile_rows", o.tile_rows}, {"tile_cols", o.tile_cols}};
+        if (o.element_bytes) j["element_bytes"] = o.element_bytes;
+        opd.push_back(j);
+    }
     m["operands"] = opd;
     json tl = json::array();
     for (const Tile& t : rec.tiles) tl.push_back(json::array({t.operand, t.ti, t.tj}));
@@ -590,7 +593,7 @@ TileFlowRecord read_tflow(const std::string& dir) {
         for (const json& o : m.at("operands"))
             rec.operands.push_back({o.at("name").get<std::string>(), o.at("rows").get<Dim>(),
                                     o.at("cols").get<Dim>(), o.at("tile_rows").get<Dim>(),
-                                    o.at("tile_cols").get<Dim>()});
+                                    o.at("tile_cols").get<Dim>(), o.value("element_bytes", Dim{0})});
     if (m.contains("movers"))
         for (const json& p : m.at("movers"))
             rec.movers.push_back({p.at("name").get<std::string>(), p.at("lanes").get<Dim>()});

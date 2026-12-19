@@ -186,8 +186,9 @@ TEST_CASE("L-T2: a load's tile crosses memory, its DMA engine and its L3 bank in
     REQUIRE(load);
     const TileProgram in = csp::distributed_inputs(p, 3);
     const TensorOperand& o = in.operand(load->tile.operand);
-    const std::uint64_t bytes = std::uint64_t(o.row_end(load->tile.ti) - o.row_begin(load->tile.ti)) *
-                                (o.col_end(load->tile.tj) - o.col_begin(load->tile.tj)) * d.element_bytes;
+    // Its operand's width, padded to whole beats, as L-T1 and L-CA size it (#786, #415): an int8 16x16 tile is 256 B.
+    const std::uint64_t bytes = csp::tile_bytes(o, load->tile);
+    CHECK(bytes == (o.type == "int8" ? 256u : 1024u));
     CHECK(load->bytes == bytes);
     CHECK(load->blocks == (bytes + 63) / 64);
     REQUIRE(load->path.size() == 3);
