@@ -94,6 +94,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A sweep: one csp 2 program on several deployments** (#782, #933). `kpu-run --program P --deploy A --deploy B ...`
+  runs the program once on each deployment, each a full run (every level, every check against L-B), then prints a
+  table: each deployment's device, L-T1's and L-T2's makespans and L-CA's kpu cycles, and its exit code. A level not
+  run, not timed or failed says so. The exit code is the worst run's.
+  - **Run directories.** With `--run-dir D`, each run is `D/<deployment file's stem>/` and the table is
+    `D/sweep.txt`; the debug server lists the runs side by side.
+  - **Refused before any run** (exit 2): two deployments of one stem, or of the stem `sweep.txt`; two run directories
+    that are one; a run directory that is a link or holds a link (symbolic or hard); a `sweep.txt` that is not a
+    regular file of its own; an input (the program, a deployment, `--inputs`) that is the table or lies inside a run
+    directory; and the options that name one output (`--emit-tileops*`, `--step`, `--step-limit`).
+- **M8 checks a machine run's records against each DMA engine's own counts** (#799, #934). `run.json`'s `result`
+  holds a section per engine with a record, keyed by its artifact (`mflow`, `mflow_dma1`, ...): the engine, its DMA
+  counts (loads, stores, fills, bursts, waits by reason) and its channel's DRAM counts. `mflow_check.py` finds a
+  record's section from the artifact whose file is the bundle (`--artifact KEY` names it for a moved record), and a
+  malformed `result` is unreadable (exit 2), never read as "no counts". The memory-subsystem shape still reads.
+
 - **The debug server's workbench, in place of the flat index** (#927, #928).
   - **Three panes.** The left pane holds the runs as a directory tree, grouped by device when a directory holds at
     least 6 runs of at least 2 devices; a filter narrows it. The centre holds one tab per view of the selected run,
@@ -330,6 +346,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   starts from an empty directory and replays its trace (`kpu_run_matmul_guide_*_l0`).
 
 ### Fixed
+
+- **A generated elementwise program no longer deadlocks with many tiles a node** (#813, #931). Row 0's DMA engine did
+  every load before any store, so with more tiles than the L3 slots hold, its first store waited behind loads that
+  waited for the slots that store would free. Each store is now placed among the loads, four after the last load it
+  needs. P6 runs on every mesh with many tiles a node.
+- **`run_distributed` refuses a vector op of more rows than the L1 vector buffer holds** (#910, #932). A vector
+  command takes room for all its rows before it fires, so a 32-row add on a 16-row buffer deadlocked. It is refused,
+  with the rows and the buffer's depth; L-B still runs it.
 
 - **The L-CA stepping references** named the closed driver issue #285; they name #625 (R3) (#881).
 - **A run without L-CA leaves no earlier run's machine records in `--run-dir`** (#872, #877). L-CA does not run on
