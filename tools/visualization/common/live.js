@@ -108,10 +108,19 @@ function tracker(href, base) {
   };
 }
 
+// Whether this page is a view embedded in the workbench: opened with embed=1.
+function embedded(search) {
+  const q = search !== undefined ? search : (typeof location !== "undefined" ? location.search : "");
+  return new URLSearchParams(q).get("embed") === "1";
+}
+
 // Watch the artifact named by query parameter `param`. Returns the EventSource, or null when there
 // is nothing to watch here.
 function watch(param) {
   if (typeof window === "undefined" || !window.EventSource || !/^https?:$/.test(location.protocol)) return null;
+  // Embedded in the debug server's workbench (#927), which watches the run itself: no stream of our own, since
+  // the browser allows 6 connections a host, and each open view would hold one.
+  if (embedded()) return null;
   const v = new URLSearchParams(location.search).get(param);
   if (!v) return null;
   let href;
@@ -140,7 +149,7 @@ function watch(param) {
   return es;
 }
 
-const api = { watch, tracker, notice, recheck, holder, concerns, sameArtifact };
+const api = { watch, tracker, notice, recheck, holder, concerns, sameArtifact, embedded };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 else root.MflowLive = api;
 })(typeof window !== "undefined" ? window : globalThis);

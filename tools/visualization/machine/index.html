@@ -1057,7 +1057,7 @@ async function listOthers() {
 // On the debug server: a bar offers a reload when this run is rewritten (../common/live.js, by its
 // structure record's URL, as the other views watch their artifact).
 async function watchRun() {
-  if (!window.MflowLive || !window.EventSource) return;
+  if (!window.MflowLive || !window.EventSource || MflowLive.embedded()) return;   // the workbench watches it (#927)
   try {
     const runs = (await (await fetch("/api/runs", { cache: "no-store" })).json()).runs;
     const me = runs.find(x => x.id === run), a = me && me.artifacts.find(x => x.name === "structure");

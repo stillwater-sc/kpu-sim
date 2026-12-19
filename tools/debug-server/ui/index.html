@@ -1,0 +1,59 @@
+<!doctype html>
+<!-- tools/debug-server/ui/index.html -- the debug server's workbench (#927): a database of runs as a tree
+     (left), the selected run's views as tabs (centre), and what the run and its views hold (right).
+     SPDX-License-Identifier: MIT
+     Copyright (c) 2024-2026 Stillwater Supercomputing, Inc. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KPU workbench</title>
+<link rel="stylesheet" href="/ui/workbench.css">
+</head>
+<body>
+<header class="bar">
+  <span class="brand">KPU workbench</span>
+  <button type="button" id="open" class="db" title="Open a database: a directory of runs under the server's root">
+    <span class="label">database</span> <span id="db-path">.</span>
+  </button>
+  <span id="live" class="muted" aria-live="polite"></span>
+  <span class="spacer"></span>
+  <a href="/list.html" class="muted">flat list</a>
+  <button type="button" id="toggle-nav" class="icon" title="Show or hide the runs (Alt+1)" aria-pressed="true">&#x2630;</button>
+  <button type="button" id="toggle-info" class="icon" title="Show or hide the information pane (Alt+3)" aria-pressed="true">&#x2139;</button>
+</header>
+<main class="panes" id="panes">
+  <nav id="nav" aria-label="Runs">
+    <div class="pane-head">
+      <input type="search" id="filter" placeholder="Filter runs: name, deck, program, status" aria-label="Filter runs">
+    </div>
+    <div id="tree" class="tree" role="tree" tabindex="0"></div>
+    <div id="nav-foot" class="pane-foot muted"></div>
+  </nav>
+  <div class="split" data-split="left" role="separator" aria-orientation="vertical" title="Drag to resize"></div>
+  <section id="center" aria-label="Views">
+    <div id="tabs" class="tabs" role="tablist"></div>
+    <div id="toolbar" class="toolbar"></div>
+    <div id="notice" class="notice" hidden></div>
+    <div id="stage" class="stage"><div class="placeholder">Select a run in the tree to see its views.</div></div>
+  </section>
+  <div class="split" data-split="right" role="separator" aria-orientation="vertical" title="Drag to resize"></div>
+  <aside id="info" aria-label="Information"></aside>
+</main>
+<dialog id="open-dialog">
+  <form method="dialog" class="open-form">
+    <h2>Open a database</h2>
+    <p class="muted">Any directory under <code id="root-path"></code>. Its runs, and those of every directory under it, fill the tree.</p>
+    <div class="crumbs" id="crumbs"></div>
+    <ul id="dirs" class="dirs"></ul>
+    <div class="actions">
+      <button value="cancel" type="submit">Cancel</button>
+      <button id="open-here" type="button" class="primary">Open this directory</button>
+    </div>
+  </form>
+</dialog>
+<script src="/ui/model.js"></script>
+<script src="/ui/perfetto.js"></script>
+<script src="/ui/workbench.js"></script>
+</body>
+</html>

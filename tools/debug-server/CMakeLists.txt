@@ -8,6 +8,10 @@ if(KPU_PYTHON3)
     add_test(NAME kpu_debug_server
         COMMAND ${KPU_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_kpu_debug_server.py)
     set_tests_properties(kpu_debug_server PROPERTIES LABELS "tools;debug-server")
+    # The workbench (#927): its model and live.js's embedded check, under Node (skipped without Node on PATH).
+    add_test(NAME kpu_debug_workbench
+        COMMAND ${KPU_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_workbench.py)
+    set_tests_properties(kpu_debug_workbench PROPERTIES LABELS "tools;debug-server;viewer")
     # The windowed API (docs/plans/debug-server-hierarchy-views.md step 4): on a hand-built machine run,
     # and on the recorded P4 run that tests/cycle/test_cycle_machine_dflow.cpp writes.
     add_test(NAME kpu_debug_server_machine

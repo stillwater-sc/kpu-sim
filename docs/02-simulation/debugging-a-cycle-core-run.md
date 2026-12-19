@@ -87,11 +87,13 @@ python3 tools/debug-server/kpu_debug_server.py --root build/runs
 On the laptop, run `ssh -L 8080:localhost:8080 <server>` and open `http://localhost:8080`.
 
 - **Security:** the server listens on loopback only, so nothing else can reach it.
-- **The index:** it lists each run with its status, device and artifacts, and links every
-  `.mflow` record to its views. A trace gets an **Open in Perfetto** button.
-- **Live updates:** the index updates as runs appear, change or go. Re-run into the same
-  directory, and a view open on its record shows a bar saying the run has a newer version, with
-  a button that reloads it.
+- **The workbench:** the left pane holds the runs of a database (any directory under the root) as a tree.
+  Select a run, and its views fill the centre, one tab each; an `.mflow` record's five views are five tabs, each
+  with a record picker when the run has one record per DMA engine. The right pane holds the run's result, its
+  command and its artifacts; a trace gets an **Open in Perfetto** button there. The runs as one flat list are at
+  `/list.html`.
+- **Live updates:** the tree updates as runs appear, change or go. Re-run into the same directory, and the
+  workbench shows a bar saying the run has a newer version, with a button that reloads its views.
 
 `tools/debug-server/README.md` has the details.
 

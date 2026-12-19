@@ -210,7 +210,7 @@ class ServerTest(unittest.TestCase):
         try:
             (d / "x.mflow").mkdir()
             (d / "x.mflow" / "manifest.json").write_text(json.dumps(MANIFEST))
-            status, _, body = self.get("/")
+            status, _, body = self.get("/list.html")
             page = body.decode("utf-8")
             self.assertIn("&lt;script&gt;alert(1)&lt;", page)
             self.assertNotIn("<script>alert(1)", page)
@@ -226,7 +226,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(core._trace_kind(big), "trace")
 
     def test_the_index_escapes_what_it_lists(self):
-        status, r, body = self.get("/")
+        status, r, body = self.get("/list.html")
         self.assertEqual(status, 200)
         page = body.decode("utf-8")
         self.assertIn("2026-11-25-mm64", page)
@@ -326,22 +326,347 @@ class ServerTest(unittest.TestCase):
                 self.assertEqual(status, 200)
 
 
+    # -- the workbench (#927) --------------------------------------------------
+    def get_json(self, path):
+        status, _, body = self.get(path)
+        return status, json.loads(body)
+
+    def test_the_workbench_and_its_assets_are_served(self):
+        for path, ctype in (("/", "text/html"), ("/index.html", "text/html"), ("/ui/workbench.js", "javascript"),
+                            ("/ui/model.js", "javascript"), ("/ui/perfetto.js", "javascript"),
+                            ("/ui/workbench.css", "text/css")):
+            status, r, body = self.get(path)
+            self.assertEqual(status, 200, path)
+            self.assertIn(ctype, r.getheader("Content-Type"), path)
+        _, _, page = self.get("/")
+        for needle in (b'id="tree"', b'id="tabs"', b'id="stage"', b'id="info"', b'<script src="/ui/model.js">'):
+            self.assertIn(needle, page)
+        # Nothing outside the ui directory through /ui/.
+        for path in ("/ui/../kpu_debug_server.py", "/ui/%2e%2e/kpu_debug_server.py", "/ui/"):
+            self.assertEqual(self.get(path)[0], 404, path)
+        # The page puts names into the DOM as text, never as markup.
+        _, _, js = self.get("/ui/workbench.js")
+        self.assertNotIn(b"innerHTML", js)
+        self.assertNotIn(b"insertAdjacentHTML", js)
+
+    def test_the_tree_of_the_root(self):
+        status, d = self.get_json("/api/tree")
+        self.assertEqual(status, 200)
+        self.assertEqual(d["db"], "")
+        self.assertEqual(set(d["runs"]), {r["id"] for r in core.discover_runs(self.root)})
+        top = d["tree"]
+        # The root holds its runs directly: run directories and bare bundles, by name.
+        self.assertIn("2026-11-25-mm64", [i for g in top["dirs"] for i in g["runs"]] + top["runs"])
+        self.assertIn("memflow", d["viewers"])
+        self.assertEqual(d["viewers"]["memflow"]["reads"], "mflow")
+        # A run directory's information: its command and result, as kpu-run writes them.
+        self.assertIn("command", d["runs"]["2026-11-25-mm64"])
+
+    def test_the_tree_of_a_database_under_the_root(self):
+        db = self.root / "db"
+        try:
+            for i, dev in enumerate(["a", "a", "a", "b", "b", "b"]):
+                r = db / "flat" / f"run{i}"
+                r.mkdir(parents=True)
+                (r / "run.json").write_text(json.dumps({
+                    "format": "kpu-run", "version": 1, "kind": "dmm", "status": "ok", "device": dev,
+                    "started": f"2026-12-18T00:00:0{i}Z", "artifacts": {}, "program": "matmul",
+                    "command": ["kpu-run", "--run-dir", f"db/flat/run{i}"], "result": {"kpu_cycles": 100 + i},
+                    "exit_code": 0}))
+            deep = db / "nested" / "deeper" / "x.mflow"
+            deep.mkdir(parents=True)
+            (deep / "manifest.json").write_text(json.dumps(MANIFEST))
+            status, d = self.get_json("/api/tree?db=db")
+            self.assertEqual(status, 200)
+            self.assertEqual(d["db"], "db")
+            # Only the database's runs, their ids still relative to the root (so /files/ serves them).
+            self.assertEqual(sorted(d["runs"]), [f"db/flat/run{i}" for i in range(6)] + ["db/nested/deeper/x.mflow"])
+            top = d["tree"]
+            self.assertEqual([f["name"] for f in top["dirs"]], ["flat", "nested"])
+            flat, nested = top["dirs"]
+            # Six runs on two devices: grouped by device, each group in name order.
+            self.assertEqual([(g["kind"], g["name"]) for g in flat["dirs"]], [("group", "a"), ("group", "b")])
+            self.assertEqual(flat["dirs"][0]["runs"], ["db/flat/run0", "db/flat/run1", "db/flat/run2"])
+            self.assertEqual(flat["runs"], [])
+            self.assertEqual(nested["dirs"][0]["name"], "deeper")
+            self.assertEqual(nested["dirs"][0]["path"], "db/nested/deeper")
+            self.assertEqual(nested["dirs"][0]["runs"], ["db/nested/deeper/x.mflow"])
+            r = d["runs"]["db/flat/run3"]
+            self.assertEqual((r["program"], r["command"][0], r["result"]["kpu_cycles"], r["exit_code"]),
+                             ("matmul", "kpu-run", 103, 0))
+            # The same six on one device are not grouped.
+            for i in range(3, 6):
+                m = json.loads((db / "flat" / f"run{i}" / "run.json").read_text())
+                m["device"] = "a"
+                (db / "flat" / f"run{i}" / "run.json").write_text(json.dumps(m))
+            _, d = self.get_json("/api/tree?db=db/flat")
+            self.assertEqual(d["tree"]["dirs"], [])
+            self.assertEqual(len(d["tree"]["runs"]), 6)
+        finally:
+            shutil.rmtree(db, ignore_errors=True)
+
+    def test_a_database_outside_the_root_is_refused(self):
+        for q in ("db=..", "db=../runs", "db=/etc", "db=2026-11-25-mm64/run.json", "db=nope", "db=a%00b",
+                  "db=C:/x"):
+            status, d = self.get_json("/api/tree?" + q)
+            self.assertEqual(status, 404, q)
+            self.assertIn("error", d)
+            status, _ = self.get_json("/api/dirs?path=" + q[3:])
+            self.assertEqual(status, 404, q)
+        if self.symlink:   # a database reached through a link is not opened, even one inside the root
+            self.assertEqual(self.get_json("/api/tree?db=linkdir")[0], 404)
+            self.assertEqual(self.get_json("/api/tree?db=linkdir/runs")[0], 404)
+
+    def test_a_database_that_is_a_run_or_a_bundle_holds_it_at_the_top(self):
+        # A run directory opened as the database: its run, at the top of the tree, no folder above it.
+        _, d = self.get_json("/api/tree?db=2026-11-25-mm64")
+        self.assertEqual(list(d["runs"]), ["2026-11-25-mm64"])
+        self.assertEqual((d["tree"]["runs"], d["tree"]["dirs"]), (["2026-11-25-mm64"], []))
+        # A bundle opened as the database: the run of its one artifact, as its parent lists it.
+        for name, kind in (("bare.mflow", "mflow"), ("bare.aflow", "aflow"), ("run.tflow", "tflow"),
+                           ("machine.dflow", "dflow")):
+            status, d = self.get_json("/api/tree?db=" + name)
+            self.assertEqual(status, 200, name)
+            self.assertEqual(list(d["runs"]), [name], name)
+            self.assertEqual(d["runs"][name]["kind"], kind, name)
+            self.assertEqual(d["tree"]["runs"], [name], name)
+
+    def test_an_absolute_database_path_is_refused_even_when_the_relative_one_exists(self):
+        self.assertEqual(self.get_json("/api/tree?db=2026-11-25-mm64")[0], 200)
+        for q in ("/2026-11-25-mm64", "//2026-11-25-mm64", "%2F2026-11-25-mm64"):
+            self.assertEqual(self.get_json("/api/tree?db=" + q)[0], 404, q)
+            self.assertEqual(self.get_json("/api/dirs?path=" + q)[0], 404, q)
+        # A trailing slash is the same directory.
+        self.assertEqual(self.get_json("/api/tree?db=2026-11-25-mm64/")[1]["db"], "2026-11-25-mm64")
+
+    def test_a_watched_database_replaced_by_a_link_scans_empty(self):
+        if not self.symlink:
+            self.skipTest("this filesystem cannot make symlinks")
+        db = self.root / "swapped"
+        (db / "r1").mkdir(parents=True)
+        self.addCleanup(lambda: (db.unlink() if db.is_symlink() else shutil.rmtree(db, True)))
+        (db / "r1" / "run.json").write_text(run_json("s1"))
+        live = Live(self.root)
+        sub = live.subscribe(core.database(self.root, "swapped"))
+        # The directory goes, and a link to a run outside the root takes its name.
+        shutil.rmtree(db)
+        os.symlink(self.tmp / "elsewhere", db)
+        live.poll()
+        name, run = sub.events.get_nowait()
+        self.assertEqual((name, run["id"]), ("run-removed", "swapped/r1"))
+        self.assertTrue(sub.events.empty())   # nothing from outside the root
+        # The directory comes back: its runs are sent again.
+        db.unlink()
+        (db / "r1").mkdir(parents=True)
+        (db / "r1" / "run.json").write_text(run_json("s1"))
+        live.poll()
+        self.assertEqual([(n, r["id"]) for n, r in [sub.events.get_nowait()]], [("run-added", "swapped/r1")])
+        live.unsubscribe(sub)
+
+    def test_a_run_json_that_is_not_a_run_does_not_hide_a_bundle(self):
+        b = self.root / "odd.mflow"
+        b.mkdir()
+        self.addCleanup(shutil.rmtree, b, True)
+        (b / "manifest.json").write_text(json.dumps(MANIFEST))
+        (b / "run.json").write_text("{}")
+        # Opened directly or listed from its parent, the same run: the bundle's.
+        _, d = self.get_json("/api/tree?db=odd.mflow")
+        self.assertEqual([(i, r["kind"]) for i, r in d["runs"].items()], [("odd.mflow", "mflow")])
+        self.assertIn("odd.mflow", {r["id"] for r in core.discover_runs(self.root)})
+        # And Open does not call it a run directory.
+        _, d = self.get_json("/api/dirs")
+        self.assertFalse({x["name"]: x for x in d["dirs"]}["odd.mflow"]["run"])
+
+    def test_open_calls_a_directory_a_run_as_discovery_does(self):
+        _, d = self.get_json("/api/dirs")
+        names = {x["name"]: x["run"] for x in d["dirs"]}
+        self.assertTrue(names["2026-11-25-mm64"])
+        if self.symlink:   # its run.json is a link: discovery does not read it, and Open does not call it a run
+            self.assertFalse(names["linked-run"])
+
+    def test_a_manifest_with_an_odd_device_does_not_break_the_tree(self):
+        db = self.root / "odd-devices"
+        self.addCleanup(shutil.rmtree, db, True)
+        for i, dev in enumerate([[], 7, "a", "a", "b", "b", None]):
+            r = db / f"r{i}"
+            r.mkdir(parents=True)
+            (r / "run.json").write_text(json.dumps({"format": "kpu-run", "version": 1, "status": "ok", "device": dev,
+                                                    "started": "2026-12-18T00:00:00Z", "artifacts": {}}))
+        status, d = self.get_json("/api/tree?db=odd-devices")
+        self.assertEqual(status, 200)
+        self.assertEqual(d["runs"]["odd-devices/r0"]["device"], None)
+        self.assertEqual(d["runs"]["odd-devices/r1"]["device"], None)
+        # Two named devices: grouped, the runs naming none in a group of their own, last.
+        self.assertEqual([(g["name"], g["runs"]) for g in d["tree"]["dirs"]],
+                         [("a", ["odd-devices/r2", "odd-devices/r3"]), ("b", ["odd-devices/r4", "odd-devices/r5"]),
+                          (core.NO_DEVICE, ["odd-devices/r0", "odd-devices/r1", "odd-devices/r6"])])
+
+    def test_runs_on_one_device_and_some_on_none_are_not_grouped(self):
+        db = self.root / "one-device"
+        self.addCleanup(shutil.rmtree, db, True)
+        for i in range(5):
+            r = db / f"r{i}"
+            r.mkdir(parents=True)
+            (r / "run.json").write_text(run_json("s1"))
+        (db / "t.json").write_text('{"traceEvents": [{"ph": "X", "name": "x"}]}')   # a bare trace: no device
+        _, d = self.get_json("/api/tree?db=one-device")
+        self.assertEqual(d["tree"]["dirs"], [])
+        self.assertEqual(len(d["tree"]["runs"]), 6)
+
+    def test_a_root_that_is_a_bundle_is_its_run_to_the_tree_and_the_poller_alike(self):
+        tmp = Path(tempfile.mkdtemp(prefix="kpu-debug-bundle-root-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "manifest.json").write_text(json.dumps(MANIFEST))
+        self.assertEqual([r["id"] for r in core.discover_runs(tmp)], ["."])
+        self.assertEqual([r["id"] for r in core.discover_runs(tmp, core.database(tmp, ""))], ["."])
+        live = Live(tmp)
+        sub = live.subscribe(core.database(tmp, ""))
+        time.sleep(0.01)
+        (tmp / "manifest.json").write_text(json.dumps(dict(MANIFEST, tables={"x": 1})))
+        live.poll()
+        self.assertEqual(sub.events.get_nowait()[0], "run-changed")
+
+    def test_open_lists_the_directories_under_one(self):
+        status, d = self.get_json("/api/dirs")
+        self.assertEqual(status, 200)
+        self.assertEqual((d["path"], d["parent"]), ("", None))
+        names = {x["name"]: x for x in d["dirs"]}
+        self.assertTrue(names["2026-11-25-mm64"]["run"])
+        self.assertFalse(names["bare.mflow"]["run"])
+        self.assertNotIn("linkdir", names)   # a link is not listed
+        status, d = self.get_json("/api/dirs?path=2026-11-25-mm64")
+        self.assertEqual((d["path"], d["parent"]), ("2026-11-25-mm64", ""))
+        self.assertEqual([x["name"] for x in d["dirs"]], ["mem.mflow"])
+
+    def test_the_poller_scans_only_the_databases_watched(self):
+        live = Live(self.root)   # not started: poll by hand
+        self.assertEqual(live.poll(), [])     # no stream, nothing scanned
+        self.assertEqual(live.scans, {})
+        db = self.root / "watched"
+        (db / "r1").mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, db, True)
+        (db / "r1" / "run.json").write_text(run_json("s1"))
+        wide, narrow = live.subscribe(), live.subscribe(core.database(self.root, "watched"))
+        self.assertEqual(set(live.scans), {None, db.resolve()})
+        self.assertEqual([r["id"] for r in live.scans[db.resolve()]], ["watched/r1"])
+        # A run written in the database: each stream that sees it gets it once.
+        (db / "r2").mkdir()
+        (db / "r2" / "run.json").write_text(run_json("s1"))
+        live.poll()
+        self.assertEqual(narrow.events.get_nowait()[1]["id"], "watched/r2")
+        self.assertEqual(wide.events.get_nowait()[1]["id"], "watched/r2")
+        # A run written outside it reaches only the root's stream.
+        (self.root / "elsewhere-run").mkdir()
+        self.addCleanup(shutil.rmtree, self.root / "elsewhere-run", True)
+        (self.root / "elsewhere-run" / "run.json").write_text(run_json("s1"))
+        live.poll()
+        self.assertEqual(wide.events.get_nowait()[1]["id"], "elsewhere-run")
+        self.assertTrue(narrow.events.empty())
+        # The root's stream goes: only the database is scanned from then on.
+        live.unsubscribe(wide)
+        self.assertEqual(set(live.scans), {db.resolve()})
+        live.unsubscribe(narrow)
+        self.assertEqual(live.scans, {})
+
+    def test_discovery_checks_each_directory_at_its_read(self):
+        # The race CodeRabbit found: a database checked, then swapped for a link out of the root before its scan.
+        # Discovery is handed the stored path, and must not follow the link.
+        if not self.symlink:
+            self.skipTest("this filesystem cannot make symlinks")
+        db = self.root / "raced"
+        (db / "r1").mkdir(parents=True)
+        (db / "r1" / "run.json").write_text(run_json("s1"))
+        base = core.database(self.root, "raced")
+        self.assertIsNotNone(base)
+        shutil.rmtree(db)
+        os.symlink(self.tmp / "elsewhere", db)   # holds a kpu-run run.json (device "outside-device")
+        self.addCleanup(db.unlink)
+        self.assertEqual(core.discover_runs(self.root, base), [])
+        self.assertIsNone(core.run_manifest(base, self.root.resolve()))
+        # A directory under a database swapped the same way, below the start: not followed either.
+        sub = self.root / "raced2" / "inner"
+        sub.parent.mkdir()
+        self.addCleanup(shutil.rmtree, sub.parent, True)
+        os.symlink(self.tmp / "elsewhere", sub)
+        self.assertEqual(core.discover_runs(self.root, core.database(self.root, "raced2")), [])
+        self.assertFalse(core.unlinked(self.root.resolve(), sub))
+        self.assertTrue(core.unlinked(self.root.resolve(), self.root.resolve() / "2026-11-25-mm64"))
+
+    def test_open_does_not_list_a_directory_swapped_for_a_link(self):
+        # The same race, for Open: a directory checked as a database, then swapped for a link out of the root.
+        if not self.symlink:
+            self.skipTest("this filesystem cannot make symlinks")
+        outside = self.tmp / "outside-dirs"
+        (outside / "secret-project").mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, outside, True)
+        real = core.database
+        db = self.root / "listed"
+        db.mkdir()
+        self.addCleanup(lambda: (db.unlink() if db.is_symlink() else shutil.rmtree(db, True)))
+
+        def swapped_after_check(root, rel):   # the directory is replaced just after it passes
+            got = real(root, rel)
+            if rel == "listed" and got is not None and not db.is_symlink():
+                db.rmdir()
+                os.symlink(outside, db)
+            return got
+
+        core.database = swapped_after_check
+        try:
+            d = core.list_dirs(self.root, "listed")
+        finally:
+            core.database = real
+        self.assertEqual(d["dirs"], [])
+
+    def test_a_root_given_through_a_link_still_watches_its_databases(self):
+        # macOS's temporary directory is /var, a link to /private/var; Windows' can be an 8.3 name. A poller given
+        # the root as written must still see the databases core.database resolves under it.
+        if not self.symlink:
+            self.skipTest("this filesystem cannot make symlinks")
+        link = self.tmp / "root-link"
+        os.symlink(self.root, link)
+        self.addCleanup(link.unlink)
+        db = self.root / "via-link"
+        (db / "r1").mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, db, True)
+        (db / "r1" / "run.json").write_text(run_json("s1"))
+        live = Live(link)
+        sub = live.subscribe(core.database(link, "via-link"))
+        (db / "r2").mkdir()
+        (db / "r2" / "run.json").write_text(run_json("s1"))
+        live.poll()
+        self.assertEqual(sub.events.get_nowait()[1]["id"], "via-link/r2")
+        live.unsubscribe(sub)
+
+    def test_an_event_stream_on_a_database_outside_the_root_is_refused(self):
+        self.assertEqual(self.get("/api/events?db=..")[0], 404)
+        self.assertEqual(self.get("/api/events?db=nope")[0], 404)
+
+    def test_the_tree_api_never_writes(self):
+        for method in ("POST", "PUT", "DELETE"):
+            self.assertEqual(self.get("/api/tree", method=method)[0], 405)
+
     # -- Open in Perfetto ----------------------------------------------------
     def test_every_trace_has_an_open_in_perfetto_button(self):
-        _, _, body = self.get("/")
+        _, _, body = self.get("/list.html")
         page = body.decode("utf-8")
         # The run's Perfetto export and the bare Chrome trace; nothing else is a trace.
         buttons = re.findall(r'<button type="button" class="perfetto" data-url="([^"]*)" data-name="([^"]*)">', page)
         self.assertEqual(sorted(buttons), [("/files/2026-11-25-mm64/trace.json", "2026-11-25-mm64/perfetto"),
                                            ("/files/dram.json", "dram.json/dram.json")])
+        # The handover is /ui/perfetto.js, which the workbench loads too.
+        self.assertIn('<script src="/ui/perfetto.js"></script>', page)
+        status, _, js = self.get("/ui/perfetto.js")
+        self.assertEqual(status, 200)
+        js = js.decode("utf-8")
         # The trace goes to Perfetto's origin only, after its PONG, and from the tab the click opened.
-        self.assertIn('const PERFETTO = "https://ui.perfetto.dev";', page)
-        self.assertIn('ev.origin !== PERFETTO || ev.source !== win || ev.data !== "PONG"', page)
-        self.assertIn("win.postMessage({ perfetto: { buffer,", page)
-        self.assertIn("}, PERFETTO, [buffer]);", page)   # transferred, not copied
+        self.assertIn('const PERFETTO = "https://ui.perfetto.dev";', js)
+        self.assertIn('ev.origin !== PERFETTO || ev.source !== win || ev.data !== "PONG"', js)
+        self.assertIn("win.postMessage({ perfetto: { buffer,", js)
+        self.assertIn("}, PERFETTO, [buffer]);", js)   # transferred, not copied
 
     def test_each_row_names_its_run_for_the_live_list(self):
-        _, _, body = self.get("/")
+        _, _, body = self.get("/list.html")
         self.assertIn(b'<tr data-id="2026-11-25-mm64">', body)
         self.assertIn(b'<div class="panel" id="runs">', body)
         self.assertIn(b'new EventSource("/api/events")', body)

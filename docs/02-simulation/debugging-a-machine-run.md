@@ -138,17 +138,19 @@ python3 tools/debug-server/kpu_debug_server.py --root runs
 
 On the laptop, run `ssh -N -L 8080:localhost:8080 <server>` and open `http://localhost:8080`.
 
-The index lists each run with its status and device, and links what opens it:
+The page is the workbench. Its left pane holds the runs under a database you **Open**: any directory under the root, as a tree.
+Select a run and its views fill the centre, one tab a view. The right pane shows the run's result, the command that
+wrote it, and its artifacts (`tools/debug-server/README.md`, "The workbench"). The runs as one flat list are at
+`/list.html`. The views a run gets:
 
 | What | Opens in |
 |---|---|
-| a machine run (it has `structure.json` and `xue/`) | **the Machine view**, `[machine view]` on its row |
+| a machine run (it has `structure.json` and `xue/`) | **the Machine view**, its own tab |
 | its `structure` artifact | **the floorplan viewer** |
 | its `dflow` artifact, and any `.dflow` bundle (versions 1 to 7) | **the domain-flow debugger** |
 | an `.mflow` record | the memory-side debugger and the four DRAM views (see the companion guide) |
 
-The index updates as runs appear, change or go. A view open on a run that is rewritten shows a bar
-offering to reload it.
+The tree updates as runs appear, change or go. When the selected run is rewritten, a bar offers to reload its views.
 
 ## 4. View
 
