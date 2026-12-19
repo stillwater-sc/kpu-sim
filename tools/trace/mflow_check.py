@@ -319,8 +319,10 @@ def load_run(path, bundle=None, key=None):
     if not isinstance(arts, dict):
         raise Unreadable(f"{p}: artifacts is not an object")
     res = run.get("result")
+    if res is None:
+        return None   # no result: still running, or an error
     if not isinstance(res, dict):
-        return None
+        raise Unreadable(f"{p}: result is not an object")
     engine = None
     if key is None and bundle is not None:
         key = _artifact_key(arts, bundle)
@@ -331,7 +333,9 @@ def load_run(path, bundle=None, key=None):
         engine = sec.get("engine")
         if not _int(engine) or engine < 0:
             raise Unreadable(f"{p}: result.{key}.engine is {engine!r}, not an engine's number")
-    elif isinstance(res.get("dma"), dict) and isinstance(res.get("dram"), dict):
+    elif "dma" in res or "dram" in res:   # a memory-subsystem run's one engine
+        if not isinstance(res.get("dma"), dict) or not isinstance(res.get("dram"), dict):
+            raise Unreadable(f"{p}: result.dma and result.dram are not both objects of counts")
         sec = res
     else:
         return None

@@ -254,6 +254,16 @@ class MflowCheckRunSelfTest(unittest.TestCase):
                 self.assertEqual(code, 2)
                 self.b.run = saved
 
+    def test_a_malformed_result_is_refused_not_skipped(self):
+        # A result that is not an object, or a memory-subsystem shape with a section that is not one, is unreadable
+        # (exit 2): read as "no counts" it would skip M8 and pass (local review).
+        for bad in (7, {"dma": [], "dram": {}}, {"dma": {}}):
+            with self.subTest(result=bad):
+                self.b.run["result"] = bad
+                self.b.save_run()
+                code, _ = run(self.b.dir)
+                self.assertEqual(code, 2)
+
     def test_an_unreadable_run_is_refused(self):
         (self.b.root / "run.json").write_text("{not json")
         code, _ = run(self.b.dir, "--run", str(self.b.root / "run.json"))
