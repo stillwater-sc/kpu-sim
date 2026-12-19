@@ -877,7 +877,7 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path,
         // summary.txt was overwritten by the summary).
         // The bundles it writes: the machine's, L-T1's, and every DMA engine's memory-flow record (CodeRabbit on #789:
         // engine 1's was left out, so counters.json linked into it passed).
-        std::vector<std::string> bundles = {"dflow", "xue", "lb.dflow", "tflow", "aflow", "aflow.tmp"};
+        std::vector<std::string> bundles = {"dflow", "xue", "lb.dflow", "tflow", "lt2.tflow", "aflow", "aflow.tmp"};
         for (std::uint32_t e = 0; e < std::max<std::uint32_t>(device.dma.engines, 1); ++e)
             bundles.push_back(sw::kpu::cycle::mflow_artifact(e).second);
         std::vector<std::pair<std::string, std::string>> outs = {
@@ -1016,6 +1016,7 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path,
     // compute tile) timed on the deployment's resources. Its values, applied in its own timed order, are checked
     // against L-B's as L-T1's are: a difference, or a schedule its values cannot run in, fails the run (exit 1).
     std::string lt2_line, lt2_bad;
+    std::optional<record::TileFlowRecord> tflow_lt2;   // its record (lt2.tflow/): L-T2's resources and transactions (#286)
     if (!runs(ExecutionLevel::ResourceTransactional)) lt2_line = "  L-T2  not run: " + not_selected + "\n";
     else try {
         const TileProgram& in = inputs;
@@ -1053,6 +1054,12 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path,
             for (std::size_t i = 1; i < diffs.size() && i < 20; ++i) o << "          " << diffs[i] << "\n";
         }
         lt2_line = o.str();
+        // Its record, as L-T1's is: the view's, not a check, so one it cannot build is noted and the run goes on.
+        if (manifest) try {
+            tflow_lt2 = record::build_csp2_lt2_record(p, lt, in, *spec, 0);
+        } catch (const std::exception& e) {
+            lt2_line += std::string("  L-T2's record (lt2.tflow/) is not built: ") + e.what() + "\n";
+        }
     } catch (const csp::NotTimed& e) {
         lt2_line = std::string("  L-T2  not timed: ") + e.what() + "\n";
     } catch (const std::exception& e) {   // as L-T1's: a resource the deployment lacks fails the run (CodeRabbit on #871)
@@ -1064,21 +1071,28 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path,
     // A run with no record of its own (L-T1 not selected by --level, or not timed) removes an earlier run's tflow/, so a
     // viewer opened on the directory never shows another run's tiles (CodeRabbit's local review of #283 step 3). Only
     // a tile-flow bundle, or an empty directory, is removed: anything else there is left as it is.
-    const auto write_tflow_record = [&](std::string& note) -> bool {
-        if (!tflow) {
-            const std::string stale = run_dir + "/tflow", k = sw::kpu::cycle::bundle_kind(stale);
+    // L-T2's record (lt2.tflow/, #286) is written and removed by the same rule, under its own name.
+    const auto write_record = [&](const std::optional<record::TileFlowRecord>& rec, const std::string& name,
+                                  const char* level, std::string& note) -> bool {
+        if (!rec) {
+            const std::string stale = run_dir + "/" + name, k = sw::kpu::cycle::bundle_kind(stale);
             std::error_code ec;
             if (k == "kpu-tflow" || k == "empty") std::filesystem::remove_all(stale, ec);
-            if (ec) note = "  the earlier run's tflow/ is not removed: " + ec.message() + "\n";
+            if (ec) note += "  the earlier run's " + name + "/ is not removed: " + ec.message() + "\n";
             return false;
         }
         try {
-            record::write_tflow(*tflow, run_dir + "/tflow");
+            record::write_tflow(*rec, run_dir + "/" + name);
             return true;
         } catch (const std::exception& e) {
-            note = std::string("  L-T1's record (tflow/) is not written: ") + e.what() + "\n";
+            note += std::string("  ") + level + "'s record (" + name + "/) is not written: " + e.what() + "\n";
             return false;
         }
+    };
+    // Both records, into the run's artifacts (tflow, lt2_tflow): the notes of any not written.
+    const auto write_tflow_records = [&](nlohmann::json& arts, std::string& note) {
+        if (write_record(tflow, "tflow", "L-T1", note)) arts["tflow"] = "tflow";
+        if (write_record(tflow_lt2, "lt2.tflow", "L-T2", note)) arts["lt2_tflow"] = "lt2.tflow";
     };
     std::string tileops_artifact;   // trace.tileops, once it is written (below): a run that fails after keeps it
     bool lca_started = false;       // L-CA was attempted: a failure from here on is L-CA's own (the sweep's cell)
@@ -1102,12 +1116,11 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path,
         if (manifest) {
             std::string note;
             if (!tileops_artifact.empty()) manifest->j["artifacts"] = {{"tileops", tileops_artifact}};
-            if (write_tflow_record(note)) {
-                manifest->j["artifacts"]["tflow"] = "tflow";
+            if (!manifest->j.contains("artifacts")) manifest->j["artifacts"] = nlohmann::json::object();
+            write_tflow_records(manifest->j["artifacts"], note);
+            if (manifest->j["artifacts"].contains("tflow"))
                 std::cout << "  run directory: " << run_dir << " (its tile-flow record, tflow/: open it with tools/debug-server)\n";
-            } else if (!note.empty()) {
-                std::cout << note;
-            }
+            std::cout << note;
             // A failed run names no machine records, so it leaves none of an earlier run's either (#872; CodeRabbit's
             // local review: a failed trace output returned before the removal). They were checked to be the run's own
             // before the first write.
@@ -1304,8 +1317,8 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path,
             // The L-T1 record is the tile-flow view's, beside the machine's: a failure to write it is noted, and the
             // run keeps its machine artifacts and its result (as lb.dflow's failure is; local review of M3b-2).
             std::string note;
-            if (write_tflow_record(note)) arts["tflow"] = "tflow";
-            else if (!note.empty()) {
+            write_tflow_records(arts, note);
+            if (!note.empty()) {
                 std::cout << note;
                 summary << note;
             }

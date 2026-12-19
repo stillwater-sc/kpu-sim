@@ -50,6 +50,19 @@ python3 tools/visualization/tileflow/pack.py build/tests/v6_fixtures/csp_staged.
 The same program run today (`kpu-csp-gen ... --stage-a`, then `kpu-run --run-dir`) writes a version-7 record, whose
 stations are each node's L3, L2, L1 and compute tile.
 
+**L-T2's resource rows (#286).** A run that times the program at L-T2 also writes `lt2.tflow/`: the same version-7
+record timed at L-T2, plus every resource of the deployment and each transaction it performed. Opened here, it adds a
+**Resource transactions** panel under the swimlanes: one row per resource (DRAM, DMA engines, L3 banks, BlockMovers,
+NoC links, L2 banks, Streamers, compute tiles), each pixel coloured by the verb that held it most (read, write, push)
+and as strong as the share of the resource's ports in use; more in flight than ports is red (a bug: TF15). Hover for
+the transactions at a cycle (tile, block, action, leg, how long it waited for another leg); click for the resource's
+utilization. These rows are the record's, not derived.
+
+```bash
+python3 tools/trace/tflow_check.py runs/p1/lt2.tflow        # TF1-TF17
+python3 tools/visualization/tileflow/pack.py runs/p1/lt2.tflow -o lt2.html
+```
+
 **Per-resource rows need a binding.** The L-T1 executor pools L3 and binds moves to lanes,
 not places. `bind.py` derives the places by stated policies:
 - a DRAM layout of the tensors;

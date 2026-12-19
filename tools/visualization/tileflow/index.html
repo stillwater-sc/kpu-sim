@@ -20,6 +20,9 @@
       are hatched.
     - The pooled L3 occupancy against capacity, exact, from the raw residency intervals.
     - Diagnostics computed from the record. Invariants are tools/trace/tflow_check.py's job.
+    - At L-T2 (lt2.tflow, #286): one row per resource of the deployment, each drawing its
+      transactions (reads, writes, pushes) at their own fractional times, its ports in use against
+      its ports, in the swimlanes' time window.
 
   SPDX-License-Identifier: MIT
   Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -138,6 +141,12 @@ code { font: 12px var(--font-data); }
       <h2>Station swimlanes: occupancy ÷ capacity per time bin (drag or wheel to zoom in, wheel or "Zoom out" to zoom out, click to set the cursor; click a category to fold it)</h2>
       <canvas id="lanes" tabindex="0"></canvas>
       <div class="legend"><span><span class="sw" style="background:var(--seq-lo)"></span>empty</span><span><span class="sw" style="background:var(--seq-hi)"></span>full</span><span><span class="sw" style="background:var(--acc-hi)"></span>an L2 slot holding an accumulator's partial (merged into, not fed)</span><span><span class="sw" style="background:var(--crit)"></span>over capacity: on an L3 row a bug (tflow_check TF1); on a port bus, over-subscription that L-T1 does not model</span><span><span class="sw hatch"></span>not modelled at this level</span><span id="levelNote"></span></div>
+    </div>
+
+    <div class="panel" id="txPanel" hidden>
+      <h2>Resource transactions (L-T2): each resource's reads, writes and pushes, its ports in use ÷ its ports per pixel (wheel to zoom, click to set the cursor; click a category to fold it)</h2>
+      <canvas id="txns" tabindex="0"></canvas>
+      <div class="legend"><span><span class="sw" style="background:var(--busy)"></span>read</span><span><span class="sw" style="background:var(--acc-hi)"></span>write</span><span><span class="sw" style="background:var(--warn)"></span>push (the compute tile)</span><span><span class="sw" style="background:var(--crit)"></span>more in flight than ports: a bug (tflow_check TF15)</span><span>fainter: fewer of its ports in use</span><span id="txNote"></span></div>
     </div>
 
     <div class="panel">
@@ -259,6 +268,15 @@ function parse(files) {
     R.l2.partialIv.set(s, merged);
   }
   R.ch = m.version >= 6 ? tb("chain") : { rows: 0, n: 0 };
+  // L-T2 (#286): the deployment's resources and the transaction table, both or neither (tflow_check refuses one alone).
+  if (!!m.resources !== !!m.tables.transaction) throw new Error("an L-T2 record needs both its resources and its transaction table");
+  if (m.tables.transaction) {
+    if (!Array.isArray(m.resources) || !m.resources.every(r => r && typeof r.name === "string" && typeof r.kind === "string" && Number.isInteger(r.ports) && r.ports >= 1))
+      throw new Error("the record's resources need a name, a kind and at least one port each");
+    R.tx = tb("transaction");
+    for (let i = 0; i < R.tx.n; i++)
+      if (R.tx.resource[i] >= m.resources.length || R.tx.tile[i] >= m.tiles.length) throw new Error(`transaction ${i} names a resource or a tile the record lacks`);
+  }
   {
     const t = m.tables.op_tiles, buf = files[t.file];
     R.ops = { rows: t.rows, kind: col(buf, t.columns, "kind", t.rows), offset: col(buf, t.columns, "offset", t.rows + 1) };
@@ -404,6 +422,7 @@ function prepare() {
   // pool occupancy step series, for the floorplan's pooled movers
   R.poolSteps = {};
   ROWS = R.B ? buildBoundRows() : null;
+  TXROWS = R.tx ? buildTxRows(R.m.resources, R.tx) : null;
   for (let p = 0; p < MOVERS.length; p++) {
     const iv = [];
     for (let i = 0; i < R.tr.rows; i++) if (R.tr.mover[i] === p) iv.push([R.tr.t0[i], R.tr.t1[i]]);
@@ -478,6 +497,144 @@ function peakConcurrency(r) {
   let c = 0, m = 0; for (const [, d] of ev) { c += d; m = Math.max(m, c); }
   return m;
 }
+// ------------------------------------------------------------------ L-T2's resources (#286)
+// One row per resource, under a header per kind, each with its transactions sorted by start, and the longest one's
+// length, so a draw finds the first transaction in view by binary search.
+const VERBS = ["read", "write", "push"];             // csp::Verb, in order
+const LEGS = ["load", "feed", "stream", "compute", "drain-out", "drain", "push", "hop", "store"];   // Leg, in order
+const TX_KINDS = [["memory", "DRAM"], ["dma", "DMA engines"], ["l3bank", "L3 banks"], ["mover", "BlockMovers"], ["noc", "NoC links"],
+                  ["l2bank", "L2 banks"], ["streamer", "Streamers"], ["fabric", "Compute tiles"]];
+let TXROWS = null, txGeom = null;
+const txCollapsed = new Set();
+function buildTxRows(resources, tx) {
+  const by = resources.map(() => []);
+  for (let i = 0; i < tx.n; i++) by[tx.resource[i]].push(i);
+  const rows = [], kinds = TX_KINDS.map(k => k[0]);
+  const extra = [...new Set(resources.map(r => r.kind))].filter(k => !kinds.includes(k));
+  for (const [kind, label] of [...TX_KINDS, ...extra.map(k => [k, k])]) {
+    const mine = resources.map((r, i) => [r, i]).filter(([r]) => r.kind === kind);
+    if (!mine.length) continue;
+    rows.push({ header: true, cat: kind, label, n: mine.length });
+    for (const [r, k] of mine) {
+      const idx = by[k].sort((a, b) => tx.t0[a] - tx.t0[b] || a - b);
+      let longest = 0, busy = 0, waited = 0;
+      for (const i of idx) { longest = Math.max(longest, tx.t1[i] - tx.t0[i]); busy += tx.t1[i] - tx.t0[i]; waited += tx.contended[i]; }
+      rows.push({ cat: kind, resource: k, name: r.name, label: r.name.split("/").slice(1).join("/") || r.name, ports: r.ports, idx, longest, busy, waited });
+    }
+  }
+  return rows;
+}
+// Each pixel's time per verb, in cycles, over [a, b) drawn on pw pixels: acc[v][p]. A transaction over several pixels
+// adds to each the part of it there, so a pixel's sum over the verbs, divided by its cycles, is the ports in use.
+function txAccumulate(row, tx, a, b, pw) {
+  const acc = [new Float64Array(pw), new Float64Array(pw), new Float64Array(pw)], span = b - a, cyc = span / pw;
+  let lo = 0, hi = row.idx.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (tx.t0[row.idx[mid]] < a - row.longest) lo = mid + 1; else hi = mid; }
+  for (let k = lo; k < row.idx.length; k++) {
+    const i = row.idx[k], t0 = tx.t0[i], t1 = tx.t1[i];
+    if (t0 >= b) break;
+    if (t1 <= a || t1 <= t0) continue;
+    const x0 = (Math.max(t0, a) - a) / cyc, x1 = (Math.min(t1, b) - a) / cyc;
+    const v = acc[Math.min(2, tx.verb[i])];
+    for (let p = Math.floor(x0); p <= Math.min(pw - 1, Math.ceil(x1) - 1); p++) v[p] += (Math.min(x1, p + 1) - Math.max(x0, p)) * cyc;
+  }
+  return acc;
+}
+// The transactions of a row in flight at t (a push of no time counts at its instant).
+function txAt(row, t) {
+  const out = [];
+  for (const i of row.idx) {
+    if (R.tx.t0[i] > t) break;
+    if (t < R.tx.t1[i] || (R.tx.t1[i] === R.tx.t0[i] && R.tx.t0[i] === t)) out.push(i);
+  }
+  return out;
+}
+function txText(i) {
+  const x = R.tx, tile = R.m.tiles[x.tile[i]], op = x.op[i];
+  const kind = R.m.version === 7 ? MESHKIND[R.ops.kind[op]] : "";
+  return `${esc(VERBS[x.verb[i]] || "?")} ${esc(tile[0])}[${esc(tile[1])},${esc(tile[2])}] block ${fmt(x.block[i] + 1)}/${fmt(x.blocks[i])}` +
+         `${x.side[i] ? " (side operand)" : ""} · action ${fmt(op)} ${esc(kind || "")} ${esc(LEGS[x.leg[i]] || "?")} leg · ` +
+         `[${esc(+x.t0[i].toFixed(2))}, ${esc(+x.t1[i].toFixed(2))})${x.contended[i] > 0 ? " · waited " + esc(+x.contended[i].toFixed(2)) + " for another leg" : ""}`;
+}
+function drawTxns() {
+  const panel = $("txPanel");
+  panel.hidden = !TXROWS;
+  if (!TXROWS) return;
+  const cv = $("txns"), gutter = 170, rh = 12, hh = 20, layout = [];
+  let y = 2;
+  TXROWS.forEach((r, i) => {
+    if (r.header) { layout.push([i, y, hh]); y += hh; return; }
+    if (txCollapsed.has(r.cat)) return;
+    layout.push([i, y, rh]); y += rh;
+  });
+  const { ctx, w } = fit(cv, y + 24);
+  const pw = Math.max(50, Math.floor(w - gutter - 8)), span = viewB - viewA, X = t => gutter + (t - viewA) / span * pw;
+  const cyc = span / pw, colors = [tok("--busy"), tok("--acc-hi"), tok("--warn")], crit = tok("--crit");
+  ctx.textBaseline = "middle";
+  for (const [i, ry, h] of layout) {
+    const r = TXROWS[i];
+    if (r.header) {
+      ctx.fillStyle = tok("--grid"); ctx.fillRect(0, ry + 2, w, h - 4);
+      ctx.fillStyle = tok("--ink"); ctx.font = `600 12px ${tok("--font-ui")}`;
+      ctx.fillText(`${txCollapsed.has(r.cat) ? "▸" : "▾"} ${r.label} (${r.n})`, 4, ry + h / 2);
+      continue;
+    }
+    ctx.font = `11px ${tok("--font-data")}`; ctx.fillStyle = tok("--ink-2");
+    ctx.fillText(r.label.length > 24 ? r.label.slice(0, 23) + "…" : r.label, 8, ry + h / 2);
+    ctx.fillStyle = tok("--grid"); ctx.fillRect(gutter, ry + h - 1, pw, 1);
+    const acc = txAccumulate(r, R.tx, viewA, viewB, pw);
+    for (let p = 0; p < pw; p++) {
+      const tot = acc[0][p] + acc[1][p] + acc[2][p];
+      if (tot <= 1e-9) continue;
+      const v = acc[0][p] >= acc[1][p] && acc[0][p] >= acc[2][p] ? 0 : acc[1][p] >= acc[2][p] ? 1 : 2;
+      const use = tot / (cyc * r.ports);
+      ctx.fillStyle = use > 1 + 1e-6 ? crit : colors[v];
+      ctx.globalAlpha = use > 1 + 1e-6 ? 1 : 0.25 + 0.75 * Math.min(1, use);
+      ctx.fillRect(gutter + p, ry + 1, 1, h - 3);
+    }
+    ctx.globalAlpha = 1;
+  }
+  const ay = y + 2;
+  ctx.fillStyle = tok("--line"); ctx.fillRect(gutter, ay, pw, 1);
+  ctx.fillStyle = tok("--ink-3"); ctx.textBaseline = "top"; ctx.font = `11px ${tok("--font-data")}`;
+  for (let i = 0; i <= 5; i++) { const t = viewA + span * i / 5; ctx.fillText(fmt(Math.round(t)), Math.min(X(t), gutter + pw - 40), ay + 4); }
+  if (T >= viewA && T <= viewB) { ctx.fillStyle = tok("--ink"); ctx.fillRect(X(T) - .5, 0, 1.5, ay); }
+  txGeom = { gutter, pw, rowAt: yy => { const hit = layout.find(([, ry, hgt]) => yy >= ry && yy < ry + hgt); return hit ? hit[0] : -1; } };
+  $("txNote").textContent = `one pixel = ${(+cyc.toFixed(2)).toLocaleString("en-US")} cycles · ${fmt(R.tx.n)} transactions on ${fmt(R.m.resources.length)} resources`;
+}
+function txHit(e) {
+  const b = $("txns").getBoundingClientRect(), x = e.clientX - b.left, y = e.clientY - b.top;
+  return { row: txGeom.rowAt(y), t: viewA + (x - txGeom.gutter) / txGeom.pw * (viewB - viewA), x };
+}
+function inspectTxRow(r) {
+  const a = txAt(r, T), util = r.busy / (r.ports * Math.max(1, R.m.makespan));
+  $("insp").innerHTML = `<div class="kv"><span>resource</span><span>${esc(r.name)}</span><span>kind</span><span>${esc(r.cat)}</span><span>ports</span><span>${fmt(r.ports)}</span><span>transactions</span><span>${fmt(r.idx.length)}</span><span>utilization</span><span>${esc((100 * util).toFixed(1))}% of its ports over the run</span><span>waited for another leg</span><span>${esc(+r.waited.toFixed(2))} cycles in all</span><span>at cursor</span><span>${fmt(a.length)} in flight</span></div><p class="note">${a.slice(0, 8).map(txText).join("<br>") || "nothing in flight at the cursor"}</p>`;
+}
+$("txns").addEventListener("mousemove", e => {
+  if (!txGeom || !TXROWS) return;
+  const h = txHit(e), r = TXROWS[h.row];
+  if (!r) return hideTip();
+  if (r.header) return showTip(e, `${esc(r.label)}: ${fmt(r.n)} resources<br>click to ${txCollapsed.has(r.cat) ? "unfold" : "fold"}`);
+  if (h.t < viewA || h.t > viewB) return hideTip();
+  const a = txAt(r, h.t);
+  showTip(e, `${esc(r.name)} (${fmt(r.ports)} port${r.ports === 1 ? "" : "s"})<br>cycle ${esc(+h.t.toFixed(2))}: ${fmt(a.length)} in flight${a.length > r.ports ? " MORE THAN ITS PORTS" : ""}` +
+             (a.length ? "<br>" + a.slice(0, 4).map(txText).join("<br>") : ""));
+});
+$("txns").addEventListener("mouseleave", hideTip);
+$("txns").addEventListener("wheel", e => {
+  if (!txGeom) return;
+  const h = txHit(e);
+  if (h.t < viewA || h.t > viewB) return;
+  e.preventDefault();
+  zoomAround(h.t, e.deltaY > 0 ? 1.25 : 0.8);
+}, { passive: false });
+$("txns").addEventListener("click", e => {
+  if (!txGeom || !TXROWS) return;
+  const h = txHit(e), r = TXROWS[h.row];
+  if (r && r.header) { txCollapsed.has(r.cat) ? txCollapsed.delete(r.cat) : txCollapsed.add(r.cat); drawTxns(); return; }
+  if (h.x >= txGeom.gutter) setT(h.t);
+  if (r) inspectTxRow(r);
+});
 const dramAddr = tile => {
   const t = R.m.tiles[tile], ten = R.B.dram.tensors.find(x => x.name === t[0]);
   return ten ? ten.base + (t[1] * ten.tile_cols + t[2]) * ten.tile_bytes : null;
@@ -508,11 +665,12 @@ function start() {
     ["L2", m.version >= 6 ? (m.l2_slots ? `${fmt(m.l2_slots)} slots (one row per slot): ${fmt(R.l2.staged)} staged cop${esc(R.l2.staged === 1 ? "y" : "ies")}, ${fmt(R.l2.partials)} accumulator partial${esc(R.l2.partials === 1 ? "" : "s")}, ${fmt(R.l2.copies)} operand cop${esc(R.l2.copies === 1 ? "y" : "ies")}, ${fmt(R.l2.results)} result${esc(R.l2.results === 1 ? "" : "s")}${esc(R.l2.held ? ", " + fmt(R.l2.held) + " held to the end" : "")}${esc(m.version === 7 ? " (per node, each compute tile's own slots)" : "")}` : "none (the program holds nothing in L2)") : "not recorded before version 6"],
     ["fabric chains", m.version >= 6 ? fmt(R.ch.rows) : "not recorded before version 6"],
     ["tiles", fmt(m.tiles.length)], ["transits", fmt(R.tr.rows)], ["computes", fmt(R.co.rows)],
+    ...(R.tx ? [["resources", `${fmt(m.resources.length)} · ${fmt(R.tx.n)} transactions`]] : []),
     ["lanes", lanes || "—"], ["floorplan", R.fp ? R.fp.source : "none loaded"],
     ["binding", R.B ? `derived · ${esc(R.B.engines.length)} DMA engines · ${esc(R.B.l3.tiles.length)} L3 tiles · ${esc(R.B.l3.overflow)} L3 over · ${esc(R.B.dma ? R.B.dma.overloaded : 0)} DMA over` : "none (pooled rows)"]
   ].map(([k, v]) => `<span class="chip">${k} <b>${esc(v)}</b></span>`).join("") +
     (m.unmodelled && m.unmodelled.length ? `<span class="chip warn">not modelled <b>${esc(m.unmodelled.join(", "))}</b></span>` : "");
-  $("honesty").textContent = (m.version === 7 ? `This is a csp 2 program's run at ${m.level}: every action is a tile move on a named process, timed at L-T1's per-tile costs, in the order L-B ran the program. Its stations are per node, l3[n], l2[n], l1[n] and cf[n], each node's L3 and L2 drawn with their own slots; a hop between nodes is a BlockMover move from one node's L3 to another's. The Streamer is implicit: its operand streams and result drains are its calls' legs. ` : "") + (R.bindingIgnored ? R.bindingIgnored + " " : "") + (R.B ? (m.version >= 5 ? `At ${m.level} each L3 residency's PROGRAM slot is recorded (one swimlane row per slot, from the record); which physical L3 tile holds it is not. ` : "") + `At ${m.level} the executor binds moves to lanes, not places, and does not place L3 on the floorplan's tiles. The per-resource rows and floorplan fills here come from a DERIVED binding (bind.py): ${R.B.policies.l3}; ${R.B.policies.dma}; ${R.B.policies.noc}. Timing is the executor's; only the place is derived. ${R.B.notes.join(" ")}` : (m.version >= 5 ? `At ${m.level}, every L3 residency carries the address the program placed it at (module, slot, bank): the swimlanes draw one row per slot. A slot is an address in the program's L3, not a physical L3 tile, so the floorplan still draws L3 pooled across every L3 block; moves are bound to lanes of a mover pool, not to places. ` : `At ${m.level}, L3 is one pooled capacity and moves are bound to lanes of a mover pool, not to places: the floorplan draws L3 and the movers as pooled fills across every block of their kind, never as per-tile values this record does not hold. `) + (m.version >= 6 ? `Each staged L2 copy is drawn in its slot from its stage Move's credit to its L2Release, with the Feeds that read it (its reuse count, from the record). Each copy the walker places is drawn in its slot too: an operand's copy for its call, fed once, and a result's slot, from its opening call to its L2Release (on one compute tile; on more, ${m.level} runs those copies unplaced and does not draw them). An L2 accumulator's partial is drawn in its slot from its first merge to its L2Release; the Combiner merges each call's result into it, and nothing feeds it. Each compute tile has two rows: its chains' operands entering [in0, in1) and their results leaving [in1, out1), uncalibrated. An output-stationary chain holds C and drains north; a weight- or input-stationary call (#395) starts with a PRELOAD of the held tile and its partial sums leave south. ` : "") + `Invariants are checked by tools/trace/tflow_check.py, not here.`);
+  $("honesty").textContent = (R.tx ? `This is the run at L-T2: L-T1's schedule, each leg run as the transactions its resources perform (a memory or bank reads or writes a 64-byte block, a mover reads it and writes it on, the compute tile pushes), each on the port of its resource that frees first. The stations, slots and lanes above are its legs, each from its first transaction to its last rounded out to whole cycles; the resource rows below are the transactions themselves, at their own fractional times. Uncalibrated: L-CA's transactions calibrate it. ` : "") + (m.version === 7 ? `This is a csp 2 program's run at ${m.level}: every action is a tile move on a named process, timed at L-T1's per-tile costs, in the order L-B ran the program. Its stations are per node, l3[n], l2[n], l1[n] and cf[n], each node's L3 and L2 drawn with their own slots; a hop between nodes is a BlockMover move from one node's L3 to another's. The Streamer is implicit: its operand streams and result drains are its calls' legs. ` : "") + (R.bindingIgnored ? R.bindingIgnored + " " : "") + (R.B ? (m.version >= 5 ? `At ${m.level} each L3 residency's PROGRAM slot is recorded (one swimlane row per slot, from the record); which physical L3 tile holds it is not. ` : "") + `At ${m.level} the executor binds moves to lanes, not places, and does not place L3 on the floorplan's tiles. The per-resource rows and floorplan fills here come from a DERIVED binding (bind.py): ${R.B.policies.l3}; ${R.B.policies.dma}; ${R.B.policies.noc}. Timing is the executor's; only the place is derived. ${R.B.notes.join(" ")}` : (m.version >= 5 ? `At ${m.level}, every L3 residency carries the address the program placed it at (module, slot, bank): the swimlanes draw one row per slot. A slot is an address in the program's L3, not a physical L3 tile, so the floorplan still draws L3 pooled across every L3 block; moves are bound to lanes of a mover pool, not to places. ` : `At ${m.level}, L3 is one pooled capacity and moves are bound to lanes of a mover pool, not to places: the floorplan draws L3 and the movers as pooled fills across every block of their kind, never as per-tile values this record does not hold. `) + (m.version >= 6 ? `Each staged L2 copy is drawn in its slot from its stage Move's credit to its L2Release, with the Feeds that read it (its reuse count, from the record). Each copy the walker places is drawn in its slot too: an operand's copy for its call, fed once, and a result's slot, from its opening call to its L2Release (on one compute tile; on more, ${m.level} runs those copies unplaced and does not draw them). An L2 accumulator's partial is drawn in its slot from its first merge to its L2Release; the Combiner merges each call's result into it, and nothing feeds it. Each compute tile has two rows: its chains' operands entering [in0, in1) and their results leaving [in1, out1), uncalibrated. An output-stationary chain holds C and drains north; a weight- or input-stationary call (#395) starts with a PRELOAD of the held tile and its partial sums leave south. ` : "") + `Invariants are checked by tools/trace/tflow_check.py, not here.`);
   viewA = 0; viewB = Math.max(1, m.makespan); zoomHistory.length = 0;
   const sc = $("scrub"); sc.max = m.makespan; sc.value = 0;
   T = Math.floor(m.makespan * 0.4);
@@ -523,7 +681,7 @@ function setT(t) {
   T = Math.max(0, Math.min(R.m.makespan, Math.round(t)));
   $("scrub").value = T;
   $("clock").textContent = `cycle ${fmt(T)} / ${fmt(R.m.makespan)}`;
-  drawFloorplan(); drawDram(); drawLanes(); drawOcc();
+  drawFloorplan(); drawDram(); drawLanes(); drawOcc(); drawTxns();
 }
 $("scrub").addEventListener("input", e => setT(+e.target.value));
 $("play").addEventListener("click", () => {
@@ -544,7 +702,7 @@ function setView(a, b, remember = true) {
   a = Math.max(0, Math.min(a, M - span));
   if (remember && (a !== viewA || a + span !== viewB)) zoomHistory.push([viewA, viewB]);
   viewA = a; viewB = a + span;
-  drawLanes(); drawOcc();
+  drawLanes(); drawOcc(); drawTxns();
 }
 function zoomAround(t, factor) {            // factor > 1 zooms out, < 1 zooms in
   const span = (viewB - viewA) * factor, f = (t - viewA) / (viewB - viewA);
@@ -1155,7 +1313,7 @@ function renderDiag() {
     for (let i = 0; i < R.l2.rows; i++) if (R.l2.isPartial(i)) { merges += R.l2.merges[i]; held += R.l2.t1[i] - R.l2.t0[i]; }
     out.push(["info", "L2 accumulator", `${fmt(R.l2.partials)} partials took ${fmt(merges)} merges (${(merges / R.l2.partials).toFixed(1)} each: the first overwrites, the rest accumulate) in the Combiner, each held ${fmt(Math.round(held / R.l2.partials))} cycles on average from its first merge to its L2Release.`]);
   }
-  out.push(["info", "invariants", "Not checked here: run python3 tools/trace/tflow_check.py on this bundle (TF1–TF14)."]);
+  out.push(["info", "invariants", "Not checked here: run python3 tools/trace/tflow_check.py on this bundle (TF1–TF14; on an L-T2 record, TF15–TF17 too)."]);
   $("diag").innerHTML = out.map(([sev, label, text]) => `<li><span class="sev ${esc(sev)}">${esc(label)}</span><span>${esc(text)}</span></li>`).join("");
 }
 

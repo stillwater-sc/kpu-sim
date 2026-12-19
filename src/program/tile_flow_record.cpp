@@ -32,6 +32,11 @@ using json = nlohmann::ordered_json;
 // The largest cycle an f64 time column holds exactly (every integer up to 2^53 is exact).
 using columnar::kMaxExactCycle;
 
+// How far past the makespan an L-T2 transaction may end: its leg's finish is its last transaction's, rounded up to a
+// whole cycle after taking 1e-9 off (DistributedResource::place), so a sum of fractional block times a hair over a
+// whole cycle still ends inside the run.
+constexpr double kTxnSlack = 1e-6;
+
 std::string pooled_name(const std::string& dev, const char* kind) {
     return dev + "/" + kind + "[*]";
 }
@@ -233,6 +238,60 @@ TileFlowRecord build_csp2_record(const csp::DistributedProgram& p, const csp::Di
 }
 
 // ============================================================================
+// The same run at L-T2 (#286's first slice)
+// ============================================================================
+namespace {
+const char* resource_kind(csp::ResourceKind k) {
+    switch (k) {
+        case csp::ResourceKind::Memory:     return "memory";
+        case csp::ResourceKind::DmaEngine:  return "dma";
+        case csp::ResourceKind::L3Bank:     return "l3bank";
+        case csp::ResourceKind::BlockMover: return "mover";
+        case csp::ResourceKind::NocLink:    return "noc";
+        case csp::ResourceKind::L2Bank:     return "l2bank";
+        case csp::ResourceKind::Streamer:   return "streamer";
+        case csp::ResourceKind::Fabric:     return "fabric";
+    }
+    return "?";
+}
+}  // namespace
+
+TileFlowRecord build_csp2_lt2_record(const csp::DistributedProgram& p, const csp::DistributedResource& lt,
+                                     const TileProgram& operands, const platform::DeploymentSpec& spec, Dim device) {
+    TileFlowRecord rec = build_csp2_record(p, lt, operands, spec, device);
+    rec.level = "L-T2";
+    // Every resource the deployment gives L-T2, in ResourceId's order, whether or not the program used it: an idle
+    // resource is a row with nothing on it, not a missing one.
+    std::map<csp::ResourceId, std::uint32_t> index_of;
+    for (const auto& [r, ports] : lt.resources().all()) {
+        index_of.emplace(r, static_cast<std::uint32_t>(rec.resources.size()));
+        rec.resources.push_back({rec.device + "/" + r.to_string(), resource_kind(r.kind), static_cast<std::uint32_t>(r.node),
+                                 r.index, ports});
+    }
+    std::map<std::string, std::uint32_t> tile_of;
+    for (std::size_t i = 0; i < rec.tiles.size(); ++i) tile_of.emplace(rec.tiles[i].key(), static_cast<std::uint32_t>(i));
+    const auto tile_id = [&](const TileCoord& c) {
+        const auto [it, added] = tile_of.emplace(tile_key(c), static_cast<std::uint32_t>(rec.tiles.size()));
+        if (added) rec.tiles.push_back({c.operand, c.ti, c.tj});
+        return it->second;
+    };
+    rec.transactions.reserve(lt.transactions().size());
+    for (const auto& t : lt.transactions()) {
+        const auto r = index_of.find(t.txn.resource);
+        if (r == index_of.end())
+            throw RecordError("record: an L-T2 transaction names " + t.txn.resource.to_string() + ", which the deployment lacks");
+        if (t.txn.action >= rec.ops.size())
+            throw RecordError("record: an L-T2 transaction names action " + std::to_string(t.txn.action) + " of " +
+                              std::to_string(rec.ops.size()));
+        rec.transactions.push_back({r->second, static_cast<std::uint8_t>(t.txn.verb), static_cast<std::uint32_t>(t.txn.action),
+                                    static_cast<std::uint8_t>(t.txn.leg), tile_id(t.txn.tile), static_cast<std::uint32_t>(t.path),
+                                    static_cast<std::uint8_t>(t.txn.hop), t.txn.block, t.txn.blocks, t.txn.bytes,
+                                    static_cast<std::uint8_t>(t.txn.side ? 1 : 0), t.start, t.finish, t.contended});
+    }
+    return rec;
+}
+
+// ============================================================================
 // Occupancy
 // ============================================================================
 std::uint64_t l3_occupancy_at(const TileFlowRecord& rec, Cycle t) {
@@ -285,6 +344,16 @@ void write_tflow(const TileFlowRecord& rec, const std::string& dir) {
         exact(c.in0, "chain in0"); exact(c.front, "chain front"); exact(c.in1, "chain in1");
         exact(c.last, "chain last"); exact(c.out1, "chain out1");
     }
+    // L-T2's transactions: fractional times, finite, in order, inside the run (a reader refuses anything else).
+    for (const Transaction& x : rec.transactions) {
+        if (!std::isfinite(x.t0) || !std::isfinite(x.t1) || !std::isfinite(x.contended) || x.t0 < 0.0 || x.t1 < x.t0 ||
+            x.contended < 0.0 || x.t1 > static_cast<double>(rec.makespan) + kTxnSlack)
+            throw RecordError("record: a transaction's interval [" + std::to_string(x.t0) + ", " + std::to_string(x.t1) +
+                              ") is not inside the run's [0, " + std::to_string(rec.makespan) + "]");
+        if (x.resource >= rec.resources.size()) throw RecordError("record: a transaction names no resource of the record");
+    }
+    if ((!rec.transactions.empty() || !rec.resources.empty()) && rec.op_space != "csp2-actions")
+        throw RecordError("record: only a csp 2 program's record (version 7) carries L-T2's transactions");
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     if (ec) throw RecordError("record: cannot create " + dir + ": " + ec.message());
@@ -429,6 +498,27 @@ void write_tflow(const TileFlowRecord& rec, const std::string& dir) {
         t.put("out1", "f64", times(out1));
         t.put("dataflow", "u8", dataflow); t.put("preload", "u32", preload); t.put("streamed", "u32", streamed);   // #395
         tables["chain"] = write_table(t, dir);
+    }
+    if (!rec.resources.empty()) {
+        json rs = json::array();
+        for (const Resource& r : rec.resources)
+            rs.push_back(json{{"name", r.name}, {"kind", r.kind}, {"node", r.node}, {"index", r.index}, {"ports", r.ports}});
+        m["resources"] = rs;
+        Table t{"transaction", "transaction.bin", rec.transactions.size(), {}};
+        std::vector<std::uint32_t> resource, op, tile, path, block, blocks, bytes;
+        std::vector<std::uint8_t> verb, leg, hop, side;
+        std::vector<double> t0, t1, contended;
+        for (const Transaction& x : rec.transactions) {
+            resource.push_back(x.resource); verb.push_back(x.verb); op.push_back(x.op); leg.push_back(x.leg);
+            tile.push_back(x.tile); path.push_back(x.path); hop.push_back(x.hop); block.push_back(x.block);
+            blocks.push_back(x.blocks); bytes.push_back(x.bytes); side.push_back(x.side);
+            t0.push_back(x.t0); t1.push_back(x.t1); contended.push_back(x.contended);
+        }
+        t.put("resource", "u32", resource); t.put("verb", "u8", verb); t.put("op", "u32", op); t.put("leg", "u8", leg);
+        t.put("tile", "u32", tile); t.put("path", "u32", path); t.put("hop", "u8", hop); t.put("block", "u32", block);
+        t.put("blocks", "u32", blocks); t.put("bytes", "u32", bytes); t.put("side", "u8", side);
+        t.put("t0", "f64", t0); t.put("t1", "f64", t1); t.put("contended", "f64", contended);
+        tables["transaction"] = write_table(t, dir);
     }
     m["tables"] = tables;
 
@@ -619,6 +709,50 @@ TileFlowRecord read_tflow(const std::string& dir) {
             rec.chains.push_back({tile[i], station[i], rows[i], cols[i], calls[i], in0[i], front[i], in1[i], last[i], out1[i],
                                   dataflow[i], preload[i], streamed[i]});
     }
+    // L-T2 (#286's first slice): the deployment's resources and the transaction table, both or neither, in a version-7
+    // record only.
+    if (m.contains("resources") != tables.contains("transaction"))
+        throw RecordError("record: an L-T2 record needs both its resources and its transaction table");
+    if (tables.contains("transaction")) {
+        if (version != 7) throw RecordError("record: only a version-7 record carries L-T2's transactions");
+        if (!m.at("resources").is_array()) throw RecordError("record: resources must be a list");
+        for (const json& r : m.at("resources")) {
+            Resource x{r.at("name").get<std::string>(), r.at("kind").get<std::string>(), r.at("node").get<std::uint32_t>(),
+                       r.at("index").get<std::uint32_t>(), r.at("ports").get<std::uint32_t>()};
+            if (x.ports == 0) throw RecordError("record: resource " + x.name + " has no ports");
+            rec.resources.push_back(std::move(x));
+        }
+        const json& t = tables.at("transaction");
+        const std::string b = blob_of("transaction");
+        const std::size_t n = t.at("rows").get<std::size_t>();
+        const auto resource = read_col<std::uint32_t>(t, b, "resource", "u32", n);
+        const auto verb = read_col<std::uint8_t>(t, b, "verb", "u8", n);
+        const auto op = read_col<std::uint32_t>(t, b, "op", "u32", n);
+        const auto leg = read_col<std::uint8_t>(t, b, "leg", "u8", n);
+        const auto tile = read_col<std::uint32_t>(t, b, "tile", "u32", n);
+        const auto path = read_col<std::uint32_t>(t, b, "path", "u32", n);
+        const auto hop = read_col<std::uint8_t>(t, b, "hop", "u8", n);
+        const auto block = read_col<std::uint32_t>(t, b, "block", "u32", n);
+        const auto blocks = read_col<std::uint32_t>(t, b, "blocks", "u32", n);
+        const auto bytes = read_col<std::uint32_t>(t, b, "bytes", "u32", n);
+        const auto side = read_col<std::uint8_t>(t, b, "side", "u8", n);
+        const auto t0 = read_col<double>(t, b, "t0", "f64", n);
+        const auto t1 = read_col<double>(t, b, "t1", "f64", n);
+        const auto contended = read_col<double>(t, b, "contended", "f64", n);
+        for (std::size_t i = 0; i < n; ++i) {
+            if (!std::isfinite(t0[i]) || !std::isfinite(t1[i]) || !std::isfinite(contended[i]) || t0[i] < 0.0 || t1[i] < t0[i] ||
+                contended[i] < 0.0 || t1[i] > static_cast<double>(rec.makespan) + kTxnSlack)
+                throw RecordError("record: transaction " + std::to_string(i) + "'s interval [" + std::to_string(t0[i]) + ", " +
+                                  std::to_string(t1[i]) + ") is not inside the run's [0, " + std::to_string(rec.makespan) + "]");
+            if (verb[i] > static_cast<std::uint8_t>(csp::Verb::Push))
+                throw RecordError("record: transaction " + std::to_string(i) + " has verb " + std::to_string(verb[i]));
+            if (block[i] >= blocks[i])
+                throw RecordError("record: transaction " + std::to_string(i) + " is block " + std::to_string(block[i]) + " of " +
+                                  std::to_string(blocks[i]));
+            rec.transactions.push_back({resource[i], verb[i], op[i], leg[i], tile[i], path[i], hop[i], block[i], blocks[i], bytes[i],
+                                        side[i], t0[i], t1[i], contended[i]});
+        }
+    }
     // Every index points into its table, so a consumer (the occupancy sweep, the viewer) can
     // index without checking -- the checks are here, once, at the trust boundary.
     auto in = [](std::uint32_t i, std::size_t n, const char* what) {
@@ -639,6 +773,9 @@ TileFlowRecord read_tflow(const std::string& dir) {
     }
     for (const Compute& c : rec.computes) { in(c.op, rec.ops.size(), "op"); in(c.station, rec.stations.size(), "station"); }
     for (const Op& o : rec.ops) for (std::uint32_t t : o.tiles) in(t, rec.tiles.size(), "tile");
+    for (const Transaction& x : rec.transactions) {
+        in(x.resource, rec.resources.size(), "resource"); in(x.op, rec.ops.size(), "op"); in(x.tile, rec.tiles.size(), "tile");
+    }
     // Version 6: every staged copy is in one of the program's L2 slots, in the L2 of a compute tile,
     // over an interval that is not inverted; every chain runs on a compute tile, its phases in order.
     std::size_t n_cf = 0;

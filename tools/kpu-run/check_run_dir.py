@@ -36,11 +36,14 @@ ARTIFACTS = {
 # And L-B's tile-op trace (trace.tileops), written when L-B made one and its replay reproduced L-B: a gather's rows have
 # no trace. (A run before #837 named it l0, trace.l0; such a run directory no longer checks.)
 # And the PE-array dataflow record (aflow/, #836), written when the run asked for it (kpu-run --aflow).
-OPTIONAL = {"dmm": {"tflow": "tflow", "mflow": "mem.mflow", "tileops": "trace.tileops", "aflow": "aflow"}}
+# And L-T2's record (lt2.tflow/, #286): a version-7 tile-flow record timed at L-T2, with each resource's transactions,
+# written when L-T2 ran and timed the program.
+OPTIONAL = {"dmm": {"tflow": "tflow", "lt2_tflow": "lt2.tflow", "mflow": "mem.mflow", "tileops": "trace.tileops",
+                    "aflow": "aflow"}}
 TRACES = (("tileops", "trace.tileops"),)   # the trace's artifact key and file
 OPTIONAL_PATTERNS = {"dmm": [(re.compile(r"mflow_dma([1-9][0-9]*)"), "mem.dma{}.mflow")]}
 STATUSES = ("running", "ok", "failed", "error")
-DIRECTORIES = {"mflow", "xue", "dflow", "lb_dflow", "tflow", "aflow"}
+DIRECTORIES = {"mflow", "xue", "dflow", "lb_dflow", "tflow", "lt2_tflow", "aflow"}
 # The aflow record's versions, each one's streams and fixed widths (docs/02-simulation/aflow-format.md): a row, an
 # edge event and a word. Version 2 adds the values: a row's words_at, an edge's value, and the words stream. Version 3
 # adds the fires; version 4 the receiving buffer's result rows, result words and FIFO frames (a frame's width is the

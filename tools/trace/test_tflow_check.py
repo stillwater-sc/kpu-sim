@@ -544,6 +544,126 @@ class TflowCheckV7SelfTest(unittest.TestCase):
         self.assertFails("TF13")
 
 
+
+class TflowCheckLt2SelfTest(unittest.TestCase):
+    """L-T2's record (#286; lt2.tflow, a version-7 record with the deployment's resources and their transactions):
+    TF15-TF17 must FAIL on a bundle that breaks them. Run on an L-T2 bundle, by its class name."""
+
+    def setUp(self):
+        self.b = Bundle(BUNDLE)
+        self.addCleanup(self.b.close)
+        if "transaction" not in self.b.manifest["tables"]:
+            self.skipTest("an L-T2 bundle's rules")
+        self.n = self.b.manifest["tables"]["transaction"]["rows"]
+        self.rs = self.b.manifest["resources"]
+
+    assertFails = TflowCheckSelfTest.assertFails
+
+    def tx(self, i, col):
+        return self.b.get("transaction", col, i)
+
+    def rows(self):
+        return [{c: self.tx(i, c) for c in ("resource", "verb", "op", "leg", "path", "hop", "block", "t0", "t1")}
+                for i in range(self.n)]
+
+    def test_clean_bundle_passes(self):
+        code, report = run(self.b.dir)
+        self.assertEqual(code, 0, report and report["violations"])
+        for inv in ("TF15", "TF16", "TF17"):
+            self.assertIn(inv, report["checked"])
+        self.assertEqual(self.b.manifest["level"], "L-T2")
+        self.assertGreater(self.n, 0)
+
+    def test_tf15_a_port_serves_one_transaction_at_a_time(self):
+        # Two timed transactions of one single-port resource, made to overlap: the port the L-T2 schedule keeps
+        # (DistributedResource::take) is what this would lose.
+        rows, by = self.rows(), {}
+        for i, x in enumerate(rows):
+            if x["t1"] > x["t0"] and self.rs[x["resource"]]["ports"] == 1:
+                by.setdefault(x["resource"], []).append(i)
+        pair = next((v[:2] for v in by.values() if len(v) >= 2), None)
+        self.assertIsNotNone(pair, "no single-port resource runs two transactions")
+        i, j = pair
+        self.b.set("transaction", "t0", j, rows[i]["t0"])
+        self.b.set("transaction", "t1", j, rows[i]["t1"])
+        self.assertFails("TF15")
+
+    def test_tf15_fewer_ports_than_the_run_used(self):
+        # A resource whose transactions overlapped, given one port: the record now exceeds it.
+        rows, ev = self.rows(), {}
+        for x in rows:
+            if x["t1"] > x["t0"]:
+                ev.setdefault(x["resource"], []).extend(((x["t0"], 1), (x["t1"], -1)))
+        busiest = None
+        for res, e in ev.items():
+            cur = peak = 0
+            for _, d in sorted(e):
+                cur += d
+                peak = max(peak, cur)
+            if peak >= 2:
+                busiest = res
+                break
+        if busiest is None:
+            self.skipTest("no resource ran two transactions at once")
+        self.b.manifest["resources"][busiest]["ports"] = 1
+        self.b.save_manifest()
+        self.assertFails("TF15")
+
+    def test_tf15_only_the_compute_tile_pushes(self):
+        rows = self.rows()
+        push = next(i for i, x in enumerate(rows) if x["verb"] == 2)
+        moved = next(i for i, x in enumerate(rows) if x["verb"] != 2)
+        for i, verb in ((push, 0), (moved, 2)):
+            with self.subTest(transaction=i, verb=verb):
+                b = Bundle(self.b.dir)
+                self.addCleanup(b.close)
+                b.set("transaction", "verb", i, verb)
+                code, report = run(b.dir)
+                self.assertEqual(code, 1, report)
+                self.assertIn("TF15", {v["invariant"] for v in report["violations"]})
+
+    def test_tf15_a_resource_of_the_record(self):
+        self.b.set("transaction", "resource", 0, len(self.rs))
+        self.assertFails("TF15")
+
+    def test_tf16_a_block_goes_hop_by_hop(self):
+        rows, by = self.rows(), {}
+        for i, x in enumerate(rows):
+            by.setdefault((x["path"], x["block"]), {})[x["hop"]] = i
+        pair = next(((v[0], v[1]) for v in by.values() if 0 in v and 1 in v and rows[v[0]]["t1"] > rows[v[0]]["t0"]), None)
+        self.assertIsNotNone(pair, "no block takes two hops")
+        a, c = pair
+        self.b.set("transaction", "t0", c, rows[a]["t0"])
+        self.assertFails("TF16")
+
+    def test_tf16_each_block_once(self):
+        rows = self.rows()
+        i = next(i for i, x in enumerate(rows) if x["block"] == 1 and x["leg"] != 3)
+        self.b.set("transaction", "block", i, 0)
+        self.assertFails("TF16")
+
+    def test_tf17_a_transaction_runs_inside_its_leg(self):
+        rows, m = self.rows(), self.b.manifest["makespan"]
+        i = min(range(self.n), key=lambda k: rows[k]["t1"])   # the earliest: its leg ends long before the run does
+        self.assertLess(rows[i]["t1"] + 1, m)
+        self.b.set("transaction", "t0", i, float(m))
+        self.b.set("transaction", "t1", i, float(m))
+        self.assertFails("TF17")
+
+    def test_resources_without_their_table_are_unreadable(self):
+        for drop in ("resources", "table"):
+            with self.subTest(drop=drop):
+                b = Bundle(self.b.dir)
+                self.addCleanup(b.close)
+                if drop == "resources":
+                    del b.manifest["resources"]
+                else:
+                    del b.manifest["tables"]["transaction"]
+                b.save_manifest()
+                code, _ = run(b.dir)
+                self.assertEqual(code, 2)
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         print(__doc__)

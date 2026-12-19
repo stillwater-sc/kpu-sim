@@ -3,7 +3,7 @@
 // L-T2 on csp 2 (#283; docs/plans/lt2-resource-transactional.md): the resources a deployment names, and each leg
 // decomposed into ADR 0002 §3.3's transactions (step 1); the schedule and its values (step 2); and the ordering
 // contract with L-T1 (step 4, ADR 0002 §2.3.3); and stepping, L-T2 a transaction a step and L-B an action a step
-// (step 5, csp/distributed_step.hpp).
+// (step 5, csp/distributed_step.hpp); and its record, lt2.tflow (#286's first slice).
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -20,9 +20,11 @@
 #include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
+#include <sw/kpu/program/record/tile_flow_record.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -767,4 +769,116 @@ TEST_CASE("L-T1 and L-CA do not step a csp 2 program yet, and say so", "[program
     CHECK_THROWS_WITH(csp::make_mesh_stepper(driver::ExecutionLevel::BlockSequential, p, in, d),
                       ContainsSubstring("L-T2 a resource transaction"));
     CHECK_THROWS_WITH(csp::make_mesh_stepper(driver::ExecutionLevel::CycleAccurate, p, in, d), ContainsSubstring("#625"));
+}
+
+// ---------------------------------------------------------------------------
+// L-T2's record (#286's first slice): the run's tile-flow record timed at L-T2, with every resource and transaction.
+// ---------------------------------------------------------------------------
+TEST_CASE("L-T2's record holds every transaction on the deployment's resources, and reads back as written",
+          "[program][csp][lt2][record]") {
+    const platform::DeploymentSpec spec = platform::read_spec_file("tests/program/deploy/kpu_dmm_2x2.json");
+    const platform::DeviceSpecification& d = spec.device(0);
+    const csp::DistributedProgram p = gemm_on(d, 32, 64);
+    const TileProgram in = csp::distributed_inputs(p, 3);
+    csp::DistributedBehavioral lb;
+    lb.run(p, in);
+    csp::DistributedResource lt(d);
+    lt.run(p, in, lb.executed());
+    const record::TileFlowRecord rec = record::build_csp2_lt2_record(p, lt, in, spec, 0);
+
+    CHECK(rec.level == "L-T2");
+    CHECK(rec.op_space == "csp2-actions");
+    REQUIRE(rec.resources.size() == lt.resources().all().size());
+    REQUIRE(rec.transactions.size() == lt.transactions().size());
+    REQUIRE_FALSE(rec.transactions.empty());
+    // Each one as L-T2 ran it: its resource, verb, action, leg, block and times, inside the run.
+    std::size_t k = 0;
+    for (const auto& [r, ports] : lt.resources().all()) {
+        CHECK(rec.resources[k].name == d.name + "/" + r.to_string());
+        CHECK(rec.resources[k].ports == ports);
+        ++k;
+    }
+    for (std::size_t i = 0; i < rec.transactions.size(); ++i) {
+        const auto& t = lt.transactions()[i];
+        const record::Transaction& x = rec.transactions[i];
+        CAPTURE(i);
+        CHECK(rec.resources.at(x.resource).name == d.name + "/" + t.txn.resource.to_string());
+        CHECK(x.verb == static_cast<std::uint8_t>(t.txn.verb));
+        CHECK(x.op == t.txn.action);
+        CHECK(x.leg == static_cast<std::uint8_t>(t.txn.leg));
+        CHECK(rec.tiles.at(x.tile).key() == tile_key(t.txn.tile));
+        CHECK(x.path == t.path);
+        CHECK(x.block == t.txn.block);
+        CHECK(x.t0 == t.start);
+        CHECK(x.t1 == t.finish);
+        CHECK(x.t1 <= static_cast<double>(rec.makespan) + 1e-6);
+    }
+    // No resource holds more transactions than its ports at any instant (tflow_check's TF15, here on the run itself).
+    std::map<std::uint32_t, std::vector<std::pair<double, int>>> ev;
+    for (const record::Transaction& x : rec.transactions)
+        if (x.t1 > x.t0) {
+            ev[x.resource].emplace_back(x.t0, +1);
+            ev[x.resource].emplace_back(x.t1, -1);
+        }
+    for (auto& [r, e] : ev) {
+        std::sort(e.begin(), e.end());
+        int cur = 0, peak = 0;
+        for (const auto& [t, dlt] : e) peak = std::max(peak, cur += dlt);
+        CAPTURE(rec.resources[r].name);
+        CHECK(peak <= static_cast<int>(rec.resources[r].ports));
+    }
+
+    const auto dir = std::filesystem::temp_directory_path() / "kpu-tflow-test-lt2-record";
+    std::filesystem::remove_all(dir);
+    record::write_tflow(rec, dir.string());
+    const record::TileFlowRecord back = record::read_tflow(dir.string());
+    CHECK(back.level == "L-T2");
+    REQUIRE(back.resources.size() == rec.resources.size());
+    for (std::size_t i = 0; i < rec.resources.size(); ++i) {
+        CHECK(back.resources[i].name == rec.resources[i].name);
+        CHECK(back.resources[i].kind == rec.resources[i].kind);
+        CHECK(back.resources[i].ports == rec.resources[i].ports);
+    }
+    REQUIRE(back.transactions.size() == rec.transactions.size());
+    for (std::size_t i = 0; i < rec.transactions.size(); ++i) {
+        const record::Transaction &a = rec.transactions[i], &b = back.transactions[i];
+        CAPTURE(i);
+        CHECK(std::tie(a.resource, a.verb, a.op, a.leg, a.tile, a.path, a.hop, a.block, a.blocks, a.bytes, a.side) ==
+              std::tie(b.resource, b.verb, b.op, b.leg, b.tile, b.path, b.hop, b.block, b.blocks, b.bytes, b.side));
+        CHECK(a.t0 == b.t0);
+        CHECK(a.t1 == b.t1);
+        CHECK(a.contended == b.contended);
+    }
+
+    SECTION("an L-T1 record carries neither, and a record with one but not the other is refused") {
+        csp::DistributedTransactional lt1(spec.device_view(0));
+        lt1.run(p, in, lb.executed());
+        const auto l1 = record::build_csp2_record(p, lt1, in, spec, 0);
+        CHECK(l1.resources.empty());
+        CHECK(l1.transactions.empty());
+        const auto l1dir = std::filesystem::temp_directory_path() / "kpu-tflow-test-lt1-no-transactions";
+        std::filesystem::remove_all(l1dir);
+        record::write_tflow(l1, l1dir.string());
+        CHECK_FALSE(std::filesystem::exists(l1dir / "transaction.bin"));
+        CHECK(record::read_tflow(l1dir.string()).transactions.empty());
+        std::filesystem::remove_all(l1dir);
+        // The table without the resources it indexes.
+        {
+            std::ifstream in_m(dir / "manifest.json");
+            std::stringstream ss;
+            ss << in_m.rdbuf();
+            std::string m = ss.str();
+            const auto at = m.find("\"resources\"");
+            REQUIRE(at != std::string::npos);
+            m.replace(at, std::string("\"resources\"").size(), "\"resources_gone\"");
+            std::ofstream(dir / "manifest.json", std::ios::binary | std::ios::trunc) << m;
+        }
+        CHECK_THROWS_WITH(record::read_tflow(dir.string()), ContainsSubstring("both its resources and its transaction table"));
+    }
+    SECTION("a transaction outside the run is refused when written") {
+        record::TileFlowRecord bad = rec;
+        bad.transactions.front().t1 = static_cast<double>(bad.makespan) + 1.0;
+        CHECK_THROWS_WITH(record::write_tflow(bad, (dir / "bad").string()), ContainsSubstring("is not inside the run"));
+    }
+    std::filesystem::remove_all(dir);
 }

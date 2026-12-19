@@ -946,6 +946,27 @@ if(KPU_BUILD_TESTS)
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_tflow_check.py
                     ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1/tflow TflowCheckV7SelfTest)
         set_tests_properties(tflow_check_dcsp_p1 tflow_check_v7_selftest PROPERTIES FIXTURES_REQUIRED dcsp_p1_tflow)
+        # L-T2's record (#286's first slice): lt2.tflow, the same run timed at L-T2 with each resource's transactions,
+        # which tflow_check holds to every invariant (TF15-TF17 its own), and the checker's L-T2 rules fail on a bundle
+        # that breaks them; the viewer reads it.
+        add_test(NAME tflow_check_dcsp_p1_lt2
+            COMMAND ${KPU_PYTHON3} ${_tflow_check} ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1/lt2.tflow)
+        add_test(NAME tflow_check_lt2_selftest
+            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_tflow_check.py
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1/lt2.tflow TflowCheckLt2SelfTest)
+        add_test(NAME tileflow_viewer_lt2
+            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/tileflow/test_viewer.py
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1/lt2.tflow)
+        set_tests_properties(tflow_check_dcsp_p1_lt2 tflow_check_lt2_selftest tileflow_viewer_lt2 PROPERTIES
+            FIXTURES_REQUIRED dcsp_p1_tflow LABELS "program;tileflow;csp;dmm;lt2")
+        # A run of one level writes its own record and removes the other level's, so a viewer opened on the directory
+        # never shows an earlier run's: L-T2 alone writes lt2.tflow/ and removes tflow/, and L-T1 alone the reverse.
+        add_test(NAME kpu_run_dcsp_p1_one_level_records
+            COMMAND ${KPU_PYTHON3} -c "import json, os, shutil, subprocess, sys; d = sys.argv[1]; shutil.rmtree(d, ignore_errors=True); cmd = sys.argv[2:]; arts = lambda: json.load(open(os.path.join(d, 'run.json'))).get('artifacts', {}); steps = [([], {'tflow', 'lt2_tflow'}), (['--level', 'resource-transactional'], {'lt2_tflow'}), (['--level', 'block-sequential'], {'tflow'})]; ok = True\nfor extra, want in steps:\n    p = subprocess.run(cmd + extra, capture_output=True, text=True); a = arts(); got = {k for k in a if k in ('tflow', 'lt2_tflow')}; there = {k for k, n in (('tflow', 'tflow'), ('lt2_tflow', 'lt2.tflow')) if os.path.isdir(os.path.join(d, n))}; print(extra, p.returncode, sorted(got), sorted(there)); ok = ok and p.returncode == 0 and got == want and there == want\nsys.exit(0 if ok else 1)"
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1_levels $<TARGET_FILE:run> --program ${CMAKE_CURRENT_BINARY_DIR}/p1_2x2.dcsp
+                    --deploy ${_dmm2} --run-dir ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1_levels)
+        set_tests_properties(kpu_run_dcsp_p1_one_level_records PROPERTIES FIXTURES_REQUIRED dcsp_p1_program
+            LABELS "program;tileflow;csp;dmm;lt2")
         # Each DMA engine's memory-flow record (M3c), one an engine as its LPDDR5 channel is: the 2x2 machine has four,
         # mem.mflow and mem.dma<e>.mflow, and each answers to the memory-side invariants (mflow_check.py).
         foreach(_e mem.mflow mem.dma1.mflow mem.dma2.mflow mem.dma3.mflow)
@@ -985,6 +1006,10 @@ if(KPU_BUILD_TESTS)
         add_test(NAME tflow_check_dcsp_lu
             COMMAND ${KPU_PYTHON3} ${_tflow_check} ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_lu/tflow)
         set_tests_properties(tflow_check_dcsp_lu PROPERTIES FIXTURES_REQUIRED dcsp_lu_tflow)
+        # The bound LU at L-T2: its permuted feeds read their pivots as side operands, which TF16 and TF17 hold to their legs.
+        add_test(NAME tflow_check_dcsp_lu_lt2
+            COMMAND ${KPU_PYTHON3} ${_tflow_check} ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_lu/lt2.tflow)
+        set_tests_properties(tflow_check_dcsp_lu_lt2 PROPERTIES FIXTURES_REQUIRED dcsp_lu_tflow LABELS "program;tileflow;csp;dmm;lt2")
         add_test(NAME tflow_check_v7_selftest_lu
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_tflow_check.py
                     ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_lu/tflow TflowCheckV7SelfTest)
