@@ -1419,9 +1419,17 @@ int run_dcsp_sweep(const std::vector<std::string>& a, const std::string& path, c
                 }
                 // Nor inside a run's directory, where the run writes its summary and records: a later run would read
                 // what an earlier one wrote over it (CodeRabbit on #933).
+                // Compared component by component: a string prefix depends on the separator (Windows writes '\\').
+                const auto inside = [](const std::filesystem::path& p, const std::filesystem::path& dir) {
+                    auto pi = p.begin();
+                    for (auto di = dir.begin(); di != dir.end(); ++di, ++pi) {
+                        if (di->empty()) continue;   // a trailing separator
+                        if (pi == p.end() || *pi != *di) return false;
+                    }
+                    return pi != p.end();
+                };
                 for (const std::string& d : dirs) {
-                    const std::string root = resolved_path(run_dir + "/" + d) + "/";
-                    if (at.compare(0, root.size(), root) == 0) {
+                    if (inside(std::filesystem::path(at), std::filesystem::path(resolved_path(run_dir + "/" + d)))) {
                         std::cerr << "kpu-run: " << in << " is inside the sweep's run directory " << d
                                   << ", which its run writes; a later run would read what it wrote. Move it, or use "
                                      "another --run-dir\n";
