@@ -174,14 +174,50 @@ if(KPU_BUILD_TESTS)
             -DEXPECT_CODE=2
             -DMUST_MATCH=--fill-inputs.does.not.apply.to.a.csp.2.program
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
-    # #704: one deployment, of one device; the first --deploy of two, or device 0 of two, was run and
-    # the rest ignored.
-    add_test(NAME kpu_run_dcsp_takes_one_deployment
+    # #704: one device a deployment; device 0 of two was run and the rest ignored. #782: a repeated --deploy is a
+    # sweep, each deployment run once, in a run directory named after its file: one named twice is refused.
+    add_test(NAME kpu_run_dcsp_sweep_runs_each_deployment_once
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
             -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp/distributed/vector_to_node3.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${_dmm_deck}$<SEMICOLON>--deploy$<SEMICOLON>${_dmm_deck}
             -DEXPECT_CODE=2
-            -DMUST_MATCH=--deploy.is.given.2.times
+            -DMUST_MATCH=--deploy.names.two.deployments.called
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    # #782: a sweep, one program on three decks, each run in full (every level against L-B) in its own run
+    # directory, then the table. Each run directory is checked as any run's is (check_run_dir.py, below).
+    set(_sweep ${CMAKE_CURRENT_BINARY_DIR}/runs/sweep_matmul8)
+    add_test(NAME kpu_run_dcsp_sweep
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8_t4.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_s1.json$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_pe16.json$<SEMICOLON>--run-dir$<SEMICOLON>${_sweep}
+            -DEXPECT_CODE=0
+            "-DMUST_MATCH=on 3 deployments.*kpu_dmm_1x1_s1 +dmm1x1_s1 +[0-9]+ +[0-9]+ +[0-9]+ +0.*kpu_dmm_1x1 +dmm1x1 +[0-9]+ +[0-9]+ +[0-9]+ +0.*kpu_dmm_1x1_pe16 +dmm1x1_pe16 +[0-9]+ +[0-9]+ +[0-9]+ +0"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    set_tests_properties(kpu_run_dcsp_sweep PROPERTIES LABELS "program;driver;dmm" FIXTURES_SETUP dcsp_sweep_run)
+    if(KPU_RUN_PYTHON3)
+        foreach(_deck kpu_dmm_1x1_s1 kpu_dmm_1x1 kpu_dmm_1x1_pe16)
+            add_test(NAME kpu_run_dcsp_sweep_check_${_deck}
+                COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/check_run_dir.py ${_sweep}/${_deck} --status ok)
+            set_tests_properties(kpu_run_dcsp_sweep_check_${_deck} PROPERTIES LABELS "program;driver;dmm"
+                                 FIXTURES_REQUIRED dcsp_sweep_run)
+        endforeach()
+    endif()
+    # A deployment the program does not fit fails its own run (exit 1), and the sweep runs the rest and says so.
+    add_test(NAME kpu_run_dcsp_sweep_keeps_going
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8_t4.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_2x2.json$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json$<SEMICOLON>--run-dir$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/sweep_keeps_going
+            -DEXPECT_CODE=1
+            "-DMUST_MATCH=kpu_dmm_2x2 +dmm2x2 +[0-9]+ +[0-9]+ +FAILED +1.*kpu_dmm_1x1 +dmm1x1 +[0-9]+ +[0-9]+ +[0-9]+ +0"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    # What names one output for the run is refused in a sweep, before anything runs.
+    add_test(NAME kpu_run_dcsp_sweep_refuses_one_output
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8_t4.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_s1.json$<SEMICOLON>--emit-tileops$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/sweep.tileops
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=--emit-tileops.names.one.output
+            "-DMUST_NOT_MATCH=== "
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     add_test(NAME kpu_run_dcsp_takes_one_device
         COMMAND ${CMAKE_COMMAND}
@@ -216,7 +252,8 @@ if(KPU_BUILD_TESTS)
             -DMUST_MATCH=--bin-ps...4ns..has.trailing.characters
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     set_tests_properties(kpu_run_dcsp_needs_a_deployment kpu_run_dcsp_takes_only_its_options
-                         kpu_run_dcsp_takes_one_deployment kpu_run_dcsp_takes_one_device
+                         kpu_run_dcsp_sweep_runs_each_deployment_once kpu_run_dcsp_sweep_keeps_going
+                         kpu_run_dcsp_sweep_refuses_one_output kpu_run_dcsp_takes_one_device
                          kpu_run_dcsp_bin_ps_zero kpu_run_dcsp_bin_ps_takes_picoseconds
                          PROPERTIES LABELS "program;driver;cycle;dmm")
     if(KPU_RUN_PYTHON3)
