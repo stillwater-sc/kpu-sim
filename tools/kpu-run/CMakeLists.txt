@@ -953,6 +953,12 @@ if(KPU_BUILD_TESTS)
                 COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/mflow_check.py ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1/${_e})
             set_tests_properties(mflow_check_dcsp_p1_${_e} PROPERTIES FIXTURES_REQUIRED dcsp_p1_tflow LABELS "memory;dmm")
         endforeach()
+        # M8 on a machine run (#799): each engine's record against its own counts in run.json (result.mflow,
+        # result.mflow_dma<e>) and its counter rows (dma<e>, dma<e>.lpddr5), and M7 and M8 failing on a copy that breaks
+        # them. The checks above already run M8 on every engine's record (the clean case).
+        add_test(NAME mflow_check_run_selftest
+            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_mflow_check_run.py ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1)
+        set_tests_properties(mflow_check_run_selftest PROPERTIES FIXTURES_REQUIRED dcsp_p1_tflow LABELS "memory;dmm;tools")
         # check_run_dir.py's self-test on a run directory that holds tflow/: the optional bundle, named and whole.
         add_test(NAME kpu_run_dcsp_p1_run_dir_check_selftest
             COMMAND ${KPU_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_check_run_dir.py
