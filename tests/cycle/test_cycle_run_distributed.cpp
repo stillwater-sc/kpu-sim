@@ -78,7 +78,11 @@ TEST_CASE("run_distributed: P5's broadcast leaves every node's L2 holding the ve
 TEST_CASE("run_distributed: P6's add on the Combiner, its operands through the L1 vector buffer", "[cycle][dmm][run][vector]") {
     const auto [name, n] = GENERATE(std::make_pair(std::string("kpu_dmm_1x1.json"), Dim{32}),
                                     std::make_pair(std::string("kpu_dmm_2x2.json"), Dim{32}),
-                                    std::make_pair(std::string("kpu_dmm_4x4.json"), Dim{64}));
+                                    std::make_pair(std::string("kpu_dmm_4x4.json"), Dim{64}),
+                                    // Many tiles a node (#813): row 0's engine stores among its loads.
+                                    std::make_pair(std::string("kpu_dmm_1x1_s1.json"), Dim{64}),
+                                    std::make_pair(std::string("kpu_dmm_2x2.json"), Dim{64}),
+                                    std::make_pair(std::string("kpu_dmm_4x4.json"), Dim{128}));
     CAPTURE(name, n);
     const DeviceSpecification d = deck(name);
     const dist::DistributedProgram p = dist::gen::generate_distributed_add({n, n, 16}, d);
