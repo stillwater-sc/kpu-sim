@@ -31,6 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which no tile move reads. The tile-flow record carries each operand's width (`operands[].element_bytes`), and
   `bind.py` lays DRAM out with it. A test holds every tile of five programs (int8, int32, fp32, ragged edges) to
   L-CA's bytes.
+  - **An L2 bank serves rows, not bytes.** L-CA puts one vector in a 64-byte L2 row (#909), so a 16x16 int8 tile
+    takes 16 rows, as an fp32 one does. L-T2's L2 bank hops carry the rows the tile takes (`Hop::rows`: by rows, or
+    by columns for a gemm's B, a lane longer than the array's side cut into vectors), and a block holds the bank for
+    its share of them. Every other resource is timed by bytes. Found by CodeRabbit on #940.
 
 - **One vector an L2 row; a slot holds a residency's tile sequence, tile-major** (#909, block-algebra step 1b,
   decisions A12–A14).

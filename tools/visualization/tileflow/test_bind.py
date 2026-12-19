@@ -68,7 +68,7 @@ class BindTest(unittest.TestCase):
         # A record before it (the checked-in version 6 fixtures) has one width, the manifest's.
         m = self.rec["manifest"]
         tensors = {t["name"]: t for t in self.b["dram"]["tensors"]}
-        csp2 = m.get("op_space") == "csp2-actions"
+        csp2 = m.get("ops") == "csp2-actions"   # the manifest's key for the op space
         for o in m["operands"]:
             if csp2:
                 self.assertIn("element_bytes", o, o["name"])

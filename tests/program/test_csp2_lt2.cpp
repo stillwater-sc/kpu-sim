@@ -9,6 +9,7 @@
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 // ============================================================================
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
@@ -481,6 +482,7 @@ struct Both {
     std::vector<csp::DistributedResource::Timed> timed;
     std::vector<csp::LegPath> legs;
     std::map<csp::ResourceKind, double> rate;
+    double l2_row_bytes = 64.0;
 };
 
 Both both_of(const csp::DistributedProgram& p, const platform::DeviceSpecification& d) {
@@ -501,6 +503,7 @@ Both both_of(const csp::DistributedProgram& p, const platform::DeviceSpecificati
     b.legs = csp::decompose(p, in, b.executed, res);
     for (const auto& [id, ports] : res.all())
         if (id.kind != ResourceKind::Fabric) b.rate[id.kind] = res.rate(id.kind);
+    b.l2_row_bytes = double(res.l2_row_bytes());
     return b;
 }
 
@@ -551,7 +554,10 @@ Verdict contract(const Both& b) {
         double fill = 0.0, slowest = 0.0;
         for (const csp::Hop& h : l.path) {
             if (h.resource.kind == ResourceKind::Fabric) continue;   // its pushes ride the Streamer's rate
-            const double t = double(std::min<std::uint64_t>(csp::kLt2BlockBytes, l.bytes)) / b.rate.at(h.resource.kind);
+            // A block's longest time on the hop: a block's bytes, or on an L2 bank its largest share of the rows.
+            const double carried = h.rows == 0 ? double(std::min<std::uint64_t>(csp::kLt2BlockBytes, l.bytes))
+                                               : double((h.rows + l.blocks - 1) / l.blocks) * b.l2_row_bytes;
+            const double t = carried / b.rate.at(h.resource.kind);
             fill += t;
             slowest = std::max(slowest, t);
         }
@@ -897,4 +903,59 @@ TEST_CASE("L-T2's record holds every transaction on the deployment's resources, 
         CHECK_THROWS_WITH(record::write_tflow(bad, (dir / "bad").string()), ContainsSubstring("is not inside the run"));
     }
     std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("L-T2: an L2 bank serves a tile's L2 rows, one vector a row, whatever its number system (#786, #415)",
+          "[program][csp][lt2]") {
+    // A 16x16 tile takes 16 L2 rows in int8 as in fp32 (L-CA: one vector a row, #909), though its bytes are a quarter:
+    // its L2 bank hops are 16 rows' service, a row an L2 clock, not 4 blocks'. CodeRabbit on #940.
+    const auto l2_hops = [](const csp::LegPath& l) {
+        std::vector<const csp::Hop*> out;
+        for (const csp::Hop& h : l.path)
+            if (h.resource.kind == ResourceKind::L2Bank) out.push_back(&h);
+        return out;
+    };
+    const platform::DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const csp::Resources res(d, 1);
+    const double row_time = double(res.l2_row_bytes()) / res.rate(ResourceKind::L2Bank);
+    {
+        const csp::DistributedProgram p = gemm_on(d, 16, 16);   // int8 A, B; int32 C
+        const Decomposed dc = decompose(p, d);
+        std::size_t seen = 0;
+        for (const csp::LegPath& l : dc.legs)
+            for (const csp::Hop* h : l2_hops(l)) {
+                CAPTURE(csp::DistributedTransactional::name(l.leg), l.tile.to_string());
+                CHECK(h->rows == 16);
+                ++seen;
+            }
+        CHECK(seen > 0);
+        // Timed: an int8 feed's L2 bank write holds the bank for 16 rows, though the tile is 4 blocks.
+        const TileProgram in = csp::distributed_inputs(p, 3);
+        csp::DistributedBehavioral lb;
+        lb.run(p, in);
+        csp::DistributedResource lt(d);
+        lt.run(p, in, lb.executed());
+        double a_feed = 0.0;
+        std::uint32_t a_blocks = 0;
+        for (const auto& t : lt.transactions())
+            if (t.txn.leg == Leg::Feed && t.txn.resource.kind == ResourceKind::L2Bank && t.txn.tile.operand == "A") {
+                a_feed += t.finish - t.start;
+                a_blocks = t.txn.blocks;
+            }
+        CHECK(a_blocks == 4);
+        CHECK(a_feed == Catch::Approx(16 * row_time));
+    }
+    {
+        // A gemm's B is laid out by its columns: B's 4x2 tile is 2 lanes of 4, 2 rows; A's 2x4 is 2 lanes, 2 rows; by
+        // rows B's would be 4.
+        const Decomposed dc = decompose(csp2_file("matmul_6x4x8_t2x2x4.csp"), d);
+        std::map<std::string, std::set<std::uint64_t>> rows;   // "feed B", "stream B", ...
+        for (const csp::LegPath& l : dc.legs)
+            for (const csp::Hop* h : l2_hops(l))
+                rows[std::string(csp::DistributedTransactional::name(l.leg)) + " " + l.tile.operand].insert(h->rows);
+        CHECK(rows["feed B"] == std::set<std::uint64_t>{2});
+        CHECK(rows["stream B"] == std::set<std::uint64_t>{2});
+        CHECK(rows["feed A"] == std::set<std::uint64_t>{2});
+        CHECK(rows["drain-out C"] == std::set<std::uint64_t>{2});
+    }
 }
