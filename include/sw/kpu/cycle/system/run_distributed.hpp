@@ -796,6 +796,12 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                                   (rowsum ? ": a column as tall as its operand" : ": element by element, so of one shape"));
             }
             const auto sz = DistributedLayout::shape(zo, result);
+            // A vector command fires only with room in the L1 vector buffer for all its rows (streamer.hpp), so one
+            // of more rows than a lane holds would never fire: the machine would deadlock (#910). Refused, by name.
+            if (sz.rows > node_cfg.vector_rows)
+                return refuse("the " + a.op + " into " + result.to_string() + " has " + std::to_string(sz.rows) +
+                              " rows, and the L1 vector buffer holds " + std::to_string(node_cfg.vector_rows) +
+                              " a lane: a vector command takes room for all its rows before it fires");
             StreamerCommand c{{ops[0].first, ops[0].second.id, 0, static_cast<std::uint32_t>(sz.rows)},
                               {}, static_cast<std::uint32_t>(sz.cols), true, true,
                               StreamerCommand::Result{a.to->slot, tid_of(result), {}, a.accumulate}};

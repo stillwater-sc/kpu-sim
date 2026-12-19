@@ -1888,6 +1888,20 @@ TEST_CASE("run_distributed: only the array's operands are cut into vectors; a ve
     CHECK(r.ok);
 }
 
+TEST_CASE("run_distributed: a vector op of more rows than the L1 vector buffer holds is refused, not deadlocked (#910)",
+          "[cycle][dmm][run][vector]") {
+    // A 32 x 32 int32 add on the pe16 deck, with rows that hold a lane: 32 rows of 32 elements. The vector command
+    // waits for room for all 32 rows in a buffer of 16 a lane, so it would never fire, and the machine deadlocked.
+    DeviceSpecification d = deck("kpu_dmm_1x1_pe16.json");
+    d.cluster->compute_tile.l2.row_bytes = 128;
+    const dist::DistributedProgram p = dist::gen::generate_distributed_add({32, 32, 32}, d);
+    CHECK_THROWS_WITH(run_distributed(p, d, dist::distributed_inputs(p, 9)),
+                      ContainsSubstring("the add into Z[0,0] has 32 rows, and the L1 vector buffer holds 16 a lane"));
+    // L-B computes it: the refusal is the machine's limit, not the program's.
+    dist::DistributedBehavioral lb;
+    CHECK_NOTHROW(lb.run(p, dist::distributed_inputs(p, 9)));
+}
+
 TEST_CASE("run_distributed: a tile the array reads in several vectors a lane, also read a lane a row, is refused (step 1b)",
           "[cycle][dmm][run][gemm]") {
     const DeviceSpecification d = deck("kpu_dmm_1x1_pe16.json");
