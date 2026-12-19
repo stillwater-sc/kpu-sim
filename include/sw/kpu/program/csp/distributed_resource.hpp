@@ -406,6 +406,7 @@ public:
         ResourceTxn txn;
         double start = 0.0, finish = 0.0;
         double contended = 0.0;
+        std::size_t path = 0;   // the decomposed leg it belongs to (an index of the run's legs): its block's hops, in order
     };
     // Per resource: its transactions' time on a port; the time they waited for a port once their block was there; and
     // of that, the time they waited behind another leg's transaction (contention, not a leg's own blocks queueing).
@@ -517,7 +518,7 @@ private:
         const ResourceTxn tx = expand(l).front();
         double waited = 0.0;
         const double s = take(tx.resource, t0, dur, index(l), waited);
-        timed_.push_back(Timed{tx, s, s + dur, waited});
+        timed_.push_back(Timed{tx, s, s + dur, waited, index(l)});
         return {s, s + dur};
     }
 
@@ -543,7 +544,7 @@ private:
                 left[b] = s + dur;
                 first = std::min(first, s);
                 last = std::max(last, s + dur);
-                timed_.push_back(Timed{tx, s, s + dur, waited});
+                timed_.push_back(Timed{tx, s, s + dur, waited, index(l)});
             }
         }
         return {first, last};

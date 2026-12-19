@@ -51,6 +51,18 @@
 // `<cf>/in`, the chains' operand streams [in0, in1), and `<cf>/out`, their results [in1, out1).
 // Version 5 is still read; its records have neither table.
 //
+// L-T2 (#286's first slice; docs/plans/lt2-resource-transactional.md §3.5): a version-7 record of a run at L-T2 is
+// version 7's tables, timed at L-T2 (its legs' spans, rounded out to whole cycles), plus each RESOURCE of the deployment
+// (every one but the NoC links, which are the links the program's hops cross) and each TRANSACTION it performed: a memory or bank reads or writes a 64-byte block, a mover reads it and writes it
+// on, and the compute tile pushes. The manifest's `resources` lists them (name, kind, node, index, ports), and the
+// `transaction` table holds what each did, when. Its times are L-T2's own, fractional (a block on a 256-byte-a-cycle
+// Streamer takes a quarter cycle), so they are f64 and not whole cycles. A record without `resources` has no table.
+//   transaction.bin    columns resource:u32 verb:u8 op:u32 leg:u8 tile:u32 path:u32 hop:u8 block:u32 blocks:u32
+//                      bytes:u32 side:u8 t0:f64 t1:f64 contended:f64
+//   (verb: csp::Verb, 0 read, 1 write, 2 push; leg: DistributedTransactional::Leg; path: the decomposed leg, so a
+//   block's hops are the transactions of one path and block, in hop order; contended: the cycles it waited for a port
+//   another leg held.)
+//
 // Not in v0, by design and named so: cause edges (step 5) and the orchestrator's descriptor
 // trace, which needs a time base across launches and arrives with the orchestrated record.
 //
@@ -83,6 +95,7 @@
 #pragma once
 
 #include <sw/kpu/program/csp/distributed.hpp>
+#include <sw/kpu/program/csp/distributed_resource.hpp>
 #include <sw/kpu/program/csp/distributed_transactional.hpp>
 #include <sw/kpu/program/driver/execution_level.hpp>
 #include <sw/kpu/program/placement.hpp>
@@ -185,6 +198,28 @@ struct OperandShape {
     Dim rows = 0, cols = 0, tile_rows = 0, tile_cols = 0;
 };
 
+// A resource of the deployment at L-T2 (csp::ResourceId), and how many transactions it serves at once.
+struct Resource {
+    std::string name;                  // `<dev>/` + ResourceId::to_string(): "kpu/l3[0].bank[1]"
+    std::string kind;                  // memory | dma | l3bank | mover | noc | l2bank | streamer | fabric
+    std::uint32_t node = 0, index = 0; // ResourceId's
+    std::uint32_t ports = 1;
+};
+
+// One transaction at L-T2: a resource reading, writing or pushing one block of a leg's tile, over [t0, t1).
+struct Transaction {
+    std::uint32_t resource = 0;        // into TileFlowRecord::resources
+    std::uint8_t verb = 0;             // csp::Verb
+    std::uint32_t op = 0;              // the action
+    std::uint8_t leg = 0;              // DistributedTransactional::Leg
+    std::uint32_t tile = 0;
+    std::uint32_t path = 0;            // the decomposed leg
+    std::uint8_t hop = 0;              // its place on the path
+    std::uint32_t block = 0, blocks = 1, bytes = 0;
+    std::uint8_t side = 0;             // a side operand's read
+    double t0 = 0.0, t1 = 0.0, contended = 0.0;
+};
+
 struct MoverPool {
     std::string name;                  // to_string(Mover): dma | block-mover | streamer | noc
     Dim lanes = 0;
@@ -214,6 +249,8 @@ struct TileFlowRecord {
     std::vector<Compute> computes;
     std::vector<L2Residency> l2_residency;   // version 6
     std::vector<Chain> chains;               // version 6
+    std::vector<Resource> resources;         // L-T2: the deployment's resources; empty in an L-T1 record
+    std::vector<Transaction> transactions;   // L-T2: what each resource did
 
     // Index of a station by name; throws RecordError when absent.
     std::uint32_t station(const std::string& name) const;
@@ -224,6 +261,11 @@ struct TileFlowRecord {
 // cf[n]), so a residency's L3 module and an L2 hold's compute tile are its node; an op is one of p's actions.
 TileFlowRecord build_csp2_record(const csp::DistributedProgram& p, const csp::DistributedTransactional& lt,
                                  const TileProgram& operands, const platform::DeploymentSpec& spec, Dim device = 0);
+
+// The record of the same run at L-T2 (#286's first slice): build_csp2_record over `lt`'s legs, which L-T2 timed, with
+// level "L-T2", the deployment's resources and every transaction `lt` ran.
+TileFlowRecord build_csp2_lt2_record(const csp::DistributedProgram& p, const csp::DistributedResource& lt,
+                                     const TileProgram& operands, const platform::DeploymentSpec& spec, Dim device = 0);
 
 // Write `dir` (created if needed) as a .tflow bundle, with its level-of-detail pyramid
 // (tile_flow_lod.hpp) beside it; read the record back. Byte-deterministic: the same record

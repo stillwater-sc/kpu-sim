@@ -62,6 +62,16 @@ Invariants:
                         on one compute tile the chains' operand streams [in0, in1) never overlap; and
                         out1 = max(last + rows, the previous chain's out1 + rows) on its compute tile
                         (the top link; last + rows for its first chain)
+    TF15 ports (L-T2: the record's resources and transaction table, #286) no resource has more
+                        transactions in flight than ports at any instant (half-open, ends before starts),
+                        and each does what its kind can: the compute tile pushes and nothing else, every
+                        other resource reads or writes (ADR 0002 §3.3); each names a resource, an action
+                        and a tile of the record, a block of its blocks, inside [0, makespan]
+    TF16 block order    (L-T2) each block of a leg goes hop by hop: hop h starts once hop h-1 has
+                        finished, and at each hop block b starts no earlier than block b-1; every hop
+                        of a movement carries each of its blocks once
+    TF17 inside its leg (L-T2) each transaction runs inside its action's leg: a transit of the leg's
+                        hop, or the action's compute, contains it
 
 Standard library only.
 
@@ -146,6 +156,16 @@ def _named(rows, what):
 
 
 # Optional columns a later writer added (#455): checked when present, absent from older records.
+# L-T2's transaction table (#286): every column required.
+SCHEMA_LT2 = {"transaction": {"resource": "u32", "verb": "u8", "op": "u32", "leg": "u8", "tile": "u32", "path": "u32",
+                              "hop": "u8", "block": "u32", "blocks": "u32", "bytes": "u32", "side": "u8",
+                              "t0": "f64", "t1": "f64", "contended": "f64"}}
+VERBS = ["read", "write", "push"]                       # csp::Verb, in order
+LEG_NAMES = ["load", "feed", "stream", "compute", "drain-out", "drain", "push", "hop", "store"]   # Leg, in order
+LEG_COMPUTE = 3
+LEG_HOP = {0: 0, 1: 1, 2: 2, 4: 3, 5: 4, 6: 5, 7: 7, 8: 6}   # a leg's transit hop (build_csp2_record)
+TXN_SLACK = 1e-6   # a leg's finish is its last transaction's rounded up to a whole cycle, after taking 1e-9 off
+
 OPTIONAL = {"l2_residency": {"partial": "u8", "merges": "u32", "copy": "u8"},
             "chain": {"dataflow": "u8", "preload": "u32", "streamed": "u32"}}
 
@@ -222,6 +242,31 @@ def load(path):
             rec[name + "_rows"] = rows
     except (OSError, KeyError) as e:
         raise Unreadable(f"{e}") from e
+    # L-T2 (#286): the deployment's resources and the transaction table, both or neither, in a version-7 record.
+    tables = m.get("tables") if isinstance(m.get("tables"), dict) else {}
+    if ("resources" in m) != ("transaction" in tables) or (m.get("level") == "L-T2" and "transaction" not in tables):
+        # A record that says L-T2 without them would skip TF15-TF17 and pass (CodeRabbit's local review of #286).
+        raise Unreadable("an L-T2 record needs both its resources and its transaction table")
+    if "transaction" in tables:
+        if m.get("version") != 7:
+            raise Unreadable("only a version-7 record carries L-T2's transactions")
+        rs = m["resources"]
+        if not isinstance(rs, list) or not all(
+                isinstance(x, dict) and isinstance(x.get("name"), str) and isinstance(x.get("kind"), str)
+                and type(x.get("ports")) is int and x["ports"] >= 1 for x in rs):
+            raise Unreadable("manifest resources need a string name and kind and at least one port each")
+        try:
+            t = tables["transaction"]
+            declared = {c["name"]: c["dtype"] for c in t["columns"]}
+            for col, dtype in SCHEMA_LT2["transaction"].items():
+                if declared.get(col) != dtype:
+                    raise Unreadable(f"transaction.{col} is declared {declared.get(col)!r}, the format says {dtype}")
+            blob = (d / t["file"]).read_bytes()
+            rows = _count(t["rows"], "the transaction table's rows")
+            rec["transaction"] = {c: _column(blob, t, c, rows) for c in SCHEMA_LT2["transaction"]}
+            rec["transaction_rows"] = rows
+        except (OSError, KeyError, TypeError) as e:
+            raise Unreadable(f"transaction: {e!r}") from e
     lod_json = d / "lod.json"
     if lod_json.exists():
         # The pyramid is input too: a malformed lod.json is unreadable (exit 2), never a crash.
@@ -681,6 +726,9 @@ def check(rec):
                                    + ("" if prev is None else f", or the previous chain's {int(prev)} + {rows}") + ")")
                 prev = out1
 
+    if "transaction" in rec:
+        _check_lt2(rec, r, tile_name)
+
     # TF8 -------------------------------------------------------------------
     if "lod" in rec:
         r.ran("TF8")
@@ -792,6 +840,115 @@ def check(rec):
                             r.fail("TF8", f"{info['name']}: {name} bin {b} {metric} is "
                                           f"{lvl[metric][at + b]}, the raw events give {want}")
     return r
+
+
+def _check_lt2(rec, r, tile_name):
+    """TF15-TF17: L-T2's transactions (#286), against the resources and the legs of the same record."""
+    m = rec["manifest"]
+    rs, tx, n = m["resources"], rec["transaction"], rec["transaction_rows"]
+    makespan, nops, ntiles = m["makespan"], rec["op_tiles_rows"], len(m["tiles"])
+    who = lambda i: (f"transaction {i} ({rs[tx['resource'][i]]['name'] if tx['resource'][i] < len(rs) else '?'} "
+                     f"{VERBS[tx['verb'][i]] if tx['verb'][i] < len(VERBS) else '?'})")
+
+    # TF15 ------------------------------------------------------------------
+    r.ran("TF15")
+    good = []
+    for i in range(n):
+        res, verb, t0, t1 = tx["resource"][i], tx["verb"][i], tx["t0"][i], tx["t1"][i]
+        if res >= len(rs):
+            r.fail("TF15", f"transaction {i} names resource {res} of {len(rs)}")
+            continue
+        if verb >= len(VERBS) or (rs[res]["kind"] == "fabric") != (verb == 2):
+            r.fail("TF15", f"{who(i)}: a {rs[res]['kind']} cannot do verb {verb}; the compute tile pushes and "
+                           "nothing else, every other resource reads or writes")
+        if not (0 <= t0 <= t1 <= makespan + TXN_SLACK):
+            r.fail("TF15", f"{who(i)}: [{t0}, {t1}) is not inside [0, {makespan}]")
+            continue
+        if tx["op"][i] >= nops or tx["tile"][i] >= ntiles or tx["block"][i] >= tx["blocks"][i]:
+            r.fail("TF15", f"{who(i)}: action {tx['op'][i]} of {nops}, tile {tx['tile'][i]} of {ntiles}, "
+                           f"block {tx['block'][i]} of {tx['blocks'][i]}")
+            continue
+        if tx["leg"][i] >= len(LEG_NAMES):
+            r.fail("TF15", f"{who(i)}: leg {tx['leg'][i]} is not one of {LEG_NAMES}")
+            continue
+        good.append(i)
+    ev = {}
+    for i in good:
+        if tx["t1"][i] > tx["t0"][i]:      # a push the Streamer's rate governs takes no time and holds no port
+            ev.setdefault(tx["resource"][i], []).extend(((tx["t0"][i], 1, i), (tx["t1"][i], -1, i)))
+    for res, e in sorted(ev.items()):
+        e.sort(key=lambda x: (x[0], x[1]))  # ends before starts at the same instant
+        cur, ports = 0, rs[res]["ports"]
+        for t, dlt, i in e:
+            cur += dlt
+            if cur > ports:
+                r.fail("TF15", f"{rs[res]['name']}: {cur} transactions in flight at cycle {t:g} on its {ports} "
+                               f"port{'s' if ports != 1 else ''} (transaction {i} starts)")
+                break
+
+    # TF16 ------------------------------------------------------------------
+    r.ran("TF16")
+    by_block, by_hop, hops_of, nblocks = {}, {}, {}, {}
+    for i in good:
+        p, b, h = tx["path"][i], tx["block"][i], tx["hop"][i]
+        by_block.setdefault((p, b), []).append((h, i))
+        by_hop.setdefault((p, h), []).append((b, i))
+        if tx["leg"][i] != LEG_COMPUTE:     # a compute is one push, whatever its blocks
+            hops_of.setdefault(p, {}).setdefault(h, []).append(b)
+            nblocks.setdefault((p, h), set()).add(tx["blocks"][i])
+    for (p, b), v in sorted(by_block.items()):
+        v.sort()
+        for (ha, a), (hb, c) in zip(v, v[1:]):
+            if tx["t0"][c] < tx["t1"][a] - TXN_SLACK:
+                r.fail("TF16", f"leg {p} block {b}: hop {hb} starts at {tx['t0'][c]:g}, before hop {ha} finishes at "
+                               f"{tx['t1'][a]:g} ({who(c)})")
+    for (p, h), v in sorted(by_hop.items()):
+        v.sort()
+        for (ba, a), (bb, c) in zip(v, v[1:]):
+            if tx["t0"][c] < tx["t0"][a] - TXN_SLACK:
+                r.fail("TF16", f"leg {p} hop {h}: block {bb} starts at {tx['t0'][c]:g}, before block {ba} at "
+                               f"{tx['t0'][a]:g}")
+    for p, hops in sorted(hops_of.items()):
+        # A movement's blocks are its tile's, the same at every hop (CodeRabbit's local review of #286): hop 0 carrying
+        # two and hop 1 one would leave block 1 with no successor, and every other check would pass.
+        counts = set().union(*(nblocks[(p, h)] for h in hops))
+        if len(counts) != 1:
+            r.fail("TF16", f"leg {p}: its hops declare {sorted(counts)[:4]} blocks, not one count")
+            continue
+        want = sorted(hops)
+        if want != list(range(len(want))):
+            r.fail("TF16", f"leg {p}: hops {want} are not 0 to {len(want) - 1}")
+            continue
+        for h, bs in sorted(hops.items()):
+            declared = nblocks[(p, h)]
+            if len(declared) != 1:   # its rows disagree on how many blocks the leg has (CodeRabbit's local review of #286)
+                r.fail("TF16", f"leg {p} hop {h}: its transactions declare {sorted(declared)[:4]} blocks, not one count")
+                continue
+            want = next(iter(declared))
+            # Compared by count first, so a declared count far past the rows present costs nothing to refuse.
+            if len(bs) != want or sorted(bs) != list(range(len(bs))):
+                r.fail("TF16", f"leg {p} hop {h}: blocks {sorted(bs)[:8]} are not each of its {want} once")
+
+    # TF17 ------------------------------------------------------------------
+    r.ran("TF17")
+    tr, co = rec["transit"], rec["compute"]
+    # A transaction is matched against its own tile's transits of the leg's hop (an action streams several operands on
+    # one hop, each over its own span: CodeRabbit on #286). A side operand's read, and a renamed move's tile (its
+    # transit carries the tile it lands as), have no transit of their own tile there: those match any of the leg's.
+    spans, tile_spans = {}, {}
+    for i in range(rec["transit_rows"]):
+        spans.setdefault((tr["op"][i], tr["hop"][i]), []).append((tr["t0"][i], tr["t1"][i]))
+        tile_spans.setdefault((tr["op"][i], tr["hop"][i], tr["tile"][i]), []).append((tr["t0"][i], tr["t1"][i]))
+    for i in range(rec["compute_rows"]):
+        spans.setdefault((co["op"][i], "compute"), []).append((co["t0"][i], co["t1"][i]))
+    for i in good:
+        leg = tx["leg"][i]
+        key = (tx["op"][i], "compute" if leg == LEG_COMPUTE else LEG_HOP.get(leg))
+        t0, t1 = tx["t0"][i], tx["t1"][i]
+        own = tile_spans.get(key + (tx["tile"][i],)) if leg != LEG_COMPUTE and not tx["side"][i] else None
+        if not any(a - TXN_SLACK <= t0 and t1 <= b + TXN_SLACK for a, b in (own or spans.get(key, ()))):
+            r.fail("TF17", f"{who(i)} of {tile_name(tx['tile'][i])}, action {tx['op'][i]}'s {LEG_NAMES[leg]} leg, over "
+                           f"[{t0:g}, {t1:g}): no {'compute' if leg == LEG_COMPUTE else 'transit'} of that leg contains it")
 
 
 def main():

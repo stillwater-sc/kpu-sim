@@ -946,6 +946,54 @@ if(KPU_BUILD_TESTS)
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_tflow_check.py
                     ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1/tflow TflowCheckV7SelfTest)
         set_tests_properties(tflow_check_dcsp_p1 tflow_check_v7_selftest PROPERTIES FIXTURES_REQUIRED dcsp_p1_tflow)
+        # L-T2's record (#286's first slice): lt2.tflow, the same run timed at L-T2 with each resource's transactions,
+        # which tflow_check holds to every invariant (TF15-TF17 its own), and the checker's L-T2 rules fail on a bundle
+        # that breaks them; the viewer reads it.
+        add_test(NAME tflow_check_dcsp_p1_lt2
+            COMMAND ${KPU_PYTHON3} ${_tflow_check} ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1/lt2.tflow)
+        add_test(NAME tflow_check_lt2_selftest
+            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_tflow_check.py
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1/lt2.tflow TflowCheckLt2SelfTest)
+        add_test(NAME tileflow_viewer_lt2
+            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/tileflow/test_viewer.py
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1/lt2.tflow)
+        set_tests_properties(tflow_check_dcsp_p1_lt2 tflow_check_lt2_selftest tileflow_viewer_lt2 PROPERTIES
+            FIXTURES_REQUIRED dcsp_p1_tflow LABELS "program;tileflow;csp;dmm;lt2")
+        # A run of one level writes its own record and removes the other level's, so a viewer opened on the directory
+        # never shows an earlier run's: L-T2 alone writes lt2.tflow/ and removes tflow/, and L-T1 alone the reverse.
+        add_test(NAME kpu_run_dcsp_p1_one_level_records
+            COMMAND ${KPU_PYTHON3} -c "import json, os, shutil, subprocess, sys; d = sys.argv[1]; shutil.rmtree(d, ignore_errors=True); cmd = sys.argv[2:]; arts = lambda: json.load(open(os.path.join(d, 'run.json'))).get('artifacts', {}); steps = [([], {'tflow', 'lt2_tflow'}), (['--level', 'resource-transactional'], {'lt2_tflow'}), (['--level', 'block-sequential'], {'tflow'})]; ok = True\nfor extra, want in steps:\n    p = subprocess.run(cmd + extra, capture_output=True, text=True); a = arts(); got = {k for k in a if k in ('tflow', 'lt2_tflow')}; there = {k for k, n in (('tflow', 'tflow'), ('lt2_tflow', 'lt2.tflow')) if os.path.isdir(os.path.join(d, n))}; print(extra, p.returncode, sorted(got), sorted(there)); ok = ok and p.returncode == 0 and got == want and there == want\nsys.exit(0 if ok else 1)"
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1_levels $<TARGET_FILE:run> --program ${CMAKE_CURRENT_BINARY_DIR}/p1_2x2.dcsp
+                    --deploy ${_dmm2} --run-dir ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1_levels)
+        set_tests_properties(kpu_run_dcsp_p1_one_level_records PROPERTIES FIXTURES_REQUIRED dcsp_p1_program
+            LABELS "program;tileflow;csp;dmm;lt2")
+        # An lt2.tflow/ that holds something else is left as it is, and noted; the run keeps its other records and its
+        # result (CodeRabbit's local review of #286: write_tflow would have added the record beside it).
+        add_test(NAME kpu_run_dcsp_p1_lt2_tflow_foreign
+            COMMAND ${KPU_PYTHON3} -c "import json, os, shutil, subprocess, sys; d = sys.argv[1]; shutil.rmtree(d, ignore_errors=True); os.makedirs(os.path.join(d, 'lt2.tflow')); open(os.path.join(d, 'lt2.tflow', 'mine.txt'), 'w').write('keep'); p = subprocess.run(sys.argv[2:], capture_output=True, text=True); m = json.load(open(os.path.join(d, 'run.json'))); a = m.get('artifacts', {}); left = sorted(os.listdir(os.path.join(d, 'lt2.tflow'))); ok = p.returncode == 0 and m.get('status') == 'ok' and 'tflow' in a and 'lt2_tflow' not in a and left == ['mine.txt'] and 'lt2.tflow/) is not written' in p.stdout; print(p.stdout[-400:], m.get('status'), sorted(a), left); sys.exit(0 if ok else 1)"
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1_lt2_foreign $<TARGET_FILE:run> --program ${CMAKE_CURRENT_BINARY_DIR}/p1_2x2.dcsp
+                    --deploy ${_dmm2} --run-dir ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1_lt2_foreign)
+        set_tests_properties(kpu_run_dcsp_p1_lt2_tflow_foreign PROPERTIES FIXTURES_REQUIRED dcsp_p1_program
+            LABELS "program;tileflow;csp;dmm;lt2")
+        # A tile-flow bundle with a file of someone else's beside it is not removed by a run without that record: an
+        # earlier run's lt2.tflow/ (a real one, its manifest kpu-tflow) plus mine.txt survives an L-T1-only run, noted
+        # (CodeRabbit on #286: removing the bundle took the unrelated file with it).
+        add_test(NAME kpu_run_dcsp_p1_lt2_tflow_not_removed_with_others
+            COMMAND ${KPU_PYTHON3} -c "import json, os, shutil, subprocess, sys; d = sys.argv[1]; src = sys.argv[2]; shutil.rmtree(d, ignore_errors=True); os.makedirs(d); shutil.copytree(src, os.path.join(d, 'lt2.tflow')); open(os.path.join(d, 'lt2.tflow', 'mine.txt'), 'w').write('keep'); p = subprocess.run(sys.argv[3:] + ['--level', 'block-sequential'], capture_output=True, text=True); a = json.load(open(os.path.join(d, 'run.json'))).get('artifacts', {}); left = os.listdir(os.path.join(d, 'lt2.tflow')); ok = p.returncode == 0 and 'lt2_tflow' not in a and 'tflow' in a and 'mine.txt' in left and 'manifest.json' in left and 'lt2.tflow/ is not removed' in p.stdout; print(p.stdout[-400:], sorted(a), sorted(left)); sys.exit(0 if ok else 1)"
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1_lt2_others ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1/lt2.tflow
+                    $<TARGET_FILE:run> --program ${CMAKE_CURRENT_BINARY_DIR}/p1_2x2.dcsp
+                    --deploy ${_dmm2} --run-dir ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1_lt2_others)
+        # A bundle file hard-linked to a file elsewhere is not rewritten: the shared file keeps its content, and the run
+        # notes it (CodeRabbit on #936: write_tflow truncates the shared inode).
+        add_test(NAME kpu_run_dcsp_p1_lt2_tflow_hard_link_kept
+            COMMAND ${KPU_PYTHON3} -c "import json, os, shutil, subprocess, sys; d = sys.argv[1]; src = sys.argv[2]; shutil.rmtree(d, ignore_errors=True); os.makedirs(d); shutil.copytree(src, os.path.join(d, 'lt2.tflow')); out = os.path.join(d, 'outside.json'); m = json.load(open(os.path.join(src, 'manifest.json'))); m['marker'] = 1; json.dump(m, open(out, 'w')); os.remove(os.path.join(d, 'lt2.tflow', 'manifest.json')); os.link(out, os.path.join(d, 'lt2.tflow', 'manifest.json')); p = subprocess.run(sys.argv[3:], capture_output=True, text=True); a = json.load(open(os.path.join(d, 'run.json'))).get('artifacts', {}); kept = json.load(open(out)).get('marker') == 1; ok = p.returncode == 0 and kept and 'lt2_tflow' not in a and 'lt2.tflow/) is not written' in p.stdout; print(p.stdout[-300:], kept, sorted(a)); sys.exit(0 if ok else 1)"
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1_lt2_linked ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1/lt2.tflow
+                    $<TARGET_FILE:run> --program ${CMAKE_CURRENT_BINARY_DIR}/p1_2x2.dcsp
+                    --deploy ${_dmm2} --run-dir ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1_lt2_linked)
+        set_tests_properties(kpu_run_dcsp_p1_lt2_tflow_hard_link_kept PROPERTIES
+            FIXTURES_REQUIRED "dcsp_p1_program;dcsp_p1_tflow" LABELS "program;tileflow;csp;dmm;lt2")
+        set_tests_properties(kpu_run_dcsp_p1_lt2_tflow_not_removed_with_others PROPERTIES
+            FIXTURES_REQUIRED "dcsp_p1_program;dcsp_p1_tflow" LABELS "program;tileflow;csp;dmm;lt2")
         # Each DMA engine's memory-flow record (M3c), one an engine as its LPDDR5 channel is: the 2x2 machine has four,
         # mem.mflow and mem.dma<e>.mflow, and each answers to the memory-side invariants (mflow_check.py).
         foreach(_e mem.mflow mem.dma1.mflow mem.dma2.mflow mem.dma3.mflow)
@@ -985,6 +1033,10 @@ if(KPU_BUILD_TESTS)
         add_test(NAME tflow_check_dcsp_lu
             COMMAND ${KPU_PYTHON3} ${_tflow_check} ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_lu/tflow)
         set_tests_properties(tflow_check_dcsp_lu PROPERTIES FIXTURES_REQUIRED dcsp_lu_tflow)
+        # The bound LU at L-T2: its permuted feeds read their pivots as side operands, which TF16 and TF17 hold to their legs.
+        add_test(NAME tflow_check_dcsp_lu_lt2
+            COMMAND ${KPU_PYTHON3} ${_tflow_check} ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_lu/lt2.tflow)
+        set_tests_properties(tflow_check_dcsp_lu_lt2 PROPERTIES FIXTURES_REQUIRED dcsp_lu_tflow LABELS "program;tileflow;csp;dmm;lt2")
         add_test(NAME tflow_check_v7_selftest_lu
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_tflow_check.py
                     ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_lu/tflow TflowCheckV7SelfTest)

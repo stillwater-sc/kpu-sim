@@ -86,8 +86,12 @@ class ViewerSmokeTest(unittest.TestCase):
         'near.map(i => `[${fmt(R.co.t0[i])}, ${fmt(R.co.t1[i])}) ${opText(R.co.op[i])}`).join("<br>") || "none"',
         'held.slice(0, 12).map(i => `${tileText(R.res.tile[i])}: ${fmt(R.res.t0[i])}–${fmt(R.res.t1[i])}`).join("<br>") || "never used"',
         'a.slice(0, 8).map(([, , i]) => r.kind === "l3" ? tileText(R.res.tile[i]) : r.kind === "cf" ? opText(R.co.op[i]) : transitText(i)).join("<br>") || "nothing active at the cursor"',
+        # L-T2's resource rows (#286): the page's own words, and transactions through txText.
+        'txCollapsed.has(r.cat) ? "unfold" : "fold"', 'r.ports === 1 ? "" : "s"',
+        'held > r.ports ? " MORE THAN ITS PORTS" : ""',
+        'a.slice(0, 8).map(txText).join("<br>") || "nothing in flight at the cursor"',
     }
-    SAFE_CALL = re.compile(r"^(esc|fmt|hex|tileText|opText|transitText)\(")
+    SAFE_CALL = re.compile(r"^(esc|fmt|hex|tileText|opText|transitText|txText)\(")
 
     @staticmethod
     def interpolations(st):
@@ -106,7 +110,7 @@ class ViewerSmokeTest(unittest.TestCase):
         # SAFE_CALL trusts tileText, opText and transitText to return escaped HTML: each must write
         # a tile's operand name (the bundle's string) only through esc().
         page = (HERE / "index.html").read_text(encoding="utf-8")
-        for fn in ("tileText", "opText", "transitText"):
+        for fn in ("tileText", "opText", "transitText", "txText"):
             body = re.search(r"function " + fn + r"\(.*?\n\}", page, re.S).group(0)
             self.assertNotRegex(body, r"\$\{(?:tile|t)\[0\]\}", f"{fn} writes an operand name unescaped")
             self.assertIn("esc(", body, f"{fn} escapes nothing")
@@ -210,6 +214,50 @@ process.stdout.write(JSON.stringify([v7, v6]));""", encoding="utf-8")
         p = subprocess.run([node, str(js)], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(json.loads(p.stdout), [[1, 1], [-1, 0]])
+
+    def test_lt2_resource_rows_hold_their_own_transactions_by_time(self):
+        # L-T2's record (#286): each resource is a row under its kind's header, holding its own transactions sorted by
+        # start, and a pixel holds the part of each transaction inside it, by verb; a push of no time adds nothing.
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node.js not on PATH")
+        page = (HERE / "index.html").read_text(encoding="utf-8")
+        parts = [re.search(r"const TX_KINDS = .*?;\n", page, re.S)]
+        for name in ("buildTxRows", "txAccumulate", "txAt"):
+            parts.append(re.search(r"function " + name + r"\(.*?\n\}", page, re.S))
+        for prt in parts:
+            self.assertIsNotNone(prt)
+        js = self.tmp / "txrows.js"
+        js.write_text("\n".join(prt.group(0) for prt in parts) + """
+const resources = [{ name: "d/cf[0]", kind: "fabric", ports: 1 }, { name: "d/memory[0]", kind: "memory", ports: 2 }];
+const tx = { n: 4, resource: [1, 0, 1, 1], verb: [0, 2, 1, 0], t0: [2, 1, 0.5, 9], t1: [3, 1, 2.5, 9.5], contended: [0, 0, 0.25, 0] };
+const rows = buildTxRows(resources, tx);
+const mem = rows.find(r => r.name === "d/memory[0]");
+const acc = txAccumulate(mem, tx, 0, 4, 4);
+const cf = txAccumulate(rows.find(r => r.name === "d/cf[0]"), tx, 0, 4, 4);
+const wide = txAccumulate(mem, tx, 0, 40, 4);   // ten cycles a pixel: [0.5, 2.5) and [2, 3) overlap for half a cycle
+process.stdout.write(JSON.stringify({
+  order: rows.map(r => r.header ? "#" + r.cat : r.name), memIdx: mem.idx, longest: mem.longest, busy: mem.busy, waited: mem.waited,
+  read: Array.from(acc[0]), write: Array.from(acc[1]), push: Array.from(cf[2]),
+  peak: Array.from(acc.peak), widePeak: Array.from(wide.peak), cfPeak: Array.from(cf.peak),
+  between: (R = { tx: { t0: [10.25], t1: [10.5] } }, txAt({ idx: [0] }, 10.3)) }));""", encoding="utf-8")
+        p = subprocess.run([node, str(js)], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        got = json.loads(p.stdout)
+        self.assertEqual(got["order"], ["#memory", "d/memory[0]", "#fabric", "d/cf[0]"])   # DRAM first, the fabric last
+        self.assertEqual(got["memIdx"], [2, 0, 3])
+        self.assertEqual((got["longest"], got["busy"], got["waited"]), (2, 3.5, 0.25))
+        self.assertEqual(got["write"], [0.5, 1, 0.5, 0])     # [0.5, 2.5)
+        self.assertEqual(got["read"], [0, 0, 1, 0])          # [2, 3); the one at 9 is outside the view
+        self.assertEqual(got["push"], [0, 0, 0, 0])          # a push of no time
+        self.assertEqual(got["peak"], [1, 1, 2, 0])          # the overlap [2, 2.5) is in pixel 2
+        self.assertEqual(got["widePeak"], [2, 0, 0, 0])      # in a ten-cycle pixel too, though its average is 0.4
+        self.assertEqual(got["cfPeak"], [0, 0, 0, 0])        # a push of no time holds no port
+        self.assertEqual(got["between"], [0])                 # between two whole cycles, at the click's own time
+        # A click inspects at its own time, not the cursor's rounded cycle (CodeRabbit on #286).
+        click = re.search(r'\$\("txns"\)\.addEventListener\("click".*?\n\}\);', page, re.S)
+        self.assertIsNotNone(click)
+        self.assertIn("inspectTxRow(r, h.x >= txGeom.gutter ? h.t : T)", click.group(0))
 
     def test_a_served_bundle_arriving_late_does_not_replace_a_later_pick(self):
         # openServed fetches in several steps; a bundle the user picks meanwhile wins (local review of M3b-2).
