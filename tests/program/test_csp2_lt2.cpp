@@ -556,7 +556,9 @@ Verdict contract(const Both& b) {
             if (h.resource.kind == ResourceKind::Fabric) continue;   // its pushes ride the Streamer's rate
             // A block's longest time on the hop: a block's bytes, or on an L2 bank its largest share of the rows.
             const double carried = h.rows == 0 ? double(std::min<std::uint64_t>(csp::kLt2BlockBytes, l.bytes))
-                                               : double((h.rows + l.blocks - 1) / l.blocks) * b.l2_row_bytes;
+                                               : double(h.rows) * b.l2_row_bytes *
+                                                     double(std::min<std::uint64_t>(csp::kLt2BlockBytes, l.bytes)) /
+                                                     double(l.bytes);
             const double t = carried / b.rate.at(h.resource.kind);
             fill += t;
             slowest = std::max(slowest, t);
@@ -967,5 +969,74 @@ TEST_CASE("L-T2: an L2 bank serves a tile's L2 rows, one vector a row, whatever 
         CHECK(rows["stream B"] == std::set<std::uint64_t>{2});
         CHECK(rows["feed A"] == std::set<std::uint64_t>{2});
         CHECK(rows["drain-out C"] == std::set<std::uint64_t>{2});
+    }
+    {
+        // A gemm_sub's A and B are its args[1] and args[2] (its c, args[0], by rows): on lu_6_t4, a 4x2 edge tile as
+        // its B takes 2 rows, by its columns (CodeRabbit on #940).
+        const csp::DistributedProgram p = csp2_file("lu_6_t4.csp");
+        const Decomposed dc = decompose(p, d);
+        const TileProgram in = csp::distributed_inputs(p, 3);
+        std::map<std::size_t, std::vector<const csp::LegPath*>> streams;   // a gemm_sub's, in its args' order
+        for (const csp::LegPath& l : dc.legs)
+            if (l.leg == Leg::Stream && p.actions.at(l.action).op == "gemm_sub") streams[l.action].push_back(&l);
+        REQUIRE_FALSE(streams.empty());
+        bool narrow_b = false;
+        for (const auto& [a, ls] : streams) {
+            REQUIRE(ls.size() == 3);
+            for (std::size_t k = 0; k < 3; ++k) {
+                const TensorOperand& o = in.operand(ls[k]->tile.operand);
+                const Dim r = o.row_end(ls[k]->tile.ti) - o.row_begin(ls[k]->tile.ti);
+                const Dim c = o.col_end(ls[k]->tile.tj) - o.col_begin(ls[k]->tile.tj);
+                const auto h = l2_hops(*ls[k]);
+                REQUIRE(h.size() == 1);
+                CAPTURE(a, k, ls[k]->tile.to_string(), r, c);
+                CHECK(h[0]->rows == (k == 2 ? c : r));
+                narrow_b = narrow_b || (k == 2 && r != c);
+            }
+        }
+        CHECK(narrow_b);   // the case proves the orientation: some B is not square
+    }
+    {
+        // A row can hold more than one block: with 128-byte L2 rows, a 32x32 int32 result's 128-byte lanes are a row
+        // each, 32 rows for its 64 blocks. Every block is served its share, none in no time (CodeRabbit on #940).
+        platform::DeviceSpecification wide = d;
+        wide.cluster->compute_tile.l2.row_bytes = 128;
+        csp::gen::DistributedGemm g;
+        g.m = g.n = g.k = 32;
+        g.tile = 32;
+        g.ab_type = "int8";
+        g.c_type = "int32";
+        const csp::DistributedProgram p = csp::gen::generate_distributed_gemm(g, wide);
+        const TileProgram in = csp::distributed_inputs(p, 3);
+        csp::DistributedBehavioral lb;
+        lb.run(p, in);
+        csp::DistributedResource lt(wide);
+        lt.run(p, in, lb.executed());
+        const csp::Resources wres(wide, 1);
+        const double row = double(wres.l2_row_bytes()) / wres.rate(ResourceKind::L2Bank);
+        std::map<std::size_t, double> drain_out;   // a leg's L2 bank time
+        std::size_t served = 0;
+        for (const auto& t : lt.transactions()) {
+            if (t.txn.resource.kind != ResourceKind::L2Bank || t.txn.bytes == 0) continue;
+            CHECK(t.finish > t.start);
+            ++served;
+            if (t.txn.leg == Leg::DrainOut) drain_out[t.path] += t.finish - t.start;
+        }
+        CHECK(served > 0);
+        REQUIRE_FALSE(drain_out.empty());
+        for (const auto& [k, busy] : drain_out) CHECK(busy == Catch::Approx(32 * row));
+    }
+    {
+        // A gemm's bias-row init, a 4x1 int32 vector, is one L2 row (its one column), at its feed and its stream.
+        const Decomposed dc = decompose(csp2_file("matmul_int8_16_t4_bias_row.csp"), d);
+        std::size_t seen = 0;
+        for (const csp::LegPath& l : dc.legs) {
+            if (l.tile.operand != "b" || (l.leg != Leg::Feed && l.leg != Leg::Stream)) continue;
+            for (const csp::Hop* h : l2_hops(l)) {
+                CHECK(h->rows == 1);
+                ++seen;
+            }
+        }
+        CHECK(seen > 0);
     }
 }
