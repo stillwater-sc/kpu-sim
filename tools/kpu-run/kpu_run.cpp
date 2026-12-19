@@ -1292,6 +1292,25 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path)
                                  {"failure", r.failure}, {"law_errors", laws.size()},
                                  {"replay_errors", replay_bad.empty() ? 0 : 1}};
         if (!lca_not_run.empty()) manifest->j["result"]["lca_not_run"] = lca_not_run;
+        // Each DMA engine's own counts, under its memory-flow record's artifact key (#799): mflow_check's M8 holds the
+        // record to them, and to the engine's and its channel's counter rows (dma<e>, dma<e>.lpddr5). Its waits by the
+        // record's names for them (the two enums are one order).
+        static_assert(sw::kpu::cycle::kDmaWaits == record::MemoryFlowRecord::kWaitReasons);
+        for (std::size_t e = 0; e < mr.records.mflow.size(); ++e) {
+            const auto& f = mr.records.mflow[e];
+            if (!f.record) continue;   // no record written, so nothing for M8 to hold to them
+            nlohmann::json waits = nlohmann::json::object();
+            for (std::size_t w = 0; w < sw::kpu::cycle::kDmaWaits; ++w)
+                waits[record::to_string(static_cast<record::MemoryFlowRecord::WaitReason>(w))] = f.counts.waits[w];
+            const auto& c = f.counts;
+            const auto& d = f.dram;
+            manifest->j["result"][sw::kpu::cycle::mflow_artifact(e).first] = {
+                {"engine", e},
+                {"dma", {{"loads", c.loads}, {"stores", c.stores}, {"fills", c.fills}, {"read_bursts", c.read_bursts},
+                         {"write_bursts", c.write_bursts}, {"waits", waits}}},
+                {"dram", {{"reads", d.reads}, {"writes", d.writes}, {"page_hits", d.page_hits}, {"page_empty", d.page_empty},
+                          {"page_conflicts", d.page_conflicts}, {"refreshes", d.refreshes}}}};
+        }
         if (!manifest->finish(good ? "ok" : "failed", code)) return 2;
         std::cout << "  run directory: " << run_dir << " (open it with tools/debug-server)\n";
     }

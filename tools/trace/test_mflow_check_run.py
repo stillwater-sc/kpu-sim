@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """
 Self-test for mflow_check.py's M7 and M8 (docs/plans/cycle-mflow-and-debug-server.md step 4), on a
-kpu-run --run-dir directory: a cycle-core bundle, with its waits table, beside the run.json and
-counters it is checked against. Each check must fail on a directory that breaks it, and the clean
+kpu-run --run-dir directory of a mesh machine run (#799; the 2x2 matmul's): each DMA engine's bundle,
+with its waits table, beside the run.json and counters it is checked against. The run states each
+engine's counts under its record's artifact key (result.mflow, result.mflow_dma<e>), and its counter
+rows are dma<e> and dma<e>.lpddr5. Each check must fail on a directory that breaks it, and the clean
 one must pass. (test_mflow_check.py covers the rest, on a kpu-memsim bundle, which has no waits
 and no run.)
 
@@ -34,14 +36,18 @@ def run(bundle, *extra):
 
 
 class RunBundle(Bundle):
-    """A writable copy of the whole run directory; the bundle is its mem.mflow."""
+    """A writable copy of the whole run directory; the bundle is its mem.mflow (engine 0's)."""
 
-    def __init__(self, src):
+    def __init__(self, src, bundle="mem.mflow"):
         self.root = Path(tempfile.mkdtemp(prefix="mflow-run-selftest-")) / "run"
         shutil.copytree(src, self.root)
-        self.dir = self.root / "mem.mflow"
+        self.dir = self.root / bundle
         self.manifest = json.loads((self.dir / "manifest.json").read_text())
         self.run = json.loads((self.root / "run.json").read_text())
+
+    def counts(self, key="mflow"):
+        """The engine's counts in the run, under its record's artifact key."""
+        return self.run["result"][key]
 
     def save_run(self):
         (self.root / "run.json").write_text(json.dumps(self.run))
@@ -102,33 +108,87 @@ class MflowCheckRunSelfTest(unittest.TestCase):
 
     # -- M8 -----------------------------------------------------------------
     def test_m8_a_burst_the_run_did_not_send(self):
-        self.b.run["result"]["dma"]["read_bursts"] += 1
+        self.b.counts()["dma"]["read_bursts"] += 1
         self.b.save_run()
         self.assertFails("M8", "read bursts")
 
     def test_m8_wait_cycles_the_record_does_not_have(self):
-        self.b.run["result"]["dma"]["waits"]["slot_credit"] += 1
+        self.b.counts()["dma"]["waits"]["slot_credit"] += 1
         self.b.save_run()
         self.assertFails("M8", "cycles waited for slot_credit")
 
     def test_m8_a_page_outcome_off_by_one(self):
-        self.b.run["result"]["dram"]["page_hits"] += 1
+        self.b.counts()["dram"]["page_hits"] += 1
         self.b.save_run()
         self.assertFails("M8", "page hits")
 
     def test_m8_the_counters_disagree(self):
         c = json.loads((self.b.root / "counters.json").read_text())
         for row in c["rows"]:
-            if row.get("name") == "lpddr5":
+            if row.get("name") == "dma0.lpddr5":
                 row["C"] += 1
         (self.b.root / "counters.json").write_text(json.dumps(c))
         self.assertFails("M8", "the channel's completions")
 
-    def test_m8_a_dropped_fill(self):
-        # The record loses a Fill: the run's count of them says otherwise.
-        q = self.b.find("requests", lambda q: self.b.get("requests", "kind", q) == 2)
-        self.b.set("requests", "kind", q, 0)   # now counted as a Load
-        self.assertFails("M8", "fills")
+    def test_m8_the_engine_counters_disagree(self):
+        c = json.loads((self.b.root / "counters.json").read_text())
+        for row in c["rows"]:
+            if row.get("name") == "dma0":
+                row["C"] += 1
+        (self.b.root / "counters.json").write_text(json.dumps(c))
+        self.assertFails("M8", "the DMA engine's completions")
+
+    def test_m8_each_engine_answers_to_its_own_counts(self):
+        # Engine 1's record against engine 1's counts: it passes; given engine 0's counts, it fails. And its counter
+        # rows are its own: engine 0's channel row changed, engine 1's record still passes.
+        one = RunBundle(RUN_DIR, "mem.dma1.mflow")
+        try:
+            code, report = run(one.dir)
+            self.assertEqual(code, 0, report and report["violations"][:5])
+            self.assertIn("M8", report["checked"])
+            c = json.loads((one.root / "counters.json").read_text())
+            for row in c["rows"]:
+                if row.get("name") == "dma0.lpddr5":
+                    row["C"] += 1
+            (one.root / "counters.json").write_text(json.dumps(c))
+            code, report = run(one.dir)
+            self.assertEqual(code, 0, report and report["violations"][:5])
+            mine = one.counts("mflow_dma1")
+            if one.counts("mflow")["dma"] == mine["dma"]:
+                self.skipTest("engines 0 and 1 have one count")
+            one.run["result"]["mflow_dma1"] = dict(one.counts("mflow"), engine=1)
+            one.save_run()
+            code, report = run(one.dir)
+            self.assertEqual(code, 1)
+            self.assertTrue(any(v["invariant"] == "M8" for v in report["violations"]))
+        finally:
+            one.close()
+
+    def test_m8_a_memory_subsystem_run_shape_still_reads(self):
+        # A memory-subsystem run (retired) stated one engine's counts as result.dma and result.dram, rows dma and
+        # lpddr5: a run directory kept from one still checks.
+        sec = self.b.run["result"].pop("mflow")
+        for k in list(self.b.run["result"]):
+            if k.startswith("mflow_"):
+                self.b.run["result"].pop(k)
+        self.b.run["result"]["dma"], self.b.run["result"]["dram"] = sec["dma"], sec["dram"]
+        self.b.run["result"]["dram"]["page_hits"] += 1
+        self.b.save_run()
+        self.assertFails("M8", "page hits")
+
+    def test_m8_a_run_with_no_counts_for_the_bundle_skips_m8(self):
+        self.b.run["result"].pop("mflow")
+        self.b.save_run()
+        code, report = run(self.b.dir)
+        self.assertEqual(code, 0)
+        self.assertNotIn("M8", report["checked"])
+
+    def test_m8_a_store_the_record_does_not_have(self):
+        # The run says it stored one more tile than the record shows (a request's kind is the record's own
+        # structure: rewriting one makes the record unreadable, exit 2, rather than M8's to catch).
+        self.b.counts()["dma"]["stores"] += 1
+        self.b.save_run()
+        self.assertFails("M8", "stores")
 
     def test_m8_named_explicitly(self):
         # --run names the manifest when the bundle is not inside its run directory.
@@ -137,9 +197,15 @@ class MflowCheckRunSelfTest(unittest.TestCase):
         code, report = run(moved)
         self.assertEqual(code, 0)
         self.assertNotIn("M8", report["checked"])
+        # Its name names no artifact, so --run alone finds no counts for it; --artifact names its engine's.
         code, report = run(moved, "--run", str(self.b.root / "run.json"))
         self.assertEqual(code, 0, report and report["violations"][:5])
+        self.assertNotIn("M8", report["checked"])
+        code, report = run(moved, "--run", str(self.b.root / "run.json"), "--artifact", "mflow")
+        self.assertEqual(code, 0, report and report["violations"][:5])
         self.assertIn("M8", report["checked"])
+        code, report = run(moved, "--run", str(self.b.root / "run.json"), "--artifact", "mflow_dma1")
+        self.assertEqual(code, 1)
 
     def test_m8_skipped_for_a_run_without_its_result(self):
         self.b.run.pop("result")
@@ -173,9 +239,10 @@ class MflowCheckRunSelfTest(unittest.TestCase):
 
     def test_a_run_of_the_wrong_shape_is_refused(self):
         # Anything M8 reads that is not of its type is unreadable input (exit 2), never a crash.
-        for path, bad in ((("result", "dma", "waits"), [1, 2]), (("result", "dma", "waits", "window"), "3"),
-                          (("result", "dma", "read_bursts"), 1.5), (("result", "dram", "page_hits"), True),
-                          (("artifacts",), ["counters.json"])):
+        for path, bad in ((("result", "mflow", "dma", "waits"), [1, 2]), (("result", "mflow", "dma", "waits", "window"), "3"),
+                          (("result", "mflow", "dma", "read_bursts"), 1.5), (("result", "mflow", "dram", "page_hits"), True),
+                          (("result", "mflow", "engine"), "0"), (("result", "mflow", "dram"), [1]),
+                          (("result", "mflow"), 7), (("artifacts",), ["counters.json"])):
             with self.subTest(field=".".join(path), value=bad):
                 saved = json.loads(json.dumps(self.b.run))
                 d = self.b.run
