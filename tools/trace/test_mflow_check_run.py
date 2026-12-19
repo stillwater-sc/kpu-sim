@@ -206,6 +206,11 @@ class MflowCheckRunSelfTest(unittest.TestCase):
         self.assertIn("M8", report["checked"])
         code, report = run(moved, "--run", str(self.b.root / "run.json"), "--artifact", "mflow_dma1")
         self.assertEqual(code, 1)
+        # A key that names no memory-flow record of the run is unreadable (exit 2), not a run without counts.
+        for bad in ("mflow_dam1", "summary"):
+            with self.subTest(artifact=bad):
+                code, _ = run(moved, "--run", str(self.b.root / "run.json"), "--artifact", bad)
+                self.assertEqual(code, 2)
 
     def test_m8_skipped_for_a_run_without_its_result(self):
         self.b.run.pop("result")

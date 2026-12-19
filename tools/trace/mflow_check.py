@@ -318,6 +318,12 @@ def load_run(path, bundle=None, key=None):
     arts = run.get("artifacts", {})
     if not isinstance(arts, dict):
         raise Unreadable(f"{p}: artifacts is not an object")
+    # A key given (--artifact) names one of the run's memory-flow records: a mistyped one would find no counts, skip
+    # M8 and pass (CodeRabbit on #934).
+    if key is not None and not (isinstance(key, str) and (key == "mflow" or key.startswith("mflow_")) and key in arts):
+        known = sorted(k for k in arts if isinstance(k, str) and (k == "mflow" or k.startswith("mflow_")))
+        raise Unreadable(f"{p}: --artifact {key!r} is not one of the run's memory-flow records "
+                         f"({', '.join(known) or 'none'})")
     res = run.get("result")
     if res is None:
         return None   # no result: still running, or an error
