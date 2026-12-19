@@ -58,7 +58,8 @@ python3 tools/trace/mflow_check.py build/runs/mm64/mem.mflow --summary
   banks' row state and the data bus. M1–M4 are the engine's windows, the store buffer, the order
   within a request, and the bursts. M5 is DRAM timing against the device's own table, in
   controller ticks. M6 is arbitration, M7 the waits, M8 the record against `run.json`'s counts (a machine run's
-  `run.json` states no engine's counts yet, so M8 does not run on it), and M9–M11 each command's burst, the order within a burst, and refresh. Its docstring defines
+  `run.json` states each engine's under its record's artifact key, `result.mflow` and `result.mflow_dma<e>`, #799; for
+  a bundle moved out of its run directory, name them with `--run` and `--artifact`), and M9–M11 each command's burst, the order within a burst, and refresh. Its docstring defines
   each check; `patterns/memory/lpddr5/INVARIANTS.md` maps the LPDDR5 invariants to them.
   `--summary` adds what the run did: page outcomes, throughput against the ceiling, each bank's
   commands, and the bursts' latency.

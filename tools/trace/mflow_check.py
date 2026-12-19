@@ -52,7 +52,11 @@ Invariants:
     M8   the run        (with the run's run.json, found beside the bundle or named by --run) the
                         record recomputes the run's own counts: bursts by direction, requests by
                         kind, wait cycles by cause, RD/WR/REF commands, page outcomes; and the
-                        counters' completions of the DMA engine (requests) and the channel (bursts)
+                        counters' completions of the DMA engine (requests) and the channel (bursts).
+                        A machine run (#799) states each engine's counts under its record's artifact
+                        key (result.mflow, result.mflow_dma<e>), and its counter rows are dma<e> and
+                        dma<e>.lpddr5; a memory-subsystem run's were result.dma and result.dram, and
+                        rows dma and lpddr5
     M9   ownership      every ACT, RD, WR and PRE serves a burst, on that burst's bank; an ACT opens
                         and a PRE closes its burst's row (INVARIANTS.md's INV-001, -002, -004)
     M10  order          a burst's ACTs issue before its CAS; its page is closed before its CAS only
@@ -287,10 +291,23 @@ def _int(v):
     return type(v) is int
 
 
-def load_run(path):
+def _artifact_key(arts, bundle):
+    """The artifact key that names this bundle (a memory-flow record's: mflow, mflow_dma<e>), or None."""
+    name = Path(bundle).resolve().name
+    for k, v in arts.items():
+        if isinstance(k, str) and (k == "mflow" or k.startswith("mflow_")) and v == name:
+            return k
+    return None
+
+
+def load_run(path, bundle=None, key=None):
     """The run's run.json (kpu-run --run-dir), and its counters if it names them; Unreadable if not
     a kpu-run manifest, or if anything M8 reads is not of the type it expects. None for a run that
-    has no result (still running, or an error)."""
+    has no result (still running, or an error), or no counts for this bundle.
+
+    A machine run (#799) states each DMA engine's counts under its record's artifact key, with the
+    engine's number: the bundle's key is found in the artifacts by its name. A memory-subsystem run's
+    are result.dma and result.dram, for its one engine."""
     p = Path(path)
     try:
         run = json.loads(p.read_text())
@@ -301,10 +318,34 @@ def load_run(path):
     arts = run.get("artifacts", {})
     if not isinstance(arts, dict):
         raise Unreadable(f"{p}: artifacts is not an object")
+    # A key given (--artifact) names one of the run's memory-flow records: a mistyped one would find no counts, skip
+    # M8 and pass (CodeRabbit on #934).
+    if key is not None and not (isinstance(key, str) and (key == "mflow" or key.startswith("mflow_")) and key in arts):
+        known = sorted(k for k in arts if isinstance(k, str) and (k == "mflow" or k.startswith("mflow_")))
+        raise Unreadable(f"{p}: --artifact {key!r} is not one of the run's memory-flow records "
+                         f"({', '.join(known) or 'none'})")
     res = run.get("result")
-    if not isinstance(res, dict) or not isinstance(res.get("dma"), dict) or not isinstance(res.get("dram"), dict):
+    if res is None:
+        return None   # no result: still running, or an error
+    if not isinstance(res, dict):
+        raise Unreadable(f"{p}: result is not an object")
+    engine = None
+    if key is None and bundle is not None:
+        key = _artifact_key(arts, bundle)
+    if key is not None and key in res:
+        sec = res[key]
+        if not isinstance(sec, dict) or not isinstance(sec.get("dma"), dict) or not isinstance(sec.get("dram"), dict):
+            raise Unreadable(f"{p}: result.{key} is not an object of dma and dram counts")
+        engine = sec.get("engine")
+        if not _int(engine) or engine < 0:
+            raise Unreadable(f"{p}: result.{key}.engine is {engine!r}, not an engine's number")
+    elif "dma" in res or "dram" in res:   # a memory-subsystem run's one engine
+        if not isinstance(res.get("dma"), dict) or not isinstance(res.get("dram"), dict):
+            raise Unreadable(f"{p}: result.dma and result.dram are not both objects of counts")
+        sec = res
+    else:
         return None
-    dma, dram = res["dma"], res["dram"]
+    dma, dram = sec["dma"], sec["dram"]
     waits = dma.get("waits", {})
     # Every count M8 compares is an integer (absent: compared as missing, and so a mismatch).
     if not isinstance(waits, dict) or not all(_int(v) for v in waits.values()):
@@ -329,7 +370,8 @@ def load_run(path):
                 isinstance(x, dict) and isinstance(x.get("name"), str) and ("C" not in x or _int(x["C"]))
                 for x in rows):
             raise Unreadable(f"{p.parent / name} is not a counters object with a list of named rows")
-    return {"path": str(p), "result": res, "counters": counters}
+    rows = ("dma", "lpddr5") if engine is None else (f"dma{engine}", f"dma{engine}.lpddr5")
+    return {"path": str(p), "result": sec, "counters": counters, "rows": rows}
 
 
 def find_run(bundle):
@@ -347,7 +389,7 @@ def find_run(bundle):
     arts = run.get("artifacts")
     if not isinstance(arts, dict):
         return p if "artifacts" in run else None   # load_run refuses a malformed one
-    return p if arts.get("mflow") == d.name else None
+    return p if _artifact_key(arts, d) is not None else None
 
 
 def check(rec, run=None):
@@ -684,10 +726,11 @@ def check(rec, run=None):
         for oc, name in ((HIT, "page_hits"), (EMPTY, "page_empty"), (CONFLICT, "page_conflicts")):
             same(name.replace("_", " "), sum(1 for b in range(nb) if B["outcome"][b] == oc), dram.get(name))
         rows = {x.get("name"): x for x in (run["counters"] or {}).get("rows", [])}
-        if "dma" in rows:
-            same("the DMA engine's completions (counters)", nq, rows["dma"].get("C"))
-        if "lpddr5" in rows:
-            same("the channel's completions (counters)", nb, rows["lpddr5"].get("C"))
+        engine_row, channel_row = run.get("rows", ("dma", "lpddr5"))
+        if engine_row in rows:
+            same("the DMA engine's completions (counters)", nq, rows[engine_row].get("C"))
+        if channel_row in rows:
+            same("the channel's completions (counters)", nb, rows[channel_row].get("C"))
 
     # M9, M10, M11 ------------------------------------------------------------
     r.ran("M9")
@@ -814,6 +857,8 @@ def main():
     ap.add_argument("bundle")
     ap.add_argument("--run", help="the run's run.json, for M8 (default: the run directory's, when the "
                                   "bundle is in one)")
+    ap.add_argument("--artifact", help="the bundle's artifact key in the run, for M8 (mflow, mflow_dma<e>; default: "
+                                       "the key whose artifact the bundle's name is)")
     ap.add_argument("--json", "-j", action="store_true", help="machine-readable output")
     ap.add_argument("--verbose", "-v", action="store_true")
     ap.add_argument("--summary", "-s", action="store_true", help="also report what the run did")
@@ -825,7 +870,7 @@ def main():
         sys.exit(2)
     try:
         path = args.run or find_run(args.bundle)
-        run = load_run(path) if path else None
+        run = load_run(path, args.bundle, args.artifact) if path else None
     except Unreadable as e:
         print(f"mflow_check: cannot read the run: {e}", file=sys.stderr)
         sys.exit(2)
