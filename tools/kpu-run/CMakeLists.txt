@@ -309,6 +309,26 @@ if(KPU_BUILD_TESTS)
     set_tests_properties(kpu_run_dcsp_sweep_none_ran_table PROPERTIES FIXTURES_REQUIRED sweep_none_ran)
     set_tests_properties(kpu_run_dcsp_sweep_none_ran_clean kpu_run_dcsp_sweep_none_ran kpu_run_dcsp_sweep_none_ran_table
                          PROPERTIES LABELS "program;driver;cycle;dmm")
+    # An input at D/sweep.txt (the program, or a deployment) is refused, and kept (CodeRabbit on #933).
+    set(_sw_in ${CMAKE_CURRENT_BINARY_DIR}/runs/sweep_input)
+    add_test(NAME kpu_run_dcsp_sweep_input_setup
+        COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8_t4.csp ${_sw_in}/sweep.txt)
+    set_tests_properties(kpu_run_dcsp_sweep_input_setup PROPERTIES FIXTURES_SETUP sweep_input)
+    add_test(NAME kpu_run_dcsp_sweep_refuses_its_input_as_the_table
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:run>
+            -DARGS=--program$<SEMICOLON>${_sw_in}/sweep.txt$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_s1.json$<SEMICOLON>--run-dir$<SEMICOLON>${_sw_in}
+            -DEXPECT_CODE=2
+            -DMUST_MATCH=is.the.sweep.s.table
+            "-DMUST_NOT_MATCH=== "
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    add_test(NAME kpu_run_dcsp_sweep_keeps_its_input
+        COMMAND ${CMAKE_COMMAND} -E compare_files ${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8_t4.csp ${_sw_in}/sweep.txt)
+    set_tests_properties(kpu_run_dcsp_sweep_refuses_its_input_as_the_table PROPERTIES FIXTURES_REQUIRED sweep_input
+                         FIXTURES_SETUP sweep_input_refused)
+    set_tests_properties(kpu_run_dcsp_sweep_keeps_its_input PROPERTIES FIXTURES_REQUIRED "sweep_input;sweep_input_refused")
+    set_tests_properties(kpu_run_dcsp_sweep_input_setup kpu_run_dcsp_sweep_refuses_its_input_as_the_table
+                         kpu_run_dcsp_sweep_keeps_its_input PROPERTIES LABELS "program;driver;cycle;dmm")
     # What names one output for the run is refused in a sweep, before anything runs.
     add_test(NAME kpu_run_dcsp_sweep_refuses_one_output
         COMMAND ${CMAKE_COMMAND}

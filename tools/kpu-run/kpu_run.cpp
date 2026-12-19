@@ -1396,6 +1396,21 @@ int run_dcsp_sweep(const std::vector<std::string>& a, const std::string& path, c
                     return 2;
                 }
         }
+        // Nor is the table one of the sweep's inputs: the program, a deployment or --inputs at D/sweep.txt would be
+        // overwritten by the table after the runs read it (CodeRabbit on #933).
+        {
+            const std::string table = resolved_path(run_dir + "/sweep.txt");
+            std::vector<std::string> ins = {path};
+            ins.insert(ins.end(), deploys.begin(), deploys.end());
+            for (std::size_t i = 0; i + 1 < a.size(); ++i)
+                if (a[i] == "--inputs") ins.push_back(a[i + 1]);
+            for (const std::string& in : ins)
+                if (resolved_path(in) == table) {
+                    std::cerr << "kpu-run: " << in << " is the sweep's table, " << run_dir
+                              << "/sweep.txt; the sweep would write over it. Move it, or use another --run-dir\n";
+                    return 2;
+                }
+        }
         std::error_code ec;
         const auto st = std::filesystem::symlink_status(run_dir + "/sweep.txt", ec);
         if (std::filesystem::exists(st) &&
