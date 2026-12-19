@@ -20,6 +20,13 @@
 //         out of its edge port to a DMA engine that stores it.
 // One DMA engine per mesh row loads (D1: one flow each); row 0's stores go to the first.
 //
+// THE FIRST ENGINE'S ORDER (#813). Row 0's engine loads its row and stores every Z, one sequential process. All its
+// loads before any store deadlocks once a node holds more than one tile: the stores wait behind loads, and the loads
+// wait for L3 slots that free only when Z leaves, through the DMA channel the stores drain. So each store is placed in
+// the load sequence: STORE_LAG loads after the last load its tile needs (its own pair, at row 0; for a tile from
+// below, the last of its column's row-0 pairs, since that column's SendN pushes its own tiles first). Any loads
+// before a store then need no store after it, so the order cannot deadlock.
+//
 // THE SLOTS, per node. L3: the row stream's pool 4, Z's drains 2, Z in transit from the south 2 (rows
 // above the last). L2: X 2, Y 2, Z 2, each pair's slot q % 2.
 //
@@ -61,6 +68,9 @@ inline DistributedProgram generate_distributed_add(const DistributedElementwise&
         return fail("the " + std::to_string(Mt) + "x" + std::to_string(Nt) + " tiles do not divide over the " + std::to_string(R) +
                     "x" + std::to_string(C) + " mesh");
     const Dim a = Mt / R, b = Nt / C, blk = a * b;
+    // Loads between a tile's inputs and its store, for overlap: two pairs. Row 0 can take more than that without its
+    // stores (each node holds 2 pairs in L3 and 2 in L2, and 6 Z between its add and the engine: L2 2, L3 2, 2 credits).
+    constexpr std::size_t STORE_LAG = 4;
     const std::uint32_t pin = 4, pc = 2, pt = 2;
     const std::uint32_t I0 = 0, C0 = pin, T0 = C0 + pc;
     if (T0 + (R > 1 ? pt : 0) > d.cluster->l3_tile.capacity_tiles)
@@ -114,6 +124,9 @@ inline DistributedProgram generate_distributed_add(const DistributedElementwise&
         return v;
     };
 
+    std::vector<MeshAction> loads0;                               // row 0's loads, in order
+    struct Placed { MeshAction store; std::size_t after; };       // a store, and the load it follows
+    std::vector<Placed> stores0;
     for (Dim r = 0; r < R; ++r) {
         // Each node's inbound channel: from the row's DMA engine at column 0, else from the west.
         std::vector<std::size_t> in(C);
@@ -132,7 +145,8 @@ inline DistributedProgram generate_distributed_add(const DistributedElementwise&
                 x.to = L3s(L->node(r, 0), I0 + static_cast<std::uint32_t>(k % pin));
                 x.reads = 1;                                      // its feed, or its push east
                 x.channel = in[0];
-                act(engine(r), x);
+                if (r == 0) loads0.push_back(std::move(x));       // merged with the stores, at the end
+                else act(engine(r), x);
             }
         }
         for (Dim c = 0; c < C; ++c) {
@@ -222,9 +236,22 @@ inline DistributedProgram generate_distributed_add(const DistributedElementwise&
                         x.kind = MeshAction::Kind::Store;
                         x.tile = TileCoord{"Z", below * a + q / b, c * b + q % b};
                         x.channel = ch;
-                        act(engine(0), x);
+                        // The last load its tile needs: its own Y at row 0; for a tile from below, the column's last
+                        // row-0 Y, since the column's SendN pushes its own tiles before those from below.
+                        const std::size_t need = 2 * (c * blk + (below == 0 ? q : blk - 1)) + 1;
+                        stores0.push_back({std::move(x), need + STORE_LAG});
                     }
         }
+    // Row 0's engine: each store after the load it follows (or at the end), in the stores' own order, which is the
+    // order SendN pushes them. Their `after` never decreases in that order, so none is placed early.
+    {
+        std::size_t next = 0;
+        for (std::size_t k = 0; k < loads0.size(); ++k) {
+            act(engine(0), loads0[k]);
+            while (next < stores0.size() && stores0[next].after <= k) act(engine(0), stores0[next++].store);
+        }
+        for (; next < stores0.size(); ++next) act(engine(0), stores0[next].store);
+    }
     return p;
 }
 

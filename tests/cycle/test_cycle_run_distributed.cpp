@@ -78,7 +78,11 @@ TEST_CASE("run_distributed: P5's broadcast leaves every node's L2 holding the ve
 TEST_CASE("run_distributed: P6's add on the Combiner, its operands through the L1 vector buffer", "[cycle][dmm][run][vector]") {
     const auto [name, n] = GENERATE(std::make_pair(std::string("kpu_dmm_1x1.json"), Dim{32}),
                                     std::make_pair(std::string("kpu_dmm_2x2.json"), Dim{32}),
-                                    std::make_pair(std::string("kpu_dmm_4x4.json"), Dim{64}));
+                                    std::make_pair(std::string("kpu_dmm_4x4.json"), Dim{64}),
+                                    // Many tiles a node (#813): row 0's engine stores among its loads.
+                                    std::make_pair(std::string("kpu_dmm_1x1_s1.json"), Dim{64}),
+                                    std::make_pair(std::string("kpu_dmm_2x2.json"), Dim{64}),
+                                    std::make_pair(std::string("kpu_dmm_4x4.json"), Dim{128}));
     CAPTURE(name, n);
     const DeviceSpecification d = deck(name);
     const dist::DistributedProgram p = dist::gen::generate_distributed_add({n, n, 16}, d);
@@ -1882,6 +1886,20 @@ TEST_CASE("run_distributed: only the array's operands are cut into vectors; a ve
     const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 9));
     INFO(report(r));
     CHECK(r.ok);
+}
+
+TEST_CASE("run_distributed: a vector op of more rows than the L1 vector buffer holds is refused, not deadlocked (#910)",
+          "[cycle][dmm][run][vector]") {
+    // A 32 x 32 int32 add on the pe16 deck, with rows that hold a lane: 32 rows of 32 elements. The vector command
+    // waits for room for all 32 rows in a buffer of 16 a lane, so it would never fire, and the machine deadlocked.
+    DeviceSpecification d = deck("kpu_dmm_1x1_pe16.json");
+    d.cluster->compute_tile.l2.row_bytes = 128;
+    const dist::DistributedProgram p = dist::gen::generate_distributed_add({32, 32, 32}, d);
+    CHECK_THROWS_WITH(run_distributed(p, d, dist::distributed_inputs(p, 9)),
+                      ContainsSubstring("the add into Z[0,0] has 32 rows, and the L1 vector buffer holds 16 a lane"));
+    // L-B computes it: the refusal is the machine's limit, not the program's.
+    dist::DistributedBehavioral lb;
+    CHECK_NOTHROW(lb.run(p, dist::distributed_inputs(p, 9)));
 }
 
 TEST_CASE("run_distributed: a tile the array reads in several vectors a lane, also read a lane a row, is refused (step 1b)",

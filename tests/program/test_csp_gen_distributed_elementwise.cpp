@@ -64,6 +64,20 @@ TEST_CASE("P6 on 2x2 and 4x4 meshes: each row's pairs stream in from the west, a
     adds_aligned({64, 64, 16}, "kpu_dmm_4x4.json");
 }
 
+TEST_CASE("P6 computes with many tiles a node, on every mesh: a generated program never deadlocks (#813)",
+          "[program][csp][distributed][gen][p6]") {
+    // A node holding more than one tile deadlocked at L-B: row 0's engine did every load before any store, so its
+    // stores waited behind loads that waited on the stores. The generator now places each store among the loads.
+    adds_aligned({64, 64, 16}, "kpu_dmm_1x1_s1.json");          // 16 tiles on one node (the issue's case)
+    adds_aligned({256, 256, 16}, "kpu_dmm_1x1_s1.json");        // 256
+    adds_aligned({64, 64, 16}, "kpu_dmm_1x1.json");             // one engine for the loads and the stores
+    adds_aligned({48, 16, 16}, "kpu_dmm_1x1.json");             // a column of 3
+    adds_aligned({64, 64, 16}, "kpu_dmm_2x2.json");             // 2x2 blocks
+    adds_aligned({128, 64, 16}, "kpu_dmm_2x2.json");            // 4x2 blocks
+    adds_aligned({128, 128, 16}, "kpu_dmm_4x4.json");           // 2x2 blocks on 16 nodes
+    adds_aligned({64, 256, 16}, "kpu_dmm_4x4.json");            // 1x4 blocks: long rows east
+}
+
 TEST_CASE("P6 refuses what it cannot distribute, by name", "[program][csp][distributed][gen][p6]") {
     CHECK_THROWS_WITH(gen::generate_distributed_add({48, 32, 16}, device("kpu_dmm_2x2.json")),
                       ContainsSubstring("the 3x2 tiles do not divide over the 2x2 mesh"));
