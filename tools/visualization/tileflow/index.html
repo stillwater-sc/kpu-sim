@@ -619,9 +619,11 @@ function txHit(e) {
   const b = $("txns").getBoundingClientRect(), x = e.clientX - b.left, y = e.clientY - b.top;
   return { row: txGeom.rowAt(y), t: viewA + (x - txGeom.gutter) / txGeom.pw * (viewB - viewA), x };
 }
-function inspectTxRow(r) {
-  const a = txAt(r, T), util = r.busy / (r.ports * Math.max(1, R.m.makespan));
-  $("insp").innerHTML = `<div class="kv"><span>resource</span><span>${esc(r.name)}</span><span>kind</span><span>${esc(r.cat)}</span><span>ports</span><span>${fmt(r.ports)}</span><span>transactions</span><span>${fmt(r.idx.length)}</span><span>utilization</span><span>${esc((100 * util).toFixed(1))}% of its ports over the run</span><span>waited for another leg</span><span>${esc(+r.waited.toFixed(2))} cycles in all</span><span>at cursor</span><span>${fmt(a.length)} in flight</span></div><p class="note">${a.slice(0, 8).map(txText).join("<br>") || "nothing in flight at the cursor"}</p>`;
+// At t: the click's own time, not the cursor's whole cycle, so a transaction between two cycles is found as hover finds
+// it (CodeRabbit on #286).
+function inspectTxRow(r, t = T) {
+  const a = txAt(r, t), util = r.busy / (r.ports * Math.max(1, R.m.makespan));
+  $("insp").innerHTML = `<div class="kv"><span>resource</span><span>${esc(r.name)}</span><span>kind</span><span>${esc(r.cat)}</span><span>ports</span><span>${fmt(r.ports)}</span><span>transactions</span><span>${fmt(r.idx.length)}</span><span>utilization</span><span>${esc((100 * util).toFixed(1))}% of its ports over the run</span><span>waited for another leg</span><span>${esc(+r.waited.toFixed(2))} cycles in all</span><span>at cycle ${esc(+t.toFixed(2))}</span><span>${fmt(a.length)} in flight</span></div><p class="note">${a.slice(0, 8).map(txText).join("<br>") || "nothing in flight at the cursor"}</p>`;
 }
 $("txns").addEventListener("mousemove", e => {
   if (!txGeom || !TXROWS) return;
@@ -646,7 +648,7 @@ $("txns").addEventListener("click", e => {
   const h = txHit(e), r = TXROWS[h.row];
   if (r && r.header) { txCollapsed.has(r.cat) ? txCollapsed.delete(r.cat) : txCollapsed.add(r.cat); drawTxns(); return; }
   if (h.x >= txGeom.gutter) setT(h.t);
-  if (r) inspectTxRow(r);
+  if (r) inspectTxRow(r, h.x >= txGeom.gutter ? h.t : T);
 });
 const dramAddr = tile => {
   const t = R.m.tiles[tile], ten = R.B.dram.tensors.find(x => x.name === t[0]);

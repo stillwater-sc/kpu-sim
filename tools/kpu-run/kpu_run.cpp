@@ -633,6 +633,21 @@ std::string describe_action(const csp::MeshAction& a) {
 }
 
 // --step's walk: one line a step, up to `limit` (0: every step), then where it stopped.
+// A tile-flow bundle that holds only what its writer writes (write_tflow: the manifest, the tables, the pyramid) and
+// bind.py's binding.json, each a regular file: the run's own to remove or rewrite. A kpu-tflow manifest beside anything
+// else is not (CodeRabbit on #286: removing the bundle took unrelated files with it).
+bool tflow_only_its_own(const std::string& dir) {
+    static const std::set<std::string> kFiles = {"manifest.json", "lod.json", "lod.bin", "binding.json", "residency.bin",
+                                                 "transit.bin", "compute.bin", "op_tiles.bin", "l2_residency.bin",
+                                                 "chain.bin", "transaction.bin"};
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const auto st = it->symlink_status(ec);
+        if (ec || !std::filesystem::is_regular_file(st) || !kFiles.count(it->path().filename().string())) return false;
+    }
+    return !ec;
+}
+
 void print_steps(csp::MeshStepper* st, const std::string& note, ExecutionLevel level, std::uint32_t limit) {
     const bool lt2 = level == ExecutionLevel::ResourceTransactional;
     std::cout << "\nstepping " << short_name(level);
@@ -1074,19 +1089,26 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path,
     // L-T2's record (lt2.tflow/, #286) is written and removed by the same rule, under its own name.
     const auto write_record = [&](const std::optional<record::TileFlowRecord>& rec, const std::string& name,
                                   const char* level, std::string& note) -> bool {
+        // Removed or written only when it is the run's own: absent, empty, or a tile-flow bundle holding only its writer's
+        // files. Anything else is left as it is, and noted (CodeRabbit's local review of #286: write_tflow would add the
+        // record's files beside whatever is there; CodeRabbit on #286: removing it took unrelated files with it).
+        const std::string at = run_dir + "/" + name, k = sw::kpu::cycle::bundle_kind(at);
+        const bool own = k == "absent" || k == "empty" || (k == "kpu-tflow" && tflow_only_its_own(at));
         if (!rec) {
-            const std::string stale = run_dir + "/" + name, k = sw::kpu::cycle::bundle_kind(stale);
+            if (k == "absent") return false;
+            if (!own) {
+                note += "  the earlier " + name + "/ is not removed: it holds files a tile-flow record does not, which "
+                        "the run leaves as they are\n";
+                return false;
+            }
             std::error_code ec;
-            if (k == "kpu-tflow" || k == "empty") std::filesystem::remove_all(stale, ec);
+            std::filesystem::remove_all(at, ec);
             if (ec) note += "  the earlier run's " + name + "/ is not removed: " + ec.message() + "\n";
             return false;
         }
-        // Written only over its own kind: a directory that holds anything else is left as it is, and noted (CodeRabbit's
-        // local review of #286: write_tflow would add the record's files beside whatever is there).
-        if (const std::string k = sw::kpu::cycle::bundle_kind(run_dir + "/" + name);
-            k != "absent" && k != "empty" && k != "kpu-tflow") {
+        if (!own) {
             note += std::string("  ") + level + "'s record (" + name + "/) is not written: the run directory's " + name +
-                    " holds something that is not a kpu-tflow bundle, which the run leaves as it is\n";
+                    " holds something that is not a kpu-tflow bundle of its own files, which the run leaves as it is\n";
             return false;
         }
         try {

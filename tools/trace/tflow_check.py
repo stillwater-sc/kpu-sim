@@ -932,16 +932,21 @@ def _check_lt2(rec, r, tile_name):
     # TF17 ------------------------------------------------------------------
     r.ran("TF17")
     tr, co = rec["transit"], rec["compute"]
-    spans = {}
+    # A transaction is matched against its own tile's transits of the leg's hop (an action streams several operands on
+    # one hop, each over its own span: CodeRabbit on #286). A side operand's read, and a renamed move's tile (its
+    # transit carries the tile it lands as), have no transit of their own tile there: those match any of the leg's.
+    spans, tile_spans = {}, {}
     for i in range(rec["transit_rows"]):
         spans.setdefault((tr["op"][i], tr["hop"][i]), []).append((tr["t0"][i], tr["t1"][i]))
+        tile_spans.setdefault((tr["op"][i], tr["hop"][i], tr["tile"][i]), []).append((tr["t0"][i], tr["t1"][i]))
     for i in range(rec["compute_rows"]):
         spans.setdefault((co["op"][i], "compute"), []).append((co["t0"][i], co["t1"][i]))
     for i in good:
         leg = tx["leg"][i]
         key = (tx["op"][i], "compute" if leg == LEG_COMPUTE else LEG_HOP.get(leg))
         t0, t1 = tx["t0"][i], tx["t1"][i]
-        if not any(a - TXN_SLACK <= t0 and t1 <= b + TXN_SLACK for a, b in spans.get(key, ())):
+        own = tile_spans.get(key + (tx["tile"][i],)) if leg != LEG_COMPUTE and not tx["side"][i] else None
+        if not any(a - TXN_SLACK <= t0 and t1 <= b + TXN_SLACK for a, b in (own or spans.get(key, ()))):
             r.fail("TF17", f"{who(i)} of {tile_name(tx['tile'][i])}, action {tx['op'][i]}'s {LEG_NAMES[leg]} leg, over "
                            f"[{t0:g}, {t1:g}): no {'compute' if leg == LEG_COMPUTE else 'transit'} of that leg contains it")
 

@@ -223,7 +223,7 @@ process.stdout.write(JSON.stringify([v7, v6]));""", encoding="utf-8")
             self.skipTest("Node.js not on PATH")
         page = (HERE / "index.html").read_text(encoding="utf-8")
         parts = [re.search(r"const TX_KINDS = .*?;\n", page, re.S)]
-        for name in ("buildTxRows", "txAccumulate"):
+        for name in ("buildTxRows", "txAccumulate", "txAt"):
             parts.append(re.search(r"function " + name + r"\(.*?\n\}", page, re.S))
         for prt in parts:
             self.assertIsNotNone(prt)
@@ -239,7 +239,8 @@ const wide = txAccumulate(mem, tx, 0, 40, 4);   // ten cycles a pixel: [0.5, 2.5
 process.stdout.write(JSON.stringify({
   order: rows.map(r => r.header ? "#" + r.cat : r.name), memIdx: mem.idx, longest: mem.longest, busy: mem.busy, waited: mem.waited,
   read: Array.from(acc[0]), write: Array.from(acc[1]), push: Array.from(cf[2]),
-  peak: Array.from(acc.peak), widePeak: Array.from(wide.peak), cfPeak: Array.from(cf.peak) }));""", encoding="utf-8")
+  peak: Array.from(acc.peak), widePeak: Array.from(wide.peak), cfPeak: Array.from(cf.peak),
+  between: (R = { tx: { t0: [10.25], t1: [10.5] } }, txAt({ idx: [0] }, 10.3)) }));""", encoding="utf-8")
         p = subprocess.run([node, str(js)], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
         got = json.loads(p.stdout)
@@ -252,6 +253,11 @@ process.stdout.write(JSON.stringify({
         self.assertEqual(got["peak"], [1, 1, 2, 0])          # the overlap [2, 2.5) is in pixel 2
         self.assertEqual(got["widePeak"], [2, 0, 0, 0])      # in a ten-cycle pixel too, though its average is 0.4
         self.assertEqual(got["cfPeak"], [0, 0, 0, 0])        # a push of no time holds no port
+        self.assertEqual(got["between"], [0])                 # between two whole cycles, at the click's own time
+        # A click inspects at its own time, not the cursor's rounded cycle (CodeRabbit on #286).
+        click = re.search(r'\$\("txns"\)\.addEventListener\("click".*?\n\}\);', page, re.S)
+        self.assertIsNotNone(click)
+        self.assertIn("inspectTxRow(r, h.x >= txGeom.gutter ? h.t : T)", click.group(0))
 
     def test_a_served_bundle_arriving_late_does_not_replace_a_later_pick(self):
         # openServed fetches in several steps; a bundle the user picks meanwhile wins (local review of M3b-2).

@@ -694,6 +694,35 @@ class TflowCheckLt2SelfTest(unittest.TestCase):
         self.b.set("transaction", "t1", i, float(m))
         self.assertFails("TF17")
 
+    def test_tf17_inside_its_own_tiles_span(self):
+        # An action streaming two tiles on one hop, over spans of different lengths: a transaction of the shorter one
+        # moved past its own span, inside the other's, is outside its leg (CodeRabbit on #286).
+        tr = self.b.manifest["tables"]["transit"]["rows"]
+        spans = {}
+        for k in range(tr):
+            key = (self.b.get("transit", "op", k), self.b.get("transit", "hop", k))
+            spans.setdefault(key, []).append((self.b.get("transit", "t0", k), self.b.get("transit", "t1", k),
+                                              self.b.get("transit", "tile", k)))
+        rows = self.rows()
+        tiles = [self.tx(i, "tile") for i in range(self.n)]
+        hop_of = {0: 0, 1: 1, 2: 2, 4: 3, 5: 4, 6: 5, 7: 7, 8: 6}
+        pick = None
+        for i, x in enumerate(rows):
+            if x["leg"] == 3 or self.tx(i, "side") or x["leg"] not in hop_of:
+                continue
+            v = spans.get((x["op"], hop_of[x["leg"]]), [])
+            mine = [s for s in v if s[2] == tiles[i]]
+            other = [s for s in v if s[2] != tiles[i] and mine and s[1] > max(m[1] for m in mine) + 1]
+            if mine and other:
+                pick = (i, max(m[1] for m in mine) + 0.5)
+                break
+        if pick is None:
+            self.skipTest("no action streams two tiles of different spans on one hop")
+        i, t = pick
+        self.b.set("transaction", "t0", i, t)
+        self.b.set("transaction", "t1", i, t)
+        self.assertFails("TF17")
+
     def test_resources_without_their_table_are_unreadable(self):
         # And an L-T2 record without either: TF15-TF17 would be skipped and it would pass (CodeRabbit's local review).
         for drop in ("resources", "table", "both"):

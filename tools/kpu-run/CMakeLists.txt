@@ -975,6 +975,16 @@ if(KPU_BUILD_TESTS)
                     --deploy ${_dmm2} --run-dir ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1_lt2_foreign)
         set_tests_properties(kpu_run_dcsp_p1_lt2_tflow_foreign PROPERTIES FIXTURES_REQUIRED dcsp_p1_program
             LABELS "program;tileflow;csp;dmm;lt2")
+        # A tile-flow bundle with a file of someone else's beside it is not removed by a run without that record: an
+        # earlier run's lt2.tflow/ (a real one, its manifest kpu-tflow) plus mine.txt survives an L-T1-only run, noted
+        # (CodeRabbit on #286: removing the bundle took the unrelated file with it).
+        add_test(NAME kpu_run_dcsp_p1_lt2_tflow_not_removed_with_others
+            COMMAND ${KPU_PYTHON3} -c "import json, os, shutil, subprocess, sys; d = sys.argv[1]; src = sys.argv[2]; shutil.rmtree(d, ignore_errors=True); os.makedirs(d); shutil.copytree(src, os.path.join(d, 'lt2.tflow')); open(os.path.join(d, 'lt2.tflow', 'mine.txt'), 'w').write('keep'); p = subprocess.run(sys.argv[3:] + ['--level', 'block-sequential'], capture_output=True, text=True); a = json.load(open(os.path.join(d, 'run.json'))).get('artifacts', {}); left = os.listdir(os.path.join(d, 'lt2.tflow')); ok = p.returncode == 0 and 'lt2_tflow' not in a and 'tflow' in a and 'mine.txt' in left and 'manifest.json' in left and 'lt2.tflow/ is not removed' in p.stdout; print(p.stdout[-400:], sorted(a), sorted(left)); sys.exit(0 if ok else 1)"
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1_lt2_others ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1/lt2.tflow
+                    $<TARGET_FILE:run> --program ${CMAKE_CURRENT_BINARY_DIR}/p1_2x2.dcsp
+                    --deploy ${_dmm2} --run-dir ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1_lt2_others)
+        set_tests_properties(kpu_run_dcsp_p1_lt2_tflow_not_removed_with_others PROPERTIES
+            FIXTURES_REQUIRED "dcsp_p1_program;dcsp_p1_tflow" LABELS "program;tileflow;csp;dmm;lt2")
         # Each DMA engine's memory-flow record (M3c), one an engine as its LPDDR5 channel is: the 2x2 machine has four,
         # mem.mflow and mem.dma<e>.mflow, and each answers to the memory-side invariants (mflow_check.py).
         foreach(_e mem.mflow mem.dma1.mflow mem.dma2.mflow mem.dma3.mflow)
