@@ -712,9 +712,14 @@ class TflowCheckLt2SelfTest(unittest.TestCase):
                 continue
             v = spans.get((x["op"], hop_of[x["leg"]]), [])
             mine = [s for s in v if s[2] == tiles[i]]
-            other = [s for s in v if s[2] != tiles[i] and mine and s[1] > max(m[1] for m in mine) + 1]
-            if mine and other:
-                pick = (i, max(m[1] for m in mine) + 0.5)
+            if not mine:
+                continue
+            t = max(m[1] for m in mine) + 0.5   # past every span of its own tile, by more than the checker's slack
+            # ...and inside another tile's transit, so a checker keyed by action and hop alone would accept it
+            # (CodeRabbit on #936: an other span that starts after t would make the test pass without the fix).
+            other = [s for s in v if s[2] != tiles[i] and s[0] + 1e-3 <= t <= s[1] - 1e-3]
+            if other:
+                pick = (i, t)
                 break
         if pick is None:
             self.skipTest("no action streams two tiles of different spans on one hop")

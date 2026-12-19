@@ -634,7 +634,7 @@ std::string describe_action(const csp::MeshAction& a) {
 
 // --step's walk: one line a step, up to `limit` (0: every step), then where it stopped.
 // A tile-flow bundle that holds only what its writer writes (write_tflow: the manifest, the tables, the pyramid) and
-// bind.py's binding.json, each a regular file: the run's own to remove or rewrite. A kpu-tflow manifest beside anything
+// bind.py's binding.json, each a regular file of one link: the run's own to remove or rewrite. A kpu-tflow manifest beside anything
 // else is not (CodeRabbit on #286: removing the bundle took unrelated files with it).
 bool tflow_only_its_own(const std::string& dir) {
     static const std::set<std::string> kFiles = {"manifest.json", "lod.json", "lod.bin", "binding.json", "residency.bin",
@@ -644,6 +644,9 @@ bool tflow_only_its_own(const std::string& dir) {
     for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
         const auto st = it->symlink_status(ec);
         if (ec || !std::filesystem::is_regular_file(st) || !kFiles.count(it->path().filename().string())) return false;
+        // A file linked elsewhere is shared with something else: rewriting it would change that too (CodeRabbit on #936).
+        std::error_code lec;
+        if (it->hard_link_count(lec) > 1 || lec) return false;
     }
     return !ec;
 }

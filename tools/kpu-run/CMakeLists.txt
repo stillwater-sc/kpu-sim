@@ -983,6 +983,15 @@ if(KPU_BUILD_TESTS)
                     ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1_lt2_others ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1/lt2.tflow
                     $<TARGET_FILE:run> --program ${CMAKE_CURRENT_BINARY_DIR}/p1_2x2.dcsp
                     --deploy ${_dmm2} --run-dir ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1_lt2_others)
+        # A bundle file hard-linked to a file elsewhere is not rewritten: the shared file keeps its content, and the run
+        # notes it (CodeRabbit on #936: write_tflow truncates the shared inode).
+        add_test(NAME kpu_run_dcsp_p1_lt2_tflow_hard_link_kept
+            COMMAND ${KPU_PYTHON3} -c "import json, os, shutil, subprocess, sys; d = sys.argv[1]; src = sys.argv[2]; shutil.rmtree(d, ignore_errors=True); os.makedirs(d); shutil.copytree(src, os.path.join(d, 'lt2.tflow')); out = os.path.join(d, 'outside.json'); m = json.load(open(os.path.join(src, 'manifest.json'))); m['marker'] = 1; json.dump(m, open(out, 'w')); os.remove(os.path.join(d, 'lt2.tflow', 'manifest.json')); os.link(out, os.path.join(d, 'lt2.tflow', 'manifest.json')); p = subprocess.run(sys.argv[3:], capture_output=True, text=True); a = json.load(open(os.path.join(d, 'run.json'))).get('artifacts', {}); kept = json.load(open(out)).get('marker') == 1; ok = p.returncode == 0 and kept and 'lt2_tflow' not in a and 'lt2.tflow/) is not written' in p.stdout; print(p.stdout[-300:], kept, sorted(a)); sys.exit(0 if ok else 1)"
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1_lt2_linked ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1/lt2.tflow
+                    $<TARGET_FILE:run> --program ${CMAKE_CURRENT_BINARY_DIR}/p1_2x2.dcsp
+                    --deploy ${_dmm2} --run-dir ${CMAKE_CURRENT_BINARY_DIR}/runs/dcsp_p1_lt2_linked)
+        set_tests_properties(kpu_run_dcsp_p1_lt2_tflow_hard_link_kept PROPERTIES
+            FIXTURES_REQUIRED "dcsp_p1_program;dcsp_p1_tflow" LABELS "program;tileflow;csp;dmm;lt2")
         set_tests_properties(kpu_run_dcsp_p1_lt2_tflow_not_removed_with_others PROPERTIES
             FIXTURES_REQUIRED "dcsp_p1_program;dcsp_p1_tflow" LABELS "program;tileflow;csp;dmm;lt2")
         # Each DMA engine's memory-flow record (M3c), one an engine as its LPDDR5 channel is: the 2x2 machine has four,
