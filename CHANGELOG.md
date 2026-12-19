@@ -94,6 +94,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The debug server's workbench, in place of the flat index** (#927, #928).
+  - **Three panes.** The left pane holds the runs as a directory tree, grouped by device when a directory holds at
+    least 6 runs of at least 2 devices; a filter narrows it. The centre holds one tab per view of the selected run,
+    each an existing viewer in a frame, with a picker when the run has several records of a kind. The right pane
+    describes the run: its result, how to reproduce it, its artifacts, the view and the database.
+  - **Open** picks any directory under the root as the database. The page's state is in its URL
+    (`?db=&run=&view=&art=`), so a view can be linked.
+  - **Live.** `/api/events?db=` polls only the databases a page watches. Embedded views (`embed=1`) open no stream of
+    their own, under the browser's six connections a host. A rewritten run offers a reload; a new run appears in the
+    tree.
+  - **Confinement.** Discovery and Open check each directory against the root at the read, before and after, and
+    read no `run.json` through a link. A root reached through a link (macOS's `/var`) is resolved first.
+  - **The flat list** stays at `/list.html`. New routes: `/api/tree`, `/api/dirs`, `/ui/<file>`. Tests: 47 server
+    cases and 10 Node cases for the page's model (`kpu_debug_workbench`).
+
 - **The array's space-time schedule, derived from (τ, S) and matmul's RDG** (#913–#918,
   `docs/plans/space-time-schedule.md` steps 1–6, decisions Q1–Q5).
   - **The derivation** (#914, `include/sw/kpu/schedule/`). `SpaceTimeMap{tau, proj}` and
