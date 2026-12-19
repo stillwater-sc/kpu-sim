@@ -94,9 +94,11 @@ function filterTree(tree, runs, text) {
 }
 
 // A folder's key for its open/closed state, the same across refreshes: a directory's path, or a group's
-// directory and device. Structured (JSON), so no directory's name can spell a group's key.
+// directory and device. Structured (JSON), so no directory's name can spell a group's key, and the group of runs
+// that name no device ("unassigned") is apart from a device that happens to share its label.
 function folderKey(node) {
-  return node.kind === "group" ? JSON.stringify(["group", node.path, node.name]) : JSON.stringify(["dir", node.path]);
+  if (node.kind !== "group") return JSON.stringify(["dir", node.path]);
+  return node.unassigned ? JSON.stringify(["unassigned", node.path]) : JSON.stringify(["group", node.path, node.name]);
 }
 
 // The runs of a tree in the order the pane lists them (each folder's groups and folders first, then

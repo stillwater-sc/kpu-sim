@@ -174,6 +174,10 @@ class Tree(unittest.TestCase):
         self.assertEqual(r[1], ["runs/mesh4", "runs/old/pe16os", "runs/notes"])
         # A group and a directory never share a key, whatever the directory is named.
         self.assertNotEqual(r[2], r[3])
+        # Nor do the runs naming no device and a device that shares their group's label.
+        k = node(out("""[W.folderKey({kind: "group", path: "lab", name: "(no device)", unassigned: true}),
+                         W.folderKey({kind: "group", path: "lab", name: "(no device)"})]"""))
+        self.assertNotEqual(k[0], k[1])
         self.assertEqual(r[4], '["dir","runs/old"]')
 
     def test_the_page_scripts_parse(self):
