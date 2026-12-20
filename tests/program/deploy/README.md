@@ -8,9 +8,10 @@ Checked-in `.json` deployment specs that CI **loads** (#282 increment 1).
 | `adr_checkerboard16.json` | ADR 0002 §3.5's example **verbatim**, in its flat spelling |
 | `two_devices.json` | a **two-device** deployment: the naming map spans it, `run()` refuses it |
 | `kpu_s1_combiner.json` | S1 with a **Combiner** that runs every vector operation, the scale and the block formats among them: what a requantized or block-format program needs from a file (#427) |
+| `kpu_s1_combiner_128x64.json` | `kpu_s1_combiner.json` on S1's original **128 x 64** fabric (8192 MACs a cycle). `kpu_s1.json` and `kpu_s1_combiner.json` are square, 64 x 64, as #941 requires of the default; this deck keeps a fabric whose rows and columns differ, so a reader that swaps them is caught (`test_deployment_spec`, `test_cycle_pe_array`). The mesh decks refuse a non-square array, so it stays a flat deck |
 | `kpu_dmm_1x1.json`, `kpu_dmm_2x2.json`, `kpu_dmm_4x4.json` | **DMM meshes**, written as the **hierarchical SoC spec** (#604, #635; `docs/plans/distributed-csp-programs.md`). The levels are SoC, cluster, sub-cluster and resource. A `cluster` (one per node, the same for every node) is an `l3_tile` and a `compute_tile`. The `l3_tile` holds the capacity, the banks and their ports, and the 8 BlockMovers that drive the NoC and the L2 traffic, plus the NoC and L2 ports. The `compute_tile` holds the L2, the Streamers, the L1, the fabric and the Combiner. `noc` is the NoC cluster. `memory` carries the controllers, the DRAM, the DMA engines and the periphery ring. The flat fields (`compute_tiles`, `l3`, `movers`, ...) are derived from the hierarchy and refused when written. The 1x1 has one controller; the 2x2 spreads its 2 controllers evenly, with 2 DMA engines each (P1 takes one engine per input edge node, #608); the 4x4 places its 8 with `mc_after_port` |
 | `kpu_dmm_1x1_pe16.json`, `kpu_dmm_4x4_pe16.json` | `kpu_dmm_1x1.json` and `kpu_dmm_4x4.json` with a **16 x 16 fp32 PE array**: a 16 x 16 tile fills the array. Their L2 row is the array's side of fp32 operands, 64 bytes, and their slots are **256 rows** (the default is 64), so a long K sequence's vectors fit a slot. They were int8 until #941 tied the row to the array: a 16 x 16 int8 array would need 16-byte rows, under the 64-byte beat, so the int8 rungs (`csp2/matmul_int8_32x16x32_t16_pe16.csp` and the rest) run on `kpu_dmm_1x1.json` |
-| `kpu_dmm_1x1_s1.json` | one node with S1's capacities (128 L3 slots, 16 L2 slots, 2 Streamers) on a **128 x 128 int8 array**, its L2 row 128 bytes. S1's flat deck (`kpu_s1.json`) is 128 x 64; #941 made a mesh's array square (its side the L1 stream buffers' depth), so this node is the square one |
+| `kpu_dmm_1x1_s1.json` | one node with S1's capacities (128 L3 slots, 16 L2 slots, 2 Streamers) on a **128 x 128 int8 array**, its L2 row 128 bytes. #941 made a mesh's array square (its side the L1 stream buffers' depth). S1's flat decks are 64 x 64 since then; its original 128 x 64 fabric is `kpu_s1_combiner_128x64.json` |
 | `kpu_dmm_1x1_fp32.json`, `kpu_dmm_4x4_fp32.json` | the 64 x 64 decks with an fp32 MAC: their L2 row is 256 bytes, 64 fp32 operands (#941) |
 
 **The data path is fixed at design** (#941, `docs/01-architecture/kpu-execution-model.md`, "The Static Data Path"):
@@ -55,7 +56,8 @@ distinction is checked rather than asserted in prose.
 
 `fabric: {pe_rows, pe_cols}` is ONE compute tile's systolic array, and `pe_rows * pe_cols` must
 equal `macs_per_cycle` (one MAC per PE per cycle). It is not `array`, which is the grid of compute
-tiles. `kpu_s1.json` declares 128 x 64 (decided 2026-10-16); the other fixtures declare none, so
+tiles. `kpu_s1.json` and `kpu_s1_combiner.json` declare 64 x 64 (128 x 64 from 2026-10-16 until #941 made the
+default array square); `kpu_s1_combiner_128x64.json` keeps 128 x 64; the other fixtures declare none, so
 L-T1 times their calls as one leg each, as before
 (`docs/plans/l2-reuse-and-fabric-pipeline-view.md` step 2).
 

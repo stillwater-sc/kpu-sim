@@ -398,7 +398,7 @@ class DflowCheckSelfTest(unittest.TestCase):
 
     # -- P (version 4: the fabric pipeline) ---------------------------------
     def test_p_the_run_has_stream_chains(self):
-        # Without chains, every P check passes vacuously: the clean run is on kpu_s1's 128x64 array.
+        # Without chains, every P check passes vacuously: the clean run is on kpu_s1's 64x64 array.
         self.assertIsNotNone(self.b.manifest["lt1"]["fabric"])
         self.assertGreater(self.b.rows("lt1_chains"), 1)
         self.assertGreater(self.b.rows("lt1_calls"), self.b.rows("lt1_chains"))

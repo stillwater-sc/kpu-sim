@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **S1's flat decks are square: `kpu_s1.json` and `kpu_s1_combiner.json` declare a 64 x 64 fabric** (4096 MACs a
+  cycle; #941). They were 128 x 64. The new `kpu_s1_combiner_128x64.json` keeps the 128 x 64 fabric in the set, so
+  `test_deployment_spec` and `test_cycle_pe_array` still read a fabric whose rows and columns differ.
+
 - **The data path is fixed at design: a mesh deck's array is square, and its L2 row is the array's side of its MAC's
   operands** (#941, first slice; `docs/01-architecture/kpu-execution-model.md`, "The Static Data Path"). This replaces
   decision A12's 64-byte row of 16 padded elements.
