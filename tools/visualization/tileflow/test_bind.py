@@ -63,6 +63,18 @@ class BindTest(unittest.TestCase):
             over += peak > cap
         self.assertEqual(over > 0, b["l3"]["overflow"] > 0)
 
+    def test_each_tensor_is_laid_out_at_its_own_element_width(self):
+        # A csp 2 record names each operand's width (#786, #415): an int8 tile is a quarter of an int32 one.
+        # A record before it (the checked-in version 6 fixtures) has one width, the manifest's.
+        m = self.rec["manifest"]
+        tensors = {t["name"]: t for t in self.b["dram"]["tensors"]}
+        csp2 = m.get("ops") == "csp2-actions"   # the manifest's key for the op space
+        for o in m["operands"]:
+            if csp2:
+                self.assertIn("element_bytes", o, o["name"])
+            w = o.get("element_bytes") or m.get("element_bytes") or 4
+            self.assertEqual(tensors[o["name"]]["tile_bytes"], o["tile_rows"] * o["tile_cols"] * w)
+
     def test_dma_engines_follow_the_address_interleave(self):
         b, tr, m = self.b, self.rec["transit"], self.rec["manifest"]
         tensors = {t["name"]: t for t in b["dram"]["tensors"]}

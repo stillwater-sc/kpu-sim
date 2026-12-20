@@ -196,6 +196,7 @@ struct Compute {
 struct OperandShape {
     std::string name;
     Dim rows = 0, cols = 0, tile_rows = 0, tile_cols = 0;
+    Dim element_bytes = 0;             // its number system's width (csp 2: int8 1, fp32 4); 0: the record's element_bytes
 };
 
 // A resource of the deployment at L-T2 (csp::ResourceId), and how many transactions it serves at once.

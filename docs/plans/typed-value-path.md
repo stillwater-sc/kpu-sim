@@ -134,7 +134,10 @@ Later, outside #394:
 - more pairs (bfloat16, fp8, posit);
 - a Universal upgrade from v3.91;
 - the typed element buffer for formats wider than 32 bits;
-- **traffic sized by number system.** The timed levels size an element as the device's
-  `element_bytes` (L-T1) or 4 bytes (L-CA's driver). An int8 tile therefore moves 4× the bytes the
-  RTL moves. The values are right; the timing of an int8 program is an fp32 program's. Sizing
-  per operand from `NumberSystem::bits` belongs with the RTL timing cross-check.
+- **traffic sized by number system: done (#786, #415).** L-CA's mesh machine always sized a tile
+  from its operand's type, padded to whole 64-byte beats (`DistributedLayout::tile_bytes`). L-T1
+  and L-T2 used the device's single `element_bytes`, so an int8 tile cost 4x its bytes there. Both
+  now size it as L-CA does (`csp::tile_bytes`: `NumberSystem::bits` rounded up to bytes, padded
+  to beats). The device's `element_bytes` stays as the fabric's operand width
+  (`compute_tile.fabric.element_bytes`), which no tile move reads. The tile-flow record carries
+  each operand's width (`operands[].element_bytes`) for the viewer's DRAM layout.

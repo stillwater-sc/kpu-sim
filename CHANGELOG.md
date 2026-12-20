@@ -23,6 +23,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **L-T1 and L-T2 size each tile by its operand's number system, as L-CA does** (#786, #415). A tile's bytes are its
+  elements at its type's width (`NumberSystem::bits`, rounded up to bytes), clipped at the operand's edge and padded
+  to whole 64-byte beats (`csp::tile_bytes`, the cycle model's `DistributedLayout::tile_bytes`). Before, both levels
+  charged every element the device's single `element_bytes` (4), so an int8 tile cost 1,024 bytes, 4x its 256, on
+  every load, feed, stream, drain, push, hop and store. The device's `element_bytes` is the fabric's operand width,
+  which no tile move reads. The tile-flow record carries each operand's width (`operands[].element_bytes`), and
+  `bind.py` lays DRAM out with it. A test holds every tile of five programs (int8, int32, fp32, ragged edges) to
+  L-CA's bytes.
+  - **An L2 bank serves rows, not bytes.** L-CA puts one vector in a 64-byte L2 row (#909), so a 16x16 int8 tile
+    takes 16 rows, as an fp32 one does. L-T2's L2 bank hops carry the rows the tile takes (`Hop::rows`: by rows, or
+    by columns for a gemm's B; a lane the array reads cut into vectors of its side, any other lane whole in a row when it fits), and a block holds the bank for
+    its share of them. Every other resource is timed by bytes. Found by CodeRabbit on #940.
+
 - **One vector an L2 row; a slot holds a residency's tile sequence, tile-major** (#909, block-algebra step 1b,
   decisions A12–A14).
   - **The layout.** A row is 64 bytes, one vector of up to 16 elements of up to 32 bits, padded. Lane m's vector v

@@ -87,6 +87,8 @@ struct DeviceSpecification {
         // Undeclared: os. Written only when declared, so existing specs keep their digests.
         std::optional<std::string> dataflow;
     } fabric;
+    // The fabric's operand width (compute_tile.fabric.element_bytes). Not a tile's bytes: the timed levels size a
+    // tile from its operand's number system, as L-CA does (csp::tile_bytes, #786, #415).
     Dim element_bytes = 4;
 
     // The RTL systolic tile's own configuration (#396): what the KPU RTL generator builds for

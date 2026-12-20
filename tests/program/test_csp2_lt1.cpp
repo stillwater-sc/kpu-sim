@@ -10,6 +10,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <sw/kpu/cycle/system/run_distributed.hpp>
+
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
 #include <sw/kpu/program/csp/distributed_transactional.hpp>
 #include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
@@ -85,9 +87,7 @@ TEST_CASE("M3b: L-T1 on csp 2 times a mesh program: every action placed, NoC hop
             CHECK(r.start >= r.ready);
             if (r.leg == Leg::Hop) {
                 ++hops;
-                const TensorOperand& o = in.operand(r.tile.operand);
-                const double bytes = double(o.row_end(r.tile.ti) - o.row_begin(r.tile.ti)) *
-                                     double(o.col_end(r.tile.tj) - o.col_begin(r.tile.tj)) * dev.element_bytes;
+                const double bytes = double(csp::tile_bytes(in.operand(r.tile.operand), r.tile));
                 CHECK(r.finish - r.start == static_cast<std::uint64_t>(std::ceil(bytes / dev.noc_bytes_per_cycle)));
             }
         }
@@ -1128,4 +1128,52 @@ TEST_CASE("#795: value_differences names each slot and DRAM unlike L-B's, and no
     const std::vector<std::string> diffs = csp::value_differences(a.values(), b.values());
     REQUIRE_FALSE(diffs.empty());
     CHECK(diffs.back().find("DRAM: ") == 0);
+}
+
+TEST_CASE("#786, #415: L-T1 sizes each tile by its operand's number system, as L-CA does", "[program][csp][lt1]") {
+    // Every tile of every operand: L-T1's bytes are the cycle model's (DistributedLayout::tile_bytes), each element
+    // at its operand's width and padded to whole beats, on int8, int32 and fp32 operands, ragged edge tiles included.
+    const platform::DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    std::vector<std::pair<std::string, csp::DistributedProgram>> programs;
+    programs.emplace_back("int8 gemm", gemm_on(d, 32, 32));
+    for (const char* f : {"matmul_7x5x6_t3x2x4.csp", "matmul_int8_16_t4_bias_row.csp", "lu_32_t16.csp", "linear_64_t16_relu.csp"})
+        programs.emplace_back(f, csp2_file(f));
+    for (const auto& [name, p] : programs) {
+        CAPTURE(name);
+        const TileProgram in = csp::distributed_inputs(p, 3);
+        for (const csp::MeshOperand& mo : p.operands) {
+            const TensorOperand& o = in.operand(mo.name);
+            for (Dim ti = 0; ti < o.n_tile_rows(); ++ti)
+                for (Dim tj = 0; tj < o.n_tile_cols(); ++tj) {
+                    const TileCoord t{mo.name, ti, tj};
+                    CAPTURE(t.to_string(), mo.type);
+                    CHECK(csp::tile_bytes(o, t) == sw::kpu::cycle::DistributedLayout::tile_bytes(mo, t));
+                }
+        }
+    }
+    // An int8 tile is 256 bytes, its int32 result 1,024: not the device's single element width.
+    const csp::DistributedProgram p = gemm_on(d, 16, 16);
+    const TileProgram in = csp::distributed_inputs(p, 3);
+    CHECK(csp::tile_bytes(in.operand("A"), TileCoord{"A", 0, 0}) == 256);
+    CHECK(csp::tile_bytes(in.operand("C"), TileCoord{"C", 0, 0}) == 1024);
+    // And the legs are charged those bytes: the int8 load takes a quarter of the int32 store's DMA time.
+    csp::DistributedBehavioral lb;
+    lb.run(p, in);
+    const characterize::DeviceDescriptor dev = descriptor(d);
+    csp::DistributedTransactional lt(dev);
+    lt.run(p, in, lb.executed());
+    bool loaded = false, stored = false;
+    for (const auto& r : lt.records()) {
+        const auto cost = [&](std::uint64_t bytes) { return quantize_cycles(double(bytes) / std::max(1.0, dev.dma_bytes_per_cycle), true); };
+        if (r.leg == Leg::Load) {
+            loaded = true;
+            CHECK(r.finish - r.start == cost(256));
+        }
+        if (r.leg == Leg::Store) {
+            stored = true;
+            CHECK(r.finish - r.start == cost(1024));
+        }
+    }
+    CHECK(loaded);
+    CHECK(stored);
 }

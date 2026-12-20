@@ -7,7 +7,9 @@
 // It feeds the tile-flow view. On csp 2 every action is already a tile move on a named process, channel and slots,
 // so L-T1 is native to the format.
 //
-// THE COSTS ARE THE FLAT L-T1'S (retired with the flat format, M6-4), leg for leg, from the same device descriptor:
+// THE COSTS ARE THE FLAT L-T1'S (retired with the flat format, M6-4), leg for leg, from the same device descriptor,
+// except a tile's bytes, which are L-CA's: each element at its operand's width, padded to whole 64-byte beats
+// (tile_bytes, #786, #415), so an int8 tile moves a quarter of an fp32 one's bytes:
 //
 //   load  X to l3[n]:s                dma[...]   DRAM -> L3        bytes / dma_bytes_per_cycle
 //   feed  X from l3 to l2             bm.*[n]    L3 -> L2          bytes / bm_bytes_per_cycle     (the old Move)
@@ -54,6 +56,7 @@
 #include <sw/kpu/program/characterize/device_model.hpp>
 #include <sw/kpu/program/csp/distributed.hpp>
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
+#include <sw/kpu/program/numeric.hpp>
 #include <sw/kpu/program/tile_program.hpp>
 #include <sw/kpu/program/tile_work.hpp>
 
@@ -77,6 +80,19 @@ namespace sw::kpu::program::csp {
 struct NotTimed : std::logic_error {
     using std::logic_error::logic_error;
 };
+
+// A tile's bytes at the timed levels, as L-CA moves them (DistributedLayout::tile_bytes, #786, #415): its elements at
+// its operand's number system's width (an int8 element is 1 byte, an int32 or fp32 one 4), the tile clipped at the
+// operand's edge, padded up to whole 64-byte beats. Not the device's element_bytes: that is the fabric's operand
+// width, and one program moves operands of several number systems.
+inline std::uint64_t element_width(const std::string& type) {
+    return (std::uint64_t(numeric::get(type).bits) + 7) / 8;
+}
+inline std::uint64_t tile_bytes(const TensorOperand& o, const TileCoord& t) {
+    const std::uint64_t elems =
+        std::uint64_t(o.row_end(t.ti) - o.row_begin(t.ti)) * std::uint64_t(o.col_end(t.tj) - o.col_begin(t.tj));
+    return (elems * element_width(o.type) + 63) / 64 * 64;
+}
 
 class DistributedTransactional {
 public:
@@ -334,11 +350,7 @@ private:
         return it == m.end() ? 0 : it->second;
     }
     bool fabric() const { return dev_.pe_rows > 0 && dev_.pe_cols > 0; }
-    Cycle tile_bytes(const TileCoord& t) const {
-        const TensorOperand& o = shapes_->operand(t.operand);
-        const double elems = double(o.row_end(t.ti) - o.row_begin(t.ti)) * double(o.col_end(t.tj) - o.col_begin(t.tj));
-        return static_cast<Cycle>(elems * dev_.element_bytes);
-    }
+    Cycle tile_bytes(const TileCoord& t) const { return csp::tile_bytes(shapes_->operand(t.operand), t); }
     static Cycle transfer(double rate, Cycle bytes) { return quantize_cycles(double(bytes) / std::max(1.0, rate), bytes > 0); }
     std::size_t streamer_lanes() const {
         const std::size_t tiles = std::max<std::size_t>(1, dev_.compute_tiles);

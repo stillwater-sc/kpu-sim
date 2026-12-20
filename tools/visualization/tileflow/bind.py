@@ -154,7 +154,7 @@ def bind(rec, fp):
     for o in m.get("operands", []):
         ntr = -(-o["rows"] // o["tile_rows"]) if o["tile_rows"] else 0
         ntc = -(-o["cols"] // o["tile_cols"]) if o["tile_cols"] else 0
-        tile_bytes = o["tile_rows"] * o["tile_cols"] * eb
+        tile_bytes = o["tile_rows"] * o["tile_cols"] * (o.get("element_bytes") or eb)   # its own width (csp 2)
         addr = -(-addr // ALIGN) * ALIGN
         tensors.append({"name": o["name"], "base": addr, "bytes": ntr * ntc * tile_bytes,
                         "tile_bytes": tile_bytes, "tile_rows": ntr, "tile_cols": ntc,
