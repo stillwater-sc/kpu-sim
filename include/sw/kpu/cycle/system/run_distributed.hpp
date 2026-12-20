@@ -680,6 +680,16 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
         const auto sh = DistributedLayout::shape(*p.operand(t.operand), t);
         return static_cast<std::uint32_t>(by_column ? sh.cols : sh.rows);
     };
+    // The L2 rows a lane of `elems` 32-bit words takes: more than one when it is wider than the row (#941). The
+    // Streamer's vector and init reads and the Combiner's vector rows take one L2 row a lane so far, so a lane over
+    // several rows is refused for them here, before the machine is built.
+    const auto rows_a_lane = [&](Dim elems) {
+        return L2Action::lane_rows_of(static_cast<std::uint32_t>(elems), 4, node_cfg.l2.row_bytes);
+    };
+    const auto over_rows = [&](const std::string& what, Dim elems) {
+        return refuse(what + " is " + std::to_string(elems) + " words a lane, " + std::to_string(rows_a_lane(elems)) +
+                      " L2 rows of " + std::to_string(node_cfg.l2.row_bytes) + " bytes; it reads one L2 row a lane so far");
+    };
     // A chain ends at its last command: the Combiner then writes its result into its slot, an
     // overwrite (the chain that opened the result) or a merge into the partial there (an acc's).
     const auto close = [&](Dim n) {
@@ -809,6 +819,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                     (rowsum ? DistributedLayout::shape(zo, result).cols != 1 : along != DistributedLayout::shape(zo, result).cols))
                     return refuse("a " + a.op + " of " + r.tile.to_string() + " into " + result.to_string() +
                                   (rowsum ? ": a column as tall as its operand" : ": element by element, so of one shape"));
+                if (rows_a_lane(along) > 1) return over_rows("the " + a.op + "'s operand " + r.tile.to_string(), along);
             }
             const auto sz = DistributedLayout::shape(zo, result);
             // A vector command fires only with room in the L1 vector buffer for all its rows (streamer.hpp), so one
@@ -914,6 +925,8 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                 const auto rc = live[t].find(a.args[0].slot);
                 if (rc == live[t].end()) return refuse("a gemm_sub's init reads an L2 slot that holds no tile");
                 const std::uint32_t lc = lanes_of(rc->second.tile, false);
+                if (const Dim w = lanes_of(rc->second.tile, true); rows_a_lane(w) > 1)
+                    return over_rows("a gemm_sub's init " + rc->second.tile.to_string(), w);
                 np.l2.push_back(l2_feed(a.args[0].slot, rc->second.id, lc));
                 init = StreamerCommand::Operand{a.args[0].slot, rc->second.id, 0, lc};
             }
@@ -927,6 +940,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                                   a.tile.to_string() + " is " + co.type + ": an init is in the result's number system");
                 const auto cs = DistributedLayout::shape(co, a.tile), is = DistributedLayout::shape(io, rc->second.tile);
                 const std::uint32_t h = static_cast<std::uint32_t>(cs.rows);
+                if (rows_a_lane(cs.cols) > 1) return over_rows("a gemm's init " + rc->second.tile.to_string(), cs.cols);
                 if (rc->second.by_column) {   // a bias row: one L2 row of the result's width, read for every row
                     if (is.rows != cs.cols)
                         return refuse("a gemm's bias row " + rc->second.tile.to_string() + " is " + std::to_string(is.rows) +

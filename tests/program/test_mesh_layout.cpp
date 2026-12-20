@@ -632,6 +632,10 @@ TEST_CASE("cluster slot sizes: L3 slot_bytes, L2 rows_per_slot and row_bytes, de
     CHECK(plain.device(0).cluster->compute_tile.l2.row_bytes == 64u);
     CHECK(to_json(plain).find("slot_bytes") == std::string::npos);   // a default deck's bytes stay as they were
     CHECK(to_json(plain).find("rows_per_slot") == std::string::npos);
+    // Omitted, the parser gives the defaults.
+    const DeploymentSpec omitted = from_json(to_json(plain));
+    CHECK(omitted.device(0).cluster->l3_tile.slot_bytes == 4096u);
+    CHECK(omitted.device(0).cluster->compute_tile.l2.rows_per_slot == 64u);
     const DeploymentSpec set = from_json(with("\"l2\": {", "\"rows_per_slot\": 32, \"row_bytes\": 64"));
     CHECK(set.device(0).cluster->compute_tile.l2.rows_per_slot == 32u);
     CHECK(set.device(0).cluster->compute_tile.l2.row_bytes == 64u);

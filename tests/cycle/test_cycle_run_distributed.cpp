@@ -2042,11 +2042,18 @@ TEST_CASE("run_distributed: the int8 array's full 64 x 64 int32 result, each row
         INFO(report(r));
         CHECK(r.ok);   // C in L3, L2 and DRAM is L-B's, word for word
     }
-    // An init streams C's rows into the array, one L2 row a lane so far: a result tile over 4 rows a lane is refused
-    // until the init stream reads them (#941's next step).
+    // An init streams C's rows into the array, and a vector op reads its operands' rows, one L2 row a lane so far: a
+    // tile over 4 rows a lane is refused by the planner, before the machine is built, until they read them (#941's
+    // next step).
     dist::gen::DistributedGemm acc{64, 128, 128, 64};
     acc.init = "accumulate";
     const dist::DistributedProgram pa = dist::gen::generate_distributed_gemm(acc, d);
+    CHECK_THROWS_AS(run_distributed(pa, d, dist::distributed_inputs(pa, 5)), DistributedUnsupported);
     CHECK_THROWS_WITH(run_distributed(pa, d, dist::distributed_inputs(pa, 5)),
-                      ContainsSubstring("an init row of 64 words, past the L2's 64-byte row"));
+                      ContainsSubstring("a gemm's init") &&
+                          ContainsSubstring("is 64 words a lane, 4 L2 rows of 64 bytes; it reads one L2 row a lane so far"));
+    const dist::DistributedProgram add = dist::gen::generate_distributed_add({64, 64, 64}, d);
+    CHECK_THROWS_AS(run_distributed(add, d, dist::distributed_inputs(add, 5)), DistributedUnsupported);
+    CHECK_THROWS_WITH(run_distributed(add, d, dist::distributed_inputs(add, 5)),
+                      ContainsSubstring("the add's operand") && ContainsSubstring("is 64 words a lane, 4 L2 rows of 64 bytes"));
 }

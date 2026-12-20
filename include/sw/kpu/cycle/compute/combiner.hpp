@@ -132,7 +132,9 @@ public:
                                             ", and the PE array's MAC is fp32: a reduction stays in the array's chain, "
                                             "each product fused into its accumulator, as L-B computes it");
             // A result row of w int32 wider than the L2's row takes N consecutive rows (#941): the row never widens.
-            if (c.b.lanes > cfg.cols || cfg.row_bytes < 4)
+            // Its words never straddle two rows: a row over several holds whole words.
+            if (c.b.lanes > cfg.cols || cfg.row_bytes < 4 ||
+                (std::uint64_t(c.b.lanes) * 4 > cfg.row_bytes && cfg.row_bytes % 4 != 0))
                 throw std::invalid_argument("cycle::Combiner " + this->name() + ": command " + std::to_string(i) +
                                             "'s result tile is " + std::to_string(c.b.lanes) + " columns, for " +
                                             std::to_string(cfg.cols) + " FIFOs and a " +

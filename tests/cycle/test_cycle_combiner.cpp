@@ -606,6 +606,9 @@ TEST_CASE("The result tiles are checked before anything runs", "[cycle][combiner
     // row under one word is refused; so is a crossing into the L2 that cannot hold a result row's rows.
     CHECK_NOTHROW(Combiner("cmb", d, Combiner::Config{4, 4, 8}, {c}));
     CHECK_THROWS_WITH(Combiner("cmb", d, Combiner::Config{4, 4, 2}, {c}), ContainsSubstring("2-byte row"));
+    // A row over several holds whole words, or a word would straddle two rows; in one row, any row of a word or more.
+    CHECK_THROWS_WITH(Combiner("cmb", d, Combiner::Config{4, 4, 6}, {c}), ContainsSubstring("6-byte row"));
+    CHECK_NOTHROW(Combiner("cmb", d, Combiner::Config{4, 4, 18}, {c}));
     {
         Simulator sim;
         Domain& k = sim.add_domain(Domain::from_ghz("kpu", 1.0));
