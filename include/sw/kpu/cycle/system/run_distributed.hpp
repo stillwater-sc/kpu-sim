@@ -797,7 +797,9 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             }
             const auto sz = DistributedLayout::shape(zo, result);
             // A vector command fires only with room in the L1 vector buffer for all its rows (streamer.hpp), so one
-            // of more rows than a lane holds would never fire: the machine would deadlock (#910). Refused, by name.
+            // of more rows than a lane holds would never fire: the machine would deadlock (#910). The buffer is the
+            // array's side deep (NodeConfig::from, #941), and a lane is an L2 row, so only a tile taller than the side
+            // reaches this. Refused, by name, until the planner decomposes the operator (#941).
             if (sz.rows > node_cfg.vector_rows)
                 return refuse("the " + a.op + " into " + result.to_string() + " has " + std::to_string(sz.rows) +
                               " rows, and the L1 vector buffer holds " + std::to_string(node_cfg.vector_rows) +

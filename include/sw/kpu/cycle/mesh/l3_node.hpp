@@ -113,8 +113,11 @@ struct NodeConfig {
     std::optional<::sw::kpu::schedule::ScheduleDerivation> array_schedule;
     std::size_t streamer_link = 32, result_link = 16;
     std::size_t mover_l2_link = 4;   // each BlockMover's crossings into and out of the L2: entries (schedule_rates.hpp)
-    std::size_t vector_rows = 16;   // the L1 vector buffer: rows each lane holds (#618, decision 7)
+    // The L1 vector buffer: rows each lane holds (#618, decision 7). From a deck, the array's side: an L1 stream
+    // buffer is as deep as the side it feeds (#941, the static data path).
+    std::size_t vector_rows = 16;
     // The panel unit (step 5c): its lanes (the largest diagonal tile), its latencies, and its crossings' entries.
+    // From a deck, its lanes are the fp32 words of one L2 row: a panel row is an L2 row (#941).
     std::uint32_t panel_lanes = 16, panel_fma_latency = 4, panel_div_latency = 12;
     std::size_t panel_link = 16;
     // The device's name, the structure record's block ids' prefix (`<device>/l3[n]`, ...;
@@ -158,6 +161,9 @@ struct NodeConfig {
                                                            ::sw::kpu::schedule::Links::pe_array());
         }
         c.element_bytes = c.fp32_mac ? 4 : 1;   // the array's operands: fp32 words, or int8
+        // The L1 depth and the panel's lanes follow from the data path, fixed at design (#941): never knobs of their own.
+        c.vector_rows = c.fabric_rows;          // the array is square (cluster_problem)
+        c.panel_lanes = c.l2.row_bytes / 4;     // fp32 words to a row
         c.l2.banks = k.compute_tile.l2.banks;
         c.l2.movers = 4;
         if (d.mesh_noc) {

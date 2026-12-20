@@ -1307,6 +1307,17 @@ TEST_CASE("run_distributed: a getrf the panel unit cannot hold is refused before
     big.replace(big.find("P[16] int32 tile 16"), 19, "P[32] int32 tile 32");
     const dist::DistributedProgram p = dist::lang::parse_distributed(big);
     CHECK_THAT(unsupported(p, deck("kpu_dmm_1x1.json")), ContainsSubstring("the panel unit factors a square fp32 tile of up to 16"));
+    // The panel's lanes are the fp32 words of an L2 row (#941): 16 in the int8 deck's 64-byte row, 64 in the fp32 deck's
+    // 256-byte row, which holds the 32 x 32 getrf and runs it as L-B.
+    const DeviceSpecification fp32 = deck("kpu_dmm_1x1_fp32.json");
+    CHECK(::sw::kpu::cycle::NodeConfig::from(deck("kpu_dmm_1x1.json"), 0).panel_lanes == 16);
+    CHECK(::sw::kpu::cycle::NodeConfig::from(fp32, 0).panel_lanes == 64);
+    REQUIRE(unsupported(p, fp32).empty());
+    {
+        const DistributedRun r = run_distributed(p, fp32, dist::distributed_inputs(p, 3));
+        INFO(report(r));
+        CHECK(r.ok);
+    }
     // A getrf built without its pivot result (no validate_structure before the planner) is refused, not planned.
     dist::DistributedProgram one = dist::lang::parse_distributed(kGetrf);
     for (dist::MeshAction& a : one.actions)
@@ -1869,15 +1880,65 @@ TEST_CASE("run_distributed: only the array's operands are cut into vectors; a ve
     CHECK(r.ok);
 }
 
-TEST_CASE("run_distributed: a vector op of more rows than the L1 vector buffer holds is refused, not deadlocked (#910)",
+namespace {
+
+// A 32 x 16 fp32 tile, added to itself: 32 rows of 16 elements, a row one 64-byte L2 row of the pe16 deck, whose L1
+// vector buffer is 16 rows deep (its array's side, #941).
+const char* kAddTall = R"(csp 2
+program addtall machine mesh(1x1) {
+  tensor X[32,16] fp32 tile 32x16 in;
+  tensor Y[32,16] fp32 tile 32x16 out;
+
+  channel in0 : dma[0, 0] -> l3[0] slots 0;
+  channel fa0 : bm.a[0] -> l2[0] slots 0;
+  channel cc0 : cf[0] -> l2[0] slots 1;
+  channel dc0 : bm.c[0] -> l3[0] slots 4;
+  channel st0 : bm.N[0] -> dma[0, 0] credits 2;
+
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:0 reads 1 via in0;
+    store Y[0,0] via st0;
+  }
+  process bm.a[0] {
+    feed X[0,0] from l3[0]:0 to l2[0]:0 reads 2 via fa0;
+  }
+  process cf[0] {
+    call add(l2[0]:0, l2[0]:0) to Y[0,0] at l2[0]:1 reads 1 via cc0;
+  }
+  process bm.c[0] {
+    drain Y[0,0] from l2[0]:1 to l3[0]:4 reads 1 via dc0;
+  }
+  process bm.N[0] {
+    push Y[0,0] from l3[0]:4 to dma[0, 0] via st0;
+  }
+}
+)";
+
+}  // namespace
+
+TEST_CASE("run_distributed: the L1 vector buffer is as deep as the array's side, so #910's add runs (#941)",
           "[cycle][dmm][run][vector]") {
-    // A 32 x 32 int32 add on the pe16 deck, with rows that hold a lane: 32 rows of 32 elements. The vector command
-    // waits for room for all 32 rows in a buffer of 16 a lane, so it would never fire, and the machine deadlocked.
-    DeviceSpecification d = deck("kpu_dmm_1x1_s1.json");   // its 128-byte rows hold a lane of 32 int32
+    // #910: a 32 x 32 int32 add, 32 rows of 32 elements, deadlocked in an L1 vector buffer of 16 rows a lane, a depth
+    // the node hard-coded. The buffer is the array's side now (NodeConfig::from), 128 on the s1 deck, so it fits.
+    DeviceSpecification d = deck("kpu_dmm_1x1_s1.json");   // a 128 x 128 array; its 128-byte rows hold a lane of 32 int32
+    CHECK(::sw::kpu::cycle::NodeConfig::from(d, 0).vector_rows == 128);
     const dist::DistributedProgram p = dist::gen::generate_distributed_add({32, 32, 32}, d);
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 9));
+    INFO(report(r));
+    CHECK(r.ok);
+}
+
+TEST_CASE("run_distributed: a vector op of more rows than the array's side is refused, not deadlocked (#910)",
+          "[cycle][dmm][run][vector]") {
+    // A vector command fires only with room for all its rows, so one of more rows than the L1 vector buffer holds
+    // would never fire. Until the planner decomposes it (#941), it is refused by name. A tall tile reaches it: a lane
+    // is an L2 row, so a square tile's rows are never more than the side.
+    DeviceSpecification d = deck("kpu_dmm_1x1_pe16.json");   // 16 x 16 fp32; a 64-byte row holds 16 fp32
+    CHECK(::sw::kpu::cycle::NodeConfig::from(d, 0).vector_rows == 16);
+    const dist::DistributedProgram p = dist::lang::parse_distributed(kAddTall);
     CHECK_THROWS_WITH(run_distributed(p, d, dist::distributed_inputs(p, 9)),
-                      ContainsSubstring("the add into Z[0,0] has 32 rows, and the L1 vector buffer holds 16 a lane"));
-    // L-B computes it: the refusal is the machine's limit, not the program's.
+                      ContainsSubstring("the add into Y[0,0] has 32 rows, and the L1 vector buffer holds 16 a lane"));
+    // L-B computes it: the refusal is the planner's, not the program's.
     dist::DistributedBehavioral lb;
     CHECK_NOTHROW(lb.run(p, dist::distributed_inputs(p, 9)));
 }

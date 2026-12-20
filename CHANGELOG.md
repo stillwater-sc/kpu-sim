@@ -23,6 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The L1 vector buffer's depth and the panel unit's lanes come from the deck** (#941, the static data path).
+  `NodeConfig::from` sets `vector_rows` to the array's side and `panel_lanes` to the fp32 words of one L2 row; they
+  were 16 on every deck. #910's 32 x 32 int32 add, refused on the s1 deck, now runs there as L-B (its buffer is 128
+  rows deep), and a 32 x 32 getrf runs on the fp32 64 x 64 deck. A vector op taller than the side is still refused,
+  until the planner decomposes it. The int8 64 x 64 and pe16 decks keep 16 panel lanes; the 64 x 64 decks' vector
+  buffer is 64 rows deep, and no test's pinned clocks moved.
+
 - **S1's flat decks are square: `kpu_s1.json` and `kpu_s1_combiner.json` declare a 64 x 64 fabric** (4096 MACs a
   cycle; #941). They were 128 x 64. The new `kpu_s1_combiner_128x64.json` keeps the 128 x 64 fabric in the set, so
   `test_deployment_spec` and `test_cycle_pe_array` still read a fabric whose rows and columns differ.
