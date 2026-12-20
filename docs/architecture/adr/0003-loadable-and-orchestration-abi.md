@@ -246,6 +246,13 @@ or the machine is too small for it given what is held, which is a refusal with a
 Nothing ever waits on an unbounded condition, so the only outcomes are progress or a refusal.
 Hold-and-wait is broken because no operator holds slots an earlier one still needs.
 
+- **Amended by #941 (2026-12-19).** "The machine is too small for it" is not a limit of the
+  machine. The data path is fixed at design (`docs/01-architecture/kpu-execution-model.md`,
+  "The Static Data Path"), and the decomposition adapts: a large operator is decomposed into block
+  operators that fit, and allocation follows the reuse decision. So a correct program's
+  reservations always fit, and a refusal here reports an allocation bug in the program, not a
+  diagnosis of the machine. The refusal stays, so that a bad program never waits unbounded.
+
 **What this buys.** Tiles for operator *k+1* may be reserved and placed before *k* launches,
 which is an order program-order acquisition forbids. A placement never runs ahead of the
 tile's producer: tensors the current operator writes are excluded.
