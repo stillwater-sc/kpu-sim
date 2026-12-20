@@ -2,9 +2,9 @@
   "name": "s1",
   "topology": "single",
   "compute_tiles": 1,
-  "macs_per_cycle": 8192,
+  "macs_per_cycle": 4096,
   "fabric": {
-    "pe_rows": 128,
+    "pe_rows": 64,
     "pe_cols": 64
   },
   "dma": {

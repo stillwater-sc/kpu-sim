@@ -435,9 +435,12 @@ TEST_CASE("The array is sized from the deployment's fabric", "[cycle][array]") {
     const PEArray::Config soc = PEArray::Config::from(device("kpu_soc_2x2.json"));
     CHECK(soc.rows == 4);
     CHECK(soc.cols == 4);
-    const PEArray::Config s1 = PEArray::Config::from(device("kpu_s1.json"));
-    CHECK(s1.rows == 128);
+    const PEArray::Config s1 = PEArray::Config::from(device("kpu_s1.json"));   // square, as #941 requires of a default
+    CHECK(s1.rows == 64);
     CHECK(s1.cols == 64);
+    const PEArray::Config wide = PEArray::Config::from(device("kpu_s1_combiner_128x64.json"));   // rows != cols
+    CHECK(wide.rows == 128);
+    CHECK(wide.cols == 64);
     CHECK_THROWS_WITH(PEArray::Config::from(device("kpu_t4.json")), ContainsSubstring("declares no fabric"));
     Domain d = Domain::from_ghz("kpu", 1.0);
     CHECK_THROWS_WITH(PEArray("a", d, PEArray::Config{0, 4, 1, true}), ContainsSubstring("must be positive"));

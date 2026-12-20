@@ -601,7 +601,14 @@ TEST_CASE("a dmm_mesh's fabric names its MAC: int8 by default, fp32, and nothing
 // From the retired flat fabric-pipeline test (the one-format migration's M5-2d): its pipeline cases are csp 2's now
 // (test_csp2_pipeline); this one is the deployment's.
 TEST_CASE("a deployment's fabric must agree with its MAC rate", "[program][deployment][fabric]") {
-    platform::DeploymentSpec spec = platform::read_spec_file("tests/program/deploy/kpu_s1.json");
+    // S1's default deck is square (#941); its 128 x 64 variant keeps a fabric whose rows and columns differ, so a
+    // reader that swaps them is caught.
+    const platform::DeploymentSpec s1 = platform::read_spec_file("tests/program/deploy/kpu_s1.json");
+    CHECK(s1.devices[0].fabric.pe_rows == Dim(64));
+    CHECK(s1.devices[0].fabric.pe_cols == Dim(64));
+    CHECK(s1.devices[0].macs_per_cycle == 4096.0);
+    CHECK(s1.validate().empty());
+    platform::DeploymentSpec spec = platform::read_spec_file("tests/program/deploy/kpu_s1_combiner_128x64.json");
     REQUIRE(spec.devices[0].fabric.pe_rows == Dim(128));
     REQUIRE(spec.devices[0].fabric.pe_cols == Dim(64));
     CHECK(spec.validate().empty());
