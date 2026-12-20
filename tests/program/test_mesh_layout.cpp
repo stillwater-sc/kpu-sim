@@ -610,14 +610,23 @@ TEST_CASE("adjacent clusters share their rounded edges at a fractional pitch", "
 
 TEST_CASE("cluster slot sizes: L3 slot_bytes, L2 rows_per_slot and row_bytes, declared, round-tripped and refused (#759)",
           "[program][platform][mesh]") {
-    const auto with = [](const std::string& key, const std::string& fields) {
-        std::string t = to_json(dmm2x2());
+    // The int8 mesh decks declare slots that hold the array's whole int32 result tile (#941): 256 rows of 64 bytes, and
+    // 16 KiB in L3 (64 x 64 x 4 bytes). Their slot counts are a capacity; the row is the array's.
+    const DeploymentSpec declared = dmm2x2();
+    CHECK(declared.device(0).cluster->l3_tile.slot_bytes == 16384u);
+    CHECK(declared.device(0).cluster->compute_tile.l2.rows_per_slot == 256u);
+    CHECK(to_json(from_json(to_json(declared))) == to_json(declared));
+    // The defaults, on the same deck with its two fields at their defaults.
+    DeploymentSpec plain = dmm2x2();
+    plain.devices.at(0).cluster->l3_tile.slot_bytes = 4096;
+    plain.devices.at(0).cluster->compute_tile.l2.rows_per_slot = 64;
+    const auto with = [&](const std::string& key, const std::string& fields) {
+        std::string t = to_json(plain);
         const auto at = t.find(key);
         REQUIRE(at != std::string::npos);
         t.insert(at + key.size(), fields + ", ");
         return t;
     };
-    const DeploymentSpec plain = dmm2x2();
     CHECK(plain.device(0).cluster->l3_tile.slot_bytes == 4096u);   // the defaults
     CHECK(plain.device(0).cluster->compute_tile.l2.rows_per_slot == 64u);   // one 64-byte vector a row (step 1b)
     CHECK(plain.device(0).cluster->compute_tile.l2.row_bytes == 64u);

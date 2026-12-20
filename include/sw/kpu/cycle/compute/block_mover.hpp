@@ -413,9 +413,11 @@ private:
         const bool columns = a.layout == L2Action::Layout::DenseColumns;
         const bool permuted = a.pivot_address.has_value();
         // L2 row `done_` is lane m's vector v (l2_program.hpp: row v·D + m), elements [k0, k1) of the lane; a row
-        // no lane fills goes as zeros. A lane of one vector is row m, whole.
-        const std::uint32_t n = a.lane_elements(), d = a.row_elements();
-        const std::uint32_t v = a.vectors() > 1 ? done_ / a.vector : 0, m = a.vectors() > 1 ? done_ % a.vector : done_;
+        // no lane fills goes as zeros. A lane of one vector is row m, whole. A lane over N consecutive rows (a span,
+        // #941): row m·N + v holds its elements [v·E, (v + 1)·E).
+        const std::uint32_t n = a.lane_elements(), d = a.row_elements(), N = a.lane_rows();
+        const bool cut = a.vectors() > 1;
+        const std::uint32_t v = cut ? done_ / a.vector : done_ % N, m = cut ? done_ % a.vector : done_ / N;
         const bool filler = m >= a.lanes();
         const std::uint32_t k0 = v * d, k1 = std::min(n, k0 + d);
         // The next row to L2, once its bytes are in: its lane's (a tile row's), or (a column) the whole tile's; a
@@ -513,6 +515,8 @@ private:
     void writeback_dense(Cycle now, const L2Action& a, bool& moved, Waiting&& waiting) {
         const auto lane = static_cast<std::uint32_t>(a.lane_bytes());
         const std::uint32_t bus = config_.bus_bytes, whole = a.tile_rows * a.tile_cols * a.element_bytes;
+        // A lane over N consecutive rows (a span, #941): row m·N + c holds elements [c·E, (c + 1)·E) of the lane.
+        const std::uint32_t N = a.lane_rows(), E = a.row_elements();
         // The next beat out to L3, once its bytes are in (the last one padded with zeros).
         if (sent_ < a.dense_bytes()) {
             const bool all_in = done_ == a.rows;
@@ -534,7 +538,8 @@ private:
                 }
             }
         }
-        // A row from L2: its first tile_cols elements into the tile buffer; they return in order.
+        // A row from L2: its first tile_cols elements (a span's row: its elements of the lane) into the tile buffer;
+        // they return in order.
         if (l2_data_->can_pop(now)) {
             const L2RowData& d = l2_data_->peek(now);
             if (d.slot != a.slot || !(d.tile == a.tile) || d.row != done_ || d.bytes.size() != config_.row_bytes)
@@ -543,7 +548,10 @@ private:
                                        std::to_string(done_) + " of " + a.tile.to_string() + " in slot " +
                                        std::to_string(a.slot));
             const L2RowData data = l2_data_->pop(now);
-            tile_.insert(tile_.end(), data.bytes.begin(), data.bytes.begin() + lane);
+            const std::uint32_t c = done_ % N;
+            const std::uint32_t take =
+                N == 1 ? lane : (std::min(a.lane_elements(), (c + 1) * E) - c * E) * a.element_bytes;
+            tile_.insert(tile_.end(), data.bytes.begin(), data.bytes.begin() + take);
             ++done_;
             if (done_ == a.rows && tile_.size() != whole)
                 throw std::logic_error(where(now) + ": " + std::to_string(tile_.size()) + " bytes packed of a " +

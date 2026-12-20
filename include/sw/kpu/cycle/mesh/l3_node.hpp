@@ -274,7 +274,7 @@ public:
         L2* l2 = l2_;
         if (!p.commands.empty() || !p.panel.empty())   // the lanes' depths are the schedule's (#916; os: R and C)
             check_feeds(p.commands, p.panel, p.l2, c.array_schedule ? c.array_schedule->lane_depth('A') : c.fabric_rows,
-                        c.array_schedule ? c.array_schedule->lane_depth('B') : c.fabric_cols);
+                        c.array_schedule ? c.array_schedule->lane_depth('B') : c.fabric_cols, c.l2.row_bytes);
         if (!p.panel.empty()) {
             pu_ = &sim.add<PanelUnit>(n + ".panel", kpu,
                                       PanelUnit::Config{c.panel_lanes, c.panel_fma_latency, c.panel_div_latency, c.l2.slots,

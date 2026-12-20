@@ -602,7 +602,20 @@ TEST_CASE("The result tiles are checked before anything runs", "[cycle][combiner
     StreamerCommand bias = c;
     bias.result->epilogue.bias = {1, 2};
     CHECK_THROWS_WITH(Streamer("st", d, cfg, {bias}), ContainsSubstring("a bias of 2 for 4 columns"));
-    CHECK_THROWS_WITH(Combiner("cmb", d, Combiner::Config{4, 4, 8}, {c}), ContainsSubstring("8-byte row"));
+    // A result row wider than the L2's row takes N consecutive rows (#941): 4 int32 in 8-byte rows are 2 rows each. A
+    // row under one word is refused; so is a crossing into the L2 that cannot hold a result row's rows.
+    CHECK_NOTHROW(Combiner("cmb", d, Combiner::Config{4, 4, 8}, {c}));
+    CHECK_THROWS_WITH(Combiner("cmb", d, Combiner::Config{4, 4, 2}, {c}), ContainsSubstring("2-byte row"));
+    {
+        Simulator sim;
+        Domain& k = sim.add_domain(Domain::from_ghz("kpu", 1.0));
+        auto& cmb = sim.add<Combiner>("cmb", k, Combiner::Config{4, 4, 8}, StreamerProgram{c});
+        std::vector<Link<ArrayResult>*> north;
+        for (int j = 0; j < 4; ++j) north.push_back(&sim.link<ArrayResult>("north " + std::to_string(j), cmb, cmb, 4));
+        auto& narrow = sim.link<L2RowWrite>("writes", cmb, cmb, 1);
+        CHECK_THROWS_WITH(cmb.connect(north, narrow),
+                          ContainsSubstring("result rows take 2 L2 rows each, and the crossing into the L2 holds 1"));
+    }
     // The L2 program's Results agree with the commands' result tiles.
     const One o{4, 4, 1, {}};
     CHECK_NOTHROW(check_feeds(one_commands(o), one_program(o), kDepth, kDepth));

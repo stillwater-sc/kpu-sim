@@ -57,6 +57,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -456,25 +457,32 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
         const Dim cols = o.is_vector ? 1 : o.tile_cols;
         // Each orientation its residencies use: by rows (rows lanes of cols elements, the array's A side, vectors of
         // R) or by columns (B's, vectors of C). One vector an L2 row (l2_program.hpp): the vector fits a row, and the
-        // lanes' vectors, tile-major, fit the slot.
+        // lanes' vectors, tile-major, fit the slot. A lane no reader cuts takes N consecutive rows when it is wider
+        // than a row (#941: an int8 array's int32 results), and the lanes' rows fit the slot.
         const auto fits = [&](Dim lanes, Dim lane_elems, std::uint32_t d) {
             const auto n = static_cast<std::uint32_t>(lane_elems), l = static_cast<std::uint32_t>(lanes);
             const bool split = L2Action::dense_vectors(n, d) > 1;
-            return (!split || l <= d) && L2Action::dense_l2_rows(l, n, d) <= node_cfg.l2.rows_per_slot &&
-                   std::uint64_t(split ? d : n) * w <= node_cfg.l2.row_bytes;
+            if (!split)
+                return w <= node_cfg.l2.row_bytes &&
+                       std::uint64_t(l) * L2Action::lane_rows_of(n, w, node_cfg.l2.row_bytes) <= node_cfg.l2.rows_per_slot;
+            return l <= d && L2Action::dense_l2_rows(l, n, d) <= node_cfg.l2.rows_per_slot &&
+                   std::uint64_t(d) * w <= node_cfg.l2.row_bytes;
         };
         const auto too_big = [&](const std::string& how) {
             return refuse("operand " + o.name + "'s " + std::to_string(o.tile_rows) + " x " + std::to_string(cols) +
                           " tile does not fit an L2 slot of " + std::to_string(node_cfg.l2.rows_per_slot) + " rows of " +
                           std::to_string(node_cfg.l2.row_bytes) + " bytes, " + how);
         };
-        const auto how = [](const char* lane, std::uint32_t d) {
-            return std::string(lane) + (d ? ", a vector of " + std::to_string(d) + " an L2 row" : std::string());
+        const auto how = [&](const char* lane, std::uint32_t d, Dim lane_elems) {
+            const std::uint32_t N = L2Action::lane_rows_of(static_cast<std::uint32_t>(lane_elems), w, node_cfg.l2.row_bytes);
+            return std::string(lane) + (d ? ", a vector of " + std::to_string(d) + " an L2 row"
+                                        : N > 1 ? " of " + std::to_string(N) + " L2 rows" : std::string());
         };
         for (const std::uint32_t d : {0u, node_cfg.fabric_rows})
-            if (by_rows.count({o.name, d}) && !fits(o.tile_rows, cols, d)) return too_big(how("a lane a row", d));
+            if (by_rows.count({o.name, d}) && !fits(o.tile_rows, cols, d)) return too_big(how("a lane a row", d, cols));
         for (const std::uint32_t d : {0u, node_cfg.fabric_cols})
-            if (by_columns.count({o.name, d}) && !fits(cols, o.tile_rows, d)) return too_big(how("a lane a column", d));
+            if (by_columns.count({o.name, d}) && !fits(cols, o.tile_rows, d))
+                return too_big(how("a lane a column", d, o.tile_rows));
         const std::uint32_t stride = DistributedLayout::padded(std::uint64_t(o.tile_rows) * cols * w);
         if (stride > L.slot_bytes) return refuse("operand " + o.name + "'s tile is larger than an L3 slot");
         std::uint64_t span = std::uint64_t(stride) * o.tile_grid_rows() * o.tile_grid_cols();
@@ -679,7 +687,10 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
         StreamerCommand& c = out.program.nodes[n].commands[chain[n]->last];
         c.last = true;
         c.result = StreamerCommand::Result{chain[n]->slot, tid_of(chain[n]->tile), {{}, chain[n]->relu}, chain[n]->merge};
-        const std::uint32_t rows = lanes_of(chain[n]->tile, false);
+        // A result row of w words (int32 or fp32) wider than the L2's row is N consecutive rows (#941).
+        const std::uint32_t rows =
+            lanes_of(chain[n]->tile, false) *
+            L2Action::lane_rows_of(lanes_of(chain[n]->tile, true), 4, node_cfg.l2.row_bytes);
         out.program.nodes[n].l2.push_back(chain[n]->merge ? l2_merge(chain[n]->slot, tid_of(chain[n]->tile), rows)
                                                           : l2_result(chain[n]->slot, tid_of(chain[n]->tile), rows));
         chain[n].reset();
@@ -704,8 +715,12 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             // One vector an L2 row (step 1b): the array's lanes cut into vectors of the side's lane depth, R by rows,
             // C by columns; any other reader's a lane a row.
             const std::uint32_t depth = !L.vectors.count(ai) ? 0 : by_column ? node_cfg.fabric_cols : node_cfg.fabric_rows;
+            // A lane no reader cuts, wider than a row: N consecutive rows (#941).
+            const std::uint32_t we = DistributedLayout::width(p.operand(a.tile.operand)->type);
+            const std::uint32_t span =
+                depth ? 0 : L2Action::lane_span(static_cast<std::uint32_t>(by_column ? sh.rows : sh.cols), we, node_cfg.l2.row_bytes);
             L2Action m = l2_move_dense(a.to->slot, tid_of(written), std::uint64_t(a.from->slot) * L.slot_bytes, sh.rows,
-                                       sh.cols, DistributedLayout::width(p.operand(a.tile.operand)->type), by_column, depth);
+                                       sh.cols, we, by_column, depth, span);
             if (a.permute) {
                 if (by_column)
                     return refuse("a permuted feed of " + a.tile.to_string() +
@@ -950,8 +965,11 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             NodeProgram& np = out.program.nodes[t];
             if (chain[t] && chain[t]->slot == a.from->slot) close(t);   // its result lands before the writeback
             const auto sh = DistributedLayout::shape(*p.operand(a.tile.operand), a.tile);
+            const std::uint32_t we = DistributedLayout::width(p.operand(a.tile.operand)->type);
+            // A lane wider than the L2's row comes back from its N consecutive rows (#941).
             L2Action w = l2_writeback_dense(a.from->slot, tid_of(a.tile), std::uint64_t(a.to->slot) * L.slot_bytes, sh.rows,
-                                            sh.cols, DistributedLayout::width(p.operand(a.tile.operand)->type));
+                                            sh.cols, we,
+                                            L2Action::lane_span(static_cast<std::uint32_t>(sh.cols), we, node_cfg.l2.row_bytes));
             w.mover = l2_port(NodeMover::C);
             w.l3_slot = a.to->slot;
             np.l2.push_back(w);
@@ -1112,12 +1130,23 @@ inline DistributedRun run_distributed(const dist::DistributedProgram& p, const p
             const auto bc = L.l2_columns.find({t, s});
             const bool by_column = bc != L.l2_columns.end() && bc->second;
             const Dim lanes = by_column ? sh.cols : sh.rows, along = by_column ? sh.rows : sh.cols;
+            // A lane wider than the row is over N consecutive rows (#941): element e in row lane·N + e·w / row, at its
+            // offset in it.
+            const std::uint32_t rb = n.config().l2.row_bytes;
+            const std::uint32_t N = L2Action::lane_rows_of(static_cast<std::uint32_t>(along), w, rb);
             for (Dim lane = 0; lane < lanes; ++lane) {
-                const auto got = l2.bank_row(l2.bank(s, static_cast<std::uint32_t>(lane)), l2.index(s, static_cast<std::uint32_t>(lane)));
                 bool same = true;
+                std::vector<std::uint8_t> got;
+                std::uint32_t got_row = std::numeric_limits<std::uint32_t>::max();
                 for (Dim e = 0; e < along && same; ++e) {
+                    const std::size_t off = std::size_t(e) * w;
+                    const auto row = static_cast<std::uint32_t>(lane * N + (N > 1 ? off / rb : 0));
+                    if (row != got_row) {
+                        got = l2.bank_row(l2.bank(s, row), l2.index(s, row));
+                        got_row = row;
+                    }
                     const std::size_t at = (by_column ? std::size_t(e) * sh.cols + lane : std::size_t(lane) * sh.cols + e) * w;
-                    same = std::equal(b.begin() + at, b.begin() + at + w, got.begin() + std::size_t(e) * w);
+                    same = std::equal(b.begin() + at, b.begin() + at + w, got.begin() + (N > 1 ? off % rb : off));
                 }
                 if (!same) {
                     r.mismatches.push_back(where + ": " + want->first + "'s lane " + std::to_string(lane) + " differs from L-B's");

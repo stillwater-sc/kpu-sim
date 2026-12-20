@@ -362,6 +362,61 @@ TEST_CASE("A dense tile into L2 lanes: its rows, or its columns (the transpose),
     }
 }
 
+TEST_CASE("A lane wider than the L2's row over consecutive rows: lane m in rows m*N .. m*N + N - 1 (#941)",
+          "[cycle][l2][blockmover][dense]") {
+    // 4 x 20 int32: a lane of 20 words is 80 bytes, past a 64-byte row. With a span of 16 words it takes N = 2 rows:
+    // row 2m holds words 0..15, row 2m + 1 words 16..19 and then zeros. The row never widens. Transposed, 20 x 4 is
+    // the same lanes (its columns). The Writeback takes each lane back from its 2 rows, densely.
+    const std::vector<std::uint8_t> t = dense_tile(4, 20, 4);
+    REQUIRE(t.size() == 320);
+    for (const bool transpose : {false, true}) {
+        CAPTURE(transpose);
+        const std::vector<std::uint8_t> in = transpose ? transposed(t, 4, 20, 4) : t;   // 20 x 4: its columns, t's rows
+        const L2Action move = transpose ? l2_move_dense(0, tile(0), kIn, 20, 4, 4, true, 0, 16)
+                                        : l2_move_dense(0, tile(0), kIn, 4, 20, 4, false, 0, 16);
+        REQUIRE(move.rows == 8);
+        REQUIRE(move.lane_rows() == 2);
+        const L2Action back = l2_writeback_dense(0, tile(0), kOut, 4, 20, 4, 16);
+        REQUIRE(back.rows == 8);
+        const L2Program p{move, back, l2_release(0, tile(0))};
+        L2BmRig::Options o;
+        o.l2.row_bytes = 64;
+        o.bus_bytes = 64;
+        L2BmRig r(p, o);
+        r.l3.load(kIn, in);
+        bool seen = false;
+        r.sim.add_invariant("lanes", [&] {
+            if (seen || (r.l2.state(0) != L2::State::Ready && r.l2.state(0) != L2::State::Reading)) return;
+            seen = true;
+            for (std::uint32_t m = 0; m < 4; ++m)
+                for (std::uint32_t c = 0; c < 2; ++c) {
+                    CAPTURE(m, c);
+                    const auto row = r.l2.bank_row(r.l2.bank(0, 2 * m + c), r.l2.index(0, 2 * m + c));
+                    const std::uint32_t words = c == 0 ? 16 : 4;
+                    for (std::uint32_t k = 0; k < words * 4; ++k) CHECK(row[k] == t[m * 80 + c * 64 + k]);
+                    for (std::uint32_t k = words * 4; k < 64; ++k) CHECK(row[k] == 0);
+                }
+        });
+        REQUIRE(r.sim.run_until_idle(kLimit));
+        CHECK(seen);
+        CHECK(r.l3.peek(kOut, t.size()) == t);
+        CHECK(r.l3.beats_written() == 5);   // 320 bytes in 64-byte beats
+    }
+    SECTION("refusals") {
+        L2BmRig::Options o;
+        o.l2.row_bytes = 64;
+        o.bus_bytes = 64;
+        L2Action both = l2_move_dense(0, tile(0), kIn, 4, 20, 4, false, 0, 16);
+        both.vector = 16;
+        CHECK_THROWS_WITH(L2BmRig(L2Program{both}, o), ContainsSubstring("cut into vectors and laid over consecutive rows"));
+        // A span past the row, or one for a lane that fits a row, is no layout of the row.
+        CHECK_THROWS_WITH(L2BmRig(L2Program{l2_move_dense(0, tile(0), kIn, 4, 20, 4, false, 0, 32)}, o),
+                          ContainsSubstring("a span of 32 elements of 4 bytes for lanes of 20 in the L2's 64-byte row"));
+        CHECK_THROWS_WITH(L2BmRig(L2Program{l2_move_dense(0, tile(0), kIn, 4, 8, 4, false, 0, 8)}, o),
+                          ContainsSubstring("a span of 8 elements of 4 bytes for lanes of 8"));
+    }
+}
+
 TEST_CASE("One vector an L2 row: a dense tile's lanes cut into vectors, lane m's vector v in row v*D + m",
           "[cycle][l2][blockmover][dense]") {
     // A 3 x 10 int8 tile by its rows (3 lanes of 10), and a 10 x 3 one by its columns (the transpose: 3 lanes of 10),

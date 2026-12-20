@@ -104,7 +104,11 @@ The compute tile's data path is **fixed at design time**, and the program adapts
   array's regular cadence. Large arrays (64, 128, 256) are expected to be int8 or narrower, which keeps the row
   reasonable.
 - **A wider element takes more rows, never a wider row.** An int8 array's int32 results take 4 consecutive rows
-  a result vector, and the Combiner writes them one a beat.
+  a result vector: lane m in rows 4m .. 4m + 3 (`L2Action::span`, `cycle/compute/l2_program.hpp`). The result path
+  is as wide as a result row, so the Combiner writes a row's 4 L2 rows in one array clock, into consecutive banks,
+  and the array never waits on its results (decided 2026-12-20). The int8 64 x 64 decks' slots hold the whole
+  64 x 64 int32 result tile: 256 rows of 64 bytes in L2, 16 KiB in L3. A slot's rows are a capacity; the row is
+  the array's.
 - **The algorithm decomposition is the adaptive part.** A larger operator is decomposed into block operators the
   L2/L1/array path executes. L2 holds the set of tiles a *pipelined* block operator needs, so the array's fill and
   drain overlap the next tile's work. Two operands per call is not enough.

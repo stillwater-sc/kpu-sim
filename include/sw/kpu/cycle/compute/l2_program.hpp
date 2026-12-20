@@ -22,7 +22,12 @@
 // elements the vector's, the rest of the row zero. A lane of one vector is row m, as it always was; a
 // tile of L lanes and nv vectors takes (nv − 1)·D + L rows, and the rows no lane fills (m ≥ L, before
 // the last vector) are written as zeros. `vector` 0: each lane whole in one row.
-// A Writeback is DenseRows, a lane a row: L2 row i's first tile_cols elements are the tile's row i in L3.
+// A LANE OVER CONSECUTIVE ROWS (#941, the static data path): an L2 row holds the array's side of its MAC's
+// operands, so a lane of wider elements (an int8 array's int32 results) can be wider than a row. A dense Move or
+// Writeback with a `span` of E elements lays lane m over the N = ceil(n / E) consecutive rows m·N .. m·N + N − 1,
+// E elements a row, the last row's rest zero: a tile of L lanes takes L·N rows. The row never widens.
+// A Writeback is DenseRows, a lane a row (or N rows, with a `span`): L2 row i's first tile_cols elements are the
+// tile's row i in L3.
 //   Feed       L2 -> L1: one Streamer command's reads of `rows` of the slot's rows, as one operand
 //              (streamer.hpp); a command reads each of its two operands as a Feed of its own
 //   Result     the result path's rows into the slot (#545, step 2d): `rows` rows of a Streamer
@@ -77,6 +82,8 @@ struct L2Action {
     std::uint32_t tile_rows = 0, tile_cols = 0, element_bytes = 0;
     // A dense Move's vector: elements an L2 row, its lanes cut into vectors of this many (above). 0: a lane a row.
     std::uint32_t vector = 0;
+    // A dense Move's or Writeback's lane over consecutive rows: elements an L2 row (above). 0: a lane a row.
+    std::uint32_t span = 0;
     // A Writeback into an L3 tile's slot (#548, the join): the slot whose credit it waits for, when
     // the BlockMover is connected to the L3 tile's credits (block_mover.hpp). None: no L3 credit.
     std::optional<std::uint32_t> l3_slot;
@@ -109,13 +116,18 @@ struct L2Action {
     [[nodiscard]] std::uint32_t lane_elements() const { return layout == Layout::DenseColumns ? tile_rows : tile_cols; }
     // A dense lane's bytes: tile_cols elements (DenseRows) or tile_rows (DenseColumns).
     [[nodiscard]] std::uint64_t lane_bytes() const { return std::uint64_t(lane_elements()) * element_bytes; }
-    // A dense lane's vectors, and the elements of an L2 row: one vector, or the whole lane.
+    // A dense lane's vectors, and the elements of an L2 row: one vector, a span's row, or the whole lane.
     [[nodiscard]] std::uint32_t vectors() const { return dense_vectors(lane_elements(), vector); }
     [[nodiscard]] std::uint32_t row_elements() const {
+        if (span && span < lane_elements()) return span;
         return vector && vector < lane_elements() ? vector : lane_elements();
     }
-    // The L2 rows a dense tile takes (above): (nv − 1)·D + L.
-    [[nodiscard]] std::uint64_t dense_rows() const { return dense_l2_rows(lanes(), lane_elements(), vector); }
+    // A dense lane's consecutive rows: N with a span, else 1.
+    [[nodiscard]] std::uint32_t lane_rows() const { return dense_vectors(lane_elements(), span); }
+    // The L2 rows a dense tile takes (above): (nv − 1)·D + L cut into vectors, L·N over consecutive rows.
+    [[nodiscard]] std::uint64_t dense_rows() const {
+        return span ? std::uint64_t(lanes()) * lane_rows() : dense_l2_rows(lanes(), lane_elements(), vector);
+    }
 
     // A lane of n elements cut into vectors of d (0: whole), and the rows L such lanes take, tile-major. Wide: no n
     // or d wraps either (a count past a slot's rows is refused by its size, never wrapped to a small one).
@@ -123,6 +135,15 @@ struct L2Action {
     static std::uint64_t dense_l2_rows(std::uint32_t lanes, std::uint32_t n, std::uint32_t d) {
         const std::uint64_t nv = dense_vectors(n, d);
         return nv == 1 ? lanes : (nv - 1) * d + lanes;
+    }
+    // The span a lane of n elements of e bytes takes in rows of `row_bytes`: 0 when the lane fits one row, else the
+    // elements a row holds. A row narrower than one element: 0 too (the row check refuses it).
+    static std::uint32_t lane_span(std::uint32_t n, std::uint32_t e, std::uint32_t row_bytes) {
+        return e == 0 || std::uint64_t(n) * e <= row_bytes || row_bytes < e ? 0 : row_bytes / e;
+    }
+    // The consecutive rows a lane of n elements of e bytes takes in rows of `row_bytes` (1 when it fits one).
+    static std::uint32_t lane_rows_of(std::uint32_t n, std::uint32_t e, std::uint32_t row_bytes) {
+        return dense_vectors(n, lane_span(n, e, row_bytes));
     }
 };
 using L2Program = std::vector<L2Action>;
@@ -151,26 +172,31 @@ inline L2Action l2_writeback(std::uint32_t slot, TileID tile, std::uint64_t l3_a
 }
 // A dense tile of `tile_rows` x `tile_cols` elements in L3, moved into L2 lanes: its rows, or its
 // columns when `transpose` (B's lanes are its columns); with a `vector` of D, a vector an L2 row (above).
+// With a `span` of E, a lane over consecutive rows, E elements a row (above).
 inline L2Action l2_move_dense(std::uint32_t slot, TileID tile, std::uint64_t l3_address, std::uint32_t tile_rows,
                               std::uint32_t tile_cols, std::uint32_t element_bytes, bool transpose,
-                              std::uint32_t vector = 0) {
+                              std::uint32_t vector = 0, std::uint32_t span = 0) {
     L2Action a = l2_detail::action(L2Action::Kind::Move, slot, tile, l3_address, 0, 0);
     a.layout = transpose ? L2Action::Layout::DenseColumns : L2Action::Layout::DenseRows;
     a.tile_rows = tile_rows;
     a.tile_cols = tile_cols;
     a.element_bytes = element_bytes;
     a.vector = vector;
+    a.span = span;
     a.rows = static_cast<std::uint32_t>(a.dense_rows());   // a count past 32 bits: refused by validate_l2_program
     return a;
 }
-// The slot's `tile_rows` rows back to L3 as a dense tile, each row's first `tile_cols` elements.
+// The slot's `tile_rows` rows back to L3 as a dense tile, each row's first `tile_cols` elements; with a `span` of E,
+// each tile row from its N consecutive L2 rows, E elements a row (above).
 inline L2Action l2_writeback_dense(std::uint32_t slot, TileID tile, std::uint64_t l3_address, std::uint32_t tile_rows,
-                                   std::uint32_t tile_cols, std::uint32_t element_bytes) {
-    L2Action a = l2_detail::action(L2Action::Kind::Writeback, slot, tile, l3_address, 0, tile_rows);
+                                   std::uint32_t tile_cols, std::uint32_t element_bytes, std::uint32_t span = 0) {
+    L2Action a = l2_detail::action(L2Action::Kind::Writeback, slot, tile, l3_address, 0, 0);
     a.layout = L2Action::Layout::DenseRows;
     a.tile_rows = tile_rows;
     a.tile_cols = tile_cols;
     a.element_bytes = element_bytes;
+    a.span = span;
+    a.rows = static_cast<std::uint32_t>(a.dense_rows());   // a count past 32 bits: refused by validate_l2_program
     return a;
 }
 // `rows`: the command's lanes of this operand (its h A rows or w B rows).
@@ -248,6 +274,14 @@ inline void validate_l2_program(const L2Program& p, std::uint32_t slots, std::ui
                     throw std::invalid_argument(at + ": a Writeback writes its rows back as the tile's rows");
                 if (a.vector && a.kind == L2Action::Kind::Writeback)
                     throw std::invalid_argument(at + ": a Writeback writes a lane a row; only a Move cuts lanes into vectors");
+                if (a.vector && a.span)
+                    throw std::invalid_argument(at + ": a lane cut into vectors and laid over consecutive rows: one or the other");
+                // A span lays a lane wider than a row over rows of whole elements; one that fits a row is no span.
+                if (a.span && (std::uint64_t(a.span) * a.element_bytes > row_bytes || a.span >= a.lane_elements()))
+                    throw std::invalid_argument(at + ": a span of " + std::to_string(a.span) + " elements of " +
+                                                std::to_string(a.element_bytes) + " bytes for lanes of " +
+                                                std::to_string(a.lane_elements()) + " in the L2's " +
+                                                std::to_string(row_bytes) + "-byte row");
                 // Lane m's vector v is row v·D + m: with two or more vectors a lane, the lanes fit below D.
                 if (a.vectors() > 1 && a.lanes() > a.vector)
                     throw std::invalid_argument(at + ": " + std::to_string(a.lanes()) + " lanes of " +
@@ -258,6 +292,7 @@ inline void validate_l2_program(const L2Program& p, std::uint32_t slots, std::ui
                                                 std::to_string(a.tile_rows) + " x " + std::to_string(a.tile_cols) +
                                                 (cols ? ", a lane a column" : ", a lane a row") +
                                                 (a.vectors() > 1 ? " in vectors of " + std::to_string(a.vector) : std::string()) +
+                                                (a.span ? " over " + std::to_string(a.lane_rows()) + " rows" : std::string()) +
                                                 ": " + std::to_string(a.dense_rows()));
                 if (std::uint64_t(a.row_elements()) * a.element_bytes > row_bytes)
                     throw std::invalid_argument(at + ": " + (a.vectors() > 1 ? "a vector of " : "a lane of ") +

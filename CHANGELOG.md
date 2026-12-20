@@ -23,6 +23,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A lane wider than an L2 row takes consecutive rows; the int8 array's full 64 x 64 int32 result runs at L-CA**
+  (#941, the static data path). An L2 row is the array's side of its MAC's operands, so an int8 array's int32 result
+  row (256 bytes on a 64 x 64 array) is 4 rows of 64 bytes. It was refused, and only 16-wide C tiles ran.
+  - **The layout:** `L2Action::span` lays lane m over the N consecutive rows m·N .. m·N + N − 1. The BlockMover's
+    dense Move and Writeback, the Combiner's results and merges, `check_feeds`, the planner's fit check and the run's
+    L2 values check all follow it.
+  - **The result path is N rows a clock:** the Combiner writes a result row's N rows in one array clock, so the
+    array never waits on its results (decided 2026-12-20). The crossing into the L2 must hold N rows.
+  - **The int8 mesh decks** (`kpu_dmm_1x1`, `2x2`, `4x4`) declare 256-row L2 slots and 16 KiB L3 slots, so a slot
+    holds the whole result tile. No test's pinned clocks moved.
+  - **Not yet:** the init stream, the vector ops and the panel unit still read one L2 row a lane; a result tile over
+    several rows is refused there (a later #941 step).
+
 - **The L1 vector buffer's depth and the panel unit's lanes come from the deck** (#941, the static data path).
   `NodeConfig::from` sets `vector_rows` to the array's side and `panel_lanes` to the fp32 words of one L2 row; they
   were 16 on every deck. #910's 32 x 32 int32 add, refused on the s1 deck, now runs there as L-B (its buffer is 128

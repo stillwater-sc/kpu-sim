@@ -26,7 +26,8 @@
 //
 // THE COMBINER writes each row as it leaves into the result tile's L2 slot (a Result, l2_program.hpp),
 // applying the tile's epilogue: bias[j] added to column j, then ReLU. A row is the tile's w int32
-// results, little-endian, in the L2's row. The tile's first row ACQUIREs the slot in the L2 and its
+// results, little-endian, in the L2's row; a row wider than the L2's is its N consecutive rows (#941, the
+// static data path: the row never widens), all N written in the one clock. The tile's first row ACQUIREs the slot in the L2 and its
 // last SIGNALs it READY. RESULT is the clock the Combiner writes the tile's last row: the slot is
 // then the BlockMover's to write back. The Combiner's write port has the L2's banks first. An array
 // tile's whole row waits in the FIFOs while the crossing into the L2 is full (write_waits): two tiles'
@@ -130,13 +131,15 @@ public:
                                             (c.result->merge ? " merges into an L2 partial" : " has an int32 epilogue") +
                                             ", and the PE array's MAC is fp32: a reduction stays in the array's chain, "
                                             "each product fused into its accumulator, as L-B computes it");
-            if (c.b.lanes > cfg.cols || std::uint64_t(c.b.lanes) * 4 > cfg.row_bytes)
+            // A result row of w int32 wider than the L2's row takes N consecutive rows (#941): the row never widens.
+            if (c.b.lanes > cfg.cols || cfg.row_bytes < 4)
                 throw std::invalid_argument("cycle::Combiner " + this->name() + ": command " + std::to_string(i) +
                                             "'s result tile is " + std::to_string(c.b.lanes) + " columns, for " +
                                             std::to_string(cfg.cols) + " FIFOs and a " +
                                             std::to_string(cfg.row_bytes) + "-byte row");
             tiles_.push_back({static_cast<std::uint32_t>(i), c.result->slot, c.result->tile, c.a.lanes, c.b.lanes,
-                              c.result->epilogue, c.result->merge, std::nullopt});
+                              c.result->epilogue, c.result->merge, std::nullopt,
+                              L2Action::lane_rows_of(c.b.lanes, 4, cfg.row_bytes)});
         }
         clear();
     }
@@ -159,6 +162,12 @@ public:
         if (north.size() != config_.cols)
             throw std::invalid_argument("cycle::Combiner " + name() + ": " + std::to_string(north.size()) +
                                         " north links for " + std::to_string(config_.cols) + " columns");
+        // A result row's N L2 rows go into the crossing in one clock: it must hold them, or the row never goes.
+        for (const Tile& t : tiles_)
+            if (t.span > writes.capacity())
+                throw std::invalid_argument("cycle::Combiner " + name() + ": command " + std::to_string(t.command) +
+                                            "'s result rows take " + std::to_string(t.span) + " L2 rows each, and the "
+                                            "crossing into the L2 holds " + std::to_string(writes.capacity()));
         north_ = std::move(north);
         writes_ = &writes;
     }
@@ -178,22 +187,23 @@ public:
             if (!merge_reads_ || !merge_data_ || !merge_staged_)
                 throw std::logic_error(where(now) + ": " + t.tile.to_string() + " merges into slot " +
                                        std::to_string(t.slot) + ", and the Combiner's merge links are not connected");
-            while (asked_ < t.rows && merge_reads_->can_push(now)) {
-                L2RowRead q{++id_, t.slot, asked_, t.tile, asked_ == 0, asked_ + 1 == t.rows, std::nullopt, true};
+            const std::uint32_t l2_rows = t.l2_rows();   // a result row's N L2 rows each (#941)
+            while (asked_ < l2_rows && merge_reads_->can_push(now)) {
+                L2RowRead q{++id_, t.slot, asked_, t.tile, asked_ == 0, asked_ + 1 == l2_rows, std::nullopt, true};
                 merge_reads_->push(now, q);
                 ++asked_;
                 moved = true;
             }
             while (merge_data_->can_pop(now)) {
                 L2RowData d = merge_data_->pop(now);
-                if (d.slot != t.slot || d.row >= t.rows || partial_[d.row])   // the staged merge's
+                if (d.slot != t.slot || d.row >= l2_rows || partial_[d.row])   // the staged merge's
                     throw std::logic_error(where(now) + ": a partial's row " + std::to_string(d.row) + " of slot " +
                                            std::to_string(d.slot) + ", not one " + t.tile.to_string() + " awaits");
                 partial_[d.row] = std::move(d.bytes);
                 ++partial_in_;
                 moved = true;
             }
-            if (partial_in_ == t.rows && !token_sent_ && merge_staged_->can_push(now)) {
+            if (partial_in_ == l2_rows && !token_sent_ && merge_staged_->can_push(now)) {
                 merge_staged_->push(now, SlotCredit{++id_, t.slot});
                 token_sent_ = true;
                 moved = true;
@@ -282,6 +292,8 @@ private:
         StreamerCommand::Epilogue epilogue;
         bool merge = false;   // into the partial the slot holds
         std::optional<StreamerCommand::Vector> vector;   // a vector command's: rows from the vector buffer
+        std::uint32_t span = 1;   // the L2 rows of one result row: N consecutive rows, for a row wider than the L2's
+        [[nodiscard]] std::uint32_t l2_rows() const { return rows * span; }
     };
     // A word in a phase FIFO: its value, and the tile and row the receiver gave it (its own counts, not the wire's).
     struct Word {
@@ -505,7 +517,7 @@ private:
             bool behind_vector = false;
             for (std::size_t m = head_; m < n && !behind_vector; ++m) behind_vector = tiles_[m].vector && !done_[m];
             if (behind_vector) continue;
-            if (t.merge && !(stage_ == n && partial_in_ == t.rows)) continue;
+            if (t.merge && !(stage_ == n && partial_in_ == t.l2_rows())) continue;
             const std::uint32_t row = static_cast<std::uint32_t>(records_[n].rows.size());
             bool whole = true;
             for (std::uint32_t j = 0; j < t.cols && whole; ++j) {
@@ -520,17 +532,19 @@ private:
         }
         if (!pick) return;
         // The row waits in the FIFOs while the crossing into the L2 is full: two tiles' rows can come one a clock,
-        // faster than the L2's banks take them. A FIFO past its depth is still a fault.
-        if (!writes_->can_push(now)) {
-            ++write_waits_;
-            return;
-        }
+        // faster than the L2's banks take them. A FIFO past its depth is still a fault. A result row wider than the
+        // L2's row goes as its N consecutive rows in one clock (#941), so it waits for room for all N.
         const std::uint32_t p = *pick;
         const std::size_t n = order_[p][front_[p]];
         const Tile& t = tiles_[n];
+        if (writes_->credits(now) < t.span) {
+            ++write_waits_;
+            return;
+        }
         Record& rec = records_[n];
         const std::uint32_t row = static_cast<std::uint32_t>(rec.rows.size());
-        std::vector<std::uint8_t> bytes(config_.row_bytes, 0);
+        const std::uint32_t rb = config_.row_bytes;
+        std::vector<std::uint8_t> bytes(std::size_t(rb) * t.span, 0);   // the result row over its N L2 rows
         for (std::uint32_t j = 0; j < t.cols; ++j) {
             const Word w = fifos_[j][p].front();
             fifos_[j][p].pop_front();
@@ -538,7 +552,9 @@ private:
             std::uint32_t u = 0;
             if (t.merge) {   // the partial plus the result, int32 with wrap
                 std::uint32_t q = 0;
-                for (std::uint32_t b = 0; b < 4; ++b) q |= std::uint32_t((*partial_[row])[std::size_t(j) * 4 + b]) << (8 * b);
+                const std::size_t at = std::size_t(j) * 4;   // word j: L2 row row·N + at / rb, at its offset in it
+                const auto& part = *partial_[std::size_t(row) * t.span + at / rb];
+                for (std::uint32_t b = 0; b < 4; ++b) q |= std::uint32_t(part[at % rb + b]) << (8 * b);
                 u = q + static_cast<std::uint32_t>(v);
             } else {
                 if (!t.epilogue.bias.empty()) v += t.epilogue.bias[j];
@@ -548,7 +564,11 @@ private:
             }
             for (std::uint32_t b = 0; b < 4; ++b) bytes[std::size_t(j) * 4 + b] = static_cast<std::uint8_t>(u >> (8 * b));
         }
-        writes_->push(now, L2RowWrite{++id_, t.slot, row, t.rows, t.tile, std::move(bytes), t.merge});
+        for (std::uint32_t c = 0; c < t.span; ++c)
+            writes_->push(now, L2RowWrite{++id_, t.slot, row * t.span + c, t.l2_rows(), t.tile,
+                                          std::vector<std::uint8_t>(bytes.begin() + std::size_t(c) * rb,
+                                                                    bytes.begin() + std::size_t(c + 1) * rb),
+                                          t.merge});
         if (observer_) observer_->on_row_written(now, t.command, row, p, t.slot, t.merge);
         rec.rows.push_back(now);
         moved = true;
@@ -573,7 +593,7 @@ private:
         while (stage_ < tiles_.size() && !tiles_[stage_].merge) ++stage_;
         asked_ = partial_in_ = 0;
         token_sent_ = false;
-        partial_.assign(stage_ < tiles_.size() ? tiles_[stage_].rows : 0, std::nullopt);
+        partial_.assign(stage_ < tiles_.size() ? tiles_[stage_].l2_rows() : 0, std::nullopt);
     }
 
     [[nodiscard]] std::string where(Cycle now) const { return "cycle::Combiner " + name() + " at cycle " + std::to_string(now); }
