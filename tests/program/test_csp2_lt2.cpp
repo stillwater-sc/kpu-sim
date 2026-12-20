@@ -997,10 +997,10 @@ TEST_CASE("L-T2: an L2 bank serves a tile's L2 rows, one vector a row, whatever 
         CHECK(narrow_b);   // the case proves the orientation: some B is not square
     }
     {
-        // A row can hold more than one block: with 128-byte L2 rows, a 32x32 int32 result's 128-byte lanes are a row
-        // each, 32 rows for its 64 blocks. Every block is served its share, none in no time (CodeRabbit on #940).
-        platform::DeviceSpecification wide = d;
-        wide.cluster->compute_tile.l2.row_bytes = 128;
+        // A row can hold more than one block: on the s1 deck's 128-byte L2 rows (its 128 x 128 int8 array), a 32x32
+        // int32 result's 128-byte lanes are a row each, 32 rows for its 64 blocks. Every block is served its share,
+        // none in no time (CodeRabbit on #940).
+        const platform::DeviceSpecification wide = deck("kpu_dmm_1x1_s1.json");
         csp::gen::DistributedGemm g;
         g.m = g.n = g.k = 32;
         g.tile = 32;

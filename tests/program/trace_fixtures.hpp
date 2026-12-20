@@ -59,7 +59,7 @@ inline csp::DistributedProgram program_of(const Gen& g) {
         return program_of_file("tests/program/csp2/lu_" + std::to_string(g.size) + "_t" + std::to_string(g.tile) + ".csp");
     if (g.algo != "matmul") throw std::runtime_error("trace_fixtures: no csp 2 fixture for '" + g.algo + "'");
     platform::DeviceSpecification d = platform::read_spec_file("tests/program/deploy/kpu_dmm_1x1_s1.json").device(0);
-    d.cluster->compute_tile.fabric.mac = "fp32";
+    ::sw::kpu::program::platform::set_mac(d.cluster->compute_tile, "fp32");
     csp::gen::DistributedGemm m;
     m.m = m.n = m.k = g.size;
     m.tile = g.tile;

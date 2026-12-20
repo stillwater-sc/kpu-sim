@@ -149,8 +149,10 @@ sequence to the lanes (and why Q9 was asked): both followed from the model's err
   never on the Feed). It settles one row width against two data widths (an int8 operand vector of 16 bytes, an int32
   result row of 64), the 64-byte mover bus, and a non-square array's two vector widths. The bank mapping follows from
   that layout.
-  - **As built (A12–A14).** A row is **64 bytes**, one vector of up to 16 elements of up to 32 bits, padded when
-    narrower: an int8 operand vector uses 16 of them, an int32 result row all 64. A slot holds a residency's **whole
+  - **As built (A12–A14), before #941.** A row was **64 bytes**, one vector of up to 16 elements of up to 32 bits,
+    padded when narrower: an int8 operand vector used 16 of them, an int32 result row all 64. #941 replaced A12: the
+    row is the square array's side of its MAC's operands, so a 64 x 64 int8 array's row holds 64 int8 elements, and
+    a 16 x 16 array is fp32. A slot holds a residency's **whole
     tile sequence**, tile-major: lane m's vector v is the slot's row v·D + m, D the side's lane depth (R for A's rows,
     C for B's columns), so a tile of L lanes and nv vectors takes (nv − 1)·D + L rows; a lane of one vector is row m,
     as before. The BlockMover cuts the lanes as it writes (`L2Action::vector`), writing the rows no lane fills as
@@ -386,8 +388,8 @@ Expected:
 | A9 | A non-square array is chosen for reuse of the side that streams from the smaller of R and C, and has nothing to do with K. K is part of deciding what L2 holds and reuses, never bounded by the lanes |
 | A10 | An L2 read of a vector is placed in a single L1 stream buffer, which streams it out one element a array clock. With L2's 4 clocks of latency and two vectors needed each clock, 8 vector requests are in flight |
 | A11 | Step 1 is two PRs: 1a, the lanes (the Streamer's vector reads, the depths, the record and the view), now; 1b, the L2 layout (one vector an L2 row, the row width, the BlockMover's layout), with the L2 bank plan |
-| A12 | An L2 row is 64 bytes, padded: one vector of up to 16 elements of up to 32 bits, operands and results alike. The BlockMover writes one row a bus beat, and C keeps sharing the L2 until the bank plan gives it banks of its own; narrower operand rows can come with the bank plan's separate macros |
-| A13 | A slot holds a residency's whole tile sequence, tile-major: lane m's vector of tile v is row v·D + m. A Feed still names one slot an operand; the deck sets the slot's rows |
+| A12 | ~~An L2 row is 64 bytes, padded: one vector of up to 16 elements of up to 32 bits, operands and results alike.~~ **Replaced (2026-12-19, #941):** an L2 row is the square array's side of its MAC's operands (R elements), the depth of an L1 stream buffer; a wider element (an int8 array's int32 results) takes consecutive rows. The BlockMover writes one row a bus beat, and C keeps sharing the L2 until the bank plan gives it banks of its own (`docs/01-architecture/kpu-execution-model.md`, "The Static Data Path") |
+| A13 | A slot holds a residency's whole tile sequence, tile-major: lane m's vector of tile v is row v·D + m. A Feed still names one slot an operand; the deck sets the slot's rows (a capacity), never the row's width, which is the array's (#941) |
 | A14 | Step 1b is the layout only, on today's banks (4 banks, 2 read ports and 1 write port each): the bank plan's macros, groups and allocation are PRs of their own, after its §7 decisions |
 
 **Open:** none from §3.1. Later steps add their own.

@@ -71,8 +71,8 @@ kpu-run runs a program; it does not write one. kpu-csp-gen writes CSP programs.
   --program <file.csp>      execute a CSP PROGRAM in csp 2, the one program format (write one
                             with kpu-csp-gen --distributed; tests/program/csp2 holds the programs
                             the one-format migration carried): L-B, L-T1, L-T2 and the mesh machine (L-CA),
-                            on a dmm_mesh --deploy, such as tests/program/deploy/kpu_dmm_1x1_s1.json
-                            (kpu_s1's machine), with --run-dir and --bin-ps (below). A program the
+                            on a dmm_mesh --deploy, such as tests/program/deploy/kpu_dmm_1x1.json,
+                            with --run-dir and --bin-ps (below). A program the
                             mesh machine does not model yet (an fp32 gemm, #794) runs at L-B, L-T1
                             and L-T2, checked by its tile-op trace's replay, and says why L-CA did not run.
                             A flat (csp 1.x) program is refused: the flat format retired (M5-3b).
@@ -757,7 +757,7 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path,
     }
     if (deploys.empty()) {
         std::cerr << "kpu-run: a csp 2 program needs --deploy: the DMM machine it runs on (a dmm_mesh deployment, such as "
-                     "tests/program/deploy/kpu_dmm_1x1_s1.json, kpu_s1's machine)\n";
+                     "tests/program/deploy/kpu_dmm_1x1.json)\n";
         return 2;
     }
     // Several: a sweep (#782), one run a deployment, each in its own run directory. (#704: the first was run and the
@@ -782,7 +782,7 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path,
                 if (dv.topology != "dmm_mesh") {
                     std::cerr << "kpu-run: " << deploy_path << " is a '" << dv.topology << "' deployment; a csp 2 program "
                               << "runs on a mesh (a dmm_mesh deployment), such as the 1x1 mesh "
-                                 "tests/program/deploy/kpu_dmm_1x1_s1.json, kpu_s1's machine\n";
+                                 "tests/program/deploy/kpu_dmm_1x1.json\n";
                     return 2;
                 }
         p = csp::lang::parse_distributed(text.str());

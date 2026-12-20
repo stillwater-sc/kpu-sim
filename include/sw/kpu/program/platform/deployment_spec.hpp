@@ -38,6 +38,7 @@
 
 #include <sw/kpu/program/characterize/device_model.hpp>
 #include <sw/kpu/program/platform/digest.hpp>
+#include <sw/kpu/program/numeric.hpp>
 #include <sw/kpu/schedule/schedule_derivation.hpp>
 
 #include <algorithm>
@@ -285,8 +286,9 @@ struct DeviceSpecification {
         } l3_tile;
         struct ComputeTile {
             // Each L2 slot: `rows_per_slot` rows of `row_bytes` (#759). One vector an L2 row (block-algebra-programs.md
-            // step 1b, A12): a row is 64 bytes, a 16-element vector of up to 32 bits, padded when narrower, and a slot
-            // holds a residency's tile sequence, lane m's vector v in row v·D + m (cycle/compute/l2_program.hpp).
+            // step 1b): the row is the square array's side of its MAC's operands (#941, l2_row_bytes_of: the default
+            // 64 x 64 int8 array's 64 bytes), and a slot holds a residency's tile sequence, lane m's vector v in row
+            // v·D + m (cycle/compute/l2_program.hpp). The rows per slot are a capacity; the row's width is the array's.
             struct L2 { Dim slots = 8; Dim banks = 4; Dim rows_per_slot = 64; Dim row_bytes = 64; } l2;
             struct Streamers { Dim count = 1; double bytes_per_cycle = 256.0; } streamers;
             struct L1 { Dim vectors = 2; } l1;
@@ -303,7 +305,7 @@ struct DeviceSpecification {
                 bool operator==(const Schedule& o) const { return tau == o.tau && u == o.u; }
             };
             struct Fabric {
-                Dim pe_rows = 16; Dim pe_cols = 16; std::string dataflow = "os"; Dim element_bytes = 4;
+                Dim pe_rows = 64; Dim pe_cols = 64; std::string dataflow = "os"; Dim element_bytes = 4;
                 std::string mac = "int8";
                 std::vector<Schedule> schedules;
                 // The projection `dataflow` names: what it holds in place. Empty for a name that is not os, ws or is.
@@ -592,6 +594,19 @@ inline void derive_mesh_views(DeviceSpecification& d) {
     d.combiner = c.compute_tile.combiner;
 }
 
+// The L2 row the data path ties to the array (#941): the array's side of the mac's operands. A deck states its
+// row; cluster_problem refuses one that differs.
+inline Dim l2_row_bytes_of(const DeviceSpecification::Cluster::ComputeTile::Fabric& f) {
+    return f.pe_rows * ((Dim(numeric::get(f.mac).bits) + 7) / 8);
+}
+
+// The same compute tile with another MAC: its operands' width changes, and with it the L2 row the array's side
+// of them takes (#941). The way to run another number system on a deck: never set the mac alone.
+inline void set_mac(DeviceSpecification::Cluster::ComputeTile& k, const std::string& mac) {
+    k.fabric.mac = mac;
+    k.l2.row_bytes = l2_row_bytes_of(k.fabric);
+}
+
 // Empty when a dmm_mesh's cluster and NoC cluster are consistent resources, and its flat fields are
 // the views derived from them; otherwise the first problem, naming the field.
 inline std::string cluster_problem(const DeviceSpecification& d) {
@@ -660,6 +675,20 @@ inline std::string cluster_problem(const DeviceSpecification& d) {
     if (k.fabric.element_bytes == 0) return "cluster.compute_tile.fabric.element_bytes must be non-zero";
     if (k.fabric.mac != "int8" && k.fabric.mac != "fp32")
         return "cluster.compute_tile.fabric.mac '" + k.fabric.mac + "' must be int8 or fp32";
+    // The data path is fixed at design (#941; docs/01-architecture/kpu-execution-model.md, "The static data path"):
+    // the Streamer reads one L2 row, a vector of one lane's operands, into an L1 stream buffer whose depth is the
+    // array's side. So the array is square, and an L2 row holds the side's elements of the mac's operands. A wider
+    // element (an int8 array's int32 results) takes consecutive rows; it never widens the row.
+    if (k.fabric.pe_rows != k.fabric.pe_cols)
+        return "cluster.compute_tile.fabric is " + std::to_string(k.fabric.pe_rows) + " x " + std::to_string(k.fabric.pe_cols) +
+               "; the array is square, its side the L1 stream buffers' depth";
+    {
+        const Dim row = l2_row_bytes_of(k.fabric);
+        if (k.l2.row_bytes != row)
+            return "cluster.compute_tile.l2.row_bytes is " + std::to_string(k.l2.row_bytes) + "; an L2 row holds the " +
+                   std::to_string(k.fabric.pe_rows) + "-element side of " + k.fabric.mac + " operands, " + std::to_string(row) +
+                   " bytes";
+    }
     if (d.mesh_noc) {
         if (!finite_positive(d.mesh_noc->link_bytes_per_cycle)) return std::string("noc.link_bytes_per_cycle") + kFinitePos;
         if (d.mesh_noc->link_queue_blocks == 0) return "noc.link_queue_blocks must be non-zero";

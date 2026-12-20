@@ -129,10 +129,12 @@ if(KPU_BUILD_TESTS)
             -DMUST_MATCH=csp.2.ksplit4.on.dmm1x1.*every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B.s
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     set_tests_properties(kpu_run_csp2_by_header PROPERTIES LABELS "program;driver;cycle;dmm")
-    # The tile-pipelining rungs on a 16 x 16 array, at L-CA (#891 step 3): the receiver steers results by their phase
+    # The tile-pipelining rungs, 16 x 16 int8 tiles, at L-CA (#891 step 3): the receiver steers results by their phase
     # bit, which changes what steers and not when, so each keeps its values (L-B's) and its clocks
-    # (tests/program/csp2/README.md).
-    foreach(_rung "matmul_int8_32x16x32_t16_pe16@499" "matmul_int8_32x64x32_k64_pe16@931"
+    # (tests/program/csp2/README.md). They ran on a 16 x 16 int8 array until #941 made the L2 row the array's side of
+    # its operands; they run on the 64 x 64 int8 deck, where the k64 rung's lanes of 64 elements are one L2 row each,
+    # not four padded rows of 16: 931 -> 644 clocks. The other two keep theirs.
+    foreach(_rung "matmul_int8_32x16x32_t16_pe16@499" "matmul_int8_32x64x32_k64_pe16@644"
                   "matmul_int8_32x64x32_t16_pe16_l2acc@1936")
         string(REPLACE "@" ";" _r "${_rung}")
         list(GET _r 0 _file)
@@ -140,7 +142,7 @@ if(KPU_BUILD_TESTS)
         add_test(NAME kpu_run_rung_${_file}
             COMMAND ${CMAKE_COMMAND}
                 -DCMD=$<TARGET_FILE:run>
-                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/${_file}.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_pe16.json$<SEMICOLON>--level$<SEMICOLON>cycle-accurate
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/${_file}.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json$<SEMICOLON>--level$<SEMICOLON>cycle-accurate
                 -DEXPECT_CODE=0
                 -DMUST_MATCH=L-CA.*[^0-9]${_clocks}.kpu.cycles.*every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B.s
                 -DMUST_NOT_MATCH=FAILED
@@ -149,12 +151,12 @@ if(KPU_BUILD_TESTS)
     endforeach()
     # The schedule's rates beside the deck's L2 (#918, docs/plans/space-time-schedule.md §3.4): the k64 rung is named
     # fill-bound before it runs. Each operand needs a row a clock while its tile streams, and the mover's crossing into
-    # the L2 gives 0.5, which is #909's 756 -> 931; the two fills together need 2 rows a clock of the L2's write ports,
+    # the L2 gives 0.5 (#909's 756 -> 931 on the 16 x 16 array); the two fills together need 2 rows a clock of the L2's write ports,
     # which take 1. The reads, two rows a clock, are within the L2's.
     add_test(NAME kpu_run_rung_k64_fill_bound
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_32x64x32_k64_pe16.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_pe16.json$<SEMICOLON>--level$<SEMICOLON>cycle-accurate
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_32x64x32_k64_pe16.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json$<SEMICOLON>--level$<SEMICOLON>cycle-accurate
             -DEXPECT_CODE=0
             -DMUST_MATCH=reads.A.1,.B.1.a.clock..the.L2.serves.2.*fill-bound:.A.needs.1.row.a.clock.while.a.tile.streams,.the.L2.provides.0.5.*fill-bound:.B.needs.1.row.*fill-bound:.the.two.fills.need.2.rows.a.clock,.the.L2.s.write.ports.take.1
             -DMUST_NOT_MATCH=read-bound
@@ -183,19 +185,19 @@ if(KPU_BUILD_TESTS)
             -DEXPECT_CODE=2
             -DMUST_MATCH=--deploy.names.two.deployments.called
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
-    # #782: a sweep, one program on three decks, each run in full (every level against L-B) in its own run
-    # directory, then the table. Each run directory is checked as any run's is (check_run_dir.py, below).
+    # #782: a sweep, one program on the two int8 1x1 decks (the pe16 deck is fp32 since #941), each run in full
+    # (every level against L-B) in its own run directory, then the table. Each run directory is checked as any run's is (check_run_dir.py, below).
     set(_sweep ${CMAKE_CURRENT_BINARY_DIR}/runs/sweep_matmul8)
     add_test(NAME kpu_run_dcsp_sweep
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
-            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8_t4.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_s1.json$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_pe16.json$<SEMICOLON>--run-dir$<SEMICOLON>${_sweep}
+            -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8_t4.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_s1.json$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json$<SEMICOLON>--run-dir$<SEMICOLON>${_sweep}
             -DEXPECT_CODE=0
-            "-DMUST_MATCH=on 3 deployments.*kpu_dmm_1x1_s1 +dmm1x1_s1 +[0-9]+ +[0-9]+ +[0-9]+ +0.*kpu_dmm_1x1 +dmm1x1 +[0-9]+ +[0-9]+ +[0-9]+ +0.*kpu_dmm_1x1_pe16 +dmm1x1_pe16 +[0-9]+ +[0-9]+ +[0-9]+ +0"
+            "-DMUST_MATCH=on 2 deployments.*kpu_dmm_1x1_s1 +dmm1x1_s1 +[0-9]+ +[0-9]+ +[0-9]+ +0.*kpu_dmm_1x1 +dmm1x1 +[0-9]+ +[0-9]+ +[0-9]+ +0"
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     set_tests_properties(kpu_run_dcsp_sweep PROPERTIES LABELS "program;driver;dmm" FIXTURES_SETUP dcsp_sweep_run)
     if(KPU_RUN_PYTHON3)
-        foreach(_deck kpu_dmm_1x1_s1 kpu_dmm_1x1 kpu_dmm_1x1_pe16)
+        foreach(_deck kpu_dmm_1x1_s1 kpu_dmm_1x1)
             add_test(NAME kpu_run_dcsp_sweep_check_${_deck}
                 COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/check_run_dir.py ${_sweep}/${_deck} --status ok)
             set_tests_properties(kpu_run_dcsp_sweep_check_${_deck} PROPERTIES LABELS "program;driver;dmm"
@@ -461,7 +463,7 @@ if(KPU_BUILD_TESTS)
         set(_aflow_long_k ${CMAKE_CURRENT_BINARY_DIR}/runs/aflow_long_k)
         add_test(NAME kpu_run_aflow_long_k
             COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:run>
-                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_32x64x32_k64_pe16.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_pe16.json$<SEMICOLON>--level$<SEMICOLON>cycle-accurate$<SEMICOLON>--run-dir$<SEMICOLON>${_aflow_long_k}$<SEMICOLON>--aflow$<SEMICOLON>on
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_32x64x32_k64_pe16.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json$<SEMICOLON>--level$<SEMICOLON>cycle-accurate$<SEMICOLON>--run-dir$<SEMICOLON>${_aflow_long_k}$<SEMICOLON>--aflow$<SEMICOLON>on
                 -DEXPECT_CODE=0 -DMUST_NOT_MATCH=TRUNCATED
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
         set_tests_properties(kpu_run_aflow_long_k PROPERTIES LABELS "program;driver;cycle;dmm" FIXTURES_SETUP aflow_long_k)
@@ -482,7 +484,7 @@ if(KPU_BUILD_TESTS)
         set(_aflow_l2acc ${CMAKE_CURRENT_BINARY_DIR}/runs/aflow_l2acc)
         add_test(NAME kpu_run_aflow_l2acc
             COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:run>
-                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_32x64x32_t16_pe16_l2acc.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_pe16.json$<SEMICOLON>--level$<SEMICOLON>cycle-accurate$<SEMICOLON>--run-dir$<SEMICOLON>${_aflow_l2acc}$<SEMICOLON>--aflow$<SEMICOLON>on
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_32x64x32_t16_pe16_l2acc.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json$<SEMICOLON>--level$<SEMICOLON>cycle-accurate$<SEMICOLON>--run-dir$<SEMICOLON>${_aflow_l2acc}$<SEMICOLON>--aflow$<SEMICOLON>on
                 -DEXPECT_CODE=0 -DMUST_MATCH=aflow:.1.node -DMUST_NOT_MATCH=TRUNCATED
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
         set_tests_properties(kpu_run_aflow_l2acc PROPERTIES FIXTURES_SETUP aflow_l2acc LABELS "program;driver;cycle;dmm;aflow")
@@ -1310,7 +1312,7 @@ if(KPU_BUILD_TESTS)
                     --structure ${CMAKE_CURRENT_BINARY_DIR}/runs/csp_int8/structure.json)
         add_test(NAME tflow_check_csp_int8
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/tflow_check.py ${CMAKE_CURRENT_BINARY_DIR}/runs/csp_int8/tflow)
-        # Its record has calls that stream A and B at once (two streamers, kpu_s1's machine): TF7's version-7 rule.
+        # Its record has calls that stream A and B at once (two streamers, the s1 node): TF7's version-7 rule.
         add_test(NAME tflow_check_v7_selftest_csp_int8
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_tflow_check.py
                     ${CMAKE_CURRENT_BINARY_DIR}/runs/csp_int8/tflow TflowCheckV7SelfTest)
@@ -1574,14 +1576,14 @@ if(KPU_BUILD_TESTS)
             -DCMD=$<TARGET_FILE:run>
             -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_48x48x48_t16.csp$<SEMICOLON>--deploy$<SEMICOLON>${_deploy}/kpu_s1.json
             -DEXPECT_CODE=2
-            -DMUST_MATCH=kpu_s1.json.is.a..single..deployment.*1x1.mesh.*kpu_dmm_1x1_s1.json
+            -DMUST_MATCH=kpu_s1.json.is.a..single..deployment.*1x1.mesh.*kpu_dmm_1x1.json
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     add_test(NAME kpu_run_csp_needs_a_deployment
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
             -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_48x48x48_t16.csp$<SEMICOLON>--run-dir$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/runs/csp_nodeck
             -DEXPECT_CODE=2
-            -DMUST_MATCH=a.csp.2.program.needs.--deploy.*kpu_dmm_1x1_s1.json
+            -DMUST_MATCH=a.csp.2.program.needs.--deploy.*kpu_dmm_1x1.json
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     add_test(NAME kpu_run_csp_emit_trace
         COMMAND ${CMAKE_COMMAND}

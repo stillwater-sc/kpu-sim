@@ -83,7 +83,7 @@ TEST_CASE("M3a: P1's gemm, every init, int8 and fp32, on 1x1, 2x2 and 4x4: its t
                 // The fp32 decks where they exist (1x1, 4x4); else the int8 deck with an fp32 MAC, as #771's oracle.
                 const bool fp32 = std::string(dtype) == "fp32", has_fp32_deck = std::string(mesh) != "2x2";
                 platform::DeviceSpecification d = deck(std::string("kpu_dmm_") + mesh + (fp32 && has_fp32_deck ? "_fp32.json" : ".json"));
-                if (fp32) d.cluster->compute_tile.fabric.mac = "fp32";
+                if (fp32) ::sw::kpu::program::platform::set_mac(d.cluster->compute_tile, "fp32");
                 if (std::string(mesh) == "1x1") d.cluster->compute_tile.l2.slots = 12;   // an init's slot, as #771's oracle
                 csp::gen::DistributedGemm g;
                 g.m = g.n = g.k = std::string(mesh) == "4x4" ? 64 : 32;   // what each deck's L3 holds with an init
@@ -157,7 +157,7 @@ TEST_CASE("M3a: the native gemm's variants, every init, either order, A staged: 
                     CAPTURE(dtype, init, order, stage_a);
                     const bool fp32 = std::string(dtype) == "fp32";
                     platform::DeviceSpecification d = deck("kpu_dmm_1x1_s1.json");
-                    if (fp32) d.cluster->compute_tile.fabric.mac = "fp32";
+                    if (fp32) ::sw::kpu::program::platform::set_mac(d.cluster->compute_tile, "fp32");
                     csp::gen::DistributedGemm g;
                     g.m = g.n = g.k = 48;
                     g.tile = 16;

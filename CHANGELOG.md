@@ -23,6 +23,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The data path is fixed at design: a mesh deck's array is square, and its L2 row is the array's side of its MAC's
+  operands** (#941, first slice; `docs/01-architecture/kpu-execution-model.md`, "The Static Data Path"). This replaces
+  decision A12's 64-byte row of 16 padded elements.
+  - **The check.** Reading a deck refuses a non-square array, or a `compute_tile.l2.row_bytes` other than
+    `pe_rows` × the MAC's operand bytes (`cluster_problem`). `l2_row_bytes_of` gives the row, and `set_mac` changes a
+    deck's MAC with its row. Tests no longer set a row, an array or a MAC alone. The spec's default array is 64 x 64,
+    to match its default 64-byte int8 row.
+  - **The decks.** The fp32 decks' rows are 256 bytes. The pe16 decks are fp32: a 16 x 16 int8 array would need a
+    16-byte row, under the 64-byte beat. `kpu_dmm_1x1_s1.json` is a 128 x 128 int8 array with 128-byte rows. It keeps
+    S1's capacities, and the 128 x 64 shape is retired from the mesh decks.
+  - **The int8 rungs** run on `kpu_dmm_1x1.json`. The k64 rung's lanes of 64 are one L2 row each, not four padded
+    rows, so it takes 644 clocks where it took 931. The bank conflicts fall from 54 and 84 to 1. The other rungs keep
+    499 and 1936. The sweep runs on the two int8 1x1 decks.
+
 - **L-T1 and L-T2 size each tile by its operand's number system, as L-CA does** (#786, #415). A tile's bytes are its
   elements at its type's width (`NumberSystem::bits`, rounded up to bytes), clipped at the operand's edge and padded
   to whole 64-byte beats (`csp::tile_bytes`, the cycle model's `DistributedLayout::tile_bytes`). Before, both levels

@@ -181,7 +181,7 @@ TEST_CASE("run_distributed: P1's GEMM on every node's PE array gives L-B's C, wo
 
 TEST_CASE("run_distributed: #384's edge-tile shapes, any M, N and K, give L-B's C, word for word", "[cycle][dmm][run][gemm]") {
     // The kpugen RTL's matmul shapes (tests/unit/test_matmul.py): every dimension ends in a partial tile, and
-    // (1, 11, 1) is one row by one reduction step. On kpu_s1's machine, the 1x1 node, as the RTL's one tile.
+    // (1, 11, 1) is one row by one reduction step. On the s1 node, a 1x1 mesh, as the RTL's one tile.
     const auto [m, n, k] = GENERATE(std::make_tuple(Dim{7}, Dim{9}, Dim{6}), std::make_tuple(Dim{9}, Dim{2}, Dim{13}),
                                     std::make_tuple(Dim{1}, Dim{11}, Dim{1}), std::make_tuple(Dim{9}, Dim{7}, Dim{10}));
     const Dim tile = GENERATE(Dim{2}, Dim{4});
@@ -903,9 +903,8 @@ TEST_CASE("run_distributed: the refusals", "[cycle][dmm][run]") {
     CHECK_THROWS_AS(run_distributed(odd, d, dist::distributed_inputs(odd, 1)), DistributedUnsupported);
     CHECK_THROWS_WITH(run_distributed(odd, d, dist::distributed_inputs(odd, 1)), ContainsSubstring("a call (frobnicate)"));
     // A feed whose tile is not whole beats of the movers' bus: a 64-byte vector tile on a 128-byte bus.
-    DeviceSpecification wide = d;
-    wide.cluster->l3_tile.block_movers.bytes_per_cycle = 128;
-    wide.cluster->compute_tile.l2.row_bytes = 128;   // a beat divides the L2's row
+    DeviceSpecification wide = deck("kpu_dmm_1x1_s1.json");   // a 128-byte L2 row, the side of its 128 x 128 int8 array
+    wide.cluster->l3_tile.block_movers.bytes_per_cycle = 128;   // a beat divides the L2's row
     sw::kpu::program::platform::derive_mesh_views(wide);
     const dist::DistributedProgram bcast = dist::gen::generate_distributed_broadcast({16, 16}, wide);
     CHECK_THROWS_AS(run_distributed(bcast, wide, dist::distributed_inputs(bcast, 1)), DistributedUnsupported);
@@ -945,7 +944,7 @@ TEST_CASE("run_distributed: an fp32 P1 on the fp32 MAC gives L-B's C, bit for bi
                                     std::make_pair(std::string("kpu_dmm_4x4.json"), Dim{64}));
     CAPTURE(name, n);
     DeviceSpecification d = deck(name);
-    d.cluster->compute_tile.fabric.mac = "fp32";
+    ::sw::kpu::program::platform::set_mac(d.cluster->compute_tile, "fp32");
     dist::gen::DistributedGemm g{n, n, n, 16};
     g.ab_type = g.c_type = "fp32";
     const dist::DistributedProgram p = dist::gen::generate_distributed_gemm(g, d);
@@ -967,7 +966,7 @@ TEST_CASE("run_distributed: an fp32 P1 on the fp32 MAC gives L-B's C, bit for bi
 TEST_CASE("run_distributed: the fp32 MAC refuses a reduction that leaves the array's chain, and int8 operands",
           "[cycle][dmm][run][gemm]") {
     DeviceSpecification d = deck("kpu_dmm_2x2.json");
-    d.cluster->compute_tile.fabric.mac = "fp32";
+    ::sw::kpu::program::platform::set_mac(d.cluster->compute_tile, "fp32");
     // Four C tiles a node: P1 puts k outermost, so each C tile's reduction resumes from its L2 partial, a merge
     // whose rounding L-B's fused accumulation does not repeat (step 2's init stream resumes it instead).
     dist::gen::DistributedGemm g{64, 64, 64, 16};
@@ -1045,7 +1044,7 @@ sw::kpu::program::TileProgram rounding_inputs(const dist::DistributedProgram& p)
 TEST_CASE("run_distributed: a gemm_sub from the init stream gives L-B's c - l . u, bit for bit (lu-at-lca step 2)",
           "[cycle][dmm][run][gemm]") {
     DeviceSpecification d = deck("kpu_dmm_1x1.json");
-    d.cluster->compute_tile.fabric.mac = "fp32";
+    ::sw::kpu::program::platform::set_mac(d.cluster->compute_tile, "fp32");
     const dist::DistributedProgram p = dist::lang::parse_distributed(kGemmSub);
     const DistributedRun r = run_distributed(p, d, rounding_inputs(p));
     INFO(report(r));
@@ -1055,7 +1054,7 @@ TEST_CASE("run_distributed: a gemm_sub from the init stream gives L-B's c - l . 
 TEST_CASE("run_distributed: every init lands before its reduction starts, with a lead of R - 2 or more (lu-at-lca step 2)",
           "[cycle][dmm][run][gemm]") {
     DeviceSpecification d = deck("kpu_dmm_1x1.json");
-    d.cluster->compute_tile.fabric.mac = "fp32";
+    ::sw::kpu::program::platform::set_mac(d.cluster->compute_tile, "fp32");
     const dist::DistributedProgram p = dist::lang::parse_distributed(kGemmSub);
     DmmOptions o;
     o.init_lead_adjust = -3;   // R - 3: PE(0, 0)'s init is a clock late
@@ -1076,7 +1075,7 @@ TEST_CASE("run_distributed: a gemm_sub on the int8 MAC is refused", "[cycle][dmm
 
 TEST_CASE("run_distributed: a call with too few operands is refused by its count, before they are read", "[cycle][dmm][run][gemm]") {
     DeviceSpecification d = deck("kpu_dmm_1x1.json");
-    d.cluster->compute_tile.fabric.mac = "fp32";
+    ::sw::kpu::program::platform::set_mac(d.cluster->compute_tile, "fp32");
     std::string t = kGemmSub;
     const std::string full = "call gemm_sub(l2[0]:0, l2[0]:1, l2[0]:2)";
     t.replace(t.find(full), full.size(), "call gemm_sub(l2[0]:0, l2[0]:1)");
@@ -1147,11 +1146,7 @@ program gsub2 machine mesh(1x1) {
 
 TEST_CASE("run_distributed: an init never meets the one before it still pending, back to back (lu-at-lca step 2)",
           "[cycle][dmm][run][gemm]") {
-    DeviceSpecification d = deck("kpu_dmm_1x1.json");
-    d.cluster->compute_tile.fabric.mac = "fp32";
-    d.cluster->compute_tile.fabric.pe_rows = d.cluster->compute_tile.fabric.pe_cols = 16;
-    d.fabric.pe_rows = d.fabric.pe_cols = 16;   // the device's views of the cluster, kept consistent
-    d.macs_per_cycle = 16.0 * 16.0;
+    DeviceSpecification d = deck("kpu_dmm_1x1_pe16.json");   // a 16 x 16 fp32 array
     const dist::DistributedProgram p = dist::lang::parse_distributed(kGemmSubTwice);
     const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 3));
     INFO(report(r));
@@ -1280,11 +1275,7 @@ program subgetrf machine mesh(1x1) {
 
 TEST_CASE("run_distributed: a gemm_sub's result, then its getrf on the panel unit, as L-B (lu-at-lca step 5c)",
           "[cycle][dmm][run]") {
-    DeviceSpecification d = deck("kpu_dmm_1x1.json");
-    d.cluster->compute_tile.fabric.mac = "fp32";
-    d.cluster->compute_tile.fabric.pe_rows = d.cluster->compute_tile.fabric.pe_cols = 16;
-    d.fabric.pe_rows = d.fabric.pe_cols = 16;   // the device's views of the cluster, kept consistent
-    d.macs_per_cycle = 16.0 * 16.0;
+    DeviceSpecification d = deck("kpu_dmm_1x1_pe16.json");   // a 16 x 16 fp32 array
     const dist::DistributedProgram p = dist::lang::parse_distributed(kSubThenGetrf);
     REQUIRE(unsupported(p, d).empty());
     const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 5));
@@ -1399,9 +1390,8 @@ TEST_CASE("run_distributed: the BlockMover writes a tile's rows in a pivot's ord
 
 TEST_CASE("run_distributed: a permuted feed's pivot must be whole beats of the movers' bus", "[cycle][dmm][run]") {
     // On a 128-byte bus the 16 x 16 fp32 tile is whole beats (1024 bytes), and its 64-byte pivot is not.
-    DeviceSpecification d = deck("kpu_dmm_1x1.json");
-    d.cluster->l3_tile.block_movers.bytes_per_cycle = 128;
-    d.cluster->compute_tile.l2.row_bytes = 128;   // a beat divides the L2's row
+    DeviceSpecification d = deck("kpu_dmm_1x1_fp32.json");
+    d.cluster->l3_tile.block_movers.bytes_per_cycle = 128;   // a beat divides the L2's 256-byte row
     d.movers.bm_bytes_per_cycle = 128;   // the device's view of the cluster, kept consistent
     const dist::DistributedProgram p = dist::lang::parse_distributed(kPermutedFeed);
     CHECK_THAT(unsupported(p, d), ContainsSubstring("the pivot of X[0,0] is 64 bytes, not whole beats of the movers' 128-byte bus"));
@@ -1486,14 +1476,7 @@ std::string gemm_init_program(const std::string& ab, const std::string& c, bool 
     return s;
 }
 
-DeviceSpecification fp32_deck() {
-    DeviceSpecification d = deck("kpu_dmm_1x1.json");
-    d.cluster->compute_tile.fabric.mac = "fp32";
-    d.cluster->compute_tile.fabric.pe_rows = d.cluster->compute_tile.fabric.pe_cols = 16;
-    d.fabric.pe_rows = d.fabric.pe_cols = 16;
-    d.macs_per_cycle = 16.0 * 16.0;
-    return d;
-}
+DeviceSpecification fp32_deck() { return deck("kpu_dmm_1x1_pe16.json"); }   // a 16 x 16 fp32 array
 }  // namespace
 
 TEST_CASE("run_distributed: a gemm from an init tile, a bias row, or C itself, as L-B (#759)", "[cycle][dmm][run][gemm]") {
@@ -1528,7 +1511,7 @@ TEST_CASE("run_distributed: P1 matmul from each init, int8 and fp32, on 1x1, 2x2
             for (const char* init : {"none", "bias", "bias-row", "accumulate"}) {
                 CAPTURE(m.deck, fp32, init);
                 DeviceSpecification d = deck(m.deck);
-                if (fp32) d.cluster->compute_tile.fabric.mac = "fp32";
+                if (fp32) ::sw::kpu::program::platform::set_mac(d.cluster->compute_tile, "fp32");
                 sw::kpu::program::csp::gen::DistributedGemm g;
                 g.m = g.n = g.k = m.size;
                 g.tile = 16;
@@ -1730,8 +1713,7 @@ TEST_CASE("run_distributed: a merge into an epilogued result is refused; a fresh
 
 TEST_CASE("run_distributed: a deck's L2 rows per slot and row bytes size the node: 32-row tiles (#759)", "[cycle][dmm][run][gemm]") {
     DeviceSpecification d = deck("kpu_dmm_1x1_fp32.json");
-    d.cluster->compute_tile.l2.rows_per_slot = 32;   // a 32 x 32 fp32 tile: 32 rows of 128 bytes
-    d.cluster->compute_tile.l2.row_bytes = 128;
+    d.cluster->compute_tile.l2.rows_per_slot = 32;   // a 32 x 32 fp32 tile: 32 rows, each lane of 128 bytes in one row
     sw::kpu::program::csp::gen::DistributedGemm g;
     g.m = g.n = g.k = 32;
     g.tile = 32;
@@ -1742,9 +1724,9 @@ TEST_CASE("run_distributed: a deck's L2 rows per slot and row bytes size the nod
     const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 3));
     INFO(report(r));
     CHECK(r.ok);
-    // With the default 64-byte rows, the tile's 128-byte lanes are refused before it runs.
-    CHECK_THROWS_WITH(run_distributed(p, deck("kpu_dmm_1x1_fp32.json"), dist::distributed_inputs(p, 3)),
-                      ContainsSubstring("does not fit an L2 slot of 64 rows of 64 bytes"));
+    // On a 16 x 16 fp32 array the row is 64 bytes, and the tile's 128-byte lanes are refused before it runs.
+    CHECK_THROWS_WITH(run_distributed(p, deck("kpu_dmm_1x1_pe16.json"), dist::distributed_inputs(p, 3)),
+                      ContainsSubstring("operand A's 32 x 32 tile does not fit an L2 slot of 256 rows of 64 bytes"));
 }
 
 TEST_CASE("run_distributed: a matmul runs at L-CA on 1x1 as L-B computes it, every init, either order, staged or not",
@@ -1758,7 +1740,7 @@ TEST_CASE("run_distributed: a matmul runs at L-CA on 1x1 as L-B computes it, eve
                 CAPTURE(dtype, init, order);
                 const bool int8 = std::string(dtype) == "int8";
                 DeviceSpecification d = deck("kpu_dmm_1x1_s1.json");   // its L3 holds a node's panels
-                d.cluster->compute_tile.fabric.mac = dtype;
+                ::sw::kpu::program::platform::set_mac(d.cluster->compute_tile, dtype);
                 sw::kpu::program::csp::gen::DistributedGemm g;
                 g.m = g.n = g.k = 48;
                 g.tile = 16;
@@ -1839,9 +1821,9 @@ program addwide machine mesh(1x1) {
 // a row back.
 const char* kGemmAndDrain = R"(csp 2
 program gemmdrain machine mesh(1x1) {
-  tensor X[16,32] int8 tile 16x32 inout;
-  tensor W[32,16] int8 tile 32x16 in;
-  tensor C[16,16] int32 tile 16x16 out;
+  tensor X[16,32] fp32 tile 16x32 inout;
+  tensor W[32,16] fp32 tile 32x16 in;
+  tensor C[16,16] fp32 tile 16x16 out;
 
   channel in0 : dma[0, 0] -> l3[0] slots 0, 1;
   channel fa0 : bm.a[0] -> l2[0] slots 0;
@@ -1880,8 +1862,7 @@ TEST_CASE("run_distributed: only the array's operands are cut into vectors; a ve
           "[cycle][dmm][run][vector]") {
     // On a 16 x 16 array, a lane of 32 elements would be 2 vectors of 16, two rows apart. The Combiner reads a lane
     // a row, so the add's operand is moved in whole, one 128-byte row a lane, and the add is L-B's.
-    DeviceSpecification d = deck("kpu_dmm_1x1_pe16.json");
-    d.cluster->compute_tile.l2.row_bytes = 128;
+    DeviceSpecification d = deck("kpu_dmm_1x1_s1.json");   // its 128-byte rows hold a lane of 32 int32
     const dist::DistributedProgram p = dist::lang::parse_distributed(kAddWide);
     const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 9));
     INFO(report(r));
@@ -1892,8 +1873,7 @@ TEST_CASE("run_distributed: a vector op of more rows than the L1 vector buffer h
           "[cycle][dmm][run][vector]") {
     // A 32 x 32 int32 add on the pe16 deck, with rows that hold a lane: 32 rows of 32 elements. The vector command
     // waits for room for all 32 rows in a buffer of 16 a lane, so it would never fire, and the machine deadlocked.
-    DeviceSpecification d = deck("kpu_dmm_1x1_pe16.json");
-    d.cluster->compute_tile.l2.row_bytes = 128;
+    DeviceSpecification d = deck("kpu_dmm_1x1_s1.json");   // its 128-byte rows hold a lane of 32 int32
     const dist::DistributedProgram p = dist::gen::generate_distributed_add({32, 32, 32}, d);
     CHECK_THROWS_WITH(run_distributed(p, d, dist::distributed_inputs(p, 9)),
                       ContainsSubstring("the add into Z[0,0] has 32 rows, and the L1 vector buffer holds 16 a lane"));
@@ -1960,9 +1940,7 @@ program accintoa machine mesh(1x1) {
 
 TEST_CASE("run_distributed: a merge into a Feed's residency, one the array reads in vectors, is refused (step 1b)",
           "[cycle][dmm][run][gemm]") {
-    DeviceSpecification d = deck("kpu_dmm_1x1_pe16.json");
-    d.cluster->compute_tile.fabric.mac = "fp32";
-    d.cluster->compute_tile.l2.row_bytes = 128;
+    const DeviceSpecification d = deck("kpu_dmm_1x1_pe16.json");   // a 16 x 16 fp32 array, 64-byte rows
     const dist::DistributedProgram p = dist::lang::parse_distributed(kAccIntoA);
     const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 9));
     CHECK_FALSE(r.ok);

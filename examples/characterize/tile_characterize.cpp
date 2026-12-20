@@ -104,7 +104,7 @@ std::optional<csp::DistributedProgram> cell_source(const std::string& algo, Dim 
         }
         platform::DeviceSpecification d =
             platform::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1_s1.json").device(0);
-        d.cluster->compute_tile.fabric.mac = "fp32";
+        ::sw::kpu::program::platform::set_mac(d.cluster->compute_tile, "fp32");
         const Dim l3 = cell.device(0).l3.capacity_tiles;   // the cell machine's, all its L3 tiles together; 0 unbounded
         d.cluster->l3_tile.capacity_tiles = l3 ? l3 : Dim{1} << 20;
         platform::derive_mesh_views(d);

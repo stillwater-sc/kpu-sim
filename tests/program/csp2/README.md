@@ -19,9 +19,11 @@ Two files are written by `kpu-csp-gen`, not translated: `matmul_int8_32_t16_l2b1
 The array schedule view's tests run them at L-CA, and each names the command it writes it with.
 
 `matmul_int8_32x16x32_t16_pe16.csp` is the first rung of tile pipelining on the array: C[32,32] = A[32,16] B[16,32] as
-four 16 x 16 output tiles, one gemm each, on `deploy/kpu_dmm_1x1_pe16.json`, whose compute tile has a 16 x 16
-output-stationary array. The tile and the array are the same size, so the four tiles stream through the whole array
-one after another. Written by `kpu-csp-gen`, with the command in its header.
+four 16 x 16 output tiles, one gemm each. It was written for `deploy/kpu_dmm_1x1_pe16.json` when that deck was a
+16 x 16 int8 array, so the tile and the array were the same size and the four tiles streamed through the whole array
+one after another. Written by `kpu-csp-gen`, with the command in its header. Since #941 a 16 x 16 array is fp32 (its
+L2 row is the array's side of its operands, 16 x 4 bytes), and the int8 rungs run on `deploy/kpu_dmm_1x1.json`, a
+64 x 64 int8 array whose 64-byte L2 row holds a lane of 64: see the end of this section.
 
 Rung 2 is C[32,32] = A[32,64] B[64,32] on the same array, twice:
 - `matmul_int8_32x64x32_k64_pe16.csp`: four gemms, one per C tile, each reducing K = 64 in the PEs (A tiled 16 x 64,
@@ -29,8 +31,8 @@ Rung 2 is C[32,32] = A[32,64] B[64,32] on the same array, twice:
 - `matmul_int8_32x64x32_t16_pe16_l2acc.csp`, written by `kpu-csp-gen`: 16 x 16 tiles with the K loop outermost, so
   each of 16 gemms' partials leaves the array and the Combiner merges k = 1..3 into its L2 slot.
 
-At L-CA the first takes 931 clocks (644 before the lanes were as deep as the array, 756 before one vector an L2 row:
-see below); the second takes 1936,
+At L-CA the first took 931 clocks on the 16 x 16 array (644 before the lanes were as deep as the array, 756 before
+one vector an L2 row: see below), and takes 644 on the 64 x 64 one; the second takes 1936,
 each merge waiting about 128 clocks for its staged partial. (Rung 1 takes 499, its tiles 17 clocks apart under the
 exact drain rule, #890. That rule let the second's first four tiles interleave their results, and their rows queue
 at the L2's banks, which take about three a bank clock when two tiles' rows meet. So its B tile's slot came back
@@ -55,6 +57,10 @@ banks of one write port each, shared by the A and B fills. The second command wa
 banks. The fill rate is the bank plan's to size (`docs/plans/l2-bank-architecture.md` §2.1: up to 4 fills an SRAM
 clock per operand, in bank groups of their own); 1b keeps today's banks (A14).
 
+On the 64 x 64 int8 array (#941: the L2 row is the array's side of its operands, 64 bytes of int8), a k64 lane of
+64 elements is one vector and one row, so the operand tile is 16 rows again, and the rung takes 644 clocks: the
+fills no longer wait. The t16 rungs keep their clocks, 499 and 1936. The paragraphs above are the 16 x 16 history.
+
 The L2's bank placement, measured on the rungs (#891 step 4; `docs/plans/result-path.md` §3.4;
 `test_cycle_l2_bank_placement` pins the numbers). Every L2 slot starts at bank 0 today: slot s's row k is in bank
 k mod 4. The other placement starts slot s at bank s mod 4. The values are L-B's both ways. Bank conflicts are L2
@@ -64,8 +70,8 @@ clocks a request waited for its bank's port; write waits are KPU clocks a whole 
 |---|---|---|---|---|---|
 | rung 1 (`32x16x32_t16_pe16`) | 0 | 499 | 19 (5 3 4 7) | 16 | 15 |
 | | s mod 4 | 496 | 19 (8 3 3 5) | 15 | 10 |
-| rung 2, k64 | 0 | 931 | 54 (50 2 2 0) | 0 | 0 |
-| | s mod 4 | 931 | 84 (15 66 2 1) | 0 | 0 |
+| rung 2, k64 | 0 | 644 | 1 (0 1 0 0) | 0 | 0 |
+| | s mod 4 | 644 | 1 (1 0 0 0) | 0 | 0 |
 | rung 2, l2acc | 0 | 1936 | 117 (54 20 22 21) | 16 | 15 |
 | | s mod 4 | 1927 | 119 (27 25 30 37) | 15 | 10 |
 

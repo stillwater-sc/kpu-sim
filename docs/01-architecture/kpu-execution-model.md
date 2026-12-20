@@ -92,6 +92,31 @@ L1 is a collection of **stream buffers** (edge registers) feeding the systolic a
 | Capacity | Matches systolic array dimensions |
 | Organization | West buffers (A rows), North buffers (B columns) |
 
+### The Static Data Path
+
+The compute tile's data path is **fixed at design time**, and the program adapts to it (#941):
+
+- The Streamer requests **one L2 vector**, one L2 row, and writes it into **one L1 stream buffer**, which streams
+  it into one lane of the array. So the L2 row's elements, the stream buffer's depth and the array's side are one
+  number. They are tied by construction, not three settings.
+- **The array is square**, R x R, and an L2 row holds **R elements of the MAC's operands**: 64 bytes for a 64 x 64
+  int8 array, 256 bytes for a 64 x 64 fp32 array, 64 bytes for a 16 x 16 fp32 array. The row delivers the
+  array's regular cadence. Large arrays (64, 128, 256) are expected to be int8 or narrower, which keeps the row
+  reasonable.
+- **A wider element takes more rows, never a wider row.** An int8 array's int32 results take 4 consecutive rows
+  a result vector, and the Combiner writes them one a beat.
+- **The algorithm decomposition is the adaptive part.** A larger operator is decomposed into block operators the
+  L2/L1/array path executes. L2 holds the set of tiles a *pipelined* block operator needs, so the array's fill and
+  drain overlap the next tile's work. Two operands per call is not enough.
+- **Allocation follows reuse.** A correct allocation never deadlocks or live-locks. If one does, the tile
+  allocation is wrong, and a refusal reports that bug. It does not fix it.
+
+A deck states the row (`cluster.compute_tile.l2.row_bytes`), and reading the deck refuses a row that is not its
+array's side of its MAC's operands, or an array that is not square (`cluster_problem`,
+`include/sw/kpu/program/platform/deployment_spec.hpp`). To run another number system on a deck, use `set_mac`,
+which moves the row with the MAC. Never set the row, the depth or the array alone to make a program fit: decompose
+the program instead.
+
 ---
 
 ## Component Execution Models
@@ -391,3 +416,4 @@ include/sw/kpu/behavioral/
 | Date | Change |
 |------|--------|
 | 2025-01-14 | Initial version documenting correct dataflow semantics |
+| 2026-12-19 | The static data path (#941): a square array, its L2 row the side of its MAC's operands, the L1 stream buffers as deep; the decomposition adapts |

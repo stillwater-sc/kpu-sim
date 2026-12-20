@@ -19,7 +19,7 @@
 //
 //   program_run_levels [--program <file.csp>] [--deploy <spec.json>]
 //
-// The deployment is a mesh (dmm_mesh): tests/program/deploy/kpu_dmm_1x1_s1.json is kpu_s1's machine.
+// The deployment is a mesh (dmm_mesh): tests/program/deploy/kpu_dmm_1x1_s1.json is one node with S1's capacities, a 128 x 128 int8 array (#941).
 //
 // Exit codes: 0 = every level that checks values agrees with L-B, or did not run because the mesh machine does not
 // model the program yet (L-CA "not run": the run passes on L-B and its trace's replay, decided 2026-12-05); 1 = a

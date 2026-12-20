@@ -17,7 +17,7 @@ unvalidated, not cheaper.
 ## `program_run_levels`
 
 ```bash
-build/examples/program/program_run_levels                    # a corpus matmul on kpu_s1's machine
+build/examples/program/program_run_levels                    # a corpus matmul on the s1 mesh node
 build/examples/program/program_run_levels --program tests/program/csp2/matmul_int8_8_t4.csp
 build/examples/program/program_run_levels --program <file.csp> --deploy <spec.json>
 ```
@@ -26,7 +26,7 @@ build/examples/program/program_run_levels --program <file.csp> --deploy <spec.js
 `run_levels.cpp`. It does what `kpu-run` does, without the tool's options or records.
 
 **What.** It reads a `csp 2` program, the one program format, and a deployment (a mesh:
-`tests/program/deploy/kpu_dmm_1x1_s1.json` is kpu_s1's machine), and loads the program on the `VirtualPlatform`
+`tests/program/deploy/kpu_dmm_1x1_s1.json` is one node with S1's capacities), and loads the program on the `VirtualPlatform`
 (`load_mesh`), which checks it against the deployment. Then:
 - **The oracle** (`mesh_reference`): L-B runs it, its tile-op trace is made, and the trace's replay must reproduce L-B.
 - **Every level** (`run_mesh`): L-B's values; L-T1's makespan, and its values, applied in its timed order and
