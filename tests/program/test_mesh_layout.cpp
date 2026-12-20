@@ -623,9 +623,9 @@ TEST_CASE("cluster slot sizes: L3 slot_bytes, L2 rows_per_slot and row_bytes, de
     CHECK(plain.device(0).cluster->compute_tile.l2.row_bytes == 64u);
     CHECK(to_json(plain).find("slot_bytes") == std::string::npos);   // a default deck's bytes stay as they were
     CHECK(to_json(plain).find("rows_per_slot") == std::string::npos);
-    const DeploymentSpec set = from_json(with("\"l2\": {", "\"rows_per_slot\": 32, \"row_bytes\": 128"));
+    const DeploymentSpec set = from_json(with("\"l2\": {", "\"rows_per_slot\": 32, \"row_bytes\": 64"));
     CHECK(set.device(0).cluster->compute_tile.l2.rows_per_slot == 32u);
-    CHECK(set.device(0).cluster->compute_tile.l2.row_bytes == 128u);
+    CHECK(set.device(0).cluster->compute_tile.l2.row_bytes == 64u);
     const std::string once = to_json(set);
     CHECK(to_json(from_json(once)) == once);
     const DeploymentSpec l3 = from_json(with("\"l3_tile\": {", "\"slot_bytes\": 8192"));
@@ -633,6 +633,30 @@ TEST_CASE("cluster slot sizes: L3 slot_bytes, L2 rows_per_slot and row_bytes, de
     CHECK(to_json(from_json(to_json(l3))) == to_json(l3));
     CHECK_THROWS_WITH(from_json(with("\"l3_tile\": {", "\"slot_bytes\": 100")), Catch::Matchers::ContainsSubstring("whole 64-byte beats"));
     CHECK_THROWS_WITH(from_json(with("\"l2\": {", "\"row_bytes\": 96")), Catch::Matchers::ContainsSubstring("whole 64-byte beats"));
+    // The row is the array's, not a knob (#941): a 64 x 64 int8 array's row is its side of int8 operands, 64 bytes.
+    CHECK_THROWS_WITH(from_json(with("\"l2\": {", "\"row_bytes\": 128")),
+                      Catch::Matchers::ContainsSubstring("row_bytes is 128; an L2 row holds the 64-element side of int8 operands, 64 bytes"));
+}
+
+TEST_CASE("the data path is fixed at design: a square array, its L2 row the side of its MAC's operands (#941)",
+          "[program][platform][mesh]") {
+    DeploymentSpec s = dmm2x2();
+    auto& k = s.devices.at(0).cluster->compute_tile;
+    REQUIRE(s.validate().empty());
+    CHECK(l2_row_bytes_of(k.fabric) == 64u);   // 64 int8 operands
+    // Another MAC through set_mac: the row follows, 64 fp32 operands. Set alone, the deck is refused.
+    DeploymentSpec fp32 = s;
+    set_mac(fp32.devices.at(0).cluster->compute_tile, "fp32");
+    CHECK(fp32.devices.at(0).cluster->compute_tile.l2.row_bytes == 256u);
+    CHECK(fp32.validate().empty());
+    DeploymentSpec alone = s;
+    alone.devices.at(0).cluster->compute_tile.fabric.mac = "fp32";
+    CHECK_THAT(alone.validate(), Catch::Matchers::ContainsSubstring(
+                                     "row_bytes is 64; an L2 row holds the 64-element side of fp32 operands, 256 bytes"));
+    // A non-square array: its L1 stream buffers' depth would differ by side.
+    DeploymentSpec oblong = s;
+    oblong.devices.at(0).cluster->compute_tile.fabric.pe_rows = 128;
+    CHECK_THAT(oblong.validate(), Catch::Matchers::ContainsSubstring("fabric is 128 x 64; the array is square"));
 }
 
 TEST_CASE("cluster slot sizes are validated for a spec built in C++, as the reader checks them (#759)", "[program][platform][mesh]") {

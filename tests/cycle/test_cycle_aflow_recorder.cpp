@@ -800,11 +800,14 @@ TEST_CASE("aflow: a run that faults keeps its failing clock's PE frame, and says
 TEST_CASE("aflow: a sequence of 8 tiles streams through stream buffers as deep as the array, a vector a tile (version 5)",
           "[cycle][aflow][dmm]") {
     // docs/plans/block-algebra-programs.md §3.1 (decisions A1, A10): 16 x 16 x 128 scheduled as one command on the
-    // 16 x 16 pe16 array (the generator's --tile-k 128): a sequence of 8 A tiles and 8 B tiles, 16 x 16 each. Each
-    // stream buffer holds 16 elements, so each lane streams one vector a tile, 8 vectors of 16, one L2 read each,
+    // 16 x 16 fp32 pe16 array (the generator's --tile-k 128): a sequence of 8 A tiles and 8 B tiles, 16 x 16 each.
+    // Each stream buffer holds 16 elements, so each lane streams one vector a tile, 8 vectors of 16, one L2 read each,
     // written as the one before it leaves; the run computes L-B's values.
-    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1_pe16.json");
+    pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1_pe16.json");
+    s.devices.at(0).cluster->l3_tile.slot_bytes = 8192;   // an L3 slot holds the 16 x 128 fp32 sequence (a capacity)
+    pf::derive_mesh_views(s.devices.at(0));
     dist::gen::DistributedGemm g;
+    g.ab_type = g.c_type = "fp32";   // the deck's MAC: a 16 x 16 array is fp32 (#941)
     g.m = g.n = 16;
     g.k = 128;
     g.tile = 16;
@@ -1048,10 +1051,12 @@ TEST_CASE("aflow: the run directory's records are written whole or not at all, a
 }
 
 TEST_CASE("aflow: the receiving buffer's result rows, words and FIFOs, across both phases (version 4)", "[cycle][aflow][dmm]") {
-    // Rung 2 merged in L2 on a 16 x 16 array (#891): its first tiles interleave their results on the north chain, so
-    // both phases' FIFOs hold words, and rows wait for the L2's banks. The record is the Combiner's own steering:
-    // every word into a phase FIFO, each row's first word, whole and write, and the FIFOs' occupancy.
-    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1_pe16.json");
+    // Rung 2 merged in L2 (#891): its first tiles interleave their results on the north chain, so both phases' FIFOs
+    // hold words, and rows wait for the L2's banks. The record is the Combiner's own steering: every word into a phase
+    // FIFO, each row's first word, whole and write, and the FIFOs' occupancy. It ran on a 16 x 16 int8 array; since
+    // #941 a 16 x 16 array is fp32, whose MAC keeps a reduction in the array, so it runs on the 64 x 64 int8 array,
+    // its 16-column tiles' rows padded to the array's 64 columns.
+    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1.json");
     std::ifstream in(std::string(KPU_SOURCE_DIR) + "/tests/program/csp2/matmul_int8_32x64x32_t16_pe16_l2acc.csp");
     std::stringstream text;
     text << in.rdbuf();
@@ -1098,15 +1103,16 @@ TEST_CASE("aflow: the receiving buffer's result rows, words and FIFOs, across bo
         w.flags = rw.u8();
         words.push_back(w);
     }
-    // 16 tiles of 16 x 16, each row's 16 columns.
+    // 16 tiles of 16 x 16: each row's array's C columns, its 16 the tile's and the rest padding.
     REQUIRE(res.size() == 256);
-    CHECK(words.size() == 256 * 16);
+    CHECK(words.size() == 256 * std::size_t(C));
     CHECK(n0["counts"]["results"] == res.size());
     CHECK(n0["counts"]["rwords"] == words.size());
     std::map<std::pair<std::uint32_t, std::uint32_t>, std::vector<std::uint32_t>> clocks;
     std::set<std::uint32_t> phases;
     for (const Word& w : words) {
-        CHECK((w.flags & aflow_rword_flag::padded) == 0);
+        CHECK(((w.flags & aflow_rword_flag::padded) != 0) == (w.col >= 16));
+        if (w.flags & aflow_rword_flag::padded) continue;
         clocks[{w.command, w.row}].push_back(w.clock);
         phases.insert(w.phase);
     }

@@ -43,7 +43,7 @@ namespace {
 platform::DeviceSpecification device(const char* f, const std::string& mac) {
     platform::DeviceSpecification d = platform::read_spec_file(std::string("tests/program/deploy/") + f).device(0);
     d.cluster->compute_tile.l2.slots = 16;
-    d.cluster->compute_tile.fabric.mac = mac;
+    ::sw::kpu::program::platform::set_mac(d.cluster->compute_tile, mac);
     return d;
 }
 

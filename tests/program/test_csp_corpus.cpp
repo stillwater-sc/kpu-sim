@@ -2,7 +2,7 @@
 // tests/program/test_csp_corpus.cpp
 // The CSP corpus (docs/plans/kpu-run-csp-programs.md step 4a): the corpus programs' csp 2 forms (tests/program/csp2,
 // translated once from the flat originals: the one-format migration's M5-3a), run through the virtual platform on
-// kpu_s1's machine (kpu_dmm_1x1_s1.json), on the inputs the corpus records, against their checked-in answers:
+// the s1 mesh node (kpu_dmm_1x1_s1.json, S1's capacities on a 128 x 128 array), on the inputs the corpus records, against their checked-in answers:
 //   - CROSS-MACHINE: L-B's operands are within tolerance of the recorded .result.tileops (Release builds use
 //     -march=native, so the last bits follow the host CPU);
 //   - THE ORACLE'S CHECK: L-B's tile-op trace replays to L-B's values;

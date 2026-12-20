@@ -40,7 +40,7 @@ namespace {
 // `bufs` rounds of L2 slots; `stage` stages A's panel instead (1 x all sub-blocks).
 DistributedProgram gemm(Dim m, Dim n, Dim k, Dim tile, int bufs, bool stage = false) {
     platform::DeviceSpecification d = platform::read_spec_file("tests/program/deploy/kpu_dmm_1x1_s1.json").device(0);
-    d.cluster->compute_tile.fabric.mac = "fp32";
+    ::sw::kpu::program::platform::set_mac(d.cluster->compute_tile, "fp32");
     d.cluster->compute_tile.l2.slots = 64;
     gen::DistributedGemm g;
     g.m = m;

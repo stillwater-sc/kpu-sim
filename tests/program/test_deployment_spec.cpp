@@ -572,9 +572,12 @@ TEST_CASE("a dmm_mesh's fabric names its MAC: int8 by default, fp32, and nothing
     CHECK(from_json(text).device(0).cluster->compute_tile.fabric.mac == "int8");
     const std::string at = R"("dataflow": "os",)";
     REQUIRE(text.find(at) != std::string::npos);
+    // Another MAC is another data path: an fp32 array's L2 row is its side of fp32 operands, 256 bytes (#941).
     const auto with = [&](const std::string& mac) {
         std::string t = text;
         t.replace(t.find(at), at.size(), at + R"( "mac": ")" + mac + R"(",)");
+        const std::string l2 = R"("l2": {)";
+        if (mac == "fp32") t.insert(t.find(l2) + l2.size(), R"( "row_bytes": 256,)");
         return t;
     };
     CHECK(from_json(with("fp32")).device(0).cluster->compute_tile.fabric.mac == "fp32");

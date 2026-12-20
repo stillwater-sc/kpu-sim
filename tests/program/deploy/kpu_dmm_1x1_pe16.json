@@ -34,7 +34,8 @@
         "pe_rows": 16,
         "pe_cols": 16,
         "dataflow": "os",
-        "element_bytes": 4
+        "element_bytes": 4,
+        "mac": "fp32"
       }
     }
   },

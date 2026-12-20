@@ -19,7 +19,8 @@
     "compute_tile": {
       "l2": {
         "slots": 8,
-        "banks": 4
+        "banks": 4,
+        "row_bytes": 256
       },
       "streamers": {
         "count": 1,

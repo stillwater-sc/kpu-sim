@@ -37,7 +37,7 @@ namespace {
 
 DistributedProgram program(const gen::DistributedGemm& g) {
     platform::DeviceSpecification d = platform::read_spec_file("tests/program/deploy/kpu_dmm_1x1_s1.json").device(0);
-    d.cluster->compute_tile.fabric.mac = g.ab_type;
+    ::sw::kpu::program::platform::set_mac(d.cluster->compute_tile, g.ab_type);
     return gen::generate_distributed_gemm(g, d);
 }
 
@@ -186,7 +186,7 @@ TEST_CASE("csp 2 epilogue: a stage runs where the device has it, or the program 
     // The flat language's placement check, carried to csp 2: a gemm's epilogue on the Combiner, a drain's on the
     // BlockMover's vector unit. A unit the deck does not declare is not checked (the mesh decks declare none).
     platform::DeviceSpecification d = platform::read_spec_file("tests/program/deploy/kpu_dmm_1x1_s1.json").device(0);
-    d.cluster->compute_tile.fabric.mac = "fp32";
+    ::sw::kpu::program::platform::set_mac(d.cluster->compute_tile, "fp32");
     const auto rules = [&](const gen::DistributedGemm& g) {
         std::string v;
         for (const auto& x : check_distributed(gen::generate_distributed_gemm(g, d), d)) v += x.rule + " " + x.message + "\n";

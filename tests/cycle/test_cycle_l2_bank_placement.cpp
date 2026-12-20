@@ -49,7 +49,7 @@ Measured measure(const std::string& file, bool skew) {
     ss << in.rdbuf();
     const dist::DistributedProgram p = dist::lang::parse_distributed(ss.str());
     const DeviceSpecification d =
-        sw::kpu::program::platform::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1_pe16.json").device(0);
+        sw::kpu::program::platform::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1.json").device(0);
     DmmOptions o;
     o.l2_bank_skew = skew;
     Measured m;
@@ -101,11 +101,11 @@ TEST_CASE("L2 bank placement: the rungs at L-CA with the base bank at 0 and at s
     for (const Want& w : {Want{"matmul_int8_32x16x32_t16_pe16.csp", false, 499, 19, 16, 15},
                           Want{"matmul_int8_32x16x32_t16_pe16.csp", true, 496, 19, 15, 10},
                           // 4 tiles a command, a vector a tile into each lane (block-algebra-programs.md step 1a), and
-                          // one vector an L2 row (step 1b): a 16 x 64 tile is 64 rows, filled at about 2 clocks a row
-                          // through today's L2 (a mover's crossing, 4 banks of one write port for both fills), so the
-                          // second command waits for its tiles; the bank plan's groups size the fill
-                          Want{"matmul_int8_32x64x32_k64_pe16.csp", false, 931, 54, 0, 0},
-                          Want{"matmul_int8_32x64x32_k64_pe16.csp", true, 931, 84, 0, 0},
+                          // one vector an L2 row (step 1b). The row is the 64 x 64 int8 array's side (#941): a 16 x 64
+                          // tile is 16 rows, a lane of 64 a row (on a 16 x 16 array it was 64 rows, 931 clocks and 54
+                          // and 84 conflicts)
+                          Want{"matmul_int8_32x64x32_k64_pe16.csp", false, 644, 1, 0, 0},
+                          Want{"matmul_int8_32x64x32_k64_pe16.csp", true, 644, 1, 0, 0},
                           Want{"matmul_int8_32x64x32_t16_pe16_l2acc.csp", false, 1936, 117, 16, 15},
                           Want{"matmul_int8_32x64x32_t16_pe16_l2acc.csp", true, 1927, 119, 15, 10}}) {
         CAPTURE(w.file, w.skew);

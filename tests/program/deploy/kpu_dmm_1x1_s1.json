@@ -19,7 +19,8 @@
     "compute_tile": {
       "l2": {
         "slots": 16,
-        "banks": 4
+        "banks": 4,
+        "row_bytes": 128
       },
       "streamers": {
         "count": 2,
@@ -30,7 +31,7 @@
       },
       "fabric": {
         "pe_rows": 128,
-        "pe_cols": 64,
+        "pe_cols": 128,
         "dataflow": "os",
         "element_bytes": 4
       }

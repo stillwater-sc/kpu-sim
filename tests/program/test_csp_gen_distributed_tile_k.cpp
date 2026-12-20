@@ -38,7 +38,7 @@ namespace {
 
 platform::DeviceSpecification device(const char* f, const std::string& mac = "int8") {
     platform::DeviceSpecification d = platform::read_spec_file(std::string("tests/program/deploy/") + f).device(0);
-    d.cluster->compute_tile.fabric.mac = mac;
+    ::sw::kpu::program::platform::set_mac(d.cluster->compute_tile, mac);
     return d;
 }
 
@@ -129,7 +129,7 @@ std::string read_file(const std::string& path) {
 }  // namespace
 
 TEST_CASE("#887: tile_k = K writes one call per C tile, the whole reduction in the PEs", "[program][csp][distributed][gen][tile_k]") {
-    const platform::DeviceSpecification d = device("kpu_dmm_1x1_pe16.json");
+    const platform::DeviceSpecification d = device("kpu_dmm_1x1.json");
     const DistributedProgram p = passes(gemm(32, 32, 64, 64), d);
     const Calls c = calls(p);
     CHECK(c.open == 4);   // C's 2 x 2 tiles, one call each
@@ -149,11 +149,11 @@ TEST_CASE("#887: it writes rung 2's program, which was edited by hand before the
     std::istringstream in(read_file("tests/program/csp2/matmul_int8_32x64x32_k64_pe16.csp"));
     for (std::string line; std::getline(in, line);)
         if (line.rfind("//", 0) != 0) want += line + "\n";
-    CHECK(lang::print_distributed(gen::generate_distributed_gemm(gemm(32, 32, 64, 64), device("kpu_dmm_1x1_pe16.json"))) == want);
+    CHECK(lang::print_distributed(gen::generate_distributed_gemm(gemm(32, 32, 64, 64), device("kpu_dmm_1x1.json"))) == want);
 }
 
 TEST_CASE("#887: a smaller tile_k writes K / tile_k calls per C tile, merged in L2", "[program][csp][distributed][gen][tile_k]") {
-    const platform::DeviceSpecification d = device("kpu_dmm_1x1_pe16.json");
+    const platform::DeviceSpecification d = device("kpu_dmm_1x1.json");
     const Calls two = calls(passes(gemm(32, 32, 64, 32), d));   // K in 2 tiles of 32
     CHECK(two.open == 4);
     CHECK(two.merge == 4);
@@ -166,7 +166,7 @@ TEST_CASE("#887: a smaller tile_k writes K / tile_k calls per C tile, merged in 
 }
 
 TEST_CASE("#887: without tile_k, and with tile_k = tile, the tiles are square as before", "[program][csp][distributed][gen][tile_k]") {
-    const platform::DeviceSpecification d = device("kpu_dmm_1x1_pe16.json");
+    const platform::DeviceSpecification d = device("kpu_dmm_1x1.json");
     const std::string square = lang::print_distributed(gen::generate_distributed_gemm(gemm(32, 32, 64, 0), d));
     CHECK(lang::print_distributed(gen::generate_distributed_gemm(gemm(32, 32, 64, 16), d)) == square);
     CHECK_THAT(square, ContainsSubstring("tensor A[32,64] int8 tile 16x16 in;"));
@@ -187,16 +187,18 @@ TEST_CASE("#887: on a mesh, and in fp32", "[program][csp][distributed][gen][tile
 }
 
 TEST_CASE("#887: a K tile the machine cannot hold is refused by name", "[program][csp][distributed][gen][tile_k]") {
-    platform::DeviceSpecification d = device("kpu_dmm_1x1_pe16.json");   // L2 slots of 256 rows of 64 bytes
-    // One vector an L2 row: 512 int8 elements a lane are 32 vectors of 16, (32 - 1) x 16 + 16 = 512 rows.
+    platform::DeviceSpecification d = device("kpu_dmm_1x1.json");   // a 64 x 64 int8 array: L2 slots of 64 rows of 64 bytes
+    // One vector an L2 row: 512 int8 elements a lane are 8 vectors of 64, (8 - 1) x 64 + 16 = 464 rows.
     refused(gemm(32, 32, 512, 512), d,
-            "--tile-k 512: A's 16 x 512 and B's 512 x 16 tiles do not fit an L2 slot of 256 rows of 64 bytes, a vector a "
-            "row (16 lanes of 32 vectors of 16 bytes: 512 rows)");
-    // 128 fp32 elements a lane are 8 vectors of 64 bytes, 128 rows: they fit L2, and the 8 KiB tile is past L3's slot.
-    refused(gemm(32, 32, 128, 128, "fp32"), d, "B's 128 x 16 tiles are 8192 bytes each, larger than an L3 slot's 4096");
-    gen::DistributedGemm wide = gemm(64, 64, 64, 32);
+            "--tile-k 512: A's 16 x 512 and B's 512 x 16 tiles do not fit an L2 slot of 64 rows of 64 bytes, a vector a "
+            "row (16 lanes of 8 vectors of 64 bytes: 464 rows)");
+    // On a 16 x 16 fp32 array (slots of 256 rows of 64 bytes), 128 fp32 elements a lane are 8 vectors of 16, 128 rows:
+    // they fit L2, and the 8 KiB tile is past L3's slot.
+    const platform::DeviceSpecification f = device("kpu_dmm_1x1_pe16.json", "fp32");
+    refused(gemm(32, 32, 128, 128, "fp32"), f, "B's 128 x 16 tiles are 8192 bytes each, larger than an L3 slot's 4096");
+    gen::DistributedGemm wide = gemm(64, 64, 64, 32, "fp32");
     wide.tile = 32;   // 32 lanes of 2 vectors each, and a vector's lanes are the array's 16
-    refused(wide, d, "A's 32 x 32 and B's 32 x 32 tiles do not fit an L2 slot of 256 rows");
+    refused(wide, f, "A's 32 x 32 and B's 32 x 32 tiles do not fit an L2 slot of 256 rows");
     d.cluster->l3_tile.slot_bytes = 512;   // an L2 slot holds a 16 x 64 tile, and an L3 slot does not
     refused(gemm(32, 32, 64, 64), d, "A's 16 x 64 and B's 64 x 16 tiles are 1024 bytes each, larger than an L3 slot's 512");
     (void)gen::generate_distributed_gemm(gemm(32, 32, 32, 32), d);   // 512 bytes: it fits
