@@ -396,6 +396,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- **The data path is static, the decomposition adaptive** (#941). An L2 row holds R (or C) elements, one per array
+  lane, and the L2 width, the L1 stream-buffer depth and the array's R×C are fixed at design. This replaces decision
+  A12's fixed 64-byte row. #941 tracks where the repository does not yet follow it. Session log
+  `docs/sessions/2026-12-19_v0.11_static-datapath.md`.
+
 - **How to run the simulator and debug a run** (#905, `how-to-run-sim-and-debug-workflow.md`): from `kpu-csp-gen`
   through `kpu-run --run-dir --aflow`, the record checkers, the debug server and an SSH tunnel to its views.
   `how-to-run-data-mover-harness.txt`, a pasted summary nothing linked to, is removed.
