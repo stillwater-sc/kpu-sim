@@ -92,6 +92,13 @@ of compute tiles. A deployment without `fabric` runs as before: every call one l
 says so. Step 2 declares it on kpu_s1 only, `128 x 64` (decided 2026-10-16); the other deployments
 gain it when their arrays are stated.
 
+**Amended by #941 (2026-12-19, decks 2026-12-20).** The array is square: its side is the L1 stream
+buffers' depth, and an L2 row holds that side of the MAC's operands. So `kpu_s1.json` and
+`kpu_s1_combiner.json` declare `64 x 64` now (#945), the mesh decks refuse a non-square array (#943), and
+`kpu_s1_combiner_128x64.json` keeps the 128 x 64 fabric as a flat deck, so a reader that swaps rows and
+columns is still caught. The 128 x 64 examples and measurements below are this plan's, made on the
+deck as it was.
+
 **Which calls stream (decided 2026-10-16).** A gemm in an open accumulator (`acc C in fabric`)
 whose C tile fits the array. Its C tile occupies `r x c = min(tile, array)` PEs and a call takes its
 reduction depth in cycles, `macs / (r*c)`, so a tile smaller than the array leaves the other PEs
