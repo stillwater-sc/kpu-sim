@@ -2057,3 +2057,25 @@ TEST_CASE("run_distributed: the int8 array's full 64 x 64 int32 result, each row
     CHECK_THROWS_WITH(run_distributed(add, d, dist::distributed_inputs(add, 5)),
                       ContainsSubstring("the add's operand") && ContainsSubstring("is 64 words a lane, 4 L2 rows of 64 bytes"));
 }
+
+TEST_CASE("run_distributed: an operand the array reads cut into vectors, still held at the end, is checked by its rows "
+          "v*D + lane (#941)",
+          "[cycle][dmm][run][gemm]") {
+    // A of 16 x 32 fp32 on the pe16 deck: 16 lanes of 2 vectors of 16, lane m's vector v in row 16v + m. Fed held
+    // (reads 0) and read by the gemm, it stays in L2 after the run, and the run's L2 check reads it by its vectors' rows, not as
+    // a lane over consecutive rows (CodeRabbit, #950).
+    std::string text = kGemmAndDrain;
+    const auto cut = [&](const std::string& from, const std::string& to) {
+        const auto at = text.find(from);
+        REQUIRE(at != std::string::npos);
+        text.replace(at, from.size(), to);
+    };
+    cut("    drain X[0,0] from l2[0]:0 to l3[0]:5 reads 0 via dc0;\n", "");
+    cut("feed X[0,0] from l3[0]:0 to l2[0]:0 reads 2 via fa0;", "feed X[0,0] from l3[0]:0 to l2[0]:0 reads 0 via fa0;");
+    const DeviceSpecification d = deck("kpu_dmm_1x1_pe16.json");
+    const dist::DistributedProgram p = dist::lang::parse_distributed(text);
+    REQUIRE(unsupported(p, d).empty());
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 9));
+    INFO(report(r));
+    CHECK(r.ok);
+}

@@ -276,12 +276,15 @@ inline void validate_l2_program(const L2Program& p, std::uint32_t slots, std::ui
                     throw std::invalid_argument(at + ": a Writeback writes a lane a row; only a Move cuts lanes into vectors");
                 if (a.vector && a.span)
                     throw std::invalid_argument(at + ": a lane cut into vectors and laid over consecutive rows: one or the other");
-                // A span lays a lane wider than a row over rows of whole elements; one that fits a row is no span.
-                if (a.span && (std::uint64_t(a.span) * a.element_bytes > row_bytes || a.span >= a.lane_elements()))
+                // A span lays a lane wider than a row over rows of whole elements, as many as a row holds: one layout,
+                // the one the Combiner writes and every reader assumes. One that fits a row is no span.
+                if (a.span && (a.span != L2Action::lane_span(a.lane_elements(), a.element_bytes, row_bytes)))
                     throw std::invalid_argument(at + ": a span of " + std::to_string(a.span) + " elements of " +
                                                 std::to_string(a.element_bytes) + " bytes for lanes of " +
                                                 std::to_string(a.lane_elements()) + " in the L2's " +
-                                                std::to_string(row_bytes) + "-byte row");
+                                                std::to_string(row_bytes) + "-byte row: a span is the row's " +
+                                                std::to_string(L2Action::lane_span(a.lane_elements(), a.element_bytes, row_bytes)) +
+                                                " elements (0: the lane fits a row)");
                 // Lane m's vector v is row v·D + m: with two or more vectors a lane, the lanes fit below D.
                 if (a.vectors() > 1 && a.lanes() > a.vector)
                     throw std::invalid_argument(at + ": " + std::to_string(a.lanes()) + " lanes of " +

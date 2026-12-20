@@ -93,6 +93,8 @@ struct DistributedLayout {
     std::set<std::size_t> vectors;                            // Feeds cut into vectors, one an L2 row: only the array
                                                               // reads them (block-algebra step 1b)
     std::map<std::pair<Dim, std::uint32_t>, bool> l2_columns; // (node, L2 slot) -> its last residency by columns
+    std::map<std::pair<Dim, std::uint32_t>, std::uint32_t> l2_depth;   // (node, L2 slot) -> its last residency's vector
+                                                                       // depth D (cut into vectors), or 0
     std::uint32_t slot_bytes = 4096;
 
     struct Shape {
@@ -742,6 +744,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             epilogued.erase({t, a.to->slot});   // a fresh residency in the slot
             live[t][a.to->slot] = L2Residency{tid_of(written), written, a.reads, a.reads == 0, by_column};
             L.l2_columns[{t, a.to->slot}] = by_column;
+            L.l2_depth[{t, a.to->slot}] = depth;
         } else if (a.kind == MeshAction::Kind::Call && a.op == "getrf") {
             // The panel unit's (docs/plans/lu-at-lca.md §3.4, step 5c): it reads the tile by its rows and writes
             // the factors and the pivot, an n x 1 int32 tile, as two fresh results. The array's open chain goes
@@ -776,6 +779,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             live[t][a.to2->slot] = L2Residency{tid_of(*a.tile2), *a.tile2, a.reads2, a.reads2 == 0, false};
             L.l2_columns[{t, a.to->slot}] = false;
             L.l2_columns[{t, a.to2->slot}] = false;
+            L.l2_depth[{t, a.to->slot}] = L.l2_depth[{t, a.to2->slot}] = 0;
         } else if (a.kind == MeshAction::Kind::Call && a.op != "gemm" && a.op != "gemm_sub") {
             // A vector op on the Combiner: its own command and chain, its result an overwrite (`to ... at`)
             // or a merge into the partial there (`acc`).
@@ -876,6 +880,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
             if (!a.accumulate) {
                 live[t][a.to->slot] = L2Residency{tid_of(result), result, a.reads, a.reads == 0, false};
                 L.l2_columns[{t, a.to->slot}] = false;
+                L.l2_depth[{t, a.to->slot}] = 0;
             }
             const std::uint32_t rows = static_cast<std::uint32_t>(sz.rows);
             np.l2.push_back(a.accumulate ? l2_merge(a.to->slot, tid_of(result), rows) : l2_result(a.to->slot, tid_of(result), rows));
@@ -892,6 +897,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                 else epilogued.erase({t, a.to->slot});
                 live[t][a.to->slot] = L2Residency{tid_of(a.tile), a.tile, a.reads, a.reads == 0, false};
                 L.l2_columns[{t, a.to->slot}] = false;
+                L.l2_depth[{t, a.to->slot}] = 0;
             } else if (!chain[t] || chain[t]->slot != a.to->slot) {
                 // The array accumulates one chain at a time, over K: an acc into another result starts a
                 // chain of its own, whose result the Combiner merges into the partial in that slot.
@@ -1145,16 +1151,19 @@ inline DistributedRun run_distributed(const dist::DistributedProgram& p, const p
             const bool by_column = bc != L.l2_columns.end() && bc->second;
             const Dim lanes = by_column ? sh.cols : sh.rows, along = by_column ? sh.rows : sh.cols;
             // A lane wider than the row is over N consecutive rows (#941): element e in row lane·N + e·w / row, at its
-            // offset in it.
+            // offset in it. A lane cut into vectors of D (the array's) has its vector v in row v·D + lane.
             const std::uint32_t rb = n.config().l2.row_bytes;
-            const std::uint32_t N = L2Action::lane_rows_of(static_cast<std::uint32_t>(along), w, rb);
+            const auto dd = L.l2_depth.find({t, s});
+            const std::uint32_t D = dd != L.l2_depth.end() ? dd->second : 0;
+            const bool cut = L2Action::dense_vectors(static_cast<std::uint32_t>(along), D) > 1;
+            const std::uint32_t N = cut ? 1 : L2Action::lane_rows_of(static_cast<std::uint32_t>(along), w, rb);
             for (Dim lane = 0; lane < lanes; ++lane) {
                 bool same = true;
                 std::vector<std::uint8_t> got;
                 std::uint32_t got_row = std::numeric_limits<std::uint32_t>::max();
                 for (Dim e = 0; e < along && same; ++e) {
-                    const std::size_t off = std::size_t(e) * w;
-                    const auto row = static_cast<std::uint32_t>(lane * N + (N > 1 ? off / rb : 0));
+                    const std::size_t off = cut ? std::size_t(e % D) * w : std::size_t(e) * w;
+                    const auto row = static_cast<std::uint32_t>(cut ? (e / D) * D + lane : lane * N + (N > 1 ? off / rb : 0));
                     if (row != got_row) {
                         got = l2.bank_row(l2.bank(s, row), l2.index(s, row));
                         got_row = row;

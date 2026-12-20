@@ -616,6 +616,9 @@ TEST_CASE("cluster slot sizes: L3 slot_bytes, L2 rows_per_slot and row_bytes, de
     CHECK(declared.device(0).cluster->l3_tile.slot_bytes == 16384u);
     CHECK(declared.device(0).cluster->compute_tile.l2.rows_per_slot == 256u);
     CHECK(to_json(from_json(to_json(declared))) == to_json(declared));
+    const DeploymentSpec reread = from_json(to_json(declared));   // the sizes survive the round trip, not only the text
+    CHECK(reread.device(0).cluster->l3_tile.slot_bytes == 16384u);
+    CHECK(reread.device(0).cluster->compute_tile.l2.rows_per_slot == 256u);
     // The defaults, on the same deck with its two fields at their defaults.
     DeploymentSpec plain = dmm2x2();
     plain.devices.at(0).cluster->l3_tile.slot_bytes = 4096;

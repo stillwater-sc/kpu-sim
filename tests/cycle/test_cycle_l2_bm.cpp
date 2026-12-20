@@ -414,6 +414,10 @@ TEST_CASE("A lane wider than the L2's row over consecutive rows: lane m in rows 
                           ContainsSubstring("a span of 32 elements of 4 bytes for lanes of 20 in the L2's 64-byte row"));
         CHECK_THROWS_WITH(L2BmRig(L2Program{l2_move_dense(0, tile(0), kIn, 4, 8, 4, false, 0, 8)}, o),
                           ContainsSubstring("a span of 8 elements of 4 bytes for lanes of 8"));
+        // A span short of the row's elements is another layout than the Combiner writes: refused (CodeRabbit, #950).
+        CHECK_THROWS_WITH(L2BmRig(L2Program{l2_move_dense(0, tile(0), kIn, 4, 20, 4, false, 0, 12)}, o),
+                          ContainsSubstring("a span of 12 elements of 4 bytes for lanes of 20 in the L2's 64-byte row: a span "
+                                            "is the row's 16 elements"));
     }
 }
 
