@@ -954,8 +954,9 @@ private:
 // lane depth, `a_depth` (R) or `b_depth` (C); a depth of 0 reads a lane a row.
 // Raises std::invalid_argument naming the slot and the first read that differs, or where each of
 // the queues is stuck.
+// `row_bytes`: the L2's row, so an array result row wider than it is N consecutive rows (#941); 0: one row a result row.
 inline void check_feeds(const StreamerProgram& commands, const PanelProgram& panel, const L2Program& l2,
-                        std::uint32_t a_depth = 0, std::uint32_t b_depth = 0) {
+                        std::uint32_t a_depth = 0, std::uint32_t b_depth = 0, std::uint32_t row_bytes = 0) {
     using Read = std::pair<std::string, std::uint64_t>;   // the tile, its rows (wide: a count never wraps)
     std::map<std::uint32_t, std::vector<Read>> feeds, reads, panel_feeds, panel_reads;
     // Each Streamer Feed's producer: the Move that opened its residency, in the L2 program's order (none: a Result).
@@ -1083,9 +1084,14 @@ inline void check_feeds(const StreamerProgram& commands, const PanelProgram& pan
                 throw std::invalid_argument(slot + "command " + std::to_string(i) + "'s result tile " +
                                             res.tile.to_string() + " has no Result in the L2 program");
             const L2Action& a = l2[v[at]];
-            if (!(a.tile == res.tile) || a.rows != commands[i].a.lanes)
+            // An array result row of w int32 takes N consecutive L2 rows when it is wider than one (#941).
+            const std::uint64_t want = std::uint64_t(commands[i].a.lanes) *
+                                       (commands[i].vector || row_bytes == 0
+                                            ? 1
+                                            : L2Action::lane_rows_of(commands[i].b.lanes, 4, row_bytes));
+            if (!(a.tile == res.tile) || a.rows != want)
                 throw std::invalid_argument(slot + "command " + std::to_string(i) + "'s result is " +
-                                            res.tile.to_string() + ", " + std::to_string(commands[i].a.lanes) +
+                                            res.tile.to_string() + ", " + std::to_string(want) +
                                             " rows; the L2 program's Result is " + a.tile.to_string() + ", " +
                                             std::to_string(a.rows) + " rows");
             if (a.merge != res.merge)

@@ -2007,3 +2007,75 @@ TEST_CASE("run_distributed: a merge into a Feed's residency, one the array reads
     CHECK_FALSE(r.ok);
     CHECK_THAT(r.failure, ContainsSubstring("D4 slot l2[0]:0: its results expect 0 merge(s), and the program makes 1"));
 }
+
+TEST_CASE("run_distributed: the int8 array's full 64 x 64 int32 result, each row over 4 L2 rows, as L-B (#941)",
+          "[cycle][dmm][run][gemm]") {
+    // An L2 row holds the array's side of int8 operands, 64 bytes; a result row of 64 int32 is 256 bytes, so it takes
+    // 4 consecutive rows and the row never widens. The deck's slots hold the whole result tile: 256 rows of 64 bytes,
+    // 16 KiB in L3. Two C tiles a node and K of two tiles, k outer: the chains interleave, so each C tile's second
+    // call merges into its partial in L2, the Combiner reading the partial's 4 rows a result row back.
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    REQUIRE(d.cluster->compute_tile.l2.row_bytes == 64);
+    REQUIRE(d.cluster->compute_tile.l2.rows_per_slot == 256);
+    const dist::DistributedProgram p = dist::gen::generate_distributed_gemm({64, 128, 128, 64}, d);
+    REQUIRE(unsupported(p, d).empty());
+    // The plan lays C over 4 rows a lane: its Result, its merge and its Drain's Writeback are 256 rows.
+    const DistributedPlan plan = plan_distributed(p, d, in_order(p));
+    std::size_t results = 0, merges = 0, writebacks = 0;
+    for (const L2Action& a : plan.program.nodes.at(0).l2) {
+        if (a.kind == L2Action::Kind::Result) {
+            CHECK(a.rows == 256);
+            ++(a.merge ? merges : results);
+        }
+        if (a.kind == L2Action::Kind::Writeback) {
+            CHECK(a.rows == 256);
+            CHECK(a.span == 16);   // 16 int32 a 64-byte row
+            ++writebacks;
+        }
+    }
+    CHECK(results == 2);
+    CHECK(merges == 2);
+    CHECK(writebacks == 2);
+    for (std::uint32_t seed : {5u, 11u}) {
+        CAPTURE(seed);
+        const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, seed));
+        INFO(report(r));
+        CHECK(r.ok);   // C in L3, L2 and DRAM is L-B's, word for word
+    }
+    // An init streams C's rows into the array, and a vector op reads its operands' rows, one L2 row a lane so far: a
+    // tile over 4 rows a lane is refused by the planner, before the machine is built, until they read them (#941's
+    // next step).
+    dist::gen::DistributedGemm acc{64, 128, 128, 64};
+    acc.init = "accumulate";
+    const dist::DistributedProgram pa = dist::gen::generate_distributed_gemm(acc, d);
+    CHECK_THROWS_AS(run_distributed(pa, d, dist::distributed_inputs(pa, 5)), DistributedUnsupported);
+    CHECK_THROWS_WITH(run_distributed(pa, d, dist::distributed_inputs(pa, 5)),
+                      ContainsSubstring("a gemm's init") &&
+                          ContainsSubstring("is 64 words a lane, 4 L2 rows of 64 bytes; it reads one L2 row a lane so far"));
+    const dist::DistributedProgram add = dist::gen::generate_distributed_add({64, 64, 64}, d);
+    CHECK_THROWS_AS(run_distributed(add, d, dist::distributed_inputs(add, 5)), DistributedUnsupported);
+    CHECK_THROWS_WITH(run_distributed(add, d, dist::distributed_inputs(add, 5)),
+                      ContainsSubstring("the add's operand") && ContainsSubstring("is 64 words a lane, 4 L2 rows of 64 bytes"));
+}
+
+TEST_CASE("run_distributed: an operand the array reads cut into vectors, still held at the end, is checked by its rows "
+          "v*D + lane (#941)",
+          "[cycle][dmm][run][gemm]") {
+    // A of 16 x 32 fp32 on the pe16 deck: 16 lanes of 2 vectors of 16, lane m's vector v in row 16v + m. Fed held
+    // (reads 0) and read by the gemm, it stays in L2 after the run, and the run's L2 check reads it by its vectors' rows, not as
+    // a lane over consecutive rows (CodeRabbit, #950).
+    std::string text = kGemmAndDrain;
+    const auto cut = [&](const std::string& from, const std::string& to) {
+        const auto at = text.find(from);
+        REQUIRE(at != std::string::npos);
+        text.replace(at, from.size(), to);
+    };
+    cut("    drain X[0,0] from l2[0]:0 to l3[0]:5 reads 0 via dc0;\n", "");
+    cut("feed X[0,0] from l3[0]:0 to l2[0]:0 reads 2 via fa0;", "feed X[0,0] from l3[0]:0 to l2[0]:0 reads 0 via fa0;");
+    const DeviceSpecification d = deck("kpu_dmm_1x1_pe16.json");
+    const dist::DistributedProgram p = dist::lang::parse_distributed(text);
+    REQUIRE(unsupported(p, d).empty());
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 9));
+    INFO(report(r));
+    CHECK(r.ok);
+}

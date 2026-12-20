@@ -144,6 +144,18 @@ StreamerProgram one_commands(const One& o) {
 
 }  // namespace
 
+TEST_CASE("The compute machine counts a result row over N L2 rows: a Result of one row a result row is refused (#941)",
+          "[cycle][combiner]") {
+    // 4 int32 a result row are 16 bytes; in 8-byte rows they take 2 rows each, so the Result is 8 rows, not 4.
+    const One o{4, 4, 1, {}};
+    ComputeRig::Options opt;
+    opt.l2.row_bytes = 8;
+    opt.bus_bytes = 8;
+    CHECK_THROWS_WITH(ComputeRig(one_program(o), one_commands(o), opt),
+                      ContainsSubstring("'s result is") && ContainsSubstring("8 rows; the L2 program's Result is") &&
+                          ContainsSubstring("4 rows"));
+}
+
 TEST_CASE("Rung 3: a chain writes its result tile only at its end, into L2 and back to L3 exact",
           "[cycle][combiner]") {
     for (std::uint32_t blocks : {1u, 3u}) {
@@ -602,7 +614,23 @@ TEST_CASE("The result tiles are checked before anything runs", "[cycle][combiner
     StreamerCommand bias = c;
     bias.result->epilogue.bias = {1, 2};
     CHECK_THROWS_WITH(Streamer("st", d, cfg, {bias}), ContainsSubstring("a bias of 2 for 4 columns"));
-    CHECK_THROWS_WITH(Combiner("cmb", d, Combiner::Config{4, 4, 8}, {c}), ContainsSubstring("8-byte row"));
+    // A result row wider than the L2's row takes N consecutive rows (#941): 4 int32 in 8-byte rows are 2 rows each. A
+    // row under one word is refused; so is a crossing into the L2 that cannot hold a result row's rows.
+    CHECK_NOTHROW(Combiner("cmb", d, Combiner::Config{4, 4, 8}, {c}));
+    CHECK_THROWS_WITH(Combiner("cmb", d, Combiner::Config{4, 4, 2}, {c}), ContainsSubstring("2-byte row"));
+    // A row over several holds whole words, or a word would straddle two rows; in one row, any row of a word or more.
+    CHECK_THROWS_WITH(Combiner("cmb", d, Combiner::Config{4, 4, 6}, {c}), ContainsSubstring("6-byte row"));
+    CHECK_NOTHROW(Combiner("cmb", d, Combiner::Config{4, 4, 18}, {c}));
+    {
+        Simulator sim;
+        Domain& k = sim.add_domain(Domain::from_ghz("kpu", 1.0));
+        auto& cmb = sim.add<Combiner>("cmb", k, Combiner::Config{4, 4, 8}, StreamerProgram{c});
+        std::vector<Link<ArrayResult>*> north;
+        for (int j = 0; j < 4; ++j) north.push_back(&sim.link<ArrayResult>("north " + std::to_string(j), cmb, cmb, 4));
+        auto& narrow = sim.link<L2RowWrite>("writes", cmb, cmb, 1);
+        CHECK_THROWS_WITH(cmb.connect(north, narrow),
+                          ContainsSubstring("result rows take 2 L2 rows each, and the crossing into the L2 holds 1"));
+    }
     // The L2 program's Results agree with the commands' result tiles.
     const One o{4, 4, 1, {}};
     CHECK_NOTHROW(check_feeds(one_commands(o), one_program(o), kDepth, kDepth));

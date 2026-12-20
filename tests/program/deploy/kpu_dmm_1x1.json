@@ -8,6 +8,7 @@
   "cluster": {
     "l3_tile": {
       "capacity_tiles": 16,
+      "slot_bytes": 16384,
       "banks": 4,
       "bank_ports": 1,
       "block_movers": {
@@ -19,7 +20,8 @@
     "compute_tile": {
       "l2": {
         "slots": 8,
-        "banks": 4
+        "banks": 4,
+        "rows_per_slot": 256
       },
       "streamers": {
         "count": 1,

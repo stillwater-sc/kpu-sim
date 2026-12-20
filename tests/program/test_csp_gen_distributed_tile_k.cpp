@@ -187,10 +187,10 @@ TEST_CASE("#887: on a mesh, and in fp32", "[program][csp][distributed][gen][tile
 }
 
 TEST_CASE("#887: a K tile the machine cannot hold is refused by name", "[program][csp][distributed][gen][tile_k]") {
-    platform::DeviceSpecification d = device("kpu_dmm_1x1.json");   // a 64 x 64 int8 array: L2 slots of 64 rows of 64 bytes
+    platform::DeviceSpecification d = device("kpu_dmm_1x1.json");   // a 64 x 64 int8 array: L2 slots of 256 rows of 64 bytes
     // One vector an L2 row: 512 int8 elements a lane are 8 vectors of 64, (8 - 1) x 64 + 16 = 464 rows.
     refused(gemm(32, 32, 512, 512), d,
-            "--tile-k 512: A's 16 x 512 and B's 512 x 16 tiles do not fit an L2 slot of 64 rows of 64 bytes, a vector a "
+            "--tile-k 512: A's 16 x 512 and B's 512 x 16 tiles do not fit an L2 slot of 256 rows of 64 bytes, a vector a "
             "row (16 lanes of 8 vectors of 64 bytes: 464 rows)");
     // On a 16 x 16 fp32 array (slots of 256 rows of 64 bytes), 128 fp32 elements a lane are 8 vectors of 16, 128 rows:
     // they fit L2, and the 8 KiB tile is past L3's slot.
