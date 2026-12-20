@@ -93,7 +93,7 @@ inline ComputeParts build_compute(Simulator& sim, Domain& kpu, Domain& l2d, Comp
                                       PanelUnit::Config{o.panel_lanes, o.panel_fma_latency, o.panel_div_latency,
                                                         o.l2.slots, o.l2.row_bytes},
                                       o.panel, program);
-    check_feeds(commands, o.panel, program, o.lanes, cols);
+    check_feeds(commands, o.panel, program, o.lanes, cols, o.l2.row_bytes);   // a result row over N rows (#941)
     BlockMover& bm = *p.bm;
     L2& l2 = *p.l2;
     Streamer& st = *p.st;

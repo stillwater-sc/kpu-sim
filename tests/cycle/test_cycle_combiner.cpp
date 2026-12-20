@@ -144,6 +144,18 @@ StreamerProgram one_commands(const One& o) {
 
 }  // namespace
 
+TEST_CASE("The compute machine counts a result row over N L2 rows: a Result of one row a result row is refused (#941)",
+          "[cycle][combiner]") {
+    // 4 int32 a result row are 16 bytes; in 8-byte rows they take 2 rows each, so the Result is 8 rows, not 4.
+    const One o{4, 4, 1, {}};
+    ComputeRig::Options opt;
+    opt.l2.row_bytes = 8;
+    opt.bus_bytes = 8;
+    CHECK_THROWS_WITH(ComputeRig(one_program(o), one_commands(o), opt),
+                      ContainsSubstring("'s result is") && ContainsSubstring("8 rows; the L2 program's Result is") &&
+                          ContainsSubstring("4 rows"));
+}
+
 TEST_CASE("Rung 3: a chain writes its result tile only at its end, into L2 and back to L3 exact",
           "[cycle][combiner]") {
     for (std::uint32_t blocks : {1u, 3u}) {
