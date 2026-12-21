@@ -180,8 +180,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   breaks one rule (a slot past the L3, a channel nothing sends on, a push to a node out of reach, a feed from an
   empty slot, a declared read never made, a drain into another node). The twin is refused by the rule it breaks,
   D2, D3 or D4, or by the reader. All seven matched their expectations as first written.
-  The sidecar's format is in the ladder's README. Still to come: M4b, the compositions, the twins in the records, the
-  machine records' expectations and a sweep. M6/M7 wait until L1 is modelled (the user's decisions, 2026-12-20).
+  `ladder_records` runs each rung with `kpu-run --run-dir`:
+  - every record passes its checker (TF1–TF17, the dflow checks, M1–M11);
+  - each L3 residency's tile, module, slot and bank are as stated;
+  - each DMA engine's DRAM traffic is as stated;
+  - three record twins fail by exactly their rules (TF12; TF17 with TF16; M5).
+  The sidecar's format is in the ladder's README. Still to come: M4b, the compositions and a sweep. M6/M7 wait until L1 is modelled (the user's decisions, 2026-12-20).
 
 - **A sweep: one csp 2 program on several deployments** (#782, #933). `kpu-run --program P --deploy A --deploy B ...`
   runs the program once on each deployment, each a full run (every level, every check against L-B), then prints a
@@ -435,6 +439,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   starts from an empty directory and replays its trace (`kpu_run_matmul_guide_*_l0`).
 
 ### Fixed
+
+- **A csp 2 tile-flow record places each L3 residency in its slot's bank** (#937). The record declared one L3 bank
+  and put every residency in bank 0, while its own L-T2 transactions used the slot's bank of the deck's interleave
+  (slot % banks): `l3[1]:6` was bank 0 in the residency table and bank 2 in the transaction table. The record now
+  takes the deck's L3 banks (`l3_banks`), and TF12 checks every residency against them. The movement ladder's
+  records check found it.
 
 - **A generated elementwise program no longer deadlocks with many tiles a node** (#813, #931). Row 0's DMA engine did
   every load before any store, so with more tiles than the L3 slots hold, its first store waited behind loads that

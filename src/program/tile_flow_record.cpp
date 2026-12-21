@@ -109,7 +109,10 @@ TileFlowRecord build_csp2_record(const csp::DistributedProgram& p, const csp::Di
     }
     rec.unmodelled = {"l1", "dmabuf"};
     rec.phases = true;
-    rec.l3_banks = 1;                  // every residency carries its address; banks are untimed (#417)
+    // Every residency carries its address, its bank the slot's in the deck's interleave (slot % banks), as L-T2's
+    // transactions and L-CA's slots place it. Banks are untimed at L-T1 (#417), so only the address says the bank;
+    // one bank for every slot made the record contradict its own L-T2 transactions (the movement ladder, #937).
+    rec.l3_banks = d.cluster ? std::max<std::uint32_t>(1, d.cluster->l3_tile.banks) : 1;
     for (const std::uint64_t c : l2_cap) rec.l2_slots = std::max<std::uint32_t>(rec.l2_slots, static_cast<std::uint32_t>(c));
     rec.element_bytes = d.element_bytes;
     for (const std::string& name : operands.operand_order()) {
@@ -213,7 +216,7 @@ TileFlowRecord build_csp2_record(const csp::DistributedProgram& p, const csp::Di
         const Dim n = hd.slot.node;
         if (hd.slot.pool == csp::SlotRef::Pool::L3) {
             rec.residency.push_back({tile_id(hd.tile), l3(n), hd.t0, hd.t1, static_cast<std::uint8_t>(hd.held ? Residency::Held : 0),
-                                     static_cast<std::uint32_t>(n), hd.slot.slot, 0});
+                                     static_cast<std::uint32_t>(n), hd.slot.slot, hd.slot.slot % rec.l3_banks});
         } else {
             // A result's slot is drained, never fed; an operand's copy is fed once; a staged copy, by every call; a copy
             // held to the end (`reads 0`) by any number of calls, none included (CodeRabbit on #787).

@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""The movement ladder's machine records (#937): each rung run by kpu-run --run-dir, its records checked.
+
+For every rung with a "records" section in its sidecar (tests/program/ladder/<rung>.expect.json):
+  - kpu-run runs it on its deck into a run directory;
+  - every record passes its checker: tflow/ and lt2.tflow/ (tflow_check.py, TF1-TF17), dflow/ and lb.dflow
+    (dflow_check.py), and each DMA engine's mem*.mflow (mflow_check.py, M1-M11);
+  - each engine's DRAM traffic is the sidecar's: its loads, stores and bytes read and written. An engine the sidecar
+    does not name moved nothing;
+  - each record twin, a copy of one record with fields edited, fails its checker by exactly the rules it states: its
+    rule (with a piece of the message), and any other the edit breaks too. A checker that passes the broken twin
+    checks nothing.
+
+usage: check_records.py <kpu-run> <out dir> [rung ...]
+"""
+
+import json
+import shutil
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[2]
+TRACE = ROOT / "tools" / "trace"
+DECKS = ROOT / "tests" / "program" / "deploy"
+CHECKERS = {"tflow": "tflow_check.py", "dflow": "dflow_check.py", "mflow": "mflow_check.py"}
+
+
+def kind(record):
+    """The checker a record takes, from its name: tflow/, lt2.tflow/, dflow/, lb.dflow, mem*.mflow."""
+    for k in ("mflow", "tflow", "dflow"):
+        if record.endswith(k):
+            return k
+    raise ValueError(f"no checker for {record}")
+
+
+def check(record_path, *extra):
+    """The checker's report on a record: (exit code, report or None)."""
+    p = subprocess.run([sys.executable, str(TRACE / CHECKERS[kind(record_path.name)]), str(record_path), "--json",
+                        *extra], capture_output=True, text=True)
+    try:
+        return p.returncode, json.loads(p.stdout)
+    except json.JSONDecodeError:
+        return p.returncode, None
+
+
+def edit_column(bundle, table, column, row, value):
+    """Set one cell of a columnar record's table (its manifest names each column's file, offset and type)."""
+    manifest = json.loads((bundle / "manifest.json").read_text())
+    t = manifest["tables"][table]
+    c = next(c for c in t["columns"] if c["name"] == column)
+    fmt, size = {"u8": ("<B", 1), "u16": ("<H", 2), "u32": ("<I", 4), "u64": ("<Q", 8), "f64": ("<d", 8)}[c["dtype"]]
+    if value == "makespan":
+        value = manifest["makespan"]
+    path = bundle / t["file"]
+    b = bytearray(path.read_bytes())
+    struct.pack_into(fmt, b, c["offset"] + row * size, float(value) if fmt == "<d" else int(value))
+    path.write_bytes(bytes(b))
+
+
+def rows(bundle, table):
+    """A columnar record's table, as a list of {column: value}."""
+    manifest = json.loads((bundle / "manifest.json").read_text())
+    t = manifest["tables"][table]
+    out = [{} for _ in range(t["rows"])]
+    for c in t["columns"]:
+        fmt, size = {"u8": ("<B", 1), "u16": ("<H", 2), "u32": ("<I", 4), "u64": ("<Q", 8),
+                     "f64": ("<d", 8)}[c["dtype"]]
+        b = (bundle / t["file"]).read_bytes()
+        for i in range(t["rows"]):
+            out[i][c["name"]] = struct.unpack_from(fmt, b, c["offset"] + i * size)[0]
+    return out, manifest
+
+
+def residencies(bundle):
+    """Each L3 residency of a tile-flow record, as "A[0,0] @ l3[1]:6 bank 2", sorted."""
+    res, m = rows(bundle, "residency")
+    name = lambda t: f"{m['tiles'][t][0]}[{m['tiles'][t][1]},{m['tiles'][t][2]}]"
+    return sorted(f"{name(r['tile'])} @ l3[{r['l3_tile']}]:{r['slot']} bank {r['bank']}" for r in res)
+
+
+def edit_manifest(bundle, key, value):
+    """Set a manifest field, its path dotted: dram_timing.params.tRCD."""
+    path = bundle / "manifest.json"
+    m = json.loads(path.read_text())
+    *parents, last = key.split(".")
+    node = m
+    for k in parents:
+        node = node[k]
+    node[last] = value
+    path.write_text(json.dumps(m))
+
+
+def run_rung(kpu_run, name, expect, out):
+    problems = []
+    run_dir = out / name
+    shutil.rmtree(run_dir, ignore_errors=True)
+    p = subprocess.run([kpu_run, "--program", str(HERE / f"{name}.dcsp"), "--deploy", str(DECKS / expect["deck"]),
+                        "--run-dir", str(run_dir)], capture_output=True, text=True)
+    if p.returncode != 0:
+        return [f"kpu-run exited {p.returncode}: {p.stdout[-800:]}{p.stderr[-800:]}"]
+
+    # Every record passes its checker.
+    records = sorted([x for x in run_dir.iterdir() if x.name.endswith(("tflow", "dflow", "mflow"))])
+    for r in records:
+        code, report = check(r)
+        if code != 0:
+            bad = report["violations"][:3] if report else "no report"
+            problems.append(f"{r.name}: its checker exited {code}: {bad}")
+    for want in ("tflow", "lt2.tflow", "dflow", "lb.dflow", "mem.mflow"):
+        if not (run_dir / want).exists():
+            problems.append(f"no {want} in the run directory")
+
+    # Each L3 residency's address, as stated, in both tile-flow records: its tile, module, slot and bank.
+    want_res = sorted(expect["records"]["l3"])
+    for rec in ("tflow", "lt2.tflow"):
+        if (run_dir / rec).exists():
+            got_res = residencies(run_dir / rec)
+            if got_res != want_res:
+                problems.append(f"{rec}: L3 residencies {got_res}, the sidecar says {want_res}")
+
+    # Each DMA engine's DRAM traffic, as stated; an engine not named moved nothing.
+    traffic = expect["records"]["mflow"]
+    seen = set()
+    for r in records:
+        if kind(r.name) != "mflow":
+            continue
+        code, report = check(r, "--summary")
+        s = report["summary"] if report else {}
+        device = s.get("device", "")
+        engine = next((e for e in traffic if device.endswith(e)), None)
+        got = {"loads": s.get("request_kinds", {}).get("load", 0), "stores": s.get("request_kinds", {}).get("store", 0),
+               "read": s.get("bytes", {}).get("read", 0), "written": s.get("bytes", {}).get("write", 0)}
+        want = traffic[engine] if engine else {"loads": 0, "stores": 0, "read": 0, "written": 0}
+        if engine:
+            seen.add(engine)
+        if got != want:
+            problems.append(f"{r.name} ({device}): DRAM traffic {got}, the sidecar says {want}")
+    for e in set(traffic) - seen:
+        problems.append(f"no .mflow record of engine {e}")
+
+    # Each record twin fails its checker by its rule.
+    for twin in expect["records"].get("twins", []):
+        what = f"twin of {twin['record']} ({twin['rule']})"
+        copy = out / f"{name}.twin" / twin["record"]
+        shutil.rmtree(copy.parent, ignore_errors=True)
+        copy.parent.mkdir(parents=True)
+        shutil.copytree(run_dir / twin["record"], copy)
+        for e in twin["edits"]:
+            if "manifest" in e:
+                edit_manifest(copy, e["manifest"], e["value"])
+            else:
+                edit_column(copy, e["table"], e["column"], e["row"], e["value"])
+        code, report = check(copy)
+        broken = sorted({v["invariant"] for v in report["violations"]}) if report else []
+        want = sorted({twin["rule"], *twin.get("also", [])})
+        hit = report and any(v["invariant"] == twin["rule"] and twin.get("message", "") in v["message"]
+                             for v in report["violations"])
+        # Exactly the rules stated: a twin that breaks its rule and another the sidecar does not name would pass
+        # whichever of the two it names.
+        if code != 1 or not hit or broken != want:
+            problems.append(f"{what}: the checker exited {code} and reported {broken or 'nothing'}; "
+                            f"the sidecar says {want}" + ("" if hit else f", {twin['rule']} with "
+                                                          f"\"{twin.get('message', '')}\""))
+    return problems
+
+
+def main(argv):
+    if len(argv) < 3:
+        print(__doc__)
+        return 2
+    kpu_run, out = argv[1], Path(argv[2])
+    out.mkdir(parents=True, exist_ok=True)
+    only = set(argv[3:])
+    failed = 0
+    checked = 0
+    for ef in sorted(HERE.glob("*.expect.json")):
+        name = ef.name[: -len(".expect.json")]
+        expect = json.loads(ef.read_text())
+        if "records" not in expect or (only and name not in only):
+            continue
+        checked += 1
+        problems = run_rung(kpu_run, name, expect, out)
+        print(f"{'FAIL' if problems else 'ok  '} {name}")
+        for p in problems:
+            print(f"     {p}")
+        failed += bool(problems)
+    if checked == 0:
+        print("no rung has a records section")
+        return 1
+    print(f"{checked - failed} of {checked} rungs' records as stated")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
