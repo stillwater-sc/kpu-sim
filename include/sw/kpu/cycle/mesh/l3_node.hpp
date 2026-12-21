@@ -300,7 +300,8 @@ public:
                                                       c.read_delay, 0, 0, c.init_lead_adjust, -1, c.array_schedule},
                                      p.commands, p.l2);
             array_ = &sim.add<PEArray>(n + ".array", kpu, PEArray::Config{R, C, c.element_bytes, false, c.fp32_mac});
-            combiner_ = &sim.add<Combiner>(n + ".combiner", kpu, Combiner::Config{C, C, c.l2.row_bytes, c.fp32_mac}, p.commands);
+            combiner_ = &sim.add<Combiner>(n + ".combiner", kpu, Combiner::Config{C, C, c.l2.row_bytes, c.fp32_mac, c.element_bytes},
+                                             p.commands);
             block(*st_, cfb + "/streamer", "streamer");
             block(*array_, cfb + "/array", "pe_array");
             block(*combiner_, cfb + "/combiner", "combiner");
@@ -342,6 +343,15 @@ public:
                     init.push_back(&sim.link<InitElement>(n + " init " + std::to_string(j), *st_, *array_, 2));
                 st_->connect_init(init);
                 array_->connect_init(init);
+            }
+            // The east receiving buffer (#962, step 6b): a pass's rows leave the array's east edge into the Combiner,
+            // one link a row, only for a program with a pass, so every other node's structure is as it was.
+            if (std::any_of(p.commands.begin(), p.commands.end(), [](const StreamerCommand& k) { return k.pass.has_value(); })) {
+                std::vector<Link<L1Element>*> east;
+                for (std::uint32_t i = 0; i < R; ++i)
+                    east.push_back(&sim.link<L1Element>(n + " east " + std::to_string(i), *array_, *combiner_, 2));
+                array_->connect_east(east);
+                combiner_->connect_east(east);
             }
             combiner_->connect(north, results);
             Streamer* st = st_;

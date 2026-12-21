@@ -44,6 +44,12 @@
 // do; it is the partial plus the array's results, int32 with wrap, the epilogue not applied (it is the
 // first tile's), and its first row REACQUIREs the slot.
 //
+// THE EAST RECEIVING BUFFER (#962, docs/plans/streamer-combiner-instructions.md step 6b) takes a pass's elements as
+// they leave the array's east edge, a link a row, in order (pe_array.hpp). A pass tile's row m is the receiver's row
+// first + m: once it holds the tile's k elements, the Combiner writes them, at the array's operand width and with the
+// tile's ReLU, into the slot's row m, one row a clock, in the program's tile order as a vector tile's. An element of
+// another command, or out of order, where the row's belongs is an L1Fault.
+//
 // The result tiles are the Streamer program's (streamer.hpp): each reduction-ending command that
 // names one, in command order, as the rows arrive.
 //
@@ -92,6 +98,8 @@ public:
         // partial, and the int32 epilogue, are refused on its results: L-B fuses each product of a reduction
         // into C, and a merge would add a separately rounded sum (docs/plans/lu-at-lca.md, Q5).
         bool fp32 = false;
+        // The array's operands' width (1: int8, 4: fp32): a pass's result row is its elements at it (#962).
+        std::uint32_t element_bytes = 1;
     };
     // A result tile's clocks: each row's write, and `result`.
     struct Record {
@@ -108,6 +116,20 @@ public:
         for (std::size_t i = 0; i < program.size(); ++i) {
             const StreamerCommand& c = program[i];
             if (!c.result) continue;
+            if (c.pass) {   // its rows from the east receiver: k elements a row, at the operands' width (#962)
+                if (!c.result->epilogue.bias.empty() || c.result->merge ||
+                    std::uint64_t(c.k) * cfg.element_bytes > cfg.row_bytes || (c.result->epilogue.relu && cfg.fp32))
+                    throw std::invalid_argument("cycle::Combiner " + this->name() + ": command " + std::to_string(i) +
+                                                "'s pass result: " + std::to_string(c.k) + " elements of " +
+                                                std::to_string(cfg.element_bytes) + " bytes into a " +
+                                                std::to_string(cfg.row_bytes) + "-byte row, overwritten, with ReLU on "
+                                                "an int8 operand at most");
+                Tile t{static_cast<std::uint32_t>(i), c.result->slot, c.result->tile, c.a.lanes, c.k, c.result->epilogue,
+                       false, std::nullopt, 1};
+                t.pass = c.pass->first;
+                tiles_.push_back(t);
+                continue;
+            }
             if (c.vector) {   // its rows come from the L1 vector buffer: k words a row
                 const bool epilogue = !c.result->epilogue.bias.empty() || c.result->epilogue.relu;
                 if (epilogue && (c.vector->fp32 || c.result->merge || c.vector->op == StreamerCommand::Vector::Op::BoxH ||
@@ -163,6 +185,12 @@ public:
         vector_in_[1] = &b;
         vector_in_[2] = c;
     }
+    // The east receiving buffer's links, one per array row (#962, step 6b): a pass's elements, out of the array's east
+    // edge. A program with no pass needs none.
+    void connect_east(std::vector<Link<L1Element>*> east) {
+        east_in_ = std::move(east);
+        east_.assign(east_in_.size(), {});
+    }
     // north: one link per column, from the array; writes: the result rows into the L2.
     void connect(std::vector<Link<ArrayResult>*> north, Link<L2RowWrite>& writes) {
         if (north.size() != config_.cols)
@@ -185,6 +213,12 @@ public:
         for (std::uint32_t j = 0; j < config_.cols; ++j)
             while (north_[j]->can_pop(now)) {
                 take(now, j, north_[j]->pop(now));
+                moved = true;
+            }
+        // The east receiving buffer (#962): each row's elements, in order, as they leave the array's east edge.
+        for (std::size_t i = 0; i < east_in_.size(); ++i)
+            while (east_in_[i]->can_pop(now)) {
+                east_[i].push_back(east_in_[i]->pop(now));
                 moved = true;
             }
         // The next merge's partial, staged: its rows read and taken as they come back, then its token.
@@ -221,11 +255,14 @@ public:
             vector_part(now, moved);
         } else if (head_ < tiles_.size() && tiles_[head_].vector) {   // its rows from the vector buffer, element by element
             vector_tile(now, moved);
+        } else if (head_ < tiles_.size() && tiles_[head_].pass) {   // its rows from the east receiver
+            east_row(now, moved);
         } else if (head_ < tiles_.size()) {
             array_row(now, moved);
         }
         bool held = false;
         for (const auto& f : fifos_) held = held || !f[0].empty() || !f[1].empty();
+        for (const auto& e : east_) held = held || !e.empty();
         if (moved || held) counters().busy();
         if (observer_) {   // the FIFOs at the end of the clock, for the record (aflow version 4); sized in observe()
             for (std::uint32_t j = 0; j < config_.cols; ++j)
@@ -246,6 +283,8 @@ public:
     [[nodiscard]] bool idle() const override {
         for (const auto& f : fifos_)
             if (!f[0].empty() || !f[1].empty()) return false;
+        for (const auto& e : east_)
+            if (!e.empty()) return false;
         // No partial's read still out, and no staged partial's token still to send.
         const bool unsent = stage_ < tiles_.size() && partial_in_ == tiles_[stage_].l2_rows() && !token_sent_;
         return asked_ == partial_in_ && !unsent && vout_.empty();
@@ -303,6 +342,7 @@ private:
         std::optional<StreamerCommand::Vector> vector;   // a vector command's: rows from the vector buffer
         std::uint32_t span = 1;   // the L2 rows of one result row: N consecutive rows, for a row wider than the L2's
         [[nodiscard]] std::uint32_t l2_rows() const { return rows * span; }
+        std::optional<std::uint32_t> pass{};   // a pass's (#962): its rows from the east receiver, row m from row pass + m
     };
     // A word in a phase FIFO: its value, and the tile and row the receiver gave it (its own counts, not the wire's).
     struct Word {
@@ -339,7 +379,7 @@ private:
             if (j != 0)
                 throw L1Fault(where(now) + ": " + from + ", phase " + std::to_string(p) + ", reached column " +
                               std::to_string(j) + " before any reached column 0");
-            while (next_ < tiles_.size() && tiles_[next_].vector) ++next_;
+            while (next_ < tiles_.size() && (tiles_[next_].vector || tiles_[next_].pass)) ++next_;
             if (next_ == tiles_.size()) throw no_tile();
             order_[p].push_back(next_++);
             live_max_[p] = std::max(live_max_[p], live(p));
@@ -551,7 +591,8 @@ private:
             const std::size_t n = order_[p][front_[p]];
             const Tile& t = tiles_[n];
             bool behind_vector = false;
-            for (std::size_t m = head_; m < n && !behind_vector; ++m) behind_vector = tiles_[m].vector && !done_[m];
+            for (std::size_t m = head_; m < n && !behind_vector; ++m)
+                behind_vector = (tiles_[m].vector || tiles_[m].pass) && !done_[m];
             if (behind_vector) continue;
             if (t.merge && !(stage_ == n && partial_in_ == t.l2_rows())) continue;
             const std::uint32_t row = static_cast<std::uint32_t>(records_[n].rows.size());
@@ -614,6 +655,51 @@ private:
             if (t.merge) start_partial(n + 1);
         }
     }
+    // A pass tile's next row (#962): when the east receiver's row `pass + row` holds its k elements, of this command,
+    // in order, the Combiner writes them, at the operands' width and with ReLU, into the slot's row, one a clock. The
+    // row waits in the receiver while the crossing into the L2 is full.
+    void east_row(Cycle now, bool& moved) {
+        const Tile& t = tiles_[head_];
+        Record& rec = records_[head_];
+        const std::uint32_t row = static_cast<std::uint32_t>(rec.rows.size());
+        const std::uint32_t lane = *t.pass + row;
+        if (lane >= east_.size())
+            throw std::logic_error(where(now) + ": command " + std::to_string(t.command) + " passes row " +
+                                   std::to_string(lane) + ", and no east receiver is connected for it");
+        auto& in = east_[lane];
+        for (std::size_t e = 0; e < in.size() && e < t.cols; ++e)
+            if (in[e].command != t.command || in[e].k != e)
+                throw L1Fault(where(now) + ": the east receiver's row " + std::to_string(lane) + " holds command " +
+                              std::to_string(in[e].command) + "'s element " + std::to_string(in[e].k) + " where command " +
+                              std::to_string(t.command) + "'s element " + std::to_string(e) + " belongs");
+        if (in.size() < t.cols) return;
+        if (writes_->credits(now) < 1) {
+            ++write_waits_;
+            return;
+        }
+        const std::uint32_t w = config_.element_bytes, bits = 8 * w;
+        std::vector<std::uint8_t> bytes(config_.row_bytes, 0);
+        for (std::uint32_t e = 0; e < t.cols; ++e) {
+            std::uint32_t v = in.front().bits;
+            in.pop_front();
+            // ReLU on the operand's signed element: a negative one is zero.
+            const bool negative = bits < 32 ? ((v >> (bits - 1)) & 1u) != 0 : (v >> 31) != 0;
+            if (t.epilogue.relu && negative) v = 0;
+            for (std::uint32_t b = 0; b < w; ++b) bytes[std::size_t(e) * w + b] = static_cast<std::uint8_t>(v >> (8 * b));
+        }
+        writes_->push(now, L2RowWrite{++id_, t.slot, row, t.l2_rows(), t.tile, std::move(bytes), false});
+        if (observer_) observer_->on_row_written(now, t.command, row, 0, t.slot, false);
+        if (row == 0) counters().accept();
+        rec.rows.push_back(now);
+        moved = true;
+        if (rec.rows.size() == t.rows) {
+            rec.result = now;
+            counters().complete();
+            done_[head_] = true;
+            advance();
+        }
+    }
+
     // The head past every tile written.
     void advance() {
         while (head_ < tiles_.size() && done_[head_]) ++head_;
@@ -633,6 +719,7 @@ private:
 
     void clear() {
         fifos_.assign(config_.cols, {});
+        east_.assign(east_in_.size(), {});
         fifo_max_.assign(config_.cols, 0);
         phase_max_.assign(config_.cols, {0, 0});
         place_.assign(config_.cols, {});
@@ -665,6 +752,8 @@ private:
     std::vector<Tile> tiles_;
     std::map<std::uint32_t, std::size_t> by_command_;   // a command's result tile
     std::vector<std::array<std::deque<Word>, 2>> fifos_;   // per column, one FIFO a phase
+    std::vector<Link<L1Element>*> east_in_;                // the east receiving buffer's links, one a row (#962)
+    std::vector<std::deque<L1Element>> east_;              // its rows' elements, in order
     std::vector<std::size_t> fifo_max_;                     // per column, both phases' at once
     std::vector<std::array<std::size_t, 2>> phase_max_;
     std::vector<std::array<Place, 2>> place_;               // per column, where it is in each phase
@@ -730,7 +819,7 @@ inline std::string receiver_refusal(const StreamerProgram& cmds) {
     }
     std::vector<std::size_t> tiles;   // the array's result tiles, in command order
     for (std::size_t m = 0; m < n; ++m)
-        if (cmds[m].result && !cmds[m].vector && cmds[m].last) tiles.push_back(m);
+        if (cmds[m].result && !cmds[m].vector && !cmds[m].pass && cmds[m].last) tiles.push_back(m);
     const auto even = [](std::int64_t g) { return g % 2 == 0 ? g : g + 1; };
     const auto rows = [&](std::size_t i) { return std::int64_t(cmds[tiles[i]].a.lanes); };
     const auto shape = [&](std::size_t i) {
@@ -747,7 +836,7 @@ inline std::string receiver_refusal(const StreamerProgram& cmds) {
     for (std::size_t m = 0, x = 0; m < n; ++m) {
         const StreamerCommand& c = cmds[m];
         if (!c.result) continue;
-        if (c.vector) {
+        if (c.vector || c.pass) {   // a pass's rows, from the east receiver, are written in order as a vector tile's
             const std::int64_t rv = c.a.lanes;
             std::int64_t done = pos[m] - std::int64_t(c.k) + rv + 2;
             if (all_written != kNone) done = std::max(done, all_written + rv);

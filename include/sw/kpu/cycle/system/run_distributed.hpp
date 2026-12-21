@@ -43,8 +43,9 @@
 // Q5), where a chain's result may not merge into an L2 partial; the Combiner's vector ops (add, sum, rowsum,
 // the box filters); transpose, the BlockMover's; and getrf, the panel unit's, with its two results, the factors
 // and the pivot (docs/plans/lu-at-lca.md §3.4, step 5c). Other tile functions are refused. Of the L1 stations
-// (#962), a gemm into the north receiver and the collect that reads it, as one command (lower_l1_stations), and a
-// stream held to the end: the Streamer's stream command, whose lane the check reads through the backdoor.
+// (#962), a gemm into the north receiver and the collect that reads it, as one command (lower_l1_stations); a stream,
+// the Streamer's stream command, whose lane the check reads through the backdoor when it is held to the end; and a
+// pass of A lanes into the east receiver with its collect, the identity recurrence, as one pass command.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -151,17 +152,18 @@ public:
     using std::invalid_argument::invalid_argument;
 };
 
-// The L1 stations L-CA runs (#962, docs/plans/streamer-combiner-instructions.md step 5, M7a): a gemm into its node's
-// north receiver and the collect that reads it are one Streamer command, the gemm's, whose result slot, reads and
-// stages are the collect's (the Combiner applies the stages as it writes the result into L2, as a call's epilogue).
-// So a program is planned as it is lowered: each such gemm writes the collect's L2 slot, through the collect's channel,
-// with its stages; each collect leaves its process, and the plan's order (lower_order). The actions keep their
-// indices, so the machine's records still name the program's steps. A stream held to the end (step 6a) is left as it
-// is. `why` is what is not run yet, in step 6b: a stream a pass reads, a pass, the east and south receivers, a
-// receiver held to the end (the backdoor's).
+// The L1 stations L-CA runs (#962, docs/plans/streamer-combiner-instructions.md steps 5 and 6). A call into one of its
+// node's receivers and the collect that reads it are one Streamer command, the call's, whose result slot, reads and
+// stages are the collect's (the Combiner applies the stages as it writes the result into L2, as a call's epilogue): a
+// gemm into north (M7a, step 5), and a pass of A lanes into east (step 6b), the identity recurrence through the array.
+// So a program is planned as it is lowered: each such call writes the collect's L2 slot, through the collect's
+// channel, with its stages; each collect leaves its process, and the plan's order (lower_order). The actions keep
+// their indices, so the machine's records still name the program's steps. A stream is left as it is: the Streamer's
+// stream command (step 6a), which a pass starts, or which the harness reads through the backdoor, held to the end.
+// `why` is what is not run yet: a pass of B lanes into the south receiver, and a receiver held to the end.
 struct L1Lowering {
     dist::DistributedProgram program;
-    std::map<std::size_t, std::size_t> collect_of;   // a gemm into north -> the collect that reads it
+    std::map<std::size_t, std::size_t> collect_of;   // a call into a receiver -> the collect that reads it
     std::string why;
 };
 
@@ -172,76 +174,66 @@ inline L1Lowering lower_l1_stations(const dist::DistributedProgram& p) {
     const auto at = [&](const dist::MeshProcess& pr, const MeshAction& a) {
         return pr.id.to_string() + ": " + (a.line ? "line " + std::to_string(a.line) + ": " : "");
     };
-    const auto step6 = [](const std::string& what) {
-        return what + ": L-CA runs it from docs/plans/streamer-combiner-instructions.md's step 6 (#962)";
-    };
-    // Each node's gemms into north and collects from north, each in its own process's order: the north receiver
-    // holds one residency, read once (validate_structure: reads at most 1), so the k-th collect reads the k-th gemm's.
-    std::map<Dim, std::vector<std::size_t>> into_north, from_north;
+    const auto later = [](const std::string& what) { return what + ": L-CA does not run it yet (#962)"; };
+    // Each node's calls into a receiver and collects from it, each in its own process's order: a receiver holds one
+    // residency, read once (validate_structure: reads at most 1), so the k-th collect reads the k-th call's.
+    using Key = std::pair<Dim, SlotRef::Station>;
+    std::map<Key, std::vector<std::size_t>> into, from;
     std::map<std::size_t, const dist::MeshProcess*> owner;
     for (const dist::MeshProcess& pr : p.processes)
         for (std::size_t ai : pr.actions) {
             const MeshAction& a = p.actions[ai];
             owner[ai] = &pr;
-            // A stream held to the end (reads 0) runs as it is (step 6a): the Streamer's stream command, read back
-            // through the harness's backdoor. One a pass reads is step 6b's.
-            if (a.kind == MeshAction::Kind::Stream && a.reads == 0) continue;
-            if (pr.id.role == dist::Role::Streamer || a.kind == MeshAction::Kind::Stream) {
-                out.why = at(pr, a) + step6("a stream into an L1 lane that a pass reads");
+            if (a.kind == MeshAction::Kind::Stream) continue;   // the Streamer's stream command (step 6a)
+            const bool in = a.kind == MeshAction::Kind::Call && a.to && a.to->is_receiver();
+            const bool out_of = a.kind == MeshAction::Kind::Collect;
+            if (!in && !out_of) continue;
+            const SlotRef::Station st = in ? a.to->station : a.from->station;
+            if (st == SlotRef::Station::South) {
+                out.why = at(pr, a) + later("the south receiver (a pass of B lanes)");
                 return out;
             }
-            if (a.kind == MeshAction::Kind::Call && a.op == "pass") {
-                out.why = at(pr, a) + step6("a pass of L1 lanes through the PE array");
-                return out;
-            }
-            const bool north_in = a.to && a.to->pool == SlotRef::Pool::L1 && a.to->station == SlotRef::Station::North;
-            const bool north_out = a.kind == MeshAction::Kind::Collect && a.from->station == SlotRef::Station::North;
-            if ((a.to && a.to->pool == SlotRef::Pool::L1 && !north_in) ||
-                (a.kind == MeshAction::Kind::Collect && !north_out)) {
-                out.why = at(pr, a) + step6("the " + std::string(SlotRef::station_name(
-                                                         a.kind == MeshAction::Kind::Collect ? a.from->station : a.to->station)) +
-                                            " receiver");
-                return out;
-            }
-            if (north_in && a.reads == 0) {
-                out.why = at(pr, a) + step6("a gemm into " + a.to->to_string() +
+            if (in && a.reads == 0) {
+                out.why = at(pr, a) + later("a " + a.op + " into " + a.to->to_string() +
                                             " held to the end (reads 0), which the harness reads through the backdoor");
                 return out;
             }
-            if (north_out && a.epilogue_operands() > 0) {
-                out.why = at(pr, a) + "a collect whose stages read operands: the cycle Combiner applies ReLU to an int32 "
-                                      "result so far";
+            if (out_of && a.epilogue_operands() > 0) {
+                out.why = at(pr, a) + "a collect whose stages read operands: the cycle Combiner applies ReLU so far";
                 return out;
             }
-            if (north_in) into_north[a.to->node].push_back(ai);
-            if (north_out) from_north[a.from->node].push_back(ai);
+            (in ? into : from)[{in ? a.to->node : a.from->node, st}].push_back(ai);
         }
     std::set<std::size_t> collects;
-    for (const auto& [n, gemms] : into_north) {
-        const auto& reads = from_north[n];
-        for (std::size_t k = 0; k < gemms.size(); ++k) {
-            const MeshAction& g = p.actions[gemms[k]];
+    for (const auto& [key, calls] : into) {
+        const auto& reads = from[key];
+        for (std::size_t k = 0; k < calls.size(); ++k) {
+            const MeshAction& g = p.actions[calls[k]];
             if (k >= reads.size() || p.actions[reads[k]].tile.to_string() != g.tile.to_string()) {
-                out.why = at(*owner[gemms[k]], g) + "a gemm into " + g.to->to_string() + " that no collect reads: L-CA " +
-                          "runs a receiver's tile only into L2, through the collect that reads it";
+                out.why = at(*owner[calls[k]], g) + "a " + g.op + " into " + g.to->to_string() + " that no collect reads: " +
+                          "L-CA runs a receiver's tile only into L2, through the collect that reads it";
                 return out;
             }
             const MeshAction& c = p.actions[reads[k]];
-            MeshAction& lowered = out.program.actions[gemms[k]];
+            MeshAction& lowered = out.program.actions[calls[k]];
             lowered.to = c.to;
             lowered.reads = c.reads;
             lowered.channel = c.channel;
             lowered.epilogue = c.epilogue;
-            out.collect_of[gemms[k]] = reads[k];
+            out.collect_of[calls[k]] = reads[k];
             collects.insert(reads[k]);
         }
     }
-    for (const auto& [n, reads] : from_north)
-        if (reads.size() > (into_north.count(n) ? into_north[n].size() : 0)) {
-            const std::size_t ci = reads[into_north.count(n) ? into_north[n].size() : 0];
-            out.why = at(*owner[ci], p.actions[ci]) + "a collect from l1[" + std::to_string(n) + "].north that no gemm fills";
+    for (const auto& [key, reads] : from) {
+        const auto it = into.find(key);
+        const std::size_t filled = it == into.end() ? 0 : it->second.size();
+        if (reads.size() > filled) {
+            const std::size_t ci = reads[filled];
+            out.why = at(*owner[ci], p.actions[ci]) + "a collect from " + p.actions[ci].from->to_string() +
+                      " that no call fills";
             return out;
         }
+    }
     for (dist::MeshProcess& pr : out.program.processes)
         pr.actions.erase(std::remove_if(pr.actions.begin(), pr.actions.end(), [&](std::size_t ai) { return collects.count(ai); }),
                          pr.actions.end());
@@ -251,9 +243,9 @@ inline L1Lowering lower_l1_stations(const dist::DistributedProgram& p) {
     return out;
 }
 
-// L-B's order for a lowered program: without the collects, which their gemms now are. Refused (an exception's text,
-// else empty) when a node's action between a gemm into north and its collect uses the collect's L2 slot: the lowered
-// gemm opens that slot's residency where it runs, so nothing may still read or fill the slot until the collect.
+// L-B's order for a lowered program: without the collects, which their calls now are. Refused (an exception's text,
+// else empty) when a node's action between a call into a receiver and its collect uses the collect's L2 slot: the
+// lowered call opens that slot's residency where it runs, so nothing may still read or fill the slot until the collect.
 inline std::string lower_order(const dist::DistributedProgram& p, const L1Lowering& low, const std::vector<std::size_t>& order,
                                std::vector<std::size_t>& lowered) {
     std::map<std::size_t, std::size_t> pos;
@@ -270,10 +262,10 @@ inline std::string lower_order(const dist::DistributedProgram& p, const L1Loweri
             for (const auto* r : {&b.from, &b.to, &b.to2, &b.permute_from})
                 if (*r) uses.push_back(**r);
             if (std::find(uses.begin(), uses.end(), slot) != uses.end())
-                return "line " + std::to_string(b.line) + " uses " + slot.to_string() + " between the gemm into l1[" +
-                       std::to_string(slot.node) + "].north (line " + std::to_string(p.actions[g].line) +
-                       ") and the collect into it (line " + std::to_string(p.actions[c].line) +
-                       "): L-CA writes the gemm's result into the slot as one command, so the slot waits for nothing between them";
+                return "line " + std::to_string(b.line) + " uses " + slot.to_string() + " between the " + p.actions[g].op +
+                       " into " + p.actions[g].to->to_string() + " (line " + std::to_string(p.actions[g].line) +
+                       ") and the collect into it (line " + std::to_string(p.actions[c].line) + "): L-CA writes the " +
+                       p.actions[g].op + "'s result into the slot as one command, so the slot waits for nothing between them";
         }
     }
     lowered.clear();
@@ -332,9 +324,29 @@ inline std::string unsupported(const dist::DistributedProgram& source, const pro
                 if (a.kind != MeshAction::Kind::Call)
                     return at + "an epilogue (" + stages + ") on a drain: the BlockMover's egress vector unit is not modelled at L-CA yet";
                 const dist::MeshOperand* c = p.operand(a.tile.operand);
-                if (a.epilogue.size() != 1 || a.epilogue[0].op != "relu" || !c || c->type != "int32")
+                // A pass's rows (#962): ReLU on the array's operands, as the Combiner writes them.
+                const bool pass = a.kind == MeshAction::Kind::Call && a.op == "pass";
+                if (a.epilogue.size() != 1 || a.epilogue[0].op != "relu" || !c || (c->type != "int32" && !pass))
                     return at + "an epilogue (" + stages + ") on " + a.tile.to_string() +
                            ": the cycle Combiner applies ReLU to an int32 result so far";
+            }
+            if (a.kind == MeshAction::Kind::Call && a.op == "pass") {   // #962, step 6b: the identity recurrence
+                const dist::MeshOperand* y = p.operand(a.tile.operand);
+                if (!y) continue;   // validate_structure names it
+                const auto sh = DistributedLayout::shape(*y, a.tile);
+                const std::uint32_t w = DistributedLayout::width(y->type);
+                if (a.args.front().station != dist::SlotRef::Station::A)
+                    return at + "a pass of B lanes into the south receiver: L-CA passes A lanes east so far (#962)";
+                for (std::size_t m = 1; m < a.args.size(); ++m)
+                    if (a.args[m].slot != a.args[0].slot + m)
+                        return at + "a pass of lanes that are not consecutive: the east receiver's row m is lane first + m";
+                if (w != node.element_bytes || std::uint64_t(sh.cols) * w > node.l2.row_bytes ||
+                    a.args[0].slot + a.args.size() > node.fabric_rows || (!a.epilogue.empty() && node.fp32_mac))
+                    return at + "a pass into " + a.tile.to_string() + " (" + y->type + ", " + std::to_string(sh.rows) + " x " +
+                           std::to_string(sh.cols) + "): the array passes its own operands (" +
+                           std::to_string(node.element_bytes) + " bytes), a row an L2 row, on its " +
+                           std::to_string(node.fabric_rows) + " rows, with ReLU on int8 at most";
+                continue;
             }
             if (a.kind == MeshAction::Kind::Call) {
                 // The PE array's own function (int8 x int8 -> int32), and the Combiner's vector ones (add,
@@ -502,7 +514,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& source, 
                 it->second.role = 'V';
                 if (it->second.feed) lane_read.insert(*it->second.feed);
             }
-            if (a.kind == MeshAction::Kind::Call && !array_call) {   // a vector op: its operands by rows
+            if (a.kind == MeshAction::Kind::Call && !array_call && a.op != "pass") {   // a vector op: its operands by rows
                 // ... but a transpose's operand by columns: the BlockMover transposes it on its way into L2
                 // (as a gemm's B), so the slot's lanes are its transpose's rows, and the call copies them.
                 const bool by_column = a.op == "transpose";
@@ -907,6 +919,23 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& source, 
             live[t][a.to->slot] = L2Residency{tid_of(written), written, a.reads, a.reads == 0, by_column};
             L.l2_columns[{t, a.to->slot}] = by_column;
             L.l2_depth[{t, a.to->slot}] = depth;
+        } else if (a.kind == MeshAction::Kind::Call && a.op == "pass") {
+            // #962, step 6b: the identity recurrence. It starts the vectors its A lanes hold (the streams before it),
+            // the array hands them east, and the Combiner writes row m from the east receiver's row first + m into the
+            // collect's slot (lower_l1_stations), with its ReLU. It ends the array's open chain: one command queue.
+            const Dim t = a.to->node;
+            NodeProgram& np = out.program.nodes[t];
+            close(t);
+            const auto sh = DistributedLayout::shape(*p.operand(a.tile.operand), a.tile);
+            const std::uint32_t lanes = static_cast<std::uint32_t>(a.args.size());
+            StreamerCommand cmd{{0, tid_of(a.tile), 0, lanes}, {}, static_cast<std::uint32_t>(sh.cols), true, true,
+                                StreamerCommand::Result{a.to->slot, tid_of(a.tile), {{}, !a.epilogue.empty()}, false}};
+            cmd.pass = StreamerCommand::Pass{a.args.front().slot, lanes};
+            np.commands.push_back(cmd);
+            live[t][a.to->slot] = L2Residency{tid_of(a.tile), a.tile, a.reads, a.reads == 0, false};
+            L.l2_columns[{t, a.to->slot}] = false;
+            L.l2_depth[{t, a.to->slot}] = 0;
+            np.l2.push_back(l2_result(a.to->slot, tid_of(a.tile), lanes));   // a row an L2 row
         } else if (a.kind == MeshAction::Kind::Call && a.op == "getrf") {
             // The panel unit's (docs/plans/lu-at-lca.md §3.4, step 5c): it reads the tile by its rows and writes
             // the factors and the pivot, an n x 1 int32 tile, as two fresh results. The array's open chain goes

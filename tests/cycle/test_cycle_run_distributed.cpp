@@ -37,6 +37,7 @@
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -915,24 +916,74 @@ TEST_CASE("run_distributed: a stream L-CA cannot lay out is refused by name (#96
                       ContainsSubstring("a stream of A[0,0] (int32): the Streamer's lanes carry the array's 1-byte operands"));
 }
 
-TEST_CASE("run_distributed: the L1 stations step 6 runs are refused by name (#962)", "[cycle][dmm][run][l1]") {
+TEST_CASE("run_distributed: streams, a pass through the array and its collect from east, as L-B computes them (#962, M6)",
+          "[cycle][dmm][run][l1]") {
     const DeviceSpecification d = deck("kpu_dmm_1x1.json");
-    // A stream, a pass and the east receiver: step 6's.
-    const dist::DistributedProgram sp = dist::lang::parse_distributed(l1_sample("l1_stream_pass_collect.dcsp"));
-    CHECK_THAT(unsupported(sp, d), ContainsSubstring("a stream into an L1 lane that a pass reads: L-CA runs it from "
-                                                     "docs/plans/streamer-combiner-instructions.md's step 6 (#962)"));
+    const std::string direct = l1_sample("l1_stream_pass_collect.dcsp");
+    const std::string relu = replaced(direct, "to l2[0]:1 reads 1 via cy;", "to l2[0]:1 reads 1 via cy then relu;");
+    for (const auto& [text, stages] : {std::make_pair(direct, false), std::make_pair(relu, true)}) {
+        INFO("relu " << stages);
+        const dist::DistributedProgram p = dist::lang::parse_distributed(text);
+        REQUIRE(unsupported(p, d).empty());
+        const auto inputs = dist::distributed_inputs(p, 6);
+        const DistributedRun r = run_distributed(p, d, inputs);
+        INFO(report(r));
+        REQUIRE(r.ok);
+        CHECK(r.mismatches.empty());   // Y in L2, L3 and DRAM: A's rows 3 and 9, word for word L-B's (ReLU'd)
+        CHECK(r.backdoor.empty());     // no lane is held at the end: the pass streamed them
+        // Two stream commands and the pass, which starts lanes 5 and 6 and writes Y's two rows.
+        dist::DistributedBehavioral lb;
+        lb.run(p, inputs);
+        const DistributedPlan plan = plan_distributed(p, d, lb.executed());
+        const auto& cmds = plan.program.nodes.at(0).commands;
+        REQUIRE(cmds.size() == 3);
+        CHECK(cmds[0].stream);
+        CHECK(cmds[1].stream);
+        REQUIRE(cmds[2].pass);
+        CHECK(cmds[2].pass->first == 5);
+        CHECK(cmds[2].pass->lanes == 2);
+        CHECK(cmds[2].k == 16);
+        CHECK(cmds[2].result->epilogue.relu == stages);
+        // Y's values: A[0,0]'s rows 3 and 9, as the program says (and, with ReLU, none negative).
+        const auto a = inputs.operand("A").values;
+        const auto y = lb.values().dram().operand("Y").values;
+        REQUIRE(y.size() == 32);
+        // (an int8 tile's values are its words, the floats' bits, the element in the low byte)
+        const auto word = [](float f) { return static_cast<int>(static_cast<std::int8_t>(std::bit_cast<std::uint32_t>(f) & 0xFF)); };
+        const auto want = [&](std::size_t i) { return stages ? std::max(0, word(a[i])) : word(a[i]); };
+        bool negative = false;
+        for (std::size_t k = 0; k < 16; ++k) {
+            negative = negative || word(a[3 * 16 + k]) < 0;
+            CHECK(word(y[k]) == want(3 * 16 + k));
+            CHECK(word(y[16 + k]) == want(9 * 16 + k));
+        }
+        CHECK(negative);   // the inputs exercise ReLU
+    }
+}
+
+TEST_CASE("run_distributed: the L1 stations L-CA does not run yet are refused by name (#962)", "[cycle][dmm][run][l1]") {
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    // A pass of B lanes, into the south receiver.
+    std::string south = l1_sample("l1_stream_pass_collect.dcsp");
+    for (const auto& [from, to] : {std::pair<std::string, std::string>{"row 3 from l2[0]:0 to l1[0].a:5", "col 3 from l2[0]:0 to l1[0].b:5"},
+                                   {"row 9 from l2[0]:0 to l1[0].a:6", "col 9 from l2[0]:0 to l1[0].b:6"},
+                                   {"pass(l1[0].a:5..7) to Y[0,0] at l1[0].east", "pass(l1[0].b:5..7) to Y[0,0] at l1[0].south"},
+                                   {"from l1[0].east to", "from l1[0].south to"}})
+        south = replaced(south, from, to);
+    CHECK_THAT(unsupported(dist::lang::parse_distributed(south), d),
+               ContainsSubstring("the south receiver (a pass of B lanes): L-CA does not run it yet (#962)"));
     const std::string relu = l1_sample("l1_gemm_collect.dcsp");
     // A gemm into north held to the end, read only through the harness's backdoor.
     std::string held = replaced(relu, "at l1[0].north reads 1;", "at l1[0].north reads 0;");
     held = replaced(held, "  process cmb[0] {\n    collect C[0,0] from l1[0].north to l2[0]:2 reads 1 via cc then relu;\n  }\n", "");
     CHECK_THAT(unsupported(dist::lang::parse_distributed(held), d),
                ContainsSubstring("a gemm into l1[0].north held to the end (reads 0), which the harness reads through the "
-                                 "backdoor: L-CA runs it from"));
+                                 "backdoor: L-CA does not run it yet"));
     // A gemm into north that no collect reads, and a collect from north that no gemm fills.
     const std::string unread = replaced(relu, "  process cmb[0] {\n    collect C[0,0] from l1[0].north to l2[0]:2 reads 1 via cc then relu;\n  }\n", "");
     CHECK_THAT(unsupported(dist::lang::parse_distributed(unread), d), ContainsSubstring("that no collect reads"));
     const std::string unfilled = replaced(relu, "    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l1[0].north reads 1;\n", "");
-    CHECK_THAT(unsupported(dist::lang::parse_distributed(unfilled), d), ContainsSubstring("that no gemm fills"));
+    CHECK_THAT(unsupported(dist::lang::parse_distributed(unfilled), d), ContainsSubstring("a collect from l1[0].north that no call fills"));
 }
 
 TEST_CASE("run_distributed: a node's action between a gemm into north and its collect may not use the collect's slot (#962)",
