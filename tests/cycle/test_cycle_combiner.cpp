@@ -647,6 +647,47 @@ TEST_CASE("The result tiles are checked before anything runs", "[cycle][combiner
                       ContainsSubstring("no Release before this Move"));
 }
 
+TEST_CASE("A vector op's and an init's lanes over N L2 rows: each operand's span is the row's, checked before anything "
+          "runs (#941)",
+          "[cycle][combiner][streamer]") {
+    Domain d = Domain::from_ghz("kpu", 1.0);
+    const TileID ta = tile(MatrixID::A, 0), tb = tile(MatrixID::B, 0), tc = tile(MatrixID::C, 0), ti = tile(MatrixID::C, 1);
+    const Streamer::Config cfg{4, 4, 4, 16, 8, 1, 32, 0, 0};   // 8-byte rows: 2 int32 a row
+    // add(A, B): lanes of 4 words are 2 rows of 8 bytes each, read whole.
+    StreamerCommand add{{0, ta, 0, 4, false, 2}, {1, tb, 0, 4, false, 2}, 4, true, true, StreamerCommand::Result{2, tc, {}}};
+    add.vector = StreamerCommand::Vector{StreamerCommand::Vector::Op::Add, false};
+    CHECK_NOTHROW(Streamer("st", d, cfg, {add}));
+    CHECK_NOTHROW(Combiner("cmb", d, Combiner::Config{4, 4, 8}, {add}));
+    StreamerCommand narrow = add;
+    narrow.b.span = 1;
+    CHECK_THROWS_WITH(Streamer("st", d, cfg, {narrow}),
+                      ContainsSubstring("an operand lane of 4 words is 2 rows of the L2's 8 bytes; the command reads 1"));
+    // The array reads its operands in vectors, one an L2 row: a span is a vector op's or an init's.
+    StreamerCommand gemm{{0, ta, 0, 4}, {1, tb, 0, 4}, 2, true, true, StreamerCommand::Result{2, tc, {}}};
+    CHECK_NOTHROW(Streamer("st", d, cfg, {gemm}));
+    StreamerCommand spanned = gemm;
+    spanned.a.span = 2;
+    CHECK_THROWS_WITH(Streamer("st", d, cfg, {spanned}), ContainsSubstring("one an L2 row (span 1)"));
+    // An init of 4 rows of 4 words: 2 L2 rows a row, 8 in all (a bias row repeated: its 2).
+    StreamerCommand init = gemm;
+    init.init = StreamerCommand::Operand{3, ti, 0, 4, false, 2};
+    CHECK_NOTHROW(Streamer("st", d, cfg, {init}));
+    CHECK(init.init.rows_read() == 8);
+    init.init.repeat = true;
+    CHECK(init.init.rows_read() == 2);
+    init.init.span = 1;
+    CHECK_THROWS_WITH(Streamer("st", d, cfg, {init}),
+                      ContainsSubstring("an init row of 4 words is 2 rows of the L2's 8 bytes; the command reads 1"));
+    // check_feeds counts a vector op's rows by their spans: its Feeds 8 rows each, its Result's 4 rows 2 each.
+    const L2Program p{l2_move(0, ta, 0, 8, 8), l2_move(1, tb, 64, 8, 8), l2_feed(0, ta, 8), l2_feed(1, tb, 8),
+                      l2_result(2, tc, 8), l2_release(0, ta), l2_release(1, tb), l2_writeback(2, tc, 128, 8, 8),
+                      l2_release(2, tc)};
+    CHECK_NOTHROW(check_feeds(StreamerProgram{add}, PanelProgram{}, p, 0, 0, 8));
+    L2Program short_feed = p;
+    short_feed[2].rows = 4;
+    CHECK_THROWS_WITH(check_feeds(StreamerProgram{add}, PanelProgram{}, short_feed, 0, 0, 8), ContainsSubstring("is 8 rows by the commands, 4 by its Feed"));
+}
+
 TEST_CASE("Combiner: on the fp32 MAC, a merge into an L2 partial and the int32 epilogue are refused (lu-at-lca Q5)",
           "[cycle][combiner]") {
     Simulator sim;

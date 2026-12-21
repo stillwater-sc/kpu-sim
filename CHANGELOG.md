@@ -23,6 +23,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **An init row and a vector op's lanes over N L2 rows are read whole; on the int8 64 x 64 deck a gemm from C, a
+  bias tile or row, and the add, rowsum and box filter on 64-wide int32 tiles run at L-CA as L-B** (#941, the static
+  data path, after #950's results). The planner refused them.
+  - **The commands carry the layout:** `StreamerCommand::Operand::span` is a vector op's or an init's rows a lane,
+    checked against the L2's row, and `check_feeds` counts their rows by it. An array operand's span is 1: it is read
+    in vectors.
+  - **An init reads at the L2's rate, two rows a clock** (the user's, 2026-12-20). The L2's 4 banks x 2 read ports at
+    250 MHz give 2 rows per array clock, the design's two vectors. Reading an init row's 4 rows in its clock would need
+    4 and overflowed the read link. A and B wait out the init's reads, R·N / 2 clocks: 128 for a 64-row init, which
+    was 64. A bias row is read once, its copies a clock a lane after it.
+  - **A vector op reads a lane's N rows on N clocks**, a row a clock a side, and writes its result rows a row a clock,
+    the L2's write rate. The L1 vector buffer holds the side's lanes whatever their width (the user's, 2026-12-20).
+  - **A merge's partial is counted in L2 rows** in the Combiner's idle check too (missed in #950).
+  - **Unchanged:** the panel unit reads a panel row from one L2 row (the user's, 2026-12-20). LU runs on the fp32
+    decks; getrf on an int8 deck is at most a row's fp32 wide. A lane of one L2 row reads and times as before.
+
 - **A lane wider than an L2 row takes consecutive rows; the int8 array's full 64 x 64 int32 result runs at L-CA**
   (#941, the static data path). An L2 row is the array's side of its MAC's operands, so an int8 array's int32 result
   row (256 bytes on a 64 x 64 array) is 4 rows of 64 bytes. It was refused, and only 16-wide C tiles ran.
@@ -34,7 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **The int8 mesh decks** (`kpu_dmm_1x1`, `2x2`, `4x4`) declare 256-row L2 slots and 16 KiB L3 slots, so a slot
     holds the whole result tile. No test's pinned clocks moved.
   - **Not yet:** the init stream, the vector ops and the panel unit still read one L2 row a lane; a result tile over
-    several rows is refused there (a later #941 step).
+    several rows is refused there (the inits and vector ops: the entry above).
 
 - **The L1 vector buffer's depth and the panel unit's lanes come from the deck** (#941, the static data path).
   `NodeConfig::from` sets `vector_rows` to the array's side and `panel_lanes` to the fp32 words of one L2 row; they
