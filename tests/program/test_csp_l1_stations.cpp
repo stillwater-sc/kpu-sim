@@ -275,3 +275,23 @@ TEST_CASE("the checker's D2 and D4 on the L1 stations", "[program][csp][distribu
                ContainsSubstring("D4 slot l1[0].a:5: its residencies declare 2 read(s), and the program makes 1"));
 }
 
+TEST_CASE("a printed run of lanes is never longer than the reader takes (CodeRabbit on #964)", "[program][csp][distributed][l1]") {
+    // 65537 consecutive lanes, read as a run of 65536 and one more: the printer writes two runs, which read back.
+    std::string t = with(kPass, "call pass(l1[0].a:5..7)", "call pass(l1[0].a:0..65536, l1[0].a:65536)");
+    t.replace(t.find("tensor Y[2,16] int8 tile 2x16 out;"), 34, "tensor Y[65537,16] int8 tile 65537x16 out;");
+    const DistributedProgram p = parse_distributed(t);
+    const std::string once = print_distributed(p);
+    CHECK_THAT(once, ContainsSubstring("call pass(l1[0].a:0..65536, l1[0].a:65536)"));
+    CHECK(print_distributed(parse_distributed(once)) == once);
+}
+
+TEST_CASE("an L1 station held to the end is read by no action: it is the backdoor's (CodeRabbit on #964)",
+          "[program][csp][distributed][check][l1]") {
+    // Lane a:5 held (reads 0), then read by the pass: refused, however many reads the program makes.
+    CHECK_THAT(violations(with(kPass, "to l1[0].a:5 reads 1;", "to l1[0].a:5 reads 0;")),
+               ContainsSubstring("D4 slot l1[0].a:5: an L1 station held to the end (reads 0) is read only through the "
+                                 "harness's backdoor, and the program reads it 1 time(s)"));
+    // An L2 slot held to the end may still be read any number of times, as before.
+    CHECK_THAT(violations(with(kPass, "feed A[0,0] from l3[0]:1 to l2[0]:0 reads 2", "feed A[0,0] from l3[0]:1 to l2[0]:0 reads 0")),
+               !ContainsSubstring("D4 slot l2[0]:0"));
+}

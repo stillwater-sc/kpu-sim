@@ -51,6 +51,9 @@
 namespace sw::kpu::program::csp::lang {
 
 inline constexpr const char* kDistributedVersion = "2";
+// The longest run of L1 lanes the reader takes, l1[t].a:lo..hi (#962): past any array's side. The printer writes no
+// longer one, so its text reads back.
+inline constexpr long long kMaxLanes = 1 << 16;
 
 // One action's text, as the printer writes it (no ';').
 inline std::string action_text(const DistributedProgram& p, const MeshAction& a) {
@@ -113,7 +116,7 @@ inline std::string action_text(const DistributedProgram& p, const MeshAction& a)
                                a.args[q + 1].node == a.args[q].node &&
                                std::uint64_t{a.args[q + 1].slot} == std::uint64_t{a.args[q].slot} + 1;
                     };
-                    while (next(j)) ++j;
+                    while (next(j) && j + 1 - i < static_cast<std::size_t>(kMaxLanes)) ++j;
                     if (j > i) {
                         o << ".." << (std::uint64_t{a.args[j].slot} + 1);   // the end, excluded: past the 32-bit lane
                         i = j;
@@ -210,7 +213,6 @@ private:
     bool dry_ = false;
     // Every loop iteration the program's expansion runs, empty bodies' included, against a budget.
     static constexpr std::uint64_t kMaxIterations = 10'000'000;
-    static constexpr long long kMaxLanes = 1 << 16;   // a run of L1 lanes (#962): past any array's side
     std::uint64_t iterations_ = 0;
 
     const Token& peek() const { return t_[at_]; }

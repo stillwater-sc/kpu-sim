@@ -343,6 +343,11 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
                            std::to_string(s.made));
         // A held residency is the slot's last: the ones before it must have all their reads, or its
         // write never gets the credit (the held one may take any number of reads after them).
+        // An L1 station streams its contents once (#962): one held to the end (reads 0) is the harness's, read only
+        // through the backdoor, so no program action reads it after it opens.
+        if (at.pool == SlotRef::Pool::L1 && s.held && s.made > s.declared)
+            fail("D4", w + ": an L1 station held to the end (reads 0) is read only through the harness's backdoor, and the "
+                           "program reads it " + std::to_string(s.made - s.declared) + " time(s)");
         if (s.held && s.made < s.declared)
             fail("D4", w + ": its residencies before the held one declare " + std::to_string(s.declared) +
                            " read(s), and the program makes " + std::to_string(s.made) + ", so the held write never gets its credit");
