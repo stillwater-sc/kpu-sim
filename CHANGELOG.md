@@ -176,8 +176,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - L-T2's 64-byte blocks and each block's path of resources and verbs;
   - whether L-CA runs it.
 
-  `test_movement_ladder` checks every rung at every level. All seven matched their expectations as first written.
-  The sidecar's format is in the ladder's README. Still to come: M4b, the compositions, the negative twins, the
+  `test_movement_ladder` checks every rung at every level, and with `csp-check`. Each rung has a negative twin that
+  breaks one rule (a slot past the L3, a channel nothing sends on, a push to a node out of reach, a feed from an
+  empty slot, a declared read never made, a drain into another node). The twin is refused by the rule it breaks,
+  D2, D3 or D4, or by the reader. All seven matched their expectations as first written.
+  The sidecar's format is in the ladder's README. Still to come: M4b, the compositions, the twins in the records, the
   machine records' expectations and a sweep. M6/M7 wait until L1 is modelled (the user's decisions, 2026-12-20).
 
 - **A sweep: one csp 2 program on several deployments** (#782, #933). `kpu-run --program P --deploy A --deploy B ...`

@@ -13,6 +13,7 @@
 #include <nlohmann/json.hpp>
 #include <sw/kpu/cycle/system/run_distributed.hpp>
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
+#include <sw/kpu/program/csp/distributed_check.hpp>
 #include <sw/kpu/program/csp/distributed_resource.hpp>
 #include <sw/kpu/program/csp/distributed_transactional.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
@@ -92,9 +93,40 @@ TEST_CASE("The movement ladder: each rung's one data movement, observed as state
         if (!fs::exists(ef)) continue;   // failed in rungs()
         DYNAMIC_SECTION(name) {   // a rung's failures are its own; the others still run
         const nlohmann::json e = nlohmann::json::parse(text_of(ef));
-        const csp::DistributedProgram p = csp::lang::parse_distributed(text_of(kLadder / (name + ".dcsp")));
+        const std::string text = text_of(kLadder / (name + ".dcsp"));
+        // A twin refused as it is read: its structure breaks the language's own rules.
+        if (e.contains("refused") && e.at("refused").at("by").get<std::string>() == "parse") {
+            const std::string what = e.at("refused").at("message").get<std::string>();
+            CAPTURE(what);
+            std::string got;
+            try {
+                (void)csp::lang::parse_distributed(text);
+            } catch (const std::exception& x) {
+                got = x.what();
+            }
+            CHECK(got.find(what) != std::string::npos);
+            CHECK_FALSE(got.empty());
+            continue;
+        }
+        const csp::DistributedProgram p = csp::lang::parse_distributed(text);
         const platform::DeviceSpecification d =
             platform::read_spec_file("tests/program/deploy/" + e.at("deck").get<std::string>()).device(0);
+        // csp-check: a rung is a sound program on its deck; its negative twin is refused, by the rule it breaks.
+        const std::vector<csp::DistributedViolation> v = csp::check_distributed(p, d);
+        std::string why;
+        for (const auto& x : v) why += x.rule + ": " + x.message + "\n";
+        INFO(why);
+        if (e.contains("refused")) {
+            const auto& f = e.at("refused");
+            REQUIRE(f.at("by").get<std::string>() == "csp-check");
+            const std::string rule = f.at("rule").get<std::string>(), what = f.at("message").get<std::string>();
+            CAPTURE(rule, what);
+            CHECK(std::any_of(v.begin(), v.end(), [&](const csp::DistributedViolation& x) {
+                return x.rule == rule && x.message.find(what) != std::string::npos;
+            }));
+            continue;
+        }
+        CHECK(v.empty());
         const TileProgram in = csp::distributed_inputs(p, 3);
 
         // L-B: where the tiles are at the end.

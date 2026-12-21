@@ -1,0 +1,15 @@
+csp 2
+// M3's negative twin (#937): node 0's east send mover pushes to node 3, its diagonal, which it cannot reach. The
+// checker must refuse it by D2 (one hop): a send mover reaches only the neighbour on its side.
+program m3_push_twin_diagonal machine mesh(2x2) {
+  tensor A[16,16] int8 tile 16x16 in;
+  channel ld : dma[0, 0] -> l3[0] slots 0;
+  channel east : bm.E[0] -> l3[3] slots 6;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via ld;
+  }
+  process bm.E[0] {
+    push A[0,0] from l3[0]:0 to l3[3]:6 reads 0 via east;
+  }
+}
