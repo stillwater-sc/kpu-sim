@@ -120,6 +120,17 @@ set_tests_properties(test_csp_l1_stations PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
+# The L1 stations' values at L-B, the backdoor's read, and the tile-op trace of a collect
+# (#962; docs/plans/streamer-combiner-instructions.md, step 3)
+kpu_add_component_test(test_csp_l1_values "program"
+    test_csp_l1_values.cpp
+)
+
+set_tests_properties(test_csp_l1_values PROPERTIES
+    LABELS "program;csp;distributed;behavioral"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+
 kpu_add_component_test(test_csp_distributed_behavioral "program"
     test_csp_distributed_behavioral.cpp
 )

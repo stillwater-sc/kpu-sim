@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -98,6 +99,13 @@ private:
 inline record::DflowMeshRecord behavioral_dflow(const DistributedProgram& p, const TileProgram& inputs,
                                                   const std::string& producer, std::uint64_t cap_bytes = 64ull << 20) {
     using R = record::DflowMeshRecord;
+    // The record's step kinds and processes are version 7's lists, which name no stream, collect or Combiner: the
+    // L1 stations are recorded from #962's step 4 on (docs/plans/streamer-combiner-instructions.md).
+    for (const MeshAction& a : p.actions)
+        if (a.kind == MeshAction::Kind::Stream || a.kind == MeshAction::Kind::Collect ||
+            (a.to && a.to->pool == SlotRef::Pool::L1))
+            throw std::invalid_argument("dcsp " + p.name + ": L-B's .dflow record of the L1 stations (a stream, a pass, a "
+                                        "call into a receiver, a collect) arrives with #962's step 4");
     struct Left {
         std::uint64_t step;
         TileCoord tile;

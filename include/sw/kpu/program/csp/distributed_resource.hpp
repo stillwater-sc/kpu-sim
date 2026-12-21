@@ -505,6 +505,7 @@ public:
     }
 
     Summary run(const DistributedProgram& p, const TileProgram& inputs, const std::vector<std::size_t>& executed) {
+        refuse_l1_stations(p, "L-T2");   // before its legs: decompose has none for them yet (#962)
         res_.emplace(spec_, p.node_count(), clk_);
         legs_ = decompose(p, inputs, executed, *res_);
         main_.clear();

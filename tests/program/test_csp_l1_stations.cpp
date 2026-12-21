@@ -19,7 +19,6 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <sw/kpu/program/csp/distributed.hpp>
-#include <sw/kpu/program/csp/distributed_behavioral.hpp>
 #include <sw/kpu/program/csp/distributed_check.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
@@ -280,17 +279,6 @@ TEST_CASE("the checker's D2 and D4 on the L1 stations", "[program][csp][distribu
     // D4's residency counts cover the lanes: a lane streamed twice before its one read.
     CHECK_THAT(violations(with(kPass, "to l1[0].a:6 reads 1;", "to l1[0].a:5 reads 1;")),
                ContainsSubstring("D4 slot l1[0].a:5: its residencies declare 2 read(s), and the program makes 1"));
-}
-
-TEST_CASE("the levels refuse the L1 actions by name until they run them", "[program][csp][distributed][l1]") {
-    // L-B (and L-T1 and L-T2, which share its values' reset) runs them from the plan's step 3 on.
-    for (const char* f : {kPass, kGemm}) {
-        INFO(f);
-        const DistributedProgram p = parse_distributed(sample(f));
-        DistributedBehavioral lb;
-        CHECK_THROWS_WITH(lb.run(p, distributed_inputs(p)), ContainsSubstring("is not run yet: the levels run the L1 stations "
-                                                                             "from #962's step 3 on"));
-    }
 }
 
 TEST_CASE("a printed run of lanes is never longer than the reader takes (CodeRabbit on #964)", "[program][csp][distributed][l1]") {

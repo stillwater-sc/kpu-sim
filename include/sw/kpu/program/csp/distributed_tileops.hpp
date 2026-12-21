@@ -110,6 +110,9 @@ inline TileProgram distributed_tileops(const DistributedProgram& p, const TilePr
         std::vector<std::uint64_t> epilogue_versions;
     };
     std::map<SlotRef, Live> live;
+    // Each L1 receiver a gemm filled (#962), and the version of its tile then: not a slot of the trace's (L1 is not in
+    // it), so its collect finds the tile here.
+    std::map<SlotRef, std::pair<TileCoord, std::uint64_t>> receivers;
     // Each getrf's pivot slot in the replay's pivot state: its own, so two factored operands' pivots (P[0], Q[0])
     // never share one. With it, the first row of the tile it factored, where its swaps apply.
     std::vector<Dim> pivot_rows;
@@ -270,9 +273,32 @@ inline TileProgram distributed_tileops(const DistributedProgram& p, const TilePr
         } label{t, first_op, a.line};
         if (!a.rows.empty()) throw TileOpsTraceError(who + w + "a gather or a scatter has no trace op");
         switch (a.kind) {
-            case MeshAction::Kind::Stream:    // #962: refused by L-B's reset, before any op
-            case MeshAction::Kind::Collect:
-                throw TileOpsTraceError(who + w + "a stream or a collect has no trace op yet (#962)");
+            case MeshAction::Kind::Stream:   // #962: one vector of a tile into a lane
+                throw TileOpsTraceError(who + w + "a stream moves one vector of " + a.tile.to_string() + " into " +
+                                        a.to->to_string() + ": the tile-op trace moves whole tiles, and has no op for it");
+            case MeshAction::Kind::Collect: {   // #962: the receiver's result, through the Combiner, into L2
+                // The trace's form of `call gemm(...) to Y at l2[t]:s ... then stages`, split in two: the gemm recorded the
+                // FEEDs and the product; the collect records its stages, the DRAIN as the result leaves the array, and the
+                // L2_STAGE of its slot.
+                const auto r = receivers.find(*a.from);
+                if (r == receivers.end())
+                    throw TileOpsTraceError(who + w + "a collect from " + a.from->to_string() + ", which no gemm filled: the " +
+                                            "tile-op trace has no op for a pass's result");
+                stale(r->second.first, r->second.second, a.from->to_string());
+                const TileCoord y = r->second.first;
+                const std::vector<TileCoord> epi = operand_tiles(a, 0);
+                for (const TileCoord& e : epi)
+                    if (e.to_string() == y.to_string())
+                        throw TileOpsTraceError(who + w + "an epilogue operand that is the collect's own tile, " + y.to_string() +
+                                                ": the tile-op trace writes the result before the epilogue reads it");
+                receivers.erase(r);
+                epilogue(a, y, epi);
+                drain(y);
+                for (const SlotRef& s2 : a.args) read(s2);
+                flush();
+                t.push(open(*a.to, y, a.reads));
+                break;
+            }
             case MeshAction::Kind::Load: {
                 // L-B loads what DRAM holds; the replay, the tile's buffer. They agree when the tile's last version
                 // has been stored.
@@ -412,6 +438,11 @@ inline TileProgram distributed_tileops(const DistributedProgram& p, const TilePr
                     t.push(mm);
                     wrote(y);
                     for (const SlotRef& s : a.args) read(s);   // every operand, its epilogue's too, as L-B reads them
+                    if (a.to->pool == SlotRef::Pool::L1) {   // into the north receiver (#962): its collect goes on
+                        receivers[*a.to] = {y, ver[y.to_string()]};
+                        flush();
+                        break;
+                    }
                     if (a.merges == 0) {
                         epilogue(a, y, epi);
                         drain(y);   // a one-call chain: its result leaves the array now
