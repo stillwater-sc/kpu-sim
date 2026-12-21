@@ -583,6 +583,8 @@ inline std::string validate_structure(const DistributedProgram& p) {
             if (a.merges && !(a.kind == MeshAction::Kind::Call && !a.accumulate))
                 return w + "only a call that opens a result expects merges";
             if (a.kind == MeshAction::Kind::Call && a.accumulate) {
+                if (a.op == "pass")   // the identity writes its lanes' vectors whole, into a receiver (#962)
+                    return w + "a pass writes a fresh tile into the receiver on the edge its lanes leave by; it does not accumulate";
                 if (!a.to || !own(*a.to, SlotRef::Pool::L2)) return w + "a call accumulates into its own compute tile's L2";
                 if (a.channel != kNoChannel) return w + "an accumulating call spends no credit, so it names no channel";
                 continue;

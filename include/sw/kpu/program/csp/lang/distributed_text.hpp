@@ -110,11 +110,12 @@ inline std::string action_text(const DistributedProgram& p, const MeshAction& a)
                     const auto next = [&](std::size_t q) {
                         return q + 1 < n && a.args[q].is_lane() && !a.arg_tile(q) && !a.arg_tile(q + 1) &&
                                a.args[q + 1].pool == a.args[q].pool && a.args[q + 1].station == a.args[q].station &&
-                               a.args[q + 1].node == a.args[q].node && a.args[q + 1].slot == a.args[q].slot + 1;
+                               a.args[q + 1].node == a.args[q].node &&
+                               std::uint64_t{a.args[q + 1].slot} == std::uint64_t{a.args[q].slot} + 1;
                     };
                     while (next(j)) ++j;
                     if (j > i) {
-                        o << ".." << (a.args[j].slot + 1);
+                        o << ".." << (std::uint64_t{a.args[j].slot} + 1);   // the end, excluded: past the 32-bit lane
                         i = j;
                     }
                 }
@@ -413,6 +414,9 @@ private:
                 const long long hi = expr("the run's end lane");
                 if (!dry_ && hi <= static_cast<long long>(s.slot))
                     throw SyntaxError(ln, "the lanes " + s.to_string() + ".." + std::to_string(hi) + " are an empty run");
+                if (!dry_ && hi - 1 > static_cast<long long>(std::numeric_limits<std::uint32_t>::max()))
+                    throw SyntaxError(ln, "the run of lanes from " + s.to_string() + " ends at " + std::to_string(hi) +
+                                              ": its last lane is past the 32-bit lane index");
                 if (!dry_ && hi - static_cast<long long>(s.slot) > kMaxLanes)
                     throw SyntaxError(ln, "the run of lanes from " + s.to_string() + " is longer than " +
                                               std::to_string(kMaxLanes) + " lanes, past any array's side");

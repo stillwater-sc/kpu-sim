@@ -189,8 +189,24 @@ TEST_CASE("a pass is the identity: lanes of one side into the receiver on the ed
                             "call pass(l1[0].a:5..7) to Y[0,0] at l1[0].east reads 1 via cy;")),
                ContainsSubstring("an L1 station whose one writer holds its credit: it names no channel"));
     CHECK_THAT(refusal(with(kPass, "call pass(l1[0].a:5..7)", "call pass(l1[0].a:5..5)")), ContainsSubstring("an empty run"));
+    // A pass writes a fresh tile; its `acc` form would skip the receiver (CodeRabbit, local review of step 2).
+    CHECK_THAT(refusal(with(kPass, "call pass(l1[0].a:5..7) to Y[0,0] at l1[0].east reads 1;", "call pass(l1[0].a:5..7) acc l2[0]:1;")),
+               ContainsSubstring("a pass writes a fresh tile into the receiver on the edge its lanes leave by; it does not accumulate"));
+    // A run's last lane is a 32-bit index: an end past it would wrap to lane 0 (CodeRabbit, local review of step 2).
+    CHECK_THAT(refusal(with(kPass, "call pass(l1[0].a:5..7)", "call pass(l1[0].a:4294967295..4294967297)")),
+               ContainsSubstring("its last lane is past the 32-bit lane index"));
     CHECK_THAT(refusal(with(kPass, "l1[0].east reads 1;", "l1[0].west reads 1;")),
                ContainsSubstring("'west' is not an L1 station"));
+}
+
+TEST_CASE("a run that ends at the last 32-bit lane prints and reads back (CodeRabbit, local review of step 2)",
+          "[program][csp][distributed][l1]") {
+    // The printer's end, excluded, is one past the last lane: 4294967296, not a wrapped 0.
+    const DistributedProgram p =
+        parse_distributed(with(kPass, "call pass(l1[0].a:5..7)", "call pass(l1[0].a:4294967294..4294967296)"));
+    const std::string once = print_distributed(p);
+    CHECK_THAT(once, ContainsSubstring("call pass(l1[0].a:4294967294..4294967296)"));
+    CHECK(print_distributed(parse_distributed(once)) == once);
 }
 
 TEST_CASE("a gemm into the north receiver keeps its implicit Streamer; its stages are its collect's",
