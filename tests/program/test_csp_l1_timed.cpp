@@ -4,7 +4,9 @@
 // vector's move on its Streamer, under its lane's credit; a pass crosses the array, its lanes skewed one a cycle; a gemm
 // into the north receiver has no drain-out, and its collect, on the Combiner, waits for the chain's last row. L-T1's
 // values, applied in its own timed order, match L-B's bit for bit, and its tile-flow record passes its checker.
-// L-T2 does not time them yet (step 4b).
+// L-T2 (step 4b) decomposes the same legs into their resources' transactions: a stream is an L2 row's read, the
+// Streamer's write and an L1 write; a collect an L1 read, the Combiner's write and an L2 write, its stages' operands
+// read into the Combiner beside it. Its values and its record pass as L-T1's do.
 //
 // Paths are relative to the project root; WORKING_DIRECTORY is CMAKE_SOURCE_DIR.
 //
@@ -25,6 +27,7 @@
 
 #include <fstream>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -317,8 +320,7 @@ TEST_CASE("L-T1: the L1 stations' tile-flow record: the stated legs on the Strea
     }
 }
 
-TEST_CASE("L-T1: a pass on a device with no fabric is not timed; L-T2 does not time the L1 stations yet",
-          "[program][csp][distributed][l1][lt1][lt2]") {
+TEST_CASE("L-T1: a pass on a device with no fabric is not timed", "[program][csp][distributed][l1][lt1]") {
     characterize::DeviceDescriptor bare = descriptor();
     bare.pe_rows = 0;
     bare.pe_cols = 0;
@@ -329,13 +331,154 @@ TEST_CASE("L-T1: a pass on a device with no fabric is not timed; L-T2 does not t
     DistributedTransactional lt(bare);
     CHECK_THROWS_AS(lt.run(p, in, lb.executed()), NotTimed);
     CHECK_THROWS_WITH(lt.run(p, in, lb.executed()), ContainsSubstring("L-T1: a pass crosses the array, and the device declares no fabric"));
-    const platform::DeviceSpecification d = platform::read_spec_file(kDeck).device(0);
+}
+
+namespace {
+
+struct Lt2Run {
+    DistributedProgram p;
+    TileProgram in;
+    DistributedBehavioral lb;
+    DistributedResource lt;
+    explicit Lt2Run(const std::string& text)
+        : p(parse_distributed(text)), in(distributed_inputs(p, 7)), lt(platform::read_spec_file(kDeck).device(0)) {
+        lb.run(p, in);
+        lt.run(p, in, lb.executed());
+    }
+    // Each transaction of action `i`'s `leg` that is not a side operand's, as "resource verb", block 0's path.
+    std::vector<std::string> path(Leg leg, bool side = false) const {
+        std::vector<std::string> out;
+        for (const auto& t : lt.transactions())
+            if (t.txn.leg == leg && t.txn.side == side && t.txn.block == 0)
+                out.push_back(t.txn.resource.to_string() + " " + name(t.txn.verb));
+        return out;
+    }
+};
+
+} // namespace
+
+TEST_CASE("L-T2: a stream and a collect cross their resources, and the values match L-B's",
+          "[program][csp][distributed][l1][lt2]") {
+    const Lt2Run r(sample(kPass));
+    INFO(r.lt.value_failure());
+    CHECK(r.lt.value_failure().empty());
+    CHECK(value_differences(r.lt.values(), r.lb.values()).empty());
+    // Two streams, each one 64-byte block from L2 bank 0 (A[0,0]'s slot) to the lane.
+    CHECK(r.path(Leg::Lane) == std::vector<std::string>{"l2[0].bank[0] read", "str[0] write", "l1[0] write",
+                                                         "l2[0].bank[0] read", "str[0] write", "l1[0] write"});
+    // The pass: the fabric's one push; no drain-out.
+    CHECK(r.path(Leg::Compute) == std::vector<std::string>{"cf[0] push"});
+    CHECK(r.path(Leg::DrainOut).empty());
+    // The collect: out of the east receiver, through the Combiner, into l2[0]:1.
+    CHECK(r.path(Leg::Collect) == std::vector<std::string>{"l1[0] read", "cmb[0] write", "l2[0].bank[1] write"});
+    // A stream's L2 hop serves one row: a quarter of the row's bytes for an int8 lane of 16, timed as the whole row.
+    for (const auto& t : r.lt.transactions())
+        if (t.txn.leg == Leg::Lane && t.txn.resource.kind == ResourceKind::L2Bank) {
+            const double row = double(r.lt.resources().l2_row_bytes()) / r.lt.resources().rate(ResourceKind::L2Bank);
+            CHECK(t.finish - t.start == row);
+        }
+    // Its resources: the L1 stations and the Combiner, which the program states.
+    CHECK(r.lt.resources().has({ResourceKind::L1, 0, 0}));
+    CHECK(r.lt.resources().has({ResourceKind::Combiner, 0, 0}));
+}
+
+TEST_CASE("L-T2: a wide vector's stream reads as many L2 rows as it takes", "[program][csp][distributed][l1][lt2]") {
+    // An fp32 row of 32 elements, 128 bytes, held in lane a:5: two 64-byte L2 rows (CodeRabbit, local review of 4b).
+    const Lt2Run r(R"(csp 2
+program wide machine mesh(1x1) {
+  tensor A[16,32] fp32 tile 16x32 in;
+  channel ld : dma[0, 0] -> l3[0] slots 0;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  process dma[0, 0] { load A[0,0] to l3[0]:0 reads 1 via ld; }
+  process bm.a[0] { feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa; }
+  process str[0] { stream A[0,0] row 3 from l2[0]:0 to l1[0].a:5 reads 0; }
+}
+)");
+    INFO(r.lt.value_failure());
+    CHECK(r.lt.value_failure().empty());
+    const Resources& res = r.lt.resources();
+    REQUIRE(res.l2_row_bytes() == 64);
+    double l2 = 0.0;
+    for (const auto& t : r.lt.transactions())
+        if (t.txn.leg == Leg::Lane && t.txn.resource.kind == ResourceKind::L2Bank) l2 += t.finish - t.start;
+    CHECK(l2 == 2.0 * double(res.l2_row_bytes()) / res.rate(ResourceKind::L2Bank));
+}
+
+TEST_CASE("L-T2: a gemm into the north receiver has no drain-out; a collect's stage operand is read into the Combiner",
+          "[program][csp][distributed][l1][lt2]") {
+    const Lt2Run g(sample(kGemm));
+    CHECK(g.lt.value_failure().empty());
+    CHECK(value_differences(g.lt.values(), g.lb.values()).empty());
+    CHECK(g.path(Leg::DrainOut).empty());
+    CHECK(g.path(Leg::Collect) == std::vector<std::string>{"l1[0] read", "cmb[0] write", "l2[0].bank[2] write"});
+    // A bias, added by the Combiner: its read is a side leg, L2 -> the Combiner, and it is in before the result moves.
+    std::string t = sample(kGemm);
+    const auto edit = [&](const std::string& from, const std::string& to) {
+        const auto at = t.find(from);
+        REQUIRE(at != std::string::npos);
+        t.replace(at, from.size(), to);
+    };
+    edit("tensor A[16,16] int8", "tensor A[16,16] fp32");
+    edit("tensor B[16,16] int8", "tensor B[16,16] fp32");
+    edit("tensor C[16,16] int32", "vector b[16] fp32 tile 16 in;\n  tensor C[16,16] fp32");
+    edit("channel ld : dma[0, 0] -> l3[0] slots 0, 1;", "channel ld : dma[0, 0] -> l3[0] slots 0, 1, 3;\n  channel fx : bm.x[0] -> l2[0] slots 3;");
+    edit("    store C[0,0] via st;", "    load b[0] to l3[0]:3 reads 1 via ld;\n    store C[0,0] via st;");
+    edit("  process bm.b[0] {", "  process bm.x[0] {\n    feed b[0] from l3[0]:3 to l2[0]:3 reads 1 via fx;\n  }\n  process bm.b[0] {");
+    edit("via cc then relu;", "via cc then add(b[0] at l2[0]:3), relu;");
+    const Lt2Run b(t);
+    INFO(b.lt.value_failure());
+    CHECK(b.lt.value_failure().empty());
+    CHECK(value_differences(b.lt.values(), b.lb.values()).empty());
+    CHECK(b.path(Leg::Collect, true) == std::vector<std::string>{"l2[0].bank[3] read", "cmb[0] read"});
+    double side_done = 0.0, first_move = 1e300;
+    for (const auto& x : b.lt.transactions()) {
+        if (x.txn.leg != Leg::Collect) continue;
+        if (x.txn.side) side_done = std::max(side_done, x.finish);
+        else first_move = std::min(first_move, x.start);
+    }
+    CHECK(first_move >= side_done);
+}
+
+TEST_CASE("L-T2: a program with no L1 stations has no L1 or Combiner resource", "[program][csp][distributed][l1][lt2]") {
+    const Lt2Run r(R"(csp 2
+program plain machine mesh(1x1) {
+  tensor A[16,16] int8 tile 16x16 in;
+  tensor B[16,16] int8 tile 16x16 in;
+  tensor C[16,16] int32 tile 16x16 out;
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel fb : bm.b[0] -> l2[0] slots 1;
+  channel cc : cf[0] -> l2[0] slots 2;
+  channel dc : bm.c[0] -> l3[0] slots 2;
+  channel st : bm.N[0] -> dma[0, 0] credits 1;
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via ld;
+    load B[0,0] to l3[0]:1 reads 1 via ld;
+    store C[0,0] via st;
+  }
+  process bm.a[0] { feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa; }
+  process bm.b[0] { feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb; }
+  process cf[0] { call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc; }
+  process bm.c[0] { drain C[0,0] from l2[0]:2 to l3[0]:2 reads 1 via dc; }
+  process bm.N[0] { push C[0,0] from l3[0]:2 to dma[0, 0] via st; }
+}
+)");
+    CHECK(r.lt.value_failure().empty());
+    CHECK_FALSE(r.lt.resources().has({ResourceKind::L1, 0, 0}));
+    CHECK_FALSE(r.lt.resources().has({ResourceKind::Combiner, 0, 0}));
+}
+
+TEST_CASE("L-T2's record of the L1 stations: their resources are rows, every transaction on one",
+          "[program][csp][distributed][l1][lt2][record]") {
+    const platform::DeploymentSpec spec = platform::read_spec_file(kDeck);
     for (const char* f : {kPass, kGemm}) {
-        const DistributedProgram q = parse_distributed(sample(f));
-        const TileProgram qi = distributed_inputs(q);
-        DistributedBehavioral qb;
-        qb.run(q, qi);
-        DistributedResource t2(d);
-        CHECK_THROWS_AS(t2.run(q, qi, qb.executed()), NotTimed);
+        INFO(f);
+        const Lt2Run r(sample(f));
+        const record::TileFlowRecord rec = record::build_csp2_lt2_record(r.p, r.lt, r.in, spec, 0);
+        std::set<std::string> kinds;
+        for (const auto& x : rec.resources) kinds.insert(x.kind);
+        CHECK(kinds.count("l1") == 1);
+        CHECK(kinds.count("combiner") == 1);
+        CHECK(rec.transactions.size() == r.lt.transactions().size());
     }
 }

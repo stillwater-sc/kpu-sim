@@ -202,7 +202,7 @@ struct OperandShape {
 // A resource of the deployment at L-T2 (csp::ResourceId), and how many transactions it serves at once.
 struct Resource {
     std::string name;                  // `<dev>/` + ResourceId::to_string(): "kpu/l3[0].bank[1]"
-    std::string kind;                  // memory | dma | l3bank | mover | noc | l2bank | streamer | fabric
+    std::string kind;                  // memory | dma | l3bank | mover | noc | l2bank | streamer | fabric | l1 | combiner
     std::uint32_t node = 0, index = 0; // ResourceId's
     std::uint32_t ports = 1;
 };
