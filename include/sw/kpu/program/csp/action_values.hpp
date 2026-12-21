@@ -133,7 +133,8 @@ public:
     Leaves leaves(const MeshAction& a) const {
         Leaves out;
         const auto in = [&](const SlotRef& s) {
-            // An L1 station's contents (a lane's vector, a receiver's tile) are recorded from #962's step 4 on.
+            // An L1 station takes no snapshot (#962): a lane holds one vector, not a tile, and a receiver is a station a
+            // .dflow v7 snapshot cannot name. The harness reads them through the backdoor (backdoor.hpp).
             if (s.pool == SlotRef::Pool::L1) return;
             const auto it = slots_.find(s);
             if (it == slots_.end()) return;
