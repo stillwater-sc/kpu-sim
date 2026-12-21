@@ -28,6 +28,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -114,11 +115,15 @@ public:
     }
 
     const TileProgram& dram() const { return dram_; }
-    const std::map<SlotRef, Live>& slots() const { return slots_; }   // every live residency
+    const std::map<SlotRef, Live>& slots() const { return slots_; }   // every live residency, the L1 stations' too
     std::size_t calls() const { return calls_; }
     std::size_t peak_live() const { return peak_live_; }   // slots holding a residency at once
-    // What a slot holds now: its tile's name and words, or nullopt when it is free.
+    // What a slot holds now: its tile's name and words, or nullopt when it is free. An L1 station is no slot of the
+    // program's to read: the harness reads one through the backdoor, its own interface (csp/backdoor.hpp, #284).
     std::optional<std::pair<std::string, std::vector<float>>> slot(const SlotRef& at) const {
+        if (at.pool == SlotRef::Pool::L1)
+            throw std::invalid_argument(at.to_string() + " is an L1 station: the harness reads it through the backdoor "
+                                        "(csp::backdoor::l1, #284), never as a slot");
         const auto it = slots_.find(at);
         if (it == slots_.end()) return std::nullopt;
         return std::make_pair(it->second.tile, it->second.value);
@@ -128,6 +133,8 @@ public:
     Leaves leaves(const MeshAction& a) const {
         Leaves out;
         const auto in = [&](const SlotRef& s) {
+            // An L1 station's contents (a lane's vector, a receiver's tile) are recorded from #962's step 4 on.
+            if (s.pool == SlotRef::Pool::L1) return;
             const auto it = slots_.find(s);
             if (it == slots_.end()) return;
             out.push_back(Left{it->second.coord, s.pool == SlotRef::Pool::L3 ? "l3" : "l2", static_cast<std::uint32_t>(s.node),
@@ -156,15 +163,6 @@ public:
         for (const MeshProcess& pr : p.processes)
             for (std::size_t ai : pr.actions) {
                 const MeshAction& a = p.actions.at(ai);
-                // The Streamer's and the Combiner's own actions and the L1 stations (#962) are read and checked; the
-                // levels run them from docs/plans/streamer-combiner-instructions.md's step 3 on.
-                if (a.kind == MeshAction::Kind::Stream || a.kind == MeshAction::Kind::Collect ||
-                    (a.to && a.to->pool == SlotRef::Pool::L1))
-                    throw BehavioralError(where(pr, a) + ": a " +
-                                          (a.kind == MeshAction::Kind::Stream    ? std::string("stream")
-                                           : a.kind == MeshAction::Kind::Collect ? std::string("collect")
-                                                                                 : "call into " + a.to->to_string()) +
-                                          " is not run yet: the levels run the L1 stations from #962's step 3 on");
                 if (a.kind != MeshAction::Kind::Call) continue;
                 const bool fresh_only = lu(a.op) || a.op == "transpose" || a.op.rfind("box3", 0) == 0;
                 if (a.accumulate && fresh_only)
@@ -233,9 +231,38 @@ public:
     // Run `a` on this state; `w` names it in an error. wait_reason(a) must be empty.
     void execute(const MeshAction& a, const std::string& w) {
         switch (a.kind) {
-            case MeshAction::Kind::Stream:    // #962: refused by reset(), before any action runs
-            case MeshAction::Kind::Collect:
-                throw BehavioralError(w + ": a stream or a collect is not run yet (#962)");
+            case MeshAction::Kind::Stream: {   // #962: one vector of the tile, one L2 row, into a lane
+                const Live& src = slots_.at(*a.from);
+                const TensorOperand& op = dram_.operand(src.coord.operand);
+                const Dim rows = op.row_end(src.coord.ti) - op.row_begin(src.coord.ti);
+                const Dim cols = op.col_end(src.coord.tj) - op.col_begin(src.coord.tj);
+                const Dim k = a.vector->index;
+                if (k >= (a.vector->column ? cols : rows))   // validate_structure checks it against the declaration
+                    throw BehavioralError(w + ": a stream of " + src.tile + "'s " + (a.vector->column ? "column " : "row ") +
+                                          std::to_string(k) + ", which it does not have");
+                std::vector<float> v;
+                if (a.vector->column)
+                    for (Dim r = 0; r < rows; ++r) v.push_back(src.value[static_cast<std::size_t>(r) * cols + k]);
+                else
+                    v.assign(src.value.begin() + static_cast<std::ptrdiff_t>(std::size_t(k) * cols),
+                             src.value.begin() + static_cast<std::ptrdiff_t>(std::size_t(k + 1) * cols));
+                const TileCoord coord = src.coord;
+                const std::string name = src.tile + (a.vector->column ? " col " : " row ") + std::to_string(k);
+                read(*a.from, w);
+                fill(*a.to, coord, std::move(v), a.reads);
+                slots_.at(*a.to).tile = name;   // a lane holds one vector of its tile: "A[0,0] row 3"
+                return;
+            }
+            case MeshAction::Kind::Collect: {   // #962: the receiver's tile, through the Combiner's stages, into L2
+                std::vector<float> v = slots_.at(*a.from).value;
+                if (!a.epilogue.empty()) {   // as a gemm's epilogue: the same stages on the same whole result
+                    v = apply_epilogue(a.epilogue, epilogue_operands(a), a.tile, std::move(v), w);
+                    for (const SlotRef& s : a.args) read(s, w);
+                }
+                read(*a.from, w);
+                fill(*a.to, a.tile, std::move(v), a.reads);
+                return;
+            }
             case MeshAction::Kind::Load: {
                 const TensorOperand& op = dram_.operand(a.tile.operand);
                 if (!a.rows.empty()) {                              // a gather: the index chooses the rows
@@ -343,6 +370,27 @@ private:
     }
 
     void call(const MeshAction& a, const std::string& w) {
+        if (a.op == "pass") {   // #962: the identity; lane i's vector is the result's row i, unchanged
+            const TensorOperand& yo = dram_.operand(a.tile.operand);
+            const Dim cols = yo.col_end(a.tile.tj) - yo.col_begin(a.tile.tj);
+            std::vector<float> v;
+            for (const SlotRef& lane : a.args) {
+                const Live& l = slots_.at(lane);
+                const TensorOperand& xo = dram_.operand(l.coord.operand);
+                if (xo.type != yo.type || xo.acc_type() != yo.acc_type())
+                    throw BehavioralError(w + ": a pass carries its lanes' words unchanged, so " + a.tile.operand + " is in " +
+                                          l.tile + "'s number system, " + xo.type + ", not " + yo.type);
+                if (l.value.size() != cols)
+                    throw BehavioralError(w + ": lane " + lane.to_string() + " holds " + l.tile + ", " +
+                                          std::to_string(l.value.size()) + " element(s), and a row of " + a.tile.to_string() +
+                                          " has " + std::to_string(cols));
+                v.insert(v.end(), l.value.begin(), l.value.end());
+            }
+            for (const SlotRef& lane : a.args) read(lane, w);
+            fill(*a.to, a.tile, std::move(v), a.reads);
+            ++calls_;
+            return;
+        }
         static const std::map<std::string, std::size_t> kArity = {
             {"gemm", 2}, {"add", 2}, {"rowsum", 1}, {"sum", 1},
             {"box3h", 1}, {"box3h_w", 2}, {"box3h_e", 2}, {"box3h_we", 3},
