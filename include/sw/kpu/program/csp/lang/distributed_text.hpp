@@ -51,6 +51,9 @@
 namespace sw::kpu::program::csp::lang {
 
 inline constexpr const char* kDistributedVersion = "2";
+// The longest run of L1 lanes the reader takes, l1[t].a:lo..hi (#962): past any array's side. The printer writes no
+// longer one, so its text reads back.
+inline constexpr long long kMaxLanes = 1 << 16;
 
 // One action's text, as the printer writes it (no ';').
 inline std::string action_text(const DistributedProgram& p, const MeshAction& a) {
@@ -84,6 +87,15 @@ inline std::string action_text(const DistributedProgram& p, const MeshAction& a)
         case MeshAction::Kind::Store:
             o << "store " << tile(a.tile) << (a.rows.empty() ? "" : " scatter " + a.rows + " by " + a.index) << via(a.channel);
             break;
+        case MeshAction::Kind::Stream:   // #962: one vector, one L2 row, into a lane
+            o << "stream " << tile(a.tile) << (a.vector && a.vector->column ? " col " : " row ")
+              << (a.vector ? a.vector->index : 0u) << " from " << a.from->to_string() << " to " << a.to->to_string()
+              << " reads " << a.reads;
+            break;
+        case MeshAction::Kind::Collect:   // #962: a receiver's tile, through the Combiner, into L2
+            o << "collect " << tile(a.tile) << " from " << a.from->to_string() << " to " << a.to->to_string() << " reads "
+              << a.reads << via(a.channel);
+            break;
         case MeshAction::Kind::Call:
             o << "call " << a.op << "(";
             {
@@ -94,7 +106,22 @@ inline std::string action_text(const DistributedProgram& p, const MeshAction& a)
                 const std::size_t ep = std::min<std::size_t>(a.epilogue_operands(), a.args.size());
                 const std::size_t own = a.args.size() - ep;
                 const std::size_t n = a.init && own > 0 ? own - 1 : own;
-                for (std::size_t i = 0; i < n; ++i) o << (i ? ", " : "") << operand(i);
+                for (std::size_t i = 0; i < n; ++i) {
+                    o << (i ? ", " : "") << operand(i);
+                    // A run of consecutive lanes of one side, l1[t].a:lo..hi (#962): as the reader takes it.
+                    std::size_t j = i;
+                    const auto next = [&](std::size_t q) {
+                        return q + 1 < n && a.args[q].is_lane() && !a.arg_tile(q) && !a.arg_tile(q + 1) &&
+                               a.args[q + 1].pool == a.args[q].pool && a.args[q + 1].station == a.args[q].station &&
+                               a.args[q + 1].node == a.args[q].node &&
+                               std::uint64_t{a.args[q + 1].slot} == std::uint64_t{a.args[q].slot} + 1;
+                    };
+                    while (next(j) && j + 1 - i < static_cast<std::size_t>(kMaxLanes)) ++j;
+                    if (j > i) {
+                        o << ".." << (std::uint64_t{a.args[j].slot} + 1);   // the end, excluded: past the 32-bit lane
+                        i = j;
+                    }
+                }
                 o << ")";
                 if (a.init && own > 0) o << " init " << operand(own - 1);
             }
@@ -104,7 +131,7 @@ inline std::string action_text(const DistributedProgram& p, const MeshAction& a)
                   << (a.merges ? " merges " + std::to_string(a.merges) : std::string()) << " reads " << a.reads
                   << (a.to2 ? ", " + tile(*a.tile2) + " at " + a.to2->to_string() + " reads " + std::to_string(a.reads2)
                             : std::string())
-                  << via(a.channel);
+                  << (a.channel == kNoChannel ? std::string() : via(a.channel));   // into an L1 receiver: none (#962)
             break;
     }
     // Its epilogue (#759): `then` its stages, each with its operands, the action's last.
@@ -309,9 +336,10 @@ private:
     // dma[m, e]  |  bm.N[t] ... bm.c[t]  |  cf[t]
     ProcessId process_id() {
         const int ln = line();
-        const std::string n = ident("a process: dma[m, e], bm.<N|E|S|W|a|b|x|c>[t] or cf[t]");
+        const std::string n = ident("a process: dma[m, e], bm.<N|E|S|W|a|b|x|c>[t], cf[t], str[t] or cmb[t]");
         const auto r = role_from(n);
-        if (!r) throw SyntaxError(ln, "'" + n + "' is not a process: dma, bm.N, bm.E, bm.S, bm.W, bm.a, bm.b, bm.x, bm.c or cf");
+        if (!r)
+            throw SyntaxError(ln, "'" + n + "' is not a process: dma, bm.N, bm.E, bm.S, bm.W, bm.a, bm.b, bm.x, bm.c, cf, str or cmb");
         ProcessId id;
         id.role = *r;
         expect("[");
@@ -326,42 +354,80 @@ private:
         return id;
     }
 
-    // l3[t]:s  |  l2[t]:s
+    // l3[t]:s  |  l2[t]:s  |  l1[t].a:m  |  l1[t].b:m  |  l1[t].north  |  l1[t].east  |  l1[t].south (#962)
     SlotRef slot() {
         const int ln = line();
-        const std::string n = ident("a slot, l3[t]:s or l2[t]:s");
+        const std::string n = ident("a slot, l3[t]:s or l2[t]:s, or an L1 station, l1[t].a:m, l1[t].b:m or l1[t].<edge>");
         SlotRef s;
         if (n == "l3") s.pool = SlotRef::Pool::L3;
         else if (n == "l2") s.pool = SlotRef::Pool::L2;
-        else throw SyntaxError(ln, "'" + n + "' is not a slot pool: l3 or l2");
+        else if (n == "l1") s.pool = SlotRef::Pool::L1;
+        else throw SyntaxError(ln, "'" + n + "' is not a slot pool: l3, l2 or l1");
         expect("[");
         s.node = dim("the node");
         expect("]");
+        if (s.pool == SlotRef::Pool::L1) {
+            expect(".");
+            const int ls = line();
+            const std::string st = ident("an L1 station: a, b (a lane), north, east or south (a receiver)");
+            if (st == "a" || st == "b") {
+                s.station = st == "a" ? SlotRef::Station::A : SlotRef::Station::B;
+                expect(":");
+                s.slot = static_cast<std::uint32_t>(integer("the lane"));
+            } else if (st == "north" || st == "east" || st == "south") {
+                s.station = st == "north" ? SlotRef::Station::North : st == "east" ? SlotRef::Station::East
+                                                                                    : SlotRef::Station::South;
+            } else {
+                throw SyntaxError(ls, "'" + st + "' is not an L1 station: a, b (a lane), north, east or south (a receiver)");
+            }
+            return s;
+        }
         expect(":");
         s.slot = static_cast<std::uint32_t>(integer("the slot"));
         return s;
     }
 
-    // A call's operand: l2[t]:s, read by its slot alone, or X[i,j] at l2[t]:s, the tile that slot must hold.
+    // A call's operand: l2[t]:s, read by its slot alone, or X[i,j] at l2[t]:s, the tile that slot must hold; or an L1
+    // lane, l1[t].a:m, or a run of them, l1[t].a:lo..hi (hi excluded, as a loop's), a pass's (#962).
     void call_operand(const DistributedProgram& p, MeshAction& a) {
-        // A slot is l2[..]: or l3[..]: with ':' after its matching ']' (its node may be an expression); a tile named
-        // l2 or l3 is followed by 'at' instead.
+        // A slot is l2[..]: or l3[..]: with ':' after its matching ']' (its node may be an expression), and an L1
+        // station l1[..]. with '.'; a tile named l1, l2 or l3 is followed by 'at' instead.
         bool bare = false;
-        if (peek().kind == Token::Kind::Ident && (peek().text == "l2" || peek().text == "l3") && at_ + 1 < t_.size() &&
-            t_[at_ + 1].kind == Token::Kind::Sym && t_[at_ + 1].text == "[") {
+        if (peek().kind == Token::Kind::Ident && (peek().text == "l2" || peek().text == "l3" || peek().text == "l1") &&
+            at_ + 1 < t_.size() && t_[at_ + 1].kind == Token::Kind::Sym && t_[at_ + 1].text == "[") {
+            const char* after = peek().text == "l1" ? "." : ":";
             int depth = 0;
             for (std::size_t k = at_ + 1; k < t_.size() && t_[k].kind != Token::Kind::End; ++k) {
                 if (t_[k].kind != Token::Kind::Sym) continue;
                 if (t_[k].text == "[") ++depth;
                 if (t_[k].text == "]" && --depth == 0) {
-                    bare = k + 1 < t_.size() && t_[k + 1].kind == Token::Kind::Sym && t_[k + 1].text == ":";
+                    bare = k + 1 < t_.size() && t_[k + 1].kind == Token::Kind::Sym && t_[k + 1].text == after;
                     break;
                 }
             }
         }
         if (bare) {
-            a.args.push_back(slot());
+            const int ln = line();
+            SlotRef s = slot();
+            a.args.push_back(s);
             a.arg_tiles.emplace_back();
+            if (s.is_lane() && sym("..")) {   // a run of lanes
+                take();
+                const long long hi = expr("the run's end lane");
+                if (!dry_ && hi <= static_cast<long long>(s.slot))
+                    throw SyntaxError(ln, "the lanes " + s.to_string() + ".." + std::to_string(hi) + " are an empty run");
+                if (!dry_ && hi - 1 > static_cast<long long>(std::numeric_limits<std::uint32_t>::max()))
+                    throw SyntaxError(ln, "the run of lanes from " + s.to_string() + " ends at " + std::to_string(hi) +
+                                              ": its last lane is past the 32-bit lane index");
+                if (!dry_ && hi - static_cast<long long>(s.slot) > kMaxLanes)
+                    throw SyntaxError(ln, "the run of lanes from " + s.to_string() + " is longer than " +
+                                              std::to_string(kMaxLanes) + " lanes, past any array's side");
+                for (long long m = static_cast<long long>(s.slot) + 1; !dry_ && m < hi; ++m) {
+                    s.slot = static_cast<std::uint32_t>(m);
+                    a.args.push_back(s);
+                    a.arg_tiles.emplace_back();
+                }
+            }
             return;
         }
         a.arg_tiles.emplace_back(tile(p));
@@ -601,8 +667,30 @@ private:
     MeshAction action(const DistributedProgram& p) {
         MeshAction a;
         a.line = line();
-        const std::string k = ident("an action: load, push, feed, drain, store or call");
-        if (k == "load") {
+        const std::string k = ident("an action: load, push, feed, drain, store, call, stream or collect");
+        if (k == "stream") {   // #962: stream T row r (or col c) from l2[t]:s to l1[t].a:m reads n
+            a.kind = MeshAction::Kind::Stream;
+            a.tile = tile(p);
+            const int ln = line();
+            const std::string rc = ident("'row' or 'col': the tile's vector it streams");
+            if (rc != "row" && rc != "col") throw SyntaxError(ln, "'" + rc + "': a stream names the tile's row or col");
+            a.vector = MeshAction::Vector{rc == "col", static_cast<std::uint32_t>(integer("the row or column"))};
+            expect_word("from");
+            a.from = slot();
+            expect_word("to");
+            a.to = slot();
+            a.reads = reads();
+        } else if (k == "collect") {   // #962: collect T from l1[t].north to l2[t]:s reads n via ch [then stages]
+            a.kind = MeshAction::Kind::Collect;
+            a.tile = tile(p);
+            expect_word("from");
+            a.from = slot();
+            expect_word("to");
+            a.to = slot();
+            a.reads = reads();
+            a.channel = via(p);
+            epilogue(p, a);   // the Combiner's stages, as it writes the tile into L2
+        } else if (k == "load") {
             a.kind = MeshAction::Kind::Load;
             a.tile = tile(p);
             rows(a, "gather");
@@ -689,11 +777,12 @@ private:
                     a.to2 = slot();
                     a.reads2 = reads();
                 }
-                a.channel = via(p);
+                // Into an L1 receiver (#962) the call names no channel: the receiver's one writer holds its credit.
+                if (a.to->pool != SlotRef::Pool::L1 || word("via")) a.channel = via(p);
                 epilogue(p, a);   // on the Combiner's write of the whole result (#759)
             }
         } else {
-            throw SyntaxError(a.line, "'" + k + "' is not an action: load, push, feed, drain, store or call");
+            throw SyntaxError(a.line, "'" + k + "' is not an action: load, push, feed, drain, store, call, stream or collect");
         }
         // Its operands' names, once every operand is read (its call's, its init's, its epilogue's): one a operand,
         // or none when it names none.

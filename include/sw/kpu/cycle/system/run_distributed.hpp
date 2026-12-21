@@ -153,6 +153,16 @@ inline std::string unsupported(const dist::DistributedProgram& p, const program:
     using dist::MeshAction;
     // A deck whose array is not output-stationary (#913): a refusal, before NodeConfig::from would throw it.
     if (std::string why = non_os_refusal(d); !why.empty()) return why;
+    // The Streamer's and the Combiner's own actions and the L1 stations (#962): L-CA runs them from
+    // docs/plans/streamer-combiner-instructions.md's steps 5 and 6 on.
+    for (const dist::MeshProcess& pr : p.processes)
+        for (std::size_t ai : pr.actions) {
+            const MeshAction& a = p.actions[ai];
+            if (pr.id.role == dist::Role::Streamer || pr.id.role == dist::Role::Combiner ||
+                (a.to && a.to->pool == dist::SlotRef::Pool::L1))
+                return pr.id.to_string() + ": " + (a.line ? "line " + std::to_string(a.line) + ": " : "") +
+                       "the Streamer's and the Combiner's own actions and the L1 stations are not run at L-CA yet (#962)";
+        }
     const NodeConfig node = NodeConfig::from(d, 0);
     for (const dist::MeshOperand& o : p.operands) {
         if (DistributedLayout::width(o.type) == 0)
@@ -599,6 +609,9 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                     break;
                 case MeshAction::Kind::Call:
                     break;   // the compute tile's: with the L2 lists, below
+                case MeshAction::Kind::Stream:
+                case MeshAction::Kind::Collect:
+                    return refuse(at + "a stream or a collect (#962): refused before the plan");   // unsupported() above
             }
         }
     }

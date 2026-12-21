@@ -109,6 +109,17 @@ set_tests_properties(test_csp_distributed PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
+# The Streamer's and the Combiner's own actions and the L1 stations, in the language and the checker
+# (#962; docs/plans/streamer-combiner-instructions.md, step 2)
+kpu_add_component_test(test_csp_l1_stations "program"
+    test_csp_l1_stations.cpp
+)
+
+set_tests_properties(test_csp_l1_stations PROPERTIES
+    LABELS "program;csp;distributed"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+
 kpu_add_component_test(test_csp_distributed_behavioral "program"
     test_csp_distributed_behavioral.cpp
 )

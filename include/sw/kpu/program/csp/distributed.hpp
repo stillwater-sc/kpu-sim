@@ -18,7 +18,13 @@
 //                 edge port to a DMA engine
 //   bm.a[t] bm.b[t] bm.x[t]   node t's feed movers: Feeds, L3 -> its compute tile's L2
 //   bm.c[t]       node t's drain mover: Drains, its compute tile's L2 -> L3
-//   cf[t]         node t's compute tile: Calls, on L2 slots
+//   cf[t]         node t's compute tile: Calls, on L2 slots (and the identity `pass`, on L1 lanes)
+//   str[t]        node t's Streamer, when a program states its reads (#962): Streams, L2 -> an L1 lane
+//   cmb[t]        node t's Combiner, when a program states its writes (#962): Collects, an L1 receiver -> L2
+//
+// A call with L2 operands keeps its IMPLICIT Streamer and Combiner (the user's decision 4, #962): its operands are its
+// Streamer's reads and its result its Combiner's write, as before. A program names `str` and `cmb` only where it means
+// to state those moves (docs/plans/streamer-combiner-instructions.md).
 //
 // ---------------------------------------------------------------------------
 // CHANNELS: one sender, one receiving slot pool
@@ -46,6 +52,18 @@
 //   call op(...) to T at l2[t]:s reads n, T2 at l2[t]:s2 reads n2 via ch
 //                                               compute: two results through one channel (getrf: the
 //                                               factors and the pivot; docs/plans/lu-at-lca.md, step 3)
+//
+// THE L1 STATIONS (#962): a node's compute tile has an A lane per array row, l1[t].a:m, a B lane per column,
+// l1[t].b:m, each holding one vector (cycle/compute/l1_lanes.hpp), and a receiving stream buffer on each edge the
+// array drives: l1[t].north (an output-stationary gemm's results), l1[t].east (an A lane's vector, passed through),
+// l1[t].south (a B lane's). A station has one writer, so its credit is its own and it names no channel: a lane is
+// written only by str[t], a receiver only by cf[t].
+//   stream T row r from l2[t]:s to l1[t].a:m reads n      Streamer: T's row r (or `col c`), one L2 row, into a lane
+//   call pass(l1[t].a:m, ...) to T at l1[t].east reads n  compute: the identity; lane i's vector is T's row i
+//   call gemm(l2[t]:a, l2[t]:b) to T at l1[t].north reads n   compute: the result into the north receiver
+//   collect T from l1[t].north to l2[t]:s reads n via ch [then stages]   Combiner: the receiver's tile into L2
+// A lane's residency serves one read (its pass) or none (reads 0: held to the end, for the harness's backdoor read,
+// #284): a lane streams its vector once. A stream is one read of its L2 residency.
 //
 // Every write that fills a slot OPENS A RESIDENCY: it waits for its channel's credit for that
 // slot, spends it, and states how many reads the residency serves (`reads n`). A read is a push,
@@ -82,7 +100,8 @@
 namespace sw::kpu::program::csp {
 
 // The roles a process plays. The movers' order is the naming map's bm[k] (platform/mesh_layout.hpp).
-enum class Role : std::uint8_t { SendN, SendE, SendS, SendW, FeedA, FeedB, FeedX, Drain, Dma, Compute };
+// Streamer and Combiner (#962) are not movers: they move between L2 and L1, inside the compute tile.
+enum class Role : std::uint8_t { SendN, SendE, SendS, SendW, FeedA, FeedB, FeedX, Drain, Dma, Compute, Streamer, Combiner };
 
 inline const char* role_name(Role r) {
     switch (r) {
@@ -96,13 +115,15 @@ inline const char* role_name(Role r) {
         case Role::Drain:   return "bm.c";
         case Role::Dma:     return "dma";
         case Role::Compute: return "cf";
+        case Role::Streamer: return "str";
+        case Role::Combiner: return "cmb";
     }
     return "?";
 }
 
 inline std::optional<Role> role_from(const std::string& s) {
     for (Role r : {Role::SendN, Role::SendE, Role::SendS, Role::SendW, Role::FeedA, Role::FeedB, Role::FeedX,
-                   Role::Drain, Role::Dma, Role::Compute})
+                   Role::Drain, Role::Dma, Role::Compute, Role::Streamer, Role::Combiner})
         if (s == role_name(r)) return r;
     return std::nullopt;
 }
@@ -126,18 +147,50 @@ struct ProcessId {
     bool operator<(const ProcessId& o) const { return to_string() < o.to_string(); }
 };
 
-// One slot of a node's L3 tile or of its compute tile's L2.
+// One slot of a node's L3 tile or of its compute tile's L2, or one of its compute tile's L1 stations (#962): an A or
+// B lane (`slot` its index) or a receiving stream buffer on an edge of the array (`slot` 0).
 struct SlotRef {
-    enum class Pool : std::uint8_t { L3, L2 } pool = Pool::L3;
+    enum class Pool : std::uint8_t { L3, L2, L1 } pool = Pool::L3;
     Dim node = 0;
     std::uint32_t slot = 0;
+    // Last, so that {pool, node, slot} still names an L3 or L2 slot.
+    enum class Station : std::uint8_t { None, A, B, North, East, South } station = Station::None;   // L1 only
 
-    std::string to_string() const {
-        return std::string(pool == Pool::L3 ? "l3" : "l2") + "[" + std::to_string(node) + "]:" + std::to_string(slot);
+    bool is_lane() const { return pool == Pool::L1 && (station == Station::A || station == Station::B); }
+    bool is_receiver() const {
+        return pool == Pool::L1 && (station == Station::North || station == Station::East || station == Station::South);
     }
-    bool operator==(const SlotRef& o) const { return pool == o.pool && node == o.node && slot == o.slot; }
+    static const char* station_name(Station s) {
+        switch (s) {
+            case Station::None:  return "";
+            case Station::A:     return "a";
+            case Station::B:     return "b";
+            case Station::North: return "north";
+            case Station::East:  return "east";
+            case Station::South: return "south";
+        }
+        return "?";
+    }
+    static const char* pool_name(Pool p) {
+        switch (p) {
+            case Pool::L3: return "l3";
+            case Pool::L2: return "l2";
+            case Pool::L1: return "l1";
+        }
+        return "?";
+    }
+    std::string to_string() const {
+        const std::string at = std::string(pool_name(pool)) + "[" + std::to_string(node) + "]";
+        if (pool != Pool::L1) return at + ":" + std::to_string(slot);
+        if (is_lane()) return at + "." + station_name(station) + ":" + std::to_string(slot);
+        return at + "." + station_name(station);
+    }
+    bool operator==(const SlotRef& o) const {
+        return pool == o.pool && station == o.station && node == o.node && slot == o.slot;
+    }
     bool operator<(const SlotRef& o) const {
-        return pool != o.pool ? pool < o.pool : node != o.node ? node < o.node : slot < o.slot;
+        return pool != o.pool ? pool < o.pool : node != o.node ? node < o.node : station != o.station ? station < o.station
+                                                                                                       : slot < o.slot;
     }
 };
 
@@ -172,7 +225,7 @@ struct EpilogueStage {
 };
 
 struct MeshAction {
-    enum class Kind : std::uint8_t { Load, Push, Feed, Drain, Store, Call } kind = Kind::Load;
+    enum class Kind : std::uint8_t { Load, Push, Feed, Drain, Store, Call, Stream, Collect } kind = Kind::Load;
     TileCoord tile;                     // what moves; a Call: the result's tile (empty when it accumulates)
     std::optional<SlotRef> from;        // Push, Feed, Drain: the source slot
     std::optional<SlotRef> to;          // the slot it fills; a Call: its result slot; empty: a Push to a DMA engine, a Store
@@ -218,6 +271,13 @@ struct MeshAction {
     // writes its tile's row k to that row of `rows`. The mesh sees only the tile, a static pattern.
     std::string rows;                   // the operand gathered from or scattered to; empty: neither
     std::string index;                  // the index vector, one int32 per row of the tile's operand
+    // A Stream (#962): the vector of `tile` it moves, one L2 row into one lane: the tile's row `index`, or (`column`)
+    // its column `index`, as the residency's BlockMover laid it out (bm.a, bm.x and results by rows, bm.b by columns).
+    struct Vector {
+        bool column = false;
+        std::uint32_t index = 0;
+    };
+    std::optional<Vector> vector{};
     int line = 0;                       // where it was written, for messages; 0 when generated
 
     // Does it open a residency (wait for a credit and spend it)?
@@ -343,16 +403,27 @@ inline std::string validate_structure(const DistributedProgram& p) {
                               (a.kind == MeshAction::Kind::Push && is_send(r)) ||
                               (a.kind == MeshAction::Kind::Feed && is_feed(r)) ||
                               (a.kind == MeshAction::Kind::Drain && r == Role::Drain) ||
-                              (a.kind == MeshAction::Kind::Call && r == Role::Compute);
-            static const char* kKind[] = {"load", "push", "feed", "drain", "store", "call"};
+                              (a.kind == MeshAction::Kind::Call && r == Role::Compute) ||
+                              (a.kind == MeshAction::Kind::Stream && r == Role::Streamer) ||
+                              (a.kind == MeshAction::Kind::Collect && r == Role::Combiner);
+            static const char* kKind[] = {"load", "push", "feed", "drain", "store", "call", "stream", "collect"};
             const char* k = kKind[static_cast<int>(a.kind)];
             if (!fits) return w + "a " + k + " does not run in " + role_name(r);
             const bool shape = (a.kind == MeshAction::Kind::Load && !a.from && a.to) ||
                                (a.kind == MeshAction::Kind::Push && a.from) ||
                                ((a.kind == MeshAction::Kind::Feed || a.kind == MeshAction::Kind::Drain) && a.from && a.to) ||
                                (a.kind == MeshAction::Kind::Store && !a.from && !a.to) ||
-                               (a.kind == MeshAction::Kind::Call && a.to && !a.from && !a.args.empty());
+                               (a.kind == MeshAction::Kind::Call && a.to && !a.from && !a.args.empty()) ||
+                               (a.kind == MeshAction::Kind::Stream && a.from && a.to && a.vector) ||
+                               (a.kind == MeshAction::Kind::Collect && a.from && a.to);
             if (!shape) return w + "a " + k + " is missing its source, its destination or its operands";
+            if (a.vector && a.kind != MeshAction::Kind::Stream) return w + "only a stream names a tile's row or column";
+            // A call into an L1 receiver (#962) is the array's part alone: the Combiner's part, its stages, is the
+            // collect's that takes the result from the receiver.
+            const bool into_l1 = a.to && a.to->pool == SlotRef::Pool::L1;
+            if (a.kind == MeshAction::Kind::Call && into_l1 && !a.epilogue.empty())
+                return w + "a call into " + a.to->to_string() + " has no epilogue: the Combiner's stages are the collect's " +
+                       "that takes its result (collect ... then ...)";
             // A vector op merges in its result's number system; an `acc` result holds accumulator words until its
             // gemm's epilogue scales them, which no vector op's arithmetic is defined on (#759).
             if (a.kind == MeshAction::Kind::Call && a.op != "gemm" && a.op != "gemm_sub") {
@@ -363,7 +434,8 @@ inline std::string validate_structure(const DistributedProgram& p) {
             }
             // A gemm into an `acc` result requantizes it in its own epilogue (#759): then every read of the tile, by any
             // action, sees words of its declared number system, never the accumulator's.
-            if (a.kind == MeshAction::Kind::Call && (a.op == "gemm" || a.op == "gemm_sub") && !a.accumulate) {
+            if ((a.kind == MeshAction::Kind::Call && (a.op == "gemm" || a.op == "gemm_sub") && !a.accumulate && !into_l1) ||
+                a.kind == MeshAction::Kind::Collect) {   // a collect writes the result into L2, so it scales it (#962)
                 const MeshOperand* y = p.operand(a.tile.operand);
                 const bool scales = std::any_of(a.epilogue.begin(), a.epilogue.end(),
                                                 [](const EpilogueStage& st) { return st.op == "scale"; });
@@ -371,17 +443,19 @@ inline std::string validate_structure(const DistributedProgram& p) {
                 const bool order_first = std::any_of(a.epilogue.begin(), a.epilogue.end(),
                                                      [](const EpilogueStage& st) { return st.op != "add" && st.op != "scale"; });
                 if (!acc_ok && !order_first)   // (an activation before any scale is named by the stage check below)
-                    return w + "a " + a.op + " into " + a.tile.to_string() + ", which accumulates in " + y->acc +
+                    return w + "a " + (a.kind == MeshAction::Kind::Collect ? std::string("collect") : a.op) + " into " +
+                           a.tile.to_string() + ", which accumulates in " + y->acc +
                            ": its epilogue must scale it into " + y->type + " (then scale(m, shift))";
             }
             const std::size_t ep = a.epilogue_operands();
             if (a.init && !(a.kind == MeshAction::Kind::Call && a.op == "gemm" && !a.accumulate && a.args.size() == 3 + ep))
                 return w + "only a gemm that opens its result starts from an init (call gemm(a, b) init d)";
-            if (!a.epilogue.empty()) {   // on the Combiner's write of a gemm's whole result, or on a drain (#759)
+            if (!a.epilogue.empty()) {   // on the Combiner's write of a gemm's whole result, a collect's, or a drain (#759)
                 const bool call = a.kind == MeshAction::Kind::Call && a.op == "gemm" && !a.accumulate;
-                if (!call && a.kind != MeshAction::Kind::Drain)
-                    return w + "an epilogue goes on a gemm that opens its result, or on a drain";
-                if (ep > a.args.size() || (a.kind == MeshAction::Kind::Drain && a.args.size() != ep))
+                const bool collect = a.kind == MeshAction::Kind::Collect;
+                if (!call && !collect && a.kind != MeshAction::Kind::Drain)
+                    return w + "an epilogue goes on a gemm that opens its result, on a collect, or on a drain";
+                if (ep > a.args.size() || (a.kind != MeshAction::Kind::Call && a.args.size() != ep))
                     return w + "an epilogue's operands are the action's last";
                 for (const EpilogueStage& st : a.epilogue) {
                     const bool known = st.op == "add" || st.op == "scale" || st.op == "relu" || st.op == "gelu" ||
@@ -411,8 +485,8 @@ inline std::string validate_structure(const DistributedProgram& p) {
                 bool scaled = false;
                 for (const EpilogueStage& st : a.epilogue) {
                     if (st.op == "scale") scaled = true;
-                    // (only on the gemm: a drain of its result sees the words its own scale already made)
-                    if (a.kind == MeshAction::Kind::Call && y && !y->acc.empty() && !scaled && st.op != "add" && st.op != "scale")
+                    // (only on the gemm or its collect: a drain of its result sees the words its own scale already made)
+                    if ((call || collect) && y && !y->acc.empty() && !scaled && st.op != "add" && st.op != "scale")
                         return w + "an epilogue's " + st.op + " on " + a.tile.to_string() + ", which accumulates in " + y->acc +
                                ": a scale must requantize it into " + y->type + " first";
                 }
@@ -466,14 +540,36 @@ inline std::string validate_structure(const DistributedProgram& p) {
             const auto own = [&](const SlotRef& s, SlotRef::Pool pool) {
                 return s.pool == pool && s.node == pr.id.node;
             };
-            if (a.from) {
-                const SlotRef::Pool src = a.kind == MeshAction::Kind::Drain ? SlotRef::Pool::L2 : SlotRef::Pool::L3;
+            if (a.kind == MeshAction::Kind::Collect) {   // from a receiver of its own compute tile (#962)
+                if (!a.from->is_receiver() || a.from->node != pr.id.node)
+                    return w + "a collect reads one of its own compute tile's receivers (l1[" + std::to_string(pr.id.node) +
+                           "].north, .east or .south), not " + a.from->to_string();
+            } else if (a.from) {
+                const SlotRef::Pool src = a.kind == MeshAction::Kind::Drain || a.kind == MeshAction::Kind::Stream
+                                              ? SlotRef::Pool::L2 : SlotRef::Pool::L3;
                 if (!own(*a.from, src))
                     return w + "a " + k + " reads " + a.from->to_string() + ", not its own node's " +
                            (src == SlotRef::Pool::L3 ? "L3" : "L2");
             }
-            for (const SlotRef& s : a.args)
-                if (!own(s, SlotRef::Pool::L2)) return w + "a call reads " + s.to_string() + ", not its own compute tile's L2";
+            if (a.kind == MeshAction::Kind::Call && a.op == "pass") {   // the identity: lanes of one side (#962)
+                std::set<SlotRef> seen;
+                for (const SlotRef& s : a.args) {
+                    if (!s.is_lane() || s.node != pr.id.node)
+                        return w + "a pass reads its own compute tile's L1 lanes (l1[" + std::to_string(pr.id.node) +
+                               "].a:m or .b:m), not " + s.to_string();
+                    if (s.station != a.args.front().station)
+                        return w + "a pass reads the lanes of one side, A or B, and " + a.args.front().to_string() + " and " +
+                               s.to_string() + " are on two";
+                    if (!seen.insert(s).second) return w + "a pass reads lane " + s.to_string() + " twice";
+                }
+            } else {
+                for (const SlotRef& s : a.args) {
+                    if (s.pool == SlotRef::Pool::L1)
+                        return w + "only a pass reads L1 lanes (" + s.to_string() + "): a call's other operands are its own " +
+                               "compute tile's L2 slots, read by its implicit Streamer";
+                    if (!own(s, SlotRef::Pool::L2)) return w + "a call reads " + s.to_string() + ", not its own compute tile's L2";
+                }
+            }
             if (!a.arg_tiles.empty() && a.arg_tiles.size() != a.args.size())
                 return w + "a call names a tile for each operand or for none of its list";
             for (std::size_t i = 0; i < a.args.size(); ++i)
@@ -487,8 +583,60 @@ inline std::string validate_structure(const DistributedProgram& p) {
             if (a.merges && !(a.kind == MeshAction::Kind::Call && !a.accumulate))
                 return w + "only a call that opens a result expects merges";
             if (a.kind == MeshAction::Kind::Call && a.accumulate) {
+                if (a.op == "pass")   // the identity writes its lanes' vectors whole, into a receiver (#962)
+                    return w + "a pass writes a fresh tile into the receiver on the edge its lanes leave by; it does not accumulate";
                 if (!a.to || !own(*a.to, SlotRef::Pool::L2)) return w + "a call accumulates into its own compute tile's L2";
                 if (a.channel != kNoChannel) return w + "an accumulating call spends no credit, so it names no channel";
+                continue;
+            }
+            // An L1 station (#962): a lane, filled by a stream, or a receiver, filled by a call. Its one writer holds
+            // its credit, so it names no channel.
+            if (a.kind == MeshAction::Kind::Stream && !(a.to->is_lane() && a.to->node == pr.id.node))
+                return w + "a stream fills one of its own compute tile's L1 lanes (l1[" + std::to_string(pr.id.node) +
+                       "].a:m or .b:m), not " + a.to->to_string();
+            if (a.kind == MeshAction::Kind::Call && a.op == "pass" && !into_l1)
+                return w + "a pass writes its lanes' vectors into the receiver on the edge they leave by, not " + a.to->to_string();
+            if (into_l1) {
+                if (a.kind != MeshAction::Kind::Stream && a.kind != MeshAction::Kind::Call)
+                    return w + "a " + k + " fills " + a.to->to_string() + ": only a stream fills an L1 lane and only a call " +
+                           "a receiver";
+                if (a.channel != kNoChannel)
+                    return w + "it fills " + a.to->to_string() + ", an L1 station whose one writer holds its credit: it names " +
+                           "no channel";
+                if (a.reads > 1)
+                    return w + "it fills " + a.to->to_string() + " for " + std::to_string(a.reads) + " reads: an L1 station " +
+                           "streams its contents once, so its residency serves one read or none (reads 0, held to the end)";
+                const MeshOperand* o = p.operand(a.tile.operand);   // (the tile itself was checked above)
+                const Dim tr = std::min(o->tile_rows, o->rows - a.tile.ti * o->tile_rows);
+                const Dim tc = o->is_vector ? 1 : std::min(o->tile_cols, o->cols - a.tile.tj * o->tile_cols);
+                if (a.kind == MeshAction::Kind::Stream) {
+                    const Dim n = a.vector->column ? tc : tr;
+                    if (a.vector->index >= n)
+                        return w + "a stream of " + a.tile.to_string() + "'s " + (a.vector->column ? "column " : "row ") +
+                               std::to_string(a.vector->index) + ": the tile has " + std::to_string(n) +
+                               (a.vector->column ? " column(s)" : " row(s)");
+                    continue;
+                }
+                if (!a.to->is_receiver() || a.to->node != pr.id.node)
+                    return w + "a call writes one of its own compute tile's receivers (l1[" + std::to_string(pr.id.node) +
+                           "].north, .east or .south), not " + a.to->to_string();
+                if (a.merges || a.to2 || a.init)
+                    return w + "a call into " + a.to->to_string() + " writes one result, whole: no merges, no second result, " +
+                           "no init";
+                if (a.op == "pass") {
+                    const SlotRef::Station edge = a.args.front().station == SlotRef::Station::A ? SlotRef::Station::East
+                                                                                               : SlotRef::Station::South;
+                    if (a.to->station != edge)
+                        return w + "a pass of " + std::string(SlotRef::station_name(a.args.front().station)) +
+                               " lanes leaves the array by its " + SlotRef::station_name(edge) + " edge, into l1[" +
+                               std::to_string(pr.id.node) + "]." + SlotRef::station_name(edge) + ", not " + a.to->to_string();
+                    if (tr != a.args.size())
+                        return w + "a pass of " + std::to_string(a.args.size()) + " lane(s) writes a tile of as many rows, and " +
+                               a.tile.to_string() + " has " + std::to_string(tr);
+                } else if (a.op != "gemm" || a.to->station != SlotRef::Station::North) {
+                    return w + "a " + a.op + " into " + a.to->to_string() + ": only a gemm writes a receiver, the north one " +
+                           "(an output-stationary array's results), and only a pass the east or south one";
+                }
                 continue;
             }
             // Everything else names a channel this process sends on (a Store: one into its engine).
@@ -505,8 +653,9 @@ inline std::string validate_structure(const DistributedProgram& p) {
                 continue;
             }
             // The kind fills its own pool: a load, push or drain an L3 slot; a feed or call an L2 slot.
-            const SlotRef::Pool fills = a.kind == MeshAction::Kind::Feed || a.kind == MeshAction::Kind::Call ? SlotRef::Pool::L2
-                                                                                                      : SlotRef::Pool::L3;
+            const SlotRef::Pool fills = a.kind == MeshAction::Kind::Feed || a.kind == MeshAction::Kind::Call ||
+                                                a.kind == MeshAction::Kind::Collect
+                                            ? SlotRef::Pool::L2 : SlotRef::Pool::L3;
             if (a.to->pool != fills)
                 return w + "a " + std::string(k) + " fills an " + (fills == SlotRef::Pool::L3 ? "L3" : "L2") +
                        " slot, not " + a.to->to_string();
@@ -515,7 +664,8 @@ inline std::string validate_structure(const DistributedProgram& p) {
                 return w + "it fills " + a.to->to_string() + " through channel " + c.name + ", which goes to " + c.destination();
             if (std::find(c.slots.begin(), c.slots.end(), a.to->slot) == c.slots.end())
                 return w + "slot " + a.to->to_string() + " is not one of channel " + c.name + "'s";
-            if ((a.kind == MeshAction::Kind::Feed || a.kind == MeshAction::Kind::Call) && a.to->node != pr.id.node)
+            if ((a.kind == MeshAction::Kind::Feed || a.kind == MeshAction::Kind::Call || a.kind == MeshAction::Kind::Collect) &&
+                a.to->node != pr.id.node)
                 return w + "a " + std::string(k) + " fills its own compute tile's L2, not " + a.to->to_string();
             if (a.to2 || a.tile2) {   // a second result: a call's, an operand's tile, in its own L2, through the same channel
                 if (!a.to2 || !a.tile2) return w + "a call's second result names its tile and its slot";

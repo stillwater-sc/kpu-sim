@@ -135,9 +135,12 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
                 fail("D2", w + ": node " + std::to_string(t) + "'s " + platform::to_string(*e) +
                                " side is an edge port, onto the periphery, which carries DMA flows only");
             }
-        } else if (is_feed(r) || r == Role::Compute) {
+        } else if (is_feed(r) || r == Role::Compute || r == Role::Combiner) {
             if (c.to != MeshChannel::To::L2 || c.node != t)
                 fail("D2", w + ": a " + std::string(role_name(r)) + " fills its own compute tile's L2, l2[" + std::to_string(t) + "]");
+        } else if (r == Role::Streamer) {   // #962: it fills its own L1 lanes, whose credits are their own
+            fail("D2", w + ": a Streamer fills its own compute tile's L1 lanes, l1[" + std::to_string(t) +
+                           "].a:m and .b:m, which name no channel");
         } else if (r == Role::Drain) {
             if (c.to != MeshChannel::To::L3 || c.node != t)
                 fail("D2", w + ": a drain fills its own node's L3, l3[" + std::to_string(t) + "]");
@@ -220,6 +223,35 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
                 fail("D4", "channel " + c.name + ": slot " + std::to_string(s) + " of " + c.destination() + " is outside its " +
                                std::to_string(cap) + " slot(s)");
     }
+    // An L1 lane is one of the array's (#962): an A lane per row, a B lane per column, each one vector deep (R elements
+    // for an A lane, C for a B lane: cycle/compute/l1_lanes.hpp), so a stream's vector is one L2 row. Unbounded when the
+    // device does not declare its array.
+    for (const MeshProcess& pr : p.processes)
+        for (std::size_t ai : pr.actions) {
+            const MeshAction& a = p.actions[ai];
+            const std::string w = pr.id.to_string() + (a.line ? ", line " + std::to_string(a.line) : std::string());
+            std::vector<SlotRef> lanes = a.args;
+            if (a.to) lanes.push_back(*a.to);
+            for (const SlotRef& l : lanes) {
+                if (!l.is_lane()) continue;
+                const std::optional<Dim>& side = l.station == SlotRef::Station::A ? d.fabric.pe_rows : d.fabric.pe_cols;
+                if (side && l.slot >= *side)
+                    fail("D4", w + ": lane " + l.to_string() + " is outside the array's " + std::to_string(*side) + " " +
+                                   (l.station == SlotRef::Station::A ? "A lanes (one a row)" : "B lanes (one a column)"));
+            }
+            if (a.kind != MeshAction::Kind::Stream || !a.vector || !a.to || !a.to->is_lane()) continue;
+            const MeshOperand* o = p.operand(a.tile.operand);
+            const std::optional<Dim>& depth = a.to->station == SlotRef::Station::A ? d.fabric.pe_rows : d.fabric.pe_cols;
+            if (!o || !depth) continue;
+            const Dim r0 = a.tile.ti * o->tile_rows, c0 = a.tile.tj * o->tile_cols;
+            const Dim tr = r0 < o->rows ? std::min(o->tile_rows, o->rows - r0) : 0;
+            const Dim tc = o->is_vector ? 1 : c0 < o->cols ? std::min(o->tile_cols, o->cols - c0) : 0;
+            const Dim n = a.vector->column ? tr : tc;   // a row's elements are the tile's columns, a column's its rows
+            if (n > *depth)
+                fail("D4", w + ": a stream of " + a.tile.to_string() + "'s " + (a.vector->column ? "column " : "row ") +
+                               std::to_string(a.vector->index) + " moves " + std::to_string(n) + " elements into " +
+                               a.to->to_string() + ", which holds one vector of " + std::to_string(*depth));
+        }
     struct Demand {
         std::uint64_t declared = 0, made = 0, merges_declared = 0, merges_made = 0;
         bool held = false, written_after_held = false;
@@ -230,8 +262,17 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
         std::map<std::string, std::set<std::string>> tile_readers;   // per tile: the processes that read it by name
         std::set<std::string> slot_only;             // the processes whose calls read it by its slot alone
         std::string writer;                          // its channel's sender
+        // Per tile: how its writes lay it out in L2 (l2_program.hpp): by columns from bm.b (B, pre-arranged), by rows
+        // from every other writer (#962: a stream reads one of those L2 rows, so it must name the vector it holds).
+        std::map<std::string, std::set<bool>> by_columns;
+        // An L1 station's residencies, one by one (#962): per tile, the reads its residencies declare and the reads that
+        // name it; the tiles held to the end; the reads that name no tile (a pass reads its lanes by slot).
+        std::map<std::string, std::uint64_t> declared_by_tile, made_by_tile;
+        std::set<std::string> held_tiles;
+        std::uint64_t made_unnamed = 0;
     };
     std::map<SlotRef, Demand> slots;
+    std::vector<std::pair<std::string, std::size_t>> streams;   // every stream, by its process: its arrangement (below)
     // Writes, in each writing process's own order (a slot has one writer: its channel's sender).
     for (const MeshProcess& pr : p.processes)
         for (std::size_t ai : pr.actions) {
@@ -243,16 +284,24 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
                 s.placed.insert(tile.to_string());
                 ++s.copies[tile.to_string()];
                 s.writer = pr.id.to_string();
-                if (reads == 0) s.held = true;
-                else s.declared += reads;
+                s.by_columns[tile.to_string()].insert(pr.id.role == Role::FeedB);
+                if (reads == 0) {
+                    s.held = true;
+                    s.held_tiles.insert(tile.to_string());
+                } else {
+                    s.declared += reads;
+                    s.declared_by_tile[tile.to_string()] += reads;
+                }
                 s.merges_declared += merges;
             };
             if (a.to && a.opens()) write(*a.to, a.written(), a.reads, a.merges);
             if (a.to2 && a.tile2) write(*a.to2, *a.tile2, a.reads2, 0);   // a call's second result
             if (a.kind == MeshAction::Kind::Call && a.accumulate) ++slots[*a.to].merges_made;
+            if (a.kind == MeshAction::Kind::Stream && a.from && a.vector) streams.emplace_back(pr.id.to_string(), ai);
             if (a.from) {
                 Demand& s = slots[*a.from];
                 ++s.made;
+                ++s.made_by_tile[a.tile.to_string()];
                 s.read.insert(a.tile.to_string());
                 s.readers.insert(pr.id.to_string());
                 s.tile_readers[a.tile.to_string()].insert(pr.id.to_string());
@@ -269,13 +318,31 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
                 ++s.made;
                 s.readers.insert(pr.id.to_string());
                 if (const TileCoord* t = a.arg_tile(i)) {   // named: a read by name, as a feed's
+                    ++s.made_by_tile[t->to_string()];
                     s.read.insert(t->to_string());
                     s.tile_readers[t->to_string()].insert(pr.id.to_string());
                 } else {
+                    ++s.made_unnamed;
                     s.slot_only.insert(pr.id.to_string());
                 }
             }
         }
+    // A stream reads one L2 row: its tile's row where the BlockMover laid the tile out by rows, its column where by
+    // columns (#962). A stream naming the other is the wrong row of L2.
+    for (const auto& [proc, ai] : streams) {
+        const MeshAction& a = p.actions[ai];
+        const auto it = slots.find(*a.from);
+        if (it == slots.end()) continue;
+        const auto lay = it->second.by_columns.find(a.tile.to_string());
+        if (lay == it->second.by_columns.end()) continue;   // nothing places it there: named below
+        const bool col = a.vector->column;
+        if (!lay->second.count(col))
+            fail("D4", proc + (a.line ? ", line " + std::to_string(a.line) : std::string()) + ": a stream of " +
+                           a.tile.to_string() + "'s " + (col ? "column " : "row ") + std::to_string(a.vector->index) +
+                           " from " + a.from->to_string() + ", where its BlockMover lays it out by " +
+                           (col ? "rows" : "columns") + ": an L2 row there holds the tile's " + (col ? "row" : "column") +
+                           ", so the stream names `" + (col ? "row" : "col") + " " + std::to_string(a.vector->index) + "`");
+    }
     for (const auto& [at, s] : slots) {
         const std::string w = "slot " + at.to_string();
         if (!s.writes && (s.made || s.merges_made)) {
@@ -289,6 +356,33 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
                            std::to_string(s.made));
         // A held residency is the slot's last: the ones before it must have all their reads, or its
         // write never gets the credit (the held one may take any number of reads after them).
+        // An L1 station streams its contents once (#962): one held to the end (reads 0) is the harness's, read only
+        // through the backdoor, so no program action reads it after it opens.
+        // Checked residency by residency (CodeRabbit on #964): totals over the station would let a read of the held
+        // residency stand in for an earlier one's, which is then never read and never returns its credit.
+        if (at.pool == SlotRef::Pool::L1 && s.held) {
+            std::uint64_t named_short = 0;   // reads the residencies not held declare and no read names
+            for (const auto& [t, d] : s.declared_by_tile) {
+                const auto m = s.made_by_tile.find(t);
+                const std::uint64_t made = m == s.made_by_tile.end() ? 0 : m->second;
+                if (made > d)
+                    fail("D4", w + ": " + t + " is read " + std::to_string(made) + " time(s) from it, and its residencies "
+                                   "declare " + std::to_string(d));
+                else named_short += d - made;
+            }
+            for (const std::string& t : s.held_tiles) {
+                const auto m = s.made_by_tile.find(t);
+                if (s.declared_by_tile.count(t))
+                    fail("D4", w + ": " + t + " is placed there held to the end (reads 0) and again to be read, so a read "
+                                   "cannot tell the residencies apart");
+                else if (m != s.made_by_tile.end() && m->second > 0)
+                    fail("D4", w + ": an L1 station held to the end (reads 0) is read only through the harness's "
+                                   "backdoor, and the program reads " + t + " there " + std::to_string(m->second) + " time(s)");
+            }
+            if (s.made_unnamed > named_short)
+                fail("D4", w + ": an L1 station held to the end (reads 0) is read only through the harness's backdoor, and "
+                               "the program reads it " + std::to_string(s.made_unnamed - named_short) + " time(s) by slot");
+        }
         if (s.held && s.made < s.declared)
             fail("D4", w + ": its residencies before the held one declare " + std::to_string(s.declared) +
                            " read(s), and the program makes " + std::to_string(s.made) + ", so the held write never gets its credit");

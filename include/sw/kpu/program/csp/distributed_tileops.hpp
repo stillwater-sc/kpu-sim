@@ -270,6 +270,9 @@ inline TileProgram distributed_tileops(const DistributedProgram& p, const TilePr
         } label{t, first_op, a.line};
         if (!a.rows.empty()) throw TileOpsTraceError(who + w + "a gather or a scatter has no trace op");
         switch (a.kind) {
+            case MeshAction::Kind::Stream:    // #962: refused by L-B's reset, before any op
+            case MeshAction::Kind::Collect:
+                throw TileOpsTraceError(who + w + "a stream or a collect has no trace op yet (#962)");
             case MeshAction::Kind::Load: {
                 // L-B loads what DRAM holds; the replay, the tile's buffer. They agree when the tile's last version
                 // has been stored.

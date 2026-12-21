@@ -89,7 +89,9 @@ inline DistributedCoverage measure_distributed(const DistributedProgram& p, cons
     // ---- movers per node.
     std::map<Dim, std::set<Role>> movers;
     for (const MeshProcess& pr : p.processes)
-        if (pr.id.role != Role::Dma && pr.id.role != Role::Compute) movers[pr.id.node].insert(pr.id.role);
+        if (pr.id.role != Role::Dma && pr.id.role != Role::Compute && pr.id.role != Role::Streamer &&
+            pr.id.role != Role::Combiner)   // the Streamer and the Combiner are not BlockMovers (#962)
+            movers[pr.id.node].insert(pr.id.role);
     for (const auto& [t, roles] : movers) {
         m.movers = std::max(m.movers, roles.size());
         m.sends = std::max<std::size_t>(m.sends, static_cast<std::size_t>(std::count_if(roles.begin(), roles.end(), is_send)));
