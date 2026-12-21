@@ -11,6 +11,7 @@
 #include <sw/kpu/program/record/columnar.hpp>
 #include <sw/kpu/program/record/domain_flow_record.hpp>
 
+#include <algorithm>
 #include <cstring>
 #include <filesystem>
 
@@ -44,9 +45,10 @@ void validate(const L2R& r) {
     const auto bad = [](const std::string& what) { throw RecordError("record: a .dflow v7 record of a mesh program: " + what); };
     for (const auto& t : r.tiles)
         if (t.operand >= r.operands.size()) bad("a tile of operand " + std::to_string(t.operand));
-    // The lists the record declares: its own, read back, or the current ones, written.
-    const std::size_t kinds = r.declared_step_kinds.value_or(dflow7_step_kinds().size());
-    const std::size_t procs = r.declared_processes.value_or(dflow7_processes().size());
+    // The lists the record declares: its own, read back, or the current ones, written. Never past the current lists,
+    // which a writer emits whatever a record declares (CodeRabbit on #968).
+    const std::size_t kinds = std::min(r.declared_step_kinds.value_or(dflow7_step_kinds().size()), dflow7_step_kinds().size());
+    const std::size_t procs = std::min(r.declared_processes.value_or(dflow7_processes().size()), dflow7_processes().size());
     for (const auto& s : r.steps) {
         if (s.kind >= kinds || s.process >= procs) bad("a step's kind or process");
         if (s.tile != L2R::kNone32 && s.tile >= r.tiles.size()) bad("a step of tile " + std::to_string(s.tile));
