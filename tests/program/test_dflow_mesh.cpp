@@ -130,6 +130,20 @@ TEST_CASE(".dflow v7 mesh: the writer refuses a broken reference", "[program][re
     r = sample();
     r.steps[0].tile = 7;
     CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("a step of tile 7"));
+    // A record that declares more step kinds or processes than the writer emits is bounded by what it emits (CodeRabbit
+    // on #968): a step of kind 8 or process 5, and an event of process 5, are refused.
+    r = sample();
+    r.declared_step_kinds = 9;
+    r.steps[0].kind = 8;
+    CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("a step's kind or process"));
+    r = sample();
+    r.declared_processes = 6;
+    r.steps[0].process = 5;
+    CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("a step's kind or process"));
+    r = sample();
+    r.declared_processes = 6;
+    r.events[0].process = 5;
+    CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("event 0's process"));
     std::filesystem::remove_all(dir);
 }
 

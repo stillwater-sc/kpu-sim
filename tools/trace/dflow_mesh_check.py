@@ -30,8 +30,10 @@ from pathlib import Path
 LAYERS = ["dram", "l3", "l2", "acc", "l1", "vec"]
 EVENT_KINDS = ["DMA", "BLOCK_MOVE", "STREAM", "COMPUTE", "DRAIN", "CREDIT", "TOKEN", "BM_ROW", "STR_ROW", "DRAIN_ROW",
                "MESH", "VECTOR", "COMBINE", "DMA_ROW", "INDEX"]
-PROCESSES = ["dma", "bm", "str", "cf"]
-STEP_KINDS = ["load", "push", "feed", "drain", "store", "call"]
+PROCESSES = ["dma", "bm", "str", "cf", "cmb"]
+STEP_KINDS = ["load", "push", "feed", "drain", "store", "call", "stream", "collect"]
+# The lists a record written before #962 carries: no Combiner process, no stream or collect step. Still version 7's.
+BEFORE_L1 = {"processes": ["dma", "bm", "str", "cf"], "step_kinds": ["load", "push", "feed", "drain", "store", "call"]}
 NONE8, NONE32, NONE64 = 0xFF, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF
 DTYPES = {"u8": ("B", 1), "u32": ("I", 4), "u64": ("Q", 8)}
 L = {n: i for i, n in enumerate(LAYERS)}
@@ -158,8 +160,12 @@ def check(m, T, structure=OMITTED):
     # M7
     for key, want in (("layers", LAYERS), ("event_kinds", EVENT_KINDS), ("processes", PROCESSES),
                       ("step_kinds", STEP_KINDS)):
-        if m.get(key) != want:
+        if m.get(key) != want and not (key in BEFORE_L1 and m.get(key) == BEFORE_L1[key]):
             fail("M7", f"{key} are {m.get(key)!r}, not version 7's {want!r}")
+    # The record's own lists bound its references: a record written before #962 names no stream, collect or Combiner
+    # (CodeRabbit, local review of 4c). A list M7 refused bounds them as version 7's does.
+    n_kinds = len(m["step_kinds"]) if m.get("step_kinds") == BEFORE_L1["step_kinds"] else len(STEP_KINDS)
+    n_procs = len(m["processes"]) if m.get("processes") == BEFORE_L1["processes"] else len(PROCESSES)
     time = m.get("time") if isinstance(m.get("time"), dict) else {}
     if time.get("unit") != "ps" or not isinstance(time.get("clocks"), list) or type(time.get("end_ps")) is not int:
         fail("M7", "time is not {unit ps, clocks, end_ps}")
@@ -187,7 +193,7 @@ def check(m, T, structure=OMITTED):
         if TL["operand"][t] >= nops:
             fail("E1", f"tile {t} names operand {TL['operand'][t]}; there are {nops}")
     for s in range(ns):
-        if S["kind"][s] >= len(STEP_KINDS) or S["process"][s] >= len(PROCESSES):
+        if S["kind"][s] >= n_kinds or S["process"][s] >= n_procs:
             fail("E1", f"step {s}'s kind or process is out of range")
         if S["tile"][s] != NONE32 and S["tile"][s] >= nt:
             fail("E1", f"step {s} names tile {S['tile'][s]}; there are {nt}")
@@ -217,7 +223,7 @@ def check(m, T, structure=OMITTED):
             fail("E1", f"event {e} names action {E['action'][e]}; there are {ns} steps")
         if E["parent"][e] != NONE64 and E["parent"][e] >= ne:
             fail("E1", f"event {e} names parent {E['parent'][e]}; there are {ne} events")
-        if E["process"][e] != NONE8 and E["process"][e] >= len(PROCESSES):
+        if E["process"][e] != NONE8 and E["process"][e] >= n_procs:
             fail("E1", f"event {e} names process {E['process'][e]}")
         edge = (E["src"][e], E["dst"][e])
         bad_layer = [x for x in edge if x != NONE8 and x >= len(LAYERS)]
