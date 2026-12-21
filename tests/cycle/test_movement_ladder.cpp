@@ -1,0 +1,162 @@
+// The movement ladder (#937): single-transformation programs, one data movement each, with their expected
+// observations written by hand from the architecture, in a sidecar beside each program (tests/program/ladder/
+// <rung>.expect.json; the user's decision, 2026-12-20). Every rung is checked at every level:
+//   L-B   the held tiles are the named slots' (and their words the input tile's), the named free slots are free,
+//         and the stored tiles are in DRAM, as the input's
+//   L-T1  its legs, in order: leg, process, tile, the slot it fills
+//   L-T2  its legs' transactions: leg, tile, 64-byte blocks, and each block's path of resources and verbs
+//   L-CA  the machine runs it to the end, its values as L-B's
+// An expectation is never read back from a run: a level that disagrees with one is a finding, at that level or in
+// the expectation's reasoning. The sidecar's format is in tests/program/ladder/README.md.
+
+#include <catch2/catch_test_macros.hpp>
+#include <nlohmann/json.hpp>
+#include <sw/kpu/cycle/system/run_distributed.hpp>
+#include <sw/kpu/program/csp/distributed_behavioral.hpp>
+#include <sw/kpu/program/csp/distributed_resource.hpp>
+#include <sw/kpu/program/csp/distributed_transactional.hpp>
+#include <sw/kpu/program/csp/lang/distributed_text.hpp>
+#include <sw/kpu/program/csp/tile_values.hpp>
+#include <sw/kpu/program/platform/deployment_json.hpp>
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace {
+
+namespace fs = std::filesystem;
+namespace csp = sw::kpu::program::csp;
+namespace platform = sw::kpu::program::platform;
+using sw::kpu::program::TensorOperand;
+using sw::kpu::program::TileCoord;
+using sw::kpu::program::TileProgram;
+using Leg = csp::DistributedTransactional::Leg;
+
+const fs::path kLadder = "tests/program/ladder";
+
+std::string text_of(const fs::path& f) {
+    std::ifstream in(f, std::ios::binary);
+    REQUIRE(in.good());
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+// "l3[0]:5" -> the slot; "A[0,0]" -> the tile.
+csp::SlotRef slot_of(const std::string& s) {
+    csp::SlotRef r;
+    r.pool = s.rfind("l2", 0) == 0 ? csp::SlotRef::Pool::L2 : csp::SlotRef::Pool::L3;
+    const auto lb = s.find('['), rb = s.find(']'), colon = s.find(':');
+    REQUIRE((lb != std::string::npos && rb != std::string::npos && colon != std::string::npos));
+    r.node = static_cast<sw::kpu::program::Dim>(std::stoul(s.substr(lb + 1, rb - lb - 1)));
+    r.slot = static_cast<std::uint32_t>(std::stoul(s.substr(colon + 1)));
+    return r;
+}
+TileCoord tile_of(const std::string& s) {
+    const auto lb = s.find('['), comma = s.find(','), rb = s.find(']');
+    REQUIRE((lb != std::string::npos && comma != std::string::npos && rb != std::string::npos));
+    return TileCoord{s.substr(0, lb), static_cast<sw::kpu::program::Dim>(std::stoul(s.substr(lb + 1, comma - lb - 1))),
+                     static_cast<sw::kpu::program::Dim>(std::stoul(s.substr(comma + 1, rb - comma - 1)))};
+}
+std::vector<float> tile_values(const TileProgram& t, const TileCoord& c) {
+    return csp::extract_tile(t.operand(c.operand), c.ti, c.tj);
+}
+
+// The rungs: every program here, each with its sidecar (a program without one is a rung that checks nothing; a
+// sidecar without its program fails to read it).
+std::vector<std::string> rungs() {
+    std::vector<std::string> v;
+    for (const auto& e : fs::directory_iterator(kLadder))
+        if (e.path().extension() == ".dcsp") {
+            const std::string name = e.path().stem().string();
+            CAPTURE(name);
+            CHECK(fs::exists(kLadder / (name + ".expect.json")));
+            v.push_back(name);
+        }
+    std::sort(v.begin(), v.end());
+    return v;
+}
+
+}  // namespace
+
+TEST_CASE("The movement ladder: each rung's one data movement, observed as stated at L-B, L-T1, L-T2 and L-CA (#937)",
+          "[ladder][program][cycle]") {
+    const std::vector<std::string> all = rungs();
+    REQUIRE(all.size() >= 7);
+    for (const std::string& name : all) {
+        const fs::path ef = kLadder / (name + ".expect.json");
+        if (!fs::exists(ef)) continue;   // failed in rungs()
+        DYNAMIC_SECTION(name) {   // a rung's failures are its own; the others still run
+        const nlohmann::json e = nlohmann::json::parse(text_of(ef));
+        const csp::DistributedProgram p = csp::lang::parse_distributed(text_of(kLadder / (name + ".dcsp")));
+        const platform::DeviceSpecification d =
+            platform::read_spec_file("tests/program/deploy/" + e.at("deck").get<std::string>()).device(0);
+        const TileProgram in = csp::distributed_inputs(p, 3);
+
+        // L-B: where the tiles are at the end.
+        csp::DistributedBehavioral lb;
+        lb.run(p, in);
+        // Every named held slot is checked below, so as many live slots as named means L-B holds no other tile
+        // (CodeRabbit on #955: a stray copy in an unnamed slot would pass the named checks).
+        CHECK(lb.values().slots().size() == e.at("lb").at("held").size());
+        for (const auto& [at, t] : e.at("lb").at("held").items()) {
+            CAPTURE(at);
+            const auto held = lb.slot(slot_of(at));
+            CHECK(held.has_value());
+            if (!held) continue;
+            CHECK(held->first == t.get<std::string>());
+            CHECK(held->second == tile_values(in, tile_of(t.get<std::string>())));
+        }
+        for (const auto& at : e.at("lb").at("free")) {
+            CAPTURE(at.get<std::string>());
+            CHECK_FALSE(lb.slot(slot_of(at.get<std::string>())).has_value());
+        }
+        for (const auto& t : e.at("lb").at("stored")) {
+            CAPTURE(t.get<std::string>());
+            const TileCoord c = tile_of(t.get<std::string>());
+            CHECK(tile_values(lb.result(), c) == tile_values(in, c));
+        }
+
+        // L-T1: its legs, in its order.
+        platform::DeploymentSpec one;
+        one.devices = {d};
+        csp::DistributedTransactional lt(one.device_view(0));
+        lt.run(p, in, lb.executed());
+        std::vector<std::string> got1, want1;
+        for (const auto& r : lt.records())
+            got1.push_back(std::string(csp::DistributedTransactional::name(r.leg)) + " " + r.process + " " +
+                           r.tile.to_string() + " " + (r.slot ? r.slot->to_string() : std::string("-")));
+        for (const auto& l : e.at("lt1"))
+            want1.push_back(l.at("leg").get<std::string>() + " " + l.at("process").get<std::string>() + " " +
+                            l.at("tile").get<std::string>() + " " +
+                            (l.at("slot").is_null() ? std::string("-") : l.at("slot").get<std::string>()));
+        CHECK(got1 == want1);
+
+        // L-T2: each leg's blocks and their path.
+        csp::Resources res(d, p.node_count());
+        std::vector<std::string> got2, want2;
+        for (const csp::LegPath& l : csp::decompose(p, in, lb.executed(), res)) {
+            std::string s = std::string(csp::DistributedTransactional::name(l.leg)) + " " + l.tile.to_string() + " x" +
+                            std::to_string(l.blocks) + ":";
+            for (const csp::Hop& h : l.path) s += " " + h.resource.to_string() + " " + csp::name(h.verb) + ",";
+            got2.push_back(s);
+        }
+        for (const auto& l : e.at("lt2")) {
+            std::string s = l.at("leg").get<std::string>() + " " + l.at("tile").get<std::string>() + " x" +
+                            std::to_string(l.at("blocks").get<std::uint32_t>()) + ":";
+            for (const auto& h : l.at("path")) s += " " + h.get<std::string>() + ",";
+            want2.push_back(s);
+        }
+        CHECK(got2 == want2);
+
+        // L-CA: the machine runs it, its values L-B's.
+        const sw::kpu::cycle::DistributedRun r = sw::kpu::cycle::run_distributed(p, d, in);
+        INFO(r.failure);
+        CHECK(r.ok == e.at("lca").at("ok").get<bool>());
+        }
+    }
+}

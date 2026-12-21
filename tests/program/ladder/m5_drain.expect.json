@@ -1,0 +1,24 @@
+{
+  "rung": "M5",
+  "transformation": "L2 slot -> L3 slot",
+  "deck": "kpu_dmm_1x1.json",
+  "lb": {
+    "held": {"l3[0]:6": "A[0,0]"},
+    "free": ["l3[0]:1", "l2[0]:2", "l3[0]:2"],
+    "stored": []
+  },
+  "lt1": [
+    {"leg": "load", "process": "dma[0, 0]", "tile": "A[0,0]", "slot": "l3[0]:1"},
+    {"leg": "feed", "process": "bm.a[0]", "tile": "A[0,0]", "slot": "l2[0]:2"},
+    {"leg": "drain", "process": "bm.c[0]", "tile": "A[0,0]", "slot": "l3[0]:6"}
+  ],
+  "lt2": [
+    {"leg": "load", "tile": "A[0,0]", "blocks": 4,
+     "path": ["memory[0] read", "dma[0, 0] write", "l3[0].bank[1] write"]},
+    {"leg": "feed", "tile": "A[0,0]", "blocks": 4,
+     "path": ["l3[0].bank[1] read", "bm.a[0] write", "l2[0].bank[2] write"]},
+    {"leg": "drain", "tile": "A[0,0]", "blocks": 4,
+     "path": ["l2[0].bank[2] read", "bm.c[0] write", "l3[0].bank[2] write"]}
+  ],
+  "lca": {"ok": true}
+}

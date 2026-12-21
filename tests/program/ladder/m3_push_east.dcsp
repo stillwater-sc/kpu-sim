@@ -1,0 +1,16 @@
+csp 2
+// Rung M3 (#937): an L3 tile -> its east neighbour's L3. A[0,0] is loaded into node 0's slot 0 for one read; node 0's
+// east send mover pushes it over the link 0 -> 1 into node 1's slot 6 (bank 2), where it is held. Node 0's slot is
+// free at the end.
+program m3_push_east machine mesh(2x2) {
+  tensor A[16,16] int8 tile 16x16 in;
+  channel ld : dma[0, 0] -> l3[0] slots 0;
+  channel east : bm.E[0] -> l3[1] slots 6;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via ld;
+  }
+  process bm.E[0] {
+    push A[0,0] from l3[0]:0 to l3[1]:6 reads 0 via east;
+  }
+}

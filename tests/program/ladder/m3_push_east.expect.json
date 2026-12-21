@@ -1,0 +1,21 @@
+{
+  "rung": "M3",
+  "transformation": "L3 tile -> a neighbour's L3 tile",
+  "deck": "kpu_dmm_2x2.json",
+  "lb": {
+    "held": {"l3[1]:6": "A[0,0]"},
+    "free": ["l3[0]:0", "l3[0]:6", "l3[2]:6", "l3[3]:6", "l3[1]:0"],
+    "stored": []
+  },
+  "lt1": [
+    {"leg": "load", "process": "dma[0, 0]", "tile": "A[0,0]", "slot": "l3[0]:0"},
+    {"leg": "hop", "process": "bm.E[0]", "tile": "A[0,0]", "slot": "l3[1]:6"}
+  ],
+  "lt2": [
+    {"leg": "load", "tile": "A[0,0]", "blocks": 4,
+     "path": ["memory[0] read", "dma[0, 0] write", "l3[0].bank[0] write"]},
+    {"leg": "hop", "tile": "A[0,0]", "blocks": 4,
+     "path": ["l3[0].bank[0] read", "bm.E[0] write", "noc[0->1] write", "l3[1].bank[2] write"]}
+  ],
+  "lca": {"ok": true}
+}

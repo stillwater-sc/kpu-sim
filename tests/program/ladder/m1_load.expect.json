@@ -1,0 +1,18 @@
+{
+  "rung": "M1",
+  "transformation": "DRAM -> one L3 slot",
+  "deck": "kpu_dmm_1x1.json",
+  "lb": {
+    "held": {"l3[0]:5": "A[0,0]"},
+    "free": ["l3[0]:0", "l3[0]:1", "l3[0]:4", "l3[0]:6", "l2[0]:0", "l2[0]:5"],
+    "stored": []
+  },
+  "lt1": [
+    {"leg": "load", "process": "dma[0, 0]", "tile": "A[0,0]", "slot": "l3[0]:5"}
+  ],
+  "lt2": [
+    {"leg": "load", "tile": "A[0,0]", "blocks": 4,
+     "path": ["memory[0] read", "dma[0, 0] write", "l3[0].bank[1] write"]}
+  ],
+  "lca": {"ok": true}
+}

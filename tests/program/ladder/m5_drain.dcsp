@@ -1,0 +1,19 @@
+csp 2
+// Rung M5 (#937): an L2 slot -> an L3 slot. A[0,0] goes DRAM -> L3 slot 1 -> L2 slot 2 (each for one read), and
+// node 0's drain mover writes it back into L3 slot 6 (bank 2), where it is held. Both earlier slots are free.
+program m5_drain machine mesh(1x1) {
+  tensor A[16,16] int8 tile 16x16 in;
+  channel ld : dma[0, 0] -> l3[0] slots 1;
+  channel fa : bm.a[0] -> l2[0] slots 2;
+  channel dc : bm.c[0] -> l3[0] slots 6;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:1 reads 1 via ld;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:1 to l2[0]:2 reads 1 via fa;
+  }
+  process bm.c[0] {
+    drain A[0,0] from l2[0]:2 to l3[0]:6 reads 0 via dc;
+  }
+}

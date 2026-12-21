@@ -1,0 +1,16 @@
+csp 2
+// Rung M2 (#937): L3 slot -> DRAM, the write path. A[0,0] is loaded into slot 3 for one read; node 0's north send
+// mover pushes it to the DMA engine's store buffer, freeing the slot, and the engine stores it back to DRAM.
+program m2_store machine mesh(1x1) {
+  tensor A[16,16] int8 tile 16x16 inout;
+  channel ld : dma[0, 0] -> l3[0] slots 3;
+  channel st : bm.N[0] -> dma[0, 0] credits 1;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:3 reads 1 via ld;
+    store A[0,0] via st;
+  }
+  process bm.N[0] {
+    push A[0,0] from l3[0]:3 to dma[0, 0] via st;
+  }
+}

@@ -1,0 +1,15 @@
+csp 2
+// Rung M4 (#937): an L3 slot -> one L2 slot, a BlockMover's write into an L2 bank. A[0,0] is loaded into L3 slot 1
+// for one read; node 0's A-side feed mover writes it into L2 slot 2 (L2 bank 2 mod 4 = 2), where it is held.
+program m4_feed machine mesh(1x1) {
+  tensor A[16,16] int8 tile 16x16 in;
+  channel ld : dma[0, 0] -> l3[0] slots 1;
+  channel fa : bm.a[0] -> l2[0] slots 2;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:1 reads 1 via ld;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:1 to l2[0]:2 reads 0 via fa;
+  }
+}
