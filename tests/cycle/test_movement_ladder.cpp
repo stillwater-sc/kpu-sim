@@ -100,6 +100,9 @@ TEST_CASE("The movement ladder: each rung's one data movement, observed as state
         // L-B: where the tiles are at the end.
         csp::DistributedBehavioral lb;
         lb.run(p, in);
+        // Every named held slot is checked below, so as many live slots as named means L-B holds no other tile
+        // (CodeRabbit on #955: a stray copy in an unnamed slot would pass the named checks).
+        CHECK(lb.values().slots().size() == e.at("lb").at("held").size());
         for (const auto& [at, t] : e.at("lb").at("held").items()) {
             CAPTURE(at);
             const auto held = lb.slot(slot_of(at));
