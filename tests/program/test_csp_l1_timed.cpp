@@ -139,6 +139,40 @@ TEST_CASE("L-T1: a gemm into the north receiver has no drain-out, and its collec
     CHECK(held);
 }
 
+TEST_CASE("L-T1: a stated stream and a call's implicit operand streams share the node's one Streamer lane",
+          "[program][csp][distributed][l1][lt1]") {
+    // The gemm sample with a stated stream of A[0,0]'s row 0, held in lane a:0 for the backdoor, on the same node: on a
+    // deck with one Streamer, no two of its transfers overlap (CodeRabbit, local review of 4a).
+    std::string t = sample(kGemm);
+    const auto edit = [&](const std::string& from, const std::string& to) {
+        const auto at = t.find(from);
+        REQUIRE(at != std::string::npos);
+        t.replace(at, from.size(), to);
+    };
+    edit("feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;", "feed A[0,0] from l3[0]:0 to l2[0]:0 reads 2 via fa;");
+    edit("  process cf[0] {", "  process str[0] {\n    stream A[0,0] row 0 from l2[0]:0 to l1[0].a:0 reads 0;\n  }\n  process cf[0] {");
+    const DistributedProgram p = parse_distributed(t);
+    const TileProgram in = distributed_inputs(p, 7);
+    DistributedBehavioral lb;
+    lb.run(p, in);
+    const characterize::DeviceDescriptor d = descriptor();
+    REQUIRE(d.streamers == 1);
+    DistributedTransactional lt(d);
+    lt.run(p, in, lb.executed());
+    INFO(lt.value_failure());
+    CHECK(lt.value_failure().empty());
+    std::vector<const Record*> on;
+    for (const Record& r : lt.records())
+        if (r.process == "str[0]" && (r.leg == Leg::Lane || r.leg == Leg::Stream)) on.push_back(&r);
+    REQUIRE(on.size() == 3);
+    for (std::size_t i = 0; i < on.size(); ++i)
+        for (std::size_t j = i + 1; j < on.size(); ++j) {
+            INFO(DistributedTransactional::name(on[i]->leg) << " [" << on[i]->start << ", " << on[i]->finish << ") and "
+                 << DistributedTransactional::name(on[j]->leg) << " [" << on[j]->start << ", " << on[j]->finish << ")");
+            CHECK((on[i]->finish <= on[j]->start || on[j]->finish <= on[i]->start));
+        }
+}
+
 TEST_CASE("L-T1: a stream into a lane waits for its credit: the lane's previous vector's last read",
           "[program][csp][distributed][l1][lt1]") {
     // One lane, a:5, carries both rows: row 3 is passed into Y's first tile row, then row 9 into the second. Each pass
@@ -203,6 +237,15 @@ TEST_CASE("L-T1: the L1 stations' tile-flow record: the stated legs on the Strea
         CHECK(up == 1);
         // Every L2 residency is an L2 slot's: the L1 stations are not in .tflow version 5.
         for (const auto& l2 : rec.l2_residency) CHECK(l2.slot < 8);
+        // The collect's L2 tile is a result, as a drain-out's is (CodeRabbit, local review of 4a).
+        const std::uint32_t into = std::string(f) == kPass ? 1u : 2u;
+        bool found = false;
+        for (const auto& l2 : rec.l2_residency)
+            if (l2.slot == into) {
+                found = true;
+                CHECK(l2.copy == record::L2Residency::kResult);
+            }
+        CHECK(found);
     }
 }
 

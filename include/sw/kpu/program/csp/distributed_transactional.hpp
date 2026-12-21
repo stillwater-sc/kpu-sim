@@ -535,7 +535,9 @@ private:
                 const Slot& src = slot(*a.from);
                 const Cycle ready = std::max(src.ready, get(free_, *a.to));   // its data, and the lane's credit
                 const Cycle bytes = vector_bytes(shapes_->operand(a.tile.operand), a.tile, a.vector->column);
-                Record& r = on_process(i, Leg::Lane, proc, a.tile, ready, transfer(dev_.str_bytes_per_cycle, bytes));
+                // On the node's Streamer lanes, which a call's implicit operand streams take too: one Streamer, so a
+                // stated stream and an implicit one never overlap on a lane (CodeRabbit, local review of 4a).
+                Record& r = on_streamer(i, Leg::Lane, pid.node, a.tile, ready, transfer(dev_.str_bytes_per_cycle, bytes), false);
                 r.slot = *a.to;
                 read(*a.from, r.finish);
                 fill(*a.to, a.tile, a.reads, r.finish, r.start);
@@ -549,7 +551,7 @@ private:
                 r.slot = *a.to;
                 read(*a.from, r.finish);
                 for (const SlotRef& s : a.args) read(s, r.finish);
-                fill(*a.to, a.tile, a.reads, r.finish, r.start);
+                fill(*a.to, a.tile, a.reads, r.finish, r.start).result = true;   // a result in L2, as a drain-out's
                 return;
             }
             case MeshAction::Kind::Load: {
@@ -750,7 +752,14 @@ private:
         if (res.merges_left == 0 && a.to->pool == SlotRef::Pool::L1) {
             // A result into the north receiving buffer (#962) stays in L1 for the Combiner's collect: it is there once
             // the chain's last row leaves the array (its out1), and no drain-out moves it.
-            res.ready = res.chain != kNoChain ? (chains_[res.chain].closed ? chains_[res.chain].out1 : close_chain(chains_[res.chain])) : f;
+            // No earlier than its last call's finish: a merge timed as one leg after its chain closed ends past out1 (a
+            // receiver takes no merges today, so this holds for one that does; CodeRabbit, local review of 4a).
+            Cycle out = f;
+            if (res.chain != kNoChain) {
+                Chain& ch = chains_[res.chain];
+                out = std::max(out, ch.closed ? ch.out1 : close_chain(ch));
+            }
+            res.ready = out;
         } else if (res.merges_left == 0) {
             // The result's last call: it leaves the array into L2 (today's Drain), after the chain's out1.
             Cycle out = f;
