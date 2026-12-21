@@ -90,19 +90,6 @@ struct NotTimed : std::logic_error {
     using std::logic_error::logic_error;
 };
 
-// The Streamer's and the Combiner's own actions and the L1 stations (#962): L-B and L-T1 run them; L-T2 has no legs
-// for them until docs/plans/streamer-combiner-instructions.md's step 4b, so its run reports them "not timed".
-inline void refuse_l1_stations(const DistributedProgram& p, const std::string& level) {
-    for (const MeshProcess& pr : p.processes)
-        for (const std::size_t k : pr.actions) {
-            const MeshAction& a = p.actions.at(k);
-            if (a.kind == MeshAction::Kind::Stream || a.kind == MeshAction::Kind::Collect ||
-                (a.to && a.to->pool == SlotRef::Pool::L1))
-                throw NotTimed(level + ": " + pr.id.to_string() + (a.line ? ", line " + std::to_string(a.line) : std::string()) +
-                               ": the L1 stations (a stream, a pass, a call into a receiver, a collect) have no cost yet (#962)");
-        }
-}
-
 // A tile's bytes at the timed levels, as L-CA moves them (DistributedLayout::tile_bytes, #786, #415): its elements at
 // its operand's number system's width (an int8 element is 1 byte, an int32 or fp32 one 4), the tile clipped at the
 // operand's edge, padded up to whole 64-byte beats. Not the device's element_bytes: that is the fabric's operand

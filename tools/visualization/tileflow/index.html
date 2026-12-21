@@ -503,7 +503,8 @@ function peakConcurrency(r) {
 const VERBS = ["read", "write", "push"];             // csp::Verb, in order
 const LEGS = ["load", "feed", "stream", "compute", "drain-out", "drain", "push", "hop", "store", "lane", "collect"];   // Leg, in order
 const TX_KINDS = [["memory", "DRAM"], ["dma", "DMA engines"], ["l3bank", "L3 banks"], ["mover", "BlockMovers"], ["noc", "NoC links"],
-                  ["l2bank", "L2 banks"], ["streamer", "Streamers"], ["fabric", "Compute tiles"]];
+                  ["l2bank", "L2 banks"], ["streamer", "Streamers"], ["fabric", "Compute tiles"], ["l1", "L1 stations"],
+                  ["combiner", "Combiners"]];
 let TXROWS = null, txGeom = null;
 const txCollapsed = new Set();
 function buildTxRows(resources, tx) {

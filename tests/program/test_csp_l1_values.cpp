@@ -23,9 +23,7 @@
 #include <sw/kpu/program/csp/backdoor.hpp>
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
 #include <sw/kpu/program/csp/distributed_record.hpp>
-#include <sw/kpu/program/csp/distributed_resource.hpp>
 #include <sw/kpu/program/csp/distributed_tileops.hpp>
-#include <sw/kpu/program/csp/distributed_transactional.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 #include <sw/kpu/program/tile_program_reference.hpp>
@@ -289,17 +287,11 @@ TEST_CASE("a pass carries its lanes' words unchanged: another number system or r
                       ContainsSubstring("lane l1[0].a:5 holds A[0,0] row 3, 16 element(s), and a row of Y[0,0] has 8"));
 }
 
-TEST_CASE("L-T2 does not time the L1 stations, nor L-B record them, until step 4", "[program][csp][distributed][l1]") {
-    const platform::DeviceSpecification d = platform::read_spec_file("tests/program/deploy/kpu_dmm_1x1.json").device(0);
+TEST_CASE("L-B does not record the L1 stations in its .dflow yet (step 4c)", "[program][csp][distributed][l1]") {
     for (const char* f : {kPass, kGemm}) {
         INFO(f);
         const DistributedProgram p = parse_distributed(sample(f));
         const TileProgram in = distributed_inputs(p);
-        DistributedBehavioral lb;
-        lb.run(p, in);
-        DistributedResource t2(d);
-        CHECK_THROWS_WITH(t2.run(p, in, lb.executed()), ContainsSubstring("L-T2: "));
-        CHECK_THROWS_AS(t2.run(p, in, lb.executed()), NotTimed);
         CHECK_THROWS_WITH(behavioral_dflow(p, in, "test"), ContainsSubstring("arrives with #962's step 4"));
     }
 }
