@@ -173,6 +173,74 @@ TEST_CASE("L-T1: a stated stream and a call's implicit operand streams share the
         }
 }
 
+TEST_CASE("L-T1: a pass takes the array, so it closes the gemm chain open there", "[program][csp][distributed][l1][lt1]") {
+    // C[0,0]'s two calls, with a pass between them on the same array: the second call is one leg, not the chain's
+    // continuation (CodeRabbit on #966).
+    const DistributedProgram p = parse_distributed(R"(csp 2
+program pass_mid_chain machine mesh(1x1) {
+  tensor A[16,16] int8 tile 16x16 in;
+  tensor B[16,16] int8 tile 16x16 in;
+  tensor C[16,16] int32 tile 16x16 out;
+  tensor Y[1,16] int8 tile 1x16 out;
+
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel fb : bm.b[0] -> l2[0] slots 1;
+  channel cc : cf[0] -> l2[0] slots 2;
+  channel cy : cmb[0] -> l2[0] slots 3;
+  channel dc : bm.c[0] -> l3[0] slots 2, 3;
+  channel st : bm.N[0] -> dma[0, 0] credits 1;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via ld;
+    load B[0,0] to l3[0]:1 reads 1 via ld;
+    store Y[0,0] via st;
+    store C[0,0] via st;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 3 via fa;
+  }
+  process bm.b[0] {
+    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 2 via fb;
+  }
+  process str[0] {
+    stream A[0,0] row 0 from l2[0]:0 to l1[0].a:0 reads 1;
+  }
+  process cf[0] {
+    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 merges 1 reads 1 via cc;
+    call pass(l1[0].a:0) to Y[0,0] at l1[0].east reads 1;
+    call gemm(l2[0]:0, l2[0]:1) acc l2[0]:2;
+  }
+  process cmb[0] {
+    collect Y[0,0] from l1[0].east to l2[0]:3 reads 1 via cy;
+  }
+  process bm.c[0] {
+    drain Y[0,0] from l2[0]:3 to l3[0]:3 reads 1 via dc;
+    drain C[0,0] from l2[0]:2 to l3[0]:2 reads 1 via dc;
+  }
+  process bm.N[0] {
+    push Y[0,0] from l3[0]:3 to dma[0, 0] via st;
+    push C[0,0] from l3[0]:2 to dma[0, 0] via st;
+  }
+}
+)");
+    const TileProgram in = distributed_inputs(p, 7);
+    DistributedBehavioral lb;
+    lb.run(p, in);
+    DistributedTransactional lt(descriptor());
+    lt.run(p, in, lb.executed());
+    INFO(lt.value_failure());
+    CHECK(lt.value_failure().empty());
+    CHECK(value_differences(lt.values(), lb.values()).empty());
+    REQUIRE(lt.chains().size() == 1);
+    CHECK(lt.chains().front().calls == 1);   // the pass ended it
+    std::vector<const Record*> gemms;
+    for (const Record& r : lt.records())
+        if (r.leg == Leg::Compute && r.tile.to_string() == "C[0,0]") gemms.push_back(&r);
+    REQUIRE(gemms.size() == 2);
+    CHECK(gemms[1]->chain == DistributedTransactional::kNoChain);
+}
+
 TEST_CASE("L-T1: a stream into a lane waits for its credit: the lane's previous vector's last read",
           "[program][csp][distributed][l1][lt1]") {
     // One lane, a:5, carries both rows: row 3 is passed into Y's first tile row, then row 9 into the second. Each pass

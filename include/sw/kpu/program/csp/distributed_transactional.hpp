@@ -669,6 +669,12 @@ private:
             // it unchanged to the receiving buffer on its far edge: A lanes the array's columns to the east, B lanes its
             // rows to the south. No Streamer leg: the lanes are in L1 already.
             if (!fabric()) throw NotTimed(level_ + ": a pass crosses the array, and the device declares no fabric");
+            // It takes the node's array, so the chain open there has had its calls, as a gemm timed as one leg closes it:
+            // a later merge into that chain's result is one leg in turn (CodeRabbit on #966).
+            {
+                Streamer& st = streamer(node);
+                if (st.chain != kNoChain && !chains_[st.chain].closed) close_chain(chains_[st.chain]);
+            }
             Cycle ready = get(free_, *a.to);
             for (const SlotRef& s : a.args) ready = std::max(ready, slot(s).ready);
             const Cycle across = a.args.front().station == SlotRef::Station::A ? dev_.pe_cols : dev_.pe_rows;
