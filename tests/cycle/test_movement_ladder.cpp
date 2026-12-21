@@ -66,12 +66,17 @@ std::vector<float> tile_values(const TileProgram& t, const TileCoord& c) {
     return csp::extract_tile(t.operand(c.operand), c.ti, c.tj);
 }
 
-std::vector<fs::path> rungs() {
-    std::vector<fs::path> v;
-    for (const auto& e : fs::directory_iterator(kLadder)) {
-        const std::string n = e.path().filename().string();
-        if (n.size() > 12 && n.substr(n.size() - 12) == ".expect.json") v.push_back(e.path());
-    }
+// The rungs: every program here, each with its sidecar (a program without one is a rung that checks nothing; a
+// sidecar without its program fails to read it).
+std::vector<std::string> rungs() {
+    std::vector<std::string> v;
+    for (const auto& e : fs::directory_iterator(kLadder))
+        if (e.path().extension() == ".dcsp") {
+            const std::string name = e.path().stem().string();
+            CAPTURE(name);
+            CHECK(fs::exists(kLadder / (name + ".expect.json")));
+            v.push_back(name);
+        }
     std::sort(v.begin(), v.end());
     return v;
 }
@@ -80,10 +85,11 @@ std::vector<fs::path> rungs() {
 
 TEST_CASE("The movement ladder: each rung's one data movement, observed as stated at L-B, L-T1, L-T2 and L-CA (#937)",
           "[ladder][program][cycle]") {
-    const std::vector<fs::path> all = rungs();
-    REQUIRE(all.size() >= 6);
-    for (const fs::path& ef : all) {
-        const std::string name = ef.filename().string().substr(0, ef.filename().string().size() - 12);
+    const std::vector<std::string> all = rungs();
+    REQUIRE(all.size() >= 7);
+    for (const std::string& name : all) {
+        const fs::path ef = kLadder / (name + ".expect.json");
+        if (!fs::exists(ef)) continue;   // failed in rungs()
         DYNAMIC_SECTION(name) {   // a rung's failures are its own; the others still run
         const nlohmann::json e = nlohmann::json::parse(text_of(ef));
         const csp::DistributedProgram p = csp::lang::parse_distributed(text_of(kLadder / (name + ".dcsp")));
