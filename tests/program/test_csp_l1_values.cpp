@@ -24,6 +24,9 @@
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
 #include <sw/kpu/program/csp/distributed_record.hpp>
 #include <sw/kpu/program/csp/distributed_tileops.hpp>
+#include <sw/kpu/program/record/dflow_mesh.hpp>
+
+#include <nlohmann/json.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 #include <sw/kpu/program/tile_program_reference.hpp>
@@ -31,6 +34,8 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <set>
+#include <filesystem>
 #include <map>
 #include <sstream>
 #include <string>
@@ -287,13 +292,94 @@ TEST_CASE("a pass carries its lanes' words unchanged: another number system or r
                       ContainsSubstring("lane l1[0].a:5 holds A[0,0] row 3, 16 element(s), and a row of Y[0,0] has 8"));
 }
 
-TEST_CASE("L-B does not record the L1 stations in its .dflow yet (step 4c)", "[program][csp][distributed][l1]") {
+TEST_CASE("L-B's .dflow records the stream and collect steps, and no L1 station's snapshot",
+          "[program][csp][distributed][l1][record]") {
+    namespace rec = sw::kpu::program::record;
+    using R = rec::DflowMeshRecord;
     for (const char* f : {kPass, kGemm}) {
         INFO(f);
         const DistributedProgram p = parse_distributed(sample(f));
-        const TileProgram in = distributed_inputs(p);
-        CHECK_THROWS_WITH(behavioral_dflow(p, in, "test"), ContainsSubstring("arrives with #962's step 4"));
+        const TileProgram in = distributed_inputs(p, 3);
+        const R r = behavioral_dflow(p, in, "test");
+        DistributedBehavioral lb;
+        lb.run(p, in);
+        REQUIRE(r.steps.size() == lb.executed().size());
+        std::set<std::uint64_t> snapped;
+        for (const auto& s : r.snapshots)
+            if (s.step != R::kNone64) snapped.insert(s.step);
+        for (std::size_t k = 0; k < lb.executed().size(); ++k) {
+            const MeshAction& a = p.actions[lb.executed()[k]];
+            INFO(k);
+            const std::string kind = rec::dflow7_step_kinds().at(r.steps[k].kind);
+            const std::string proc = rec::dflow7_processes().at(r.steps[k].process);
+            if (a.kind == MeshAction::Kind::Stream) CHECK((kind == "stream" && proc == "str"));
+            if (a.kind == MeshAction::Kind::Collect) CHECK((kind == "collect" && proc == "cmb"));
+            // An action into an L1 station leaves no snapshot; a collect's lands in its L2 slot.
+            const bool into_l1 = a.to && a.to->pool == SlotRef::Pool::L1;
+            if (into_l1) CHECK(snapped.count(k) == 0);
+            if (a.kind == MeshAction::Kind::Collect) {
+                REQUIRE(snapped.count(k) == 1);
+                for (const auto& s : r.snapshots)
+                    if (s.step == k) CHECK((rec::dflow7_layers().at(s.layer) == "l2" && s.slot == a.to->slot));
+            }
+        }
+        // Written and read back; and a record written before #962's lists reads as version 7's.
+        const std::filesystem::path dir = std::filesystem::temp_directory_path() / ("kpu_l1_dflow_" + std::string(f));
+        std::filesystem::remove_all(dir);
+        rec::write_dflow_mesh(r, dir.string());
+        const R back = rec::read_dflow_mesh(dir.string());
+        CHECK(back.steps.size() == r.steps.size());
+        for (std::size_t k = 0; k < r.steps.size(); ++k) CHECK(back.steps[k].kind == r.steps[k].kind);
+        std::filesystem::remove_all(dir);
     }
+}
+
+TEST_CASE("a .dflow v7 record written before the stream and collect steps still reads", "[program][record][dflow7][l1]") {
+    namespace rec = sw::kpu::program::record;
+    // A record its lists set back to those before #962, by hand in its manifest. Its steps name only the first six
+    // kinds and four processes, as such a record's do: a program with no L1 station.
+    const DistributedProgram p = parse_distributed(R"(csp 2
+program plain machine mesh(1x1) {
+  tensor A[16,16] int8 tile 16x16 in;
+  tensor B[16,16] int8 tile 16x16 in;
+  tensor C[16,16] int32 tile 16x16 out;
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel fb : bm.b[0] -> l2[0] slots 1;
+  channel cc : cf[0] -> l2[0] slots 2;
+  channel dc : bm.c[0] -> l3[0] slots 2;
+  channel st : bm.N[0] -> dma[0, 0] credits 1;
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via ld;
+    load B[0,0] to l3[0]:1 reads 1 via ld;
+    store C[0,0] via st;
+  }
+  process bm.a[0] { feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa; }
+  process bm.b[0] { feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb; }
+  process cf[0] { call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc; }
+  process bm.c[0] { drain C[0,0] from l2[0]:2 to l3[0]:2 reads 1 via dc; }
+  process bm.N[0] { push C[0,0] from l3[0]:2 to dma[0, 0] via st; }
+}
+)");
+    const TileProgram in = distributed_inputs(p, 3);
+    const auto r = behavioral_dflow(p, in, "test");
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "kpu_l1_dflow_before";
+    std::filesystem::remove_all(dir);
+    rec::write_dflow_mesh(r, dir.string());
+    // Its manifest's lists, as JSON.
+    const auto set_list = [&](const char* key, std::vector<std::string> v) {
+        nlohmann::json m = nlohmann::json::parse(read_file((dir / "manifest.json").string()));
+        m[key] = std::move(v);
+        std::ofstream((dir / "manifest.json").string(), std::ios::binary | std::ios::trunc) << m.dump(2);
+    };
+    set_list("processes", {"dma", "bm", "str", "cf"});
+    // A record with no stream or collect step: back to the six kinds.
+    set_list("step_kinds", {"load", "push", "feed", "drain", "store", "call"});
+    CHECK_NOTHROW(rec::read_dflow_mesh(dir.string()));
+    // A list that is neither is refused.
+    set_list("step_kinds", {"load", "push", "feed", "drain", "store"});
+    CHECK_THROWS_WITH(rec::read_dflow_mesh(dir.string()), ContainsSubstring("its step_kinds are not version 7's"));
+    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("an L1 station held to the end is read by no action at L-B either (CodeRabbit on #964)",

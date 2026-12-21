@@ -30,8 +30,10 @@ from pathlib import Path
 LAYERS = ["dram", "l3", "l2", "acc", "l1", "vec"]
 EVENT_KINDS = ["DMA", "BLOCK_MOVE", "STREAM", "COMPUTE", "DRAIN", "CREDIT", "TOKEN", "BM_ROW", "STR_ROW", "DRAIN_ROW",
                "MESH", "VECTOR", "COMBINE", "DMA_ROW", "INDEX"]
-PROCESSES = ["dma", "bm", "str", "cf"]
-STEP_KINDS = ["load", "push", "feed", "drain", "store", "call"]
+PROCESSES = ["dma", "bm", "str", "cf", "cmb"]
+STEP_KINDS = ["load", "push", "feed", "drain", "store", "call", "stream", "collect"]
+# The lists a record written before #962 carries: no Combiner process, no stream or collect step. Still version 7's.
+BEFORE_L1 = {"processes": ["dma", "bm", "str", "cf"], "step_kinds": ["load", "push", "feed", "drain", "store", "call"]}
 NONE8, NONE32, NONE64 = 0xFF, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF
 DTYPES = {"u8": ("B", 1), "u32": ("I", 4), "u64": ("Q", 8)}
 L = {n: i for i, n in enumerate(LAYERS)}
@@ -158,7 +160,7 @@ def check(m, T, structure=OMITTED):
     # M7
     for key, want in (("layers", LAYERS), ("event_kinds", EVENT_KINDS), ("processes", PROCESSES),
                       ("step_kinds", STEP_KINDS)):
-        if m.get(key) != want:
+        if m.get(key) != want and m.get(key) != BEFORE_L1.get(key):
             fail("M7", f"{key} are {m.get(key)!r}, not version 7's {want!r}")
     time = m.get("time") if isinstance(m.get("time"), dict) else {}
     if time.get("unit") != "ps" or not isinstance(time.get("clocks"), list) or type(time.get("end_ps")) is not int:

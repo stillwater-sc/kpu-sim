@@ -104,6 +104,9 @@ def main():
         ("E2", lambda b: (patch_event(b, "kind", 5, MESH), patch_event(b, "action", 5, 1), patch_event(b, "dst", 5, 1),
                           patch_event(b, "beat", 5, 3))),          # a second MESH for push step 1, at another beat
         ("M7", lambda b: patch_manifest(b, lambda m: m["operands"][0].update(tile_rows="16"))),   # E3 cannot bound
+        # #962: a list that is neither version 7's nor the one written before the stream and collect steps.
+        ("M7", lambda b: patch_manifest(b, lambda m: m["step_kinds"].__delitem__(slice(-3, None)))),
+        ("M7", lambda b: patch_manifest(b, lambda m: m["processes"].append("vec"))),
     ]
     with tempfile.TemporaryDirectory() as tmp:
         for i, (inv, broke) in enumerate(cases):
@@ -113,6 +116,14 @@ def main():
             code, out = run(b)
             if code != 1 or f"FAIL {inv}" not in out:
                 failures.append(f"case {i} ({inv}): exit {code}, {out.strip()[-300:]}")
+        # #962: a record written before the Combiner's process and the stream and collect steps is still version 7's.
+        b = Path(tmp) / "before_l1"
+        shutil.copytree(fixture, b)
+        patch_manifest(b, lambda m: m.update(processes=["dma", "bm", "str", "cf"],
+                                             step_kinds=["load", "push", "feed", "drain", "store", "call"]))
+        code, out = run(b)
+        if code != 0:
+            failures.append(f"a record with the lists before #962 fails: exit {code}, {out.strip()[-300:]}")
         # E6: a structure record that lacks one lane's block, and one whose block runs a kind it cannot.
         s = Path(tmp) / "structure.json"
         blocks = [{"id": "d/mc[0]/dma[0]", "kind": "dma_engine"}, {"id": "d/l3[0]/bm[1]", "kind": "block_mover"},

@@ -262,7 +262,12 @@ L2R read_dflow_mesh(const std::string& dir) {
                                : std::string(list) == "event_kinds" ? dflow7_event_kinds()
                                : std::string(list) == "processes"   ? dflow7_processes()
                                                                     : dflow7_step_kinds();
-            if (m.at(list).get<std::vector<std::string>>() != want)
+            const auto got = m.at(list).get<std::vector<std::string>>();
+            // A record written before #962 names no stream, collect or Combiner: its lists are those before them.
+            const bool before = std::string(list) == "processes"    ? got == dflow7_processes_before_l1()
+                              : std::string(list) == "step_kinds"   ? got == dflow7_step_kinds_before_l1()
+                                                                    : false;
+            if (got != want && !before)
                 throw RecordError("record: " + dir + ": its " + list + " are not version 7's");
         }
         r.level = m.at("level");

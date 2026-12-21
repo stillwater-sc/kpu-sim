@@ -49,12 +49,23 @@ inline const std::vector<std::string>& dflow7_event_kinds() {
                                                "MESH",   "VECTOR",     "COMBINE", "DMA_ROW", "INDEX"};
     return v;
 }
+// The Combiner's process "cmb", and the steps "stream" and "collect" (#962), are appended to the lists below: a record
+// carries its own lists, so a reader takes one written before them (dflow7_processes_before_l1 and
+// dflow7_step_kinds_before_l1) as well as one written since.
 inline const std::vector<std::string>& dflow7_processes() {
+    static const std::vector<std::string> v = {"dma", "bm", "str", "cf", "cmb"};
+    return v;
+}
+inline const std::vector<std::string>& dflow7_processes_before_l1() {
     static const std::vector<std::string> v = {"dma", "bm", "str", "cf"};
     return v;
 }
 // A mesh program's action kinds, the steps' (distributed.hpp's MeshAction::Kind, in its order).
 inline const std::vector<std::string>& dflow7_step_kinds() {
+    static const std::vector<std::string> v = {"load", "push", "feed", "drain", "store", "call", "stream", "collect"};
+    return v;
+}
+inline const std::vector<std::string>& dflow7_step_kinds_before_l1() {
     static const std::vector<std::string> v = {"load", "push", "feed", "drain", "store", "call"};
     return v;
 }
