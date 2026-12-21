@@ -2042,20 +2042,105 @@ TEST_CASE("run_distributed: the int8 array's full 64 x 64 int32 result, each row
         INFO(report(r));
         CHECK(r.ok);   // C in L3, L2 and DRAM is L-B's, word for word
     }
-    // An init streams C's rows into the array, and a vector op reads its operands' rows, one L2 row a lane so far: a
-    // tile over 4 rows a lane is refused by the planner, before the machine is built, until they read them (#941's
-    // next step).
-    dist::gen::DistributedGemm acc{64, 128, 128, 64};
-    acc.init = "accumulate";
-    const dist::DistributedProgram pa = dist::gen::generate_distributed_gemm(acc, d);
-    CHECK_THROWS_AS(run_distributed(pa, d, dist::distributed_inputs(pa, 5)), DistributedUnsupported);
-    CHECK_THROWS_WITH(run_distributed(pa, d, dist::distributed_inputs(pa, 5)),
-                      ContainsSubstring("a gemm's init") &&
-                          ContainsSubstring("is 64 words a lane, 4 L2 rows of 64 bytes; it reads one L2 row a lane so far"));
-    const dist::DistributedProgram add = dist::gen::generate_distributed_add({64, 64, 64}, d);
-    CHECK_THROWS_AS(run_distributed(add, d, dist::distributed_inputs(add, 5)), DistributedUnsupported);
-    CHECK_THROWS_WITH(run_distributed(add, d, dist::distributed_inputs(add, 5)),
-                      ContainsSubstring("the add's operand") && ContainsSubstring("is 64 words a lane, 4 L2 rows of 64 bytes"));
+}
+
+TEST_CASE("run_distributed: an init row and a vector op's lanes over 4 L2 rows each, read whole, as L-B (#941)",
+          "[cycle][dmm][run][gemm][vector][wide]") {
+    // On the int8 64 x 64 deck an int32 lane of 64 words is 4 rows of 64 bytes. An init row reads its 4 in its clock
+    // (the user's, 2026-12-20), so the array's inits keep its cadence; a vector op reads a lane's 4 on 4 clocks, a row
+    // a clock a side, and the L1 vector buffer holds the side's 64 lanes, whatever their width.
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    for (const std::string init : {"accumulate", "bias", "bias-row"}) {
+        CAPTURE(init);
+        dist::gen::DistributedGemm g{64, 128, 128, 64};
+        g.init = init;
+        const dist::DistributedProgram p = dist::gen::generate_distributed_gemm(g, d);
+        REQUIRE(unsupported(p, d).empty());
+        const DistributedPlan plan = plan_distributed(p, d, in_order(p));
+        std::size_t inits = 0;
+        for (const StreamerCommand& c : plan.program.nodes[0].commands)
+            if (c.init.lanes > 0) {
+                CHECK(c.init.span == 4);
+                CHECK(c.init.rows_read() == (init == "bias-row" ? 4u : 256u));
+                ++inits;
+            }
+        CHECK(inits > 0);
+        const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 5));
+        INFO(report(r));
+        CHECK(r.ok);
+    }
+    const auto runs = [&](const dist::DistributedProgram& p, const DeviceSpecification& dk) {
+        REQUIRE(unsupported(p, dk).empty());
+        const DistributedRun r = run_distributed(p, dk, dist::distributed_inputs(p, 7));
+        INFO(report(r));
+        CHECK(r.ok);
+    };
+    runs(dist::gen::generate_distributed_add({64, 64, 64}, d), d);
+    runs(dist::gen::generate_distributed_rowsum({64, 64, 64}, d), d);
+    runs(dist::gen::generate_distributed_box3x3({64, 64}, d), d);
+    // The box filter's halos over 4 rows a lane too: one halo a pass on the 2x2, both (the second on lane C) on an
+    // interior node of the 4x4.
+    runs(dist::gen::generate_distributed_box3x3({128, 128}, deck("kpu_dmm_2x2.json")), deck("kpu_dmm_2x2.json"));
+    runs(dist::gen::generate_distributed_box3x3({256, 256}, deck("kpu_dmm_4x4.json")), deck("kpu_dmm_4x4.json"));
+}
+
+TEST_CASE("run_distributed: a residency the array reads in vectors and a vector op reads whole stays refused (#941)",
+          "[cycle][dmm][run][vector]") {
+    // On the pe16 deck X's lanes of 32 fp32 are 2 vectors of 16 for the gemm, in rows 16v + m; an add reads a lane
+    // whole, over 2 consecutive rows. One residency has one layout: the layout pass refuses it, now that a vector op
+    // reads a lane over N rows too.
+    std::string text = kGemmAndDrain;
+    const auto cut = [&](const std::string& from, const std::string& to) {
+        const auto at = text.find(from);
+        REQUIRE(at != std::string::npos);
+        text.replace(at, from.size(), to);
+    };
+    cut("  tensor C[16,16] fp32 tile 16x16 out;\n",
+        "  tensor C[16,16] fp32 tile 16x16 out;\n  tensor Y[16,32] fp32 tile 16x32 out;\n");
+    cut("channel cc0 : cf[0] -> l2[0] slots 2;", "channel cc0 : cf[0] -> l2[0] slots 2, 3;");
+    cut("channel dc0 : bm.c[0] -> l3[0] slots 4, 5;", "channel dc0 : bm.c[0] -> l3[0] slots 4, 5, 6;");
+    cut("    store C[0,0] via st0;\n", "    store C[0,0] via st0;\n    store Y[0,0] via st0;\n");
+    cut("feed X[0,0] from l3[0]:0 to l2[0]:0 reads 2 via fa0;", "feed X[0,0] from l3[0]:0 to l2[0]:0 reads 4 via fa0;");
+    cut("    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc0;\n",
+        "    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc0;\n"
+        "    call add(l2[0]:0, l2[0]:0) to Y[0,0] at l2[0]:3 reads 1 via cc0;\n");
+    cut("    drain C[0,0] from l2[0]:2 to l3[0]:4 reads 1 via dc0;\n",
+        "    drain C[0,0] from l2[0]:2 to l3[0]:4 reads 1 via dc0;\n    drain Y[0,0] from l2[0]:3 to l3[0]:6 reads 1 via dc0;\n");
+    cut("    push C[0,0] from l3[0]:4 to dma[0, 0] via st0;\n",
+        "    push C[0,0] from l3[0]:4 to dma[0, 0] via st0;\n    push Y[0,0] from l3[0]:6 to dma[0, 0] via st0;\n");
+    const DeviceSpecification d = deck("kpu_dmm_1x1_pe16.json");
+    const dist::DistributedProgram p = dist::lang::parse_distributed(text);
+    dist::DistributedBehavioral lb;
+    REQUIRE_NOTHROW(lb.run(p, dist::distributed_inputs(p, 3)));   // the program is L-B's: the refusal is the planner's
+    CHECK_THROWS_AS(run_distributed(p, d, dist::distributed_inputs(p, 3)), DistributedUnsupported);
+    CHECK_THROWS_WITH(run_distributed(p, d, dist::distributed_inputs(p, 3)),
+                      ContainsSubstring("X[0,0] is read by the array, cut into vectors of 16 an L2 row, and a lane a row "
+                                        "too (a vector op, an init or a drain): its lanes of 32 elements are more than one "
+                                        "vector"));
+}
+
+TEST_CASE("run_distributed: a gemm reading a vector op's result, laid a lane whole over N L2 rows, stays refused (#941)",
+          "[cycle][dmm][run][gemm]") {
+    // Y = X + X is 16 x 32 fp32: the Combiner writes each lane over 2 rows of 64 bytes. A gemm reads its A in vectors of
+    // 16, in rows 16v + m: another layout. The array reads only Feeds from L3, laid for it, so it stays refused.
+    std::string text = kGemmAndDrain;
+    const auto cut = [&](const std::string& from, const std::string& to) {
+        const auto at = text.find(from);
+        REQUIRE(at != std::string::npos);
+        text.replace(at, from.size(), to);
+    };
+    cut("  tensor C[16,16] fp32 tile 16x16 out;\n",
+        "  tensor C[16,16] fp32 tile 16x16 out;\n  tensor Y[16,32] fp32 tile 16x32 out;\n");
+    cut("channel cc0 : cf[0] -> l2[0] slots 2;", "channel cc0 : cf[0] -> l2[0] slots 2, 3;");
+    cut("feed X[0,0] from l3[0]:0 to l2[0]:0 reads 2 via fa0;", "feed X[0,0] from l3[0]:0 to l2[0]:0 reads 3 via fa0;");
+    cut("    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc0;\n",
+        "    call add(l2[0]:0, l2[0]:0) to Y[0,0] at l2[0]:3 reads 1 via cc0;\n"
+        "    call gemm(l2[0]:3, l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc0;\n");
+    const DeviceSpecification d = deck("kpu_dmm_1x1_pe16.json");
+    const dist::DistributedProgram p = dist::lang::parse_distributed(text);
+    CHECK_THROWS_AS(run_distributed(p, d, dist::distributed_inputs(p, 3)), DistributedUnsupported);
+    CHECK_THROWS_WITH(run_distributed(p, d, dist::distributed_inputs(p, 3)),
+                      ContainsSubstring("a gemm reads l2[0]:3, a gemm's result: the PE array's operands are fed from L3"));
 }
 
 TEST_CASE("run_distributed: an operand the array reads cut into vectors, still held at the end, is checked by its rows "

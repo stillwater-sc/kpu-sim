@@ -108,7 +108,11 @@ The compute tile's data path is **fixed at design time**, and the program adapts
   is as wide as a result row, so the Combiner writes a row's 4 L2 rows in one array clock, into consecutive banks,
   and the array never waits on its results (decided 2026-12-20). The int8 64 x 64 decks' slots hold the whole
   64 x 64 int32 result tile: 256 rows of 64 bytes in L2, 16 KiB in L3. A slot's rows are a capacity; the row is
-  the array's.
+  the array's. The readers of a lane whole follow the L2's rates (decided 2026-12-20): an init row's 4 rows are
+  read two a clock, the L2's read rate (4 banks x 2 ports at 250 MHz is 2 rows per array clock), with A and B
+  waiting out the init's reads; a vector op reads a lane's rows a row a clock a side and writes its result rows a
+  row a clock; the L1 vector buffer holds the side's lanes, whatever their width. The panel unit reads a panel row
+  from one L2 row, so LU runs on the fp32 decks.
 - **The algorithm decomposition is the adaptive part.** A larger operator is decomposed into block operators the
   L2/L1/array path executes. L2 holds the set of tiles a *pipelined* block operator needs, so the array's fill and
   drain overlap the next tile's work. Two operands per call is not enough.

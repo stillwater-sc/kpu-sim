@@ -102,12 +102,15 @@ struct StreamerCommand {
     struct Operand {
         std::uint32_t slot = 0;
         TileID tile{};
-        std::uint32_t row = 0;     // lane m reads the slot's row `row + m`
+        std::uint32_t row = 0;     // lane m reads the slot's row `row + m` (`row + m·span + c`, c < span)
         std::uint32_t lanes = 0;   // h for A, w for B
         // Every lane reads row `row` (#759): an init's bias row, one L2 row broadcast down the result's rows.
         bool repeat = false;
-        // The slot's rows the lanes read: one when they repeat it.
-        [[nodiscard]] std::uint32_t rows_read() const { return repeat ? 1 : lanes; }
+        // A vector or init lane of 32-bit words wider than the L2's row is N consecutive rows (#941): the residency's
+        // span (l2_program.hpp), read whole. An array operand's lanes are read in vectors, one an L2 row: span 1.
+        std::uint32_t span = 1;
+        // The slot's rows the lanes read: one lane's when they repeat it.
+        [[nodiscard]] std::uint32_t rows_read() const { return (repeat ? 1 : lanes) * span; }
     };
     // What the Combiner applies as it writes a result row (combiner.hpp): bias[j] added to column j
     // (none if empty), then ReLU.
@@ -340,6 +343,33 @@ public:
                               " of command " + std::to_string(w.command) + " is not back from L2 by its load, " +
                               std::to_string(config_.read_delay) + " clocks after its read (the read delay)");
             const StreamerCommand& c = program_[w.command];
+            // A lane over N rows (#941) loads whole: its rows before the last are held, in order, until the last is in.
+            if (w.parts > 1) {
+                std::vector<std::uint8_t>& lane = assembling_[{w.command, w.side, w.lane}];
+                if (lane.size() != std::size_t(w.part) * config_.row_bytes)
+                    throw std::logic_error(where(now) + ": row " + std::to_string(w.part) + " of command " +
+                                           std::to_string(w.command) + "'s " + std::string(1, w.side) + " lane " +
+                                           std::to_string(w.lane) + " out of order");
+                if (observer_) {
+                    const std::uint32_t words = config_.row_bytes / 4, all = c.vector ? (c.vector->in_cols ? c.vector->in_cols : c.k)
+                                                                                      : c.b.lanes;
+                    const std::uint32_t n = std::min(words, all - std::min(all, w.part * words));
+                    if (c.vector) observer_->on_write(now, w.rec, n, false, {}, 0);
+                    else observer_->on_write(now, w.rec, n, false, *w.bytes, 4);
+                }
+                lane.insert(lane.end(), w.bytes->begin(), w.bytes->end());
+                if (w.part + 1 < w.parts) {
+                    if (--loads_left_[w.command] == 0) {   // never: the lane's last row is still to load
+                        records_[w.command].completed = now;
+                        counters().complete();
+                    }
+                    awaited_.pop_front();
+                    moved = true;
+                    continue;
+                }
+                w.bytes = std::move(lane);
+                assembling_.erase({w.command, w.side, w.lane});
+            }
             if (c.vector) {   // into the L1 vector buffer, whole, for the Combiner
                 const std::size_t side = w.side == 'A' ? 0 : w.side == 'B' ? 1 : 2;
                 Link<VectorRow>* out = vector_out_[side];
@@ -347,7 +377,8 @@ public:
                     throw L1Fault(where(now) + ": the L1 vector buffer has no room for command " + std::to_string(w.command) +
                                   "'s " + std::string(1, w.side) + " row " + std::to_string(w.lane));
                 // The operand row's words: a rowsum's are in_cols, not its result's k (CodeRabbit's local review).
-                if (observer_) observer_->on_write(now, w.rec, c.vector->in_cols ? c.vector->in_cols : c.k, false, {}, 0);
+                if (observer_ && w.parts == 1)
+                    observer_->on_write(now, w.rec, c.vector->in_cols ? c.vector->in_cols : c.k, false, {}, 0);
                 out->push(now, VectorRow{++id_, w.command, w.side, w.lane, std::move(*w.bytes)});
                 --reserved_[side];
                 if (--loads_left_[w.command] == 0) {
@@ -368,7 +399,7 @@ public:
                                       std::to_string(w.lane) + " of command " + std::to_string(w.command) + "'s init");
                     init_out_[j]->push(now, InitElement{++id_, j, w.lane, w.command, v});
                 }
-                if (observer_) observer_->on_write(now, w.rec, c.b.lanes, false, *w.bytes, 4);
+                if (observer_ && w.parts == 1) observer_->on_write(now, w.rec, c.b.lanes, false, *w.bytes, 4);
                 if (--loads_left_[w.command] == 0) {
                     records_[w.command].completed = now;
                     counters().complete();
@@ -424,7 +455,8 @@ public:
                               std::to_string(p.lane) + " of command " + std::to_string(p.command) +
                               ": the Streamer reads on its schedule and cannot wait");
             reads_->push(now, L2RowRead{++id_, p.slot, p.row, p.tile, p.first, p.last, std::nullopt});   // bound by its token
-            awaited_.push_back({id_, p.side, p.lane, p.command, now, now + config_.read_delay, std::nullopt, false, rows_, p.v});
+            awaited_.push_back({id_, p.side, p.lane, p.command, now, now + config_.read_delay, std::nullopt, false, rows_, p.v,
+                                p.part, p.parts});
             issues_.push_back({now, p.side, p.lane, p.command, p.v});
             if (observer_) {
                 const bool vec = program_[p.command].vector.has_value();
@@ -556,6 +588,7 @@ private:
         bool first, last;
         bool copy = false;   // a repeated init row's lane after the first: no read, lane 0's row again (#759)
         std::uint32_t v = 0; // an A or B read's vector in its lane
+        std::uint32_t part = 0, parts = 1;   // a vector or init lane over N rows (#941): row `part` of its N
     };
     struct Awaited {
         std::uint64_t id;
@@ -566,6 +599,7 @@ private:
         bool copy = false;   // loads lane 0's row of its command's repeated init
         std::uint32_t rec = 0;   // its number among the Streamer's rows, from 0: the observer's name for it
         std::uint32_t v = 0;     // an A or B read's vector in its lane
+        std::uint32_t part = 0, parts = 1;   // row `part` of a lane's N (#941)
     };
     struct Token {
         TileID tile;
@@ -586,10 +620,22 @@ private:
         return derivation().drain_collides(gap + config_.drain_adjust, static_cast<std::uint32_t>(d.rows));
     }
     // The lead of a command's A and B reads behind its init's (fire(), below): R clocks, or none.
+    // An init's reads a clock: its rows over N L2 rows (#941) read at the L2's rate, two a clock (the design's two
+    // vectors), one when a row is one L2 row.
+    [[nodiscard]] static std::uint32_t init_rate(const StreamerCommand& c) { return std::min<std::uint32_t>(c.init.span, 2); }
+    // The clock init read i (lane m's row part, i = m·N + part) is issued, after the command fires at `now`.
+    [[nodiscard]] static Cycle init_clock(Cycle now, const StreamerCommand& c, std::uint32_t i) {
+        return now + 1 + i / init_rate(c);
+    }
+    // A's and B's reads wait the init's: R clocks, or its R·N reads at its rate when they take longer (#941, the
+    // user's, 2026-12-20), so the L2's reads never exceed two a clock.
     [[nodiscard]] std::uint32_t lead_of(const StreamerCommand& c) const {
-        return c.init.lanes > 0
-                   ? static_cast<std::uint32_t>(std::max<std::int64_t>(0, std::int64_t(config_.a_lanes) + config_.init_lead_adjust))
-                   : 0;
+        if (c.init.lanes == 0) return 0;
+        const std::uint32_t R = config_.a_lanes, r = init_rate(c);
+        // A repeated row reads its N once, then a copy a clock a lane: every row (N − 1) / 2 clocks later.
+        const std::int64_t reads = c.init.repeat ? std::int64_t(R) + (c.init.span - 1) / r
+                                                 : (std::int64_t(R) * c.init.span + r - 1) / r;
+        return static_cast<std::uint32_t>(std::max<std::int64_t>(0, std::max<std::int64_t>(R, reads) + config_.init_lead_adjust));
     }
     // The clock reduction-ending command `c` would end, fired at `now`.
     [[nodiscard]] std::int64_t end_of(Cycle now, const StreamerCommand& c) const {
@@ -629,7 +675,7 @@ private:
                 const bool binary = (op == VOp::Add && !c.vector->b_is_a) || (box && (c.vector->before || c.vector->after));
                 const std::uint32_t b_lanes = op == VOp::BoxV ? 1 : c.a.lanes;   // a vertical halo: its edge row
                 const auto rows_ok = [&](const StreamerCommand::Operand& o) {
-                    return o.lanes > 0 && o.slot < config_.slots && std::uint64_t(o.row) + o.lanes <= config_.rows_per_slot;
+                    return o.lanes > 0 && o.slot < config_.slots && std::uint64_t(o.row) + o.rows_read() <= config_.rows_per_slot;
                 };
                 const bool both = box && c.vector->before && c.vector->after;   // B before, halo2 after (lane C)
                 if (both ? !rows_ok(c.halo2) || c.halo2.lanes != b_lanes || c.halo2.slot == c.a.slot || c.halo2.slot == c.b.slot
@@ -639,10 +685,18 @@ private:
                 if (!rows_ok(c.a) || (binary ? !rows_ok(c.b) || c.b.lanes != b_lanes || c.b.slot == c.a.slot : c.b.lanes != 0))
                     throw std::invalid_argument(at + ": a vector command's operands are " + (binary ? "two" : "one") +
                                                 " tiles of as many rows, each in a slot of its own");
+                // A lane wider than the L2's row is N consecutive rows (#941), of whole words: each operand's span.
                 const std::uint32_t in = c.vector->in_cols ? c.vector->in_cols : c.k;
-                if (c.k == 0 || std::uint64_t(std::max(c.k, in)) * 4 > config_.row_bytes)
+                if (c.k == 0 || (std::uint64_t(std::max(c.k, in)) * 4 > config_.row_bytes && config_.row_bytes % 4 != 0))
                     throw std::invalid_argument(at + ": a vector row of " + std::to_string(std::max(c.k, in)) +
-                                                " words, past the L2's " + std::to_string(config_.row_bytes) + "-byte row");
+                                                " words, in the L2's " + std::to_string(config_.row_bytes) + "-byte row");
+                const std::uint32_t N = L2Action::lane_rows_of(in, 4, config_.row_bytes);
+                for (const StreamerCommand::Operand* o : {&c.a, &c.b, &c.halo2})
+                    if (o->lanes > 0 && o->span != N)
+                        throw std::invalid_argument(at + ": an operand lane of " + std::to_string(in) + " words is " +
+                                                    std::to_string(N) + " rows of the L2's " +
+                                                    std::to_string(config_.row_bytes) + " bytes; the command reads " +
+                                                    std::to_string(o->span));
                 if (!c.first || !c.last || !c.result || open)
                     throw std::invalid_argument(at + ": a vector command is a chain of its own, with a result tile");
                 if (c.result->slot >= config_.slots || c.result->slot == c.a.slot || (binary && c.result->slot == c.b.slot) ||
@@ -664,6 +718,8 @@ private:
             };
             operand(c.a, config_.a_lanes, "A");
             operand(c.b, config_.b_lanes, "B");
+            if (c.a.span != 1 || c.b.span != 1)
+                throw std::invalid_argument(at + ": an array command reads its operands in vectors, one an L2 row (span 1)");
             if (c.a.slot == c.b.slot) throw std::invalid_argument(at + ": A and B in one slot");
             if (c.a.repeat || c.b.repeat || c.halo2.repeat)
                 throw std::invalid_argument(at + ": only an init repeats one row down its lanes (a bias row)");
@@ -673,9 +729,15 @@ private:
                 if (c.init.lanes != c.a.lanes)
                     throw std::invalid_argument(at + ": an init of " + std::to_string(c.init.lanes) + " rows for " +
                                                 std::to_string(c.a.lanes) + " result rows");
-                if (std::uint64_t(c.b.lanes) * 4 > config_.row_bytes)
-                    throw std::invalid_argument(at + ": an init row of " + std::to_string(c.b.lanes) + " words, past the L2's " +
+                // An init row wider than the L2's row is N consecutive rows (#941), read in its clock.
+                if (std::uint64_t(c.b.lanes) * 4 > config_.row_bytes && config_.row_bytes % 4 != 0)
+                    throw std::invalid_argument(at + ": an init row of " + std::to_string(c.b.lanes) + " words, in the L2's " +
                                                 std::to_string(config_.row_bytes) + "-byte row");
+                if (c.init.span != L2Action::lane_rows_of(c.b.lanes, 4, config_.row_bytes))
+                    throw std::invalid_argument(at + ": an init row of " + std::to_string(c.b.lanes) + " words is " +
+                                                std::to_string(L2Action::lane_rows_of(c.b.lanes, 4, config_.row_bytes)) +
+                                                " rows of the L2's " + std::to_string(config_.row_bytes) +
+                                                " bytes; the command reads " + std::to_string(c.init.span));
                 if (c.init.slot == c.a.slot || c.init.slot == c.b.slot || (c.result && c.init.slot == c.result->slot))
                     throw std::invalid_argument(at + ": the init in an operand's or the result's slot");
             }
@@ -725,35 +787,50 @@ private:
         // (two a clock, the read link's most), since an init has at most R rows.
         const std::uint32_t lead = lead_of(c);
         // A repeated row (a bias row, #759) is read once, by lane 0, and held: its other lanes load the same row.
+        // An init row over N L2 rows (#941) reads them two a clock, the L2's rate (init_clock): row i loads by
+        // now + 1 + (iN + N − 1) / 2 + D and climbs R − 1 − i rows, so with N = 4 each row is at its PEs by
+        // now + D + R + 2 + i, before A's element 0 (lead ≥ R), and its reads end by the lead (lead_of).
+        // A repeated row's copies come a clock a lane after its N rows are read.
         for (std::uint32_t m = 0; m < c.init.lanes; ++m) {
-            Pending p{now + 1 + m, 'I', m, n, c.init.slot, c.init.row + (c.init.repeat ? 0 : m), c.init.tile, m == 0,
-                      c.init.repeat || m + 1 == c.init.lanes};
-            p.copy = c.init.repeat && m > 0;
-            due.push_back(p);
+            const bool copy = c.init.repeat && m > 0;
+            const std::uint32_t parts = copy ? 1 : c.init.span;
+            for (std::uint32_t part = 0; part < parts; ++part) {
+                const Cycle at = c.init.repeat ? now + 1 + (m == 0 ? part : c.init.span - 1) / init_rate(c) + m
+                                               : init_clock(now, c, m * c.init.span + part);
+                Pending p{at, 'I', m, n, c.init.slot, c.init.row + (c.init.repeat ? 0 : m * c.init.span) + part,
+                          c.init.tile, m == 0 && part == 0, (c.init.repeat || m + 1 == c.init.lanes) && part + 1 == parts};
+                p.copy = copy;
+                p.part = part;
+                p.parts = parts;
+                due.push_back(p);
+            }
         }
         // An array command's lanes read one vector a tile (above): lane m's vector v at now + 1 + lead + the schedule's
         // read clock, m·skew + v·D·stride (os: m + v d).
         // The L2's first read of an operand is lane 0's vector 0, its last lane h - 1's last vector, in time too.
-        // A vector command's rows go whole to the vector buffer: one read a lane.
-        const auto lane_reads = [&](const StreamerCommand::Operand& o, char side) {
+        // A vector command's rows go whole to the vector buffer: one read a lane, a lane over N rows (#941) its N
+        // rows on N clocks, so a side still reads a row a clock.
+        const auto lane_reads = [&](const StreamerCommand::Operand& o, char side, std::uint64_t from) {
+            if (o.lanes == 0) return;
             const std::uint32_t d = c.vector ? 1 : lane_depth(config_, side);
-            const std::uint32_t nv = c.vector ? 1 : vectors(config_, side, c.k);
+            const std::uint32_t nv = c.vector ? 1 : vectors(config_, side, c.k), N = o.span;
             for (std::uint32_t v = 0; v < nv; ++v)
-                for (std::uint32_t m = 0; m < o.lanes; ++m) {
-                    const Cycle at = now + 1 + lead + (c.vector ? m : derivation().read_clock(side, m, v));
-                    Pending p{at, side, m, n, o.slot, o.row + v * d + m, o.tile, m == 0 && v == 0,
-                              m + 1 == o.lanes && v + 1 == nv};
-                    p.v = v;
-                    due.push_back(p);
-                }
+                for (std::uint32_t m = 0; m < o.lanes; ++m)
+                    for (std::uint32_t part = 0; part < N; ++part) {
+                        const Cycle at = from + (c.vector ? std::uint64_t(m) * N + part : derivation().read_clock(side, m, v));
+                        Pending p{at, side, m, n, o.slot, o.row + v * d + m * N + part, o.tile, m == 0 && v == 0 && part == 0,
+                                  m + 1 == o.lanes && v + 1 == nv && part + 1 == N};
+                        p.v = v;
+                        p.part = part;
+                        p.parts = N;
+                        due.push_back(p);
+                    }
         };
-        lane_reads(c.a, 'A');
-        lane_reads(c.b, 'B');
+        lane_reads(c.a, 'A', now + 1 + lead);
+        lane_reads(c.b, 'B', now + 1 + lead);
         // A box pass's second halo (lane C) reads after A's and B's: two reads a clock, as any command's,
         // since the Streamer reads on its schedule and its read link cannot take a third.
-        for (std::uint32_t m = 0; m < c.halo2.lanes; ++m)
-            due.push_back({now + 1 + reads + m, 'C', m, n, c.halo2.slot, c.halo2.row + m, c.halo2.tile, m == 0,
-                           m + 1 == c.halo2.lanes});
+        lane_reads(c.halo2, 'C', now + 1 + std::uint64_t(reads) * c.a.span);
         // In clock order, after any of an earlier command's due in the same clock.
         for (Pending& p : due) {
             auto it = std::upper_bound(pending_.begin(), pending_.end(), p.at,
@@ -763,7 +840,7 @@ private:
         for (const StreamerCommand::Operand* o : {&c.a, &c.b, &c.halo2, &c.init})
             if (o->lanes > 0 && --tokens_[o->slot]->feeds == 0) tokens_[o->slot].reset();   // the residency's last Feed
         const std::uint32_t nva = c.vector ? 1 : vectors(config_, 'A', c.k), nvb = c.vector ? 1 : vectors(config_, 'B', c.k);
-        loads_left_[n] = c.a.lanes * nva + c.b.lanes * nvb + c.halo2.lanes + c.init.lanes;
+        loads_left_[n] = static_cast<std::uint32_t>(due.size());   // a load a read (and a repeated init row's copy)
         records_[n].accepted = now;
         // The lead shifts the whole command: its interval, and the drain rule's countdown, start that much later.
         // An array command's reads on a side span its last read clock + 1 (above; os: (lanes - 1) + (vectors - 1) d
@@ -771,8 +848,9 @@ private:
         const auto span = [&](const StreamerCommand::Operand& o, char side, std::uint32_t nv) -> std::int64_t {
             return o.lanes == 0 || c.vector ? 0 : std::int64_t(derivation().read_clock(side, o.lanes - 1, nv - 1)) + 1;
         };
-        std::int64_t interval = std::max({std::int64_t(c.k) * derivation().element_stride(), std::int64_t(c.a.lanes),
-                                          std::int64_t(c.b.lanes), std::int64_t(reads) + c.halo2.lanes,
+        std::int64_t interval = std::max({std::int64_t(c.k) * derivation().element_stride(),
+                                          std::int64_t(c.a.lanes) * c.a.span, std::int64_t(c.b.lanes) * c.b.span,
+                                          (std::int64_t(reads) + c.halo2.lanes) * c.a.span,
                                           span(c.a, 'A', nva), span(c.b, 'B', nvb)});
         // An init stays pending until its reduction starts: at PE(h - 1, w - 1), lead + D + h + w + 2 clocks after
         // this command fires. The next command's init reaches every row D + R + 2 clocks after that one fires, so
@@ -884,6 +962,7 @@ private:
         tokens_.assign(config_.slots, std::nullopt);
         repeated_.clear();
         pending_.clear();
+        assembling_.clear();
         awaited_.clear();
         loads_left_.assign(program_.size(), 0);
         records_.assign(program_.size(), Record{});
@@ -900,6 +979,8 @@ private:
     StreamerProgram program_;
     L1LaneBuffers a_, b_;
     std::map<std::uint32_t, std::vector<std::uint8_t>> repeated_;   // by command: its repeated init row, held
+    // A lane over N rows being loaded (#941), by (command, side, lane): its rows so far, in order.
+    std::map<std::tuple<std::uint32_t, char, std::uint32_t>, std::vector<std::uint8_t>> assembling_;
     std::vector<std::optional<Token>> tokens_;   // by slot: its residency's token, while it admits a Feed
     std::deque<Pending> pending_;         // reads not yet issued, in clock order
     std::deque<Awaited> awaited_;         // reads issued, rows not yet loaded, in issue order
@@ -979,7 +1060,7 @@ inline void check_feeds(const StreamerProgram& commands, const PanelProgram& pan
     std::vector<ArrayRead> array_reads;
     for (const StreamerCommand& c : commands) {
         const auto rows = [&](const StreamerCommand::Operand& o, std::uint32_t d) {
-            return c.vector ? std::uint64_t(o.lanes) : L2Action::dense_l2_rows(o.lanes, c.k, d);
+            return c.vector ? std::uint64_t(o.rows_read()) : L2Action::dense_l2_rows(o.lanes, c.k, d);
         };
         if (!c.vector) array_reads.push_back({&c.a, a_depth, 'A', reads[c.a.slot].size()});
         reads[c.a.slot].push_back({c.a.tile.to_string(), rows(c.a, a_depth)});
@@ -987,7 +1068,7 @@ inline void check_feeds(const StreamerProgram& commands, const PanelProgram& pan
             if (!c.vector) array_reads.push_back({&c.b, b_depth, 'B', reads[c.b.slot].size()});
             reads[c.b.slot].push_back({c.b.tile.to_string(), rows(c.b, b_depth)});
         }
-        if (c.halo2.lanes > 0) reads[c.halo2.slot].push_back({c.halo2.tile.to_string(), c.halo2.lanes});
+        if (c.halo2.lanes > 0) reads[c.halo2.slot].push_back({c.halo2.tile.to_string(), c.halo2.rows_read()});
         if (c.init.lanes > 0) reads[c.init.slot].push_back({c.init.tile.to_string(), c.init.rows_read()});
     }
     for (const PanelCommand& c : panel) panel_reads[c.in.slot].push_back({c.in.tile.to_string(), c.n});
@@ -1084,11 +1165,11 @@ inline void check_feeds(const StreamerProgram& commands, const PanelProgram& pan
                 throw std::invalid_argument(slot + "command " + std::to_string(i) + "'s result tile " +
                                             res.tile.to_string() + " has no Result in the L2 program");
             const L2Action& a = l2[v[at]];
-            // An array result row of w int32 takes N consecutive L2 rows when it is wider than one (#941).
+            // A result row of w int32 takes N consecutive L2 rows when it is wider than one (#941): an array tile's w
+            // is its B lanes, a vector tile's its k.
+            const std::uint32_t w = commands[i].vector ? commands[i].k : commands[i].b.lanes;
             const std::uint64_t want = std::uint64_t(commands[i].a.lanes) *
-                                       (commands[i].vector || row_bytes == 0
-                                            ? 1
-                                            : L2Action::lane_rows_of(commands[i].b.lanes, 4, row_bytes));
+                                       (row_bytes == 0 ? 1 : L2Action::lane_rows_of(w, 4, row_bytes));
             if (!(a.tile == res.tile) || a.rows != want)
                 throw std::invalid_argument(slot + "command " + std::to_string(i) + "'s result is " +
                                             res.tile.to_string() + ", " + std::to_string(want) +
