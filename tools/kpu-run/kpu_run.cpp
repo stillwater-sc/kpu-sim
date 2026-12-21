@@ -1253,6 +1253,10 @@ int run_dcsp_program(const std::vector<std::string>& a, const std::string& path,
                     << " transactions, " << mr.records.dflow.steps.size() << " steps, XUE bins of " << mr.records.xue.bin_ps
                     << " ps\n";
         if (r.ok) summary << "  every tile the machine left in L3, L2 and DRAM matches L-B's\n";
+        // The lanes a stream holds to the end (#962): read through the harness's backdoor, not a path of the machine's.
+        if (r.ok && !r.backdoor.empty())
+            summary << "  the " << r.backdoor.size() / 2 << " L1 lane(s) a stream holds to the end match L-B's, read through "
+                    << "the harness's backdoor\n";
         else {
             summary << "  FAILED: " << r.failure << "\n";
             for (std::size_t i = 1; i < r.mismatches.size() && i < 20; ++i) summary << "          " << r.mismatches[i] << "\n";

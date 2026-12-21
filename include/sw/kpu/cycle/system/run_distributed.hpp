@@ -34,7 +34,8 @@
 // THE CHECK (run_distributed). The machine runs to idle, or to the simulator's deadlock report. Then
 // every slot L-B leaves holding a tile, L3 or L2, holds that tile in the machine, word for word (no
 // slot the machine holds is one L-B left free); and every stored tile is in its engine's channel, word
-// for word with L-B's DRAM. Bit equality is the bar: L-CA repeats L-B's computation (CLAUDE.md).
+// for word with L-B's DRAM; and every L1 lane L-B leaves holding a vector holds it in the machine, read through the
+// harness's backdoor (#962). Bit equality is the bar: L-CA repeats L-B's computation (CLAUDE.md).
 //
 // WHAT L-CA RUNS, and refuses before anything runs (unsupported()): the moves; the PE array's own tile
 // function, the GEMM (output-stationary, its chain over K in the array), in the deck's MAC
@@ -42,7 +43,8 @@
 // Q5), where a chain's result may not merge into an L2 partial; the Combiner's vector ops (add, sum, rowsum,
 // the box filters); transpose, the BlockMover's; and getrf, the panel unit's, with its two results, the factors
 // and the pivot (docs/plans/lu-at-lca.md §3.4, step 5c). Other tile functions are refused. Of the L1 stations
-// (#962), a gemm into the north receiver and the collect that reads it, as one command (lower_l1_stations).
+// (#962), a gemm into the north receiver and the collect that reads it, as one command (lower_l1_stations), and a
+// stream held to the end: the Streamer's stream command, whose lane the check reads through the backdoor.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -53,6 +55,7 @@
 #include <sw/kpu/program/csp/distributed.hpp>
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
 #include <sw/kpu/program/csp/distributed_check.hpp>
+#include <sw/kpu/program/csp/backdoor.hpp>
 
 #include <algorithm>
 #include <cstdint>
@@ -153,8 +156,9 @@ public:
 // stages are the collect's (the Combiner applies the stages as it writes the result into L2, as a call's epilogue).
 // So a program is planned as it is lowered: each such gemm writes the collect's L2 slot, through the collect's channel,
 // with its stages; each collect leaves its process, and the plan's order (lower_order). The actions keep their
-// indices, so the machine's records still name the program's steps. `why` is what is not lowered yet, in step 6:
-// the Streamer's own streams, a pass, the east and south receivers, a receiver held to the end (the backdoor's).
+// indices, so the machine's records still name the program's steps. A stream held to the end (step 6a) is left as it
+// is. `why` is what is not run yet, in step 6b: a stream a pass reads, a pass, the east and south receivers, a
+// receiver held to the end (the backdoor's).
 struct L1Lowering {
     dist::DistributedProgram program;
     std::map<std::size_t, std::size_t> collect_of;   // a gemm into north -> the collect that reads it
@@ -179,8 +183,11 @@ inline L1Lowering lower_l1_stations(const dist::DistributedProgram& p) {
         for (std::size_t ai : pr.actions) {
             const MeshAction& a = p.actions[ai];
             owner[ai] = &pr;
+            // A stream held to the end (reads 0) runs as it is (step 6a): the Streamer's stream command, read back
+            // through the harness's backdoor. One a pass reads is step 6b's.
+            if (a.kind == MeshAction::Kind::Stream && a.reads == 0) continue;
             if (pr.id.role == dist::Role::Streamer || a.kind == MeshAction::Kind::Stream) {
-                out.why = at(pr, a) + step6("a stream into an L1 lane");
+                out.why = at(pr, a) + step6("a stream into an L1 lane that a pass reads");
                 return out;
             }
             if (a.kind == MeshAction::Kind::Call && a.op == "pass") {
@@ -539,6 +546,22 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& source, 
                     if (role == 'B') L.columns.insert(*it->second.feed);
                 }
             }
+            if (a.kind == MeshAction::Kind::Stream) {   // #962: one lane of its residency, a lane a row
+                const auto it = res.find({a.from->node, a.from->slot});
+                if (it == res.end()) return refuse("a stream reads " + a.from->to_string() + ", which holds no tile");
+                const bool by_column = a.vector->column;
+                const bool was_column = it->second.role == 'B' || it->second.role == 'T';
+                if (it->second.role && was_column != by_column)
+                    return refuse(a.from->to_string() + " is streamed by its " + (by_column ? "columns" : "rows") +
+                                  " and read by its " + (by_column ? "rows" : "columns") +
+                                  " too: one residency is laid out one way");
+                if (by_column && !it->second.feed)
+                    return refuse("a stream of a column of " + a.from->to_string() + ", a result: the BlockMover arranges "
+                                  "a tile by its columns on its way into L2, from L3");
+                if (!it->second.role) it->second.role = by_column ? 'T' : 'V';
+                if (it->second.feed) lane_read.insert(*it->second.feed);
+                if (by_column) L.columns.insert(*it->second.feed);
+            }
             if (a.kind == MeshAction::Kind::Drain) {
                 const auto it = res.find({a.from->node, a.from->slot});
                 if (it != res.end() && it->second.feed) {
@@ -737,10 +760,10 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& source, 
                         {a.to->slot, L.tile_key(a.tile), bytes_of(a.tile), a.reads});
                     break;
                 case MeshAction::Kind::Call:
+                case MeshAction::Kind::Stream:   // the Streamer's (#962, step 6a): with the L2 lists, below
                     break;   // the compute tile's: with the L2 lists, below
-                case MeshAction::Kind::Stream:
                 case MeshAction::Kind::Collect:   // lowered: a collect's is its gemm's command (lower_l1_stations)
-                    return refuse(at + "a stream, or a collect not lowered into its gemm (#962): refused before the plan");
+                    return refuse(at + "a collect not lowered into its gemm (#962): refused before the plan");
             }
         }
     }
@@ -1125,6 +1148,34 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& source, 
             if (a.init) read(t, a.args[2].slot);
             read(t, sa_ref.slot);
             read(t, sb_ref.slot);
+        } else if (a.kind == MeshAction::Kind::Stream) {
+            // #962, step 6a: one L2 row, the tile's row (or column) as its residency holds it a lane a row, into one
+            // lane, which holds it. It ends the array's open chain, as a pass does at L-T1: the Streamer's commands are
+            // one queue.
+            const Dim t = a.from->node;
+            NodeProgram& np = out.program.nodes[t];
+            const auto res = live[t].find(a.from->slot);
+            if (res == live[t].end()) return refuse("a stream reads an L2 slot that holds no tile");
+            const dist::MeshOperand& o = *p.operand(res->second.tile.operand);
+            const std::uint32_t w = DistributedLayout::width(o.type);
+            if (w != node_cfg.element_bytes)
+                return refuse("a stream of " + res->second.tile.to_string() + " (" + o.type + "): the Streamer's lanes " +
+                              "carry the array's " + std::to_string(node_cfg.element_bytes) + "-byte operands");
+            if (res->second.by_column != a.vector->column)
+                return refuse("a stream of " + res->second.tile.to_string() + "'s " + (a.vector->column ? "column" : "row") +
+                              ", which L2 holds by its " + (res->second.by_column ? "columns" : "rows"));
+            const auto sh = DistributedLayout::shape(o, res->second.tile);
+            const Dim along = a.vector->column ? sh.rows : sh.cols;
+            if (L2Action::lane_rows_of(static_cast<std::uint32_t>(along), w, node_cfg.l2.row_bytes) != 1)
+                return refuse("a stream of " + res->second.tile.to_string() + "'s " + (a.vector->column ? "column" : "row") +
+                              " of " + std::to_string(along) + " elements, wider than an L2 row: a stream reads one");
+            close(t);
+            StreamerCommand cmd{{a.from->slot, res->second.id, a.vector->index, 1}, {}, static_cast<std::uint32_t>(along),
+                                true, true, std::nullopt};
+            cmd.stream = StreamerCommand::Stream{a.to->station == dist::SlotRef::Station::A ? 'A' : 'B', a.to->slot};
+            np.commands.push_back(cmd);
+            np.l2.push_back(l2_feed(a.from->slot, res->second.id, 1));
+            if (read(t, a.from->slot)) return refuse("a stream of an L2 slot that holds no tile");
         } else if (a.kind == MeshAction::Kind::Drain) {
             const Dim t = a.from->node;
             NodeProgram& np = out.program.nodes[t];
@@ -1185,6 +1236,9 @@ struct DistributedRun {
     bool finished = false;                  // the machine ran to idle (not timed out, not thrown)
     Picoseconds time = 0;                   // the run's simulated time, finished or not
     Cycle kpu_cycles = 0;
+    // The harness's reads of the L1 lanes (#962, csp/backdoor.hpp), L-B's and the machine's, in order: a lane a
+    // stream holds to the end is checked only this way, not by a path of the machine's.
+    std::vector<std::string> backdoor;
 };
 
 inline DistributedRun run_distributed(const dist::DistributedProgram& p, const program::platform::DeviceSpecification& d,
@@ -1320,6 +1374,39 @@ inline DistributedRun run_distributed(const dist::DistributedProgram& p, const p
                     r.mismatches.push_back(where + ": " + want->first + "'s lane " + std::to_string(lane) + " differs from L-B's");
                     break;
                 }
+            }
+        }
+        // Every L1 lane, through the backdoor (#962, step 6a): the vector L-B leaves in it, word for word in the lane
+        // the machine's stream holds, and no lane held that L-B leaves empty.
+        const Streamer* st = n.streamer();
+        if (!st) continue;
+        program::csp::backdoor::Log log;
+        for (const auto side : {dist::SlotRef::Station::A, dist::SlotRef::Station::B}) {
+            const L1LaneBuffers& lanes = side == dist::SlotRef::Station::A ? st->a_lanes() : st->b_lanes();
+            for (std::uint32_t m = 0; m < lanes.lanes(); ++m) {
+                const dist::SlotRef ref{dist::SlotRef::Pool::L1, t, m, side};
+                const auto want = program::csp::backdoor::l1(lb.values(), ref, log);
+                const auto got = lanes.backdoor_vector(m);
+                if (want || got) {   // the lanes either holds: the rest are empty at both
+                    r.backdoor.push_back(log.uses.back());
+                    r.backdoor.push_back("L-CA: read " + ref.to_string() + ": " +
+                                         (got ? std::to_string(got->size()) + " elements" : std::string("empty")));
+                }
+                const std::string where = ref.to_string();
+                if (!want) {
+                    if (got) r.mismatches.push_back(where + " holds a vector; L-B leaves it empty");
+                    continue;
+                }
+                if (!got) {
+                    r.mismatches.push_back(where + " should hold " + want->name);
+                    continue;
+                }
+                const std::uint32_t w = DistributedLayout::width(p.operand(want->tile.operand)->type);
+                const auto b = DistributedLayout::bytes(want->value, w);
+                std::vector<std::uint8_t> g;
+                for (const std::uint32_t e : *got)
+                    for (std::uint32_t k = 0; k < w; ++k) g.push_back(static_cast<std::uint8_t>(e >> (8 * k)));
+                if (g != b) r.mismatches.push_back(where + ": " + want->name + "'s words differ from L-B's");
             }
         }
     }

@@ -874,11 +874,52 @@ TEST_CASE("run_distributed: a gemm into north and its collect run as one command
     }
 }
 
+TEST_CASE("run_distributed: a stream held to the end is the lane's vector, read through the backdoor (#962, M6)",
+          "[cycle][dmm][run][l1]") {
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const std::string text = l1_sample("l1_stream_held.dcsp");
+    const dist::DistributedProgram p = dist::lang::parse_distributed(text);
+    REQUIRE(unsupported(p, d).empty());
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 4));
+    INFO(report(r));
+    REQUIRE(r.ok);
+    CHECK(r.mismatches.empty());
+    // Every lane a stream holds, at L-B and in the machine, and only those: two of A's rows and one of B's columns.
+    CHECK(r.backdoor == std::vector<std::string>{
+                            "L-B: read l1[0].a:5: A[0,0] row 3", "L-CA: read l1[0].a:5: 16 elements",
+                            "L-B: read l1[0].a:6: A[0,0] row 9", "L-CA: read l1[0].a:6: 16 elements",
+                            "L-B: read l1[0].b:2: B[0,0] col 4", "L-CA: read l1[0].b:2: 16 elements"});
+}
+
+TEST_CASE("run_distributed: a stream L-CA cannot lay out is refused by name (#962)", "[cycle][dmm][run][l1]") {
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const std::string text = l1_sample("l1_stream_held.dcsp");
+    // B[0,0] streamed by a row as well as by a column: one residency is laid out one way.
+    const std::string both = replaced(text, "    stream B[0,0] col 4 from l2[0]:1 to l1[0].b:2 reads 0;\n",
+                                      "    stream B[0,0] col 4 from l2[0]:1 to l1[0].b:2 reads 0;\n"
+                                      "    stream B[0,0] row 1 from l2[0]:1 to l1[0].a:7 reads 0;\n");
+    const std::string fed = replaced(both, "feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb;",
+                                     "feed B[0,0] from l3[0]:1 to l2[0]:1 reads 2 via fb;");
+    const dist::DistributedProgram p = dist::lang::parse_distributed(fed);
+    dist::DistributedBehavioral lb;
+    lb.run(p, dist::distributed_inputs(p, 4));
+    CHECK_THROWS_WITH(plan_distributed(p, d, lb.executed()),
+                      ContainsSubstring("l2[0]:1 is streamed by its rows and read by its columns too: one residency is "
+                                        "laid out one way"));
+    // An int32 tile in a lane of the array's int8 operands.
+    std::string wide = replaced(text, "tensor A[16,16] int8 tile 16x16 in;", "tensor A[16,16] int32 tile 16x16 in;");
+    const dist::DistributedProgram q = dist::lang::parse_distributed(wide);
+    dist::DistributedBehavioral lq;
+    lq.run(q, dist::distributed_inputs(q, 4));
+    CHECK_THROWS_WITH(plan_distributed(q, d, lq.executed()),
+                      ContainsSubstring("a stream of A[0,0] (int32): the Streamer's lanes carry the array's 1-byte operands"));
+}
+
 TEST_CASE("run_distributed: the L1 stations step 6 runs are refused by name (#962)", "[cycle][dmm][run][l1]") {
     const DeviceSpecification d = deck("kpu_dmm_1x1.json");
     // A stream, a pass and the east receiver: step 6's.
     const dist::DistributedProgram sp = dist::lang::parse_distributed(l1_sample("l1_stream_pass_collect.dcsp"));
-    CHECK_THAT(unsupported(sp, d), ContainsSubstring("a stream into an L1 lane: L-CA runs it from "
+    CHECK_THAT(unsupported(sp, d), ContainsSubstring("a stream into an L1 lane that a pass reads: L-CA runs it from "
                                                      "docs/plans/streamer-combiner-instructions.md's step 6 (#962)"));
     const std::string relu = l1_sample("l1_gemm_collect.dcsp");
     // A gemm into north held to the end, read only through the harness's backdoor.

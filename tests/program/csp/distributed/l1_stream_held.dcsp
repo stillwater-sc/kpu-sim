@@ -1,0 +1,28 @@
+// A stream held to the end (#962, M6; docs/plans/streamer-combiner-instructions.md step 6a): two of A[0,0]'s rows and
+// one of B[0,0]'s columns, each one L2 row, streamed by the Streamer into three L1 lanes, which hold them (reads 0). The
+// harness reads them through its backdoor (csp/backdoor.hpp): no path of the machine's does.
+csp 2
+program l1_stream_held machine mesh(1x1) {
+  tensor A[16,16] int8 tile 16x16 in;
+  tensor B[16,16] int8 tile 16x16 in;
+
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel fb : bm.b[0] -> l2[0] slots 1;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via ld;
+    load B[0,0] to l3[0]:1 reads 1 via ld;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 2 via fa;
+  }
+  process bm.b[0] {
+    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb;
+  }
+  process str[0] {
+    stream A[0,0] row 3 from l2[0]:0 to l1[0].a:5 reads 0;
+    stream A[0,0] row 9 from l2[0]:0 to l1[0].a:6 reads 0;
+    stream B[0,0] col 4 from l2[0]:1 to l1[0].b:2 reads 0;
+  }
+}

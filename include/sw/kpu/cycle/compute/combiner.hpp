@@ -725,7 +725,8 @@ inline std::string receiver_refusal(const StreamerProgram& cmds) {
     for (std::size_t m = 0; m < n; ++m) {
         const StreamerCommand& c = cmds[m];
         pos[m] = before + std::int64_t(c.k);
-        before += std::int64_t(std::max({c.k, c.a.lanes, c.b.lanes}));
+        // A stream's interval is its one read (streamer.hpp, #962): the bound stays a lower one.
+        before += c.stream ? 1 : std::int64_t(std::max({c.k, c.a.lanes, c.b.lanes}));
     }
     std::vector<std::size_t> tiles;   // the array's result tiles, in command order
     for (std::size_t m = 0; m < n; ++m)

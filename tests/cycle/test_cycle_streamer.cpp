@@ -379,6 +379,106 @@ TEST_CASE("The lane buffer's credit is left <= 1: a load before it is a fault, a
     CHECK_FALSE(l.stream(7, 0));
 }
 
+TEST_CASE("A held vector (#962): a stream's lane holds it, streams nothing, and is read only through the backdoor",
+          "[cycle][l1][stream]") {
+    L1LaneBuffers l("A", 2, 8);
+    CHECK_FALSE(l.backdoor_vector(0));
+    l.hold(0, 0, {4, 5, 6}, 3);
+    l.settle();
+    l.check(0);
+    CHECK(l.held(0));
+    CHECK_FALSE(l.credit(0));   // a held lane does not hold its credit
+    CHECK(l.empty());           // nothing left to stream: a held vector streams nothing
+    for (Cycle t = 1; t < 20; ++t) {
+        CHECK_FALSE(l.stream(t, 0));
+        l.settle();
+        l.check(t);
+    }
+    CHECK(l.backdoor_vector(0) == std::vector<std::uint32_t>{4, 5, 6});
+    // A load into it, or another stream, is the lane's fault, named.
+    REQUIRE_THROWS_WITH(l.load(20, 0, {1}, 4, true, true),
+                        ContainsSubstring("a load into lane 0 for command 4 without its credit (it holds command 3's "
+                                          "streamed vector)"));
+    REQUIRE_THROWS_WITH(l.hold(20, 0, {1}, 5), ContainsSubstring("a stream into lane 0 for command 5, which holds command "
+                                                                 "3's vector"));
+    // ... and so is a stream into a lane still streaming, even its last element.
+    l.load(20, 1, {1, 2}, 6, true, true);
+    l.settle();
+    REQUIRE_THROWS_WITH(l.hold(21, 1, {9}, 7),
+                        ContainsSubstring("a stream into lane 1 for command 7, which has 2 element(s) of command 6 to stream"));
+    // A one-element vector held is still held: no credit, which check() requires.
+    L1LaneBuffers one("B", 1, 4);
+    one.hold(0, 0, {9}, 0);
+    one.settle();
+    one.check(0);
+    CHECK_FALSE(one.credit(0));
+}
+
+namespace {
+// A stream of `k` elements of L2 row `row` of slot `slot` into lane `lane` of `side`.
+StreamerCommand stream_command(std::uint32_t slot, const TileID& tile, std::uint32_t row, std::uint32_t k, char side,
+                               std::uint32_t lane) {
+    StreamerCommand c{{slot, tile, row, 1}, {}, k, true, true, std::nullopt};
+    c.stream = StreamerCommand::Stream{side, lane};
+    return c;
+}
+}  // namespace
+
+TEST_CASE("A stream command (#962): one L2 read into one lane, which holds the row's first k elements",
+          "[cycle][streamer][l1][stream]") {
+    const Chain c{4, 4, 4, 1};   // one vector a lane: the slot's row m is lane m's
+    const L2Program l2{l2_move(0, kTileA, kA, kRow, 4), l2_move(1, kTileB, kB, kRow, 4), l2_feed(0, kTileA, 1),
+                       l2_feed(1, kTileB, 1), l2_release(0, kTileA), l2_release(1, kTileB)};
+    const StreamerProgram cmds{stream_command(0, kTileA, 2, 4, 'A', 3), stream_command(1, kTileB, 1, 3, 'B', 0)};
+    StreamerRig r(l2, cmds, options());
+    load(r, c);
+    REQUIRE(r.sim.run_until_idle(kLimit));
+    REQUIRE(r.st.records().size() == 2);
+    // One read each, a clock after it fires, of its row.
+    REQUIRE(r.st.issues().size() == 2);
+    for (std::size_t n = 0; n < 2; ++n) CHECK(r.st.issues()[n].at == r.st.records()[n].accepted + 1);
+    CHECK(r.st.issues()[0].side == 'A');
+    CHECK(r.st.issues()[0].lane == 3);
+    CHECK(r.st.issues()[1].side == 'B');
+    // The lanes hold their vectors: A's row 2 (lane 2's elements), B's row 1's first 3, and stream nothing.
+    std::vector<std::uint32_t> a, b;
+    for (std::uint32_t k = 0; k < 4; ++k) a.push_back(element('A', 2, k));
+    for (std::uint32_t k = 0; k < 3; ++k) b.push_back(element('B', 1, k));
+    CHECK(r.st.a_lanes().backdoor_vector(3) == a);
+    CHECK(r.st.b_lanes().backdoor_vector(0) == b);
+    CHECK_FALSE(r.st.a_lanes().backdoor_vector(0));
+    for (std::uint32_t m = 0; m < 4; ++m) {
+        CHECK(r.sink.lane('A', m).empty());
+        CHECK(r.sink.lane('B', m).empty());
+    }
+    CHECK(r.l2.state(0) == L2::State::Free);   // its one Feed spent, the slot released
+    CHECK(r.st.idle());
+}
+
+TEST_CASE("A stream command is checked before it runs, and a gemm into its held lane is the lane's fault (#962)",
+          "[cycle][streamer][l1][stream]") {
+    const L2Program l2{l2_move(0, kTileA, kA, kRow, 4), l2_feed(0, kTileA, 1), l2_release(0, kTileA)};
+    StreamerCommand bad = stream_command(0, kTileA, 0, 4, 'A', 0);
+    bad.result = StreamerCommand::Result{1, kTileB};
+    REQUIRE_THROWS_WITH(StreamerRig(l2, {bad}, options()),
+                        ContainsSubstring("a stream reads one L2 row of one slot, and is a chain of its own with no result"));
+    REQUIRE_THROWS_WITH(StreamerRig(l2, {stream_command(0, kTileA, 0, 5, 'A', 0)}, options()),
+                        ContainsSubstring("a stream of 5 elements, into a lane of 4"));
+    REQUIRE_THROWS_WITH(StreamerRig(l2, {stream_command(0, kTileA, 0, 4, 'B', 4)}, options()),
+                        ContainsSubstring("a stream into B lane 4; the array has 4"));
+    // A held lane 0, then a gemm whose A streams through lane 0: its load faults, naming the held vector.
+    const Chain c{4, 4, 4, 1};
+    L2Program both{l2_move(0, kTileA, kA, kRow, 4), l2_move(1, kTileB, kB, kRow, 4), l2_feed(0, kTileA, 1),
+                   l2_feed(0, kTileA, 4), l2_feed(1, kTileB, 4), l2_release(0, kTileA), l2_release(1, kTileB)};
+    StreamerProgram cmds{stream_command(0, kTileA, 0, 4, 'A', 0)};
+    for (const StreamerCommand& g : commands(c)) cmds.push_back(g);
+    StreamerRig r(both, cmds, options());
+    load(r, c);
+    REQUIRE_THROWS_WITH(r.sim.run_until_idle(kLimit),
+                        ContainsSubstring("a load into lane 0 for command 1 without its credit (it holds command 0's "
+                                          "streamed vector)"));
+}
+
 TEST_CASE("The L2's two readers share its banks' ports: a Writeback of A while the Streamer reads it",
           "[cycle][streamer][l2][blockmover]") {
     // Both read slot 0 at once: the slot counts its two readers, and the Release waits for both. Each tile is
