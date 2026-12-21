@@ -127,6 +127,10 @@ struct DflowMeshRecord {
     std::vector<Snapshot> snapshots;
     std::vector<float> elements;
     std::optional<std::uint64_t> values_cut_at;   // the first step whose snapshot the byte cap refused
+    // How many processes and step kinds the record's own lists name: read_dflow_mesh's, from its manifest, so a record
+    // written before #962 (four processes, six step kinds) is checked against its own lists (CodeRabbit, local review
+    // of 4c). Unset: the current lists, as a writer writes them.
+    std::optional<std::size_t> declared_processes, declared_step_kinds;
 };
 
 // Write `rec` to `dir`, creating it; read one back. Throws RecordError on a malformed record or bundle.

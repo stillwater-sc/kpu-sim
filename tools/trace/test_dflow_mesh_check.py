@@ -64,6 +64,17 @@ def patch_snapshot(bundle, col, row, value):
     p.write_bytes(bytes(b))
 
 
+def patch_step(bundle, col, row, value):
+    """Overwrite one step's u8 cell in the steps table."""
+    m = json.loads((bundle / "manifest.json").read_text())
+    t = m["tables"]["steps"]
+    c = next(c for c in t["columns"] if c["name"] == col)
+    p = bundle / t["file"]
+    b = bytearray(p.read_bytes())
+    b[c["offset"] + row] = value
+    p.write_bytes(bytes(b))
+
+
 def patch_manifest(bundle, f):
     m = json.loads((bundle / "manifest.json").read_text())
     f(m)
@@ -107,6 +118,18 @@ def main():
         # #962: a list that is neither version 7's nor the one written before the stream and collect steps.
         ("M7", lambda b: patch_manifest(b, lambda m: m["step_kinds"].__delitem__(slice(-3, None)))),
         ("M7", lambda b: patch_manifest(b, lambda m: m["processes"].append("vec"))),
+        # A list left out is no list of version 7's, whichever it is (CodeRabbit, local review of #962's 4c).
+        ("M7", lambda b: patch_manifest(b, lambda m: m.pop("layers"))),
+        ("M7", lambda b: patch_manifest(b, lambda m: m.pop("event_kinds"))),
+        ("M7", lambda b: patch_manifest(b, lambda m: m.pop("processes"))),
+        ("M7", lambda b: patch_manifest(b, lambda m: m.update(step_kinds=None))),
+        # A record with the lists before #962 names no collect step and no Combiner: its own lists bound its steps.
+        ("E1", lambda b: (patch_manifest(b, lambda m: m.update(processes=["dma", "bm", "str", "cf"],
+                                                               step_kinds=["load", "push", "feed", "drain", "store",
+                                                                           "call"])),
+                          patch_step(b, "kind", 0, 7))),
+        ("E1", lambda b: (patch_manifest(b, lambda m: m.update(processes=["dma", "bm", "str", "cf"])),
+                          patch_step(b, "process", 0, 4))),
     ]
     with tempfile.TemporaryDirectory() as tmp:
         for i, (inv, broke) in enumerate(cases):

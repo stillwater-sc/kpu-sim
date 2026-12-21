@@ -380,6 +380,14 @@ program plain machine mesh(1x1) {
     set_list("step_kinds", {"load", "push", "feed", "drain", "store"});
     CHECK_THROWS_WITH(rec::read_dflow_mesh(dir.string()), ContainsSubstring("its step_kinds are not version 7's"));
     std::filesystem::remove_all(dir);
+    // A record that declares the lists before #962 and names a collect step by the Combiner: its own lists bound its
+    // steps, so it is refused (CodeRabbit, local review of 4c).
+    const DistributedProgram g = parse_distributed(sample(kGemm));
+    rec::write_dflow_mesh(behavioral_dflow(g, distributed_inputs(g, 3), "test"), dir.string());
+    set_list("processes", {"dma", "bm", "str", "cf"});
+    set_list("step_kinds", {"load", "push", "feed", "drain", "store", "call"});
+    CHECK_THROWS_WITH(rec::read_dflow_mesh(dir.string()), ContainsSubstring("a step's kind or process"));
+    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("an L1 station held to the end is read by no action at L-B either (CodeRabbit on #964)",
