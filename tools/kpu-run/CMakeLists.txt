@@ -887,6 +887,14 @@ if(KPU_BUILD_TESTS)
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/tileflow/test_viewer.py
                     ${_v3_bundle})
 
+        # The movement ladder's machine records (#937): each rung run with --run-dir, every record passing its checker,
+        # each L3 residency's address and each DMA engine's DRAM traffic as its sidecar states, and each record twin
+        # failing its checker by exactly the rules it states (tests/program/ladder/README.md).
+        add_test(NAME ladder_records
+            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tests/program/ladder/check_records.py $<TARGET_FILE:run>
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/ladder)
+        set_tests_properties(ladder_records PROPERTIES LABELS "program;driver;cycle;ladder;v0.11")
+
         add_test(NAME tileflow_bind_t64
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/tileflow/test_bind.py
                     ${KPU_V6}/csp_t64.tflow

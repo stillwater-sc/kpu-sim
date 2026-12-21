@@ -49,10 +49,49 @@ which must throw with the message in it; `rule` is empty).
 Not yet:
 - **M4b**, a permuted or epilogue feed.
 - **The compositions:** a round trip, and L3 -> L3 -> L2.
-- **Twins in the records:** a tile-flow record with a slot edited (TF12), an L-T2 transaction past its leg (TF17),
-  a DRAM timing edit (M5).
-- **The machine records' expectations.**
 - **M6/M7**, a Streamer's L2 row into one L1 stream buffer, and a drain-out. They wait until L1 is modelled (#389, #390; the user's decision, 2026-12-20).
+
+## The machine records
+
+`check_records.py` runs each rung with `kpu-run --run-dir` (ctest `ladder_records`):
+- **Every record passes its checker:**
+  - `tflow/` and `lt2.tflow/` with `tflow_check.py`, TF1–TF17;
+  - `dflow/` and `lb.dflow` with `dflow_check.py`;
+  - each DMA engine's `mem*.mflow` with `mflow_check.py`, M1–M11.
+- **Each L3 residency's address is as stated, in both tile-flow records:** its tile, module, slot and bank. The
+  bank is the slot's in the deck's interleave (slot % banks).
+- **Each DMA engine's DRAM traffic is as stated:** its loads and stores, and the bytes it read and wrote. An engine
+  the sidecar does not name moved nothing.
+- **Each record twin fails its checker by exactly the rules it states.** A twin is a copy of one record with
+  fields edited.
+
+| Rung | Record | Edit | Fails |
+|---|---|---|---|
+| M3 | `tflow` | `l3[1]:6`'s bank set to 3; it is bank 2 of 4 | TF12 |
+| M3 | `lt2.tflow` | the load's first block moved to the end of the run | TF17, and TF16: the blocks behind it now come first |
+| M2 | `mem.mflow` | the store's DRAM checked against a tRCD no ACT-to-CAS gap meets | M5 |
+
+The records check found that a csp 2 tile-flow record declared one L3 bank and placed every residency in bank 0.
+Its own L-T2 transactions used the slot's bank of the deck's 4, so `l3[1]:6` was bank 0 in one table and bank 2 in
+the other. The record now takes the deck's banks.
+
+A rung's `records` section:
+
+```json
+"records": {
+  "l3": ["A[0,0] @ l3[0]:0 bank 0", "A[0,0] @ l3[1]:6 bank 2"],
+  "mflow": {"mc[0]/dma[0]": {"loads": 1, "stores": 0, "read": 256, "written": 0}},
+  "twins": [{"record": "tflow", "rule": "TF12", "message": "says bank 3",
+             "edits": [{"table": "residency", "column": "bank", "row": 1, "value": 3}]}]
+}
+```
+
+- **`l3`:** every L3 residency of the run, one string each.
+- **`mflow`:** each engine that touched DRAM, by the end of its device name.
+- **`twins`:** each edit is either a table's cell (`table`, `column`, `row`, `value`; `"makespan"` is the record's)
+  or a manifest field (`manifest`, its path dotted, and `value`).
+  - `rule` must be reported, with `message` in it.
+  - `also` lists the other rules the edit breaks. The checker must report exactly these.
 
 ## A rung's sidecar: `<rung>.expect.json`
 

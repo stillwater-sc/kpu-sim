@@ -3,19 +3,109 @@
   "transformation": "L3 tile -> a neighbour's L3 tile",
   "deck": "kpu_dmm_2x2.json",
   "lb": {
-    "held": {"l3[1]:6": "A[0,0]"},
-    "free": ["l3[0]:0", "l3[0]:6", "l3[2]:6", "l3[3]:6", "l3[1]:0"],
+    "held": {
+      "l3[1]:6": "A[0,0]"
+    },
+    "free": [
+      "l3[0]:0",
+      "l3[0]:6",
+      "l3[2]:6",
+      "l3[3]:6",
+      "l3[1]:0"
+    ],
     "stored": []
   },
   "lt1": [
-    {"leg": "load", "process": "dma[0, 0]", "tile": "A[0,0]", "slot": "l3[0]:0"},
-    {"leg": "hop", "process": "bm.E[0]", "tile": "A[0,0]", "slot": "l3[1]:6"}
+    {
+      "leg": "load",
+      "process": "dma[0, 0]",
+      "tile": "A[0,0]",
+      "slot": "l3[0]:0"
+    },
+    {
+      "leg": "hop",
+      "process": "bm.E[0]",
+      "tile": "A[0,0]",
+      "slot": "l3[1]:6"
+    }
   ],
   "lt2": [
-    {"leg": "load", "tile": "A[0,0]", "blocks": 4,
-     "path": ["memory[0] read", "dma[0, 0] write", "l3[0].bank[0] write"]},
-    {"leg": "hop", "tile": "A[0,0]", "blocks": 4,
-     "path": ["l3[0].bank[0] read", "bm.E[0] write", "noc[0->1] write", "l3[1].bank[2] write"]}
+    {
+      "leg": "load",
+      "tile": "A[0,0]",
+      "blocks": 4,
+      "path": [
+        "memory[0] read",
+        "dma[0, 0] write",
+        "l3[0].bank[0] write"
+      ]
+    },
+    {
+      "leg": "hop",
+      "tile": "A[0,0]",
+      "blocks": 4,
+      "path": [
+        "l3[0].bank[0] read",
+        "bm.E[0] write",
+        "noc[0->1] write",
+        "l3[1].bank[2] write"
+      ]
+    }
   ],
-  "lca": {"ok": true}
+  "lca": {
+    "ok": true
+  },
+  "records": {
+    "l3": [
+      "A[0,0] @ l3[0]:0 bank 0",
+      "A[0,0] @ l3[1]:6 bank 2"
+    ],
+    "mflow": {
+      "mc[0]/dma[0]": {
+        "loads": 1,
+        "stores": 0,
+        "read": 256,
+        "written": 0
+      }
+    },
+    "twins": [
+      {
+        "record": "tflow",
+        "rule": "TF12",
+        "message": "says bank 3",
+        "why": "l3[1]:6 is in bank 2 of 4; the twin says bank 3",
+        "edits": [
+          {
+            "table": "residency",
+            "column": "bank",
+            "row": 1,
+            "value": 3
+          }
+        ]
+      },
+      {
+        "record": "lt2.tflow",
+        "rule": "TF17",
+        "message": "no transit of that leg contains it",
+        "also": [
+          "TF16"
+        ],
+        "why": "the load's first block, moved to the end of the run, is outside its leg (TF17) and after the blocks behind it (TF16)",
+        "edits": [
+          {
+            "table": "transaction",
+            "column": "t0",
+            "row": 0,
+            "value": "makespan"
+          },
+          {
+            "table": "transaction",
+            "column": "t1",
+            "row": 0,
+            "value": "makespan"
+          }
+        ]
+      }
+    ]
+  }
 }

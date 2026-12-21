@@ -747,6 +747,30 @@ TEST_CASE("M3b: a permuted feed's transit carries the tile it lands, and its op 
     CHECK(permuted > 0);
 }
 
+TEST_CASE("a csp 2 run's tile-flow record places each L3 residency in its slot's bank, the deck's interleave (#937)",
+          "[program][csp][lt1][m3b]") {
+    // The record declared one L3 bank and put every residency in bank 0, while its L-T2 transactions read and wrote
+    // the slot's bank of the deck's 4 (slot % banks): l3[1]:6 was bank 0 in the residency table and bank[2] in the
+    // transaction table. The movement ladder's records check found it.
+    std::ifstream f("tests/program/csp/distributed/lu_2x2_64_cyclic.dcsp");
+    REQUIRE(f.good());
+    std::stringstream ss;
+    ss << f.rdbuf();
+    const csp::DistributedProgram p = csp::lang::parse_distributed(ss.str());
+    const record::TileFlowRecord rec = lt1_record(p, csp::distributed_inputs(p, 3), "kpu_dmm_2x2.json");
+    const platform::DeploymentSpec spec = platform::read_spec_file("tests/program/deploy/kpu_dmm_2x2.json");
+    const std::uint32_t banks = spec.device(0).cluster->l3_tile.banks;
+    REQUIRE(banks > 1);
+    CHECK(rec.l3_banks == banks);
+    std::set<std::uint32_t> seen;
+    for (const record::Residency& r : rec.residency) {
+        CAPTURE(r.l3_tile, r.slot, r.bank);
+        CHECK(r.bank == r.slot % banks);
+        seen.insert(r.bank);
+    }
+    CHECK(seen.size() > 1);   // the program's slots fall in more than one bank, so a single bank would show
+}
+
 TEST_CASE("M3b: an older record's one pooled L2 draws every compute tile's copies", "[program][csp][lt1][m3b]") {
     // Version 6: one L2 station, a copy on compute tile 1. Only a csp 2 record (version 7) draws L2 per node (local
     // review of M3b-2).
