@@ -21,6 +21,7 @@
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
 #include <algorithm>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -84,6 +85,12 @@ std::vector<float> stated_values(const TileProgram& in, const nlohmann::json& t)
                    v.begin() + static_cast<std::ptrdiff_t>(from + cols));
     }
     return out;
+}
+
+// Bit equality: a move repeats no computation, so a tile arrives with its words unchanged (CLAUDE.md), and float
+// equality would take a -0.0f for a +0.0f (CodeRabbit on #959).
+bool same_bits(const std::vector<float>& a, const std::vector<float>& b) {
+    return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
 }
 
 std::vector<std::string> rungs() {
@@ -158,7 +165,7 @@ TEST_CASE("The movement ladder: each rung's one data movement, observed as state
             CHECK(held.has_value());
             if (!held) continue;
             CHECK(held->first == (t.is_string() ? t.get<std::string>() : t.at("tile").get<std::string>()));
-            CHECK(held->second == stated_values(in, t));
+            CHECK(same_bits(held->second, stated_values(in, t)));
         }
         for (const auto& at : e.at("lb").at("free")) {
             CAPTURE(at.get<std::string>());
@@ -167,7 +174,7 @@ TEST_CASE("The movement ladder: each rung's one data movement, observed as state
         for (const auto& t : e.at("lb").at("stored")) {
             CAPTURE(t.get<std::string>());
             const TileCoord c = tile_of(t.get<std::string>());
-            CHECK(tile_values(lb.result(), c) == tile_values(in, c));
+            CHECK(same_bits(tile_values(lb.result(), c), tile_values(in, c)));
         }
 
         // L-T1: its legs, in its order.
@@ -259,7 +266,7 @@ TEST_CASE("The movement ladder's sweep: M1, a load into every node and slot of t
                     const auto held = lb.slot(slot_of(at));
                     REQUIRE(held.has_value());
                     CHECK(held->first == "A[0,0]");
-                    CHECK(held->second == tile_values(in, tile_of("A[0,0]")));
+                    CHECK(same_bits(held->second, tile_values(in, tile_of("A[0,0]"))));
                     CHECK(lb.values().slots().size() == 1);
 
                     platform::DeploymentSpec one;
@@ -287,4 +294,13 @@ TEST_CASE("The movement ladder's sweep: M1, a load into every node and slot of t
             }
         }
     }
+}
+
+TEST_CASE("The movement ladder compares tiles by their bits: a -0 is not a +0 (#937)", "[cycle][program][ladder]") {
+    // Float equality takes the two zeros for one, so a move that flipped a zero's sign would pass it (CodeRabbit on
+    // #959).
+    CHECK(std::vector<float>{0.0f} == std::vector<float>{-0.0f});
+    CHECK_FALSE(same_bits({0.0f}, {-0.0f}));
+    CHECK(same_bits({1.0f, -2.0f}, {1.0f, -2.0f}));
+    CHECK_FALSE(same_bits({1.0f}, {1.0f, 1.0f}));
 }
