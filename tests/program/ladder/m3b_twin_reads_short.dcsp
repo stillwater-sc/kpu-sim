@@ -1,0 +1,19 @@
+csp 2
+// M3b's negative twin (#937): node 1's staging slot declares 2 reads, but only the second push reads it. The checker
+// must refuse it by D4 (placement): per slot, the reads its residencies declare are the reads the program makes.
+program m3b_twin_reads_short machine mesh(2x2) {
+  tensor A[16,16] int8 tile 16x16 in;
+  channel ld : dma[0, 0] -> l3[0] slots 0;
+  channel east : bm.E[0] -> l3[1] slots 4;
+  channel south : bm.S[1] -> l3[3] slots 7;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via ld;
+  }
+  process bm.E[0] {
+    push A[0,0] from l3[0]:0 to l3[1]:4 reads 2 via east;
+  }
+  process bm.S[1] {
+    push A[0,0] from l3[1]:4 to l3[3]:7 reads 0 via south;
+  }
+}

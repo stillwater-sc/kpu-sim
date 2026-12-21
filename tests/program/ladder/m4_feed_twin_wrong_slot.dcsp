@@ -1,0 +1,15 @@
+csp 2
+// M4's negative twin (#937): the feed reads L3 slot 2, but the load placed A[0,0] in slot 1. The checker must refuse
+// it by D4 (placement): every tile read from a slot is one some write placed there.
+program m4_feed_twin_wrong_slot machine mesh(1x1) {
+  tensor A[16,16] int8 tile 16x16 in;
+  channel ld : dma[0, 0] -> l3[0] slots 1, 2;
+  channel fa : bm.a[0] -> l2[0] slots 2;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:1 reads 1 via ld;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:2 to l2[0]:2 reads 0 via fa;
+  }
+}

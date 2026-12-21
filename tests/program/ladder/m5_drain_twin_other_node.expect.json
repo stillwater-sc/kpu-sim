@@ -1,0 +1,2 @@
+{"rung": "M5", "twin_of": "m5_drain", "deck": "kpu_dmm_2x2.json",
+ "refused": {"by": "parse", "rule": "", "message": "a drain fills its own node's L3, not l3[1]:6"}}

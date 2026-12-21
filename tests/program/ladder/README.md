@@ -20,10 +20,37 @@ that diverges).
 | M4 | `m4_feed` | L3 slot -> one L2 slot, the A-side BlockMover's write into an L2 bank | 1x1 |
 | M5 | `m5_drain` | L2 slot -> L3 slot, the drain mover | 1x1 |
 
+Every rung is also checked by `csp-check` (D0–D4): a rung is a sound program on its deck.
+
+## The negative twins
+
+Each rung has a broken variant, `<rung>_twin_<what>.dcsp`, which the facility that should catch it must refuse, by
+the rule it breaks. A checker that passes the broken twin checks nothing.
+
+| Twin | Broken how | Refused by |
+|---|---|---|
+| `m1_load_twin_full` | a load into slot 16 of a 16-slot L3 | csp-check D4 |
+| `m2_store_twin_no_push` | a store on a channel no mover pushes on | csp-check D3 |
+| `m3_push_twin_diagonal` | an east send mover pushing to the diagonal node | csp-check D2 |
+| `m3b_twin_reads_short` | a staging slot that declares 2 reads, and is read once | csp-check D4 |
+| `m4_feed_twin_wrong_slot` | a feed from a slot the load did not fill | csp-check D4 |
+| `m5_drain_twin_other_node` | a drain into another node's L3 | the reader (the program's structure) |
+
+A twin's sidecar names its refuser and the rule, and a piece of the message:
+
+```json
+{"rung": "M4", "twin_of": "m4_feed", "deck": "kpu_dmm_1x1.json",
+ "refused": {"by": "csp-check", "rule": "D4", "message": "l3[0]:2"}}
+```
+
+`by` is `csp-check` (`check_distributed`, which must report the rule with the message in it) or `parse` (the reader,
+which must throw with the message in it; `rule` is empty).
+
 Not yet:
 - **M4b**, a permuted or epilogue feed.
 - **The compositions:** a round trip, and L3 -> L3 -> L2.
-- **The negative twins.**
+- **Twins in the records:** a tile-flow record with a slot edited (TF12), an L-T2 transaction past its leg (TF17),
+  a DRAM timing edit (M5).
 - **The machine records' expectations.**
 - **M6/M7**, a Streamer's L2 row into one L1 stream buffer, and a drain-out. They wait until L1 is modelled (#389, #390; the user's decision, 2026-12-20).
 

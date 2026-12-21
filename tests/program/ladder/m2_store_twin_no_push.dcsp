@@ -1,0 +1,13 @@
+csp 2
+// M2's negative twin (#937): the store waits on a channel no mover pushes on. Its structure is sound, so the checker
+// refuses it by D3 (credits): a channel nothing sends on holds credits no one returns.
+program m2_store_twin_no_push machine mesh(1x1) {
+  tensor A[16,16] int8 tile 16x16 inout;
+  channel ld : dma[0, 0] -> l3[0] slots 3;
+  channel st : bm.N[0] -> dma[0, 0] credits 1;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:3 reads 0 via ld;
+    store A[0,0] via st;
+  }
+}

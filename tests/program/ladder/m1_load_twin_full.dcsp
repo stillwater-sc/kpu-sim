@@ -1,0 +1,11 @@
+csp 2
+// M1's negative twin (#937): a load into slot 16 of an L3 tile of 16 slots (0 .. 15). The checker must refuse it by
+// D4 (placement): the slot does not exist on the deployment.
+program m1_load_twin_full machine mesh(1x1) {
+  tensor A[16,16] int8 tile 16x16 in;
+  channel ld : dma[0, 0] -> l3[0] slots 16;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:16 reads 0 via ld;
+  }
+}

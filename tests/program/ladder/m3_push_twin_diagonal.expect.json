@@ -1,0 +1,2 @@
+{"rung": "M3", "twin_of": "m3_push_east", "deck": "kpu_dmm_2x2.json",
+ "refused": {"by": "csp-check", "rule": "D2", "message": "bm.E[0]"}}
