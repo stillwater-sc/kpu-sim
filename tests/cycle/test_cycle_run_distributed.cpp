@@ -1512,7 +1512,7 @@ TEST_CASE("run_distributed: a gemm from an init tile, a bias row, or C itself, a
 }
 
 TEST_CASE("run_distributed: P1 matmul from each init, int8 and fp32, on 1x1, 2x2 and 4x4 meshes, as L-B (#759)",
-          "[cycle][dmm][run][gemm]") {
+          "[cycle][dmm][run][gemm][heavy]") {
     struct Mesh {
         const char* deck;
         Dim size;
@@ -1741,7 +1741,7 @@ TEST_CASE("run_distributed: a deck's L2 rows per slot and row bytes size the nod
 }
 
 TEST_CASE("run_distributed: a matmul runs at L-CA on 1x1 as L-B computes it, every init, either order, staged or not",
-          "[cycle][dmm][run][gen]") {
+          "[cycle][dmm][run][gen][heavy]") {
     // The native gemm generator's (M5-2a, M5-2b), as the flat generator's translated programs ran here before the flat
     // format retired (the one-format migration's M5-3b): 48^3 in 16 x 16 tiles on one node, its 3 x 3 block in
     // sub-blocks, a row or a column of them after another, or A's panel staged.
