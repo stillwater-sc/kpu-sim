@@ -161,9 +161,9 @@ SCHEMA_LT2 = {"transaction": {"resource": "u32", "verb": "u8", "op": "u32", "leg
                               "hop": "u8", "block": "u32", "blocks": "u32", "bytes": "u32", "side": "u8",
                               "t0": "f64", "t1": "f64", "contended": "f64"}}
 VERBS = ["read", "write", "push"]                       # csp::Verb, in order
-LEG_NAMES = ["load", "feed", "stream", "compute", "drain-out", "drain", "push", "hop", "store"]   # Leg, in order
+LEG_NAMES = ["load", "feed", "stream", "compute", "drain-out", "drain", "push", "hop", "store", "lane", "collect"]   # Leg, in order
 LEG_COMPUTE = 3
-LEG_HOP = {0: 0, 1: 1, 2: 2, 4: 3, 5: 4, 6: 5, 7: 7, 8: 6}   # a leg's transit hop (build_csp2_record)
+LEG_HOP = {0: 0, 1: 1, 2: 2, 4: 3, 5: 4, 6: 5, 7: 7, 8: 6, 9: 2, 10: 3}   # a leg's transit hop (build_csp2_record)
 TXN_SLACK = 1e-6   # a leg's finish is its last transaction's rounded up to a whole cycle, after taking 1e-9 off
 
 OPTIONAL = {"l2_residency": {"partial": "u8", "merges": "u32", "copy": "u8"},

@@ -102,12 +102,6 @@ std::string with_bias(std::string t) {
                                              "  process bm.b[0] {"}});
 }
 
-characterize::DeviceDescriptor descriptor(const platform::DeviceSpecification& d) {
-    platform::DeploymentSpec one;
-    one.devices = {d};
-    return one.device_view(0);
-}
-
 TileProgram run_lb(const DistributedProgram& p, const TileProgram& in) {
     DistributedBehavioral lb;
     lb.run(p, in);
@@ -295,7 +289,7 @@ TEST_CASE("a pass carries its lanes' words unchanged: another number system or r
                       ContainsSubstring("lane l1[0].a:5 holds A[0,0] row 3, 16 element(s), and a row of Y[0,0] has 8"));
 }
 
-TEST_CASE("the L1 stations are not timed, nor recorded by L-B, until step 4", "[program][csp][distributed][l1]") {
+TEST_CASE("L-T2 does not time the L1 stations, nor L-B record them, until step 4", "[program][csp][distributed][l1]") {
     const platform::DeviceSpecification d = platform::read_spec_file("tests/program/deploy/kpu_dmm_1x1.json").device(0);
     for (const char* f : {kPass, kGemm}) {
         INFO(f);
@@ -303,9 +297,6 @@ TEST_CASE("the L1 stations are not timed, nor recorded by L-B, until step 4", "[
         const TileProgram in = distributed_inputs(p);
         DistributedBehavioral lb;
         lb.run(p, in);
-        DistributedTransactional t1(descriptor(d));
-        CHECK_THROWS_AS(t1.run(p, in, lb.executed()), NotTimed);
-        CHECK_THROWS_WITH(t1.run(p, in, lb.executed()), ContainsSubstring("L-T1: "));
         DistributedResource t2(d);
         CHECK_THROWS_WITH(t2.run(p, in, lb.executed()), ContainsSubstring("L-T2: "));
         CHECK_THROWS_AS(t2.run(p, in, lb.executed()), NotTimed);

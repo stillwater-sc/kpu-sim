@@ -501,7 +501,7 @@ function peakConcurrency(r) {
 // One row per resource, under a header per kind, each with its transactions sorted by start, and the longest one's
 // length, so a draw finds the first transaction in view by binary search.
 const VERBS = ["read", "write", "push"];             // csp::Verb, in order
-const LEGS = ["load", "feed", "stream", "compute", "drain-out", "drain", "push", "hop", "store"];   // Leg, in order
+const LEGS = ["load", "feed", "stream", "compute", "drain-out", "drain", "push", "hop", "store", "lane", "collect"];   // Leg, in order
 const TX_KINDS = [["memory", "DRAM"], ["dma", "DMA engines"], ["l3bank", "L3 banks"], ["mover", "BlockMovers"], ["noc", "NoC links"],
                   ["l2bank", "L2 banks"], ["streamer", "Streamers"], ["fabric", "Compute tiles"]];
 let TXROWS = null, txGeom = null;
