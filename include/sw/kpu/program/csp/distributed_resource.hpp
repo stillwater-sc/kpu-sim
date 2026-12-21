@@ -391,8 +391,13 @@ inline std::vector<LegPath> decompose(const DistributedProgram& p, const TilePro
         switch (a.kind) {
             case MeshAction::Kind::Stream: {   // #962: one vector, one L2 row, into an L1 lane
                 const TileCoord& src = tile_at(*a.from, i);
+                // The L2 rows its vector takes, laid out as a lane of the tile is: one row when its bytes fit one, and
+                // more for a wide one (an fp32 row longer than a row's bytes; CodeRabbit, local review of 4b).
+                const TensorOperand& so = shapes.operand(src.operand);
+                const Dim elems = a.vector->column ? so.row_end(src.ti) - so.row_begin(src.ti)
+                                                   : so.col_end(src.tj) - so.col_begin(src.tj);
                 Hop row = make_hop(res.bank(*a.from), Verb::Read);
-                row.rows = 1;
+                row.rows = res.l2_rows(1, elems, element_width(so.type), false, false);
                 leg(i, Lt2Leg::Lane, src, vector_bytes(shapes.operand(src.operand), src, a.vector->column),
                     {row, make_hop({ResourceKind::Streamer, pid.node, 0}, Verb::Write), make_hop(res.add_l1(pid.node), Verb::Write)});
                 held[*a.to] = src;
