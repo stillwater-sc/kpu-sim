@@ -329,6 +329,11 @@ private:
         auto it = slots_.find(s);
         if (it == slots_.end())                                  // run() checks a call's reads first; a guard
             throw BehavioralError(w + ": reads " + s.to_string() + ", which no longer holds a tile");
+        // An L1 station held to the end (reads 0) is the harness's, read only through the backdoor (#962; D4 refuses
+        // it before a run): a lane streams its vector once.
+        if (it->second.held && s.pool == SlotRef::Pool::L1)
+            throw BehavioralError(w + ": reads " + s.to_string() + ", which is held to the end (reads 0): an L1 station held "
+                                  "so is read only through the harness's backdoor");
         if (it->second.held) return;
         if (--it->second.reads_left == 0) slots_.erase(it);     // the last read frees it: its credit returns
     }

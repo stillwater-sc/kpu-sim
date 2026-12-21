@@ -312,3 +312,12 @@ TEST_CASE("the L1 stations are not timed, nor recorded by L-B, until step 4", "[
         CHECK_THROWS_WITH(behavioral_dflow(p, in, "test"), ContainsSubstring("arrives with #962's step 4"));
     }
 }
+
+TEST_CASE("an L1 station held to the end is read by no action at L-B either (CodeRabbit on #964)",
+          "[program][csp][distributed][l1][behavioral]") {
+    const DistributedProgram p = parse_distributed(replaced(sample(kPass), {{"to l1[0].a:5 reads 1;", "to l1[0].a:5 reads 0;"}}));
+    DistributedBehavioral lb;
+    CHECK_THROWS_WITH(lb.run(p, distributed_inputs(p)),
+                      ContainsSubstring("reads l1[0].a:5, which is held to the end (reads 0): an L1 station held so is read "
+                                        "only through the harness's backdoor"));
+}
