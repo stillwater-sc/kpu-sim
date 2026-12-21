@@ -2100,7 +2100,10 @@ TEST_CASE("run_distributed: a residency the array reads in vectors and a vector 
     cut("channel cc0 : cf[0] -> l2[0] slots 2;", "channel cc0 : cf[0] -> l2[0] slots 2, 3;");
     cut("channel dc0 : bm.c[0] -> l3[0] slots 4, 5;", "channel dc0 : bm.c[0] -> l3[0] slots 4, 5, 6;");
     cut("    store C[0,0] via st0;\n", "    store C[0,0] via st0;\n    store Y[0,0] via st0;\n");
-    cut("feed X[0,0] from l3[0]:0 to l2[0]:0 reads 2 via fa0;", "feed X[0,0] from l3[0]:0 to l2[0]:0 reads 4 via fa0;");
+    // X's drain would be a lane-whole reader too: without it, the refusal is the gemm's and the add's (CodeRabbit). X is
+    // read 3 times: once by the gemm, twice by add(x, x).
+    cut("feed X[0,0] from l3[0]:0 to l2[0]:0 reads 2 via fa0;", "feed X[0,0] from l3[0]:0 to l2[0]:0 reads 3 via fa0;");
+    cut("    drain X[0,0] from l2[0]:0 to l3[0]:5 reads 0 via dc0;\n", "");
     cut("    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc0;\n",
         "    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc0;\n"
         "    call add(l2[0]:0, l2[0]:0) to Y[0,0] at l2[0]:3 reads 1 via cc0;\n");
