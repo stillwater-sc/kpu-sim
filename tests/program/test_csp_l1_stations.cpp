@@ -48,6 +48,12 @@ const char* kPass = "l1_stream_pass_collect.dcsp";
 const char* kGemm = "l1_gemm_collect.dcsp";
 
 // The sample with one piece of text replaced (it must be there).
+std::string edit(std::string t, const std::string& from, const std::string& to) {
+    const auto at = t.find(from);
+    REQUIRE(at != std::string::npos);
+    t.replace(at, from.size(), to);
+    return t;
+}
 std::string with(const char* f, const std::string& from, const std::string& to) {
     std::string t = sample(f);
     const auto at = t.find(from);
@@ -291,6 +297,16 @@ TEST_CASE("an L1 station held to the end is read by no action: it is the backdoo
     CHECK_THAT(violations(with(kPass, "to l1[0].a:5 reads 1;", "to l1[0].a:5 reads 0;")),
                ContainsSubstring("D4 slot l1[0].a:5: an L1 station held to the end (reads 0) is read only through the "
                                  "harness's backdoor, and the program reads it 1 time(s)"));
+    // Residency by residency (CodeRabbit on #964): C[0,0] read once, then Z[0,0] held, in one receiver, and the collect
+    // reads Z. The totals match (one read declared, one made), but the read is the held residency's.
+    std::string two = with(kGemm, "  tensor C[16,16] int32 tile 16x16 out;",
+                           "  tensor C[16,16] int32 tile 16x16 out;\n  tensor Z[16,16] int32 tile 16x16 out;");
+    two = edit(two, "call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l1[0].north reads 1;",
+               "call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l1[0].north reads 1;\n"
+               "    call gemm(l2[0]:0, l2[0]:1) to Z[0,0] at l1[0].north reads 0;");
+    two = edit(two, "collect C[0,0] from l1[0].north", "collect Z[0,0] from l1[0].north");
+    CHECK_THAT(violations(two), ContainsSubstring("D4 slot l1[0].north: an L1 station held to the end (reads 0) is read only "
+                                                  "through the harness's backdoor, and the program reads Z[0,0] there 1 time(s)"));
     // An L2 slot held to the end may still be read any number of times, as before.
     CHECK_THAT(violations(with(kPass, "feed A[0,0] from l3[0]:1 to l2[0]:0 reads 2", "feed A[0,0] from l3[0]:1 to l2[0]:0 reads 0")),
                !ContainsSubstring("D4 slot l2[0]:0"));
