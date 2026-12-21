@@ -1,0 +1,84 @@
+# The movement ladder
+
+The movement ladder (#937) is a set of programs that each move one tile one step, with what every level should
+observe written down beforehand. Use it to show a validation facility works on a case you can check by hand, before
+you trust it on a program too large to reason about. When a large run goes wrong, it tells you which single
+movement to look at first: the first rung that diverges.
+
+The programs, their sidecars and the sidecar format are in `tests/program/ladder/` (its README). This guide covers
+what each rung proves, how to run one, and how to read its run in the debug server.
+
+## What each rung proves
+
+| Rung | Moves | Proves |
+|---|---|---|
+| M1 | DRAM -> an L3 slot | A DMA engine writes a tile into the slot the program names, in the slot's bank (slot % banks), from its own memory controller. Only edge nodes take a load (D2). |
+| M2 | an L3 slot -> DRAM | A push to the DMA engine frees the slot, and the store writes the tile back unchanged. |
+| M3 | an L3 slot -> a neighbour's L3 | A send mover crosses one NoC link, into the neighbour's slot and bank. |
+| M3b | L3 -> L3 two hops away | Two one-link pushes in XY order. A send mover reaches only its neighbour (D2). |
+| M4 | an L3 slot -> an L2 slot | A feed mover writes its own compute tile's L2, in the L2 slot's bank. |
+| M4b | an L3 slot -> an L2 slot, permuted | The mover holds its side operand, the pivot, before it writes; the rows land in the pivot's order. |
+| M5 | an L2 slot -> an L3 slot | The drain mover writes its own node's L3. |
+| C1 | DRAM -> L3 -> L2 -> L3 -> DRAM | M1, M4, M5 and M2 compose: the stored tile is the input. |
+| C2 | L3 -> L3 -> L2 | M3 and M4 compose, across nodes. |
+
+Every rung is checked at each level:
+- **L-B:** which slots hold which tile at the end, with the input's words. No other slot holds anything.
+- **L-T1:** its legs, in order, each with its process and slot.
+- **L-T2:** each leg's 64-byte blocks, and each block's path of resources and verbs.
+- **L-CA:** the machine runs it, with L-B's values.
+- **The records:** every record passes its checker; each L3 residency's address and each DMA engine's DRAM traffic
+  are as stated.
+
+Each rung also has a negative twin, a variant that breaks one rule. The facility that should catch it must refuse it
+by that rule. Some twins are of the records rather than the program: a record with one field edited must fail its
+checker by exactly the rules the sidecar states. If a checker passes a broken twin, it checks nothing.
+
+M1 is also swept: a load into every node and slot of the 1x1, 2x2 and 4x4, 336 cases, checked against the rules for
+edge nodes, banks and memory controllers.
+
+## Run the ladder
+
+```bash
+ctest --test-dir build -R 'test_movement_ladder|ladder_records' --output-on-failure
+```
+
+`test_movement_ladder` runs every rung at every level, each twin, and the sweep. `ladder_records` runs each rung
+with `kpu-run --run-dir` and checks the records.
+
+To look at one rung's run yourself:
+
+```bash
+build/tools/kpu-run/kpu-run --program tests/program/ladder/m3_push_east.dcsp \
+    --deploy tests/program/deploy/kpu_dmm_2x2.json --run-dir runs/ladder/m3_push_east
+python3 tools/debug-server/kpu_debug_server.py --root runs
+```
+
+`kpu-run` prints each level's outcome, and writes its records into the run directory. The server serves them to a
+browser (`tools/debug-server/README.md`).
+
+## Read a rung's run in the debug server
+
+A rung's run is small enough that every record fits on one screen. Each view shows the rung's one movement, and you
+can check it against the sidecar by eye:
+
+| Record | View | What to look for |
+|---|---|---|
+| `tflow/` (L-T1) and `lt2.tflow/` (L-T2) | the tile-flow viewer | One swimlane row per L3 slot: the tile's residency in the slot the sidecar names. L-T2's transactions are its blocks on the resources of the sidecar's `lt2` paths. |
+| `dflow/` (L-CA) and `lb.dflow` (L-B) | the domain-flow debugger | The program, step by step: after the last step, the L3 and L2 residency is the sidecar's `lb.held`. Each transaction links to the Machine view. |
+| the run | the Machine view | The die, each block coloured by its use over the window: only the movement's blocks are busy (the DMA engine, the L3 bank, the mover, the NoC link). |
+| `mem.mflow` (one per DMA engine) | the memory-side debugger and the DRAM views | The engine's DRAM commands: a load is one ACT and 4 RDs for 256 bytes, a store the WRs. An engine the rung does not use has none. |
+| `structure.json` | the floorplan viewer | Where the blocks of the movement are on the die. |
+
+If a view disagrees with the sidecar, that is a finding. It is in the level, or in the reasoning behind the
+expectation. The ladder found two this way:
+- a tile-flow record put every L3 residency in bank 0, while its own L-T2 transactions used the slot's bank (#958);
+- a hand-written sidecar (C2's) named a push between L3s `push` at L-T1. The level, like M3's sidecar, says `hop`:
+  the expectation was wrong.
+
+## Not yet
+
+- **M6/M7:** a Streamer's L2 row into one L1 stream buffer, and a drain-out. They wait until L1 is modelled (#389,
+  #390).
+- **A generator:** `kpu-csp-gen --algo move`, which would write a rung and its expected observations. The sweep
+  generates its programs in the test instead.

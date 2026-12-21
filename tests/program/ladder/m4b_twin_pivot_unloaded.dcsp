@@ -1,0 +1,18 @@
+csp 2
+// M4b's negative twin (#937): the feed permutes by a pivot from L3 slot 2, which nothing fills (the pivot is in slot
+// 3). D4 must refuse it: a mover cannot hold a side operand that is not there.
+program m4b_twin_pivot_unloaded machine mesh(1x1) {
+  tensor A[16,16] int8 tile 16x16 in;
+  tensor P[16,1] int32 tile 16x1 in;
+  tensor S[16,16] int8 tile 16x16 temp;
+  channel ld : dma[0, 0] -> l3[0] slots 1, 3;
+  channel fa : bm.a[0] -> l2[0] slots 2;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:1 reads 1 via ld;
+    load P[0,0] to l3[0]:3 reads 1 via ld;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:1 to l2[0]:2 permute P[0,0] from l3[0]:2 as S[0,0] reads 0 via fa;
+  }
+}

@@ -1,0 +1,20 @@
+csp 2
+// Rung M4b (#937): a permuted feed, L3 -> L2 with the rows in a pivot's order. A[0,0] and the pivot P[0,0] (an int32
+// vector tile of 16 entries, entry d the row swapped with row d) are loaded into L3 slots 1 and 3, one read each;
+// node 0's A-side feed mover holds the pivot before it writes, and writes A[0,0]'s rows into L2 slot 2 in P's order,
+// as S[0,0], held. The pivot is the feed's side operand (#283's ordering): its read is a leg of its own.
+program m4b_feed_permuted machine mesh(1x1) {
+  tensor A[16,16] int8 tile 16x16 in;
+  tensor P[16,1] int32 tile 16x1 in;
+  tensor S[16,16] int8 tile 16x16 temp;
+  channel ld : dma[0, 0] -> l3[0] slots 1, 3;
+  channel fa : bm.a[0] -> l2[0] slots 2;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:1 reads 1 via ld;
+    load P[0,0] to l3[0]:3 reads 1 via ld;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:1 to l2[0]:2 permute P[0,0] from l3[0]:3 as S[0,0] reads 0 via fa;
+  }
+}
