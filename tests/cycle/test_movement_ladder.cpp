@@ -151,7 +151,17 @@ TEST_CASE("The movement ladder: each rung's one data movement, observed as state
             continue;
         }
         CHECK(v.empty());
-        const TileProgram in = csp::distributed_inputs(p, 3);
+        TileProgram in = csp::distributed_inputs(p, 3);
+        // A tile the sidecar states as another's rows in an order gets distinct rows (CodeRabbit on #959): the inputs'
+        // pattern repeats every nine rows, so a mover that swapped rows 4 and 13 would pass. Row r of the source holds
+        // r * cols + c, wrapped into int8, so no two of its rows are alike.
+        for (const auto& [at, t] : e.at("lb").at("held").items()) {
+            if (t.is_string()) continue;
+            TensorOperand& o = in.operand(tile_of(t.at("rows_of").get<std::string>()).operand);
+            for (sw::kpu::program::Dim r = 0; r < o.rows; ++r)
+                for (sw::kpu::program::Dim c = 0; c < o.cols; ++c)
+                    o.set_value(r, c, static_cast<double>(static_cast<long long>((r * o.cols + c) % 256) - 128));
+        }
 
         // L-B: where the tiles are at the end.
         csp::DistributedBehavioral lb;
@@ -274,12 +284,16 @@ TEST_CASE("The movement ladder's sweep: M1, a load into every node and slot of t
                     csp::DistributedTransactional lt(one.device_view(0));
                     lt.run(p, in, lb.executed());
                     REQUIRE(lt.records().size() == 1);
+                    CHECK(lt.records()[0].leg == csp::DistributedTransactional::Leg::Load);   // CodeRabbit on #959
+                    CHECK(lt.records()[0].tile.to_string() == "A[0,0]");
                     CHECK(lt.records()[0].process == dma);
                     CHECK((lt.records()[0].slot && lt.records()[0].slot->to_string() == at));
 
                     csp::Resources res(d, p.node_count());
                     const std::vector<csp::LegPath> legs = csp::decompose(p, in, lb.executed(), res);
                     REQUIRE(legs.size() == 1);
+                    CHECK(std::string(csp::DistributedTransactional::name(legs[0].leg)) == "load");
+                    CHECK(legs[0].tile.to_string() == "A[0,0]");
                     CHECK(legs[0].blocks == 4);
                     std::vector<std::string> path;
                     for (const csp::Hop& h : legs[0].path) path.push_back(h.resource.to_string() + " " + csp::name(h.verb));
