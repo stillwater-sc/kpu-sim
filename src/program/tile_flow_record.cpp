@@ -177,6 +177,10 @@ TileFlowRecord build_csp2_record(const csp::DistributedProgram& p, const csp::Di
             case Leg::Push:     h = Hop::BlockMoverL3ToDmaBuffer; src = l3(a.from->node); dst = DMABUF; break;
             case Leg::Store:    h = Hop::DmaBufferToDram;         src = DMABUF; dst = DRAM; break;
             case Leg::Hop:      h = Hop::BlockMoverL3ToL3;        src = l3(a.from->node); dst = l3(a.to->node); break;
+            // The Streamer's and the Combiner's own actions (#962) take the hops of the implicit Streamer's legs they
+            // state: a stream into a lane is L2 -> L1, a collect L1 -> L2 (the view tells them apart by process).
+            case Leg::Lane:     h = Hop::StreamerL2ToL1;          src = l2(n); dst = l1(n); break;
+            case Leg::Collect:  h = Hop::StreamerL1ToL2;          src = l1(n); dst = l2(n); break;
             case Leg::Compute:  break;
         }
         const auto mover = static_cast<std::uint8_t>(mover_of(h));
@@ -217,6 +221,7 @@ TileFlowRecord build_csp2_record(const csp::DistributedProgram& p, const csp::Di
     // ---- residencies: each L3 slot's holds, its node the module; each L2 slot's, its node the compute tile
     for (const auto& hd : lt.holds()) {
         const Dim n = hd.slot.node;
+        if (hd.slot.pool == csp::SlotRef::Pool::L1) continue;   // the L1 stations' holds: not in .tflow v5 (#962)
         if (hd.slot.pool == csp::SlotRef::Pool::L3) {
             rec.residency.push_back({tile_id(hd.tile), l3(n), hd.t0, hd.t1, static_cast<std::uint8_t>(hd.held ? Residency::Held : 0),
                                      static_cast<std::uint32_t>(n), hd.slot.slot, hd.slot.slot % rec.l3_banks});

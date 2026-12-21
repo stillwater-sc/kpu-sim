@@ -23,6 +23,15 @@
 //   store X                           dma[...]   DMA buffer -> DRAM  bytes / dma_bytes_per_cycle  (the store's write)
 //   push  X from l3[a] to l3[b]       bm.*[a]    one NoC hop        bytes / noc_bytes_per_cycle   (new: the mesh)
 //
+// The L1 stations (#962, docs/plans/streamer-combiner-instructions.md): the Streamer's and the Combiner's own actions,
+// where a program states them:
+//   stream X row|col n to l1[t].a:m   str[t]     L2 -> an L1 lane  one vector's bytes / str_bytes_per_cycle, under
+//                                                the lane's credit (the leg "lane")
+//   call pass(lanes) to Y at east     cf[t]      across the array  lanes - 1 + the array's columns (A lanes, east) or
+//                                                rows (B lanes, south): skewed one a cycle, unchanged
+//   call gemm(...) to C at north      cf[t]      as any gemm, with no drain-out: its result stays in L1 for the collect
+//   collect Y from l1[t].<edge> ...   cmb[t]     L1 -> L2          bytes / str_bytes_per_cycle (the drain-out's rate)
+//
 // The Streamer stays implicit (the user's D1): its legs are each call's operand streams and its result's drain, on
 // the node's streamer, whose lanes are the descriptor's streamers shared among the compute tiles (feed lanes, and as
 // many drain lanes when a fabric is declared, as today's L-T1 has).
@@ -81,8 +90,8 @@ struct NotTimed : std::logic_error {
     using std::logic_error::logic_error;
 };
 
-// The Streamer's and the Combiner's own actions and the L1 stations (#962): L-B runs them; the timed levels have no
-// cost for them until docs/plans/streamer-combiner-instructions.md's step 4, so a run reports them "not timed".
+// The Streamer's and the Combiner's own actions and the L1 stations (#962): L-B and L-T1 run them; L-T2 has no legs
+// for them until docs/plans/streamer-combiner-instructions.md's step 4b, so its run reports them "not timed".
 inline void refuse_l1_stations(const DistributedProgram& p, const std::string& level) {
     for (const MeshProcess& pr : p.processes)
         for (const std::size_t k : pr.actions) {
@@ -106,6 +115,13 @@ inline std::uint64_t tile_bytes(const TensorOperand& o, const TileCoord& t) {
         std::uint64_t(o.row_end(t.ti) - o.row_begin(t.ti)) * std::uint64_t(o.col_end(t.tj) - o.col_begin(t.tj));
     return (elems * element_width(o.type) + 63) / 64 * 64;
 }
+// One vector of a tile, as a stream moves it into an L1 lane (#962): a row's elements or a column's, at its operand's
+// width, padded to whole 64-byte beats as a tile is.
+inline std::uint64_t vector_bytes(const TensorOperand& o, const TileCoord& t, bool column) {
+    const std::uint64_t elems = column ? std::uint64_t(o.row_end(t.ti) - o.row_begin(t.ti))
+                                       : std::uint64_t(o.col_end(t.tj) - o.col_begin(t.tj));
+    return (elems * element_width(o.type) + 63) / 64 * 64;
+}
 
 class DistributedTransactional {
 public:
@@ -113,7 +129,9 @@ public:
     static constexpr std::uint32_t kNoChain = 0xFFFFFFFFu;
 
     // One leg of one action: what the tile-flow view draws.
-    enum class Leg : std::uint8_t { Load, Feed, Stream, Compute, DrainOut, Drain, Push, Hop, Store };
+    // Lane and Collect (#962) are the Streamer's and the Combiner's own actions: a stated stream of one vector into an
+    // L1 lane, and a collect from a receiving buffer into L2. Appended, so the record's leg numbers keep their meaning.
+    enum class Leg : std::uint8_t { Load, Feed, Stream, Compute, DrainOut, Drain, Push, Hop, Store, Lane, Collect };
     static const char* name(Leg l) {
         switch (l) {
             case Leg::Load:     return "load";
@@ -125,6 +143,8 @@ public:
             case Leg::Push:     return "push";
             case Leg::Hop:      return "hop";
             case Leg::Store:    return "store";
+            case Leg::Lane:     return "lane";
+            case Leg::Collect:  return "collect";
         }
         return "?";
     }
@@ -177,7 +197,6 @@ public:
     // Time `p`, whose operands' shapes and values `inputs` holds, in the order `executed` (L-B's run of it), then
     // apply its values in the timed order: value_failure() says why they could not be, and values() holds them.
     Summary run(const DistributedProgram& p, const TileProgram& inputs, const std::vector<std::size_t>& executed) {
-        refuse_l1_stations(p, level_);
         p_ = &p;
         shapes_ = &inputs;
         reset();
@@ -512,9 +531,29 @@ private:
         const std::string proc = pid.to_string();
         ++sum_.actions;
         switch (a.kind) {
-            case MeshAction::Kind::Stream:    // #962: refused by the values' reset, before any step
-            case MeshAction::Kind::Collect:
-                throw std::logic_error("L-T1: a stream or a collect is not run yet (#962)");
+            case MeshAction::Kind::Stream: {   // #962: one vector of an L2 tile into an L1 lane, on the stated Streamer
+                const Slot& src = slot(*a.from);
+                const Cycle ready = std::max(src.ready, get(free_, *a.to));   // its data, and the lane's credit
+                const Cycle bytes = vector_bytes(shapes_->operand(a.tile.operand), a.tile, a.vector->column);
+                // On the node's Streamer lanes, which a call's implicit operand streams take too: one Streamer, so a
+                // stated stream and an implicit one never overlap on a lane (CodeRabbit, local review of 4a).
+                Record& r = on_streamer(i, Leg::Lane, pid.node, a.tile, ready, transfer(dev_.str_bytes_per_cycle, bytes), false);
+                r.slot = *a.to;
+                read(*a.from, r.finish);
+                fill(*a.to, a.tile, a.reads, r.finish, r.start);
+                return;
+            }
+            case MeshAction::Kind::Collect: {   // #962: a receiving buffer's result through the Combiner into L2
+                Cycle ready = std::max(slot(*a.from).ready, get(free_, *a.to));
+                for (const SlotRef& s : a.args) ready = std::max(ready, slot(s).ready);   // its stages' operands
+                // At the rate the result path writes L2 (the implicit Streamer's drain-out, which a collect replaces).
+                Record& r = on_process(i, Leg::Collect, proc, a.tile, ready, transfer(dev_.str_bytes_per_cycle, tile_bytes(a.tile)));
+                r.slot = *a.to;
+                read(*a.from, r.finish);
+                for (const SlotRef& s : a.args) read(s, r.finish);
+                fill(*a.to, a.tile, a.reads, r.finish, r.start).result = true;   // a result in L2, as a drain-out's
+                return;
+            }
             case MeshAction::Kind::Load: {
                 const std::string t = a.tile.to_string();
                 const Cycle ready = std::max(get(free_, *a.to), a.rows.empty()
@@ -625,6 +664,26 @@ private:
     void call(std::size_t i, const MeshAction& a, const ProcessId& pid) {
         const Dim node = pid.node;
         const std::string proc = pid.to_string();
+        if (a.op == "pass") {
+            // The identity array program (#962): its lanes' vectors enter the array skewed, one a cycle, and each crosses
+            // it unchanged to the receiving buffer on its far edge: A lanes the array's columns to the east, B lanes its
+            // rows to the south. No Streamer leg: the lanes are in L1 already.
+            if (!fabric()) throw NotTimed(level_ + ": a pass crosses the array, and the device declares no fabric");
+            // It takes the node's array, so the chain open there has had its calls, as a gemm timed as one leg closes it:
+            // a later merge into that chain's result is one leg in turn (CodeRabbit on #966).
+            {
+                Streamer& st = streamer(node);
+                if (st.chain != kNoChain && !chains_[st.chain].closed) close_chain(chains_[st.chain]);
+            }
+            Cycle ready = get(free_, *a.to);
+            for (const SlotRef& s : a.args) ready = std::max(ready, slot(s).ready);
+            const Cycle across = a.args.front().station == SlotRef::Station::A ? dev_.pe_cols : dev_.pe_rows;
+            Record& r = on_process(i, Leg::Compute, proc, a.tile, ready, Cycle(a.args.size() - 1) + across);
+            r.slot = *a.to;
+            for (const SlotRef& s : a.args) read(s, r.finish);
+            fill(*a.to, a.tile, a.reads, r.finish, r.start).result = true;
+            return;
+        }
         // Each operand streams from L2 into the array, on the node's Streamer (today's Feed), its own work's
         // operands only: an epilogue's operands are read where it applies, and a laswp's pivot is the panel
         // unit's row swaps, not a stream (today's L-T1 streams only the tile it swaps).
@@ -696,7 +755,18 @@ private:
             if (res.merges_left > 0) --res.merges_left;
         }
         Slot& res = live_.at(*a.to);
-        if (res.merges_left == 0) {
+        if (res.merges_left == 0 && a.to->pool == SlotRef::Pool::L1) {
+            // A result into the north receiving buffer (#962) stays in L1 for the Combiner's collect: it is there once
+            // the chain's last row leaves the array (its out1), and no drain-out moves it.
+            // No earlier than its last call's finish: a merge timed as one leg after its chain closed ends past out1 (a
+            // receiver takes no merges today, so this holds for one that does; CodeRabbit, local review of 4a).
+            Cycle out = f;
+            if (res.chain != kNoChain) {
+                Chain& ch = chains_[res.chain];
+                out = std::max(out, ch.closed ? ch.out1 : close_chain(ch));
+            }
+            res.ready = out;
+        } else if (res.merges_left == 0) {
             // The result's last call: it leaves the array into L2 (today's Drain), after the chain's out1.
             Cycle out = f;
             if (res.chain != kNoChain) {

@@ -120,6 +120,17 @@ set_tests_properties(test_csp_l1_stations PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
+# The L1 stations at L-T1: their legs, credits and tile-flow record (#962; docs/plans/streamer-combiner-instructions.md,
+# step 4a)
+kpu_add_component_test(test_csp_l1_timed "program"
+    test_csp_l1_timed.cpp
+)
+
+set_tests_properties(test_csp_l1_timed PROPERTIES
+    LABELS "program;csp;distributed;lt1"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+
 # The L1 stations' values at L-B, the backdoor's read, and the tile-op trace of a collect
 # (#962; docs/plans/streamer-combiner-instructions.md, step 3)
 kpu_add_component_test(test_csp_l1_values "program"
