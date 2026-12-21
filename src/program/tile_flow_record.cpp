@@ -112,7 +112,10 @@ TileFlowRecord build_csp2_record(const csp::DistributedProgram& p, const csp::Di
     // Every residency carries its address, its bank the slot's in the deck's interleave (slot % banks), as L-T2's
     // transactions and L-CA's slots place it. Banks are untimed at L-T1 (#417), so only the address says the bank;
     // one bank for every slot made the record contradict its own L-T2 transactions (the movement ladder, #937).
-    rec.l3_banks = d.cluster ? std::max<std::uint32_t>(1, d.cluster->l3_tile.banks) : 1;
+    // Read as L-T2's Resources reads it. A dmm_mesh deck must declare its cluster (the reader refuses one that does
+    // not), so the default is never taken (local review).
+    rec.l3_banks = std::max<std::uint32_t>(
+        1, static_cast<std::uint32_t>(d.cluster.value_or(platform::DeviceSpecification::Cluster{}).l3_tile.banks));
     for (const std::uint64_t c : l2_cap) rec.l2_slots = std::max<std::uint32_t>(rec.l2_slots, static_cast<std::uint32_t>(c));
     rec.element_bytes = d.element_bytes;
     for (const std::string& name : operands.operand_order()) {
