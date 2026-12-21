@@ -1,0 +1,11 @@
+csp 2
+// Rung M1 on the 2x2 (#937): DRAM -> one L3 slot of another node. dma[1, 0], on memory controller 1, loads A[0,0]
+// (256 bytes) into slot 2 of node 3's L3 and holds it: bank 2 mod 4 = 2. No other node's L3 is touched.
+program m1_load_2x2 machine mesh(2x2) {
+  tensor A[16,16] int8 tile 16x16 in;
+  channel ld : dma[1, 0] -> l3[3] slots 2;
+
+  process dma[1, 0] {
+    load A[0,0] to l3[3]:2 reads 0 via ld;
+  }
+}

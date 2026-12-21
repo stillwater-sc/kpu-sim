@@ -123,6 +123,16 @@ set_target_properties(test_cycle_run_distributed PROPERTIES FOLDER "Tests/Cycle"
 add_test(NAME test_cycle_run_distributed COMMAND test_cycle_run_distributed)
 set_tests_properties(test_cycle_run_distributed PROPERTIES LABELS "cycle;dmm;run;v0.10")
 
+# The movement ladder (#937): one data movement a program, its observations stated in a sidecar, checked at every level.
+add_executable(test_movement_ladder test_movement_ladder.cpp)
+target_link_libraries(test_movement_ladder PRIVATE Catch2::Catch2WithMain kpu_memory_components kpu_program
+                      $<TARGET_NAME_IF_EXISTS:nlohmann_json::nlohmann_json>)
+target_include_directories(test_movement_ladder PRIVATE ${CMAKE_SOURCE_DIR}/include)
+kpu_set_target_options(test_movement_ladder)
+set_target_properties(test_movement_ladder PROPERTIES FOLDER "Tests/Cycle")
+add_test(NAME test_movement_ladder COMMAND test_movement_ladder)
+set_tests_properties(test_movement_ladder PROPERTIES LABELS "cycle;program;ladder;v0.11" WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
 # The mesh machine's L2 banks and hardware timing (one format, M5-2e): banks time, never change values; a violation fails.
 add_executable(test_cycle_mesh_l2 test_cycle_mesh_l2.cpp)
 target_link_libraries(test_cycle_mesh_l2 PRIVATE Catch2::Catch2WithMain kpu_memory_components kpu_program)

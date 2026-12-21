@@ -145,6 +145,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The movement ladder: one data movement a program, observed as stated at L-B, L-T1, L-T2 and L-CA** (#937).
+  `tests/program/ladder/` holds seven rungs:
+  - M1, a load, on the 1x1 and on another node of the 2x2;
+  - M2, a push to the DMA engine and its store;
+  - M3, a push over one NoC link;
+  - M3b, two hops in XY order;
+  - M4, a feed into an L2 bank;
+  - M5, a drain.
+
+  Each has a sidecar `<rung>.expect.json`, written by hand from the architecture:
+  - the held, free and stored tiles at L-B;
+  - L-T1's legs;
+  - L-T2's 64-byte blocks and each block's path of resources and verbs;
+  - whether L-CA runs it.
+
+  `test_movement_ladder` checks every rung at every level. All seven matched their expectations as first written.
+  The sidecar's format is in the ladder's README. Still to come: M4b, the compositions, the negative twins, the
+  machine records' expectations and a sweep. M6/M7 wait until L1 is modelled (the user's decisions, 2026-12-20).
+
 - **A sweep: one csp 2 program on several deployments** (#782, #933). `kpu-run --program P --deploy A --deploy B ...`
   runs the program once on each deployment, each a full run (every level, every check against L-B), then prints a
   table: each deployment's device, L-T1's and L-T2's makespans and L-CA's kpu cycles, and its exit code. A level not

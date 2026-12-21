@@ -1,0 +1,11 @@
+csp 2
+// Rung M1 (#937): DRAM -> one L3 slot. dma[0, 0] loads A[0,0] (16 x 16 int8, 256 bytes) into slot 5 of node 0's
+// L3, and holds it there (reads 0). Slot 5 is in bank 5 mod 4 = 1. Nothing else moves.
+program m1_load machine mesh(1x1) {
+  tensor A[16,16] int8 tile 16x16 in;
+  channel ld : dma[0, 0] -> l3[0] slots 5;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:5 reads 0 via ld;
+  }
+}
