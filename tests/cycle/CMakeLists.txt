@@ -120,10 +120,13 @@ target_include_directories(test_cycle_run_distributed PRIVATE ${CMAKE_SOURCE_DIR
 target_compile_definitions(test_cycle_run_distributed PRIVATE KPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 kpu_set_target_options(test_cycle_run_distributed)
 set_target_properties(test_cycle_run_distributed PROPERTIES FOLDER "Tests/Cycle")
-# The [wide] cases (#941: lanes over N L2 rows, on the 64 x 64 decks) run as a test of their own, in parallel: the
-# rest is near Windows CI's 300 s timeout.
-add_test(NAME test_cycle_run_distributed COMMAND test_cycle_run_distributed "~[wide]")
+# One binary, three ctest shards run in parallel, each well inside Windows CI's 300 s timeout, which the whole
+# binary reached (Windows ~2.5x local): the [wide] cases (#941: lanes over N L2 rows, on the 64 x 64 decks), the
+# [heavy] matmul sweeps (every init, order and staging; P1 from each init on three meshes), and the rest.
+add_test(NAME test_cycle_run_distributed COMMAND test_cycle_run_distributed "~[wide]~[heavy]")
 set_tests_properties(test_cycle_run_distributed PROPERTIES LABELS "cycle;dmm;run;v0.10")
+add_test(NAME test_cycle_run_distributed_heavy COMMAND test_cycle_run_distributed "[heavy]")
+set_tests_properties(test_cycle_run_distributed_heavy PROPERTIES LABELS "cycle;dmm;run;v0.10")
 add_test(NAME test_cycle_run_distributed_wide COMMAND test_cycle_run_distributed "[wide]")
 set_tests_properties(test_cycle_run_distributed_wide PROPERTIES LABELS "cycle;dmm;run;v0.10")
 
