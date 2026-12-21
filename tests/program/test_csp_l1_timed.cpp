@@ -382,6 +382,28 @@ TEST_CASE("L-T2: a stream and a collect cross their resources, and the values ma
     CHECK(r.lt.resources().has({ResourceKind::Combiner, 0, 0}));
 }
 
+TEST_CASE("L-T2: a wide vector's stream reads as many L2 rows as it takes", "[program][csp][distributed][l1][lt2]") {
+    // An fp32 row of 32 elements, 128 bytes, held in lane a:5: two 64-byte L2 rows (CodeRabbit, local review of 4b).
+    const Lt2Run r(R"(csp 2
+program wide machine mesh(1x1) {
+  tensor A[16,32] fp32 tile 16x32 in;
+  channel ld : dma[0, 0] -> l3[0] slots 0;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  process dma[0, 0] { load A[0,0] to l3[0]:0 reads 1 via ld; }
+  process bm.a[0] { feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa; }
+  process str[0] { stream A[0,0] row 3 from l2[0]:0 to l1[0].a:5 reads 0; }
+}
+)");
+    INFO(r.lt.value_failure());
+    CHECK(r.lt.value_failure().empty());
+    const Resources& res = r.lt.resources();
+    REQUIRE(res.l2_row_bytes() == 64);
+    double l2 = 0.0;
+    for (const auto& t : r.lt.transactions())
+        if (t.txn.leg == Leg::Lane && t.txn.resource.kind == ResourceKind::L2Bank) l2 += t.finish - t.start;
+    CHECK(l2 == 2.0 * double(res.l2_row_bytes()) / res.rate(ResourceKind::L2Bank));
+}
+
 TEST_CASE("L-T2: a gemm into the north receiver has no drain-out; a collect's stage operand is read into the Combiner",
           "[program][csp][distributed][l1][lt2]") {
     const Lt2Run g(sample(kGemm));
