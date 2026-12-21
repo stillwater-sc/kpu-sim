@@ -498,6 +498,9 @@ private:
         const std::string proc = pid.to_string();
         ++sum_.actions;
         switch (a.kind) {
+            case MeshAction::Kind::Stream:    // #962: refused by the values' reset, before any step
+            case MeshAction::Kind::Collect:
+                throw std::logic_error("L-T1: a stream or a collect is not run yet (#962)");
             case MeshAction::Kind::Load: {
                 const std::string t = a.tile.to_string();
                 const Cycle ready = std::max(get(free_, *a.to), a.rows.empty()

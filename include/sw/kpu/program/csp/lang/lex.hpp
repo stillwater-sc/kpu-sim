@@ -101,7 +101,8 @@ inline std::vector<Token> lex(const std::string& src) {
                 goto next;
             }
         }
-        if (std::string("{}()[],;:=@+-*").find(c) != std::string::npos) {
+        // '.' alone: an L1 station's side after its node, l1[0].a:5 (#962); in a name or a number it is theirs.
+        if (std::string("{}()[],;:=@+-*.").find(c) != std::string::npos) {
             push(Token::Kind::Sym, std::string(1, c));
             ++i;
             continue;

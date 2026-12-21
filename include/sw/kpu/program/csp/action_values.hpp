@@ -156,6 +156,15 @@ public:
         for (const MeshProcess& pr : p.processes)
             for (std::size_t ai : pr.actions) {
                 const MeshAction& a = p.actions.at(ai);
+                // The Streamer's and the Combiner's own actions and the L1 stations (#962) are read and checked; the
+                // levels run them from docs/plans/streamer-combiner-instructions.md's step 3 on.
+                if (a.kind == MeshAction::Kind::Stream || a.kind == MeshAction::Kind::Collect ||
+                    (a.to && a.to->pool == SlotRef::Pool::L1))
+                    throw BehavioralError(where(pr, a) + ": a " +
+                                          (a.kind == MeshAction::Kind::Stream    ? std::string("stream")
+                                           : a.kind == MeshAction::Kind::Collect ? std::string("collect")
+                                                                                 : "call into " + a.to->to_string()) +
+                                          " is not run yet: the levels run the L1 stations from #962's step 3 on");
                 if (a.kind != MeshAction::Kind::Call) continue;
                 const bool fresh_only = lu(a.op) || a.op == "transpose" || a.op.rfind("box3", 0) == 0;
                 if (a.accumulate && fresh_only)
@@ -224,6 +233,9 @@ public:
     // Run `a` on this state; `w` names it in an error. wait_reason(a) must be empty.
     void execute(const MeshAction& a, const std::string& w) {
         switch (a.kind) {
+            case MeshAction::Kind::Stream:    // #962: refused by reset(), before any action runs
+            case MeshAction::Kind::Collect:
+                throw BehavioralError(w + ": a stream or a collect is not run yet (#962)");
             case MeshAction::Kind::Load: {
                 const TensorOperand& op = dram_.operand(a.tile.operand);
                 if (!a.rows.empty()) {                              // a gather: the index chooses the rows

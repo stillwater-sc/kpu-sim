@@ -814,6 +814,21 @@ std::vector<std::size_t> in_order(const dist::DistributedProgram& p) {
 
 }  // namespace
 
+TEST_CASE("run_distributed: the Streamer's and the Combiner's own actions are refused by name, until they run (#962)",
+          "[cycle][dmm][run]") {
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    for (const char* f : {"l1_stream_pass_collect.dcsp", "l1_gemm_collect.dcsp"}) {
+        INFO(f);
+        std::ifstream in(std::string(KPU_SOURCE_DIR) + "/tests/program/csp/distributed/" + f);
+        REQUIRE(in.good());
+        std::ostringstream text;
+        text << in.rdbuf();
+        const dist::DistributedProgram p = dist::lang::parse_distributed(text.str());
+        CHECK_THAT(unsupported(p, d), ContainsSubstring("the Streamer's and the Combiner's own actions and the L1 stations "
+                                                        "are not run at L-CA yet (#962)"));
+    }
+}
+
 TEST_CASE("run_distributed: an acc box, an acc into columns, and one tile stored twice are refused", "[cycle][dmm][run][vector]") {
     const DeviceSpecification d = deck("kpu_dmm_1x1.json");
     // A box filter writes a fresh result (L-B refuses acc on it too).

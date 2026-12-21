@@ -1,0 +1,40 @@
+// The north receiver (#962; docs/plans/streamer-combiner-instructions.md): a gemm with its implicit Streamer writes its
+// result into the array's north receiving stream buffer, and the Combiner collects it into L2 through ReLU. It is
+// `call gemm(...) to C[0,0] at l2[0]:2 ... then relu`, its array part and its Combiner part as two actions.
+csp 2
+program l1_gemm_collect machine mesh(1x1) {
+  tensor A[16,16] int8 tile 16x16 in;
+  tensor B[16,16] int8 tile 16x16 in;
+  tensor C[16,16] int32 tile 16x16 out;
+
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel fb : bm.b[0] -> l2[0] slots 1;
+  channel cc : cmb[0] -> l2[0] slots 2;
+  channel dc : bm.c[0] -> l3[0] slots 2;
+  channel st : bm.N[0] -> dma[0, 0] credits 1;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via ld;
+    load B[0,0] to l3[0]:1 reads 1 via ld;
+    store C[0,0] via st;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;
+  }
+  process bm.b[0] {
+    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb;
+  }
+  process cf[0] {
+    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l1[0].north reads 1;
+  }
+  process cmb[0] {
+    collect C[0,0] from l1[0].north to l2[0]:2 reads 1 via cc then relu;
+  }
+  process bm.c[0] {
+    drain C[0,0] from l2[0]:2 to l3[0]:2 reads 1 via dc;
+  }
+  process bm.N[0] {
+    push C[0,0] from l3[0]:2 to dma[0, 0] via st;
+  }
+}

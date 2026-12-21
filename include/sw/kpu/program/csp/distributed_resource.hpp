@@ -369,6 +369,9 @@ inline std::vector<LegPath> decompose(const DistributedProgram& p, const TilePro
         const ResourceId memory{ResourceKind::Memory, pid.mc, 0};
         const ResourceId mover{ResourceKind::BlockMover, pid.node, static_cast<std::uint32_t>(pid.role)};
         switch (a.kind) {
+            case MeshAction::Kind::Stream:    // #962: refused by the values' reset, before any leg
+            case MeshAction::Kind::Collect:
+                throw std::logic_error("L-T2: a stream or a collect is not run yet (#962)");
             case MeshAction::Kind::Load:
                 leg(i, Lt2Leg::Load, a.tile, bytes_of(a.tile),
                     {make_hop(memory, Verb::Read), make_hop(dma, Verb::Write), bank_hop(*a.to, Verb::Write, a.tile)});

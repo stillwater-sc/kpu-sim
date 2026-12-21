@@ -620,6 +620,8 @@ std::string describe_action(const csp::MeshAction& a) {
         case K::Drain: s = "drain"; break;
         case K::Store: s = "store"; break;
         case K::Call: s = "call " + a.op + (a.accumulate ? " (accumulate)" : ""); break;
+        case K::Stream: s = "stream"; break;
+        case K::Collect: s = "collect"; break;
     }
     if (a.kind == K::Call) {
         if (!a.tile.operand.empty()) s += " to " + a.tile.to_string();
