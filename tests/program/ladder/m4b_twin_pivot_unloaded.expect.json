@@ -1,0 +1,2 @@
+{"rung": "M4b", "twin_of": "m4b_feed_permuted", "deck": "kpu_dmm_1x1.json",
+ "refused": {"by": "csp-check", "rule": "D4", "message": "l3[0]:2"}}

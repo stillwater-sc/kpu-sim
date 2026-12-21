@@ -21,6 +21,7 @@
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
 #include <algorithm>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -69,6 +70,29 @@ std::vector<float> tile_values(const TileProgram& t, const TileCoord& c) {
 
 // The rungs: every program here, each with its sidecar (a program without one is a rung that checks nothing; a
 // sidecar without its program fails to read it).
+// A held tile the sidecar states as another's rows in an order (a permuted feed's, M4b): {"tile", "rows_of", "order"},
+// row i of the held tile being row order[i] of `rows_of`. A plain string is a tile held as it was read.
+std::vector<float> stated_values(const TileProgram& in, const nlohmann::json& t) {
+    if (t.is_string()) return tile_values(in, tile_of(t.get<std::string>()));
+    const TileCoord c = tile_of(t.at("rows_of").get<std::string>());
+    const TensorOperand& o = in.operand(c.operand);
+    const std::vector<float> v = tile_values(in, c);
+    const auto cols = static_cast<std::size_t>(o.col_end(c.tj) - o.col_begin(c.tj));
+    std::vector<float> out;
+    for (const auto& r : t.at("order")) {
+        const auto from = r.get<std::size_t>() * cols;
+        out.insert(out.end(), v.begin() + static_cast<std::ptrdiff_t>(from),
+                   v.begin() + static_cast<std::ptrdiff_t>(from + cols));
+    }
+    return out;
+}
+
+// Bit equality: a move repeats no computation, so a tile arrives with its words unchanged (CLAUDE.md), and float
+// equality would take a -0.0f for a +0.0f (CodeRabbit on #959).
+bool same_bits(const std::vector<float>& a, const std::vector<float>& b) {
+    return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
+}
+
 std::vector<std::string> rungs() {
     std::vector<std::string> v;
     for (const auto& e : fs::directory_iterator(kLadder))
@@ -127,7 +151,17 @@ TEST_CASE("The movement ladder: each rung's one data movement, observed as state
             continue;
         }
         CHECK(v.empty());
-        const TileProgram in = csp::distributed_inputs(p, 3);
+        TileProgram in = csp::distributed_inputs(p, 3);
+        // A tile the sidecar states as another's rows in an order gets distinct rows (CodeRabbit on #959): the inputs'
+        // pattern repeats every nine rows, so a mover that swapped rows 4 and 13 would pass. Row r of the source holds
+        // r * cols + c, wrapped into int8, so no two of its rows are alike.
+        for (const auto& [at, t] : e.at("lb").at("held").items()) {
+            if (t.is_string()) continue;
+            TensorOperand& o = in.operand(tile_of(t.at("rows_of").get<std::string>()).operand);
+            for (sw::kpu::program::Dim r = 0; r < o.rows; ++r)
+                for (sw::kpu::program::Dim c = 0; c < o.cols; ++c)
+                    o.set_value(r, c, static_cast<double>(static_cast<long long>((r * o.cols + c) % 256) - 128));
+        }
 
         // L-B: where the tiles are at the end.
         csp::DistributedBehavioral lb;
@@ -140,8 +174,8 @@ TEST_CASE("The movement ladder: each rung's one data movement, observed as state
             const auto held = lb.slot(slot_of(at));
             CHECK(held.has_value());
             if (!held) continue;
-            CHECK(held->first == t.get<std::string>());
-            CHECK(held->second == tile_values(in, tile_of(t.get<std::string>())));
+            CHECK(held->first == (t.is_string() ? t.get<std::string>() : t.at("tile").get<std::string>()));
+            CHECK(same_bits(held->second, stated_values(in, t)));
         }
         for (const auto& at : e.at("lb").at("free")) {
             CAPTURE(at.get<std::string>());
@@ -150,7 +184,7 @@ TEST_CASE("The movement ladder: each rung's one data movement, observed as state
         for (const auto& t : e.at("lb").at("stored")) {
             CAPTURE(t.get<std::string>());
             const TileCoord c = tile_of(t.get<std::string>());
-            CHECK(tile_values(lb.result(), c) == tile_values(in, c));
+            CHECK(same_bits(tile_values(lb.result(), c), tile_values(in, c)));
         }
 
         // L-T1: its legs, in its order.
@@ -191,4 +225,96 @@ TEST_CASE("The movement ladder: each rung's one data movement, observed as state
         CHECK(r.ok == e.at("lca").at("ok").get<bool>());
         }
     }
+}
+
+TEST_CASE("The movement ladder's sweep: M1, a load into every node and slot of the 1x1, 2x2 and 4x4, as the rules "
+          "state (#937)", "[cycle][program][ladder]") {
+    // One rung, generated across a table instead of a file a case. The expectations come from three rules, stated
+    // here and not read from the code under test: a DMA engine reaches the mesh only at an edge node (D2), so an
+    // interior node's load is refused; an L3 slot s is in bank s % banks; and dma[c, e] reads memory controller c.
+    // Every accepted case holds the input tile in its slot at L-B, takes one load leg at L-T1, four 64-byte blocks
+    // memory[c] -> dma[c, e] -> l3[n].bank[s % banks] at L-T2, and runs at L-CA with L-B's values.
+    struct Deck {
+        const char* file;
+        sw::kpu::program::Dim rows, cols;
+    };
+    for (const Deck& k : {Deck{"kpu_dmm_1x1.json", 1, 1}, Deck{"kpu_dmm_2x2.json", 2, 2}, Deck{"kpu_dmm_4x4.json", 4, 4}}) {
+        const platform::DeviceSpecification d = platform::read_spec_file(std::string("tests/program/deploy/") + k.file).device(0);
+        const auto controllers = static_cast<std::uint32_t>(d.memory.controllers.value_or(1));
+        const auto engines = static_cast<std::uint32_t>(d.dma.engines) / std::max<std::uint32_t>(1, controllers);
+        const auto slots = static_cast<std::uint32_t>(d.cluster->l3_tile.capacity_tiles);
+        const auto banks = static_cast<std::uint32_t>(d.cluster->l3_tile.banks);
+        REQUIRE((controllers > 0 && engines > 0 && slots > 0 && banks > 0));
+        for (sw::kpu::program::Dim n = 0; n < k.rows * k.cols; ++n) {
+            const sw::kpu::program::Dim r = n / k.cols, c = n % k.cols;
+            const bool edge = r == 0 || c == 0 || r + 1 == k.rows || c + 1 == k.cols;
+            const std::uint32_t mc = static_cast<std::uint32_t>(n) % controllers, e = static_cast<std::uint32_t>(n) % engines;
+            for (std::uint32_t s = 0; s < slots; ++s) {
+                const std::string dma = "dma[" + std::to_string(mc) + ", " + std::to_string(e) + "]";
+                const std::string at = "l3[" + std::to_string(n) + "]:" + std::to_string(s);
+                DYNAMIC_SECTION(k.file << " node " << n << " slot " << s) {
+                    const std::string text =
+                        "csp 2\nprogram sweep machine mesh(" + std::to_string(k.rows) + "x" + std::to_string(k.cols) + ") {\n"
+                        "  tensor A[16,16] int8 tile 16x16 in;\n"
+                        "  channel ld : " + dma + " -> l3[" + std::to_string(n) + "] slots " + std::to_string(s) + ";\n"
+                        "  process " + dma + " {\n    load A[0,0] to " + at + " reads 0 via ld;\n  }\n}\n";
+                    const csp::DistributedProgram p = csp::lang::parse_distributed(text);
+                    const std::vector<csp::DistributedViolation> v = csp::check_distributed(p, d);
+                    if (!edge) {
+                        CHECK(std::any_of(v.begin(), v.end(), [](const csp::DistributedViolation& x) {
+                            return x.rule == "D2" && x.message.find("has no edge port") != std::string::npos;
+                        }));
+                        continue;
+                    }
+                    std::string why;
+                    for (const auto& x : v) why += x.rule + ": " + x.message + "\n";
+                    INFO(why);
+                    REQUIRE(v.empty());
+                    const TileProgram in = csp::distributed_inputs(p, 3);
+                    csp::DistributedBehavioral lb;
+                    lb.run(p, in);
+                    const auto held = lb.slot(slot_of(at));
+                    REQUIRE(held.has_value());
+                    CHECK(held->first == "A[0,0]");
+                    CHECK(same_bits(held->second, tile_values(in, tile_of("A[0,0]"))));
+                    CHECK(lb.values().slots().size() == 1);
+
+                    platform::DeploymentSpec one;
+                    one.devices = {d};
+                    csp::DistributedTransactional lt(one.device_view(0));
+                    lt.run(p, in, lb.executed());
+                    REQUIRE(lt.records().size() == 1);
+                    CHECK(lt.records()[0].leg == csp::DistributedTransactional::Leg::Load);   // CodeRabbit on #959
+                    CHECK(lt.records()[0].tile.to_string() == "A[0,0]");
+                    CHECK(lt.records()[0].process == dma);
+                    CHECK((lt.records()[0].slot && lt.records()[0].slot->to_string() == at));
+
+                    csp::Resources res(d, p.node_count());
+                    const std::vector<csp::LegPath> legs = csp::decompose(p, in, lb.executed(), res);
+                    REQUIRE(legs.size() == 1);
+                    CHECK(std::string(csp::DistributedTransactional::name(legs[0].leg)) == "load");
+                    CHECK(legs[0].tile.to_string() == "A[0,0]");
+                    CHECK(legs[0].blocks == 4);
+                    std::vector<std::string> path;
+                    for (const csp::Hop& h : legs[0].path) path.push_back(h.resource.to_string() + " " + csp::name(h.verb));
+                    CHECK(path == std::vector<std::string>{"memory[" + std::to_string(mc) + "] read", dma + " write",
+                                                           "l3[" + std::to_string(n) + "].bank[" + std::to_string(s % banks) +
+                                                               "] write"});
+
+                    const sw::kpu::cycle::DistributedRun run = sw::kpu::cycle::run_distributed(p, d, in);
+                    INFO(run.failure);
+                    CHECK(run.ok);
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("The movement ladder compares tiles by their bits: a -0 is not a +0 (#937)", "[cycle][program][ladder]") {
+    // Float equality takes the two zeros for one, so a move that flipped a zero's sign would pass it (CodeRabbit on
+    // #959).
+    CHECK(std::vector<float>{0.0f} == std::vector<float>{-0.0f});
+    CHECK_FALSE(same_bits({0.0f}, {-0.0f}));
+    CHECK(same_bits({1.0f, -2.0f}, {1.0f, -2.0f}));
+    CHECK_FALSE(same_bits({1.0f}, {1.0f, 1.0f}));
 }

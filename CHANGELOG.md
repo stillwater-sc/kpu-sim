@@ -185,7 +185,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - each L3 residency's tile, module, slot and bank are as stated;
   - each DMA engine's DRAM traffic is as stated;
   - three record twins fail by exactly their rules (TF12; TF17 with TF16; M5).
-  The sidecar's format is in the ladder's README. Still to come: M4b, the compositions and a sweep. M6/M7 wait until L1 is modelled (the user's decisions, 2026-12-20).
+  - M4b, a permuted feed: the mover holds its pivot before it writes, and A's rows land in the pivot's order, stated
+    by hand. `distributed_inputs` makes an input pivot (an input a feed permutes by) a valid one.
+  - Two compositions: C1, a round trip DRAM -> L3 -> L2 -> L3 -> DRAM; and C2, L3 -> a neighbour's L3 -> its L2.
+  - A sweep of M1 over every node and slot of the 1x1, 2x2 and 4x4 (336 cases), against the rules for edge nodes,
+    banks and memory controllers.
+  - The guide: `docs/02-simulation/the-movement-ladder.md`, what each rung proves and how to read its run in the
+    debug server.
+  The sidecar's format is in the ladder's README. M6/M7 wait until L1 is modelled (the user's decisions, 2026-12-20).
 
 - **A sweep: one csp 2 program on several deployments** (#782, #933). `kpu-run --program P --deploy A --deploy B ...`
   runs the program once on each deployment, each a full run (every level, every check against L-B), then prints a

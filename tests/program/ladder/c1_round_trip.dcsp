@@ -1,0 +1,25 @@
+csp 2
+// Composition C1 (#937): a round trip through the hierarchy, rungs M1, M4, M5 and M2 in turn. A[0,0] goes DRAM ->
+// L3 slot 1 -> L2 slot 2 -> L3 slot 6 -> DRAM, each slot for one read, and comes back as it left: the stored tile is
+// the input's. Each step's observations are its rung's; the composition shows they hold together.
+program c1_round_trip machine mesh(1x1) {
+  tensor A[16,16] int8 tile 16x16 inout;
+  channel ld : dma[0, 0] -> l3[0] slots 1;
+  channel fa : bm.a[0] -> l2[0] slots 2;
+  channel dc : bm.c[0] -> l3[0] slots 6;
+  channel st : bm.N[0] -> dma[0, 0] credits 1;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:1 reads 1 via ld;
+    store A[0,0] via st;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:1 to l2[0]:2 reads 1 via fa;
+  }
+  process bm.c[0] {
+    drain A[0,0] from l2[0]:2 to l3[0]:6 reads 1 via dc;
+  }
+  process bm.N[0] {
+    push A[0,0] from l3[0]:6 to dma[0, 0] via st;
+  }
+}

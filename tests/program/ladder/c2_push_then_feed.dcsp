@@ -1,0 +1,20 @@
+csp 2
+// Composition C2 (#937): L3 -> L3 -> L2, rungs M3 then M4. A[0,0] is loaded into node 0's L3 slot 0, pushed east
+// over one NoC link into node 1's L3 slot 6 (bank 2), and node 1's A-side feed mover writes it into its L2 slot 3
+// (bank 3), where it is held. Both L3 slots are read once and free.
+program c2_push_then_feed machine mesh(2x2) {
+  tensor A[16,16] int8 tile 16x16 in;
+  channel ld : dma[0, 0] -> l3[0] slots 0;
+  channel east : bm.E[0] -> l3[1] slots 6;
+  channel fa : bm.a[1] -> l2[1] slots 3;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via ld;
+  }
+  process bm.E[0] {
+    push A[0,0] from l3[0]:0 to l3[1]:6 reads 1 via east;
+  }
+  process bm.a[1] {
+    feed A[0,0] from l3[1]:6 to l2[1]:3 reads 0 via fa;
+  }
+}

@@ -133,6 +133,10 @@ inline TileProgram distributed_inputs(const DistributedProgram& p, std::uint64_t
     std::set<std::string> factored;
     for (const MeshAction& a : p.actions)
         if (a.kind == MeshAction::Kind::Call && a.op == "getrf" && !a.tile.operand.empty()) factored.insert(a.tile.operand);
+    // The input operands a feed permutes by (a pivot it reads from DRAM, not getrf's result): kept valid below.
+    std::set<std::string> pivots;
+    for (const MeshAction& a : p.actions)
+        if (a.kind == MeshAction::Kind::Feed && a.permute) pivots.insert(a.permute->operand);
     std::map<std::string, Dim> bound;                          // index vector -> the fewest rows it indexes
     for (const MeshAction& a : p.actions)
         if (!a.rows.empty())
@@ -181,6 +185,14 @@ inline TileProgram distributed_inputs(const DistributedProgram& p, std::uint64_t
         // tip (carried into csp 2 by the one-format migration's M5-2g). An integer, so still exact.
         if (factored.count(o.name) && o.io == "inout" && o.rows == o.cols && op.fp32())
             for (Dim i = 0; i < o.rows; ++i) op.at(i, i) += 9.0f * static_cast<float>(o.cols) + 8.0f;
+        // A pivot tile read from DRAM (the movement ladder's permuted feed, #937) is a valid one: entry d of each tile
+        // is a row from d to the tile's last, in the tile's own rows, as getrf's kernel writes it. The pattern swaps
+        // some rows and keeps others, so a feed that ignored the pivot, or applied it wrongly, would show.
+        if (pivots.count(o.name) && o.io == "in" && o.cols == 1 && o.tile_rows > 0)
+            for (Dim r = 0; r < o.rows; ++r) {
+                const Dim d = r % o.tile_rows, h = std::min<Dim>(o.tile_rows, o.rows - (r - d));
+                op.set_value(r, 0, static_cast<double>(d + (r * 7 + seed * 5 + salt) % (h - d)));
+            }
         t.add_operand(op);
     }
     return t;

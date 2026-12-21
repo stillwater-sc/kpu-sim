@@ -6,7 +6,8 @@ to reason about by hand, before it is trusted on a prefill (the debug ladder: si
 that diverges).
 
 `tests/cycle/test_movement_ladder.cpp` runs every rung here at L-B, L-T1, L-T2 and L-CA. Its ctest is
-`test_movement_ladder`.
+`test_movement_ladder`. The guide, with how to read a rung's run in the debug server, is
+`docs/02-simulation/the-movement-ladder.md`.
 
 ## The rungs
 
@@ -18,7 +19,21 @@ that diverges).
 | M3 | `m3_push_east` | L3 tile -> its east neighbour's L3, over one NoC link | 2x2 |
 | M3b | `m3b_push_two_hops` | L3 -> L3 two hops away: two pushes in XY order, one link each (D2: a send mover reaches only its neighbour) | 2x2 |
 | M4 | `m4_feed` | L3 slot -> one L2 slot, the A-side BlockMover's write into an L2 bank | 1x1 |
+| M4b | `m4b_feed_permuted` | L3 slot -> L2 slot, the rows in a pivot's order: the mover holds its side operand, the pivot, before it writes | 1x1 |
 | M5 | `m5_drain` | L2 slot -> L3 slot, the drain mover | 1x1 |
+| C1 | `c1_round_trip` | DRAM -> L3 -> L2 -> L3 -> DRAM, M1, M4, M5 and M2 in turn: the stored tile is the input's | 1x1 |
+| C2 | `c2_push_then_feed` | L3 -> a neighbour's L3 -> its L2, M3 then M4 | 2x2 |
+
+C1 and C2 are compositions. Each step's observations are its rung's, and the composition shows they hold together,
+not only alone.
+
+M4b's pivot is a program input, an int32 vector tile of 16 entries: entry d is the row swapped with row d, from d to
+15. `distributed_inputs` makes an input that a feed permutes by a valid pivot (a pattern that swaps some rows and
+keeps others). The sidecar states the held tile as A's rows in the order the swaps give, worked out by hand:
+
+```json
+"l2[0]:2": {"tile": "S[0,0]", "rows_of": "A[0,0]", "order": [4, 13, 8, 5, 0, 3, 2, 1, 12, 15, 10, 7, 6, 11, 14, 9]}
+```
 
 Every rung is also checked by `csp-check` (D0–D4): a rung is a sound program on its deck.
 
@@ -34,6 +49,7 @@ the rule it breaks. A checker that passes the broken twin checks nothing.
 | `m3_push_twin_diagonal` | an east send mover pushing to the diagonal node | csp-check D2 |
 | `m3b_twin_reads_short` | a staging slot that declares 2 reads, and is read once | csp-check D4 |
 | `m4_feed_twin_wrong_slot` | a feed from a slot the load did not fill | csp-check D4 |
+| `m4b_twin_pivot_unloaded` | a permuted feed whose pivot slot nothing fills | csp-check D4 |
 | `m5_drain_twin_other_node` | a drain into another node's L3 | the reader (the program's structure) |
 
 A twin's sidecar names its refuser and the rule, and a piece of the message:
@@ -46,9 +62,23 @@ A twin's sidecar names its refuser and the rule, and a piece of the message:
 `by` is `csp-check` (`check_distributed`, which must report the rule with the message in it) or `parse` (the reader,
 which must throw with the message in it; `rule` is empty).
 
+## The sweep
+
+A rung generated across a table, instead of a file a case: `test_movement_ladder`'s second test case runs M1, a
+load, into every node and every slot of the 1x1, 2x2 and 4x4 decks (336 cases). Its expectations come from three
+rules, stated in the test and not read from the code under test:
+
+| Rule | Expected |
+|---|---|
+| A DMA engine reaches the mesh only at an edge node (D2) | an interior node's load (the 4x4's nodes 5, 6, 9 and 10) is refused: "has no edge port" |
+| An L3 slot s is in bank s % banks | L-T2's write is to `l3[n].bank[s % 4]` |
+| `dma[c, e]` reads memory controller c | L-T2's path starts at `memory[c] read` |
+
+Every accepted case holds the input tile in its slot at L-B, and nothing else. It takes one load leg at L-T1, and
+four 64-byte blocks `memory[c] -> dma[c, e] -> l3[n].bank[s % 4]` at L-T2. It runs at L-CA with L-B's values.
+Breaking the bank rule in the test fails all 272 accepted cases; breaking the edge rule fails 32.
+
 Not yet:
-- **M4b**, a permuted or epilogue feed.
-- **The compositions:** a round trip, and L3 -> L3 -> L2.
 - **M6/M7**, a Streamer's L2 row into one L1 stream buffer, and a drain-out. They wait until L1 is modelled (#389, #390; the user's decision, 2026-12-20).
 
 ## The machine records

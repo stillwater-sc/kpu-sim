@@ -1,0 +1,99 @@
+{
+  "rung": "M4b",
+  "transformation": "L3 slot -> one L2 slot, the rows in a pivot's order (a permuted feed)",
+  "deck": "kpu_dmm_1x1.json",
+  "pivot": "the inputs' pivot (seed 3): entry d is d + (7d + 20) mod (16 - d), so rows 0-3, 6-9 and 11 swap; the swaps applied in increasing d give the order",
+  "lb": {
+    "held": {
+      "l2[0]:2": {
+        "tile": "S[0,0]",
+        "rows_of": "A[0,0]",
+        "order": [4, 13, 8, 5, 0, 3, 2, 1, 12, 15, 10, 7, 6, 11, 14, 9]
+      }
+    },
+    "free": [
+      "l3[0]:1",
+      "l3[0]:3",
+      "l2[0]:0"
+    ],
+    "stored": []
+  },
+  "lt1": [
+    {
+      "leg": "load",
+      "process": "dma[0, 0]",
+      "tile": "A[0,0]",
+      "slot": "l3[0]:1"
+    },
+    {
+      "leg": "load",
+      "process": "dma[0, 0]",
+      "tile": "P[0,0]",
+      "slot": "l3[0]:3"
+    },
+    {
+      "leg": "feed",
+      "process": "bm.a[0]",
+      "tile": "A[0,0]",
+      "slot": "l2[0]:2"
+    }
+  ],
+  "lt2": [
+    {
+      "leg": "load",
+      "tile": "A[0,0]",
+      "blocks": 4,
+      "path": [
+        "memory[0] read",
+        "dma[0, 0] write",
+        "l3[0].bank[1] write"
+      ]
+    },
+    {
+      "leg": "load",
+      "tile": "P[0,0]",
+      "blocks": 1,
+      "path": [
+        "memory[0] read",
+        "dma[0, 0] write",
+        "l3[0].bank[3] write"
+      ]
+    },
+    {
+      "leg": "feed",
+      "tile": "A[0,0]",
+      "blocks": 4,
+      "path": [
+        "l3[0].bank[1] read",
+        "bm.a[0] write",
+        "l2[0].bank[2] write"
+      ]
+    },
+    {
+      "leg": "feed",
+      "tile": "P[0,0]",
+      "blocks": 1,
+      "path": [
+        "l3[0].bank[3] read",
+        "bm.a[0] read"
+      ]
+    }
+  ],
+  "lca": {
+    "ok": true
+  },
+  "records": {
+    "l3": [
+      "A[0,0] @ l3[0]:1 bank 1",
+      "P[0,0] @ l3[0]:3 bank 3"
+    ],
+    "mflow": {
+      "mc[0]/dma[0]": {
+        "loads": 2,
+        "stores": 0,
+        "read": 320,
+        "written": 0
+      }
+    }
+  }
+}
