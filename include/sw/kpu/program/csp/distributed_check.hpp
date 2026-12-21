@@ -265,6 +265,11 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
         // Per tile: how its writes lay it out in L2 (l2_program.hpp): by columns from bm.b (B, pre-arranged), by rows
         // from every other writer (#962: a stream reads one of those L2 rows, so it must name the vector it holds).
         std::map<std::string, std::set<bool>> by_columns;
+        // An L1 station's residencies, one by one (#962): per tile, the reads its residencies declare and the reads that
+        // name it; the tiles held to the end; the reads that name no tile (a pass reads its lanes by slot).
+        std::map<std::string, std::uint64_t> declared_by_tile, made_by_tile;
+        std::set<std::string> held_tiles;
+        std::uint64_t made_unnamed = 0;
     };
     std::map<SlotRef, Demand> slots;
     std::vector<std::pair<std::string, std::size_t>> streams;   // every stream, by its process: its arrangement (below)
@@ -280,8 +285,13 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
                 ++s.copies[tile.to_string()];
                 s.writer = pr.id.to_string();
                 s.by_columns[tile.to_string()].insert(pr.id.role == Role::FeedB);
-                if (reads == 0) s.held = true;
-                else s.declared += reads;
+                if (reads == 0) {
+                    s.held = true;
+                    s.held_tiles.insert(tile.to_string());
+                } else {
+                    s.declared += reads;
+                    s.declared_by_tile[tile.to_string()] += reads;
+                }
                 s.merges_declared += merges;
             };
             if (a.to && a.opens()) write(*a.to, a.written(), a.reads, a.merges);
@@ -291,6 +301,7 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
             if (a.from) {
                 Demand& s = slots[*a.from];
                 ++s.made;
+                ++s.made_by_tile[a.tile.to_string()];
                 s.read.insert(a.tile.to_string());
                 s.readers.insert(pr.id.to_string());
                 s.tile_readers[a.tile.to_string()].insert(pr.id.to_string());
@@ -307,9 +318,11 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
                 ++s.made;
                 s.readers.insert(pr.id.to_string());
                 if (const TileCoord* t = a.arg_tile(i)) {   // named: a read by name, as a feed's
+                    ++s.made_by_tile[t->to_string()];
                     s.read.insert(t->to_string());
                     s.tile_readers[t->to_string()].insert(pr.id.to_string());
                 } else {
+                    ++s.made_unnamed;
                     s.slot_only.insert(pr.id.to_string());
                 }
             }
@@ -345,9 +358,31 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
         // write never gets the credit (the held one may take any number of reads after them).
         // An L1 station streams its contents once (#962): one held to the end (reads 0) is the harness's, read only
         // through the backdoor, so no program action reads it after it opens.
-        if (at.pool == SlotRef::Pool::L1 && s.held && s.made > s.declared)
-            fail("D4", w + ": an L1 station held to the end (reads 0) is read only through the harness's backdoor, and the "
-                           "program reads it " + std::to_string(s.made - s.declared) + " time(s)");
+        // Checked residency by residency (CodeRabbit on #964): totals over the station would let a read of the held
+        // residency stand in for an earlier one's, which is then never read and never returns its credit.
+        if (at.pool == SlotRef::Pool::L1 && s.held) {
+            std::uint64_t named_short = 0;   // reads the residencies not held declare and no read names
+            for (const auto& [t, d] : s.declared_by_tile) {
+                const auto m = s.made_by_tile.find(t);
+                const std::uint64_t made = m == s.made_by_tile.end() ? 0 : m->second;
+                if (made > d)
+                    fail("D4", w + ": " + t + " is read " + std::to_string(made) + " time(s) from it, and its residencies "
+                                   "declare " + std::to_string(d));
+                else named_short += d - made;
+            }
+            for (const std::string& t : s.held_tiles) {
+                const auto m = s.made_by_tile.find(t);
+                if (s.declared_by_tile.count(t))
+                    fail("D4", w + ": " + t + " is placed there held to the end (reads 0) and again to be read, so a read "
+                                   "cannot tell the residencies apart");
+                else if (m != s.made_by_tile.end() && m->second > 0)
+                    fail("D4", w + ": an L1 station held to the end (reads 0) is read only through the harness's "
+                                   "backdoor, and the program reads " + t + " there " + std::to_string(m->second) + " time(s)");
+            }
+            if (s.made_unnamed > named_short)
+                fail("D4", w + ": an L1 station held to the end (reads 0) is read only through the harness's backdoor, and "
+                               "the program reads it " + std::to_string(s.made_unnamed - named_short) + " time(s) by slot");
+        }
         if (s.held && s.made < s.declared)
             fail("D4", w + ": its residencies before the held one declare " + std::to_string(s.declared) +
                            " read(s), and the program makes " + std::to_string(s.made) + ", so the held write never gets its credit");
