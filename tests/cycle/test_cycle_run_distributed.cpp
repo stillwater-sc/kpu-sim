@@ -915,6 +915,37 @@ TEST_CASE("run_distributed: a stream L-CA cannot lay out is refused by name (#96
                       ContainsSubstring("a stream of A[0,0] (int32): the Streamer's lanes carry the array's 1-byte operands"));
 }
 
+TEST_CASE("run_distributed: a command that loads a lane a stream holds to the end is refused by name (#962)",
+          "[cycle][dmm][run][l1]") {
+    // A[0,0]'s row 3 held in A lane 5, then a gemm whose 16 A lanes include it: the machine would fault, the lane
+    // holding its vector without a credit, so the plan refuses it (CodeRabbit's local review of step 6a).
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    std::string text = l1_sample("l1_gemm_collect.dcsp");
+    text = replaced(text, "feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;", "feed A[0,0] from l3[0]:0 to l2[0]:0 reads 2 via fa;");
+    text = replaced(text, "  process cf[0] {\n",
+                    "  process str[0] {\n    stream A[0,0] row 3 from l2[0]:0 to l1[0].a:5 reads 0;\n  }\n  process cf[0] {\n");
+    const dist::DistributedProgram p = dist::lang::parse_distributed(text);
+    REQUIRE(unsupported(p, d).empty());
+    dist::DistributedBehavioral lb;
+    const auto inputs = dist::distributed_inputs(p, 4);
+    lb.run(p, inputs);
+    // L-B's order, the stream before the gemm (the plan's commands are in it).
+    std::vector<std::size_t> order = lb.executed();
+    const auto is = [&](std::size_t ai, dist::MeshAction::Kind k) { return p.actions[ai].kind == k; };
+    const auto stream = std::find_if(order.begin(), order.end(), [&](std::size_t ai) { return is(ai, dist::MeshAction::Kind::Stream); });
+    const auto gemm = std::find_if(order.begin(), order.end(), [&](std::size_t ai) { return is(ai, dist::MeshAction::Kind::Call); });
+    REQUIRE((stream != order.end() && gemm != order.end()));
+    if (gemm < stream) std::rotate(gemm, stream, stream + 1);   // the stream first: a valid order too (no data between)
+    CHECK_THROWS_WITH(plan_distributed(p, d, order),
+                      ContainsSubstring("a command after the stream at line 29 loads l1[0].a:5, which the stream holds to "
+                                        "the end (reads 0): a held lane takes no other vector"));
+    // Into a lane past the gemm's 16: planned.
+    const dist::DistributedProgram q = dist::lang::parse_distributed(replaced(text, "to l1[0].a:5 reads 0;", "to l1[0].a:20 reads 0;"));
+    dist::DistributedBehavioral lq;
+    lq.run(q, dist::distributed_inputs(q, 4));
+    CHECK_NOTHROW(plan_distributed(q, d, lq.executed()));
+}
+
 TEST_CASE("run_distributed: the L1 stations step 6 runs are refused by name (#962)", "[cycle][dmm][run][l1]") {
     const DeviceSpecification d = deck("kpu_dmm_1x1.json");
     // A stream, a pass and the east receiver: step 6's.
