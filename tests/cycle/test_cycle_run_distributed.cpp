@@ -940,6 +940,63 @@ TEST_CASE("run_distributed: a command that loads a lane a stream holds to the en
     CHECK_THROWS_WITH(plan_distributed(p, d, order),
                       ContainsSubstring("a command after the stream at line 29 loads l1[0].a:5, which the stream holds to "
                                         "the end (reads 0): a held lane takes no other vector"));
+    // A second stream into the held lane: refused, naming both streams.
+    {
+        const std::string twice = replaced(replaced(text, "feed A[0,0] from l3[0]:0 to l2[0]:0 reads 2 via fa;",
+                                                    "feed A[0,0] from l3[0]:0 to l2[0]:0 reads 3 via fa;"),
+                                           "    stream A[0,0] row 3 from l2[0]:0 to l1[0].a:5 reads 0;\n",
+                                           "    stream A[0,0] row 3 from l2[0]:0 to l1[0].a:5 reads 0;\n"
+                                           "    stream A[0,0] row 4 from l2[0]:0 to l1[0].a:5 reads 0;\n");
+        const dist::DistributedProgram t2 = dist::lang::parse_distributed(twice);
+        std::vector<std::size_t> all;   // the actions in their processes' order: a valid sequential order here
+        for (const auto& pr : t2.processes)
+            for (std::size_t ai : pr.actions) all.push_back(ai);
+        CHECK_THROWS_WITH(plan_distributed(t2, d, all),
+                          ContainsSubstring("the stream at line 30 into l1[0].a:5, which the stream at line 29 holds to "
+                                            "the end (reads 0)"));
+    }
+    // A vector op after it: its rows go into the L1 vector buffer, not the array's lanes, so it plans (CodeRabbit on
+    // #970).
+    {
+        const std::string vec = R"(csp 2
+program held_then_add machine mesh(1x1) {
+  tensor A[16,16] int8 tile 16x16 in;
+  tensor X[16,16] int32 tile 16x16 in;
+  tensor Y[16,16] int32 tile 16x16 out;
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel fx : bm.b[0] -> l2[0] slots 1;
+  channel cy : cf[0] -> l2[0] slots 2;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via ld;
+    load X[0,0] to l3[0]:1 reads 1 via ld;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;
+  }
+  process bm.b[0] {
+    feed X[0,0] from l3[0]:1 to l2[0]:1 reads 2 via fx;
+  }
+  process str[0] {
+    stream A[0,0] row 3 from l2[0]:0 to l1[0].a:5 reads 0;
+  }
+  process cf[0] {
+    call add(l2[0]:1, l2[0]:1) to Y[0,0] at l2[0]:2 reads 0 via cy;
+  }
+}
+)";
+        INFO(vec);
+        const dist::DistributedProgram v = dist::lang::parse_distributed(vec);
+        REQUIRE(unsupported(v, d).empty());
+        std::vector<std::size_t> all;
+        for (const auto& pr : v.processes)
+            for (std::size_t ai : pr.actions) all.push_back(ai);
+        std::stable_partition(all.begin(), all.end(), [&](std::size_t ai) {   // the stream before the add
+            return v.actions[ai].kind != dist::MeshAction::Kind::Call;
+        });
+        CHECK_NOTHROW(plan_distributed(v, d, all));
+    }
     // Into a lane past the gemm's 16: planned.
     const dist::DistributedProgram q = dist::lang::parse_distributed(replaced(text, "to l1[0].a:5 reads 0;", "to l1[0].a:20 reads 0;"));
     dist::DistributedBehavioral lq;
@@ -990,6 +1047,33 @@ TEST_CASE("run_distributed: streams, a pass through the array and its collect fr
         }
         CHECK(negative);   // the inputs exercise ReLU
     }
+}
+
+TEST_CASE("run_distributed: one lane streamed, passed and streamed again, as L-B computes it (#962)", "[cycle][dmm][run][l1]") {
+    // A[0,0]'s rows 3 and 9 both through A lane 5: the second stream waits for the first pass to start the lane.
+    // The Streamer's validate and the plan's held-lane check let a lane a pass started take a stream again
+    // (CodeRabbit on #970: a second stream into a lane still held waits forever, and is refused).
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    std::string t = l1_sample("l1_stream_pass_collect.dcsp");
+    for (const auto& [from, to] : std::vector<std::pair<std::string, std::string>>{
+             {"tensor Y[2,16] int8 tile 2x16 out;", "tensor Y[2,16] int8 tile 1x16 out;"},
+             {"to l1[0].a:6 reads 1;", "to l1[0].a:5 reads 1;"},
+             {"    call pass(l1[0].a:5..7) to Y[0,0] at l1[0].east reads 1;\n",
+              "    call pass(l1[0].a:5) to Y[0,0] at l1[0].east reads 1;\n    call pass(l1[0].a:5) to Y[1,0] at l1[0].east reads 1;\n"},
+             {"    collect Y[0,0] from l1[0].east to l2[0]:1 reads 1 via cy;\n",
+              "    collect Y[0,0] from l1[0].east to l2[0]:1 reads 1 via cy;\n    collect Y[1,0] from l1[0].east to l2[0]:1 reads 1 via cy;\n"},
+             {"    drain Y[0,0] from l2[0]:1 to l3[0]:2 reads 1 via dc;\n",
+              "    drain Y[0,0] from l2[0]:1 to l3[0]:2 reads 1 via dc;\n    drain Y[1,0] from l2[0]:1 to l3[0]:2 reads 1 via dc;\n"},
+             {"    push Y[0,0] from l3[0]:2 to dma[0, 0] via st;\n",
+              "    push Y[0,0] from l3[0]:2 to dma[0, 0] via st;\n    push Y[1,0] from l3[0]:2 to dma[0, 0] via st;\n"},
+             {"    store Y[0,0] via st;\n", "    store Y[0,0] via st;\n    store Y[1,0] via st;\n"}})
+        t = replaced(t, from, to);
+    const dist::DistributedProgram p = dist::lang::parse_distributed(t);
+    REQUIRE(unsupported(p, d).empty());
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 7));
+    INFO(report(r));
+    REQUIRE(r.ok);
+    CHECK(r.mismatches.empty());
 }
 
 TEST_CASE("run_distributed: a pass frees the lanes it starts, and a gemm before it may not load them (#962)",
