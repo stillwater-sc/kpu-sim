@@ -80,7 +80,7 @@
       "path": [
         "l2[0].bank[0] read",
         "str[0] write",
-        "l1[0] write"
+        "l1[0].a:5 write"
       ]
     },
     {
@@ -96,7 +96,7 @@
       "tile": "Y[0,0]",
       "blocks": 1,
       "path": [
-        "l1[0] read",
+        "l1[0].east read",
         "cmb[0] write",
         "l2[0].bank[1] write"
       ]
@@ -138,9 +138,9 @@
       ["feed", "A[0,0]", "l2[0].bank[0]", "write", 3, 61, 77],
       ["lane", "A[0,0]", "l2[0].bank[0]", "read", 0, 77, 81],
       ["lane", "A[0,0]", "str[0]", "write", 0, 81, 81.25],
-      ["lane", "A[0,0]", "l1[0]", "write", 0, 81.25, 81.5],
+      ["lane", "A[0,0]", "l1[0].a:5", "write", 0, 81.25, 81.5],
       ["compute", "Y[0,0]", "cf[0]", "push", 0, 82, 146],
-      ["collect", "Y[0,0]", "l1[0]", "read", 0, 146, 146.25],
+      ["collect", "Y[0,0]", "l1[0].east", "read", 0, 146, 146.25],
       ["collect", "Y[0,0]", "cmb[0]", "write", 0, 146.25, 146.5],
       ["collect", "Y[0,0]", "l2[0].bank[1]", "write", 0, 146.5, 150.5]
     ]

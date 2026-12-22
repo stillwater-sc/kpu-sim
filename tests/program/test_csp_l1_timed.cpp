@@ -364,22 +364,41 @@ TEST_CASE("L-T2: a stream and a collect cross their resources, and the values ma
     CHECK(r.lt.value_failure().empty());
     CHECK(value_differences(r.lt.values(), r.lb.values()).empty());
     // Two streams, each one 64-byte block from L2 bank 0 (A[0,0]'s slot) to the lane.
-    CHECK(r.path(Leg::Lane) == std::vector<std::string>{"l2[0].bank[0] read", "str[0] write", "l1[0] write",
-                                                         "l2[0].bank[0] read", "str[0] write", "l1[0] write"});
+    CHECK(r.path(Leg::Lane) == std::vector<std::string>{"l2[0].bank[0] read", "str[0] write", "l1[0].a:5 write",
+                                                         "l2[0].bank[0] read", "str[0] write", "l1[0].a:6 write"});
     // The pass: the fabric's one push; no drain-out.
     CHECK(r.path(Leg::Compute) == std::vector<std::string>{"cf[0] push"});
     CHECK(r.path(Leg::DrainOut).empty());
     // The collect: out of the east receiver, through the Combiner, into l2[0]:1.
-    CHECK(r.path(Leg::Collect) == std::vector<std::string>{"l1[0] read", "cmb[0] write", "l2[0].bank[1] write"});
+    CHECK(r.path(Leg::Collect) == std::vector<std::string>{"l1[0].east read", "cmb[0] write", "l2[0].bank[1] write"});
     // A stream's L2 hop serves one row: a quarter of the row's bytes for an int8 lane of 16, timed as the whole row.
     for (const auto& t : r.lt.transactions())
         if (t.txn.leg == Leg::Lane && t.txn.resource.kind == ResourceKind::L2Bank) {
             const double row = double(r.lt.resources().l2_row_bytes()) / r.lt.resources().rate(ResourceKind::L2Bank);
             CHECK(t.finish - t.start == row);
         }
-    // Its resources: the L1 stations and the Combiner, which the program states.
-    CHECK(r.lt.resources().has({ResourceKind::L1, 0, 0}));
-    CHECK(r.lt.resources().has({ResourceKind::Combiner, 0, 0}));
+    // Its resources: the L1 stations and the Combiner, which the program states. Each L1 stream buffer is its own
+    // resource, with one port: the pass's lanes (a:5..7, half-open: 5 and 6) and its receiver (east), and no other.
+    const Resources& res = r.lt.resources();
+    for (std::uint32_t m : {5u, 6u}) {
+        const ResourceId lane{ResourceKind::L1Lane, 0, m};
+        CHECK(lane.to_string() == "l1[0].a:" + std::to_string(m));
+        REQUIRE(res.has(lane));
+        CHECK(res.ports(lane) == 1);
+    }
+    const ResourceId east{ResourceKind::L1Receiver, 0, 1};
+    CHECK(east.to_string() == "l1[0].east");
+    REQUIRE(res.has(east));
+    CHECK(res.ports(east) == 1);
+    CHECK_FALSE(res.has({ResourceKind::L1Receiver, 0, 0}));   // north: nothing writes it
+    CHECK_FALSE(res.has({ResourceKind::L1Lane, 0, 4}));
+    CHECK_FALSE(res.has({ResourceKind::L1Lane, 0, 7}));
+    CHECK(res.has({ResourceKind::Combiner, 0, 0}));
+    // One-way: every transaction on a lane is a write, every one on a receiver a read.
+    for (const auto& t : r.lt.transactions()) {
+        if (t.txn.resource.kind == ResourceKind::L1Lane) CHECK(t.txn.verb == Verb::Write);
+        if (t.txn.resource.kind == ResourceKind::L1Receiver) CHECK(t.txn.verb == Verb::Read);
+    }
 }
 
 TEST_CASE("L-T2: a wide vector's stream reads as many L2 rows as it takes", "[program][csp][distributed][l1][lt2]") {
@@ -410,7 +429,7 @@ TEST_CASE("L-T2: a gemm into the north receiver has no drain-out; a collect's st
     CHECK(g.lt.value_failure().empty());
     CHECK(value_differences(g.lt.values(), g.lb.values()).empty());
     CHECK(g.path(Leg::DrainOut).empty());
-    CHECK(g.path(Leg::Collect) == std::vector<std::string>{"l1[0] read", "cmb[0] write", "l2[0].bank[2] write"});
+    CHECK(g.path(Leg::Collect) == std::vector<std::string>{"l1[0].north read", "cmb[0] write", "l2[0].bank[2] write"});
     // A bias, added by the Combiner: its read is a side leg, L2 -> the Combiner, and it is in before the result moves.
     std::string t = sample(kGemm);
     const auto edit = [&](const std::string& from, const std::string& to) {
@@ -464,8 +483,11 @@ program plain machine mesh(1x1) {
 }
 )");
     CHECK(r.lt.value_failure().empty());
-    CHECK_FALSE(r.lt.resources().has({ResourceKind::L1, 0, 0}));
-    CHECK_FALSE(r.lt.resources().has({ResourceKind::Combiner, 0, 0}));
+    for (const auto& [id, ports] : r.lt.resources().all()) {
+        CHECK(id.kind != ResourceKind::L1Lane);
+        CHECK(id.kind != ResourceKind::L1Receiver);
+        CHECK(id.kind != ResourceKind::Combiner);
+    }
 }
 
 TEST_CASE("L-T2's record of the L1 stations: their resources are rows, every transaction on one",
@@ -477,8 +499,57 @@ TEST_CASE("L-T2's record of the L1 stations: their resources are rows, every tra
         const record::TileFlowRecord rec = record::build_csp2_lt2_record(r.p, r.lt, r.in, spec, 0);
         std::set<std::string> kinds;
         for (const auto& x : rec.resources) kinds.insert(x.kind);
-        CHECK(kinds.count("l1") == 1);
+        // The stations, one-way and one port each: a pass's lanes and its receiver; a gemm's receiver alone.
+        CHECK(kinds.count("l1lane") == (std::string(f) == kPass ? 1u : 0u));
+        CHECK(kinds.count("l1receiver") == 1);
+        CHECK(kinds.count("l1") == 0);
         CHECK(kinds.count("combiner") == 1);
+        for (const auto& x : rec.resources)
+            if (x.kind == "l1lane" || x.kind == "l1receiver") CHECK(x.ports == 1);
         CHECK(rec.transactions.size() == r.lt.transactions().size());
     }
+}
+
+TEST_CASE("L-T2: an L1 stream buffer is one-way: a lane only written, a receiver only read",
+          "[program][csp][distributed][l1][lt2]") {
+    // Each is tied to one one-directional link of the array's, so it is not double-ported (the user's rule,
+    // 2026-12-22): the Streamer writes a lane, the Combiner reads a receiver, and no hop does the other.
+    const ResourceId a5{ResourceKind::L1Lane, 0, 5}, b3{ResourceKind::L1Lane, 0, kL1LaneB + 3};
+    const ResourceId north{ResourceKind::L1Receiver, 0, 0}, south{ResourceKind::L1Receiver, 0, 2};
+    CHECK(b3.to_string() == "l1[0].b:3");
+    CHECK(south.to_string() == "l1[0].south");
+    CHECK(make_hop(a5, Verb::Write).verb == Verb::Write);
+    CHECK(make_hop(north, Verb::Read).verb == Verb::Read);
+    CHECK_THROWS_WITH(make_hop(a5, Verb::Read), ContainsSubstring("l1[0].a:5 cannot read: an L1 lane is one-way"));
+    CHECK_THROWS_WITH(make_hop(b3, Verb::Push), ContainsSubstring("l1[0].b:3 cannot push: an L1 lane is one-way"));
+    CHECK_THROWS_WITH(make_hop(north, Verb::Write),
+                      ContainsSubstring("l1[0].north cannot write: an L1 receiver is one-way"));
+    CHECK_THROWS_WITH(make_hop(south, Verb::Push), ContainsSubstring("l1[0].south cannot push"));
+    // A wide side's lanes keep their own resources: A lane 65536 is not B lane 0 (CodeRabbit on #975), and an index
+    // that would reach the B lanes' is refused.
+    Resources res(platform::read_spec_file(kDeck).device(0), 1);
+    SlotRef a{};
+    a.pool = SlotRef::Pool::L1;
+    a.station = SlotRef::Station::A;
+    a.slot = 65536;
+    SlotRef b0 = a;
+    b0.station = SlotRef::Station::B;
+    b0.slot = 0;
+    const ResourceId ra = res.add_lane(a), rb = res.add_lane(b0);
+    CHECK_FALSE(ra == rb);
+    CHECK(ra.to_string() == "l1[0].a:65536");
+    CHECK(rb.to_string() == "l1[0].b:0");
+    a.slot = kL1LaneB;
+    CHECK_THROWS_WITH(res.add_lane(a), ContainsSubstring("past the lanes L-T2 can name"));
+}
+
+TEST_CASE("L-T2: a gemm into north and a pass into east use their own receivers, each with its own port",
+          "[program][csp][distributed][l1][lt2]") {
+    const Lt2Run g(sample(kGemm));
+    const Resources& res = g.lt.resources();
+    REQUIRE(res.has({ResourceKind::L1Receiver, 0, 0}));
+    CHECK(res.ports({ResourceKind::L1Receiver, 0, 0}) == 1);
+    CHECK_FALSE(res.has({ResourceKind::L1Receiver, 0, 1}));
+    // The gemm's lanes are its implicit Streamer's: L-T2 times its operand streams on str[0] and cf[0], not on a lane.
+    for (const auto& [id, ports] : res.all()) CHECK(id.kind != ResourceKind::L1Lane);
 }
