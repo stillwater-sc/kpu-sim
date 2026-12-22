@@ -72,12 +72,13 @@ and back.
 `aflow` is already the per-node, per-clock record, with a window, a byte cap, a checker and a reader in the page. The
 banks and slots belong to the same node and the same window, so they are two more streams, not a new record.
 
-**`node<n>.banks`: one record per L2 bank access, 36 bytes.**
+**`node<n>.banks`: one record per L2 bank access, 38 bytes.**
 
 ```
 access := u32 requested     the L2 clock the request first stood at the head of its queue
           u32 served        the L2 clock a bank port served it
           u32 stalls        the clocks of those it waited for its bank's port (a bank conflict, BankStats's count)
+          u32 last_stall    the last of them (0xFFFFFFFF: none): the clock A23 checks
           u16 bank, u8 kind (0 read, 1 write), u8 client,
           u16 port          the BlockMover port of a Move's write or a Writeback's read; else 0
           u16 slot, u16 row the row in its slot (the bank follows from the layout: §3.3)
@@ -160,7 +161,7 @@ served. That is one field on the queued request.
 | A20 ports | no bank serves more reads in an L2 clock than `read_ports`, nor more writes than `write_ports` |
 | A21 stalls | each bank's stalls, by client, are the sum of its accesses' `served − requested`, and equal the run's counters (the manifest's `bank_stats`) |
 | A22 layout | each access's bank is its row's (`(slot · rows_per_slot + row [+ slot if bank_skew]) mod banks`); a fixed-size L2 wraps a transfer's rows over the banks in order |
-| A23 priority | in a clock where a Streamer read waits, no other reader was served by that bank; in one where a Combiner write waits, no BlockMover write was |
+| A23 priority | in the clock an access last waited (`last_stall`), its bank's ports of its kind were all taken: a Streamer read's by Streamer reads only, a Combiner write's by Combiner writes only |
 | A24 slots | every transition is legal (§3.1's causes only); a slot is Free when the run starts, and at its end only a slot the program retains is not; a read is of a slot that is Ready or Reading and holds its tile; a write is of a slot that is Owned |
 | A25 joins | each Streamer read in `banks` is a row in `rows`, and its `served + read_latency` (as KPU clocks) is no later than that row's `returned` |
 | A26 L1 ports | each stream buffer's port makes one access at a time, in its one direction: no lane is written twice in a clock or while it still streams a vector (bar a seamless write, in the clock its last element leaves), no two of its vectors stream in one clock, a receiver column takes at most one word a clock, and one result row leaves the receivers a clock |
