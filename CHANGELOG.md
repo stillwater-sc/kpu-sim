@@ -174,7 +174,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The movement ladder's M6 and M7 rungs** (#937, #962): `m6_stream` (read through the backdoor), `m6_stream_pass`,
   `m7a_collect`, `m7b_collect_relu` and `m7_pass_collect`, each with a sidecar and a negative twin. Sidecars state a
   lane's vector (`vector_of`), a gemm's product (`product_of`) and ReLU (`relu`), worked out by hand. `ladder_records`
-  checks M6's and M7's records. M7's sidecar stated Y's store as 32 bytes; the DMA engine writes a 64-byte block, so the
+  checks M6's and M7's records, and three record twins of M7's.
+- **`dflow_mesh_check.py` E8, roles** (#962): every step's process is its kind's, a stream the Streamer's and a collect
+  the Combiner's. A record naming a collect the Streamer's passed before. M7's sidecar stated Y's store as 32 bytes; the DMA engine writes a 64-byte block, so the
   expectation was wrong.
 - **The movement ladder: one data movement a program, observed as stated at L-B, L-T1, L-T2 and L-CA** (#937).
   `tests/program/ladder/` holds seven rungs:

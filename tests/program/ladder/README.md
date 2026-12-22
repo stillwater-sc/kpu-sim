@@ -124,6 +124,12 @@ M6 and M7 (#962) state their tiles in the forms below, worked out by hand:
 | M3 | `tflow` | `l3[1]:6`'s bank set to 3; it is bank 2 of 4 | TF12 |
 | M3 | `lt2.tflow` | the load's first block moved to the end of the run | TF17, and TF16: the blocks behind it now come first |
 | M2 | `mem.mflow` | the store's DRAM checked against a tRCD no ACT-to-CAS gap meets | M5 |
+| M7 | `lb.dflow` | the collect step's process set to the Streamer | E8: a collect is the Combiner's |
+| M7 | `dflow` | L-CA's first stream step's process set to the Combiner | E8: a stream is the Streamer's |
+| M7 | `lb.dflow` | the collect step's kind set past the record's eight | E1 |
+
+E8 (`dflow_mesh_check.py`, #962) is the rule M7's twins break: every step's process is its kind's, a stream the
+Streamer's and a collect the Combiner's. Before it, a record naming a collect the Streamer's passed.
 
 The records check found that a csp 2 tile-flow record declared one L3 bank and placed every residency in bank 0.
 Its own L-T2 transactions used the slot's bank of the deck's 4, so `l3[1]:6` was bank 0 in one table and bank 2 in

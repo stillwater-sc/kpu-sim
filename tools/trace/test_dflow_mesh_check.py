@@ -130,6 +130,9 @@ def main():
                           patch_step(b, "kind", 0, 7))),
         ("E1", lambda b: (patch_manifest(b, lambda m: m.update(processes=["dma", "bm", "str", "cf"])),
                           patch_step(b, "process", 0, 4))),
+        # E8 (#962): a step by a process its kind is not: step 0 by the Combiner, then by the Streamer.
+        ("E8", lambda b: patch_step(b, "process", 0, 4)),
+        ("E8", lambda b: patch_step(b, "process", 0, 2)),
     ]
     with tempfile.TemporaryDirectory() as tmp:
         for i, (inv, broke) in enumerate(cases):

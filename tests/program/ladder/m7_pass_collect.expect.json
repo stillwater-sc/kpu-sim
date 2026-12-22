@@ -185,6 +185,50 @@
         "read": 256,
         "written": 64
       }
-    }
+    },
+    "twins": [
+      {
+        "record": "lb.dflow",
+        "rule": "E8",
+        "message": "step 5 is a collect by str",
+        "why": "the collect recorded as the Streamer's; a collect is the Combiner's",
+        "edits": [
+          {
+            "table": "steps",
+            "column": "process",
+            "row": 5,
+            "value": 2
+          }
+        ]
+      },
+      {
+        "record": "dflow",
+        "rule": "E8",
+        "message": "step 2 is a stream by cmb",
+        "why": "L-CA's stream recorded as the Combiner's; a stream is the Streamer's",
+        "edits": [
+          {
+            "table": "steps",
+            "column": "process",
+            "row": 2,
+            "value": 4
+          }
+        ]
+      },
+      {
+        "record": "lb.dflow",
+        "rule": "E1",
+        "message": "step 5's kind or process is out of range",
+        "why": "the collect's kind past the record's eight",
+        "edits": [
+          {
+            "table": "steps",
+            "column": "kind",
+            "row": 5,
+            "value": 8
+          }
+        ]
+      }
+    ]
   }
 }
