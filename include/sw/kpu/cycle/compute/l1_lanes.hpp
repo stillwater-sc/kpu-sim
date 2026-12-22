@@ -24,6 +24,11 @@
 // Within a clock the owner calls stream() for every lane, then load() for the blocks landing this
 // clock, then settle(): a lane's last element leaves before the next block loads.
 //
+// A HELD VECTOR (#962, docs/plans/streamer-combiner-instructions.md step 6a): a program's `stream` loads one vector
+// into one lane, and the lane HOLDS it: it streams nothing until its consumer starts it, and one held to the end
+// (`reads 0`) is what the harness reads through the backdoor (backdoor_vector()). A held lane does not hold its
+// credit, so a load into it is the same L1Fault; it is not busy (empty() passes over it), since nothing more leaves it.
+//
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 // ============================================================================
@@ -111,8 +116,11 @@ public:
         if (!l.credit)
             throw L1Fault("cycle::L1LaneBuffers " + who_ + " at cycle " + std::to_string(now) + ": a load into lane " +
                           std::to_string(lane) + " for command " + std::to_string(command) +
-                          " without its credit (its block from command " + std::to_string(l.command) + " has " +
-                          std::to_string(l.left) + " more element" + (l.left == 1 ? "" : "s") + " to stream)");
+                          " without its credit (" +
+                          (l.held ? "it holds command " + std::to_string(l.command) + "'s streamed vector"
+                                  : "its block from command " + std::to_string(l.command) + " has " + std::to_string(l.left) +
+                                        " more element" + (l.left == 1 ? "" : "s") + " to stream") +
+                          ")");
         if (block.empty() || block.size() > capacity_)
             throw std::logic_error("cycle::L1LaneBuffers " + who_ + ": a block of " + std::to_string(block.size()) +
                                    " elements into lane " + std::to_string(lane) + ", which holds 1 to " +
@@ -138,20 +146,54 @@ public:
         return seamless;
     }
 
-    // End of the clock: a lane whose `left` is at most 1 has its credit back.
-    void settle() {
-        for (Lane& l : lanes_)
-            if (!l.credit && l.left <= 1) l.credit = true;
+    // Holds `block` in `lane` (a program's stream, above): it streams nothing. Raises L1Fault unless the lane is
+    // empty and holds its credit: a stream lands only in a lane with nothing left to stream.
+    void hold(Cycle now, std::uint32_t lane, std::vector<std::uint32_t> block, std::uint32_t command) {
+        Lane& l = at(lane);
+        if (!l.credit || l.left != 0)
+            throw L1Fault("cycle::L1LaneBuffers " + who_ + " at cycle " + std::to_string(now) + ": a stream into lane " +
+                          std::to_string(lane) + " for command " + std::to_string(command) + ", which " +
+                          (l.held ? "holds command " + std::to_string(l.command) + "'s vector"
+                                  : "has " + std::to_string(l.left) + " element(s) of command " + std::to_string(l.command) +
+                                        " to stream"));
+        if (block.empty() || block.size() > capacity_)
+            throw std::logic_error("cycle::L1LaneBuffers " + who_ + ": a stream of " + std::to_string(block.size()) +
+                                   " elements into lane " + std::to_string(lane) + ", which holds 1 to " +
+                                   std::to_string(capacity_));
+        l.credit = false;
+        ++l.stats.loads;
+        l.left = static_cast<std::uint32_t>(block.size());
+        l.block = std::move(block);
+        l.command = command;
+        l.first = l.last = l.init = l.negate = l.phase = false;
+        l.k0 = 0;
+        l.held = true;
+        l.start = ~Cycle{0};   // never, until its consumer starts it
     }
 
-    // Every clock: each lane holds its credit exactly when left <= 1.
+    // The harness's read of a lane (#962; csp/backdoor.hpp, not a path of the machine's): the vector it holds, or
+    // nothing when it holds none.
+    [[nodiscard]] std::optional<std::vector<std::uint32_t>> backdoor_vector(std::uint32_t lane) const {
+        const Lane& l = lanes_.at(lane);
+        if (!l.held) return std::nullopt;
+        return l.block;
+    }
+
+    // End of the clock: a lane whose `left` is at most 1 has its credit back; a held one has none.
+    void settle() {
+        for (Lane& l : lanes_)
+            if (!l.credit && !l.held && l.left <= 1) l.credit = true;
+    }
+
+    // Every clock: each lane holds its credit exactly when it holds no vector and left <= 1.
     void check(Cycle now) const {
         for (std::size_t i = 0; i < lanes_.size(); ++i) {
             const Lane& l = lanes_[i];
-            if (l.credit != (l.left <= 1) || l.left > capacity_)
+            if (l.credit != (!l.held && l.left <= 1) || l.left > capacity_)
                 throw std::logic_error("cycle::L1LaneBuffers " + who_ + " at cycle " + std::to_string(now) + ": lane " +
-                                       std::to_string(i) + " has " + std::to_string(l.left) + " elements left and " +
-                                       (l.credit ? "holds" : "does not hold") + " its credit");
+                                       std::to_string(i) + " has " + std::to_string(l.left) + " elements left" +
+                                       (l.held ? ", held," : "") + " and " + (l.credit ? "holds" : "does not hold") +
+                                       " its credit");
         }
     }
 
@@ -163,9 +205,11 @@ public:
     // The place in the command's stream of lane `lane`'s block's first element.
     [[nodiscard]] std::uint32_t k0(std::uint32_t lane) const { return lanes_.at(lane).k0; }
     [[nodiscard]] const LaneStats& stats(std::uint32_t lane) const { return lanes_.at(lane).stats; }
+    [[nodiscard]] bool held(std::uint32_t lane) const { return lanes_.at(lane).held; }
+    // Nothing left to stream: a held vector streams nothing.
     [[nodiscard]] bool empty() const {
         for (const Lane& l : lanes_)
-            if (l.left != 0) return false;
+            if (l.left != 0 && !l.held) return false;
         return true;
     }
 
@@ -178,6 +222,7 @@ private:
         bool first = false, last = false;
         bool init = false, negate = false, phase = false;
         bool credit = true;
+        bool held = false;                       // a stream's vector, held (above)
         Cycle start = 0;                         // the clock its block starts streaming
         Cycle emptied = ~Cycle{0};               // the clock its last element left
         LaneStats stats;

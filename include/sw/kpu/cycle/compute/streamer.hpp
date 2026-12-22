@@ -92,6 +92,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -158,6 +159,14 @@ struct StreamerCommand {
     // every init lands before its reduction starts. NEGATE: the MAC's sign bit, each product subtracted.
     Operand init{};
     bool negate = false;
+    // A STREAM (#962, docs/plans/streamer-combiner-instructions.md step 6a): the program's `stream`, one L2 row (A's
+    // `row`, one lane) of `k` elements into one L1 lane of `side`, which HOLDS the vector (l1_lanes.hpp): the array
+    // takes nothing from it until its consumer starts it. One read and one load: its own chain, with no result.
+    struct Stream {
+        char side = 'A';
+        std::uint32_t lane = 0;
+    };
+    std::optional<Stream> stream = std::nullopt;
 };
 
 // One operand row, Streamer -> Combiner, through the L1 vector buffer: side A, B or C of its command.
@@ -370,6 +379,27 @@ public:
                 w.bytes = std::move(lane);
                 assembling_.erase({w.command, w.side, w.lane});
             }
+            if (c.stream) {   // its vector, held in its lane: the row's first k elements
+                std::vector<std::uint32_t> block(c.k);
+                for (std::uint32_t k = 0; k < c.k; ++k) {
+                    std::uint32_t v = 0;
+                    for (std::uint32_t i = 0; i < config_.element_bytes; ++i)
+                        v |= std::uint32_t((*w.bytes)[std::size_t(k) * config_.element_bytes + i]) << (8 * i);
+                    block[k] = v;
+                }
+                (w.side == 'A' ? a_ : b_).hold(now, w.lane, std::move(block), w.command);
+                if (observer_)
+                    observer_->on_write(now, w.rec, c.k, false,
+                                        std::span<const std::uint8_t>(*w.bytes).first(std::size_t(c.k) * config_.element_bytes),
+                                        config_.element_bytes);
+                if (--loads_left_[w.command] == 0) {
+                    records_[w.command].completed = now;
+                    counters().complete();
+                }
+                awaited_.pop_front();
+                moved = true;
+                continue;
+            }
             if (c.vector) {   // into the L1 vector buffer, whole, for the Combiner
                 const std::size_t side = w.side == 'A' ? 0 : w.side == 'B' ? 1 : 2;
                 Link<VectorRow>* out = vector_out_[side];
@@ -480,9 +510,10 @@ public:
                                (c.init.lanes == 0 || holds(c.init));
             // A merge fires on its partial's staged token (combiner.hpp), so its results never wait.
             const bool slot = !c.result || (c.result->merge ? !staged_[c.result->slot].empty() : held_[c.result->slot]);
-            const bool drain = c.vector || !c.last || !collides(now, c);
+            const bool drain = c.vector || c.stream || !c.last || !collides(now, c);
             // A vector command's rows go to the L1 vector buffer, so it fires only with room for them all.
-            const bool buffer = !c.vector || vector_room(now, c);
+            // A stream lands only in a lane with nothing left to stream (l1_lanes.hpp's hold()): it waits for one.
+            const bool buffer = (!c.vector || vector_room(now, c)) && (!c.stream || lane_free(c));
             if (c.vector && buffer && !buffer_at_) buffer_at_ = now;   // the first clock it had room, as the head
             if (interval && tiles && slot && drain && buffer) {
                 fire(now, c);
@@ -652,6 +683,15 @@ private:
     [[nodiscard]] std::string where(Cycle now) const {
         return "cycle::Streamer " + name() + " at cycle " + std::to_string(now);
     }
+    // A stream's lane has nothing left to stream, holds no vector, and no earlier command's row still loads into it.
+    [[nodiscard]] bool lane_free(const StreamerCommand& c) const {
+        const L1LaneBuffers& l = c.stream->side == 'A' ? a_ : b_;
+        if (l.left(c.stream->lane) != 0 || l.held(c.stream->lane)) return false;
+        return std::none_of(awaited_.begin(), awaited_.end(),
+                            [&](const Awaited& w) { return w.side == c.stream->side && w.lane == c.stream->lane; }) &&
+               std::none_of(pending_.begin(), pending_.end(),
+                            [&](const Pending& p) { return p.side == c.stream->side && p.lane == c.stream->lane; });
+    }
     // The Streamer holds the operand's tile-ready token.
     [[nodiscard]] bool holds(const StreamerCommand::Operand& o) const {
         return tokens_[o.slot].has_value() && tokens_[o.slot]->tile == o.tile;
@@ -662,10 +702,33 @@ private:
     void validate(const StreamerProgram& p) const {
         (void)elements_per_row(config_);   // the element and the row checked
         bool open = false;   // within a chain
+        std::set<std::pair<char, std::uint32_t>> held;   // each lane a stream holds (to the end: nothing starts it)
         for (std::size_t i = 0; i < p.size(); ++i) {
             const StreamerCommand& c = p[i];
             const std::string at = "cycle::Streamer " + name() + ": command " + std::to_string(i) + " (A " +
                                    c.a.tile.to_string() + ", B " + c.b.tile.to_string() + ")";
+            if (c.stream) {   // one L2 row into one lane
+                const std::uint32_t lanes = c.stream->side == 'A' ? config_.a_lanes : config_.b_lanes;
+                if ((c.stream->side != 'A' && c.stream->side != 'B') || c.stream->lane >= lanes)
+                    throw std::invalid_argument(at + ": a stream into " + std::string(1, c.stream->side) + " lane " +
+                                                std::to_string(c.stream->lane) + "; the array has " + std::to_string(lanes));
+                if (c.a.lanes != 1 || c.a.span != 1 || c.a.repeat || c.a.slot >= config_.slots ||
+                    c.a.row >= config_.rows_per_slot || c.b.lanes != 0 || c.halo2.lanes != 0 || c.init.lanes != 0 ||
+                    c.vector || c.result || !c.first || !c.last || open)
+                    throw std::invalid_argument(at + ": a stream reads one L2 row of one slot, and is a chain of its own "
+                                                "with no result");
+                if (c.k == 0 || c.k > lane_depth(config_, c.stream->side) ||
+                    std::uint64_t(c.k) * config_.element_bytes > config_.row_bytes)
+                    throw std::invalid_argument(at + ": a stream of " + std::to_string(c.k) + " elements, into a lane of " +
+                                                std::to_string(lane_depth(config_, c.stream->side)) + " from an L2 row of " +
+                                                std::to_string(config_.row_bytes) + " bytes");
+                // A held lane takes no other vector: a second stream into it would wait for it forever (CodeRabbit
+                // on #970).
+                if (!held.insert({c.stream->side, c.stream->lane}).second)
+                    throw std::invalid_argument(at + ": a stream into " + std::string(1, c.stream->side) + " lane " +
+                                                std::to_string(c.stream->lane) + ", which an earlier stream holds");
+                continue;
+            }
             if (c.vector) {   // its operands are L2 rows, not array lanes
                 using VOp = StreamerCommand::Vector::Op;
                 const VOp op = c.vector->op;
@@ -826,8 +889,13 @@ private:
                         due.push_back(p);
                     }
         };
-        lane_reads(c.a, 'A', now + 1 + lead);
-        lane_reads(c.b, 'B', now + 1 + lead);
+        if (c.stream) {   // its one row, for its lane, on its side's read port
+            Pending p{now + 1, c.stream->side, c.stream->lane, n, c.a.slot, c.a.row, c.a.tile, true, true};
+            due.push_back(p);
+        } else {
+            lane_reads(c.a, 'A', now + 1 + lead);
+            lane_reads(c.b, 'B', now + 1 + lead);
+        }
         // A box pass's second halo (lane C) reads after A's and B's: two reads a clock, as any command's,
         // since the Streamer reads on its schedule and its read link cannot take a third.
         lane_reads(c.halo2, 'C', now + 1 + std::uint64_t(reads) * c.a.span);
@@ -848,7 +916,7 @@ private:
         const auto span = [&](const StreamerCommand::Operand& o, char side, std::uint32_t nv) -> std::int64_t {
             return o.lanes == 0 || c.vector ? 0 : std::int64_t(derivation().read_clock(side, o.lanes - 1, nv - 1)) + 1;
         };
-        std::int64_t interval = std::max({std::int64_t(c.k) * derivation().element_stride(),
+        std::int64_t interval = c.stream ? 1 : std::max({std::int64_t(c.k) * derivation().element_stride(),
                                           std::int64_t(c.a.lanes) * c.a.span, std::int64_t(c.b.lanes) * c.b.span,
                                           (std::int64_t(reads) + c.halo2.lanes) * c.a.span,
                                           span(c.a, 'A', nva), span(c.b, 'B', nvb)});
@@ -859,7 +927,7 @@ private:
         if (c.init.lanes > 0)
             interval = std::max<std::int64_t>(interval, std::int64_t(c.a.lanes) + c.b.lanes - std::int64_t(config_.a_lanes) + 1);
         last_ = Last{now, std::int64_t(lead) + interval};
-        if (c.last && !c.vector) {
+        if (c.last && !c.vector && !c.stream) {
             // Ends only grow (each command fires after the last one's interval, which covers its K), so a drain more
             // than the drain rule's reach behind this end (os: 2h - 2) can collide with nothing later.
             const std::int64_t e = end_of(now, c);
@@ -923,7 +991,7 @@ private:
         }
         // The drain rule holds from the clock after the last one, before `now`, it did not: for each reduction still
         // draining, the largest colliding gap below this clock's (0 when none ever did).
-        if (!c.vector && c.last) {
+        if (!c.vector && !c.stream && c.last) {
             const std::int64_t e = end_of(now, c);
             std::int64_t held = 0;
             for (const Drain& d : drains_) {
@@ -1060,9 +1128,9 @@ inline void check_feeds(const StreamerProgram& commands, const PanelProgram& pan
     std::vector<ArrayRead> array_reads;
     for (const StreamerCommand& c : commands) {
         const auto rows = [&](const StreamerCommand::Operand& o, std::uint32_t d) {
-            return c.vector ? std::uint64_t(o.rows_read()) : L2Action::dense_l2_rows(o.lanes, c.k, d);
+            return c.vector || c.stream ? std::uint64_t(o.rows_read()) : L2Action::dense_l2_rows(o.lanes, c.k, d);
         };
-        if (!c.vector) array_reads.push_back({&c.a, a_depth, 'A', reads[c.a.slot].size()});
+        if (!c.vector && !c.stream) array_reads.push_back({&c.a, a_depth, 'A', reads[c.a.slot].size()});
         reads[c.a.slot].push_back({c.a.tile.to_string(), rows(c.a, a_depth)});
         if (c.b.lanes > 0) {   // a sum has no B
             if (!c.vector) array_reads.push_back({&c.b, b_depth, 'B', reads[c.b.slot].size()});
