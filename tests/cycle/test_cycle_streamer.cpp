@@ -466,6 +466,14 @@ TEST_CASE("A stream command is checked before it runs, and a gemm into its held 
                         ContainsSubstring("a stream of 5 elements, into a lane of 4"));
     REQUIRE_THROWS_WITH(StreamerRig(l2, {stream_command(0, kTileA, 0, 4, 'B', 4)}, options()),
                         ContainsSubstring("a stream into B lane 4; the array has 4"));
+    // A second stream into a lane an earlier one holds would wait for it forever (CodeRabbit on #970); another lane
+    // is fine.
+    const L2Program two{l2_move(0, kTileA, kA, kRow, 4), l2_feed(0, kTileA, 1), l2_feed(0, kTileA, 1), l2_release(0, kTileA)};
+    REQUIRE_THROWS_WITH(StreamerRig(two, {stream_command(0, kTileA, 0, 4, 'A', 1), stream_command(0, kTileA, 1, 4, 'A', 1)},
+                                    options()),
+                        ContainsSubstring("a stream into A lane 1, which an earlier stream holds"));
+    REQUIRE_NOTHROW(StreamerRig(two, {stream_command(0, kTileA, 0, 4, 'A', 1), stream_command(0, kTileA, 1, 4, 'A', 2)},
+                                options()));
     // A held lane 0, then a gemm whose A streams through lane 0: its load faults, naming the held vector.
     const Chain c{4, 4, 4, 1};
     L2Program both{l2_move(0, kTileA, kA, kRow, 4), l2_move(1, kTileB, kB, kRow, 4), l2_feed(0, kTileA, 1),

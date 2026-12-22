@@ -97,6 +97,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -722,6 +723,7 @@ private:
     void validate(const StreamerProgram& p) const {
         (void)elements_per_row(config_);   // the element and the row checked
         bool open = false;   // within a chain
+        std::set<std::pair<char, std::uint32_t>> held;   // each lane a stream holds, until a pass starts it
         for (std::size_t i = 0; i < p.size(); ++i) {
             const StreamerCommand& c = p[i];
             const std::string at = "cycle::Streamer " + name() + ": command " + std::to_string(i) + " (A " +
@@ -742,6 +744,7 @@ private:
                                                 std::to_string(config_.row_bytes) + " bytes");
                 if (c.result->slot >= config_.slots)
                     throw std::invalid_argument(at + ": its result in slot " + std::to_string(c.result->slot));
+                for (std::uint32_t m = 0; m < c.pass->lanes; ++m) held.erase({'A', c.pass->first + m});   // started
                 continue;
             }
             if (c.stream) {   // one L2 row into one lane
@@ -759,6 +762,11 @@ private:
                     throw std::invalid_argument(at + ": a stream of " + std::to_string(c.k) + " elements, into a lane of " +
                                                 std::to_string(lane_depth(config_, c.stream->side)) + " from an L2 row of " +
                                                 std::to_string(config_.row_bytes) + " bytes");
+                // A held lane takes no other vector: a second stream into it would wait for it forever (CodeRabbit
+                // on #970).
+                if (!held.insert({c.stream->side, c.stream->lane}).second)
+                    throw std::invalid_argument(at + ": a stream into " + std::string(1, c.stream->side) + " lane " +
+                                                std::to_string(c.stream->lane) + ", which an earlier stream holds");
                 continue;
             }
             if (c.vector) {   // its operands are L2 rows, not array lanes
