@@ -1264,8 +1264,11 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& source, 
                                   ": a held lane takes no other vector");
                 continue;
             }
-            if (k.pass) {
-                for (std::uint32_t m = 0; m < k.pass->lanes; ++m) held.erase({'A', k.pass->first + m});
+            if (k.pass) {   // it starts vectors streams hold: a lane none loaded is refused here (CodeRabbit on #971)
+                for (std::uint32_t m = 0; m < k.pass->lanes; ++m)
+                    if (held.erase({'A', k.pass->first + m}) == 0)
+                        return refuse("a pass of l1[" + std::to_string(t) + "].a:" + std::to_string(k.pass->first + m) +
+                                      " that no stream before it loads");
                 continue;
             }
             if (k.vector) continue;   // its rows go into the L1 vector buffer, not the array's lanes (CodeRabbit on #970)

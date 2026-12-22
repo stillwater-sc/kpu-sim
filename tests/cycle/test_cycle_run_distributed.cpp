@@ -1106,6 +1106,19 @@ TEST_CASE("run_distributed: a pass frees the lanes it starts, and a gemm before 
     };
     REQUIRE(call("pass") < call("gemm"));   // one process: the pass first
     CHECK_NOTHROW(plan_distributed(p, d, order));
+    // The pass moved before the streams: its lanes hold nothing yet (CodeRabbit on #971).
+    {
+        std::vector<std::size_t> early = lb.executed();
+        const auto pass = std::find_if(early.begin(), early.end(), [&](std::size_t ai) {
+            return p.actions[ai].kind == dist::MeshAction::Kind::Call && p.actions[ai].op == "pass";
+        });
+        const auto stream = std::find_if(early.begin(), early.end(), [&](std::size_t ai) {
+            return p.actions[ai].kind == dist::MeshAction::Kind::Stream;
+        });
+        REQUIRE((pass != early.end() && stream < pass));
+        std::rotate(stream, pass, pass + 1);
+        CHECK_THROWS_WITH(plan_distributed(p, d, early), ContainsSubstring("a pass of l1[0].a:5 that no stream before it loads"));
+    }
     // The gemm moved before the pass (an order the plan is given, as a check of the rule).
     std::rotate(call("pass"), call("gemm"), call("gemm") + 1);
     CHECK_THROWS_WITH(plan_distributed(p, d, order),
