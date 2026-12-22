@@ -723,7 +723,7 @@ private:
     void validate(const StreamerProgram& p) const {
         (void)elements_per_row(config_);   // the element and the row checked
         bool open = false;   // within a chain
-        std::set<std::pair<char, std::uint32_t>> held;   // each lane a stream holds, until a pass starts it
+        std::map<std::pair<char, std::uint32_t>, std::uint32_t> held;   // a lane a stream holds -> its k, until a pass
         for (std::size_t i = 0; i < p.size(); ++i) {
             const StreamerCommand& c = p[i];
             const std::string at = "cycle::Streamer " + name() + ": command " + std::to_string(i) + " (A " +
@@ -744,7 +744,17 @@ private:
                                                 std::to_string(config_.row_bytes) + " bytes");
                 if (c.result->slot >= config_.slots)
                     throw std::invalid_argument(at + ": its result in slot " + std::to_string(c.result->slot));
-                for (std::uint32_t m = 0; m < c.pass->lanes; ++m) held.erase({'A', c.pass->first + m});   // started
+                // It starts vectors earlier streams hold, each its k elements: a pass of a lane no stream holds, or of
+                // a vector of another length, would wait for it forever (CodeRabbit's local review of #962's step 6b).
+                for (std::uint32_t m = 0; m < c.pass->lanes; ++m) {
+                    const auto h = held.find({'A', c.pass->first + m});
+                    if (h == held.end() || h->second != c.k)
+                        throw std::invalid_argument(at + ": a pass of A lane " + std::to_string(c.pass->first + m) + ", " +
+                                                    std::to_string(c.k) + " elements, which " +
+                                                    (h == held.end() ? std::string("no earlier stream holds")
+                                                                     : "a stream holds with " + std::to_string(h->second)));
+                    held.erase(h);   // started
+                }
                 continue;
             }
             if (c.stream) {   // one L2 row into one lane
@@ -764,7 +774,7 @@ private:
                                                 std::to_string(config_.row_bytes) + " bytes");
                 // A held lane takes no other vector: a second stream into it would wait for it forever (CodeRabbit
                 // on #970).
-                if (!held.insert({c.stream->side, c.stream->lane}).second)
+                if (!held.emplace(std::make_pair(c.stream->side, c.stream->lane), c.k).second)
                     throw std::invalid_argument(at + ": a stream into " + std::string(1, c.stream->side) + " lane " +
                                                 std::to_string(c.stream->lane) + ", which an earlier stream holds");
                 continue;

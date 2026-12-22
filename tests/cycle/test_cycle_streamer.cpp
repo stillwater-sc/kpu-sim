@@ -412,6 +412,11 @@ TEST_CASE("A held vector (#962): a stream's lane holds it, streams nothing, and 
     one.settle();
     one.check(0);
     CHECK_FALSE(one.credit(0));
+    // Started by a pass, its one element left: the lane holds its credit at once, as check() requires, before the
+    // end of the clock settles it (CodeRabbit's local review of step 6b).
+    one.start(1, 0, 1);
+    one.check(1);
+    CHECK(one.credit(0));
 }
 
 namespace {
@@ -423,6 +428,21 @@ StreamerCommand stream_command(std::uint32_t slot, const TileID& tile, std::uint
     return c;
 }
 }  // namespace
+
+TEST_CASE("A pass is checked against the streams it starts (#962)", "[cycle][streamer][l1][stream]") {
+    // A pass of a lane no stream holds, or of a vector of another length, would wait for it forever: validate refuses
+    // it (CodeRabbit's local review of step 6b).
+    const L2Program l2{l2_move(0, kTileA, kA, kRow, 4), l2_feed(0, kTileA, 1), l2_release(0, kTileA)};
+    const auto pass = [](std::uint32_t first, std::uint32_t lanes, std::uint32_t k) {
+        StreamerCommand c{{0, kTileB, 0, lanes}, {}, k, true, true, StreamerCommand::Result{1, kTileB, {}, false}};
+        c.pass = StreamerCommand::Pass{first, lanes};
+        return c;
+    };
+    REQUIRE_THROWS_WITH(StreamerRig(l2, {stream_command(0, kTileA, 0, 4, 'A', 1), pass(1, 1, 3)}, options()),
+                        ContainsSubstring("a pass of A lane 1, 3 elements, which a stream holds with 4"));
+    REQUIRE_THROWS_WITH(StreamerRig(l2, {stream_command(0, kTileA, 0, 4, 'A', 1), pass(1, 2, 4)}, options()),
+                        ContainsSubstring("a pass of A lane 2, 4 elements, which no earlier stream holds"));
+}
 
 TEST_CASE("A stream command (#962): one L2 read into one lane, which holds the row's first k elements",
           "[cycle][streamer][l1][stream]") {

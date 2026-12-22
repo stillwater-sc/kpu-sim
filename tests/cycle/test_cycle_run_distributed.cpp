@@ -1124,6 +1124,12 @@ TEST_CASE("run_distributed: the L1 stations L-CA does not run yet are refused by
         south = replaced(south, from, to);
     CHECK_THAT(unsupported(dist::lang::parse_distributed(south), d),
                ContainsSubstring("the south receiver (a pass of B lanes): L-CA does not run it yet (#962)"));
+    // ReLU on a uint8 pass: the east receiver's ReLU reads its elements signed (CodeRabbit's local review of step 6b).
+    std::string u8 = replaced(l1_sample("l1_stream_pass_collect.dcsp"), "tensor A[16,16] int8", "tensor A[16,16] uint8");
+    u8 = replaced(replaced(u8, "tensor Y[2,16] int8", "tensor Y[2,16] uint8"), "to l2[0]:1 reads 1 via cy;",
+                  "to l2[0]:1 reads 1 via cy then relu;");
+    CHECK_THAT(unsupported(dist::lang::parse_distributed(u8), d), ContainsSubstring("with ReLU on int8 at most"));
+    CHECK(unsupported(dist::lang::parse_distributed(replaced(u8, " then relu;", ";")), d).empty());
     const std::string relu = l1_sample("l1_gemm_collect.dcsp");
     // A gemm into north held to the end, read only through the harness's backdoor.
     std::string held = replaced(relu, "at l1[0].north reads 1;", "at l1[0].north reads 0;");

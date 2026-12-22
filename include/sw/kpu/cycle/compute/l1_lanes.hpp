@@ -188,6 +188,9 @@ public:
         l.command = command;
         l.pass = true;
         l.start = now + 1;
+        // Started, it holds its credit as any lane does with at most one element left: a one-element vector's at once
+        // (check() requires it; CodeRabbit's local review of #962's step 6b).
+        if (l.left <= 1) l.credit = true;
     }
 
     // The harness's read of a lane (#962; csp/backdoor.hpp, not a path of the machine's): the vector it holds, or
