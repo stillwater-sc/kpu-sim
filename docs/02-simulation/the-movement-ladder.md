@@ -21,12 +21,20 @@ what each rung proves, how to run one, and how to read its run in the debug serv
 | M5 | an L2 slot -> an L3 slot | The drain mover writes its own node's L3. |
 | C1 | DRAM -> L3 -> L2 -> L3 -> DRAM | M1, M4, M5 and M2 compose: the stored tile is the input. |
 | C2 | L3 -> L3 -> L2 | M3 and M4 compose, across nodes. |
+| M6 | one L2 row -> one L1 stream buffer | The Streamer reads one L2 row into one A lane, which holds the vector. No path of the machine's reads a held lane: it is observed only through the harness's backdoor (#962's decision 2a), at L-B and at L-CA. |
+| M6, by the program | an L2 row -> an L1 lane -> the identity pass -> the east receiver -> L2 | The same stream, observed through the machine's own path: the pass carries the vector across the PE array unchanged, and the Combiner writes it into L2, bit for bit. |
+| M7a | the north receiver -> an L2 slot | The Combiner collects a gemm's result from the north receiving buffer and writes it directly: C = AB, each element its int32 sum. |
+| M7b | the north receiver -> ReLU -> an L2 slot | The same collect, transformed: the Combiner applies ReLU as it writes. |
+| M7 | DRAM -> L3 -> L2 -> two L1 lanes -> pass -> ReLU -> L2 -> L3 -> DRAM | M1, M4, two M6 streams, the pass, M7b's collect, M5 and M2 compose: the stored tile is the input's two rows, through ReLU. |
 
 Every rung is checked at each level:
-- **L-B:** which slots hold which tile at the end, with the input's words. No other slot holds anything.
+- **L-B:** which slots hold which tile at the end, with the words the sidecar works out by hand from the inputs: the
+  input's for a move, a row of it for a stream, a product for a gemm, through ReLU for a collect with it. No other
+  slot holds anything. An L1 station is read only through the backdoor, and a rung that reads one says so.
 - **L-T1:** its legs, in order, each with its process and slot.
 - **L-T2:** each leg's 64-byte blocks, and each block's path of resources and verbs.
-- **L-CA:** the machine runs it, with L-B's values.
+- **L-CA:** the machine runs it, with L-B's values. A lane held to the end is compared with L-B's through the
+  backdoor, one log line each side.
 - **The records:** every record passes its checker; each L3 residency's address and each DMA engine's DRAM traffic
   are as stated.
 
@@ -74,11 +82,12 @@ If a view disagrees with the sidecar, that is a finding. It is in the level, or 
 expectation. The ladder found two this way:
 - a tile-flow record put every L3 residency in bank 0, while its own L-T2 transactions used the slot's bank (#958);
 - a hand-written sidecar (C2's) named a push between L3s `push` at L-T1. The level, like M3's sidecar, says `hop`:
-  the expectation was wrong.
+  the expectation was wrong;
+- M7's sidecar stated the store of Y, a 2 x 16 int8 tile, as 32 bytes written. The DMA engine writes whole 64-byte
+  blocks, and L-T2 counts the store as one block, so the record's 64 bytes are right: the expectation was wrong.
 
 ## Not yet
 
-- **M6/M7:** a Streamer's L2 row into one L1 stream buffer, and a drain-out. They wait until L1 is modelled (#389,
-  #390).
+- **A pass of B lanes** into the south receiver, and a receiver held to the end: L-CA refuses both by name (#962).
 - **A generator:** `kpu-csp-gen --algo move`, which would write a rung and its expected observations. The sweep
   generates its programs in the test instead.

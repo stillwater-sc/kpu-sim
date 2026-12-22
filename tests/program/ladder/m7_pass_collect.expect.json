@@ -183,7 +183,7 @@
         "loads": 1,
         "stores": 1,
         "read": 256,
-        "written": 32
+        "written": 64
       }
     }
   }

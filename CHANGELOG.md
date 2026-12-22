@@ -161,6 +161,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **L-CA runs the L1 stations: streams, the identity pass, and the Combiner's collect** (#962,
+  `docs/plans/streamer-combiner-instructions.md` steps 5 and 6). Each is checked against L-B.
+  - **A gemm into the north receiver and its `collect`** run as one Streamer command, with the collect's L2 slot,
+    reads and stages (M7a, M7b). The values and cycles are the single call's.
+  - **A `stream`** reads one L2 row into one L1 lane, which holds the vector. A lane held to the end is compared with
+    L-B's through the harness's backdoor (`L1Lanes::backdoor_vector`, `DistributedRun::backdoor`).
+  - **A `pass`** starts the vectors its A lanes hold. The PE array hands each element, marked `pass`, east with no
+    MAC, and the Combiner's east receiving buffer writes each row into the collect's L2 slot, with ReLU when the
+    collect has it.
+  - Refused by name: a pass of B lanes into the south receiver, and a receiver held to the end.
+- **The movement ladder's M6 and M7 rungs** (#937, #962): `m6_stream` (read through the backdoor), `m6_stream_pass`,
+  `m7a_collect`, `m7b_collect_relu` and `m7_pass_collect`, each with a sidecar and a negative twin. Sidecars state a
+  lane's vector (`vector_of`), a gemm's product (`product_of`) and ReLU (`relu`), worked out by hand. `ladder_records`
+  checks M6's and M7's records. M7's sidecar stated Y's store as 32 bytes; the DMA engine writes a 64-byte block, so the
+  expectation was wrong.
 - **The movement ladder: one data movement a program, observed as stated at L-B, L-T1, L-T2 and L-CA** (#937).
   `tests/program/ladder/` holds seven rungs:
   - M1, a load, on the 1x1 and on another node of the 2x2;

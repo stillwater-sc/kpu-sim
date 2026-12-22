@@ -23,6 +23,11 @@ that diverges).
 | M5 | `m5_drain` | L2 slot -> L3 slot, the drain mover | 1x1 |
 | C1 | `c1_round_trip` | DRAM -> L3 -> L2 -> L3 -> DRAM, M1, M4, M5 and M2 in turn: the stored tile is the input's | 1x1 |
 | C2 | `c2_push_then_feed` | L3 -> a neighbour's L3 -> its L2, M3 then M4 | 2x2 |
+| M6 | `m6_stream` | one L2 row -> one L1 stream buffer, the Streamer's stream into A lane 5, held (read through the backdoor) | 1x1 |
+| M6 | `m6_stream_pass` | the same stream, then the identity pass into the east receiver and the Combiner's collect into L2 | 1x1 |
+| M7a | `m7a_collect` | a gemm's result from the north receiver -> one L2 slot, written directly | 1x1 |
+| M7b | `m7b_collect_relu` | the same collect through ReLU | 1x1 |
+| M7 | `m7_pass_collect` | DRAM -> L3 -> L2 -> two L1 lanes -> pass -> ReLU -> L2 -> L3 -> DRAM | 1x1 |
 
 C1 and C2 are compositions. Each step's observations are its rung's, and the composition shows they hold together,
 not only alone.
@@ -51,6 +56,11 @@ the rule it breaks. A checker that passes the broken twin checks nothing.
 | `m4_feed_twin_wrong_slot` | a feed from a slot the load did not fill | csp-check D4 |
 | `m4b_twin_pivot_unloaded` | a permuted feed whose pivot slot nothing fills | csp-check D4 |
 | `m5_drain_twin_other_node` | a drain into another node's L3 | the reader (the program's structure) |
+| `m6_stream_twin_lane_outside` | a stream into A lane 64 of a 64-row array | csp-check D4 |
+| `m6_stream_pass_twin_reads_twice` | a lane that declares 2 reads: an L1 station streams its contents once | the reader |
+| `m7a_collect_twin_wrong_receiver` | a collect from the east receiver, which nothing fills | csp-check D4 |
+| `m7b_collect_relu_twin_held_receiver` | a gemm that holds the north receiver to the end, read by the collect | csp-check D4 |
+| `m7_pass_collect_twin_collect_lane` | a collect from an L1 lane, which is no receiver | the reader |
 
 A twin's sidecar names its refuser and the rule, and a piece of the message:
 
@@ -78,8 +88,20 @@ Every accepted case holds the input tile in its slot at L-B, and nothing else. I
 four 64-byte blocks `memory[c] -> dma[c, e] -> l3[n].bank[s % 4]` at L-T2. It runs at L-CA with L-B's values.
 Breaking the bank rule in the test fails all 272 accepted cases; breaking the edge rule fails 32.
 
-Not yet:
-- **M6/M7**, a Streamer's L2 row into one L1 stream buffer, and a drain-out. They wait until L1 is modelled (#389, #390; the user's decision, 2026-12-20).
+M6 and M7 (#962) state their tiles in the forms below, worked out by hand:
+
+```json
+"l1[0].a:5": {"tile": "A[0,0] row 3", "vector_of": "A[0,0]", "row": 3}
+"l2[0]:2":   {"tile": "C[0,0]", "product_of": ["A[0,0]", "B[0,0]"], "relu": true}
+"stored":    [{"tile": "Y[0,0]", "rows_of": "A[0,0]", "order": [3, 9], "relu": true}]
+```
+
+- **`vector_of`:** one row (`row`) or column (`col`) of a tile, as an L1 lane holds it.
+- **`product_of`:** the product of two tiles, each element its sum in the held tile's number system.
+- **`relu`:** each element's max with 0, in the held tile's number system.
+- **An L1 station** (`l1[n].a:m`, `l1[n].north`) is read only through the harness's backdoor (#962's decision 2a). A
+  rung that names one in `lb` says `"observed": "backdoor"`, and its `lca.backdoor_lanes` counts the lanes L-CA
+  compares with L-B's that way.
 
 ## The machine records
 
@@ -157,3 +179,5 @@ disagrees with it is a finding: in that level, or in the reasoning behind the ex
   takes: resource and verb, in ADR 0002 §3.3's vocabulary (`distributed_resource.hpp`). A slot's bank is the slot
   mod the deck's banks; a 16 x 16 int8 tile is 256 bytes, 4 blocks.
 - **`lca.ok`:** whether the machine runs it to the end with L-B's values.
+- **`lca.backdoor_lanes`:** for a rung observed through the backdoor, the L1 lanes held to the end, each compared with
+  L-B's through it.
