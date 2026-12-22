@@ -285,6 +285,30 @@ TEST_CASE("The pass (#962): an A element marked `pass` makes no MAC and leaves t
     CHECK(r.array.pe_cycles(2, 3).useful == 0);
 }
 
+TEST_CASE("A pass on a row a gemm's B crosses makes no product, and its clocks are padded (#962)", "[cycle][array][pass]") {
+    // A one-row gemm on row 0 sends its B down every column; a pass on row 2 meets it there. The pass's PEs make no
+    // MAC, so none of their clocks is useful (CodeRabbit's local review of step 6b).
+    Bench r(4, 4);
+    auto& east = r.sim.add<EastSink>("east", r.kpu);
+    std::vector<Link<L1Element>*> e;
+    for (std::uint32_t i = 0; i < 4; ++i) e.push_back(&r.sim.link<L1Element>("east " + std::to_string(i), r.array, east, 2));
+    r.array.connect_east(e);
+    east.connect(e);
+    const Matrix a = operand(1, 1, 8), b = operand(2, 8, 4);
+    r.drv.stream(1, a, b, 0, true, true);
+    r.drv.pass(3, 2, {1, 2, 3, 4, 5, 6, 7, 8}, 1);   // B's element k reaches row 2, column j, at 1 + j + k + 2
+    REQUIRE(r.sim.run_until_idle(kLimit));
+    bool met = false;
+    for (std::uint32_t j = 0; j < 4; ++j) {
+        CAPTURE(j);
+        CHECK(r.array.pe_cycles(2, j).useful == 0);
+        CHECK(r.array.pe_cycles(2, j).padded == 8);
+    }
+    for (const auto& m : r.array.macs()) met = met || m.row == 2;
+    CHECK_FALSE(met);
+    CHECK(east.got().size() == 8);
+}
+
 TEST_CASE("The pass with no east receiver connected is refused as it reaches the edge (#962)", "[cycle][array][pass]") {
     Bench r(2, 2);
     r.drv.pass(1, 0, {1, 2}, 0);

@@ -268,7 +268,7 @@ public:
                     }
                 }
                 PeCycles& pc = pe_cycles_[std::size_t(i) * C + j];
-                if (p.a.valid) ++(p.b.valid ? pc.useful : pc.padded);
+                if (p.a.valid) ++(p.b.valid && !p.a.pass ? pc.useful : pc.padded);   // a pass makes no product
                 else ++(p.c_up.valid ? pc.draining : pc.waiting);
                 Result out = p.c_up;
                 // A pass's element (#962, step 6b): the PE makes no MAC and hands A east as it is (the latch, below).

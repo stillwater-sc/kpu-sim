@@ -341,7 +341,10 @@ inline std::string unsupported(const dist::DistributedProgram& source, const pro
                     if (a.args[m].slot != a.args[0].slot + m)
                         return at + "a pass of lanes that are not consecutive: the east receiver's row m is lane first + m";
                 if (w != node.element_bytes || std::uint64_t(sh.cols) * w > node.l2.row_bytes ||
-                    a.args[0].slot + a.args.size() > node.fabric_rows || (!a.epilogue.empty() && node.fp32_mac))
+                    a.args[0].slot + a.args.size() > node.fabric_rows ||
+                    // The east receiver's ReLU reads each element signed (combiner.hpp's east_row): int8's only, never
+                    // a uint8 one (CodeRabbit's local review of #962's step 6b).
+                    (!a.epilogue.empty() && (node.fp32_mac || y->type != "int8")))
                     return at + "a pass into " + a.tile.to_string() + " (" + y->type + ", " + std::to_string(sh.rows) + " x " +
                            std::to_string(sh.cols) + "): the array passes its own operands (" +
                            std::to_string(node.element_bytes) + " bytes), a row an L2 row, on its " +
