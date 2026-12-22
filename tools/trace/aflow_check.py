@@ -377,9 +377,9 @@ def _l2(n):
     ok = isinstance(l2, dict) and all(k in l2 for k in L2_KEYS) and isinstance(l2["bank_skew"], bool) and \
         isinstance(l2["period_ps"], (int, float)) and not isinstance(l2["period_ps"], bool) and \
         math.isfinite(l2["period_ps"]) and l2["period_ps"] > 0 and \
-        all(_int(l2[k], 1, 0x10000) is not None for k in L2_KEYS if k not in ("period_ps", "bank_skew", "row_bytes",
-                                                                             "read_latency"))
-    ok = ok and _int(l2["row_bytes"], 1, NEVER) is not None and _int(l2["read_latency"], 1, NEVER) is not None
+        all(_int(l2[k], 1, 0x10000) is not None for k in ("slots", "rows_per_slot", "banks", "movers"))
+    # the counts the record holds in u16 fields above; the L2's u32 capacities below (L2::Config)
+    ok = ok and all(_int(l2[k], 1, NEVER) is not None for k in ("row_bytes", "read_latency", "read_ports", "write_ports"))
     if not ok:
         raise Unreadable(f"node {n.get('node')!r}: its l2 {l2!r} does not say its {', '.join(L2_KEYS)} (positive "
                          f"integers, a positive period and a boolean skew)")
@@ -653,6 +653,9 @@ def _check_banks(rep, node, limit, whole):
     by_clock = defaultdict(list)
     sums = [{"reads": 0, "writes": 0, "stalls": 0, "waited": [0] * len(CLIENTS)} for _ in range(B)]
     for i, a in enumerate(acc):
+        if i and a["served"] < acc[i - 1]["served"]:   # A0: in the order the L2 served them (one clock may serve several)
+            bad("A0", f"access {i} was served at L2 clock {a['served']}, before access {i - 1}'s {acc[i - 1]['served']}: "
+                      f"the stream is in service order")
         what = (f"access {i} ({CLIENTS[a['client']] if a['client'] < len(CLIENTS) else 'client ' + str(a['client'])} "
                 f"of slot {a['slot']} row {a['row']}, served at L2 clock {a['served']})")
         # A22: a row of the L2, in its row's bank, and a client of its kind

@@ -1157,6 +1157,7 @@ class AflowCheckSelfTest(unittest.TestCase):
         t = max(a["served"] for a in three)
         for a in three:
             a["served"] = t
+        self.b.banks.sort(key=lambda a: a["served"])   # the stream stays in service order (A0)
         self.fails("A20")
 
     def test_an_access_off_its_rows_bank_fails_A22(self):
@@ -1253,6 +1254,17 @@ class AflowCheckSelfTest(unittest.TestCase):
         code, rep, _ = run(self.b.dir)
         self.assertEqual(code, 1)
         self.assertEqual({v["invariant"] for v in rep["violations"]}, {"A0"})
+
+    def test_accesses_out_of_service_order_fail_A0(self):   # CodeRabbit on #979
+        i = next(i for i in range(1, len(self.b.banks)) if self.b.banks[i]["served"] > self.b.banks[i - 1]["served"])
+        self.b.banks[i - 1], self.b.banks[i] = self.b.banks[i], self.b.banks[i - 1]
+        self.fails("A0")
+
+    def test_ports_past_a_u16_read(self):   # CodeRabbit on #979: the L2's port counts are u32s
+        n = self.b.manifest["nodes"][0]
+        n["l2"]["read_ports"] = n["l2"]["write_ports"] = 65537
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 0, err or rep["violations"][:3])
 
     def test_a_node_without_its_l2_is_not_checked_for_A20_A23(self):
         n = self.b.manifest["nodes"][0]
