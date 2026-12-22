@@ -139,6 +139,12 @@ kpu_set_target_options(test_movement_ladder)
 set_target_properties(test_movement_ladder PROPERTIES FOLDER "Tests/Cycle")
 add_test(NAME test_movement_ladder COMMAND test_movement_ladder)
 set_tests_properties(test_movement_ladder PROPERTIES LABELS "cycle;program;ladder;v0.11" WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+# Each sidecar's lt2_timed section is the rules' (tests/program/ladder/lt2_by_hand.py): an edited time fails here.
+find_program(KPU_PYTHON3 NAMES python3 python)
+if(KPU_PYTHON3)
+    add_test(NAME ladder_lt2_by_hand COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tests/program/ladder/lt2_by_hand.py)
+    set_tests_properties(ladder_lt2_by_hand PROPERTIES LABELS "program;ladder;v0.11")
+endif()
 
 # The mesh machine's L2 banks and hardware timing (one format, M5-2e): banks time, never change values; a violation fails.
 add_executable(test_cycle_mesh_l2 test_cycle_mesh_l2.cpp)

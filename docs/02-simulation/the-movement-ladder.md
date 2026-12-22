@@ -32,7 +32,8 @@ Every rung is checked at each level:
   input's for a move, a row of it for a stream, a product for a gemm, through ReLU for a collect with it. No other
   slot holds anything. An L1 station is read only through the backdoor, and a rung that reads one says so.
 - **L-T1:** its legs, in order, each with its process and slot.
-- **L-T2:** each leg's 64-byte blocks, and each block's path of resources and verbs.
+- **L-T2:** each leg's 64-byte blocks, and each block's path of resources and verbs; and the schedule: each leg's
+  span and every transaction's start and finish, worked out by hand from the decks' rates.
 - **L-CA:** the machine runs it, with L-B's values. A lane held to the end is compared with L-B's through the
   backdoor, one log line each side.
 - **The records:** every record passes its checker; each L3 residency's address and each DMA engine's DRAM traffic

@@ -161,6 +161,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The movement ladder times L-T2: every transaction's start and finish, worked out by hand** (#937). Each rung's
+  sidecar gains `lt2_timed`: the makespan, each leg's span, and every transaction (leg, tile, resource, verb, block,
+  start, finish), in the run's order. `test_movement_ladder` runs `DistributedResource` and checks all three, a time
+  within 1e-3 cycle. `tests/program/ladder/lt2_by_hand.py` writes the sections from the decks' rates and the plan's
+  rules (§3.3), restated apart from `distributed_resource.hpp`; run without `--write`, it checks that they are the
+  rules'. The paths alone pass a schedule the times refuse:
+  - **one DRAM channel** in place of the deck's two: every rung fails;
+  - **hops run one after another**, not pipelined: every rung fails;
+  - **a permuted tile written before its pivot is read**: M4b fails, and only it.
+  All ten rungs matched as first written. On these decks the L2 bank is the slowest hop by far: a 16x16 int8 tile's
+  rows fill 16 L2 rows of 64 bytes, at a quarter of the clock, so each 64-byte block holds the bank for 16 cycles,
+  and a feed or a drain takes 66 cycles against a load's 11. L-CA's calibration (#938) is where that is checked.
 - **L-CA runs the L1 stations: streams, the identity pass, and the Combiner's collect** (#962,
   `docs/plans/streamer-combiner-instructions.md` steps 5 and 6). Each is checked against L-B.
   - **A gemm into the north receiver and its `collect`** run as one Streamer command, with the collect's L2 slot,
