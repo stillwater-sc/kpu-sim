@@ -1205,9 +1205,15 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& source, 
         for (std::size_t c = 0; c < cmds.size(); ++c) {
             const StreamerCommand& k = cmds[c];
             if (k.stream) {
-                held[{k.stream->side, k.stream->lane}] = stream_line.at({t, c});
+                const auto [it, fresh] = held.emplace(std::make_pair(k.stream->side, k.stream->lane), stream_line.at({t, c}));
+                if (!fresh)
+                    return refuse("the stream at line " + std::to_string(stream_line.at({t, c})) + " into l1[" +
+                                  std::to_string(t) + "]." + (k.stream->side == 'A' ? "a:" : "b:") +
+                                  std::to_string(k.stream->lane) + ", which the stream at line " + std::to_string(it->second) +
+                                  " holds to the end (reads 0): a held lane takes no other vector");
                 continue;
             }
+            if (k.vector) continue;   // its rows go into the L1 vector buffer, not the array's lanes (CodeRabbit on #970)
             for (const auto& [lane, line] : held)
                 if (lane.second < (lane.first == 'A' ? k.a.lanes : k.b.lanes))
                     return refuse("a command after the stream at line " + std::to_string(line) + " loads l1[" +
