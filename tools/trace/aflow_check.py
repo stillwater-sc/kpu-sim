@@ -98,6 +98,20 @@ reported as not checked for it, never as passing it:
                     (north). The offset is the command's most common one, so an element off it is named with the clock
                     the map gives it. The map must hold C (u = (0, 0, 1)): only then do A and B cross those edges
 
+Version 6 records (#390; docs/plans/resource-occupancy-per-clock.md §3.1) add the L2's banks: every access a bank port
+served, in L2 clocks, and the L2's own counters (the manifest's bank_stats). Four invariants hold them; a node whose L2
+was not observed (its l2 null) is reported as not checked for them:
+    A20 ports       no bank serves more reads in an L2 clock than its read_ports, nor more writes than its write_ports
+    A21 stalls      each access's stalls (the clocks it stood at its queue's head with its bank's ports taken) fit its
+                    wait (served - requested), and its last stall is one of those clocks; each bank's reads, writes and
+                    stalls, by client, sum to its bank_stats: equal on a run that finished with its record whole, no
+                    more than them otherwise (a request still waiting when the run stopped was never served)
+    A22 layout      each access names a slot and row of the L2, is in that row's bank ((slot * rows_per_slot + row
+                    [+ slot with bank_skew]) mod banks), and its client its kind (reads 0-3, writes 4-6), and only a
+                    Move's write or a Writeback's read names a BlockMover port
+    A23 priority    in the clock an access last waited for its bank, the bank's ports of its kind were all taken; a
+                    Streamer read's by Streamer reads only (it is served first), a result write's by result writes only
+
 --summary adds, per lane and over the run: the narrowest slack (written - returned, the clocks a row waited for its
 write once back: read_delay less its round trip, while the write schedule holds), over every row that read L2 (an
 init or vector row's too); and per A and B lane, the seamless writes and the bubbles (clocks a lane sat empty between
@@ -129,11 +143,19 @@ RESULT = struct.Struct("<3IHHHBB")      # version 4: a result row in the receivi
 RWORD = struct.Struct("<IHHHBB")        # version 4: a result word into a phase FIFO, 12 bytes
 RESULT_KEYS = ("first_in", "whole", "written", "command", "row", "slot", "phase", "flags")
 RWORD_KEYS = ("clock", "col", "command", "row", "phase", "flags")
+BANK = struct.Struct("<4IHBBHHHIBBHHH")   # version 6: an L2 bank access, 38 bytes
+BANK_KEYS = ("requested", "served", "stalls", "last_stall", "bank", "kind", "client", "port", "slot", "row", "request",
+             "matrix", "flags", "ti", "tj", "tk")
+# The L2's clients (its Waiter): the readers, then the writers.
+CLIENTS = ("streamer read", "writeback read", "partial read", "panel read", "result write", "mover write", "panel write")
+STREAMER_READ, WRITEBACK_READ, RESULT_WRITE, MOVER_WRITE = 0, 1, 4, 5
+L2_KEYS = ("period_ps", "slots", "rows_per_slot", "banks", "row_bytes", "read_latency", "read_ports", "write_ports",
+           "movers", "bank_skew")
 RW_PADDED = 1
 # A fire's gates, in the stream's order after `fired`, and their binding bits (bit i: GATES[i]); bit 15: a merge.
 GATES = ("order", "interval", "a", "b", "init", "halo", "slot", "drain", "buffer")
 G_MERGE = 1 << 15
-VERSIONS = (1, 2, 3, 4, 5)
+VERSIONS = (1, 2, 3, 4, 5, 6)
 
 LOC_A, LOC_B, LOC_CIN, LOC_INIT, LOC_ACC, LOC_NORTH = range(6)
 LOC_NAMES = ("A", "B", "C-in", "init", "accumulator", "north register")
@@ -250,7 +272,7 @@ def load(bundle):
     if not isinstance(man, dict) or man.get("format") != "kpu-aflow":
         raise Unreadable("manifest.json is not a kpu-aflow manifest")
     if _int(man.get("version"), VERSIONS[0], VERSIONS[-1]) is None:
-        raise Unreadable(f"version {man.get('version')!r}; this checker reads versions 1 to 5 (the integers)")
+        raise Unreadable(f"version {man.get('version')!r}; this checker reads versions 1 to 6 (the integers)")
     L = LAYOUTS[man["version"]]
     nodes = man.get("nodes")
     if not isinstance(nodes, list):
@@ -336,11 +358,51 @@ def load(bundle):
                 raise Unreadable(f"node {n.get('node')!r}: its schedule {sch!r} is not a map: tau and u, three integers "
                                  f"each (within +-2^20)")
             schedule = {"tau": tuple(sch["tau"]), "u": tuple(sch["u"])}
+        l2, bank_stats = _l2(n) if L.banks else (None, None)
         raw = {k: _read(d / v) for k, v in names.items()}
         out.append({"node": n.get("node"), "R": R, "C": C, "D": D, "meta": n, "names": names, "raw": raw,
                     "commands": by_id, "L": L, "values": values, "receiver": receiver, "depths": depths,
-                    "schedule": schedule})
+                    "schedule": schedule, "l2": l2, "bank_stats": bank_stats})
     return {"manifest": man, "nodes": out}
+
+
+def _period(v):
+    """Whether `v` is a period in picoseconds: a finite positive number (not a bool). A JSON integer past a float's
+    range is not one (math.isfinite would raise on it)."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    try:
+        return math.isfinite(v) and v > 0
+    except OverflowError:
+        return False
+
+
+def _l2(n):
+    """A version-6 node's L2 and its counters: (None, None) when its L2 was not observed. Raises Unreadable on an entry
+    that does not say them."""
+    l2, stats = n.get("l2"), n.get("bank_stats")
+    if l2 is None:
+        if stats is not None:
+            raise Unreadable(f"node {n.get('node')!r}: bank_stats with no l2")
+        return None, None
+    ok = isinstance(l2, dict) and all(k in l2 for k in L2_KEYS) and isinstance(l2["bank_skew"], bool) and \
+        _period(l2["period_ps"]) and \
+        all(_int(l2[k], 1, 0x10000) is not None for k in ("slots", "rows_per_slot", "banks", "movers"))
+    # the counts the record holds in u16 fields above; the L2's u32 capacities below (L2::Config)
+    ok = ok and all(_int(l2[k], 1, NEVER) is not None for k in ("row_bytes", "read_latency", "read_ports", "write_ports"))
+    if not ok:
+        raise Unreadable(f"node {n.get('node')!r}: its l2 {l2!r} does not say its {', '.join(L2_KEYS)} (positive "
+                         f"integers, a positive period and a boolean skew)")
+    good = isinstance(stats, list) and len(stats) == l2["banks"]
+    for b, k in enumerate(stats if good else ()):
+        good = good and isinstance(k, dict) and _int(k.get("bank"), 0, 0xFFFF) == b and \
+            all(_int(k.get(f), 0, 2 ** 64 - 1) is not None for f in ("reads", "writes", "stalls")) and \
+            isinstance(k.get("waited"), list) and len(k["waited"]) == len(CLIENTS) and \
+            all(_int(w, 0, 2 ** 64 - 1) is not None for w in k["waited"])
+    if not good:
+        raise Unreadable(f"node {n.get('node')!r}: its bank_stats are not one entry per bank, in order, each with its "
+                         f"reads, writes, stalls and {len(CLIENTS)} waited counts (non-negative integers)")
+    return l2, stats
 
 
 def _command_gates(node, cid, c):
@@ -383,6 +445,7 @@ class Layout:
         self.fires = version >= 3
         self.receiver = version >= 4
         self.depths = version >= 5   # the stream buffers' depths, R and C; a row is one vector (A18)
+        self.banks = version >= 6    # the L2's bank accesses and counters (A20-A23)
         extra = "I" if self.values else ""
         self.row = struct.Struct("<5IBHHHHHB" + extra)   # 32 bytes; 36 in version 2
         self.pe = struct.Struct("<HHBBHHH" + extra)      # 12 bytes; 16
@@ -391,7 +454,8 @@ class Layout:
         self.pe_keys = PE_KEYS + (("value",) if self.values else ())
         self.edge_keys = EDGE_KEYS + (("value",) if self.values else ())
         self.streams = (("rows", "lanes", "pes", "edges") + (("words",) if self.values else ()) +
-                        (("fires",) if self.fires else ()) + (("results", "rwords", "fifos") if self.receiver else ()))
+                        (("fires",) if self.fires else ()) + (("results", "rwords", "fifos") if self.receiver else ()) +
+                        (("banks",) if self.banks else ()))
 
 
 LAYOUTS = {v: Layout(v) for v in VERSIONS}
@@ -490,6 +554,10 @@ def _rwords(raw, bad):
     return _records(raw, bad, RWORD, RWORD_KEYS, "rwords")
 
 
+def _banks(raw, bad):
+    return _records(raw, bad, BANK, BANK_KEYS, "banks")
+
+
 def _fifos(raw, C, bad):
     """A version-4 node's FIFO frames: [(clock, [occupancy of column j's phase p at 2j + p])]."""
     width = CLOCK.size + 4 * C
@@ -552,9 +620,136 @@ def check(rec, limit=20):
     else:
         rep.not_checked.append("A19: the record carries no schedule map (each node's manifest schedule, tau and u, "
                                "written from #917 on)")
+    # A20-A23 when every node is version 6 with its L2 observed; a node without says so (never a pass).
+    if rec["nodes"] and all(node["L"].banks for node in rec["nodes"]):
+        unseen = [node["node"] for node in rec["nodes"] if node["l2"] is None]
+        if unseen:
+            rep.not_checked.append(f"A20-A23: node(s) {unseen}: the L2 was not observed (l2 null)")
+        else:
+            rep.checked += ["A20", "A21", "A22", "A23"]
+    whole = cut is None and "failure" not in man   # A21: the counters are the stream's sums only on a whole record
     for node in rec["nodes"]:
         _check_node(rep, node, lo, hi, last, limit, end, cut, "failure" in man)
+        if node["L"].banks:
+            _check_banks(rep, node, limit, whole)
     return rep
+
+
+def _check_banks(rep, node, limit, whole):
+    """A0 and A20-A23 on a version-6 node's banks stream; the summary's banks line."""
+    n, shape, counts = node["node"], [], defaultdict(int)
+    acc = _banks(node["raw"]["banks"], shape)
+
+    def bad(inv, msg):
+        counts[inv] += 1
+        rep.total += 1
+        if counts[inv] <= limit:
+            rep.bad(inv, n, msg)
+
+    for msg in shape:
+        bad("A0", msg)
+    cm = node["meta"].get("counts") if isinstance(node["meta"].get("counts"), dict) else {}
+    if "banks" in cm and cm["banks"] != len(acc):
+        bad("A0", f"the manifest counts {cm['banks']} banks; the stream holds {len(acc)}")
+    l2, stats = node["l2"], node["bank_stats"]
+    if l2 is None:
+        if acc:
+            bad("A0", f"{len(acc)} bank accesses, and no l2: a node whose L2 was not observed records none")
+        _finish(rep, n, counts, limit, None)
+        return
+    B, rps, slots = l2["banks"], l2["rows_per_slot"], l2["slots"]
+    ports = (l2["read_ports"], l2["write_ports"])
+    served = defaultdict(lambda: [0, 0])   # (bank, clock, kind) -> [accesses, accesses not of the first client]
+    by_clock = defaultdict(list)
+    sums = [{"reads": 0, "writes": 0, "stalls": 0, "waited": [0] * len(CLIENTS)} for _ in range(B)]
+    for i, a in enumerate(acc):
+        if i and a["served"] < acc[i - 1]["served"]:   # A0: in the order the L2 served them (one clock may serve several)
+            bad("A0", f"access {i} was served at L2 clock {a['served']}, before access {i - 1}'s {acc[i - 1]['served']}: "
+                      f"the stream is in service order")
+        what = (f"access {i} ({CLIENTS[a['client']] if a['client'] < len(CLIENTS) else 'client ' + str(a['client'])} "
+                f"of slot {a['slot']} row {a['row']}, served at L2 clock {a['served']})")
+        # A22: a row of the L2, in its row's bank, and a client of its kind
+        if a["client"] >= len(CLIENTS) or a["kind"] not in (0, 1) or a["kind"] != (a["client"] >= RESULT_WRITE):
+            bad("A22", f"{what}: kind {a['kind']} and client {a['client']} disagree (reads 0-3, writes 4-6)")
+            continue
+        if a["slot"] >= slots or a["row"] >= rps:
+            bad("A22", f"{what}: past the L2's {slots} slots of {rps} rows")
+            continue
+        want = (a["slot"] * rps + a["row"] + (a["slot"] if l2["bank_skew"] else 0)) % B
+        if a["bank"] != want:
+            bad("A22", f"{what}: in bank {a['bank']}, not its row's bank {want}")
+            continue
+        if a["port"] >= l2["movers"] or (a["port"] and a["client"] not in (WRITEBACK_READ, MOVER_WRITE)):
+            bad("A22", f"{what}: names BlockMover port {a['port']}; only a Move's write or a Writeback's read names "
+                       f"one, of {l2['movers']}")
+        # A21: its stalls fit its wait, and its last stall is one of its clocks
+        if a["requested"] > a["served"]:
+            bad("A21", f"{what}: requested at {a['requested']}, after it was served")
+        elif a["stalls"] > a["served"] - a["requested"]:
+            bad("A21", f"{what}: {a['stalls']} stalls in a wait of {a['served'] - a['requested']} clocks")
+        elif (a["stalls"] == 0) != (a["last_stall"] == NEVER) or \
+                (a["stalls"] and not a["requested"] <= a["last_stall"] < a["served"]):
+            bad("A21", f"{what}: {a['stalls']} stalls, the last at {a['last_stall']}: not a clock of its wait "
+                       f"[{a['requested']}, {a['served']})")
+        elif a["stalls"] > a["last_stall"] - a["requested"] + 1:   # one stall a clock, from its request to its last
+            bad("A21", f"{what}: {a['stalls']} stalls by L2 clock {a['last_stall']}, more than the "
+                       f"{a['last_stall'] - a['requested'] + 1} clocks from its request at {a['requested']}")
+        k = sums[a["bank"]]
+        k["writes" if a["kind"] else "reads"] += 1
+        k["stalls"] += a["stalls"]
+        k["waited"][a["client"]] += a["stalls"]
+        first = STREAMER_READ if a["kind"] == 0 else RESULT_WRITE
+        s = served[(a["bank"], a["served"], a["kind"])]
+        s[0] += 1
+        s[1] += a["client"] != first
+        by_clock[(a["bank"], a["served"], a["kind"])].append(i)
+    # A20: no bank past its ports in a clock
+    for (b, t, kind), (count, _) in sorted(served.items()):
+        if count > ports[kind]:
+            bad("A20", f"bank {b} served {count} {'writes' if kind else 'reads'} at L2 clock {t}, past its "
+                       f"{ports[kind]} {'write' if kind else 'read'} port(s)")
+    # A21: the stream sums to the counters
+    for b in range(B):
+        for f in ("reads", "writes", "stalls"):
+            got, want = sums[b][f], stats[b][f]
+            if (got != want) if whole else (got > want):
+                bad("A21", f"bank {b}'s accesses hold {got} {f}; its counters say {want}" +
+                    ("" if whole else " (a partial record holds no more than them)"))
+        for c, (got, want) in enumerate(zip(sums[b]["waited"], stats[b]["waited"])):
+            if (got != want) if whole else (got > want):
+                bad("A21", f"bank {b}'s {CLIENTS[c]}s waited {got} clocks in the stream; its counters say {want}")
+    # A23: the clock an access last waited, its bank's ports of its kind were all taken, the first client's by its own
+    for i, a in enumerate(acc):
+        if not a["stalls"] or a["last_stall"] == NEVER or a["client"] >= len(CLIENTS) or a["bank"] >= B or \
+                a["kind"] not in (0, 1):   # A22's: no kind, no ports to check
+            continue
+        kind = a["kind"]
+        count, others = served.get((a["bank"], a["last_stall"], kind), (0, 0))
+        who = CLIENTS[a["client"]]
+        if count < ports[kind]:
+            bad("A23", f"access {i} ({who} of slot {a['slot']} row {a['row']}) waited for bank {a['bank']} at L2 clock "
+                       f"{a['last_stall']}, when it served {count} of its {ports[kind]} {'write' if kind else 'read'} "
+                       f"port(s)")
+        elif a["client"] in (STREAMER_READ, RESULT_WRITE) and others:
+            bad("A23", f"access {i} ({who} of slot {a['slot']} row {a['row']}) waited for bank {a['bank']} at L2 clock "
+                       f"{a['last_stall']}, when {others} other client(s) took its ports: the {who}s go first")
+    totals = [0] * len(CLIENTS)
+    for k in sums:
+        for c, w in enumerate(k["waited"]):
+            totals[c] += w
+    _finish(rep, n, counts, limit, {
+        "accesses": len(acc), "reads": sum(k["reads"] for k in sums), "writes": sum(k["writes"] for k in sums),
+        "stalls": sum(k["stalls"] for k in sums), "by_client": {CLIENTS[c]: w for c, w in enumerate(totals) if w},
+        "banks": B, "busiest": max(range(B), key=lambda b: sums[b]["reads"] + sums[b]["writes"]) if B else None})
+
+
+def _finish(rep, n, counts, limit, banks):
+    for inv, c in counts.items():
+        if c > limit:
+            rep.bad(inv, n, f"... and {c - limit} more")
+    for s in rep.summary:
+        if s["node"] == n:
+            s["banks"] = banks
 
 
 class _Frames:
@@ -1396,6 +1591,11 @@ def main():
                     by = ", ".join(f"{g} {c} ({t})" for g, (c, t) in sorted(w["by"].items(), key=lambda x: -x[1][1]))
                     print(f"    {s['fires']} fires; {w['commands']} waited past their interval, {w['clocks']} clocks"
                           + (f": {by}" if by else ""))
+                k = s.get("banks")
+                if k is not None:
+                    by = ", ".join(f"{c} {w}" for c, w in sorted(k["by_client"].items(), key=lambda x: -x[1]))
+                    print(f"    banks: {k['accesses']} accesses ({k['reads']} reads, {k['writes']} writes) on {k['banks']} "
+                          f"banks; {k['stalls']} bank-conflict clocks" + (f": {by}" if by else ""))
                 r = s.get("receiver")
                 if r is not None:
                     print(f"    receiver: {r['rows']} result rows ({r['words']} words, phases {r['phases']}); "

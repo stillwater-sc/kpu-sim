@@ -55,6 +55,8 @@ class Bundle:
             self.results = ac._results(self.node["raw"]["results"], bad) if rx else []
             self.rwords = ac._rwords(self.node["raw"]["rwords"], bad) if rx else []
             self.fifos = ac._fifos(self.node["raw"]["fifos"], self.node["C"], bad) if rx else []
+            # version 6's: the L2's bank accesses (#390)
+            self.banks = ac._banks(self.node["raw"]["banks"], bad) if self.node["L"].banks else []
             assert not bad, bad
         except BaseException:
             shutil.rmtree(self.tmp, ignore_errors=True)
@@ -77,6 +79,8 @@ class Bundle:
             if self.fit:
                 self._fit_receiver()
             counts.update(results=len(self.results), rwords=len(self.rwords), fifos_frames=len(self.fifos))
+        if L.banks:
+            counts["banks"] = len(self.banks)
         self.manifest["nodes"][0]["counts"] = counts
         (self.dir / "manifest.json").write_text(json.dumps(self.manifest))
         b = bytearray()
@@ -110,6 +114,8 @@ class Bundle:
             self.path("rwords").write_bytes(b"".join(ac.RWORD.pack(*[w[k] for k in ac.RWORD_KEYS]) for w in self.rwords))
             C = self.node["C"]
             self.path("fifos").write_bytes(b"".join(struct.pack(f"<I{2 * C}H", t, *occ) for t, occ in self.fifos))
+        if L.banks:
+            self.path("banks").write_bytes(b"".join(ac.BANK.pack(*[a[k] for k in ac.BANK_KEYS]) for a in self.banks))
         return self.dir
 
     fit = True   # a test of the receiver's own clocks turns it off: the fit would take back what it breaks
@@ -132,8 +138,30 @@ class Bundle:
                     r[k] = ac.NEVER
         self.fifos = [(t, occ) for t, occ in self.fifos if m["window"]["from"] <= t <= last]
 
+    def version5(self):
+        """The copy as a version-5 record, written before the banks: no banks stream, no l2 or bank_stats."""
+        n = self.manifest["nodes"][0]
+        if "banks" in n["streams"]:
+            self.path("banks").unlink()
+            n["streams"].pop("banks")
+        for k in ("l2", "bank_stats"):
+            n.pop(k, None)
+        self.manifest["version"] = 5
+        self.banks = []
+
+    def stall(self, a, clock, client_too=True):
+        """Access `a` waited once for its bank, at L2 clock `clock`, and the counters say so (A21 holds)."""
+        a["requested"] = min(a["requested"], clock)
+        a["stalls"] += 1
+        a["last_stall"] = clock
+        k = self.manifest["nodes"][0]["bank_stats"][a["bank"]]
+        k["stalls"] += 1
+        if client_too:
+            k["waited"][a["client"]] += 1
+
     def version3(self):
         """The copy as a version-3 record, written before the result side: no results, rwords or fifos."""
+        self.version5()
         n = self.manifest["nodes"][0]
         for k in ("results", "rwords", "fifos"):
             if k in n["streams"]:
@@ -971,10 +999,10 @@ class AflowCheckSelfTest(unittest.TestCase):
 
     # Version 2: the values (the value view). The fixture is an int8 run: its operands are int8, its sums int32.
     def test_the_fixture_carries_values(self):
-        self.assertEqual(self.b.manifest["version"], 5)
+        self.assertEqual(self.b.manifest["version"], ac.VERSIONS[-1])
         self.assertEqual(self.b.manifest["nodes"][0]["values"], {"element": "int8", "accumulator": "int32"})
         code, rep, err = run(BUNDLE, "--summary")
-        self.assertEqual(rep["checked"], [f"A{i}" for i in range(20)])   # A19: the fixture names its map (#917)
+        self.assertEqual(rep["checked"], [f"A{i}" for i in range(24)])   # A19: its map (#917); A20-A23: its banks (#390)
         self.assertEqual(rep["not_checked"], [])
         self.assertEqual(rep["summary"][0]["values"], "int8 into int32")
         sums = [e["value"] for _, e in self.b.entries(ac.LOC_ACC)]
@@ -1088,8 +1116,9 @@ class AflowCheckSelfTest(unittest.TestCase):
 
     # Unreadable: exit 2, with no violations to parse.
     def test_an_unreadable_bundle_exits_2(self):
-        for name, edit in (("another version", lambda m: m.update(version=6)),
+        for name, edit in (("another version", lambda m: m.update(version=7)),
                            ("no fires stream", lambda m: m["nodes"][0]["streams"].pop("fires")),
+                           ("no banks stream", lambda m: m["nodes"][0]["streams"].pop("banks")),
                            ("no number systems", lambda m: m["nodes"][0].pop("values")),
                            ("an accumulator unnamed", lambda m: m["nodes"][0]["values"].update(accumulator="")),
                            ("no words stream", lambda m: m["nodes"][0]["streams"].pop("words")),
@@ -1106,6 +1135,171 @@ class AflowCheckSelfTest(unittest.TestCase):
         self.b.path("pes").unlink()
         code, _, err = run(self.b.dir)
         self.assertEqual(code, 2, err)
+
+    # Version 6 (#390): the L2's bank accesses.
+    def test_the_fixture_records_its_banks(self):
+        self.assertTrue(self.b.banks)
+        self.assertIsNotNone(self.b.node["l2"])
+        code, rep, _ = run(self.b.save(), "--summary")
+        self.assertEqual(code, 0)
+        for inv in ("A20", "A21", "A22", "A23"):
+            self.assertIn(inv, rep["checked"])
+        k = rep["summary"][0]["banks"]
+        self.assertEqual(k["accesses"], len(self.b.banks))
+        self.assertEqual(k["reads"] + k["writes"], len(self.b.banks))
+
+    def reads_on(self, bank, client=ac.STREAMER_READ):
+        return [a for a in self.b.banks if a["bank"] == bank and a["client"] == client]
+
+    def test_a_bank_past_its_read_ports_fails_A20(self):
+        ports = self.b.node["l2"]["read_ports"]
+        three = self.reads_on(0)[:ports + 1]
+        t = max(a["served"] for a in three)
+        for a in three:
+            a["served"] = t
+        self.b.banks.sort(key=lambda a: a["served"])   # the stream stays in service order (A0)
+        self.fails("A20")
+
+    def test_an_access_off_its_rows_bank_fails_A22(self):
+        a = self.b.banks[0]
+        a["bank"] = (a["bank"] + 1) % self.b.node["l2"]["banks"]
+        self.fails("A22", also=("A21",))   # the bank's sums move with it
+
+    def test_a_read_named_a_writer_fails_A22(self):
+        a = next(x for x in self.b.banks if x["kind"] == 0)
+        a["client"] = ac.RESULT_WRITE
+        self.fails("A22", also=("A21",))
+
+    def test_a_streamer_read_naming_a_port_fails_A22(self):
+        self.reads_on(1)[0]["port"] = 1
+        self.fails("A22")
+
+    def test_a_row_past_the_l2_fails_A22(self):
+        self.b.banks[0]["row"] = self.b.node["l2"]["rows_per_slot"]
+        self.fails("A22", also=("A21",))
+
+    def test_a_stall_the_counters_do_not_have_fails_A21(self):
+        a = self.reads_on(0)[5]
+        a["requested"] -= 1
+        a["stalls"], a["last_stall"] = 1, a["requested"]
+        self.fails("A21", also=("A23",))
+
+    def test_a_counter_the_stream_does_not_sum_to_fails_A21(self):
+        self.b.manifest["nodes"][0]["bank_stats"][2]["writes"] += 1
+        self.fails("A21")
+
+    def test_more_stalls_than_its_wait_fails_A21(self):
+        a = self.reads_on(0)[5]
+        self.b.stall(a, a["served"] - 1)
+        a["requested"] = a["served"] - 1
+        a["stalls"] += 1
+        self.b.manifest["nodes"][0]["bank_stats"][a["bank"]]["stalls"] += 1
+        self.b.manifest["nodes"][0]["bank_stats"][a["bank"]]["waited"][a["client"]] += 1
+        self.fails("A21", also=("A23",))
+
+    def test_a_last_stall_outside_its_wait_fails_A21(self):
+        a = self.reads_on(0)[5]
+        self.b.stall(a, a["served"] - 1)
+        a["last_stall"] = a["served"]
+        self.fails("A21", also=("A23",))
+
+    def test_more_stalls_than_clocks_to_its_last_fails_A21(self):   # CodeRabbit's local review: one stall a clock
+        a = self.reads_on(0)[5]
+        self.b.stall(a, a["served"] - 1)
+        a["requested"] = a["last_stall"] = a["served"] - 2
+        a["stalls"] += 1
+        self.b.manifest["nodes"][0]["bank_stats"][a["bank"]]["stalls"] += 1
+        self.b.manifest["nodes"][0]["bank_stats"][a["bank"]]["waited"][a["client"]] += 1
+        self.fails("A21", also=("A23",))
+
+    def test_a_stalled_access_of_no_kind_fails_A22_with_a_report(self):   # CodeRabbit's local review: no crash
+        a = self.reads_on(0)[5]
+        self.b.stall(a, a["served"] - 1)
+        a["kind"] = 2
+        self.fails("A22", also=("A21",))
+
+    def test_a_partial_record_holds_no_more_than_the_counters(self):
+        # A recording that stopped (truncated_at) may lack accesses: fewer than the counters pass, more fail.
+        m = self.b.manifest
+        m["truncated_at"] = m["end"] + 1   # after every clock: only A21's comparison changes
+        self.b.banks.pop()
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 0, err or rep["violations"][:3])
+        m["nodes"][0]["bank_stats"][0]["reads"] = 0
+        self.fails("A21")
+
+    def test_a_wait_in_a_clock_its_bank_had_a_port_fails_A23(self):
+        # A Streamer read that says it waited in a clock its bank served nothing: its ports were not taken.
+        busy = {(a["bank"], a["served"]) for a in self.b.banks if a["kind"] == 0}
+        a = next(x for x in self.reads_on(0) if x["served"] > 0 and (0, x["served"] - 1) not in busy)
+        self.b.stall(a, a["served"] - 1)
+        self.fails("A23")
+
+    def test_a_streamer_read_behind_another_reader_fails_A23(self):
+        # The bank's read ports full in a clock, one of them a Writeback's: a Streamer read cannot have waited then.
+        ports = self.b.node["l2"]["read_ports"]
+        groups = {}
+        for x in self.b.banks:
+            if x["kind"] == 0:
+                groups.setdefault((x["bank"], x["served"]), []).append(x["client"])
+        bank, t = next(k for k, c in groups.items() if len(c) == ports and any(w != ac.STREAMER_READ for w in c))
+        a = next(x for x in self.reads_on(bank) if x["served"] > t)
+        self.b.stall(a, t)
+        self.fails("A23")
+
+    def test_a_count_off_the_banks_stream_fails_A0(self):
+        self.b.save()
+        self.b.manifest["nodes"][0]["counts"]["banks"] += 1
+        (self.b.dir / "manifest.json").write_text(json.dumps(self.b.manifest))
+        code, rep, _ = run(self.b.dir)
+        self.assertEqual(code, 1)
+        self.assertEqual({v["invariant"] for v in rep["violations"]}, {"A0"})
+
+    def test_accesses_out_of_service_order_fail_A0(self):   # CodeRabbit on #979
+        i = next(i for i in range(1, len(self.b.banks)) if self.b.banks[i]["served"] > self.b.banks[i - 1]["served"])
+        self.b.banks[i - 1], self.b.banks[i] = self.b.banks[i], self.b.banks[i - 1]
+        self.fails("A0")
+
+    def test_ports_past_a_u16_read(self):   # CodeRabbit on #979: the L2's port counts are u32s
+        n = self.b.manifest["nodes"][0]
+        n["l2"]["read_ports"] = n["l2"]["write_ports"] = 65537
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 0, err or rep["violations"][:3])
+
+    def test_a_node_without_its_l2_is_not_checked_for_A20_A23(self):
+        n = self.b.manifest["nodes"][0]
+        n["l2"] = n["bank_stats"] = None
+        self.b.banks = []
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("A20", rep["checked"])
+        self.assertTrue(any(w.startswith("A20-A23") for w in rep["not_checked"]))
+
+    def test_accesses_with_no_l2_fail_A0(self):
+        n = self.b.manifest["nodes"][0]
+        n["l2"] = n["bank_stats"] = None
+        self.fails("A0")
+
+    def test_a_version_5_record_passes_without_A20_A23(self):
+        self.b.version5()
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("A20", rep["checked"])
+
+    def test_an_l2_or_bank_stats_that_does_not_say_exits_2(self):
+        for edit in (lambda n: n["l2"].pop("banks"), lambda n: n["l2"].update(read_ports=0),
+                     lambda n: n["l2"].update(bank_skew=1), lambda n: n["l2"].update(period_ps=float("nan")),
+                     lambda n: n["l2"].update(period_ps=10 ** 400),   # CodeRabbit on #979: past a float, not a crash
+                     lambda n: n["bank_stats"].pop(), lambda n: n["bank_stats"][0]["waited"].pop(),
+                     lambda n: n["bank_stats"][1].update(bank=0), lambda n: n["bank_stats"][0].update(bank=False),
+                     lambda n: n["bank_stats"][0].update(bank=0.0), lambda n: n.update(l2=None)):
+            with self.subTest(edit=edit):
+                m = json.loads(json.dumps(self.b.manifest))
+                edit(m["nodes"][0])
+                (self.b.dir / "manifest.json").write_text(json.dumps(m))
+                code, _, err = run(self.b.dir)
+                self.assertEqual(code, 2, err)
+                self.assertIn("cannot read", err)
 
 
 class ArithTest(unittest.TestCase):

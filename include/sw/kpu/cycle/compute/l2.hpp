@@ -74,6 +74,11 @@
 // written or read, a row leaving, a slot freed) or holds reads in its pipeline; otherwise it is
 // stalled on what its head request waits for: a bank (bank busy), its tile (no data), or a credit.
 //
+// THE OBSERVER (#390; docs/plans/resource-occupancy-per-clock.md §3.2): one optional pointer, null by default. The L2
+// reports each bank access where a port serves it: the L2 clock its request landed, the clock it was served, the clocks
+// it stood at its queue's head with its bank's ports taken (its bank conflicts, the stalls BankStats counts) and the last
+// of them. The aflow recorder writes them as the banks stream. A null observer costs one test an access.
+//
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 // ============================================================================
@@ -129,6 +134,31 @@ public:
         std::uint64_t in_flight_integral = 0;   // the sum over clocks of the reads in flight
         std::uint64_t max_in_flight = 0;
     };
+    // One bank access, as a port served it (#390). Clocks are the L2's.
+    static constexpr Cycle kNoStall = ~Cycle{0};
+    struct Access {
+        Cycle requested = 0;           // the clock its request landed on its link: it joined its queue
+        Cycle served = 0;              // the clock a bank port served it
+        std::uint64_t stalls = 0;      // the clocks it stood at its queue's head with its bank's ports taken
+        Cycle last_stall = kNoStall;   // the last of them (kNoStall: none)
+        std::uint32_t bank = 0;
+        bool write = false;
+        Waiter client = Waiter::StreamerRead;
+        std::uint32_t port = 0;        // the BlockMover port of a Move's write or a Writeback's read; else 0
+        std::uint32_t slot = 0, row = 0;
+        std::uint64_t request = 0;     // the requester's id for it (L2RowRead's or L2RowWrite's)
+        TileID tile{};
+        bool first = false, last = false;   // a read's: its consumer's first and last row
+        bool merge = false;            // a write: a merge's row
+        bool partial = false;          // a read: the Combiner's read of a partial
+    };
+    class Observer {
+    public:
+        virtual ~Observer() = default;
+        virtual void on_access(const Access& a) = 0;
+    };
+    // Observe the L2's accesses (null: none, the default).
+    void observe(Observer* o) { observer_ = o; }
 
     L2(std::string name, Domain& d, Config cfg, const L2Program& program)
         : Component(std::move(name), d), config_(cfg) {
@@ -280,7 +310,7 @@ public:
         // round taking one head row from every port that can write it, in a priority that rotates by
         // one port a clock, until a round writes nothing. A port whose head's bank is taken is done for
         // the clock: its bank conflict, counted.
-        const auto try_write = [&](Link<L2RowWrite>* writes, Waiter who) -> bool {
+        const auto try_write = [&](Link<L2RowWrite>* writes, Waiter who, std::uint32_t port, Head& head) -> bool {
             if (!writes || !writes->can_pop(now)) return false;
             const L2RowWrite& w = writes->peek(now);
             check_row(now, w.slot, w.row, "the write of " + w.tile.to_string());
@@ -288,16 +318,28 @@ public:
             if (writes_now_[b] == config_.write_ports) {
                 ++banks_[b].stalls;
                 ++banks_[b].waited[static_cast<std::size_t>(who)];
+                head.stall(now);
                 waiting(Stall::BankBusy);
                 return false;
             }
+            std::optional<Access> seen;   // reported once the write is done and counted: a write that throws is not one
+            if (observer_) {
+                seen = head.access(writes->landed(now), now, b, true, who, port);
+                seen->slot = w.slot;
+                seen->row = w.row;
+                seen->request = w.id;
+                seen->tile = w.tile;
+                seen->merge = w.merge;
+            }
+            head = Head{};
             write(now, writes->pop(now));
             ++writes_now_[b];
             ++banks_[b].writes;
+            if (seen) observer_->on_access(*seen);
             moved = true;
             return true;
         };
-        while (try_write(result_writes_, Waiter::ResultWrite)) {
+        while (try_write(result_writes_, Waiter::ResultWrite, 0, write_heads_[config_.movers])) {
         }
         // The panel unit's writes take their turn as one more port.
         const std::uint32_t writers = config_.movers + (panel_writes_ ? 1 : 0);
@@ -307,7 +349,8 @@ public:
             for (std::uint32_t t = 0; t < writers; ++t) {
                 const std::uint32_t k = static_cast<std::uint32_t>((now + t) % writers);
                 if (done[k]) continue;
-                if (k < config_.movers ? try_write(writes_[k], Waiter::MoverWrite) : try_write(panel_writes_, Waiter::PanelWrite))
+                if (k < config_.movers ? try_write(writes_[k], Waiter::MoverWrite, k, write_heads_[k])
+                                       : try_write(panel_writes_, Waiter::PanelWrite, 0, write_heads_[config_.movers + 1]))
                     round = true;
                 else done[k] = true;
             }
@@ -318,14 +361,14 @@ public:
         // (its read delay is fixed); the others take turns at the ports it leaves, the first rotating
         // clock by clock.
         Reader& streamer = readers_[config_.movers];
-        if (streamer.reads) serve(now, streamer, Waiter::StreamerRead, moved, waiting);
+        if (streamer.reads) serve(now, streamer, Waiter::StreamerRead, 0, moved, waiting);
         const std::size_t others = readers_.size() - 1;
         for (std::size_t turn = 0; turn < others; ++turn) {
             std::size_t k = (now + turn) % others;
             if (k >= config_.movers) ++k;                // past the Streamer's
             Reader& rd = readers_[k];
             const Waiter who = k < config_.movers ? Waiter::WritebackRead : k == config_.movers + 1 ? Waiter::PartialRead : Waiter::PanelRead;
-            if (rd.reads) serve(now, rd, who, moved, waiting);
+            if (rd.reads) serve(now, rd, who, k < config_.movers ? static_cast<std::uint32_t>(k) : 0, moved, waiting);
         }
 
         // Tile-ready tokens to the Streamer, in order, while its link has a credit.
@@ -513,7 +556,30 @@ private:
     };
     // One reader's links, its served reads in order (their ready clocks rise), and its reads in
     // flight by bank.
+    // A queue's head request: the bank conflicts it has waited so far (#390's record).
+    struct Head {
+        std::uint64_t stalls = 0;
+        Cycle last = kNoStall;
+        void stall(Cycle now) {
+            ++stalls;
+            last = now;
+        }
+        [[nodiscard]] Access access(Cycle requested, Cycle served, std::uint32_t bank, bool write, Waiter who,
+                                    std::uint32_t port) const {
+            Access a;
+            a.requested = requested;
+            a.served = served;
+            a.stalls = stalls;
+            a.last_stall = last;
+            a.bank = bank;
+            a.write = write;
+            a.client = who;
+            a.port = port;
+            return a;
+        }
+    };
     struct Reader {
+        Head head;
         Link<L2RowRead>* reads = nullptr;
         Link<L2RowData>* data = nullptr;
         std::deque<InFlight> pipe;
@@ -522,7 +588,7 @@ private:
     };
 
     template <class Waiting>
-    void serve(Cycle now, Reader& rd, Waiter who, bool& moved, Waiting&& waiting) {
+    void serve(Cycle now, Reader& rd, Waiter who, std::uint32_t port, bool& moved, Waiting&& waiting) {
         while (!rd.held && rd.reads->can_pop(now)) {
             const L2RowRead& r = rd.reads->peek(now);
             check_row(now, r.slot, r.row, "the read of " + r.tile.to_string());
@@ -552,9 +618,22 @@ private:
             if (reads_now_[b] == config_.read_ports) {
                 ++banks_[b].stalls;
                 ++banks_[b].waited[static_cast<std::size_t>(who)];
+                rd.head.stall(now);
                 waiting(Stall::BankBusy);
                 return;
             }
+            std::optional<Access> seen;   // reported once the read is served and counted
+            if (observer_) {
+                seen = rd.head.access(rd.reads->landed(now), now, b, false, who, port);
+                seen->slot = r.slot;
+                seen->row = r.row;
+                seen->request = r.id;
+                seen->tile = r.tile;
+                seen->first = r.first;
+                seen->last = r.last;
+                seen->partial = r.partial;
+            }
+            rd.head = Head{};
             const L2RowRead req = rd.reads->pop(now);
             if (req.partial && req.last) ++merge_next_[req.slot];
             if (req.first) pool_.take(req.slot, req.tile);
@@ -567,6 +646,7 @@ private:
             ++rd.in_flight[b];
             ++reads_now_[b];
             ++banks_[b].reads;
+            if (seen) observer_->on_access(*seen);
             moved = true;
         }
     }
@@ -649,7 +729,9 @@ private:
         in_flight_.assign(config_.banks, 0);
         reads_now_.assign(config_.banks, 0);
         writes_now_.assign(config_.banks, 0);
+        write_heads_.assign(config_.movers + 2, Head{});
         for (Reader& rd : readers_) {
+            rd.head = Head{};
             rd.pipe.clear();
             rd.in_flight.assign(config_.banks, 0);
             rd.held = false;
@@ -673,6 +755,8 @@ private:
     std::vector<BankStats> banks_;
     std::vector<std::uint64_t> in_flight_;             // by bank
     std::vector<std::uint32_t> reads_now_, writes_now_;   // this clock's accesses, by bank
+    std::vector<Head> write_heads_;   // each writer's head: the BlockMover ports', the Combiner's (movers), the panel's
+    Observer* observer_ = nullptr;
     std::vector<Reader> readers_;   // the BlockMover ports' (0 .. movers - 1), the Streamer's, the Combiner's, the panel's
     std::deque<SlotReady> tokens_;                     // tile-ready tokens not yet sent
     std::deque<SlotReady> panel_tokens_;               // the panel unit's

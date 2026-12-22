@@ -14,7 +14,8 @@
 //   fires   each Streamer command's firing: its clock, and the first clock each of its gates held (version 3);
 //   results each array result row in the receiving L1 stream buffer: its first word in, whole, and written (version 4);
 //   rwords  every result word into a phase FIFO, steered to its tile and row (version 4);
-//   fifos   each clock the phase FIFOs hold anything or change: every column's two FIFOs' occupancy (version 4).
+//   fifos   each clock the phase FIFOs hold anything or change: every column's two FIFOs' occupancy (version 4);
+//   banks   every L2 bank access, as a port served it: its request's landing, its service, its bank conflicts (version 6).
 // Version 2 adds the values, for the value view: each PE location's and edge element's bits, and the rows' words.
 // Version 3 adds the fires, for the array schedule view (#879): what each command waited on, so a bubble names its
 // cause. Version 4 adds the result side (#891 step 5, docs/plans/result-path.md §3.5): the Combiner's receiving
@@ -23,6 +24,9 @@
 // as its side of the array: an A or B row is one vector, one tile's row (A) or column (B), so a command's lane is
 // written with one row a tile of its sequence, in turn, and an element's k is its place in the command's stream. The
 // manifest's a_lane_depth and b_lane_depth replace lane_capacity.
+// Version 6 (#390, docs/plans/resource-occupancy-per-clock.md §3.1) adds the L2's banks: each access a bank port served,
+// in L2 clocks, with the clocks it waited for its bank's port; the manifest's l2 (the geometry and its clock) and
+// bank_stats (the L2's own counters, which the stream's accesses sum to).
 //
 // It copies the components' state; it never rebuilds it from a formula (the RTL's clocks are a test of the record,
 // test_cycle_aflow_recorder.cpp). It records what the window asks for, the nodes and the clocks [from, to), and stops
@@ -34,6 +38,7 @@
 
 #include <sw/kpu/cycle/compute/array_observer.hpp>
 #include <sw/kpu/cycle/compute/combiner.hpp>
+#include <sw/kpu/cycle/compute/l2.hpp>
 #include <sw/kpu/cycle/compute/l1_lanes.hpp>
 #include <sw/kpu/cycle/compute/pe_array.hpp>
 #include <sw/kpu/cycle/compute/streamer.hpp>
@@ -77,10 +82,18 @@ struct AflowRecord {
     }
 };
 
-inline constexpr std::uint32_t kAflowVersion = 5;
+inline constexpr std::uint32_t kAflowVersion = 6;
 inline constexpr std::uint32_t kAflowNever = 0xFFFFFFFFu;   // a row clock that never came (the run stopped first)
 inline constexpr std::size_t kAflowRowBytes = 36, kAflowPeBytes = 16, kAflowLaneBytes = 8, kAflowEdgeBytes = 16,
-                             kAflowFireBytes = 44, kAflowResultBytes = 20, kAflowRwordBytes = 12;
+                             kAflowFireBytes = 44, kAflowResultBytes = 20, kAflowRwordBytes = 12, kAflowBankBytes = 38;
+
+// A bank access's flags (version 6).
+namespace aflow_bank_flag {
+inline constexpr std::uint8_t first = 1u << 0;     // a read: its consumer's first row
+inline constexpr std::uint8_t last = 1u << 1;      // a read: its last
+inline constexpr std::uint8_t merge = 1u << 2;     // a write: a merge's row
+inline constexpr std::uint8_t partial = 1u << 3;   // a read: the Combiner's read of a partial
+}  // namespace aflow_bank_flag
 
 // A result row's flags (version 4).
 namespace aflow_result_flag {
@@ -180,9 +193,11 @@ public:
         return "";
     }
 
-    // Observe node `node`'s Streamer and array, and its Combiner's receiving buffer when given (version 4's result
-    // side; a node without one records none): `block` is the array's structure-record block.
-    void attach(std::uint32_t node, const std::string& block, PEArray& array, Streamer& st, Combiner* combiner = nullptr) {
+    // Observe node `node`'s Streamer and array, its Combiner's receiving buffer when given (version 4's result side; a
+    // node without one records none) and its L2 when given (version 6's banks; a node without one records none, and
+    // its manifest says l2: null): `block` is the array's structure-record block.
+    void attach(std::uint32_t node, const std::string& block, PEArray& array, Streamer& st, Combiner* combiner = nullptr,
+                L2* l2 = nullptr) {
         if (const std::string why = unrecordable(st); !why.empty())
             throw std::invalid_argument("cycle::AflowRecorder: node " + std::to_string(node) + " has " + why);
         for (const auto& n : nodes_)
@@ -194,28 +209,41 @@ public:
         if (combiner && combiner->config().fifo_depth > 0xFFFF)   // a frame's occupancy is a u16 (CodeRabbit on #901)
             throw std::invalid_argument("cycle::AflowRecorder: node " + std::to_string(node) + "'s phase FIFOs hold " +
                                         std::to_string(combiner->config().fifo_depth) + " words, past the record's u16 occupancy");
-        nodes_.push_back(std::make_unique<Node>(*this, node, block, array, st, combiner));
+        if (l2 && (l2->config().slots > 0x10000 || l2->config().rows_per_slot > 0x10000 || l2->config().banks > 0x10000 ||
+                   l2->config().movers > 0x10000))
+            throw std::invalid_argument("cycle::AflowRecorder: node " + std::to_string(node) + "'s L2 has " +
+                                        std::to_string(l2->config().banks) + " banks and " +
+                                        std::to_string(l2->config().movers) + " BlockMover ports, past the record's u16s");
+        nodes_.push_back(std::make_unique<Node>(*this, node, block, array, st, combiner, l2));
         try {
             array.observe(&nodes_.back()->array_tap);
             st.observe(&nodes_.back()->stream_tap);
             if (combiner) combiner->observe(&nodes_.back()->combiner_tap);
+            if (l2) l2->observe(&nodes_.back()->l2_tap);
         } catch (...) {   // a node is attached whole or not at all: nothing observes a node the record drops
             array.observe(nullptr);
             st.observe(nullptr);
             if (combiner) combiner->observe(nullptr);
+            if (l2) l2->observe(nullptr);
             nodes_.pop_back();
             throw;
         }
     }
-    // Stop observing: every component's observer back to null. Idempotent.
+    // Stop observing: every component's observer back to null, and each L2's counters kept (the manifest's
+    // bank_stats: the components die before the record is finished). Idempotent.
     void detach() {
         for (auto& n : nodes_) {
             if (n->array) n->array->observe(nullptr);
             if (n->st) n->st->observe(nullptr);
             if (n->combiner) n->combiner->observe(nullptr);
+            if (n->l2) {
+                n->l2->observe(nullptr);
+                n->bank_stats = n->l2->banks();
+            }
             n->array = nullptr;
             n->st = nullptr;
             n->combiner = nullptr;
+            n->l2 = nullptr;
         }
     }
 
@@ -283,6 +311,18 @@ public:
                 detail::put8(results, w.phase);
                 detail::put8(results, w.flags);
             }
+            // Version 6: the L2's counters, as it kept them: each bank's reads, writes and conflicts, by who waited.
+            nlohmann::json bank_stats = nullptr;
+            if (!n->l2_config.is_null()) {
+                bank_stats = nlohmann::json::array();
+                for (std::size_t b = 0; b < n->bank_stats.size(); ++b) {
+                    const L2::BankStats& k = n->bank_stats[b];
+                    nlohmann::json waited = nlohmann::json::array();
+                    for (std::uint64_t w : k.waited) waited.push_back(w);
+                    bank_stats.push_back({{"bank", b}, {"reads", k.reads}, {"writes", k.writes}, {"stalls", k.stalls},
+                                          {"waited", waited}});
+                }
+            }
             nlohmann::json commands = nlohmann::json::array();
             const auto steps = steps_.find(n->node);
             for (std::size_t i = 0; i < n->program.size(); ++i) {
@@ -328,11 +368,15 @@ public:
                                          {"lanes_frames", n->lanes_frames}, {"edges", n->edges_count},
                                          {"words", n->words.size() / 4}, {"fires", n->fires.size()},
                                          {"results", n->results.size()}, {"rwords", n->rwords_count},
-                                         {"fifos_frames", n->fifos_frames}}},
+                                         {"fifos_frames", n->fifos_frames}, {"banks", n->banks_count}}},
+                             // Version 6: the L2 (null: not observed), and its counters at the run's end.
+                             {"l2", n->l2_config},
+                             {"bank_stats", bank_stats},
                              {"streams", {{"rows", base + ".rows"}, {"lanes", base + ".lanes"}, {"pes", base + ".pes"},
                                           {"edges", base + ".edges"}, {"words", base + ".words"},
                                           {"fires", base + ".fires"}, {"results", base + ".results"},
-                                          {"rwords", base + ".rwords"}, {"fifos", base + ".fifos"}}}});
+                                          {"rwords", base + ".rwords"}, {"fifos", base + ".fifos"},
+                                          {"banks", base + ".banks"}}}});
             r.streams[base + ".rows"] = std::move(rows);
             r.streams[base + ".lanes"] = std::move(n->lanes);
             r.streams[base + ".pes"] = std::move(n->pes);
@@ -342,6 +386,7 @@ public:
             r.streams[base + ".results"] = std::move(results);
             r.streams[base + ".rwords"] = std::move(n->rwords);
             r.streams[base + ".fifos"] = std::move(n->fifos);
+            r.streams[base + ".banks"] = std::move(n->banks);
         }
         nlohmann::json win = {{"from", window_.from}};
         if (window_.to != std::numeric_limits<Cycle>::max()) win["to"] = window_.to;
@@ -399,6 +444,11 @@ private:
         }
         Node& node;
     };
+    struct L2Tap : L2::Observer {
+        explicit L2Tap(Node& n) : node(n) {}
+        void on_access(const L2::Access& a) override { node.on_access(a); }
+        Node& node;
+    };
     struct ArrayTap : ArrayObserver {
         explicit ArrayTap(Node& n) : node(n) {}
         void on_pes(Cycle now, const std::vector<AflowPeEntry>& occupied) override {
@@ -440,12 +490,14 @@ private:
     };
 
     struct Node {
-        Node(AflowRecorder& r, std::uint32_t n, std::string b, PEArray& a, Streamer& s, Combiner* c)
-            : rec(r), node(n), block(std::move(b)), array_name(a.name()), array(&a), st(&s), combiner(c),
+        Node(AflowRecorder& r, std::uint32_t n, std::string b, PEArray& a, Streamer& s, Combiner* c, L2* l)
+            : rec(r), node(n), block(std::move(b)), array_name(a.name()), array(&a), st(&s), combiner(c), l2(l),
+              l2_config(l ? l2_json(*l) : nlohmann::json(nullptr)),
+              bank_stats(l ? l->banks() : std::vector<L2::BankStats>{}),   // sized here: detach's copy allocates nothing
               fifo_depth(c ? c->config().fifo_depth : 0), program(s.program()), R(a.config().rows),
               C(a.config().cols), a_depth(s.a_lanes().capacity()), b_depth(s.b_lanes().capacity()), read_delay(s.config().read_delay),
               map(s.derivation().map), element_format(a.config().fp32 ? "fp32" : "int" + std::to_string(8 * a.config().element_bytes)),
-              accumulator_format(a.config().fp32 ? "fp32" : "int32"), array_tap(*this), stream_tap(*this), combiner_tap(*this), lane_now(std::size_t(R) + C), current(std::size_t(R) + C, kNone) {}
+              accumulator_format(a.config().fp32 ? "fp32" : "int32"), array_tap(*this), stream_tap(*this), combiner_tap(*this), l2_tap(*this), lane_now(std::size_t(R) + C), current(std::size_t(R) + C, kNone) {}
 
         static constexpr std::size_t kNone = ~std::size_t{0};
 
@@ -454,9 +506,10 @@ private:
         template <class F>
         void guarded(Cycle now, F&& f) {
             const std::size_t np = pes.size(), nl = lanes.size(), ne = edges.size(), nr = rows.size(), nw = words.size(),
-                              nf = fires.size(), nres = results.size(), nrw = rwords.size(), nff = fifos.size();
+                              nf = fires.size(), nres = results.size(), nrw = rwords.size(), nff = fifos.size(),
+                              nb = banks.size();
             const std::uint64_t bytes = rec.bytes_, fp = pes_frames, fl = lanes_frames, fe = edges_count,
-                                frw = rwords_count, fff = fifos_frames;
+                                frw = rwords_count, fff = fifos_frames, fb = banks_count;
             const std::size_t open_rows = open.size();
             try {
                 f();
@@ -470,12 +523,14 @@ private:
                 results.resize(nres);
                 rwords.resize(nrw);
                 fifos.resize(nff);
+                banks.resize(nb);
                 rec.bytes_ = bytes;
                 pes_frames = fp;
                 lanes_frames = fl;
                 edges_count = fe;
                 rwords_count = frw;
                 fifos_frames = fff;
+                banks_count = fb;
                 if (open.size() != open_rows) open.clear();   // a row's index the failed append took back: none kept
                 rec.stop(now, StopWhy::out_of_memory);
             }
@@ -497,6 +552,53 @@ private:
             return true;
         }
         [[nodiscard]] bool in_window(Cycle now) const { return now >= rec.window_.from && now < rec.window_.to; }
+
+        // The L2's geometry and clock, for the manifest (version 6).
+        static nlohmann::json l2_json(const L2& l) {
+            const L2::Config& c = l.config();
+            return {{"period_ps", l.domain().period_ps()}, {"slots", c.slots}, {"rows_per_slot", c.rows_per_slot},
+                    {"banks", c.banks}, {"row_bytes", c.row_bytes}, {"read_latency", c.read_latency},
+                    {"read_ports", c.read_ports}, {"write_ports", c.write_ports}, {"movers", c.movers},
+                    {"bank_skew", c.bank_skew}};
+        }
+        // The KPU clock an L2 clock's edge falls in: the cap and the u32 stop at KPU clocks, as every other stream's.
+        [[nodiscard]] Cycle kpu_clock(Cycle l2_now) const {
+            const Picoseconds t = l2->domain().edge(l2_now);
+            const Domain& kpu = st->domain();
+            return t < kpu.edge(0) ? 0 : kpu.first_after(t) - 1;
+        }
+        // Each access, recorded whole, whatever the clock window, as the rows are, until the cap stops the recording.
+        // Its clocks are the L2's.
+        void on_access(const L2::Access& a) {
+            if (!l2) return;
+            const Cycle now = kpu_clock(a.served);
+            guarded(now, [&] {
+                if (a.served >= kAflowNever) {
+                    rec.stop(now, StopWhy::past_u32);
+                    return;
+                }
+                if (!room(now, kAflowBankBytes)) return;
+                const auto u16 = [](std::uint64_t v) { return static_cast<std::uint32_t>(v > 0xFFFF ? 0xFFFF : v); };
+                detail::put32(banks, a.requested);
+                detail::put32(banks, a.served);
+                detail::put32(banks, a.stalls > kAflowNever ? kAflowNever : a.stalls);
+                detail::put32(banks, a.last_stall == L2::kNoStall ? kAflowNever : a.last_stall);
+                detail::put16(banks, a.bank);
+                detail::put8(banks, a.write ? 1u : 0u);
+                detail::put8(banks, static_cast<std::uint32_t>(a.client));
+                detail::put16(banks, a.port);
+                detail::put16(banks, a.slot);
+                detail::put16(banks, a.row);
+                detail::put32(banks, a.request & 0xFFFFFFFFu);
+                detail::put8(banks, static_cast<std::uint32_t>(a.tile.matrix));
+                detail::put8(banks, (a.first ? aflow_bank_flag::first : 0u) | (a.last ? aflow_bank_flag::last : 0u) |
+                                        (a.merge ? aflow_bank_flag::merge : 0u) | (a.partial ? aflow_bank_flag::partial : 0u));
+                detail::put16(banks, u16(a.tile.ti));
+                detail::put16(banks, u16(a.tile.tj));
+                detail::put16(banks, u16(a.tile.tk));
+                ++banks_count;
+            });
+        }
 
         void on_pes(Cycle now, const std::vector<AflowPeEntry>& occupied) {
             if (!in_window(now) || occupied.empty()) return;
@@ -734,6 +836,9 @@ private:
         PEArray* array;
         Streamer* st;
         Combiner* combiner;
+        L2* l2;                     // null: no L2 observed
+        nlohmann::json l2_config;   // its geometry and clock (null: none)
+        std::vector<L2::BankStats> bank_stats;   // its counters, kept at detach
         std::uint32_t fifo_depth;   // its phase FIFOs' depth; 0: no Combiner observed
         StreamerProgram program;   // a copy: the record's commands outlive the run
         std::uint32_t R, C, a_depth, b_depth, read_delay;
@@ -742,6 +847,9 @@ private:
         ArrayTap array_tap;
         StreamTap stream_tap;
         CombinerTap combiner_tap;
+        L2Tap l2_tap;
+        std::vector<std::uint8_t> banks;   // version 6: the L2's accesses
+        std::uint64_t banks_count = 0;
         std::vector<Row> rows;
         std::vector<Result> results;
         std::map<std::uint64_t, std::size_t> open;   // (command, row) -> its result row, until written

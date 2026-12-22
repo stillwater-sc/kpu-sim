@@ -259,6 +259,12 @@ public:
         if (!can_pop(now)) throw std::logic_error("cycle::Link " + name() + ": peek with nothing landed");
         return pipe_.front().item;
     }
+    // The receiver's cycle the oldest landed item landed at: when it reached the receiver's queue (#390, the L2's
+    // record of each access's wait).
+    [[nodiscard]] Cycle landed(Cycle now) const {
+        if (!can_pop(now)) throw std::logic_error("cycle::Link " + name() + ": landed with nothing landed");
+        return pipe_.front().arrival;
+    }
     // Pops the oldest landed item; its slot is free, so its credit starts back to the sender.
     T pop(Cycle now) {
         if (!can_pop(now)) throw std::logic_error("cycle::Link " + name() + " at cycle " + std::to_string(now) +

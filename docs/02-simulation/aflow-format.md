@@ -1,4 +1,4 @@
-# The PE-array dataflow record: `aflow`, format `kpu-aflow` version 5
+# The PE-array dataflow record: `aflow`, format `kpu-aflow` version 6
 
 **Tracking:** #836. **Design:** `docs/plans/pe-array-dataflow-view.md`. **Writer:**
 `include/sw/kpu/cycle/record/aflow_recorder.hpp`. **Tests:** `tests/cycle/test_cycle_aflow_recorder.cpp`.
@@ -34,6 +34,13 @@ is one vector, a tile's row (A) or column (B): a command's lane is written with 
 tile's may be shorter), and an element's `k` (in the pes and edges streams) is its place in the lane's stream for the
 command. The manifest's `a_lane_depth` and `b_lane_depth` replace `lane_capacity`. The readers read versions 1 to 4
 too, where an A or B row holds the lane's elements of the command's every tile.
+
+**Version 6** (#390, `docs/plans/resource-occupancy-per-clock.md` §3.1) adds the **L2's banks**: a `banks` stream
+with every access a bank port served, in L2 clocks, and the clocks it waited for its bank's port; the manifest's `l2`
+(the L2's geometry and clock) and `bank_stats` (the L2's own counters, which the stream sums to). So a bank conflict
+names the access that waited, its client and its tile, not only a count. The readers read versions 1 to 5 too, with
+no banks. The L1 stream buffers' accesses need no new stream: each is already a record (a row's write and stream, a
+result word in, a result row out).
 
 ## Taking one
 
@@ -76,7 +83,8 @@ aflow/
 ├── node<n>.fires     each Streamer command's fire, and what it waited on (version 3)
 ├── node<n>.results   each array result row in the receiving buffer: in, whole, written (version 4)
 ├── node<n>.rwords    each result word into a phase FIFO (version 4)
-└── node<n>.fifos     each clock the phase FIFOs hold anything: every column's two occupancies (version 4)
+├── node<n>.fifos     each clock the phase FIFOs hold anything: every column's two occupancies (version 4)
+└── node<n>.banks     each L2 bank access, as a port served it (version 6)
 ```
 
 It is written into `aflow.tmp/` and renamed, so a reader never sees half a record. Every stream is little-endian
@@ -86,7 +94,7 @@ and fixed-width (the u16s are not aligned), so a browser reads it with a `DataVi
 
 ```jsonc
 {
-  "format": "kpu-aflow", "version": 5,
+  "format": "kpu-aflow", "version": 6,
   "producer": "kpu-run 0.11.0",
   "clock": { "domain": "kpu", "period_ps": 1000.0 },
   "window": { "from": 0, "to": null },      // to: null is the whole run
@@ -117,11 +125,16 @@ and fixed-width (the u16s are not aligned), so a browser reads it with a `DataVi
       // version 4: the receiving buffer (null when the node's Combiner was not observed): each phase FIFO's depth,
       // and the result tiles a phase holds at once
       "receiver": { "fifo_depth": 64, "phase_tiles": 3 },
+      // version 6: the L2 (null when it was not observed), and its counters at the run's end, one entry per bank
+      "l2": { "period_ps": 4000.0, "slots": 8, "rows_per_slot": 256, "banks": 4, "row_bytes": 64, "read_latency": 4,
+              "read_ports": 2, "write_ports": 1, "movers": 4, "bank_skew": false },
+      "bank_stats": [ { "bank": 0, "reads": 148, "writes": 148, "stalls": 0,
+                        "waited": [0, 0, 0, 0, 0, 0, 0] } ],   // by client, the banks stream's order (below)
       "counts": { "rows": 32, "pes_frames": 109, "lanes_frames": 32, "edges": 1536, "words": 512, "fires": 1,
-                  "results": 16, "rwords": 1024, "fifos_frames": 40 },
+                  "results": 16, "rwords": 1024, "fifos_frames": 40, "banks": 1184 },
       "streams": { "rows": "node0.rows", "lanes": "node0.lanes", "pes": "node0.pes", "edges": "node0.edges",
                    "words": "node0.words", "fires": "node0.fires", "results": "node0.results",
-                   "rwords": "node0.rwords", "fifos": "node0.fifos" }
+                   "rwords": "node0.rwords", "fifos": "node0.fifos", "banks": "node0.banks" }
   } ]
 }
 ```
@@ -318,6 +331,33 @@ then, per column j, per phase p (p fastest): u16 the words column j's phase-p FI
 A frame is written each clock the FIFOs hold a word, and the first clock they hold none again. A clock with no
 frame held nothing. Frames are recorded in the clock window.
 
+### node\<n\>.banks: each L2 bank access, 38 bytes (version 6)
+
+```
+u32 requested   the L2 clock its request landed on its link: it joined its queue
+u32 served      the L2 clock a bank port served it
+u32 stalls      the clocks it stood at its queue's head with its bank's ports taken: its bank conflicts, the clocks
+                BankStats counts (the rest of served - requested: its tile not yet Ready, its pipeline held, or a
+                request ahead of it in its queue)
+u32 last_stall  the last of those clocks (0xFFFFFFFF: none)
+u16 bank
+u8  kind        0 read, 1 write
+u8  client      the L2's Waiter: 0 streamer read, 1 writeback read, 2 partial read, 3 panel read, 4 result write,
+                5 mover write, 6 panel write
+u16 port        the BlockMover port of a Move's write or a Writeback's read; else 0
+u16 slot, row   the row in its slot
+u32 request     the requester's id for it (its L2RowRead's or L2RowWrite's, low 32 bits): each requester's own count
+u8  matrix      the tile it names: its matrix (0 A, 1 B, 2 C) ...
+u8  flags       bit 0 first, 1 last (a read: its consumer's first and last row), 2 merge (a write), 3 partial (a read)
+u16 ti, tj, tk  ... and its indices (0xFFFF: past the u16)
+```
+
+Accesses are in the order the L2 served them, and are recorded whole, whatever the clock window, as the rows are,
+until the cap stops the recording; the cap and `truncated_at` are counted in KPU clocks, the KPU clock an access's L2
+clock falls in. Their clocks are the L2's (`l2.period_ps`). A Streamer read names no command: the L2 does not know
+it. The Streamer's reads are its rows that are not copies, in order, so the k-th Streamer access is the k-th such row,
+and the row names its command.
+
 ## Checking it
 
 ```bash
@@ -382,10 +422,25 @@ The map must hold C (u = (0, 0, 1)), the only kind under which A and B cross tho
 
 `--json` lists it under `not_checked`.
 
+On a version-6 record it checks the banks (A20-A23):
+- **A20:** no bank serves more reads in an L2 clock than `read_ports`, nor more writes than `write_ports`.
+- **A21:** each access's stalls fit its wait, its last stall one of its clocks, and each bank's reads, writes and
+  stalls by client sum to `bank_stats`: equal on a whole record, no more than them on one that stopped short.
+- **A22:** each access is a row of the L2, in its row's bank (`(slot · rows_per_slot + row [+ slot]) mod banks`), of a
+  client of its kind, and only a Move's write or a Writeback's read names a BlockMover port.
+- **A23:** in the clock an access last waited, its bank's ports of its kind were all taken: a Streamer read's by
+  Streamer reads only, a result write's by result writes only (they go first).
+
+A node whose L2 was not observed (`l2: null`) is reported as not checked for them. `--summary` adds the banks:
+
+```
+    banks: 320 accesses (192 reads, 128 writes) on 4 banks; 1 bank-conflict clocks: writeback read 1
+```
+
 ## Viewing it
 
 On the debug server, a run's `aflow` artifact links to the PE-array view (`tools/visualization/array/`), and so
-does the Machine view's card for a `pe_array` block. It reads versions 1 to 5, and draws each side's stream buffers at their depth. The view has these panels on one clock:
+does the Machine view's card for a `pe_array` block. It reads versions 1 to 6, and draws each side's stream buffers at their depth. The view has these panels on one clock:
 - **The L1 stream-buffer schedule:** each L2 row's read, wait (its slack), parallel write and element stream, a
   row per lane. It shows the writes' staircase, the narrowest slack and the bubbles.
 - **The array:** each PE's six locations, with the stream buffers filling and emptying at the west and north

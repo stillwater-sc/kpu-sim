@@ -161,6 +161,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The `aflow` record carries every L2 bank access** (#390 step 1; `docs/plans/resource-occupancy-per-clock.md`).
+  Version 6 adds a `banks` stream per node:
+  - **One record per access**, written where a bank port serves it: the L2 clock its request landed, the clock it was
+    served, the clocks it waited for its bank's port (its bank conflicts) and the last of them, its client (the L2's
+    Waiter), its BlockMover port, its slot, row and tile.
+  - **The manifest** gains `l2` (the geometry and the L2's clock) and `bank_stats` (the L2's own counters).
+  - **The L2** reports each access to one optional observer (`L2::observe`), null by default. It keeps each queue
+    head's conflict count, which it already counted per bank.
+  - **`aflow_check.py`** gains A20 (ports), A21 (the stalls sum to the counters), A22 (each access in its row's bank)
+    and A23 (a Streamer read and a result write wait only on their own kind), and a `banks` summary line.
+  - **The other readers:** `check_run_dir.py` and the PE-array view read version 6.
+
 - **The debug viewer shows the L1 stations and the Combiner** (#962's last item; #390 is the per-clock view). A program
   that states its L1 stations is now drawn at every level's view:
   - **The tile-flow record and view (L-T1, L-T2):**
