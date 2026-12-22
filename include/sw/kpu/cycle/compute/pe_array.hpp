@@ -36,6 +36,11 @@
 // north link (an element presented at clock t is in the edge PE's register at t + 1), and drives
 // each column's result, if any, onto its north output link.
 //
+// THE PASS (#962, docs/plans/streamer-combiner-instructions.md step 6b): an A element marked `pass` (a held lane a
+// pass started, l1_lanes.hpp) is the identity recurrence: the PE makes no MAC, keeps its accumulator, and hands the
+// element east unchanged, so row i's vector leaves its east edge C clocks after it entered, into the row's east link,
+// the east receiving buffer's (combiner.hpp). Its clocks count as a padded PE's: A with no product.
+//
 // Nothing here is a formula: the RTL's clocks (PE(i,j) multiplies element k at s + 1 + i + j + k,
 // and column j carries row i's result at s + K + j + 2i) emerge from the registers, and the tests
 // measure them from the array's log of what each PE did (macs(), launches()).
@@ -167,6 +172,15 @@ public:
         north_out_ = std::move(north_out);
     }
 
+    // east_out: one per row, the east receiving buffer's (#962, step 6b): a pass's elements leave by it. Without it, no
+    // pass may run.
+    void connect_east(std::vector<Link<L1Element>*> east_out) {
+        if (east_out.size() != config_.rows)
+            throw std::invalid_argument("cycle::PEArray " + name() + ": " + std::to_string(east_out.size()) +
+                                        " east links, for " + std::to_string(config_.rows) + " rows");
+        east_out_ = std::move(east_out);
+    }
+
     // south_in: one per column, the accumulator inits' stream (step 2). Without it, no command may ask for one.
     void connect_init(std::vector<Link<InitElement>*> south_in) {
         if (south_in.size() != config_.cols)
@@ -254,10 +268,15 @@ public:
                     }
                 }
                 PeCycles& pc = pe_cycles_[std::size_t(i) * C + j];
-                if (p.a.valid) ++(p.b.valid ? pc.useful : pc.padded);
+                if (p.a.valid) ++(p.b.valid && !p.a.pass ? pc.useful : pc.padded);   // a pass makes no product
                 else ++(p.c_up.valid ? pc.draining : pc.waiting);
                 Result out = p.c_up;
-                if (p.a.valid) {
+                // A pass's element (#962, step 6b): the PE makes no MAC and hands A east as it is (the latch, below).
+                if (p.a.valid && p.a.pass) {
+                    if (p.a.first || p.a.last || p.a.init)
+                        throw std::logic_error(where(now) + ": a pass's element at PE(" + std::to_string(i) + "," +
+                                               std::to_string(j) + ") marked as a reduction's");
+                } else if (p.a.valid) {
                     // The operands meet: every product of the reduction with its B, or none.
                     const bool padded = p.a.first ? !p.b.valid : p.padded;
                     if (padded == p.b.valid || (p.b.valid && (p.a.k != p.b.k || p.a.command != p.b.command)))
@@ -333,6 +352,22 @@ public:
             counters().complete();
         }
 
+        // The east edge (#962, step 6b): a pass's element leaves row i's last PE into the row's east link, the east
+        // receiving buffer's (combiner.hpp); any other A leaves the array there and is dropped, as it always was.
+        for (std::uint32_t i = 0; i < R; ++i) {
+            const Operand& a = pe(i, C - 1).a;
+            if (!a.valid || !a.pass) continue;
+            if (east_out_.empty())
+                throw std::logic_error(where(now) + ": a pass's element leaves row " + std::to_string(i) +
+                                       "'s east edge, and no east receiver is connected");
+            if (!east_out_[i]->can_push(now))
+                throw L1Fault(where(now) + ": row " + std::to_string(i) + "'s east receiver did not take command " +
+                              std::to_string(a.command) + "'s element " + std::to_string(a.k) + " (the array cannot wait)");
+            L1Element e{++id_, i, a.command, a.k, raw(a)};
+            e.pass = true;
+            east_out_[i]->push(now, e);
+        }
+
         // Every register latches its input: A from the west, B from the north, results from the south.
         std::vector<PE> next = pes_;
         for (std::uint32_t i = 0; i < R; ++i)
@@ -395,6 +430,7 @@ private:
         bool first = false, last = false;
         bool init = false, negate = false;
         bool phase = false;   // the reduction's phase (#891), read on `last`
+        bool pass = false;    // a pass's element (#962): no MAC, handed east, out of the east edge
     };
     // An init element on its way north, or held at its PE.
     struct Init {
@@ -450,7 +486,7 @@ private:
         const std::uint32_t bits = 8 * config_.element_bytes;
         std::int64_t v = e.bits;
         if (!config_.fp32 && bits < 32 && (e.bits >> (bits - 1)) & 1u) v -= std::int64_t(1) << bits;   // sign-extend
-        return {true, static_cast<std::int32_t>(v), e.k, e.command, e.first, e.last, e.init, e.negate, e.phase};
+        return {true, static_cast<std::int32_t>(v), e.k, e.command, e.first, e.last, e.init, e.negate, e.phase, e.pass};
     }
     static std::uint8_t flags(const Operand& o) {
         return std::uint8_t((o.first ? aflow_flag::first : 0) | (o.last ? aflow_flag::last : 0) |
@@ -518,6 +554,7 @@ private:
     std::uint64_t id_ = 0;
     std::vector<Link<L1Element>*> west_, north_in_;
     std::vector<Link<InitElement>*> south_in_;   // the init stream's, one a column (none: no init)
+    std::vector<Link<L1Element>*> east_out_;     // the east receiver's, one a row (#962; none: no pass)
     std::vector<Link<ArrayResult>*> north_out_;
     Tracer* tracer_ = nullptr;
     std::vector<std::uint32_t> lanes_;

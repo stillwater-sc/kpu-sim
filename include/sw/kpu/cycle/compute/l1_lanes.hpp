@@ -28,6 +28,7 @@
 // into one lane, and the lane HOLDS it: it streams nothing until its consumer starts it, and one held to the end
 // (`reads 0`) is what the harness reads through the backdoor (backdoor_vector()). A held lane does not hold its
 // credit, so a load into it is the same L1Fault; it is not busy (empty() passes over it), since nothing more leaves it.
+// A PASS starts it (start(), step 6b): the vector streams as any block does, its elements marked `pass`.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -68,6 +69,9 @@ struct L1Element {
     // command's A elements. The PE copies it into its result on `last`, and the receiving L1 stream buffer sorts a
     // column's results by it: two tiles interleaved on one north chain always have opposite phases (result-path.md).
     bool phase = false;
+    // `pass` (#962, step 6b): an element of a held vector a pass started (l1_lanes' start()): the PE it reaches makes
+    // no MAC and hands it east unchanged, and it leaves the array's east edge into the east receiver (pe_array.hpp).
+    bool pass = false;
 };
 
 // One accumulator init element, into the array's south edge (pe_array.hpp): it climbs its column one PE
@@ -99,7 +103,7 @@ public:
         if (l.left == 0 || now < l.start) return std::nullopt;
         const std::uint32_t k = static_cast<std::uint32_t>(l.block.size()) - l.left;
         L1Element e{++id_, lane, l.command, l.k0 + k, l.block[k], l.first && k == 0, l.last && l.left == 1,
-                    l.init && l.first && k == 0, l.negate, l.phase};
+                    l.init && l.first && k == 0, l.negate, l.phase, l.pass};
         --l.left;
         ++l.stats.elements;
         if (l.left == 0) l.emptied = now;
@@ -141,6 +145,7 @@ public:
         l.init = init;
         l.negate = negate;
         l.phase = phase;
+        l.pass = false;
         l.k0 = k0;
         l.start = now + 1;
         return seamless;
@@ -165,10 +170,27 @@ public:
         l.left = static_cast<std::uint32_t>(block.size());
         l.block = std::move(block);
         l.command = command;
-        l.first = l.last = l.init = l.negate = l.phase = false;
+        l.first = l.last = l.init = l.negate = l.phase = l.pass = false;
         l.k0 = 0;
         l.held = true;
         l.start = ~Cycle{0};   // never, until its consumer starts it
+    }
+
+    // A pass starts the vector `lane` holds (#962, step 6b): it streams from the next clock, one element a clock, each
+    // marked `pass` and none `first` or `last` (it is no reduction), as command `command`'s. The lane is no longer
+    // held, so its credit returns as any lane's does, as its last element leaves. Raises L1Fault if it holds none.
+    void start(Cycle now, std::uint32_t lane, std::uint32_t command) {
+        Lane& l = at(lane);
+        if (!l.held)
+            throw L1Fault("cycle::L1LaneBuffers " + who_ + " at cycle " + std::to_string(now) + ": command " +
+                          std::to_string(command) + " passes lane " + std::to_string(lane) + ", which holds no vector");
+        l.held = false;
+        l.command = command;
+        l.pass = true;
+        l.start = now + 1;
+        // Started, it holds its credit as any lane does with at most one element left: a one-element vector's at once
+        // (check() requires it; CodeRabbit's local review of #962's step 6b).
+        if (l.left <= 1) l.credit = true;
     }
 
     // The harness's read of a lane (#962; csp/backdoor.hpp, not a path of the machine's): the vector it holds, or
@@ -223,6 +245,7 @@ private:
         bool init = false, negate = false, phase = false;
         bool credit = true;
         bool held = false;                       // a stream's vector, held (above)
+        bool pass = false;                       // its vector streams for a pass
         Cycle start = 0;                         // the clock its block starts streaming
         Cycle emptied = ~Cycle{0};               // the clock its last element left
         LaneStats stats;

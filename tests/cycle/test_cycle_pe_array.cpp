@@ -80,6 +80,14 @@ public:
             for (std::uint32_t k = 0; k < K; ++k)
                 at_[s + j + k - 1].push_back({'B', j, element(j, command, k, K, b[k][j], first, last)});
     }
+    // A pass's vector on row `row` (#962): element k presented at s + k, marked `pass`, none `first` or `last`.
+    void pass(Cycle s, std::uint32_t row, const std::vector<std::int32_t>& v, std::uint32_t command) {
+        for (std::uint32_t k = 0; k < v.size(); ++k) {
+            L1Element e{0, row, command, k, static_cast<std::uint32_t>(static_cast<std::uint8_t>(v[k]))};
+            e.pass = true;
+            at_[s + k - 1].push_back({'A', row, e});
+        }
+    }
     // One element moved a clock later (to break the skew).
     void delay(char side, std::uint32_t lane) { late_ = {side, lane}; }
     void evaluate(Cycle now) override {
@@ -223,6 +231,89 @@ TEST_CASE("Rung 1, one PE: a MAC a clock, `first` overwrites, `last` launches", 
         CHECK(r.array.launches()[0].value == product(a, b)[0][0] + product(a, b2)[0][0]);
         CHECK(r.array.launches()[0].command == 1);
     }
+}
+
+namespace {
+// Takes every element off the array's east links, with the clock it came.
+class EastSink : public Component {
+public:
+    struct Got {
+        Cycle at;
+        L1Element e;
+    };
+    EastSink(std::string name, Domain& d) : Component(std::move(name), d) {}
+    void connect(std::vector<Link<L1Element>*> in) { in_ = std::move(in); }
+    void evaluate(Cycle now) override {
+        for (Link<L1Element>* l : in_)
+            while (l->can_pop(now)) got_.push_back({now, l->pop(now)});
+    }
+    [[nodiscard]] bool idle() const override { return true; }
+    [[nodiscard]] const std::vector<Got>& got() const { return got_; }
+
+private:
+    std::vector<Link<L1Element>*> in_;
+    std::vector<Got> got_;
+};
+}  // namespace
+
+TEST_CASE("The pass (#962): an A element marked `pass` makes no MAC and leaves the east edge unchanged, C clocks on",
+          "[cycle][array][pass]") {
+    Bench r(4, 4);
+    auto& east = r.sim.add<EastSink>("east", r.kpu);
+    std::vector<Link<L1Element>*> e;
+    for (std::uint32_t i = 0; i < 4; ++i) e.push_back(&r.sim.link<L1Element>("east " + std::to_string(i), r.array, east, 2));
+    r.array.connect_east(e);
+    east.connect(e);
+    const std::vector<std::int32_t> v{-3, 7, 0, 127, -128, 1};
+    r.drv.pass(1, 2, v, 5);   // row 2, presented at 1 + k
+    REQUIRE(r.sim.run_until_idle(kLimit));
+    CHECK(r.array.macs().empty());
+    CHECK(r.array.launches().empty());
+    REQUIRE(east.got().size() == v.size());
+    for (std::uint32_t k = 0; k < v.size(); ++k) {
+        CAPTURE(k);
+        const auto& g = east.got()[k];
+        CHECK(g.e.lane == 2);
+        CHECK(g.e.command == 5);
+        CHECK(g.e.k == k);
+        CHECK(g.e.pass);
+        CHECK(static_cast<std::int8_t>(g.e.bits & 0xFF) == v[k]);   // unchanged
+        CHECK(g.at == 1 + k + 4 + 1);   // into PE(2, 0) a clock after it is presented, a PE a clock, then the link
+    }
+    // Its clocks counted as a padded PE's: A, no product.
+    CHECK(r.array.pe_cycles(2, 3).padded == v.size());
+    CHECK(r.array.pe_cycles(2, 3).useful == 0);
+}
+
+TEST_CASE("A pass on a row a gemm's B crosses makes no product, and its clocks are padded (#962)", "[cycle][array][pass]") {
+    // A one-row gemm on row 0 sends its B down every column; a pass on row 2 meets it there. The pass's PEs make no
+    // MAC, so none of their clocks is useful (CodeRabbit's local review of step 6b).
+    Bench r(4, 4);
+    auto& east = r.sim.add<EastSink>("east", r.kpu);
+    std::vector<Link<L1Element>*> e;
+    for (std::uint32_t i = 0; i < 4; ++i) e.push_back(&r.sim.link<L1Element>("east " + std::to_string(i), r.array, east, 2));
+    r.array.connect_east(e);
+    east.connect(e);
+    const Matrix a = operand(1, 1, 8), b = operand(2, 8, 4);
+    r.drv.stream(1, a, b, 0, true, true);
+    r.drv.pass(3, 2, {1, 2, 3, 4, 5, 6, 7, 8}, 1);   // B's element k reaches row 2, column j, at 1 + j + k + 2
+    REQUIRE(r.sim.run_until_idle(kLimit));
+    bool met = false;
+    for (std::uint32_t j = 0; j < 4; ++j) {
+        CAPTURE(j);
+        CHECK(r.array.pe_cycles(2, j).useful == 0);
+        CHECK(r.array.pe_cycles(2, j).padded == 8);
+    }
+    for (const auto& m : r.array.macs()) met = met || m.row == 2;
+    CHECK_FALSE(met);
+    CHECK(east.got().size() == 8);
+}
+
+TEST_CASE("The pass with no east receiver connected is refused as it reaches the edge (#962)", "[cycle][array][pass]") {
+    Bench r(2, 2);
+    r.drv.pass(1, 0, {1, 2}, 0);
+    REQUIRE_THROWS_WITH(r.sim.run_until_idle(kLimit),
+                        ContainsSubstring("a pass's element leaves row 0's east edge, and no east receiver is connected"));
 }
 
 TEST_CASE("Rung 2, a 4 x 4 array and one command: the wavefront, measured", "[cycle][array]") {
