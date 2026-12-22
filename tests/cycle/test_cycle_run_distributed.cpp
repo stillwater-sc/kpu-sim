@@ -814,19 +814,155 @@ std::vector<std::size_t> in_order(const dist::DistributedProgram& p) {
 
 }  // namespace
 
-TEST_CASE("run_distributed: the Streamer's and the Combiner's own actions are refused by name, until they run (#962)",
-          "[cycle][dmm][run]") {
+std::string l1_sample(const char* f) {
+    std::ifstream in(std::string(KPU_SOURCE_DIR) + "/tests/program/csp/distributed/" + f);
+    REQUIRE(in.good());
+    std::ostringstream text;
+    text << in.rdbuf();
+    return text.str();
+}
+
+// `text` with `what` replaced by `with`, once.
+std::string replaced(std::string text, const std::string& what, const std::string& with) {
+    const auto at = text.find(what);
+    REQUIRE(at != std::string::npos);
+    return text.replace(at, what.size(), with);
+}
+
+// l1_gemm_collect.dcsp written as one call into L2 with its epilogue: the program M7a's lowering makes of it.
+std::string as_one_call(const std::string& text, const std::string& stages, const std::string& reads) {
+    std::string t = replaced(text, "channel cc : cmb[0] -> l2[0] slots 2;", "channel cc : cf[0] -> l2[0] slots 2;");
+    t = replaced(t, "call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l1[0].north reads 1;",
+                 "call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l2[0]:2 reads " + reads + " via cc" + stages + ";");
+    return replaced(t, "  process cmb[0] {\n    collect C[0,0] from l1[0].north to l2[0]:2 reads " + reads + " via cc" + stages +
+                           ";\n  }\n",
+                    "");
+}
+
+TEST_CASE("run_distributed: a gemm into north and its collect run as one command, as L-B computes them (#962, M7a)",
+          "[cycle][dmm][run][l1]") {
     const DeviceSpecification d = deck("kpu_dmm_1x1.json");
-    for (const char* f : {"l1_stream_pass_collect.dcsp", "l1_gemm_collect.dcsp"}) {
-        INFO(f);
-        std::ifstream in(std::string(KPU_SOURCE_DIR) + "/tests/program/csp/distributed/" + f);
-        REQUIRE(in.good());
-        std::ostringstream text;
-        text << in.rdbuf();
-        const dist::DistributedProgram p = dist::lang::parse_distributed(text.str());
-        CHECK_THAT(unsupported(p, d), ContainsSubstring("the Streamer's and the Combiner's own actions and the L1 stations "
-                                                        "are not run at L-CA yet (#962)"));
+    const std::string relu = l1_sample("l1_gemm_collect.dcsp");
+    const std::string direct = replaced(relu, " via cc then relu;", " via cc;");
+    // Its L2 residency held to the end (reads 0) after its drain: the slot still holds it when the run ends.
+    const std::string held = replaced(relu, "to l2[0]:2 reads 1 via cc then relu;", "to l2[0]:2 reads 0 via cc then relu;");
+    for (const auto& [text, stages, reads] : {std::make_tuple(relu, std::string(" then relu"), std::string("1")),
+                                              std::make_tuple(direct, std::string(), std::string("1")),
+                                              std::make_tuple(held, std::string(" then relu"), std::string("0"))}) {
+        INFO(stages << " reads " << reads);
+        const dist::DistributedProgram p = dist::lang::parse_distributed(text);
+        REQUIRE(unsupported(p, d).empty());
+        const auto inputs = dist::distributed_inputs(p, 7);
+        const DistributedRun r = run_distributed(p, d, inputs);
+        INFO(report(r));
+        REQUIRE(r.ok);
+        CHECK(r.mismatches.empty());   // every L3 and L2 slot, and the stored C, word for word L-B's
+        // The machine runs the program as the one call it lowers to: its commands, and so its time, are that call's.
+        const dist::DistributedProgram one = dist::lang::parse_distributed(as_one_call(text, stages, reads));
+        const DistributedRun o = run_distributed(one, d, inputs);
+        INFO(report(o));
+        REQUIRE(o.ok);
+        CHECK(r.kpu_cycles == o.kpu_cycles);
+        CHECK(r.time == o.time);
+        // The plan keeps the program's action indices: the collect's is in no process and no command.
+        dist::DistributedBehavioral lb;
+        lb.run(p, inputs);
+        const DistributedPlan plan = plan_distributed(p, d, lb.executed());
+        CHECK(plan.program.nodes.at(0).commands.size() == 1);
+        CHECK(plan.program.nodes.at(0).commands[0].result->epilogue.relu == !stages.empty());
+        CHECK(lb.slot(dist::SlotRef{dist::SlotRef::Pool::L2, 0, 2}).has_value() == (reads == "0"));
     }
+}
+
+TEST_CASE("run_distributed: the L1 stations step 6 runs are refused by name (#962)", "[cycle][dmm][run][l1]") {
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    // A stream, a pass and the east receiver: step 6's.
+    const dist::DistributedProgram sp = dist::lang::parse_distributed(l1_sample("l1_stream_pass_collect.dcsp"));
+    CHECK_THAT(unsupported(sp, d), ContainsSubstring("a stream into an L1 lane: L-CA runs it from "
+                                                     "docs/plans/streamer-combiner-instructions.md's step 6 (#962)"));
+    const std::string relu = l1_sample("l1_gemm_collect.dcsp");
+    // A gemm into north held to the end, read only through the harness's backdoor.
+    std::string held = replaced(relu, "at l1[0].north reads 1;", "at l1[0].north reads 0;");
+    held = replaced(held, "  process cmb[0] {\n    collect C[0,0] from l1[0].north to l2[0]:2 reads 1 via cc then relu;\n  }\n", "");
+    CHECK_THAT(unsupported(dist::lang::parse_distributed(held), d),
+               ContainsSubstring("a gemm into l1[0].north held to the end (reads 0), which the harness reads through the "
+                                 "backdoor: L-CA runs it from"));
+    // A gemm into north that no collect reads, and a collect from north that no gemm fills.
+    const std::string unread = replaced(relu, "  process cmb[0] {\n    collect C[0,0] from l1[0].north to l2[0]:2 reads 1 via cc then relu;\n  }\n", "");
+    CHECK_THAT(unsupported(dist::lang::parse_distributed(unread), d), ContainsSubstring("that no collect reads"));
+    const std::string unfilled = replaced(relu, "    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l1[0].north reads 1;\n", "");
+    CHECK_THAT(unsupported(dist::lang::parse_distributed(unfilled), d), ContainsSubstring("that no gemm fills"));
+}
+
+TEST_CASE("run_distributed: a node's action between a gemm into north and its collect may not use the collect's slot (#962)",
+          "[cycle][dmm][run][l1]") {
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    // C[0,0] and then D[0,0] into north, each collected into l2[0]:2. C holds the slot until its drain, and in this
+    // order the drain runs between D's gemm and D's collect: the lowered gemm would open the slot's residency while C
+    // still holds it.
+    const dist::DistributedProgram p = dist::lang::parse_distributed(R"(csp 2
+program l1_between machine mesh(1x1) {
+  tensor A[16,16] int8 tile 16x16 in;
+  tensor B[16,16] int8 tile 16x16 in;
+  tensor C[16,16] int32 tile 16x16 out;
+  tensor D[16,16] int32 tile 16x16 out;
+
+  channel ld : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel fb : bm.b[0] -> l2[0] slots 1;
+  channel cc : cmb[0] -> l2[0] slots 2;
+  channel dc : bm.c[0] -> l3[0] slots 2;
+  channel st : bm.N[0] -> dma[0, 0] credits 1;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via ld;
+    load B[0,0] to l3[0]:1 reads 1 via ld;
+    store C[0,0] via st;
+    store D[0,0] via st;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 2 via fa;
+  }
+  process bm.b[0] {
+    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 2 via fb;
+  }
+  process cf[0] {
+    call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l1[0].north reads 1;
+    call gemm(l2[0]:0, l2[0]:1) to D[0,0] at l1[0].north reads 1;
+  }
+  process bm.c[0] {
+    drain C[0,0] from l2[0]:2 to l3[0]:2 reads 1 via dc;
+    drain D[0,0] from l2[0]:2 to l3[0]:2 reads 1 via dc;
+  }
+  process cmb[0] {
+    collect C[0,0] from l1[0].north to l2[0]:2 reads 1 via cc;
+    collect D[0,0] from l1[0].north to l2[0]:2 reads 1 via cc;
+  }
+  process bm.N[0] {
+    push C[0,0] from l3[0]:2 to dma[0, 0] via st;
+    push D[0,0] from l3[0]:2 to dma[0, 0] via st;
+  }
+}
+)");
+    REQUIRE(dist::validate_structure(p).empty());
+    REQUIRE(unsupported(p, d).empty());
+    // The order: the loads, the feeds, C's gemm and collect, D's gemm, C's drain, D's collect, D's drain, the pushes
+    // and the stores.
+    std::vector<std::size_t> order;
+    for (const char* line : {"load A", "load B", "feed A", "feed B", "to C[0,0] at", "collect C", "to D[0,0] at", "drain C",
+                             "collect D",
+                             "drain D", "push C", "push D", "store C", "store D"}) {
+        const std::string want(line);
+        for (std::size_t ai = 0; ai < p.actions.size(); ++ai) {
+            const auto& a = p.actions[ai];
+            const std::string text = dist::lang::action_text(p, a);
+            if (text.find(want) != std::string::npos) order.push_back(ai);
+        }
+    }
+    REQUIRE(order.size() == p.actions.size());
+    CHECK_THROWS_WITH(plan_distributed(p, d, order),
+                      ContainsSubstring("uses l2[0]:2 between the gemm into l1[0].north (line ") &&
+                          ContainsSubstring("so the slot waits for nothing between them"));
 }
 
 TEST_CASE("run_distributed: an acc box, an acc into columns, and one tile stored twice are refused", "[cycle][dmm][run][vector]") {

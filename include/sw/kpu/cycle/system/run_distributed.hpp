@@ -41,7 +41,8 @@
 // (cluster.compute_tile.fabric.mac): int8 x int8 -> int32, or fp32 -> fp32, fused (docs/plans/lu-at-lca.md,
 // Q5), where a chain's result may not merge into an L2 partial; the Combiner's vector ops (add, sum, rowsum,
 // the box filters); transpose, the BlockMover's; and getrf, the panel unit's, with its two results, the factors
-// and the pivot (docs/plans/lu-at-lca.md §3.4, step 5c). Other tile functions are refused.
+// and the pivot (docs/plans/lu-at-lca.md §3.4, step 5c). Other tile functions are refused. Of the L1 stations
+// (#962), a gemm into the north receiver and the collect that reads it, as one command (lower_l1_stations).
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -147,22 +148,144 @@ public:
     using std::invalid_argument::invalid_argument;
 };
 
-// What L-CA cannot run yet, checked before anything runs (L-B included, which would run a program's
-// calls and gathers in full before the plan refused them): empty when it can run the program.
-inline std::string unsupported(const dist::DistributedProgram& p, const program::platform::DeviceSpecification& d) {
+// The L1 stations L-CA runs (#962, docs/plans/streamer-combiner-instructions.md step 5, M7a): a gemm into its node's
+// north receiver and the collect that reads it are one Streamer command, the gemm's, whose result slot, reads and
+// stages are the collect's (the Combiner applies the stages as it writes the result into L2, as a call's epilogue).
+// So a program is planned as it is lowered: each such gemm writes the collect's L2 slot, through the collect's channel,
+// with its stages; each collect leaves its process, and the plan's order (lower_order). The actions keep their
+// indices, so the machine's records still name the program's steps. `why` is what is not lowered yet, in step 6:
+// the Streamer's own streams, a pass, the east and south receivers, a receiver held to the end (the backdoor's).
+struct L1Lowering {
+    dist::DistributedProgram program;
+    std::map<std::size_t, std::size_t> collect_of;   // a gemm into north -> the collect that reads it
+    std::string why;
+};
+
+inline L1Lowering lower_l1_stations(const dist::DistributedProgram& p) {
     using dist::MeshAction;
-    // A deck whose array is not output-stationary (#913): a refusal, before NodeConfig::from would throw it.
-    if (std::string why = non_os_refusal(d); !why.empty()) return why;
-    // The Streamer's and the Combiner's own actions and the L1 stations (#962): L-CA runs them from
-    // docs/plans/streamer-combiner-instructions.md's steps 5 and 6 on.
+    using dist::SlotRef;
+    L1Lowering out{p, {}, {}};
+    const auto at = [&](const dist::MeshProcess& pr, const MeshAction& a) {
+        return pr.id.to_string() + ": " + (a.line ? "line " + std::to_string(a.line) + ": " : "");
+    };
+    const auto step6 = [](const std::string& what) {
+        return what + ": L-CA runs it from docs/plans/streamer-combiner-instructions.md's step 6 (#962)";
+    };
+    // Each node's gemms into north and collects from north, each in its own process's order: the north receiver
+    // holds one residency, read once (validate_structure: reads at most 1), so the k-th collect reads the k-th gemm's.
+    std::map<Dim, std::vector<std::size_t>> into_north, from_north;
+    std::map<std::size_t, const dist::MeshProcess*> owner;
     for (const dist::MeshProcess& pr : p.processes)
         for (std::size_t ai : pr.actions) {
             const MeshAction& a = p.actions[ai];
-            if (pr.id.role == dist::Role::Streamer || pr.id.role == dist::Role::Combiner ||
-                (a.to && a.to->pool == dist::SlotRef::Pool::L1))
-                return pr.id.to_string() + ": " + (a.line ? "line " + std::to_string(a.line) + ": " : "") +
-                       "the Streamer's and the Combiner's own actions and the L1 stations are not run at L-CA yet (#962)";
+            owner[ai] = &pr;
+            if (pr.id.role == dist::Role::Streamer || a.kind == MeshAction::Kind::Stream) {
+                out.why = at(pr, a) + step6("a stream into an L1 lane");
+                return out;
+            }
+            if (a.kind == MeshAction::Kind::Call && a.op == "pass") {
+                out.why = at(pr, a) + step6("a pass of L1 lanes through the PE array");
+                return out;
+            }
+            const bool north_in = a.to && a.to->pool == SlotRef::Pool::L1 && a.to->station == SlotRef::Station::North;
+            const bool north_out = a.kind == MeshAction::Kind::Collect && a.from->station == SlotRef::Station::North;
+            if ((a.to && a.to->pool == SlotRef::Pool::L1 && !north_in) ||
+                (a.kind == MeshAction::Kind::Collect && !north_out)) {
+                out.why = at(pr, a) + step6("the " + std::string(SlotRef::station_name(
+                                                         a.kind == MeshAction::Kind::Collect ? a.from->station : a.to->station)) +
+                                            " receiver");
+                return out;
+            }
+            if (north_in && a.reads == 0) {
+                out.why = at(pr, a) + step6("a gemm into " + a.to->to_string() +
+                                            " held to the end (reads 0), which the harness reads through the backdoor");
+                return out;
+            }
+            if (north_out && a.epilogue_operands() > 0) {
+                out.why = at(pr, a) + "a collect whose stages read operands: the cycle Combiner applies ReLU to an int32 "
+                                      "result so far";
+                return out;
+            }
+            if (north_in) into_north[a.to->node].push_back(ai);
+            if (north_out) from_north[a.from->node].push_back(ai);
         }
+    std::set<std::size_t> collects;
+    for (const auto& [n, gemms] : into_north) {
+        const auto& reads = from_north[n];
+        for (std::size_t k = 0; k < gemms.size(); ++k) {
+            const MeshAction& g = p.actions[gemms[k]];
+            if (k >= reads.size() || p.actions[reads[k]].tile.to_string() != g.tile.to_string()) {
+                out.why = at(*owner[gemms[k]], g) + "a gemm into " + g.to->to_string() + " that no collect reads: L-CA " +
+                          "runs a receiver's tile only into L2, through the collect that reads it";
+                return out;
+            }
+            const MeshAction& c = p.actions[reads[k]];
+            MeshAction& lowered = out.program.actions[gemms[k]];
+            lowered.to = c.to;
+            lowered.reads = c.reads;
+            lowered.channel = c.channel;
+            lowered.epilogue = c.epilogue;
+            out.collect_of[gemms[k]] = reads[k];
+            collects.insert(reads[k]);
+        }
+    }
+    for (const auto& [n, reads] : from_north)
+        if (reads.size() > (into_north.count(n) ? into_north[n].size() : 0)) {
+            const std::size_t ci = reads[into_north.count(n) ? into_north[n].size() : 0];
+            out.why = at(*owner[ci], p.actions[ci]) + "a collect from l1[" + std::to_string(n) + "].north that no gemm fills";
+            return out;
+        }
+    for (dist::MeshProcess& pr : out.program.processes)
+        pr.actions.erase(std::remove_if(pr.actions.begin(), pr.actions.end(), [&](std::size_t ai) { return collects.count(ai); }),
+                         pr.actions.end());
+    out.program.processes.erase(std::remove_if(out.program.processes.begin(), out.program.processes.end(),
+                                               [](const dist::MeshProcess& pr) { return pr.actions.empty(); }),
+                                out.program.processes.end());
+    return out;
+}
+
+// L-B's order for a lowered program: without the collects, which their gemms now are. Refused (an exception's text,
+// else empty) when a node's action between a gemm into north and its collect uses the collect's L2 slot: the lowered
+// gemm opens that slot's residency where it runs, so nothing may still read or fill the slot until the collect.
+inline std::string lower_order(const dist::DistributedProgram& p, const L1Lowering& low, const std::vector<std::size_t>& order,
+                               std::vector<std::size_t>& lowered) {
+    std::map<std::size_t, std::size_t> pos;
+    for (std::size_t i = 0; i < order.size(); ++i) pos[order[i]] = i;
+    std::set<std::size_t> collects;
+    for (const auto& [g, c] : low.collect_of) {
+        collects.insert(c);
+        const auto pg = pos.find(g), pc = pos.find(c);
+        if (pg == pos.end() || pc == pos.end() || pc->second < pg->second) continue;   // L-B ran neither, or not in turn
+        const dist::SlotRef& slot = *p.actions[c].to;
+        for (std::size_t i = pg->second + 1; i < pc->second; ++i) {
+            const dist::MeshAction& b = p.actions[order[i]];
+            std::vector<dist::SlotRef> uses(b.args.begin(), b.args.end());
+            for (const auto* r : {&b.from, &b.to, &b.to2, &b.permute_from})
+                if (*r) uses.push_back(**r);
+            if (std::find(uses.begin(), uses.end(), slot) != uses.end())
+                return "line " + std::to_string(b.line) + " uses " + slot.to_string() + " between the gemm into l1[" +
+                       std::to_string(slot.node) + "].north (line " + std::to_string(p.actions[g].line) +
+                       ") and the collect into it (line " + std::to_string(p.actions[c].line) +
+                       "): L-CA writes the gemm's result into the slot as one command, so the slot waits for nothing between them";
+        }
+    }
+    lowered.clear();
+    for (std::size_t ai : order)
+        if (!collects.count(ai)) lowered.push_back(ai);
+    return {};
+}
+
+// What L-CA cannot run yet, checked before anything runs (L-B included, which would run a program's
+// calls and gathers in full before the plan refused them): empty when it can run the program.
+inline std::string unsupported(const dist::DistributedProgram& source, const program::platform::DeviceSpecification& d) {
+    using dist::MeshAction;
+    // A deck whose array is not output-stationary (#913): a refusal, before NodeConfig::from would throw it.
+    if (std::string why = non_os_refusal(d); !why.empty()) return why;
+    // The L1 stations (#962): a gemm into north and its collect are one command (lower_l1_stations); the rest is
+    // step 6's. What follows is checked on the program as lowered.
+    const L1Lowering low = lower_l1_stations(source);
+    if (!low.why.empty()) return low.why;
+    const dist::DistributedProgram& p = low.program;
     const NodeConfig node = NodeConfig::from(d, 0);
     for (const dist::MeshOperand& o : p.operands) {
         if (DistributedLayout::width(o.type) == 0)
@@ -300,14 +423,20 @@ inline std::string unsupported(const dist::DistributedProgram& p, const program:
     return {};
 }
 
-inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const program::platform::DeviceSpecification& d,
-                                        const std::vector<std::size_t>& order) {
+inline DistributedPlan plan_distributed(const dist::DistributedProgram& source, const program::platform::DeviceSpecification& d,
+                                        const std::vector<std::size_t>& source_order) {
     using dist::MeshAction;
     using dist::Role;
     const auto refuse = [&](const std::string& why) -> DistributedPlan {
-        throw DistributedUnsupported("run_distributed: dcsp " + p.name + ": " + why);
+        throw DistributedUnsupported("run_distributed: dcsp " + source.name + ": " + why);
     };
-    if (std::string why = unsupported(p, d); !why.empty()) return refuse(why);
+    if (std::string why = unsupported(source, d); !why.empty()) return refuse(why);
+    // The program as L-CA runs it (#962): each gemm into north with its collect's slot and stages, the collects out of
+    // the order.
+    const L1Lowering low = lower_l1_stations(source);
+    std::vector<std::size_t> order;
+    if (std::string why = lower_order(source, low, source_order, order); !why.empty()) return refuse(why);
+    const dist::DistributedProgram& p = low.program;
     DistributedPlan out;
     DistributedLayout& L = out.layout;
     const std::uint32_t engines = static_cast<std::uint32_t>(d.dma.engines);
@@ -610,8 +739,8 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& p, const
                 case MeshAction::Kind::Call:
                     break;   // the compute tile's: with the L2 lists, below
                 case MeshAction::Kind::Stream:
-                case MeshAction::Kind::Collect:
-                    return refuse(at + "a stream or a collect (#962): refused before the plan");   // unsupported() above
+                case MeshAction::Kind::Collect:   // lowered: a collect's is its gemm's command (lower_l1_stations)
+                    return refuse(at + "a stream, or a collect not lowered into its gemm (#962): refused before the plan");
             }
         }
     }
