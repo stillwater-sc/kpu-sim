@@ -116,8 +116,9 @@ constexpr bool allowed(ResourceKind k, Verb v) {
     }
 }
 
-// An L1 station's index in its ResourceId: a lane's side and index (a B lane's above kL1LaneB), a receiver's edge.
-inline constexpr std::uint32_t kL1LaneB = 1u << 16;
+// An L1 station's index in its ResourceId: a lane's side and index (a B lane's at kL1LaneB and above), a receiver's
+// edge. A lane's index must stay below kL1LaneB, or an A lane and a B lane would share a resource (add_lane refuses it).
+inline constexpr std::uint32_t kL1LaneB = 1u << 31;
 
 struct ResourceId {
     ResourceKind kind = ResourceKind::Memory;
@@ -276,6 +277,9 @@ public:
     // them, as a link no hop crosses has none. Each station has one port, and one direction (allowed()).
     ResourceId add_lane(const SlotRef& s) {
         if (!s.is_lane()) throw std::logic_error("L-T2: " + s.to_string() + " is not an L1 lane");
+        if (s.slot >= kL1LaneB)   // its index would collide with the B lanes' (CodeRabbit on #975)
+            throw std::logic_error("L-T2: " + s.to_string() + "'s index is past the lanes L-T2 can name (" +
+                                   std::to_string(kL1LaneB) + ")");
         const ResourceId r{ResourceKind::L1Lane, s.node,
                            (s.station == SlotRef::Station::B ? kL1LaneB : 0u) + static_cast<std::uint32_t>(s.slot)};
         add(r, 1);

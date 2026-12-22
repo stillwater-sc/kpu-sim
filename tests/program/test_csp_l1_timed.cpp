@@ -525,6 +525,22 @@ TEST_CASE("L-T2: an L1 stream buffer is one-way: a lane only written, a receiver
     CHECK_THROWS_WITH(make_hop(north, Verb::Write),
                       ContainsSubstring("l1[0].north cannot write: an L1 receiver is one-way"));
     CHECK_THROWS_WITH(make_hop(south, Verb::Push), ContainsSubstring("l1[0].south cannot push"));
+    // A wide side's lanes keep their own resources: A lane 65536 is not B lane 0 (CodeRabbit on #975), and an index
+    // that would reach the B lanes' is refused.
+    Resources res(platform::read_spec_file(kDeck).device(0), 1);
+    SlotRef a{};
+    a.pool = SlotRef::Pool::L1;
+    a.station = SlotRef::Station::A;
+    a.slot = 65536;
+    SlotRef b0 = a;
+    b0.station = SlotRef::Station::B;
+    b0.slot = 0;
+    const ResourceId ra = res.add_lane(a), rb = res.add_lane(b0);
+    CHECK_FALSE(ra == rb);
+    CHECK(ra.to_string() == "l1[0].a:65536");
+    CHECK(rb.to_string() == "l1[0].b:0");
+    a.slot = kL1LaneB;
+    CHECK_THROWS_WITH(res.add_lane(a), ContainsSubstring("past the lanes L-T2 can name"));
 }
 
 TEST_CASE("L-T2: a gemm into north and a pass into east use their own receivers, each with its own port",
