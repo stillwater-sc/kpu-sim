@@ -493,6 +493,7 @@ private:
         Node(AflowRecorder& r, std::uint32_t n, std::string b, PEArray& a, Streamer& s, Combiner* c, L2* l)
             : rec(r), node(n), block(std::move(b)), array_name(a.name()), array(&a), st(&s), combiner(c), l2(l),
               l2_config(l ? l2_json(*l) : nlohmann::json(nullptr)),
+              bank_stats(l ? l->banks() : std::vector<L2::BankStats>{}),   // sized here: detach's copy allocates nothing
               fifo_depth(c ? c->config().fifo_depth : 0), program(s.program()), R(a.config().rows),
               C(a.config().cols), a_depth(s.a_lanes().capacity()), b_depth(s.b_lanes().capacity()), read_delay(s.config().read_delay),
               map(s.derivation().map), element_format(a.config().fp32 ? "fp32" : "int" + std::to_string(8 * a.config().element_bytes)),

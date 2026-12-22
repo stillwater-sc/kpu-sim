@@ -1202,6 +1202,21 @@ class AflowCheckSelfTest(unittest.TestCase):
         a["last_stall"] = a["served"]
         self.fails("A21", also=("A23",))
 
+    def test_more_stalls_than_clocks_to_its_last_fails_A21(self):   # CodeRabbit's local review: one stall a clock
+        a = self.reads_on(0)[5]
+        self.b.stall(a, a["served"] - 1)
+        a["requested"] = a["last_stall"] = a["served"] - 2
+        a["stalls"] += 1
+        self.b.manifest["nodes"][0]["bank_stats"][a["bank"]]["stalls"] += 1
+        self.b.manifest["nodes"][0]["bank_stats"][a["bank"]]["waited"][a["client"]] += 1
+        self.fails("A21", also=("A23",))
+
+    def test_a_stalled_access_of_no_kind_fails_A22_with_a_report(self):   # CodeRabbit's local review: no crash
+        a = self.reads_on(0)[5]
+        self.b.stall(a, a["served"] - 1)
+        a["kind"] = 2
+        self.fails("A22", also=("A21",))
+
     def test_a_partial_record_holds_no_more_than_the_counters(self):
         # A recording that stopped (truncated_at) may lack accesses: fewer than the counters pass, more fail.
         m = self.b.manifest
@@ -1263,7 +1278,8 @@ class AflowCheckSelfTest(unittest.TestCase):
         for edit in (lambda n: n["l2"].pop("banks"), lambda n: n["l2"].update(read_ports=0),
                      lambda n: n["l2"].update(bank_skew=1), lambda n: n["l2"].update(period_ps=float("nan")),
                      lambda n: n["bank_stats"].pop(), lambda n: n["bank_stats"][0]["waited"].pop(),
-                     lambda n: n["bank_stats"][1].update(bank=0), lambda n: n.update(l2=None)):
+                     lambda n: n["bank_stats"][1].update(bank=0), lambda n: n["bank_stats"][0].update(bank=False),
+                     lambda n: n["bank_stats"][0].update(bank=0.0), lambda n: n.update(l2=None)):
             with self.subTest(edit=edit):
                 m = json.loads(json.dumps(self.b.manifest))
                 edit(m["nodes"][0])

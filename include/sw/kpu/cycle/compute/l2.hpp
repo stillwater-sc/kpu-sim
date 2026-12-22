@@ -322,19 +322,20 @@ public:
                 waiting(Stall::BankBusy);
                 return false;
             }
+            std::optional<Access> seen;   // reported once the write is done and counted: a write that throws is not one
             if (observer_) {
-                Access a = head.access(writes->landed(now), now, b, true, who, port);
-                a.slot = w.slot;
-                a.row = w.row;
-                a.request = w.id;
-                a.tile = w.tile;
-                a.merge = w.merge;
-                observer_->on_access(a);
+                seen = head.access(writes->landed(now), now, b, true, who, port);
+                seen->slot = w.slot;
+                seen->row = w.row;
+                seen->request = w.id;
+                seen->tile = w.tile;
+                seen->merge = w.merge;
             }
             head = Head{};
             write(now, writes->pop(now));
             ++writes_now_[b];
             ++banks_[b].writes;
+            if (seen) observer_->on_access(*seen);
             moved = true;
             return true;
         };
@@ -621,16 +622,16 @@ private:
                 waiting(Stall::BankBusy);
                 return;
             }
+            std::optional<Access> seen;   // reported once the read is served and counted
             if (observer_) {
-                Access a = rd.head.access(rd.reads->landed(now), now, b, false, who, port);
-                a.slot = r.slot;
-                a.row = r.row;
-                a.request = r.id;
-                a.tile = r.tile;
-                a.first = r.first;
-                a.last = r.last;
-                a.partial = r.partial;
-                observer_->on_access(a);
+                seen = rd.head.access(rd.reads->landed(now), now, b, false, who, port);
+                seen->slot = r.slot;
+                seen->row = r.row;
+                seen->request = r.id;
+                seen->tile = r.tile;
+                seen->first = r.first;
+                seen->last = r.last;
+                seen->partial = r.partial;
             }
             rd.head = Head{};
             const L2RowRead req = rd.reads->pop(now);
@@ -645,6 +646,7 @@ private:
             ++rd.in_flight[b];
             ++reads_now_[b];
             ++banks_[b].reads;
+            if (seen) observer_->on_access(*seen);
             moved = true;
         }
     }

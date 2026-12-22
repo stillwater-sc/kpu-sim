@@ -385,7 +385,7 @@ def _l2(n):
                          f"integers, a positive period and a boolean skew)")
     good = isinstance(stats, list) and len(stats) == l2["banks"]
     for b, k in enumerate(stats if good else ()):
-        good = good and isinstance(k, dict) and k.get("bank") == b and \
+        good = good and isinstance(k, dict) and _int(k.get("bank"), 0, 0xFFFF) == b and \
             all(_int(k.get(f), 0, 2 ** 64 - 1) is not None for f in ("reads", "writes", "stalls")) and \
             isinstance(k.get("waited"), list) and len(k["waited"]) == len(CLIENTS) and \
             all(_int(w, 0, 2 ** 64 - 1) is not None for w in k["waited"])
@@ -678,6 +678,9 @@ def _check_banks(rep, node, limit, whole):
                 (a["stalls"] and not a["requested"] <= a["last_stall"] < a["served"]):
             bad("A21", f"{what}: {a['stalls']} stalls, the last at {a['last_stall']}: not a clock of its wait "
                        f"[{a['requested']}, {a['served']})")
+        elif a["stalls"] > a["last_stall"] - a["requested"] + 1:   # one stall a clock, from its request to its last
+            bad("A21", f"{what}: {a['stalls']} stalls by L2 clock {a['last_stall']}, more than the "
+                       f"{a['last_stall'] - a['requested'] + 1} clocks from its request at {a['requested']}")
         k = sums[a["bank"]]
         k["writes" if a["kind"] else "reads"] += 1
         k["stalls"] += a["stalls"]
@@ -704,7 +707,8 @@ def _check_banks(rep, node, limit, whole):
                 bad("A21", f"bank {b}'s {CLIENTS[c]}s waited {got} clocks in the stream; its counters say {want}")
     # A23: the clock an access last waited, its bank's ports of its kind were all taken, the first client's by its own
     for i, a in enumerate(acc):
-        if not a["stalls"] or a["last_stall"] == NEVER or a["client"] >= len(CLIENTS) or a["bank"] >= B:
+        if not a["stalls"] or a["last_stall"] == NEVER or a["client"] >= len(CLIENTS) or a["bank"] >= B or \
+                a["kind"] not in (0, 1):   # A22's: no kind, no ports to check
             continue
         kind = a["kind"]
         count, others = served.get((a["bank"], a["last_stall"], kind), (0, 0))
