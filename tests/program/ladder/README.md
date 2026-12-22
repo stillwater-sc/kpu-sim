@@ -37,6 +37,32 @@ keeps others). The sidecar states the held tile as A's rows in the order the swa
 
 Every rung is also checked by `csp-check` (D0–D4): a rung is a sound program on its deck.
 
+## L-T2's schedule
+
+A sidecar's `lt2` paths say which resources a leg's blocks cross, not when. Its `lt2_timed` section says when:
+
+```json
+"lt2_timed": {
+  "makespan": 11,
+  "legs": [{"leg": "load", "tile": "A[0,0]", "start": 0, "finish": 11}],
+  "transactions": [["load", "A[0,0]", "memory[0]", "read", 0, 0, 3.7501], ...]
+}
+```
+
+A transaction is its leg, tile, resource, verb, block, start and finish, in KPU cycles, in the run's order: leg by
+leg (a leg's side operands first), hop by hop, block by block. `test_movement_ladder` checks the makespan and the
+legs' spans exactly, and each time within 1e-3 cycle.
+
+The sections are worked out from the decks' rates and the plan's rules (`docs/plans/lt2-resource-transactional.md`
+§3.3), not read from a run. `lt2_by_hand.py` states the rules again, apart from `distributed_resource.hpp`, and
+writes them (`--write`); without it, it checks that each sidecar's section is the rules' (ctest
+`ladder_lt2_by_hand`). A disagreement between it and the run is a finding in one of the two. Its docstring lists the
+rules and the rates, and the one assumption beyond the plan: a leg starts when the leg it waits for finishes, with no
+command latency.
+
+What the times catch that the paths do not: a schedule on one DRAM channel (every rung fails), hops run one after
+another rather than pipelined (every rung), and a permuted tile written before its pivot is read (M4b only).
+
 ## The negative twins
 
 Each rung has a broken variant, `<rung>_twin_<what>.dcsp`, which the facility that should catch it must refuse, by

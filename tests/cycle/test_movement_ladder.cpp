@@ -21,6 +21,7 @@
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -218,6 +219,49 @@ TEST_CASE("The movement ladder: each rung's one data movement, observed as state
             want2.push_back(s);
         }
         CHECK(got2 == want2);
+
+        // L-T2's schedule: each leg's span, the makespan, and every transaction's start and finish, worked out by hand
+        // from the decks' rates and the plan's rules (tests/program/ladder/lt2_by_hand.py, which writes this section;
+        // never from a run). The paths above pass a schedule that runs the hops one after another, uses one DRAM
+        // channel, or writes a permuted tile before it holds its pivot; these times do not.
+        CHECK(e.contains("lt2_timed"));
+        if (e.contains("lt2_timed")) {
+            const nlohmann::json& w = e.at("lt2_timed");
+            csp::DistributedResource rt(d);
+            const auto sum = rt.run(p, in, lb.executed());
+            CHECK(sum.makespan == w.at("makespan").get<csp::DistributedTransactional::Cycle>());
+            std::vector<std::string> gotl, wantl;
+            for (const auto& r : rt.records())
+                gotl.push_back(std::string(csp::DistributedTransactional::name(r.leg)) + " " + r.tile.to_string() + " [" +
+                               std::to_string(r.start) + ", " + std::to_string(r.finish) + ")");
+            for (const auto& l : w.at("legs"))
+                wantl.push_back(l.at("leg").get<std::string>() + " " + l.at("tile").get<std::string>() + " [" +
+                                std::to_string(l.at("start").get<std::uint64_t>()) + ", " +
+                                std::to_string(l.at("finish").get<std::uint64_t>()) + ")");
+            CHECK(gotl == wantl);
+            // In the run's order: leg by leg (a leg's side operands first), hop by hop, block by block. A time agrees
+            // within 1e-3 cycle (the sidecar's four decimals); a disagreement shows both sides in full.
+            const auto& tx = rt.transactions();
+            const nlohmann::json& wt = w.at("transactions");
+            CHECK(tx.size() == wt.size());
+            std::vector<std::string> gott, wantt;
+            for (std::size_t i = 0; i < std::min(tx.size(), wt.size()); ++i) {
+                const auto& t = tx[i];
+                const nlohmann::json& x = wt[i];
+                const std::string g = std::string(csp::DistributedTransactional::name(t.txn.leg)) + " " +
+                                      t.txn.tile.to_string() + " " + t.txn.resource.to_string() + " " +
+                                      csp::name(t.txn.verb) + " b" + std::to_string(t.txn.block);
+                const std::string k = x.at(0).get<std::string>() + " " + x.at(1).get<std::string>() + " " +
+                                      x.at(2).get<std::string>() + " " + x.at(3).get<std::string>() + " b" +
+                                      std::to_string(x.at(4).get<std::uint32_t>());
+                const double ws = x.at(5).get<double>(), wf = x.at(6).get<double>();
+                const bool same = g == k && std::abs(t.start - ws) <= 1e-3 && std::abs(t.finish - wf) <= 1e-3;
+                gott.push_back(std::to_string(i) + ": " + g + " [" + std::to_string(t.start) + ", " + std::to_string(t.finish) + ")");
+                wantt.push_back(same ? gott.back()
+                                     : std::to_string(i) + ": " + k + " [" + std::to_string(ws) + ", " + std::to_string(wf) + ")");
+            }
+            CHECK(gott == wantt);
+        }
 
         // L-CA: the machine runs it, its values L-B's.
         const sw::kpu::cycle::DistributedRun r = sw::kpu::cycle::run_distributed(p, d, in);
