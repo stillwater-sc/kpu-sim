@@ -25,7 +25,8 @@ what each rung proves, how to run one, and how to read its run in the debug serv
 Every rung is checked at each level:
 - **L-B:** which slots hold which tile at the end, with the input's words. No other slot holds anything.
 - **L-T1:** its legs, in order, each with its process and slot.
-- **L-T2:** each leg's 64-byte blocks, and each block's path of resources and verbs.
+- **L-T2:** each leg's 64-byte blocks, and each block's path of resources and verbs; and the schedule: each leg's
+  span and every transaction's start and finish, worked out by hand from the decks' rates.
 - **L-CA:** the machine runs it, with L-B's values.
 - **The records:** every record passes its checker; each L3 residency's address and each DMA engine's DRAM traffic
   are as stated.
