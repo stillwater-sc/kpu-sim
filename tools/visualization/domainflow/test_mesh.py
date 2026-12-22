@@ -105,6 +105,42 @@ class SlotsTest(unittest.TestCase):
         self.assertEqual(got[4], {"verb": "push", "write": s("l3", 1, 0), "acc": None, "reads": 3, "from": [s("l3", 0, 2)]})
         self.assertEqual(got[5], {"verb": "store", "write": None, "acc": None, "reads": 1, "from": []})
 
+    def test_the_l1_stations_slots_and_residency(self):
+        # #962: a stream writes a lane (and names its vector), a pass reads its lanes (a half-open range) and writes a
+        # receiver, a gemm writes north, and a collect reads a receiver. The lanes and the receiver are a third pool,
+        # l1, listed after L3 and L2; a lane held to the end (reads 0) stays.
+        lines = ["stream A[0,0] row 3 from l2[0]:0 to l1[0].a:5 reads 1;",
+                 "stream A[0,0] col 2 from l2[0]:1 to l1[0].b:0 reads 0;",
+                 "call pass(l1[0].a:5..6) to Y[0,0] at l1[0].east reads 1;",
+                 "collect Y[0,0] from l1[0].east to l2[0]:2 reads 1 via cy then relu;",
+                 "call gemm(l2[0]:0, l2[0]:1) to C[0,0] at l1[0].north reads 1;"]
+        got = node(out("D.map(l => L.slotsOf(l))"), lines)
+        s = lambda p, n, k: {"pool": p, "node": n, "slot": k}   # noqa: E731
+        self.assertEqual(got[0], {"verb": "stream", "write": s("l1", 0, "a:5"), "acc": None, "reads": 1,
+                                  "from": [s("l2", 0, 0)], "vector": "row 3"})
+        self.assertEqual(got[1]["write"], s("l1", 0, "b:0"))
+        self.assertEqual(got[1]["vector"], "col 2")
+        self.assertEqual(got[2], {"verb": "call", "write": s("l1", 0, "east"), "acc": None, "reads": 1,
+                                  "from": [s("l1", 0, "a:5")]})
+        self.assertEqual(got[3], {"verb": "collect", "write": s("l2", 0, 2), "acc": None, "reads": 1,
+                                  "from": [s("l1", 0, "east")]})
+        self.assertEqual(got[4]["write"], s("l1", 0, "north"))
+        # The residency: after the pass, lane 5 is read and freed, lane b:0 held, the receiver filled; after the
+        # collect, the receiver is freed and L2 slot 2 holds the result.
+        program = """
+const R = { n: 4, slots: D.slice(0, 4).map(l => L.slotsOf(l)), steps: { tile: [0, 0, 1, 1] },
+            tiles: { rows: 2, operand: [0, 1], ti: [0, 0], tj: [0, 0] }, operands: [{ name: "A" }, { name: "Y" }] };
+""" + out("[2, 3].map(s => { const r = L.residency(R, s); return [L.residencyRows(r), r.problems]; })")
+        (after_pass, p2), (after_collect, p3) = node(program, lines)
+        # The fragment loads nothing into L2, so the two streams' reads are the only disagreements: none at L1.
+        unloaded = [{"step": 0, "what": "reads l2[0]:0, which holds nothing"},
+                    {"step": 1, "what": "reads l2[0]:1, which holds nothing"}]
+        self.assertEqual((p2, p3), (unloaded, unloaded))
+        self.assertEqual([(r["pool"], [(x["slot"], x["tile"], x["held"]) for x in r["slots"]]) for r in after_pass],
+                         [("l1", [("b:0", "A[0,0] col 2", True), ("east", "Y[0,0]", False)])])
+        self.assertEqual([(r["pool"], [x["slot"] for x in r["slots"]]) for r in after_collect],
+                         [("l2", [2]), ("l1", ["b:0"])])
+
     def test_residency_follows_writes_and_reads_and_says_where_they_disagree(self):
         # A hand-built record's steps: residency() reads only R.slots, R.steps.tile and the tiles.
         src = """

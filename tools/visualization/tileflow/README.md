@@ -50,6 +50,15 @@ python3 tools/visualization/tileflow/pack.py build/tests/v6_fixtures/csp_staged.
 The same program run today (`kpu-csp-gen ... --stage-a`, then `kpu-run --run-dir`) writes a version-7 record, whose
 stations are each node's L3, L2, L1 and compute tile.
 
+**The L1 stations (#962).** A program that states its L1 stations (a `stream`, a `pass`, a call into a receiver, a
+`collect`) has its node's L1 modelled: one swimlane row per station it names (`l1[0]/a:5`, an input lane;
+`l1[0]/east`, a receiver), a lane holding its vector from its stream to its pass and a receiver its tile from its call
+to its collect. Each `collect` is the Combiner's move (hop `cmb:l1->l2`), on its own `combiner` mover row; each
+`stream` is the Streamer's. Where a call names L2 operands, its Streamer is implicit and its operand lanes are not
+drawn; a receiver the call names (`gemm(l2[0]:0, l2[0]:1) ... at l1[0].north`) still has its row. At L-T2 the
+resource rows list each lane (`l1lane`, written by the Streamer only) and receiver (`l1receiver`, read by the Combiner
+only), one port each: an L1 stream buffer is one-way.
+
 **L-T2's resource rows (#286).** A run that times the program at L-T2 also writes `lt2.tflow/`: the same version-7
 record timed at L-T2, plus every resource of the deployment and each transaction it performed. Opened here, it adds a
 **Resource transactions** panel under the swimlanes: one row per resource (DRAM, DMA engines, L3 banks, BlockMovers,

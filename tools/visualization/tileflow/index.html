@@ -170,14 +170,15 @@ const fmt = n => Number(n).toLocaleString("en-US");
 const esc = v => String(v).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 // enum Hop, version 3: every hop is a push. 5 is a BlockMover ejecting a block into a DMA engine
 // buffer (the port's ejection bus); 6 is that engine writing the buffer to DRAM.
-const HOPS = ["dma:dram->l3", "bm:l3->l2", "str:l2->l1", "str:l1->l2", "bm:l2->l3", "bm:l3->dmabuf", "dma:dmabuf->dram", "bm:l3->l3"];
+// 8 (#962) is the Combiner's collect: a receiver's tile into L2.
+const HOPS = ["dma:dram->l3", "bm:l3->l2", "str:l2->l1", "str:l1->l2", "bm:l2->l3", "bm:l3->dmabuf", "dma:dmabuf->dram", "bm:l3->l3", "cmb:l1->l2"];
 const HOP_DMA_IN = 0, HOP_EJECT = 5, HOP_DMA_WRITE = 6;
-const MOVERS = ["dma", "block-mover", "streamer", "noc"];
+const MOVERS = ["dma", "block-mover", "streamer", "noc", "combiner"];   // enum Mover, in order (combiner: #962)
 const OPKIND = ["FEED", "DRAIN", "MATMUL_ACCUM", "LU_DIAG_FACTOR", "PIVOT_APPLY", "TRSM_LL", "TRSM_UR", "BIAS_ADD", "ACTIVATION"];   // enum TileOpKind, in order (version 3: an op is an L0 op)
 // Version 4 is a CSP program's record: an op is one of the program's ACTIONS (enum Action::Kind, in order).
 const ACTIONKIND = ["LOAD", "STORE", "MOVE", "WRITEBACK", "FEED", "DRAIN", "CALL", "RELEASE", "INHERIT", "RETAIN"];
 // Version 7: an op is one of a csp 2 program's actions (enum MeshAction::Kind, in order).
-const MESHKIND = ["LOAD", "PUSH", "FEED", "DRAIN", "STORE", "CALL"];
+const MESHKIND = ["LOAD", "PUSH", "FEED", "DRAIN", "STORE", "CALL", "STREAM", "COLLECT"];   // STREAM, COLLECT: #962
 
 // ------------------------------------------------------------------ loading
 function col(buf, cols, name, n) {
@@ -226,6 +227,9 @@ function parse(files) {
   R.tr = tb("transit");
   R.co = tb("compute");
   R.l2 = m.version >= 6 ? tb("l2_residency") : { rows: 0 };
+  // The L1 stations' holds (#962; version 7, optional): a lane's vector from its stream to its pass, a receiver's tile
+  // from its call to its collect. Absent: the program states no L1 station (its Streamer is implicit).
+  R.l1 = m.version === 7 && m.tables.l1_residency ? tb("l1_residency") : { rows: 0 };
   // The optional merges column (#455) defaults to zero on its own, as the C++ reader does: a
   // bundle may carry `partial` without it.
   if (!R.l2.merges) R.l2.merges = new Array(R.l2.rows).fill(0);
@@ -688,7 +692,7 @@ function start() {
     ["binding", R.B ? `derived · ${esc(R.B.engines.length)} DMA engines · ${esc(R.B.l3.tiles.length)} L3 tiles · ${esc(R.B.l3.overflow)} L3 over · ${esc(R.B.dma ? R.B.dma.overloaded : 0)} DMA over` : "none (pooled rows)"]
   ].map(([k, v]) => `<span class="chip">${k} <b>${esc(v)}</b></span>`).join("") +
     (m.unmodelled && m.unmodelled.length ? `<span class="chip warn">not modelled <b>${esc(m.unmodelled.join(", "))}</b></span>` : "");
-  $("honesty").textContent = (R.tx ? `This is the run at L-T2: L-T1's schedule, each leg run as the transactions its resources perform (a memory or bank reads or writes a 64-byte block, a mover reads it and writes it on, the compute tile pushes), each on the port of its resource that frees first. The stations, slots and lanes above are its legs, each from its first transaction to its last rounded out to whole cycles; the resource rows below are the transactions themselves, at their own fractional times. Every resource of the deployment has a row, used or not, but the NoC links: those are the links the program's hops cross, since L-T2 has a link only once a program hops over it. Uncalibrated: L-CA's transactions calibrate it. ` : "") + (m.version === 7 ? `This is a csp 2 program's run at ${m.level}: every action is a tile move on a named process, ${m.level === "L-T2" ? "timed by its resources' transactions" : "timed at L-T1's per-tile costs"}, in the order L-B ran the program. Its stations are per node, l3[n], l2[n], l1[n] and cf[n], each node's L3 and L2 drawn with their own slots; a hop between nodes is a BlockMover move from one node's L3 to another's. The Streamer is implicit: its operand streams and result drains are its calls' legs. ` : "") + (R.bindingIgnored ? R.bindingIgnored + " " : "") + (R.B ? (m.version >= 5 ? `At ${m.level} each L3 residency's PROGRAM slot is recorded (one swimlane row per slot, from the record); which physical L3 tile holds it is not. ` : "") + `At ${m.level} the executor binds moves to lanes, not places, and does not place L3 on the floorplan's tiles. The per-resource rows and floorplan fills here come from a DERIVED binding (bind.py): ${R.B.policies.l3}; ${R.B.policies.dma}; ${R.B.policies.noc}. Timing is the executor's; only the place is derived. ${R.B.notes.join(" ")}` : (m.version >= 5 ? `At ${m.level}, every L3 residency carries the address the program placed it at (module, slot, bank): the swimlanes draw one row per slot. A slot is an address in the program's L3, not a physical L3 tile, so the floorplan still draws L3 pooled across every L3 block; moves are bound to lanes of a mover pool, not to places. ` : `At ${m.level}, L3 is one pooled capacity and moves are bound to lanes of a mover pool, not to places: the floorplan draws L3 and the movers as pooled fills across every block of their kind, never as per-tile values this record does not hold. `) + (m.version >= 6 ? `Each staged L2 copy is drawn in its slot from its stage Move's credit to its L2Release, with the Feeds that read it (its reuse count, from the record). Each copy the walker places is drawn in its slot too: an operand's copy for its call, fed once, and a result's slot, from its opening call to its L2Release (on one compute tile; on more, ${m.level} runs those copies unplaced and does not draw them). An L2 accumulator's partial is drawn in its slot from its first merge to its L2Release; the Combiner merges each call's result into it, and nothing feeds it. Each compute tile has two rows: its chains' operands entering [in0, in1) and their results leaving [in1, out1), uncalibrated. An output-stationary chain holds C and drains north; a weight- or input-stationary call (#395) starts with a PRELOAD of the held tile and its partial sums leave south. ` : "") + `Invariants are checked by tools/trace/tflow_check.py, not here.`);
+  $("honesty").textContent = (R.tx ? `This is the run at L-T2: L-T1's schedule, each leg run as the transactions its resources perform (a memory or bank reads or writes a 64-byte block, a mover reads it and writes it on, the compute tile pushes), each on the port of its resource that frees first. The stations, slots and lanes above are its legs, each from its first transaction to its last rounded out to whole cycles; the resource rows below are the transactions themselves, at their own fractional times. Every resource of the deployment has a row, used or not, but the NoC links: those are the links the program's hops cross, since L-T2 has a link only once a program hops over it. Uncalibrated: L-CA's transactions calibrate it. ` : "") + (m.version === 7 ? `This is a csp 2 program's run at ${m.level}: every action is a tile move on a named process, ${m.level === "L-T2" ? "timed by its resources' transactions" : "timed at L-T1's per-tile costs"}, in the order L-B ran the program. Its stations are per node, l3[n], l2[n], l1[n] and cf[n], each node's L3 and L2 drawn with their own slots; a hop between nodes is a BlockMover move from one node's L3 to another's. Where a call names L2 operands its Streamer is implicit: its operand streams and result drains are its calls' legs. ${R.l1.rows ? "This program states its L1 stations (#962): each lane and receiver it names is a row, a lane holding its vector from its stream to its pass and a receiver its tile from its call to its collect, and each collect is the Combiner's move on its own mover row. " : ""}` : "") + (R.bindingIgnored ? R.bindingIgnored + " " : "") + (R.B ? (m.version >= 5 ? `At ${m.level} each L3 residency's PROGRAM slot is recorded (one swimlane row per slot, from the record); which physical L3 tile holds it is not. ` : "") + `At ${m.level} the executor binds moves to lanes, not places, and does not place L3 on the floorplan's tiles. The per-resource rows and floorplan fills here come from a DERIVED binding (bind.py): ${R.B.policies.l3}; ${R.B.policies.dma}; ${R.B.policies.noc}. Timing is the executor's; only the place is derived. ${R.B.notes.join(" ")}` : (m.version >= 5 ? `At ${m.level}, every L3 residency carries the address the program placed it at (module, slot, bank): the swimlanes draw one row per slot. A slot is an address in the program's L3, not a physical L3 tile, so the floorplan still draws L3 pooled across every L3 block; moves are bound to lanes of a mover pool, not to places. ` : `At ${m.level}, L3 is one pooled capacity and moves are bound to lanes of a mover pool, not to places: the floorplan draws L3 and the movers as pooled fills across every block of their kind, never as per-tile values this record does not hold. `) + (m.version >= 6 ? `Each staged L2 copy is drawn in its slot from its stage Move's credit to its L2Release, with the Feeds that read it (its reuse count, from the record). Each copy the walker places is drawn in its slot too: an operand's copy for its call, fed once, and a result's slot, from its opening call to its L2Release (on one compute tile; on more, ${m.level} runs those copies unplaced and does not draw them). An L2 accumulator's partial is drawn in its slot from its first merge to its L2Release; the Combiner merges each call's result into it, and nothing feeds it. Each compute tile has two rows: its chains' operands entering [in0, in1) and their results leaving [in1, out1), uncalibrated. An output-stationary chain holds C and drains north; a weight- or input-stationary call (#395) starts with a PRELOAD of the held tile and its partial sums leave south. ` : "") + `Invariants are checked by tools/trace/tflow_check.py, not here.`);
   viewA = 0; viewB = Math.max(1, m.makespan); zoomHistory.length = 0;
   const sc = $("scrub"); sc.max = m.makespan; sc.value = 0;
   T = Math.floor(m.makespan * 0.4);
@@ -957,6 +961,10 @@ $("lanes").addEventListener("mousemove", e => {
     const i = l2CopyAt(slotOfRow(row), h.t, l2CfOfRow(row));
     return showTip(e, `${esc(row.name)}<br>cycle ${fmt(Math.round(h.t))}: ${i < 0 ? "free" : tileText(R.l2.tile[i]) + " " + esc(l2What(i))}`);
   }
+  if (row.kind === "l1_lane" || row.kind === "l1_receiver") {   // #962
+    const i = l1HoldAt(row, h.t);
+    return showTip(e, `${esc(row.name)} (${esc(l1Dir(row))})<br>cycle ${fmt(Math.round(h.t))}: ${i < 0 ? "empty" : tileText(R.l1.tile[i]) + ", " + esc(l1What(row, i))}`);
+  }
   if (row.kind === "cf_in" || row.kind === "cf_out") {
     const c = chainAt(row, h.t);
     return showTip(e, `${esc(row.name)}<br>cycle ${fmt(Math.round(h.t))}: ${c >= 0 ? tileText(R.ch.tile[c]) + " " + esc(chainPhase(c, h.t)) : "idle"}`);
@@ -1220,6 +1228,26 @@ function chainPhase(c, t) {
   if (t >= C.in1[c]) return t < C.last[c] ? "tail: the last operands cross the array, results leave" : "results leaving the array";
   return t < C.front[c] ? "fill: the wavefront crosses the array" : "steady: every PE computes";
 }
+// #962: an L1 station row ("<l1 station>/a:5" or ".../east"): its node (the k-th L1 station is node k's) and name.
+function l1Name(st, lane) { const n = { 1: "a", 2: "b", 3: "north", 4: "east", 5: "south" }[st] || "?"; return st <= 2 ? n + ":" + lane : n; }
+function l1OfRow(row) {
+  const cut = row.name.lastIndexOf("/"), owner = row.name.slice(0, cut);
+  let k = 0;
+  for (const s of R.m.stations) { if (s.name === owner) return { node: k, name: row.name.slice(cut + 1) }; if (s.kind === "l1") k++; }
+  return { node: -1, name: row.name.slice(cut + 1) };
+}
+function l1Holds(row) {
+  const { node, name } = l1OfRow(row), out = [];
+  for (let i = 0; i < R.l1.rows; i++) if (R.l1.node[i] === node && l1Name(R.l1.station[i], R.l1.lane[i]) === name) out.push(i);
+  return out.sort((a, b) => R.l1.t0[a] - R.l1.t0[b]);
+}
+function l1HoldAt(row, t) { return l1Holds(row).find(i => R.l1.t0[i] <= t && t < R.l1.t1[i]) ?? -1; }
+function l1What(row, i) {
+  return row.kind === "l1_lane"
+    ? (R.l1.reads[i] === 0 ? "held to the end (the harness's backdoor read)" : "streamed in, until its pass reads it")
+    : (R.l1.reads[i] === 0 ? "held to the end (the harness's backdoor read)" : "written by its call, until the Combiner collects it");
+}
+function l1Dir(row) { return row.kind === "l1_lane" ? "an input lane, Streamer-written" : "a receiver, Combiner-read"; }
 function inspectRow(r) {
   const row = R.lod.rows[r], top = R.lod.levels[R.lod.levels.length - 1];
   if (row.kind === "l2_slot") {
@@ -1240,6 +1268,12 @@ function inspectRow(r) {
     const now = chainAt(row, T);
     $("insp").innerHTML = `<div class="kv"><span>row</span><span>${esc(row.name)}</span><span>stream</span><span>${row.kind === "cf_in" ? "operands in [in0, in1)" : "results out [in1, out1)"}</span><span>chains</span><span>${fmt(mine.length)}</span><span>at cursor</span><span>${now >= 0 ? tileText(R.ch.tile[now]) + " " + esc(chainPhase(now, T)) : "idle"}</span></div>` +
       `<p class="note">${mine.slice(0, 12).map(c => `${tileText(R.ch.tile[c])}: ${fmt(R.ch.calls[c])} calls on ${fmt(R.ch.rows_col[c])}x${fmt(R.ch.cols[c])} PEs, ${esc(["", "os", "ws", "is"][R.ch.dataflow ? R.ch.dataflow[c] : 1] || "?")}, in ${fmt(R.ch.in0[c])}–${fmt(R.ch.in1[c])}, out by ${fmt(R.ch.out1[c])}`).join("<br>") || "no chains"}${mine.length > 12 ? "<br>…" : ""}</p>`;
+    return;
+  }
+  if (row.kind === "l1_lane" || row.kind === "l1_receiver") {   // #962: one L1 stream buffer, one-way
+    const held = l1Holds(row), now = l1HoldAt(row, T);
+    $("insp").innerHTML = `<div class="kv"><span>L1 station</span><span>${esc(row.name)}</span><span>direction</span><span>${esc(l1Dir(row))}</span><span>at cursor</span><span>${now >= 0 ? tileText(R.l1.tile[now]) : "empty"}</span><span>holds</span><span>${fmt(held.length)}</span></div>` +
+      `<p class="note">${held.slice(0, 12).map(i => `${tileText(R.l1.tile[i])}: ${fmt(R.l1.t0[i])}–${fmt(R.l1.t1[i])}, ${esc(l1What(row, i))}`).join("<br>") || "never held anything"}${held.length > 12 ? "<br>…" : ""}</p>`;
     return;
   }
   if (row.kind === "l3_slot") {

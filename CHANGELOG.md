@@ -161,6 +161,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The debug viewer shows the L1 stations and the Combiner** (#962's last item; #390 is the per-clock view). A program
+  that states its L1 stations is now drawn at every level's view:
+  - **The tile-flow record and view (L-T1, L-T2):**
+    - each station's holds are recorded in a new optional table, `l1_residency` (version 7): a lane's vector from
+      its stream to its pass, and a receiver's tile from its call to its collect;
+    - the node's L1 is modelled, with the stations the program names as its capacity, and the pyramid has one row
+      per station (`l1[0]/a:5`, `l1[0]/east`);
+    - a collect is the Combiner's move, on its own hop (8, `cmb:l1->l2`) and its own `combiner` mover row. It was
+      drawn on the Streamer's.
+  - **`tflow_check.py`:**
+    - the new rule TF18 holds each station's holds to a modelled node and a real station, with no two holds at
+      once, inside the run, and within the node's capacity;
+    - TF15 refuses a lane read or a receiver written;
+    - TF8 checks the station rows.
+  - **The view:** each station row has a tooltip and an inspector; STREAM and COLLECT are named as actions.
+  - **The domain-flow view (L-B, L-CA):** the residency panel reads the L1 stations from the program as a third pool:
+    a lane holds its vector, with its row or column, until its pass reads it, and a receiver holds its tile until
+    its collect reads it.
+
 - **The movement ladder times L-T2: every transaction's start and finish, worked out by hand** (#937). Each rung's
   sidecar gains `lt2_timed`: the makespan, each leg's span, and every transaction (leg, tile, resource, verb, block,
   start, finish), in the run's order. `test_movement_ladder` runs `DistributedResource` and checks all three, a time
@@ -478,6 +497,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   starts from an empty directory and replays its trace (`kpu_run_matmul_guide_*_l0`).
 
 ### Fixed
+- **L-CA's `.dflow` joins each L1 station's transaction to its own step** (#962). `machine_command_steps` counted a
+  node's calls as its Streamer commands. A `stream` is a command too, so in M7 the first stream's command was joined
+  to the pass's `call` step, and the other commands to no step. The Combiner's write of a receiver's tile was also
+  joined to the call, not its `collect`. Each command now joins its own step:
+  - a stream's STREAM, L2 -> L1;
+  - a pass's STREAM, L1 -> L1;
+  - a collect's DRAIN, L1 -> L2, on the Combiner's process.
+
+  `dflow_mesh_check.py`'s E5 let STREAM and DRAIN events join only call steps, so it passed the wrong join. E5 now
+  takes a stream's and a collect's events and holds each to its edge. The PE-array view's command links are fixed
+  by the same change: the aflow manifest names each command's step through `machine_command_steps`.
 - **L-T2's L1 stream buffers are one-way, one port each** (#937's hand schedule, #962). `DistributedResource`
   modelled a node's L1 as one resource with two interchangeable ports, so a collect's reads took the Streamer's port
   too and ran at twice the Combiner's rate. Each L1 stream buffer is tied to one one-directional link of the array's,

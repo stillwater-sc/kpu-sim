@@ -11,8 +11,12 @@
 //   DMA_LOAD    a load of its tile, by a DMA process          DMA_STORE   its engine's next store
 //   MESH_PUSH   a push of its tile, by its node's mover on its side, to its neighbour
 //   BLOCK_MOVE  a feed of its tile at its node, by its mover   WRITEBACK   a drain of its tile at its node
-//   STREAM, VECTOR, RESULT   its node's c-th Streamer call, for its command c (one command a call, in order; a getrf
-//                            is the panel unit's, and makes none)
+//   STREAM, VECTOR, RESULT   its node's c-th Streamer command's step, for its command c: one command a call or a stream
+//                            (#962), in order; a getrf is the panel unit's, and makes none
+// THE L1 STATIONS (#962). A stream's command is the stream's step (a STREAM, L2 -> L1). A pass's is the call's: its
+// STREAM starts the held lanes, L1 -> L1, through the array into its receiver. A call into a receiver and its collect
+// are one command (lower_l1_stations), and its RESULT is the Combiner's write: the collect's step, a DRAIN L1 -> L2 on
+// the Combiner's process, not the call's.
 // A push and the receive that lands it are one MESH event, the push's start to the receive's end (one
 // data step, E2), paired by its flow (the tile, and the node and slot it lands in), from node * 2^32 +
 // slot to node * 2^32 + slot (dflow-v7-level2.md §2.2). A result is a COMBINE (a vector command's) or a DRAIN (the array's). A DMA Load's
@@ -70,8 +74,9 @@ inline std::vector<Picoseconds> mesh_hop_ends(const std::vector<MachineTransacti
     return end;
 }
 
-// Each node's Streamer commands' program steps (#836): node n's command c is its c-th call the Streamer runs, in L-B's
-// executed order, and a step is an action's place in that order (MeshRecordBuilder's steps). A getrf is the panel
+// Each node's Streamer commands' program steps (#836): node n's command c is its c-th call or stream (#962) the
+// Streamer runs, in L-B's executed order, and a step is an action's place in that order (MeshRecordBuilder's steps).
+// A collect makes no command of its own: it is its call's (lower_l1_stations). A getrf is the panel
 // unit's (run_distributed.hpp): it makes a panel command, not a Streamer one, so it is not counted (CodeRabbit, #853). The join below gives a STREAM, VECTOR or
 // RESULT event its step by it, and the aflow record's manifest names each command's step by it, so the PE-array view
 // and the domain-flow debugger link to each other.
@@ -84,7 +89,9 @@ inline std::map<std::uint32_t, std::vector<std::uint64_t>> machine_command_steps
     for (std::size_t step = 0; step < executed.size(); ++step) {
         const std::size_t ai = executed[step];
         const auto& a = p.actions.at(ai);
-        if (a.kind != program::csp::MeshAction::Kind::Call || a.op == "getrf") continue;
+        const bool command = a.kind == program::csp::MeshAction::Kind::Stream ||
+                             (a.kind == program::csp::MeshAction::Kind::Call && a.op != "getrf");
+        if (!command) continue;
         const auto n = node_of.find(ai);
         if (n != node_of.end()) out[n->second].push_back(step);
     }
@@ -135,6 +142,13 @@ inline program::record::DflowMeshRecord machine_dflow(const program::csp::Distri
     };
     const auto engine_of = [&](const dist::ProcessId& id) { return static_cast<std::uint32_t>(id.mc * per + id.engine); };
     const auto command_steps = machine_command_steps(p, executed);   // node -> its commands' steps
+    // A call into a receiver -> its collect's step (#962): the Combiner's write of the call's result is the collect.
+    std::map<std::uint64_t, std::uint64_t> collect_step;
+    for (const auto& [call, collect] : lower_l1_stations(p).collect_of) {
+        const auto c = std::find(executed.begin(), executed.end(), call), k = std::find(executed.begin(), executed.end(), collect);
+        if (c != executed.end() && k != executed.end())
+            collect_step[b.step_of(call)] = b.step_of(collect);
+    }
 
     std::map<std::string, std::uint32_t> lane_at;
     const auto lane = [&](const std::string& block) {
@@ -237,10 +251,15 @@ inline program::record::DflowMeshRecord machine_dflow(const program::csp::Distri
             const auto at = command_steps.find(*t.node);
             const std::uint64_t s =
                 at != command_steps.end() && *t.command < at->second.size() ? at->second[*t.command] : R::kNone64;
-            const bool vector = plan.program.nodes.at(*t.node).commands.at(*t.command).vector.has_value();
-            if (t.kind == "STREAM") event("STREAM", t, s, "l2", "l1", 2, t.to);
+            const StreamerCommand& cmd = plan.program.nodes.at(*t.node).commands.at(*t.command);
+            const bool vector = cmd.vector.has_value();
+            const auto collected = collect_step.find(s);
+            if (t.kind == "STREAM") event("STREAM", t, s, cmd.pass ? "l1" : "l2", "l1", 2, t.to);   // a pass: its lanes
             else if (t.kind == "VECTOR") event("VECTOR", t, s, "l2", "vec", 2, t.to);
-            else {
+            else if (collected != collect_step.end()) {   // the Combiner's write of a receiver's tile: the collect
+                event("DRAIN", t, collected->second, "l1", "l2", 4, t.to);
+                place(collected->second);   // the collect's L2 slot
+            } else {
                 event(vector ? "COMBINE" : "DRAIN", t, s, vector ? "vec" : "acc", "l2", 3, t.to);
                 place(s);   // the call's result slot
             }

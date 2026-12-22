@@ -16,7 +16,9 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <sstream>
+#include <tuple>
 #include <utility>
 
 namespace sw::kpu::program::record {
@@ -125,6 +127,14 @@ static std::uint32_t l2_index(const TileFlowRecord& rec, std::size_t s) {
     return k;
 }
 
+// Which node's station of its kind the station `s` is: its place among the stations of its kind (#962's L1).
+static std::uint32_t kind_index(const TileFlowRecord& rec, std::size_t s) {
+    std::uint32_t k = 0;
+    for (std::size_t i = 0; i < s; ++i)
+        if (rec.stations[i].kind == rec.stations[s].kind) ++k;
+    return k;
+}
+
 Lod build_lod(const TileFlowRecord& rec, std::uint64_t max_base_bins) {
     std::vector<LodRow> rows;
     for (const Station& s : rec.stations)
@@ -152,6 +162,10 @@ Lod build_lod(const TileFlowRecord& rec, std::uint64_t max_base_bins) {
                 const std::uint32_t cf = l2_index(rec, r);
                 for (const L2Residency& x : rec.l2_residency)
                     if (!per_node || x.cf == cf) iv[r].emplace_back(x.t0, x.t1);
+            } else if (kind == "l1") {   // #962: the stations a program names on the node, the k-th L1 node k's
+                const std::uint32_t node = kind_index(rec, r);
+                for (const L1Residency& x : rec.l1_residency)
+                    if (x.node == node) iv[r].emplace_back(x.t0, x.t1);
             }
         } else {
             const std::string& pool = rec.movers[r - rec.stations.size()].name;
@@ -203,6 +217,25 @@ Lod build_lod(const TileFlowRecord& rec, std::uint64_t max_base_bins) {
                 for (const Chain& c : rec.chains)
                     if (c.station == s) iv.back().emplace_back(in ? c.in0 : c.in1, in ? c.in1 : c.out1);
             }
+        }
+    }
+    // #962: one row per L1 station a program names, after every other row (so no existing row moves): a lane's
+    // vector from its stream to its pass, a receiver's tile from its call to its collect; A lanes, then B lanes, then
+    // the receivers, per node.
+    {
+        std::map<std::tuple<std::uint32_t, std::uint8_t, std::uint32_t>, std::vector<Interval>> by;
+        for (const L1Residency& x : rec.l1_residency) by[{x.node, x.station, x.lane}].emplace_back(x.t0, x.t1);
+        for (auto& [key, ivs] : by) {
+            const auto [node, station, lane] = key;
+            std::size_t s = rec.stations.size();
+            for (std::size_t i = 0; i < rec.stations.size(); ++i)
+                if (rec.stations[i].kind == "l1" && kind_index(rec, i) == node) s = i;
+            if (s == rec.stations.size())
+                throw RecordError("lod: an L1 residency on node " + std::to_string(node) + ", which has no L1 station");
+            rows.push_back({rec.stations[s].name + "/" + l1_station_name(station, lane),
+                            station <= 2 ? "l1_lane" : "l1_receiver", 1, true});
+            iv.push_back(std::move(ivs));
+            constant.push_back(0);
         }
     }
     return build_lod_rows(std::move(rows), iv, constant, rec.makespan, max_base_bins);

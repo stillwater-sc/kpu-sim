@@ -23,8 +23,11 @@
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/hop.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
+#include <sw/kpu/program/record/tile_flow_lod.hpp>
 #include <sw/kpu/program/record/tile_flow_record.hpp>
 
+#include <algorithm>
+#include <filesystem>
 #include <fstream>
 #include <optional>
 #include <set>
@@ -285,7 +288,7 @@ TEST_CASE("L-T1: a stream into a lane waits for its credit: the lane's previous 
     CHECK(passes[1]->start >= lanes[1]->finish);
 }
 
-TEST_CASE("L-T1: the L1 stations' tile-flow record: the stated legs on the Streamer's hops, no L1 residencies",
+TEST_CASE("L-T1: the L1 stations' tile-flow record: a stream on the Streamer, a collect on the Combiner, each station's holds",
           "[program][csp][distributed][l1][lt1][record]") {
     const platform::DeploymentSpec spec = platform::read_spec_file(kDeck);
     for (const char* f : {kPass, kGemm}) {
@@ -301,13 +304,69 @@ TEST_CASE("L-T1: the L1 stations' tile-flow record: the stated legs on the Strea
             }
             if (a.kind == MeshAction::Kind::Collect) {
                 ++up;
-                CHECK(t.hop == static_cast<std::uint8_t>(sw::kpu::program::Hop::StreamerL1ToL2));
+                CHECK(t.hop == static_cast<std::uint8_t>(sw::kpu::program::Hop::CombinerL1ToL2));
+                CHECK(t.mover == static_cast<std::uint8_t>(sw::kpu::program::Mover::Combiner));
             }
         }
         CHECK(down == (std::string(f) == kPass ? 2u : 0u));
         CHECK(up == 1);
-        // Every L2 residency is an L2 slot's: the L1 stations are not in .tflow version 5.
+        // Every L2 residency is an L2 slot's; the L1 stations' holds are their own table (#962's viewer).
         for (const auto& l2 : rec.l2_residency) CHECK(l2.slot < 8);
+        const bool pass = std::string(f) == kPass;
+        std::set<std::string> held;
+        for (const auto& h : rec.l1_residency) {
+            CHECK(h.node == 0);
+            CHECK(h.t0 <= h.t1);
+            CHECK(h.reads == 1);
+            held.insert(record::l1_station_name(h.station, h.lane));
+        }
+        CHECK(held == (pass ? std::set<std::string>{"a:5", "a:6", "east"} : std::set<std::string>{"north"}));
+        // Its node's L1 station is modelled, its capacity the stations the program names (a pass names lane 5 and 6).
+        bool l1 = false;
+        for (const auto& st : rec.stations)
+            if (st.kind == "l1") {
+                l1 = true;
+                CHECK(st.modelled);
+                CHECK(st.capacity == (pass ? 3u : 1u));
+            }
+        CHECK(l1);
+        CHECK(std::find(rec.unmodelled.begin(), rec.unmodelled.end(), "l1") == rec.unmodelled.end());
+        // The pyramid has a row per station, and the record reads back whole.
+        const auto lod = record::build_lod(rec);
+        std::set<std::string> rows;
+        for (const auto& row : lod.rows)
+            if (row.kind == "l1_lane" || row.kind == "l1_receiver") rows.insert(row.name.substr(row.name.rfind('/') + 1));
+        CHECK(rows == held);
+        const std::string dir = (std::filesystem::temp_directory_path() / (std::string("kpu_l1_tflow_") + (pass ? "pass" : "gemm"))).string();
+        std::filesystem::remove_all(dir);
+        record::write_tflow(rec, dir);
+        const record::TileFlowRecord back = record::read_tflow(dir);
+        REQUIRE(back.l1_residency.size() == rec.l1_residency.size());
+        for (std::size_t i = 0; i < rec.l1_residency.size(); ++i) {
+            CHECK(back.l1_residency[i].station == rec.l1_residency[i].station);
+            CHECK(back.l1_residency[i].lane == rec.l1_residency[i].lane);
+            CHECK(back.l1_residency[i].t1 == rec.l1_residency[i].t1);
+        }
+        // The trust boundary (CodeRabbit, local review of #976): the writer refuses a time f64 cannot hold exactly,
+        // and the reader a hold of no tile, an inverted one, or one on a node with no L1 station.
+        const auto refused = [&](auto edit) {
+            record::TileFlowRecord bad = rec;
+            edit(bad.l1_residency.front());
+            std::filesystem::remove_all(dir);
+            try {
+                record::write_tflow(bad, dir);
+                (void)record::read_tflow(dir);
+            } catch (const record::RecordError&) {
+                return true;
+            }
+            return false;
+        };
+        CHECK(refused([](record::L1Residency& h) { h.t1 = (std::uint64_t{1} << 53) + 1; }));
+        CHECK(refused([&](record::L1Residency& h) { h.tile = static_cast<std::uint32_t>(rec.tiles.size()); }));
+        CHECK(refused([](record::L1Residency& h) { h.t0 = h.t1 + 1; }));
+        CHECK(refused([](record::L1Residency& h) { h.node = 1; }));
+        CHECK_FALSE(refused([](record::L1Residency&) {}));
+        std::filesystem::remove_all(dir);
         // The collect's L2 tile is a result, as a drain-out's is (CodeRabbit, local review of 4a).
         const std::uint32_t into = std::string(f) == kPass ? 1u : 2u;
         bool found = false;

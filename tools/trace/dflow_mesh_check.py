@@ -12,7 +12,8 @@ bundle cannot be read: the contract of the other checkers.
     E3  sub-events      a DMA_ROW or INDEX is a child of a DMA, inside its time; a row event's row is set
     T   time            cycle <= end <= the run's end_ps
     E5  the join        an event's action is a step of a kind that kind carries out, of its tile (a call's
-                        step names its result: a COMBINE's tile; a VECTOR or STREAM moves an operand)
+                        step names its result: a COMBINE's tile; a VECTOR or STREAM moves an operand); a stream's
+                        STREAM moves l2 -> l1, a pass's l1 -> l1, and a collect's DRAIN l1 -> l2 (#962)
     E6  lanes           (with --structure) every lane's block is in the structure record, and runs only
                         the kinds its block's kind can (a block kind not listed in RUNS runs none)
     E8  roles           every step's process is its kind's: a load or store a DMA engine's, a push, feed or drain a
@@ -49,9 +50,9 @@ K = {n: i for i, n in enumerate(EVENT_KINDS)}
 EDGES = {
     "DMA": {(L["dram"], L["l3"]), (L["l3"], L["dram"])},
     "BLOCK_MOVE": {(L["l3"], L["l2"]), (L["l2"], L["l3"])},
-    "STREAM": {(L["l2"], L["l1"])},
+    "STREAM": {(L["l2"], L["l1"]), (L["l1"], L["l1"])},   # a pass (#962): its held lanes, through the array
     "COMPUTE": {(L["l1"], L["acc"])},
-    "DRAIN": {(L["acc"], L["l2"]), (L["acc"], L["l3"])},
+    "DRAIN": {(L["acc"], L["l2"]), (L["acc"], L["l3"]), (L["l1"], L["l2"])},   # a collect's: a receiver into L2
     "MESH": {(L["l3"], L["l3"])},
     "VECTOR": {(L["l2"], L["vec"])},
     "COMBINE": {(L["vec"], L["l2"])},
@@ -64,11 +65,16 @@ ONE_PER_STEP = {"DMA", "MESH", "BLOCK_MOVE", "COMBINE", "DRAIN"}
 SUB = {"DMA_ROW": "DMA", "INDEX": "DMA", "BM_ROW": "BLOCK_MOVE", "STR_ROW": "STREAM", "DRAIN_ROW": "DRAIN"}
 # The step kinds an event kind carries out (E5).
 CARRIES = {"DMA": {"load", "store"}, "MESH": {"push"}, "BLOCK_MOVE": {"feed", "drain"},
-           "STREAM": {"call"}, "VECTOR": {"call"}, "COMBINE": {"call"}, "COMPUTE": {"call"}, "DRAIN": {"call"}}
+           "STREAM": {"call", "stream"}, "VECTOR": {"call"}, "COMBINE": {"call"}, "COMPUTE": {"call"},
+           "DRAIN": {"call", "collect"}}
 # A step's direction fixes its edge (E5): a load moves dram -> l3, a store l3 -> dram, a feed l3 -> l2,
 # and a drain l2 -> l3 (run_distributed.hpp's lowering).
 STEP_DIRECTION = {"load": (L["dram"], L["l3"]), "store": (L["l3"], L["dram"]),
                   "feed": (L["l3"], L["l2"]), "drain": (L["l2"], L["l3"])}
+# The L1 stations' steps (#962) fix theirs too: a stream's STREAM moves one L2 row into a lane, l2 -> l1, and a
+# collect's DRAIN is the Combiner's write of a receiver's tile, l1 -> l2. A pass's STREAM (l1 -> l1) is a call's.
+L1_DIRECTION = {("STREAM", "stream"): (L["l2"], L["l1"]), ("DRAIN", "collect"): (L["l1"], L["l2"])}
+L1_ONLY = {("STREAM", (L["l1"], L["l1"])): "call", ("DRAIN", (L["l1"], L["l2"])): "collect"}
 # The kinds a structure record block of each kind runs (E6).
 RUNS = {"dma_engine": {"DMA", "DMA_ROW", "INDEX"}, "block_mover": {"MESH", "BLOCK_MOVE", "BM_ROW"},
         "streamer": {"STREAM", "VECTOR", "STR_ROW"}, "combiner": {"COMBINE", "DRAIN", "DRAIN_ROW"},
@@ -278,7 +284,9 @@ def check(m, T, structure=OMITTED):
             sk = STEP_KINDS[S["kind"][a]] if S["kind"][a] < len(STEP_KINDS) else "?"
             if sk not in CARRIES[kind]:
                 fail("E5", f"event {e} ({kind}) joins step {a}, a {sk}")
-            elif kind in ("DMA", "BLOCK_MOVE") and sk in STEP_DIRECTION and edge != STEP_DIRECTION[sk]:
+            elif (kind in ("DMA", "BLOCK_MOVE") and sk in STEP_DIRECTION and edge != STEP_DIRECTION[sk]) or \
+                    ((kind, sk) in L1_DIRECTION and edge != L1_DIRECTION[(kind, sk)]) or \
+                    ((kind, edge) in L1_ONLY and sk != L1_ONLY[(kind, edge)]):
                 fail("E5", f"event {e} ({kind}) moves {LAYERS[edge[0]] if edge[0] < len(LAYERS) else edge[0]} -> "
                            f"{LAYERS[edge[1]] if edge[1] < len(LAYERS) else edge[1]}, against its {sk} step {a}")
             # A call's step names its result: a COMBINE writes it; a VECTOR, STREAM or COMPUTE moves an operand.

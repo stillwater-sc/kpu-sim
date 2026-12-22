@@ -893,7 +893,14 @@ if(KPU_BUILD_TESTS)
         add_test(NAME ladder_records
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tests/program/ladder/check_records.py $<TARGET_FILE:run>
                     ${CMAKE_CURRENT_BINARY_DIR}/runs/ladder)
-        set_tests_properties(ladder_records PROPERTIES LABELS "program;driver;cycle;ladder;v0.11")
+        set_tests_properties(ladder_records PROPERTIES LABELS "program;driver;cycle;ladder;v0.11"
+                             FIXTURES_SETUP ladder_records_run)
+        # The L1 stations' record rules (#962): M7's L-T2 record, which ladder_records writes, broken one way at a time.
+        add_test(NAME tflow_check_l1_selftest
+            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_tflow_check_l1.py
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/ladder/m7_pass_collect/lt2.tflow)
+        set_tests_properties(tflow_check_l1_selftest PROPERTIES FIXTURES_REQUIRED ladder_records_run
+                             LABELS "program;tileflow;ladder;v0.11")
 
         add_test(NAME tileflow_bind_t64
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/tileflow/test_bind.py

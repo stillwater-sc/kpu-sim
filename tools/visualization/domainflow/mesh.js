@@ -193,7 +193,20 @@ function tileName(R, t) {
 // What an action's line says about slots: the slot it writes ({ pool, node, slot }, or null), how
 // many reads release it (reads K; 1 when unsaid), and the slots it reads (each once per mention). A
 // call's operands are reads and its `at` slot is its write; a load's or push's `to` slot is its write.
+// The L1 stations (#962) are a third pool, `l1`, whose slot is the station's name: a lane "a:5" or "b:5", or a
+// receiver "north", "east" or "south". A stream writes a lane; a pass reads its lanes (a range a:5..7 is half-open,
+// the lanes 5 and 6) and writes a receiver; a gemm can write the north receiver; a collect reads a receiver. A
+// stream's vector (`row r` or `col c`) is kept, so a lane shows which of its tile's vectors it holds.
 const SLOT = /\b(l3|l2)\[(\d+)\]:(\d+)/g;
+const STATION = /\bl1\[(\d+)\]\.(?:(a|b):(\d+)(?:\.\.(\d+))?|(north|east|south))/g;
+// The stations one L1 match names: a lane, each lane of a range, or a receiver.
+function stations(m) {
+  const node = +m[1];
+  if (m[5]) return [{ pool: "l1", node, slot: m[5] }];
+  const lo = +m[3], hi = m[4] !== undefined ? +m[4] : lo + 1, out = [];
+  for (let k = lo; k < hi && out.length < 4096; k++) out.push({ pool: "l1", node, slot: m[2] + ":" + k });
+  return out;
+}
 // An accumulating call (`call f(...) acc l2[n]:s`) merges into a result slot already live: the slot is
 // neither read nor written afresh (L-B's: it keeps its tile and its reads), so it is `acc`, not a read.
 function slotsOf(line) {
@@ -203,16 +216,26 @@ function slotsOf(line) {
     const m = re.exec(code);
     return m ? { slot: { pool: m[2], node: +m[3], slot: +m[4] }, at: m.index + m[0].length - m[1].length } : null;
   };
-  const dest = named(/\b(?:to|at)\s+((l3|l2)\[(\d+)\]:(\d+))/);
+  let dest = named(/\b(?:to|at)\s+((l3|l2)\[(\d+)\]:(\d+))/);
   const acc = named(/\bacc\s+((l3|l2)\[(\d+)\]:(\d+))/);
   const reads = /\breads\s+(\d+)/.exec(code);
+  // An L1 station written: `to l1[t].a:m` (a stream) or `at l1[t].east` (a pass, a gemm into a receiver).
+  const l1dest = /\b(?:to|at)\s+(l1\[(\d+)\]\.(?:(?:a|b):\d+|north|east|south))/.exec(code);
+  if (!dest && l1dest) {
+    const st = stations([...l1dest[1].matchAll(STATION)][0]);
+    dest = { slot: st[0], at: l1dest.index + l1dest[0].length - l1dest[1].length };
+  }
   const skip = new Set([dest && dest.at, acc && acc.at].filter(x => x !== null));   // where a written slot is named
   const from = [...code.matchAll(SLOT)].map(ref).filter(r => !skip.has(r.at)).map(({ pool, node, slot }) => ({ pool, node, slot }));
+  for (const m of code.matchAll(STATION)) if (!skip.has(m.index)) from.push(...stations(m));
   const verb = (/^\s*(\w+)/.exec(code) || [])[1] || null;
-  return { verb, write: dest ? dest.slot : null, acc: acc ? acc.slot : null, reads: reads ? +reads[1] : 1, from };
+  const vec = /\b(row|col)\s+(\d+)\b/.exec(code);
+  const out = { verb, write: dest ? dest.slot : null, acc: acc ? acc.slot : null, reads: reads ? +reads[1] : 1, from };
+  if (verb === "stream" && vec) out.vector = vec[1] + " " + vec[2];   // a stream's only (#962)
+  return out;
 }
 
-const key = r => r.pool + "[" + r.node + "]:" + r.slot;
+const key = r => r.pool === "l1" ? "l1[" + r.node + "]." + r.slot : r.pool + "[" + r.node + "]:" + r.slot;
 
 // The residency after step s: { "l3[0]:2": { tile, left (reads to go), held, since (its step) } }, from
 // the steps 0..s in order. A write fills its slot with the step's tile and its reads; each read takes
@@ -233,7 +256,8 @@ function residency(R, s) {
     if (a.acc && !held.has(key(a.acc))) problems.push({ step: k, what: "accumulates into " + key(a.acc) + ", which holds nothing" });
     if (a.write) {
       if (held.has(key(a.write))) problems.push({ step: k, what: "writes " + key(a.write) + ", which still holds " + held.get(key(a.write)).tile });
-      held.set(key(a.write), { tile: tileName(R, R.steps.tile[k]), left: a.reads, held: a.reads === 0, since: k,
+      const tile = tileName(R, R.steps.tile[k]);
+      held.set(key(a.write), { tile: tile && a.vector ? tile + " " + a.vector : tile, left: a.reads, held: a.reads === 0, since: k,
                                pool: a.write.pool, node: a.write.node, slot: a.write.slot });
     }
   }
@@ -241,7 +265,14 @@ function residency(R, s) {
 }
 
 // The residency as rows per node and pool: [{ node, pool, slots: [{ slot, tile, left, since }] }],
-// by node, L3 before L2, slots in order.
+// by node, L3, then L2, then L1, slots in order (an L1 station's: the A lanes, the B lanes, then the receivers).
+const POOL_ORDER = { l3: 0, l2: 1, l1: 2 };
+const RECEIVERS = ["north", "east", "south"];
+function slotOrder(pool, slot) {
+  if (pool !== "l1") return [0, slot];
+  const r = RECEIVERS.indexOf(slot);
+  return r >= 0 ? [2, r] : [slot[0] === "a" ? 0 : 1, +slot.slice(2)];
+}
 function residencyRows(res) {
   const by = new Map();
   for (const h of res.held.values()) {
@@ -250,8 +281,11 @@ function residencyRows(res) {
     by.get(k).slots.push({ slot: h.slot, tile: h.tile, left: h.left, held: !!h.held, since: h.since });
   }
   const rows = [...by.values()];
-  rows.forEach(r => r.slots.sort((a, b) => a.slot - b.slot));
-  return rows.sort((a, b) => a.node - b.node || (a.pool === "l3" ? -1 : 1));
+  rows.forEach(r => r.slots.sort((a, b) => {
+    const x = slotOrder(r.pool, a.slot), y = slotOrder(r.pool, b.slot);
+    return x[0] - y[0] || x[1] - y[1];
+  }));
+  return rows.sort((a, b) => a.node - b.node || (POOL_ORDER[a.pool] ?? 3) - (POOL_ORDER[b.pool] ?? 3));
 }
 
 // Step s for the inspector: its kind, node, tile, line and text, and its events (kind, lane block,

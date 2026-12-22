@@ -63,6 +63,15 @@
 //   block's hops are the transactions of one path and block, in hop order; contended: the cycles it waited for a port
 //   another leg held.)
 //
+// THE L1 STATIONS (#962): a version-7 record of a program that states them (a stream, a pass, a call into a receiver,
+// a collect) carries each station's holds, and its node's l1[n] station is modelled, its capacity the stations the
+// program names on it. A collect is the Combiner's transit (hop 8, cmb:l1->l2, on the `combiner` mover pool).
+//   l1_residency.bin   (version 7, optional) columns tile:u32 node:u32 station:u8 lane:u32 t0:f64 t1:f64 reads:u32
+//                      (station: 1 an A lane, 2 a B lane, 3 north, 4 east, 5 south, SlotRef::Station; lane: a lane's
+//                      index, 0 for a receiver; reads: 0 held to the end, else the one read that frees it: a station serves one read or none, distributed.hpp)
+// The pyramid gains a row per stated station after every other row: `<l1 station>/a:5` (kind l1_lane) or
+// `<l1 station>/east` (kind l1_receiver), capacity 1.
+//
 // Not in v0, by design and named so: cause edges (step 5) and the orchestrator's descriptor
 // trace, which needs a time base across launches and arrives with the orchestrated record.
 //
@@ -121,6 +130,19 @@ struct Station {
     bool pooled = false;         // stands for every resource of its kind at once
     bool modelled = true;        // false: the level does not model it, draw as such
 };
+
+// An L1 station's hold (#962): a lane's vector from its stream to its pass's read, or a receiver's tile from the call
+// that wrote it to the collect that reads it.
+struct L1Residency {
+    std::uint32_t tile = 0;
+    std::uint32_t node = 0;
+    std::uint8_t station = 0;   // SlotRef::Station: 1 a, 2 b, 3 north, 4 east, 5 south
+    std::uint32_t lane = 0;     // a lane's index; 0 for a receiver
+    Cycle t0 = 0, t1 = 0;
+    std::uint32_t reads = 0;    // 0: held to the end (the harness's backdoor read)
+};
+// Its name in the pyramid and the view: "a:5", "b:3", "north", "east", "south".
+std::string l1_station_name(std::uint8_t station, std::uint32_t lane);
 
 struct Tile {
     std::string operand;
@@ -250,6 +272,7 @@ struct TileFlowRecord {
     std::vector<Compute> computes;
     std::vector<L2Residency> l2_residency;   // version 6
     std::vector<Chain> chains;               // version 6
+    std::vector<L1Residency> l1_residency;   // version 7, optional (#962): the L1 stations' holds
     std::vector<Resource> resources;         // L-T2: the deployment's resources; empty in an L-T1 record
     std::vector<Transaction> transactions;   // L-T2: what each resource did
 
