@@ -347,6 +347,26 @@ TEST_CASE("L-T1: the L1 stations' tile-flow record: a stream on the Streamer, a 
             CHECK(back.l1_residency[i].lane == rec.l1_residency[i].lane);
             CHECK(back.l1_residency[i].t1 == rec.l1_residency[i].t1);
         }
+        // The trust boundary (CodeRabbit, local review of #976): the writer refuses a time f64 cannot hold exactly,
+        // and the reader a hold of no tile, an inverted one, or one on a node with no L1 station.
+        const auto refused = [&](auto edit) {
+            record::TileFlowRecord bad = rec;
+            edit(bad.l1_residency.front());
+            std::filesystem::remove_all(dir);
+            try {
+                record::write_tflow(bad, dir);
+                (void)record::read_tflow(dir);
+            } catch (const record::RecordError&) {
+                return true;
+            }
+            return false;
+        };
+        CHECK(refused([](record::L1Residency& h) { h.t1 = (std::uint64_t{1} << 53) + 1; }));
+        CHECK(refused([&](record::L1Residency& h) { h.tile = static_cast<std::uint32_t>(rec.tiles.size()); }));
+        CHECK(refused([](record::L1Residency& h) { h.t0 = h.t1 + 1; }));
+        CHECK(refused([](record::L1Residency& h) { h.node = 1; }));
+        CHECK_FALSE(refused([](record::L1Residency&) {}));
+        std::filesystem::remove_all(dir);
         // The collect's L2 tile is a result, as a drain-out's is (CodeRabbit, local review of 4a).
         const std::uint32_t into = std::string(f) == kPass ? 1u : 2u;
         bool found = false;

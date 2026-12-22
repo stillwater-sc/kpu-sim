@@ -79,6 +79,22 @@ class TflowCheckL1SelfTest(unittest.TestCase):
         self.b.save_manifest()
         self.assertFails("TF18")
 
+    def test_tf18_a_nan_hold_is_reported_not_raised(self):
+        # A NaN start is outside the run: TF18 reports it, and TF8's recompute leaves it out instead of raising.
+        self.b.set("l1_residency", "t0", 0, float("nan"))
+        self.assertFails("TF18")
+
+    def test_tf18_an_empty_hold_overlaps_nothing(self):
+        # An empty hold inside another hold's interval, on the same lane, occupies no cycle: no TF18.
+        lanes = [i for i in range(self.rows("l1_residency")) if self.b.get("l1_residency", "station", i) == 1]
+        a, b = lanes[0], lanes[1]
+        mid = (self.b.get("l1_residency", "t0", a) + self.b.get("l1_residency", "t1", a)) // 2
+        self.b.set("l1_residency", "lane", b, self.b.get("l1_residency", "lane", a))
+        self.b.set("l1_residency", "t0", b, mid)
+        self.b.set("l1_residency", "t1", b, mid)
+        code, report = run(self.b.dir)
+        self.assertNotIn("TF18", {v["invariant"] for v in report["violations"]}, report)
+
     def tx_on(self, kind):
         rs = self.b.manifest["resources"]
         return next(i for i in range(self.rows("transaction"))

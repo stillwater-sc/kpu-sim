@@ -389,6 +389,7 @@ void write_tflow(const TileFlowRecord& rec, const std::string& dir) {
     for (const Transit& x : rec.transits) { exact(x.t0, "transit t0"); exact(x.t1, "transit t1"); }
     for (const Compute& c : rec.computes) { exact(c.t0, "compute t0"); exact(c.t1, "compute t1"); }
     for (const L2Residency& r : rec.l2_residency) { exact(r.t0, "l2 residency t0"); exact(r.t1, "l2 residency t1"); }
+    for (const L1Residency& r : rec.l1_residency) { exact(r.t0, "l1 residency t0"); exact(r.t1, "l1 residency t1"); }
     // Every phase, not just out1: a hand-built chain need not have its phases in order.
     for (const Chain& c : rec.chains) {
         exact(c.in0, "chain in0"); exact(c.front, "chain front"); exact(c.in1, "chain in1");
@@ -875,6 +876,18 @@ TileFlowRecord read_tflow(const std::string& dir) {
         if (r.slot >= rec.l2_slots)
             throw RecordError("record: a staged copy holds L2 slot " + std::to_string(r.slot) + " of " +
                               std::to_string(rec.l2_slots));
+    }
+    // The L1 stations' holds (#962): a tile of the record's, an interval not inverted, on a node with an L1 station.
+    std::size_t n_l1 = 0;
+    for (const Station& st : rec.stations) n_l1 += st.kind == "l1" ? 1u : 0u;
+    for (const L1Residency& r : rec.l1_residency) {
+        in(r.tile, rec.tiles.size(), "tile");
+        if (r.t0 > r.t1)
+            throw RecordError("record: an L1 hold's interval [" + std::to_string(r.t0) + ", " + std::to_string(r.t1) +
+                              ") is inverted");
+        if (r.node >= n_l1)
+            throw RecordError("record: an L1 hold is on node " + std::to_string(r.node) + ", of " + std::to_string(n_l1) +
+                              " with an L1 station");
     }
     for (const Chain& c : rec.chains) {
         in(c.tile, rec.tiles.size(), "tile");

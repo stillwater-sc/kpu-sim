@@ -693,7 +693,8 @@ def check(rec):
             t0, t1 = l1r["t0"][i], l1r["t1"][i]
             if not (0 <= t0 <= t1 <= makespan):
                 r.fail("TF18", f"{where}: [{t0}, {t1}) is not inside [0, {makespan}]")
-            by.setdefault((node, station, lane), []).append((t0, t1, i))
+            if t1 > t0:   # an empty hold occupies no cycle, so it overlaps nothing
+                by.setdefault((node, station, lane), []).append((t0, t1, i))
             named.setdefault(node, set()).add((station, lane))
         for (node, station, lane), ivs in by.items():
             ivs.sort()
@@ -850,6 +851,10 @@ def check(rec):
             r.fail("TF8", f"the base level has {base['bins']} bins of {width} cycles for a "
                           f"{makespan}-cycle run")
             return r
+        # An L1 hold outside the run (NaN included) is TF18's to report; the pyramid recompute leaves it out (#962).
+        def l1_inside(i):
+            return 0 <= rec["l1_residency"]["t0"][i] <= rec["l1_residency"]["t1"][i] <= makespan
+
         for row, info in enumerate(lod["rows"]):
             constant = 0
             if info["kind"] == "l3":
@@ -879,13 +884,14 @@ def check(rec):
             elif info["kind"] == "l1" and "l1_residency" in rec:   # #962: the node's stations' holds
                 node = l1_station_of.index(row) if row in l1_station_of else -1
                 l1r = rec["l1_residency"]
-                iv = [(l1r["t0"][i], l1r["t1"][i]) for i in range(rec["l1_residency_rows"]) if l1r["node"][i] == node]
+                iv = [(l1r["t0"][i], l1r["t1"][i]) for i in range(rec["l1_residency_rows"])
+                      if l1r["node"][i] == node and l1_inside(i)]
             elif info["kind"] in ("l1_lane", "l1_receiver"):
                 owner, _, sname = info["name"].rpartition("/")
                 node = next((k for k, s_i in enumerate(l1_station_of) if st[s_i]["name"] == owner), -1)
                 l1r = rec["l1_residency"]
                 iv = [(l1r["t0"][i], l1r["t1"][i]) for i in range(rec["l1_residency_rows"])
-                      if l1r["node"][i] == node and l1_name(l1r["station"][i], l1r["lane"][i]) == sname]
+                      if l1r["node"][i] == node and l1_name(l1r["station"][i], l1r["lane"][i]) == sname and l1_inside(i)]
             elif info["kind"] == "l3_slot":
                 # "<station>/slot[k]": the residencies of THAT station placed in slot k.
                 slot = int(info["name"][info["name"].rindex("[") + 1:-1])
