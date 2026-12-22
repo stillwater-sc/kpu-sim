@@ -101,15 +101,21 @@ flags  := bit 0 first, 1 last (a read's: its consumer's first and last row), 2 m
 - **A head-of-line wait is a stall.** The L2 serves its requests in order, so one that waits because the request
   ahead of it waits is recorded with its own `requested` and `served`. The view shows who was ahead of it.
 
-**`node<n>.slots`: one record per slot state transition, 16 bytes.**
+**`node<n>.slots`: one record per slot-pool operation, 16 bytes (version 7: step 1 shipped version 6 with the banks
+alone, so the slots came as a version of their own).**
 
 ```
-change := u32 clock (L2), u16 slot, u8 from, u8 to, u8 cause, u8 pad, u16 command, u32 tile
+change := u32 clock (L2), u16 slot, u8 from, u8 to, u8 op, u8 matrix, u16 ti, u16 tj, u16 tk
 state  := 0 Free, 1 Owned (FILLING), 2 Ready, 3 Reading
-cause  := 0 a Move's first row (Free -> Owned), 1 its last row: the tile-ready token (Owned -> Ready),
-          2 a consumer's first read (Ready -> Reading), 3 the last consumer's Release: the credit returned
-          (Reading -> Free), 4 a merge's reacquire (Ready -> Owned), 5 a result's rows (the Combiner)
+op     := 0 acquire (a producer's first row: Free -> Owned), 1 signal (its last row, the tile-ready token: Owned -> Ready),
+          2 take (a consumer's first read: Ready or Reading -> Reading), 3 done (a consumer's last row leaving: Reading
+          -> Reading, or Ready with no reader left), 4 release (the credit returned: Ready -> Free), 5 reacquire (a
+          merge's first row: Ready -> Owned)
 ```
+
+The record names the pool's own operations, the ones `timing/slot_pool.hpp` defines, rather than a cause the view would
+have to map them to. The L2 knows no command, so none is recorded; the view joins a slot's reads to the Streamer's rows
+(A25) for that.
 
 The view draws each slot's states as a strip and marks each token and credit. This replaces the v7 page's derived
 holding wherever the record has a `slots` stream.
@@ -130,7 +136,7 @@ write, where they do it:
 So version 6 adds no L1 stream: a second copy would be a duplicate model. The occupancy page draws one lane per stream
 buffer from these records (§3.4), and the checker holds the one-way rule on them (A26).
 
-**Version 6 changes nothing earlier.** The readers read versions 1 to 5, with no banks and no slots, and say so.
+**Versions 6 and 7 change nothing earlier.** The readers read versions 1 to 5, with no banks and no slots, and say so.
 
 ### 3.2 The observer: the L2 reports what it does
 
@@ -162,7 +168,7 @@ served. That is one field on the queued request.
 | A21 stalls | each bank's stalls, by client, are the sum of its accesses' `served − requested`, and equal the run's counters (the manifest's `bank_stats`) |
 | A22 layout | each access's bank is its row's (`(slot · rows_per_slot + row [+ slot if bank_skew]) mod banks`); a fixed-size L2 wraps a transfer's rows over the banks in order |
 | A23 priority | in the clock an access last waited (`last_stall`), its bank's ports of its kind were all taken: a Streamer read's by Streamer reads only, a Combiner write's by Combiner writes only |
-| A24 slots | every transition is legal (§3.1's causes only); a slot is Free when the run starts, and at its end only a slot the program retains is not; a read is of a slot that is Ready or Reading and holds its tile; a write is of a slot that is Owned |
+| A24 slots | every operation is one of the pool's six, from the state its slot's last left it in (Free when the run starts), naming the tile its acquire named; a read is of a slot that is Ready or Reading and holds its tile in its clock, a write of one that is Owned. The slots held at the end are in the summary: the record does not say which tiles the program retains |
 | A25 joins | each Streamer read in `banks` is a row in `rows`, and its `served + read_latency` (as KPU clocks) is no later than that row's `returned` |
 | A26 L1 ports | each stream buffer's port makes one access at a time, in its one direction: no lane is written twice in a clock or while it still streams a vector (bar a seamless write, in the clock its last element leaves), no two of its vectors stream in one clock, a receiver column takes at most one word a clock, and one result row leaves the receivers a clock |
 
@@ -209,7 +215,8 @@ Each step is one PR, with the viewer kept in lock step: every view reads what it
    Files: `include/sw/kpu/cycle/compute/l2.hpp`, `include/sw/kpu/cycle/compute/array_observer.hpp` (or a new
    `l2_observer.hpp`), `include/sw/kpu/cycle/record/aflow_recorder.hpp`, `tools/trace/aflow_check.py`,
    `tools/trace/test_aflow_check.py`, `tests/cycle/test_cycle_aflow_recorder.cpp`.
-2. **The slots.** `L2Observer::on_slot`; `node<n>.slots`; A24 and A25. The same files.
+2. **The slots.** `L2::Observer::on_slot`; `node<n>.slots`, version 7; A24 and A25. The same files, and a merge fixture
+   (`aflow_check_merge`) so the reacquires are checked.
 3. **The view: banks, slots and the L1 stream buffers.** The occupancy page reads `aflow/` beside `dflow/`: bank lanes,
    slot-state lanes, a lane per L1 stream buffer with each access (§3.1's table), the tile highlight across them.
    `aflow_check.py` A26. `pack.py` packs both. Files: `tools/visualization/occupancy/index.html`, `pack.py`,
@@ -254,7 +261,7 @@ Expected:
 - No bank serves past its ports in any L2 clock.
 - A Streamer read is served before any other reader of its bank in its clock, and a Combiner write before any
   BlockMover write.
-- Every slot transition is one of the six causes, and a slot's tile is read only while Ready or Reading.
+- Every slot operation is one of the pool's six, and a slot's tile is read only while Ready or Reading.
 - A resource the record does not carry is drawn as not modelled, never as idle.
 - Versions 1-5 still read, and every view reads what it read before.
 

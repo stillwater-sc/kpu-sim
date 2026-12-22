@@ -161,6 +161,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The `aflow` record carries every L2 slot-pool operation** (#390 step 2). Version 7 adds a `slots` stream per
+  node:
+  - **One record per operation**, written where the L2 makes it: acquire, signal (the tile-ready token), take, done,
+    release (the credit returned) and reacquire (a merge), with the slot's state before and after and its tile.
+  - **The manifest's `l2`** gains the L2's and the KPU's clock phases, so their clocks are joined exactly.
+  - **`aflow_check.py`** gains A24 (every operation legal, from where its slot was left, and every bank access in a
+    slot that holds its tile in the state its kind needs) and A25 (the Streamer's bank reads are its rows, in order,
+    each landing after its issue and back after it left the read pipeline), and a `slots` summary line.
+  - **A merge fixture:** a C += A.B matmul through `kpu-run --aflow` (`aflow_check_merge`), so the reacquires and the
+    Combiner's partial reads are checked on every build.
+
 - **The `aflow` record carries every L2 bank access** (#390 step 1; `docs/plans/resource-occupancy-per-clock.md`).
   Version 6 adds a `banks` stream per node:
   - **One record per access**, written where a bank port serves it: the L2 clock its request landed, the clock it was

@@ -510,7 +510,9 @@ namespace {
 // Every access the L2 reports (#390): what the aflow recorder writes as the banks stream.
 struct Accesses : L2::Observer {
     std::vector<L2::Access> got;
+    std::vector<L2::SlotChange> slots;
     void on_access(const L2::Access& a) override { got.push_back(a); }
+    void on_slot(const L2::SlotChange& c) override { slots.push_back(c); }
 };
 }  // namespace
 
@@ -571,4 +573,50 @@ TEST_CASE("L2 ports: the L2 reports each bank access where a port serves it, its
         CHECK(plain.l2d.cycle() == r.l2d.cycle());
         CHECK(plain.conflicts() == r.conflicts());
     }
+}
+
+TEST_CASE("L2 ports: the L2 reports each slot-pool operation, its state before and after (#390 step 2)",
+          "[cycle][l2][ports][aflow]") {
+    using State = L2::State;
+    using Op = L2::SlotOp;
+    // Slot 0 carries tile 0 then tile 1 (its credit passes from port 0 to port 2); slots 1 and 2 one tile each.
+    L2Program p;
+    tile_through(p, 0, 0, 0);
+    tile_through(p, 1, 0, 2);
+    tile_through(p, 2, 1, 1);
+    tile_through(p, 3, 2, 3);
+    PortsRig r(p, 4, 4, 16);
+    for (std::uint32_t t = 0; t < 4; ++t) r.load(t, t);
+    Accesses seen;
+    r.l2->observe(&seen);
+    REQUIRE(r.sim.run_until_idle(kLimit));
+    std::map<std::uint32_t, State> state;   // a slot is FREE when the run starts
+    std::map<std::uint32_t, TileID> holds;
+    std::map<Op, std::size_t> ops;
+    Cycle prev = 0;
+    for (const L2::SlotChange& c : seen.slots) {
+        CAPTURE(c.clock, c.slot, static_cast<int>(c.op), static_cast<int>(c.from), static_cast<int>(c.to));
+        CHECK(c.clock >= prev);   // in the order the L2 made them
+        prev = c.clock;
+        const State before = state.count(c.slot) ? state[c.slot] : State::Free;
+        CHECK(c.from == before);   // each starts where the slot's last left it
+        switch (c.op) {
+            case Op::Acquire: CHECK((c.from == State::Free && c.to == State::Owned)); holds[c.slot] = c.tile; break;
+            case Op::Signal: CHECK((c.from == State::Owned && c.to == State::Ready)); break;
+            case Op::Take: CHECK(((c.from == State::Ready || c.from == State::Reading) && c.to == State::Reading)); break;
+            case Op::Done: CHECK((c.from == State::Reading && (c.to == State::Reading || c.to == State::Ready))); break;
+            case Op::Release: CHECK((c.from == State::Ready && c.to == State::Free)); break;
+            case Op::Reacquire: CHECK((c.from == State::Ready && c.to == State::Owned)); break;
+        }
+        CHECK(c.tile == holds[c.slot]);   // one tile from its acquire to its release
+        state[c.slot] = c.to;
+        ++ops[c.op];
+    }
+    for (const auto& [slot, st] : state) CHECK(st == State::Free);   // every tile released
+    CHECK(ops[Op::Acquire] == r.l2->acquires());
+    CHECK(ops[Op::Release] == r.l2->releases());
+    CHECK(ops[Op::Acquire] == 4);
+    CHECK(ops[Op::Signal] == 4);
+    CHECK(ops[Op::Take] == 4);   // each tile's Writeback
+    CHECK(ops[Op::Done] == 4);
 }

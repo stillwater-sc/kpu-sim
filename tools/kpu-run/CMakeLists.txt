@@ -470,6 +470,24 @@ if(KPU_BUILD_TESTS)
         add_test(NAME aflow_check_long_k
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/aflow_check.py ${_aflow_long_k}/aflow --summary)
         set_tests_properties(aflow_check_long_k PROPERTIES LABELS "program;driver;cycle;dmm" FIXTURES_REQUIRED aflow_long_k)
+        # The L2's slots through merges (#390 step 2, aflow version 7): C += A.B, each result merged into the partial its
+        # slot holds, so the record has reacquires and the Combiner's partial reads, and bank conflicts to check (A20-A25).
+        set(_aflow_merge ${CMAKE_CURRENT_BINARY_DIR}/runs/aflow_merge)
+        add_test(NAME csp_gen_aflow_merge
+            COMMAND $<TARGET_FILE:csp-gen> --algo matmul --size 32 --tile 16 --init accumulate
+                    --target ${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json -o ${CMAKE_CURRENT_BINARY_DIR}/aflow_merge.csp)
+        set_tests_properties(csp_gen_aflow_merge PROPERTIES LABELS "program;driver;cycle;dmm;aflow" FIXTURES_SETUP aflow_merge_program)
+        add_test(NAME kpu_run_aflow_merge
+            COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/aflow_merge.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json$<SEMICOLON>--level$<SEMICOLON>cycle-accurate$<SEMICOLON>--run-dir$<SEMICOLON>${_aflow_merge}$<SEMICOLON>--aflow$<SEMICOLON>on
+                -DEXPECT_CODE=0 -DMUST_NOT_MATCH=TRUNCATED
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_aflow_merge PROPERTIES LABELS "program;driver;cycle;dmm;aflow"
+                             FIXTURES_REQUIRED aflow_merge_program FIXTURES_SETUP aflow_merge)
+        add_test(NAME aflow_check_merge
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/aflow_check.py ${_aflow_merge}/aflow --summary)
+        set_tests_properties(aflow_check_merge PROPERTIES LABELS "program;driver;cycle;dmm;aflow" FIXTURES_REQUIRED aflow_merge
+                             PASS_REGULAR_EXPRESSION "reacquire [1-9].*PASS")
         # The PE-array view (#836 step 3): its data layer, under Node, against this record (node on PATH, else it skips).
         add_test(NAME aflow_array_view
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/array/test_viewer.py ${_aflow_run}/aflow)
