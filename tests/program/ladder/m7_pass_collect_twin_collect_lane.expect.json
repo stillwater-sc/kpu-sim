@@ -1,0 +1,1 @@
+{"rung": "M7", "twin_of": "m7_pass_collect", "deck": "kpu_dmm_1x1.json", "refused": {"by": "parse", "rule": "", "message": "a collect reads one of its own compute tile's receivers"}}

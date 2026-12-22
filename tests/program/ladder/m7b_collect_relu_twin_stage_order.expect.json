@@ -1,0 +1,1 @@
+{"rung": "M7b", "twin_of": "m7b_collect_relu", "deck": "kpu_dmm_1x1.json", "refused": {"by": "parse", "rule": "", "message": "an epilogue's stages go in the Combiner's order, each once"}}

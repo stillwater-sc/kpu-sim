@@ -15,6 +15,9 @@ bundle cannot be read: the contract of the other checkers.
                         step names its result: a COMBINE's tile; a VECTOR or STREAM moves an operand)
     E6  lanes           (with --structure) every lane's block is in the structure record, and runs only
                         the kinds its block's kind can (a block kind not listed in RUNS runs none)
+    E8  roles           every step's process is its kind's: a load or store a DMA engine's, a push, feed or drain a
+                        BlockMover's, a call the compute fabric's, a stream the Streamer's, a collect the Combiner's
+                        (#962: a csp 2 program names them so)
     E7  values          (with manifest `values`, §2.7) values per-operand, actual only; every snapshot's
                         tile, step and layer in range, its shape its tile's, its bytes inside elements.bin;
                         every operand tile but a temp one has one final, in DRAM; cut_at a step past every
@@ -34,6 +37,9 @@ PROCESSES = ["dma", "bm", "str", "cf", "cmb"]
 STEP_KINDS = ["load", "push", "feed", "drain", "store", "call", "stream", "collect"]
 # The lists a record written before #962 carries: no Combiner process, no stream or collect step. Still version 7's.
 BEFORE_L1 = {"processes": ["dma", "bm", "str", "cf"], "step_kinds": ["load", "push", "feed", "drain", "store", "call"]}
+# E8: the process each step kind belongs to (the lists' positions are the record's indices; BEFORE_L1's are a prefix).
+ROLE = {"load": "dma", "store": "dma", "push": "bm", "feed": "bm", "drain": "bm", "call": "cf", "stream": "str",
+        "collect": "cmb"}
 NONE8, NONE32, NONE64 = 0xFF, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF
 DTYPES = {"u8": ("B", 1), "u32": ("I", 4), "u64": ("Q", 8)}
 L = {n: i for i, n in enumerate(LAYERS)}
@@ -195,6 +201,9 @@ def check(m, T, structure=OMITTED):
     for s in range(ns):
         if S["kind"][s] >= n_kinds or S["process"][s] >= n_procs:
             fail("E1", f"step {s}'s kind or process is out of range")
+        elif PROCESSES[S["process"][s]] != ROLE[STEP_KINDS[S["kind"][s]]]:
+            kind = STEP_KINDS[S["kind"][s]]
+            fail("E8", f"step {s} is a {kind} by {PROCESSES[S['process'][s]]}; a {kind} is {ROLE[kind]}'s")
         if S["tile"][s] != NONE32 and S["tile"][s] >= nt:
             fail("E1", f"step {s} names tile {S['tile'][s]}; there are {nt}")
     seen = {}
@@ -403,7 +412,7 @@ def main(argv=None):
     else:
         print(f"{args.bundle}: a mesh program's record, {T['steps']['rows']} steps, {T['events']['rows']} events, "
               f"{len(m['lanes']) if isinstance(m.get('lanes'), list) else 0} lanes")
-        for inv in ("M7", "E1", "E2", "E3", "T", "E5", "E6", "E7"):
+        for inv in ("M7", "E1", "E2", "E3", "T", "E5", "E6", "E7", "E8"):
             if inv in count:
                 print(f"  FAIL {inv}: {count[inv]} violation(s)")
             elif args.verbose and (inv != "E6" or structure is not OMITTED):

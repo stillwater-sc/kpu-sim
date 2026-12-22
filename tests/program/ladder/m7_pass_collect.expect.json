@@ -1,0 +1,292 @@
+{
+  "rung": "M7",
+  "transformation": "M1, M4, two M6 streams, the pass, M7b's collect through ReLU, M5 and M2 in turn",
+  "deck": "kpu_dmm_1x1.json",
+  "lb": {
+    "held": {},
+    "free": [
+      "l3[0]:1",
+      "l3[0]:2",
+      "l2[0]:0",
+      "l2[0]:1",
+      "l1[0].a:5",
+      "l1[0].a:6",
+      "l1[0].east"
+    ],
+    "stored": [
+      {
+        "tile": "Y[0,0]",
+        "rows_of": "A[0,0]",
+        "order": [
+          3,
+          9
+        ],
+        "relu": true
+      }
+    ]
+  },
+  "lt1": [
+    {
+      "leg": "load",
+      "process": "dma[0, 0]",
+      "tile": "A[0,0]",
+      "slot": "l3[0]:1"
+    },
+    {
+      "leg": "feed",
+      "process": "bm.a[0]",
+      "tile": "A[0,0]",
+      "slot": "l2[0]:0"
+    },
+    {
+      "leg": "lane",
+      "process": "str[0]",
+      "tile": "A[0,0]",
+      "slot": "l1[0].a:5"
+    },
+    {
+      "leg": "lane",
+      "process": "str[0]",
+      "tile": "A[0,0]",
+      "slot": "l1[0].a:6"
+    },
+    {
+      "leg": "compute",
+      "process": "cf[0]",
+      "tile": "Y[0,0]",
+      "slot": "l1[0].east"
+    },
+    {
+      "leg": "collect",
+      "process": "cmb[0]",
+      "tile": "Y[0,0]",
+      "slot": "l2[0]:1"
+    },
+    {
+      "leg": "drain",
+      "process": "bm.c[0]",
+      "tile": "Y[0,0]",
+      "slot": "l3[0]:2"
+    },
+    {
+      "leg": "push",
+      "process": "bm.N[0]",
+      "tile": "Y[0,0]",
+      "slot": null
+    },
+    {
+      "leg": "store",
+      "process": "dma[0, 0]",
+      "tile": "Y[0,0]",
+      "slot": null
+    }
+  ],
+  "lt2": [
+    {
+      "leg": "load",
+      "tile": "A[0,0]",
+      "blocks": 4,
+      "path": [
+        "memory[0] read",
+        "dma[0, 0] write",
+        "l3[0].bank[1] write"
+      ]
+    },
+    {
+      "leg": "feed",
+      "tile": "A[0,0]",
+      "blocks": 4,
+      "path": [
+        "l3[0].bank[1] read",
+        "bm.a[0] write",
+        "l2[0].bank[0] write"
+      ]
+    },
+    {
+      "leg": "lane",
+      "tile": "A[0,0]",
+      "blocks": 1,
+      "path": [
+        "l2[0].bank[0] read",
+        "str[0] write",
+        "l1[0] write"
+      ]
+    },
+    {
+      "leg": "lane",
+      "tile": "A[0,0]",
+      "blocks": 1,
+      "path": [
+        "l2[0].bank[0] read",
+        "str[0] write",
+        "l1[0] write"
+      ]
+    },
+    {
+      "leg": "compute",
+      "tile": "Y[0,0]",
+      "blocks": 1,
+      "path": [
+        "cf[0] push"
+      ]
+    },
+    {
+      "leg": "collect",
+      "tile": "Y[0,0]",
+      "blocks": 1,
+      "path": [
+        "l1[0] read",
+        "cmb[0] write",
+        "l2[0].bank[1] write"
+      ]
+    },
+    {
+      "leg": "drain",
+      "tile": "Y[0,0]",
+      "blocks": 1,
+      "path": [
+        "l2[0].bank[1] read",
+        "bm.c[0] write",
+        "l3[0].bank[2] write"
+      ]
+    },
+    {
+      "leg": "push",
+      "tile": "Y[0,0]",
+      "blocks": 1,
+      "path": [
+        "l3[0].bank[2] read",
+        "bm.N[0] write",
+        "dma[0, 0] read"
+      ]
+    },
+    {
+      "leg": "store",
+      "tile": "Y[0,0]",
+      "blocks": 1,
+      "path": [
+        "dma[0, 0] write",
+        "memory[0] write"
+      ]
+    }
+  ],
+  "lt2_timed": {
+    "makespan": 179,
+    "legs": [
+      {"leg": "load", "tile": "A[0,0]", "start": 0, "finish": 11},
+      {"leg": "feed", "tile": "A[0,0]", "start": 11, "finish": 77},
+      {"leg": "lane", "tile": "A[0,0]", "start": 77, "finish": 82},
+      {"leg": "lane", "tile": "A[0,0]", "start": 82, "finish": 87},
+      {"leg": "compute", "tile": "Y[0,0]", "start": 87, "finish": 152},
+      {"leg": "collect", "tile": "Y[0,0]", "start": 152, "finish": 161},
+      {"leg": "drain", "tile": "Y[0,0]", "start": 161, "finish": 171},
+      {"leg": "push", "tile": "Y[0,0]", "start": 171, "finish": 174},
+      {"leg": "store", "tile": "Y[0,0]", "start": 174, "finish": 179}
+    ],
+    "transactions": [
+      ["load", "A[0,0]", "memory[0]", "read", 0, 0, 3.7501],
+      ["load", "A[0,0]", "memory[0]", "read", 1, 0, 3.7501],
+      ["load", "A[0,0]", "memory[0]", "read", 2, 3.7501, 7.5003],
+      ["load", "A[0,0]", "memory[0]", "read", 3, 3.7501, 7.5003],
+      ["load", "A[0,0]", "dma[0, 0]", "write", 0, 3.7501, 4.7501],
+      ["load", "A[0,0]", "dma[0, 0]", "write", 1, 4.7501, 5.7501],
+      ["load", "A[0,0]", "dma[0, 0]", "write", 2, 7.5003, 8.5003],
+      ["load", "A[0,0]", "dma[0, 0]", "write", 3, 8.5003, 9.5003],
+      ["load", "A[0,0]", "l3[0].bank[1]", "write", 0, 4.7501, 5.7501],
+      ["load", "A[0,0]", "l3[0].bank[1]", "write", 1, 5.7501, 6.7501],
+      ["load", "A[0,0]", "l3[0].bank[1]", "write", 2, 8.5003, 9.5003],
+      ["load", "A[0,0]", "l3[0].bank[1]", "write", 3, 9.5003, 10.5003],
+      ["feed", "A[0,0]", "l3[0].bank[1]", "read", 0, 11, 12],
+      ["feed", "A[0,0]", "l3[0].bank[1]", "read", 1, 12, 13],
+      ["feed", "A[0,0]", "l3[0].bank[1]", "read", 2, 13, 14],
+      ["feed", "A[0,0]", "l3[0].bank[1]", "read", 3, 14, 15],
+      ["feed", "A[0,0]", "bm.a[0]", "write", 0, 12, 13],
+      ["feed", "A[0,0]", "bm.a[0]", "write", 1, 13, 14],
+      ["feed", "A[0,0]", "bm.a[0]", "write", 2, 14, 15],
+      ["feed", "A[0,0]", "bm.a[0]", "write", 3, 15, 16],
+      ["feed", "A[0,0]", "l2[0].bank[0]", "write", 0, 13, 29],
+      ["feed", "A[0,0]", "l2[0].bank[0]", "write", 1, 29, 45],
+      ["feed", "A[0,0]", "l2[0].bank[0]", "write", 2, 45, 61],
+      ["feed", "A[0,0]", "l2[0].bank[0]", "write", 3, 61, 77],
+      ["lane", "A[0,0]", "l2[0].bank[0]", "read", 0, 77, 81],
+      ["lane", "A[0,0]", "str[0]", "write", 0, 81, 81.25],
+      ["lane", "A[0,0]", "l1[0]", "write", 0, 81.25, 81.5],
+      ["lane", "A[0,0]", "l2[0].bank[0]", "read", 0, 82, 86],
+      ["lane", "A[0,0]", "str[0]", "write", 0, 86, 86.25],
+      ["lane", "A[0,0]", "l1[0]", "write", 0, 86.25, 86.5],
+      ["compute", "Y[0,0]", "cf[0]", "push", 0, 87, 152],
+      ["collect", "Y[0,0]", "l1[0]", "read", 0, 152, 152.25],
+      ["collect", "Y[0,0]", "cmb[0]", "write", 0, 152.25, 152.5],
+      ["collect", "Y[0,0]", "l2[0].bank[1]", "write", 0, 152.5, 160.5],
+      ["drain", "Y[0,0]", "l2[0].bank[1]", "read", 0, 161, 169],
+      ["drain", "Y[0,0]", "bm.c[0]", "write", 0, 169, 170],
+      ["drain", "Y[0,0]", "l3[0].bank[2]", "write", 0, 170, 171],
+      ["push", "Y[0,0]", "l3[0].bank[2]", "read", 0, 171, 172],
+      ["push", "Y[0,0]", "bm.N[0]", "write", 0, 172, 173],
+      ["push", "Y[0,0]", "dma[0, 0]", "read", 0, 173, 174],
+      ["store", "Y[0,0]", "dma[0, 0]", "write", 0, 174, 175],
+      ["store", "Y[0,0]", "memory[0]", "write", 0, 175, 178.7501]
+    ]
+  },
+  "lca": {
+    "ok": true
+  },
+  "records": {
+    "l3": [
+      "A[0,0] @ l3[0]:1 bank 1",
+      "Y[0,0] @ l3[0]:2 bank 2"
+    ],
+    "mflow": {
+      "mc[0]/dma[0]": {
+        "loads": 1,
+        "stores": 1,
+        "read": 256,
+        "written": 64
+      }
+    },
+    "twins": [
+      {
+        "record": "lb.dflow",
+        "rule": "E8",
+        "message": "step 5 is a collect by str",
+        "why": "the collect recorded as the Streamer's; a collect is the Combiner's",
+        "edits": [
+          {
+            "table": "steps",
+            "column": "process",
+            "row": 5,
+            "value": 2
+          }
+        ]
+      },
+      {
+        "record": "dflow",
+        "rule": "E8",
+        "message": "step 2 is a stream by cmb",
+        "why": "L-CA's stream recorded as the Combiner's; a stream is the Streamer's",
+        "edits": [
+          {
+            "table": "steps",
+            "column": "process",
+            "row": 2,
+            "value": 4
+          }
+        ]
+      },
+      {
+        "record": "lb.dflow",
+        "rule": "E1",
+        "message": "step 5's kind or process is out of range",
+        "why": "the collect's kind past the record's eight",
+        "edits": [
+          {
+            "table": "steps",
+            "column": "kind",
+            "row": 5,
+            "value": 8
+          }
+        ]
+      }
+    ]
+  }
+}

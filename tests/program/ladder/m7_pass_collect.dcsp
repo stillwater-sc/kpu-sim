@@ -1,0 +1,39 @@
+csp 2
+// Rung M7, the composition (#937, #962): DRAM -> L3 -> L2 -> two L1 stream buffers -> the identity pass -> the east
+// receiver -> ReLU -> L2 -> L3 -> DRAM. A[0,0]'s rows 3 and 9 are streamed into A lanes 5 and 6, passed across the
+// array into the east receiver, collected by the Combiner through ReLU into L2 slot 1, drained to L3 slot 2, and
+// stored. The stored Y[0,0] is max(0, A[0,0]'s rows 3 and 9), element by element.
+program m7_pass_collect machine mesh(1x1) {
+  tensor A[16,16] int8 tile 16x16 in;
+  tensor Y[2,16] int8 tile 2x16 out;
+
+  channel ld : dma[0, 0] -> l3[0] slots 1;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel cy : cmb[0] -> l2[0] slots 1;
+  channel dc : bm.c[0] -> l3[0] slots 2;
+  channel st : bm.N[0] -> dma[0, 0] credits 1;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:1 reads 1 via ld;
+    store Y[0,0] via st;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:1 to l2[0]:0 reads 2 via fa;
+  }
+  process str[0] {
+    stream A[0,0] row 3 from l2[0]:0 to l1[0].a:5 reads 1;
+    stream A[0,0] row 9 from l2[0]:0 to l1[0].a:6 reads 1;
+  }
+  process cf[0] {
+    call pass(l1[0].a:5..7) to Y[0,0] at l1[0].east reads 1;
+  }
+  process cmb[0] {
+    collect Y[0,0] from l1[0].east to l2[0]:1 reads 1 via cy then relu;
+  }
+  process bm.c[0] {
+    drain Y[0,0] from l2[0]:1 to l3[0]:2 reads 1 via dc;
+  }
+  process bm.N[0] {
+    push Y[0,0] from l3[0]:2 to dma[0, 0] via st;
+  }
+}

@@ -173,7 +173,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   All ten rungs matched as first written. On these decks the L2 bank is the slowest hop by far: a 16x16 int8 tile's
   rows fill 16 L2 rows of 64 bytes, at a quarter of the clock, so each 64-byte block holds the bank for 16 cycles,
   and a feed or a drain takes 66 cycles against a load's 11. L-CA's calibration (#938) is where that is checked.
-
+- **L-CA runs the L1 stations: streams, the identity pass, and the Combiner's collect** (#962,
+  `docs/plans/streamer-combiner-instructions.md` steps 5 and 6). Each is checked against L-B.
+  - **A gemm into the north receiver and its `collect`** run as one Streamer command, with the collect's L2 slot,
+    reads and stages (M7a, M7b). The values and cycles are the single call's.
+  - **A `stream`** reads one L2 row into one L1 lane, which holds the vector. A lane held to the end is compared with
+    L-B's through the harness's backdoor (`L1Lanes::backdoor_vector`, `DistributedRun::backdoor`).
+  - **A `pass`** starts the vectors its A lanes hold. The PE array hands each element, marked `pass`, east with no
+    MAC, and the Combiner's east receiving buffer writes each row into the collect's L2 slot, with ReLU when the
+    collect has it.
+  - Refused by name: a pass of B lanes into the south receiver, and a receiver held to the end.
+- **The movement ladder's M6 and M7 rungs** (#937, #962): `m6_stream` (read through the backdoor), `m6_stream_pass`,
+  `m7a_collect`, `m7b_collect_relu` and `m7_pass_collect`, each with a sidecar and a negative twin. Sidecars state a
+  lane's vector (`vector_of`), a gemm's product (`product_of`) and ReLU (`relu`), worked out by hand. `ladder_records`
+  checks M6's and M7's records, and three record twins of M7's.
+- **`dflow_mesh_check.py` E8, roles** (#962): every step's process is its kind's, a stream the Streamer's and a collect
+  the Combiner's. A record naming a collect the Streamer's passed before. M7's sidecar stated Y's store as 32 bytes;
+  the DMA engine writes a 64-byte block, so the expectation was wrong.
+- **M6's and M7's L-T2 schedules, timed by hand** (#937, #962). `lt2_by_hand.py` states the rules for the L1
+  stations: the Streamer's, L1's and the Combiner's rates; a compute held for L-T1's duration, a pass's
+  lanes − 1 + the array's columns; and a gemm's result leaving its chain before its collect.
 - **The movement ladder: one data movement a program, observed as stated at L-B, L-T1, L-T2 and L-CA** (#937).
   `tests/program/ladder/` holds seven rungs:
   - M1, a load, on the 1x1 and on another node of the 2x2;
@@ -459,6 +478,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   starts from an empty directory and replays its trace (`kpu_run_matmul_guide_*_l0`).
 
 ### Fixed
+- **L-T2 held an L1's ports to their owners** (#937's hand schedule, #962). `DistributedResource` gave a transaction
+  either of an L1's two ports, so a collect's reads took the Streamer's too and ran at twice the Combiner's rate.
+  A lane's write now takes the Streamer's port, and a receiver's read the Combiner's. The leg spans did not change:
+  the L2 bank's write governs a collect.
 
 - **A csp 2 tile-flow record places each L3 residency in its slot's bank** (#937). The record declared one L3 bank
   and put every residency in bank 0, while its own L-T2 transactions used the slot's bank of the deck's interleave

@@ -1,0 +1,1 @@
+{"rung": "M6", "twin_of": "m6_stream", "deck": "kpu_dmm_1x1.json", "refused": {"by": "parse", "rule": "", "message": "a stream of A[0,0]'s row 16: the tile has 16 row(s)"}}
