@@ -12,7 +12,9 @@
 // tile values (dflow-v7-level2.md §2.7):
 //   - a snapshot after every step, of the tile where the step leaves it: a load, feed, push or drain's in
 //     its destination slot, a call's result in its L2 slot (and its second result, getrf's pivot, in its
-//     own), a store's in DRAM (a push into a DMA engine's store buffer, and a scatter's rows, take none);
+//     own), a collect's in its L2 slot, a store's in DRAM (a push into a DMA engine's store buffer, and a
+//     scatter's rows, take none). The L1 stations take none (#962): a stream leaves one vector, not a tile,
+//     and a receiver is a station a snapshot cannot name; the harness reads them through the backdoor;
 //   - every operand tile's final value in DRAM, always;
 // under a byte cap that keeps the finals first. L-B is the oracle, so its values are the expected ones:
 // it writes no expected values.
@@ -31,7 +33,6 @@
 #include <cstdint>
 #include <map>
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -66,8 +67,19 @@ public:
         }
         for (const MeshProcess& pr : p.processes)
             for (std::size_t ai : pr.actions) owner_[ai] = &pr;
+        // Into dflow7_processes(): dma, bm, str (a stated stream, #962), cf, cmb (a collect).
         const auto proc_of = [](MeshAction::Kind k) -> std::uint8_t {
-            return k == MeshAction::Kind::Load || k == MeshAction::Kind::Store ? 0 : k == MeshAction::Kind::Call ? 3 : 1;   // dma, bm, cf
+            switch (k) {
+                case MeshAction::Kind::Load:
+                case MeshAction::Kind::Store:   return 0;
+                case MeshAction::Kind::Push:
+                case MeshAction::Kind::Feed:
+                case MeshAction::Kind::Drain:   return 1;
+                case MeshAction::Kind::Stream:  return 2;
+                case MeshAction::Kind::Call:    return 3;
+                case MeshAction::Kind::Collect: return 4;
+            }
+            return 1;
         };
         for (std::size_t ai : executed) {
             const MeshAction& a = p.actions.at(ai);
@@ -99,13 +111,6 @@ private:
 inline record::DflowMeshRecord behavioral_dflow(const DistributedProgram& p, const TileProgram& inputs,
                                                   const std::string& producer, std::uint64_t cap_bytes = 64ull << 20) {
     using R = record::DflowMeshRecord;
-    // The record's step kinds and processes are version 7's lists, which name no stream, collect or Combiner: the
-    // L1 stations are recorded from #962's step 4 on (docs/plans/streamer-combiner-instructions.md).
-    for (const MeshAction& a : p.actions)
-        if (a.kind == MeshAction::Kind::Stream || a.kind == MeshAction::Kind::Collect ||
-            (a.to && a.to->pool == SlotRef::Pool::L1))
-            throw std::invalid_argument("dcsp " + p.name + ": L-B's .dflow record of the L1 stations (a stream, a pass, a "
-                                        "call into a receiver, a collect) arrives with #962's step 4");
     struct Left {
         std::uint64_t step;
         TileCoord tile;
