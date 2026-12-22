@@ -80,12 +80,17 @@ can check it against the sidecar by eye:
 | `structure.json` | the floorplan viewer | Where the blocks of the movement are on the die. |
 
 If a view disagrees with the sidecar, that is a finding. It is in the level, or in the reasoning behind the
-expectation. The ladder found two this way:
+expectation. The ladder found these this way:
 - a tile-flow record put every L3 residency in bank 0, while its own L-T2 transactions used the slot's bank (#958);
 - a hand-written sidecar (C2's) named a push between L3s `push` at L-T1. The level, like M3's sidecar, says `hop`:
   the expectation was wrong;
 - M7's sidecar stated the store of Y, a 2 x 16 int8 tile, as 32 bytes written. The DMA engine writes whole 64-byte
-  blocks, and L-T2 counts the store as one block, so the record's 64 bytes are right: the expectation was wrong.
+  blocks, and L-T2 counts the store as one block, so the record's 64 bytes are right: the expectation was wrong;
+- M7a's hand-timed collect read its 16 blocks out of L1 a quarter cycle each, one after another. L-T2 read two at a
+  time: it took an L1's ports as interchangeable, so a collect's reads used the Streamer's port too. Its own table
+  gives each port an owner, a lane's write the Streamer's and a receiver's read the Combiner's, so the level was
+  wrong. It now holds each transaction to its owner's port. The leg spans agree either way (the L2 bank's write
+  governs a collect), and only the transactions show it.
 
 ## Not yet
 

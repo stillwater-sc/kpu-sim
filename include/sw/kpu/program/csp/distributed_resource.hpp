@@ -629,11 +629,16 @@ private:
     }
 
     // Take the port of `r` that frees first, from `ready`, for `dur`, for leg `leg`: when the transaction starts. Adds
-    // to `contended` the wait behind another leg's transaction.
-    double take(const ResourceId& r, double ready, double dur, std::size_t leg, double& contended) {
+    // to `contended` the wait behind another leg's transaction. An L1's two ports each have an owner (the table above):
+    // a write is the Streamer's, into a lane, on port 0; a read the Combiner's, of a receiver, on port 1. A collect's
+    // reads never take the Streamer's port (#937's hand schedule found them reading L1 at twice the Combiner's rate).
+    double take(const ResourceId& r, double ready, double dur, std::size_t leg, double& contended,
+                std::optional<Verb> verb = std::nullopt) {
         std::vector<Port>& ports = free_at_[r];
         if (ports.empty()) ports.assign(res_->ports(r), Port{});
-        const auto p = std::min_element(ports.begin(), ports.end(), [](const Port& a, const Port& b) { return a.free < b.free; });
+        const auto p = r.kind == ResourceKind::L1 && verb
+            ? ports.begin() + (*verb == Verb::Read ? 1 : 0)
+            : std::min_element(ports.begin(), ports.end(), [](const Port& a, const Port& b) { return a.free < b.free; });
         const double start = std::max(ready, p->free);
         Use& u = use_[r];
         u.busy += dur;
@@ -678,7 +683,7 @@ private:
                     const double carried = hop.rows == 0 ? double(tx.bytes)
                         : double(hop.rows) * double(res_->l2_row_bytes()) * double(tx.bytes) / double(l.bytes);
                     dur = carried / res_->rate(hop.resource.kind);
-                    s = take(hop.resource, ready, dur, index(l), waited);
+                    s = take(hop.resource, ready, dur, index(l), waited, hop.verb);
                 }
                 prev_start = s;
                 left[b] = s + dur;
