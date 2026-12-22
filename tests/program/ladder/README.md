@@ -57,9 +57,11 @@ the rule it breaks. A checker that passes the broken twin checks nothing.
 | `m4b_twin_pivot_unloaded` | a permuted feed whose pivot slot nothing fills | csp-check D4 |
 | `m5_drain_twin_other_node` | a drain into another node's L3 | the reader (the program's structure) |
 | `m6_stream_twin_lane_outside` | a stream into A lane 64 of a 64-row array | csp-check D4 |
+| `m6_stream_twin_row_outside` | a stream of row 16 of a 16-row tile | the reader |
 | `m6_stream_pass_twin_reads_twice` | a lane that declares 2 reads: an L1 station streams its contents once | the reader |
 | `m7a_collect_twin_wrong_receiver` | a collect from the east receiver, which nothing fills | csp-check D4 |
 | `m7b_collect_relu_twin_held_receiver` | a gemm that holds the north receiver to the end, read by the collect | csp-check D4 |
+| `m7b_collect_relu_twin_stage_order` | ReLU before a scale: the stages out of the Combiner's order | the reader |
 | `m7_pass_collect_twin_collect_lane` | a collect from an L1 lane, which is no receiver | the reader |
 
 A twin's sidecar names its refuser and the rule, and a piece of the message:
