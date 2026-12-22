@@ -49,6 +49,7 @@ enum class Hop : int {
                                  //    into a DMA engine buffer (ejection)
     DmaBufferToDram = 6,         // 8. outbound: the DMA engine writes its buffer to DRAM
     BlockMoverL3ToL3 = 7,        // reuse: across the NoC
+    CombinerL1ToL2 = 8,          // 5. outbound (#962): the Combiner writes a receiver's tile into L2, a collect
 };
 
 inline const char* to_string(Hop h) {
@@ -61,13 +62,14 @@ inline const char* to_string(Hop h) {
         case Hop::BlockMoverL3ToDmaBuffer: return "bm:l3->dmabuf";
         case Hop::DmaBufferToDram:  return "dma:dmabuf->dram";
         case Hop::BlockMoverL3ToL3: return "bm:l3->l3";
+        case Hop::CombinerL1ToL2:   return "cmb:l1->l2";
     }
     return "?";
 }
 
 // The process that owns the lanes. Inbound and outbound legs of one process SHARE its
 // pool: there is one set of BlockMovers, not one per direction.
-enum class Mover { Dma, BlockMover, Streamer, Noc };
+enum class Mover { Dma, BlockMover, Streamer, Noc, Combiner };   // Combiner: #962's collects
 
 inline const char* to_string(Mover m) {
     switch (m) {
@@ -75,6 +77,7 @@ inline const char* to_string(Mover m) {
         case Mover::BlockMover: return "block-mover";
         case Mover::Streamer:   return "streamer";
         case Mover::Noc:        return "noc";
+        case Mover::Combiner:   return "combiner";
     }
     return "?";
 }
@@ -89,6 +92,7 @@ inline Mover mover_of(Hop h) {
         case Hop::StreamerL2ToL1:
         case Hop::StreamerL1ToL2:   return Mover::Streamer;
         case Hop::BlockMoverL3ToL3: return Mover::Noc;
+        case Hop::CombinerL1ToL2:   return Mover::Combiner;
     }
     return Mover::Dma;
 }

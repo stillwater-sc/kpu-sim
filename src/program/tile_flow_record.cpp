@@ -45,6 +45,17 @@ std::string pooled_name(const std::string& dev, const char* kind) {
 
 std::string Tile::key() const { return tile_key(TileCoord{operand, ti, tj}); }
 
+std::string l1_station_name(std::uint8_t station, std::uint32_t lane) {
+    switch (station) {
+        case 1: return "a:" + std::to_string(lane);
+        case 2: return "b:" + std::to_string(lane);
+        case 3: return "north";
+        case 4: return "east";
+        case 5: return "south";
+        default: throw RecordError("record: L1 station " + std::to_string(station) + " is none of a, b, north, east, south");
+    }
+}
+
 std::uint32_t TileFlowRecord::station(const std::string& name) const {
     for (std::size_t i = 0; i < stations.size(); ++i)
         if (stations[i].name == name) return static_cast<std::uint32_t>(i);
@@ -83,7 +94,8 @@ TileFlowRecord build_csp2_record(const csp::DistributedProgram& p, const csp::Di
                           " exceeds 2^53 cycles, which the f64 time columns cannot hold exactly");
 
     // ---- stations: DRAM and the DMA buffers, then each node's L3, L2, L1 and compute tile. Each L3 and L2 holds
-    // the slots the program's channels own there; L1 is the implicit Streamer's, not modelled.
+    // the slots the program's channels own there. A node's L1 is modelled when the program states its stations (#962),
+    // its capacity the stations it names there; otherwise it is the implicit Streamer's, not modelled.
     const Dim nodes = std::max<Dim>(1, p.node_count());
     std::vector<std::uint64_t> l3_cap(nodes, 0), l2_cap(nodes, 0);
     for (const csp::MeshChannel& c : p.channels) {
@@ -92,6 +104,20 @@ TileFlowRecord build_csp2_record(const csp::DistributedProgram& p, const csp::Di
             auto& cap = c.to == csp::MeshChannel::To::L3 ? l3_cap[c.node] : l2_cap[c.node];
             cap = std::max<std::uint64_t>(cap, std::uint64_t{s} + 1);
         }
+    }
+    // The L1 stations a program names per node (#962): each lane and receiver its actions write or read.
+    std::vector<std::uint64_t> l1_cap(nodes, 0);
+    {
+        std::vector<std::set<std::pair<int, std::uint32_t>>> named(nodes);
+        for (const csp::MeshAction& a : p.actions) {
+            std::vector<csp::SlotRef> refs(a.args.begin(), a.args.end());
+            for (const auto* r : {&a.from, &a.to})
+                if (*r) refs.push_back(**r);
+            for (const csp::SlotRef& s : refs)
+                if (s.pool == csp::SlotRef::Pool::L1 && s.node < nodes)
+                    named[s.node].insert({static_cast<int>(s.station), s.is_lane() ? s.slot : 0});
+        }
+        for (Dim n = 0; n < nodes; ++n) l1_cap[n] = named[n].size();
     }
     rec.stations.push_back({d.name + "/dram", "dram", 0, false, true});
     rec.stations.push_back({pooled_name(d.name, "dmabuf"), "dmabuf", 0, true, false});
@@ -104,10 +130,13 @@ TileFlowRecord build_csp2_record(const csp::DistributedProgram& p, const csp::Di
         const std::string at = "[" + std::to_string(n) + "]";
         rec.stations.push_back({d.name + "/l3" + at, "l3", l3_cap[n], false, true});
         rec.stations.push_back({d.name + "/l2" + at, "l2", l2_cap[n], false, true});
-        rec.stations.push_back({d.name + "/l1" + at, "l1", 0, false, false});
+        rec.stations.push_back({d.name + "/l1" + at, "l1", l1_cap[n], false, l1_cap[n] > 0});
         rec.stations.push_back({d.name + "/cf" + at, "cf", 1, false, true});
     }
-    rec.unmodelled = {"l1", "dmabuf"};
+    // L1 is unmodelled where the Streamer is implicit (a call's operand streams); the stations a program names are
+    // modelled per node (above), so the kind stays listed only when no node states one.
+    if (std::all_of(l1_cap.begin(), l1_cap.end(), [](std::uint64_t c) { return c == 0; })) rec.unmodelled = {"l1", "dmabuf"};
+    else rec.unmodelled = {"dmabuf"};
     rec.phases = true;
     // Every residency carries its address, its bank the slot's in the deck's interleave (slot % banks), as L-T2's
     // transactions and L-CA's slots place it. Banks are untimed at L-T1 (#417), so only the address says the bank;
@@ -177,10 +206,10 @@ TileFlowRecord build_csp2_record(const csp::DistributedProgram& p, const csp::Di
             case Leg::Push:     h = Hop::BlockMoverL3ToDmaBuffer; src = l3(a.from->node); dst = DMABUF; break;
             case Leg::Store:    h = Hop::DmaBufferToDram;         src = DMABUF; dst = DRAM; break;
             case Leg::Hop:      h = Hop::BlockMoverL3ToL3;        src = l3(a.from->node); dst = l3(a.to->node); break;
-            // The Streamer's and the Combiner's own actions (#962) take the hops of the implicit Streamer's legs they
-            // state: a stream into a lane is L2 -> L1, a collect L1 -> L2 (the view tells them apart by process).
+            // The Streamer's and the Combiner's own actions (#962): a stream into a lane is the Streamer's L2 -> L1,
+            // a collect the Combiner's L1 -> L2, on its own mover pool.
             case Leg::Lane:     h = Hop::StreamerL2ToL1;          src = l2(n); dst = l1(n); break;
-            case Leg::Collect:  h = Hop::StreamerL1ToL2;          src = l1(n); dst = l2(n); break;
+            case Leg::Collect:  h = Hop::CombinerL1ToL2;          src = l1(n); dst = l2(n); break;
             case Leg::Compute:  break;
         }
         const auto mover = static_cast<std::uint8_t>(mover_of(h));
@@ -221,7 +250,11 @@ TileFlowRecord build_csp2_record(const csp::DistributedProgram& p, const csp::Di
     // ---- residencies: each L3 slot's holds, its node the module; each L2 slot's, its node the compute tile
     for (const auto& hd : lt.holds()) {
         const Dim n = hd.slot.node;
-        if (hd.slot.pool == csp::SlotRef::Pool::L1) continue;   // the L1 stations' holds: not in .tflow v5 (#962)
+        if (hd.slot.pool == csp::SlotRef::Pool::L1) {   // an L1 station's hold (#962)
+            rec.l1_residency.push_back({tile_id(hd.tile), static_cast<std::uint32_t>(n), static_cast<std::uint8_t>(hd.slot.station),
+                                        hd.slot.is_lane() ? hd.slot.slot : 0u, hd.t0, hd.t1, hd.held ? 0u : 1u});
+            continue;
+        }
         if (hd.slot.pool == csp::SlotRef::Pool::L3) {
             rec.residency.push_back({tile_id(hd.tile), l3(n), hd.t0, hd.t1, static_cast<std::uint8_t>(hd.held ? Residency::Held : 0),
                                      static_cast<std::uint32_t>(n), hd.slot.slot, hd.slot.slot % rec.l3_banks});
@@ -520,6 +553,19 @@ void write_tflow(const TileFlowRecord& rec, const std::string& dir) {
         t.put("dataflow", "u8", dataflow); t.put("preload", "u32", preload); t.put("streamed", "u32", streamed);   // #395
         tables["chain"] = write_table(t, dir);
     }
+    if (!rec.l1_residency.empty()) {   // #962: the L1 stations' holds, in a record whose program states them
+        Table t{"l1_residency", "l1_residency.bin", rec.l1_residency.size(), {}};
+        std::vector<std::uint32_t> tile, node, lane, reads;
+        std::vector<std::uint8_t> station;
+        std::vector<Cycle> t0, t1;
+        for (const L1Residency& r : rec.l1_residency) {
+            tile.push_back(r.tile); node.push_back(r.node); station.push_back(r.station); lane.push_back(r.lane);
+            t0.push_back(r.t0); t1.push_back(r.t1); reads.push_back(r.reads);
+        }
+        t.put("tile", "u32", tile); t.put("node", "u32", node); t.put("station", "u8", station); t.put("lane", "u32", lane);
+        t.put("t0", "f64", times(t0)); t.put("t1", "f64", times(t1)); t.put("reads", "u32", reads);
+        tables["l1_residency"] = write_table(t, dir);
+    }
     if (!rec.resources.empty()) {
         json rs = json::array();
         for (const Resource& r : rec.resources)
@@ -729,6 +775,22 @@ TileFlowRecord read_tflow(const std::string& dir) {
         for (std::size_t i = 0; i < n; ++i)
             rec.chains.push_back({tile[i], station[i], rows[i], cols[i], calls[i], in0[i], front[i], in1[i], last[i], out1[i],
                                   dataflow[i], preload[i], streamed[i]});
+    }
+    if (version == 7 && tables.contains("l1_residency")) {   // #962, optional
+        const json& t = tables.at("l1_residency");
+        const std::string b = blob_of("l1_residency");
+        const std::size_t n = t.at("rows").get<std::size_t>();
+        const auto tile = read_col<std::uint32_t>(t, b, "tile", "u32", n);
+        const auto node = read_col<std::uint32_t>(t, b, "node", "u32", n);
+        const auto station = read_col<std::uint8_t>(t, b, "station", "u8", n);
+        const auto lane = read_col<std::uint32_t>(t, b, "lane", "u32", n);
+        const auto t0 = cycles(read_col<double>(t, b, "t0", "f64", n));
+        const auto t1 = cycles(read_col<double>(t, b, "t1", "f64", n));
+        const auto reads = read_col<std::uint32_t>(t, b, "reads", "u32", n);
+        for (std::size_t i = 0; i < n; ++i) {
+            (void)l1_station_name(station[i], lane[i]);   // refuses a station of no kind
+            rec.l1_residency.push_back({tile[i], node[i], station[i], lane[i], t0[i], t1[i], reads[i]});
+        }
     }
     // L-T2 (#286's first slice): the deployment's resources and the transaction table, both or neither, in a version-7
     // record only.

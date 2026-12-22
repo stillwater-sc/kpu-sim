@@ -201,6 +201,13 @@ Each step is one PR, merged before the next starts.
    - `m6_stream` (backdoor), `m6_stream_pass` (programmatic), `m7a_collect`, `m7b_collect_relu` and `m7_pass_collect`;
    - each with a sidecar `.expect.json` and a negative twin, in `ladder_records` and `test_movement_ladder.cpp`;
    - the guide (`docs/02-simulation/the-movement-ladder.md`), the README and the CHANGELOG.
+8. **The viewer, in lock step** (#962's last item; #390 is the per-clock view):
+   - L-T2: each L1 stream buffer its own one-port, one-way resource (`l1lane`, `l1receiver`);
+   - the tile-flow record: the stations' holds (`l1_residency`), the node's L1 modelled, a collect the Combiner's
+     transit (hop 8, `cmb:l1->l2`), a row per station in the pyramid, and `tflow_check.py`'s TF18;
+   - L-CA's `.dflow`: a stream's command joined to its stream step, a pass's to its call, and the Combiner's write of a
+     receiver's tile to its collect, with `dflow_mesh_check.py`'s E5 holding each to its edge;
+   - the tile-flow view's station rows and Combiner row, and the domain-flow view's L1 residency.
 
 ## 5. Verification
 

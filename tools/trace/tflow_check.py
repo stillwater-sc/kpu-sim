@@ -72,6 +72,9 @@ Invariants:
                         of a movement carries each of its blocks once
     TF17 inside its leg (L-T2) each transaction runs inside its action's leg: a transit of the leg's
                         hop, or the action's compute, contains it
+    TF18 L1 stations    (version 7, with l1_residency, #962) each hold is on a node whose L1 station is modelled, at a
+                        station that is a lane or a receiver, of a tile of the record, inside the run; no station
+                        holds two at once; and a node's L1 capacity is the stations it names
 
 Standard library only.
 
@@ -86,7 +89,7 @@ import sys
 from bisect import bisect_right
 from pathlib import Path
 
-MOVER_NAMES = ["dma", "block-mover", "streamer", "noc"]   # enum Mover, in order
+MOVER_NAMES = ["dma", "block-mover", "streamer", "noc", "combiner"]   # enum Mover, in order (combiner: #962)
 DTYPES = {"u8": ("B", 1), "u32": ("I", 4), "f64": ("d", 8)}
 
 # The column schema (unchanged since version 2), as write_tflow() declares it. A column declared with another
@@ -111,7 +114,7 @@ SCHEMA_V6 = {
 # Every hop is a push (version 3): writeback is a BlockMover ejecting L3 -> DMA buffer (5), then
 # the DMA engine writing its buffer to DRAM (6). There is no DMA read of L3.
 HOP_KINDS = [("dram", "l3"), ("l3", "l2"), ("l2", "l1"), ("l1", "l2"), ("l2", "l3"),
-             ("l3", "dmabuf"), ("dmabuf", "dram"), ("l3", "l3")]
+             ("l3", "dmabuf"), ("dmabuf", "dram"), ("l3", "l3"), ("l1", "l2")]   # 8: a collect, the Combiner's (#962)
 
 
 class Unreadable(Exception):
@@ -163,8 +166,19 @@ SCHEMA_LT2 = {"transaction": {"resource": "u32", "verb": "u8", "op": "u32", "leg
 VERBS = ["read", "write", "push"]                       # csp::Verb, in order
 LEG_NAMES = ["load", "feed", "stream", "compute", "drain-out", "drain", "push", "hop", "store", "lane", "collect"]   # Leg, in order
 LEG_COMPUTE = 3
-LEG_HOP = {0: 0, 1: 1, 2: 2, 4: 3, 5: 4, 6: 5, 7: 7, 8: 6, 9: 2, 10: 3}   # a leg's transit hop (build_csp2_record)
+LEG_HOP = {0: 0, 1: 1, 2: 2, 4: 3, 5: 4, 6: 5, 7: 7, 8: 6, 9: 2, 10: 8}   # a leg's transit hop (build_csp2_record)
 TXN_SLACK = 1e-6   # a leg's finish is its last transaction's rounded up to a whole cycle, after taking 1e-9 off
+
+# Version 7, optional (#962): the L1 stations' holds, in a record whose program states them.
+SCHEMA_L1 = {"l1_residency": {"tile": "u32", "node": "u32", "station": "u8", "lane": "u32", "t0": "f64", "t1": "f64",
+                              "reads": "u32"}}
+L1_STATIONS = {1: "a", 2: "b", 3: "north", 4: "east", 5: "south"}   # SlotRef::Station
+
+
+def l1_name(station, lane):
+    s = L1_STATIONS.get(station, "?")
+    return f"{s}:{lane}" if station in (1, 2) else s
+
 
 OPTIONAL = {"l2_residency": {"partial": "u8", "merges": "u32", "copy": "u8"},
             "chain": {"dataflow": "u8", "preload": "u32", "streamed": "u32"}}
@@ -213,14 +227,15 @@ def load(path):
         raise Unreadable("manifest movers need a string name each")
     try:
         names = ("residency", "transit", "compute", "op_tiles") + \
-                (("l2_residency", "chain") if m.get("version") in (6, 7) else ())
+                (("l2_residency", "chain") if m.get("version") in (6, 7) else ()) + \
+                (("l1_residency",) if m.get("version") == 7 and "l1_residency" in (m.get("tables") or {}) else ())
         for name in names:
             t = m["tables"][name]
             blob = (d / t["file"]).read_bytes()
             rows = t["rows"]
             cols = {}
             declared = {c["name"]: c["dtype"] for c in t["columns"]}
-            schema = dict(SCHEMA.get(name) or SCHEMA_V6[name],
+            schema = dict(SCHEMA.get(name) or SCHEMA_V6.get(name) or SCHEMA_L1[name],
                           **(SCHEMA_V5.get(name, {}) if m.get("version") in (5, 6, 7) else {}))
             for col, dtype in schema.items():
                 if declared.get(col) != dtype:
@@ -658,6 +673,39 @@ def check(rec):
                 r.fail("TF13", f"{cur[key]} staged copies held at cycle {int(t)}, more than the {limit} L2 slots"
                                + (f" of compute tile {cf}" if per_station else " of the program"))
 
+    # TF18 ------------------------------------------------------------------
+    if "l1_residency" in rec:
+        r.ran("TF18")
+        l1r, n1 = rec["l1_residency"], rec["l1_residency_rows"]
+        l1_st = [i for i, s in enumerate(st) if s.get("kind") == "l1"]
+        by, named = {}, {}
+        for i in range(n1):
+            node, station, lane = l1r["node"][i], l1r["station"][i], l1r["lane"][i]
+            where = f"L1 hold {i} ({l1_name(station, lane)} on node {node})"
+            if station not in L1_STATIONS or (station > 2 and lane != 0):
+                r.fail("TF18", f"{where}: station {station} lane {lane} is neither a lane nor a receiver")
+                continue
+            if node >= len(l1_st) or not st[l1_st[node]].get("modelled"):
+                r.fail("TF18", f"{where}: node {node} has no modelled L1 station")
+                continue
+            if l1r["tile"][i] >= len(m.get("tiles", [])):
+                r.fail("TF18", f"{where}: tile {l1r['tile'][i]} is not a tile of the record")
+            t0, t1 = l1r["t0"][i], l1r["t1"][i]
+            if not (0 <= t0 <= t1 <= makespan):
+                r.fail("TF18", f"{where}: [{t0}, {t1}) is not inside [0, {makespan}]")
+            by.setdefault((node, station, lane), []).append((t0, t1, i))
+            named.setdefault(node, set()).add((station, lane))
+        for (node, station, lane), ivs in by.items():
+            ivs.sort()
+            for (a0, a1, a), (b0, b1, b) in zip(ivs, ivs[1:]):
+                if b0 < a1:
+                    r.fail("TF18", f"{l1_name(station, lane)} on node {node} holds {a} and {b} at once, "
+                                   f"from cycle {b0:g}: a station holds one vector or tile")
+        for node, names in named.items():
+            cap = st[l1_st[node]].get("capacity", 0)
+            if cap < len(names):
+                r.fail("TF18", f"node {node}'s L1 station names {cap} stations, and its holds use {len(names)}")
+
     # TF14 ------------------------------------------------------------------
     if m.get("version") in (6, 7):
         r.ran("TF14")
@@ -756,6 +804,15 @@ def check(rec):
             for s in st:
                 if s.get("kind") == "cf":
                     want_rows += [(f"{s['name']}/in", "cf_in"), (f"{s['name']}/out", "cf_out")]
+        # #962: then one row per L1 station a program names, by node, station and lane (tile_flow_lod.cpp).
+        l1_station_of = [i for i, s in enumerate(st) if s.get("kind") == "l1"]   # node k's: the k-th
+        if "l1_residency" in rec:
+            l1r = rec["l1_residency"]
+            named = sorted({(l1r["node"][i], l1r["station"][i], l1r["lane"][i]) for i in range(rec["l1_residency_rows"])})
+            for node, station, lane in named:
+                if node < len(l1_station_of):
+                    want_rows.append((f"{st[l1_station_of[node]]['name']}/{l1_name(station, lane)}",
+                                      "l1_lane" if station in (1, 2) else "l1_receiver"))
         got_rows = [(x["name"], x["kind"]) for x in lod["rows"]]
         if got_rows != want_rows:
             bad = next((i for i, (g, w) in enumerate(zip(got_rows, want_rows)) if g != w),
@@ -819,6 +876,16 @@ def check(rec):
                 s_own = next((k for k, s in enumerate(st) if s["name"] == owner), -1)
                 ch, a, b = rec["chain"], *(("in0", "in1") if info["kind"] == "cf_in" else ("in1", "out1"))
                 iv = [(ch[a][i], ch[b][i]) for i in range(rec["chain_rows"]) if ch["station"][i] == s_own]
+            elif info["kind"] == "l1" and "l1_residency" in rec:   # #962: the node's stations' holds
+                node = l1_station_of.index(row) if row in l1_station_of else -1
+                l1r = rec["l1_residency"]
+                iv = [(l1r["t0"][i], l1r["t1"][i]) for i in range(rec["l1_residency_rows"]) if l1r["node"][i] == node]
+            elif info["kind"] in ("l1_lane", "l1_receiver"):
+                owner, _, sname = info["name"].rpartition("/")
+                node = next((k for k, s_i in enumerate(l1_station_of) if st[s_i]["name"] == owner), -1)
+                l1r = rec["l1_residency"]
+                iv = [(l1r["t0"][i], l1r["t1"][i]) for i in range(rec["l1_residency_rows"])
+                      if l1r["node"][i] == node and l1_name(l1r["station"][i], l1r["lane"][i]) == sname]
             elif info["kind"] == "l3_slot":
                 # "<station>/slot[k]": the residencies of THAT station placed in slot k.
                 slot = int(info["name"][info["name"].rindex("[") + 1:-1])
@@ -861,6 +928,9 @@ def _check_lt2(rec, r, tile_name):
         if verb >= len(VERBS) or (rs[res]["kind"] == "fabric") != (verb == 2):
             r.fail("TF15", f"{who(i)}: a {rs[res]['kind']} cannot do verb {verb}; the compute tile pushes and "
                            "nothing else, every other resource reads or writes")
+        elif (rs[res]["kind"], VERBS[verb]) in (("l1lane", "read"), ("l1receiver", "write")):
+            r.fail("TF15", f"{who(i)}: an L1 stream buffer is one-way (#962): a lane is only written, by the Streamer, "
+                           f"and a receiver only read, by the Combiner; {rs[res]['name']} cannot {VERBS[verb]}")
         if not (0 <= t0 <= t1 <= makespan + TXN_SLACK):
             r.fail("TF15", f"{who(i)}: [{t0}, {t1}) is not inside [0, {makespan}]")
             continue

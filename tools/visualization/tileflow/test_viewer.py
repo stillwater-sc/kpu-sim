@@ -90,6 +90,11 @@ class ViewerSmokeTest(unittest.TestCase):
         'txCollapsed.has(r.cat) ? "unfold" : "fold"', 'r.ports === 1 ? "" : "s"',
         'held > r.ports ? " MORE THAN ITS PORTS" : ""',
         'a.slice(0, 8).map(txText).join("<br>") || "nothing in flight at the cursor"',
+        # The L1 stations (#962): tiles through tileText, numbers through fmt, the page's own words through esc.
+        'i < 0 ? "empty" : tileText(R.l1.tile[i]) + ", " + esc(l1What(row, i))',
+        'now >= 0 ? tileText(R.l1.tile[now]) : "empty"',
+        'held.slice(0, 12).map(i => `${tileText(R.l1.tile[i])}: ${fmt(R.l1.t0[i])}–${fmt(R.l1.t1[i])}, ${esc(l1What(row, i))}`).join("<br>") || "never held anything"',
+        'R.l1.rows ? "This program states its L1 stations (#962): each lane and receiver it names is a row, a lane holding its vector from its stream to its pass and a receiver its tile from its call to its collect, and each collect is the Combiner\'s move on its own mover row. " : ""',
     }
     SAFE_CALL = re.compile(r"^(esc|fmt|hex|tileText|opText|transitText|txText)\(")
 
@@ -184,6 +189,32 @@ class ViewerSmokeTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         want = json.dumps(bind.bundle_identity(json.loads(manifest)), separators=(",", ":"))
         self.assertEqual(p.stdout, want)
+
+    def test_an_l1_station_row_holds_its_own_nodes_station(self):
+        # #962: an L1 station's row ("<l1 station>/a:5", ".../east") finds the holds of that station on that node only:
+        # lane 5 on node 1 is not lane 5 on node 0, nor B lane 5, and a receiver has no lane.
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node.js not on PATH")
+        st = [{"name": "d/l1[0]", "kind": "l1"}, {"name": "d/cf[0]", "kind": "cf"},
+              {"name": "d/l1[1]", "kind": "l1"}, {"name": "d/cf[1]", "kind": "cf"}]
+        page = (HERE / "index.html").read_text(encoding="utf-8")
+        fns = []
+        for name in ("l1Name", "l1OfRow", "l1Holds", "l1HoldAt"):
+            f = re.search(r"function " + name + r"\(.*?\n\}|function " + name + r"\(.*?\}\n", page, re.S)
+            self.assertIsNotNone(f, name)
+            fns.append(f.group(0))
+        js = self.tmp / "l1rows.js"
+        js.write_text("\n".join(fns) + f"""
+let R = {{ m: {{ version: 7, stations: {json.dumps(st)} }},
+          l1: {{ rows: 4, node: [0, 1, 1, 1], station: [1, 1, 2, 4], lane: [5, 5, 5, 0], t0: [0, 2, 0, 3], t1: [9, 6, 9, 8] }} }};
+const at = (name, t) => l1HoldAt({{ name, kind: name.endsWith("east") ? "l1_receiver" : "l1_lane" }}, t);
+process.stdout.write(JSON.stringify([at("d/l1[1]/a:5", 4), at("d/l1[0]/a:5", 4), at("d/l1[1]/b:5", 4),
+                                     at("d/l1[1]/east", 4), at("d/l1[1]/a:5", 7), l1Name(3, 0), l1Name(2, 7)]));""",
+                      encoding="utf-8")
+        p = subprocess.run([node, str(js)], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout), [1, 0, 2, 3, -1, "north", "b:7"])
 
     def test_a_version_7_l2_slot_row_holds_its_own_nodes_copies(self):
         # Version 7 (a csp 2 run; the one-format migration's M3b): one L2 station per node, each numbering its own

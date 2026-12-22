@@ -508,3 +508,56 @@ TEST_CASE("Machine run: a bundle's kind is its manifest's own top-level format (
     remove_own_bundle(d + "/mflow", "kpu-mflow");
     CHECK_FALSE(fs::exists(d + "/mflow"));
 }
+
+TEST_CASE("Machine dflow: the L1 stations' steps carry their own transactions (#962)", "[cycle][dmm][dflow7][l1]") {
+    // A stream is a Streamer command of its own, so node n's command c is its c-th call OR stream. Counting calls alone
+    // gave the first stream's command to the call and no step to the rest; and the Combiner's write of a receiver's
+    // tile is the collect's, not the call's. Each stream's STREAM moves l2 -> l1 on the Streamer; a pass's STREAM
+    // starts its lanes, l1 -> l1; a collect's DRAIN is the Combiner's, l1 -> l2, on its own process, into its slot.
+    const std::string rung = GENERATE("m6_stream", "m6_stream_pass", "m7a_collect", "m7b_collect_relu", "m7_pass_collect");
+    CAPTURE(rung);
+    std::ifstream in(std::string(KPU_SOURCE_DIR) + "/tests/program/ladder/" + rung + ".dcsp");
+    REQUIRE(in.good());
+    std::stringstream text;
+    text << in.rdbuf();
+    const dist::DistributedProgram p = dist::lang::parse_distributed(text.str());
+    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1.json");
+    const pf::DeviceSpecification& d = s.device(0);
+    dist::DistributedBehavioral lb;
+    lb.run(p, dist::distributed_inputs(p, 4));
+    const DistributedPlan plan = plan_distributed(p, d, lb.executed());
+    DmmMachine m(d, plan.program, {});
+    REQUIRE(m.sim().run_until_idle(100'000'000));
+    const rec::DflowMeshRecord r = machine_dflow(p, lb.executed(), plan, d, m, "kpu-sim test");
+    const auto& kinds = rec::dflow7_event_kinds();
+    const auto& layers = rec::dflow7_layers();
+    std::map<std::uint64_t, std::vector<const rec::DflowMeshRecord::Event*>> by_step;
+    for (const auto& e : r.events)
+        if (e.action != rec::DflowMeshRecord::kNone64) by_step[e.action].push_back(&e);
+    std::size_t streams = 0, collects = 0;
+    for (std::size_t step = 0; step < lb.executed().size(); ++step) {
+        const dist::MeshAction& a = p.actions.at(lb.executed()[step]);
+        CAPTURE(step, a.line);
+        const auto& es = by_step[step];
+        const auto edge = [&](const rec::DflowMeshRecord::Event* e) {
+            return kinds.at(e->kind) + " " + layers.at(e->src) + "->" + layers.at(e->dst);
+        };
+        if (a.kind == dist::MeshAction::Kind::Stream) {
+            ++streams;
+            REQUIRE(es.size() == 1);
+            CHECK(edge(es[0]) == "STREAM l2->l1");
+            CHECK(r.lanes.at(es[0]->lane).block.ends_with("/streamer"));
+        } else if (a.kind == dist::MeshAction::Kind::Collect) {
+            ++collects;
+            REQUIRE(es.size() == 1);
+            CHECK(edge(es[0]) == "DRAIN l1->l2");
+            CHECK(es[0]->process == 4);   // cmb
+            CHECK(r.lanes.at(es[0]->lane).block.ends_with("/combiner"));
+            CHECK(es[0]->dst_addr == (std::uint64_t(a.to->node) << 32) + a.to->slot);
+        } else if (a.kind == dist::MeshAction::Kind::Call) {
+            REQUIRE(es.size() == 1);   // its stream into the array; its result is the collect's
+            CHECK(edge(es[0]) == (a.op == "pass" ? "STREAM l1->l1" : "STREAM l2->l1"));
+        }
+    }
+    CHECK(streams + collects > 0);
+}

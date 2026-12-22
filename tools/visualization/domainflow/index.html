@@ -1781,7 +1781,7 @@ globalThis.DflowCore = (() => {
     const res = LV.residency(R, s), rows = LV.residencyRows(res);
     $("meshres").innerHTML = (rows.length ? "<table><tr><th>slots</th><th>held (reads to go)</th></tr>" + rows.map(r => "<tr><td class=\"mono\">" +
       esc(r.pool + "[" + r.node + "]") + "</td><td>" + r.slots.map(x => '<span class="mono">' + x.slot + "</span> " + esc(x.tile || "?") +
-      " (" + (x.held ? "held" : x.left) + ")").join(" · ") + "</td></tr>").join("") + "</table>" : '<p class="note">Nothing held in L3 or L2.</p>') +
+      " (" + (x.held ? "held" : x.left) + ")").join(" · ") + "</td></tr>").join("") + "</table>" : '<p class="note">Nothing held in L3, L2 or L1.</p>') +
       (res.problems.length ? '<div class="banner bad">' + res.problems.map(p => "step " + p.step + " " + esc(p.what)).join("<br>") + "</div>" : "");
     // The inspector.
     const kv = [["step", s + " of " + (R.n - 1)], ["action", st.kind], ["node", st.node], ["tile", st.tile || "—"], ["line", st.line + ": " + st.text]];

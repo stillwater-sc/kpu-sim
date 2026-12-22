@@ -25,8 +25,12 @@ offers a reload when the run is rewritten.
 
 A **mesh program's record** (version 7, a machine run's `dflow/` or L-B's `lb.dflow/`, written by `kpu-run
 --program <file.dcsp> --run-dir`) shows its dcsp program step by step, the die with each step's blocks
-lit, the L3 and L2 residency after each step, each step's transactions (linked to the Machine view), and
-the step's tile's values. The values come from L-B's record: viewing a machine run's `dflow/`, the page
+lit, the L3, L2 and L1 residency after each step, each step's transactions (linked to the Machine view), and
+the step's tile's values. A program that states its L1 stations (#962) shows them as a third pool, `l1[n]`: a lane
+holds the vector a `stream` put there (`A[0,0] row 3`) until its `pass` reads it, or to the end when held (`reads 0`),
+and a receiver holds a call's result until its `collect` reads it. At L-CA each `stream` step carries its Streamer
+command (STREAM, L2 -> L1), a pass its start of the held lanes (STREAM, L1 -> L1), and each `collect` the Combiner's
+write of the receiver's tile into L2 (DRAIN, L1 -> L2, on the Combiner). The values come from L-B's record: viewing a machine run's `dflow/`, the page
 takes them from `lb.dflow/` beside it. `docs/02-simulation/debugging-a-machine-run.md` walks through it.
 
 **What it shows:**
