@@ -1124,6 +1124,31 @@ TEST_CASE("run_distributed: the L1 stations L-CA does not run yet are refused by
         south = replaced(south, from, to);
     CHECK_THAT(unsupported(dist::lang::parse_distributed(south), d),
                ContainsSubstring("the south receiver (a pass of B lanes): L-CA does not run it yet (#962)"));
+    // A pass built directly, past the reader (CodeRabbit on #971): no lanes, lanes of two sides, and one not lowered
+    // with a collect, each refused by name rather than planned as an east pass.
+    {
+        const dist::DistributedProgram ok = dist::lang::parse_distributed(l1_sample("l1_stream_pass_collect.dcsp"));
+        const auto pass = std::find_if(ok.actions.begin(), ok.actions.end(), [](const dist::MeshAction& a) {
+            return a.kind == dist::MeshAction::Kind::Call && a.op == "pass";
+        });
+        REQUIRE(pass != ok.actions.end());
+        const std::size_t pi = static_cast<std::size_t>(pass - ok.actions.begin());
+        dist::DistributedProgram none = ok;
+        none.actions[pi].args.clear();
+        CHECK_THAT(unsupported(none, d), ContainsSubstring("a pass with no lanes, or no receiver"));
+        dist::DistributedProgram mixed = ok;
+        mixed.actions[pi].args[1].station = dist::SlotRef::Station::B;
+        CHECK_THAT(unsupported(mixed, d), ContainsSubstring("a pass of l1[0].b:6: its lanes are one side's of one node"));
+        dist::DistributedProgram direct = ok;   // into an L2 slot, with no collect from the east receiver
+        direct.actions[pi].to = dist::SlotRef{dist::SlotRef::Pool::L2, 0, 1};
+        for (auto& pr : direct.processes)
+            pr.actions.erase(std::remove_if(pr.actions.begin(), pr.actions.end(), [&](std::size_t ai) {
+                                 return direct.actions[ai].kind == dist::MeshAction::Kind::Collect;
+                             }),
+                             pr.actions.end());
+        CHECK_THAT(unsupported(direct, d), ContainsSubstring("a pass into l2[0]:1: L-CA passes A lanes into their node's "
+                                                             "east receiver, collected from it into L2"));
+    }
     // ReLU on a uint8 pass: the east receiver's ReLU reads its elements signed (CodeRabbit's local review of step 6b).
     std::string u8 = replaced(l1_sample("l1_stream_pass_collect.dcsp"), "tensor A[16,16] int8", "tensor A[16,16] uint8");
     u8 = replaced(replaced(u8, "tensor Y[2,16] int8", "tensor Y[2,16] uint8"), "to l2[0]:1 reads 1 via cy;",

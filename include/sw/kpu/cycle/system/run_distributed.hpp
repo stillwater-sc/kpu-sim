@@ -335,8 +335,19 @@ inline std::string unsupported(const dist::DistributedProgram& source, const pro
                 if (!y) continue;   // validate_structure names it
                 const auto sh = DistributedLayout::shape(*y, a.tile);
                 const std::uint32_t w = DistributedLayout::width(y->type);
+                // What validate_structure checks as the program is read, checked here too for a direct call
+                // (CodeRabbit on #971): lanes, all of one side and node, and the collect from that node's east
+                // receiver it was lowered with (lower_l1_stations), which gives it its L2 slot.
+                if (a.args.empty() || !a.to)
+                    return at + "a pass with no lanes, or no receiver";
+                for (const dist::SlotRef& l : a.args)
+                    if (!l.is_lane() || l.station != a.args.front().station || l.node != a.args.front().node)
+                        return at + "a pass of " + l.to_string() + ": its lanes are one side's of one node";
                 if (a.args.front().station != dist::SlotRef::Station::A)
                     return at + "a pass of B lanes into the south receiver: L-CA passes A lanes east so far (#962)";
+                if (!low.collect_of.count(ai) || a.to->pool != dist::SlotRef::Pool::L2 || a.to->node != a.args.front().node)
+                    return at + "a pass into " + a.to->to_string() + ": L-CA passes A lanes into their node's east " +
+                           "receiver, collected from it into L2";
                 for (std::size_t m = 1; m < a.args.size(); ++m)
                     if (a.args[m].slot != a.args[0].slot + m)
                         return at + "a pass of lanes that are not consecutive: the east receiver's row m is lane first + m";
@@ -940,6 +951,10 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& source, 
             live[t][a.to->slot] = L2Residency{tid_of(a.tile), a.tile, a.reads, a.reads == 0, false};
             L.l2_columns[{t, a.to->slot}] = false;
             L.l2_depth[{t, a.to->slot}] = 0;
+            // A fresh, whole result: an earlier result's pending epilogue no longer applies to the slot; its own ReLU,
+            // applied as it is written, finishes it (CodeRabbit on #971).
+            if (a.epilogue.empty()) epilogued.erase({t, a.to->slot});
+            else epilogued.insert({t, a.to->slot});
             np.l2.push_back(l2_result(a.to->slot, tid_of(a.tile), lanes));   // a row an L2 row
         } else if (a.kind == MeshAction::Kind::Call && a.op == "getrf") {
             // The panel unit's (docs/plans/lu-at-lca.md §3.4, step 5c): it reads the tile by its rows and writes
