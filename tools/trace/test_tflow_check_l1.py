@@ -88,11 +88,14 @@ class TflowCheckL1SelfTest(unittest.TestCase):
         # An empty hold inside another hold's interval, on the same lane, occupies no cycle: no TF18.
         lanes = [i for i in range(self.rows("l1_residency")) if self.b.get("l1_residency", "station", i) == 1]
         a, b = lanes[0], lanes[1]
-        mid = (self.b.get("l1_residency", "t0", a) + self.b.get("l1_residency", "t1", a)) // 2
+        t0a, t1a = self.b.get("l1_residency", "t0", a), self.b.get("l1_residency", "t1", a)
+        mid = (t0a + t1a) / 2
+        self.assertLess(t0a, mid)   # the empty hold is inside the other's interval
         self.b.set("l1_residency", "lane", b, self.b.get("l1_residency", "lane", a))
         self.b.set("l1_residency", "t0", b, mid)
         self.b.set("l1_residency", "t1", b, mid)
         code, report = run(self.b.dir)
+        self.assertIn(code, (0, 1), report)   # the checker ran and reported
         self.assertNotIn("TF18", {v["invariant"] for v in report["violations"]}, report)
 
     def tx_on(self, kind):

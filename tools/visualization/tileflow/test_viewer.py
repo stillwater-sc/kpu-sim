@@ -200,21 +200,26 @@ class ViewerSmokeTest(unittest.TestCase):
               {"name": "d/l1[1]", "kind": "l1"}, {"name": "d/cf[1]", "kind": "cf"}]
         page = (HERE / "index.html").read_text(encoding="utf-8")
         fns = []
-        for name in ("l1Name", "l1OfRow", "l1Holds", "l1HoldAt"):
+        for name in ("l1Name", "l1OfRow", "l1Holds", "l1HoldAt", "l1What"):
             f = re.search(r"function " + name + r"\(.*?\n\}|function " + name + r"\(.*?\}\n", page, re.S)
             self.assertIsNotNone(f, name)
             fns.append(f.group(0))
         js = self.tmp / "l1rows.js"
         js.write_text("\n".join(fns) + f"""
 let R = {{ m: {{ version: 7, stations: {json.dumps(st)} }},
-          l1: {{ rows: 4, node: [0, 1, 1, 1], station: [1, 1, 2, 4], lane: [5, 5, 5, 0], t0: [0, 2, 0, 3], t1: [9, 6, 9, 8] }} }};
+          l1: {{ rows: 4, node: [0, 1, 1, 1], station: [1, 1, 2, 4], lane: [5, 5, 5, 0], t0: [0, 2, 0, 3], t1: [9, 6, 9, 8], reads: [1, 1, 0, 0] }} }};
 const at = (name, t) => l1HoldAt({{ name, kind: name.endsWith("east") ? "l1_receiver" : "l1_lane" }}, t);
 process.stdout.write(JSON.stringify([at("d/l1[1]/a:5", 4), at("d/l1[0]/a:5", 4), at("d/l1[1]/b:5", 4),
-                                     at("d/l1[1]/east", 4), at("d/l1[1]/a:5", 7), l1Name(3, 0), l1Name(2, 7)]));""",
+                                     at("d/l1[1]/east", 4), at("d/l1[1]/a:5", 7), l1Name(3, 0), l1Name(2, 7),
+                                     l1What({{ kind: "l1_receiver" }}, 3), l1What({{ kind: "l1_receiver" }}, 0)]));""",
                       encoding="utf-8")
         p = subprocess.run([node, str(js)], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(json.loads(p.stdout), [1, 0, 2, 3, -1, "north", "b:7"])
+        got = json.loads(p.stdout)
+        self.assertEqual(got[:7], [1, 0, 2, 3, -1, "north", "b:7"])
+        # A receiver held to the end (reads 0, CodeRabbit on #976) is not described as collected; a collected one is.
+        self.assertIn("held to the end", got[7])
+        self.assertIn("Combiner collects", got[8])
 
     def test_a_version_7_l2_slot_row_holds_its_own_nodes_copies(self):
         # Version 7 (a csp 2 run; the one-format migration's M3b): one L2 station per node, each numbering its own

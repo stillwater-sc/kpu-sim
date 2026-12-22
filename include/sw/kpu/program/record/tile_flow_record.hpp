@@ -68,7 +68,7 @@
 // program names on it. A collect is the Combiner's transit (hop 8, cmb:l1->l2, on the `combiner` mover pool).
 //   l1_residency.bin   (version 7, optional) columns tile:u32 node:u32 station:u8 lane:u32 t0:f64 t1:f64 reads:u32
 //                      (station: 1 an A lane, 2 a B lane, 3 north, 4 east, 5 south, SlotRef::Station; lane: a lane's
-//                      index, 0 for a receiver; reads: 0 held to the end, else the one read that frees it)
+//                      index, 0 for a receiver; reads: 0 held to the end, else the one read that frees it: a station serves one read or none, distributed.hpp)
 // The pyramid gains a row per stated station after every other row: `<l1 station>/a:5` (kind l1_lane) or
 // `<l1 station>/east` (kind l1_receiver), capacity 1.
 //

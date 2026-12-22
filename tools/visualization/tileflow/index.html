@@ -1245,7 +1245,7 @@ function l1HoldAt(row, t) { return l1Holds(row).find(i => R.l1.t0[i] <= t && t <
 function l1What(row, i) {
   return row.kind === "l1_lane"
     ? (R.l1.reads[i] === 0 ? "held to the end (the harness's backdoor read)" : "streamed in, until its pass reads it")
-    : "written by its call, until the Combiner collects it";
+    : (R.l1.reads[i] === 0 ? "held to the end (the harness's backdoor read)" : "written by its call, until the Combiner collects it");
 }
 function l1Dir(row) { return row.kind === "l1_lane" ? "an input lane, Streamer-written" : "a receiver, Combiner-read"; }
 function inspectRow(r) {
