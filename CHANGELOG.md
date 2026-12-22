@@ -478,10 +478,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   starts from an empty directory and replays its trace (`kpu_run_matmul_guide_*_l0`).
 
 ### Fixed
-- **L-T2 held an L1's ports to their owners** (#937's hand schedule, #962). `DistributedResource` gave a transaction
-  either of an L1's two ports, so a collect's reads took the Streamer's too and ran at twice the Combiner's rate.
-  A lane's write now takes the Streamer's port, and a receiver's read the Combiner's. The leg spans did not change:
-  the L2 bank's write governs a collect.
+- **L-T2's L1 stream buffers are one-way, one port each** (#937's hand schedule, #962). `DistributedResource`
+  modelled a node's L1 as one resource with two interchangeable ports, so a collect's reads took the Streamer's port
+  too and ran at twice the Combiner's rate. Each L1 stream buffer is tied to one one-directional link of the array's,
+  so it is not double-ported: each lane (`l1[n].a:m`, `.b:m`) and each receiver (`l1[n].north`, `.east`, `.south`)
+  is now its own resource with one port. A lane takes only the Streamer's write and a receiver only the Combiner's
+  read: `make_hop` refuses any other verb on them. The tile-flow record's resource kinds are `l1lane` and
+  `l1receiver`, and the view lists them in the data path's order. The leg spans did not change: the Streamer's one
+  port orders a program's streams, and the L2 bank's write governs a collect.
 
 - **A csp 2 tile-flow record places each L3 residency in its slot's bank** (#937). The record declared one L3 bank
   and put every residency in bank 0, while its own L-T2 transactions used the slot's bank of the deck's interleave

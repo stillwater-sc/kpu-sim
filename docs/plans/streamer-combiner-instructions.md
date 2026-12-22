@@ -151,7 +151,7 @@ The checker (`distributed_check.hpp`):
 |---|---|---|---|---|
 | L-B | the vector's values into the lane | the lanes' vectors as the tile's rows | the gemm's values into the receiver | the stages, into L2 |
 | L-T1 | one move under the lane's credit | one compute | as a call today | one move under the L2 slot's credit |
-| L-T2 | `l2 bank read -> str write -> l1 write` | `l1 read -> cf push` per lane; `cf push` for its compute; `cf push -> l1 write` per receiver row | as today, its result leg ending at `l1 write` | `l1 read -> cmb write -> l2 bank write` |
+| L-T2 | `l2 bank read -> str write -> lane write` | `cf push` for its compute: the array reads its lanes and writes its receiver inside the push | as today, with no drain-out | `receiver read -> cmb write -> l2 bank write` |
 | L-CA | an L2 read into a lane that HOLDS its vector until its pass starts | a PE recurrence that carries A east (B south) unchanged, with an east (south) receiving buffer | the call's Streamer command, its result row path ending in the receiver | the Combiner's write of the receiver's rows into the slot, with its stages |
 
 The lane's hold at L-CA is new, but it follows from decision 4:
@@ -215,6 +215,9 @@ Each step is one PR, merged before the next starts.
 
 - A stream moves one vector, one L2 read, into one lane that holds at most one vector. A lane is read at most once.
 - Only `str[n]` writes `l1[n]`'s lanes, only `cf[n]` writes its receivers, and only `cmb[n]` collects from them.
+- An L1 stream buffer is one-way, with one port (the user's rule, 2026-12-22): a lane takes only the Streamer's
+  writes and feeds the array; a receiver takes only the array's results and gives them to the Combiner. At L-T2 each
+  station is its own resource, and `make_hop` refuses a read of a lane or a write into a receiver.
 - The identity is bit exact: a pass's result is its lanes' vectors, and a direct collect's is its receiver's tile.
 - A call with L2 operands keeps its implicit Streamer, and `call ... then ...` keeps meaning what it does today.
 - No program reaches the backdoor. A rung observed only through it says so in its sidecar.

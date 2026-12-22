@@ -87,10 +87,11 @@ expectation. The ladder found these this way:
 - M7's sidecar stated the store of Y, a 2 x 16 int8 tile, as 32 bytes written. The DMA engine writes whole 64-byte
   blocks, and L-T2 counts the store as one block, so the record's 64 bytes are right: the expectation was wrong;
 - M7a's hand-timed collect read its 16 blocks out of L1 a quarter cycle each, one after another. L-T2 read two at a
-  time: it took an L1's ports as interchangeable, so a collect's reads used the Streamer's port too. Its own table
-  gives each port an owner, a lane's write the Streamer's and a receiver's read the Combiner's, so the level was
-  wrong. It now holds each transaction to its owner's port. The leg spans agree either way (the L2 bank's write
-  governs a collect), and only the transactions show it.
+  time: it took an L1's ports as interchangeable, so a collect's reads used the Streamer's port too. The level was
+  wrong. An L1 stream buffer is tied to one one-directional link of the array's, so it is not double-ported: each
+  lane and each receiver is now its own resource with one port, a lane only written by the Streamer and a receiver
+  only read by the Combiner. The leg spans agree either way (the L2 bank's write governs a collect), and only the
+  transactions show it.
 
 ## Not yet
 

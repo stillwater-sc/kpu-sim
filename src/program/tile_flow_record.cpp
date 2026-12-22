@@ -263,8 +263,9 @@ const char* resource_kind(csp::ResourceKind k) {
         case csp::ResourceKind::L2Bank:     return "l2bank";
         case csp::ResourceKind::Streamer:   return "streamer";
         case csp::ResourceKind::Fabric:     return "fabric";
-        case csp::ResourceKind::L1:         return "l1";
+        case csp::ResourceKind::L1Lane:     return "l1lane";
         case csp::ResourceKind::Combiner:   return "combiner";
+        case csp::ResourceKind::L1Receiver: return "l1receiver";
     }
     return "?";
 }

@@ -20,10 +20,16 @@
 //   l2[n].bank[b]       an L2 bank, slot mod banks           ports = 1
 //   str[n]              node n's Streamers                   ports = compute_tile.streamers.count
 //   cf[n]               node n's compute tile                ports = 1
-//   l1[n]               node n's L1 stations: its lanes and receiving buffers (#962), once a program states one
-//                                                            ports = 2: the Streamer writes a lane, the Combiner
-//                                                            reads a receiver
+//   l1[n].a:m, .b:m     one L1 lane, an input stream buffer (#962), once a program states one
+//                                                            ports = 1, a write only: the Streamer's
+//   l1[n].north, .east, .south   one receiving stream buffer, an output one, once a program states one
+//                                                            ports = 1, a read only: the Combiner's
 //   cmb[n]              node n's Combiner, once a program states a collect     ports = 1
+// AN L1 STREAM BUFFER IS ONE-WAY (the user's rule, 2026-12-22): each is tied to one one-directional link of the
+// array's, so it is not double-ported. A lane takes the Streamer's writes and feeds the array; a receiver takes the
+// array's results and gives them to the Combiner. The array's side of each (its reads of a lane, its writes into a
+// receiver) is inside the compute tile's push, so the only transaction a lane serves is a write and the only one a
+// receiver serves is a read; allowed() refuses any other, and one station's transactions never take another's port.
 // The DRAM is modelled as its controller's channels, not its banks and pages: those, and the periphery ring a DMA
 // flow crosses, are L-CA's, which calibrates L-T2.
 //
@@ -44,10 +50,10 @@
 //            its compute: cf push, one transaction
 //            its result, after its last merge (L-T1's drain-out): cf push -> str write -> l2 bank write
 //   the L1 stations (#962), where a program states them:
-//   stream   one vector: l2 bank read (one L2 row) -> str write -> l1 write
-//   pass     its compute: cf push, one transaction (its lanes are read in L1, beside it)
+//   stream   one vector: l2 bank read (one L2 row) -> str write -> lane write
+//   pass     its compute: cf push, one transaction (the array reads its lanes and writes its receiver, in the push)
 //   call into the north receiver: its streams and compute as any call's, and no drain-out
-//   collect  l1 read -> cmb write -> l2 bank write; its stages' operands each an l2 bank read -> cmb read
+//   collect  receiver read -> cmb write -> l2 bank write; its stages' operands each an l2 bank read -> cmb read
 // So a drain is a push out of the compute tile followed by writes, never a read of it (ADR 0002 §3.3).
 // A leg's side operands are their own legs, each `side`: a drain's or push's epilogue operands and a permuted feed's
 // pivot are a bank read -> the BlockMover's read; a call's operands it does not stream (an epilogue's, applied by the
@@ -83,8 +89,11 @@ namespace sw::kpu::program::csp {
 inline constexpr std::uint32_t kLt2BlockBytes = 64;
 
 enum class Verb : std::uint8_t { Read, Write, Push };
-// L1 and Combiner (#962) are appended, so the existing kinds keep their order.
-enum class ResourceKind : std::uint8_t { Memory, DmaEngine, L3Bank, BlockMover, NocLink, L2Bank, Streamer, Fabric, L1, Combiner };
+// The L1 stations and the Combiner (#962) are appended, so the existing kinds keep their order: an L1 lane (an input
+// stream buffer), the Combiner, and an L1 receiver (an output one).
+enum class ResourceKind : std::uint8_t {
+    Memory, DmaEngine, L3Bank, BlockMover, NocLink, L2Bank, Streamer, Fabric, L1Lane, Combiner, L1Receiver
+};
 
 inline const char* name(Verb v) {
     switch (v) {
@@ -95,13 +104,25 @@ inline const char* name(Verb v) {
     return "?";
 }
 
-// ADR 0002 §3.3: the compute tile pushes and does nothing else; every other resource reads and writes.
-constexpr bool allowed(ResourceKind k, Verb v) { return k == ResourceKind::Fabric ? v == Verb::Push : v != Verb::Push; }
+// ADR 0002 §3.3: the compute tile pushes and does nothing else; every other resource reads and writes, but an L1
+// stream buffer, which is one-way (above): a lane is only written (by the Streamer), a receiver only read (by the
+// Combiner).
+constexpr bool allowed(ResourceKind k, Verb v) {
+    switch (k) {
+        case ResourceKind::Fabric:     return v == Verb::Push;
+        case ResourceKind::L1Lane:     return v == Verb::Write;
+        case ResourceKind::L1Receiver: return v == Verb::Read;
+        default:                       return v != Verb::Push;
+    }
+}
+
+// An L1 station's index in its ResourceId: a lane's side and index (a B lane's above kL1LaneB), a receiver's edge.
+inline constexpr std::uint32_t kL1LaneB = 1u << 16;
 
 struct ResourceId {
     ResourceKind kind = ResourceKind::Memory;
     Dim node = 0;              // a node; a memory's or DMA engine's controller; a link's source
-    std::uint32_t index = 0;   // a bank; a DMA engine; a BlockMover's role; a link's destination node
+    std::uint32_t index = 0;   // a bank; a DMA engine; a BlockMover's role; a link's destination node; an L1 station
 
     std::string to_string() const {
         const std::string n = std::to_string(node), i = std::to_string(index);
@@ -114,8 +135,11 @@ struct ResourceId {
             case ResourceKind::L2Bank:     return "l2[" + n + "].bank[" + i + "]";
             case ResourceKind::Streamer:   return "str[" + n + "]";
             case ResourceKind::Fabric:     return "cf[" + n + "]";
-            case ResourceKind::L1:         return "l1[" + n + "]";
+            case ResourceKind::L1Lane:
+                return "l1[" + n + "]." + (index >= kL1LaneB ? "b:" + std::to_string(index - kL1LaneB) : "a:" + i);
             case ResourceKind::Combiner:   return "cmb[" + n + "]";
+            case ResourceKind::L1Receiver:
+                return "l1[" + n + "]." + (index == 0 ? "north" : index == 1 ? "east" : index == 2 ? "south" : "?");
         }
         return "?";
     }
@@ -138,8 +162,10 @@ struct Hop {
 inline Hop make_hop(const ResourceId& r, Verb v) {
     if (!allowed(r.kind, v))
         throw std::logic_error("L-T2: " + r.to_string() + " cannot " + name(v) +
-                               (r.kind == ResourceKind::Fabric ? ": the compute tile only pushes (ADR 0002 §3.3)"
-                                                               : ": only the compute tile pushes (ADR 0002 §3.3)"));
+                               (r.kind == ResourceKind::Fabric     ? ": the compute tile only pushes (ADR 0002 §3.3)"
+                                : r.kind == ResourceKind::L1Lane     ? ": an L1 lane is one-way, written by the Streamer only"
+                                : r.kind == ResourceKind::L1Receiver ? ": an L1 receiver is one-way, read by the Combiner only"
+                                                                     : ": only the compute tile pushes (ADR 0002 §3.3)"));
     return Hop{r, v};
 }
 
@@ -221,7 +247,8 @@ public:
         rate_[ResourceKind::Streamer] = c.compute_tile.streamers.bytes_per_cycle;
         // The L1 stations and the Combiner move a vector at the rate the Streamer carries it (the result path's rate,
         // which L-T1's drain-out and collect charge). Uncalibrated, as every L-T2 rate.
-        rate_[ResourceKind::L1] = c.compute_tile.streamers.bytes_per_cycle;
+        rate_[ResourceKind::L1Lane] = c.compute_tile.streamers.bytes_per_cycle;
+        rate_[ResourceKind::L1Receiver] = c.compute_tile.streamers.bytes_per_cycle;
         rate_[ResourceKind::Combiner] = c.compute_tile.streamers.bytes_per_cycle;
         for (const auto& [k, r] : rate_)
             if (!(r > 0.0) || !std::isfinite(r))
@@ -246,8 +273,21 @@ public:
     // A link between neighbours exists once a program hops over it.
     void add_link(Dim from, Dim to) { add({ResourceKind::NocLink, from, static_cast<std::uint32_t>(to)}, 1); }
     // A node's L1 stations and its Combiner, once a program states one (#962): a program without them has no row for
-    // them, as a link no hop crosses has none.
-    ResourceId add_l1(Dim n) { add({ResourceKind::L1, n, 0}, 2); return {ResourceKind::L1, n, 0}; }
+    // them, as a link no hop crosses has none. Each station has one port, and one direction (allowed()).
+    ResourceId add_lane(const SlotRef& s) {
+        if (!s.is_lane()) throw std::logic_error("L-T2: " + s.to_string() + " is not an L1 lane");
+        const ResourceId r{ResourceKind::L1Lane, s.node,
+                           (s.station == SlotRef::Station::B ? kL1LaneB : 0u) + static_cast<std::uint32_t>(s.slot)};
+        add(r, 1);
+        return r;
+    }
+    ResourceId add_receiver(const SlotRef& s) {
+        if (!s.is_receiver()) throw std::logic_error("L-T2: " + s.to_string() + " is not an L1 receiver");
+        const std::uint32_t edge = s.station == SlotRef::Station::North ? 0u : s.station == SlotRef::Station::East ? 1u : 2u;
+        const ResourceId r{ResourceKind::L1Receiver, s.node, edge};
+        add(r, 1);
+        return r;
+    }
     ResourceId add_combiner(Dim n) { add({ResourceKind::Combiner, n, 0}, 1); return {ResourceKind::Combiner, n, 0}; }
 
     std::uint32_t ports(const ResourceId& r) const {
@@ -399,7 +439,7 @@ inline std::vector<LegPath> decompose(const DistributedProgram& p, const TilePro
                 Hop row = make_hop(res.bank(*a.from), Verb::Read);
                 row.rows = res.l2_rows(1, elems, element_width(so.type), false, false);
                 leg(i, Lt2Leg::Lane, src, vector_bytes(shapes.operand(src.operand), src, a.vector->column),
-                    {row, make_hop({ResourceKind::Streamer, pid.node, 0}, Verb::Write), make_hop(res.add_l1(pid.node), Verb::Write)});
+                    {row, make_hop({ResourceKind::Streamer, pid.node, 0}, Verb::Write), make_hop(res.add_lane(*a.to), Verb::Write)});
                 held[*a.to] = src;
                 break;
             }
@@ -407,7 +447,7 @@ inline std::vector<LegPath> decompose(const DistributedProgram& p, const TilePro
                 const ResourceId cmb = res.add_combiner(pid.node);
                 const TileCoord& y = tile_at(*a.from, i);
                 leg(i, Lt2Leg::Collect, y, bytes_of(y),
-                    {make_hop(res.add_l1(pid.node), Verb::Read), make_hop(cmb, Verb::Write), bank_hop(*a.to, Verb::Write, y, i)});
+                    {make_hop(res.add_receiver(*a.from), Verb::Read), make_hop(cmb, Verb::Write), bank_hop(*a.to, Verb::Write, y, i)});
                 for (const SlotRef& s : a.args) {   // its stages' operands, read into the Combiner
                     const TileCoord& t = tile_at(s, i);
                     leg(i, Lt2Leg::Collect, t, bytes_of(t), {bank_hop(s, Verb::Read, t), make_hop(cmb, Verb::Read)}, true);
@@ -462,7 +502,8 @@ inline std::vector<LegPath> decompose(const DistributedProgram& p, const TilePro
                 const Dim n = pid.node;
                 const ResourceId str{ResourceKind::Streamer, n, 0}, cf{ResourceKind::Fabric, n, 0};
                 if (a.op == "pass") {   // #962: its lanes cross the array; the fabric's one push, for L-T1's duration
-                    (void)res.add_l1(n);
+                    for (const SlotRef& s : a.args) (void)res.add_lane(s);   // the array reads them, in its push
+                    (void)res.add_receiver(*a.to);                            // and writes this one
                     leg(i, Lt2Leg::Compute, a.tile, 0, {make_hop(cf, Verb::Push)});
                     held[*a.to] = a.tile;
                     break;
@@ -500,7 +541,7 @@ inline std::vector<LegPath> decompose(const DistributedProgram& p, const TilePro
                         fed_by.erase(*a.to2);
                     }
                 }
-                if (a.to->pool == SlotRef::Pool::L1) (void)res.add_l1(n);   // the north receiver: no drain-out (#962)
+                if (a.to->pool == SlotRef::Pool::L1) (void)res.add_receiver(*a.to);   // the north receiver: no drain-out (#962)
                 else if (left == 0)   // its result leaves the array into L2: pushed out, then written
                     leg(i, Lt2Leg::DrainOut, y, bytes_of(y),
                         {make_hop(cf, Verb::Push), make_hop(str, Verb::Write), bank_hop(*a.to, Verb::Write, y)});
@@ -629,16 +670,11 @@ private:
     }
 
     // Take the port of `r` that frees first, from `ready`, for `dur`, for leg `leg`: when the transaction starts. Adds
-    // to `contended` the wait behind another leg's transaction. An L1's two ports each have an owner (the table above):
-    // a write is the Streamer's, into a lane, on port 0; a read the Combiner's, of a receiver, on port 1. A collect's
-    // reads never take the Streamer's port (#937's hand schedule found them reading L1 at twice the Combiner's rate).
-    double take(const ResourceId& r, double ready, double dur, std::size_t leg, double& contended,
-                std::optional<Verb> verb = std::nullopt) {
+    // to `contended` the wait behind another leg's transaction.
+    double take(const ResourceId& r, double ready, double dur, std::size_t leg, double& contended) {
         std::vector<Port>& ports = free_at_[r];
         if (ports.empty()) ports.assign(res_->ports(r), Port{});
-        const auto p = r.kind == ResourceKind::L1 && verb
-            ? ports.begin() + (*verb == Verb::Read ? 1 : 0)
-            : std::min_element(ports.begin(), ports.end(), [](const Port& a, const Port& b) { return a.free < b.free; });
+        const auto p = std::min_element(ports.begin(), ports.end(), [](const Port& a, const Port& b) { return a.free < b.free; });
         const double start = std::max(ready, p->free);
         Use& u = use_[r];
         u.busy += dur;
@@ -683,7 +719,7 @@ private:
                     const double carried = hop.rows == 0 ? double(tx.bytes)
                         : double(hop.rows) * double(res_->l2_row_bytes()) * double(tx.bytes) / double(l.bytes);
                     dur = carried / res_->rate(hop.resource.kind);
-                    s = take(hop.resource, ready, dur, index(l), waited, hop.verb);
+                    s = take(hop.resource, ready, dur, index(l), waited);
                 }
                 prev_start = s;
                 left[b] = s + dur;

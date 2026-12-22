@@ -18,8 +18,9 @@ distributed_resource.hpp), so that a disagreement is a finding in one or the oth
   - a tile, or a stream's vector, is padded to whole 64-byte beats (a 2x16 int8 tile, or a row of 16 int8, is one
     block);
   - the Streamer, an L1 station and the Combiner carry a block at the Streamer's rate, 256 B a cycle; the Streamer has
-    one port, so its legs (a stated stream's lane, a call's operand streams) go one after another; L1 has two, each
-    with an owner: the Streamer writes a lane through one, the Combiner reads a receiver through the other;
+    one port, so its legs (a stated stream's lane, a call's operand streams) go one after another; each L1 stream
+    buffer is its own resource with one port, and one-way: a lane (l1[n].a:m) is only written, by the Streamer, and a
+    receiver (l1[n].east) only read, by the Combiner;
   - the compute tile's push in a stream takes no time of its own (the Streamer's rate governs it); a compute holds the
     compute tile for L-T1's duration: a pass lanes - 1 + the array's columns (64 on these decks), a 16x16x16 gemm its
     4096 MACs over its 16x16 chain, 16 cycles;
@@ -48,7 +49,7 @@ B = 64
 RATE = {"memory": 8533 * 16 / 8 / 1000, "dma": 64.0, "l3": 64.0, "bm": 64.0, "noc": 64.0, "l2": 64 * 0.25,
         "str": 256.0, "l1": 256.0, "cmb": 256.0}
 ACROSS = 64   # the array's columns on these decks (compute_tile.fabric.pe_cols): a pass's vectors cross them
-PORTS = {"memory": 2, "l1": 2}
+PORTS = {"memory": 2}
 L2_ROW = 64
 
 
@@ -69,8 +70,10 @@ class Rung:
         self.legs = []
 
     def take(self, r, ready, dur, verb=None):
+        if kind(r) == "l1":   # one-way: a lane is written, a receiver read
+            assert verb == ("read" if r.split(".")[-1] in ("north", "east", "south") else "write"), (r, verb)
         ports = self.free.setdefault(r, [0.0] * PORTS.get(kind(r), 1))
-        i = (1 if verb == "read" else 0) if kind(r) == "l1" else min(range(len(ports)), key=lambda k: ports[k])
+        i = min(range(len(ports)), key=lambda k: ports[k])
         s = max(ready, ports[i])
         ports[i] = s + dur
         return s
@@ -133,16 +136,16 @@ def drain(n, l2bank, bank):
     return [(f"l2[{n}].bank[{l2bank}]", "read"), (f"bm.c[{n}]", "write"), (f"l3[{n}].bank[{bank}]", "write")]
 
 
-def lane(l2bank):
-    return [(f"l2[0].bank[{l2bank}]", "read"), ("str[0]", "write"), ("l1[0]", "write")]
+def lane(l2bank, m):
+    return [(f"l2[0].bank[{l2bank}]", "read"), ("str[0]", "write"), (f"l1[0].a:{m}", "write")]
 
 
 def stream(l2bank):
     return [(f"l2[0].bank[{l2bank}]", "read"), ("str[0]", "write"), ("cf[0]", "push")]
 
 
-def collect(l2bank):
-    return [("l1[0]", "read"), ("cmb[0]", "write"), (f"l2[0].bank[{l2bank}]", "write")]
+def collect(receiver, l2bank):
+    return [(f"l1[0].{receiver}", "read"), ("cmb[0]", "write"), (f"l2[0].bank[{l2bank}]", "write")]
 
 
 def push_store(r, n, bank, t):
@@ -202,14 +205,14 @@ def c2_push_then_feed(r):
 
 def m6_stream(r):
     t = r.leg("feed", "A[0,0]", A, feed(0, 0, 0), r.leg("load", "A[0,0]", A, load(0, 0, 0, 0), 0), 16)
-    r.leg("lane", "A[0,0]", B, lane(0), t, 1)   # one row of A into a lane: one 64-byte beat, one L2 row
+    r.leg("lane", "A[0,0]", B, lane(0, 5), t, 1)   # one row of A into a lane: one 64-byte beat, one L2 row
 
 
 def m6_stream_pass(r):
     t = r.leg("feed", "A[0,0]", A, feed(0, 0, 0), r.leg("load", "A[0,0]", A, load(0, 0, 0, 0), 0), 16)
-    t = r.leg("lane", "A[0,0]", B, lane(0), t, 1)
+    t = r.leg("lane", "A[0,0]", B, lane(0, 5), t, 1)
     t = r.compute("Y[0,0]", t, 1 - 1 + ACROSS)   # one lane across the array's columns
-    r.leg("collect", "Y[0,0]", B, collect(1), t, 1)   # Y's one row into one L2 row
+    r.leg("collect", "Y[0,0]", B, collect("east", 1), t, 1)   # Y's one row into one L2 row
 
 
 def gemm_collect(r):
@@ -221,7 +224,7 @@ def gemm_collect(r):
     t = r.leg("stream", "B[0,0]", A, stream(1), max(t, fb), 16)   # the Streamer's one port: after A's
     t = r.compute("C[0,0]", t, 4096 / (16 * 16))
     out = t + (16 - 1) + (16 - 1) + 16   # the chain's last row leaves the array
-    r.leg("collect", "C[0,0]", 16 * 16 * 4, collect(2), out, 16)   # an int32 16x16 result: 16 L2 rows of 64 bytes
+    r.leg("collect", "C[0,0]", 16 * 16 * 4, collect("north", 2), out, 16)   # an int32 16x16 result: 16 L2 rows of 64 bytes
 
 
 def m7a_collect(r):
@@ -234,10 +237,10 @@ def m7b_collect_relu(r):
 
 def m7_pass_collect(r):
     t = r.leg("feed", "A[0,0]", A, feed(0, 1, 0), r.leg("load", "A[0,0]", A, load(0, 0, 0, 1), 0), 16)
-    t = r.leg("lane", "A[0,0]", B, lane(0), t, 1)   # rows 3 and 9, into lanes 5 and 6
-    t = r.leg("lane", "A[0,0]", B, lane(0), t, 1)
+    t = r.leg("lane", "A[0,0]", B, lane(0, 5), t, 1)   # rows 3 and 9, into lanes 5 and 6
+    t = r.leg("lane", "A[0,0]", B, lane(0, 6), t, 1)
     t = r.compute("Y[0,0]", t, 2 - 1 + ACROSS)
-    t = r.leg("collect", "Y[0,0]", B, collect(1), t, 2)   # a 2x16 int8 Y: one beat, two L2 rows
+    t = r.leg("collect", "Y[0,0]", B, collect("east", 1), t, 2)   # a 2x16 int8 Y: one beat, two L2 rows
     t = r.leg("drain", "Y[0,0]", B, drain(0, 1, 2), t, 2)
     push_store_y(r, t)
 
