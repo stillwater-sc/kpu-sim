@@ -49,12 +49,23 @@ inline const std::vector<std::string>& dflow7_event_kinds() {
                                                "MESH",   "VECTOR",     "COMBINE", "DMA_ROW", "INDEX"};
     return v;
 }
+// The Combiner's process "cmb", and the steps "stream" and "collect" (#962), are appended to the lists below: a record
+// carries its own lists, so a reader takes one written before them (dflow7_processes_before_l1 and
+// dflow7_step_kinds_before_l1) as well as one written since.
 inline const std::vector<std::string>& dflow7_processes() {
+    static const std::vector<std::string> v = {"dma", "bm", "str", "cf", "cmb"};
+    return v;
+}
+inline const std::vector<std::string>& dflow7_processes_before_l1() {
     static const std::vector<std::string> v = {"dma", "bm", "str", "cf"};
     return v;
 }
 // A mesh program's action kinds, the steps' (distributed.hpp's MeshAction::Kind, in its order).
 inline const std::vector<std::string>& dflow7_step_kinds() {
+    static const std::vector<std::string> v = {"load", "push", "feed", "drain", "store", "call", "stream", "collect"};
+    return v;
+}
+inline const std::vector<std::string>& dflow7_step_kinds_before_l1() {
     static const std::vector<std::string> v = {"load", "push", "feed", "drain", "store", "call"};
     return v;
 }
@@ -116,6 +127,10 @@ struct DflowMeshRecord {
     std::vector<Snapshot> snapshots;
     std::vector<float> elements;
     std::optional<std::uint64_t> values_cut_at;   // the first step whose snapshot the byte cap refused
+    // How many processes and step kinds the record's own lists name: read_dflow_mesh's, from its manifest, so a record
+    // written before #962 (four processes, six step kinds) is checked against its own lists (CodeRabbit, local review
+    // of 4c). Unset: the current lists, as a writer writes them.
+    std::optional<std::size_t> declared_processes, declared_step_kinds;
 };
 
 // Write `rec` to `dir`, creating it; read one back. Throws RecordError on a malformed record or bundle.

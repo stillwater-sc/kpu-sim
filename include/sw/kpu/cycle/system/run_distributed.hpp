@@ -890,6 +890,8 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& source, 
         }
         return false;
     };
+    // (node, stream command) -> its action's line and reads (0: held to the end; 1: until a pass starts it)
+    std::map<std::pair<Dim, std::size_t>, std::pair<std::size_t, std::uint32_t>> stream_line;
     for (std::size_t ai : order) {
         const MeshAction& a = p.actions.at(ai);
         if (a.kind == MeshAction::Kind::Feed) {
@@ -1203,6 +1205,7 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& source, 
                                 true, true, std::nullopt};
             cmd.stream = StreamerCommand::Stream{a.to->station == dist::SlotRef::Station::A ? 'A' : 'B', a.to->slot};
             np.commands.push_back(cmd);
+            stream_line[{t, np.commands.size() - 1}] = {a.line, a.reads};
             np.l2.push_back(l2_feed(a.from->slot, res->second.id, 1));
             if (read(t, a.from->slot)) return refuse("a stream of an L2 slot that holds no tile");
         } else if (a.kind == MeshAction::Kind::Drain) {
@@ -1223,6 +1226,32 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& source, 
     }
     // A chain still open at the end: its result still lands in L2.
     for (Dim t = 0; t < p.node_count(); ++t) close(t);
+    // A lane a stream holds takes no other vector (l1_lanes.hpp's hold) until a pass starts it, or ever when it is
+    // held to the end: a command that loads it before then, an array call's lanes 0.. on its side, would fault on the
+    // machine without its credit, so the plan refuses it (CodeRabbit's local review of #962's step 6a). A pass frees
+    // the lanes it starts.
+    for (Dim t = 0; t < p.node_count(); ++t) {
+        std::map<std::pair<char, std::uint32_t>, std::pair<std::size_t, std::uint32_t>> held;   // lane -> line, reads
+        const auto& cmds = out.program.nodes[t].commands;
+        for (std::size_t c = 0; c < cmds.size(); ++c) {
+            const StreamerCommand& k = cmds[c];
+            if (k.stream) {
+                held[{k.stream->side, k.stream->lane}] = stream_line.at({t, c});
+                continue;
+            }
+            if (k.pass) {
+                for (std::uint32_t m = 0; m < k.pass->lanes; ++m) held.erase({'A', k.pass->first + m});
+                continue;
+            }
+            for (const auto& [lane, from] : held)
+                if (lane.second < (lane.first == 'A' ? k.a.lanes : k.b.lanes))
+                    return refuse("a command after the stream at line " + std::to_string(from.first) + " loads l1[" +
+                                  std::to_string(t) + "]." + (lane.first == 'A' ? "a:" : "b:") + std::to_string(lane.second) +
+                                  ", which the stream holds " +
+                                  (from.second == 0 ? "to the end (reads 0)" : "until a pass starts it") +
+                                  ": a held lane takes no other vector");
+        }
+    }
     return out;
 }
 
