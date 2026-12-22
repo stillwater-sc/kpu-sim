@@ -992,6 +992,43 @@ TEST_CASE("run_distributed: streams, a pass through the array and its collect fr
     }
 }
 
+TEST_CASE("run_distributed: a pass frees the lanes it starts, and a gemm before it may not load them (#962)",
+          "[cycle][dmm][run][l1]") {
+    // l1_stream_pass_collect with a gemm of A by B: in the order stream, stream, pass, gemm the gemm's 16 A lanes are
+    // free again, so it plans; with the gemm between the streams and the pass, lane 5 still holds A's row 3.
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    std::string text = l1_sample("l1_stream_pass_collect.dcsp");
+    text = replaced(text, "  tensor Y[2,16] int8 tile 2x16 out;\n",
+                    "  tensor Y[2,16] int8 tile 2x16 out;\n  tensor B[16,16] int8 tile 16x16 in;\n  tensor C[16,16] int32 tile 16x16 out;\n");
+    text = replaced(text, "  channel ld : dma[0, 0] -> l3[0] slots 1;", "  channel ld : dma[0, 0] -> l3[0] slots 1, 3;\n  channel fb : bm.b[0] -> l2[0] slots 2;\n  channel cc : cmb[0] -> l2[0] slots 3;");
+    text = replaced(text, "    load A[0,0] to l3[0]:1 reads 1 via ld;\n", "    load A[0,0] to l3[0]:1 reads 1 via ld;\n    load B[0,0] to l3[0]:3 reads 1 via ld;\n");
+    text = replaced(text, "feed A[0,0] from l3[0]:1 to l2[0]:0 reads 2 via fa;", "feed A[0,0] from l3[0]:1 to l2[0]:0 reads 3 via fa;");
+    text = replaced(text, "  process str[0] {", "  process bm.b[0] {\n    feed B[0,0] from l3[0]:3 to l2[0]:2 reads 1 via fb;\n  }\n  process str[0] {");
+    text = replaced(text, "    call pass(l1[0].a:5..7) to Y[0,0] at l1[0].east reads 1;\n",
+                    "    call pass(l1[0].a:5..7) to Y[0,0] at l1[0].east reads 1;\n"
+                    "    call gemm(l2[0]:0, l2[0]:2) to C[0,0] at l1[0].north reads 1;\n");
+    text = replaced(text, "    collect Y[0,0] from l1[0].east to l2[0]:1 reads 1 via cy;\n",
+                    "    collect Y[0,0] from l1[0].east to l2[0]:1 reads 1 via cy;\n"
+                    "    collect C[0,0] from l1[0].north to l2[0]:3 reads 0 via cc;\n");
+    const dist::DistributedProgram p = dist::lang::parse_distributed(text);
+    REQUIRE(unsupported(p, d).empty());
+    dist::DistributedBehavioral lb;
+    lb.run(p, dist::distributed_inputs(p, 4));
+    std::vector<std::size_t> order = lb.executed();
+    const auto call = [&](const char* op) {
+        return std::find_if(order.begin(), order.end(), [&](std::size_t ai) {
+            return p.actions[ai].kind == dist::MeshAction::Kind::Call && p.actions[ai].op == op;
+        });
+    };
+    REQUIRE(call("pass") < call("gemm"));   // one process: the pass first
+    CHECK_NOTHROW(plan_distributed(p, d, order));
+    // The gemm moved before the pass (an order the plan is given, as a check of the rule).
+    std::rotate(call("pass"), call("gemm"), call("gemm") + 1);
+    CHECK_THROWS_WITH(plan_distributed(p, d, order),
+                      ContainsSubstring("loads l1[0].a:5, which the stream holds until a pass starts it: a held lane "
+                                        "takes no other vector"));
+}
+
 TEST_CASE("run_distributed: the L1 stations L-CA does not run yet are refused by name (#962)", "[cycle][dmm][run][l1]") {
     const DeviceSpecification d = deck("kpu_dmm_1x1.json");
     // A pass of B lanes, into the south receiver.
