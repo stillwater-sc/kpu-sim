@@ -32,8 +32,10 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using namespace sw::kpu::cycle;
@@ -502,4 +504,71 @@ TEST_CASE("L2 ports: the refusals", "[cycle][l2][ports]") {
     L2& wide = r.sim.add<L2>("l2.wide", r.l2d, c, q);   // ...and an L2 of two ports, port 1 never connected
     (void)wide;
     CHECK_THROWS_WITH(r.sim.run_until_idle(kLimit), ContainsSubstring("BlockMover port 0 is not connected"));
+}
+
+namespace {
+// Every access the L2 reports (#390): what the aflow recorder writes as the banks stream.
+struct Accesses : L2::Observer {
+    std::vector<L2::Access> got;
+    void on_access(const L2::Access& a) override { got.push_back(a); }
+};
+}  // namespace
+
+TEST_CASE("L2 ports: the L2 reports each bank access where a port serves it, its conflicts its own (#390)",
+          "[cycle][l2][ports][aflow]") {
+    // Four tiles whose rows meet in a bank (16 rows a slot in 4 banks), as above: conflicts on every bank.
+    L2Program p;
+    for (std::uint32_t k = 0; k < 4; ++k) tile_through(p, k, k, k);
+    PortsRig r(p, 4, 4, 16, false, 4);
+    for (std::uint32_t k = 0; k < 4; ++k) r.load(k, k);
+    Accesses seen;
+    r.l2->observe(&seen);
+    REQUIRE(r.sim.run_until_idle(kLimit));
+    for (std::uint32_t k = 0; k < 4; ++k) r.check_written_back(k, k);
+    const L2::Config& c = r.l2->config();
+    REQUIRE(r.conflicts() > 0);
+    // The accesses are the counters, bank by bank: reads, writes, and each client's conflicts.
+    std::vector<L2::BankStats> sum(c.banks);
+    std::map<std::tuple<std::uint32_t, Cycle, bool>, std::uint32_t> served;   // (bank, clock, write) -> accesses
+    for (const L2::Access& a : seen.got) {
+        CAPTURE(a.bank, a.served, a.write, a.port, a.slot, a.row);
+        REQUIRE(a.bank < c.banks);
+        CHECK(a.bank == r.l2->bank(a.slot, a.row));   // its row's bank
+        CHECK(a.requested <= a.served);
+        CHECK(a.stalls <= a.served - a.requested);   // a conflict is a clock it stood waiting
+        if (a.stalls > 0) {
+            CHECK(a.last_stall >= a.requested);
+            CHECK(a.last_stall < a.served);
+        } else {
+            CHECK(a.last_stall == L2::kNoStall);
+        }
+        CHECK(a.port < c.movers);
+        CHECK(a.client == (a.write ? L2::Waiter::MoverWrite : L2::Waiter::WritebackRead));
+        CHECK(a.tile == tile(a.port));   // port k runs tile k
+        (a.write ? sum[a.bank].writes : sum[a.bank].reads) += 1;
+        sum[a.bank].stalls += a.stalls;
+        sum[a.bank].waited[static_cast<std::size_t>(a.client)] += a.stalls;
+        ++served[{a.bank, a.served, a.write}];
+    }
+    CHECK(seen.got.size() == 2 * 4 * kRows);   // every row written and read back, once
+    for (std::uint32_t b = 0; b < c.banks; ++b) {
+        CAPTURE(b);
+        const L2::BankStats& k = r.l2->banks()[b];
+        CHECK(sum[b].reads == k.reads);
+        CHECK(sum[b].writes == k.writes);
+        CHECK(sum[b].stalls == k.stalls);
+        CHECK(sum[b].waited == k.waited);
+    }
+    for (const auto& [key, n] : served) CHECK(n <= (std::get<2>(key) ? c.write_ports : c.read_ports));
+    // In the clock a write last waited, its bank's write ports were all taken.
+    for (const L2::Access& a : seen.got)
+        if (a.write && a.stalls > 0) CHECK(served[{a.bank, a.last_stall, true}] == c.write_ports);
+
+    SECTION("observing changes nothing the L2 does") {
+        PortsRig plain(p, 4, 4, 16, false, 4);
+        for (std::uint32_t k = 0; k < 4; ++k) plain.load(k, k);
+        REQUIRE(plain.sim.run_until_idle(kLimit));
+        CHECK(plain.l2d.cycle() == r.l2d.cycle());
+        CHECK(plain.conflicts() == r.conflicts());
+    }
 }

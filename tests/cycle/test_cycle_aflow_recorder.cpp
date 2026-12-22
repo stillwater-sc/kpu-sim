@@ -432,7 +432,7 @@ TEST_CASE("aflow: each location holds the value the array computes with (version
     const AflowRecord ar = rec.finish(r.kpu.cycle());
     const std::uint32_t R = 4, C = 4, K = 16;
     const Decoded d = decode(ar, 0, R + C);
-    CHECK(ar.manifest["version"] == 5);   // version 5 keeps version 2's values, 3's fires and 4's result side
+    CHECK(ar.manifest["version"] == 6);   // version 6 keeps version 2's values, 3's fires, 4's result side and 5's depths
     CHECK(ar.manifest["nodes"][0]["a_lane_depth"] == R);   // the stream buffers as deep as the array's sides
     CHECK(ar.manifest["nodes"][0]["b_lane_depth"] == C);
     CHECK(ar.manifest["nodes"][0]["values"] == nlohmann::json{{"element", "int8"}, {"accumulator", "int32"}});
@@ -1068,7 +1068,7 @@ TEST_CASE("aflow: the receiving buffer's result rows, words and FIFOs, across bo
     REQUIRE(mr.records.aflow);
     const AflowRecord& ar = *mr.records.aflow;
     const auto& n0 = ar.manifest["nodes"][0];
-    REQUIRE(ar.manifest["version"] == 5);
+    REQUIRE(ar.manifest["version"] == kAflowVersion);
     REQUIRE(n0["receiver"].is_object());
     const std::uint32_t depth = n0["receiver"]["fifo_depth"].get<std::uint32_t>(), C = n0["cols"].get<std::uint32_t>();
     CHECK(n0["receiver"]["phase_tiles"] == Combiner::kPhaseTiles);
@@ -1161,4 +1161,127 @@ TEST_CASE("aflow: a Combiner whose FIFOs the record cannot count is refused at a
     Combiner ok("ok", r.kpu, Combiner::Config{r.array.config().cols, 0xFFFF, 64}, r.st.program());
     CHECK_NOTHROW(rec.attach(0, "array", r.array, r.st, &ok));
     rec.detach();
+}
+
+namespace {
+// A bank access (version 6, #390).
+struct BankR {
+    std::uint32_t requested, served, stalls, last_stall, bank, kind, client, port, slot, row, request, matrix, flags, ti,
+        tj, tk;
+};
+std::vector<BankR> decode_banks(const AflowRecord& r, std::uint32_t node) {
+    std::vector<BankR> out;
+    Reader b{r.streams.at("node" + std::to_string(node) + ".banks")};
+    REQUIRE(b.b.size() % kAflowBankBytes == 0);
+    while (!b.done()) {
+        BankR a{};
+        a.requested = b.u32();
+        a.served = b.u32();
+        a.stalls = b.u32();
+        a.last_stall = b.u32();
+        a.bank = b.u16();
+        a.kind = b.u8();
+        a.client = b.u8();
+        a.port = b.u16();
+        a.slot = b.u16();
+        a.row = b.u16();
+        a.request = b.u32();
+        a.matrix = b.u8();
+        a.flags = b.u8();
+        a.ti = b.u16();
+        a.tj = b.u16();
+        a.tk = b.u16();
+        out.push_back(a);
+    }
+    return out;
+}
+}  // namespace
+
+TEST_CASE("aflow: every L2 bank access, as a port served it, sums to the L2's own counters (version 6)",
+          "[cycle][aflow][dmm]") {
+    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1.json");
+    const dist::DistributedProgram p = bias_row_program();
+    MachineRunOptions o;
+    o.aflow = AflowWindow{};
+    const MachineRun mr = run_machine(p, s, 0, dist::distributed_inputs(p, 1), o);
+    REQUIRE(mr.run.ok);
+    REQUIRE(mr.records.aflow);
+    const AflowRecord& ar = *mr.records.aflow;
+    CHECK(ar.manifest["version"] == 6);
+    const auto& n0 = ar.manifest["nodes"][0];
+    REQUIRE(n0["l2"].is_object());
+    const auto& l2 = n0["l2"];
+    const std::uint32_t banks = l2["banks"], rps = l2["rows_per_slot"], rports = l2["read_ports"],
+                        wports = l2["write_ports"];
+    const bool skew = l2["bank_skew"];
+    CHECK(l2["period_ps"].get<double>() == 4 * ar.manifest["clock"]["period_ps"].get<double>());   // 250 MHz, 1 GHz
+    CHECK(n0["streams"]["banks"] == "node0.banks");
+    const std::vector<BankR> acc = decode_banks(ar, 0);
+    REQUIRE(acc.size() == n0["counts"]["banks"].get<std::size_t>());
+    REQUIRE(n0["bank_stats"].size() == banks);
+
+    // A20-A22: each access in its row's bank, within its bank's ports, and the stream sums to the counters.
+    std::vector<std::uint64_t> reads(banks), writes(banks), stalls(banks);
+    std::vector<std::vector<std::uint64_t>> waited(banks, std::vector<std::uint64_t>(L2::kWaiters));
+    std::map<std::tuple<std::uint32_t, std::uint32_t, std::uint32_t>, std::uint32_t> served;
+    std::map<std::uint32_t, std::size_t> by_client;
+    for (const BankR& a : acc) {
+        CAPTURE(a.bank, a.served, a.kind, a.client, a.slot, a.row);
+        REQUIRE(a.bank < banks);
+        CHECK(a.bank == (a.slot * rps + a.row + (skew ? a.slot : 0)) % banks);
+        CHECK(a.requested <= a.served);
+        CHECK(a.stalls <= a.served - a.requested);
+        CHECK((a.stalls == 0) == (a.last_stall == kAflowNever));
+        CHECK(a.kind == (a.client >= std::uint32_t(L2::Waiter::ResultWrite) ? 1u : 0u));
+        (a.kind ? writes : reads)[a.bank] += 1;
+        stalls[a.bank] += a.stalls;
+        waited[a.bank].at(a.client) += a.stalls;
+        ++served[{a.bank, a.served, a.kind}];
+        ++by_client[a.client];
+    }
+    for (std::uint32_t b = 0; b < banks; ++b) {
+        CAPTURE(b);
+        const auto& k = n0["bank_stats"][b];
+        CHECK(k["bank"] == b);
+        CHECK(k["reads"] == reads[b]);
+        CHECK(k["writes"] == writes[b]);
+        CHECK(k["stalls"] == stalls[b]);
+        CHECK(k["waited"].get<std::vector<std::uint64_t>>() == waited[b]);
+    }
+    for (const auto& [key, n] : served) CHECK(n <= (std::get<2>(key) ? wports : rports));
+    // The Streamer's reads, the Moves' writes and the Combiner's result rows are all there.
+    CHECK(by_client[std::uint32_t(L2::Waiter::StreamerRead)] > 0);
+    CHECK(by_client[std::uint32_t(L2::Waiter::MoverWrite)] > 0);
+    CHECK(by_client[std::uint32_t(L2::Waiter::ResultWrite)] > 0);
+
+    // A25's join: the Streamer's reads are its rows that read L2 (not copies), in order, row for row.
+    const Decoded d = decode(ar, 0, n0["rows"].get<std::uint32_t>() + n0["cols"].get<std::uint32_t>());
+    std::vector<const RowR*> read_rows;
+    for (const RowR& w : d.rows)
+        if (!(w.flags & aflow_row_flag::copy)) read_rows.push_back(&w);
+    std::vector<const BankR*> st;
+    for (const BankR& a : acc)
+        if (a.client == std::uint32_t(L2::Waiter::StreamerRead)) st.push_back(&a);
+    REQUIRE(st.size() == read_rows.size());
+    for (std::size_t i = 0; i < st.size(); ++i) {
+        CAPTURE(i);
+        CHECK(st[i]->slot == read_rows[i]->slot);
+        CHECK(st[i]->row == read_rows[i]->l2_row);
+        if (i > 0) CHECK(st[i]->request > st[i - 1]->request);   // the Streamer's own ids, in its order
+    }
+}
+
+TEST_CASE("aflow: a node recorded without its L2 says so: l2 null, no banks (version 6)", "[cycle][aflow]") {
+    Chain c(1);
+    ArrayRig& r = c.rig;
+    AflowRecorder rec(AflowWindow{}, r.kpu.period_ps(), "test");
+    rec.attach(0, "array", r.array, r.st);
+    REQUIRE(r.sim.run_until_idle(kLimit));
+    rec.detach();
+    const AflowRecord ar = rec.finish(r.kpu.cycle());
+    const auto& n0 = ar.manifest["nodes"][0];
+    CHECK(n0["l2"].is_null());
+    CHECK(n0["bank_stats"].is_null());
+    CHECK(n0["counts"]["banks"] == 0);
+    CHECK(ar.streams.at("node0.banks").empty());
 }

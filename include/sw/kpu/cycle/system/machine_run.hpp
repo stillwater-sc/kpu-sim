@@ -158,7 +158,7 @@ inline MachineRun run_machine(const program::csp::DistributedProgram& p, const p
                     out.records.aflow_notes.push_back("node " + std::to_string(n) + " has " + why);
                 else try {   // a recorder never costs the run: a node it cannot attach is a note (CodeRabbit on #842)
                     aflow->attach(n, m.node(n).array()->block(), *m.node(n).array(), *m.node(n).streamer(),
-                                  m.node(n).combiner());
+                                  m.node(n).combiner(), &m.node(n).l2());
                 } catch (const std::exception& e) {
                     out.records.aflow_notes.push_back("node " + std::to_string(n) + " is not recorded: " + e.what());
                 }

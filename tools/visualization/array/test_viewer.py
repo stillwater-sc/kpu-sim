@@ -427,7 +427,7 @@ out([A.formatValue(0xFF, 'int8'), A.formatValue(0x7F, 'int8'), A.formatValue(0xF
         self.assertIsNone(got["none"])
 
     def test_a_manifest_it_cannot_read_is_refused(self):
-        got = node("const r = []; for (const bad of [{format: 'kpu-mflow'}, {format: 'kpu-aflow', version: 6, nodes: [{rows: 4, cols: 4, read_delay: 1, streams: {}}]},"
+        got = node("const r = []; for (const bad of [{format: 'kpu-mflow'}, {format: 'kpu-aflow', version: 7, nodes: [{rows: 4, cols: 4, read_delay: 1, streams: {}}]},"
                    " {format: 'kpu-aflow', version: 1, nodes: []}, {format: 'kpu-aflow', version: 1, nodes: [{rows: 'x'}]}])"
                    " { try { A.manifest(bad); r.push('read'); } catch (e) { r.push('refused'); } } out(r);")
         self.assertEqual(got, ["refused"] * 4)
