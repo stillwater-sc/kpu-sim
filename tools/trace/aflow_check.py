@@ -366,6 +366,17 @@ def load(bundle):
     return {"manifest": man, "nodes": out}
 
 
+def _period(v):
+    """Whether `v` is a period in picoseconds: a finite positive number (not a bool). A JSON integer past a float's
+    range is not one (math.isfinite would raise on it)."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    try:
+        return math.isfinite(v) and v > 0
+    except OverflowError:
+        return False
+
+
 def _l2(n):
     """A version-6 node's L2 and its counters: (None, None) when its L2 was not observed. Raises Unreadable on an entry
     that does not say them."""
@@ -375,8 +386,7 @@ def _l2(n):
             raise Unreadable(f"node {n.get('node')!r}: bank_stats with no l2")
         return None, None
     ok = isinstance(l2, dict) and all(k in l2 for k in L2_KEYS) and isinstance(l2["bank_skew"], bool) and \
-        isinstance(l2["period_ps"], (int, float)) and not isinstance(l2["period_ps"], bool) and \
-        math.isfinite(l2["period_ps"]) and l2["period_ps"] > 0 and \
+        _period(l2["period_ps"]) and \
         all(_int(l2[k], 1, 0x10000) is not None for k in ("slots", "rows_per_slot", "banks", "movers"))
     # the counts the record holds in u16 fields above; the L2's u32 capacities below (L2::Config)
     ok = ok and all(_int(l2[k], 1, NEVER) is not None for k in ("row_bytes", "read_latency", "read_ports", "write_ports"))

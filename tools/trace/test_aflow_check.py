@@ -1289,6 +1289,7 @@ class AflowCheckSelfTest(unittest.TestCase):
     def test_an_l2_or_bank_stats_that_does_not_say_exits_2(self):
         for edit in (lambda n: n["l2"].pop("banks"), lambda n: n["l2"].update(read_ports=0),
                      lambda n: n["l2"].update(bank_skew=1), lambda n: n["l2"].update(period_ps=float("nan")),
+                     lambda n: n["l2"].update(period_ps=10 ** 400),   # CodeRabbit on #979: past a float, not a crash
                      lambda n: n["bank_stats"].pop(), lambda n: n["bank_stats"][0]["waited"].pop(),
                      lambda n: n["bank_stats"][1].update(bank=0), lambda n: n["bank_stats"][0].update(bank=False),
                      lambda n: n["bank_stats"][0].update(bank=0.0), lambda n: n.update(l2=None)):
