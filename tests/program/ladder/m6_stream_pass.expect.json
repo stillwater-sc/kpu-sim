@@ -1,0 +1,108 @@
+{
+  "rung": "M6",
+  "transformation": "one L2 row -> one L1 stream buffer -> the identity pass -> the east receiver -> L2",
+  "deck": "kpu_dmm_1x1.json",
+  "lb": {
+    "held": {
+      "l2[0]:1": {
+        "tile": "Y[0,0]",
+        "rows_of": "A[0,0]",
+        "order": [
+          3
+        ]
+      }
+    },
+    "free": [
+      "l3[0]:0",
+      "l2[0]:0",
+      "l1[0].a:5",
+      "l1[0].east"
+    ],
+    "stored": []
+  },
+  "lt1": [
+    {
+      "leg": "load",
+      "process": "dma[0, 0]",
+      "tile": "A[0,0]",
+      "slot": "l3[0]:0"
+    },
+    {
+      "leg": "feed",
+      "process": "bm.a[0]",
+      "tile": "A[0,0]",
+      "slot": "l2[0]:0"
+    },
+    {
+      "leg": "lane",
+      "process": "str[0]",
+      "tile": "A[0,0]",
+      "slot": "l1[0].a:5"
+    },
+    {
+      "leg": "compute",
+      "process": "cf[0]",
+      "tile": "Y[0,0]",
+      "slot": "l1[0].east"
+    },
+    {
+      "leg": "collect",
+      "process": "cmb[0]",
+      "tile": "Y[0,0]",
+      "slot": "l2[0]:1"
+    }
+  ],
+  "lt2": [
+    {
+      "leg": "load",
+      "tile": "A[0,0]",
+      "blocks": 4,
+      "path": [
+        "memory[0] read",
+        "dma[0, 0] write",
+        "l3[0].bank[0] write"
+      ]
+    },
+    {
+      "leg": "feed",
+      "tile": "A[0,0]",
+      "blocks": 4,
+      "path": [
+        "l3[0].bank[0] read",
+        "bm.a[0] write",
+        "l2[0].bank[0] write"
+      ]
+    },
+    {
+      "leg": "lane",
+      "tile": "A[0,0]",
+      "blocks": 1,
+      "path": [
+        "l2[0].bank[0] read",
+        "str[0] write",
+        "l1[0] write"
+      ]
+    },
+    {
+      "leg": "compute",
+      "tile": "Y[0,0]",
+      "blocks": 1,
+      "path": [
+        "cf[0] push"
+      ]
+    },
+    {
+      "leg": "collect",
+      "tile": "Y[0,0]",
+      "blocks": 1,
+      "path": [
+        "l1[0] read",
+        "cmb[0] write",
+        "l2[0].bank[1] write"
+      ]
+    }
+  ],
+  "lca": {
+    "ok": true
+  }
+}

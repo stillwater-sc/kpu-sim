@@ -1,0 +1,1 @@
+{"rung": "M7b", "twin_of": "m7b_collect_relu", "deck": "kpu_dmm_1x1.json", "refused": {"by": "csp-check", "rule": "D4", "message": "an L1 station held to the end (reads 0) is read only through the harness's backdoor"}}

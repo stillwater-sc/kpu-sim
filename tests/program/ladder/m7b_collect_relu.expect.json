@@ -1,0 +1,158 @@
+{
+  "rung": "M7b",
+  "transformation": "the north receiver -> ReLU -> one L2 slot (the Combiner's collect, transformed)",
+  "deck": "kpu_dmm_1x1.json",
+  "lb": {
+    "held": {
+      "l2[0]:2": {
+        "tile": "C[0,0]",
+        "product_of": [
+          "A[0,0]",
+          "B[0,0]"
+        ],
+        "relu": true
+      }
+    },
+    "free": [
+      "l3[0]:0",
+      "l3[0]:1",
+      "l2[0]:0",
+      "l2[0]:1",
+      "l1[0].north"
+    ],
+    "stored": []
+  },
+  "lt1": [
+    {
+      "leg": "load",
+      "process": "dma[0, 0]",
+      "tile": "A[0,0]",
+      "slot": "l3[0]:0"
+    },
+    {
+      "leg": "feed",
+      "process": "bm.a[0]",
+      "tile": "A[0,0]",
+      "slot": "l2[0]:0"
+    },
+    {
+      "leg": "load",
+      "process": "dma[0, 0]",
+      "tile": "B[0,0]",
+      "slot": "l3[0]:1"
+    },
+    {
+      "leg": "feed",
+      "process": "bm.b[0]",
+      "tile": "B[0,0]",
+      "slot": "l2[0]:1"
+    },
+    {
+      "leg": "stream",
+      "process": "str[0]",
+      "tile": "A[0,0]",
+      "slot": null
+    },
+    {
+      "leg": "stream",
+      "process": "str[0]",
+      "tile": "B[0,0]",
+      "slot": null
+    },
+    {
+      "leg": "compute",
+      "process": "cf[0]",
+      "tile": "C[0,0]",
+      "slot": "l1[0].north"
+    },
+    {
+      "leg": "collect",
+      "process": "cmb[0]",
+      "tile": "C[0,0]",
+      "slot": "l2[0]:2"
+    }
+  ],
+  "lt2": [
+    {
+      "leg": "load",
+      "tile": "A[0,0]",
+      "blocks": 4,
+      "path": [
+        "memory[0] read",
+        "dma[0, 0] write",
+        "l3[0].bank[0] write"
+      ]
+    },
+    {
+      "leg": "feed",
+      "tile": "A[0,0]",
+      "blocks": 4,
+      "path": [
+        "l3[0].bank[0] read",
+        "bm.a[0] write",
+        "l2[0].bank[0] write"
+      ]
+    },
+    {
+      "leg": "load",
+      "tile": "B[0,0]",
+      "blocks": 4,
+      "path": [
+        "memory[0] read",
+        "dma[0, 0] write",
+        "l3[0].bank[1] write"
+      ]
+    },
+    {
+      "leg": "feed",
+      "tile": "B[0,0]",
+      "blocks": 4,
+      "path": [
+        "l3[0].bank[1] read",
+        "bm.b[0] write",
+        "l2[0].bank[1] write"
+      ]
+    },
+    {
+      "leg": "stream",
+      "tile": "A[0,0]",
+      "blocks": 4,
+      "path": [
+        "l2[0].bank[0] read",
+        "str[0] write",
+        "cf[0] push"
+      ]
+    },
+    {
+      "leg": "stream",
+      "tile": "B[0,0]",
+      "blocks": 4,
+      "path": [
+        "l2[0].bank[1] read",
+        "str[0] write",
+        "cf[0] push"
+      ]
+    },
+    {
+      "leg": "compute",
+      "tile": "C[0,0]",
+      "blocks": 1,
+      "path": [
+        "cf[0] push"
+      ]
+    },
+    {
+      "leg": "collect",
+      "tile": "C[0,0]",
+      "blocks": 16,
+      "path": [
+        "l1[0] read",
+        "cmb[0] write",
+        "l2[0].bank[2] write"
+      ]
+    }
+  ],
+  "lca": {
+    "ok": true
+  }
+}

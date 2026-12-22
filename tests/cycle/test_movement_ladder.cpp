@@ -12,12 +12,14 @@
 #include <catch2/catch_test_macros.hpp>
 #include <nlohmann/json.hpp>
 #include <sw/kpu/cycle/system/run_distributed.hpp>
+#include <sw/kpu/program/csp/backdoor.hpp>
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
 #include <sw/kpu/program/csp/distributed_check.hpp>
 #include <sw/kpu/program/csp/distributed_resource.hpp>
 #include <sw/kpu/program/csp/distributed_transactional.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/csp/tile_values.hpp>
+#include <sw/kpu/program/numeric.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
 #include <algorithm>
@@ -48,13 +50,29 @@ std::string text_of(const fs::path& f) {
     return ss.str();
 }
 
-// "l3[0]:5" -> the slot; "A[0,0]" -> the tile.
+// "l3[0]:5", "l1[0].a:5" (an L1 lane, #962) or "l1[0].north" (a receiver) -> the slot; "A[0,0]" -> the tile.
 csp::SlotRef slot_of(const std::string& s) {
+    using Station = csp::SlotRef::Station;
     csp::SlotRef r;
-    r.pool = s.rfind("l2", 0) == 0 ? csp::SlotRef::Pool::L2 : csp::SlotRef::Pool::L3;
+    r.pool = s.rfind("l2", 0) == 0 ? csp::SlotRef::Pool::L2 : s.rfind("l1", 0) == 0 ? csp::SlotRef::Pool::L1
+                                                                                     : csp::SlotRef::Pool::L3;
     const auto lb = s.find('['), rb = s.find(']'), colon = s.find(':');
-    REQUIRE((lb != std::string::npos && rb != std::string::npos && colon != std::string::npos));
+    REQUIRE((lb != std::string::npos && rb != std::string::npos));
     r.node = static_cast<sw::kpu::program::Dim>(std::stoul(s.substr(lb + 1, rb - lb - 1)));
+    if (r.pool == csp::SlotRef::Pool::L1) {
+        REQUIRE(s.size() > rb + 2);
+        REQUIRE(s[rb + 1] == '.');
+        const std::string st = s.substr(rb + 2, colon == std::string::npos ? std::string::npos : colon - rb - 2);
+        const std::vector<std::pair<std::string, Station>> names{
+            {"a", Station::A}, {"b", Station::B}, {"north", Station::North}, {"east", Station::East}, {"south", Station::South}};
+        const auto it = std::find_if(names.begin(), names.end(), [&](const auto& n) { return n.first == st; });
+        REQUIRE(it != names.end());
+        r.station = it->second;
+        REQUIRE((colon == std::string::npos) == (r.station != Station::A && r.station != Station::B));
+        if (colon != std::string::npos) r.slot = static_cast<std::uint32_t>(std::stoul(s.substr(colon + 1)));
+        return r;
+    }
+    REQUIRE(colon != std::string::npos);
     r.slot = static_cast<std::uint32_t>(std::stoul(s.substr(colon + 1)));
     return r;
 }
@@ -70,20 +88,70 @@ std::vector<float> tile_values(const TileProgram& t, const TileCoord& c) {
 
 // The rungs: every program here, each with its sidecar (a program without one is a rung that checks nothing; a
 // sidecar without its program fails to read it).
-// A held tile the sidecar states as another's rows in an order (a permuted feed's, M4b): {"tile", "rows_of", "order"},
-// row i of the held tile being row order[i] of `rows_of`. A plain string is a tile held as it was read.
+// A held tile as the sidecar states it. A plain string is a tile held as it was read. An object names the tile
+// ("tile") and how its values follow from the inputs, worked out by hand:
+//   "rows_of" + "order"  another tile's rows in an order (a permuted feed's, M4b; a pass's rows, M6 and M7): row i of
+//                        the held tile is row order[i] of `rows_of`
+//   "vector_of" + "row"  one row of a tile, as an L1 lane holds it (a stream's, M6); "col" for a column
+//   "product_of"         [A, B]: the product of two tiles, each element its sum in the result's number system (M7a)
+// and "relu": true takes each element's max with 0, in the held tile's number system (M7b, M7).
 std::vector<float> stated_values(const TileProgram& in, const nlohmann::json& t) {
+    namespace numeric = sw::kpu::program::numeric;
     if (t.is_string()) return tile_values(in, tile_of(t.get<std::string>()));
-    const TileCoord c = tile_of(t.at("rows_of").get<std::string>());
-    const TensorOperand& o = in.operand(c.operand);
-    const std::vector<float> v = tile_values(in, c);
-    const auto cols = static_cast<std::size_t>(o.col_end(c.tj) - o.col_begin(c.tj));
     std::vector<float> out;
-    for (const auto& r : t.at("order")) {
-        const auto from = r.get<std::size_t>() * cols;
-        out.insert(out.end(), v.begin() + static_cast<std::ptrdiff_t>(from),
-                   v.begin() + static_cast<std::ptrdiff_t>(from + cols));
+    std::string type;   // the held tile's number system
+    if (t.contains("rows_of") || t.contains("vector_of")) {
+        const TileCoord c = tile_of(t.at(t.contains("rows_of") ? "rows_of" : "vector_of").get<std::string>());
+        const TensorOperand& o = in.operand(c.operand);
+        type = o.type;
+        const std::vector<float> v = tile_values(in, c);
+        const auto cols = static_cast<std::size_t>(o.col_end(c.tj) - o.col_begin(c.tj));
+        const auto rows = static_cast<std::size_t>(o.row_end(c.ti) - o.row_begin(c.ti));
+        std::vector<std::size_t> order;
+        if (t.contains("order"))
+            for (const auto& r : t.at("order")) order.push_back(r.get<std::size_t>());
+        else if (t.contains("row")) order.push_back(t.at("row").get<std::size_t>());
+        for (std::size_t r : order) {
+            REQUIRE(r < rows);
+            out.insert(out.end(), v.begin() + static_cast<std::ptrdiff_t>(r * cols),
+                       v.begin() + static_cast<std::ptrdiff_t>((r + 1) * cols));
+        }
+        if (t.contains("col")) {
+            const auto k = t.at("col").get<std::size_t>();
+            REQUIRE(k < cols);
+            for (std::size_t r = 0; r < rows; ++r) out.push_back(v[r * cols + k]);
+        }
+    } else {
+        const auto& f = t.at("product_of");
+        REQUIRE(f.size() == 2);
+        const TileCoord ca = tile_of(f[0].get<std::string>()), cb = tile_of(f[1].get<std::string>());
+        const TileCoord cc = tile_of(t.at("tile").get<std::string>());
+        const TensorOperand &a = in.operand(ca.operand), &b = in.operand(cb.operand), &c = in.operand(cc.operand);
+        type = c.type;
+        const sw::kpu::program::Dim m = a.row_end(ca.ti) - a.row_begin(ca.ti), k = a.col_end(ca.tj) - a.col_begin(ca.tj);
+        const sw::kpu::program::Dim n = b.col_end(cb.tj) - b.col_begin(cb.tj);
+        REQUIRE(k == b.row_end(cb.ti) - b.row_begin(cb.ti));
+        for (sw::kpu::program::Dim i = 0; i < m; ++i)
+            for (sw::kpu::program::Dim j = 0; j < n; ++j) {
+                double sum = 0;   // integers: exact in a double for these sizes
+                for (sw::kpu::program::Dim x = 0; x < k; ++x)
+                    sum += a.value(a.row_begin(ca.ti) + i, a.col_begin(ca.tj) + x) *
+                           b.value(b.row_begin(cb.ti) + x, b.col_begin(cb.tj) + j);
+                const numeric::Word w = numeric::encode(type, sum);
+                float f32;
+                std::memcpy(&f32, &w, sizeof f32);
+                out.push_back(f32);
+            }
     }
+    if (t.value("relu", false))
+        for (float& f : out) {
+            numeric::Word w;
+            std::memcpy(&w, &f, sizeof w);
+            if (numeric::decode(type, w) < 0) {
+                w = numeric::encode(type, 0.0);
+                std::memcpy(&f, &w, sizeof f);
+            }
+        }
     return out;
 }
 
@@ -155,9 +223,12 @@ TEST_CASE("The movement ladder: each rung's one data movement, observed as state
         // A tile the sidecar states as another's rows in an order gets distinct rows (CodeRabbit on #959): the inputs'
         // pattern repeats every nine rows, so a mover that swapped rows 4 and 13 would pass. Row r of the source holds
         // r * cols + c, wrapped into int8, so no two of its rows are alike.
-        for (const auto& [at, t] : e.at("lb").at("held").items()) {
-            if (t.is_string()) continue;
-            TensorOperand& o = in.operand(tile_of(t.at("rows_of").get<std::string>()).operand);
+        std::vector<nlohmann::json> stated;
+        for (const auto& [at, t] : e.at("lb").at("held").items()) stated.push_back(t);
+        for (const auto& t : e.at("lb").at("stored")) stated.push_back(t);
+        for (const auto& t : stated) {
+            if (t.is_string() || !(t.contains("rows_of") || t.contains("vector_of"))) continue;
+            TensorOperand& o = in.operand(tile_of(t.at(t.contains("rows_of") ? "rows_of" : "vector_of").get<std::string>()).operand);
             for (sw::kpu::program::Dim r = 0; r < o.rows; ++r)
                 for (sw::kpu::program::Dim c = 0; c < o.cols; ++c)
                     o.set_value(r, c, static_cast<double>(static_cast<long long>((r * o.cols + c) % 256) - 128));
@@ -169,9 +240,20 @@ TEST_CASE("The movement ladder: each rung's one data movement, observed as state
         // Every named held slot is checked below, so as many live slots as named means L-B holds no other tile
         // (CodeRabbit on #955: a stray copy in an unnamed slot would pass the named checks).
         CHECK(lb.values().slots().size() == e.at("lb").at("held").size());
+        // An L1 station is read only through the harness's backdoor (#962's decision 2a): a rung that names one says
+        // it is observed that way, and the reads are logged as the backdoor's.
+        csp::backdoor::Log door;
+        const auto held_at = [&](const std::string& at) -> std::optional<std::pair<std::string, std::vector<float>>> {
+            const csp::SlotRef s = slot_of(at);
+            if (s.pool != csp::SlotRef::Pool::L1) return lb.slot(s);
+            const auto c = csp::backdoor::l1(lb.values(), s, door);
+            if (!c) return std::nullopt;
+            return std::make_pair(c->name, c->value);
+        };
         for (const auto& [at, t] : e.at("lb").at("held").items()) {
             CAPTURE(at);
-            const auto held = lb.slot(slot_of(at));
+            if (slot_of(at).pool == csp::SlotRef::Pool::L1) CHECK(e.value("observed", std::string()) == "backdoor");
+            const auto held = held_at(at);
             CHECK(held.has_value());
             if (!held) continue;
             CHECK(held->first == (t.is_string() ? t.get<std::string>() : t.at("tile").get<std::string>()));
@@ -179,12 +261,12 @@ TEST_CASE("The movement ladder: each rung's one data movement, observed as state
         }
         for (const auto& at : e.at("lb").at("free")) {
             CAPTURE(at.get<std::string>());
-            CHECK_FALSE(lb.slot(slot_of(at.get<std::string>())).has_value());
+            CHECK_FALSE(held_at(at.get<std::string>()).has_value());
         }
         for (const auto& t : e.at("lb").at("stored")) {
-            CAPTURE(t.get<std::string>());
-            const TileCoord c = tile_of(t.get<std::string>());
-            CHECK(same_bits(tile_values(lb.result(), c), tile_values(in, c)));
+            const std::string name = t.is_string() ? t.get<std::string>() : t.at("tile").get<std::string>();
+            CAPTURE(name);
+            CHECK(same_bits(tile_values(lb.result(), tile_of(name)), stated_values(in, t)));
         }
 
         // L-T1: its legs, in its order.
@@ -223,6 +305,10 @@ TEST_CASE("The movement ladder: each rung's one data movement, observed as state
         const sw::kpu::cycle::DistributedRun r = sw::kpu::cycle::run_distributed(p, d, in);
         INFO(r.failure);
         CHECK(r.ok == e.at("lca").at("ok").get<bool>());
+        // A rung observed through the harness's backdoor (an L1 lane held to the end, M6) says so: L-CA's lanes are
+        // compared with L-B's, one line each side for each held lane. No other rung reaches it.
+        CHECK(r.backdoor.size() == 2 * e.at("lca").value("backdoor_lanes", std::size_t{0}));
+        CHECK((e.value("observed", std::string()) == "backdoor") == e.at("lca").contains("backdoor_lanes"));
         }
     }
 }

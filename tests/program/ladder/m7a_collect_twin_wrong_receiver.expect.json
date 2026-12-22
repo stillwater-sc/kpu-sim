@@ -1,0 +1,1 @@
+{"rung": "M7a", "twin_of": "m7a_collect", "deck": "kpu_dmm_1x1.json", "refused": {"by": "csp-check", "rule": "D4", "message": "l1[0].east is read but nothing writes it"}}

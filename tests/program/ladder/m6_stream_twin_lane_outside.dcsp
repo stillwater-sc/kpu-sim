@@ -1,0 +1,20 @@
+csp 2
+// Rung M6's twin (#937, #962): a stream into lane 64 of a 64-row array's A lanes.
+// As M6: one L2 row -> one L1 stream buffer. A[0,0] is loaded into L3 slot 0, fed into L2 slot 0 for
+// one read, and the Streamer streams its row 3, one L2 row, into node 0's A lane 5, which holds it to the end (reads
+// 0). No path of the machine's reads a held lane: the harness reads it through its backdoor (csp/backdoor.hpp).
+program m6_stream_twin_lane_outside machine mesh(1x1) {
+  tensor A[16,16] int8 tile 16x16 in;
+  channel ld : dma[0, 0] -> l3[0] slots 0;
+  channel fa : bm.a[0] -> l2[0] slots 0;
+
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via ld;
+  }
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;
+  }
+  process str[0] {
+    stream A[0,0] row 3 from l2[0]:0 to l1[0].a:64 reads 0;
+  }
+}

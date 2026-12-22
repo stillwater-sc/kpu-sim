@@ -1,0 +1,1 @@
+{"rung": "M6", "twin_of": "m6_stream_pass", "deck": "kpu_dmm_1x1.json", "refused": {"by": "parse", "rule": "", "message": "an L1 station streams its contents once, so its residency serves one read or none"}}
