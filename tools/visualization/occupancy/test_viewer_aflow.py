@@ -45,12 +45,18 @@ const dir = path.join(run, "aflow"), m = JSON.parse(fs.readFileSync(path.join(di
 if (drop === "slots") { m.version = 6; for (const n of m.nodes) delete n.streams.slots; }
 if (drop === "tiles") delete m.tiles;
 if (drop === "cut") m.truncated_at = Math.floor(m.end / 2);   // a record its cap stopped half way
+if (drop === "window") m.window = { from: 0, to: Math.floor(m.end / 2) };   // frames for half the run, the rest whole
 AD.manifest(m);
 const nodes = m.nodes.map(e => {
   const bufs = {};
   for (const [k, f] of Object.entries(e.streams)) bufs[k] = fs.readFileSync(path.join(dir, f));
   return AD.node(m, e, bufs);
 });
+if (drop === "window" || drop === "held")   // a slot still held at the run's end: its last Release dropped
+  for (const N of nodes) if (N.slots && N.slots.length) {
+    const i = N.slots.map(o => o.op).lastIndexOf(4);
+    if (i >= 0) N.slots.splice(i, 1);
+  }
 let cutRow = null;
 if (drop === "cut") {   // a vector still streaming where the record stops: its first element out, its last not
   cutRow = nodes[0].rows.find(r => r.side === "A" && r.first_out !== AD.NEVER && r.first_out < m.truncated_at && r.last_out >= m.truncated_at) || null;
@@ -69,7 +75,7 @@ const pick = it => ({ from: it.from, to: it.to, wait: it.wait ?? null, stall: it
                       index: it.access && typeof it.access === "object" ? it.access.index : it.op ? it.op.index : null });
 process.stdout.write(JSON.stringify({
   tiles: R.tiles, slotNodes: [...L.slotNodes], notes: L.notes, truncated_at: m.truncated_at ?? null,
-  cutRow: cutRow ? cutRow.index : null,
+  cutRow: cutRow ? cutRow.index : null, cutNode: cutRow ? nodes[0].node : null,
   named: [OA.tileNamer({ tiles: { "65535": "X[9,9]", "7": "A[0,1]" } })({ matrix: 0, ti: 0xFFFF, tj: 0, tk: 0 }),
           OA.tileNamer({ tiles: { "7": "A[0,1]" } })({ matrix: 0, ti: 7, tj: 0, tk: 0 })],
   lanes: L.lanes.map(l => ({ name: l.name, kind: l.kind, node: l.node, group: !!l.group, member: l.member || null, bank: l.bank ?? null,
@@ -157,7 +163,7 @@ class AflowLanes(unittest.TestCase):
                 l2 = n["l2"]
                 edge = lambda c: ac._edge(c, l2["period"], l2["phase_ps"])
                 m = rec["manifest"]
-                stop = min(x for x in (m["end"], (m.get("window") or {}).get("to"), m.get("truncated_at")) if x is not None)
+                stop = min(x for x in (m["end"], m.get("truncated_at")) if x is not None)   # the window bounds frames only
                 end = ac._edge(stop, l2["kpu_period"], l2["kpu_phase_ps"])
                 by = {}
                 for o in ops:
@@ -190,11 +196,23 @@ class AflowLanes(unittest.TestCase):
             self.assertTrue(all(it["to"] <= stop for it in spans), "a slot state runs on past the record's end")
             # a vector still streaming at the cut is drawn to it, marked so
             if out["cutRow"] is not None:
-                cuts = [it for l in out["lanes"] if l["kind"] == "l1" and l["member"] for it in l["items"]
+                cuts = [it for l in out["lanes"] if l["kind"] == "l1" and l["member"] and l["node"] == out["cutNode"]
+                        for it in l["items"]
                         if it["row"] == out["cutRow"] and it["access"] == "stream"]
                 self.assertEqual(len(cuts), 1)
                 self.assertTrue(cuts[0]["cut"])
                 self.assertEqual(cuts[0]["to"], stop)
+
+    def test_a_window_short_of_the_run_leaves_the_lanes_whole(self):   # CodeRabbit on #981
+        for run in self.each():
+            rec, nodes = record(run)
+            whole = lanes(run, "held")
+            short = lanes(run, "window")
+            held = [it for l in whole["lanes"] if l["kind"] == "slotstate" for it in l["items"] if it["state"] == 2]
+            self.assertTrue(held, "no slot is held to the end")
+            self.assertEqual([len(l["items"]) for l in short["lanes"]], [len(l["items"]) for l in whole["lanes"]])
+            self.assertEqual([it["to"] for l in short["lanes"] for it in l["items"]],
+                             [it["to"] for l in whole["lanes"] for it in l["items"]])
 
     def test_copied_init_rows_name_their_tile(self):   # CodeRabbit on #981
         for run in self.each():

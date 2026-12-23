@@ -53,17 +53,14 @@ function lanes(m, nodes, tileIndex) {
   const kpuPs = m.clock && m.clock.period_ps;
   const name = tileNamer(m), out = [], slotNodes = new Set(), notes = [];
   const idx = t => { const i = tileIndex(name(t)); return i === undefined ? -1 : i; };
-  // The record's end: the run's, or the clock its window or cap stopped it at, after which nothing is recorded, so no
-  // lane runs on past it (CodeRabbit on #981).
-  const win = m.window || {};
-  const stop = Math.min(m.end, win.to == null ? Infinity : win.to, m.truncated_at == null ? Infinity : m.truncated_at);
+  // The record's end: the run's, or the clock its cap stopped it at, after which nothing is recorded, so no lane runs
+  // on past it (CodeRabbit on #981). The window bounds the PEs' frames only: the rows, bank accesses and slot
+  // operations are whole, inside it or not, and so are these lanes.
+  const stop = m.truncated_at == null ? m.end : Math.min(m.end, m.truncated_at);
   if (m.truncated_at != null)
     notes.push("The aflow record stops at KPU clock " + m.truncated_at + ", short of the run's end at " + m.end + " (" +
                (m.incomplete || "its cap of " + Math.round((m.cap_bytes || 0) / 1048576) + " MB") + "): its lanes are " +
                "blank after it, which is no record, not idle");
-  else if (win.to != null && win.to < m.end)
-    notes.push("The aflow record's window ends at KPU clock " + win.to + ", before the run's end at " + m.end +
-               ": its lanes are blank after it");
   for (const N of nodes) {
     const n = N.node, l2 = N.l2;
     const kpu = clock(l2 && l2.kpu_period, kpuPs, l2 && l2.kpu_phase_ps);
