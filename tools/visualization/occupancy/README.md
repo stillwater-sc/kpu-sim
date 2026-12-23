@@ -62,6 +62,19 @@ reads it when it opens the dflow through the debug server (`?bundle=<run>/dflow/
   to the array page at its clock, on its node. The array page's **occupancy** link opens this page at its clock:
   `?ps=<picoseconds>` centres the view there, a fiftieth of the run wide, and marks it. A packed or a picked page
   has no folder to link to, so it shows no link.
+- **The invariants panel.** `pack.py --check` runs the checkers on the packed records and embeds their reports:
+  `dflow_mesh_check.py` on a version-7 A (`dflow_check.py` on a version-6 one) and `aflow_check.py` on its aflow. The
+  panel lists the violations each checker keeps (20 an invariant) and counts the rest, and a click opens the view
+  at the clock it names (`clock` and `domain`, on its node's
+  clocks) or at the start of the event it names (`event`), centred there and marked. A violation that names neither
+  is listed with nothing to open, as is a version-6 record's (`dflow_check.py` names steps and residencies, not
+  events). A clock past the run opens the whole run. A checker that cannot read its record is named in the panel,
+  never shown as a pass. An aflow pass with invariants it could not check (A19 with no schedule map, A20-A25 on a node
+  whose L2 was not observed) says "PASS on what it checked" and names each, with the checker's reason.
+
+  ```bash
+  python3 tools/visualization/occupancy/pack.py runs/p/dflow --aflow runs/p/aflow --check -o p.html
+  ```
 - **Selecting a tile** lights it on these lanes too. The manifest's `tiles` names the L2's tile keys as the dflow names
   its tiles, and a stream buffer's vector is its bank read's tile.
 

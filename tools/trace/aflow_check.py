@@ -669,6 +669,18 @@ def decode_words(node):
     return list(_words(node["raw"]["words"], [])) if node["L"].values else []
 
 
+# The first clock a violation's message names, for a reader that jumps to it (the occupancy page's invariants panel,
+# #390 step 4c): "L2 clock n" is the L2's clock; "clock n", "KPU clock n" and a bare "at n" (a row "read at n",
+# "written at n") the KPU's. "words at n" is a word's offset in the words stream, not a clock.
+CLOCK_IN_MESSAGE = re.compile(r"\b(?:(L2 |KPU )?clock|(?<!words )at) (\d+)")
+
+
+def message_clock(msg):
+    """(clock, domain) of the first clock `msg` names: domain "l2" or "kpu"; (None, None) when it names none."""
+    m = CLOCK_IN_MESSAGE.search(msg)
+    return (int(m.group(2)), "l2" if m.group(1) == "L2 " else "kpu") if m else (None, None)
+
+
 class Report:
     def __init__(self):
         self.violations = []
@@ -678,7 +690,8 @@ class Report:
         self.total = 0   # every violation, the ones the limit kept out of `violations` included
 
     def bad(self, inv, node, msg):
-        self.violations.append({"invariant": inv, "node": node, "message": msg})
+        clock, domain = message_clock(msg)
+        self.violations.append({"invariant": inv, "node": node, "message": msg, "clock": clock, "domain": domain})
 
 
 def check(rec, limit=20):

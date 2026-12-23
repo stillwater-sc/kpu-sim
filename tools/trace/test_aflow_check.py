@@ -1543,6 +1543,33 @@ class PortsTest(unittest.TestCase):
         self.assertEqual([g[0] for g in self.check(results=rows + [{"written": 9, "command": 1, "row": 0}])], ["A26"])
 
 
+class MessageClockTest(unittest.TestCase):
+    """--json's clock and domain (#390 step 4c): the first clock a violation's message names, for the occupancy page's
+    invariants panel to open."""
+
+    def test_the_first_clock_a_message_names(self):
+        cases = {
+            "operation 3 (signal of slot 0 at L2 clock 55): from FREE": (55, "l2"),
+            "access 2 (Streamer read of slot 0 row 1, served at L2 clock 9): requested at 12, after it was served": (9, "l2"),
+            "Streamer read 2 (...): landed at L2 clock 9, not after its issue at KPU clock 7": (9, "l2"),
+            "row 12 (A lane 0 of command 1) read at 159 and written at 190, not 32 clocks after (191)": (159, "kpu"),
+            "clock 12: PE(0,1)'s A slot holds two": (12, "kpu"),
+            "command 3's fire (clock 40): its a gate": (40, "kpu"),
+            "row 3's 4 words at 77 run past the words stream's end": (None, None),   # a word offset, not a clock
+            "rows is 7 bytes, not whole 36-byte rows": (None, None),
+            "at most 3 a clock": (None, None),
+        }
+        for msg, want in cases.items():
+            self.assertEqual(ac.message_clock(msg), want, msg)
+
+    def test_every_violation_in_the_report_carries_them(self):
+        rep = ac.Report()
+        rep.bad("A8", 0, "row 4 (B lane 1 of command 0): its first element left at 30, not 29")
+        rep.bad("A0", 1, "fires is 3 bytes, not whole 44-byte fires")
+        self.assertEqual([(v["clock"], v["domain"]) for v in rep.violations], [(30, "kpu"), (None, None)])
+        self.assertEqual([v["node"] for v in rep.violations], [0, 1])
+
+
 class ArithTest(unittest.TestCase):
     """The checker's MAC (A12) on its own: the int8 into int32 wrap, and fp32 fused with one rounding."""
 

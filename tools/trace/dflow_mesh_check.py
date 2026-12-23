@@ -28,6 +28,7 @@ bundle cannot be read: the contract of the other checkers.
 import argparse
 import array
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -159,6 +160,16 @@ def load(path):
 
 
 OMITTED = object()   # no --structure; a supplied document, even null, is checked (#679)
+
+# The first event a violation's message names ("event 12", "event row 12", "events 3 and 12"), for a reader that
+# jumps to it (the occupancy page's invariants panel, #390 step 4c).
+EVENT_IN_MESSAGE = re.compile(r"\b(?:event(?: row)?|events) (\d+)")
+
+
+def message_event(msg):
+    """The first event row `msg` names, or None."""
+    m = EVENT_IN_MESSAGE.search(msg)
+    return int(m.group(1)) if m else None
 
 
 def check(m, T, structure=OMITTED):
@@ -416,7 +427,8 @@ def main(argv=None):
     bad, count = check(m, T, structure)
     if args.json:
         print(json.dumps({"ok": not bad, "events": T["events"]["rows"], "steps": T["steps"]["rows"],
-                          "violations": [{"invariant": i, "message": s} for i, s in bad], "counts": count}))
+                          "violations": [{"invariant": i, "message": s, "event": message_event(s)} for i, s in bad],
+                          "counts": count}))
     else:
         print(f"{args.bundle}: a mesh program's record, {T['steps']['rows']} steps, {T['events']['rows']} events, "
               f"{len(m['lanes']) if isinstance(m.get('lanes'), list) else 0} lanes")

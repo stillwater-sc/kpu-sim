@@ -57,6 +57,12 @@ button, select, input { font: inherit; font-size: 13px; }
 canvas { display: block; width: 100%; touch-action: none; cursor: grab; }
 #inspector { min-height: 3.5em; font-size: 13px; border-top: 1px solid var(--line); white-space: pre-wrap; font-family: ui-monospace, monospace; }
 #notes { color: var(--muted); font-size: 12.5px; white-space: pre-line; }
+#checks { padding: 4px 16px; font-size: 13px; border-top: 1px solid var(--line); }
+#checks summary { cursor: pointer; }
+#checks ol { margin: 4px 0; padding-left: 2em; }
+#checks button { border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; padding: 1px 0; }
+#checks button:disabled { cursor: default; color: var(--muted); }
+#checks button:not(:disabled):hover { text-decoration: underline; }
 #loader[hidden], .hide { display: none; }
 #err { color: var(--credit); padding: 0 16px; }
 </style>
@@ -79,6 +85,7 @@ canvas { display: block; width: 100%; touch-action: none; cursor: grab; }
 <div id="err"></div>
 <div id="wrap"><canvas id="cv" height="400"></canvas></div>
 <div id="inspector">Click an interval to inspect it. Wheel to zoom, drag to pan.</div>
+<details id="checks" hidden><summary id="checksum"></summary><ol id="checklist"></ol></details>
 <div id="notes"></div>
 <!--OCC_EMBED-->
 
@@ -385,7 +392,8 @@ globalThis.OccCore = (() => {
     fail("");
     if (which === "a") fail("", "aflow");   // a new A: the aflow beside the old one, and its error, are gone
     // A new A drops the old overlay and its join before anything draws.
-    if (which === "b") { B = R; J = null; } else { A = R; B = null; J = null; F = null; sel = -1; cursor = null; fit(); }
+    // a new A: its overlay, join, aflow and the embedded checks' panel describe the record before it
+    if (which === "b") { B = R; J = null; } else { A = R; B = null; J = null; F = null; sel = -1; cursor = null; showChecks(null); fit(); }
     let refused = "";
     if (A && B) {
       try { J = C.join(A, B); } catch (e) { B = null; J = null; refused = e.message; }
@@ -420,12 +428,77 @@ globalThis.OccCore = (() => {
     $("notes").textContent = [nm.length ? "Not modelled by this record:\n" + nm.join("\n") : "", ...(R.notes || []), ...af]
       .filter(Boolean).join("\n");
   }
+  // The invariants panel (#390 step 4c): the checkers' reports pack.py --check embedded. Each violation that names a
+  // clock (aflow_check's clock and domain, on its node's clocks) or an event (dflow_mesh_check's, at its start) opens
+  // the view there, marked, as ?ps= does; one that names neither is listed, with nothing to open.
+  function violationPs(src, v) {
+    if (src === "dflow") {
+      if (!Number.isInteger(v.event) || v.event < 0 || v.event >= A.n) return null;
+      return A.E.cycle[v.event];
+    }
+    if (!F || !F.clocks || !Number.isInteger(v.clock)) return null;
+    const c = F.clocks.get(v.node);
+    if (!c) return null;
+    const f = v.domain === "l2" ? c.l2 : c.kpu;
+    return f ? f(v.clock) : null;
+  }
+  function showChecks(K) {
+    const el = $("checks");
+    if (!K) { el.hidden = true; return; }
+    // Each checker keeps 20 messages an invariant (and a node): the counts are its totals, and the ones it kept
+    // are listed, with how many it did not (CodeRabbit's local review of #390 step 4c).
+    const parts = [], items = [];
+    let unlisted = 0;
+    if (K.aflow) {
+      // aflow_check's "... and N more" rows are its notes of what the limit left out, not violations: `total` counts
+      // the violations, so the list leaves them out (CodeRabbit on #986).
+      const listed = (K.aflow.violations || []).filter(v => !/^\.\.\. and \d+ more$/.test(String(v.message)));
+      const kept = listed.length, total = Number.isInteger(K.aflow.total) ? K.aflow.total : kept;
+      // A pass is a pass on what it checked: the invariants it could not check are named, with why (CodeRabbit on #986).
+      const skipped = K.aflow.not_checked || [];
+      parts.push(`aflow ${K.aflow.passed ? (skipped.length ? "PASS on what it checked" : "PASS") : `${total} violation(s)`}` +
+                 ` (${(K.aflow.checked || []).join(" ")})`);
+      for (const why of skipped) parts.push("aflow not checked: " + why);
+      for (const v of listed) items.push(["aflow", v]);
+      unlisted += Math.max(0, total - kept);
+    }
+    if (K.dflow) {
+      const kept = (K.dflow.violations || []).length;
+      const total = Math.max(kept, Object.values(K.dflow.counts || {}).reduce((a, b) => a + (Number(b) || 0), 0));
+      parts.push(`dflow ${K.dflow.ok ? "PASS" : `${total} violation(s)`}`);
+      for (const v of K.dflow.violations || []) items.push(["dflow", v]);
+      unlisted += Math.max(0, total - kept);
+    }
+    if (unlisted) parts.push(`${unlisted} not listed (each checker keeps 20 an invariant)`);
+    for (const e of K.errors || []) parts.push(e);
+    $("checksum").textContent = "Invariants: " + parts.join(" · ");
+    const ol = $("checklist");
+    ol.replaceChildren();
+    for (const [src, v] of items) {
+      const li = document.createElement("li"), b = document.createElement("button"), ps = violationPs(src, v);
+      b.textContent = `${src} ${v.invariant}${v.node !== undefined && v.node !== null ? ` node ${v.node}` : ""}: ${v.message}`;
+      b.className = "violation";
+      if (ps === null || ps === undefined) { b.disabled = true; b.title = "it names no clock or event to open"; }
+      else {
+        b.title = `open the view at ${Math.round(ps)} ps`;
+        b.onclick = () => {
+          if (src === "dflow" && A.E.tile && A.E.tile[v.event] >= 0) { sel = A.E.tile[v.event]; $("tile").value = String(sel); }
+          at(ps);
+        };
+      }
+      li.append(b);
+      ol.append(li);
+    }
+    el.hidden = false;
+    el.open = items.length > 0;
+  }
   // Open at a clock in picoseconds (?ps=): the view centred on it, a fiftieth of the run wide, and marked. A value
   // that is no clock (blank included: Number(" ") is 0), or past the run, opens the whole run unmarked, as does a
   // record timed in cycles (version 6), whose axis is no picoseconds (CodeRabbit on #985).
   function at(ps) {
     const t = ps === null || String(ps).trim() === "" ? NaN : Number(ps);
-    if (!A || A.unit !== "ps" || !Number.isFinite(t) || t < 0 || t > A.cycles) return;
+    if (!A || A.unit !== "ps" || !Number.isFinite(t)) return;
+    if (t < 0 || t > A.cycles) { cursor = null; fit(); return; }   // past the run: the whole run, unmarked
     const span = Math.max(1, A.cycles / 50);
     cursor = t;
     view = { t0: t - span / 2, t1: t + span / 2 };
@@ -445,6 +518,7 @@ globalThis.OccCore = (() => {
     if (!A) { fail("Open a record (A) first, then its aflow.", "aflow"); return; }
     // The aflow's lanes are in picoseconds: beside a record timed in cycles (version 6) they would sit on another axis.
     if (A.unit !== "ps") { fail(`An aflow is drawn beside a record timed in picoseconds (a run's dflow/, version 7); this one is in ${A.unit}.`, "aflow"); return; }
+    showChecks(null);   // the panel's times are this aflow's clocks: a replacement, or a failed one, takes it down
     try {
       const AD = globalThis.ArrayData, OA = globalThis.OccAflow;
       const m = AD.manifest(JSON.parse(files["manifest.json"]));
@@ -458,7 +532,7 @@ globalThis.OccCore = (() => {
       });
       const names = new Map();
       for (let t = 0; t < A.tiles; t++) names.set(A.tileName(t), t);
-      F = OA.lanes(m, nodes, n => names.has(n) ? names.get(n) : -1);
+      F = OA.lanes(m, nodes, n => names.has(n) ? names.get(n) : -1);   // F.clocks: each node's, for the panel
       F.producer = m.producer;
       F.version = m.version;
     } catch (e) {   // no aflow is drawn: the one before it, if any, is gone from the lanes, the notes and the fold
@@ -821,6 +895,7 @@ globalThis.OccCore = (() => {
         header();
       }
     }
+    if (window.OCC_EMBED.k) showChecks(window.OCC_EMBED.k);   // the checkers' reports (pack.py --check), once F is in
   } else if (served) openServed(served);
 })();
 </script>

@@ -161,6 +161,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The occupancy page's invariants panel** (#390 step 4c). `pack.py --check` runs the checkers on the packed
+  records and embeds their reports. The panel lists the violations each checker keeps (20 an invariant) and counts the
+  rest. A click opens the view at the clock or event it names, centred there and marked.
+  - **The checkers' JSON:** each `aflow_check.py` violation gains `clock` and `domain` (`kpu` or `l2`). They are the
+    first clock its message names, parsed in `Report.bad`, which every violation passes through. Each
+    `dflow_mesh_check.py` violation gains `event`, the first event its message names.
+  - **What it refuses to pass:** a checker that cannot read its record is named in the panel, not shown as a pass. A
+    violation that names no clock is listed, with nothing to open.
+
+  Tests cover the message parsing in both checkers, and a broken copy of a run. In Chromium, clicking an aflow
+  violation opens its clock's picosecond, and clicking the dflow one opens its event's start.
+
 - **The occupancy page and the array page link to each other at a clock** (#390 step 4b). They meet in
   picoseconds:
   - **Occupancy to array:** on a served page, a click on any aflow lane's interval links to the array page at its

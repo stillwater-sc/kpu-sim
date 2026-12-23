@@ -503,6 +503,13 @@ slots:
     slots: 124 operations (acquire 20, signal 24, take 28, done 28, release 20, reacquire 4); held at the end: none
 ```
 
+**`--json`** reports `{bundle, passed, checked, not_checked, total, violations}`. Each violation is
+`{invariant, node, message, clock, domain}`. `clock` and `domain` are the first clock its message names: `"l2"` for
+"L2 clock n", `"kpu"` for "clock n", "KPU clock n" or a bare "at n" (a row "read at n"), and both `null` when it names
+none ("words at n" is an offset in the words stream, not a clock). The occupancy page's invariants panel opens the
+clock, on the violation's node's clocks (#390 step 4c). `dflow_mesh_check.py --json` gives each of its violations the
+first event row its message names, `event` (or `null`), and the panel opens that event's start.
+
 ## Viewing it
 
 On the debug server, a run's `aflow` artifact links to the PE-array view (`tools/visualization/array/`), and so
