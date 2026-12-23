@@ -54,6 +54,10 @@ reads it when it opens the dflow through the debug server (`?bundle=<run>/dflow/
 - **L1 stream-buffer lanes,** one per buffer, each side folded into one lane. Click its name, or **Unfold L1**, to
   open it. An A or B lane shows each vector's write by the Streamer and its stream into the array. The init rows show
   their streams. A receiver column shows each result word in, and **receivers out** each row the Combiner reads out.
+- **The Streamer lane**, one per node, from the record's fires: each command from its fire to its last element out of
+  L1. A thick stub before it is the clocks it waited past the array's pace, `max(order, interval)`, on its gates. A
+  click names its rows, its tiles, each gate's clock, and the gates it waited on. A command lights for every tile its
+  rows move.
 - **Selecting a tile** lights it on these lanes too. The manifest's `tiles` names the L2's tile keys as the dflow names
   its tiles, and a stream buffer's vector is its bank read's tile.
 

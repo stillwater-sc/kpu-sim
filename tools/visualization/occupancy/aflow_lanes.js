@@ -10,6 +10,8 @@
 //     (from its request: waiting for its turn or its data) and, within that, the clocks it stalled on its bank;
 //   - an L2 slot lane per slot, from the record's slot-pool operations (version 7): the states as a strip, the
 //     tile-ready tokens (signal) and the credits (release) marked;
+//   - a Streamer lane per node (version 3's fires): each command from its fire to its last element out of L1, and its
+//     wait past the array's pace (max(order, interval)) before it, with what it waited on;
 //   - an L1 lane per stream buffer (§3.1's table): an A or B lane's vector writes and streams, the init rows, a receiver
 //     column's words in, and the receivers' rows out. A side's lanes fold into one.
 // Every item names the dflow tile it moves (its index in the dflow's tiles, or -1), so selecting a tile lights it here.
@@ -101,14 +103,16 @@ function lanes(m, nodes, tileIndex) {
         }
       }
     }
-    out.push(...l1(N, kpu, idx, end));
+    const rowTile = rowTiles(N, idx);
+    const st = streamer(N, kpu, end, rowTile, stop < m.end);
+    if (st) out.push(st);
+    out.push(...l1(N, kpu, idx, end, rowTile));
   }
   return { lanes: out, slotNodes, notes };
 }
 
-// A node's L1 stream-buffer lanes: one per buffer, each side's folded into a group lane (`group`, its members' `member`).
-function l1(N, kpu, idx, end) {
-  const n = N.node, out = [];
+// The tile each Streamer row read: row index -> dflow tile index.
+function rowTiles(N, idx) {
   // The tile each Streamer row read: its bank read's (A25 joins the k-th Streamer read to the k-th row that reads L2).
   const reads = N.banks ? N.banks.filter(a => a.client === STREAMER_READ) : [];
   // A copy (a repeated init row) reads nothing: it takes the tile of the last row read from its slot and row, and the
@@ -127,6 +131,67 @@ function l1(N, kpu, idx, end) {
       lastRead.set(r.slot * 65536 + r.l2_row, idx(a));
     }
   }
+  return rowTile;
+}
+
+// A node's Streamer lane, from its commands' fires (version 3; null without them). A command runs from its fire to
+// its last element out of L1: its rows' last `last_out` (an init row's, its write), the record having no clock of
+// its own for a command's end. Before its fire, the wait past the array's pace: from max(order, interval) to the fire,
+// the clocks it waited on its binding gates (aflow-format.md: what a command waited on).
+// A command's rows, from its manifest entry: each A lane's ceil(k / depth) vectors, each B lane's, and its init rows
+// (every command of every fixture has them); null for a vector command, whose rows its entry does not count.
+// Whether a truncated record holds all of a command's rows. A cap keeps the rows in issue order and drops the tail, and
+// a command's init rows are read before its A and B rows (streamer.hpp, lead_of), so the command is whole when its A
+// and B rows are, counted by side: each lane's ceil(k / depth) vectors. Its init rows cannot be counted from the
+// manifest, which has no init span: an init lane over N L2 rows records N (CodeRabbit on #984). A vector command,
+// or one with a halo or with neither A nor B lanes, is not counted: false, drawn unfinished.
+function commandComplete(c, depth, rows) {
+  if (!c || c.vector || (c.operands && c.operands.halo) || !depth || !(depth.A > 0) || !(depth.B > 0) ||
+      !Number.isInteger(c.k)) return false;
+  const a = c.a_lanes || 0, b = c.b_lanes || 0;
+  if (a + b === 0) return false;
+  let na = 0, nb = 0;
+  for (const r of rows) { if (r.side === "A") ++na; else if (r.side === "B") ++nb; }
+  return na >= a * Math.ceil(c.k / depth.A) && nb >= b * Math.ceil(c.k / depth.B);
+}
+
+// `truncated`: the record's cap stopped it before the run's end, so a command's later rows may be missing: one with
+// fewer rows than its entry counts (or one whose rows it does not count) is drawn to the record's end, unfinished.
+function streamer(N, kpu, end, rowTile, truncated) {
+  if (!N.fires || !N.fires.length) return null;
+  const n = N.node, byCmd = new Map();
+  for (const r of N.rows) {
+    if (!byCmd.has(r.command)) byCmd.set(r.command, []);
+    byCmd.get(r.command).push(r);
+  }
+  const lane = { name: "streamer[" + n + "]", kind: "streamer", node: n, items: [] };
+  for (const f of N.fires) {
+    if (f.fired === NEVER) continue;
+    const rows = byCmd.get(f.command) || [];
+    let last = -1, cut = false;
+    for (const r of rows) {
+      const t = r.last_out !== NEVER ? r.last_out : r.side === "I" && r.written !== NEVER ? r.written : NEVER;
+      if (t === NEVER) cut = true; else last = Math.max(last, t);
+    }
+    if (truncated) {   // its rows after the cut are not in the record (CodeRabbit's local review of #390 step 4a)
+      if (!commandComplete(N.commands.find(c => c.id === f.command), N.laneDepth, rows)) cut = true;
+    }
+    const from = kpu(f.fired);
+    const to = cut || last < 0 ? Math.max(kpu(f.fired + 1), end) : kpu(last + 1);
+    const pace = Math.max(f.order === NEVER ? 0 : f.order, f.interval === NEVER ? 0 : f.interval);
+    const tiles = [...new Set(rows.map(r => rowTile.has(r.index) ? rowTile.get(r.index) : -1).filter(t => t >= 0))];
+    // `last`: its last element's own clock, in ps (null when unfinished); `to`, the bar's exclusive end
+    const it = { from, to, last: cut || last < 0 ? null : kpu(last), tile: tiles.length ? tiles[0] : -1, tiles, fire: f, cut, rows: rows.length,
+                 waited: f.fired > pace ? f.fired - pace : 0 };
+    if (it.waited) it.stall = [kpu(pace), from];
+    lane.items.push(it);
+  }
+  return lane;
+}
+
+// A node's L1 stream-buffer lanes: one per buffer, each side's folded into a group lane (`group`, its members' `member`).
+function l1(N, kpu, idx, end, rowTile) {
+  const n = N.node, out = [];
   const group = (side, label) => ({ name: "l1[" + n + "] " + label, kind: "l1", node: n, side, group: true, open: false, items: [] });
   const sides = { A: group("A", "A lanes"), B: group("B", "B lanes"), I: group("I", "init rows") };
   const members = { A: new Map(), B: new Map(), I: new Map() };
@@ -185,7 +250,7 @@ function l1(N, kpu, idx, end) {
   return out;
 }
 
-const API = { lanes, clock, tileNamer };
+const API = { lanes, clock, tileNamer, commandComplete };
 if (typeof module !== "undefined" && module.exports) module.exports = API;
 else root.OccAflow = API;
 })(typeof self !== "undefined" ? self : this);

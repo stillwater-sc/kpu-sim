@@ -187,7 +187,9 @@ opens, or when it is chosen, and adds its lanes on the same picosecond axis:
   - a clock where a Streamer read waited is marked red, since the hardware cannot absorb it.
 - **L2 slot lanes:** the states as a strip, with token and credit marks. They come from `slots` when the record has
   them, and from the page's derived holdings otherwise; the lane says which.
-- **The Streamer lane:** each command from its fire to its `completed`, with its gates' clocks on hover (`fires`).
+- **The Streamer lane:** each command from its fire to its last element out of L1, with its gates' clocks in the
+  inspector (`fires`). The record has no `completed` clock for a command; its end is its rows' last `last_out` (an init
+  row's, its write). The clocks it waited past the array's pace, `max(order, interval)` to its fire, are a stub before it.
 - **L1 stream-buffer lanes, one per buffer, per node** (§3.1's table): each A and B lane's vector writes as ticks
   and its streams as bars, the init rows, each receiver column's words in, and the receivers' rows out. A side folds to
   one lane (its busy clocks) and unfolds to its buffers; a click opens the array page at that clock.
@@ -234,7 +236,11 @@ Each step is one PR, with the viewer kept in lock step: every view reads what it
      empty, and the page says so. A packed bias run with its aflow is 421 KiB. The A it sits beside must be a
      version-7 record, timed in picoseconds, so `pack.py` packs a version-7 dflow now too.
 4. **The view: the Streamer and the invariants panel.** The Streamer lane, the links to the array page at a clock and
-   back, and the checkers' JSON in the page.
+   back, and the checkers' JSON in the page. Three PRs:
+   - **4a, the Streamer lane** (one per node, from `fires`): each command from its fire to its last element out, its
+     wait as a stub, its gates in the inspector, lit for every tile its rows move. `pack.py --aflow` packs `fires`.
+   - **4b, the links to the array page** at a clock, and back.
+   - **4c, the invariants panel.**
 5. **The bubbles' causes reach the banks.** A fire's gate "a tile not yet in L2" names the bank accesses its tile was
    waiting on; a stall the Combiner's time hides is shown as hidden, not as a delay (#390's comment, 5 and 6).
 6. **The RTL beside kpu-sim.** The kpugen exporter writes `aflow` version 6, which kpu-sim specifies (#386's rule:

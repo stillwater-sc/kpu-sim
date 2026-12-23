@@ -161,6 +161,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The occupancy page draws a Streamer lane per node** (#390 step 4a), from the aflow's fires:
+  - **A command** runs from its fire to its last element out of L1. The record has no end clock for a command, so its
+    end is its rows' last element out.
+  - **Its wait** past the array's pace, from `max(order, interval)` to its fire, is a stub before it.
+  - **A click** names its rows, its tiles, each gate's clock, and the gates it waited on.
+  - **Selecting a tile** lights every command whose rows move it.
+
+  `pack.py --aflow` packs the fires too. A test checks each command against the record on every node: its fire, its
+  end, its wait and its tiles.
+
 - **`pack.py --aflow` packs a run's aflow beside its dflow** (#390 step 3c). The packed page needs no server and no
   other file:
   - **What is embedded:** the streams the occupancy lanes read. These are each node's rows, its L2's bank accesses and

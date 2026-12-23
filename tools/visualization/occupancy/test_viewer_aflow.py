@@ -13,6 +13,7 @@ Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 """
 
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -61,6 +62,13 @@ let cutRow = null;
 if (drop === "cut") {   // a vector still streaming where the record stops: its first element out, its last not
   cutRow = nodes[0].rows.find(r => r.side === "A" && r.first_out !== AD.NEVER && r.first_out < m.truncated_at && r.last_out >= m.truncated_at) || null;
   if (cutRow) cutRow.last_out = AD.NEVER;
+  // and the rows the Streamer had not issued by the cut, which the recorder never appends (aflow_recorder.hpp)
+  for (const N of nodes) N.rows = N.rows.filter(r => r.issued === AD.NEVER || r.issued < m.truncated_at);
+  // and a kept row's clocks past it: the recorder records nothing after the cut (CodeRabbit on #984)
+  for (const N of nodes) for (const r of N.rows)
+    for (const k of ["returned", "written", "first_out", "last_out"]) if (r[k] !== AD.NEVER && r[k] >= m.truncated_at) r[k] = AD.NEVER;
+  // and the fires past it (CodeRabbit on #984): a fire after the cut is not recorded either
+  for (const N of nodes) if (N.fires) N.fires = N.fires.filter(f => f.fired === AD.NEVER || f.fired < m.truncated_at);
   for (const N of nodes) if (N.l2) {   // and what a cap leaves out: the L2's records past the cut
     const l2c = OA.clock(N.l2.period, N.l2.period_ps, N.l2.phase_ps), kpu = OA.clock(N.l2.kpu_period, m.clock.period_ps, N.l2.kpu_phase_ps);
     const stop = kpu(m.truncated_at);
@@ -72,7 +80,9 @@ const L = OA.lanes(m, nodes, n => names.has(n) ? names.get(n) : -1);
 const pick = it => ({ from: it.from, to: it.to, wait: it.wait ?? null, stall: it.stall ?? null, tile: it.tile, state: it.state ?? null,
                       access: typeof it.access === "string" ? it.access : null, client: it.client ?? null, cut: !!it.cut,
                       row: it.row ? it.row.index : null, copy: it.row ? !!(it.row.flags & 32) : null,
-                      index: it.access && typeof it.access === "object" ? it.access.index : it.op ? it.op.index : null });
+                      index: it.access && typeof it.access === "object" ? it.access.index : it.op ? it.op.index : null,
+                      command: it.fire ? it.fire.command : null, tiles: it.tiles ?? null, waited: it.waited ?? null,
+                      last: it.last ?? null });
 process.stdout.write(JSON.stringify({
   tiles: R.tiles, slotNodes: [...L.slotNodes], notes: L.notes, truncated_at: m.truncated_at ?? null,
   cutRow: cutRow ? cutRow.index : null, cutNode: cutRow ? nodes[0].node : null,
@@ -113,6 +123,28 @@ class AflowLanes(unittest.TestCase):
         for run in RUNS:
             with self.subTest(run=str(run)):
                 yield run
+
+    def test_a_command_is_whole_only_when_its_a_and_b_rows_are(self):   # CodeRabbit on #984
+        # init_lanes 1 over 2 L2 rows (span 2, not in the manifest), A 1 lane, k 2, depth 1: 2 init rows and 2 A rows.
+        # A cut that keeps 3 rows (the init's 2 and one A) leaves the command unfinished, though 3 = lanes + vectors.
+        js = r"""
+const OA = require(process.argv[1]);
+const c = { id: 0, k: 2, a_lanes: 1, b_lanes: 0, init_lanes: 1, vector: false, operands: { a: {}, init: {} } };
+const d = { A: 1, B: 1 }, row = s => ({ side: s });
+const out = {
+  cut: OA.commandComplete(c, d, [row("I"), row("I"), row("A")]),
+  whole: OA.commandComplete(c, d, [row("I"), row("I"), row("A"), row("A")]),
+  vector: OA.commandComplete({ ...c, vector: true }, d, [row("A"), row("A")]),
+  halo: OA.commandComplete({ ...c, operands: { a: {}, halo: {} } }, d, [row("A"), row("A")]),
+  initOnly: OA.commandComplete({ ...c, a_lanes: 0 }, d, [row("I")]),
+  b: OA.commandComplete({ ...c, b_lanes: 1 }, d, [row("A"), row("A"), row("B")]),
+};
+process.stdout.write(JSON.stringify(out));
+"""
+        p = subprocess.run([NODE, "-e", js, str(HERE / "aflow_lanes.js")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout), {"cut": False, "whole": True, "vector": False, "halo": False,
+                                                "initOnly": False, "b": False})
 
     def test_a_key_past_the_u16_names_no_tile(self):   # CodeRabbit's local review of #390 step 3a
         out = lanes(RUNS[0])
@@ -194,6 +226,26 @@ class AflowLanes(unittest.TestCase):
             spans = [it for l in out["lanes"] if l["kind"] == "slotstate" for it in l["items"]]
             self.assertTrue(spans)
             self.assertTrue(all(it["to"] <= stop for it in spans), "a slot state runs on past the record's end")
+            # a command whose rows the cut left out is unfinished, drawn to it (CodeRabbit's local review of 4a)
+            shortened = []
+            for n, _, _ in nodes:
+                rows = ac._rows(n["raw"]["rows"], [], n["L"])
+                # short: a row the cut left out, or a kept row whose last element the record does not reach
+                short_of = set()
+                for r in rows:
+                    end = r["last_out"] if r["last_out"] != ac.NEVER else r["written"] if r["side"] == "I" else ac.NEVER
+                    if r["issued"] != ac.NEVER and r["issued"] >= cut or end == ac.NEVER or end >= cut:
+                        short_of.add(r["command"])
+                st = [it for l in out["lanes"] if l["kind"] == "streamer" and l["node"] == n["node"] for it in l["items"]]
+                short = [it for it in st if it["command"] in short_of]
+                for it in short:
+                    self.assertTrue(it["cut"], it)
+                    self.assertIsNone(it["last"])
+                    self.assertGreaterEqual(it["to"], stop)   # to the record's end, not its last recorded row
+                # and no command bar runs past the record's end (CodeRabbit on #984)
+                self.assertTrue(all(it["to"] <= stop for it in st), [it for it in st if it["to"] > stop])
+                shortened.extend(short)
+            self.assertTrue(shortened, "the cut left no command short of its rows: the check above tested nothing")
             # a vector still streaming at the cut is drawn to it, marked so
             if out["cutRow"] is not None:
                 cuts = [it for l in out["lanes"] if l["kind"] == "l1" and l["member"] and l["node"] == out["cutNode"]
@@ -267,6 +319,44 @@ class AflowLanes(unittest.TestCase):
                 for lane in (l for l in l1.values() if l["member"] == f"{P} {'init rows' if side == 'init' else side + ' lanes'}"):
                     self.assertTrue(all(it["tile"] >= 0 for it in lane["items"]), lane["name"])
 
+    def test_every_streamer_command_runs_from_its_fire_to_its_last_element_out(self):   # #390 step 4a
+        for run in self.each():
+            rec, nodes = record(run)
+            out = lanes(run)
+            for n, _, _ in nodes:
+                rows = ac._rows(n["raw"]["rows"], [], n["L"])
+                fires = [f for f in (ac._fires(n["raw"]["fires"], []) if n["L"].fires else []) if f["fired"] != ac.NEVER]
+                st = [l for l in out["lanes"] if l["kind"] == "streamer" and l["node"] == n["node"]]
+                if not fires:
+                    self.assertEqual(st, [])
+                    continue
+                self.assertEqual(len(st), 1)
+                items = st[0]["items"]
+                self.assertEqual([it["command"] for it in items], [f["command"] for f in fires])
+                # the viewer's clock (aflow_lanes.js clock): the L2's KPU period, or with no L2 observed the
+                # manifest's clock, floor(n * period_ps) (CodeRabbit on #984)
+                ps = rec["manifest"]["clock"]["period_ps"]
+                kp = lambda c: (ac._edge(c, n["l2"]["kpu_period"], n["l2"]["kpu_phase_ps"]) if n["l2"]
+                                else math.floor(c * ps))
+                # every dflow tile a command's rows name, from the L1 lanes the same rows are drawn on
+                l1tiles = {}
+                for l in out["lanes"]:
+                    if l["kind"] == "l1" and l["member"] and l["node"] == n["node"]:
+                        for it in l["items"]:
+                            if it["row"] is not None and it["tile"] >= 0:
+                                l1tiles.setdefault(it["row"], it["tile"])
+                for f, it in zip(fires, items):
+                    mine = [r for r in rows if r["command"] == f["command"]]
+                    last = max(r["last_out"] if r["last_out"] != ac.NEVER else r["written"] for r in mine)
+                    self.assertEqual((it["from"], it["to"], it["last"]), (kp(f["fired"]), kp(last + 1), kp(last)), f)
+                    self.assertFalse(it["cut"])   # a whole record: every command's rows are in it
+                    pace = max(f["order"], f["interval"])
+                    self.assertEqual(it["waited"], max(0, f["fired"] - pace))
+                    self.assertEqual(it["stall"], [kp(pace), kp(f["fired"])] if f["fired"] > pace else None)
+                    want = {l1tiles[r["index"]] for r in mine if r["index"] in l1tiles}
+                    self.assertEqual(set(it["tiles"]), want)
+                    self.assertTrue(want, f"command {f['command']} names no tile")
+
     def test_every_receiver_word_and_result_row_is_on_its_lane(self):
         for run in self.each():
             rec, nodes = record(run)
@@ -319,7 +409,7 @@ class Pack(unittest.TestCase):
                 for n in m["nodes"]:
                     for k, name in n["streams"].items():
                         got = base64.b64decode(f["bins"][name])
-                        if k in ("rows", "banks", "slots", "results", "rwords", "fifos"):
+                        if k in ("rows", "banks", "slots", "results", "rwords", "fifos", "fires"):
                             self.assertEqual(got, (run / "aflow" / name).read_bytes(), name)
                         else:
                             self.assertEqual(got, b"", name)
