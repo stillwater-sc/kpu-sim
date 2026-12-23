@@ -88,6 +88,11 @@ Version 5 records (docs/plans/block-algebra-programs.md §3.1) have version 4's 
 the array's sides: an A or B row is one vector, a tile's row or column, and one more invariant holds it:
     A18 depth       the manifest's a_lane_depth and b_lane_depth are R and C, and no A or B row holds more elements
                     than its side's depth
+    A26 L1 ports    each stream buffer has one port in and one out, each one-way (#975): an A, B or init lane is written
+                    one vector a clock, and only once the vector before it has streamed out (in the clock its last
+                    element leaves only on a seamless write), and streams one vector at a time; a receiver column takes
+                    one word a clock from the array, and the Combiner reads one row a clock out of the receivers
+                    (numbered after the L2's A20-A25, #390 step 3)
 
 A record that names its array's space-time map (each node's manifest `schedule`, {"tau": [ti, tj, tk], "u": [0, 0, 1]},
 written from #917 on; docs/plans/space-time-schedule.md) has one more, the schedule's. A record without the map is
@@ -573,6 +578,58 @@ def _records(raw, bad, st, keys, name):
     return [dict(zip(keys, st.unpack_from(raw, i))) for i in range(0, len(raw) - st.size + 1, st.size)]
 
 
+def _check_ports(bad, rows, results, rwords):
+    """A26 on a version-5 node: each L1 stream buffer has one port in and one out, each one-way (#975). An A, B or
+    init lane's in-port (the Streamer's write) takes one vector a clock, and only when the lane has streamed out the
+    vector before it (one buffer a lane, a vector deep: A18), bar a seamless write in the clock that vector's last
+    element leaves; its out-port (into the array) streams one vector at a time. A receiver column's in-port (the
+    array's) takes one word a clock; the receivers' out-port (the Combiner's read into the L2 crossing) one row a clock."""
+    lanes = defaultdict(list)
+    for w in rows:
+        if w["side"] in "ABI" and w["written"] != NEVER:
+            lanes[(w["side"], w["lane"])].append(w)
+    for (side, lane), ws in lanes.items():
+        ws.sort(key=lambda w: (w["written"], w["index"]))
+        name = f"{'init' if side == 'I' else side} lane {lane}"
+        for a, b in zip(ws, ws[1:]):
+            what = f"{name}: row {b['index']} (command {b['command']}) written at {b['written']}"
+            if b["written"] == a["written"]:
+                bad("A26", f"{what}, the clock row {a['index']} was written: its port takes one vector a clock")
+                continue
+            # its last element's clock: recorded, or (a record that stops mid-vector) the one A8 gives it, a vector
+            # streaming on consecutive clocks (CodeRabbit's local review of #390 step 3b)
+            if a["last_out"] != NEVER:
+                end = a["last_out"]
+            elif a["first_out"] != NEVER:
+                end = a["first_out"] + (a["elements"] - 1 if a["side"] in "AB" else 0)
+            elif a["side"] in "AB":   # written, its stream all past the record: A8 streams it from written + 1
+                end = a["written"] + a["elements"]   # (CodeRabbit on #982)
+            else:
+                continue   # an init row whose words are past the record
+            if b["written"] < end or (b["written"] == end and not b["flags"] & R_SEAMLESS):
+                bad("A26", f"{what}, while row {a['index']} still streams out of it (to {end}): one vector deep, "
+                           "it is written once that row's last element leaves" +
+                           (" (in that clock only on a seamless write)" if b["written"] == end else ""))
+            if a["first_out"] != NEVER and b["first_out"] != NEVER and b["first_out"] <= end:
+                bad("A26", f"{name}: rows {a['index']} and {b['index']} both stream in clock {b['first_out']}: its "
+                           "port into the array streams one vector at a time")
+    taken = defaultdict(list)
+    for x in rwords:
+        taken[(x["clock"], x["col"])].append(x)
+    for (t, j), xs in sorted(taken.items()):
+        if len(xs) > 1:
+            bad("A26", f"clock {t}: receiver column {j} took {len(xs)} words (rows {[x['row'] for x in xs]}): its port "
+                       "from the array takes one word a clock")
+    out = defaultdict(list)
+    for r in results:
+        if r["written"] != NEVER:
+            out[r["written"]].append(r)
+    for t, rs in sorted(out.items()):
+        if len(rs) > 1:
+            bad("A26", f"clock {t}: {len(rs)} result rows left the receivers ({[(r['command'], r['row']) for r in rs]}): "
+                       "the Combiner's port reads one row a clock")
+
+
 def _results(raw, bad):
     return _records(raw, bad, RESULT, RESULT_KEYS, "results")
 
@@ -669,6 +726,8 @@ def check(rec, limit=20):
             rep.not_checked.append(f"{rules}: node(s) {unseen}: the L2 was not observed (l2 null)")
         else:
             rep.checked += ["A20", "A21", "A22", "A23"] + (["A24", "A25"] if slots else [])
+    if depths:   # A26, the L1 ports: a version-5 record's (one vector a buffer), after the L2's numbers
+        rep.checked.append("A26")
     whole = cut is None and "failure" not in man   # A21: the counters are the stream's sums only on a whole record
     for node in rec["nodes"]:
         _check_node(rep, node, lo, hi, last, limit, end, cut, "failure" in man)
@@ -985,6 +1044,8 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
     receiver_sum = None
     if L.receiver:
         receiver_sum = _check_receiver(bad, node, results, rwords, fifos, inside, rec_end, rec_cut, failed)
+    if L.depths:
+        _check_ports(bad, rows, results, rwords)
     pes_view = memoryview(raw["pes"])
     for t, (at, count) in pes_index.items():   # the entries' places only: unpacked as tuples, not decoded into records
         seen, prev = set(), None
