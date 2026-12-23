@@ -49,11 +49,12 @@ function tileNamer(m) {
 }
 
 // The lanes of every node of the record. `nodes`: ArrayData.node of each manifest node (in its order); `tileIndex`: a
-// tile's name -> its dflow index (or -1). Returns { lanes, slotNodes, notes }: slotNodes, the nodes whose L2 slots the
-// record carries, so the page draws those slots from the record rather than from its derived holdings.
+// tile's name -> its dflow index (or -1). Returns { lanes, slotNodes, notes, clocks }: slotNodes, the nodes whose L2
+// slots the record carries, so the page draws those slots from the record rather than from its derived holdings;
+// clocks, each node's { kpu, l2 } clock -> picoseconds (l2 null when its L2 was not observed).
 function lanes(m, nodes, tileIndex) {
   const kpuPs = m.clock && m.clock.period_ps;
-  const name = tileNamer(m), out = [], slotNodes = new Set(), notes = [];
+  const name = tileNamer(m), out = [], slotNodes = new Set(), notes = [], clocks = new Map();
   const idx = t => { const i = tileIndex(name(t)); return i === undefined ? -1 : i; };
   // The record's end: the run's, or the clock its cap stopped it at, after which nothing is recorded, so no lane runs
   // on past it (CodeRabbit on #981). The window bounds the PEs' frames only: the rows, bank accesses and slot
@@ -67,6 +68,8 @@ function lanes(m, nodes, tileIndex) {
     const n = N.node, l2 = N.l2;
     const kpu = clock(l2 && l2.kpu_period, kpuPs, l2 && l2.kpu_phase_ps);
     const end = kpu(stop);
+    // each node's clocks in picoseconds, for a reader of the checker's violations (the invariants panel, #390 step 4c)
+    clocks.set(n, { kpu, l2: l2 ? clock(l2.period, l2.period_ps, l2.phase_ps) : null });
     if (!l2) { notes.push("node " + n + ": its L2 was not observed (l2 null): no bank or slot lanes"); }
     else {
       const l2c = clock(l2.period, l2.period_ps, l2.phase_ps);
@@ -108,7 +111,7 @@ function lanes(m, nodes, tileIndex) {
     if (st) out.push(st);
     out.push(...l1(N, kpu, idx, end, rowTile));
   }
-  return { lanes: out, slotNodes, notes };
+  return { lanes: out, slotNodes, notes, clocks };
 }
 
 // The tile each Streamer row read: row index -> dflow tile index.

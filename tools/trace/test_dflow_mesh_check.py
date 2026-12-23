@@ -17,7 +17,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from dflow_mesh_check import EVENT_KINDS  # noqa: E402
+from dflow_mesh_check import EVENT_KINDS, message_event  # noqa: E402
 
 MESH = EVENT_KINDS.index("MESH")
 CHECK = HERE / "dflow_check.py"
@@ -142,6 +142,21 @@ def main():
             code, out = run(b)
             if code != 1 or f"FAIL {inv}" not in out:
                 failures.append(f"case {i} ({inv}): exit {code}, {out.strip()[-300:]}")
+        # #390 step 4c: --json names each violation's first event, for the occupancy page's invariants panel
+        b = Path(tmp) / "json_event"
+        shutil.copytree(fixture, b)
+        patch_event(b, "end", 7, 10 ** 9)
+        p = subprocess.run([sys.executable, str(CHECK), str(b), "--json"], capture_output=True, text=True)
+        try:
+            vs = json.loads(p.stdout)["violations"]
+            if p.returncode != 1 or not vs or vs[0]["event"] != 7:
+                failures.append(f"--json names no event 7 for a T violation: exit {p.returncode}, {vs}")
+        except (ValueError, KeyError) as e:
+            failures.append(f"--json is not a report: {e}: {p.stdout[-200:]}")
+        got = [message_event(s) for s in ("event 12 runs [0, 5]", "events 3 and 12 share an identity",
+                                           "step 4 is a feed", "lane 2 names no block")]
+        if got != [12, 3, None, None]:
+            failures.append(f"message_event: {got}")
         # #962: a record written before the Combiner's process and the stream and collect steps is still version 7's.
         b = Path(tmp) / "before_l1"
         shutil.copytree(fixture, b)

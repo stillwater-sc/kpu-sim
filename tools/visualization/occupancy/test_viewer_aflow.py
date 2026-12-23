@@ -14,6 +14,7 @@ Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 
 import json
 import re
+import struct
 import shutil
 import subprocess
 import sys
@@ -322,6 +323,32 @@ class AflowLanes(unittest.TestCase):
                     self.assertTrue(all(it["tile"] >= 0 for it in l1[f"{P} receivers out"]["items"]))
 
 
+def broken(run, into):
+    """A copy of the run with one fault in each record, for the invariants panel (#390 step 4c): node 0's fifth A row
+    written a clock early (A6 and A8 name its clocks), and the dflow's first event past time zero ending before it
+    starts (dflow_mesh_check's T names the event). Returns that event's row."""
+    shutil.copytree(run / "aflow", into / "aflow")
+    shutil.copytree(run / "dflow", into / "dflow")
+    m = json.loads((into / "aflow" / "manifest.json").read_text(encoding="utf-8"))
+    f = into / "aflow" / m["nodes"][0]["streams"]["rows"]
+    b = bytearray(f.read_bytes())
+    size = ac.LAYOUTS[m["version"]].row.size
+    k = [i for i in range(len(b) // size) if b[i * size + 20] == ord("A")][4]
+    struct.pack_into("<I", b, k * size + 8, struct.unpack_from("<I", b, k * size + 8)[0] - 1)
+    f.write_bytes(bytes(b))
+    dm = json.loads((into / "dflow" / "manifest.json").read_text(encoding="utf-8"))
+    t = dm["tables"]["events"]
+    col = {c["name"]: c for c in t["columns"]}
+    assert col["cycle"]["dtype"] == col["end"]["dtype"] == "u64"
+    e = into / "dflow" / t["file"]
+    eb = bytearray(e.read_bytes())
+    cyc = [struct.unpack_from("<Q", eb, col["cycle"]["offset"] + 8 * i)[0] for i in range(t["rows"])]
+    ev = next(i for i, c in enumerate(cyc) if c > 0)
+    struct.pack_into("<Q", eb, col["end"]["offset"] + 8 * ev, cyc[ev] - 1)
+    e.write_bytes(bytes(eb))
+    return ev, cyc[ev]
+
+
 def pack(*args):
     return subprocess.run([sys.executable, str(HERE / "pack.py"), *map(str, args)], capture_output=True, text=True)
 
@@ -359,6 +386,35 @@ class Pack(unittest.TestCase):
                             self.assertEqual(got, b"", name)
                 self.assertIn("pes", f["left_out"])
                 self.assertNotIn("rows", f["left_out"])
+
+    def test_check_embeds_the_checkers_reports(self):   # #390 step 4c
+        run = RUNS[0]
+        p = pack(run / "dflow", "--aflow", run / "aflow", "--check", "-o", self.tmp / "ok.html")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        k = self.embedded(self.tmp / "ok.html")["k"]
+        self.assertTrue(k["aflow"]["passed"])
+        self.assertIn("A25", k["aflow"]["checked"])
+        self.assertTrue(k["dflow"]["ok"])
+        self.assertEqual(k["errors"], [])
+        # a broken copy: its violations embedded, each with the clock or event it names
+        ev, _ = broken(run, self.tmp / "bad")
+        p = pack(self.tmp / "bad" / "dflow", "--aflow", self.tmp / "bad" / "aflow", "--check", "-o", self.tmp / "bad.html")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        k = self.embedded(self.tmp / "bad.html")["k"]
+        self.assertFalse(k["aflow"]["passed"])
+        self.assertTrue(any(v["clock"] is not None and v["domain"] == "kpu" for v in k["aflow"]["violations"]))
+        self.assertFalse(k["dflow"]["ok"])
+        self.assertIn(ev, [v["event"] for v in k["dflow"]["violations"]])
+        # without --check, no reports
+        p = pack(run / "dflow", "-o", self.tmp / "none.html")
+        self.assertIsNone(self.embedded(self.tmp / "none.html")["k"])
+
+    def test_a_checker_that_cannot_read_its_record_is_named_not_passed(self):
+        sys.path.insert(0, str(HERE))
+        import pack as P
+        got, err = P.report("aflow_check.py", self.tmp)   # no manifest: the checker exits 2
+        self.assertIsNone(got)
+        self.assertRegex(err, r"aflow_check\.py could not check .* \(exit 2\)")
 
     def test_it_refuses_an_aflow_beside_a_record_timed_in_cycles(self):
         run = RUNS[0]
@@ -522,6 +578,56 @@ class PackedPage(unittest.TestCase):
                 self.assertIn("Packed: the aflow's", notes)
                 self.assertIn("pes", notes)
                 self.assertFalse(page.is_disabled("#fold"))
+                self.assertTrue(page.is_hidden("#checks"))   # no --check: no panel
+                browser.close()
+
+    def test_the_invariants_panel_opens_each_violations_clock(self):   # #390 step 4c
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("Playwright is not installed")
+        run = RUNS[0]
+        with tempfile.TemporaryDirectory() as td:
+            ev, ev_ps = broken(run, Path(td))
+            out = Path(td) / "v.html"
+            p = pack(Path(td) / "dflow", "--aflow", Path(td) / "aflow", "--check", "-o", out)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            k = json.loads(re.search(r"window\.OCC_EMBED = (.*?);</script>", out.read_text(encoding="utf-8"), re.S).group(1))["k"]
+            first = next(v for v in k["aflow"]["violations"] if v["clock"] is not None)
+            m = json.loads((Path(td) / "aflow" / "manifest.json").read_text(encoding="utf-8"))
+            l2 = next(n for n in m["nodes"] if n["node"] == first["node"])["l2"]
+            want = ac._edge(first["clock"], l2["kpu_period"] if first["domain"] == "kpu" else l2["period"],
+                            l2["kpu_phase_ps"] if first["domain"] == "kpu" else l2["phase_ps"])
+            with sync_playwright() as pw:
+                try:
+                    browser = pw.chromium.launch()
+                except Exception as e:
+                    self.skipTest(f"no headless Chromium: {e}")
+                page = browser.new_page(viewport={"width": 1400, "height": 900})
+                errors = []
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                page.goto(out.as_uri())
+                page.wait_for_function("document.getElementById('notes').textContent.includes('aflow version')",
+                                       timeout=20000)
+                self.assertFalse(page.is_hidden("#checks"))
+                self.assertTrue(page.evaluate("document.getElementById('checks').open"))
+                summary = page.inner_text("#checksum")
+                self.assertRegex(summary, r"aflow \d+ violation\(s\).*dflow \d+ violation\(s\)")
+                buttons = page.query_selector_all("#checklist button")
+                self.assertEqual(len(buttons), len(k["aflow"]["violations"]) + len(k["dflow"]["violations"]))
+                # the first aflow violation that names a clock: the view opens there, marked
+                i = k["aflow"]["violations"].index(first)
+                buttons[i].click()
+                self.assertEqual(page.evaluate("OccTest.cursor()"), want)
+                # the dflow violation that names the broken event: its start
+                j = len(k["aflow"]["violations"]) + [v["event"] for v in k["dflow"]["violations"]].index(ev)
+                buttons[j].click()
+                self.assertEqual(page.evaluate("OccTest.cursor()"), ev_ps)
+                # one that names neither is listed, with nothing to open
+                none = [n for n, v in enumerate(k["aflow"]["violations"]) if v["clock"] is None]
+                if none:
+                    self.assertTrue(buttons[none[0]].is_disabled())
+                self.assertEqual(errors, [])
                 browser.close()
 
 

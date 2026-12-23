@@ -243,7 +243,10 @@ Each step is one PR, with the viewer kept in lock step: every view reads what it
      takes (`?ps=`, its clock `floor(ps / period)`). A served occupancy page's aflow item links to
      `/view/array/index.html?bundle=<run>/aflow/&node=<n>&ps=<its start>`, and the array page's bar links to
      `/view/occupancy/index.html?bundle=<run>/dflow/&ps=<its clock's>`, which centres the view there and marks it.
-   - **4c, the invariants panel.**
+   - **4c, the invariants panel.** `pack.py --check` embeds the checkers' `--json` reports. A violation's message names
+     its clock as text, so each checker parses the first clock (`aflow_check.py`: `clock` and `domain`) or event
+     (`dflow_mesh_check.py`: `event`) its message names into the report, in the one place every violation passes
+     through. The panel opens it on the violation's node's clocks.
 5. **The bubbles' causes reach the banks.** A fire's gate "a tile not yet in L2" names the bank accesses its tile was
    waiting on; a stall the Combiner's time hides is shown as hidden, not as a delay (#390's comment, 5 and 6).
 6. **The RTL beside kpu-sim.** The kpugen exporter writes `aflow` version 6, which kpu-sim specifies (#386's rule:

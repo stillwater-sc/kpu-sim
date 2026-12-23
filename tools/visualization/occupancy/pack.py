@@ -4,7 +4,7 @@ Pack a timed .dflow record, and optionally a second one to overlay and a run's a
 self-contained HTML file: the resource-occupancy viewer with the runs embedded (#390).
 
 Usage:
-    python3 pack.py <a.dflow> [--overlay <b.dflow>] [--aflow <run>/aflow] -o view.html
+    python3 pack.py <a.dflow> [--overlay <b.dflow>] [--aflow <run>/aflow] [--check] -o view.html
 
 The output needs no server and no other file. Binary columns are embedded as base64. A record
 over ~12 MB of columns is refused; view it from its folder instead.
@@ -15,6 +15,11 @@ edge frames, and the rows' words, are the array page's, and the largest by far: 
 (embedded empty), and the page says so. An aflow sits beside a record timed in picoseconds (a run's
 dflow/, version 7), so --aflow refuses a version-6 A.
 
+--check runs the checkers on A and its aflow (dflow_mesh_check.py on a version-7 A, dflow_check.py on a
+version-6 one; aflow_check.py) and embeds their --json reports: the page's invariants panel lists each
+violation, and a click opens the clock or event it names (#390 step 4c). A checker that cannot read its
+record is named in the panel, not embedded as a pass.
+
 Exit codes: 0 written; 2 a record could not be read, or is not timed.
 
 SPDX-License-Identifier: MIT
@@ -24,6 +29,7 @@ Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 import argparse
 import base64
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -84,11 +90,40 @@ def aflow(path):
     return {"manifest": manifest, "bins": bins, "left_out": sorted(left)}, m
 
 
+TRACE = HERE.parents[1] / "trace"
+
+
+def report(script, record):
+    """A checker's --json report on `record`: its JSON (exit 0, or 1 for violations), else an error string."""
+    p = subprocess.run([sys.executable, str(TRACE / script), str(record), "--json"], capture_output=True, text=True)
+    if p.returncode in (0, 1):
+        try:
+            return json.loads(p.stdout), None
+        except ValueError:
+            pass
+    tail = (p.stderr.strip().splitlines() or ["no report"])[-1]
+    return None, f"{script} could not check {record} (exit {p.returncode}): {tail}"
+
+
+def checks(dflow, version, aflow_dir):
+    """The checkers' reports, for the page's invariants panel: {"dflow", "aflow", "errors"}."""
+    out = {"dflow": None, "aflow": None, "errors": []}
+    out["dflow"], e = report("dflow_mesh_check.py" if version == 7 else "dflow_check.py", dflow)
+    if e:
+        out["errors"].append(e)
+    if aflow_dir:
+        out["aflow"], e = report("aflow_check.py", aflow_dir)
+        if e:
+            out["errors"].append(e)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description="Embed timed .dflow records in the resource-occupancy viewer.")
     ap.add_argument("bundle")
     ap.add_argument("--overlay", help="a second record of the same program, joined event by event")
     ap.add_argument("--aflow", help="the run's aflow/ folder, drawn beside A (a version-7 A, in picoseconds)")
+    ap.add_argument("--check", action="store_true", help="run the checkers on A and its aflow, and embed their reports")
     ap.add_argument("-o", "--output", required=True)
     a = ap.parse_args()
     try:
@@ -116,12 +151,15 @@ def main():
             print(f"pack: cannot inline {src}", file=sys.stderr)
             sys.exit(2)
         page = page.replace(tag, f"<script>\n{code}</script>", 1)
-    payload = json.dumps({"a": ea, "b": eb, "f": ef}).replace("<", "\\u003c")
+    ek = checks(a.bundle, ma.get("version"), a.aflow) if a.check else None
+    payload = json.dumps({"a": ea, "b": eb, "f": ef, "k": ek}).replace("<", "\\u003c")
     page = page.replace(MARKER, f"<script>window.OCC_EMBED = {payload};</script>", 1)
     Path(a.output).write_text(page, encoding="utf-8")
     print(f"pack: {a.output} ({len(page) // 1024} KiB, program {ma['program']['name']}, {ma['level']}"
           + (f", overlaid with {mb['level']}" if mb else "")
-          + (f", its aflow version {mf['version']} ({len(mf['nodes'])} nodes)" if mf else "") + ")")
+          + (f", its aflow version {mf['version']} ({len(mf['nodes'])} nodes)" if mf else "")
+          + (f", checked: {sum(len((r or {}).get('violations', [])) for r in (ek['dflow'], ek['aflow']))} violation(s)"
+             + (f", {len(ek['errors'])} checker(s) could not run" if ek['errors'] else "") if ek else "") + ")")
 
 
 if __name__ == "__main__":
