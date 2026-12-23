@@ -206,19 +206,19 @@ def main():
         if code != 2:
             failures.append(f"a negative offset: exit {code}")
         # Unreadable: a table file outside the bundle, even a copy of its own bytes (the debug server runs this, #390 5b).
-        for i, how in enumerate(("dots", "absolute", "link")):
+        for i, how in enumerate(("dots", "absolute", "link", "loop")):
             b = Path(tmp) / f"outside{i}"
             shutil.copytree(fixture, b)
             f = json.loads((b / "manifest.json").read_text())["tables"]["events"]["file"]
             (Path(tmp) / f"elsewhere{i}").mkdir()
             shutil.copy(b / f, Path(tmp) / f"elsewhere{i}" / f)
-            if how == "link":
+            if how in ("link", "loop"):
                 try:
-                    (b / "link.bin").symlink_to(Path(tmp) / f"elsewhere{i}" / f)
+                    (b / "link.bin").symlink_to(Path(tmp) / f"elsewhere{i}" / f if how == "link" else b / "link.bin")
                 except (OSError, NotImplementedError):
                     continue
             name = {"dots": f"../elsewhere{i}/{f}", "absolute": str((Path(tmp) / f"elsewhere{i}" / f).resolve()),
-                    "link": "link.bin"}[how]
+                    "link": "link.bin", "loop": "link.bin"}[how]
             patch_manifest(b, lambda m: m["tables"]["events"].update(file=name))
             code, out = run(b)
             if code != 2 or "Traceback" in out:

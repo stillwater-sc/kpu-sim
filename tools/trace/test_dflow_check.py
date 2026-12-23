@@ -309,7 +309,8 @@ class DflowCheckSelfTest(unittest.TestCase):
         cases = [f"../outside/{f}", str((outside / f).resolve())]
         try:
             (self.b.dir / "link.bin").symlink_to(outside / f)
-            cases.append("link.bin")
+            (self.b.dir / "loop.bin").symlink_to(self.b.dir / "loop.bin")   # a link loop: unreadable, not a traceback
+            cases += ["link.bin", "loop.bin"]
         except (OSError, NotImplementedError):
             pass
         for name in cases:

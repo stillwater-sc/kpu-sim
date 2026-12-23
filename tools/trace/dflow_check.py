@@ -496,8 +496,8 @@ def load(path):
             if (path / f).resolve().parent != path.resolve():
                 raise Unreadable(f"{name}: its file {f!r} leaves the bundle")
             blob = (path / f).read_bytes()
-        except OSError as e:
-            raise Unreadable(str(e))
+        except (OSError, RuntimeError) as e:   # RuntimeError: a link loop, before Python 3.13
+            raise Unreadable(f"{name}: {e}")
         cols = {}
         for c in t["columns"]:
             if not isinstance(c, dict) or not isinstance(c.get("name"), str) or not isinstance(c.get("dtype"), str):

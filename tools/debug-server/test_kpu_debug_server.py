@@ -161,6 +161,16 @@ class ServerTest(unittest.TestCase):
         self.assertIn("ask again", json.loads(body)["error"])
         self.assertEqual(self.srv.check_cache, before)   # nothing cached
 
+    def test_api_check_keeps_no_report_of_a_run_rewritten_while_it_was_checked(self):
+        from unittest import mock
+        before = dict(self.srv.check_cache)
+        states = iter([("state", 1), ("state", 2)])   # the run's files before the checkers, and after: not one state
+        with mock.patch.object(server_module, "fingerprint", side_effect=lambda dirs: next(states)):
+            status, _, body = self.get("/api/check?bundle=/files/machine.dflow/")
+        self.assertEqual(status, 503, body)
+        self.assertIn("ask again", json.loads(body)["error"])
+        self.assertEqual(self.srv.check_cache, before)
+
     def test_api_check_refuses_what_is_no_dflow_under_the_root(self):
         for b in ("", "/files/", "/files/../outside/dflow/", "/files/2026-11-25-mm64/mem.mflow/", "/files/nothing/",
                   "/elsewhere/machine.dflow/"):

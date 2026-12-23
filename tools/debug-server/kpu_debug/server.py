@@ -309,28 +309,37 @@ class Handler(BaseHTTPRequestHandler):
         rel = unquote(b[len("/files/"):]) if b.startswith("/files/") else None   # the page's URL path, as /files/ decodes it
         man = core.confine(self.root, rel.rstrip("/") + "/manifest.json") if rel else None
         body, status = None, HTTPStatus.OK
-        try:
+        changed = {"error": "the run changed while it was checked; ask again"}, HTTPStatus.SERVICE_UNAVAILABLE
+        d = man.parent if man else None
+        up = rel.rstrip("/").rpartition("/")[0] if man else ""   # the run directory, as the URL names it
+        af = core.confine(self.root, (up + "/" if up else "") + "aflow/manifest.json") if man else None
+        dirs = [d] + ([af.parent] if af else []) if man else []
+        try:   # the state first, so the manifest read, the checkers and the cache all answer to one state of the run
+            key = fingerprint(dirs) if man else None
             m = json.loads(man.read_text(encoding="utf-8")) if man else None
             version = m.get("version") if m.get("format") == "kpu-dflow" else None
-        except (OSError, ValueError, AttributeError):
+        except OSError:   # a file went while the run was read: a run being rewritten
+            key, version = None, None
+            if man:
+                body, status = changed
+        except (ValueError, AttributeError):
             version = None
-        if man is None or not isinstance(version, int):
+        if body is not None:
+            pass
+        elif man is None or not isinstance(version, int):
             body, status = {"error": f"no dflow record under the root at {b!r}"}, HTTPStatus.NOT_FOUND
         else:
-            d = man.parent
-            up = rel.rstrip("/").rpartition("/")[0]   # the run directory, as the URL names it: its aflow/ beside dflow/
-            af = core.confine(self.root, (up + "/" if up else "") + "aflow/manifest.json")
-            dirs = [d] + ([af.parent] if af else [])
-            try:   # a run being rewritten can lose a file under us: say so, and cache nothing
-                key = fingerprint(dirs)
-            except OSError as e:
-                key, body, status = None, {"error": f"the run changed while it was read; ask again: {e}"}, \
-                    HTTPStatus.SERVICE_UNAVAILABLE
-            if key is not None:
-                with self.server.check_lock:
-                    body = self.server.check_cache.get(key)
-                if body is None:
-                    body = check_report.checks(d, version, af.parent if af else None)
+            with self.server.check_lock:
+                body = self.server.check_cache.get(key)
+            if body is None:
+                body = check_report.checks(d, version, af.parent if af else None)
+                try:
+                    same = fingerprint(dirs) == key
+                except OSError:
+                    same = False
+                if not same:   # rewritten while it was checked: this report is of no one state, and is not kept
+                    body, status = changed
+                else:
                     with self.server.check_lock:
                         self.server.check_cache = {key: body}   # the latest state's, one run at a time
         data = json.dumps(body, separators=(",", ":")).encode("utf-8")
