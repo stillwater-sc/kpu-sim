@@ -28,7 +28,9 @@ const LAYOUT = { 1: { row: 32, pe: 12, edge: 12, values: false, fires: false },
                  4: { row: 36, pe: 16, edge: 16, values: true, fires: true, receiver: true },
                  5: { row: 36, pe: 16, edge: 16, values: true, fires: true, receiver: true, depths: true },
                  // version 6 (#390): the L2's banks too, which the occupancy page draws; this view reads version 5's
-                 6: { row: 36, pe: 16, edge: 16, values: true, fires: true, receiver: true, depths: true, banks: true } };
+                 6: { row: 36, pe: 16, edge: 16, values: true, fires: true, receiver: true, depths: true, banks: true },
+                 7: { row: 36, pe: 16, edge: 16, values: true, fires: true, receiver: true, depths: true, banks: true,
+                      slots: true } };
 const FIRE_BYTES = 44, RESULT_BYTES = 20, RWORD_BYTES = 12;
 const RWORD_PADDED = 1, RESULT_MERGE = 1;
 // A fire's gates, in the stream's order after its clock (aflow-format.md, version 3); bit i of its binding is GATES[i].
@@ -52,7 +54,7 @@ function view(b) { const a = u8(b); return new DataView(a.buffer, a.byteOffset, 
 function manifest(m) {
   if (!m || m.format !== "kpu-aflow") throw new Error("not a kpu-aflow manifest");
   if (!LAYOUT[m.version] || !Number.isInteger(m.version))
-    throw new Error("aflow version " + m.version + "; this view reads versions 1 to 6");
+    throw new Error("aflow version " + m.version + "; this view reads versions 1 to 7");
   if (!Array.isArray(m.nodes) || !m.nodes.length) throw new Error("the record names no node");
   for (const n of m.nodes) {
     for (const k of ["rows", "cols", "read_delay"])

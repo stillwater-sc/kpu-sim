@@ -15,7 +15,8 @@
 //   results each array result row in the receiving L1 stream buffer: its first word in, whole, and written (version 4);
 //   rwords  every result word into a phase FIFO, steered to its tile and row (version 4);
 //   fifos   each clock the phase FIFOs hold anything or change: every column's two FIFOs' occupancy (version 4);
-//   banks   every L2 bank access, as a port served it: its request's landing, its service, its bank conflicts (version 6).
+//   banks   every L2 bank access, as a port served it: its request's landing, its service, its bank conflicts (version 6);
+//   slots   every L2 slot-pool operation, as the L2 makes it: the slot's state before and after, and why (version 7).
 // Version 2 adds the values, for the value view: each PE location's and edge element's bits, and the rows' words.
 // Version 3 adds the fires, for the array schedule view (#879): what each command waited on, so a bubble names its
 // cause. Version 4 adds the result side (#891 step 5, docs/plans/result-path.md §3.5): the Combiner's receiving
@@ -27,6 +28,8 @@
 // Version 6 (#390, docs/plans/resource-occupancy-per-clock.md §3.1) adds the L2's banks: each access a bank port served,
 // in L2 clocks, with the clocks it waited for its bank's port; the manifest's l2 (the geometry and its clock) and
 // bank_stats (the L2's own counters, which the stream's accesses sum to).
+// Version 7 (#390 step 2) adds the L2's slots: each slot-pool operation (acquire, signal, take, done, release,
+// reacquire) in L2 clocks, with the slot's state before and after and its tile; and the l2 entry's clock phases.
 //
 // It copies the components' state; it never rebuilds it from a formula (the RTL's clocks are a test of the record,
 // test_cycle_aflow_recorder.cpp). It records what the window asks for, the nodes and the clocks [from, to), and stops
@@ -82,10 +85,11 @@ struct AflowRecord {
     }
 };
 
-inline constexpr std::uint32_t kAflowVersion = 6;
+inline constexpr std::uint32_t kAflowVersion = 7;
 inline constexpr std::uint32_t kAflowNever = 0xFFFFFFFFu;   // a row clock that never came (the run stopped first)
 inline constexpr std::size_t kAflowRowBytes = 36, kAflowPeBytes = 16, kAflowLaneBytes = 8, kAflowEdgeBytes = 16,
-                             kAflowFireBytes = 44, kAflowResultBytes = 20, kAflowRwordBytes = 12, kAflowBankBytes = 38;
+                             kAflowFireBytes = 44, kAflowResultBytes = 20, kAflowRwordBytes = 12, kAflowBankBytes = 38,
+                             kAflowSlotBytes = 16;
 
 // A bank access's flags (version 6).
 namespace aflow_bank_flag {
@@ -368,7 +372,8 @@ public:
                                          {"lanes_frames", n->lanes_frames}, {"edges", n->edges_count},
                                          {"words", n->words.size() / 4}, {"fires", n->fires.size()},
                                          {"results", n->results.size()}, {"rwords", n->rwords_count},
-                                         {"fifos_frames", n->fifos_frames}, {"banks", n->banks_count}}},
+                                         {"fifos_frames", n->fifos_frames}, {"banks", n->banks_count},
+                                         {"slots", n->slots_count}}},
                              // Version 6: the L2 (null: not observed), and its counters at the run's end.
                              {"l2", n->l2_config},
                              {"bank_stats", bank_stats},
@@ -376,7 +381,7 @@ public:
                                           {"edges", base + ".edges"}, {"words", base + ".words"},
                                           {"fires", base + ".fires"}, {"results", base + ".results"},
                                           {"rwords", base + ".rwords"}, {"fifos", base + ".fifos"},
-                                          {"banks", base + ".banks"}}}});
+                                          {"banks", base + ".banks"}, {"slots", base + ".slots"}}}});
             r.streams[base + ".rows"] = std::move(rows);
             r.streams[base + ".lanes"] = std::move(n->lanes);
             r.streams[base + ".pes"] = std::move(n->pes);
@@ -387,6 +392,7 @@ public:
             r.streams[base + ".rwords"] = std::move(n->rwords);
             r.streams[base + ".fifos"] = std::move(n->fifos);
             r.streams[base + ".banks"] = std::move(n->banks);
+            r.streams[base + ".slots"] = std::move(n->slots);
         }
         nlohmann::json win = {{"from", window_.from}};
         if (window_.to != std::numeric_limits<Cycle>::max()) win["to"] = window_.to;
@@ -447,6 +453,7 @@ private:
     struct L2Tap : L2::Observer {
         explicit L2Tap(Node& n) : node(n) {}
         void on_access(const L2::Access& a) override { node.on_access(a); }
+        void on_slot(const L2::SlotChange& c) override { node.on_slot(c); }
         Node& node;
     };
     struct ArrayTap : ArrayObserver {
@@ -492,7 +499,7 @@ private:
     struct Node {
         Node(AflowRecorder& r, std::uint32_t n, std::string b, PEArray& a, Streamer& s, Combiner* c, L2* l)
             : rec(r), node(n), block(std::move(b)), array_name(a.name()), array(&a), st(&s), combiner(c), l2(l),
-              l2_config(l ? l2_json(*l) : nlohmann::json(nullptr)),
+              l2_config(l ? l2_json(*l, s) : nlohmann::json(nullptr)),
               bank_stats(l ? l->banks() : std::vector<L2::BankStats>{}),   // sized here: detach's copy allocates nothing
               fifo_depth(c ? c->config().fifo_depth : 0), program(s.program()), R(a.config().rows),
               C(a.config().cols), a_depth(s.a_lanes().capacity()), b_depth(s.b_lanes().capacity()), read_delay(s.config().read_delay),
@@ -507,9 +514,9 @@ private:
         void guarded(Cycle now, F&& f) {
             const std::size_t np = pes.size(), nl = lanes.size(), ne = edges.size(), nr = rows.size(), nw = words.size(),
                               nf = fires.size(), nres = results.size(), nrw = rwords.size(), nff = fifos.size(),
-                              nb = banks.size();
+                              nb = banks.size(), ns = slots.size();
             const std::uint64_t bytes = rec.bytes_, fp = pes_frames, fl = lanes_frames, fe = edges_count,
-                                frw = rwords_count, fff = fifos_frames, fb = banks_count;
+                                frw = rwords_count, fff = fifos_frames, fb = banks_count, fs = slots_count;
             const std::size_t open_rows = open.size();
             try {
                 f();
@@ -524,6 +531,7 @@ private:
                 rwords.resize(nrw);
                 fifos.resize(nff);
                 banks.resize(nb);
+                slots.resize(ns);
                 rec.bytes_ = bytes;
                 pes_frames = fp;
                 lanes_frames = fl;
@@ -531,6 +539,7 @@ private:
                 rwords_count = frw;
                 fifos_frames = fff;
                 banks_count = fb;
+                slots_count = fs;
                 if (open.size() != open_rows) open.clear();   // a row's index the failed append took back: none kept
                 rec.stop(now, StopWhy::out_of_memory);
             }
@@ -554,12 +563,17 @@ private:
         [[nodiscard]] bool in_window(Cycle now) const { return now >= rec.window_.from && now < rec.window_.to; }
 
         // The L2's geometry and clock, for the manifest (version 6).
-        static nlohmann::json l2_json(const L2& l) {
+        static nlohmann::json l2_json(const L2& l, const Streamer& st) {
             const L2::Config& c = l.config();
-            return {{"period_ps", l.domain().period_ps()}, {"slots", c.slots}, {"rows_per_slot", c.rows_per_slot},
+            // The clocks' phases and exact periods (version 7): an L2 clock's edge and a KPU clock's are joined in
+            // picoseconds (A25), each as cycle::Domain::edge computes it, not from the rounded period_ps.
+            const Domain& d = l.domain();
+            const Domain& k = st.domain();
+            return {{"period_ps", d.period_ps()}, {"phase_ps", d.edge(0)}, {"slots", c.slots}, {"rows_per_slot", c.rows_per_slot},
                     {"banks", c.banks}, {"row_bytes", c.row_bytes}, {"read_latency", c.read_latency},
                     {"read_ports", c.read_ports}, {"write_ports", c.write_ports}, {"movers", c.movers},
-                    {"bank_skew", c.bank_skew}};
+                    {"bank_skew", c.bank_skew}, {"period", {d.period_num(), d.period_den()}},
+                    {"kpu_period", {k.period_num(), k.period_den()}}, {"kpu_phase_ps", k.edge(0)}};
         }
         // The KPU clock an L2 clock's edge falls in: the cap and the u32 stop at KPU clocks, as every other stream's.
         [[nodiscard]] Cycle kpu_clock(Cycle l2_now) const {
@@ -597,6 +611,30 @@ private:
                 detail::put16(banks, u16(a.tile.tj));
                 detail::put16(banks, u16(a.tile.tk));
                 ++banks_count;
+            });
+        }
+
+        // Each slot-pool operation, recorded whole, as the accesses are (version 7). Its clock is the L2's.
+        void on_slot(const L2::SlotChange& c) {
+            if (!l2) return;
+            const Cycle now = kpu_clock(c.clock);
+            guarded(now, [&] {
+                if (c.clock >= kAflowNever) {
+                    rec.stop(now, StopWhy::past_u32);
+                    return;
+                }
+                if (!room(now, kAflowSlotBytes)) return;
+                const auto u16 = [](std::uint64_t v) { return static_cast<std::uint32_t>(v > 0xFFFF ? 0xFFFF : v); };
+                detail::put32(slots, c.clock);
+                detail::put16(slots, c.slot);
+                detail::put8(slots, static_cast<std::uint32_t>(c.from));
+                detail::put8(slots, static_cast<std::uint32_t>(c.to));
+                detail::put8(slots, static_cast<std::uint32_t>(c.op));
+                detail::put8(slots, static_cast<std::uint32_t>(c.tile.matrix));
+                detail::put16(slots, u16(c.tile.ti));
+                detail::put16(slots, u16(c.tile.tj));
+                detail::put16(slots, u16(c.tile.tk));
+                ++slots_count;
             });
         }
 
@@ -850,6 +888,8 @@ private:
         L2Tap l2_tap;
         std::vector<std::uint8_t> banks;   // version 6: the L2's accesses
         std::uint64_t banks_count = 0;
+        std::vector<std::uint8_t> slots;   // version 7: the L2's slot-pool operations
+        std::uint64_t slots_count = 0;
         std::vector<Row> rows;
         std::vector<Result> results;
         std::map<std::uint64_t, std::size_t> open;   // (command, row) -> its result row, until written

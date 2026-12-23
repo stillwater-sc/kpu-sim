@@ -77,7 +77,9 @@
 // THE OBSERVER (#390; docs/plans/resource-occupancy-per-clock.md §3.2): one optional pointer, null by default. The L2
 // reports each bank access where a port serves it: the L2 clock its request landed, the clock it was served, the clocks
 // it stood at its queue's head with its bank's ports taken (its bank conflicts, the stalls BankStats counts) and the last
-// of them. The aflow recorder writes them as the banks stream. A null observer costs one test an access.
+// of them. The aflow recorder writes them as the banks stream. It reports each slot-pool operation too, where the L2
+// makes it, with the slot's state before and after (step 2: the slots stream). A null observer costs one test an
+// access or operation.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -152,10 +154,27 @@ public:
         bool merge = false;            // a write: a merge's row
         bool partial = false;          // a read: the Combiner's read of a partial
     };
+    // A slot-pool operation, as the L2 makes it (#390 step 2): the protocol's six steps (timing/slot_pool.hpp).
+    enum class SlotOp : std::uint8_t {
+        Acquire,     // a producer's first row: FREE -> OWNED
+        Signal,      // its last row, the tile-ready token: OWNED -> READY
+        Take,        // a consumer's first read: READY or READING -> READING
+        Done,        // a consumer's last row leaving: READING -> READING, or READY with no reader left
+        Release,     // the program's Release, its credit sent: READY -> FREE
+        Reacquire,   // a merge's first row, the tile kept: READY -> OWNED
+    };
+    struct SlotChange {
+        Cycle clock = 0;   // the L2's
+        std::uint32_t slot = 0;
+        State from = State::Free, to = State::Free;
+        SlotOp op = SlotOp::Acquire;
+        TileID tile{};
+    };
     class Observer {
     public:
         virtual ~Observer() = default;
         virtual void on_access(const Access& a) = 0;
+        virtual void on_slot(const SlotChange&) {}
     };
     // Observe the L2's accesses (null: none, the default).
     void observe(Observer* o) { observer_ = o; }
@@ -297,7 +316,7 @@ public:
                 --in_flight_[r.bank];
                 --rd.in_flight[r.bank];
                 if (r.last) {
-                    pool_.done(r.data.slot, r.data.tile);
+                    pool_op(now, SlotOp::Done, r.data.slot, r.data.tile);
                     if (!r.partial) ++consumers_done_[r.data.slot];
                 }
                 rd.data->push(now, std::move(r.data));
@@ -399,7 +418,7 @@ public:
                                            (c.to == Owner::Panel ? "panel unit's" : "Streamer's") +
                                            " Result, and no such unit takes its credit");
                 if (to->can_push(now)) {
-                    pool_.release(c.slot, c.tile);
+                    pool_op(now, SlotOp::Release, c.slot, c.tile);
                     slots_[c.slot] = Slot{};
                     consumers_done_[c.slot] = 0;
                     to->push(now, SlotCredit{++credit_id_, c.slot});
@@ -636,7 +655,7 @@ private:
             rd.head = Head{};
             const L2RowRead req = rd.reads->pop(now);
             if (req.partial && req.last) ++merge_next_[req.slot];
-            if (req.first) pool_.take(req.slot, req.tile);
+            if (req.first) pool_op(now, SlotOp::Take, req.slot, req.tile);
             const std::size_t at = offset(req.slot, req.row);
             rd.pipe.push_back({now + config_.read_latency, b, req.last,
                                L2RowData{req.id, req.slot, req.row, req.tile,
@@ -648,6 +667,29 @@ private:
             ++banks_[b].reads;
             if (seen) observer_->on_access(*seen);
             moved = true;
+        }
+    }
+
+    // One slot-pool operation, reported to the observer with the slot's state before and after.
+    void pool_op(Cycle now, SlotOp op, std::uint32_t slot, const TileID& tile) {
+        const State from = pool_.state(slot);
+        switch (op) {
+            case SlotOp::Acquire: pool_.acquire(slot, tile); break;
+            case SlotOp::Signal: pool_.signal(slot, tile); break;
+            case SlotOp::Take: pool_.take(slot, tile); break;
+            case SlotOp::Done: pool_.done(slot, tile); break;
+            case SlotOp::Release: pool_.release(slot, tile); break;
+            case SlotOp::Reacquire: pool_.reacquire(slot, tile); break;
+        }
+        if (observer_) {
+            SlotChange c;
+            c.clock = now;
+            c.slot = slot;
+            c.from = from;
+            c.to = pool_.state(slot);
+            c.op = op;
+            c.tile = tile;
+            observer_->on_slot(c);
         }
     }
 
@@ -677,14 +719,14 @@ private:
         Slot& s = slots_[w.slot];
         const State st = pool_.state(w.slot);
         if (st == State::Free && !w.merge) {
-            pool_.acquire(w.slot, w.tile);   // FREE -> OWNED: the Move's first row
+            pool_op(now, SlotOp::Acquire, w.slot, w.tile);   // FREE -> OWNED: the Move's first row
             s = Slot{w.tile, w.rows, 0, std::vector<bool>(w.rows, false)};
             counters().accept();
         } else if (w.merge && st == State::Ready && s.tile == w.tile && s.written == s.rows) {
             if (w.rows != s.rows)
                 throw std::logic_error(where(now) + ": " + row + " merges " + std::to_string(w.rows) +
                                        " rows into a tile of " + std::to_string(s.rows));
-            pool_.reacquire(w.slot, w.tile);   // READY -> OWNED: the merge's first row, the tile kept
+            pool_op(now, SlotOp::Reacquire, w.slot, w.tile);   // READY -> OWNED: the merge's first row, the tile kept
             consumers_done_[w.slot] = 0;       // the residency it follows had all its consumers (its partial's read)
             s.written = 0;
             s.landed.assign(s.rows, false);
@@ -704,7 +746,7 @@ private:
         std::copy(w.bytes.begin(), w.bytes.end(), storage_[b].begin() + offset(w.slot, w.row));
         s.landed[w.row] = true;
         if (++s.written == s.rows) {
-            pool_.signal(w.slot, w.tile);   // OWNED -> READY: the tile-ready token
+            pool_op(now, SlotOp::Signal, w.slot, w.tile);   // OWNED -> READY: the tile-ready token
             // The token for this residency's Feeds, the slot's next Move's in the program.
             const std::uint32_t feeds = feeds_[w.slot].at(moves_[w.slot]);
             const std::uint32_t panel = panel_feeds_[w.slot].at(moves_[w.slot]++);

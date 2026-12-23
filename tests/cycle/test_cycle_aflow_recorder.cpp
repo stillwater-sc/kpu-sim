@@ -432,7 +432,7 @@ TEST_CASE("aflow: each location holds the value the array computes with (version
     const AflowRecord ar = rec.finish(r.kpu.cycle());
     const std::uint32_t R = 4, C = 4, K = 16;
     const Decoded d = decode(ar, 0, R + C);
-    CHECK(ar.manifest["version"] == 6);   // version 6 keeps version 2's values, 3's fires, 4's result side and 5's depths
+    CHECK(ar.manifest["version"] == kAflowVersion);   // later versions keep version 2's values, 3's fires, 4's result side
     CHECK(ar.manifest["nodes"][0]["a_lane_depth"] == R);   // the stream buffers as deep as the array's sides
     CHECK(ar.manifest["nodes"][0]["b_lane_depth"] == C);
     CHECK(ar.manifest["nodes"][0]["values"] == nlohmann::json{{"element", "int8"}, {"accumulator", "int32"}});
@@ -867,6 +867,10 @@ TEST_CASE("aflow: a sequence of 8 tiles streams through stream buffers as deep a
     }
 }
 
+namespace {
+std::map<std::uint32_t, std::size_t> slot_ops(const AflowRecord& ar);   // below, with the version-7 tests
+}  // namespace
+
 TEST_CASE("aflow: a merge's fire waits on its staged partial, the slot gate (version 3)", "[cycle][aflow][dmm]") {
     // C += A.B (--init accumulate): each result merges into the partial its L2 slot holds, admitted by the Combiner's
     // staged token, not a credit. The Streamer keeps each staged partial as its arrival clock (CodeRabbit's local
@@ -899,6 +903,11 @@ TEST_CASE("aflow: a merge's fire waits on its staged partial, the slot gate (ver
         CHECK(f.slot <= f.fired);
     }
     CHECK(merges > 0);
+    // Version 7: each merge reacquires its slot, READY -> OWNED with its tile kept, and signals it READY again.
+    const std::map<std::uint32_t, std::size_t> ops = slot_ops(ar);
+    const auto count = [&](L2::SlotOp op) { return ops.count(std::uint32_t(op)) ? ops.at(std::uint32_t(op)) : 0; };
+    CHECK(count(L2::SlotOp::Reacquire) > 0);
+    CHECK(count(L2::SlotOp::Signal) == count(L2::SlotOp::Acquire) + count(L2::SlotOp::Reacquire));
 }
 
 TEST_CASE("aflow: a vector row's words are its operand's, a rowsum's in_cols", "[cycle][aflow][dmm]") {
@@ -1207,7 +1216,7 @@ TEST_CASE("aflow: every L2 bank access, as a port served it, sums to the L2's ow
     REQUIRE(mr.run.ok);
     REQUIRE(mr.records.aflow);
     const AflowRecord& ar = *mr.records.aflow;
-    CHECK(ar.manifest["version"] == 6);
+    CHECK(ar.manifest["version"] == kAflowVersion);
     const auto& n0 = ar.manifest["nodes"][0];
     REQUIRE(n0["l2"].is_object());
     const auto& l2 = n0["l2"];
@@ -1284,4 +1293,59 @@ TEST_CASE("aflow: a node recorded without its L2 says so: l2 null, no banks (ver
     CHECK(n0["bank_stats"].is_null());
     CHECK(n0["counts"]["banks"] == 0);
     CHECK(ar.streams.at("node0.banks").empty());
+    CHECK(n0["counts"]["slots"] == 0);
+    CHECK(ar.streams.at("node0.slots").empty());
+}
+
+namespace {
+// Node 0's slot-pool operations (version 7), each checked from the state its slot's last left it in, and counted by
+// operation.
+std::map<std::uint32_t, std::size_t> slot_ops(const AflowRecord& ar) {
+    const auto& n0 = ar.manifest["nodes"][0];
+    const auto& raw = ar.streams.at("node0.slots");
+    REQUIRE(raw.size() % kAflowSlotBytes == 0);
+    REQUIRE(raw.size() / kAflowSlotBytes == n0["counts"]["slots"].get<std::size_t>());
+    Reader b{raw};
+    std::map<std::uint32_t, std::uint32_t> state;   // FREE at the start
+    std::map<std::uint32_t, std::size_t> ops;
+    std::uint32_t prev = 0;
+    while (!b.done()) {
+        const std::uint32_t clock = b.u32(), slot = b.u16(), from = b.u8(), to = b.u8(), op = b.u8();
+        b.u8();
+        b.u16();
+        b.u16();
+        b.u16();
+        CAPTURE(clock, slot, from, to, op);
+        CHECK(clock >= prev);
+        prev = clock;
+        CHECK(from == (state.count(slot) ? state[slot] : 0u));
+        CHECK(op <= std::uint32_t(L2::SlotOp::Reacquire));
+        state[slot] = to;
+        ++ops[op];
+    }
+    return ops;
+}
+}  // namespace
+
+TEST_CASE("aflow: every L2 slot-pool operation, its state before and after (version 7)", "[cycle][aflow][dmm]") {
+    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1.json");
+    const dist::DistributedProgram p = bias_row_program();
+    MachineRunOptions o;
+    o.aflow = AflowWindow{};
+    const MachineRun mr = run_machine(p, s, 0, dist::distributed_inputs(p, 1), o);
+    REQUIRE(mr.run.ok);
+    REQUIRE(mr.records.aflow);
+    const AflowRecord& ar = *mr.records.aflow;
+    const auto& n0 = ar.manifest["nodes"][0];
+    CHECK(n0["streams"]["slots"] == "node0.slots");
+    CHECK(n0["l2"]["phase_ps"] == 0);
+    CHECK(n0["l2"]["kpu_phase_ps"] == 0);
+    std::map<std::uint32_t, std::size_t> ops = slot_ops(ar);   // operator[]: an op not made counts 0
+    // The fixture's tiles each move in, are read and are released; its results are acquired and signalled.
+    CHECK(ops[std::uint32_t(L2::SlotOp::Acquire)] > 0);
+    CHECK(ops[std::uint32_t(L2::SlotOp::Signal)] == ops[std::uint32_t(L2::SlotOp::Acquire)] +
+                                                       ops[std::uint32_t(L2::SlotOp::Reacquire)]);
+    CHECK(ops[std::uint32_t(L2::SlotOp::Take)] > 0);
+    CHECK(ops[std::uint32_t(L2::SlotOp::Done)] == ops[std::uint32_t(L2::SlotOp::Take)]);
+    CHECK(ops[std::uint32_t(L2::SlotOp::Release)] > 0);
 }

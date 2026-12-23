@@ -59,6 +59,8 @@ AFLOW_WIDTHS = {1: {"rows": 32, "edges": 12}, 2: {"rows": 36, "edges": 16, "word
 AFLOW_WIDTHS[5] = AFLOW_WIDTHS[4]
 AFLOW_STREAMS[6] = AFLOW_STREAMS[5] + ("banks",)          # version 6 (#390): the L2's bank accesses
 AFLOW_WIDTHS[6] = {**AFLOW_WIDTHS[5], "banks": 38}
+AFLOW_STREAMS[7] = AFLOW_STREAMS[6] + ("slots",)          # version 7 (#390 step 2): the L2's slot-pool operations
+AFLOW_WIDTHS[7] = {**AFLOW_WIDTHS[6], "slots": 16}
 
 
 def optional_name(kind, key):
@@ -77,9 +79,9 @@ def is_directory(key):
 
 
 def check_aflow(a):
-    """The aflow bundle's shape: a kpu-aflow 1 to 6 manifest, and each node's streams there (four; five in version 2,
+    """The aflow bundle's shape: a kpu-aflow 1 to 7 manifest, and each node's streams there (four; five in version 2,
     with the words; six in version 3, with the fires; nine in version 4, with the receiving buffer's; ten in version
-    6, with the L2's banks),
+    6, with the L2's banks; eleven in version 7, with its slots),
     the fixed-width ones whole. Its invariants are aflow_check.py's (#836 PR 2)."""
     bad = []
     try:
@@ -88,7 +90,7 @@ def check_aflow(a):
         return [f"aflow/manifest.json does not read: {e}"]
     if not isinstance(man, dict) or man.get("format") != "kpu-aflow" or type(man.get("version")) is not int \
             or man["version"] not in AFLOW_STREAMS:
-        return ["aflow/manifest.json is not a version-1 to 6 kpu-aflow manifest"]
+        return ["aflow/manifest.json is not a version-1 to 7 kpu-aflow manifest"]
     want, widths = AFLOW_STREAMS[man["version"]], AFLOW_WIDTHS[man["version"]]
     nodes = man.get("nodes")
     if not isinstance(nodes, list):
