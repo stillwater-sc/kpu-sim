@@ -660,18 +660,19 @@ class OverlayPage(unittest.TestCase):
 
     def page(self, a, b):
         from playwright.sync_api import sync_playwright
-        out = self.tmp / "o.html"
+        out = self.tmp / f"o{len(list(self.tmp.glob('o*.html')))}.html"
         p = pack(a / "dflow", "--aflow", a / "aflow", "--aflow-b", b / "aflow", "-o", out)
         self.assertEqual(p.returncode, 0, p.stderr)
-        pw = sync_playwright().start()
-        self.addCleanup(pw.stop)
-        try:
-            browser = pw.chromium.launch()
-        except Exception as e:
-            self.skipTest(f"no headless Chromium: {e}")
-        self.addCleanup(browser.close)
-        page = browser.new_page(viewport={"width": 1400, "height": 4000})   # every lane on screen, a mesh run's too
-        self.errors = []
+        if not getattr(self, "browser", None):   # one Playwright and one browser a test: its sync API starts once
+            pw = sync_playwright().start()
+            self.addCleanup(pw.stop)
+            try:
+                self.browser = pw.chromium.launch()
+            except Exception as e:
+                self.skipTest(f"no headless Chromium: {e}")
+            self.addCleanup(self.browser.close)
+            self.errors = []
+        page = self.browser.new_page(viewport={"width": 1400, "height": 4000})   # every lane on screen, a mesh run's too
         page.on("pageerror", lambda e: self.errors.append(str(e)))
         page.goto(out.as_uri())
         page.wait_for_function("document.getElementById('notes').textContent.includes(\"B's aflow\")", timeout=30000)
@@ -723,10 +724,11 @@ class OverlayPage(unittest.TestCase):
             for i, x in enumerate(ac._banks(n["raw"]["banks"], [])):
                 bps[(n["node"], i)] = ac._edge(x["served"], l2["period"], l2["phase_ps"])
         pairs = {(n["node"], ia): ib for n in rep["nodes"] for ia, ib in (n.get("streams") or {}).get("banks", {}).get("pairs", [])}
-        crossed = [(node, ia, at) for node, ia, at in o["banks"] if pairs[(node, ia)] != ia]
-        self.assertTrue(crossed, "no pair joins two different indices: the test would not tell a join from a position")
-        for node, ia, at in crossed:
+        for node, ia, at in o["banks"]:   # every outline at B's own time for the access the pair names
             self.assertEqual(at, bps[(node, pairs[(node, ia)])], (node, ia))
+        crossed = [(node, ia) for node, ia, at in o["banks"] if pairs[(node, ia)] != ia]
+        if not crossed:   # a join and a position would agree here: the check above cannot tell them apart
+            self.skipTest("no bank pair of these runs joins two different indices")
         self.assertFalse(page.is_hidden("#diverge"))
         page.click("#diverge")
         v = page.evaluate("OccTest.view()")
@@ -736,12 +738,66 @@ class OverlayPage(unittest.TestCase):
         notes = page.inner_text("#notes")
         self.assertIn(f"first at {first['a_ps']} ps in A, {first['b_ps']} ps in B", notes)
         # a joined bank access's inspector names B's time
+        # a joined bank access's inspector names B's interval; an unjoined one says B has none
         box = page.eval_on_selector("canvas", "c => { const r = c.getBoundingClientRect(); return [r.left, r.right]; }")
-        it = next((i for i in page.evaluate("OccTest.items('bank')")
-                   if box[0] + 200 < i["x"] < box[1] - 20 and i["y"] < 4000), None)
-        self.assertIsNotNone(it, "no bank access in view at the divergence")
-        page.mouse.click(it["x"], it["y"])
-        self.assertRegex(page.inner_text("#inspector"), r"In B: \[\d+, \d+\) ps|B has no item joined to it")
+        joined_at = {(node, ia): at for node, ia, at in o["banks"]}
+        seen = {"joined": False, "unjoined": False}
+        for t0, t1 in ((0, max(bps.values()) + 1000), (min(first["a_ps"], first["b_ps"]) - 2000,
+                                                       max(first["a_ps"], first["b_ps"]) + 2000)):
+            page.evaluate(f"OccTest.show({t0}, {t1})")
+            for i in page.evaluate("OccTest.items('bank')"):
+                if not (box[0] + 200 < i["x"] < box[1] - 20) or i["access"] is None:
+                    continue
+                kind = "joined" if (i["node"], i["access"]) in joined_at else "unjoined"
+                if seen[kind]:
+                    continue
+                page.mouse.click(i["x"], i["y"])
+                text = page.inner_text("#inspector")
+                if kind == "joined":
+                    self.assertIn(f"In B: [{joined_at[(i['node'], i['access'])]}, ", text)
+                else:
+                    self.assertIn("B has no item joined to it", text)
+                seen[kind] = True
+        self.assertTrue(seen["joined"], "no joined bank access was clicked")
+        self.assertEqual(self.errors, [])
+
+    def test_b_is_outlined_where_a_is_out_of_view_and_a_release_is_a_tick(self):
+        if len(RUNS) < 2:
+            self.skipTest("one run given")
+        a, b = RUNS[0], RUNS[1]
+        rep = self.diff(a, b)
+        page = self.page(a, b)
+        # each node's first divergence in each stream: with only B's time in view (A's well outside), B's outline drawn
+        for n in rep["nodes"]:
+            for stream, kind in (("banks", "bank"), ("fires", "streamer")):
+                r = (n.get("streams") or {}).get(stream)
+                f = r and r["first_divergence"]
+                if not f or abs(f["b_ps"] - f["a_ps"]) < 20000:
+                    continue
+                page.evaluate(f"OccTest.show({f['b_ps'] - 5000}, {f['b_ps'] + 5000})")
+                drawn = page.evaluate("OccTest.outlines()")
+                self.assertIn([n["node"], kind, r["first_pair"][0], True], drawn, (n["node"], stream))
+        # a run over itself: every signal and release, a mark, joined too
+        page = self.page(a, a)
+        o = page.evaluate("OccTest.overlay()")
+        self.assertGreater(o["marks"], 0)
+        self.assertEqual(o["marksJoined"], o["marks"])
+
+    def test_a_node_only_one_record_has_is_counted_as_a_node(self):
+        multi = next((r for r in RUNS if len(json.loads((r / "aflow" / "manifest.json").read_text())["nodes"]) > 1), None)
+        if multi is None:
+            self.skipTest("no mesh run given")
+        b = self.tmp / "b"
+        shutil.copytree(multi, b)
+        m = json.loads((b / "aflow" / "manifest.json").read_text())
+        m["nodes"].pop()
+        (b / "aflow" / "manifest.json").write_text(json.dumps(m))
+        page = self.page(multi, b)
+        o = page.evaluate("OccTest.overlay()")
+        self.assertEqual(o["nodesOnly"], 1)
+        notes = page.inner_text("#notes")
+        self.assertIn("; 1 node(s) only one of them has", notes)
+        self.assertNotIn("item(s) only one of them has", notes)   # the node, not counted as an item
         self.assertEqual(self.errors, [])
 
     def test_pack_refuses_b_without_a_or_a_b_it_cannot_join(self):

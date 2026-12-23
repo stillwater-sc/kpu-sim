@@ -163,7 +163,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **B's aflow over A's on the occupancy page** (#390 step 6b). `pack.py --aflow-b` embeds a second run's aflow and
   `aflow_diff.py --pairs`'s join of the two. The page outlines each matched bank access, slot state and Streamer
-  command of B on A's lane at B's time, with each lane's first divergence in red. **aflow divergence** frames A's
+  command of B on A's lane at B's time, with each node's first divergence in each stream in red (a slot's signal or release as a tick). **aflow divergence** frames A's
   item and B's outline together. The page draws the join and computes none of its own.
 
 - **`aflow_diff.py`: two aflow records joined by identity** (#390 step 6a). The tool joins two records of one program,

@@ -77,7 +77,7 @@ reads it when it opens the dflow through the debug server (`?bundle=<run>/dflow/
   ```
 - **B's aflow over A's** (#390 step 6b). `pack.py --aflow-b <b>/aflow` embeds a second run's aflow beside A's, along
   with `aflow_diff.py`'s join of the two (`--json --pairs`). Each matched B item is outlined on A's lane at B's time:
-  a bank access, a slot state and a Streamer command. Each lane's first divergence is outlined in red. **aflow
+  a bank access, a slot state and a Streamer command. Each node's first divergence in each stream (banks, slots, fires) is outlined in red; a slot's signal or release is a tick. **aflow
   divergence** frames the earliest divergence, A's item and B's outline together. An inspector gives B's time, or
   says B has no item joined to it. The page computes no join of its own. A pair of records that `aflow_diff.py`
   cannot join is refused when packing.
