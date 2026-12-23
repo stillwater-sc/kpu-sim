@@ -443,6 +443,31 @@ class Page(unittest.TestCase):
                     page.click("#fold")
                     self.assertEqual(page.evaluate("parseFloat(document.getElementById('cv').style.height)"), folded)
                     self.assertEqual(errors, [])
+                    # #390 step 4b: an aflow item links to the array page at its clock, on its node, and back
+                    port = srv.server_port
+                    it = page.evaluate("OccTest.items('streamer')")[0]
+                    page.mouse.click(it["x"], it["y"])
+                    href = page.get_attribute("#arraylink", "href")
+                    self.assertEqual(href, f"/view/array/index.html?bundle=/files/run/aflow/&node={it['node']}&ps={round(it['from'])}")
+                    page.click("#arraylink")
+                    page.wait_for_selector("#occlink:not([hidden])", timeout=20000)
+                    period = json.loads((Path(RUNS[0]) / "aflow" / "manifest.json").read_text())["clock"]["period_ps"]
+                    clock = int(it["from"] // period)
+                    self.assertEqual(page.input_value("#clock"), str(clock))
+                    back = page.get_attribute("#occlink", "href")
+                    self.assertEqual(back, f"/view/occupancy/index.html?bundle=/files/run/dflow/&ps={round(clock * period)}")
+                    page.click("#occlink")
+                    page.wait_for_function("window.OccTest && OccTest.cursor() !== null", timeout=20000)
+                    self.assertEqual(page.evaluate("OccTest.cursor()"), round(clock * period))
+                    v = page.evaluate("OccTest.view()")
+                    self.assertAlmostEqual((v["t0"] + v["t1"]) / 2, clock * period, delta=1)
+                    # a clock that is not one opens the whole run, unmarked
+                    page.goto(f"http://127.0.0.1:{port}/view/occupancy/index.html?bundle=/files/run/dflow/&ps=abc")
+                    page.wait_for_function("document.getElementById('notes').textContent.includes('aflow version')",
+                                           timeout=20000)
+                    self.assertIsNone(page.evaluate("OccTest.cursor()"))
+                    self.assertEqual(page.evaluate("OccTest.view().t0"), 0)
+                    self.assertEqual(errors, [])
                     # an aflow that cannot be read takes the one before it off the page (CodeRabbit on #981)
                     bad = root / "bad"
                     bad.mkdir()

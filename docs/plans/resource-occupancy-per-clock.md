@@ -239,7 +239,10 @@ Each step is one PR, with the viewer kept in lock step: every view reads what it
    back, and the checkers' JSON in the page. Three PRs:
    - **4a, the Streamer lane** (one per node, from `fires`): each command from its fire to its last element out, its
      wait as a stub, its gates in the inspector, lit for every tile its rows move. `pack.py --aflow` packs `fires`.
-   - **4b, the links to the array page** at a clock, and back.
+   - **4b, the links to the array page** at a clock, and back. They meet in picoseconds, which the array page already
+     takes (`?ps=`, its clock `floor(ps / period)`). A served occupancy page's aflow item links to
+     `/view/array/index.html?bundle=<run>/aflow/&node=<n>&ps=<its start>`, and the array page's bar links to
+     `/view/occupancy/index.html?bundle=<run>/dflow/&ps=<its clock's>`, which centres the view there and marks it.
    - **4c, the invariants panel.**
 5. **The bubbles' causes reach the banks.** A fire's gate "a tile not yet in L2" names the bank accesses its tile was
    waiting on; a stall the Combiner's time hides is shown as hidden, not as a delay (#390's comment, 5 and 6).

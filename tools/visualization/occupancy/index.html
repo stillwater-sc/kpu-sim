@@ -367,6 +367,8 @@ globalThis.OccCore = (() => {
   const $ = id => document.getElementById(id);
   const cv = $("cv"), ctx = cv.getContext("2d");
   let A = null, B = null, J = null, F = null, sel = -1, view = { t0: 0, t1: 1 }, hit = [];
+  // The clock another view sent this one to (?ps=, the array page's link, #390 step 4b): centred and marked.
+  let cursor = null;
   // F: the aflow lanes beside A ({ lanes, slotNodes, notes, producer }), null without one. A record's own slot lanes
   // replace the holdings A's dflow derives for that node's L2; an L1 group lane shows its members when open.
   const LANE_H = 18, GUTTER = 150, TOP = 22;
@@ -379,7 +381,7 @@ globalThis.OccCore = (() => {
     try { R = C.parse(files); } catch (e) { fail("Cannot read this bundle: " + e.message); return; }
     fail("");
     // A new A drops the old overlay and its join before anything draws.
-    if (which === "b") { B = R; J = null; } else { A = R; B = null; J = null; F = null; sel = -1; fit(); }
+    if (which === "b") { B = R; J = null; } else { A = R; B = null; J = null; F = null; sel = -1; cursor = null; fit(); }
     let refused = "";
     if (A && B) {
       try { J = C.join(A, B); } catch (e) { B = null; J = null; refused = e.message; }
@@ -413,6 +415,16 @@ globalThis.OccCore = (() => {
                     "a thick stub the clocks it stalled on its bank, red for a Streamer read.", ...F.notes] : [];
     $("notes").textContent = [nm.length ? "Not modelled by this record:\n" + nm.join("\n") : "", ...(R.notes || []), ...af]
       .filter(Boolean).join("\n");
+  }
+  // Open at a clock in picoseconds (?ps=): the view centred on it, a fiftieth of the run wide, and marked. A value
+  // that is no clock, or past the run, opens the whole run unmarked.
+  function at(ps) {
+    const t = ps === null || ps === "" ? NaN : Number(ps);
+    if (!A || !Number.isFinite(t) || t < 0 || t > A.cycles) return;
+    const span = Math.max(1, A.cycles / 50);
+    cursor = t;
+    view = { t0: t - span / 2, t1: t + span / 2 };
+    draw();
   }
   function fit() { if (A) view = { t0: 0, t1: Math.max(1, A.cycles) }; draw(); }
   // The lanes drawn: A's, less the L2 slot holdings of a node whose slots the aflow carries, then the aflow's, an L1
@@ -485,6 +497,10 @@ globalThis.OccCore = (() => {
     if (J && J.first >= 0) {
       const xf = X(E.cycle[J.first]);
       if (xf >= GUTTER && xf <= w) { ctx.fillStyle = css("--credit"); ctx.fillRect(xf, TOP, 1, h - TOP); }
+    }
+    if (cursor !== null) {   // the clock another view opened this one at
+      const xc = X(cursor);
+      if (xc >= GUTTER && xc <= w) { ctx.fillStyle = css("--sel"); ctx.fillRect(xc, 0, 1, h); }
     }
     const lit = t => sel >= 0 && t === sel;
     gutter = [];
@@ -599,6 +615,15 @@ globalThis.OccCore = (() => {
     }
     if (it.tile >= 0) sel = it.tile;
     $("inspector").textContent = s;
+    // served beside its aflow: the array page at this item's clock, on its node (#390 step 4b)
+    if (F && F.base && ln.node !== undefined) {
+      const a = document.createElement("a");
+      a.id = "arraylink";
+      a.href = "/view/array/index.html?bundle=" + encodeURIComponent(F.base).replace(/%2F/g, "/") +
+               "&node=" + encodeURIComponent(ln.node) + "&ps=" + Math.round(it.from);
+      a.textContent = "the array page at this clock";
+      $("inspector").append(" · ", a);
+    }
     $("tile").value = String(sel);
     draw();
   }
@@ -726,6 +751,7 @@ globalThis.OccCore = (() => {
       for (const n of names) files[n] = await get(n);
       if (g !== gen.a) return;   // a folder was picked meanwhile
       load(files, "a");
+      at(new URLSearchParams(location.search).get("ps"));
       // A run directory's aflow/ beside its dflow/ (#390 step 3): read when there is one; none is no error.
       const af = new URL("../aflow/", base), gf = ++gen.f;
       const live = () => g === gen.a && gf === gen.f;
@@ -745,7 +771,7 @@ globalThis.OccCore = (() => {
               return r.arrayBuffer();
             })();
       } catch (e) { if (live()) fail("Cannot read the aflow beside it: " + e.message); return; }
-      if (live()) loadAflow(ff);
+      if (live()) { loadAflow(ff); if (F) F.base = af.pathname; }   // served: its lanes link to the array page
     } catch (e) {
       if (g !== gen.a) return;
       fail("Cannot read the bundle at " + base.pathname + ": " + e.message);
@@ -768,6 +794,16 @@ globalThis.OccCore = (() => {
   const b64 = s => { const bin = atob(s), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u.buffer; };
   const unpack = E => { const files = { "manifest.json": E.manifest }; for (const [n, d] of Object.entries(E.bins)) files[n] = b64(d); return files; };
   const served = new URLSearchParams(location.search).get("bundle");
+  // A read-only view of the page for its tests: the view, the cursor, and where each aflow item is drawn.
+  window.OccTest = {
+    view: () => ({ t0: view.t0, t1: view.t1 }), cursor: () => cursor,
+    // in the page's coordinates, for a click
+    items: kind => {
+      const r = cv.getBoundingClientRect();
+      return hit.filter(h => h.af && h.lane.kind === kind)
+        .map(h => ({ x: r.left + (h.x0 + h.x1) / 2, y: r.top + h.y + LANE_H / 2, from: h.af.from, node: h.lane.node }));
+    },
+  };
   if (window.OCC_EMBED) {
     $("loader").hidden = true;
     load(unpack(window.OCC_EMBED.a), "a");

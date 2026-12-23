@@ -477,6 +477,14 @@ function dflowHref(bundlePath, step) {
   return "/view/domainflow/index.html?bundle=" + encodeURIComponent(m[1] + "dflow/").replace(/%2F/g, "/") + "#step=" + step;
 }
 
+// The occupancy page at a clock in picoseconds (#390 step 4b): a machine run's dflow, beside its aflow, the page that
+// draws its banks, slots and L1 lanes on one axis. null for a bundle that is not a run's.
+function occupancyHref(bundlePath, ps) {
+  const m = /^(\/files\/.+\/)aflow\/?$/.exec(bundlePath || "");
+  if (!m || !Number.isFinite(ps)) return null;
+  return "/view/occupancy/index.html?bundle=" + encodeURIComponent(m[1] + "dflow/").replace(/%2F/g, "/") + "&ps=" + Math.round(ps);
+}
+
 // A row's description, for a hover.
 function describeRow(N, r) {
   const f = x => (x === NEVER ? "—" : String(x));
@@ -751,7 +759,7 @@ function describeTile(N, t) {
   return { title: "command " + t.command, lines };
 }
 
-const API = { NEVER, LAYOUT, CLIENTS, SLOT_STATES, SLOT_OPS, GATES, GATE_WORDS, arraySchedule, describeTile, receiver, fifoFrame, describeReceiver, waitCause, rowWords, LOC, LOC_NAMES, EDGE, EDGE_NAMES, PE_FLAG, ROW_FLAG, ALU_CLASSES,
+const API = { occupancyHref, NEVER, LAYOUT, CLIENTS, SLOT_STATES, SLOT_OPS, GATES, GATE_WORDS, arraySchedule, describeTile, receiver, fifoFrame, describeReceiver, waitCause, rowWords, LOC, LOC_NAMES, EDGE, EDGE_NAMES, PE_FLAG, ROW_FLAG, ALU_CLASSES,
               manifest, node, pes, grid, dominant, lanes, edgesAt, laneKey, phases, extent, slack, schedule, jumps, fault,
               nodeFor, clockOf, openClock, bufferDepth, activity, nextActive, commandStep, commandParam, dflowHref,
               describeRow, describeEntry, formatValue, systemOf, entryValue, entryAt, partialSums, laneValues };

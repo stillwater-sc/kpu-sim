@@ -58,6 +58,10 @@ reads it when it opens the dflow through the debug server (`?bundle=<run>/dflow/
   L1. A thick stub before it is the clocks it waited past the array's pace, `max(order, interval)`, on its gates. A
   click names its rows, its tiles, each gate's clock, and the gates it waited on. A command lights for every tile its
   rows move.
+- **The array page, at a clock, and back.** Served by the debug server, a click on any aflow lane's interval links
+  to the array page at its clock, on its node. The array page's **occupancy** link opens this page at its clock:
+  `?ps=<picoseconds>` centres the view there, a fiftieth of the run wide, and marks it. A packed or a picked page
+  has no folder to link to, so it shows no link.
 - **Selecting a tile** lights it on these lanes too. The manifest's `tiles` names the L2's tile keys as the dflow names
   its tiles, and a stream buffer's vector is its bank read's tile.
 
