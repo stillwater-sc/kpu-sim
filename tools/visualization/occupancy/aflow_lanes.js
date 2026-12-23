@@ -140,9 +140,19 @@ function rowTiles(N, idx) {
 // the clocks it waited on its binding gates (aflow-format.md: what a command waited on).
 // A command's rows, from its manifest entry: each A lane's ceil(k / depth) vectors, each B lane's, and its init rows
 // (every command of every fixture has them); null for a vector command, whose rows its entry does not count.
-function commandRows(c, depth) {
-  if (!c || c.vector || !depth || !(depth.A > 0) || !(depth.B > 0) || !Number.isInteger(c.k)) return null;
-  return (c.a_lanes || 0) * Math.ceil(c.k / depth.A) + (c.b_lanes || 0) * Math.ceil(c.k / depth.B) + (c.init_lanes || 0);
+// Whether a truncated record holds all of a command's rows. A cap keeps the rows in issue order and drops the tail, and
+// a command's init rows are read before its A and B rows (streamer.hpp, lead_of), so the command is whole when its A
+// and B rows are, counted by side: each lane's ceil(k / depth) vectors. Its init rows cannot be counted from the
+// manifest, which has no init span: an init lane over N L2 rows records N (CodeRabbit on #984). A vector command,
+// or one with a halo or with neither A nor B lanes, is not counted: false, drawn unfinished.
+function commandComplete(c, depth, rows) {
+  if (!c || c.vector || (c.operands && c.operands.halo) || !depth || !(depth.A > 0) || !(depth.B > 0) ||
+      !Number.isInteger(c.k)) return false;
+  const a = c.a_lanes || 0, b = c.b_lanes || 0;
+  if (a + b === 0) return false;
+  let na = 0, nb = 0;
+  for (const r of rows) { if (r.side === "A") ++na; else if (r.side === "B") ++nb; }
+  return na >= a * Math.ceil(c.k / depth.A) && nb >= b * Math.ceil(c.k / depth.B);
 }
 
 // `truncated`: the record's cap stopped it before the run's end, so a command's later rows may be missing: one with
@@ -164,8 +174,7 @@ function streamer(N, kpu, end, rowTile, truncated) {
       if (t === NEVER) cut = true; else last = Math.max(last, t);
     }
     if (truncated) {   // its rows after the cut are not in the record (CodeRabbit's local review of #390 step 4a)
-      const want = commandRows(N.commands.find(c => c.id === f.command), N.laneDepth);
-      if (want === null || rows.length < want) cut = true;
+      if (!commandComplete(N.commands.find(c => c.id === f.command), N.laneDepth, rows)) cut = true;
     }
     const from = kpu(f.fired);
     const to = cut || last < 0 ? Math.max(kpu(f.fired + 1), end) : kpu(last + 1);
@@ -241,7 +250,7 @@ function l1(N, kpu, idx, end, rowTile) {
   return out;
 }
 
-const API = { lanes, clock, tileNamer };
+const API = { lanes, clock, tileNamer, commandComplete };
 if (typeof module !== "undefined" && module.exports) module.exports = API;
 else root.OccAflow = API;
 })(typeof self !== "undefined" ? self : this);
