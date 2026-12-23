@@ -340,7 +340,7 @@ class Handler(BaseHTTPRequestHandler):
                     same = False
                 if not same:   # rewritten while it was checked: this report is of no one state, and is not kept
                     body, status = changed
-                else:
+                elif not body["errors"]:   # a checker that could not run (a timeout, a crash) is run again next time
                     with self.server.check_lock:
                         self.server.check_cache = {key: body}   # the latest state's, one run at a time
         data = json.dumps(body, separators=(",", ":")).encode("utf-8")

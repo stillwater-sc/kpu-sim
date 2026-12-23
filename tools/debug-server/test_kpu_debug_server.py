@@ -189,6 +189,26 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 503, body)
         self.assertEqual(self.srv.check_cache, before)
 
+    def test_api_check_runs_a_failed_check_again_and_keeps_a_clean_one(self):
+        from unittest import mock
+        calls = []
+
+        def checks(errors):
+            def run(d, version, af):
+                calls.append(d)
+                return {"dflow": None if errors else {"violations": []}, "aflow": None, "errors": errors}
+            return run
+        for errors, want in (([], 1), (["dflow_mesh_check.py could not check it: it ran past 600 s"], 2)):
+            with self.subTest(errors=errors):
+                calls.clear()
+                self.srv.check_cache = {}
+                with mock.patch.object(server_module.check_report, "checks", side_effect=checks(errors)):
+                    for _ in range(2):
+                        status, _, body = self.get("/api/check?bundle=/files/machine.dflow/")
+                        self.assertEqual(status, 200, body)
+                        self.assertEqual(json.loads(body)["errors"], errors)
+                self.assertEqual(len(calls), want)   # a clean report once per state; a failed one every time
+
     def test_api_check_refuses_what_is_no_dflow_under_the_root(self):
         for b in ("", "/files/", "/files/../outside/dflow/", "/files/2026-11-25-mm64/mem.mflow/", "/files/nothing/",
                   "/elsewhere/machine.dflow/"):
