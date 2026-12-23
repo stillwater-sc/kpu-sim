@@ -281,10 +281,24 @@ Each step is one PR, with the viewer kept in lock step: every view reads what it
      from a hidden one. The causes come from the checker's report (decision 6): `pack.py --check` embeds it, and the
      debug server's `/api/check` serves it, both through `tools/trace/check_report.py`. A page with no report shows
      no causes, and says so.
-6. **The RTL beside kpu-sim.** The kpugen exporter writes `aflow` version 6, which kpu-sim specifies (#386's rule:
-   the format is kpu-sim's and the RTL does not fork it). A checked-in RTL record of an 8 × 8 × 16 matmul on a 4 × 4
-   array (OS, WS, IS) is a viewer fixture, and the overlay joins the two runs' bank accesses and slot transitions by
-   identity (command, slot, row, client), with a jump to the first divergence.
+6. **The RTL beside kpu-sim.** The kpugen exporter writes `aflow` (version 7 now), which kpu-sim specifies (#386's
+   rule: the format is kpu-sim's and the RTL does not fork it). A checked-in RTL record of an 8 × 8 × 16 matmul on a
+   4 × 4 array (OS, WS, IS) is a viewer fixture, and the overlay joins the two runs' bank accesses and slot transitions by
+   identity, with a jump to the first divergence. Three PRs:
+   - **6a, the join:** `tools/trace/aflow_diff.py` joins two records node by node, on identity, never on position:
+     - a bank access by its client, kind, slot, row and tile;
+     - a slot operation by its slot, op and tile;
+     - a fire by its command;
+     - in each case, the n-th such item.
+
+     A tile is its name in `tiles`, never the run's key for it. Bank and port are placement: a matched access whose
+     bank or port differs is reported as placed differently. Times are compared in picoseconds, each record by its own
+     clocks. The tool reports the one-sided items, the first and largest divergence, and the accesses placed
+     differently. `aflow_diff_selftest` runs it on the merge and mesh runs, each against edited copies of itself.
+   - **6b, the overlay:** the occupancy page takes a second aflow (B), draws each matched item's other time beside it,
+     and jumps to the first divergence that `aflow_diff.py` reports.
+   - **6c, the RTL record:** the checked-in fixture. Until kpugen writes one, a hand-written RTL-level sample stands in,
+     as `dflow_rtl_sample.py` did for #386.
 
 Steps 1 and 2 are the record, 3 and 4 the view; 5 and 6 can follow in either order.
 

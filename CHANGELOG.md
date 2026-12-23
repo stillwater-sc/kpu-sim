@@ -168,6 +168,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the debug server's new `/api/check` serves it beside a run's aflow. Both run the checkers through one module,
   `tools/trace/check_report.py`. A page with no report says its causes are not shown.
 
+- **`aflow_diff.py`: two aflow records joined by identity** (#390 step 6a). The tool joins two records of one program,
+  node by node:
+  - bank accesses by client, kind, slot, row and tile;
+  - slot operations by slot, op and tile;
+  - fires by command.
+
+  A tile is joined by its name, never by the run's key for it. Times are compared in picoseconds, each record by its
+  own clocks. The report gives the items only one record has, the first and largest divergence, and the accesses on
+  another bank or port. Exit 0 when the records are the same within the tolerance, 1 when they differ, and 2 when a
+  record cannot be read. It is the join for the RTL's record beside kpu-sim's, which comes in steps 6b and 6c.
+
 - **The bubbles' bank causes: A27 and `aflow_check.py --summary`'s bank waits** (#390 step 5a). The checker joins a
   fire's binding gate to the bank accesses it waited on, from the record alone: an operand gate to its tile's fill
   (the writes into its slot from the acquire to the signal), the result-slot gate to the slot's writeback (the reads
