@@ -506,6 +506,12 @@ if(KPU_BUILD_TESTS)
         add_test(NAME aflow_check_mesh
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/aflow_check.py ${_aflow_mesh}/aflow)
         set_tests_properties(aflow_check_mesh PROPERTIES LABELS "program;driver;cycle;dmm;aflow" FIXTURES_REQUIRED aflow_mesh)
+        # Two aflow records joined by identity (#390 step 6a): each against itself, and against edited copies of itself;
+        # the mesh run's tiles are joined by name.
+        add_test(NAME aflow_diff_selftest
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_aflow_diff.py ${_aflow_merge}/aflow ${_aflow_mesh}/aflow)
+        set_tests_properties(aflow_diff_selftest PROPERTIES FIXTURES_REQUIRED "aflow_merge;aflow_mesh"
+                             LABELS "program;driver;cycle;dmm;aflow")
         # The occupancy page's aflow lanes (#390 step 3): the banks, the slots and the L1 stream buffers beside the run's
         # dflow, under Node against the checker's reading, and the page served in a headless Chromium (else it skips).
         add_test(NAME occupancy_aflow_lanes
