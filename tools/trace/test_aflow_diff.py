@@ -178,6 +178,57 @@ class DiffTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("not whole", rep["error"])
 
+    def unobserve(self, copy):
+        """`copy`'s every L2 not observed: no l2, no bank_stats, empty banks and slots."""
+        for i, n in enumerate(copy.manifest["nodes"]):
+            n["l2"] = None
+            n.pop("bank_stats", None)
+            for st in ("banks", "slots"):
+                (copy.dir / n["streams"][st]).write_bytes(b"")
+        copy.save()
+
+    def test_with_no_l2_the_fires_are_timed_by_the_manifests_kpu_clock(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        a = Copy(self.bundle, td.name)
+        self.unobserve(a)
+        self.unobserve(self.b)
+        self.b.manifest["clock"]["period_ps"] *= 2   # B's KPU clock half as fast: every fire twice as late
+        self.b.save()
+        code, rep = run(a.dir, self.b.dir)
+        self.assertEqual(code, 1, rep)
+        f = self.streams(rep)["fires"]["first_divergence"]
+        self.assertEqual(f["b_ps"], 2 * f["a_ps"])
+        self.assertNotIn("banks", self.streams(rep))
+        code, rep = run(a.dir, a.dir)
+        self.assertEqual(code, 0, rep)
+        del self.b.manifest["clock"]["period_ps"]   # no clock to time them by: unreadable, never clocks taken as ps
+        self.b.save()
+        code, rep = run(a.dir, self.b.dir)
+        self.assertEqual(code, 2, rep)
+
+    def test_a_record_before_version_7_exits_2(self):
+        self.b.manifest["version"] = 6   # no slots, and an L2 clock with no phase: its times are not exact
+        self.b.save()
+        code, rep = run(self.bundle, self.b.dir)
+        self.assertEqual(code, 2, rep)
+        code, rep = run(self.b.dir, self.bundle)
+        self.assertEqual(code, 2, rep)
+
+    def test_a_node_only_one_record_has_is_still_read_whole(self):
+        if len(self.b.manifest["nodes"]) < 2:
+            self.skipTest("a one-node run")
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        a = Copy(self.bundle, td.name)
+        last = a.manifest["nodes"][-1]
+        p = a.dir / last["streams"]["banks"]
+        p.write_bytes(p.read_bytes() + b"\x00")   # the node B lacks, its banks not whole records
+        self.b.manifest["nodes"].pop()
+        self.b.save()
+        code, rep = run(a.dir, self.b.dir)
+        self.assertEqual(code, 2, rep)
+
     def test_the_text_report_names_the_first_divergence(self):
         acc = self.b.records("banks")
         i = max(range(len(acc)), key=lambda j: acc[j]["served"])

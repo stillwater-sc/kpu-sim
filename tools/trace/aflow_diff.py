@@ -4,9 +4,9 @@ aflow_diff.py -- join two PE-array dataflow records access by access, and say wh
 
     python3 tools/trace/aflow_diff.py <a/aflow> <b/aflow> [--json] [--tolerance-ps N] [--show K]
 
-Two aflow records of the same program -- kpu-sim's (kpu-run --aflow) and the RTL's, which writes the same format
-(#386's rule: the format is kpu-sim's, and the RTL does not fork it), or two kpu-sim runs on different decks -- are
-joined node by node (the manifest's `node`) on three streams, each by identity, never by position:
+Two aflow records (version 7) of the same program -- kpu-sim's (kpu-run --aflow) and the RTL's, which writes the
+same format (#386's rule: the format is kpu-sim's, and the RTL does not fork it), or two kpu-sim runs on different
+decks -- are joined node by node (the manifest's `node`) on three streams, each by identity, never by position:
 
     banks   (client, kind, slot, row, tile), the n-th such access in service order
     slots   (slot, op, tile), the n-th such operation in order
@@ -20,7 +20,8 @@ reported as placed differently, once per access, and is still compared in time.
 
 Times are compared in picoseconds, each record's clocks converted by its own L2 and KPU periods and phases (the two
 runs need not share a clock): a bank access at its served edge, a slot operation at its L2 edge, a fire at its KPU
-edge. A node whose L2 neither record observed is joined on its fires only.
+edge. A node whose L2 was not observed is joined on its fires only, on the manifest's KPU clock. A record before
+version 7 is refused (exit 2): its L2 clock has no phase, so its times are not exact, and it has no slots.
 
 It reports, per node and stream:
   - the items only one record has, by key (the first --show of them);
@@ -61,7 +62,8 @@ def _keyed(items, key):
 
 
 def tile_of(names):
-    """An item's tile identity: its name when `names` (the manifest's tiles) names its key, else (matrix, ti, tj, tk)."""
+    """An item's tile identity: its name when `names` (the manifest's tiles) names its key, else its matrix and
+    indices."""
     def tile(it):
         if it["matrix"] == 0 and str(it["ti"]) in names and it["tj"] == 0 and it["tk"] == 0:
             return names[str(it["ti"])]
@@ -69,19 +71,22 @@ def tile_of(names):
     return tile
 
 
-def streams(node, names=None):
-    """A node's joinable streams: {stream: ({(key, n): item}, time_ps(item) -> int, name(key) -> str)}, `names` the
-    manifest's tiles. Raises ac.Unreadable on a stream that is not whole records."""
+def streams(node, manifest):
+    """A node's joinable streams: {stream: ({(key, n): item}, time_ps(item) -> int, name(key) -> str)}, from its
+    record's manifest (its tiles and KPU clock). Raises ac.Unreadable on a stream that is not whole records."""
     raw, bad, out, l2 = node["raw"], [], {}, node["l2"]
+    names = manifest.get("tiles")
     tile = tile_of(names if isinstance(names, dict) else {})
-    if l2 is not None and "period" in l2:   # version 7: both clocks exact
+    if l2 is not None:   # version 7: both clocks exact, [num, den] and a phase
         lp, lph, kp, kph = l2["period"], l2["phase_ps"], l2["kpu_period"], l2["kpu_phase_ps"]
         l2ps = lambda c: ac._edge(c, lp, lph)
         kpups = lambda c: ac._edge(c, kp, kph)
-    else:
+    else:   # an L2 not observed: the fires only, on the manifest's KPU clock
         l2ps = None
-        period = (node["meta"].get("clock") or {}).get("period_ps") or node.get("period_ps")
-        kpups = (lambda c: round(c * period)) if ac._period(period) else (lambda c: c)
+        period = (manifest.get("clock") or {}).get("period_ps") if isinstance(manifest.get("clock"), dict) else None
+        if not ac._period(period):
+            raise ac.Unreadable(f"node {node['node']}: no L2 observed, and the manifest's clock gives no period_ps")
+        kpups = lambda c: round(c * period)
     if l2ps and "banks" in raw:
         acc = sorted(ac._banks(raw["banks"], bad), key=lambda a: (a["served"], a["bank"], a["port"]))
         out["banks"] = (_keyed(acc, lambda a: (a["client"], a["kind"], a["slot"], a["row"], tile(a))),
@@ -112,7 +117,13 @@ def _tile(t):
 
 
 def diff(a, b, tolerance=0, show=10):
-    """The two loaded records joined (ac.load's): {"nodes": [per node], "differ": bool}."""
+    """The two loaded records joined (ac.load's): {"nodes": [per node], "differ": bool}. Raises ac.Unreadable on a
+    record before version 7, or any node's stream that is not whole records (one only one record has, too)."""
+    for r in (a, b):
+        if r["manifest"].get("version") != 7:
+            raise ac.Unreadable(f"version {r['manifest'].get('version')!r}: aflow_diff joins version 7, whose clocks "
+                                f"(the L2's and the KPU's, each [num, den] and a phase) give every time exactly")
+    sa_all, sb_all = ({n["node"]: streams(n, r["manifest"]) for n in r["nodes"]} for r in (a, b))
     na, nb = ({n["node"]: n for n in r["nodes"]} for r in (a, b))
     out, differ = [], False
     for nid in sorted(set(na) | set(nb), key=lambda x: (x is None, x)):
@@ -120,7 +131,7 @@ def diff(a, b, tolerance=0, show=10):
             out.append({"node": nid, "only_in": "a" if nid in na else "b"})
             differ = True
             continue
-        sa, sb = streams(na[nid], a["manifest"].get("tiles")), streams(nb[nid], b["manifest"].get("tiles"))
+        sa, sb = sa_all[nid], sb_all[nid]
         node = {"node": nid, "streams": {}}
         for s in STREAMS:
             if s not in sa and s not in sb:
@@ -188,7 +199,8 @@ def text(rep, a, b):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("a")
     ap.add_argument("b")
     ap.add_argument("--json", action="store_true")
