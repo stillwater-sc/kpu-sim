@@ -161,6 +161,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The occupancy page draws a run's aflow beside its dflow** (#390 step 3). On the dflow's picosecond axis, it adds
+  three kinds of lane:
+  - **L2 banks,** one lane per bank: each access over the clock it was served in, coloured by client, with its queued
+    time and its bank stalls before it. A Streamer read's stalls are red.
+  - **L2 slots, from the record's own slot operations:** OWNED, READY and READING, with the tile-ready tokens and the
+    credits. These replace the holdings derived from the dflow.
+  - **L1 stream buffers,** one lane per buffer, folded by side: the Streamer's vector writes, the streams into the array,
+    the init rows, each receiver column's words in, and the rows the Combiner reads out.
+
+  Selecting a tile lights it on every lane. The aflow manifest gains `tiles` (a mesh run's tile keys by name) to join
+  the two records. The page reads the record through the array view's data layer, which now decodes the banks and
+  slots, and `pack.py` inlines it. `test_viewer_aflow.py` checks the lanes against `aflow_check.py`'s reading and loads
+  the served page in Chromium (`occupancy_aflow_lanes`).
+
 - **The `aflow` record carries every L2 slot-pool operation** (#390 step 2). Version 7 adds a `slots` stream per
   node:
   - **One record per operation**, written where the L2 makes it: acquire, signal (the tile-ready token), take, done,

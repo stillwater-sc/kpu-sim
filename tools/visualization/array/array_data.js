@@ -31,7 +31,11 @@ const LAYOUT = { 1: { row: 32, pe: 12, edge: 12, values: false, fires: false },
                  6: { row: 36, pe: 16, edge: 16, values: true, fires: true, receiver: true, depths: true, banks: true },
                  7: { row: 36, pe: 16, edge: 16, values: true, fires: true, receiver: true, depths: true, banks: true,
                       slots: true } };
-const FIRE_BYTES = 44, RESULT_BYTES = 20, RWORD_BYTES = 12;
+const FIRE_BYTES = 44, RESULT_BYTES = 20, RWORD_BYTES = 12, BANK_BYTES = 38, SLOT_BYTES = 16;
+// The L2's clients (a bank access's `client`, version 6) and the slot pool's states and operations (version 7).
+const CLIENTS = ["streamer read", "writeback read", "partial read", "panel read", "result write", "mover write", "panel write"];
+const SLOT_STATES = ["FREE", "OWNED", "READY", "READING"];
+const SLOT_OPS = ["acquire", "signal", "take", "done", "release", "reacquire"];
 const RWORD_PADDED = 1, RESULT_MERGE = 1;
 // A fire's gates, in the stream's order after its clock (aflow-format.md, version 3); bit i of its binding is GATES[i].
 const GATES = ["order", "interval", "a", "b", "init", "halo", "slot", "drain", "buffer"];
@@ -166,6 +170,30 @@ function node(m, nodeEntry, bufs) {
     }
     N.receiver = { depth: nodeEntry.receiver.fifo_depth, phaseTiles: nodeEntry.receiver.phase_tiles, results, byRow,
                    fifo, words, fb, fifosAt, written };
+  }
+  // The L2 (version 6, #390): its geometry and clocks, and each bank access as a port served it, in service order.
+  // Version 7 adds each slot-pool operation, in the L2's order. Null when the node's L2 was not observed.
+  N.l2 = L.banks && nodeEntry.l2 ? nodeEntry.l2 : null;
+  N.banks = null;
+  N.slots = null;
+  if (N.l2 && bufs.banks) {
+    const bb = view(bufs.banks), banks = [];
+    for (let at = 0; at + BANK_BYTES <= bb.byteLength; at += BANK_BYTES)
+      banks.push({ index: banks.length, requested: bb.getUint32(at, true), served: bb.getUint32(at + 4, true),
+                   stalls: bb.getUint32(at + 8, true), last_stall: bb.getUint32(at + 12, true), bank: bb.getUint16(at + 16, true),
+                   kind: bb.getUint8(at + 18), client: bb.getUint8(at + 19), port: bb.getUint16(at + 20, true),
+                   slot: bb.getUint16(at + 22, true), row: bb.getUint16(at + 24, true), request: bb.getUint32(at + 26, true),
+                   matrix: bb.getUint8(at + 30), flags: bb.getUint8(at + 31), ti: bb.getUint16(at + 32, true),
+                   tj: bb.getUint16(at + 34, true), tk: bb.getUint16(at + 36, true) });
+    N.banks = banks;
+  }
+  if (N.l2 && L.slots && bufs.slots) {
+    const sb = view(bufs.slots), ops = [];
+    for (let at = 0; at + SLOT_BYTES <= sb.byteLength; at += SLOT_BYTES)
+      ops.push({ index: ops.length, clock: sb.getUint32(at, true), slot: sb.getUint16(at + 4, true), from: sb.getUint8(at + 6),
+                 to: sb.getUint8(at + 7), op: sb.getUint8(at + 8), matrix: sb.getUint8(at + 9), ti: sb.getUint16(at + 10, true),
+                 tj: sb.getUint16(at + 12, true), tk: sb.getUint16(at + 14, true) });
+    N.slots = ops;
   }
   // The clocks the view runs over: the record's first clock to its last, inside the window.
   const win = m.window || {};
@@ -723,7 +751,7 @@ function describeTile(N, t) {
   return { title: "command " + t.command, lines };
 }
 
-const API = { NEVER, LAYOUT, GATES, GATE_WORDS, arraySchedule, describeTile, receiver, fifoFrame, describeReceiver, waitCause, rowWords, LOC, LOC_NAMES, EDGE, EDGE_NAMES, PE_FLAG, ROW_FLAG, ALU_CLASSES,
+const API = { NEVER, LAYOUT, CLIENTS, SLOT_STATES, SLOT_OPS, GATES, GATE_WORDS, arraySchedule, describeTile, receiver, fifoFrame, describeReceiver, waitCause, rowWords, LOC, LOC_NAMES, EDGE, EDGE_NAMES, PE_FLAG, ROW_FLAG, ALU_CLASSES,
               manifest, node, pes, grid, dominant, lanes, edgesAt, laneKey, phases, extent, slack, schedule, jumps, fault,
               nodeFor, clockOf, openClock, bufferDepth, activity, nextActive, commandStep, commandParam, dflowHref,
               describeRow, describeEntry, formatValue, systemOf, entryValue, entryAt, partialSums, laneValues };

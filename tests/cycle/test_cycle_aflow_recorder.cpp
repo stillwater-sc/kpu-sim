@@ -1348,4 +1348,28 @@ TEST_CASE("aflow: every L2 slot-pool operation, its state before and after (vers
     CHECK(ops[std::uint32_t(L2::SlotOp::Take)] > 0);
     CHECK(ops[std::uint32_t(L2::SlotOp::Done)] == ops[std::uint32_t(L2::SlotOp::Take)]);
     CHECK(ops[std::uint32_t(L2::SlotOp::Release)] > 0);
+    // The run names its tile keys (#390 step 3): every slot operation's tile (matrix A, ti the key) by its name, the
+    // dflow's spelling ("A[0,1]"), so the occupancy page joins the two records.
+    REQUIRE(ar.manifest.contains("tiles"));
+    const auto& names = ar.manifest["tiles"];
+    Reader b{ar.streams.at("node0.slots")};
+    std::size_t named = 0;
+    while (!b.done()) {
+        b.u32();
+        b.u16();
+        b.u8();
+        b.u8();
+        b.u8();
+        const std::uint32_t matrix = b.u8(), ti = b.u16(), tj = b.u16(), tk = b.u16();
+        CAPTURE(matrix, ti, tj, tk);
+        CHECK(matrix == 0u);
+        CHECK(tj == 0u);
+        CHECK(tk == 0u);
+        REQUIRE(names.contains(std::to_string(ti)));
+        const std::string name = names[std::to_string(ti)].get<std::string>();
+        CHECK(name.find('[') != std::string::npos);
+        CHECK(name.back() == ']');
+        ++named;
+    }
+    CHECK(named > 0);
 }

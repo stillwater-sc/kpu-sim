@@ -1,0 +1,361 @@
+#!/usr/bin/env python3
+"""
+Self-test of the occupancy page's aflow lanes (#390 step 3): a run directory's aflow/ beside its dflow/. The lanes
+(aflow_lanes.js, over the array view's data layer) run in Node, against this script's own reading of the same files
+(tools/trace/aflow_check.py's decoders).
+
+Usage: python3 test_viewer_aflow.py <run dir> [<run dir> ...]   (each with aflow/ and dflow/: kpu-run --run-dir --aflow on)
+
+Exits 0 with a skip when Node is not on PATH.
+
+SPDX-License-Identifier: MIT
+Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
+"""
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1] / "trace"))
+import aflow_check as ac  # noqa: E402
+
+NODE = shutil.which("node")
+RUNS = []
+
+HARNESS = r"""
+const fs = require("fs"), path = require("path");
+const AD = require(process.argv[2]), OA = require(process.argv[3]);
+eval(fs.readFileSync(process.argv[4], "utf8"));
+const C = globalThis.OccCore, run = process.argv[5], drop = process.argv[6] || "";
+function dflow(dir) {
+  const txt = fs.readFileSync(path.join(dir, "manifest.json"), "utf8"), m = JSON.parse(txt), out = { "manifest.json": txt };
+  for (const t of Object.values(m.tables)) { const b = fs.readFileSync(path.join(dir, t.file)); out[t.file] = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); }
+  return out;
+}
+const R = C.parse(dflow(path.join(run, "dflow")));
+const names = new Map();
+for (let t = 0; t < R.tiles; t++) names.set(R.tileName(t), t);
+const dir = path.join(run, "aflow"), m = JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8"));
+if (drop === "slots") { m.version = 6; for (const n of m.nodes) delete n.streams.slots; }
+if (drop === "tiles") delete m.tiles;
+if (drop === "cut") m.truncated_at = Math.floor(m.end / 2);   // a record its cap stopped half way
+if (drop === "window") m.window = { from: 0, to: Math.floor(m.end / 2) };   // frames for half the run, the rest whole
+AD.manifest(m);
+const nodes = m.nodes.map(e => {
+  const bufs = {};
+  for (const [k, f] of Object.entries(e.streams)) bufs[k] = fs.readFileSync(path.join(dir, f));
+  return AD.node(m, e, bufs);
+});
+if (drop === "window" || drop === "held")   // a slot still held at the run's end: its last Release dropped
+  for (const N of nodes) if (N.slots && N.slots.length) {
+    const i = N.slots.map(o => o.op).lastIndexOf(4);
+    if (i >= 0) N.slots.splice(i, 1);
+  }
+let cutRow = null;
+if (drop === "cut") {   // a vector still streaming where the record stops: its first element out, its last not
+  cutRow = nodes[0].rows.find(r => r.side === "A" && r.first_out !== AD.NEVER && r.first_out < m.truncated_at && r.last_out >= m.truncated_at) || null;
+  if (cutRow) cutRow.last_out = AD.NEVER;
+  for (const N of nodes) if (N.l2) {   // and what a cap leaves out: the L2's records past the cut
+    const l2c = OA.clock(N.l2.period, N.l2.period_ps, N.l2.phase_ps), kpu = OA.clock(N.l2.kpu_period, m.clock.period_ps, N.l2.kpu_phase_ps);
+    const stop = kpu(m.truncated_at);
+    if (N.slots) N.slots = N.slots.filter(o => l2c(o.clock) < stop);
+    if (N.banks) N.banks = N.banks.filter(a => l2c(a.served) < stop);
+  }
+}
+const L = OA.lanes(m, nodes, n => names.has(n) ? names.get(n) : -1);
+const pick = it => ({ from: it.from, to: it.to, wait: it.wait ?? null, stall: it.stall ?? null, tile: it.tile, state: it.state ?? null,
+                      access: typeof it.access === "string" ? it.access : null, client: it.client ?? null, cut: !!it.cut,
+                      row: it.row ? it.row.index : null, copy: it.row ? !!(it.row.flags & 32) : null,
+                      index: it.access && typeof it.access === "object" ? it.access.index : it.op ? it.op.index : null });
+process.stdout.write(JSON.stringify({
+  tiles: R.tiles, slotNodes: [...L.slotNodes], notes: L.notes, truncated_at: m.truncated_at ?? null,
+  cutRow: cutRow ? cutRow.index : null, cutNode: cutRow ? nodes[0].node : null,
+  named: [OA.tileNamer({ tiles: { "65535": "X[9,9]", "7": "A[0,1]" } })({ matrix: 0, ti: 0xFFFF, tj: 0, tk: 0 }),
+          OA.tileNamer({ tiles: { "7": "A[0,1]" } })({ matrix: 0, ti: 7, tj: 0, tk: 0 })],
+  lanes: L.lanes.map(l => ({ name: l.name, kind: l.kind, node: l.node, group: !!l.group, member: l.member || null, bank: l.bank ?? null,
+                             slot: l.slot ?? null, items: l.items.map(pick),
+                             marks: (l.marks || []).map(k => ({ at: k.at, mark: k.mark, tile: k.tile })) })) }));
+"""
+
+
+def lanes(run, drop=""):
+    with tempfile.TemporaryDirectory() as td:
+        h = Path(td) / "h.js"
+        h.write_text(HARNESS, encoding="utf-8")
+        core = Path(td) / "core.js"
+        page = (HERE / "index.html").read_text(encoding="utf-8")
+        m = re.search(r'<script id="occ-core">(.*?)</script>', page, re.S)
+        assert m, "index.html has no occ-core script"
+        core.write_text(m.group(1), encoding="utf-8")
+        p = subprocess.run([NODE, str(h), str(HERE.parent / "array" / "array_data.js"), str(HERE / "aflow_lanes.js"),
+                            str(core), str(run), drop], capture_output=True, text=True, timeout=600)
+        assert p.returncode == 0, p.stderr
+        return json.loads(p.stdout)
+
+
+def record(run):
+    """The record and each node's (node, its accesses, its slot operations): every node, not node 0 alone."""
+    rec = ac.load(Path(run) / "aflow")
+    return rec, [(n, ac._banks(n["raw"]["banks"], []) if n["L"].banks else [],
+                  ac._records(n["raw"]["slots"], [], ac.SLOT, ac.SLOT_KEYS, "slots") if n["L"].slots else [])
+                 for n in rec["nodes"]]
+
+
+@unittest.skipUnless(NODE, "node is not on PATH: the page's data layer is not run")
+class AflowLanes(unittest.TestCase):
+    def each(self):
+        for run in RUNS:
+            with self.subTest(run=str(run)):
+                yield run
+
+    def test_a_key_past_the_u16_names_no_tile(self):   # CodeRabbit's local review of #390 step 3a
+        out = lanes(RUNS[0])
+        self.assertEqual(out["named"], ["A#65535,0,0", "A[0,1]"])
+
+    def test_every_bank_access_is_on_its_bank_lane_over_its_served_clock(self):
+        for run in self.each():
+            rec, nodes = record(run)
+            out = lanes(run)
+            for n, acc, _ in nodes:
+                if n["l2"] is None:
+                    continue
+                l2 = n["l2"]
+                banks = {l["bank"]: l for l in out["lanes"] if l["kind"] == "bank" and l["node"] == n["node"]}
+                self.assertEqual(sorted(banks), list(range(l2["banks"])))
+                got = sorted((it["index"], b, it["from"], it["to"], it["wait"], it["stall"]) for b, l in banks.items()
+                             for it in l["items"])
+                edge = lambda c: ac._edge(c, l2["period"], l2["phase_ps"])
+                stall = lambda a: [edge(max(a["requested"], a["last_stall"] - a["stalls"] + 1)), edge(a["last_stall"] + 1)] \
+                    if a["stalls"] else None
+                want = sorted((i, a["bank"], edge(a["served"]), edge(a["served"] + 1),
+                               edge(a["requested"]) if a["requested"] < a["served"] else None, stall(a))
+                              for i, a in enumerate(acc))
+                self.assertEqual(got, want)
+                # a stall is inside the time it was queued, and ends by its service
+                for _, _, f, _, w, s in got:
+                    if s:
+                        self.assertTrue(w is not None and w <= s[0] < s[1] <= f)
+
+    def test_every_tile_the_l2_names_is_a_dflow_tile(self):
+        for run in self.each():
+            out = lanes(run)
+            items = [it for l in out["lanes"] if l["kind"] in ("bank", "slotstate") for it in l["items"]]
+            self.assertTrue(items)
+            self.assertEqual([it for it in items if not 0 <= it["tile"] < out["tiles"]], [])
+            # without the manifest's names, none joins (the record's own fields name no dflow tile)
+            bare = lanes(run, "tiles")
+            self.assertTrue(all(it["tile"] == -1 for l in bare["lanes"] if l["kind"] == "bank" for it in l["items"]))
+
+    def test_each_slot_state_runs_from_its_operation_to_the_next(self):
+        for run in self.each():
+            rec, nodes = record(run)
+            out = lanes(run)
+            self.assertEqual(sorted(out["slotNodes"]), sorted(n["node"] for n, _, _ in nodes if n["l2"] and n["L"].slots))
+            for n, _, ops in nodes:
+                if not (n["l2"] and n["L"].slots):
+                    continue
+                l2 = n["l2"]
+                edge = lambda c: ac._edge(c, l2["period"], l2["phase_ps"])
+                m = rec["manifest"]
+                stop = min(x for x in (m["end"], m.get("truncated_at")) if x is not None)   # the window bounds frames only
+                end = ac._edge(stop, l2["kpu_period"], l2["kpu_phase_ps"])
+                by = {}
+                for o in ops:
+                    by.setdefault(o["slot"], []).append(o)
+                slots = {l["slot"]: l for l in out["lanes"] if l["kind"] == "slotstate" and l["node"] == n["node"]}
+                self.assertEqual(sorted(slots), sorted(by))
+                for s, seq in by.items():
+                    want = []
+                    for i, o in enumerate(seq):
+                        a, b = edge(o["clock"]), edge(seq[i + 1]["clock"]) if i + 1 < len(seq) else end
+                        if o["to"] != ac.FREE and b > a:
+                            want.append((a, b, o["to"]))
+                    self.assertEqual([(it["from"], it["to"], it["state"]) for it in slots[s]["items"]], want)
+                    marks = [(edge(o["clock"]), "token" if o["op"] == 1 else "credit") for o in seq if o["op"] in (1, 4)]
+                    self.assertEqual([(k["at"], k["mark"]) for k in slots[s]["marks"]], marks)
+                    # a slot holds one tile at a time: no two spans overlap
+                    spans = [(it["from"], it["to"]) for it in slots[s]["items"]]
+                    self.assertTrue(all(spans[i][1] <= spans[i + 1][0] for i in range(len(spans) - 1)))
+
+    def test_a_record_its_cap_stopped_says_so_and_draws_nothing_past_it(self):   # CodeRabbit on #981
+        for run in self.each():
+            rec, nodes = record(run)
+            out = lanes(run, "cut")
+            cut = out["truncated_at"]
+            self.assertTrue(any(f"stops at KPU clock {cut}" in x for x in out["notes"]), out["notes"])
+            n = nodes[0][0]
+            stop = ac._edge(cut, n["l2"]["kpu_period"], n["l2"]["kpu_phase_ps"])
+            spans = [it for l in out["lanes"] if l["kind"] == "slotstate" for it in l["items"]]
+            self.assertTrue(spans)
+            self.assertTrue(all(it["to"] <= stop for it in spans), "a slot state runs on past the record's end")
+            # a vector still streaming at the cut is drawn to it, marked so
+            if out["cutRow"] is not None:
+                cuts = [it for l in out["lanes"] if l["kind"] == "l1" and l["member"] and l["node"] == out["cutNode"]
+                        for it in l["items"]
+                        if it["row"] == out["cutRow"] and it["access"] == "stream"]
+                self.assertEqual(len(cuts), 1)
+                self.assertTrue(cuts[0]["cut"])
+                self.assertEqual(cuts[0]["to"], stop)
+
+    def test_a_window_short_of_the_run_leaves_the_lanes_whole(self):   # CodeRabbit on #981
+        for run in self.each():
+            rec, nodes = record(run)
+            whole = lanes(run, "held")
+            short = lanes(run, "window")
+            held = [it for l in whole["lanes"] if l["kind"] == "slotstate" for it in l["items"] if it["state"] == 2]
+            self.assertTrue(held, "no slot is held to the end")
+            self.assertEqual([len(l["items"]) for l in short["lanes"]], [len(l["items"]) for l in whole["lanes"]])
+            self.assertEqual([it["to"] for l in short["lanes"] for it in l["items"]],
+                             [it["to"] for l in whole["lanes"] for it in l["items"]])
+
+    def test_copied_init_rows_name_their_tile(self):   # CodeRabbit on #981
+        for run in self.each():
+            out = lanes(run)
+            copies = [it for l in out["lanes"] if l["kind"] == "l1" and l["member"] for it in l["items"] if it["copy"]]
+            if not copies:
+                continue
+            self.assertTrue(all(it["tile"] >= 0 for it in copies))
+
+    def test_a_version_6_record_has_bank_lanes_and_no_slot_lanes(self):
+        for run in self.each():
+            out = lanes(run, "slots")
+            self.assertEqual(out["slotNodes"], [])
+            self.assertFalse([l for l in out["lanes"] if l["kind"] == "slotstate"])
+            self.assertTrue([l for l in out["lanes"] if l["kind"] == "bank"])
+
+    def test_every_stream_buffer_access_is_on_its_buffers_lane(self):
+        for run in self.each():
+            rec, nodes = record(run)
+            out = lanes(run)
+            for n, _, _ in nodes:
+                self.stream_buffers(rec, n, out)
+
+    def stream_buffers(self, rec, n, out):
+        P = f"l1[{n['node']}]"
+        rows = ac._rows(n["raw"]["rows"], [], n["L"])
+        period = n["l2"]["kpu_period"] if n["l2"] else [round(rec["manifest"]["clock"]["period_ps"]), 1]
+        kpu = lambda c: ac._edge(c, period, n["l2"]["kpu_phase_ps"] if n["l2"] else 0)
+        l1 = {l["name"]: l for l in out["lanes"] if l["kind"] == "l1" and l["node"] == n["node"]}
+        for side, label in (("A", "A"), ("B", "B"), ("I", "init")):
+            mine = [w for w in rows if w["side"] == side]
+            if not mine:
+                continue
+            group = l1[f"{P} {'init rows' if side == 'I' else side + ' lanes'}"]
+            total = 0
+            for lane in sorted({w["lane"] for w in mine}):
+                ln = l1[f"{P} {label} lane {lane}"]
+                want = []
+                for w in (w for w in mine if w["lane"] == lane):
+                    if w["written"] != ac.NEVER:
+                        want.append(("write", kpu(w["written"]), kpu(w["written"] + 1)))
+                    if w["first_out"] != ac.NEVER and w["last_out"] != ac.NEVER:
+                        want.append(("stream", kpu(w["first_out"]), kpu(w["last_out"] + 1)))
+                self.assertEqual([(it["access"], it["from"], it["to"]) for it in ln["items"]], want)
+                self.assertEqual(ln["member"], group["name"])
+                total += len(want)
+            self.assertTrue(group["group"])
+            self.assertEqual(len(group["items"]), total)
+        # every row names its tile when the L2 was observed: a row that read L2 its read's, a copy its source's
+        if n["l2"]:
+            for side in ("A", "B", "init"):
+                for lane in (l for l in l1.values() if l["member"] == f"{P} {'init rows' if side == 'init' else side + ' lanes'}"):
+                    self.assertTrue(all(it["tile"] >= 0 for it in lane["items"]), lane["name"])
+
+    def test_every_receiver_word_and_result_row_is_on_its_lane(self):
+        for run in self.each():
+            rec, nodes = record(run)
+            out = lanes(run)
+            for n, _, _ in nodes:
+                if not n["L"].receiver or not n["meta"].get("receiver"):
+                    continue
+                P = f"l1[{n['node']}]"
+                words = [w for w in ac._records(n["raw"]["rwords"], [], ac.RWORD, ac.RWORD_KEYS, "rwords")
+                         if not w["flags"] & 1]
+                results = [r for r in ac._records(n["raw"]["results"], [], ac.RESULT, ac.RESULT_KEYS, "results")
+                           if r["written"] != ac.NEVER]
+                l1 = {l["name"]: l for l in out["lanes"] if l["kind"] == "l1" and l["node"] == n["node"]}
+                cols = [l for l in l1.values() if l["name"].startswith(f"{P} receiver col ")]
+                self.assertEqual(sum(len(l["items"]) for l in cols), len(words))
+                self.assertEqual(len(l1[f"{P} receivers out"]["items"]), len(results))
+                self.assertEqual(len(l1[f"{P} receivers"]["items"]), len(words) + len(results))
+                if n["l2"]:
+                    self.assertTrue(all(it["tile"] >= 0 for it in l1[f"{P} receivers out"]["items"]))
+
+
+class Page(unittest.TestCase):
+    """The page in a headless Chromium (when Playwright has one), served as the debug server serves it: the viewers
+    under /view/<name>/, the run under /files/, and ?bundle= naming the run's dflow/, its aflow/ found beside it."""
+
+    def test_the_page_draws_a_runs_aflow_beside_its_dflow(self):
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("Playwright is not installed")
+        import functools
+        import http.server
+        import threading
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "view").mkdir()
+            (root / "files").mkdir()
+            (root / "view" / "occupancy").symlink_to(HERE)
+            (root / "view" / "array").symlink_to(HERE.parent / "array")
+            (root / "files" / "run").symlink_to(Path(RUNS[0]).resolve())
+            quiet = type("Quiet", (http.server.SimpleHTTPRequestHandler,), {"log_message": lambda *a: None})
+            srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(quiet, directory=str(root)))
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            try:
+                with sync_playwright() as pw:
+                    try:
+                        browser = pw.chromium.launch()
+                    except Exception as e:          # a Playwright with no Chromium installed
+                        self.skipTest(f"no headless Chromium: {e}")
+                    page = browser.new_page(viewport={"width": 1400, "height": 900})
+                    errors = []
+                    page.on("pageerror", lambda e: errors.append(str(e)))
+                    page.goto(f"http://127.0.0.1:{srv.server_port}/view/occupancy/index.html?bundle=/files/run/dflow/")
+                    page.wait_for_function("document.getElementById('notes').textContent.includes('aflow version')",
+                                           timeout=20000)
+                    self.assertEqual(errors, [])
+                    self.assertEqual(page.inner_text("#err"), "")
+                    notes = page.inner_text("#notes")
+                    self.assertRegex(notes, r"aflow version 7 .*: [1-9]\d* L2 bank lanes, [1-9]\d* L2 slot lanes")
+                    self.assertFalse(page.is_disabled("#fold"))
+                    folded = page.evaluate("parseFloat(document.getElementById('cv').style.height)")
+                    page.click("#fold")
+                    unfolded = page.evaluate("parseFloat(document.getElementById('cv').style.height)")
+                    self.assertGreater(unfolded, folded)    # the L1 buffers' own lanes, drawn
+                    self.assertEqual(page.inner_text("#fold"), "Fold L1")
+                    page.click("#fold")
+                    self.assertEqual(page.evaluate("parseFloat(document.getElementById('cv').style.height)"), folded)
+                    self.assertEqual(errors, [])
+                    # an aflow that cannot be read takes the one before it off the page (CodeRabbit on #981)
+                    bad = root / "bad"
+                    bad.mkdir()
+                    (bad / "manifest.json").write_text(json.dumps({"format": "kpu-aflow", "version": 99}), encoding="utf-8")
+                    try:
+                        page.set_input_files("#pickf", str(bad))
+                    except Exception as e:              # a Playwright without directory uploads
+                        self.skipTest(f"cannot pick a folder here: {e}")
+                    page.wait_for_function("document.getElementById('err').textContent.includes('Cannot read this aflow')",
+                                           timeout=10000)
+                    self.assertNotIn("aflow version", page.inner_text("#notes"))
+                    self.assertTrue(page.is_disabled("#fold"))
+                    self.assertLess(page.evaluate("parseFloat(document.getElementById('cv').style.height)"), folded)
+                    self.assertEqual(errors, [])
+                    browser.close()
+            finally:
+                srv.shutdown()
+
+
+if __name__ == "__main__":
+    RUNS[:] = [Path(a) for a in sys.argv[1:] if Path(a).is_dir()]
+    if not RUNS:
+        sys.exit(__doc__)
+    unittest.main(argv=[sys.argv[0]] + [a for a in sys.argv[1:] if not Path(a).is_dir()])
