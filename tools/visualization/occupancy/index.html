@@ -406,6 +406,8 @@ globalThis.OccCore = (() => {
     const af = F ? [`aflow version ${F.version} (${F.producer}): ${F.lanes.filter(l => l.kind === "bank").length} L2 bank lanes, ` +
                     `${F.lanes.filter(l => l.kind === "slotstate").length} L2 slot lanes from the record's slot operations ` +
                     `(OWNED: filling, READY, READING; a tick: the tile-ready token, red: the credit returned), ` +
+                    `${F.lanes.filter(l => l.kind === "streamer").length} Streamer lanes (each command from its fire to its last element out ` +
+                    "of L1; a thick stub before it, the clocks it waited past the array's pace on its gates), " +
                     `${F.lanes.filter(l => l.kind === "l1" && l.member).length} L1 stream-buffer lanes. A bank access is ` +
                     "coloured by its client, a write outlined; a hairline before it is the time it was queued (its turn or its data), " +
                     "a thick stub the clocks it stalled on its bank, red for a Streamer read.", ...F.notes] : [];
@@ -492,7 +494,7 @@ globalThis.OccCore = (() => {
       ctx.fillStyle = css("--fg");
       ctx.fillText((ln.group ? (ln.open ? "▾ " : "▸ ") : ln.member ? "   " : "") + ln.name, 6, y + LANE_H / 2);
       if (ln.group) gutter.push({ y, lane: ln });
-      if (ln.kind === "bank" || ln.kind === "slotstate" || ln.kind === "l1") { drawAflow(ln, y, w, lit); return; }
+      if (ln.kind === "bank" || ln.kind === "slotstate" || ln.kind === "l1" || ln.kind === "streamer") { drawAflow(ln, y, w, lit); return; }
       if (ln.kind === "process") {
         for (const e of ln.items) {
           const x0 = X(E.cycle[e]), x1 = Math.max(x0 + 1, X(E.end[e]));
@@ -535,7 +537,7 @@ globalThis.OccCore = (() => {
       // culled on all it draws: its queued time and stalls come before its service, and may be in view without it
       const xs = Math.min(x0, it.wait != null ? X(it.wait) : x0, it.stall ? X(it.stall[0]) : x0);
       if (x1 < GUTTER || xs > w) continue;
-      const on = lit(it.tile), dim = sel >= 0 && !on;
+      const on = it.tiles ? it.tiles.some(lit) : lit(it.tile), dim = sel >= 0 && !on;   // a command moves several tiles
       if (it.wait != null) {   // queued from its request (its turn or its data), a hairline
         const xw = Math.max(GUTTER, X(it.wait));
         ctx.fillStyle = css("--muted");
@@ -548,7 +550,8 @@ globalThis.OccCore = (() => {
         ctx.globalAlpha = dim ? 0.3 : 0.9;
         ctx.fillRect(xs, y + LANE_H / 2 - 2, xe - xs, 4);
       }
-      const c = ln.kind === "bank" ? CLIENT_COLOR[it.client] || "--muted" : ln.kind === "slotstate" ? STATE_COLOR[it.state] || "--muted" : L1_COLOR[it.access] || "--muted";
+      const c = ln.kind === "bank" ? CLIENT_COLOR[it.client] || "--muted" : ln.kind === "slotstate" ? STATE_COLOR[it.state] || "--muted"
+              : ln.kind === "streamer" ? "--str" : L1_COLOR[it.access] || "--muted";
       ctx.fillStyle = on ? css("--sel") : css(c);
       ctx.globalAlpha = dim ? 0.3 : 0.9;
       const top = ln.kind === "l1" && (it.access === "write" || it.access === "word" || it.access === "row") ? y + 2 : y + 4;
@@ -576,6 +579,14 @@ globalThis.OccCore = (() => {
           `, port ${a.port}; served at L2 clock ${a.served} [${it.from}, ${it.to}) ps` +
           (a.requested < a.served ? `; requested at L2 clock ${a.requested}, queued ${a.served - a.requested} clock(s), ` +
             (a.stalls ? `${a.stalls} of them stalled on its bank (the last at ${a.last_stall})` : "none of them on its bank") : "; served as requested");
+    } else if (ln.kind === "streamer") {
+      const f = it.fire, at = g => f[g] === AD.NEVER ? null : f[g];
+      const gates = AD.GATES.filter(g => at(g) !== null).map(g => `${g} ${f[g]}${f.bound.includes(g) ? " (waited on)" : ""}`);
+      const tiles = it.tiles.length ? it.tiles.map(t => A.tileName(t)).join(", ") : "no tile the dflow names";
+      s = `${ln.name}: command ${f.command} (${it.rows} rows, of ${tiles}) fired at KPU clock ${f.fired}` +
+          (it.waited ? `, ${it.waited} clock(s) past the array's pace, on ${f.bound.filter(g => g !== "order" && g !== "interval").join(", ") || f.bound.join(", ")}` : ", at the array's pace") +
+          `; its last element out of L1 at ${it.cut ? "no clock the record holds" : it.to + " ps"}. Gates held at: ${gates.join(", ")}` +
+          (f.merge ? "; its slot gate is a merge's staged partial" : "");
     } else if (ln.kind === "slotstate") {
       s = `${ln.name}: ${AD.SLOT_STATES[it.state]} with ${tile} [${it.from}, ${it.to}) ps, from the ${AD.SLOT_OPS[it.op.op]} at L2 clock ${it.op.clock}`;
     } else {

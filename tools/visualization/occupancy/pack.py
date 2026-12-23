@@ -10,7 +10,7 @@ The output needs no server and no other file. Binary columns are embedded as bas
 over ~12 MB of columns is refused; view it from its folder instead.
 
 --aflow embeds the streams the occupancy page's aflow lanes read (#390 step 3c): each node's rows, its
-L2's bank accesses and slot operations, and its receivers' results, words and FIFOs. The PE, lane and
+L2's bank accesses and slot operations, its Streamer's fires, and its receivers' results, words and FIFOs. The PE, lane and
 edge frames, and the rows' words, are the array page's, and the largest by far: they are left out
 (embedded empty), and the page says so. An aflow sits beside a record timed in picoseconds (a run's
 dflow/, version 7), so --aflow refuses a version-6 A.
@@ -31,7 +31,7 @@ HERE = Path(__file__).resolve().parent
 MARKER = "<!--OCC_EMBED-->"
 MAX_BYTES = 12 * 1024 * 1024
 # The aflow streams the occupancy lanes read (aflow_lanes.js); the others are embedded empty.
-AFLOW_STREAMS = ("rows", "banks", "slots", "results", "rwords", "fifos")
+AFLOW_STREAMS = ("rows", "banks", "slots", "results", "rwords", "fifos", "fires")
 
 
 def bundle(path):

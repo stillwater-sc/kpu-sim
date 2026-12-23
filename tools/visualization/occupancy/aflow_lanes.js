@@ -10,6 +10,8 @@
 //     (from its request: waiting for its turn or its data) and, within that, the clocks it stalled on its bank;
 //   - an L2 slot lane per slot, from the record's slot-pool operations (version 7): the states as a strip, the
 //     tile-ready tokens (signal) and the credits (release) marked;
+//   - a Streamer lane per node (version 3's fires): each command from its fire to its last element out of L1, and its
+//     wait past the array's pace (max(order, interval)) before it, with what it waited on;
 //   - an L1 lane per stream buffer (§3.1's table): an A or B lane's vector writes and streams, the init rows, a receiver
 //     column's words in, and the receivers' rows out. A side's lanes fold into one.
 // Every item names the dflow tile it moves (its index in the dflow's tiles, or -1), so selecting a tile lights it here.
@@ -101,14 +103,16 @@ function lanes(m, nodes, tileIndex) {
         }
       }
     }
-    out.push(...l1(N, kpu, idx, end));
+    const rowTile = rowTiles(N, idx);
+    const st = streamer(N, kpu, end, rowTile);
+    if (st) out.push(st);
+    out.push(...l1(N, kpu, idx, end, rowTile));
   }
   return { lanes: out, slotNodes, notes };
 }
 
-// A node's L1 stream-buffer lanes: one per buffer, each side's folded into a group lane (`group`, its members' `member`).
-function l1(N, kpu, idx, end) {
-  const n = N.node, out = [];
+// The tile each Streamer row read: row index -> dflow tile index.
+function rowTiles(N, idx) {
   // The tile each Streamer row read: its bank read's (A25 joins the k-th Streamer read to the k-th row that reads L2).
   const reads = N.banks ? N.banks.filter(a => a.client === STREAMER_READ) : [];
   // A copy (a repeated init row) reads nothing: it takes the tile of the last row read from its slot and row, and the
@@ -127,6 +131,44 @@ function l1(N, kpu, idx, end) {
       lastRead.set(r.slot * 65536 + r.l2_row, idx(a));
     }
   }
+  return rowTile;
+}
+
+// A node's Streamer lane, from its commands' fires (version 3; null without them). A command runs from its fire to
+// its last element out of L1: its rows' last `last_out` (an init row's, its write), the record having no clock of
+// its own for a command's end. Before its fire, the wait past the array's pace: from max(order, interval) to the fire,
+// the clocks it waited on its binding gates (aflow-format.md: what a command waited on).
+function streamer(N, kpu, end, rowTile) {
+  if (!N.fires || !N.fires.length) return null;
+  const n = N.node, byCmd = new Map();
+  for (const r of N.rows) {
+    if (!byCmd.has(r.command)) byCmd.set(r.command, []);
+    byCmd.get(r.command).push(r);
+  }
+  const lane = { name: "streamer[" + n + "]", kind: "streamer", node: n, items: [] };
+  for (const f of N.fires) {
+    if (f.fired === NEVER) continue;
+    const rows = byCmd.get(f.command) || [];
+    let last = -1, cut = false;
+    for (const r of rows) {
+      const t = r.last_out !== NEVER ? r.last_out : r.side === "I" && r.written !== NEVER ? r.written : NEVER;
+      if (t === NEVER) cut = true; else last = Math.max(last, t);
+    }
+    const from = kpu(f.fired);
+    const to = cut || last < 0 ? Math.max(kpu(f.fired + 1), end) : kpu(last + 1);
+    const pace = Math.max(f.order === NEVER ? 0 : f.order, f.interval === NEVER ? 0 : f.interval);
+    const tiles = [...new Set(rows.map(r => rowTile.has(r.index) ? rowTile.get(r.index) : -1).filter(t => t >= 0))];
+    const it = { from, to, tile: tiles.length ? tiles[0] : -1, tiles, fire: f, cut, rows: rows.length,
+                 waited: f.fired > pace ? f.fired - pace : 0 };
+    if (it.waited) it.stall = [kpu(pace), from];
+    lane.items.push(it);
+  }
+  return lane;
+}
+
+// A node's L1 stream-buffer lanes: one per buffer, each side's folded into a group lane (`group`, its members' `member`).
+function l1(N, kpu, idx, end, rowTile) {
+  const n = N.node, out = [];
   const group = (side, label) => ({ name: "l1[" + n + "] " + label, kind: "l1", node: n, side, group: true, open: false, items: [] });
   const sides = { A: group("A", "A lanes"), B: group("B", "B lanes"), I: group("I", "init rows") };
   const members = { A: new Map(), B: new Map(), I: new Map() };

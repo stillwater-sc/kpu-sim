@@ -72,7 +72,8 @@ const L = OA.lanes(m, nodes, n => names.has(n) ? names.get(n) : -1);
 const pick = it => ({ from: it.from, to: it.to, wait: it.wait ?? null, stall: it.stall ?? null, tile: it.tile, state: it.state ?? null,
                       access: typeof it.access === "string" ? it.access : null, client: it.client ?? null, cut: !!it.cut,
                       row: it.row ? it.row.index : null, copy: it.row ? !!(it.row.flags & 32) : null,
-                      index: it.access && typeof it.access === "object" ? it.access.index : it.op ? it.op.index : null });
+                      index: it.access && typeof it.access === "object" ? it.access.index : it.op ? it.op.index : null,
+                      command: it.fire ? it.fire.command : null, tiles: it.tiles ?? null, waited: it.waited ?? null });
 process.stdout.write(JSON.stringify({
   tiles: R.tiles, slotNodes: [...L.slotNodes], notes: L.notes, truncated_at: m.truncated_at ?? null,
   cutRow: cutRow ? cutRow.index : null, cutNode: cutRow ? nodes[0].node : null,
@@ -267,6 +268,39 @@ class AflowLanes(unittest.TestCase):
                 for lane in (l for l in l1.values() if l["member"] == f"{P} {'init rows' if side == 'init' else side + ' lanes'}"):
                     self.assertTrue(all(it["tile"] >= 0 for it in lane["items"]), lane["name"])
 
+    def test_every_streamer_command_runs_from_its_fire_to_its_last_element_out(self):   # #390 step 4a
+        for run in self.each():
+            rec, nodes = record(run)
+            out = lanes(run)
+            for n, _, _ in nodes:
+                rows = ac._rows(n["raw"]["rows"], [], n["L"])
+                fires = [f for f in (ac._fires(n["raw"]["fires"], []) if n["L"].fires else []) if f["fired"] != ac.NEVER]
+                st = [l for l in out["lanes"] if l["kind"] == "streamer" and l["node"] == n["node"]]
+                if not fires:
+                    self.assertEqual(st, [])
+                    continue
+                self.assertEqual(len(st), 1)
+                items = st[0]["items"]
+                self.assertEqual([it["command"] for it in items], [f["command"] for f in fires])
+                kp = lambda c: ac._edge(c, n["l2"]["kpu_period"], n["l2"]["kpu_phase_ps"]) if n["l2"] else c * 1000
+                # every dflow tile a command's rows name, from the L1 lanes the same rows are drawn on
+                l1tiles = {}
+                for l in out["lanes"]:
+                    if l["kind"] == "l1" and l["member"] and l["node"] == n["node"]:
+                        for it in l["items"]:
+                            if it["row"] is not None and it["tile"] >= 0:
+                                l1tiles.setdefault(it["row"], it["tile"])
+                for f, it in zip(fires, items):
+                    mine = [r for r in rows if r["command"] == f["command"]]
+                    last = max(r["last_out"] if r["last_out"] != ac.NEVER else r["written"] for r in mine)
+                    self.assertEqual((it["from"], it["to"]), (kp(f["fired"]), kp(last + 1)), f)
+                    pace = max(f["order"], f["interval"])
+                    self.assertEqual(it["waited"], max(0, f["fired"] - pace))
+                    self.assertEqual(it["stall"], [kp(pace), kp(f["fired"])] if f["fired"] > pace else None)
+                    want = {l1tiles[r["index"]] for r in mine if r["index"] in l1tiles}
+                    self.assertEqual(set(it["tiles"]), want)
+                    self.assertTrue(want, f"command {f['command']} names no tile")
+
     def test_every_receiver_word_and_result_row_is_on_its_lane(self):
         for run in self.each():
             rec, nodes = record(run)
@@ -319,7 +353,7 @@ class Pack(unittest.TestCase):
                 for n in m["nodes"]:
                     for k, name in n["streams"].items():
                         got = base64.b64decode(f["bins"][name])
-                        if k in ("rows", "banks", "slots", "results", "rwords", "fifos"):
+                        if k in ("rows", "banks", "slots", "results", "rwords", "fifos", "fires"):
                             self.assertEqual(got, (run / "aflow" / name).read_bytes(), name)
                         else:
                             self.assertEqual(got, b"", name)
