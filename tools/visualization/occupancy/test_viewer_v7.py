@@ -267,6 +267,8 @@ process.stdout.write(JSON.stringify(r.holds.map(h => [h.tile, h.from, h.to, h.un
 const gen = { a: 0, b: 0 }; const loaded = []; let failed = "";
 const fail = m => { failed = m; };
 const load = (files, which) => loaded.push([Object.keys(files).sort(), which]);
+const aflows = []; const loadAflow = files => aflows.push(Object.keys(files).sort());   // the aflow beside (#390 step 3)
+const aflowManifest = JSON.stringify({ nodes: [{ streams: { rows: "node0.rows", odd: "../y.rows", deep: "a/b.rows" } }] });
 const location = { href: "http://h/view/occupancy/index.html", origin: "http://h" };
 const manifest = JSON.stringify({ tables: { events: { file: "events.bin" }, odd: { file: "../x.bin" } } });
 let release; const gate = new Promise(r => { release = r; });
@@ -274,12 +276,18 @@ let mode = "ok";
 async function fetch(url) {
   await gate;
   if (mode === "fail") return { ok: false, status: 500 };
-  return { ok: true, text: async () => manifest, arrayBuffer: async () => new ArrayBuffer(1) };
+  if (mode === "noaflow" && String(url).includes("/aflow/")) return { ok: false, status: 404 };
+  const text = String(url).endsWith("/aflow/manifest.json") ? aflowManifest : manifest;
+  return { ok: true, text: async () => text, arrayBuffer: async () => new ArrayBuffer(1) };
 }
 """ + fn.group(0) + """
 (async () => {
   let p = openServed("/files/run/dflow/"); release(); await p;
-  const first = JSON.parse(JSON.stringify(loaded));
+  const first = JSON.parse(JSON.stringify(loaded)), firstAflow = JSON.parse(JSON.stringify(aflows));
+  loaded.length = 0; aflows.length = 0;
+  mode = "noaflow";       // a run with no aflow/ beside its dflow/: no aflow, and no error
+  await openServed("/files/run/dflow/");
+  const bare = { loaded: loaded.length, aflows: aflows.length, failed };
   loaded.length = 0;
   mode = "fail";          // the next load fails (HTTP 500) ...
   p = openServed("/files/run/dflow/");
@@ -287,13 +295,17 @@ async function fetch(url) {
   await p;
   const superseded = failed;
   await openServed("http://elsewhere/dflow/");
-  process.stdout.write(JSON.stringify({ first, after: loaded, superseded, failed }));
+  process.stdout.write(JSON.stringify({ first, firstAflow, bare, after: loaded, afterAflow: aflows, superseded, failed }));
 })();""", encoding="utf-8")
         p = subprocess.run([NODE, str(js)], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
         out = json.loads(p.stdout)
         self.assertEqual(out["first"], [[["events.bin", "manifest.json"], "a"]])   # never a path outside the bundle
+        # the aflow beside it, its stream files by name only (#390 step 3)
+        self.assertEqual(out["firstAflow"], [["manifest.json", "node0.rows"]])
+        self.assertEqual(out["bare"], {"loaded": 1, "aflows": 0, "failed": ""})
         self.assertEqual(out["after"], [])
+        self.assertEqual(out["afterAflow"], [])
         self.assertEqual(out["superseded"], "")               # the superseded failure says nothing
         self.assertIn("this page's server", out["failed"])   # a foreign URL is refused
 

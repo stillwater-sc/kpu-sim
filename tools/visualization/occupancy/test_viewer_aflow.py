@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""
+Self-test of the occupancy page's aflow lanes (#390 step 3): a run directory's aflow/ beside its dflow/. The lanes
+(aflow_lanes.js, over the array view's data layer) run in Node, against this script's own reading of the same files
+(tools/trace/aflow_check.py's decoders).
+
+Usage: python3 test_viewer_aflow.py <run dir> [<run dir> ...]   (each with aflow/ and dflow/: kpu-run --run-dir --aflow on)
+
+Exits 0 with a skip when Node is not on PATH.
+
+SPDX-License-Identifier: MIT
+Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
+"""
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1] / "trace"))
+import aflow_check as ac  # noqa: E402
+
+NODE = shutil.which("node")
+RUNS = []
+
+HARNESS = r"""
+const fs = require("fs"), path = require("path");
+const AD = require(process.argv[2]), OA = require(process.argv[3]);
+eval(fs.readFileSync(process.argv[4], "utf8"));
+const C = globalThis.OccCore, run = process.argv[5], drop = process.argv[6] || "";
+function dflow(dir) {
+  const txt = fs.readFileSync(path.join(dir, "manifest.json"), "utf8"), m = JSON.parse(txt), out = { "manifest.json": txt };
+  for (const t of Object.values(m.tables)) { const b = fs.readFileSync(path.join(dir, t.file)); out[t.file] = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); }
+  return out;
+}
+const R = C.parse(dflow(path.join(run, "dflow")));
+const names = new Map();
+for (let t = 0; t < R.tiles; t++) names.set(R.tileName(t), t);
+const dir = path.join(run, "aflow"), m = JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8"));
+if (drop === "slots") { m.version = 6; for (const n of m.nodes) delete n.streams.slots; }
+if (drop === "tiles") delete m.tiles;
+AD.manifest(m);
+const nodes = m.nodes.map(e => {
+  const bufs = {};
+  for (const [k, f] of Object.entries(e.streams)) bufs[k] = fs.readFileSync(path.join(dir, f));
+  return AD.node(m, e, bufs);
+});
+const L = OA.lanes(m, nodes, n => names.has(n) ? names.get(n) : -1);
+const pick = it => ({ from: it.from, to: it.to, wait: it.wait ?? null, stall: it.stall ?? null, tile: it.tile, state: it.state ?? null,
+                      access: typeof it.access === "string" ? it.access : null, client: it.client ?? null,
+                      index: it.access && typeof it.access === "object" ? it.access.index : it.op ? it.op.index : null });
+process.stdout.write(JSON.stringify({
+  tiles: R.tiles, slotNodes: [...L.slotNodes], notes: L.notes,
+  lanes: L.lanes.map(l => ({ name: l.name, kind: l.kind, group: !!l.group, member: l.member || null, bank: l.bank ?? null,
+                             slot: l.slot ?? null, items: l.items.map(pick),
+                             marks: (l.marks || []).map(k => ({ at: k.at, mark: k.mark, tile: k.tile })) })) }));
+"""
+
+
+def lanes(run, drop=""):
+    with tempfile.TemporaryDirectory() as td:
+        h = Path(td) / "h.js"
+        h.write_text(HARNESS, encoding="utf-8")
+        core = Path(td) / "core.js"
+        page = (HERE / "index.html").read_text(encoding="utf-8")
+        m = re.search(r'<script id="occ-core">(.*?)</script>', page, re.S)
+        assert m, "index.html has no occ-core script"
+        core.write_text(m.group(1), encoding="utf-8")
+        p = subprocess.run([NODE, str(h), str(HERE.parent / "array" / "array_data.js"), str(HERE / "aflow_lanes.js"),
+                            str(core), str(run), drop], capture_output=True, text=True, timeout=600)
+        assert p.returncode == 0, p.stderr
+        return json.loads(p.stdout)
+
+
+def record(run):
+    rec = ac.load(Path(run) / "aflow")
+    n = rec["nodes"][0]
+    return rec, n, ac._banks(n["raw"]["banks"], []), \
+        ac._records(n["raw"]["slots"], [], ac.SLOT, ac.SLOT_KEYS, "slots") if n["L"].slots else []
+
+
+@unittest.skipUnless(NODE, "node is not on PATH: the page's data layer is not run")
+class AflowLanes(unittest.TestCase):
+    def each(self):
+        for run in RUNS:
+            with self.subTest(run=str(run)):
+                yield run
+
+    def test_every_bank_access_is_on_its_bank_lane_over_its_served_clock(self):
+        for run in self.each():
+            rec, n, acc, _ = record(run)
+            l2, out = n["l2"], lanes(run)
+            banks = {l["bank"]: l for l in out["lanes"] if l["kind"] == "bank"}
+            self.assertEqual(sorted(banks), list(range(l2["banks"])))
+            got = sorted((it["index"], b, it["from"], it["to"], it["wait"], it["stall"]) for b, l in banks.items()
+                         for it in l["items"])
+            edge = lambda c: ac._edge(c, l2["period"], l2["phase_ps"])
+            stall = lambda a: [edge(max(a["requested"], a["last_stall"] - a["stalls"] + 1)), edge(a["last_stall"] + 1)] \
+                if a["stalls"] else None
+            want = sorted((i, a["bank"], edge(a["served"]), edge(a["served"] + 1),
+                           edge(a["requested"]) if a["requested"] < a["served"] else None, stall(a))
+                          for i, a in enumerate(acc))
+            self.assertEqual(got, want)
+            # a stall is inside the time it was queued, and ends by its service
+            for _, _, f, _, w, s in got:
+                if s:
+                    self.assertTrue(w is not None and w <= s[0] < s[1] <= f)
+
+    def test_every_tile_the_l2_names_is_a_dflow_tile(self):
+        for run in self.each():
+            out = lanes(run)
+            items = [it for l in out["lanes"] if l["kind"] in ("bank", "slotstate") for it in l["items"]]
+            self.assertTrue(items)
+            self.assertEqual([it for it in items if not 0 <= it["tile"] < out["tiles"]], [])
+            # without the manifest's names, none joins (the record's own fields name no dflow tile)
+            bare = lanes(run, "tiles")
+            self.assertTrue(all(it["tile"] == -1 for l in bare["lanes"] if l["kind"] == "bank" for it in l["items"]))
+
+    def test_each_slot_state_runs_from_its_operation_to_the_next(self):
+        for run in self.each():
+            rec, n, _, ops = record(run)
+            l2, out = n["l2"], lanes(run)
+            self.assertEqual(out["slotNodes"], [0])
+            edge = lambda c: ac._edge(c, l2["period"], l2["phase_ps"])
+            end = ac._edge(rec["manifest"]["end"], l2["kpu_period"], l2["kpu_phase_ps"])
+            by = {}
+            for o in ops:
+                by.setdefault(o["slot"], []).append(o)
+            slots = {l["slot"]: l for l in out["lanes"] if l["kind"] == "slotstate"}
+            self.assertEqual(sorted(slots), sorted(by))
+            for s, seq in by.items():
+                want = []
+                for i, o in enumerate(seq):
+                    a, b = edge(o["clock"]), edge(seq[i + 1]["clock"]) if i + 1 < len(seq) else end
+                    if o["to"] != ac.FREE and b > a:
+                        want.append((a, b, o["to"]))
+                self.assertEqual([(it["from"], it["to"], it["state"]) for it in slots[s]["items"]], want)
+                marks = [(edge(o["clock"]), "token" if o["op"] == 1 else "credit") for o in seq if o["op"] in (1, 4)]
+                self.assertEqual([(k["at"], k["mark"]) for k in slots[s]["marks"]], marks)
+                # a slot holds one tile at a time: no two spans overlap
+                spans = [(it["from"], it["to"]) for it in slots[s]["items"]]
+                self.assertTrue(all(spans[i][1] <= spans[i + 1][0] for i in range(len(spans) - 1)))
+
+    def test_a_version_6_record_has_bank_lanes_and_no_slot_lanes(self):
+        for run in self.each():
+            out = lanes(run, "slots")
+            self.assertEqual(out["slotNodes"], [])
+            self.assertFalse([l for l in out["lanes"] if l["kind"] == "slotstate"])
+            self.assertTrue([l for l in out["lanes"] if l["kind"] == "bank"])
+
+    def test_every_stream_buffer_access_is_on_its_buffers_lane(self):
+        for run in self.each():
+            rec, n, _, _ = record(run)
+            out = lanes(run)
+            L = n["L"]
+            rows = ac._rows(n["raw"]["rows"], [], L)
+            kpu = lambda c: ac._edge(c, n["l2"]["kpu_period"], n["l2"]["kpu_phase_ps"])
+            l1 = {l["name"]: l for l in out["lanes"] if l["kind"] == "l1"}
+            for side, label in (("A", "A"), ("B", "B"), ("I", "init")):
+                mine = [w for w in rows if w["side"] == side]
+                if not mine:
+                    continue
+                group = l1[f"l1[0] {'init rows' if side == 'I' else side + ' lanes'}"]
+                total = 0
+                for lane in sorted({w["lane"] for w in mine}):
+                    ln = l1[f"l1[0] {label} lane {lane}"]
+                    want = []
+                    for w in (w for w in mine if w["lane"] == lane):
+                        if w["written"] != ac.NEVER:
+                            want.append(("write", kpu(w["written"]), kpu(w["written"] + 1)))
+                        if w["first_out"] != ac.NEVER and w["last_out"] != ac.NEVER:
+                            want.append(("stream", kpu(w["first_out"]), kpu(w["last_out"] + 1)))
+                    self.assertEqual([(it["access"], it["from"], it["to"]) for it in ln["items"]], want)
+                    self.assertEqual(ln["member"], group["name"])
+                    total += len(want)
+                self.assertTrue(group["group"])
+                self.assertEqual(len(group["items"]), total)
+            # every row that read L2 names its tile
+            for side in "AB":
+                for lane in (l for l in l1.values() if l["member"] == f"l1[0] {side} lanes"):
+                    self.assertTrue(all(it["tile"] >= 0 for it in lane["items"]), lane["name"])
+
+    def test_every_receiver_word_and_result_row_is_on_its_lane(self):
+        for run in self.each():
+            rec, n, _, _ = record(run)
+            out = lanes(run)
+            words = [w for w in ac._records(n["raw"]["rwords"], [], ac.RWORD, ac.RWORD_KEYS, "rwords")
+                     if not w["flags"] & 1]
+            results = [r for r in ac._records(n["raw"]["results"], [], ac.RESULT, ac.RESULT_KEYS, "results")
+                       if r["written"] != ac.NEVER]
+            l1 = {l["name"]: l for l in out["lanes"] if l["kind"] == "l1"}
+            cols = [l for l in l1.values() if l["name"].startswith("l1[0] receiver col ")]
+            self.assertEqual(sum(len(l["items"]) for l in cols), len(words))
+            self.assertEqual(len(l1["l1[0] receivers out"]["items"]), len(results))
+            self.assertEqual(len(l1["l1[0] receivers"]["items"]), len(words) + len(results))
+            self.assertTrue(all(it["tile"] >= 0 for it in l1["l1[0] receivers out"]["items"]))
+
+
+class Page(unittest.TestCase):
+    """The page in a headless Chromium (when Playwright has one), served as the debug server serves it: the viewers
+    under /view/<name>/, the run under /files/, and ?bundle= naming the run's dflow/, its aflow/ found beside it."""
+
+    def test_the_page_draws_a_runs_aflow_beside_its_dflow(self):
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("Playwright is not installed")
+        import functools
+        import http.server
+        import threading
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "view").mkdir()
+            (root / "files").mkdir()
+            (root / "view" / "occupancy").symlink_to(HERE)
+            (root / "view" / "array").symlink_to(HERE.parent / "array")
+            (root / "files" / "run").symlink_to(Path(RUNS[0]).resolve())
+            quiet = type("Quiet", (http.server.SimpleHTTPRequestHandler,), {"log_message": lambda *a: None})
+            srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(quiet, directory=str(root)))
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            try:
+                with sync_playwright() as pw:
+                    try:
+                        browser = pw.chromium.launch()
+                    except Exception as e:          # a Playwright with no Chromium installed
+                        self.skipTest(f"no headless Chromium: {e}")
+                    page = browser.new_page(viewport={"width": 1400, "height": 900})
+                    errors = []
+                    page.on("pageerror", lambda e: errors.append(str(e)))
+                    page.goto(f"http://127.0.0.1:{srv.server_port}/view/occupancy/index.html?bundle=/files/run/dflow/")
+                    page.wait_for_function("document.getElementById('notes').textContent.includes('aflow version')",
+                                           timeout=20000)
+                    self.assertEqual(errors, [])
+                    self.assertEqual(page.inner_text("#err"), "")
+                    notes = page.inner_text("#notes")
+                    self.assertRegex(notes, r"aflow version 7 .*: [1-9]\d* L2 bank lanes, [1-9]\d* L2 slot lanes")
+                    self.assertFalse(page.is_disabled("#fold"))
+                    folded = page.evaluate("parseFloat(document.getElementById('cv').style.height)")
+                    page.click("#fold")
+                    unfolded = page.evaluate("parseFloat(document.getElementById('cv').style.height)")
+                    self.assertGreater(unfolded, folded)    # the L1 buffers' own lanes, drawn
+                    self.assertEqual(page.inner_text("#fold"), "Fold L1")
+                    page.click("#fold")
+                    self.assertEqual(page.evaluate("parseFloat(document.getElementById('cv').style.height)"), folded)
+                    self.assertEqual(errors, [])
+                    browser.close()
+            finally:
+                srv.shutdown()
+
+
+if __name__ == "__main__":
+    RUNS[:] = [Path(a) for a in sys.argv[1:] if Path(a).is_dir()]
+    if not RUNS:
+        sys.exit(__doc__)
+    unittest.main(argv=[sys.argv[0]] + [a for a in sys.argv[1:] if not Path(a).is_dir()])

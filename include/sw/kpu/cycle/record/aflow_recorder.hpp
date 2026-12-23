@@ -255,6 +255,10 @@ public:
     // names command c's step, the domain-flow debugger's for its STREAM event, so the two views link to each other. A
     // command with none (a node not given, a command past its steps) names null.
     void command_steps(std::map<std::uint32_t, std::vector<std::uint64_t>> steps) { steps_ = std::move(steps); }
+    // The run's tile keys' names (#390 step 3): a mesh run's L2 names a tile by its key (matrix A, ti the key), and the
+    // manifest's "tiles" names each ("A[0,1]", as the dflow's tiles are named), so the occupancy page lights a tile's
+    // bank accesses and slot states with the rest of its life. A run that names none writes no "tiles".
+    void tile_names(std::map<std::uint64_t, std::string> names) { tile_names_ = std::move(names); }
 
     [[nodiscard]] std::optional<Cycle> truncated_at() const { return truncated_at_; }
     // Why the recording stopped short of its cap, if it did ("" otherwise): the manifest's "incomplete". Formatted
@@ -406,6 +410,11 @@ public:
                       {"end", end},
                       {"nodes", nodes}};
         r.manifest["truncated_at"] = truncated_at_ ? nlohmann::json(*truncated_at_) : nlohmann::json(nullptr);
+        if (!tile_names_.empty()) {
+            nlohmann::json t = nlohmann::json::object();
+            for (const auto& [k, name] : tile_names_) t[std::to_string(k)] = name;
+            r.manifest["tiles"] = std::move(t);
+        }
         if (!failure.empty()) r.manifest["failure"] = failure;
         if (const std::string why = incomplete(); !why.empty()) r.manifest["incomplete"] = why;
         return r;
@@ -910,6 +919,7 @@ private:
     std::string producer_;
     std::vector<std::unique_ptr<Node>> nodes_;
     std::map<std::uint32_t, std::vector<std::uint64_t>> steps_;   // command_steps()
+    std::map<std::uint64_t, std::string> tile_names_;             // tile_names()
     std::uint64_t bytes_ = 0;
     std::optional<Cycle> truncated_at_;
     enum class StopWhy : std::uint8_t { none, cap, out_of_memory, past_u32 };

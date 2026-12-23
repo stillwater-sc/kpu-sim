@@ -488,6 +488,13 @@ if(KPU_BUILD_TESTS)
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/aflow_check.py ${_aflow_merge}/aflow --summary)
         set_tests_properties(aflow_check_merge PROPERTIES LABELS "program;driver;cycle;dmm;aflow" FIXTURES_REQUIRED aflow_merge
                              PASS_REGULAR_EXPRESSION "reacquire [1-9].*PASS")
+        # The occupancy page's aflow lanes (#390 step 3): the banks, the slots and the L1 stream buffers beside the run's
+        # dflow, under Node against the checker's reading, and the page served in a headless Chromium (else it skips).
+        add_test(NAME occupancy_aflow_lanes
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/occupancy/test_viewer_aflow.py
+                    ${_aflow_run} ${_aflow_merge})
+        set_tests_properties(occupancy_aflow_lanes PROPERTIES FIXTURES_REQUIRED "aflow_run_dir;aflow_merge"
+                             LABELS "program;driver;cycle;dmm;aflow;viewer")
         # The PE-array view (#836 step 3): its data layer, under Node, against this record (node on PATH, else it skips).
         add_test(NAME aflow_array_view
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/array/test_viewer.py ${_aflow_run}/aflow)
