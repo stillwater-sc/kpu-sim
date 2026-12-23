@@ -107,7 +107,7 @@ function lanes(m, nodes, tileIndex) {
       }
     }
     const rowTile = rowTiles(N, idx);
-    const st = streamer(N, kpu, end, rowTile);
+    const st = streamer(N, kpu, end, rowTile, stop < m.end);
     if (st) out.push(st);
     out.push(...l1(N, kpu, idx, end, rowTile));
   }
@@ -141,7 +141,16 @@ function rowTiles(N, idx) {
 // its last element out of L1: its rows' last `last_out` (an init row's, its write), the record having no clock of
 // its own for a command's end. Before its fire, the wait past the array's pace: from max(order, interval) to the fire,
 // the clocks it waited on its binding gates (aflow-format.md: what a command waited on).
-function streamer(N, kpu, end, rowTile) {
+// A command's rows, from its manifest entry: each A lane's ceil(k / depth) vectors, each B lane's, and its init rows
+// (every command of every fixture has them); null for a vector command, whose rows its entry does not count.
+function commandRows(c, depth) {
+  if (!c || c.vector || !depth || !(depth.A > 0) || !(depth.B > 0) || !Number.isInteger(c.k)) return null;
+  return (c.a_lanes || 0) * Math.ceil(c.k / depth.A) + (c.b_lanes || 0) * Math.ceil(c.k / depth.B) + (c.init_lanes || 0);
+}
+
+// `truncated`: the record's cap stopped it before the run's end, so a command's later rows may be missing: one with
+// fewer rows than its entry counts (or one whose rows it does not count) is drawn to the record's end, unfinished.
+function streamer(N, kpu, end, rowTile, truncated) {
   if (!N.fires || !N.fires.length) return null;
   const n = N.node, byCmd = new Map();
   for (const r of N.rows) {
@@ -157,11 +166,16 @@ function streamer(N, kpu, end, rowTile) {
       const t = r.last_out !== NEVER ? r.last_out : r.side === "I" && r.written !== NEVER ? r.written : NEVER;
       if (t === NEVER) cut = true; else last = Math.max(last, t);
     }
+    if (truncated) {   // its rows after the cut are not in the record (CodeRabbit's local review of #390 step 4a)
+      const want = commandRows(N.commands.find(c => c.id === f.command), N.laneDepth);
+      if (want === null || rows.length < want) cut = true;
+    }
     const from = kpu(f.fired);
     const to = cut || last < 0 ? Math.max(kpu(f.fired + 1), end) : kpu(last + 1);
     const pace = Math.max(f.order === NEVER ? 0 : f.order, f.interval === NEVER ? 0 : f.interval);
     const tiles = [...new Set(rows.map(r => rowTile.has(r.index) ? rowTile.get(r.index) : -1).filter(t => t >= 0))];
-    const it = { from, to, tile: tiles.length ? tiles[0] : -1, tiles, fire: f, cut, rows: rows.length,
+    // `last`: its last element's own clock, in ps (null when unfinished); `to`, the bar's exclusive end
+    const it = { from, to, last: cut || last < 0 ? null : kpu(last), tile: tiles.length ? tiles[0] : -1, tiles, fire: f, cut, rows: rows.length,
                  waited: f.fired > pace ? f.fired - pace : 0 };
     if (it.waited) it.stall = [kpu(pace), from];
     lane.items.push(it);

@@ -62,6 +62,8 @@ let cutRow = null;
 if (drop === "cut") {   // a vector still streaming where the record stops: its first element out, its last not
   cutRow = nodes[0].rows.find(r => r.side === "A" && r.first_out !== AD.NEVER && r.first_out < m.truncated_at && r.last_out >= m.truncated_at) || null;
   if (cutRow) cutRow.last_out = AD.NEVER;
+  // and the rows the Streamer had not issued by the cut, which the recorder never appends (aflow_recorder.hpp)
+  for (const N of nodes) N.rows = N.rows.filter(r => r.issued === AD.NEVER || r.issued < m.truncated_at);
   for (const N of nodes) if (N.l2) {   // and what a cap leaves out: the L2's records past the cut
     const l2c = OA.clock(N.l2.period, N.l2.period_ps, N.l2.phase_ps), kpu = OA.clock(N.l2.kpu_period, m.clock.period_ps, N.l2.kpu_phase_ps);
     const stop = kpu(m.truncated_at);
@@ -74,7 +76,8 @@ const pick = it => ({ from: it.from, to: it.to, wait: it.wait ?? null, stall: it
                       access: typeof it.access === "string" ? it.access : null, client: it.client ?? null, cut: !!it.cut,
                       row: it.row ? it.row.index : null, copy: it.row ? !!(it.row.flags & 32) : null,
                       index: it.access && typeof it.access === "object" ? it.access.index : it.op ? it.op.index : null,
-                      command: it.fire ? it.fire.command : null, tiles: it.tiles ?? null, waited: it.waited ?? null });
+                      command: it.fire ? it.fire.command : null, tiles: it.tiles ?? null, waited: it.waited ?? null,
+                      last: it.last ?? null });
 process.stdout.write(JSON.stringify({
   tiles: R.tiles, slotNodes: [...L.slotNodes], notes: L.notes, truncated_at: m.truncated_at ?? null,
   cutRow: cutRow ? cutRow.index : null, cutNode: cutRow ? nodes[0].node : null,
@@ -196,6 +199,25 @@ class AflowLanes(unittest.TestCase):
             spans = [it for l in out["lanes"] if l["kind"] == "slotstate" for it in l["items"]]
             self.assertTrue(spans)
             self.assertTrue(all(it["to"] <= stop for it in spans), "a slot state runs on past the record's end")
+            # a command whose rows the cut left out is unfinished, drawn to it (CodeRabbit's local review of 4a)
+            shortened = []
+            for n, _, _ in nodes:
+                rows = ac._rows(n["raw"]["rows"], [], n["L"])
+                kept = {}
+                for r in rows:
+                    if r["issued"] == ac.NEVER or r["issued"] < cut:
+                        kept[r["command"]] = kept.get(r["command"], 0) + 1
+                whole = {}
+                for r in rows:
+                    whole[r["command"]] = whole.get(r["command"], 0) + 1
+                st = [it for l in out["lanes"] if l["kind"] == "streamer" and l["node"] == n["node"] for it in l["items"]]
+                short = [it for it in st if kept.get(it["command"], 0) < whole[it["command"]]]
+                for it in short:
+                    self.assertTrue(it["cut"], it)
+                    self.assertIsNone(it["last"])
+                    self.assertGreaterEqual(it["to"], stop)   # to the record's end, not its last recorded row
+                shortened.extend(short)
+            self.assertTrue(shortened, "the cut left no command short of its rows: the check above tested nothing")
             # a vector still streaming at the cut is drawn to it, marked so
             if out["cutRow"] is not None:
                 cuts = [it for l in out["lanes"] if l["kind"] == "l1" and l["member"] and l["node"] == out["cutNode"]
@@ -294,7 +316,8 @@ class AflowLanes(unittest.TestCase):
                 for f, it in zip(fires, items):
                     mine = [r for r in rows if r["command"] == f["command"]]
                     last = max(r["last_out"] if r["last_out"] != ac.NEVER else r["written"] for r in mine)
-                    self.assertEqual((it["from"], it["to"]), (kp(f["fired"]), kp(last + 1)), f)
+                    self.assertEqual((it["from"], it["to"], it["last"]), (kp(f["fired"]), kp(last + 1), kp(last)), f)
+                    self.assertFalse(it["cut"])   # a whole record: every command's rows are in it
                     pace = max(f["order"], f["interval"])
                     self.assertEqual(it["waited"], max(0, f["fired"] - pace))
                     self.assertEqual(it["stall"], [kp(pace), kp(f["fired"])] if f["fired"] > pace else None)

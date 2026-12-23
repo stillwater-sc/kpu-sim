@@ -657,7 +657,7 @@ globalThis.OccCore = (() => {
       const tiles = it.tiles.length ? it.tiles.map(t => A.tileName(t)).join(", ") : "no tile the dflow names";
       s = `${ln.name}: command ${f.command} (${it.rows} rows, of ${tiles}) fired at KPU clock ${f.fired}` +
           (it.waited ? `, ${it.waited} clock(s) past the array's pace, on ${f.bound.filter(g => g !== "order" && g !== "interval").join(", ") || f.bound.join(", ")}` : ", at the array's pace") +
-          `; its last element out of L1 at ${it.cut ? "no clock the record holds" : it.to + " ps"}. Gates held at: ${gates.join(", ")}` +
+          `; its last element out of L1 at ${it.cut ? "no clock the record holds (unfinished where it stops)" : it.last + " ps"}. Gates held at: ${gates.join(", ")}` +
           (f.merge ? "; its slot gate is a merge's staged partial" : "");
     } else if (ln.kind === "slotstate") {
       s = `${ln.name}: ${AD.SLOT_STATES[it.state]} with ${tile} [${it.from}, ${it.to}) ps, from the ${AD.SLOT_OPS[it.op.op]} at L2 clock ${it.op.clock}`;
