@@ -44,6 +44,7 @@ Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 
 import argparse
 import json
+import math
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -97,7 +98,12 @@ def streams(node, manifest):
         period = (manifest.get("clock") or {}).get("period_ps") if isinstance(manifest.get("clock"), dict) else None
         if not ac._period(period):
             raise ac.Unreadable(f"node {node['node']}: no L2 observed, and the manifest's clock gives no period_ps")
-        kpups = lambda c: round(c * period)
+        kpups = lambda c: math.floor(c * period)   # cycle::Domain::edge's floor, on the manifest's period
+        # its banks and slots are not timed, but are still read whole: a partial record is unreadable here too
+        if "banks" in raw:
+            ac._banks(raw["banks"], bad)
+        if "slots" in raw:
+            ac._records(raw["slots"], bad, ac.SLOT, ac.SLOT_KEYS, "slots")
     if l2ps and "banks" in raw:
         acc = sorted(_indexed(ac._banks(raw["banks"], bad)), key=lambda a: (a["served"], a["index"]))
         out["banks"] = (_keyed(acc, lambda a: (a["client"], a["kind"], a["slot"], a["row"], tile(a))),
