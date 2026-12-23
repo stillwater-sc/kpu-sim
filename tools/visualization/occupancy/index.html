@@ -486,10 +486,11 @@ globalThis.OccCore = (() => {
     el.open = items.length > 0;
   }
   // Open at a clock in picoseconds (?ps=): the view centred on it, a fiftieth of the run wide, and marked. A value
-  // that is no clock, or past the run, opens the whole run unmarked.
+  // that is no clock (blank included: Number(" ") is 0), or past the run, opens the whole run unmarked, as does a
+  // record timed in cycles (version 6), whose axis is no picoseconds (CodeRabbit on #985).
   function at(ps) {
-    const t = ps === null || ps === "" ? NaN : Number(ps);
-    if (!A || !Number.isFinite(t)) return;
+    const t = ps === null || String(ps).trim() === "" ? NaN : Number(ps);
+    if (!A || A.unit !== "ps" || !Number.isFinite(t)) return;
     if (t < 0 || t > A.cycles) { cursor = null; fit(); return; }   // past the run: the whole run, unmarked
     const span = Math.max(1, A.cycles / 50);
     cursor = t;
