@@ -445,15 +445,24 @@ globalThis.OccCore = (() => {
   function showChecks(K) {
     const el = $("checks");
     if (!K) { el.hidden = true; return; }
+    // Each checker keeps 20 messages an invariant (and a node): the counts are its totals, and the ones it kept
+    // are listed, with how many it did not (CodeRabbit's local review of #390 step 4c).
     const parts = [], items = [];
+    let unlisted = 0;
     if (K.aflow) {
-      parts.push(`aflow ${K.aflow.passed ? "PASS" : `${K.aflow.total} violation(s)`} (${(K.aflow.checked || []).join(" ")})`);
+      const kept = (K.aflow.violations || []).length, total = Number.isInteger(K.aflow.total) ? K.aflow.total : kept;
+      parts.push(`aflow ${K.aflow.passed ? "PASS" : `${total} violation(s)`} (${(K.aflow.checked || []).join(" ")})`);
       for (const v of K.aflow.violations || []) items.push(["aflow", v]);
+      unlisted += Math.max(0, total - kept);
     }
     if (K.dflow) {
-      parts.push(`dflow ${K.dflow.ok ? "PASS" : `${(K.dflow.violations || []).length} violation(s)`}`);
+      const kept = (K.dflow.violations || []).length;
+      const total = Math.max(kept, Object.values(K.dflow.counts || {}).reduce((a, b) => a + (Number(b) || 0), 0));
+      parts.push(`dflow ${K.dflow.ok ? "PASS" : `${total} violation(s)`}`);
       for (const v of K.dflow.violations || []) items.push(["dflow", v]);
+      unlisted += Math.max(0, total - kept);
     }
+    if (unlisted) parts.push(`${unlisted} not listed (each checker keeps 20 an invariant)`);
     for (const e of K.errors || []) parts.push(e);
     $("checksum").textContent = "Invariants: " + parts.join(" · ");
     const ol = $("checklist");
@@ -480,7 +489,8 @@ globalThis.OccCore = (() => {
   // that is no clock, or past the run, opens the whole run unmarked.
   function at(ps) {
     const t = ps === null || ps === "" ? NaN : Number(ps);
-    if (!A || !Number.isFinite(t) || t < 0 || t > A.cycles) return;
+    if (!A || !Number.isFinite(t)) return;
+    if (t < 0 || t > A.cycles) { cursor = null; fit(); return; }   // past the run: the whole run, unmarked
     const span = Math.max(1, A.cycles / 50);
     cursor = t;
     view = { t0: t - span / 2, t1: t + span / 2 };
@@ -500,6 +510,7 @@ globalThis.OccCore = (() => {
     if (!A) { fail("Open a record (A) first, then its aflow.", "aflow"); return; }
     // The aflow's lanes are in picoseconds: beside a record timed in cycles (version 6) they would sit on another axis.
     if (A.unit !== "ps") { fail(`An aflow is drawn beside a record timed in picoseconds (a run's dflow/, version 7); this one is in ${A.unit}.`, "aflow"); return; }
+    showChecks(null);   // the panel's times are this aflow's clocks: a replacement, or a failed one, takes it down
     try {
       const AD = globalThis.ArrayData, OA = globalThis.OccAflow;
       const m = AD.manifest(JSON.parse(files["manifest.json"]));

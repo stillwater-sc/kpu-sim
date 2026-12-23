@@ -64,9 +64,12 @@ reads it when it opens the dflow through the debug server (`?bundle=<run>/dflow/
   has no folder to link to, so it shows no link.
 - **The invariants panel.** `pack.py --check` runs the checkers on the packed records and embeds their reports:
   `dflow_mesh_check.py` on a version-7 A (`dflow_check.py` on a version-6 one) and `aflow_check.py` on its aflow. The
-  panel lists every violation, and a click opens the view at the clock it names (`clock` and `domain`, on its node's
+  panel lists the violations each checker keeps (20 an invariant) and counts the rest, and a click opens the view
+  at the clock it names (`clock` and `domain`, on its node's
   clocks) or at the start of the event it names (`event`), centred there and marked. A violation that names neither
-  is listed with nothing to open. A checker that cannot read its record is named in the panel, never shown as a pass.
+  is listed with nothing to open, as is a version-6 record's (`dflow_check.py` names steps and residencies, not
+  events). A clock past the run opens the whole run. A checker that cannot read its record is named in the panel,
+  never shown as a pass.
 
   ```bash
   python3 tools/visualization/occupancy/pack.py runs/p/dflow --aflow runs/p/aflow --check -o p.html

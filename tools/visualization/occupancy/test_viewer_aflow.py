@@ -346,10 +346,12 @@ class AflowLanes(unittest.TestCase):
                     self.assertTrue(all(it["tile"] >= 0 for it in l1[f"{P} receivers out"]["items"]))
 
 
-def broken(run, into):
+def broken(run, into, events=1, far_slot=False):
     """A copy of the run with one fault in each record, for the invariants panel (#390 step 4c): node 0's fifth A row
     written a clock early (A6 and A8 name its clocks), and the dflow's first event past time zero ending before it
-    starts (dflow_mesh_check's T names the event). Returns that event's row."""
+    starts (dflow_mesh_check's T names the event). `events`: how many events past time zero to break, the first one's
+    row returned with its start; `far_slot`: node 0's last slot operation moved far past the run's end (A0 names its
+    L2 clock)."""
     shutil.copytree(run / "aflow", into / "aflow")
     shutil.copytree(run / "dflow", into / "dflow")
     m = json.loads((into / "aflow" / "manifest.json").read_text(encoding="utf-8"))
@@ -359,6 +361,11 @@ def broken(run, into):
     k = [i for i in range(len(b) // size) if b[i * size + 20] == ord("A")][4]
     struct.pack_into("<I", b, k * size + 8, struct.unpack_from("<I", b, k * size + 8)[0] - 1)
     f.write_bytes(bytes(b))
+    if far_slot:
+        s = into / "aflow" / m["nodes"][0]["streams"]["slots"]
+        sb = bytearray(s.read_bytes())
+        struct.pack_into("<I", sb, len(sb) - 16, 10 ** 8)
+        s.write_bytes(bytes(sb))
     dm = json.loads((into / "dflow" / "manifest.json").read_text(encoding="utf-8"))
     t = dm["tables"]["events"]
     col = {c["name"]: c for c in t["columns"]}
@@ -366,8 +373,10 @@ def broken(run, into):
     e = into / "dflow" / t["file"]
     eb = bytearray(e.read_bytes())
     cyc = [struct.unpack_from("<Q", eb, col["cycle"]["offset"] + 8 * i)[0] for i in range(t["rows"])]
-    ev = next(i for i, c in enumerate(cyc) if c > 0)
-    struct.pack_into("<Q", eb, col["end"]["offset"] + 8 * ev, cyc[ev] - 1)
+    late = [i for i, c in enumerate(cyc) if c > 0][:events]
+    ev = late[0]
+    for i in late:
+        struct.pack_into("<Q", eb, col["end"]["offset"] + 8 * i, cyc[i] - 1)
     e.write_bytes(bytes(eb))
     return ev, cyc[ev]
 
@@ -633,7 +642,7 @@ class PackedPage(unittest.TestCase):
             self.skipTest("Playwright is not installed")
         run = RUNS[0]
         with tempfile.TemporaryDirectory() as td:
-            ev, ev_ps = broken(run, Path(td))
+            ev, ev_ps = broken(run, Path(td), events=21, far_slot=True)
             out = Path(td) / "v.html"
             p = pack(Path(td) / "dflow", "--aflow", Path(td) / "aflow", "--check", "-o", out)
             self.assertEqual(p.returncode, 0, p.stderr)
@@ -658,6 +667,12 @@ class PackedPage(unittest.TestCase):
                 self.assertTrue(page.evaluate("document.getElementById('checks').open"))
                 summary = page.inner_text("#checksum")
                 self.assertRegex(summary, r"aflow \d+ violation\(s\).*dflow \d+ violation\(s\)")
+                # the counts are the checkers' totals: 21 T violations, 20 of them kept and listed
+                self.assertEqual(k["dflow"]["counts"]["T"], 21)
+                self.assertEqual(len([v for v in k["dflow"]["violations"] if v["invariant"] == "T"]), 20)
+                unlisted = k["aflow"]["total"] - len(k["aflow"]["violations"]) + 1
+                self.assertIn(f"dflow {sum(k['dflow']['counts'].values())} violation(s)", summary)
+                self.assertIn(f"{unlisted} not listed", summary)
                 buttons = page.query_selector_all("#checklist button")
                 self.assertEqual(len(buttons), len(k["aflow"]["violations"]) + len(k["dflow"]["violations"]))
                 # the first aflow violation that names a clock: the view opens there, marked
@@ -672,6 +687,18 @@ class PackedPage(unittest.TestCase):
                 none = [n for n, v in enumerate(k["aflow"]["violations"]) if v["clock"] is None]
                 if none:
                     self.assertTrue(buttons[none[0]].is_disabled())
+                # one past the run's end (the slot operation's A0): the whole run, unmarked
+                far = next(n for n, v in enumerate(k["aflow"]["violations"])
+                           if v["invariant"] == "A0" and v["domain"] == "l2" and v["clock"] == 10 ** 8)
+                buttons[far].click()
+                self.assertIsNone(page.evaluate("OccTest.cursor()"))
+                self.assertEqual(page.evaluate("OccTest.view().t0"), 0)
+                # a replacement aflow takes the panel down: its buttons were the old aflow's clocks
+                try:
+                    page.set_input_files("#pickf", str(run / "aflow"))
+                except Exception as e:
+                    self.skipTest(f"cannot pick a folder here: {e}")
+                page.wait_for_function("document.getElementById('checks').hidden", timeout=10000)
                 self.assertEqual(errors, [])
                 browser.close()
 

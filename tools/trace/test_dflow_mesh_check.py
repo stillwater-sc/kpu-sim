@@ -154,8 +154,8 @@ def main():
         except (ValueError, KeyError) as e:
             failures.append(f"--json is not a report: {e}: {p.stdout[-200:]}")
         got = [message_event(s) for s in ("event 12 runs [0, 5]", "events 3 and 12 share an identity",
-                                           "step 4 is a feed", "lane 2 names no block")]
-        if got != [12, 3, None, None]:
+                                           "step 4 is a feed", "lane 2 names no block", "event row 7 has id 99")]
+        if got != [12, 3, None, None, 7]:
             failures.append(f"message_event: {got}")
         # #962: a record written before the Combiner's process and the stream and collect steps is still version 7's.
         b = Path(tmp) / "before_l1"

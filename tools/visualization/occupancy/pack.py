@@ -17,8 +17,9 @@ dflow/, version 7), so --aflow refuses a version-6 A.
 
 --check runs the checkers on A and its aflow (dflow_mesh_check.py on a version-7 A, dflow_check.py on a
 version-6 one; aflow_check.py) and embeds their --json reports: the page's invariants panel lists each
-violation, and a click opens the clock or event it names (#390 step 4c). A checker that cannot read its
-record is named in the panel, not embedded as a pass.
+violation each checker keeps (20 an invariant; the panel counts the rest), and a click opens the clock or event
+it names (#390 step 4c). A version-6 record's violations name steps and residencies, not events, so they open
+nothing. A checker that cannot read its record is named in the panel, not embedded as a pass.
 
 Exit codes: 0 written; 2 a record could not be read, or is not timed.
 

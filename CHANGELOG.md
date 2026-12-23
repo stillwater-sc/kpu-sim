@@ -162,8 +162,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **The occupancy page's invariants panel** (#390 step 4c). `pack.py --check` runs the checkers on the packed
-  records and embeds their reports. The panel lists every violation, and a click opens the view at the clock or event
-  it names, centred there and marked.
+  records and embeds their reports. The panel lists the violations each checker keeps (20 an invariant) and counts the
+  rest. A click opens the view at the clock or event it names, centred there and marked.
   - **The checkers' JSON:** each `aflow_check.py` violation gains `clock` and `domain` (`kpu` or `l2`). They are the
     first clock its message names, parsed in `Report.bad`, which every violation passes through. Each
     `dflow_mesh_check.py` violation gains `event`, the first event its message names.

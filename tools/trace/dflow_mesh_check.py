@@ -161,9 +161,9 @@ def load(path):
 
 OMITTED = object()   # no --structure; a supplied document, even null, is checked (#679)
 
-# The first event a violation's message names ("event 12", "events 3 and 12"), for a reader that jumps to it (the
-# occupancy page's invariants panel, #390 step 4c).
-EVENT_IN_MESSAGE = re.compile(r"\bevents? (\d+)")
+# The first event a violation's message names ("event 12", "event row 12", "events 3 and 12"), for a reader that
+# jumps to it (the occupancy page's invariants panel, #390 step 4c).
+EVENT_IN_MESSAGE = re.compile(r"\b(?:event(?: row)?|events) (\d+)")
 
 
 def message_event(msg):
