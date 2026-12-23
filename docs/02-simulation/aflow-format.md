@@ -531,6 +531,38 @@ none ("words at n" is an offset in the words stream, not a clock). The occupancy
 clock, on the violation's node's clocks (#390 step 4c). `dflow_mesh_check.py --json` gives each of its violations the
 first event row its message names, `event` (or `null`), and the panel opens that event's start.
 
+## Comparing two runs
+
+```bash
+python3 tools/trace/aflow_diff.py runs/a/aflow runs/b/aflow [--json] [--tolerance-ps N] [--show K]
+```
+
+`tools/trace/aflow_diff.py` joins two records of one program node by node, on identity, never on position (#390
+step 6). Each pair might be two kpu-sim runs on different decks, or kpu-sim's run and the RTL's, which writes this
+format:
+
+| Stream | Its identity, the n-th item with it |
+|---|---|
+| `banks` | client, kind, slot, row and tile, in service order |
+| `slots` | slot, operation and tile |
+| `fires` | command |
+
+- **A tile** is identified by its name when the manifest's `tiles` names its key. A run's key is the run's own number,
+  so two runs can key one tile differently. Otherwise a tile is identified by its matrix and indices.
+- **Bank and port** are where the L2's layout puts an access. A matched access whose bank or port differs is reported
+  as placed differently, and it is still compared in time.
+- **Times** are compared in picoseconds. Each record's clocks are converted by its own `l2` periods and phases, so the
+  two runs need not share a clock.
+
+The report gives, for each node and stream:
+- the items only one record has;
+- the first divergence: the earliest matched item, in A's time, whose times differ by more than the tolerance;
+- the largest divergence;
+- the accesses placed differently.
+
+The tool exits 0 when the two records are the same within the tolerance, 1 when they differ, and 2 when a record
+cannot be read. It is a debugging tool, as `dflow_diff.py` is. CI checks each record on its own.
+
 ## Viewing it
 
 On the debug server, a run's `aflow` artifact links to the PE-array view (`tools/visualization/array/`), and so
