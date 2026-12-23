@@ -58,7 +58,16 @@ reads it when it opens the dflow through the debug server (`?bundle=<run>/dflow/
   its tiles, and a stream buffer's vector is its bank read's tile.
 
 The record is read through the array view's data layer (`../array/array_data.js`) and `aflow_lanes.js`; `pack.py`
-inlines both.
+inlines both. `pack.py --aflow` packs a run's aflow beside its dflow, in one file with no server:
+
+```bash
+python3 tools/visualization/occupancy/pack.py runs/p/dflow --aflow runs/p/aflow -o p.html
+```
+
+It embeds the streams these lanes read: the rows, the L2's bank accesses and slot operations, and the receivers'
+results, words and FIFOs. The PE, lane and edge frames, and the rows' words, are the array page's and nearly all of the
+record, so they are left out, and the page's notes say so. A packed bias run is 421 KiB, against its aflow's 13 MB.
+`--aflow` needs a version-7 A, timed in picoseconds; `pack.py` refuses it beside a version-6 record.
 
 ## What it shows
 

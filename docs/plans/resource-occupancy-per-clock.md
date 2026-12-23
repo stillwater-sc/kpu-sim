@@ -227,7 +227,12 @@ Each step is one PR, with the viewer kept in lock step: every view reads what it
      (the debug server's existing link) or from a folder. `test_viewer_aflow.py` covers it. A bank access's queued time
      and its bank stalls are drawn apart: a partial or writeback read can wait a hundred L2 clocks for its data with
      no stall on its bank.
-   - **3b, A26 and the packed page's aflow.** `aflow_check.py` A26, and `pack.py --aflow` embedding the record.
+   - **3b, A26.** `aflow_check.py` A26, the L1 stream buffers' one-way ports (#982).
+   - **3c, the packed page's aflow.** `pack.py --aflow <run>/aflow` embeds the streams the lanes read: each node's
+     rows, its L2's bank accesses and slot operations, and its receivers' results, words and FIFOs. The PE, lane and
+     edge frames are the array page's, and nearly all of the record (12 MB of a bias run's 13): they are embedded
+     empty, and the page says so. A packed bias run with its aflow is 421 KiB. The A it sits beside must be a
+     version-7 record, timed in picoseconds, so `pack.py` packs a version-7 dflow now too.
 4. **The view: the Streamer and the invariants panel.** The Streamer lane, the links to the array page at a clock and
    back, and the checkers' JSON in the page.
 5. **The bubbles' causes reach the banks.** A fire's gate "a tile not yet in L2" names the bank accesses its tile was
@@ -248,7 +253,7 @@ cd build && ctest -R "aflow|occupancy|debug_server" --output-on-failure
 build/tools/kpu-run/kpu-run --program tests/program/ladder/m7_pass_collect.dcsp \
     --deploy tests/program/deploy/kpu_dmm_1x1.json --run-dir runs/m7 --aflow on
 python3 tools/trace/aflow_check.py runs/m7/aflow --json      # A0-A25: PASS
-python3 tools/visualization/occupancy/pack.py runs/m7/dflow -o m7.html   # packs aflow/ beside it
+python3 tools/visualization/occupancy/pack.py runs/m7/dflow --aflow runs/m7/aflow -o m7.html
 ```
 
 Expected:

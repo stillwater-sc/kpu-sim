@@ -288,6 +288,89 @@ class AflowLanes(unittest.TestCase):
                     self.assertTrue(all(it["tile"] >= 0 for it in l1[f"{P} receivers out"]["items"]))
 
 
+def pack(*args):
+    return subprocess.run([sys.executable, str(HERE / "pack.py"), *map(str, args)], capture_output=True, text=True)
+
+
+class Pack(unittest.TestCase):
+    """pack.py --aflow (#390 step 3c): the occupancy streams embedded, the array page's left out, and what it refuses."""
+
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self.td.name)
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def embedded(self, html):
+        m = re.search(r"window\.OCC_EMBED = (.*?);</script>", html.read_text(encoding="utf-8"), re.S)
+        return json.loads(m.group(1))
+
+    def test_it_embeds_the_occupancy_streams_and_leaves_the_frames_out(self):
+        for run in RUNS:
+            with self.subTest(run=str(run)):
+                out = self.tmp / "v.html"
+                p = pack(run / "dflow", "--aflow", run / "aflow", "-o", out)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                f = self.embedded(out)["f"]
+                m = json.loads(f["manifest"])
+                self.assertEqual(m, json.loads((run / "aflow" / "manifest.json").read_text(encoding="utf-8")))
+                import base64
+                for n in m["nodes"]:
+                    for k, name in n["streams"].items():
+                        got = base64.b64decode(f["bins"][name])
+                        if k in ("rows", "banks", "slots", "results", "rwords", "fifos"):
+                            self.assertEqual(got, (run / "aflow" / name).read_bytes(), name)
+                        else:
+                            self.assertEqual(got, b"", name)
+                self.assertIn("pes", f["left_out"])
+                self.assertNotIn("rows", f["left_out"])
+
+    def test_it_uses_no_path_method_python_3_8_lacks(self):   # CodeRabbit on #983
+        # Path.is_relative_to is Python 3.9's, and the project declares 3.8. Deleting the method to imitate 3.8 is no
+        # test: Python 3.12's relative_to calls it. So pack.py's syntax tree must not use it; the refusal of a stream
+        # linked out of its folder is tested on its own.
+        import ast
+        tree = ast.parse((HERE / "pack.py").read_text(encoding="utf-8"))
+        used = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == "is_relative_to"]
+        self.assertEqual(used, [], "pack.py calls Path.is_relative_to, which Python 3.8 lacks")
+
+    def test_it_refuses_an_aflow_beside_a_record_timed_in_cycles(self):
+        run = RUNS[0]
+        v6 = self.tmp / "v6"
+        shutil.copytree(run / "dflow", v6)
+        m = json.loads((v6 / "manifest.json").read_text(encoding="utf-8"))
+        m["version"] = 6
+        (v6 / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
+        p = pack(v6, "--aflow", run / "aflow", "-o", self.tmp / "x.html")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("timed in cycles", p.stderr)
+        self.assertFalse((self.tmp / "x.html").exists())
+
+    def test_it_refuses_a_folder_that_is_no_aflow_and_a_stream_outside_its_folder(self):
+        run = RUNS[0]
+        p = pack(run / "dflow", "--aflow", run / "dflow", "-o", self.tmp / "x.html")
+        self.assertEqual((p.returncode, "not a kpu-aflow record" in p.stderr), (2, True))
+        odd = self.tmp / "odd"
+        shutil.copytree(run / "aflow", odd)
+        m = json.loads((odd / "manifest.json").read_text(encoding="utf-8"))
+        m["nodes"][0]["streams"]["rows"] = "../secret"
+        (odd / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
+        p = pack(run / "dflow", "--aflow", odd, "-o", self.tmp / "y.html")
+        self.assertEqual((p.returncode, "outside its folder" in p.stderr), (2, True), p.stderr)
+        # a stream that is a link out of the folder (CodeRabbit's local review): refused, not embedded
+        linked = self.tmp / "linked"
+        shutil.copytree(run / "aflow", linked)
+        secret = self.tmp / "secret"
+        secret.write_bytes(b"not the record's")
+        rows = json.loads((linked / "manifest.json").read_text(encoding="utf-8"))["nodes"][0]["streams"]["rows"]
+        (linked / rows).unlink()
+        (linked / rows).symlink_to(secret)
+        p = pack(run / "dflow", "--aflow", linked, "-o", self.tmp / "z.html")
+        self.assertEqual((p.returncode, "leads outside its folder" in p.stderr), (2, True), p.stderr)
+        self.assertFalse((self.tmp / "z.html").exists())
+
+
 class Page(unittest.TestCase):
     """The page in a headless Chromium (when Playwright has one), served as the debug server serves it: the viewers
     under /view/<name>/, the run under /files/, and ?bundle= naming the run's dflow/, its aflow/ found beside it."""
@@ -352,6 +435,74 @@ class Page(unittest.TestCase):
                     browser.close()
             finally:
                 srv.shutdown()
+
+
+class PackedPage(unittest.TestCase):
+    """A packed page (pack.py --aflow) in a headless Chromium, from a file: the same aflow lanes the served page draws."""
+
+    def test_a_packed_page_draws_the_aflow_with_no_server(self):
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("Playwright is not installed")
+        run = RUNS[0]
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "v.html"
+            p = pack(run / "dflow", "--aflow", run / "aflow", "-o", out)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            # what the lanes code draws from the whole record, for the counts the page's notes state
+            whole = lanes(run)
+            banks = sum(1 for l in whole["lanes"] if l["kind"] == "bank")
+            slots = sum(1 for l in whole["lanes"] if l["kind"] == "slotstate")
+            with sync_playwright() as pw:
+                try:
+                    browser = pw.chromium.launch()
+                except Exception as e:
+                    self.skipTest(f"no headless Chromium: {e}")
+                page = browser.new_page(viewport={"width": 1400, "height": 900})
+                errors = []
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                page.goto(out.as_uri())
+                page.wait_for_function("document.getElementById('notes').textContent.includes('aflow version')",
+                                       timeout=20000)
+                self.assertEqual(errors, [])
+                self.assertEqual(page.inner_text("#err"), "")
+                notes = page.inner_text("#notes")
+                self.assertIn(f": {banks} L2 bank lanes, {slots} L2 slot lanes", notes)
+                self.assertIn("Packed: the aflow's", notes)
+                self.assertIn("pes", notes)
+                self.assertFalse(page.is_disabled("#fold"))
+                browser.close()
+
+    def test_an_overlays_refusal_stays_when_the_aflow_loads(self):   # CodeRabbit on #983
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("Playwright is not installed")
+        run = RUNS[0]
+        with tempfile.TemporaryDirectory() as td:
+            v6 = Path(td) / "v6"   # a B the page cannot join to A: version 6's columns are not in it
+            shutil.copytree(run / "dflow", v6)
+            m = json.loads((v6 / "manifest.json").read_text(encoding="utf-8"))
+            m["version"] = 6
+            (v6 / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
+            out = Path(td) / "v.html"
+            p = pack(run / "dflow", "--overlay", v6, "--aflow", run / "aflow", "-o", out)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            with sync_playwright() as pw:
+                try:
+                    browser = pw.chromium.launch()
+                except Exception as e:
+                    self.skipTest(f"no headless Chromium: {e}")
+                page = browser.new_page(viewport={"width": 1400, "height": 900})
+                errors = []
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                page.goto(out.as_uri())
+                page.wait_for_function("document.getElementById('notes').textContent.includes('aflow version')",
+                                       timeout=20000)
+                self.assertNotEqual(page.inner_text("#err").strip(), "", "B's refusal was cleared by the aflow's load")
+                self.assertEqual(errors, [])
+                browser.close()
 
 
 if __name__ == "__main__":
