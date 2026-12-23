@@ -221,11 +221,14 @@ class DiffTest(unittest.TestCase):
 
     def test_a_partial_stream_on_a_node_without_l2_exits_2(self):
         self.unobserve(self.b)
-        p = self.b.dir / self.b.node(0)["streams"]["banks"]
-        p.write_bytes(b"\x00")   # its L2 not observed, and still not whole records
-        code, rep = run(self.b.dir, self.b.dir)
-        self.assertEqual(code, 2, rep)
-        self.assertIn("not whole", rep["error"])
+        for st in ("banks", "slots"):   # its L2 not observed: neither is timed, and each is still read whole
+            with self.subTest(stream=st):
+                p = self.b.dir / self.b.node(0)["streams"][st]
+                p.write_bytes(b"\x00")
+                code, rep = run(self.b.dir, self.b.dir)
+                self.assertEqual(code, 2, rep)
+                self.assertIn(f"{st} is 1 bytes, not whole", rep["error"])
+                p.write_bytes(b"")
 
     def test_a_record_before_version_7_exits_2(self):
         self.b.manifest["version"] = 6   # no slots, and an L2 clock with no phase: its times are not exact
