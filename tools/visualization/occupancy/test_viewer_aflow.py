@@ -44,18 +44,32 @@ for (let t = 0; t < R.tiles; t++) names.set(R.tileName(t), t);
 const dir = path.join(run, "aflow"), m = JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8"));
 if (drop === "slots") { m.version = 6; for (const n of m.nodes) delete n.streams.slots; }
 if (drop === "tiles") delete m.tiles;
+if (drop === "cut") m.truncated_at = Math.floor(m.end / 2);   // a record its cap stopped half way
 AD.manifest(m);
 const nodes = m.nodes.map(e => {
   const bufs = {};
   for (const [k, f] of Object.entries(e.streams)) bufs[k] = fs.readFileSync(path.join(dir, f));
   return AD.node(m, e, bufs);
 });
+let cutRow = null;
+if (drop === "cut") {   // a vector still streaming where the record stops: its first element out, its last not
+  cutRow = nodes[0].rows.find(r => r.side === "A" && r.first_out !== AD.NEVER && r.first_out < m.truncated_at && r.last_out >= m.truncated_at) || null;
+  if (cutRow) cutRow.last_out = AD.NEVER;
+  for (const N of nodes) if (N.l2) {   // and what a cap leaves out: the L2's records past the cut
+    const l2c = OA.clock(N.l2.period, N.l2.period_ps, N.l2.phase_ps), kpu = OA.clock(N.l2.kpu_period, m.clock.period_ps, N.l2.kpu_phase_ps);
+    const stop = kpu(m.truncated_at);
+    if (N.slots) N.slots = N.slots.filter(o => l2c(o.clock) < stop);
+    if (N.banks) N.banks = N.banks.filter(a => l2c(a.served) < stop);
+  }
+}
 const L = OA.lanes(m, nodes, n => names.has(n) ? names.get(n) : -1);
 const pick = it => ({ from: it.from, to: it.to, wait: it.wait ?? null, stall: it.stall ?? null, tile: it.tile, state: it.state ?? null,
-                      access: typeof it.access === "string" ? it.access : null, client: it.client ?? null,
+                      access: typeof it.access === "string" ? it.access : null, client: it.client ?? null, cut: !!it.cut,
+                      row: it.row ? it.row.index : null, copy: it.row ? !!(it.row.flags & 32) : null,
                       index: it.access && typeof it.access === "object" ? it.access.index : it.op ? it.op.index : null });
 process.stdout.write(JSON.stringify({
-  tiles: R.tiles, slotNodes: [...L.slotNodes], notes: L.notes,
+  tiles: R.tiles, slotNodes: [...L.slotNodes], notes: L.notes, truncated_at: m.truncated_at ?? null,
+  cutRow: cutRow ? cutRow.index : null,
   named: [OA.tileNamer({ tiles: { "65535": "X[9,9]", "7": "A[0,1]" } })({ matrix: 0, ti: 0xFFFF, tj: 0, tk: 0 }),
           OA.tileNamer({ tiles: { "7": "A[0,1]" } })({ matrix: 0, ti: 7, tj: 0, tk: 0 })],
   lanes: L.lanes.map(l => ({ name: l.name, kind: l.kind, node: l.node, group: !!l.group, member: l.member || null, bank: l.bank ?? null,
@@ -142,7 +156,9 @@ class AflowLanes(unittest.TestCase):
                     continue
                 l2 = n["l2"]
                 edge = lambda c: ac._edge(c, l2["period"], l2["phase_ps"])
-                end = ac._edge(rec["manifest"]["end"], l2["kpu_period"], l2["kpu_phase_ps"])
+                m = rec["manifest"]
+                stop = min(x for x in (m["end"], (m.get("window") or {}).get("to"), m.get("truncated_at")) if x is not None)
+                end = ac._edge(stop, l2["kpu_period"], l2["kpu_phase_ps"])
                 by = {}
                 for o in ops:
                     by.setdefault(o["slot"], []).append(o)
@@ -160,6 +176,33 @@ class AflowLanes(unittest.TestCase):
                     # a slot holds one tile at a time: no two spans overlap
                     spans = [(it["from"], it["to"]) for it in slots[s]["items"]]
                     self.assertTrue(all(spans[i][1] <= spans[i + 1][0] for i in range(len(spans) - 1)))
+
+    def test_a_record_its_cap_stopped_says_so_and_draws_nothing_past_it(self):   # CodeRabbit on #981
+        for run in self.each():
+            rec, nodes = record(run)
+            out = lanes(run, "cut")
+            cut = out["truncated_at"]
+            self.assertTrue(any(f"stops at KPU clock {cut}" in x for x in out["notes"]), out["notes"])
+            n = nodes[0][0]
+            stop = ac._edge(cut, n["l2"]["kpu_period"], n["l2"]["kpu_phase_ps"])
+            spans = [it for l in out["lanes"] if l["kind"] == "slotstate" for it in l["items"]]
+            self.assertTrue(spans)
+            self.assertTrue(all(it["to"] <= stop for it in spans), "a slot state runs on past the record's end")
+            # a vector still streaming at the cut is drawn to it, marked so
+            if out["cutRow"] is not None:
+                cuts = [it for l in out["lanes"] if l["kind"] == "l1" and l["member"] for it in l["items"]
+                        if it["row"] == out["cutRow"] and it["access"] == "stream"]
+                self.assertEqual(len(cuts), 1)
+                self.assertTrue(cuts[0]["cut"])
+                self.assertEqual(cuts[0]["to"], stop)
+
+    def test_copied_init_rows_name_their_tile(self):   # CodeRabbit on #981
+        for run in self.each():
+            out = lanes(run)
+            copies = [it for l in out["lanes"] if l["kind"] == "l1" and l["member"] for it in l["items"] if it["copy"]]
+            if not copies:
+                continue
+            self.assertTrue(all(it["tile"] >= 0 for it in copies))
 
     def test_a_version_6_record_has_bank_lanes_and_no_slot_lanes(self):
         for run in self.each():
@@ -200,10 +243,10 @@ class AflowLanes(unittest.TestCase):
                 total += len(want)
             self.assertTrue(group["group"])
             self.assertEqual(len(group["items"]), total)
-        # every row that read L2 names its tile, when the L2 was observed
+        # every row names its tile when the L2 was observed: a row that read L2 its read's, a copy its source's
         if n["l2"]:
-            for side in "AB":
-                for lane in (l for l in l1.values() if l["member"] == f"{P} {side} lanes"):
+            for side in ("A", "B", "init"):
+                for lane in (l for l in l1.values() if l["member"] == f"{P} {'init rows' if side == 'init' else side + ' lanes'}"):
                     self.assertTrue(all(it["tile"] >= 0 for it in lane["items"]), lane["name"])
 
     def test_every_receiver_word_and_result_row_is_on_its_lane(self):
@@ -273,6 +316,20 @@ class Page(unittest.TestCase):
                     self.assertEqual(page.inner_text("#fold"), "Fold L1")
                     page.click("#fold")
                     self.assertEqual(page.evaluate("parseFloat(document.getElementById('cv').style.height)"), folded)
+                    self.assertEqual(errors, [])
+                    # an aflow that cannot be read takes the one before it off the page (CodeRabbit on #981)
+                    bad = root / "bad"
+                    bad.mkdir()
+                    (bad / "manifest.json").write_text(json.dumps({"format": "kpu-aflow", "version": 99}), encoding="utf-8")
+                    try:
+                        page.set_input_files("#pickf", str(bad))
+                    except Exception as e:              # a Playwright without directory uploads
+                        self.skipTest(f"cannot pick a folder here: {e}")
+                    page.wait_for_function("document.getElementById('err').textContent.includes('Cannot read this aflow')",
+                                           timeout=10000)
+                    self.assertNotIn("aflow version", page.inner_text("#notes"))
+                    self.assertTrue(page.is_disabled("#fold"))
+                    self.assertLess(page.evaluate("parseFloat(document.getElementById('cv').style.height)"), folded)
                     self.assertEqual(errors, [])
                     browser.close()
             finally:

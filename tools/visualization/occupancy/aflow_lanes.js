@@ -53,10 +53,21 @@ function lanes(m, nodes, tileIndex) {
   const kpuPs = m.clock && m.clock.period_ps;
   const name = tileNamer(m), out = [], slotNodes = new Set(), notes = [];
   const idx = t => { const i = tileIndex(name(t)); return i === undefined ? -1 : i; };
+  // The record's end: the run's, or the clock its window or cap stopped it at, after which nothing is recorded, so no
+  // lane runs on past it (CodeRabbit on #981).
+  const win = m.window || {};
+  const stop = Math.min(m.end, win.to == null ? Infinity : win.to, m.truncated_at == null ? Infinity : m.truncated_at);
+  if (m.truncated_at != null)
+    notes.push("The aflow record stops at KPU clock " + m.truncated_at + ", short of the run's end at " + m.end + " (" +
+               (m.incomplete || "its cap of " + Math.round((m.cap_bytes || 0) / 1048576) + " MB") + "): its lanes are " +
+               "blank after it, which is no record, not idle");
+  else if (win.to != null && win.to < m.end)
+    notes.push("The aflow record's window ends at KPU clock " + win.to + ", before the run's end at " + m.end +
+               ": its lanes are blank after it");
   for (const N of nodes) {
     const n = N.node, l2 = N.l2;
     const kpu = clock(l2 && l2.kpu_period, kpuPs, l2 && l2.kpu_phase_ps);
-    const end = kpu(m.end);
+    const end = kpu(stop);
     if (!l2) { notes.push("node " + n + ": its L2 was not observed (l2 null): no bank or slot lanes"); }
     else {
       const l2c = clock(l2.period, l2.period_ps, l2.phase_ps);
@@ -93,22 +104,31 @@ function lanes(m, nodes, tileIndex) {
         }
       }
     }
-    out.push(...l1(N, kpu, idx));
+    out.push(...l1(N, kpu, idx, end));
   }
   return { lanes: out, slotNodes, notes };
 }
 
 // A node's L1 stream-buffer lanes: one per buffer, each side's folded into a group lane (`group`, its members' `member`).
-function l1(N, kpu, idx) {
+function l1(N, kpu, idx, end) {
   const n = N.node, out = [];
   // The tile each Streamer row read: its bank read's (A25 joins the k-th Streamer read to the k-th row that reads L2).
   const reads = N.banks ? N.banks.filter(a => a.client === STREAMER_READ) : [];
-  const rowTile = new Map();
+  // A copy (a repeated init row) reads nothing: it takes the tile of the last row read from its slot and row, and the
+  // reads stay joined in order (CodeRabbit on #981).
+  const rowTile = new Map(), lastRead = new Map();
   let k = 0;
   for (const r of N.rows) {
-    if (r.flags & ROW_COPY) continue;
+    if (r.flags & ROW_COPY) {
+      const t = lastRead.get(r.slot * 65536 + r.l2_row);
+      if (t !== undefined) rowTile.set(r.index, t);
+      continue;
+    }
     const a = reads[k++];
-    if (a && a.slot === r.slot && a.row === r.l2_row) rowTile.set(r.index, idx(a));
+    if (a && a.slot === r.slot && a.row === r.l2_row) {
+      rowTile.set(r.index, idx(a));
+      lastRead.set(r.slot * 65536 + r.l2_row, idx(a));
+    }
   }
   const group = (side, label) => ({ name: "l1[" + n + "] " + label, kind: "l1", node: n, side, group: true, open: false, items: [] });
   const sides = { A: group("A", "A lanes"), B: group("B", "B lanes"), I: group("I", "init rows") };
@@ -125,6 +145,8 @@ function l1(N, kpu, idx) {
     if (r.written !== NEVER) items.push({ from: kpu(r.written), to: kpu(r.written + 1), access: "write", tile, row: r });
     if (r.first_out !== NEVER && r.last_out !== NEVER)
       items.push({ from: kpu(r.first_out), to: kpu(r.last_out + 1), access: "stream", tile, row: r });
+    else if (r.first_out !== NEVER)   // still streaming where the record stops: drawn to its end, and said so
+      items.push({ from: kpu(r.first_out), to: Math.max(kpu(r.first_out + 1), end), access: "stream", tile, row: r, cut: true });
     lane.get(r.lane).items.push(...items);
     g.items.push(...items);
   }

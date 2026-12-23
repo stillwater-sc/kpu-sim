@@ -442,7 +442,14 @@ globalThis.OccCore = (() => {
       F = OA.lanes(m, nodes, n => names.has(n) ? names.get(n) : -1);
       F.producer = m.producer;
       F.version = m.version;
-    } catch (e) { F = null; fail("Cannot read this aflow record: " + e.message); return; }
+    } catch (e) {   // no aflow is drawn: the one before it, if any, is gone from the lanes, the notes and the fold
+      F = null;
+      $("fold").disabled = true;
+      $("fold").textContent = "Unfold L1";
+      header(); draw();
+      fail("Cannot read this aflow record: " + e.message);
+      return;
+    }
     fail("");
     $("fold").disabled = !F.lanes.some(l => l.group);
     $("fold").textContent = "Unfold L1";
@@ -574,7 +581,8 @@ globalThis.OccCore = (() => {
     } else {
       const r = it.row, wd = it.word, x = it.result;
       s = r ? `${ln.name}: ${it.access === "write" ? "the Streamer's write of" : "the array's stream of"} a vector of ${tile}` +
-              ` (command ${r.command}, L2 slot ${r.slot} row ${r.l2_row}, ${r.elements} elements) [${it.from}, ${it.to}) ps`
+              ` (command ${r.command}, L2 slot ${r.slot} row ${r.l2_row}, ${r.elements} elements) [${it.from}, ${it.to}) ps` +
+              (it.cut ? ", still streaming where the record stops" : "")
         : wd ? `${ln.name}: the array's word into column ${wd.col}'s phase-${wd.phase} FIFO, command ${wd.command} row ${wd.row}, of ${tile} [${it.from}, ${it.to}) ps`
         : `${ln.name}: the Combiner's read of result row ${x.row} (command ${x.command}, slot ${x.slot}${x.merge ? ", a merge" : ""}) of ${tile} [${it.from}, ${it.to}) ps`;
     }
@@ -740,8 +748,9 @@ globalThis.OccCore = (() => {
       if (rel === "manifest.json") files[rel] = await f.text();
       else if (!rel.includes("/")) files[rel] = await f.arrayBuffer();
     }
+    if (ga !== gen.a || gf !== gen.f) return;   // a later aflow, or a new A, wins: a stale pick reports nothing
     if (!files["manifest.json"]) { fail("That folder has no manifest.json: choose a run's aflow/ folder."); return; }
-    if (ga === gen.a && gf === gen.f) loadAflow(files);   // a later aflow, or a new A, wins
+    loadAflow(files);
   };
   $("pickb").onchange = ev => pick(ev, "b");
   // Bundles pack.py embedded: A, and optionally B.
