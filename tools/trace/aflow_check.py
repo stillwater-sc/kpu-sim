@@ -596,8 +596,13 @@ def _check_ports(bad, rows, results, rwords):
             if b["written"] == a["written"]:
                 bad("A26", f"{what}, the clock row {a['index']} was written: its port takes one vector a clock")
                 continue
-            end = a["last_out"] if a["last_out"] != NEVER else a["first_out"]
-            if end == NEVER:
+            # its last element's clock: recorded, or (a record that stops mid-vector) the one A8 gives it, a vector
+            # streaming on consecutive clocks (CodeRabbit's local review of #390 step 3b)
+            if a["last_out"] != NEVER:
+                end = a["last_out"]
+            elif a["first_out"] != NEVER:
+                end = a["first_out"] + (a["elements"] - 1 if a["side"] in "AB" else 0)
+            else:
                 continue   # the earlier row's stream is past the record (A8 says whether it may be)
             if b["written"] < end or (b["written"] == end and not b["flags"] & R_SEAMLESS):
                 bad("A26", f"{what}, while row {a['index']} still streams out of it (to {end}): one vector deep, "

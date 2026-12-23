@@ -1479,9 +1479,9 @@ class PortsTest(unittest.TestCase):
     """A26's rules on their own (_check_ports), each on the few records it reads."""
 
     @staticmethod
-    def row(i, written, first, last, flags=0, side="A", lane=0):
+    def row(i, written, first, last, flags=0, side="A", lane=0, elements=16):
         return {"index": i, "side": side, "lane": lane, "command": i, "written": written, "first_out": first,
-                "last_out": last, "flags": flags}
+                "last_out": last, "flags": flags, "elements": elements}
 
     def check(self, rows=(), results=(), rwords=()):
         got = []
@@ -1513,6 +1513,13 @@ class PortsTest(unittest.TestCase):
     def test_lanes_and_sides_are_ports_of_their_own(self):
         self.assertEqual(self.check([self.row(0, 10, 11, 26), self.row(1, 10, 11, 26, lane=1),
                                      self.row(2, 10, 11, 26, side="B")]), [])
+
+    def test_a_vector_still_streaming_at_the_records_end_holds_its_lane(self):   # CodeRabbit's local review
+        N = ac.NEVER   # 16 elements from clock 11: the lane holds it through clock 26, though its last is not recorded
+        got = self.check([self.row(0, 10, 11, N), self.row(1, 12, 13, N)])
+        self.assertEqual([g[0] for g in got], ["A26", "A26"])
+        self.assertIn("to 26", got[0][1])
+        self.assertEqual(self.check([self.row(0, 10, 11, N), self.row(1, 27, 28, N)]), [])
 
     def test_a_row_whose_stream_is_past_the_record_is_left_to_A8(self):
         N = ac.NEVER
