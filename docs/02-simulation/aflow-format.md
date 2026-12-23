@@ -496,10 +496,12 @@ On a version-7 record it checks the slots (A24-A25):
   L2's read pipeline (`served + read_latency`).
 
 With fires too, it checks the gates' joins (A27, #390 step 5):
-- **A27:** each fire's operand gate (a, b, init, halo) held strictly after its operand slot was last signalled READY
-  (or reacquired) at or before it. Its result-slot gate held strictly after the slot's last release at or before it,
-  when the slot had been acquired before it; a slot that was never held needs no release, and a merge's staged
-  partial (binding bit 15) is excepted. The clocks are joined in picoseconds. The token's and the credit's own latency
+- **A27:** each fire's operand gate (a, b, init, halo) held strictly after its operand slot's last residency change
+  (an acquire, signal, release or reacquire), and that change was a signal: the slot held a READY tile, not one
+  refilling. Its result-slot gate, when the slot had been acquired before it, held strictly after the slot's last
+  residency change, and that change was a release. A slot that was never held needs no release, and a merge's staged
+  partial (binding bit 15) is excepted. Each command's operands and result name a slot of the L2 (else the record is
+  unreadable, exit 2). The clocks are joined in picoseconds. The token's and the credit's own latency
   is not in the record, so A27 holds their order, not their distance.
 
 A node whose L2 was not observed (`l2: null`) is reported as not checked for them. `--summary` adds the banks, the

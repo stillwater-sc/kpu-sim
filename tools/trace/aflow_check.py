@@ -129,10 +129,12 @@ before and after. Two more invariants hold them, under the same rule for a node 
                     after it left the L2's read pipeline (served + read_latency), the two clocks joined in picoseconds
 
 A version-7 record with fires has one more, the join a bubble's cause is read through (#390 step 5):
-    A27 gates       each fire's operand gate (a, b, init, halo) held strictly after its operand slot was last signalled
-                    READY (or reacquired) at or before it, and its result-slot gate, when the slot had been acquired
-                    before it, strictly after the slot's last release at or before it (a merge's staged partial, binding
-                    bit 15, excepted): each gate's clock is the token or credit the L2 sent, joined in picoseconds
+    A27 gates       each fire's operand gate (a, b, init, halo) held strictly after its operand slot's last residency
+                    change (an acquire, signal, release or reacquire), and that change was a signal: the slot held a
+                    READY tile, not one refilling. Its result-slot gate, when the slot had been acquired before it,
+                    held strictly after the slot's last residency change, and that change was a release. A slot never
+                    held needs no release, and a merge's staged partial (binding bit 15) is excepted. Each gate's clock
+                    is the token or credit the L2 sent, joined in picoseconds
 
 --summary adds each node's bank waits as a bubble's cause (the margin rule; docs/plans/resource-occupancy-per-clock.md
 §3.6): a fire that waited past its pace on one binding gate, an operand's tile (its fill: the writes into its slot from
@@ -373,7 +375,7 @@ def load(bundle):
             if step is not None:
                 by_id[cid]["step"] = step
             if L.fires:   # version 3: the gates a command has, for A13
-                by_id[cid]["gates"] = _command_gates(n.get("node"), cid, c)
+                by_id[cid]["gates"] = _command_gates(n.get("node"), cid, c, n.get("l2"))
         receiver = n.get("receiver") if L.receiver else None   # version 4: null when no Combiner was observed
         if receiver is not None and not (isinstance(receiver, dict) and _int(receiver.get("fifo_depth"), 1, 0xFFFF)
                                          and _int(receiver.get("phase_tiles"), 1, 0xFFFF)):
@@ -447,7 +449,7 @@ def _l2(n, phases=False):
     return l2, stats
 
 
-def _command_gates(node, cid, c):
+def _command_gates(node, cid, c, l2=None):
     """The gates a version-3 command has (A13), from its manifest entry, and whether its result merges. Raises
     Unreadable on an entry that does not say."""
     lanes = {k: _int(c.get(k, 0), 0, 0xFFFF) for k in ("a_lanes", "b_lanes", "init_lanes")}
@@ -457,10 +459,15 @@ def _command_gates(node, cid, c):
             or (res is not None and not (isinstance(res, dict) and isinstance(res.get("merge"), bool)))
             or flags["result"] != (res is not None)):
         raise Unreadable(f"node {node!r}: command {cid} does not say its operands, result and kind (version 3)")
-    # each operand and the result name their L2 slot (A27 joins a gate through it; CodeRabbit's local review of step 5a)
-    if any(not isinstance(v, dict) or _int(v.get("slot"), 0, 0xFFFF) is None for v in ops.values()) or \
-            (res is not None and _int(res.get("slot"), 0, 0xFFFF) is None):
-        raise Unreadable(f"node {node!r}: command {cid}'s operands and result do not each name an L2 slot (version 3)")
+    # Each operand the command has, and its result, names its L2 slot, one of the L2's when it was observed: A27 joins
+    # a gate through it (CodeRabbit on #987 and its local review).
+    top = l2["slots"] - 1 if isinstance(l2, dict) and _int(l2.get("slots"), 1, 0x10000) else 0xFFFF
+    need = [g for g, k in (("a", "a_lanes"), ("b", "b_lanes"), ("init", "init_lanes")) if lanes[k] > 0]
+    if any(g not in ops for g in need) or \
+            any(not isinstance(v, dict) or _int(v.get("slot"), 0, top) is None for v in ops.values()) or \
+            (res is not None and _int(res.get("slot"), 0, top) is None):
+        raise Unreadable(f"node {node!r}: command {cid}'s operands and result do not each name an L2 slot "
+                         f"(of its {top + 1}; version 3)")
     have = {"order", "interval"}
     have |= {g for g, k in (("a", "a_lanes"), ("b", "b_lanes"), ("init", "init_lanes")) if lanes[k] > 0}
     if "halo" in ops:

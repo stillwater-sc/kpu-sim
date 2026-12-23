@@ -934,7 +934,11 @@ class AflowCheckSelfTest(unittest.TestCase):
         self.assertIn("operands", err)
 
     def test_an_operand_or_result_naming_no_slot_exits_2(self):   # CodeRabbit's local review of #390 step 5a
-        for bad in ({"operands": {"a": 1}}, {"operands": {"a": {"slot": "x"}}}, {"result_tile": {"slot": None, "merge": False}}):
+        slots = self.b.manifest["nodes"][0]["l2"]["slots"]
+        for bad in ({"operands": {"a": 1}}, {"operands": {"a": {"slot": "x"}}}, {"result_tile": {"slot": None, "merge": False}},
+                    {"operands": {"a": {"slot": slots}}},                  # past the L2's slots (CodeRabbit on #987)
+                    {"result_tile": {"slot": 65535, "merge": False}},
+                    {"drop": "b"}):                                        # B lanes and no B slot (CodeRabbit on #987)
             with self.subTest(bad=bad):
                 self.b.save()
                 m = json.loads(json.dumps(self.b.manifest))
@@ -942,7 +946,11 @@ class AflowCheckSelfTest(unittest.TestCase):
                 if "result_tile" in bad and c.get("result_tile") is None:
                     c["result"] = True
                 for k, v in bad.items():
-                    c[k] = {**(c.get(k) or {}), **v} if k == "operands" else v
+                    if k == "drop":
+                        self.assertGreater(c.get("b_lanes", 0), 0)
+                        c["operands"].pop(v)
+                    else:
+                        c[k] = {**(c.get(k) or {}), **v} if k == "operands" else v
                 (self.b.dir / "manifest.json").write_text(json.dumps(m))
                 code, _, err = run(self.b.dir)
                 self.assertEqual(code, 2, err)
