@@ -81,6 +81,9 @@ public:
     // scheduler's hot path neither multiplies nor divides. Equal to edge(cycle()).
     [[nodiscard]] Picoseconds next_edge() const { return next_; }
     [[nodiscard]] double period_ps() const { return static_cast<double>(num_) / static_cast<double>(den_); }
+    // The period exactly, num / den picoseconds: a reader that recomputes edge(n) needs it, not the rounded period_ps.
+    [[nodiscard]] std::uint64_t period_num() const { return num_; }
+    [[nodiscard]] std::uint64_t period_den() const { return den_; }
 
     // Raises std::overflow_error, leaving the clock as it was, if the next edge is past 2^64 ps
     // (about 213 days), rather than wrapping to an earlier time.

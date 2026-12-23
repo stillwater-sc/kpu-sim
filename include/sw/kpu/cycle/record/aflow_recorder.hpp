@@ -565,11 +565,15 @@ private:
         // The L2's geometry and clock, for the manifest (version 6).
         static nlohmann::json l2_json(const L2& l, const Streamer& st) {
             const L2::Config& c = l.config();
-            // The clocks' phases (version 7): an L2 clock's edge and a KPU clock's are joined in picoseconds (A25).
-            return {{"period_ps", l.domain().period_ps()}, {"phase_ps", l.domain().edge(0)}, {"slots", c.slots}, {"rows_per_slot", c.rows_per_slot},
+            // The clocks' phases and exact periods (version 7): an L2 clock's edge and a KPU clock's are joined in
+            // picoseconds (A25), each as cycle::Domain::edge computes it, not from the rounded period_ps.
+            const Domain& d = l.domain();
+            const Domain& k = st.domain();
+            return {{"period_ps", d.period_ps()}, {"phase_ps", d.edge(0)}, {"slots", c.slots}, {"rows_per_slot", c.rows_per_slot},
                     {"banks", c.banks}, {"row_bytes", c.row_bytes}, {"read_latency", c.read_latency},
                     {"read_ports", c.read_ports}, {"write_ports", c.write_ports}, {"movers", c.movers},
-                    {"bank_skew", c.bank_skew}, {"kpu_phase_ps", st.domain().edge(0)}};
+                    {"bank_skew", c.bank_skew}, {"period", {d.period_num(), d.period_den()}},
+                    {"kpu_period", {k.period_num(), k.period_den()}}, {"kpu_phase_ps", k.edge(0)}};
         }
         // The KPU clock an L2 clock's edge falls in: the cap and the u32 stop at KPU clocks, as every other stream's.
         [[nodiscard]] Cycle kpu_clock(Cycle l2_now) const {

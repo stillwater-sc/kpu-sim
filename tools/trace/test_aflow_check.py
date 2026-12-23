@@ -152,7 +152,7 @@ class Bundle:
             self.path("slots").unlink()
             n["streams"].pop("slots")
         if isinstance(n.get("l2"), dict):
-            for k in ("phase_ps", "kpu_phase_ps"):
+            for k in ("phase_ps", "kpu_phase_ps", "period", "kpu_period"):
                 n["l2"].pop(k, None)
         self.manifest["version"] = 6
         self.slots = []
@@ -217,8 +217,9 @@ class Bundle:
         l2 = self.manifest["nodes"][0].get("l2")
         if not isinstance(l2, dict):
             return
-        Pk = ac.Fraction(self.manifest["clock"]["period_ps"])
-        kpu = lambda c: (ac._edge(c, l2["period_ps"], l2.get("phase_ps", 0)) - l2.get("kpu_phase_ps", 0)) // Pk
+        num, den = l2.get("kpu_period", (round(self.manifest["clock"]["period_ps"]), 1))
+        kp = l2.get("period", (round(l2["period_ps"]), 1))
+        kpu = lambda c: ((ac._edge(c, kp, l2.get("phase_ps", 0)) - l2.get("kpu_phase_ps", 0)) * den) // num
         self.banks = [a for a in self.banks if kpu(a["served"]) <= last]
         self.slots = [o for o in self.slots if kpu(o["clock"]) <= last]
 
@@ -1413,9 +1414,24 @@ class AflowCheckSelfTest(unittest.TestCase):
         self.assertIn("A23", rep["checked"])
         self.assertNotIn("A24", rep["checked"])
 
-    def test_a_version_7_record_without_its_phases_or_kpu_period_exits_2(self):
-        for edit in (lambda m: m["nodes"][0]["l2"].pop("phase_ps"), lambda m: m["nodes"][0]["l2"].pop("kpu_phase_ps"),
-                     lambda m: m["clock"].pop("period_ps"), lambda m: m["nodes"][0]["streams"].pop("slots")):
+    def test_an_operation_after_the_runs_end_fails_A0(self):   # CodeRabbit's local review of #390 step 2
+        o = dict(self.b.slots[-1])
+        o["clock"] += 1000   # an L2 clock 4 us past the run's last
+        self.b.slots.append(o)
+        self.fails("A0", also=("A24",))   # a second release of its slot, too
+
+    def test_the_edges_are_exact_on_a_period_of_no_whole_picoseconds(self):   # CodeRabbit's local review
+        # 1000/3 ps: edge 3 is 1000 ps exactly, where the rounded period_ps (333.333...) gives 999.
+        self.assertEqual(ac._edge(3, (1000, 3), 0), 1000)
+        self.assertEqual(ac._edge(4, (1000, 3), 7), 7 + 1333)
+        num, den = self.b.manifest["nodes"][0]["l2"]["period"]   # as the Domain keeps it, unreduced
+        self.assertEqual(ac.Fraction(num, den), ac.Fraction(round(self.b.manifest["nodes"][0]["l2"]["period_ps"])))
+
+    def test_a_version_7_record_without_its_phases_or_periods_exits_2(self):
+        l2 = lambda m: m["nodes"][0]["l2"]
+        for edit in (lambda m: l2(m).pop("phase_ps"), lambda m: l2(m).pop("kpu_phase_ps"),
+                     lambda m: l2(m).pop("period"), lambda m: l2(m).update(kpu_period=[1000, 0]),
+                     lambda m: l2(m).update(period=4000), lambda m: m["nodes"][0]["streams"].pop("slots")):
             with self.subTest(edit=edit):
                 m = json.loads(json.dumps(self.b.manifest))
                 edit(m)

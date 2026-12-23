@@ -293,9 +293,6 @@ def load(bundle):
     if _int(man.get("version"), VERSIONS[0], VERSIONS[-1]) is None:
         raise Unreadable(f"version {man.get('version')!r}; this checker reads versions 1 to 7 (the integers)")
     L = LAYOUTS[man["version"]]
-    kpu_period = (man.get("clock") or {}).get("period_ps") if isinstance(man.get("clock"), dict) else None
-    if L.slots and not _period(kpu_period):   # version 7: A25 joins the L2's clocks to the KPU's
-        raise Unreadable(f"manifest.json's clock.period_ps is {kpu_period!r}, not a period (a positive number)")
     nodes = man.get("nodes")
     if not isinstance(nodes, list):
         raise Unreadable("manifest.json has no nodes list")
@@ -384,7 +381,7 @@ def load(bundle):
         raw = {k: _read(d / v) for k, v in names.items()}
         out.append({"node": n.get("node"), "R": R, "C": C, "D": D, "meta": n, "names": names, "raw": raw,
                     "commands": by_id, "L": L, "values": values, "receiver": receiver, "depths": depths,
-                    "schedule": schedule, "l2": l2, "bank_stats": bank_stats, "kpu_period": kpu_period})
+                    "schedule": schedule, "l2": l2, "bank_stats": bank_stats})
     return {"manifest": man, "nodes": out}
 
 
@@ -414,10 +411,14 @@ def _l2(n, phases=False):
     ok = ok and all(_int(l2[k], 1, NEVER) is not None for k in ("row_bytes", "read_latency", "read_ports", "write_ports"))
     # version 7: the clocks' phases, in picoseconds (A25 joins an L2 clock to a KPU clock)
     ok = ok and (not phases or all(_int(l2.get(k), 0, 2 ** 64 - 1) is not None for k in ("phase_ps", "kpu_phase_ps")))
+    # ... and the two periods exactly, [num, den] picoseconds (cycle::Domain's), so edges are recomputed exactly
+    ok = ok and (not phases or all(isinstance(l2.get(k), list) and len(l2[k]) == 2 and
+                                   all(_int(v, 1, 2 ** 64 - 1) is not None for v in l2[k]) for k in ("period", "kpu_period")))
     if not ok:
         raise Unreadable(f"node {n.get('node')!r}: its l2 {l2!r} does not say its {', '.join(L2_KEYS)} (positive "
                          f"integers, a positive period and a boolean skew)" +
-                         (", and its phase_ps and kpu_phase_ps (integers >= 0, version 7)" if phases else ""))
+                         (", and its phase_ps and kpu_phase_ps (integers >= 0) and period and kpu_period ([num, den], "
+                          "positive integers; version 7)" if phases else ""))
     good = isinstance(stats, list) and len(stats) == l2["banks"]
     for b, k in enumerate(stats if good else ()):
         good = good and isinstance(k, dict) and _int(k.get("bank"), 0, 0xFFFF) == b and \
@@ -661,17 +662,20 @@ def check(rec, limit=20):
         if node["L"].banks:
             _check_banks(rep, node, limit, whole)
         if node["L"].slots:
-            _check_slots(rep, node, limit, whole)
+            _check_slots(rep, node, limit, whole, end, "failure" in man)
     return rep
 
 
 def _edge(n, period, phase):
-    """Clock n's edge in picoseconds: phase + floor(n * period), as cycle::Domain gives it (time.hpp)."""
-    return phase + math.floor(n * Fraction(period))
+    """Clock n's edge in picoseconds: phase + floor(n * num / den), exactly as cycle::Domain::edge (time.hpp) gives it,
+    from the period's [num, den] (never the rounded period_ps)."""
+    return phase + n * period[0] // period[1]
 
 
-def _check_slots(rep, node, limit, whole):
-    """A0, A24 and A25 on a version-7 node's slots stream, its banks and its rows; the summary's slots line."""
+def _check_slots(rep, node, limit, whole, end, failed):
+    """A0, A24 and A25 on a version-7 node's slots stream, its banks and its rows; the summary's slots line. `end`: the
+    run's first unexecuted KPU clock, or with `failed` the clock it failed in (executed in part): no operation is in an
+    L2 clock past it."""
     n, shape, counts = node["node"], [], defaultdict(int)
     ops = _records(node["raw"]["slots"], shape, SLOT, SLOT_KEYS, "slots")
 
@@ -692,6 +696,8 @@ def _check_slots(rep, node, limit, whole):
             bad("A0", f"{len(ops)} slot operations, and no l2: a node whose L2 was not observed records none")
         _finish(rep, n, counts, limit, None, "slots")
         return
+    Pk, Pl, phk, phl = l2["kpu_period"], l2["period"], l2["kpu_phase_ps"], l2["phase_ps"]
+    stop = _edge(end, Pk, phk)   # no operation after the run's end: an L2 edge at it may have run, one past it did not
     # A24: each operation legal, from where the slot's last left it, on the tile its acquire named
     state, tile, by_slot = {}, {}, defaultdict(list)   # by slot: [(clock, to, tile)] in order
     for i, o in enumerate(ops):
@@ -699,6 +705,8 @@ def _check_slots(rep, node, limit, whole):
                f"L2 clock {o['clock']})"
         if i and o["clock"] < ops[i - 1]["clock"]:
             bad("A0", f"{what}: before operation {i - 1}'s clock {ops[i - 1]['clock']}: the stream is in the L2's order")
+        if _edge(o["clock"], Pl, phl) > stop:
+            bad("A0", f"{what}: after the run's {'failure in' if failed else 'end at'} KPU clock {end}")
         if o["slot"] >= l2["slots"] or o["op"] >= len(OPS) or o["from"] >= 4 or o["to"] >= 4:
             bad("A24", f"{what}: not an operation of the protocol on a slot of the L2's {l2['slots']}")
             continue
@@ -738,7 +746,6 @@ def _check_slots(rep, node, limit, whole):
     reads = [a for a in acc if a["client"] == STREAMER_READ]
     if len(reads) != len(rows) if whole else len(reads) > len(rows):
         bad("A25", f"{len(reads)} Streamer reads of the banks, and {len(rows)} rows that read L2")
-    Pk, Pl, phk, phl = Fraction(node["kpu_period"]), l2["period_ps"], l2["kpu_phase_ps"], l2["phase_ps"]
     for i, (a, w) in enumerate(zip(reads, rows)):
         what = f"Streamer read {i} (slot {a['slot']} row {a['row']}; row {w['index']}, {w['side']} lane {w['lane']} " \
                f"of command {w['command']})"

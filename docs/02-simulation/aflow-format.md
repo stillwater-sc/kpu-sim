@@ -133,7 +133,8 @@ and fixed-width (the u16s are not aligned), so a browser reads it with a `DataVi
       // and the result tiles a phase holds at once
       "receiver": { "fifo_depth": 64, "phase_tiles": 3 },
       // version 6: the L2 (null when it was not observed), and its counters at the run's end, one entry per bank
-      "l2": { "period_ps": 4000.0, "phase_ps": 0, "kpu_phase_ps": 0, "slots": 8, "rows_per_slot": 256, "banks": 4, "row_bytes": 64, "read_latency": 4,
+      "l2": { "period_ps": 4000.0, "period": [4000, 1], "phase_ps": 0, "kpu_period": [1000, 1], "kpu_phase_ps": 0,
+              "slots": 8, "rows_per_slot": 256, "banks": 4, "row_bytes": 64, "read_latency": 4,
               "read_ports": 2, "write_ports": 1, "movers": 4, "bank_skew": false },
       "bank_stats": [ { "bank": 0, "reads": 148, "writes": 148, "stalls": 0,
                         "waited": [0, 0, 0, 0, 0, 0, 0] } ],   // by client, the banks stream's order (below)
@@ -387,8 +388,10 @@ Its state in any clock is the `to` of its last operation, so the view draws each
 OWNED from its acquire to its signal (the tile filling), READY to the first take, READING to the last done, and the
 credit's return at the release.
 
-`l2.phase_ps` and `l2.kpu_phase_ps` are the L2's and the KPU's clock phases: edge n of a clock is
-`phase + floor(n · period_ps)`, so A25 joins an L2 clock to a KPU clock exactly.
+`l2.period` and `l2.kpu_period` are the L2's and the KPU's periods exactly, `[num, den]` picoseconds, and `l2.phase_ps`
+and `l2.kpu_phase_ps` their phases: edge n of a clock is `phase + floor(n · num / den)`, as `cycle::Domain` computes it,
+so A25 joins an L2 clock to a KPU clock exactly (the rounded `period_ps` would put an edge of a 1000/3 ps clock a
+picosecond early). No operation is in an L2 clock past the run's end (A0).
 
 ## Checking it
 
