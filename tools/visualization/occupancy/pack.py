@@ -55,27 +55,32 @@ def bundle(path):
 
 def aflow(path):
     """A run's aflow record, its occupancy streams embedded and the rest left empty."""
-    d = Path(path)
+    d = Path(path).resolve()
     manifest = (d / "manifest.json").read_text(encoding="utf-8")
     m = json.loads(manifest)
     if m.get("format") != "kpu-aflow":
         raise ValueError(f"{path}: not a kpu-aflow record")
-    keep, left = [], set()
+    keep, left, where = [], set(), {}
     for n in m["nodes"]:
         for k, f in n["streams"].items():
             if not isinstance(f, str) or "/" in f or "\\" in f or f in (".", ".."):
                 raise ValueError(f"{path}: node {n.get('node')} names a stream file {f!r} outside its folder")
             if k in AFLOW_STREAMS:
+                # resolved, so a link out of the folder is refused rather than embedded (CodeRabbit's local review)
+                at = (d / f).resolve()
+                if not at.is_relative_to(d):
+                    raise ValueError(f"{path}: node {n.get('node')}'s stream {f!r} leads outside its folder")
                 keep.append(f)
+                where[f] = at
             else:
                 left.add(k)
-    total = sum((d / f).stat().st_size for f in keep)
+    total = sum(where[f].stat().st_size for f in keep)
     if total > MAX_BYTES:
         raise ValueError(f"{path}: its occupancy streams are {total} bytes; view it from its folder instead")
     bins = {}
     for n in m["nodes"]:
         for k, f in n["streams"].items():
-            bins[f] = base64.b64encode((d / f).read_bytes()).decode("ascii") if k in AFLOW_STREAMS else ""
+            bins[f] = base64.b64encode(where[f].read_bytes()).decode("ascii") if k in AFLOW_STREAMS else ""
     return {"manifest": manifest, "bins": bins, "left_out": sorted(left)}, m
 
 
