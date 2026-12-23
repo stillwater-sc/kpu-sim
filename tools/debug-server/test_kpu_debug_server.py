@@ -171,6 +171,24 @@ class ServerTest(unittest.TestCase):
         self.assertIn("ask again", json.loads(body)["error"])
         self.assertEqual(self.srv.check_cache, before)
 
+    def test_api_check_keeps_no_report_when_an_aflow_appears_while_it_checks(self):
+        from unittest import mock
+        run = self.root / "growing"
+        (run / "dflow").mkdir(parents=True)
+        (run / "dflow" / "manifest.json").write_text(json.dumps({"format": "kpu-dflow", "version": 7, "tables": {}}))
+        self.addCleanup(shutil.rmtree, run, True)
+        real = server_module.check_report.checks
+
+        def checks(d, version, af):   # a writer adds the run's aflow/ while the checkers run
+            (run / "aflow").mkdir()
+            (run / "aflow" / "manifest.json").write_text("{}")
+            return real(d, version, af)
+        before = dict(self.srv.check_cache)
+        with mock.patch.object(server_module.check_report, "checks", side_effect=checks):
+            status, _, body = self.get("/api/check?bundle=/files/growing/dflow/")
+        self.assertEqual(status, 503, body)
+        self.assertEqual(self.srv.check_cache, before)
+
     def test_api_check_refuses_what_is_no_dflow_under_the_root(self):
         for b in ("", "/files/", "/files/../outside/dflow/", "/files/2026-11-25-mm64/mem.mflow/", "/files/nothing/",
                   "/elsewhere/machine.dflow/"):

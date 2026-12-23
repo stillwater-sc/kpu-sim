@@ -333,8 +333,9 @@ class Handler(BaseHTTPRequestHandler):
                 body = self.server.check_cache.get(key)
             if body is None:
                 body = check_report.checks(d, version, af.parent if af else None)
-                try:
-                    same = fingerprint(dirs) == key
+                try:   # the run's state again, its aflow/ found again too: one that appeared or went is a change
+                    af2 = core.confine(self.root, (up + "/" if up else "") + "aflow/manifest.json")
+                    same = af2 == af and fingerprint(dirs) == key
                 except OSError:
                     same = False
                 if not same:   # rewritten while it was checked: this report is of no one state, and is not kept

@@ -683,13 +683,17 @@ class CausePage(unittest.TestCase):
         except ImportError:
             self.skipTest("Playwright is not installed")
         self.errors = []   # every page's, across a test's visits
-        self.run_dir, self.rep = caused_run()
-        self.assertIsNotNone(self.run_dir, "no run has a bubble its banks caused: the cause view tests nothing")
+        self.run_dir, self.rep = caused_run()   # the cause tests need one (ctest gives the merge run, which has 4)
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
         self.tmp = Path(td.name)
 
+    def need_causes(self):
+        if self.run_dir is None:
+            self.skipTest("no run given has a bubble its banks caused (the merge run has)")
+
     def bubble(self):
+        self.need_causes()
         n = next(n for n in self.rep["summary"] if n.get("causes") and n["causes"]["bubbles"])
         return n["node"], n["causes"]["bubbles"][0], n["causes"]
 
@@ -700,6 +704,7 @@ class CausePage(unittest.TestCase):
         return page.inner_text("#inspector")
 
     def test_a_packed_page_names_each_bubbles_bank_cause(self):
+        self.need_causes()
         out = self.tmp / "c.html"
         p = pack(self.run_dir / "dflow", "--aflow", self.run_dir / "aflow", "--check", "-o", out)
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -719,6 +724,7 @@ class CausePage(unittest.TestCase):
         self.assertEqual(self.errors, [])
 
     def test_a_hidden_stall_says_so(self):
+        self.need_causes()
         out = self.tmp / "h.html"
         p = pack(self.run_dir / "dflow", "--aflow", self.run_dir / "aflow", "--check", "-o", out)
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -735,14 +741,37 @@ class CausePage(unittest.TestCase):
         text = self.click(page, "bank", lambda i: i["node"] == n["node"] and i["access"] == hidden["index"])
         self.assertIn("Its stalls are hidden", text)
 
+    def test_a_report_with_no_causes_is_not_called_no_report(self):
+        # a report whose nodes give no causes (an L2 not observed has none): the page says the report gave none
+        run = RUNS[0]
+        out = self.tmp / "r.html"
+        p = pack(run / "dflow", "--aflow", run / "aflow", "--check", "-o", out)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        page = out.read_text(encoding="utf-8")
+        head, _, rest = page.partition("<script>window.OCC_EMBED = ")
+        payload, _, tail = rest.partition(";</script>")
+        e = json.loads(payload)
+        self.assertTrue(e["k"]["aflow"]["summary"])
+        for n in e["k"]["aflow"]["summary"]:
+            n.pop("causes", None)
+        out.write_text(head + "<script>window.OCC_EMBED = " + json.dumps(e).replace("<", "\\u003c") + ";</script>" + tail,
+                       encoding="utf-8")
+        view = self.browse(out.as_uri())
+        notes = view.inner_text("#notes")
+        self.assertIn("The checker's report gives no bank causes for this aflow", notes)
+        self.assertNotIn("No checker report beside this aflow", notes)
+        self.assertEqual(self.errors, [])
+
     def test_without_a_report_the_page_says_its_causes_are_not_shown(self):
         out = self.tmp / "n.html"
-        p = pack(self.run_dir / "dflow", "--aflow", self.run_dir / "aflow", "-o", out)
+        run = RUNS[0]   # any run: no report, no causes
+        p = pack(run / "dflow", "--aflow", run / "aflow", "-o", out)
         self.assertEqual(p.returncode, 0, p.stderr)
         page = self.browse(out.as_uri())
         self.assertIn("No checker report beside this aflow", page.inner_text("#notes"))
 
     def test_the_debug_server_serves_the_report_and_the_page_draws_it(self):
+        self.need_causes()
         sys.path.insert(0, str(HERE.parents[1] / "debug-server"))
         import threading
         from kpu_debug.server import make_server
