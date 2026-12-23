@@ -11,6 +11,7 @@ Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 """
 
 import json
+import math
 import shutil
 import subprocess
 import sys
@@ -193,19 +194,38 @@ class DiffTest(unittest.TestCase):
         a = Copy(self.bundle, td.name)
         self.unobserve(a)
         self.unobserve(self.b)
-        self.b.manifest["clock"]["period_ps"] *= 2   # B's KPU clock half as fast: every fire twice as late
+        # periods of 312.5 and 625 ps: each fire at floor(n * period), as cycle::Domain::edge gives it, never rounded
+        a.manifest["clock"]["period_ps"] = 312.5
+        a.save()
+        self.b.manifest["clock"]["period_ps"] = 625.0
         self.b.save()
         code, rep = run(a.dir, self.b.dir)
         self.assertEqual(code, 1, rep)
+        fired = sorted(x["fired"] for x in ac._fires((self.bundle / self.b.node(0)["streams"]["fires"]).read_bytes(), [])
+                       if x["fired"] > 0)
         f = self.streams(rep)["fires"]["first_divergence"]
-        self.assertEqual(f["b_ps"], 2 * f["a_ps"])
-        self.assertNotIn("banks", self.streams(rep))
+        self.assertEqual((f["a_ps"], f["b_ps"]), (math.floor(fired[0] * 312.5), math.floor(fired[0] * 625.0)))
+        # every fire's time: B with none, A's all one-sided and listed with their times
+        (self.b.dir / self.b.node(0)["streams"]["fires"]).write_bytes(b"")
+        code, rep = run(a.dir, self.b.dir, "--show", "100000")
+        listed = sorted(x["ps"] for x in self.streams(rep)["fires"]["only_a_first"])
+        whole = sorted(x["fired"] for x in ac._fires((self.bundle / self.b.node(0)["streams"]["fires"]).read_bytes(), []))
+        self.assertEqual(listed, [math.floor(n * 312.5) for n in whole])
+        self.assertTrue(any(n % 2 for n in whole), "no fire on an odd clock: floor and round would agree")
         code, rep = run(a.dir, a.dir)
         self.assertEqual(code, 0, rep)
         del self.b.manifest["clock"]["period_ps"]   # no clock to time them by: unreadable, never clocks taken as ps
         self.b.save()
         code, rep = run(a.dir, self.b.dir)
         self.assertEqual(code, 2, rep)
+
+    def test_a_partial_stream_on_a_node_without_l2_exits_2(self):
+        self.unobserve(self.b)
+        p = self.b.dir / self.b.node(0)["streams"]["banks"]
+        p.write_bytes(b"\x00")   # its L2 not observed, and still not whole records
+        code, rep = run(self.b.dir, self.b.dir)
+        self.assertEqual(code, 2, rep)
+        self.assertIn("not whole", rep["error"])
 
     def test_a_record_before_version_7_exits_2(self):
         self.b.manifest["version"] = 6   # no slots, and an L2 clock with no phase: its times are not exact
