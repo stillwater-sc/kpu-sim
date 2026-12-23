@@ -264,7 +264,7 @@ process.stdout.write(JSON.stringify(r.holds.map(h => [h.tile, h.from, h.to, h.un
         self.assertIsNotNone(fn)
         js = self.tmp / "served.js"
         js.write_text("""
-const gen = { a: 0, b: 0 }; const loaded = []; let failed = "";
+const gen = { a: 0, b: 0, f: 0 }; const loaded = []; let failed = "";
 const fail = m => { failed = m; };
 const load = (files, which) => loaded.push([Object.keys(files).sort(), which]);
 const aflows = []; const loadAflow = files => aflows.push(Object.keys(files).sort());   // the aflow beside (#390 step 3)

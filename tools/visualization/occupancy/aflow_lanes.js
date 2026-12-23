@@ -41,7 +41,8 @@ function clock(period, periodPs, phase) {
 // manifest's `tiles` names ("A[0,1]", the dflow's spelling); without it, the record's own fields.
 function tileNamer(m) {
   const names = m.tiles && typeof m.tiles === "object" ? m.tiles : null;
-  return t => (names && t.matrix === 0 && t.tj === 0 && t.tk === 0 && typeof names[String(t.ti)] === "string")
+  // ti 0xFFFF is a key past the u16 (the streams clamp it): it names no one tile, so it joins none.
+  return t => (names && t.matrix === 0 && t.tj === 0 && t.tk === 0 && t.ti !== 0xFFFF && typeof names[String(t.ti)] === "string")
     ? names[String(t.ti)] : "ABC"[t.matrix] + "#" + t.ti + "," + t.tj + "," + t.tk;
 }
 

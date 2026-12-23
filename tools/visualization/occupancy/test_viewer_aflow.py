@@ -56,7 +56,9 @@ const pick = it => ({ from: it.from, to: it.to, wait: it.wait ?? null, stall: it
                       index: it.access && typeof it.access === "object" ? it.access.index : it.op ? it.op.index : null });
 process.stdout.write(JSON.stringify({
   tiles: R.tiles, slotNodes: [...L.slotNodes], notes: L.notes,
-  lanes: L.lanes.map(l => ({ name: l.name, kind: l.kind, group: !!l.group, member: l.member || null, bank: l.bank ?? null,
+  named: [OA.tileNamer({ tiles: { "65535": "X[9,9]", "7": "A[0,1]" } })({ matrix: 0, ti: 0xFFFF, tj: 0, tk: 0 }),
+          OA.tileNamer({ tiles: { "7": "A[0,1]" } })({ matrix: 0, ti: 7, tj: 0, tk: 0 })],
+  lanes: L.lanes.map(l => ({ name: l.name, kind: l.kind, node: l.node, group: !!l.group, member: l.member || null, bank: l.bank ?? null,
                              slot: l.slot ?? null, items: l.items.map(pick),
                              marks: (l.marks || []).map(k => ({ at: k.at, mark: k.mark, tile: k.tile })) })) }));
 """
@@ -78,10 +80,11 @@ def lanes(run, drop=""):
 
 
 def record(run):
+    """The record and each node's (node, its accesses, its slot operations): every node, not node 0 alone."""
     rec = ac.load(Path(run) / "aflow")
-    n = rec["nodes"][0]
-    return rec, n, ac._banks(n["raw"]["banks"], []), \
-        ac._records(n["raw"]["slots"], [], ac.SLOT, ac.SLOT_KEYS, "slots") if n["L"].slots else []
+    return rec, [(n, ac._banks(n["raw"]["banks"], []) if n["L"].banks else [],
+                  ac._records(n["raw"]["slots"], [], ac.SLOT, ac.SLOT_KEYS, "slots") if n["L"].slots else [])
+                 for n in rec["nodes"]]
 
 
 @unittest.skipUnless(NODE, "node is not on PATH: the page's data layer is not run")
@@ -91,25 +94,33 @@ class AflowLanes(unittest.TestCase):
             with self.subTest(run=str(run)):
                 yield run
 
+    def test_a_key_past_the_u16_names_no_tile(self):   # CodeRabbit's local review of #390 step 3a
+        out = lanes(RUNS[0])
+        self.assertEqual(out["named"], ["A#65535,0,0", "A[0,1]"])
+
     def test_every_bank_access_is_on_its_bank_lane_over_its_served_clock(self):
         for run in self.each():
-            rec, n, acc, _ = record(run)
-            l2, out = n["l2"], lanes(run)
-            banks = {l["bank"]: l for l in out["lanes"] if l["kind"] == "bank"}
-            self.assertEqual(sorted(banks), list(range(l2["banks"])))
-            got = sorted((it["index"], b, it["from"], it["to"], it["wait"], it["stall"]) for b, l in banks.items()
-                         for it in l["items"])
-            edge = lambda c: ac._edge(c, l2["period"], l2["phase_ps"])
-            stall = lambda a: [edge(max(a["requested"], a["last_stall"] - a["stalls"] + 1)), edge(a["last_stall"] + 1)] \
-                if a["stalls"] else None
-            want = sorted((i, a["bank"], edge(a["served"]), edge(a["served"] + 1),
-                           edge(a["requested"]) if a["requested"] < a["served"] else None, stall(a))
-                          for i, a in enumerate(acc))
-            self.assertEqual(got, want)
-            # a stall is inside the time it was queued, and ends by its service
-            for _, _, f, _, w, s in got:
-                if s:
-                    self.assertTrue(w is not None and w <= s[0] < s[1] <= f)
+            rec, nodes = record(run)
+            out = lanes(run)
+            for n, acc, _ in nodes:
+                if n["l2"] is None:
+                    continue
+                l2 = n["l2"]
+                banks = {l["bank"]: l for l in out["lanes"] if l["kind"] == "bank" and l["node"] == n["node"]}
+                self.assertEqual(sorted(banks), list(range(l2["banks"])))
+                got = sorted((it["index"], b, it["from"], it["to"], it["wait"], it["stall"]) for b, l in banks.items()
+                             for it in l["items"])
+                edge = lambda c: ac._edge(c, l2["period"], l2["phase_ps"])
+                stall = lambda a: [edge(max(a["requested"], a["last_stall"] - a["stalls"] + 1)), edge(a["last_stall"] + 1)] \
+                    if a["stalls"] else None
+                want = sorted((i, a["bank"], edge(a["served"]), edge(a["served"] + 1),
+                               edge(a["requested"]) if a["requested"] < a["served"] else None, stall(a))
+                              for i, a in enumerate(acc))
+                self.assertEqual(got, want)
+                # a stall is inside the time it was queued, and ends by its service
+                for _, _, f, _, w, s in got:
+                    if s:
+                        self.assertTrue(w is not None and w <= s[0] < s[1] <= f)
 
     def test_every_tile_the_l2_names_is_a_dflow_tile(self):
         for run in self.each():
@@ -123,28 +134,32 @@ class AflowLanes(unittest.TestCase):
 
     def test_each_slot_state_runs_from_its_operation_to_the_next(self):
         for run in self.each():
-            rec, n, _, ops = record(run)
-            l2, out = n["l2"], lanes(run)
-            self.assertEqual(out["slotNodes"], [0])
-            edge = lambda c: ac._edge(c, l2["period"], l2["phase_ps"])
-            end = ac._edge(rec["manifest"]["end"], l2["kpu_period"], l2["kpu_phase_ps"])
-            by = {}
-            for o in ops:
-                by.setdefault(o["slot"], []).append(o)
-            slots = {l["slot"]: l for l in out["lanes"] if l["kind"] == "slotstate"}
-            self.assertEqual(sorted(slots), sorted(by))
-            for s, seq in by.items():
-                want = []
-                for i, o in enumerate(seq):
-                    a, b = edge(o["clock"]), edge(seq[i + 1]["clock"]) if i + 1 < len(seq) else end
-                    if o["to"] != ac.FREE and b > a:
-                        want.append((a, b, o["to"]))
-                self.assertEqual([(it["from"], it["to"], it["state"]) for it in slots[s]["items"]], want)
-                marks = [(edge(o["clock"]), "token" if o["op"] == 1 else "credit") for o in seq if o["op"] in (1, 4)]
-                self.assertEqual([(k["at"], k["mark"]) for k in slots[s]["marks"]], marks)
-                # a slot holds one tile at a time: no two spans overlap
-                spans = [(it["from"], it["to"]) for it in slots[s]["items"]]
-                self.assertTrue(all(spans[i][1] <= spans[i + 1][0] for i in range(len(spans) - 1)))
+            rec, nodes = record(run)
+            out = lanes(run)
+            self.assertEqual(sorted(out["slotNodes"]), sorted(n["node"] for n, _, _ in nodes if n["l2"] and n["L"].slots))
+            for n, _, ops in nodes:
+                if not (n["l2"] and n["L"].slots):
+                    continue
+                l2 = n["l2"]
+                edge = lambda c: ac._edge(c, l2["period"], l2["phase_ps"])
+                end = ac._edge(rec["manifest"]["end"], l2["kpu_period"], l2["kpu_phase_ps"])
+                by = {}
+                for o in ops:
+                    by.setdefault(o["slot"], []).append(o)
+                slots = {l["slot"]: l for l in out["lanes"] if l["kind"] == "slotstate" and l["node"] == n["node"]}
+                self.assertEqual(sorted(slots), sorted(by))
+                for s, seq in by.items():
+                    want = []
+                    for i, o in enumerate(seq):
+                        a, b = edge(o["clock"]), edge(seq[i + 1]["clock"]) if i + 1 < len(seq) else end
+                        if o["to"] != ac.FREE and b > a:
+                            want.append((a, b, o["to"]))
+                    self.assertEqual([(it["from"], it["to"], it["state"]) for it in slots[s]["items"]], want)
+                    marks = [(edge(o["clock"]), "token" if o["op"] == 1 else "credit") for o in seq if o["op"] in (1, 4)]
+                    self.assertEqual([(k["at"], k["mark"]) for k in slots[s]["marks"]], marks)
+                    # a slot holds one tile at a time: no two spans overlap
+                    spans = [(it["from"], it["to"]) for it in slots[s]["items"]]
+                    self.assertTrue(all(spans[i][1] <= spans[i + 1][0] for i in range(len(spans) - 1)))
 
     def test_a_version_6_record_has_bank_lanes_and_no_slot_lanes(self):
         for run in self.each():
@@ -155,50 +170,61 @@ class AflowLanes(unittest.TestCase):
 
     def test_every_stream_buffer_access_is_on_its_buffers_lane(self):
         for run in self.each():
-            rec, n, _, _ = record(run)
+            rec, nodes = record(run)
             out = lanes(run)
-            L = n["L"]
-            rows = ac._rows(n["raw"]["rows"], [], L)
-            kpu = lambda c: ac._edge(c, n["l2"]["kpu_period"], n["l2"]["kpu_phase_ps"])
-            l1 = {l["name"]: l for l in out["lanes"] if l["kind"] == "l1"}
-            for side, label in (("A", "A"), ("B", "B"), ("I", "init")):
-                mine = [w for w in rows if w["side"] == side]
-                if not mine:
-                    continue
-                group = l1[f"l1[0] {'init rows' if side == 'I' else side + ' lanes'}"]
-                total = 0
-                for lane in sorted({w["lane"] for w in mine}):
-                    ln = l1[f"l1[0] {label} lane {lane}"]
-                    want = []
-                    for w in (w for w in mine if w["lane"] == lane):
-                        if w["written"] != ac.NEVER:
-                            want.append(("write", kpu(w["written"]), kpu(w["written"] + 1)))
-                        if w["first_out"] != ac.NEVER and w["last_out"] != ac.NEVER:
-                            want.append(("stream", kpu(w["first_out"]), kpu(w["last_out"] + 1)))
-                    self.assertEqual([(it["access"], it["from"], it["to"]) for it in ln["items"]], want)
-                    self.assertEqual(ln["member"], group["name"])
-                    total += len(want)
-                self.assertTrue(group["group"])
-                self.assertEqual(len(group["items"]), total)
-            # every row that read L2 names its tile
+            for n, _, _ in nodes:
+                self.stream_buffers(rec, n, out)
+
+    def stream_buffers(self, rec, n, out):
+        P = f"l1[{n['node']}]"
+        rows = ac._rows(n["raw"]["rows"], [], n["L"])
+        period = n["l2"]["kpu_period"] if n["l2"] else [round(rec["manifest"]["clock"]["period_ps"]), 1]
+        kpu = lambda c: ac._edge(c, period, n["l2"]["kpu_phase_ps"] if n["l2"] else 0)
+        l1 = {l["name"]: l for l in out["lanes"] if l["kind"] == "l1" and l["node"] == n["node"]}
+        for side, label in (("A", "A"), ("B", "B"), ("I", "init")):
+            mine = [w for w in rows if w["side"] == side]
+            if not mine:
+                continue
+            group = l1[f"{P} {'init rows' if side == 'I' else side + ' lanes'}"]
+            total = 0
+            for lane in sorted({w["lane"] for w in mine}):
+                ln = l1[f"{P} {label} lane {lane}"]
+                want = []
+                for w in (w for w in mine if w["lane"] == lane):
+                    if w["written"] != ac.NEVER:
+                        want.append(("write", kpu(w["written"]), kpu(w["written"] + 1)))
+                    if w["first_out"] != ac.NEVER and w["last_out"] != ac.NEVER:
+                        want.append(("stream", kpu(w["first_out"]), kpu(w["last_out"] + 1)))
+                self.assertEqual([(it["access"], it["from"], it["to"]) for it in ln["items"]], want)
+                self.assertEqual(ln["member"], group["name"])
+                total += len(want)
+            self.assertTrue(group["group"])
+            self.assertEqual(len(group["items"]), total)
+        # every row that read L2 names its tile, when the L2 was observed
+        if n["l2"]:
             for side in "AB":
-                for lane in (l for l in l1.values() if l["member"] == f"l1[0] {side} lanes"):
+                for lane in (l for l in l1.values() if l["member"] == f"{P} {side} lanes"):
                     self.assertTrue(all(it["tile"] >= 0 for it in lane["items"]), lane["name"])
 
     def test_every_receiver_word_and_result_row_is_on_its_lane(self):
         for run in self.each():
-            rec, n, _, _ = record(run)
+            rec, nodes = record(run)
             out = lanes(run)
-            words = [w for w in ac._records(n["raw"]["rwords"], [], ac.RWORD, ac.RWORD_KEYS, "rwords")
-                     if not w["flags"] & 1]
-            results = [r for r in ac._records(n["raw"]["results"], [], ac.RESULT, ac.RESULT_KEYS, "results")
-                       if r["written"] != ac.NEVER]
-            l1 = {l["name"]: l for l in out["lanes"] if l["kind"] == "l1"}
-            cols = [l for l in l1.values() if l["name"].startswith("l1[0] receiver col ")]
-            self.assertEqual(sum(len(l["items"]) for l in cols), len(words))
-            self.assertEqual(len(l1["l1[0] receivers out"]["items"]), len(results))
-            self.assertEqual(len(l1["l1[0] receivers"]["items"]), len(words) + len(results))
-            self.assertTrue(all(it["tile"] >= 0 for it in l1["l1[0] receivers out"]["items"]))
+            for n, _, _ in nodes:
+                if not n["L"].receiver or not n["meta"].get("receiver"):
+                    continue
+                P = f"l1[{n['node']}]"
+                words = [w for w in ac._records(n["raw"]["rwords"], [], ac.RWORD, ac.RWORD_KEYS, "rwords")
+                         if not w["flags"] & 1]
+                results = [r for r in ac._records(n["raw"]["results"], [], ac.RESULT, ac.RESULT_KEYS, "results")
+                           if r["written"] != ac.NEVER]
+                l1 = {l["name"]: l for l in out["lanes"] if l["kind"] == "l1" and l["node"] == n["node"]}
+                cols = [l for l in l1.values() if l["name"].startswith(f"{P} receiver col ")]
+                self.assertEqual(sum(len(l["items"]) for l in cols), len(words))
+                self.assertEqual(len(l1[f"{P} receivers out"]["items"]), len(results))
+                self.assertEqual(len(l1[f"{P} receivers"]["items"]), len(words) + len(results))
+                if n["l2"]:
+                    self.assertTrue(all(it["tile"] >= 0 for it in l1[f"{P} receivers out"]["items"]))
 
 
 class Page(unittest.TestCase):

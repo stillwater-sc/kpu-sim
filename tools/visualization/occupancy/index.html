@@ -424,6 +424,8 @@ globalThis.OccCore = (() => {
   // The aflow record beside A: files { "manifest.json": text, <stream file>: ArrayBuffer }.
   function loadAflow(files) {
     if (!A) { fail("Open a record (A) first, then its aflow."); return; }
+    // The aflow's lanes are in picoseconds: beside a record timed in cycles (version 6) they would sit on another axis.
+    if (A.unit !== "ps") { fail(`An aflow is drawn beside a record timed in picoseconds (a run's dflow/, version 7); this one is in ${A.unit}.`); return; }
     try {
       const AD = globalThis.ArrayData, OA = globalThis.OccAflow;
       const m = AD.manifest(JSON.parse(files["manifest.json"]));
@@ -523,7 +525,9 @@ globalThis.OccCore = (() => {
   function drawAflow(ln, y, w, lit) {
     for (const it of ln.items) {
       const x0 = X(it.from), x1 = Math.max(x0 + 1, X(it.to));
-      if (x1 < GUTTER || x0 > w) continue;
+      // culled on all it draws: its queued time and stalls come before its service, and may be in view without it
+      const xs = Math.min(x0, it.wait != null ? X(it.wait) : x0, it.stall ? X(it.stall[0]) : x0);
+      if (x1 < GUTTER || xs > w) continue;
       const on = lit(it.tile), dim = sel >= 0 && !on;
       if (it.wait != null) {   // queued from its request (its turn or its data), a hairline
         const xw = Math.max(GUTTER, X(it.wait));
@@ -542,8 +546,8 @@ globalThis.OccCore = (() => {
       ctx.globalAlpha = dim ? 0.3 : 0.9;
       const top = ln.kind === "l1" && (it.access === "write" || it.access === "word" || it.access === "row") ? y + 2 : y + 4;
       const ht = ln.kind === "l1" && (it.access === "write" || it.access === "word" || it.access === "row") ? LANE_H - 5 : LANE_H - 9;
-      ctx.fillRect(Math.max(GUTTER, x0), top, x1 - Math.max(GUTTER, x0), ht);
-      if (ln.kind === "bank" && it.write) { ctx.strokeStyle = css("--b"); ctx.lineWidth = 1; ctx.strokeRect(Math.max(GUTTER, x0) + 0.5, top + 0.5, Math.max(1, x1 - Math.max(GUTTER, x0) - 1), ht - 1); }
+      if (x1 >= GUTTER && x0 <= w) ctx.fillRect(Math.max(GUTTER, x0), top, x1 - Math.max(GUTTER, x0), ht);
+      if (x1 >= GUTTER && x0 <= w && ln.kind === "bank" && it.write) { ctx.strokeStyle = css("--b"); ctx.lineWidth = 1; ctx.strokeRect(Math.max(GUTTER, x0) + 0.5, top + 0.5, Math.max(1, x1 - Math.max(GUTTER, x0) - 1), ht - 1); }
       ctx.globalAlpha = 1;
       hit.push({ x0, x1, y, af: it, lane: ln });
     }
@@ -666,7 +670,8 @@ globalThis.OccCore = (() => {
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
   // A folder read finishing after a newer pick is stale: each pick has a generation, and a new A
   // makes any overlay read in flight stale too.
-  const gen = { a: 0, b: 0 };
+  // f: the aflow loads (#390 step 3), served beside A or picked: a new one, or a new A, makes one in flight stale.
+  const gen = { a: 0, b: 0, f: 0 };
   async function pick(ev, which) {
     const g = which === "a" ? (gen.b++, ++gen.a) : ++gen.b, ga = gen.a;
     // Each file under its path in the chosen folder (its root left off), which is how the manifest
@@ -703,13 +708,14 @@ globalThis.OccCore = (() => {
       if (g !== gen.a) return;   // a folder was picked meanwhile
       load(files, "a");
       // A run directory's aflow/ beside its dflow/ (#390 step 3): read when there is one; none is no error.
-      const af = new URL("../aflow/", base);
+      const af = new URL("../aflow/", base), gf = ++gen.f;
+      const live = () => g === gen.a && gf === gen.f;
       let man = null;
       try {
         const r = await fetch(new URL("manifest.json", af).href, { cache: "no-store" });
         if (r.ok) man = await r.text();
       } catch (e) { man = null; }
-      if (man === null || g !== gen.a) return;
+      if (man === null || !live()) return;
       const ff = { "manifest.json": man };
       try {
         for (const e of JSON.parse(man).nodes || [])
@@ -719,8 +725,8 @@ globalThis.OccCore = (() => {
               if (!r.ok) throw new Error(f + ": HTTP " + r.status);
               return r.arrayBuffer();
             })();
-      } catch (e) { if (g === gen.a) fail("Cannot read the aflow beside it: " + e.message); return; }
-      if (g === gen.a) loadAflow(ff);
+      } catch (e) { if (live()) fail("Cannot read the aflow beside it: " + e.message); return; }
+      if (live()) loadAflow(ff);
     } catch (e) {
       if (g !== gen.a) return;
       fail("Cannot read the bundle at " + base.pathname + ": " + e.message);
@@ -728,14 +734,14 @@ globalThis.OccCore = (() => {
   }
   $("pick").onchange = ev => pick(ev, "a");
   $("pickf").onchange = async ev => {   // an aflow folder: its manifest and every stream file, by name
-    const ga = gen.a, files = {};
+    const ga = gen.a, gf = ++gen.f, files = {};
     for (const f of ev.target.files) {
       const rel = f.webkitRelativePath ? f.webkitRelativePath.split("/").slice(1).join("/") : f.name;
       if (rel === "manifest.json") files[rel] = await f.text();
       else if (!rel.includes("/")) files[rel] = await f.arrayBuffer();
     }
     if (!files["manifest.json"]) { fail("That folder has no manifest.json: choose a run's aflow/ folder."); return; }
-    if (ga === gen.a) loadAflow(files);
+    if (ga === gen.a && gf === gen.f) loadAflow(files);   // a later aflow, or a new A, wins
   };
   $("pickb").onchange = ev => pick(ev, "b");
   // Bundles pack.py embedded: A, and optionally B.
