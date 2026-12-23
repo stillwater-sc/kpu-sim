@@ -448,27 +448,14 @@ class Pack(unittest.TestCase):
         self.assertIsNone(got)
         self.assertRegex(err, r"aflow_check\.py could not check .* \(exit 2\)")
 
-    def test_it_packs_on_a_python_without_is_relative_to(self):   # Python 3.8 (CodeRabbit on #983)
-        from pathlib import PurePath
-        sys.path.insert(0, str(HERE))
-        import pack as P
-        saved = PurePath.__dict__.get("is_relative_to")
-        if saved is not None:
-            delattr(PurePath, "is_relative_to")
-        try:
-            got, m = P.aflow(RUNS[0] / "aflow")
-            self.assertEqual(json.loads(got["manifest"]), m)
-            odd = self.tmp / "linked"
-            shutil.copytree(RUNS[0] / "aflow", odd)
-            rows = m["nodes"][0]["streams"]["rows"]
-            (odd / rows).unlink()
-            (odd / rows).symlink_to(self.tmp / "elsewhere")
-            (self.tmp / "elsewhere").write_bytes(b"x")
-            with self.assertRaisesRegex(ValueError, "leads outside its folder"):
-                P.aflow(odd)
-        finally:
-            if saved is not None:
-                PurePath.is_relative_to = saved
+    def test_it_uses_no_path_method_python_3_8_lacks(self):   # CodeRabbit on #983
+        # Path.is_relative_to is Python 3.9's, and the project declares 3.8. Deleting the method to imitate 3.8 is no
+        # test: Python 3.12's relative_to calls it. So pack.py's syntax tree must not use it; the refusal of a stream
+        # linked out of its folder is tested on its own.
+        import ast
+        tree = ast.parse((HERE / "pack.py").read_text(encoding="utf-8"))
+        used = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == "is_relative_to"]
+        self.assertEqual(used, [], "pack.py calls Path.is_relative_to, which Python 3.8 lacks")
 
     def test_it_refuses_an_aflow_beside_a_record_timed_in_cycles(self):
         run = RUNS[0]
