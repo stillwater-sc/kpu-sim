@@ -495,13 +495,32 @@ On a version-7 record it checks the slots (A24-A25):
   landed in L2 strictly after the KPU clock it was issued, and came back to the Streamer strictly after it left the
   L2's read pipeline (`served + read_latency`).
 
-A node whose L2 was not observed (`l2: null`) is reported as not checked for them. `--summary` adds the banks and
-slots:
+With fires too, it checks the gates' joins (A27, #390 step 5):
+- **A27:** each fire's operand gate (a, b, init, halo) held strictly after its operand slot was last signalled READY
+  (or reacquired) at or before it. Its result-slot gate held strictly after the slot's last release at or before it,
+  when the slot had been acquired before it; a slot that was never held needs no release, and a merge's staged
+  partial (binding bit 15) is excepted. The clocks are joined in picoseconds. The token's and the credit's own latency
+  is not in the record, so A27 holds their order, not their distance.
+
+A node whose L2 was not observed (`l2: null`) is reported as not checked for them. `--summary` adds the banks, the
+slots, and the bank waits as a bubble's cause:
 
 ```
     banks: 832 accesses (448 reads, 384 writes) on 4 banks; 44 bank-conflict clocks: mover write 36, partial read 8
     slots: 124 operations (acquire 20, signal 24, take 28, done 28, release 20, reacquire 4); held at the end: none
+    bank waits: 44 L2 stall clocks (176 KPU clocks); 72 of them are 4 bubble(s)' cause (b 4 (72)), 104 hidden
 ```
+
+**The bank waits** are credited by the margin rule (`docs/plans/resource-occupancy-per-clock.md` §3.6). Take a fire
+that waited past its pace on a single binding gate. If that gate is an operand's, the gate waited on the tile's
+fill: the writes into its slot from its acquire to its signal. If it is the result slot's, the gate waited on the
+slot's writeback: the reads out of it from its last signal to its release. The fire is credited the stalls of the
+queue (client and BlockMover port) that served that window's last access, up to the gate's margin over the
+command's next-latest gate. An access is credited to one bubble at most. Every other stall clock is hidden:
+a tied gate's (removing it frees nothing), a non-binding gate's, an access no gate waited on (a result write
+behind the Combiner's time), or a clock past the margin. `--json --summary` gives each node's `causes`:
+`{bubbles: [{command, gate, slot, wait, margin_ps, client, port, accesses, stalls, credited_ps}], stalls,
+stalls_ps, credited_ps, hidden_ps, kpu_period_ps}`, with `accesses` the indices into the node's banks stream.
 
 **`--json`** reports `{bundle, passed, checked, not_checked, total, violations}`. Each violation is
 `{invariant, node, message, clock, domain}`. `clock` and `domain` are the first clock its message names: `"l2"` for

@@ -128,7 +128,18 @@ before and after. Two more invariants hold them, under the same rule for a node 
                     landed in L2 strictly after the KPU clock it was issued, and came back to the Streamer strictly
                     after it left the L2's read pipeline (served + read_latency), the two clocks joined in picoseconds
 
---summary adds, per lane and over the run: the narrowest slack (written - returned, the clocks a row waited for its
+A version-7 record with fires has one more, the join a bubble's cause is read through (#390 step 5):
+    A27 gates       each fire's operand gate (a, b, init, halo) held strictly after its operand slot was last signalled
+                    READY (or reacquired) at or before it, and its result-slot gate, when the slot had been acquired
+                    before it, strictly after the slot's last release at or before it (a merge's staged partial, binding
+                    bit 15, excepted): each gate's clock is the token or credit the L2 sent, joined in picoseconds
+
+--summary adds each node's bank waits as a bubble's cause (the margin rule; docs/plans/resource-occupancy-per-clock.md
+§3.6): a fire that waited past its pace on one binding gate, an operand's tile (its fill: the writes into its slot from
+its acquire to its signal) or its result slot (its writeback: the reads out of the slot from its last signal to its
+release), is credited the stalls of the queue that served that window's last access, up to the gate's margin over the
+command's next-latest gate; every other stall clock, a tied gate's, a non-binding one's, or one past the margin, is
+hidden. Then, per lane and over the run: the narrowest slack (written - returned, the clocks a row waited for its
 write once back: read_delay less its round trip, while the write schedule holds), over every row that read L2 (an
 init or vector row's too); and per A and B lane, the seamless writes and the bubbles (clocks a lane sat empty between
 two of its rows).
@@ -721,13 +732,15 @@ def check(rec, limit=20):
     if rec["nodes"] and all(node["L"].banks for node in rec["nodes"]):
         unseen = [node["node"] for node in rec["nodes"] if node["l2"] is None]
         slots = all(node["L"].slots for node in rec["nodes"])
-        rules = "A20-A25" if slots else "A20-A23"
+        rules = ("A20-A25" + (", A27" if fires else "")) if slots else "A20-A23"
         if unseen:
             rep.not_checked.append(f"{rules}: node(s) {unseen}: the L2 was not observed (l2 null)")
         else:
             rep.checked += ["A20", "A21", "A22", "A23"] + (["A24", "A25"] if slots else [])
     if depths:   # A26, the L1 ports: a version-5 record's (one vector a buffer), after the L2's numbers
         rep.checked.append("A26")
+    if rec["nodes"] and all(node["L"].slots and node["L"].fires and node["l2"] is not None for node in rec["nodes"]):
+        rep.checked.append("A27")   # the gates' joins (#390 step 5); a node with no L2 observed is named above
     whole = cut is None and "failure" not in man   # A21: the counters are the stream's sums only on a whole record
     for node in rec["nodes"]:
         _check_node(rep, node, lo, hi, last, limit, end, cut, "failure" in man)
@@ -735,6 +748,8 @@ def check(rec, limit=20):
             _check_banks(rep, node, limit, whole)
         if node["L"].slots:
             _check_slots(rep, node, limit, whole, end, "failure" in man)
+            if node["L"].fires and node["l2"] is not None:
+                _check_causes(rep, node, limit)
     return rep
 
 
@@ -834,6 +849,116 @@ def _check_slots(rep, node, limit, whole, end, failed):
     _finish(rep, n, counts, limit, {"operations": len(ops), "by_op": {OPS[k]: sum(1 for o in ops if o["op"] == k)
                                                                       for k in range(len(OPS))},
                                     "held_at_end": held}, "slots")
+
+
+GATES = ("order", "interval", "a", "b", "init", "halo", "slot", "drain", "buffer")
+READS_OUT = (WRITEBACK_READ, 2, 3)   # a slot's reads that free it: a Writeback's, a partial's, a panel's
+
+
+def _check_causes(rep, node, limit):
+    """A27, and the summary's causes, on a node with fires, slots and its L2 observed."""
+    n, counts = node["node"], defaultdict(int)
+
+    def bad(inv, msg):
+        counts[inv] += 1
+        rep.total += 1
+        if counts[inv] <= limit:
+            rep.bad(inv, n, msg)
+
+    summary = _causes(bad, _records(node["raw"]["slots"], [], SLOT, SLOT_KEYS, "slots"), _banks(node["raw"]["banks"], []),
+                      _fires(node["raw"]["fires"], []),
+                      {c.get("id"): c for c in node["meta"].get("commands") or [] if isinstance(c, dict)}, node["l2"])
+    _finish(rep, n, counts, limit, summary, "causes")
+
+
+def _causes(bad, ops, acc, fires, cmds, l2):
+    """A27 on one node's slot operations, bank accesses and fires (`cmds`: its manifest commands by id), and each
+    bubble's bank waits, credited by the margin rule (the module docstring). Returns the summary's causes."""
+    Pk, Pl, phk, phl = l2["kpu_period"], l2["period"], l2["kpu_phase_ps"], l2["phase_ps"]
+    kp = lambda c: _edge(c, Pk, phk)
+    lp = lambda c: _edge(c, Pl, phl)
+    by_slot = defaultdict(list)   # slot -> its operations, in order
+    for o in ops:
+        by_slot[o["slot"]].append(o)
+    acc_by_slot = defaultdict(list)
+    for i, a in enumerate(acc):
+        acc_by_slot[a["slot"]].append(i)
+
+    def last(slot, kinds, before_ps):
+        """The slot's last operation of `kinds` at an L2 edge at or before `before_ps`, else None."""
+        got = None
+        for o in by_slot.get(slot, []):
+            if o["op"] in kinds and lp(o["clock"]) <= before_ps:
+                got = o
+        return got
+
+    def window(slot, lo, hi, kinds, clients):
+        """The accesses of `slot` of `kinds` by `clients` served in L2 clocks (lo, hi]."""
+        return [i for i in acc_by_slot.get(slot, []) if acc[i]["kind"] in kinds and acc[i]["client"] in clients
+                and lo < acc[i]["served"] <= hi]
+
+    credited = set()   # each access's stalls are credited to one bubble at most
+    bubbles, stalls_total = [], sum(a["stalls"] for a in acc)
+    credited_ps = 0
+    for f in fires:
+        if f["fired"] == NEVER:
+            continue
+        c = cmds.get(f["command"]) or {}
+        operands = c.get("operands") or {}
+        result_slot = (c.get("result_tile") or {}).get("slot")
+        joins = {}   # gate -> (the slot, the window's accesses)
+        for g in ("a", "b", "init", "halo"):
+            slot = (operands.get(g) or {}).get("slot")
+            if f[g] == NEVER or slot is None:
+                continue
+            what = f"command {f['command']}'s {g} gate at KPU clock {f[g]} (slot {slot})"
+            sig = last(slot, (1, 5), kp(f[g]))   # signal, or a merge's reacquire, at or before it
+            if sig is None or lp(sig["clock"]) >= kp(f[g]):
+                bad("A27", f"{what}: no signal of its slot strictly before it")
+                continue
+            fill = last(slot, (0, 5), lp(sig["clock"]))   # the acquire (or reacquire) that opened the fill
+            lo = fill["clock"] - 1 if fill is not None else -1
+            joins[g] = (slot, window(slot, lo, sig["clock"], (1,), (RESULT_WRITE, MOVER_WRITE, 6)))
+        if f["slot"] != NEVER and result_slot is not None and not f["binding"] >> 15 & 1:
+            what = f"command {f['command']}'s slot gate at KPU clock {f['slot']} (slot {result_slot})"
+            held = last(result_slot, (0,), kp(f["slot"]))
+            if held is not None:
+                rel = last(result_slot, (4,), kp(f["slot"]))
+                if rel is None or lp(rel["clock"]) >= kp(f["slot"]):
+                    bad("A27", f"{what}: the slot was acquired at L2 clock {held['clock']} and not released strictly "
+                               "before it")
+                else:
+                    ready = last(result_slot, (1, 5), lp(rel["clock"]))
+                    lo = ready["clock"] - 1 if ready is not None else -1
+                    joins["slot"] = (result_slot, window(result_slot, lo, rel["clock"], (0,), READS_OUT))
+        pace = max(f["order"], f["interval"])
+        wait = f["fired"] - pace
+        bound = [g for i, g in enumerate(GATES) if f["binding"] >> i & 1]
+        if wait <= 0 or len(bound) != 1 or bound[0] not in joins:
+            continue   # no bubble, a tie (removing one gate's stall frees nothing), or a gate with no bank join
+        g = bound[0]
+        slot, ix = joins[g]
+        others = [f[h] for h in GATES if h != g and f[h] != NEVER]
+        margin_ps = kp(f[g]) - kp(max(others)) if others else kp(f[g]) - kp(pace)
+        ix = [i for i in ix if i not in credited]
+        if not ix:
+            continue
+        lastx = max(ix, key=lambda i: (acc[i]["served"], i))   # the window's last access, and its queue
+        queue = (acc[lastx]["client"], acc[lastx]["port"])
+        qix = [i for i in ix if (acc[i]["client"], acc[i]["port"]) == queue]
+        stall_l2 = sum(acc[i]["stalls"] for i in qix)
+        if not stall_l2:
+            continue
+        stall_ps = stall_l2 * Pl[0] // Pl[1]
+        got = max(0, min(stall_ps, margin_ps))
+        credited.update(qix)
+        credited_ps += got
+        bubbles.append({"command": f["command"], "gate": g, "slot": slot, "wait": wait, "margin_ps": margin_ps,
+                        "client": CLIENTS[queue[0]] if queue[0] < len(CLIENTS) else queue[0], "port": queue[1],
+                        "accesses": qix, "stalls": stall_l2, "credited_ps": got})
+    stalls_ps = stalls_total * Pl[0] // Pl[1]
+    return {"bubbles": bubbles, "stalls": stalls_total, "stalls_ps": stalls_ps, "credited_ps": credited_ps,
+            "hidden_ps": stalls_ps - credited_ps, "kpu_period_ps": Pk[0] / Pk[1]}
 
 
 def _check_banks(rep, node, limit, whole):
@@ -1805,6 +1930,17 @@ def main():
                     by = ", ".join(f"{o} {c}" for o, c in k["by_op"].items() if c)
                     held = ", ".join(f"{sl} {st}" for sl, st in k["held_at_end"].items()) or "none"
                     print(f"    slots: {k['operations']} operations ({by}); held at the end: {held}")
+                k = s.get("causes")
+                if k is not None:
+                    kc = lambda ps: f"{ps / k['kpu_period_ps']:g}"
+                    by = defaultdict(lambda: [0, 0])
+                    for b in k["bubbles"]:
+                        by[b["gate"]][0] += 1
+                        by[b["gate"]][1] += b["credited_ps"]
+                    parts = ", ".join(f"{g} {c} ({kc(ps)})" for g, (c, ps) in sorted(by.items(), key=lambda x: -x[1][1]))
+                    print(f"    bank waits: {k['stalls']} L2 stall clocks ({kc(k['stalls_ps'])} KPU clocks); "
+                          f"{kc(k['credited_ps'])} of them are {len(k['bubbles'])} bubble(s)' cause" +
+                          (f" ({parts})" if parts else "") + f", {kc(k['hidden_ps'])} hidden")
                 r = s.get("receiver")
                 if r is not None:
                     print(f"    receiver: {r['rows']} result rows ({r['words']} words, phases {r['phases']}); "
