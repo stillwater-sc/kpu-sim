@@ -488,6 +488,31 @@ if(KPU_BUILD_TESTS)
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/aflow_check.py ${_aflow_merge}/aflow --summary)
         set_tests_properties(aflow_check_merge PROPERTIES LABELS "program;driver;cycle;dmm;aflow" FIXTURES_REQUIRED aflow_merge
                              PASS_REGULAR_EXPRESSION "reacquire [1-9].*PASS")
+        # A record of every node of a 2x2 mesh (#390 step 3a's local review): each node's banks, slots and stream buffers
+        # on lanes of their own, checked A0-A25 and drawn below.
+        set(_aflow_mesh ${CMAKE_CURRENT_BINARY_DIR}/runs/aflow_mesh)
+        set(_mesh_deck ${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_2x2.json)
+        add_test(NAME csp_gen_aflow_mesh
+            COMMAND $<TARGET_FILE:csp-gen> --algo matmul --distributed --m 32 --n 64 --k 48 --tile 16 --init bias
+                    --target ${_mesh_deck} -o ${CMAKE_CURRENT_BINARY_DIR}/aflow_mesh.csp)
+        set_tests_properties(csp_gen_aflow_mesh PROPERTIES LABELS "program;driver;cycle;dmm;aflow" FIXTURES_SETUP aflow_mesh_program)
+        add_test(NAME kpu_run_aflow_mesh
+            COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_CURRENT_BINARY_DIR}/aflow_mesh.csp$<SEMICOLON>--deploy$<SEMICOLON>${_mesh_deck}$<SEMICOLON>--level$<SEMICOLON>cycle-accurate$<SEMICOLON>--run-dir$<SEMICOLON>${_aflow_mesh}$<SEMICOLON>--aflow$<SEMICOLON>node=0,node=1,node=2,node=3
+                -DEXPECT_CODE=0 -DMUST_MATCH=aflow:.4.nodes -DMUST_NOT_MATCH=TRUNCATED
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_aflow_mesh PROPERTIES LABELS "program;driver;cycle;dmm;aflow"
+                             FIXTURES_REQUIRED aflow_mesh_program FIXTURES_SETUP aflow_mesh)
+        add_test(NAME aflow_check_mesh
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/aflow_check.py ${_aflow_mesh}/aflow)
+        set_tests_properties(aflow_check_mesh PROPERTIES LABELS "program;driver;cycle;dmm;aflow" FIXTURES_REQUIRED aflow_mesh)
+        # The occupancy page's aflow lanes (#390 step 3): the banks, the slots and the L1 stream buffers beside the run's
+        # dflow, under Node against the checker's reading, and the page served in a headless Chromium (else it skips).
+        add_test(NAME occupancy_aflow_lanes
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/occupancy/test_viewer_aflow.py
+                    ${_aflow_run} ${_aflow_merge} ${_aflow_mesh})
+        set_tests_properties(occupancy_aflow_lanes PROPERTIES FIXTURES_REQUIRED "aflow_run_dir;aflow_merge;aflow_mesh"
+                             LABELS "program;driver;cycle;dmm;aflow;viewer")
         # The PE-array view (#836 step 3): its data layer, under Node, against this record (node on PATH, else it skips).
         add_test(NAME aflow_array_view
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/array/test_viewer.py ${_aflow_run}/aflow)

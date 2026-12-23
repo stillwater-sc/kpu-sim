@@ -16,8 +16,12 @@
   (docs/plans/shared-tile-flow-record.md §5.3, as tools/trace/dflow_diff.py joins them), and jump to
   the first divergence.
 
-  Lanes the record does not model are not drawn: L2 banks, L1 stream buffers and the fabric's edges
-  arrive with the levels that model them (#401). Open a bundle folder, or a page pack.py built.
+  A run directory's aflow/ (kpu-run --run-dir --aflow on), beside its dflow/, adds L-CA's own resources on the same
+  picosecond axis (#390 step 3): a lane per L2 bank (each access over the clock it was served in, its wait before it),
+  a lane per L2 slot from the record's slot-pool operations (its states, tile-ready tokens and credits: in place of the
+  slot holdings derived from the dflow), and a lane per L1 stream buffer, each side folded into one (click its name).
+  The page reads it through the array view's data layer (../array/array_data.js) and aflow_lanes.js. The fabric's
+  edges are not drawn. Open a bundle folder, or a page pack.py built.
 
   SPDX-License-Identifier: MIT
   Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -27,6 +31,7 @@
   --bg: #fbfaf7; --fg: #1d1d1b; --muted: #6b6a66; --line: #dedbd3; --panel: #f2f0ea;
   --dma: #3a6ea5; --bm: #4f8a4a; --str: #b7792b; --cf: #8a4f8a; --credit: #a33; --token: #2a8a8a;
   --l3: #5d6b8a; --l2: #6b8a5d; --sel: #e0a000; --b: #111;
+  --own: #4f8a4a; --ready: #2a8a8a; --reading: #b7792b;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -64,6 +69,8 @@ canvas { display: block; width: 100%; touch-action: none; cursor: grab; }
 <div id="controls">
   <span id="loader"><label>Bundle folder <input id="pick" type="file" webkitdirectory multiple></label></span>
   <label>Overlay (B) <input id="pickb" type="file" webkitdirectory multiple></label>
+  <label>aflow <input id="pickf" type="file" webkitdirectory multiple></label>
+  <button id="fold" type="button" disabled>Unfold L1</button>
   <label>Tile <select id="tile"><option value="-1">none</option></select></label>
   <button id="fit" type="button">Fit</button>
   <button id="first" type="button" disabled>First divergence</button>
@@ -348,6 +355,10 @@ globalThis.OccCore = (() => {
 })();
 </script>
 
+<!-- The aflow lanes: the record's reader (the array view's) and its lanes. pack.py inlines both. -->
+<script src="../array/array_data.js"></script>
+<script src="aflow_lanes.js"></script>
+
 <!-- The page. -->
 <script>
 "use strict";
@@ -355,7 +366,9 @@ globalThis.OccCore = (() => {
   const C = globalThis.OccCore;
   const $ = id => document.getElementById(id);
   const cv = $("cv"), ctx = cv.getContext("2d");
-  let A = null, B = null, J = null, sel = -1, view = { t0: 0, t1: 1 }, hit = [];
+  let A = null, B = null, J = null, F = null, sel = -1, view = { t0: 0, t1: 1 }, hit = [];
+  // F: the aflow lanes beside A ({ lanes, slotNodes, notes, producer }), null without one. A record's own slot lanes
+  // replace the holdings A's dflow derives for that node's L2; an L1 group lane shows its members when open.
   const LANE_H = 18, GUTTER = 150, TOP = 22;
   const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
   const color = proc => css({ dma: "--dma", bm: "--bm", str: "--str", cf: "--cf" }[proc] || "--muted");
@@ -366,7 +379,7 @@ globalThis.OccCore = (() => {
     try { R = C.parse(files); } catch (e) { fail("Cannot read this bundle: " + e.message); return; }
     fail("");
     // A new A drops the old overlay and its join before anything draws.
-    if (which === "b") { B = R; J = null; } else { A = R; B = null; J = null; sel = -1; fit(); }
+    if (which === "b") { B = R; J = null; } else { A = R; B = null; J = null; F = null; sel = -1; fit(); }
     let refused = "";
     if (A && B) {
       try { J = C.join(A, B); } catch (e) { B = null; J = null; refused = e.message; }
@@ -390,14 +403,63 @@ globalThis.OccCore = (() => {
     for (let t = 0; t < R.tiles; t++) s.append(new Option(R.tileName(t), String(t)));
     s.value = String(sel);
     const nm = (R.m.not_modelled || []).map(x => "· " + x);
-    $("notes").textContent = (nm.length ? "Not modelled by this record:\n" + nm.join("\n") : "") +
-      (R.notes ? (nm.length ? "\n" : "") + R.notes.join("\n") : "");
+    const af = F ? [`aflow version ${F.version} (${F.producer}): ${F.lanes.filter(l => l.kind === "bank").length} L2 bank lanes, ` +
+                    `${F.lanes.filter(l => l.kind === "slotstate").length} L2 slot lanes from the record's slot operations ` +
+                    `(OWNED: filling, READY, READING; a tick: the tile-ready token, red: the credit returned), ` +
+                    `${F.lanes.filter(l => l.kind === "l1" && l.member).length} L1 stream-buffer lanes. A bank access is ` +
+                    "coloured by its client, a write outlined; a hairline before it is the time it was queued (its turn or its data), " +
+                    "a thick stub the clocks it stalled on its bank, red for a Streamer read.", ...F.notes] : [];
+    $("notes").textContent = [nm.length ? "Not modelled by this record:\n" + nm.join("\n") : "", ...(R.notes || []), ...af]
+      .filter(Boolean).join("\n");
   }
   function fit() { if (A) view = { t0: 0, t1: Math.max(1, A.cycles) }; draw(); }
+  // The lanes drawn: A's, less the L2 slot holdings of a node whose slots the aflow carries, then the aflow's, an L1
+  // buffer's only while its side is unfolded.
+  function shown() {
+    if (!F) return A.lanes;
+    const open = new Set(F.lanes.filter(l => l.group && l.open).map(l => l.name));
+    return [...A.lanes.filter(l => !(l.kind === "l2" && F.slotNodes.has(l.node))),
+            ...F.lanes.filter(l => !l.member || open.has(l.member))];
+  }
+  // The aflow record beside A: files { "manifest.json": text, <stream file>: ArrayBuffer }.
+  function loadAflow(files) {
+    if (!A) { fail("Open a record (A) first, then its aflow."); return; }
+    // The aflow's lanes are in picoseconds: beside a record timed in cycles (version 6) they would sit on another axis.
+    if (A.unit !== "ps") { fail(`An aflow is drawn beside a record timed in picoseconds (a run's dflow/, version 7); this one is in ${A.unit}.`); return; }
+    try {
+      const AD = globalThis.ArrayData, OA = globalThis.OccAflow;
+      const m = AD.manifest(JSON.parse(files["manifest.json"]));
+      const nodes = m.nodes.map(e => {
+        const bufs = {};
+        for (const [k, f] of Object.entries(e.streams)) {
+          if (!(f in files)) throw new Error("node " + e.node + " names " + f + ", which the folder does not hold");
+          bufs[k] = files[f];
+        }
+        return AD.node(m, e, bufs);
+      });
+      const names = new Map();
+      for (let t = 0; t < A.tiles; t++) names.set(A.tileName(t), t);
+      F = OA.lanes(m, nodes, n => names.has(n) ? names.get(n) : -1);
+      F.producer = m.producer;
+      F.version = m.version;
+    } catch (e) {   // no aflow is drawn: the one before it, if any, is gone from the lanes, the notes and the fold
+      F = null;
+      $("fold").disabled = true;
+      $("fold").textContent = "Unfold L1";
+      header(); draw();
+      fail("Cannot read this aflow record: " + e.message);
+      return;
+    }
+    fail("");
+    $("fold").disabled = !F.lanes.some(l => l.group);
+    $("fold").textContent = "Unfold L1";
+    header(); draw();
+  }
   const X = t => GUTTER + (t - view.t0) / (view.t1 - view.t0) * (cv.clientWidth - GUTTER - 8);
   function draw() {
     if (!A) return;
-    const dpr = devicePixelRatio || 1, w = cv.clientWidth, h = TOP + A.lanes.length * LANE_H + 8;
+    const lanes = shown();
+    const dpr = devicePixelRatio || 1, w = cv.clientWidth, h = TOP + lanes.length * LANE_H + 8;
     cv.style.height = h + "px";
     cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -405,7 +467,10 @@ globalThis.OccCore = (() => {
     ctx.font = "12px system-ui"; ctx.textBaseline = "middle";
     // The clock axis.
     ctx.fillStyle = css("--muted");
-    const span = view.t1 - view.t0, step = Math.pow(10, Math.floor(Math.log10(Math.max(1, span / 6))));
+    // A tick every 1, 2 or 5 times a power of ten, at least 90 px apart, so the labels never overlap.
+    const span = view.t1 - view.t0, px = (cv.clientWidth - GUTTER - 8) / Math.max(1e-9, span);
+    let step = Math.pow(10, Math.floor(Math.log10(Math.max(1, 90 / px))));
+    for (const k of [1, 2, 5, 10]) if (k * step * px >= 90) { step *= k; break; }
     for (let t = Math.ceil(view.t0 / step) * step; t <= view.t1; t += step) {
       const x = X(t);
       ctx.fillRect(x, TOP - 4, 1, 4);
@@ -420,10 +485,14 @@ globalThis.OccCore = (() => {
       if (xf >= GUTTER && xf <= w) { ctx.fillStyle = css("--credit"); ctx.fillRect(xf, TOP, 1, h - TOP); }
     }
     const lit = t => sel >= 0 && t === sel;
-    A.lanes.forEach((ln, i) => {
+    gutter = [];
+    lanes.forEach((ln, i) => {
       const y = TOP + i * LANE_H;
       ctx.fillStyle = css("--line"); ctx.fillRect(0, y + LANE_H - 1, w, 1);
-      ctx.fillStyle = css("--fg"); ctx.fillText(ln.name, 6, y + LANE_H / 2);
+      ctx.fillStyle = css("--fg");
+      ctx.fillText((ln.group ? (ln.open ? "▾ " : "▸ ") : ln.member ? "   " : "") + ln.name, 6, y + LANE_H / 2);
+      if (ln.group) gutter.push({ y, lane: ln });
+      if (ln.kind === "bank" || ln.kind === "slotstate" || ln.kind === "l1") { drawAflow(ln, y, w, lit); return; }
       if (ln.kind === "process") {
         for (const e of ln.items) {
           const x0 = X(E.cycle[e]), x1 = Math.max(x0 + 1, X(E.end[e]));
@@ -456,11 +525,80 @@ globalThis.OccCore = (() => {
       }
     });
   }
+  // An aflow lane's items: a bank's accesses, a slot's states and marks, a stream buffer's accesses.
+  const CLIENT_COLOR = ["--str", "--l2", "--l2", "--l3", "--cf", "--bm", "--muted"];
+  const STATE_COLOR = [null, "--own", "--ready", "--reading"];
+  const L1_COLOR = { write: "--str", stream: "--l2", word: "--cf", row: "--cf" };
+  function drawAflow(ln, y, w, lit) {
+    for (const it of ln.items) {
+      const x0 = X(it.from), x1 = Math.max(x0 + 1, X(it.to));
+      // culled on all it draws: its queued time and stalls come before its service, and may be in view without it
+      const xs = Math.min(x0, it.wait != null ? X(it.wait) : x0, it.stall ? X(it.stall[0]) : x0);
+      if (x1 < GUTTER || xs > w) continue;
+      const on = lit(it.tile), dim = sel >= 0 && !on;
+      if (it.wait != null) {   // queued from its request (its turn or its data), a hairline
+        const xw = Math.max(GUTTER, X(it.wait));
+        ctx.fillStyle = css("--muted");
+        ctx.globalAlpha = dim ? 0.2 : 0.6;
+        ctx.fillRect(xw, y + LANE_H / 2, Math.max(0, Math.max(GUTTER, x0) - xw), 1);
+      }
+      if (it.stall) {          // the clocks it stalled on its bank: red for a Streamer read, which the array cannot absorb
+        const xs = Math.max(GUTTER, X(it.stall[0])), xe = Math.max(xs + 1, X(it.stall[1]));
+        ctx.fillStyle = it.hot ? css("--credit") : css("--fg");
+        ctx.globalAlpha = dim ? 0.3 : 0.9;
+        ctx.fillRect(xs, y + LANE_H / 2 - 2, xe - xs, 4);
+      }
+      const c = ln.kind === "bank" ? CLIENT_COLOR[it.client] || "--muted" : ln.kind === "slotstate" ? STATE_COLOR[it.state] || "--muted" : L1_COLOR[it.access] || "--muted";
+      ctx.fillStyle = on ? css("--sel") : css(c);
+      ctx.globalAlpha = dim ? 0.3 : 0.9;
+      const top = ln.kind === "l1" && (it.access === "write" || it.access === "word" || it.access === "row") ? y + 2 : y + 4;
+      const ht = ln.kind === "l1" && (it.access === "write" || it.access === "word" || it.access === "row") ? LANE_H - 5 : LANE_H - 9;
+      if (x1 >= GUTTER && x0 <= w) ctx.fillRect(Math.max(GUTTER, x0), top, x1 - Math.max(GUTTER, x0), ht);
+      if (x1 >= GUTTER && x0 <= w && ln.kind === "bank" && it.write) { ctx.strokeStyle = css("--b"); ctx.lineWidth = 1; ctx.strokeRect(Math.max(GUTTER, x0) + 0.5, top + 0.5, Math.max(1, x1 - Math.max(GUTTER, x0) - 1), ht - 1); }
+      ctx.globalAlpha = 1;
+      hit.push({ x0, x1, y, af: it, lane: ln });
+    }
+    for (const k of ln.marks || []) {   // a slot's tokens and credits, over its states
+      const x = X(k.at);
+      if (x < GUTTER || x > w) continue;
+      ctx.fillStyle = css(k.mark === "token" ? "--token" : "--credit");
+      ctx.globalAlpha = sel >= 0 && !lit(k.tile) ? 0.3 : 1;
+      ctx.fillRect(x - 1, y + 1, 2, LANE_H - 3);
+      ctx.globalAlpha = 1;
+    }
+  }
+  function inspectAflow(it, ln) {
+    const AD = globalThis.ArrayData, tile = it.tile >= 0 ? A.tileName(it.tile) : "a tile the dflow does not name";
+    let s;
+    if (ln.kind === "bank") {
+      const a = it.access;
+      s = `${ln.name}: ${AD.CLIENTS[a.client] || "client " + a.client} (${a.kind ? "write" : "read"}) of ${tile}, slot ${a.slot} row ${a.row}` +
+          `, port ${a.port}; served at L2 clock ${a.served} [${it.from}, ${it.to}) ps` +
+          (a.requested < a.served ? `; requested at L2 clock ${a.requested}, queued ${a.served - a.requested} clock(s), ` +
+            (a.stalls ? `${a.stalls} of them stalled on its bank (the last at ${a.last_stall})` : "none of them on its bank") : "; served as requested");
+    } else if (ln.kind === "slotstate") {
+      s = `${ln.name}: ${AD.SLOT_STATES[it.state]} with ${tile} [${it.from}, ${it.to}) ps, from the ${AD.SLOT_OPS[it.op.op]} at L2 clock ${it.op.clock}`;
+    } else {
+      const r = it.row, wd = it.word, x = it.result;
+      s = r ? `${ln.name}: ${it.access === "write" ? "the Streamer's write of" : "the array's stream of"} a vector of ${tile}` +
+              ` (command ${r.command}, L2 slot ${r.slot} row ${r.l2_row}, ${r.elements} elements) [${it.from}, ${it.to}) ps` +
+              (it.cut ? ", still streaming where the record stops" : "")
+        : wd ? `${ln.name}: the array's word into column ${wd.col}'s phase-${wd.phase} FIFO, command ${wd.command} row ${wd.row}, of ${tile} [${it.from}, ${it.to}) ps`
+        : `${ln.name}: the Combiner's read of result row ${x.row} (command ${x.command}, slot ${x.slot}${x.merge ? ", a merge" : ""}) of ${tile} [${it.from}, ${it.to}) ps`;
+    }
+    if (it.tile >= 0) sel = it.tile;
+    $("inspector").textContent = s;
+    $("tile").value = String(sel);
+    draw();
+  }
   function inspect(px, py) {
+    const g = px < GUTTER && gutter.find(r => py >= r.y && py < r.y + LANE_H);
+    if (g) { g.lane.open = !g.lane.open; draw(); return; }
     const h = hit.find(r => px >= r.x0 - 1 && px <= r.x1 + 1 && py >= r.y && py < r.y + LANE_H);
     if (!h) return;
-    if (h.hold) inspectHold(h.hold); else inspectEvent(h.e);
+    if (h.af) inspectAflow(h.af, h.lane); else if (h.hold) inspectHold(h.hold); else inspectEvent(h.e);
   }
+  let gutter = [];
   function inspectHold(hd) {
     {
       sel = hd.tile;
@@ -520,6 +658,13 @@ globalThis.OccCore = (() => {
     drag = null;
   });
   $("fit").onclick = fit;
+  $("fold").onclick = () => {
+    if (!F) return;
+    const open = !F.lanes.some(l => l.group && l.open);
+    for (const l of F.lanes) if (l.group) l.open = open;
+    $("fold").textContent = open ? "Fold L1" : "Unfold L1";
+    draw();
+  };
   $("tile").onchange = () => { sel = Number($("tile").value); draw(); };
   $("first").onclick = () => {
     if (!J || J.first < 0) return;
@@ -533,7 +678,8 @@ globalThis.OccCore = (() => {
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
   // A folder read finishing after a newer pick is stale: each pick has a generation, and a new A
   // makes any overlay read in flight stale too.
-  const gen = { a: 0, b: 0 };
+  // f: the aflow loads (#390 step 3), served beside A or picked: a new one, or a new A, makes one in flight stale.
+  const gen = { a: 0, b: 0, f: 0 };
   async function pick(ev, which) {
     const g = which === "a" ? (gen.b++, ++gen.a) : ++gen.b, ga = gen.a;
     // Each file under its path in the chosen folder (its root left off), which is how the manifest
@@ -569,12 +715,43 @@ globalThis.OccCore = (() => {
       for (const n of names) files[n] = await get(n);
       if (g !== gen.a) return;   // a folder was picked meanwhile
       load(files, "a");
+      // A run directory's aflow/ beside its dflow/ (#390 step 3): read when there is one; none is no error.
+      const af = new URL("../aflow/", base), gf = ++gen.f;
+      const live = () => g === gen.a && gf === gen.f;
+      let man = null;
+      try {
+        const r = await fetch(new URL("manifest.json", af).href, { cache: "no-store" });
+        if (r.ok) man = await r.text();
+      } catch (e) { man = null; }
+      if (man === null || !live()) return;
+      const ff = { "manifest.json": man };
+      try {
+        for (const e of JSON.parse(man).nodes || [])
+          for (const f of Object.values(e.streams || {}))
+            if (typeof f === "string" && /^[\w.-]+$/.test(f)) ff[f] = await (async () => {
+              const r = await fetch(new URL(f, af).href, { cache: "no-store" });
+              if (!r.ok) throw new Error(f + ": HTTP " + r.status);
+              return r.arrayBuffer();
+            })();
+      } catch (e) { if (live()) fail("Cannot read the aflow beside it: " + e.message); return; }
+      if (live()) loadAflow(ff);
     } catch (e) {
       if (g !== gen.a) return;
       fail("Cannot read the bundle at " + base.pathname + ": " + e.message);
     }
   }
   $("pick").onchange = ev => pick(ev, "a");
+  $("pickf").onchange = async ev => {   // an aflow folder: its manifest and every stream file, by name
+    const ga = gen.a, gf = ++gen.f, files = {};
+    for (const f of ev.target.files) {
+      const rel = f.webkitRelativePath ? f.webkitRelativePath.split("/").slice(1).join("/") : f.name;
+      if (rel === "manifest.json") files[rel] = await f.text();
+      else if (!rel.includes("/")) files[rel] = await f.arrayBuffer();
+    }
+    if (ga !== gen.a || gf !== gen.f) return;   // a later aflow, or a new A, wins: a stale pick reports nothing
+    if (!files["manifest.json"]) { fail("That folder has no manifest.json: choose a run's aflow/ folder."); return; }
+    loadAflow(files);
+  };
   $("pickb").onchange = ev => pick(ev, "b");
   // Bundles pack.py embedded: A, and optionally B.
   const b64 = s => { const bin = atob(s), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u.buffer; };

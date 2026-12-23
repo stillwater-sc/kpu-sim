@@ -182,6 +182,13 @@ inline MachineRun run_machine(const program::csp::DistributedProgram& p, const p
             } catch (const std::exception& e) {   // the commands name no step (CodeRabbit on #853)
                 out.records.aflow_notes.push_back(std::string("the commands' program steps could not be joined: ") + e.what());
             }
+            try {   // the L2's tile keys (run_distributed's tid_of) by name: optional, so a failure never costs the run
+                std::map<std::uint64_t, std::string> names;
+                for (const auto& [name, k] : plan.layout.key) names[k] = name;
+                aflow->tile_names(std::move(names));
+            } catch (const std::exception& e) {   // CodeRabbit's local review of #390 step 3a
+                out.records.aflow_notes.push_back(std::string("the tiles could not be named: ") + e.what());
+            }
         }
         out.records.xue = xue->finish();
         out.records.counters = counters_json(m.sim());

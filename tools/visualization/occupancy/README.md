@@ -39,6 +39,27 @@ RTL's, `tools/trace/dflow_rtl_sample.py`'s, or the checked-in version-6 records 
 (`tests/fixtures/v6`).
 An L-B record has no time, and is refused.
 
+## A run's aflow, beside its dflow (#390 step 3)
+
+A run directory recorded with `--aflow on` holds `aflow/` beside `dflow/`: L-CA's own resources, per access. The page
+reads it when it opens the dflow through the debug server (`?bundle=<run>/dflow/` finds `<run>/aflow/`), or from the
+**aflow** folder picker, and adds its lanes on the dflow's picosecond axis:
+
+- **L2 bank lanes,** one per bank: each access over the L2 clock it was served in, coloured by its client (a write
+  outlined). Before it, a hairline marks the time it was queued, from its request: its turn or its data. A thick stub
+  marks the clocks it stalled on its bank, red for a Streamer read, which the array cannot absorb.
+- **L2 slot lanes from the record** (version 7): each slot's states, OWNED (filling), READY and READING, from the
+  slot-pool operation that entered each one. A teal tick is the tile-ready token, a red tick the credit returned. These
+  replace the holdings the page derives from the dflow for that node's L2, which a version-6 aflow keeps.
+- **L1 stream-buffer lanes,** one per buffer, each side folded into one lane. Click its name, or **Unfold L1**, to
+  open it. An A or B lane shows each vector's write by the Streamer and its stream into the array. The init rows show
+  their streams. A receiver column shows each result word in, and **receivers out** each row the Combiner reads out.
+- **Selecting a tile** lights it on these lanes too. The manifest's `tiles` names the L2's tile keys as the dflow names
+  its tiles, and a stream buffer's vector is its bank read's tile.
+
+The record is read through the array view's data layer (`../array/array_data.js`) and `aflow_lanes.js`; `pack.py`
+inlines both.
+
 ## What it shows
 
 - **Process lanes.** Each transaction (DMA, BLOCK_MOVE, STREAM, COMPUTE, DRAIN) is drawn as a bar
@@ -64,10 +85,9 @@ An L-B record has no time, and is refused.
 
 These come with the levels that model them, and the record's intervals for them:
 
-- L2 bank lanes and bank conflicts (#401, slice 1's second PR);
-- L1 stream buffers and the Streamer's sequencer (#389);
-- the fabric's edges, the result buffers and the accumulator (#385, #389);
-- the invariants panel (credit conservation per slot, drain collisions, bubbles).
+- the Streamer's lane, the links to the array page at a clock, and the invariants panel (#390 step 4);
+- the bubbles' causes reaching the banks (#390 step 5);
+- the fabric's edges.
 
 ## Tests
 
@@ -85,3 +105,16 @@ records:
 - the overlay's join matches `dflow_diff.py`'s.
 
 `pack.py` is tested too. The page is loaded in a headless Chromium, if Playwright has one.
+
+```bash
+python3 tools/visualization/occupancy/test_viewer_aflow.py <run dir> [<run dir> ...]   # each with aflow/ and dflow/
+```
+
+The aflow lanes run in Node against `aflow_check.py`'s reading of the same record. The checks:
+
+- every bank access is on its bank's lane, over its served clock, with its queued time and its stalls;
+- every slot state runs from its operation to the next, with the tokens and credits;
+- every stream-buffer access is on its buffer's lane;
+- every tile the L2 names is a dflow tile.
+
+The page is also served as the debug server serves it, and unfolded and folded in Chromium.

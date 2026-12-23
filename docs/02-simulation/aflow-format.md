@@ -108,6 +108,7 @@ and fixed-width (the u16s are not aligned), so a browser reads it with a `DataVi
   "cap_bytes": 268435456,
   "end": 287,                               // the KPU clock the run stopped at
   "truncated_at": null,                     // or the clock the cap was reached at
+  "tiles": { "1": "C[0,0]", "5": "A[0,0]" }, // a mesh run's tile keys by name (see below); absent if the run names none
   "failure": "...",                         // present only when the run stopped on one (an L1Fault, say)
   "incomplete": "...",                      // present only when the recording stopped short of its cap, and why
   "nodes": [ {
@@ -392,6 +393,14 @@ credit's return at the release.
 and `l2.kpu_phase_ps` their phases: edge n of a clock is `phase + floor(n · num / den)`, as `cycle::Domain` computes it,
 so A25 joins an L2 clock to a KPU clock exactly (the rounded `period_ps` would put an edge of a 1000/3 ps clock a
 picosecond early). No operation is in an L2 clock past the run's end (A0).
+
+### The tile keys: `tiles`
+
+A mesh run's L2 names a tile by the run's key for it: a bank access's or slot operation's `matrix` is 0 and its `ti` is
+the key, `tj` and `tk` 0. The manifest's `tiles` maps each key (as a string) to the tile's name, `operand[ti,tj]`, as
+the run's dflow names its tiles, so a reader joins the two records by name (the occupancy page lights a tile's bank
+accesses and slot states with the rest of its life). A run that keys no tiles writes no `tiles`, and a reader takes
+the record's own fields as the tile's identity.
 
 ## Checking it
 

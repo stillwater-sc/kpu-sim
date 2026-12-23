@@ -63,6 +63,15 @@ def main():
         sys.exit(2)
     # Every "<" escaped (a JSON string's \u003c decodes to it): no "</script>" and no "<!--" can
     # end or bend the script element the payload sits in.
+    # The aflow lanes' scripts (#390 step 3), inlined: a packed page has no folder beside it to load them from.
+    for src, path in (("../array/array_data.js", HERE.parent / "array" / "array_data.js"),
+                      ("aflow_lanes.js", HERE / "aflow_lanes.js")):
+        tag = f'<script src="{src}"></script>'
+        code = path.read_text(encoding="utf-8")
+        if tag not in page or "</script" in code.lower():
+            print(f"pack: cannot inline {src}", file=sys.stderr)
+            sys.exit(2)
+        page = page.replace(tag, f"<script>\n{code}</script>", 1)
     payload = json.dumps({"a": ea, "b": eb}).replace("<", "\\u003c")
     page = page.replace(MARKER, f"<script>window.OCC_EMBED = {payload};</script>", 1)
     Path(a.output).write_text(page, encoding="utf-8")

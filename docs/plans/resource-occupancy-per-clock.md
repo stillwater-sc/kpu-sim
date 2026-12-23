@@ -221,7 +221,13 @@ Each step is one PR, with the viewer kept in lock step: every view reads what it
 3. **The view: banks, slots and the L1 stream buffers.** The occupancy page reads `aflow/` beside `dflow/`: bank lanes,
    slot-state lanes, a lane per L1 stream buffer with each access (§3.1's table), the tile highlight across them.
    `aflow_check.py` A26. `pack.py` packs both. Files: `tools/visualization/occupancy/index.html`, `pack.py`,
-   `test_viewer_v7.py`, and the debug server's link (`tools/debug-server/`).
+   `test_viewer_v7.py`, and the debug server's link (`tools/debug-server/`). Built in two PRs:
+   - **3a, the lanes.** `aflow_lanes.js` over the array view's data layer, which decodes the banks and slots. The
+     aflow manifest's `tiles` joins the two records' tiles by name. The page finds `aflow/` beside a served `dflow/`
+     (the debug server's existing link) or from a folder. `test_viewer_aflow.py` covers it. A bank access's queued time
+     and its bank stalls are drawn apart: a partial or writeback read can wait a hundred L2 clocks for its data with
+     no stall on its bank.
+   - **3b, A26 and the packed page's aflow.** `aflow_check.py` A26, and `pack.py --aflow` embedding the record.
 4. **The view: the Streamer and the invariants panel.** The Streamer lane, the links to the array page at a clock and
    back, and the checkers' JSON in the page.
 5. **The bubbles' causes reach the banks.** A fire's gate "a tile not yet in L2" names the bank accesses its tile was
