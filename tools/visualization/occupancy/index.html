@@ -373,11 +373,15 @@ globalThis.OccCore = (() => {
   const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
   const color = proc => css({ dma: "--dma", bm: "--bm", str: "--str", cf: "--cf" }[proc] || "--muted");
 
-  function fail(msg) { $("err").textContent = msg; }
+  // The error line: one message per source, the records' (A and B) and the aflow's, so each clears only its own: an
+  // aflow that loads keeps an overlay's refusal on the line (CodeRabbit on #983), and a record keeps an aflow's error.
+  const errs = { record: "", aflow: "" };
+  function fail(msg, src = "record") { errs[src] = msg; $("err").textContent = [errs.record, errs.aflow].filter(Boolean).join("\n"); }
   function load(files, which) {
     let R;
     try { R = C.parse(files); } catch (e) { fail("Cannot read this bundle: " + e.message); return; }
     fail("");
+    if (which === "a") fail("", "aflow");   // a new A: the aflow beside the old one, and its error, are gone
     // A new A drops the old overlay and its join before anything draws.
     if (which === "b") { B = R; J = null; } else { A = R; B = null; J = null; F = null; sel = -1; fit(); }
     let refused = "";
@@ -425,9 +429,9 @@ globalThis.OccCore = (() => {
   }
   // The aflow record beside A: files { "manifest.json": text, <stream file>: ArrayBuffer }.
   function loadAflow(files) {
-    if (!A) { fail("Open a record (A) first, then its aflow."); return; }
+    if (!A) { fail("Open a record (A) first, then its aflow.", "aflow"); return; }
     // The aflow's lanes are in picoseconds: beside a record timed in cycles (version 6) they would sit on another axis.
-    if (A.unit !== "ps") { fail(`An aflow is drawn beside a record timed in picoseconds (a run's dflow/, version 7); this one is in ${A.unit}.`); return; }
+    if (A.unit !== "ps") { fail(`An aflow is drawn beside a record timed in picoseconds (a run's dflow/, version 7); this one is in ${A.unit}.`, "aflow"); return; }
     try {
       const AD = globalThis.ArrayData, OA = globalThis.OccAflow;
       const m = AD.manifest(JSON.parse(files["manifest.json"]));
@@ -449,10 +453,10 @@ globalThis.OccCore = (() => {
       $("fold").disabled = true;
       $("fold").textContent = "Unfold L1";
       header(); draw();
-      fail("Cannot read this aflow record: " + e.message);
+      fail("Cannot read this aflow record: " + e.message, "aflow");
       return;
     }
-    fail("");
+    fail("", "aflow");   // its own error only: an overlay's refusal stays
     $("fold").disabled = !F.lanes.some(l => l.group);
     $("fold").textContent = "Unfold L1";
     header(); draw();
@@ -744,7 +748,7 @@ globalThis.OccCore = (() => {
               if (!r.ok) throw new Error(f + ": HTTP " + r.status);
               return r.arrayBuffer();
             })();
-      } catch (e) { if (live()) fail("Cannot read the aflow beside it: " + e.message); return; }
+      } catch (e) { if (live()) fail("Cannot read the aflow beside it: " + e.message, "aflow"); return; }
       if (live()) loadAflow(ff);
     } catch (e) {
       if (g !== gen.a) return;
@@ -760,7 +764,7 @@ globalThis.OccCore = (() => {
       else if (!rel.includes("/")) files[rel] = await f.arrayBuffer();
     }
     if (ga !== gen.a || gf !== gen.f) return;   // a later aflow, or a new A, wins: a stale pick reports nothing
-    if (!files["manifest.json"]) { fail("That folder has no manifest.json: choose a run's aflow/ folder."); return; }
+    if (!files["manifest.json"]) { fail("That folder has no manifest.json: choose a run's aflow/ folder.", "aflow"); return; }
     loadAflow(files);
   };
   $("pickb").onchange = ev => pick(ev, "b");
