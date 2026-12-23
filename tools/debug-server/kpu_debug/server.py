@@ -19,6 +19,9 @@ ROUTES (GET and HEAD only; the server never writes):
                             (docs/plans/debug-server-hierarchy-views.md §3.5, kpu_debug/machine.py;
                             times in picoseconds, windows [t0, t1); 400 for a malformed query,
                             404 for no such run, 422 for a run that cannot be read)
+    /api/check?bundle=/files/<run>/dflow/   the checkers' reports on a run's dflow and the aflow beside it
+                            (tools/trace/check_report.py, as pack.py --check embeds them): the occupancy
+                            page's invariants panel and its bank causes (#390 step 5); 404 for no dflow there
     /files/<path>           a file under the root, confined to it; Range requests are honoured
     /view/<viewer>/<path>   a viewer's files (and /view/common/: the scripts the viewers share)
 
@@ -44,6 +47,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import core, machine
+
+sys.path.insert(0, str(core.REPO / "tools" / "trace"))
+import check_report  # noqa: E402  (the one place the checkers are run for a page)
 
 HOST = "127.0.0.1"
 UI = core.REPO / "tools" / "debug-server" / "ui"   # the workbench's page and assets (#927)
@@ -249,6 +255,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_workbench(path, head)
         if path == "/api/events":
             return self.send_events(head)
+        if path == "/api/check":
+            return self.send_check(head)
         if path.startswith("/api/runs/"):
             return self.send_machine(path[len("/api/runs/"):], head)
         if path.startswith("/files/"):
@@ -285,6 +293,42 @@ class Handler(BaseHTTPRequestHandler):
         status = HTTPStatus.OK
         if body is None:
             body, status = {"error": "no directory of the root named by the query"}, HTTPStatus.NOT_FOUND
+        data = json.dumps(body, separators=(",", ":")).encode("utf-8")
+        self.send_response(status)
+        self.common_headers("application/json", False)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if not head:
+            self.wfile.write(data)
+
+    def send_check(self, head):
+        """/api/check?bundle=<a run's dflow/, as the page names it: /files/<path>/>: the checkers' reports on it and on
+        the aflow/ beside it, run once per state of their files (a run still writing is checked again)."""
+        q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query, keep_blank_values=True).items()}
+        b = q.get("bundle", "")
+        rel = b[len("/files/"):] if b.startswith("/files/") else None
+        man = core.confine(self.root, rel.rstrip("/") + "/manifest.json") if rel else None
+        body, status = None, HTTPStatus.OK
+        try:
+            m = json.loads(man.read_text(encoding="utf-8")) if man else None
+            version = m.get("version") if m.get("format") == "kpu-dflow" else None
+        except (OSError, ValueError, AttributeError):
+            version = None
+        if man is None or not isinstance(version, int):
+            body, status = {"error": f"no dflow record under the root at {b!r}"}, HTTPStatus.NOT_FOUND
+        else:
+            d = man.parent
+            up = rel.rstrip("/").rpartition("/")[0]   # the run directory, as the URL names it: its aflow/ beside dflow/
+            af = core.confine(self.root, (up + "/" if up else "") + "aflow/manifest.json")
+            dirs = [d] + ([af.parent] if af else [])
+            key = (str(d), tuple((str(f), f.stat().st_mtime_ns, f.stat().st_size)
+                                 for x in dirs for f in sorted(x.iterdir()) if f.is_file()))
+            with self.server.check_lock:
+                body = self.server.check_cache.get(key)
+            if body is None:
+                body = check_report.checks(d, version, af.parent if af else None)
+                with self.server.check_lock:
+                    self.server.check_cache = {key: body}   # the latest state's, one run at a time
         data = json.dumps(body, separators=(",", ":")).encode("utf-8")
         self.send_response(status)
         self.common_headers("application/json", False)
@@ -449,6 +493,7 @@ def make_server(root, port=8080, poll=POLL):
     srv = DebugServer((HOST, port), handler)
     srv.live = Live(root, poll)
     srv.live.start()
+    srv.check_cache, srv.check_lock = {}, threading.Lock()   # /api/check's last report, by its files' state
     return srv
 
 

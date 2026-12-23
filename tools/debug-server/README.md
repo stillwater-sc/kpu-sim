@@ -66,6 +66,7 @@ To keep a tunnel open in the background without a shell, use `ssh -N -L 8080:loc
 | `/api/dirs?path=<dir>` | The directories directly under one, for Open: each with its path and whether it is a run directory. Hidden directories and links are left out |
 | `/api/events` | Server-sent events: `run-added`, `run-changed` and `run-removed`, each with its run as JSON |
 | `/files/<path>` | A file under the root, confined to it. Range requests are honoured |
+| `/api/check?bundle=/files/<run>/dflow/` | The checkers' reports on a run's dflow and on the aflow beside it (`tools/trace/check_report.py`, as `pack.py --check` embeds them), for the occupancy page's invariants panel and bank causes. A run's files are checked once per state, and again after they change. 404 when no dflow is under the root at that path |
 | `/view/<viewer>/` | A viewer, plus `/view/common/` for the scripts the viewers share |
 | `/api/runs/<run>/<window>` | A machine run's windows (below) |
 

@@ -75,6 +75,13 @@ reads it when it opens the dflow through the debug server (`?bundle=<run>/dflow/
   ```bash
   python3 tools/visualization/occupancy/pack.py runs/p/dflow --aflow runs/p/aflow --check -o p.html
   ```
+- **The bank causes** (#390 step 5). With the checkers' report, from `pack.py --check` or from the debug server's
+  `/api/check`, the page reads `aflow_check.py --summary`'s causes and computes none of its own. A Streamer command's
+  inspector names the bank wait behind its bubble: the fill or writeback window, the client queue and port, the L2
+  stall clocks, and the KPU clocks of its wait credited to them under the margin rule. On the bank lanes, a stall
+  credited to a bubble is drawn thicker, in orange, and a hidden one faintly. A Streamer read's stall stays red. A
+  page with no report draws the stalls without causes and says so in its notes. Both the packed page and the served
+  one run the checkers through `tools/trace/check_report.py`.
 - **Selecting a tile** lights it on these lanes too. The manifest's `tiles` names the L2's tile keys as the dflow names
   its tiles, and a stream buffer's vector is its bank read's tile.
 

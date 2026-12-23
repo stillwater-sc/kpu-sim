@@ -129,6 +129,26 @@ class ServerTest(unittest.TestCase):
         c.close()
         return r.status, r, body
 
+    # -- /api/check: the checkers' reports (#390 step 5) ---------------------------
+    def test_api_check_names_a_checker_that_cannot_read_its_record(self):
+        status, r, body = self.get("/api/check?bundle=/files/machine.dflow/")   # a stub v7 bundle: no real tables
+        self.assertEqual(status, 200)
+        self.assertEqual(r.getheader("Content-Type"), "application/json")
+        k = json.loads(body)
+        self.assertEqual(set(k), {"dflow", "aflow", "errors"})
+        self.assertIsNone(k["dflow"])   # never a pass
+        self.assertIsNone(k["aflow"])   # no aflow/ beside it
+        self.assertEqual(len(k["errors"]), 1)
+        self.assertIn("dflow_mesh_check.py could not check", k["errors"][0])
+
+    def test_api_check_refuses_what_is_no_dflow_under_the_root(self):
+        for b in ("", "/files/", "/files/../outside/dflow/", "/files/2026-11-25-mm64/mem.mflow/", "/files/nothing/",
+                  "/elsewhere/machine.dflow/"):
+            with self.subTest(bundle=b):
+                status, _, body = self.get("/api/check?bundle=" + b)
+                self.assertEqual(status, 404, body)
+                self.assertIn("no dflow record", json.loads(body)["error"])
+
     # -- binding ---------------------------------------------------------------
     def test_it_listens_on_loopback_only(self):
         self.assertEqual(self.srv.server_address[0], "127.0.0.1")
