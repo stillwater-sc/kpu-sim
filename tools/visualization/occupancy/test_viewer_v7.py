@@ -256,6 +256,26 @@ process.stdout.write(JSON.stringify(r.holds.map(h => [h.tile, h.from, h.to, h.un
         self.assertIsNotNone(self.out["v8"])
         self.assertIn("version-8", self.out["v8"])
 
+    def test_ps_opens_a_clock_only_on_a_picosecond_axis(self):   # #390 step 4b; CodeRabbit on #985
+        page = (HERE / "index.html").read_text(encoding="utf-8")
+        fn = re.search(r"  function at\(ps\) \{.*?\n  \}\n", page, re.S)
+        self.assertIsNotNone(fn)
+        js = self.tmp / "at.js"
+        js.write_text("""
+let A = null, cursor = null, view = null; const draw = () => {}; const fit = () => {};
+""" + fn.group(0) + """
+const out = {};
+for (const [k, unit, ps] of [["ps", "ps", "500"], ["blank", "ps", " "], ["empty", "ps", ""], ["past", "ps", "2000"],
+                             ["cycles", "cycles", "500"]]) {
+  A = { cycles: 1000, unit }; cursor = null;
+  at(ps);
+  out[k] = cursor;
+}
+process.stdout.write(JSON.stringify(out));""", encoding="utf-8")
+        p = subprocess.run([NODE, str(js)], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout), {"ps": 500, "blank": None, "empty": None, "past": None, "cycles": None})
+
     def test_a_served_record_loads_and_a_pick_made_meanwhile_wins(self):
         # The debug server opens it as index.html?bundle=<url> (M3d-1). A folder picked while the served record
         # loads is the one shown, and a superseded load's failure is not reported.
