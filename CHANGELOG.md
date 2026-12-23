@@ -161,6 +161,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The occupancy page and the array page link to each other at a clock** (#390 step 4b). They meet in
+  picoseconds:
+  - **Occupancy to array:** on a served page, a click on any aflow lane's interval links to the array page at its
+    clock, on its node.
+  - **Array to occupancy:** the array page's bar gains an **occupancy** link at the clock shown.
+  - **`?ps=`:** the occupancy page reads it, centres its view there, a fiftieth of the run wide, and marks the clock.
+    A value that is no clock opens the whole run.
+
+  A browser test follows the round trip on a served run, from an occupancy item to the array page and back, and
+  checks the clock at each end.
+
 - **The occupancy page draws a Streamer lane per node** (#390 step 4a), from the aflow's fires:
   - **A command** runs from its fire to its last element out of L1. The record has no end clock for a command, so its
     end is its rows' last element out.

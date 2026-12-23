@@ -12,9 +12,12 @@
   Served by the debug server as /view/array/index.html?bundle=<the aflow bundle's URL>, plus any of
     node=<n>     the node to show (the record's first by default)
     block=<id>   the node whose PE array this block is (the Machine view's pe_array block)
-    t=<clock>    the clock to open at; ps=<picoseconds> the same, from another view's cursor
+    t=<clock>    the clock to open at; ps=<picoseconds> the same, from another view's cursor (the occupancy page's)
     command=<c>  the command to mark (the domain-flow debugger's STREAM event's); its rows are outlined, and the bar
                  links back to the debugger at its program step
+
+  The bar's "occupancy" link opens the occupancy page at the clock shown, on the run's dflow beside its aflow (#390
+  step 4b): the L2 banks and slots, the Streamer and the L1 buffers on one axis, centred there and marked.
 
   THREE PANELS, ONE CLOCK.
   The array schedule (a version-3 record, #879; docs/plans/array-schedule-view.md): the whole run, on the stream-buffer
@@ -112,6 +115,7 @@ canvas { display: block; }
   <input type="range" id="slider" min="0" max="0" value="0" aria-label="clock">
   <label>clock <input type="number" id="clock" min="0" value="0"></label> <span id="of" class="sub"></span>
   <label>jump <select id="jump"><option value="">…</option></select></label>
+  <a id="occlink" hidden title="the occupancy page at this clock: the L2 banks and slots, the Streamer and the L1 buffers">occupancy</a>
   <span id="cmd" class="sub"></span>
   <label><input type="checkbox" id="showA" checked> A</label>
   <label><input type="checkbox" id="showB" checked> B</label>
@@ -191,6 +195,9 @@ async function load() {
     if (!r.ok) throw new Error("manifest.json: " + r.status);
     S.m = AD.manifest(await r.json());
   } catch (e) { $("msg").textContent = "Cannot read the record: " + e.message; return; }
+  // The occupancy link opens the run's dflow/ beside this aflow/: shown only when there is one (CodeRabbit on #985).
+  S.dflowOK = AD.occupancyHref(S.base.pathname, 0) !== null &&
+    await fetch(new URL("../dflow/manifest.json", S.base).href, { cache: "no-store" }).then(d => d.ok, () => false);
   $("node").innerHTML = S.m.nodes.map(n => '<option value="' + esc(n.node) + '">' + esc(n.node) + " · " + esc(n.block || "") + "</option>").join("");
   const pick = AD.nodeFor(S.m, params.get("block"), params.get("node"));
   if (!pick) {   // asked for a node or block the run did not record: say so, not show another node as if it were it
@@ -277,6 +284,9 @@ function setClock(t, center) {
   if (!N) return;
   S.t = Math.max(N.from, Math.min(N.to, Math.round(Number(t) || 0)));
   $("slider").value = S.t; $("clock").value = S.t;
+  const occ = S.dflowOK ? AD.occupancyHref(S.base && S.base.pathname, S.t * N.period_ps) : null;   // #390 step 4b
+  $("occlink").hidden = !occ;
+  if (occ) $("occlink").href = occ;
   if (center && (S.t < S.v0 || S.t > S.v1)) { const w = S.v1 - S.v0; S.v0 = S.t - w / 2; S.v1 = S.t + w / 2; }
   drawTimelines();
   drawArray();

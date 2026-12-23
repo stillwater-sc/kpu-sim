@@ -256,6 +256,26 @@ process.stdout.write(JSON.stringify(r.holds.map(h => [h.tile, h.from, h.to, h.un
         self.assertIsNotNone(self.out["v8"])
         self.assertIn("version-8", self.out["v8"])
 
+    def test_ps_opens_a_clock_only_on_a_picosecond_axis(self):   # #390 step 4b; CodeRabbit on #985
+        page = (HERE / "index.html").read_text(encoding="utf-8")
+        fn = re.search(r"  function at\(ps\) \{.*?\n  \}\n", page, re.S)
+        self.assertIsNotNone(fn)
+        js = self.tmp / "at.js"
+        js.write_text("""
+let A = null, cursor = null, view = null; const draw = () => {}; const fit = () => {};
+""" + fn.group(0) + """
+const out = {};
+for (const [k, unit, ps] of [["ps", "ps", "500"], ["blank", "ps", " "], ["empty", "ps", ""], ["past", "ps", "2000"],
+                             ["cycles", "cycles", "500"]]) {
+  A = { cycles: 1000, unit }; cursor = null;
+  at(ps);
+  out[k] = cursor;
+}
+process.stdout.write(JSON.stringify(out));""", encoding="utf-8")
+        p = subprocess.run([NODE, str(js)], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout), {"ps": 500, "blank": None, "empty": None, "past": None, "cycles": None})
+
     def test_a_served_record_loads_and_a_pick_made_meanwhile_wins(self):
         # The debug server opens it as index.html?bundle=<url> (M3d-1). A folder picked while the served record
         # loads is the one shown, and a superseded load's failure is not reported.
@@ -267,9 +287,11 @@ process.stdout.write(JSON.stringify(r.holds.map(h => [h.tile, h.from, h.to, h.un
 const gen = { a: 0, b: 0, f: 0 }; const loaded = []; let failed = "";
 const fail = m => { failed = m; };
 const load = (files, which) => loaded.push([Object.keys(files).sort(), which]);
-const aflows = []; const loadAflow = files => aflows.push(Object.keys(files).sort());   // the aflow beside (#390 step 3)
+let F = null;   // the aflow drawn: loadAflow sets it, and openServed names its folder for the array links (#390 step 4b)
+const aflows = []; const loadAflow = files => { aflows.push(Object.keys(files).sort()); F = {}; };   // the aflow beside (#390 step 3)
+const ats = []; const at = ps => ats.push(ps);   // ?ps= opens the view at a clock (#390 step 4b)
 const aflowManifest = JSON.stringify({ nodes: [{ streams: { rows: "node0.rows", odd: "../y.rows", deep: "a/b.rows" } }] });
-const location = { href: "http://h/view/occupancy/index.html", origin: "http://h" };
+const location = { href: "http://h/view/occupancy/index.html?ps=1234", origin: "http://h", search: "?ps=1234" };
 const manifest = JSON.stringify({ tables: { events: { file: "events.bin" }, odd: { file: "../x.bin" } } });
 let release; const gate = new Promise(r => { release = r; });
 let mode = "ok";
@@ -284,6 +306,7 @@ async function fetch(url) {
 (async () => {
   let p = openServed("/files/run/dflow/"); release(); await p;
   const first = JSON.parse(JSON.stringify(loaded)), firstAflow = JSON.parse(JSON.stringify(aflows));
+  const firstAt = ats.slice(), base = F && F.base;
   loaded.length = 0; aflows.length = 0;
   mode = "noaflow";       // a run with no aflow/ beside its dflow/: no aflow, and no error
   await openServed("/files/run/dflow/");
@@ -295,7 +318,7 @@ async function fetch(url) {
   await p;
   const superseded = failed;
   await openServed("http://elsewhere/dflow/");
-  process.stdout.write(JSON.stringify({ first, firstAflow, bare, after: loaded, afterAflow: aflows, superseded, failed }));
+  process.stdout.write(JSON.stringify({ first, firstAflow, firstAt, base, bare, after: loaded, afterAflow: aflows, superseded, failed }));
 })();""", encoding="utf-8")
         p = subprocess.run([NODE, str(js)], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -303,6 +326,9 @@ async function fetch(url) {
         self.assertEqual(out["first"], [[["events.bin", "manifest.json"], "a"]])   # never a path outside the bundle
         # the aflow beside it, its stream files by name only (#390 step 3)
         self.assertEqual(out["firstAflow"], [["manifest.json", "node0.rows"]])
+        # the page's ?ps= opens the view there, and the aflow's folder is named for the array page's links (#390 step 4b)
+        self.assertEqual(out["firstAt"], ["1234"])
+        self.assertEqual(out["base"], "/files/run/aflow/")
         self.assertEqual(out["bare"], {"loaded": 1, "aflows": 0, "failed": ""})
         self.assertEqual(out["after"], [])
         self.assertEqual(out["afterAflow"], [])

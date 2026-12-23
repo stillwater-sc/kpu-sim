@@ -568,6 +568,16 @@ out({ other: A.fault(mk('n0.array')), own: A.fault(mk('n3.array')), legacy: A.fa
         self.assertEqual(got[2:4], [None, None])   # no step, or a bundle that is not a run's: no link
         self.assertEqual(got[4], "/view/domainflow/index.html?bundle=/files/a%26b/dflow/#step=2")   # a query-safe run
 
+    def test_the_occupancy_link_is_the_runs_dflow_at_the_clock(self):   # #390 step 4b
+        got = node("out([A.occupancyHref('/files/2026-12-10-a/aflow/', 41000), A.occupancyHref('/files/runs/x/aflow', 0),"
+                   " A.occupancyHref('/files/r/aflow/', NaN), A.occupancyHref('/elsewhere/aflow/', 3),"
+                   " A.occupancyHref('/files/a&b/aflow/', 2.6), A.occupancyHref(undefined, 5)]);")
+        self.assertEqual(got[0], "/view/occupancy/index.html?bundle=/files/2026-12-10-a/dflow/&ps=41000")
+        self.assertEqual(got[1], "/view/occupancy/index.html?bundle=/files/runs/x/dflow/&ps=0")
+        self.assertEqual(got[2:4], [None, None])   # no clock, or a bundle that is not a run's: no link
+        self.assertEqual(got[4], "/view/occupancy/index.html?bundle=/files/a%26b/dflow/&ps=3")   # a query-safe run
+        self.assertIsNone(got[5])
+
     def test_the_marked_command_is_its_nodes_and_drawn_only_in_view(self):
         # CodeRabbit on #853: a selection names its node, and a marked row outside the view draws no outline.
         page = PAGE.read_text(encoding="utf-8")
