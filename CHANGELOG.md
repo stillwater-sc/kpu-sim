@@ -161,6 +161,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The bubbles' bank causes: A27 and `aflow_check.py --summary`'s bank waits** (#390 step 5a). The checker joins a
+  fire's binding gate to the bank accesses it waited on, from the record alone: an operand gate to its tile's fill
+  (the writes into its slot from the acquire to the signal), the result-slot gate to the slot's writeback (the reads
+  out of it before its release). A27 holds each gate strictly after the slot operation it follows, in picoseconds.
+  `--summary` credits each bubble the stalls of the queue that served its window's last access, up to the gate's
+  margin over the command's next-latest gate, and reports the rest as hidden (`docs/plans/resource-occupancy-per-clock.md`
+  §3.6). On the merge run, 72 of the banks' 176 stall clocks (KPU) caused 4 bubbles and 104 were hidden.
+
 - **The occupancy page's invariants panel** (#390 step 4c). `pack.py --check` runs the checkers on the packed
   records and embeds their reports. The panel lists the violations each checker keeps (20 an invariant) and counts the
   rest. A click opens the view at the clock or event it names, centred there and marked.

@@ -933,6 +933,29 @@ class AflowCheckSelfTest(unittest.TestCase):
         self.assertEqual(code, 2, err)
         self.assertIn("operands", err)
 
+    def test_an_operand_or_result_naming_no_slot_exits_2(self):   # CodeRabbit's local review of #390 step 5a
+        slots = self.b.manifest["nodes"][0]["l2"]["slots"]
+        for bad in ({"operands": {"a": 1}}, {"operands": {"a": {"slot": "x"}}}, {"result_tile": {"slot": None, "merge": False}},
+                    {"operands": {"a": {"slot": slots}}},                  # past the L2's slots (CodeRabbit on #987)
+                    {"result_tile": {"slot": 65535, "merge": False}},
+                    {"drop": "b"}):                                        # B lanes and no B slot (CodeRabbit on #987)
+            with self.subTest(bad=bad):
+                self.b.save()
+                m = json.loads(json.dumps(self.b.manifest))
+                c = m["nodes"][0]["commands"][0]
+                if "result_tile" in bad and c.get("result_tile") is None:
+                    c["result"] = True
+                for k, v in bad.items():
+                    if k == "drop":
+                        self.assertGreater(c.get("b_lanes", 0), 0)
+                        c["operands"].pop(v)
+                    else:
+                        c[k] = {**(c.get(k) or {}), **v} if k == "operands" else v
+                (self.b.dir / "manifest.json").write_text(json.dumps(m))
+                code, _, err = run(self.b.dir)
+                self.assertEqual(code, 2, err)
+                self.assertIn("name an L2 slot", err)
+
     def cut_window(self, to):
         """The record of a window ending at `to`: frames and edges at or after it dropped (rows stay whole)."""
         self.b.manifest["window"]["to"] = to
@@ -1039,7 +1062,7 @@ class AflowCheckSelfTest(unittest.TestCase):
         self.assertEqual(self.b.manifest["version"], ac.VERSIONS[-1])
         self.assertEqual(self.b.manifest["nodes"][0]["values"], {"element": "int8", "accumulator": "int32"})
         code, rep, err = run(BUNDLE, "--summary")
-        self.assertEqual(rep["checked"], [f"A{i}" for i in range(27)])   # A19: its map (#917); A20-A25: its L2, A26 its L1 ports (#390)
+        self.assertEqual(rep["checked"], [f"A{i}" for i in range(28)])   # A19: its map (#917); A20-A25: its L2, A26 its L1 ports, A27 its gates (#390)
         self.assertEqual(rep["not_checked"], [])
         self.assertEqual(rep["summary"][0]["values"], "int8 into int32")
         sums = [e["value"] for _, e in self.b.entries(ac.LOC_ACC)]
@@ -1400,7 +1423,7 @@ class AflowCheckSelfTest(unittest.TestCase):
 
     def test_a_read_landed_before_its_issue_fails_A25(self):
         self.b.manifest["nodes"][0]["l2"]["kpu_phase_ps"] = 10 ** 6   # the KPU's clocks a microsecond later
-        self.fails("A25")
+        self.fails("A25", also=("A27",))   # its gates too, past their slots' next acquires
 
     def test_a_streamer_read_of_another_row_fails_A25(self):
         w = next(w for w in self.b.rows if not w["flags"] & ac.R_COPY)
@@ -1541,6 +1564,111 @@ class PortsTest(unittest.TestCase):
         rows = [{"written": 9, "command": 0, "row": 0}, {"written": 10, "command": 0, "row": 1}, {"written": N, "command": 0, "row": 2}]
         self.assertEqual(self.check(results=rows), [])
         self.assertEqual([g[0] for g in self.check(results=rows + [{"written": 9, "command": 1, "row": 0}])], ["A26"])
+
+
+class CausesTest(unittest.TestCase):
+    """A27 and the margin rule on their own (_causes): a bubble's bank waits, credited up to its gate's margin
+    (#390 step 5). The KPU clock is 1000 ps and the L2's 4000 ps, so an L2 stall clock is 4 KPU clocks."""
+
+    L2 = {"kpu_period": [1000, 1], "period": [4000, 1], "kpu_phase_ps": 0, "phase_ps": 0}
+    N = ac.NEVER
+
+    @staticmethod
+    def op(clock, slot, op):
+        return {"clock": clock, "slot": slot, "op": op}
+
+    @staticmethod
+    def access(served, stalls, slot=0, kind=1, client=ac.MOVER_WRITE, port=0):
+        return {"served": served, "stalls": stalls, "slot": slot, "kind": kind, "client": client, "port": port}
+
+    def fire(self, command=0, fired=26, binding=1 << 3, **gates):
+        f = {g: self.N for g in ac.GATES}
+        f.update(order=0, interval=0)
+        f.update(gates)
+        f.update(fired=fired, command=command, binding=binding)
+        return f
+
+    def fill(self):   # slot 0 acquired at L2 clock 1, four mover writes of 1 stall each, signalled at L2 clock 6
+        return [self.op(1, 0, 0), self.op(6, 0, 1)], [self.access(t, 1) for t in (2, 3, 4, 5)]
+
+    def causes(self, ops, acc, fires, cmds=None):
+        got = []
+        cmds = cmds or {0: {"operands": {"b": {"slot": 0}}}, 1: {"operands": {"b": {"slot": 0}}}}
+        out = ac._causes(lambda inv, msg: got.append((inv, msg)), ops, acc, fires, cmds, self.L2)
+        return got, out
+
+    def test_a_bubble_on_its_tiles_fill_is_credited_its_stalls(self):
+        ops, acc = self.fill()
+        bad, out = self.causes(ops, acc, [self.fire(b=26)])   # the token 2 KPU clocks after the signal (24000 ps)
+        self.assertEqual(bad, [])
+        self.assertEqual([(b["gate"], b["accesses"], b["stalls"], b["credited_ps"]) for b in out["bubbles"]],
+                         [("b", [0, 1, 2, 3], 4, 16000)])
+        self.assertEqual((out["stalls_ps"], out["credited_ps"], out["hidden_ps"]), (16000, 16000, 0))
+
+    def test_its_credit_stops_at_the_gates_margin(self):
+        ops, acc = self.fill()
+        _, out = self.causes(ops, acc, [self.fire(b=26, interval=20)])   # 6 clocks past the next-latest gate
+        self.assertEqual([b["credited_ps"] for b in out["bubbles"]], [6000])
+        self.assertEqual(out["hidden_ps"], 10000)
+
+    def test_a_tie_frees_nothing_and_its_stalls_are_hidden(self):
+        ops, acc = self.fill()
+        _, out = self.causes(ops, acc, [self.fire(b=26, slot=26, binding=1 << 3 | 1 << 6)])
+        self.assertEqual(out["bubbles"], [])
+        self.assertEqual(out["hidden_ps"], 16000)
+
+    def test_only_the_queue_that_served_last_is_credited(self):
+        ops, acc = self.fill()
+        acc.insert(1, self.access(3, 5, port=1))   # another BlockMover port, done before the last write
+        _, out = self.causes(ops, acc, [self.fire(b=26)])
+        self.assertEqual([(b["port"], b["accesses"], b["stalls"]) for b in out["bubbles"]], [(0, [0, 2, 3, 4], 4)])
+        self.assertEqual(out["hidden_ps"], 5 * 4000)
+
+    def test_a_fill_is_credited_to_one_bubble(self):
+        ops, acc = self.fill()
+        _, out = self.causes(ops, acc, [self.fire(b=26), self.fire(command=1, fired=27, b=26, order=0)])
+        self.assertEqual([b["command"] for b in out["bubbles"]], [0])
+
+    def test_a_bubble_on_its_result_slot_is_credited_its_writebacks_stalls(self):
+        ops = [self.op(1, 1, 0), self.op(2, 1, 1), self.op(5, 1, 4)]   # slot 1: filled, signalled, released at 5
+        acc = [self.access(t, 2, slot=1, kind=0, client=ac.WRITEBACK_READ) for t in (3, 4)]
+        bad, out = self.causes(ops, acc, [self.fire(fired=22, slot=22, binding=1 << 6)],
+                            {0: {"operands": {}, "result_tile": {"slot": 1}}})
+        self.assertEqual(bad, [])
+        self.assertEqual([(b["gate"], b["client"], b["credited_ps"]) for b in out["bubbles"]],
+                         [("slot", "writeback read", 16000)])
+
+    def test_a_gate_not_after_its_slots_signal_fails(self):
+        ops, acc = self.fill()
+        bad, _ = self.causes(ops, acc, [self.fire(b=24)])   # 24000 ps: the signal's own edge
+        self.assertEqual([b[0] for b in bad], ["A27"])
+        self.assertIn("no signal of its slot strictly before it", bad[0][1])
+
+    def test_a_result_slot_gate_before_its_release_fails(self):
+        ops = [self.op(1, 1, 0), self.op(2, 1, 1)]   # held, never released
+        bad, _ = self.causes(ops, [], [self.fire(fired=22, slot=22, binding=1 << 6)],
+                          {0: {"operands": {}, "result_tile": {"slot": 1}}})
+        self.assertEqual([b[0] for b in bad], ["A27"])
+        self.assertIn("not released", bad[0][1])
+
+    def test_a_gate_while_its_slot_refills_fails(self):   # CodeRabbit's local review of step 5a
+        # tile X: acquired at 1, signalled at 2, released at 3; tile Y: acquired at 4 (16000 ps), signalled at 10
+        ops = [self.op(1, 0, 0), self.op(2, 0, 1), self.op(3, 0, 4), self.op(4, 0, 0), self.op(10, 0, 1)]
+        bad, out = self.causes(ops, [self.access(5, 3)], [self.fire(b=26)])   # 26000 ps: Y not yet signalled
+        self.assertEqual([b[0] for b in bad], ["A27"])
+        self.assertIn("acquire at L2 clock 4", bad[0][1])
+        self.assertEqual(out["bubbles"], [])   # X's writes are not credited to Y's wait
+        self.assertEqual(self.causes(ops, [], [self.fire(b=42, fired=42)])[0], [])   # after Y's signal (40000 ps)
+
+    def test_a_result_slot_gate_after_its_slot_was_taken_again_fails(self):
+        ops = [self.op(1, 1, 0), self.op(2, 1, 1), self.op(3, 1, 4), self.op(4, 1, 0)]   # released, then reacquired
+        bad, _ = self.causes(ops, [], [self.fire(fired=22, slot=22, binding=1 << 6)],
+                             {0: {"operands": {}, "result_tile": {"slot": 1}}})
+        self.assertEqual([b[0] for b in bad], ["A27"])
+
+    def test_a_slot_never_held_needs_no_release(self):   # the run's first result tiles: their slots start free
+        bad, _ = self.causes([], [], [self.fire(fired=3, slot=0, binding=0)], {0: {"operands": {}, "result_tile": {"slot": 1}}})
+        self.assertEqual(bad, [])
 
 
 class MessageClockTest(unittest.TestCase):

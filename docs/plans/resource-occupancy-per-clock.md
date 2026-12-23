@@ -209,6 +209,31 @@ A 64 × 64 node streams 64 + 64 L2 rows a command and writes 64 result rows. Wit
 hundred accesses a command, at 24 bytes, against the `pes` stream's 12 bytes per occupied PE a clock. So the banks add
 a few percent to a record, and the existing window and byte cap bound them as they bound the rest.
 
+### 3.6 The bubbles' causes: the margin rule (step 5)
+
+A fire records the clock each of its gates held and which held last (`binding`). Step 5 joins a gate to the bank
+accesses it waited on, from the record alone (decision 5, §7):
+
+- **An operand gate** (a, b, init, halo) is the tile-ready token for its operand's slot: it holds after the slot's
+  last signal (or a merge's reacquire). The gate waited on the tile's **fill**, the writes into the slot from its
+  acquire to that signal.
+- **The result-slot gate** is the slot's credit: it holds after the slot's last release. The gate waited on the
+  slot's **writeback**, the reads out of it (a Writeback's, a partial's, a panel's) from its last signal to the release.
+
+A27 holds those joins' order (each gate strictly after its slot operation, in picoseconds). The token's and credit's
+latency is not in the record, so it holds no distance.
+
+**The margin rule** (decision 6). A fire that waited past its pace on one binding gate is credited the bank stalls
+of the queue that served its window's last access: the accesses of the same client and BlockMover port. A queue is
+served in order, so its stalls are serial delay. Accesses on another queue finished earlier and did not hold the last
+row back. The credit stops at the gate's **margin**, its clock less the command's next-latest gate's: past that, the
+other gate would have held the fire anyway. An access is credited to one bubble at most. Every other stall is
+**hidden**: a tied gate's (removing one stall frees nothing), a non-binding gate's, an access no gate waited on (a
+result write the Combiner's time hides), and a clock past the margin. Credited and hidden sum to the banks' stalls.
+
+On the merge run (C += A.B, one node), the banks stall 44 L2 clocks (176 KPU clocks). Of those, 72 KPU clocks are
+the cause of 4 bubbles, each bound by its B tile's fill, and the other 104 are hidden.
+
 ## 4. Implementation Steps
 
 Each step is one PR, with the viewer kept in lock step: every view reads what it read before.
@@ -248,7 +273,12 @@ Each step is one PR, with the viewer kept in lock step: every view reads what it
      (`dflow_mesh_check.py`: `event`) its message names into the report, in the one place every violation passes
      through. The panel opens it on the violation's node's clocks.
 5. **The bubbles' causes reach the banks.** A fire's gate "a tile not yet in L2" names the bank accesses its tile was
-   waiting on; a stall the Combiner's time hides is shown as hidden, not as a delay (#390's comment, 5 and 6).
+   waiting on; a stall the Combiner's time hides is shown as hidden, not as a delay (#390's comment, 5 and 6). §3.6
+   has the rule. Two PRs:
+   - **5a, the checker:** A27 holds the gates' joins, and `aflow_check.py --summary` credits each node's bank stalls
+     to its bubbles by the margin rule, the rest hidden.
+   - **5b, the page:** a Streamer command's inspector names its cause, and the bank lanes draw a credited stall apart
+     from a hidden one.
 6. **The RTL beside kpu-sim.** The kpugen exporter writes `aflow` version 6, which kpu-sim specifies (#386's rule:
    the format is kpu-sim's and the RTL does not fork it). A checked-in RTL record of an 8 × 8 × 16 matmul on a 4 × 4
    array (OS, WS, IS) is a viewer fixture, and the overlay joins the two runs' bank accesses and slot transitions by
@@ -299,3 +329,8 @@ Expected:
 3. **Granularity: one record per bank access.**
 4. **The L1 stream buffers' accesses are drawn on the occupancy page too, one record per access** (added with the
    decisions). The records exist (§3.1's table); step 3 draws them and A26 checks them.
+5. **A bubble's cause is joined from the record (2026-12-23)**: a gate, the slot operation it followed and the bank
+   accesses into or out of that slot are all recorded, so `aflow_check.py` and the page derive the cause, and no
+   new record version or C++ is needed. A27 holds the join.
+6. **The margin rule (2026-12-23)**: the binding gate's stalls are credited up to its margin over the next-latest
+   gate; the rest, and every stall on a non-binding gate's accesses or behind the Combiner's time, is hidden (§3.6).
