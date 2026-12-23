@@ -1521,9 +1521,17 @@ class PortsTest(unittest.TestCase):
         self.assertIn("to 26", got[0][1])
         self.assertEqual(self.check([self.row(0, 10, 11, N), self.row(1, 27, 28, N)]), [])
 
-    def test_a_row_whose_stream_is_past_the_record_is_left_to_A8(self):
+    def test_a_vector_written_where_the_record_stops_holds_its_lane(self):   # CodeRabbit on #982
+        N = ac.NEVER   # written at 10, 16 elements: A8 streams them 11 to 26, though none is recorded
+        got = self.check([self.row(0, 10, N, N), self.row(1, 11, N, N)])
+        self.assertEqual([g[0] for g in got], ["A26"])
+        self.assertIn("to 26", got[0][1])
+        self.assertEqual(self.check([self.row(0, 10, N, N), self.row(1, 27, N, N)]), [])
+        self.assertEqual(self.check([self.row(0, 10, N, N), self.row(1, 26, N, N, flags=ac.R_SEAMLESS)]), [])
+
+    def test_an_init_row_whose_words_are_past_the_record_is_left_to_A9(self):
         N = ac.NEVER
-        self.assertEqual(self.check([self.row(0, 10, N, N), self.row(1, 12, 13, 28)]), [])
+        self.assertEqual(self.check([self.row(0, 10, N, N, side="I"), self.row(1, 11, 12, 12, side="I")]), [])
 
     def test_the_receivers_ports(self):
         N = ac.NEVER

@@ -602,8 +602,10 @@ def _check_ports(bad, rows, results, rwords):
                 end = a["last_out"]
             elif a["first_out"] != NEVER:
                 end = a["first_out"] + (a["elements"] - 1 if a["side"] in "AB" else 0)
+            elif a["side"] in "AB":   # written, its stream all past the record: A8 streams it from written + 1
+                end = a["written"] + a["elements"]   # (CodeRabbit on #982)
             else:
-                continue   # the earlier row's stream is past the record (A8 says whether it may be)
+                continue   # an init row whose words are past the record
             if b["written"] < end or (b["written"] == end and not b["flags"] & R_SEAMLESS):
                 bad("A26", f"{what}, while row {a['index']} still streams out of it (to {end}): one vector deep, "
                            "it is written once that row's last element leaves" +
