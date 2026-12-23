@@ -933,6 +933,21 @@ class AflowCheckSelfTest(unittest.TestCase):
         self.assertEqual(code, 2, err)
         self.assertIn("operands", err)
 
+    def test_an_operand_or_result_naming_no_slot_exits_2(self):   # CodeRabbit's local review of #390 step 5a
+        for bad in ({"operands": {"a": 1}}, {"operands": {"a": {"slot": "x"}}}, {"result_tile": {"slot": None, "merge": False}}):
+            with self.subTest(bad=bad):
+                self.b.save()
+                m = json.loads(json.dumps(self.b.manifest))
+                c = m["nodes"][0]["commands"][0]
+                if "result_tile" in bad and c.get("result_tile") is None:
+                    c["result"] = True
+                for k, v in bad.items():
+                    c[k] = {**(c.get(k) or {}), **v} if k == "operands" else v
+                (self.b.dir / "manifest.json").write_text(json.dumps(m))
+                code, _, err = run(self.b.dir)
+                self.assertEqual(code, 2, err)
+                self.assertIn("name an L2 slot", err)
+
     def cut_window(self, to):
         """The record of a window ending at `to`: frames and edges at or after it dropped (rows stay whole)."""
         self.b.manifest["window"]["to"] = to
@@ -1400,7 +1415,7 @@ class AflowCheckSelfTest(unittest.TestCase):
 
     def test_a_read_landed_before_its_issue_fails_A25(self):
         self.b.manifest["nodes"][0]["l2"]["kpu_phase_ps"] = 10 ** 6   # the KPU's clocks a microsecond later
-        self.fails("A25")
+        self.fails("A25", also=("A27",))   # its gates too, past their slots' next acquires
 
     def test_a_streamer_read_of_another_row_fails_A25(self):
         w = next(w for w in self.b.rows if not w["flags"] & ac.R_COPY)
@@ -1627,6 +1642,21 @@ class CausesTest(unittest.TestCase):
                           {0: {"operands": {}, "result_tile": {"slot": 1}}})
         self.assertEqual([b[0] for b in bad], ["A27"])
         self.assertIn("not released", bad[0][1])
+
+    def test_a_gate_while_its_slot_refills_fails(self):   # CodeRabbit's local review of step 5a
+        # tile X: acquired at 1, signalled at 2, released at 3; tile Y: acquired at 4 (16000 ps), signalled at 10
+        ops = [self.op(1, 0, 0), self.op(2, 0, 1), self.op(3, 0, 4), self.op(4, 0, 0), self.op(10, 0, 1)]
+        bad, out = self.causes(ops, [self.access(5, 3)], [self.fire(b=26)])   # 26000 ps: Y not yet signalled
+        self.assertEqual([b[0] for b in bad], ["A27"])
+        self.assertIn("acquire at L2 clock 4", bad[0][1])
+        self.assertEqual(out["bubbles"], [])   # X's writes are not credited to Y's wait
+        self.assertEqual(self.causes(ops, [], [self.fire(b=42, fired=42)])[0], [])   # after Y's signal (40000 ps)
+
+    def test_a_result_slot_gate_after_its_slot_was_taken_again_fails(self):
+        ops = [self.op(1, 1, 0), self.op(2, 1, 1), self.op(3, 1, 4), self.op(4, 1, 0)]   # released, then reacquired
+        bad, _ = self.causes(ops, [], [self.fire(fired=22, slot=22, binding=1 << 6)],
+                             {0: {"operands": {}, "result_tile": {"slot": 1}}})
+        self.assertEqual([b[0] for b in bad], ["A27"])
 
     def test_a_slot_never_held_needs_no_release(self):   # the run's first result tiles: their slots start free
         bad, _ = self.causes([], [], [self.fire(fired=3, slot=0, binding=0)], {0: {"operands": {}, "result_tile": {"slot": 1}}})

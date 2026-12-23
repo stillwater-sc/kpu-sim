@@ -457,6 +457,10 @@ def _command_gates(node, cid, c):
             or (res is not None and not (isinstance(res, dict) and isinstance(res.get("merge"), bool)))
             or flags["result"] != (res is not None)):
         raise Unreadable(f"node {node!r}: command {cid} does not say its operands, result and kind (version 3)")
+    # each operand and the result name their L2 slot (A27 joins a gate through it; CodeRabbit's local review of step 5a)
+    if any(not isinstance(v, dict) or _int(v.get("slot"), 0, 0xFFFF) is None for v in ops.values()) or \
+            (res is not None and _int(res.get("slot"), 0, 0xFFFF) is None):
+        raise Unreadable(f"node {node!r}: command {cid}'s operands and result do not each name an L2 slot (version 3)")
     have = {"order", "interval"}
     have |= {g for g, k in (("a", "a_lanes"), ("b", "b_lanes"), ("init", "init_lanes")) if lanes[k] > 0}
     if "halo" in ops:
@@ -892,6 +896,11 @@ def _causes(bad, ops, acc, fires, cmds, l2):
                 got = o
         return got
 
+    # The operations that change what a slot holds: acquire, signal, release, reacquire (take and done do not). A
+    # gate joins through the slot's last one strictly before it, so a slot refilled since its last signal holds no
+    # tile ready (CodeRabbit's local review of step 5a).
+    RESIDENCY = (0, 1, 4, 5)
+
     def window(slot, lo, hi, kinds, clients):
         """The accesses of `slot` of `kinds` by `clients` served in L2 clocks (lo, hi]."""
         return [i for i in acc_by_slot.get(slot, []) if acc[i]["kind"] in kinds and acc[i]["client"] in clients
@@ -912,9 +921,10 @@ def _causes(bad, ops, acc, fires, cmds, l2):
             if f[g] == NEVER or slot is None:
                 continue
             what = f"command {f['command']}'s {g} gate at KPU clock {f[g]} (slot {slot})"
-            sig = last(slot, (1, 5), kp(f[g]))   # signal, or a merge's reacquire, at or before it
-            if sig is None or lp(sig["clock"]) >= kp(f[g]):
-                bad("A27", f"{what}: no signal of its slot strictly before it")
+            sig = last(slot, RESIDENCY, kp(f[g]) - 1)   # the slot's last change strictly before the gate
+            if sig is None or sig["op"] != 1:
+                bad("A27", f"{what}: no signal of its slot strictly before it" +
+                    (f" (its last change was a {OPS[sig['op']]} at L2 clock {sig['clock']})" if sig is not None else ""))
                 continue
             fill = last(slot, (0, 5), lp(sig["clock"]))   # the acquire (or reacquire) that opened the fill
             lo = fill["clock"] - 1 if fill is not None else -1
@@ -923,12 +933,12 @@ def _causes(bad, ops, acc, fires, cmds, l2):
             what = f"command {f['command']}'s slot gate at KPU clock {f['slot']} (slot {result_slot})"
             held = last(result_slot, (0,), kp(f["slot"]))
             if held is not None:
-                rel = last(result_slot, (4,), kp(f["slot"]))
-                if rel is None or lp(rel["clock"]) >= kp(f["slot"]):
+                rel = last(result_slot, RESIDENCY, kp(f["slot"]) - 1)   # its last change strictly before the gate
+                if rel is None or rel["op"] != 4:
                     bad("A27", f"{what}: the slot was acquired at L2 clock {held['clock']} and not released strictly "
                                "before it")
                 else:
-                    ready = last(result_slot, (1, 5), lp(rel["clock"]))
+                    ready = last(result_slot, (1,), lp(rel["clock"]))
                     lo = ready["clock"] - 1 if ready is not None else -1
                     joins["slot"] = (result_slot, window(result_slot, lo, rel["clock"], (0,), READS_OUT))
         pace = max(f["order"], f["interval"])
