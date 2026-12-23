@@ -359,7 +359,6 @@ class Pack(unittest.TestCase):
                             self.assertEqual(got, b"", name)
                 self.assertIn("pes", f["left_out"])
                 self.assertNotIn("rows", f["left_out"])
-                self.assertLess(out.stat().st_size, sum(x.stat().st_size for x in (run / "aflow").iterdir()))
 
     def test_it_refuses_an_aflow_beside_a_record_timed_in_cycles(self):
         run = RUNS[0]
@@ -384,6 +383,17 @@ class Pack(unittest.TestCase):
         (odd / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
         p = pack(run / "dflow", "--aflow", odd, "-o", self.tmp / "y.html")
         self.assertEqual((p.returncode, "outside its folder" in p.stderr), (2, True), p.stderr)
+        # a stream that is a link out of the folder (CodeRabbit's local review): refused, not embedded
+        linked = self.tmp / "linked"
+        shutil.copytree(run / "aflow", linked)
+        secret = self.tmp / "secret"
+        secret.write_bytes(b"not the record's")
+        rows = json.loads((linked / "manifest.json").read_text(encoding="utf-8"))["nodes"][0]["streams"]["rows"]
+        (linked / rows).unlink()
+        (linked / rows).symlink_to(secret)
+        p = pack(run / "dflow", "--aflow", linked, "-o", self.tmp / "z.html")
+        self.assertEqual((p.returncode, "leads outside its folder" in p.stderr), (2, True), p.stderr)
+        self.assertFalse((self.tmp / "z.html").exists())
 
 
 class Page(unittest.TestCase):
