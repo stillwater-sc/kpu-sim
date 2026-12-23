@@ -326,6 +326,28 @@ class Pack(unittest.TestCase):
                 self.assertIn("pes", f["left_out"])
                 self.assertNotIn("rows", f["left_out"])
 
+    def test_it_packs_on_a_python_without_is_relative_to(self):   # Python 3.8 (CodeRabbit on #983)
+        from pathlib import PurePath
+        sys.path.insert(0, str(HERE))
+        import pack as P
+        saved = PurePath.__dict__.get("is_relative_to")
+        if saved is not None:
+            delattr(PurePath, "is_relative_to")
+        try:
+            got, m = P.aflow(RUNS[0] / "aflow")
+            self.assertEqual(json.loads(got["manifest"]), m)
+            odd = self.tmp / "linked"
+            shutil.copytree(RUNS[0] / "aflow", odd)
+            rows = m["nodes"][0]["streams"]["rows"]
+            (odd / rows).unlink()
+            (odd / rows).symlink_to(self.tmp / "elsewhere")
+            (self.tmp / "elsewhere").write_bytes(b"x")
+            with self.assertRaisesRegex(ValueError, "leads outside its folder"):
+                P.aflow(odd)
+        finally:
+            if saved is not None:
+                PurePath.is_relative_to = saved
+
     def test_it_refuses_an_aflow_beside_a_record_timed_in_cycles(self):
         run = RUNS[0]
         v6 = self.tmp / "v6"
@@ -463,6 +485,36 @@ class PackedPage(unittest.TestCase):
                 self.assertIn("Packed: the aflow's", notes)
                 self.assertIn("pes", notes)
                 self.assertFalse(page.is_disabled("#fold"))
+                browser.close()
+
+    def test_an_overlays_refusal_stays_when_the_aflow_loads(self):   # CodeRabbit on #983
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("Playwright is not installed")
+        run = RUNS[0]
+        with tempfile.TemporaryDirectory() as td:
+            v6 = Path(td) / "v6"   # a B the page cannot join to A: version 6's columns are not in it
+            shutil.copytree(run / "dflow", v6)
+            m = json.loads((v6 / "manifest.json").read_text(encoding="utf-8"))
+            m["version"] = 6
+            (v6 / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
+            out = Path(td) / "v.html"
+            p = pack(run / "dflow", "--overlay", v6, "--aflow", run / "aflow", "-o", out)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            with sync_playwright() as pw:
+                try:
+                    browser = pw.chromium.launch()
+                except Exception as e:
+                    self.skipTest(f"no headless Chromium: {e}")
+                page = browser.new_page(viewport={"width": 1400, "height": 900})
+                errors = []
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                page.goto(out.as_uri())
+                page.wait_for_function("document.getElementById('notes').textContent.includes('aflow version')",
+                                       timeout=20000)
+                self.assertNotEqual(page.inner_text("#err").strip(), "", "B's refusal was cleared by the aflow's load")
+                self.assertEqual(errors, [])
                 browser.close()
 
 
