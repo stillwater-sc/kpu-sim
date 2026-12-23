@@ -645,6 +645,121 @@ class Page(unittest.TestCase):
                 srv.shutdown()
 
 
+class OverlayPage(unittest.TestCase):
+    """B's aflow over A's on a packed page (pack.py --aflow-b, #390 step 6b): aflow_diff.py's join, drawn; the page joins
+    nothing of its own."""
+
+    def setUp(self):
+        try:
+            import playwright.sync_api  # noqa: F401
+        except ImportError:
+            self.skipTest("Playwright is not installed")
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.tmp = Path(td.name)
+
+    def page(self, a, b):
+        from playwright.sync_api import sync_playwright
+        out = self.tmp / "o.html"
+        p = pack(a / "dflow", "--aflow", a / "aflow", "--aflow-b", b / "aflow", "-o", out)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        pw = sync_playwright().start()
+        self.addCleanup(pw.stop)
+        try:
+            browser = pw.chromium.launch()
+        except Exception as e:
+            self.skipTest(f"no headless Chromium: {e}")
+        self.addCleanup(browser.close)
+        page = browser.new_page(viewport={"width": 1400, "height": 4000})   # every lane on screen, a mesh run's too
+        self.errors = []
+        page.on("pageerror", lambda e: self.errors.append(str(e)))
+        page.goto(out.as_uri())
+        page.wait_for_function("document.getElementById('notes').textContent.includes(\"B's aflow\")", timeout=30000)
+        return page
+
+    def diff(self, a, b):
+        p = subprocess.run([sys.executable, str(HERE.parents[1] / "trace" / "aflow_diff.py"), str(a / "aflow"),
+                            str(b / "aflow"), "--json", "--pairs"], capture_output=True, text=True)
+        return json.loads(p.stdout)
+
+    def test_a_run_over_itself_joins_every_item_and_has_no_divergence(self):
+        run = RUNS[0]
+        page = self.page(run, run)
+        o = page.evaluate("OccTest.overlay()")
+        self.assertFalse(o["differ"])
+        self.assertIsNone(o["at"])
+        for kind, k in o["kinds"].items():
+            self.assertGreater(k["items"], 0, kind)
+            self.assertEqual(k["joined"], k["items"], kind)   # every bank access, slot state and command, outlined
+        self.assertTrue(page.is_hidden("#diverge"))
+        self.assertIn("the same, within its tolerance", page.inner_text("#notes"))
+        self.assertEqual(self.errors, [])
+
+    def test_two_runs_draw_aflow_diffs_join_and_jump_to_its_first_divergence(self):
+        if len(RUNS) < 2:
+            self.skipTest("one run given")
+        a, b = RUNS[0], RUNS[1]
+        rep = self.diff(a, b)
+        firsts = [r["first_divergence"] for n in rep["nodes"] for s, r in (n.get("streams") or {}).items()
+                  if s in ("banks", "slots", "fires") and r.get("first_divergence")]
+        if not firsts:
+            self.skipTest("the two runs do not diverge")
+        first = min(firsts, key=lambda f: f["a_ps"])
+        page = self.page(a, b)
+        o = page.evaluate("OccTest.overlay()")
+        self.assertTrue(o["differ"])
+        self.assertEqual((o["at"], o["atB"]), (first["a_ps"], first["b_ps"]))
+        self.assertGreaterEqual(o["first"], 1)
+        # the page joins what aflow_diff.py joined, no more: as many items outlined as it paired (within the drawn lanes)
+        paired = sum(len(r.get("pairs", [])) for n in rep["nodes"] for s, r in (n.get("streams") or {}).items()
+                     if s in ("banks", "fires"))
+        joined = sum(k["joined"] for kind, k in o["kinds"].items() if kind in ("bank", "streamer"))
+        self.assertEqual(joined, paired)
+        # each outline is B's access the pair names, at its served edge in B's own record: never A's index read in B
+        rb = ac.load(b / "aflow")
+        bps = {}
+        for n in rb["nodes"]:
+            l2 = n["l2"]
+            for i, x in enumerate(ac._banks(n["raw"]["banks"], [])):
+                bps[(n["node"], i)] = ac._edge(x["served"], l2["period"], l2["phase_ps"])
+        pairs = {(n["node"], ia): ib for n in rep["nodes"] for ia, ib in (n.get("streams") or {}).get("banks", {}).get("pairs", [])}
+        crossed = [(node, ia, at) for node, ia, at in o["banks"] if pairs[(node, ia)] != ia]
+        self.assertTrue(crossed, "no pair joins two different indices: the test would not tell a join from a position")
+        for node, ia, at in crossed:
+            self.assertEqual(at, bps[(node, pairs[(node, ia)])], (node, ia))
+        self.assertFalse(page.is_hidden("#diverge"))
+        page.click("#diverge")
+        v = page.evaluate("OccTest.view()")
+        self.assertLessEqual(v["t0"], min(first["a_ps"], first["b_ps"]))
+        self.assertGreaterEqual(v["t1"], max(first["a_ps"], first["b_ps"]))
+        self.assertEqual(page.evaluate("OccTest.cursor()"), first["a_ps"])
+        notes = page.inner_text("#notes")
+        self.assertIn(f"first at {first['a_ps']} ps in A, {first['b_ps']} ps in B", notes)
+        # a joined bank access's inspector names B's time
+        box = page.eval_on_selector("canvas", "c => { const r = c.getBoundingClientRect(); return [r.left, r.right]; }")
+        it = next((i for i in page.evaluate("OccTest.items('bank')")
+                   if box[0] + 200 < i["x"] < box[1] - 20 and i["y"] < 4000), None)
+        self.assertIsNotNone(it, "no bank access in view at the divergence")
+        page.mouse.click(it["x"], it["y"])
+        self.assertRegex(page.inner_text("#inspector"), r"In B: \[\d+, \d+\) ps|B has no item joined to it")
+        self.assertEqual(self.errors, [])
+
+    def test_pack_refuses_b_without_a_or_a_b_it_cannot_join(self):
+        run = RUNS[0]
+        p = pack(run / "dflow", "--aflow-b", run / "aflow", "-o", self.tmp / "x.html")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("give --aflow too", p.stderr)
+        bad = self.tmp / "bad"
+        shutil.copytree(run / "aflow", bad)
+        m = json.loads((bad / "manifest.json").read_text())
+        f = bad / m["nodes"][0]["streams"]["banks"]
+        f.write_bytes(f.read_bytes() + b"\x00")   # not whole records: aflow_diff.py cannot read it
+        p = pack(run / "dflow", "--aflow", run / "aflow", "--aflow-b", bad, "-o", self.tmp / "x.html")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("aflow_diff.py could not join", p.stderr)
+        self.assertFalse((self.tmp / "x.html").exists())
+
+
 class PackedPage(unittest.TestCase):
     """A packed page (pack.py --aflow) in a headless Chromium, from a file: the same aflow lanes the served page draws."""
 

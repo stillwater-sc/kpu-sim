@@ -560,6 +560,10 @@ The report gives, for each node and stream:
 - the largest divergence;
 - the accesses placed differently.
 
+With `--pairs`, the `--json` report also gives each stream's matched pairs as `[A's index, B's index]`. The indices
+are places in each record's stream, in file order, and `first_pair` is the first divergence's pair. The occupancy
+page's overlay of B on A draws these pairs (`pack.py --aflow-b`).
+
 The tool exits 0 when the two records are the same within the tolerance, 1 when they differ, and 2 when a record
 cannot be read. It is a debugging tool, as `dflow_diff.py` is. CI checks each record on its own.
 

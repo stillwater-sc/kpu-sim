@@ -75,6 +75,16 @@ reads it when it opens the dflow through the debug server (`?bundle=<run>/dflow/
   ```bash
   python3 tools/visualization/occupancy/pack.py runs/p/dflow --aflow runs/p/aflow --check -o p.html
   ```
+- **B's aflow over A's** (#390 step 6b). `pack.py --aflow-b <b>/aflow` embeds a second run's aflow beside A's, along
+  with `aflow_diff.py`'s join of the two (`--json --pairs`). Each matched B item is outlined on A's lane at B's time:
+  a bank access, a slot state and a Streamer command. Each lane's first divergence is outlined in red. **aflow
+  divergence** frames the earliest divergence, A's item and B's outline together. An inspector gives B's time, or
+  says B has no item joined to it. The page computes no join of its own. A pair of records that `aflow_diff.py`
+  cannot join is refused when packing.
+
+  ```bash
+  python3 tools/visualization/occupancy/pack.py runs/a/dflow --aflow runs/a/aflow --aflow-b runs/b/aflow -o ab.html
+  ```
 - **Selecting a tile** lights it on these lanes too. The manifest's `tiles` names the L2's tile keys as the dflow names
   its tiles, and a stream buffer's vector is its bank read's tile.
 

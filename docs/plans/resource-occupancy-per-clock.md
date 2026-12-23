@@ -294,7 +294,9 @@ Each step is one PR, with the viewer kept in lock step: every view reads what it
      clocks. The tool reports the one-sided items, the first and largest divergence, and the accesses placed
      differently. `aflow_diff_selftest` runs it on the merge and mesh runs, each against edited copies of itself.
    - **6b, the overlay:** the occupancy page takes a second aflow (B), draws each matched item's other time beside it,
-     and jumps to the first divergence that `aflow_diff.py` reports.
+     and jumps to the first divergence that `aflow_diff.py` reports. `aflow_diff.py --pairs` names each matched pair by
+     its place in each stream, so the page draws the join and computes none. `pack.py --aflow-b` embeds B's aflow and
+     that join. The served page's B (a debug-server join) follows.
    - **6c, the RTL record:** the checked-in fixture. Until kpugen writes one, a hand-written RTL-level sample stands in,
      as `dflow_rtl_sample.py` did for #386.
 
