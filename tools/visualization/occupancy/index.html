@@ -761,6 +761,14 @@ globalThis.OccCore = (() => {
     $("loader").hidden = true;
     load(unpack(window.OCC_EMBED.a), "a");
     if (window.OCC_EMBED.b) load(unpack(window.OCC_EMBED.b), "b");
+    if (window.OCC_EMBED.f) {   // its aflow: the occupancy streams, the array page's left out (pack.py --aflow)
+      loadAflow(unpack(window.OCC_EMBED.f));
+      if (F && window.OCC_EMBED.f.left_out.length) {
+        F.notes.push("Packed: the aflow's " + window.OCC_EMBED.f.left_out.join(", ") + " streams are left out (the array " +
+                     "page's); open the run's folder to see them");
+        header();
+      }
+    }
   } else if (served) openServed(served);
 })();
 </script>

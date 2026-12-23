@@ -161,6 +161,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`pack.py --aflow` packs a run's aflow beside its dflow** (#390 step 3c). The packed page needs no server and no
+  other file:
+  - **What is embedded:** the streams the occupancy lanes read. These are each node's rows, its L2's bank accesses and
+    slot operations, and its receivers' results, words and FIFOs.
+  - **What is left out:** the PE, lane and edge frames and the rows' words, which are the array page's and nearly all
+    of the record (12 MB of a bias run's 13). They are embedded empty, and the page's notes say so.
+  - **Size:** a packed bias run is 421 KiB, a 2×2 mesh run 1.1 MB.
+  - **Version 7:** `pack.py` now packs a run's version-7 dflow, which an aflow must sit beside. It refuses `--aflow`
+    beside a version-6 record, and a stream file named outside the aflow's folder.
+
+  Tests check the embedded streams byte for byte against the record, the refusals, and a packed page in a headless
+  Chromium from a file, drawing the lanes the record has.
+
 - **The occupancy page draws a run's aflow beside its dflow** (#390 step 3). On the dflow's picosecond axis, it adds
   three kinds of lane:
   - **L2 banks,** one lane per bank: each access over the clock it was served in, coloured by client, with its queued

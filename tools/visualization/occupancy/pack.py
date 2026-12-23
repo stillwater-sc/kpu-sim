@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
 """
-Pack a timed .dflow record, and optionally a second one to overlay, into ONE self-contained HTML
-file: the resource-occupancy viewer with the runs embedded (#390).
+Pack a timed .dflow record, and optionally a second one to overlay and a run's aflow record, into ONE
+self-contained HTML file: the resource-occupancy viewer with the runs embedded (#390).
 
 Usage:
-    python3 pack.py <a.dflow> [--overlay <b.dflow>] -o view.html
+    python3 pack.py <a.dflow> [--overlay <b.dflow>] [--aflow <run>/aflow] -o view.html
 
 The output needs no server and no other file. Binary columns are embedded as base64. A record
 over ~12 MB of columns is refused; view it from its folder instead.
+
+--aflow embeds the streams the occupancy page's aflow lanes read (#390 step 3c): each node's rows, its
+L2's bank accesses and slot operations, and its receivers' results, words and FIFOs. The PE, lane and
+edge frames, and the rows' words, are the array page's, and the largest by far: they are left out
+(embedded empty), and the page says so. An aflow sits beside a record timed in picoseconds (a run's
+dflow/, version 7), so --aflow refuses a version-6 A.
 
 Exit codes: 0 written; 2 a record could not be read, or is not timed.
 
@@ -24,6 +30,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 MARKER = "<!--OCC_EMBED-->"
 MAX_BYTES = 12 * 1024 * 1024
+# The aflow streams the occupancy lanes read (aflow_lanes.js); the others are embedded empty.
+AFLOW_STREAMS = ("rows", "banks", "slots", "results", "rwords", "fifos")
 
 
 def bundle(path):
@@ -32,7 +40,7 @@ def bundle(path):
     m = json.loads(manifest)
     if m.get("format") != "kpu-dflow":
         raise ValueError(f"{path}: not a kpu-dflow bundle")
-    if m.get("version") != 6 or not m.get("time"):
+    if m.get("version") not in (6, 7) or not m.get("time"):
         raise ValueError(f"{path}: a {m.get('level', '?')} record with no time; occupancy needs a timed "
                          "level's record (kpu-run --dflow-lt1 or --dflow-lca)")
     # The size first, from the files' sizes, before reading or encoding any of them.
@@ -45,15 +53,46 @@ def bundle(path):
     return {"manifest": manifest, "bins": bins}, m
 
 
+def aflow(path):
+    """A run's aflow record, its occupancy streams embedded and the rest left empty."""
+    d = Path(path)
+    manifest = (d / "manifest.json").read_text(encoding="utf-8")
+    m = json.loads(manifest)
+    if m.get("format") != "kpu-aflow":
+        raise ValueError(f"{path}: not a kpu-aflow record")
+    keep, left = [], set()
+    for n in m["nodes"]:
+        for k, f in n["streams"].items():
+            if not isinstance(f, str) or "/" in f or "\\" in f or f in (".", ".."):
+                raise ValueError(f"{path}: node {n.get('node')} names a stream file {f!r} outside its folder")
+            if k in AFLOW_STREAMS:
+                keep.append(f)
+            else:
+                left.add(k)
+    total = sum((d / f).stat().st_size for f in keep)
+    if total > MAX_BYTES:
+        raise ValueError(f"{path}: its occupancy streams are {total} bytes; view it from its folder instead")
+    bins = {}
+    for n in m["nodes"]:
+        for k, f in n["streams"].items():
+            bins[f] = base64.b64encode((d / f).read_bytes()).decode("ascii") if k in AFLOW_STREAMS else ""
+    return {"manifest": manifest, "bins": bins, "left_out": sorted(left)}, m
+
+
 def main():
     ap = argparse.ArgumentParser(description="Embed timed .dflow records in the resource-occupancy viewer.")
     ap.add_argument("bundle")
     ap.add_argument("--overlay", help="a second record of the same program, joined event by event")
+    ap.add_argument("--aflow", help="the run's aflow/ folder, drawn beside A (a version-7 A, in picoseconds)")
     ap.add_argument("-o", "--output", required=True)
     a = ap.parse_args()
     try:
         ea, ma = bundle(a.bundle)
         eb, mb = bundle(a.overlay) if a.overlay else (None, None)
+        ef, mf = aflow(a.aflow) if a.aflow else (None, None)
+        if ef and ma.get("version") != 7:
+            raise ValueError(f"{a.bundle}: a version-{ma.get('version')} record, timed in cycles; an aflow is drawn "
+                             "beside a run's dflow/ (version 7, in picoseconds)")
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         print(f"pack: {e}", file=sys.stderr)
         sys.exit(2)
@@ -72,11 +111,12 @@ def main():
             print(f"pack: cannot inline {src}", file=sys.stderr)
             sys.exit(2)
         page = page.replace(tag, f"<script>\n{code}</script>", 1)
-    payload = json.dumps({"a": ea, "b": eb}).replace("<", "\\u003c")
+    payload = json.dumps({"a": ea, "b": eb, "f": ef}).replace("<", "\\u003c")
     page = page.replace(MARKER, f"<script>window.OCC_EMBED = {payload};</script>", 1)
     Path(a.output).write_text(page, encoding="utf-8")
     print(f"pack: {a.output} ({len(page) // 1024} KiB, program {ma['program']['name']}, {ma['level']}"
-          + (f", overlaid with {mb['level']}" if mb else "") + ")")
+          + (f", overlaid with {mb['level']}" if mb else "")
+          + (f", its aflow version {mf['version']} ({len(mf['nodes'])} nodes)" if mf else "") + ")")
 
 
 if __name__ == "__main__":
