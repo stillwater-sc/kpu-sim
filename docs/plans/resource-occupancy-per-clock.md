@@ -67,7 +67,7 @@ and back.
 
 ## 3. Design
 
-### 3.1 The record: `aflow` version 6, two streams per node
+### 3.1 The record: two streams per node, the banks in `aflow` version 6 and the slots in version 7
 
 `aflow` is already the per-node, per-clock record, with a window, a byte cap, a checker and a reader in the page. The
 banks and slots belong to the same node and the same window, so they are two more streams, not a new record.
@@ -149,10 +149,11 @@ never a formula. One optional pointer, null by default.
 for (const Row& r : rows) bank_of(r.slot, r.row) ...;
 
 // CORRECT: the L2 reports each access where its port serves it, and each transition where the pool makes it.
-struct L2Observer {
-    virtual void on_access(Cycle requested, Cycle served, std::uint32_t bank, bool write, L2::Waiter who,
-                           std::uint32_t slot, std::uint32_t row, std::uint32_t command, std::uint32_t port) = 0;
-    virtual void on_slot(Cycle clock, std::uint32_t slot, State from, State to, SlotCause why, std::uint32_t command) = 0;
+// (As built: L2::Observer, l2.hpp. An access is an L2::Access, step 1; a slot operation an L2::SlotChange, step 2:
+// the pool's own operation, its states before and after and its tile, with no command, which the L2 does not know.)
+struct L2::Observer {
+    virtual void on_access(const L2::Access&) {}    // requested, served, stalls, bank, kind, client, port, slot, row, tile
+    virtual void on_slot(const L2::SlotChange&) {}  // clock, slot, from, to, op (acquire ... reacquire), tile
 };
 ```
 
@@ -169,7 +170,7 @@ served. That is one field on the queued request.
 | A22 layout | each access's bank is its row's (`(slot · rows_per_slot + row [+ slot if bank_skew]) mod banks`); a fixed-size L2 wraps a transfer's rows over the banks in order |
 | A23 priority | in the clock an access last waited (`last_stall`), its bank's ports of its kind were all taken: a Streamer read's by Streamer reads only, a Combiner write's by Combiner writes only |
 | A24 slots | every operation is one of the pool's six, from the state its slot's last left it in (Free when the run starts), naming the tile its acquire named; a read is of a slot that is Ready or Reading and holds its tile in its clock, a write of one that is Owned. The slots held at the end are in the summary: the record does not say which tiles the program retains |
-| A25 joins | each Streamer read in `banks` is a row in `rows`, and its `served + read_latency` (as KPU clocks) is no later than that row's `returned` |
+| A25 joins | each Streamer read in `banks` is a row in `rows`, and its `served + read_latency` (joined in picoseconds) is strictly before that row's `returned`, and its request strictly after the row's `issued` |
 | A26 L1 ports | each stream buffer's port makes one access at a time, in its one direction: no lane is written twice in a clock or while it still streams a vector (bar a seamless write, in the clock its last element leaves), no two of its vectors stream in one clock, a receiver column takes at most one word a clock, and one result row leaves the receivers a clock |
 
 A21 and A22 carry the properties of the flat level's bank-rows test (deleted in M5-2e; #390's comment, 1-4).
@@ -267,7 +268,7 @@ Expected:
 
 ## 7. Decisions (the user's, 2026-12-22)
 
-1. **Where the banks and slots are recorded: `aflow` version 6**, two streams per node, under its window and cap. The
+1. **Where the banks and slots are recorded: `aflow` versions 6 (the banks) and 7 (the slots)**, two streams per node, under its window and cap. The
    RTL's exporter writes `aflow` for the clock-level resources (step 6), and the #386 v6 sample's rows and credits move
    there.
 2. **Where they are drawn: the occupancy page**, which reads a run's `aflow/` beside its `dflow/`, on one picosecond
