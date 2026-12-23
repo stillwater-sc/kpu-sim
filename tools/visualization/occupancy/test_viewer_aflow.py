@@ -672,7 +672,6 @@ class CausePage(unittest.TestCase):
                 self.skipTest(f"no headless Chromium: {e}")
             self.addCleanup(self.browser.close)
         page = self.browser.new_page(viewport={"width": 1400, "height": 900})
-        self.errors = []
         page.on("pageerror", lambda e: self.errors.append(str(e)))
         page.goto(url)
         page.wait_for_function(f"document.getElementById('notes').textContent.includes({json.dumps(wait)})", timeout=30000)
@@ -683,6 +682,7 @@ class CausePage(unittest.TestCase):
             import playwright.sync_api  # noqa: F401
         except ImportError:
             self.skipTest("Playwright is not installed")
+        self.errors = []   # every page's, across a test's visits
         self.run_dir, self.rep = caused_run()
         self.assertIsNotNone(self.run_dir, "no run has a bubble its banks caused: the cause view tests nothing")
         td = tempfile.TemporaryDirectory()

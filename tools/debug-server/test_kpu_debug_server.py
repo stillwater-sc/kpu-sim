@@ -22,6 +22,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from urllib.parse import quote
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -140,6 +141,25 @@ class ServerTest(unittest.TestCase):
         self.assertIsNone(k["aflow"])   # no aflow/ beside it
         self.assertEqual(len(k["errors"]), 1)
         self.assertIn("dflow_mesh_check.py could not check", k["errors"][0])
+
+    def test_api_check_decodes_the_pages_url_path(self):
+        # the page sends its bundle's URL path, percent-encoded as a URL's is: "run one" arrives as run%20one
+        d = self.root / "run one" / "dflow"
+        d.mkdir(parents=True)
+        (d / "manifest.json").write_text(json.dumps({"format": "kpu-dflow", "version": 7, "tables": {}}))
+        self.addCleanup(shutil.rmtree, self.root / "run one", True)
+        status, _, body = self.get("/api/check?bundle=" + quote("/files/run%20one/dflow/", safe=""))
+        self.assertEqual(status, 200, body)
+        self.assertIn("run one", json.loads(body)["errors"][0])
+
+    def test_api_check_says_a_run_that_changes_under_it_is_to_be_asked_again(self):
+        from unittest import mock
+        before = dict(self.srv.check_cache)
+        with mock.patch.object(server_module, "fingerprint", side_effect=FileNotFoundError("gone")):
+            status, _, body = self.get("/api/check?bundle=/files/machine.dflow/")
+        self.assertEqual(status, 503, body)
+        self.assertIn("ask again", json.loads(body)["error"])
+        self.assertEqual(self.srv.check_cache, before)   # nothing cached
 
     def test_api_check_refuses_what_is_no_dflow_under_the_root(self):
         for b in ("", "/files/", "/files/../outside/dflow/", "/files/2026-11-25-mm64/mem.mflow/", "/files/nothing/",

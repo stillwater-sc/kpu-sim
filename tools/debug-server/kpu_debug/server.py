@@ -306,7 +306,7 @@ class Handler(BaseHTTPRequestHandler):
         the aflow/ beside it, run once per state of their files (a run still writing is checked again)."""
         q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query, keep_blank_values=True).items()}
         b = q.get("bundle", "")
-        rel = b[len("/files/"):] if b.startswith("/files/") else None
+        rel = unquote(b[len("/files/"):]) if b.startswith("/files/") else None   # the page's URL path, as /files/ decodes it
         man = core.confine(self.root, rel.rstrip("/") + "/manifest.json") if rel else None
         body, status = None, HTTPStatus.OK
         try:
@@ -321,14 +321,18 @@ class Handler(BaseHTTPRequestHandler):
             up = rel.rstrip("/").rpartition("/")[0]   # the run directory, as the URL names it: its aflow/ beside dflow/
             af = core.confine(self.root, (up + "/" if up else "") + "aflow/manifest.json")
             dirs = [d] + ([af.parent] if af else [])
-            key = (str(d), tuple((str(f), f.stat().st_mtime_ns, f.stat().st_size)
-                                 for x in dirs for f in sorted(x.iterdir()) if f.is_file()))
-            with self.server.check_lock:
-                body = self.server.check_cache.get(key)
-            if body is None:
-                body = check_report.checks(d, version, af.parent if af else None)
+            try:   # a run being rewritten can lose a file under us: say so, and cache nothing
+                key = fingerprint(dirs)
+            except OSError as e:
+                key, body, status = None, {"error": f"the run changed while it was read; ask again: {e}"}, \
+                    HTTPStatus.SERVICE_UNAVAILABLE
+            if key is not None:
                 with self.server.check_lock:
-                    self.server.check_cache = {key: body}   # the latest state's, one run at a time
+                    body = self.server.check_cache.get(key)
+                if body is None:
+                    body = check_report.checks(d, version, af.parent if af else None)
+                    with self.server.check_lock:
+                        self.server.check_cache = {key: body}   # the latest state's, one run at a time
         data = json.dumps(body, separators=(",", ":")).encode("utf-8")
         self.send_response(status)
         self.common_headers("application/json", False)
@@ -481,6 +485,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         sys.stderr.write("kpu-debug-server: %s %s\n" % (self.address_string(), fmt % args))
+
+
+def fingerprint(dirs):
+    """The state of the files in `dirs`: each file's path, modification time and size. Raises OSError when one goes
+    while it is read (a run being rewritten)."""
+    return tuple((str(f), st.st_mtime_ns, st.st_size)
+                 for x in dirs for f in sorted(x.iterdir()) for st in [f.stat()] if f.is_file())
 
 
 def make_server(root, port=8080, poll=POLL):
