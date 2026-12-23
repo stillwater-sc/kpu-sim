@@ -74,8 +74,10 @@ def aflow(path):
             if k in AFLOW_STREAMS:
                 # resolved, so a link out of the folder is refused rather than embedded (CodeRabbit's local review)
                 at = (d / f).resolve()
-                if not at.is_relative_to(d):
-                    raise ValueError(f"{path}: node {n.get('node')}'s stream {f!r} leads outside its folder")
+                try:
+                    at.relative_to(d)   # not Path.is_relative_to, which Python 3.8 lacks (CodeRabbit on #983)
+                except ValueError:
+                    raise ValueError(f"{path}: node {n.get('node')}'s stream {f!r} leads outside its folder") from None
                 keep.append(f)
                 where[f] = at
             else:
