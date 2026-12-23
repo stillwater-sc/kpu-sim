@@ -592,7 +592,7 @@ class AflowCheckSelfTest(unittest.TestCase):
         self.b.manifest["window"]["to"] = max(self.b.pes) + 1
         w = next(w for w in self.b.rows if w["side"] == "A")
         w["written"] = self.b.manifest["end"] + 10
-        self.fails("A7", also=("A6", "A8"))
+        self.fails("A7", also=("A6", "A8", "A26"))   # A26: its stream, left where it was, beside the lane's later rows
 
     def test_a_first_element_reported_past_the_record_fails_A8(self):
         w = next(w for w in self.b.rows if w["side"] == "B")
@@ -1039,7 +1039,7 @@ class AflowCheckSelfTest(unittest.TestCase):
         self.assertEqual(self.b.manifest["version"], ac.VERSIONS[-1])
         self.assertEqual(self.b.manifest["nodes"][0]["values"], {"element": "int8", "accumulator": "int32"})
         code, rep, err = run(BUNDLE, "--summary")
-        self.assertEqual(rep["checked"], [f"A{i}" for i in range(26)])   # A19: its map (#917); A20-A25: its L2 (#390)
+        self.assertEqual(rep["checked"], [f"A{i}" for i in range(27)])   # A19: its map (#917); A20-A25: its L2, A26 its L1 ports (#390)
         self.assertEqual(rep["not_checked"], [])
         self.assertEqual(rep["summary"][0]["values"], "int8 into int32")
         sums = [e["value"] for _, e in self.b.entries(ac.LOC_ACC)]
@@ -1438,6 +1438,94 @@ class AflowCheckSelfTest(unittest.TestCase):
                 (self.b.dir / "manifest.json").write_text(json.dumps(m))
                 code, _, err = run(self.b.dir)
                 self.assertEqual(code, 2, err)
+
+    # A26 (#390 step 3): the L1 stream buffers' one-way ports.
+    def a_lane(self, lane=3):
+        return [w for w in self.b.rows if w["side"] == "A" and w["lane"] == lane and w["written"] != ac.NEVER]
+
+    def test_a_lane_written_twice_in_a_clock_fails_A26(self):
+        rs = self.a_lane()
+        rs[1]["written"] = rs[0]["written"]
+        self.fails("A26", also=("A6", "A7", "A8"))   # its read delay, its stream and its buffer's frames move too
+
+    def test_a_lane_written_while_it_streams_fails_A26(self):
+        rs = self.a_lane()
+        rs[1]["written"] = rs[0]["last_out"] - 1
+        self.fails("A26", also=("A6", "A7", "A8"))
+
+    def test_a_receiver_column_taking_two_words_a_clock_fails_A26(self):
+        ws = [w for w in self.b.rwords if w["col"] == 2]
+        ws[1]["clock"] = ws[0]["clock"]
+        self.b.rwords.sort(key=lambda w: w["clock"])
+        self.fails("A26", also=("A16",))   # its FIFO's occupancy too
+
+    def test_two_result_rows_out_in_a_clock_fail_A26(self):
+        rs = [r for r in self.b.results if r["written"] != ac.NEVER]
+        rs[1]["written"] = rs[0]["written"]
+        self.fails("A26", also=("A15", "A16"))
+
+    def test_a_version_4_record_is_not_checked_for_A26(self):
+        self.b.version5()
+        self.b.manifest["version"] = 4
+        for n in self.b.manifest["nodes"]:
+            n.pop("a_lane_depth", None)
+            n.pop("b_lane_depth", None)
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 0, err or rep["violations"][:5])
+        self.assertNotIn("A26", rep["checked"])
+
+
+class PortsTest(unittest.TestCase):
+    """A26's rules on their own (_check_ports), each on the few records it reads."""
+
+    @staticmethod
+    def row(i, written, first, last, flags=0, side="A", lane=0):
+        return {"index": i, "side": side, "lane": lane, "command": i, "written": written, "first_out": first,
+                "last_out": last, "flags": flags}
+
+    def check(self, rows=(), results=(), rwords=()):
+        got = []
+        ac._check_ports(lambda inv, msg: got.append((inv, msg)), list(rows), list(results), list(rwords))
+        return got
+
+    def test_a_lane_written_after_its_vector_left_passes(self):
+        self.assertEqual(self.check([self.row(0, 10, 11, 26), self.row(1, 27, 28, 43)]), [])
+
+    def test_a_seamless_write_in_the_clock_the_last_element_leaves_passes(self):
+        self.assertEqual(self.check([self.row(0, 10, 11, 26), self.row(1, 26, 27, 42, flags=ac.R_SEAMLESS)]), [])
+
+    def test_a_plain_write_in_that_clock_fails(self):
+        got = self.check([self.row(0, 10, 11, 26), self.row(1, 26, 27, 42)])
+        self.assertEqual([g[0] for g in got], ["A26"])
+        self.assertIn("seamless", got[0][1])
+
+    def test_a_write_while_the_vector_streams_and_an_overlapping_stream_fail(self):
+        got = self.check([self.row(0, 10, 11, 26), self.row(1, 20, 21, 36)])
+        self.assertEqual([g[0] for g in got], ["A26", "A26"])   # its write, and its stream beside the first one's
+        self.assertIn("still streams", got[0][1])
+        self.assertIn("one vector at a time", got[1][1])
+
+    def test_two_writes_in_a_clock_fail(self):
+        got = self.check([self.row(0, 10, 11, 26), self.row(1, 10, 11, 26)])
+        self.assertEqual([g[0] for g in got], ["A26"])
+        self.assertIn("one vector a clock", got[0][1])
+
+    def test_lanes_and_sides_are_ports_of_their_own(self):
+        self.assertEqual(self.check([self.row(0, 10, 11, 26), self.row(1, 10, 11, 26, lane=1),
+                                     self.row(2, 10, 11, 26, side="B")]), [])
+
+    def test_a_row_whose_stream_is_past_the_record_is_left_to_A8(self):
+        N = ac.NEVER
+        self.assertEqual(self.check([self.row(0, 10, N, N), self.row(1, 12, 13, 28)]), [])
+
+    def test_the_receivers_ports(self):
+        N = ac.NEVER
+        words = [{"clock": 5, "col": 0, "row": 0}, {"clock": 5, "col": 1, "row": 0}, {"clock": 6, "col": 0, "row": 1}]
+        self.assertEqual(self.check(rwords=words), [])
+        self.assertEqual([g[0] for g in self.check(rwords=words + [{"clock": 5, "col": 0, "row": 2}])], ["A26"])
+        rows = [{"written": 9, "command": 0, "row": 0}, {"written": 10, "command": 0, "row": 1}, {"written": N, "command": 0, "row": 2}]
+        self.assertEqual(self.check(results=rows), [])
+        self.assertEqual([g[0] for g in self.check(results=rows + [{"written": 9, "command": 1, "row": 0}])], ["A26"])
 
 
 class ArithTest(unittest.TestCase):

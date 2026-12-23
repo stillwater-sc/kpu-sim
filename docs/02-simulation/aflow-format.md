@@ -431,6 +431,18 @@ On a version-4 record it checks the receiving buffer (A15-A17):
 On a version-5 record it checks the depth (A18): the manifest's depths are the array's R and C, and no A or B row
 holds more than its side's depth.
 
+It also checks the L1 stream buffers' ports (A26, #390 step 3). Each buffer has one port in and one port out, and
+each is one-way (#975), so every access on a port is a record of its own (`docs/plans/resource-occupancy-per-clock.md`
+§3.1):
+- **An A, B or init lane's in-port,** the Streamer's write, takes one vector a clock. It takes one only once the vector
+  before it has streamed out, since the lane holds one vector. The exception is a seamless write (flag bit 4), which
+  can land in the clock that vector's last element leaves.
+- **A lane's out-port** streams one vector at a time.
+- **A receiver column's in-port,** from the array, takes one word a clock.
+- **The receivers' out-port,** the Combiner's read into the L2 crossing, takes one row a clock.
+
+A26 is numbered after the L2's invariants, A20-A25, though it holds a version-5 record.
+
 On a record that names its array's map (each node's `schedule`, written from #917 on;
 `docs/plans/space-time-schedule.md`) it checks the map (A19): every element crossing the west edge (A, on row i) or
 the north edge (B, on column j) does so at tau.x of its boundary point, x = (i, 0, k) or (0, j, k), plus one offset per

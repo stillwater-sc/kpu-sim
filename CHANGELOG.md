@@ -161,6 +161,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`aflow_check.py` checks the L1 stream buffers' one-way ports** (A26, #390 step 3b). Each buffer has one port in
+  and one out, each one-way (#975). The check:
+  - **A, B and init lanes:** each is written one vector a clock, and only once the vector before it has streamed out.
+    A seamless write is the one exception: it can land in the clock that vector's last element leaves.
+  - **Streams into the array:** a lane streams one vector at a time.
+  - **The receivers:** a column takes one word a clock, and the Combiner reads one row a clock out of the receivers.
+
+  It holds on every version-5 record and later. Unit tests check each rule on its own, the seamless write included.
+
 - **The `aflow` record carries every L2 slot-pool operation** (#390 step 2). Version 7 adds a `slots` stream per
   node:
   - **One record per operation**, written where the L2 makes it: acquire, signal (the tile-ready token), take, done,
