@@ -69,7 +69,8 @@ reads it when it opens the dflow through the debug server (`?bundle=<run>/dflow/
   clocks) or at the start of the event it names (`event`), centred there and marked. A violation that names neither
   is listed with nothing to open, as is a version-6 record's (`dflow_check.py` names steps and residencies, not
   events). A clock past the run opens the whole run. A checker that cannot read its record is named in the panel,
-  never shown as a pass.
+  never shown as a pass. An aflow pass with invariants it could not check (A19 with no schedule map, A20-A25 on a node
+  whose L2 was not observed) says "PASS on what it checked" and names each, with the checker's reason.
 
   ```bash
   python3 tools/visualization/occupancy/pack.py runs/p/dflow --aflow runs/p/aflow --check -o p.html

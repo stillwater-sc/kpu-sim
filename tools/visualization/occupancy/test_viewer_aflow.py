@@ -462,10 +462,13 @@ class Pack(unittest.TestCase):
         self.assertTrue(k["dflow"]["ok"])
         self.assertEqual(k["errors"], [])
         # a broken copy: its violations embedded, each with the clock or event it names
-        ev, _ = broken(run, self.tmp / "bad")
+        ev, _ = broken(run, self.tmp / "bad", events=21)
         p = pack(self.tmp / "bad" / "dflow", "--aflow", self.tmp / "bad" / "aflow", "--check", "-o", self.tmp / "bad.html")
         self.assertEqual(p.returncode, 0, p.stderr)
         k = self.embedded(self.tmp / "bad.html")["k"]
+        # its summary line counts every violation, not the 20 an invariant each checker keeps (CodeRabbit on #986)
+        self.assertEqual(k["dflow"]["counts"]["T"], 21)
+        self.assertIn(f"checked: {k['aflow']['total'] + sum(k['dflow']['counts'].values())} violation(s)", p.stdout)
         self.assertFalse(k["aflow"]["passed"])
         self.assertTrue(any(v["clock"] is not None and v["domain"] == "kpu" for v in k["aflow"]["violations"]))
         self.assertFalse(k["dflow"]["ok"])
@@ -480,6 +483,16 @@ class Pack(unittest.TestCase):
         got, err = P.report("aflow_check.py", self.tmp)   # no manifest: the checker exits 2
         self.assertIsNone(got)
         self.assertRegex(err, r"aflow_check\.py could not check .* \(exit 2\)")
+        # a dflow checker says why on stdout, as {"error"}: its reason, not "no report" (CodeRabbit on #986)
+        odd = self.tmp / "nodflow"
+        shutil.copytree(RUNS[0] / "dflow", odd)
+        m = json.loads((odd / "manifest.json").read_text(encoding="utf-8"))
+        (odd / m["tables"]["events"]["file"]).unlink()
+        got, err = P.report("dflow_mesh_check.py", odd)
+        self.assertIsNone(got)
+        self.assertRegex(err, r"dflow_mesh_check\.py could not check .* \(exit 2\): ")
+        self.assertNotIn("no report", err)
+        self.assertIn(m["tables"]["events"]["file"], err)
 
     def test_it_uses_no_path_method_python_3_8_lacks(self):   # CodeRabbit on #983
         # Path.is_relative_to is Python 3.9's, and the project declares 3.8. Deleting the method to imitate 3.8 is no
@@ -670,6 +683,58 @@ class PackedPage(unittest.TestCase):
                 self.assertTrue(page.is_hidden("#checks"))   # no --check: no panel
                 browser.close()
 
+    def test_the_panel_lists_no_note_as_a_violation_and_names_what_was_not_checked(self):   # CodeRabbit on #986
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("Playwright is not installed")
+        run = RUNS[0]
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        tmp = Path(td.name)
+        out = tmp / "k.html"
+        p = pack(run / "dflow", "--aflow", run / "aflow", "--check", "-o", out)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        html = out.read_text(encoding="utf-8")
+        m = re.search(r"window\.OCC_EMBED = (.*?);</script>", html, re.S)
+        embed = json.loads(m.group(1))
+        # 25 A1 violations on node 0: the 20 kept, and aflow_check's note of the 5 it left out
+        kept = [{"invariant": "A1", "node": 0, "message": f"row {i} at {i}", "clock": i, "domain": "kpu"} for i in range(20)]
+        note = {"invariant": "A1", "node": 0, "message": "... and 5 more", "clock": None, "domain": None}
+        cases = {
+            "capped": {"aflow": {"passed": False, "checked": ["A1"], "not_checked": [], "total": 25, "violations": kept + [note]},
+                       "dflow": None, "errors": []},
+            "skipped": {"aflow": {"passed": True, "checked": ["A0"], "total": 0, "violations": [],
+                                  "not_checked": ["A19: the record carries no schedule map"]}, "dflow": None, "errors": []},
+        }
+        got = {}
+        with sync_playwright() as pw:
+            try:
+                browser = pw.chromium.launch()
+            except Exception as e:
+                self.skipTest(f"no headless Chromium: {e}")
+            page = browser.new_page(viewport={"width": 1400, "height": 900})
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            for name, k in cases.items():
+                embed["k"] = k
+                f = tmp / f"{name}.html"
+                f.write_text(html[:m.start(1)] + json.dumps(embed).replace("<", "\\u003c") + html[m.end(1):], encoding="utf-8")
+                page.goto(f.as_uri())
+                page.wait_for_function("document.getElementById('notes').textContent.includes('aflow version')",
+                                       timeout=20000)
+                got[name] = (page.inner_text("#checksum"), page.locator("#checklist button").count())
+            self.assertEqual(errors, [])
+            browser.close()
+        summary, buttons = got["capped"]
+        self.assertEqual(buttons, 20)                 # the note is no button
+        self.assertIn("aflow 25 violation(s)", summary)
+        self.assertIn("5 not listed", summary)
+        summary, buttons = got["skipped"]
+        self.assertEqual(buttons, 0)
+        self.assertIn("PASS on what it checked", summary)
+        self.assertIn("aflow not checked: A19: the record carries no schedule map", summary)
+
     def test_the_invariants_panel_opens_each_violations_clock(self):   # #390 step 4c
         try:
             from playwright.sync_api import sync_playwright
@@ -705,7 +770,8 @@ class PackedPage(unittest.TestCase):
                 # the counts are the checkers' totals: 21 T violations, 20 of them kept and listed
                 self.assertEqual(k["dflow"]["counts"]["T"], 21)
                 self.assertEqual(len([v for v in k["dflow"]["violations"] if v["invariant"] == "T"]), 20)
-                unlisted = k["aflow"]["total"] - len(k["aflow"]["violations"]) + 1
+                listed = [v for v in k["aflow"]["violations"] if not re.fullmatch(r"\.\.\. and \d+ more", v["message"])]
+                unlisted = k["aflow"]["total"] - len(listed) + 1
                 self.assertIn(f"dflow {sum(k['dflow']['counts'].values())} violation(s)", summary)
                 self.assertIn(f"{unlisted} not listed", summary)
                 buttons = page.query_selector_all("#checklist button")

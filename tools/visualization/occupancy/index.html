@@ -450,9 +450,16 @@ globalThis.OccCore = (() => {
     const parts = [], items = [];
     let unlisted = 0;
     if (K.aflow) {
-      const kept = (K.aflow.violations || []).length, total = Number.isInteger(K.aflow.total) ? K.aflow.total : kept;
-      parts.push(`aflow ${K.aflow.passed ? "PASS" : `${total} violation(s)`} (${(K.aflow.checked || []).join(" ")})`);
-      for (const v of K.aflow.violations || []) items.push(["aflow", v]);
+      // aflow_check's "... and N more" rows are its notes of what the limit left out, not violations: `total` counts
+      // the violations, so the list leaves them out (CodeRabbit on #986).
+      const listed = (K.aflow.violations || []).filter(v => !/^\.\.\. and \d+ more$/.test(String(v.message)));
+      const kept = listed.length, total = Number.isInteger(K.aflow.total) ? K.aflow.total : kept;
+      // A pass is a pass on what it checked: the invariants it could not check are named, with why (CodeRabbit on #986).
+      const skipped = K.aflow.not_checked || [];
+      parts.push(`aflow ${K.aflow.passed ? (skipped.length ? "PASS on what it checked" : "PASS") : `${total} violation(s)`}` +
+                 ` (${(K.aflow.checked || []).join(" ")})`);
+      for (const why of skipped) parts.push("aflow not checked: " + why);
+      for (const v of listed) items.push(["aflow", v]);
       unlisted += Math.max(0, total - kept);
     }
     if (K.dflow) {

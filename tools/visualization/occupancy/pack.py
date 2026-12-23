@@ -104,8 +104,24 @@ def report(script, record):
             return json.loads(p.stdout), None
         except ValueError:
             pass
-    tail = (p.stderr.strip().splitlines() or ["no report"])[-1]
+    try:   # dflow_check.py and dflow_mesh_check.py print a record they cannot read as {"error"} on stdout (CodeRabbit on #986)
+        tail = json.loads(p.stdout)["error"]
+    except (ValueError, KeyError, TypeError):
+        tail = (p.stderr.strip().splitlines() or ["no report"])[-1]
     return None, f"{script} could not check {record} (exit {p.returncode}): {tail}"
+
+
+def violations(k):
+    """The checkers' violations, every one: aflow_check's total, and dflow_mesh_check's (or dflow_check's) counts, not
+    the messages each keeps (20 an invariant; CodeRabbit on #986)."""
+    n = 0
+    if k.get("aflow"):
+        a = k["aflow"]
+        n += a["total"] if isinstance(a.get("total"), int) else len(a.get("violations", []))
+    if k.get("dflow"):
+        d = k["dflow"]
+        n += max(len(d.get("violations", [])), sum(v for v in (d.get("counts") or {}).values() if isinstance(v, int)))
+    return n
 
 
 def checks(dflow, version, aflow_dir):
@@ -161,7 +177,7 @@ def main():
     print(f"pack: {a.output} ({len(page) // 1024} KiB, program {ma['program']['name']}, {ma['level']}"
           + (f", overlaid with {mb['level']}" if mb else "")
           + (f", its aflow version {mf['version']} ({len(mf['nodes'])} nodes)" if mf else "")
-          + (f", checked: {sum(len((r or {}).get('violations', [])) for r in (ek['dflow'], ek['aflow']))} violation(s)"
+          + (f", checked: {violations(ek)} violation(s)"
              + (f", {len(ek['errors'])} checker(s) could not run" if ek['errors'] else "") if ek else "") + ")")
 
 
