@@ -96,10 +96,12 @@ function lanes(m, nodes, tileIndex) {
         const by = new Map();
         for (const o of N.slots) { if (!by.has(o.slot)) by.set(o.slot, []); by.get(o.slot).push(o); }
         for (const s of [...by.keys()].sort((a, b) => a - b)) {
-          const ops = by.get(s), lane = { name: "l2[" + n + "] slot " + s, kind: "slotstate", node: n, slot: s, items: [], marks: [] };
+          // instants: the states entered and left on one clock, drawn as no span, but joined to B's (#994)
+          const ops = by.get(s), lane = { name: "l2[" + n + "] slot " + s, kind: "slotstate", node: n, slot: s, items: [], marks: [],
+                                          instants: [] };
           ops.forEach((o, i) => {
             const from = l2c(o.clock), to = i + 1 < ops.length ? l2c(ops[i + 1].clock) : end;
-            if (o.to !== FREE && to > from) lane.items.push({ from, to, state: o.to, tile: idx(o), op: o });
+            if (o.to !== FREE) (to > from ? lane.items : lane.instants).push({ from, to, state: o.to, tile: idx(o), op: o });
             if (o.op === SIGNAL || o.op === RELEASE) lane.marks.push({ at: from, mark: o.op === SIGNAL ? "token" : "credit", tile: idx(o), op: o });
           });
           out.push(lane);

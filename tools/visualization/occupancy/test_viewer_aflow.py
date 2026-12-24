@@ -761,13 +761,32 @@ class OverlayPage(unittest.TestCase):
         self.assertTrue(seen["joined"], "no joined bank access was clicked")
         self.assertEqual(self.errors, [])
 
+    def edited(self, run, name, fn):
+        """A copy of the run whose node 0's records fn edits: fn(stream, records) -> records, for banks and slots."""
+        dst = self.tmp / name
+        shutil.copytree(run, dst)
+        m = json.loads((dst / "aflow" / "manifest.json").read_text())
+        for stream, (st, keys) in {"banks": (ac.BANK, ac.BANK_KEYS), "slots": (ac.SLOT, ac.SLOT_KEYS)}.items():
+            f = dst / "aflow" / m["nodes"][0]["streams"][stream]
+            raw = f.read_bytes()
+            recs = fn(stream, [dict(zip(keys, st.unpack_from(raw, o))) for o in range(0, len(raw), st.size)])
+            f.write_bytes(b"".join(st.pack(*(r[k] for k in keys)) for r in recs))
+        return dst
+
     def test_b_is_outlined_where_a_is_out_of_view_and_a_release_is_a_tick(self):
-        if len(RUNS) < 2:
-            self.skipTest("one run given")
-        a, b = RUNS[0], RUNS[1]
+        a = RUNS[0]
+        # B: A with every bank access 200 L2 clocks later, so its first bank divergence is always far from A's (#994)
+        def later(stream, recs):
+            if stream == "banks":
+                for r in recs:
+                    r["requested"] += 200
+                    r["served"] += 200
+            return recs
+        b = self.edited(a, "later", later)
         rep = self.diff(a, b)
         page = self.page(a, b)
         # each node's first divergence in each stream: with only B's time in view (A's well outside), B's outline drawn
+        checked = 0
         for n in rep["nodes"]:
             for stream, kind in (("banks", "bank"), ("fires", "streamer")):
                 r = (n.get("streams") or {}).get(stream)
@@ -777,11 +796,54 @@ class OverlayPage(unittest.TestCase):
                 page.evaluate(f"OccTest.show({f['b_ps'] - 5000}, {f['b_ps'] + 5000})")
                 drawn = page.evaluate("OccTest.outlines()")
                 self.assertIn([n["node"], kind, r["first_pair"][0], True], drawn, (n["node"], stream))
+                checked += 1
+        self.assertGreater(checked, 0, "no divergence far enough from A's to hold B's outline out of A's view")
         # a run over itself: every signal and release, a mark, joined too
         page = self.page(a, a)
         o = page.evaluate("OccTest.overlay()")
         self.assertGreater(o["marks"], 0)
         self.assertEqual(o["marksJoined"], o["marks"])
+
+    def test_one_sided_items_are_counted_when_b_has_none_of_the_kind(self):
+        a = RUNS[0]
+        b = self.edited(a, "nobanks", lambda stream, recs: [] if stream == "banks" else recs)   # B: no bank access
+        rep = self.diff(a, b)
+        want = sum((r.get("only_a") or 0) + (r.get("only_b") or 0) for n in rep["nodes"]
+                   for s, r in (n.get("streams") or {}).items() if s in ("banks", "slots", "fires"))
+        self.assertGreater(want, 0)
+        page = self.page(a, b)
+        o = page.evaluate("OccTest.overlay()")
+        self.assertEqual(o["oneSided"], want)   # A's accesses counted, though B has no bank lane to outline them on
+        self.assertIn(f"; {want} item(s) only one of them has", page.inner_text("#notes"))
+        self.assertEqual(self.errors, [])
+
+    def test_a_slot_state_of_no_length_in_a_has_bs_outline(self):
+        a = RUNS[0]
+        # A: the first slot state that is left later made to be left on the clock it was entered (no span of A's)
+        made = {}
+        def instant(stream, recs):
+            if stream != "slots":
+                return recs
+            by = {}
+            for i, r in enumerate(recs):
+                by.setdefault(r["slot"], []).append(i)
+            for ix in by.values():
+                for i, j in zip(ix, ix[1:]):
+                    if recs[i]["to"] != 0 and recs[j]["clock"] > recs[i]["clock"]:
+                        recs[j]["clock"] = recs[i]["clock"]
+                        made["op"] = i
+                        return recs
+            return recs
+        a2 = self.edited(a, "instant", instant)
+        self.assertIn("op", made, "no slot state to shorten")
+        page = self.page(a2, a)
+        o = page.evaluate("OccTest.overlay()")
+        self.assertGreaterEqual(o["instants"], 1)
+        self.assertEqual(o["instantsJoined"], o["instants"])
+        page.evaluate("OccTest.show(0, 1e9)")
+        drawn = page.evaluate("OccTest.outlines()")
+        self.assertTrue(any(d[1] == "slotstate" and d[2] == made["op"] for d in drawn), "B's state not outlined")
+        self.assertEqual(self.errors, [])
 
     def test_a_node_only_one_record_has_is_counted_as_a_node(self):
         multi = next((r for r in RUNS if len(json.loads((r / "aflow" / "manifest.json").read_text())["nodes"]) > 1), None)
