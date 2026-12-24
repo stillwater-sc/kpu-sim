@@ -712,6 +712,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- **The resource-occupancy view and narrow arrays, the session log** (`docs/sessions/2026-12-24_v0.11_resource-occupancy-and-narrow-rows.md`):
+  #390's steps 1–6c (#978–#990, #995), the overlay's follow-ups (#996), `/api/check`'s snapshot (#997), and
+  arrays narrower than a 64-byte L2 row with the spec re-recorded on a 4 × 4 array (#998, #999). It records
+  the decisions (the spec is kpu-sim's own record; WS/IS wait for the fabric decision, #992; a narrow row moves
+  one row a mover clock; the 4 × 4 deck has 8 L2 banks) and three wrong decisions the reviews caught.
+
 - **The data path is static, the decomposition adaptive** (#941). An L2 row holds R (or C) elements, one per array
   lane, and the L2 width, the L1 stream-buffer depth and the array's R×C are fixed at design. This replaces decision
   A12's fixed 64-byte row. #941 tracks where the repository does not yet follow it. Session log
