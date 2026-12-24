@@ -136,7 +136,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(r.getheader("Content-Type"), "application/json")
         k = json.loads(body)
-        self.assertEqual(set(k), {"dflow", "aflow", "errors"})
+        self.assertEqual(set(k), {"dflow", "aflow", "errors", "state"})
         self.assertIsNone(k["dflow"])   # never a pass
         self.assertIsNone(k["aflow"])   # no aflow/ beside it
         self.assertEqual(len(k["errors"]), 1)
@@ -171,23 +171,89 @@ class ServerTest(unittest.TestCase):
         self.assertIn("ask again", json.loads(body)["error"])
         self.assertEqual(self.srv.check_cache, before)
 
-    def test_api_check_keeps_no_report_when_an_aflow_appears_while_it_checks(self):
+    def test_api_check_keeps_no_report_when_an_aflow_appears_while_it_is_copied(self):
         from unittest import mock
         run = self.root / "growing"
         (run / "dflow").mkdir(parents=True)
         (run / "dflow" / "manifest.json").write_text(json.dumps({"format": "kpu-dflow", "version": 7, "tables": {}}))
         self.addCleanup(shutil.rmtree, run, True)
-        real = server_module.check_report.checks
+        real = server_module.snapshot
 
-        def checks(d, version, af):   # a writer adds the run's aflow/ while the checkers run
+        def snapshot(root, d, dst):   # a writer adds the run's aflow/ while its dflow/ is copied for the checkers
+            out = real(root, d, dst)
             (run / "aflow").mkdir()
             (run / "aflow" / "manifest.json").write_text("{}")
-            return real(d, version, af)
+            return out
         before = dict(self.srv.check_cache)
-        with mock.patch.object(server_module.check_report, "checks", side_effect=checks):
+        with mock.patch.object(server_module, "snapshot", side_effect=snapshot):
             status, _, body = self.get("/api/check?bundle=/files/growing/dflow/")
         self.assertEqual(status, 503, body)
         self.assertEqual(self.srv.check_cache, before)
+
+    def run_dir(self, name):
+        run = self.root / name
+        (run / "dflow").mkdir(parents=True)
+        (run / "dflow" / "manifest.json").write_text(json.dumps({"format": "kpu-dflow", "version": 7, "tables": {}}))
+        self.addCleanup(shutil.rmtree, run, True)
+        return run
+
+    @unittest.skipUnless(hasattr(os, "symlink") and os.name != "nt", "symlinks")
+    def test_api_check_never_reads_a_dflow_swapped_for_a_link_out_of_the_root(self):
+        from unittest import mock
+        run = self.run_dir("swapped")
+        outside = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, outside, True)
+        (outside / "manifest.json").write_text(json.dumps({"format": "kpu-dflow", "version": 7, "secret": "OUTSIDE"}))
+        real, seen = server_module.snapshot, []
+
+        def snapshot(root, d, dst):   # after it was confined, the run's dflow/ becomes a link to a directory outside
+            shutil.rmtree(run / "dflow")
+            os.symlink(outside, run / "dflow")
+            return real(root, d, dst)
+        checks = mock.Mock(side_effect=lambda d, v, af: seen.append(d) or {"dflow": None, "aflow": None, "errors": []})
+        with mock.patch.object(server_module, "snapshot", side_effect=snapshot), \
+                mock.patch.object(server_module.check_report, "checks", checks):
+            status, _, body = self.get("/api/check?bundle=/files/swapped/dflow/")
+        self.assertEqual(status, 503, body)   # the directory is not the one confined there: nothing copied, nothing checked
+        self.assertEqual(seen, [])
+        self.assertNotIn(b"OUTSIDE", body)
+
+    @unittest.skipUnless(hasattr(os, "symlink") and os.name != "nt", "symlinks")
+    def test_a_snapshot_copies_the_runs_files_and_no_link(self):
+        run = self.run_dir("linked")
+        outside = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, outside, True)
+        (outside / "secret.bin").write_bytes(b"OUTSIDE")
+        os.symlink(outside / "secret.bin", run / "dflow" / "events.bin")   # a link to a file out of the root
+        os.symlink(run / "dflow" / "nowhere", run / "dflow" / "dangling.bin")
+        dst = Path(tempfile.mkdtemp()) / "snap"
+        self.addCleanup(shutil.rmtree, dst.parent, True)
+        server_module.snapshot(self.root, (run / "dflow").resolve(), dst)
+        self.assertEqual(sorted(p.name for p in dst.iterdir()), ["manifest.json"])
+
+    @unittest.skipUnless(hasattr(os, "symlink") and os.name != "nt", "symlinks")
+    def test_a_dangling_or_looping_link_beside_a_run_is_no_error(self):
+        run = self.run_dir("dangling")
+        os.symlink(run / "dflow" / "nowhere", run / "dflow" / "dangling.bin")
+        os.symlink(run / "dflow" / "loop", run / "dflow" / "loop")
+        status, _, body = self.get("/api/state?bundle=/files/dangling/dflow/")
+        self.assertEqual(status, 200, body)   # fingerprinted without following a link: no 503 for every request
+        self.assertEqual(len(server_module.fingerprint([run / "dflow"])), 1)   # the manifest only
+
+    def test_api_check_gives_the_state_api_state_names(self):
+        from unittest import mock
+        run = self.run_dir("stated")
+        stub = mock.Mock(return_value={"dflow": {"violations": []}, "aflow": None, "errors": []})
+        with mock.patch.object(server_module.check_report, "checks", stub):
+            _, _, s0 = self.get("/api/state?bundle=/files/stated/dflow/")
+            _, _, k = self.get("/api/check?bundle=/files/stated/dflow/")
+            self.assertEqual(json.loads(k)["state"], json.loads(s0)["state"])
+            time.sleep(0.01)
+            (run / "dflow" / "manifest.json").write_text(json.dumps({"format": "kpu-dflow", "version": 7, "x": 1}))
+            _, _, s1 = self.get("/api/state?bundle=/files/stated/dflow/")
+        self.assertNotEqual(json.loads(s1)["state"], json.loads(s0)["state"])   # a rewrite is another state
+        status, _, _ = self.get("/api/state?bundle=/files/nothing/dflow/")
+        self.assertEqual(status, 404)
 
     def test_api_check_runs_a_failed_check_again_and_keeps_a_clean_one(self):
         from unittest import mock
