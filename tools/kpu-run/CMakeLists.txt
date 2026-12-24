@@ -515,7 +515,8 @@ if(KPU_BUILD_TESTS)
         # The spec record (#390 step 6c, tests/fixtures/aflow_spec): kpu-sim's record of the 8 x 8 x 16 matmul, checked
         # in as the record the RTL's must reproduce. It is unpacked and checked, and the program is run afresh and joined
         # to it: a change in the machine's timing or placement shows here first, and an intended one re-records the spec
-        # (its README). The spec and the fresh run are viewer fixtures too.
+        # (its README). The spec and the fresh run are viewer fixtures too. It runs on a 4 x 4 int8 array
+        # (kpu_dmm_1x1_pe4.json, #993): 4-byte L2 rows, a sixteenth of the mover's beat, one row a mover clock.
         set(_aflow_spec ${CMAKE_CURRENT_BINARY_DIR}/aflow_spec/os_8x8x16_t4)
         set(_aflow_spec_fresh ${CMAKE_CURRENT_BINARY_DIR}/runs/aflow_spec_fresh)
         add_test(NAME aflow_spec_extract
@@ -528,8 +529,8 @@ if(KPU_BUILD_TESTS)
                              LABELS "program;driver;cycle;dmm;aflow")
         add_test(NAME kpu_run_aflow_spec_fresh
             COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:run>
-                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8x8x16_t4.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json$<SEMICOLON>--level$<SEMICOLON>cycle-accurate$<SEMICOLON>--run-dir$<SEMICOLON>${_aflow_spec_fresh}$<SEMICOLON>--aflow$<SEMICOLON>on
-                -DEXPECT_CODE=0 -DMUST_NOT_MATCH=TRUNCATED
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8x8x16_t4.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_pe4.json$<SEMICOLON>--level$<SEMICOLON>cycle-accurate$<SEMICOLON>--run-dir$<SEMICOLON>${_aflow_spec_fresh}$<SEMICOLON>--aflow$<SEMICOLON>on
+                -DEXPECT_CODE=0 -DMUST_NOT_MATCH=TRUNCATED -DMUST_MATCH=every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
         set_tests_properties(kpu_run_aflow_spec_fresh PROPERTIES FIXTURES_SETUP aflow_spec_fresh
                              LABELS "program;driver;cycle;dmm;aflow")
@@ -537,19 +538,6 @@ if(KPU_BUILD_TESTS)
         add_test(NAME aflow_diff_spec
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/aflow_diff.py ${_aflow_spec}/aflow ${_aflow_spec_fresh}/aflow)
         set_tests_properties(aflow_diff_spec PROPERTIES FIXTURES_REQUIRED "aflow_spec;aflow_spec_fresh"
-                             LABELS "program;driver;cycle;dmm;aflow")
-        # A 4 x 4 int8 array (#993): its L2 row is 4 bytes, a sixteenth of the mover's 64-byte beat, moved one row a
-        # mover clock. The spec's program runs on it at L-CA, every tile L-B's, and its aflow checks.
-        set(_aflow_pe4 ${CMAKE_CURRENT_BINARY_DIR}/runs/aflow_pe4)
-        add_test(NAME kpu_run_aflow_pe4
-            COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:run>
-                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8x8x16_t4.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_pe4.json$<SEMICOLON>--level$<SEMICOLON>cycle-accurate$<SEMICOLON>--run-dir$<SEMICOLON>${_aflow_pe4}$<SEMICOLON>--aflow$<SEMICOLON>on
-                -DEXPECT_CODE=0 -DMUST_MATCH=every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B
-                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
-        set_tests_properties(kpu_run_aflow_pe4 PROPERTIES FIXTURES_SETUP aflow_pe4 LABELS "program;driver;cycle;dmm;aflow")
-        add_test(NAME aflow_check_pe4
-            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/aflow_check.py ${_aflow_pe4}/aflow --summary)
-        set_tests_properties(aflow_check_pe4 PROPERTIES FIXTURES_REQUIRED aflow_pe4 PASS_REGULAR_EXPRESSION "PASS"
                              LABELS "program;driver;cycle;dmm;aflow")
         add_test(NAME occupancy_aflow_spec
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/occupancy/test_viewer_aflow.py

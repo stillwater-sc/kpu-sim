@@ -10,15 +10,15 @@ record is the reference, not a hand-written imitation of an RTL record. Decided 
 | | |
 |---|---|
 | Program | `tests/program/csp2/matmul_int8_8x8x16_t4.csp`: C[8,8] int32 = A[8,16] · B[16,8], int8, in 4 × 4 tiles |
-| Deployment | `tests/program/deploy/kpu_dmm_1x1.json`: one node, a 64 × 64 int8 array, output-stationary |
-| Run | `kpu-run --level cycle-accurate --aflow on`: 1057 KPU clocks, every tile L-B's |
+| Deployment | `tests/program/deploy/kpu_dmm_1x1_pe4.json`: one node, a 4 × 4 int8 array, output-stationary, 4-byte L2 rows and 8 L2 banks |
+| Run | `kpu-run --level cycle-accurate --aflow on`: 1098 KPU clocks, every tile L-B's |
 | Checks | `aflow_check.py` and `dflow_check.py` pass |
-| Producer | `kpu-run 0.10.0-dev126+652f061e` (#989's merge) |
+| Producer | `kpu-run 0.10.0-dev131+79a4b7c3` (#998's merge) |
 
-The plan asked for the matmul on a 4 × 4 array. A 4 × 4 int8 array can't be configured: an L2 row is the
-array's side of its operands and whole 64-byte beats, so an int8 array is at least 64 wide (#993). The program
-keeps the 4 × 4 tiles on the 64 × 64 array. kpu-sim's cycle-accurate machine runs output-stationary schedules
-only, so the record is OS. Weight- and input-stationary records follow in #992.
+The 4 × 4 tiles fill the 4 × 4 array. Its L2 row is its side of int8 operands, 4 bytes, a sixteenth of the
+64-byte beat: the BlockMover writes it one row a mover clock (#993). The first record, before #993, ran the
+tiles on the 64 × 64 array, as a 4 × 4 int8 array could not be configured then. kpu-sim's cycle-accurate
+machine runs output-stationary schedules only, so the record is OS. Weight- and input-stationary records follow in #992.
 
 ## How it is used
 
@@ -44,7 +44,7 @@ in the same PR and say in the PR why the spec moved:
 
 ```bash
 build/tools/kpu-run/kpu-run --program tests/program/csp2/matmul_int8_8x8x16_t4.csp \
-    --deploy tests/program/deploy/kpu_dmm_1x1.json --level cycle-accurate --run-dir <tmp>/os_8x8x16_t4 --aflow on
+    --deploy tests/program/deploy/kpu_dmm_1x1_pe4.json --level cycle-accurate --run-dir <tmp>/os_8x8x16_t4 --aflow on
 tar --sort=name --mtime='2026-12-23 00:00Z' --owner=0 --group=0 --numeric-owner -C <tmp> \
     -cf - os_8x8x16_t4/dflow os_8x8x16_t4/aflow | gzip -n -9 > tests/fixtures/aflow_spec/os_8x8x16_t4.tar.gz
 ```

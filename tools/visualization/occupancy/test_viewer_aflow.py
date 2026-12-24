@@ -46,7 +46,22 @@ for (let t = 0; t < R.tiles; t++) names.set(R.tileName(t), t);
 const dir = path.join(run, "aflow"), m = JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8"));
 if (drop === "slots") { m.version = 6; for (const n of m.nodes) delete n.streams.slots; }
 if (drop === "tiles") delete m.tiles;
-if (drop === "cut") m.truncated_at = Math.floor(m.end / 2);   // a record its cap stopped half way
+if (drop === "cut") {   // a record its cap stopped half way: inside a command, so one is left short of its rows
+  // Half the run can fall between two commands (the 4 x 4 spec: command 9 ends at 547, 10 starts at 584), so the
+  // cut is the middle of the first A or B command still streaming at half the run, or the next one after it.
+  const m0 = JSON.parse(JSON.stringify(m)), half = Math.floor(m.end / 2);
+  AD.manifest(m0);
+  const e0 = m0.nodes[0], b0 = {};
+  for (const [k, f] of Object.entries(e0.streams)) b0[k] = fs.readFileSync(path.join(dir, f));
+  const span = new Map();
+  for (const r of AD.node(m0, e0, b0).rows) {
+    if ((r.side !== "A" && r.side !== "B") || r.issued === AD.NEVER || r.last_out === AD.NEVER) continue;
+    const s = span.get(r.command) || [r.issued, r.last_out];
+    span.set(r.command, [Math.min(s[0], r.issued), Math.max(s[1], r.last_out)]);
+  }
+  const at = [...span.values()].filter(s => s[1] >= half).sort((x, y) => x[0] - y[0])[0];
+  m.truncated_at = at ? Math.max(half, Math.floor((at[0] + at[1]) / 2)) : half;
+}
 if (drop === "window") m.window = { from: 0, to: Math.floor(m.end / 2) };   // frames for half the run, the rest whole
 AD.manifest(m);
 const nodes = m.nodes.map(e => {
