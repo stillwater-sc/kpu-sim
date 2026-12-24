@@ -161,6 +161,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The aflow spec record** (#390 step 6c). `tests/fixtures/aflow_spec/` checks in kpu-sim's cycle-accurate record
+  of an 8 × 8 × 16 int8 matmul in 4 × 4 tiles (`tests/program/csp2/matmul_int8_8x8x16_t4.csp`), output-stationary,
+  as the record the RTL's must reproduce. CI checks it, runs the program afresh, and requires `aflow_diff.py` to find
+  the two the same; the occupancy page's tests draw both. Its README says how to compare an RTL record against it,
+  and when and how to re-record it. A 4 × 4 array can't be configured (#993), and WS and IS records follow (#992).
+
 - **`aflow_diff.py`: two aflow records joined by identity** (#390 step 6a). The tool joins two records of one program,
   node by node:
   - bank accesses by client, kind, slot, row and tile;
