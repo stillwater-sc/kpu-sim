@@ -431,7 +431,9 @@ globalThis.OccCore = (() => {
                               `, ${FO.atB} ps in B (outlined in red; aflow divergence frames both)` : "") + (FO.oneSided ? `; ${FO.oneSided} item(s) ` +
                               `only one of them has, not outlined` : "") + (FO.nodesOnly ? `; ${FO.nodesOnly} node(s) only ` +
                               `one of them has` : "") : "the same, within its tolerance")] : []),
-                    KC ? "Bank causes (aflow_check, the margin rule): a stall credited to a bubble is drawn thicker, in orange; " +
+                    KS ? "The run changed after this page read it: the checkers' report is of another state of its files, " +
+                         "and its causes and invariants are not shown. Reload the page."
+                       : KC ? "Bank causes (aflow_check, the margin rule): a stall credited to a bubble is drawn thicker, in orange; " +
                          "a hidden one faint. A Streamer command's and a bank access's inspector names them."
                        : KR ? "The checker's report gives no bank causes for this aflow (a node whose L2 was not observed " +
                               "has none): its bank stalls are drawn without them."
@@ -456,7 +458,7 @@ globalThis.OccCore = (() => {
   }
   // The bank causes (#390 step 5), from aflow_check's --summary in the checkers' report: per node, each command's
   // bubble and each access its stalls were credited to. null with no report: the stalls are drawn without causes.
-  let KC = null, KR = false;
+  let KC = null, KR = false, KS = false;   // KS: the server's report was of another state of the run than the page read
   function causesFrom(K) {
     const s = K && K.aflow && Array.isArray(K.aflow.summary) ? K.aflow.summary : null;
     if (!s) return null;
@@ -472,8 +474,9 @@ globalThis.OccCore = (() => {
     }
     return out.size ? out : null;
   }
-  function showChecks(K) {
+  function showChecks(K, stale = false) {
     const el = $("checks");
+    KS = stale;
     KC = causesFrom(K);
     KR = !!(K && K.aflow);   // a report on the aflow: with KC null, it gave no causes, not "no report"
     if (F) { header(); draw(); }
@@ -985,6 +988,12 @@ globalThis.OccCore = (() => {
     let base;
     try { base = new URL(v.endsWith("/") ? v : v + "/", location.href); } catch (e) { fail("Not a URL: " + v); return; }
     if (base.origin !== location.origin) { fail("Not reading " + base.origin + ": ?bundle= names a bundle on this page's server"); return; }
+    // The run's state before its files are read (#991): the checkers' report is shown only if it is of this state.
+    let state = null;
+    try {
+      const r = await fetch("/api/state?bundle=" + encodeURIComponent(base.pathname), { cache: "no-store" });
+      if (r.ok) state = (await r.json()).state;
+    } catch (e) { state = null; }
     try {
       const get = async (name, how) => {
         const r = await fetch(new URL(name, base).href, { cache: "no-store" });
@@ -1027,7 +1036,8 @@ globalThis.OccCore = (() => {
           const r = await fetch("/api/check?bundle=" + encodeURIComponent(base.pathname), { cache: "no-store" });
           if (r.ok) k = await r.json();
         } catch (e) { k = null; }
-        if (live() && F) showChecks(k);
+        const stale = !!k && k.state !== undefined && k.state !== state;   // rewritten since it was read, or unknown
+        if (live() && F) showChecks(stale ? null : k, stale);
       }
     } catch (e) {
       if (g !== gen.a) return;

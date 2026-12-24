@@ -626,6 +626,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   starts from an empty directory and replays its trace (`kpu_run_matmul_guide_*_l0`).
 
 ### Fixed
+- **The debug server's `/api/check` reads only the run it confined, and the page holds its report to what it read**
+  (#991, from #989's review).
+  - **A snapshot:** the checkers read a copy of the run's `dflow/` and `aflow/`, made through a directory handle taken
+    where each was confined, with no link followed. A writer inside the root who swapped a directory for a link out
+    of it could otherwise have had the outside files checked and quoted in the report.
+  - **No link followed in the fingerprint:** a dangling or looping link in a run's directory made every request a
+    503. Links are no files of the run now.
+  - **The report's state:** `/api/check` gives the id of the state it checked, and the new `/api/state` the run's
+    current one. The occupancy page takes the state before it reads the run and shows a report only of that state;
+    a run rewritten in between gets a note to reload, not the causes of other files.
 - **The occupancy page's B overlay counts and outlines what it missed** (#994, from #990's review).
   - **One-sided items:** they are counted from `aflow_diff.py`'s report even when B has no lane of their kind. If B
     recorded no bank access, the notes used to leave A's accesses out of the count.

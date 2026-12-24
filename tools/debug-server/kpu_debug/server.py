@@ -19,7 +19,8 @@ ROUTES (GET and HEAD only; the server never writes):
                             (docs/plans/debug-server-hierarchy-views.md §3.5, kpu_debug/machine.py;
                             times in picoseconds, windows [t0, t1); 400 for a malformed query,
                             404 for no such run, 422 for a run that cannot be read)
-    /api/check?bundle=/files/<run>/dflow/   the checkers' reports on a run's dflow and the aflow beside it
+    /api/check?bundle=/files/<run>/dflow/   the checkers' reports on a run's dflow and the aflow beside it, with its state
+    /api/state?bundle=/files/<run>/dflow/   the id of that run's state, for a page to hold a report to
                             (tools/trace/check_report.py, as pack.py --check embeds them): the occupancy
                             page's invariants panel and its bank causes (#390 step 5); 404 for no dflow there
     /files/<path>           a file under the root, confined to it; Range requests are honoured
@@ -34,12 +35,18 @@ SPDX-License-Identifier: MIT
 Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 """
 
+import errno
+import hashlib
 import html
 import json
 import mimetypes
 import queue
+import os
 import re
+import shutil
+import stat
 import sys
+import tempfile
 import threading
 import time
 from http import HTTPStatus
@@ -257,6 +264,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_events(head)
         if path == "/api/check":
             return self.send_check(head)
+        if path == "/api/state":
+            return self.send_state(head)
         if path.startswith("/api/runs/"):
             return self.send_machine(path[len("/api/runs/"):], head)
         if path.startswith("/files/"):
@@ -301,48 +310,31 @@ class Handler(BaseHTTPRequestHandler):
         if not head:
             self.wfile.write(data)
 
-    def send_check(self, head):
-        """/api/check?bundle=<a run's dflow/, as the page names it: /files/<path>/>: the checkers' reports on it and on
-        the aflow/ beside it, run once per state of their files (a run still writing is checked again)."""
-        q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query, keep_blank_values=True).items()}
-        b = q.get("bundle", "")
+    def check_run(self, b):
+        """The run a page's ?bundle= names (/files/<path>/, its dflow/), confined under the root: (its dflow manifest, the
+        aflow/ manifest beside it or None, the URL path of the run's directory), or None when there is no such dflow."""
         rel = unquote(b[len("/files/"):]) if b.startswith("/files/") else None   # the page's URL path, as /files/ decodes it
         man = core.confine(self.root, rel.rstrip("/") + "/manifest.json") if rel else None
-        body, status = None, HTTPStatus.OK
-        changed = {"error": "the run changed while it was checked; ask again"}, HTTPStatus.SERVICE_UNAVAILABLE
-        d = man.parent if man else None
-        up = rel.rstrip("/").rpartition("/")[0] if man else ""   # the run directory, as the URL names it
-        af = core.confine(self.root, (up + "/" if up else "") + "aflow/manifest.json") if man else None
-        dirs = [d] + ([af.parent] if af else []) if man else []
-        try:   # the state first, so the manifest read, the checkers and the cache all answer to one state of the run
-            key = fingerprint(dirs) if man else None
-            m = json.loads(man.read_text(encoding="utf-8")) if man else None
-            version = m.get("version") if m.get("format") == "kpu-dflow" else None
-        except OSError:   # a file went while the run was read: a run being rewritten
-            key, version = None, None
-            if man:
-                body, status = changed
+        if man is None:
+            return None
+        up = rel.rstrip("/").rpartition("/")[0]   # the run directory, as the URL names it
+        return man, self.aflow_of(up), up
+
+    @staticmethod
+    def dflow_version(man):
+        """The version of the dflow record whose manifest is `man`, or None when it is no dflow (an mflow's, say).
+        Raises OSError when the manifest goes while it is read."""
+        try:
+            m = json.loads(man.read_text(encoding="utf-8"))
+            v = m.get("version") if m.get("format") == "kpu-dflow" else None
         except (ValueError, AttributeError):
-            version = None
-        if body is not None:
-            pass
-        elif man is None or not isinstance(version, int):
-            body, status = {"error": f"no dflow record under the root at {b!r}"}, HTTPStatus.NOT_FOUND
-        else:
-            with self.server.check_lock:
-                body = self.server.check_cache.get(key)
-            if body is None:
-                body = check_report.checks(d, version, af.parent if af else None)
-                try:   # the run's state again, its aflow/ found again too: one that appeared or went is a change
-                    af2 = core.confine(self.root, (up + "/" if up else "") + "aflow/manifest.json")
-                    same = af2 == af and fingerprint(dirs) == key
-                except OSError:
-                    same = False
-                if not same:   # rewritten while it was checked: this report is of no one state, and is not kept
-                    body, status = changed
-                elif not body["errors"]:   # a checker that could not run (a timeout, a crash) is run again next time
-                    with self.server.check_lock:
-                        self.server.check_cache = {key: body}   # the latest state's, one run at a time
+            return None
+        return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+    def aflow_of(self, up):
+        return core.confine(self.root, (up + "/" if up else "") + "aflow/manifest.json")
+
+    def send_json(self, body, status, head):
         data = json.dumps(body, separators=(",", ":")).encode("utf-8")
         self.send_response(status)
         self.common_headers("application/json", False)
@@ -350,6 +342,69 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if not head:
             self.wfile.write(data)
+
+    def send_state(self, head):
+        """/api/state?bundle=<as /api/check's>: the id of the run's state, as /api/check reports it, for a page to take
+        before it reads the run's files and to hold the report it is given to (#991)."""
+        q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query, keep_blank_values=True).items()}
+        b = q.get("bundle", "")
+        run = self.check_run(b)
+        if run is None:
+            return self.send_json({"error": f"no dflow record under the root at {b!r}"}, HTTPStatus.NOT_FOUND, head)
+        man, af, _ = run
+        try:
+            key = fingerprint([man.parent] + ([af.parent] if af else []))
+            version = self.dflow_version(man)
+        except OSError:
+            return self.send_json({"error": "the run is changing; ask again"}, HTTPStatus.SERVICE_UNAVAILABLE, head)
+        if version is None:   # what /api/check refuses, /api/state refuses too
+            return self.send_json({"error": f"no dflow record under the root at {b!r}"}, HTTPStatus.NOT_FOUND, head)
+        self.send_json({"state": state_id(key)}, HTTPStatus.OK, head)
+
+    def send_check(self, head):
+        """/api/check?bundle=<a run's dflow/, as the page names it: /files/<path>/>: the checkers' reports on it and on
+        the aflow/ beside it, run once per state of their files (a run still writing is checked again), with that
+        state's id. The checkers read a snapshot of the two directories, copied through handles taken where they were
+        confined, so a directory swapped for a link out of the root while they run is never read (#991)."""
+        q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query, keep_blank_values=True).items()}
+        b = q.get("bundle", "")
+        run = self.check_run(b)
+        missing = {"error": f"no dflow record under the root at {b!r}"}, HTTPStatus.NOT_FOUND
+        changed = {"error": "the run changed while it was checked; ask again"}, HTTPStatus.SERVICE_UNAVAILABLE
+        if run is None:
+            return self.send_json(*missing, head)
+        man, af, up = run
+        dirs = [man.parent] + ([af.parent] if af else [])
+        try:   # the state first, so the manifest read, the checkers and the cache all answer to one state of the run
+            key = fingerprint(dirs)
+            version = self.dflow_version(man)
+        except OSError:   # a file went while the run was read: a run being rewritten
+            return self.send_json(*changed, head)
+        if version is None:
+            return self.send_json(*missing, head)
+        with self.server.check_lock:
+            body = self.server.check_cache.get(key)
+        if body is None:
+            with tempfile.TemporaryDirectory(prefix="kpu-check-") as tmp:
+                try:
+                    snap = [snapshot(self.root, x, core.Path(tmp) / name) for x, name in zip(dirs, ("dflow", "aflow"))]
+                    # the run's state again, its aflow/ found again too: one that appeared or went is a change
+                    same = self.aflow_of(up) == af and fingerprint(dirs) == key
+                except OSError:
+                    same = False
+                if not same:   # rewritten while it was copied: no one state of it is checked, and nothing is kept
+                    return self.send_json(*changed, head)
+                body = check_report.checks(snap[0], version, snap[1] if af else None)
+                # the messages name the run's directories, not the snapshot's (each as JSON spells a path)
+                text = json.dumps(body)
+                for x, y in zip(snap, dirs):
+                    text = text.replace(json.dumps(str(x))[1:-1], json.dumps(str(y))[1:-1])
+                body = json.loads(text)
+            body = {**body, "state": state_id(key)}
+            if not body["errors"]:   # a checker that could not run (a timeout, a crash) is run again next time
+                with self.server.check_lock:
+                    self.server.check_cache = {key: body}   # the latest state's, one run at a time
+        self.send_json(body, HTTPStatus.OK, head)
 
     MACHINE = {"tree": lambda run, q: run.tree(), "xue": lambda run, q: run.xue(q),
                "states": lambda run, q: run.states_window(q), "events": lambda run, q: run.events(q),
@@ -498,10 +553,75 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def fingerprint(dirs):
-    """The state of the files in `dirs`: each file's path, modification time and size. Raises OSError when one goes
-    while it is read (a run being rewritten)."""
+    """The state of the regular files in `dirs`: each one's path, modification time and size. A link is no file of the
+    run and is not followed, so a dangling or looping one is no error (#991). Raises OSError when a file goes while
+    it is read (a run being rewritten)."""
     return tuple((str(f), st.st_mtime_ns, st.st_size)
-                 for x in dirs for f in sorted(x.iterdir()) for st in [f.stat()] if f.is_file())
+                 for x in dirs for f in sorted(x.iterdir()) for st in [f.lstat()] if stat.S_ISREG(st.st_mode))
+
+
+def state_id(key):
+    """A state's id, as /api/state and /api/check give it: a page holds a report to the state it read (#991)."""
+    return hashlib.sha256(repr(key).encode("utf-8")).hexdigest()[:20]
+
+
+def snapshot(root, d, dst):
+    """Copy the regular files of directory `d` (resolved, under `root`) into `dst`, and return `dst`. `d` is opened once
+    and checked to be the directory confined there; its files are read through that handle, no link followed, so a
+    swap of `d` (or of a file) for a link out of the root is never read. Raises OSError when `d` is not the directory
+    it was, or a file goes while it is copied (#991). Where the platform cannot open a file relative to a directory
+    handle (Windows), each file is opened by path, and `d` is checked again after the copy."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    rel_ok = os.open in os.supports_dir_fd and os.listdir in os.supports_fd and hasattr(os, "O_DIRECTORY")
+    dst.mkdir(parents=True)
+
+    def same_dir(fd_st):
+        if not core.inside(root, d) or not os.path.samestat(os.stat(d, follow_symlinks=False), fd_st):
+            raise OSError(f"{d}: not the directory confined there")
+
+    if rel_ok:
+        dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        dst_st = os.fstat(dfd) if rel_ok else os.stat(d, follow_symlinks=False)
+        same_dir(dst_st)
+        for name in sorted(os.listdir(dfd) if rel_ok else os.listdir(d)):
+            # look first, no link followed, and open only a regular file: a directory beside the record (even one this
+            # server may not read) is never opened; the open file is then held to what was looked at
+            try:
+                before = (os.stat(name, dir_fd=dfd, follow_symlinks=False) if rel_ok
+                          else os.stat(os.path.join(d, name), follow_symlinks=False))
+            except FileNotFoundError:
+                raise OSError(f"{name}: went while it was copied")
+            if not stat.S_ISREG(before.st_mode):
+                continue
+            try:
+                fd = os.open(name, flags, dir_fd=dfd) if rel_ok else os.open(os.path.join(d, name), flags)
+            except OSError as e:
+                if e.errno in (errno.ELOOP, errno.EISDIR, errno.ENXIO):   # a link, a directory, a socket: no file of the run
+                    continue
+                raise
+            try:   # the descriptor's own type, before it is wrapped: a directory or a device is skipped, and closed
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    os.close(fd)
+                    continue
+                if not os.path.samestat(before, st):   # replaced between the look and the open
+                    raise OSError(f"{name}: replaced while it was copied")
+                f = os.fdopen(fd, "rb")
+            except BaseException:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                raise
+            with f, open(dst / name, "wb") as out:
+                shutil.copyfileobj(f, out)
+        if not rel_ok:
+            same_dir(dst_st)
+    finally:
+        if rel_ok:
+            os.close(dfd)
+    return dst
 
 
 def make_server(root, port=8080, poll=POLL):
