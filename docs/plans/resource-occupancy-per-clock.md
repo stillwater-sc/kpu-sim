@@ -303,10 +303,10 @@ Each step is one PR, with the viewer kept in lock step: every view reads what it
      kpu-sim's own cycle-accurate record of the matmul, the record the RTL's must reproduce, and not a hand-written
      RTL-level sample: kpu-sim leads the RTL. CI checks it, runs the program afresh, and requires `aflow_diff.py` to
      find the two the same, so a change in the machine's timing shows there first. Both runs are viewer fixtures.
-     Two departures from the step's first wording:
-     - **The array:** a 4 × 4 int8 array can't be configured, since an L2 row is the array's side of its operands and
-       whole 64-byte beats. The matmul keeps its 4 × 4 tiles on the 64 × 64 `kpu_dmm_1x1` deck. Narrow arrays: #993.
-     - **The dataflows:** the cycle-accurate machine runs output-stationary schedules only, so the spec is OS. WS and
+     - **The array:** as the step's first wording asked, a 4 × 4 array: the int8 `kpu_dmm_1x1_pe4` deck (#993). Its
+       L2 row is 4 bytes, under the 64-byte beat, which the BlockMover writes one row a mover clock. The first record
+       ran the 4 × 4 tiles on the 64 × 64 `kpu_dmm_1x1` deck, as a row then had to be whole beats.
+     - **The dataflows,** the one departure from that wording: the cycle-accurate machine runs output-stationary schedules only, so the spec is OS. WS and
        IS: #992.
 
 Steps 1 and 2 are the record, 3 and 4 the view; 5 and 6 can follow in either order.
