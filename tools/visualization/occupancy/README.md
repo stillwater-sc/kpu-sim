@@ -75,6 +75,24 @@ reads it when it opens the dflow through the debug server (`?bundle=<run>/dflow/
   ```bash
   python3 tools/visualization/occupancy/pack.py runs/p/dflow --aflow runs/p/aflow --check -o p.html
   ```
+- **B's aflow over A's** (#390 step 6b). `pack.py --aflow-b <b>/aflow` embeds a second run's aflow beside A's, along
+  with `aflow_diff.py`'s join of the two (`--json --pairs`). Each matched B item is outlined on A's lane at B's time:
+  a bank access, a slot state and a Streamer command. Each node's first divergence in each stream (banks, slots, fires) is outlined in red; a slot's signal or release is a tick. **aflow
+  divergence** frames the earliest divergence, A's item and B's outline together. An inspector gives B's time, or
+  says B has no item joined to it. The page computes no join of its own. A pair of records that `aflow_diff.py`
+  cannot join is refused when packing.
+
+  ```bash
+  python3 tools/visualization/occupancy/pack.py runs/a/dflow --aflow runs/a/aflow --aflow-b runs/b/aflow -o ab.html
+  ```
+
+- **The bank causes** (#390 step 5). With the checkers' report, from `pack.py --check` or from the debug server's
+  `/api/check`, the page reads `aflow_check.py --summary`'s causes and computes none of its own. A Streamer command's
+  inspector names the bank wait behind its bubble: the fill or writeback window, the client queue and port, the L2
+  stall clocks, and the KPU clocks of its wait credited to them under the margin rule. On the bank lanes, a stall
+  credited to a bubble is drawn thicker, in orange, and a hidden one faintly. A Streamer read's stall stays red. A
+  page with no report draws the stalls without causes and says so in its notes. Both the packed page and the served
+  one run the checkers through `tools/trace/check_report.py`.
 - **Selecting a tile** lights it on these lanes too. The manifest's `tiles` names the L2's tile keys as the dflow names
   its tiles, and a stream buffer's vector is its bank read's tile.
 

@@ -278,7 +278,9 @@ Each step is one PR, with the viewer kept in lock step: every view reads what it
    - **5a, the checker:** A27 holds the gates' joins, and `aflow_check.py --summary` credits each node's bank stalls
      to its bubbles by the margin rule, the rest hidden.
    - **5b, the page:** a Streamer command's inspector names its cause, and the bank lanes draw a credited stall apart
-     from a hidden one.
+     from a hidden one. The causes come from the checker's report (decision 6): `pack.py --check` embeds it, and the
+     debug server's `/api/check` serves it, both through `tools/trace/check_report.py`. A page with no report shows
+     no causes, and says so.
 6. **The RTL beside kpu-sim.** The kpugen exporter writes `aflow` (version 7 now), which kpu-sim specifies (#386's
    rule: the format is kpu-sim's and the RTL does not fork it). A checked-in RTL record of an 8 × 8 × 16 matmul on a
    4 × 4 array (OS, WS, IS) is a viewer fixture, and the overlay joins the two runs' bank accesses and slot transitions by
@@ -294,7 +296,9 @@ Each step is one PR, with the viewer kept in lock step: every view reads what it
      clocks. The tool reports the one-sided items, the first and largest divergence, and the accesses placed
      differently. `aflow_diff_selftest` runs it on the merge and mesh runs, each against edited copies of itself.
    - **6b, the overlay:** the occupancy page takes a second aflow (B), draws each matched item's other time beside it,
-     and jumps to the first divergence that `aflow_diff.py` reports.
+     and jumps to the first divergence that `aflow_diff.py` reports. `aflow_diff.py --pairs` names each matched pair by
+     its place in each stream, so the page draws the join and computes none. `pack.py --aflow-b` embeds B's aflow and
+     that join. The served page's B (a debug-server join) follows.
    - **6c, the spec record:** the checked-in fixture, `tests/fixtures/aflow_spec/` (decided 2026-12-23). It is
      kpu-sim's own cycle-accurate record of the matmul, the record the RTL's must reproduce, and not a hand-written
      RTL-level sample: kpu-sim leads the RTL. CI checks it, runs the program afresh, and requires `aflow_diff.py` to

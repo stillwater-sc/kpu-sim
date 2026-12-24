@@ -299,6 +299,26 @@ class DflowCheckSelfTest(unittest.TestCase):
         self.assertTrue(any(v["invariant"] == "V1" for v in mine))
         self.assertFalse(any(v["invariant"] in ("V2", "V5") for v in mine), mine)
 
+    def test_a_table_file_outside_the_bundle_is_unreadable(self):
+        # the debug server runs this checker on a run under its root (#390 step 5b): a table never leaves the bundle,
+        # even to a copy of its own bytes, by "..", by an absolute path, or by a link
+        f = self.b.manifest["tables"]["events"]["file"]
+        outside = self.b.dir.parent / "outside"
+        outside.mkdir()
+        shutil.copy(self.b.dir / f, outside / f)
+        cases = [f"../outside/{f}", str((outside / f).resolve())]
+        try:
+            (self.b.dir / "link.bin").symlink_to(outside / f)
+            (self.b.dir / "loop.bin").symlink_to(self.b.dir / "loop.bin")   # a link loop: unreadable, not a traceback
+            cases += ["link.bin", "loop.bin"]
+        except (OSError, NotImplementedError):
+            pass
+        for name in cases:
+            with self.subTest(file=name):
+                self.b.manifest["tables"]["events"]["file"] = name
+                self.b.save_manifest()
+                self.assertUnreadable()
+
     def test_boolean_cut_at_is_unreadable(self):
         self.b.manifest["values"]["cut_at"] = True
         self.b.save_manifest()

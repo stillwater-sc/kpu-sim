@@ -23,6 +23,10 @@ runs need not share a clock): a bank access at its served edge, a slot operation
 edge. A node whose L2 was not observed is joined on its fires only, on the manifest's KPU clock. A record before
 version 7 is refused (exit 2): its L2 clock has no phase, so its times are not exact, and it has no slots.
 
+With --pairs, the --json report gives each stream's matched pairs as [A's index, B's index] into each record's stream,
+in file order, and the first divergence's pair as first_pair: the occupancy page draws B's item beside A's from them
+(#390 step 6b), and computes no join of its own.
+
 It reports, per node and stream:
   - the items only one record has, by key (the first --show of them);
   - the first divergence: the earliest matched item, in A's time, whose times differ by more than --tolerance-ps;
@@ -50,6 +54,13 @@ import aflow_check as ac  # noqa: E402
 
 TILE = ("matrix", "ti", "tj", "tk")
 STREAMS = ("banks", "slots", "fires")
+
+
+def _indexed(items):
+    """Each item given its place in its stream, `index` (file order): the pairs name items by it."""
+    for i, it in enumerate(items):
+        it["index"] = i
+    return items
 
 
 def _keyed(items, key):
@@ -94,19 +105,19 @@ def streams(node, manifest):
         if "slots" in raw:
             ac._records(raw["slots"], bad, ac.SLOT, ac.SLOT_KEYS, "slots")
     if l2ps and "banks" in raw:
-        acc = sorted(ac._banks(raw["banks"], bad), key=lambda a: (a["served"], a["bank"], a["port"]))
+        acc = sorted(_indexed(ac._banks(raw["banks"], bad)), key=lambda a: (a["served"], a["index"]))
         out["banks"] = (_keyed(acc, lambda a: (a["client"], a["kind"], a["slot"], a["row"], tile(a))),
                         lambda a: l2ps(a["served"]),
                         lambda k: f"{_client(k[0])} ({'write' if k[1] else 'read'}) slot {k[2]} row {k[3]} of "
                                   f"{_tile(k[4])}")
     if l2ps and "slots" in raw:
-        ops = ac._records(raw["slots"], bad, ac.SLOT, ac.SLOT_KEYS, "slots")
+        ops = _indexed(ac._records(raw["slots"], bad, ac.SLOT, ac.SLOT_KEYS, "slots"))
         out["slots"] = (_keyed(ops, lambda o: (o["slot"], o["op"], tile(o))),
                         lambda o: l2ps(o["clock"]),
                         lambda k: f"slot {k[0]} {ac.OPS[k[1]] if k[1] < len(ac.OPS) else 'op ' + str(k[1])} of "
                                   f"{_tile(k[2])}")
     if "fires" in raw:
-        fires = ac._fires(raw["fires"], bad)
+        fires = _indexed(ac._fires(raw["fires"], bad))
         out["fires"] = (_keyed(fires, lambda f: f["command"]), lambda f: kpups(f["fired"]),
                         lambda k: f"command {k}")
     if bad:
@@ -122,7 +133,7 @@ def _tile(t):
     return t if isinstance(t, str) else f"tile {t[0]}[{t[1]},{t[2]},{t[3]}]"
 
 
-def diff(a, b, tolerance=0, show=10):
+def diff(a, b, tolerance=0, show=10, pairs=False):
     """The two loaded records joined (ac.load's): {"nodes": [per node], "differ": bool}. Raises ac.Unreadable on a
     record before version 7, or any node's stream that is not whole records (one only one record has, too)."""
     for r in (a, b):
@@ -168,6 +179,10 @@ def diff(a, b, tolerance=0, show=10):
                  "only_b_first": [{"key": name(k[0]), "n": k[1], "ps": tb(kb[k])} for k in only_b[:show]],
                  "first_divergence": first, "largest_divergence": largest if largest and largest["delta_ps"] else None,
                  "placed_differently": len(placed), "placed_first": placed[:show]}
+            if pairs:   # every matched pair, [A's index, B's index] in each stream's file order, in A's time order
+                r["pairs"] = [[ka[k]["index"], kb[k]["index"]] for k in matched]
+                r["first_pair"] = next(([ka[k]["index"], kb[k]["index"]] for k in matched
+                                        if abs(tb(kb[k]) - ta(ka[k])) > tolerance), None)
             differ = differ or bool(only_a or only_b or first or placed)
             node["streams"][s] = r
         out.append(node)
@@ -212,12 +227,14 @@ def main():
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--tolerance-ps", type=int, default=0, help="a time difference this large or smaller is none")
     ap.add_argument("--show", type=int, default=10, help="the one-sided and misplaced items listed per stream")
+    ap.add_argument("--pairs", action="store_true",
+                    help="with --json: every matched pair's stream indices, for the occupancy page's overlay")
     args = ap.parse_args()
     if args.tolerance_ps < 0 or args.show < 0:
         ap.error("--tolerance-ps and --show are not negative")
     try:
         a, b = ac.load(Path(args.a)), ac.load(Path(args.b))
-        rep = diff(a, b, args.tolerance_ps, args.show)
+        rep = diff(a, b, args.tolerance_ps, args.show, args.pairs)
     except ac.Unreadable as e:
         if args.json:
             print(json.dumps({"error": str(e)}))

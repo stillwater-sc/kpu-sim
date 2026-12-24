@@ -252,6 +252,37 @@ class DiffTest(unittest.TestCase):
         code, rep = run(a.dir, self.b.dir)
         self.assertEqual(code, 2, rep)
 
+    def test_pairs_name_each_matched_item_by_its_place_in_its_stream(self):
+        acc = self.b.records("banks")
+        i = max(range(len(acc)), key=lambda j: acc[j]["served"])
+        acc[i]["served"] += 1
+        self.b.write("banks", acc)
+        code, rep = run(self.bundle, self.b.dir, "--pairs")
+        self.assertEqual(code, 1)
+        for n in rep["nodes"]:
+            for s, r in n["streams"].items():
+                self.assertEqual(len(r["pairs"]), r["matched"], (n["node"], s))
+                # a copy whose last-served access moved, which reorders nothing: each item is paired with itself
+                self.assertTrue(all(x == y for x, y in r["pairs"]), (n["node"], s))
+        r = self.streams(rep)["banks"]
+        self.assertEqual(r["first_pair"], [i, i])   # the edited access, by its index in both streams
+        self.assertIsNone(self.streams(rep)["slots"]["first_pair"])
+        code, rep = run(self.bundle, self.b.dir)   # without --pairs, none
+        self.assertNotIn("pairs", self.streams(rep)["banks"])
+
+    def test_a_pair_joins_by_key_where_the_streams_order_differs(self):
+        # B's banks stream in reverse order: the same accesses, each at another index; the pairs follow the keys
+        acc = self.b.records("banks")
+        self.b.write("banks", acc[::-1])
+        code, rep = run(self.bundle, self.b.dir, "--pairs")
+        self.assertEqual(code, 0, rep)
+        rev = acc[::-1]
+        r = self.streams(rep)["banks"]
+        self.assertEqual(len(r["pairs"]), len(acc))
+        for x, y in r["pairs"]:   # each pair is one access: every field the same, at another place in B's stream
+            self.assertEqual(acc[x], rev[y])
+        self.assertFalse(all(x == y for x, y in r["pairs"]))
+
     def test_the_text_report_names_the_first_divergence(self):
         acc = self.b.records("banks")
         i = max(range(len(acc)), key=lambda j: acc[j]["served"])
