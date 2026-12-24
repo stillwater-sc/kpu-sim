@@ -278,7 +278,9 @@ Each step is one PR, with the viewer kept in lock step: every view reads what it
    - **5a, the checker:** A27 holds the gates' joins, and `aflow_check.py --summary` credits each node's bank stalls
      to its bubbles by the margin rule, the rest hidden.
    - **5b, the page:** a Streamer command's inspector names its cause, and the bank lanes draw a credited stall apart
-     from a hidden one.
+     from a hidden one. The causes come from the checker's report (decision 6): `pack.py --check` embeds it, and the
+     debug server's `/api/check` serves it, both through `tools/trace/check_report.py`. A page with no report shows
+     no causes, and says so.
 6. **The RTL beside kpu-sim.** The kpugen exporter writes `aflow` (version 7 now), which kpu-sim specifies (#386's
    rule: the format is kpu-sim's and the RTL does not fork it). A checked-in RTL record of an 8 × 8 × 16 matmul on a
    4 × 4 array (OS, WS, IS) is a viewer fixture, and the overlay joins the two runs' bank accesses and slot transitions by

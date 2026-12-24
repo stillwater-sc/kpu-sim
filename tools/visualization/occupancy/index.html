@@ -30,20 +30,20 @@
 :root {
   --bg: #fbfaf7; --fg: #1d1d1b; --muted: #6b6a66; --line: #dedbd3; --panel: #f2f0ea;
   --dma: #3a6ea5; --bm: #4f8a4a; --str: #b7792b; --cf: #8a4f8a; --credit: #a33; --token: #2a8a8a;
-  --l3: #5d6b8a; --l2: #6b8a5d; --sel: #e0a000; --b: #111;
+  --l3: #5d6b8a; --l2: #6b8a5d; --sel: #e0a000; --b: #111; --cause: #c2410c;
   --own: #4f8a4a; --ready: #2a8a8a; --reading: #b7792b;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bg: #161614; --fg: #e9e7e1; --muted: #9d9b94; --line: #34332f; --panel: #1f1e1b;
     --dma: #6c9fd6; --bm: #7cbf76; --str: #e0a35a; --cf: #c58ac5; --credit: #e06a6a; --token: #5cc4c4;
-    --l3: #8f9dbd; --l2: #9dbd8f; --sel: #ffcc33; --b: #f2f2f2;
+    --l3: #8f9dbd; --l2: #9dbd8f; --sel: #ffcc33; --b: #f2f2f2; --cause: #f08c4a;
   }
 }
 :root[data-theme="dark"] {
   --bg: #161614; --fg: #e9e7e1; --muted: #9d9b94; --line: #34332f; --panel: #1f1e1b;
   --dma: #6c9fd6; --bm: #7cbf76; --str: #e0a35a; --cf: #c58ac5; --credit: #e06a6a; --token: #5cc4c4;
-  --l3: #8f9dbd; --l2: #9dbd8f; --sel: #ffcc33; --b: #f2f2f2;
+  --l3: #8f9dbd; --l2: #9dbd8f; --sel: #ffcc33; --b: #f2f2f2; --cause: #f08c4a;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, sans-serif; }
@@ -431,7 +431,12 @@ globalThis.OccCore = (() => {
                               `, ${FO.atB} ps in B (outlined in red; aflow divergence frames both)` : "") + (FO.oneSided ? `; ${FO.oneSided} item(s) ` +
                               `only one of them has, not outlined` : "") + (FO.nodesOnly ? `; ${FO.nodesOnly} node(s) only ` +
                               `one of them has` : "") : "the same, within its tolerance")] : []),
-                    ...F.notes] : [];
+                    KC ? "Bank causes (aflow_check, the margin rule): a stall credited to a bubble is drawn thicker, in orange; " +
+                         "a hidden one faint. A Streamer command's and a bank access's inspector names them."
+                       : KR ? "The checker's report gives no bank causes for this aflow (a node whose L2 was not observed " +
+                              "has none): its bank stalls are drawn without them."
+                       : "No checker report beside this aflow (pack.py --check, or the debug server's): its bank stalls are " +
+                         "drawn without their causes.", ...F.notes] : [];
     $("notes").textContent = [nm.length ? "Not modelled by this record:\n" + nm.join("\n") : "", ...(R.notes || []), ...af]
       .filter(Boolean).join("\n");
   }
@@ -449,8 +454,29 @@ globalThis.OccCore = (() => {
     const f = v.domain === "l2" ? c.l2 : c.kpu;
     return f ? f(v.clock) : null;
   }
+  // The bank causes (#390 step 5), from aflow_check's --summary in the checkers' report: per node, each command's
+  // bubble and each access its stalls were credited to. null with no report: the stalls are drawn without causes.
+  let KC = null, KR = false;
+  function causesFrom(K) {
+    const s = K && K.aflow && Array.isArray(K.aflow.summary) ? K.aflow.summary : null;
+    if (!s) return null;
+    const out = new Map();
+    for (const n of s) {
+      if (!n || !n.causes) continue;
+      const c = { bubbles: new Map(), credited: new Map(), totals: n.causes };
+      for (const b of n.causes.bubbles || []) {
+        c.bubbles.set(b.command, b);
+        for (const i of b.accesses || []) c.credited.set(i, b);
+      }
+      out.set(n.node, c);
+    }
+    return out.size ? out : null;
+  }
   function showChecks(K) {
     const el = $("checks");
+    KC = causesFrom(K);
+    KR = !!(K && K.aflow);   // a report on the aflow: with KC null, it gave no causes, not "no report"
+    if (F) { header(); draw(); }
     if (!K) { el.hidden = true; return; }
     // Each checker keeps 20 messages an invariant (and a node): the counts are its totals, and the ones it kept
     // are listed, with how many it did not (CodeRabbit's local review of #390 step 4c).
@@ -727,9 +753,12 @@ globalThis.OccCore = (() => {
       }
       if (it.stall) {          // the clocks it stalled on its bank: red for a Streamer read, which the array cannot absorb
         const xs = Math.max(GUTTER, X(it.stall[0])), xe = Math.max(xs + 1, X(it.stall[1]));
-        ctx.fillStyle = it.hot ? css("--credit") : css("--fg");
-        ctx.globalAlpha = dim ? 0.3 : 0.9;
-        ctx.fillRect(xs, y + LANE_H / 2 - 2, xe - xs, 4);
+        // with the checker's causes: a stall credited to a bubble in the cause colour, a hidden one faint (#390 step 5)
+        const kc = ln.kind === "bank" && KC ? KC.get(ln.node) : null;
+        const cause = kc ? kc.credited.get(it.access.index) : null;
+        ctx.fillStyle = it.hot ? css("--credit") : cause ? css("--cause") : kc ? css("--muted") : css("--fg");
+        ctx.globalAlpha = (dim ? 0.3 : 0.9) * (kc && !cause && !it.hot ? 0.5 : 1);
+        ctx.fillRect(xs, y + LANE_H / 2 - (cause ? 3 : 2), xe - xs, cause ? 6 : 4);
       }
       const c = ln.kind === "bank" ? CLIENT_COLOR[it.client] || "--muted" : ln.kind === "slotstate" ? STATE_COLOR[it.state] || "--muted"
               : ln.kind === "streamer" ? "--str" : L1_COLOR[it.access] || "--muted";
@@ -763,6 +792,28 @@ globalThis.OccCore = (() => {
       ctx.globalAlpha = 1;
     }
   }
+  // What the checker's causes say of an access and of a command (#390 step 5; aflow_check.py, the margin rule).
+  const kpuClocks = (ps, k) => +(ps / k.totals.kpu_period_ps).toFixed(2);
+  const WINDOW = { a: "its A tile's fill", b: "its B tile's fill", init: "its init tile's fill", halo: "its halo tile's fill",
+                   slot: "its result slot's writeback" };
+  function causeOfAccess(node, a) {
+    const k = KC && KC.get(node);
+    if (!k || !a.stalls) return "";
+    const b = k.credited.get(a.index);
+    return b ? `. Its stalls are part of command ${b.command}'s bubble: ${WINDOW[b.gate] || b.gate}, ${b.client} queue ` +
+               `port ${b.port}, ${b.stalls} L2 stall clock(s), ${kpuClocks(b.credited_ps, k)} KPU clock(s) of its wait credited to them`
+             : ". Its stalls are hidden: no bubble waited on them past its next gate (the margin rule)";
+  }
+  function causeOfCommand(node, command, waited) {
+    const k = KC && KC.get(node);
+    if (!k) return !waited ? "" : KR ? ". The checker's report gives no bank causes for this node"
+                                     : ". Its bank causes are not shown: no checker report beside this aflow";
+    const b = k.bubbles.get(command);
+    if (b) return `. Its bank cause: ${WINDOW[b.gate] || b.gate} (slot ${b.slot}), on the ${b.client} queue of port ${b.port}: ` +
+                  `${b.stalls} L2 stall clock(s), ${kpuClocks(b.credited_ps, k)} of its ${b.wait} clock(s) waited credited to ` +
+                  `them (its margin over its next gate ${kpuClocks(b.margin_ps, k)})`;
+    return waited ? ". No bubble credits bank stalls to its wait (the margin rule)" : "";
+  }
   function inspectAflow(it, ln) {
     const AD = globalThis.ArrayData, tile = it.tile >= 0 ? A.tileName(it.tile) : "a tile the dflow does not name";
     let s;
@@ -771,7 +822,8 @@ globalThis.OccCore = (() => {
       s = `${ln.name}: ${AD.CLIENTS[a.client] || "client " + a.client} (${a.kind ? "write" : "read"}) of ${tile}, slot ${a.slot} row ${a.row}` +
           `, port ${a.port}; served at L2 clock ${a.served} [${it.from}, ${it.to}) ps` +
           (a.requested < a.served ? `; requested at L2 clock ${a.requested}, queued ${a.served - a.requested} clock(s), ` +
-            (a.stalls ? `${a.stalls} of them stalled on its bank (the last at ${a.last_stall})` : "none of them on its bank") : "; served as requested");
+            (a.stalls ? `${a.stalls} of them stalled on its bank (the last at ${a.last_stall})` : "none of them on its bank") : "; served as requested") +
+          causeOfAccess(ln.node, a);
     } else if (ln.kind === "streamer") {
       const f = it.fire, at = g => f[g] === AD.NEVER ? null : f[g];
       const gates = AD.GATES.filter(g => at(g) !== null).map(g => `${g} ${f[g]}${f.bound.includes(g) ? " (waited on)" : ""}`);
@@ -779,7 +831,7 @@ globalThis.OccCore = (() => {
       s = `${ln.name}: command ${f.command} (${it.rows} rows, of ${tiles}) fired at KPU clock ${f.fired}` +
           (it.waited ? `, ${it.waited} clock(s) past the array's pace, on ${f.bound.filter(g => g !== "order" && g !== "interval").join(", ") || f.bound.join(", ")}` : ", at the array's pace") +
           `; its last element out of L1 at ${it.cut ? "no clock the record holds (unfinished where it stops)" : it.last + " ps"}. Gates held at: ${gates.join(", ")}` +
-          (f.merge ? "; its slot gate is a merge's staged partial" : "");
+          (f.merge ? "; its slot gate is a merge's staged partial" : "") + causeOfCommand(ln.node, f.command, it.waited);
     } else if (ln.kind === "slotstate") {
       s = `${ln.name}: ${AD.SLOT_STATES[it.state]} with ${tile} [${it.from}, ${it.to}) ps, from the ${AD.SLOT_OPS[it.op.op]} at L2 clock ${it.op.clock}`;
     } else {
@@ -960,6 +1012,16 @@ globalThis.OccCore = (() => {
             })();
       } catch (e) { if (live()) fail("Cannot read the aflow beside it: " + e.message, "aflow"); return; }
       if (live()) { loadAflow(ff); if (F) F.base = af.pathname; }   // served: its lanes link to the array page
+      // The checkers' report, from the debug server (/api/check, #390 step 5): its invariants panel and bank causes.
+      // Another server has none, and the page says so (causesFrom(null)).
+      if (live() && F) {
+        let k = null;
+        try {
+          const r = await fetch("/api/check?bundle=" + encodeURIComponent(base.pathname), { cache: "no-store" });
+          if (r.ok) k = await r.json();
+        } catch (e) { k = null; }
+        if (live() && F) showChecks(k);
+      }
     } catch (e) {
       if (g !== gen.a) return;
       fail("Cannot read the bundle at " + base.pathname + ": " + e.message);
@@ -1011,7 +1073,8 @@ globalThis.OccCore = (() => {
       const r = cv.getBoundingClientRect();
       return hit.filter(h => h.af && h.lane.kind === kind)
         .map(h => ({ x: r.left + (h.x0 + h.x1) / 2, y: r.top + h.y + LANE_H / 2, from: h.af.from, node: h.lane.node,
-                     access: h.af.access && h.af.access.index !== undefined ? h.af.access.index : null }));
+                     command: h.af.fire ? h.af.fire.command : null, access: h.af.access && h.af.access.index !== undefined
+                       ? h.af.access.index : null }));
     },
   };
   if (window.OCC_EMBED) {

@@ -816,6 +816,163 @@ class OverlayPage(unittest.TestCase):
         self.assertFalse((self.tmp / "x.html").exists())
 
 
+def caused_run():
+    """A run whose aflow has a bubble the banks caused (aflow_check's causes), and that report; else (None, None)."""
+    sys.path.insert(0, str(HERE.parents[1] / "trace"))
+    import check_report
+    for run in RUNS:
+        rep, _ = check_report.report("aflow_check.py", run / "aflow", ("--summary",))
+        if rep and any(n.get("causes") and n["causes"]["bubbles"] for n in rep.get("summary") or []):
+            return run, rep
+    return None, None
+
+
+@unittest.skipUnless(NODE, "node is not on PATH: the page's data layer is not run")
+class CausePage(unittest.TestCase):
+    """The bank causes on the page (#390 step 5b): from the checkers' report, packed (pack.py --check) and served (the
+    debug server's /api/check), never computed in the page."""
+
+    def browse(self, url, wait="aflow version"):
+        if not getattr(self, "browser", None):   # one browser a test: Playwright's sync API starts once
+            from playwright.sync_api import sync_playwright
+            pw = sync_playwright().start()
+            self.addCleanup(pw.stop)
+            try:
+                self.browser = pw.chromium.launch()
+            except Exception as e:
+                self.skipTest(f"no headless Chromium: {e}")
+            self.addCleanup(self.browser.close)
+        page = self.browser.new_page(viewport={"width": 1400, "height": 900})
+        page.on("pageerror", lambda e: self.errors.append(str(e)))
+        page.goto(url)
+        page.wait_for_function(f"document.getElementById('notes').textContent.includes({json.dumps(wait)})", timeout=30000)
+        return page
+
+    def setUp(self):
+        try:
+            import playwright.sync_api  # noqa: F401
+        except ImportError:
+            self.skipTest("Playwright is not installed")
+        self.errors = []   # every page's, across a test's visits
+        self.run_dir, self.rep = caused_run()   # the cause tests need one (ctest gives the merge run, which has 4)
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.tmp = Path(td.name)
+
+    def need_causes(self):
+        if self.run_dir is None:
+            self.skipTest("no run given has a bubble its banks caused (the merge run has)")
+
+    def bubble(self):
+        self.need_causes()
+        n = next(n for n in self.rep["summary"] if n.get("causes") and n["causes"]["bubbles"])
+        return n["node"], n["causes"]["bubbles"][0], n["causes"]
+
+    def click(self, page, kind, pred):
+        it = next((i for i in page.evaluate(f"OccTest.items({json.dumps(kind)})") if pred(i)), None)
+        self.assertIsNotNone(it, f"no {kind} item drawn to click")
+        page.mouse.click(it["x"], it["y"])
+        return page.inner_text("#inspector")
+
+    def test_a_packed_page_names_each_bubbles_bank_cause(self):
+        self.need_causes()
+        out = self.tmp / "c.html"
+        p = pack(self.run_dir / "dflow", "--aflow", self.run_dir / "aflow", "--check", "-o", out)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        node, b, causes = self.bubble()
+        page = self.browse(out.as_uri())
+        self.assertIn("Bank causes (aflow_check, the margin rule)", page.inner_text("#notes"))
+        text = self.click(page, "streamer", lambda i: i["node"] == node and i["command"] == b["command"])
+        self.assertIn(f"command {b['command']}", text)
+        self.assertIn("Its bank cause:", text)
+        self.assertIn(f"{b['stalls']} L2 stall clock(s)", text)
+        self.assertIn(f"{b['credited_ps'] / causes['kpu_period_ps']:g} of its {b['wait']} clock(s) waited", text)
+        # its credited access, opened at its clock so it is wide enough to click, names the bubble
+        acc = next(a for a in self.rep_banks(node) if a["index"] in b["accesses"] and a["stalls"])
+        page = self.browse(out.as_uri() + f"?ps={acc['ps']}")
+        text = self.click(page, "bank", lambda i: i["node"] == node and i["access"] == acc["index"])
+        self.assertIn(f"part of command {b['command']}'s bubble", text)
+        self.assertEqual(self.errors, [])
+
+    def test_a_hidden_stall_says_so(self):
+        self.need_causes()
+        out = self.tmp / "h.html"
+        p = pack(self.run_dir / "dflow", "--aflow", self.run_dir / "aflow", "--check", "-o", out)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        for n in self.rep["summary"]:
+            if not n.get("causes"):
+                continue
+            credited = {i for b in n["causes"]["bubbles"] for i in b["accesses"]}
+            hidden = next((a for a in self.rep_banks(n["node"]) if a["stalls"] and a["index"] not in credited), None)
+            if hidden:
+                break
+        else:
+            self.skipTest("no stall is hidden on this run")
+        page = self.browse(out.as_uri() + f"?ps={hidden['ps']}")
+        text = self.click(page, "bank", lambda i: i["node"] == n["node"] and i["access"] == hidden["index"])
+        self.assertIn("Its stalls are hidden", text)
+
+    def test_a_report_with_no_causes_is_not_called_no_report(self):
+        # a report whose nodes give no causes (an L2 not observed has none): the page says the report gave none
+        run = RUNS[0]
+        out = self.tmp / "r.html"
+        p = pack(run / "dflow", "--aflow", run / "aflow", "--check", "-o", out)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        page = out.read_text(encoding="utf-8")
+        head, _, rest = page.partition("<script>window.OCC_EMBED = ")
+        payload, _, tail = rest.partition(";</script>")
+        e = json.loads(payload)
+        self.assertTrue(e["k"]["aflow"]["summary"])
+        for n in e["k"]["aflow"]["summary"]:
+            n.pop("causes", None)
+        out.write_text(head + "<script>window.OCC_EMBED = " + json.dumps(e).replace("<", "\\u003c") + ";</script>" + tail,
+                       encoding="utf-8")
+        view = self.browse(out.as_uri())
+        notes = view.inner_text("#notes")
+        self.assertIn("The checker's report gives no bank causes for this aflow", notes)
+        self.assertNotIn("No checker report beside this aflow", notes)
+        self.assertEqual(self.errors, [])
+
+    def test_without_a_report_the_page_says_its_causes_are_not_shown(self):
+        out = self.tmp / "n.html"
+        run = RUNS[0]   # any run: no report, no causes
+        p = pack(run / "dflow", "--aflow", run / "aflow", "-o", out)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        page = self.browse(out.as_uri())
+        self.assertIn("No checker report beside this aflow", page.inner_text("#notes"))
+
+    def test_the_debug_server_serves_the_report_and_the_page_draws_it(self):
+        self.need_causes()
+        sys.path.insert(0, str(HERE.parents[1] / "debug-server"))
+        import threading
+        from kpu_debug.server import make_server
+        root = self.tmp / "root"
+        root.mkdir()
+        for d in ("dflow", "aflow"):   # copied, not linked: the server confines its files, symlinks resolved, to the root
+            shutil.copytree(self.run_dir / d, root / "run" / d)
+        srv = make_server(root, 0, poll=60)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        port = srv.server_address[1]
+        node, b, _ = self.bubble()
+        page = self.browse(f"http://127.0.0.1:{port}/view/occupancy/index.html?bundle=/files/run/dflow/",
+                           wait="Bank causes")
+        self.assertFalse(page.is_hidden("#checks"))   # the invariants panel, served too
+        self.assertRegex(page.inner_text("#checksum"), r"aflow (PASS|\d+ violation)")
+        text = self.click(page, "streamer", lambda i: i["node"] == node and i["command"] == b["command"])
+        self.assertIn("Its bank cause:", text)
+        self.assertEqual(self.errors, [])
+
+    def rep_banks(self, node):
+        """The node's bank accesses, each with its index and its served clock in ps (the page's axis)."""
+        rec = ac.load(self.run_dir / "aflow")
+        n = next(x for x in rec["nodes"] if x["node"] == node)
+        l2 = n["l2"]
+        return [{**a, "index": i, "ps": ac._edge(a["served"], l2["period"], l2["phase_ps"])}
+                for i, a in enumerate(ac._banks(n["raw"]["banks"], []))]
+
+
 class PackedPage(unittest.TestCase):
     """A packed page (pack.py --aflow) in a headless Chromium, from a file: the same aflow lanes the served page draws."""
 

@@ -15,8 +15,9 @@ edge frames, and the rows' words, are the array page's, and the largest by far: 
 (embedded empty), and the page says so. An aflow sits beside a record timed in picoseconds (a run's
 dflow/, version 7), so --aflow refuses a version-6 A.
 
---check runs the checkers on A and its aflow (dflow_mesh_check.py on a version-7 A, dflow_check.py on a
-version-6 one; aflow_check.py) and embeds their --json reports: the page's invariants panel lists each
+--check runs the checkers on A and its aflow (tools/trace/check_report.py: dflow_mesh_check.py on a version-7 A,
+dflow_check.py on a version-6 one; aflow_check.py --summary, whose causes are the bank waits behind each bubble,
+#390 step 5) and embeds their --json reports: the page's invariants panel lists each
 violation each checker keeps (20 an invariant; the panel counts the rest), and a click opens the clock or event
 it names (#390 step 4c). A version-6 record's violations name steps and residencies, not events, so they open
 nothing. A checker that cannot read its record is named in the panel, not embedded as a pass.
@@ -98,47 +99,8 @@ def aflow(path):
 
 
 TRACE = HERE.parents[1] / "trace"
-
-
-def report(script, record):
-    """A checker's --json report on `record`: its JSON (exit 0, or 1 for violations), else an error string."""
-    p = subprocess.run([sys.executable, str(TRACE / script), str(record), "--json"], capture_output=True, text=True)
-    if p.returncode in (0, 1):
-        try:
-            return json.loads(p.stdout), None
-        except ValueError:
-            pass
-    try:   # dflow_check.py and dflow_mesh_check.py print a record they cannot read as {"error"} on stdout (CodeRabbit on #986)
-        tail = json.loads(p.stdout)["error"]
-    except (ValueError, KeyError, TypeError):
-        tail = (p.stderr.strip().splitlines() or ["no report"])[-1]
-    return None, f"{script} could not check {record} (exit {p.returncode}): {tail}"
-
-
-def violations(k):
-    """The checkers' violations, every one: aflow_check's total, and dflow_mesh_check's (or dflow_check's) counts, not
-    the messages each keeps (20 an invariant; CodeRabbit on #986)."""
-    n = 0
-    if k.get("aflow"):
-        a = k["aflow"]
-        n += a["total"] if isinstance(a.get("total"), int) else len(a.get("violations", []))
-    if k.get("dflow"):
-        d = k["dflow"]
-        n += max(len(d.get("violations", [])), sum(v for v in (d.get("counts") or {}).values() if isinstance(v, int)))
-    return n
-
-
-def checks(dflow, version, aflow_dir):
-    """The checkers' reports, for the page's invariants panel: {"dflow", "aflow", "errors"}."""
-    out = {"dflow": None, "aflow": None, "errors": []}
-    out["dflow"], e = report("dflow_mesh_check.py" if version == 7 else "dflow_check.py", dflow)
-    if e:
-        out["errors"].append(e)
-    if aflow_dir:
-        out["aflow"], e = report("aflow_check.py", aflow_dir)
-        if e:
-            out["errors"].append(e)
-    return out
+sys.path.insert(0, str(TRACE))
+from check_report import checks, report, violations  # noqa: E402,F401  (report: its tests call it here)
 
 
 def join(a_dir, b_dir):
