@@ -649,6 +649,12 @@ TEST_CASE("cluster slot sizes: L3 slot_bytes, L2 rows_per_slot and row_bytes, de
     CHECK(to_json(from_json(to_json(l3))) == to_json(l3));
     CHECK_THROWS_WITH(from_json(with("\"l3_tile\": {", "\"slot_bytes\": 100")), Catch::Matchers::ContainsSubstring("whole 64-byte beats"));
     CHECK_THROWS_WITH(from_json(with("\"l2\": {", "\"row_bytes\": 96")), Catch::Matchers::ContainsSubstring("whole 64-byte beats"));
+    // A row narrower than a beat divides it (#993): 48 bytes neither is whole beats nor divides one.
+    CHECK_THROWS_WITH(from_json(with("\"l2\": {", "\"row_bytes\": 48")),
+                      Catch::Matchers::ContainsSubstring("whole 64-byte beats or dividing one"));
+    // A 4 x 4 int8 array's deck: its row is its side of int8 operands, 4 bytes, a sixteenth of a beat.
+    const DeploymentSpec narrow = read_spec_file(std::string(kDeploy) + "kpu_dmm_1x1_pe4.json");
+    CHECK(narrow.device(0).cluster->compute_tile.l2.row_bytes == 4u);
     // The row is the array's, not a knob (#941): a 64 x 64 int8 array's row is its side of int8 operands, 64 bytes.
     CHECK_THROWS_WITH(from_json(with("\"l2\": {", "\"row_bytes\": 128")),
                       Catch::Matchers::ContainsSubstring("row_bytes is 128; an L2 row holds the 64-element side of int8 operands, 64 bytes"));

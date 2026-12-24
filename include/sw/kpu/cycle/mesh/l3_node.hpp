@@ -138,14 +138,15 @@ struct NodeConfig {
         c.l2.rows_per_slot = k.compute_tile.l2.rows_per_slot;
         c.l2.row_bytes = k.compute_tile.l2.row_bytes;
         // The feed and drain movers' bus: the declared rate, in whole 64-byte beats of the L3, dividing
-        // the L2's row (the BlockMover's own check).
+        // the L2's row, or (a row narrower than the bus, #993) a whole number of its rows (the BlockMover's own check).
         const double rate = k.l3_tile.block_movers.bytes_per_cycle;
         const auto bus = static_cast<std::uint32_t>(rate);
-        if (rate != bus || bus == 0 || bus % kMeshBeatBytes != 0 || c.l2.row_bytes % bus != 0)
+        if (rate != bus || bus == 0 || bus % kMeshBeatBytes != 0 || (c.l2.row_bytes % bus != 0 && bus % c.l2.row_bytes != 0))
             throw std::invalid_argument("cycle::NodeConfig: device \"" + d.name +
                                         "\": cluster.l3_tile.block_movers.bytes_per_cycle is " + std::to_string(rate) +
                                         "; the cycle core's movers need whole " + std::to_string(kMeshBeatBytes) +
-                                        "-byte beats dividing the L2's " + std::to_string(c.l2.row_bytes) + "-byte row");
+                                        "-byte beats dividing the L2's " + std::to_string(c.l2.row_bytes) +
+                                        "-byte row, or a whole number of its rows");
         c.mover_bytes = bus;
         c.l3_slots = k.l3_tile.capacity_tiles;
         c.l3_banks = k.l3_tile.banks;

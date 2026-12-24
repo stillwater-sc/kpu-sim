@@ -618,9 +618,10 @@ inline std::string cluster_problem(const DeviceSpecification& d) {
     // The slots' sizes (#759), as the reader checks them, so a spec built in C++ is held to the same rule.
     if (t.slot_bytes == 0 || t.slot_bytes % 64 != 0)
         return "cluster.l3_tile.slot_bytes is " + std::to_string(t.slot_bytes) + "; an L3 slot is whole 64-byte beats";
-    if (k.l2.rows_per_slot == 0 || k.l2.row_bytes == 0 || k.l2.row_bytes % 64 != 0)
+    // A row is whole 64-byte beats, or (an array narrower than a beat, #993) a part of one that divides it.
+    if (k.l2.rows_per_slot == 0 || k.l2.row_bytes == 0 || (k.l2.row_bytes % 64 != 0 && 64 % k.l2.row_bytes != 0))
         return "cluster.compute_tile.l2 has " + std::to_string(k.l2.rows_per_slot) + " rows of " + std::to_string(k.l2.row_bytes) +
-               " bytes a slot; both non-zero, a row whole 64-byte beats";
+               " bytes a slot; both non-zero, a row whole 64-byte beats or dividing one";
     // The derived totals are 32-bit: check them in 64 before they are formed.
     if (d.array.rows && d.array.cols) {
         constexpr std::uint64_t kMax = 0xFFFFFFFFull;

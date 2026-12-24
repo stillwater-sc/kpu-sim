@@ -538,6 +538,19 @@ if(KPU_BUILD_TESTS)
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/aflow_diff.py ${_aflow_spec}/aflow ${_aflow_spec_fresh}/aflow)
         set_tests_properties(aflow_diff_spec PROPERTIES FIXTURES_REQUIRED "aflow_spec;aflow_spec_fresh"
                              LABELS "program;driver;cycle;dmm;aflow")
+        # A 4 x 4 int8 array (#993): its L2 row is 4 bytes, a sixteenth of the mover's 64-byte beat, moved one row an
+        # L2 clock. The spec's program runs on it at L-CA, every tile L-B's, and its aflow checks.
+        set(_aflow_pe4 ${CMAKE_CURRENT_BINARY_DIR}/runs/aflow_pe4)
+        add_test(NAME kpu_run_aflow_pe4
+            COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8x8x16_t4.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_pe4.json$<SEMICOLON>--level$<SEMICOLON>cycle-accurate$<SEMICOLON>--run-dir$<SEMICOLON>${_aflow_pe4}$<SEMICOLON>--aflow$<SEMICOLON>on
+                -DEXPECT_CODE=0 -DMUST_MATCH=every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_aflow_pe4 PROPERTIES FIXTURES_SETUP aflow_pe4 LABELS "program;driver;cycle;dmm;aflow")
+        add_test(NAME aflow_check_pe4
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/aflow_check.py ${_aflow_pe4}/aflow --summary)
+        set_tests_properties(aflow_check_pe4 PROPERTIES FIXTURES_REQUIRED aflow_pe4 PASS_REGULAR_EXPRESSION "PASS"
+                             LABELS "program;driver;cycle;dmm;aflow")
         add_test(NAME occupancy_aflow_spec
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/occupancy/test_viewer_aflow.py
                     ${_aflow_spec} ${_aflow_spec_fresh})
