@@ -842,7 +842,8 @@ class OverlayPage(unittest.TestCase):
         self.assertEqual(o["instantsJoined"], o["instants"])
         page.evaluate("OccTest.show(0, 1e9)")
         drawn = page.evaluate("OccTest.outlines()")
-        self.assertTrue(any(d[1] == "slotstate" and d[2] == made["op"] for d in drawn), "B's state not outlined")
+        node = json.loads((a2 / "aflow" / "manifest.json").read_text())["nodes"][0]["node"]   # the node edited
+        self.assertEqual(sum(d[:3] == [node, "slotstate", made["op"]] for d in drawn), 1, "B's state not outlined once")
         self.assertEqual(self.errors, [])
 
     def test_a_node_only_one_record_has_is_counted_as_a_node(self):
