@@ -895,7 +895,7 @@ class CausePage(unittest.TestCase):
     """The bank causes on the page (#390 step 5b): from the checkers' report, packed (pack.py --check) and served (the
     debug server's /api/check), never computed in the page."""
 
-    def browse(self, url, wait="aflow version"):
+    def browse(self, url, wait="aflow version", route=None):
         if not getattr(self, "browser", None):   # one browser a test: Playwright's sync API starts once
             from playwright.sync_api import sync_playwright
             pw = sync_playwright().start()
@@ -907,6 +907,8 @@ class CausePage(unittest.TestCase):
             self.addCleanup(self.browser.close)
         page = self.browser.new_page(viewport={"width": 1400, "height": 900})
         page.on("pageerror", lambda e: self.errors.append(str(e)))
+        if route:
+            page.route(*route)
         page.goto(url)
         page.wait_for_function(f"document.getElementById('notes').textContent.includes({json.dumps(wait)})", timeout=30000)
         return page
@@ -1025,6 +1027,29 @@ class CausePage(unittest.TestCase):
         self.assertRegex(page.inner_text("#checksum"), r"aflow (PASS|\d+ violation)")
         text = self.click(page, "streamer", lambda i: i["node"] == node and i["command"] == b["command"])
         self.assertIn("Its bank cause:", text)
+        self.assertEqual(self.errors, [])
+
+    def test_a_served_report_of_another_state_than_the_page_read_is_not_shown(self):
+        self.need_causes()
+        sys.path.insert(0, str(HERE.parents[1] / "debug-server"))
+        import threading
+        from kpu_debug.server import make_server
+        root = self.tmp / "root"
+        root.mkdir()
+        for d in ("dflow", "aflow"):
+            shutil.copytree(self.run_dir / d, root / "run" / d)
+        srv = make_server(root, 0, poll=60)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        port = srv.server_address[1]
+        # the state the page took before it read the run is not the report's: as if the run was rewritten in between
+        other = ("**/api/state*", lambda r: r.fulfill(status=200, content_type="application/json",
+                                                     body=json.dumps({"state": "an-earlier-state"})))
+        page = self.browse(f"http://127.0.0.1:{port}/view/occupancy/index.html?bundle=/files/run/dflow/",
+                           wait="The run changed after this page read it", route=other)
+        self.assertNotIn("Bank causes", page.inner_text("#notes"))
+        self.assertTrue(page.is_hidden("#checks"))
         self.assertEqual(self.errors, [])
 
     def rep_banks(self, node):
