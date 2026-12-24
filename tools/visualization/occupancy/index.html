@@ -590,7 +590,7 @@ globalThis.OccCore = (() => {
     };
     for (const ln of L.lanes) {
       if (!(ln.kind in OVER)) continue;
-      for (const it of ln.items) put(ln.node, ln.kind, OVER[ln.kind][1](it), it);
+      for (const it of [...ln.items, ...(ln.instants || [])]) put(ln.node, ln.kind, OVER[ln.kind][1](it), it);
       // a release enters FREE, which no item draws: its mark carries it (and a signal's token)
       for (const k of ln.marks || []) put(ln.node, "slotmark", k.op.index, k);
     }
@@ -601,15 +601,18 @@ globalThis.OccCore = (() => {
       const out = new Map();
       for (const [kind, [stream]] of Object.entries({ ...OVER, slotmark: ["slots"] })) {
         const r = n.streams[stream], bk = byB.get(n.node) && byB.get(n.node).get(kind);
-        if (!r || !Array.isArray(r.pairs) || !bk) continue;
+        if (!r) continue;
+        // the report's counts and divergences, once per stream, whether or not B has an item of the kind to draw (#994)
+        if (r.first_pair) FO.first.add(n.node + ":" + kind + ":" + r.first_pair[0]);
+        if (kind !== "slotmark") {   // slots is counted once, by its states
+          FO.oneSided += (r.only_a || 0) + (r.only_b || 0);
+          const f = r.first_divergence;
+          if (f && (FO.at === null || f.a_ps < FO.at)) { FO.at = f.a_ps; FO.atB = f.b_ps; }
+        }
+        if (!Array.isArray(r.pairs) || !bk) continue;   // the outlines only: B's joined items, where B draws them
         const m = new Map();
         for (const [ia, ib] of r.pairs) if (bk.has(ib)) m.set(ia, bk.get(ib));
         out.set(kind, m);
-        if (kind === "slotmark") { if (r.first_pair) FO.first.add(n.node + ":slotmark:" + r.first_pair[0]); continue; }
-        FO.oneSided += (r.only_a || 0) + (r.only_b || 0);
-        if (r.first_pair) FO.first.add(n.node + ":" + kind + ":" + r.first_pair[0]);
-        const f = r.first_divergence;
-        if (f && (FO.at === null || f.a_ps < FO.at)) { FO.at = f.a_ps; FO.atB = f.b_ps; }
       }
       FO.nodes.set(n.node, out);
     }
@@ -771,6 +774,10 @@ globalThis.OccCore = (() => {
       ctx.globalAlpha = 1;
       hit.push({ x0, x1, y, af: it, lane: ln });
       if (ob) outlineB(ln, it, ob, y, w);   // over A's bar, at B's time
+    }
+    for (const it of ln.instants || []) {   // A's state of no length: no bar of A's, but B's joined state is outlined
+      const ob = overB(ln, it);
+      if (ob) outlineB(ln, it, ob, y, w);
     }
     for (const k of ln.marks || []) {   // a slot's tokens and credits, over its states
       const x = X(k.at);
@@ -1065,7 +1072,9 @@ globalThis.OccCore = (() => {
       }
       let marks = 0, marksJoined = 0;
       for (const ln of F.lanes) if (ln.kind === "slotstate") for (const k of ln.marks || []) { marks++; if (markB(ln, k)) marksJoined++; }
-      return { kinds, banks, marks, marksJoined, nodesOnly: FO.nodesOnly, at: FO.at, atB: FO.atB === undefined ? null : FO.atB, first: FO.first.size, differ: FO.differ };
+      let instants = 0, instantsJoined = 0;
+      for (const ln of F.lanes) for (const it of ln.instants || []) { instants++; if (overB(ln, it)) instantsJoined++; }
+      return { kinds, banks, marks, marksJoined, instants, instantsJoined, oneSided: FO.oneSided, nodesOnly: FO.nodesOnly, at: FO.at, atB: FO.atB === undefined ? null : FO.atB, first: FO.first.size, differ: FO.differ };
     },
     view: () => ({ t0: view.t0, t1: view.t1 }), cursor: () => cursor,
     // in the page's coordinates, for a click

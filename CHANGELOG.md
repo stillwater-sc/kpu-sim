@@ -626,6 +626,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   starts from an empty directory and replays its trace (`kpu_run_matmul_guide_*_l0`).
 
 ### Fixed
+- **The occupancy page's B overlay counts and outlines what it missed** (#994, from #990's review).
+  - **One-sided items:** they are counted from `aflow_diff.py`'s report even when B has no lane of their kind. If B
+    recorded no bank access, the notes used to leave A's accesses out of the count.
+  - **Zero-length slot states:** a slot state of A's entered and left on one clock is drawn as no span, but B's
+    matched state is now outlined on the slot lane.
+  - **The out-of-view test:** B is now A with every bank access 200 L2 clocks later, so the test always has a
+    divergence to hold B's outline to, and it fails if it checked none.
 - **L-CA's `.dflow` joins each L1 station's transaction to its own step** (#962). `machine_command_steps` counted a
   node's calls as its Streamer commands. A `stream` is a command too, so in M7 the first stream's command was joined
   to the pass's `call` step, and the other commands to no step. The Combiner's write of a receiver's tile was also
