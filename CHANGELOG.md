@@ -161,6 +161,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Arrays narrower than a 64-byte L2 row** (#993). A deck's L2 row may now divide the 64-byte beat instead of being
+  whole beats: 4 bytes for a 4 x 4 int8 array. The BlockMover writes such a row into L2 one a mover clock (the KPU's),
+  as it writes every row of a dense Move, and refuses a strided Move of one (a strided Move moves a row by beats).
+  Tiles stay padded to beats in L3, DRAM and on the NoC. The schedule's rate model caps the bus at one row a clock.
+  The new `kpu_dmm_1x1_pe4.json` is a 4 x 4 int8 array with 8 L2 banks, and the aflow spec's 8 x 8 x 16 matmul runs on
+  it at L-CA, every tile L-B's (`kpu_run_aflow_pe4`, `aflow_check_pe4`).
+
 - **The aflow spec record** (#390 step 6c). `tests/fixtures/aflow_spec/` checks in kpu-sim's cycle-accurate record
   of an 8 × 8 × 16 int8 matmul in 4 × 4 tiles (`tests/program/csp2/matmul_int8_8x8x16_t4.csp`), output-stationary,
   as the record the RTL's must reproduce. CI checks it, runs the program afresh, and requires `aflow_diff.py` to find

@@ -551,9 +551,10 @@ DeviceSpecification read_mesh_device(const json& obj, const std::string& where) 
                 k.l2.banks = read_dim(x, "banks", k.l2.banks, wt + ".l2");
                 k.l2.rows_per_slot = read_dim(x, "rows_per_slot", k.l2.rows_per_slot, wt + ".l2");
                 k.l2.row_bytes = read_dim(x, "row_bytes", k.l2.row_bytes, wt + ".l2");
-                if (k.l2.rows_per_slot == 0 || k.l2.row_bytes == 0 || k.l2.row_bytes % 64 != 0)
+                if (k.l2.rows_per_slot == 0 || k.l2.row_bytes == 0 || (k.l2.row_bytes % 64 != 0 && 64 % k.l2.row_bytes != 0))
                     throw SpecError("deployment: " + wt + ".l2 has " + std::to_string(k.l2.rows_per_slot) + " rows of " +
-                                    std::to_string(k.l2.row_bytes) + " bytes a slot; both non-zero, a row whole 64-byte beats");
+                                    std::to_string(k.l2.row_bytes) +
+                                    " bytes a slot; both non-zero, a row whole 64-byte beats or dividing one (#993)");
             }
             if (t.contains("streamers")) {
                 const json& x = t.at("streamers");

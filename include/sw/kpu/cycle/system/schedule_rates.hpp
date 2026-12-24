@@ -90,7 +90,9 @@ inline ScheduleRates schedule_rates(const program::platform::DeviceSpecification
         r.fill_needed[s] = r.derivation.fill_rows_per_clock(side);
     }
     r.reads_provided = std::min(double(c.l2.banks) * c.l2.read_ports * per_l2, double(c.streamer_link) / turnover);
-    const double bus = double(c.mover_bytes) / c.l2.row_bytes;
+    // rows the bus fills a mover clock (the KPU's, as the ports' rows here are an array clock's): a row's beats, or
+    // (a row narrower than the bus, #993) one row, the mover's one L2 write a clock
+    const double bus = std::min(1.0, double(c.mover_bytes) / c.l2.row_bytes);
     const double ports = double(c.l2.banks) * c.l2.write_ports * per_l2;
     const double crossing = double(c.mover_l2_link) / turnover;
     r.fill_provided = std::min({bus, ports, crossing});
@@ -99,7 +101,11 @@ inline ScheduleRates schedule_rates(const program::platform::DeviceSpecification
     if (r.fill_provided == crossing)
         lim << "the mover's crossing, " << c.mover_l2_link << " entries every " << sync << " L2 clocks";
     else if (r.fill_provided == bus)
-        lim << "the mover's bus, " << c.mover_bytes << " of a " << c.l2.row_bytes << "-byte row a clock";
+        lim << (c.mover_bytes >= c.l2.row_bytes
+                    ? "the mover's one L2 write a clock, a " + std::to_string(c.l2.row_bytes) + "-byte row of its " +
+                          std::to_string(c.mover_bytes) + "-byte bus"
+                    : "the mover's bus, " + std::to_string(c.mover_bytes) + " of a " + std::to_string(c.l2.row_bytes) +
+                          "-byte row a clock");
     else
         lim << "the L2's write ports, " << c.l2.banks << " banks x " << c.l2.write_ports << " a clock of its own";
     r.fill_limit = lim.str();

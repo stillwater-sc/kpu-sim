@@ -316,6 +316,17 @@ TEST_CASE("Only a Move of a tile's rows takes a pivot", "[cycle][l3][blockmover]
                       ContainsSubstring("only a Move of the tile's rows takes them in a pivot's order"));
 }
 
+TEST_CASE("A strided Move of a row narrower than the bus is refused: only a dense one moves a narrow row (#993)",
+          "[cycle][l3][blockmover][join]") {
+    // A strided action moves its rows by whole beats of the bus; a 16-byte row has none of a 64-byte bus.
+    const L2Program l2p{l2_move(0, tile(MatrixID::A, 0), at(0), 16, 4), l2_release(0, tile(MatrixID::A, 0))};
+    const L3Program l3p{l3_load(0, kDram, 64), l3_read(0, 64), l3_release(0)};
+    L3BmRig::Options o;
+    o.l2.row_bytes = 16;
+    CHECK_THROWS_WITH(L3BmRig(l3p, l2p, o), ContainsSubstring("is strided, by 64-byte beats, and the 16-byte row is "
+                                                              "narrower than one: only a dense action moves a narrow row"));
+}
+
 TEST_CASE("A permuted Move's pivot is whole beats of its mover's bus", "[cycle][l3][blockmover][join]") {
     // A 16-row pivot is 64 bytes: one beat of a 64-byte bus, half of a 128-byte one.
     const Permuted p;

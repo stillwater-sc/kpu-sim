@@ -225,8 +225,12 @@ TEST_CASE("node: its configuration is the deployment's cluster", "[cycle][mesh][
     auto other = d;
     other.cluster->l3_tile.block_movers.bytes_per_cycle = 32;
     CHECK_THROWS_WITH(NodeConfig::from(other, 0), ContainsSubstring("cluster.l3_tile.block_movers.bytes_per_cycle is 32"));
-    other.cluster->l3_tile.block_movers.bytes_per_cycle = 128;   // a beat must divide the L2's 64-byte row
-    CHECK_THROWS_WITH(NodeConfig::from(other, 0), ContainsSubstring("dividing the L2's 64-byte row"));
+    // A bus of whole beats divides the row, or (a row narrower than the bus, #993) is a whole number of rows: a
+    // 128-byte bus moves a 64-byte row a clock, and refuses a 192-byte row, which it neither divides nor holds whole.
+    other.cluster->l3_tile.block_movers.bytes_per_cycle = 128;
+    CHECK(NodeConfig::from(other, 0).mover_bytes == 128);
+    other.cluster->compute_tile.l2.row_bytes = 192;
+    CHECK_THROWS_WITH(NodeConfig::from(other, 0), ContainsSubstring("dividing the L2's 192-byte row, or a whole number of its rows"));
     other.cluster->compute_tile.l2.row_bytes = 128;
     CHECK(NodeConfig::from(other, 0).mover_bytes == 128);
 }
@@ -388,4 +392,16 @@ TEST_CASE("node: the schedule's rates beside the deck's L2, and the bounds they 
     CHECK(slow.reads_provided == 1.0);
     CHECK_THAT(slow.bounds.front(), ContainsSubstring("read-bound: the two sides need 2 rows a clock, the L2 serves 1"));
     CHECK_THAT(slow.bounds.back(), ContainsSubstring("the two fills need 2 rows a clock, the L2's write ports take 0.5"));
+}
+
+TEST_CASE("node: a row narrower than the mover's bus fills one row a clock, not the bus's width of them (#993)",
+          "[cycle][mesh][node][schedule]") {
+    using sw::kpu::program::platform::read_spec_file;
+    const auto d = read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1_pe4.json").device(0);
+    REQUIRE(d.cluster->compute_tile.l2.row_bytes == 4);   // a 4 x 4 int8 array's row: 4 bytes of a 64-byte bus
+    // With the L2 at the array's clock the crossing turns over in 2 clocks (2 rows a clock) and the write ports take
+    // 8: the bus is the bound, and it is the mover's one L2 write a clock, not 64 / 4 = 16 rows.
+    const ScheduleRates r = schedule_rates(d, 1.0, 1.0);
+    CHECK(r.fill_provided == 1.0);
+    CHECK_THAT(r.fill_limit, ContainsSubstring("the mover's one L2 write a clock, a 4-byte row of its 64-byte bus"));
 }
