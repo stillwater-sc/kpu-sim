@@ -131,10 +131,15 @@ def load(path):
         rows = t.get("rows")
         if type(rows) is not int or rows < 0:
             raise Unreadable(f"{name}.rows malformed")
+        f = t["file"]   # a file of the bundle: a bare name, inside it once resolved (the debug server runs this, #390 step 5b)
+        if f in ("", ".", "..") or any(ch in f for ch in "/\\:\0"):
+            raise Unreadable(f"{name}: its file {f!r} is not a file of the bundle")
         try:
-            blob = (path / t["file"]).read_bytes()
-        except OSError as e:
-            raise Unreadable(str(e))
+            if (path / f).resolve().parent != path.resolve():
+                raise Unreadable(f"{name}: its file {f!r} leaves the bundle")
+            blob = (path / f).read_bytes()
+        except (OSError, RuntimeError) as e:   # RuntimeError: a link loop, before Python 3.13
+            raise Unreadable(f"{name}: {e}")
         cols = {}
         for c in t["columns"]:
             if not isinstance(c, dict) or not isinstance(c.get("name"), str) or not isinstance(c.get("dtype"), str):

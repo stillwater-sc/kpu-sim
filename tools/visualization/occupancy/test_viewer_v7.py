@@ -286,10 +286,12 @@ process.stdout.write(JSON.stringify(out));""", encoding="utf-8")
         js.write_text("""
 const gen = { a: 0, b: 0, f: 0 }; const loaded = []; let failed = "";
 const fail = m => { failed = m; };
-const load = (files, which) => loaded.push([Object.keys(files).sort(), which]);
-let F = null;   // the aflow drawn: loadAflow sets it, and openServed names its folder for the array links (#390 step 4b)
+let F = null;
+const load = (files, which) => { loaded.push([Object.keys(files).sort(), which]); if (which === "a") F = null; };   // as the page   // the aflow drawn: loadAflow sets it, and openServed names its folder for the array links (#390 step 4b)
 const aflows = []; const loadAflow = files => { aflows.push(Object.keys(files).sort()); F = {}; };   // the aflow beside (#390 step 3)
-const ats = []; const at = ps => ats.push(ps);   // ?ps= opens the view at a clock (#390 step 4b)
+const ats = []; const at = ps => ats.push(ps);
+const checked = []; const showChecks = k => checked.push(k);   // the checkers' report, from /api/check (#390 step 5b)
+const checks = [];   // ?ps= opens the view at a clock (#390 step 4b)
 const aflowManifest = JSON.stringify({ nodes: [{ streams: { rows: "node0.rows", odd: "../y.rows", deep: "a/b.rows" } }] });
 const location = { href: "http://h/view/occupancy/index.html?ps=1234", origin: "http://h", search: "?ps=1234" };
 const manifest = JSON.stringify({ tables: { events: { file: "events.bin" }, odd: { file: "../x.bin" } } });
@@ -299,6 +301,10 @@ async function fetch(url) {
   await gate;
   if (mode === "fail") return { ok: false, status: 500 };
   if (mode === "noaflow" && String(url).includes("/aflow/")) return { ok: false, status: 404 };
+  if (String(url).startsWith("/api/check?")) {
+    checks.push(String(url));
+    return mode === "nocheck" ? { ok: false, status: 404 } : { ok: true, json: async () => ({ aflow: { summary: [] } }) };
+  }
   const text = String(url).endsWith("/aflow/manifest.json") ? aflowManifest : manifest;
   return { ok: true, text: async () => text, arrayBuffer: async () => new ArrayBuffer(1) };
 }
@@ -307,10 +313,15 @@ async function fetch(url) {
   let p = openServed("/files/run/dflow/"); release(); await p;
   const first = JSON.parse(JSON.stringify(loaded)), firstAflow = JSON.parse(JSON.stringify(aflows));
   const firstAt = ats.slice(), base = F && F.base;
-  loaded.length = 0; aflows.length = 0;
+  const firstCheck = { asked: checks.slice(), shown: checked.slice() };
+  loaded.length = 0; aflows.length = 0; checks.length = 0; checked.length = 0;
+  mode = "nocheck";       // a server with no /api/check: the page shows no report, and the load still succeeds
+  await openServed("/files/run/dflow/");
+  const nocheck = { loaded: loaded.length, aflows: aflows.length, shown: checked.slice(), failed };
+  loaded.length = 0; aflows.length = 0; checks.length = 0; checked.length = 0;
   mode = "noaflow";       // a run with no aflow/ beside its dflow/: no aflow, and no error
   await openServed("/files/run/dflow/");
-  const bare = { loaded: loaded.length, aflows: aflows.length, failed };
+  const bare = { loaded: loaded.length, aflows: aflows.length, failed, asked: checks.length };
   loaded.length = 0;
   mode = "fail";          // the next load fails (HTTP 500) ...
   p = openServed("/files/run/dflow/");
@@ -318,7 +329,7 @@ async function fetch(url) {
   await p;
   const superseded = failed;
   await openServed("http://elsewhere/dflow/");
-  process.stdout.write(JSON.stringify({ first, firstAflow, firstAt, base, bare, after: loaded, afterAflow: aflows, superseded, failed }));
+  process.stdout.write(JSON.stringify({ first, firstAflow, firstAt, base, firstCheck, nocheck, bare, after: loaded, afterAflow: aflows, superseded, failed }));
 })();""", encoding="utf-8")
         p = subprocess.run([NODE, str(js)], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -329,7 +340,13 @@ async function fetch(url) {
         # the page's ?ps= opens the view there, and the aflow's folder is named for the array page's links (#390 step 4b)
         self.assertEqual(out["firstAt"], ["1234"])
         self.assertEqual(out["base"], "/files/run/aflow/")
-        self.assertEqual(out["bare"], {"loaded": 1, "aflows": 0, "failed": ""})
+        # the checkers' report on it, from the debug server (#390 step 5b): asked for by its bundle, and shown
+        self.assertEqual(out["firstCheck"], {"asked": ["/api/check?bundle=%2Ffiles%2Frun%2Fdflow%2F"],
+                                             "shown": [{"aflow": {"summary": []}}]})
+        # a server that has none: the page is told there is no report, and the load is not failed
+        self.assertEqual(out["nocheck"], {"loaded": 1, "aflows": 1, "shown": [None], "failed": ""})
+        # no aflow beside it: no report is asked for (the causes are the aflow's)
+        self.assertEqual(out["bare"], {"loaded": 1, "aflows": 0, "failed": "", "asked": 0})
         self.assertEqual(out["after"], [])
         self.assertEqual(out["afterAflow"], [])
         self.assertEqual(out["superseded"], "")               # the superseded failure says nothing

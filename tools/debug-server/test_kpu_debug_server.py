@@ -22,6 +22,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from urllib.parse import quote
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -128,6 +129,93 @@ class ServerTest(unittest.TestCase):
         body = r.read()
         c.close()
         return r.status, r, body
+
+    # -- /api/check: the checkers' reports (#390 step 5) ---------------------------
+    def test_api_check_names_a_checker_that_cannot_read_its_record(self):
+        status, r, body = self.get("/api/check?bundle=/files/machine.dflow/")   # a stub v7 bundle: no real tables
+        self.assertEqual(status, 200)
+        self.assertEqual(r.getheader("Content-Type"), "application/json")
+        k = json.loads(body)
+        self.assertEqual(set(k), {"dflow", "aflow", "errors"})
+        self.assertIsNone(k["dflow"])   # never a pass
+        self.assertIsNone(k["aflow"])   # no aflow/ beside it
+        self.assertEqual(len(k["errors"]), 1)
+        self.assertIn("dflow_mesh_check.py could not check", k["errors"][0])
+
+    def test_api_check_decodes_the_pages_url_path(self):
+        # the page sends its bundle's URL path, percent-encoded as a URL's is: "run one" arrives as run%20one
+        d = self.root / "run one" / "dflow"
+        d.mkdir(parents=True)
+        (d / "manifest.json").write_text(json.dumps({"format": "kpu-dflow", "version": 7, "tables": {}}))
+        self.addCleanup(shutil.rmtree, self.root / "run one", True)
+        status, _, body = self.get("/api/check?bundle=" + quote("/files/run%20one/dflow/", safe=""))
+        self.assertEqual(status, 200, body)
+        self.assertIn("run one", json.loads(body)["errors"][0])
+
+    def test_api_check_says_a_run_that_changes_under_it_is_to_be_asked_again(self):
+        from unittest import mock
+        before = dict(self.srv.check_cache)
+        with mock.patch.object(server_module, "fingerprint", side_effect=FileNotFoundError("gone")):
+            status, _, body = self.get("/api/check?bundle=/files/machine.dflow/")
+        self.assertEqual(status, 503, body)
+        self.assertIn("ask again", json.loads(body)["error"])
+        self.assertEqual(self.srv.check_cache, before)   # nothing cached
+
+    def test_api_check_keeps_no_report_of_a_run_rewritten_while_it_was_checked(self):
+        from unittest import mock
+        before = dict(self.srv.check_cache)
+        states = iter([("state", 1), ("state", 2)])   # the run's files before the checkers, and after: not one state
+        with mock.patch.object(server_module, "fingerprint", side_effect=lambda dirs: next(states)):
+            status, _, body = self.get("/api/check?bundle=/files/machine.dflow/")
+        self.assertEqual(status, 503, body)
+        self.assertIn("ask again", json.loads(body)["error"])
+        self.assertEqual(self.srv.check_cache, before)
+
+    def test_api_check_keeps_no_report_when_an_aflow_appears_while_it_checks(self):
+        from unittest import mock
+        run = self.root / "growing"
+        (run / "dflow").mkdir(parents=True)
+        (run / "dflow" / "manifest.json").write_text(json.dumps({"format": "kpu-dflow", "version": 7, "tables": {}}))
+        self.addCleanup(shutil.rmtree, run, True)
+        real = server_module.check_report.checks
+
+        def checks(d, version, af):   # a writer adds the run's aflow/ while the checkers run
+            (run / "aflow").mkdir()
+            (run / "aflow" / "manifest.json").write_text("{}")
+            return real(d, version, af)
+        before = dict(self.srv.check_cache)
+        with mock.patch.object(server_module.check_report, "checks", side_effect=checks):
+            status, _, body = self.get("/api/check?bundle=/files/growing/dflow/")
+        self.assertEqual(status, 503, body)
+        self.assertEqual(self.srv.check_cache, before)
+
+    def test_api_check_runs_a_failed_check_again_and_keeps_a_clean_one(self):
+        from unittest import mock
+        calls = []
+
+        def checks(errors):
+            def run(d, version, af):
+                calls.append(d)
+                return {"dflow": None if errors else {"violations": []}, "aflow": None, "errors": errors}
+            return run
+        for errors, want in (([], 1), (["dflow_mesh_check.py could not check it: it ran past 600 s"], 2)):
+            with self.subTest(errors=errors):
+                calls.clear()
+                self.srv.check_cache = {}
+                with mock.patch.object(server_module.check_report, "checks", side_effect=checks(errors)):
+                    for _ in range(2):
+                        status, _, body = self.get("/api/check?bundle=/files/machine.dflow/")
+                        self.assertEqual(status, 200, body)
+                        self.assertEqual(json.loads(body)["errors"], errors)
+                self.assertEqual(len(calls), want)   # a clean report once per state; a failed one every time
+
+    def test_api_check_refuses_what_is_no_dflow_under_the_root(self):
+        for b in ("", "/files/", "/files/../outside/dflow/", "/files/2026-11-25-mm64/mem.mflow/", "/files/nothing/",
+                  "/elsewhere/machine.dflow/"):
+            with self.subTest(bundle=b):
+                status, _, body = self.get("/api/check?bundle=" + b)
+                self.assertEqual(status, 404, body)
+                self.assertIn("no dflow record", json.loads(body)["error"])
 
     # -- binding ---------------------------------------------------------------
     def test_it_listens_on_loopback_only(self):
