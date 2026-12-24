@@ -161,6 +161,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **B's aflow over A's on the occupancy page** (#390 step 6b). `pack.py --aflow-b` embeds a second run's aflow and
+  `aflow_diff.py --pairs`'s join of the two. The page outlines each matched bank access, slot state and Streamer
+  command of B on A's lane at B's time, with each node's first divergence in each stream in red (a slot's signal or release as a tick). **aflow divergence** frames A's
+  item and B's outline together. The page draws the join and computes none of its own.
+
 - **The bank causes on the occupancy page** (#390 step 5b). A Streamer command's inspector names the bank wait
   behind its bubble, and a bank access's inspector says which bubble its stalls were credited to, or that they were
   hidden. The bank lanes draw a credited stall thicker, in orange, and a hidden one faintly. The page reads these

@@ -126,7 +126,8 @@ function node(m, nodeEntry, bufs) {
   if (L.fires && bufs.fires) {
     const fb = view(bufs.fires);
     for (let at = 0; at + FIRE_BYTES <= fb.byteLength; at += FIRE_BYTES) {
-      const f = { fired: fb.getUint32(at, true), command: fb.getUint16(at + 40, true), binding: fb.getUint16(at + 42, true) };
+      const f = { index: fires.length, fired: fb.getUint32(at, true), command: fb.getUint16(at + 40, true),
+                  binding: fb.getUint16(at + 42, true) };   // index: its place in the stream (aflow_diff.py's pairs)
       GATES.forEach((g, i) => { f[g] = fb.getUint32(at + 4 + 4 * i, true); });
       f.merge = (f.binding & GATE_MERGE) !== 0;
       f.bound = GATES.filter((g, i) => (f.binding >> i) & 1);

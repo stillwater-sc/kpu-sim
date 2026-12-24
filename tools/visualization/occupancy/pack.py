@@ -22,6 +22,10 @@ violation each checker keeps (20 an invariant; the panel counts the rest), and a
 it names (#390 step 4c). A version-6 record's violations name steps and residencies, not events, so they open
 nothing. A checker that cannot read its record is named in the panel, not embedded as a pass.
 
+--aflow-b embeds a second run's aflow beside A's, of the same program, and aflow_diff.py's join of the two (--json
+--pairs, #390 step 6b): each matched bank access, slot operation and fire of B is outlined on A's lane at B's time,
+the first divergence in red, and the page jumps to it. A pair of records aflow_diff.py cannot join is refused.
+
 Exit codes: 0 written; 2 a record could not be read, or is not timed.
 
 SPDX-License-Identifier: MIT
@@ -31,6 +35,7 @@ Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 import argparse
 import base64
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -98,11 +103,27 @@ sys.path.insert(0, str(TRACE))
 from check_report import checks, report, violations  # noqa: E402,F401  (report: its tests call it here)
 
 
+def join(a_dir, b_dir):
+    """aflow_diff.py --json --pairs on two aflow folders: its report, the page's overlay of B on A's lanes. A record it
+    cannot read is refused (ValueError): an overlay with no join would draw nothing it could stand behind."""
+    p = subprocess.run([sys.executable, str(TRACE / "aflow_diff.py"), str(a_dir), str(b_dir), "--json", "--pairs"],
+                       capture_output=True, text=True)
+    try:
+        rep = json.loads(p.stdout)
+    except ValueError:
+        rep = {"error": (p.stderr.strip().splitlines() or ["no report"])[-1]}
+    if p.returncode not in (0, 1) or "nodes" not in rep:
+        raise ValueError(f"aflow_diff.py could not join {a_dir} and {b_dir} (exit {p.returncode}): {rep.get('error')}")
+    return rep
+
+
 def main():
     ap = argparse.ArgumentParser(description="Embed timed .dflow records in the resource-occupancy viewer.")
     ap.add_argument("bundle")
     ap.add_argument("--overlay", help="a second record of the same program, joined event by event")
     ap.add_argument("--aflow", help="the run's aflow/ folder, drawn beside A (a version-7 A, in picoseconds)")
+    ap.add_argument("--aflow-b", help="a second run's aflow/, of the same program: its bank accesses, slot operations "
+                                      "and fires drawn beside A's, joined by aflow_diff.py (#390 step 6b)")
     ap.add_argument("--check", action="store_true", help="run the checkers on A and its aflow, and embed their reports")
     ap.add_argument("-o", "--output", required=True)
     a = ap.parse_args()
@@ -113,6 +134,10 @@ def main():
         if ef and ma.get("version") != 7:
             raise ValueError(f"{a.bundle}: a version-{ma.get('version')} record, timed in cycles; an aflow is drawn "
                              "beside a run's dflow/ (version 7, in picoseconds)")
+        if a.aflow_b and not a.aflow:
+            raise ValueError("--aflow-b is drawn beside A's aflow: give --aflow too")
+        eg, mg = aflow(a.aflow_b) if a.aflow_b else (None, None)
+        ed = join(a.aflow, a.aflow_b) if a.aflow_b else None
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         print(f"pack: {e}", file=sys.stderr)
         sys.exit(2)
@@ -132,12 +157,13 @@ def main():
             sys.exit(2)
         page = page.replace(tag, f"<script>\n{code}</script>", 1)
     ek = checks(a.bundle, ma.get("version"), a.aflow) if a.check else None
-    payload = json.dumps({"a": ea, "b": eb, "f": ef, "k": ek}).replace("<", "\\u003c")
+    payload = json.dumps({"a": ea, "b": eb, "f": ef, "k": ek, "g": eg, "d": ed}).replace("<", "\\u003c")
     page = page.replace(MARKER, f"<script>window.OCC_EMBED = {payload};</script>", 1)
     Path(a.output).write_text(page, encoding="utf-8")
     print(f"pack: {a.output} ({len(page) // 1024} KiB, program {ma['program']['name']}, {ma['level']}"
           + (f", overlaid with {mb['level']}" if mb else "")
           + (f", its aflow version {mf['version']} ({len(mf['nodes'])} nodes)" if mf else "")
+          + (f", beside B's aflow ({'differs' if ed['differ'] else 'the same'})" if ed else "")
           + (f", checked: {violations(ek)} violation(s)"
              + (f", {len(ek['errors'])} checker(s) could not run" if ek['errors'] else "") if ek else "") + ")")
 

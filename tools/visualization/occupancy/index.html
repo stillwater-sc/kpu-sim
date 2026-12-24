@@ -77,6 +77,7 @@ canvas { display: block; width: 100%; touch-action: none; cursor: grab; }
   <label>Overlay (B) <input id="pickb" type="file" webkitdirectory multiple></label>
   <label>aflow <input id="pickf" type="file" webkitdirectory multiple></label>
   <button id="fold" type="button" disabled>Unfold L1</button>
+  <button id="diverge" type="button" hidden title="the aflows' first divergence, by aflow_diff.py: A's item and B's outline">aflow divergence</button>
   <label>Tile <select id="tile"><option value="-1">none</option></select></label>
   <button id="fit" type="button">Fit</button>
   <button id="first" type="button" disabled>First divergence</button>
@@ -425,6 +426,11 @@ globalThis.OccCore = (() => {
                     `${F.lanes.filter(l => l.kind === "l1" && l.member).length} L1 stream-buffer lanes. A bank access is ` +
                     "coloured by its client, a write outlined; a hairline before it is the time it was queued (its turn or its data), " +
                     "a thick stub the clocks it stalled on its bank, red for a Streamer read.",
+                    ...(FO ? [`B's aflow (${FO.producer}) is outlined on A's bank, slot and Streamer lanes at B's times, joined ` +
+                              `by aflow_diff.py: ` + (FO.differ ? `they differ` + (FO.at !== null ? `, first at ${FO.at} ps in A` +
+                              `, ${FO.atB} ps in B (outlined in red; aflow divergence frames both)` : "") + (FO.oneSided ? `; ${FO.oneSided} item(s) ` +
+                              `only one of them has, not outlined` : "") + (FO.nodesOnly ? `; ${FO.nodesOnly} node(s) only ` +
+                              `one of them has` : "") : "the same, within its tolerance")] : []),
                     KC ? "Bank causes (aflow_check, the margin rule): a stall credited to a bubble is drawn thicker, in orange; " +
                          "a hidden one faint. A Streamer command's and a bank access's inspector names them."
                        : KR ? "The checker's report gives no bank causes for this aflow (a node whose L2 was not observed " +
@@ -541,27 +547,83 @@ globalThis.OccCore = (() => {
             ...F.lanes.filter(l => !l.member || open.has(l.member))];
   }
   // The aflow record beside A: files { "manifest.json": text, <stream file>: ArrayBuffer }.
+  // An aflow folder's lanes, on A's tiles (aflow_lanes.js): A's aflow, or B's beside it.
+  function aflowLanes(files) {
+    const AD = globalThis.ArrayData, OA = globalThis.OccAflow;
+    const m = AD.manifest(JSON.parse(files["manifest.json"]));
+    const nodes = m.nodes.map(e => {
+      const bufs = {};
+      for (const [k, f] of Object.entries(e.streams)) {
+        if (!(f in files)) throw new Error("node " + e.node + " names " + f + ", which the folder does not hold");
+        bufs[k] = files[f];
+      }
+      return AD.node(m, e, bufs);
+    });
+    const names = new Map();
+    for (let t = 0; t < A.tiles; t++) names.set(A.tileName(t), t);
+    const L = OA.lanes(m, nodes, n => names.has(n) ? names.get(n) : -1);
+    L.producer = m.producer;
+    L.version = m.version;
+    return L;
+  }
+  // B's aflow over A's (#390 step 6b): aflow_diff.py's join (--pairs) names each matched item of a bank, slot and
+  // Streamer lane by its place in its stream; B's item is outlined on A's lane at B's time. The page joins nothing.
+  // FO: per node, per lane kind, A's index -> B's item; `first`, the first divergences' A items; `at`, the earliest.
+  let FO = null, drawnB = [];   // drawnB: the B outlines the last draw made, [node, kind, A's index, first]
+  const OVER = { bank: ["banks", it => it.access.index], slotstate: ["slots", it => it.op.index],
+                 streamer: ["fires", it => it.fire.index] };
+  function overlayAflow(files, report) {
+    FO = null;
+    $("diverge").hidden = true;
+    if (!files) return;
+    if (!F) { fail("Open A's aflow first, then B's.", "aflow"); return; }
+    let L;
+    try {
+      L = aflowLanes(files);
+      if (!report || !Array.isArray(report.nodes)) throw new Error("no join of the two (aflow_diff.py --json --pairs)");
+    } catch (e) { fail("Cannot draw B's aflow: " + e.message, "aflow"); header(); draw(); return; }
+    const byB = new Map();   // node -> kind -> B's index -> B's item; "slotmark": a slot's signal or release, by op
+    const put = (node, kind, key, v) => {
+      const n = byB.get(node) || new Map(); byB.set(node, n);
+      const k = n.get(kind) || new Map(); n.set(kind, k);
+      k.set(key, v);
+    };
+    for (const ln of L.lanes) {
+      if (!(ln.kind in OVER)) continue;
+      for (const it of ln.items) put(ln.node, ln.kind, OVER[ln.kind][1](it), it);
+      // a release enters FREE, which no item draws: its mark carries it (and a signal's token)
+      for (const k of ln.marks || []) put(ln.node, "slotmark", k.op.index, k);
+    }
+    FO = { nodes: new Map(), first: new Set(), at: null, producer: L.producer, differ: !!report.differ, oneSided: 0,
+           nodesOnly: 0 };
+    for (const n of report.nodes) {
+      if (!n.streams) { FO.nodesOnly++; continue; }   // a node only one record has: counted as a node, not an item
+      const out = new Map();
+      for (const [kind, [stream]] of Object.entries({ ...OVER, slotmark: ["slots"] })) {
+        const r = n.streams[stream], bk = byB.get(n.node) && byB.get(n.node).get(kind);
+        if (!r || !Array.isArray(r.pairs) || !bk) continue;
+        const m = new Map();
+        for (const [ia, ib] of r.pairs) if (bk.has(ib)) m.set(ia, bk.get(ib));
+        out.set(kind, m);
+        if (kind === "slotmark") { if (r.first_pair) FO.first.add(n.node + ":slotmark:" + r.first_pair[0]); continue; }
+        FO.oneSided += (r.only_a || 0) + (r.only_b || 0);
+        if (r.first_pair) FO.first.add(n.node + ":" + kind + ":" + r.first_pair[0]);
+        const f = r.first_divergence;
+        if (f && (FO.at === null || f.a_ps < FO.at)) { FO.at = f.a_ps; FO.atB = f.b_ps; }
+      }
+      FO.nodes.set(n.node, out);
+    }
+    $("diverge").hidden = FO.at === null;
+    header(); draw();
+  }
   function loadAflow(files) {
     if (!A) { fail("Open a record (A) first, then its aflow.", "aflow"); return; }
     // The aflow's lanes are in picoseconds: beside a record timed in cycles (version 6) they would sit on another axis.
     if (A.unit !== "ps") { fail(`An aflow is drawn beside a record timed in picoseconds (a run's dflow/, version 7); this one is in ${A.unit}.`, "aflow"); return; }
     showChecks(null);   // the panel's times are this aflow's clocks: a replacement, or a failed one, takes it down
+    overlayAflow(null);  // B's overlay is joined to this aflow's items: a replacement takes it down
     try {
-      const AD = globalThis.ArrayData, OA = globalThis.OccAflow;
-      const m = AD.manifest(JSON.parse(files["manifest.json"]));
-      const nodes = m.nodes.map(e => {
-        const bufs = {};
-        for (const [k, f] of Object.entries(e.streams)) {
-          if (!(f in files)) throw new Error("node " + e.node + " names " + f + ", which the folder does not hold");
-          bufs[k] = files[f];
-        }
-        return AD.node(m, e, bufs);
-      });
-      const names = new Map();
-      for (let t = 0; t < A.tiles; t++) names.set(A.tileName(t), t);
-      F = OA.lanes(m, nodes, n => names.has(n) ? names.get(n) : -1);   // F.clocks: each node's, for the panel
-      F.producer = m.producer;
-      F.version = m.version;
+      F = aflowLanes(files);   // F.clocks: each node's, for the panel
     } catch (e) {   // no aflow is drawn: the one before it, if any, is gone from the lanes, the notes and the fold
       F = null;
       $("fold").disabled = true;
@@ -596,7 +658,7 @@ globalThis.OccCore = (() => {
       ctx.fillRect(x, TOP - 4, 1, 4);
       ctx.fillText(String(t), x + 2, 9);
     }
-    hit = [];
+    hit = []; drawnB = [];
     const E = A.E;
     // The first divergence's cycle, marked across the lanes: it may be a credit or token, which
     // has no bar of its own.
@@ -653,12 +715,35 @@ globalThis.OccCore = (() => {
   const CLIENT_COLOR = ["--str", "--l2", "--l2", "--l3", "--cf", "--bm", "--muted"];
   const STATE_COLOR = [null, "--own", "--ready", "--reading"];
   const L1_COLOR = { write: "--str", stream: "--l2", word: "--cf", row: "--cf" };
+  // A's item's joined B item, or null (no overlay, a kind it does not join, or an item B lacks).
+  function overB(ln, it) {
+    if (!FO || !(ln.kind in OVER)) return null;
+    const m = FO.nodes.get(ln.node), k = m && m.get(ln.kind);
+    return (k && k.get(OVER[ln.kind][1](it))) || null;
+  }
+  // A slot mark's joined B mark (a signal or a release, by its operation), or null.
+  function markB(ln, k) {
+    if (!FO || ln.kind !== "slotstate" || !k.op) return null;
+    const m = FO.nodes.get(ln.node), j = m && m.get("slotmark");
+    return (j && j.get(k.op.index)) || null;
+  }
+  // B's joined item, outlined on A's lane at B's time: the first divergence of its node's stream in red.
+  function outlineB(ln, it, ob, y, w) {
+    const bx0 = X(ob.from), bx1 = Math.max(bx0 + 1, X(ob.to));
+    if (bx1 < GUTTER || bx0 > w) return;
+    const first = FO.first.has(ln.node + ":" + ln.kind + ":" + OVER[ln.kind][1](it));
+    drawnB.push([ln.node, ln.kind, OVER[ln.kind][1](it), first]);
+    ctx.strokeStyle = first ? css("--credit") : css("--b");
+    ctx.lineWidth = first ? 2 : 1;
+    ctx.strokeRect(Math.max(GUTTER, bx0) + 0.5, y + 1.5, Math.max(1, bx1 - Math.max(GUTTER, bx0)) - 1, LANE_H - 3);
+  }
   function drawAflow(ln, y, w, lit) {
     for (const it of ln.items) {
       const x0 = X(it.from), x1 = Math.max(x0 + 1, X(it.to));
       // culled on all it draws: its queued time and stalls come before its service, and may be in view without it
       const xs = Math.min(x0, it.wait != null ? X(it.wait) : x0, it.stall ? X(it.stall[0]) : x0);
-      if (x1 < GUTTER || xs > w) continue;
+      const ob = overB(ln, it);
+      if (x1 < GUTTER || xs > w) { if (ob) outlineB(ln, it, ob, y, w); continue; }   // B's time may be in view, A's not
       const on = it.tiles ? it.tiles.some(lit) : lit(it.tile), dim = sel >= 0 && !on;   // a command moves several tiles
       if (it.wait != null) {   // queued from its request (its turn or its data), a hairline
         const xw = Math.max(GUTTER, X(it.wait));
@@ -685,9 +770,21 @@ globalThis.OccCore = (() => {
       if (x1 >= GUTTER && x0 <= w && ln.kind === "bank" && it.write) { ctx.strokeStyle = css("--b"); ctx.lineWidth = 1; ctx.strokeRect(Math.max(GUTTER, x0) + 0.5, top + 0.5, Math.max(1, x1 - Math.max(GUTTER, x0) - 1), ht - 1); }
       ctx.globalAlpha = 1;
       hit.push({ x0, x1, y, af: it, lane: ln });
+      if (ob) outlineB(ln, it, ob, y, w);   // over A's bar, at B's time
     }
     for (const k of ln.marks || []) {   // a slot's tokens and credits, over its states
       const x = X(k.at);
+      const om = markB(ln, k);
+      if (om) {   // B's signal or release, a tick outlined at B's time: the first divergence in red
+        const bx = X(om.at);
+        if (bx >= GUTTER && bx <= w) {
+          const first = FO.first.has(ln.node + ":slotmark:" + k.op.index);
+          drawnB.push([ln.node, "slotmark", k.op.index, first]);
+          ctx.strokeStyle = first ? css("--credit") : css("--b");
+          ctx.lineWidth = first ? 2 : 1;
+          ctx.strokeRect(bx - 2.5, y + 0.5, 5, LANE_H - 1);
+        }
+      }
       if (x < GUTTER || x > w) continue;
       ctx.fillStyle = css(k.mark === "token" ? "--token" : "--credit");
       ctx.globalAlpha = sel >= 0 && !lit(k.tile) ? 0.3 : 1;
@@ -745,6 +842,9 @@ globalThis.OccCore = (() => {
         : wd ? `${ln.name}: the array's word into column ${wd.col}'s phase-${wd.phase} FIFO, command ${wd.command} row ${wd.row}, of ${tile} [${it.from}, ${it.to}) ps`
         : `${ln.name}: the Combiner's read of result row ${x.row} (command ${x.command}, slot ${x.slot}${x.merge ? ", a merge" : ""}) of ${tile} [${it.from}, ${it.to}) ps`;
     }
+    const ob = overB(ln, it);
+    if (ob) s += `. In B: [${ob.from}, ${ob.to}) ps, ${ob.from - it.from >= 0 ? "+" : ""}${ob.from - it.from} ps from A`;
+    else if (FO && ln.kind in OVER) s += ". B has no item joined to it";
     if (it.tile >= 0) sel = it.tile;
     $("inspector").textContent = s;
     // served beside its aflow: the array page at this item's clock, on its node (#390 step 4b)
@@ -826,6 +926,14 @@ globalThis.OccCore = (() => {
     drag = null;
   });
   $("fit").onclick = fit;
+  // The aflows' first divergence: a view framing A's item and B's outline of it, the cursor at A's time.
+  $("diverge").onclick = () => {
+    if (!FO || FO.at === null) return;
+    const lo = Math.min(FO.at, FO.atB), hi = Math.max(FO.at, FO.atB), pad = Math.max((hi - lo) * 0.2, A.cycles / 100, 1);
+    cursor = FO.at;
+    view = { t0: lo - pad, t1: hi + pad };
+    draw();
+  };
   $("fold").onclick = () => {
     if (!F) return;
     const open = !F.lanes.some(l => l.group && l.open);
@@ -938,6 +1046,27 @@ globalThis.OccCore = (() => {
   const served = new URLSearchParams(location.search).get("bundle");
   // A read-only view of the page for its tests: the view, the cursor, and where each aflow item is drawn.
   window.OccTest = {
+    outlines: () => drawnB.slice(),
+    show: (t0, t1) => { view = { t0, t1 }; draw(); },
+    // B's aflow overlay (#390 step 6b): per lane kind, A's items and those with a joined B item; the jump's times
+    overlay: () => {
+      if (!FO) return null;
+      const kinds = {};
+      for (const ln of F.lanes) {
+        if (!(ln.kind in OVER)) continue;
+        const k = kinds[ln.kind] || (kinds[ln.kind] = { items: 0, joined: 0 });
+        for (const it of ln.items) { k.items++; if (overB(ln, it)) k.joined++; }
+      }
+      // each joined bank access: [its node, A's index, B's outline's start], for the test to hold to B's own record
+      const banks = [];
+      for (const ln of F.lanes) if (ln.kind === "bank") for (const it of ln.items) {
+        const ob = overB(ln, it);
+        if (ob) banks.push([ln.node, it.access.index, ob.from]);
+      }
+      let marks = 0, marksJoined = 0;
+      for (const ln of F.lanes) if (ln.kind === "slotstate") for (const k of ln.marks || []) { marks++; if (markB(ln, k)) marksJoined++; }
+      return { kinds, banks, marks, marksJoined, nodesOnly: FO.nodesOnly, at: FO.at, atB: FO.atB === undefined ? null : FO.atB, first: FO.first.size, differ: FO.differ };
+    },
     view: () => ({ t0: view.t0, t1: view.t1 }), cursor: () => cursor,
     // in the page's coordinates, for a click
     items: kind => {
@@ -961,6 +1090,7 @@ globalThis.OccCore = (() => {
       }
     }
     if (window.OCC_EMBED.k) showChecks(window.OCC_EMBED.k);   // the checkers' reports (pack.py --check), once F is in
+    if (window.OCC_EMBED.g) overlayAflow(unpack(window.OCC_EMBED.g), window.OCC_EMBED.d);   // B's aflow (pack.py --aflow-b)
   } else if (served) openServed(served);
 })();
 </script>
