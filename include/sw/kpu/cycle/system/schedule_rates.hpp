@@ -90,8 +90,8 @@ inline ScheduleRates schedule_rates(const program::platform::DeviceSpecification
         r.fill_needed[s] = r.derivation.fill_rows_per_clock(side);
     }
     r.reads_provided = std::min(double(c.l2.banks) * c.l2.read_ports * per_l2, double(c.streamer_link) / turnover);
-    // rows the bus fills an L2 clock: a row's beats, or (a row narrower than the bus, #993) one row, the mover's
-    // one L2 write a clock
+    // rows the bus fills a mover clock (the KPU's, as the ports' rows here are an array clock's): a row's beats, or
+    // (a row narrower than the bus, #993) one row, the mover's one L2 write a clock
     const double bus = std::min(1.0, double(c.mover_bytes) / c.l2.row_bytes);
     const double ports = double(c.l2.banks) * c.l2.write_ports * per_l2;
     const double crossing = double(c.mover_l2_link) / turnover;

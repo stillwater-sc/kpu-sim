@@ -95,8 +95,8 @@ public:
     BlockMover(std::string name, Domain& d, Config cfg, const L2Program& program)
         : Component(std::move(name), d), config_(cfg) {
         // A row is whole beats of the bus, or (an array narrower than a beat, #993) a part of one that divides it:
-        // a dense Move cuts its rows from the tile buffer, one row an L2 clock, whatever its width; a strided one
-        // moves a row by beats, so it needs the wide row (checked per action below).
+        // a dense Move cuts its rows from the tile buffer, one row a mover clock (the KPU's), whatever its width; a
+        // strided one moves a row by beats, so it needs the wide row (checked per action below).
         if (cfg.slots == 0 || cfg.rows_per_slot == 0 || cfg.row_bytes == 0 || cfg.bus_bytes == 0 ||
             (cfg.row_bytes % cfg.bus_bytes != 0 && cfg.bus_bytes % cfg.row_bytes != 0) || cfg.row_buffers == 0 ||
             cfg.read_window == 0)
@@ -118,9 +118,9 @@ public:
             if ((a.kind == L2Action::Kind::Move || a.kind == L2Action::Kind::Writeback) &&
                 a.layout == L2Action::Layout::Strided && a.mover == cfg.port && cfg.row_bytes < cfg.bus_bytes)
                 throw std::invalid_argument("cycle::BlockMover " + this->name() + ": action " + std::to_string(i) +
-                                            " is strided, by " + std::to_string(cfg.bus_bytes) + "-byte beats, and the " +
-                                            std::to_string(cfg.row_bytes) + "-byte row is narrower than one: only a "
-                                            "dense action moves a narrow row");
+                                            " is strided, by " + std::to_string(cfg.bus_bytes) +
+                                            "-byte beats, and the " + std::to_string(cfg.row_bytes) +
+                                            "-byte row is narrower than one: only a dense action moves a narrow row");
             if ((a.kind != L2Action::Kind::Move && a.kind != L2Action::Kind::Writeback) ||
                 a.layout == L2Action::Layout::Strided)
                 continue;

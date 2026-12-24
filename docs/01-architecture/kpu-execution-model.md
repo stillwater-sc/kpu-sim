@@ -103,15 +103,15 @@ The compute tile's data path is **fixed at design time**, and the program adapts
   int8 array, 256 bytes for a 64 x 64 fp32 array, 64 bytes for a 16 x 16 fp32 array. The row delivers the
   array's regular cadence. Large arrays (64, 128, 256) are expected to be int8 or narrower, which keeps the row
   reasonable.
-- **A row narrower than a beat** (#993, decided 2026-12-24): a small array's row can be under the 64-byte beat of
-  L3, the NoC and the BlockMover's bus. 4 bytes for a 4 x 4 int8 array. The row then divides the beat, and the
-  BlockMover writes it into L2 **one row an L2 clock**, as it writes every row of a dense Move: L2 fills at the
-  array's own width, which is what the array consumes. Tiles stay padded to whole beats in L3, DRAM and on the NoC,
-  so nothing else changes. A strided Move moves a row by beats and is refused for a narrow row; the programs'
-  Moves are dense. The rows are not packed several to a beat: that would need a new L2 bank interleave, and a
-  narrow array's fill rate is not its bound. Such an array's L2 must still drain its results: a 4 x 4 int8 array's
-  int32 result row is 4 rows, so `kpu_dmm_1x1_pe4.json` has 8 banks (with 4, the Combiner's result FIFO overflows
-  on the 8 x 8 x 16 matmul's short K passes).
+- **A row narrower than a beat** (#993, decided 2026-12-24): a small array's row can be under the 64-byte beat of L3,
+  the NoC and the BlockMover's bus. 4 bytes for a 4 x 4 int8 array. The row then divides the beat, and the BlockMover
+  writes it into L2 **one row a mover clock** (the KPU's), as it writes every row of a dense Move: L2 fills at the
+  array's own width, which is what the array consumes. Tiles stay padded to whole beats in L3, DRAM and on the NoC, so
+  nothing else changes. A strided Move moves a row by beats and is refused for a narrow row; the programs' Moves are
+  dense. The rows are not packed several to a beat: that would need a new L2 bank interleave, and a narrow array's
+  fill rate is not its bound. Such an array's L2 must still drain its results: a 4 x 4 int8 array's int32 result row
+  is 4 rows, so `kpu_dmm_1x1_pe4.json` has 8 banks (with 4, the Combiner's result FIFO overflows on the 8 x 8 x 16
+  matmul's short K passes).
 - **A wider element takes more rows, never a wider row.** An int8 array's int32 results take 4 consecutive rows
   a result vector: lane m in rows 4m .. 4m + 3 (`L2Action::span`, `cycle/compute/l2_program.hpp`). The result path
   is as wide as a result row, so the Combiner writes a row's 4 L2 rows in one array clock, into consecutive banks,
