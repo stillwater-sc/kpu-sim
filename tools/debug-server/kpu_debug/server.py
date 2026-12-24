@@ -320,6 +320,17 @@ class Handler(BaseHTTPRequestHandler):
         up = rel.rstrip("/").rpartition("/")[0]   # the run directory, as the URL names it
         return man, self.aflow_of(up), up
 
+    @staticmethod
+    def dflow_version(man):
+        """The version of the dflow record whose manifest is `man`, or None when it is no dflow (an mflow's, say).
+        Raises OSError when the manifest goes while it is read."""
+        try:
+            m = json.loads(man.read_text(encoding="utf-8"))
+            v = m.get("version") if m.get("format") == "kpu-dflow" else None
+        except (ValueError, AttributeError):
+            return None
+        return v if isinstance(v, int) and not isinstance(v, bool) else None
+
     def aflow_of(self, up):
         return core.confine(self.root, (up + "/" if up else "") + "aflow/manifest.json")
 
@@ -343,8 +354,11 @@ class Handler(BaseHTTPRequestHandler):
         man, af, _ = run
         try:
             key = fingerprint([man.parent] + ([af.parent] if af else []))
+            version = self.dflow_version(man)
         except OSError:
             return self.send_json({"error": "the run is changing; ask again"}, HTTPStatus.SERVICE_UNAVAILABLE, head)
+        if version is None:   # what /api/check refuses, /api/state refuses too
+            return self.send_json({"error": f"no dflow record under the root at {b!r}"}, HTTPStatus.NOT_FOUND, head)
         self.send_json({"state": state_id(key)}, HTTPStatus.OK, head)
 
     def send_check(self, head):
@@ -363,13 +377,10 @@ class Handler(BaseHTTPRequestHandler):
         dirs = [man.parent] + ([af.parent] if af else [])
         try:   # the state first, so the manifest read, the checkers and the cache all answer to one state of the run
             key = fingerprint(dirs)
-            m = json.loads(man.read_text(encoding="utf-8"))
-            version = m.get("version") if m.get("format") == "kpu-dflow" else None
+            version = self.dflow_version(man)
         except OSError:   # a file went while the run was read: a run being rewritten
             return self.send_json(*changed, head)
-        except (ValueError, AttributeError):
-            version = None
-        if not isinstance(version, int):
+        if version is None:
             return self.send_json(*missing, head)
         with self.server.check_lock:
             body = self.server.check_cache.get(key)
@@ -574,17 +585,32 @@ def snapshot(root, d, dst):
         dst_st = os.fstat(dfd) if rel_ok else os.stat(d, follow_symlinks=False)
         same_dir(dst_st)
         for name in sorted(os.listdir(dfd) if rel_ok else os.listdir(d)):
+            if not rel_ok:   # by path, which follows a link: look first, and hold the open file to what was looked at
+                before = os.stat(os.path.join(d, name), follow_symlinks=False)
+                if not stat.S_ISREG(before.st_mode):
+                    continue
             try:
                 fd = os.open(name, flags, dir_fd=dfd) if rel_ok else os.open(os.path.join(d, name), flags)
             except OSError as e:
                 if e.errno in (errno.ELOOP, errno.EISDIR, errno.ENXIO):   # a link, a directory, a socket: no file of the run
                     continue
                 raise
-            with os.fdopen(fd, "rb") as f:
-                if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            try:   # the descriptor's own type, before it is wrapped: a directory or a device is skipped, and closed
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    os.close(fd)
                     continue
-                with open(dst / name, "wb") as out:
-                    shutil.copyfileobj(f, out)
+                if not rel_ok and not os.path.samestat(before, st):   # opened by path: not the file looked at
+                    raise OSError(f"{name}: replaced while it was copied")
+                f = os.fdopen(fd, "rb")
+            except BaseException:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                raise
+            with f, open(dst / name, "wb") as out:
+                shutil.copyfileobj(f, out)
         if not rel_ok:
             same_dir(dst_st)
     finally:

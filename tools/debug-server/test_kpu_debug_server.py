@@ -240,6 +240,54 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 200, body)   # fingerprinted without following a link: no 503 for every request
         self.assertEqual(len(server_module.fingerprint([run / "dflow"])), 1)   # the manifest only
 
+    def test_a_snapshot_skips_a_directory_and_closes_it(self):
+        run = self.run_dir("subdir")
+        (run / "dflow" / "older").mkdir()   # a directory beside the record's files
+        dst = Path(tempfile.mkdtemp()) / "snap"
+        self.addCleanup(shutil.rmtree, dst.parent, True)
+        fds = len(os.listdir("/proc/self/fd")) if os.path.isdir("/proc/self/fd") else None
+        for i in range(3):
+            server_module.snapshot(self.root, (run / "dflow").resolve(), dst.parent / f"s{i}")
+            self.assertEqual(sorted(p.name for p in (dst.parent / f"s{i}").iterdir()), ["manifest.json"])
+        if fds is not None:
+            self.assertEqual(len(os.listdir("/proc/self/fd")), fds)   # none left open
+
+    @unittest.skipUnless(hasattr(os, "symlink") and os.name != "nt", "symlinks")
+    def test_a_snapshot_by_path_copies_no_link_and_no_file_replaced_under_it(self):
+        from unittest import mock
+        run = self.run_dir("bypath")
+        outside = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, outside, True)
+        (outside / "secret.bin").write_bytes(b"OUTSIDE")
+        os.symlink(outside / "secret.bin", run / "dflow" / "events.bin")
+        (run / "dflow" / "steps.bin").write_bytes(b"steps")
+        dst = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, dst, True)
+        # the platform's fallback (Windows): no file opened relative to a directory handle
+        with mock.patch.object(server_module.os, "supports_dir_fd", set()):
+            server_module.snapshot(self.root, (run / "dflow").resolve(), dst / "a")
+            self.assertEqual(sorted(p.name for p in (dst / "a").iterdir()), ["manifest.json", "steps.bin"])
+            real_open = os.open
+
+            def swap(path, flags, *a, **k):   # steps.bin becomes a link out of the root between the look and the open
+                if str(path).endswith("steps.bin"):
+                    os.remove(path)
+                    os.symlink(outside / "secret.bin", path)
+                return real_open(path, flags & ~getattr(os, "O_NOFOLLOW", 0), *a, **k)
+            with mock.patch.object(server_module.os, "open", side_effect=swap):
+                with self.assertRaises(OSError):
+                    server_module.snapshot(self.root, (run / "dflow").resolve(), dst / "b")
+
+    def test_api_state_refuses_what_api_check_refuses(self):
+        run = self.root / "memflow"
+        (run / "dflow").mkdir(parents=True)
+        (run / "dflow" / "manifest.json").write_text(json.dumps({"format": "kpu-mflow", "version": 1}))
+        self.addCleanup(shutil.rmtree, run, True)
+        for api in ("state", "check"):
+            with self.subTest(api=api):
+                status, _, _ = self.get(f"/api/{api}?bundle=/files/memflow/dflow/")
+                self.assertEqual(status, 404)
+
     def test_api_check_gives_the_state_api_state_names(self):
         from unittest import mock
         run = self.run_dir("stated")
