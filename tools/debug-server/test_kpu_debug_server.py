@@ -252,6 +252,18 @@ class ServerTest(unittest.TestCase):
         if fds is not None:
             self.assertEqual(len(os.listdir("/proc/self/fd")), fds)   # none left open
 
+    @unittest.skipUnless(os.name != "nt" and hasattr(os, "geteuid") and os.geteuid() != 0, "permissions (not root)")
+    def test_a_snapshot_never_opens_a_directory_it_may_not_read(self):
+        run = self.run_dir("locked")
+        locked = run / "dflow" / "older"
+        locked.mkdir()
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o755)
+        dst = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, dst, True)
+        server_module.snapshot(self.root, (run / "dflow").resolve(), dst / "s")   # no EACCES: the directory is skipped
+        self.assertEqual(sorted(p.name for p in (dst / "s").iterdir()), ["manifest.json"])
+
     @unittest.skipUnless(hasattr(os, "symlink") and os.name != "nt", "symlinks")
     def test_a_snapshot_by_path_copies_no_link_and_no_file_replaced_under_it(self):
         from unittest import mock

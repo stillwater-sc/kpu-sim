@@ -585,10 +585,15 @@ def snapshot(root, d, dst):
         dst_st = os.fstat(dfd) if rel_ok else os.stat(d, follow_symlinks=False)
         same_dir(dst_st)
         for name in sorted(os.listdir(dfd) if rel_ok else os.listdir(d)):
-            if not rel_ok:   # by path, which follows a link: look first, and hold the open file to what was looked at
-                before = os.stat(os.path.join(d, name), follow_symlinks=False)
-                if not stat.S_ISREG(before.st_mode):
-                    continue
+            # look first, no link followed, and open only a regular file: a directory beside the record (even one this
+            # server may not read) is never opened; the open file is then held to what was looked at
+            try:
+                before = (os.stat(name, dir_fd=dfd, follow_symlinks=False) if rel_ok
+                          else os.stat(os.path.join(d, name), follow_symlinks=False))
+            except FileNotFoundError:
+                raise OSError(f"{name}: went while it was copied")
+            if not stat.S_ISREG(before.st_mode):
+                continue
             try:
                 fd = os.open(name, flags, dir_fd=dfd) if rel_ok else os.open(os.path.join(d, name), flags)
             except OSError as e:
@@ -600,7 +605,7 @@ def snapshot(root, d, dst):
                 if not stat.S_ISREG(st.st_mode):
                     os.close(fd)
                     continue
-                if not rel_ok and not os.path.samestat(before, st):   # opened by path: not the file looked at
+                if not os.path.samestat(before, st):   # replaced between the look and the open
                     raise OSError(f"{name}: replaced while it was copied")
                 f = os.fdopen(fd, "rb")
             except BaseException:
