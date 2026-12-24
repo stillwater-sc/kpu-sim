@@ -512,6 +512,37 @@ if(KPU_BUILD_TESTS)
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_aflow_diff.py ${_aflow_merge}/aflow ${_aflow_mesh}/aflow)
         set_tests_properties(aflow_diff_selftest PROPERTIES FIXTURES_REQUIRED "aflow_merge;aflow_mesh"
                              LABELS "program;driver;cycle;dmm;aflow")
+        # The spec record (#390 step 6c, tests/fixtures/aflow_spec): kpu-sim's record of the 8 x 8 x 16 matmul, checked
+        # in as the record the RTL's must reproduce. It is unpacked and checked, and the program is run afresh and joined
+        # to it: a change in the machine's timing or placement shows here first, and an intended one re-records the spec
+        # (its README). The spec and the fresh run are viewer fixtures too.
+        set(_aflow_spec ${CMAKE_CURRENT_BINARY_DIR}/aflow_spec/os_8x8x16_t4)
+        set(_aflow_spec_fresh ${CMAKE_CURRENT_BINARY_DIR}/runs/aflow_spec_fresh)
+        add_test(NAME aflow_spec_extract
+            COMMAND ${CMAKE_COMMAND} -DARCHIVE=${CMAKE_SOURCE_DIR}/tests/fixtures/aflow_spec/os_8x8x16_t4.tar.gz
+                    -DDEST=${CMAKE_CURRENT_BINARY_DIR}/aflow_spec -P ${CMAKE_SOURCE_DIR}/tests/fixtures/v6/extract_v6.cmake)
+        set_tests_properties(aflow_spec_extract PROPERTIES FIXTURES_SETUP aflow_spec LABELS "program;driver;cycle;dmm;aflow")
+        add_test(NAME aflow_check_spec
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/aflow_check.py ${_aflow_spec}/aflow --summary)
+        set_tests_properties(aflow_check_spec PROPERTIES FIXTURES_REQUIRED aflow_spec PASS_REGULAR_EXPRESSION "PASS"
+                             LABELS "program;driver;cycle;dmm;aflow")
+        add_test(NAME kpu_run_aflow_spec_fresh
+            COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_8x8x16_t4.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json$<SEMICOLON>--level$<SEMICOLON>cycle-accurate$<SEMICOLON>--run-dir$<SEMICOLON>${_aflow_spec_fresh}$<SEMICOLON>--aflow$<SEMICOLON>on
+                -DEXPECT_CODE=0 -DMUST_NOT_MATCH=TRUNCATED
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_aflow_spec_fresh PROPERTIES FIXTURES_SETUP aflow_spec_fresh
+                             LABELS "program;driver;cycle;dmm;aflow")
+        # aflow_diff exits 0 only when the two are the same, to the picosecond: 1 is drift from the spec, 2 unreadable
+        add_test(NAME aflow_diff_spec
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/aflow_diff.py ${_aflow_spec}/aflow ${_aflow_spec_fresh}/aflow)
+        set_tests_properties(aflow_diff_spec PROPERTIES FIXTURES_REQUIRED "aflow_spec;aflow_spec_fresh"
+                             LABELS "program;driver;cycle;dmm;aflow")
+        add_test(NAME occupancy_aflow_spec
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/occupancy/test_viewer_aflow.py
+                    ${_aflow_spec} ${_aflow_spec_fresh})
+        set_tests_properties(occupancy_aflow_spec PROPERTIES FIXTURES_REQUIRED "aflow_spec;aflow_spec_fresh"
+                             LABELS "program;driver;cycle;dmm;aflow;viewer")
         # The occupancy page's aflow lanes (#390 step 3): the banks, the slots and the L1 stream buffers beside the run's
         # dflow, under Node against the checker's reading, and the page served in a headless Chromium (else it skips).
         add_test(NAME occupancy_aflow_lanes

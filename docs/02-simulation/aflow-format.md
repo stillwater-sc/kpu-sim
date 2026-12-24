@@ -565,7 +565,9 @@ are places in each record's stream, in file order, and `first_pair` is the first
 page's overlay of B on A draws these pairs (`pack.py --aflow-b`).
 
 The tool exits 0 when the two records are the same within the tolerance, 1 when they differ, and 2 when a record
-cannot be read. It is a debugging tool, as `dflow_diff.py` is. CI checks each record on its own.
+cannot be read. It is a debugging tool, as `dflow_diff.py` is, with one use in CI: `tests/fixtures/aflow_spec/`
+holds kpu-sim's record of an 8 × 8 × 16 matmul, the record the RTL's must reproduce, and `aflow_diff_spec`
+requires a fresh run of its program to be the same as it. An RTL record is compared against the same spec.
 
 ## Viewing it
 
