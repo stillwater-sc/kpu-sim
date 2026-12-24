@@ -539,6 +539,12 @@ if(KPU_BUILD_TESTS)
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/aflow_diff.py ${_aflow_spec}/aflow ${_aflow_spec_fresh}/aflow)
         set_tests_properties(aflow_diff_spec PROPERTIES FIXTURES_REQUIRED "aflow_spec;aflow_spec_fresh"
                              LABELS "program;driver;cycle;dmm;aflow")
+        # aflow_diff joins the banks, slots and fires only: the fresh record's own invariants, all its streams, are
+        # checked too (CodeRabbit on #999)
+        add_test(NAME aflow_check_spec_fresh
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/aflow_check.py ${_aflow_spec_fresh}/aflow --summary)
+        set_tests_properties(aflow_check_spec_fresh PROPERTIES FIXTURES_REQUIRED aflow_spec_fresh
+                             PASS_REGULAR_EXPRESSION "PASS" LABELS "program;driver;cycle;dmm;aflow")
         add_test(NAME occupancy_aflow_spec
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/occupancy/test_viewer_aflow.py
                     ${_aflow_spec} ${_aflow_spec_fresh})
