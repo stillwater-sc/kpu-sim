@@ -118,6 +118,18 @@ class PassSelfTest(unittest.TestCase):
             frame[lane].update(command=stream, left=16, credit=0, streamed_k=0xFFFF, loaded=0)
         self.fails("A6")
 
+    def test_a_stream_row_overwritten_before_a_pass_takes_it_fails_A26(self):   # CodeRabbit on #1004
+        # An earlier stream row in lane 5, no pass taking it, then the row the pass takes written over it. Both before
+        # a window that opens later, so the lane frames show neither write: the port check alone sees it.
+        if self.b.manifest["window"]["from"] <= self.held[0]["written"]:
+            self.skipTest("the overwrite is A6's to see when the window shows the write (the windowed record's case)")
+        h = self.held[0]
+        w = dict(h, index=len(self.b.rows), issued=h["issued"] - 30, returned=h["returned"] - 30,
+                 written=h["written"] - 30, first_out=t.ac.NEVER, last_out=t.ac.NEVER)   # held, nothing streamed
+        self.b.rows.append(w)
+        got = self.fails("A26", also=("A14", "A25"))   # a second row of one stream breaks its command's rules too
+        self.assertTrue(any("is held in it and no pass starts it" in v["message"] for v in got), got[:5])
+
     def test_a_pass_that_names_no_lanes_is_unreadable(self):
         del self.pass_["lane"]
         code, rep, err = t.run(self.b.save())

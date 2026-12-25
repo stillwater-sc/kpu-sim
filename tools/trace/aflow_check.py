@@ -627,7 +627,7 @@ def _records(raw, bad, st, keys, name):
     return [dict(zip(keys, st.unpack_from(raw, i))) for i in range(0, len(raw) - st.size + 1, st.size)]
 
 
-def _check_ports(bad, rows, results, rwords):
+def _check_ports(bad, rows, results, rwords, streams=frozenset(), held=None):
     """A26 on a version-5 node: each L1 stream buffer has one port in and one out, each one-way (#975). An A, B or
     init lane's in-port (the Streamer's write) takes one vector a clock, and only when the lane has streamed out the
     vector before it (one buffer a lane, a vector deep: A18), bar a seamless write in the clock that vector's last
@@ -651,6 +651,12 @@ def _check_ports(bad, rows, results, rwords):
                 end = a["last_out"]
             elif a["first_out"] != NEVER:
                 end = a["first_out"] + (a["elements"] - 1 if a["side"] in "AB" else 0)
+            elif a["side"] in "AB" and a["command"] in streams:   # #1001: a stream's row is held until its pass
+                if a["index"] not in (held or {}):   # starts it, at its fire + 1 (A8); one no pass takes stays
+                    bad("A26", f"{what}, while row {a['index']}, a stream's (command {a['command']}), is held in it "
+                               "and no pass starts it (CodeRabbit on #1004)")
+                    continue
+                end = held[a["index"]][1] + a["elements"]
             elif a["side"] in "AB":   # written, its stream all past the record: A8 streams it from written + 1
                 end = a["written"] + a["elements"]   # (CodeRabbit on #982)
             else:
@@ -1225,7 +1231,7 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
     if L.receiver:
         receiver_sum = _check_receiver(bad, node, results, rwords, fifos, inside, rec_end, rec_cut, failed)
     if L.depths:
-        _check_ports(bad, rows, results, rwords)
+        _check_ports(bad, rows, results, rwords, {c for c in commands if kind(c) == "stream"}, held)
     pes_view = memoryview(raw["pes"])
     for t, (at, count) in pes_index.items():   # the entries' places only: unpacked as tuples, not decoded into records
         seen, prev = set(), None
