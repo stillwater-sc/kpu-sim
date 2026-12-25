@@ -537,7 +537,10 @@ function drawArray() {
   // The east receiver (version 8, #1001), east of the array: a row of cells per array row, an element a cell in its
   // pass's colour, the first in on the left; a marker at its east end when the Combiner writes the row into the L2.
   const E = N.east, ex = E ? AD.east(N, S.t) : null;
-  const eShown = E ? Math.min(32, Math.max(1, ...E.rows.map(r => r.elements))) : 0, es = Math.max(2, Math.min(6, Math.floor(s / 2)));
+  // the longest row by a loop: a spread of every row overflows the engine's argument limit (CodeRabbit on #1006)
+  let eLongest = 1;
+  if (E) for (const r of E.rows) if (r.elements > eLongest) eLongest = r.elements;
+  const eShown = E ? Math.min(32, eLongest) : 0, es = Math.max(2, Math.min(6, Math.floor(s / 2)));
   const left = capA * bs + 10, top = y0 + 8 + capB * bs + 8, H = top + R * s + 20;
   const eLeft = left + C * s + 10, W = left + C * s + 20 + (E ? eShown * es + 16 : 0);
   const dpr = window.devicePixelRatio || 1;
@@ -603,8 +606,12 @@ function drawArray() {
       const y = top + i * s + Math.max(0, (s - es) / 2), h = Math.min(es, s) - 1;
       g.fillStyle = css("--empty"); g.fillRect(eLeft, y, eShown * es - 0.5, h);
       let c = 0;
-      for (const r of ex.rows[i]) for (let k = 0; k < r.held && c < eShown; k++, c++) {
-        g.fillStyle = tileColour(r.command); g.fillRect(eLeft + c * es, y, es - 0.5, h);
+      for (const r of ex.rows[i]) {
+        // a row whose count the window did not record: outlined in its colour, its count unknown, not empty
+        if (r.unseen) { g.strokeStyle = tileColour(r.command); g.strokeRect(eLeft + 0.5, y + 0.5, eShown * es - 1.5, h - 1); continue; }
+        for (let k = 0; k < r.held && c < eShown; k++, c++) {
+          g.fillStyle = tileColour(r.command); g.fillRect(eLeft + c * es, y, es - 0.5, h);
+        }
       }
       if (ex.rows[i].reduce((n, r) => n + r.held, 0) > eShown) { g.fillStyle = css("--fault"); g.fillRect(eLeft + eShown * es - 1, y, 1, h); }
     }
@@ -665,7 +672,7 @@ function drawArray() {
     (rx ? " · receiving buffer: " + rx.cols.reduce((n, c) => n + c[0].length + c[1].length, 0) + " words held, " +
           rx.written.length + " rows written into the L2" : "") +
     (ex ? " · east receiver: " + ev["east-out"].length + " elements leaving the east edge, " +
-          ex.rows.reduce((n, rs) => n + rs.reduce((m, r) => m + r.held, 0), 0) + " held, " + ex.written.length +
+          AD.eastHeld(ex) + ", " + ex.written.length +
           " rows written into the L2" : "");
 }
 $("array").addEventListener("mousemove", ev => {

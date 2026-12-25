@@ -259,6 +259,21 @@ out([x.unseen, A.describeEast(N, %d, %d).lines[0]]);""" % (r["whole"], r["whole"
                                                           r["whole"] - 1, r["lane"]))
         self.assertEqual(u[0], True)
         self.assertIn("before the recording's window, not recorded", u[1])
+        # The footer names it, not a count of none (CodeRabbit on #1006).
+        f = node("""
+N.from = %d;
+for (const [key, a] of N.east.arrivals) N.east.arrivals.set(key, a.filter(x => x.at - 1 >= N.from));
+out(A.eastHeld(A.east(N, %d)));""" % (r["whole"], r["whole"] - 1))
+        self.assertRegex(f, r"^\d+ held \(and \d+ rows? whose count the window did not record\)$")
+
+    def test_stepping_stops_at_each_east_arrival_and_write(self):   # CodeRabbit on #1006
+        if not self.r["east"]:
+            self.skipTest("the fixture has no east receiver rows")
+        want = sorted({e["clock"] + 1 for e in self.r["edges"] if e["edge"] == ac.EAST_OUT} |
+                      {r["written"] for r in self.r["east"] if r["written"] != ac.NEVER})
+        got = node("const a = new Set(A.activity(N)); out(%s.filter(t => t >= N.from && t <= N.to && !a.has(t)));"
+                   % json.dumps(want))
+        self.assertEqual(got, [], "east clocks Shift-stepping skips")
 
     def test_the_east_receivers_hover_names_its_pass_row(self):
         if not self.r["east"]:

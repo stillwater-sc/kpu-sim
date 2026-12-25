@@ -474,9 +474,16 @@ function bufferDepth(N, side) {
 // The next and previous clock with anything recorded (a PE frame, a lane frame or an edge event), for stepping
 // past idle stretches.
 function activity(N) {
-  // the receiving buffer's too (version 4): a row's write can come after the last result leaves the array
-  const X = N.receiver;
+  // the receiving buffer's too (version 4): a row's write can come after the last result leaves the array; and the
+  // east receiver's (version 8): each element's arrival, the clock after it left the east edge, and each row's write
+  // (CodeRabbit on #1006). Only the recorded clocks: a row's write past the window is not one.
+  const X = N.receiver, E = N.east;
   const s = new Set([...N.pesClocks, ...N.laneClocks, ...N.edgesAt.keys(), ...(X ? [...X.fifosAt.keys(), ...X.written.keys()] : [])]);
+  const add = t => { if (t >= N.from && t <= N.to) s.add(t); };
+  if (E) {
+    for (const a of E.arrivals.values()) for (const x of a) add(x.at);
+    for (const t of E.written.keys()) add(t);
+  }
   return [...s].sort((a, b) => a - b);
 }
 function nextActive(clocks, t, dir) {
@@ -771,6 +778,13 @@ function east(N, t) {
     }));
   return { rows, written: X.written.get(t) || [] };
 }
+// The east receiver's held count for the footer: a row whose count the window did not record is named, not
+// counted as none (CodeRabbit on #1006).
+function eastHeld(ex) {
+  let n = 0, unseen = 0;
+  for (const rs of ex.rows) for (const r of rs) { if (r.unseen) unseen++; else n += r.held; }
+  return n + " held" + (unseen ? " (and " + unseen + " row" + (unseen > 1 ? "s" : "") + " whose count the window did not record)" : "");
+}
 // Row i's east receiver at clock t, for the hover: what it holds, and the row written from it this clock.
 function describeEast(N, t, i) {
   const x = east(N, t);
@@ -829,7 +843,7 @@ function describeTile(N, t) {
   return { title: "command " + t.command, lines };
 }
 
-const API = { occupancyHref, NEVER, LAYOUT, CLIENTS, SLOT_STATES, SLOT_OPS, GATES, GATE_WORDS, arraySchedule, describeTile, receiver, fifoFrame, describeReceiver, east, describeEast, waitCause, rowWords, LOC, LOC_NAMES, EDGE, EDGE_NAMES, PE_FLAG, ROW_FLAG, ALU_CLASSES,
+const API = { occupancyHref, NEVER, LAYOUT, CLIENTS, SLOT_STATES, SLOT_OPS, GATES, GATE_WORDS, arraySchedule, describeTile, receiver, fifoFrame, describeReceiver, east, eastHeld, describeEast, waitCause, rowWords, LOC, LOC_NAMES, EDGE, EDGE_NAMES, PE_FLAG, ROW_FLAG, ALU_CLASSES,
               manifest, node, pes, grid, dominant, lanes, edgesAt, laneKey, phases, extent, slack, schedule, jumps, fault,
               nodeFor, clockOf, openClock, bufferDepth, activity, nextActive, commandStep, commandParam, dflowHref,
               describeRow, describeEntry, formatValue, systemOf, entryValue, entryAt, partialSums, laneValues };
