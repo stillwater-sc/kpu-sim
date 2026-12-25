@@ -597,25 +597,22 @@ if(KPU_BUILD_TESTS)
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_aflow_check_pass.py ${_aflow_m7_window}/aflow)
         set_tests_properties(aflow_check_pass_selftest_window PROPERTIES FIXTURES_REQUIRED aflow_m7_window
                              LABELS "program;driver;cycle;dmm;aflow")
-        # The array page names a pass's wait as its lanes held, not a tile. Its other tests read a gemm's record (the
-        # page on a pass, its held lanes and its east receiver, is #1001's steps 3 and 4).
-        add_test(NAME array_view_pass_wait
-            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/array/test_viewer.py
-                    ${_aflow_m7_pass_collect}/aflow -k pass_waits)
-        set_tests_properties(array_view_pass_wait PROPERTIES FIXTURES_REQUIRED aflow_m7_pass_collect
-                             LABELS "program;driver;cycle;dmm;aflow;viewer")
-        # Both pages draw the east receiver (#1001 step 3b): the array page east of the array, with its hover (the
-        # browser check skips without Playwright), and the occupancy page a lane per row a pass hands it.
-        add_test(NAME array_view_east
-            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/array/test_viewer.py
-                    ${_aflow_m7_pass_collect}/aflow -k east)
-        set_tests_properties(array_view_east PROPERTIES FIXTURES_REQUIRED aflow_m7_pass_collect
-                             LABELS "program;driver;cycle;dmm;aflow;viewer")
-        add_test(NAME occupancy_aflow_east
-            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/occupancy/test_viewer_aflow.py
-                    ${_aflow_m7_pass_collect} -k east)
-        set_tests_properties(occupancy_aflow_east PROPERTIES FIXTURES_REQUIRED aflow_m7_pass_collect
-                             LABELS "program;driver;cycle;dmm;aflow;viewer")
+        # Both pages' whole suites on the pass rungs (#1001 step 4): a pass's wait named as its lanes held, its held
+        # rows streaming when the pass starts them, no product and no north result (those tests say so and skip),
+        # the east receiver on both pages, and the Streamer's bar for a pass from its fire to the rows it starts. The
+        # browser checks skip without Playwright.
+        foreach(_rung m6_stream_pass m7_pass_collect)
+            add_test(NAME array_view_${_rung}
+                COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/array/test_viewer.py
+                        ${_aflow_${_rung}}/aflow)
+            set_tests_properties(array_view_${_rung} PROPERTIES FIXTURES_REQUIRED aflow_${_rung}
+                                 LABELS "program;driver;cycle;dmm;aflow;viewer")
+            add_test(NAME occupancy_aflow_${_rung}
+                COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/occupancy/test_viewer_aflow.py
+                        ${_aflow_${_rung}})
+            set_tests_properties(occupancy_aflow_${_rung} PROPERTIES FIXTURES_REQUIRED aflow_${_rung}
+                                 LABELS "program;driver;cycle;dmm;aflow;viewer")
+        endforeach()
         add_test(NAME occupancy_aflow_spec
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/occupancy/test_viewer_aflow.py
                     ${_aflow_spec} ${_aflow_spec_fresh})

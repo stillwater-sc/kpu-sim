@@ -174,14 +174,19 @@ function streamer(N, kpu, end, rowTile, truncated) {
   const lane = { name: "streamer[" + n + "]", kind: "streamer", node: n, items: [] };
   for (const f of N.fires) {
     if (f.fired === NEVER) continue;
-    const rows = byCmd.get(f.command) || [];
+    // A pass has no rows of its own (#1001 step 4): its elements are the held stream rows it starts, each A row on its
+    // lanes streaming the clock after its fire (A8).
+    const cmd = N.commands.find(c => c && c.id === f.command);
+    const rows = cmd && cmd.pass && Number.isInteger(cmd.lane)
+      ? N.rows.filter(r => r.side === "A" && r.lane >= cmd.lane && r.lane < cmd.lane + (cmd.a_lanes || 0) && r.first_out === f.fired + 1)
+      : byCmd.get(f.command) || [];
     let last = -1, cut = false;
     for (const r of rows) {
       const t = r.last_out !== NEVER ? r.last_out : r.side === "I" && r.written !== NEVER ? r.written : NEVER;
       if (t === NEVER) cut = true; else last = Math.max(last, t);
     }
     if (truncated) {   // its rows after the cut are not in the record (CodeRabbit's local review of #390 step 4a)
-      if (!commandComplete(N.commands.find(c => c.id === f.command), N.laneDepth, rows)) cut = true;
+      if (!commandComplete(cmd, N.laneDepth, rows)) cut = true;
     }
     const from = kpu(f.fired);
     const to = cut || last < 0 ? Math.max(kpu(f.fired + 1), end) : kpu(last + 1);

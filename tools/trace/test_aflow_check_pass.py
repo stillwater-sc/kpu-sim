@@ -63,6 +63,25 @@ class PassSelfTest(unittest.TestCase):
         self.held[0]["first_out"] += 1   # its pass starts it the clock after its fire, not two after
         self.fails("A8")
 
+    # #1001 step 4: a pass's element is no product, so the PE keeps its accumulator as it was.
+    def pass_a(self):   # a clock and PE where the pass's A is, with no accumulator entry
+        for t_ in sorted(self.b.pes):
+            for e in self.b.pes[t_]:
+                if e["loc"] == t.ac.LOC_A and e["command"] == self.pass_["id"]:
+                    return t_, e
+        self.fail("no A of the pass in the record")
+
+    def test_a_pass_records_no_accumulator(self):
+        mine = [e for es in self.b.pes.values() for e in es if e["command"] == self.pass_["id"] and e["loc"] == t.ac.LOC_ACC]
+        self.assertEqual(mine, [], "the recorder names no accumulator for a pass's element")
+
+    def test_a_pass_with_an_accumulator_entry_fails_A5(self):
+        t_, e = self.pass_a()   # the recorder before #1001 step 4: an accumulator entry, a MAC, for a pass's element
+        at = self.b.pes[t_].index(e)
+        self.b.pes[t_].insert(at + 1, dict(e, loc=t.ac.LOC_ACC, flags=0, value=0))
+        got = self.fails("A5")
+        self.assertTrue(any("a pass makes no product" in v["message"] for v in got), got[:3])
+
     def test_a_held_lane_streaming_before_its_pass_fails_A6(self):
         at = self.held[0]["written"] + 1   # the clock after its write: held, nothing streamed
         lane = self.b.lanes[at][5]

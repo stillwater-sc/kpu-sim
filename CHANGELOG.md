@@ -654,6 +654,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A pass's elements were recorded as products** (#1001 step 4). The PE array's observer recorded an accumulator
+  entry for each pass element, a MAC, and left the accumulator open after it, so the aflow record and the PE-array
+  page showed a pass as a gemm with an accumulator. The machine itself made no product. A pass's element now records
+  none, and the PE keeps its accumulator as it was. `aflow_check.py`'s A5 refuses an accumulator of a pass's command,
+  and A12 leaves a pass's elements out of the MAC check. The pages' tests run whole on both pass rungs:
+  - the array page's buffer test finds a held row's elements by lane and element, not at its write;
+  - its north-receiver and reduction tests say why they skip on a pass;
+  - the occupancy page's Streamer bar for a pass runs from its fire to the last element out of the held rows it
+    starts, not to the record's end.
+
 - **A pass's held rows in the aflow record** (#1001 step 2). The identity pass rungs (`m6_stream_pass`,
   `m7_pass_collect`) failed `aflow_check` with 1044 and 2104 violations. The triage found no machine fault: every
   violation was a gemm rule applied to a pass. A stream's row is held in its lane, and the pass starts its lanes the
