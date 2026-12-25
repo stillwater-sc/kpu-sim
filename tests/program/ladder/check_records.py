@@ -126,6 +126,8 @@ def edit_aflow(bundle, e):
     if len(hits) <= e.get("nth", 0):
         raise ValueError(f"{e['stream']} has {len(hits)} records with {where}, not record {e.get('nth', 0)}")
     i = hits[e.get("nth", 0)]
+    if e["field"] not in keys:   # else the value is set beside the record and never packed (the local review)
+        raise KeyError(f"{e['stream']}'s records have no field {e['field']}: {', '.join(keys)}")
     v = e["value"]
     recs[i][e["field"]] = recs[i][e["field"]] + v["add"] if isinstance(v, dict) else v
     st.pack_into(b, i * st.size, *(recs[i][k] for k in keys))
