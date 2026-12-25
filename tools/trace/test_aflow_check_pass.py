@@ -89,12 +89,24 @@ class PassSelfTest(unittest.TestCase):
         got = self.fails("A14")
         self.assertTrue(any("a pass of 15 elements" in v["message"] for v in got), got[:5])
 
-    def test_a_stream_that_names_no_lane_is_unreadable(self):
+    def test_a_stream_that_names_half_its_lane_is_unreadable(self):
         stream = next(c for c in self.b.manifest["nodes"][0]["commands"] if c.get("stream"))
-        del stream["lane"]
+        del stream["lane"]   # its side, and no lane
         code, rep, err = t.run(self.b.save())
         self.assertEqual(code, 2, err)
         self.assertIn("is a stream and does not say its side", err)
+
+    def test_a_stream_on_another_side_is_unreadable(self):
+        next(c for c in self.b.manifest["nodes"][0]["commands"] if c.get("stream"))["side"] = "C"
+        code, rep, err = t.run(self.b.save())
+        self.assertEqual(code, 2, err)
+
+    def test_a_record_from_step_1_naming_no_stream_lanes_reads(self):   # its streams marked, their lanes not
+        for c in self.b.manifest["nodes"][0]["commands"]:
+            if c.get("stream"):
+                del c["side"], c["lane"]
+        code, rep, err = t.run(self.b.save())
+        self.assertEqual(code, 0, (err, rep.get("violations", [])[:3] if rep else None))
 
     def test_a_lane_still_full_after_its_pass_started_it_fails_A6(self):   # the local review of step 2, its second
         # The review's case: the lane kept full and still from the pass's start to the record's last complete clock,

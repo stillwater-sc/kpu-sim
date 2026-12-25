@@ -377,11 +377,16 @@ def load(bundle):
                 by_id[cid]["lanes"] = range(first, first + h)
                 by_id[cid]["k"] = c.get("k")   # each lane's row holds exactly k elements (streamer.hpp)
             if c.get("stream") is True:   # the lane it holds its row in (#1001)
+                # A record from #1001's step 1 marks its streams without naming their lanes: its rows are read as they
+                # are (CodeRabbit's local review of #1004). A side or lane that is named must be one.
                 lane = _int(c.get("lane"), 0, 0xFFFF)
-                if c.get("side") not in ("A", "B") or lane is None:
+                if "side" not in c and "lane" not in c:
+                    by_id[cid]["side"] = by_id[cid]["lane"] = None
+                elif c.get("side") not in ("A", "B") or lane is None:
                     raise Unreadable(f"node {n.get('node')!r}: command {cid} is a stream and does not say its side "
                                      f"(A or B) and lane (#1001)")
-                by_id[cid]["side"], by_id[cid]["lane"] = c["side"], lane
+                else:
+                    by_id[cid]["side"], by_id[cid]["lane"] = c["side"], lane
             if L.receiver:   # version 4: a result tile's rows (A15, A17), and whether it is the array's
                 h = _int(c.get("a_lanes", 0), 0, 0xFFFF)
                 if h is None or not isinstance(c.get("vector"), bool):
@@ -1542,7 +1547,7 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
                       f"{w['issued']}")
         if w["side"] in "AB" and kind(w["command"]) == "stream":
             own = commands[w["command"]]
-            if (w["side"], w["lane"]) != (own["side"], own["lane"]):   # #1001: its command names the lane it holds
+            if own["side"] is not None and (w["side"], w["lane"]) != (own["side"], own["lane"]):   # #1001: its command names the lane it holds
                 bad("A8", f"{ident}: its stream, command {w['command']}, holds its row in {own['side']} lane "
                           f"{own['lane']}, not {w['side']} lane {w['lane']}")
         if w["side"] in "AB" and kind(w["command"]) == "stream" and w["index"] not in held:
