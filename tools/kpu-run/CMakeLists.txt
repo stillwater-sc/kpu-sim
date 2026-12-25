@@ -604,6 +604,18 @@ if(KPU_BUILD_TESTS)
                     ${_aflow_m7_pass_collect}/aflow -k pass_waits)
         set_tests_properties(array_view_pass_wait PROPERTIES FIXTURES_REQUIRED aflow_m7_pass_collect
                              LABELS "program;driver;cycle;dmm;aflow;viewer")
+        # Both pages draw the east receiver (#1001 step 3b): the array page east of the array, with its hover (the
+        # browser check skips without Playwright), and the occupancy page a lane per row a pass hands it.
+        add_test(NAME array_view_east
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/array/test_viewer.py
+                    ${_aflow_m7_pass_collect}/aflow -k east)
+        set_tests_properties(array_view_east PROPERTIES FIXTURES_REQUIRED aflow_m7_pass_collect
+                             LABELS "program;driver;cycle;dmm;aflow;viewer")
+        add_test(NAME occupancy_aflow_east
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/occupancy/test_viewer_aflow.py
+                    ${_aflow_m7_pass_collect} -k east)
+        set_tests_properties(occupancy_aflow_east PROPERTIES FIXTURES_REQUIRED aflow_m7_pass_collect
+                             LABELS "program;driver;cycle;dmm;aflow;viewer")
         add_test(NAME occupancy_aflow_spec
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/occupancy/test_viewer_aflow.py
                     ${_aflow_spec} ${_aflow_spec_fresh})

@@ -633,7 +633,7 @@ requires a fresh run of its program to be the same as it. An RTL record is compa
 ## Viewing it
 
 On the debug server, a run's `aflow` artifact links to the PE-array view (`tools/visualization/array/`), and so
-does the Machine view's card for a `pe_array` block. It reads versions 1 to 7, and draws each side's stream buffers at their depth. The view has these panels on one clock:
+does the Machine view's card for a `pe_array` block. It reads versions 1 to 8, and draws each side's stream buffers at their depth. The view has these panels on one clock:
 - **The L1 stream-buffer schedule:** each L2 row's read, wait (its slack), parallel write and element stream, a
   row per lane. It shows the writes' staircase, the narrowest slack and the bubbles.
 - **The array:** each PE's six locations, with the stream buffers filling and emptying at the west and north
@@ -648,6 +648,15 @@ does the Machine view's card for a `pe_array` block. It reads versions 1 to 7, a
   across its tile's columns. A column's hover lists its FIFOs tile by tile, and the rows written. The array schedule
   adds each tile's **rows-written** span under its tile, in its colour, from its first row's write to its last; its
   hover counts the rows that waited whole for the L2.
+- **The east receiver** (a version-8 record, #1001), east of the array: a row of cells per array row, a cell per
+  element of a pass's row in its command's colour, the first in on the left. A marker between the array and the strip
+  shows each element leaving the east edge that clock, and one at the strip's east end each row the Combiner writes
+  into the L2. A row's hover names the pass rows it holds (their tile row, elements in of k, slot and ReLU), the row
+  written, and the elements leaving the edge with their values.
+
+The occupancy page (`tools/visualization/occupancy/`) draws a version-8 record's east receiver as an L1 group,
+`l1[n] east receiver`: a lane per array row a pass hands it, each pass row held from its first element in to the
+Combiner's write of it, and an `east out` lane with each row written, named by its result write's tile.
 
 A run that stopped on a fault opens at its clock, the PE it names outlined on the node whose array raised it (the
 manifest's `array`, the name the fault message gives). A link that names a clock (`t=`, or `ps=` from the Machine

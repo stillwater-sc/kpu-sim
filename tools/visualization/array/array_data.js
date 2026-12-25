@@ -31,15 +31,15 @@ const LAYOUT = { 1: { row: 32, pe: 12, edge: 12, values: false, fires: false },
                  6: { row: 36, pe: 16, edge: 16, values: true, fires: true, receiver: true, depths: true, banks: true },
                  7: { row: 36, pe: 16, edge: 16, values: true, fires: true, receiver: true, depths: true, banks: true,
                       slots: true },
-                 // version 8 (#1001): the east receiver and the east edge; this view reads the edge (step 3b draws both)
+                 // version 8 (#1001): the east receiver and the east edge, which the view draws east of the array
                  8: { row: 36, pe: 16, edge: 16, values: true, fires: true, receiver: true, depths: true, banks: true,
                       slots: true, east: true } };
-const FIRE_BYTES = 44, RESULT_BYTES = 20, RWORD_BYTES = 12, BANK_BYTES = 38, SLOT_BYTES = 16;
+const FIRE_BYTES = 44, RESULT_BYTES = 20, RWORD_BYTES = 12, BANK_BYTES = 38, SLOT_BYTES = 16, EAST_BYTES = 24;
 // The L2's clients (a bank access's `client`, version 6) and the slot pool's states and operations (version 7).
 const CLIENTS = ["streamer read", "writeback read", "partial read", "panel read", "result write", "mover write", "panel write"];
 const SLOT_STATES = ["FREE", "OWNED", "READY", "READING"];
 const SLOT_OPS = ["acquire", "signal", "take", "done", "release", "reacquire"];
-const RWORD_PADDED = 1, RESULT_MERGE = 1;
+const RWORD_PADDED = 1, RESULT_MERGE = 1, EAST_RELU = 1;
 // A fire's gates, in the stream's order after its clock (aflow-format.md, version 3); bit i of its binding is GATES[i].
 const GATES = ["order", "interval", "a", "b", "init", "halo", "slot", "drain", "buffer"];
 const GATE_MERGE = 1 << 15;
@@ -174,6 +174,33 @@ function node(m, nodeEntry, bufs) {
     }
     N.receiver = { depth: nodeEntry.receiver.fifo_depth, phaseTiles: nodeEntry.receiver.phase_tiles, results, byRow,
                    fifo, words, fb, fifosAt, written };
+  }
+  // The east receiver (version 8, #1001): each row a pass hands out of the east edge, and when each of its elements
+  // came in, the clock after it left the east edge (the edges stream's east-out events). Null before version 8.
+  N.east = null;
+  if (L.east && bufs.east) {
+    const xb = view(bufs.east), rows = [], arrivals = new Map(), written = new Map();
+    for (let at = 0; at + EAST_BYTES <= xb.byteLength; at += EAST_BYTES)
+      rows.push({ index: rows.length, first_in: xb.getUint32(at, true), whole: xb.getUint32(at + 4, true),
+                  written: xb.getUint32(at + 8, true), command: xb.getUint16(at + 12, true), lane: xb.getUint16(at + 14, true),
+                  row: xb.getUint16(at + 16, true), slot: xb.getUint16(at + 18, true), elements: xb.getUint16(at + 20, true),
+                  relu: (xb.getUint8(at + 22) & EAST_RELU) !== 0 });
+    for (const e of edges) if (e.edge === EDGE.EAST_OUT) {
+      const key = e.index * 65536 + e.command;
+      if (!arrivals.has(key)) arrivals.set(key, []);
+      arrivals.get(key).push(e.clock + 1);
+    }
+    for (const a of arrivals.values()) a.sort((x, y) => x - y);
+    const byLane = [];
+    for (let i = 0; i < R; i++) byLane.push([]);
+    for (const r of rows) {
+      if (r.lane < R) byLane[r.lane].push(r);
+      if (r.written !== NEVER) {
+        if (!written.has(r.written)) written.set(r.written, []);
+        written.get(r.written).push(r);
+      }
+    }
+    N.east = { rows, byLane, arrivals, written };
   }
   // The L2 (version 6, #390): its geometry and clocks, and each bank access as a port served it, in service order.
   // Version 7 adds each slot-pool operation, in the L2's order. Null when the node's L2 was not observed.
@@ -724,6 +751,35 @@ function receiver(N, t) {
   }));
   return { cols, written: X.written.get(t) || [] };
 }
+// The east receiver at clock t (version 8; null before): for each array row, the pass rows its receiver row holds, each
+// with the elements in by t (each came in the clock after it left the east edge), until the Combiner writes it into
+// the L2; and the rows written in clock t.
+function east(N, t) {
+  const X = N.east;
+  if (!X) return null;
+  const rows = X.byLane.map(rs => rs.filter(r => r.first_in !== NEVER && r.first_in <= t && (r.written === NEVER || r.written > t))
+    .map(r => {
+      const a = X.arrivals.get(r.lane * 65536 + r.command) || [];
+      return { command: r.command, row: r.row, lane: r.lane, slot: r.slot, relu: r.relu, elements: r.elements,
+               held: lowerBound(a, c => c > t), whole: r.whole !== NEVER && r.whole <= t };
+    }));
+  return { rows, written: X.written.get(t) || [] };
+}
+// Row i's east receiver at clock t, for the hover: what it holds, and the row written from it this clock.
+function describeEast(N, t, i) {
+  const x = east(N, t);
+  if (!x || i < 0 || i >= N.R) return null;
+  const lines = x.rows[i].length ? x.rows[i].map(r => "command " + r.command + "'s tile row " + r.row + ": " + r.held + " of " +
+    r.elements + " elements" + (r.whole ? ", whole" : "") + ", for slot " + r.slot + (r.relu ? " (with ReLU)" : ""))
+    : ["empty"];
+  const out = x.written.filter(r => r.lane === i);
+  if (out.length) lines.push("written into the L2 this clock: " + out.map(r => "command " + r.command + "'s tile row " + r.row +
+    (r.whole !== NEVER ? " (whole at clock " + r.whole + ")" : "")).join(", "));
+  const leaving = (N.edgesAt.get(t) || []).filter(e => e.edge === EDGE.EAST_OUT && e.index === i);
+  if (leaving.length) lines.push("leaving the east edge this clock: " + leaving.map(e => "command " + e.command + "'s element " +
+    e.k_or_row + (N.values ? " = " + formatValue(e.value, N.values.element) : "")).join(", "));
+  return { title: "row " + i + "'s east receiver at clock " + t, lines };
+}
 // Column j's FIFOs at the end of clock t, as the record's frame has them: [phase 0, phase 1] (a clock with no frame
 // held nothing). The test holds receiver() to it.
 function fifoFrame(N, t, j) {
@@ -766,7 +822,7 @@ function describeTile(N, t) {
   return { title: "command " + t.command, lines };
 }
 
-const API = { occupancyHref, NEVER, LAYOUT, CLIENTS, SLOT_STATES, SLOT_OPS, GATES, GATE_WORDS, arraySchedule, describeTile, receiver, fifoFrame, describeReceiver, waitCause, rowWords, LOC, LOC_NAMES, EDGE, EDGE_NAMES, PE_FLAG, ROW_FLAG, ALU_CLASSES,
+const API = { occupancyHref, NEVER, LAYOUT, CLIENTS, SLOT_STATES, SLOT_OPS, GATES, GATE_WORDS, arraySchedule, describeTile, receiver, fifoFrame, describeReceiver, east, describeEast, waitCause, rowWords, LOC, LOC_NAMES, EDGE, EDGE_NAMES, PE_FLAG, ROW_FLAG, ALU_CLASSES,
               manifest, node, pes, grid, dominant, lanes, edgesAt, laneKey, phases, extent, slack, schedule, jumps, fault,
               nodeFor, clockOf, openClock, bufferDepth, activity, nextActive, commandStep, commandParam, dflowHref,
               describeRow, describeEntry, formatValue, systemOf, entryValue, entryAt, partialSums, laneValues };

@@ -98,7 +98,7 @@ const pick = it => ({ from: it.from, to: it.to, wait: it.wait ?? null, stall: it
                       row: it.row ? it.row.index : null, copy: it.row ? !!(it.row.flags & 32) : null,
                       index: it.access && typeof it.access === "object" ? it.access.index : it.op ? it.op.index : null,
                       command: it.fire ? it.fire.command : null, tiles: it.tiles ?? null, waited: it.waited ?? null,
-                      last: it.last ?? null });
+                      last: it.last ?? null, east: it.east ? [it.east.command, it.east.lane, it.east.row] : null });
 process.stdout.write(JSON.stringify({
   tiles: R.tiles, slotNodes: [...L.slotNodes], notes: L.notes, truncated_at: m.truncated_at ?? null,
   cutRow: cutRow ? cutRow.index : null, cutNode: cutRow ? nodes[0].node : null,
@@ -392,6 +392,39 @@ process.stdout.write(JSON.stringify(out));
                 self.assertEqual(len(l1[f"{P} receivers"]["items"]), len(words) + len(results))
                 if n["l2"]:
                     self.assertTrue(all(it["tile"] >= 0 for it in l1[f"{P} receivers out"]["items"]))
+
+    def test_every_east_row_is_on_its_lane_from_its_first_element_to_its_write(self):   # #1001 step 3b
+        seen = False
+        for run in self.each():
+            rec, nodes = record(run)
+            out = lanes(run)
+            for n, _, _ in nodes:
+                east = ac._east(n["raw"]["east"], []) if n["L"].east else []
+                P = f"l1[{n['node']}]"
+                l1 = {l["name"]: l for l in out["lanes"] if l["kind"] == "l1" and l["node"] == n["node"]}
+                if not east:
+                    self.assertFalse(any(k.startswith(f"{P} east") for k in l1), "no east rows, no east lanes")
+                    continue
+                seen = True
+                period = rec["manifest"]["clock"]["period_ps"]
+                for r in east:
+                    lane = l1[f"{P} east row {r['lane']}"]
+                    held = [it for it in lane["items"] if it["east"] == [r["command"], r["lane"], r["row"]]]
+                    self.assertEqual(len(held), 1, held)
+                    it = held[0]
+                    self.assertEqual(it["access"], "held")
+                    # from its first element in to its write, on the KPU's picosecond axis
+                    self.assertAlmostEqual(it["from"] / period, r["first_in"], delta=1)
+                    if r["written"] != ac.NEVER:
+                        self.assertAlmostEqual(it["to"] / period, r["written"], delta=1)
+                        self.assertLess(it["from"], it["to"])
+                written = [r for r in east if r["written"] != ac.NEVER]
+                self.assertEqual(len(l1[f"{P} east out"]["items"]), len(written))
+                self.assertEqual(len(l1[f"{P} east receiver"]["items"]), len(east) + len(written))
+                if n["l2"]:   # each row's tile: its result write, in order on its slot
+                    self.assertTrue(all(it["tile"] >= 0 for it in l1[f"{P} east out"]["items"]))
+        if not seen:
+            self.skipTest("no run with east receiver rows (M6's and M7's pass have them)")
 
 
 def broken(run, into, events=1, far_slot=False):

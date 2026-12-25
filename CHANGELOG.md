@@ -161,6 +161,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The east receiver on the PE-array and occupancy pages** (#1001 step 3b). The PE-array page draws a version-8
+  record's east receiver east of the array, a row of cells per array row, filling as a pass's elements leave the east
+  edge, with a hover per row (the pass rows it holds, the row written, the elements leaving). The occupancy page draws
+  it as an L1 group: a lane per array row, each pass row held from its first element in to the Combiner's write, and
+  the rows out, each named by its result write's tile. The north and east rows share the Combiner's one port, so the
+  page joins both to the result writes in one order.
+
 - **The east receiver in the aflow record** (#1001 step 3a). An identity pass ends in the east receiver, which the
   record left out. Format version 8 adds:
   - an `east` stream: each row a pass hands out of the array's east edge, its first element in, whole, and written into
