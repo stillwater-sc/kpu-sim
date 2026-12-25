@@ -128,6 +128,8 @@ and fixed-width (the u16s are not aligned), so a browser reads it with a `DataVi
                       "stream": false, "pass": false,   // #962's stream (one row held in a lane) and pass (#1001);
                                                         //   absent before #962, read as false; at most one of
                                                         //   vector, stream and pass (a gemm has none)
+                      // a stream only: "side": "A", "lane": 5, the lane it holds its row in; a pass only: "lane":
+                      //   its first lane, its lanes [lane, lane + a_lanes) (#1001 step 2)
                       "step": 41,              // its program step: the dflow's STREAM event's (null: none)
                       // version 3: the L2 slots its operands are read from, and its result's (null: none); the
                       // tiles themselves are named by its step, the program's call
@@ -200,6 +202,16 @@ the cap stops the recording.
   streamed with no bubble.
 - **A copy** is a repeated init row's lane after the first (a bias row, #759): it reads nothing from L2 and loads
   the row lane 0 read. Its `returned` is its `issued`.
+
+### A stream's row and its pass (#1001)
+
+A stream's row is written into its lane as any row is, and then **held**: the lane keeps it whole, its command the
+stream's, streaming nothing (`streamed_k` none), and the row's `first_out` and `last_out` are none. A pass starts the
+rows its lanes hold the clock after it fires, all together: from then each lane names the pass's command and streams
+one element a clock, element k entering the west edge at `fired + 2 + k` under the pass's command. A stream's row no
+pass takes stays held to the end. The checker joins each pass to the row a stream wrote into each of its lanes last,
+by its fire (A6, A8 and A14), and leaves a pass's elements out of the gemm's checks: they meet no B (A5) and enter by
+the pass's fire, not the schedule map (A19).
 
 ### node\<n\>.lanes: the stream buffers, one frame per clock they hold or move anything
 
@@ -293,7 +305,9 @@ u16 binding    bit i: gate i (order, interval, a, b, init, halo, slot, drain, bu
 
 A gate the command does not have is `0xFFFFFFFF`: no B (a sum), no init, no halo, no result tile, not the end of a
 reduction (no drain rule), neither a vector command nor a stream (no buffer). Only a gemm ends a reduction: a vector
-command, a stream and a pass have no drain rule, as the Streamer applies none to them (#1001). Each clock is the Streamer's own state as it held it:
+command, a stream and a pass have no drain rule, as the Streamer applies none to them (#1001). A pass reads no
+tile: its `a` gate is the first clock, as the head command, its lanes all held a stream's row, and it joins no slot
+(A27). Each clock is the Streamer's own state as it held it:
 the token's arrival, the credit's return, the interval, and the reductions still draining that it keeps. None is inferred from the
 timing afterwards. Fires are recorded whole, whatever the clock window, as the rows are, until the cap stops the
 recording.

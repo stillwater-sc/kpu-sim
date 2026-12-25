@@ -529,8 +529,10 @@ public:
             // A vector command's rows go to the L1 vector buffer, so it fires only with room for them all.
             // A stream lands only in a lane with nothing left to stream (l1_lanes.hpp's hold()): it waits for one.
             const bool buffer = (!c.vector || vector_room(now, c)) && (!c.stream || lane_free(c));
-            // The first clock its buffer gate held, as the head: room in the vector buffer, or a free lane for a stream.
+            // The first clock its buffer gate held, as the head: room in the vector buffer, or a stream's free lane.
             if ((c.vector || c.stream) && buffer && !buffer_at_) buffer_at_ = now;
+            // A pass's tile gate is its lanes' vectors, held: the first clock, as the head, they all were (#1001).
+            if (c.pass && tiles && !pass_at_) pass_at_ = now;
             if (interval && tiles && slot && drain && buffer) {
                 fire(now, c);
                 moved = true;
@@ -1002,6 +1004,7 @@ private:
         }
         fired_ = now;
         buffer_at_.reset();
+        pass_at_.reset();
         counters().accept();
         if (due.empty()) {   // a pass: nothing to load, done as it fires
             records_[n].completed = now;
@@ -1039,7 +1042,7 @@ private:
         const auto token = [&](const StreamerCommand::Operand& o) {
             return o.lanes == 0 || c.pass ? kAflowGateNone : tokens_[o.slot]->at;   // a pass reads no tile
         };
-        f.a = token(c.a);
+        f.a = c.pass ? *pass_at_ : token(c.a);   // a pass's A gate: its lanes held, as it reads no tile
         f.b = token(c.b);
         f.init = token(c.init);
         f.halo = token(c.halo2);
@@ -1082,6 +1085,7 @@ private:
         held_at_.assign(config_.slots, 0);
         fired_.reset();
         buffer_at_.reset();
+        pass_at_.reset();
         reserved_[0] = reserved_[1] = reserved_[2] = 0;
         a_ = L1LaneBuffers("A", config_.a_lanes, lane_depth(config_, 'A'));
         b_ = L1LaneBuffers("B", config_.b_lanes, lane_depth(config_, 'B'));
@@ -1133,7 +1137,7 @@ private:
     // The gates' clocks, for the observer (#879): by slot, the credit's last return (0 for a credit held from the
     // start); the previous command's fire clock; the head's first clock with room in the vector buffer.
     std::vector<Cycle> held_at_;
-    std::optional<Cycle> fired_, buffer_at_;
+    std::optional<Cycle> fired_, buffer_at_, pass_at_;
     std::vector<Link<L1Element>*> a_out_, b_out_;
     std::vector<Link<InitElement>*> init_out_;   // the array's south edge (step 2)
     bool takes_init_ = false;                    // a command streams an init: init_out_ must be connected

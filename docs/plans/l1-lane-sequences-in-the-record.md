@@ -1,7 +1,7 @@
 # The L1 lane sequences in the aflow record: M6 and M7, checked and viewed (#1001)
 
 **Date:** 2026-12-25
-**Status:** Design
+**Status:** In Progress. Step 1 merged (#1003); step 2 found no machine fault: each violation was a gemm rule.
 
 ## 1. Problem Statement
 
@@ -142,7 +142,11 @@ the north receiver's.
 4. **The ladder:**
    - `check_records.py` runs each rung with `--aflow on` and requires `aflow_check` to pass, with a record twin
      for each check step 1 and step 2 add.
-   - `test_viewer_aflow.py` and the array page's test run on `m6_stream_pass` and `m7_pass_collect`.
+   - `test_viewer_aflow.py` and the array page's test run on `m6_stream_pass` and `m7_pass_collect`. Step 2
+     found the array page's data layer reading a pass as a gemm too: 8 of its 53 tests fail on the pass rungs. Its
+     value view calls a pass's element a useful product with an accumulator, its buffers' contents assume a row
+     streams from its write, and its receiver tests expect the north receiver's results. Each is fixed here, the
+     held lane drawn full and still until its pass starts it.
    - `docs/02-simulation/the-movement-ladder.md`'s debug-server table gains the occupancy and PE-array pages, with
      what to look for on each rung.
 

@@ -348,11 +348,18 @@ public:
                 nlohmann::json result = nullptr;
                 if (c.result)
                     result = {{"slot", c.result->slot}, {"merge", c.result->merge}};
-                commands.push_back({{"id", i}, {"k", c.k}, {"a_lanes", c.a.lanes}, {"b_lanes", c.b.lanes},
-                                    {"init_lanes", c.init.lanes}, {"first", c.first}, {"last", c.last},
-                                    {"vector", c.vector.has_value()}, {"stream", c.stream.has_value()}, {"pass", c.pass.has_value()},
-                                    {"result", c.result.has_value()}, {"step", step},
-                                    {"operands", operands}, {"result_tile", result}});
+                nlohmann::json entry = {{"id", i}, {"k", c.k}, {"a_lanes", c.a.lanes}, {"b_lanes", c.b.lanes},
+                                        {"init_lanes", c.init.lanes}, {"first", c.first}, {"last", c.last},
+                                        {"vector", c.vector.has_value()}, {"stream", c.stream.has_value()},
+                                        {"pass", c.pass.has_value()}, {"result", c.result.has_value()},
+                                        {"step", step}, {"operands", operands}, {"result_tile", result}};
+                // #1001: the lane a stream holds its row in, and the lanes a pass starts, [lane, lane + a_lanes).
+                if (c.stream) {
+                    entry["side"] = std::string(1, c.stream->side);
+                    entry["lane"] = c.stream->lane;
+                }
+                if (c.pass) entry["lane"] = c.pass->first;
+                commands.push_back(std::move(entry));
             }
             nodes.push_back({{"node", n->node},
                              {"block", n->block},

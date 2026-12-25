@@ -634,6 +634,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A pass's held rows in the aflow record** (#1001 step 2). The identity pass rungs (`m6_stream_pass`,
+  `m7_pass_collect`) failed `aflow_check` with 1044 and 2104 violations. The triage found no machine fault: every
+  violation was a gemm rule applied to a pass. A stream's row is held in its lane, and the pass starts its lanes the
+  clock after it fires, together, under its own command. The record now names a stream's lane and a pass's lanes,
+  and the Streamer records the pass's gate, the clock its lanes were all held. The checker follows each held row
+  through its pass (A6, A8, A14), leaves a pass's elements out of A5, A19 and A27, and requires a stream's row no pass
+  takes never to leave its lane. Every M6 and M7 rung now passes (`aflow_check_m6_stream_pass`,
+  `aflow_check_m7_pass_collect`), and `test_aflow_check_pass.py` breaks M7's record each way.
+
 - **A stream's fire in the aflow record** (#1001 step 1). A command entry in the manifest now says whether it is a
   stream or a pass (#962's instructions), and the Streamer records a stream's `buffer` gate, the first clock its lane
   was free. `aflow_check.py` derives a command's gates by the Streamer's own rule: only a gemm ending its reduction
