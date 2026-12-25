@@ -64,7 +64,8 @@ struct AflowPeEntry {
 };
 
 // The array's edges.
-enum class AflowEdge : std::uint8_t { West = 0, NorthIn = 1, SouthIn = 2, NorthOut = 3 };
+// The array's edges. EastOut (#1001): a pass's element leaving its row's east edge, into the east receiver.
+enum class AflowEdge : std::uint8_t { West = 0, NorthIn = 1, SouthIn = 2, NorthOut = 3, EastOut = 4 };
 
 // The sides of an L2 row's transaction: A or B into the stream buffers, an init row onto the south links, a
 // vector command's row into the L1 vector buffer.
@@ -148,6 +149,13 @@ public:
                                 std::uint32_t slot, bool merge) = 0;
     // The phase FIFOs at the end of clock `now`: `occupancy[2 j + p]`, the words column j's phase-p FIFO holds.
     virtual void on_fifos(Cycle now, std::span<const std::uint16_t> occupancy) = 0;
+    // The east receiving buffer (#1001): element `k` of command `command`, a pass, into the receiver's row `lane` in
+    // clock `now`, as it leaves the array's east edge.
+    virtual void on_east_in(Cycle now, std::uint32_t lane, std::uint32_t command, std::uint32_t k) = 0;
+    // Row `row` of command `command`'s pass tile, the east receiver's row `lane`, written into the L2's crossing for
+    // slot `slot` in clock `now`.
+    virtual void on_east_written(Cycle now, std::uint32_t command, std::uint32_t row, std::uint32_t lane,
+                                 std::uint32_t slot) = 0;
 };
 
 }  // namespace sw::kpu::cycle

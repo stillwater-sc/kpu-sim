@@ -366,6 +366,7 @@ public:
             L1Element e{++id_, i, a.command, a.k, raw(a)};
             e.pass = true;
             east_out_[i]->push(now, e);
+            if (observer_) observer_->on_edge(now, AflowEdge::EastOut, i, a.command, a.k, flags(a), raw(a));
         }
 
         // Every register latches its input: A from the west, B from the north, results from the south.

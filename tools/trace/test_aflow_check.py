@@ -60,6 +60,8 @@ class Bundle:
             # version 7's: the L2's slot-pool operations (#390 step 2)
             self.slots = ac._records(self.node["raw"]["slots"], bad, ac.SLOT, ac.SLOT_KEYS, "slots") \
                 if self.node["L"].slots else []
+            # version 8's: the east receiver's rows (#1001)
+            self.east = ac._east(self.node["raw"]["east"], bad) if self.node["L"].east else []
             assert not bad, bad
         except BaseException:
             shutil.rmtree(self.tmp, ignore_errors=True)
@@ -86,6 +88,8 @@ class Bundle:
             counts["banks"] = len(self.banks)
         if L.slots:
             counts["slots"] = len(self.slots)
+        if L.east:
+            counts["east"] = len(self.east)
         self.manifest["nodes"][0]["counts"] = counts
         (self.dir / "manifest.json").write_text(json.dumps(self.manifest))
         b = bytearray()
@@ -123,6 +127,8 @@ class Bundle:
             self.path("banks").write_bytes(b"".join(ac.BANK.pack(*[a[k] for k in ac.BANK_KEYS]) for a in self.banks))
         if L.slots:
             self.path("slots").write_bytes(b"".join(ac.SLOT.pack(*[o[k] for k in ac.SLOT_KEYS]) for o in self.slots))
+        if L.east:
+            self.path("east").write_bytes(b"".join(ac.EAST.pack(*[r[k] for k in ac.EAST_KEYS]) for r in self.east))
         return self.dir
 
     fit = True   # a test of the receiver's own clocks turns it off: the fit would take back what it breaks
@@ -139,14 +145,27 @@ class Bundle:
         last = min(x for x in (m["end"], m.get("truncated_at"), None if to is None else to - 1) if x is not None)
         self.rwords = [w for w in self.rwords if w["clock"] <= stop]
         self.results = [r for r in self.results if r["first_in"] <= stop]
-        for r in self.results:
+        self.east = [r for r in self.east if r["first_in"] <= stop]   # recorded whole, as the result rows are
+        for r in self.results + self.east:
             for k in ("whole", "written"):
                 if r[k] != ac.NEVER and r[k] > stop:
                     r[k] = ac.NEVER
         self.fifos = [(t, occ) for t, occ in self.fifos if m["window"]["from"] <= t <= last]
 
+    def version7(self):
+        """The copy as a version-7 record, written before the east receiver (#1001): no east stream, no east edge."""
+        n = self.manifest["nodes"][0]
+        if "east" in n["streams"]:
+            self.path("east").unlink()
+            n["streams"].pop("east")
+        n.get("counts", {}).pop("east", None)
+        self.edges = [e for e in self.edges if e["edge"] != ac.EAST_OUT]
+        self.manifest["version"] = 7
+        self.east = []
+
     def version6(self):
         """The copy as a version-6 record, written before the slots: no slots stream, no clock phases."""
+        self.version7()
         n = self.manifest["nodes"][0]
         if "slots" in n["streams"]:
             self.path("slots").unlink()
@@ -1086,7 +1105,7 @@ class AflowCheckSelfTest(unittest.TestCase):
         self.assertEqual(self.b.manifest["version"], ac.VERSIONS[-1])
         self.assertEqual(self.b.manifest["nodes"][0]["values"], {"element": "int8", "accumulator": "int32"})
         code, rep, err = run(BUNDLE, "--summary")
-        self.assertEqual(rep["checked"], [f"A{i}" for i in range(28)])   # A19: its map (#917); A20-A25: its L2, A26 its L1 ports, A27 its gates (#390)
+        self.assertEqual(rep["checked"], [f"A{i}" for i in range(30)])   # A19: its map (#917); A20-A25: its L2, A26 its L1 ports, A27 its gates (#390); A28-A29 its east receiver (#1001)
         self.assertEqual(rep["not_checked"], [])
         self.assertEqual(rep["summary"][0]["values"], "int8 into int32")
         sums = [e["value"] for _, e in self.b.entries(ac.LOC_ACC)]
@@ -1200,7 +1219,7 @@ class AflowCheckSelfTest(unittest.TestCase):
 
     # Unreadable: exit 2, with no violations to parse.
     def test_an_unreadable_bundle_exits_2(self):
-        for name, edit in (("another version", lambda m: m.update(version=8)),
+        for name, edit in (("another version", lambda m: m.update(version=9)),
                            ("no fires stream", lambda m: m["nodes"][0]["streams"].pop("fires")),
                            ("no banks stream", lambda m: m["nodes"][0]["streams"].pop("banks")),
                            ("no number systems", lambda m: m["nodes"][0].pop("values")),

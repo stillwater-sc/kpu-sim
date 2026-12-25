@@ -9,14 +9,16 @@
 //           (or onto the init links, or into the L1 vector buffer), and its first and last element's stream;
 //   lanes   each clock the stream buffers hold or move anything: every lane's state at the end of the clock;
 //   pes     each clock any PE holds anything: every occupied location, as the PEs compute on it;
-//   edges   every element that crosses the array's edges: west and north in, south in (inits), north out (results);
+//   edges   every element that crosses the array's edges: west and north in, south in (inits), north out (results),
+//           east out (a pass's elements, version 8);
 //   words   each written row's words, as the Streamer wrote them (version 2);
 //   fires   each Streamer command's firing: its clock, and the first clock each of its gates held (version 3);
 //   results each array result row in the receiving L1 stream buffer: its first word in, whole, and written (version 4);
 //   rwords  every result word into a phase FIFO, steered to its tile and row (version 4);
 //   fifos   each clock the phase FIFOs hold anything or change: every column's two FIFOs' occupancy (version 4);
 //   banks   every L2 bank access, as a port served it: its request's landing, its service, its bank conflicts (version 6);
-//   slots   every L2 slot-pool operation, as the L2 makes it: the slot's state before and after, and why (version 7).
+//   slots   every L2 slot-pool operation, as the L2 makes it: the slot's state before and after, and why (version 7);
+//   east    each row a pass hands into the east receiver: its first element in, whole, and written (version 8).
 // Version 2 adds the values, for the value view: each PE location's and edge element's bits, and the rows' words.
 // Version 3 adds the fires, for the array schedule view (#879): what each command waited on, so a bubble names its
 // cause. Version 4 adds the result side (#891 step 5, docs/plans/result-path.md §3.5): the Combiner's receiving
@@ -30,6 +32,8 @@
 // bank_stats (the L2's own counters, which the stream's accesses sum to).
 // Version 7 (#390 step 2) adds the L2's slots: each slot-pool operation (acquire, signal, take, done, release,
 // reacquire) in L2 clocks, with the slot's state before and after and its tile; and the l2 entry's clock phases.
+// Version 8 (#1001 step 3) adds the east receiver: each row a pass hands out of the array's east edge, its first
+// element in, whole and written, in an `east` stream; and the edges stream's east edge (4), each element leaving it.
 //
 // It copies the components' state; it never rebuilds it from a formula (the RTL's clocks are a test of the record,
 // test_cycle_aflow_recorder.cpp). It records what the window asks for, the nodes and the clocks [from, to), and stops
@@ -85,11 +89,11 @@ struct AflowRecord {
     }
 };
 
-inline constexpr std::uint32_t kAflowVersion = 7;
+inline constexpr std::uint32_t kAflowVersion = 8;
 inline constexpr std::uint32_t kAflowNever = 0xFFFFFFFFu;   // a row clock that never came (the run stopped first)
 inline constexpr std::size_t kAflowRowBytes = 36, kAflowPeBytes = 16, kAflowLaneBytes = 8, kAflowEdgeBytes = 16,
                              kAflowFireBytes = 44, kAflowResultBytes = 20, kAflowRwordBytes = 12, kAflowBankBytes = 38,
-                             kAflowSlotBytes = 16;
+                             kAflowSlotBytes = 16, kAflowEastBytes = 24;
 
 // A bank access's flags (version 6).
 namespace aflow_bank_flag {
@@ -103,6 +107,10 @@ inline constexpr std::uint8_t partial = 1u << 3;   // a read: the Combiner's rea
 namespace aflow_result_flag {
 inline constexpr std::uint8_t merge = 1u << 0;   // added to its slot's partial before the write
 }  // namespace aflow_result_flag
+// An east receiver row's flags (version 8).
+namespace aflow_east_flag {
+inline constexpr std::uint8_t relu = 1u << 0;   // the Combiner writes it with ReLU
+}  // namespace aflow_east_flag
 // A result word's flags (version 4).
 namespace aflow_rword_flag {
 inline constexpr std::uint8_t padded = 1u << 0;   // a column past its tile's: counted and dropped, never held
@@ -319,6 +327,20 @@ public:
                 detail::put8(results, w.phase);
                 detail::put8(results, w.flags);
             }
+            std::vector<std::uint8_t> east;
+            east.reserve(n->east.size() * kAflowEastBytes);
+            for (const East& w : n->east) {
+                detail::put32(east, w.first_in);
+                detail::put32(east, w.whole);
+                detail::put32(east, w.written);
+                detail::put16(east, w.command);
+                detail::put16(east, w.lane);
+                detail::put16(east, w.row);
+                detail::put16(east, w.slot);
+                detail::put16(east, w.elements);
+                detail::put8(east, w.flags);
+                detail::put8(east, 0);
+            }
             // Version 6: the L2's counters, as it kept them: each bank's reads, writes and conflicts, by who waited.
             nlohmann::json bank_stats = nullptr;
             if (!n->l2_config.is_null()) {
@@ -385,7 +407,7 @@ public:
                                          {"words", n->words.size() / 4}, {"fires", n->fires.size()},
                                          {"results", n->results.size()}, {"rwords", n->rwords_count},
                                          {"fifos_frames", n->fifos_frames}, {"banks", n->banks_count},
-                                         {"slots", n->slots_count}}},
+                                         {"slots", n->slots_count}, {"east", n->east.size()}}},
                              // Version 6: the L2 (null: not observed), and its counters at the run's end.
                              {"l2", n->l2_config},
                              {"bank_stats", bank_stats},
@@ -393,7 +415,8 @@ public:
                                           {"edges", base + ".edges"}, {"words", base + ".words"},
                                           {"fires", base + ".fires"}, {"results", base + ".results"},
                                           {"rwords", base + ".rwords"}, {"fifos", base + ".fifos"},
-                                          {"banks", base + ".banks"}, {"slots", base + ".slots"}}}});
+                                          {"banks", base + ".banks"}, {"slots", base + ".slots"},
+                                          {"east", base + ".east"}}}});
             r.streams[base + ".rows"] = std::move(rows);
             r.streams[base + ".lanes"] = std::move(n->lanes);
             r.streams[base + ".pes"] = std::move(n->pes);
@@ -405,6 +428,7 @@ public:
             r.streams[base + ".fifos"] = std::move(n->fifos);
             r.streams[base + ".banks"] = std::move(n->banks);
             r.streams[base + ".slots"] = std::move(n->slots);
+            r.streams[base + ".east"] = std::move(east);
         }
         nlohmann::json win = {{"from", window_.from}};
         if (window_.to != std::numeric_limits<Cycle>::max()) win["to"] = window_.to;
@@ -451,6 +475,13 @@ private:
         std::uint8_t phase = 0, flags = 0;
         std::uint32_t words = 0;   // its columns' words in so far (not in the stream)
     };
+    // An east receiver row (version 8): a pass tile's row, the receiver's row `lane`, its elements in and written.
+    struct East {
+        std::uint32_t first_in = kAflowNever, whole = kAflowNever, written = kAflowNever;
+        std::uint16_t command = 0, lane = 0, row = 0, slot = 0, elements = 0;
+        std::uint8_t flags = 0;
+        std::uint32_t got = 0;   // its elements in so far (not in the stream)
+    };
     struct Node;
     struct CombinerTap : CombinerObserver {
         explicit CombinerTap(Node& n) : node(n) {}
@@ -461,6 +492,13 @@ private:
         void on_row_written(Cycle now, std::uint32_t command, std::uint32_t row, std::uint32_t phase, std::uint32_t slot,
                             bool merge) override {
             node.guarded(now, [&] { node.on_row_written(now, command, row, phase, slot, merge); });
+        }
+        void on_east_in(Cycle now, std::uint32_t lane, std::uint32_t command, std::uint32_t k) override {
+            node.guarded(now, [&] { node.on_east_in(now, lane, command, k); });
+        }
+        void on_east_written(Cycle now, std::uint32_t command, std::uint32_t row, std::uint32_t lane,
+                             std::uint32_t slot) override {
+            node.guarded(now, [&] { node.on_east_written(now, command, row, lane, slot); });
         }
         void on_fifos(Cycle now, std::span<const std::uint16_t> occupancy) override {
             node.guarded(now, [&] { node.on_fifos(now, occupancy); });
@@ -531,10 +569,10 @@ private:
         void guarded(Cycle now, F&& f) {
             const std::size_t np = pes.size(), nl = lanes.size(), ne = edges.size(), nr = rows.size(), nw = words.size(),
                               nf = fires.size(), nres = results.size(), nrw = rwords.size(), nff = fifos.size(),
-                              nb = banks.size(), ns = slots.size();
+                              nb = banks.size(), ns = slots.size(), nea = east.size();
             const std::uint64_t bytes = rec.bytes_, fp = pes_frames, fl = lanes_frames, fe = edges_count,
                                 frw = rwords_count, fff = fifos_frames, fb = banks_count, fs = slots_count;
-            const std::size_t open_rows = open.size();
+            const std::size_t open_rows = open.size(), open_east = east_open.size();
             try {
                 f();
             } catch (const std::bad_alloc&) {
@@ -549,6 +587,7 @@ private:
                 fifos.resize(nff);
                 banks.resize(nb);
                 slots.resize(ns);
+                east.resize(nea);
                 rec.bytes_ = bytes;
                 pes_frames = fp;
                 lanes_frames = fl;
@@ -558,6 +597,7 @@ private:
                 banks_count = fb;
                 slots_count = fs;
                 if (open.size() != open_rows) open.clear();   // a row's index the failed append took back: none kept
+                if (east_open.size() != open_east) east_open.clear();
                 rec.stop(now, StopWhy::out_of_memory);
             }
         }
@@ -867,6 +907,43 @@ private:
             if (merge) w.flags |= aflow_result_flag::merge;
             open.erase(it);
         }
+        // The east receiver (version 8), recorded whole as the result rows are: a row opens with its first element.
+        void on_east_in(Cycle now, std::uint32_t lane, std::uint32_t command, std::uint32_t k) {
+            (void)k;   // in order: the Combiner refuses a row out of it (combiner.hpp)
+            const std::uint64_t key = (std::uint64_t(command) << 32) | lane;
+            auto it = east_open.find(key);
+            if (it == east_open.end()) {
+                if (!room(now, kAflowEastBytes)) return;
+                const StreamerCommand& c = program.at(command);
+                East w;
+                w.first_in = detail::clock32(now);
+                w.command = static_cast<std::uint16_t>(command);
+                w.lane = static_cast<std::uint16_t>(lane);
+                w.row = static_cast<std::uint16_t>(c.pass ? lane - c.pass->first : lane);
+                w.elements = static_cast<std::uint16_t>(c.k);
+                if (c.result) {
+                    w.slot = static_cast<std::uint16_t>(c.result->slot);
+                    if (c.result->epilogue.relu) w.flags |= aflow_east_flag::relu;
+                }
+                detail::aflow_fault_point();
+                east.push_back(w);
+                it = east_open.emplace(key, east.size() - 1).first;
+            } else if (!live(now)) {
+                return;
+            }
+            East& w = east[it->second];
+            if (++w.got == w.elements) w.whole = detail::clock32(now);
+        }
+        void on_east_written(Cycle now, std::uint32_t command, std::uint32_t row, std::uint32_t lane, std::uint32_t slot) {
+            (void)row;   // the row's, from its lane
+            if (!live(now)) return;
+            const auto it = east_open.find((std::uint64_t(command) << 32) | lane);
+            if (it == east_open.end()) return;   // dropped past the cap
+            East& w = east[it->second];
+            w.written = detail::clock32(now);
+            w.slot = static_cast<std::uint16_t>(slot);
+            east_open.erase(it);
+        }
         void on_fifos(Cycle now, std::span<const std::uint16_t> occupancy) {
             bool any = false;
             for (std::uint16_t v : occupancy) any = any || v != 0;
@@ -910,6 +987,8 @@ private:
         std::vector<Row> rows;
         std::vector<Result> results;
         std::map<std::uint64_t, std::size_t> open;   // (command, row) -> its result row, until written
+        std::vector<East> east;                      // version 8: the east receiver's rows
+        std::map<std::uint64_t, std::size_t> east_open;   // (command, lane) -> its east row, until written
         std::vector<std::uint8_t> rwords, fifos;
         std::uint64_t rwords_count = 0, fifos_frames = 0;
         bool fifos_held = false;   // the last frame held a word
