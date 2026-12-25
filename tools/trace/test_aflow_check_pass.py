@@ -223,6 +223,42 @@ class EastSelfTest(unittest.TestCase):   # #1001 step 3: the east edge and the e
         self.rows[1]["written"] = self.rows[0]["written"]
         self.fails("A26")
 
+    # The local review of step 3a.
+    def test_a_node_without_its_combiner_observed_is_not_checked_for_A29(self):
+        self.b.manifest["nodes"][0]["receiver"] = None   # its east edge recorded, no receiver: none of its rows
+        self.b.results, self.b.rwords, self.b.fifos, self.b.east = [], [], [], []
+        code, rep, err = t.run(self.b.save())
+        self.assertEqual(code, 0, (err, rep and rep["violations"][:3]))
+        self.assertIn("A28", rep["checked"])
+        self.assertNotIn("A29", rep["checked"])
+        self.assertTrue(any(n.startswith("A29: node(s) [0]") for n in rep["not_checked"]), rep["not_checked"])
+
+    def test_east_rows_without_their_receiver_fail_A0(self):
+        self.b.manifest["nodes"][0]["receiver"] = None
+        self.b.results, self.b.rwords, self.b.fifos = [], [], []
+        self.fails("A0")
+
+    def test_a_later_east_row_written_with_row_0_not_fails_A29(self):
+        self.rows[0]["written"] = t.ac.NEVER   # row 1 written, row 0 never
+        got = self.fails("A29")
+        self.assertTrue(any("not row order from row 0" in v["message"] for v in got), got[:3])
+
+    def test_an_east_row_written_past_the_run_fails_A0(self):
+        self.b.fit = False   # the copy's fit would take it back: rows are recorded whole, up to the run's end
+        self.rows[1]["written"] = self.b.manifest["end"] + 10
+        self.fails("A0")
+
+    def test_a_record_stopped_as_the_first_elements_leave_the_east_edge_passes(self):
+        cut = self.out[0]["clock"]   # they leave in it; the receiver takes them the clock after, never recorded
+        self.b.manifest["truncated_at"] = cut
+        self.b.pes = {t_: es for t_, es in self.b.pes.items() if t_ <= cut}
+        self.b.lanes = {t_: ls for t_, ls in self.b.lanes.items() if t_ <= cut}
+        self.b.edges = [e for e in self.b.edges if e["clock"] <= cut]
+        self.b.stop_at(cut)
+        code, rep, err = t.run(self.b.save())
+        self.assertEqual(code, 0, (err, rep and rep["violations"][:3]))
+        self.assertEqual(self.b.east, [], "the receiver's rows open after the stop")
+
     def test_a_version_7_copy_passes_unchecked_for_the_east(self):
         self.b.version7()
         code, rep, err = t.run(self.b.save())

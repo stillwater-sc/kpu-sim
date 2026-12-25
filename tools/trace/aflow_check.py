@@ -702,12 +702,21 @@ def _check_ports(bad, rows, results, rwords, streams=frozenset(), held=None, eas
                        "the Combiner's port reads one row a clock")
 
 
-def _check_east(bad, east, edges, commands, inside):
+def _check_east(bad, east, edges, commands, inside, end, cut, failed=False, receiver=None):
     """A29 on a version-8 node (#1001): the east receiver. Each row is a pass's, the receiver's row a lane of the pass,
     its tile row that lane less the pass's first, of the pass's k elements, into its result's slot, recorded once. Its
     first element comes in the clock after it left the east edge, and the row is whole the clock after its last left
     it, in order; it is written no earlier, and a pass's rows are written in row order. Every element that left the east
-    edge has its row."""
+    edge has its row, once the clock after it left is one the run executed and the recording reached. A node whose
+    Combiner was not observed (receiver null) records no east rows, and is not checked for them."""
+    if receiver is None:
+        if east:
+            bad("A0", "the node records east receiver rows, and its manifest's receiver is null")
+        return
+
+    def ran(t):   # as _check_receiver's: the rows are recorded whole, so their clocks are bounded by the run
+        return (t < end or (t == end and failed)) and (cut is None or t <= cut)
+
     out = defaultdict(list)   # (lane, command) -> [(clock, k)], what left the east edge
     for e in edges:
         if e[1] == EAST_OUT:
@@ -724,6 +733,10 @@ def _check_east(bad, east, edges, commands, inside):
             bad("A29", f"{what} is recorded twice")
             continue
         seen[(cid, lane)] = r
+        for k in ("first_in", "whole", "written"):   # the local review of step 3a
+            if r[k] != NEVER and not ran(r[k]):
+                bad("A0", f"{what}: its {k} clock {r[k]} is one the run did not execute or the recording did not "
+                          f"reach (end {end}, stopped {cut})")
         if lane not in c["lanes"] or r["row"] != lane - c["first"]:
             bad("A29", f"{what}: the pass's lanes are {c['first']}..{c['first'] + len(c['lanes']) - 1}, so receiver row "
                        f"{lane} is " + (f"its tile row {lane - c['first']}" if lane in c["lanes"] else "none of its"))
@@ -747,8 +760,8 @@ def _check_east(bad, east, edges, commands, inside):
         if r["written"] != NEVER and (r["whole"] == NEVER or r["written"] < r["whole"]):
             bad("A29", f"{what} was written at {r['written']}, " + ("and was never whole" if r["whole"] == NEVER
                                                                      else f"before it was whole at {r['whole']}"))
-    for (lane, cid), got in sorted(out.items()):
-        if (cid, lane) not in seen:
+    for (lane, cid), got in sorted(out.items()):   # its row opens the clock after its first element left the edge
+        if (cid, lane) not in seen and ran(min(t for t, _ in got) + 1):
             bad("A29", f"clock {min(t for t, _ in got)}: command {cid}'s elements left the east edge on row {lane}, "
                        f"and the east receiver has no row of them")
     by_cmd = defaultdict(list)
@@ -757,8 +770,8 @@ def _check_east(bad, east, edges, commands, inside):
             by_cmd[r["command"]].append(r)
     for cid, rs in sorted(by_cmd.items()):
         order = [r["row"] for r in sorted(rs, key=lambda r: r["written"])]
-        if order != sorted(order):
-            bad("A29", f"command {cid}'s east rows are written in the order {order[:8]}, not row order")
+        if order != list(range(len(order))):   # from row 0, none skipped (as the north receiver's, A15)
+            bad("A29", f"command {cid}'s east rows are written in the order {order[:8]}, not row order from row 0")
 
 
 def _results(raw, bad):
@@ -866,7 +879,12 @@ def check(rec, limit=20):
     if rec["nodes"] and all(node["L"].slots and node["L"].fires and node["l2"] is not None for node in rec["nodes"]):
         rep.checked.append("A27")   # the gates' joins (#390 step 5); a node with no L2 observed is named above
     if rec["nodes"] and all(node["L"].east for node in rec["nodes"]):
-        rep.checked += ["A28", "A29"]   # the east edge and the east receiver (#1001)
+        rep.checked.append("A28")   # the east edge (#1001)
+        unseen = [node["node"] for node in rec["nodes"] if node["receiver"] is None]
+        if unseen:   # the east receiver is the Combiner's: a node without it observed is not checked for A29
+            rep.not_checked.append(f"A29: node(s) {unseen}: the Combiner was not observed (receiver null)")
+        else:
+            rep.checked.append("A29")
     whole = cut is None and "failure" not in man   # A21: the counters are the stream's sums only on a whole record
     for node in rec["nodes"]:
         _check_node(rep, node, lo, hi, last, limit, end, cut, "failure" in man)
@@ -1324,7 +1342,7 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
     if L.depths:
         _check_ports(bad, rows, results, rwords, {c for c in commands if kind(c) == "stream"}, held, east)
     if L.east:
-        _check_east(bad, east, edges, commands, inside)
+        _check_east(bad, east, edges, commands, inside, rec_end, rec_cut, failed, node["receiver"])
     pes_view = memoryview(raw["pes"])
     for t, (at, count) in pes_index.items():   # the entries' places only: unpacked as tuples, not decoded into records
         seen, prev = set(), None
