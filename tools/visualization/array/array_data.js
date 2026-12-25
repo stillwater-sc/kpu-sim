@@ -188,9 +188,9 @@ function node(m, nodeEntry, bufs) {
     for (const e of edges) if (e.edge === EDGE.EAST_OUT) {
       const key = e.index * 65536 + e.command;
       if (!arrivals.has(key)) arrivals.set(key, []);
-      arrivals.get(key).push(e.clock + 1);
+      arrivals.get(key).push({ at: e.clock + 1, k: e.k_or_row });
     }
-    for (const a of arrivals.values()) a.sort((x, y) => x - y);
+    for (const a of arrivals.values()) a.sort((x, y) => x.at - y.at);
     const byLane = [];
     for (let i = 0; i < R; i++) byLane.push([]);
     for (const r of rows) {
@@ -759,9 +759,15 @@ function east(N, t) {
   if (!X) return null;
   const rows = X.byLane.map(rs => rs.filter(r => r.first_in !== NEVER && r.first_in <= t && (r.written === NEVER || r.written > t))
     .map(r => {
+      // The edges are recorded only inside the window, the rows whole: a row's elements leave in order (A29), so those
+      // before its first recorded one came in before the window (CodeRabbit's local review of #1001 step 3b). A row
+      // whole by t holds them all; one with none recorded and not whole held an unrecorded number (`unseen`).
       const a = X.arrivals.get(r.lane * 65536 + r.command) || [];
+      const whole = r.whole !== NEVER && r.whole <= t;
+      const unseen = !whole && !a.length && r.first_in < N.from;
+      const held = whole ? r.elements : (a.length ? a[0].k : 0) + lowerBound(a, x => x.at > t);
       return { command: r.command, row: r.row, lane: r.lane, slot: r.slot, relu: r.relu, elements: r.elements,
-               held: lowerBound(a, c => c > t), whole: r.whole !== NEVER && r.whole <= t };
+               held, whole, unseen };
     }));
   return { rows, written: X.written.get(t) || [] };
 }
@@ -769,7 +775,8 @@ function east(N, t) {
 function describeEast(N, t, i) {
   const x = east(N, t);
   if (!x || i < 0 || i >= N.R) return null;
-  const lines = x.rows[i].length ? x.rows[i].map(r => "command " + r.command + "'s tile row " + r.row + ": " + r.held + " of " +
+  const lines = x.rows[i].length ? x.rows[i].map(r => "command " + r.command + "'s tile row " + r.row + ": " +
+    (r.unseen ? "elements in before the recording's window, not recorded, of " : r.held + " of ") +
     r.elements + " elements" + (r.whole ? ", whole" : "") + ", for slot " + r.slot + (r.relu ? " (with ReLU)" : ""))
     : ["empty"];
   const out = x.written.filter(r => r.lane === i);

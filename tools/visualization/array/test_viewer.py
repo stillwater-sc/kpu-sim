@@ -232,6 +232,34 @@ out({t, d, head: (r.cols[0][0][0] || r.cols[0][1][0])});""")
                 w = node("out(A.east(N, %d).written.map(x => [x.lane, x.command]));" % r["written"])
                 self.assertIn([r["lane"], r["command"]], w)
 
+    def test_a_window_that_starts_inside_an_east_row_counts_the_elements_before_it(self):   # CodeRabbit's local review
+        if not self.r["east"]:                                                                # of #1001 step 3b
+            self.skipTest("the fixture has no east receiver rows")
+        r = max(self.r["east"], key=lambda x: x["whole"] - x["first_in"])
+        if r["whole"] - r["first_in"] < 3:
+            self.skipTest("no east row filled over 3 clocks or more")
+        # The window opens at w: in by then, the 3 elements that came in at first_in .. w, each the clock after it left
+        # (so before w, unrecorded); t, the clock before it is whole.
+        w, t = r["first_in"] + 2, r["whole"] - 1
+        # The record as a window from w has it: the east edges before w unrecorded, the rows whole.
+        got = node("""
+N.from = %d;
+for (const [key, a] of N.east.arrivals) N.east.arrivals.set(key, a.filter(x => x.at - 1 >= N.from));
+const pick = t => A.east(N, t).rows[%d].filter(x => x.command === %d).map(x => [x.held, x.whole, x.unseen]);
+out([pick(%d), pick(%d), A.describeEast(N, %d, %d).lines[0]]);""" % (w, r["lane"], r["command"], w, t, t, r["lane"]))
+        self.assertEqual(got[0], [[3, False, False]], "the window's first clock: the 3 elements that left before it")
+        self.assertEqual(got[1], [[r["elements"] - 1, False, False]], "a clock before it is whole: all but its last")
+        self.assertIn(f"{r['elements'] - 1} of {r['elements']} elements", got[2])
+        # A window past the row's last edge, with the row not yet whole, held a number the record does not give.
+        u = node("""
+N.from = %d;
+for (const [key, a] of N.east.arrivals) N.east.arrivals.set(key, a.filter(x => x.at - 1 >= N.from));
+const x = A.east(N, %d).rows[%d].filter(x => x.command === %d)[0];
+out([x.unseen, A.describeEast(N, %d, %d).lines[0]]);""" % (r["whole"], r["whole"] - 1, r["lane"], r["command"],
+                                                          r["whole"] - 1, r["lane"]))
+        self.assertEqual(u[0], True)
+        self.assertIn("before the recording's window, not recorded", u[1])
+
     def test_the_east_receivers_hover_names_its_pass_row(self):
         if not self.r["east"]:
             self.skipTest("the fixture has no east receiver rows")

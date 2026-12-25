@@ -406,7 +406,8 @@ process.stdout.write(JSON.stringify(out));
                     self.assertFalse(any(k.startswith(f"{P} east") for k in l1), "no east rows, no east lanes")
                     continue
                 seen = True
-                period = rec["manifest"]["clock"]["period_ps"]
+                period = n["l2"]["kpu_period"] if n["l2"] else [round(rec["manifest"]["clock"]["period_ps"]), 1]
+                kpu = lambda c: ac._edge(c, period, n["l2"]["kpu_phase_ps"] if n["l2"] else 0)
                 for r in east:
                     lane = l1[f"{P} east row {r['lane']}"]
                     held = [it for it in lane["items"] if it["east"] == [r["command"], r["lane"], r["row"]]]
@@ -414,9 +415,9 @@ process.stdout.write(JSON.stringify(out));
                     it = held[0]
                     self.assertEqual(it["access"], "held")
                     # from its first element in to its write, on the KPU's picosecond axis
-                    self.assertAlmostEqual(it["from"] / period, r["first_in"], delta=1)
+                    self.assertEqual(it["from"], kpu(r["first_in"]))   # exact (CodeRabbit's local review of step 3b)
                     if r["written"] != ac.NEVER:
-                        self.assertAlmostEqual(it["to"] / period, r["written"], delta=1)
+                        self.assertEqual(it["to"], kpu(r["written"]))
                         self.assertLess(it["from"], it["to"])
                 written = [r for r in east if r["written"] != ac.NEVER]
                 self.assertEqual(len(l1[f"{P} east out"]["items"]), len(written))
