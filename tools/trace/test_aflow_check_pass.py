@@ -96,6 +96,16 @@ class PassSelfTest(unittest.TestCase):
         self.assertEqual(code, 2, err)
         self.assertIn("is a stream and does not say its side", err)
 
+    def test_a_lane_still_full_after_its_pass_started_it_fails_A6(self):   # the local review of step 2, its second
+        # The review's case: the lane kept full and still from the pass's start to the record's last complete clock,
+        # so no frame is missing after it. The row's clocks and the edges are left as they were.
+        lane, stream = self.held[0]["lane"], self.held[0]["command"]
+        empty = {"left": 0, "command": 0, "credit": 1, "loaded": 0, "streamed_k": 0xFFFF}
+        for t_ in range(self.fire + 1, self.b.manifest["end"]):
+            frame = self.b.lanes.setdefault(t_, [dict(empty) for _ in self.b.lanes[self.fire]])
+            frame[lane].update(command=stream, left=16, credit=0, streamed_k=0xFFFF, loaded=0)
+        self.fails("A6")
+
     def test_a_pass_that_names_no_lanes_is_unreadable(self):
         del self.pass_["lane"]
         code, rep, err = t.run(self.b.save())

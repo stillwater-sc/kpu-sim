@@ -1377,6 +1377,7 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
     for w in rows:
         if w["index"] in held:
             starts[(w["lane"], held[w["index"]][1] + 1)] = held[w["index"]][0]
+    start_at = [None] * (R + C)   # each lane's held row: the clock its pass starts it (None: no pass takes it)
     prev_t, prev, load_left = None, None, [None] * (R + C)
     written_at = defaultdict(dict)   # clock -> {lane: the row written into it}
     for w in rows:
@@ -1419,8 +1420,11 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
                       and load_left[m] == before["left"]):
                     # #1001: a stream's row, held, nothing of it streamed. It stays as it is, or its pass starts it the
                     # clock after its fire: the lane then names the pass and streams element 0.
-                    still = (l["command"], l["left"], l["streamed_k"]) == (before["command"], before["left"], 0xFFFF)
-                    taken = (starts.get((m, t)) == l["command"] and l["left"] + 1 == before["left"]
+                    # Held only until its pass's start clock, and started at it (the local review of step 2).
+                    begin = start_at[m]
+                    still = ((begin is None or t < begin) and
+                             (l["command"], l["left"], l["streamed_k"]) == (before["command"], before["left"], 0xFFFF))
+                    taken = (t == begin and starts.get((m, t)) == l["command"] and l["left"] + 1 == before["left"]
                              and l["streamed_k"] == 0)
                     if not (still or taken):
                         bad("A6", f"clock {t}: {name} held command {before['command']}'s row of {before['left']} "
@@ -1445,6 +1449,7 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
             elif before is None:
                 load_left[m] = None
         for m, w in written_at.pop(t, {}).items():
+            start_at[m] = held[w["index"]][1] + 1 if w["index"] in held else None
             l = cur[m]
             if not l["loaded"]:
                 bad("A6", f"clock {t}: a row was written into {lane_name[m]}, whose frame shows no write")
