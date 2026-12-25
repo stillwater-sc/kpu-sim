@@ -730,7 +730,8 @@ class AflowCheckSelfTest(unittest.TestCase):
     def test_a_gemm_ending_its_reduction_recorded_as_a_stream_fails_A13(self):
         f = next(f for f in self.b.fires if f["drain"] != ac.NEVER)
         c = next(c for c in self.b.manifest["nodes"][0]["commands"] if c["id"] == f["command"])
-        c["stream"] = True   # a stream has no drain gate and a buffer gate: the fire has the drain and no buffer
+        c["stream"], c["side"], c["lane"] = True, "A", 0   # a stream has no drain gate and a buffer gate: the fire
+        # has the drain and no buffer
         # and its rows are now a stream's, held until a pass takes them, which none does (A6, A8; #1001 step 2)
         self.fails("A13", also=("A6", "A8"))
 
@@ -743,7 +744,7 @@ class AflowCheckSelfTest(unittest.TestCase):
 
     def test_a_command_of_two_kinds_is_unreadable(self):
         c = self.b.manifest["nodes"][0]["commands"][0]
-        c["stream"], c["vector"] = True, True
+        c["stream"], c["side"], c["lane"], c["vector"] = True, "A", 0, True
         code, rep, err = run(self.b.save())
         self.assertEqual(code, 2, err)
         self.assertIn("more than one kind of vector, stream and pass", err)

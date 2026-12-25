@@ -375,6 +375,13 @@ def load(bundle):
                     raise Unreadable(f"node {n.get('node')!r}: command {cid} is a pass and does not say its lanes (its "
                                      f"first lane and a_lanes, #1001)")
                 by_id[cid]["lanes"] = range(first, first + h)
+                by_id[cid]["k"] = c.get("k")   # each lane's row holds exactly k elements (streamer.hpp)
+            if c.get("stream") is True:   # the lane it holds its row in (#1001)
+                lane = _int(c.get("lane"), 0, 0xFFFF)
+                if c.get("side") not in ("A", "B") or lane is None:
+                    raise Unreadable(f"node {n.get('node')!r}: command {cid} is a stream and does not say its side "
+                                     f"(A or B) and lane (#1001)")
+                by_id[cid]["side"], by_id[cid]["lane"] = c["side"], lane
             if L.receiver:   # version 4: a result tile's rows (A15, A17), and whether it is the array's
                 h = _int(c.get("a_lanes", 0), 0, 0xFFFF)
                 if h is None or not isinstance(c.get("vector"), bool):
@@ -1516,6 +1523,11 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
         if w["flags"] & R_COPY and w["returned"] != w["issued"]:
             bad("A7", f"{ident} is a copy, which reads nothing, but returned at {w['returned']} after its read at "
                       f"{w['issued']}")
+        if w["side"] in "AB" and kind(w["command"]) == "stream":
+            own = commands[w["command"]]
+            if (w["side"], w["lane"]) != (own["side"], own["lane"]):   # #1001: its command names the lane it holds
+                bad("A8", f"{ident}: its stream, command {w['command']}, holds its row in {own['side']} lane "
+                          f"{own['lane']}, not {w['side']} lane {w['lane']}")
         if w["side"] in "AB" and kind(w["command"]) == "stream" and w["index"] not in held:
             # #1001: a stream's row no pass took is held: it never leaves its lane
             if w["first_out"] != NEVER or w["last_out"] != NEVER:
@@ -1655,14 +1667,28 @@ def _check_fires(bad, fires, rows, commands, end, cut, crossed, failed=False, he
     # And forward: every command reads a row (an operand's, an init's or a copy), so a fire whose read clock the run
     # executed, before the recording stopped, has its first row recorded.
     lanes_held = defaultdict(set)   # a pass -> the lanes holding a stream's row at its fire (#1001)
+    held_by = defaultdict(list)     # a pass -> the rows it starts
     for w in rows:
         if w["index"] in (held_rows or {}):
             lanes_held[held_rows[w["index"]][0]].add(w["lane"])
+            held_by[held_rows[w["index"]][0]].append(w)
+    for f in fires:   # A13: a pass's a gate is its lanes held, the first clock as the head: max(order, its last write)
+        rs = held_by.get(f["command"])
+        if commands.get(f["command"], {}).get("kind") == "pass" and rs and f["a"] != NEVER:
+            want = max(f["order"], max(w["written"] for w in rs))
+            if f["a"] != want:
+                bad("A13", f"command {f['command']}, a pass: its a gate is clock {f['a']}, not {want}, the first clock "
+                           f"as the head that its lanes all held their rows (order {f['order']}, the last written at "
+                           f"{max(w['written'] for w in rs)})")
     for cid, t in sorted(fired.items()):
         if commands.get(cid, {}).get("kind") == "pass":   # A14: a pass reads no row; each of its lanes holds one
             empty = [m for m in commands[cid]["lanes"] if m not in lanes_held[cid]]
             if empty:
                 bad("A14", f"command {cid}, a pass, fired at clock {t} with A lane(s) {empty} holding no stream's row")
+            for w in held_by.get(cid, []):   # each its k elements, as the machine requires
+                if w["elements"] != commands[cid]["k"]:
+                    bad("A14", f"command {cid}, a pass of {commands[cid]['k']} elements, starts row {w['index']} (A "
+                               f"lane {w['lane']}) of {w['elements']}")
             continue
         read = t + 1
         if cid not in first and read < end and (cut is None or read < cut):

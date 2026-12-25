@@ -69,6 +69,33 @@ class PassSelfTest(unittest.TestCase):
         self.assertTrue(any("holding no stream's row" in v["message"] for v in got), got[:5])
         self.assertTrue(any("a held row streams only for its pass" in v["message"] for v in got), got[:5])
 
+    # The local review of step 2: a stream's lane, a pass's gate and its k, each checked against its rows.
+    def test_a_stream_naming_another_lane_than_its_row_fails_A8(self):
+        stream = next(c for c in self.b.manifest["nodes"][0]["commands"] if c["id"] == self.held[0]["command"])
+        stream["lane"] = 7   # its row is in lane 5
+        self.fails("A8")
+
+    def test_a_pass_gate_before_its_rows_were_held_fails_A13(self):
+        # The review's case: a pass its slot's credit bound, its a gate not binding, said to hold before its rows were
+        # written. Every other rule of the fire holds: its last gate is its fire, and that gate binds.
+        f = next(f for f in self.b.fires if f["command"] == self.pass_["id"])
+        self.assertNotEqual(f["slot"], t.ac.NEVER, "M7's pass has a result slot")
+        f["slot"], f["a"] = f["fired"], self.held[-1]["written"] - 1
+        f["binding"] = 1 << t.ac.GATES.index("slot")
+        self.fails("A13")
+
+    def test_a_pass_of_another_length_than_its_rows_fails_A14(self):
+        self.pass_["k"] = 15   # its rows hold 16
+        got = self.fails("A14")
+        self.assertTrue(any("a pass of 15 elements" in v["message"] for v in got), got[:5])
+
+    def test_a_stream_that_names_no_lane_is_unreadable(self):
+        stream = next(c for c in self.b.manifest["nodes"][0]["commands"] if c.get("stream"))
+        del stream["lane"]
+        code, rep, err = t.run(self.b.save())
+        self.assertEqual(code, 2, err)
+        self.assertIn("is a stream and does not say its side", err)
+
     def test_a_pass_that_names_no_lanes_is_unreadable(self):
         del self.pass_["lane"]
         code, rep, err = t.run(self.b.save())
