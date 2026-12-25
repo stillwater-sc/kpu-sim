@@ -291,6 +291,14 @@ class EastSelfTest(unittest.TestCase):   # #1001 step 3: the east edge and the e
         got = self.fails("A0", also=("A28",))
         self.assertTrue(any("left the east edge on row" in v["message"] and "twice" in v["message"] for v in got), got[:3])
 
+    def test_an_element_twice_on_a_node_without_its_receiver_fails_A0(self):   # CodeRabbit on #1005
+        self.b.manifest["nodes"][0]["receiver"] = None
+        self.b.results, self.b.rwords, self.b.fifos, self.b.east = [], [], [], []
+        wrong = dict(self.out[3], value=self.out[3]["value"] ^ 1)   # the wrong value first, then the right one
+        self.b.edges.insert(self.b.edges.index(self.out[3]), wrong)
+        got = self.fails("A0", also=("A28",))
+        self.assertTrue(any("twice" in v["message"] for v in got), got[:3])
+
     def test_a_version_7_copy_passes_unchecked_for_the_east(self):
         self.b.version7()
         code, rep, err = t.run(self.b.save())

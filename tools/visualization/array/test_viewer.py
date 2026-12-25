@@ -52,7 +52,8 @@ const N = A.node(m, e0, { rows: rd('rows'), lanes: rd('lanes'), pes: rd('pes'), 
                          fires: e0.streams.fires ? rd('fires') : undefined,
                          results: e0.streams.results ? rd('results') : undefined,
                          rwords: e0.streams.rwords ? rd('rwords') : undefined,
-                         fifos: e0.streams.fifos ? rd('fifos') : undefined });
+                         fifos: e0.streams.fifos ? rd('fifos') : undefined,
+                         east: e0.streams.east ? rd('east') : undefined });
 const out = x => process.stdout.write(JSON.stringify(x));
 """ % (json.dumps(str(MODULE)), json.dumps(str(BUNDLE)))
     with tempfile.TemporaryDirectory(prefix="array-view-") as tmp:
@@ -79,7 +80,8 @@ class Record:
                           "pes": pes, "lanes": lanes, "edges": edges, "words": ac.decode_words(n),
                           "fires": ac._fires(n["raw"]["fires"], []) if n["L"].fires else [],
                           "results": ac._results(n["raw"]["results"], []) if n["L"].receiver else [],
-                          "fifos": ac._fifos(n["raw"]["fifos"], n["C"], []) if n["L"].receiver else []}
+                          "fifos": ac._fifos(n["raw"]["fifos"], n["C"], []) if n["L"].receiver else [],
+                          "east": ac._east(n["raw"]["east"], []) if n["L"].east else []}
         return cls.loaded
 
 
@@ -211,6 +213,82 @@ out({t, d, head: (r.cols[0][0][0] || r.cols[0][1][0])});""")
         for cid, cause in waited:
             self.assertIn("its lanes' rows held", cause)
             self.assertNotIn("A's tile in L2", cause)
+
+    def test_the_east_receiver_holds_what_the_east_edge_brought(self):   # #1001 step 3b
+        if not self.r["east"]:
+            self.skipTest("the fixture has no east receiver rows (M6's and M7's pass do)")
+        out = sorted((e["clock"], e["index"], e["command"]) for e in self.r["edges"] if e["edge"] == ac.EAST_OUT)
+        for r in self.r["east"]:
+            arrive = [t + 1 for t, i, c in out if (i, c) == (r["lane"], r["command"])]
+            clocks = sorted({r["first_in"], r["whole"], r["written"] - 1, r["written"]} - {ac.NEVER})
+            got = node("out(%s.map(t => [t, A.east(N, t).rows[%d].filter(x => x.command === %d).map(x => [x.row, x.held, x.whole])]));"
+                       % (json.dumps(clocks), r["lane"], r["command"]))
+            for t, held in got:
+                want = [] if r["written"] != ac.NEVER and t >= r["written"] else \
+                    [[r["row"], sum(1 for a in arrive if a <= t), r["whole"] != ac.NEVER and r["whole"] <= t]]
+                self.assertEqual(held, want, f"clock {t}, receiver row {r['lane']}")
+            self.assertEqual(len(arrive), r["elements"], "each element left the east edge once")
+            if r["written"] != ac.NEVER:
+                w = node("out(A.east(N, %d).written.map(x => [x.lane, x.command]));" % r["written"])
+                self.assertIn([r["lane"], r["command"]], w)
+
+    def test_a_window_that_starts_inside_an_east_row_counts_the_elements_before_it(self):   # CodeRabbit's local review
+        if not self.r["east"]:                                                                # of #1001 step 3b
+            self.skipTest("the fixture has no east receiver rows")
+        r = max(self.r["east"], key=lambda x: x["whole"] - x["first_in"])
+        if r["whole"] - r["first_in"] < 3:
+            self.skipTest("no east row filled over 3 clocks or more")
+        # The window opens at w: in by then, the 3 elements that came in at first_in .. w, each the clock after it left
+        # (so before w, unrecorded); t, the clock before it is whole.
+        w, t = r["first_in"] + 2, r["whole"] - 1
+        # The record as a window from w has it: the east edges before w unrecorded, the rows whole.
+        got = node("""
+N.from = %d;
+for (const [key, a] of N.east.arrivals) N.east.arrivals.set(key, a.filter(x => x.at - 1 >= N.from));
+const pick = t => A.east(N, t).rows[%d].filter(x => x.command === %d).map(x => [x.held, x.whole, x.unseen]);
+out([pick(%d), pick(%d), A.describeEast(N, %d, %d).lines[0]]);""" % (w, r["lane"], r["command"], w, t, t, r["lane"]))
+        self.assertEqual(got[0], [[3, False, False]], "the window's first clock: the 3 elements that left before it")
+        self.assertEqual(got[1], [[r["elements"] - 1, False, False]], "a clock before it is whole: all but its last")
+        self.assertIn(f"{r['elements'] - 1} of {r['elements']} elements", got[2])
+        # A window past the row's last edge, with the row not yet whole, held a number the record does not give.
+        u = node("""
+N.from = %d;
+for (const [key, a] of N.east.arrivals) N.east.arrivals.set(key, a.filter(x => x.at - 1 >= N.from));
+const x = A.east(N, %d).rows[%d].filter(x => x.command === %d)[0];
+out([x.unseen, A.describeEast(N, %d, %d).lines[0]]);""" % (r["whole"], r["whole"] - 1, r["lane"], r["command"],
+                                                          r["whole"] - 1, r["lane"]))
+        self.assertEqual(u[0], True)
+        self.assertIn("before the recording's window, not recorded", u[1])
+        # The footer names it, not a count of none (CodeRabbit on #1006).
+        f = node("""
+N.from = %d;
+for (const [key, a] of N.east.arrivals) N.east.arrivals.set(key, a.filter(x => x.at - 1 >= N.from));
+out(A.eastHeld(A.east(N, %d)));""" % (r["whole"], r["whole"] - 1))
+        self.assertRegex(f, r"^\d+ held \(and \d+ rows? whose count the window did not record\)$")
+
+    def test_stepping_stops_at_each_east_arrival_and_write(self):   # CodeRabbit on #1006
+        if not self.r["east"]:
+            self.skipTest("the fixture has no east receiver rows")
+        want = sorted({e["clock"] + 1 for e in self.r["edges"] if e["edge"] == ac.EAST_OUT} |
+                      {r["written"] for r in self.r["east"] if r["written"] != ac.NEVER})
+        got = node("const a = new Set(A.activity(N)); out(%s.filter(t => t >= N.from && t <= N.to && !a.has(t)));"
+                   % json.dumps(want))
+        self.assertEqual(got, [], "east clocks Shift-stepping skips")
+
+    def test_the_east_receivers_hover_names_its_pass_row(self):
+        if not self.r["east"]:
+            self.skipTest("the fixture has no east receiver rows")
+        r = self.r["east"][0]   # the clock before it is whole: a row written the clock it is whole has left by its end
+        t = r["whole"] - 1
+        d = node("out(A.describeEast(N, %d, %d));" % (t, r["lane"]))
+        self.assertEqual(d["title"], f"row {r['lane']}'s east receiver at clock {t}")
+        self.assertIn(f"command {r['command']}'s tile row {r['row']}: {r['elements'] - 1} of {r['elements']} elements, "
+                      f"for slot {r['slot']}", d["lines"][0])
+        w = node("out(A.describeEast(N, %d, %d));" % (r["written"], r["lane"]))
+        self.assertTrue(any(x.startswith("written into the L2 this clock: ") for x in w["lines"]), w)
+        self.assertIsNone(node("out(A.describeEast(N, 0, -1));"))
+        if self.r["manifest"]["version"] < 8:
+            self.assertIsNone(node("out(A.east(N, 0));"))
 
     def test_a_long_window_costs_its_active_clocks_only(self):   # CodeRabbit on #879's view: no per-clock arrays
         got = node("const a = A.arraySchedule(N); N.to = N.from + 4e9; const b = A.arraySchedule(N);"
@@ -789,6 +867,52 @@ class ReceiverPageTest(unittest.TestCase):
                                       " S.v1 = t.written.last + 20; drawTimelines();"
                                       " return S.ahits.some(h => h.t.command === t.command && h.h === 6); }")
                 self.assertTrue(drawn, "a rows-written span is drawn, and hovers as its tile")
+                self.assertEqual(errors, [])
+                b.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+class EastPageTest(unittest.TestCase):
+    """#1001 step 3b: the east receiver in the page, east of the array: drawn, and its hover naming a row's pass, on the
+    fixture's run served by the debug server."""
+
+    def test_the_east_receiver_is_drawn_and_hovers(self):
+        if sync_playwright is None:
+            self.skipTest("Playwright is not installed: the browser check is skipped")
+        east = Record.get()["east"]
+        if not east:
+            self.skipTest("a record without east receiver rows")
+        r = east[0]
+        run = BUNDLE.parent
+        sys.path.insert(0, str(HERE.parents[1] / "debug-server"))
+        from kpu_debug.server import make_server
+        srv = make_server(run.parent, port=0, poll=3600)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        try:
+            with sync_playwright() as p:
+                try:
+                    b = p.chromium.launch()
+                except Exception as ex:
+                    self.skipTest(f"Chromium is not installed for Playwright: {ex}")
+                page = b.new_page(viewport={"width": 1600, "height": 1000})
+                errors = []
+                page.on("pageerror", lambda x: errors.append(str(x)))
+                page.goto(f"{base}/view/array/index.html?bundle=/files/{run.name}/{BUNDLE.name}/")
+                page.wait_for_function("() => typeof S !== 'undefined' && S.N && S.asched", timeout=10000)
+                t = r["whole"] - 1   # all but its last element in
+                page.evaluate(f"() => setClock({t})")
+                self.assertIn("east receiver: ", page.text_content("#arrayStats"))
+                self.assertRegex(page.text_content("#arrayStats"), r"east receiver: \d+ elements leaving the east edge, [1-9]\d* held")
+                hits = page.evaluate("() => S.cellHits")
+                self.assertIsNotNone(hits["eLeft"])
+                box = page.locator("#array").bounding_box()
+                page.mouse.move(box["x"] + hits["eLeft"] + 2, box["y"] + hits["top"] + r["lane"] * hits["s"] + hits["s"] / 2)
+                tip = page.text_content("#tip")
+                self.assertIn(f"row {r['lane']}'s east receiver at clock {t}", tip)
+                self.assertIn(f"command {r['command']}'s tile row {r['row']}: {r['elements'] - 1} of {r['elements']}", tip)
                 self.assertEqual(errors, [])
                 b.close()
         finally:
