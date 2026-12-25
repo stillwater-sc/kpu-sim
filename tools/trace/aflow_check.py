@@ -717,9 +717,17 @@ def _check_east(bad, east, edges, commands, inside, end, cut, failed=False, rece
     def ran(t):   # as _check_receiver's: the rows are recorded whole, so their clocks are bounded by the run
         return (t < end or (t == end and failed)) and (cut is None or t <= cut)
 
+    def whole_clock(t):   # a clock all of whose events are recorded: not the one the run failed in, nor the one the
+        return t < end and (cut is None or t < cut)   # recording stopped in, which keeps its events up to the stop
+
     out = defaultdict(list)   # (lane, command) -> [(clock, k)], what left the east edge
+    once = set()
     for e in edges:
         if e[1] == EAST_OUT:
+            if (e[0], e[2], e[3], e[4]) in once:   # CodeRabbit on #1005: a second event would hide the first's value
+                bad("A0", f"clock {e[0]}: command {e[3]}'s element {e[4]} left the east edge on row {e[2]} twice")
+                continue
+            once.add((e[0], e[2], e[3], e[4]))
             out[(e[2], e[3])].append((e[0], e[4]))
     seen = {}
     for r in east:
@@ -749,10 +757,14 @@ def _check_east(bad, east, edges, commands, inside, end, cut, failed=False, rece
             bad("A29", f"{what}: its elements left the east edge out of order")
         first = next((t for t, k in got if k == 0), None)
         last = next((t for t, k in got if k == r["elements"] - 1), None)
-        if first is not None and inside(first) and r["first_in"] != first + 1:
+        # Its first element in, and its last, are required only once the clock after it left is wholly recorded: a run
+        # or a recording that stopped there kept none of that clock's arrivals, or only some (CodeRabbit on #1005).
+        if (first is not None and inside(first) and r["first_in"] != first + 1
+                and (r["first_in"] != NEVER or whole_clock(first + 1))):
             bad("A29", f"{what}: its first element came in at {r['first_in']}, not at {first + 1}, the clock after it "
                        f"left the east edge")
-        if last is not None and inside(last) and r["whole"] != last + 1:
+        if (last is not None and inside(last) and r["whole"] != last + 1
+                and (r["whole"] != NEVER or whole_clock(last + 1))):
             bad("A29", f"{what} is whole at {r['whole']}, not at {last + 1}, the clock after its last element left the "
                        f"east edge")
         if r["whole"] != NEVER and r["first_in"] != NEVER and r["whole"] < r["first_in"]:
@@ -761,7 +773,7 @@ def _check_east(bad, east, edges, commands, inside, end, cut, failed=False, rece
             bad("A29", f"{what} was written at {r['written']}, " + ("and was never whole" if r["whole"] == NEVER
                                                                      else f"before it was whole at {r['whole']}"))
     for (lane, cid), got in sorted(out.items()):   # its row opens the clock after its first element left the edge
-        if (cid, lane) not in seen and ran(min(t for t, _ in got) + 1):
+        if (cid, lane) not in seen and whole_clock(min(t for t, _ in got) + 1):
             bad("A29", f"clock {min(t for t, _ in got)}: command {cid}'s elements left the east edge on row {lane}, "
                        f"and the east receiver has no row of them")
     by_cmd = defaultdict(list)
