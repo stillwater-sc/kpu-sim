@@ -610,7 +610,8 @@ function describeEntry(e, N) {
 // What each gate means, when a command waited on it (aflow-format.md, node<n>.fires).
 const GATE_WORDS = { order: "the previous command", interval: "its interval (the L1 credit)", a: "A's tile in L2",
                      b: "B's tile in L2", init: "its init's tile in L2", halo: "its halo's tile in L2",
-                     slot: "its result slot's credit", drain: "the drain rule", buffer: "room in the L1 vector buffer, or a free lane for a stream" };
+                     slot: "its result slot's credit", drain: "the drain rule",
+                     buffer: "room in the L1 vector buffer, or a free lane for a stream" };
 
 // The gates fire `f` waited on, in words, with the L2 slot each names: "B's tile in L2 (slot 3)" (`slots` false:
 // without the slots, the cause's kind, as the totals group them). The order and interval gates are the array's own
@@ -620,6 +621,7 @@ function waitCause(N, f, slots = true) {
   const ops = cmd.operands || {}, res = cmd.result_tile || null;
   const named = f.bound.filter(g => g !== "order" && g !== "interval");
   const words = (named.length ? named : f.bound).map(g => {
+    if (g === "a" && cmd.pass) return "its lanes' rows held";   // a pass reads no tile (#1001)
     if (!slots) return g === "slot" && f.merge ? "its partial staged in L2" : GATE_WORDS[g] || g;
     if (g === "slot" && res) return (f.merge ? "its partial staged in L2" : GATE_WORDS.slot) + " (slot " + res.slot + ")";
     if (ops[g] && Number.isInteger(ops[g].slot)) return GATE_WORDS[g] + " (slot " + ops[g].slot + ")";

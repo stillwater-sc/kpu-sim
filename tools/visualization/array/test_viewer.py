@@ -195,11 +195,22 @@ out({t, d, head: (r.cols[0][0][0] || r.cols[0][1][0])});""")
         cmds = {c["id"]: c for c in self.r["meta"]["commands"]}
         for cid, bound, cause, kind in got:
             for g in bound:
-                if g in ("a", "b", "init", "halo"):
+                if g in ("a", "b", "init", "halo") and not (g == "a" and cmds[cid].get("pass")):   # a pass: its lanes
                     self.assertIn(f"(slot {cmds[cid]['operands'][g]['slot']})", cause)
             self.assertNotIn("(slot", kind)   # the totals group by the kind of gate, not by its slot
             for gate in kind.split(" and "):   # each gate's words in the cause, its slot after it (two may bind)
                 self.assertIn(gate, cause)
+
+    def test_a_pass_waits_on_its_lanes_not_a_tile(self):   # #1001: a pass reads no tile; its a gate is its lanes held
+        passes = [c["id"] for c in self.r["meta"]["commands"] if c.get("pass")]
+        if not passes:
+            self.skipTest("the fixture has no pass (M6's and M7's do)")
+        got = node("out(A.arraySchedule(N).tiles.map(t => [t.command, t.bound, t.cause]));")
+        waited = [(cid, cause) for cid, bound, cause in got if cid in passes and "a" in bound]
+        self.assertTrue(waited, "the pass waits on its lanes: their streams land after the interval")
+        for cid, cause in waited:
+            self.assertIn("its lanes' rows held", cause)
+            self.assertNotIn("A's tile in L2", cause)
 
     def test_a_long_window_costs_its_active_clocks_only(self):   # CodeRabbit on #879's view: no per-clock arrays
         got = node("const a = A.arraySchedule(N); N.to = N.from + 4e9; const b = A.arraySchedule(N);"

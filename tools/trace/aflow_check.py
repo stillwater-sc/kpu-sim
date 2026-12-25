@@ -366,6 +366,15 @@ def load(bundle):
                 raise Unreadable(f"node {n.get('node')!r}: command {cid}'s step {step!r} is not a step (an integer >= 0, "
                                  f"or null)")
             by_id[cid] = {"b_lanes": c["b_lanes"]} if "b_lanes" in c else {}
+            # #1001: its kind (two kinds are refused with its gates, version 3), and a pass's lanes, [lane, lane + h)
+            kinds = [k for k in ("vector", "stream", "pass") if c.get(k) is True]
+            by_id[cid]["kind"] = kinds[0] if kinds else "gemm"
+            if c.get("pass") is True:
+                first, h = _int(c.get("lane"), 0, 0xFFFF), _int(c.get("a_lanes", 0), 1, 0xFFFF)
+                if first is None or h is None:
+                    raise Unreadable(f"node {n.get('node')!r}: command {cid} is a pass and does not say its lanes (its "
+                                     f"first lane and a_lanes, #1001)")
+                by_id[cid]["lanes"] = range(first, first + h)
             if L.receiver:   # version 4: a result tile's rows (A15, A17), and whether it is the array's
                 h = _int(c.get("a_lanes", 0), 0, 0xFFFF)
                 if h is None or not isinstance(c.get("vector"), bool):
@@ -929,7 +938,8 @@ def _causes(bad, ops, acc, fires, cmds, l2):
         operands = c.get("operands") or {}
         result_slot = (c.get("result_tile") or {}).get("slot")
         joins = {}   # gate -> (the slot, the window's accesses)
-        for g in ("a", "b", "init", "halo"):
+        # A pass reads no tile: its a gate is its lanes held, with no slot signal to join (#1001)
+        for g in () if c.get("pass") is True else ("a", "b", "init", "halo"):
             slot = (operands.get(g) or {}).get("slot")
             if f[g] == NEVER or slot is None:
                 continue
@@ -1187,8 +1197,18 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
         elif w["words_at"] + w["elements"] > len(words):
             bad("A0", f"row {w['index']}'s {w['elements']} words at {w['words_at']} run past the words stream's "
                       f"{len(words)}")
+    # #1001: the rows a pass streams. Each of its lanes holds the row a stream wrote into it last, by the pass's fire:
+    # row index -> (the pass, its fire clock). A stream's row nothing passes is held, and never leaves its lane.
+    held, kind = {}, (lambda cid: commands.get(cid, {}).get("kind", "gemm"))
+    fired_at = {f["command"]: f["fired"] for f in fires}
+    for pid in sorted(c for c in commands if kind(c) == "pass" and c in fired_at):
+        for lane in commands[pid]["lanes"]:
+            into = [w for w in rows if w["side"] == "A" and w["lane"] == lane and kind(w["command"]) == "stream"
+                    and w["written"] != NEVER and w["written"] <= fired_at[pid]]
+            if into:
+                held[max(into, key=lambda w: w["written"])["index"]] = (pid, fired_at[pid])
     if L.fires:
-        _check_fires(bad, fires, rows, commands, rec_end, rec_cut, {e[3] for e in edges}, failed)
+        _check_fires(bad, fires, rows, commands, rec_end, rec_cut, {e[3] for e in edges}, failed, held)
     receiver_sum = None
     if L.receiver:
         receiver_sum = _check_receiver(bad, node, results, rwords, fifos, inside, rec_end, rec_cut, failed)
@@ -1257,7 +1277,7 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
                 if padded and b is not None:
                     bad("A5", f"clock {t}: PE({i},{j})'s product is padded, but B of command {b['command']} element "
                               f"{b['k']} is there")
-                elif not padded and not same(e, b):
+                elif not padded and not same(e, b) and not (b is None and kind(e["command"]) == "pass"):
                     bad("A5", f"clock {t}: at PE({i},{j}) A of command {e['command']} element {e['k']} meets "
                               + ("no B" if b is None else f"B of command {b['command']} element {b['k']}"))
             elif loc == LOC_B:
@@ -1346,6 +1366,10 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
 
     # A6: the stream buffers, frame by frame over the complete clocks.
     lane_name = [f"A lane {m}" if m < R else f"B lane {m - R}" for m in range(R + C)]
+    starts = {}   # (A lane, clock) -> the pass whose fire, the clock before, starts the row the lane holds (#1001)
+    for w in rows:
+        if w["index"] in held:
+            starts[(w["lane"], held[w["index"]][1] + 1)] = held[w["index"]][0]
     prev_t, prev, load_left = None, None, [None] * (R + C)
     written_at = defaultdict(dict)   # clock -> {lane: the row written into it}
     for w in rows:
@@ -1384,6 +1408,18 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
                         elif load_left[m] is not None and l["streamed_k"] != load_left[m] - 1:
                             bad("A6", f"clock {t}: {name} was written seamlessly and streamed element "
                                       f"{l['streamed_k']}, not the old row's last, element {load_left[m] - 1}")
+                elif (before["left"] > 0 and m < R and kind(before["command"]) == "stream"
+                      and load_left[m] == before["left"]):
+                    # #1001: a stream's row, held, nothing of it streamed. It stays as it is, or its pass starts it the
+                    # clock after its fire: the lane then names the pass and streams element 0.
+                    still = (l["command"], l["left"], l["streamed_k"]) == (before["command"], before["left"], 0xFFFF)
+                    taken = (starts.get((m, t)) == l["command"] and l["left"] + 1 == before["left"]
+                             and l["streamed_k"] == 0)
+                    if not (still or taken):
+                        bad("A6", f"clock {t}: {name} held command {before['command']}'s row of {before['left']} "
+                                  f"elements and holds command {l['command']}, {l['left']} left, streaming "
+                                  f"{'none' if l['streamed_k'] == 0xFFFF else l['streamed_k']}: a held row stays, or "
+                                  f"its pass starts it")
                 elif before["left"] > 0:
                     if l["command"] != before["command"]:   # a row keeps its command until the next write
                         bad("A6", f"clock {t}: {name} streamed command {before['command']}'s row and holds command "
@@ -1438,6 +1474,8 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
             seen = defaultdict(list)   # command -> [(offset, clock, edge, lane, k)]
             for e in edges:
                 clock, edge, index, command, k = e[:5]
+                if kind(command) == "pass":   # its elements enter at its fire + 2 + k (A8), not by the map (#1001)
+                    continue
                 if edge == WEST:
                     seen[command].append((clock - (tau[0] * index + tau[2] * k), clock, edge, index, k))
                 elif edge == NORTH_IN:
@@ -1478,19 +1516,29 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
         if w["flags"] & R_COPY and w["returned"] != w["issued"]:
             bad("A7", f"{ident} is a copy, which reads nothing, but returned at {w['returned']} after its read at "
                       f"{w['issued']}")
-        if w["side"] in "AB":
-            for what, got, want in (("first", w["first_out"], written + 1), ("last", w["last_out"], written + w["elements"])):
+        if w["side"] in "AB" and kind(w["command"]) == "stream" and w["index"] not in held:
+            # #1001: a stream's row no pass took is held: it never leaves its lane
+            if w["first_out"] != NEVER or w["last_out"] != NEVER:
+                bad("A8", f"{ident}: a stream's row no pass took left its lane (first {w['first_out']}, last "
+                          f"{w['last_out']}): a held row streams only for its pass")
+        elif w["side"] in "AB":
+            # A held row streams the clock after its pass fires, under the pass's command, from its element 0 (#1001)
+            start, by, k0 = ((held[w["index"]][1], held[w["index"]][0], 0) if w["index"] in held
+                             else (written, w["command"], k0))
+            for what, got, want in (("first", w["first_out"], start + 1),
+                                    ("last", w["last_out"], start + w["elements"])):
                 if (got != NEVER and got != want) or (got == NEVER and want < hi):
                     bad("A8", f"{ident}: its {what} element left at {'no clock' if got == NEVER else got}, not "
-                              f"{want} (written at {written}, {w['elements']} elements)")
+                              f"{want} (" + (f"its pass, command {by}, fired at {start}" if by != w["command"]
+                                              else f"written at {written}") + f", {w['elements']} elements)")
             edge = WEST if w["side"] == "A" else NORTH_IN
             for k in range(w["elements"]):
-                t = written + 2 + k
-                if inside(t) and not has_edge(t, edge, w["lane"], w["command"], k0 + k):
+                t = start + 2 + k
+                if inside(t) and not has_edge(t, edge, w["lane"], by, k0 + k):
                     bad("A8", f"{ident}: element {k0 + k} did not enter the {'west' if edge == WEST else 'north'} edge "
                               f"on lane {w['lane']} at clock {t}")
                 elif inside(t) and L.values and w["words_at"] != NEVER and w["words_at"] + k < len(words):
-                    got, want = edge_value[(t, edge, w["lane"], w["command"], k0 + k)], words[w["words_at"] + k]
+                    got, want = edge_value[(t, edge, w["lane"], by, k0 + k)], words[w["words_at"] + k]
                     if got != want:
                         bad("A11", f"{ident}: element {k0 + k} entered its edge at clock {t} holding {got:#x}, not the "
                                    f"row's word {k}, {want:#x}")
@@ -1550,7 +1598,7 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
     })
 
 
-def _check_fires(bad, fires, rows, commands, end, cut, crossed, failed=False):
+def _check_fires(bad, fires, rows, commands, end, cut, crossed, failed=False, held_rows=None):
     """A13 and A14 on a version-3 node's fires. `end`: the run's first unexecuted clock, or with `failed` (the manifest
     records a failure) the clock it failed in, which ran up to the component that threw: a fire in it is the run's
     (CodeRabbit on #882), and its rows, read the next clock, are not; `cut`: the clock the recording stopped (None: it
@@ -1606,7 +1654,16 @@ def _check_fires(bad, fires, rows, commands, end, cut, crossed, failed=False):
             bad("A14", f"command {cid}'s first row was read at clock {t}, not {fired[cid] + 1}, the clock after its fire")
     # And forward: every command reads a row (an operand's, an init's or a copy), so a fire whose read clock the run
     # executed, before the recording stopped, has its first row recorded.
+    lanes_held = defaultdict(set)   # a pass -> the lanes holding a stream's row at its fire (#1001)
+    for w in rows:
+        if w["index"] in (held_rows or {}):
+            lanes_held[held_rows[w["index"]][0]].add(w["lane"])
     for cid, t in sorted(fired.items()):
+        if commands.get(cid, {}).get("kind") == "pass":   # A14: a pass reads no row; each of its lanes holds one
+            empty = [m for m in commands[cid]["lanes"] if m not in lanes_held[cid]]
+            if empty:
+                bad("A14", f"command {cid}, a pass, fired at clock {t} with A lane(s) {empty} holding no stream's row")
+            continue
         read = t + 1
         if cid not in first and read < end and (cut is None or read < cut):
             bad("A14", f"command {cid} fired at clock {t} and no row of it was read at {read}, a clock the run executed "

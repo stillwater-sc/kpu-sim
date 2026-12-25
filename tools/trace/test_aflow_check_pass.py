@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""
+Self-test for aflow_check.py on a pass (#1001 step 2): M7's record (two streams held in A lanes 5 and 6, then the
+identity pass that starts them together) passes, and each rule of a held row and its pass FAILS on a copy that breaks
+it. The rules:
+
+- a held row stays in its lane, nothing streamed, until its pass starts it (A6);
+- its pass starts it the clock after its fire: its first element leaves then, under the pass's command (A8);
+- a stream's row no pass takes never leaves its lane (A8);
+- a pass's lanes each hold a stream's row when it fires (A14);
+- a pass names its lanes, or the record is unreadable.
+
+Usage: python3 test_aflow_check_pass.py <m7_pass_collect's aflow bundle>   (kpu-run --aflow on, tests/program/ladder)
+
+SPDX-License-Identifier: MIT
+Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
+"""
+
+import sys
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import test_aflow_check as t  # noqa: E402  (its Bundle and run)
+
+BUNDLE = None
+
+
+class PassSelfTest(unittest.TestCase):
+    def setUp(self):
+        self.b = t.Bundle(BUNDLE)
+        cmds = self.b.manifest["nodes"][0]["commands"]
+        self.pass_ = next(c for c in cmds if c.get("pass"))
+        self.held = sorted((w for w in self.b.rows if w["side"] == "A"), key=lambda w: w["lane"])
+        self.fire = next(f for f in self.b.fires if f["command"] == self.pass_["id"])["fired"]
+
+    def tearDown(self):
+        self.b.close()
+
+    def fails(self, inv, also=()):
+        code, rep, err = t.run(self.b.save())
+        self.assertEqual(code, 1, f"expected {inv} to fail; exit {code}: {err or rep}")
+        got = {v["invariant"] for v in rep["violations"]}
+        self.assertIn(inv, got, rep["violations"][:5])
+        self.assertLessEqual(got, {inv, *also}, rep["violations"][:5])
+        return rep["violations"]
+
+    def test_the_clean_record_passes(self):
+        self.assertEqual([w["lane"] for w in self.held], [5, 6], "M7 holds two rows, in A lanes 5 and 6")
+        self.assertEqual(self.pass_["lane"], 5)
+        code, rep, err = t.run(BUNDLE, "--summary")
+        self.assertEqual(code, 0, rep["violations"][:5] if rep else err)
+
+    def test_a_held_row_starting_late_fails_A8(self):
+        self.held[0]["first_out"] += 1   # its pass starts it the clock after its fire, not two after
+        self.fails("A8")
+
+    def test_a_held_lane_streaming_before_its_pass_fails_A6(self):
+        at = self.held[0]["written"] + 1   # the clock after its write: held, nothing streamed
+        lane = self.b.lanes[at][5]
+        self.assertEqual((lane["left"], lane["streamed_k"]), (16, 0xFFFF), "lane 5 holds its row there")
+        lane["left"], lane["streamed_k"] = 15, 0   # streams an element under its own command, before the pass
+        self.fails("A6")
+
+    def test_a_pass_on_lanes_holding_no_row_fails_A14(self):
+        self.pass_["lane"] = 6   # lanes 6 and 7: lane 7 holds nothing, and lane 5's row is taken by no pass
+        got = self.fails("A14", also=("A6", "A8"))
+        self.assertTrue(any("holding no stream's row" in v["message"] for v in got), got[:5])
+        self.assertTrue(any("a held row streams only for its pass" in v["message"] for v in got), got[:5])
+
+    def test_a_pass_that_names_no_lanes_is_unreadable(self):
+        del self.pass_["lane"]
+        code, rep, err = t.run(self.b.save())
+        self.assertEqual(code, 2, err)
+        self.assertIn("is a pass and does not say its lanes", err)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        print(__doc__)
+        sys.exit(2)
+    BUNDLE = Path(sys.argv.pop(1))
+    unittest.main()

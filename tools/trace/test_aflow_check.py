@@ -731,7 +731,8 @@ class AflowCheckSelfTest(unittest.TestCase):
         f = next(f for f in self.b.fires if f["drain"] != ac.NEVER)
         c = next(c for c in self.b.manifest["nodes"][0]["commands"] if c["id"] == f["command"])
         c["stream"] = True   # a stream has no drain gate and a buffer gate: the fire has the drain and no buffer
-        self.fails("A13")
+        # and its rows are now a stream's, held until a pass takes them, which none does (A6, A8; #1001 step 2)
+        self.fails("A13", also=("A6", "A8"))
 
     def test_a_record_from_before_streams_reads_as_gemms(self):
         for c in self.b.manifest["nodes"][0]["commands"]:
