@@ -13,7 +13,9 @@
 //   - a Streamer lane per node (version 3's fires): each command from its fire to its last element out of L1, and its
 //     wait past the array's pace (max(order, interval)) before it, with what it waited on;
 //   - an L1 lane per stream buffer (§3.1's table): an A or B lane's vector writes and streams, the init rows, a receiver
-//     column's words in, and the receivers' rows out. A side's lanes fold into one.
+//     column's words in, and the receivers' rows out. A side's lanes fold into one;
+//   - an east receiver lane per array row a pass hands out (version 8, #1001): each pass row held from its first
+//     element in to the Combiner's write of it, and the rows out.
 // Every item names the dflow tile it moves (its index in the dflow's tiles, or -1), so selecting a tile lights it here.
 //
 // KPU terms: buffers, credits, slots and streams. Nothing here says hit, miss or evict.
@@ -222,18 +224,20 @@ function l1(N, kpu, idx, end, rowTile) {
     out.push(sides[s], ...[...members[s].keys()].sort((a, b) => a - b).map(k => members[s].get(k)));
   }
   // The receivers: each column's words in (the array's port), and each result row out (the Combiner's).
-  const X = N.receiver;
+  const X = N.receiver, E = N.east;
+  // A result row's tile, north or east (version 8): the result write that put it in L2, in order on its slot. The
+  // Combiner writes both through one port, so the two receivers' rows are joined in one order.
+  const writes = N.banks ? N.banks.filter(a => a.client === RESULT_WRITE) : [];
+  const resTile = new Map(), bySlot = new Map();
+  for (const a of writes) { if (!bySlot.has(a.slot)) bySlot.set(a.slot, []); bySlot.get(a.slot).push(a); }
+  const both = [...(X ? X.results : []), ...(E ? E.rows : [])].filter(r => r.written !== NEVER).sort((a, b) => a.written - b.written);
+  const taken = new Map();
+  for (const r of both) {
+    const list = bySlot.get(r.slot) || [], i = taken.get(r.slot) || 0;
+    if (i < list.length) { resTile.set(r, idx(list[i])); taken.set(r.slot, i + 1); }
+  }
   if (X) {
-    // A result row's tile: the result write that put it in L2, in order on its slot.
-    const writes = N.banks ? N.banks.filter(a => a.client === RESULT_WRITE) : [];
-    const resTile = new Map(), bySlot = new Map();
-    for (const a of writes) { if (!bySlot.has(a.slot)) bySlot.set(a.slot, []); bySlot.get(a.slot).push(a); }
     const order = X.results.filter(r => r.written !== NEVER).sort((a, b) => a.written - b.written);
-    const taken = new Map();
-    for (const r of order) {
-      const list = bySlot.get(r.slot) || [], i = taken.get(r.slot) || 0;
-      if (i < list.length) { resTile.set(r, idx(list[i])); taken.set(r.slot, i + 1); }
-    }
     const rx = { name: "l1[" + n + "] receivers", kind: "l1", node: n, side: "R", group: true, open: false, items: [] };
     const cols = new Map();
     for (let j = 0; j < X.fifo.length; j++)
@@ -251,6 +255,27 @@ function l1(N, kpu, idx, end, rowTile) {
       rx.items.push(it);
     }
     out.push(rx, ...[...cols.keys()].sort((a, b) => a - b).map(j => cols.get(j)), outLane);
+  }
+  // The east receiver (version 8): each row a pass hands it, held from its first element in until the Combiner writes
+  // it (drawn to the record's end, and said so, if it never was), and the rows out.
+  if (E && E.rows.length) {
+    const ex = { name: "l1[" + n + "] east receiver", kind: "l1", node: n, side: "E", group: true, open: false, items: [] };
+    const rowsOf = new Map();
+    for (const r of E.rows) {
+      if (r.first_in === NEVER) continue;
+      if (!rowsOf.has(r.lane)) rowsOf.set(r.lane, { name: "l1[" + n + "] east row " + r.lane, kind: "l1", node: n, side: "E", member: ex.name, items: [] });
+      const tile = resTile.has(r) ? resTile.get(r) : -1, cut = r.written === NEVER;
+      const it = { from: kpu(r.first_in), to: cut ? Math.max(kpu(r.first_in + 1), end) : kpu(r.written), access: "held", tile, east: r, cut };
+      rowsOf.get(r.lane).items.push(it);
+      ex.items.push(it);
+    }
+    const eOut = { name: "l1[" + n + "] east out", kind: "l1", node: n, side: "E", member: ex.name, items: [] };
+    for (const r of E.rows.filter(x => x.written !== NEVER).sort((a, b) => a.written - b.written)) {
+      const it = { from: kpu(r.written), to: kpu(r.written + 1), access: "row", tile: resTile.has(r) ? resTile.get(r) : -1, east: r };
+      eOut.items.push(it);
+      ex.items.push(it);
+    }
+    out.push(ex, ...[...rowsOf.keys()].sort((a, b) => a - b).map(k => rowsOf.get(k)), eOut);
   }
   return out;
 }

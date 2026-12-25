@@ -720,7 +720,7 @@ globalThis.OccCore = (() => {
   // An aflow lane's items: a bank's accesses, a slot's states and marks, a stream buffer's accesses.
   const CLIENT_COLOR = ["--str", "--l2", "--l2", "--l3", "--cf", "--bm", "--muted"];
   const STATE_COLOR = [null, "--own", "--ready", "--reading"];
-  const L1_COLOR = { write: "--str", stream: "--l2", word: "--cf", row: "--cf" };
+  const L1_COLOR = { write: "--str", stream: "--l2", word: "--cf", row: "--cf", held: "--l2" };   // held: an east row (#1001)
   // A's item's joined B item, or null (no overlay, a kind it does not join, or an item B lacks).
   function overB(ln, it) {
     if (!FO || !(ln.kind in OVER)) return null;
@@ -845,8 +845,14 @@ globalThis.OccCore = (() => {
     } else if (ln.kind === "slotstate") {
       s = `${ln.name}: ${AD.SLOT_STATES[it.state]} with ${tile} [${it.from}, ${it.to}) ps, from the ${AD.SLOT_OPS[it.op.op]} at L2 clock ${it.op.clock}`;
     } else {
-      const r = it.row, wd = it.word, x = it.result;
-      s = r ? `${ln.name}: ${it.access === "write" ? "the Streamer's write of" : "the array's stream of"} a vector of ${tile}` +
+      const r = it.row, wd = it.word, x = it.result, e = it.east;
+      s = e ? (it.access === "held"
+                ? `${ln.name}: command ${e.command}'s pass row ${e.row} in the east receiver (array row ${e.lane}, ${e.elements} elements, slot ${e.slot}` +
+                  `${e.relu ? ", with ReLU" : ""}) of ${tile}: first element in at KPU clock ${e.first_in}, ` +
+                  (e.whole === AD.NEVER ? "never whole" : `whole at ${e.whole}`) + ", " +
+                  (it.cut ? "not written where the record stops" : `written into the L2 at ${e.written}`) + ` [${it.from}, ${it.to}) ps`
+                : `${ln.name}: the Combiner's write of command ${e.command}'s pass row ${e.row} (array row ${e.lane}, slot ${e.slot}) of ${tile} [${it.from}, ${it.to}) ps`)
+        : r ? `${ln.name}: ${it.access === "write" ? "the Streamer's write of" : "the array's stream of"} a vector of ${tile}` +
               ` (command ${r.command}, L2 slot ${r.slot} row ${r.l2_row}, ${r.elements} elements) [${it.from}, ${it.to}) ps` +
               (it.cut ? ", still streaming where the record stops" : "")
         : wd ? `${ln.name}: the array's word into column ${wd.col}'s phase-${wd.phase} FIFO, command ${wd.command} row ${wd.row}, of ${tile} [${it.from}, ${it.to}) ps`

@@ -218,10 +218,11 @@ async function openNode(entry, first) {
   const s = entry.streams, mine = ++loading;
   let bufs;
   try {
-    // version 2 adds the words, version 3 the fires, version 4 the receiving buffer's results, words and FIFOs
-    const names = [s.rows, s.lanes, s.pes, s.edges, s.words, s.fires, s.results, s.rwords, s.fifos];
-    const [rows, lanes, pes, edges, words, fires, results, rwords, fifos] = await Promise.all(names.map(n => n ? fetchBytes(n) : undefined));
-    bufs = { rows, lanes, pes, edges, words, fires, results, rwords, fifos };
+    // version 2 adds the words, version 3 the fires, version 4 the receiving buffer's results, words and FIFOs,
+    // version 8 the east receiver's rows (#1001)
+    const names = [s.rows, s.lanes, s.pes, s.edges, s.words, s.fires, s.results, s.rwords, s.fifos, s.east];
+    const [rows, lanes, pes, edges, words, fires, results, rwords, fifos, east] = await Promise.all(names.map(n => n ? fetchBytes(n) : undefined));
+    bufs = { rows, lanes, pes, edges, words, fires, results, rwords, fifos, east };
   } catch (e) {
     if (mine === loading) $("msg").textContent = "Cannot read node " + entry.node + "'s streams: " + e.message;
     return;
@@ -517,7 +518,8 @@ function showTip(ev, text) {
 
 // ------------------------------------------------------------------ the array
 // Layout: north-out marks, then the B stream buffers (a column of cells per B lane), then the PEs; the A stream
-// buffers to the west (a row of cells per A lane); the south-in marks below.
+// buffers to the west (a row of cells per A lane); the south-in marks below; and, from version 8, the east-out marks
+// and the east receiver to the east (a row of cells per array row).
 const SLOTS = [["A", "--a"], ["B", "--b"], ["C-in", "--c-in"], ["init", "--init"], ["acc", "--acc"], ["north", "--north"]];
 function drawArray() {
   const N = S.N, cv = $("array");
@@ -532,7 +534,15 @@ function drawArray() {
   const X = N.receiver, rx = X ? AD.receiver(N, S.t) : null;
   const shown = X ? Math.min(X.depth, 16) : 0, rs = Math.max(2, Math.min(6, Math.floor(s / 2)));
   const y0 = X ? 6 + shown * rs + 4 : 0;
-  const left = capA * bs + 10, top = y0 + 8 + capB * bs + 8, W = left + C * s + 20, H = top + R * s + 20;
+  // The east receiver (version 8, #1001), east of the array: a row of cells per array row, an element a cell in its
+  // pass's colour, the first in on the left; a marker at its east end when the Combiner writes the row into the L2.
+  const E = N.east, ex = E ? AD.east(N, S.t) : null;
+  // the longest row by a loop: a spread of every row overflows the engine's argument limit (CodeRabbit on #1006)
+  let eLongest = 1;
+  if (E) for (const r of E.rows) if (r.elements > eLongest) eLongest = r.elements;
+  const eShown = E ? Math.min(32, eLongest) : 0, es = Math.max(2, Math.min(6, Math.floor(s / 2)));
+  const left = capA * bs + 10, top = y0 + 8 + capB * bs + 8, H = top + R * s + 20;
+  const eLeft = left + C * s + 10, W = left + C * s + 20 + (E ? eShown * es + 16 : 0);
   const dpr = window.devicePixelRatio || 1;
   cv.width = W * dpr; cv.height = H * dpr; cv.style.width = W + "px"; cv.style.height = H + "px";
   const g = cv.getContext("2d");
@@ -591,9 +601,27 @@ function drawArray() {
       g.fillStyle = tileColour(r.command); g.fillRect(left, 0, cols * s - 1, 4);
     }
   }
+  if (ex) {
+    for (let i = 0; i < R; i++) {
+      const y = top + i * s + Math.max(0, (s - es) / 2), h = Math.min(es, s) - 1;
+      g.fillStyle = css("--empty"); g.fillRect(eLeft, y, eShown * es - 0.5, h);
+      let c = 0;
+      for (const r of ex.rows[i]) {
+        // a row whose count the window did not record: outlined in its colour, its count unknown, not empty
+        if (r.unseen) { g.strokeStyle = tileColour(r.command); g.strokeRect(eLeft + 0.5, y + 0.5, eShown * es - 1.5, h - 1); continue; }
+        for (let k = 0; k < r.held && c < eShown; k++, c++) {
+          g.fillStyle = tileColour(r.command); g.fillRect(eLeft + c * es, y, es - 0.5, h);
+        }
+      }
+      if (ex.rows[i].reduce((n, r) => n + r.held, 0) > eShown) { g.fillStyle = css("--fault"); g.fillRect(eLeft + eShown * es - 1, y, 1, h); }
+    }
+    for (const r of ex.written) if (r.lane < R) {   // a row leaves for the L2: a marker at its east end
+      g.fillStyle = tileColour(r.command); g.fillRect(eLeft + eShown * es + 2, top + r.lane * s, 4, s - 1);
+    }
+  }
   // The PEs.
   const cells = AD.grid(N, S.t);
-  S.cellHits = { left, top, s, y0 };
+  S.cellHits = { left, top, s, y0, eLeft: ex ? eLeft : null };
   for (let i = 0; i < R; i++) for (let j = 0; j < C; j++) {
     const x = left + j * s, y = top + i * s, cell = cells[i * C + j];
     g.fillStyle = css("--empty"); g.fillRect(x, y, s - 1, s - 1);
@@ -626,6 +654,8 @@ function drawArray() {
   for (const e of ev["north-out"]) g.fillRect(left + e.index * s, y0 + 1, s - 1, 4);
   g.fillStyle = colour.init;
   for (const e of ev["south-in"]) g.fillRect(left + e.index * s, top + R * s + 4, s - 1, 4);
+  g.fillStyle = colour.A;   // a pass's elements leaving the east edge (version 8), between the array and its receiver
+  for (const e of ev["east-out"]) g.fillRect(left + C * s + 2, top + e.index * s, 4, s - 1);
   // The fault's PE.
   if (S.fault && S.fault.pe && S.t === S.fault.clock) {
     const [fi, fj] = S.fault.pe;
@@ -640,12 +670,19 @@ function drawArray() {
     ev["north-out"].length + " results leaving" + (out.length ? ": " + out.join(", ") +
     (ev["north-out"].length > out.length ? ", …" : "") : "") +
     (rx ? " · receiving buffer: " + rx.cols.reduce((n, c) => n + c[0].length + c[1].length, 0) + " words held, " +
-          rx.written.length + " rows written into the L2" : "");
+          rx.written.length + " rows written into the L2" : "") +
+    (ex ? " · east receiver: " + ev["east-out"].length + " elements leaving the east edge, " +
+          AD.eastHeld(ex) + ", " + ex.written.length +
+          " rows written into the L2" : "");
 }
 $("array").addEventListener("mousemove", ev => {
   if (!S.N || !S.cellHits) return;
-  const r = $("array").getBoundingClientRect(), { left, top, s, y0 } = S.cellHits;
+  const r = $("array").getBoundingClientRect(), { left, top, s, y0, eLeft } = S.cellHits;
   const j = Math.floor((ev.clientX - r.left - left) / s), i = Math.floor((ev.clientY - r.top - top) / s);
+  if (eLeft !== null && i >= 0 && i < S.N.R && ev.clientX - r.left >= left + S.N.C * s) {   // the east edge and receiver
+    const d = AD.describeEast(S.N, S.t, i);
+    return d ? showTip(ev, d.title + "\n" + d.lines.join("\n")) : ($("tip").hidden = true);
+  }
   if (i < 0 || j < 0 || i >= S.N.R || j >= S.N.C) {
     const y = ev.clientY - r.top;
     if (j >= 0 && j < S.N.C && y < y0) {   // the receiving buffer: column j's two phase FIFOs, and the rows written

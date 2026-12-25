@@ -709,6 +709,15 @@ def _check_east(bad, east, edges, commands, inside, end, cut, failed=False, rece
     it, in order; it is written no earlier, and a pass's rows are written in row order. Every element that left the east
     edge has its row, once the clock after it left is one the run executed and the recording reached. A node whose
     Combiner was not observed (receiver null) records no east rows, and is not checked for them."""
+    out = defaultdict(list)   # (lane, command) -> [(clock, k)], what left the east edge
+    once = set()
+    for e in edges:   # on every node, its Combiner observed or not (CodeRabbit on #1005)
+        if e[1] == EAST_OUT:
+            if (e[0], e[2], e[3], e[4]) in once:   # CodeRabbit on #1005: a second event would hide the first's value
+                bad("A0", f"clock {e[0]}: command {e[3]}'s element {e[4]} left the east edge on row {e[2]} twice")
+                continue
+            once.add((e[0], e[2], e[3], e[4]))
+            out[(e[2], e[3])].append((e[0], e[4]))
     if receiver is None:
         if east:
             bad("A0", "the node records east receiver rows, and its manifest's receiver is null")
@@ -720,15 +729,6 @@ def _check_east(bad, east, edges, commands, inside, end, cut, failed=False, rece
     def whole_clock(t):   # a clock all of whose events are recorded: not the one the run failed in, nor the one the
         return t < end and (cut is None or t < cut)   # recording stopped in, which keeps its events up to the stop
 
-    out = defaultdict(list)   # (lane, command) -> [(clock, k)], what left the east edge
-    once = set()
-    for e in edges:
-        if e[1] == EAST_OUT:
-            if (e[0], e[2], e[3], e[4]) in once:   # CodeRabbit on #1005: a second event would hide the first's value
-                bad("A0", f"clock {e[0]}: command {e[3]}'s element {e[4]} left the east edge on row {e[2]} twice")
-                continue
-            once.add((e[0], e[2], e[3], e[4]))
-            out[(e[2], e[3])].append((e[0], e[4]))
     seen = {}
     for r in east:
         cid, lane = r["command"], r["lane"]
