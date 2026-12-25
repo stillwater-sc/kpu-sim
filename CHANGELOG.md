@@ -161,6 +161,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The movement ladder checks each rung's aflow** (#1001 step 4). `check_records.py` runs every rung with
+  `--aflow on` and requires `aflow_check.py` to pass on its PE-array record, as it does on its tile-flow, domain-flow
+  and memory records. M6's pass and M7a/M7b gain records sections, written from their programs. Four aflow twins
+  fail by the rules #1001's steps added: the stream's gate (A13), a held row started before its pass (A8), an east
+  element's value (A28) and an east row written before it is whole (A29). A twin can edit an aflow stream's record
+  by its fields (`stream`, `where`, `nth`, `field`, `value`), and a manifest list's item by its index.
+
 - **The east receiver in the aflow record** (#1001 step 3a). An identity pass ends in the east receiver, which the
   record left out. Format version 8 adds:
   - an `east` stream: each row a pass hands out of the array's east edge, its first element in, whole, and written into

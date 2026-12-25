@@ -123,6 +123,20 @@
         "read": 256,
         "written": 0
       }
-    }
+    },
+    "twins": [
+      {
+        "record": "aflow",
+        "rule": "A13",
+        "message": "has the gates ['a', 'buffer', 'interval', 'order']",
+        "why": "the stream recorded as a gemm's command: a stream gates on its L1 buffer (#1001 step 1), not the drain",
+        "edits": [
+          {
+            "manifest": "nodes.0.commands.0.stream",
+            "value": false
+          }
+        ]
+      }
+    ]
   }
 }
