@@ -1389,6 +1389,13 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
             continue
         if w["written"] != NEVER and inside(w["written"]):
             written_at[w["written"]][w["lane"] if w["side"] == "A" else R + w["lane"]] = w
+    # #1001 (CodeRabbit on #1004): a stream's row written before the window and still held when it opens. The rows are
+    # recorded whole, so the lane's last row before the window says what it holds, and when its pass starts it.
+    before_window = {}   # A lane -> the row written into it last before the window's first clock
+    for w in rows:
+        if w["side"] == "A" and w["lane"] < R and w["written"] != NEVER and w["written"] < lo:
+            if w["lane"] not in before_window or w["written"] > before_window[w["lane"]]["written"]:
+                before_window[w["lane"]] = w
     for t in sorted(t for t in lanes_index if inside(t)):
         cur = _lane_frame(raw["lanes"], lanes_index[t], R + C)
         for m, l in enumerate(cur):
@@ -1448,6 +1455,11 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
                 load_left[m] = l["left"]   # the row's elements, as written: element k streams when left falls to n-1-k
             elif before is None:
                 load_left[m] = None
+                w = before_window.get(m)
+                if (w is not None and kind(w["command"]) == "stream" and l["command"] == w["command"]
+                        and l["left"] == w["elements"] and l["streamed_k"] == 0xFFFF):   # held, nothing streamed
+                    load_left[m] = w["elements"]
+                    start_at[m] = held[w["index"]][1] + 1 if w["index"] in held else None
         for m, w in written_at.pop(t, {}).items():
             start_at[m] = held[w["index"]][1] + 1 if w["index"] in held else None
             l = cur[m]

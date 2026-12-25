@@ -579,6 +579,24 @@ if(KPU_BUILD_TESTS)
                     ${_aflow_m7_pass_collect}/aflow)
         set_tests_properties(aflow_check_pass_selftest PROPERTIES FIXTURES_REQUIRED aflow_m7_pass_collect
                              LABELS "program;driver;cycle;dmm;aflow")
+        # M7 recorded from clock 100: lane 5's stream row, written at 99, is held when the window opens, and its pass
+        # starts it at 101 (CodeRabbit on #1004). The record passes, and the pass self-test's breaks still fail on it.
+        set(_aflow_m7_window ${CMAKE_BINARY_DIR}/tools/kpu-run/runs/aflow_m7_pass_collect_window)
+        add_test(NAME kpu_run_aflow_m7_pass_collect_window
+            COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/ladder/m7_pass_collect.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json$<SEMICOLON>--run-dir$<SEMICOLON>${_aflow_m7_window}$<SEMICOLON>--aflow$<SEMICOLON>from=100
+                -DEXPECT_CODE=0 -DMUST_MATCH=every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_aflow_m7_pass_collect_window PROPERTIES FIXTURES_SETUP aflow_m7_window
+                             LABELS "program;driver;cycle;dmm;aflow")
+        add_test(NAME aflow_check_m7_pass_collect_window
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/aflow_check.py ${_aflow_m7_window}/aflow)
+        set_tests_properties(aflow_check_m7_pass_collect_window PROPERTIES FIXTURES_REQUIRED aflow_m7_window
+                             PASS_REGULAR_EXPRESSION "PASS" LABELS "program;driver;cycle;dmm;aflow")
+        add_test(NAME aflow_check_pass_selftest_window
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_aflow_check_pass.py ${_aflow_m7_window}/aflow)
+        set_tests_properties(aflow_check_pass_selftest_window PROPERTIES FIXTURES_REQUIRED aflow_m7_window
+                             LABELS "program;driver;cycle;dmm;aflow")
         # The array page names a pass's wait as its lanes held, not a tile. Its other tests read a gemm's record (the
         # page on a pass, its held lanes and its east receiver, is #1001's steps 3 and 4).
         add_test(NAME array_view_pass_wait
