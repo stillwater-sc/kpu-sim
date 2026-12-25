@@ -125,6 +125,9 @@ and fixed-width (the u16s are not aligned), so a browser reads it with a `DataVi
                   "accumulator": "int32" }, //   names them: int8 into int32, or fp32 into fp32
       "commands": [ { "id": 0, "k": 16, "a_lanes": 16, "b_lanes": 16, "init_lanes": 0,
                       "first": true, "last": true, "vector": false, "result": true,
+                      "stream": false, "pass": false,   // #962's stream (one row held in a lane) and pass (#1001);
+                                                        //   absent before #962, read as false; at most one of
+                                                        //   vector, stream and pass (a gemm has none)
                       "step": 41,              // its program step: the dflow's STREAM event's (null: none)
                       // version 3: the L2 slots its operands are read from, and its result's (null: none); the
                       // tiles themselves are named by its step, the program's call
@@ -281,14 +284,16 @@ u32 a, b, init, halo   the clock each operand's tile-ready token reached the Str
 u32 slot       the clock the result slot's credit came back (its Release), or a merge's partial was staged
 u32 drain      the clock from which the drain rule let a reduction-ending command go: no reduction still draining
                ends an even gap of 2..2h - 2 before it, h that tile's rows (#890)
-u32 buffer     the first clock, as the head command, the L1 vector buffer had room for all its rows
+u32 buffer     the first clock, as the head command, its L1 buffer gate held: a vector command's room in the L1
+               vector buffer for all its rows, or a stream's free lane, one with nothing left to stream (#1001)
 u16 command
 u16 binding    bit i: gate i (order, interval, a, b, init, halo, slot, drain, buffer) held at `fired`;
                bit 15: the slot gate is a merge's staged partial, not a credit
 ```
 
 A gate the command does not have is `0xFFFFFFFF`: no B (a sum), no init, no halo, no result tile, not the end of a
-reduction (no drain rule), not a vector command (no buffer). Each clock is the Streamer's own state as it held it:
+reduction (no drain rule), neither a vector command nor a stream (no buffer). Only a gemm ends a reduction: a vector
+command, a stream and a pass have no drain rule, as the Streamer applies none to them (#1001). Each clock is the Streamer's own state as it held it:
 the token's arrival, the credit's return, the interval, and the reductions still draining that it keeps. None is inferred from the
 timing afterwards. Fires are recorded whole, whatever the clock window, as the rows are, until the cap stops the
 recording.

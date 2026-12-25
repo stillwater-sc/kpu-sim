@@ -725,6 +725,28 @@ class AflowCheckSelfTest(unittest.TestCase):
         self.b.fires[1], self.b.fires[2] = self.b.fires[2], self.b.fires[1]
         self.fails("A13")
 
+    # #1001: a command's kind decides its gates, by the Streamer's rule. Only a gemm ending its reduction has the
+    # drain gate; a stream has the buffer gate, a free lane.
+    def test_a_gemm_ending_its_reduction_recorded_as_a_stream_fails_A13(self):
+        f = next(f for f in self.b.fires if f["drain"] != ac.NEVER)
+        c = next(c for c in self.b.manifest["nodes"][0]["commands"] if c["id"] == f["command"])
+        c["stream"] = True   # a stream has no drain gate and a buffer gate: the fire has the drain and no buffer
+        self.fails("A13")
+
+    def test_a_record_from_before_streams_reads_as_gemms(self):
+        for c in self.b.manifest["nodes"][0]["commands"]:
+            c.pop("stream", None)
+            c.pop("pass", None)
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 0, rep["violations"][:5] if rep else err)
+
+    def test_a_command_of_two_kinds_is_unreadable(self):
+        c = self.b.manifest["nodes"][0]["commands"][0]
+        c["stream"], c["vector"] = True, True
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 2, err)
+        self.assertIn("more than one kind of vector, stream and pass", err)
+
     def test_a_command_read_with_no_fire_fails_A14(self):
         self.b.fires.pop()
         self.fails("A14")

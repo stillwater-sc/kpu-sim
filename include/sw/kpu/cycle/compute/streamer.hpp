@@ -529,7 +529,8 @@ public:
             // A vector command's rows go to the L1 vector buffer, so it fires only with room for them all.
             // A stream lands only in a lane with nothing left to stream (l1_lanes.hpp's hold()): it waits for one.
             const bool buffer = (!c.vector || vector_room(now, c)) && (!c.stream || lane_free(c));
-            if (c.vector && buffer && !buffer_at_) buffer_at_ = now;   // the first clock it had room, as the head
+            // The first clock its buffer gate held, as the head: room in the vector buffer, or a free lane for a stream.
+            if ((c.vector || c.stream) && buffer && !buffer_at_) buffer_at_ = now;
             if (interval && tiles && slot && drain && buffer) {
                 fire(now, c);
                 moved = true;
@@ -1062,7 +1063,7 @@ private:
             }
             f.drain = Cycle(std::max<std::int64_t>(0, held));
         }
-        if (c.vector) f.buffer = *buffer_at_;
+        if (c.vector || c.stream) f.buffer = *buffer_at_;   // a stream's gate is a free lane (#1001)
         return f;
     }
 

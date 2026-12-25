@@ -455,10 +455,14 @@ def _command_gates(node, cid, c, l2=None):
     lanes = {k: _int(c.get(k, 0), 0, 0xFFFF) for k in ("a_lanes", "b_lanes", "init_lanes")}
     ops, res = c.get("operands"), c.get("result_tile")
     flags = {k: c.get(k) for k in ("last", "vector", "result")}
+    # A stream or a pass (#962) says so; a record from before them has neither, which reads as false (#1001).
+    flags.update({k: c.get(k, False) for k in ("stream", "pass")})
     if (None in lanes.values() or not isinstance(ops, dict) or not all(isinstance(v, bool) for v in flags.values())
             or (res is not None and not (isinstance(res, dict) and isinstance(res.get("merge"), bool)))
             or flags["result"] != (res is not None)):
         raise Unreadable(f"node {node!r}: command {cid} does not say its operands, result and kind (version 3)")
+    if sum(flags[k] for k in ("vector", "stream", "pass")) > 1:
+        raise Unreadable(f"node {node!r}: command {cid} says more than one kind of vector, stream and pass")
     # Each operand the command has, and its result, names its L2 slot, one of the L2's when it was observed: A27 joins
     # a gate through it (CodeRabbit on #987 and its local review).
     top = l2["slots"] - 1 if isinstance(l2, dict) and _int(l2.get("slots"), 1, 0x10000) else 0xFFFF
@@ -474,9 +478,11 @@ def _command_gates(node, cid, c, l2=None):
         have.add("halo")
     if flags["result"]:
         have.add("slot")
-    if flags["last"] and not flags["vector"]:
+    # The Streamer's rule (streamer.hpp): only a gemm ending its reduction waits on the drain, and a vector command
+    # waits for room in the vector buffer, a stream for a free lane.
+    if flags["last"] and not (flags["vector"] or flags["stream"] or flags["pass"]):
         have.add("drain")
-    if flags["vector"]:
+    if flags["vector"] or flags["stream"]:
         have.add("buffer")
     return {"have": have, "merge": bool(res and res["merge"])}
 
