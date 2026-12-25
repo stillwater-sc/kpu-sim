@@ -219,6 +219,8 @@ public:
         for (std::size_t i = 0; i < east_in_.size(); ++i)
             while (east_in_[i]->can_pop(now)) {
                 east_[i].push_back(east_in_[i]->pop(now));
+                if (observer_)
+                    observer_->on_east_in(now, static_cast<std::uint32_t>(i), east_[i].back().command, east_[i].back().k);
                 moved = true;
             }
         // The next merge's partial, staged: its rows read and taken as they come back, then its token.
@@ -688,7 +690,7 @@ private:
             for (std::uint32_t b = 0; b < w; ++b) bytes[std::size_t(e) * w + b] = static_cast<std::uint8_t>(v >> (8 * b));
         }
         writes_->push(now, L2RowWrite{++id_, t.slot, row, t.l2_rows(), t.tile, std::move(bytes), false});
-        if (observer_) observer_->on_row_written(now, t.command, row, 0, t.slot, false);
+        if (observer_) observer_->on_east_written(now, t.command, row, lane, t.slot);
         if (row == 0) counters().accept();
         rec.rows.push_back(now);
         moved = true;

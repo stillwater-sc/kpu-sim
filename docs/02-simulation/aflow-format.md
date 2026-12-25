@@ -1,4 +1,4 @@
-# The PE-array dataflow record: `aflow`, format `kpu-aflow` version 7
+# The PE-array dataflow record: `aflow`, format `kpu-aflow` version 8
 
 **Tracking:** #836. **Design:** `docs/plans/pe-array-dataflow-view.md`. **Writer:**
 `include/sw/kpu/cycle/record/aflow_recorder.hpp`. **Tests:** `tests/cycle/test_cycle_aflow_recorder.cpp`.
@@ -41,6 +41,11 @@ with every access a bank port served, in L2 clocks, and the clocks it waited for
 names the access that waited, its client and its tile, not only a count. The readers read versions 1 to 5 too, with
 no banks. The L1 stream buffers' accesses need no new stream: each is already a record (a row's write and stream, a
 result word in, a result row out).
+
+**Version 8** (#1001 step 3) adds the **east receiver**: an `east` stream with each row a pass hands out of the
+array's east edge (its first element in, whole, and written into the L2's crossing), and the edges stream's east edge,
+`4`, each pass element leaving it. So an identity pass's path, from its held lanes through the array into the east
+receiver and out to L2, is in the record end to end. The readers read versions 1 to 7 too.
 
 **Version 7** (#390 step 2) adds the **L2's slots**: a `slots` stream with every slot-pool operation, where the L2 makes
 it (acquire, signal, take, done, release, reacquire), with the slot's state before and after and its tile; and the
@@ -91,7 +96,8 @@ aflow/
 ├── node<n>.rwords    each result word into a phase FIFO (version 4)
 ├── node<n>.fifos     each clock the phase FIFOs hold anything: every column's two occupancies (version 4)
 ├── node<n>.banks     each L2 bank access, as a port served it (version 6)
-└── node<n>.slots     each L2 slot-pool operation, the slot's state before and after (version 7)
+├── node<n>.slots     each L2 slot-pool operation, the slot's state before and after (version 7)
+└── node<n>.east      each row a pass hands into the east receiver: in, whole, written (version 8)
 ```
 
 It is written into `aflow.tmp/` and renamed, so a reader never sees half a record. Every stream is little-endian
@@ -267,12 +273,18 @@ array had not yet reached reports the sum it held.
 
 ```
 u32 clock, u8 edge, u16 index, u16 command, u16 k_or_row, u8 flags, u32 value (version 2)
-edge: 0 west (A in), 1 north-in (B in), 2 south-in (an init in), 3 north-out (a result out, to the Combiner)
-index: the row (west) or the column
-k_or_row: the element's k (west, north-in); the PE row an init is for (south-in) or a result came from (north-out)
+edge: 0 west (A in), 1 north-in (B in), 2 south-in (an init in), 3 north-out (a result out, to the Combiner),
+      4 east-out (a pass's element out, to the east receiver; version 8)
+index: the row (west, east-out) or the column
+k_or_row: the element's k (west, north-in, east-out); the PE row an init is for (south-in) or a result came from
+          (north-out)
 flags: as a pes entry's
-value: the element's bits as its row holds them (west, north-in), the init word (south-in), the result (north-out)
+value: the element's bits as its row holds them (west, north-in, east-out), the init word (south-in), the result
+       (north-out)
 ```
+
+A pass's element leaves row i's east edge in the clock it is A at PE(i, C − 1): element k of a pass that fired at F
+enters the west edge at F + 2 + k and leaves the east edge at F + 2 + k + C.
 
 ### node\<n\>.words: the rows' words, 4 bytes each (version 2)
 
@@ -413,6 +425,25 @@ and `l2.kpu_phase_ps` their phases: edge n of a clock is `phase + floor(n · num
 so A25 joins an L2 clock to a KPU clock exactly (the rounded `period_ps` would put an edge of a 1000/3 ps clock a
 picosecond early). No operation is in an L2 clock past the run's end (A0).
 
+### node\<n\>.east: each east receiver row, 24 bytes (version 8)
+
+```
+u32 first_in   the clock its first element came into the receiver (the clock after it left the east edge)
+u32 whole      the clock its last came in: it holds the pass's k elements
+u32 written    the clock the Combiner wrote it into the L2's crossing (0xFFFFFFFF: not by the run's end)
+u16 command    its pass
+u16 lane       the receiver's row: the array row it left by, one of the pass's lanes
+u16 row        its row of the pass's tile: lane less the pass's first lane
+u16 slot       its result's L2 slot
+u16 elements   the pass's k
+u8  flags      bit 0: the Combiner writes it with ReLU
+u8  pad
+```
+
+A pass's tile row m is the receiver's row `pass.lane + m` (`combiner.hpp`). Rows are recorded whole, whatever the
+clock window, as the result rows are, in the order their first elements came in. The Combiner writes one row a clock
+into the L2's crossing, east or north (A26).
+
 ### The tile keys: `tiles`
 
 A mesh run's L2 names a tile by the run's key for it: a bank access's or slot operation's `matrix` is 0 and its `ti` is
@@ -542,6 +573,20 @@ a tied gate's (removing it frees nothing), a non-binding gate's, an access no ga
 behind the Combiner's time), or a clock past the margin. `--json --summary` gives each node's `causes`:
 `{bubbles: [{command, gate, slot, wait, margin_ps, client, port, accesses, stalls, credited_ps}], stalls,
 stalls_ps, credited_ps, hidden_ps, kpu_period_ps}`, with `accesses` the indices into the node's banks stream.
+
+A version-8 record has the east receiver, and two more (#1001 step 3):
+- **A28:** a pass's element leaves its row's east edge in the clock it is A at the row's last PE, holding its value
+  there, and every pass element there leaves it. Only a pass's elements leave by the east edge, each once (a second
+  event of one element is out of shape, A0).
+- **A29:** each east row is a pass's. Its receiver row is one of the pass's lanes, its tile row that lane less the
+  pass's first, it holds the pass's k elements, and it is for its result's slot; it is recorded once. Its first
+  element comes in the clock after it left the east edge, and the row is whole the clock after its last did, in
+  order. It is written no earlier, and a pass's rows are written in row order from row 0. Every element that left the
+  east edge has its row. A clock the run failed in, or the recording stopped in, is recorded only up to that point,
+  so a row, its first element in or its last, due in that clock or after, is not required.
+
+A node whose Combiner was not observed (its manifest's `receiver` is `null`) records no east rows, and is reported as
+not checked for A29. A version-7 record has neither, and an east edge event in one is out of shape (A0).
 
 **`--json`** reports `{bundle, passed, checked, not_checked, total, violations}`. Each violation is
 `{invariant, node, message, clock, domain}`. `clock` and `domain` are the first clock its message names: `"l2"` for

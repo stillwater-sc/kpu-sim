@@ -161,6 +161,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The east receiver in the aflow record** (#1001 step 3a). An identity pass ends in the east receiver, which the
+  record left out. Format version 8 adds:
+  - an `east` stream: each row a pass hands out of the array's east edge, its first element in, whole, and written into
+    the L2's crossing;
+  - the edges stream's east edge (4): each pass element leaving it.
+
+  `aflow_check` checks both. A28: a pass's element leaves its row's east edge in the clock it is at the row's last PE,
+  with its value. A29: each east row is a pass lane's, of the pass's k elements, for its result's slot, whole the clock
+  after its last element left the east edge, and written once whole, in row order. A26 counts the east rows in the
+  Combiner's one row a clock. M6's pass leaves the east edge at clocks 165 to 180 and its row is written at 181. M7's
+  two rows are written at 182 and 183. The array page reads version 8 and the east edge; step 3b draws the receiver
+  on both pages.
+
 - **Arrays narrower than a 64-byte L2 row** (#993). A deck's L2 row may now divide the 64-byte beat instead of being
   whole beats: 4 bytes for a 4 x 4 int8 array. The BlockMover writes such a row into L2 one a mover clock (the KPU's),
   as it writes every row of a dense Move, and refuses a strided Move of one (a strided Move moves a row by beats).

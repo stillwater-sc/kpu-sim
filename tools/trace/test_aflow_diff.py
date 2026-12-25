@@ -308,8 +308,8 @@ def main():
     suite = unittest.TestSuite()
     for b in BUNDLES:
         m = json.loads((b / "manifest.json").read_text())
-        if m.get("version") != 7 or not all(n.get("l2") for n in m["nodes"]):
-            print(f"{b}: not a version-7 record with every node's L2 observed")
+        if m.get("version") not in (7, 8) or not all(n.get("l2") for n in m["nodes"]):
+            print(f"{b}: not a version-7 or 8 record with every node's L2 observed")
             return 2
         cls = type(f"DiffTest_{b.parent.name}", (DiffTest,), {"bundle": b})
         suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(cls))

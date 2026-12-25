@@ -593,7 +593,7 @@ class Page(unittest.TestCase):
                     self.assertEqual(errors, [])
                     self.assertEqual(page.inner_text("#err"), "")
                     notes = page.inner_text("#notes")
-                    self.assertRegex(notes, r"aflow version 7 .*: [1-9]\d* L2 bank lanes, [1-9]\d* L2 slot lanes")
+                    self.assertRegex(notes, r"aflow version [78] .*: [1-9]\d* L2 bank lanes, [1-9]\d* L2 slot lanes")
                     self.assertFalse(page.is_disabled("#fold"))
                     folded = page.evaluate("parseFloat(document.getElementById('cv').style.height)")
                     page.click("#fold")

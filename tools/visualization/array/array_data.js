@@ -30,7 +30,10 @@ const LAYOUT = { 1: { row: 32, pe: 12, edge: 12, values: false, fires: false },
                  // version 6 (#390): the L2's banks too, which the occupancy page draws; this view reads version 5's
                  6: { row: 36, pe: 16, edge: 16, values: true, fires: true, receiver: true, depths: true, banks: true },
                  7: { row: 36, pe: 16, edge: 16, values: true, fires: true, receiver: true, depths: true, banks: true,
-                      slots: true } };
+                      slots: true },
+                 // version 8 (#1001): the east receiver and the east edge; this view reads the edge (step 3b draws both)
+                 8: { row: 36, pe: 16, edge: 16, values: true, fires: true, receiver: true, depths: true, banks: true,
+                      slots: true, east: true } };
 const FIRE_BYTES = 44, RESULT_BYTES = 20, RWORD_BYTES = 12, BANK_BYTES = 38, SLOT_BYTES = 16;
 // The L2's clients (a bank access's `client`, version 6) and the slot pool's states and operations (version 7).
 const CLIENTS = ["streamer read", "writeback read", "partial read", "panel read", "result write", "mover write", "panel write"];
@@ -44,8 +47,8 @@ const GATE_MERGE = 1 << 15;
 // below), the init register, the accumulator, and the north register (a result passing north).
 const LOC = { A: 0, B: 1, CIN: 2, INIT: 3, ACC: 4, NORTH: 5 };
 const LOC_NAMES = ["A", "B", "C-in", "init", "acc", "north"];
-const EDGE = { WEST: 0, NORTH_IN: 1, SOUTH_IN: 2, NORTH_OUT: 3 };
-const EDGE_NAMES = ["west", "north-in", "south-in", "north-out"];
+const EDGE = { WEST: 0, NORTH_IN: 1, SOUTH_IN: 2, NORTH_OUT: 3, EAST_OUT: 4 };   // east-out: a pass's (version 8)
+const EDGE_NAMES = ["west", "north-in", "south-in", "north-out", "east-out"];
 const PE_FLAG = { FIRST: 1, LAST: 2, INIT: 4, NEGATE: 8, PADDED: 16 };
 const ROW_FLAG = { FIRST: 1, LAST: 2, INIT: 4, NEGATE: 8, SEAMLESS: 16, COPY: 32 };
 const ALU_CLASSES = ["useful", "padded", "draining", "waiting"];   // an acc entry's bits 5-6 (#547, aflow-format.md)
@@ -58,7 +61,7 @@ function view(b) { const a = u8(b); return new DataView(a.buffer, a.byteOffset, 
 function manifest(m) {
   if (!m || m.format !== "kpu-aflow") throw new Error("not a kpu-aflow manifest");
   if (!LAYOUT[m.version] || !Number.isInteger(m.version))
-    throw new Error("aflow version " + m.version + "; this view reads versions 1 to 7");
+    throw new Error("aflow version " + m.version + "; this view reads versions 1 to 8");
   if (!Array.isArray(m.nodes) || !m.nodes.length) throw new Error("the record names no node");
   for (const n of m.nodes) {
     for (const k of ["rows", "cols", "read_delay"])
@@ -269,9 +272,10 @@ function lanes(N, t) {
   return out;
 }
 
-// The edges' events in clock t, by edge: { west: [...], "north-in": [...], "south-in": [...], "north-out": [...] }.
+// The edges' events in clock t, by edge: { west: [...], "north-in": [...], "south-in": [...], "north-out": [...],
+// "east-out": [...] }.
 function edgesAt(N, t) {
-  const out = { west: [], "north-in": [], "south-in": [], "north-out": [] };
+  const out = { west: [], "north-in": [], "south-in": [], "north-out": [], "east-out": [] };
   for (const e of N.edgesAt.get(t) || []) out[EDGE_NAMES[e.edge]].push(e);
   return out;
 }

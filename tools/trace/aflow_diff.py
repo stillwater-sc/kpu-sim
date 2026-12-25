@@ -137,9 +137,9 @@ def diff(a, b, tolerance=0, show=10, pairs=False):
     """The two loaded records joined (ac.load's): {"nodes": [per node], "differ": bool}. Raises ac.Unreadable on a
     record before version 7, or any node's stream that is not whole records (one only one record has, too)."""
     for r in (a, b):
-        if r["manifest"].get("version") != 7:
-            raise ac.Unreadable(f"version {r['manifest'].get('version')!r}: aflow_diff joins version 7, whose clocks "
-                                f"(the L2's and the KPU's, each [num, den] and a phase) give every time exactly")
+        if r["manifest"].get("version") not in (7, 8):   # 8 (#1001): version 7's streams and the east receiver's
+            raise ac.Unreadable(f"version {r['manifest'].get('version')!r}: aflow_diff joins versions 7 and 8, whose "
+                                f"clocks (the L2's and the KPU's, each [num, den] and a phase) give every time exactly")
     sa_all, sb_all = ({n["node"]: streams(n, r["manifest"]) for n in r["nodes"]} for r in (a, b))
     na, nb = ({n["node"]: n for n in r["nodes"]} for r in (a, b))
     out, differ = [], False

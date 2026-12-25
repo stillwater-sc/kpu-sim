@@ -10,6 +10,13 @@ it. The rules:
 - a pass's lanes each hold a stream's row when it fires (A14);
 - a pass names its lanes, or the record is unreadable.
 
+And, on a version-8 record (#1001 step 3), the east receiver the pass ends in:
+
+- a pass's element leaves its row's east edge in the clock it is at the row's last PE, with its value (A28);
+- each east row is a pass lane's, its pass's k elements, for its result's slot, in the clock after its elements left
+  the east edge, and written once whole, in row order (A29); the Combiner writes one row a clock (A26);
+- a version-7 record carries neither, and an east edge in it is out of shape (A0).
+
 Usage: python3 test_aflow_check_pass.py <m7_pass_collect's aflow bundle>   (kpu-run --aflow on, tests/program/ladder)
 
 SPDX-License-Identifier: MIT
@@ -65,7 +72,7 @@ class PassSelfTest(unittest.TestCase):
 
     def test_a_pass_on_lanes_holding_no_row_fails_A14(self):
         self.pass_["lane"] = 6   # lanes 6 and 7: lane 7 holds nothing, and lane 5's row is taken by no pass
-        got = self.fails("A14", also=("A6", "A8"))
+        got = self.fails("A14", also=("A6", "A8", "A29"))   # A29: its east rows name lanes 5 and 6
         self.assertTrue(any("holding no stream's row" in v["message"] for v in got), got[:5])
         self.assertTrue(any("a held row streams only for its pass" in v["message"] for v in got), got[:5])
 
@@ -86,7 +93,7 @@ class PassSelfTest(unittest.TestCase):
 
     def test_a_pass_of_another_length_than_its_rows_fails_A14(self):
         self.pass_["k"] = 15   # its rows hold 16
-        got = self.fails("A14")
+        got = self.fails("A14", also=("A29",))   # and its east rows (version 8) hold 16
         self.assertTrue(any("a pass of 15 elements" in v["message"] for v in got), got[:5])
 
     def test_a_stream_that_names_half_its_lane_is_unreadable(self):
@@ -135,6 +142,166 @@ class PassSelfTest(unittest.TestCase):
         code, rep, err = t.run(self.b.save())
         self.assertEqual(code, 2, err)
         self.assertIn("is a pass and does not say its lanes", err)
+
+
+class EastSelfTest(unittest.TestCase):   # #1001 step 3: the east edge and the east receiver
+    def setUp(self):
+        self.b = t.Bundle(BUNDLE)
+        if not self.b.node["L"].east:
+            self.b.close()
+            self.skipTest("a record before version 8 has no east receiver")
+        self.pass_ = next(c for c in self.b.manifest["nodes"][0]["commands"] if c.get("pass"))
+        self.rows = sorted(self.b.east, key=lambda r: r["lane"])
+        self.out = sorted((e for e in self.b.edges if e["edge"] == t.ac.EAST_OUT), key=lambda e: (e["index"], e["clock"]))
+
+    def tearDown(self):
+        self.b.close()
+
+    fails = PassSelfTest.fails
+
+    def test_the_clean_record_has_its_east_rows_and_edges(self):
+        self.assertEqual([(r["lane"], r["row"], r["elements"]) for r in self.rows], [(5, 0, 16), (6, 1, 16)])
+        self.assertEqual(len(self.out), 32, "each lane's 16 elements leave the east edge")
+        code, rep, err = t.run(self.b.save())
+        self.assertEqual(code, 0, (err, rep and rep["violations"][:3]))
+        self.assertTrue({"A28", "A29"} <= set(rep["checked"]), rep["checked"])
+
+    def test_an_east_edge_a_clock_late_fails_A28(self):
+        self.out[3]["clock"] += 1   # not at the row's last PE then, and absent from its clock
+        self.b.edges.sort(key=lambda e: e["clock"])
+        self.fails("A28")
+
+    def test_an_element_that_never_leaves_the_east_edge_fails_A28(self):
+        self.b.edges.remove(self.out[3])   # element 3: at PE(5, C-1) and gone, and its row still whole
+        self.fails("A28")
+
+    def test_an_element_leaving_with_another_value_fails_A28(self):
+        self.out[3]["value"] ^= 1
+        self.fails("A28")
+
+    def test_a_gemm_element_leaving_the_east_edge_fails_A28(self):
+        stream = next(c for c in self.b.manifest["nodes"][0]["commands"] if c.get("stream"))
+        self.out[3]["command"] = stream["id"]   # a stream's, which leaves nothing east
+        self.fails("A28", also=("A29",))
+
+    def test_an_east_row_whose_first_element_came_late_fails_A29(self):
+        self.rows[0]["first_in"] += 1
+        self.fails("A29")
+
+    def test_an_east_row_whole_early_fails_A29(self):
+        self.rows[0]["whole"] -= 1
+        got = self.fails("A29")
+        self.assertTrue(any("the clock after its last element left" in v["message"] for v in got), got[:3])
+
+    def test_an_east_row_written_before_it_was_whole_fails_A29(self):
+        self.rows[1]["written"] = self.rows[1]["whole"] - 1
+        self.fails("A29", also=("A26",))   # in row 0's clock, too: the port writes one row a clock
+
+    def test_an_east_row_for_another_slot_fails_A29(self):
+        self.rows[0]["slot"] += 1
+        self.fails("A29")
+
+    def test_an_east_row_of_another_length_fails_A29(self):
+        self.rows[0]["elements"] = 15
+        self.fails("A29")
+
+    def test_an_east_row_in_another_tile_row_fails_A29(self):
+        self.rows[1]["row"] = 0
+        self.fails("A29")
+
+    def test_elements_with_no_east_row_fail_A29(self):
+        self.b.east.remove(self.rows[1])
+        got = self.fails("A29")
+        self.assertTrue(any("has no row of them" in v["message"] for v in got), got[:3])
+
+    def test_east_rows_written_out_of_row_order_fail_A29(self):
+        a, b = self.rows
+        a["written"], b["written"] = b["written"], a["written"]
+        self.fails("A29")
+
+    def test_two_rows_written_in_one_clock_fail_A26(self):
+        self.rows[1]["written"] = self.rows[0]["written"]
+        self.fails("A26")
+
+    # The local review of step 3a.
+    def test_a_node_without_its_combiner_observed_is_not_checked_for_A29(self):
+        self.b.manifest["nodes"][0]["receiver"] = None   # its east edge recorded, no receiver: none of its rows
+        self.b.results, self.b.rwords, self.b.fifos, self.b.east = [], [], [], []
+        code, rep, err = t.run(self.b.save())
+        self.assertEqual(code, 0, (err, rep and rep["violations"][:3]))
+        self.assertIn("A28", rep["checked"])
+        self.assertNotIn("A29", rep["checked"])
+        self.assertTrue(any(n.startswith("A29: node(s) [0]") for n in rep["not_checked"]), rep["not_checked"])
+
+    def test_east_rows_without_their_receiver_fail_A0(self):
+        self.b.manifest["nodes"][0]["receiver"] = None
+        self.b.results, self.b.rwords, self.b.fifos = [], [], []
+        self.fails("A0")
+
+    def test_a_later_east_row_written_with_row_0_not_fails_A29(self):
+        self.rows[0]["written"] = t.ac.NEVER   # row 1 written, row 0 never
+        got = self.fails("A29")
+        self.assertTrue(any("not row order from row 0" in v["message"] for v in got), got[:3])
+
+    def test_an_east_row_written_past_the_run_fails_A0(self):
+        self.b.fit = False   # the copy's fit would take it back: rows are recorded whole, up to the run's end
+        self.rows[1]["written"] = self.b.manifest["end"] + 10
+        self.fails("A0")
+
+    def test_a_record_stopped_as_the_first_elements_leave_the_east_edge_passes(self):
+        cut = self.out[0]["clock"]   # they leave in it; the receiver takes them the clock after, never recorded
+        self.b.manifest["truncated_at"] = cut
+        self.b.pes = {t_: es for t_, es in self.b.pes.items() if t_ <= cut}
+        self.b.lanes = {t_: ls for t_, ls in self.b.lanes.items() if t_ <= cut}
+        self.b.edges = [e for e in self.b.edges if e["clock"] <= cut]
+        self.b.stop_at(cut)
+        code, rep, err = t.run(self.b.save())
+        self.assertEqual(code, 0, (err, rep and rep["violations"][:3]))
+        self.assertEqual(self.b.east, [], "the receiver's rows open after the stop")
+
+    # CodeRabbit on #1005.
+    def stop(self, cut):   # the copy as a recording its cap stopped at clock `cut`, which keeps that clock's events only
+        self.b.manifest["truncated_at"] = cut          # up to the stop
+        self.b.pes = {t_: es for t_, es in self.b.pes.items() if t_ <= cut}
+        self.b.lanes = {t_: ls for t_, ls in self.b.lanes.items() if t_ <= cut}
+        self.b.edges = [e for e in self.b.edges if e["clock"] <= cut]
+        self.b.stop_at(cut)
+
+    def test_a_recording_stopped_as_a_rows_last_element_comes_in_passes(self):
+        cut = max(e["clock"] for e in self.out) + 1   # the clock the last elements come in: the stop refused them
+        self.stop(cut)
+        for r in self.b.east:
+            if r["whole"] >= cut:
+                r["whole"], r["written"] = t.ac.NEVER, t.ac.NEVER
+        code, rep, err = t.run(self.b.save())
+        self.assertEqual(code, 0, (err, rep and rep["violations"][:3]))
+        self.assertTrue(any(r["whole"] == t.ac.NEVER for r in self.b.east), "a row the stop left unfinished")
+
+    def test_a_recording_stopped_as_a_row_opens_passes(self):
+        cut = min(e["clock"] for e in self.out) + 1   # the clock the rows open in: the stop refused them
+        self.stop(cut)
+        self.b.east = [r for r in self.b.east if r["first_in"] < cut]
+        code, rep, err = t.run(self.b.save())
+        self.assertEqual(code, 0, (err, rep and rep["violations"][:3]))
+        self.assertEqual(self.b.east, [])
+
+    def test_an_element_leaving_the_east_edge_twice_fails_A0(self):
+        twice = dict(self.out[3], value=self.out[3]["value"] ^ 1)   # first the right value, then a wrong one
+        self.b.edges.insert(self.b.edges.index(self.out[3]) + 1, twice)
+        got = self.fails("A0", also=("A28",))
+        self.assertTrue(any("left the east edge on row" in v["message"] and "twice" in v["message"] for v in got), got[:3])
+
+    def test_a_version_7_copy_passes_unchecked_for_the_east(self):
+        self.b.version7()
+        code, rep, err = t.run(self.b.save())
+        self.assertEqual(code, 0, (err, rep and rep["violations"][:3]))
+        self.assertFalse({"A28", "A29"} & set(rep["checked"]))
+
+    def test_an_east_edge_in_a_version_7_record_fails_A0(self):
+        edges = [dict(e) for e in self.out]
+        self.b.version7()
+        self.b.edges = sorted(self.b.edges + edges, key=lambda e: e["clock"])
+        self.fails("A0")
 
 
 if __name__ == "__main__":

@@ -136,6 +136,16 @@ A version-7 record with fires has one more, the join a bubble's cause is read th
                     held needs no release, and a merge's staged partial (binding bit 15) is excepted. Each gate's clock
                     is the token or credit the L2 sent, joined in picoseconds
 
+A version-8 record carries the east receiver (#1001): a pass's elements leave the array's east edge into it, and two
+more invariants hold it:
+    A28 east edge   a pass's element leaves its row's east edge in the clock it is at the row's last PE, holding its
+                    value there, and every pass element there leaves it; only a pass's elements leave by it
+    A29 east rows   each east receiver row is a pass's, its receiver row one of the pass's lanes and its tile row that
+                    lane less the pass's first, of the pass's k elements, for its result's slot, recorded once; its
+                    first element comes in the clock after it left the east edge, and it is whole the clock after its
+                    last did, in order; it is written no earlier, a pass's rows in row order, and the Combiner writes
+                    one row a clock, east or north (A26); every element that left the east edge has its row
+
 --summary adds each node's bank waits as a bubble's cause (the margin rule; docs/plans/resource-occupancy-per-clock.md
 §3.6): a fire that waited past its pace on one binding gate, an operand's tile (its fill: the writes into its slot from
 its acquire to its signal) or its result slot (its writeback: the reads out of the slot from its last signal to its
@@ -181,6 +191,8 @@ CLIENTS = ("streamer read", "writeback read", "partial read", "panel read", "res
 STREAMER_READ, WRITEBACK_READ, RESULT_WRITE, MOVER_WRITE = 0, 1, 4, 5
 SLOT = struct.Struct("<IHBBBBHHH")       # version 7: an L2 slot-pool operation, 16 bytes
 SLOT_KEYS = ("clock", "slot", "from", "to", "op", "matrix", "ti", "tj", "tk")
+EAST = struct.Struct("<3IHHHHHBB")      # version 8: an east receiver row, 24 bytes (#1001)
+EAST_KEYS = ("first_in", "whole", "written", "command", "lane", "row", "slot", "elements", "flags", "pad")
 STATES = ("FREE", "OWNED", "READY", "READING")
 FREE, OWNED, READY, READING = range(4)
 OPS = ("acquire", "signal", "take", "done", "release", "reacquire")
@@ -192,11 +204,11 @@ RW_PADDED = 1
 # A fire's gates, in the stream's order after `fired`, and their binding bits (bit i: GATES[i]); bit 15: a merge.
 GATES = ("order", "interval", "a", "b", "init", "halo", "slot", "drain", "buffer")
 G_MERGE = 1 << 15
-VERSIONS = (1, 2, 3, 4, 5, 6, 7)
+VERSIONS = (1, 2, 3, 4, 5, 6, 7, 8)
 
 LOC_A, LOC_B, LOC_CIN, LOC_INIT, LOC_ACC, LOC_NORTH = range(6)
 LOC_NAMES = ("A", "B", "C-in", "init", "accumulator", "north register")
-WEST, NORTH_IN, SOUTH_IN, NORTH_OUT = range(4)
+WEST, NORTH_IN, SOUTH_IN, NORTH_OUT, EAST_OUT = range(5)   # EAST_OUT: version 8, a pass's elements (#1001)
 F_FIRST, F_LAST, F_INIT, F_NEGATE, F_PADDED = 1, 2, 4, 8, 16
 R_SEAMLESS, R_COPY = 16, 32
 
@@ -309,7 +321,7 @@ def load(bundle):
     if not isinstance(man, dict) or man.get("format") != "kpu-aflow":
         raise Unreadable("manifest.json is not a kpu-aflow manifest")
     if _int(man.get("version"), VERSIONS[0], VERSIONS[-1]) is None:
-        raise Unreadable(f"version {man.get('version')!r}; this checker reads versions 1 to 7 (the integers)")
+        raise Unreadable(f"version {man.get('version')!r}; this checker reads versions 1 to 8 (the integers)")
     L = LAYOUTS[man["version"]]
     nodes = man.get("nodes")
     if not isinstance(nodes, list):
@@ -376,6 +388,9 @@ def load(bundle):
                                      f"first lane and a_lanes, #1001)")
                 by_id[cid]["lanes"] = range(first, first + h)
                 by_id[cid]["k"] = c.get("k")   # each lane's row holds exactly k elements (streamer.hpp)
+                tile = c.get("result_tile")   # its rows' slot, out of the east receiver (A29)
+                by_id[cid]["result_slot"] = tile.get("slot") if isinstance(tile, dict) else None
+                by_id[cid]["first"] = first
             if c.get("stream") is True:   # the lane it holds its row in (#1001)
                 # A record from #1001's step 1 marks its streams without naming their lanes: its rows are read as they
                 # are (CodeRabbit's local review of #1004). A side or lane that is named must be one.
@@ -527,6 +542,7 @@ class Layout:
         self.depths = version >= 5   # the stream buffers' depths, R and C; a row is one vector (A18)
         self.banks = version >= 6    # the L2's bank accesses and counters (A20-A23)
         self.slots = version >= 7    # the L2's slot-pool operations (A24, A25)
+        self.east = version >= 8     # the east receiver and the east edge (A28, A29; #1001)
         extra = "I" if self.values else ""
         self.row = struct.Struct("<5IBHHHHHB" + extra)   # 32 bytes; 36 in version 2
         self.pe = struct.Struct("<HHBBHHH" + extra)      # 12 bytes; 16
@@ -536,7 +552,8 @@ class Layout:
         self.edge_keys = EDGE_KEYS + (("value",) if self.values else ())
         self.streams = (("rows", "lanes", "pes", "edges") + (("words",) if self.values else ()) +
                         (("fires",) if self.fires else ()) + (("results", "rwords", "fifos") if self.receiver else ()) +
-                        (("banks",) if self.banks else ()) + (("slots",) if self.slots else ()))
+                        (("banks",) if self.banks else ()) + (("slots",) if self.slots else ()) +
+                        (("east",) if self.east else ()))
 
 
 LAYOUTS = {v: Layout(v) for v in VERSIONS}
@@ -627,7 +644,7 @@ def _records(raw, bad, st, keys, name):
     return [dict(zip(keys, st.unpack_from(raw, i))) for i in range(0, len(raw) - st.size + 1, st.size)]
 
 
-def _check_ports(bad, rows, results, rwords, streams=frozenset(), held=None):
+def _check_ports(bad, rows, results, rwords, streams=frozenset(), held=None, east=()):
     """A26 on a version-5 node: each L1 stream buffer has one port in and one out, each one-way (#975). An A, B or
     init lane's in-port (the Streamer's write) takes one vector a clock, and only when the lane has streamed out the
     vector before it (one buffer a lane, a vector deep: A18), bar a seamless write in the clock that vector's last
@@ -676,7 +693,7 @@ def _check_ports(bad, rows, results, rwords, streams=frozenset(), held=None):
             bad("A26", f"clock {t}: receiver column {j} took {len(xs)} words (rows {[x['row'] for x in xs]}): its port "
                        "from the array takes one word a clock")
     out = defaultdict(list)
-    for r in results:
+    for r in list(results) + list(east):   # the east receiver's rows too (version 8): one port into the L2 crossing
         if r["written"] != NEVER:
             out[r["written"]].append(r)
     for t, rs in sorted(out.items()):
@@ -685,8 +702,96 @@ def _check_ports(bad, rows, results, rwords, streams=frozenset(), held=None):
                        "the Combiner's port reads one row a clock")
 
 
+def _check_east(bad, east, edges, commands, inside, end, cut, failed=False, receiver=None):
+    """A29 on a version-8 node (#1001): the east receiver. Each row is a pass's, the receiver's row a lane of the pass,
+    its tile row that lane less the pass's first, of the pass's k elements, into its result's slot, recorded once. Its
+    first element comes in the clock after it left the east edge, and the row is whole the clock after its last left
+    it, in order; it is written no earlier, and a pass's rows are written in row order. Every element that left the east
+    edge has its row, once the clock after it left is one the run executed and the recording reached. A node whose
+    Combiner was not observed (receiver null) records no east rows, and is not checked for them."""
+    if receiver is None:
+        if east:
+            bad("A0", "the node records east receiver rows, and its manifest's receiver is null")
+        return
+
+    def ran(t):   # as _check_receiver's: the rows are recorded whole, so their clocks are bounded by the run
+        return (t < end or (t == end and failed)) and (cut is None or t <= cut)
+
+    def whole_clock(t):   # a clock all of whose events are recorded: not the one the run failed in, nor the one the
+        return t < end and (cut is None or t < cut)   # recording stopped in, which keeps its events up to the stop
+
+    out = defaultdict(list)   # (lane, command) -> [(clock, k)], what left the east edge
+    once = set()
+    for e in edges:
+        if e[1] == EAST_OUT:
+            if (e[0], e[2], e[3], e[4]) in once:   # CodeRabbit on #1005: a second event would hide the first's value
+                bad("A0", f"clock {e[0]}: command {e[3]}'s element {e[4]} left the east edge on row {e[2]} twice")
+                continue
+            once.add((e[0], e[2], e[3], e[4]))
+            out[(e[2], e[3])].append((e[0], e[4]))
+    seen = {}
+    for r in east:
+        cid, lane = r["command"], r["lane"]
+        c = commands.get(cid, {})
+        what = f"east row {r['row']} of command {cid} (the receiver's row {lane})"
+        if c.get("kind") != "pass":
+            bad("A29", f"{what}: command {cid} is no pass")
+            continue
+        if (cid, lane) in seen:
+            bad("A29", f"{what} is recorded twice")
+            continue
+        seen[(cid, lane)] = r
+        for k in ("first_in", "whole", "written"):   # the local review of step 3a
+            if r[k] != NEVER and not ran(r[k]):
+                bad("A0", f"{what}: its {k} clock {r[k]} is one the run did not execute or the recording did not "
+                          f"reach (end {end}, stopped {cut})")
+        if lane not in c["lanes"] or r["row"] != lane - c["first"]:
+            bad("A29", f"{what}: the pass's lanes are {c['first']}..{c['first'] + len(c['lanes']) - 1}, so receiver row "
+                       f"{lane} is " + (f"its tile row {lane - c['first']}" if lane in c["lanes"] else "none of its"))
+        if r["elements"] != c.get("k"):
+            bad("A29", f"{what} holds {r['elements']} elements, not the pass's {c.get('k')}")
+        if c.get("result_slot") is not None and r["slot"] != c["result_slot"]:
+            bad("A29", f"{what} is for slot {r['slot']}, not its result's slot {c['result_slot']}")
+        got = sorted(out.get((lane, cid), []))
+        if [k for _, k in got] != sorted(k for _, k in got):
+            bad("A29", f"{what}: its elements left the east edge out of order")
+        first = next((t for t, k in got if k == 0), None)
+        last = next((t for t, k in got if k == r["elements"] - 1), None)
+        # Its first element in, and its last, are required only once the clock after it left is wholly recorded: a run
+        # or a recording that stopped there kept none of that clock's arrivals, or only some (CodeRabbit on #1005).
+        if (first is not None and inside(first) and r["first_in"] != first + 1
+                and (r["first_in"] != NEVER or whole_clock(first + 1))):
+            bad("A29", f"{what}: its first element came in at {r['first_in']}, not at {first + 1}, the clock after it "
+                       f"left the east edge")
+        if (last is not None and inside(last) and r["whole"] != last + 1
+                and (r["whole"] != NEVER or whole_clock(last + 1))):
+            bad("A29", f"{what} is whole at {r['whole']}, not at {last + 1}, the clock after its last element left the "
+                       f"east edge")
+        if r["whole"] != NEVER and r["first_in"] != NEVER and r["whole"] < r["first_in"]:
+            bad("A29", f"{what} is whole at {r['whole']}, before its first element came in at {r['first_in']}")
+        if r["written"] != NEVER and (r["whole"] == NEVER or r["written"] < r["whole"]):
+            bad("A29", f"{what} was written at {r['written']}, " + ("and was never whole" if r["whole"] == NEVER
+                                                                     else f"before it was whole at {r['whole']}"))
+    for (lane, cid), got in sorted(out.items()):   # its row opens the clock after its first element left the edge
+        if (cid, lane) not in seen and whole_clock(min(t for t, _ in got) + 1):
+            bad("A29", f"clock {min(t for t, _ in got)}: command {cid}'s elements left the east edge on row {lane}, "
+                       f"and the east receiver has no row of them")
+    by_cmd = defaultdict(list)
+    for r in seen.values():
+        if r["written"] != NEVER:
+            by_cmd[r["command"]].append(r)
+    for cid, rs in sorted(by_cmd.items()):
+        order = [r["row"] for r in sorted(rs, key=lambda r: r["written"])]
+        if order != list(range(len(order))):   # from row 0, none skipped (as the north receiver's, A15)
+            bad("A29", f"command {cid}'s east rows are written in the order {order[:8]}, not row order from row 0")
+
+
 def _results(raw, bad):
     return _records(raw, bad, RESULT, RESULT_KEYS, "results")
+
+
+def _east(raw, bad):
+    return _records(raw, bad, EAST, EAST_KEYS, "east")
 
 
 def _rwords(raw, bad):
@@ -785,6 +890,13 @@ def check(rec, limit=20):
         rep.checked.append("A26")
     if rec["nodes"] and all(node["L"].slots and node["L"].fires and node["l2"] is not None for node in rec["nodes"]):
         rep.checked.append("A27")   # the gates' joins (#390 step 5); a node with no L2 observed is named above
+    if rec["nodes"] and all(node["L"].east for node in rec["nodes"]):
+        rep.checked.append("A28")   # the east edge (#1001)
+        unseen = [node["node"] for node in rec["nodes"] if node["receiver"] is None]
+        if unseen:   # the east receiver is the Combiner's: a node without it observed is not checked for A29
+            rep.not_checked.append(f"A29: node(s) {unseen}: the Combiner was not observed (receiver null)")
+        else:
+            rep.checked.append("A29")
     whole = cut is None and "failure" not in man   # A21: the counters are the stream's sums only on a whole record
     for node in rec["nodes"]:
         _check_node(rep, node, lo, hi, last, limit, end, cut, "failure" in man)
@@ -1167,6 +1279,7 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
     fires = _fires(raw["fires"], shape) if L.fires else []
     results = _results(raw["results"], shape) if L.receiver else []
     rwords = _rwords(raw["rwords"], shape) if L.receiver else []
+    east = _east(raw["east"], shape) if L.east else []   # version 8 (#1001)
     fifos = _fifos(raw["fifos"], C, shape) if L.receiver else []
     counts = defaultdict(int)
 
@@ -1187,10 +1300,18 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
     sizes = ((("rows", len(rows)), ("pes_frames", len(pes_index)), ("lanes_frames", len(lanes_index)),
               ("edges", len(edges))) + ((("words", len(words)),) if L.values else ()) +
              ((("fires", len(fires)),) if L.fires else ()) +
-             ((("results", len(results)), ("rwords", len(rwords)), ("fifos_frames", len(fifos))) if L.receiver else ()))
+             ((("results", len(results)), ("rwords", len(rwords)), ("fifos_frames", len(fifos))) if L.receiver else ()) +
+             ((("east", len(east)),) if L.east else ()))
     for key, got in sizes:
         if key in counts_m and counts_m[key] != got:   # a stream lost whole, or cut, though its bytes are whole
             bad("A0", f"the manifest counts {counts_m[key]} {key}; the stream holds {got}")
+    top_edge = EAST_OUT if L.east else NORTH_OUT   # the edges a record has: the east edge from version 8 (#1001)
+    for e in edges:
+        if e[1] > top_edge:
+            bad("A0", f"an edge event at clock {e[0]} names edge {e[1]}, not one of a version-{node['L'].version} "
+                      f"record's 0..{top_edge}")
+        elif e[1] == EAST_OUT and e[2] >= R:
+            bad("A0", f"an east edge event at clock {e[0]} names row {e[2]}, outside the array's {R} rows")
     prev = None   # the commands' steps: a node's commands fire in its calls' order, so their steps rise with the id
     for cid in sorted(commands):
         step = commands[cid].get("step")
@@ -1231,7 +1352,9 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
     if L.receiver:
         receiver_sum = _check_receiver(bad, node, results, rwords, fifos, inside, rec_end, rec_cut, failed)
     if L.depths:
-        _check_ports(bad, rows, results, rwords, {c for c in commands if kind(c) == "stream"}, held)
+        _check_ports(bad, rows, results, rwords, {c for c in commands if kind(c) == "stream"}, held, east)
+    if L.east:
+        _check_east(bad, east, edges, commands, inside, rec_end, rec_cut, failed, node["receiver"])
     pes_view = memoryview(raw["pes"])
     for t, (at, count) in pes_index.items():   # the entries' places only: unpacked as tuples, not decoded into records
         seen, prev = set(), None
@@ -1379,6 +1502,27 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
                 if key in last_row and r <= last_row[key]:
                     bad("A4", f"clock {t}: column {j} drove command {command}'s row {r} out after its row {last_row[key]}")
                 last_row[key] = r
+        if L.east:   # A28 (#1001): a pass's element leaves its row's east edge in the clock it is at the row's last PE
+            for (edge, i), evs in by_clock.get(t, {}).items():
+                if edge != EAST_OUT:
+                    continue
+                for command, k in evs:
+                    a = cur.get((i, C - 1, LOC_A))
+                    if kind(command) != "pass":
+                        bad("A28", f"clock {t}: command {command}'s element {k} left the east edge on row {i}, and "
+                                   f"command {command} is no pass")
+                    elif not same({"command": command, "k": k}, a):
+                        bad("A28", f"clock {t}: command {command}'s element {k} left the east edge on row {i}, and is "
+                                   f"not at PE({i},{C - 1})")
+                    elif L.values and edge_value.get((t, EAST_OUT, i, command, k)) != a["value"]:
+                        bad("A28", f"clock {t}: command {command}'s element {k} left the east edge on row {i} holding "
+                                   f"{edge_value.get((t, EAST_OUT, i, command, k)):#x}, not PE({i},{C - 1})'s "
+                                   f"{a['value']:#x}")
+            for (i, j, loc), e in cur.items():
+                if (loc == LOC_A and j == C - 1 and kind(e["command"]) == "pass"
+                        and not has_edge(t, EAST_OUT, i, e["command"], e["k"])):
+                    bad("A28", f"clock {t}: command {e['command']}'s element {e['k']}, a pass's, is at PE({i},{j}) and "
+                               f"did not leave the east edge")
         if arith is not None:
             _values_at(bad, t, cur, prv, R, by_clock, edge_value, same, launched, arith)
 
