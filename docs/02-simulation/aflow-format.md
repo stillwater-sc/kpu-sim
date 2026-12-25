@@ -554,17 +554,6 @@ With fires too, it checks the gates' joins (A27, #390 step 5):
   unreadable, exit 2). The clocks are joined in picoseconds. The token's and the credit's own latency
   is not in the record, so A27 holds their order, not their distance.
 
-A version-8 record has the east receiver, and two more (#1001 step 3):
-- **A28:** a pass's element leaves its row's east edge in the clock it is A at the row's last PE, holding its value
-  there, and every pass element there leaves it. Only a pass's elements leave by the east edge.
-- **A29:** each east row is a pass's. Its receiver row is one of the pass's lanes, its tile row that lane less the
-  pass's first, it holds the pass's k elements, and it is for its result's slot; it is recorded once. Its first
-  element comes in the clock after it left the east edge, and the row is whole the clock after its last did, in
-  order. It is written no earlier, and a pass's rows are written in row order. Every element that left the east edge
-  has its row.
-
-A version-7 record has neither, and an east edge event in one is out of shape (A0).
-
 A node whose L2 was not observed (`l2: null`) is reported as not checked for them. `--summary` adds the banks, the
 slots, and the bank waits as a bubble's cause:
 
@@ -584,6 +573,20 @@ a tied gate's (removing it frees nothing), a non-binding gate's, an access no ga
 behind the Combiner's time), or a clock past the margin. `--json --summary` gives each node's `causes`:
 `{bubbles: [{command, gate, slot, wait, margin_ps, client, port, accesses, stalls, credited_ps}], stalls,
 stalls_ps, credited_ps, hidden_ps, kpu_period_ps}`, with `accesses` the indices into the node's banks stream.
+
+A version-8 record has the east receiver, and two more (#1001 step 3):
+- **A28:** a pass's element leaves its row's east edge in the clock it is A at the row's last PE, holding its value
+  there, and every pass element there leaves it. Only a pass's elements leave by the east edge, each once (a second
+  event of one element is out of shape, A0).
+- **A29:** each east row is a pass's. Its receiver row is one of the pass's lanes, its tile row that lane less the
+  pass's first, it holds the pass's k elements, and it is for its result's slot; it is recorded once. Its first
+  element comes in the clock after it left the east edge, and the row is whole the clock after its last did, in
+  order. It is written no earlier, and a pass's rows are written in row order from row 0. Every element that left the
+  east edge has its row. A clock the run failed in, or the recording stopped in, is recorded only up to that point,
+  so a row, its first element in or its last, due in that clock or after, is not required.
+
+A node whose Combiner was not observed (its manifest's `receiver` is `null`) records no east rows, and is reported as
+not checked for A29. A version-7 record has neither, and an east edge event in one is out of shape (A0).
 
 **`--json`** reports `{bundle, passed, checked, not_checked, total, violations}`. Each violation is
 `{invariant, node, message, clock, domain}`. `clock` and `domain` are the first clock its message names: `"l2"` for
