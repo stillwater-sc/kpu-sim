@@ -545,6 +545,19 @@ if(KPU_BUILD_TESTS)
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/aflow_check.py ${_aflow_spec_fresh}/aflow --summary)
         set_tests_properties(aflow_check_spec_fresh PROPERTIES FIXTURES_REQUIRED aflow_spec_fresh
                              PASS_REGULAR_EXPRESSION "PASS" LABELS "program;driver;cycle;dmm;aflow")
+        # M6, the Streamer's stream into a held L1 lane (#1001 step 1): its record says the command is a stream, and its
+        # fire records the stream's gates (a free lane, no drain), so it passes the checker. The pass rungs follow.
+        set(_aflow_m6 ${CMAKE_CURRENT_BINARY_DIR}/runs/aflow_m6_stream)
+        add_test(NAME kpu_run_aflow_m6_stream
+            COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/ladder/m6_stream.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json$<SEMICOLON>--run-dir$<SEMICOLON>${_aflow_m6}$<SEMICOLON>--aflow$<SEMICOLON>on
+                -DEXPECT_CODE=0 -DMUST_MATCH=every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_aflow_m6_stream PROPERTIES FIXTURES_SETUP aflow_m6 LABELS "program;driver;cycle;dmm;aflow")
+        add_test(NAME aflow_check_m6_stream
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/aflow_check.py ${_aflow_m6}/aflow --summary)
+        set_tests_properties(aflow_check_m6_stream PROPERTIES FIXTURES_REQUIRED aflow_m6 PASS_REGULAR_EXPRESSION "PASS"
+                             LABELS "program;driver;cycle;dmm;aflow")
         add_test(NAME occupancy_aflow_spec
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/occupancy/test_viewer_aflow.py
                     ${_aflow_spec} ${_aflow_spec_fresh})

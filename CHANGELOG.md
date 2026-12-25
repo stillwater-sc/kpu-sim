@@ -633,6 +633,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   starts from an empty directory and replays its trace (`kpu_run_matmul_guide_*_l0`).
 
 ### Fixed
+
+- **A stream's fire in the aflow record** (#1001 step 1). A command entry in the manifest now says whether it is a
+  stream or a pass (#962's instructions), and the Streamer records a stream's `buffer` gate, the first clock its lane
+  was free. `aflow_check.py` derives a command's gates by the Streamer's own rule: only a gemm ending its reduction
+  waits on the drain, and a stream waits for a free lane. Before, M6's held stream (`m6_stream`) failed A13, as a
+  gemm missing its drain gate. It passes now (`kpu_run_aflow_m6_stream`, `aflow_check_m6_stream`). A record from
+  before #962 reads as before, and a command of two kinds is refused. The pass rungs follow in step 2.
 - **The debug server's `/api/check` reads only the run it confined, and the page holds its report to what it read**
   (#991, from #989's review).
   - **A snapshot:** the checkers read a copy of the run's `dflow/` and `aflow/`, made through a directory handle taken

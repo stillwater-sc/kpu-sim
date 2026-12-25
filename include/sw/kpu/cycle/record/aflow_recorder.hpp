@@ -350,7 +350,8 @@ public:
                     result = {{"slot", c.result->slot}, {"merge", c.result->merge}};
                 commands.push_back({{"id", i}, {"k", c.k}, {"a_lanes", c.a.lanes}, {"b_lanes", c.b.lanes},
                                     {"init_lanes", c.init.lanes}, {"first", c.first}, {"last", c.last},
-                                    {"vector", c.vector.has_value()}, {"result", c.result.has_value()}, {"step", step},
+                                    {"vector", c.vector.has_value()}, {"stream", c.stream.has_value()}, {"pass", c.pass.has_value()},
+                                    {"result", c.result.has_value()}, {"step", step},
                                     {"operands", operands}, {"result_tile", result}});
             }
             nodes.push_back({{"node", n->node},
