@@ -96,6 +96,18 @@ class PassSelfTest(unittest.TestCase):
                             for v in got), got[:3])
         self.assertTrue(nxt)
 
+    def test_a_held_sum_whose_next_frame_is_lost_fails_A12(self):   # CodeRabbit on #1010
+        # A frame holding only an open reduction's sum, at a clock past every frame and edge, and the clock after it,
+        # complete, with no frame: the sum is gone there, and A12 must visit that clock to see it.
+        busy = set(self.b.pes) | {x["clock"] for x in self.b.edges}
+        x = max(busy) + 2
+        if x + 1 >= self.b.manifest["end"]:
+            self.skipTest("no complete clock after the record's last frame and edge")
+        e = next(iter(self.b.pes.values()))[0]
+        self.b.pes[x] = [dict(e, loc=t.ac.LOC_ACC, command=0, k=15, flags=3 << 5, value=7)]
+        got = self.fails("A12")
+        self.assertTrue(any(f"clock {x + 1}:" in v["message"] and "is not recorded" in v["message"] for v in got), got[:3])
+
     def test_a_held_lane_streaming_before_its_pass_fails_A6(self):
         at = self.held[0]["written"] + 1   # the clock after its write: held, nothing streamed
         lane = self.b.lanes[at][5]

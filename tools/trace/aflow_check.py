@@ -1396,7 +1396,9 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
 
     # A1-A5, clock by clock over every complete clock a frame or an edge names (a frame is written only when a PE holds
     # something, so an edge's destination clock may have none, and must be visited for the ingress checks).
-    clocks = sorted({t for t in pes_index if inside(t)} |
+    # The clock after each frame too: a frame with an open reduction's sum needs one next (A12; CodeRabbit on #1010), so
+    # a whole frame lost there is visited, and its sum found not recorded.
+    clocks = sorted({t for t in pes_index if inside(t)} | {t + 1 for t in pes_index if inside(t + 1)} |
                     {c + 1 for c in by_clock if inside(c + 1)} | {c for c in by_clock if inside(c)})
     last_row = {}
     for t in clocks:
