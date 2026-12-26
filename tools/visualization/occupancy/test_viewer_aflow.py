@@ -98,7 +98,8 @@ const pick = it => ({ from: it.from, to: it.to, wait: it.wait ?? null, stall: it
                       row: it.row ? it.row.index : null, copy: it.row ? !!(it.row.flags & 32) : null,
                       index: it.access && typeof it.access === "object" ? it.access.index : it.op ? it.op.index : null,
                       command: it.fire ? it.fire.command : null, tiles: it.tiles ?? null, waited: it.waited ?? null,
-                      last: it.last ?? null, east: it.east ? [it.east.command, it.east.lane, it.east.row] : null });
+                      last: it.last ?? null, east: it.east ? [it.east.command, it.east.lane, it.east.row] : null,
+                      result: it.result ? [it.result.slot, it.result.row] : null });
 process.stdout.write(JSON.stringify({
   tiles: R.tiles, slotNodes: [...L.slotNodes], notes: L.notes, truncated_at: m.truncated_at ?? null,
   cutRow: cutRow ? cutRow.index : null, cutNode: cutRow ? nodes[0].node : null,
@@ -399,6 +400,90 @@ process.stdout.write(JSON.stringify(out));
                 if n["l2"]:
                     self.assertTrue(all(it["tile"] >= 0 for it in l1[f"{P} receivers out"]["items"]))
 
+    def test_each_result_row_names_the_tile_of_its_own_writes(self):   # #1007
+        # The first gemm command written into a slot: its rows' writes are the slot's first rows x span result writes
+        # by request (the Combiner's span, `combiner.hpp`). Two edits must not move its rows off their writes' tile: a
+        # vector tile's write on the slot before them, and each row widened to twice its L2 rows, the later half of
+        # the rows writing another tile. The other commands' rows on the slot are not asserted.
+        key = lambda a: (a["matrix"], a["ti"], a["tj"], a["tk"])
+
+        def span(n, rb):
+            return 1 if 4 * n <= rb or rb < 4 else -(-n // (rb // 4))
+        seen = wide_seen = False
+        for run in self.each():
+            rec, _ = record(run)
+            n = rec["nodes"][0]
+            if not (n["L"].banks and n["L"].receiver and n["meta"].get("receiver") and n["meta"].get("l2")):
+                continue
+            results = sorted((r for r in ac._records(n["raw"]["results"], [], ac.RESULT, ac.RESULT_KEYS, "results")
+                              if r["written"] != ac.NEVER), key=lambda r: r["written"])
+            if not results:
+                continue
+            s0, c0 = results[0]["slot"], results[0]["command"]
+            rows = [r for r in results if r["slot"] == s0 and r["command"] == c0]
+            cmd = next((c for c in n["meta"].get("commands", []) if c.get("id") == c0), None)
+            rb = n["meta"]["l2"]["row_bytes"]
+            if cmd is None or cmd.get("vector") or cmd.get("pass") or len(rows) < 2:
+                continue
+            sp = span(cmd["b_lanes"], rb)
+            banks = ac._banks(n["raw"]["banks"], [])
+            ours = sorted((a for a in banks if a["client"] == 4 and a["slot"] == s0), key=lambda a: a["request"])[:len(rows) * sp]
+            other = next((a for a in banks if a["client"] == 5 and ours and key(a) != key(ours[0])), None)
+            if len(ours) < len(rows) * sp or len({key(a) for a in ours}) != 1 or other is None:
+                continue
+            seen = True
+            own, P = key(ours[0]), f"l1[{n['node']}]"
+            edited = []
+
+            def tiles_out(out):
+                # each of the command's rows: the first row out at its slot and row (the command is the slot's first)
+                items = sorted(next(l for l in out["lanes"] if l["name"] == f"{P} receivers out")["items"], key=lambda it: it["from"])
+                return {r["row"]: next(it["tile"] for it in items if it["result"] == [s0, r["row"]]) for r in rows}
+
+            def tile_index(out, k):   # the page's index of tile k: a bank item's, its access found by its index
+                return next(it["tile"] for l in out["lanes"] if l["kind"] == "bank" for it in l["items"]
+                            if key(edited[it["index"]]) == k)
+            with tempfile.TemporaryDirectory() as td:
+                def vector_before(recs):
+                    a = dict(ours[0], requested=0, served=0, stalls=0, last_stall=ac.NEVER, request=0,
+                             **dict(zip(("matrix", "ti", "tj", "tk"), key(other))))
+                    edited[:] = [a] + recs
+                    return edited
+                out = lanes(edit_banks(run, Path(td) / "v", vector_before))
+                want = tile_index(out, own)
+                self.assertNotEqual(want, tile_index(out, key(other)))
+                self.assertEqual(tiles_out(out), {r["row"]: want for r in rows},
+                                 "every row names its own writes' tile, not the vector tile's before it")
+
+                # An L2 row that doubles the span: whole words, the span twice what it was.
+                words = -(-cmd["b_lanes"] // (2 * sp))
+                if span(cmd["b_lanes"], 4 * words) != 2 * sp:
+                    continue
+                wide_seen = True
+                late = {r["row"] for r in rows[len(rows) // 2:]}
+                ours_at = {(a["slot"], a["row"], a["request"]) for a in ours}
+
+                def wide(recs):
+                    outr = []
+                    for a in recs:
+                        if a["client"] != 4:
+                            outr.append(a)
+                            continue
+                        ours_a = (a["slot"], a["row"], a["request"]) in ours_at
+                        tile = key(other) if ours_a and a["row"] // sp in late else key(a)
+                        outr += [dict(a, row=2 * a["row"] + c, request=2 * a["request"] - 1 + c,
+                                      **dict(zip(("matrix", "ti", "tj", "tk"), tile))) for c in (0, 1)]
+                    edited[:] = outr
+                    return outr
+                out = lanes(edit_banks(run, Path(td) / "w", wide, manifest=lambda nd: nd["l2"].update(row_bytes=4 * words)))
+                early, later = tile_index(out, own), tile_index(out, key(other))
+                self.assertEqual(tiles_out(out), {r["row"]: later if r["row"] in late else early for r in rows},
+                                 "each row twice as wide names its own writes' tile")
+        if not seen:
+            self.skipTest("no run with a gemm command first on a slot and a mover write of another tile")
+        if not wide_seen:
+            self.skipTest("no run whose span can be doubled by a whole-word L2 row")
+
     def test_every_east_row_is_on_its_lane_from_its_first_element_to_its_write(self):   # #1001 step 3b
         seen = False
         for run in self.each():
@@ -432,6 +517,26 @@ process.stdout.write(JSON.stringify(out));
                     self.assertTrue(all(it["tile"] >= 0 for it in l1[f"{P} east out"]["items"]))
         if not seen:
             self.skipTest("no run with east receiver rows (M6's and M7's pass have them)")
+
+
+def edit_banks(run, into, edit, manifest=None):
+    """A copy of the run's aflow and dflow, node 0's bank accesses passed through `edit` (a list of dicts in, one out),
+    and node 0's manifest through `manifest`."""
+    shutil.copytree(run / "aflow", into / "aflow")
+    shutil.copytree(run / "dflow", into / "dflow")
+    mp = into / "aflow" / "manifest.json"
+    m = json.loads(mp.read_text(encoding="utf-8"))
+    f = into / "aflow" / m["nodes"][0]["streams"]["banks"]
+    raw = f.read_bytes()
+    recs = [dict(zip(ac.BANK_KEYS, ac.BANK.unpack_from(raw, i))) for i in range(0, len(raw), ac.BANK.size)]
+    f.write_bytes(b"".join(ac.BANK.pack(*(r[k] for k in ac.BANK_KEYS)) for r in edit(recs)))
+    if manifest:
+        manifest(m["nodes"][0])
+    for n in m["nodes"]:   # the manifest counts each stream's records
+        if isinstance(n.get("counts"), dict) and "banks" in n["counts"]:
+            n["counts"]["banks"] = len(f.read_bytes()) // ac.BANK.size
+    mp.write_text(json.dumps(m), encoding="utf-8")
+    return into
 
 
 def breakable(test, run, events):
