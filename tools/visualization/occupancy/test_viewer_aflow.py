@@ -532,9 +532,9 @@ def edit_banks(run, into, edit, manifest=None):
     f.write_bytes(b"".join(ac.BANK.pack(*(r[k] for k in ac.BANK_KEYS)) for r in edit(recs)))
     if manifest:
         manifest(m["nodes"][0])
-    for n in m["nodes"]:   # the manifest counts each stream's records
-        if isinstance(n.get("counts"), dict) and "banks" in n["counts"]:
-            n["counts"]["banks"] = len(f.read_bytes()) // ac.BANK.size
+    n0 = m["nodes"][0]   # the manifest counts each stream's records: node 0's banks changed, no other node's
+    if isinstance(n0.get("counts"), dict) and "banks" in n0["counts"]:
+        n0["counts"]["banks"] = len(f.read_bytes()) // ac.BANK.size
     mp.write_text(json.dumps(m), encoding="utf-8")
     return into
 
