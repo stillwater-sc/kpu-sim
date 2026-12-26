@@ -512,7 +512,9 @@ private:
         if (p.pending.valid) add(AflowLoc::CIn, 0, p.pending.command, 0, p.pending.row, word(p.pending.v));
         if (p.init.valid) add(AflowLoc::Init, 0, p.init.command, 0, p.init.row, word(p.init.v));
         Acc& acc = acc_[std::size_t(i) * config_.cols + j];
-        if (p.a.valid) {   // a product this clock: the accumulator is live, and stays open unless this is the last
+        // A pass's element is no product (#962 step 6b): the PE keeps its accumulator, so the record shows it as it
+        // was, held if a reduction left it open, and none otherwise (#1001 step 4).
+        if (p.a.valid && !p.a.pass) {   // a product this clock: the accumulator is live, and stays open unless the last
             const bool padded = p.a.first ? !p.b.valid : p.padded;
             const std::uint8_t alu = padded ? 1 : 0;
             // Its word after this product is set where the PE computes it (evaluate); until then, the sum it held.

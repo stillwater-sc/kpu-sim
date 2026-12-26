@@ -39,7 +39,8 @@ whole, so their clocks are checked wherever they fall:
                     and an init word that entered the south edge on column j in t-1 is at PE(R-1, j) in t
     A4  row order   on each column, a command's results leave the north edge in row order
     A5  operands meet  every A has its B, of the same command and element, in its PE and clock, or the product is padded
-                    (and then has no B)
+                    (and then has no B); a pass's A has none, and makes no product: no accumulator of its command
+                    (#1001 step 4)
     A6  lanes       each stream buffer's left falls by exactly one a clock while it streams, naming the element it
                     streamed (element n-left-1 of the n it was written; on a seamless write, the old row's last); a
                     buffer holding elements has a frame the next clock; it is written only when it holds its credit
@@ -65,7 +66,7 @@ to check):
                     the north edge holds what PE(0, j) passed or launched
     A11 words       each written A, B or init row has its words in the words stream; element k of an A or B row
                     enters its edge holding the row's word k, and an init row's word j enters column j holding word j
-    A12 the MAC     every product (an A) has its accumulator entry, of its command and element, and the
+    A12 the MAC     every product (an A, not a pass's) has its accumulator entry, of its command and element, and the
                     accumulator after it is its sum before (the held sum, or on a reduction's first product the
                     init in C-in, or in the init register when it reaches its PE that clock, or zero) plus A x B (minus, when negated; nothing, when padded), in the
                     node's number systems: an integer element into int32 with wrap, or fp32 fused (one rounding);
@@ -1339,6 +1340,7 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
     # #1001: the rows a pass streams. Each of its lanes holds the row a stream wrote into it last, by the pass's fire:
     # row index -> (the pass, its fire clock). A stream's row nothing passes is held, and never leaves its lane.
     held, kind = {}, (lambda cid: commands.get(cid, {}).get("kind", "gemm"))
+    passes = frozenset(c for c in commands if kind(c) == "pass")
     fired_at = {f["command"]: f["fired"] for f in fires}
     for pid in sorted(c for c in commands if kind(c) == "pass" and c in fired_at):
         for lane in commands[pid]["lanes"]:
@@ -1394,7 +1396,9 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
 
     # A1-A5, clock by clock over every complete clock a frame or an edge names (a frame is written only when a PE holds
     # something, so an edge's destination clock may have none, and must be visited for the ingress checks).
-    clocks = sorted({t for t in pes_index if inside(t)} |
+    # The clock after each frame too: a frame with an open reduction's sum needs one next (A12; CodeRabbit on #1010), so
+    # a whole frame lost there is visited, and its sum found not recorded.
+    clocks = sorted({t for t in pes_index if inside(t)} | {t + 1 for t in pes_index if inside(t + 1)} |
                     {c + 1 for c in by_clock if inside(c + 1)} | {c for c in by_clock if inside(c)})
     last_row = {}
     for t in clocks:
@@ -1415,7 +1419,11 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
                               f"PE({i},{j + 1}) in clock {t + 1}")
                 b, acc = cur.get((i, j, LOC_B)), cur.get((i, j, LOC_ACC))   # A5
                 padded = acc is not None and bool(acc["flags"] & F_PADDED)
-                if padded and b is not None:
+                if kind(e["command"]) == "pass" and acc is not None and acc["command"] == e["command"]:
+                    # #1001 step 4: a pass's element is no product; the PE keeps its accumulator as it was
+                    bad("A5", f"clock {t}: PE({i},{j})'s accumulator is command {e['command']}'s, a pass's: a pass "
+                              "makes no product, and keeps the accumulator as it was")
+                elif padded and b is not None:
                     bad("A5", f"clock {t}: PE({i},{j})'s product is padded, but B of command {b['command']} element "
                               f"{b['k']} is there")
                 elif not padded and not same(e, b) and not (b is None and kind(e["command"]) == "pass"):
@@ -1524,7 +1532,7 @@ def _check_node(rep, node, lo, hi, last, limit, rec_end, rec_cut, failed=False):
                     bad("A28", f"clock {t}: command {e['command']}'s element {e['k']}, a pass's, is at PE({i},{j}) and "
                                f"did not leave the east edge")
         if arith is not None:
-            _values_at(bad, t, cur, prv, R, by_clock, edge_value, same, launched, arith)
+            _values_at(bad, t, cur, prv, R, by_clock, edge_value, same, launched, arith, passes)
 
     # A6: the stream buffers, frame by frame over the complete clocks.
     lane_name = [f"A lane {m}" if m < R else f"B lane {m - R}" for m in range(R + C)]
@@ -2093,23 +2101,38 @@ def _check_mac(bad, what, cur, prv, i, j, a, acc, arith):
                    + (f"{b['value']:#x}" if has_b else "no B (padded)"))
 
 
-def _values_at(bad, t, cur, prv, R, by_clock, edge_value, same, launched, arith):
+def _values_at(bad, t, cur, prv, R, by_clock, edge_value, same, launched, arith, passes=frozenset()):
     """A10 and A12 at complete clock t (frame `cur`; `prv` the clock before's, None when it is not complete): each
-    value is the one its element came with, and each product's sum is the MAC of what the PE held."""
+    value is the one its element came with, and each product's sum is the MAC of what the PE held. `passes`: the pass
+    commands, whose elements are no products (#1001 step 4)."""
     def at_edge(tt, edge, index, command, k):
         return edge_value.get((tt, edge, index, command, k))
 
+    # A12: an open reduction's accumulator stays recorded through a clock with no product, a pass's element included:
+    # the PE keeps it (CodeRabbit on #1010). Its last product (F_LAST) closes it.
+    if prv is not None:
+        for (i, j, loc), was in prv.items():
+            if loc != LOC_ACC or (i, j, LOC_ACC) in cur:
+                continue
+            closed = (i, j, LOC_A) in prv and not was["flags"] >> 5 & 3 >= 2 and was["flags"] & F_LAST
+            a = cur.get((i, j, LOC_A))
+            if not closed and (a is None or a["command"] in passes):
+                bad("A12", f"clock {t}: PE({i},{j})'s accumulator held command {was['command']}'s sum in clock "
+                           f"{t - 1}, its reduction open, and is not recorded" +
+                    (f" while a pass's element (command {a['command']}) is there" if a is not None else ""))
+
     for (i, j, loc), e in cur.items():
         what = f"clock {t}: PE({i},{j})'s"
-        if loc == LOC_A:   # A12: every product has its accumulator entry, holding the MAC of what the PE held
-            acc = cur.get((i, j, LOC_ACC))
+        if loc == LOC_A and e["command"] not in passes:   # A12: every product has its accumulator entry, holding
+            acc = cur.get((i, j, LOC_ACC))                  # the MAC of what the PE held
             if acc is None or (acc["command"], acc["k"]) != (e["command"], e["k"]):
                 bad("A12", f"{what} product of command {e['command']} element {e['k']} has no accumulator entry"
                            + ("" if acc is None else f" (it names command {acc['command']} element {acc['k']})"))
             else:
                 _check_mac(bad, what, cur, prv, i, j, e, acc, arith)
-        elif loc == LOC_ACC:   # A12: between products, the sum held
-            if (i, j, LOC_A) not in cur and prv is not None and (i, j, LOC_ACC) in prv \
+        elif loc == LOC_ACC:   # A12: between products, the sum held, a pass's element no product
+            a = cur.get((i, j, LOC_A))
+            if (a is None or a["command"] in passes) and prv is not None and (i, j, LOC_ACC) in prv \
                     and prv[(i, j, LOC_ACC)]["value"] != e["value"]:
                 bad("A12", f"{what} accumulator holds {e['value']:#x} between products, after "
                            f"{prv[(i, j, LOC_ACC)]['value']:#x} in clock {t - 1}")

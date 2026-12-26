@@ -361,8 +361,14 @@ process.stdout.write(JSON.stringify(out));
                         for it in l["items"]:
                             if it["row"] is not None and it["tile"] >= 0:
                                 l1tiles.setdefault(it["row"], it["tile"])
+                cmds = {c.get("id"): c for c in n["meta"].get("commands") or [] if isinstance(c, dict)}
                 for f, it in zip(fires, items):
-                    mine = [r for r in rows if r["command"] == f["command"]]
+                    c = cmds.get(f["command"], {})
+                    if c.get("pass"):   # its rows: the held stream rows it starts, the clock after its fire (#1001 step 4)
+                        mine = [r for r in rows if r["side"] == "A" and c["lane"] <= r["lane"] < c["lane"] + c["a_lanes"]
+                                and r["first_out"] == f["fired"] + 1]
+                    else:
+                        mine = [r for r in rows if r["command"] == f["command"]]
                     last = max(r["last_out"] if r["last_out"] != ac.NEVER else r["written"] for r in mine)
                     self.assertEqual((it["from"], it["to"], it["last"]), (kp(f["fired"]), kp(last + 1), kp(last)), f)
                     self.assertFalse(it["cut"])   # a whole record: every command's rows are in it
@@ -426,6 +432,22 @@ process.stdout.write(JSON.stringify(out));
                     self.assertTrue(all(it["tile"] >= 0 for it in l1[f"{P} east out"]["items"]))
         if not seen:
             self.skipTest("no run with east receiver rows (M6's and M7's pass have them)")
+
+
+def breakable(test, run, events):
+    """Skip `test` on a run too small for broken(): fewer than five A rows, or fewer than `events` dflow events past
+    time zero (a pass rung's, #1001 step 4: 2 rows, 8 events). The count past the checker's 20 needs 21."""
+    m = json.loads((run / "aflow" / "manifest.json").read_text(encoding="utf-8"))
+    size = ac.LAYOUTS[m["version"]].row.size
+    b = (run / "aflow" / m["nodes"][0]["streams"]["rows"]).read_bytes()
+    rows = sum(1 for i in range(len(b) // size) if b[i * size + 20] == ord("A"))
+    dm = json.loads((run / "dflow" / "manifest.json").read_text(encoding="utf-8"))
+    t = dm["tables"]["events"]
+    col = {c["name"]: c for c in t["columns"]}
+    eb = (run / "dflow" / t["file"]).read_bytes()
+    late = sum(1 for i in range(t["rows"]) if struct.unpack_from("<Q", eb, col["cycle"]["offset"] + 8 * i)[0] > 0)
+    if rows < 5 or late < events:
+        test.skipTest(f"the run is too small to break: {rows} A rows and {late} events past time zero, not 5 and {events}")
 
 
 def broken(run, into, events=1, far_slot=False):
@@ -511,6 +533,7 @@ class Pack(unittest.TestCase):
         self.assertTrue(k["dflow"]["ok"])
         self.assertEqual(k["errors"], [])
         # a broken copy: its violations embedded, each with the clock or event it names
+        breakable(self, run, 21)
         ev, _ = broken(run, self.tmp / "bad", events=21)
         p = pack(self.tmp / "bad" / "dflow", "--aflow", self.tmp / "bad" / "aflow", "--check", "-o", self.tmp / "bad.html")
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -1207,6 +1230,7 @@ class PackedPage(unittest.TestCase):
             self.skipTest("Playwright is not installed")
         run = RUNS[0]
         with tempfile.TemporaryDirectory() as td:
+            breakable(self, run, 21)
             ev, ev_ps = broken(run, Path(td), events=21, far_slot=True)
             out = Path(td) / "v.html"
             p = pack(Path(td) / "dflow", "--aflow", Path(td) / "aflow", "--check", "-o", out)

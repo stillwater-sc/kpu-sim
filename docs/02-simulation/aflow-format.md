@@ -217,7 +217,9 @@ rows its lanes hold the clock after it fires, all together: from then each lane 
 one element a clock, element k entering the west edge at `fired + 2 + k` under the pass's command. A stream's row no
 pass takes stays held to the end. The checker joins each pass to the row a stream wrote into each of its lanes last,
 by its fire (A6, A8 and A14), and leaves a pass's elements out of the gemm's checks: they meet no B (A5) and enter by
-the pass's fire, not the schedule map (A19).
+the pass's fire, not the schedule map (A19). A pass's element is no product: the PE keeps its accumulator as it was,
+so the record names no accumulator of the pass's command (A5, #1001 step 4), and a sum held there stays (A12). A
+record made before that step names one for each of the pass's elements, a MAC, and fails A5.
 
 ### node\<n\>.lanes: the stream buffers, one frame per clock they hold or move anything
 

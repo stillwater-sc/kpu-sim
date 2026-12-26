@@ -102,6 +102,8 @@ class ArrayDataTest(unittest.TestCase):
     def _receiver(self):
         if self.r["manifest"]["version"] < 4:
             self.skipTest("a record before version 4 carries no receiving buffer")
+        if not any(r["written"] != ac.NEVER for r in self.r["results"]):   # #1001 step 4: a pass's rows leave east
+            self.skipTest("no result row leaves by the north receiver (a pass's leave by the east one, its tests' own)")
 
     def test_the_receiver_holds_what_its_frames_hold(self):
         # Every clock of the record: each column's two phase FIFOs, as the view builds them from the words and rows,
@@ -274,6 +276,12 @@ out(A.eastHeld(A.east(N, %d)));""" % (r["whole"], r["whole"] - 1))
         got = node("const a = new Set(A.activity(N)); out(%s.filter(t => t >= N.from && t <= N.to && !a.has(t)));"
                    % json.dumps(want))
         self.assertEqual(got, [], "east clocks Shift-stepping skips")
+        # The east receiver's alone: every other source cleared, its clocks are still the activity's (CodeRabbit's
+        # nitpick on #1006: on M6 and M7 they are other sources' clocks too).
+        alone = node("N.pesClocks = []; N.laneClocks = []; N.edgesAt = new Map(); N.receiver = null;"
+                     " out(A.activity(N));")
+        lo, hi = node("out([N.from, N.to]);")   # read once (CodeRabbit's nitpick on #1010)
+        self.assertEqual(alone, [c for c in want if lo <= c <= hi])
 
     def test_the_east_receivers_hover_names_its_pass_row(self):
         if not self.r["east"]:
@@ -355,6 +363,8 @@ out([A.formatValue(0xFF, 'int8'), A.formatValue(0x7F, 'int8'), A.formatValue(0xF
         self._values()
         acc = [(t, e) for t in sorted(self.r["pes"]) for e in self.r["pes"][t]
                if e["loc"] == 4 and e["flags"] & 2]   # a reduction's last product
+        if not acc:
+            self.skipTest("no reduction in the record: a pass makes no product (#1001 step 4)")
         t, e = acc[len(acc) // 2]
         got = node("out(A.partialSums(N, %d, %d, %d));" % (e["row"], e["col"], t))
         products = [(c, x) for c in sorted(self.r["pes"]) if c <= t for x in self.r["pes"][c]
@@ -380,8 +390,15 @@ out([A.formatValue(0xFF, 'int8'), A.formatValue(0x7F, 'int8'), A.formatValue(0xF
         got = node("out(A.laneValues(N, %d, %d));" % (t, m))
         self.assertEqual(len(got), l["left"])
         n = next(r["elements"] for r in self.r["rows"] if r["side"] == "A" and r["lane"] == m and r["command"] == l["command"])
-        for c, v in enumerate(got):   # element n - left + c leaves at t + 1 + c and enters the west edge a clock later
-            self.assertEqual(v, west[(t + 2 + c, m, l["command"], n - l["left"] + c)])
+        # Element n - left + c enters the west edge after t: a row streams the clock after it is written, a held stream
+        # row the clock after its pass fires, under the pass's command (A6; #1001 step 4). So each is the first entry
+        # of its lane and element after t, not one at a clock.
+        later = {}
+        for (ct, i, _, k), v in sorted(west.items()):
+            if ct > t:
+                later.setdefault((i, k), v)
+        for c, v in enumerate(got):
+            self.assertEqual(v, later[(m, n - l["left"] + c)])
         self.assertEqual(node("out(A.laneValues(N, %d, 0));" % (min(self.r["pes"]) - 10**6)), [])
 
     def test_a_hover_gives_a_locations_value(self):
@@ -499,7 +516,12 @@ out([A.formatValue(0xFF, 'int8'), A.formatValue(0x7F, 'int8'), A.formatValue(0xF
     def test_stepping_goes_to_the_next_clock_with_activity(self):
         active = sorted(set(self.r["pes"]) | set(self.r["lanes"]) | {e["clock"] for e in self.r["edges"]}
                         # the receiving buffer's (version 4): its frames, and its rows' writes
-                        | {t for t, _ in self.r["fifos"]} | {r["written"] for r in self.r["results"] if r["written"] != ac.NEVER})
+                        | {t for t, _ in self.r["fifos"]} | {r["written"] for r in self.r["results"] if r["written"] != ac.NEVER}
+                        # the east receiver's (version 8): each element's arrival and each row's write (#1006)
+                        | {e["clock"] + 1 for e in self.r["edges"] if e["edge"] == ac.EAST_OUT}
+                        | {r["written"] for r in self.r["east"] if r["written"] != ac.NEVER})
+        lo, hi = node("out([N.from, N.to]);")
+        active = [c for c in active if lo <= c <= hi] if self.r["east"] else active
         # The record's own activity clocks, and stepping over a list with idle stretches (this record has none: its
         # accumulators hold from the first product on).
         got = node("const c = A.activity(N), s = [3, 4, 9, 20];"
@@ -773,8 +795,10 @@ class ValueViewTest(unittest.TestCase):
         if man["version"] < 2:
             self.skipTest("a version-1 record carries no values")
         r = Record.get()
-        t, e = next((t, e) for t in sorted(r["pes"]) for e in r["pes"][t]
-                    if e["loc"] == 4 and (e["flags"] >> 5) & 3 < 2 and not e["flags"] & 1)   # a product past the first
+        t, e = next(((t, e) for t in sorted(r["pes"]) for e in r["pes"][t]
+                     if e["loc"] == 4 and (e["flags"] >> 5) & 3 < 2 and not e["flags"] & 1), (None, None))   # a product
+        if e is None:                                                                                         # past the first
+            self.skipTest("no product past a reduction's first in the record: a pass makes none (#1001 step 4)")
         run = BUNDLE.parent
         sys.path.insert(0, str(HERE.parents[1] / "debug-server"))
         from kpu_debug.server import make_server
@@ -821,9 +845,13 @@ class ValueViewTest(unittest.TestCase):
 
 
 def S_RECEIVER(bundle):
-    """Whether the bundle's node 0 records its receiving buffer (version 4, a Combiner observed)."""
+    """Whether the bundle's node 0 records its receiving buffer (version 4, a Combiner observed) and a result row passes
+    through it (a pass's leave by the east receiver, #1001 step 4)."""
     m = json.loads((bundle / "manifest.json").read_text())
-    return m["version"] >= 4 and m["nodes"][0].get("receiver") is not None
+    if m["version"] < 4 or m["nodes"][0].get("receiver") is None:
+        return False
+    results = bundle / m["nodes"][0]["streams"]["results"]
+    return results.exists() and results.stat().st_size > 0
 
 
 class ReceiverPageTest(unittest.TestCase):
