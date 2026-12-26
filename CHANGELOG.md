@@ -765,6 +765,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- **The L1 lane sequences in the aflow record, the session log** (`docs/sessions/2026-12-25_v0.11_l1-lane-sequences-m6-m7.md`):
+  #1001's steps 1–4c (#1002–#1012). M6's stream and M7's pass are checked in the aflow record, the east receiver is
+  recorded (version 8) and drawn on both pages, and the ladder checks each rung's aflow. It records the decisions
+  (step 4 as three PRs; the recorder's pass-as-product bug fixed with the page tests; gemm-only tests skip on a pass;
+  the new sidecars written from their programs) and the wrong decisions the reviews caught (A12 narrowed too far).
+
 - **The resource-occupancy view and narrow arrays, the session log** (`docs/sessions/2026-12-24_v0.11_resource-occupancy-and-narrow-rows.md`):
   #390's steps 1–6c (#978–#990, #995), the overlay's follow-ups (#996), `/api/check`'s snapshot (#997), and
   arrays narrower than a 64-byte L2 row with the spec re-recorded on a 4 × 4 array (#998, #999). It records
