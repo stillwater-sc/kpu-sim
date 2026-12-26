@@ -147,5 +147,18 @@
   },
   "lca": {
     "ok": true
+  },
+  "records": {
+    "l3": [
+      "A[0,0] @ l3[0]:0 bank 0"
+    ],
+    "mflow": {
+      "mc[0]/dma[0]": {
+        "loads": 1,
+        "stores": 0,
+        "read": 256,
+        "written": 0
+      }
+    }
   }
 }
