@@ -197,7 +197,8 @@ def run_rung(kpu_run, name, expect, out):
                     edit_aflow(copy, e)
                 else:
                     edit_column(copy, e["table"], e["column"], e["row"], e["value"])
-        except (KeyError, IndexError, ValueError, StopIteration) as x:
+        except (KeyError, IndexError, ValueError, StopIteration, struct.error) as x:   # struct.error: a value its field
+            # cannot hold, a negative into an unsigned one (CodeRabbit on #1008)
             problems.append(f"{what}: its edit {e} cannot be made: {x!r}")
             continue
         code, report = check(copy)
