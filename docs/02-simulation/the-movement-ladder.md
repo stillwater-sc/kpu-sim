@@ -7,6 +7,8 @@ movement to look at first: the first rung that diverges.
 
 The programs, their sidecars and the sidecar format are in `tests/program/ladder/` (its README). This guide covers
 what each rung proves, how to run one, and how to read its run in the debug server.
+[How to verify the movement ladder](verifying-the-movement-ladder.md) is the procedure: every rung checked against its
+sidecar, simplest first, with the commands and what each must print.
 
 ## What each rung proves
 
