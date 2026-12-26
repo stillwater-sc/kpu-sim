@@ -1050,6 +1050,12 @@ if(KPU_BUILD_TESTS)
                     ${CMAKE_CURRENT_BINARY_DIR}/runs/ladder)
         set_tests_properties(ladder_records PROPERTIES LABELS "program;driver;cycle;ladder;v0.11"
                              FIXTURES_SETUP ladder_records_run)
+        # check_records.py's own tests (#1011): a malformed sidecar edit is that twin's problem, and a rung that raises
+        # fails alone, the next still run.
+        add_test(NAME ladder_records_selftest
+            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tests/program/ladder/test_check_records.py $<TARGET_FILE:run>
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/ladder_selftest)
+        set_tests_properties(ladder_records_selftest PROPERTIES LABELS "program;driver;cycle;ladder;v0.11")
         # The L1 stations' record rules (#962): M7's L-T2 record, which ladder_records writes, broken one way at a time.
         add_test(NAME tflow_check_l1_selftest
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_tflow_check_l1.py

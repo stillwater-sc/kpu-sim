@@ -112,6 +112,11 @@ def aflow_layout(manifest, stream):
     return own.get(stream) or fixed[stream]
 
 
+def whole(x):
+    """A whole number, as a sidecar writes one: an int, not a bool."""
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
 def edit_aflow(bundle, e):
     """Set one field of one record of an aflow stream: `stream`, `field`, and the record, the `nth` (from 0) of those
     whose fields are as `where` gives them (node 0's, or `node`'s). `value` is a number, or `{"add": n}` to the field's
@@ -123,12 +128,17 @@ def edit_aflow(bundle, e):
     recs = [dict(zip(keys, st.unpack_from(b, at))) for at in range(0, len(b) - st.size + 1, st.size)]
     where = e.get("where", {})
     hits = [i for i, r in enumerate(recs) if all((chr(r[k]) if k == "side" else r[k]) == v for k, v in where.items())]
-    if len(hits) <= e.get("nth", 0):
-        raise ValueError(f"{e['stream']} has {len(hits)} records with {where}, not record {e.get('nth', 0)}")
-    i = hits[e.get("nth", 0)]
+    nth = e.get("nth", 0)
+    if not whole(nth) or nth < 0:   # a negative index would pick from the end (#1011)
+        raise ValueError(f"nth is {nth!r}: an index from 0")
+    if len(hits) <= nth:
+        raise ValueError(f"{e['stream']} has {len(hits)} records with {where}, not record {nth}")
+    i = hits[nth]
     if e["field"] not in keys:   # else the value is set beside the record and never packed (the local review)
         raise KeyError(f"{e['stream']}'s records have no field {e['field']}: {', '.join(keys)}")
     v = e["value"]
+    if isinstance(v, dict) and (set(v) != {"add"} or not whole(v["add"])):   # else a TypeError, uncaught (#1011)
+        raise ValueError(f"value is {v!r}: a number, or {{\"add\": n}} with n a whole number")
     recs[i][e["field"]] = recs[i][e["field"]] + v["add"] if isinstance(v, dict) else v
     st.pack_into(b, i * st.size, *(recs[i][k] for k in keys))
     path.write_bytes(bytes(b))
@@ -187,6 +197,9 @@ def run_rung(kpu_run, name, expect, out):
         what = f"twin of {twin['record']} ({twin['rule']})"
         copy = out / f"{name}.twin" / twin["record"]
         shutil.rmtree(copy.parent, ignore_errors=True)
+        if not (run_dir / twin["record"]).is_dir():   # else copytree raises, and the later rungs never run (#1011)
+            problems.append(f"{what}: the run has no record {twin['record']}")
+            continue
         copy.parent.mkdir(parents=True)
         shutil.copytree(run_dir / twin["record"], copy)
         try:   # an edit the record cannot take (no such field or record) is the sidecar's fault, named as one
@@ -230,7 +243,10 @@ def main(argv):
         if "records" not in expect or (only and name not in only):
             continue
         checked += 1
-        problems = run_rung(kpu_run, name, expect, out)
+        try:   # a sidecar or checker fault this rung does not catch is its failure, not the end of the run (#1011)
+            problems = run_rung(kpu_run, name, expect, out)
+        except Exception as x:   # noqa: BLE001
+            problems = [f"the check stopped: {x!r}"]
         print(f"{'FAIL' if problems else 'ok  '} {name}")
         for p in problems:
             print(f"     {p}")
