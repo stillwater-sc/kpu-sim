@@ -286,6 +286,58 @@
             "value": 8
           }
         ]
+      },
+      {
+        "record": "aflow",
+        "rule": "A8",
+        "message": "its pass, command 2, fired at 100",
+        "why": "a held stream row streaming a clock before its pass starts it, the clock after the pass's fire (#1001 step 2)",
+        "edits": [
+          {
+            "stream": "rows",
+            "where": {
+              "side": "A",
+              "command": 0
+            },
+            "field": "first_out",
+            "value": {
+              "add": -1
+            }
+          }
+        ]
+      },
+      {
+        "record": "aflow",
+        "rule": "A28",
+        "message": "left the east edge on row 5 holding",
+        "why": "a pass's element leaving the east edge with another value than the row's last PE holds (#1001 step 3)",
+        "edits": [
+          {
+            "stream": "edges",
+            "where": {
+              "edge": 4
+            },
+            "field": "value",
+            "value": {
+              "add": 1
+            }
+          }
+        ]
+      },
+      {
+        "record": "aflow",
+        "rule": "A29",
+        "message": "before it was whole",
+        "why": "the Combiner writing an east row into the L2 a clock before its last element is in (#1001 step 3)",
+        "edits": [
+          {
+            "stream": "east",
+            "field": "written",
+            "value": {
+              "add": -1
+            }
+          }
+        ]
       }
     ]
   }

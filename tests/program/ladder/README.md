@@ -133,11 +133,13 @@ M6 and M7 (#962) state their tiles in the forms below, worked out by hand:
 
 ## The machine records
 
-`check_records.py` runs each rung with `kpu-run --run-dir` (ctest `ladder_records`):
+`check_records.py` runs each rung with `kpu-run --run-dir --aflow on` (ctest `ladder_records`):
 - **Every record passes its checker:**
   - `tflow/` and `lt2.tflow/` with `tflow_check.py`, TF1–TF17;
   - `dflow/` and `lb.dflow` with `dflow_check.py`;
-  - each DMA engine's `mem*.mflow` with `mflow_check.py`, M1–M11.
+  - each DMA engine's `mem*.mflow` with `mflow_check.py`, M1–M11;
+  - node 0's PE-array dataflow, `aflow/`, with `aflow_check.py`, A0–A29 (#1001 step 4). The rungs before M6 stream
+    nothing into the array, so their aflow carries no schedule map, and A19 is reported as not checked on them.
 - **Each L3 residency's address is as stated, in both tile-flow records:** its tile, module, slot and bank. The
   bank is the slot's in the deck's interleave (slot % banks).
 - **Each DMA engine's DRAM traffic is as stated:** its loads and stores, and the bytes it read and wrote. An engine
@@ -153,6 +155,10 @@ M6 and M7 (#962) state their tiles in the forms below, worked out by hand:
 | M7 | `lb.dflow` | the collect step's process set to the Streamer | E8: a collect is the Combiner's |
 | M7 | `dflow` | L-CA's first stream step's process set to the Combiner | E8: a stream is the Streamer's |
 | M7 | `lb.dflow` | the collect step's kind set past the record's eight | E1 |
+| M6 | `aflow` | the stream's command entry without `stream` | A13: a stream's fire gates on its L1 buffer, not the drain |
+| M7 | `aflow` | a held A row's first element a clock early | A8: a held stream row streams the clock after its pass fires |
+| M7 | `aflow` | the first element out of the east edge one more in value | A28: it holds the row's last PE's value |
+| M7 | `aflow` | the first east row written a clock early | A29: it is written no earlier than it is whole |
 
 E8 (`dflow_mesh_check.py`, #962) is the rule M7's twins break: every step's process is its kind's, a stream the
 Streamer's and a collect the Combiner's. Before it, a record naming a collect the Streamer's passed.
@@ -174,8 +180,14 @@ A rung's `records` section:
 
 - **`l3`:** every L3 residency of the run, one string each.
 - **`mflow`:** each engine that touched DRAM, by the end of its device name.
-- **`twins`:** each edit is either a table's cell (`table`, `column`, `row`, `value`; `"makespan"` is the record's)
-  or a manifest field (`manifest`, its path dotted, and `value`).
+- **`twins`:** each edit is one of:
+  - a table's cell (`table`, `column`, `row`, `value`; `"makespan"` is the record's);
+  - a manifest field (`manifest`, its path dotted, a list's item by its index: `nodes.0.commands.0.stream`, and
+    `value`);
+  - a field of one record of an aflow stream (`stream`, `field`, `value`): the `nth` (from 0) of the records whose
+    fields are as `where` gives them, on node 0 or `node`. `value` is a number, or `{"add": n}` to the field's own.
+    Only fixed-width streams: `rows`, `edges`, `fires`, `results`, `rwords`, `banks`, `slots`, `east`.
+  An edit the record cannot take is a failure of the rung, named as the sidecar's.
   - `rule` must be reported, with `message` in it.
   - `also` lists the other rules the edit breaks. The checker must report exactly these.
 

@@ -4,7 +4,8 @@
 For every rung with a "records" section in its sidecar (tests/program/ladder/<rung>.expect.json):
   - kpu-run runs it on its deck into a run directory;
   - every record passes its checker: tflow/ and lt2.tflow/ (tflow_check.py, TF1-TF17), dflow/ and lb.dflow
-    (dflow_check.py), and each DMA engine's mem*.mflow (mflow_check.py, M1-M11);
+    (dflow_check.py), each DMA engine's mem*.mflow (mflow_check.py, M1-M11), and node 0's PE-array dataflow,
+    aflow/ (aflow_check.py, A0-A29; kpu-run --aflow on, #1001 step 4);
   - each engine's DRAM traffic is the sidecar's: its loads, stores and bytes read and written. An engine the sidecar
     does not name moved nothing;
   - each record twin, a copy of one record with fields edited, fails its checker by exactly the rules it states: its
@@ -25,12 +26,16 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 TRACE = ROOT / "tools" / "trace"
 DECKS = ROOT / "tests" / "program" / "deploy"
-CHECKERS = {"tflow": "tflow_check.py", "dflow": "dflow_check.py", "mflow": "mflow_check.py"}
+sys.path.insert(0, str(TRACE))
+import aflow_check as ac   # noqa: E402  the aflow streams' layouts, for a twin's edit
+
+CHECKERS = {"tflow": "tflow_check.py", "dflow": "dflow_check.py", "mflow": "mflow_check.py", "aflow": "aflow_check.py"}
+RECORDS = ("tflow", "dflow", "mflow", "aflow")
 
 
 def kind(record):
-    """The checker a record takes, from its name: tflow/, lt2.tflow/, dflow/, lb.dflow, mem*.mflow."""
-    for k in ("mflow", "tflow", "dflow"):
+    """The checker a record takes, from its name: tflow/, lt2.tflow/, dflow/, lb.dflow, mem*.mflow, aflow/."""
+    for k in ("mflow", "tflow", "dflow", "aflow"):
         if record.endswith(k):
             return k
     raise ValueError(f"no checker for {record}")
@@ -82,15 +87,51 @@ def residencies(bundle):
 
 
 def edit_manifest(bundle, key, value):
-    """Set a manifest field, its path dotted: dram_timing.params.tRCD."""
+    """Set a manifest field, its path dotted: dram_timing.params.tRCD; a list's item by its index,
+    nodes.0.commands.1.stream."""
     path = bundle / "manifest.json"
     m = json.loads(path.read_text())
     *parents, last = key.split(".")
+    step = lambda node, k: int(k) if isinstance(node, list) else k
     node = m
     for k in parents:
-        node = node[k]
-    node[last] = value
+        node = node[step(node, k)]
+    node[step(node, last)] = value
     path.write_text(json.dumps(m))
+
+
+def aflow_layout(manifest, stream):
+    """An aflow stream's fixed-width record and its fields, in the record's version (the framed pes and lanes
+    streams have none)."""
+    L = ac.LAYOUTS[manifest["version"]]
+    own = {"rows": (L.row, L.row_keys), "edges": (L.edge, L.edge_keys)}
+    fixed = {"fires": (ac.FIRE, ("fired",) + ac.GATES + ("command", "binding")), "results": (ac.RESULT, ac.RESULT_KEYS), "rwords": (ac.RWORD, ac.RWORD_KEYS),
+             "banks": (ac.BANK, ac.BANK_KEYS), "slots": (ac.SLOT, ac.SLOT_KEYS), "east": (ac.EAST, ac.EAST_KEYS)}
+    if stream not in own and stream not in fixed:
+        raise ValueError(f"an aflow twin edits a fixed-width stream's record, not {stream}'s")
+    return own.get(stream) or fixed[stream]
+
+
+def edit_aflow(bundle, e):
+    """Set one field of one record of an aflow stream: `stream`, `field`, and the record, the `nth` (from 0) of those
+    whose fields are as `where` gives them (node 0's, or `node`'s). `value` is a number, or `{"add": n}` to the field's
+    own value."""
+    manifest = json.loads((bundle / "manifest.json").read_text())
+    st, keys = aflow_layout(manifest, e["stream"])
+    path = bundle / manifest["nodes"][e.get("node", 0)]["streams"][e["stream"]]
+    b = bytearray(path.read_bytes())
+    recs = [dict(zip(keys, st.unpack_from(b, at))) for at in range(0, len(b) - st.size + 1, st.size)]
+    where = e.get("where", {})
+    hits = [i for i, r in enumerate(recs) if all((chr(r[k]) if k == "side" else r[k]) == v for k, v in where.items())]
+    if len(hits) <= e.get("nth", 0):
+        raise ValueError(f"{e['stream']} has {len(hits)} records with {where}, not record {e.get('nth', 0)}")
+    i = hits[e.get("nth", 0)]
+    if e["field"] not in keys:   # else the value is set beside the record and never packed (the local review)
+        raise KeyError(f"{e['stream']}'s records have no field {e['field']}: {', '.join(keys)}")
+    v = e["value"]
+    recs[i][e["field"]] = recs[i][e["field"]] + v["add"] if isinstance(v, dict) else v
+    st.pack_into(b, i * st.size, *(recs[i][k] for k in keys))
+    path.write_bytes(bytes(b))
 
 
 def run_rung(kpu_run, name, expect, out):
@@ -98,18 +139,18 @@ def run_rung(kpu_run, name, expect, out):
     run_dir = out / name
     shutil.rmtree(run_dir, ignore_errors=True)
     p = subprocess.run([kpu_run, "--program", str(HERE / f"{name}.dcsp"), "--deploy", str(DECKS / expect["deck"]),
-                        "--run-dir", str(run_dir)], capture_output=True, text=True)
+                        "--run-dir", str(run_dir), "--aflow", "on"], capture_output=True, text=True)
     if p.returncode != 0:
         return [f"kpu-run exited {p.returncode}: {p.stdout[-800:]}{p.stderr[-800:]}"]
 
     # Every record passes its checker.
-    records = sorted([x for x in run_dir.iterdir() if x.name.endswith(("tflow", "dflow", "mflow"))])
+    records = sorted([x for x in run_dir.iterdir() if x.name.endswith(RECORDS)])
     for r in records:
         code, report = check(r)
         if code != 0:
             bad = report["violations"][:3] if report else "no report"
             problems.append(f"{r.name}: its checker exited {code}: {bad}")
-    for want in ("tflow", "lt2.tflow", "dflow", "lb.dflow", "mem.mflow"):
+    for want in ("tflow", "lt2.tflow", "dflow", "lb.dflow", "mem.mflow", "aflow"):
         if not (run_dir / want).exists():
             problems.append(f"no {want} in the run directory")
 
@@ -148,11 +189,18 @@ def run_rung(kpu_run, name, expect, out):
         shutil.rmtree(copy.parent, ignore_errors=True)
         copy.parent.mkdir(parents=True)
         shutil.copytree(run_dir / twin["record"], copy)
-        for e in twin["edits"]:
-            if "manifest" in e:
-                edit_manifest(copy, e["manifest"], e["value"])
-            else:
-                edit_column(copy, e["table"], e["column"], e["row"], e["value"])
+        try:   # an edit the record cannot take (no such field or record) is the sidecar's fault, named as one
+            for e in twin["edits"]:
+                if "manifest" in e:
+                    edit_manifest(copy, e["manifest"], e["value"])
+                elif "stream" in e:
+                    edit_aflow(copy, e)
+                else:
+                    edit_column(copy, e["table"], e["column"], e["row"], e["value"])
+        except (KeyError, IndexError, ValueError, StopIteration, struct.error) as x:   # struct.error: a value its field
+            # cannot hold, a negative into an unsigned one (CodeRabbit on #1008)
+            problems.append(f"{what}: its edit {e} cannot be made: {x!r}")
+            continue
         code, report = check(copy)
         broken = sorted({v["invariant"] for v in report["violations"]}) if report else []
         want = sorted({twin["rule"], *twin.get("also", [])})
