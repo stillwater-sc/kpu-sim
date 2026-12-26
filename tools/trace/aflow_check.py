@@ -2106,6 +2106,19 @@ def _values_at(bad, t, cur, prv, R, by_clock, edge_value, same, launched, arith,
     def at_edge(tt, edge, index, command, k):
         return edge_value.get((tt, edge, index, command, k))
 
+    # A12: an open reduction's accumulator stays recorded through a clock with no product, a pass's element included:
+    # the PE keeps it (CodeRabbit on #1010). Its last product (F_LAST) closes it.
+    if prv is not None:
+        for (i, j, loc), was in prv.items():
+            if loc != LOC_ACC or (i, j, LOC_ACC) in cur:
+                continue
+            closed = (i, j, LOC_A) in prv and not was["flags"] >> 5 & 3 >= 2 and was["flags"] & F_LAST
+            a = cur.get((i, j, LOC_A))
+            if not closed and (a is None or a["command"] in passes):
+                bad("A12", f"clock {t}: PE({i},{j})'s accumulator held command {was['command']}'s sum in clock "
+                           f"{t - 1}, its reduction open, and is not recorded" +
+                    (f" while a pass's element (command {a['command']}) is there" if a is not None else ""))
+
     for (i, j, loc), e in cur.items():
         what = f"clock {t}: PE({i},{j})'s"
         if loc == LOC_A and e["command"] not in passes:   # A12: every product has its accumulator entry, holding

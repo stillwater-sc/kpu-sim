@@ -78,9 +78,23 @@ class PassSelfTest(unittest.TestCase):
     def test_a_pass_with_an_accumulator_entry_fails_A5(self):
         t_, e = self.pass_a()   # the recorder before #1001 step 4: an accumulator entry, a MAC, for a pass's element
         at = self.b.pes[t_].index(e)
-        self.b.pes[t_].insert(at + 1, dict(e, loc=t.ac.LOC_ACC, flags=0, value=0))
+        # a whole reduction of one product (first and last): it leaves no accumulator open, so A5 is all it breaks
+        self.b.pes[t_].insert(at + 1, dict(e, loc=t.ac.LOC_ACC, flags=t.ac.F_FIRST | t.ac.F_LAST, value=0))
         got = self.fails("A5")
         self.assertTrue(any("a pass makes no product" in v["message"] for v in got), got[:3])
+
+    def test_a_held_sum_lost_while_a_pass_goes_through_fails_A12(self):   # CodeRabbit on #1010
+        t_, e = self.pass_a()
+        nxt = next(x for x in self.b.pes[t_ + 1] if x["loc"] == t.ac.LOC_A and x["command"] == self.pass_["id"]
+                   and (x["row"], x["col"]) == (e["row"], e["col"]))   # the pass's next element, the PE's next clock
+        # Clock t_: a held sum of another command (alu 3, held) at the PE; clock t_ + 1, with the pass's element there,
+        # no accumulator: the PE dropped the sum it keeps.
+        at = self.b.pes[t_].index(e)   # in row-major, location order: the accumulator after the PE's A
+        self.b.pes[t_].insert(at + 1, dict(e, loc=t.ac.LOC_ACC, command=0, k=15, flags=3 << 5, value=7))
+        got = self.fails("A12")
+        self.assertTrue(any("is not recorded while a pass's element" in v["message"] and f"clock {t_ + 1}:" in v["message"]
+                            for v in got), got[:3])
+        self.assertTrue(nxt)
 
     def test_a_held_lane_streaming_before_its_pass_fails_A6(self):
         at = self.held[0]["written"] + 1   # the clock after its write: held, nothing streamed

@@ -280,7 +280,8 @@ out(A.eastHeld(A.east(N, %d)));""" % (r["whole"], r["whole"] - 1))
         # nitpick on #1006: on M6 and M7 they are other sources' clocks too).
         alone = node("N.pesClocks = []; N.laneClocks = []; N.edgesAt = new Map(); N.receiver = null;"
                      " out(A.activity(N));")
-        self.assertEqual(alone, [c for c in want if c <= node("out(N.to);") and c >= node("out(N.from);")])
+        lo, hi = node("out([N.from, N.to]);")   # read once (CodeRabbit's nitpick on #1010)
+        self.assertEqual(alone, [c for c in want if lo <= c <= hi])
 
     def test_the_east_receivers_hover_names_its_pass_row(self):
         if not self.r["east"]:
