@@ -185,9 +185,12 @@ A rung's `records` section:
   - a manifest field (`manifest`, its path dotted, a list's item by its index: `nodes.0.commands.0.stream`, and
     `value`);
   - a field of one record of an aflow stream (`stream`, `field`, `value`): the `nth` (from 0) of the records whose
-    fields are as `where` gives them, on node 0 or `node`. `value` is a number, or `{"add": n}` to the field's own.
+    fields are as `where` gives them, on node 0 or `node`. `value` is a number, or `{"add": n}` to the field's own;
+    `nth` and `n` are whole numbers, `nth` 0 or more.
     Only fixed-width streams: `rows`, `edges`, `fires`, `results`, `rwords`, `banks`, `slots`, `east`.
-  An edit the record cannot take is a failure of the rung, named as the sidecar's.
+  An edit the record cannot take, or a twin of a record the run does not write, is a failure of the rung, named as
+  the sidecar's. `ladder_records_selftest` (`test_check_records.py`) checks that each is reported, and that a rung that
+  raises fails alone.
   - `rule` must be reported, with `message` in it.
   - `also` lists the other rules the edit breaks. The checker must report exactly these.
 

@@ -661,6 +661,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The ladder's records check refuses a malformed sidecar edit as that twin's problem** (#1011, CodeRabbit on
+  #1008). Before, three malformed twins went wrong. A negative `nth` picked a record from the end. A non-number in
+  `{"add": n}` raised a `TypeError`, and a twin of a record the run lacks raised in `copytree`: both stopped the
+  remaining rungs. `nth` must now be a whole number from 0, `{"add": n}` must hold one whole number, and a missing
+  record is reported for its twin. `main` reports any other error in a rung as that rung's failure, and runs the next.
+  `ladder_records_selftest` (`tests/program/ladder/test_check_records.py`) runs each case on M7's pass. The previous
+  script fails every case.
+
 - **The occupancy page named a result row's tile by its position on the slot** (#1007). It joined the k-th row
   written into a slot to the k-th result write on that slot. A vector tile's writes on the slot, or a result row wider
   than one L2 row (several writes each, #941), shifted every later row onto another write's tile. Each row now names
