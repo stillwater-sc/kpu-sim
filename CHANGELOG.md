@@ -669,6 +669,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ladder_records_selftest` (`tests/program/ladder/test_check_records.py`) runs each case on M7's pass. The previous
   script fails every case.
 
+- **The occupancy page named a result row's tile by its position on the slot** (#1007). It joined the k-th row
+  written into a slot to the k-th result write on that slot. A vector tile's writes on the slot, or a result row wider
+  than one L2 row (several writes each, #941), shifted every later row onto another write's tile. Each row now names
+  the tile of its own writes: those on its slot, at its L2 rows (row · span to row · span + span − 1, the span the
+  Combiner's for its command), requested in its write's clock or after. A test injects a vector tile's write before a
+  gemm's rows, and widens each row over two L2 rows. The previous join fails both.
+
 - **A pass's elements were recorded as products** (#1001 step 4). The PE array's observer recorded an accumulator
   entry for each pass element, a MAC, and left the accumulator open after it, so the aflow record and the PE-array
   page showed a pass as a gemm with an accumulator. The machine itself made no product. A pass's element now records

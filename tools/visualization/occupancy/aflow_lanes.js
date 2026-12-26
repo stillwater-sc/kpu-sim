@@ -230,16 +230,33 @@ function l1(N, kpu, idx, end, rowTile) {
   }
   // The receivers: each column's words in (the array's port), and each result row out (the Combiner's).
   const X = N.receiver, E = N.east;
-  // A result row's tile, north or east (version 8): the result write that put it in L2, in order on its slot. The
-  // Combiner writes both through one port, so the two receivers' rows are joined in one order.
+  // A result row's tile, north or east (version 8): the result writes that put it in L2 (#1007). The Combiner writes a
+  // tile row of `span` L2 rows as `span` writes, to L2 rows row * span + c of its slot, in the clock it is written; an
+  // east row is one write. So a row's writes are the result writes on its slot, at its L2 rows, landed in its write's
+  // L2 clock or after, the first `span` of them by request: not the k-th on the slot, which a vector tile's writes
+  // there, or a row wider than one L2 row, would shift. A row's span is the Combiner's (`combiner.hpp`): a gemm row's
+  // b_lanes int32 words, a vector row's k, over consecutive L2 rows of whole words (#941); a pass's row, one.
   const writes = N.banks ? N.banks.filter(a => a.client === RESULT_WRITE) : [];
   const resTile = new Map(), bySlot = new Map();
   for (const a of writes) { if (!bySlot.has(a.slot)) bySlot.set(a.slot, []); bySlot.get(a.slot).push(a); }
+  for (const l of bySlot.values()) l.sort((a, b) => a.request - b.request);
+  const rowBytes = N.l2 && N.l2.row_bytes > 0 ? N.l2.row_bytes : 0;
+  const spanOf = r => {
+    const cmd = N.commands.find(c => c && c.id === r.command);
+    if (!cmd || cmd.pass || !rowBytes) return 1;
+    const n = cmd.vector ? cmd.k : cmd.b_lanes;
+    return 4 * n <= rowBytes || rowBytes < 4 ? 1 : Math.ceil(n / Math.floor(rowBytes / 4));
+  };
+  const l2c = N.l2 ? clock(N.l2.period, N.l2.period_ps, N.l2.phase_ps) : null;
   const both = [...(X ? X.results : []), ...(E ? E.rows : [])].filter(r => r.written !== NEVER).sort((a, b) => a.written - b.written);
-  const taken = new Map();
+  const taken = new Set();
   for (const r of both) {
-    const list = bySlot.get(r.slot) || [], i = taken.get(r.slot) || 0;
-    if (i < list.length) { resTile.set(r, idx(list[i])); taken.set(r.slot, i + 1); }
+    const span = spanOf(r);
+    const lo = r.row * span, at = kpu(r.written);
+    const mine = (bySlot.get(r.slot) || []).filter(a => !taken.has(a) && a.row >= lo && a.row < lo + span &&
+                                                         (!l2c || l2c(a.requested + 1) > at)).slice(0, span);
+    for (const a of mine) taken.add(a);
+    if (mine.length) resTile.set(r, idx(mine[0]));
   }
   if (X) {
     const order = X.results.filter(r => r.written !== NEVER).sort((a, b) => a.written - b.written);
