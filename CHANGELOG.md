@@ -780,6 +780,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- **How to verify the movement ladder** (`docs/02-simulation/verifying-the-movement-ladder.md`): the procedure to
+  check every rung, M1 to M7, against its sidecar. It has five steps, each a stronger check than the one before:
+  - the whole ladder in one ctest command (11 tests);
+  - each of the 15 rungs, simplest first: its test section, its `kpu-run` lines, its records and `csp-check --run`;
+  - the 14 negative twins and their exit codes;
+  - the M1 sweep;
+  - the views.
+
+  It also says what to do when a rung fails, and ends with a checklist. The guide and the ladder README link to it.
+
 - **The L1 lane sequences in the aflow record, the session log** (`docs/sessions/2026-12-25_v0.11_l1-lane-sequences-m6-m7.md`):
   #1001's steps 1–4c (#1002–#1012). M6's stream and M7's pass are checked in the aflow record, the east receiver is
   recorded (version 8) and drawn on both pages, and the ladder checks each rung's aflow. It records the decisions

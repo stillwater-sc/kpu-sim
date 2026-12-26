@@ -7,7 +7,8 @@ that diverges).
 
 `tests/cycle/test_movement_ladder.cpp` runs every rung here at L-B, L-T1, L-T2 and L-CA. Its ctest is
 `test_movement_ladder`. The guide, with how to read a rung's run in the debug server, is
-`docs/02-simulation/the-movement-ladder.md`.
+`docs/02-simulation/the-movement-ladder.md`. The procedure to verify every rung, step by step, is
+`docs/02-simulation/verifying-the-movement-ladder.md`.
 
 ## The rungs
 
