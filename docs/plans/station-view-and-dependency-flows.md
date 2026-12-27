@@ -1,7 +1,7 @@
 # The Station View: Values at Rest, Tiles in Motion, and What Caused What
 
 **Date:** 2026-12-27
-**Status:** Design (for review: §7)
+**Status:** Design. §7 decisions 1–3 decided by the user 2026-12-27, as recommended; 4 and 5 open
 **Issue:** #1023 (v0.11.0)
 **Builds on:**
 - `debug-server-hierarchy-views.md`: the Machine view, its windows and the flow lens. Its "not yet" items are the
@@ -112,7 +112,7 @@ agree: a check (§5).
 
 ### 3.2 Causes: recorded at L-CA, exactly
 
-**Decision 1 (§7): record the causes, rather than derive them in the viewer.** L-CA knows each cause at the clock it
+**Decision 1 (§7, decided 2026-12-27): record the causes, rather than derive them in the viewer.** L-CA knows each cause at the clock it
 happens. A viewer would have to guess from tile identity and order, and the guess is wrong exactly when the schedule
 is wrong, which is what the view exists to show.
 
@@ -291,18 +291,18 @@ python3 tools/debug-server/kpu_debug_server.py --root runs --port 8080
 
 ## 7. Decisions for review
 
-1. **Record the causes at L-CA (v8), or derive them in the server from v7. Recommendation: record.**
+1. **Record the causes at L-CA (v8), or derive them in the server from v7. Decided 2026-12-27: record.**
    - Deriving needs no format change.
    - But it is wrong whenever reuse, double buffering or a late fill breaks the "latest move of the same tile" rule,
      and those are the cases the view is for.
    - The information exists in L-CA today. It is only not written.
-2. **One new view, or extend the domain-flow debugger. Recommendation: a new Station view, sharing the program pane
-   with the domain-flow debugger.**
+2. **One new view, or extend the domain-flow debugger. Decided 2026-12-27: a new Station view, sharing the program
+   pane with the domain-flow debugger.**
    - The domain-flow debugger is step-indexed L-B, and the Station view is timed L-CA.
    - Merging them would make one page with two clocks.
 3. **The Streamer's gates for every node.** Today they are recorded only with `--aflow`, for the nodes named.
-   Recording them always costs a few words per command. **Recommendation: always.** The chain check needs them on
-   every node.
+   Recording them always costs a few words per command. **Decided 2026-12-27: always.** The chain check needs them
+   on every node.
 4. **The array's values off node 0.** `aflow/` records the nodes asked for, at about 6 MB a node on 2x2. The Station
    view's array zoom is for the nodes recorded, and says so for the others. **Recommendation: keep it opt-in.**
 5. **Wavefronts on several nodes at once:** a follow-up, not v0.11.0, unless the demo needs it.
