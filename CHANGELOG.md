@@ -796,6 +796,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- **The plan for the Station view and dependency flows** (`docs/plans/station-view-and-dependency-flows.md`, relates to
+  #1023). Stations are every place a value is held, with their capacities, in the structure record. Causes are
+  recorded at L-CA, exactly, in `.dflow` version 8: data, credit and order edges, with the gate each opened. New
+  server windows give each station's tiles and values at a time, and each event's chain. A chain check proves a
+  schedule's result tiles run from DRAM to DRAM. The Station view joins the PE-array view and plays the run from its
+  `.dcsp`. Nine steps, each a PR; §7 lists the decisions for review.
 - **Session log, 2026-12-27** (`docs/sessions/2026-12-27_v0.11_bist-plan-and-l2-drain-refusal.md`): the BIST plan
   (#1019) and the L2 drain refusal (#1020, #1018). It records the decisions, what went wrong in the bound and how the
   sweep and the review found it, and what is still open (#953, #1017).

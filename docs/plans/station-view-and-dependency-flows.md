@@ -1,0 +1,308 @@
+# The Station View: Values at Rest, Tiles in Motion, and What Caused What
+
+**Date:** 2026-12-27
+**Status:** Design (for review: §7)
+**Issue:** #1023 (v0.11.0)
+**Builds on:**
+- `debug-server-hierarchy-views.md`: the Machine view, its windows and the flow lens. Its "not yet" items are the
+  cause edges (step 6) and the occupancy against capacity (step 5). This plan does both.
+- `shared-tile-flow-record.md`: `.dflow`, whose CREDIT and TOKEN semantics (§216–219, §547–552) were planned and
+  never written by L-CA.
+- `aflow-format.md`: the PE-array record. Its `fires` stream holds each command's gates; its `slots` stream holds
+  each L2 slot's operations.
+- `the-movement-ladder.md` and `verifying-the-movement-ladder.md`: the programs this is tested on.
+
+## 1. Problem Statement
+
+The debug server's views answer "how busy was it" and "what was this transaction". They do not yet answer the
+questions a person asks while validating a transaction test, or while learning the machine:
+
+1. **Where is the tile, and what is in it?** At a time t: which stations hold which tiles, how full each station
+   is against its capacity, and the values of the tile at a station.
+2. **What caused this, and what did it cause?** A BlockMover's push into L2 enables a Streamer command. The command
+   starts a wavefront, and the wavefront ends in result rows. The rows fill a result tile, and the tile drains to L3
+   and is stored to DRAM. Each link in that chain is a dependency, but no record states it. A schedule works when
+   every result tile's chain is complete. Today a person checks that by hand, transaction by transaction.
+3. **How does the array respond?** The PE-array view animates the array, but it is a separate page, and it is not
+   joined to the tile flows that start a wavefront or to the result flows a wavefront starts.
+4. **What does the machine do, as the program says it?** There is no view that plays a run on its own clock with the
+   `.dcsp` line of each action shown. Such a view is the one to show new engineers and other people.
+
+### What exists, from the inventory (2026-12-27)
+
+| Need | What exists | The gap |
+|---|---|---|
+| Stations | `structure.json` has a block per component and per link (`machine_structure.hpp:44–91`); its schema allows `resources` (slot_pool, queue, stream_buffer, result_buffer) | no writer emits `resources`, so no slot, FIFO or stream buffer is a station, and no capacity is stated |
+| Occupancy | `xue/` counts a resource's occupancy per bin | a count, naming no tiles |
+| Values | `lb.dflow/` snapshots each tile at each step (the layer, node and slot it is in), and every final tile in DRAM (`distributed_record.hpp:111–190`) | not joined to L-CA's time or stations; L1 stations have no snapshots |
+| Values in L1 and the array | `aflow/`'s `words`, `pes`, `rwords` | one node, the PE-array page only |
+| Transactions | `dflow/` v7: DMA, MESH, BLOCK_MOVE, STREAM, VECTOR, COMBINE, DRAIN, each with its step, tile, lane and ps (`machine_dflow.hpp:101–273`) | `parent` is never set; a STREAM names only its A tile (`machine_transactions.hpp:109`) |
+| Causes | L-CA knows them while it runs: the BlockMover pops a credit (`block_mover.hpp:177–190`), the Streamer records the clock each gate held (`AflowFire`, `array_observer.hpp:101–108`), the L2 records each slot operation with its tile (`l2.hpp:166–180`) | none reaches `dflow/`; the gates and slot operations reach `aflow/` only, for one node |
+| Playback | the PE-array view (play, clock slider), the domain-flow debugger (play by step, the `.dcsp` text with the current line, station boxes with residency and values), the tile-flow viewer (L-T1) | the domain-flow debugger is the nearest, but it is step-indexed, not timed, and has no machine resources |
+
+## 2. Architecture
+
+```
+  kpu-run --run-dir (L-B, then L-CA)
+      │
+      ├── structure.json  ──── + stations: every slot, buffer, FIFO and crossing, with its capacity   (step 2)
+      ├── dflow/ (v8)     ──── + causes.bin: each event's causes (data, credit, order), exact, from L-CA (step 3)
+      │                       + a STREAM's every operand tile
+      ├── lb.dflow/       ──── values per tile per step (unchanged)
+      ├── aflow/          ──── the array, per clock, for the nodes asked (unchanged)
+      └── xue/            ──── counts (unchanged)
+                │
+                ▼
+  kpu_debug_server.py  (MachineRun, machine.py)
+      ├── windows today: tree, xue, states, events, flow, totals, compare
+      └── + stations?t=      the tiles each station holds at t, and its fill against capacity       (step 4)
+          + value?event=&station=   the tile's values there: L-B's snapshot, joined to L-CA's time and place
+          + chain?event=     the causes and effects of an event, to any depth, forward and backward     (step 5)
+          + chains           every result tile's chain, and the ones that are not complete (the check)
+                │
+                ▼
+  /view/stations/   the Station view                                                               (steps 6–8)
+      ┌────────────────────────────────────────────────────────────────────────────────────────┐
+      │ .dcsp text, current line lit │  DRAM ─► L3 slots ─► L2 slots ─► L1 lanes ─► [array] ─►   │
+      │                              │   ▲                                            Combiner  │
+      │                              │   └──── DMA store ◄── L3 slots ◄── drain ◄── L2 slots ◄─┘ │
+      │                              │  per node; the mesh as a grid of nodes; fill bars         │
+      ├──────────────────────────────┴────────────────────────────────────────────────────────┤
+      │ ◄◄  ►  ►►  step: action │ clock     t ═══════●══════════════════  speed     zoom: mesh ▸ node ▸ array │
+      ├────────────────────────────────────────────────────────────────────────────────────────┤
+      │ the selected station or tile: what it holds, its values, its chain (causes ◄ ● ► effects)  │
+      └────────────────────────────────────────────────────────────────────────────────────────┘
+            zoom into [array] ──► the PE-array view, embedded, at the same clock and command
+```
+
+**One model, several drawings.** The Station view draws the server's windows. It does not compute occupancy or
+causes itself. The Machine view's flow lens draws the same `chain` window, so the two cannot disagree.
+
+## 3. Design
+
+### 3.1 Stations
+
+A station is a place a value is held. Each is a `resources` entry in `structure.json`, under the component block
+that owns it, with its capacity:
+
+| Station | Owner block | Capacity | Holds |
+|---|---|---|---|
+| DRAM | the DRAM channel | the tensor's tiles | tiles |
+| L3 slot | an L3 tile | 1 tile, `slot_bytes` | a tile |
+| L2 slot | a compute tile's L2 | 1 tile, `rows_per_slot` rows | a tile, filling row by row |
+| L1 stream buffer | the Streamer | a lane's depth | a vector |
+| PE registers | the PE array | R x C | the wavefront (drawn by the PE-array view) |
+| Combiner phase FIFO | the Combiner | `fifo_depth` a column | result words |
+| East receiver | the Combiner | its rows | result rows |
+| A crossing (link) | the link block | its credits | beats or rows in flight |
+
+```cpp
+// WRONG: a station per component. "The L2 holds 3 tiles" does not say which slot, or whether slot 4 is full.
+{ "id": "n0/l2", "kind": "l2" }
+
+// CORRECT: a station per slot, under its component, with its capacity, so occupancy is against a capacity.
+{ "id": "n0/l2", "kind": "l2", "resources": [
+    { "id": "n0/l2/slot[4]", "kind": "slot_pool", "capacity": { "tiles": 1, "rows": 256, "row_bytes": 64 } } ] }
+```
+
+**Occupancy is derived from the events, not recorded twice.** A tile enters a station when the event that writes it
+ends (a BLOCK_MOVE into an L2 slot). It leaves when its release completes (the slot's last reader is done). The
+server computes this from `dflow/` and the slot operations, so `xue/`'s count and the Station view's tiles must
+agree: a check (§5).
+
+### 3.2 Causes: recorded at L-CA, exactly
+
+**Decision 1 (§7): record the causes, rather than derive them in the viewer.** L-CA knows each cause at the clock it
+happens. A viewer would have to guess from tile identity and order, and the guess is wrong exactly when the schedule
+is wrong, which is what the view exists to show.
+
+`.dflow` version 8 adds `causes.bin`. Each row is one edge from an event to an event that waited for it:
+
+```cpp
+struct Cause {
+    std::uint64_t from;     // the event that enabled
+    std::uint64_t to;       // the event that waited
+    std::uint8_t  kind;     // Data (a tile arrived), Credit (a slot or buffer was released), Order (the program's
+                            // order on one engine, or the Streamer's interval and drain rule)
+    std::uint8_t  gate;     // which of the waiting event's gates: a, b, init, halo, slot, drain, buffer, credit
+    std::uint8_t  last;     // 1: this gate opened last, so it set the event's start
+    Picoseconds   at;       // when the gate opened
+};
+```
+
+Where each edge comes from:
+
+| Waiting event | Gate | Enabled by | Source in L-CA |
+|---|---|---|---|
+| BLOCK_MOVE into L2 | credit | the release of the slot it fills (a STREAM's last read, or a DRAIN) | the BlockMover's credit pop (`block_mover.hpp:177–190`) and the L2's `on_slot` |
+| BLOCK_MOVE into L2 | data | the tile's arrival in L3 (a DMA or a MESH hop) | the BlockMover's Span: tile and started |
+| STREAM | a, b, init, halo | the BLOCK_MOVE that made each operand ready in L2 | `AflowFire`'s gates, for every node (today only aflow's) |
+| STREAM | slot, drain, interval | the previous command's result tile and the drain rule | `AflowFire` |
+| COMBINE | data | the STREAM whose results it wrote | the Combiner's Record (command) |
+| DRAIN (writeback) | data, credit | the COMBINE that made the tile whole, and the L3 slot's credit | the BlockMover's Span |
+| MESH, DMA store | data, credit | the DRAIN or the hop before it, and the receiving slot's credit | SendMover and ReceivePort Spans, DmaEngine Span |
+
+```cpp
+// WRONG: infer a STREAM's cause as "the latest BLOCK_MOVE of the same tile before it". With tile reuse, double
+// buffering or a late fill, the latest move is not always the one the command read, and a missing fill looks valid.
+
+// CORRECT: the Streamer records which gate held and which event opened it, while it runs.
+fire.a_opened_by = l2.ready_event(slot_a, tile_a);   // the BLOCK_MOVE whose last row made tile_a READY in slot_a
+```
+
+**A STREAM names every operand.** Today a STREAM event has only its A tile. Version 8 records A, B, the init and the
+halo, each as a Data cause. A view must be able to follow either operand back to DRAM.
+
+**Credits go up, data goes down.** A Data edge follows the tile downstream. A Credit edge points from the consumer
+that released the buffer to the producer that waited for it. The view draws them in different colours, and never
+calls either a request.
+
+### 3.3 Values at a station
+
+A tile's values do not depend on the level (ADR 0002), so the values come from L-B's `lb.dflow` snapshots. L-CA
+supplies the time and the place:
+
+- the L-CA event that put the tile at a station joins to its step (`action`, as today);
+- L-B's snapshot for that step, layer, node and slot holds the values;
+- `value?event=&station=` returns them in the program's format (the reader is `dflow_mesh.cpp`'s, already used by the
+  domain-flow debugger).
+
+For L1, the array and the Combiner, which L-B does not snapshot, the values come from `aflow/` (`words`, `pes`,
+`rwords`), for the nodes the run recorded. A station without values says so, and names the flag that would record
+them (`--aflow node=…`). It never shows a blank.
+
+### 3.4 The chain and its check
+
+`chain?event=&dir=back|fwd|both&depth=` walks `causes.bin`. A result tile's **complete chain**:
+
+- **Backward:** every operand tile reaches DRAM, or an input the program declares.
+- **Forward:** every result tile reaches L3, and DRAM if the program stores it.
+- **No gate held for something other than its cause:** if an event's last gate is Order or Credit, it waited on the
+  machine, not on its data. That is a bubble, and it is reported with its cost in clocks.
+
+`tools/trace/chain_check.py <run>` reports each incomplete chain and each bubble. It runs in ctest on the movement
+ladder and the 1x1, 2x2 and 4x4 int8 matmuls. This is the check that "the system-level schedule works".
+
+### 3.5 The Station view
+
+A new page, `/view/stations/`, registered in `core.py`'s `VIEWERS`, plain JS on canvas like the other views:
+
+- **Layout:** a node as the hierarchy laid out left to right (DRAM, L3, L2, L1, array, Combiner), with the return
+  path below it. The mesh is a grid of nodes. This is a schematic, not the floorplan.
+- **At time t:** each station drawn with its fill against its capacity, and its tiles named. A tile moving between
+  stations is drawn on its crossing for the duration of its event.
+- **Click a station:** what it holds, the values (§3.3), and its occupancy over the run.
+- **Click a tile or an event:** its chain (§3.4), with causes to the left and effects to the right. The rest of the
+  machine dims, as in the Machine view's lens.
+- **Links:** to the Machine view (`?run=&event=`), to the domain-flow debugger (the step), and into the array.
+
+### 3.6 The array, joined
+
+The PE-array view already plays `aflow/` by clock and takes `?command=`. The Station view embeds it for the node in
+view, at the same clock:
+
+- the STREAM that starts a wavefront opens the array at its command's fire clock;
+- the wavefront's result rows (`results`, `rwords`) light the Combiner's FIFOs and the COMBINE they start;
+- the result tile's chain continues in the Station view.
+
+No second array model. The view embeds the existing page and shares its data module (`array_data.js`).
+
+### 3.7 Playback from the `.dcsp`
+
+- **The clock is L-CA's,** in ps, with the actions of the `.dcsp` as its marks (each event's step's `line`).
+- **Play, pause and speed.** Step by action jumps to the next event's start, and by clock to the next edge of the
+  domain in view (kpu, l2).
+- **Zoom:** the mesh, then a node, then its array.
+- The current `.dcsp` line is lit, as in the domain-flow debugger. Both views share one module for the program
+  pane, so the two do not drift apart.
+- **A URL holds the state** (`?run=&t=&zoom=&sel=`), so a demo can be linked to the moment it shows.
+
+## 4. Implementation Steps
+
+Each step is one PR, with its record's checker and its view's tests in the same PR. The views stay in lock step
+with their records.
+
+1. **This plan** (docs only).
+2. **Stations in the structure record.**
+   - `machine_structure.hpp` emits `resources` for each L3 slot, L2 slot, stream buffer, phase FIFO, east receiver
+     and link credit, with its capacity.
+   - `structure.schema.json`'s checks cover them.
+   - This closes `debug-server-hierarchy-views.md` step 5's occupancy against capacity.
+3. **Causes in `.dflow` v8.**
+   - `causes.bin` (§3.2) and a STREAM's every operand tile.
+   - The Streamer reports its gates for every node (`AflowFire`, not only when aflow records).
+   - The L2 records each slot's READY event, and the BlockMover each credit it waited for.
+   - `machine_dflow.hpp` writes the edges; `dflow_mesh.hpp/.cpp` read and write v8, and still read v7.
+   - `dflow_mesh_check.py`: every cause names two events, and `from` ends no later than `to` starts. Each STREAM
+     has a Data cause for each operand. A `last` gate's `at` is the event's start.
+4. **The server's windows.** `stations`, `value`, `chain`, `chains` in `machine.py`, with tests in
+   `test_machine_windows.py`. The Machine view's flow lens draws `chain`'s cause edges.
+5. **The chain check.** `tools/trace/chain_check.py`, and ctest on the ladder and the three int8 matmuls.
+6. **The Station view: stations, occupancy, values,** with a time slider and no animation yet. Its logic is tested
+   under Node, as `test_viewer.py` does.
+7. **The Station view: chains, and the array.** The chain panel, and the PE-array view embedded and joined (§3.6).
+8. **Playback:** play, speed, step by action or clock, zoom, and the shared `.dcsp` pane.
+9. **Docs.** `debugging-a-machine-run.md` (the Station view, and the chain check), and a walkthrough on M7
+   (`m7_pass_collect.dcsp`: DRAM to DRAM through the east receiver) and on a 2x2 matmul.
+
+**The order:** steps 2 and 3 are independent; 4 needs both, and 6 to 8 need 4. Step 5 can go in with 4.
+
+## 5. Verification
+
+```bash
+# Records: a ladder rung and a matmul, with the array recorded for node 0
+build/tools/kpu-run/kpu-run --program tests/program/ladder/m7_pass_collect.dcsp \
+    --deploy tests/program/deploy/kpu_dmm_1x1.json --run-dir runs/ladder/m7 --aflow on
+python3 tools/trace/dflow_check.py runs/ladder/m7/dflow          # v8: the causes are well formed
+python3 tools/trace/chain_check.py runs/ladder/m7                 # every chain complete; bubbles listed
+
+# All rungs and the views
+ctest --test-dir build -R 'test_movement_ladder|ladder_|chain_check|station_view|test_machine_windows'
+
+# By eye
+python3 tools/debug-server/kpu_debug_server.py --root runs --port 8080
+#   /view/stations/?run=ladder/m7  → play: the tile leaves DRAM, fills an L3 slot and an L2 slot, streams into two
+#   L1 lanes, passes the array, reaches the east receiver, is ReLU'd, and returns to DRAM; every station's values
+#   match L-B's
+```
+
+**Expected:**
+- **On every rung,** the chain check passes, and each station's tiles at t match the L2's slot operations and
+  `xue/`'s occupancy.
+- **On the 2x2 matmul,** every C tile's chain runs back to A's and B's tiles in DRAM and forward to C in DRAM.
+- **On a program #1018 refuses,** run with the check disabled so that it overflows: the chain shows the
+  overflowing command's results waiting on the drain.
+
+## 6. Key Invariants
+
+1. **One source per fact.**
+   - Values come from L-B, and time and place from L-CA.
+   - Causes are recorded once, in `causes.bin`.
+   - Occupancy is derived from events, and checked against `xue/`.
+2. **Every cause is exact.** It names the event that opened the gate, recorded when it opened, and never one inferred
+   from order or tile identity.
+3. **Credits up, data down.** Every Credit edge runs from a consumer's release to the producer that waited for it,
+   and every Data edge from a tile's producer to its consumer. There is no request edge.
+4. **No blank values.** A station without values says why, and names the flag that records them.
+5. **The views agree.** The Machine view's lens and the Station view's chain draw the same `chain` window, and the
+   Station view embeds the PE-array view rather than redrawing the array.
+6. **Old records still open.** v7 records open in every view, with no causes drawn and a note saying the record
+   predates them.
+
+## 7. Decisions for review
+
+1. **Record the causes at L-CA (v8), or derive them in the server from v7. Recommendation: record.**
+   - Deriving needs no format change.
+   - But it is wrong whenever reuse, double buffering or a late fill breaks the "latest move of the same tile" rule,
+     and those are the cases the view is for.
+   - The information exists in L-CA today. It is only not written.
+2. **One new view, or extend the domain-flow debugger. Recommendation: a new Station view, sharing the program pane
+   with the domain-flow debugger.**
+   - The domain-flow debugger is step-indexed L-B, and the Station view is timed L-CA.
+   - Merging them would make one page with two clocks.
+3. **The Streamer's gates for every node.** Today they are recorded only with `--aflow`, for the nodes named.
+   Recording them always costs a few words per command. **Recommendation: always.** The chain check needs them on
+   every node.
+4. **The array's values off node 0.** `aflow/` records the nodes asked for, at about 6 MB a node on 2x2. The Station
+   view's array zoom is for the nodes recorded, and says so for the others. **Recommendation: keep it opt-in.**
+5. **Wavefronts on several nodes at once:** a follow-up, not v0.11.0, unless the demo needs it.
