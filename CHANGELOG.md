@@ -780,6 +780,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- **The plan for SoC BIST strategies in simulation** (`docs/plans/soc-bist-in-simulation.md`, relates to #1017):
+  how kpu-sim measures boot-time self-tests before any is generated as RTL. A stuck-at fault plan applied by L-CA's
+  components where each value is (link beats, SRAM words, PE registers, FIFOs), with L-B as the fault-free golden
+  model; `sign` (a MISR signature), `gen` (patterns generated in place) and `march` as program actions every level
+  runs; the data-path and checkerboard tests as ordinary programs; a fault map that rewrites the deck; fp16 and
+  posit16; and a campaign that reports coverage against clocks. Nine PRs, in order.
 - **How to verify the movement ladder** (`docs/02-simulation/verifying-the-movement-ladder.md`): the procedure to
   check every rung, M1 to M7, against its sidecar. It has five steps, each a stronger check than the one before:
   - the whole ladder in one ctest command (11 tests);
