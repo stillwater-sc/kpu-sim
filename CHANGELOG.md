@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **When no K tile fits,** the refusal names the first command that overflows and that no K tile from `--tile`
     to K gives the result tiles the time to drain (1x1, 128³).
   - **`--tile-k` given** is kept, and refused as before if it does not fit.
+  - **A program L-CA does not plan** (a requantized int32 accumulator, say) has no receiver to check. It is written
+    for the levels that run it, with `--tile` kept and a note on stderr that its results were not checked against
+    L-CA's receiver. Before, it was written as if it had passed.
   - **The execution model** records the result path's real rate (`docs/01-architecture/kpu-execution-model.md`, the
     static data path).
 - **An init row and a vector op's lanes over N L2 rows are read whole; on the int8 64 x 64 deck a gemm from C, a
