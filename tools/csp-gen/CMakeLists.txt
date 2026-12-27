@@ -25,13 +25,15 @@ if(KPU_BUILD_TESTS)
             -DMUST_MATCH=csp.2.*program.matmul.machine.mesh.1x1.*tensor.A.64,64..int8
             -P ${_expect}
     )
-    # A gemm of any M, N and K (#384's edge-tile shapes): --m, --n and --k, with no --size.
+    # A gemm of any M, N and K (#384's edge-tile shapes): --m, --n and --k, with no --size. K's tile stays --tile's 4,
+    # with a partial last call of 2, though 4 does not divide K (#953's default tries --tile as is first).
     add_test(NAME csp_gen_matmul_mnk
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:csp-gen>
             -DARGS=--algo$<SEMICOLON>matmul$<SEMICOLON>--m$<SEMICOLON>7$<SEMICOLON>--n$<SEMICOLON>9$<SEMICOLON>--k$<SEMICOLON>6$<SEMICOLON>--tile$<SEMICOLON>4$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json
             -DEXPECT_CODE=0
-            -DMUST_MATCH=tensor.A.7,6..int8.*tensor.B.6,9..int8.*tensor.C.7,9..int32
+            -DMUST_MATCH=tensor.A.7,6..int8.tile.4x4.*tensor.B.6,9..int8.tile.4x4.*tensor.C.7,9..int32
+            -DMUST_NOT_MATCH=K.s.tile.is
             -P ${_expect}
     )
     # Each defaults to --size: only K given.
@@ -326,6 +328,17 @@ if(KPU_BUILD_TESTS)
             -DMUST_NOT_MATCH=no.K.tile|K.s.tile.is
             -P ${_expect}
     )
+    # A program L-CA does not plan (a requantized int32 accumulator) is written, with a note that its results were
+    # not checked against L-CA's receiver: receiver_refusal's empty answer is not a pass for it (CodeRabbit on #1022).
+    add_test(NAME csp_gen_distributed_unchecked_receiver
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:csp-gen>
+            -DARGS=--algo$<SEMICOLON>matmul$<SEMICOLON>--size$<SEMICOLON>32$<SEMICOLON>--tile$<SEMICOLON>16$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json$<SEMICOLON>--distributed$<SEMICOLON>--requant$<SEMICOLON>3,4
+            -DEXPECT_CODE=0
+            -DMUST_MATCH=tensor.C.32,32..int8.*not.checked.against.L-CA.s.receiver:.L-CA.does.not.run.this.program
+            -DMUST_NOT_MATCH=K.s.tile.is
+            -P ${_expect}
+    )
     add_test(NAME csp_gen_distributed_refuses_act_on_matmul
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:csp-gen>
@@ -351,5 +364,6 @@ if(KPU_BUILD_TESTS)
         csp_gen_distributed_refuses_requant_range csp_gen_distributed_subblocks csp_gen_distributed_refuses_subblock csp_gen_distributed_refuses_huge_subblock
         csp_gen_distributed_refuses_signed_subblock csp_gen_distributed_l2_buffers csp_gen_distributed_k_tile_to_drain
         csp_gen_distributed_k_tile_stays csp_gen_distributed_refuses_no_drain csp_gen_distributed_tile_k_kept
+        csp_gen_distributed_unchecked_receiver
         PROPERTIES LABELS "program;csp;distributed;gen")
 endif()

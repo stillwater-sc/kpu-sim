@@ -209,8 +209,21 @@ int main(int argc, char** argv) {
             // A program is written only if L-CA's receiving buffer can hold its tiles' results (#891): L-B runs it once
             // for the order L-CA plans in, and a sequence that can put more tiles of one phase in a node's receiver than
             // it holds is refused with the reason (docs/plans/result-path.md §3.3).
+            // receiver_refusal's empty answer is a pass only for a program L-CA plans: for one it cannot (a structure
+            // it refuses, or a feature it does not run, such as an int32 accumulator to requantize), the receiver is
+            // not checked at all. Such a program is still written, for the levels that run it, with a note that says so
+            // (CodeRabbit on #1022).
+            const auto unplanned = [&](const csp::DistributedProgram& p) {
+                if (std::string why = csp::validate_structure(p); !why.empty()) return why;
+                return cycle::unsupported(p, spec.device(0));
+            };
+            const auto note_unchecked = [](const std::string& why) {
+                std::cerr << "kpu-csp-gen: the schedule's results are not checked against L-CA's receiver: L-CA does not "
+                             "run this program (" << why << ")\n";
+            };
             const auto emit = [&](const csp::DistributedProgram& p) {
-                if (std::string why = cycle::receiver_refusal(p, spec.device(0)); !why.empty())
+                if (std::string why = unplanned(p); !why.empty()) note_unchecked(why);
+                else if (std::string why = cycle::receiver_refusal(p, spec.device(0)); !why.empty())
                     throw std::runtime_error("the schedule's results cannot be received at L-CA: " + why);
                 return lang::print_distributed(p);
             };
@@ -395,6 +408,13 @@ int main(int argc, char** argv) {
                         } catch (const gen::DistributedGenError& e) {
                             if (tk == 0) placed = e.what();
                             continue;
+                        }
+                        if (const std::string un = unplanned(p); !un.empty()) {
+                            // Nothing to choose by: L-CA does not run it, so --tile (the first placed) is kept, as before.
+                            note_unchecked(un);
+                            text = lang::print_distributed(p);
+                            chosen = tk;
+                            break;
                         }
                         const std::string why = cycle::receiver_refusal(p, spec.device(0));
                         if (why.empty()) {
