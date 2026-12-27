@@ -245,11 +245,12 @@ public:
                     throw std::logic_error(where(now) + ": a partial's row " + std::to_string(d.row) + " of slot " +
                                            std::to_string(d.slot) + ", not one " + t.tile.to_string() + " awaits");
                 partial_[d.row] = std::move(d.bytes);
+                partial_by_ = d.by;   // the partial's writer (cause.hpp): the merging command's slot gate names it
                 ++partial_in_;
                 moved = true;
             }
             if (partial_in_ == l2_rows && !token_sent_ && merge_staged_->can_push(now)) {
-                merge_staged_->push(now, SlotCredit{++id_, t.slot, {}});
+                merge_staged_->push(now, SlotCredit{++id_, t.slot, partial_by_});
                 token_sent_ = true;
                 moved = true;
             }
@@ -724,6 +725,7 @@ private:
         stage_ = from;
         while (stage_ < tiles_.size() && !tiles_[stage_].merge) ++stage_;
         asked_ = partial_in_ = 0;
+        partial_by_ = {};
         vout_.clear();
         token_sent_ = false;
         partial_.assign(stage_ < tiles_.size() ? tiles_[stage_].l2_rows() : 0, std::nullopt);
@@ -793,6 +795,7 @@ private:
     std::size_t stage_ = 0;            // the merge whose partial is staged (or being staged)
     bool token_sent_ = false;
     std::uint32_t asked_ = 0, partial_in_ = 0;
+    EventRef partial_by_{};   // the staged partial's writer, from its rows
     std::deque<L2RowWrite> vout_;   // a vector row's L2 rows still to write, a clock each (#941)
     std::uint32_t vout_row_ = 0;    // their row
     std::vector<std::optional<std::vector<std::uint8_t>>> partial_;

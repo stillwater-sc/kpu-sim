@@ -41,6 +41,7 @@ struct Tally {
     std::size_t credits = 0;        // Move credits from a Release, checked
     std::size_t result_slots = 0;   // Streamer result-slot credits from a Release, checked
     std::size_t drains = 0;         // Writeback data gates, checked
+    std::size_t merges = 0;         // merges' slot gates, naming their partial's writer
 };
 
 // Every recorded cause on node `n`, against the item it names.
@@ -128,7 +129,14 @@ void check_node(const DmmMachine& m, const DmmProgram& prog, std::uint32_t n, Ta
         operand(Gate::B, cmd.b);
         operand(Gate::Init, cmd.init);
         operand(Gate::Halo, cmd.halo2);
-        if (gate.count(Gate::Slot) && gate.at(Gate::Slot)->by) {   // a result slot freed by a Release, not held
+        if (cmd.result && cmd.result->merge) {   // a merge's slot gate is its staged partial: the partial's writer
+            REQUIRE(gate.count(Gate::Slot));
+            const Cause& k = *gate.at(Gate::Slot);
+            CHECK(k.kind == CauseKind::Data);
+            REQUIRE(k.by);
+            writer_of(k.by, cmd.result->tile, k.at, c);
+            ++tally.merges;
+        } else if (gate.count(Gate::Slot) && gate.at(Gate::Slot)->by) {   // a result slot freed by a Release, not held
             const Cause& k = *gate.at(Gate::Slot);
             CHECK(k.kind == CauseKind::Credit);
             CHECK(started_at(k.by) <= k.at);
@@ -213,6 +221,8 @@ TEST_CASE("Causes: every gate names the item that opened it (#1023)", "[cycle][d
     CHECK(t.operands > 0);
     CHECK(t.drains > 0);
     CHECK(t.credits + t.result_slots > 0);
+    // On 1x1, K's two tiles: each C tile's second call merges into its first, in L2 (2x2 reduces each in the array).
+    if (which == "gemm" && deck == "kpu_dmm_1x1") CHECK(t.merges > 0);
 }
 
 TEST_CASE("Causes: the movement ladder's streams, passes and collects name their operands' writers (#1023)",

@@ -230,8 +230,8 @@ public:
         //   order, interval   the previous command (Order);
         //   a, b, init, halo  the writer that made the operand's slot READY, from its tile-ready token (Data); a pass's
         //                     A, its held lanes, names none;
-        //   slot              its result slot's credit, from the Release that freed it (Credit); a merge's staged
-        //                     partial names none;
+        //   slot              its result slot's credit, from the Release that freed it (Credit); a merge's, its
+        //                     staged partial, from the partial's writer (Data: the Combiner's earlier result);
         //   drain, buffer     the drain rule (Order) and the L1 vector buffer's room (Credit) name none.
         // `fired`, the clock it fired, is the latest of them.
         std::vector<Cause> causes;
@@ -331,7 +331,9 @@ public:
         while (merge_staged_ && merge_staged_->can_pop(now)) {
             // Each staged partial is held as its arrival clock: their count admits the merges, the oldest is the
             // observer's slot gate (#879). One record, so the count and the clocks cannot disagree.
-            staged_[merge_staged_->pop(now).slot].push_back(now);
+            const SlotCredit k = merge_staged_->pop(now);
+            staged_[k.slot].push_back(now);
+            staged_by_[k.slot].push_back(k.by);   // the partial's writer, the merge's slot cause (cause.hpp)
         }
         while (credits_ && credits_->can_pop(now)) {
             const SlotCredit c = credits_->pop(now);
@@ -1021,6 +1023,7 @@ private:
         if (c.result && !c.result->merge) held_[c.result->slot] = false;   // the ACQUIRE, as it starts
         if (c.result && c.result->merge) {                                 // its partial's token, spent
             staged_[c.result->slot].pop_front();
+            staged_by_[c.result->slot].pop_front();
         }
         fired_ = now;
         buffer_at_.reset();
@@ -1067,7 +1070,7 @@ private:
         operand(Gate::Init, f.init, c.init);
         operand(Gate::Halo, f.halo, c.halo2);
         if (f.slot != kAflowGateNone)
-            v.push_back(f.merge ? Cause{CauseKind::Data, Gate::Slot, {}, edge(f.slot)}
+            v.push_back(f.merge ? Cause{CauseKind::Data, Gate::Slot, staged_by_.at(c.result->slot).front(), edge(f.slot)}
                                 : Cause{CauseKind::Credit, Gate::Slot, held_by_[c.result->slot], edge(f.slot)});
         if (f.drain != kAflowGateNone) v.push_back({CauseKind::Order, Gate::Drain, {}, edge(f.drain)});
         if (f.buffer != kAflowGateNone) v.push_back({CauseKind::Credit, Gate::Buffer, {}, edge(f.buffer)});
@@ -1126,6 +1129,7 @@ private:
 
     void clear() {
         staged_.clear();
+        staged_by_.clear();
         held_at_.assign(config_.slots, 0);
         held_by_.assign(config_.slots, EventRef{});
         fired_.reset();
@@ -1179,6 +1183,7 @@ private:
     std::uint32_t reserved_[3] = {0, 0, 0};                         // rows fired for, not yet loaded into it
     // By slot: the merges' partials staged and not yet fired for, each as the clock it was staged (#879's slot gate).
     std::map<std::uint32_t, std::deque<Cycle>> staged_;
+    std::map<std::uint32_t, std::deque<EventRef>> staged_by_;   // by slot, as staged_: each partial's writer
     // The gates' clocks, for the observer (#879): by slot, the credit's last return (0 for a credit held from the
     // start); the previous command's fire clock; the head's first clock with room in the vector buffer.
     std::vector<Cycle> held_at_;
