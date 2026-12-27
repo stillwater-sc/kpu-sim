@@ -20,7 +20,9 @@
 // tiles need one, and a tile finishing in the far columns with the next of its phase starting in column 0 two, but
 // the rows are written one a clock, older first, so a tile can stay longer behind another's. A fourth is an
 // L1Fault, and a program that can need one is refused before it runs (receiver_refusal, below; decided 2026-12-16). The fabric has no flow control, so results never wait: a FIFO past its depth is
-// an L1Fault, and so is a result with no result tile to go to (the RTL's RESULT_WITHOUT_COMMAND).
+// an L1Fault, and so is a result with no result tile to go to (the RTL's RESULT_WITHOUT_COMMAND). A program whose
+// results come faster than the L2 takes them, on the fastest schedule, is refused before it runs too
+// (receiver_drain_refusal, below, #1018).
 // The wire's shadow fields (ArrayResult's command and row) are never read to steer: each word is CHECKED against
 // the tile and row the receiver gave it, and a mismatch (a wrong phase bit) is an L1Fault.
 //
@@ -72,6 +74,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <functional>
 #include <limits>
@@ -807,7 +810,8 @@ private:
 //   - the write port is one for both phases, older tile first, so X is not written before every older tile is, and
 //     then its own h rows: X stays until the latest older tile's write, plus h (CodeRabbit on #899).
 // If the last of them can open while X is there, the program is refused. A wait for the L2 can still stretch X's
-// stay (the L2's banks are the placement's to keep free: §3.4), and the receiver's fault stays the guard for that.
+// stay (the L2's banks are the placement's to keep free: §3.4): receiver_drain_refusal, below, bounds the L2's own
+// write rate (#1018), and the receiver's fault stays the guard for the rest.
 inline std::string receiver_refusal(const StreamerProgram& cmds) {
     constexpr std::size_t kHeld = Combiner::kPhaseTiles;
     const std::size_t n = cmds.size();
@@ -890,6 +894,227 @@ inline std::string receiver_refusal(const StreamerProgram& cmds) {
         };
         if (std::string why = grow(x + 1); !why.empty()) return why;
     }
+    return {};
+}
+
+// What the drain of the result path is, for receiver_drain_refusal (#1018): the Combiner's north FIFOs, the L2's row,
+// the crossing into the L2, and how fast the L2 takes rows out of it and serves a merge's partial.
+struct ResultDrain {
+    std::uint32_t fifo_depth = 0;          // results each of a column's two phase FIFOs holds (the array's C)
+    std::uint32_t row_bytes = 0;           // the L2's row: a w-wide int32 result row is its N = 4w / row_bytes rows
+    std::size_t crossing = 0;              // the Combiner -> L2 crossing's L2 rows (NodeConfig::result_link)
+    std::uint32_t banks = 0, write_ports = 0;   // the L2's: a row is in bank (slot x rows_per_slot + row) mod banks
+    std::uint32_t rows_per_slot = 0;
+    double l2_per_kpu = 0;                 // L2 clocks a KPU clock: l2_ghz / kpu_ghz
+    bool bank_skew = false;                // L2::Config::bank_skew: slot s's rows start at bank s mod banks
+    std::uint32_t read_ports = 2;          // the L2's, a bank: a merge's partial is read back at most this fast
+    std::uint32_t sync = 2, credit_sync = 2;   // the crossing's synchronizers (Simulator::crossing's)
+};
+
+// Whether a Streamer program's results can come faster than the L2 takes them, so that a north FIFO passes its depth
+// (#1018; #953): empty when they cannot, else why. Results never wait, so a FIFO past its depth is an L1Fault mid-run;
+// this finds it before anything runs. It replays the Streamer's firing and column 0's FIFOs (its words wait longest
+// for their row to be whole), clock by clock, at the fastest the machine allows:
+//   - a command fires once the last one's interval has passed (max(K, h, w); a stream's 1), once its operands can be
+//     in the L2 (`ready`, when given: run_distributed.hpp's operand_ready), and, a merge, once its partial can be staged:
+//     the Combiner stages one partial at a time, in the commands' order, after the merge before it is written and the
+//     slot's last result is, reading the partial's rows back at the L2's read ports. A reduction-ending command waits
+//     while the drain rule forbids its end (an even gap of 2..2h - 2 after a reduction still draining), and its phase is
+//     its end's parity, as the Streamer writes it;
+//   - result tile m's row i reaches column 0 at E_m + 2i, and is whole at the far column at E_m + 2i + w - 1;
+//   - the Combiner writes one whole row a clock, the oldest tile's first, and only while the crossing has room for its
+//     N L2 rows. A vector or pass tile's rows go one L2 row a clock from E_m - K_m + 2, and hold every array tile
+//     behind them (the receiver writes in order);
+//   - the crossing is link.hpp's, its synchronizers included, and the L2 takes its rows in order at each edge of its own
+//     while the head row's bank has a write port left (l2.hpp's try_write). Where the L2's edges fall among the
+//     array's clocks is the run's, not the commands': every alignment is replayed.
+// A FIFO that holds more than its depth is refused. Other writers of the L2's banks (the BlockMovers' moves), the
+// L3's and DRAM's delays only slow the machine down, so a program can still fault mid-run; that fault stays the guard.
+// Refusing a program that runs is allowed, as for receiver_refusal: the replay is the fastest the rules allow.
+inline std::string receiver_drain_refusal(const StreamerProgram& cmds, const ResultDrain& d,
+                                          const std::vector<std::int64_t>& ready = {}) {
+    if (d.fifo_depth == 0 || d.row_bytes == 0 || d.crossing == 0 || d.banks == 0 || d.write_ports == 0 ||
+        d.rows_per_slot == 0 || d.read_ports == 0 || !(d.l2_per_kpu > 0))
+        return {};   // no drain stated: nothing to bound
+    const std::size_t n = cmds.size();
+    const auto reduction_end = [&](const StreamerCommand& c) { return c.last && !c.vector && !c.stream && !c.pass; };
+    const auto array_tile = [&](const StreamerCommand& c) { return c.result && reduction_end(c); };
+    const auto span_of = [&](const StreamerCommand& c) {
+        return c.pass ? 1u : L2Action::lane_rows_of(c.vector ? c.k : c.b.lanes, 4, d.row_bytes);
+    };
+    bool any = false;
+    for (const StreamerCommand& c : cmds) {
+        if (!c.result) continue;
+        if (!c.vector && !c.pass && !reduction_end(c)) continue;
+        if (array_tile(c) && span_of(c) > d.crossing) return {};   // the Combiner refuses it when it is built
+        any = true;
+    }
+    if (!any) return {};
+    // Array clocks an L2 clock, rounded up when the ratio is not whole: the replay's L2 then has no more edges than the
+    // machine's, so its drain is never the faster (CodeRabbit on #1020).
+    const std::int64_t P = std::max<std::int64_t>(1, std::int64_t(std::ceil(1.0 / d.l2_per_kpu - 1e-9)));
+    const std::uint32_t per_l2_clock = d.banks * d.write_ports;
+    const double per_clock = double(per_l2_clock) * d.l2_per_kpu;
+    const double reads_per_clock = double(d.banks) * d.read_ports * d.l2_per_kpu;
+    const auto rate = [](double r) {   // rows a clock, to two places
+        const long hundredths = std::lround(r * 100);
+        std::string s = std::to_string(hundredths / 100);
+        if (hundredths % 100) s += (hundredths % 100 < 10 ? ".0" : ".") + std::to_string(hundredths % 100);
+        return s;
+    };
+    const auto bank = [&](std::uint32_t slot, std::uint32_t row) {
+        return std::uint32_t((std::uint64_t(slot) * d.rows_per_slot + row + (d.bank_skew ? slot : 0)) % d.banks);
+    };
+    constexpr std::int64_t kNever = std::numeric_limits<std::int64_t>::max();
+    struct Tile {
+        std::size_t command;
+        std::uint32_t slot;
+        bool array;                 // an array tile, from the north FIFOs; else a vector or pass tile's rows
+        bool merge;
+        std::int64_t end;           // an array tile's E; a vector tile's first row's clock
+        std::uint32_t rows, cols, span, phase;
+        std::uint32_t written = 0;  // rows (an array tile) or L2 rows (a vector tile) written
+        [[nodiscard]] std::uint32_t total() const { return array ? rows : rows * span; }
+    };
+    const auto replay = [&](std::int64_t offset) -> std::string {
+        const std::int64_t origin = -offset;   // an L2 edge
+        std::vector<Tile> ts;
+        ts.reserve(n);
+        std::size_t next = 0;                      // the next command to fire
+        std::int64_t free_at = 0;                  // the clock the last command's interval has passed
+        struct Draining {
+            std::int64_t end, rows;
+        };
+        std::vector<Draining> draining;
+        std::map<std::uint32_t, std::int64_t> slot_written;   // each slot's last result tile: the clock it was written
+        std::map<std::uint32_t, std::size_t> slot_open;       // result tiles into the slot not yet written
+        std::int64_t merge_done = 0;               // the last merge tile's write (the staging of the next starts then)
+        std::size_t merges_open = 0;               // merge tiles fired and not yet written
+        std::int64_t staged = kNever;              // the clock the next merge's partial can be staged
+        std::array<std::int64_t, 2> held{0, 0};    // column 0's words, each phase
+        std::size_t done = 0, arriving = 0;
+        std::deque<std::pair<std::int64_t, std::uint32_t>> pushed;   // the crossing's rows: the clock pushed, the bank
+        std::deque<std::int64_t> returning;                           // the clocks the taken rows' credits are back
+        std::vector<std::uint32_t> writes(d.banks);
+        const auto credits = [&](std::int64_t t) {
+            while (!returning.empty() && returning.front() <= t) returning.pop_front();
+            return std::int64_t(d.crossing) - std::int64_t(pushed.size()) - std::int64_t(returning.size());
+        };
+        std::uint64_t guard = 0;
+        for (std::int64_t now = 0; next < n || done < ts.size(); ++now) {
+            if (++guard > (std::uint64_t(1) << 32)) return {};   // a bound that does not end bounds nothing
+            // The L2's edge: it takes the rows it sees.
+            if ((now - origin) % P == 0) {
+                std::fill(writes.begin(), writes.end(), 0u);
+                while (!pushed.empty()) {
+                    const std::int64_t t = pushed.front().first - origin;   // seen at the sync-th edge strictly after t
+                    if (now - origin < (t / P + std::int64_t(d.sync)) * P) break;
+                    if (writes[pushed.front().second] == d.write_ports) break;   // its bank's port is taken: the clock's done
+                    ++writes[pushed.front().second];
+                    pushed.pop_front();
+                    returning.push_back(now + std::int64_t(d.credit_sync));
+                }
+            }
+            // The Streamer fires its next command, if it can.
+            if (next < n) {
+                const StreamerCommand& c = cmds[next];
+                bool can = now >= free_at && (next >= ready.size() || now >= ready[next]);
+                if (can && c.result && c.result->merge) {
+                    // Its partial: staged once the merge before it is written and the slot's last result is, then read.
+                    if (staged == kNever && merges_open == 0 && slot_open[c.result->slot] == 0) {
+                        const std::int64_t from = std::max(merge_done, slot_written[c.result->slot]);
+                        const double l2_rows = double(c.a.lanes) * span_of(c);
+                        staged = from + std::int64_t(std::ceil(l2_rows / reads_per_clock));
+                    }
+                    can = staged != kNever && now >= staged;
+                }
+                const std::int64_t e = now + std::int64_t(c.k);
+                if (can && reduction_end(c))
+                    for (const Draining& r : draining) {
+                        const std::int64_t g = e - r.end;
+                        if (g >= 2 && g <= 2 * r.rows - 2 && g % 2 == 0) can = false;
+                    }
+                if (can) {
+                    if (reduction_end(c)) {
+                        std::erase_if(draining, [&](const Draining& r) { return e - r.end > 2 * r.rows - 2; });
+                        draining.push_back(Draining{e, std::int64_t(c.a.lanes)});
+                    }
+                    if (c.result && (c.vector || c.pass || reduction_end(c))) {
+                        const bool arr = array_tile(c);
+                        ts.push_back(Tile{next, c.result->slot, arr, c.result->merge, arr ? e : e - std::int64_t(c.k) + 2,
+                                          c.a.lanes, arr ? c.b.lanes : 0, span_of(c), arr ? std::uint32_t(e & 1) : 0});
+                        ++slot_open[c.result->slot];
+                        if (c.result->merge) {
+                            ++merges_open;
+                            staged = kNever;
+                        }
+                    }
+                    free_at = now + (c.stream ? 1 : std::int64_t(std::max({c.k, c.a.lanes, c.b.lanes})));
+                    ++next;
+                }
+            }
+            // Column 0's words come in.
+            while (arriving < ts.size() && (!ts[arriving].array || now >= ts[arriving].end + 2 * std::int64_t(ts[arriving].rows)))
+                ++arriving;
+            for (std::size_t i = arriving; i < ts.size(); ++i) {
+                const Tile& t = ts[i];
+                if (!t.array || now < t.end) continue;
+                const std::int64_t g = now - t.end;
+                if (g % 2 != 0 || g / 2 >= t.rows) continue;
+                if (++held[t.phase] > d.fifo_depth) {
+                    const StreamerCommand& c = cmds[t.command];
+                    return "command " + std::to_string(t.command) + "'s result tile (" + std::to_string(c.a.lanes) + " x " +
+                           std::to_string(c.b.lanes) + ", K = " + std::to_string(c.k) + ") can put " +
+                           std::to_string(held[t.phase]) + " results in column 0's phase-" + std::to_string(t.phase) +
+                           " north FIFO, which holds " + std::to_string(d.fifo_depth) + ": its rows come faster than the "
+                           "L2 takes them: a result row is " + std::to_string(t.span) + " L2 rows, and the L2 takes " +
+                           std::to_string(per_l2_clock) + " rows an L2 clock, " + rate(per_clock) +
+                           " a clock of the array's, so the rows of the tiles before it are still held (#1018)";
+                }
+            }
+            // The Combiner writes a row: the oldest tile's that can go.
+            const auto finished = [&](Tile& t) {
+                slot_written[t.slot] = now;
+                --slot_open[t.slot];
+                if (t.merge) {
+                    merge_done = now;
+                    --merges_open;
+                }
+            };
+            while (done < ts.size() && ts[done].written == ts[done].total()) ++done;
+            if (done < ts.size()) {
+                if (!ts[done].array) {   // a vector or pass tile: one L2 row a clock, in order
+                    Tile& v = ts[done];
+                    if (now >= v.end + std::int64_t(v.written / v.span) && credits(now) >= 1) {
+                        pushed.emplace_back(now, bank(v.slot, v.written));
+                        if (++v.written == v.total()) finished(v);
+                    }
+                } else {
+                    // Each phase's oldest open array tile, ahead of the next vector tile.
+                    std::optional<std::size_t> pick;
+                    for (std::uint32_t p = 0; p < 2; ++p) {
+                        for (std::size_t i = done; i < ts.size(); ++i) {
+                            const Tile& t = ts[i];
+                            if (!t.array) break;   // behind an unwritten vector tile
+                            if (t.phase != p || t.written == t.rows) continue;
+                            if (now >= t.end + 2 * std::int64_t(t.written) + std::int64_t(t.cols) - 1 && (!pick || i < *pick))
+                                pick = i;
+                            break;
+                        }
+                    }
+                    if (pick && credits(now) >= std::int64_t(ts[*pick].span)) {
+                        Tile& t = ts[*pick];
+                        for (std::uint32_t r = 0; r < t.span; ++r) pushed.emplace_back(now, bank(t.slot, t.written * t.span + r));
+                        --held[t.phase];
+                        if (++t.written == t.rows) finished(t);
+                    }
+                }
+            }
+        }
+        return {};
+    };
+    for (std::int64_t offset = 0; offset < P; ++offset)
+        if (std::string why = replay(offset); !why.empty()) return why;
     return {};
 }
 

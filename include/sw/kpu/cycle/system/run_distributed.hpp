@@ -59,6 +59,7 @@
 #include <sw/kpu/program/csp/backdoor.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -1284,25 +1285,92 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& source, 
     return out;
 }
 
-// Whether a plan's Streamer programs can put more tiles of one phase in a node's receiving buffer than it holds
-// (#891): empty when none can, else the node and why (combiner.hpp's receiver_refusal). run_distributed refuses
-// such a program before the machine runs, and csp-gen (below) before it writes one.
-inline std::string receiver_refusal(const DistributedPlan& plan) {
-    for (std::size_t t = 0; t < plan.program.nodes.size(); ++t)
-        if (std::string why = receiver_refusal(plan.program.nodes[t].commands); !why.empty())
+// A node's result drain, as the machine builds it (#1018): its north FIFOs are the array's C deep, its crossing into
+// the L2 is the node's result_link, and its L2 takes banks x write ports rows a clock of its own.
+inline ResultDrain result_drain(const program::platform::DeviceSpecification& d, std::uint32_t node, const DmmOptions& o) {
+    const NodeConfig c = NodeConfig::from(d, node);
+    return ResultDrain{c.fabric_cols, c.l2.row_bytes,      c.result_link,       c.l2.banks,
+                       c.l2.write_ports, c.l2.rows_per_slot, o.l2_ghz / o.kpu_ghz, o.l2_bank_skew,
+                       c.l2.read_ports};
+}
+
+// Each command's earliest fire, from its operands' fills (#1018): a command reads its A, B and init residencies, and
+// each came into the L2 by a Move, which can finish no sooner than its mover's Moves before it, and every mover's, at
+// the fastest the node fills the L2. The fastest a mover fills is the least of its one L2 write a clock, the L2's
+// write ports, and its crossing into the L2, whose entries turn over in no less than 7 array clocks
+// at the default clocks (seen at the L2's second edge after the push, at least 5 clocks; the credit back 2 clocks
+// later): faster than schedule_rates' 8, so this stays a lower bound. Only a mover's own Moves before it count: the
+// program's order is not the order the movers run in, so another mover's rows bound nothing (CodeRabbit on #1020),
+// and `fill` already holds the write ports. A slot's credit, the L3's and DRAM's delays only make a Move later.
+inline std::vector<std::int64_t> operand_ready(const NodeProgram& prog, const NodeConfig& c, const DmmOptions& o,
+                                               std::size_t sync = 2, std::size_t credit_sync = 2) {
+    const double per_l2 = o.l2_ghz / o.kpu_ghz;
+    const double edge = 1.0 / per_l2;   // array clocks an L2 clock
+    const double turnover = (double(sync) - 1) * edge + 1 + double(credit_sync);
+    // Not the bus's beats a row: a dense Move's row can need fewer source bytes than the L2's row holds, so the bound
+    // takes the mover's ceiling, a row a clock (CodeRabbit on #1020). A dense column Move's wait for its whole tile and
+    // the L3's latency only make it later.
+    const double ports = double(c.l2.banks) * c.l2.write_ports * per_l2;
+    const double fill = std::min({1.0, ports, double(c.mover_l2_link) / turnover});
+    // Each Move's earliest end, by slot, in program order.
+    std::map<std::uint32_t, std::vector<std::pair<TileID, std::int64_t>>> moves;
+    std::map<std::uint32_t, double> per_mover;
+    for (const L2Action& a : prog.l2) {
+        if (a.kind != L2Action::Kind::Move) continue;
+        per_mover[a.mover] += a.rows;
+        moves[a.slot].emplace_back(a.tile, std::int64_t(std::ceil(per_mover[a.mover] / fill)));
+    }
+    std::map<std::uint32_t, std::size_t> at;   // each slot's Move the commands have reached
+    const auto arrival = [&](std::uint32_t slot, const TileID& tile) -> std::int64_t {
+        const auto it = moves.find(slot);
+        if (it == moves.end()) return 0;   // a Result's residency, or none moved: no fill to wait for
+        std::size_t& i = at[slot];
+        for (std::size_t j = i; j < it->second.size(); ++j)
+            if (it->second[j].first == tile) {
+                i = j;
+                return it->second[j].second;
+            }
+        return 0;
+    };
+    std::vector<std::int64_t> ready(prog.commands.size(), 0);
+    for (std::size_t m = 0; m < prog.commands.size(); ++m) {
+        const StreamerCommand& k = prog.commands[m];
+        std::int64_t r = 0;
+        for (const StreamerCommand::Operand* op : {&k.a, &k.b, &k.init})
+            if (op->lanes > 0) r = std::max(r, arrival(op->slot, op->tile));
+        ready[m] = r;
+    }
+    return ready;
+}
+
+// Whether a plan's Streamer programs can put more results in a node's receiving buffer than it holds: more tiles of
+// one phase than it holds (#891), or more results in a north FIFO than its depth while the L2 takes the rows ahead of
+// them (#1018). Empty when none can, else the node and why (combiner.hpp's receiver_refusal and
+// receiver_drain_refusal). run_distributed refuses such a program before the machine runs, and csp-gen (below)
+// before it writes one.
+inline std::string receiver_refusal(const DistributedPlan& plan, const program::platform::DeviceSpecification& d,
+                                    const DmmOptions& o = DmmOptions{}) {
+    for (std::size_t t = 0; t < plan.program.nodes.size(); ++t) {
+        const StreamerProgram& cmds = plan.program.nodes[t].commands;
+        if (std::string why = receiver_refusal(cmds); !why.empty()) return "node " + std::to_string(t) + "'s " + why;
+        const std::vector<std::int64_t> ready =
+            operand_ready(plan.program.nodes[t], NodeConfig::from(d, std::uint32_t(t)), o);
+        if (std::string why = receiver_drain_refusal(cmds, result_drain(d, std::uint32_t(t), o), ready); !why.empty())
             return "node " + std::to_string(t) + "'s " + why;
+    }
     return {};
 }
 
 // The same for a program, as L-CA would plan it: L-B runs it on synthesized inputs for its order, and the plan is
 // built from that. Empty also when L-CA cannot plan the program at all (DistributedUnsupported): what is refused
 // here is only what the receiver cannot hold.
-inline std::string receiver_refusal(const dist::DistributedProgram& p, const program::platform::DeviceSpecification& d) {
+inline std::string receiver_refusal(const dist::DistributedProgram& p, const program::platform::DeviceSpecification& d,
+                                    const DmmOptions& o = DmmOptions{}) {
     if (!dist::validate_structure(p).empty() || !unsupported(p, d).empty()) return {};
     dist::DistributedBehavioral lb;
     lb.run(p, dist::distributed_inputs(p, 1));
     try {
-        return receiver_refusal(plan_distributed(p, d, lb.executed()));
+        return receiver_refusal(plan_distributed(p, d, lb.executed()), d, o);
     } catch (const DistributedUnsupported&) {
         return {};
     }
@@ -1345,7 +1413,7 @@ inline DistributedRun run_distributed(const dist::DistributedProgram& p, const p
     dist::DistributedBehavioral lb;   // the oracle, and the order the L2 programs take
     lb.run(p, inputs);
     const DistributedPlan plan = plan_distributed(p, d, lb.executed());
-    if (std::string why = receiver_refusal(plan); !why.empty())   // before the machine runs, not a fault mid-run
+    if (std::string why = receiver_refusal(plan, d, o); !why.empty())   // before the machine runs, not a fault mid-run
         throw DistributedUnsupported("run_distributed: dcsp " + p.name + ": " + why);
     const DistributedLayout& L = plan.layout;
     DmmMachine m(d, plan.program, o);

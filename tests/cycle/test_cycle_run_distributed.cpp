@@ -2606,3 +2606,82 @@ TEST_CASE("run_distributed: an operand the array reads cut into vectors, still h
     INFO(report(r));
     CHECK(r.ok);
 }
+
+TEST_CASE("run_distributed: a matmul whose result tiles outrun the L2's writes is refused before it runs (#1018)",
+          "[cycle][dmm][run][gemm]") {
+    // 128 cubed on the 1x1 int8 64 x 64 deck, K's tile 64: four C tiles, each reduced in two calls merged in L2, so a
+    // 64 x 64 int32 result tile (256 L2 rows) ends every 64 clocks, and the deck's 4 banks at 250 MHz take one L2 row a
+    // clock. Before the check, the run faulted at cycle 1450: column 0's north FIFO overflowed its 64 results.
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    dist::gen::DistributedGemm g{128, 128, 128, 64};
+    g.tile_k = 64;
+    const dist::DistributedProgram p = dist::gen::generate_distributed_gemm(g, d);
+    const std::string why = receiver_refusal(p, d);
+    CHECK_THAT(why, ContainsSubstring("node 0's command 3's result tile (64 x 64, K = 64)"));
+    CHECK_THAT(why, ContainsSubstring("north FIFO, which holds 64"));
+    CHECK_THROWS_AS(run_distributed(p, d, dist::distributed_inputs(p, 7)), DistributedUnsupported);
+    // K's tile 128: one call a C tile, so a tile ends every 128 clocks. The deck's L2 still falls behind (it faulted at
+    // cycle 2374), and an L2 that takes a result row a clock (16 banks) keeps up: not refused, and the run gives L-B's C.
+    dist::gen::DistributedGemm g128{128, 128, 128, 64};
+    g128.tile_k = 128;
+    const dist::DistributedProgram q = dist::gen::generate_distributed_gemm(g128, d);
+    CHECK_THAT(receiver_refusal(q, d), ContainsSubstring("north FIFO, which holds 64"));
+    DeviceSpecification wide = d;
+    wide.cluster->compute_tile.l2.banks = 16;
+    wide.l2.banks_per_tile = 16;   // the mesh's view of it, derived from the cluster
+    CHECK(receiver_refusal(q, wide).empty());
+    const DistributedRun r = run_distributed(q, wide, dist::distributed_inputs(q, 7));
+    INFO(report(r));
+    CHECK(r.ok);
+}
+
+TEST_CASE("operand_ready: a Move waits for its own mover's Moves only (#1018, CodeRabbit on #1020)",
+          "[cycle][dmm][run][gemm]") {
+    // A 256-row Move on mover 0, then a 1-row Move on mover 1: the program lists them in that order, but the movers run
+    // side by side, so the second can be in L2 as soon as its own row is, and the command reading it can fire then.
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const NodeConfig c = NodeConfig::from(d, 0);
+    using sw::kpu::isa::MatrixID;
+    const TileID big{MatrixID::A, 0, 0, 0}, small{MatrixID::B, 0, 0, 0};
+    NodeProgram prog;
+    L2Action m0, m1;
+    m0.kind = m1.kind = L2Action::Kind::Move;
+    m0.slot = 0, m0.tile = big, m0.rows = 256, m0.mover = 0;
+    m1.slot = 2, m1.tile = small, m1.rows = 1, m1.mover = 1;
+    prog.l2 = {m0, m1};
+    StreamerCommand k;
+    k.b = StreamerCommand::Operand{2, small, 0, 1};
+    k.k = 1;
+    StreamerCommand ka = k;
+    ka.b = StreamerCommand::Operand{};
+    ka.a = StreamerCommand::Operand{0, big, 0, 1};
+    prog.commands = {k, ka};
+    const std::vector<std::int64_t> ready = operand_ready(prog, c, DmmOptions{});
+    REQUIRE(ready.size() == 2);
+    CHECK(ready[0] <= 2);     // its one row, at the mover's fill of 4 entries every 7 clocks
+    CHECK(ready[1] >= 256);   // 256 rows at no more than a row a clock
+}
+
+TEST_CASE("operand_ready: a Move's bound takes the mover's ceiling, not the bus's beats a row (#1018, CodeRabbit on #1020)",
+          "[cycle][dmm][run][gemm]") {
+    // 256-byte L2 rows and a 64-byte bus: a row of a dense Move can need only one beat of source bytes, so the mover can
+    // fill a row a clock, and the crossing (4 entries every 7 clocks) is what holds a 64-row Move: 112 clocks, not the
+    // 256 that four beats a row would give.
+    NodeConfig c = NodeConfig::from(deck("kpu_dmm_1x1.json"), 0);
+    c.l2.row_bytes = 256;
+    c.mover_bytes = 64;
+    using sw::kpu::isa::MatrixID;
+    const TileID t{MatrixID::A, 0, 0, 0};
+    NodeProgram prog;
+    L2Action m;
+    m.kind = L2Action::Kind::Move;
+    m.slot = 0, m.tile = t, m.rows = 64, m.mover = 0;
+    prog.l2 = {m};
+    StreamerCommand k;
+    k.a = StreamerCommand::Operand{0, t, 0, 1};
+    k.k = 1;
+    prog.commands = {k};
+    const std::vector<std::int64_t> ready = operand_ready(prog, c, DmmOptions{});
+    REQUIRE(ready.size() == 1);
+    CHECK(ready[0] <= 112);
+}

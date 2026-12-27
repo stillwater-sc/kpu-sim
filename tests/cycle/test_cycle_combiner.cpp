@@ -343,7 +343,14 @@ struct Seq {
     Matrix a, b;
     StreamerProgram cmds;
 };
-Seq seq(const std::vector<Shape>& shapes, std::int64_t phase_flip = -1) {
+// The rig's L2 and its crossing, for the drain's tests (#1018): the defaults are seq()'s own.
+struct SeqL2 {
+    std::uint32_t banks = 4;
+    std::uint32_t read_delay = 160;     // every tile reads A's and B's row 0, both in bank 0: the reads queue
+    std::size_t streamer_link = 512;    // and so do they on the Streamer's link to the L2
+    std::size_t result_link = 16;
+};
+Seq seq(const std::vector<Shape>& shapes, std::int64_t phase_flip = -1, const SeqL2& l2 = SeqL2{}) {
     const TileID ta = tile(MatrixID::A, 0), tb = tile(MatrixID::B, 0);
     L2Program p{l2_move(0, ta, kA, 32, 8), l2_move(1, tb, kB, 32, 8)};
     StreamerProgram cmds;
@@ -361,11 +368,12 @@ Seq seq(const std::vector<Shape>& shapes, std::int64_t phase_flip = -1) {
         p.push_back(l2_release(2 + n, tile(MatrixID::C, n)));
     }
     ComputeRig::Options o;
-    o.l2 = L2::Config{std::uint32_t(2 + shapes.size()), 16, 4, 32, 4, 2, 1};
+    o.l2 = L2::Config{std::uint32_t(2 + shapes.size()), 16, l2.banks, 32, 4, 2, 1};
     o.lanes = 8;
     o.bus_bytes = 32;
-    o.read_delay = 160;   // every tile reads A's and B's row 0, both in bank 0: the reads queue
-    o.streamer_link = 512;   // and so do they on the Streamer's link to the L2
+    o.read_delay = l2.read_delay;
+    o.streamer_link = l2.streamer_link;
+    o.result_link = l2.result_link;
     o.phase_flip = phase_flip;
     Seq q{std::make_unique<ComputeRig>(p, cmds, o), operand(22, 8, 8), operand(23, 8, 8), cmds};
     const Matrix bt = transpose(q.b);
@@ -818,3 +826,82 @@ TEST_CASE("The receiver's depth check is sound (#891): every sequence that opens
     WARN("receiver depth sweep: " << faulted << " of " << kTrials << " opened a fourth tile, " << refused << " refused");
 }
 
+
+TEST_CASE("The L2's write rate, checked before anything runs (#1018): back-to-back 64 x 64 int32 tiles outrun 4 banks",
+          "[cycle][combiner]") {
+    // The int8 64 x 64 decks: FIFOs of 64, 64-byte L2 rows (a result row is 4 of them), a crossing of 16, 4 banks of one
+    // write port at 250 MHz under a 1 GHz array, and 256-row slots: the L2 takes a result row every 4 clocks, and a
+    // tile's rows come every 2.
+    const ResultDrain deck{64, 64, 16, 4, 1, 256, 0.25};
+    const Shape k64{64, 64, 64}, k256{64, 64, 256};
+    CHECK(receiver_drain_refusal(shaped({k64}), deck).empty());                     // one tile: its column waits, and fits
+    const std::string why = receiver_drain_refusal(shaped({k64, k64, k64, k64}), deck);   // a tile every 64 clocks
+    CHECK_THAT(why, ContainsSubstring("north FIFO, which holds 64"));
+    CHECK_THAT(why, ContainsSubstring("a result row is 4 L2 rows, and the L2 takes 4 rows an L2 clock, 1 a clock"));
+    CHECK(receiver_drain_refusal(shaped({k256, k256, k256, k256}), deck).empty());  // a tile every 256: the L2 keeps up
+    // The L2 that would take them: 16 banks, a result row a clock.
+    CHECK(receiver_drain_refusal(shaped({k64, k64, k64, k64}), ResultDrain{64, 64, 16, 16, 1, 256, 0.25}).empty());
+    // An L2 at 0.29 of the array's clock: an edge every 3.45 clocks, 1.16 rows a clock, which the replay takes as every 4,
+    // never as every 3 (CodeRabbit on #1020): tiles every 200 clocks need 1.28 rows a clock, so they outrun the machine's
+    // L2, and a replay at 1.33 would let them pass.
+    const Shape k200{64, 64, 200};
+    CHECK_FALSE(receiver_drain_refusal(shaped({k200, k200, k200, k200}), ResultDrain{64, 64, 16, 4, 1, 256, 0.29}).empty());
+    // No drain stated: nothing to bound.
+    CHECK(receiver_drain_refusal(shaped({k64, k64, k64, k64}), ResultDrain{}).empty());
+}
+
+TEST_CASE("The drain check is sound (#1018): every sequence whose results overflow a north FIFO is refused",
+          "[cycle][combiner]") {
+    // Random sequences on an 8 x 8 array whose L2 takes its rows slower than they come (1 or 2 banks at 250 MHz: a
+    // quarter or a half of a row a clock, against a row every 2), run through the receiver itself: a run that
+    // overflows a north FIFO must be one the check refused. Refusing more is allowed, as the check is on the fastest
+    // schedule; the count of those is reported.
+    std::uint64_t seed = 1018;
+    const auto next = [&](std::uint32_t n) {
+        seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+        return static_cast<std::uint32_t>((seed >> 33) % n);
+    };
+    const std::uint32_t dims[] = {1, 2, 4, 8};
+    const std::size_t links[] = {1, 2, 4, 16};
+    std::uint32_t kTrials = 120;
+    if (const char* env = std::getenv("KPU_TRIALS")) {
+        char* end = nullptr;
+        const long v = std::strtol(env, &end, 10);
+        REQUIRE((end != env && *end == '\0' && v > 0 && v <= 100000));   // a whole count, 1..100000
+        kTrials = static_cast<std::uint32_t>(v);
+    }
+    std::uint32_t overflowed = 0, refused = 0, ran_refused = 0, late_reads = 0;
+    for (std::uint32_t trial = 0; trial < kTrials; ++trial) {
+        std::vector<Shape> s;
+        const std::uint32_t len = 2 + next(8);
+        for (std::uint32_t i = 0; i < len; ++i) s.push_back(Shape{dims[1 + next(3)], dims[1 + next(3)], dims[next(4)]});
+        const SeqL2 l2{1 + next(2), 160, 512, links[next(4)]};
+        const ResultDrain drain{8, 32, l2.result_link, l2.banks, 1, 16, 0.25};   // seq()'s L2: 16-row slots
+        const bool refuse = !receiver_drain_refusal(shaped(s), drain).empty();
+        refused += refuse;
+        Seq q = seq(s, -1, l2);
+        bool overflow = false, idle = false;
+        std::string other;
+        try {
+            idle = q.r->sim.run_until_idle(kLimit);
+        } catch (const std::exception& e) {
+            overflow = std::string(e.what()).find("north FIFO overflows") != std::string::npos;
+            if (!overflow) other = e.what();
+        }
+        std::string d;
+        for (const Shape& x : s) d += std::to_string(x.h) + "x" + std::to_string(x.w) + "k" + std::to_string(x.k) + " ";
+        INFO("trial " << trial << " (" << d << "banks " << l2.banks << ", crossing " << l2.result_link
+                      << ") ended with: " << (other.empty() ? "not idle" : other));
+        // Every trial finishes, overflows, opens a fourth tile of a phase (receiver_refusal's, #891), or (a 1-bank L2 busy
+        // with the rows) has a Streamer read miss the rig's read delay, which says nothing of the drain.
+        const bool late_read = other.find("(the read delay)") != std::string::npos;
+        late_reads += late_read;
+        CHECK((idle || overflow || late_read || other.find("opens tile 4") != std::string::npos));
+        overflowed += overflow;
+        ran_refused += idle && refuse;
+        if (overflow) CHECK(refuse);
+    }
+    CHECK(overflowed > 0);   // not vacuous: some sequences do outrun the L2
+    WARN("drain sweep: " << overflowed << " of " << kTrials << " overflowed a north FIFO, " << refused << " refused, "
+                         << ran_refused << " of them ran, " << late_reads << " missed a read delay");
+}
