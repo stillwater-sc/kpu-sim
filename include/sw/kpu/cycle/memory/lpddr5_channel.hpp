@@ -123,9 +123,10 @@ public:
     // The controller's configuration, as built (a recorder's manifest states its timing).
     [[nodiscard]] const Controller::Config& config() const { return config_; }
     // Its DRAM, by its banks, and its controller's request queue (#1023). The tensors it holds are the program's, so
-    // the record states no byte capacity for it.
+    // the record states no byte capacity for it. The banks are those a request can address, 2^bank_bits (at most the
+    // 16 the controller keeps), not banks_per_channel, which the controller does not decode by (CodeRabbit on #1027).
     [[nodiscard]] std::vector<Station> stations() const override {
-        return {{"dram", "memory", {{"banks", config_.banks_per_channel}}},
+        return {{"dram", "memory", {{"banks", std::uint64_t{1} << config_.bank_bits}}},
                 {"requests", "queue", {{"depth", config_.queue_depth}}}};
     }
 

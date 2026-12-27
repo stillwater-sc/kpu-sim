@@ -383,3 +383,24 @@ TEST_CASE("The channel refuses what it cannot model", "[cycle][lpddr5]") {
     sim.add<Lpddr5Channel>("loose", d, pl::single_channel_config());
     CHECK_THROWS_WITH(sim.step(), ContainsSubstring("not connected"));
 }
+
+TEST_CASE("An LPDDR5 channel's DRAM station states the banks a request can address (#1023, CodeRabbit on #1027)",
+          "[cycle][lpddr5][structure]") {
+    // The controller decodes a request's bank from bank_bits, whatever banks_per_channel says: the station's banks
+    // are 2^bank_bits.
+    for (const auto& [bits, per_channel, banks] : {std::tuple<std::uint32_t, std::uint8_t, std::uint64_t>{4, 4, 16},
+                                                   {3, 16, 8}, {4, 16, 16}}) {
+        Simulator sim;
+        Domain& dram = sim.add_domain(Domain::from_ghz("dram", 3.2));
+        Controller::Config cfg = pl::single_channel_config();
+        cfg.bank_bits = bits;
+        cfg.banks_per_channel = per_channel;
+        const auto& ch = sim.add<Lpddr5Channel>("lpddr5", dram, cfg);
+        const std::vector<Station> st = ch.stations();
+        REQUIRE(st.size() == 2);
+        CHECK(st[0].id == "dram");
+        CHECK(st[0].fields == std::vector<std::pair<std::string, std::uint64_t>>{{"banks", banks}});
+        CHECK(st[1].id == "requests");
+        CHECK(st[1].fields == std::vector<std::pair<std::string, std::uint64_t>>{{"depth", cfg.queue_depth}});
+    }
+}
