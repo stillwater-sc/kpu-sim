@@ -1296,8 +1296,8 @@ inline ResultDrain result_drain(const program::platform::DeviceSpecification& d,
 
 // Each command's earliest fire, from its operands' fills (#1018): a command reads its A, B and init residencies, and
 // each came into the L2 by a Move, which can finish no sooner than its mover's Moves before it, and every mover's, at
-// the fastest the node fills the L2. The fastest a mover fills is the least of its bus (a row a clock, or a row's
-// beats), the L2's write ports, and its crossing into the L2, whose entries turn over in no less than 7 array clocks
+// the fastest the node fills the L2. The fastest a mover fills is the least of its one L2 write a clock, the L2's
+// write ports, and its crossing into the L2, whose entries turn over in no less than 7 array clocks
 // at the default clocks (seen at the L2's second edge after the push, at least 5 clocks; the credit back 2 clocks
 // later): faster than schedule_rates' 8, so this stays a lower bound. Only a mover's own Moves before it count: the
 // program's order is not the order the movers run in, so another mover's rows bound nothing (CodeRabbit on #1020),
@@ -1307,9 +1307,11 @@ inline std::vector<std::int64_t> operand_ready(const NodeProgram& prog, const No
     const double per_l2 = o.l2_ghz / o.kpu_ghz;
     const double edge = 1.0 / per_l2;   // array clocks an L2 clock
     const double turnover = (double(sync) - 1) * edge + 1 + double(credit_sync);
-    const double bus = std::min(1.0, double(c.mover_bytes) / c.l2.row_bytes);
+    // Not the bus's beats a row: a dense Move's row can need fewer source bytes than the L2's row holds, so the bound
+    // takes the mover's ceiling, a row a clock (CodeRabbit on #1020). A dense column Move's wait for its whole tile and
+    // the L3's latency only make it later.
     const double ports = double(c.l2.banks) * c.l2.write_ports * per_l2;
-    const double fill = std::min({bus, ports, double(c.mover_l2_link) / turnover});
+    const double fill = std::min({1.0, ports, double(c.mover_l2_link) / turnover});
     // Each Move's earliest end, by slot, in program order.
     std::map<std::uint32_t, std::vector<std::pair<TileID, std::int64_t>>> moves;
     std::map<std::uint32_t, double> per_mover;

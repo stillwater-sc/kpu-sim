@@ -2661,3 +2661,27 @@ TEST_CASE("operand_ready: a Move waits for its own mover's Moves only (#1018, Co
     CHECK(ready[0] <= 2);     // its one row, at the mover's fill of 4 entries every 7 clocks
     CHECK(ready[1] >= 256);   // 256 rows at no more than a row a clock
 }
+
+TEST_CASE("operand_ready: a Move's bound takes the mover's ceiling, not the bus's beats a row (#1018, CodeRabbit on #1020)",
+          "[cycle][dmm][run][gemm]") {
+    // 256-byte L2 rows and a 64-byte bus: a row of a dense Move can need only one beat of source bytes, so the mover can
+    // fill a row a clock, and the crossing (4 entries every 7 clocks) is what holds a 64-row Move: 112 clocks, not the
+    // 256 that four beats a row would give.
+    NodeConfig c = NodeConfig::from(deck("kpu_dmm_1x1.json"), 0);
+    c.l2.row_bytes = 256;
+    c.mover_bytes = 64;
+    using sw::kpu::isa::MatrixID;
+    const TileID t{MatrixID::A, 0, 0, 0};
+    NodeProgram prog;
+    L2Action m;
+    m.kind = L2Action::Kind::Move;
+    m.slot = 0, m.tile = t, m.rows = 64, m.mover = 0;
+    prog.l2 = {m};
+    StreamerCommand k;
+    k.a = StreamerCommand::Operand{0, t, 0, 1};
+    k.k = 1;
+    prog.commands = {k};
+    const std::vector<std::int64_t> ready = operand_ready(prog, c, DmmOptions{});
+    REQUIRE(ready.size() == 1);
+    CHECK(ready[0] <= 112);
+}
