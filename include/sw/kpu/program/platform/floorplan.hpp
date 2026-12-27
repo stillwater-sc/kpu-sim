@@ -164,6 +164,17 @@ struct StructureBlock {
 // the record, or a parent is in neither the record nor the blocks before it.
 std::string structure_with_blocks(const std::string& record, const std::vector<StructureBlock>& blocks,
                                   const std::string& note_key, const std::string& note);
+// A station of a block (#1023): a place the machine holds values, with its capacity, one of the record's
+// `resources` (docs/plans/station-view-and-dependency-flows.md §3.1). `fields` are the schema's numbers for `kind`.
+struct StructureResource {
+    std::string block, id, kind;
+    std::vector<std::pair<std::string, std::uint64_t>> fields;
+};
+// `record` with each resource appended to its block's `resources`, and their count in the provenance's details
+// (`details[note_key]`). Throws FloorplanError if a block is not in the record, or a resource's id is already one of
+// its block's.
+std::string structure_with_resources(const std::string& record, const std::vector<StructureResource>& resources,
+                                     const std::string& note_key);
 // A link of the machine that carries one of the record's network links' traffic: its block (a `link`
 // block of the record), its network's id, and the blocks of its sender and receiver.
 struct NetworkCarrier {

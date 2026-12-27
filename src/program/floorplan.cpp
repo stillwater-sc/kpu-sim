@@ -948,6 +948,36 @@ std::string structure_with_blocks(const std::string& record, const std::vector<S
     return rec.dump(2);
 }
 
+std::string structure_with_resources(const std::string& record, const std::vector<StructureResource>& resources,
+                                     const std::string& note_key) {
+    json rec;
+    try {
+        rec = json::parse(record);
+    } catch (const json::exception& e) {
+        throw FloorplanError(std::string("structure: ") + e.what());
+    }
+    if (!rec.contains("blocks") || !rec["blocks"].is_array()) throw FloorplanError("structure: the record has no blocks");
+    std::map<std::string, json*> by_id;
+    for (json& b : rec["blocks"])
+        if (b.contains("id") && b["id"].is_string()) by_id[b["id"].get<std::string>()] = &b;
+    for (const StructureResource& r : resources) {
+        const auto it = by_id.find(r.block);
+        if (it == by_id.end()) throw FloorplanError("structure: resource " + r.id + "'s block " + r.block + " is not in the record");
+        json& b = *it->second;
+        if (!b.contains("resources")) b["resources"] = json::array();
+        for (const json& x : b["resources"])
+            if (x.value("id", std::string{}) == r.id)
+                throw FloorplanError("structure: block " + r.block + " already has a resource " + r.id);
+        json o = json::object();
+        o["id"] = r.id;
+        o["kind"] = r.kind;
+        for (const auto& [k, v] : r.fields) o[k] = v;
+        b["resources"].push_back(std::move(o));
+    }
+    rec["provenance"]["details"][note_key] = std::to_string(resources.size()) + " stations (#1023)";
+    return rec.dump(2);
+}
+
 std::string structure_with_carriers(const std::string& record, const std::vector<NetworkCarrier>& carriers,
                                     const std::string& note_key) {
     json rec;

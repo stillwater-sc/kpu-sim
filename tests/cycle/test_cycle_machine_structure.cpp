@@ -218,3 +218,70 @@ TEST_CASE("Machine structure: a record whose block field is not a string is a Fl
     CHECK_THROWS_AS(pf::structure_with_blocks(bad, {}, "k", "v"), pf::FloorplanError);
 }
 
+
+TEST_CASE("Machine structure: every station is its block's resource, with its capacity (#1023)", "[cycle][dmm][structure]") {
+    // The places the machine holds values (docs/plans/station-view-and-dependency-flows.md §3.1): each component's
+    // stations on its own block, each link's credits on its link block, and the capacities the deck states.
+    const auto [name, n] = GENERATE(std::make_pair(std::string("kpu_dmm_1x1.json"), Dim{16}),
+                                    std::make_pair(std::string("kpu_dmm_2x2.json"), Dim{32}),
+                                    std::make_pair(std::string("kpu_dmm_4x4.json"), Dim{64}));
+    CAPTURE(name);
+    const pf::DeploymentSpec s = spec(name);
+    const pf::DeviceSpecification& d = s.device(0);
+    DmmMachine m(d, add_program(d, n), {});
+    const nlohmann::json rec = nlohmann::json::parse(machine_structure(s, 0, m.sim()));
+    std::map<std::string, std::map<std::string, nlohmann::json>> res;   // block -> resource id -> resource
+    for (const auto& b : rec["blocks"])
+        for (const auto& r : b.value("resources", nlohmann::json::array())) {
+            const std::string id = r["id"];
+            CHECK(res[b["id"]].count(id) == 0);   // unique within its block
+            res[b["id"]][id] = r;
+        }
+    std::size_t stations = 0;
+    m.sim().for_each_component([&](const Component& x) {
+        CAPTURE(x.name());
+        for (const Station& st : x.stations()) {
+            ++stations;
+            REQUIRE(res[x.block()].count(st.id) == 1);
+            const nlohmann::json& r = res[x.block()][st.id];
+            CHECK(r["kind"] == st.kind);
+            for (const auto& [k, v] : st.fields) CHECK(r[k] == v);
+        }
+    });
+    m.sim().for_each_link([&](const LinkBase& l) {
+        CAPTURE(l.name());
+        REQUIRE(res[link_block(l)].count("credits") == 1);
+        CHECK(res[link_block(l)]["credits"]["depth"] == l.capacity());
+    });
+    CHECK(stations > 0);
+    // The deck's capacities, where it states them: every L3 tile's slots, and every L2's.
+    const auto& cl = *d.cluster;
+    std::size_t l3 = 0, l2 = 0;
+    for (const auto& [block, rs] : res) {
+        if (!rs.count("slots")) continue;
+        const nlohmann::json& r = rs.at("slots");
+        if (r.contains("slot_bytes")) {
+            ++l3;
+            CHECK(r["slots"] == cl.l3_tile.capacity_tiles);
+            CHECK(r["slot_bytes"] == cl.l3_tile.slot_bytes);
+        } else {
+            ++l2;
+            CHECK(r["rows_per_slot"] == cl.compute_tile.l2.rows_per_slot);
+            CHECK(r["row_bytes"] == cl.compute_tile.l2.row_bytes);
+        }
+    }
+    const std::size_t nodes = pf::MeshLayout::of(d)->rows() * pf::MeshLayout::of(d)->cols();
+    CHECK(l3 == nodes);
+    CHECK(l2 == nodes);
+}
+
+TEST_CASE("Machine structure: a station on no block, or twice on one, is refused (#1023)", "[cycle][dmm][structure]") {
+    const std::string rec = R"({"blocks": [{"id": "s", "kind": "die"}, {"id": "s/l2", "kind": "l2", "parent": "s"}]})";
+    const nlohmann::json out =
+        nlohmann::json::parse(pf::structure_with_resources(rec, {{"s/l2", "slots", "slot_pool", {{"slots", 4}}}}, "st"));
+    CHECK(out["blocks"][1]["resources"][0] == nlohmann::json({{"id", "slots"}, {"kind", "slot_pool"}, {"slots", 4}}));
+    CHECK_THROWS_WITH(pf::structure_with_resources(rec, {{"s/none", "slots", "slot_pool", {}}}, "st"),
+                      ContainsSubstring("s/none is not in the record"));
+    CHECK_THROWS_WITH(pf::structure_with_resources(rec, {{"s/l2", "slots", "slot_pool", {}}, {"s/l2", "slots", "queue", {}}}, "st"),
+                      ContainsSubstring("already has a resource slots"));
+}

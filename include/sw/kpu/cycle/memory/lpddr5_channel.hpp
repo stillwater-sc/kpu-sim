@@ -122,6 +122,12 @@ public:
 
     // The controller's configuration, as built (a recorder's manifest states its timing).
     [[nodiscard]] const Controller::Config& config() const { return config_; }
+    // Its DRAM, by its banks, and its controller's request queue (#1023). The tensors it holds are the program's, so
+    // the record states no byte capacity for it.
+    [[nodiscard]] std::vector<Station> stations() const override {
+        return {{"dram", "memory", {{"banks", config_.banks_per_channel}}},
+                {"requests", "queue", {{"depth", config_.queue_depth}}}};
+    }
 
     void connect(Link<DramRequest>& in, Link<DramResponse>& out) {
         in_ = &in;

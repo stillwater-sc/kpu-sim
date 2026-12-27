@@ -587,6 +587,11 @@ public:
 
     // Queries, for the tests and the cross-component invariants.
     [[nodiscard]] const Config& config() const { return config_; }
+    // Its L1 stream buffers: a lane per array row (A) and per column (B), each a vector of the lane's depth (#1023).
+    [[nodiscard]] std::vector<Station> stations() const override {
+        return {{"a_lanes", "stream_buffer", {{"count", config_.a_lanes}, {"depth", a_.capacity()}}},
+                {"b_lanes", "stream_buffer", {{"count", config_.b_lanes}, {"depth", b_.capacity()}}}};
+    }
     [[nodiscard]] const StreamerProgram& program() const { return program_; }
     [[nodiscard]] const std::vector<Record>& records() const { return records_; }
     [[nodiscard]] const std::vector<Issue>& issues() const { return issues_; }

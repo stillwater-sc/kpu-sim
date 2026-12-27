@@ -97,13 +97,31 @@ that owns it, with its capacity:
 | A crossing (link) | the link block | its credits | beats or rows in flight |
 
 ```cpp
-// WRONG: a station per component. "The L2 holds 3 tiles" does not say which slot, or whether slot 4 is full.
-{ "id": "n0/l2", "kind": "l2" }
+// WRONG: a component with no stations. "The L2 holds 3 tiles" does not say against what capacity, or which slot.
+{ "id": "dmm1x1/cf[0]/l2", "kind": "l2" }
 
-// CORRECT: a station per slot, under its component, with its capacity, so occupancy is against a capacity.
-{ "id": "n0/l2", "kind": "l2", "resources": [
-    { "id": "n0/l2/slot[4]", "kind": "slot_pool", "capacity": { "tiles": 1, "rows": 256, "row_bytes": 64 } } ] }
+// CORRECT (as built in step 2): the component's stations, in the record's resource vocabulary, with their
+// capacities. A pool states its slots and each slot's capacity; slot n of a pool is station `<block>/slots[n]`, so
+// the view names each slot without the record listing them one by one.
+{ "id": "dmm1x1/cf[0]/l2", "kind": "l2", "resources": [
+    { "id": "slots", "kind": "slot_pool", "slots": 8, "rows_per_slot": 256, "row_bytes": 64,
+      "banks": 4, "read_ports": 2, "write_ports": 1 } ] }
 ```
+
+**As built (step 2):**
+
+| Block | Resource id | Kind | Its capacity |
+|---|---|---|---|
+| a DRAM channel | `dram`, `requests` | memory, queue | its banks; the controller's queue depth |
+| an L3 tile | `slots` | slot_pool | slots, slot_bytes, banks |
+| an L2 | `slots` | slot_pool | slots, rows_per_slot, row_bytes, banks, read and write ports |
+| the Streamer | `a_lanes`, `b_lanes` | stream_buffer | count (lanes), depth (a lane's elements) |
+| the PE array | `pes` | pe_grid | rows, cols, operand_bits |
+| the Combiner | `north`, and `east` when the array's east edge feeds it | result_buffer | count (phase FIFOs: 2 a column; east rows), depth |
+| every link | `credits` | queue | depth: the link's capacity, the credits its sender holds |
+
+A component states its own (`Component::stations()`), and `machine_structure` attaches them to its block, so a new
+component's stations need no change to the writer.
 
 **Occupancy is derived from the events, not recorded twice.** A tile enters a station when the event that writes it
 ends (a BLOCK_MOVE into an L2 slot). It leaves when its release completes (the slot's last reader is done). The
@@ -227,7 +245,10 @@ with their records.
    - `machine_structure.hpp` emits `resources` for each L3 slot, L2 slot, stream buffer, phase FIFO, east receiver
      and link credit, with its capacity.
    - `structure.schema.json`'s checks cover them.
-   - This closes `debug-server-hierarchy-views.md` step 5's occupancy against capacity.
+   - The capacities are what `debug-server-hierarchy-views.md` step 5's occupancy-against-capacity plot was missing;
+     the plot itself comes with step 4's windows.
+   - **Built** (#1023's step 2 PR): one resource per pool, not per slot (above); the DRAM channel's banks and
+     request queue too; `structure_check.py`'s S5 checks the ids and the new capacities.
 3. **Causes in `.dflow` v8.**
    - `causes.bin` (§3.2) and a STREAM's every operand tile.
    - The Streamer reports its gates for every node (`AflowFire`, not only when aflow records).

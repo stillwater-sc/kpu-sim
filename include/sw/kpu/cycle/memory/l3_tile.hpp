@@ -340,6 +340,10 @@ public:
 
     // Queries, for the tests and the cross-component invariants.
     [[nodiscard]] const Config& config() const { return config_; }
+    // Its slots, each a tile of slot_bytes (#1023).
+    [[nodiscard]] std::vector<Station> stations() const override {
+        return {{"slots", "slot_pool", {{"slots", config_.slots}, {"slot_bytes", config_.slot_bytes}, {"banks", config_.banks}}}};
+    }
     [[nodiscard]] SlotState state(std::uint32_t slot) const { return slots_.at(slot).state; }
     [[nodiscard]] bool live(std::uint32_t slot) const { return state(slot) != SlotState::Free; }
     [[nodiscard]] bool ready(std::uint32_t slot) const { return state(slot) == SlotState::Ready; }

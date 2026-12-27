@@ -403,6 +403,10 @@ public:
     }
 
     [[nodiscard]] const Config& config() const { return config_; }
+    // Its PEs' registers: R x C, the operands' width (#1023).
+    [[nodiscard]] std::vector<Station> stations() const override {
+        return {{"pes", "pe_grid", {{"rows", config_.rows}, {"cols", config_.cols}, {"operand_bits", 8ull * config_.element_bytes}}}};
+    }
     [[nodiscard]] const std::vector<Mac>& macs() const { return macs_; }
     [[nodiscard]] const std::vector<Launch>& launches() const { return launches_; }
     // PE(i, j)'s multiplies over the run: its utilization's numerator.

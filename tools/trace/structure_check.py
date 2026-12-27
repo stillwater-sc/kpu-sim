@@ -23,8 +23,9 @@ Invariants (the spec's §4):
     S3 tree        every parent names a block, and the tree has no cycle
     S4 references  channel ends, node blocks, resources' block ids, links' ends (nodes of their
                    own network), and the link blocks a link names as its carriers all exist
-    S5 resources   every resource kind is known, its numeric fields are non-negative numbers, and
-                   a memory's bytes agrees with depth x width_bits / 8 when all three are given
+    S5 resources   every resource kind is known, its numeric fields are non-negative numbers, a
+                   memory's bytes agrees with depth x width_bits / 8 when all three are given, and
+                   a block's resource ids (its stations, #1023) are strings, unique within it
     F1 inside      a placed block lies inside its placed parent and inside the die (1 um slack)
     F2 area        silicon + whitespace equals the die's area, and the die's area is width x
                    height (0.1%)
@@ -51,7 +52,7 @@ KINDS = {
 }
 RESOURCES = {
     "memory": ("bytes", "depth", "width_bits", "read_ports", "write_ports", "banks", "latency_cycles"),
-    "slot_pool": ("slots",),
+    "slot_pool": ("slots", "slot_bytes", "rows_per_slot", "row_bytes", "banks", "read_ports", "write_ports"),
     "queue": ("depth",),
     "stream_buffer": ("count", "depth", "credits"),
     "result_buffer": ("count", "depth", "credits"),
@@ -145,7 +146,16 @@ class Checker:
                         self.fail("S4", f"network '{n.get('id')}' link '{ln.get('id')}': carrier {c!r} is not a link block")
         # S5
         for bid, b in self.blocks.items():
+            seen = set()
             for res in b.get("resources", []):
+                if "id" in res:
+                    rid = res["id"]
+                    if not isinstance(rid, str) or not rid:
+                        self.fail("S5", f"block '{bid}': a resource id {rid!r} is not a non-empty string")
+                    elif rid in seen:
+                        self.fail("S5", f"block '{bid}': resource id '{rid}' is not unique")
+                    else:
+                        seen.add(rid)
                 k = res.get("kind")
                 if k not in RESOURCES:
                     self.fail("S5", f"block '{bid}': resource kind '{k}' is not known")

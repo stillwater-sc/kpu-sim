@@ -107,6 +107,17 @@ def main(samples: str) -> int:
     clean = copy.deepcopy(rtl)
     clean["blocks"][1].setdefault("resources", []).append({"kind": "memory", "bytes": 128, "depth": 16, "width_bits": 64})
     expect(not structure_check.check(clean), "S5: a consistent memory is accepted")
+    # Stations (#1023): a resource id is unique within its block, and a slot pool's capacities are numbers.
+    station = {"id": "slots", "kind": "slot_pool", "slots": 4, "rows_per_slot": 256, "row_bytes": 64, "banks": 4}
+    clean = copy.deepcopy(rtl)
+    clean["blocks"][1].setdefault("resources", []).append(dict(station))
+    expect(not structure_check.check(clean), "S5: a station with its capacities is accepted")
+    expect("S5" in broken(rtl, lambda r: r["blocks"][1].setdefault("resources", []).extend([dict(station), dict(station)])),
+           "S5: two stations of one block with one id")
+    expect("S5" in broken(rtl, lambda r: r["blocks"][1].setdefault("resources", []).append(dict(station, rows_per_slot=-1))),
+           "S5: a negative slot capacity")
+    expect("S5" in broken(rtl, lambda r: r["blocks"][1].setdefault("resources", []).append(dict(station, id=""))),
+           "S5: an empty station id")
 
     def outside(r):
         b = next(x for x in r["blocks"] if x.get("parent") and x.get("rect"))
