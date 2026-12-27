@@ -1,0 +1,231 @@
+// ============================================================================
+// tests/cycle/test_cycle_causes.cpp
+// What opened each gate, as the components record it (#1023, step 3a of
+// docs/plans/station-view-and-dependency-flows.md; cause.hpp): every Streamer command's and BlockMover item's gates,
+// each with the item that opened it. A cause is checked against the item it names, never against a guess from tile
+// identity or order: a STREAM's operand names a Move or a result write of that operand's tile, finished before the
+// token arrived; a Move's credit names the consumer that released the slot; the gates that set an item's start open
+// at its start.
+//
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
+// ============================================================================
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <nlohmann/json.hpp>
+
+#include <sw/kpu/cycle/system/run_distributed.hpp>
+#include <sw/kpu/program/csp/distributed_behavioral.hpp>
+#include <sw/kpu/program/csp/gen/distributed_elementwise.hpp>
+#include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
+#include <sw/kpu/program/csp/lang/distributed_text.hpp>
+#include <sw/kpu/program/platform/deployment_json.hpp>
+
+#include <algorithm>
+#include <cstdint>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using namespace sw::kpu::cycle;
+namespace dist = sw::kpu::program::csp;
+namespace pf = sw::kpu::program::platform;
+
+namespace {
+
+struct Tally {
+    std::size_t operands = 0;       // operand gates checked, each naming its writer
+    std::size_t credits = 0;        // Move credits from a Release, checked
+    std::size_t result_slots = 0;   // Streamer result-slot credits from a Release, checked
+    std::size_t drains = 0;         // Writeback data gates, checked
+};
+
+// Every recorded cause on node `n`, against the item it names.
+void check_node(const DmmMachine& m, const DmmProgram& prog, std::uint32_t n, Tally& tally) {
+    const L3Node& node = m.node(n);
+    std::map<std::uint32_t, const BlockMover*> port;
+    for (const NodeMover mv : {NodeMover::A, NodeMover::B, NodeMover::X, NodeMover::C}) port[l2_port(mv)] = &node.mover(mv);
+    const Streamer* st = node.streamer();
+    REQUIRE(st != nullptr);
+    const std::vector<StreamerCommand>& cmds = prog.nodes.at(n).commands;
+    const auto& recs = st->records();
+
+    // The item a cause names, as the start of its span and its tile, or none when it names nothing on this node.
+    const auto mover_span = [&](const EventRef& r) -> const BlockMover::Span& {
+        REQUIRE(r.unit == EventRef::Unit::Mover);
+        REQUIRE(port.count(r.port));
+        REQUIRE(r.index < port.at(r.port)->spans().size());
+        return port.at(r.port)->spans()[r.index];
+    };
+    const auto started_at = [&](const EventRef& r) -> Picoseconds {
+        if (r.unit == EventRef::Unit::Mover) return port.at(r.port)->domain().edge(mover_span(r).started);
+        REQUIRE(r.unit == EventRef::Unit::Streamer);
+        REQUIRE(r.index < recs.size());
+        return st->domain().edge(recs[r.index].accepted);
+    };
+    // A consumer of L2 slot `slot`, whose release freed it: a Writeback of the slot, or a command that read it. Never
+    // its writer: a Release waits for the tile's consumers, so the one done last opened the credit.
+    const auto consumer_of = [&](const EventRef& by, std::uint32_t slot) {
+        if (by.unit == EventRef::Unit::Mover) {
+            const BlockMover::Span& s = mover_span(by);
+            CHECK(s.kind == L2Action::Kind::Writeback);
+            CHECK(prog.nodes.at(n).l2.at(s.ticket).slot == slot);
+        } else {
+            REQUIRE(by.unit == EventRef::Unit::Streamer);
+            REQUIRE(by.index < cmds.size());
+            const StreamerCommand& k = cmds[by.index];
+            const auto reads = [&](const StreamerCommand::Operand& o) { return o.lanes > 0 && o.slot == slot; };
+            CHECK((reads(k.a) || reads(k.b) || reads(k.init) || reads(k.halo2)));
+        }
+    };
+    // A writer of `tile`: a Move of it, finished before `at`, or a command (before `before`) whose result it is.
+    const auto writer_of = [&](const EventRef& by, const TileID& tile, Picoseconds at, std::uint32_t before) {
+        if (by.unit == EventRef::Unit::Mover) {
+            const BlockMover::Span& s = mover_span(by);
+            CHECK(s.kind == L2Action::Kind::Move);
+            CHECK(s.tile == tile);
+            REQUIRE(s.completed);
+            CHECK(port.at(by.port)->domain().edge(*s.completed) <= at);
+        } else {
+            REQUIRE(by.unit == EventRef::Unit::Combiner);
+            REQUIRE(by.index < before);
+            REQUIRE(cmds.at(by.index).result);
+            CHECK(cmds.at(by.index).result->tile == tile);
+        }
+    };
+
+    for (std::uint32_t c = 0; c < recs.size() && c < cmds.size(); ++c) {
+        const Streamer::Record& r = recs[c];
+        if (!r.completed && r.accepted == 0) continue;   // never fired
+        const StreamerCommand& cmd = cmds[c];
+        CAPTURE(n, c);
+        REQUIRE(!r.causes.empty());
+        Picoseconds latest = 0;
+        for (const Cause& k : r.causes) latest = std::max(latest, k.at);
+        CHECK(latest == st->domain().edge(r.accepted));   // it fired in the clock its last gate opened
+        std::map<Gate, const Cause*> gate;
+        for (const Cause& k : r.causes) {
+            CHECK(gate.emplace(k.gate, &k).second);   // a gate once
+            CHECK(k.at <= st->domain().edge(r.accepted));
+        }
+        REQUIRE(gate.count(Gate::Order));
+        CHECK(gate.at(Gate::Order)->kind == CauseKind::Order);
+        CHECK(gate.at(Gate::Order)->by == (c > 0 ? EventRef{EventRef::Unit::Streamer, 0, c - 1} : EventRef{}));
+        // Every operand it reads from L2 names the writer that made its slot READY with that operand's tile.
+        const auto operand = [&](Gate g, const StreamerCommand::Operand& o) {
+            if (o.lanes == 0 || cmd.pass) return;
+            REQUIRE(gate.count(g));
+            const Cause& k = *gate.at(g);
+            CHECK(k.kind == CauseKind::Data);
+            REQUIRE(k.by);
+            writer_of(k.by, o.tile, k.at, c);
+            ++tally.operands;
+        };
+        operand(Gate::A, cmd.a);
+        operand(Gate::B, cmd.b);
+        operand(Gate::Init, cmd.init);
+        operand(Gate::Halo, cmd.halo2);
+        if (gate.count(Gate::Slot) && gate.at(Gate::Slot)->by) {   // a result slot freed by a Release, not held
+            const Cause& k = *gate.at(Gate::Slot);
+            CHECK(k.kind == CauseKind::Credit);
+            CHECK(started_at(k.by) <= k.at);
+            consumer_of(k.by, cmd.result->slot);
+            ++tally.result_slots;
+        }
+    }
+
+    for (const auto& [p, bm] : port) {
+        const auto& spans = bm->spans();
+        for (std::size_t i = 0; i < spans.size(); ++i) {
+            const BlockMover::Span& s = spans[i];
+            CAPTURE(n, p, i);
+            std::map<Gate, const Cause*> gate;
+            for (const Cause& k : s.causes) CHECK(gate.emplace(k.gate, &k).second);
+            REQUIRE(gate.count(Gate::Order));
+            CHECK(gate.at(Gate::Order)->by ==
+                  (i > 0 ? EventRef{EventRef::Unit::Mover, p, static_cast<std::uint32_t>(i - 1)} : EventRef{}));
+            // It started in the clock the later of its order and credit gates opened.
+            Picoseconds latest = gate.at(Gate::Order)->at;
+            if (gate.count(Gate::Credit)) latest = std::max(latest, gate.at(Gate::Credit)->at);
+            CHECK(latest == bm->domain().edge(s.started));
+            if (s.kind == L2Action::Kind::Move) {
+                REQUIRE(gate.count(Gate::Credit));
+                const Cause& k = *gate.at(Gate::Credit);
+                CHECK(k.kind == CauseKind::Credit);
+                if (k.by) {   // freed by a Release: its consumer done last started before the credit came
+                    CHECK(started_at(k.by) <= k.at);
+                    consumer_of(k.by, prog.nodes.at(n).l2.at(s.ticket).slot);
+                    ++tally.credits;
+                }
+            } else {
+                // A Writeback drains the tile its slot holds: its first row names that tile's writer.
+                REQUIRE(gate.count(Gate::Data));
+                const Cause& k = *gate.at(Gate::Data);
+                CHECK(k.kind == CauseKind::Data);
+                REQUIRE(k.by);
+                writer_of(k.by, s.tile, k.at, static_cast<std::uint32_t>(cmds.size()));
+                CHECK(k.at >= bm->domain().edge(s.started));
+                ++tally.drains;
+            }
+        }
+    }
+}
+
+std::string text_of(const std::string& path) {
+    std::ifstream in(path);
+    REQUIRE(in);
+    std::ostringstream o;
+    o << in.rdbuf();
+    return o.str();
+}
+
+// `deck`: a deployment under tests/program/deploy, its file name.
+Tally run_and_check(const dist::DistributedProgram& p, const std::string& deck) {
+    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/" + deck);
+    const pf::DeviceSpecification& d = s.device(0);
+    dist::DistributedBehavioral lb;
+    lb.run(p, dist::distributed_inputs(p, 1));
+    const DistributedPlan plan = plan_distributed(p, d, lb.executed());
+    DmmMachine m(d, plan.program, {});
+    REQUIRE(m.sim().run_until_idle(100'000'000));
+    Tally t;
+    for (std::uint32_t n = 0; n < plan.program.nodes.size(); ++n)
+        if (m.node(n).streamer()) check_node(m, plan.program, n, t);
+    return t;
+}
+
+}  // namespace
+
+TEST_CASE("Causes: every gate names the item that opened it (#1023)", "[cycle][dmm][causes]") {
+    const std::string deck = GENERATE(std::string("kpu_dmm_1x1"), std::string("kpu_dmm_2x2"));
+    const std::string which = GENERATE(std::string("gemm"), std::string("add"));
+    CAPTURE(deck, which);
+    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/" + deck + ".json");
+    // Each node runs several tiles, so it reuses its L2 slots and its Moves wait for Releases: a gemm whose K is two
+    // tiles, and an add of four tiles a node on 2x2.
+    const dist::DistributedProgram p = which == "gemm" ? dist::gen::generate_distributed_gemm({32, 32, 32, 16}, s.device(0))
+                                                       : dist::gen::generate_distributed_add({64, 64, 16}, s.device(0));
+    const Tally t = run_and_check(p, deck + ".json");
+    // Not vacuous: operands, drains and credits from a Release were all checked.
+    CHECK(t.operands > 0);
+    CHECK(t.drains > 0);
+    CHECK(t.credits + t.result_slots > 0);
+}
+
+TEST_CASE("Causes: the movement ladder's streams, passes and collects name their operands' writers (#1023)",
+          "[cycle][dmm][causes][ladder]") {
+    // The rungs with the L1 stations (#962): a stream's operand from L2, a pass's held lanes (which name no writer),
+    // and a collect's result write, drained by a Writeback that names it.
+    const std::string rung =
+        GENERATE(std::string("m6_stream"), std::string("m6_stream_pass"), std::string("m7_pass_collect"),
+                 std::string("m7a_collect"), std::string("m7b_collect_relu"));
+    CAPTURE(rung);
+    const std::string dir = std::string(KPU_SOURCE_DIR) + "/tests/program/ladder/";
+    const nlohmann::json e = nlohmann::json::parse(text_of(dir + rung + ".expect.json"));
+    const dist::DistributedProgram p = dist::lang::parse_distributed(text_of(dir + rung + ".dcsp"));
+    const Tally t = run_and_check(p, e.at("deck").get<std::string>());
+    CHECK(t.operands > 0);
+}

@@ -551,6 +551,8 @@ private:
         for (std::uint32_t k = 0; k < 4; ++k) v |= std::uint32_t(part[at % rb + k]) << (8 * k);
         return v;
     }
+    // Its rows' writer (cause.hpp): the command whose result tile they are, so the slot's READY names it.
+    [[nodiscard]] static EventRef by(const Tile& t) { return {EventRef::Unit::Combiner, 0, t.command}; }
     // A vector row: rows row·N .. row·N + N − 1 of its tile (#941), the first now, the rest a clock each (vector_part).
     void write_vector_row(Cycle now, const Tile& t, std::uint32_t row, std::vector<std::uint8_t> bytes, bool& moved) {
         const std::size_t rb = config_.row_bytes;
@@ -558,7 +560,7 @@ private:
             vout_.push_back(L2RowWrite{0, t.slot, row * t.span + c, t.l2_rows(), t.tile,
                                        std::vector<std::uint8_t>(bytes.begin() + std::ptrdiff_t(c * rb),
                                                                  bytes.begin() + std::ptrdiff_t((c + 1) * rb)),
-                                       t.merge});
+                                       t.merge, by(t)});
         vout_row_ = row;
         vector_part(now, moved);
     }
@@ -653,7 +655,7 @@ private:
             writes_->push(now, L2RowWrite{++id_, t.slot, row * t.span + c, t.l2_rows(), t.tile,
                                           std::vector<std::uint8_t>(bytes.begin() + std::size_t(c) * rb,
                                                                     bytes.begin() + std::size_t(c + 1) * rb),
-                                          t.merge});
+                                          t.merge, by(t)});
         if (observer_) observer_->on_row_written(now, t.command, row, p, t.slot, t.merge);
         rec.rows.push_back(now);
         moved = true;
@@ -699,7 +701,7 @@ private:
             if (t.epilogue.relu && negative) v = 0;
             for (std::uint32_t b = 0; b < w; ++b) bytes[std::size_t(e) * w + b] = static_cast<std::uint8_t>(v >> (8 * b));
         }
-        writes_->push(now, L2RowWrite{++id_, t.slot, row, t.l2_rows(), t.tile, std::move(bytes), false});
+        writes_->push(now, L2RowWrite{++id_, t.slot, row, t.l2_rows(), t.tile, std::move(bytes), false, by(t)});
         if (observer_) observer_->on_east_written(now, t.command, row, lane, t.slot);
         if (row == 0) counters().accept();
         rec.rows.push_back(now);

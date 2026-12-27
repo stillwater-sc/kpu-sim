@@ -225,6 +225,16 @@ public:
         std::optional<Cycle> completed;
         // A reduction-ending command's phase (#891): the parity of its end clock, written on its A elements.
         bool phase = false;
+        // What opened its gates as it fired (cause.hpp), for every command, observed or not (#1023, decision 3): the
+        // gates of its AflowFire that are the command's, each with the item that opened it, when its token named one:
+        //   order, interval   the previous command (Order);
+        //   a, b, init, halo  the writer that made the operand's slot READY, from its tile-ready token (Data); a pass's
+        //                     A, its held lanes, names none;
+        //   slot              its result slot's credit, from the Release that freed it (Credit); a merge's staged
+        //                     partial names none;
+        //   drain, buffer     the drain rule (Order) and the L1 vector buffer's room (Credit) name none.
+        // `fired`, the clock it fired, is the latest of them.
+        std::vector<Cause> causes;
     };
     // One read to L2.
     struct Issue {
@@ -315,7 +325,7 @@ public:
                                        (tokens_.size() > t.slot && tokens_[t.slot]
                                             ? ", which still holds " + tokens_[t.slot]->tile.to_string() + "'s"
                                             : std::string()));
-            tokens_[t.slot] = Token{t.tile, t.feeds, now};
+            tokens_[t.slot] = Token{t.tile, t.feeds, now, t.by};
         }
         // The result slots' credits, back from their Releases.
         while (merge_staged_ && merge_staged_->can_pop(now)) {
@@ -330,6 +340,7 @@ public:
                                        (c.slot >= config_.slots ? "does not exist" : "it already holds"));
             held_[c.slot] = true;
             held_at_[c.slot] = now;
+            held_by_[c.slot] = c.by;
         }
         // Rows back from L2, in the order they were asked for, into the read pipeline.
         while (data_->can_pop(now)) {
@@ -497,7 +508,8 @@ public:
                 throw std::logic_error(where(now) + ": no credit on the read link to L2 for " + std::string(1, p.side) + " lane " +
                               std::to_string(p.lane) + " of command " + std::to_string(p.command) +
                               ": the Streamer reads on its schedule and cannot wait");
-            reads_->push(now, L2RowRead{++id_, p.slot, p.row, p.tile, p.first, p.last, std::nullopt});   // bound by its token
+            reads_->push(now, L2RowRead{++id_, p.slot, p.row, p.tile, p.first, p.last, std::nullopt, false,   // bound by its token
+                                        EventRef{EventRef::Unit::Streamer, 0, p.command}});
             awaited_.push_back({id_, p.side, p.lane, p.command, now, now + config_.read_delay, std::nullopt, false, rows_, p.v,
                                 p.part, p.parts});
             issues_.push_back({now, p.side, p.lane, p.command, p.v});
@@ -659,6 +671,7 @@ private:
         TileID tile;
         std::uint32_t feeds;   // the commands it still admits
         Cycle at = 0;          // the clock it arrived: its commands' tile gate (#879)
+        EventRef by;           // the writer that made the slot READY (cause.hpp)
     };
     struct Last {
         Cycle accepted;
@@ -898,7 +911,9 @@ private:
 
     void fire(Cycle now, const StreamerCommand& c) {
         const std::uint32_t n = static_cast<std::uint32_t>(head_);
-        if (observer_) observer_->on_fire(gates(now, n, c));
+        const AflowFire f = gates(now, n, c);
+        if (observer_) observer_->on_fire(f);
+        note_causes(n, c, f);
         const std::uint32_t reads = std::max(c.a.lanes, c.b.lanes);
         std::vector<Pending> due;
         // An init's rows read first, one a clock; A's and B's then wait a lead of R clocks. Init row i loads
@@ -1034,6 +1049,30 @@ private:
         }
     }
 
+    // Command `n`'s causes (Record::causes), from its gates `f`: taken before fire() changes the tokens they name.
+    void note_causes(std::uint32_t n, const StreamerCommand& c, const AflowFire& f) {
+        std::vector<Cause>& v = records_[n].causes;
+        v.clear();
+        const auto edge = [&](Cycle k) { return domain().edge(k); };
+        const EventRef prev = n > 0 ? EventRef{EventRef::Unit::Streamer, 0, n - 1} : EventRef{};
+        v.push_back({CauseKind::Order, Gate::Order, prev, edge(f.order)});
+        v.push_back({CauseKind::Order, Gate::Interval, prev, edge(f.interval)});
+        const auto operand = [&](Gate g, Cycle at, const StreamerCommand::Operand& o) {
+            if (at == kAflowGateNone) return;
+            const bool token = o.lanes > 0 && !c.pass;   // a pass reads no tile: its A gate is its held lanes
+            v.push_back({CauseKind::Data, g, token ? tokens_[o.slot]->by : EventRef{}, edge(at)});
+        };
+        operand(Gate::A, f.a, c.a);
+        operand(Gate::B, f.b, c.b);
+        operand(Gate::Init, f.init, c.init);
+        operand(Gate::Halo, f.halo, c.halo2);
+        if (f.slot != kAflowGateNone)
+            v.push_back(f.merge ? Cause{CauseKind::Data, Gate::Slot, {}, edge(f.slot)}
+                                : Cause{CauseKind::Credit, Gate::Slot, held_by_[c.result->slot], edge(f.slot)});
+        if (f.drain != kAflowGateNone) v.push_back({CauseKind::Order, Gate::Drain, {}, edge(f.drain)});
+        if (f.buffer != kAflowGateNone) v.push_back({CauseKind::Credit, Gate::Buffer, {}, edge(f.buffer)});
+    }
+
     // Command `n`'s gates as it fires at `now` (array_observer.hpp's AflowFire): taken before fire() changes the state
     // they are read from (the previous command's interval and drain countdown, the operands' tokens, the staged merges).
     [[nodiscard]] AflowFire gates(Cycle now, std::uint32_t n, const StreamerCommand& c) const {
@@ -1088,6 +1127,7 @@ private:
     void clear() {
         staged_.clear();
         held_at_.assign(config_.slots, 0);
+        held_by_.assign(config_.slots, EventRef{});
         fired_.reset();
         buffer_at_.reset();
         pass_at_.reset();
@@ -1142,6 +1182,7 @@ private:
     // The gates' clocks, for the observer (#879): by slot, the credit's last return (0 for a credit held from the
     // start); the previous command's fire clock; the head's first clock with room in the vector buffer.
     std::vector<Cycle> held_at_;
+    std::vector<EventRef> held_by_;   // by slot: the cause of the result credit it holds (none: held from the start)
     std::optional<Cycle> fired_, buffer_at_, pass_at_;
     std::vector<Link<L1Element>*> a_out_, b_out_;
     std::vector<Link<InitElement>*> init_out_;   // the array's south edge (step 2)

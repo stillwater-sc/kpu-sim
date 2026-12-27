@@ -169,6 +169,7 @@ public:
         l3_credits_ = &credits;
         l3_initial_ = std::move(held);
         l3_held_ = l3_initial_;
+        l3_credit_.assign(l3_initial_.size(), {});
     }
 
     void evaluate(Cycle now) override {
@@ -180,6 +181,7 @@ public:
                 throw std::logic_error(where(now) + ": a credit for slot " + std::to_string(c.slot) + ", which " +
                                        (c.slot >= config_.slots ? "does not exist" : "it already holds"));
             held_[c.slot] = true;
+            credit_[c.slot] = {c.by, domain().edge(now)};   // its cause, and when it came (cause.hpp)
         }
         while (l3_credits_ && l3_credits_->can_pop(now)) {
             const SlotCredit c = l3_credits_->pop(now);
@@ -187,6 +189,7 @@ public:
                 throw std::logic_error(where(now) + ": an L3 credit for slot " + std::to_string(c.slot) + ", which " +
                                        (c.slot >= l3_held_.size() ? "does not exist" : "it already holds"));
             l3_held_[c.slot] = true;
+            l3_credit_[c.slot] = {c.by, domain().edge(now)};
         }
         if (head_ == actions_.size()) return;
         const Action& a = actions_[head_];
@@ -215,7 +218,22 @@ public:
             }
             started_ = true;
             counters().accept();
-            spans_.push_back({a.ticket, a.action.kind, a.action.tile, now, std::nullopt});
+            spans_.push_back({a.ticket, a.action.kind, a.action.tile, now, std::nullopt, {}});
+            // Its gates (cause.hpp): the previous item on this port, and the slot credit it spent. A Writeback's data
+            // gate is its first row back from L2 (note_data).
+            Span& sp = spans_.back();
+            if (spans_.size() > 1)
+                sp.causes.push_back({CauseKind::Order, Gate::Order, self(spans_.size() - 2),
+                                     domain().edge(*spans_[spans_.size() - 2].completed + 1)});
+            else
+                sp.causes.push_back({CauseKind::Order, Gate::Order, {}, domain().edge(0)});
+            if (a.action.kind == L2Action::Kind::Move) {
+                const auto& [by, at] = credit_[a.action.slot];
+                sp.causes.push_back({CauseKind::Credit, Gate::Credit, by, at});
+            } else if (l3_credits_ && a.action.l3_slot) {
+                const auto& [by, at] = l3_credit_[*a.action.l3_slot];
+                sp.causes.push_back({CauseKind::Credit, Gate::Credit, by, at});
+            }
         }
         const bool dense = a.action.layout != L2Action::Layout::Strided;
         if (a.action.kind == L2Action::Kind::Move) (dense ? move_dense(now, a.action, moved, waiting) : move(now, a.action, moved, waiting));
@@ -253,6 +271,11 @@ public:
         TileID tile{};
         Cycle started = 0;
         std::optional<Cycle> completed;
+        // What opened its gates (cause.hpp): order, the previous item on this port; credit, the slot's (a Move's L2
+        // slot, a Writeback's L3 slot); data, a Writeback's first row back from L2, which names the slot's writer.
+        // The gates that set `started` are order and credit: a Move's L3 rows (#1023 step 3c) and a Writeback's L2
+        // rows arrive after it starts.
+        std::vector<Cause> causes;
     };
     [[nodiscard]] const std::vector<Span>& spans() const { return spans_; }
 
@@ -318,7 +341,7 @@ private:
             if (l2_writes_->can_push(now)) {
                 Row r = std::move(rows_.front());
                 rows_.pop_front();
-                l2_writes_->push(now, L2RowWrite{++id_, a.slot, r.row, a.rows, a.tile, std::move(r.bytes)});
+                l2_writes_->push(now, L2RowWrite{++id_, a.slot, r.row, a.rows, a.tile, std::move(r.bytes), false, self()});
                 ++done_;
                 moved = true;
             } else {
@@ -398,6 +421,7 @@ private:
                                        std::to_string(want) + " of " + a.tile.to_string() + " in slot " +
                                        std::to_string(a.slot));
             L2RowData data = l2_data_->pop(now);
+            note_data(now, data);
             rows_.push_back(Row{data.row, std::move(data.bytes), 0});
             moved = true;
         } else if (rows_.empty() && requested_ > done_) {
@@ -407,7 +431,7 @@ private:
         if (requested_ < a.rows && requested_ - done_ < config_.read_window) {
             if (l2_reads_->can_push(now)) {
                 l2_reads_->push(now, L2RowRead{++id_, a.slot, requested_, a.tile, requested_ == 0, requested_ + 1 == a.rows,
-                                               actions_[head_].residency});
+                                               actions_[head_].residency, false, self()});
                 ++requested_;
                 moved = true;
             } else {
@@ -449,7 +473,7 @@ private:
                         std::copy(tile_.begin() + (std::size_t(from) * n + k0) * e,
                                   tile_.begin() + (std::size_t(from) * n + k1) * e, row.begin());
                     }
-                    l2_writes_->push(now, L2RowWrite{++id_, a.slot, done_, a.rows, a.tile, std::move(row)});
+                    l2_writes_->push(now, L2RowWrite{++id_, a.slot, done_, a.rows, a.tile, std::move(row), false, self()});
                     ++done_;
                     moved = true;
                 } else {
@@ -559,6 +583,7 @@ private:
                                        std::to_string(done_) + " of " + a.tile.to_string() + " in slot " +
                                        std::to_string(a.slot));
             const L2RowData data = l2_data_->pop(now);
+            note_data(now, data);
             const std::uint32_t c = done_ % N;
             const std::uint32_t take =
                 N == 1 ? lane : (std::min(a.lane_elements(), (c + 1) * E) - c * E) * a.element_bytes;
@@ -575,7 +600,7 @@ private:
         if (requested_ < a.rows && requested_ - done_ < config_.read_window) {
             if (l2_reads_->can_push(now)) {
                 l2_reads_->push(now, L2RowRead{++id_, a.slot, requested_, a.tile, requested_ == 0, requested_ + 1 == a.rows,
-                                               actions_[head_].residency});
+                                               actions_[head_].residency, false, self()});
                 ++requested_;
                 moved = true;
             } else {
@@ -584,8 +609,21 @@ private:
         }
     }
 
+    // This port's item `span` (cause.hpp); its current one by default.
+    [[nodiscard]] EventRef self(std::optional<std::size_t> span = std::nullopt) const {
+        return {EventRef::Unit::Mover, config_.port, static_cast<std::uint32_t>(span ? *span : spans_.size() - 1)};
+    }
+    // A Writeback's first row back from L2: its data gate, opened by the slot's writer.
+    void note_data(Cycle now, const L2RowData& d) {
+        Span& sp = spans_.back();
+        if (std::none_of(sp.causes.begin(), sp.causes.end(), [](const Cause& c) { return c.gate == Gate::Data; }))
+            sp.causes.push_back({CauseKind::Data, Gate::Data, d.by, domain().edge(now)});
+    }
+
     void clear() {
         spans_.clear();
+        credit_.assign(config_.slots, {});
+        l3_credit_.assign(l3_initial_.size(), {});
         held_.assign(config_.slots, true);
         for (std::uint32_t s = 0; s < config_.slots; ++s) held_[s] = mover_holds_at_start(program_, s, config_.port);
         head_ = 0;
@@ -605,6 +643,8 @@ private:
     std::vector<Action> actions_;
     std::vector<Span> spans_;
     std::vector<bool> held_;     // the slots whose credit the mover holds
+    // By slot: the cause of the credit it holds, and when it came (none and 0: held from the start).
+    std::vector<std::pair<EventRef, Picoseconds>> credit_, l3_credit_;
     std::size_t head_ = 0;
     bool started_ = false;
     std::uint32_t requested_ = 0, done_ = 0;
