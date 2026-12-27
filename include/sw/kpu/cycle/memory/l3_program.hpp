@@ -200,7 +200,7 @@ struct SlotCredit {
     // The consumer whose release freed the slot (cause.hpp): its last reader, or its writer when it had none. A credit
     // held at the start, and a credit from a unit that records no causes yet (the L3 tile, the DMA and mesh ports,
     // #1023 step 3c), carry none.
-    EventRef by;
+    EventRef by{};
 };
 
 }  // namespace sw::kpu::cycle

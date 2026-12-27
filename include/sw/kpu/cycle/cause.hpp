@@ -52,7 +52,7 @@ enum class Gate : std::uint8_t { Order = 0, Interval, A, B, Init, Halo, Slot, Dr
 struct Cause {
     CauseKind kind = CauseKind::Data;
     Gate gate = Gate::Data;
-    EventRef by;            // the item that opened it (Unit::None: none did)
+    EventRef by{};          // the item that opened it (Unit::None: none did)
     Picoseconds at = 0;     // when it opened, at the waiting unit: the edge of the clock its token arrived
 };
 

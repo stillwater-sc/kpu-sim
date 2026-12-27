@@ -234,7 +234,7 @@ public:
                                        std::to_string(t.slot) + ", and the Combiner's merge links are not connected");
             const std::uint32_t l2_rows = t.l2_rows();   // a result row's N L2 rows each (#941)
             while (asked_ < l2_rows && merge_reads_->can_push(now)) {
-                L2RowRead q{++id_, t.slot, asked_, t.tile, asked_ == 0, asked_ + 1 == l2_rows, std::nullopt, true};
+                L2RowRead q{++id_, t.slot, asked_, t.tile, asked_ == 0, asked_ + 1 == l2_rows, std::nullopt, true, {}};
                 merge_reads_->push(now, q);
                 ++asked_;
                 moved = true;
@@ -249,7 +249,7 @@ public:
                 moved = true;
             }
             if (partial_in_ == l2_rows && !token_sent_ && merge_staged_->can_push(now)) {
-                merge_staged_->push(now, SlotCredit{++id_, t.slot});
+                merge_staged_->push(now, SlotCredit{++id_, t.slot, {}});
                 token_sent_ = true;
                 moved = true;
             }

@@ -132,7 +132,7 @@ public:
                 if (c.to != flow_.engine)
                     throw std::logic_error(where(now) + ": a credit for source " + std::to_string(c.to) + ", not engine " +
                                            std::to_string(flow_.engine));
-                engine_credits_->push(now, SlotCredit{++id_, c.slot});
+                engine_credits_->push(now, SlotCredit{++id_, c.slot, {}});   // its cause: #1023 step 3c
                 moved = true;
             } else {
                 waited = true;

@@ -671,7 +671,7 @@ private:
         TileID tile;
         std::uint32_t feeds;   // the commands it still admits
         Cycle at = 0;          // the clock it arrived: its commands' tile gate (#879)
-        EventRef by;           // the writer that made the slot READY (cause.hpp)
+        EventRef by{};           // the writer that made the slot READY (cause.hpp)
     };
     struct Last {
         Cycle accepted;

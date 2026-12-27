@@ -171,7 +171,7 @@ public:
                 const PanelCommand& c = program_[head_];
                 if (requested_ < n_ && reads_->can_push(now)) {   // one request a clock: its read port
                     reads_->push(now, L2RowRead{++id_, c.in.slot, requested_, c.in.tile, requested_ == 0,
-                                                requested_ + 1 == n_, std::nullopt});
+                                                requested_ + 1 == n_, std::nullopt, false, {}});   // the panel unit records no events
                     ++requested_;
                 }
                 while (data_->can_pop(now)) {
@@ -442,14 +442,14 @@ private:
         for (std::uint32_t r = 0; r < n_; ++r) {
             std::vector<std::uint8_t> b(config_.row_bytes, 0);
             std::memcpy(b.data(), &out[std::size_t(r) * n_], std::size_t(n_) * 4);
-            rows_.push_back(L2RowWrite{++id_, c.out.slot, r, n_, c.out.tile, std::move(b), false});
+            rows_.push_back(L2RowWrite{++id_, c.out.slot, r, n_, c.out.tile, std::move(b), false, {}});
         }
         if (c.pivot)
             for (std::uint32_t r = 0; r < n_; ++r) {   // an n x 1 int32 tile: entry r in row r
                 std::vector<std::uint8_t> b(config_.row_bytes, 0);
                 const std::int32_t e = static_cast<std::int32_t>(pivots_[r]);
                 std::memcpy(b.data(), &e, 4);
-                rows_.push_back(L2RowWrite{++id_, c.pivot->slot, r, n_, c.pivot->tile, std::move(b), false});
+                rows_.push_back(L2RowWrite{++id_, c.pivot->slot, r, n_, c.pivot->tile, std::move(b), false, {}});
             }
         phase_ = Phase::Store;
     }

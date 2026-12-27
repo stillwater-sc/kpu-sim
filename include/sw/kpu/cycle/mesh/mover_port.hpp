@@ -108,7 +108,7 @@ public:
         if (cfg_.write_port && credits_) {
             if (const auto freed = store_->credit(*cfg_.write_port)) {
                 if (credits_->can_push(now)) {
-                    credits_->push(now, SlotCredit{++credit_id_, freed->slot});
+                    credits_->push(now, SlotCredit{++credit_id_, freed->slot, {}});   // its cause: #1023 step 3c
                     store_->take_credit(*cfg_.write_port);
                     moved = true;
                 } else {

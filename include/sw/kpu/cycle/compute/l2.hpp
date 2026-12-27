@@ -580,8 +580,8 @@ private:
         std::uint32_t rows = 0;        // the Move's
         std::uint32_t written = 0;
         std::vector<bool> landed;
-        EventRef ready_by;             // the writer whose last row made it READY (cause.hpp)
-        EventRef done_by;              // its latest consumer done
+        EventRef ready_by{};             // the writer whose last row made it READY (cause.hpp)
+        EventRef done_by{};              // its latest consumer done
     };
     struct InFlight {
         Cycle ready_at;
@@ -589,7 +589,7 @@ private:
         bool last;
         L2RowData data;
         bool partial = false;   // the Combiner's read of a partial: no program consumer
-        EventRef reader;        // the read's consumer (cause.hpp)
+        EventRef reader{};        // the read's consumer (cause.hpp)
     };
     // One reader's links, its served reads in order (their ready clocks rise), and its reads in
     // flight by bank.
@@ -739,7 +739,7 @@ private:
         const State st = pool_.state(w.slot);
         if (st == State::Free && !w.merge) {
             pool_op(now, SlotOp::Acquire, w.slot, w.tile);   // FREE -> OWNED: the Move's first row
-            s = Slot{w.tile, w.rows, 0, std::vector<bool>(w.rows, false)};
+            s = Slot{w.tile, w.rows, 0, std::vector<bool>(w.rows, false), {}, {}};
             counters().accept();
         } else if (w.merge && st == State::Ready && s.tile == w.tile && s.written == s.rows) {
             if (w.rows != s.rows)
