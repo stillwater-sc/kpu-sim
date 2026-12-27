@@ -2606,3 +2606,31 @@ TEST_CASE("run_distributed: an operand the array reads cut into vectors, still h
     INFO(report(r));
     CHECK(r.ok);
 }
+
+TEST_CASE("run_distributed: a matmul whose result tiles outrun the L2's writes is refused before it runs (#1018)",
+          "[cycle][dmm][run][gemm]") {
+    // 128 cubed on the 1x1 int8 64 x 64 deck, K's tile 64: four C tiles, each reduced in two calls merged in L2, so a
+    // 64 x 64 int32 result tile (256 L2 rows) ends every 64 clocks, and the deck's 4 banks at 250 MHz take one L2 row a
+    // clock. Before the check, the run faulted at cycle 1450: column 0's north FIFO overflowed its 64 results.
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    dist::gen::DistributedGemm g{128, 128, 128, 64};
+    g.tile_k = 64;
+    const dist::DistributedProgram p = dist::gen::generate_distributed_gemm(g, d);
+    const std::string why = receiver_refusal(p, d);
+    CHECK_THAT(why, ContainsSubstring("node 0's command 3's result tile (64 x 64, K = 64)"));
+    CHECK_THAT(why, ContainsSubstring("north FIFO, which holds 64"));
+    CHECK_THROWS_AS(run_distributed(p, d, dist::distributed_inputs(p, 7)), DistributedUnsupported);
+    // K's tile 128: one call a C tile, so a tile ends every 128 clocks. The deck's L2 still falls behind (it faulted at
+    // cycle 2374), and an L2 that takes a result row a clock (16 banks) keeps up: not refused, and the run gives L-B's C.
+    dist::gen::DistributedGemm g128{128, 128, 128, 64};
+    g128.tile_k = 128;
+    const dist::DistributedProgram q = dist::gen::generate_distributed_gemm(g128, d);
+    CHECK_THAT(receiver_refusal(q, d), ContainsSubstring("north FIFO, which holds 64"));
+    DeviceSpecification wide = d;
+    wide.cluster->compute_tile.l2.banks = 16;
+    wide.l2.banks_per_tile = 16;   // the mesh's view of it, derived from the cluster
+    CHECK(receiver_refusal(q, wide).empty());
+    const DistributedRun r = run_distributed(q, wide, dist::distributed_inputs(q, 7));
+    INFO(report(r));
+    CHECK(r.ok);
+}

@@ -661,6 +661,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A program whose results outrun the L2's writes is refused before it runs** (#1018, #953). On the int8 64 x 64
+  decks a 64-wide int32 result row is 4 L2 rows, and 4 banks at 250 MHz take one L2 row a clock. So back-to-back
+  64 x 64 result tiles (a matmul whose K's tile is below its K, the chunks merged in L2) filled column 0's north FIFO
+  past its 64 results mid-run, at cycle 1450 for 128 cubed on `kpu_dmm_1x1`, while `kpu-csp-gen` wrote the program
+  and L-B, L-T1 and L-T2 ran it. `receiver_drain_refusal` (`combiner.hpp`) now replays the Streamer's firing and column
+  0's FIFOs at the fastest the machine allows, and `run_distributed` and `kpu-csp-gen` refuse the program with the
+  reason. The replay follows:
+  - the Streamer's interval, its drain rule and phases, and a merge's wait for its staged partial;
+  - each command's operand fills at the movers' fastest (`operand_ready`, `run_distributed.hpp`);
+  - the crossing into the L2 with its synchronizers, and the L2's in-order writes, a write port a bank, at every
+    alignment of the L2's clock.
+  
+  Of the issue's seven cases, the four that faulted are refused and the three that ran still run, and the RTL spec's
+  8 x 8 x 16 matmul runs. A sweep runs 120 random sequences through the receiver with a slower L2 (30,000 by hand,
+  `KPU_TRIALS`). Every one that overflowed a FIFO was refused, and about 2 % of those refused would have run. The
+  BlockMovers' writes into the same banks only slow the drain, so the mid-run fault stays the guard for them.
 - **The ladder's records check refuses a malformed sidecar edit as that twin's problem** (#1011, CodeRabbit on
   #1008). Before, three malformed twins went wrong. A negative `nth` picked a record from the end. A non-number in
   `{"add": n}` raised a `TypeError`, and a twin of a record the run lacks raised in `copytree`: both stopped the
