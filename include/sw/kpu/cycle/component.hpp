@@ -20,10 +20,20 @@
 #include <sw/kpu/cycle/counters.hpp>
 #include <sw/kpu/cycle/time.hpp>
 
+#include <cstdint>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace sw::kpu::cycle {
+
+// A station (#1023): a place the component holds values, with its capacity, as its block's resource in the
+// structure record (docs/plans/station-view-and-dependency-flows.md §3.1). `kind` is the record's resource
+// vocabulary (slot_pool, stream_buffer, result_buffer, pe_grid, queue); `fields` its numbers, by the schema's names.
+struct Station {
+    std::string id, kind;
+    std::vector<std::pair<std::string, std::uint64_t>> fields;
+};
 
 class Component {
 public:
@@ -53,6 +63,8 @@ public:
     virtual void reset() {}
     // Its internal state in a line, for the state dump and the deadlock report (none by default).
     [[nodiscard]] virtual std::string describe() const { return {}; }
+    // The places it holds values, with their capacities (none by default): its block's stations (#1023).
+    [[nodiscard]] virtual std::vector<Station> stations() const { return {}; }
 
     [[nodiscard]] ComponentCounters& counters() { return counters_; }
     [[nodiscard]] const ComponentCounters& counters() const { return counters_; }

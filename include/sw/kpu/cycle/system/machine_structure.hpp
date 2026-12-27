@@ -12,6 +12,11 @@
 // `link`. A component or link the builder named no block for, or whose block's parent is not in the
 // record, is refused, naming it: every row a view draws has its place in the tree.
 //
+// And each block that holds values names them, in `resources` (#1023): the component's stations (Component::
+// stations: an L3's and an L2's slots, the L1 stream buffers, the Combiner's FIFOs, the PE registers) and each
+// link's credits, a queue as deep as its capacity, each with its capacity
+// (docs/plans/station-view-and-dependency-flows.md §3.1).
+//
 // And each of the floorplan's network links names, in `blocks`, the machine's links that carry it: the
 // mesh's data and credit links and the periphery's data ring (LinkBase::network). A view draws a
 // link's traffic, its link blocks' counts, where the floorplan draws the link.
@@ -77,11 +82,21 @@ inline std::string machine_structure(const program::platform::DeploymentSpec& sp
         if (!l.network().empty() && l.to() && !l.to()->block().empty())
             carriers.push_back({link_block(l), l.network(), l.from()->block(), l.to()->block()});
     });
+    // The stations: each component's, and each link's credits.
+    std::vector<pf::StructureResource> stations;
+    sim.for_each_component([&](const Component& x) {
+        for (const Station& s : x.stations()) stations.push_back({x.block(), s.id, s.kind, s.fields});
+    });
+    sim.for_each_link([&](const LinkBase& l) {
+        stations.push_back({link_block(l), "credits", "queue", {{"depth", l.capacity()}}});
+    });
     try {
-        return pf::structure_with_carriers(
-            pf::structure_with_blocks(record, added, "machine",
-                                      "cycle core: " + std::to_string(added.size()) + " blocks added, unplaced"),
-            carriers, "carriers");
+        return pf::structure_with_resources(
+            pf::structure_with_carriers(
+                pf::structure_with_blocks(record, added, "machine",
+                                          "cycle core: " + std::to_string(added.size()) + " blocks added, unplaced"),
+                carriers, "carriers"),
+            stations, "stations");
     } catch (const pf::FloorplanError& e) {
         throw std::invalid_argument(std::string("machine_structure: ") + e.what());
     }

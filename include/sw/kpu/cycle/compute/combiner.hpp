@@ -322,6 +322,13 @@ public:
     }
 
     [[nodiscard]] const Config& config() const { return config_; }
+    // Its north FIFOs, two phases a column, each fifo_depth results; and, when the array's east edge feeds it, the
+    // east receiver, a row a link (#1023).
+    [[nodiscard]] std::vector<Station> stations() const override {
+        std::vector<Station> s{{"north", "result_buffer", {{"count", 2ull * config_.cols}, {"depth", config_.fifo_depth}}}};
+        if (!east_in_.empty()) s.push_back({"east", "result_buffer", {{"count", east_in_.size()}}});
+        return s;
+    }
     [[nodiscard]] const std::vector<Record>& records() const { return records_; }
     [[nodiscard]] std::uint64_t dropped() const { return dropped_; }
     // Clocks an array tile's whole row waited in the FIFOs for room in the crossing into the L2.

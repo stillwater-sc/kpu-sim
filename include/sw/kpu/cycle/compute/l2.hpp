@@ -524,6 +524,12 @@ public:
 
     // Queries, for the tests and the cross-component invariants.
     [[nodiscard]] const Config& config() const { return config_; }
+    // Its slots, each a tile of rows_per_slot rows of row_bytes, over its banks and their ports (#1023).
+    [[nodiscard]] std::vector<Station> stations() const override {
+        return {{"slots", "slot_pool",
+                 {{"slots", config_.slots}, {"rows_per_slot", config_.rows_per_slot}, {"row_bytes", config_.row_bytes},
+                  {"banks", config_.banks}, {"read_ports", config_.read_ports}, {"write_ports", config_.write_ports}}}};
+    }
     [[nodiscard]] State state(std::uint32_t slot) const { return pool_.state(slot); }
     [[nodiscard]] bool live(std::uint32_t slot) const { return state(slot) != State::Free; }
     // The consumers reading the slot now (#387's reader count).

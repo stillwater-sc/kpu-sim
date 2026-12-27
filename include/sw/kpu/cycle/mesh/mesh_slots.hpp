@@ -83,6 +83,10 @@ public:
     }
 
     [[nodiscard]] const Config& config() const { return cfg_; }
+    // Its slots, each a tile of slot_bytes (#1023).
+    [[nodiscard]] std::vector<Station> stations() const override {
+        return {{"slots", "slot_pool", {{"slots", cfg_.slots}, {"slot_bytes", cfg_.slot_bytes}, {"banks", cfg_.banks}}}};
+    }
 
     // A tile already resident when the run starts, with `reads` reads before its slot is free (0: held
     // to the end of the program, as `reads 0` states) and no

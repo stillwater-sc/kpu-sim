@@ -179,6 +179,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Stations in the structure record** (#1023, step 2 of `docs/plans/station-view-and-dependency-flows.md`). Every
+  block that holds values now lists them in `resources`, with their capacities, the first input the Station view
+  needs.
+  - **What is listed:** each L3 tile's and L2's slots (a `slot_pool` with its slot count and each slot's bytes, or
+    rows and row bytes, banks and ports); the Streamer's A and B stream buffers; the PE array's registers; the
+    Combiner's north FIFOs (two phases a column) and its east receiver; each DRAM channel's banks and request queue;
+    and every link's credits (a `queue` as deep as its capacity).
+  - **How:** a component states its own (`Component::stations()`), and `machine_structure` attaches them to its block,
+    floorplan blocks included (`structure_with_resources`).
+  - **Checks:** `structure_check.py`'s S5 checks the new capacities and that a block's resource ids are unique.
+    `test_cycle_machine_structure` checks every station on the 1x1, 2x2 and 4x4 meshes against its component and
+    the deck.
 - **The movement ladder checks each rung's aflow** (#1001 step 4). `check_records.py` runs every rung with
   `--aflow on` and requires `aflow_check.py` to pass on its PE-array record, as it does on its tile-flow, domain-flow
   and memory records. M6's pass and M7a/M7b gain records sections, written from their programs. Four aflow twins
