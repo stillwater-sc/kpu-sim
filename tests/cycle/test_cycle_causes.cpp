@@ -98,6 +98,25 @@ void check_node(const DmmMachine& m, const DmmProgram& prog, std::uint32_t n, Ta
         }
     };
 
+    // Which credits came from a Release (CodeRabbit on #1028): a slot's credit is held at the start by its first
+    // producer, for its first use only. Every other use of it, a Move's or a result's, waited for a Release, so its
+    // cause must name the consumer; a cause that names none there is a lost cause, not a credit held from the start.
+    const L2Program& l2 = prog.nodes.at(n).l2;
+    std::map<std::uint32_t, Picoseconds> first_use;   // by L2 slot: the earliest credit taken
+    const auto use = [&](std::uint32_t slot, Picoseconds t) {
+        const auto [it, fresh] = first_use.emplace(slot, t);
+        if (!fresh) it->second = std::min(it->second, t);
+    };
+    for (std::uint32_t c = 0; c < recs.size() && c < cmds.size(); ++c)
+        if ((recs[c].completed || recs[c].accepted != 0) && cmds[c].result && !cmds[c].result->merge)
+            use(cmds[c].result->slot, st->domain().edge(recs[c].accepted));
+    for (const auto& [p, bm] : port)
+        for (const BlockMover::Span& s : bm->spans())
+            if (s.kind == L2Action::Kind::Move) use(l2.at(s.ticket).slot, bm->domain().edge(s.started));
+    const auto released = [&](std::uint32_t slot, Picoseconds t, bool held_at_start) {
+        return !(held_at_start && t == first_use.at(slot));
+    };
+
     for (std::uint32_t c = 0; c < recs.size() && c < cmds.size(); ++c) {
         const Streamer::Record& r = recs[c];
         if (!r.completed && r.accepted == 0) continue;   // never fired
@@ -136,12 +155,19 @@ void check_node(const DmmMachine& m, const DmmProgram& prog, std::uint32_t n, Ta
             REQUIRE(k.by);
             writer_of(k.by, cmd.result->tile, k.at, c);
             ++tally.merges;
-        } else if (gate.count(Gate::Slot) && gate.at(Gate::Slot)->by) {   // a result slot freed by a Release, not held
+        } else if (cmd.result) {
+            REQUIRE(gate.count(Gate::Slot));
             const Cause& k = *gate.at(Gate::Slot);
             CHECK(k.kind == CauseKind::Credit);
-            CHECK(started_at(k.by) <= k.at);
-            consumer_of(k.by, cmd.result->slot);
-            ++tally.result_slots;
+            const std::uint32_t slot = cmd.result->slot;
+            if (released(slot, st->domain().edge(r.accepted), streamer_holds_at_start(l2, slot))) {
+                REQUIRE(k.by);   // freed by a Release: the consumer done last
+                CHECK(started_at(k.by) <= k.at);
+                consumer_of(k.by, slot);
+                ++tally.result_slots;
+            } else {
+                CHECK(!k.by);   // held from the start: no item opened it
+            }
         }
     }
 
@@ -163,10 +189,14 @@ void check_node(const DmmMachine& m, const DmmProgram& prog, std::uint32_t n, Ta
                 REQUIRE(gate.count(Gate::Credit));
                 const Cause& k = *gate.at(Gate::Credit);
                 CHECK(k.kind == CauseKind::Credit);
-                if (k.by) {   // freed by a Release: its consumer done last started before the credit came
+                const std::uint32_t slot = l2.at(s.ticket).slot;
+                if (released(slot, bm->domain().edge(s.started), mover_holds_at_start(l2, slot, p))) {
+                    REQUIRE(k.by);   // freed by a Release: its consumer done last started before the credit came
                     CHECK(started_at(k.by) <= k.at);
-                    consumer_of(k.by, prog.nodes.at(n).l2.at(s.ticket).slot);
+                    consumer_of(k.by, slot);
                     ++tally.credits;
+                } else {
+                    CHECK(!k.by);   // held from the start
                 }
             } else {
                 // A Writeback drains the tile its slot holds: its first row names that tile's writer.
@@ -220,7 +250,8 @@ TEST_CASE("Causes: every gate names the item that opened it (#1023)", "[cycle][d
     // Not vacuous: operands, drains and credits from a Release were all checked.
     CHECK(t.operands > 0);
     CHECK(t.drains > 0);
-    CHECK(t.credits + t.result_slots > 0);
+    CHECK(t.credits > 0);   // each counted on its own: neither kind of Release can stand in for the other
+    if (which == "add") CHECK(t.result_slots > 0);   // its result slots are reused, each freed by its Writeback
     // On 1x1, K's two tiles: each C tile's second call merges into its first, in L2 (2x2 reduces each in the array).
     if (which == "gemm" && deck == "kpu_dmm_1x1") CHECK(t.merges > 0);
 }
