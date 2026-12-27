@@ -27,8 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   write rate, one L2 row per array clock on the int8 64 x 64 decks, so a 64 x 64 int32 result tile takes 256 clocks
   to write (decided 2026-12-27: the schedule spaces its tiles to the drain; the result path is not widened, and the
   Streamer does not wait on it).
-  - **Without `--tile-k`,** K's tile is the smallest of `--tile`, 2 `--tile`, 4 `--tile`, ... and K, dividing K,
-    that the generator places and whose results L-CA's receiver takes (#1018's refusal). It was always `--tile`.
+  - **Without `--tile-k`,** K's tile is the first of `--tile` (as is, as before), then 2 `--tile`, 4 `--tile`, ...
+    dividing K, then K, that the generator places and whose results L-CA's receiver takes (#1018's refusal). It was
+    always `--tile`.
     256³ on `kpu_dmm_2x2` now gets K's tile 256 and runs (10,889 cycles), where 64 was refused. 256³ on `kpu_dmm_1x1`,
     which needed more L3 slots than the tile has at 64, gets 256 and runs too. A program that already fit keeps
     `--tile`. When the choice is not `--tile`, `kpu-csp-gen` says so on stderr, and why.

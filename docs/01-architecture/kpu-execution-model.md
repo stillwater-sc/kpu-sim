@@ -128,11 +128,13 @@ The compute tile's data path is **fixed at design time**, and the program adapts
   array clocks to write, while the array makes it in 64. The crossing and the Combiner's north FIFOs absorb a tile's
   burst; they do not absorb a run of tiles that come faster than that. The result path is not widened to the array's
   rate, and the Streamer does not wait on the drain: results never wait. Instead **the schedule spaces its result
-  tiles to the drain**. `kpu-csp-gen` chooses K's tile, when `--tile-k` is not given, as the smallest of `--tile`,
-  2 `--tile`, 4 `--tile`, ... and K whose results the L2 keeps up with, so each call's reduction is long enough for
-  the tile before it to drain (256³ on the 2x2 deck: 256, not 64). A program that still outruns the drain is
-  refused before it runs, by `kpu-csp-gen` and by `kpu-run` (`receiver_drain_refusal`,
-  `cycle/compute/combiner.hpp`, #1018), naming the command and the FIFO it would overflow.
+  tiles to the drain**. `kpu-csp-gen` chooses K's tile, when `--tile-k` is not given, as the first of `--tile`, then
+  2 `--tile`, 4 `--tile`, ... dividing K, then K, whose results the L2 keeps up with, so each call's reduction is
+  long enough for the tile before it to drain (256³ on the 2x2 deck: 256, not 64). Before a run, `kpu-csp-gen` and
+  `kpu-run` replay the Streamer and the Combiner at the fastest the machine allows (`receiver_drain_refusal`,
+  `cycle/compute/combiner.hpp`, #1018), and refuse a program the replay overflows, naming the command and the FIFO.
+  The replay does not count the BlockMovers' writes into the result banks, which only slow the drain, so it is not a
+  guarantee against every overflow: a FIFO past its depth during the run is still an `L1Fault`.
 - **The algorithm decomposition is the adaptive part.** A larger operator is decomposed into block operators the
   L2/L1/array path executes. L2 holds the set of tiles a *pipelined* block operator needs, so the array's fill and
   drain overlap the next tile's work. Two operands per call is not enough.

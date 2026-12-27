@@ -99,8 +99,8 @@ kpu-run --program mm.csp --deploy tests/program/deploy/kpu_dmm_1x1_s1.json --run
 - **K's tile (`--tile-k <Tk>`, #887):** A in `T x Tk` tiles and B in `Tk x T`, so each call reduces `Tk` of K in the
   PEs. `--tile-k K` writes one call per C tile, the whole reduction in the output-stationary array; a smaller `Tk`
   writes `K / Tk` calls per C tile, merged in L2. A `Tk` whose tiles do not fit an L2 slot (a lane a row: `T` lanes of
-  `Tk` elements) or an L3 slot is refused. Without it, `Tk` is the smallest of `T`, `2T`, `4T`, ... and K, dividing
-  K, that is placed and whose results the L2 writes as fast as the array makes them (#953): the result path drains one
+  `Tk` elements) or an L3 slot is refused. Without it, `Tk` is the first of `T` (as is, with a partial last call
+  when it does not divide K), then `2T`, `4T`, ... dividing K, then K, that is placed and whose results the L2 writes as fast as the array makes them (#953): the result path drains one
   L2 row an array clock, so a 64 x 64 int32 result tile needs about 256 clocks of reduction behind it. `--size 256
   --tile 64` on `kpu_dmm_2x2.json` gets `Tk` 256, and says so on stderr; a program whose `T x T` tiles fit keeps
   them. A schedule that no `Tk` lets drain is refused, naming the first command that overflows. On

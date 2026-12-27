@@ -60,8 +60,8 @@ R"(kpu-csp-gen -- write a CSP program: an operator's canonical schedule on a mes
   --tile-k <Tk>                 matmul, linear: K's tile, A in T x Tk tiles and B in Tk x T, each
                                 call reducing Tk of K in the PEs; --tile-k K is one call per C
                                 tile (#887). Refused unless A's and B's tiles fit an L2 slot (a
-                                lane a row) and an L3 slot. Default: the smallest of --tile,
-                                2 --tile, 4 --tile, ... and K, dividing K, that is placed and
+                                lane a row) and an L3 slot. Default: the first of --tile, then
+                                2 --tile, 4 --tile, ... dividing K, then K, that is placed and
                                 whose results the L2 writes as fast as the array makes them (#953)
   --target <spec.json>          the deployment: a dmm_mesh (its nodes, L3 and L2 slots, and
                                 vector units)                        (required)
@@ -373,8 +373,8 @@ int main(int argc, char** argv) {
                 // Schedule to the drain (#953): the result path writes one L2 row an array clock, so a call's result
                 // tile (a 64 x 64 int32 tile is 256 rows) must be written before the calls after it fill the
                 // Combiner's FIFOs. --tile-k given is kept, and refused if it does not fit. Without it, K's tile is the
-                // smallest of --tile, 2 --tile, 4 --tile, ... and K, each dividing K, that the generator can place and
-                // whose schedule L-CA's receiver takes: a longer reduction a call gives each result tile the time to
+                // first of --tile (as is, a partial last call when it does not divide K, as before #953), then 2 --tile,
+                // 4 --tile, ... dividing K, then K, that the generator can place and whose schedule L-CA's receiver takes: a longer reduction a call gives each result tile the time to
                 // drain, and needs fewer L3 slots.
                 if (a.count("--tile-k")) {
                     text = emit(gen::generate_distributed_gemm(g, spec.device(0)));
