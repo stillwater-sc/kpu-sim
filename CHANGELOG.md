@@ -814,6 +814,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- **Session log, 2026-12-27 (second)** (`docs/sessions/2026-12-27_v0.11_result-drain-schedule-and-station-view-plan.md`):
+  scheduling to the result drain (#1022, closing #953) and the Station view's plan (#1024, #1023). It records the
+  decisions, what went wrong (a stale build, an empty answer taken as a pass, docs that claimed more than the code
+  did), and what is still open (#1025, #1023, #1017).
 - **The plan for the Station view and dependency flows** (`docs/plans/station-view-and-dependency-flows.md`, relates to
   #1023). Stations are every place a value is held, with their capacities, in the structure record. Causes are
   recorded at L-CA, exactly, in `.dflow` version 8: data, credit and order edges, with the gate each opened. New
