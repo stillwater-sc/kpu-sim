@@ -796,6 +796,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- **Session log, 2026-12-27** (`docs/sessions/2026-12-27_v0.11_bist-plan-and-l2-drain-refusal.md`): the BIST plan
+  (#1019) and the L2 drain refusal (#1020, #1018). It records the decisions, what went wrong in the bound and how the
+  sweep and the review found it, and what is still open (#953, #1017).
 - **The plan for SoC BIST strategies in simulation** (`docs/plans/soc-bist-in-simulation.md`, relates to #1017):
   how kpu-sim measures boot-time self-tests before any is generated as RTL. A stuck-at fault plan applied by L-CA's
   components where each value is (link beats, SRAM words, PE registers, FIFOs), with L-B as the fault-free golden
