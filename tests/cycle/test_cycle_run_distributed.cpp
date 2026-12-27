@@ -2634,3 +2634,30 @@ TEST_CASE("run_distributed: a matmul whose result tiles outrun the L2's writes i
     INFO(report(r));
     CHECK(r.ok);
 }
+
+TEST_CASE("operand_ready: a Move waits for its own mover's Moves only (#1018, CodeRabbit on #1020)",
+          "[cycle][dmm][run][gemm]") {
+    // A 256-row Move on mover 0, then a 1-row Move on mover 1: the program lists them in that order, but the movers run
+    // side by side, so the second can be in L2 as soon as its own row is, and the command reading it can fire then.
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    const NodeConfig c = NodeConfig::from(d, 0);
+    using sw::kpu::isa::MatrixID;
+    const TileID big{MatrixID::A, 0, 0, 0}, small{MatrixID::B, 0, 0, 0};
+    NodeProgram prog;
+    L2Action m0, m1;
+    m0.kind = m1.kind = L2Action::Kind::Move;
+    m0.slot = 0, m0.tile = big, m0.rows = 256, m0.mover = 0;
+    m1.slot = 2, m1.tile = small, m1.rows = 1, m1.mover = 1;
+    prog.l2 = {m0, m1};
+    StreamerCommand k;
+    k.b = StreamerCommand::Operand{2, small, 0, 1};
+    k.k = 1;
+    StreamerCommand ka = k;
+    ka.b = StreamerCommand::Operand{};
+    ka.a = StreamerCommand::Operand{0, big, 0, 1};
+    prog.commands = {k, ka};
+    const std::vector<std::int64_t> ready = operand_ready(prog, c, DmmOptions{});
+    REQUIRE(ready.size() == 2);
+    CHECK(ready[0] <= 2);     // its one row, at the mover's fill of 4 entries every 7 clocks
+    CHECK(ready[1] >= 256);   // 256 rows at no more than a row a clock
+}

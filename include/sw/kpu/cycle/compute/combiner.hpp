@@ -950,7 +950,9 @@ inline std::string receiver_drain_refusal(const StreamerProgram& cmds, const Res
         any = true;
     }
     if (!any) return {};
-    const std::int64_t P = std::max<std::int64_t>(1, std::llround(1.0 / d.l2_per_kpu));   // array clocks an L2 clock
+    // Array clocks an L2 clock, rounded up when the ratio is not whole: the replay's L2 then has no more edges than the
+    // machine's, so its drain is never the faster (CodeRabbit on #1020).
+    const std::int64_t P = std::max<std::int64_t>(1, std::int64_t(std::ceil(1.0 / d.l2_per_kpu - 1e-9)));
     const std::uint32_t per_l2_clock = d.banks * d.write_ports;
     const double per_clock = double(per_l2_clock) * d.l2_per_kpu;
     const double reads_per_clock = double(d.banks) * d.read_ports * d.l2_per_kpu;

@@ -1299,8 +1299,9 @@ inline ResultDrain result_drain(const program::platform::DeviceSpecification& d,
 // the fastest the node fills the L2. The fastest a mover fills is the least of its bus (a row a clock, or a row's
 // beats), the L2's write ports, and its crossing into the L2, whose entries turn over in no less than 7 array clocks
 // at the default clocks (seen at the L2's second edge after the push, at least 5 clocks; the credit back 2 clocks
-// later): faster than schedule_rates' 8, so this stays a lower bound. The movers share the L2's write ports. A slot's
-// credit, the L3's and DRAM's delays only make a Move later.
+// later): faster than schedule_rates' 8, so this stays a lower bound. Only a mover's own Moves before it count: the
+// program's order is not the order the movers run in, so another mover's rows bound nothing (CodeRabbit on #1020),
+// and `fill` already holds the write ports. A slot's credit, the L3's and DRAM's delays only make a Move later.
 inline std::vector<std::int64_t> operand_ready(const NodeProgram& prog, const NodeConfig& c, const DmmOptions& o,
                                                std::size_t sync = 2, std::size_t credit_sync = 2) {
     const double per_l2 = o.l2_ghz / o.kpu_ghz;
@@ -1312,13 +1313,10 @@ inline std::vector<std::int64_t> operand_ready(const NodeProgram& prog, const No
     // Each Move's earliest end, by slot, in program order.
     std::map<std::uint32_t, std::vector<std::pair<TileID, std::int64_t>>> moves;
     std::map<std::uint32_t, double> per_mover;
-    double all = 0;
     for (const L2Action& a : prog.l2) {
         if (a.kind != L2Action::Kind::Move) continue;
         per_mover[a.mover] += a.rows;
-        all += a.rows;
-        const double done = std::max(per_mover[a.mover] / fill, all / ports);
-        moves[a.slot].emplace_back(a.tile, std::int64_t(std::ceil(done)));
+        moves[a.slot].emplace_back(a.tile, std::int64_t(std::ceil(per_mover[a.mover] / fill)));
     }
     std::map<std::uint32_t, std::size_t> at;   // each slot's Move the commands have reached
     const auto arrival = [&](std::uint32_t slot, const TileID& tile) -> std::int64_t {

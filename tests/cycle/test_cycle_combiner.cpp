@@ -841,6 +841,11 @@ TEST_CASE("The L2's write rate, checked before anything runs (#1018): back-to-ba
     CHECK(receiver_drain_refusal(shaped({k256, k256, k256, k256}), deck).empty());  // a tile every 256: the L2 keeps up
     // The L2 that would take them: 16 banks, a result row a clock.
     CHECK(receiver_drain_refusal(shaped({k64, k64, k64, k64}), ResultDrain{64, 64, 16, 16, 1, 256, 0.25}).empty());
+    // An L2 at 0.29 of the array's clock: an edge every 3.45 clocks, 1.16 rows a clock, which the replay takes as every 4,
+    // never as every 3 (CodeRabbit on #1020): tiles every 200 clocks need 1.28 rows a clock, so they outrun the machine's
+    // L2, and a replay at 1.33 would let them pass.
+    const Shape k200{64, 64, 200};
+    CHECK_FALSE(receiver_drain_refusal(shaped({k200, k200, k200, k200}), ResultDrain{64, 64, 16, 4, 1, 256, 0.29}).empty());
     // No drain stated: nothing to bound.
     CHECK(receiver_drain_refusal(shaped({k64, k64, k64, k64}), ResultDrain{}).empty());
 }
