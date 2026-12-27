@@ -60,7 +60,9 @@ R"(kpu-csp-gen -- write a CSP program: an operator's canonical schedule on a mes
   --tile-k <Tk>                 matmul, linear: K's tile, A in T x Tk tiles and B in Tk x T, each
                                 call reducing Tk of K in the PEs; --tile-k K is one call per C
                                 tile (#887). Refused unless A's and B's tiles fit an L2 slot (a
-                                lane a row) and an L3 slot                 (default: --tile)
+                                lane a row) and an L3 slot. Default: the smallest of --tile,
+                                2 --tile, 4 --tile, ... and K, dividing K, that is placed and
+                                whose results the L2 writes as fast as the array makes them (#953)
   --target <spec.json>          the deployment: a dmm_mesh (its nodes, L3 and L2 slots, and
                                 vector units)                        (required)
   --dtype <int8|fp32>           matmul and linear: A's and B's number system; C is int32 with
@@ -368,7 +370,52 @@ int main(int argc, char** argv) {
                     g.c_type = "int8";
                     g.acc_type = "int32";
                 }
-                text = emit(gen::generate_distributed_gemm(g, spec.device(0)));
+                // Schedule to the drain (#953): the result path writes one L2 row an array clock, so a call's result
+                // tile (a 64 x 64 int32 tile is 256 rows) must be written before the calls after it fill the
+                // Combiner's FIFOs. --tile-k given is kept, and refused if it does not fit. Without it, K's tile is the
+                // smallest of --tile, 2 --tile, 4 --tile, ... and K, each dividing K, that the generator can place and
+                // whose schedule L-CA's receiver takes: a longer reduction a call gives each result tile the time to
+                // drain, and needs fewer L3 slots.
+                if (a.count("--tile-k")) {
+                    text = emit(gen::generate_distributed_gemm(g, spec.device(0)));
+                } else {
+                    using sw::kpu::program::Dim;
+                    const Dim K = g.k;
+                    std::vector<Dim> ks{0};   // 0 is --tile
+                    for (std::uint64_t t = 2ull * g.tile; t < K; t *= 2)
+                        if (K % t == 0) ks.push_back(static_cast<Dim>(t));
+                    if (K > g.tile && (ks.size() == 1 || ks.back() != K)) ks.push_back(K);
+                    std::string placed, received;   // --tile's own error, and the first refusal: what is reported
+                    Dim chosen = 0;
+                    for (const Dim tk : ks) {
+                        g.tile_k = tk;
+                        csp::DistributedProgram p;
+                        try {
+                            p = gen::generate_distributed_gemm(g, spec.device(0));
+                        } catch (const gen::DistributedGenError& e) {
+                            if (tk == 0) placed = e.what();
+                            continue;
+                        }
+                        const std::string why = cycle::receiver_refusal(p, spec.device(0));
+                        if (why.empty()) {
+                            text = lang::print_distributed(p);
+                            chosen = tk;
+                            break;
+                        }
+                        if (received.empty()) received = why;
+                    }
+                    if (text.empty() && received.empty()) throw std::runtime_error(placed);   // nothing could be placed
+                    if (text.empty())
+                        throw std::runtime_error(
+                            "the schedule's results cannot be received at L-CA: " + received + "; and no K tile of " +
+                            std::to_string(g.tile) + " to " + std::to_string(K) + " gives each result tile the time " +
+                            "to drain at one L2 row an array clock (#953)");
+                    if (chosen != 0)
+                        std::cerr << "kpu-csp-gen: K's tile is " << chosen << ", not --tile's " << g.tile << ": "
+                                  << (received.empty() ? "a shorter one is not placed (" + placed + ")"
+                                                       : std::string("with a shorter one, the results outrun the L2's writes (#953)"))
+                                  << "\n";
+                }
             }
         } catch (const std::exception& e) {
             std::cerr << "kpu-csp-gen: " << e.what() << "\n";

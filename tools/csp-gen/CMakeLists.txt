@@ -290,6 +290,42 @@ if(KPU_BUILD_TESTS)
             -DMUST_MATCH=channel.fa0.:.bm.a.0..->.l2.0..slots.0,.1[.;].*channel.fb0.:.bm.b.0..->.l2.0..slots.2,.3[.;].*channel.cc0.:.cf.0..->.l2.0..slots.4,.5[.;]
             -P ${_expect}
     )
+    # Schedule to the drain (#953): the result path writes one L2 row an array clock, so without --tile-k, K's tile is
+    # the smallest that lets each 64 x 64 int32 result tile (256 L2 rows) drain before the next ones fill the FIFOs.
+    add_test(NAME csp_gen_distributed_k_tile_to_drain
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:csp-gen>
+            -DARGS=--algo$<SEMICOLON>matmul$<SEMICOLON>--size$<SEMICOLON>256$<SEMICOLON>--tile$<SEMICOLON>64$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_dmm_2x2.json$<SEMICOLON>--distributed
+            -DEXPECT_CODE=0
+            -DMUST_MATCH=tensor.A.256,256..int8.tile.64x256.*K.s.tile.is.256,.not.--tile.s.64:.with.a.shorter.one,.the.results.outrun
+            -P ${_expect}
+    )
+    add_test(NAME csp_gen_distributed_k_tile_stays
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:csp-gen>
+            -DARGS=--algo$<SEMICOLON>matmul$<SEMICOLON>--size$<SEMICOLON>128$<SEMICOLON>--tile$<SEMICOLON>64$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_dmm_2x2.json$<SEMICOLON>--distributed
+            -DEXPECT_CODE=0
+            -DMUST_MATCH=tensor.A.128,128..int8.tile.64x64.in
+            -DMUST_NOT_MATCH=K.s.tile.is
+            -P ${_expect}
+    )
+    add_test(NAME csp_gen_distributed_refuses_no_drain
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:csp-gen>
+            -DARGS=--algo$<SEMICOLON>matmul$<SEMICOLON>--size$<SEMICOLON>128$<SEMICOLON>--tile$<SEMICOLON>64$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_dmm_1x1.json$<SEMICOLON>--distributed
+            -DEXPECT_CODE=1
+            -DMUST_MATCH=cannot.be.received.at.L-CA.*no.K.tile.of.64.to.128.gives.each.result.tile.the.time.to.drain
+            -P ${_expect}
+    )
+    add_test(NAME csp_gen_distributed_tile_k_kept
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:csp-gen>
+            -DARGS=--algo$<SEMICOLON>matmul$<SEMICOLON>--size$<SEMICOLON>256$<SEMICOLON>--tile$<SEMICOLON>64$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_dmm_2x2.json$<SEMICOLON>--distributed$<SEMICOLON>--tile-k$<SEMICOLON>64
+            -DEXPECT_CODE=1
+            -DMUST_MATCH=cannot.be.received.at.L-CA.*K.=.64
+            -DMUST_NOT_MATCH=no.K.tile|K.s.tile.is
+            -P ${_expect}
+    )
     add_test(NAME csp_gen_distributed_refuses_act_on_matmul
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:csp-gen>
@@ -313,6 +349,7 @@ if(KPU_BUILD_TESTS)
         csp_gen_distributed_chained csp_gen_distributed_append csp_gen_distributed_gather
         csp_gen_distributed_linear csp_gen_distributed_requant_channels csp_gen_distributed_refuses_act_on_matmul
         csp_gen_distributed_refuses_requant_range csp_gen_distributed_subblocks csp_gen_distributed_refuses_subblock csp_gen_distributed_refuses_huge_subblock
-        csp_gen_distributed_refuses_signed_subblock csp_gen_distributed_l2_buffers
+        csp_gen_distributed_refuses_signed_subblock csp_gen_distributed_l2_buffers csp_gen_distributed_k_tile_to_drain
+        csp_gen_distributed_k_tile_stays csp_gen_distributed_refuses_no_drain csp_gen_distributed_tile_k_kept
         PROPERTIES LABELS "program;csp;distributed;gen")
 endif()

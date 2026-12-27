@@ -99,7 +99,12 @@ kpu-run --program mm.csp --deploy tests/program/deploy/kpu_dmm_1x1_s1.json --run
 - **K's tile (`--tile-k <Tk>`, #887):** A in `T x Tk` tiles and B in `Tk x T`, so each call reduces `Tk` of K in the
   PEs. `--tile-k K` writes one call per C tile, the whole reduction in the output-stationary array; a smaller `Tk`
   writes `K / Tk` calls per C tile, merged in L2. A `Tk` whose tiles do not fit an L2 slot (a lane a row: `T` lanes of
-  `Tk` elements) or an L3 slot is refused. Without it, every tile is `T x T`. On `kpu_dmm_1x1_pe16.json`'s 16 x 16
+  `Tk` elements) or an L3 slot is refused. Without it, `Tk` is the smallest of `T`, `2T`, `4T`, ... and K, dividing
+  K, that is placed and whose results the L2 writes as fast as the array makes them (#953): the result path drains one
+  L2 row an array clock, so a 64 x 64 int32 result tile needs about 256 clocks of reduction behind it. `--size 256
+  --tile 64` on `kpu_dmm_2x2.json` gets `Tk` 256, and says so on stderr; a program whose `T x T` tiles fit keeps
+  them. A schedule that no `Tk` lets drain is refused, naming the first command that overflows. On
+  `kpu_dmm_1x1_pe16.json`'s 16 x 16
   array, `--m 32 --n 32 --k 64 --tile 16 --tile-k 64` takes 644 clocks at L-CA, and without `--tile-k` 1936.
 - **Every program is `csp 2`,** the one program format (the one-format migration, M5-3b). `--distributed` is
   accepted, and no longer needed. The flat format's options are refused by name:
