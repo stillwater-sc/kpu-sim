@@ -60,7 +60,9 @@ R"(kpu-csp-gen -- write a CSP program: an operator's canonical schedule on a mes
   --tile-k <Tk>                 matmul, linear: K's tile, A in T x Tk tiles and B in Tk x T, each
                                 call reducing Tk of K in the PEs; --tile-k K is one call per C
                                 tile (#887). Refused unless A's and B's tiles fit an L2 slot (a
-                                lane a row) and an L3 slot                 (default: --tile)
+                                lane a row) and an L3 slot. Default: the first of --tile, then
+                                2 --tile, 4 --tile, ... dividing K, then K, that is placed and
+                                whose results the L2 writes as fast as the array makes them (#953)
   --target <spec.json>          the deployment: a dmm_mesh (its nodes, L3 and L2 slots, and
                                 vector units)                        (required)
   --dtype <int8|fp32>           matmul and linear: A's and B's number system; C is int32 with
@@ -207,8 +209,21 @@ int main(int argc, char** argv) {
             // A program is written only if L-CA's receiving buffer can hold its tiles' results (#891): L-B runs it once
             // for the order L-CA plans in, and a sequence that can put more tiles of one phase in a node's receiver than
             // it holds is refused with the reason (docs/plans/result-path.md §3.3).
+            // receiver_refusal's empty answer is a pass only for a program L-CA plans: for one it cannot (a structure
+            // it refuses, or a feature it does not run, such as an int32 accumulator to requantize), the receiver is
+            // not checked at all. Such a program is still written, for the levels that run it, with a note that says so
+            // (CodeRabbit on #1022).
+            const auto unplanned = [&](const csp::DistributedProgram& p) {
+                if (std::string why = csp::validate_structure(p); !why.empty()) return why;
+                return cycle::unsupported(p, spec.device(0));
+            };
+            const auto note_unchecked = [](const std::string& why) {
+                std::cerr << "kpu-csp-gen: the schedule's results are not checked against L-CA's receiver: L-CA does not "
+                             "run this program (" << why << ")\n";
+            };
             const auto emit = [&](const csp::DistributedProgram& p) {
-                if (std::string why = cycle::receiver_refusal(p, spec.device(0)); !why.empty())
+                if (std::string why = unplanned(p); !why.empty()) note_unchecked(why);
+                else if (std::string why = cycle::receiver_refusal(p, spec.device(0)); !why.empty())
                     throw std::runtime_error("the schedule's results cannot be received at L-CA: " + why);
                 return lang::print_distributed(p);
             };
@@ -368,7 +383,59 @@ int main(int argc, char** argv) {
                     g.c_type = "int8";
                     g.acc_type = "int32";
                 }
-                text = emit(gen::generate_distributed_gemm(g, spec.device(0)));
+                // Schedule to the drain (#953): the result path writes one L2 row an array clock, so a call's result
+                // tile (a 64 x 64 int32 tile is 256 rows) must be written before the calls after it fill the
+                // Combiner's FIFOs. --tile-k given is kept, and refused if it does not fit. Without it, K's tile is the
+                // first of --tile (as is, a partial last call when it does not divide K, as before #953), then 2 --tile,
+                // 4 --tile, ... dividing K, then K, that the generator can place and whose schedule L-CA's receiver takes: a longer reduction a call gives each result tile the time to
+                // drain, and needs fewer L3 slots.
+                if (a.count("--tile-k")) {
+                    text = emit(gen::generate_distributed_gemm(g, spec.device(0)));
+                } else {
+                    using sw::kpu::program::Dim;
+                    const Dim K = g.k;
+                    std::vector<Dim> ks{0};   // 0 is --tile
+                    for (std::uint64_t t = 2ull * g.tile; t < K; t *= 2)
+                        if (K % t == 0) ks.push_back(static_cast<Dim>(t));
+                    if (K > g.tile && (ks.size() == 1 || ks.back() != K)) ks.push_back(K);
+                    std::string placed, received;   // --tile's own error, and the first refusal: what is reported
+                    Dim chosen = 0;
+                    for (const Dim tk : ks) {
+                        g.tile_k = tk;
+                        csp::DistributedProgram p;
+                        try {
+                            p = gen::generate_distributed_gemm(g, spec.device(0));
+                        } catch (const gen::DistributedGenError& e) {
+                            if (tk == 0) placed = e.what();
+                            continue;
+                        }
+                        if (const std::string un = unplanned(p); !un.empty()) {
+                            // Nothing to choose by: L-CA does not run it, so --tile (the first placed) is kept, as before.
+                            note_unchecked(un);
+                            text = lang::print_distributed(p);
+                            chosen = tk;
+                            break;
+                        }
+                        const std::string why = cycle::receiver_refusal(p, spec.device(0));
+                        if (why.empty()) {
+                            text = lang::print_distributed(p);
+                            chosen = tk;
+                            break;
+                        }
+                        if (received.empty()) received = why;
+                    }
+                    if (text.empty() && received.empty()) throw std::runtime_error(placed);   // nothing could be placed
+                    if (text.empty())
+                        throw std::runtime_error(
+                            "the schedule's results cannot be received at L-CA: " + received + "; and no K tile of " +
+                            std::to_string(g.tile) + " to " + std::to_string(K) + " gives each result tile the time " +
+                            "to drain at one L2 row an array clock (#953)");
+                    if (chosen != 0)
+                        std::cerr << "kpu-csp-gen: K's tile is " << chosen << ", not --tile's " << g.tile << ": "
+                                  << (received.empty() ? "a shorter one is not placed (" + placed + ")"
+                                                       : std::string("with a shorter one, the results outrun the L2's writes (#953)"))
+                                  << "\n";
+                }
             }
         } catch (const std::exception& e) {
             std::cerr << "kpu-csp-gen: " << e.what() << "\n";

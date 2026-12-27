@@ -23,6 +23,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`kpu-csp-gen` schedules a gemm's result tiles to the L2's drain** (#953). The result path's real rate is the L2's
+  write rate, one L2 row per array clock on the int8 64 x 64 decks, so a 64 x 64 int32 result tile takes 256 clocks
+  to write (decided 2026-12-27: the schedule spaces its tiles to the drain; the result path is not widened, and the
+  Streamer does not wait on it).
+  - **Without `--tile-k`,** K's tile is the first of `--tile` (as is, as before), then 2 `--tile`, 4 `--tile`, ...
+    dividing K, then K, that the generator places and whose results L-CA's receiver takes (#1018's refusal). It was
+    always `--tile`.
+    256³ on `kpu_dmm_2x2` now gets K's tile 256 and runs (10,889 cycles), where 64 was refused. 256³ on `kpu_dmm_1x1`,
+    which needed more L3 slots than the tile has at 64, gets 256 and runs too. A program that already fit keeps
+    `--tile`. When the choice is not `--tile`, `kpu-csp-gen` says so on stderr, and why.
+  - **When no K tile fits,** the refusal names the first command that overflows and that no K tile from `--tile`
+    to K gives the result tiles the time to drain (1x1, 128³).
+  - **`--tile-k` given** is kept, and refused as before if it does not fit.
+  - **A program L-CA does not plan** (a requantized int32 accumulator, say) has no receiver to check. It is written
+    for the levels that run it, with `--tile` kept and a note on stderr that its results were not checked against
+    L-CA's receiver. Before, it was written as if it had passed.
+  - **The execution model** records the result path's real rate (`docs/01-architecture/kpu-execution-model.md`, the
+    static data path).
 - **An init row and a vector op's lanes over N L2 rows are read whole; on the int8 64 x 64 deck a gemm from C, a
   bias tile or row, and the add, rowsum and box filter on 64-wide int32 tiles run at L-CA as L-B** (#941, the static
   data path, after #950's results). The planner refused them.

@@ -122,6 +122,19 @@ The compute tile's data path is **fixed at design time**, and the program adapts
   waiting out the init's reads; a vector op reads a lane's rows a row a clock a side and writes its result rows a
   row a clock; the L1 vector buffer holds the side's lanes, whatever their width. The panel unit reads a panel row
   from one L2 row, so LU runs on the fp32 decks.
+- **The result path's real rate is the L2's write rate** (#953, decided 2026-12-27). The Combiner hands a result
+  row's 4 L2 rows to the crossing in one array clock, but the L2 writes them at its own rate: 4 banks x 1 write port
+  at 250 MHz is **one L2 row per array clock** on the int8 64 x 64 decks, so a 64 x 64 int32 result tile takes 256
+  array clocks to write, while the array makes it in 64. The crossing and the Combiner's north FIFOs absorb a tile's
+  burst; they do not absorb a run of tiles that come faster than that. The result path is not widened to the array's
+  rate, and the Streamer does not wait on the drain: results never wait. Instead **the schedule spaces its result
+  tiles to the drain**. `kpu-csp-gen` chooses K's tile, when `--tile-k` is not given, as the first of `--tile`, then
+  2 `--tile`, 4 `--tile`, ... dividing K, then K, whose results the L2 keeps up with, so each call's reduction is
+  long enough for the tile before it to drain (256³ on the 2x2 deck: 256, not 64). Before a run, `kpu-csp-gen` and
+  `kpu-run` replay the Streamer and the Combiner at the fastest the machine allows (`receiver_drain_refusal`,
+  `cycle/compute/combiner.hpp`, #1018), and refuse a program the replay overflows, naming the command and the FIFO.
+  The replay does not count the BlockMovers' writes into the result banks, which only slow the drain, so it is not a
+  guarantee against every overflow: a FIFO past its depth during the run is still an `L1Fault`.
 - **The algorithm decomposition is the adaptive part.** A larger operator is decomposed into block operators the
   L2/L1/array path executes. L2 holds the set of tiles a *pipelined* block operator needs, so the array's fill and
   drain overlap the next tile's work. Two operands per call is not enough.
@@ -434,3 +447,4 @@ include/sw/kpu/behavioral/
 |------|--------|
 | 2025-01-14 | Initial version documenting correct dataflow semantics |
 | 2026-12-19 | The static data path (#941): a square array, its L2 row the side of its MAC's operands, the L1 stream buffers as deep; the decomposition adapts |
+| 2026-12-27 | The result path's real rate (#953): one L2 row per array clock on the int8 64 x 64 decks; the schedule spaces result tiles to it, and a program that outruns it is refused (#1018) |
