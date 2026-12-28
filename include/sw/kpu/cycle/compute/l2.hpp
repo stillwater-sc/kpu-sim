@@ -74,7 +74,9 @@
 // last (the writer, when the tile had none). So the Streamer and the BlockMovers record which item opened their gates.
 //
 // COUNTERS. A tile is an item: it arrives when its slot is ACQUIREd and completes when its Release
-// frees it, so the occupancy is the live slots. The L2 is busy in a clock it moves anything (a row
+// frees it, so the occupancy is the live slots. Each residency is logged beside those two counts (residency.hpp,
+// #1023 step 4b): its ACQUIRE, its SIGNAL and writer, its Release and the consumer done last, so the record's stations
+// agree with xue/. The L2 is busy in a clock it moves anything (a row
 // written or read, a row leaving, a slot freed) or holds reads in its pipeline; otherwise it is
 // stalled on what its head request waits for: a bank (bank busy), its tile (no data), or a credit.
 //
@@ -93,6 +95,7 @@
 #include <sw/kpu/cycle/compute/l2_program.hpp>
 #include <sw/kpu/cycle/link.hpp>
 #include <sw/kpu/cycle/memory/l3_program.hpp>
+#include <sw/kpu/cycle/residency.hpp>
 #include <sw/kpu/timing/slot_pool.hpp>
 
 #include <algorithm>
@@ -428,6 +431,7 @@ public:
                     // The credit's cause (cause.hpp): the consumer done last, or the writer when the tile had none.
                     const EventRef by = c.consumers > 0 ? slots_[c.slot].done_by : slots_[c.slot].ready_by;
                     pool_op(now, SlotOp::Release, c.slot, c.tile);
+                    residencies_.close(c.slot, now, c.consumers > 0 ? slots_[c.slot].done_by : EventRef{});
                     slots_[c.slot] = Slot{};
                     consumers_done_[c.slot] = 0;
                     to->push(now, SlotCredit{++credit_id_, c.slot, by});
@@ -558,6 +562,8 @@ public:
         return {s.begin() + at, s.begin() + at + config_.row_bytes};
     }
     [[nodiscard]] const std::vector<BankStats>& banks() const { return banks_; }
+    // Every tile a slot held, in the order they were ACQUIREd (residency.hpp).
+    [[nodiscard]] const std::vector<Residency>& residencies() const { return residencies_.all(); }
     // Bank `bank`'s reads in flight now, and the tile slot `slot` holds or is being written with.
     [[nodiscard]] std::uint64_t in_flight(std::uint32_t bank) const { return in_flight_.at(bank); }
     [[nodiscard]] const TileID& tile(std::uint32_t slot) const { return slots_.at(slot).tile; }
@@ -739,6 +745,7 @@ private:
         const State st = pool_.state(w.slot);
         if (st == State::Free && !w.merge) {
             pool_op(now, SlotOp::Acquire, w.slot, w.tile);   // FREE -> OWNED: the Move's first row
+            residencies_.open(w.slot, w.tile.ti, now);
             s = Slot{w.tile, w.rows, 0, std::vector<bool>(w.rows, false), {}, {}};
             counters().accept();
         } else if (w.merge && st == State::Ready && s.tile == w.tile && s.written == s.rows) {
@@ -767,6 +774,7 @@ private:
         if (++s.written == s.rows) {
             pool_op(now, SlotOp::Signal, w.slot, w.tile);   // OWNED -> READY: the tile-ready token
             s.ready_by = w.by;
+            residencies_.ready(w.slot, now, w.by);   // after a merge: READY again, the merge's
             // The token for this residency's Feeds, the slot's next Move's in the program.
             const std::uint32_t feeds = feeds_[w.slot].at(moves_[w.slot]);
             const std::uint32_t panel = panel_feeds_[w.slot].at(moves_[w.slot]++);
@@ -782,6 +790,7 @@ private:
     void clear() {
         pool_ = sw::kpu::timing::SlotPool(config_.slots);
         slots_.assign(config_.slots, Slot{});
+        residencies_.clear();
         consumers_done_.assign(config_.slots, 0);
         merge_next_.assign(config_.slots, 0);
         const std::uint64_t rows = std::uint64_t(config_.slots) * config_.rows_per_slot;
@@ -819,6 +828,7 @@ private:
     std::vector<std::uint32_t> reads_now_, writes_now_;   // this clock's accesses, by bank
     std::vector<Head> write_heads_;   // each writer's head: the BlockMover ports', the Combiner's (movers), the panel's
     Observer* observer_ = nullptr;
+    ResidencyLog residencies_;
     std::vector<Reader> readers_;   // the BlockMover ports' (0 .. movers - 1), the Streamer's, the Combiner's, the panel's
     std::deque<SlotReady> tokens_;                     // tile-ready tokens not yet sent
     std::deque<SlotReady> panel_tokens_;               // the panel unit's

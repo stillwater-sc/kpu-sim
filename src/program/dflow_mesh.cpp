@@ -14,6 +14,8 @@
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
+#include <map>
+#include <utility>
 
 namespace sw::kpu::program::record {
 
@@ -80,6 +82,36 @@ void validate(const L2R& r) {
         if ((c.last == 1) != (c.at == r.events[c.to].cycle))
             bad(at + "'s last is " + std::to_string(c.last) + ", but it opened at " + std::to_string(c.at) +
                 " and its event started at " + std::to_string(r.events[c.to].cycle));
+    }
+    if (!r.residencies_recorded && !r.residencies.empty()) bad("residencies from a level that says it records none");
+    {
+        // Each slot holds one tile at a time: a pool's residencies of one slot, by arrival, each freed before the next.
+        std::map<std::pair<std::uint32_t, std::uint32_t>, std::vector<std::size_t>> by_slot;
+        for (std::size_t i = 0; i < r.residencies.size(); ++i) {
+            const auto& x = r.residencies[i];
+            const std::string at = "residency " + std::to_string(i);
+            if (x.lane >= r.lanes.size()) bad(at + "'s lane " + std::to_string(x.lane) + ", past the lanes");
+            if (x.tile != L2R::kNone32 && x.tile >= r.tiles.size()) bad(at + "'s tile");
+            if (x.layer >= dflow7_layers().size() || (dflow7_layers()[x.layer] != "l3" && dflow7_layers()[x.layer] != "l2"))
+                bad(at + "'s layer is not l3 or l2");
+            if (x.writer != L2R::kNone64 && x.writer >= r.events.size()) bad(at + "'s writer is past the events");
+            if (x.reader != L2R::kNone64 && x.reader >= r.events.size()) bad(at + "'s reader is past the events");
+            if ((x.ready != L2R::kNone64 && x.ready < x.arrive) || (x.release != L2R::kNone64 && x.release < x.arrive) ||
+                (x.ready != L2R::kNone64 && x.release != L2R::kNone64 && x.release < x.ready))
+                bad(at + " is ready or released before it arrived, or released before it was ready");
+            by_slot[{x.lane, x.slot}].push_back(i);
+        }
+        for (auto& [key, rows] : by_slot) {
+            std::stable_sort(rows.begin(), rows.end(),
+                             [&](std::size_t a, std::size_t b) { return r.residencies[a].arrive < r.residencies[b].arrive; });
+            for (std::size_t k = 1; k < rows.size(); ++k) {
+                const auto& prev = r.residencies[rows[k - 1]];
+                if (prev.release > r.residencies[rows[k]].arrive)   // none (held to the end) is the largest
+                    bad("residency " + std::to_string(rows[k]) + " arrives in slot " + std::to_string(key.second) +
+                        " of lane " + std::to_string(key.first) + " while residency " + std::to_string(rows[k - 1]) +
+                        " holds it");
+            }
+        }
     }
     for (std::size_t i = 0; i < r.snapshots.size(); ++i) {
         const auto& s = r.snapshots[i];
@@ -242,6 +274,36 @@ void write_dflow_mesh(const L2R& r, const std::string& dir) {
         t.put("at", "u64", at);
         tables["causes"] = write_table(t, dir);
     }
+    if (r.residencies_recorded) {
+        m["residencies"] = true;
+        Table t;
+        t.file = "residencies.bin";
+        t.rows = r.residencies.size();
+        std::vector<std::uint32_t> lane, slot, tile;
+        std::vector<std::uint8_t> layer;
+        std::vector<std::uint64_t> arrive, ready, release, writer, reader;
+        for (const auto& x : r.residencies) {
+            lane.push_back(x.lane);
+            slot.push_back(x.slot);
+            tile.push_back(x.tile);
+            layer.push_back(x.layer);
+            arrive.push_back(x.arrive);
+            ready.push_back(x.ready);
+            release.push_back(x.release);
+            writer.push_back(x.writer);
+            reader.push_back(x.reader);
+        }
+        t.put("lane", "u32", lane);
+        t.put("slot", "u32", slot);
+        t.put("tile", "u32", tile);
+        t.put("layer", "u8", layer);
+        t.put("arrive", "u64", arrive);
+        t.put("ready", "u64", ready);
+        t.put("release", "u64", release);
+        t.put("writer", "u64", writer);
+        t.put("reader", "u64", reader);
+        tables["residencies"] = write_table(t, dir);
+    }
     if (r.values) {
         m["values"] = json{{"format", "per-operand"}, {"expected", false},   // L-B is the oracle: its values are the expected ones
                            {"cut_at", r.values_cut_at ? json(*r.values_cut_at) : json(nullptr)}};
@@ -400,6 +462,23 @@ L2R read_dflow_mesh(const std::string& dir) {
             const auto last = read_col<std::uint8_t>(t, blob, "last", "u8", n);
             const auto at = read_col<std::uint64_t>(t, blob, "at", "u64", n);
             for (std::size_t i = 0; i < n; ++i) r.causes.push_back({from[i], to[i], kind[i], gate[i], last[i], at[i]});
+        }
+        if (version >= 8 && m.contains("residencies")) {   // step 4b's: a record without the key has none
+            if (!m.at("residencies").is_boolean()) throw RecordError("record: " + dir + ": `residencies` is not a boolean");
+            r.residencies_recorded = m.at("residencies").get<bool>();
+            if (r.residencies_recorded) {
+                auto [t, blob] = table("residencies");
+                const std::size_t n = t.at("rows");
+                const auto u64 = [&](const char* c) { return read_col<std::uint64_t>(t, blob, c, "u64", n); };
+                const auto u32 = [&](const char* c) { return read_col<std::uint32_t>(t, blob, c, "u32", n); };
+                const auto lane = u32("lane"), slot = u32("slot"), tile = u32("tile");
+                const auto layer = read_col<std::uint8_t>(t, blob, "layer", "u8", n);
+                const auto arrive = u64("arrive"), ready = u64("ready"), release = u64("release"), writer = u64("writer"),
+                           reader = u64("reader");
+                for (std::size_t i = 0; i < n; ++i)
+                    r.residencies.push_back({lane[i], slot[i], tile[i], layer[i], arrive[i], ready[i], release[i], writer[i],
+                                             reader[i]});
+            }
         }
         if (m.contains("values") && !m.at("values").is_null()) {
             const json& v = m.at("values");

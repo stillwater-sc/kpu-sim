@@ -561,3 +561,72 @@ TEST_CASE("Machine dflow: the L1 stations' steps carry their own transactions (#
     }
     CHECK(streams + collects > 0);
 }
+
+TEST_CASE("Machine dflow: each L3 and L2 slot's residencies, as its pool kept them, are xue's occupancy (#1023 step 4b)",
+          "[cycle][dmm][dflow7]") {
+    const std::string which = GENERATE(std::string("add"), std::string("gemm"), std::string("gather"));
+    CAPTURE(which);
+    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_2x2.json");
+    const pf::DeviceSpecification& d = s.device(0);
+    const dist::DistributedProgram p = which == "add"    ? dist::gen::generate_distributed_add({32, 32, 16}, d)
+                                       : which == "gemm" ? dist::gen::generate_distributed_gemm({32, 32, 32, 16}, d)
+                                                         : dist::gen::generate_distributed_gather({32, 16, 64, 32, 16}, d);
+    MachineRunOptions mo;
+    mo.producer = "kpu-sim test";
+    const MachineRun mr = run_machine(p, s, 0, dist::distributed_inputs(p, 1), mo);
+    REQUIRE(mr.run.ok);
+    const rec::DflowMeshRecord& r = mr.records.dflow;
+    const rec::XueRecord& x = mr.records.xue;
+    REQUIRE(r.residencies_recorded);
+    REQUIRE(!r.residencies.empty());
+    using R = rec::DflowMeshRecord;
+    const auto& layers = rec::dflow7_layers();
+    // Each residency is in its pool's block, written by an event into its layer with its tile, and freed by an event
+    // reading from its layer: the gemm's, the add's and P4's tiles all have both.
+    std::map<std::uint32_t, std::vector<const R::Residency*>> by_lane;
+    for (const R::Residency& y : r.residencies) {
+        const std::string& block = r.lanes.at(y.lane).block;
+        const std::string lay = layers.at(y.layer);
+        CAPTURE(block, lay, y.slot, y.arrive);
+        if (lay == "l2") CHECK(block.substr(block.rfind('/')) == "/l2");
+        else CHECK((lay == "l3" && block.substr(block.rfind('/'), 4) == "/l3["));
+        REQUIRE(y.tile != R::kNone32);
+        REQUIRE(y.writer != R::kNone64);
+        REQUIRE(y.reader != R::kNone64);
+        REQUIRE(y.ready != R::kNone64);
+        REQUIRE(y.release != R::kNone64);
+        CHECK(r.events.at(y.writer).dst == y.layer);
+        CHECK(r.events.at(y.writer).tile == y.tile);
+        CHECK(r.events.at(y.reader).src == y.layer);
+        CHECK(y.arrive <= y.ready);
+        CHECK(y.ready <= y.release);
+        by_lane[y.lane].push_back(&y);
+    }
+    // The residencies live at the end of each bin are the pool's occupancy there, as xue/ records it: a tile is live in
+    // the clocks [arrive, release), so at a bin's end t when arrive < t <= release.
+    std::size_t pools = 0, bins = 0;
+    for (const auto& [lane, ys] : by_lane) {
+        const std::string& block = r.lanes.at(lane).block;
+        std::optional<std::uint32_t> res;
+        for (std::uint32_t i = 0; i < x.resources.size(); ++i)
+            if (x.resources[i].block == block && !x.resources[i].link) res = i;
+        REQUIRE(res);
+        ++pools;
+        std::map<std::uint64_t, std::uint64_t> held;   // bin -> occupancy_end, for the bins the resource has a row in
+        for (const auto& row : x.levels.at(0))
+            if (row.resource == *res) held[row.bin] = row.occupancy_end;
+        std::uint64_t last = 0;
+        for (std::uint64_t b = 0; b <= x.end_ps / x.bin_ps; ++b) {
+            if (const auto f = held.find(b); f != held.end()) last = f->second;
+            const std::uint64_t t = (b + 1) * x.bin_ps;
+            const auto live = std::count_if(ys.begin(), ys.end(), [&](const R::Residency* y) {
+                return y->arrive < t && (y->release == R::kNone64 || y->release >= t);
+            });
+            CAPTURE(block, b);
+            CHECK(std::uint64_t(live) == last);
+            ++bins;
+        }
+    }
+    CHECK(pools >= 4);   // at least one node's L3 and L2, and another's
+    CHECK(bins > 1000);
+}

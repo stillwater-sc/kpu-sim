@@ -291,7 +291,15 @@ with their records.
      tile's write into L3 and, when the program stores the tile, its DMA Store. A bubble is an event whose last gate is order or credit, after all its
      data gates opened: its cost is the wait after its data was ready. On the 2x2 gemm, all four C chains are
      complete, with eight bubbles: each node's second K step's Moves wait 64 to 92 ns for their L2 slots' credits.
-   - **4b, the stations:** `stations` and `value`.
+   - **4b, the stations,** in two PRs (§7 decision 6):
+     - **4b-1, the residencies** (built): each L3 and L2 slot pool logs every tile it held, beside its counters'
+       accept and complete (`cycle/residency.hpp`): its arrival (an L2 slot's ACQUIRE, an L3 slot's first beat), when
+       it was READY and by which writer, and its release and the consumer done last. `.dflow` version 8, unreleased,
+       gains them as `residencies.bin` (manifest `residencies`; a record without the key has none), and
+       `dflow_mesh_check.py` checks them (R1). The live residencies are the pool's occupancy: on P4, the gemm and the
+       add they equal xue's `occupancy_end` in every bin (8324 bins, 82 residencies), and every writer and reader
+       joins to its event.
+     - **4b-2, the windows:** `stations` and `value`, from the residencies and L-B's snapshots.
    - **4c, the lens:** the Machine view's flow lens draws `chain`'s edges.
 5. **The chain check.** `tools/trace/chain_check.py`, and ctest on the ladder and the three int8 matmuls.
 6. **The Station view: stations, occupancy, values,** with a time slider and no animation yet. Its logic is tested
@@ -362,3 +370,10 @@ python3 tools/debug-server/kpu_debug_server.py --root runs --port 8080
 4. **The array's values off node 0.** `aflow/` records the nodes asked for, at about 6 MB a node on 2x2. The Station
    view's array zoom is for the nodes recorded, and says so for the others. **Recommendation: keep it opt-in.**
 5. **Wavefronts on several nodes at once:** a follow-up, not v0.11.0, unless the demo needs it.
+6. **The stations' tiles: recorded, or derived from the events. Decided 2026-12-28: record.**
+   - Deriving them from the events needs no format change: a tile enters at its write's end and leaves at its last
+     reader's.
+   - But it cannot agree with xue/: on P4 such a release lands 10 to 18 ns after the slot's real one, and no event
+     records an L3 tile's first beat. §3.1's rule (the Station view's tiles and xue's counts agree) fails, as
+     decision 1's "latest move" rule fails for the causes.
+   - The pools know each residency as they run. Step 4b-1 records them, and step 4b-2 reads them.
