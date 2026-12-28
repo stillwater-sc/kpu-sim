@@ -833,8 +833,10 @@ class MachineRun:
             for x, h in hs.items():
                 if x not in hops or abs(h) < abs(hops[x]):
                     hops[x] = h
-        if len(edges) > limit:
+        if len(edges) > limit:   # and the events: the start and the kept edges' ends, so each listed has its edge
             edges, cut = set(sorted(edges, key=lambda c: (self.causes["at"][c], c))[:limit]), True
+            keep = {e} | {self.causes[k][c] for c in edges for k in ("from", "to")}
+            hops = {x: h for x, h in hops.items() if x in keep}
         ev = self.dflow["events"]
         order = sorted(hops, key=lambda x: (hops[x], ev["cycle"][x], x))
         return {**out, "events": [{**self._event(x), "hops": hops[x]} for x in order],

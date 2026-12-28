@@ -762,6 +762,9 @@ class ChainTest(unittest.TestCase):
         self.assertFalse(c["truncated"])
         c = self.mrun.chain({"event": "4", "limit": "2"})
         self.assertEqual((len(c["edges"]), c["truncated"]), (2, True))
+        # Every event listed is the start or an end of a returned edge (the cut both ways drops the others).
+        ends = {4} | {x[k] for x in c["edges"] for k in ("from", "to")}
+        self.assertEqual({x["id"] for x in c["events"]}, ends)
 
     def test_both_ways_walks_each_direction_on_its_own(self):
         # A loop through the STREAM (4 -> 5 -> 2 -> 4, a record the producer does not refuse): going back from 4
