@@ -179,6 +179,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A machine run's cause chains reach DRAM** (#1023, step 3c of `docs/plans/station-view-and-dependency-flows.md`).
+  Step 3b's causes stopped at L2: they named a command's operands and a Move's L2 slot credit. Now the L3, the DMA
+  engines and the mesh record theirs too:
+  - **New edges in `causes.bin`:**
+    - a Move's L3 data gate (the DMA Load, MESH hop or Writeback that filled its slot);
+    - a Writeback's L3 slot credit;
+    - a MESH hop's order, data and credit;
+    - a DMA Load's slot credit, and a DMA Store's data (the event that put its tile in the edge node's slot).
+  - **How:** each mesh beat names the item that sent it, an L3 slot keeps its producer and the clock it became ready,
+    and each slot's credit names its residency's last reader. A reference that leaves its node names it.
+  - **No format change:** the record is still version 8, with the same kinds and gates.
+  - **Checks:** `test_cycle_causes` follows every command that reads L2 back to a DMA Load, and requires a data edge
+    for every Store and a credit edge for every Load into a reused slot (28 of them on the 1x1 add).
 - **`.dflow` version 8: what caused each event** (#1023, step 3b of `docs/plans/station-view-and-dependency-flows.md`).
   A machine run's `dflow/` now carries `causes.bin`: one edge from the event that opened a gate to the event that
   waited at it. Each edge has a kind (data, credit or order), a gate (an operand, a slot credit, the previous command,

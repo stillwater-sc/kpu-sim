@@ -12,9 +12,10 @@
 //   BlockMover    BLOCK_MOVE (L3 -> L2), WRITEBACK (L2 -> L3)   its L2 program's actions
 //   Streamer      STREAM (to the array), VECTOR (to the L1 vector buffer)   its commands
 //   Combiner      RESULT                         a command's result tile, first row to last
-// Each carries its identity on its node and what opened its gates (cause.hpp, #1023): a BlockMover's span, a Streamer
-// command and a Combiner result as their components recorded them, a result's cause its command (the Combiner writes
-// the command's results: its own count of them is the command's). machine_dflow.hpp joins them to events.
+// Each carries its identity and what opened its gates (cause.hpp, #1023): a DMA engine's span (on the periphery), a
+// send, a BlockMover's span, a Streamer command and a Combiner result as their components recorded them, a result's
+// cause its command (the Combiner writes the command's results: its own count of them is the command's). A receive has
+// none: its tile is its send's, or its Load's. machine_dflow.hpp joins them to events.
 // A tile is its key (run_distributed.hpp keeps it in an L2 TileID's ti). A span is [from, to) in picoseconds: from its first cycle's edge to the edge after its last. One
 // left open by a run that did not finish ends at the run's last edge.
 //
@@ -43,7 +44,7 @@ struct MachineTransaction {
     // Its flow (#680): a block mover's L2 port (l2_port: a feed's 0..2, the drain's 3); a send's source
     // slot, and the slot it lands in (none: to an engine); a receive's slot.
     std::optional<std::uint32_t> mover, from_slot, to_slot;
-    // Its identity on its node (none: a unit that records no causes yet, #1023 step 3c), and its gates' causes.
+    // Its identity (none: a receive, or a unit that records no causes), and its gates' causes.
     EventRef ref{};
     std::vector<Cause> causes;
 };
@@ -79,9 +80,12 @@ inline std::vector<MachineTransaction> machine_transactions(DmmMachine& m, const
             const bool load = a.kind == L3Action::Kind::Load;
             const std::optional<std::uint64_t> tile =
                 load ? std::optional<std::uint64_t>(eng.flow.loads.at(load_of[s.ticket]).tile) : std::nullopt;
-            add(dma, load ? "DMA_LOAD" : a.kind == L3Action::Kind::Store ? "DMA_STORE" : "DMA_FILL", tile,
-                load ? std::optional<std::uint32_t>(eng.flow.node) : std::nullopt, s.started, s.completed)
-                .engine = e;
+            MachineTransaction& t = add(dma, load ? "DMA_LOAD" : a.kind == L3Action::Kind::Store ? "DMA_STORE" : "DMA_FILL",
+                                        tile, load ? std::optional<std::uint32_t>(eng.flow.node) : std::nullopt, s.started,
+                                        s.completed);
+            t.engine = e;
+            t.ref = {EventRef::Unit::Dma, e, static_cast<std::uint32_t>(&s - dma.spans().data()), EventRef::kPeriphery};
+            t.causes = s.causes;
         }
     }
     for (std::uint32_t n = 0; n < p.nodes.size(); ++n) {
@@ -89,10 +93,13 @@ inline std::vector<MachineTransaction> machine_transactions(DmmMachine& m, const
         for (std::uint32_t side = 0; side < kSends; ++side) {
             if (!node.config().sides[side]) continue;
             const SendMover& tx = node.tx(side);
-            for (const SendMover::Span& s : tx.spans()) {
+            for (std::size_t i = 0; i < tx.spans().size(); ++i) {
+                const SendMover::Span& s = tx.spans()[i];
                 const SendMover::Send& send = tx.program().at(s.send);
                 MachineTransaction& t = add(tx, send.to_engine ? "STORE_PUSH" : "MESH_PUSH", send.tile, n, s.started, s.completed);
                 t.side = side;
+                t.ref = tx.self(i);
+                t.causes = s.causes;
                 t.from_slot = send.from_slot;
                 if (!send.to_engine) {
                     t.to_node = send.to_node;

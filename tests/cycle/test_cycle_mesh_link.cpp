@@ -415,3 +415,25 @@ TEST_CASE("mesh link: the refusals", "[cycle][mesh]") {
         CHECK_THROWS_WITH(r.tx(a, "E", {}, {0, 0}), ContainsSubstring("given twice"));
     }
 }
+
+TEST_CASE("mesh link: two last reads in one clock credit the same reader, whatever their order (#1023)", "[cycle][mesh]") {
+    // Two read ports a bank, so two readers can finish a tile in one commit. The slot's credit names its last reader,
+    // which must not be whichever component the simulator evaluated last.
+    const EventRef a{EventRef::Unit::Send, 1, 0, 0}, b{EventRef::Unit::Mover, 0, 3, 0};
+    for (const bool a_first : {true, false}) {
+        CAPTURE(a_first);
+        Rig r;
+        MeshSlots& s = r.node(0, 8, 4, 2);
+        MeshBeat beat{1, 0, 0, 9, 0, 64, 2, 5, tile_bytes(9, 64), std::nullopt, EventRef{EventRef::Unit::Dma, 0, 0, EventRef::kPeriphery}};
+        s.write(0, beat);
+        s.commit(0);
+        REQUIRE(s.holds(0, 9));
+        CHECK(s.ready_cause(0).first == beat.by);   // its producer, as its beats name it
+        s.finish_read(0, 9, a_first ? a : b);
+        s.finish_read(0, 9, a_first ? b : a);
+        s.commit(1);
+        const auto freed = s.credit(0);
+        REQUIRE(freed);
+        CHECK(freed->by == a);   // Send (4) sorts after Mover (1): the same last reader either way
+    }
+}

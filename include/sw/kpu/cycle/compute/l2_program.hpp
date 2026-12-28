@@ -434,6 +434,7 @@ struct L3RowRead {
     std::uint64_t address = 0;
     std::uint32_t bytes = 0;
     std::uint64_t tag = 0;
+    EventRef by{};   // the Move that asks (cause.hpp): the reader its slot's credit names when it is the last
 };
 
 }  // namespace sw::kpu::cycle

@@ -192,14 +192,17 @@ struct L3Beat {
     std::uint32_t offset = 0;        // into the slot
     std::uint32_t tile_bytes = 0;    // the whole tile's size, so the receiver knows when it is complete
     std::vector<std::uint8_t> bytes; // kL3BeatBytes of them
+    // The item that sent it (cause.hpp; #1023 step 3c): a Load's, its engine's span; a Store's, the send that ejected
+    // it onto the periphery. None: unrecorded (the single-tile system's L3 tile).
+    EventRef by{};
 };
 
 struct SlotCredit {
     std::uint64_t id = 0;
     std::uint32_t slot = 0;
-    // The consumer whose release freed the slot (cause.hpp): its last reader, or its writer when it had none. A credit
-    // held at the start, and a credit from a unit that records no causes yet (the L3 tile, the DMA and mesh ports,
-    // #1023 step 3c), carry none.
+    // The consumer whose release freed the slot (cause.hpp): its last reader, or its writer when it had none; an L3
+    // slot's (#1023 step 3c), its residency's last reader, naming its node. A credit held at the start, and one from the
+    // single-tile system's L3 tile, which records no causes, carry none.
     EventRef by{};
 };
 

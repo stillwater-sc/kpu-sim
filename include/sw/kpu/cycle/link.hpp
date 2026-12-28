@@ -42,6 +42,7 @@
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 // ============================================================================
 
+#include <sw/kpu/cycle/cause.hpp>
 #include <sw/kpu/cycle/counters.hpp>
 #include <sw/kpu/cycle/time.hpp>
 #include <sw/kpu/cycle/trace.hpp>
@@ -66,6 +67,10 @@ struct Beat {
     std::vector<std::uint8_t> bytes;
     std::uint64_t tag = 0;              // the tile, slot or command it belongs to
     bool first = false, last = false;   // a transfer's first and last beat
+    // Its bytes' cause (cause.hpp; #1023 step 3c): the item that made them, and when they were ready at their source
+    // (an L3 slot's tile, served to a Move: the item that filled the slot, and when it became READY). None: unrecorded.
+    EventRef by{};
+    Picoseconds at = 0;
 };
 
 class LinkBase {

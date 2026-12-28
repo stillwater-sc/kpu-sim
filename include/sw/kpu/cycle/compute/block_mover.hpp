@@ -272,9 +272,9 @@ public:
         Cycle started = 0;
         std::optional<Cycle> completed;
         // What opened its gates (cause.hpp): order, the previous item on this port; credit, the slot's (a Move's L2
-        // slot, a Writeback's L3 slot); data, a Writeback's first row back from L2, which names the slot's writer.
-        // The gates that set `started` are order and credit: a Move's L3 rows (#1023 step 3c) and a Writeback's L2
-        // rows arrive after it starts.
+        // slot, a Writeback's L3 slot); data, a Writeback's first row back from L2, which names the slot's writer, and a
+        // Move's first beat from L3, which names the item that filled its L3 slot (#1023 step 3c). The gates that set
+        // `started` are order and credit: a Move's L3 rows and a Writeback's L2 rows arrive after it starts.
         std::vector<Cause> causes;
     };
     [[nodiscard]] const std::vector<Span>& spans() const { return spans_; }
@@ -365,6 +365,7 @@ private:
                                                       std::to_string(want) + " for row " + std::to_string(filling->row)
                                                 : std::string("with no row requested")));
             const Beat beat = l3_data_->pop(now);
+            note_l3_data(now, beat);
             filling->bytes.insert(filling->bytes.end(), beat.bytes.begin(), beat.bytes.end());
             moved = true;
         } else {
@@ -377,7 +378,7 @@ private:
         // The next row's request.
         if (requested_ < a.rows && rows_.size() < config_.row_buffers) {
             if (l3_reads_->can_push(now)) {
-                l3_reads_->push(now, L3RowRead{++id_, l3_row(a, requested_), config_.row_bytes, requested_});
+                l3_reads_->push(now, L3RowRead{++id_, l3_row(a, requested_), config_.row_bytes, requested_, self()});
                 rows_.push_back(Row{requested_, {}, 0});
                 ++requested_;
                 moved = true;
@@ -401,6 +402,7 @@ private:
                 b.first = r.sent == 0;
                 r.sent += config_.bus_bytes;
                 b.last = r.sent == config_.row_bytes;
+                b.by = self();   // the slot's producer (cause.hpp)
                 l3_writes_->push(now, std::move(b));
                 if (r.sent == config_.row_bytes) {
                     rows_.pop_front();
@@ -491,7 +493,7 @@ private:
                                            std::to_string(b.bytes.size()) + " bytes), expected " +
                                            std::to_string(config_.bus_bytes) + " bytes at " + std::to_string(want) +
                                            " of the pivot of " + a.tile.to_string());
-                const Beat beat = l3_data_->pop(now);
+                const Beat beat = l3_data_->pop(now);   // the pivot's: its tile's first beat is the data gate
                 pivot_.insert(pivot_.end(), beat.bytes.begin(), beat.bytes.end());
                 if (pivot_.size() == a.pivot_bytes()) source_ = sources(now, a);
                 moved = true;
@@ -508,6 +510,7 @@ private:
                                        std::to_string(config_.bus_bytes) + " bytes at " + std::to_string(want) +
                                        " of the dense tile " + a.tile.to_string());
             const Beat beat = l3_data_->pop(now);
+            note_l3_data(now, beat);
             tile_.insert(tile_.end(), beat.bytes.begin(), beat.bytes.end());
             moved = true;
         } else if (requested_ && tile_.size() < a.dense_bytes()) {
@@ -519,7 +522,8 @@ private:
             if (l3_reads_->can_push(now)) {
                 const bool pivot = permuted && requested_ == 0;
                 l3_reads_->push(now, L3RowRead{++id_, pivot ? *a.pivot_address : a.l3_address,
-                                               static_cast<std::uint32_t>(pivot ? a.pivot_bytes() : a.dense_bytes()), 0});
+                                               static_cast<std::uint32_t>(pivot ? a.pivot_bytes() : a.dense_bytes()), 0,
+                                               self()});
                 ++requested_;
                 moved = true;
             } else {
@@ -566,6 +570,7 @@ private:
                     b.first = sent_ == 0;
                     sent_ += bus;
                     b.last = sent_ == a.dense_bytes();
+                    b.by = self();   // the slot's producer (cause.hpp)
                     l3_writes_->push(now, std::move(b));
                     moved = true;
                 } else {
@@ -612,6 +617,15 @@ private:
     // This port's item `span` (cause.hpp); its current one by default.
     [[nodiscard]] EventRef self(std::optional<std::size_t> span = std::nullopt) const {
         return {EventRef::Unit::Mover, config_.port, static_cast<std::uint32_t>(span ? *span : spans_.size() - 1)};
+    }
+    // A Move's first beat of its tile from L3: its data gate, opened by the item that filled the slot, when the slot
+    // became READY (#1023 step 3c; a beat that names none, the single-tile system's, at its arrival). A permuted Move's
+    // pivot, read first from a slot of its own, is not its data gate: the tile supplies the rows it writes (CodeRabbit
+    // on #1030). One data gate an event, so the pivot's producer is not recorded.
+    void note_l3_data(Cycle now, const Beat& b) {
+        Span& sp = spans_.back();
+        if (std::none_of(sp.causes.begin(), sp.causes.end(), [](const Cause& c) { return c.gate == Gate::Data; }))
+            sp.causes.push_back({CauseKind::Data, Gate::Data, b.by, b.by ? b.at : domain().edge(now)});
     }
     // A Writeback's first row back from L2: its data gate, opened by the slot's writer.
     void note_data(Cycle now, const L2RowData& d) {
