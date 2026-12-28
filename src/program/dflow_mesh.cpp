@@ -1,6 +1,6 @@
 // ============================================================================
 // src/program/dflow_mesh.cpp
-// The shared tile-flow record's version 7 for programs bound to a mesh: its writer and reader
+// The shared tile-flow record's version 8 for programs bound to a mesh: its writer and reader (and version 7's reader)
 // (include/sw/kpu/program/record/dflow_mesh.hpp; docs/plans/dflow-v7-level2.md).
 //
 // SPDX-License-Identifier: MIT
@@ -42,7 +42,7 @@ float get_element(const std::uint8_t* p, const std::string& type) {
 
 // The record as the format requires it: every reference in range, every event's span ordered.
 void validate(const L2R& r) {
-    const auto bad = [](const std::string& what) { throw RecordError("record: a .dflow v7 record of a mesh program: " + what); };
+    const auto bad = [](const std::string& what) { throw RecordError("record: a .dflow record of a mesh program: " + what); };
     for (const auto& t : r.tiles)
         if (t.operand >= r.operands.size()) bad("a tile of operand " + std::to_string(t.operand));
     // The lists the record declares: its own, read back, or the current ones, written. Never past the current lists,
@@ -67,6 +67,16 @@ void validate(const L2R& r) {
         if (e.end < e.cycle) bad(at + " ends before it starts");
     }
     if (!r.values && (!r.snapshots.empty() || !r.elements.empty())) bad("snapshots without `values`");
+    if (!r.causes_recorded && !r.causes.empty()) bad("causes from a level that says it records none");
+    for (std::size_t i = 0; i < r.causes.size(); ++i) {
+        const auto& c = r.causes[i];
+        const std::string at = "cause " + std::to_string(i);
+        if (c.from >= r.events.size() || c.to >= r.events.size()) bad(at + " names an event past the events");
+        if (c.from == c.to) bad(at + " is an event's own cause");
+        if (c.kind >= dflow8_cause_kinds().size()) bad(at + "'s kind " + std::to_string(c.kind));
+        if (c.gate >= dflow8_gates().size()) bad(at + "'s gate " + std::to_string(c.gate));
+        if (c.last > 1) bad(at + "'s last is " + std::to_string(c.last));
+    }
     for (std::size_t i = 0; i < r.snapshots.size(); ++i) {
         const auto& s = r.snapshots[i];
         const std::string at = "snapshot " + std::to_string(i);
@@ -124,6 +134,9 @@ void write_dflow_mesh(const L2R& r, const std::string& dir) {
     for (const auto& l : r.lanes) lanes.push_back(json{{"block", l.block}});
     m["lanes"] = lanes;
     m["structure"] = r.structure_digest.empty() ? json(nullptr) : json{{"digest", r.structure_digest}};
+    m["causes"] = r.causes_recorded;
+    m["cause_kinds"] = dflow8_cause_kinds();
+    m["gates"] = dflow8_gates();
 
     json tables = json::object();
     {
@@ -203,6 +216,28 @@ void write_dflow_mesh(const L2R& r, const std::string& dir) {
         t.put("end", "u64", end);
         tables["events"] = write_table(t, dir);
     }
+    {
+        Table t;
+        t.file = "causes.bin";
+        t.rows = r.causes.size();
+        std::vector<std::uint64_t> from, to, at;
+        std::vector<std::uint8_t> kind, gate, last;
+        for (const auto& c : r.causes) {
+            from.push_back(c.from);
+            to.push_back(c.to);
+            kind.push_back(c.kind);
+            gate.push_back(c.gate);
+            last.push_back(c.last);
+            at.push_back(c.at);
+        }
+        t.put("from", "u64", from);
+        t.put("to", "u64", to);
+        t.put("kind", "u8", kind);
+        t.put("gate", "u8", gate);
+        t.put("last", "u8", last);
+        t.put("at", "u64", at);
+        tables["causes"] = write_table(t, dir);
+    }
     if (r.values) {
         m["values"] = json{{"format", "per-operand"}, {"expected", false},   // L-B is the oracle: its values are the expected ones
                            {"cut_at", r.values_cut_at ? json(*r.values_cut_at) : json(nullptr)}};
@@ -260,8 +295,10 @@ L2R read_dflow_mesh(const std::string& dir) {
     L2R r;
     try {
         if (m.value("format", std::string{}) != "kpu-dflow") throw RecordError("record: " + dir + " is not a kpu-dflow bundle");
-        if (m.value("version", 0u) != kDflowMeshVersion || m.at("program").value("form", std::string{}) != "dcsp")
-            throw RecordError("record: " + dir + " is not a .dflow version 7 record of a mesh (dcsp) program");
+        const std::uint32_t version = m.value("version", 0u);
+        if ((version != 7 && version != kDflowMeshVersion) || m.at("program").value("form", std::string{}) != "dcsp")
+            throw RecordError("record: " + dir + " is not a .dflow version 7 or 8 record of a mesh (dcsp) program");
+        r.version = version;
         for (const char* list : {"layers", "event_kinds", "processes", "step_kinds"}) {
             const auto& want = std::string(list) == "layers"        ? dflow7_layers()
                                : std::string(list) == "event_kinds" ? dflow7_event_kinds()
@@ -343,6 +380,22 @@ L2R read_dflow_mesh(const std::string& dir) {
                 e.end = end[i];
                 r.events.push_back(e);
             }
+        }
+        if (version >= 8) {   // the causes: version 8's lists verbatim, and its table
+            if (m.at("cause_kinds").get<std::vector<std::string>>() != dflow8_cause_kinds() ||
+                m.at("gates").get<std::vector<std::string>>() != dflow8_gates())
+                throw RecordError("record: " + dir + ": its cause_kinds or gates are not version 8's");
+            if (!m.at("causes").is_boolean()) throw RecordError("record: " + dir + ": `causes` is not a boolean");
+            r.causes_recorded = m.at("causes").get<bool>();
+            auto [t, blob] = table("causes");
+            const std::size_t n = t.at("rows");
+            const auto from = read_col<std::uint64_t>(t, blob, "from", "u64", n);
+            const auto to = read_col<std::uint64_t>(t, blob, "to", "u64", n);
+            const auto kind = read_col<std::uint8_t>(t, blob, "kind", "u8", n);
+            const auto gate = read_col<std::uint8_t>(t, blob, "gate", "u8", n);
+            const auto last = read_col<std::uint8_t>(t, blob, "last", "u8", n);
+            const auto at = read_col<std::uint64_t>(t, blob, "at", "u64", n);
+            for (std::size_t i = 0; i < n; ++i) r.causes.push_back({from[i], to[i], kind[i], gate[i], last[i], at[i]});
         }
         if (m.contains("values") && !m.at("values").is_null()) {
             const json& v = m.at("values");

@@ -1039,7 +1039,7 @@ globalThis.DflowCore = (() => {
   function load(files) {
     let version = null;
     try { version = JSON.parse(files["manifest.json"]).version; } catch (e) { /* parse() says why */ }
-    if (version === 7) return loadMesh(files);
+    if (version === 7 || version === 8) return loadMesh(files);   // a mesh program's record (8 adds its causes)
     try {
       R = C.parse(files);
     } catch (e) {

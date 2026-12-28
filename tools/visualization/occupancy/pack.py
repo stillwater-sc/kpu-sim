@@ -52,7 +52,7 @@ def bundle(path):
     m = json.loads(manifest)
     if m.get("format") != "kpu-dflow":
         raise ValueError(f"{path}: not a kpu-dflow bundle")
-    if m.get("version") not in (6, 7) or not m.get("time"):
+    if m.get("version") not in (6, 7, 8) or not m.get("time"):
         raise ValueError(f"{path}: a {m.get('level', '?')} record with no time; occupancy needs a timed "
                          "level's record (kpu-run --dflow-lt1 or --dflow-lca)")
     # The size first, from the files' sizes, before reading or encoding any of them.
@@ -131,9 +131,9 @@ def main():
         ea, ma = bundle(a.bundle)
         eb, mb = bundle(a.overlay) if a.overlay else (None, None)
         ef, mf = aflow(a.aflow) if a.aflow else (None, None)
-        if ef and ma.get("version") != 7:
+        if ef and ma.get("version") not in (7, 8):
             raise ValueError(f"{a.bundle}: a version-{ma.get('version')} record, timed in cycles; an aflow is drawn "
-                             "beside a run's dflow/ (version 7, in picoseconds)")
+                             "beside a run's dflow/ (version 7 or 8, in picoseconds)")
         if a.aflow_b and not a.aflow:
             raise ValueError("--aflow-b is drawn beside A's aflow: give --aflow too")
         eg, mg = aflow(a.aflow_b) if a.aflow_b else (None, None)

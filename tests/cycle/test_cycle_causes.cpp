@@ -15,6 +15,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <nlohmann/json.hpp>
 
+#include <sw/kpu/cycle/system/machine_dflow.hpp>
 #include <sw/kpu/cycle/system/run_distributed.hpp>
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
 #include <sw/kpu/program/csp/gen/distributed_elementwise.hpp>
@@ -221,6 +222,37 @@ std::string text_of(const std::string& path) {
 }
 
 // `deck`: a deployment under tests/program/deploy, its file name.
+// The run's .dflow v8 record (step 3b): every cause the components recorded is an edge, none lost and none invented,
+// and a STREAM's or VECTOR's operand edge leads to the event that wrote that operand's tile.
+void check_record(const dist::DistributedProgram& p, const std::vector<std::size_t>& executed, const DistributedPlan& plan,
+                  const pf::DeviceSpecification& d, DmmMachine& m) {
+    namespace rec = sw::kpu::program::record;
+    const rec::DflowMeshRecord r = machine_dflow(p, executed, plan, d, m, "kpu-sim test");
+    REQUIRE(r.causes_recorded);
+    std::size_t named = 0;   // the components' causes that name an item: on a gemm or an add, every item makes an event
+    for (const MachineTransaction& t : machine_transactions(m, plan.program))
+        for (const Cause& c : t.causes) named += c.by ? 1 : 0;
+    CHECK(r.causes.size() == named);
+    const auto& kinds = rec::dflow7_event_kinds();
+    const auto kind = [&](std::uint64_t e) { return kinds.at(r.events.at(e).kind); };
+    std::size_t streams = 0;
+    for (const auto& c : r.causes) {
+        const auto& to = r.events.at(c.to);
+        CHECK(r.events.at(c.from).cycle <= c.at);
+        CHECK(c.at <= to.end);
+        CHECK((c.last == 1) == (c.at == to.cycle));
+        if ((kind(c.to) == "STREAM" || kind(c.to) == "VECTOR") && rec::dflow8_gates().at(c.gate) == "a" &&
+            to.src == 2) {   // a command reading L2
+            ++streams;
+            CHECK(rec::dflow8_cause_kinds().at(c.kind) == "data");
+            const std::string k = kind(c.from);
+            CHECK((k == "BLOCK_MOVE" || k == "DRAIN" || k == "COMBINE"));
+            CHECK(r.events.at(c.from).tile == to.tile);   // a command's tile is its A operand's
+        }
+    }
+    CHECK(streams > 0);
+}
+
 Tally run_and_check(const dist::DistributedProgram& p, const std::string& deck) {
     const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/" + deck);
     const pf::DeviceSpecification& d = s.device(0);
@@ -232,6 +264,7 @@ Tally run_and_check(const dist::DistributedProgram& p, const std::string& deck) 
     Tally t;
     for (std::uint32_t n = 0; n < plan.program.nodes.size(); ++n)
         if (m.node(n).streamer()) check_node(m, plan.program, n, t);
+    check_record(p, lb.executed(), plan, d, m);
     return t;
 }
 
@@ -269,4 +302,18 @@ TEST_CASE("Causes: the movement ladder's streams, passes and collects name their
     const dist::DistributedProgram p = dist::lang::parse_distributed(text_of(dir + rung + ".dcsp"));
     const Tally t = run_and_check(p, e.at("deck").get<std::string>());
     CHECK(t.operands > 0);
+}
+
+TEST_CASE("Causes: the record's lists name cause.hpp's kinds and gates, in their order (#1023)", "[cycle][causes]") {
+    namespace rec = sw::kpu::program::record;
+    const std::vector<std::pair<Gate, const char*>> gates = {
+        {Gate::Order, "order"}, {Gate::Interval, "interval"}, {Gate::A, "a"},          {Gate::B, "b"},
+        {Gate::Init, "init"},   {Gate::Halo, "halo"},         {Gate::Slot, "slot"},    {Gate::Drain, "drain"},
+        {Gate::Buffer, "buffer"}, {Gate::Credit, "credit"},   {Gate::Data, "data"}};
+    REQUIRE(rec::dflow8_gates().size() == gates.size());
+    for (const auto& [g, name] : gates) CHECK(rec::dflow8_gates().at(static_cast<std::size_t>(g)) == name);
+    CHECK(rec::dflow8_cause_kinds().at(static_cast<std::size_t>(CauseKind::Data)) == "data");
+    CHECK(rec::dflow8_cause_kinds().at(static_cast<std::size_t>(CauseKind::Credit)) == "credit");
+    CHECK(rec::dflow8_cause_kinds().at(static_cast<std::size_t>(CauseKind::Order)) == "order");
+    CHECK(rec::dflow8_cause_kinds().size() == 3);
 }

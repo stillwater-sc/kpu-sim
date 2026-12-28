@@ -1,13 +1,13 @@
 #pragma once
 // ============================================================================
 // include/sw/kpu/program/record/dflow_mesh.hpp
-// The shared tile-flow record, version 7, for a program BOUND TO A MESH (docs/plans/dflow-v7-level2.md, step
+// The shared tile-flow record, version 8, for a program BOUND TO A MESH (docs/plans/dflow-v7-level2.md, step
 // 1): a `csp 2` program's run at a timed level (L-CA first), its transactions as events on lanes
 // named by the run's structure record blocks, timed in picoseconds across the run's clocks.
 //
-// The bundle is a `kpu-dflow` bundle (columnar.hpp), version 7, its program of form "dcsp":
+// The bundle is a `kpu-dflow` bundle (columnar.hpp), version 8, its program of form "dcsp":
 //
-//   manifest.json   format "kpu-dflow", version 7, level, producer, run_id, program {form "dcsp",
+//   manifest.json   format "kpu-dflow", version 8, level, producer, run_id, program {form "dcsp",
 //                   name, text}, layers and event_kinds (version 7's lists, verbatim), time {unit
 //                   "ps", clocks [{name, period_ps}], end_ps}, operands, step_kinds, processes,
 //                   lanes [{block}], structure {digest} (the run's structure record), and tables
@@ -21,6 +21,14 @@
 //                   where the step left it: layer, node, slot
 //   elements.bin    the snapshots' elements, column b (u8): each in its operand's number system,
 //                   little-endian, back to back
+//   causes.bin      (version 8) one row per cause, an edge from the event that opened a gate to the event that
+//                   waited at it (docs/plans/station-view-and-dependency-flows.md §3.2): from, to (event ids),
+//                   kind (into the manifest's cause_kinds), gate (into its gates), last (1: it opened in the clock
+//                   `to` started, so it held `to` until then), at (picoseconds: when it opened). The manifest's
+//                   `causes` says whether the level records them: L-CA does (cycle/cause.hpp), L-B and L-T1 do not,
+//                   and their table is empty.
+//
+// VERSION 8 (#1023, step 3b) only adds the causes: a version 7 record is still read, with none, and causes false.
 //
 // Version 7 only adds to version 6 (dflow-v7-level2.md §2): a flat-machine program's record is written and read as
 // before (domain_flow_record.hpp), and its lists are version 7's prefixes.
@@ -36,7 +44,19 @@
 
 namespace sw::kpu::program::record {
 
-inline constexpr std::uint32_t kDflowMeshVersion = 7;
+inline constexpr std::uint32_t kDflowMeshVersion = 8;
+
+// Version 8's causes (cycle/cause.hpp's CauseKind and Gate, in their order): credits up, data down, and a unit's own
+// order. A reader takes them from the record's own manifest.
+inline const std::vector<std::string>& dflow8_cause_kinds() {
+    static const std::vector<std::string> v = {"data", "credit", "order"};
+    return v;
+}
+inline const std::vector<std::string>& dflow8_gates() {
+    static const std::vector<std::string> v = {"order", "interval", "a",      "b",      "init", "halo",
+                                               "slot",  "drain",    "buffer", "credit", "data"};
+    return v;
+}
 
 // Version 7's lists: version 6's, with the vector buffer's layer and five kinds appended (§2.2, §2.3).
 inline const std::vector<std::string>& dflow7_layers() {
@@ -99,6 +119,13 @@ struct DflowMeshRecord {
         std::uint8_t kind = 0, process = kNone8, src = kNone8, dst = kNone8;
         std::uint64_t cycle = 0, end = 0;     // picoseconds: [cycle, end]
     };
+    // An edge from the event that opened a gate to the event that waited at it (causes.bin, version 8).
+    struct Cause {
+        std::uint64_t from = 0, to = 0;   // event ids
+        std::uint8_t kind = 0, gate = 0;  // into dflow8_cause_kinds(), dflow8_gates()
+        std::uint8_t last = 0;            // 1: it opened in the clock `to` started
+        std::uint64_t at = 0;             // picoseconds: when it opened, at the waiting unit
+    };
     // A tile's value where a step left it (§2.7): `step` none for a final (in DRAM at the end). `layer`
     // into dflow7_layers(), `node` and `slot` its place (none for DRAM). In memory each element is a
     // 32-bit word (numeric.hpp): fp32's float, another system's bit pattern zero-extended, as a TileProgram
@@ -127,6 +154,12 @@ struct DflowMeshRecord {
     std::vector<Snapshot> snapshots;
     std::vector<float> elements;
     std::optional<std::uint64_t> values_cut_at;   // the first step whose snapshot the byte cap refused
+    // What opened each gate (version 8): a level that records them sets `causes_recorded` (L-CA); L-B and L-T1 leave
+    // it false, and `causes` empty, so an empty table never reads as "nothing waited".
+    bool causes_recorded = false;
+    std::vector<Cause> causes;
+    // The version the bundle was read at (a reader's; a writer writes kDflowMeshVersion).
+    std::uint32_t version = kDflowMeshVersion;
     // How many processes and step kinds the record's own lists name: read_dflow_mesh's, from its manifest, so a record
     // written before #962 (four processes, six step kinds) is checked against its own lists (CodeRabbit, local review
     // of 4c). Unset: the current lists, as a writer writes them.

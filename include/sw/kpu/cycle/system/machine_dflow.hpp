@@ -1,7 +1,7 @@
 #pragma once
 // ============================================================================
 // include/sw/kpu/cycle/system/machine_dflow.hpp
-// A DMM machine's run as a .dflow version 7 record of the mesh program it ran (docs/plans/dflow-v7-level2.md,
+// A DMM machine's run as a .dflow version 8 record of the mesh program it ran (docs/plans/dflow-v7-level2.md,
 // step 2): the program's actions in L-B's executed order as the steps, and the machine's transactions
 // (machine_transactions.hpp) as the events, each joined to the step it carries out, on lanes named by the
 // run's structure record blocks, in picoseconds.
@@ -27,6 +27,12 @@
 // DRAIN or COMBINE). A store's DMA reads the slot its engine's push to it read from, and names the store's tile. A
 // stream's and a vector command's operands are several slots, so they keep none. The occupancy view rebuilds each
 // slot's holdings from them (placement is behavior, ADR 0004 §5).
+//
+// THE CAUSES (version 8; #1023 step 3b; cycle/cause.hpp). Each transaction carries its identity on its node and what
+// opened its gates, as its component recorded them while it ran. An event's cause names the event of the same node and
+// identity (a BlockMover's span, a Streamer command, a Combiner result); a gate no item opened, or one whose item made
+// no event (a panel unit's, step 3c's DMA and mesh), has no edge. A gate is `last` when it opened in the clock its event
+// started: it held the event until then. Nothing is inferred from tile identity or order.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -216,8 +222,12 @@ inline program::record::DflowMeshRecord machine_dflow(const program::csp::Distri
 
     const std::vector<MachineTransaction> tx = machine_transactions(m, plan.program);
     const std::vector<Picoseconds> hop_end = mesh_hop_ends(tx);
+    // Each transaction's event (none: it made no event), and the event of each identity on its node.
+    std::vector<std::uint64_t> event_of(tx.size(), R::kNone64);
+    std::map<std::tuple<std::uint32_t, std::uint8_t, std::uint32_t, std::uint32_t>, std::uint64_t> by_ref;
     for (std::size_t ti = 0; ti < tx.size(); ++ti) {
         const MachineTransaction& t = tx[ti];
+        const std::size_t made = r.events.size();   // the event this transaction makes, if its kind makes one
         if (t.kind == "DMA_LOAD") {
             const std::uint64_t s = join([&](const A& a, const dist::ProcessId& id) {
                 return a.kind == A::Kind::Load && engine_of(id) == *t.engine && key_of(a.tile) == *t.tile;
@@ -266,6 +276,24 @@ inline program::record::DflowMeshRecord machine_dflow(const program::csp::Distri
         }
         // DMA_FILL has no program action on a mesh; MESH_RECV is its push's MESH (or its Load's DMA);
         // STORE_PUSH is its engine's DMA.
+        if (r.events.size() == made) continue;
+        event_of[ti] = made;
+        if (t.ref && t.node)   // an identity's first event is its own (the Combiner writes a command's result once)
+            by_ref.emplace(std::make_tuple(*t.node, static_cast<std::uint8_t>(t.ref.unit), t.ref.port, t.ref.index), made);
+    }
+    // The causes: each event's gates, joined to the events that opened them.
+    r.causes_recorded = true;
+    for (std::size_t ti = 0; ti < tx.size(); ++ti) {
+        const MachineTransaction& t = tx[ti];
+        if (event_of[ti] == R::kNone64 || !t.node) continue;
+        const R::Event& to = r.events[event_of[ti]];
+        for (const Cause& c : t.causes) {
+            if (!c.by) continue;
+            const auto f = by_ref.find(std::make_tuple(*t.node, static_cast<std::uint8_t>(c.by.unit), c.by.port, c.by.index));
+            if (f == by_ref.end() || f->second == event_of[ti]) continue;   // its item made no event
+            r.causes.push_back({f->second, event_of[ti], static_cast<std::uint8_t>(c.kind), static_cast<std::uint8_t>(c.gate),
+                                static_cast<std::uint8_t>(c.at == to.cycle ? 1 : 0), c.at});
+        }
     }
     // The run ends with its last cycle: the edge after it, which can be past the last edge taken.
     for (const R::Event& e : r.events) r.end_ps = std::max<std::uint64_t>(r.end_ps, e.end);

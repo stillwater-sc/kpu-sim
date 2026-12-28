@@ -59,7 +59,7 @@ def checks(dflow, version, aflow_dir):
     """The checkers' reports on a dflow (its manifest's `version`) and, when given, the aflow beside it: {"dflow",
     "aflow", "errors"}. The aflow's carries --summary, whose `causes` are each node's bank waits by the margin rule."""
     out = {"dflow": None, "aflow": None, "errors": []}
-    out["dflow"], e = report("dflow_mesh_check.py" if version == 7 else "dflow_check.py", dflow)
+    out["dflow"], e = report("dflow_mesh_check.py" if version in (7, 8) else "dflow_check.py", dflow)
     if e:
         out["errors"].append(e)
     if aflow_dir:

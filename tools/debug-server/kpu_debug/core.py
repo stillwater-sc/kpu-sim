@@ -160,7 +160,7 @@ def links(kind, url):
 
 
 def _timed_dflow(p):
-    """Whether `p` is a .dflow bundle of a timed level, version 6 or 7 (an L-CA or L-T1 record, a mesh run's
+    """Whether `p` is a .dflow bundle of a timed level, version 6, 7 or 8 (an L-CA or L-T1 record, a mesh run's
     dflow/): the occupancy viewer's input (M3d-1). L-B's record has no time."""
     if not p.is_dir():
         return False
@@ -168,7 +168,7 @@ def _timed_dflow(p):
     if mf.is_symlink():
         return False
     m = _json(mf)
-    return (isinstance(m, dict) and m.get("format") == "kpu-dflow" and m.get("version") in (6, 7)
+    return (isinstance(m, dict) and m.get("format") == "kpu-dflow" and m.get("version") in (6, 7, 8)
             and isinstance(m.get("time"), dict))
 
 

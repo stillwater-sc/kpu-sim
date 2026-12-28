@@ -75,6 +75,18 @@ def patch_step(bundle, col, row, value):
     p.write_bytes(bytes(b))
 
 
+def patch_cause(bundle, col, row, value):
+    """Overwrite one cause's cell in causes.bin (version 8)."""
+    m = json.loads((bundle / "manifest.json").read_text())
+    t = m["tables"]["causes"]
+    c = next(c for c in t["columns"] if c["name"] == col)
+    fmt, size = {"u8": ("<B", 1), "u64": ("<Q", 8)}[c["dtype"]]
+    p = bundle / t["file"]
+    b = bytearray(p.read_bytes())
+    b[c["offset"] + row * size: c["offset"] + (row + 1) * size] = struct.pack(fmt, value)
+    p.write_bytes(bytes(b))
+
+
 def patch_manifest(bundle, f):
     m = json.loads((bundle / "manifest.json").read_text())
     f(m)
@@ -133,6 +145,24 @@ def main():
         # E8 (#962): a step by a process its kind is not: step 0 by the Combiner, then by the Streamer.
         ("E8", lambda b: patch_step(b, "process", 0, 4)),
         ("E8", lambda b: patch_step(b, "process", 0, 2)),
+        # C1 (#1023): version 8's causes. The fixture's: DMA 0 -> MESH 4 -> BLOCK_MOVE 5 -> VECTOR 6 -> COMBINE 7, each a
+        # data cause that opened as its waiter started.
+        ("C1", lambda b: patch_manifest(b, lambda m: m["gates"].pop())),
+        ("C1", lambda b: patch_manifest(b, lambda m: m.update(cause_kinds=["data", "credit"]))),
+        ("C1", lambda b: patch_manifest(b, lambda m: m.update(causes="yes"))),
+        ("C1", lambda b: patch_manifest(b, lambda m: m.update(causes=False))),   # rows from a level with none
+        ("C1", lambda b: patch_cause(b, "from", 0, 99)),                       # an opener past the events
+        ("C1", lambda b: patch_cause(b, "from", 1, 5)),                        # BLOCK_MOVE 5 its own cause
+        ("C1", lambda b: patch_cause(b, "kind", 2, 1)),                        # a credit on an operand's gate
+        ("C1", lambda b: patch_cause(b, "gate", 3, 11)),                       # a gate past the list
+        ("C1", lambda b: patch_cause(b, "last", 3, 2)),
+        ("C1", lambda b: patch_cause(b, "at", 2, 52_000)),                     # its last gate, after it started
+        ("C1", lambda b: patch_cause(b, "at", 1, 20_000)),                     # before its opener started
+        ("C1", lambda b: (patch_cause(b, "to", 2, 7), patch_cause(b, "gate", 2, 10),
+                          patch_cause(b, "at", 2, 55_000))),                   # COMBINE 7's data gate twice
+        ("C1", lambda b: (patch_event(b, "kind", 6, EVENT_KINDS.index("STREAM")), patch_event(b, "dst", 6, 4),
+                          patch_cause(b, "gate", 2, 3))),                      # a STREAM from L2 naming B, not A
+        ("C1", lambda b: patch_cause(b, "gate", 2, 3)),                        # a VECTOR from L2 naming B, not A
     ]
     with tempfile.TemporaryDirectory() as tmp:
         for i, (inv, broke) in enumerate(cases):

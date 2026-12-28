@@ -11,6 +11,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <nlohmann/json.hpp>
 
 #include <sw/kpu/program/csp/distributed_record.hpp>
 #include <sw/kpu/program/csp/gen/distributed_elementwise.hpp>
@@ -93,6 +94,10 @@ R sample() {
     r.events.push_back(ev("BLOCK_MOVE", 2, 0, 2, "l3", "l2", 41'000, 50'000));
     r.events.push_back(ev("VECTOR", 3, 0, 3, "l2", "vec", 51'000, 60'000));
     r.events.push_back(ev("COMBINE", 4, 1, 3, "vec", "l2", 55'000, 70'000));
+    // Version 8's causes (#1023): the tile down the chain, each gate opening as its waiter starts. Kinds and gates are
+    // into dflow8_cause_kinds() (0 data) and dflow8_gates() (2 a, 10 data).
+    r.causes_recorded = true;
+    r.causes = {{0, 4, 0, 10, 1, 21'000}, {4, 5, 0, 10, 1, 41'000}, {5, 6, 0, 2, 1, 51'000}, {6, 7, 0, 10, 1, 55'000}};
     return r;
 }
 
@@ -117,6 +122,36 @@ TEST_CASE(".dflow v7 mesh: a record round-trips, and is the fixture the checker 
                p.src == q.src && p.dst == q.dst && p.cycle == q.cycle && p.end == q.end && p.row == q.row &&
                p.src_addr == q.src_addr && p.dst_addr == q.dst_addr));
     }
+    CHECK(b.version == kDflowMeshVersion);
+    CHECK(b.causes_recorded);
+    REQUIRE(b.causes.size() == r.causes.size());
+    for (std::size_t i = 0; i < r.causes.size(); ++i) {
+        const auto &p = r.causes[i], &q = b.causes[i];
+        CHECK((p.from == q.from && p.to == q.to && p.kind == q.kind && p.gate == q.gate && p.last == q.last && p.at == q.at));
+    }
+}
+
+TEST_CASE(".dflow v8 mesh: a version 7 record is still read, with no causes (#1023)", "[program][record][dflow7]") {
+    // A version 7 bundle: the sample as version 8 writes it, less what version 8 adds.
+    const std::string dir = std::string(KPU_BINARY_DIR) + "/dflow_v7_as_written";
+    std::filesystem::remove_all(dir);
+    write_dflow_mesh(sample(), dir);
+    nlohmann::json m = nlohmann::json::parse(std::ifstream(dir + "/manifest.json"));
+    m["version"] = 7;
+    for (const char* k : {"causes", "cause_kinds", "gates"}) m.erase(k);
+    m["tables"].erase("causes");
+    std::filesystem::remove(dir + "/causes.bin");
+    std::ofstream(dir + "/manifest.json") << m.dump(2);
+    const R b = read_dflow_mesh(dir);
+    CHECK(b.version == 7);
+    CHECK(!b.causes_recorded);
+    CHECK(b.causes.empty());
+    CHECK(b.events.size() == sample().events.size());
+    // A version 8 manifest without its causes is refused, as a version 7 one with them is not read for them.
+    m["version"] = 8;
+    std::ofstream(dir + "/manifest.json") << m.dump(2);
+    CHECK_THROWS_AS(read_dflow_mesh(dir), RecordError);
+    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE(".dflow v7 mesh: the writer refuses a broken reference", "[program][record][dflow7]") {
@@ -144,6 +179,23 @@ TEST_CASE(".dflow v7 mesh: the writer refuses a broken reference", "[program][re
     r.declared_processes = 6;
     r.events[0].process = 5;
     CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("event 0's process"));
+    // Version 8's causes (#1023): each names two events, not one, of a kind and gate in its lists, and only a level
+    // that records causes has any.
+    r = sample();
+    r.causes[0].from = 99;
+    CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("cause 0 names an event past the events"));
+    r = sample();
+    r.causes[1].from = r.causes[1].to;
+    CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("cause 1 is an event's own cause"));
+    r = sample();
+    r.causes[2].gate = 11;
+    CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("cause 2's gate 11"));
+    r = sample();
+    r.causes[2].kind = 3;
+    CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("cause 2's kind 3"));
+    r = sample();
+    r.causes_recorded = false;
+    CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("causes from a level that says it records none"));
     std::filesystem::remove_all(dir);
 }
 
