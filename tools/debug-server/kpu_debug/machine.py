@@ -125,7 +125,7 @@ def _decode(b, kind):
 
 def _parse_station(s):
     """`<block>/<resource>[n]` or `<block>/<resource>` -> (block, resource, n or None)."""
-    m = re.fullmatch(r"(.+)/([^/\[\]]+)(?:\[(\d+)\])?", s)
+    m = re.fullmatch(r"(.+)/([^/\[\]]+)(?:\[(\d{1,10})\])?", s)   # a slot is a u32: 10 digits at most
     if m is None:
         raise BadQuery(f"station {s!r} is not <block>/<station> or <block>/<station>[n]")
     return m.group(1), m.group(2), None if m.group(3) is None else int(m.group(3))
@@ -544,13 +544,18 @@ class MachineRun:
         """Step 4b's residencies: each tile an L3 or L2 slot held, from its arrival to its release, as the pool kept
         it (dflow_mesh.hpp). None, with a note, for a record that has none."""
         self.residencies = None
-        if m.get("version") == 7 or "residencies" not in m:
+        level = m.get("level") or "unnamed"
+        if m.get("version") == 7 or ("residencies" not in m and level == "L-CA"):
+            # L-CA records them (#1032); a version 8 L-CA record without the key was made before it did
             self.residencies_note = "the record predates residencies: record the run again"
+            return
+        if "residencies" not in m:   # a writer leaves the key out for a level that records none
+            self.residencies_note = f"its level ({level}) records no residencies"
             return
         if type(m["residencies"]) is not bool:
             raise Unreadable(f"{d}: residencies is not a boolean")
         if not m["residencies"]:
-            self.residencies_note = f"its level ({m.get('level') or 'unnamed'}) records no residencies"
+            self.residencies_note = f"its level ({level}) records no residencies"
             return
         X, n = read_table(d, tables.get("residencies"), {
             "lane": "u32", "slot": "u32", "tile": "u32", "layer": "u8", "arrive": "u64", "ready": "u64",
@@ -1141,6 +1146,8 @@ class MachineRun:
             if t >= nt or types[t] not in ELEMENT_BYTES:
                 raise Unreadable(f"{d}: snapshot {k} names a tile past the record's, or one of no element type")
             w = ELEMENT_BYTES[types[t]]
+            if sn["height"][k] == 0 or sn["width"][k] == 0:   # no writer makes one; it would pass the extent check
+                raise Unreadable(f"{d}: snapshot {k} has an empty shape")
             if sn["first"][k] + sn["height"][k] * sn["width"][k] * w > nb:
                 raise Unreadable(f"{d}: snapshot {k} runs past elements.bin")
             snap = {"step": None if sn["step"][k] == NONE64 else sn["step"][k], "name": names[t], "type": types[t],

@@ -764,7 +764,8 @@ LB_SNAPSHOTS = [dict(step=N, tile=0, layer=0, node=machine.NONE32, slot=machine.
                 dict(step=1, tile=0, layer=2, node=0, slot=0, v=X00)]
 
 
-def add_stations(d, residencies=RESIDENCIES, recorded=True, lb=LB_SNAPSHOTS, lb_steps=None, element="int8", role=0):
+def add_stations(d, residencies=RESIDENCIES, recorded=True, lb=LB_SNAPSHOTS, lb_steps=None, element="int8", role=0,
+                 level="L-CA", width=2):
     """The chain run, with step 4b's stations: the pools' blocks, the residencies (none: no key), L-B's record. The
     link d/c/x/l states its credits, as every link does."""
     def blocks(m):
@@ -776,6 +777,7 @@ def add_stations(d, residencies=RESIDENCIES, recorded=True, lb=LB_SNAPSHOTS, lb_
     def dflow(m):
         m["lanes"] += [{"block": "d/l3"}, {"block": "d/c/l2"}]
         m["operands"] = [{"name": "X", "element": element}]
+        m["level"] = level
         if residencies is not None:
             m["residencies"] = recorded
             if recorded:
@@ -805,7 +807,7 @@ def add_stations(d, residencies=RESIDENCIES, recorded=True, lb=LB_SNAPSHOTS, lb_
             "tiles": write_table(g, "tiles", [("operand", "u32", [0, 0]), ("ti", "u32", [0, 1]), ("tj", "u32", [0, 0])]),
             "snapshots": write_table(g, "snapshots", [
                 ("step", "u64", sc("step")), ("first", "u64", first), ("tile", "u32", sc("tile")),
-                ("height", "u32", [2] * len(lb)), ("width", "u32", [2] * len(lb)), ("role", "u8", [role] * len(lb)),
+                ("height", "u32", [2] * len(lb)), ("width", "u32", [width] * len(lb)), ("role", "u8", [role] * len(lb)),
                 ("layer", "u8", sc("layer")), ("node", "u32", sc("node")), ("slot", "u32", sc("slot"))]),
             "elements": write_table(g, "elements", [("b", "u8", list(payload))])}}))
     patch_json(d / "run.json", lambda m: m["artifacts"].update(lb_dflow="lb.dflow"))
@@ -910,13 +912,15 @@ class StationTest(unittest.TestCase):
 
     def test_a_value_query_names_an_event_and_a_station_that_exist(self):
         for q in ({}, {"event": "99"}, {"event": "2", "station": "no-slash"}, {"event": "2", "station": "nope/slots[0]"},
-                  {"event": "2", "station": "d/c/l2/banks[0]"}, {"event": "2", "station": "d/c/l2/slots"}):
+                  {"event": "2", "station": "d/c/l2/banks[0]"}, {"event": "2", "station": "d/c/l2/slots"},
+                  {"event": "2", "station": "d/c/l2/slots[" + "9" * 4301 + "]"}):   # past int()'s digit limit
             with self.assertRaises(machine.BadQuery, msg=q):
                 self.mrun.value(q)
 
     def test_without_residencies_or_l_b_s_record_the_windows_say_why(self):
         for name, kw, want in (("old", dict(residencies=None), "predates residencies"),
-                               ("lb", dict(recorded=False), "records no residencies")):
+                               ("lb", dict(recorded=False), "records no residencies"),
+                               ("lt1", dict(residencies=None, level="L-T1"), "its level (L-T1) records no residencies")):
             station_run(self.tmp, name, **kw)
             r = machine.open_run(self.tmp, name)
             s = r.stations({"t": "250"})
@@ -933,7 +937,7 @@ class StationTest(unittest.TestCase):
         self.assertIn("not decoded", v["note"])
 
     def test_a_malformed_l_b_record_is_unreadable_every_time(self):
-        for name, kw, edit in (("lb_role", dict(role=1), None),
+        for name, kw, edit in (("lb_role", dict(role=1), None), ("lb_flat", dict(width=0), None),
                                ("lb_short", {}, lambda m: m["tables"]["elements"].update(rows=10))):
             station_run(self.tmp, name, **kw)
             if edit:
