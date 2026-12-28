@@ -323,6 +323,45 @@ inline program::record::DflowMeshRecord machine_dflow(const program::csp::Distri
                                 static_cast<std::uint8_t>(c.at == to.cycle ? 1 : 0), c.at});
         }
     }
+    // The residencies (#1023 step 4b): each L3 and L2 slot's tiles, as the pools kept them (residency.hpp), their writer
+    // and reader joined to their events as the causes' are. A reader that made no event (a Store's push to its engine)
+    // is the DMA Store its push fed.
+    r.residencies_recorded = true;
+    std::map<Key, std::uint64_t> store_of;   // a Store push -> the DMA Store its data fed, the first in tx's order
+    for (std::size_t ti = 0; ti < tx.size(); ++ti)
+        if (tx[ti].kind == "DMA_STORE" && event_of[ti] != R::kNone64)
+            for (const Cause& c : tx[ti].causes)
+                if (c.kind == CauseKind::Data)
+                    if (const auto k = key(c.by, tx[ti].node); k && pushes.count(*k)) store_of.emplace(*k, event_of[ti]);
+    const auto event_by = [&](const EventRef& ref, std::uint32_t here) -> std::uint64_t {
+        const auto k = key(ref, here);
+        if (!k) return R::kNone64;
+        if (const auto f = by_ref.find(*k); f != by_ref.end()) return f->second;
+        if (const auto f = store_of.find(*k); f != store_of.end()) return f->second;
+        return R::kNone64;
+    };
+    for (std::uint32_t n = 0; n < plan.program.nodes.size(); ++n) {
+        const L3Node& node = m.node(n);
+        const auto pool = [&](const Component& c, const std::vector<Residency>& log, const char* lay) {
+            if (c.block().empty()) return;   // a machine built without a device names no blocks: no station to name
+            const Domain& d = c.domain();
+            for (const Residency& x : log) {
+                R::Residency y;
+                y.lane = lane(c.block());
+                y.slot = x.slot;
+                y.tile = tile_of_key(x.tile);
+                y.layer = layer(lay);
+                y.arrive = d.edge(x.arrived);
+                if (x.ready) y.ready = d.edge(*x.ready);
+                if (x.released) y.release = d.edge(*x.released);
+                y.writer = event_by(x.writer, n);
+                y.reader = event_by(x.reader, n);
+                r.residencies.push_back(y);
+            }
+        };
+        pool(node.l3(), node.l3().residencies(), "l3");
+        pool(node.l2(), node.l2().residencies(), "l2");
+    }
     // The run ends with its last cycle: the edge after it, which can be past the last edge taken.
     for (const R::Event& e : r.events) r.end_ps = std::max<std::uint64_t>(r.end_ps, e.end);
     return r;

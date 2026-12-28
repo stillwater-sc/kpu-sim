@@ -30,6 +30,11 @@ bundle cannot be read: the contract of the other checkers.
                         ended; a `last` gate opened as its waiter started; an operand's writer (an a, b, init or halo
                         data cause) wrote into L2; and every STREAM or VECTOR that reads L2 names the writer of its A
                         operand, an event of the command's own tile (a command's tile is its A operand's)
+    R1  residencies     (version 8 with manifest `residencies`, #1023 step 4b) `residencies` a boolean; every
+                        residency's lane, tile, writer and reader in range, its layer l3 or l2; it arrives no later
+                        than it is ready, and is ready no later than its release; a slot of a lane holds one tile at a
+                        time (a residency held to the end is the slot's last); its writer wrote into its layer, with
+                        its tile, and its reader read from its layer
 """
 
 import argparse
@@ -55,6 +60,8 @@ GATES = ["order", "interval", "a", "b", "init", "halo", "slot", "drain", "buffer
 KIND_GATES = {"data": {"a", "b", "init", "halo", "slot", "data"}, "credit": {"credit", "slot", "buffer"},
               "order": {"order", "interval", "drain"}}
 CAUSE_SCHEMA = {"causes": {"from": "u64", "to": "u64", "kind": "u8", "gate": "u8", "last": "u8", "at": "u64"}}
+RESIDENCY_SCHEMA = {"residencies": {"lane": "u32", "slot": "u32", "tile": "u32", "layer": "u8", "arrive": "u64",
+                                    "ready": "u64", "release": "u64", "writer": "u64", "reader": "u64"}}
 NONE8, NONE32, NONE64 = 0xFF, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF
 DTYPES = {"u8": ("B", 1), "u32": ("I", 4), "u64": ("Q", 8)}
 L = {n: i for i, n in enumerate(LAYERS)}
@@ -114,7 +121,7 @@ class Unreadable(Exception):
     pass
 
 
-VERSIONS = (7, 8)   # 8 adds the causes (C1)
+VERSIONS = (7, 8)   # 8 adds the causes (C1), and step 4b the residencies (R1)
 
 
 def is_mesh_record(m):
@@ -142,6 +149,11 @@ def load(path):
         schemas.update(VALUE_SCHEMA)
     if m.get("version") == 8:
         schemas.update(CAUSE_SCHEMA)
+        if "residencies" in m:   # step 4b's: a version 8 record without the key has none
+            if type(m["residencies"]) is not bool:
+                raise Unreadable(f"residencies is {m['residencies']!r}, not a boolean")
+            if m["residencies"]:
+                schemas.update(RESIDENCY_SCHEMA)
     for name, schema in schemas.items():
         t = m["tables"].get(name)
         if not isinstance(t, dict) or not isinstance(t.get("file"), str) or not isinstance(t.get("columns"), list):
@@ -432,7 +444,40 @@ def check(m, T, structure=OMITTED):
             fail("E7", f"cut_at is {cut!r}, not a step past every recorded step ({last_step})")
     if m.get("version") == 8:
         check_causes(m, T, fail)
+        if m.get("residencies"):
+            check_residencies(m, T, fail)
     return bad, count
+
+
+def check_residencies(m, T, fail):
+    """R1: each tile an L3 or L2 slot held, from its arrival to its release (#1023 step 4b)."""
+    if not isinstance(m.get("lanes"), list):
+        return   # M7 reports it
+    X, E = T["residencies"], T["events"]
+    nx, ne, nl, nt = X["rows"], E["rows"], len(m["lanes"]), T["tiles"]["rows"]
+    by_slot = {}
+    for i in range(nx):
+        lane, slot, tile, lay, arrive, ready, release, writer, reader = (
+            X[c][i] for c in ("lane", "slot", "tile", "layer", "arrive", "ready", "release", "writer", "reader"))
+        if lane >= nl or (tile != NONE32 and tile >= nt) or (writer != NONE64 and writer >= ne) or \
+                (reader != NONE64 and reader >= ne):
+            fail("R1", f"residency {i}'s lane, tile, writer or reader is past the record's")
+            continue
+        if lay not in (L["l3"], L["l2"]):
+            fail("R1", f"residency {i}'s layer {lay} is not l3 or l2")
+            continue
+        if (ready != NONE64 and ready < arrive) or (release != NONE64 and release < max(arrive, 0 if ready == NONE64 else ready)):
+            fail("R1", f"residency {i} arrives at {arrive}, is ready at {ready} and released at {release} ps: out of order")
+        if writer != NONE64 and (E["dst"][writer] != lay or (tile != NONE32 and E["tile"][writer] != tile)):
+            fail("R1", f"residency {i}'s writer, event {writer}, wrote no {LAYERS[lay]} tile {tile}")
+        if reader != NONE64 and E["src"][reader] != lay:
+            fail("R1", f"residency {i}'s reader, event {reader}, reads no {LAYERS[lay]} slot")
+        by_slot.setdefault((lane, slot), []).append(i)
+    for (lane, slot), rows in by_slot.items():
+        rows.sort(key=lambda i: X["arrive"][i])
+        for a, b in zip(rows, rows[1:]):
+            if X["release"][a] > X["arrive"][b]:   # NONE64, held to the end, is the largest
+                fail("R1", f"residency {b} arrives in slot {slot} of lane {lane} while residency {a} holds it")
 
 
 def check_causes(m, T, fail):
@@ -511,10 +556,10 @@ def main(argv=None):
     else:
         print(f"{args.bundle}: a mesh program's record, {T['steps']['rows']} steps, {T['events']['rows']} events, "
               f"{len(m['lanes']) if isinstance(m.get('lanes'), list) else 0} lanes")
-        for inv in ("M7", "E1", "E2", "E3", "T", "E5", "E6", "E7", "E8", "C1"):
+        for inv in ("M7", "E1", "E2", "E3", "T", "E5", "E6", "E7", "E8", "C1", "R1"):
             if inv in count:
                 print(f"  FAIL {inv}: {count[inv]} violation(s)")
-            elif args.verbose and (inv != "E6" or structure is not OMITTED):
+            elif args.verbose and (inv != "E6" or structure is not OMITTED) and (inv != "R1" or (m.get("version") == 8 and m.get("residencies") is True)):
                 print(f"  ok   {inv}")
         for inv, msg in bad:
             print(f"    {inv}: {msg}")

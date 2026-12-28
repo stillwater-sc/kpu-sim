@@ -179,6 +179,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A machine run records every tile its L3 and L2 slots held** (#1023, step 4b-1 of
+  `docs/plans/station-view-and-dependency-flows.md`), for the Station view's stations.
+  - **Logged by the pools:** the L2 and each mesh node's L3 (`MeshSlots`) log each residency beside their counters'
+    accept and complete (`cycle/residency.hpp`). A residency records:
+    - its arrival: an L2 slot's ACQUIRE, or an L3 slot's first beat or placement;
+    - when it was READY, and the writer that made it so;
+    - its release, and the consumer done last.
+  - **In the record:** `.dflow` version 8, which is unreleased, gains `residencies.bin`, flagged by the manifest's
+    `residencies`. Each row has its pool's block (a lane), slot, tile, layer, times, and writer and reader events.
+    L-B's and L-T1's records, and version 8 records written before this change, carry no `residencies` key, and
+    readers give them none.
+  - **Checks:** `write_dflow_mesh` and `dflow_mesh_check.py` (R1) refuse these residencies:
+    - one out of range, or in a layer other than L3 or L2;
+    - one ready before it arrived, or released before it was ready;
+    - one arriving in a slot that still holds a tile;
+    - and, in the checker only, one whose writer wrote, or whose reader read, another layer or tile.
+  - **Why record them (§7, decision 6):** deriving residencies from the events puts each release 10 to 18 ns late on
+    P4, and no event marks an L3 tile's first beat. The recorded residencies equal xue's occupancy in every bin of
+    P4, the gemm and the add.
 - **The debug server answers a machine run's cause chains** (#1023, step 4a of
   `docs/plans/station-view-and-dependency-flows.md`). Two new windows read the run's `causes.bin` (#1029, #1030):
   - **`/api/runs/<run>/chain?event=<id>`:** an event's causes (`dir=back`), its effects (`fwd`) or both, to a depth.

@@ -38,6 +38,9 @@
 // (the first clock a reader sees it): what a read's data gate names. Each finished read names its reader, and the
 // last one's reference goes up in the slot's credit, to the producer that waits for it.
 //
+// RESIDENCIES (residency.hpp; #1023 step 4b). Each tile a slot held, from its arrival (placed, or its first beat) to the
+// read that freed the slot, beside the counters' accept and complete: the record's stations, which agree with xue/.
+//
 
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -45,6 +48,7 @@
 
 #include <sw/kpu/cycle/component.hpp>
 #include <sw/kpu/cycle/mesh/mesh_beat.hpp>
+#include <sw/kpu/cycle/residency.hpp>
 
 #include <algorithm>
 #include <cstdint>
@@ -108,6 +112,8 @@ public:
         s.reads = reads;
         s.bytes = std::move(bytes);   // no producer: no credit, and its readers' data gates name none
         counters().accept();
+        residencies_.open(slot, tile, 0);   // resident when the run starts: READY at once, written by no item
+        residencies_.ready(slot, 0, {});
     }
 
     [[nodiscard]] std::uint32_t bank_of(std::uint32_t slot) const { return slot % cfg_.banks; }
@@ -137,6 +143,8 @@ public:
         return credits_[port].front();
     }
     void take_credit(std::uint32_t port) { credits_.at(port).pop_front(); }
+    // Every tile a slot held, in the order they arrived (residency.hpp).
+    [[nodiscard]] const std::vector<Residency>& residencies() const { return residencies_.all(); }
 
     // ---- the movers' side: reads see the store as of the last commit.
     [[nodiscard]] SlotState state(std::uint32_t slot) const { return slots_.at(slot).state; }
@@ -215,6 +223,7 @@ public:
             if (s.producer) credits_[*s.producer].push_back({slot, s.source, reader});
             s = Slot{};
             counters().complete();
+            residencies_.close(slot, now, reader);
         }
         staged_reads_.clear();
     }
@@ -358,6 +367,7 @@ private:
             s.landed.assign(beats, false);
             s.by = b.by;
             counters().accept();
+            residencies_.open(b.slot, b.tile, now);
         } else if (s.state == SlotState::Ready || s.tile != b.tile || s.producer != port || s.source != b.source) {
             throw std::logic_error(where() + ": " + beat + " into slot " + std::to_string(b.slot) + ", live with tile " +
                                    std::to_string(s.tile) + ": a write into a live slot");
@@ -372,6 +382,7 @@ private:
             s.state = SlotState::Ready;
             s.landed.clear();
             s.ready_at = domain().edge(now + 1);   // landed at this commit: its readers see it next clock
+            residencies_.ready(b.slot, now + 1, s.by);
         }
     }
 
@@ -383,10 +394,12 @@ private:
         for (auto& g : granted_) g.reset();
         banks_.assign(cfg_.banks, BankStats{});
         staged_reads_.clear();
+        residencies_.clear();
     }
 
     Config cfg_;
     std::vector<Slot> slots_;
+    ResidencyLog residencies_;
     std::vector<std::deque<Freed>> credits_;           // per receive port: freed slots to credit back
     std::vector<std::optional<MeshBeat>> pending_writes_;   // per receive port
     std::vector<std::optional<ReadRequest>> pending_reads_; // per reading mover

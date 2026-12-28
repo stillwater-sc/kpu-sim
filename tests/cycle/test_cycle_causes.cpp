@@ -13,8 +13,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <nlohmann/json.hpp>
 
+#include <sw/kpu/cycle/residency.hpp>
 #include <sw/kpu/cycle/system/machine_dflow.hpp>
 #include <sw/kpu/cycle/system/run_distributed.hpp>
 #include <sw/kpu/program/csp/distributed_behavioral.hpp>
@@ -459,4 +461,30 @@ TEST_CASE("Causes: a permuted Move's data gate is its tile's producer, not its p
     const DistributedRun r = run_distributed(p, d, in, DmmOptions{}, 10'000'000'000, &hooks);
     CHECK(r.ok);
     CHECK(checked);
+}
+
+TEST_CASE("Residency log: a slot holds one tile at a time, opened, made ready and released (#1023 step 4b)",
+          "[cycle][causes]") {
+    ResidencyLog log;
+    const EventRef writer{EventRef::Unit::Mover, 0, 3}, reader{EventRef::Unit::Streamer, 0, 1};
+    const EventRef merger{EventRef::Unit::Mover, 1, 4};
+    log.open(2, 7, 10);
+    log.ready(2, 12, merger);   // a merge's first writer: READY again at the second, by it
+    log.ready(2, 14, writer);
+    log.close(2, 20, reader);
+    log.open(2, 8, 20);   // freed at 20, it takes its next tile at 20
+    log.open(0, 9, 21);   // another slot, at once
+    REQUIRE(log.all().size() == 3);   // the second READY continues the residency: no new one
+    const Residency& a = log.all()[0];
+    CHECK((a.slot == 2 && a.tile == 7 && a.arrived == 10 && a.ready == Cycle{14} && a.released == Cycle{20}));
+    CHECK((a.writer == writer && a.reader == reader));
+    CHECK((!log.all()[1].ready && !log.all()[1].released));   // held: never READY, never freed
+    // A slot opened while it holds a tile, or made ready or released while it holds none, is a fault.
+    CHECK_THROWS_WITH(log.open(2, 9, 30), Catch::Matchers::ContainsSubstring("slot 2 opened while it holds a tile"));
+    CHECK_THROWS_WITH(log.ready(5, 30, writer), Catch::Matchers::ContainsSubstring("slot 5 made ready holding no tile"));
+    log.close(0, 40, {});
+    CHECK_THROWS_WITH(log.close(0, 41, {}), Catch::Matchers::ContainsSubstring("slot 0 released holding no tile"));
+    log.clear();
+    CHECK(log.all().empty());
+    log.open(2, 9, 0);   // cleared: every slot free
 }

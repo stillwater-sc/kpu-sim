@@ -62,7 +62,8 @@ R sample() {
     r.tiles = {{0, 0, 0}, {1, 0, 0}};
     // load G (dma), push G east (bm), feed G (bm), call add (cf)
     r.steps = {{0, 0, 0, 0, 1}, {1, 1, 0, 0, 2}, {2, 1, 1, 0, 3}, {5, 3, 1, 1, 4}};
-    r.lanes = {{"d/mc[0]/dma[0]"}, {"d/l3[0]/bm[1]"}, {"d/l3[1]/bm[4]"}, {"d/cf[1]/streamer"}, {"d/cf[1]/combiner"}};
+    r.lanes = {{"d/mc[0]/dma[0]"}, {"d/l3[0]/bm[1]"}, {"d/l3[1]/bm[4]"}, {"d/cf[1]/streamer"}, {"d/cf[1]/combiner"},
+               {"d/l3[0]"},        {"d/l3[1]"},       {"d/cf[1]/l2"}};
     const auto ev = [&](const char* k, std::uint32_t lane, std::uint32_t tile, std::uint64_t action, const char* src,
                         const char* dst, std::uint64_t from, std::uint64_t to) {
         R::Event e;
@@ -98,6 +99,13 @@ R sample() {
     // into dflow8_cause_kinds() (0 data) and dflow8_gates() (2 a, 10 data).
     r.causes_recorded = true;
     r.causes = {{0, 4, 0, 10, 1, 21'000}, {4, 5, 0, 10, 1, 41'000}, {5, 6, 0, 2, 1, 51'000}, {6, 7, 0, 10, 1, 55'000}};
+    // Step 4b's residencies (#1023): G in node 0's L3 slot 0 from its first beat to the hop's read, in node 1's L3 slot 0,
+    // then its L2 slot 0; Z in L2 slot 1, held to the end. Lanes 5..7 are the pools' blocks.
+    r.residencies_recorded = true;
+    r.residencies = {{5, 0, 0, layer("l3"), 5000, 20'000, 40'000, 0, 4},
+                     {6, 0, 0, layer("l3"), 22'000, 40'000, 50'000, 4, 5},
+                     {7, 0, 0, layer("l2"), 42'000, 50'000, 60'000, 5, 6},
+                     {7, 1, 1, layer("l2"), 56'000, 70'000, R::kNone64, 7, R::kNone64}};
     return r;
 }
 
@@ -129,6 +137,37 @@ TEST_CASE(".dflow v7 mesh: a record round-trips, and is the fixture the checker 
         const auto &p = r.causes[i], &q = b.causes[i];
         CHECK((p.from == q.from && p.to == q.to && p.kind == q.kind && p.gate == q.gate && p.last == q.last && p.at == q.at));
     }
+    CHECK(b.residencies_recorded);
+    REQUIRE(b.residencies.size() == r.residencies.size());
+    for (std::size_t i = 0; i < r.residencies.size(); ++i) {
+        const auto &p = r.residencies[i], &q = b.residencies[i];
+        CHECK((p.lane == q.lane && p.slot == q.slot && p.tile == q.tile && p.layer == q.layer && p.arrive == q.arrive &&
+               p.ready == q.ready && p.release == q.release && p.writer == q.writer && p.reader == q.reader));
+    }
+}
+
+TEST_CASE(".dflow v8 mesh: a record without residencies has none, and a malformed flag is refused (#1023 step 4b)",
+          "[program][record][dflow7]") {
+    // A version 8 record written before step 4b: no `residencies` key, no table.
+    const std::string dir = std::string(KPU_BINARY_DIR) + "/dflow_v8_no_residencies";
+    std::filesystem::remove_all(dir);
+    R r = sample();
+    r.residencies_recorded = false;
+    r.residencies.clear();
+    write_dflow_mesh(r, dir);
+    nlohmann::json m = nlohmann::json::parse(std::ifstream(dir + "/manifest.json"));
+    CHECK(!m.contains("residencies"));
+    CHECK(!m.at("tables").contains("residencies"));
+    const R b = read_dflow_mesh(dir);
+    CHECK(!b.residencies_recorded);
+    CHECK(b.residencies.empty());
+    m["residencies"] = "yes";
+    std::ofstream(dir + "/manifest.json") << m.dump(2);
+    CHECK_THROWS_WITH(read_dflow_mesh(dir), ContainsSubstring("`residencies` is not a boolean"));
+    m["residencies"] = true;   // recorded, and no table
+    std::ofstream(dir + "/manifest.json") << m.dump(2);
+    CHECK_THROWS_AS(read_dflow_mesh(dir), RecordError);
+    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE(".dflow v8 mesh: a version 7 record is still read, with no causes (#1023)", "[program][record][dflow7]") {
@@ -199,6 +238,45 @@ TEST_CASE(".dflow v7 mesh: the writer refuses a broken reference", "[program][re
     r = sample();
     r.causes_recorded = false;
     CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("causes from a level that says it records none"));
+    // Step 4b's residencies (#1023): each in a pool's lane, an L3 or L2 slot, naming events that exist, in time order,
+    // and a slot holds one tile at a time.
+    r = sample();
+    r.residencies[0].lane = 9;
+    CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("residency 0's lane 9, past the lanes"));
+    r = sample();
+    r.residencies[1].layer = layer("dram");
+    CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("residency 1's layer is not l3 or l2"));
+    r = sample();
+    r.residencies[1].tile = 5;
+    CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("residency 1's tile"));
+    r = sample();
+    r.residencies[2].writer = 99;
+    CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("residency 2's writer is past the events"));
+    r = sample();
+    r.residencies[2].reader = 99;
+    CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("residency 2's reader is past the events"));
+    r = sample();
+    r.residencies[0].release = 4000;   // before it arrived
+    CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("residency 0 is ready or released before it arrived"));
+    r = sample();
+    r.residencies[0].ready = 4000;
+    CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("residency 0 is ready or released before it arrived"));
+    r = sample();
+    r.residencies[0].ready = 45'000;   // released before it was ready
+    CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("residency 0 is ready or released before it arrived"));
+    r = sample();
+    r.residencies[3].slot = 0;   // Z into L2 slot 0 at 56'000, while G holds it to 60'000
+    CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("residency 3 arrives in slot 0 of lane 7 while residency 2 holds it"));
+    r = sample();
+    r.residencies.push_back({7, 1, 1, layer("l2"), 80'000, 90'000, 95'000, 7, R::kNone64});   // after one held to the end
+    CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("residency 4 arrives in slot 1 of lane 7 while residency 3 holds it"));
+    r = sample();
+    r.residencies[3].arrive = 60'000;   // a slot freed at 60'000 takes its next tile at 60'000
+    r.residencies[3].slot = 0;
+    CHECK_NOTHROW(write_dflow_mesh(r, dir));
+    r = sample();
+    r.residencies_recorded = false;
+    CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("residencies from a level that says it records none"));
     std::filesystem::remove_all(dir);
 }
 

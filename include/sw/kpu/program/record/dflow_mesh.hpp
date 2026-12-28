@@ -27,8 +27,16 @@
 //                   `to` started, so it held `to` until then), at (picoseconds: when it opened). The manifest's
 //                   `causes` says whether the level records them: L-CA does (cycle/cause.hpp), L-B and L-T1 do not,
 //                   and their table is empty.
+//   residencies.bin (version 8, #1023 step 4b; present when the manifest's `residencies` is true) one row per tile an
+//                   L3 or L2 slot held, as the slot pool kept it (cycle/residency.hpp): lane (the pool's block, into
+//                   the lanes), slot, tile (none: a tile the record does not name), layer (l3 or l2), arrive, ready,
+//                   release (picoseconds: the edge of the clock the pool accepted it, made it READY and freed it;
+//                   ready and release none when it never was, or was held to the end of the run), writer and reader
+//                   (event ids: the event whose write made it READY, the consumer whose release freed it; none when no
+//                   event did). The residencies live at t are the pool's occupancy at t, the count xue/ records.
 //
 // VERSION 8 (#1023, step 3b) only adds the causes: a version 7 record is still read, with none, and causes false.
+// Step 4b adds the residencies to version 8, unreleased: a record without the `residencies` key has none.
 //
 // Version 7 only adds to version 6 (dflow-v7-level2.md §2): a flat-machine program's record is written and read as
 // before (domain_flow_record.hpp), and its lists are version 7's prefixes.
@@ -126,6 +134,13 @@ struct DflowMeshRecord {
         std::uint8_t last = 0;            // 1: it opened in the clock `to` started
         std::uint64_t at = 0;             // picoseconds: when it opened, at the waiting unit
     };
+    // A tile an L3 or L2 slot held, from its arrival to its release (residencies.bin, version 8, #1023 step 4b).
+    struct Residency {
+        std::uint32_t lane = 0, slot = 0, tile = kNone32;   // its pool's block (a lane), its slot, the tile
+        std::uint8_t layer = kNone8;                        // into dflow7_layers(): l3 or l2
+        std::uint64_t arrive = 0, ready = kNone64, release = kNone64;   // picoseconds
+        std::uint64_t writer = kNone64, reader = kNone64;               // event ids
+    };
     // A tile's value where a step left it (§2.7): `step` none for a final (in DRAM at the end). `layer`
     // into dflow7_layers(), `node` and `slot` its place (none for DRAM). In memory each element is a
     // 32-bit word (numeric.hpp): fp32's float, another system's bit pattern zero-extended, as a TileProgram
@@ -158,6 +173,9 @@ struct DflowMeshRecord {
     // it false, and `causes` empty, so an empty table never reads as "nothing waited".
     bool causes_recorded = false;
     std::vector<Cause> causes;
+    // Each slot residency (version 8, #1023 step 4b): a level that records them sets `residencies_recorded` (L-CA).
+    bool residencies_recorded = false;
+    std::vector<Residency> residencies;
     // The version the bundle was read at (a reader's; a writer writes kDflowMeshVersion).
     std::uint32_t version = kDflowMeshVersion;
     // How many processes and step kinds the record's own lists name: read_dflow_mesh's, from its manifest, so a record

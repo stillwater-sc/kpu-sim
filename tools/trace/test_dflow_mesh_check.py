@@ -87,6 +87,21 @@ def patch_cause(bundle, col, row, value):
     p.write_bytes(bytes(b))
 
 
+NONE_ID = 0xFFFFFFFFFFFFFFFF   # an event id none (NONE64)
+
+
+def patch_residency(bundle, col, row, value):
+    """Overwrite one residency's cell in residencies.bin (version 8, #1023 step 4b)."""
+    m = json.loads((bundle / "manifest.json").read_text())
+    t = m["tables"]["residencies"]
+    c = next(c for c in t["columns"] if c["name"] == col)
+    fmt, size = {"u8": ("<B", 1), "u32": ("<I", 4), "u64": ("<Q", 8)}[c["dtype"]]
+    p = bundle / t["file"]
+    b = bytearray(p.read_bytes())
+    b[c["offset"] + row * size: c["offset"] + (row + 1) * size] = struct.pack(fmt, value)
+    p.write_bytes(bytes(b))
+
+
 def patch_manifest(bundle, f):
     m = json.loads((bundle / "manifest.json").read_text())
     f(m)
@@ -167,6 +182,24 @@ def main():
         # CodeRabbit, local review of 3b: an operand's writer wrote into L2, and A's is of the command's tile.
         ("C1", lambda b: (patch_cause(b, "from", 2, 4), patch_cause(b, "at", 2, 51_000))),   # MESH 4 lands in L3
         ("C1", lambda b: patch_event(b, "tile", 5, 1)),                        # BLOCK_MOVE 5 of another tile than A's
+        # R1 (#1023 step 4b): the residencies. The fixture's: G in node 0's L3 slot 0 (DMA 0 to MESH 4), node 1's L3 slot
+        # 0 (MESH 4 to BLOCK_MOVE 5), its L2 slot 0 (BLOCK_MOVE 5 to VECTOR 6); Z in L2 slot 1 (COMBINE 7), held.
+        ("R1", lambda b: patch_residency(b, "lane", 0, 99)),
+        ("R1", lambda b: patch_residency(b, "tile", 1, 7)),
+        ("R1", lambda b: (patch_residency(b, "tile", 1, 7), patch_residency(b, "writer", 1, NONE_ID))),   # range alone
+        ("R1", lambda b: (patch_residency(b, "layer", 0, 0), patch_residency(b, "writer", 0, NONE_ID),
+                          patch_residency(b, "reader", 0, NONE_ID))),   # in DRAM, with no event to say otherwise
+        ("R1", lambda b: patch_residency(b, "writer", 1, 5)),   # G's L3 slot written by BLOCK_MOVE 5, which writes L2
+        ("R1", lambda b: patch_residency(b, "writer", 2, 99)),
+        ("R1", lambda b: patch_residency(b, "reader", 2, 99)),
+        ("R1", lambda b: patch_residency(b, "layer", 0, 0)),                   # a residency in DRAM
+        ("R1", lambda b: patch_residency(b, "ready", 0, 4000)),                # ready before it arrived
+        ("R1", lambda b: patch_residency(b, "release", 0, 15_000)),            # released before it was ready
+        ("R1", lambda b: patch_residency(b, "slot", 3, 0)),                    # Z into L2 slot 0 while G holds it
+        ("R1", lambda b: patch_residency(b, "writer", 3, 5)),                  # Z's writer a move of G
+        ("R1", lambda b: patch_residency(b, "reader", 2, 5)),                  # L2's reader a move from L3
+        ("R1", lambda b: (patch_residency(b, "slot", 3, 0), patch_residency(b, "arrive", 3, 59_999))),
+                                                                               # a tick before G frees it
     ]
     with tempfile.TemporaryDirectory() as tmp:
         for i, (inv, broke) in enumerate(cases):
@@ -203,7 +236,8 @@ def main():
         s = Path(tmp) / "structure.json"
         blocks = [{"id": "d/mc[0]/dma[0]", "kind": "dma_engine"}, {"id": "d/l3[0]/bm[1]", "kind": "block_mover"},
                   {"id": "d/l3[1]/bm[4]", "kind": "block_mover"}, {"id": "d/cf[1]/streamer", "kind": "streamer"},
-                  {"id": "d/cf[1]/combiner", "kind": "combiner"}]
+                  {"id": "d/cf[1]/combiner", "kind": "combiner"}, {"id": "d/l3[0]", "kind": "l3_tile"},
+                  {"id": "d/l3[1]", "kind": "l3_tile"}, {"id": "d/cf[1]/l2", "kind": "l2"}]
         s.write_text(json.dumps({"blocks": blocks}))
         code, out = run(fixture, "--structure", str(s))
         if code != 0:
@@ -232,6 +266,35 @@ def main():
         code, out = run(fixture, "--verbose")
         if code != 0 or "ok   E1" not in out:
             failures.append(f"--verbose: exit {code}")
+        # R1 (#1023 step 4b): a slot freed at 60'000 takes its next tile at 60'000; a record without the key has none, and
+        # a key that is no boolean is unreadable.
+        b = Path(tmp) / "slot_reused"
+        shutil.copytree(fixture, b)
+        patch_residency(b, "slot", 3, 0)
+        patch_residency(b, "arrive", 3, 60_000)
+        code, out = run(b)
+        if code != 0:
+            failures.append(f"a slot taken as it is freed fails: exit {code}, {out.strip()[-300:]}")
+        b = Path(tmp) / "no_residencies"
+        shutil.copytree(fixture, b)
+        patch_manifest(b, lambda m: (m.pop("residencies"), m["tables"].pop("residencies")))
+        code, out = run(b, "--verbose")
+        if code != 0 or "R1" in out:
+            failures.append(f"a record without residencies: exit {code}, {out.strip()[-300:]}")
+        # A version 7 record runs no R1, whatever its manifest says: --verbose reports none (CodeRabbit, local review).
+        b = Path(tmp) / "v7_residencies"
+        shutil.copytree(fixture, b)
+        patch_manifest(b, lambda m: (m.update(version=7), [m.pop(k) for k in ("causes", "cause_kinds", "gates")],
+                                     m["tables"].pop("causes")))
+        code, out = run(b, "--verbose")
+        if code != 0 or "R1" in out:
+            failures.append(f"a version 7 record with residencies: exit {code}, {out.strip()[-300:]}")
+        b = Path(tmp) / "residencies_yes"
+        shutil.copytree(fixture, b)
+        patch_manifest(b, lambda m: m.update(residencies="yes"))
+        code, out = run(b)
+        if code != 2:
+            failures.append(f"residencies 'yes': exit {code}, not 2")
         # Unreadable: a negative column offset, and no events table.
         b = Path(tmp) / "negative"
         shutil.copytree(fixture, b)
