@@ -178,6 +178,18 @@ if(KPU_PYTHON3)
 endif()
 
 # A DMM run as a .dflow version 7 record (docs/plans/dflow-v7-level2.md, step 2), and its check.
+# What opened each gate (#1023 step 3a; cause.hpp): every Streamer command's and BlockMover item's causes, checked
+# against the item each names.
+add_executable(test_cycle_causes test_cycle_causes.cpp)
+target_link_libraries(test_cycle_causes PRIVATE Catch2::Catch2WithMain kpu_memory_components kpu_program
+                      $<TARGET_NAME_IF_EXISTS:nlohmann_json::nlohmann_json>)
+target_include_directories(test_cycle_causes PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_compile_definitions(test_cycle_causes PRIVATE KPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+kpu_set_target_options(test_cycle_causes)
+set_target_properties(test_cycle_causes PROPERTIES FOLDER "Tests/Cycle")
+add_test(NAME test_cycle_causes COMMAND test_cycle_causes)
+set_tests_properties(test_cycle_causes PROPERTIES LABELS "cycle;dmm;causes;v0.11")
+
 add_executable(test_cycle_machine_dflow test_cycle_machine_dflow.cpp)
 target_link_libraries(test_cycle_machine_dflow PRIVATE Catch2::Catch2WithMain kpu_memory_components kpu_program
                       $<TARGET_NAME_IF_EXISTS:nlohmann_json::nlohmann_json>)

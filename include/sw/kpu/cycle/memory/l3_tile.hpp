@@ -251,7 +251,7 @@ public:
             if (to->can_push(now)) {
                 sl.state = SlotState::Free;
                 residencies_[sl.residency].released_at = now;
-                to->push(now, SlotCredit{++credit_id_, c.action.slot});
+                to->push(now, SlotCredit{++credit_id_, c.action.slot, {}});   // its cause: #1023 step 3c
                 counters().complete();
                 ++head_;
                 moved = true;

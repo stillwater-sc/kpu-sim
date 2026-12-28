@@ -55,6 +55,7 @@
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 // ============================================================================
 
+#include <sw/kpu/cycle/cause.hpp>
 #include <sw/kpu/timing/tile_descriptor.hpp>
 
 #include <cstdint>
@@ -382,6 +383,7 @@ struct L2RowWrite {
     TileID tile{};
     std::vector<std::uint8_t> bytes; // the L2's row size
     bool merge = false;              // a merge's row: its first REACQUIREs the slot's live tile
+    EventRef by{};                     // its writer (cause.hpp): the item whose last row makes the slot READY
 };
 // A request for one row of a slot, from a consumer (a Writeback, or one operand of a Streamer
 // command): `first` and `last` are its first and last.
@@ -398,6 +400,7 @@ struct L2RowRead {
     std::optional<std::uint32_t> residency;
     // The Combiner's read of a partial it is about to merge into: not one of the program's consumers.
     bool partial = false;
+    EventRef by{};   // its reader (cause.hpp): the consumer whose last row's departure is DONE
 };
 // The row's bytes, `read_latency` L2 clocks after the read was served.
 struct L2RowData {
@@ -406,6 +409,7 @@ struct L2RowData {
     std::uint32_t row = 0;
     TileID tile{};
     std::vector<std::uint8_t> bytes;
+    EventRef by{};   // the residency's writer (cause.hpp): the item that made the slot READY with the tile
 };
 
 // The tile-ready token, L2 -> Streamer: slot `slot` is READY with `tile`, its Move's last row
@@ -418,6 +422,7 @@ struct SlotReady {
     std::uint32_t slot = 0;
     TileID tile{};
     std::uint32_t feeds = 0;
+    EventRef by{};   // the writer whose last row made the slot READY (cause.hpp)
 };
 
 // --- what moves between the BlockMover and L3 -----------------------------------------------------

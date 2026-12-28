@@ -69,6 +69,10 @@
 // program's Releases in order, one at a time; each waits until its slot is READY with its tile and
 // every consumer (Writeback and Feed) of that tile before it in the program is done.
 //
+// THE CAUSES (#1023; cause.hpp). Each slot keeps the writer whose last row made it READY and its latest consumer done.
+// The tile-ready token, and every row a read returns, carry the writer; a Release's credit carries the consumer done
+// last (the writer, when the tile had none). So the Streamer and the BlockMovers record which item opened their gates.
+//
 // COUNTERS. A tile is an item: it arrives when its slot is ACQUIREd and completes when its Release
 // frees it, so the occupancy is the live slots. The L2 is busy in a clock it moves anything (a row
 // written or read, a row leaving, a slot freed) or holds reads in its pipeline; otherwise it is
@@ -317,7 +321,10 @@ public:
                 --rd.in_flight[r.bank];
                 if (r.last) {
                     pool_op(now, SlotOp::Done, r.data.slot, r.data.tile);
-                    if (!r.partial) ++consumers_done_[r.data.slot];
+                    if (!r.partial) {
+                        ++consumers_done_[r.data.slot];
+                        slots_[r.data.slot].done_by = r.reader;   // the latest consumer done: its Release's cause
+                    }
                 }
                 rd.data->push(now, std::move(r.data));
                 moved = true;
@@ -418,10 +425,12 @@ public:
                                            (c.to == Owner::Panel ? "panel unit's" : "Streamer's") +
                                            " Result, and no such unit takes its credit");
                 if (to->can_push(now)) {
+                    // The credit's cause (cause.hpp): the consumer done last, or the writer when the tile had none.
+                    const EventRef by = c.consumers > 0 ? slots_[c.slot].done_by : slots_[c.slot].ready_by;
                     pool_op(now, SlotOp::Release, c.slot, c.tile);
                     slots_[c.slot] = Slot{};
                     consumers_done_[c.slot] = 0;
-                    to->push(now, SlotCredit{++credit_id_, c.slot});
+                    to->push(now, SlotCredit{++credit_id_, c.slot, by});
                     counters().complete();
                     ++head_;
                     moved = true;
@@ -571,6 +580,8 @@ private:
         std::uint32_t rows = 0;        // the Move's
         std::uint32_t written = 0;
         std::vector<bool> landed;
+        EventRef ready_by{};             // the writer whose last row made it READY (cause.hpp)
+        EventRef done_by{};              // its latest consumer done
     };
     struct InFlight {
         Cycle ready_at;
@@ -578,6 +589,7 @@ private:
         bool last;
         L2RowData data;
         bool partial = false;   // the Combiner's read of a partial: no program consumer
+        EventRef reader{};        // the read's consumer (cause.hpp)
     };
     // One reader's links, its served reads in order (their ready clocks rise), and its reads in
     // flight by bank.
@@ -665,8 +677,9 @@ private:
             const std::size_t at = offset(req.slot, req.row);
             rd.pipe.push_back({now + config_.read_latency, b, req.last,
                                L2RowData{req.id, req.slot, req.row, req.tile,
-                                         {storage_[b].begin() + at, storage_[b].begin() + at + config_.row_bytes}},
-                               req.partial});
+                                         {storage_[b].begin() + at, storage_[b].begin() + at + config_.row_bytes},
+                                         slots_[req.slot].ready_by},
+                               req.partial, req.by});
             ++in_flight_[b];
             ++rd.in_flight[b];
             ++reads_now_[b];
@@ -726,7 +739,7 @@ private:
         const State st = pool_.state(w.slot);
         if (st == State::Free && !w.merge) {
             pool_op(now, SlotOp::Acquire, w.slot, w.tile);   // FREE -> OWNED: the Move's first row
-            s = Slot{w.tile, w.rows, 0, std::vector<bool>(w.rows, false)};
+            s = Slot{w.tile, w.rows, 0, std::vector<bool>(w.rows, false), {}, {}};
             counters().accept();
         } else if (w.merge && st == State::Ready && s.tile == w.tile && s.written == s.rows) {
             if (w.rows != s.rows)
@@ -753,14 +766,15 @@ private:
         s.landed[w.row] = true;
         if (++s.written == s.rows) {
             pool_op(now, SlotOp::Signal, w.slot, w.tile);   // OWNED -> READY: the tile-ready token
+            s.ready_by = w.by;
             // The token for this residency's Feeds, the slot's next Move's in the program.
             const std::uint32_t feeds = feeds_[w.slot].at(moves_[w.slot]);
             const std::uint32_t panel = panel_feeds_[w.slot].at(moves_[w.slot]++);
-            if (ready_ && feeds > 0) tokens_.push_back(SlotReady{++token_id_, w.slot, w.tile, feeds});
+            if (ready_ && feeds > 0) tokens_.push_back(SlotReady{++token_id_, w.slot, w.tile, feeds, w.by});
             if (panel > 0) {
                 if (!panel_ready_)
                     throw std::logic_error(where(now) + ": " + row + " is read by the panel unit, and none is connected");
-                panel_tokens_.push_back(SlotReady{++token_id_, w.slot, w.tile, panel});
+                panel_tokens_.push_back(SlotReady{++token_id_, w.slot, w.tile, panel, w.by});
             }
         }
     }

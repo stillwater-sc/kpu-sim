@@ -234,7 +234,7 @@ public:
                                        std::to_string(t.slot) + ", and the Combiner's merge links are not connected");
             const std::uint32_t l2_rows = t.l2_rows();   // a result row's N L2 rows each (#941)
             while (asked_ < l2_rows && merge_reads_->can_push(now)) {
-                L2RowRead q{++id_, t.slot, asked_, t.tile, asked_ == 0, asked_ + 1 == l2_rows, std::nullopt, true};
+                L2RowRead q{++id_, t.slot, asked_, t.tile, asked_ == 0, asked_ + 1 == l2_rows, std::nullopt, true, {}};
                 merge_reads_->push(now, q);
                 ++asked_;
                 moved = true;
@@ -245,11 +245,12 @@ public:
                     throw std::logic_error(where(now) + ": a partial's row " + std::to_string(d.row) + " of slot " +
                                            std::to_string(d.slot) + ", not one " + t.tile.to_string() + " awaits");
                 partial_[d.row] = std::move(d.bytes);
+                partial_by_ = d.by;   // the partial's writer (cause.hpp): the merging command's slot gate names it
                 ++partial_in_;
                 moved = true;
             }
             if (partial_in_ == l2_rows && !token_sent_ && merge_staged_->can_push(now)) {
-                merge_staged_->push(now, SlotCredit{++id_, t.slot});
+                merge_staged_->push(now, SlotCredit{++id_, t.slot, partial_by_});
                 token_sent_ = true;
                 moved = true;
             }
@@ -551,6 +552,8 @@ private:
         for (std::uint32_t k = 0; k < 4; ++k) v |= std::uint32_t(part[at % rb + k]) << (8 * k);
         return v;
     }
+    // Its rows' writer (cause.hpp): the command whose result tile they are, so the slot's READY names it.
+    [[nodiscard]] static EventRef by(const Tile& t) { return {EventRef::Unit::Combiner, 0, t.command}; }
     // A vector row: rows row·N .. row·N + N − 1 of its tile (#941), the first now, the rest a clock each (vector_part).
     void write_vector_row(Cycle now, const Tile& t, std::uint32_t row, std::vector<std::uint8_t> bytes, bool& moved) {
         const std::size_t rb = config_.row_bytes;
@@ -558,7 +561,7 @@ private:
             vout_.push_back(L2RowWrite{0, t.slot, row * t.span + c, t.l2_rows(), t.tile,
                                        std::vector<std::uint8_t>(bytes.begin() + std::ptrdiff_t(c * rb),
                                                                  bytes.begin() + std::ptrdiff_t((c + 1) * rb)),
-                                       t.merge});
+                                       t.merge, by(t)});
         vout_row_ = row;
         vector_part(now, moved);
     }
@@ -653,7 +656,7 @@ private:
             writes_->push(now, L2RowWrite{++id_, t.slot, row * t.span + c, t.l2_rows(), t.tile,
                                           std::vector<std::uint8_t>(bytes.begin() + std::size_t(c) * rb,
                                                                     bytes.begin() + std::size_t(c + 1) * rb),
-                                          t.merge});
+                                          t.merge, by(t)});
         if (observer_) observer_->on_row_written(now, t.command, row, p, t.slot, t.merge);
         rec.rows.push_back(now);
         moved = true;
@@ -699,7 +702,7 @@ private:
             if (t.epilogue.relu && negative) v = 0;
             for (std::uint32_t b = 0; b < w; ++b) bytes[std::size_t(e) * w + b] = static_cast<std::uint8_t>(v >> (8 * b));
         }
-        writes_->push(now, L2RowWrite{++id_, t.slot, row, t.l2_rows(), t.tile, std::move(bytes), false});
+        writes_->push(now, L2RowWrite{++id_, t.slot, row, t.l2_rows(), t.tile, std::move(bytes), false, by(t)});
         if (observer_) observer_->on_east_written(now, t.command, row, lane, t.slot);
         if (row == 0) counters().accept();
         rec.rows.push_back(now);
@@ -722,6 +725,7 @@ private:
         stage_ = from;
         while (stage_ < tiles_.size() && !tiles_[stage_].merge) ++stage_;
         asked_ = partial_in_ = 0;
+        partial_by_ = {};
         vout_.clear();
         token_sent_ = false;
         partial_.assign(stage_ < tiles_.size() ? tiles_[stage_].l2_rows() : 0, std::nullopt);
@@ -791,6 +795,7 @@ private:
     std::size_t stage_ = 0;            // the merge whose partial is staged (or being staged)
     bool token_sent_ = false;
     std::uint32_t asked_ = 0, partial_in_ = 0;
+    EventRef partial_by_{};   // the staged partial's writer, from its rows
     std::deque<L2RowWrite> vout_;   // a vector row's L2 rows still to write, a clock each (#941)
     std::uint32_t vout_row_ = 0;    // their row
     std::vector<std::optional<std::vector<std::uint8_t>>> partial_;

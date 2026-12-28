@@ -37,6 +37,8 @@
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 // ============================================================================
 
+#include <sw/kpu/cycle/cause.hpp>
+
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -195,6 +197,10 @@ struct L3Beat {
 struct SlotCredit {
     std::uint64_t id = 0;
     std::uint32_t slot = 0;
+    // The consumer whose release freed the slot (cause.hpp): its last reader, or its writer when it had none. A credit
+    // held at the start, and a credit from a unit that records no causes yet (the L3 tile, the DMA and mesh ports,
+    // #1023 step 3c), carry none.
+    EventRef by{};
 };
 
 }  // namespace sw::kpu::cycle

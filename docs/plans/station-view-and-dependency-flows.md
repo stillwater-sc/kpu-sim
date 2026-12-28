@@ -249,13 +249,25 @@ with their records.
      the plot itself comes with step 4's windows.
    - **Built** (#1023's step 2 PR): one resource per pool, not per slot (above); the DRAM channel's banks and
      request queue too; `structure_check.py`'s S5 checks the ids and the new capacities.
-3. **Causes in `.dflow` v8.**
-   - `causes.bin` (§3.2) and a STREAM's every operand tile.
-   - The Streamer reports its gates for every node (`AflowFire`, not only when aflow records).
-   - The L2 records each slot's READY event, and the BlockMover each credit it waited for.
-   - `machine_dflow.hpp` writes the edges; `dflow_mesh.hpp/.cpp` read and write v8, and still read v7.
-   - `dflow_mesh_check.py`: every cause names two events, and `from` ends no later than `to` starts. Each STREAM
-     has a Data cause for each operand. A `last` gate's `at` is the event's start.
+3. **Causes in `.dflow` v8**, in three PRs:
+   - **3a, the components record them** (built; `include/sw/kpu/cycle/cause.hpp`). Each token that opens a gate
+     carries the item that produced it (an `EventRef`: a unit on the node, and its own count of its items). The L2
+     keeps each slot's writer and its latest consumer done. Its tile-ready token and the rows a read returns carry the
+     writer, and a Release's credit carries the consumer done last. The Streamer records every command's gates as it
+     fires, observed or not (decision 3), with the writer of each operand and the consumer that freed its result slot
+     (`Streamer::Record::causes`). Each BlockMover item records its order, credit and data gates
+     (`BlockMover::Span::causes`). The Combiner's rows name their command. `test_cycle_causes` checks every cause
+     against the item it names, on gemm and add on 1x1 and 2x2 and on the ladder's L1-station rungs.
+   - **3b, the record.** `causes.bin` (§3.2), with a STREAM's every operand tile as a Data cause.
+     - `machine_dflow.hpp` joins each `EventRef` to its event and writes the edges. A RESULT's Data cause is its
+       STREAM, by its command.
+     - `dflow_mesh.hpp/.cpp` read and write v8, and still read v7. Every reader of v7 takes v8.
+     - `dflow_mesh_check.py`: every cause names two events; `from` starts no later than `at`; `at` is no later than
+       `to` ends. Each STREAM that reads L2 has a Data cause for each operand. A `last` gate's `at` is the event's
+       start.
+   - **3c, the rest of the chain.** The L3 tile, the DMA engines and the mesh's send and receive ports carry causes
+     too: a Move's data gate (its tile's arrival in L3, by a DMA or a MESH hop), a Writeback's L3 credit, a Store's
+     and a hop's. Then a result tile's chain reaches DRAM.
 4. **The server's windows.** `stations`, `value`, `chain`, `chains` in `machine.py`, with tests in
    `test_machine_windows.py`. The Machine view's flow lens draws `chain`'s cause edges.
 5. **The chain check.** `tools/trace/chain_check.py`, and ctest on the ladder and the three int8 matmuls.

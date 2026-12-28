@@ -179,6 +179,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **What opened each gate, as the components record it** (#1023, step 3a of
+  `docs/plans/station-view-and-dependency-flows.md`). The first part of the dependency flows: each token that opens a
+  gate now carries the work item that produced it (`include/sw/kpu/cycle/cause.hpp`), so the waiting component
+  records the item and the time, while it runs. Nothing is inferred from tile identity or order.
+  - **The L2** keeps each slot's writer and its latest consumer done. The tile-ready token and every returned row carry
+    the writer; a Release's credit carries the consumer done last.
+  - **The Streamer** records every command's gates as it fires, observed or not (`Streamer::Record::causes`): the
+    previous command, each operand's writer (a BlockMover Move, or the Combiner's result write), and the consumer that
+    freed its result slot.
+  - **Each BlockMover item** records its order, credit and data gates (`BlockMover::Span::causes`): a Move's L2 credit
+    names the consumer that released the slot, and a Writeback's first row names the tile's writer.
+  - **Not yet in the record:** `.dflow` v8's `causes.bin` is step 3b, and the DMA, mesh and L3 causes step 3c.
+  - **Tests:** `test_cycle_causes` checks every cause against the item it names, on gemm and add on the 1x1 and 2x2
+    decks and on the movement ladder's stream, pass and collect rungs.
 - **Stations in the structure record** (#1023, step 2 of `docs/plans/station-view-and-dependency-flows.md`). Every
   block that holds values now lists them in `resources`, with their capacities, the first input the Station view
   needs.
