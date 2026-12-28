@@ -569,16 +569,19 @@ function treemap(T, size, W, H, depth) {
 }
 
 // ---------------------------------------------------------------------- the flow lens
-// One transaction's story from the server's /flow reply: every event in it once, by start time, with
-// its role: "selected", "ancestor" (its parents), "child", "step" (the other events of its program
-// step) or "tile" (its tile's other transactions). An event in two roles takes the first of these.
-const ROLES = ["selected", "ancestor", "child", "step", "tile"];
-function lensChain(f) {
+// One transaction's story from the server's /flow reply, and its causes from /chain (#1023 step 4c):
+// every event in it once, by start time, with its role: "selected", "ancestor" (its parents),
+// "child", "cause" (an event whose cause edges, walked back, reach it), "effect" (one it reaches
+// forward), "step" (the other events of its program step) or "tile" (its tile's other
+// transactions). An event in two roles takes the first of these.
+const ROLES = ["selected", "ancestor", "child", "cause", "effect", "step", "tile"];
+function lensChain(f, c) {
   const by = new Map();
   const put = (e, role) => { if (e && !by.has(e.id)) by.set(e.id, { ...e, role }); };
   put(f.event, "selected");
   for (const e of f.ancestors || []) put(e, "ancestor");
   for (const e of f.children || []) put(e, "child");
+  for (const e of (c && c.events) || []) put(e, e.hops < 0 ? "cause" : "effect");   // hops 0: the selected one, put
   for (const e of f.joined || []) put(e, "step");
   for (const e of f.tile_events || []) put(e, "tile");
   return [...by.values()].sort((a, b) => a.t0_ps - b.t0_ps || a.t1_ps - b.t1_ps || a.id - b.id);
@@ -593,6 +596,22 @@ function lensPath(chain, hasBox) {
     const last = out[out.length - 1];
     if (last && last.id === e.lane) last.events.push(e.id);
     else out.push({ id: e.lane, events: [e.id] });
+  }
+  return out;
+}
+
+// The chain's cause edges as arrows over the timeline: each edge whose two events are both drawn
+// (`boxes`: event id -> its box { x0, x1, y0, y1 }) and not in `done` (edge keys already drawn),
+// from the cause's end to the waiter's start, at each box's middle. An edge into the same event it
+// leaves has no arrow. [{ key, from, to, x0, y0, x1, y1, kind, gate, last }].
+function edgeKey(c) { return c.from + ">" + c.to + ":" + c.gate; }
+function causeArrows(edges, boxes, done) {
+  const out = [];
+  for (const c of edges || []) {
+    const k = edgeKey(c), a = boxes.get(c.from), b = boxes.get(c.to);
+    if (!a || !b || c.from === c.to || (done && done.has(k))) continue;
+    out.push({ key: k, from: c.from, to: c.to, x0: a.x1, y0: (a.y0 + a.y1) / 2, x1: b.x0, y1: (b.y0 + b.y1) / 2,
+               kind: c.kind, gate: c.gate, last: !!c.last });
   }
   return out;
 }
@@ -690,7 +709,7 @@ const Machine = { COUNTS, STALLS, LAYERS, tree, live, rowsByPlace, rowsByLayer, 
                   zero, total, childCounts, add, addSeries, laws, dominant, strip, axis, clampWindow, zoom, pan, ticks, binsFor,
                   CARD_BINS, cardBins, covered, detailed, drawsDetail, laneLayout, STALE, requests, stateRects, packLanes, histogram, childTable,
                   revealKeys, mapStats, statValue, isShare, ramp, rectOf, mapBlocks, fit, treemap, ROLES, lensChain,
-                  lensPath, focusWindow, compareLaws, diffValue, diverge, diffHistogram, byKind, mergeCompare };
+                  lensPath, causeArrows, edgeKey, focusWindow, compareLaws, diffValue, diverge, diffHistogram, byKind, mergeCompare };
 if (typeof module !== "undefined" && module.exports) module.exports = Machine;
 else root.Machine = Machine;
 })(typeof window !== "undefined" ? window : globalThis);

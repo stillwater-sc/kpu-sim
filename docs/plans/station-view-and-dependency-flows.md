@@ -300,7 +300,12 @@ with their records.
        add they equal xue's `occupancy_end` in every bin (8324 bins, 82 residencies), and every writer and reader
        joins to its event.
      - **4b-2, the windows:** `stations` and `value`, from the residencies and L-B's snapshots.
-   - **4c, the lens:** the Machine view's flow lens draws `chain`'s edges.
+   - **4c, the lens** (built): the Machine view's flow lens fetches `chain` (both ways) with `flow`. The chain's
+     events join the story as causes and effects, after its parents and children. The timeline draws each edge as an
+     arrow, from the cause's end to the waiter's start: data solid, credit and order dashed, the last gate heavier. The
+     panel lists the edges, and a click steps to an edge's cause. `machine.js`'s `lensChain` and `causeArrows` are
+     tested under Node. On P4, every event's story holds exactly `flow`'s and `chain`'s events, with every edge's two
+     events in it.
 5. **The chain check.** `tools/trace/chain_check.py`, and ctest on the ladder and the three int8 matmuls.
 6. **The Station view: stations, occupancy, values,** with a time slider and no animation yet. Its logic is tested
    under Node, as `test_viewer.py` does.

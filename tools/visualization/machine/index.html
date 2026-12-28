@@ -33,8 +33,12 @@
   THE FLOW LENS (step 6). Click a transaction in the timeline: its story lights up and everything
   else dims, in the timeline and on the map. The story is its parents, its children (a gather's
   index fetch and row bursts), the other transactions of its program step, and its tile's other
-  transactions, layer by layer (/flow). The map draws the story's path across the blocks, and the
-  lens panel steps along it ([ and ] too), each step zooming the timeline to it.
+  transactions, layer by layer (/flow). Its causes are in it too (/chain, #1023 step 4c): the events
+  whose cause edges, walked back, reach it, and those it reaches forward. The timeline draws each
+  edge as an arrow from the cause's end to the waiter's start: data solid, credit and order dashed,
+  and the gate that opened last, which set the waiter's start, heavier. The map draws the story's
+  path across the blocks, and the lens panel steps along it ([ and ] too), each step zooming the
+  timeline to it; its edge table steps to an edge's cause.
 
   THE CARD. For the selected row over the window shown: X, U, S, N and R (components, and links
   apart); busy, each stall cause and idle as shares of the cycles; arrivals and completions; the
@@ -334,6 +338,35 @@ function rowClip(g, y, ax) {
   g.save(); g.beginPath(); g.rect(LABEL_W, top, ax.width, Math.max(0, y + ROW_H - top)); g.clip();
 }
 
+// The lens's cause edges (/chain) between the events drawn so far: each from the cause's end to the
+// waiter's start. Data edges solid, credit and order dashed; the edge whose gate opened last, the one
+// that set the waiter's start, drawn heavier. Rows paint as their windows arrive, over what was drawn
+// before: after each, one pass a frame draws every arrow again, on top (they are opaque).
+let arrowFrame = 0;
+function queueArrows(g, ax) {
+  const n = drawn;
+  cancelAnimationFrame(arrowFrame);
+  arrowFrame = requestAnimationFrame(() => { if (n === drawn) paintArrows(g, ax); });
+}
+function paintArrows(g, ax) {
+  if (!S.lens || !S.lens.chainReply || !S.lens.chainReply.edges.length) return;
+  const boxes = new Map();
+  for (const h of S.hits) if (h.kind === "event" && S.lens.ids.has(h.e.id)) boxes.set(h.e.id, h);
+  const top = rulerHeight();
+  g.save(); g.beginPath(); g.rect(LABEL_W, top, ax.width, $("cv").clientHeight - top); g.clip();
+  for (const a of M.causeArrows(S.lens.chainReply.edges, boxes, null)) {
+    g.strokeStyle = g.fillStyle = a.kind === "data" ? css("--accent") : css("--ink-2");
+    g.lineWidth = a.last ? 2 : 1;
+    g.setLineDash(a.kind === "data" ? [] : [4, 3]);
+    const mx = (a.x0 + a.x1) / 2;
+    g.beginPath(); g.moveTo(a.x0, a.y0); g.bezierCurveTo(mx, a.y0, mx, a.y1, a.x1, a.y1); g.stroke();
+    g.setLineDash([]);
+    const d = a.x1 >= a.x0 ? -1 : 1;   // the head points along the arrow's last run
+    g.beginPath(); g.moveTo(a.x1, a.y1); g.lineTo(a.x1 + 5 * d, a.y1 - 3); g.lineTo(a.x1 + 5 * d, a.y1 + 3); g.closePath(); g.fill();
+  }
+  g.restore();
+}
+
 // With a lens on, what is not in the story is drawn faint.
 function lensAlpha(g) { g.globalAlpha = S.lens ? 0.3 : 1; }
 
@@ -399,6 +432,7 @@ function paintDetail(g, row, y, ax, st, ev) {
     if (ev.truncated) say("Some transactions were left out (the window's limit): zoom in.");
   }
   g.restore();
+  if (S.lens) queueArrows(g, ax);
 }
 // A stall cause's colour; a cause the run's stall names don't cover (a newer record) draws as the last.
 function stallColor(k) { return css("--s" + (Number.isInteger(k) && k >= 0 && k < M.STALLS ? k : M.STALLS - 1)); }
@@ -945,14 +979,15 @@ window.addEventListener("mouseup", () => {
 
 // ------------------------------------------------------------------ the flow lens
 let lensN = 0;
+const CHAIN_LIMIT = 2000;   // a lens's cause edges, earliest first: the server's cut beyond it is said
 async function openLens(eventId) {
   const n = ++lensN;
-  let f;
-  try { f = await api("flow", { event: eventId }); }
+  let f, c;
+  try { [f, c] = await Promise.all([api("flow", { event: eventId }), api("chain", { event: eventId, dir: "both", limit: CHAIN_LIMIT })]); }
   catch (e) { say(e.message, true); return; }
   if (n !== lensN) return;
-  const chain = M.lensChain(f);
-  S.lens = { flow: f, chain, ids: new Set(chain.map(e => e.id)), i: chain.findIndex(e => e.role === "selected") };
+  const chain = M.lensChain(f, c);
+  S.lens = { flow: f, chainReply: c, chain, ids: new Set(chain.map(e => e.id)), i: chain.findIndex(e => e.role === "selected") };
   lensPanel();
   draw();
   drawMap();
@@ -975,12 +1010,23 @@ function lensPanel() {
     '<button id="lprev" title="the step before ([)">◀</button><button id="lnext" title="the step after (])">▶</button>' +
     '<button id="lclose">Close</button></div>';
   if (f.step) h += '<div class="card-id">step ' + f.step.step + " (" + esc(f.step.kind) + ")" + (f.step.text ? ": " + esc(f.step.text) : "") + "</div>";
-  h += '<div class="card-id">' + L.chain.length + " transactions: its parents, children, step and tile" +
-       (f.tile_truncated ? " (the tile's first only)" : "") + ". The record carries no credit or token causes yet.</div>";
+  const c = L.chainReply, edges = c.edges;
+  h += '<div class="card-id">' + L.chain.length + " transactions: its parents, children, causes and effects, step and tile" +
+       (f.tile_truncated ? " (the tile's first only)" : "") + ". " +
+       (c.causes ? edges.length + " cause edges, drawn as arrows: data solid, credit and order dashed, the gate that set its start heavier" +
+                   (c.truncated ? " (the first " + edges.length + " only)" : "") + "."
+                 : "No cause edges: " + esc(c.note || "the record has none") + ".") + "</div>";
   h += '<div style="max-height:260px;overflow:auto"><table><tr><th>role</th><th>kind</th><th>lane</th><th>start</th><th>kpu cycles</th></tr>' +
     L.chain.map((c, i) => '<tr data-i="' + i + '"' + (i === L.i ? ' class="cur"' : "") + '><td class="role">' + c.role + "</td><td>" + esc(c.kind) +
       (c.row !== null && c.row !== undefined ? " r" + c.row : "") + '</td><td class="id">' + esc(M.shortId(S.T, c.lane)) + '</td><td class="n">' +
       fmtPs(c.t0_ps) + '</td><td class="n">' + ((c.t1_ps - c.t0_ps) / per).toFixed(1) + "</td></tr>").join("") + "</table></div>";
+  if (edges.length) {
+    const at = new Map(L.chain.map((x, i) => [x.id, i]));
+    h += '<div style="max-height:160px;overflow:auto"><table><tr><th>cause</th><th></th><th>waiter</th><th>gate</th><th>opened</th></tr>' +
+      edges.map(x => "<tr" + (at.has(x.from) ? ' data-i="' + at.get(x.from) + '"' : "") + '><td class="n">#' + x.from + "</td><td>→</td><td class=\"n\">#" + x.to +
+        "</td><td>" + esc(x.gate) + (x.gate !== x.kind ? " (" + esc(x.kind) + ")" : "") + (x.last ? " · last" : "") +
+        '</td><td class="n">' + fmtPs(x.at_ps) + "</td></tr>").join("") + "</table></div>";
+  }
   el.innerHTML = h;
   el.hidden = false;
   const cur = el.querySelector("tr.cur");
