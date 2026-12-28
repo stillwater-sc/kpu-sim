@@ -76,6 +76,10 @@ void validate(const L2R& r) {
         if (c.kind >= dflow8_cause_kinds().size()) bad(at + "'s kind " + std::to_string(c.kind));
         if (c.gate >= dflow8_gates().size()) bad(at + "'s gate " + std::to_string(c.gate));
         if (c.last > 1) bad(at + "'s last is " + std::to_string(c.last));
+        // `last` says the gate opened in the clock its waiter started: it is that, both ways (CodeRabbit on #1029).
+        if ((c.last == 1) != (c.at == r.events[c.to].cycle))
+            bad(at + "'s last is " + std::to_string(c.last) + ", but it opened at " + std::to_string(c.at) +
+                " and its event started at " + std::to_string(r.events[c.to].cycle));
     }
     for (std::size_t i = 0; i < r.snapshots.size(); ++i) {
         const auto& s = r.snapshots[i];

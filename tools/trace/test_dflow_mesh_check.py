@@ -156,6 +156,7 @@ def main():
         ("C1", lambda b: patch_cause(b, "kind", 2, 1)),                        # a credit on an operand's gate
         ("C1", lambda b: patch_cause(b, "gate", 3, 11)),                       # a gate past the list
         ("C1", lambda b: patch_cause(b, "last", 3, 2)),
+        ("C1", lambda b: patch_cause(b, "last", 3, 0)),                        # opened at its start, but not last
         ("C1", lambda b: patch_cause(b, "at", 2, 52_000)),                     # its last gate, after it started
         ("C1", lambda b: patch_cause(b, "at", 1, 20_000)),                     # before its opener started
         ("C1", lambda b: (patch_cause(b, "to", 2, 7), patch_cause(b, "gate", 2, 10),

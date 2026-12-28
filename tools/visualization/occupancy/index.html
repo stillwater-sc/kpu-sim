@@ -325,7 +325,9 @@ globalThis.OccCore = (() => {
   // are joined without their addresses. The first divergence: the earliest of A's matched events
   // whose start or duration differs.
   function join(A, B) {
-    if (A.m.version !== B.m.version)
+    // Version 8 is version 7's events and a table of causes besides: the two join (CodeRabbit on #1029).
+    const family = v => (v === 8 ? 7 : v);
+    if (family(A.m.version) !== family(B.m.version))
       throw new Error(`a version-${A.m.version} record and a version-${B.m.version} one name their events differently, ` +
                       "so they cannot be joined");
     // L2's and the accumulator's addresses are placement, not identity (§5.3; #401), as in dflow_diff.py.

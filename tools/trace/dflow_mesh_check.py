@@ -472,8 +472,9 @@ def check_causes(m, T, fail):
         if not E["cycle"][f] <= at <= E["end"][t]:
             fail("C1", f"event {t}'s {gate} gate opened at {at} ps, before its opener, event {f}, started "
                        f"({E['cycle'][f]}) or after it ended ({E['end'][t]})")
-        if last and at != E["cycle"][t]:
-            fail("C1", f"event {t}'s {gate} gate is its last, opened at {at} ps, but it started at {E['cycle'][t]}")
+        if bool(last) != (at == E["cycle"][t]):   # both ways (CodeRabbit on #1029)
+            fail("C1", f"event {t}'s {gate} gate opened at {at} ps and its last is {last}, but it started at "
+                       f"{E['cycle'][t]}")
         # An operand's tile-ready token is its slot's: the writer that made it READY wrote into L2 (CodeRabbit, local
         # review of #1023's 3b: a MESH hop, which lands in L3, is no operand's writer).
         if kind == "data" and gate in ("a", "b", "init", "halo") and E["dst"][f] != L["l2"]:

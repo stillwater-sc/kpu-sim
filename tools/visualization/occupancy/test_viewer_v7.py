@@ -47,6 +47,9 @@ out.notes = r.notes || [];
 const J = C.join(r, r);
 out.self = { matched: J.matched, onlyA: J.onlyA, onlyB: J.onlyB, first: J.first };
 out.mixed = undefined;
+// Versions 7 and 8 join, either way round: 8 adds only the causes (CodeRabbit on #1029).
+const relabel = v => Object.assign({}, r, { m: Object.assign({}, r.m, { version: v }) });
+out.cross = [[7, 8], [8, 7]].map(([a, b]) => { try { return C.join(relabel(a), relabel(b)).matched; } catch (e) { return String(e.message); } });
 if (process.argv[4]) try { C.join(r, C.parse(files(process.argv[4]))); out.mixed = null; } catch (e) { out.mixed = String(e.message); }
 const bad = files(process.argv[3]), m = JSON.parse(bad["manifest.json"]);
 m.version = 9; bad["manifest.json"] = JSON.stringify(m);
@@ -251,6 +254,9 @@ process.stdout.write(JSON.stringify(r.holds.map(h => [h.tile, h.from, h.to, h.un
             self.skipTest("no version-6 record given")
         self.assertIsNotNone(self.out["mixed"])
         self.assertIn("cannot be joined", self.out["mixed"])
+
+    def test_versions_7_and_8_join_either_way(self):
+        self.assertEqual(self.out["cross"], [self.n, self.n])
 
     def test_another_version_is_refused(self):
         self.assertIsNotNone(self.out["v9"])   # 7 and 8 are read (8 adds the causes, #1023); a later one is not

@@ -194,6 +194,9 @@ TEST_CASE(".dflow v7 mesh: the writer refuses a broken reference", "[program][re
     r.causes[2].kind = 3;
     CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("cause 2's kind 3"));
     r = sample();
+    r.causes[3].last = 0;   // it opened in the clock COMBINE 7 started (CodeRabbit on #1029)
+    CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("cause 3's last is 0"));
+    r = sample();
     r.causes_recorded = false;
     CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("causes from a level that says it records none"));
     std::filesystem::remove_all(dir);
