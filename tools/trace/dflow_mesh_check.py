@@ -27,8 +27,9 @@ bundle cannot be read: the contract of the other checkers.
                         false; every cause names two events, not one; its kind's gates only (data: a, b, init, halo,
                         slot, data; credit: credit, slot, buffer; order: order, interval, drain); a gate once per
                         event; its opener started no later than it opened, and it opened no later than its waiter
-                        ended; a `last` gate opened as its waiter started; and every STREAM or VECTOR that reads
-                        L2 names the writer of its A operand
+                        ended; a `last` gate opened as its waiter started; an operand's writer (an a, b, init or halo
+                        data cause) wrote into L2; and every STREAM or VECTOR that reads L2 names the writer of its A
+                        operand, an event of the command's own tile (a command's tile is its A operand's)
 """
 
 import argparse
@@ -473,6 +474,13 @@ def check_causes(m, T, fail):
                        f"({E['cycle'][f]}) or after it ended ({E['end'][t]})")
         if last and at != E["cycle"][t]:
             fail("C1", f"event {t}'s {gate} gate is its last, opened at {at} ps, but it started at {E['cycle'][t]}")
+        # An operand's tile-ready token is its slot's: the writer that made it READY wrote into L2 (CodeRabbit, local
+        # review of #1023's 3b: a MESH hop, which lands in L3, is no operand's writer).
+        if kind == "data" and gate in ("a", "b", "init", "halo") and E["dst"][f] != L["l2"]:
+            fail("C1", f"event {t}'s {gate} operand names event {f}, a {EVENT_KINDS[E['kind'][f]] if E['kind'][f] < len(EVENT_KINDS) else '?'} "
+                       f"that writes no L2 slot")
+        if gate == "a" and E["tile"][f] != E["tile"][t]:
+            fail("C1", f"event {t}'s A operand names event {f}, of tile {E['tile'][f]}, not its own {E['tile'][t]}")
     # Every command that reads a tile from L2 (a pass reads its held lanes) names the writer of its A operand.
     named = {t for (t, g) in seen if g == GATES.index("a")}
     for e in range(ne):

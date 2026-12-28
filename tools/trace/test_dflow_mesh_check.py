@@ -163,6 +163,9 @@ def main():
         ("C1", lambda b: (patch_event(b, "kind", 6, EVENT_KINDS.index("STREAM")), patch_event(b, "dst", 6, 4),
                           patch_cause(b, "gate", 2, 3))),                      # a STREAM from L2 naming B, not A
         ("C1", lambda b: patch_cause(b, "gate", 2, 3)),                        # a VECTOR from L2 naming B, not A
+        # CodeRabbit, local review of 3b: an operand's writer wrote into L2, and A's is of the command's tile.
+        ("C1", lambda b: (patch_cause(b, "from", 2, 4), patch_cause(b, "at", 2, 51_000))),   # MESH 4 lands in L3
+        ("C1", lambda b: patch_event(b, "tile", 5, 1)),                        # BLOCK_MOVE 5 of another tile than A's
     ]
     with tempfile.TemporaryDirectory() as tmp:
         for i, (inv, broke) in enumerate(cases):
