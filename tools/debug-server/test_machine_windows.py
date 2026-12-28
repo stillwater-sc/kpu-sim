@@ -811,12 +811,37 @@ class ChainTest(unittest.TestCase):
                 self.assertEqual((r["reaches_l3"], r["reaches_dram"], stops), (False, False, [(5, "fwd")]))
 
     def test_a_chain_whose_data_loops_back_without_an_end_is_incomplete(self):
-        # The result's data comes from the writeback (6), whose data comes from it (5): no DMA Load is reached.
+        # The result's data comes from the writeback (6), whose data comes from it (5): no DMA Load is reached, and the
+        # loop's events are where it stops.
         causes = [c for c in CHAIN_CAUSES if c["to"] != 5] + [dict(**{"from": 6}, to=5, kind="data", gate="data",
                                                                     last=1, at=350)]
         build_run(self.tmp, "loop", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS, causes=causes)
         r = machine.open_run(self.tmp, "loop").chains({})["results"][0]
-        self.assertEqual((r["complete"], [(e["id"], e["dir"]) for e in r["missing"]]), (False, [(5, "back")]))
+        self.assertEqual((r["complete"], [(e["id"], e["dir"]) for e in r["missing"]]), (False, [(5, "back"), (6, "back")]))
+
+    def test_a_looping_operand_branch_is_incomplete_beside_a_loaded_one(self):
+        # The STREAM (4) has its A from the loaded Move (2) and a second data gate from a loop, 8 <-> 9, no Load in it.
+        def more(E):
+            return [dict(e) for e in CHAIN_EVENTS] + [
+                dict(id=8, parent=machine.NONE64, action=1, lane=1, kind=1, src=1, dst=2, tile=0, cycle=200, end=210),
+                dict(id=9, parent=machine.NONE64, action=1, lane=1, kind=1, src=1, dst=2, tile=0, cycle=220, end=230)]
+        causes = CHAIN_CAUSES + [dict(**{"from": 8}, to=4, kind="data", gate="b", last=0, at=230),
+                                 dict(**{"from": 9}, to=8, kind="data", gate="data", last=0, at=205),
+                                 dict(**{"from": 8}, to=9, kind="data", gate="data", last=1, at=220)]
+        build_run(self.tmp, "branch_loop", events=more, causes=causes, steps=CHAIN_STEPS)
+        r = machine.open_run(self.tmp, "branch_loop").chains({})["results"][0]
+        self.assertFalse(r["complete"])
+        self.assertEqual({e["id"] for e in r["missing"] if e["dir"] == "back"}, {8, 9})
+
+    def test_an_untiled_result_is_not_complete(self):
+        def untile(E):
+            E = [dict(e) for e in CHAIN_EVENTS]
+            for x in (5, 6, 7):
+                E[x]["tile"] = machine.NONE32
+            return E
+        build_run(self.tmp, "untiled", events=untile, causes=CHAIN_CAUSES, steps=CHAIN_STEPS)
+        r = machine.open_run(self.tmp, "untiled").chains({})["results"][0]
+        self.assertEqual((r["complete"], r["reaches_l3"], r["reaches_dram"]), (False, False, False))
 
     def test_the_bubble_total_counts_each_wait_once(self):
         # Two results (5 and 8, X[1,0] and X[0,0]) whose chains both pass the held STREAM (4): one bubble.

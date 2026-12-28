@@ -907,17 +907,29 @@ class MachineRun:
             back = self._reach(r, True)
             # Where the data edges end: an event with none in. Complete only at a DMA Load from DRAM.
             ends = [x for x in back if not any(self.causes["kind"][c] == data for c in self.cause_in[x])]
-            missing = sorted((x for x in ends if not (ev["kind"][x] == dma and ev["src"][x] == dram)),
-                             key=lambda x: (ev["cycle"][x], x))
-            if not ends:   # the data edges walked back loop with no end: it reaches no DMA Load
-                missing = [r]
+            loads = {x for x in ends if ev["kind"][x] == dma and ev["src"][x] == dram}
+            missing = sorted(set(ends) - loads, key=lambda x: (ev["cycle"][x], x))
+            # And every event walked back must descend from an end: a branch that loops with no end (a cycle) reaches
+            # none, though another branch's Load ends the walk. Forward from the ends, within the walk; the events no
+            # end reaches are the loop (with no end at all, the whole walk, the result included).
+            fed, todo = set(ends), list(ends)
+            while todo:
+                x = todo.pop()
+                for c in self.cause_out[x]:
+                    y = self.causes["to"][c]
+                    if self.causes["kind"][c] == data and y in back and y not in fed:
+                        fed.add(y)
+                        todo.append(y)
+            missing = sorted(set(missing) | (back - fed), key=lambda x: (ev["cycle"][x], x))
             fwd = self._reach(r, False)
             by_time = lambda xs: sorted(xs, key=lambda x: (ev["cycle"][x], x))   # noqa: E731
-            # Its own tile's L3 write and Store: not another result's, which its data may go on to feed.
+            # Its own tile's L3 write and Store: not another result's, which its data may go on to feed. An untiled
+            # result names no tile of its own, so it reaches neither, and is not complete.
             tile = ev["tile"][r]
             is_stored = tile != NONE32 and tile in stored
-            reaches_dram = any(ev["kind"][x] == dma and ev["dst"][x] == dram and ev["tile"][x] == tile for x in fwd)
-            reaches_l3 = any(ev["dst"][x] == l3 and ev["tile"][x] == tile for x in fwd)
+            reaches_dram = tile != NONE32 and any(ev["kind"][x] == dma and ev["dst"][x] == dram and ev["tile"][x] == tile
+                                                  for x in fwd)
+            reaches_l3 = tile != NONE32 and any(ev["dst"][x] == l3 and ev["tile"][x] == tile for x in fwd)
             bs = [b for b in (self._bubble(x) for x in sorted(back | fwd, key=lambda x: (ev["cycle"][x], x))) if b]
             bubbles.update(b["event"] for b in bs)   # one wait, though several results' chains pass it
             ok = not missing and reaches_l3 and (reaches_dram or not is_stored)
