@@ -765,7 +765,7 @@ LB_SNAPSHOTS = [dict(step=N, tile=0, layer=0, node=machine.NONE32, slot=machine.
 
 
 def add_stations(d, residencies=RESIDENCIES, recorded=True, lb=LB_SNAPSHOTS, lb_steps=None, element="int8", role=0,
-                 level="L-CA", width=2):
+                 level="L-CA", width=2, height=2):
     """The chain run, with step 4b's stations: the pools' blocks, the residencies (none: no key), L-B's record. The
     link d/c/x/l states its credits, as every link does."""
     def blocks(m):
@@ -798,7 +798,7 @@ def add_stations(d, residencies=RESIDENCIES, recorded=True, lb=LB_SNAPSHOTS, lb_
     sc = lambda k: [x[k] for x in lb]   # noqa: E731
     (g / "manifest.json").write_text(json.dumps({
         "format": "kpu-dflow", "version": 8, "level": "L-B", "layers": ["dram", "l3", "l2", "acc", "l1", "vec"],
-        "operands": [{"name": "X", "element": element}],
+        "operands": [{"name": "X", "element": element, "rows": 4, "cols": 2, "tile_rows": 2, "tile_cols": 2}],
         "values": {"format": "per-operand", "expected": False, "cut_at": None},
         "tables": {
             "steps": write_table(g, "steps", [("kind", "u8", [x[0] for x in sts]), ("process", "u8", [x[1] for x in sts]),
@@ -807,7 +807,7 @@ def add_stations(d, residencies=RESIDENCIES, recorded=True, lb=LB_SNAPSHOTS, lb_
             "tiles": write_table(g, "tiles", [("operand", "u32", [0, 0]), ("ti", "u32", [0, 1]), ("tj", "u32", [0, 0])]),
             "snapshots": write_table(g, "snapshots", [
                 ("step", "u64", sc("step")), ("first", "u64", first), ("tile", "u32", sc("tile")),
-                ("height", "u32", [2] * len(lb)), ("width", "u32", [width] * len(lb)), ("role", "u8", [role] * len(lb)),
+                ("height", "u32", [height] * len(lb)), ("width", "u32", [width] * len(lb)), ("role", "u8", [role] * len(lb)),
                 ("layer", "u8", sc("layer")), ("node", "u32", sc("node")), ("slot", "u32", sc("slot"))]),
             "elements": write_table(g, "elements", [("b", "u8", list(payload))])}}))
     patch_json(d / "run.json", lambda m: m["artifacts"].update(lb_dflow="lb.dflow"))
@@ -938,14 +938,20 @@ class StationTest(unittest.TestCase):
 
     def test_a_malformed_l_b_record_is_unreadable_every_time(self):
         for name, kw, edit in (("lb_role", dict(role=1), None), ("lb_flat", dict(width=0), None),
+                               ("lb_narrow", dict(width=1), None),   # 2x1 of a 2x2 tile: in extent, not its tile
+                               ("lb_untiled", {}, lambda m: m["operands"][0].pop("tile_rows")),
+                               ("lb_outside", {}, lambda m: m["operands"][0].update(rows=2)),   # X[1,0] past it
+                               ("lb_edge", {}, lambda m: m["operands"][0].update(rows=3)),   # X[1,0] is 1x2, not 2x2
                                ("lb_short", {}, lambda m: m["tables"]["elements"].update(rows=10))):
             station_run(self.tmp, name, **kw)
             if edit:
                 patch_json(self.tmp / name / "lb.dflow" / "manifest.json", edit)
             r = machine.open_run(self.tmp, name)
             for _ in range(2):   # read once, refused the same way each time
-                with self.assertRaises(machine.Unreadable, msg=name):
+                with self.assertRaises(machine.Unreadable, msg=name) as cm:
                     r.value({"event": "2"})
+            if name == "lb_outside":   # named as past its operand, not as a shape of none
+                self.assertIn("outside its operand", str(cm.exception))
 
     def test_malformed_residencies_are_unreadable(self):
         def bad(i, **kw):
@@ -972,6 +978,12 @@ class StationTest(unittest.TestCase):
                       d / "dflow" / "manifest.json", lambda m: m.update(residencies=1))))
         with self.assertRaises(machine.Unreadable):
             machine.open_run(self.tmp, "bad_flag")
+        # Residencies from a level that says it records none.
+        build_run(self.tmp, "bad_unrecorded", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS,
+                  causes=CHAIN_CAUSES, tweak=lambda d: (add_stations(d), patch_json(
+                      d / "dflow" / "manifest.json", lambda m: m.update(residencies=False))))
+        with self.assertRaises(machine.Unreadable):
+            machine.open_run(self.tmp, "bad_unrecorded")
         build_run(self.tmp, "bad_resources", tweak=lambda d: patch_json(
             d / "structure.json", lambda m: m["blocks"][0].update(resources={"id": "x"})))
         with self.assertRaises(machine.Unreadable):

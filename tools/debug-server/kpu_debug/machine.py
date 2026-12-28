@@ -555,6 +555,9 @@ class MachineRun:
         if type(m["residencies"]) is not bool:
             raise Unreadable(f"{d}: residencies is not a boolean")
         if not m["residencies"]:
+            t = tables.get("residencies")
+            if isinstance(t, dict) and t.get("rows"):   # as dflow_mesh.cpp's validate refuses it
+                raise Unreadable(f"{d}: residencies from a level that says it records none")
             self.residencies_note = f"its level ({level}) records no residencies"
             return
         X, n = read_table(d, tables.get("residencies"), {
@@ -1126,12 +1129,22 @@ class MachineRun:
                                                          "slot": "u32"})
         el, nb = read_table(d, tables.get("elements"), {"b": "u8"})
         ops = m.get("operands") if isinstance(m.get("operands"), list) else []
-        names, types = [], []
+        names, types, shapes = [], [], []
         for i in range(nt):
             o = tl["operand"][i]
             op = ops[o] if o < len(ops) and isinstance(ops[o], dict) else {}
             names.append(f"{op.get('name')}[{tl['ti'][i]},{tl['tj'][i]}]" if isinstance(op.get("name"), str) else None)
             types.append(op.get("element") if isinstance(op.get("element"), str) else None)
+            # The tile's shape, as dflow_mesh.cpp's validate gives it: an edge tile's reduced one included; None when
+            # its operand states none or the tile lies outside it.
+            dims = [op.get(k) for k in ("rows", "cols", "tile_rows", "tile_cols")]
+            shape = None
+            if all(type(x) is int and x >= 0 for x in dims):
+                rows, cols, tr, tc = dims
+                r0, c0 = tl["ti"][i] * tr, tl["tj"][i] * tc
+                if tr and tc and r0 < rows and c0 < cols:
+                    shape = (min(tr, rows - r0), min(tc, cols - c0))
+            shapes.append(shape)
         D = self.dflow
         S = D["steps"]
         if ns != D["ns"] or any(st["kind"][s] != S["kind"][s] or st["node"][s] != S["node"][s] or
@@ -1146,8 +1159,9 @@ class MachineRun:
             if t >= nt or types[t] not in ELEMENT_BYTES:
                 raise Unreadable(f"{d}: snapshot {k} names a tile past the record's, or one of no element type")
             w = ELEMENT_BYTES[types[t]]
-            if sn["height"][k] == 0 or sn["width"][k] == 0:   # no writer makes one; it would pass the extent check
-                raise Unreadable(f"{d}: snapshot {k} has an empty shape")
+            if shapes[t] != (sn["height"][k], sn["width"][k]):   # a snapshot is its whole tile; none is empty
+                raise Unreadable(f"{d}: snapshot {k} is {sn['height'][k]}x{sn['width'][k]}, its tile "
+                                 + ("outside its operand" if shapes[t] is None else "%dx%d" % shapes[t]))
             if sn["first"][k] + sn["height"][k] * sn["width"][k] * w > nb:
                 raise Unreadable(f"{d}: snapshot {k} runs past elements.bin")
             snap = {"step": None if sn["step"][k] == NONE64 else sn["step"][k], "name": names[t], "type": types[t],
