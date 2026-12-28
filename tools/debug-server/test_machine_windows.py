@@ -773,7 +773,9 @@ class ChainTest(unittest.TestCase):
 
     def test_a_chain_that_stops_short_is_incomplete(self):
         # Back: the Move names no producer, so the chain ends at it, not at DRAM. Forward: the store has no data edge.
-        for name, drop, why in (("no_l3_cause", (0, 2), "missing"), ("no_store_cause", (6, 7), "reaches_dram")):
+        # And forward: the writeback has no data edge, so the result never reaches L3 (nor DRAM).
+        for name, drop, why in (("no_l3_cause", (0, 2), "missing"), ("no_store_cause", (6, 7), "reaches_dram"),
+                                ("no_writeback_cause", (5, 6), "reaches_l3")):
             build_run(self.tmp, name, events=lambda E: [dict(e) for e in CHAIN_EVENTS],
                       causes=[c for c in CHAIN_CAUSES if (c["from"], c["to"]) != drop])
             c = machine.open_run(self.tmp, name).chains({})
@@ -781,8 +783,37 @@ class ChainTest(unittest.TestCase):
             r = c["results"][0]
             if why == "missing":
                 self.assertEqual([e["id"] for e in r["missing"]], [2])
+            elif why == "reaches_dram":
+                self.assertEqual((r["stored"], r["reaches_l3"], r["reaches_dram"], r["missing"]), (True, True, False, []))
             else:
-                self.assertEqual((r["stored"], r["reaches_dram"], r["missing"]), (True, False, []))
+                self.assertEqual((r["reaches_l3"], r["reaches_dram"], r["missing"]), (False, False, []))
+
+    def test_an_unstored_result_need_only_reach_l3(self):
+        build_run(self.tmp, "unstored", events=lambda E: [dict(e) for e in CHAIN_EVENTS[:7]],
+                  causes=[c for c in CHAIN_CAUSES if c["to"] != 7])
+        r = machine.open_run(self.tmp, "unstored").chains({})["results"][0]
+        self.assertEqual((r["complete"], r["stored"], r["reaches_l3"]), (True, False, True))
+        # ... and is incomplete when it does not.
+        build_run(self.tmp, "unstored_no_l3", events=lambda E: [dict(e) for e in CHAIN_EVENTS[:7]],
+                  causes=[c for c in CHAIN_CAUSES if c["to"] not in (6, 7)])
+        r = machine.open_run(self.tmp, "unstored_no_l3").chains({})["results"][0]
+        self.assertEqual((r["complete"], r["stored"], r["reaches_l3"], r["missing"]), (False, False, False, []))
+
+    def test_another_tile_s_writeback_and_store_do_not_complete_a_chain(self):
+        # The result's data goes on (8) into another tile, X[0,0], written to L3 (9) and stored (10); its own
+        # writeback (6) and Store (7) have no data edge. Reaching X[0,0]'s does not complete X[1,0]'s chain.
+        def more(E):
+            return [dict(e) for e in CHAIN_EVENTS] + [
+                dict(id=8, parent=machine.NONE64, action=1, lane=1, kind=11, src=2, dst=2, tile=0, cycle=460, end=470),
+                dict(id=9, parent=machine.NONE64, action=1, lane=1, kind=1, src=2, dst=1, tile=0, cycle=480, end=500),
+                dict(id=10, parent=machine.NONE64, action=0, lane=0, kind=0, src=1, dst=0, tile=0, cycle=510, end=600)]
+        causes = [c for c in CHAIN_CAUSES if c["to"] not in (6, 7)] + [
+            dict(**{"from": 5}, to=8, kind="data", gate="a", last=1, at=460),
+            dict(**{"from": 8}, to=9, kind="data", gate="data", last=1, at=480),
+            dict(**{"from": 9}, to=10, kind="data", gate="data", last=1, at=510)]
+        build_run(self.tmp, "other_tile", events=more, causes=causes)
+        r = machine.open_run(self.tmp, "other_tile").chains({})["results"][0]
+        self.assertEqual((r["event"]["id"], r["complete"], r["reaches_l3"], r["reaches_dram"]), (5, False, False, False))
 
     def test_a_record_without_causes_opens_and_says_why(self):
         build_run(self.tmp, "v7")

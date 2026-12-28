@@ -865,7 +865,8 @@ class MachineRun:
     def chains(self, q):
         """Every result tile's chain (§3.4): a DRAIN or COMBINE into L2, the Combiner's write of a command's result.
         Back: every operand reaches DRAM, so each event the data edges end at, walked back, is a DMA Load. Forward:
-        a result the program stores (a DMA Store of its tile) reaches it. And each event of the chain its data was
+        the result reaches L3 (an event writing its tile there), and a result the program stores (a DMA Store of its
+        tile) reaches that Store. And each event of the chain its data was
         ready for but an order or credit gate held: a bubble, with its cost. Incomplete chains first."""
         if self.dflow is None:
             raise BadQuery("the run recorded no transactions")
@@ -889,12 +890,14 @@ class MachineRun:
             missing = sorted((x for x in ends if not (ev["kind"][x] == dma and ev["src"][x] == dram)),
                              key=lambda x: (ev["cycle"][x], x))
             fwd = self._reach(r, False)
-            is_stored = ev["tile"][r] != NONE32 and ev["tile"][r] in stored
-            reaches_dram = any(ev["kind"][x] == dma and ev["dst"][x] == dram for x in fwd)
-            reaches_l3 = any(ev["dst"][x] == l3 for x in fwd)
+            # Its own tile's L3 write and Store: not another result's, which its data may go on to feed.
+            tile = ev["tile"][r]
+            is_stored = tile != NONE32 and tile in stored
+            reaches_dram = any(ev["kind"][x] == dma and ev["dst"][x] == dram and ev["tile"][x] == tile for x in fwd)
+            reaches_l3 = any(ev["dst"][x] == l3 and ev["tile"][x] == tile for x in fwd)
             bs = [b for b in (self._bubble(x) for x in sorted(back | fwd, key=lambda x: (ev["cycle"][x], x))) if b]
             bubbles += len(bs)
-            ok = not missing and (reaches_dram or not is_stored)
+            ok = not missing and reaches_l3 and (reaches_dram or not is_stored)
             out.append({"event": self._event(r), "complete": ok, "back_events": len(back),
                         "missing": [self._event(x) for x in missing],
                         "stored": is_stored, "reaches_l3": reaches_l3, "reaches_dram": reaches_dram, "bubbles": bs})
