@@ -604,17 +604,26 @@ TEST_CASE("Machine dflow: each L3 and L2 slot's residencies, as its pool kept th
     }
     // The residencies live at the end of each bin are the pool's occupancy there, as xue/ records it: a tile is live in
     // the clocks [arrive, release), so at a bin's end t when arrive < t <= release.
-    std::size_t pools = 0, bins = 0;
-    for (const auto& [lane, ys] : by_lane) {
-        const std::string& block = r.lanes.at(lane).block;
-        std::optional<std::uint32_t> res;
-        for (std::uint32_t i = 0; i < x.resources.size(); ++i)
-            if (x.resources[i].block == block && !x.resources[i].link) res = i;
-        REQUIRE(res);
+    // Every pool xue/ names is checked, from xue's resources (node<n>.l3, node<n>.l2), not from the residencies: a pool
+    // whose residencies were all left out shows as a pool with none against xue's occupancy.
+    std::map<std::string, std::uint32_t> lane_of;
+    for (std::uint32_t i = 0; i < r.lanes.size(); ++i) lane_of.emplace(r.lanes[i].block, i);
+    const std::vector<const R::Residency*> none;
+    std::size_t pools = 0, used = 0, bins = 0;
+    for (std::uint32_t res = 0; res < x.resources.size(); ++res) {
+        const auto& xr = x.resources[res];
+        const auto dot = xr.name.rfind('.');
+        if (xr.link || dot == std::string::npos || (xr.name.substr(dot) != ".l3" && xr.name.substr(dot) != ".l2"))
+            continue;
+        const std::string& block = xr.block;
+        const auto l = lane_of.find(block);
+        const auto g = l == lane_of.end() ? by_lane.end() : by_lane.find(l->second);
+        const auto& ys = g == by_lane.end() ? none : g->second;
         ++pools;
+        used += !ys.empty();
         std::map<std::uint64_t, std::uint64_t> held;   // bin -> occupancy_end, for the bins the resource has a row in
         for (const auto& row : x.levels.at(0))
-            if (row.resource == *res) held[row.bin] = row.occupancy_end;
+            if (row.resource == res) held[row.bin] = row.occupancy_end;
         std::uint64_t last = 0;
         for (std::uint64_t b = 0; b <= x.end_ps / x.bin_ps; ++b) {
             if (const auto f = held.find(b); f != held.end()) last = f->second;
@@ -627,6 +636,7 @@ TEST_CASE("Machine dflow: each L3 and L2 slot's residencies, as its pool kept th
             ++bins;
         }
     }
-    CHECK(pools >= 4);   // at least one node's L3 and L2, and another's
+    CHECK(pools == 8);   // the 2x2 deck's four nodes, each one's L3 and L2
+    CHECK(used >= 4);   // at least one node's L3 and L2 held tiles, and another's
     CHECK(bins > 1000);
 }
