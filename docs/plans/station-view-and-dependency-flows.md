@@ -285,7 +285,14 @@ with their records.
        along data edges to a DMA Load, and requires a data edge for every Store and a credit edge for every Load into
        a slot a Load used before. The single-tile system's `L3Tile` is not in the mesh record, and records none.
 4. **The server's windows.** `stations`, `value`, `chain`, `chains` in `machine.py`, with tests in
-   `test_machine_windows.py`. The Machine view's flow lens draws `chain`'s cause edges.
+   `test_machine_windows.py`. The Machine view's flow lens draws `chain`'s cause edges. In three PRs:
+   - **4a, the causes** (built): `chain` and `chains`. `chains` is §3.4's definition: a result is a DRAIN or COMBINE
+     into L2; it is complete when its data edges, walked back, end only at DMA Loads from DRAM, and, when the program
+     stores its tile, reach the DMA Store. A bubble is an event whose last gate is order or credit, after all its
+     data gates opened: its cost is the wait after its data was ready. On the 2x2 gemm, all four C chains are
+     complete, with eight bubbles: each node's second K step's Moves wait 64 to 92 ns for their L2 slots' credits.
+   - **4b, the stations:** `stations` and `value`.
+   - **4c, the lens:** the Machine view's flow lens draws `chain`'s edges.
 5. **The chain check.** `tools/trace/chain_check.py`, and ctest on the ladder and the three int8 matmuls.
 6. **The Station view: stations, occupancy, values,** with a time slider and no animation yet. Its logic is tested
    under Node, as `test_viewer.py` does.

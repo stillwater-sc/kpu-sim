@@ -90,7 +90,8 @@ To keep a tunnel open in the background without a shell, use `ssh -N -L 8080:loc
 A **machine run** is a run directory whose `run.json` names three artifacts:
 - `structure`: the structure record, with the block tree;
 - `xue`: the `.xue` series, with each resource's counts per bin, the pyramid, and the state runs;
-- `dflow`: the `.dflow` version 7 transactions, on lanes named by blocks.
+- `dflow`: the `.dflow` version 7 or 8 transactions, on lanes named by blocks. Version 8 adds `causes.bin`: what
+  opened each event's gates (#1023).
 
 No browser loads such a run whole. The server answers windows of it instead (`kpu_debug/machine.py`, `docs/plans/debug-server-hierarchy-views.md` §3.5). `<run>` is the run's id from `/api/runs`, and it may contain slashes. Times are picoseconds, and a window is `[t0, t1)`; it defaults to the whole run.
 
@@ -103,6 +104,11 @@ No browser loads such a run whole. The server answers windows of it instead (`kp
 | `flow?event=` | One transaction's chain: its ancestors and children, its step with the program line, the other events of that step, and its tile's transactions by time. Each event names its tile (`tile_name`, such as `G[1,0]`) |
 | `totals?t0=&t1=&bins=` | Every block's subtree counts over the window, components and links apart, in one reply: the XUE map's colours. The level is chosen as `xue` chooses it (default 256 bins), and the window is widened to whole bins |
 | `compare?with=<run>&node=&own=&limit=` | Two runs of one program, this one A and `with` B: their transactions joined by identity (kind, program step, tile, row, beat, and the count of earlier ones alike; not the lane or the addresses, which are each run's placement), as pairs with both runs' times, and the transactions only one run has, by kind too. `node` keeps those on the subtree's lanes in either run. Runs of different programs (another program text) are not joined: `same_program` is false and `why` says so |
+
+| `chain?event=&dir=&depth=&limit=` | An event's cause edges (`causes.bin`, #1023): `dir=back` walks to what opened its gates and theirs, `fwd` to what it opened, `both` (the default) each way, to `depth` hops (default 64), at most `limit` edges. Each edge is `{from, to, kind, gate, at_ps, last}`: data, credit or order; its gate (`a`, `credit`, `order`, ...); when it opened; and whether it was the last to open, the one that set its event's start. Each event reached has `hops`, negative going back |
+| `chains?limit=` | Every result tile's chain (a DRAIN or COMBINE into L2), incomplete ones first. **Complete** when every operand walked back reaches a DMA Load from DRAM, and a result the program stores reaches its DMA Store. `missing` names where a chain ends short. A **bubble** is an event whose data was ready, held by an order or credit gate: it carries the gate, the event that opened it, and `cost_ps`, the wait after its data was ready |
+
+A record with no causes (version 7, or a level that records none: L-B, L-T1) still answers `chain` and `chains`, with no edges, `causes: false` and a `note` saying why.
 
 `xue`, `states` and `events` also take `own=1`: the node's own resources and lane only, not its subtree's. The Machine view uses it for an open block's own row, so its children's rows don't count the same resources again.
 
