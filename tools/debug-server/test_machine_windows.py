@@ -794,6 +794,27 @@ class ChainTest(unittest.TestCase):
             else:   # it stops at the result itself
                 self.assertEqual((r["reaches_l3"], r["reaches_dram"], stops), (False, False, [(5, "fwd")]))
 
+    def test_a_chain_whose_data_loops_back_without_an_end_is_incomplete(self):
+        # The result's data comes from the writeback (6), whose data comes from it (5): no DMA Load is reached.
+        causes = [c for c in CHAIN_CAUSES if c["to"] != 5] + [dict(**{"from": 6}, to=5, kind="data", gate="data",
+                                                                    last=1, at=350)]
+        build_run(self.tmp, "loop", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS, causes=causes)
+        r = machine.open_run(self.tmp, "loop").chains({})["results"][0]
+        self.assertEqual((r["complete"], [(e["id"], e["dir"]) for e in r["missing"]]), (False, [(5, "back")]))
+
+    def test_the_bubble_total_counts_each_wait_once(self):
+        # Two results (5 and 8, X[1,0] and X[0,0]) whose chains both pass the held STREAM (4): one bubble.
+        def more(E):
+            return [dict(e) for e in CHAIN_EVENTS] + [
+                dict(id=8, parent=machine.NONE64, action=1, lane=1, kind=4, src=3, dst=2, tile=0, cycle=410, end=420),
+                dict(id=9, parent=machine.NONE64, action=1, lane=1, kind=1, src=2, dst=1, tile=0, cycle=430, end=440)]
+        causes = CHAIN_CAUSES + [dict(**{"from": 4}, to=8, kind="data", gate="data", last=1, at=410),
+                                 dict(**{"from": 8}, to=9, kind="data", gate="data", last=1, at=430)]
+        build_run(self.tmp, "shared", events=more, causes=causes, steps=CHAIN_STEPS)
+        c = machine.open_run(self.tmp, "shared").chains({})
+        self.assertEqual((len(c["results"]), c["complete"], c["bubbles"]), (2, 2, 1))
+        self.assertEqual([len(r["bubbles"]) for r in c["results"]], [1, 1])
+
     def test_a_stored_result_whose_store_the_record_lacks_is_incomplete(self):
         # The program stores X[1,0] (its store step), but the record has no Store event: not complete at L3 alone.
         build_run(self.tmp, "store_lost", events=lambda E: [dict(e) for e in CHAIN_EVENTS[:7]], steps=CHAIN_STEPS,
@@ -854,7 +875,12 @@ class ChainTest(unittest.TestCase):
             cs = [dict(c) for c in CHAIN_CAUSES]
             cs[i]["last"] = last
             build_run(self.tmp, name, events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS, causes=cs)
-        for name in ("bad_gates", "bad_from", "bad_last_set", "bad_last_clear"):
+        # An event its own cause, and causes from a level that says it records none (dflow_mesh.cpp refuses both).
+        build_run(self.tmp, "bad_self", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS,
+                  causes=CHAIN_CAUSES + [dict(**{"from": 5}, to=5, kind="data", gate="data", last=0, at=400)])
+        build_run(self.tmp, "bad_unrecorded", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS,
+                  causes=CHAIN_CAUSES, causes_recorded=False)
+        for name in ("bad_gates", "bad_from", "bad_last_set", "bad_last_clear", "bad_self", "bad_unrecorded"):
             with self.assertRaises(machine.Unreadable, msg=name):
                 machine.open_run(self.tmp, name)
 

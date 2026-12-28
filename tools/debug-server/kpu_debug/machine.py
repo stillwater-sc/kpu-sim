@@ -470,6 +470,9 @@ class MachineRun:
         if m.get("cause_kinds") != CAUSE_KINDS or m.get("gates") != GATES or not isinstance(m.get("causes"), bool):
             raise Unreadable(f"{d}: version 8's cause_kinds, gates or causes malformed")
         if not m["causes"]:
+            t = tables.get("causes")
+            if isinstance(t, dict) and t.get("rows"):   # as dflow_mesh.cpp's validate
+                raise Unreadable(f"{d}: causes from a level that says it records none")
             self.causes_note = f"its level ({m.get('level') or 'unnamed'}) records no causes"
             return
         c, nc = read_table(d, tables.get("causes"), {"from": "u64", "to": "u64", "kind": "u8", "gate": "u8",
@@ -480,6 +483,8 @@ class MachineRun:
             f, t = c["from"][i], c["to"][i]
             if f >= ne or t >= ne or c["kind"][i] >= len(CAUSE_KINDS) or c["gate"][i] >= len(GATES) or c["last"][i] > 1:
                 raise Unreadable(f"{d}: cause {i} names an event, a kind or a gate past the record's")
+            if f == t:
+                raise Unreadable(f"{d}: cause {i} is an event's own cause")
             if (c["last"][i] == 1) != (c["at"][i] == starts[t]):   # as dflow_mesh.cpp's validate, both ways
                 raise Unreadable(f"{d}: cause {i}'s last contradicts its time against its event's start")
             self.cause_out[f].append(i)
@@ -889,13 +894,15 @@ class MachineRun:
         store = sk.index("store") if "store" in sk else None
         stored = {S["tile"][a] for a in range(D["ns"]) if S["kind"][a] == store and S["tile"][a] != NONE32}
         data = CAUSE_KINDS.index("data")
-        out, bubbles = [], 0
+        out, bubbles = [], set()
         for r in results:
             back = self._reach(r, True)
             # Where the data edges end: an event with none in. Complete only at a DMA Load from DRAM.
             ends = [x for x in back if not any(self.causes["kind"][c] == data for c in self.cause_in[x])]
             missing = sorted((x for x in ends if not (ev["kind"][x] == dma and ev["src"][x] == dram)),
                              key=lambda x: (ev["cycle"][x], x))
+            if not ends:   # the data edges walked back loop with no end: it reaches no DMA Load
+                missing = [r]
             fwd = self._reach(r, False)
             by_time = lambda xs: sorted(xs, key=lambda x: (ev["cycle"][x], x))   # noqa: E731
             # Its own tile's L3 write and Store: not another result's, which its data may go on to feed.
@@ -904,7 +911,7 @@ class MachineRun:
             reaches_dram = any(ev["kind"][x] == dma and ev["dst"][x] == dram and ev["tile"][x] == tile for x in fwd)
             reaches_l3 = any(ev["dst"][x] == l3 and ev["tile"][x] == tile for x in fwd)
             bs = [b for b in (self._bubble(x) for x in sorted(back | fwd, key=lambda x: (ev["cycle"][x], x))) if b]
-            bubbles += len(bs)
+            bubbles.update(b["event"] for b in bs)   # one wait, though several results' chains pass it
             ok = not missing and reaches_l3 and (reaches_dram or not is_stored)
             # Forward, where it stops short: the events its data edges end at, when they reach no L3 write or no Store.
             short = [] if reaches_l3 and (reaches_dram or not is_stored) else \
@@ -916,7 +923,7 @@ class MachineRun:
         out.sort(key=lambda x: (x["complete"], x["event"]["t0_ps"], x["event"]["id"]))
         n_ok = sum(1 for x in out if x["complete"])
         return {"causes": True, "note": None, "results": out[:limit], "complete": n_ok, "incomplete": len(out) - n_ok,
-                "bubbles": bubbles, "truncated": len(out) > limit}
+                "bubbles": len(bubbles), "truncated": len(out) > limit}
 
     # ------------------------------------------------------------------ the map's window
     def totals(self, q):
