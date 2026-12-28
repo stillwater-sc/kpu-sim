@@ -493,8 +493,7 @@ private:
                                            std::to_string(b.bytes.size()) + " bytes), expected " +
                                            std::to_string(config_.bus_bytes) + " bytes at " + std::to_string(want) +
                                            " of the pivot of " + a.tile.to_string());
-                const Beat beat = l3_data_->pop(now);
-                note_l3_data(now, beat);
+                const Beat beat = l3_data_->pop(now);   // the pivot's: its tile's first beat is the data gate
                 pivot_.insert(pivot_.end(), beat.bytes.begin(), beat.bytes.end());
                 if (pivot_.size() == a.pivot_bytes()) source_ = sources(now, a);
                 moved = true;
@@ -619,8 +618,10 @@ private:
     [[nodiscard]] EventRef self(std::optional<std::size_t> span = std::nullopt) const {
         return {EventRef::Unit::Mover, config_.port, static_cast<std::uint32_t>(span ? *span : spans_.size() - 1)};
     }
-    // A Move's first beat from L3: its data gate, opened by the item that filled the slot, when the slot became READY
-    // (#1023 step 3c; a beat that names none, the single-tile system's, at its arrival).
+    // A Move's first beat of its tile from L3: its data gate, opened by the item that filled the slot, when the slot
+    // became READY (#1023 step 3c; a beat that names none, the single-tile system's, at its arrival). A permuted Move's
+    // pivot, read first from a slot of its own, is not its data gate: the tile supplies the rows it writes (CodeRabbit
+    // on #1030). One data gate an event, so the pivot's producer is not recorded.
     void note_l3_data(Cycle now, const Beat& b) {
         Span& sp = spans_.back();
         if (std::none_of(sp.causes.begin(), sp.causes.end(), [](const Cause& c) { return c.gate == Gate::Data; }))

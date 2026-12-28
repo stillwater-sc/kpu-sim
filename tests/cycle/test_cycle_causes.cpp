@@ -230,8 +230,9 @@ std::string text_of(const std::string& path) {
 // chains reach DRAM. Every command that reads L2 has a chain of data edges back to a DMA Load, through the Move that
 // fed it and the hops that carried its tile; every DMA Store has a data edge (the item that put its tile in the edge
 // node's slot); and a Load into a slot used before waits for that slot's credit, from the slot's last reader.
-void check_record(const dist::DistributedProgram& p, const std::vector<std::size_t>& executed, const DistributedPlan& plan,
-                  const pf::DeviceSpecification& d, DmmMachine& m) {
+sw::kpu::program::record::DflowMeshRecord check_record(const dist::DistributedProgram& p,
+                                                       const std::vector<std::size_t>& executed, const DistributedPlan& plan,
+                                                       const pf::DeviceSpecification& d, DmmMachine& m, bool commands = true) {
     namespace rec = sw::kpu::program::record;
     const rec::DflowMeshRecord r = machine_dflow(p, executed, plan, d, m, "kpu-sim test");
     REQUIRE(r.causes_recorded);
@@ -285,12 +286,20 @@ void check_record(const dist::DistributedProgram& p, const std::vector<std::size
         }
         return false;
     };
-    std::size_t chains = 0, stores = 0, reloads = 0, reload_credits = 0;
+    std::size_t chains = 0, moves = 0, stores = 0, reloads = 0, reload_credits = 0;
     std::set<std::uint64_t> used_slots;   // the L3 slots a DMA Load filled before
     for (std::uint64_t e = 0; e < r.events.size(); ++e) {
         const auto& ev = r.events[e];
         if ((kind(e) == "STREAM" || kind(e) == "VECTOR") && layer(ev.src) == "l2") {
             ++chains;
+            CHECK(reaches_dram(e));
+        }
+        // Each feed Move on its own (CodeRabbit on #1030: one operand's intact chain must not hide another's loss): its
+        // data edge, from the event that landed in the L3 slot it reads, and a chain of its own back to a DMA Load.
+        if (kind(e) == "BLOCK_MOVE" && layer(ev.src) == "l3") {
+            ++moves;
+            REQUIRE(data_in[e].size() == 1);
+            if (ev.src_addr != rec::DflowMeshRecord::kNone64) CHECK(r.events[data_in[e][0]].dst_addr == ev.src_addr);
             CHECK(reaches_dram(e));
         }
         if (kind(e) == "DMA" && layer(ev.dst) == "dram") {
@@ -305,7 +314,8 @@ void check_record(const dist::DistributedProgram& p, const std::vector<std::size
             }
         }
     }
-    CHECK(chains > 0);
+    CHECK((chains > 0) == commands);
+    CHECK(moves > 0);
     // Every Store the program ran is a DMA event with its data edge (the ladder's first rungs store nothing).
     std::size_t program_stores = 0;
     for (const std::size_t ai : executed) program_stores += p.actions.at(ai).kind == dist::MeshAction::Kind::Store ? 1 : 0;
@@ -327,7 +337,8 @@ void check_record(const dist::DistributedProgram& p, const std::vector<std::size
             CHECK(r.events.at(c.from).tile == to.tile);   // a command's tile is its A operand's
         }
     }
-    CHECK(streams > 0);
+    CHECK((streams > 0) == commands);
+    return r;
 }
 
 Tally run_and_check(const dist::DistributedProgram& p, const std::string& deck) {
@@ -393,4 +404,59 @@ TEST_CASE("Causes: the record's lists name cause.hpp's kinds and gates, in their
     CHECK(rec::dflow8_cause_kinds().at(static_cast<std::size_t>(CauseKind::Credit)) == "credit");
     CHECK(rec::dflow8_cause_kinds().at(static_cast<std::size_t>(CauseKind::Order)) == "order");
     CHECK(rec::dflow8_cause_kinds().size() == 3);
+}
+
+namespace {
+// One node: X and its pivot P from DRAM, X fed into L2 in P's row order (test_cycle_run_distributed.cpp's, LU's laswp).
+// The pivot is loaded after X, into a slot of its own, and the Move reads it first.
+const char* kPermutedFeed = R"(csp 2
+program permuted machine mesh(1x1) {
+  tensor X[16,16] fp32 tile 16x16 in;
+  vector P[16] int32 tile 16 in;
+  tensor Y[16,16] fp32 tile 16x16 out;
+  channel in0 : dma[0, 0] -> l3[0] slots 0, 1;
+  channel fx : bm.x[0] -> l2[0] slots 0;
+  channel dc : bm.c[0] -> l3[0] slots 2;
+  channel st : bm.N[0] -> dma[0, 0] credits 1;
+  process dma[0, 0] {
+    load X[0,0] to l3[0]:0 reads 1 via in0;
+    load P[0] to l3[0]:1 reads 1 via in0;
+    store Y[0,0] via st;
+  }
+  process bm.x[0] { feed X[0,0] from l3[0]:0 to l2[0]:0 permute P[0] from l3[0]:1 as Y[0,0] reads 1 via fx; }
+  process bm.c[0] { drain Y[0,0] from l2[0]:0 to l3[0]:2 reads 1 via dc; }
+  process bm.N[0] { push Y[0,0] from l3[0]:2 to dma[0, 0] via st; }
+}
+)";
+}  // namespace
+
+TEST_CASE("Causes: a permuted Move's data gate is its tile's producer, not its pivot's (#1023, CodeRabbit on #1030)",
+          "[cycle][dmm][causes]") {
+    const pf::DeploymentSpec s = pf::read_spec_file(std::string(KPU_SOURCE_DIR) + "/tests/program/deploy/kpu_dmm_1x1.json");
+    const pf::DeviceSpecification& d = s.device(0);
+    const dist::DistributedProgram p = dist::lang::parse_distributed(kPermutedFeed);
+    sw::kpu::program::TileProgram in = dist::distributed_inputs(p, 3);
+    for (Dim r = 0; r < 16; ++r) in.operand("P").set_value(r, 0, double(r));   // the identity: every row its own
+    bool checked = false;
+    DistributedHooks hooks;
+    hooks.after = [&](DmmMachine& m, const DistributedPlan& plan, const std::vector<std::size_t>& executed) {
+        // A feed, a drain and a store: no Streamer commands. The record leaves a permuted Move's L3 source unplaced, so
+        // its data edge is checked here: it names X's Load, into slot 0, not P's, into slot 1, which the Move reads first.
+        namespace rec = sw::kpu::program::record;
+        const rec::DflowMeshRecord rr = check_record(p, executed, plan, d, m, false);
+        const auto& kinds = rec::dflow7_event_kinds();
+        std::size_t moves = 0;
+        for (const auto& c : rr.causes) {
+            const auto& to = rr.events[c.to];
+            if (kinds.at(to.kind) != "BLOCK_MOVE" || to.src != 1 || rec::dflow8_gates().at(c.gate) != "data") continue;
+            ++moves;
+            CHECK(kinds.at(rr.events[c.from].kind) == "DMA");
+            CHECK(rr.events[c.from].dst_addr == 0);   // node 0, slot 0: X's
+        }
+        CHECK(moves == 1);
+        checked = true;
+    };
+    const DistributedRun r = run_distributed(p, d, in, DmmOptions{}, 10'000'000'000, &hooks);
+    CHECK(r.ok);
+    CHECK(checked);
 }
