@@ -307,3 +307,6 @@ the first rung where the records diverge.
   answers them: `/api/runs/<run>/chain?event=<id>` (an event's causes and effects) and `/api/runs/<run>/chains`
   (every result tile's chain, whether it reaches DRAM each way, and its bubbles). The flow lens draws `chain`'s
   edges (#1023 step 4c), and the Station view is to come (steps 6 to 8).
+- **Stations and values without a view.** The server answers them: `/api/runs/<run>/stations?t=<ps>` (each L3 and
+  L2 slot's tile at that time, from the run's residencies) and `/api/runs/<run>/value?event=<id>` (L-B's values of
+  the tile where that event left it). The Station view that draws them is to come (#1023 steps 6 to 8).

@@ -33,10 +33,20 @@ THE WINDOWS
     chains(limit)                   every result tile's chain and whether it is complete: back to DRAM on
                                     every operand, forward to DRAM when the program stores it, and its
                                     bubbles (an event its data was ready for, held by an order or credit gate)
+    stations(t, node)               every station of the subtree at t (#1023 step 4b, §3.1): each L3 and L2 slot
+                                    pool's tiles from the recorded residencies (its fill is xue's occupancy), and
+                                    the other stations with their capacities and where their contents are recorded
+    value(event, station)           a tile's values as an event left it (§3.3): L-B's snapshot (lb.dflow) of the
+                                    tile at the event's step, at the event's slot or the station named
 
 CAUSES. A version 8 record's causes are its level's own (L-CA records them; L-B and L-T1 say they record none).
 A record without them, version 7 or a level that records none, answers chain and chains with no edges and a
 note saying why: it opens, and nothing is drawn that was not recorded.
+
+STATIONS. The tiles a slot pool holds are the run's own residencies (residencies.bin: the pools log each tile from
+its arrival to its release), never derived from the events, so they and xue's occupancy agree. A value is L-B's: the
+levels compute the same values (ADR 0002), and L-CA gives the time and the place. L1, the array and the Combiner are
+aflow's, which the PE-array view draws: this module does not model them a second time.
 
 SPARSE ROWS (#715). A .xue record (version 4) has a row only where a resource did more than idle, and a
 clock table: each domain's cycles in each bin. Every resource closes every cycle of its
@@ -69,6 +79,9 @@ import array
 import bisect
 import collections
 import json
+import math
+import re
+import struct
 import sys
 import threading
 from pathlib import Path
@@ -90,6 +103,32 @@ CHAIN_DEPTH = 64        # a chain's hops each way, by default
 # Version 8's lists (dflow_mesh.hpp's dflow8_cause_kinds and dflow8_gates, cause.hpp's enums), verbatim.
 CAUSE_KINDS = ["data", "credit", "order"]
 GATES = ["order", "interval", "a", "b", "init", "halo", "slot", "drain", "buffer", "credit", "data"]
+
+
+# The stations whose contents L-B does not snapshot (§3.3): aflow/ records them, for the nodes asked.
+_AFLOW = ("L-B snapshots no L1, array or Combiner values: aflow/ records them, clock by clock, for the nodes the run "
+          "asked for (kpu-run --aflow node=N), and the PE-array view draws them")
+STATION_NOTES = {"stream_buffer": _AFLOW, "pe_grid": _AFLOW, "result_buffer": _AFLOW,
+                 "memory": "DRAM holds the program's tensors: L-B's finals, the value window of a DMA's tile",
+                 "queue": "a queue of requests or credits, not of tiles: xue/ counts it"}
+# Each element type's bytes, and the ones decoded (mesh.js's decode: fp32, int8 and int32, little-endian).
+ELEMENT_BYTES = {"int8": 1, "int32": 4, "fp32": 4, "fp16": 2, "bf16": 2, "fp8_e4m3": 1, "fp8_e5m2": 1}
+DECODED = {"int8": "<b", "int32": "<i", "fp32": "<f"}
+
+
+def _decode(b, kind):
+    if kind not in DECODED:
+        return None
+    x = struct.unpack(DECODED[kind], b)[0]
+    return x if kind != "fp32" or math.isfinite(x) else None   # JSON has no NaN or infinity
+
+
+def _parse_station(s):
+    """`<block>/<resource>[n]` or `<block>/<resource>` -> (block, resource, n or None)."""
+    m = re.fullmatch(r"(.+)/([^/\[\]]+)(?:\[(\d{1,10})\])?", s)   # a slot is a u32: 10 digits at most
+    if m is None:
+        raise BadQuery(f"station {s!r} is not <block>/<station> or <block>/<station>[n]")
+    return m.group(1), m.group(2), None if m.group(3) is None else int(m.group(3))
 
 
 class Unreadable(Exception):
@@ -188,6 +227,10 @@ class MachineRun:
         self._structure(arts["structure"])
         self._xue(arts["xue"])
         self._dflow(arts.get("dflow") if isinstance(arts.get("dflow"), str) else None)
+        # L-B's record and the aflow, read when a value window first needs them (#1023 step 4b).
+        self._lb_rel = arts.get("lb_dflow") if isinstance(arts.get("lb_dflow"), str) else None
+        self._aflow_rel = arts.get("aflow") if isinstance(arts.get("aflow"), str) else None
+        self._lb = None
 
     # ------------------------------------------------------------------ loading
     def _artifact(self, rel, directory):
@@ -214,10 +257,15 @@ class MachineRun:
             parent = b.get("parent")
             if parent is not None and not isinstance(parent, str):
                 raise Unreadable(f"{p}: block {b['id']}'s parent is not a string")
+            res = b.get("resources", [])
+            if not isinstance(res, list) or not all(isinstance(r, dict) and isinstance(r.get("id"), str) and
+                                                    isinstance(r.get("kind"), str) for r in res):
+                raise Unreadable(f"{p}: block {b['id']}'s resources are not a list of objects with a string id and kind")
             self.block_at[b["id"]] = len(self.blocks)
             self.blocks.append({"id": b["id"], "kind": b.get("kind") if isinstance(b.get("kind"), str) else None,
                                 "label": b.get("label") if isinstance(b.get("label"), str) else None,
-                                "parent": parent, "rect": b.get("rect") if isinstance(b.get("rect"), list) else None})
+                                "parent": parent, "rect": b.get("rect") if isinstance(b.get("rect"), list) else None,
+                                "resources": res})
         self.children = [[] for _ in self.blocks]
         self.roots = []
         for i, b in enumerate(self.blocks):
@@ -459,6 +507,7 @@ class MachineRun:
         for es in self.tile_events.values():
             es.sort(key=lambda e: (ev["cycle"][e], ev["end"][e], e))
         self._causes(d, m, tables, ne)
+        self._residencies(d, m, tables, ne)
 
     def _causes(self, d, m, tables, ne):
         """Version 8's causes: each event's edges in (what opened its gates) and out (what it opened). None, with a
@@ -490,6 +539,49 @@ class MachineRun:
             self.cause_out[f].append(i)
             self.cause_in[t].append(i)
         self.causes, self.n_causes, self.causes_note = c, nc, None
+
+    def _residencies(self, d, m, tables, ne):
+        """Step 4b's residencies: each tile an L3 or L2 slot held, from its arrival to its release, as the pool kept
+        it (dflow_mesh.hpp). None, with a note, for a record that has none."""
+        self.residencies = None
+        level = m.get("level") or "unnamed"
+        if m.get("version") == 7 or ("residencies" not in m and level == "L-CA"):
+            # L-CA records them (#1032); a version 8 L-CA record without the key was made before it did
+            self.residencies_note = "the record predates residencies: record the run again"
+            return
+        if "residencies" not in m:   # a writer leaves the key out for a level that records none
+            self.residencies_note = f"its level ({level}) records no residencies"
+            return
+        if type(m["residencies"]) is not bool:
+            raise Unreadable(f"{d}: residencies is not a boolean")
+        if not m["residencies"]:
+            t = tables.get("residencies")
+            if isinstance(t, dict) and t.get("rows"):   # as dflow_mesh.cpp's validate refuses it
+                raise Unreadable(f"{d}: residencies from a level that says it records none")
+            self.residencies_note = f"its level ({level}) records no residencies"
+            return
+        X, n = read_table(d, tables.get("residencies"), {
+            "lane": "u32", "slot": "u32", "tile": "u32", "layer": "u8", "arrive": "u64", "ready": "u64",
+            "release": "u64", "writer": "u64", "reader": "u64"})
+        layers, nl, nt = self.dflow["layers"], len(self.dflow["lanes"]), len(self.dflow["tile_names"])
+        pools = {layers.index(x) for x in ("l3", "l2") if x in layers}
+        out, by_slot = [], {}
+        for i in range(n):
+            r = {k: X[k][i] for k in X}
+            if r["lane"] >= nl or (r["tile"] != NONE32 and r["tile"] >= nt) or r["layer"] not in pools or \
+                    any(r[k] != NONE64 and r[k] >= ne for k in ("writer", "reader")):
+                raise Unreadable(f"{d}: residency {i} names a lane, tile, layer or event past the record's")
+            if (r["ready"] != NONE64 and r["ready"] < r["arrive"]) or \
+                    (r["release"] != NONE64 and r["release"] < max(r["arrive"], 0 if r["ready"] == NONE64 else r["ready"])):
+                raise Unreadable(f"{d}: residency {i} is ready or released before it arrived, or released before it was ready")
+            out.append(r)
+            by_slot.setdefault((r["lane"], r["slot"]), []).append(i)
+        for rows in by_slot.values():   # as dflow_mesh.cpp's validate: one tile at a time
+            rows.sort(key=lambda i: out[i]["arrive"])
+            for a, b in zip(rows, rows[1:]):
+                if out[a]["release"] > out[b]["arrive"]:   # NONE64, held to the end, is the largest
+                    raise Unreadable(f"{d}: residency {b} arrives in a slot residency {a} still holds")
+        self.residencies, self.residencies_note = out, None
 
     # ------------------------------------------------------------------ the tree
     def subtree(self, node):
@@ -946,6 +1038,246 @@ class MachineRun:
                 "bubbles": len(bubbles), "truncated": len(out) > limit}
 
     # ------------------------------------------------------------------ the map's window
+    # ------------------------------------------------------------------ the stations (#1023 step 4b)
+    def _station_of(self, lane, slot):
+        return f"{self.dflow['lanes'][lane]}/slots[{slot}]"
+
+    def _residency(self, r, t):
+        ev = self.dflow["events"]
+        return {"slot": r["slot"], "station": self._station_of(r["lane"], r["slot"]),
+                "tile": None if r["tile"] == NONE32 else r["tile"], "tile_name": self._tile_name(r["tile"]),
+                "state": "ready" if r["ready"] != NONE64 and r["ready"] <= t else "filling",
+                "arrive_ps": r["arrive"], "ready_ps": None if r["ready"] == NONE64 else r["ready"],
+                "release_ps": None if r["release"] == NONE64 else r["release"],
+                "writer": None if r["writer"] == NONE64 else ev["id"][r["writer"]],
+                "reader": None if r["reader"] == NONE64 else ev["id"][r["reader"]]}
+
+    def stations(self, q):
+        """Every station of the subtree's components at time t (§3.1): each slot pool's tiles, from the recorded
+        residencies (a tile is held in [arrive, release), filling until it is ready, so a pool's fill is xue's
+        occupancy), and every other station with its capacity and where its contents are recorded. Links are not
+        listed: their credits are xue's counts."""
+        if self.dflow is None:
+            raise BadQuery("the run recorded no transactions")
+        t = _int(q, "t", None)
+        if t is None:
+            raise BadQuery("stations needs a time, t (picoseconds)")
+        lanes = self.dflow["lanes"]
+        live = {}   # a pool's block -> its residencies live at t
+        for r in self.residencies or []:
+            if r["arrive"] <= t < r["release"]:   # NONE64, held to the end, is the largest
+                live.setdefault(lanes[r["lane"]], []).append(r)
+        out = []
+        for b in self.subtree(q.get("node")):
+            B = self.blocks[b]
+            if B["kind"] == "link":
+                continue
+            for res in B["resources"]:
+                st = {"block": B["id"], "block_kind": B["kind"], "id": res["id"], "kind": res["kind"],
+                      "capacity": {k: v for k, v in res.items() if k not in ("id", "kind")}, "tiles": None, "note": None}
+                if res["kind"] == "slot_pool":
+                    if self.residencies is None:
+                        st["note"] = self.residencies_note
+                    else:
+                        held = sorted(live.pop(B["id"], []), key=lambda r: r["slot"])
+                        st["tiles"] = [self._residency(r, t) for r in held]
+                        st["fill"] = len(held)
+                else:
+                    st["note"] = STATION_NOTES.get(res["kind"], f"a {res['kind']} holds no tiles")
+                out.append(st)
+        # A pool the structure states no slot_pool for still shows what it held: nothing recorded is left out.
+        keep = {self.blocks[b]["id"] for b in self.subtree(q.get("node"))}
+        for block, held in sorted(live.items()):
+            if block in keep:
+                held.sort(key=lambda r: r["slot"])
+                out.append({"block": block, "block_kind": None, "id": "slots", "kind": "slot_pool", "capacity": None,
+                            "tiles": [self._residency(r, t) for r in held], "fill": len(held),
+                            "note": "the structure states no slot pool for this block"})
+        return {"t_ps": t, "node": q.get("node") or None, "residencies": self.residencies is not None,
+                "note": self.residencies_note, "stations": out}
+
+    def _lb_record(self):
+        """L-B's record beside this run (lb.dflow): its snapshots by step and by tile name, joined to this record's
+        steps as the domain-flow debugger joins them (mesh.js adoptValues). Returns (values or None, note)."""
+        if isinstance(self._lb, Unreadable):
+            raise Unreadable(str(self._lb))   # read once: the same answer every time, not "no record" the second
+        if self._lb is None:
+            try:
+                self._lb = self._read_lb()
+            except Unreadable as e:
+                self._lb = e
+                raise
+        return self._lb
+
+    def _read_lb(self):
+        if self._lb_rel is None:
+            return (None, "the run has no L-B record (lb.dflow) to take values from")
+        d = self._artifact(self._lb_rel, True)
+        m = _manifest(d)
+        v = m.get("values")
+        tables = m.get("tables")
+        if m.get("format") != "kpu-dflow" or not isinstance(tables, dict):
+            raise Unreadable(f"{d} is not a .dflow record")
+        if not isinstance(v, dict):
+            return (None, "L-B's record (lb.dflow) holds no values")
+        if v.get("format") != "per-operand" or v.get("expected") is not False:
+            raise Unreadable(f"{d}: values are not L-B's per-operand actual values")
+        st, ns = read_table(d, tables.get("steps"), {"kind": "u8", "node": "u32", "tile": "u32"})
+        tl, nt = read_table(d, tables.get("tiles"), {"operand": "u32", "ti": "u32", "tj": "u32"})
+        sn, nsn = read_table(d, tables.get("snapshots"), {"step": "u64", "first": "u64", "tile": "u32", "height": "u32",
+                                                         "width": "u32", "role": "u8", "layer": "u8", "node": "u32",
+                                                         "slot": "u32"})
+        el, nb = read_table(d, tables.get("elements"), {"b": "u8"})
+        ops = m.get("operands") if isinstance(m.get("operands"), list) else []
+        names, types, shapes = [], [], []
+        for i in range(nt):
+            o = tl["operand"][i]
+            op = ops[o] if o < len(ops) and isinstance(ops[o], dict) else {}
+            names.append(f"{op.get('name')}[{tl['ti'][i]},{tl['tj'][i]}]" if isinstance(op.get("name"), str) else None)
+            types.append(op.get("element") if isinstance(op.get("element"), str) else None)
+            # The tile's shape, as dflow_mesh.cpp's validate gives it: an edge tile's reduced one included; None when
+            # its operand states none or the tile lies outside it.
+            dims = [op.get(k) for k in ("rows", "cols", "tile_rows", "tile_cols")]
+            shape = None
+            if all(type(x) is int and x >= 0 for x in dims):
+                rows, cols, tr, tc = dims
+                r0, c0 = tl["ti"][i] * tr, tl["tj"][i] * tc
+                if tr and tc and r0 < rows and c0 < cols:
+                    shape = (min(tr, rows - r0), min(tc, cols - c0))
+            shapes.append(shape)
+        D = self.dflow
+        S = D["steps"]
+        if ns != D["ns"] or any(st["kind"][s] != S["kind"][s] or st["node"][s] != S["node"][s] or
+                                (names[st["tile"][s]] if st["tile"][s] < nt else None) != self._tile_name(S["tile"][s])
+                                for s in range(ns)):
+            return (None, "L-B's record (lb.dflow) has other steps than this run's: its values do not join")
+        by_step, by_tile, finals = {}, {}, {}
+        for k in range(nsn):
+            if sn["role"][k] != 0:   # as dflow_mesh.cpp's reader: L-B's values are the actual ones
+                raise Unreadable(f"{d}: snapshot {k} is an expected value; L-B's record holds actual values only")
+            t = sn["tile"][k]
+            if t >= nt or types[t] not in ELEMENT_BYTES:
+                raise Unreadable(f"{d}: snapshot {k} names a tile past the record's, or one of no element type")
+            w = ELEMENT_BYTES[types[t]]
+            if shapes[t] != (sn["height"][k], sn["width"][k]):   # a snapshot is its whole tile; none is empty
+                raise Unreadable(f"{d}: snapshot {k} is {sn['height'][k]}x{sn['width'][k]}, its tile "
+                                 + ("outside its operand" if shapes[t] is None else "%dx%d" % shapes[t]))
+            if sn["first"][k] + sn["height"][k] * sn["width"][k] * w > nb:
+                raise Unreadable(f"{d}: snapshot {k} runs past elements.bin")
+            snap = {"step": None if sn["step"][k] == NONE64 else sn["step"][k], "name": names[t], "type": types[t],
+                    "rows": sn["height"][k], "cols": sn["width"][k], "first": sn["first"][k],
+                    "layer": sn["layer"][k], "node": None if sn["node"][k] == NONE32 else sn["node"][k],
+                    "slot": None if sn["slot"][k] == NONE32 else sn["slot"][k]}
+            if snap["step"] is None:
+                finals[names[t]] = snap
+            else:
+                by_step[snap["step"]] = snap
+                by_tile.setdefault(names[t], []).append(snap)
+        return ({"by_step": by_step, "by_tile": by_tile, "finals": finals, "bytes": el["b"],
+                 "layers": m.get("layers") if isinstance(m.get("layers"), list) else []}, None)
+
+    def _aflow_nodes(self):
+        """The nodes the run's aflow/ records (none: no aflow)."""
+        if self._aflow_rel is None:
+            return []
+        try:
+            m = _manifest(self._artifact(self._aflow_rel, True))
+        except Unreadable:
+            return []
+        nodes = m.get("nodes")
+        return [n.get("node") if isinstance(n, dict) else n for n in nodes] if isinstance(nodes, list) else []
+
+    def value(self, q):
+        """A tile's values at a station, as an event left it (§3.3): L-B's snapshot of the tile at the event's step
+        (or its latest before it), joined to L-CA's time and place. `station` is a slot (`<block>/slots[n]`: the tile
+        it held as the event ended) or an L1, array or Combiner station, whose values aflow/ records, not L-B; with no
+        station, the event's own tile, at the slot it wrote."""
+        if self.dflow is None:
+            raise BadQuery("the run recorded no transactions")
+        eid = _int(q, "event", None)
+        if eid is None:
+            raise BadQuery("value needs an event")
+        if eid not in self.event_at:
+            raise BadQuery(f"no event {eid}")
+        D, e = self.dflow, self.event_at[eid]
+        ev = D["events"]
+        station = q.get("station") or None
+        out = {"event": eid, "station": station, "step": None, "tile": None, "tile_name": None, "snapshot": None,
+               "element": None, "rows": None, "cols": None, "values": None, "source": None, "note": None}
+        tile = ev["tile"][e]
+        if station is not None:
+            block, rid, slot = _parse_station(station)
+            if block not in self.block_at:
+                raise BadQuery(f"no block {block!r}")
+            res = next((r for r in self.blocks[self.block_at[block]]["resources"] if r["id"] == rid), None)
+            if res is None and rid == "slots" and any(r["lane"] in self.lanes_of.get(block, [])
+                                                      for r in self.residencies or []):
+                res = {"id": "slots", "kind": "slot_pool"}   # a pool the structure states none for: stations lists it
+            if res is None:
+                raise BadQuery(f"block {block!r} has no station {rid!r}")
+            if res["kind"] != "slot_pool":
+                nodes = self._aflow_nodes()
+                out["note"] = STATION_NOTES.get(res["kind"], f"a {res['kind']} holds no tile values") + (
+                    f"; this run's aflow/ records node(s) {', '.join(map(str, nodes))}" if nodes else "")
+                return out
+            if slot is None:
+                raise BadQuery(f"station {station!r} names no slot: {block}/{rid}[n]")
+            if self.residencies is None:
+                out["note"] = self.residencies_note
+                return out
+            lane = self.lanes_of.get(block, [])
+            at = ev["end"][e]
+            held = sorted((r for r in self.residencies if r["lane"] in lane and r["slot"] == slot and
+                           (r["writer"] == e or r["reader"] == e or r["arrive"] <= at < r["release"])),
+                          key=lambda r: r["arrive"])
+            if not held:
+                out["note"] = f"{station} held no tile as event {eid} ended"
+                return out
+            # a slot holds one tile at a time, in arrival order: the first is the tile the event freed or wrote, else the
+            # tile live as it ended
+            tile = held[0]["tile"]
+        else:
+            r = next((r for r in self.residencies or [] if r["writer"] == e), None)
+            if r is not None:
+                out["station"] = self._station_of(r["lane"], r["slot"])
+        out["tile"], out["tile_name"] = (None if tile == NONE32 else tile), self._tile_name(tile)
+        step = ev["action"][e]
+        out["step"] = None if step == NONE64 else step
+        if out["tile_name"] is None:
+            out["note"] = "the event names no tile"
+            return out
+        if step == NONE64:
+            out["note"] = "the event joins no step: no snapshot names it"
+            return out
+        V, note = self._lb_record()
+        if V is None:
+            out["note"] = note
+            return out
+        snap = V["by_step"].get(step)
+        if snap is None or snap["name"] != out["tile_name"]:
+            # the step left no snapshot of this tile (a push into a DMA engine, another operand of a command): the
+            # tile's latest before it, as the domain-flow debugger shows it
+            snap = max((s for s in V["by_tile"].get(out["tile_name"], []) if s["step"] <= step),
+                       key=lambda s: s["step"], default=None)
+        if snap is None:
+            out["note"] = f"L-B's record has no snapshot of {out['tile_name']} at or before step {step}"
+            return out
+        w = ELEMENT_BYTES[snap["type"]]
+        vals, b = [], V["bytes"]
+        for i in range(snap["rows"]):
+            row = []
+            for j in range(snap["cols"]):
+                at = snap["first"] + (i * snap["cols"] + j) * w
+                row.append(_decode(bytes(b[at:at + w]), snap["type"]))
+            vals.append(row)
+        lay = V["layers"]
+        out.update(snapshot={"step": snap["step"], "layer": lay[snap["layer"]] if snap["layer"] < len(lay) else None,
+                             "node": snap["node"], "slot": snap["slot"]},
+                   element=snap["type"], rows=snap["rows"], cols=snap["cols"], values=vals, source="lb.dflow")
+        if snap["type"] not in DECODED:
+            out["note"] = f"{snap['type']} elements are not decoded here: null"
+        return out
+
     def totals(self, q):
         """Every block's subtree counts over [t0, t1), components and links apart, as lists in COUNTS'
         order (None: the subtree has none of that part). The level is chosen as xue() chooses it for
