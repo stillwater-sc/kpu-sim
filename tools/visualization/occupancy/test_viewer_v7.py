@@ -47,10 +47,13 @@ out.notes = r.notes || [];
 const J = C.join(r, r);
 out.self = { matched: J.matched, onlyA: J.onlyA, onlyB: J.onlyB, first: J.first };
 out.mixed = undefined;
+// Versions 7 and 8 join, either way round: 8 adds only the causes (CodeRabbit on #1029).
+const relabel = v => Object.assign({}, r, { m: Object.assign({}, r.m, { version: v }) });
+out.cross = [[7, 8], [8, 7]].map(([a, b]) => { try { return C.join(relabel(a), relabel(b)).matched; } catch (e) { return String(e.message); } });
 if (process.argv[4]) try { C.join(r, C.parse(files(process.argv[4]))); out.mixed = null; } catch (e) { out.mixed = String(e.message); }
 const bad = files(process.argv[3]), m = JSON.parse(bad["manifest.json"]);
-m.version = 8; bad["manifest.json"] = JSON.stringify(m);
-try { C.parse(bad); out.v8 = null; } catch (e) { out.v8 = String(e.message); }
+m.version = 9; bad["manifest.json"] = JSON.stringify(m);
+try { C.parse(bad); out.v9 = null; } catch (e) { out.v9 = String(e.message); }
 process.stdout.write(JSON.stringify(out));
 """
 
@@ -142,7 +145,7 @@ class ViewerV7(unittest.TestCase):
             self.skipTest("Node.js is not on PATH")
 
     def test_it_reads_the_record_on_its_clock(self):
-        self.assertEqual(self.m["version"], 7)
+        self.assertIn(self.m["version"], (7, 8))   # 8 adds the causes (#1023)
         self.assertEqual((self.out["n"], self.out["cycles"], self.out["unit"], self.out["level"]),
                          (self.n, self.m["time"]["end_ps"], "ps", self.m["level"]))
 
@@ -252,9 +255,12 @@ process.stdout.write(JSON.stringify(r.holds.map(h => [h.tile, h.from, h.to, h.un
         self.assertIsNotNone(self.out["mixed"])
         self.assertIn("cannot be joined", self.out["mixed"])
 
+    def test_versions_7_and_8_join_either_way(self):
+        self.assertEqual(self.out["cross"], [self.n, self.n])
+
     def test_another_version_is_refused(self):
-        self.assertIsNotNone(self.out["v8"])
-        self.assertIn("version-8", self.out["v8"])
+        self.assertIsNotNone(self.out["v9"])   # 7 and 8 are read (8 adds the causes, #1023); a later one is not
+        self.assertIn("version-9", self.out["v9"])
 
     def test_ps_opens_a_clock_only_on_a_picosecond_axis(self):   # #390 step 4b; CodeRabbit on #985
         page = (HERE / "index.html").read_text(encoding="utf-8")

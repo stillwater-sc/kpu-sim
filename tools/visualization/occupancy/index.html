@@ -144,10 +144,10 @@ globalThis.OccCore = (() => {
   function parse(files) {
     const m = JSON.parse(files["manifest.json"]);
     if (m.format !== "kpu-dflow") throw new Error("not a .dflow bundle");
-    if (m.version !== 6 && m.version !== 7)
-      throw new Error(`a version-${m.version} record: occupancy reads version 6's and version 7's events`);
+    if (m.version !== 6 && m.version !== 7 && m.version !== 8)
+      throw new Error(`a version-${m.version} record: occupancy reads version 6's, 7's and 8's events`);
     if (!m.time) throw new Error(`a ${m.level} record has no time: occupancy needs a timed level (L-T1, L-CA, RTL)`);
-    if (m.version === 7) return parse7(files, m);
+    if (m.version === 7 || m.version === 8) return parse7(files, m);   // 8 adds the causes (#1023), unread here
     const R = { m, level: m.level, producer: m.producer, cycles: m.time.cycles, unit: "cycles" };
     const E = table(files, m, "events");
     if (!E.cycle) throw new Error("the events have no cycle column");
@@ -325,7 +325,9 @@ globalThis.OccCore = (() => {
   // are joined without their addresses. The first divergence: the earliest of A's matched events
   // whose start or duration differs.
   function join(A, B) {
-    if (A.m.version !== B.m.version)
+    // Version 8 is version 7's events and a table of causes besides: the two join (CodeRabbit on #1029).
+    const family = v => (v === 8 ? 7 : v);
+    if (family(A.m.version) !== family(B.m.version))
       throw new Error(`a version-${A.m.version} record and a version-${B.m.version} one name their events differently, ` +
                       "so they cannot be joined");
     // L2's and the accumulator's addresses are placement, not identity (§5.3; #401), as in dflow_diff.py.
@@ -901,7 +903,7 @@ globalThis.OccCore = (() => {
       sel = E.tile[e];
       let s = `event ${e}: ${C.KINDS[E.kind[e]]} ${A.tileName(E.tile[e])} ${C.LAYERS[E.src[e]]}` +
         (E.src_addr[e] >= 0 ? `@${E.src_addr[e]}` : "") + ` -> ${C.LAYERS[E.dst[e]]}` + (E.dst_addr[e] >= 0 ? `@${E.dst_addr[e]}` : "") +
-        `  [${E.cycle[e]}, ${E.end[e]}) ${A.unit}  ${A.m.version === 7 ? (A.m.lanes?.[E.lane[e]]?.block ?? "-") : `${A.procs[E.process[e]] ?? "-"}[${E.lane[e]}]`}  action ${E.action[e]}` +
+        `  [${E.cycle[e]}, ${E.end[e]}) ${A.unit}  ${A.m.version >= 7 ? (A.m.lanes?.[E.lane[e]]?.block ?? "-") : `${A.procs[E.process[e]] ?? "-"}[${E.lane[e]}]`}  action ${E.action[e]}` +
         (w.line !== null ? `  line ${w.line}` : "") + (w.loops.length ? "  " + w.loops.map(x => x.join("=")).join(" ") : "");
       if (J) {
         const b = J.match[e];

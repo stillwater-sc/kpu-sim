@@ -41,7 +41,7 @@ function table(t, buf, want) {
 // The record from a bundle's files ({ "manifest.json": text, "<table>.bin": ArrayBuffer }).
 function parse(files) {
   const m = JSON.parse(files["manifest.json"]);
-  if (m.format !== "kpu-dflow" || m.version !== 7) throw new Error("not a .dflow version 7 record");
+  if (m.format !== "kpu-dflow" || (m.version !== 7 && m.version !== 8)) throw new Error("not a .dflow version 7 or 8 record");
   const T = m.tables || {};
   const get = (name, want) => table(T[name], T[name] && files[T[name].file], want);
   const steps = get("steps", ["kind", "process", "node", "tile", "line"]);

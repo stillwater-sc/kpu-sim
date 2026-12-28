@@ -258,13 +258,18 @@ with their records.
      (`Streamer::Record::causes`). Each BlockMover item records its order, credit and data gates
      (`BlockMover::Span::causes`). The Combiner's rows name their command. `test_cycle_causes` checks every cause
      against the item it names, on gemm and add on 1x1 and 2x2 and on the ladder's L1-station rungs.
-   - **3b, the record.** `causes.bin` (§3.2), with a STREAM's every operand tile as a Data cause.
-     - `machine_dflow.hpp` joins each `EventRef` to its event and writes the edges. A RESULT's Data cause is its
-       STREAM, by its command.
-     - `dflow_mesh.hpp/.cpp` read and write v8, and still read v7. Every reader of v7 takes v8.
-     - `dflow_mesh_check.py`: every cause names two events; `from` starts no later than `at`; `at` is no later than
-       `to` ends. Each STREAM that reads L2 has a Data cause for each operand. A `last` gate's `at` is the event's
-       start.
+   - **3b, the record** (built). `causes.bin` (§3.2), with a STREAM's every operand tile as a Data cause.
+     - `machine_dflow.hpp` joins each `EventRef` to the event of the same node and identity, and writes the edges. A
+       RESULT's Data cause is its STREAM, by its command. A gate is `last` when it opened in the clock its event
+       started.
+     - `dflow_mesh.hpp/.cpp` write v8 and read v7 and v8. The manifest's `causes` says whether the level records
+       them: L-CA does; L-B and L-T1 write an empty table, and say so. Every reader of v7 takes v8: the debug server,
+       the occupancy and domain-flow pages, `dflow_check.py` and `check_report.py`.
+     - `dflow_mesh_check.py`'s C1: the lists verbatim; every cause names two events; its kind's gates only; a gate
+       once per event; `from` starts no later than `at`, and `at` is no later than `to` ends; a `last` gate's `at`
+       is the event's start; and every STREAM or VECTOR that reads L2 names the writer of its A operand. (A command's
+       other operands are checked against the program in `test_cycle_causes`: the record does not say how many a
+       command has.)
    - **3c, the rest of the chain.** The L3 tile, the DMA engines and the mesh's send and receive ports carry causes
      too: a Move's data gate (its tile's arrival in L3, by a DMA or a MESH hop), a Writeback's L3 credit, a Store's
      and a hop's. Then a result tile's chain reaches DRAM.

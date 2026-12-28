@@ -179,6 +179,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`.dflow` version 8: what caused each event** (#1023, step 3b of `docs/plans/station-view-and-dependency-flows.md`).
+  A machine run's `dflow/` now carries `causes.bin`: one edge from the event that opened a gate to the event that
+  waited at it. Each edge has a kind (data, credit or order), a gate (an operand, a slot credit, the previous command,
+  ...), when the gate opened, and whether it was the last to open, the one that set the event's start.
+  - **From the components, not inferred:** `machine_dflow` joins each cause the components recorded (step 3a) to the
+    event of the same node and identity. A STREAM names each operand's writer, a Move the consumer that freed its slot,
+    a result its STREAM, a merge the earlier result it adds to.
+  - **Readers:** version 7 records still open everywhere, with no causes. The debug server, the occupancy and
+    domain-flow pages, `dflow_check.py` and `check_report.py` take version 8. L-B's and L-T1's records are version 8
+    with an empty table, and their manifest says they record no causes.
+  - **Checks:** `dflow_mesh_check.py`'s new C1 (each edge's two events, kind and gate, timing, and every command that
+    reads L2 naming its A operand's writer), with a self-test case for each rule. `test_cycle_causes` checks that the
+    record keeps every cause the components recorded, and that each operand edge leads to the event that wrote that
+    tile.
+  - **Not yet:** the DMA, mesh and L3 causes (step 3c), and the views that draw the chains (steps 4 to 7).
 - **What opened each gate, as the components record it** (#1023, step 3a of
   `docs/plans/station-view-and-dependency-flows.md`). The first part of the dependency flows: each token that opens a
   gate now carries the work item that produced it (`include/sw/kpu/cycle/cause.hpp`), so the waiting component

@@ -387,7 +387,7 @@ class MachineRun:
             return
         d = self._artifact(rel, True)
         m = _manifest(d)
-        if m.get("format") != "kpu-dflow" or m.get("version") != 7:
+        if m.get("format") != "kpu-dflow" or m.get("version") not in (7, 8):
             raise Unreadable(f"{d} is not a .dflow version 7 record")
         tables = m.get("tables")
         lanes, kinds, steps_k = m.get("lanes"), m.get("event_kinds"), m.get("step_kinds")

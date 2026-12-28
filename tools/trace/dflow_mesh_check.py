@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check a .dflow version 7 record of a program bound to a mesh (dcsp) (docs/plans/dflow-v7-level2.md).
+"""Check a .dflow version 7 or 8 record of a program bound to a mesh (dcsp) (docs/plans/dflow-v7-level2.md).
 
 dflow_check.py hands such a bundle here. Exit 0 when every check holds, 1 on a violation, 2 when the
 bundle cannot be read: the contract of the other checkers.
@@ -23,6 +23,13 @@ bundle cannot be read: the contract of the other checkers.
                         tile, step and layer in range, its shape its tile's, its bytes inside elements.bin;
                         every operand tile but a temp one has one final, in DRAM; cut_at a step past every
                         step snapshot
+    C1  causes          (version 8, #1023) cause_kinds and gates verbatim; `causes` a boolean, and no rows when it is
+                        false; every cause names two events, not one; its kind's gates only (data: a, b, init, halo,
+                        slot, data; credit: credit, slot, buffer; order: order, interval, drain); a gate once per
+                        event; its opener started no later than it opened, and it opened no later than its waiter
+                        ended; a `last` gate opened as its waiter started; an operand's writer (an a, b, init or halo
+                        data cause) wrote into L2; and every STREAM or VECTOR that reads L2 names the writer of its A
+                        operand, an event of the command's own tile (a command's tile is its A operand's)
 """
 
 import argparse
@@ -42,6 +49,12 @@ BEFORE_L1 = {"processes": ["dma", "bm", "str", "cf"], "step_kinds": ["load", "pu
 # E8: the process each step kind belongs to (the lists' positions are the record's indices; BEFORE_L1's are a prefix).
 ROLE = {"load": "dma", "store": "dma", "push": "bm", "feed": "bm", "drain": "bm", "call": "cf", "stream": "str",
         "collect": "cmb"}
+# Version 8's causes (dflow_mesh.hpp; cycle/cause.hpp), and the gates each kind opens.
+CAUSE_KINDS = ["data", "credit", "order"]
+GATES = ["order", "interval", "a", "b", "init", "halo", "slot", "drain", "buffer", "credit", "data"]
+KIND_GATES = {"data": {"a", "b", "init", "halo", "slot", "data"}, "credit": {"credit", "slot", "buffer"},
+              "order": {"order", "interval", "drain"}}
+CAUSE_SCHEMA = {"causes": {"from": "u64", "to": "u64", "kind": "u8", "gate": "u8", "last": "u8", "at": "u64"}}
 NONE8, NONE32, NONE64 = 0xFF, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF
 DTYPES = {"u8": ("B", 1), "u32": ("I", 4), "u64": ("Q", 8)}
 L = {n: i for i, n in enumerate(LAYERS)}
@@ -101,8 +114,11 @@ class Unreadable(Exception):
     pass
 
 
+VERSIONS = (7, 8)   # 8 adds the causes (C1)
+
+
 def is_mesh_record(m):
-    return isinstance(m, dict) and m.get("version") == 7 and isinstance(m.get("program"), dict) \
+    return isinstance(m, dict) and m.get("version") in VERSIONS and isinstance(m.get("program"), dict) \
         and m["program"].get("form") == "dcsp"
 
 
@@ -113,7 +129,7 @@ def load(path):
     except (OSError, ValueError) as e:
         raise Unreadable(f"{path}/manifest.json: {e}")
     if not is_mesh_record(m) or m.get("format") != "kpu-dflow":   # is_mesh_record checks it is an object first
-        raise Unreadable(f"{path} is not a .dflow version 7 record of a mesh (dcsp) program")
+        raise Unreadable(f"{path} is not a .dflow version 7 or 8 record of a mesh (dcsp) program")
     # Every manifest field the checks read has its type checked here or in check(): a malformed bundle is
     # unreadable (exit 2) or a violation (exit 1), never a traceback.
     if not isinstance(m.get("tables"), dict):
@@ -124,6 +140,8 @@ def load(path):
         if not isinstance(m.get("values"), dict):
             raise Unreadable("values is not an object")
         schemas.update(VALUE_SCHEMA)
+    if m.get("version") == 8:
+        schemas.update(CAUSE_SCHEMA)
     for name, schema in schemas.items():
         t = m["tables"].get(name)
         if not isinstance(t, dict) or not isinstance(t.get("file"), str) or not isinstance(t.get("columns"), list):
@@ -412,7 +430,63 @@ def check(m, T, structure=OMITTED):
         cut = values.get("cut_at")
         if cut is not None and (type(cut) is not int or cut <= last_step):
             fail("E7", f"cut_at is {cut!r}, not a step past every recorded step ({last_step})")
+    if m.get("version") == 8:
+        check_causes(m, T, fail)
     return bad, count
+
+
+def check_causes(m, T, fail):
+    """C1: version 8's causes, each an edge from the event that opened a gate to the event that waited at it."""
+    for key, want in (("cause_kinds", CAUSE_KINDS), ("gates", GATES)):
+        if m.get(key) != want:
+            fail("C1", f"{key} are {m.get(key)!r}, not version 8's {want!r}")
+            return
+    recorded = m.get("causes")
+    if type(recorded) is not bool:
+        fail("C1", f"causes is {recorded!r}, not a boolean")
+        return
+    C, E = T["causes"], T["events"]
+    n, ne = C["rows"], E["rows"]
+    if not recorded:
+        if n:
+            fail("C1", f"{n} causes from a level that says it records none")
+        return
+    seen = set()
+    for i in range(n):
+        f, t, k, g, last, at = (C[c][i] for c in ("from", "to", "kind", "gate", "last", "at"))
+        if f >= ne or t >= ne:
+            fail("C1", f"cause {i} names event {f if f >= ne else t}, past the {ne} events")
+            continue
+        if f == t:
+            fail("C1", f"cause {i}: event {t} is its own cause")
+            continue
+        if k >= len(CAUSE_KINDS) or g >= len(GATES) or last > 1:
+            fail("C1", f"cause {i} of event {t}: kind {k}, gate {g}, last {last} out of range")
+            continue
+        kind, gate = CAUSE_KINDS[k], GATES[g]
+        if gate not in KIND_GATES[kind]:
+            fail("C1", f"cause {i} of event {t}: a {kind} cause on its {gate} gate")
+        if (t, g) in seen:
+            fail("C1", f"event {t}'s {gate} gate has two causes")
+        seen.add((t, g))
+        if not E["cycle"][f] <= at <= E["end"][t]:
+            fail("C1", f"event {t}'s {gate} gate opened at {at} ps, before its opener, event {f}, started "
+                       f"({E['cycle'][f]}) or after it ended ({E['end'][t]})")
+        if bool(last) != (at == E["cycle"][t]):   # both ways (CodeRabbit on #1029)
+            fail("C1", f"event {t}'s {gate} gate opened at {at} ps and its last is {last}, but it started at "
+                       f"{E['cycle'][t]}")
+        # An operand's tile-ready token is its slot's: the writer that made it READY wrote into L2 (CodeRabbit, local
+        # review of #1023's 3b: a MESH hop, which lands in L3, is no operand's writer).
+        if kind == "data" and gate in ("a", "b", "init", "halo") and E["dst"][f] != L["l2"]:
+            fail("C1", f"event {t}'s {gate} operand names event {f}, a {EVENT_KINDS[E['kind'][f]] if E['kind'][f] < len(EVENT_KINDS) else '?'} "
+                       f"that writes no L2 slot")
+        if gate == "a" and E["tile"][f] != E["tile"][t]:
+            fail("C1", f"event {t}'s A operand names event {f}, of tile {E['tile'][f]}, not its own {E['tile'][t]}")
+    # Every command that reads a tile from L2 (a pass reads its held lanes) names the writer of its A operand.
+    named = {t for (t, g) in seen if g == GATES.index("a")}
+    for e in range(ne):
+        if E["kind"][e] in (K["STREAM"], K["VECTOR"]) and E["src"][e] == L["l2"] and e not in named:
+            fail("C1", f"event {e}, a {EVENT_KINDS[E['kind'][e]]} from L2, names no writer of its A operand")
 
 
 def main(argv=None):
@@ -437,7 +511,7 @@ def main(argv=None):
     else:
         print(f"{args.bundle}: a mesh program's record, {T['steps']['rows']} steps, {T['events']['rows']} events, "
               f"{len(m['lanes']) if isinstance(m.get('lanes'), list) else 0} lanes")
-        for inv in ("M7", "E1", "E2", "E3", "T", "E5", "E6", "E7", "E8"):
+        for inv in ("M7", "E1", "E2", "E3", "T", "E5", "E6", "E7", "E8", "C1"):
             if inv in count:
                 print(f"  FAIL {inv}: {count[inv]} violation(s)")
             elif args.verbose and (inv != "E6" or structure is not OMITTED):

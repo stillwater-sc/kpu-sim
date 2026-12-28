@@ -12,6 +12,9 @@
 //   BlockMover    BLOCK_MOVE (L3 -> L2), WRITEBACK (L2 -> L3)   its L2 program's actions
 //   Streamer      STREAM (to the array), VECTOR (to the L1 vector buffer)   its commands
 //   Combiner      RESULT                         a command's result tile, first row to last
+// Each carries its identity on its node and what opened its gates (cause.hpp, #1023): a BlockMover's span, a Streamer
+// command and a Combiner result as their components recorded them, a result's cause its command (the Combiner writes
+// the command's results: its own count of them is the command's). machine_dflow.hpp joins them to events.
 // A tile is its key (run_distributed.hpp keeps it in an L2 TileID's ti). A span is [from, to) in picoseconds: from its first cycle's edge to the edge after its last. One
 // left open by a run that did not finish ends at the run's last edge.
 //
@@ -40,6 +43,9 @@ struct MachineTransaction {
     // Its flow (#680): a block mover's L2 port (l2_port: a feed's 0..2, the drain's 3); a send's source
     // slot, and the slot it lands in (none: to an engine); a receive's slot.
     std::optional<std::uint32_t> mover, from_slot, to_slot;
+    // Its identity on its node (none: a unit that records no causes yet, #1023 step 3c), and its gates' causes.
+    EventRef ref{};
+    std::vector<Cause> causes;
 };
 
 inline std::vector<MachineTransaction> machine_transactions(DmmMachine& m, const DmmProgram& p) {
@@ -96,24 +102,38 @@ inline std::vector<MachineTransaction> machine_transactions(DmmMachine& m, const
             for (const ReceivePort::Span& s : node.rx(side).spans())
                 add(node.rx(side), "MESH_RECV", s.tile, n, s.started, s.completed).to_slot = s.slot;
         }
-        for (const NodeMover mv : {NodeMover::A, NodeMover::B, NodeMover::X, NodeMover::C})
-            for (const BlockMover::Span& s : node.mover(mv).spans())
-                add(node.mover(mv), s.kind == L2Action::Kind::Writeback ? "WRITEBACK" : "BLOCK_MOVE", std::uint64_t(s.tile.ti), n,
-                    s.started, s.completed)
-                    .mover = l2_port(mv);
+        for (const NodeMover mv : {NodeMover::A, NodeMover::B, NodeMover::X, NodeMover::C}) {
+            const auto& spans = node.mover(mv).spans();
+            for (std::size_t i = 0; i < spans.size(); ++i) {
+                const BlockMover::Span& s = spans[i];
+                MachineTransaction& t = add(node.mover(mv), s.kind == L2Action::Kind::Writeback ? "WRITEBACK" : "BLOCK_MOVE",
+                                            std::uint64_t(s.tile.ti), n, s.started, s.completed);
+                t.mover = l2_port(mv);
+                t.ref = {EventRef::Unit::Mover, l2_port(mv), static_cast<std::uint32_t>(i)};
+                t.causes = s.causes;
+            }
+        }
         const NodeProgram& np = p.nodes[n];
         if (const Streamer* st = node.streamer())
             for (std::size_t c = 0; c < st->records().size() && c < np.commands.size(); ++c) {
                 const auto& r = st->records()[c];
                 if (!r.completed && r.accepted == 0) continue;   // never fired
-                add(*st, np.commands[c].vector ? "VECTOR" : "STREAM", std::uint64_t(np.commands[c].a.tile.ti), n, r.accepted, r.completed)
-                    .command = static_cast<std::uint32_t>(c);
+                MachineTransaction& t = add(*st, np.commands[c].vector ? "VECTOR" : "STREAM",
+                                            std::uint64_t(np.commands[c].a.tile.ti), n, r.accepted, r.completed);
+                t.command = static_cast<std::uint32_t>(c);
+                t.ref = {EventRef::Unit::Streamer, 0, static_cast<std::uint32_t>(c)};
+                t.causes = r.causes;
             }
         if (const Combiner* cb = node.combiner())
             for (const Combiner::Record& r : cb->records()) {
                 if (r.rows.empty() || r.command >= np.commands.size() || !np.commands[r.command].result) continue;
-                add(*cb, "RESULT", std::uint64_t(np.commands[r.command].result->tile.ti), n, r.rows.front(), r.result)
-                    .command = r.command;
+                MachineTransaction& t =
+                    add(*cb, "RESULT", std::uint64_t(np.commands[r.command].result->tile.ti), n, r.rows.front(), r.result);
+                t.command = r.command;
+                t.ref = {EventRef::Unit::Combiner, 0, static_cast<std::uint32_t>(r.command)};
+                // Its data gate: the command whose results it writes, from its first row (its start).
+                t.causes.push_back({CauseKind::Data, Gate::Data, {EventRef::Unit::Streamer, 0, static_cast<std::uint32_t>(r.command)},
+                                    t.from});
             }
     }
     return out;
