@@ -763,6 +763,19 @@ class ChainTest(unittest.TestCase):
         c = self.mrun.chain({"event": "4", "limit": "2"})
         self.assertEqual((len(c["edges"]), c["truncated"]), (2, True))
 
+    def test_both_ways_walks_each_direction_on_its_own(self):
+        # A loop through the STREAM (4 -> 5 -> 2 -> 4, a record the producer does not refuse): going back from 4
+        # visits 5 and the edge 5 -> 2, which must not stop the forward walk reaching 5's effects, 6 and 7.
+        causes = CHAIN_CAUSES + [dict(**{"from": 5}, to=2, kind="credit", gate="credit", last=0, at=180)]
+        build_run(self.tmp, "cycle", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS, causes=causes)
+        run = machine.open_run(self.tmp, "cycle")
+        fwd = {x["id"] for x in run.chain({"event": "4", "dir": "fwd"})["events"]}
+        back = {x["id"] for x in run.chain({"event": "4", "dir": "back"})["events"]}
+        both = run.chain({"event": "4"})
+        self.assertEqual({x["id"] for x in both["events"]}, fwd | back)
+        self.assertTrue({5, 6, 7} <= fwd, fwd)
+        self.assertEqual(len(both["edges"]), len({(x["from"], x["to"], x["gate"]) for x in both["edges"]}))
+
     def test_a_chain_s_queries_are_checked(self):
         for q in ({}, {"event": "99"}, {"event": "4", "dir": "up"}, {"event": "4", "depth": "0"}):
             with self.assertRaises(machine.BadQuery, msg=q):

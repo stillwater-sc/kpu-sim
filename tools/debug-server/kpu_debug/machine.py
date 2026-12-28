@@ -823,12 +823,18 @@ class MachineRun:
                "note": self.causes_note}
         if self.causes is None:
             return {**out, "events": [], "edges": [], "truncated": False}
-        edges, hops = set(), {e: 0}
-        cut = False
-        if direction in ("back", "both"):
-            cut = self._walk(e, True, depth, limit, edges, hops)
-        if direction in ("fwd", "both") and not cut:
-            cut = self._walk(e, False, depth, limit, edges, hops)
+        # Each direction walks on its own (what one visited never stops the other), and the two are merged: an event
+        # both reach keeps its nearer distance, the back one on a tie. Then the edges are cut to `limit`, earliest first.
+        edges, hops, cut = set(), {e: 0}, False
+        for back in ([True] if direction == "back" else [False] if direction == "fwd" else [True, False]):
+            es, hs = set(), {e: 0}
+            cut = self._walk(e, back, depth, limit, es, hs) or cut
+            edges |= es
+            for x, h in hs.items():
+                if x not in hops or abs(h) < abs(hops[x]):
+                    hops[x] = h
+        if len(edges) > limit:
+            edges, cut = set(sorted(edges, key=lambda c: (self.causes["at"][c], c))[:limit]), True
         ev = self.dflow["events"]
         order = sorted(hops, key=lambda x: (hops[x], ev["cycle"][x], x))
         return {**out, "events": [{**self._event(x), "hops": hops[x]} for x in order],
