@@ -215,7 +215,13 @@ a million cycles draws as fast as a short one.
   - the other transactions of its program step;
   - its tile's other transactions, layer by layer.
 
-  The lens panel steps along the story (`[` and `]`), zooming to each step.
+  - its causes and effects: the events whose cause edges (`/chain`), walked back, reach it, and those it reaches
+    forward. The timeline draws each edge as an arrow from the cause's end to the waiter's start: data solid,
+    credit and order dashed, and the gate that opened last, which set the waiter's start, heavier. A record without
+    causes (version 7) says so in the panel.
+
+  The lens panel steps along the story (`[` and `]`), zooming to each step. Its edge table lists each edge's gate
+  and when it opened; click one to step to its cause.
   `?run=<run>&event=<id>` opens the lens on a transaction directly.
 - **Two runs of one program.** `?run=<A>&with=<B>`, or **Compare with** above the map.
   - The map colours each block and link by B less A over the whole runs.
@@ -299,8 +305,8 @@ the first rung where the records diverge.
   runs; an L-CA against L-T1 compare waits for L-T1's calibration.
 - **Cause edges in the views.** A machine run's `dflow/` carries them (version 8's `causes.bin`), and the server
   answers them: `/api/runs/<run>/chain?event=<id>` (an event's causes and effects) and `/api/runs/<run>/chains`
-  (every result tile's chain, whether it reaches DRAM each way, and its bubbles). The flow lens does not draw them
-  yet (#1023 step 4c), and the Station view is to come (steps 6 to 8).
+  (every result tile's chain, whether it reaches DRAM each way, and its bubbles). The flow lens draws `chain`'s
+  edges (#1023 step 4c), and the Station view is to come (steps 6 to 8).
 - **Stations and values without a view.** The server answers them: `/api/runs/<run>/stations?t=<ps>` (each L3 and
   L2 slot's tile at that time, from the run's residencies) and `/api/runs/<run>/value?event=<id>` (L-B's values of
   the tile where that event left it). The Station view that draws them is to come (#1023 steps 6 to 8).

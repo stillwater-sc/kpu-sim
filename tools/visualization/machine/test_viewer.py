@@ -526,6 +526,43 @@ class MapLensTest(unittest.TestCase):
         got = node(out("M.lensChain(D).map(e => [e.id, e.role])"), f)
         self.assertEqual(got, [[1, "ancestor"], [8, "step"], [5, "selected"], [7, "child"], [6, "child"], [9, "tile"]])
 
+    def test_the_lens_takes_its_causes_and_effects_after_its_family(self):
+        # #1023 step 4c: /chain's events join the story as causes (hops back) and effects (forward); an event that is
+        # already a parent or child keeps that role, and the selected event (hops 0) stays selected.
+        ev = lambda i, t, **k: {"id": i, "t0_ps": t, "t1_ps": t + 5, "lane": "a", **k}
+        f = {"event": ev(5, 50), "ancestors": [ev(1, 0)], "children": [ev(6, 60)], "joined": [ev(2, 20)], "tile_events": [ev(3, 30)]}
+        c = {"events": [ev(5, 50, hops=0), ev(1, 0, hops=-1), ev(2, 20, hops=-2), ev(4, 10, hops=-1), ev(7, 70, hops=1)],
+             "edges": []}
+        got = node(out("M.lensChain(D.f, D.c).map(e => [e.id, e.role])"), {"f": f, "c": c})
+        self.assertEqual(got, [[1, "ancestor"], [4, "cause"], [2, "cause"], [3, "tile"], [5, "selected"], [6, "child"],
+                               [7, "effect"]])
+        self.assertEqual(node(out("M.lensChain(D).map(e => e.role)"), f), ["ancestor", "step", "tile", "selected", "child"])
+
+    def test_cause_arrows_join_drawn_events_once_each(self):
+        # An arrow from the cause's box end to the waiter's box start, at each box's middle: an edge with either event
+        # undrawn, or already drawn, or from an event to itself, has none.
+        boxes = {1: {"x0": 0, "x1": 10, "y0": 0, "y1": 4}, 2: {"x0": 30, "x1": 40, "y0": 20, "y1": 24},
+                 3: {"x0": 5, "x1": 8, "y0": 40, "y1": 50}}
+        edges = [{"from": 1, "to": 2, "kind": "data", "gate": "a", "last": False},
+                 {"from": 3, "to": 2, "kind": "credit", "gate": "credit", "last": True},
+                 {"from": 1, "to": 9, "kind": "data", "gate": "data", "last": True},
+                 {"from": 2, "to": 2, "kind": "order", "gate": "order", "last": False},
+                 {"from": 1, "to": 3, "kind": "data", "gate": "data", "last": False}]
+        got = node(out("M.causeArrows(D.edges, new Map(Object.entries(D.boxes).map(([k, v]) => [Number(k), v])), new Set(['1>3:data']))"),
+                   {"edges": edges, "boxes": boxes})
+        self.assertEqual(got, [{"key": "1>2:a", "from": 1, "to": 2, "x0": 10, "y0": 2, "x1": 30, "y1": 22, "kind": "data",
+                                "gate": "a", "last": False},
+                               {"key": "3>2:credit", "from": 3, "to": 2, "x0": 8, "y0": 45, "x1": 30, "y1": 22,
+                                "kind": "credit", "gate": "credit", "last": True}])
+        self.assertEqual(node(out("M.causeArrows(undefined, new Map(), null)")), [])
+
+    def test_an_arrow_s_head_points_along_its_last_run(self):
+        # Horizontal into the waiter, either way; vertical when cause and waiter share an x on different rows.
+        got = node(out("[{x0: 0, y0: 0, x1: 10, y1: 20}, {x0: 10, y0: 0, x1: 0, y1: 20}, {x0: 7, y0: 0, x1: 7, y1: 20},"
+                       " {x0: 7, y0: 20, x1: 7, y1: 0}, {x0: 7, y0: 5, x1: 7, y1: 5}].map(a => M.arrowHead(a))"))
+        self.assertEqual(got, [[[10, 20], [5, 17], [5, 23]], [[0, 20], [5, 17], [5, 23]], [[7, 20], [4, 15], [10, 15]],
+                               [[7, 0], [4, 5], [10, 5]], [[7, 5], [2, 2], [2, 8]]])
+
     def test_the_lens_path_crosses_the_blocks_in_time_order(self):
         chain = [{"id": 1, "lane": "a"}, {"id": 2, "lane": "a"}, {"id": 3, "lane": "gone"}, {"id": 4, "lane": "b"},
                  {"id": 5, "lane": "a"}]
@@ -736,6 +773,28 @@ class RunTest(unittest.TestCase):
             self.assertEqual([c[2] for c in chain], sorted(c[2] for c in chain))
             if e["tile"] is not None:   # every transaction of its tile is in its story
                 self.assertTrue({x["id"] for x in evs if x["tile"] == e["tile"]} <= want, e["id"])
+
+    def test_the_lens_draws_every_cause_edge_the_record_gives(self):
+        # #1023 step 4c: with /chain, the story is /flow's events and the chain's, each once, and every edge has both
+        # its events in it, so the timeline can draw it. P4's record (version 8) carries causes: some lens has edges.
+        evs = self.get("events", limit=100000)["events"]
+        edges = 0
+        for e in evs:
+            f, c = self.get("flow", event=e["id"]), self.get("chain", event=e["id"], dir="both", limit=2000)
+            self.assertTrue(c["causes"], c["note"])
+            chain = node(out("M.lensChain(D.f, D.c).map(x => [x.id, x.role])"), {"f": f, "c": c})
+            want = ({x["id"] for part in ("ancestors", "children", "joined", "tile_events") for x in f[part]} |
+                    {x["id"] for x in c["events"]} | {e["id"]})
+            self.assertEqual(sorted(x[0] for x in chain), sorted(want), e["id"])
+            roles = dict(chain)
+            self.assertEqual(roles[e["id"]], "selected")
+            for x in c["events"]:   # a cause or effect, unless the family or the selected event claimed it first
+                if roles[x["id"]] in ("cause", "effect"):
+                    self.assertEqual(roles[x["id"]], "cause" if x["hops"] < 0 else "effect", (e["id"], x))
+            for g in c["edges"]:
+                self.assertTrue(g["from"] in roles and g["to"] in roles, (e["id"], g))
+            edges += len(c["edges"])
+        self.assertGreater(edges, 0)
 
     def test_every_map_block_drills_to_a_timeline_row(self):
         got = node("const T = M.tree(D), r = [];\n"

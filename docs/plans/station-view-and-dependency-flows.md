@@ -305,7 +305,12 @@ with their records.
        the slot named. On the gemm, every A and B tile's value at every L3 and L2 slot it reached equals its final in
        DRAM. L1, the array and the Combiner are aflow's, drawn by the PE-array view: their stations say so and name
        `--aflow node=N`, and the server models none of them.
-   - **4c, the lens:** the Machine view's flow lens draws `chain`'s edges.
+   - **4c, the lens** (built): the Machine view's flow lens fetches `chain` (both ways) with `flow`. The chain's
+     events join the story as causes and effects, after its parents and children. The timeline draws each edge as an
+     arrow, from the cause's end to the waiter's start: data solid, credit and order dashed, the last gate heavier. The
+     panel lists the edges, and a click steps to an edge's cause. `machine.js`'s `lensChain` and `causeArrows` are
+     tested under Node. On P4, every event's story holds exactly `flow`'s and `chain`'s events, with every edge's two
+     events in it.
 5. **The chain check.** `tools/trace/chain_check.py`, and ctest on the ladder and the three int8 matmuls.
 6. **The Station view: stations, occupancy, values,** with a time slider and no animation yet. Its logic is tested
    under Node, as `test_viewer.py` does.

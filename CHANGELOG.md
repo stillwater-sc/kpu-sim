@@ -179,6 +179,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The Machine view's flow lens draws each transaction's cause edges** (#1023, step 4c of
+  `docs/plans/station-view-and-dependency-flows.md`).
+  - **Opening the lens** on a transaction fetches its chain (`/chain`, both ways) beside its story (`/flow`). The
+    chain's events join the story as its causes and effects.
+  - **The timeline** draws each edge as an arrow, from the cause's end to the waiter's start. Data edges are solid,
+    credit and order edges dashed, and the gate that opened last, the one that set the waiter's start, is heavier.
+  - **The lens panel** lists the edges, each with its gate and the time it opened. Clicking one steps to its cause.
+    A record without causes says so.
+  - **On P4,** every transaction's lens holds exactly `flow`'s and `chain`'s events, and every edge has both of its
+    events in the story.
+
 - **The debug server answers a machine run's stations and values** (#1023, step 4b-2 of
   `docs/plans/station-view-and-dependency-flows.md`). Two new windows:
   - **`/api/runs/<run>/stations?t=<ps>`:** every station of a subtree at a time, with its capacity.
@@ -192,6 +203,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `--aflow node=N`, and the server does not model them a second time.
   - **Runs without the records:** a run recorded before residencies, or with no `lb.dflow`, still answers, with no
     tiles or values and a note saying why.
+
 - **A machine run records every tile its L3 and L2 slots held** (#1023, step 4b-1 of
   `docs/plans/station-view-and-dependency-flows.md`), for the Station view's stations.
   - **Logged by the pools:** the L2 and each mesh node's L3 (`MeshSlots`) log each residency beside their counters'
