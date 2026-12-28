@@ -50,6 +50,7 @@
 #include <cstdint>
 #include <deque>
 #include <optional>
+#include <tuple>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -195,8 +196,14 @@ public:
 
     void commit(Cycle now) override {
         arbitrate(now);
-        std::stable_sort(staged_reads_.begin(), staged_reads_.end(), [](const StagedRead& x, const StagedRead& y) {
-            return std::make_pair(x.slot, x.tile) < std::make_pair(y.slot, y.tile);
+        // Reads finished in one clock are in no order of their own: sorted by the reader too, so the one a credit names
+        // (the last) does not depend on the order the components were built in (CodeRabbit, local review of 3c).
+        std::sort(staged_reads_.begin(), staged_reads_.end(), [](const StagedRead& x, const StagedRead& y) {
+            const auto k = [](const StagedRead& r) {
+                return std::make_tuple(r.slot, r.tile, static_cast<std::uint8_t>(r.reader.unit), r.reader.node,
+                                       r.reader.port, r.reader.index);
+            };
+            return k(x) < k(y);
         });
         for (const auto& [slot, tile, reader] : staged_reads_) {
             Slot& s = at(slot, "read");
