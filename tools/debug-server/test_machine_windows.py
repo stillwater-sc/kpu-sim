@@ -84,9 +84,12 @@ def rows_table(d, rows):
 STATES = [(0, 0, 200, 2, 1, 0), (0, 200, 300, 1, 2, 1), (0, 300, 400, 1, 0, 0), (2, 0, 400, 4, 0, 0)]
 
 
-def build_run(root, name="hand", tweak=None, events=None, text=None):
+def build_run(root, name="hand", tweak=None, events=None, text=None, causes=None, causes_recorded=True, steps=None):
     """The hand-built machine run under root/name. `tweak(paths)` corrupts it after it is written.
-    `events(E)` edits its events before they are written, and `text` replaces its program's text."""
+    `events(E)` edits its events before they are written, and `text` replaces its program's text. With `causes` (a
+    list of {from, to, kind, gate, last, at}, kinds and gates by name) its dflow is version 8 (#1023), and with
+    `causes_recorded` false its level says it records none. `steps` replaces its steps: (kind, process, tile, line)
+    each, kinds by index into step_kinds."""
     d = root / name
     d.mkdir(parents=True)
     (d / "structure.json").write_text(json.dumps({"format": "kpu-structure", "blocks": BLOCKS}))
@@ -119,18 +122,31 @@ def build_run(root, name="hand", tweak=None, events=None, text=None):
         ("beat", "u32", col("beat", machine.NONE32)), ("kind", "u8", col("kind", 0)), ("process", "u8", col("process", 0)),
         ("src", "u8", col("src", 0)), ("dst", "u8", col("dst", 1)), ("cycle", "u64", col("cycle", 0)),
         ("end", "u64", col("end", 0))])
-    steps = write_table(f, "steps", [("kind", "u8", [0, 2]), ("process", "u8", [0, 1]), ("node", "u32", [0, 0]),
-                                     ("tile", "u32", [0, 0]), ("line", "u32", [2, 3])])
-    tiles = write_table(f, "tiles", [("operand", "u32", [0]), ("ti", "u32", [0]), ("tj", "u32", [0])])
+    sts = steps or [(0, 0, 0, 2), (2, 1, 0, 3)]
+    steps = write_table(f, "steps", [("kind", "u8", [x[0] for x in sts]), ("process", "u8", [x[1] for x in sts]),
+                                     ("node", "u32", [0] * len(sts)), ("tile", "u32", [x[2] for x in sts]),
+                                     ("line", "u32", [x[3] for x in sts])])
+    tiles = write_table(f, "tiles", [("operand", "u32", [0, 0]), ("ti", "u32", [0, 1]), ("tj", "u32", [0, 0])])
+    v8 = {}
+    if causes is not None:
+        cc = lambda k: [c[k] for c in causes]   # noqa: E731
+        v8 = {"causes": causes_recorded, "cause_kinds": machine.CAUSE_KINDS, "gates": machine.GATES}
+        tables8 = {"causes": write_table(f, "causes", [
+            ("from", "u64", cc("from")), ("to", "u64", cc("to")),
+            ("kind", "u8", [machine.CAUSE_KINDS.index(c["kind"]) for c in causes]),
+            ("gate", "u8", [machine.GATES.index(c["gate"]) for c in causes]),
+            ("last", "u8", cc("last")), ("at", "u64", cc("at"))])}
     (f / "manifest.json").write_text(json.dumps({
-        "format": "kpu-dflow", "version": 7, "program": {"form": "dcsp", "name": "hand",
+        **v8,
+        "format": "kpu-dflow", "version": 8 if causes is not None else 7, "level": "L-CA",
+        "program": {"form": "dcsp", "name": "hand",
                                                          "text": text or "csp 2\n  load X[0,0] to l3[0]:0;\n  feed X[0,0];\n"},
         "layers": ["dram", "l3", "l2", "acc", "l1", "vec"],
         "event_kinds": ["DMA", "BLOCK_MOVE", "STREAM", "COMPUTE", "DRAIN", "CREDIT", "TOKEN", "BM_ROW", "STR_ROW",
                         "DRAIN_ROW", "MESH", "VECTOR", "COMBINE", "DMA_ROW", "INDEX"],
         "step_kinds": ["load", "push", "feed", "drain", "store", "call"],
         "lanes": [{"block": "d/y"}, {"block": "d/c/x"}], "operands": [{"name": "X"}],
-        "tables": {"events": events, "steps": steps, "tiles": tiles}}))
+        "tables": {"events": events, "steps": steps, "tiles": tiles, **(tables8 if causes is not None else {})}}))
     (d / "run.json").write_text(json.dumps({"format": "kpu-run", "version": 1, "kind": "dmm", "status": "ok",
                                             "started": "2026-11-30T00:00:00Z",
                                             "artifacts": {"structure": "structure.json", "xue": "xue", "dflow": "dflow"}}))
@@ -609,6 +625,7 @@ class HttpTest(unittest.TestCase):
         build_run(cls.tmp / "runs", "nested/hand")
         build_run(cls.tmp / "runs", "twin")
         build_run(cls.tmp / "runs", "broken", lambda d: (d / "xue" / "manifest.json").write_text("{"))
+        build_run(cls.tmp / "runs", "chain", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS, causes=CHAIN_CAUSES)
         cls.srv = make_server(cls.tmp / "runs", port=0, poll=3600)   # a poll of 0 would rescan in a tight loop
         cls.port = cls.srv.server_address[1]
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
@@ -629,20 +646,26 @@ class HttpTest(unittest.TestCase):
 
     def test_each_endpoint_answers_json(self):
         for path in ("tree", "xue?node=d/c&bins=2", "states?node=d/c&t0=0&t1=400", "events?t0=0&t1=400&kind=DMA",
-                     "flow?event=0", "compare?with=twin"):
+                     "flow?event=0", "compare?with=twin", "chain?event=0", "chains"):
             status, ctype, body = self.get(f"/api/runs/nested/hand/{path}")
             self.assertEqual(status, 200, path)
             self.assertEqual(ctype, "application/json")
             json.loads(body)
         _, _, body = self.get("/api/runs/nested/hand/xue?node=d/c&bins=2")
         self.assertEqual(json.loads(body)["components"]["busy"], [2, 0])
+        # The cause windows (#1023 step 4), on a version 8 run.
+        status, _, body = self.get("/api/runs/chain/chain?event=4&dir=back&depth=1")
+        self.assertEqual((status, len(json.loads(body)["edges"])), (200, 2))
+        _, _, body = self.get("/api/runs/chain/chains")
+        self.assertEqual(json.loads(body)["complete"], 1)
 
     def test_errors_are_json_with_their_status(self):
         for path, want in (("/api/runs/nested/hand/xue?t0=x", 400), ("/api/runs/nope/tree", 404),
                            ("/api/runs/nested/hand/nothing", 404), ("/api/runs/broken/tree", 422),
                            ("/api/runs/../../tree", 404), ("/api/runs/nested/%2e%2e/%2e%2e/tree", 404),
                            ("/api/runs/nested/hand/compare", 400), ("/api/runs/nested/hand/compare?with=nope", 400),
-                           ("/api/runs/nested/hand/compare?with=../x", 400), ("/api/runs/nope/compare?with=twin", 404)):
+                           ("/api/runs/nested/hand/compare?with=../x", 400), ("/api/runs/nope/compare?with=twin", 404),
+                           ("/api/runs/chain/chain", 400), ("/api/runs/chain/chain?event=4&dir=up", 400)):
             status, ctype, body = self.get(path)
             self.assertEqual(status, want, path)
             self.assertEqual(ctype, "application/json", path)   # a 404 too (#685)
@@ -676,6 +699,231 @@ class HttpTest(unittest.TestCase):
             status, _, body = self.get(path)
             self.assertEqual(status, 200, path)
             self.assertTrue(body, path)
+
+
+# A result's chain (#1023 step 4): X[0,0] loaded (0, with its row 1), moved into L2 (2, its row 3), streamed (4), its
+# result X[1,0] drained into L2 (5), written back to L3 (6) and stored (7). Kinds and layers as the hand run's manifest.
+# Its steps: X[0,0]'s load (0), the feed (1), and X[1,0]'s store (2), which the Store (7) carries out.
+CHAIN_STEPS = [(0, 0, 0, 2), (2, 1, 0, 3), (4, 0, 1, 3)]
+CHAIN_EVENTS = [
+    dict(id=0, parent=machine.NONE64, action=0, lane=0, kind=0, src=0, dst=1, tile=0, cycle=0, end=150),
+    dict(id=1, parent=0, action=machine.NONE64, lane=0, kind=13, src=0, dst=1, tile=0, cycle=10, end=20, row=0),
+    dict(id=2, parent=machine.NONE64, action=1, lane=1, kind=1, src=1, dst=2, tile=0, cycle=200, end=300),
+    dict(id=3, parent=2, action=machine.NONE64, lane=1, kind=7, src=1, dst=2, tile=0, cycle=300, end=300, row=1),
+    dict(id=4, parent=machine.NONE64, action=1, lane=1, kind=2, src=2, dst=4, tile=0, cycle=310, end=400),
+    dict(id=5, parent=machine.NONE64, action=1, lane=1, kind=4, src=3, dst=2, tile=1, cycle=350, end=450),
+    dict(id=6, parent=machine.NONE64, action=1, lane=1, kind=1, src=2, dst=1, tile=1, cycle=460, end=500),
+    dict(id=7, parent=machine.NONE64, action=2, lane=0, kind=0, src=1, dst=0, tile=1, cycle=470, end=600)]
+# The Move's credit set its start, and its L3 data came after it started, as a real Move's do: no bubble (it did not
+# wait on the machine with its data ready). The STREAM's A operand was ready at 300 but its order gate held it to 310:
+# a 10 ps bubble. The rest opened as their waiters started, or in them.
+CHAIN_CAUSES = [
+    dict(**{"from": 1}, to=2, kind="credit", gate="credit", last=1, at=200),
+    dict(**{"from": 0}, to=2, kind="data", gate="data", last=0, at=250),
+    dict(**{"from": 2}, to=4, kind="data", gate="a", last=0, at=300),
+    dict(**{"from": 1}, to=4, kind="order", gate="order", last=1, at=310),
+    dict(**{"from": 4}, to=5, kind="data", gate="data", last=1, at=350),
+    dict(**{"from": 5}, to=6, kind="data", gate="data", last=1, at=460),
+    dict(**{"from": 6}, to=7, kind="data", gate="data", last=0, at=500)]
+
+
+class ChainTest(unittest.TestCase):
+    """The cause windows (#1023 step 4): chain and chains, on hand-built version 8 runs with known edges."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp(prefix="kpu-chain-"))
+        build_run(cls.tmp, "chain", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS, causes=CHAIN_CAUSES)
+        cls.mrun = machine.open_run(cls.tmp, "chain")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def edges(self, c):
+        return sorted((e["from"], e["to"], e["gate"]) for e in c["edges"])
+
+    def test_a_chain_walks_back_to_what_opened_its_gates(self):
+        c = self.mrun.chain({"event": "4", "dir": "back"})
+        self.assertTrue(c["causes"])
+        self.assertEqual(self.edges(c), [(0, 2, "data"), (1, 2, "credit"), (1, 4, "order"), (2, 4, "a")])
+        self.assertEqual({e["id"]: e["hops"] for e in c["events"]}, {4: 0, 2: -1, 1: -1, 0: -2})
+        held = next(e for e in c["edges"] if e["gate"] == "order")
+        self.assertEqual((held["kind"], held["at_ps"], held["last"]), ("order", 310, True))
+
+    def test_a_chain_walks_forward_to_what_it_opened_and_both_ways(self):
+        self.assertEqual(self.edges(self.mrun.chain({"event": "4", "dir": "fwd"})),
+                         [(4, 5, "data"), (5, 6, "data"), (6, 7, "data")])
+        self.assertEqual(len(self.mrun.chain({"event": "4"})["edges"]), 7)   # both, the default
+
+    def test_depth_and_limit_bound_a_chain(self):
+        c = self.mrun.chain({"event": "4", "dir": "back", "depth": "1"})
+        self.assertEqual(self.edges(c), [(1, 4, "order"), (2, 4, "a")])
+        self.assertFalse(c["truncated"])
+        c = self.mrun.chain({"event": "4", "limit": "2"})
+        self.assertEqual((len(c["edges"]), c["truncated"]), (2, True))
+        # Every event listed is the start or an end of a returned edge (the cut both ways drops the others).
+        ends = {4} | {x[k] for x in c["edges"] for k in ("from", "to")}
+        self.assertEqual({x["id"] for x in c["events"]}, ends)
+
+    def test_both_ways_walks_each_direction_on_its_own(self):
+        # A loop through the STREAM (4 -> 5 -> 2 -> 4, a record the producer does not refuse): going back from 4
+        # visits 5 and the edge 5 -> 2, which must not stop the forward walk reaching 5's effects, 6 and 7.
+        causes = CHAIN_CAUSES + [dict(**{"from": 5}, to=2, kind="credit", gate="credit", last=0, at=180)]
+        build_run(self.tmp, "cycle", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS, causes=causes)
+        run = machine.open_run(self.tmp, "cycle")
+        fwd = {x["id"] for x in run.chain({"event": "4", "dir": "fwd"})["events"]}
+        back = {x["id"] for x in run.chain({"event": "4", "dir": "back"})["events"]}
+        both = run.chain({"event": "4"})
+        self.assertEqual({x["id"] for x in both["events"]}, fwd | back)
+        self.assertTrue({5, 6, 7} <= fwd, fwd)
+        self.assertEqual(len(both["edges"]), len({(x["from"], x["to"], x["gate"]) for x in both["edges"]}))
+
+    def test_a_chain_s_queries_are_checked(self):
+        for q in ({}, {"event": "99"}, {"event": "4", "dir": "up"}, {"event": "4", "depth": "0"}):
+            with self.assertRaises(machine.BadQuery, msg=q):
+                self.mrun.chain(q)
+
+    def test_a_complete_chain_with_its_bubble(self):
+        c = self.mrun.chains({})
+        self.assertEqual((c["complete"], c["incomplete"], c["bubbles"]), (1, 0, 1))
+        r = c["results"][0]
+        self.assertEqual((r["event"]["id"], r["stored"], r["reaches_l3"], r["reaches_dram"], r["missing"]),
+                         (5, True, True, True, []))
+        self.assertEqual(r["bubbles"], [{"event": 4, "kind": "order", "gate": "order", "by": 1, "cost_ps": 10}])
+
+    def test_a_chain_that_stops_short_is_incomplete(self):
+        # Back: the Move names no producer, so the chain ends at it, not at DRAM. Forward: the store has no data edge.
+        # And forward: the writeback has no data edge, so the result never reaches L3 (nor DRAM).
+        for name, drop, why in (("no_l3_cause", (0, 2), "missing"), ("no_store_cause", (6, 7), "reaches_dram"),
+                                ("no_writeback_cause", (5, 6), "reaches_l3")):
+            build_run(self.tmp, name, events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS,
+                      causes=[c for c in CHAIN_CAUSES if (c["from"], c["to"]) != drop])
+            c = machine.open_run(self.tmp, name).chains({})
+            self.assertEqual((c["complete"], c["incomplete"]), (0, 1), name)
+            r = c["results"][0]
+            stops = [(e["id"], e["dir"]) for e in r["missing"]]
+            if why == "missing":
+                self.assertEqual(stops, [(2, "back")])
+            elif why == "reaches_dram":   # it stops at the writeback
+                self.assertEqual((r["stored"], r["reaches_l3"], r["reaches_dram"], stops), (True, True, False, [(6, "fwd")]))
+            else:   # it stops at the result itself
+                self.assertEqual((r["reaches_l3"], r["reaches_dram"], stops), (False, False, [(5, "fwd")]))
+
+    def test_a_chain_whose_data_loops_back_without_an_end_is_incomplete(self):
+        # The result's data comes from the writeback (6), whose data comes from it (5): no DMA Load is reached, and the
+        # loop's events are where it stops.
+        causes = [c for c in CHAIN_CAUSES if c["to"] != 5] + [dict(**{"from": 6}, to=5, kind="data", gate="data",
+                                                                    last=1, at=350)]
+        build_run(self.tmp, "loop", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS, causes=causes)
+        r = machine.open_run(self.tmp, "loop").chains({})["results"][0]
+        self.assertEqual((r["complete"], [(e["id"], e["dir"]) for e in r["missing"]]), (False, [(5, "back"), (6, "back")]))
+
+    def test_a_looping_operand_branch_is_incomplete_beside_a_loaded_one(self):
+        # The STREAM (4) has its A from the loaded Move (2) and a second data gate from a loop, 8 <-> 9, no Load in it.
+        def more(E):
+            return [dict(e) for e in CHAIN_EVENTS] + [
+                dict(id=8, parent=machine.NONE64, action=1, lane=1, kind=1, src=1, dst=2, tile=0, cycle=200, end=210),
+                dict(id=9, parent=machine.NONE64, action=1, lane=1, kind=1, src=1, dst=2, tile=0, cycle=220, end=230)]
+        causes = CHAIN_CAUSES + [dict(**{"from": 8}, to=4, kind="data", gate="b", last=0, at=230),
+                                 dict(**{"from": 9}, to=8, kind="data", gate="data", last=0, at=205),
+                                 dict(**{"from": 8}, to=9, kind="data", gate="data", last=1, at=220)]
+        build_run(self.tmp, "branch_loop", events=more, causes=causes, steps=CHAIN_STEPS)
+        r = machine.open_run(self.tmp, "branch_loop").chains({})["results"][0]
+        self.assertFalse(r["complete"])
+        self.assertEqual({e["id"] for e in r["missing"] if e["dir"] == "back"}, {8, 9})
+
+    def test_an_untiled_result_is_not_complete(self):
+        def untile(E):
+            E = [dict(e) for e in CHAIN_EVENTS]
+            for x in (5, 6, 7):
+                E[x]["tile"] = machine.NONE32
+            return E
+        build_run(self.tmp, "untiled", events=untile, causes=CHAIN_CAUSES, steps=CHAIN_STEPS)
+        r = machine.open_run(self.tmp, "untiled").chains({})["results"][0]
+        self.assertEqual((r["complete"], r["reaches_l3"], r["reaches_dram"]), (False, False, False))
+
+    def test_the_bubble_total_counts_each_wait_once(self):
+        # Two results (5 and 8, X[1,0] and X[0,0]) whose chains both pass the held STREAM (4): one bubble.
+        def more(E):
+            return [dict(e) for e in CHAIN_EVENTS] + [
+                dict(id=8, parent=machine.NONE64, action=1, lane=1, kind=4, src=3, dst=2, tile=0, cycle=410, end=420),
+                dict(id=9, parent=machine.NONE64, action=1, lane=1, kind=1, src=2, dst=1, tile=0, cycle=430, end=440)]
+        causes = CHAIN_CAUSES + [dict(**{"from": 4}, to=8, kind="data", gate="data", last=1, at=410),
+                                 dict(**{"from": 8}, to=9, kind="data", gate="data", last=1, at=430)]
+        build_run(self.tmp, "shared", events=more, causes=causes, steps=CHAIN_STEPS)
+        c = machine.open_run(self.tmp, "shared").chains({})
+        self.assertEqual((len(c["results"]), c["complete"], c["bubbles"]), (2, 2, 1))
+        self.assertEqual([len(r["bubbles"]) for r in c["results"]], [1, 1])
+
+    def test_a_stored_result_whose_store_the_record_lacks_is_incomplete(self):
+        # The program stores X[1,0] (its store step), but the record has no Store event: not complete at L3 alone.
+        build_run(self.tmp, "store_lost", events=lambda E: [dict(e) for e in CHAIN_EVENTS[:7]], steps=CHAIN_STEPS,
+                  causes=[c for c in CHAIN_CAUSES if c["to"] != 7])
+        r = machine.open_run(self.tmp, "store_lost").chains({})["results"][0]
+        self.assertEqual((r["complete"], r["stored"], r["reaches_l3"], r["reaches_dram"]), (False, True, True, False))
+        self.assertEqual([(e["id"], e["dir"]) for e in r["missing"]], [(6, "fwd")])
+
+    def test_an_unstored_result_need_only_reach_l3(self):
+        # The program has no store step for X[1,0].
+        build_run(self.tmp, "unstored", events=lambda E: [dict(e) for e in CHAIN_EVENTS[:7]], steps=CHAIN_STEPS[:2],
+                  causes=[c for c in CHAIN_CAUSES if c["to"] != 7])
+        r = machine.open_run(self.tmp, "unstored").chains({})["results"][0]
+        self.assertEqual((r["complete"], r["stored"], r["reaches_l3"]), (True, False, True))
+        # ... and is incomplete when it does not.
+        build_run(self.tmp, "unstored_no_l3", events=lambda E: [dict(e) for e in CHAIN_EVENTS[:7]], steps=CHAIN_STEPS[:2],
+                  causes=[c for c in CHAIN_CAUSES if c["to"] not in (6, 7)])
+        r = machine.open_run(self.tmp, "unstored_no_l3").chains({})["results"][0]
+        self.assertEqual((r["complete"], r["stored"], r["reaches_l3"]), (False, False, False))
+        self.assertEqual([(e["id"], e["dir"]) for e in r["missing"]], [(5, "fwd")])
+
+    def test_another_tile_s_writeback_and_store_do_not_complete_a_chain(self):
+        # The result's data goes on (8) into another tile, X[0,0], written to L3 (9) and stored (10); its own
+        # writeback (6) and Store (7) have no data edge. Reaching X[0,0]'s does not complete X[1,0]'s chain.
+        def more(E):
+            return [dict(e) for e in CHAIN_EVENTS] + [
+                dict(id=8, parent=machine.NONE64, action=1, lane=1, kind=11, src=2, dst=2, tile=0, cycle=460, end=470),
+                dict(id=9, parent=machine.NONE64, action=1, lane=1, kind=1, src=2, dst=1, tile=0, cycle=480, end=500),
+                dict(id=10, parent=machine.NONE64, action=0, lane=0, kind=0, src=1, dst=0, tile=0, cycle=510, end=600)]
+        causes = [c for c in CHAIN_CAUSES if c["to"] not in (6, 7)] + [
+            dict(**{"from": 5}, to=8, kind="data", gate="a", last=1, at=460),
+            dict(**{"from": 8}, to=9, kind="data", gate="data", last=1, at=480),
+            dict(**{"from": 9}, to=10, kind="data", gate="data", last=1, at=510)]
+        build_run(self.tmp, "other_tile", events=more, causes=causes, steps=CHAIN_STEPS)
+        r = machine.open_run(self.tmp, "other_tile").chains({})["results"][0]
+        self.assertEqual((r["event"]["id"], r["complete"], r["reaches_l3"], r["reaches_dram"]), (5, False, False, False))
+
+    def test_a_record_without_causes_opens_and_says_why(self):
+        build_run(self.tmp, "v7")
+        build_run(self.tmp, "none", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS, causes=[], causes_recorded=False)
+        for name, note in (("v7", "version 7"), ("none", "records no causes")):
+            run = machine.open_run(self.tmp, name)
+            c = run.chain({"event": "0"})
+            self.assertEqual((c["causes"], c["edges"], c["events"]), (False, [], []), name)
+            self.assertIn(note, c["note"])
+            cs = run.chains({})
+            self.assertEqual((cs["causes"], cs["results"]), (False, []), name)
+            self.assertIn(note, cs["note"])
+
+    def test_malformed_causes_are_unreadable(self):
+        def gates(d):
+            patch_json(d / "dflow" / "manifest.json", lambda m: m.update(gates=m["gates"][:-1]))
+        build_run(self.tmp, "bad_gates", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS, causes=CHAIN_CAUSES, tweak=gates)
+        build_run(self.tmp, "bad_from", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS,
+                  causes=CHAIN_CAUSES + [dict(**{"from": 99}, to=2, kind="data", gate="data", last=0, at=250)])
+        # last set where the edge opened before its event started, and clear where it set the start (dflow_mesh.cpp).
+        for name, i, last in (("bad_last_set", 1, 1), ("bad_last_clear", 0, 0)):
+            cs = [dict(c) for c in CHAIN_CAUSES]
+            cs[i]["last"] = last
+            build_run(self.tmp, name, events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS, causes=cs)
+        # An event its own cause, and causes from a level that says it records none (dflow_mesh.cpp refuses both).
+        build_run(self.tmp, "bad_self", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS,
+                  causes=CHAIN_CAUSES + [dict(**{"from": 5}, to=5, kind="data", gate="data", last=0, at=400)])
+        build_run(self.tmp, "bad_unrecorded", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS,
+                  causes=CHAIN_CAUSES, causes_recorded=False)
+        for name in ("bad_gates", "bad_from", "bad_last_set", "bad_last_clear", "bad_self", "bad_unrecorded"):
+            with self.assertRaises(machine.Unreadable, msg=name):
+                machine.open_run(self.tmp, name)
 
 
 class P4Test(unittest.TestCase):
@@ -729,6 +977,23 @@ class P4Test(unittest.TestCase):
                              (p["b"]["kind"], p["b"]["tile_name"], p["b"]["action"]))
         self.assertNotEqual(c["end_ps"][0], c["end_ps"][1])
         self.assertTrue(any(p["a"]["t1_ps"] - p["a"]["t0_ps"] != p["b"]["t1_ps"] - p["b"]["t0_ps"] for p in c["pairs"]))
+
+    def test_the_recorded_gemm_s_chains_are_complete(self):
+        # machine_run_gemm (a 2x2 gemm, beside the P4 run): every C tile's chain reaches A's and B's tiles in DRAM, and
+        # C in DRAM, by the causes the machine recorded (#1023 step 4).
+        if not (P4.parent / "machine_run_gemm" / "run.json").is_file():
+            self.skipTest("no machine_run_gemm beside the P4 run")
+        gemm = machine.open_run(P4.parent, "machine_run_gemm")
+        c = gemm.chains({})
+        self.assertTrue(c["causes"])
+        self.assertGreater(c["complete"], 0)
+        self.assertEqual(c["incomplete"], 0, [r["missing"] or r for r in c["results"] if not r["complete"]][:2])
+        for r in c["results"]:
+            self.assertTrue(r["stored"] and r["reaches_dram"] and r["back_events"] > 3, r["event"])
+        # A chain back from a result names its command and, through it, the Moves that fed it.
+        back = gemm.chain({"event": str(c["results"][0]["event"]["id"]), "dir": "back"})
+        kinds = {e["kind"] for e in back["events"]}
+        self.assertTrue({"STREAM", "BLOCK_MOVE", "DMA"} <= kinds, kinds)
 
     def test_flows_name_their_tiles(self):
         f = self.mrun.flow({"event": "0"})

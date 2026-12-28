@@ -297,4 +297,7 @@ the first rung where the records diverge.
 - **L-T1 in the two-run compare.** L-T1 times csp 2 programs and writes `tflow/`, which the tile-flow viewer
   opens, but it is uncalibrated and computes no values yet (#795). The Machine view's compare joins two L-CA
   runs; an L-CA against L-T1 compare waits for L-T1's calibration.
-- **Cause edges.** The `.dflow` record carries no credit or token causes yet, so the flow lens draws none.
+- **Cause edges in the views.** A machine run's `dflow/` carries them (version 8's `causes.bin`), and the server
+  answers them: `/api/runs/<run>/chain?event=<id>` (an event's causes and effects) and `/api/runs/<run>/chains`
+  (every result tile's chain, whether it reaches DRAM each way, and its bubbles). The flow lens does not draw them
+  yet (#1023 step 4c), and the Station view is to come (steps 6 to 8).

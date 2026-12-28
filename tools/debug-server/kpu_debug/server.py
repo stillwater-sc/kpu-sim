@@ -408,7 +408,8 @@ class Handler(BaseHTTPRequestHandler):
 
     MACHINE = {"tree": lambda run, q: run.tree(), "xue": lambda run, q: run.xue(q),
                "states": lambda run, q: run.states_window(q), "events": lambda run, q: run.events(q),
-               "flow": lambda run, q: run.flow(q), "totals": lambda run, q: run.totals(q), "compare": None}
+               "flow": lambda run, q: run.flow(q), "totals": lambda run, q: run.totals(q), "compare": None,
+               "chain": lambda run, q: run.chain(q), "chains": lambda run, q: run.chains(q)}
 
     def send_machine(self, rest, head):
         """A machine run's window: /api/runs/<run id>/<endpoint>?<query>, the run id a path under the

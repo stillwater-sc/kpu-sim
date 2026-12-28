@@ -7,7 +7,8 @@ A MACHINE RUN is a run directory whose run.json names three artifacts:
     structure   the structure record (structure.json): the block tree, by `parent`
     xue         the .xue series (xue_record.hpp): each resource's counts per bin, the pyramid, and
                 (optionally) each component's state runs
-    dflow       the .dflow version 7 record (dflow_mesh.hpp): the transactions, on lanes = blocks
+    dflow       the .dflow version 7 or 8 record (dflow_mesh.hpp): the transactions, on lanes = blocks; version 8's
+                causes.bin, what opened each event's gates (#1023)
 
 THE WINDOWS
     tree()                          every block, with its subtree's run totals
@@ -25,6 +26,17 @@ THE WINDOWS
     compare(a, b, node, own, limit) two runs of one program side by side (§3.6, step 7): their
                                     transactions joined by identity, each pair's times in both runs,
                                     and the transactions only one run has
+    chain(event, dir, depth, limit) an event's causes and effects (#1023 step 4;
+                                    docs/plans/station-view-and-dependency-flows.md §3.4): the cause edges
+                                    walked back (to what opened its gates), forward (to what it opened), or
+                                    both, to `depth` hops
+    chains(limit)                   every result tile's chain and whether it is complete: back to DRAM on
+                                    every operand, forward to DRAM when the program stores it, and its
+                                    bubbles (an event its data was ready for, held by an order or credit gate)
+
+CAUSES. A version 8 record's causes are its level's own (L-CA records them; L-B and L-T1 say they record none).
+A record without them, version 7 or a level that records none, answers chain and chains with no edges and a
+note saying why: it opens, and nothing is drawn that was not recorded.
 
 SPARSE ROWS (#715). A .xue record (version 4) has a row only where a resource did more than idle, and a
 clock table: each domain's cycles in each bin. Every resource closes every cycle of its
@@ -74,6 +86,10 @@ MAX_BINS = 100000       # a window's bins at most
 MAX_ROWS = 1000000      # a states or events window's rows at most
 DEFAULT_LIMIT = 100000
 FLOW_TILE_LIMIT = 2000  # a flow's tile transactions at most
+CHAIN_DEPTH = 64        # a chain's hops each way, by default
+# Version 8's lists (dflow_mesh.hpp's dflow8_cause_kinds and dflow8_gates, cause.hpp's enums), verbatim.
+CAUSE_KINDS = ["data", "credit", "order"]
+GATES = ["order", "interval", "a", "b", "init", "halo", "slot", "drain", "buffer", "credit", "data"]
 
 
 class Unreadable(Exception):
@@ -388,7 +404,7 @@ class MachineRun:
         d = self._artifact(rel, True)
         m = _manifest(d)
         if m.get("format") != "kpu-dflow" or m.get("version") not in (7, 8):
-            raise Unreadable(f"{d} is not a .dflow version 7 record")
+            raise Unreadable(f"{d} is not a .dflow version 7 or 8 record")
         tables = m.get("tables")
         lanes, kinds, steps_k = m.get("lanes"), m.get("event_kinds"), m.get("step_kinds")
         if not isinstance(tables, dict) or not isinstance(lanes, list) or not isinstance(kinds, list) \
@@ -442,6 +458,38 @@ class MachineRun:
                 self.tile_events.setdefault(ev["tile"][e], []).append(e)
         for es in self.tile_events.values():
             es.sort(key=lambda e: (ev["cycle"][e], ev["end"][e], e))
+        self._causes(d, m, tables, ne)
+
+    def _causes(self, d, m, tables, ne):
+        """Version 8's causes: each event's edges in (what opened its gates) and out (what it opened). None, with a
+        note, for a record that has none."""
+        self.causes, self.cause_in, self.cause_out = None, None, None
+        if m.get("version") == 7:
+            self.causes_note = "the record predates causes (.dflow version 7)"
+            return
+        if m.get("cause_kinds") != CAUSE_KINDS or m.get("gates") != GATES or not isinstance(m.get("causes"), bool):
+            raise Unreadable(f"{d}: version 8's cause_kinds, gates or causes malformed")
+        if not m["causes"]:
+            t = tables.get("causes")
+            if isinstance(t, dict) and t.get("rows"):   # as dflow_mesh.cpp's validate
+                raise Unreadable(f"{d}: causes from a level that says it records none")
+            self.causes_note = f"its level ({m.get('level') or 'unnamed'}) records no causes"
+            return
+        c, nc = read_table(d, tables.get("causes"), {"from": "u64", "to": "u64", "kind": "u8", "gate": "u8",
+                                                     "last": "u8", "at": "u64"})
+        self.cause_in, self.cause_out = [[] for _ in range(ne)], [[] for _ in range(ne)]
+        starts = self.dflow["events"]["cycle"]
+        for i in range(nc):
+            f, t = c["from"][i], c["to"][i]
+            if f >= ne or t >= ne or c["kind"][i] >= len(CAUSE_KINDS) or c["gate"][i] >= len(GATES) or c["last"][i] > 1:
+                raise Unreadable(f"{d}: cause {i} names an event, a kind or a gate past the record's")
+            if f == t:
+                raise Unreadable(f"{d}: cause {i} is an event's own cause")
+            if (c["last"][i] == 1) != (c["at"][i] == starts[t]):   # as dflow_mesh.cpp's validate, both ways
+                raise Unreadable(f"{d}: cause {i}'s last contradicts its time against its event's start")
+            self.cause_out[f].append(i)
+            self.cause_in[t].append(i)
+        self.causes, self.n_causes, self.causes_note = c, nc, None
 
     # ------------------------------------------------------------------ the tree
     def subtree(self, node):
@@ -725,6 +773,177 @@ class MachineRun:
             same = [self._event(x) for x in rows[:FLOW_TILE_LIMIT]]
         return {"event": self._event(e), "ancestors": chain, "children": children, "step": step, "joined": joined,
                 "tile_events": same, "tile_truncated": more}
+
+    # ------------------------------------------------------------------ the causes (#1023 step 4)
+    def _cause(self, c):
+        C, ev = self.causes, self.dflow["events"]
+        return {"from": ev["id"][C["from"][c]], "to": ev["id"][C["to"][c]], "kind": CAUSE_KINDS[C["kind"][c]],
+                "gate": GATES[C["gate"][c]], "at_ps": C["at"][c], "last": C["last"][c] == 1}
+
+    def _walk(self, e, back, depth, limit, edges, hops):
+        """Breadth first from row `e` along the cause edges in (`back`) or out, to `depth` hops: the edges into
+        `edges` (at most `limit`), each event reached into `hops` (its distance, negative going back). Whether the
+        limit cut it."""
+        sign, frontier = (-1 if back else 1), [e]
+        for h in range(1, depth + 1):
+            nxt = []
+            for x in frontier:
+                for c in (self.cause_in if back else self.cause_out)[x]:
+                    if c in edges:
+                        continue
+                    if len(edges) >= limit:
+                        return True
+                    edges.add(c)
+                    y = self.causes[("from" if back else "to")][c]
+                    if y not in hops:
+                        hops[y] = sign * h
+                        nxt.append(y)
+            if not nxt:
+                break
+            frontier = nxt
+        return False
+
+    def chain(self, q):
+        """An event's causes (dir=back: the edges into it, and theirs), its effects (fwd), or both, to `depth` hops,
+        at most `limit` edges. A record without causes answers with none, and says why."""
+        if self.dflow is None:
+            raise BadQuery("the run recorded no transactions")
+        eid = _int(q, "event", None)
+        if eid is None:
+            raise BadQuery("chain needs an event")
+        if eid not in self.event_at:
+            raise BadQuery(f"no event {eid}")
+        direction = q.get("dir") or "both"
+        if direction not in ("back", "fwd", "both"):
+            raise BadQuery(f"dir is back, fwd or both, not {direction!r}")
+        depth = _int(q, "depth", CHAIN_DEPTH, lo=1, hi=MAX_ROWS)
+        limit = _int(q, "limit", DEFAULT_LIMIT, lo=1, hi=MAX_ROWS)
+        e = self.event_at[eid]
+        out = {"event": self._event(e), "dir": direction, "depth": depth, "causes": self.causes is not None,
+               "note": self.causes_note}
+        if self.causes is None:
+            return {**out, "events": [], "edges": [], "truncated": False}
+        # Each direction walks on its own (what one visited never stops the other), and the two are merged: an event
+        # both reach keeps its nearer distance, the back one on a tie. Then the edges are cut to `limit`, earliest first.
+        edges, hops, cut = set(), {e: 0}, False
+        for back in ([True] if direction == "back" else [False] if direction == "fwd" else [True, False]):
+            es, hs = set(), {e: 0}
+            cut = self._walk(e, back, depth, limit, es, hs) or cut
+            edges |= es
+            for x, h in hs.items():
+                if x not in hops or abs(h) < abs(hops[x]):
+                    hops[x] = h
+        if len(edges) > limit:   # and the events: the start and the kept edges' ends, so each listed has its edge
+            edges, cut = set(sorted(edges, key=lambda c: (self.causes["at"][c], c))[:limit]), True
+            keep = {e} | {self.causes[k][c] for c in edges for k in ("from", "to")}
+            hops = {x: h for x, h in hops.items() if x in keep}
+        ev = self.dflow["events"]
+        order = sorted(hops, key=lambda x: (hops[x], ev["cycle"][x], x))
+        return {**out, "events": [{**self._event(x), "hops": hops[x]} for x in order],
+                "edges": [self._cause(c) for c in sorted(edges, key=lambda c: (self.causes["at"][c], c))],
+                "truncated": cut}
+
+    def _reach(self, e, back):
+        """Every row reached from `e` along the data edges in (`back`) or out, `e` included."""
+        C = self.causes
+        data = CAUSE_KINDS.index("data")
+        seen, todo = {e}, [e]
+        while todo:
+            x = todo.pop()
+            for c in (self.cause_in if back else self.cause_out)[x]:
+                if C["kind"][c] != data:
+                    continue
+                y = C["from" if back else "to"][c]
+                if y not in seen:
+                    seen.add(y)
+                    todo.append(y)
+        return seen
+
+    def _bubble(self, x):
+        """The event's bubble, or None: its last gate an order or credit one while every data gate it has opened
+        earlier, so it waited on the machine, not its data. Its cost is the wait after its data was ready."""
+        C, ev = self.causes, self.dflow["events"]
+        data, last_kinds, ready = CAUSE_KINDS.index("data"), set(), []
+        for c in self.cause_in[x]:
+            if C["kind"][c] == data:
+                ready.append(C["at"][c])
+            if C["last"][c]:
+                last_kinds.add(C["kind"][c])
+        if not ready or data in last_kinds or not last_kinds:
+            return None
+        cost = ev["cycle"][x] - max(ready)
+        if cost <= 0:
+            return None
+        held = next(c for c in self.cause_in[x] if C["last"][c])
+        return {"event": ev["id"][x], "kind": CAUSE_KINDS[C["kind"][held]], "gate": GATES[C["gate"][held]],
+                "by": ev["id"][C["from"][held]], "cost_ps": cost}
+
+    def chains(self, q):
+        """Every result tile's chain (§3.4): a DRAIN or COMBINE into L2, the Combiner's write of a command's result.
+        Back: every operand reaches DRAM, so each event the data edges end at, walked back, is a DMA Load. Forward:
+        the result reaches L3 (an event writing its tile there), and a result the program stores (a store step of its
+        tile) reaches its DMA Store. And each event of the chain its data was
+        ready for but an order or credit gate held: a bubble, with its cost. Incomplete chains first."""
+        if self.dflow is None:
+            raise BadQuery("the run recorded no transactions")
+        limit = _int(q, "limit", DEFAULT_LIMIT, lo=1, hi=MAX_ROWS)
+        if self.causes is None:
+            return {"causes": False, "note": self.causes_note, "results": [], "complete": 0, "incomplete": 0,
+                    "bubbles": 0, "truncated": False}
+        D, ev = self.dflow, self.dflow["events"]
+        kinds, layers = D["kinds"], D["layers"]
+        k = lambda name: kinds.index(name) if name in kinds else None   # noqa: E731
+        lay = lambda name: layers.index(name) if name in layers else None   # noqa: E731
+        results = [x for x in range(D["n"]) if ev["kind"][x] in (k("DRAIN"), k("COMBINE")) and ev["dst"][x] == lay("l2")]
+        dma, dram, l3 = k("DMA"), lay("dram"), lay("l3")
+        # What the program stores, from its store steps: not from the Store events, so a Store the record lacks
+        # leaves its result's chain incomplete instead of making the result look unstored.
+        S, sk = D["steps"], D["step_kinds"]
+        store = sk.index("store") if "store" in sk else None
+        stored = {S["tile"][a] for a in range(D["ns"]) if S["kind"][a] == store and S["tile"][a] != NONE32}
+        data = CAUSE_KINDS.index("data")
+        out, bubbles = [], set()
+        for r in results:
+            back = self._reach(r, True)
+            # Where the data edges end: an event with none in. Complete only at a DMA Load from DRAM.
+            ends = [x for x in back if not any(self.causes["kind"][c] == data for c in self.cause_in[x])]
+            loads = {x for x in ends if ev["kind"][x] == dma and ev["src"][x] == dram}
+            missing = sorted(set(ends) - loads, key=lambda x: (ev["cycle"][x], x))
+            # And every event walked back must descend from an end: a branch that loops with no end (a cycle) reaches
+            # none, though another branch's Load ends the walk. Forward from the ends, within the walk; the events no
+            # end reaches are the loop (with no end at all, the whole walk, the result included).
+            fed, todo = set(ends), list(ends)
+            while todo:
+                x = todo.pop()
+                for c in self.cause_out[x]:
+                    y = self.causes["to"][c]
+                    if self.causes["kind"][c] == data and y in back and y not in fed:
+                        fed.add(y)
+                        todo.append(y)
+            missing = sorted(set(missing) | (back - fed), key=lambda x: (ev["cycle"][x], x))
+            fwd = self._reach(r, False)
+            by_time = lambda xs: sorted(xs, key=lambda x: (ev["cycle"][x], x))   # noqa: E731
+            # Its own tile's L3 write and Store: not another result's, which its data may go on to feed. An untiled
+            # result names no tile of its own, so it reaches neither, and is not complete.
+            tile = ev["tile"][r]
+            is_stored = tile != NONE32 and tile in stored
+            reaches_dram = tile != NONE32 and any(ev["kind"][x] == dma and ev["dst"][x] == dram and ev["tile"][x] == tile
+                                                  for x in fwd)
+            reaches_l3 = tile != NONE32 and any(ev["dst"][x] == l3 and ev["tile"][x] == tile for x in fwd)
+            bs = [b for b in (self._bubble(x) for x in sorted(back | fwd, key=lambda x: (ev["cycle"][x], x))) if b]
+            bubbles.update(b["event"] for b in bs)   # one wait, though several results' chains pass it
+            ok = not missing and reaches_l3 and (reaches_dram or not is_stored)
+            # Forward, where it stops short: the events its data edges end at, when they reach no L3 write or no Store.
+            short = [] if reaches_l3 and (reaches_dram or not is_stored) else \
+                by_time(x for x in fwd if not any(self.causes["kind"][c] == data for c in self.cause_out[x]))
+            out.append({"event": self._event(r), "complete": ok, "back_events": len(back),
+                        "missing": [{**self._event(x), "dir": "back"} for x in missing] +
+                                   [{**self._event(x), "dir": "fwd"} for x in short],
+                        "stored": is_stored, "reaches_l3": reaches_l3, "reaches_dram": reaches_dram, "bubbles": bs})
+        out.sort(key=lambda x: (x["complete"], x["event"]["t0_ps"], x["event"]["id"]))
+        n_ok = sum(1 for x in out if x["complete"])
+        return {"causes": True, "note": None, "results": out[:limit], "complete": n_ok, "incomplete": len(out) - n_ok,
+                "bubbles": len(bubbles), "truncated": len(out) > limit}
 
     # ------------------------------------------------------------------ the map's window
     def totals(self, q):
