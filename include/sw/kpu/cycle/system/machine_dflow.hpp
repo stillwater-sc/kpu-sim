@@ -28,11 +28,15 @@
 // stream's and a vector command's operands are several slots, so they keep none. The occupancy view rebuilds each
 // slot's holdings from them (placement is behavior, ADR 0004 §5).
 //
-// THE CAUSES (version 8; #1023 step 3b; cycle/cause.hpp). Each transaction carries its identity on its node and what
-// opened its gates, as its component recorded them while it ran. An event's cause names the event of the same node and
-// identity (a BlockMover's span, a Streamer command, a Combiner result); a gate no item opened, or one whose item made
-// no event (a panel unit's, step 3c's DMA and mesh), has no edge. A gate is `last` when it opened in the clock its event
-// started: it held the event until then. Nothing is inferred from tile identity or order.
+// THE CAUSES (version 8; #1023 steps 3b and 3c; cycle/cause.hpp). Each transaction carries its identity and what opened
+// its gates, as its component recorded them while it ran. An event's cause names the event of the same node and
+// identity (a DMA engine's span, a send, a BlockMover's span, a Streamer command, a Combiner result): the node its
+// reference names, or the waiter's when it names none. A Store's push to its engine makes no event (its engine's DMA is
+// the Store's): a Store's data cause, which names it, is the push's own, the item that put the tile in the edge node's
+// slot. A credit or order cause that names a push (its slot's last reader, or a send's previous item) has no edge: the
+// engine can start its Store after the push has finished, so the Store's event is not the push's.
+// A gate no item opened, or one whose item made no event (a panel unit's), has no edge. A gate is `last` when it opened
+// in the clock its event started: it held the event until then. Nothing is inferred from tile identity or order.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -46,6 +50,7 @@
 
 #include <algorithm>
 #include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -222,9 +227,17 @@ inline program::record::DflowMeshRecord machine_dflow(const program::csp::Distri
 
     const std::vector<MachineTransaction> tx = machine_transactions(m, plan.program);
     const std::vector<Picoseconds> hop_end = mesh_hop_ends(tx);
-    // Each transaction's event (none: it made no event), and the event of each identity on its node.
+    // Each transaction's event (none: it made no event), the event of each identity, and the push of each identity that
+    // made none (a Store's push to its engine).
+    using Key = std::tuple<std::uint32_t, std::uint8_t, std::uint32_t, std::uint32_t>;
+    const auto key = [](const EventRef& ref, std::optional<std::uint32_t> here) -> std::optional<Key> {
+        const std::uint32_t n = ref.node != EventRef::kHere ? ref.node : here ? *here : EventRef::kHere;
+        if (!ref || n == EventRef::kHere) return std::nullopt;
+        return Key{n, static_cast<std::uint8_t>(ref.unit), ref.port, ref.index};
+    };
     std::vector<std::uint64_t> event_of(tx.size(), R::kNone64);
-    std::map<std::tuple<std::uint32_t, std::uint8_t, std::uint32_t, std::uint32_t>, std::uint64_t> by_ref;
+    std::map<Key, std::uint64_t> by_ref;
+    std::map<Key, std::size_t> pushes;
     for (std::size_t ti = 0; ti < tx.size(); ++ti) {
         const MachineTransaction& t = tx[ti];
         const std::size_t made = r.events.size();   // the event this transaction makes, if its kind makes one
@@ -276,22 +289,37 @@ inline program::record::DflowMeshRecord machine_dflow(const program::csp::Distri
         }
         // DMA_FILL has no program action on a mesh; MESH_RECV is its push's MESH (or its Load's DMA);
         // STORE_PUSH is its engine's DMA.
-        if (r.events.size() == made) continue;
+        const auto k = key(t.ref, t.node);
+        if (r.events.size() == made) {
+            if (k && t.kind == "STORE_PUSH") pushes.emplace(*k, ti);
+            continue;
+        }
         event_of[ti] = made;
-        if (t.ref && t.node)   // an identity's first event is its own (the Combiner writes a command's result once)
-            by_ref.emplace(std::make_tuple(*t.node, static_cast<std::uint8_t>(t.ref.unit), t.ref.port, t.ref.index), made);
+        if (k) by_ref.emplace(*k, made);   // an identity's first event is its own (the Combiner writes a command's result once)
     }
     // The causes: each event's gates, joined to the events that opened them.
     r.causes_recorded = true;
+    // The event an item made, or (a data cause naming a Store's push) the event that filled the slot it pushed from.
+    const auto opener = [&](const Cause& c, std::optional<std::uint32_t> here) -> std::optional<std::uint64_t> {
+        const auto k = key(c.by, here);
+        if (!k) return std::nullopt;
+        if (const auto f = by_ref.find(*k); f != by_ref.end()) return f->second;
+        const auto p = pushes.find(*k);
+        if (p == pushes.end() || c.kind != CauseKind::Data) return std::nullopt;
+        const MachineTransaction& push = tx[p->second];
+        for (const Cause& d : push.causes)
+            if (d.gate == Gate::Data && d.by)
+                if (const auto f = by_ref.find(key(d.by, push.node).value_or(Key{})); f != by_ref.end()) return f->second;
+        return std::nullopt;
+    };
     for (std::size_t ti = 0; ti < tx.size(); ++ti) {
         const MachineTransaction& t = tx[ti];
-        if (event_of[ti] == R::kNone64 || !t.node) continue;
+        if (event_of[ti] == R::kNone64) continue;
         const R::Event& to = r.events[event_of[ti]];
         for (const Cause& c : t.causes) {
-            if (!c.by) continue;
-            const auto f = by_ref.find(std::make_tuple(*t.node, static_cast<std::uint8_t>(c.by.unit), c.by.port, c.by.index));
-            if (f == by_ref.end() || f->second == event_of[ti]) continue;   // its item made no event
-            r.causes.push_back({f->second, event_of[ti], static_cast<std::uint8_t>(c.kind), static_cast<std::uint8_t>(c.gate),
+            const auto f = opener(c, t.node);
+            if (!f || *f == event_of[ti]) continue;   // no item opened it, or its item made no event
+            r.causes.push_back({*f, event_of[ti], static_cast<std::uint8_t>(c.kind), static_cast<std::uint8_t>(c.gate),
                                 static_cast<std::uint8_t>(c.at == to.cycle ? 1 : 0), c.at});
         }
     }

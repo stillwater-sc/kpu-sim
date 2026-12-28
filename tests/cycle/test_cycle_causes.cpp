@@ -27,6 +27,9 @@
 #include <cstdint>
 #include <fstream>
 #include <map>
+#include <optional>
+#include <set>
+#include <tuple>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -222,19 +225,93 @@ std::string text_of(const std::string& path) {
 }
 
 // `deck`: a deployment under tests/program/deploy, its file name.
-// The run's .dflow v8 record (step 3b): every cause the components recorded is an edge, none lost and none invented,
-// and a STREAM's or VECTOR's operand edge leads to the event that wrote that operand's tile.
+// The run's .dflow v8 record (steps 3b, 3c): every cause the components recorded is an edge, none lost and none
+// invented, and a STREAM's or VECTOR's operand edge leads to the event that wrote that operand's tile. Step 3c: the
+// chains reach DRAM. Every command that reads L2 has a chain of data edges back to a DMA Load, through the Move that
+// fed it and the hops that carried its tile; every DMA Store has a data edge (the item that put its tile in the edge
+// node's slot); and a Load into a slot used before waits for that slot's credit, from the slot's last reader.
 void check_record(const dist::DistributedProgram& p, const std::vector<std::size_t>& executed, const DistributedPlan& plan,
                   const pf::DeviceSpecification& d, DmmMachine& m) {
     namespace rec = sw::kpu::program::record;
     const rec::DflowMeshRecord r = machine_dflow(p, executed, plan, d, m, "kpu-sim test");
     REQUIRE(r.causes_recorded);
-    std::size_t named = 0;   // the components' causes that name an item: on a gemm or an add, every item makes an event
-    for (const MachineTransaction& t : machine_transactions(m, plan.program))
-        for (const Cause& c : t.causes) named += c.by ? 1 : 0;
+    // The components' causes that name an item, of the transactions that make events (a receive is its send's MESH or
+    // its Load's DMA, a Store's push its engine's DMA; a mesh program has no Fill). A data cause naming a Store's push
+    // is that push's own data cause, when it has one; a credit or order cause naming one has no edge.
+    const std::vector<MachineTransaction> tx = machine_transactions(m, plan.program);
+    using Key = std::tuple<std::uint32_t, std::uint8_t, std::uint32_t, std::uint32_t>;
+    const auto key = [](const EventRef& e, std::optional<std::uint32_t> here) {
+        return Key{e.node != EventRef::kHere ? e.node : here.value_or(EventRef::kHere), static_cast<std::uint8_t>(e.unit),
+                   e.port, e.index};
+    };
+    std::map<Key, const MachineTransaction*> push_of;
+    for (const MachineTransaction& t : tx)
+        if (t.kind == "STORE_PUSH") push_of[key(t.ref, t.node)] = &t;
+    std::size_t named = 0;
+    for (const MachineTransaction& t : tx) {
+        if (t.kind == "STORE_PUSH" || t.kind == "MESH_RECV" || t.kind == "DMA_FILL") continue;
+        for (const Cause& c : t.causes) {
+            if (!c.by) continue;
+            const auto push = push_of.find(key(c.by, t.node));
+            if (push == push_of.end()) ++named;
+            else if (c.kind == CauseKind::Data)
+                named += std::any_of(push->second->causes.begin(), push->second->causes.end(),
+                                      [](const Cause& d) { return d.gate == Gate::Data && d.by; }) ? 1 : 0;
+        }
+    }
     CHECK(r.causes.size() == named);
     const auto& kinds = rec::dflow7_event_kinds();
     const auto kind = [&](std::uint64_t e) { return kinds.at(r.events.at(e).kind); };
+    const auto& layers = rec::dflow7_layers();
+    const auto layer = [&](std::uint8_t l) { return l < layers.size() ? std::string(layers[l]) : std::string("-"); };
+    // Each event's data edges in, and its credit edges in.
+    std::vector<std::vector<std::uint64_t>> data_in(r.events.size());
+    std::vector<std::size_t> credits_in(r.events.size(), 0);
+    for (const auto& c : r.causes) {
+        const std::string k = rec::dflow8_cause_kinds().at(c.kind);
+        if (k == "data") data_in[c.to].push_back(c.from);
+        else if (k == "credit") ++credits_in[c.to];
+    }
+    // From a command that reads L2, back along data edges, to a DMA Load (dram -> l3).
+    const auto reaches_dram = [&](std::uint64_t e) {
+        std::vector<std::uint64_t> todo{e};
+        std::set<std::uint64_t> seen;
+        while (!todo.empty()) {
+            const std::uint64_t x = todo.back();
+            todo.pop_back();
+            if (!seen.insert(x).second) continue;
+            if (kind(x) == "DMA" && layer(r.events[x].src) == "dram") return true;
+            for (const std::uint64_t f : data_in[x]) todo.push_back(f);
+        }
+        return false;
+    };
+    std::size_t chains = 0, stores = 0, reloads = 0, reload_credits = 0;
+    std::set<std::uint64_t> used_slots;   // the L3 slots a DMA Load filled before
+    for (std::uint64_t e = 0; e < r.events.size(); ++e) {
+        const auto& ev = r.events[e];
+        if ((kind(e) == "STREAM" || kind(e) == "VECTOR") && layer(ev.src) == "l2") {
+            ++chains;
+            CHECK(reaches_dram(e));
+        }
+        if (kind(e) == "DMA" && layer(ev.dst) == "dram") {
+            ++stores;
+            CHECK(data_in[e].size() == 1);
+        }
+        if (kind(e) == "DMA" && layer(ev.src) == "dram") {
+            if (!used_slots.insert(ev.dst_addr).second) {   // its credit came back from the slot's last reader
+                ++reloads;
+                CHECK(credits_in[e] <= 1);
+                reload_credits += credits_in[e];
+            }
+        }
+    }
+    CHECK(chains > 0);
+    // Every Store the program ran is a DMA event with its data edge (the ladder's first rungs store nothing).
+    std::size_t program_stores = 0;
+    for (const std::size_t ai : executed) program_stores += p.actions.at(ai).kind == dist::MeshAction::Kind::Store ? 1 : 0;
+    CHECK(stores == program_stores);
+    CHECK(reload_credits == reloads);   // no Load's slot was last read by a Store's push, on these programs
+    UNSCOPED_INFO("chains " << chains << ", stores " << stores << ", reloads " << reloads);
     std::size_t streams = 0;
     for (const auto& c : r.causes) {
         const auto& to = r.events.at(c.to);

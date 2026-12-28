@@ -23,6 +23,8 @@
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 // ============================================================================
 
+#include <sw/kpu/cycle/cause.hpp>
+
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -45,12 +47,16 @@ struct MeshBeat {
     // A Store's beat, from an edge node to the DMA engine that writes it to DRAM: the periphery takes
     // it to that engine, not to a slot (#618 step 4). None: a beat for `node`'s slot.
     std::optional<std::uint32_t> engine = std::nullopt;
+    // The item that sent it, naming its node (cause.hpp; #1023 step 3c): a send, a DMA engine's Load, or the drain's
+    // Writeback. The slot it fills keeps it as the residency's producer.
+    EventRef by{};
 };
 
 struct MeshCredit {
     std::uint64_t id = 0;
     std::uint32_t slot = 0;          // the slot, at the credit link's sender, that is free again
     std::uint32_t to = 0;            // the slot's producer: the source of the beats that filled it
+    EventRef by{};                   // the residency's last reader, naming its node (cause.hpp; #1023 step 3c)
 };
 
 }  // namespace sw::kpu::cycle

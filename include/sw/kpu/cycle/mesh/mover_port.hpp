@@ -21,6 +21,9 @@
 //     receive port's does: a producer of the slot, under the slot's credit, which the mover holds (it
 //     waits for it before its Writeback starts, block_mover.hpp). When the residency's last read frees
 //     the slot, its credit comes back here and goes on to the mover.
+// CAUSES (cause.hpp; #1023 step 3c). A Read's beats carry its slot's producer and when the slot became READY: the Move's
+// data gate. Its finished read names the Move that asked, so the slot's credit does when it is the last. A Write's
+// beats name the Writeback, the slot's producer, and its slot's credit comes back naming the residency's last reader.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -35,6 +38,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <tuple>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -108,7 +112,7 @@ public:
         if (cfg_.write_port && credits_) {
             if (const auto freed = store_->credit(*cfg_.write_port)) {
                 if (credits_->can_push(now)) {
-                    credits_->push(now, SlotCredit{++credit_id_, freed->slot, {}});   // its cause: #1023 step 3c
+                    credits_->push(now, SlotCredit{++credit_id_, freed->slot, freed->by});   // its last reader
                     store_->take_credit(*cfg_.write_port);
                     moved = true;
                 } else {
@@ -187,13 +191,15 @@ private:
                 b.first = sent_ == 0;
                 sent_ += bus;
                 b.last = sent_ == req_->bytes;
+                std::tie(b.by, b.at) = store_->ready_cause(r.slot);   // the item that filled the slot, and when
                 mover_data_->push(now, std::move(b));
                 moved = true;
                 if (sent_ == req_->bytes) {
                     served_ += req_->bytes;
+                    const EventRef reader = req_->by.at_node(store_->config().node);
                     req_.reset();
                     if (served_ == r.bytes) {
-                        store_->finish_read(r.slot, r.tile);
+                        store_->finish_read(r.slot, r.tile, reader);
                         served_ = 0;
                         ++read_head_;
                     }
@@ -255,7 +261,7 @@ private:
                                             splitting_->bytes.begin() + split_ + kMeshBeatBytes);
             store_->write(*cfg_.write_port,
                           MeshBeat{++beat_id_, store_->config().node, x.slot, x.tile, off, x.bytes, x.reads, cfg_.source,
-                                   std::move(piece), std::nullopt});
+                                   std::move(piece), std::nullopt, splitting_->by.at_node(store_->config().node)});
             moved = true;
             if ((written_ += kMeshBeatBytes) == x.bytes) {
                 written_ = 0;

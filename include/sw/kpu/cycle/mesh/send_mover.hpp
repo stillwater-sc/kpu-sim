@@ -20,6 +20,11 @@
 // COUNTERS. A send is an item: accepted when it starts, completed after its last beat. A cycle it
 // pushes a beat is busy.
 //
+// CAUSES (cause.hpp; #1023 step 3c). A send's gates are its order (the send before it), its data (its source slot READY:
+// the item that filled it) and its credit (the destination slot's, from that residency's last reader; none for a credit
+// held at the start, or a Store's send). Its beats name it, so the slot they fill keeps it as its producer, and its
+// finished read names it, so the source slot's credit does when it is the last.
+//
 // The mover never reorders its sends, never picks a slot and never forwards on its own: a forwarded
 // tile is a send the program states.
 //
@@ -35,6 +40,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -94,6 +100,7 @@ public:
             throw std::logic_error("cycle::SendMover " + name() + ": not connected");
         while (credits_ && credits_->can_pop(now)) {
             const MeshCredit c = credits_->pop(now);
+            credit_cause_[c.slot] = {c.by, domain().edge(now)};   // its cause, and when it came
             if (c.to != source_)
                 throw std::logic_error("cycle::SendMover " + name() + ": a credit for source " + std::to_string(c.to) +
                                        ", not its own (" + std::to_string(source_) + ")");
@@ -119,7 +126,23 @@ public:
             requested_ = sent_ = 0;
             size_ = store_->tile_bytes(s.from_slot);
             counters().accept();
-            spans_.push_back({next_, now, std::nullopt});
+            Span sp;
+            sp.send = next_;
+            sp.started = now;
+            if (!spans_.empty())
+                sp.causes.push_back({CauseKind::Order, Gate::Order, self(spans_.size() - 1),
+                                     domain().edge(*spans_.back().completed + 1)});
+            else
+                sp.causes.push_back({CauseKind::Order, Gate::Order, {}, domain().edge(0)});
+            const auto [by, at] = store_->ready_cause(s.from_slot);
+            sp.causes.push_back({CauseKind::Data, Gate::Data, by, at});
+            if (!s.to_engine) {
+                const auto c = credit_cause_.find(s.to_slot);
+                sp.causes.push_back({CauseKind::Credit, Gate::Credit, c == credit_cause_.end() ? EventRef{} : c->second.first,
+                                     c == credit_cause_.end() ? domain().edge(0) : c->second.second});
+                if (c != credit_cause_.end()) credit_cause_.erase(c);
+            }
+            spans_.push_back(std::move(sp));
         }
         // The residency's reads are the program's: a source freed before this send's last beat had
         // fewer reads stated than it has readers. Refuse it rather than read a free slot.
@@ -134,13 +157,13 @@ public:
         if (buffer_ && out_->can_push(now)) {
             const std::uint32_t n = static_cast<std::uint32_t>(buffer_->bytes.size());
             out_->push(now, MeshBeat{next_id_++, s.to_node, s.to_slot, s.tile, buffer_->offset, size_, s.reads, source_,
-                                     std::move(buffer_->bytes), s.to_engine});
+                                     std::move(buffer_->bytes), s.to_engine, self(spans_.size() - 1)});
             buffer_.reset();
             sent_ += n;
             moved = true;
         }
         if (sent_ == size_) {
-            store_->finish_read(s.from_slot, s.tile);
+            store_->finish_read(s.from_slot, s.tile, self(spans_.size() - 1));
             counters().complete();
             spans_.back().completed = now;
             counters().busy();
@@ -165,7 +188,12 @@ public:
         std::size_t send = 0;
         Cycle started = 0;
         std::optional<Cycle> completed;
+        std::vector<Cause> causes;   // its order, data and (a send to a slot) credit gates (cause.hpp)
     };
+    // Its span `i` (cause.hpp): a Send of its side (its read port, N, E, S, W = 0..3), naming its node.
+    [[nodiscard]] EventRef self(std::size_t i) const {
+        return {EventRef::Unit::Send, reader_, static_cast<std::uint32_t>(i), store_->config().node};
+    }
     [[nodiscard]] const std::vector<Span>& spans() const { return spans_; }
     [[nodiscard]] const std::vector<Send>& program() const { return csp_; }
     [[nodiscard]] bool holds_credit(std::uint32_t slot) const { return held_.count(slot) != 0; }
@@ -193,6 +221,7 @@ private:
         buffer_.reset();
         next_id_ = 1;
         spans_.clear();
+        credit_cause_.clear();
     }
 
     MeshSlots* store_;
@@ -209,6 +238,7 @@ private:
     std::uint32_t requested_ = 0, sent_ = 0, size_ = 0;   // the send's bytes asked for and sent, of its tile's
     std::uint64_t next_id_ = 1;
     std::vector<Span> spans_;
+    std::map<std::uint32_t, std::pair<EventRef, Picoseconds>> credit_cause_;   // a held credit's: by whom, and when
 };
 
 }  // namespace sw::kpu::cycle

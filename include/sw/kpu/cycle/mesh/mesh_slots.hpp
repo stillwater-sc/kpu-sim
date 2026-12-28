@@ -34,6 +34,10 @@
 // COUNTERS. A tile is an item: it arrives when it is placed or its first beat lands, and completes
 // when its last read frees the slot. So the occupancy is the live slots.
 //
+// CAUSES (cause.hpp; #1023 step 3c). A residency keeps its producer, the item its beats name, and when it became READY
+// (the first clock a reader sees it): what a read's data gate names. Each finished read names its reader, and the
+// last one's reference goes up in the slot's credit, to the producer that waits for it.
+//
 
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -96,7 +100,12 @@ public:
         if (s.state != SlotState::Free) throw std::logic_error(where() + ": place into live slot " + std::to_string(slot));
         if (bytes.empty() || bytes.size() > cfg_.slot_bytes)
             throw std::invalid_argument(where() + ": place a tile of 1.." + std::to_string(cfg_.slot_bytes) + " bytes");
-        s = Slot{SlotState::Ready, tile, static_cast<std::uint32_t>(bytes.size()), reads, std::nullopt, 0, std::move(bytes), {}};
+        s = Slot{};
+        s.state = SlotState::Ready;
+        s.tile = tile;
+        s.tile_bytes = static_cast<std::uint32_t>(bytes.size());
+        s.reads = reads;
+        s.bytes = std::move(bytes);   // no producer: no credit, and its readers' data gates name none
         counters().accept();
     }
 
@@ -119,6 +128,7 @@ public:
     struct Freed {
         std::uint32_t slot = 0;
         std::uint32_t source = 0;
+        EventRef by{};   // its last reader, naming its node
     };
     // The next credit queued for `port`, freed by a commit before this cycle.
     [[nodiscard]] std::optional<Freed> credit(std::uint32_t port) const {
@@ -136,8 +146,17 @@ public:
     [[nodiscard]] std::uint32_t tile_bytes(std::uint32_t slot) const { return slots_.at(slot).tile_bytes; }
     [[nodiscard]] std::uint32_t reads_left(std::uint32_t slot) const { return slots_.at(slot).reads; }
     [[nodiscard]] const std::vector<std::uint8_t>& bytes(std::uint32_t slot) const { return slots_.at(slot).bytes; }
-    // One read of the tile in `slot` is done (staged; the slot frees at commit if it was the last).
-    void finish_read(std::uint32_t slot, std::uint64_t tile) { staged_reads_.push_back({slot, tile}); }
+    // The item that filled `slot` (naming its node; none: placed, or no producer recorded it), and the edge of the
+    // first clock a reader saw it READY: a read's data gate.
+    [[nodiscard]] std::pair<EventRef, Picoseconds> ready_cause(std::uint32_t slot) const {
+        const Slot& s = slots_.at(slot);
+        return {s.by, s.ready_at};
+    }
+    // One read of the tile in `slot` is done, by `reader` (naming its node) (staged; the slot frees at commit if it
+    // was the last, and its credit names the reader).
+    void finish_read(std::uint32_t slot, std::uint64_t tile, EventRef reader = {}) {
+        staged_reads_.push_back({slot, tile, reader});
+    }
 
     // ---- the reading movers' side: each its own port, one beat request at a time.
     // A mover's read port, at construction (before the run). Its number is the mover's role on the
@@ -176,15 +195,17 @@ public:
 
     void commit(Cycle now) override {
         arbitrate(now);
-        std::sort(staged_reads_.begin(), staged_reads_.end());
-        for (const auto& [slot, tile] : staged_reads_) {
+        std::stable_sort(staged_reads_.begin(), staged_reads_.end(), [](const StagedRead& x, const StagedRead& y) {
+            return std::make_pair(x.slot, x.tile) < std::make_pair(y.slot, y.tile);
+        });
+        for (const auto& [slot, tile, reader] : staged_reads_) {
             Slot& s = at(slot, "read");
             if (s.state != SlotState::Ready || s.tile != tile)
                 throw std::logic_error(where() + ": a read of tile " + std::to_string(tile) + " from slot " +
                                        std::to_string(slot) + ", which does not hold it ready");
             if (s.reads == 0) continue;          // `reads 0`: held to the end, however often it is read
             if (--s.reads > 0) continue;
-            if (s.producer) credits_[*s.producer].push_back({slot, s.source});
+            if (s.producer) credits_[*s.producer].push_back({slot, s.source, reader});
             s = Slot{};
             counters().complete();
         }
@@ -232,6 +253,13 @@ private:
         std::uint32_t source = 0;                // the beats' sender, which the credit names
         std::vector<std::uint8_t> bytes;
         std::vector<bool> landed;                // per beat, while filling
+        EventRef by{};                           // its producer, as its beats name it (cause.hpp)
+        Picoseconds ready_at = 0;                // the edge of the first clock a reader sees it READY
+    };
+    struct StagedRead {
+        std::uint32_t slot = 0;
+        std::uint64_t tile = 0;
+        EventRef reader{};
     };
     struct ReadRequest {
         std::uint32_t slot = 0;
@@ -271,7 +299,7 @@ private:
             (writer ? writes : reads).push_back(id);
         }
         for (std::uint32_t p : writes) {
-            land(p, *pending_writes_[p]);
+            land(p, *pending_writes_[p], now);
             ++banks_[bank_of(pending_writes_[p]->slot)].writes;
             pending_writes_[p].reset();
         }
@@ -301,7 +329,7 @@ private:
         return slots_[slot];
     }
 
-    void land(std::uint32_t port, const MeshBeat& b) {
+    void land(std::uint32_t port, const MeshBeat& b, Cycle now) {
         const std::string beat = "beat " + std::to_string(b.id) + " of tile " + std::to_string(b.tile);
         if (b.node != cfg_.node)
             throw std::logic_error(where() + ": " + beat + " is for node " + std::to_string(b.node) +
@@ -312,8 +340,16 @@ private:
             throw std::logic_error(where() + ": " + beat + " is outside its tile");
         if (s.state == SlotState::Free) {
             const std::uint32_t beats = (b.tile_bytes + kMeshBeatBytes - 1) / kMeshBeatBytes;
-            s = Slot{SlotState::Filling, b.tile, b.tile_bytes, b.reads, port, b.source,
-                     std::vector<std::uint8_t>(b.tile_bytes), std::vector<bool>(beats, false)};
+            s = Slot{};
+            s.state = SlotState::Filling;
+            s.tile = b.tile;
+            s.tile_bytes = b.tile_bytes;
+            s.reads = b.reads;
+            s.producer = port;
+            s.source = b.source;
+            s.bytes.assign(b.tile_bytes, 0);
+            s.landed.assign(beats, false);
+            s.by = b.by;
             counters().accept();
         } else if (s.state == SlotState::Ready || s.tile != b.tile || s.producer != port || s.source != b.source) {
             throw std::logic_error(where() + ": " + beat + " into slot " + std::to_string(b.slot) + ", live with tile " +
@@ -328,6 +364,7 @@ private:
         if (std::all_of(s.landed.begin(), s.landed.end(), [](bool x) { return x; })) {
             s.state = SlotState::Ready;
             s.landed.clear();
+            s.ready_at = domain().edge(now + 1);   // landed at this commit: its readers see it next clock
         }
     }
 
@@ -349,7 +386,7 @@ private:
     std::vector<std::optional<Granted>> granted_;           // per reading mover: its beat, to take
     std::vector<bool> attached_;
     std::vector<BankStats> banks_;
-    std::vector<std::pair<std::uint32_t, std::uint64_t>> staged_reads_;   // finished reads
+    std::vector<StagedRead> staged_reads_;   // finished reads
 };
 
 }  // namespace sw::kpu::cycle

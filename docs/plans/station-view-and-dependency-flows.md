@@ -270,9 +270,20 @@ with their records.
        is the event's start; and every STREAM or VECTOR that reads L2 names the writer of its A operand. (A command's
        other operands are checked against the program in `test_cycle_causes`: the record does not say how many a
        command has.)
-   - **3c, the rest of the chain.** The L3 tile, the DMA engines and the mesh's send and receive ports carry causes
-     too: a Move's data gate (its tile's arrival in L3, by a DMA or a MESH hop), a Writeback's L3 credit, a Store's
-     and a hop's. Then a result tile's chain reaches DRAM.
+   - **3c, the rest of the chain** (built). The mesh node's L3 (`MeshSlots`), the DMA engines and ports, and the
+     mesh's send movers, receive ports and mover ports carry causes too. Then a result tile's chain reaches DRAM.
+     - **What they record:** a Move's data gate (its L3 slot READY: the DMA Load, MESH hop or Writeback that filled
+       it), a Writeback's L3 credit, a send's order, data and credit, a DMA Load's credit and a DMA Store's data.
+     - **The tokens:** each mesh beat names the item that sent it, and the slot keeps it as its residency's producer
+       with the clock it became READY. Each finished read names its reader, and the last one goes up in the slot's
+       credit.
+     - **Across nodes:** an `EventRef` that leaves its node names it (`EventRef::node`; a DMA engine's names the
+       periphery), and two units join: Send and Dma.
+     - **A Store's push** makes no event: the engine's DMA is the Store's. So a Store's data cause, which names the
+       push, is the push's own data cause, and a credit or order cause naming a push has no edge.
+     - **No format change:** the gates are version 8's. `test_cycle_causes` follows every command that reads L2 back
+       along data edges to a DMA Load, and requires a data edge for every Store and a credit edge for every Load into
+       a slot a Load used before. The single-tile system's `L3Tile` is not in the mesh record, and records none.
 4. **The server's windows.** `stations`, `value`, `chain`, `chains` in `machine.py`, with tests in
    `test_machine_windows.py`. The Machine view's flow lens draws `chain`'s cause edges.
 5. **The chain check.** `tools/trace/chain_check.py`, and ctest on the ladder and the three int8 matmuls.

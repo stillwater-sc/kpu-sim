@@ -126,11 +126,14 @@ public:
         std::size_t write_window = 0;          // writes in flight; 0 = `window` (last: older positional
                                                // initializers keep their meaning)
     };
-    // When each command started and completed, for the tests.
+    // When each command started and completed, for the tests; and what opened its gates (cause.hpp; #1023 step 3c): a
+    // Load's or Fill's slot credit (from the residency's last reader; none for a credit held at the start), and a
+    // Store's data (its first beat into the store buffer, which names the send that ejected it).
     struct Span {
         std::uint64_t ticket = 0;
         Cycle started = 0;
         std::optional<Cycle> completed;
+        std::vector<Cause> causes;
     };
 
     DmaEngine(std::string name, Domain& d, Config cfg, const L3Program& program)
@@ -183,6 +186,7 @@ public:
                 throw std::logic_error(where(now) + ": a credit for slot " + std::to_string(c.slot) +
                                        ", which it already holds or does not have");
             held_[c.slot] = true;
+            credit_cause_[c.slot] = {c.by, domain().edge(now)};   // its cause, and when it came
             moved = true;
         }
         // 2. The oldest DRAM response, always taken.
@@ -220,6 +224,7 @@ public:
                 b.slot = c.action.slot;
                 b.offset = c.sent * kL3BeatBytes;
                 b.tile_bytes = c.action.bytes;
+                b.by = self(c.span);
                 b.bytes.assign(c.action.data.begin() + b.offset, c.action.data.begin() + b.offset + kL3BeatBytes);
                 to_l3_->push(now, std::move(b));
                 ++c.sent;
@@ -238,6 +243,7 @@ public:
                 b.slot = c.action.slot;
                 b.offset = it->second.offset;
                 b.tile_bytes = c.action.bytes;
+                b.by = self(c.span);
                 b.bytes = std::move(landed_.front().bytes);
                 const std::uint64_t id = landed_.front().id;
                 landed_.pop_front();
@@ -260,6 +266,7 @@ public:
                     throw std::logic_error(where(now) + ": an ejected beat of action " + std::to_string(b.ticket) +
                                            " (slot " + std::to_string(b.slot) + ", " + std::to_string(b.tile_bytes) +
                                            " bytes), which is not one of its Stores");
+                note_store_data(now, commands_[t->second], b.by);
                 staged_.push_back(std::move(b));
                 if (events_) events_->store_buffer(engine_, domain().edge(now), staged_.size());
                 moved = true;
@@ -290,7 +297,16 @@ public:
             if (c.action.kind != L3Action::Kind::Store) held_[c.action.slot] = false;
             c.started = true;
             active_.insert(std::upper_bound(active_.begin(), active_.end(), *pick), *pick);
-            spans_.push_back({c.ticket, now, std::nullopt});
+            Span sp;
+            sp.ticket = c.ticket;
+            sp.started = now;
+            if (c.action.kind != L3Action::Kind::Store) {
+                const auto& [by, at] = credit_cause_[c.action.slot];
+                sp.causes.push_back({CauseKind::Credit, Gate::Credit, by, at});
+            } else if (c.data) {
+                sp.causes.push_back(*c.data);   // its first beat came before it started
+            }
+            spans_.push_back(std::move(sp));
             c.span = spans_.size() - 1;
             if (events_) events_->action_started(engine_, domain().edge(now), c.ticket, c.action);
             counters().accept();
@@ -361,6 +377,7 @@ private:
         std::uint32_t sent = 0, done = 0;   // bursts
         std::vector<bool> sent_beats;       // a Store's: which of its beats have been written
         std::size_t span = 0;
+        std::optional<Cause> data;          // a Store's data gate, held until it starts (note_store_data)
         // A gather's or scatter's indices: the bursts sent and landed, and each row's index.
         std::uint32_t index_sent = 0, index_done = 0;
         bool started = false;
@@ -576,6 +593,23 @@ private:
         return std::nullopt;
     }
 
+    // Its span `i` (cause.hpp): a Dma item of the periphery. Its port is the engine's number, which only its DmaPort
+    // knows (flow.engine): the port names it on the beats it takes.
+    [[nodiscard]] EventRef self(std::size_t i) const {
+        return {EventRef::Unit::Dma, 0, static_cast<std::uint32_t>(i), EventRef::kPeriphery};
+    }
+    // A Store's first beat into the store buffer: its data gate, opened by the send that ejected it.
+    void note_store_data(Cycle now, Command& c, const EventRef& by) {
+        const Cause d{CauseKind::Data, Gate::Data, by, domain().edge(now)};
+        if (!c.started) {
+            if (!c.data) c.data = d;
+            return;
+        }
+        auto& causes = spans_[c.span].causes;
+        if (std::none_of(causes.begin(), causes.end(), [](const Cause& x) { return x.gate == Gate::Data; }))
+            causes.push_back(d);
+    }
+
     void clear() {
         for (Command& c : commands_) {
             c.sent = c.done = 0;
@@ -583,9 +617,11 @@ private:
             c.span = 0;
             c.index_sent = c.index_done = 0;
             c.started = false;
+            c.data.reset();
             c.index.assign(c.action.rows ? c.action.rows->rows : 0, 0);
         }
         held_ = initial_;
+        credit_cause_.assign(config_.slots, {});
         next_ = 0;
         active_.clear();
         staged_.clear();
@@ -602,6 +638,7 @@ private:
     std::vector<Command> commands_;
     std::unordered_map<std::size_t, std::size_t> by_ticket_;   // a Load's or Store's action -> its command
     std::vector<bool> held_;                                   // the slot credits it holds
+    std::vector<std::pair<EventRef, Picoseconds>> credit_cause_;   // each held credit's: by whom, and when
     std::size_t next_ = 0;                                     // the next command to start
     std::vector<std::size_t> active_;                          // started, not complete, in the program's order
     std::deque<L3Beat> staged_;                                // the store buffer

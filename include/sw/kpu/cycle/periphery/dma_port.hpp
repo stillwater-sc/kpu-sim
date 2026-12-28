@@ -16,6 +16,9 @@
 //     of two channels, interleaved on the ring, each go to their own Store. The engine's store buffer
 //     drains them (matched by action, dma_engine.hpp), so the edge node needs no slot credit.
 // It moves at most one of each a cycle.
+// CAUSES (cause.hpp; #1023 step 3c). It passes each token's reference on: a Load's beat names the engine's span (the
+// port names the engine, which only its flow knows), a credit the residency's last reader, and a Store's beat the send
+// that ejected it.
 //
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -119,8 +122,10 @@ public:
                     throw std::logic_error(where(now) + ": a beat of action " + std::to_string(b.ticket) +
                                            ", not one of its Loads");
                 const Load& l = flow_.loads[it->second];
+                EventRef by = b.by;
+                if (by) by.port = flow_.engine;   // the engine's span, of this engine
                 to_ring_->push(now, MeshBeat{++id_, flow_.node, b.slot, l.tile, b.offset, b.tile_bytes, l.reads,
-                                             flow_.engine, std::move(b.bytes), std::nullopt});
+                                             flow_.engine, std::move(b.bytes), std::nullopt, by});
                 moved = true;
             } else {
                 waited = true;
@@ -132,7 +137,7 @@ public:
                 if (c.to != flow_.engine)
                     throw std::logic_error(where(now) + ": a credit for source " + std::to_string(c.to) + ", not engine " +
                                            std::to_string(flow_.engine));
-                engine_credits_->push(now, SlotCredit{++id_, c.slot, {}});   // its cause: #1023 step 3c
+                engine_credits_->push(now, SlotCredit{++id_, c.slot, c.by});   // its last reader
                 moved = true;
             } else {
                 waited = true;
@@ -161,6 +166,7 @@ public:
                 b.tile_bytes = st.bytes;
                 b.bytes = std::move(m.bytes);
                 b.bytes.resize(kL3BeatBytes, 0);
+                b.by = m.by;   // the send that ejected it
                 engine_stores_->push(now, std::move(b));
                 offset += kL3BeatBytes;
                 if (offset >= st.bytes) {

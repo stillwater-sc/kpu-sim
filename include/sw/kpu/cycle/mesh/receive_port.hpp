@@ -8,7 +8,8 @@
 // the slot the beat names. The slot was free under the credit this node granted; the write waits
 // only for its bank (mesh_slots.hpp), and while it waits the port takes nothing more off its link,
 // so the link's own credits hold the sender back. And each cycle it pushes at most one freed slot's credit back on its credit
-// link, the same adjacency reversed, to the slot's one producer: the send mover across the link.
+// link, the same adjacency reversed, to the slot's one producer: the send mover across the link. The credit names the
+// residency's last reader (cause.hpp; #1023 step 3c), the producer's credit gate.
 //
 // COUNTERS. A beat is an item, taken and written in the same cycle, so the port's completions are
 // its beats and its occupancy stays zero. Credits are not counted as items. A cycle it moves either
@@ -78,7 +79,7 @@ public:
         }
         if (const auto freed = store_->credit(port_)) {
             if (credits_->can_push(now)) {
-                credits_->push(now, MeshCredit{next_id_++, freed->slot, freed->source});
+                credits_->push(now, MeshCredit{next_id_++, freed->slot, freed->source, freed->by});   // its last reader
                 store_->take_credit(port_);
                 moved = true;
             } else if (!moved) {
