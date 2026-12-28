@@ -1203,13 +1203,15 @@ class MachineRun:
                 return out
             lane = self.lanes_of.get(block, [])
             at = ev["end"][e]
-            held = [r for r in self.residencies if r["lane"] in lane and r["slot"] == slot and
-                    (r["writer"] == e or r["reader"] == e or r["arrive"] <= at < r["release"])]
+            held = sorted((r for r in self.residencies if r["lane"] in lane and r["slot"] == slot and
+                           (r["writer"] == e or r["reader"] == e or r["arrive"] <= at < r["release"])),
+                          key=lambda r: r["arrive"])
             if not held:
                 out["note"] = f"{station} held no tile as event {eid} ended"
                 return out
-            own = [r for r in held if r["writer"] == e or r["reader"] == e]   # the tile it wrote or freed, before the next
-            tile = (own or held)[0]["tile"]
+            # a slot holds one tile at a time, in arrival order: the first is the tile the event freed or wrote, else the
+            # tile live as it ended
+            tile = held[0]["tile"]
         else:
             r = next((r for r in self.residencies or [] if r["writer"] == e), None)
             if r is not None:

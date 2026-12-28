@@ -944,6 +944,10 @@ class StationTest(unittest.TestCase):
         # The Move that freed L3 slot 1 as X[1,0] took it: the slot's value at the Move is the tile it read.
         self.assertEqual(r.value({"event": "2", "station": "d/l3/slots[1]"})["tile_name"], "X[0,0]")
         self.assertEqual(r.value({"event": "6", "station": "d/l3/slots[1]"})["tile_name"], "X[1,0]")
+        # The file's order is not the slot's: the reader orders a slot's residencies by arrival.
+        station_run(self.tmp, "reversed", residencies=list(reversed(bad(3, arrive=300))))
+        r = machine.open_run(self.tmp, "reversed")
+        self.assertEqual(r.value({"event": "2", "station": "d/l3/slots[1]"})["tile_name"], "X[0,0]")
         # A flag that is not a boolean, with its table there to read.
         build_run(self.tmp, "bad_flag", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS,
                   causes=CHAIN_CAUSES, tweak=lambda d: (add_stations(d), patch_json(
