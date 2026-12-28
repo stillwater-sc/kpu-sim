@@ -361,8 +361,8 @@ function paintArrows(g, ax) {
     const mx = (a.x0 + a.x1) / 2;
     g.beginPath(); g.moveTo(a.x0, a.y0); g.bezierCurveTo(mx, a.y0, mx, a.y1, a.x1, a.y1); g.stroke();
     g.setLineDash([]);
-    const d = a.x1 >= a.x0 ? -1 : 1;   // the head points along the arrow's last run
-    g.beginPath(); g.moveTo(a.x1, a.y1); g.lineTo(a.x1 + 5 * d, a.y1 - 3); g.lineTo(a.x1 + 5 * d, a.y1 + 3); g.closePath(); g.fill();
+    const [p0, p1, p2] = M.arrowHead(a);   // along the arrow's last run
+    g.beginPath(); g.moveTo(p0[0], p0[1]); g.lineTo(p1[0], p1[1]); g.lineTo(p2[0], p2[1]); g.closePath(); g.fill();
   }
   g.restore();
 }
@@ -385,6 +385,7 @@ function paintStrip(g, row, y, ax, rs) {
     S.hits.push({ kind: "bin", row, x0, x1: x0 + wpx, y0: y, y1: y + ROW_H, t, t1: t + bw, b, part });
   });
   g.restore();
+  if (S.lens) queueArrows(g, ax);   // a strip painted late covers the arrows across it: draw them on top again
 }
 
 function paintDetail(g, row, y, ax, st, ev) {

@@ -616,6 +616,19 @@ function causeArrows(edges, boxes, done) {
   return out;
 }
 
+// An arrow's head: a triangle at its end, along the curve's last run. The curve leaves and enters
+// horizontally, so the head is horizontal, except when the two ends share an x (a cause that ends
+// as its waiter starts, on another row), where the curve is vertical and so is the head.
+// [[x, y], [x, y], [x, y]].
+function arrowHead(a, len = 5, half = 3) {
+  if (a.x1 === a.x0 && a.y1 !== a.y0) {
+    const d = a.y1 > a.y0 ? -1 : 1;
+    return [[a.x1, a.y1], [a.x1 - half, a.y1 + len * d], [a.x1 + half, a.y1 + len * d]];
+  }
+  const d = a.x1 >= a.x0 ? -1 : 1;
+  return [[a.x1, a.y1], [a.x1 + len * d, a.y1 - half], [a.x1 + len * d, a.y1 + half]];
+}
+
 // The window to show one event in: it, with as much again on each side, at least `min` wide, inside
 // the run.
 function focusWindow(e, end, min) {
@@ -709,7 +722,7 @@ const Machine = { COUNTS, STALLS, LAYERS, tree, live, rowsByPlace, rowsByLayer, 
                   zero, total, childCounts, add, addSeries, laws, dominant, strip, axis, clampWindow, zoom, pan, ticks, binsFor,
                   CARD_BINS, cardBins, covered, detailed, drawsDetail, laneLayout, STALE, requests, stateRects, packLanes, histogram, childTable,
                   revealKeys, mapStats, statValue, isShare, ramp, rectOf, mapBlocks, fit, treemap, ROLES, lensChain,
-                  lensPath, causeArrows, edgeKey, focusWindow, compareLaws, diffValue, diverge, diffHistogram, byKind, mergeCompare };
+                  lensPath, causeArrows, edgeKey, arrowHead, focusWindow, compareLaws, diffValue, diverge, diffHistogram, byKind, mergeCompare };
 if (typeof module !== "undefined" && module.exports) module.exports = Machine;
 else root.Machine = Machine;
 })(typeof window !== "undefined" ? window : globalThis);

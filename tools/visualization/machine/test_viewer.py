@@ -556,6 +556,13 @@ class MapLensTest(unittest.TestCase):
                                 "kind": "credit", "gate": "credit", "last": True}])
         self.assertEqual(node(out("M.causeArrows(undefined, new Map(), null)")), [])
 
+    def test_an_arrow_s_head_points_along_its_last_run(self):
+        # Horizontal into the waiter, either way; vertical when cause and waiter share an x on different rows.
+        got = node(out("[{x0: 0, y0: 0, x1: 10, y1: 20}, {x0: 10, y0: 0, x1: 0, y1: 20}, {x0: 7, y0: 0, x1: 7, y1: 20},"
+                       " {x0: 7, y0: 20, x1: 7, y1: 0}, {x0: 7, y0: 5, x1: 7, y1: 5}].map(a => M.arrowHead(a))"))
+        self.assertEqual(got, [[[10, 20], [5, 17], [5, 23]], [[0, 20], [5, 17], [5, 23]], [[7, 20], [4, 15], [10, 15]],
+                               [[7, 0], [4, 5], [10, 5]], [[7, 5], [2, 2], [2, 8]]])
+
     def test_the_lens_path_crosses_the_blocks_in_time_order(self):
         chain = [{"id": 1, "lane": "a"}, {"id": 2, "lane": "a"}, {"id": 3, "lane": "gone"}, {"id": 4, "lane": "b"},
                  {"id": 5, "lane": "a"}]
