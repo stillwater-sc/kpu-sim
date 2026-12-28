@@ -281,6 +281,14 @@ def main():
         code, out = run(b, "--verbose")
         if code != 0 or "R1" in out:
             failures.append(f"a record without residencies: exit {code}, {out.strip()[-300:]}")
+        # A version 7 record runs no R1, whatever its manifest says: --verbose reports none (CodeRabbit, local review).
+        b = Path(tmp) / "v7_residencies"
+        shutil.copytree(fixture, b)
+        patch_manifest(b, lambda m: (m.update(version=7), [m.pop(k) for k in ("causes", "cause_kinds", "gates")],
+                                     m["tables"].pop("causes")))
+        code, out = run(b, "--verbose")
+        if code != 0 or "R1" in out:
+            failures.append(f"a version 7 record with residencies: exit {code}, {out.strip()[-300:]}")
         b = Path(tmp) / "residencies_yes"
         shutil.copytree(fixture, b)
         patch_manifest(b, lambda m: m.update(residencies="yes"))

@@ -559,7 +559,7 @@ def main(argv=None):
         for inv in ("M7", "E1", "E2", "E3", "T", "E5", "E6", "E7", "E8", "C1", "R1"):
             if inv in count:
                 print(f"  FAIL {inv}: {count[inv]} violation(s)")
-            elif args.verbose and (inv != "E6" or structure is not OMITTED) and (inv != "R1" or m.get("residencies") is True):
+            elif args.verbose and (inv != "E6" or structure is not OMITTED) and (inv != "R1" or (m.get("version") == 8 and m.get("residencies") is True)):
                 print(f"  ok   {inv}")
         for inv, msg in bad:
             print(f"    {inv}: {msg}")
