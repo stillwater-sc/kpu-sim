@@ -1189,6 +1189,9 @@ class MachineRun:
             if block not in self.block_at:
                 raise BadQuery(f"no block {block!r}")
             res = next((r for r in self.blocks[self.block_at[block]]["resources"] if r["id"] == rid), None)
+            if res is None and rid == "slots" and any(r["lane"] in self.lanes_of.get(block, [])
+                                                      for r in self.residencies or []):
+                res = {"id": "slots", "kind": "slot_pool"}   # a pool the structure states none for: stations lists it
             if res is None:
                 raise BadQuery(f"block {block!r} has no station {rid!r}")
             if res["kind"] != "slot_pool":

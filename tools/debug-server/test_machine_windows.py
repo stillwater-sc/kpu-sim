@@ -889,6 +889,20 @@ class StationTest(unittest.TestCase):
         self.assertEqual((v["station"], v["tile_name"], v["values"]), ("d/c/l2/slots[1]", "X[1,0]", None))
         self.assertIn("no snapshot of X[1,0]", v["note"])
 
+    def test_a_pool_the_structure_omits_is_still_a_station_its_values_answer(self):
+        def drop(d):
+            add_stations(d)
+            patch_json(d / "structure.json",
+                       lambda m: next(b for b in m["blocks"] if b["id"] == "d/c/l2").update(resources=[]))
+        build_run(self.tmp, "nopool", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS,
+                  causes=CHAIN_CAUSES, tweak=drop)
+        r = machine.open_run(self.tmp, "nopool")
+        st = next(x for x in r.stations({"t": "250"})["stations"] if x["block"] == "d/c/l2")
+        self.assertEqual((st["capacity"], st["tiles"][0]["station"]), (None, "d/c/l2/slots[0]"))
+        self.assertEqual(r.value({"event": "2", "station": "d/c/l2/slots[0]"})["values"], [[-1, 2], [3, -4]])
+        with self.assertRaises(machine.BadQuery):   # a block with no residencies still has no such station
+            r.value({"event": "2", "station": "d/c/st/slots[0]"})
+
     def test_an_l1_array_or_combiner_station_names_the_flag_that_records_it(self):
         v = self.mrun.value({"event": "4", "station": "d/c/st/a_lanes"})
         self.assertIsNone(v["values"])
@@ -1231,10 +1245,9 @@ class P4Test(unittest.TestCase):
     def test_the_stations_fill_is_xue_s_occupancy_in_every_bin(self):
         # #1023 step 4b: the recorded residencies live at each bin's last picosecond are each pool's occupancy_end, on
         # P4, the gemm and the add (each beside the P4 run when recorded).
-        for name in ("machine_run_p4", "machine_run_gemm", "machine_run_add"):
-            if not (P4.parent / name / "run.json").is_file():
-                continue
-            run = machine.open_run(P4.parent, name)
+        runs = [self.mrun] + [machine.open_run(P4.parent, n) for n in ("machine_run_gemm", "machine_run_add")
+                              if (P4.parent / n / "run.json").is_file() and P4.parent / n != P4]
+        for name, run in zip(["the P4 run", "machine_run_gemm", "machine_run_add"], runs):
             self.assertIsNotNone(run.residencies, run.residencies_note)
             L0 = run.level(0)
             pools = {st["block"] for st in run.stations({"t": "0"})["stations"] if st["kind"] == "slot_pool"}
