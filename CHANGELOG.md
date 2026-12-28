@@ -184,7 +184,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **`/api/runs/<run>/chain?event=<id>`:** an event's causes (`dir=back`), its effects (`fwd`) or both, to a depth.
     Each edge has its kind (data, credit, order), its gate, when it opened, and whether it set the event's start.
   - **`/api/runs/<run>/chains`:** every result tile's chain, and whether it is complete. A chain is complete when
-    every operand reaches a DMA Load from DRAM and, if the program stores the tile, the result reaches its Store.
+    every operand reaches a DMA Load from DRAM, the result reaches its tile's write into L3, and, if the program
+    stores the tile (a store step), the result reaches its DMA Store.
     Each chain also lists its bubbles: events whose data was ready but which an order or credit gate held, with
     the cost.
   - **On the 2x2 gemm:** every C chain is complete, and the eight bubbles are the second K step's Moves. Each waits

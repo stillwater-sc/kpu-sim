@@ -865,8 +865,8 @@ class MachineRun:
     def chains(self, q):
         """Every result tile's chain (§3.4): a DRAIN or COMBINE into L2, the Combiner's write of a command's result.
         Back: every operand reaches DRAM, so each event the data edges end at, walked back, is a DMA Load. Forward:
-        the result reaches L3 (an event writing its tile there), and a result the program stores (a DMA Store of its
-        tile) reaches that Store. And each event of the chain its data was
+        the result reaches L3 (an event writing its tile there), and a result the program stores (a store step of its
+        tile) reaches its DMA Store. And each event of the chain its data was
         ready for but an order or credit gate held: a bubble, with its cost. Incomplete chains first."""
         if self.dflow is None:
             raise BadQuery("the run recorded no transactions")
@@ -880,7 +880,11 @@ class MachineRun:
         lay = lambda name: layers.index(name) if name in layers else None   # noqa: E731
         results = [x for x in range(D["n"]) if ev["kind"][x] in (k("DRAIN"), k("COMBINE")) and ev["dst"][x] == lay("l2")]
         dma, dram, l3 = k("DMA"), lay("dram"), lay("l3")
-        stored = {ev["tile"][x] for x in range(D["n"]) if ev["kind"][x] == dma and ev["dst"][x] == dram}
+        # What the program stores, from its store steps: not from the Store events, so a Store the record lacks
+        # leaves its result's chain incomplete instead of making the result look unstored.
+        S, sk = D["steps"], D["step_kinds"]
+        store = sk.index("store") if "store" in sk else None
+        stored = {S["tile"][a] for a in range(D["ns"]) if S["kind"][a] == store and S["tile"][a] != NONE32}
         data = CAUSE_KINDS.index("data")
         out, bubbles = [], 0
         for r in results:

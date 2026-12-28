@@ -84,11 +84,12 @@ def rows_table(d, rows):
 STATES = [(0, 0, 200, 2, 1, 0), (0, 200, 300, 1, 2, 1), (0, 300, 400, 1, 0, 0), (2, 0, 400, 4, 0, 0)]
 
 
-def build_run(root, name="hand", tweak=None, events=None, text=None, causes=None, causes_recorded=True):
+def build_run(root, name="hand", tweak=None, events=None, text=None, causes=None, causes_recorded=True, steps=None):
     """The hand-built machine run under root/name. `tweak(paths)` corrupts it after it is written.
     `events(E)` edits its events before they are written, and `text` replaces its program's text. With `causes` (a
     list of {from, to, kind, gate, last, at}, kinds and gates by name) its dflow is version 8 (#1023), and with
-    `causes_recorded` false its level says it records none."""
+    `causes_recorded` false its level says it records none. `steps` replaces its steps: (kind, process, tile, line)
+    each, kinds by index into step_kinds."""
     d = root / name
     d.mkdir(parents=True)
     (d / "structure.json").write_text(json.dumps({"format": "kpu-structure", "blocks": BLOCKS}))
@@ -121,8 +122,10 @@ def build_run(root, name="hand", tweak=None, events=None, text=None, causes=None
         ("beat", "u32", col("beat", machine.NONE32)), ("kind", "u8", col("kind", 0)), ("process", "u8", col("process", 0)),
         ("src", "u8", col("src", 0)), ("dst", "u8", col("dst", 1)), ("cycle", "u64", col("cycle", 0)),
         ("end", "u64", col("end", 0))])
-    steps = write_table(f, "steps", [("kind", "u8", [0, 2]), ("process", "u8", [0, 1]), ("node", "u32", [0, 0]),
-                                     ("tile", "u32", [0, 0]), ("line", "u32", [2, 3])])
+    sts = steps or [(0, 0, 0, 2), (2, 1, 0, 3)]
+    steps = write_table(f, "steps", [("kind", "u8", [x[0] for x in sts]), ("process", "u8", [x[1] for x in sts]),
+                                     ("node", "u32", [0] * len(sts)), ("tile", "u32", [x[2] for x in sts]),
+                                     ("line", "u32", [x[3] for x in sts])])
     tiles = write_table(f, "tiles", [("operand", "u32", [0, 0]), ("ti", "u32", [0, 1]), ("tj", "u32", [0, 0])])
     v8 = {}
     if causes is not None:
@@ -622,7 +625,7 @@ class HttpTest(unittest.TestCase):
         build_run(cls.tmp / "runs", "nested/hand")
         build_run(cls.tmp / "runs", "twin")
         build_run(cls.tmp / "runs", "broken", lambda d: (d / "xue" / "manifest.json").write_text("{"))
-        build_run(cls.tmp / "runs", "chain", events=lambda E: [dict(e) for e in CHAIN_EVENTS], causes=CHAIN_CAUSES)
+        build_run(cls.tmp / "runs", "chain", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS, causes=CHAIN_CAUSES)
         cls.srv = make_server(cls.tmp / "runs", port=0, poll=3600)   # a poll of 0 would rescan in a tight loop
         cls.port = cls.srv.server_address[1]
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
@@ -700,6 +703,8 @@ class HttpTest(unittest.TestCase):
 
 # A result's chain (#1023 step 4): X[0,0] loaded (0, with its row 1), moved into L2 (2, its row 3), streamed (4), its
 # result X[1,0] drained into L2 (5), written back to L3 (6) and stored (7). Kinds and layers as the hand run's manifest.
+# Its steps: X[0,0]'s load (0), the feed (1), and X[1,0]'s store (2), which the Store (7) carries out.
+CHAIN_STEPS = [(0, 0, 0, 2), (2, 1, 0, 3), (4, 0, 1, 3)]
 CHAIN_EVENTS = [
     dict(id=0, parent=machine.NONE64, action=0, lane=0, kind=0, src=0, dst=1, tile=0, cycle=0, end=150),
     dict(id=1, parent=0, action=machine.NONE64, lane=0, kind=13, src=0, dst=1, tile=0, cycle=10, end=20, row=0),
@@ -708,7 +713,7 @@ CHAIN_EVENTS = [
     dict(id=4, parent=machine.NONE64, action=1, lane=1, kind=2, src=2, dst=4, tile=0, cycle=310, end=400),
     dict(id=5, parent=machine.NONE64, action=1, lane=1, kind=4, src=3, dst=2, tile=1, cycle=350, end=450),
     dict(id=6, parent=machine.NONE64, action=1, lane=1, kind=1, src=2, dst=1, tile=1, cycle=460, end=500),
-    dict(id=7, parent=machine.NONE64, action=0, lane=0, kind=0, src=1, dst=0, tile=1, cycle=470, end=600)]
+    dict(id=7, parent=machine.NONE64, action=2, lane=0, kind=0, src=1, dst=0, tile=1, cycle=470, end=600)]
 # The Move's credit set its start, and its L3 data came after it started, as a real Move's do: no bubble (it did not
 # wait on the machine with its data ready). The STREAM's A operand was ready at 300 but its order gate held it to 310:
 # a 10 ps bubble. The rest opened as their waiters started, or in them.
@@ -728,7 +733,7 @@ class ChainTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix="kpu-chain-"))
-        build_run(cls.tmp, "chain", events=lambda E: [dict(e) for e in CHAIN_EVENTS], causes=CHAIN_CAUSES)
+        build_run(cls.tmp, "chain", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS, causes=CHAIN_CAUSES)
         cls.mrun = machine.open_run(cls.tmp, "chain")
 
     @classmethod
@@ -776,7 +781,7 @@ class ChainTest(unittest.TestCase):
         # And forward: the writeback has no data edge, so the result never reaches L3 (nor DRAM).
         for name, drop, why in (("no_l3_cause", (0, 2), "missing"), ("no_store_cause", (6, 7), "reaches_dram"),
                                 ("no_writeback_cause", (5, 6), "reaches_l3")):
-            build_run(self.tmp, name, events=lambda E: [dict(e) for e in CHAIN_EVENTS],
+            build_run(self.tmp, name, events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS,
                       causes=[c for c in CHAIN_CAUSES if (c["from"], c["to"]) != drop])
             c = machine.open_run(self.tmp, name).chains({})
             self.assertEqual((c["complete"], c["incomplete"]), (0, 1), name)
@@ -788,13 +793,21 @@ class ChainTest(unittest.TestCase):
             else:
                 self.assertEqual((r["reaches_l3"], r["reaches_dram"], r["missing"]), (False, False, []))
 
+    def test_a_stored_result_whose_store_the_record_lacks_is_incomplete(self):
+        # The program stores X[1,0] (its store step), but the record has no Store event: not complete at L3 alone.
+        build_run(self.tmp, "store_lost", events=lambda E: [dict(e) for e in CHAIN_EVENTS[:7]], steps=CHAIN_STEPS,
+                  causes=[c for c in CHAIN_CAUSES if c["to"] != 7])
+        r = machine.open_run(self.tmp, "store_lost").chains({})["results"][0]
+        self.assertEqual((r["complete"], r["stored"], r["reaches_l3"], r["reaches_dram"]), (False, True, True, False))
+
     def test_an_unstored_result_need_only_reach_l3(self):
-        build_run(self.tmp, "unstored", events=lambda E: [dict(e) for e in CHAIN_EVENTS[:7]],
+        # The program has no store step for X[1,0].
+        build_run(self.tmp, "unstored", events=lambda E: [dict(e) for e in CHAIN_EVENTS[:7]], steps=CHAIN_STEPS[:2],
                   causes=[c for c in CHAIN_CAUSES if c["to"] != 7])
         r = machine.open_run(self.tmp, "unstored").chains({})["results"][0]
         self.assertEqual((r["complete"], r["stored"], r["reaches_l3"]), (True, False, True))
         # ... and is incomplete when it does not.
-        build_run(self.tmp, "unstored_no_l3", events=lambda E: [dict(e) for e in CHAIN_EVENTS[:7]],
+        build_run(self.tmp, "unstored_no_l3", events=lambda E: [dict(e) for e in CHAIN_EVENTS[:7]], steps=CHAIN_STEPS[:2],
                   causes=[c for c in CHAIN_CAUSES if c["to"] not in (6, 7)])
         r = machine.open_run(self.tmp, "unstored_no_l3").chains({})["results"][0]
         self.assertEqual((r["complete"], r["stored"], r["reaches_l3"], r["missing"]), (False, False, False, []))
@@ -811,13 +824,13 @@ class ChainTest(unittest.TestCase):
             dict(**{"from": 5}, to=8, kind="data", gate="a", last=1, at=460),
             dict(**{"from": 8}, to=9, kind="data", gate="data", last=1, at=480),
             dict(**{"from": 9}, to=10, kind="data", gate="data", last=1, at=510)]
-        build_run(self.tmp, "other_tile", events=more, causes=causes)
+        build_run(self.tmp, "other_tile", events=more, causes=causes, steps=CHAIN_STEPS)
         r = machine.open_run(self.tmp, "other_tile").chains({})["results"][0]
         self.assertEqual((r["event"]["id"], r["complete"], r["reaches_l3"], r["reaches_dram"]), (5, False, False, False))
 
     def test_a_record_without_causes_opens_and_says_why(self):
         build_run(self.tmp, "v7")
-        build_run(self.tmp, "none", events=lambda E: [dict(e) for e in CHAIN_EVENTS], causes=[], causes_recorded=False)
+        build_run(self.tmp, "none", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS, causes=[], causes_recorded=False)
         for name, note in (("v7", "version 7"), ("none", "records no causes")):
             run = machine.open_run(self.tmp, name)
             c = run.chain({"event": "0"})
@@ -830,8 +843,8 @@ class ChainTest(unittest.TestCase):
     def test_malformed_causes_are_unreadable(self):
         def gates(d):
             patch_json(d / "dflow" / "manifest.json", lambda m: m.update(gates=m["gates"][:-1]))
-        build_run(self.tmp, "bad_gates", events=lambda E: [dict(e) for e in CHAIN_EVENTS], causes=CHAIN_CAUSES, tweak=gates)
-        build_run(self.tmp, "bad_from", events=lambda E: [dict(e) for e in CHAIN_EVENTS],
+        build_run(self.tmp, "bad_gates", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS, causes=CHAIN_CAUSES, tweak=gates)
+        build_run(self.tmp, "bad_from", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS,
                   causes=CHAIN_CAUSES + [dict(**{"from": 99}, to=2, kind="data", gate="data", last=0, at=250)])
         for name in ("bad_gates", "bad_from"):
             with self.assertRaises(machine.Unreadable, msg=name):
