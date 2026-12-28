@@ -626,6 +626,7 @@ class HttpTest(unittest.TestCase):
         build_run(cls.tmp / "runs", "twin")
         build_run(cls.tmp / "runs", "broken", lambda d: (d / "xue" / "manifest.json").write_text("{"))
         build_run(cls.tmp / "runs", "chain", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS, causes=CHAIN_CAUSES)
+        station_run(cls.tmp / "runs", "stations")
         cls.srv = make_server(cls.tmp / "runs", port=0, poll=3600)   # a poll of 0 would rescan in a tight loop
         cls.port = cls.srv.server_address[1]
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
@@ -658,6 +659,13 @@ class HttpTest(unittest.TestCase):
         self.assertEqual((status, len(json.loads(body)["edges"])), (200, 2))
         _, _, body = self.get("/api/runs/chain/chains")
         self.assertEqual(json.loads(body)["complete"], 1)
+        # The station windows (#1023 step 4b).
+        status, _, body = self.get("/api/runs/stations/stations?t=250")
+        self.assertEqual((status, json.loads(body)["residencies"]), (200, True))
+        status, _, body = self.get("/api/runs/stations/value?event=2")
+        self.assertEqual((status, json.loads(body)["values"]), (200, [[-1, 2], [3, -4]]))
+        status, _, _ = self.get("/api/runs/stations/value?event=2&station=d/c/l2/slots")
+        self.assertEqual(status, 400)
 
     def test_errors_are_json_with_their_status(self):
         for path, want in (("/api/runs/nested/hand/xue?t0=x", 400), ("/api/runs/nope/tree", 404),
@@ -725,6 +733,227 @@ CHAIN_CAUSES = [
     dict(**{"from": 4}, to=5, kind="data", gate="data", last=1, at=350),
     dict(**{"from": 5}, to=6, kind="data", gate="data", last=1, at=460),
     dict(**{"from": 6}, to=7, kind="data", gate="data", last=0, at=500)]
+
+
+# ---------------------------------------------------------------------- the stations (#1023 step 4b)
+# The chain run's pools: an L3 tile `d/l3` (4 slots) and an L2 `d/c/l2` (2 slots), lanes 2 and 3; a Streamer's stream
+# buffers and a DRAM channel, whose contents L-B does not snapshot. The residencies, as the pools would keep them:
+#   0: X[0,0] in L3 slot 1, [10, 300), ready at 150, written by DMA 0, freed by BLOCK_MOVE 2
+#   1: X[0,0] in L2 slot 0, [200, 400), ready at 300, written by BLOCK_MOVE 2, freed by STREAM 4
+#   2: X[1,0] in L2 slot 1, [350, 500), ready at 450, written by DRAIN 5, freed by the writeback 6
+#   3: X[1,0] in L3 slot 1 again, from 460, ready at 500, written by the writeback 6, held to the end
+STATION_BLOCKS = [
+    {"id": "d/l3", "kind": "l3_tile", "parent": "d", "resources": [{"id": "slots", "kind": "slot_pool", "slots": 4,
+                                                                     "slot_bytes": 4}]},
+    {"id": "d/c/l2", "kind": "l2", "parent": "d/c", "resources": [{"id": "slots", "kind": "slot_pool", "slots": 2,
+                                                                   "rows_per_slot": 2, "row_bytes": 2}]},
+    {"id": "d/c/st", "kind": "streamer", "parent": "d/c", "resources": [{"id": "a_lanes", "kind": "stream_buffer",
+                                                                         "count": 2, "depth": 2}]},
+    {"id": "d/q", "kind": "dram_channel", "parent": "d", "resources": [{"id": "dram", "kind": "memory", "banks": 4}]}]
+N = machine.NONE64
+RESIDENCIES = [dict(lane=2, slot=1, tile=0, layer=1, arrive=10, ready=150, release=300, writer=0, reader=2),
+               dict(lane=3, slot=0, tile=0, layer=2, arrive=200, ready=300, release=400, writer=2, reader=4),
+               dict(lane=3, slot=1, tile=1, layer=2, arrive=350, ready=450, release=500, writer=5, reader=6),
+               dict(lane=2, slot=1, tile=1, layer=1, arrive=460, ready=500, release=N, writer=6, reader=N)]
+# L-B's record of the chain run's three steps: X int8, 2 x 2 tiles. X[0,0] = [[-1, 2], [3, -4]] where step 0 left it
+# (L3 slot 1) and step 1 (L2 slot 0), and in DRAM at the end; X[1,0] = [[5, 6], [7, 8]] in DRAM at the end only.
+X00, X10 = [-1, 2, 3, -4], [5, 6, 7, 8]
+LB_SNAPSHOTS = [dict(step=N, tile=0, layer=0, node=machine.NONE32, slot=machine.NONE32, v=X00),
+                dict(step=N, tile=1, layer=0, node=machine.NONE32, slot=machine.NONE32, v=X10),
+                dict(step=0, tile=0, layer=1, node=0, slot=1, v=X00),
+                dict(step=1, tile=0, layer=2, node=0, slot=0, v=X00)]
+
+
+def add_stations(d, residencies=RESIDENCIES, recorded=True, lb=LB_SNAPSHOTS, lb_steps=None, element="int8", role=0):
+    """The chain run, with step 4b's stations: the pools' blocks, the residencies (none: no key), L-B's record. The
+    link d/c/x/l states its credits, as every link does."""
+    def blocks(m):
+        m["blocks"].extend(STATION_BLOCKS)
+        next(b for b in m["blocks"] if b["id"] == "d/c/x/l")["resources"] = [{"id": "credits", "kind": "queue", "depth": 2}]
+    patch_json(d / "structure.json", blocks)
+    f = d / "dflow"
+
+    def dflow(m):
+        m["lanes"] += [{"block": "d/l3"}, {"block": "d/c/l2"}]
+        m["operands"] = [{"name": "X", "element": element}]
+        if residencies is not None:
+            m["residencies"] = recorded
+            if recorded:
+                rc = lambda k, t: (k, t, [r[k] for r in residencies])   # noqa: E731
+                m["tables"]["residencies"] = write_table(f, "residencies", [
+                    rc("lane", "u32"), rc("slot", "u32"), rc("tile", "u32"), rc("layer", "u8"), rc("arrive", "u64"),
+                    rc("ready", "u64"), rc("release", "u64"), rc("writer", "u64"), rc("reader", "u64")])
+    patch_json(f / "manifest.json", dflow)
+    if lb is None:
+        return
+    g = d / "lb.dflow"
+    g.mkdir()
+    sts = lb_steps or CHAIN_STEPS
+    payload, first = bytearray(), []
+    for x in lb:
+        first.append(len(payload))
+        payload += struct.pack(f"<{len(x['v'])}b", *x["v"])
+    sc = lambda k: [x[k] for x in lb]   # noqa: E731
+    (g / "manifest.json").write_text(json.dumps({
+        "format": "kpu-dflow", "version": 8, "level": "L-B", "layers": ["dram", "l3", "l2", "acc", "l1", "vec"],
+        "operands": [{"name": "X", "element": element}],
+        "values": {"format": "per-operand", "expected": False, "cut_at": None},
+        "tables": {
+            "steps": write_table(g, "steps", [("kind", "u8", [x[0] for x in sts]), ("process", "u8", [x[1] for x in sts]),
+                                              ("node", "u32", [0] * len(sts)), ("tile", "u32", [x[2] for x in sts]),
+                                              ("line", "u32", [x[3] for x in sts])]),
+            "tiles": write_table(g, "tiles", [("operand", "u32", [0, 0]), ("ti", "u32", [0, 1]), ("tj", "u32", [0, 0])]),
+            "snapshots": write_table(g, "snapshots", [
+                ("step", "u64", sc("step")), ("first", "u64", first), ("tile", "u32", sc("tile")),
+                ("height", "u32", [2] * len(lb)), ("width", "u32", [2] * len(lb)), ("role", "u8", [role] * len(lb)),
+                ("layer", "u8", sc("layer")), ("node", "u32", sc("node")), ("slot", "u32", sc("slot"))]),
+            "elements": write_table(g, "elements", [("b", "u8", list(payload))])}}))
+    patch_json(d / "run.json", lambda m: m["artifacts"].update(lb_dflow="lb.dflow"))
+
+
+def station_run(root, name, **kw):
+    return build_run(root, name, events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS,
+                     causes=CHAIN_CAUSES, tweak=lambda d: add_stations(d, **kw))
+
+
+class StationTest(unittest.TestCase):
+    """The station windows (#1023 step 4b): stations and value, on the chain run with known residencies and values."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp(prefix="kpu-stations-"))
+        station_run(cls.tmp, "st")
+        cls.mrun = machine.open_run(cls.tmp, "st")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def held(self, t, node=None):
+        s = self.mrun.stations({"t": str(t), **({"node": node} if node else {})})
+        return {st["block"]: [(x["slot"], x["tile_name"], x["state"]) for x in st["tiles"]]
+                for st in s["stations"] if st["kind"] == "slot_pool"}
+
+    def test_a_pool_holds_its_tiles_from_arrival_to_release_filling_until_ready(self):
+        self.assertEqual(self.held(0), {"d/l3": [], "d/c/l2": []})
+        self.assertEqual(self.held(10), {"d/l3": [(1, "X[0,0]", "filling")], "d/c/l2": []})
+        self.assertEqual(self.held(250), {"d/l3": [(1, "X[0,0]", "ready")], "d/c/l2": [(0, "X[0,0]", "filling")]})
+        # released at 300: the slot is free in the clock its release frees it
+        self.assertEqual(self.held(300), {"d/l3": [], "d/c/l2": [(0, "X[0,0]", "ready")]})
+        self.assertEqual(self.held(460), {"d/l3": [(1, "X[1,0]", "filling")], "d/c/l2": [(1, "X[1,0]", "ready")]})
+        self.assertEqual(self.held(10 ** 9), {"d/l3": [(1, "X[1,0]", "ready")], "d/c/l2": []})   # held to the end
+
+    def test_a_held_tile_names_its_station_times_and_events(self):
+        s = self.mrun.stations({"t": "250"})
+        l2 = next(st for st in s["stations"] if st["block"] == "d/c/l2")
+        self.assertEqual((l2["fill"], l2["capacity"]), (1, {"slots": 2, "rows_per_slot": 2, "row_bytes": 2}))
+        self.assertEqual(l2["tiles"][0], {"slot": 0, "station": "d/c/l2/slots[0]", "tile": 0, "tile_name": "X[0,0]",
+                                          "state": "filling", "arrive_ps": 200, "ready_ps": 300, "release_ps": 400,
+                                          "writer": 2, "reader": 4})
+        last = next(st for st in self.mrun.stations({"t": "600"})["stations"] if st["block"] == "d/l3")["tiles"][0]
+        self.assertEqual((last["release_ps"], last["reader"]), (None, None))
+
+    def test_the_other_stations_say_where_their_contents_are_recorded(self):
+        s = self.mrun.stations({"t": "0"})
+        kinds = {st["kind"]: st for st in s["stations"]}
+        self.assertIn("--aflow node=N", kinds["stream_buffer"]["note"])
+        self.assertIsNone(kinds["stream_buffer"]["tiles"])
+        self.assertIn("DRAM", kinds["memory"]["note"])
+        self.assertNotIn("d/c/x/l", {st["block"] for st in s["stations"]})   # a link's credits are xue's
+        self.assertEqual({st["block"] for st in self.mrun.stations({"t": "0", "node": "d/c"})["stations"]},
+                         {"d/c/l2", "d/c/st"})
+
+    def test_stations_needs_a_time(self):
+        for q in ({}, {"t": "x"}, {"t": "-1"}, {"t": "0", "node": "nope"}):
+            with self.assertRaises(machine.BadQuery, msg=q):
+                self.mrun.stations(q)
+
+    def test_a_value_is_l_b_s_snapshot_of_the_tile_where_the_event_left_it(self):
+        v = self.mrun.value({"event": "2"})   # the Move into L2 slot 0: step 1's snapshot
+        self.assertEqual((v["station"], v["step"], v["tile_name"], v["snapshot"], v["element"], v["source"]),
+                         ("d/c/l2/slots[0]", 1, "X[0,0]", {"step": 1, "layer": "l2", "node": 0, "slot": 0}, "int8",
+                          "lb.dflow"))
+        self.assertEqual(v["values"], [[-1, 2], [3, -4]])
+        v = self.mrun.value({"event": "0"})   # the Load into L3 slot 1: step 0's
+        self.assertEqual((v["station"], v["snapshot"]["layer"], v["values"]), ("d/l3/slots[1]", "l3", [[-1, 2], [3, -4]]))
+
+    def test_a_slot_station_gives_the_tile_it_held_as_the_event_ended(self):
+        v = self.mrun.value({"event": "4", "station": "d/c/l2/slots[0]"})   # the STREAM that freed it
+        self.assertEqual((v["tile_name"], v["values"]), ("X[0,0]", [[-1, 2], [3, -4]]))
+        v = self.mrun.value({"event": "7", "station": "d/c/l2/slots[1]"})   # freed at 500, before the Store ended
+        self.assertIsNone(v["values"])
+        self.assertIn("held no tile", v["note"])
+
+    def test_a_tile_with_no_snapshot_says_so(self):
+        v = self.mrun.value({"event": "5"})   # X[1,0]'s DRAIN, in step 1: L-B left no X[1,0] snapshot by then
+        self.assertEqual((v["station"], v["tile_name"], v["values"]), ("d/c/l2/slots[1]", "X[1,0]", None))
+        self.assertIn("no snapshot of X[1,0]", v["note"])
+
+    def test_an_l1_array_or_combiner_station_names_the_flag_that_records_it(self):
+        v = self.mrun.value({"event": "4", "station": "d/c/st/a_lanes"})
+        self.assertIsNone(v["values"])
+        self.assertIn("--aflow node=N", v["note"])
+
+    def test_a_value_query_names_an_event_and_a_station_that_exist(self):
+        for q in ({}, {"event": "99"}, {"event": "2", "station": "no-slash"}, {"event": "2", "station": "nope/slots[0]"},
+                  {"event": "2", "station": "d/c/l2/banks[0]"}, {"event": "2", "station": "d/c/l2/slots"}):
+            with self.assertRaises(machine.BadQuery, msg=q):
+                self.mrun.value(q)
+
+    def test_without_residencies_or_l_b_s_record_the_windows_say_why(self):
+        for name, kw, want in (("old", dict(residencies=None), "predates residencies"),
+                               ("lb", dict(recorded=False), "records no residencies")):
+            station_run(self.tmp, name, **kw)
+            r = machine.open_run(self.tmp, name)
+            s = r.stations({"t": "250"})
+            self.assertEqual((s["residencies"], s["note"] is not None), (False, True))
+            self.assertIn(want, next(st for st in s["stations"] if st["kind"] == "slot_pool")["note"])
+            self.assertIn(want, r.value({"event": "4", "station": "d/c/l2/slots[0]"})["note"])
+        station_run(self.tmp, "nolb", lb=None)
+        self.assertIn("no L-B record", machine.open_run(self.tmp, "nolb").value({"event": "2"})["note"])
+        station_run(self.tmp, "other", lb_steps=[(0, 0, 0, 2), (2, 1, 1, 3), (4, 0, 1, 3)])   # step 1 of another tile
+        self.assertIn("do not join", machine.open_run(self.tmp, "other").value({"event": "2"})["note"])
+        station_run(self.tmp, "fp8", element="fp8_e4m3")   # an element this reader does not decode
+        v = machine.open_run(self.tmp, "fp8").value({"event": "2"})
+        self.assertEqual((v["values"], v["element"]), ([[None, None], [None, None]], "fp8_e4m3"))
+        self.assertIn("not decoded", v["note"])
+
+    def test_a_malformed_l_b_record_is_unreadable_every_time(self):
+        for name, kw, edit in (("lb_role", dict(role=1), None),
+                               ("lb_short", {}, lambda m: m["tables"]["elements"].update(rows=10))):
+            station_run(self.tmp, name, **kw)
+            if edit:
+                patch_json(self.tmp / name / "lb.dflow" / "manifest.json", edit)
+            r = machine.open_run(self.tmp, name)
+            for _ in range(2):   # read once, refused the same way each time
+                with self.assertRaises(machine.Unreadable, msg=name):
+                    r.value({"event": "2"})
+
+    def test_malformed_residencies_are_unreadable(self):
+        def bad(i, **kw):
+            return [dict(r, **kw) if k == i else dict(r) for k, r in enumerate(RESIDENCIES)]
+        for name, res in (("lane", bad(0, lane=9)), ("tile", bad(0, tile=5)), ("layer", bad(1, layer=0)),
+                          ("writer", bad(1, writer=99)), ("reader", bad(1, reader=99)),
+                          ("ready", bad(1, ready=100)), ("release", bad(1, release=250)),
+                          ("overlap", bad(3, arrive=299)), ("after_held", RESIDENCIES + [dict(RESIDENCIES[3], arrive=900)])):
+            station_run(self.tmp, f"bad_{name}", residencies=res)
+            with self.assertRaises(machine.Unreadable, msg=name):
+                machine.open_run(self.tmp, f"bad_{name}")
+        station_run(self.tmp, "taken_as_freed", residencies=bad(3, arrive=300))   # freed at 300, taken at 300
+        r = machine.open_run(self.tmp, "taken_as_freed")
+        # The Move that freed L3 slot 1 as X[1,0] took it: the slot's value at the Move is the tile it read.
+        self.assertEqual(r.value({"event": "2", "station": "d/l3/slots[1]"})["tile_name"], "X[0,0]")
+        self.assertEqual(r.value({"event": "6", "station": "d/l3/slots[1]"})["tile_name"], "X[1,0]")
+        # A flag that is not a boolean, with its table there to read.
+        build_run(self.tmp, "bad_flag", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS,
+                  causes=CHAIN_CAUSES, tweak=lambda d: (add_stations(d), patch_json(
+                      d / "dflow" / "manifest.json", lambda m: m.update(residencies=1))))
+        with self.assertRaises(machine.Unreadable):
+            machine.open_run(self.tmp, "bad_flag")
+        build_run(self.tmp, "bad_resources", tweak=lambda d: patch_json(
+            d / "structure.json", lambda m: m["blocks"][0].update(resources={"id": "x"})))
+        with self.assertRaises(machine.Unreadable):
+            machine.open_run(self.tmp, "bad_resources")
 
 
 class ChainTest(unittest.TestCase):
@@ -994,6 +1223,57 @@ class P4Test(unittest.TestCase):
         back = gemm.chain({"event": str(c["results"][0]["event"]["id"]), "dir": "back"})
         kinds = {e["kind"] for e in back["events"]}
         self.assertTrue({"STREAM", "BLOCK_MOVE", "DMA"} <= kinds, kinds)
+
+    def test_the_stations_fill_is_xue_s_occupancy_in_every_bin(self):
+        # #1023 step 4b: the recorded residencies live at each bin's last picosecond are each pool's occupancy_end, on
+        # P4, the gemm and the add (each beside the P4 run when recorded).
+        for name in ("machine_run_p4", "machine_run_gemm", "machine_run_add"):
+            if not (P4.parent / name / "run.json").is_file():
+                continue
+            run = machine.open_run(P4.parent, name)
+            self.assertIsNotNone(run.residencies, run.residencies_note)
+            L0 = run.level(0)
+            pools = {st["block"] for st in run.stations({"t": "0"})["stations"] if st["kind"] == "slot_pool"}
+            self.assertTrue(pools, name)
+            used = 0   # the pools that held a tile (P4 runs on two of its four nodes)
+            for block in sorted(pools):
+                res = next(i for i in run.own[run.block_at[block]] if not run.resources[i]["link"])
+                end = {L0["bin"][i]: L0["occupancy_end"][i] for i in range(len(L0["bin"])) if L0["resource"][i] == res}
+                held, seen = 0, 0
+                for b in range(run.end_ps // run.bin_ps + 1):
+                    held = end.get(b, held)
+                    st = run.stations({"t": str((b + 1) * run.bin_ps - 1), "node": block})["stations"]
+                    fill = next(x["fill"] for x in st if x["block"] == block and x["kind"] == "slot_pool")
+                    self.assertEqual(fill, held, (name, block, b))
+                    seen += held
+                used += seen > 0
+            self.assertGreaterEqual(used, 4, name)   # two nodes' L3 and L2, at least
+
+    def test_an_input_tile_s_value_at_every_station_is_its_value_in_dram(self):
+        # #1023 step 4b: an input operand's tiles are never written, so wherever an event put one, L-B's snapshot there
+        # is its final, in DRAM.
+        if not (P4.parent / "machine_run_gemm" / "run.json").is_file():
+            self.skipTest("no machine_run_gemm beside the P4 run")
+        gemm = machine.open_run(P4.parent, "machine_run_gemm")
+        V, note = gemm._lb_record()
+        self.assertIsNotNone(V, note)
+        n = 0
+        for r in gemm.residencies:
+            name = gemm._tile_name(r["tile"])
+            if not name.startswith(("A[", "B[")) or r["writer"] == machine.NONE64:
+                continue
+            v = gemm.value({"event": str(gemm.dflow["events"]["id"][r["writer"]])})
+            self.assertEqual((v["tile_name"], v["station"]), (name, gemm._station_of(r["lane"], r["slot"])))
+            fin, w = V["finals"][name], machine.ELEMENT_BYTES[V["finals"][name]["type"]]
+            at = lambda i, j: fin["first"] + (i * fin["cols"] + j) * w   # noqa: E731
+            want = [[machine._decode(bytes(V["bytes"][at(i, j):at(i, j) + w]), fin["type"]) for j in range(fin["cols"])]
+                    for i in range(fin["rows"])]
+            self.assertEqual(v["values"], want, name)
+            self.assertNotEqual(v["snapshot"]["layer"], "dram", name)   # the station's snapshot, not the final
+            n += 1
+        self.assertGreater(n, 8)
+        st = next(x for x in gemm.stations({"t": "0"})["stations"] if x["kind"] == "pe_grid")
+        self.assertIn("--aflow", gemm.value({"event": "0", "station": f"{st['block']}/{st['id']}"})["note"])
 
     def test_flows_name_their_tiles(self):
         f = self.mrun.flow({"event": "0"})
