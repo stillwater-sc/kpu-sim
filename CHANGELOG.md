@@ -179,6 +179,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The debug server answers a machine run's stations and values** (#1023, step 4b-2 of
+  `docs/plans/station-view-and-dependency-flows.md`). Two new windows:
+  - **`/api/runs/<run>/stations?t=<ps>`:** every station of a subtree at a time, with its capacity.
+    - **Slot pools (L3, L2):** each lists its tiles from the run's recorded residencies (step 4b-1). A tile shows as
+      filling until READY, then ready, and names the events that wrote it and freed it. A pool's fill equals xue's
+      occupancy in every bin of P4, the gemm and the add.
+  - **`/api/runs/<run>/value?event=<id>&station=<slot>`:** a tile's values as the event left it: L-B's snapshot from
+    `lb.dflow`, with its layer, node and slot. On the gemm, every A and B tile's value at every slot it reached
+    equals its value in DRAM.
+  - **L1, the array and the Combiner** are recorded by `aflow/` and drawn by the PE-array view. Their stations name
+    `--aflow node=N`, and the server does not model them a second time.
+  - **Runs without the records:** a run recorded before residencies, or with no `lb.dflow`, still answers, with no
+    tiles or values and a note saying why.
 - **A machine run records every tile its L3 and L2 slots held** (#1023, step 4b-1 of
   `docs/plans/station-view-and-dependency-flows.md`), for the Station view's stations.
   - **Logged by the pools:** the L2 and each mesh node's L3 (`MeshSlots`) log each residency beside their counters'

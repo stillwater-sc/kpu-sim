@@ -110,6 +110,13 @@ No browser loads such a run whole. The server answers windows of it instead (`kp
 
 A record with no causes (version 7, or a level that records none: L-B, L-T1) still answers `chain` and `chains`, with no edges, `causes: false` and a `note` saying why.
 
+| Route | What |
+|---|---|
+| `stations?t=&node=` | Every station of the subtree's components at `t` ps (#1023 step 4b), with its capacity from `structure.json`. A slot pool (L3, L2) lists the tiles it holds, from the run's recorded residencies (`residencies.bin`): each with its station (`<block>/slots[n]`), tile, `state` (`filling` until it is READY, then `ready`), its arrive, ready and release times, and the events that wrote it and freed it. A pool's `fill` is its occupancy, the count xue/ records. A stream buffer, the PE registers or a Combiner FIFO says that `aflow/` records it, for the nodes asked (`--aflow node=N`); links are left out |
+| `value?event=&station=` | A tile's values as an event left it: L-B's snapshot (`lb.dflow`) of the tile at the event's step, or its latest before, with its place (layer, node, slot), element type and rows. With no station, the event's own tile, at the slot it wrote; with a slot station, the slot's first tile in arrival order of those the event wrote or freed, or else the tile it held as the event ended: where the event frees one tile and the next takes the slot as it ends, the freed one is shown. fp32, int8 and int32 are decoded, as the domain-flow debugger decodes them; other types are `null`. An L1, array or Combiner station has no L-B values, and says where they are recorded |
+
+A residency keeps its last READY and writer: an L2 tile merged into (a Combiner's REACQUIRE) shows as filling, by the merge, from its first READY until the merge's, not ready by its first writer (#1034). A run recorded before the residencies (or by a level without them) answers `stations` with `tiles: null` for its pools and a `note`; a run with no `lb.dflow`, or whose L-B steps are not its own, answers `value` with `values: null` and a `note`.
+
 `xue`, `states` and `events` also take `own=1`: the node's own resources and lane only, not its subtree's. The Machine view uses it for an open block's own row, so its children's rows don't count the same resources again.
 
 **The Machine view** (`tools/visualization/machine/`, plan step 5) reads only these windows:

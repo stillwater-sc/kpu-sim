@@ -299,7 +299,12 @@ with their records.
        `dflow_mesh_check.py` checks them (R1). The live residencies are the pool's occupancy: on P4, the gemm and the
        add they equal xue's `occupancy_end` in every bin (8324 bins, 82 residencies), and every writer and reader
        joins to its event.
-     - **4b-2, the windows:** `stations` and `value`, from the residencies and L-B's snapshots.
+     - **4b-2, the windows** (built): `stations?t=` lists each station of a subtree at t. A slot pool's tiles come
+       from the residencies, filling until READY, and its fill is xue's occupancy in every bin of P4, the gemm and
+       the add. `value?event=&station=` gives L-B's snapshot of the event's tile at its step, at the slot it wrote or
+       the slot named. On the gemm, every A and B tile's value at every L3 and L2 slot it reached equals its final in
+       DRAM. L1, the array and the Combiner are aflow's, drawn by the PE-array view: their stations say so and name
+       `--aflow node=N`, and the server models none of them.
    - **4c, the lens:** the Machine view's flow lens draws `chain`'s edges.
 5. **The chain check.** `tools/trace/chain_check.py`, and ctest on the ladder and the three int8 matmuls.
 6. **The Station view: stations, occupancy, values,** with a time slider and no animation yet. Its logic is tested
