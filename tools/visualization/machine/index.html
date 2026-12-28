@@ -36,7 +36,9 @@
   transactions, layer by layer (/flow). Its causes are in it too (/chain, #1023 step 4c): the events
   whose cause edges, walked back, reach it, and those it reaches forward. The timeline draws each
   edge as an arrow from the cause's end to the waiter's start: data solid, credit and order dashed,
-  and the gate that opened last, which set the waiter's start, heavier. The map draws the story's
+  and the gate that opened last, which set the waiter's start, heavier. A transaction not drawn (its
+  block folded, or out of the window) has its arrows end in a ring on the row that draws its block,
+  at the window's edge when it is outside it. The map draws the story's
   path across the blocks, and the lens panel steps along it ([ and ] too), each step zooming the
   timeline to it; its edge table steps to an edge's cause.
 
@@ -338,8 +340,8 @@ function rowClip(g, y, ax) {
   g.save(); g.beginPath(); g.rect(LABEL_W, top, ax.width, Math.max(0, y + ROW_H - top)); g.clip();
 }
 
-// The lens's cause edges (/chain) between the events drawn so far: each from the cause's end to the
-// waiter's start. Data edges solid, credit and order dashed; the edge whose gate opened last, the one
+// The lens's cause edges (/chain) between the chain's events: each from the cause's end to the
+// waiter's start, a ring at an end whose event is not drawn (laneBoxes). Data edges solid, credit and order dashed; the edge whose gate opened last, the one
 // that set the waiter's start, drawn heavier. Rows paint as their windows arrive, over what was drawn
 // before: after each, one pass a frame draws every arrow again, on top (they are opaque).
 let arrowFrame = 0;
@@ -350,11 +352,22 @@ function queueArrows(g, ax) {
 }
 function paintArrows(g, ax) {
   if (!S.lens || !S.lens.chainReply || !S.lens.chainReply.edges.length) return;
-  const boxes = new Map();
-  for (const h of S.hits) if (h.kind === "event" && S.lens.ids.has(h.e.id)) boxes.set(h.e.id, h);
-  const top = rulerHeight();
+  const drawnBoxes = new Map();
+  for (const h of S.hits) if (h.kind === "event" && S.lens.ids.has(h.e.id)) drawnBoxes.set(h.e.id, h);
+  const top = rulerHeight(), scroll = $("tl").scrollTop;
+  // An event not drawn (its block folded, or out of the window) stands in at the row that draws its
+  // lane, clamped to the track: its arrow still shows, ending in a ring.
+  const rowSpan = lane => {
+    const { i, own } = M.laneRow(S.T, S.rows, lane);
+    if (i < 0) return null;
+    const y = top + i * ROW_H - scroll;
+    return [y, y + ROW_H, own];
+  };
+  const boxes = M.laneBoxes(S.lens.chain, drawnBoxes, rowSpan, t => LABEL_W + ax.x(t), LABEL_W, LABEL_W + ax.width);
   g.save(); g.beginPath(); g.rect(LABEL_W, top, ax.width, $("cv").clientHeight - top); g.clip();
   for (const a of M.causeArrows(S.lens.chainReply.edges, boxes, null)) {
+    for (const [id, x, y] of [[a.from, a.x0, a.y0], [a.to, a.x1, a.y1]])
+      if (boxes.get(id).stand) { g.lineWidth = 1; g.strokeStyle = css("--ink-2"); g.beginPath(); g.arc(x, y, 3, 0, 2 * Math.PI); g.stroke(); }
     g.strokeStyle = g.fillStyle = a.kind === "data" ? css("--accent") : css("--ink-2");
     g.lineWidth = a.last ? 2 : 1;
     g.setLineDash(a.kind === "data" ? [] : [4, 3]);
