@@ -327,15 +327,17 @@ inline program::record::DflowMeshRecord machine_dflow(const program::csp::Distri
     // and reader joined to their events as the causes' are. A reader that made no event (a Store's push to its engine)
     // is the DMA Store its push fed.
     r.residencies_recorded = true;
+    std::map<Key, std::uint64_t> store_of;   // a Store push -> the DMA Store its data fed, the first in tx's order
+    for (std::size_t ti = 0; ti < tx.size(); ++ti)
+        if (tx[ti].kind == "DMA_STORE" && event_of[ti] != R::kNone64)
+            for (const Cause& c : tx[ti].causes)
+                if (c.kind == CauseKind::Data)
+                    if (const auto k = key(c.by, tx[ti].node); k && pushes.count(*k)) store_of.emplace(*k, event_of[ti]);
     const auto event_by = [&](const EventRef& ref, std::uint32_t here) -> std::uint64_t {
         const auto k = key(ref, here);
         if (!k) return R::kNone64;
         if (const auto f = by_ref.find(*k); f != by_ref.end()) return f->second;
-        if (pushes.count(*k))
-            for (std::size_t ti = 0; ti < tx.size(); ++ti)
-                if (tx[ti].kind == "DMA_STORE" && event_of[ti] != R::kNone64)
-                    for (const Cause& c : tx[ti].causes)
-                        if (c.kind == CauseKind::Data && key(c.by, tx[ti].node) == k) return event_of[ti];
+        if (const auto f = store_of.find(*k); f != store_of.end()) return f->second;
         return R::kNone64;
     };
     for (std::uint32_t n = 0; n < plan.program.nodes.size(); ++n) {

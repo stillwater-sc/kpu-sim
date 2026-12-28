@@ -467,12 +467,14 @@ TEST_CASE("Residency log: a slot holds one tile at a time, opened, made ready an
           "[cycle][causes]") {
     ResidencyLog log;
     const EventRef writer{EventRef::Unit::Mover, 0, 3}, reader{EventRef::Unit::Streamer, 0, 1};
+    const EventRef merger{EventRef::Unit::Mover, 1, 4};
     log.open(2, 7, 10);
+    log.ready(2, 12, merger);   // a merge's first writer: READY again at the second, by it
     log.ready(2, 14, writer);
     log.close(2, 20, reader);
     log.open(2, 8, 20);   // freed at 20, it takes its next tile at 20
     log.open(0, 9, 21);   // another slot, at once
-    REQUIRE(log.all().size() == 3);
+    REQUIRE(log.all().size() == 3);   // the second READY continues the residency: no new one
     const Residency& a = log.all()[0];
     CHECK((a.slot == 2 && a.tile == 7 && a.arrived == 10 && a.ready == Cycle{14} && a.released == Cycle{20}));
     CHECK((a.writer == writer && a.reader == reader));
