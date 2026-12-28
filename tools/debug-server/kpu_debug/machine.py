@@ -475,10 +475,13 @@ class MachineRun:
         c, nc = read_table(d, tables.get("causes"), {"from": "u64", "to": "u64", "kind": "u8", "gate": "u8",
                                                      "last": "u8", "at": "u64"})
         self.cause_in, self.cause_out = [[] for _ in range(ne)], [[] for _ in range(ne)]
+        starts = self.dflow["events"]["cycle"]
         for i in range(nc):
             f, t = c["from"][i], c["to"][i]
             if f >= ne or t >= ne or c["kind"][i] >= len(CAUSE_KINDS) or c["gate"][i] >= len(GATES) or c["last"][i] > 1:
                 raise Unreadable(f"{d}: cause {i} names an event, a kind or a gate past the record's")
+            if (c["last"][i] == 1) != (c["at"][i] == starts[t]):   # as dflow_mesh.cpp's validate, both ways
+                raise Unreadable(f"{d}: cause {i}'s last contradicts its time against its event's start")
             self.cause_out[f].append(i)
             self.cause_in[t].append(i)
         self.causes, self.n_causes, self.causes_note = c, nc, None
@@ -894,6 +897,7 @@ class MachineRun:
             missing = sorted((x for x in ends if not (ev["kind"][x] == dma and ev["src"][x] == dram)),
                              key=lambda x: (ev["cycle"][x], x))
             fwd = self._reach(r, False)
+            by_time = lambda xs: sorted(xs, key=lambda x: (ev["cycle"][x], x))   # noqa: E731
             # Its own tile's L3 write and Store: not another result's, which its data may go on to feed.
             tile = ev["tile"][r]
             is_stored = tile != NONE32 and tile in stored
@@ -902,8 +906,12 @@ class MachineRun:
             bs = [b for b in (self._bubble(x) for x in sorted(back | fwd, key=lambda x: (ev["cycle"][x], x))) if b]
             bubbles += len(bs)
             ok = not missing and reaches_l3 and (reaches_dram or not is_stored)
+            # Forward, where it stops short: the events its data edges end at, when they reach no L3 write or no Store.
+            short = [] if reaches_l3 and (reaches_dram or not is_stored) else \
+                by_time(x for x in fwd if not any(self.causes["kind"][c] == data for c in self.cause_out[x]))
             out.append({"event": self._event(r), "complete": ok, "back_events": len(back),
-                        "missing": [self._event(x) for x in missing],
+                        "missing": [{**self._event(x), "dir": "back"} for x in missing] +
+                                   [{**self._event(x), "dir": "fwd"} for x in short],
                         "stored": is_stored, "reaches_l3": reaches_l3, "reaches_dram": reaches_dram, "bubbles": bs})
         out.sort(key=lambda x: (x["complete"], x["event"]["t0_ps"], x["event"]["id"]))
         n_ok = sum(1 for x in out if x["complete"])

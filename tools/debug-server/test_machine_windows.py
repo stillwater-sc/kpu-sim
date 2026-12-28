@@ -786,12 +786,13 @@ class ChainTest(unittest.TestCase):
             c = machine.open_run(self.tmp, name).chains({})
             self.assertEqual((c["complete"], c["incomplete"]), (0, 1), name)
             r = c["results"][0]
+            stops = [(e["id"], e["dir"]) for e in r["missing"]]
             if why == "missing":
-                self.assertEqual([e["id"] for e in r["missing"]], [2])
-            elif why == "reaches_dram":
-                self.assertEqual((r["stored"], r["reaches_l3"], r["reaches_dram"], r["missing"]), (True, True, False, []))
-            else:
-                self.assertEqual((r["reaches_l3"], r["reaches_dram"], r["missing"]), (False, False, []))
+                self.assertEqual(stops, [(2, "back")])
+            elif why == "reaches_dram":   # it stops at the writeback
+                self.assertEqual((r["stored"], r["reaches_l3"], r["reaches_dram"], stops), (True, True, False, [(6, "fwd")]))
+            else:   # it stops at the result itself
+                self.assertEqual((r["reaches_l3"], r["reaches_dram"], stops), (False, False, [(5, "fwd")]))
 
     def test_a_stored_result_whose_store_the_record_lacks_is_incomplete(self):
         # The program stores X[1,0] (its store step), but the record has no Store event: not complete at L3 alone.
@@ -799,6 +800,7 @@ class ChainTest(unittest.TestCase):
                   causes=[c for c in CHAIN_CAUSES if c["to"] != 7])
         r = machine.open_run(self.tmp, "store_lost").chains({})["results"][0]
         self.assertEqual((r["complete"], r["stored"], r["reaches_l3"], r["reaches_dram"]), (False, True, True, False))
+        self.assertEqual([(e["id"], e["dir"]) for e in r["missing"]], [(6, "fwd")])
 
     def test_an_unstored_result_need_only_reach_l3(self):
         # The program has no store step for X[1,0].
@@ -810,7 +812,8 @@ class ChainTest(unittest.TestCase):
         build_run(self.tmp, "unstored_no_l3", events=lambda E: [dict(e) for e in CHAIN_EVENTS[:7]], steps=CHAIN_STEPS[:2],
                   causes=[c for c in CHAIN_CAUSES if c["to"] not in (6, 7)])
         r = machine.open_run(self.tmp, "unstored_no_l3").chains({})["results"][0]
-        self.assertEqual((r["complete"], r["stored"], r["reaches_l3"], r["missing"]), (False, False, False, []))
+        self.assertEqual((r["complete"], r["stored"], r["reaches_l3"]), (False, False, False))
+        self.assertEqual([(e["id"], e["dir"]) for e in r["missing"]], [(5, "fwd")])
 
     def test_another_tile_s_writeback_and_store_do_not_complete_a_chain(self):
         # The result's data goes on (8) into another tile, X[0,0], written to L3 (9) and stored (10); its own
@@ -846,7 +849,12 @@ class ChainTest(unittest.TestCase):
         build_run(self.tmp, "bad_gates", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS, causes=CHAIN_CAUSES, tweak=gates)
         build_run(self.tmp, "bad_from", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS,
                   causes=CHAIN_CAUSES + [dict(**{"from": 99}, to=2, kind="data", gate="data", last=0, at=250)])
-        for name in ("bad_gates", "bad_from"):
+        # last set where the edge opened before its event started, and clear where it set the start (dflow_mesh.cpp).
+        for name, i, last in (("bad_last_set", 1, 1), ("bad_last_clear", 0, 0)):
+            cs = [dict(c) for c in CHAIN_CAUSES]
+            cs[i]["last"] = last
+            build_run(self.tmp, name, events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS, causes=cs)
+        for name in ("bad_gates", "bad_from", "bad_last_set", "bad_last_clear"):
             with self.assertRaises(machine.Unreadable, msg=name):
                 machine.open_run(self.tmp, name)
 
