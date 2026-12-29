@@ -130,6 +130,24 @@ class Viewer(unittest.TestCase):
             p = subprocess.run([NODE, "--check", str(f)], capture_output=True, text=True)
             self.assertEqual(p.returncode, 0, p.stderr)
 
+    def test_a_click_picks_the_nearest_bar_on_its_lane_within_the_slop(self):
+        # Of the bars on the pointer's lane within 4 px, the nearest (inside: 0), the first drawn of equals; none on
+        # another lane, none beyond the slop.
+        self.need_node()
+        core = self.tmp / "pick_core.js"
+        core.write_text(core_script(), encoding="utf-8")
+        hits = [{"x0": 10, "x1": 11, "y": 0, "n": "thin"}, {"x0": 30, "x1": 60, "y": 0, "n": "wide"},
+                {"x0": 40, "x1": 50, "y": 0, "n": "over"}, {"x0": 18, "x1": 19, "y": 18, "n": "below"}]
+        js = (f"require({json.dumps(str(core))}); const H = {json.dumps(hits)};"
+              " const at = [[10, 5], [14, 5], [15, 5], [16, 5], [7, 5], [45, 5], [25, 5], [27, 5], [12, 17], [15, 18],"
+              " [19, 30], [19, 36]];"
+              " process.stdout.write(JSON.stringify(at.map(([x, y]) => { const h = OccCore.pickHit(H, x, y, 18, 4);"
+              " return h ? h.n : null; })))")
+        p = subprocess.run([NODE, "-e", js], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout), ["thin", "thin", "thin", None, "thin", "wide", None, "wide", "thin",
+                                                "below", "below", None])
+
     def test_the_page_reads_what_the_checker_reads(self):
         self.need_node()
         for path, r in zip([A, B, *MORE], self.out["records"]):

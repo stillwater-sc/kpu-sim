@@ -616,6 +616,30 @@ class MapLensTest(unittest.TestCase):
                        ".map(a => a.key)"), {"edges": edges, "boxes": boxes})
         self.assertEqual(got, ["1>3:data", "1>4:data", "4>3:data"])
 
+    def test_a_click_picks_a_transaction_under_or_near_it_on_its_row(self):
+        # Under the pointer, a transaction wins over a state run painted later; else the nearest transaction on the
+        # pointer's row within the slop (4 px here), the later painted of equals; else what is under it, the later painted;
+        # else null.
+        # A transaction on another row is never picked by nearness.
+        hits = [{"kind": "state", "row": "r", "x0": 0, "x1": 100, "y0": 0, "y1": 7, "n": "state"},
+                {"kind": "event", "row": "r", "x0": 20, "x1": 22, "y0": 10, "y1": 13, "n": "thin"},
+                {"kind": "event", "row": "r", "x0": 40, "x1": 60, "y0": 10, "y1": 13, "n": "first"},
+                {"kind": "event", "row": "r", "x0": 40, "x1": 60, "y0": 10, "y1": 13, "n": "later"},
+                {"kind": "event", "row": "s", "x0": 20, "x1": 22, "y0": 22, "y1": 25, "n": "other row"},
+                {"kind": "state", "row": "r", "x0": 0, "x1": 100, "y0": 10, "y1": 13, "n": "over"},
+                {"kind": "label", "row": "r", "x0": -50, "x1": 0, "y0": 0, "y1": 20, "n": "label"},
+                {"kind": "bin", "row": "r", "x0": 70, "x1": 90, "y0": 0, "y1": 7, "n": "bin"}]
+        at = [[21, 11, "r"], [24, 11, "r"], [25, 11, "r"], [26, 11, "r"], [21, 16, "r"], [21, 17, "r"], [50, 11, "r"],
+              [50, 15, "r"], [80, 3, "r"], [60, 3, "r"], [21, 19, "r"], [21, 26, "s"], [21, 19, None], [-10, 5, "r"], [200, 50, None]]
+        got = node(out("D.at.map(([x, y, row]) => { const h = M.pickHit(D.hits, x, y, 4, row); return h ? h.n : null; })"),
+                   {"hits": hits, "at": at})
+        self.assertEqual(got, ["thin", "thin", "thin", "over", "thin", None, "later", "later", "bin", "state", None, "other row",
+                               None, "label", None])
+        # A zero slop (the label column's) picks only what is under the pointer: a bar 1 px away is not picked.
+        got = node(out("D.at.map(([x, y]) => { const h = M.pickHit(D.hits, x, y, 0, 'r'); return h ? h.n : null; })"),
+                   {"hits": hits, "at": [[22, 11], [21, 11], [19, 11]]})
+        self.assertEqual(got, ["over", "thin", "over"])
+
     def test_an_arrow_s_head_points_along_its_last_run(self):
         # Horizontal into the waiter, either way; vertical when cause and waiter share an x on different rows.
         got = node(out("[{x0: 0, y0: 0, x1: 10, y1: 20}, {x0: 10, y0: 0, x1: 0, y1: 20}, {x0: 7, y0: 0, x1: 7, y1: 20},"

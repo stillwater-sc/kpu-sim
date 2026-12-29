@@ -790,6 +790,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The Machine view and the occupancy viewer aim with a crosshair, and a near miss picks a transaction.** Both
+  timelines showed an open hand everywhere (`cursor: grab`), whose point is vague, over bars 2 to 4 px tall. Now the
+  cursor is a crosshair over the timeline, a pointing hand over what a click picks (a transaction, a row's label, a
+  lane's fold), and a closed hand while dragging to pan. A click within 4 px of a transaction's bar, on its own row,
+  picks it (`pickHit` in `machine.js` and in the occupancy viewer's core); the hover's tooltip and hand follow the
+  same rule, so what the hand shows is what a click opens.
 - **The flow lens draws a transaction's cause arrows when its causes are folded or out of the window** (#1023
   step 4c follow-up). An arrow was drawn only when both ends were drawn transactions. A cause in a folded block
   (`l3[0]`, `MC0` by default) or outside the time window had none, so a transaction showed few of its arrows, often
