@@ -557,7 +557,7 @@ class MapLensTest(unittest.TestCase):
         self.assertEqual(node(out("M.causeArrows(undefined, new Map(), null)")), [])
 
     def test_a_folded_lane_is_drawn_by_its_nearest_shown_ancestor(self):
-        # By place: the lane's own row, else its nearest ancestor's; by layer: the open member's row, else the folded
+        # By place: the lane's own row (an open owner's "self" row, not its header), else its nearest ancestor's; by layer: the open member's row, else the folded
         # layer row whose members hold it or an ancestor of it. A lane no row draws is -1. `own`: the row is the lane's,
         # not an ancestor's or a layer's.
         tree = {"blocks": [{"id": "m", "parent": None}, {"id": "m/l3", "parent": "m"}, {"id": "m/l3/bm", "parent": "m/l3"},
@@ -570,7 +570,7 @@ class MapLensTest(unittest.TestCase):
         cases = [[place, "m/l3/bm"], [place, "m/cf/s"], [place, "m/cf"], [place, "x/y"], [[{"id": "m/cf"}], "m/l3/bm"],
                  [folded, "m/l3/bm"], [folded, "m/cf/s"], [[], "m"], [[{"id": None, "members": ["m/l3/bm"], "open": False}], "m/l3/bm"]]
         self.assertEqual(node(js, {"t": tree, "cases": cases}),
-                         [{"i": 1, "own": False}, {"i": 4, "own": True}, {"i": 2, "own": True}, {"i": -1, "own": False},
+                         [{"i": 1, "own": False}, {"i": 4, "own": True}, {"i": 3, "own": True}, {"i": -1, "own": False},
                           {"i": -1, "own": False}, {"i": 0, "own": False}, {"i": 2, "own": True}, {"i": -1, "own": False},
                           {"i": 0, "own": False}])
 

@@ -619,14 +619,15 @@ function causeArrows(edges, boxes, done) {
   return out;
 }
 
-// The row that draws a lane (a block id): the row of the lane itself, else of its nearest ancestor
+// The row that draws a lane (a block id): the row of the lane itself (an open block's "self" row,
+// which draws its own transactions, over its header), else of its nearest ancestor
 // shown (a folded block draws its subtree rolled up), else the folded layer row whose members hold
 // it or an ancestor of it. { i, own }: the row's index (-1 when no row draws it: a lane outside the
 // tree, a block left out), and whether it is the lane's own row, which draws its transactions.
 function laneRow(T, rows, lane) {
   const at = new Map();
   rows.forEach((r, i) => {
-    if (r.id != null && !at.has(r.id)) at.set(r.id, i);
+    if (r.id != null && (r.self || !at.has(r.id))) at.set(r.id, i);   // an open owner's own row draws its transactions
     if (r.members && !r.open) for (const m of r.members) if (!at.has(m)) at.set(m, i);
   });
   for (let id = lane; id != null; id = T.byId.has(id) ? T.byId.get(id).parent : null)
