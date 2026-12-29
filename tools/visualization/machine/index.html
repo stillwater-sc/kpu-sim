@@ -113,7 +113,8 @@ button:hover, select:hover { border-color: var(--accent); }
 #msg.err { color: var(--s0); }
 #tl { position: relative; height: 70vh; min-height: 320px; overflow-y: auto; overflow-x: hidden; border: 1px solid var(--line);
   border-radius: 6px; background: var(--panel); }
-#cv { position: sticky; top: 0; display: block; width: 100%; cursor: grab; }
+#cv { position: sticky; top: 0; display: block; width: 100%; cursor: crosshair; }   /* a precise point to aim with */
+#cv.pick { cursor: pointer; }   /* over what a click picks: a transaction, a row's label */
 #cv.drag { cursor: grabbing; }
 #tip { position: fixed; z-index: 10; pointer-events: none; background: var(--panel); color: var(--ink); border: 1px solid var(--line);
   border-radius: 4px; padding: 4px 8px; font: 12px var(--font-data); box-shadow: 0 2px 8px rgba(0,0,0,.2); max-width: 420px; white-space: pre; }
@@ -659,10 +660,8 @@ function reveal(id, own) {
 }
 
 // ------------------------------------------------------------------ interaction
-function hitAt(x, y) {
-  for (let i = S.hits.length - 1; i >= 0; i--) { const h = S.hits[i]; if (x >= h.x0 && x < h.x1 && y >= h.y0 && y < h.y1) return h; }
-  return null;
-}
+const PICK_SLOP = 4;   // px: a click this near a transaction's bar, on its row, picks it
+function hitAt(x, y) { return M.pickHit(S.hits, x, y, PICK_SLOP, rowAt(y)); }
 function rowAt(y) {
   const i = Math.floor((y - rulerHeight() + $("tl").scrollTop) / ROW_H);
   return y >= rulerHeight() && i >= 0 && i < S.rows.length ? S.rows[i] : null;
@@ -684,6 +683,7 @@ window.addEventListener("mousemove", e => {
   }
   if (e.target !== cv) { $("tip").hidden = true; return; }
   const h = hitAt(e.clientX - r.left, e.clientY - r.top);
+  cv.classList.toggle("pick", !!h && (h.kind === "event" || h.kind === "label"));
   if (!h || h.kind === "label") { $("tip").hidden = true; if (h) cv.title = h.row.id || h.row.label; return; }
   $("tip").textContent = tipText(h);
   $("tip").style.left = Math.min(window.innerWidth - 430, e.clientX + 12) + "px";

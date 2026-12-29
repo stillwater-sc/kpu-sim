@@ -662,6 +662,22 @@ function laneBoxes(chain, drawn, rowSpan, x, lo, hi, w) {
   return out;
 }
 
+// What a pointer at (x, y) on the timeline picks, from the hits painted (`hits`, in paint order):
+// the nearest transaction on its row (`row`) within `slop` px, one under it at 0 (a bar is a few px
+// tall, so a near miss still picks it), the later painted of equals; else whatever is under it (a
+// state run, a bin, a label), the later painted; else null.
+function pickHit(hits, x, y, slop, row) {
+  let under = null, near = null, nd = Infinity;
+  for (let i = hits.length - 1; i >= 0; i--) {
+    const h = hits[i];
+    const dx = x < h.x0 ? h.x0 - x : x >= h.x1 ? x - h.x1 + 1 : 0, dy = y < h.y0 ? h.y0 - y : y >= h.y1 ? y - h.y1 + 1 : 0;
+    if (!dx && !dy && !under) under = h;
+    const d = Math.max(dx, dy);
+    if (h.kind === "event" && row && h.row === row && d <= slop && d < nd) { near = h; nd = d; }
+  }
+  return near || under;
+}
+
 // An arrow's head: a triangle at its end, along the curve's last run. The curve leaves and enters
 // horizontally, so the head is horizontal, except when the two ends share an x (a cause that ends
 // as its waiter starts, on another row), where the curve is vertical and so is the head.
@@ -768,7 +784,7 @@ const Machine = { COUNTS, STALLS, LAYERS, tree, live, rowsByPlace, rowsByLayer, 
                   zero, total, childCounts, add, addSeries, laws, dominant, strip, axis, clampWindow, zoom, pan, ticks, binsFor,
                   CARD_BINS, cardBins, covered, detailed, drawsDetail, laneLayout, STALE, requests, stateRects, packLanes, histogram, childTable,
                   revealKeys, mapStats, statValue, isShare, ramp, rectOf, mapBlocks, fit, treemap, ROLES, lensChain,
-                  lensPath, causeArrows, edgeKey, laneRow, laneBoxes, windowSide, arrowHead, focusWindow, compareLaws, diffValue, diverge, diffHistogram, byKind, mergeCompare };
+                  lensPath, causeArrows, edgeKey, laneRow, laneBoxes, windowSide, pickHit, arrowHead, focusWindow, compareLaws, diffValue, diverge, diffHistogram, byKind, mergeCompare };
 if (typeof module !== "undefined" && module.exports) module.exports = Machine;
 else root.Machine = Machine;
 })(typeof window !== "undefined" ? window : globalThis);

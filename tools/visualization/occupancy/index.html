@@ -54,7 +54,9 @@ header h1 { font-size: 17px; margin: 0 0 2px; }
 #controls label { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; }
 button, select, input { font: inherit; font-size: 13px; }
 #wrap { position: relative; overflow: hidden; }
-canvas { display: block; width: 100%; touch-action: none; cursor: grab; }
+canvas { display: block; width: 100%; touch-action: none; cursor: crosshair; }   /* a precise point to aim with */
+canvas.pick { cursor: pointer; }   /* over what a click picks: a bar, a lane's fold */
+canvas.drag { cursor: grabbing; }
 #inspector { min-height: 3.5em; font-size: 13px; border-top: 1px solid var(--line); white-space: pre-wrap; font-family: ui-monospace, monospace; }
 #notes { color: var(--muted); font-size: 12.5px; white-space: pre-line; }
 #checks { padding: 4px 16px; font-size: 13px; border-top: 1px solid var(--line); }
@@ -361,7 +363,19 @@ globalThis.OccCore = (() => {
     return { drop: [...drop], match, matched, onlyA, onlyB: kb.size, first };
   }
 
-  return { parse, join, key, form, LAYERS, KINDS, TX, ROWS };
+  // The bar a pointer at (px, py) picks, from the bars drawn (`hits`: { x0, x1, y }): of those on its
+  // lane (y <= py < y + laneH) within `slop` px of px, the nearest (0 inside), the first drawn of
+  // equals; null for none. A bar can be a pixel wide, so a near miss still picks it.
+  function pickHit(hits, px, py, laneH, slop) {
+    let best = null, bd = Infinity;
+    for (const r of hits) {
+      if (py < r.y || py >= r.y + laneH) continue;
+      const d = px < r.x0 ? r.x0 - px : px > r.x1 ? px - r.x1 : 0;
+      if (d <= slop && d < bd) { best = r; bd = d; }
+    }
+    return best;
+  }
+  return { parse, join, key, form, pickHit, LAYERS, KINDS, TX, ROWS };
 })();
 </script>
 
@@ -381,7 +395,7 @@ globalThis.OccCore = (() => {
   let cursor = null;
   // F: the aflow lanes beside A ({ lanes, slotNodes, notes, producer }), null without one. A record's own slot lanes
   // replace the holdings A's dflow derives for that node's L2; an L1 group lane shows its members when open.
-  const LANE_H = 18, GUTTER = 150, TOP = 22;
+  const LANE_H = 18, GUTTER = 150, TOP = 22, PICK_SLOP = 4;   // PICK_SLOP: px, a click this near a bar picks it
   const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
   const color = proc => css({ dma: "--dma", bm: "--bm", str: "--str", cf: "--cf" }[proc] || "--muted");
 
@@ -880,7 +894,7 @@ globalThis.OccCore = (() => {
   function inspect(px, py) {
     const g = px < GUTTER && gutter.find(r => py >= r.y && py < r.y + LANE_H);
     if (g) { g.lane.open = !g.lane.open; draw(); return; }
-    const h = hit.find(r => px >= r.x0 - 1 && px <= r.x1 + 1 && py >= r.y && py < r.y + LANE_H);
+    const h = C.pickHit(hit, px, py, LANE_H, PICK_SLOP);
     if (!h) return;
     if (h.af) inspectAflow(h.af, h.lane); else if (h.hold) inspectHold(h.hold); else inspectEvent(h.e);
   }
@@ -931,9 +945,14 @@ globalThis.OccCore = (() => {
   let drag = null;
   cv.addEventListener("pointerdown", ev => { drag = { x: ev.clientX, t0: view.t0, t1: view.t1, moved: false }; cv.setPointerCapture(ev.pointerId); });
   cv.addEventListener("pointermove", ev => {
-    if (!drag) return;
+    if (!drag) {   // the cursor: a pointing hand over what a click picks, else the crosshair
+      const r = cv.getBoundingClientRect(), px = ev.clientX - r.left, py = ev.clientY - r.top;
+      cv.classList.toggle("pick", !!A && ((px < GUTTER && gutter.some(g => py >= g.y && py < g.y + LANE_H)) ||
+                                          (px >= GUTTER && !!C.pickHit(hit, px, py, LANE_H, PICK_SLOP))));
+      return;
+    }
     const dx = ev.clientX - drag.x;
-    if (Math.abs(dx) > 2) drag.moved = true;
+    if (Math.abs(dx) > 2) { drag.moved = true; cv.classList.add("drag"); }
     const dt = -dx / (cv.clientWidth - GUTTER - 8) * (drag.t1 - drag.t0);
     view = { t0: drag.t0 + dt, t1: drag.t1 + dt };
     draw();
@@ -942,6 +961,7 @@ globalThis.OccCore = (() => {
     const r = cv.getBoundingClientRect();
     if (drag && !drag.moved) inspect(ev.clientX - r.left, ev.clientY - r.top);
     drag = null;
+    cv.classList.remove("drag");
   });
   $("fit").onclick = fit;
   // The aflows' first divergence: a view framing A's item and B's outline of it, the cursor at A's time.
