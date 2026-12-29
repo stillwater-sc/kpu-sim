@@ -1209,6 +1209,30 @@ class ChainTest(unittest.TestCase):
         self.assertEqual(run.chains({})["complete"], 1)
         self.assertIn(("lane", 2), {(e["gate"], e["from"]) for e in run.chain({"event": "4", "dir": "back"})["edges"]})
 
+    def test_a_result_held_to_the_end_completes_forward(self):
+        # X[1,0] stays in L2 slot 1 to the end, read by no one (`reads 0`): no writeback, no Store, no drain or store
+        # step. Its chain is complete at its slot.
+        held = [dict(r) for r in RESIDENCIES[:3]]
+        held[2].update(release=machine.NONE64, reader=machine.NONE64)
+        def run(name, steps, residencies, events=6):
+            build_run(self.tmp, name, events=lambda E: [dict(e) for e in CHAIN_EVENTS[:events]], steps=steps,
+                      causes=[c for c in CHAIN_CAUSES if c["to"] < events],
+                      tweak=lambda d: add_stations(d, residencies=residencies, lb=None))
+            return machine.open_run(self.tmp, name).chains({})["results"][0]
+        r = run("held", CHAIN_STEPS[:2], held)
+        self.assertEqual((r["complete"], r["held"], r["reaches_l3"], r["missing"]), (True, True, False, []))
+        # Not held, each a chain that stops short at the result: the program drains the tile (a drain the record lost),
+        # or stores it; or the residency was released; or the record has no residencies.
+        released = [dict(x) for x in held]
+        released[2].update(release=500)
+        for name, steps, res in (("held_drained", CHAIN_STEPS[:2] + [(3, 1, 1, 3)], held),
+                                 ("held_stored", CHAIN_STEPS, held),
+                                 ("held_released", CHAIN_STEPS[:2], released),
+                                 ("held_unrecorded", CHAIN_STEPS[:2], None)):
+            r = run(name, steps, res)
+            self.assertEqual((r["complete"], r["held"], [(e["id"], e["dir"]) for e in r["missing"]]),
+                             (False, False, [(5, "fwd")]), name)
+
 
 class P4Test(unittest.TestCase):
     """The recorded P4 run (2x2): the invariants on a real machine's records."""

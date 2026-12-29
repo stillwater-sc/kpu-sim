@@ -12,6 +12,25 @@ path). Each has a self-test that breaks a clean record and sees every check fail
 | `dflow_check.py` | `.dflow`, the domain flow (`dflow_diff.py` joins two) | `test_dflow_check*.py` |
 | `structure_check.py` | the structure record (`structure_diff.py` compares two) | `test_structure_check.py` |
 | `aflow_check.py` | `aflow/`, the PE-array dataflow: the L1 stream buffers' rows and every PE register, each clock | `test_aflow_check.py` |
+| `chain_check.py` | a machine run (`--run-dir`): every result tile's dependency chain, from `dflow/`'s causes | `test_chain_check.py` |
+
+## chain_check.py
+
+A machine run's `dflow/` records what opened each transaction's gates (`causes.bin`, #1023). The checker walks every
+result tile's chain through them, with the debug server's `chains` window (`tools/debug-server/kpu_debug/machine.py`),
+so the check and the Machine view's lens agree. A result (a DRAIN or COMBINE into L2) is complete when its data,
+walked back, reaches only DMA Loads from DRAM, and, forward, its tile's L3 write, and its DMA Store if the program
+stores it. A result the program holds in L2 to the end (`reads 0`, no drain or store) is complete at its slot.
+Bubbles, events that waited on an order or credit gate with their data ready, are listed with their cost, but are not
+violations.
+
+```bash
+python3 tools/trace/chain_check.py <run dir> [--results N] [--json] [--verbose]
+```
+
+`--results N` fails a run with another number of results, so a lost result cannot pass as no chain to check. A run
+with no causes (a `.dflow` 7, or a level that records none) exits 2. ctest runs it on every ladder rung and on the
+matmul guide's `one_tile`, `mesh2x2` and `mesh4x4` (`-L chain_check`).
 
 ## aflow_check.py
 

@@ -979,8 +979,10 @@ class MachineRun:
         """Every result tile's chain (§3.4): a DRAIN or COMBINE into L2, the Combiner's write of a command's result.
         Back: every operand reaches DRAM, so each event the data edges end at, walked back, is a DMA Load. Forward:
         the result reaches L3 (an event writing its tile there), and a result the program stores (a store step of its
-        tile) reaches its DMA Store. And each event of the chain its data was
-        ready for but an order or credit gate held: a bubble, with its cost. Incomplete chains first."""
+        tile) reaches its DMA Store; or the program holds it (step 5): no drain or store step of its tile, and its L2
+        residency, written by the result, has no reader and no release (`reads 0`, held to the end). And each event of
+        the chain its data was ready for but an order or credit gate held: a bubble, with its cost. Incomplete chains
+        first."""
         if self.dflow is None:
             raise BadQuery("the run recorded no transactions")
         limit = _int(q, "limit", DEFAULT_LIMIT, lo=1, hi=MAX_ROWS)
@@ -998,6 +1000,13 @@ class MachineRun:
         S, sk = D["steps"], D["step_kinds"]
         store = sk.index("store") if "store" in sk else None
         stored = {S["tile"][a] for a in range(D["ns"]) if S["kind"][a] == store and S["tile"][a] != NONE32}
+        drain = sk.index("drain") if "drain" in sk else None
+        drained = {S["tile"][a] for a in range(D["ns"]) if S["kind"][a] == drain and S["tile"][a] != NONE32}
+        # The results held to the end: a residency each wrote (a result writes only its L2 slot) that no reader
+        # released. Only from the residencies (a record without them holds none), and only for a tile the program
+        # neither drains nor stores, so a lost drain is a chain that stops short, not a held result.
+        held_by = {x["writer"] for x in self.residencies or ()   # event rows
+                   if x["reader"] == NONE64 and x["release"] == NONE64}
         data = CAUSE_KINDS.index("data")
         out, bubbles = [], set()
         for r in results:
@@ -1027,16 +1036,19 @@ class MachineRun:
             reaches_dram = tile != NONE32 and any(ev["kind"][x] == dma and ev["dst"][x] == dram and ev["tile"][x] == tile
                                                   for x in fwd)
             reaches_l3 = tile != NONE32 and any(ev["dst"][x] == l3 and ev["tile"][x] == tile for x in fwd)
+            held = tile != NONE32 and tile not in drained and not is_stored and r in held_by
             bs = [b for b in (self._bubble(x) for x in sorted(back | fwd, key=lambda x: (ev["cycle"][x], x))) if b]
             bubbles.update(b["event"] for b in bs)   # one wait, though several results' chains pass it
-            ok = not missing and reaches_l3 and (reaches_dram or not is_stored)
+            ends_fwd = held or (reaches_l3 and (reaches_dram or not is_stored))
+            ok = not missing and ends_fwd
             # Forward, where it stops short: the events its data edges end at, when they reach no L3 write or no Store.
-            short = [] if reaches_l3 and (reaches_dram or not is_stored) else \
+            short = [] if ends_fwd else \
                 by_time(x for x in fwd if not any(self.causes["kind"][c] == data for c in self.cause_out[x]))
             out.append({"event": self._event(r), "complete": ok, "back_events": len(back),
                         "missing": [{**self._event(x), "dir": "back"} for x in missing] +
                                    [{**self._event(x), "dir": "fwd"} for x in short],
-                        "stored": is_stored, "reaches_l3": reaches_l3, "reaches_dram": reaches_dram, "bubbles": bs})
+                        "stored": is_stored, "held": held, "reaches_l3": reaches_l3, "reaches_dram": reaches_dram,
+                        "bubbles": bs})
         out.sort(key=lambda x: (x["complete"], x["event"]["t0_ps"], x["event"]["id"]))
         n_ok = sum(1 for x in out if x["complete"])
         return {"causes": True, "note": None, "results": out[:limit], "complete": n_ok, "incomplete": len(out) - n_ok,

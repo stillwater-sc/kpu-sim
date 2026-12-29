@@ -816,6 +816,17 @@ if(KPU_BUILD_TESTS)
                 COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/check_run_dir.py ${_dir} --status ok)
             set_tests_properties(kpu_run_matmul_guide_${_n}_check kpu_run_matmul_guide_${_n}_run_dir PROPERTIES
                                  LABELS "program;driver;cycle;dmm" FIXTURES_REQUIRED matmul_guide_${_n})
+            # The chain check (#1023 step 5) on the three int8 matmuls: every C tile's chain complete, by count.
+            set(_chain_results_one_tile 1)
+            set(_chain_results_mesh2x2 24)
+            set(_chain_results_mesh4x4 16)
+            if(DEFINED _chain_results_${_n})
+                add_test(NAME chain_check_matmul_${_n}
+                    COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/chain_check.py ${_dir}
+                            --results ${_chain_results_${_n}})
+                set_tests_properties(chain_check_matmul_${_n} PROPERTIES LABELS "program;cycle;dmm;chain_check;v0.11"
+                                     FIXTURES_REQUIRED matmul_guide_${_n})
+            endif()
         endif()
     endforeach()
     # The guide's PE-array record (section 5, "The PE-array view"): the one-tile run's aflow/ checked, with the
@@ -1062,6 +1073,24 @@ if(KPU_BUILD_TESTS)
                     ${CMAKE_CURRENT_BINARY_DIR}/runs/ladder/m7_pass_collect/lt2.tflow)
         set_tests_properties(tflow_check_l1_selftest PROPERTIES FIXTURES_REQUIRED ladder_records_run
                              LABELS "program;tileflow;ladder;v0.11")
+        # The chain check (#1023 step 5): every rung's result chains complete, back to DRAM and forward to L3, DRAM or
+        # its held L2 slot, each rung with its number of results. And the check's own tests, on M7's and M7a's records broken.
+        foreach(_rc c1_round_trip:0 c2_push_then_feed:0 m1_load:0 m1_load_2x2:0 m2_store:0 m3_push_east:0
+                    m3b_push_two_hops:0 m4_feed:0 m4b_feed_permuted:0 m5_drain:0 m6_stream:0 m6_stream_pass:1
+                    m7_pass_collect:1 m7a_collect:1 m7b_collect_relu:1)
+            string(REPLACE ":" ";" _rc ${_rc})
+            list(GET _rc 0 _rung)
+            list(GET _rc 1 _results)
+            add_test(NAME chain_check_ladder_${_rung}
+                COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/chain_check.py
+                        ${CMAKE_CURRENT_BINARY_DIR}/runs/ladder/${_rung} --results ${_results})
+            set_tests_properties(chain_check_ladder_${_rung} PROPERTIES FIXTURES_REQUIRED ladder_records_run
+                                 LABELS "program;cycle;ladder;chain_check;v0.11")
+        endforeach()
+        add_test(NAME chain_check_selftest
+            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_chain_check.py ${CMAKE_CURRENT_BINARY_DIR}/runs/ladder)
+        set_tests_properties(chain_check_selftest PROPERTIES FIXTURES_REQUIRED ladder_records_run
+                             LABELS "program;cycle;ladder;chain_check;v0.11")
 
         add_test(NAME tileflow_bind_t64
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/tileflow/test_bind.py
