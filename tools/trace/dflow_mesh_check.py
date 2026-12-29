@@ -25,11 +25,14 @@ bundle cannot be read: the contract of the other checkers.
                         step snapshot
     C1  causes          (version 8, #1023) cause_kinds and gates verbatim; `causes` a boolean, and no rows when it is
                         false; every cause names two events, not one; its kind's gates only (data: a, b, init, halo,
-                        slot, data; credit: credit, slot, buffer; order: order, interval, drain); a gate once per
-                        event; its opener started no later than it opened, and it opened no later than its waiter
-                        ended; a `last` gate opened as its waiter started; an operand's writer (an a, b, init or halo
-                        data cause) wrote into L2; and every STREAM or VECTOR that reads L2 names the writer of its A
-                        operand, an event of the command's own tile (a command's tile is its A operand's)
+                        slot, data, lane; credit: credit, slot, buffer; order: order, interval, drain); a gate once
+                        per event, but a pass's lane once per opener; its opener started no later than it opened, and
+                        it opened no later than its waiter ended; a `last` gate opened as its waiter started; an
+                        operand's writer (an a, b, init or halo data cause) wrote into L2; every STREAM or VECTOR that
+                        reads L2 names the writer of its A operand, an event of the command's own tile (a command's
+                        tile is its A operand's); and (a record whose gates name `lane`, step 5) a lane cause runs from
+                        a STREAM into L1 to a pass, a STREAM from L1, and every pass names one. The gates are version
+                        8's, or the list before `lane` was appended
     R1  residencies     (version 8 with manifest `residencies`, #1023 step 4b) `residencies` a boolean; every
                         residency's lane, tile, writer and reader in range, its layer l3 or l2; it arrives no later
                         than it is ready, and is ready no later than its release; a slot of a lane holds one tile at a
@@ -56,8 +59,9 @@ ROLE = {"load": "dma", "store": "dma", "push": "bm", "feed": "bm", "drain": "bm"
         "collect": "cmb"}
 # Version 8's causes (dflow_mesh.hpp; cycle/cause.hpp), and the gates each kind opens.
 CAUSE_KINDS = ["data", "credit", "order"]
-GATES = ["order", "interval", "a", "b", "init", "halo", "slot", "drain", "buffer", "credit", "data"]
-KIND_GATES = {"data": {"a", "b", "init", "halo", "slot", "data"}, "credit": {"credit", "slot", "buffer"},
+# `lane` (step 5) is appended: a record written before it carries the gates before it, numbered as these are.
+GATES = ["order", "interval", "a", "b", "init", "halo", "slot", "drain", "buffer", "credit", "data", "lane"]
+KIND_GATES = {"data": {"a", "b", "init", "halo", "slot", "data", "lane"}, "credit": {"credit", "slot", "buffer"},
               "order": {"order", "interval", "drain"}}
 CAUSE_SCHEMA = {"causes": {"from": "u64", "to": "u64", "kind": "u8", "gate": "u8", "last": "u8", "at": "u64"}}
 RESIDENCY_SCHEMA = {"residencies": {"lane": "u32", "slot": "u32", "tile": "u32", "layer": "u8", "arrive": "u64",
@@ -482,10 +486,13 @@ def check_residencies(m, T, fail):
 
 def check_causes(m, T, fail):
     """C1: version 8's causes, each an edge from the event that opened a gate to the event that waited at it."""
-    for key, want in (("cause_kinds", CAUSE_KINDS), ("gates", GATES)):
-        if m.get(key) != want:
-            fail("C1", f"{key} are {m.get(key)!r}, not version 8's {want!r}")
-            return
+    if m.get("cause_kinds") != CAUSE_KINDS:
+        fail("C1", f"cause_kinds are {m.get('cause_kinds')!r}, not version 8's {CAUSE_KINDS!r}")
+        return
+    if m.get("gates") not in (GATES, GATES[:-1]):
+        fail("C1", f"gates are {m.get('gates')!r}, not version 8's {GATES!r} (or the list before `lane`)")
+        return
+    ng, lanes = len(m["gates"]), "lane" in m["gates"]
     recorded = m.get("causes")
     if type(recorded) is not bool:
         fail("C1", f"causes is {recorded!r}, not a boolean")
@@ -505,15 +512,19 @@ def check_causes(m, T, fail):
         if f == t:
             fail("C1", f"cause {i}: event {t} is its own cause")
             continue
-        if k >= len(CAUSE_KINDS) or g >= len(GATES) or last > 1:
+        if k >= len(CAUSE_KINDS) or g >= ng or last > 1:
             fail("C1", f"cause {i} of event {t}: kind {k}, gate {g}, last {last} out of range")
             continue
         kind, gate = CAUSE_KINDS[k], GATES[g]
         if gate not in KIND_GATES[kind]:
             fail("C1", f"cause {i} of event {t}: a {kind} cause on its {gate} gate")
-        if (t, g) in seen:
-            fail("C1", f"event {t}'s {gate} gate has two causes")
-        seen.add((t, g))
+        once = (t, g, f) if gate == "lane" else (t, g)   # a pass's lanes: one cause a stream
+        if once in seen:
+            fail("C1", f"event {t}'s {gate} gate has two causes" + (f" from event {f}" if gate == "lane" else ""))
+        seen.add(once)
+        if gate == "lane" and not (E["kind"][f] == K["STREAM"] and E["dst"][f] == L["l1"] and
+                                   E["kind"][t] == K["STREAM"] and E["src"][t] == L["l1"]):
+            fail("C1", f"event {t}'s lane cause names event {f}: a lane runs from a STREAM into L1 to a pass from L1")
         if not E["cycle"][f] <= at <= E["end"][t]:
             fail("C1", f"event {t}'s {gate} gate opened at {at} ps, before its opener, event {f}, started "
                        f"({E['cycle'][f]}) or after it ended ({E['end'][t]})")
@@ -528,10 +539,13 @@ def check_causes(m, T, fail):
         if gate == "a" and E["tile"][f] != E["tile"][t]:
             fail("C1", f"event {t}'s A operand names event {f}, of tile {E['tile'][f]}, not its own {E['tile'][t]}")
     # Every command that reads a tile from L2 (a pass reads its held lanes) names the writer of its A operand.
-    named = {t for (t, g) in seen if g == GATES.index("a")}
+    named = {s[0] for s in seen if s[1] == GATES.index("a")}
+    passed = {s[0] for s in seen if s[1] == GATES.index("lane")}
     for e in range(ne):
         if E["kind"][e] in (K["STREAM"], K["VECTOR"]) and E["src"][e] == L["l2"] and e not in named:
             fail("C1", f"event {e}, a {EVENT_KINDS[E['kind'][e]]} from L2, names no writer of its A operand")
+        if lanes and E["kind"][e] == K["STREAM"] and E["src"][e] == L["l1"] and e not in passed:
+            fail("C1", f"event {e}, a pass from L1, names no stream its lanes hold")
 
 
 def main(argv=None):

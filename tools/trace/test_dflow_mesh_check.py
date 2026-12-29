@@ -108,6 +108,17 @@ def patch_manifest(bundle, f):
     (bundle / "manifest.json").write_text(json.dumps(m))
 
 
+def as_pass(b):
+    """VECTOR 6 a STREAM from L2 into L1, and COMBINE 7 a pass (a STREAM from L1) whose lane is 6's (cause 3)."""
+    s = EVENT_KINDS.index("STREAM")
+    patch_event(b, "kind", 6, s)
+    patch_event(b, "dst", 6, 4)
+    patch_event(b, "kind", 7, s)
+    patch_event(b, "src", 7, 4)
+    patch_event(b, "dst", 7, 4)
+    patch_cause(b, "gate", 3, 11)
+
+
 def main():
     fixture = Path(sys.argv[1])
     failures = []
@@ -162,14 +173,27 @@ def main():
         ("E8", lambda b: patch_step(b, "process", 0, 2)),
         # C1 (#1023): version 8's causes. The fixture's: DMA 0 -> MESH 4 -> BLOCK_MOVE 5 -> VECTOR 6 -> COMBINE 7, each a
         # data cause that opened as its waiter started.
-        ("C1", lambda b: patch_manifest(b, lambda m: m["gates"].pop())),
+        ("C1", lambda b: patch_manifest(b, lambda m: m["gates"].__delitem__(slice(-2, None)))),   # nor the one before lane
+        ("C1", lambda b: patch_manifest(b, lambda m: m["gates"].insert(0, m["gates"].pop()))),  # lane renumbered
         ("C1", lambda b: patch_manifest(b, lambda m: m.update(cause_kinds=["data", "credit"]))),
         ("C1", lambda b: patch_manifest(b, lambda m: m.update(causes="yes"))),
         ("C1", lambda b: patch_manifest(b, lambda m: m.update(causes=False))),   # rows from a level with none
         ("C1", lambda b: patch_cause(b, "from", 0, 99)),                       # an opener past the events
         ("C1", lambda b: patch_cause(b, "from", 1, 5)),                        # BLOCK_MOVE 5 its own cause
         ("C1", lambda b: patch_cause(b, "kind", 2, 1)),                        # a credit on an operand's gate
-        ("C1", lambda b: patch_cause(b, "gate", 3, 11)),                       # a gate past the list
+        ("C1", lambda b: patch_cause(b, "gate", 3, 12)),                       # a gate past the list
+        ("C1", lambda b: (patch_manifest(b, lambda m: m["gates"].pop()),
+                          patch_cause(b, "gate", 3, 11))),                     # lane, past a list from before it
+        # Step 5's lane: from a STREAM into L1 to a pass, and every pass names one. PASS (below) makes VECTOR 6 a stream
+        # into L1 and COMBINE 7 a pass whose lane is it: a record C1 passes.
+        ("C1", lambda b: (as_pass(b), patch_manifest(b, lambda m: m["gates"].pop()))),   # lane, past its own list
+        ("C1", lambda b: (as_pass(b), patch_cause(b, "from", 3, 5), patch_cause(b, "at", 3, 55_000))),
+                                                                               # its lane from BLOCK_MOVE 5, into L2
+        ("C1", lambda b: (patch_cause(b, "to", 0, 7), patch_cause(b, "at", 0, 55_000))),   # COMBINE 7's data gate
+                                                                               # twice, and nothing else broken
+        ("C1", lambda b: patch_cause(b, "gate", 2, 11)),                       # VECTOR 6's A operand as a lane
+        ("C1", lambda b: (patch_event(b, "kind", 6, EVENT_KINDS.index("STREAM")), patch_event(b, "src", 6, 4),
+                          patch_event(b, "dst", 6, 4))),                       # a pass from L1 naming no stream
         ("C1", lambda b: patch_cause(b, "last", 3, 2)),
         ("C1", lambda b: patch_cause(b, "last", 3, 0)),                        # opened at its start, but not last
         ("C1", lambda b: patch_cause(b, "at", 2, 52_000)),                     # its last gate, after it started
@@ -232,6 +256,20 @@ def main():
         code, out = run(b)
         if code != 0:
             failures.append(f"a record with the lists before #962 fails: exit {code}, {out.strip()[-300:]}")
+        # #1023 step 5: a pass naming its lane's stream passes C1 (other checks may object to the edited events).
+        b = Path(tmp) / "pass"
+        shutil.copytree(fixture, b)
+        as_pass(b)
+        code, out = run(b)
+        if "FAIL C1" in out:
+            failures.append(f"a pass naming its lane's stream fails C1: {out.strip()[-300:]}")
+        # #1023 step 5: a record written before the lane gate (its gates one short) is still version 8's.
+        b = Path(tmp) / "before_lane"
+        shutil.copytree(fixture, b)
+        patch_manifest(b, lambda m: m["gates"].pop())
+        code, out = run(b)
+        if code != 0:
+            failures.append(f"a record with the gates before lane fails: exit {code}, {out.strip()[-300:]}")
         # E6: a structure record that lacks one lane's block, and one whose block runs a kind it cannot.
         s = Path(tmp) / "structure.json"
         blocks = [{"id": "d/mc[0]/dma[0]", "kind": "dma_engine"}, {"id": "d/l3[0]/bm[1]", "kind": "block_mover"},

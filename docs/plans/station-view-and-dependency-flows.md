@@ -142,7 +142,8 @@ struct Cause {
     std::uint64_t to;       // the event that waited
     std::uint8_t  kind;     // Data (a tile arrived), Credit (a slot or buffer was released), Order (the program's
                             // order on one engine, or the Streamer's interval and drain rule)
-    std::uint8_t  gate;     // which of the waiting event's gates: a, b, init, halo, slot, drain, buffer, credit
+    std::uint8_t  gate;     // which of the waiting event's gates: a, b, init, halo, slot, drain, buffer, credit,
+                            // data, lane (a pass's held L1 lanes, step 5)
     std::uint8_t  last;     // 1: this gate opened last, so it set the event's start
     Picoseconds   at;       // when the gate opened
 };
@@ -156,6 +157,7 @@ Where each edge comes from:
 | BLOCK_MOVE into L2 | data | the tile's arrival in L3 (a DMA or a MESH hop) | the BlockMover's Span: tile and started |
 | STREAM | a, b, init, halo | the BLOCK_MOVE that made each operand ready in L2 | `AflowFire`'s gates, for every node (today only aflow's) |
 | STREAM | slot, drain, interval | the previous command's result tile and the drain rule | `AflowFire` |
+| STREAM (a pass) | lane, once a lane | the STREAM into L1 whose vector the lane holds, as its last read landed | the Streamer's program (which stream holds each lane) and its Record (`completed`) |
 | COMBINE | data | the STREAM whose results it wrote | the Combiner's Record (command) |
 | DRAIN (writeback) | data, credit | the COMBINE that made the tile whole, and the L3 slot's credit | the BlockMover's Span |
 | MESH, DMA store | data, credit | the DRAIN or the hop before it, and the receiving slot's credit | SendMover and ReceivePort Spans, DmaEngine Span |
@@ -312,6 +314,13 @@ with their records.
      tested under Node. On P4, every event's story holds exactly `flow`'s and `chain`'s events, with every edge's two
      events in it.
 5. **The chain check.** `tools/trace/chain_check.py`, and ctest on the ladder and the three int8 matmuls.
+   Running `chains` on every rung found two gaps first. Each is fixed before the check:
+   - **A pass's lanes** (built). A `call pass` named no opener for its held lanes, so its result's chain stopped at
+     it. Each lane is now a `lane` data cause from the stream command whose vector it holds. That is the gate list's
+     one addition, appended, so a record from before it is still read.
+   - **A result held to the end** (`reads 0`): the program keeps it in L2 for the harness's backdoor read, so it
+     never reaches L3. It completes forward at its slot when the program neither drains nor stores its tile, and its
+     L2 residency has no reader and no release.
 6. **The Station view: stations, occupancy, values,** with a time slider and no animation yet. Its logic is tested
    under Node, as `test_viewer.py` does.
 7. **The Station view: chains, and the array.** The chain panel, and the PE-array view embedded and joined (§3.6).

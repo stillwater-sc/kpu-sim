@@ -1169,9 +1169,15 @@ class ChainTest(unittest.TestCase):
             self.assertIn(note, cs["note"])
 
     def test_malformed_causes_are_unreadable(self):
-        def gates(d):
-            patch_json(d / "dflow" / "manifest.json", lambda m: m.update(gates=m["gates"][:-1]))
+        def gates(d):   # two short: neither this list nor the one before `lane`
+            patch_json(d / "dflow" / "manifest.json", lambda m: m.update(gates=m["gates"][:-2]))
         build_run(self.tmp, "bad_gates", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS, causes=CHAIN_CAUSES, tweak=gates)
+        # A lane cause in a record whose gates are from before `lane`: a gate past its own list.
+        def before_lane(d):
+            patch_json(d / "dflow" / "manifest.json", lambda m: m.update(gates=m["gates"][:-1]))
+        build_run(self.tmp, "bad_lane", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS,
+                  causes=CHAIN_CAUSES + [dict(**{"from": 2}, to=4, kind="data", gate="lane", last=0, at=300)],
+                  tweak=before_lane)
         build_run(self.tmp, "bad_from", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS,
                   causes=CHAIN_CAUSES + [dict(**{"from": 99}, to=2, kind="data", gate="data", last=0, at=250)])
         # last set where the edge opened before its event started, and clear where it set the start (dflow_mesh.cpp).
@@ -1184,9 +1190,24 @@ class ChainTest(unittest.TestCase):
                   causes=CHAIN_CAUSES + [dict(**{"from": 5}, to=5, kind="data", gate="data", last=0, at=400)])
         build_run(self.tmp, "bad_unrecorded", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS,
                   causes=CHAIN_CAUSES, causes_recorded=False)
-        for name in ("bad_gates", "bad_from", "bad_last_set", "bad_last_clear", "bad_self", "bad_unrecorded"):
+        for name in ("bad_gates", "bad_lane", "bad_from", "bad_last_set", "bad_last_clear", "bad_self", "bad_unrecorded"):
             with self.assertRaises(machine.Unreadable, msg=name):
                 machine.open_run(self.tmp, name)
+
+    def test_a_record_from_before_the_lane_gate_opens(self):
+        def before_lane(d):
+            patch_json(d / "dflow" / "manifest.json", lambda m: m.update(gates=m["gates"][:-1]))
+        build_run(self.tmp, "before_lane", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS,
+                  causes=CHAIN_CAUSES, tweak=before_lane)
+        self.assertEqual(machine.open_run(self.tmp, "before_lane").chains({})["complete"], 1)
+
+    def test_a_pass_s_lane_edges_carry_its_chain_back(self):
+        # The STREAM (4) names its A operand only as a lane (step 5's pass): its chain still reaches the Load.
+        causes = [dict(c, gate="lane") if (c["from"], c["to"]) == (2, 4) else c for c in CHAIN_CAUSES]
+        build_run(self.tmp, "lane", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS, causes=causes)
+        run = machine.open_run(self.tmp, "lane")
+        self.assertEqual(run.chains({})["complete"], 1)
+        self.assertIn(("lane", 2), {(e["gate"], e["from"]) for e in run.chain({"event": "4", "dir": "back"})["edges"]})
 
 
 class P4Test(unittest.TestCase):

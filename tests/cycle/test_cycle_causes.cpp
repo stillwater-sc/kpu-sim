@@ -48,6 +48,7 @@ struct Tally {
     std::size_t result_slots = 0;   // Streamer result-slot credits from a Release, checked
     std::size_t drains = 0;         // Writeback data gates, checked
     std::size_t merges = 0;         // merges' slot gates, naming their partial's writer
+    std::size_t lanes = 0;          // passes' lane gates, each naming the stream whose vector the lane holds
 };
 
 // Every recorded cause on node `n`, against the item it names.
@@ -133,9 +134,31 @@ void check_node(const DmmMachine& m, const DmmProgram& prog, std::uint32_t n, Ta
         for (const Cause& k : r.causes) latest = std::max(latest, k.at);
         CHECK(latest == st->domain().edge(r.accepted));   // it fired in the clock its last gate opened
         std::map<Gate, const Cause*> gate;
+        std::vector<const Cause*> lane;   // a pass's: one a lane (step 5)
         for (const Cause& k : r.causes) {
-            CHECK(gate.emplace(k.gate, &k).second);   // a gate once
+            if (k.gate == Gate::Lane) lane.push_back(&k);
+            else CHECK(gate.emplace(k.gate, &k).second);   // a gate once
             CHECK(k.at <= st->domain().edge(r.accepted));
+        }
+        // A pass names, for each of its lanes in order, the stream command whose vector the lane holds: an earlier
+        // stream into that A lane, its read landed when the gate opened. No other command has a lane gate.
+        if (cmd.pass) {
+            REQUIRE(lane.size() == cmd.pass->lanes);
+            for (std::uint32_t m2 = 0; m2 < cmd.pass->lanes; ++m2) {
+                const Cause& k = *lane[m2];
+                CHECK(k.kind == CauseKind::Data);
+                REQUIRE(k.by.unit == EventRef::Unit::Streamer);
+                REQUIRE(k.by.index < c);
+                const StreamerCommand& s = cmds.at(k.by.index);
+                REQUIRE(s.stream);
+                CHECK(s.stream->side == 'A');
+                CHECK(s.stream->lane == cmd.pass->first + m2);
+                REQUIRE(recs.at(k.by.index).completed);
+                CHECK(k.at == st->domain().edge(*recs.at(k.by.index).completed));
+                ++tally.lanes;
+            }
+        } else {
+            CHECK(lane.empty());
         }
         REQUIRE(gate.count(Gate::Order));
         CHECK(gate.at(Gate::Order)->kind == CauseKind::Order);
@@ -381,8 +404,8 @@ TEST_CASE("Causes: every gate names the item that opened it (#1023)", "[cycle][d
 
 TEST_CASE("Causes: the movement ladder's streams, passes and collects name their operands' writers (#1023)",
           "[cycle][dmm][causes][ladder]") {
-    // The rungs with the L1 stations (#962): a stream's operand from L2, a pass's held lanes (which name no writer),
-    // and a collect's result write, drained by a Writeback that names it.
+    // The rungs with the L1 stations (#962): a stream's operand from L2, a pass's held lanes (each naming the stream
+    // whose vector it holds, step 5), and a collect's result write, drained by a Writeback that names it.
     const std::string rung =
         GENERATE(std::string("m6_stream"), std::string("m6_stream_pass"), std::string("m7_pass_collect"),
                  std::string("m7a_collect"), std::string("m7b_collect_relu"));
@@ -392,6 +415,9 @@ TEST_CASE("Causes: the movement ladder's streams, passes and collects name their
     const dist::DistributedProgram p = dist::lang::parse_distributed(text_of(dir + rung + ".dcsp"));
     const Tally t = run_and_check(p, e.at("deck").get<std::string>());
     CHECK(t.operands > 0);
+    const bool passes = rung == "m6_stream_pass" || rung == "m7_pass_collect";
+    CHECK(t.lanes == (rung == "m6_stream_pass" ? 1u : rung == "m7_pass_collect" ? 2u : 0u));
+    CHECK(passes == (t.lanes > 0));
 }
 
 TEST_CASE("Causes: the record's lists name cause.hpp's kinds and gates, in their order (#1023)", "[cycle][causes]") {
@@ -399,7 +425,7 @@ TEST_CASE("Causes: the record's lists name cause.hpp's kinds and gates, in their
     const std::vector<std::pair<Gate, const char*>> gates = {
         {Gate::Order, "order"}, {Gate::Interval, "interval"}, {Gate::A, "a"},          {Gate::B, "b"},
         {Gate::Init, "init"},   {Gate::Halo, "halo"},         {Gate::Slot, "slot"},    {Gate::Drain, "drain"},
-        {Gate::Buffer, "buffer"}, {Gate::Credit, "credit"},   {Gate::Data, "data"}};
+        {Gate::Buffer, "buffer"}, {Gate::Credit, "credit"},   {Gate::Data, "data"},    {Gate::Lane, "lane"}};
     REQUIRE(rec::dflow8_gates().size() == gates.size());
     for (const auto& [g, name] : gates) CHECK(rec::dflow8_gates().at(static_cast<std::size_t>(g)) == name);
     CHECK(rec::dflow8_cause_kinds().at(static_cast<std::size_t>(CauseKind::Data)) == "data");

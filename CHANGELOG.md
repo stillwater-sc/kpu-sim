@@ -179,6 +179,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A pass names the streams its lanes hold** (#1023, before step 5 of
+  `docs/plans/station-view-and-dependency-flows.md`). The chain check found these chains broken.
+  - **The gap:** a `call pass(l1[0].a:..)` reads L1 lanes that earlier `stream` commands filled. L-CA recorded the
+    pass's A gate with no opener, so the chain of the result it made stopped at the pass. Its only edges in were the
+    Streamer's order and interval, and the result never reached DRAM (m6_stream_pass, m7_pass_collect).
+  - **The gate:** a new `lane` gate, a data cause, one per lane, in lane order. Each names the stream command whose
+    vector the lane holds, and opens when that stream's last read lands. `Gate::Lane` is appended to
+    `cycle/cause.hpp`, so the other gates keep their numbers.
+  - **The format:** `.dflow` version 8's `gates` list gains `lane`. A record written before it, with the 11 gates,
+    is still read by `dflow_mesh.cpp`, the debug server and `dflow_mesh_check.py`; a cause on a gate past its own
+    list is refused.
+  - **The checks:** C1 allows several lane causes per pass, one per stream. A lane runs from a STREAM into L1 to a
+    pass, and every pass names one. `test_cycle_causes` checks that each pass lane names the stream into that A lane,
+    at the clock the stream's last read landed.
+  - **On the ladder:** m7_pass_collect's chain is now complete back to its two Loads. m6_stream_pass's is complete
+    back too; forward, it is held in L2 (`reads 0`), which the chain check's next step covers.
+
 - **The Machine view's flow lens draws each transaction's cause edges** (#1023, step 4c of
   `docs/plans/station-view-and-dependency-flows.md`).
   - **Opening the lens** on a transaction fetches its chain (`/chain`, both ways) beside its story (`/flow`). The
