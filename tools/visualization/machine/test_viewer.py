@@ -635,6 +635,10 @@ class MapLensTest(unittest.TestCase):
                    {"hits": hits, "at": at})
         self.assertEqual(got, ["thin", "thin", "thin", "over", "thin", None, "later", "later", "bin", "state", None, "other row",
                                None, "label", None])
+        # A zero slop (the label column's) picks only what is under the pointer: a bar 1 px away is not picked.
+        got = node(out("D.at.map(([x, y]) => { const h = M.pickHit(D.hits, x, y, 0, 'r'); return h ? h.n : null; })"),
+                   {"hits": hits, "at": [[22, 11], [21, 11], [19, 11]]})
+        self.assertEqual(got, ["over", "thin", "over"])
 
     def test_an_arrow_s_head_points_along_its_last_run(self):
         # Horizontal into the waiter, either way; vertical when cause and waiter share an x on different rows.

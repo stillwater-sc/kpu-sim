@@ -891,11 +891,18 @@ globalThis.OccCore = (() => {
     $("tile").value = String(sel);
     draw();
   }
-  function inspect(px, py) {
-    const g = px < GUTTER && gutter.find(r => py >= r.y && py < r.y + LANE_H);
-    if (g) { g.lane.open = !g.lane.open; draw(); return; }
+  // What a click at (px, py) picks, and what the cursor shows as pickable: in the gutter a lane's
+  // fold, else (right of it) the nearest bar within PICK_SLOP. One rule for the click and the hover.
+  function pickAt(px, py) {
+    if (px < GUTTER) { const g = gutter.find(r => py >= r.y && py < r.y + LANE_H); return g ? { fold: g } : null; }
     const h = C.pickHit(hit, px, py, LANE_H, PICK_SLOP);
-    if (!h) return;
+    return h ? { bar: h } : null;
+  }
+  function inspect(px, py) {
+    const p = pickAt(px, py);
+    if (!p) return;
+    if (p.fold) { p.fold.lane.open = !p.fold.lane.open; draw(); return; }
+    const h = p.bar;
     if (h.af) inspectAflow(h.af, h.lane); else if (h.hold) inspectHold(h.hold); else inspectEvent(h.e);
   }
   let gutter = [];
@@ -947,8 +954,7 @@ globalThis.OccCore = (() => {
   cv.addEventListener("pointermove", ev => {
     if (!drag) {   // the cursor: a pointing hand over what a click picks, else the crosshair
       const r = cv.getBoundingClientRect(), px = ev.clientX - r.left, py = ev.clientY - r.top;
-      cv.classList.toggle("pick", !!A && ((px < GUTTER && gutter.some(g => py >= g.y && py < g.y + LANE_H)) ||
-                                          (px >= GUTTER && !!C.pickHit(hit, px, py, LANE_H, PICK_SLOP))));
+      cv.classList.toggle("pick", !!A && !!pickAt(px, py));
       return;
     }
     const dx = ev.clientX - drag.x;

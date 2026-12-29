@@ -661,7 +661,8 @@ function reveal(id, own) {
 
 // ------------------------------------------------------------------ interaction
 const PICK_SLOP = 4;   // px: a click this near a transaction's bar, on its row, picks it
-function hitAt(x, y) { return M.pickHit(S.hits, x, y, PICK_SLOP, rowAt(y)); }
+// No slop in the label column: a click there folds or selects its row, never a transaction.
+function hitAt(x, y) { return M.pickHit(S.hits, x, y, x >= LABEL_W ? PICK_SLOP : 0, rowAt(y)); }
 function rowAt(y) {
   const i = Math.floor((y - rulerHeight() + $("tl").scrollTop) / ROW_H);
   return y >= rulerHeight() && i >= 0 && i < S.rows.length ? S.rows[i] : null;
