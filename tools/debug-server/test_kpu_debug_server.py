@@ -55,10 +55,10 @@ class ServerTest(unittest.TestCase):
         (root / "bare.mflow").mkdir()
         (root / "bare.mflow" / "manifest.json").write_text(json.dumps(MANIFEST))
         (root / "dram.json").write_text('[{"ph": "X", "name": "ACTIVATE", "cat": "LPDDR5_BANK"}]')
-        # kpu-run --dflow's bundles: version 6, a mesh program's version 7 (both the domain-flow viewer's), and
-        # a version it does not read.
+        # kpu-run --dflow's bundles: version 6, a mesh program's version 7 and 8 (all the domain-flow viewer's),
+        # and a version it does not read.
         # The machine's is timed (L-CA, in picoseconds), so the occupancy viewer reads it too (M3d-1); L-B's is not.
-        for name, v in (("lb.dflow", 6), ("machine.dflow", 7), ("future.dflow", 8)):
+        for name, v in (("lb.dflow", 6), ("machine.dflow", 7), ("causes.dflow", 8), ("future.dflow", 9)):
             (root / name).mkdir()
             m = {"format": "kpu-dflow", "version": v, "tables": {}}
             if name != "lb.dflow":
@@ -382,6 +382,9 @@ class ServerTest(unittest.TestCase):
         self.assertEqual([v["viewer"] for v in runs["machine.dflow"]["artifacts"][0]["views"]], ["domainflow", "occupancy"])
         self.assertIn({"viewer": "occupancy", "href": "/view/occupancy/index.html?bundle=/files/machine.dflow/"},
                       runs["machine.dflow"]["artifacts"][0]["views"])
+        # Version 8 (#1032: its causes and residencies) is the domain-flow viewer's too, timed, so the occupancy viewer's.
+        self.assertEqual(runs["causes.dflow"]["kind"], "dflow")
+        self.assertEqual([v["viewer"] for v in runs["causes.dflow"]["artifacts"][0]["views"]], ["domainflow", "occupancy"])
         self.assertEqual((runs["future.dflow"]["kind"], runs["future.dflow"]["artifacts"][0]["views"]), ("dflow?", []))
         # A csp 2 run's tile-flow record opens in the tile-flow viewer, linked from the run (the lock-step rule, M3b),
         # and so does a bare .tflow bundle.

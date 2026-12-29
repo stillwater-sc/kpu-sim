@@ -604,14 +604,60 @@ function lensPath(chain, hasBox) {
 // (`boxes`: event id -> its box { x0, x1, y0, y1 }) and not in `done` (edge keys already drawn),
 // from the cause's end to the waiter's start, at each box's middle. An edge into the same event it
 // leaves has no arrow. [{ key, from, to, x0, y0, x1, y1, kind, gate, last }].
+// A stand-in end (laneBoxes) on the same side outside the window as the other end has no arrow: it
+// would run along the window's edge.
 function edgeKey(c) { return c.from + ">" + c.to + ":" + c.gate; }
 function causeArrows(edges, boxes, done) {
   const out = [];
   for (const c of edges || []) {
     const k = edgeKey(c), a = boxes.get(c.from), b = boxes.get(c.to);
     if (!a || !b || c.from === c.to || (done && done.has(k))) continue;
+    if (a.side && a.side === b.side) continue;
     out.push({ key: k, from: c.from, to: c.to, x0: a.x1, y0: (a.y0 + a.y1) / 2, x1: b.x0, y1: (b.y0 + b.y1) / 2,
                kind: c.kind, gate: c.gate, last: !!c.last });
+  }
+  return out;
+}
+
+// The row that draws a lane (a block id): the row of the lane itself (an open block's "self" row,
+// which draws its own transactions, over its header), else of its nearest ancestor
+// shown (a folded block draws its subtree rolled up), else the folded layer row whose members hold
+// it or an ancestor of it. { i, own }: the row's index (-1 when no row draws it: a lane outside the
+// tree, a block left out), and whether it is the lane's own row, which draws its transactions.
+function laneRow(T, rows, lane) {
+  const at = new Map();
+  rows.forEach((r, i) => {
+    if (r.id != null && (r.self || !at.has(r.id))) at.set(r.id, i);   // an open owner's own row draws its transactions
+    if (r.members && !r.open) for (const m of r.members) if (!at.has(m)) at.set(m, i);
+  });
+  for (let id = lane; id != null; id = T.byId.has(id) ? T.byId.get(id).parent : null)
+    if (at.has(id)) return { i: at.get(id), own: id === lane && !rows[at.get(id)].members };
+  return { i: -1, own: false };
+}
+
+// The boxes the lens's arrows join: each drawn event's own box (`drawn`), and for each chain event
+// not drawn, a stand-in: a thin box at the middle of the row that draws its lane (`rowSpan(lane)`:
+// [y0, y1, own], or null for none), over its time (`x(t)`: px), clamped to the track [lo, hi]. A
+// stand-in before the window `w` is at its left edge (`side` -1), after it at its right (1), by the
+// times and the server's rule for the window [w0, w1) (machine.py's _overlaps: an instant at w0 is
+// in it), not by pixels, which round. So a cause in a folded block, or out of the window, still has
+// its arrow. An event in the window on a row that draws its own transactions (`own`) gets none: that
+// row draws its box once its window arrives, and an arrow drawn to a stand-in meanwhile would stay
+// beside the real one. Map id -> box.
+function windowSide(e, w) {
+  const a = e.t0_ps, b = e.t1_ps;
+  return b < w[0] || (b === w[0] && a !== b) ? -1 : a >= w[1] ? 1 : 0;
+}
+function laneBoxes(chain, drawn, rowSpan, x, lo, hi, w) {
+  const out = new Map(drawn);
+  for (const e of chain || []) {
+    if (out.has(e.id)) continue;
+    const span = rowSpan(e.lane);
+    if (!span) continue;
+    const a = x(e.t0_ps), b = x(e.t1_ps), side = windowSide(e, w);
+    if (span[2] && !side) continue;
+    const x0 = Math.min(hi, Math.max(lo, a)), x1 = Math.min(hi, Math.max(lo, b)), ym = (span[0] + span[1]) / 2;
+    out.set(e.id, { x0, x1, y0: ym - 1, y1: ym + 1, stand: true, side });
   }
   return out;
 }
@@ -722,7 +768,7 @@ const Machine = { COUNTS, STALLS, LAYERS, tree, live, rowsByPlace, rowsByLayer, 
                   zero, total, childCounts, add, addSeries, laws, dominant, strip, axis, clampWindow, zoom, pan, ticks, binsFor,
                   CARD_BINS, cardBins, covered, detailed, drawsDetail, laneLayout, STALE, requests, stateRects, packLanes, histogram, childTable,
                   revealKeys, mapStats, statValue, isShare, ramp, rectOf, mapBlocks, fit, treemap, ROLES, lensChain,
-                  lensPath, causeArrows, edgeKey, arrowHead, focusWindow, compareLaws, diffValue, diverge, diffHistogram, byKind, mergeCompare };
+                  lensPath, causeArrows, edgeKey, laneRow, laneBoxes, windowSide, arrowHead, focusWindow, compareLaws, diffValue, diverge, diffHistogram, byKind, mergeCompare };
 if (typeof module !== "undefined" && module.exports) module.exports = Machine;
 else root.Machine = Machine;
 })(typeof window !== "undefined" ? window : globalThis);

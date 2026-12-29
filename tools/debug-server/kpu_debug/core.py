@@ -123,9 +123,13 @@ def _bundle_format(d):
     return m.get("format") if isinstance(m, dict) else None
 
 
+DFLOW_MAX_VERSION = 8   # the newest .dflow the domain-flow viewer reads (mesh.js: 7 and 8)
+
+
 def _dflow_kind(d):
     """A .dflow bundle's artifact kind: "dflow" for the versions the domain-flow viewer reads (1 to
-    7, a mesh program's record included); "dflow?" for another version; None if `d` is no .dflow bundle."""
+    8: a mesh program's record is 7, and 8 with its causes and residencies); "dflow?" for another
+    version; None if `d` is no .dflow bundle."""
     mf = d / "manifest.json"
     if mf.is_symlink():
         return None
@@ -133,7 +137,7 @@ def _dflow_kind(d):
     if not isinstance(m, dict) or m.get("format") != "kpu-dflow":
         return None
     v = m.get("version")
-    return "dflow" if type(v) is int and 1 <= v <= 7 else "dflow?"
+    return "dflow" if type(v) is int and 1 <= v <= DFLOW_MAX_VERSION else "dflow?"
 
 
 def _trace_kind(path):

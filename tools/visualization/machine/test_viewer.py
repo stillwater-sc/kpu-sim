@@ -556,6 +556,66 @@ class MapLensTest(unittest.TestCase):
                                 "kind": "credit", "gate": "credit", "last": True}])
         self.assertEqual(node(out("M.causeArrows(undefined, new Map(), null)")), [])
 
+    def test_a_folded_lane_is_drawn_by_its_nearest_shown_ancestor(self):
+        # By place: the lane's own row (an open owner's "self" row, not its header), else its nearest ancestor's; by layer: the open member's row, else the folded
+        # layer row whose members hold it or an ancestor of it. A lane no row draws is -1. `own`: the row is the lane's,
+        # not an ancestor's or a layer's.
+        tree = {"blocks": [{"id": "m", "parent": None}, {"id": "m/l3", "parent": "m"}, {"id": "m/l3/bm", "parent": "m/l3"},
+                           {"id": "m/cf", "parent": "m"}, {"id": "m/cf/s", "parent": "m/cf"}]}
+        js = ("const T = {byId: new Map(D.t.blocks.map(b => [b.id, b]))};"
+              + out("D.cases.map(([rows, lane]) => M.laneRow(T, rows, lane))"))
+        place = [{"id": "m"}, {"id": "m/l3"}, {"id": "m/cf"}, {"id": "m/cf", "self": True}, {"id": "m/cf/s"}]
+        folded = [{"id": None, "members": ["m/l3"], "open": False}, {"id": None, "members": ["m/cf/s"], "open": True},
+                  {"id": "m/cf/s"}]
+        cases = [[place, "m/l3/bm"], [place, "m/cf/s"], [place, "m/cf"], [place, "x/y"], [[{"id": "m/cf"}], "m/l3/bm"],
+                 [folded, "m/l3/bm"], [folded, "m/cf/s"], [[], "m"], [[{"id": None, "members": ["m/l3/bm"], "open": False}], "m/l3/bm"]]
+        self.assertEqual(node(js, {"t": tree, "cases": cases}),
+                         [{"i": 1, "own": False}, {"i": 4, "own": True}, {"i": 3, "own": True}, {"i": -1, "own": False},
+                          {"i": -1, "own": False}, {"i": 0, "own": False}, {"i": 2, "own": True}, {"i": -1, "own": False},
+                          {"i": 0, "own": False}])
+
+    def test_an_undrawn_chain_event_stands_in_on_its_row_clamped_to_the_track(self):
+        # Drawn boxes are kept; an undrawn event stands in at its row's middle over its time, clamped to [lo, hi], with
+        # side -1 / 1 when wholly before / after the window; an event no row draws (or with no lane) has no box, nor one
+        # in the window on its own row (`own`: its row draws it when its window arrives).
+        chain = [{"id": 8, "lane": "own", "t0_ps": 50, "t1_ps": 60}, {"id": 9, "lane": "own", "t0_ps": 300, "t1_ps": 310},
+                 {"id": 1, "lane": "a", "t0_ps": 0, "t1_ps": 10}, {"id": 2, "lane": "a", "t0_ps": 50, "t1_ps": 60},
+                 {"id": 3, "lane": "b", "t0_ps": 90, "t1_ps": 400}, {"id": 4, "lane": "c", "t0_ps": 300, "t1_ps": 310},
+                 {"id": 5, "lane": "gone", "t0_ps": 60, "t1_ps": 70}, {"id": 6, "lane": None, "t0_ps": 60, "t1_ps": 70},
+                 {"id": 7, "lane": "a", "t0_ps": 70, "t1_ps": 80}]
+        js = ("const rows = {a: [20, 40], b: [40, 60], c: [60, 80], own: [80, 100, true]};"
+              " const got = M.laneBoxes(D.chain, new Map([[7, {x0: 1, x1: 2, y0: 3, y1: 4}]]), l => rows[l] || null,"
+              " t => t, 20, 200, [20, 200]);" + out("[...got.entries()].sort((p, q) => p[0] - q[0])"))
+        self.assertEqual(node(js, {"chain": chain}), [
+            [1, {"x0": 20, "x1": 20, "y0": 29, "y1": 31, "stand": True, "side": -1}],
+            [2, {"x0": 50, "x1": 60, "y0": 29, "y1": 31, "stand": True, "side": 0}],
+            [3, {"x0": 90, "x1": 200, "y0": 49, "y1": 51, "stand": True, "side": 0}],
+            [4, {"x0": 200, "x1": 200, "y0": 69, "y1": 71, "stand": True, "side": 1}],
+            [7, {"x0": 1, "x1": 2, "y0": 3, "y1": 4}],
+            [9, {"x0": 200, "x1": 200, "y0": 89, "y1": 91, "stand": True, "side": 1}]])
+
+    def test_an_event_s_side_of_the_window_is_the_server_s_half_open_rule(self):
+        # [w0, w1) as machine.py's _overlaps: ending at w0 is before it, unless an instant there; starting at w1 is
+        # after it. Decided by the times, so an own-row event at an edge still gets its stand-in.
+        evs = [[0, 10], [0, 20], [20, 20], [10, 10], [19, 21], [100, 200], [200, 210], [199, 199], [200, 200], [250, 260]]
+        got = node(out("D.map(([a, b]) => M.windowSide({t0_ps: a, t1_ps: b}, [20, 200]))"), evs)
+        self.assertEqual(got, [-1, -1, 0, -1, 0, 0, 1, 0, 1, 1])
+        js = ("const got = M.laneBoxes(D, new Map(), () => [0, 20, true], t => t, 20, 200, [20, 200]);"
+              + out("[...got.keys()]"))
+        self.assertEqual(node(js, [{"id": 1, "lane": "a", "t0_ps": 0, "t1_ps": 20}, {"id": 2, "lane": "a", "t0_ps": 200,
+                                                                                    "t1_ps": 210},
+                                   {"id": 3, "lane": "a", "t0_ps": 20, "t1_ps": 20}]), [1, 2])
+
+    def test_no_arrow_joins_two_stand_ins_on_one_side_of_the_window(self):
+        # Two ends both left of the window (or both right) would run along its edge: no arrow. Opposite sides, or one
+        # end inside, keep theirs.
+        boxes = {1: {"x0": 0, "x1": 0, "y0": 0, "y1": 2, "side": -1}, 2: {"x0": 0, "x1": 0, "y0": 10, "y1": 12, "side": -1},
+                 3: {"x0": 50, "x1": 50, "y0": 20, "y1": 22, "side": 1}, 4: {"x0": 20, "x1": 30, "y0": 30, "y1": 32, "side": 0}}
+        edges = [{"from": a, "to": b, "kind": "data", "gate": "data", "last": False} for a, b in ((1, 2), (1, 3), (1, 4), (4, 3))]
+        got = node(out("M.causeArrows(D.edges, new Map(Object.entries(D.boxes).map(([k, v]) => [Number(k), v])), null)"
+                       ".map(a => a.key)"), {"edges": edges, "boxes": boxes})
+        self.assertEqual(got, ["1>3:data", "1>4:data", "4>3:data"])
+
     def test_an_arrow_s_head_points_along_its_last_run(self):
         # Horizontal into the waiter, either way; vertical when cause and waiter share an x on different rows.
         got = node(out("[{x0: 0, y0: 0, x1: 10, y1: 20}, {x0: 10, y0: 0, x1: 0, y1: 20}, {x0: 7, y0: 0, x1: 7, y1: 20},"

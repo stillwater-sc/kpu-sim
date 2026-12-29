@@ -790,6 +790,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The flow lens draws a transaction's cause arrows when its causes are folded or out of the window** (#1023
+  step 4c follow-up). An arrow was drawn only when both ends were drawn transactions. A cause in a folded block
+  (`l3[0]`, `MC0` by default) or outside the time window had none, so a transaction showed few of its arrows, often
+  none. A cause not drawn now stands in at the row that draws its block (its nearest shown ancestor, or a folded
+  layer), clamped to the window's edge, and its arrow ends in a ring (`laneRow`, `laneBoxes` in `machine.js`). An
+  edge with both ends off the same side of the window has no arrow. Which side is decided by the times and the
+  server's half-open window rule (`windowSide`), not by pixels. A transaction in the window on a row that draws its
+  transactions waits for its box, so an arrow drawn before its row arrives is not left beside the real one.
+- **The debug server offers the domain-flow viewer for `.dflow` version 8** (#1032). The run listing took only
+  versions 1 to 7 as the viewer's, so a run recorded since the causes and residencies listed its `dflow` as `dflow?`,
+  with no viewer, though the viewer reads version 8 (`kpu_debug/core.py`'s `DFLOW_MAX_VERSION`).
 - **A program whose results outrun the L2's writes is refused before it runs** (#1018, #953). On the int8 64 x 64
   decks a 64-wide int32 result row is 4 L2 rows, and 4 banks at 250 MHz take one L2 row a clock. So back-to-back
   64 x 64 result tiles (a matmul whose K's tile is below its K, the chunks merged in L2) filled column 0's north FIFO
