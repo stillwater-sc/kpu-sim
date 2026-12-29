@@ -637,17 +637,23 @@ function laneRow(T, rows, lane) {
 // The boxes the lens's arrows join: each drawn event's own box (`drawn`), and for each chain event
 // not drawn, a stand-in: a thin box at the middle of the row that draws its lane (`rowSpan(lane)`:
 // [y0, y1, own], or null for none), over its time (`x(t)`: px), clamped to the track [lo, hi]. A
-// stand-in wholly before the window is at its left edge (`side` -1), after it at its right (1). So
-// a cause in a folded block, or out of the window, still has its arrow. An event in the window on
-// its own row (`own`) gets none: that row draws its box once its window arrives, and an arrow drawn
-// to a stand-in meanwhile would stay beside the real one. Map id -> box.
-function laneBoxes(chain, drawn, rowSpan, x, lo, hi) {
+// stand-in before the window `w` is at its left edge (`side` -1), after it at its right (1), by the
+// times and the server's rule for the window [w0, w1) (machine.py's _overlaps: an instant at w0 is
+// in it), not by pixels, which round. So a cause in a folded block, or out of the window, still has
+// its arrow. An event in the window on a row that draws its own transactions (`own`) gets none: that
+// row draws its box once its window arrives, and an arrow drawn to a stand-in meanwhile would stay
+// beside the real one. Map id -> box.
+function windowSide(e, w) {
+  const a = e.t0_ps, b = e.t1_ps;
+  return b < w[0] || (b === w[0] && a !== b) ? -1 : a >= w[1] ? 1 : 0;
+}
+function laneBoxes(chain, drawn, rowSpan, x, lo, hi, w) {
   const out = new Map(drawn);
   for (const e of chain || []) {
     if (out.has(e.id)) continue;
     const span = rowSpan(e.lane);
     if (!span) continue;
-    const a = x(e.t0_ps), b = x(e.t1_ps), side = b < lo ? -1 : a > hi ? 1 : 0;
+    const a = x(e.t0_ps), b = x(e.t1_ps), side = windowSide(e, w);
     if (span[2] && !side) continue;
     const x0 = Math.min(hi, Math.max(lo, a)), x1 = Math.min(hi, Math.max(lo, b)), ym = (span[0] + span[1]) / 2;
     out.set(e.id, { x0, x1, y0: ym - 1, y1: ym + 1, stand: true, side });
@@ -761,7 +767,7 @@ const Machine = { COUNTS, STALLS, LAYERS, tree, live, rowsByPlace, rowsByLayer, 
                   zero, total, childCounts, add, addSeries, laws, dominant, strip, axis, clampWindow, zoom, pan, ticks, binsFor,
                   CARD_BINS, cardBins, covered, detailed, drawsDetail, laneLayout, STALE, requests, stateRects, packLanes, histogram, childTable,
                   revealKeys, mapStats, statValue, isShare, ramp, rectOf, mapBlocks, fit, treemap, ROLES, lensChain,
-                  lensPath, causeArrows, edgeKey, laneRow, laneBoxes, arrowHead, focusWindow, compareLaws, diffValue, diverge, diffHistogram, byKind, mergeCompare };
+                  lensPath, causeArrows, edgeKey, laneRow, laneBoxes, windowSide, arrowHead, focusWindow, compareLaws, diffValue, diverge, diffHistogram, byKind, mergeCompare };
 if (typeof module !== "undefined" && module.exports) module.exports = Machine;
 else root.Machine = Machine;
 })(typeof window !== "undefined" ? window : globalThis);

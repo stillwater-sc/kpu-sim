@@ -585,7 +585,7 @@ class MapLensTest(unittest.TestCase):
                  {"id": 7, "lane": "a", "t0_ps": 70, "t1_ps": 80}]
         js = ("const rows = {a: [20, 40], b: [40, 60], c: [60, 80], own: [80, 100, true]};"
               " const got = M.laneBoxes(D.chain, new Map([[7, {x0: 1, x1: 2, y0: 3, y1: 4}]]), l => rows[l] || null,"
-              " t => t, 20, 200);" + out("[...got.entries()].sort((p, q) => p[0] - q[0])"))
+              " t => t, 20, 200, [20, 200]);" + out("[...got.entries()].sort((p, q) => p[0] - q[0])"))
         self.assertEqual(node(js, {"chain": chain}), [
             [1, {"x0": 20, "x1": 20, "y0": 29, "y1": 31, "stand": True, "side": -1}],
             [2, {"x0": 50, "x1": 60, "y0": 29, "y1": 31, "stand": True, "side": 0}],
@@ -593,6 +593,18 @@ class MapLensTest(unittest.TestCase):
             [4, {"x0": 200, "x1": 200, "y0": 69, "y1": 71, "stand": True, "side": 1}],
             [7, {"x0": 1, "x1": 2, "y0": 3, "y1": 4}],
             [9, {"x0": 200, "x1": 200, "y0": 89, "y1": 91, "stand": True, "side": 1}]])
+
+    def test_an_event_s_side_of_the_window_is_the_server_s_half_open_rule(self):
+        # [w0, w1) as machine.py's _overlaps: ending at w0 is before it, unless an instant there; starting at w1 is
+        # after it. Decided by the times, so an own-row event at an edge still gets its stand-in.
+        evs = [[0, 10], [0, 20], [20, 20], [10, 10], [19, 21], [100, 200], [200, 210], [199, 199], [200, 200], [250, 260]]
+        got = node(out("D.map(([a, b]) => M.windowSide({t0_ps: a, t1_ps: b}, [20, 200]))"), evs)
+        self.assertEqual(got, [-1, -1, 0, -1, 0, 0, 1, 0, 1, 1])
+        js = ("const got = M.laneBoxes(D, new Map(), () => [0, 20, true], t => t, 20, 200, [20, 200]);"
+              + out("[...got.keys()]"))
+        self.assertEqual(node(js, [{"id": 1, "lane": "a", "t0_ps": 0, "t1_ps": 20}, {"id": 2, "lane": "a", "t0_ps": 200,
+                                                                                    "t1_ps": 210},
+                                   {"id": 3, "lane": "a", "t0_ps": 20, "t1_ps": 20}]), [1, 2])
 
     def test_no_arrow_joins_two_stand_ins_on_one_side_of_the_window(self):
         # Two ends both left of the window (or both right) would run along its edge: no arrow. Opposite sides, or one

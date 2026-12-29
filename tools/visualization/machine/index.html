@@ -361,9 +361,9 @@ function paintArrows(g, ax) {
     const { i, own } = M.laneRow(S.T, S.rows, lane);
     if (i < 0) return null;
     const y = top + i * ROW_H - scroll;
-    return [y, y + ROW_H, own];
+    return [y, y + ROW_H, own && M.drawsDetail(S.rows[i], S.w, S.T, DETAIL_BINS)];   // a strip draws no boxes
   };
-  const boxes = M.laneBoxes(S.lens.chain, drawnBoxes, rowSpan, t => LABEL_W + ax.x(t), LABEL_W, LABEL_W + ax.width);
+  const boxes = M.laneBoxes(S.lens.chain, drawnBoxes, rowSpan, t => LABEL_W + ax.x(t), LABEL_W, LABEL_W + ax.width, S.w);
   g.save(); g.beginPath(); g.rect(LABEL_W, top, ax.width, $("cv").clientHeight - top); g.clip();
   for (const a of M.causeArrows(S.lens.chainReply.edges, boxes, null)) {
     for (const [id, x, y] of [[a.from, a.x0, a.y0], [a.to, a.x1, a.y1]])
