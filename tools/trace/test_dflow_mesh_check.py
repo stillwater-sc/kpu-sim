@@ -260,9 +260,9 @@ def main():
         b = Path(tmp) / "pass"
         shutil.copytree(fixture, b)
         as_pass(b)
-        code, out = run(b)
-        if "FAIL C1" in out:
-            failures.append(f"a pass naming its lane's stream fails C1: {out.strip()[-300:]}")
+        code, out = run(b, "--verbose")   # C1 ran and passed: its `ok` line, from a run that read the record
+        if code not in (0, 1) or "Traceback" in out or "ok   C1" not in out:
+            failures.append(f"a pass naming its lane's stream fails C1: exit {code}, {out.strip()[-300:]}")
         # #1023 step 5: a record written before the lane gate (its gates one short) is still version 8's.
         b = Path(tmp) / "before_lane"
         shutil.copytree(fixture, b)
