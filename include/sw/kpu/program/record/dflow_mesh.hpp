@@ -45,6 +45,7 @@
 // Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
 // ============================================================================
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -62,8 +63,14 @@ inline const std::vector<std::string>& dflow8_cause_kinds() {
 }
 inline const std::vector<std::string>& dflow8_gates() {
     static const std::vector<std::string> v = {"order", "interval", "a",      "b",      "init", "halo",
-                                               "slot",  "drain",    "buffer", "credit", "data"};
+                                               "slot",  "drain",    "buffer", "credit", "data", "lane"};
     return v;
+}
+// The gate lists a version 8 record may carry: this one, or the one before `lane` was appended (#1023 step 5), which
+// numbers the gates it has as this one does.
+inline bool dflow8_gates_known(const std::vector<std::string>& g) {
+    const auto& v = dflow8_gates();
+    return g == v || (g.size() == v.size() - 1 && std::equal(g.begin(), g.end(), v.begin()));
 }
 
 // Version 7's lists: version 6's, with the vector buffer's layer and five kinds appended (§2.2, §2.3).

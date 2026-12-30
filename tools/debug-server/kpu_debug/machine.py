@@ -100,9 +100,14 @@ MAX_ROWS = 1000000      # a states or events window's rows at most
 DEFAULT_LIMIT = 100000
 FLOW_TILE_LIMIT = 2000  # a flow's tile transactions at most
 CHAIN_DEPTH = 64        # a chain's hops each way, by default
-# Version 8's lists (dflow_mesh.hpp's dflow8_cause_kinds and dflow8_gates, cause.hpp's enums), verbatim.
+# Version 8's lists (dflow_mesh.hpp's dflow8_cause_kinds and dflow8_gates, cause.hpp's enums), verbatim. A record
+# written before `lane` was appended (#1023 step 5) carries the gates before it, numbered as these are.
 CAUSE_KINDS = ["data", "credit", "order"]
-GATES = ["order", "interval", "a", "b", "init", "halo", "slot", "drain", "buffer", "credit", "data"]
+GATES = ["order", "interval", "a", "b", "init", "halo", "slot", "drain", "buffer", "credit", "data", "lane"]
+
+
+def _gates_known(g):
+    return g == GATES or g == GATES[:-1]
 
 
 # The stations whose contents L-B does not snapshot (§3.3): aflow/ records them, for the nodes asked.
@@ -516,7 +521,7 @@ class MachineRun:
         if m.get("version") == 7:
             self.causes_note = "the record predates causes (.dflow version 7)"
             return
-        if m.get("cause_kinds") != CAUSE_KINDS or m.get("gates") != GATES or not isinstance(m.get("causes"), bool):
+        if m.get("cause_kinds") != CAUSE_KINDS or not _gates_known(m.get("gates")) or not isinstance(m.get("causes"), bool):
             raise Unreadable(f"{d}: version 8's cause_kinds, gates or causes malformed")
         if not m["causes"]:
             t = tables.get("causes")
@@ -527,10 +532,10 @@ class MachineRun:
         c, nc = read_table(d, tables.get("causes"), {"from": "u64", "to": "u64", "kind": "u8", "gate": "u8",
                                                      "last": "u8", "at": "u64"})
         self.cause_in, self.cause_out = [[] for _ in range(ne)], [[] for _ in range(ne)]
-        starts = self.dflow["events"]["cycle"]
+        starts, ng = self.dflow["events"]["cycle"], len(m["gates"])   # its own gates: a record's from before `lane` has 11
         for i in range(nc):
             f, t = c["from"][i], c["to"][i]
-            if f >= ne or t >= ne or c["kind"][i] >= len(CAUSE_KINDS) or c["gate"][i] >= len(GATES) or c["last"][i] > 1:
+            if f >= ne or t >= ne or c["kind"][i] >= len(CAUSE_KINDS) or c["gate"][i] >= ng or c["last"][i] > 1:
                 raise Unreadable(f"{d}: cause {i} names an event, a kind or a gate past the record's")
             if f == t:
                 raise Unreadable(f"{d}: cause {i} is an event's own cause")

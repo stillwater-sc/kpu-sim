@@ -229,7 +229,9 @@ public:
         // gates of its AflowFire that are the command's, each with the item that opened it, when its token named one:
         //   order, interval   the previous command (Order);
         //   a, b, init, halo  the writer that made the operand's slot READY, from its tile-ready token (Data); a pass's
-        //                     A, its held lanes, names none;
+        //                     A, its held lanes as a whole, names none;
+        //   lane              a pass's, once a lane: the stream command whose vector the lane holds, opened as that
+        //                     stream's read landed (Data, #1023 step 5), so a pass's result follows its lanes to L2;
         //   slot              its result slot's credit, from the Release that freed it (Credit); a merge's, its
         //                     staged partial, from the partial's writer (Data: the Combiner's earlier result);
         //   drain, buffer     the drain rule (Order) and the L1 vector buffer's room (Credit) name none.
@@ -268,6 +270,7 @@ public:
                                         ") has an element stride of " + std::to_string(s.element_stride()) +
                                         "; the L1 lanes stream one element a clock");
         validate(program_);
+        pass_fills_ = fills_of(program_);
         takes_init_ = std::any_of(program_.begin(), program_.end(), [](const StreamerCommand& c) { return c.init.lanes > 0; });
         initial_.assign(cfg.slots, false);
         for (std::uint32_t s = 0; s < cfg.slots; ++s) initial_[s] = streamer_holds_at_start(l2, s);
@@ -741,6 +744,25 @@ private:
         return tokens_[o.slot].has_value() && tokens_[o.slot]->tile == o.tile;
     }
 
+    // By command: a pass's stream commands, one a lane in lane order, each the one whose vector the lane holds as the pass
+    // starts it (validate() has checked each lane is held). Empty for every other command.
+    [[nodiscard]] static std::vector<std::vector<std::uint32_t>> fills_of(const StreamerProgram& p) {
+        std::vector<std::vector<std::uint32_t>> out(p.size());
+        std::map<std::pair<char, std::uint32_t>, std::uint32_t> held;   // a lane a stream holds -> its command
+        for (std::uint32_t i = 0; i < p.size(); ++i) {
+            const StreamerCommand& c = p[i];
+            if (c.stream) held[{c.stream->side, c.stream->lane}] = i;
+            if (!c.pass) continue;
+            for (std::uint32_t m = 0; m < c.pass->lanes; ++m) {
+                const auto h = held.find({'A', c.pass->first + m});
+                if (h == held.end()) throw std::logic_error("cycle::Streamer: a pass of a lane no stream holds");
+                out[i].push_back(h->second);
+                held.erase(h);   // started
+            }
+        }
+        return out;
+    }
+
     // The program's own consistency, before anything runs. Raises std::invalid_argument naming the
     // command.
     void validate(const StreamerProgram& p) const {
@@ -1072,6 +1094,10 @@ private:
         if (f.slot != kAflowGateNone)
             v.push_back(f.merge ? Cause{CauseKind::Data, Gate::Slot, staged_by_.at(c.result->slot).front(), edge(f.slot)}
                                 : Cause{CauseKind::Credit, Gate::Slot, held_by_[c.result->slot], edge(f.slot)});
+        // A pass's lanes, each its stream's vector: the stream is its data, as an operand's writer is (#1023 step 5).
+        for (const std::uint32_t s : pass_fills_[n])
+            v.push_back({CauseKind::Data, Gate::Lane, EventRef{EventRef::Unit::Streamer, 0, s},
+                         edge(records_[s].completed.value_or(f.a))});
         if (f.drain != kAflowGateNone) v.push_back({CauseKind::Order, Gate::Drain, {}, edge(f.drain)});
         if (f.buffer != kAflowGateNone) v.push_back({CauseKind::Credit, Gate::Buffer, {}, edge(f.buffer)});
     }
@@ -1165,6 +1191,7 @@ private:
     std::deque<Awaited> awaited_;         // reads issued, rows not yet loaded, in issue order
     std::vector<std::uint32_t> loads_left_;
     std::vector<Record> records_;
+    std::vector<std::vector<std::uint32_t>> pass_fills_;   // by command: a pass's lanes' stream commands (fills_of)
     std::vector<Issue> issues_;
     std::optional<Last> last_;
     std::vector<Drain> drains_;   // the reductions whose results may still meet a later one's

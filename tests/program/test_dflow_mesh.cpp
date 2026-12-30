@@ -170,6 +170,32 @@ TEST_CASE(".dflow v8 mesh: a record without residencies has none, and a malforme
     std::filesystem::remove_all(dir);
 }
 
+TEST_CASE(".dflow v8 mesh: a record from before the lane gate is still read (#1023 step 5)", "[program][record][dflow7]") {
+    // Its gates are this list less `lane`, numbered alike; a cause on a gate past its own list is refused.
+    const std::string dir = std::string(KPU_BINARY_DIR) + "/dflow_v8_before_lane";
+    std::filesystem::remove_all(dir);
+    write_dflow_mesh(sample(), dir);
+    nlohmann::json m = nlohmann::json::parse(std::ifstream(dir + "/manifest.json"));
+    REQUIRE(m.at("gates").back() == "lane");
+    m["gates"].erase(m["gates"].size() - 1);
+    std::ofstream(dir + "/manifest.json") << m.dump(2);
+    const R b = read_dflow_mesh(dir);
+    CHECK(b.causes.size() == sample().causes.size());
+    m["gates"].erase(m["gates"].size() - 1);   // two short: no list of version 8's
+    std::ofstream(dir + "/manifest.json") << m.dump(2);
+    CHECK_THROWS_WITH(read_dflow_mesh(dir), ContainsSubstring("gates are not version 8's"));
+    std::filesystem::remove_all(dir);
+    R r = sample();   // a lane cause, read under the list from before it
+    r.causes[0].gate = 11;   // lane (cycle/cause.hpp)
+    r.causes[0].kind = 0;    // data
+    write_dflow_mesh(r, dir);
+    m = nlohmann::json::parse(std::ifstream(dir + "/manifest.json"));
+    m["gates"].erase(m["gates"].size() - 1);
+    std::ofstream(dir + "/manifest.json") << m.dump(2);
+    CHECK_THROWS_WITH(read_dflow_mesh(dir), ContainsSubstring("cause 0's gate 11 is past its 11 gates"));
+    std::filesystem::remove_all(dir);
+}
+
 TEST_CASE(".dflow v8 mesh: a version 7 record is still read, with no causes (#1023)", "[program][record][dflow7]") {
     // A version 7 bundle: the sample as version 8 writes it, less what version 8 adds.
     const std::string dir = std::string(KPU_BINARY_DIR) + "/dflow_v7_as_written";
@@ -227,8 +253,8 @@ TEST_CASE(".dflow v7 mesh: the writer refuses a broken reference", "[program][re
     r.causes[1].from = r.causes[1].to;
     CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("cause 1 is an event's own cause"));
     r = sample();
-    r.causes[2].gate = 11;
-    CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("cause 2's gate 11"));
+    r.causes[2].gate = 12;
+    CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("cause 2's gate 12"));
     r = sample();
     r.causes[2].kind = 3;
     CHECK_THROWS_WITH(write_dflow_mesh(r, dir), ContainsSubstring("cause 2's kind 3"));

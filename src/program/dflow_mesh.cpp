@@ -448,8 +448,8 @@ L2R read_dflow_mesh(const std::string& dir) {
             }
         }
         if (version >= 8) {   // the causes: version 8's lists verbatim, and its table
-            if (m.at("cause_kinds").get<std::vector<std::string>>() != dflow8_cause_kinds() ||
-                m.at("gates").get<std::vector<std::string>>() != dflow8_gates())
+            const auto gates = m.at("gates").get<std::vector<std::string>>();
+            if (m.at("cause_kinds").get<std::vector<std::string>>() != dflow8_cause_kinds() || !dflow8_gates_known(gates))
                 throw RecordError("record: " + dir + ": its cause_kinds or gates are not version 8's");
             if (!m.at("causes").is_boolean()) throw RecordError("record: " + dir + ": `causes` is not a boolean");
             r.causes_recorded = m.at("causes").get<bool>();
@@ -461,7 +461,12 @@ L2R read_dflow_mesh(const std::string& dir) {
             const auto gate = read_col<std::uint8_t>(t, blob, "gate", "u8", n);
             const auto last = read_col<std::uint8_t>(t, blob, "last", "u8", n);
             const auto at = read_col<std::uint64_t>(t, blob, "at", "u64", n);
-            for (std::size_t i = 0; i < n; ++i) r.causes.push_back({from[i], to[i], kind[i], gate[i], last[i], at[i]});
+            for (std::size_t i = 0; i < n; ++i) {
+                if (gate[i] >= gates.size())   // a gate its own list does not name (a record from before `lane`)
+                    throw RecordError("record: " + dir + ": cause " + std::to_string(i) + "'s gate " +
+                                      std::to_string(gate[i]) + " is past its " + std::to_string(gates.size()) + " gates");
+                r.causes.push_back({from[i], to[i], kind[i], gate[i], last[i], at[i]});
+            }
         }
         if (version >= 8 && m.contains("residencies")) {   // step 4b's: a record without the key has none
             if (!m.at("residencies").is_boolean()) throw RecordError("record: " + dir + ": `residencies` is not a boolean");

@@ -61,8 +61,10 @@ enum class CauseKind : std::uint8_t { Data = 0, Credit = 1, Order = 2 };
 // unit; interval and drain, the Streamer's rules; a, b, init, halo, a command's operands' tile-ready tokens; slot, its
 // result slot's credit; buffer, the L1 vector buffer's room; credit, a Move's L2 slot credit or a Writeback's L3 slot
 // credit; data, the rows a Writeback reads (its slot READY with the tile it drains), the L3 tile a Move or a send reads
-// (its slot READY: the item that filled it), and the beats a DMA Store writes (step 3c).
-enum class Gate : std::uint8_t { Order = 0, Interval, A, B, Init, Halo, Slot, Drain, Buffer, Credit, Data };
+// (its slot READY: the item that filled it), and the beats a DMA Store writes (step 3c); lane, one of a pass's held L1
+// lanes: the stream command whose vector it holds (step 5). Lane is appended, so a record written before it keeps its
+// gates' numbers.
+enum class Gate : std::uint8_t { Order = 0, Interval, A, B, Init, Halo, Slot, Drain, Buffer, Credit, Data, Lane };
 
 struct Cause {
     CauseKind kind = CauseKind::Data;
