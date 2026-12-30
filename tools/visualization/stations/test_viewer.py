@@ -585,6 +585,92 @@ for (const r of D.resps) {
                 self.assertGreater(n_values, 0, f"{run}: no tile's values")
 
 
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:   # the browser checks are skipped
+    sync_playwright = None
+
+# The page keeps its state in its closure: the browser checks read it through a hook added to the page as served.
+HOOK = ("const S = {", "const S = window.S = {")
+
+
+@unittest.skipIf(sync_playwright is None, "Playwright is not installed: the browser checks are skipped")
+class Browser(unittest.TestCase):
+    """The chain's focus in the page: what a change of selection does to a chain request still pending (#1045)."""
+
+    @classmethod
+    def setUpClass(cls):
+        if ROOT is None:
+            raise unittest.SkipTest("no runs root given")
+        cls.srv = make_server(Path(ROOT), 0)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.pw = sync_playwright().start()
+        try:
+            cls.browser = cls.pw.chromium.launch()
+        except Exception as e:
+            cls.pw.stop(); cls.srv.shutdown(); cls.srv.server_close()
+            raise unittest.SkipTest(f"Chromium is not installed for Playwright: {e}")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close(); cls.pw.stop()
+        cls.srv.shutdown(); cls.srv.server_close()
+
+    def open(self, run, t, slow_chain=False):
+        if run not in RUNS:
+            self.skipTest(f"{run} is not among the runs given")
+        page = self.browser.new_page(viewport={"width": 1600, "height": 1000})
+        self.addCleanup(page.close)
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        self.addCleanup(lambda: self.assertEqual(errors, []))
+
+        def hook(route):
+            r = route.fetch()
+            route.fulfill(response=r, body=r.text().replace(*HOOK, 1))
+        page.route(re.compile(r"/view/stations/index\.html"), hook)
+        if slow_chain:   # the chain answers late, so a click can come while it is pending
+            page.route(re.compile(r"/api/runs/.*/chain\?"), lambda r: (page.wait_for_timeout(800), r.continue_()))
+        page.goto(f"http://{HOST}:{self.srv.server_address[1]}/view/stations/index.html?run={quote(run, safe='')}&t={t}")
+        page.wait_for_function("window.S && window.S.resp && window.S.hitsNode && window.S.hitsNode.length")
+        return page
+
+    def click(self, page, canvas, h):
+        x, y = page.eval_on_selector("#" + canvas, "e => { const r = e.getBoundingClientRect(); return [r.left, r.top]; }")
+        page.mouse.click(x + h["x"] + h["w"] / 2, y + h["y"] + h["h"] / 2)
+
+    def hits(self, page, which):
+        return page.evaluate("S.%s.map(h => ({x: h.x, y: h.y, w: h.w, h: h.h, sel: h.sel || null, node: h.node || null}))" % which)
+
+    def test_an_empty_slot_clicked_while_a_chain_is_pending_keeps_the_pane_hidden(self):
+        page = self.open("ladder/m7_pass_collect", 90000, slow_chain=True)
+        hits = {h["sel"]: h for h in self.hits(page, "hitsNode") if h["sel"]}
+        self.click(page, "node", hits["dmm1x1/cf[0]/l2/slots[0]"])   # holds A[0,0] at 90 ns: its chain is asked
+        page.wait_for_timeout(100)
+        self.click(page, "node", hits["dmm1x1/cf[0]/l2/slots[5]"])   # free: no chain
+        page.wait_for_timeout(1500)                                   # the first chain's answer arrives
+        self.assertTrue(page.is_hidden("#chainpane"))
+        self.assertIsNone(page.evaluate("S.chainFor"))
+
+    def test_a_slot_s_chain_stays_lit_when_another_node_is_opened(self):
+        page = self.open("matmul_guide/mesh2x2", 150000)
+        for h in self.hits(page, "hitsNode"):
+            if h["sel"] and "/l2/slots[" in h["sel"]:
+                self.click(page, "node", h)
+                page.wait_for_timeout(800)
+                if page.is_visible("#chainpane"):
+                    break
+        followed = page.evaluate("S.chainFor")
+        self.assertIsNotNone(followed, "no L2 slot held a tile at 150 ns")
+        here = page.evaluate("S.node")
+        self.click(page, "mesh", next(h for h in self.hits(page, "hitsMesh") if h["node"] != here))
+        page.wait_for_timeout(1200)
+        self.assertNotEqual(page.evaluate("S.node"), here)
+        self.assertEqual(page.evaluate("S.chainFor"), followed)
+        self.assertTrue(page.is_visible("#chainpane"))
+        self.assertIn("ev=%d" % followed, page.url)
+
+
 if __name__ == "__main__":
     args = sys.argv[1:]
     if args:

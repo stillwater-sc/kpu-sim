@@ -590,20 +590,20 @@ function arrayAt(node, step, t0) {
 }
 let chainAsk = 0;
 async function follow(id) {
+  const mine = ++chainAsk;   // every change of focus (to none, or to a cached chain) ends a request still pending
   if (id === null || id === undefined) {
     if (S.chainFor !== null) { S.chain = null; S.chainFor = null; S.lit = null; draw(); }
     $("chainpane").hidden = true;
     return;
   }
   if (S.chainFor !== id) {
-    const mine = ++chainAsk;
     let resp;
     try { resp = await api("chain", { event: id, dir: "both" }); }
     catch (e) {
       if (mine !== chainAsk) return;
       S.chain = null; S.chainFor = null; S.lit = null;
       $("chainpane").hidden = false; $("chainhead").textContent = "Could not read event " + id + "'s chain: " + e.message;
-      $("chain").innerHTML = ""; $("arraypane").innerHTML = "";
+      $("chain").innerHTML = ""; clearArray();
       draw();
       return;
     }
@@ -626,12 +626,17 @@ function rowHtml(r, focus) {
   return '<div class="ev' + (focus ? " focus" : "") + '" data-ev="' + r.event.id + '">' + "#" + r.event.id + " " + evLabel(r.event) +
          (r.hops ? " <span class='gates'>(" + Math.abs(r.hops) + " hop" + (Math.abs(r.hops) > 1 ? "s" : "") + ")</span>" : "") + gates + "</div>";
 }
+// The array pane emptied, with the URL it showed forgotten, so the same STREAM shown again loads it again
+function clearArray() {
+  const A = $("arraypane");
+  A.innerHTML = ""; A.dataset.src = "";
+}
 function drawChain() {
   const C = S.chain, pane = $("chainpane");
   pane.hidden = false;
   if (!C.recorded) {
     $("chainhead").innerHTML = '<p class="note">' + esc(C.note || "The record has no causes: record the run again.") + "</p>";
-    $("chain").innerHTML = ""; $("arraypane").innerHTML = "";
+    $("chain").innerHTML = ""; clearArray();
     return;
   }
   const e = C.event.event;
@@ -644,11 +649,11 @@ function drawChain() {
   // the array, joined (§3.6): the focus event if it is a STREAM, else the chain's nearest STREAM
   const st = [C.event, ...C.causes, ...C.effects].map(r => r.event).find(x => x.kind === "STREAM");
   const A = $("arraypane");
-  if (!st) { A.innerHTML = ""; return; }
+  if (!st) { clearArray(); return; }
   const n = ST.nodeOf(S.mesh, st.lane);
   const href = n ? arrayAt(n.index, st.action, st.t0_ps) : null;
   const want = "/view/array/" + (href || "");
-  if (href && A.dataset.src !== want) {
+  if (href && (A.dataset.src !== want || !A.querySelector("iframe"))) {
     A.dataset.src = want;
     A.innerHTML = "<h3 style='font:bold 12px var(--font-ui);margin:10px 0 4px'>The PE array: STREAM #" + st.id + " on " + esc(n.label) +
       " (<a href='" + esc(href) + "'>open on its own</a>)</h3><iframe title='PE-array view' src='" + esc(href) + "'></iframe>";
@@ -743,7 +748,10 @@ function hitAt(hits, ev, cv) {
 }
 $("mesh").addEventListener("click", ev => {
   const h = hitAt(S.hitsMesh, ev, $("mesh"));
-  if (h) { S.node = h.node; S.sel = null; setUrl(); draw(); panel(); }   // the chain, if any, stays lit
+  if (h) {   // the chain, if any, stays lit: one followed from a slot is kept as the event followed
+    if (S.ev === null && S.chainFor !== null) S.ev = S.chainFor;
+    S.node = h.node; S.sel = null; setUrl(); draw(); panel();
+  }
 });
 $("node").addEventListener("click", ev => {
   const h = hitAt(S.hitsNode, ev, $("node"));
