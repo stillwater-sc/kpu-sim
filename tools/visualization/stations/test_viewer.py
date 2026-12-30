@@ -530,8 +530,11 @@ for (const r of D.resps) {
                 evs = self.get(run, "events", node=tree["roots"][0], t0=0, t1=tree["end_ps"] + 1, limit=1000000)["events"]
                 dflow = str(Path(ROOT) / run / "dflow")
                 got = node("const R = MR.parse(readBundle(D.dir)), m = S.marks(R), sp = PP.stepSpans(R);\n"
-                           "const walk = []; for (let t = 0, i = 0; i < 100000; i++) { const x = S.nextMark(m, t); if (x === null) break; walk.push(x); t = x; }\n"
-                           "const back = []; for (let t = D.end, i = 0; i < 100000; i++) { const x = S.prevMark(m, t); if (x === null) break; back.push(x); t = x; }\n"
+                           # each step must move the right way, so a walk ends within the marks' count
+                           "const walk = []; for (let t = 0; walk.length <= m.length; ) { const x = S.nextMark(m, t); if (x === null) break;"
+                           " if (!(x > t)) throw new Error('nextMark did not move forward from ' + t); walk.push(x); t = x; }\n"
+                           "const back = []; for (let t = D.end; back.length <= m.length; ) { const x = S.prevMark(m, t); if (x === null) break;"
+                           " if (!(x < t)) throw new Error('prevMark did not move back from ' + t); back.push(x); t = x; }\n"
                            "const at = D.ts.map(t => { const L = PP.linesAt(R, sp, t); return [[...L.cur].sort((a, b) => a - b), [...L.done].sort((a, b) => a - b)]; });\n"
                            "const lineOf = Array.from({ length: R.n }, (_, s) => R.steps.line[s]);\n"
                            + out("{ m, walk, back, at, lineOf, n: R.n }"),

@@ -444,6 +444,7 @@ function drawZoomArray() {
   const n = S.mesh.nodes.find(x => x.id === S.node), A = $("zoomarray");
   const href = n && S.aflow ? arrayAt(n.index, null, S.t) : null;
   if (!href) {
+    clearTimeout(arrayTimer);   // a pending load of the node shown before must not replace this note
     A.innerHTML = '<p class="note">' + (S.aflow ? "This run's aflow/ does not record node " + (n ? n.index : "?") : "This run has no aflow/") +
       ": record it with kpu-run --aflow node=" + (n ? n.index : "N") + ".</p>";
     A.dataset.src = "";
@@ -477,8 +478,14 @@ async function loadProgram(me) {
     drawProgram();
   } catch (e) {
     $("program").innerHTML = '<span class="note">The program could not be read: ' + esc(e.message) + ". Step by clock still works.</span>";
-    $("stepby").value = "clock"; S.stepBy = "clock";
+    setStepBy("clock");
   }
+}
+// The stepping mode and its domain selector, set together (the selector is shown only for clock steps)
+function setStepBy(mode) {
+  S.stepBy = mode;
+  $("stepby").value = mode;
+  $("domainl").classList.toggle("hide", mode !== "clock");
 }
 function period() {
   const d = S.domains.find(x => x.name === $("domain").value) || S.domains[0];
@@ -497,20 +504,23 @@ function stepBy(k) {
   pause();
   return setT(t);
 }
-let frame = null, last = 0, busy = false;
+// A play session's id: pause ends the session, so a frame of an earlier one, resuming after its request, stops
+// (it neither schedules another frame nor pauses the session that replaced it).
+let frame = null, last = 0, busy = false, session = 0;
 function play() {
   if (S.playing) return;
   if (S.t >= S.end) setT(0);
+  const me = ++session;
   S.playing = true; $("play").textContent = "❚❚"; last = performance.now();
   const tick = async now => {
-    if (!S.playing) return;
+    if (me !== session) return;
     const dt = now - last;
     if (!busy) {   // one stations request at a time: play never queues behind the server
       last = now;
       const a = ST.advance(S.want, dt, S.speed, S.end);
       busy = true;
-      await setT(a.t);
-      busy = false;
+      try { await setT(a.t); } finally { busy = false; }
+      if (me !== session) return;
       if (a.done) { pause(); return; }
     }
     frame = requestAnimationFrame(tick);
@@ -519,6 +529,7 @@ function play() {
 }
 function pause() {
   if (!S.playing) return;
+  session++;
   S.playing = false; $("play").textContent = "▶";
   cancelAnimationFrame(frame);
   say(S.resp && S.resp.note ? S.resp.note : "");
@@ -767,7 +778,7 @@ $("last").onclick = () => { pause(); setT(S.end); };
 $("back").onclick = () => stepBy(-1);
 $("fwd").onclick = () => stepBy(1);
 $("play").onclick = () => (S.playing ? pause() : play());
-$("stepby").onchange = e => { S.stepBy = e.target.value; $("domainl").classList.toggle("hide", S.stepBy !== "clock"); };
+$("stepby").onchange = e => setStepBy(e.target.value);
 $("speed").onchange = e => { S.speed = Number(e.target.value); };
 $("zoom").onchange = e => { S.zoom = e.target.value; setUrl(); draw(); };
 $("program").addEventListener("click", e => {
