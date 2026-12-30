@@ -391,6 +391,7 @@ footer ul { margin: 0; padding-left: 18px; }
 <!--DFLOW_EMBED-->
 <script src="mesh.js"></script>
 <script src="../common/floorplan.js"></script>
+<script src="../common/program.js"></script>
 
 <!-- The data layer: decoding and reading the record. No DOM, so test_viewer.py runs it in Node. -->
 <script id="dflow-core">
@@ -1680,17 +1681,8 @@ globalThis.DflowCore = (() => {
   // ---- a mesh program: a .dflow 7 record (mesh.js; docs/plans/domain-flow-level2-and-machine-runs.md) ----
   const Mesh = { R: null, s: 0, rec: null, run: null, gen: 0, final: false, shown: null, aflow: null, aflowBase: null };
   // A bundle's files from its URL (a directory, served): its manifest and every table it names.
-  async function fetchBundle(base) {
-    const get = async (n, text) => {
-      const r = await fetch(new URL(n, base).href, { cache: "no-store" });
-      if (!r.ok) throw new Error(n + ": HTTP " + r.status);
-      return text ? r.text() : r.arrayBuffer();
-    };
-    const files = { "manifest.json": await get("manifest.json", true) };
-    for (const t of Object.values(JSON.parse(files["manifest.json"]).tables || {}))
-      if (t && typeof t.file === "string" && /^[\w.-]+\.bin$/.test(t.file)) files[t.file] = await get(t.file);
-    return files;
-  }
+  // The bundle's files, as the Station view fetches them (../common/program.js, the shared program pane's module).
+  function fetchBundle(base) { return window.ProgramPane.fetchBundle(base); }
   async function loadMesh(files) {
     const LV = window.MeshRecord, FP = window.Floorplan, gen = ++Mesh.gen, base = servedBase;
     let R2;
@@ -1744,7 +1736,7 @@ globalThis.DflowCore = (() => {
     if (!Mesh.rec) $("meshdie").innerHTML = "";   // and nothing of an earlier record's die inside it
     if (R.n === 0) {   // a record with no steps: nothing to step through, said so
       $("meshpos").textContent = "–";
-      $("meshsrc").innerHTML = R.lines.map(t => '<span class="ln">' + esc(t || " ") + "</span>").join("");
+      $("meshsrc").innerHTML = window.ProgramPane.render(R.lines, new Set(), new Set());
       $("meshdie").innerHTML = ""; $("meshres").innerHTML = ""; $("meshev").innerHTML = "";
       $("meshkv").innerHTML = "<dt>steps</dt><dd>none: this record has no actions to show</dd>";
       return;
@@ -1760,11 +1752,10 @@ globalThis.DflowCore = (() => {
     $("meshpos").textContent = String(s);
     $("meshscrub").value = String(s);
     const st = LV.step(R, s);
-    // The program: every line, the step's lit, the lines of steps already taken greyed.
-    const done = new Set();
-    for (let k = 0; k < s; k++) done.add(R.steps.line[k]);
-    $("meshsrc").innerHTML = R.lines.map((t, i) => '<span class="ln' + (i + 1 === st.line ? " cur" : done.has(i + 1) ? " done" : "") +
-      '" data-line="' + (i + 1) + '">' + esc(t || " ") + "</span>").join("");
+    // The program: every line, the step's lit, the lines of steps already taken greyed (../common/program.js, the
+    // pane the Station view draws too).
+    const PP = window.ProgramPane;
+    $("meshsrc").innerHTML = PP.render(R.lines, new Set([st.line]), PP.doneBefore(R, s));
     const cur = $("meshsrc").querySelector(".ln.cur");
     if (cur) cur.scrollIntoView({ block: "nearest" });
     // The die: the step's transactions' blocks lit.
@@ -1866,8 +1857,8 @@ globalThis.DflowCore = (() => {
   $("meshsrc").addEventListener("click", e => {
     const ln = e.target.closest(".ln");
     if (!ln || !Mesh.R) return;
-    const line = +ln.dataset.line;
-    for (let k = 1; k <= Mesh.R.n; k++) { const x = (Mesh.s + k) % Mesh.R.n; if (Mesh.R.steps.line[x] === line) { goMesh(x); return; } }
+    const x = window.ProgramPane.nextAtLine(Mesh.R, Mesh.s, +ln.dataset.line);
+    if (x >= 0) goMesh(x);
   });
   addEventListener("keydown", e => {
     if (!Mesh.R || $("meshview").hidden || e.target.matches("input, select, textarea")) return;

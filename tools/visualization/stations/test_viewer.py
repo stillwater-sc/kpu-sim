@@ -35,6 +35,7 @@ from urllib.parse import quote
 HERE = Path(__file__).resolve().parent
 MODULE = HERE / "stations.js"
 MESH = HERE.parent / "domainflow" / "mesh.js"   # MeshRecord.arrayLink, the page's link into the PE-array view
+PROGRAM = HERE.parent / "common" / "program.js"   # the program pane the Station view and the debugger share
 PAGE = HERE / "index.html"
 sys.path.insert(0, str(HERE.parents[1] / "debug-server"))
 from kpu_debug.server import HOST, make_server  # noqa: E402
@@ -52,9 +53,15 @@ def node(source, data=None):
         d = Path(tmp) / "d.json"
         d.write_text(json.dumps(data), encoding="utf-8")
         js = Path(tmp) / "t.js"
-        js.write_text("const S = require(%s), MR = require(%s);\n"
-                      "const D = JSON.parse(require('fs').readFileSync(%s, 'utf8'));\n%s\n"
-                      % (json.dumps(str(MODULE)), json.dumps(str(MESH)), json.dumps(str(d)), source), encoding="utf-8")
+        js.write_text("const S = require(%s), MR = require(%s), PP = require(%s);\n"
+                      "const D = JSON.parse(require('fs').readFileSync(%s, 'utf8'));\n"
+                      "const readBundle = dir => { const fs = require('fs'), path = require('path');"
+                      " const files = { 'manifest.json': fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8') };"
+                      " for (const t of Object.values(JSON.parse(files['manifest.json']).tables || {}))"
+                      " { const b = fs.readFileSync(path.join(dir, t.file));"
+                      " files[t.file] = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); } return files; };\n%s\n"
+                      % (json.dumps(str(MODULE)), json.dumps(str(MESH)), json.dumps(str(PROGRAM)), json.dumps(str(d)), source),
+                      encoding="utf-8")
         p = subprocess.run([exe, str(js)], capture_output=True, text=True)
     if p.returncode != 0:
         raise AssertionError(p.stderr)
@@ -215,7 +222,7 @@ class Logic(unittest.TestCase):
         got = node(out("[S.parseState('?run=a/b&t=120&node=m%2Fcluster%5B1%5D&sel=x'), S.parseState('?run=a&t=-3'),"
                        " S.stateQuery({run: 'a/b', t: 0, node: null, sel: 'm/l2/slots[1]'}),"
                        " [S.clampT(-5, 100), S.clampT(150, 100), S.clampT(42.6, 100), S.clampT('x', 100)]]"))
-        self.assertEqual(got[0], {"run": "a/b", "t": 120, "node": "m/cluster[1]", "sel": "x", "ev": None})
+        self.assertEqual(got[0], {"run": "a/b", "t": 120, "node": "m/cluster[1]", "sel": "x", "ev": None, "zoom": "node"})
         self.assertEqual(got[1]["t"], None)
         self.assertEqual(got[2], "?run=a%2Fb&t=0&sel=m%2Fl2%2Fslots%5B1%5D")
         self.assertEqual(got[3], [0, 100, 43, 0])
@@ -288,6 +295,66 @@ class Chain(unittest.TestCase):
         got = node(out("[S.parseState('?run=a&ev=12').ev, S.parseState('?run=a&ev=x').ev,"
                        " S.stateQuery({run: 'a', t: 5, ev: 12}), S.stateQuery({run: 'a', t: 5, ev: null})]"))
         self.assertEqual(got, [12, None, "?run=a&t=5&ev=12", "?run=a&t=5"])
+
+
+# A program of 6 lines and 5 steps: steps 0-2 on lines 2-4, a loop body (line 5) twice (steps 3, 4), and line 6 a
+# step no event carries out. Events: [start, end) by step.
+REC = {"n": 6, "lines": ["prog p", "load A", "move A", "stream A", "  call pass", "store Y"],
+       "steps": {"line": [2, 3, 4, 5, 5, 6]},
+       "events": {"rows": 7, "action": [0, 1, 1, 2, 3, 4, 99], "cycle": [0, 10, 30, 40, 60, 80, 5],
+                  "end": [20, 25, 50, 70, 70, 90, 6]}}
+
+
+class Program(unittest.TestCase):
+    def test_the_pane_lights_its_lines_and_greys_the_done_ones(self):
+        got = node(out("PP.render(['a', '', '<b>'], new Set([2]), new Set([1, 2]))"))
+        self.assertEqual(got, '<span class="ln done" data-line="1">a</span><span class="ln cur" data-line="2"> </span>'
+                              '<span class="ln" data-line="3">&lt;b&gt;</span>')
+
+    def test_by_step_the_lines_before_are_done_and_a_line_goes_to_its_next_step(self):
+        got = node(out("[[...PP.doneBefore(D, 3)].sort(), PP.nextAtLine(D, 3, 5), PP.nextAtLine(D, 4, 5),"
+                       " PP.nextAtLine(D, 0, 2), PP.nextAtLine(D, 0, 1)]"), REC)
+        self.assertEqual(got, [[2, 3, 4], 4, 3, 0, -1])
+
+    def test_by_time_the_steps_in_progress_are_lit(self):
+        got = node("const sp = PP.stepSpans(D);\n" + out(
+            "{ sp, at: [0, 15, 22, 45, 60, 75, 85, 95].map(t => { const L = PP.linesAt(D, sp, t);"
+            " return [t, [...L.cur].sort(), [...L.done].sort()]; }) }"), REC)
+        self.assertEqual(got["sp"], {"t0": [0, 10, 40, 60, 80, None], "t1": [20, 50, 70, 70, 90, None]})
+        self.assertEqual(got["at"], [
+            [0, [2], []], [15, [2, 3], []], [22, [3], [2]], [45, [3, 4], [2]],
+            [60, [4, 5], [2, 3]],             # line 5's first iteration running
+            [75, [], [2, 3, 4, 5]], [85, [5], [2, 3, 4]],   # its second: lit again, not done
+            [95, [], [2, 3, 4, 5]]])          # line 6 runs no event: done only once a later step started (none)
+
+    def test_a_line_goes_to_its_next_step_s_start_after_t(self):
+        got = node("const sp = PP.stepSpans(D);\n" + out(
+            "[PP.stepAtLine(D, sp, 0, 5), PP.stepAtLine(D, sp, 60, 5), PP.stepAtLine(D, sp, 90, 5),"
+            " PP.stepAtLine(D, sp, 0, 6), PP.stepAtLine(D, sp, 0, 1)]"), REC)
+        self.assertEqual(got, [{"step": 3, "t0": 60}, {"step": 4, "t0": 80}, {"step": 3, "t0": 60}, None, None])
+
+
+class Playback(unittest.TestCase):
+    def test_the_marks_are_the_events_starts_once_each_and_step_both_ways(self):
+        got = node("const m = S.marks(D);\n" + out(
+            "[m, [-1, 0, 5, 10, 79, 80, 90].map(t => [S.nextMark(m, t), S.prevMark(m, t)])]"), REC)
+        self.assertEqual(got[0], [0, 5, 10, 30, 40, 60, 80])
+        self.assertEqual(got[1], [[0, None], [5, None], [10, 0], [30, 5], [80, 60], [None, 60], [None, 80]])
+        self.assertEqual(node(out("S.marks({events: {rows: 0}})")), [])
+
+    def test_a_clock_step_lands_on_the_domain_s_edges(self):
+        got = node(out("[[0, 999, 1000, 1500].map(t => [S.nextEdge(t, 1000), S.prevEdge(t, 1000)]),"
+                       " S.nextEdge(312.5, 312.5), S.prevEdge(312.5, 312.5)]"))
+        self.assertEqual(got, [[[1000, 0], [1000, 0], [2000, 0], [2000, 1000]], 625, 0])
+
+    def test_play_advances_at_its_speed_and_stops_at_the_end(self):
+        got = node(out("[S.advance(100, 500, 1e4, 1e6), S.advance(999000, 500, 1e4, 1e6), S.advance(0, 16, 1e3, 1e6)]"))
+        self.assertEqual(got, [{"t": 5100, "done": False}, {"t": 1e6, "done": True}, {"t": 16, "done": False}])
+
+    def test_the_url_keeps_the_zoom_and_refuses_another(self):
+        got = node(out("[S.parseState('?run=a&zoom=array').zoom, S.parseState('?run=a&zoom=die').zoom,"
+                       " S.parseState('?run=a').zoom, S.stateQuery({run: 'a', zoom: 'mesh'}), S.stateQuery({run: 'a', zoom: 'node'})]"))
+        self.assertEqual(got, ["array", "node", "node", "?run=a&zoom=mesh", "?run=a"])
 
 
 class Served(unittest.TestCase):
@@ -455,6 +522,40 @@ for (const r of D.resps) {
         self.assertGreater(n_streams, 0, "no STREAM in any chain")
         if any(self.manifest(r) for r in RUNS):
             self.assertGreater(n_linked, 0, "no STREAM joined to the array")
+
+    def test_playback_and_the_program_agree_with_the_server_s_events(self):
+        for run in RUNS:
+            with self.subTest(run=run):
+                tree = self.get(run, "tree")
+                evs = self.get(run, "events", node=tree["roots"][0], t0=0, t1=tree["end_ps"] + 1, limit=1000000)["events"]
+                dflow = str(Path(ROOT) / run / "dflow")
+                got = node("const R = MR.parse(readBundle(D.dir)), m = S.marks(R), sp = PP.stepSpans(R);\n"
+                           "const walk = []; for (let t = 0, i = 0; i < 100000; i++) { const x = S.nextMark(m, t); if (x === null) break; walk.push(x); t = x; }\n"
+                           "const back = []; for (let t = D.end, i = 0; i < 100000; i++) { const x = S.prevMark(m, t); if (x === null) break; back.push(x); t = x; }\n"
+                           "const at = D.ts.map(t => { const L = PP.linesAt(R, sp, t); return [[...L.cur].sort((a, b) => a - b), [...L.done].sort((a, b) => a - b)]; });\n"
+                           "const lineOf = Array.from({ length: R.n }, (_, s) => R.steps.line[s]);\n"
+                           + out("{ m, walk, back, at, lineOf, n: R.n }"),
+                           {"dir": dflow, "end": tree["end_ps"],
+                            "ts": sorted({e["t0_ps"] for e in evs} | {e["t1_ps"] for e in evs})[:400]})
+                starts = sorted({e["t0_ps"] for e in evs})
+                # the marks are the server's events' starts, once each; a walk forward visits them all, and back
+                self.assertEqual(got["m"], starts, f"{run}: the action marks")
+                self.assertEqual(got["walk"], [t for t in starts if t > 0], f"{run}: stepping forward by action")
+                self.assertEqual(got["back"], [t for t in reversed(starts) if t < tree["end_ps"]], f"{run}: stepping back")
+                # a step is in progress from its first event's start to its last's end, by the server's events
+                span = {}
+                for e in evs:
+                    if e["action"] is None:
+                        continue
+                    a, b = span.get(e["action"], (e["t0_ps"], e["t1_ps"]))
+                    span[e["action"]] = (min(a, e["t0_ps"]), max(b, e["t1_ps"]))
+                ts = sorted({e["t0_ps"] for e in evs} | {e["t1_ps"] for e in evs})[:400]
+                for t, (cur, done) in zip(ts, got["at"]):
+                    want = sorted({got["lineOf"][s] for s, (a, b) in span.items()
+                                   if a <= t and (t < b or (a == b == t))})
+                    self.assertEqual(cur, want, f"{run} at t={t}: the lines lit")
+                    self.assertFalse(set(cur) & set(done), f"{run} at t={t}: a line lit and done")
+                self.assertTrue(any(c for c, _ in got["at"]), f"{run}: no line ever lit")
 
     def test_every_held_tile_has_values_or_says_why(self):
         for run in RUNS:

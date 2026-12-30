@@ -342,7 +342,13 @@ with their records.
    array model and no second join. `kpu_station_view_runs` checks each result's chain on the six runs: the window's
    events exactly, every slot its events wrote or read lit, and every STREAM on a node `aflow/` records joined to its
    own command there (M7, M7a and the one-tile matmul).
-8. **Playback:** play, speed, step by action or clock, zoom, and the shared `.dcsp` pane.
+8. **Playback** (built): play, speed, step by action or clock, zoom, and the shared `.dcsp` pane. The marks are the
+   events' starts, from the run's `dflow/` as `MeshRecord.parse` reads it. A clock step goes to the next edge of the
+   domain chosen. Zoom shows the mesh, the node, or its PE array embedded at t. The program pane is
+   `common/program.js`, which the domain-flow debugger now draws its mesh pane from too. By step it lights the step's
+   line and greys the earlier ones; by time it lights the steps in progress at t. `kpu_station_view_runs` checks the
+   marks against the server's events, a full walk both ways, and the lines lit at every event's start and end.
+   `kpu_domainflow_mesh_p4` checks the debugger's pane at every step and its line clicks.
 9. **Docs.** `debugging-a-machine-run.md` (the Station view, and the chain check), and a walkthrough on M7
    (`m7_pass_collect.dcsp`: DRAM to DRAM through the east receiver) and on a 2x2 matmul.
 

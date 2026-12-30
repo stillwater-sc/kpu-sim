@@ -309,6 +309,10 @@ class RunTest(unittest.TestCase):
         want = node("const R = L.parse(bundle(D.d));\n" + out("Array.from({ length: R.n }, (_, s) => L.placedLit(R, s, D.rec).sort())"),
                     {"d": str(self.dflow), "rec": rec})
         self.assertTrue(any(any("/cf[" in b and b.count("/") == 1 for b in lit) for lit in want))   # a call lit its tile
+        # The program pane (../common/program.js, shared with the Station view, #1023 step 8): each step's line lit, the
+        # lines of the steps before it greyed (and not the lit one).
+        lines = node("const R = L.parse(bundle(D.d));\n" + out("Array.from({ length: R.n }, (_, s) => R.steps.line[s])"),
+                     {"d": str(self.dflow)})
         try:
             with sync_playwright() as p:
                 try:
@@ -326,12 +330,22 @@ class RunTest(unittest.TestCase):
                     page.fill("#meshscrub", str(s))
                     page.dispatch_event("#meshscrub", "input")
                     self.assertEqual(sorted(page.eval_on_selector_all("#meshdie rect.blk.lit", "e => e.map(x => x.dataset.id)")), lit, s)
+                    self.assertEqual(page.eval_on_selector_all("#meshsrc .ln.cur", "e => e.map(x => +x.dataset.line)"), [lines[s]], s)
+                    self.assertEqual(sorted(page.eval_on_selector_all("#meshsrc .ln.done", "e => e.map(x => +x.dataset.line)")),
+                                     sorted(set(lines[:s]) - {lines[s]}), s)
                     if (run / "lb.dflow" / "manifest.json").is_file():   # step 3b: L-B's values beside it
                         self.assertTrue(page.is_visible("#meshvalbox"), s)
                         self.assertTrue(page.is_visible("#meshheat"), s)
                     hrefs = page.eval_on_selector_all("#meshev a:not(.arraylink)", "e => e.map(x => x.getAttribute('href'))")
                     for h in hrefs:
                         self.assertRegex(h, r"^/view/machine/index\.html\?run=" + run.name + r"&event=\d+$")
+                # a click on a line goes to its next step, wrapping
+                at = len(want) - 1
+                for line in [lines[0], lines[1 % len(lines)]] + sorted(set(lines))[:6]:   # the next step's line first
+                    nxt = next(x % len(lines) for x in range(at + 1, at + 1 + len(lines)) if lines[x % len(lines)] == line)
+                    page.click(f'#meshsrc .ln[data-line="{line}"]')
+                    self.assertEqual(page.inner_text("#meshpos"), str(nxt), line)
+                    at = nxt
                 self.assertEqual(errors, [])
                 b.close()
         finally:
