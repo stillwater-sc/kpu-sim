@@ -127,7 +127,7 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;"
 const init = ST.parseState(location.search);
 const run = init.run;
 const S = { tree: null, mesh: null, end: 0, period: 1000, t: 0, node: null, sel: init.sel, resp: null, cols: null,
-            gen: 0, hitsMesh: [], hitsNode: [], hitsOcc: null, hitsVal: null, occ: null, occFor: null, val: null, aflow: [] };
+            want: 0, gen: 0, hitsMesh: [], hitsNode: [], hitsOcc: null, hitsVal: null, occ: null, occFor: null, val: null, aflow: [] };
 
 function say(text, err) { $("msg").textContent = text || ""; $("msg").className = err ? "err" : ""; }
 async function api(endpoint, params) {
@@ -169,18 +169,32 @@ function fitCanvas(cv, h) {
 }
 
 // ------------------------------------------------------------------ time
+// S.t is the time the drawing shows: it, the controls and the URL change only with the stations at that time, so a
+// failed request leaves them as they were, and an earlier one answering late changes nothing. S.want is the time
+// asked last (the arrow keys step from it).
 let pending = 0;
-async function setT(t) {
-  S.t = ST.clampT(t, S.end);
+function showT() {
   $("t").value = String(S.t);
   $("tbox").value = (S.t / 1e3).toFixed(3);
   $("tlabel").textContent = "t = " + fmtPs(S.t) + " (kpu clock " + Math.floor(S.t / S.period) + ")";
-  setUrl();
+}
+async function setT(t) {
+  const want = ST.clampT(t, S.end);
+  S.want = want;
   const mine = ++pending;
   let resp;
-  try { resp = await api("stations", { t: S.t }); }
-  catch (e) { say("Could not read the stations: " + e.message, true); return; }
+  try { resp = await api("stations", { t: want }); }
+  catch (e) {
+    if (mine !== pending) return;   // a later t asked since: its answer reports
+    S.want = S.t;
+    showT();
+    say("Could not read the stations at " + fmtPs(want) + ": " + e.message + "; still showing " + fmtPs(S.t), true);
+    return;
+  }
   if (mine !== pending) return;   // a later t asked since
+  S.t = want;
+  showT();
+  setUrl();
   S.resp = resp;
   say(resp.note ? resp.note : "");
   draw();
@@ -374,6 +388,7 @@ async function panel() {
          "<tr><td>read last by</td><td>" + (tile.reader === null ? "-" : machineLink(tile.reader)) + "</td></tr></table>" +
          '<h3>Values</h3><div id="valnote" class="note">Reading...</div><canvas id="val" height="10"></canvas>';
   }
+  S.val = null; S.hitsVal = null;   // the old tile's heatmap is gone: nothing of it to hover
   P.innerHTML = h;
   const gen = ++S.gen;
   drawOcc(s, gen);
@@ -486,8 +501,8 @@ $("tbox").addEventListener("change", () => { const t = parseT($("tbox").value); 
 document.addEventListener("keydown", e => {
   if (e.target.tagName === "INPUT" && e.target.type === "text") return;
   const k = e.shiftKey ? 10 : 1;
-  if (e.key === "ArrowRight") { e.preventDefault(); setT(S.t + k * S.period); }
-  else if (e.key === "ArrowLeft") { e.preventDefault(); setT(S.t - k * S.period); }
+  if (e.key === "ArrowRight") { e.preventDefault(); setT(S.want + k * S.period); }
+  else if (e.key === "ArrowLeft") { e.preventDefault(); setT(S.want - k * S.period); }
 });
 window.addEventListener("resize", () => { draw(); panel(); });
 
