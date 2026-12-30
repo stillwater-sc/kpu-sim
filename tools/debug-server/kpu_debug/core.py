@@ -60,6 +60,10 @@ VIEWERS = {
     # API, not an artifact, so it is opened per run (a run's `views`), as ?run=<run id>.
     "machine": {"dir": REPO / "tools" / "visualization" / "machine", "page": "index.html",
                 "title": "Machine view", "reads": None, "param": None},
+    # The Station view (docs/plans/station-view-and-dependency-flows.md step 6): where each tile is at a time t, from
+    # the same windows (stations, xue, value). A machine run with transactions opens in it, as ?run=<run id>.
+    "stations": {"dir": REPO / "tools" / "visualization" / "stations", "page": "index.html",
+                 "title": "Station view", "reads": None, "param": None},
     # A Chrome trace has no browser view of its own: it opens in Perfetto. The LPDDR5 controller's
     # Chrome DRAM trace is retired (step 11); its views read the .mflow record.
 }
@@ -304,6 +308,9 @@ def _run(root, d, m, version):
     names = {a["name"] for a in arts}
     views = ([{"viewer": "machine", "href": "/view/machine/index.html?run=" + quote(rid, safe="/")}]
              if {"structure", "xue"} <= names else [])
+    # Its stations need its transactions too (dflow/: the residencies the slots hold).
+    if views and "dflow" in names:
+        views.append({"viewer": "stations", "href": "/view/stations/index.html?run=" + quote(rid, safe="/")})
     # What the workbench's information pane shows (#927): the program, the command that wrote the run (to
     # reproduce it), and its result. Taken only in the shapes kpu-run writes them.
     command = m.get("command")

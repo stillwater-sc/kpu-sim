@@ -179,6 +179,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The Station view** (#1023, step 6 of `docs/plans/station-view-and-dependency-flows.md`):
+  `/view/stations/index.html?run=<run>`, linked as `[stations]` for every machine run with transactions. It shows
+  where each tile is at a time t, and what is in it.
+  - **The mesh** is a grid of nodes, each with its L3 and L2 fill against its slots.
+  - **The node in view** is laid out along the hierarchy: DRAM, L3 slots, L2 slots, L1 lanes, the PE array and the
+    Combiner, with the return path and the DRAM's request queues below. A slot is free, filling (until READY) or
+    ready (until released), and names its tile.
+  - **A station** shows its capacity, its tiles at t and its occupancy over the run (xue's N); a click on the strip
+    moves t.
+  - **A slot** shows its tile's residency, its writer and last reader (links to the Machine view's flow lens), and its
+    values, from L-B's snapshot.
+  - **Time:** a slider, a time box and the arrow keys (one kpu clock). The URL keeps `t`, `node` and `sel`.
+  - **One model:** the view reads only `tree`, `stations`, `xue` and `value`. `kpu_station_view_runs` checks it
+    over those windows on six recorded runs: every tile the server lists is drawn once, at its own slot in its own
+    node, and every held tile has values or a note.
 - **The chain check** (#1023, step 5 of `docs/plans/station-view-and-dependency-flows.md`).
   - **`tools/trace/chain_check.py <run dir>`** walks every result tile's dependency chain through the run's recorded
     causes. A chain is complete when the result's data comes back only from DMA Loads, and it goes forward to its

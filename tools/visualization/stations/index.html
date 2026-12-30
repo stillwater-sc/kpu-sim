@@ -1,0 +1,503 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KPU Station View</title>
+<!--
+  tools/visualization/stations/index.html -- the Station view: where each tile is, at a time t, and what is in it
+  (docs/plans/station-view-and-dependency-flows.md §3.5, step 6).
+
+  Served by the debug server as /view/stations/index.html?run=<run id>[&t=<ps>&node=<cluster>&sel=<station>]. It
+  reads only the server's windows (/api/runs/<run>/tree, stations, xue, value; kpu_debug/machine.py) and computes
+  no occupancy of its own. Its logic is stations.js (tested under Node by test_viewer.py); this page fetches and
+  draws.
+
+  THE MESH. Each node (a cluster) in its place in the grid, with its L3 and L2 fill at t against their slots.
+  Click a node to lay it out below. A one-node machine has no grid.
+
+  THE NODE. Its stations along the hierarchy, left to right: DRAM, the L3 tile's slots, the L2's slots, the
+  Streamer's L1 lanes, the PE array and the Combiner, with the return path (drain, writeback, store) below. A slot
+  is free, filling (its tile arriving, until READY) or ready (until its release), and names its tile. The L1 lanes,
+  the array and the Combiner hold what aflow/ records, clock by clock: the PE-array view draws them.
+
+  THE PANEL. The selected station: its capacity, the tiles it holds at t, and its occupancy over the run (xue's
+  count, with t marked: click the strip to move t). A selected slot adds its tile's values, L-B's snapshot as the
+  event that wrote it left them, and its residency: arrival, READY, release, the writer and the last reader, each a
+  link to the Machine view's flow lens.
+
+  THE TIME. The slider and the time box move t; the arrow keys step one kpu clock (shift: ten). The URL holds the
+  state, so a moment can be linked.
+
+  KPU terms: buffers, slots, credits and tiles.
+
+  SPDX-License-Identifier: MIT
+  Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
+-->
+<style>
+:root {
+  --bg: #f4f5f6; --panel: #fcfcfb; --ink: #15181c; --ink-2: #4a5059; --ink-3: #7b828c;
+  --line: #d9dce0; --grid: #e8eaed; --sel: #2a5db0; --free: #eef0f2;
+  --filling: #d9822b; --ready: #2a78d6; --over: #d03b3b; --aflow: #8e5bd0;
+  --seq-lo: #e8f0fb; --seq-hi: #0d366b; --neg: #c45a12;
+  --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-data: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #121416; --panel: #1a1c1f; --ink: #eef0f2; --ink-2: #b9bfc7; --ink-3: #8a919b;
+    --line: #2e3237; --grid: #25292d; --sel: #7aa7ea; --free: #25292d;
+    --filling: #f0a060; --ready: #3987e5; --over: #f06565; --aflow: #b08cf0;
+    --seq-lo: #1b2738; --seq-hi: #b7d3f6; --neg: #f0a060;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 13px var(--font-ui); }
+header { padding: 10px 16px 6px; }
+h1 { font-size: 16px; margin: 0 0 2px; }
+#sub, #also { color: var(--ink-2); }
+#msg { color: var(--ink-2); min-height: 1.3em; }
+#msg.err { color: var(--over); }
+a { color: var(--sel); }
+#time { display: flex; gap: 10px; align-items: center; padding: 4px 16px 8px; }
+#t { flex: 1; }
+#tbox { width: 9em; font: 12px var(--font-data); }
+#tlabel { font: 12px var(--font-data); min-width: 11em; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 10px; padding: 0 16px 16px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
+canvas { display: block; width: 100%; }
+#meshwrap[hidden] { display: none; }
+#panel h2 { font-size: 14px; margin: 0 0 4px; }
+#panel h3 { font-size: 12px; margin: 10px 0 4px; color: var(--ink-2); }
+#panel table { border-collapse: collapse; font: 12px var(--font-data); width: 100%; }
+#panel td, #panel th { text-align: left; padding: 1px 6px 1px 0; vertical-align: top; }
+#panel .note { color: var(--ink-2); }
+.key { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin: 0 3px 0 10px; vertical-align: -1px; }
+#tip { position: fixed; pointer-events: none; background: var(--panel); border: 1px solid var(--line);
+       padding: 3px 6px; font: 12px var(--font-data); border-radius: 4px; }
+#pick ul { line-height: 1.7; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Station view</h1>
+  <div id="sub">Where each tile is, at a time t, and what is in it.</div>
+  <div id="also" hidden></div>
+  <div id="msg"></div>
+</header>
+<section id="pick" hidden style="padding: 0 16px">
+  <p>Pick a machine run:</p>
+  <div id="runs">Listing the runs...</div>
+</section>
+<div id="view" hidden>
+  <div id="time">
+    <label for="t">t</label>
+    <input id="t" type="range" min="0" max="1" step="1" value="0">
+    <input id="tbox" type="text" title="t in ns (or a number with ps, ns or us)">
+    <span id="tlabel"></span>
+  </div>
+  <main>
+    <div>
+      <div id="meshwrap" class="card" hidden><canvas id="mesh" height="10"></canvas></div>
+      <div class="card" style="margin-top: 10px">
+        <div id="legend">
+          <span class="key" style="background: var(--free)"></span>free
+          <span class="key" style="background: var(--filling)"></span>filling (until READY)
+          <span class="key" style="background: var(--ready)"></span>ready (until released)
+          <span class="key" style="background: var(--over)"></span>past the pool's slots
+          <span class="key" style="background: var(--aflow)"></span>recorded by aflow/
+        </div>
+        <canvas id="node" height="10"></canvas>
+      </div>
+    </div>
+    <aside id="panel" class="card"><p class="note">Click a station or a slot.</p></aside>
+  </main>
+</div>
+<div id="tip" hidden></div>
+<script src="stations.js"></script>
+<script>
+(function () {
+"use strict";
+const ST = window.Stations;
+const $ = id => document.getElementById(id);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+const init = ST.parseState(location.search);
+const run = init.run;
+const S = { tree: null, mesh: null, end: 0, period: 1000, t: 0, node: null, sel: init.sel, resp: null, cols: null,
+            hitsMesh: [], hitsNode: [], hitsOcc: null, hitsVal: null, occ: null, occFor: null, val: null, aflow: [] };
+
+function say(text, err) { $("msg").textContent = text || ""; $("msg").className = err ? "err" : ""; }
+async function api(endpoint, params) {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params || {})) if (v !== undefined && v !== null) qs.set(k, String(v));
+  const url = "/api/runs/" + run.split("/").map(encodeURIComponent).join("/") + "/" + endpoint + "?" + qs;
+  const r = await fetch(url, { cache: "no-store" });
+  const body = await r.json().catch(() => ({ error: "HTTP " + r.status }));
+  if (!r.ok) throw new Error(body.error || ("HTTP " + r.status));
+  return body;
+}
+function fmtPs(t) {
+  if (t === null || t === undefined) return "-";
+  if (t >= 1e9) return (t / 1e9).toFixed(3) + " ms";
+  if (t >= 1e6) return (t / 1e6).toFixed(3) + " µs";
+  if (t >= 1e3) return (t / 1e3).toFixed(1) + " ns";
+  return t + " ps";
+}
+function parseT(text) {
+  const m = /^\s*([\d.]+)\s*(ps|ns|us|µs|ms)?\s*$/.exec(text);
+  if (!m) return null;
+  const k = { ps: 1, ns: 1e3, us: 1e6, "µs": 1e6, ms: 1e9 }[m[2] || "ns"];
+  return Number(m[1]) * k;
+}
+function machineLink(ev) {
+  return '<a href="/view/machine/index.html?run=' + encodeURIComponent(run) + "&event=" + ev + '">' + ev + "</a>";
+}
+function setUrl() {
+  history.replaceState(null, "", ST.stateQuery({ run, t: S.t, node: S.mesh.nodes.length > 1 ? S.node : null, sel: S.sel }));
+}
+function fitCanvas(cv, h) {
+  const dpr = window.devicePixelRatio || 1, w = cv.clientWidth;
+  cv.style.height = h + "px";
+  cv.width = Math.round(w * dpr);
+  cv.height = Math.round(h * dpr);
+  const g = cv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { g, w, h };
+}
+
+// ------------------------------------------------------------------ time
+let pending = 0;
+async function setT(t) {
+  S.t = ST.clampT(t, S.end);
+  $("t").value = String(S.t);
+  $("tbox").value = (S.t / 1e3).toFixed(3);
+  $("tlabel").textContent = "t = " + fmtPs(S.t) + " (kpu clock " + Math.floor(S.t / S.period) + ")";
+  setUrl();
+  const mine = ++pending;
+  let resp;
+  try { resp = await api("stations", { t: S.t }); }
+  catch (e) { say("Could not read the stations: " + e.message, true); return; }
+  if (mine !== pending) return;   // a later t asked since
+  S.resp = resp;
+  say(resp.note ? resp.note : "");
+  draw();
+  panel();
+}
+
+// ------------------------------------------------------------------ the mesh
+function drawMesh() {
+  const one = S.mesh.nodes.length <= 1;
+  $("meshwrap").hidden = one;
+  S.hitsMesh = [];
+  if (one) return;
+  const cellH = 54, pad = 6;
+  const { g, w } = fitCanvas($("mesh"), S.mesh.rows * cellH + pad);
+  const cellW = Math.min(180, (w - pad) / S.mesh.cols);
+  const F = ST.meshFill(S.resp, S.mesh);
+  g.font = "12px " + css("--font-ui");
+  for (const n of S.mesh.nodes) {
+    const x = pad + n.col * cellW, y = pad + n.row * cellH, bw = cellW - pad, bh = cellH - pad;
+    g.fillStyle = css("--panel"); g.fillRect(x, y, bw, bh);
+    g.strokeStyle = n.id === S.node ? css("--sel") : css("--line"); g.lineWidth = n.id === S.node ? 2 : 1;
+    g.strokeRect(x + 0.5, y + 0.5, bw - 1, bh - 1);
+    g.fillStyle = css("--ink"); g.fillText(n.label, x + 6, y + 14);
+    const f = F.get(n.id);
+    [["L3", f.l3, 22], ["L2", f.l2, 36]].forEach(([name, o, dy]) => {
+      g.fillStyle = css("--ink-2"); g.fillText(name, x + 6, y + dy + 8);
+      const bx = x + 28, bwid = bw - 80;
+      g.fillStyle = css("--free"); g.fillRect(bx, y + dy, bwid, 9);
+      if (o.capacity) { g.fillStyle = css("--ready"); g.fillRect(bx, y + dy, bwid * Math.min(1, o.held / o.capacity), 9); }
+      g.fillStyle = css("--ink"); g.fillText(o.held + " / " + (o.capacity || "?"), bx + bwid + 6, y + dy + 8);
+    });
+    S.hitsMesh.push({ x, y, w: bw, h: bh, node: n.id });
+  }
+}
+
+// ------------------------------------------------------------------ a node's stations
+const SLOT_W = 58, SLOT_H = 22, COL_GAP = 26, TOP = 20;
+function stationBox(g, s, x, y, w) {
+  // a slot pool's slots, in rows of four; any other station a box with its capacity and where its contents are
+  const cs = ST.cells(s);
+  g.font = "11px " + css("--font-ui");
+  g.fillStyle = css("--ink-2");
+  const f = ST.fill(s);
+  const short = s.block.slice(s.block.indexOf("/") + 1);   // the machine's name left off
+  g.fillText(short + "/" + s.id + (f ? "  " + f.held + "/" + (f.capacity === null ? "?" : f.capacity) : ""), x, y + 10);
+  y += 14;
+  if (cs) {
+    if (!cs.length && Array.isArray(s.tiles)) {
+      g.fillStyle = css("--ink-3"); g.fillText("no slots stated", x, y + 12);
+      return y + 18;
+    }
+    if (!Array.isArray(s.tiles)) {
+      g.fillStyle = css("--ink-3"); g.fillText(s.note || "no residencies", x, y + 12, w);
+      S.hitsNode.push({ x, y, w, h: 18, sel: s.block + "/" + s.id });
+      return y + 22;
+    }
+    const per = Math.max(1, Math.floor((w + 4) / (SLOT_W + 4)));
+    cs.forEach((c, i) => {
+      const cx = x + (i % per) * (SLOT_W + 4), cy = y + Math.floor(i / per) * (SLOT_H + 4);
+      const st = c.over ? "--over" : !c.tile ? "--free" : c.tile.state === "ready" ? "--ready" : "--filling";
+      g.fillStyle = css(st); g.fillRect(cx, cy, SLOT_W, SLOT_H);
+      const id = s.block + "/" + s.id + "[" + c.slot + "]";
+      if (S.sel === id) { g.strokeStyle = css("--ink"); g.lineWidth = 2; g.strokeRect(cx + 1, cy + 1, SLOT_W - 2, SLOT_H - 2); }
+      g.fillStyle = c.tile ? "#fff" : css("--ink-3");
+      g.font = "10px " + css("--font-data");
+      g.fillText(c.tile ? (c.tile.tile_name || "tile " + c.tile.tile) : String(c.slot), cx + 3, cy + 14, SLOT_W - 6);
+      S.hitsNode.push({ x: cx, y: cy, w: SLOT_W, h: SLOT_H, sel: id, tip: c.tile ? (c.tile.tile_name + " " + c.tile.state) : "slot " + c.slot + " free" });
+    });
+    return y + Math.ceil(cs.length / per) * (SLOT_H + 4) + 4;
+  }
+  // L1, the array, the Combiner, DRAM: no tiles listed here
+  const h = 40;
+  const recorded = s.kind !== "memory";
+  g.fillStyle = css("--free"); g.fillRect(x, y, w, h);
+  g.strokeStyle = S.sel === s.block + "/" + s.id ? css("--ink") : (recorded ? css("--aflow") : css("--line"));
+  g.lineWidth = S.sel === s.block + "/" + s.id ? 2 : 1;
+  g.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+  g.fillStyle = css("--ink-2"); g.font = "11px " + css("--font-data");
+  const cap = Object.entries(s.capacity || {}).map(([k, v]) => k + " " + v).join(", ");
+  g.fillText(cap, x + 4, y + 14, w - 8);
+  g.fillStyle = css("--ink-3"); g.font = "11px " + css("--font-ui");
+  g.fillText(recorded ? "values: aflow/" : "the program's tensors", x + 4, y + 30, w - 8);
+  S.hitsNode.push({ x, y, w, h, sel: s.block + "/" + s.id });
+  return y + h + 6;
+}
+function drawNode() {
+  S.cols = ST.columns(S.resp, S.mesh, S.node);
+  const cv = $("node"), w = cv.clientWidth;
+  const n = S.cols.columns.length, colW = Math.max(90, (w - COL_GAP * (n - 1)) / n);
+  // measure, then draw (the canvas's height is the tallest column, plus the return path)
+  const draw1 = (g) => {
+    S.hitsNode = [];
+    let tallest = 0;
+    S.cols.columns.forEach((c, i) => {
+      const x = i * (colW + COL_GAP);
+      g.font = "bold 12px " + css("--font-ui"); g.fillStyle = css("--ink");
+      g.fillText(c.title, x, 12);
+      let y = TOP;
+      if (!c.stations.length) { g.font = "11px " + css("--font-ui"); g.fillStyle = css("--ink-3"); g.fillText("none in this node", x, y + 12); y += 18; }
+      for (const s of c.stations) y = stationBox(g, s, x, y, colW);
+      tallest = Math.max(tallest, y);
+      if (i < n - 1) {   // data down: the arrow to the next station
+        g.strokeStyle = css("--ink-3"); g.lineWidth = 1.5;
+        const ax = x + colW + 4, ay = TOP + 20;
+        g.beginPath(); g.moveTo(ax, ay); g.lineTo(ax + COL_GAP - 8, ay); g.stroke();
+        g.beginPath(); g.moveTo(ax + COL_GAP - 8, ay); g.lineTo(ax + COL_GAP - 13, ay - 4); g.lineTo(ax + COL_GAP - 13, ay + 4); g.fill();
+      }
+    });
+    // the return path: Combiner -> L2 -> L3 -> DRAM (drain, writeback, store)
+    const ry = tallest + 14;
+    g.strokeStyle = css("--ink-3"); g.lineWidth = 1.5;
+    const x0 = colW / 2, x1 = (n - 1) * (colW + COL_GAP) + colW / 2;
+    g.beginPath(); g.moveTo(x1, ry - 8); g.lineTo(x1, ry); g.lineTo(x0, ry); g.lineTo(x0, ry - 8); g.stroke();
+    g.beginPath(); g.moveTo(x0, ry - 10); g.lineTo(x0 - 4, ry - 4); g.lineTo(x0 + 4, ry - 4); g.fillStyle = css("--ink-3"); g.fill();
+    g.font = "11px " + css("--font-ui");
+    g.fillText("results: Combiner → L2 (drain) → L3 (writeback) → DRAM (store)", x0 + 8, ry + 14);
+    // the queues: requests and credits, not tiles (xue/ counts them); each a box to click
+    let qy = ry + 26;
+    if (S.cols.others.length) {
+      g.font = "bold 12px " + css("--font-ui"); g.fillStyle = css("--ink");
+      g.fillText("Queues (requests and credits, not tiles: xue/ counts them)", 0, qy + 10);
+      qy += 16;
+      const qw = 190;
+      const per = Math.max(1, Math.floor((w + 6) / (qw + 6)));
+      S.cols.others.forEach((s, i) => {
+        const x = (i % per) * (qw + 6), y = qy + Math.floor(i / per) * 26, id = s.block + "/" + s.id;
+        g.strokeStyle = S.sel === id ? css("--ink") : css("--line"); g.lineWidth = S.sel === id ? 2 : 1;
+        g.strokeRect(x + 0.5, y + 0.5, qw - 1, 21);
+        g.fillStyle = css("--ink-2"); g.font = "11px " + css("--font-data");
+        const short = s.block.slice(s.block.indexOf("/") + 1);   // the machine's name left off
+        g.fillText(short + "/" + s.id + Object.entries(s.capacity || {}).map(([k, v]) => " " + k + " " + v).join(""), x + 4, y + 14, qw - 8);
+        S.hitsNode.push({ x, y, w: qw, h: 22, sel: id });
+      });
+      qy += Math.ceil(S.cols.others.length / per) * 26;
+    }
+    return qy + 4;
+  };
+  const probe = document.createElement("canvas").getContext("2d");
+  const h = draw1(probe);
+  const { g } = fitCanvas(cv, h);
+  draw1(g);
+}
+
+function draw() {
+  if (!S.resp) return;
+  drawMesh();
+  drawNode();
+}
+
+// ------------------------------------------------------------------ the panel
+async function panel() {
+  const P = $("panel");
+  const f = S.cols && ST.findStation(S.cols, S.sel);
+  if (!f) { P.innerHTML = '<p class="note">Click a station or a slot.</p>'; return; }
+  const s = f.station, fl = ST.fill(s);
+  let h = "<h2>" + esc(s.block + "/" + s.id + (f.slot !== null ? "[" + f.slot + "]" : "")) + "</h2>";
+  h += '<div class="note">' + esc(s.kind) + (s.block_kind ? " of a " + esc(s.block_kind) : "") + "</div>";
+  h += "<table>" + Object.entries(s.capacity || {}).map(([k, v]) => "<tr><td>" + esc(k) + "</td><td>" + esc(v) + "</td></tr>").join("") + "</table>";
+  if (s.note) h += '<p class="note">' + esc(s.note) + "</p>";
+  if (fl) h += "<h3>At " + esc(fmtPs(S.t)) + ": " + fl.held + " of " + (fl.capacity === null ? "?" : fl.capacity) + " slots held (" +
+               fl.ready + " ready, " + fl.filling + " filling)</h3>";
+  let tile = null;
+  if (Array.isArray(s.tiles)) {
+    const list = f.slot === null ? s.tiles : s.tiles.filter(r => r.slot === f.slot);
+    tile = f.slot === null ? null : list[0] || null;
+    if (list.length) {
+      h += "<table><tr><th>slot</th><th>tile</th><th>state</th><th>arrive</th><th>READY</th><th>release</th></tr>" + list.map(r =>
+        "<tr><td>" + r.slot + "</td><td>" + esc(r.tile_name || r.tile) + "</td><td>" + esc(r.state) + "</td><td>" + esc(fmtPs(r.arrive_ps)) +
+        "</td><td>" + esc(fmtPs(r.ready_ps)) + "</td><td>" + (r.release_ps === null ? "held to the end" : esc(fmtPs(r.release_ps))) + "</td></tr>").join("") + "</table>";
+    } else if (f.slot !== null) h += '<p class="note">Slot ' + f.slot + " is free at t.</p>";
+  }
+  h += '<h3>Occupancy over the run</h3><canvas id="occ" height="10"></canvas><div class="note" id="occnote"></div>';
+  if (tile) {
+    h += "<h3>" + esc(tile.tile_name || "tile " + tile.tile) + "</h3><table>" +
+         "<tr><td>written by</td><td>" + (tile.writer === null ? "-" : machineLink(tile.writer)) + "</td></tr>" +
+         "<tr><td>read last by</td><td>" + (tile.reader === null ? "-" : machineLink(tile.reader)) + "</td></tr></table>" +
+         '<h3>Values</h3><div id="valnote" class="note">Reading...</div><canvas id="val" height="10"></canvas>';
+  }
+  P.innerHTML = h;
+  drawOcc(s);
+  if (tile) drawValues(s, f.slot, tile);
+}
+
+async function drawOcc(s) {
+  const key = s.block;
+  if (S.occFor !== key) {
+    S.occ = null; S.occFor = key;
+    try { S.occ = ST.occupancy(await api("xue", { node: s.block, own: 1, bins: 400 })); }
+    catch (e) { $("occnote").textContent = "Could not read the occupancy: " + e.message; return; }
+    if (S.occFor !== key) return;
+  }
+  const cv = $("occ");
+  if (!cv) return;
+  const O = S.occ;
+  if (!O) { $("occnote").textContent = "xue/ counts no occupancy for this block."; return; }
+  const { g, w, h } = fitCanvas(cv, 60);
+  const cap = s.capacity && Number.isInteger(s.capacity.slots) ? s.capacity.slots : null;
+  const top = Math.max(cap || 0, O.peak, 1);
+  const span = Math.max(1, S.end);
+  g.fillStyle = css("--free"); g.fillRect(0, 0, w, h);
+  g.fillStyle = css("--ready");
+  O.n.forEach((v, i) => {
+    if (v === null) return;
+    const t0 = (O.first + i) * O.bin, x0 = t0 / span * w, x1 = (t0 + O.bin) / span * w;
+    const bh = v / top * (h - 4);
+    g.fillRect(x0, h - bh, Math.max(1, x1 - x0), bh);
+  });
+  if (cap) { g.strokeStyle = css("--ink-3"); g.setLineDash([3, 3]); g.beginPath(); g.moveTo(0, h - cap / top * (h - 4)); g.lineTo(w, h - cap / top * (h - 4)); g.stroke(); g.setLineDash([]); }
+  const xt = S.t / span * w;
+  g.strokeStyle = css("--ink"); g.lineWidth = 1.5; g.beginPath(); g.moveTo(xt, 0); g.lineTo(xt, h); g.stroke();
+  S.hitsOcc = { w };
+  $("occnote").textContent = "Mean tiles held per bin (xue's N), peak " + O.peak.toFixed(2) + (cap ? ", of " + cap + " slots (dashed)" : "") + ". Click to move t.";
+}
+
+async function drawValues(s, slot, tile) {
+  const ev = ST.valueEvent(tile);
+  if (ev === null) { const n = $("valnote"); if (n) n.textContent = "No event wrote or read this tile: there is no step to take its values at."; return; }
+  let resp;
+  try { resp = await api("value", { event: ev, station: s.block + "/" + s.id + "[" + slot + "]" }); }
+  catch (e) { const n = $("valnote"); if (n) n.textContent = "Could not read the values: " + e.message; return; }
+  const cv = $("val"), note = $("valnote");
+  if (!cv) return;
+  const V = ST.valueGrid(resp, 64);
+  S.val = V;
+  if (!V.values) { note.textContent = V.note; cv.hidden = true; return; }
+  note.textContent = V.element + ", " + V.rows + " x " + V.cols + (V.clipped ? " (the first 64 x 64 shown)" : "") +
+    ", from L-B's snapshot at step " + (V.snapshot ? V.snapshot.step : "?") + (V.snapshot && V.snapshot.layer ? " in " + V.snapshot.layer : "") +
+    "; range " + V.lo + " .. " + V.hi + ". Hover for a value.";
+  const r = V.values.length, c = r ? V.values[0].length : 0;
+  const { g, w } = fitCanvas(cv, Math.min(340, Math.max(60, (cv.clientWidth / Math.max(1, c)) * r)));
+  const cw = w / Math.max(1, c), ch = cw;
+  const lo = css("--seq-lo"), hi = css("--seq-hi");
+  const ramp = t => { const p = x => [1, 3, 5].map(i => parseInt(x.slice(i, i + 2), 16)); const a = p(lo), b = p(hi);
+                      return "rgb(" + a.map((v, i) => Math.round(v + (b[i] - v) * t)).join(",") + ")"; };
+  for (let i = 0; i < r; i++) for (let j = 0; j < c; j++) {
+    const x = V.values[i][j], f = V.hi > V.lo ? (x - V.lo) / (V.hi - V.lo) : 0.5;
+    g.fillStyle = Number.isFinite(x) ? ramp(f) : css("--over");
+    g.fillRect(j * cw, i * ch, Math.ceil(cw), Math.ceil(ch));
+    if (cw >= 20) { g.fillStyle = f > 0.55 ? css("--seq-lo") : css("--seq-hi"); g.font = "10px " + css("--font-data"); g.fillText(String(x), j * cw + 2, i * ch + ch / 2 + 3, cw - 3); }
+  }
+  S.hitsVal = { cw, ch, r, c };
+}
+
+// ------------------------------------------------------------------ input
+function hitAt(hits, ev, cv) {
+  const b = cv.getBoundingClientRect(), x = ev.clientX - b.left, y = ev.clientY - b.top;
+  return hits.find(h => x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h) || null;
+}
+$("mesh").addEventListener("click", ev => {
+  const h = hitAt(S.hitsMesh, ev, $("mesh"));
+  if (h) { S.node = h.node; S.sel = null; setUrl(); draw(); panel(); }
+});
+$("node").addEventListener("click", ev => {
+  const h = hitAt(S.hitsNode, ev, $("node"));
+  S.sel = h ? h.sel : null;
+  setUrl(); draw(); panel();
+});
+$("node").addEventListener("mousemove", ev => {
+  const h = hitAt(S.hitsNode, ev, $("node")), tip = $("tip");
+  if (h && h.tip) { tip.hidden = false; tip.textContent = h.tip; tip.style.left = ev.clientX + 12 + "px"; tip.style.top = ev.clientY + 12 + "px"; }
+  else tip.hidden = true;
+});
+$("node").addEventListener("mouseleave", () => { $("tip").hidden = true; });
+$("panel").addEventListener("click", ev => {
+  if (ev.target.id === "occ" && S.hitsOcc) {
+    const b = ev.target.getBoundingClientRect();
+    setT((ev.clientX - b.left) / S.hitsOcc.w * S.end);
+  }
+});
+$("panel").addEventListener("mousemove", ev => {
+  const tip = $("tip");
+  if (ev.target.id !== "val" || !S.hitsVal || !S.val || !S.val.values) { tip.hidden = true; return; }
+  const b = ev.target.getBoundingClientRect(), H = S.hitsVal;
+  const j = Math.floor((ev.clientX - b.left) / H.cw), i = Math.floor((ev.clientY - b.top) / H.ch);
+  if (i < 0 || j < 0 || i >= H.r || j >= H.c) { tip.hidden = true; return; }
+  tip.hidden = false; tip.textContent = "[" + i + "," + j + "] = " + S.val.values[i][j];
+  tip.style.left = ev.clientX + 12 + "px"; tip.style.top = ev.clientY + 12 + "px";
+});
+$("t").addEventListener("input", () => setT(Number($("t").value)));
+$("tbox").addEventListener("change", () => { const t = parseT($("tbox").value); if (t !== null) setT(t); });
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" && e.target.type === "text") return;
+  const k = e.shiftKey ? 10 : 1;
+  if (e.key === "ArrowRight") { e.preventDefault(); setT(S.t + k * S.period); }
+  else if (e.key === "ArrowLeft") { e.preventDefault(); setT(S.t - k * S.period); }
+});
+window.addEventListener("resize", () => { draw(); panel(); });
+
+// ------------------------------------------------------------------ start
+async function listRuns() {
+  $("pick").hidden = false;
+  try {
+    const runs = (await (await fetch("/api/runs", { cache: "no-store" })).json()).runs
+      .filter(x => (x.views || []).some(v => v.viewer === "stations"));
+    $("runs").innerHTML = runs.length ? "<ul>" + runs.map(x => '<li><a href="?run=' + encodeURIComponent(x.id) + '">' + esc(x.id) + "</a></li>").join("") + "</ul>"
+      : "No machine runs with transactions under this server's root.";
+  } catch (e) { $("runs").textContent = "Could not list the runs: " + e.message; }
+}
+async function start() {
+  if (!run) return listRuns();
+  $("view").hidden = false;
+  $("sub").textContent = "Run " + run + ": where each tile is, at a time t, and what is in it.";
+  document.title = "Stations: " + run;
+  $("also").innerHTML = '<a href="/view/machine/index.html?run=' + encodeURIComponent(run) + '">Machine view</a> of this run';
+  $("also").hidden = false;
+  let tree;
+  try { tree = await api("tree"); S.mesh = ST.nodes(tree); }
+  catch (e) { say("Could not read the run: " + e.message, true); return; }
+  if (!S.mesh.nodes.length) { say("The run's structure has no nodes (cluster blocks).", true); return; }
+  S.end = tree.end_ps;
+  const d = (tree.domains || []).find(x => x.name === "kpu") || (tree.domains || [])[0];
+  S.period = d ? d.period_ps : tree.bin_ps;
+  S.node = S.mesh.nodes.some(n => n.id === init.node) ? init.node : S.mesh.nodes[0].id;
+  $("t").max = String(S.end);
+  setT(init.t === null ? 0 : init.t);
+}
+start();
+})();
+</script>
+</body>
+</html>

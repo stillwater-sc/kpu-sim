@@ -627,6 +627,7 @@ class HttpTest(unittest.TestCase):
         build_run(cls.tmp / "runs", "broken", lambda d: (d / "xue" / "manifest.json").write_text("{"))
         build_run(cls.tmp / "runs", "chain", events=lambda E: [dict(e) for e in CHAIN_EVENTS], steps=CHAIN_STEPS, causes=CHAIN_CAUSES)
         station_run(cls.tmp / "runs", "stations")
+        build_run(cls.tmp / "runs", "untimed", lambda d: patch_json(d / "run.json", lambda m: m["artifacts"].pop("dflow")))
         cls.srv = make_server(cls.tmp / "runs", port=0, poll=3600)   # a poll of 0 would rescan in a tight loop
         cls.port = cls.srv.server_address[1]
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
@@ -685,11 +686,13 @@ class HttpTest(unittest.TestCase):
 
     def test_a_machine_run_opens_in_the_machine_view(self):
         # Step 5: the run (not one artifact) has the view; the index links it; the page and its
-        # module are served.
+        # module are served. With its transactions (dflow/), it opens in the Station view too (#1023 step 6).
         _, _, body = self.get("/api/runs")
         runs = {r["id"]: r for r in json.loads(body)["runs"]}
         href = "/view/machine/index.html?run=nested/hand"
-        self.assertEqual(runs["nested/hand"]["views"], [{"viewer": "machine", "href": href}])
+        stations = "/view/stations/index.html?run=nested/hand"
+        views = [{"viewer": "machine", "href": href}, {"viewer": "stations", "href": stations}]
+        self.assertEqual(runs["nested/hand"]["views"], views)
         # Its structure record opens in the floorplan viewer, by URL, and its .dflow (version 7, level
         # 2) in the domain-flow debugger.
         arts = {a["name"]: a for a in runs["nested/hand"]["artifacts"]}
@@ -702,8 +705,10 @@ class HttpTest(unittest.TestCase):
         self.assertIn(f'href="{href}"', page.decode("utf-8"))
         # The workbench's tree carries the run with its machine view (#927).
         _, _, tree = self.get("/api/tree?db=nested")
-        self.assertEqual(json.loads(tree)["runs"]["nested/hand"]["views"], [{"viewer": "machine", "href": href}])
-        for path in (href, "/view/machine/machine.js", "/view/common/live.js"):
+        self.assertEqual(json.loads(tree)["runs"]["nested/hand"]["views"], views)
+        # A run without its transactions (no dflow/) has no stations to draw: the Machine view only.
+        self.assertEqual(runs["untimed"]["views"], [{"viewer": "machine", "href": "/view/machine/index.html?run=untimed"}])
+        for path in (href, "/view/machine/machine.js", "/view/common/live.js", stations, "/view/stations/stations.js"):
             status, _, body = self.get(path)
             self.assertEqual(status, 200, path)
             self.assertTrue(body, path)

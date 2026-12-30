@@ -326,8 +326,15 @@ with their records.
    - **A result held to the end** (`reads 0`, built): the program keeps it in L2 for the harness's backdoor read, so it
      never reaches L3. It completes forward at its slot when the run finished, the program neither drains nor stores
      its tile, and its L2 residency of that tile has no reader and no release.
-6. **The Station view: stations, occupancy, values,** with a time slider and no animation yet. Its logic is tested
-   under Node, as `test_viewer.py` does.
+6. **The Station view: stations, occupancy, values** (built), with a time slider and no animation yet.
+   `/view/stations/?run=` lays out the mesh as a grid of nodes, each with its L3 and L2 fill at t, and the node in view
+   along the hierarchy. A slot is free, filling or ready and names its tile. A station shows its capacity, its tiles at
+   t and its occupancy over the run (xue's N). A slot adds its tile's values, L-B's snapshot as its writer left it.
+   The periphery's stations (DRAM, its request queues) are drawn beside every node. Its logic, `stations.js`, is
+   tested under Node (`kpu_station_view`), and over the server's windows of the ladder's M1 2x2, M7 and M7a and the
+   matmul guide's three runs (`kpu_station_view_runs`). At every residency's arrival and READY, every event's start
+   and end, and between them, every tile the server lists is drawn once, at its own slot in its own node, and every
+   held tile has values or a note.
 7. **The Station view: chains, and the array.** The chain panel, and the PE-array view embedded and joined (§3.6).
 8. **Playback:** play, speed, step by action or clock, zoom, and the shared `.dcsp` pane.
 9. **Docs.** `debugging-a-machine-run.md` (the Station view, and the chain check), and a walkthrough on M7
