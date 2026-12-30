@@ -26,6 +26,13 @@
   event that wrote it left them, and its residency: arrival, READY, release, the writer and the last reader, each a
   link to the Machine view's flow lens.
 
+  THE CHAIN (step 7, §3.4 and §3.6). A selected slot's tile is followed through its writer's chain (/chain, both ways):
+  its causes on the left, nearest first, the event, and its effects on the right, each with the gates its edges opened
+  (data solid, credit and order apart, the last gate marked). The chain's stations and nodes are lit, and the rest of
+  the machine dims, as in the Machine view's lens, which draws the same window. Click an event to follow it instead:
+  t moves to it and its node is shown. A STREAM's event opens the PE-array view below, embedded, on its node at its
+  command and clock, when the run's aflow/ records that node; else the panel names the flag that records it.
+
   THE TIME. The slider and the time box move t; the arrow keys step one kpu clock (shift: ten). The URL holds the
   state, so a moment can be linked.
 
@@ -77,6 +84,17 @@ canvas { display: block; width: 100%; }
 #tip { position: fixed; pointer-events: none; background: var(--panel); border: 1px solid var(--line);
        padding: 3px 6px; font: 12px var(--font-data); border-radius: 4px; }
 #pick ul { line-height: 1.7; }
+#chainpane { margin: 0 16px 16px; }
+#chainpane[hidden] { display: none; }
+#chain { display: grid; grid-template-columns: 1fr minmax(220px, 0.8fr) 1fr; gap: 10px; font: 12px var(--font-data); }
+#chain h3 { font: bold 12px var(--font-ui); margin: 0 0 4px; }
+.ev { border: 1px solid var(--line); border-radius: 4px; padding: 3px 5px; margin-bottom: 4px; cursor: pointer; background: var(--panel); }
+.ev:hover { border-color: var(--sel); }
+.ev.focus { border: 2px solid var(--sel); cursor: default; }
+.ev .gates { color: var(--ink-2); }
+.ev .last { font-weight: bold; color: var(--ink); }
+.gate-credit, .gate-order { font-style: italic; }
+#arraypane iframe { width: 100%; height: 560px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); }
 </style>
 </head>
 <body>
@@ -113,13 +131,19 @@ canvas { display: block; width: 100%; }
     </div>
     <aside id="panel" class="card"><p class="note">Click a station or a slot.</p></aside>
   </main>
+  <section id="chainpane" class="card" hidden>
+    <div id="chainhead"></div>
+    <div id="chain"></div>
+    <div id="arraypane"></div>
+  </section>
 </div>
 <div id="tip" hidden></div>
 <script src="stations.js"></script>
+<script src="../domainflow/mesh.js"></script>
 <script>
 (function () {
 "use strict";
-const ST = window.Stations;
+const ST = window.Stations, MR = window.MeshRecord;   // MeshRecord.arrayLink: the PE-array view at a STREAM
 const $ = id => document.getElementById(id);
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -127,7 +151,8 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;"
 const init = ST.parseState(location.search);
 const run = init.run;
 const S = { tree: null, mesh: null, end: 0, period: 1000, t: 0, node: null, sel: init.sel, resp: null, cols: null,
-            want: 0, gen: 0, hitsMesh: [], hitsNode: [], hitsOcc: null, hitsVal: null, occ: null, occFor: null, val: null, aflow: [] };
+            want: 0, gen: 0, hitsMesh: [], hitsNode: [], hitsOcc: null, hitsVal: null, occ: null, occFor: null, val: null, aflow: null,
+            ev: init.ev, chain: null, chainFor: null, lit: null };
 
 function say(text, err) { $("msg").textContent = text || ""; $("msg").className = err ? "err" : ""; }
 async function api(endpoint, params) {
@@ -156,7 +181,7 @@ function machineLink(ev) {
   return '<a href="/view/machine/index.html?run=' + encodeURIComponent(run) + "&event=" + ev + '">' + ev + "</a>";
 }
 function setUrl() {
-  history.replaceState(null, "", ST.stateQuery({ run, t: S.t, node: S.mesh.nodes.length > 1 ? S.node : null, sel: S.sel }));
+  history.replaceState(null, "", ST.stateQuery({ run, t: S.t, node: S.mesh.nodes.length > 1 ? S.node : null, sel: S.sel, ev: S.ev }));
 }
 function fitCanvas(cv, h) {
   const dpr = window.devicePixelRatio || 1, w = cv.clientWidth;
@@ -214,6 +239,7 @@ function drawMesh() {
   g.font = "12px " + css("--font-ui");
   for (const n of S.mesh.nodes) {
     const x = pad + n.col * cellW, y = pad + n.row * cellH, bw = cellW - pad, bh = cellH - pad;
+    g.globalAlpha = S.lit && !S.lit.nodes.has(n.id) ? 0.35 : 1;   // a chain dims the nodes it did not run on
     g.fillStyle = css("--panel"); g.fillRect(x, y, bw, bh);
     g.strokeStyle = n.id === S.node ? css("--sel") : css("--line"); g.lineWidth = n.id === S.node ? 2 : 1;
     g.strokeRect(x + 0.5, y + 0.5, bw - 1, bh - 1);
@@ -228,11 +254,20 @@ function drawMesh() {
     });
     S.hitsMesh.push({ x, y, w: bw, h: bh, node: n.id });
   }
+  g.globalAlpha = 1;
 }
 
 // ------------------------------------------------------------------ a node's stations
 const SLOT_W = 58, SLOT_H = 22, COL_GAP = 26, TOP = 20;
+// A chain lights its stations and dims the rest (ST.lit): `dim` is whether a key is outside the lit set.
+const dim = key => !!S.lit && !S.lit.stations.has(key);
 function stationBox(g, s, x, y, w) {
+  g.globalAlpha = dim(s.block + "/" + s.id) ? 0.35 : 1;
+  const y1 = stationBox1(g, s, x, y, w);
+  g.globalAlpha = 1;
+  return y1;
+}
+function stationBox1(g, s, x, y, w) {
   // a slot pool's slots, in rows that fit the column; DRAM a row a channel (it holds the tensors, no tiles to list);
   // any other station a box with its capacity and where its contents are recorded
   if (s.kind === "memory") {
@@ -267,8 +302,11 @@ function stationBox(g, s, x, y, w) {
     cs.forEach((c, i) => {
       const cx = x + (i % per) * (SLOT_W + 4), cy = y + Math.floor(i / per) * (SLOT_H + 4);
       const st = c.over ? "--over" : !c.tile ? "--free" : c.tile.state === "ready" ? "--ready" : "--filling";
-      g.fillStyle = css(st); g.fillRect(cx, cy, SLOT_W, SLOT_H);
       const id = s.block + "/" + s.id + "[" + c.slot + "]";
+      const on = S.lit && S.lit.stations.has(id);
+      g.globalAlpha = S.lit && !on ? 0.35 : 1;
+      g.fillStyle = css(st); g.fillRect(cx, cy, SLOT_W, SLOT_H);
+      if (on) { g.strokeStyle = css("--sel"); g.lineWidth = 2; g.strokeRect(cx - 1, cy - 1, SLOT_W + 2, SLOT_H + 2); }
       if (S.sel === id) { g.strokeStyle = css("--ink"); g.lineWidth = 2; g.strokeRect(cx + 1, cy + 1, SLOT_W - 2, SLOT_H - 2); }
       g.fillStyle = c.tile ? "#fff" : css("--ink-3");
       g.font = "10px " + css("--font-data");
@@ -363,7 +401,7 @@ function draw() {
 async function panel() {
   const P = $("panel");
   const f = S.cols && ST.findStation(S.cols, S.sel);
-  if (!f) { P.innerHTML = '<p class="note">Click a station or a slot.</p>'; return; }
+  if (!f) { P.innerHTML = '<p class="note">Click a station or a slot.</p>'; follow(S.ev); return; }
   const s = f.station, fl = ST.fill(s);
   let h = "<h2>" + esc(s.block + "/" + s.id + (f.slot !== null ? "[" + f.slot + "]" : "")) + "</h2>";
   h += '<div class="note">' + esc(s.kind) + (s.block_kind ? " of a " + esc(s.block_kind) : "") + "</div>";
@@ -388,12 +426,114 @@ async function panel() {
          "<tr><td>read last by</td><td>" + (tile.reader === null ? "-" : machineLink(tile.reader)) + "</td></tr></table>" +
          '<h3>Values</h3><div id="valnote" class="note">Reading...</div><canvas id="val" height="10"></canvas>';
   }
+  if (["stream_buffer", "pe_grid", "result_buffer"].includes(s.kind)) {
+    const n = ST.nodeOf(S.mesh, s.block), href = n && S.aflow ? arrayAt(n.index, null, S.t) : null;
+    h += href ? '<p><a href="' + esc(href) + '">The PE-array view</a> of this node at t</p>'
+              : '<p class="note">' + (S.aflow ? "This run's aflow/ does not record node " + (n ? n.index : "?") : "This run has no aflow/") +
+                "; record it with kpu-run --aflow node=" + (n ? n.index : "N") + ".</p>";
+  }
   S.val = null; S.hitsVal = null;   // the old tile's heatmap is gone: nothing of it to hover
   P.innerHTML = h;
   const gen = ++S.gen;
   drawOcc(s, gen);
   if (tile) drawValues(s, f.slot, tile, gen);
+  follow(ST.focusEvent(S.ev, tile));
 }
+
+// ------------------------------------------------------------------ the chain (step 7)
+// The PE-array view on node `node`: at step `step`'s command, from t0 ps (MeshRecord.arrayLink, the domain-flow
+// debugger's own), or, with no step, at t. null when the run's aflow/ does not record the node.
+function arrayAt(node, step, t0) {
+  if (!S.aflow) return null;
+  if (step !== null) return MR.arrayLink(S.aflow.manifest, S.aflow.base, node, step, t0);
+  return MR.arrayLink(S.aflow.manifest, S.aflow.base, node, -1, t0);
+}
+let chainAsk = 0;
+async function follow(id) {
+  const mine = ++chainAsk;   // every change of focus (to none, or to a cached chain) ends a request still pending
+  if (id === null || id === undefined) {
+    if (S.chainFor !== null) { S.chain = null; S.chainFor = null; S.lit = null; draw(); }
+    $("chainpane").hidden = true;
+    return;
+  }
+  if (S.chainFor !== id) {
+    let resp;
+    try { resp = await api("chain", { event: id, dir: "both" }); }
+    catch (e) {
+      if (mine !== chainAsk) return;
+      S.chain = null; S.chainFor = null; S.lit = null;
+      $("chainpane").hidden = false; $("chainhead").textContent = "Could not read event " + id + "'s chain: " + e.message;
+      $("chain").innerHTML = ""; clearArray();
+      draw();
+      return;
+    }
+    if (mine !== chainAsk) return;
+    S.chain = ST.chainView(resp); S.chainFor = id;
+  }
+  S.lit = ST.lit(S.chain, S.resp, S.mesh);
+  draw();
+  drawChain();
+}
+function evLabel(e) {
+  const lane = e.lane.slice(e.lane.indexOf("/") + 1);
+  return esc(e.kind) + " " + esc(e.tile_name || "") + "<br><span class='gates'>" + esc(lane) + ", " + esc(fmtPs(e.t0_ps)) + " to " + esc(fmtPs(e.t1_ps)) + "</span>";
+}
+function edgeLabel(c) {
+  return "<span class='gate-" + esc(c.kind) + (c.last ? " last" : "") + "'>" + esc(c.gate) + (c.kind !== "data" ? " (" + esc(c.kind) + ")" : "") + (c.last ? ", last" : "") + "</span>";
+}
+function rowHtml(r, focus) {
+  const gates = r.edges.length ? "<div class='gates'>gates: " + r.edges.map(c => edgeLabel(c) + " from " + c.from).join(", ") + "</div>" : "";
+  return '<div class="ev' + (focus ? " focus" : "") + '" data-ev="' + r.event.id + '">' + "#" + r.event.id + " " + evLabel(r.event) +
+         (r.hops ? " <span class='gates'>(" + Math.abs(r.hops) + " hop" + (Math.abs(r.hops) > 1 ? "s" : "") + ")</span>" : "") + gates + "</div>";
+}
+// The array pane emptied, with the URL it showed forgotten, so the same STREAM shown again loads it again
+function clearArray() {
+  const A = $("arraypane");
+  A.innerHTML = ""; A.dataset.src = "";
+}
+function drawChain() {
+  const C = S.chain, pane = $("chainpane");
+  pane.hidden = false;
+  if (!C.recorded) {
+    $("chainhead").innerHTML = '<p class="note">' + esc(C.note || "The record has no causes: record the run again.") + "</p>";
+    $("chain").innerHTML = ""; clearArray();
+    return;
+  }
+  const e = C.event.event;
+  $("chainhead").innerHTML = "<h2 style='font-size:14px;margin:0 0 6px'>The chain of event #" + e.id + " (" + esc(e.kind) + " " + esc(e.tile_name || "") +
+    "): " + C.causes.length + " causes, " + C.effects.length + " effects" + (C.truncated ? " (cut at the window's limit)" : "") +
+    " · " + machineLink(e.id).replace(">" + e.id + "<", ">in the Machine view<") + "</h2>";
+  $("chain").innerHTML = "<div><h3>Causes ◄</h3>" + (C.causes.map(r => rowHtml(r)).join("") || "<p class='note'>none: it waited on nothing recorded</p>") + "</div>" +
+    "<div><h3>The event</h3>" + rowHtml(C.event, true) + "</div>" +
+    "<div><h3>► Effects</h3>" + (C.effects.map(r => rowHtml(r)).join("") || "<p class='note'>none</p>") + "</div>";
+  // the array, joined (§3.6): the focus event if it is a STREAM, else the chain's nearest STREAM
+  const st = [C.event, ...C.causes, ...C.effects].map(r => r.event).find(x => x.kind === "STREAM");
+  const A = $("arraypane");
+  if (!st) { clearArray(); return; }
+  const n = ST.nodeOf(S.mesh, st.lane);
+  const href = n ? arrayAt(n.index, st.action, st.t0_ps) : null;
+  const want = "/view/array/" + (href || "");
+  if (href && (A.dataset.src !== want || !A.querySelector("iframe"))) {
+    A.dataset.src = want;
+    A.innerHTML = "<h3 style='font:bold 12px var(--font-ui);margin:10px 0 4px'>The PE array: STREAM #" + st.id + " on " + esc(n.label) +
+      " (<a href='" + esc(href) + "'>open on its own</a>)</h3><iframe title='PE-array view' src='" + esc(href) + "'></iframe>";
+  } else if (!href) {
+    A.dataset.src = "";
+    A.innerHTML = '<p class="note">STREAM #' + st.id + ": " + (S.aflow ? "this run's aflow/ does not record node " + (n ? n.index : "?") : "this run has no aflow/") +
+      ", so the PE-array view cannot show it; record it with kpu-run --aflow node=" + (n ? n.index : "N") + ".</p>";
+  }
+}
+$("chain").addEventListener("click", ev => {
+  const el = ev.target.closest(".ev");
+  if (!el || el.classList.contains("focus")) return;
+  const id = Number(el.dataset.ev);
+  const r = [S.chain.event, ...S.chain.causes, ...S.chain.effects].find(x => x.event.id === id);
+  if (!r) return;
+  S.ev = id;
+  const n = ST.nodeOf(S.mesh, r.event.lane);
+  if (n) S.node = n.id;
+  setT(Math.max(r.event.t0_ps, r.event.t1_ps - 1));   // inside the event: its tiles where it holds them
+});
 
 async function drawOcc(s, gen) {
   const key = s.block;
@@ -468,11 +608,15 @@ function hitAt(hits, ev, cv) {
 }
 $("mesh").addEventListener("click", ev => {
   const h = hitAt(S.hitsMesh, ev, $("mesh"));
-  if (h) { S.node = h.node; S.sel = null; setUrl(); draw(); panel(); }
+  if (h) {   // the chain, if any, stays lit: one followed from a slot is kept as the event followed
+    if (S.ev === null && S.chainFor !== null) S.ev = S.chainFor;
+    S.node = h.node; S.sel = null; setUrl(); draw(); panel();
+  }
 });
 $("node").addEventListener("click", ev => {
   const h = hitAt(S.hitsNode, ev, $("node"));
   S.sel = h ? h.sel : null;
+  S.ev = null;   // a slot's chain is its tile's writer's
   setUrl(); draw(); panel();
 });
 $("node").addEventListener("mousemove", ev => {
@@ -531,6 +675,15 @@ async function start() {
   const d = (tree.domains || []).find(x => x.name === "kpu") || (tree.domains || [])[0];
   S.period = d ? d.period_ps : tree.bin_ps;
   S.node = S.mesh.nodes.some(n => n.id === init.node) ? init.node : S.mesh.nodes[0].id;
+  try {   // the run's aflow/ (the PE-array view's), when it has one
+    const me = (await (await fetch("/api/runs", { cache: "no-store" })).json()).runs.find(x => x.id === run);
+    const a = me && me.artifacts.find(x => x.kind === "aflow");
+    if (a) {
+      const base = new URL(a.url, location.href).pathname;
+      const m = await fetch(base.replace(/\/?$/, "/") + "manifest.json", { cache: "no-store" });
+      if (m.ok) S.aflow = { manifest: await m.json(), base };
+    }
+  } catch (e) { /* no aflow: the panel says so */ }
   $("t").max = String(S.end);
   setT(init.t === null ? 0 : init.t);
 }

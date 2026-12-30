@@ -34,6 +34,7 @@ from urllib.parse import quote
 
 HERE = Path(__file__).resolve().parent
 MODULE = HERE / "stations.js"
+MESH = HERE.parent / "domainflow" / "mesh.js"   # MeshRecord.arrayLink, the page's link into the PE-array view
 PAGE = HERE / "index.html"
 sys.path.insert(0, str(HERE.parents[1] / "debug-server"))
 from kpu_debug.server import HOST, make_server  # noqa: E402
@@ -51,8 +52,9 @@ def node(source, data=None):
         d = Path(tmp) / "d.json"
         d.write_text(json.dumps(data), encoding="utf-8")
         js = Path(tmp) / "t.js"
-        js.write_text("const S = require(%s);\nconst D = JSON.parse(require('fs').readFileSync(%s, 'utf8'));\n%s\n"
-                      % (json.dumps(str(MODULE)), json.dumps(str(d)), source), encoding="utf-8")
+        js.write_text("const S = require(%s), MR = require(%s);\n"
+                      "const D = JSON.parse(require('fs').readFileSync(%s, 'utf8'));\n%s\n"
+                      % (json.dumps(str(MODULE)), json.dumps(str(MESH)), json.dumps(str(d)), source), encoding="utf-8")
         p = subprocess.run([exe, str(js)], capture_output=True, text=True)
     if p.returncode != 0:
         raise AssertionError(p.stderr)
@@ -213,7 +215,7 @@ class Logic(unittest.TestCase):
         got = node(out("[S.parseState('?run=a/b&t=120&node=m%2Fcluster%5B1%5D&sel=x'), S.parseState('?run=a&t=-3'),"
                        " S.stateQuery({run: 'a/b', t: 0, node: null, sel: 'm/l2/slots[1]'}),"
                        " [S.clampT(-5, 100), S.clampT(150, 100), S.clampT(42.6, 100), S.clampT('x', 100)]]"))
-        self.assertEqual(got[0], {"run": "a/b", "t": 120, "node": "m/cluster[1]", "sel": "x"})
+        self.assertEqual(got[0], {"run": "a/b", "t": 120, "node": "m/cluster[1]", "sel": "x", "ev": None})
         self.assertEqual(got[1]["t"], None)
         self.assertEqual(got[2], "?run=a%2Fb&t=0&sel=m%2Fl2%2Fslots%5B1%5D")
         self.assertEqual(got[3], [0, 100, 43, 0])
@@ -225,6 +227,67 @@ class Logic(unittest.TestCase):
             {"t": TREE, "s": STATIONS})
         self.assertEqual(got, [["m/cf[0]/l2", "slots", 1], ["m/l3[0]", "slots", None],
                                ["m/mc[0]/dma[0]/channel", "requests", None], None, None, None])
+
+
+def ev(i, kind, lane, t0, hops, tile="A[0,0]", action=1):
+    return {"id": i, "kind": kind, "lane": lane, "t0_ps": t0, "t1_ps": t0 + 10, "tile_name": tile, "action": action,
+            "hops": hops}
+
+
+# A chain on cluster[0]: a DMA load (2 hops back), its BlockMover into L2 (1 back), the STREAM (the event), the
+# Combiner's COMBINE (1 forward) and a STREAM on cluster[3] it fed (2 forward).
+CHAIN = {"event": {k: v for k, v in ev(5, "STREAM", "m/cf[0]/streamer", 50, 0).items() if k != "hops"},
+         "causes": True, "note": None, "truncated": False,
+         "events": [ev(0, "DMA", "m/mc[0]/dma[0]", 0, -2), ev(2, "BLOCK_MOVE", "m/l3[0]/bm[4]", 20, -1),
+                    ev(5, "STREAM", "m/cf[0]/streamer", 50, 0), ev(6, "COMBINE", "m/cf[0]/combiner", 70, 1),
+                    ev(9, "STREAM", "m/cf[3]/streamer", 30, 2), ev(8, "BLOCK_MOVE", "m/l3[3]/bm[1]", 90, 2)],
+         "edges": [{"from": 0, "to": 2, "kind": "data", "gate": "data", "at_ps": 10, "last": True},
+                   {"from": 2, "to": 5, "kind": "data", "gate": "a", "at_ps": 30, "last": True},
+                   {"from": 4, "to": 5, "kind": "credit", "gate": "slot", "at_ps": 20, "last": False},
+                   {"from": 5, "to": 6, "kind": "data", "gate": "data", "at_ps": 60, "last": True}]}
+
+
+class Chain(unittest.TestCase):
+    def test_the_chain_lists_causes_and_effects_nearest_first_with_their_edges(self):
+        got = node(out("S.chainView(D)"), CHAIN)
+        self.assertEqual(got["event"]["event"]["id"], 5)
+        self.assertEqual([r["event"]["id"] for r in got["causes"]], [2, 0])
+        self.assertEqual([r["event"]["id"] for r in got["effects"]], [6, 9, 8])   # one hop, then by start
+        self.assertEqual([(c["from"], c["gate"]) for c in got["event"]["edges"]], [(2, "a"), (4, "slot")])
+        self.assertEqual(sorted(got["ids"]), [0, 2, 5, 6, 8, 9])
+        self.assertTrue(got["recorded"])
+        none = node(out("[S.chainView(null), S.chainView({event: {id: 1}, causes: false, note: 'old'})]"))
+        self.assertIsNone(none[0])
+        self.assertEqual((none[1]["recorded"], none[1]["note"], none[1]["causes"]), (False, "old", []))
+
+    def test_the_chain_lights_its_slots_lanes_and_array_and_its_nodes(self):
+        st = json.loads(json.dumps(STATIONS))
+        st["stations"][0]["tiles"][0]["writer"] = 0          # l3[0] slot 0: written by the chain's DMA
+        st["stations"][1]["tiles"][0].update(writer=99, reader=5)   # l2 slot 1: read by the chain's STREAM
+        st["stations"][2]["tiles"][0]["writer"] = 77         # l3[3] slot 3: not the chain's
+        st["stations"] += [
+            {"block": "m/cf[0]/array", "block_kind": "pe_array", "id": "pes", "kind": "pe_grid", "tiles": None},
+            {"block": "m/cf[1]/array", "block_kind": "pe_array", "id": "pes", "kind": "pe_grid", "tiles": None},
+            {"block": "m/cf[0]/combiner", "block_kind": "combiner", "id": "north", "kind": "result_buffer", "tiles": None},
+            {"block": "m/mc[0]/dma[0]/channel", "block_kind": "dram_channel", "id": "dram", "kind": "memory", "tiles": None}]
+        # the first DRAM station (mc[0]/dma[0]/channel, its own dram) is the DMA lane's channel too
+        got = node("const M = S.nodes(D.t), C = S.chainView(D.c), L = S.lit(C, D.s, M);\n" +
+                   out("[[...L.stations].sort(), [...L.nodes].sort()]"), {"t": TREE, "s": st, "c": CHAIN})
+        self.assertEqual(got[0], sorted(["m/l3[0]/slots", "m/l3[0]/slots[0]", "m/cf[0]/l2/slots", "m/cf[0]/l2/slots[1]",
+                                         "m/cf[0]/streamer/a_lanes", "m/cf[0]/array/pes", "m/cf[0]/combiner/north",
+                                         "m/mc[0]/dma[0]/channel/dram", "m/mc[0]/dma[0]/channel/requests"]))
+        self.assertEqual(got[1], ["m/cluster[0]", "m/cluster[3]"])
+        self.assertEqual(node(out("S.lit(null, D, null).stations.size"), STATIONS), 0)
+
+    def test_the_panel_follows_the_event_named_else_the_tile_s_writer(self):
+        got = node(out("[S.focusEvent(4, {writer: 1}), S.focusEvent(null, {writer: 1, reader: 2}),"
+                       " S.focusEvent(null, {writer: null, reader: 2}), S.focusEvent(null, null), S.focusEvent(0, null)]"))
+        self.assertEqual(got, [4, 1, 2, None, 0])
+
+    def test_the_url_keeps_the_event_followed(self):
+        got = node(out("[S.parseState('?run=a&ev=12').ev, S.parseState('?run=a&ev=x').ev,"
+                       " S.stateQuery({run: 'a', t: 5, ev: 12}), S.stateQuery({run: 'a', t: 5, ev: null})]"))
+        self.assertEqual(got, [12, None, "?run=a&t=5&ev=12", "?run=a&t=5"])
 
 
 class Served(unittest.TestCase):
@@ -330,6 +393,69 @@ for (const r of D.resps) {
                         self.assertEqual(g["where"][d[0] + "/slots"], [d[4]], d)
 
 
+    def manifest(self, run):
+        c = http.client.HTTPConnection(HOST, self.port, timeout=60)
+        c.request("GET", "/files/" + quote(run, safe="/") + "/aflow/manifest.json")
+        r = c.getresponse()
+        body = r.read()
+        return json.loads(body) if r.status == 200 else None
+
+    def test_each_result_s_chain_lights_what_it_ran_on_and_joins_the_array(self):
+        n_streams = n_linked = 0
+        for run in RUNS:
+            with self.subTest(run=run):
+                tree = self.get(run, "tree")
+                results = self.get(run, "chains", limit=12)["results"]
+                aflow = self.manifest(run)
+                for res in results[:12]:
+                    eid = res["event"]["id"]
+                    ch = self.get(run, "chain", event=eid, dir="both")
+                    e = ch["event"]
+                    t = max(e["t0_ps"], e["t1_ps"] - 1)   # as the page moves t to a followed event
+                    st = self.get(run, "stations", t=t)
+                    got = node("const M = S.nodes(D.tree), C = S.chainView(D.ch), L = S.lit(C, D.st, M);\n"
+                               "const evs = [C.event, ...C.causes, ...C.effects].map(r => r.event);\n"
+                               "const links = evs.filter(e => e.kind === 'STREAM').map(e => { const n = S.nodeOf(M, e.lane);"
+                               " return [e.id, e.action, n && n.index, D.af && n ? MR.arrayLink(D.af, '/files/x/aflow/', n.index, e.action, e.t0_ps) : null]; });\n"
+                               + out("{ C, lit: [...L.stations], nodes: [...L.nodes], links }"),
+                               {"tree": tree, "ch": ch, "st": st, "af": aflow})
+                    C = got["C"]
+                    ids = {r["event"]["id"] for r in [C["event"]] + C["causes"] + C["effects"]}
+                    self.assertEqual(ids, {x["id"] for x in ch["events"]} | {eid}, f"{run}: {eid}: the chain's events")
+                    self.assertTrue(all(r["hops"] < 0 for r in C["causes"]) and all(r["hops"] > 0 for r in C["effects"]))
+                    hops = [abs(r["hops"]) for r in C["causes"]]
+                    self.assertEqual(hops, sorted(hops), f"{run}: {eid}: causes nearest first")
+                    for r in [C["event"]] + C["causes"] + C["effects"]:
+                        for c in r["edges"]:
+                            self.assertEqual(c["to"], r["event"]["id"])
+                    # every slot the chain wrote or read, live at t, is lit, and nothing else of the pools is
+                    want = set()
+                    for s in st["stations"]:
+                        for x in s["tiles"] or []:
+                            if x["writer"] in ids or x["reader"] in ids:
+                                want |= {s["block"] + "/" + s["id"], f"{s['block']}/{s['id']}[{x['slot']}]"}
+                    pools = {s["block"] + "/" + s["id"] for s in st["stations"] if s["kind"] == "slot_pool"}
+                    got_pools = {k for k in got["lit"] if re.sub(r"\[\d+\]$", "", k) in pools}
+                    self.assertEqual(got_pools, want, f"{run}: {eid} at t={t}: the slots lit")
+                    # the nodes lit are the chain's events' nodes
+                    self.assertTrue(got["nodes"], f"{run}: {eid}: no node lit")
+                    # a STREAM on a node the aflow records joins its own command (the array, §3.6)
+                    for sid, action, idx, link in got["links"]:
+                        n_streams += 1
+                        recorded = aflow and any(x.get("node") == idx for x in aflow["nodes"])
+                        if not recorded:
+                            self.assertIsNone(link)
+                            continue
+                        n = next(x for x in aflow["nodes"] if x.get("node") == idx)
+                        c = next((x for x in n["commands"] if x.get("step") == action), None)
+                        self.assertIsNotNone(c, f"{run}: STREAM {sid} (step {action}) has no command in aflow/")
+                        self.assertIn(f"&node={idx}&", link)
+                        self.assertTrue(link.endswith(f"&command={c['id']}"), link)
+                        n_linked += 1
+        self.assertGreater(n_streams, 0, "no STREAM in any chain")
+        if any(self.manifest(r) for r in RUNS):
+            self.assertGreater(n_linked, 0, "no STREAM joined to the array")
+
     def test_every_held_tile_has_values_or_says_why(self):
         for run in RUNS:
             with self.subTest(run=run):
@@ -353,6 +479,92 @@ for (const r of D.resps) {
                                 self.assertEqual(v["tile_name"], x["tile_name"], f"{run}: {key}: another tile's values")
                 self.assertGreater(len(seen), 0, f"{run}: no tile held")
                 self.assertGreater(n_values, 0, f"{run}: no tile's values")
+
+
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:   # the browser checks are skipped
+    sync_playwright = None
+
+# The page keeps its state in its closure: the browser checks read it through a hook added to the page as served.
+HOOK = ("const S = {", "const S = window.S = {")
+
+
+@unittest.skipIf(sync_playwright is None, "Playwright is not installed: the browser checks are skipped")
+class Browser(unittest.TestCase):
+    """The chain's focus in the page: what a change of selection does to a chain request still pending (#1045)."""
+
+    @classmethod
+    def setUpClass(cls):
+        if ROOT is None:
+            raise unittest.SkipTest("no runs root given")
+        cls.srv = make_server(Path(ROOT), 0)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.pw = sync_playwright().start()
+        try:
+            cls.browser = cls.pw.chromium.launch()
+        except Exception as e:
+            cls.pw.stop(); cls.srv.shutdown(); cls.srv.server_close()
+            raise unittest.SkipTest(f"Chromium is not installed for Playwright: {e}")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close(); cls.pw.stop()
+        cls.srv.shutdown(); cls.srv.server_close()
+
+    def open(self, run, t, slow_chain=False):
+        if run not in RUNS:
+            self.skipTest(f"{run} is not among the runs given")
+        page = self.browser.new_page(viewport={"width": 1600, "height": 1000})
+        self.addCleanup(page.close)
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        self.addCleanup(lambda: self.assertEqual(errors, []))
+
+        def hook(route):
+            r = route.fetch()
+            route.fulfill(response=r, body=r.text().replace(*HOOK, 1))
+        page.route(re.compile(r"/view/stations/index\.html"), hook)
+        if slow_chain:   # the chain answers late, so a click can come while it is pending
+            page.route(re.compile(r"/api/runs/.*/chain\?"), lambda r: (page.wait_for_timeout(800), r.continue_()))
+        page.goto(f"http://{HOST}:{self.srv.server_address[1]}/view/stations/index.html?run={quote(run, safe='')}&t={t}")
+        page.wait_for_function("window.S && window.S.resp && window.S.hitsNode && window.S.hitsNode.length")
+        return page
+
+    def click(self, page, canvas, h):
+        x, y = page.eval_on_selector("#" + canvas, "e => { const r = e.getBoundingClientRect(); return [r.left, r.top]; }")
+        page.mouse.click(x + h["x"] + h["w"] / 2, y + h["y"] + h["h"] / 2)
+
+    def hits(self, page, which):
+        return page.evaluate("S.%s.map(h => ({x: h.x, y: h.y, w: h.w, h: h.h, sel: h.sel || null, node: h.node || null}))" % which)
+
+    def test_an_empty_slot_clicked_while_a_chain_is_pending_keeps_the_pane_hidden(self):
+        page = self.open("ladder/m7_pass_collect", 90000, slow_chain=True)
+        hits = {h["sel"]: h for h in self.hits(page, "hitsNode") if h["sel"]}
+        self.click(page, "node", hits["dmm1x1/cf[0]/l2/slots[0]"])   # holds A[0,0] at 90 ns: its chain is asked
+        page.wait_for_timeout(100)
+        self.click(page, "node", hits["dmm1x1/cf[0]/l2/slots[5]"])   # free: no chain
+        page.wait_for_timeout(1500)                                   # the first chain's answer arrives
+        self.assertTrue(page.is_hidden("#chainpane"))
+        self.assertIsNone(page.evaluate("S.chainFor"))
+
+    def test_a_slot_s_chain_stays_lit_when_another_node_is_opened(self):
+        page = self.open("matmul_guide/mesh2x2", 150000)
+        for h in self.hits(page, "hitsNode"):
+            if h["sel"] and "/l2/slots[" in h["sel"]:
+                self.click(page, "node", h)
+                page.wait_for_timeout(800)
+                if page.is_visible("#chainpane"):
+                    break
+        followed = page.evaluate("S.chainFor")
+        self.assertIsNotNone(followed, "no L2 slot held a tile at 150 ns")
+        here = page.evaluate("S.node")
+        self.click(page, "mesh", next(h for h in self.hits(page, "hitsMesh") if h["node"] != here))
+        page.wait_for_timeout(1200)
+        self.assertNotEqual(page.evaluate("S.node"), here)
+        self.assertEqual(page.evaluate("S.chainFor"), followed)
+        self.assertTrue(page.is_visible("#chainpane"))
+        self.assertIn("ev=%d" % followed, page.url)
 
 
 if __name__ == "__main__":
