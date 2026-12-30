@@ -201,13 +201,16 @@ function clampT(t, end) {
 // The view's state in its URL (§3.7: a demo links to the moment it shows): ?run=&t=&node=&sel=&ev=.
 function parseState(search) {
   const q = new URLSearchParams(search);
-  const t = q.get("t"), ev = q.get("ev");
+  const t = q.get("t"), ev = q.get("ev"), zoom = q.get("zoom");
   return { run: q.get("run"), t: t !== null && /^\d+$/.test(t) ? Number(t) : null, node: q.get("node"),
-           sel: q.get("sel"), ev: ev !== null && /^\d+$/.test(ev) ? Number(ev) : null };
+           sel: q.get("sel"), ev: ev !== null && /^\d+$/.test(ev) ? Number(ev) : null,
+           zoom: ZOOMS.includes(zoom) ? zoom : "node" };
 }
 function stateQuery(s) {
   const q = new URLSearchParams();
-  for (const k of ["run", "t", "node", "sel", "ev"]) if (s[k] !== null && s[k] !== undefined && s[k] !== "") q.set(k, String(s[k]));
+  for (const k of ["run", "t", "node", "sel", "ev"])
+    if (s[k] !== null && s[k] !== undefined && s[k] !== "") q.set(k, String(s[k]));
+  if (s.zoom && s.zoom !== "node") q.set("zoom", s.zoom);   // the node is the default
   return "?" + q.toString();
 }
 
@@ -275,8 +278,54 @@ function focusEvent(ev, tile) {
   return Number.isInteger(ev) ? ev : valueEvent(tile);
 }
 
+// ---------------------------------------------------------------------- playback (step 8, §3.7)
+// The clock is L-CA's, in ps. Play advances t by `speed` ps of the run each second of the wall; a step by action goes
+// to the next event's start (the program's actions, as the machine began them), and a step by clock to the next edge
+// of the clock domain in view.
+const SPEEDS = [[1e3, "1 ns/s"], [1e4, "10 ns/s"], [1e5, "100 ns/s"], [1e6, "1 µs/s"], [1e7, "10 µs/s"]];
+const ZOOMS = ["mesh", "node", "array"];
+
+// The action marks: every event's start, sorted, once each (a parsed .dflow record's events, MeshRecord.parse).
+function marks(R) {
+  const E = R.events, out = [];
+  for (let e = 0; e < E.rows; e++) out.push(E.cycle[e]);
+  out.sort((a, b) => a - b);
+  return out.filter((t, i) => i === 0 || t !== out[i - 1]);
+}
+// The first mark after t, and the last before it; null past the ends.
+function nextMark(m, t) {
+  let lo = 0, hi = m.length;
+  while (lo < hi) { const k = (lo + hi) >> 1; if (m[k] <= t) lo = k + 1; else hi = k; }
+  return lo < m.length ? m[lo] : null;
+}
+function prevMark(m, t) {
+  let lo = 0, hi = m.length;
+  while (lo < hi) { const k = (lo + hi) >> 1; if (m[k] < t) lo = k + 1; else hi = k; }
+  return lo > 0 ? m[lo - 1] : null;
+}
+// The clock domain's next edge after t, and its last before t (never before 0). Edges are at whole periods, each
+// rounded to the whole ps the view's time lands on, so a step always moves even when the period is not whole.
+function edgeAt(k, period) { return Math.round(k * period); }
+function nextEdge(t, period) {
+  let k = Math.max(0, Math.floor(t / period));
+  while (edgeAt(k, period) <= t) k++;
+  return edgeAt(k, period);
+}
+function prevEdge(t, period) {
+  let k = Math.ceil(t / period);
+  while (k > 0 && edgeAt(k, period) >= t) k--;
+  return Math.max(0, edgeAt(k, period));
+}
+
+// One frame of play: t advanced by `ms` of the wall at `speed`, held at the run's end (done there).
+function advance(t, ms, speed, end) {
+  const x = t + speed * ms / 1000;
+  return x >= end ? { t: end, done: true } : { t: x, done: false };
+}
+
 const Stations = { COLUMNS, natural, nodes, nodeOf, columns, cells, fill, meshFill, occupancy, valueGrid, valueEvent,
-                   clampT, parseState, stateQuery, findStation, chainView, lit, focusEvent };
+                   clampT, parseState, stateQuery, findStation, chainView, lit, focusEvent,
+                   SPEEDS, ZOOMS, marks, nextMark, prevMark, nextEdge, prevEdge, advance };
 root.Stations = Stations;
 if (typeof module !== "undefined" && module.exports) module.exports = Stations;
 })(typeof window !== "undefined" ? window : globalThis);

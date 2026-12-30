@@ -33,8 +33,16 @@
   t moves to it and its node is shown. A STREAM's event opens the PE-array view below, embedded, on its node at its
   command and clock, when the run's aflow/ records that node; else the panel names the flag that records it.
 
-  THE TIME. The slider and the time box move t; the arrow keys step one kpu clock (shift: ten). The URL holds the
-  state, so a moment can be linked.
+  THE TIME AND PLAYBACK (step 8, §3.7). The clock is L-CA's, in ps. The slider and the time box move t. Play runs t
+  forward at the speed chosen (ps of the run a second); the step buttons and the arrow keys step by action (to the
+  next or the last event's start: the program's actions as the machine began them) or by clock (to the next or the
+  last edge of the domain chosen); shift and an arrow key take ten steps. Home and End go to the ends, space plays.
+  Zoom shows the mesh, a node (the default), or the node's PE array, embedded at t. The URL holds the state
+  (run, t, node, sel, ev, zoom), so a moment can be linked.
+
+  THE PROGRAM (step 8). The run's .dcsp, beside the stations: the lines of the steps in progress at t lit, those done
+  greyed, drawn by the pane the domain-flow debugger draws too (../common/program.js). Click a line to go to its next
+  step's start.
 
   KPU terms: buffers, slots, credits and tiles.
 
@@ -70,7 +78,16 @@ a { color: var(--sel); }
 #t { flex: 1; }
 #tbox { width: 9em; font: 12px var(--font-data); }
 #tlabel { font: 12px var(--font-data); min-width: 11em; }
-main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 10px; padding: 0 16px 16px; }
+main { display: grid; grid-template-columns: 300px minmax(0, 1fr) 380px; gap: 10px; padding: 0 16px 16px; }
+#program { font: 11px/1.5 var(--font-data); white-space: pre; overflow: auto; max-height: 80vh; padding: 6px 0; }
+#program .ln { display: block; padding: 0 6px; cursor: pointer; }
+#program .ln.cur { background: var(--sel); color: #fff; }
+#program .ln.done { color: var(--ink-3); }
+#transport { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 0 16px 8px; }
+#transport button { font: 13px var(--font-ui); min-width: 2.4em; }
+#transport label { color: var(--ink-2); }
+#zoomarray iframe { width: 100%; height: 640px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); }
+.hide { display: none !important; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
 canvas { display: block; width: 100%; }
 #meshwrap[hidden] { display: none; }
@@ -115,10 +132,24 @@ canvas { display: block; width: 100%; }
     <input id="tbox" type="text" title="t in ns (or a number with ps, ns or us)">
     <span id="tlabel"></span>
   </div>
+  <div id="transport">
+    <button id="first" title="the run's start (Home)">|◀</button>
+    <button id="back" title="the last action or clock edge (←)">◀ step</button>
+    <button id="play" title="play or pause (space)">▶</button>
+    <button id="fwd" title="the next action or clock edge (→)">step ▶</button>
+    <button id="last" title="the run's end (End)">▶|</button>
+    <label>step by <select id="stepby"><option value="action">action</option><option value="clock">clock</option></select></label>
+    <label id="domainl">domain <select id="domain"></select></label>
+    <label>speed <select id="speed"></select></label>
+    <label>zoom <select id="zoom"><option value="mesh">mesh</option><option value="node">node</option><option value="array">array</option></select></label>
+    <span id="prognote" class="note"></span>
+  </div>
   <main>
+    <aside class="card"><div id="program"><span class="note">Reading the program...</span></div></aside>
     <div>
       <div id="meshwrap" class="card" hidden><canvas id="mesh" height="10"></canvas></div>
-      <div class="card" style="margin-top: 10px">
+      <div id="zoomarray" class="card hide" style="margin-top: 10px"></div>
+      <div id="nodecard" class="card" style="margin-top: 10px">
         <div id="legend">
           <span class="key" style="background: var(--free)"></span>free
           <span class="key" style="background: var(--filling)"></span>filling (until READY)
@@ -140,10 +171,11 @@ canvas { display: block; width: 100%; }
 <div id="tip" hidden></div>
 <script src="stations.js"></script>
 <script src="../domainflow/mesh.js"></script>
+<script src="../common/program.js"></script>
 <script>
 (function () {
 "use strict";
-const ST = window.Stations, MR = window.MeshRecord;   // MeshRecord.arrayLink: the PE-array view at a STREAM
+const ST = window.Stations, MR = window.MeshRecord, PP = window.ProgramPane;   // MeshRecord.arrayLink: the PE-array view at a STREAM
 const $ = id => document.getElementById(id);
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -152,7 +184,8 @@ const init = ST.parseState(location.search);
 const run = init.run;
 const S = { tree: null, mesh: null, end: 0, period: 1000, t: 0, node: null, sel: init.sel, resp: null, cols: null,
             want: 0, gen: 0, hitsMesh: [], hitsNode: [], hitsOcc: null, hitsVal: null, occ: null, occFor: null, val: null, aflow: null,
-            ev: init.ev, chain: null, chainFor: null, lit: null };
+            ev: init.ev, chain: null, chainFor: null, lit: null,
+            R: null, spans: null, marks: [], playing: false, speed: 1e4, stepBy: "action", zoom: init.zoom, domains: [] };
 
 function say(text, err) { $("msg").textContent = text || ""; $("msg").className = err ? "err" : ""; }
 async function api(endpoint, params) {
@@ -181,7 +214,7 @@ function machineLink(ev) {
   return '<a href="/view/machine/index.html?run=' + encodeURIComponent(run) + "&event=" + ev + '">' + ev + "</a>";
 }
 function setUrl() {
-  history.replaceState(null, "", ST.stateQuery({ run, t: S.t, node: S.mesh.nodes.length > 1 ? S.node : null, sel: S.sel, ev: S.ev }));
+  history.replaceState(null, "", ST.stateQuery({ run, t: S.t, node: S.mesh.nodes.length > 1 ? S.node : null, sel: S.sel, ev: S.ev, zoom: S.zoom }));
 }
 function fitCanvas(cv, h) {
   const dpr = window.devicePixelRatio || 1, w = cv.clientWidth;
@@ -221,9 +254,10 @@ async function setT(t) {
   showT();
   setUrl();
   S.resp = resp;
-  say(resp.note ? resp.note : "");
+  if (!S.playing) say(resp.note ? resp.note : "");
   draw();
-  panel();
+  drawProgram();
+  if (!S.playing) panel();   // the panel's windows (occupancy, values, the chain) wait until play stops
 }
 
 // ------------------------------------------------------------------ the mesh
@@ -393,8 +427,123 @@ function drawNode() {
 
 function draw() {
   if (!S.resp) return;
+  const z = S.zoom;
   drawMesh();
-  drawNode();
+  if (z === "mesh") $("meshwrap").hidden = false;   // a one-node mesh too: the zoom asked for it
+  $("nodecard").classList.toggle("hide", z !== "node");
+  $("zoomarray").classList.toggle("hide", z !== "array");
+  if (z === "node") drawNode();
+  else S.cols = ST.columns(S.resp, S.mesh, S.node);   // the panel still finds its station
+  if (z === "array") drawZoomArray();
+}
+
+// ------------------------------------------------------------------ playback and the program (step 8)
+// The array zoom: the node's PE-array view at t, embedded (reloaded when t settles, not every frame of play).
+let arrayTimer = null;
+function drawZoomArray() {
+  const n = S.mesh.nodes.find(x => x.id === S.node), A = $("zoomarray");
+  const href = n && S.aflow ? arrayAt(n.index, null, S.t) : null;
+  if (!href) {
+    clearTimeout(arrayTimer);   // a pending load of the node shown before must not replace this note
+    A.innerHTML = '<p class="note">' + (S.aflow ? "This run's aflow/ does not record node " + (n ? n.index : "?") : "This run has no aflow/") +
+      ": record it with kpu-run --aflow node=" + (n ? n.index : "N") + ".</p>";
+    A.dataset.src = "";
+    return;
+  }
+  clearTimeout(arrayTimer);
+  arrayTimer = setTimeout(() => {
+    if (A.dataset.src === href) return;
+    A.dataset.src = href;
+    A.innerHTML = "<h3 style='font:bold 12px var(--font-ui);margin:0 0 4px'>" + esc(n.label) + "'s PE array at " + esc(fmtPs(S.t)) +
+      " (<a href='" + esc(href) + "'>open on its own</a>)</h3><iframe title='PE-array view' src='" + esc(href) + "'></iframe>";
+  }, S.playing ? 1e9 : 250);
+}
+// The program's lines are built once per record; each t only moves their classes, so a click (a mousedown and a
+// mouseup on one line) and a selection survive the frames of play.
+function drawProgram() {
+  if (!S.R) return;
+  const P = $("program"), L = PP.linesAt(S.R, S.spans, S.t);
+  if (P.dataset.built !== "1") { P.innerHTML = PP.render(S.R.lines, new Set(), new Set()); P.dataset.built = "1"; }
+  let cur = null;
+  for (const el of P.querySelectorAll(".ln")) {
+    const n = Number(el.dataset.line), c = L.cur.has(n);
+    el.classList.toggle("cur", c);
+    el.classList.toggle("done", !c && L.done.has(n));
+    if (c && !cur) cur = el;
+  }
+  if (cur) {   // the first line lit kept in view, without scrolling the page
+    const top = cur.offsetTop - P.offsetTop, bottom = top + cur.offsetHeight;
+    if (top < P.scrollTop || bottom > P.scrollTop + P.clientHeight) P.scrollTop = Math.max(0, top - P.clientHeight / 3);
+  }
+}
+async function loadProgram(me) {
+  const a = me && me.artifacts.find(x => x.name === "dflow");
+  if (!a) { $("program").innerHTML = '<span class="note">The run has no dflow/: no program to show. Steps are by clock.</span>'; setStepBy("clock"); return; }
+  try {
+    const R = MR.parse(await PP.fetchBundle(new URL(a.url, location.href).href.replace(/\/?$/, "/")));
+    S.R = R; S.spans = PP.stepSpans(R); S.marks = ST.marks(R);
+    if (!S.marks.length) setStepBy("clock");   // no events to step to
+    $("prognote").textContent = R.n + " actions, " + S.marks.length + " action marks";
+    drawProgram();
+  } catch (e) {
+    $("program").innerHTML = '<span class="note">The program could not be read: ' + esc(e.message) + ". Step by clock still works.</span>";
+    setStepBy("clock");
+  }
+}
+// The stepping mode and its domain selector, set together (the selector is shown only for clock steps)
+function setStepBy(mode) {
+  S.stepBy = mode;
+  $("stepby").value = mode;
+  $("domainl").classList.toggle("hide", mode !== "clock");
+}
+function period() {
+  const d = S.domains.find(x => x.name === $("domain").value) || S.domains[0];
+  return d ? d.period_ps : S.period;
+}
+// k steps from the time asked last: by action (the marks) or by clock (the domain's edges)
+function stepBy(k) {
+  let t = S.want;
+  for (let i = 0; i < Math.abs(k); i++) {
+    const x = S.stepBy === "action"
+      ? (k > 0 ? ST.nextMark(S.marks, t) : ST.prevMark(S.marks, t))
+      : (k > 0 ? ST.nextEdge(t, period()) : ST.prevEdge(t, period()));
+    if (x === null) break;
+    t = x;
+  }
+  pause();
+  return setT(t);
+}
+// A play session's id: pause ends the session, so a frame of an earlier one, resuming after its request, stops
+// (it neither schedules another frame nor pauses the session that replaced it).
+let frame = null, last = 0, busy = false, session = 0;
+function play() {
+  if (S.playing) return;
+  if (S.t >= S.end) setT(0);
+  const me = ++session;
+  S.playing = true; $("play").textContent = "❚❚"; last = performance.now();
+  const tick = async now => {
+    if (me !== session) return;
+    const dt = now - last;
+    if (!busy) {   // one stations request at a time: play never queues behind the server
+      last = now;
+      const a = ST.advance(S.want, dt, S.speed, S.end);
+      busy = true;
+      try { await setT(a.t); } finally { busy = false; }
+      if (me !== session) return;
+      if (a.done) { pause(); return; }
+    }
+    frame = requestAnimationFrame(tick);
+  };
+  frame = requestAnimationFrame(tick);
+}
+function pause() {
+  if (!S.playing) return;
+  session++;
+  S.playing = false; $("play").textContent = "▶";
+  cancelAnimationFrame(frame);
+  say(S.resp && S.resp.note ? S.resp.note : "");
+  draw();
+  panel();
 }
 
 // ------------------------------------------------------------------ the panel
@@ -640,13 +789,31 @@ $("panel").addEventListener("mousemove", ev => {
   tip.hidden = false; tip.textContent = "[" + i + "," + j + "] = " + S.val.values[i][j];
   tip.style.left = ev.clientX + 12 + "px"; tip.style.top = ev.clientY + 12 + "px";
 });
-$("t").addEventListener("input", () => setT(Number($("t").value)));
-$("tbox").addEventListener("change", () => { const t = parseT($("tbox").value); if (t !== null) setT(t); });
+$("t").addEventListener("input", () => { pause(); setT(Number($("t").value)); });
+$("first").onclick = () => { pause(); setT(0); };
+$("last").onclick = () => { pause(); setT(S.end); };
+$("back").onclick = () => stepBy(-1);
+$("fwd").onclick = () => stepBy(1);
+$("play").onclick = () => (S.playing ? pause() : play());
+$("stepby").onchange = e => setStepBy(e.target.value);
+$("speed").onchange = e => { S.speed = Number(e.target.value); };
+$("zoom").onchange = e => { S.zoom = e.target.value; setUrl(); draw(); };
+$("program").addEventListener("click", e => {
+  const ln = e.target.closest(".ln");
+  if (!ln || !S.R) return;
+  const x = PP.stepAtLine(S.R, S.spans, S.t, Number(ln.dataset.line));
+  if (x) { pause(); setT(x.t0); }
+});
+$("tbox").addEventListener("change", () => { const t = parseT($("tbox").value); if (t !== null) { pause(); setT(t); } });
 document.addEventListener("keydown", e => {
   if (e.target.tagName === "INPUT" && e.target.type === "text") return;
+  if (e.target.tagName === "SELECT") return;
   const k = e.shiftKey ? 10 : 1;
-  if (e.key === "ArrowRight") { e.preventDefault(); setT(S.want + k * S.period); }
-  else if (e.key === "ArrowLeft") { e.preventDefault(); setT(S.want - k * S.period); }
+  if (e.key === "ArrowRight") { e.preventDefault(); stepBy(k); }
+  else if (e.key === "ArrowLeft") { e.preventDefault(); stepBy(-k); }
+  else if (e.key === "Home") { e.preventDefault(); pause(); setT(0); }
+  else if (e.key === "End") { e.preventDefault(); pause(); setT(S.end); }
+  else if (e.key === " ") { e.preventDefault(); S.playing ? pause() : play(); }
 });
 window.addEventListener("resize", () => { draw(); panel(); });
 
@@ -674,9 +841,16 @@ async function start() {
   S.end = tree.end_ps;
   const d = (tree.domains || []).find(x => x.name === "kpu") || (tree.domains || [])[0];
   S.period = d ? d.period_ps : tree.bin_ps;
+  S.domains = tree.domains || [];
+  $("domain").innerHTML = S.domains.map(x => '<option value="' + esc(x.name) + '"' + (x === d ? " selected" : "") + ">" +
+    esc(x.name) + " (" + esc(fmtPs(x.period_ps)) + ")</option>").join("");
+  $("domainl").classList.add("hide");
+  $("speed").innerHTML = ST.SPEEDS.map(([v, l]) => '<option value="' + v + '"' + (v === S.speed ? " selected" : "") + ">" + esc(l) + "</option>").join("");
+  $("zoom").value = S.zoom;
   S.node = S.mesh.nodes.some(n => n.id === init.node) ? init.node : S.mesh.nodes[0].id;
   try {   // the run's aflow/ (the PE-array view's), when it has one
     const me = (await (await fetch("/api/runs", { cache: "no-store" })).json()).runs.find(x => x.id === run);
+    loadProgram(me);
     const a = me && me.artifacts.find(x => x.kind === "aflow");
     if (a) {
       const base = new URL(a.url, location.href).pathname;

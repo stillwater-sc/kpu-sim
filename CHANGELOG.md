@@ -195,7 +195,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     its effects are listed with their gates, the chain's slots, stations and nodes are lit, and the rest dims. A
     click follows another event. The chain's first STREAM opens the PE-array view, embedded, at its command
     (`MeshRecord.arrayLink`, the domain-flow debugger's link), when the run's `aflow/` records its node.
-  - **One model:** the view reads only `tree`, `stations`, `xue`, `value` and `chain`. `kpu_station_view_runs` checks it
+  - **Playback** (step 8): play at a chosen speed, step by action (the events' starts) or by clock (a domain's
+    edges), and zoom to the mesh, a node or its PE array. The run's `.dcsp` is shown beside the stations, with the
+    lines in progress at t lit and those done greyed. A click on a line goes to its next step. The pane is
+    `tools/visualization/common/program.js`, which the domain-flow debugger's mesh pane now uses too.
+  - **One model:** the view reads only `tree`, `stations`, `xue`, `value` and `chain`, and the run's `dflow/`. `kpu_station_view_runs` checks it
     over those windows on six recorded runs: every tile the server lists is drawn once, at its own slot in its own
     node, and every held tile has values or a note.
 - **The chain check** (#1023, step 5 of `docs/plans/station-view-and-dependency-flows.md`).
