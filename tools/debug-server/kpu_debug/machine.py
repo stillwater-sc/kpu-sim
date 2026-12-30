@@ -1007,14 +1007,14 @@ class MachineRun:
         stored = {S["tile"][a] for a in range(D["ns"]) if S["kind"][a] == store and S["tile"][a] != NONE32}
         drain = sk.index("drain") if "drain" in sk else None
         drained = {S["tile"][a] for a in range(D["ns"]) if S["kind"][a] == drain and S["tile"][a] != NONE32}
-        # The results held to the end: an L2 residency of its own tile each wrote, that no reader released, in a run that
-        # finished (a stalled run leaves its unread slots so too). Only from the residencies (a record without them
-        # holds none), and only for a tile the program neither drains nor stores, so a lost drain is a chain that stops
-        # short, not a held result. The loader checks no residency's layer or tile against its writer: this does
+        # The results held to the end: an L2 residency of its own tile each wrote and made READY, that no reader
+        # released, in a run that finished (a stalled run leaves its unread slots so too). Only from the residencies (a
+        # record without them holds none), and only for a tile the program neither drains nor stores, so a lost drain
+        # is a chain that stops short, not a held result. The loader checks no residency's layer or tile against its writer: this does
         # (CodeRabbit on #1043).
         l2 = lay("l2")
         held_by = {(x["writer"], x["tile"]) for x in (self.residencies or ()) if self.finished   # event rows
-                   if x["layer"] == l2 and x["reader"] == NONE64 and x["release"] == NONE64}
+                   if x["layer"] == l2 and x["ready"] != NONE64 and x["reader"] == NONE64 and x["release"] == NONE64}
         data = CAUSE_KINDS.index("data")
         out, bubbles = [], set()
         for r in results:

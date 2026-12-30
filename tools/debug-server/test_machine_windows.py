@@ -1225,7 +1225,8 @@ class ChainTest(unittest.TestCase):
         self.assertEqual((r["complete"], r["held"], r["reaches_l3"], r["missing"]), (True, True, False, []))
         # Not held, each a chain that stops short at the result: the program drains the tile (a drain the record lost),
         # or stores it; or the residency was released; or the record has no residencies. And (CodeRabbit on #1043) the
-        # residency is in L3, or of another tile; or the run stalled, which leaves its unread slots unreleased too.
+        # residency is in L3, or of another tile, or never READY; or the run stalled, which leaves its unread slots
+        # unreleased too.
         def variant(**kw):
             v = [dict(x) for x in held]
             v[2].update(**kw)
@@ -1236,7 +1237,8 @@ class ChainTest(unittest.TestCase):
                                        ("held_unrecorded", CHAIN_STEPS[:2], None, True),
                                        ("held_in_l3", CHAIN_STEPS[:2], variant(layer=1), True),
                                        ("held_other_tile", CHAIN_STEPS[:2], variant(tile=0, slot=1), True),
-                                       ("held_stalled", CHAIN_STEPS[:2], held, False)):
+                                       ("held_stalled", CHAIN_STEPS[:2], held, False),
+                                       ("held_never_ready", CHAIN_STEPS[:2], variant(ready=machine.NONE64), True)):
             r = run(name, steps, res, finished=done)
             self.assertEqual((r["complete"], r["held"], [(e["id"], e["dir"]) for e in r["missing"]]),
                              (False, False, [(5, "fwd")]), name)
