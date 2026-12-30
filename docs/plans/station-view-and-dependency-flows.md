@@ -335,7 +335,13 @@ with their records.
    matmul guide's three runs (`kpu_station_view_runs`). At every residency's arrival and READY, every event's start
    and end, and between them, every tile the server lists is drawn once, at its own slot in its own node, and every
    held tile has values or a note.
-7. **The Station view: chains, and the array.** The chain panel, and the PE-array view embedded and joined (§3.6).
+7. **The Station view: chains, and the array** (built). A selected slot's tile is followed through its writer's
+   `chain`: causes, the event and effects, each with its edges' gates. The chain's slots, stations and nodes are lit and
+   the rest dims. A click follows another event, moving t inside it. The chain's first STREAM opens the PE-array view,
+   embedded, at its command and start, by the domain-flow debugger's own `MeshRecord.arrayLink`, so there is no second
+   array model and no second join. `kpu_station_view_runs` checks each result's chain on the six runs: the window's
+   events exactly, every slot its events wrote or read lit, and every STREAM on a node `aflow/` records joined to its
+   own command there (M7, M7a and the one-tile matmul).
 8. **Playback:** play, speed, step by action or clock, zoom, and the shared `.dcsp` pane.
 9. **Docs.** `debugging-a-machine-run.md` (the Station view, and the chain check), and a walkthrough on M7
    (`m7_pass_collect.dcsp`: DRAM to DRAM through the east receiver) and on a 2x2 matmul.

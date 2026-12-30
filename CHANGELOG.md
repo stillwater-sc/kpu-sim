@@ -191,7 +191,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **A slot** shows its tile's residency, its writer and last reader (links to the Machine view's flow lens), and its
     values, from L-B's snapshot.
   - **Time:** a slider, a time box and the arrow keys (one kpu clock). The URL keeps `t`, `node` and `sel`.
-  - **One model:** the view reads only `tree`, `stations`, `xue` and `value`. `kpu_station_view_runs` checks it
+  - **The chain** (step 7): a selected slot's tile is followed through its writer's chain. Its causes, the event and
+    its effects are listed with their gates, the chain's slots, stations and nodes are lit, and the rest dims. A
+    click follows another event. The chain's first STREAM opens the PE-array view, embedded, at its command
+    (`MeshRecord.arrayLink`, the domain-flow debugger's link), when the run's `aflow/` records its node.
+  - **One model:** the view reads only `tree`, `stations`, `xue`, `value` and `chain`. `kpu_station_view_runs` checks it
     over those windows on six recorded runs: every tile the server lists is drawn once, at its own slot in its own
     node, and every held tile has values or a note.
 - **The chain check** (#1023, step 5 of `docs/plans/station-view-and-dependency-flows.md`).

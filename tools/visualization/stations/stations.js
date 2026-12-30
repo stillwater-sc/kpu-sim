@@ -198,16 +198,16 @@ function clampT(t, end) {
   return Number.isFinite(x) ? Math.max(0, Math.min(end, x)) : 0;
 }
 
-// The view's state in its URL (§3.7: a demo links to the moment it shows): ?run=&t=&node=&sel=.
+// The view's state in its URL (§3.7: a demo links to the moment it shows): ?run=&t=&node=&sel=&ev=.
 function parseState(search) {
   const q = new URLSearchParams(search);
-  const t = q.get("t");
+  const t = q.get("t"), ev = q.get("ev");
   return { run: q.get("run"), t: t !== null && /^\d+$/.test(t) ? Number(t) : null, node: q.get("node"),
-           sel: q.get("sel") };
+           sel: q.get("sel"), ev: ev !== null && /^\d+$/.test(ev) ? Number(ev) : null };
 }
 function stateQuery(s) {
   const q = new URLSearchParams();
-  for (const k of ["run", "t", "node", "sel"]) if (s[k] !== null && s[k] !== undefined && s[k] !== "") q.set(k, String(s[k]));
+  for (const k of ["run", "t", "node", "sel", "ev"]) if (s[k] !== null && s[k] !== undefined && s[k] !== "") q.set(k, String(s[k]));
   return "?" + q.toString();
 }
 
@@ -222,8 +222,61 @@ function findStation(cols, sel) {
   return null;
 }
 
+// ---------------------------------------------------------------------- the chain (step 7)
+// A /chain response (dir=both) as the panel lists it: its causes (hops < 0), nearest first, the event, and its effects
+// (hops > 0), nearest first; each with the edges into it from the chain (gate, data/credit/order, the last gate).
+// The chain is the server's: the Machine view's lens draws the same window, so the two cannot disagree.
+function chainView(resp) {
+  if (!resp || !resp.event) return null;
+  const into = new Map();
+  for (const c of resp.edges || []) {
+    if (!into.has(c.to)) into.set(c.to, []);
+    into.get(c.to).push(c);
+  }
+  const row = e => ({ event: e, hops: e.hops || 0, edges: into.get(e.id) || [] });
+  const evs = (resp.events || []).filter(e => e.id !== resp.event.id);
+  const by = (a, b) => Math.abs(a.hops) - Math.abs(b.hops) || a.t0_ps - b.t0_ps || a.id - b.id;
+  const ids = [resp.event.id, ...evs.map(e => e.id)];
+  return { event: row({ ...resp.event, hops: 0 }), causes: evs.filter(e => e.hops < 0).sort(by).map(row),
+           effects: evs.filter(e => e.hops > 0).sort(by).map(row), ids, recorded: !!resp.causes,
+           note: resp.note || null, truncated: !!resp.truncated };
+}
+
+// What a chain lights in a node's layout at t (§3.5: the rest dims): a slot whose tile the chain wrote or read, and
+// its pool; a station whose block is a chain event's lane (the Streamer's lanes, the Combiner), or under it (a DMA
+// engine's DRAM channel); the PE array of a node a chain STREAM ran on. And the nodes the chain ran on. A station is
+// keyed `<block>/<id>`, a slot `<block>/<id>[n]`.
+function lit(chain, resp, mesh) {
+  const stations = new Set(), nodes = new Set();
+  if (!chain) return { stations, nodes };
+  const ids = new Set(chain.ids);
+  const all = [chain.event, ...chain.causes, ...chain.effects].map(r => r.event);
+  const lanes = new Set(all.map(e => e.lane)), streamed = new Set();
+  for (const e of all) {
+    const n = nodeOf(mesh, e.lane);
+    if (n) nodes.add(n.id);
+    if (e.kind === "STREAM" && n) streamed.add(n.id);
+  }
+  for (const s of (resp && resp.stations) || []) {
+    const key = s.block + "/" + s.id;
+    for (const r of s.tiles || []) {
+      if (ids.has(r.writer) || ids.has(r.reader)) { stations.add(key); stations.add(key + "[" + r.slot + "]"); }
+    }
+    if (s.kind === "slot_pool") continue;   // a pool is lit by its tiles, never by a mover beside it
+    for (const l of lanes) if (s.block === l || s.block.startsWith(l + "/")) stations.add(key);
+    const n = nodeOf(mesh, s.block);
+    if (s.kind === "pe_grid" && n && streamed.has(n.id)) stations.add(key);
+  }
+  return { stations, nodes };
+}
+
+// The event the chain panel follows: the one named (`ev`), else the selected slot's tile's writer (valueEvent).
+function focusEvent(ev, tile) {
+  return Number.isInteger(ev) ? ev : valueEvent(tile);
+}
+
 const Stations = { COLUMNS, natural, nodes, nodeOf, columns, cells, fill, meshFill, occupancy, valueGrid, valueEvent,
-                   clampT, parseState, stateQuery, findStation };
+                   clampT, parseState, stateQuery, findStation, chainView, lit, focusEvent };
 root.Stations = Stations;
 if (typeof module !== "undefined" && module.exports) module.exports = Stations;
 })(typeof window !== "undefined" ? window : globalThis);
