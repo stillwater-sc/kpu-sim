@@ -1091,6 +1091,14 @@ if(KPU_BUILD_TESTS)
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_chain_check.py ${CMAKE_CURRENT_BINARY_DIR}/runs/ladder)
         set_tests_properties(chain_check_selftest PROPERTIES FIXTURES_REQUIRED ladder_records_run
                              LABELS "program;cycle;ladder;chain_check;v0.11")
+        # The Station view (#1023 step 6) over the server's windows of recorded runs: a ladder rung on one node and on
+        # a 2x2 mesh, the pass and the collect, and the matmul guide's three (stations.js under Node; skips without it).
+        add_test(NAME kpu_station_view_runs
+            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/stations/test_viewer.py
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs ladder/m1_load_2x2 ladder/m7_pass_collect ladder/m7a_collect
+                    matmul_guide/one_tile matmul_guide/mesh2x2 matmul_guide/mesh4x4)
+        set_tests_properties(kpu_station_view_runs PROPERTIES LABELS "program;cycle;ladder;viewer;v0.11"
+                             FIXTURES_REQUIRED "ladder_records_run;matmul_guide_one_tile;matmul_guide_mesh2x2;matmul_guide_mesh4x4")
 
         add_test(NAME tileflow_bind_t64
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/tileflow/test_bind.py

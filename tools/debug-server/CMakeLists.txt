@@ -55,6 +55,10 @@ if(KPU_PYTHON3)
         set_tests_properties(kpu_domainflow_mesh_gemm PROPERTIES LABELS "tools;debug-server;viewer;dmm"
                              FIXTURES_REQUIRED machine_dflow)
     endif()
+    # The Station view (docs/plans/station-view-and-dependency-flows.md step 6): stations.js under Node; on recorded
+    # runs in tools/kpu-run's CMakeLists, beside the runs it reads.
+    add_test(NAME kpu_station_view COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/stations/test_viewer.py)
+    set_tests_properties(kpu_station_view PROPERTIES LABELS "tools;debug-server;viewer;v0.11")
     set(KPU_MACHINE_VIEW ${CMAKE_SOURCE_DIR}/tools/visualization/machine/test_viewer.py)
     add_test(NAME kpu_machine_view COMMAND ${KPU_PYTHON3} ${KPU_MACHINE_VIEW})
     set_tests_properties(kpu_machine_view PROPERTIES LABELS "tools;debug-server;viewer")
