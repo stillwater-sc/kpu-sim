@@ -179,6 +179,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The chain check** (#1023, step 5 of `docs/plans/station-view-and-dependency-flows.md`).
+  - **`tools/trace/chain_check.py <run dir>`** walks every result tile's dependency chain through the run's recorded
+    causes. A chain is complete when the result's data comes back only from DMA Loads, and it goes forward to its
+    tile's L3 write, and to its DMA Store if the program stores it. The tool lists the bubbles with their cost.
+  - **It exits** 1 on an incomplete chain, or when `--results N` doesn't match, and 2 when the run has no causes.
+  - **It is the command line of the debug server's `chains` window,** so the check and the Machine view's lens never
+    disagree.
+  - **A result held to the end** is now complete: the program keeps it in L2 (`reads 0`) and neither drains nor
+    stores it, and its L2 residency of that tile has no reader, in a run that finished. A stalled run leaves its
+    unread slots the same way, so it does not count. Before this, m6_stream_pass, m7a_collect and m7b_collect_relu
+    could never be complete. `chains` reports `held`.
+  - **ctest** runs it on the 15 recorded ladder rungs and on the matmul guide's `one_tile`, `mesh2x2` and `mesh4x4`,
+    each with its number of results (`-L chain_check`). All are complete: 1, 24 and 16 matmul results, with 0, 28 and
+    32 bubbles. `test_chain_check.py` breaks M7's and M7a's real records one way at a time.
+
 - **A pass names the streams its lanes hold** (#1023, before step 5 of
   `docs/plans/station-view-and-dependency-flows.md`). The chain check found these chains broken.
   - **The gap:** a `call pass(l1[0].a:..)` reads L1 lanes that earlier `stream` commands filled. L-CA recorded the

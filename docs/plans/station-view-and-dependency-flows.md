@@ -313,14 +313,19 @@ with their records.
      panel lists the edges, and a click steps to an edge's cause. `machine.js`'s `lensChain` and `causeArrows` are
      tested under Node. On P4, every event's story holds exactly `flow`'s and `chain`'s events, with every edge's two
      events in it.
-5. **The chain check.** `tools/trace/chain_check.py`, and ctest on the ladder and the three int8 matmuls.
+5. **The chain check** (built). `tools/trace/chain_check.py <run dir> [--results N] [--json] [--verbose]` is the
+   command line of the server's `chains` window, so the check and the lens agree. It exits 1 on an incomplete chain
+   or a wrong number of results, and 2 when the run has no causes. ctest runs it on the 15 recorded ladder rungs and
+   on the matmul guide's `one_tile`, `mesh2x2` and `mesh4x4` (1, 24 and 16 results, all complete; 0, 28 and 32
+   bubbles). Its self-test breaks M7's and M7a's records: the lane causes dropped, the Store's data dropped, the held
+   result read, no causes, and no run.
    Running `chains` on every rung found two gaps first. Each is fixed before the check:
    - **A pass's lanes** (built). A `call pass` named no opener for its held lanes, so its result's chain stopped at
      it. Each lane is now a `lane` data cause from the stream command whose vector it holds. That is the gate list's
      one addition, appended, so a record from before it is still read.
-   - **A result held to the end** (`reads 0`): the program keeps it in L2 for the harness's backdoor read, so it
-     never reaches L3. It completes forward at its slot when the program neither drains nor stores its tile, and its
-     L2 residency has no reader and no release.
+   - **A result held to the end** (`reads 0`, built): the program keeps it in L2 for the harness's backdoor read, so it
+     never reaches L3. It completes forward at its slot when the run finished, the program neither drains nor stores
+     its tile, and its L2 residency of that tile has no reader and no release.
 6. **The Station view: stations, occupancy, values,** with a time slider and no animation yet. Its logic is tested
    under Node, as `test_viewer.py` does.
 7. **The Station view: chains, and the array.** The chain panel, and the PE-array view embedded and joined (§3.6).
