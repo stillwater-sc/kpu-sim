@@ -20,7 +20,8 @@ A machine run's `dflow/` records what opened each transaction's gates (`causes.b
 result tile's chain through them, with the debug server's `chains` window (`tools/debug-server/kpu_debug/machine.py`),
 so the check and the Machine view's lens agree. A result (a DRAIN or COMBINE into L2) is complete when its data,
 walked back, reaches only DMA Loads from DRAM, and, forward, its tile's L3 write, and its DMA Store if the program
-stores it. A result the program holds in L2 to the end (`reads 0`, no drain or store) is complete at its slot.
+stores it. A result the program holds in L2 to the end (`reads 0`, no drain or store, in a run that finished) is
+complete at its slot.
 Bubbles, events that waited on an order or credit gate with their data ready, are listed with their cost, but are not
 violations.
 

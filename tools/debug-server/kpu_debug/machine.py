@@ -229,6 +229,10 @@ class MachineRun:
         for need in ("structure", "xue"):
             if not isinstance(arts.get(need), str):
                 raise Unreadable(f"run.json names no {need} artifact")
+        # Whether the run reached its end (run.json's result.finished): a stalled run's unread slot is no result held
+        # to the end (CodeRabbit on #1043).
+        res = m.get("result")
+        self.finished = isinstance(res, dict) and res.get("finished") is True
         self._structure(arts["structure"])
         self._xue(arts["xue"])
         self._dflow(arts.get("dflow") if isinstance(arts.get("dflow"), str) else None)
@@ -979,8 +983,9 @@ class MachineRun:
         """Every result tile's chain (§3.4): a DRAIN or COMBINE into L2, the Combiner's write of a command's result.
         Back: every operand reaches DRAM, so each event the data edges end at, walked back, is a DMA Load. Forward:
         the result reaches L3 (an event writing its tile there), and a result the program stores (a store step of its
-        tile) reaches its DMA Store; or the program holds it (step 5): no drain or store step of its tile, and its L2
-        residency, written by the result, has no reader and no release (`reads 0`, held to the end). And each event of
+        tile) reaches its DMA Store; or the program holds it (step 5): the run finished, the program has no drain or
+        store step of its tile, and its L2 residency of that tile, written by the result, has no reader and no release
+        (`reads 0`, held to the end). And each event of
         the chain its data was ready for but an order or credit gate held: a bubble, with its cost. Incomplete chains
         first."""
         if self.dflow is None:
@@ -1002,11 +1007,14 @@ class MachineRun:
         stored = {S["tile"][a] for a in range(D["ns"]) if S["kind"][a] == store and S["tile"][a] != NONE32}
         drain = sk.index("drain") if "drain" in sk else None
         drained = {S["tile"][a] for a in range(D["ns"]) if S["kind"][a] == drain and S["tile"][a] != NONE32}
-        # The results held to the end: a residency each wrote (a result writes only its L2 slot) that no reader
-        # released. Only from the residencies (a record without them holds none), and only for a tile the program
-        # neither drains nor stores, so a lost drain is a chain that stops short, not a held result.
-        held_by = {x["writer"] for x in self.residencies or ()   # event rows
-                   if x["reader"] == NONE64 and x["release"] == NONE64}
+        # The results held to the end: an L2 residency of its own tile each wrote, that no reader released, in a run that
+        # finished (a stalled run leaves its unread slots so too). Only from the residencies (a record without them
+        # holds none), and only for a tile the program neither drains nor stores, so a lost drain is a chain that stops
+        # short, not a held result. The loader checks no residency's layer or tile against its writer: this does
+        # (CodeRabbit on #1043).
+        l2 = lay("l2")
+        held_by = {(x["writer"], x["tile"]) for x in (self.residencies or ()) if self.finished   # event rows
+                   if x["layer"] == l2 and x["reader"] == NONE64 and x["release"] == NONE64}
         data = CAUSE_KINDS.index("data")
         out, bubbles = [], set()
         for r in results:
@@ -1036,7 +1044,7 @@ class MachineRun:
             reaches_dram = tile != NONE32 and any(ev["kind"][x] == dma and ev["dst"][x] == dram and ev["tile"][x] == tile
                                                   for x in fwd)
             reaches_l3 = tile != NONE32 and any(ev["dst"][x] == l3 and ev["tile"][x] == tile for x in fwd)
-            held = tile != NONE32 and tile not in drained and not is_stored and r in held_by
+            held = tile != NONE32 and tile not in drained and not is_stored and (r, tile) in held_by
             bs = [b for b in (self._bubble(x) for x in sorted(back | fwd, key=lambda x: (ev["cycle"][x], x))) if b]
             bubbles.update(b["event"] for b in bs)   # one wait, though several results' chains pass it
             ends_fwd = held or (reaches_l3 and (reaches_dram or not is_stored))

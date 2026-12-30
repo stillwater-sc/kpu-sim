@@ -7,8 +7,8 @@ lists its bubbles. A result is a DRAIN or COMBINE into L2: the Combiner's write 
 complete when
     back      every operand reaches DRAM: the data edges, walked back from the result, end only at DMA Loads;
     forward   the result reaches its tile's write into L3, and its DMA Store when the program stores the tile; or the
-              program holds it to the end in L2 (`reads 0`: no drain or store step of its tile, and its residency
-              has no reader).
+              program holds it to the end in L2 (`reads 0`: the run finished, no drain or store step of its tile,
+              and its L2 residency of that tile has no reader).
 A bubble is an event of a chain whose last gate is order or credit, opened after its data was ready: the machine had
 the data and waited. Its cost is that wait. Bubbles are reported, not violations.
 

@@ -148,7 +148,7 @@ def build_run(root, name="hand", tweak=None, events=None, text=None, causes=None
         "lanes": [{"block": "d/y"}, {"block": "d/c/x"}], "operands": [{"name": "X"}],
         "tables": {"events": events, "steps": steps, "tiles": tiles, **(tables8 if causes is not None else {})}}))
     (d / "run.json").write_text(json.dumps({"format": "kpu-run", "version": 1, "kind": "dmm", "status": "ok",
-                                            "started": "2026-11-30T00:00:00Z",
+                                            "started": "2026-11-30T00:00:00Z", "result": {"finished": True},
                                             "artifacts": {"structure": "structure.json", "xue": "xue", "dflow": "dflow"}}))
     if tweak:
         tweak(d)
@@ -1214,22 +1214,30 @@ class ChainTest(unittest.TestCase):
         # step. Its chain is complete at its slot.
         held = [dict(r) for r in RESIDENCIES[:3]]
         held[2].update(release=machine.NONE64, reader=machine.NONE64)
-        def run(name, steps, residencies, events=6):
+        def run(name, steps, residencies, events=6, finished=True):
+            def tweak(d):
+                add_stations(d, residencies=residencies, lb=None)
+                patch_json(d / "run.json", lambda m: m.update(result={"finished": finished}))
             build_run(self.tmp, name, events=lambda E: [dict(e) for e in CHAIN_EVENTS[:events]], steps=steps,
-                      causes=[c for c in CHAIN_CAUSES if c["to"] < events],
-                      tweak=lambda d: add_stations(d, residencies=residencies, lb=None))
+                      causes=[c for c in CHAIN_CAUSES if c["to"] < events], tweak=tweak)
             return machine.open_run(self.tmp, name).chains({})["results"][0]
         r = run("held", CHAIN_STEPS[:2], held)
         self.assertEqual((r["complete"], r["held"], r["reaches_l3"], r["missing"]), (True, True, False, []))
         # Not held, each a chain that stops short at the result: the program drains the tile (a drain the record lost),
-        # or stores it; or the residency was released; or the record has no residencies.
-        released = [dict(x) for x in held]
-        released[2].update(release=500)
-        for name, steps, res in (("held_drained", CHAIN_STEPS[:2] + [(3, 1, 1, 3)], held),
-                                 ("held_stored", CHAIN_STEPS, held),
-                                 ("held_released", CHAIN_STEPS[:2], released),
-                                 ("held_unrecorded", CHAIN_STEPS[:2], None)):
-            r = run(name, steps, res)
+        # or stores it; or the residency was released; or the record has no residencies. And (CodeRabbit on #1043) the
+        # residency is in L3, or of another tile; or the run stalled, which leaves its unread slots unreleased too.
+        def variant(**kw):
+            v = [dict(x) for x in held]
+            v[2].update(**kw)
+            return v
+        for name, steps, res, done in (("held_drained", CHAIN_STEPS[:2] + [(3, 1, 1, 3)], held, True),
+                                       ("held_stored", CHAIN_STEPS, held, True),
+                                       ("held_released", CHAIN_STEPS[:2], variant(release=500), True),
+                                       ("held_unrecorded", CHAIN_STEPS[:2], None, True),
+                                       ("held_in_l3", CHAIN_STEPS[:2], variant(layer=1), True),
+                                       ("held_other_tile", CHAIN_STEPS[:2], variant(tile=0, slot=1), True),
+                                       ("held_stalled", CHAIN_STEPS[:2], held, False)):
+            r = run(name, steps, res, finished=done)
             self.assertEqual((r["complete"], r["held"], [(e["id"], e["dir"]) for e in r["missing"]]),
                              (False, False, [(5, "fwd")]), name)
 

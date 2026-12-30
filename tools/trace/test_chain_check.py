@@ -106,6 +106,12 @@ def main():
             cols["release"][held[0]] = cols["ready"][held[0]]
             write(d, "residencies", cols, m)
             expect("M7a with its result read", d, 1, says="short of an L3 write")
+        # A stalled run (CodeRabbit on #1043): its unread slot is no result held to the end.
+        d = copy(m7a, "held_stalled")
+        rj = json.loads((d / "run.json").read_text())
+        rj["result"]["finished"] = False
+        (d / "run.json").write_text(json.dumps(rj))
+        expect("M7a stalled", d, 1, says="short of an L3 write")
         # Unreadable: no causes recorded, and no run at all.
         d = copy(m7, "no_causes")
         cols, m = table(d, "causes")

@@ -324,8 +324,8 @@ with their records.
      it. Each lane is now a `lane` data cause from the stream command whose vector it holds. That is the gate list's
      one addition, appended, so a record from before it is still read.
    - **A result held to the end** (`reads 0`, built): the program keeps it in L2 for the harness's backdoor read, so it
-     never reaches L3. It completes forward at its slot when the program neither drains nor stores its tile, and its
-     L2 residency has no reader and no release.
+     never reaches L3. It completes forward at its slot when the run finished, the program neither drains nor stores
+     its tile, and its L2 residency of that tile has no reader and no release.
 6. **The Station view: stations, occupancy, values,** with a time slider and no animation yet. Its logic is tested
    under Node, as `test_viewer.py` does.
 7. **The Station view: chains, and the array.** The chain panel, and the PE-array view embedded and joined (§3.6).
