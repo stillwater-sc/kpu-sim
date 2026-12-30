@@ -349,7 +349,7 @@ with their records.
    line and greys the earlier ones; by time it lights the steps in progress at t. `kpu_station_view_runs` checks the
    marks against the server's events, a full walk both ways, and the lines lit at every event's start and end.
    `kpu_domainflow_mesh_p4` checks the debugger's pane at every step and its line clicks.
-9. **Docs.** `debugging-a-machine-run.md` (the Station view, and the chain check), and a walkthrough on M7
+9. **Docs** (built). `debugging-a-machine-run.md` (the Station view, and the chain check), and a walkthrough on M7
    (`m7_pass_collect.dcsp`: DRAM to DRAM through the east receiver) and on a 2x2 matmul.
 
 **The order:** steps 2 and 3 are independent; 4 needs both, and 6 to 8 need 4. Step 5 can go in with 4.

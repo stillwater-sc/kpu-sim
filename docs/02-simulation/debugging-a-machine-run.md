@@ -4,7 +4,8 @@ How to run a program bound to a mesh (`.dcsp`) on the DMM machine at L-CA, check
 with the debug server:
 - its transactions and cycles on the machine's hierarchy (the Machine view);
 - the die (the floorplan viewer);
-- the program step by step (the domain-flow debugger).
+- the program step by step (the domain-flow debugger);
+- where each tile is at a time t, what is in it, and what it waited for (the Station view).
 
 The single-L3 subsystem runs (`--memory-subsystem`, `--compute-subsystem`, `--system`) retired with the flat
 machine's path (the one-format migration, M3d-2b). A machine run's directory holds each DMA engine's `.mflow`
@@ -15,7 +16,8 @@ from `kpu-csp-gen` through `kpu-run`, its checks and these views, and says what 
 
 **The plans behind this:** `docs/plans/debug-server-hierarchy-views.md` (the Machine view) and
 `docs/plans/domain-flow-level2-and-machine-runs.md` (machine runs from kpu-run, and the domain-flow
-debugger on mesh programs).
+debugger on mesh programs). `docs/plans/station-view-and-dependency-flows.md` (#1023: the cause edges, the
+chain check and the Station view).
 
 Every command below runs from the repository root, against a configured `build/` directory.
 
@@ -143,6 +145,7 @@ Check before you look: a check that fails names what to look at.
 python3 tools/kpu-run/check_run_dir.py runs/p4 --status ok
 python3 tools/trace/dflow_check.py runs/p4/dflow --structure runs/p4/structure.json
 python3 tools/trace/structure_check.py runs/p4/structure.json
+python3 tools/trace/chain_check.py runs/p4
 ```
 
 - **`check_run_dir.py`**: `run.json` says what ran and how it ended, and every artifact it names is there.
@@ -151,6 +154,14 @@ python3 tools/trace/structure_check.py runs/p4/structure.json
   every event is a kind that block can run.
 - **`structure_check.py`**: the block tree and the networks. S4 includes each network link's carriers,
   which must be link blocks.
+- **`chain_check.py`**: every result's dependency chain, from the cause edges L-CA recorded (`causes.bin`,
+  `.dflow` version 8). A result is the Combiner's write of a command's result into L2 (a DRAIN or COMBINE).
+  Its chain is complete when, walked back along the data edges, every operand reaches a DMA Load, and
+  forward the result reaches its tile's write into L3 and its DMA Store (or the program holds it in L2 to
+  the end, `reads 0`). `--results N` also requires N results. It lists the run's **bubbles**: the events
+  whose last gate was an order or a credit, opened after their data was ready, so the machine had the data
+  and waited. Each has its cost, the wait. Bubbles are reported, not violations. `--verbose` lists every
+  chain and bubble, and `--json` is for scripts.
 
 Each exits 0 when everything holds, 1 on a violation, and 2 when it cannot read its input.
 
@@ -174,7 +185,8 @@ wrote it, and its artifacts (`tools/debug-server/README.md`, "The workbench"). T
 |---|---|
 | a machine run (it has `structure.json` and `xue/`) | **the Machine view**, its own tab |
 | its `structure` artifact | **the floorplan viewer** |
-| its `dflow` artifact, and any `.dflow` bundle (versions 1 to 7) | **the domain-flow debugger** |
+| its `dflow` artifact, and any `.dflow` bundle (versions 1 to 8) | **the domain-flow debugger** |
+| a machine run with a `dflow` artifact | **the Station view** |
 | an `.mflow` record | the memory-side debugger and the four DRAM views (see the companion guide) |
 
 The tree updates as runs appear, change or go. When the selected run is rewritten, a bar offers to reload its views.
@@ -231,6 +243,36 @@ a million cycles draws as fast as a short one.
   - Use it for before and after a change: run the same `.dcsp` on the same deck into two run directories,
     one per build.
 
+### The Station view: where each tile is, at a time t
+
+`/view/stations/index.html?run=<run>`. The machine as its stations, where a tile can be at a time t, and what
+it waited for. It reads only the server's windows (`tree`, `stations`, `xue`, `value`, `chain`), the run's
+`dflow/` and its `aflow/` manifest: the views draw one model, never one of their own.
+
+- **The mesh** (top, on a mesh of more than one node). Each node with its L3 and L2 fill at t. Click a node
+  to open it.
+- **The node.** Its stations left to right, the way data flows down: DRAM (the periphery's channels, beside
+  every node), the L3 slots, the L2 slots, the L1 lanes (A and B), the PE array, and the Combiner; the
+  return path (Combiner → L2 → L3 → DRAM) below them. A slot is free, **filling** (written, not yet ready),
+  **ready** (until released), or past its pool's slots. The request and credit queues are a row of their
+  own: they hold requests, not tiles.
+- **The panel.** Click a slot or a station. It shows the station's capacity and tiles, its occupancy over the
+  run (click the strip to move t there), and the values of the tile it holds at t, as L-B computed them
+  (hover an element to read it). A station whose values the run did not record says why: the L1 lanes and
+  the array are recorded by `aflow/` (`kpu-run --aflow`), and the PE-array link opens them there.
+- **The chain.** In the panel, follow a slot's tile, or click any event. The chain pane lists its causes and
+  effects, each with the edges into it (data, credit, order, lane) and the gate that opened last. The
+  stations and nodes it ran on stay lit and the rest dim. Click an event to go to its start. The pane embeds
+  the PE-array view at the array command the chain ran (`aflow/`).
+- **Playback.** Play runs t forward at a speed from 1 ns to 10 µs of the run a second. Step by action (the
+  next or the last event's start) or by clock (the next or the last edge of a clock domain: kpu, l2, ...),
+  with the buttons or the arrow keys; shift takes ten steps, Home and End go to the ends, space plays. Zoom
+  shows the mesh, the node, or its PE array at t.
+- **The program.** The run's `.dcsp` on the left: the lines of the steps in progress at t lit, those done
+  greyed. Click a line to go to its next step's start. The domain-flow debugger draws its program pane with
+  the same code (`tools/visualization/common/program.js`).
+- **The URL** holds the state (`run`, `t`, `node`, `sel`, `ev`, `zoom`), so a link opens the moment it shows.
+
 ### The floorplan viewer: the die
 
 `/view/floorplan/index.html?structure=<url>`. The structure record's die, its blocks by kind, and each
@@ -273,6 +315,44 @@ own README is `tools/visualization/domainflow/README.md`.
    vector add that reads it (VECTOR). The add's result is another tile, Z[1,0], with a story of its own:
    click its drain to follow it back west to the scatter.
 
+**Following a tile through the stations: M7.** Rung M7 of the movement ladder,
+`tests/program/ladder/m7_pass_collect.dcsp`, is one tile's whole path on one node: A[0,0] loaded into L3 slot 1, fed
+into L2 slot 0, rows 3 and 9 streamed into A lanes 5 and 6, passed across the array, collected through ReLU into L2
+slot 1, drained to L3 slot 2, and stored as Y[0,0]. Record it and check its chain:
+
+```bash
+build/tools/kpu-run/kpu-run --program tests/program/ladder/m7_pass_collect.dcsp \
+    --deploy tests/program/deploy/kpu_dmm_1x1.json --run-dir runs/m7 --aflow on
+python3 tools/trace/chain_check.py runs/m7 --results 1
+```
+
+`chain_check` reports 1 result, complete, and 1 bubble of 1 ns: the second row's STREAM waited one clock behind
+the first's on the Streamer. Open `/view/stations/index.html?run=m7` and:
+1. Press → to step by action. The first press stops at 625 ps, where the store's DMA event opens (it waits for
+   its tile). At the second, 66 ns, the Streamer's first row starts, and the program pane lights
+   `stream A[0,0] row 3`; L3 slot 1 and L2 slot 0 are ready, holding A[0,0]. Click L2 slot 0: the panel shows
+   A[0,0]'s values and its occupancy.
+2. **Follow** the slot's tile. The chain of the BLOCK_MOVE that wrote it has 1 cause (the DMA Load) and 6
+   effects, the two STREAMs, the pass, the Combiner's collect, the drain and the store, down to DRAM.
+3. Click the collect (DRAIN, the Combiner, 182 to 184 ns). Its 5 causes are the Load, the feed, the two rows
+   and the pass; the edges into it say what opened last: the pass's data at 182 ns. The PE-array pane shows the
+   pass, the command the chain ran.
+4. Step on. Y[0,0]'s L2 slot 1 fills from 188 ns, after the collect's event ends at 184 ns: the residency starts
+   when the tile is written, which is the record's timing, not the view's. Then L3 slot 2, and the store at
+   222 ns.
+
+**Following the 2 × 2 matmul.** `docs/getting-started/matmul/README.md`, rung 3, records the 2 × 2 mesh run
+(`runs/matmul/mesh2x2`). `chain_check.py runs/matmul/mesh2x2 --results 24` reports 24 results, all complete,
+and 28 bubbles costing 4.1 µs in all: 24 behind a credit (a BlockMover feeding A or B, waiting for the Streamer's read to free its L2 slot)
+and 4 behind order (a B tile waiting for the one before it on the same BlockMover). Open the Station view on it:
+1. The mesh shows the four nodes' L3 and L2 fill. Click cluster[0].
+2. Play at 100 ns/s: A and B's tiles fill L3 and L2, and C[0,0]'s partial results move through the Combiner.
+   Pause near 157 ns and click the Combiner's DRAIN of C[0,0]: its chain reaches back to the DMA Loads of
+   A[0,0] and B[0,0], and forward through the next K step's partials (the DRAINs at 282 ns and 538 ns) to the
+   drain into L3 and the store.
+3. Click a node in the mesh to see another node's tiles at the same t, or zoom to the array to see the
+   command running there.
+
 **Finding where the time goes: drill down.**
 1. Open the run in the Machine view, with the map coloured by U over the whole run. The busy blocks stand
    out, and so do the idle ones.
@@ -303,11 +383,5 @@ the first rung where the records diverge.
 - **L-T1 in the two-run compare.** L-T1 times csp 2 programs and writes `tflow/`, which the tile-flow viewer
   opens, but it is uncalibrated and computes no values yet (#795). The Machine view's compare joins two L-CA
   runs; an L-CA against L-T1 compare waits for L-T1's calibration.
-- **Cause edges in the views.** A machine run's `dflow/` carries them (version 8's `causes.bin`), and the server
-  answers them: `/api/runs/<run>/chain?event=<id>` (an event's causes and effects) and `/api/runs/<run>/chains`
-  (every result tile's chain, whether it reaches DRAM each way, and its bubbles). The flow lens draws `chain`'s
-  edges (#1023 step 4c), and `tools/trace/chain_check.py <run dir>` checks every chain from the command line
-  (step 5). The Station view is to come (steps 6 to 8).
-- **Stations and values without a view.** The server answers them: `/api/runs/<run>/stations?t=<ps>` (each L3 and
-  L2 slot's tile at that time, from the run's residencies) and `/api/runs/<run>/value?event=<id>` (L-B's values of
-  the tile where that event left it). The Station view that draws them is to come (#1023 steps 6 to 8).
+- **Values in the L1 lanes and the array without `aflow/`.** A machine run records them only with
+  `kpu-run --aflow`, and the PE-array view draws them. The Station view says so on those stations.

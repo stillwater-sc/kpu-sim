@@ -202,6 +202,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **One model:** the view reads only `tree`, `stations`, `xue`, `value` and `chain`, and the run's `dflow/`. `kpu_station_view_runs` checks it
     over those windows on six recorded runs: every tile the server lists is drawn once, at its own slot in its own
     node, and every held tile has values or a note.
+  - **The guide** (step 9): `docs/02-simulation/debugging-a-machine-run.md` describes the Station view and the chain
+    check, with walkthroughs on rung M7 (one tile from DRAM through the array to DRAM) and the 2 × 2 matmul (its 24
+    results and 28 bubbles).
 - **The chain check** (#1023, step 5 of `docs/plans/station-view-and-dependency-flows.md`).
   - **`tools/trace/chain_check.py <run dir>`** walks every result tile's dependency chain through the run's recorded
     causes. A chain is complete when the result's data comes back only from DMA Loads, and it goes forward to its
