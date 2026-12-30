@@ -67,6 +67,7 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 10px; pa
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
 canvas { display: block; width: 100%; }
 #meshwrap[hidden] { display: none; }
+#nodewrap { overflow-x: auto; }
 #panel h2 { font-size: 14px; margin: 0 0 4px; }
 #panel h3 { font-size: 12px; margin: 10px 0 4px; color: var(--ink-2); }
 #panel table { border-collapse: collapse; font: 12px var(--font-data); width: 100%; }
@@ -107,7 +108,7 @@ canvas { display: block; width: 100%; }
           <span class="key" style="background: var(--over)"></span>past the pool's slots
           <span class="key" style="background: var(--aflow)"></span>recorded by aflow/
         </div>
-        <canvas id="node" height="10"></canvas>
+        <div id="nodewrap"><canvas id="node" height="10"></canvas></div>
       </div>
     </div>
     <aside id="panel" class="card"><p class="note">Click a station or a slot.</p></aside>
@@ -126,7 +127,7 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;"
 const init = ST.parseState(location.search);
 const run = init.run;
 const S = { tree: null, mesh: null, end: 0, period: 1000, t: 0, node: null, sel: init.sel, resp: null, cols: null,
-            hitsMesh: [], hitsNode: [], hitsOcc: null, hitsVal: null, occ: null, occFor: null, val: null, aflow: [] };
+            gen: 0, hitsMesh: [], hitsNode: [], hitsOcc: null, hitsVal: null, occ: null, occFor: null, val: null, aflow: [] };
 
 function say(text, err) { $("msg").textContent = text || ""; $("msg").className = err ? "err" : ""; }
 async function api(endpoint, params) {
@@ -218,13 +219,25 @@ function drawMesh() {
 // ------------------------------------------------------------------ a node's stations
 const SLOT_W = 58, SLOT_H = 22, COL_GAP = 26, TOP = 20;
 function stationBox(g, s, x, y, w) {
-  // a slot pool's slots, in rows of four; any other station a box with its capacity and where its contents are
+  // a slot pool's slots, in rows that fit the column; DRAM a row a channel (it holds the tensors, no tiles to list);
+  // any other station a box with its capacity and where its contents are recorded
+  if (s.kind === "memory") {
+    const id = s.block + "/" + s.id, label = s.block.slice(s.block.indexOf("/") + 1).replace(/\/channel$/, "");
+    g.fillStyle = css("--free"); g.fillRect(x, y, w, 18);
+    g.strokeStyle = S.sel === id ? css("--ink") : css("--line"); g.lineWidth = S.sel === id ? 2 : 1;
+    g.strokeRect(x + 0.5, y + 0.5, w - 1, 17);
+    g.fillStyle = css("--ink-2"); g.font = "11px " + css("--font-data");
+    g.fillText(label + Object.entries(s.capacity || {}).map(([k, v]) => ", " + k + " " + v).join(""), x + 4, y + 13, w - 8);
+    S.hitsNode.push({ x, y, w, h: 18, sel: id, tip: id + ": " + (s.note || "") });
+    return y + 22;
+  }
   const cs = ST.cells(s);
   g.font = "11px " + css("--font-ui");
   g.fillStyle = css("--ink-2");
   const f = ST.fill(s);
   const short = s.block.slice(s.block.indexOf("/") + 1);   // the machine's name left off
-  g.fillText(short + "/" + s.id + (f ? "  " + f.held + "/" + (f.capacity === null ? "?" : f.capacity) : ""), x, y + 10);
+  g.fillText(short + "/" + s.id + (f ? "  " + f.held + "/" + (f.capacity === null ? "?" : f.capacity) : ""), x, y + 10, w);
+  S.hitsNode.push({ x, y, w, h: 13, sel: s.block + "/" + s.id });   // the heading: the whole station
   y += 14;
   if (cs) {
     if (!cs.length && Array.isArray(s.tiles)) {
@@ -252,7 +265,7 @@ function stationBox(g, s, x, y, w) {
   }
   // L1, the array, the Combiner, DRAM: no tiles listed here
   const h = 40;
-  const recorded = s.kind !== "memory";
+  const recorded = true;   // L1, the array, the Combiner: aflow/'s
   g.fillStyle = css("--free"); g.fillRect(x, y, w, h);
   g.strokeStyle = S.sel === s.block + "/" + s.id ? css("--ink") : (recorded ? css("--aflow") : css("--line"));
   g.lineWidth = S.sel === s.block + "/" + s.id ? 2 : 1;
@@ -261,14 +274,17 @@ function stationBox(g, s, x, y, w) {
   const cap = Object.entries(s.capacity || {}).map(([k, v]) => k + " " + v).join(", ");
   g.fillText(cap, x + 4, y + 14, w - 8);
   g.fillStyle = css("--ink-3"); g.font = "11px " + css("--font-ui");
-  g.fillText(recorded ? "values: aflow/" : "the program's tensors", x + 4, y + 30, w - 8);
+  g.fillText("values: aflow/", x + 4, y + 30, w - 8);
   S.hitsNode.push({ x, y, w, h, sel: s.block + "/" + s.id });
   return y + h + 6;
 }
 function drawNode() {
   S.cols = ST.columns(S.resp, S.mesh, S.node);
-  const cv = $("node"), w = cv.clientWidth;
-  const n = S.cols.columns.length, colW = Math.max(90, (w - COL_GAP * (n - 1)) / n);
+  // the columns fit the width, down to a readable one; narrower, the drawing scrolls (#nodewrap) rather than clip
+  const cv = $("node"), n = S.cols.columns.length;
+  const colW = Math.max(110, ($("nodewrap").clientWidth - COL_GAP * (n - 1)) / n);
+  const w = n * colW + COL_GAP * (n - 1);
+  cv.style.width = w + "px";
   // measure, then draw (the canvas's height is the tallest column, plus the return path)
   const draw1 = (g) => {
     S.hitsNode = [];
@@ -359,18 +375,21 @@ async function panel() {
          '<h3>Values</h3><div id="valnote" class="note">Reading...</div><canvas id="val" height="10"></canvas>';
   }
   P.innerHTML = h;
-  drawOcc(s);
-  if (tile) drawValues(s, f.slot, tile);
+  const gen = ++S.gen;
+  drawOcc(s, gen);
+  if (tile) drawValues(s, f.slot, tile, gen);
 }
 
-async function drawOcc(s) {
+async function drawOcc(s, gen) {
   const key = s.block;
-  if (S.occFor !== key) {
-    S.occ = null; S.occFor = key;
-    try { S.occ = ST.occupancy(await api("xue", { node: s.block, own: 1, bins: 400 })); }
-    catch (e) { $("occnote").textContent = "Could not read the occupancy: " + e.message; return; }
-    if (S.occFor !== key) return;
+  if (S.occFor !== key) {   // the cache is set only by the answer of the panel still shown
+    let O;
+    try { O = ST.occupancy(await api("xue", { node: s.block, own: 1, bins: 400 })); }
+    catch (e) { if (gen === S.gen) $("occnote").textContent = "Could not read the occupancy: " + e.message; return; }
+    if (gen !== S.gen) return;
+    S.occ = O; S.occFor = key;
   }
+  if (gen !== S.gen) return;
   const cv = $("occ");
   if (!cv) return;
   const O = S.occ;
@@ -391,15 +410,18 @@ async function drawOcc(s) {
   const xt = S.t / span * w;
   g.strokeStyle = css("--ink"); g.lineWidth = 1.5; g.beginPath(); g.moveTo(xt, 0); g.lineTo(xt, h); g.stroke();
   S.hitsOcc = { w };
-  $("occnote").textContent = "Mean tiles held per bin (xue's N), peak " + O.peak.toFixed(2) + (cap ? ", of " + cap + " slots (dashed)" : "") + ". Click to move t.";
+  // a slot pool's occupancy is its tiles; another block's is what it holds in flight (requests, beats), in its units
+  const what = s.kind === "slot_pool" ? "Mean tiles held" : "Mean occupancy of " + s.block.slice(s.block.lastIndexOf("/") + 1) + " (what it holds in flight)";
+  $("occnote").textContent = what + " per bin (xue's N), peak " + O.peak.toFixed(2) + (cap ? ", of " + cap + " slots (dashed)" : "") + ". Click to move t.";
 }
 
-async function drawValues(s, slot, tile) {
+async function drawValues(s, slot, tile, gen) {
   const ev = ST.valueEvent(tile);
   if (ev === null) { const n = $("valnote"); if (n) n.textContent = "No event wrote or read this tile: there is no step to take its values at."; return; }
   let resp;
   try { resp = await api("value", { event: ev, station: s.block + "/" + s.id + "[" + slot + "]" }); }
-  catch (e) { const n = $("valnote"); if (n) n.textContent = "Could not read the values: " + e.message; return; }
+  catch (e) { const n = $("valnote"); if (n && gen === S.gen) n.textContent = "Could not read the values: " + e.message; return; }
+  if (gen !== S.gen) return;   // another panel since: these are another tile's values
   const cv = $("val"), note = $("valnote");
   if (!cv) return;
   const V = ST.valueGrid(resp, 64);
@@ -409,8 +431,9 @@ async function drawValues(s, slot, tile) {
     ", from L-B's snapshot at step " + (V.snapshot ? V.snapshot.step : "?") + (V.snapshot && V.snapshot.layer ? " in " + V.snapshot.layer : "") +
     "; range " + V.lo + " .. " + V.hi + ". Hover for a value.";
   const r = V.values.length, c = r ? V.values[0].length : 0;
-  const { g, w } = fitCanvas(cv, Math.min(340, Math.max(60, (cv.clientWidth / Math.max(1, c)) * r)));
-  const cw = w / Math.max(1, c), ch = cw;
+  const side = Math.min(cv.clientWidth / Math.max(1, c), 340 / Math.max(1, r));   // square cells, every row inside
+  const { g } = fitCanvas(cv, Math.max(1, side * r));
+  const cw = side, ch = side;
   const lo = css("--seq-lo"), hi = css("--seq-hi");
   const ramp = t => { const p = x => [1, 3, 5].map(i => parseInt(x.slice(i, i + 2), 16)); const a = p(lo), b = p(hi);
                       return "rgb(" + a.map((v, i) => Math.round(v + (b[i] - v) * t)).join(",") + ")"; };

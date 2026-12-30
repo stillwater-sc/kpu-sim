@@ -158,7 +158,8 @@ class Logic(unittest.TestCase):
                                      ["l1", ["m/cf[0]/streamer/a_lanes"]], ["array", []], ["combiner", []]])
         self.assertEqual(got[0][1], ["requests"])   # the periphery's queue, beside every node
         self.assertEqual(got[1][1], ["requests"])
-        self.assertEqual(got[1][0][1:3], [["l3", ["m/l3[3]/slots"]], ["l2", ["m/cf[3]/l2/slots"]]])
+        self.assertEqual(got[1][0][1:], [["l3", ["m/l3[3]/slots"]], ["l2", ["m/cf[3]/l2/slots"]], ["l1", []],
+                                         ["array", []], ["combiner", []]])   # cluster[0]'s streamer is not here
         self.assertEqual(got[2][0][1:3], [["l3", []], ["l2", []]])
 
     def test_slots_show_their_tiles_and_free_slots_and_keep_what_overflows(self):
@@ -257,6 +258,14 @@ class Served(unittest.TestCase):
         for run in RUNS:
             with self.subTest(run=run):
                 tree = self.get(run, "tree")
+                parent = {b["id"]: b["parent"] for b in tree["blocks"]}
+                kind = {b["id"]: b["kind"] for b in tree["blocks"]}
+
+                def cluster(b):
+                    while b is not None and kind.get(b) != "cluster":
+                        b = parent.get(b)
+                    return b
+                owner = {b: cluster(b) for b in parent}
                 st0 = self.get(run, "stations", t=0)
                 self.assertTrue(st0["residencies"], f"{run}: record it again, with residencies")
                 # every residency's arrival, READY and release, and a time between each
@@ -305,13 +314,15 @@ for (const r of D.resps) {
                     self.assertEqual(sorted(drawn), sorted(listed), f"{run} at t={t}: the slots drawn are the server's")
                     self.assertFalse(any(d[5] for d in g["drawn"]), f"{run} at t={t}: a tile past its pool's slots")
                     self.assertEqual(g["fill"], len(listed), f"{run} at t={t}: the mesh's bars")
-                    # every station in every node's layout (the periphery's) or in exactly one (a node's own), once
+                    # a node's own station (its block under a cluster, by the tree's parents) in its node's layout
+                    # only; the periphery's in every node's
                     for s in r["stations"]:
                         k = s["block"] + "/" + s["id"]
                         w = g["where"].get(k, [])
                         self.assertEqual(len(w), len(set(w)), f"{run} at t={t}: {k} twice in a layout")
-                        self.assertTrue(len(w) == 1 or sorted(w) == sorted(g["nodes"]),
-                                        f"{run} at t={t}: {k} is in the layouts of {w}")
+                        own = owner.get(s["block"])
+                        self.assertEqual(sorted(w), [own] if own else sorted(g["nodes"]),
+                                         f"{run} at t={t}: {k} is in the layouts of {w}")
                     self.assertEqual(set(g["where"]), {s["block"] + "/" + s["id"] for s in r["stations"]},
                                      f"{run} at t={t}: a station laid out that the server does not list")
                     # a drawn tile is in its own node's layout only
@@ -347,5 +358,7 @@ for (const r of D.resps) {
 if __name__ == "__main__":
     args = sys.argv[1:]
     if args:
+        if len(args) < 2:   # a root alone would serve nothing to check, and pass
+            sys.exit("usage: test_viewer.py [<runs root> <run id> ...]: name at least one run under the root")
         ROOT, RUNS = args[0], args[1:]
     unittest.main(argv=sys.argv[:1], verbosity=2)
