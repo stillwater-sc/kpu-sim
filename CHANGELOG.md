@@ -1000,6 +1000,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- **Session log, 2026-12-30** (`docs/sessions/2026-12-30_v0.11_station-view-chain-and-playback.md`): steps 6 to 9 of
+  #1023's plan, the Station view (#1044), its chain (#1045), playback with the shared `.dcsp` pane (#1046) and the
+  guide (#1047). It records the decisions (one model, whole-ps clock edges, one program pane, play sessions), what
+  went wrong (races in the chain pane, a pane rebuilt every frame, a wrong test count) and what is still open (#1023).
 - **Session log, 2026-12-27 (second)** (`docs/sessions/2026-12-27_v0.11_result-drain-schedule-and-station-view-plan.md`):
   scheduling to the result drain (#1022, closing #953) and the Station view's plan (#1024, #1023). It records the
   decisions, what went wrong (a stale build, an empty answer taken as a pass, docs that claimed more than the code
