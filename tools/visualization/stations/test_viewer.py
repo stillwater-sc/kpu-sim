@@ -344,8 +344,19 @@ class Playback(unittest.TestCase):
 
     def test_a_clock_step_lands_on_the_domain_s_edges(self):
         got = node(out("[[0, 999, 1000, 1500].map(t => [S.nextEdge(t, 1000), S.prevEdge(t, 1000)]),"
-                       " S.nextEdge(312.5, 312.5), S.prevEdge(312.5, 312.5)]"))
-        self.assertEqual(got, [[[1000, 0], [1000, 0], [2000, 0], [2000, 1000]], 625, 0])
+                       " [0, 312, 313, 625].map(t => [S.nextEdge(t, 312.5), S.prevEdge(t, 312.5)])]"))
+        self.assertEqual(got, [[[1000, 0], [1000, 0], [2000, 0], [2000, 1000]],
+                               # a period of 312.5 ps: the edges land on whole ps (313, 625, 938), and every step moves
+                               [[313, 0], [313, 0], [625, 0], [938, 313]]])
+        # a walk by a period that is not whole ps: every step moves, both ways, and lands on whole ps
+        walk = node(out("(() => { const p = 333.33, f = [], b = []; for (let t = 0; t < 10000; ) { const x = S.nextEdge(t, p);"
+                        " f.push(x); t = x; } for (let t = 10000; t > 0; ) { const x = S.prevEdge(t, p); b.push(x); t = x; }"
+                        " return [f, b]; })()"))
+        self.assertTrue(all(b > a for a, b in zip([0] + walk[0], walk[0])), walk[0][:8])
+        self.assertTrue(all(b < a for a, b in zip([10000] + walk[1], walk[1])), walk[1][:8])
+        self.assertTrue(all(float(x).is_integer() for x in walk[0] + walk[1]))
+        self.assertEqual(walk[0][-1], 10000)   # 30 x 333.33 = 9999.9, which lands on 10000
+        self.assertEqual(len(walk[0]), 30)
 
     def test_play_advances_at_its_speed_and_stops_at_the_end(self):
         got = node(out("[S.advance(100, 500, 1e4, 1e6), S.advance(999000, 500, 1e4, 1e6), S.advance(0, 16, 1e3, 1e6)]"))
@@ -529,6 +540,7 @@ for (const r of D.resps) {
                 tree = self.get(run, "tree")
                 evs = self.get(run, "events", node=tree["roots"][0], t0=0, t1=tree["end_ps"] + 1, limit=1000000)["events"]
                 dflow = str(Path(ROOT) / run / "dflow")
+                ts = sorted({e["t0_ps"] for e in evs} | {e["t1_ps"] for e in evs})   # every event's start and end
                 got = node("const R = MR.parse(readBundle(D.dir)), m = S.marks(R), sp = PP.stepSpans(R);\n"
                            # each step must move the right way, so a walk ends within the marks' count
                            "const walk = []; for (let t = 0; walk.length <= m.length; ) { const x = S.nextMark(m, t); if (x === null) break;"
@@ -539,7 +551,7 @@ for (const r of D.resps) {
                            "const lineOf = Array.from({ length: R.n }, (_, s) => R.steps.line[s]);\n"
                            + out("{ m, walk, back, at, lineOf, n: R.n }"),
                            {"dir": dflow, "end": tree["end_ps"],
-                            "ts": sorted({e["t0_ps"] for e in evs} | {e["t1_ps"] for e in evs})[:400]})
+                            "ts": ts})
                 starts = sorted({e["t0_ps"] for e in evs})
                 # the marks are the server's events' starts, once each; a walk forward visits them all, and back
                 self.assertEqual(got["m"], starts, f"{run}: the action marks")
@@ -552,7 +564,7 @@ for (const r of D.resps) {
                         continue
                     a, b = span.get(e["action"], (e["t0_ps"], e["t1_ps"]))
                     span[e["action"]] = (min(a, e["t0_ps"]), max(b, e["t1_ps"]))
-                ts = sorted({e["t0_ps"] for e in evs} | {e["t1_ps"] for e in evs})[:400]
+                self.assertEqual(len(got["at"]), len(ts))
                 for t, (cur, done) in zip(ts, got["at"]):
                     want = sorted({got["lineOf"][s] for s, (a, b) in span.items()
                                    if a <= t and (t < b or (a == b == t))})
@@ -669,6 +681,21 @@ class Browser(unittest.TestCase):
         self.assertEqual(page.evaluate("S.chainFor"), followed)
         self.assertTrue(page.is_visible("#chainpane"))
         self.assertIn("ev=%d" % followed, page.url)
+
+    def test_a_line_clicked_during_play_pauses_at_its_next_step(self):
+        page = self.open("matmul_guide/mesh2x2", 0)
+        page.wait_for_function("document.querySelectorAll('#program .ln').length > 0")
+        page.select_option("#speed", "1000")   # slow: the frames go on while the line is clicked
+        page.click("#play")
+        page.wait_for_timeout(1500)
+        self.assertTrue(page.evaluate("S.playing"))
+        line = page.evaluate("S.R.steps.line[S.R.n - 1]")   # the program's last step's line
+        page.click(f'#program .ln[data-line="{line}"]')
+        page.wait_for_timeout(800)
+        self.assertFalse(page.evaluate("S.playing"))
+        want = page.evaluate(f"ProgramPane.stepAtLine(S.R, S.spans, 0, {line}).t0")
+        self.assertEqual(page.evaluate("S.t"), want)
+        self.assertIn(line, page.eval_on_selector_all("#program .ln.cur", "e => e.map(x => +x.dataset.line)"))
 
 
 if __name__ == "__main__":

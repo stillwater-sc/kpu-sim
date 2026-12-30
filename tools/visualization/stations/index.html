@@ -458,11 +458,19 @@ function drawZoomArray() {
       " (<a href='" + esc(href) + "'>open on its own</a>)</h3><iframe title='PE-array view' src='" + esc(href) + "'></iframe>";
   }, S.playing ? 1e9 : 250);
 }
+// The program's lines are built once per record; each t only moves their classes, so a click (a mousedown and a
+// mouseup on one line) and a selection survive the frames of play.
 function drawProgram() {
   if (!S.R) return;
   const P = $("program"), L = PP.linesAt(S.R, S.spans, S.t);
-  P.innerHTML = PP.render(S.R.lines, L.cur, L.done);
-  const cur = P.querySelector(".ln.cur");
+  if (P.dataset.built !== "1") { P.innerHTML = PP.render(S.R.lines, new Set(), new Set()); P.dataset.built = "1"; }
+  let cur = null;
+  for (const el of P.querySelectorAll(".ln")) {
+    const n = Number(el.dataset.line), c = L.cur.has(n);
+    el.classList.toggle("cur", c);
+    el.classList.toggle("done", !c && L.done.has(n));
+    if (c && !cur) cur = el;
+  }
   if (cur) {   // the first line lit kept in view, without scrolling the page
     const top = cur.offsetTop - P.offsetTop, bottom = top + cur.offsetHeight;
     if (top < P.scrollTop || bottom > P.scrollTop + P.clientHeight) P.scrollTop = Math.max(0, top - P.clientHeight / 3);
@@ -470,10 +478,11 @@ function drawProgram() {
 }
 async function loadProgram(me) {
   const a = me && me.artifacts.find(x => x.name === "dflow");
-  if (!a) { $("program").innerHTML = '<span class="note">The run has no dflow/: no program to show.</span>'; return; }
+  if (!a) { $("program").innerHTML = '<span class="note">The run has no dflow/: no program to show. Steps are by clock.</span>'; setStepBy("clock"); return; }
   try {
     const R = MR.parse(await PP.fetchBundle(new URL(a.url, location.href).href.replace(/\/?$/, "/")));
     S.R = R; S.spans = PP.stepSpans(R); S.marks = ST.marks(R);
+    if (!S.marks.length) setStepBy("clock");   // no events to step to
     $("prognote").textContent = R.n + " actions, " + S.marks.length + " action marks";
     drawProgram();
   } catch (e) {
@@ -495,7 +504,7 @@ function period() {
 function stepBy(k) {
   let t = S.want;
   for (let i = 0; i < Math.abs(k); i++) {
-    const x = S.stepBy === "action" && S.marks.length
+    const x = S.stepBy === "action"
       ? (k > 0 ? ST.nextMark(S.marks, t) : ST.prevMark(S.marks, t))
       : (k > 0 ? ST.nextEdge(t, period()) : ST.prevEdge(t, period()));
     if (x === null) break;

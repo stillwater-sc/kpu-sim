@@ -303,9 +303,19 @@ function prevMark(m, t) {
   while (lo < hi) { const k = (lo + hi) >> 1; if (m[k] < t) lo = k + 1; else hi = k; }
   return lo > 0 ? m[lo - 1] : null;
 }
-// The clock domain's next edge after t, and its last before t (never before 0). Edges are at whole periods.
-function nextEdge(t, period) { return (Math.floor(t / period) + 1) * period; }
-function prevEdge(t, period) { return Math.max(0, (Math.ceil(t / period) - 1) * period); }
+// The clock domain's next edge after t, and its last before t (never before 0). Edges are at whole periods, each
+// rounded to the whole ps the view's time lands on, so a step always moves even when the period is not whole.
+function edgeAt(k, period) { return Math.round(k * period); }
+function nextEdge(t, period) {
+  let k = Math.max(0, Math.floor(t / period));
+  while (edgeAt(k, period) <= t) k++;
+  return edgeAt(k, period);
+}
+function prevEdge(t, period) {
+  let k = Math.ceil(t / period);
+  while (k > 0 && edgeAt(k, period) >= t) k--;
+  return Math.max(0, edgeAt(k, period));
+}
 
 // One frame of play: t advanced by `ms` of the wall at `speed`, held at the run's end (done there).
 function advance(t, ms, speed, end) {
