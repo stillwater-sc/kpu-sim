@@ -179,6 +179,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The PE-array view plays at a chosen speed** (#1052). Play was one clock each 120 ms, fixed: the 1x1 int8 matmul
+  128 x 128 x 256 at 64 tiles (7,973 clocks) took 16 minutes to watch.
+  - **Speed:** 1, 8, 30, 120, 500 or 2000 clocks a second, from a select or the `[` and `]` keys. The URL keeps it
+    (`speed=`, default 8, the old pace).
+  - **The span:** play runs from the first clock with activity to the last. Pressed at the end, it starts again from
+    the first.
+  - **Skip idle** (on by default; `skip=0`): play goes straight past clocks with nothing recorded. The 1x1 run above
+    has 2,803 of them before its first activity, and a stretch of 456 later.
+  - **Each animation frame** advances the clock by the wall time since the last, carrying the fraction, so the rate
+    holds at any frame rate. A clock moved by hand while playing carries play on from there.
 - **The result drain measured on `kpu_dmm_1x1`** (#1025, a follow-up of #953 and #1018). `test_cycle_result_drain`
   runs 64 x 64 int32 result tiles in chains of 1, 2 and 4 C tiles, with K's tile 64, 128 and 256. The pre-run refusal
   is off, so the machine shows a fault, or its absence, for itself.

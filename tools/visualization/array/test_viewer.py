@@ -731,6 +731,62 @@ out({ other: A.fault(mk('n0.array')), own: A.fault(mk('n3.array')), legacy: A.fa
                 self.assertTrue(raw.startswith("esc(") or raw in {"t"}, (raw, expr[:120]))
 
 
+class PlaybackTest(unittest.TestCase):
+    """#1052: play at a chosen speed, from the first clock with activity to the last, skipping idle stretches."""
+
+    def test_the_speeds_and_their_steps(self):
+        got = node("""out({ speeds: A.SPEEDS, d: A.DEFAULT_SPEED, s: ['2000', 'x', '7', null, '1', 500].map(A.speedOf),
+      up: [1, 8, 30, 120, 500, 2000].map(v => A.nextSpeed(v, 1)), down: [1, 8, 30, 120, 500, 2000].map(v => A.nextSpeed(v, -1)) });""")
+        self.assertEqual(got["speeds"], [1, 8, 30, 120, 500, 2000])
+        self.assertEqual(got["d"], 8)
+        self.assertEqual(got["s"], [2000, 8, 8, 8, 1, 500])
+        self.assertEqual(got["up"], [8, 30, 120, 500, 2000, 2000])
+        self.assertEqual(got["down"], [1, 1, 8, 30, 120, 500])
+
+    def test_play_runs_from_the_first_activity_to_the_last(self):
+        got = node("""const act = A.activity(N), s = A.playSpan(act, N);
+out({ s, first: act[0], last: act[act.length - 1], none: A.playSpan([], N), from: N.from, to: N.to,
+      before: A.playStart(act, N, N.from - 1), at_last: A.playStart(act, N, s.last), inside: A.playStart(act, N, s.first + 1),
+      done: A.advance(act, s.last - 0.5, 1000, 2000, s.last, false),
+      rate: A.advance(act, s.first, 500, 120, 1e9, false), frac: A.advance(act, s.first, 10, 30, 1e9, false) });""")
+        self.assertEqual(got["s"], {"first": got["first"], "last": got["last"]})
+        self.assertEqual(got["none"], {"first": got["from"], "last": got["to"]})
+        self.assertEqual(got["before"], got["first"])
+        self.assertEqual(got["at_last"], got["first"])   # at the end, play starts again from the first
+        self.assertEqual(got["inside"], got["first"] + 1)
+        self.assertEqual(got["done"], {"p": got["last"], "t": got["last"], "done": True})
+        self.assertEqual(got["rate"]["t"], got["first"] + 60)   # 120 clocks a second for half a second
+        self.assertAlmostEqual(got["frac"]["p"], got["first"] + 0.3)   # a fraction carried to the next frame
+        self.assertEqual(got["frac"]["t"], got["first"])
+
+    def test_skip_goes_past_an_idle_stretch_and_only_then(self):
+        got = node("""const act = A.activity(N);
+let gap = null;
+for (let i = 1; i < act.length; i++) if (act[i] - act[i - 1] > 3) { gap = [act[i - 1], act[i]]; break; }
+const last = act[act.length - 1];
+const play = (speed, skip) => { let p = act[0], frames = 0, ts = [], a; do { a = A.advance(act, p, 1000 / 60, speed, last, skip); p = a.p; ts.push(a.t); frames++; } while (!a.done && frames < 1e6); return { frames, ts }; };
+const on = play(30, true), off = play(30, false);
+out({ gap, last, skipped: gap && A.advance(act, gap[0], 100, 30, last, true), kept: gap && A.advance(act, gap[0], 100, 30, last, false),
+      on: on.frames, off: off.frames, end: on.ts[on.ts.length - 1], mono: on.ts.every((t, i) => !i || t >= on.ts[i - 1]) });""")
+        self.assertEqual(got["end"], got["last"])
+        self.assertTrue(got["mono"])
+        self.assertLessEqual(got["on"], got["off"])
+        if got["gap"] is None:
+            self.skipTest("the record has no idle stretch longer than 3 clocks")
+        g0, g1 = got["gap"]
+        self.assertEqual(got["skipped"]["t"], g1)   # a landing inside the stretch goes on to its end
+        self.assertEqual(got["kept"]["t"], g0 + 3)   # without skip it stays where the clock lands, 3 clocks on
+        self.assertLess(got["on"], got["off"])
+
+    def test_the_page_plays_by_frame_not_by_a_fixed_timer(self):
+        page = PAGE.read_text(encoding="utf-8")
+        body = page[page.index("function togglePlay"):]
+        body = body[:body.index("\nfunction ")]
+        self.assertIn("requestAnimationFrame", body)
+        self.assertIn("AD.advance(", body)
+        self.assertNotIn("setInterval", page)
+
+
 try:
     from playwright.sync_api import sync_playwright
 except ImportError:   # the browser check is optional
@@ -995,6 +1051,65 @@ class ArrayScheduleTest(unittest.TestCase):
                 page.mouse.click(box["x"] + (h["x0"] + h["x1"]) / 2, box["y"] + h["y"] + h["h"] / 2)
                 self.assertEqual(page.evaluate("() => [S.t, marked()]"), [t["fired"], t["command"]])
                 self.assertIn("the longest wait", page.inner_html("#jump"))
+                self.assertEqual(errors, [])
+                b.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+@unittest.skipIf(sync_playwright is None, "Playwright is not installed: the browser check is skipped")
+class PlaybackPageTest(unittest.TestCase):
+    """#1052 in the page: the speed from the URL and the keys, kept in the URL; play at about its rate; play stops at
+    the last clock with activity."""
+
+    def test_the_page_plays_at_its_speed_and_stops_at_the_last_activity(self):
+        run = BUNDLE.parent
+        sys.path.insert(0, str(HERE.parents[1] / "debug-server"))
+        from kpu_debug.server import make_server
+        srv = make_server(run.parent, port=0, poll=3600)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        try:
+            with sync_playwright() as p:
+                try:
+                    b = p.chromium.launch()
+                except Exception as ex:
+                    self.skipTest(f"Chromium is not installed for Playwright: {ex}")
+                page = b.new_page(viewport={"width": 1400, "height": 900})
+                errors = []
+                page.on("pageerror", lambda x: errors.append(str(x)))
+                page.goto(f"{base}/view/array/index.html?bundle=/files/{run.name}/{BUNDLE.name}/&speed=500")
+                page.wait_for_function("() => typeof S !== 'undefined' && S.N && S.act.length", timeout=10000)
+                self.assertEqual(page.input_value("#speed"), "500")
+                page.keyboard.press("]")
+                self.assertEqual(page.evaluate("() => [S.speed, new URLSearchParams(location.search).get('speed')]"),
+                                 [2000, "2000"])
+                page.keyboard.press("]")   # held at the top
+                self.assertEqual(page.evaluate("() => S.speed"), 2000)
+                page.keyboard.press("[")
+                self.assertEqual(page.evaluate("() => S.speed"), 500)
+                self.assertIn("/aflow/", page.evaluate("() => location.search"))   # the bundle kept
+                page.uncheck("#skip")
+                self.assertEqual(page.evaluate("() => new URLSearchParams(location.search).get('skip')"), "0")
+                span = page.evaluate("() => AD.playSpan(S.act, S.N)")
+                if span["last"] - span["first"] < 60:
+                    self.skipTest("the record's active span is too short to time")
+                # The rate: 30 clocks a second, without skip, timed over about a second of the page's own clock.
+                page.select_option("#speed", "30")
+                page.evaluate("() => { setClock(AD.playSpan(S.act, S.N).first, true); }")
+                t0 = page.evaluate("() => { togglePlay(); window.__w = performance.now(); return S.t; }")
+                page.wait_for_timeout(1000)
+                t1, ms = page.evaluate("() => [S.t, performance.now() - window.__w]")
+                rate = (t1 - t0) / (ms / 1000)
+                self.assertGreater(rate, 30 * 0.6, (t0, t1, ms))
+                self.assertLess(rate, 30 * 1.4, (t0, t1, ms))
+                # At the top speed, with skip, play reaches the last clock with activity and stops there.
+                page.select_option("#speed", "2000")
+                page.check("#skip")
+                page.wait_for_function("() => S.playing === null", timeout=60000)
+                self.assertEqual(page.evaluate("() => S.t"), span["last"])
+                self.assertEqual(page.text_content("#play"), "▶")
                 self.assertEqual(errors, [])
                 b.close()
         finally:
