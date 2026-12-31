@@ -59,6 +59,7 @@
 #include <sw/kpu/program/csp/backdoor.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -1394,6 +1395,21 @@ struct DistributedRun {
     // The harness's reads of the L1 lanes (#962, csp/backdoor.hpp), L-B's and the machine's, in order: a lane a
     // stream holds to the end is checked only this way, not by a path of the machine's.
     std::vector<std::string> backdoor;
+    // Each node's Combiner, as the run left it, finished or not (#1025): the clocks a result row waited in the north
+    // FIFOs for the L2, and the most results each column's FIFO of each phase held at once, against the FIFO's depth.
+    // Empty for a node without a Combiner.
+    struct Receiver {
+        std::uint32_t node = 0;
+        std::uint64_t write_waits = 0;
+        std::size_t fifo_depth = 0;
+        std::vector<std::array<std::size_t, 2>> fifo_max;   // per column, per phase
+        [[nodiscard]] std::size_t max_fill() const {
+            std::size_t most = 0;
+            for (const auto& c : fifo_max) most = std::max({most, c[0], c[1]});
+            return most;
+        }
+    };
+    std::vector<Receiver> receivers;
 };
 
 inline DistributedRun run_distributed(const dist::DistributedProgram& p, const program::platform::DeviceSpecification& d,
@@ -1413,7 +1429,7 @@ inline DistributedRun run_distributed(const dist::DistributedProgram& p, const p
     dist::DistributedBehavioral lb;   // the oracle, and the order the L2 programs take
     lb.run(p, inputs);
     const DistributedPlan plan = plan_distributed(p, d, lb.executed());
-    if (std::string why = receiver_refusal(plan, d, o); !why.empty())   // before the machine runs, not a fault mid-run
+    if (std::string why = o.refuse_receiver ? receiver_refusal(plan, d, o) : std::string{}; !why.empty())
         throw DistributedUnsupported("run_distributed: dcsp " + p.name + ": " + why);
     const DistributedLayout& L = plan.layout;
     DmmMachine m(d, plan.program, o);
@@ -1453,6 +1469,13 @@ inline DistributedRun run_distributed(const dist::DistributedProgram& p, const p
     // How far it got, finished or not (#704: an unfinished run reported none).
     r.time = m.sim().now();
     r.kpu_cycles = m.kpu().cycle();
+    for (std::uint32_t t = 0; t < plan.program.nodes.size(); ++t)
+        if (const Combiner* c = m.node(t).combiner()) {
+            DistributedRun::Receiver v{t, c->write_waits(), c->config().fifo_depth, {}};
+            for (std::uint32_t j = 0; j < c->config().cols; ++j)
+                v.fifo_max.push_back({c->fifo_max(j, 0), c->fifo_max(j, 1)});
+            r.receivers.push_back(std::move(v));
+        }
     if (hooks && hooks->after) hooks->after(m, plan, lb.executed());
     if (!r.failure.empty()) return r;
 
