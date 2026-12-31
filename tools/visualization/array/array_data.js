@@ -518,13 +518,13 @@ function playStart(clocks, N, t) {
   return t < s.first || t >= s.last ? s.first : t;
 }
 // One frame of play: the position p (a clock, fractional) advanced by `ms` of the wall at `speed` clocks a second.
-// With `skip`, a landing in an idle stretch (no clock with activity after p's clock up to the landing) goes on to
-// the next clock with activity. Held at `last`, where play is done. t is the clock to draw.
+// With `skip`, a landing on an idle clock (none recorded) goes on to the next clock with activity, whatever the frame
+// crossed on the way (CodeRabbit's local review). Held at `last`, where play is done. t is the clock to draw.
 function advance(clocks, p, ms, speed, last, skip) {
   let q = p + speedOf(speed) * Math.max(0, ms) / 1000;
   const t0 = Math.floor(p), t1 = Math.floor(q);
   if (skip && t1 > t0) {
-    const n = nextActive(clocks, t0, 1);
+    const n = nextActive(clocks, t1 - 1, 1);   // the first clock with activity at or after the landing
     if (n !== null && n > t1) q = n;
   }
   if (q >= last) return { p: last, t: last, done: true };

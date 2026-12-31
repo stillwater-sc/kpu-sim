@@ -778,6 +778,14 @@ out({ gap, last, skipped: gap && A.advance(act, gap[0], 100, 30, last, true), ke
         self.assertEqual(got["kept"]["t"], g0 + 3)   # without skip it stays where the clock lands, 3 clocks on
         self.assertLess(got["on"], got["off"])
 
+    def test_skip_looks_at_the_clock_it_lands_on(self):
+        # CodeRabbit's local review: a frame that crosses clock 1 (active) and lands on idle clock 3 goes on to 100;
+        # one that lands on an active clock stays there.
+        got = node("""const c = [0, 1, 3, 100];
+out({ idle: A.advance([0, 1, 100], 0, 100, 30, 1000, true).t, active: A.advance(c, 0, 100, 30, 1000, true).t,
+      off: A.advance([0, 1, 100], 0, 100, 30, 1000, false).t, end: A.advance([0, 1], 0, 100, 30, 1000, true).t });""")
+        self.assertEqual(got, {"idle": 100, "active": 3, "off": 3, "end": 3})
+
     def test_the_page_plays_by_frame_not_by_a_fixed_timer(self):
         page = PAGE.read_text(encoding="utf-8")
         body = page[page.index("function togglePlay"):]
