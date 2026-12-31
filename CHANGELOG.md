@@ -182,8 +182,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The result drain measured on `kpu_dmm_1x1`** (#1025, a follow-up of #953 and #1018). `test_cycle_result_drain`
   runs 64 x 64 int32 result tiles in chains of 1, 2 and 4 C tiles, with K's tile 64, 128 and 256. The pre-run refusal
   is off, so the machine shows a fault, or its absence, for itself.
-  - **`DmmOptions::refuse_receiver`** (default true) turns off `run_distributed`'s pre-run receiver refusal. It is
-    test-only: a deployment keeps the refusal.
+  - **`DmmOptions::refuse_receiver`** keeps `run_distributed`'s pre-run receiver refusal when true, the default.
+    False turns the refusal off, for a test only: a deployment keeps it.
   - **`DistributedRun::receivers`** gives each node's Combiner as the run left it, finished or not: its write waits
     and each column's north-FIFO high-water mark per phase, against the FIFO's depth.
   - **What it found:**
