@@ -435,3 +435,13 @@ kpu_set_target_options(test_cycle_l2_bank_placement)
 set_target_properties(test_cycle_l2_bank_placement PROPERTIES FOLDER "Tests/Cycle")
 add_test(NAME test_cycle_l2_bank_placement COMMAND test_cycle_l2_bank_placement)
 set_tests_properties(test_cycle_l2_bank_placement PROPERTIES LABELS "cycle;dmm;l2;v0.10")
+
+# The result drain on kpu_dmm_1x1, measured past the pre-run refusal (#1025).
+add_executable(test_cycle_result_drain test_cycle_result_drain.cpp)
+target_link_libraries(test_cycle_result_drain PRIVATE Catch2::Catch2WithMain kpu_memory_components kpu_program)
+target_include_directories(test_cycle_result_drain PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_compile_definitions(test_cycle_result_drain PRIVATE KPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+kpu_set_target_options(test_cycle_result_drain)
+set_target_properties(test_cycle_result_drain PROPERTIES FOLDER "Tests/Cycle")
+add_test(NAME test_cycle_result_drain COMMAND test_cycle_result_drain)
+set_tests_properties(test_cycle_result_drain PROPERTIES LABELS "cycle;dmm;run;v0.11")

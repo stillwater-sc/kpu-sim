@@ -65,6 +65,10 @@ struct DmmOptions {
     // Each node's L2 slots start at bank s mod banks (L2::Config::bank_skew), for the bank-placement measurement only
     // (docs/plans/result-path.md §3.4): a placement the deployment adopts is its own change.
     bool l2_bank_skew = false;
+    // run_distributed refuses, before the machine runs, a program whose results its receiver cannot hold
+    // (receiver_refusal, #891 and #1018). False lets a test run such a program, so the machine shows the fault, or its
+    // absence, for itself (#1025's measurement of the drain). Test-only: a deployment keeps the refusal.
+    bool refuse_receiver = true;
 };
 
 class DmmMachine {
