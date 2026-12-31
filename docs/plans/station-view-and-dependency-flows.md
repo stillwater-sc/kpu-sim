@@ -1,7 +1,7 @@
 # The Station View: Values at Rest, Tiles in Motion, and What Caused What
 
 **Date:** 2026-12-27
-**Status:** Design. §7 decisions 1–3 decided by the user 2026-12-27, as recommended; 4 and 5 open
+**Status:** Implemented (steps 1–9, 2026-12-30). §7 decisions 1–3 decided by the user 2026-12-27, 6 on 2026-12-28, and 4 and 5 on 2026-12-30, as recommended
 **Issue:** #1023 (v0.11.0)
 **Builds on:**
 - `debug-server-hierarchy-views.md`: the Machine view, its windows and the flow lens. Its "not yet" items are the
@@ -411,8 +411,14 @@ python3 tools/debug-server/kpu_debug_server.py --root runs --port 8080
    Recording them always costs a few words per command. **Decided 2026-12-27: always.** The chain check needs them
    on every node.
 4. **The array's values off node 0.** `aflow/` records the nodes asked for, at about 6 MB a node on 2x2. The Station
-   view's array zoom is for the nodes recorded, and says so for the others. **Recommendation: keep it opt-in.**
-5. **Wavefronts on several nodes at once:** a follow-up, not v0.11.0, unless the demo needs it.
+   view's array zoom is for the nodes recorded, and says so for the others. **Decided 2026-12-30: opt-in**
+   (`kpu-run --aflow node=…`).
+   - **Why:** the record grows with the nodes and the run's length, and the chain check, the bubbles and the L3 and
+     L2 values need no `aflow/`.
+   - **The cost:** a node's array is seen only in a run that recorded it, so a demo names its nodes when it is
+     recorded.
+5. **Wavefronts on several nodes at once:** a follow-up, not v0.11.0. **Decided 2026-12-30: deferred to #1049
+   (v0.12.0).** It needs `aflow/` on each node shown (decision 4), and a mesh-of-arrays pane on `array_data.js`.
 6. **The stations' tiles: recorded, or derived from the events. Decided 2026-12-28: record.**
    - Deriving them from the events needs no format change: a tile enters at its write's end and leaves at its last
      reader's.

@@ -1000,6 +1000,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- **The Station view's plan: decisions 4 and 5 decided** (`docs/plans/station-view-and-dependency-flows.md`, #1023).
+  - **Decision 4:** the array's values stay opt-in per node (`--aflow node=…`).
+  - **Decision 5:** wavefronts on several nodes at once are deferred to #1049 (v0.12.0).
 - **Session log, 2026-12-30** (`docs/sessions/2026-12-30_v0.11_station-view-chain-and-playback.md`): steps 6 to 9 of
   #1023's plan, the Station view (#1044), its chain (#1045), playback with the shared `.dcsp` pane (#1046) and the
   guide (#1047). It records the decisions (one model, whole-ps clock edges, one program pane, play sessions), what
