@@ -786,6 +786,33 @@ out({ idle: A.advance([0, 1, 100], 0, 100, 30, 1000, true).t, active: A.advance(
       off: A.advance([0, 1, 100], 0, 100, 30, 1000, false).t, end: A.advance([0, 1], 0, 100, 30, 1000, true).t });""")
         self.assertEqual(got, {"idle": 100, "active": 3, "off": 3, "end": 3})
 
+    def test_a_skip_keeps_the_fraction(self):
+        # CodeRabbit on #1054: 1.5 lands on idle clock 1 and goes on to 2.5, not 2, so the rate is kept across skips.
+        got = node("out(A.advance([0, 2, 4], 0, 50, 30, 1000, true));")
+        self.assertAlmostEqual(got["p"], 2.5)
+        self.assertEqual((got["t"], got["done"]), (2, False))
+
+    def test_every_speed_advances_at_its_rate_and_finishes(self):
+        # CodeRabbit on #1054: each of the six speeds, on the record, by simulated wall time: a second advances the
+        # clock by the speed (skip off), and play at 60 frames a second ends at the last clock with activity, in about
+        # span / speed seconds without skip, and no more with it.
+        got = node("""const act = A.activity(N), s = A.playSpan(act, N);
+out({ s, speeds: A.SPEEDS.map(v => {
+  const one = A.advance(act, s.first, 1000, v, 1e9, false);
+  const play = skip => { let p = s.first, f = 0, a; do { a = A.advance(act, p, 1000 / 60, v, s.last, skip); p = a.p; f++; } while (!a.done && f < 1e7); return { f, t: a.t, done: a.done }; };
+  return { v, one: one.t, off: play(false), on: play(true) };
+}) });""")
+        first, last = got["s"]["first"], got["s"]["last"]
+        self.assertEqual([x["v"] for x in got["speeds"]], [1, 8, 30, 120, 500, 2000])
+        for x in got["speeds"]:
+            v = x["v"]
+            self.assertEqual(x["one"], first + v, x)
+            for mode in ("off", "on"):
+                self.assertTrue(x[mode]["done"], (v, mode))
+                self.assertEqual(x[mode]["t"], last, (v, mode))
+            self.assertAlmostEqual(x["off"]["f"] / 60, (last - first) / v, delta=2 / 60 + 1e-9)
+            self.assertLessEqual(x["on"]["f"], x["off"]["f"])
+
     def test_the_page_plays_by_frame_not_by_a_fixed_timer(self):
         page = PAGE.read_text(encoding="utf-8")
         body = page[page.index("function togglePlay"):]

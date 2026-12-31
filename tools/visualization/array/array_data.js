@@ -525,7 +525,7 @@ function advance(clocks, p, ms, speed, last, skip) {
   const t0 = Math.floor(p), t1 = Math.floor(q);
   if (skip && t1 > t0) {
     const n = nextActive(clocks, t1 - 1, 1);   // the first clock with activity at or after the landing
-    if (n !== null && n > t1) q = n;
+    if (n !== null && n > t1) q += n - t1;   // whole clocks: the fraction carries (CodeRabbit on #1054)
   }
   if (q >= last) return { p: last, t: last, done: true };
   return { p: q, t: Math.floor(q), done: false };
