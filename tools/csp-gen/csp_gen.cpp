@@ -85,6 +85,8 @@ R"(kpu-csp-gen -- write a CSP program: an operator's canonical schedule on a mes
   --orient <row|col>            matmul, linear: the sub-blocks' order       (default row)
   --stage-a                     matmul, linear: A's panel held in L2 for its row of sub-blocks
   --l2-buffers <1|2>            matmul, linear: rounds of a sub-block's L2 slots (default 1)
+  --preload                     matmul, linear: every input tile in its node's L3 at time 0, no DMA
+                                load or push east and south; every node starts at once (#1057)
   --distributed                 accepted, and no longer needed: every program is csp 2
   -o <file>                     write here                           (default: stdout)
 
@@ -121,7 +123,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (k.rfind("-", 0) != 0) return usage("unexpected argument '" + k + "'");
-        if (k == "--stage-a" || k == "--requant-channels" || k == "--distributed") {   // the options without a value
+        if (k == "--stage-a" || k == "--requant-channels" || k == "--distributed" || k == "--preload") {   // the options without a value
             if (a.count(k)) return usage(k + " given twice");
             a[k] = "";
             continue;
@@ -139,7 +141,7 @@ int main(int argc, char** argv) {
         if (k != "--algo" && k != "--size" && k != "--m" && k != "--n" && k != "--k" && k != "--tile" && k != "--tile-k" && k != "--l3" &&
             k != "--target" && k != "--orient" &&
             k != "--act" && k != "--place" && k != "--stage-a" && k != "--init" && k != "--dtype" &&
-            k != "--dataflow" && k != "--format" && k != "--requant" && k != "--requant-channels" && k != "--l2-buffers" && k != "--distributed" && k != "--sub" && k != "-o")
+            k != "--dataflow" && k != "--format" && k != "--requant" && k != "--requant-channels" && k != "--l2-buffers" && k != "--distributed" && k != "--sub" && k != "--preload" && k != "-o")
             return usage("unknown option '" + k + "'");
     // --size may be left out when --m, --n and --k give the whole shape.
     const bool full_shape = a.count("--m") && a.count("--n") && a.count("--k");
@@ -192,7 +194,7 @@ int main(int argc, char** argv) {
         const bool gemm = o.algo == "matmul" || o.algo == "linear";
         for (const auto& [k, v] : a) {
             const bool epilogue = k == "--requant" || k == "--requant-channels" || k == "--place" || k == "--format" ||
-                                  k == "--orient" || k == "--stage-a" || k == "--sub" || k == "--l2-buffers";
+                                  k == "--orient" || k == "--stage-a" || k == "--sub" || k == "--l2-buffers" || k == "--preload";
             const bool shape = k == "--m" || k == "--n" || k == "--k" || k == "--tile-k";
             if (k != "--algo" && k != "--size" && k != "--tile" && k != "--target" && k != "--dtype" && k != "--distributed" &&
                 k != "-o" && !(k == "--init" && o.algo == "matmul") && !((epilogue || shape) && gemm) &&
@@ -341,6 +343,7 @@ int main(int argc, char** argv) {
                     g.l2_buffers = a["--l2-buffers"] == "2" ? 2 : 1;
                 }
                 g.stage_a = a.count("--stage-a") > 0;
+                g.preload = a.count("--preload") > 0;
                 if (a.count("--sub")) {
                     const std::string& v = a["--sub"];
                     const auto x = v.find('x');

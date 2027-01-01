@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-31
 **Status:** In progress. Step 1 (the language, the checks and L-B): #1059. Step 2 (L-T1 and L-T2): #1060. Step 3 (L-CA
-and the records) in review.
+and the records): #1061. Step 4 (the generator and the demo) in review.
 **Issue:** #1057
 **Raised by:** the architect, 2026-12-31, reviewing the 2x2 matmul's wavefront animation:
 > So we should have another schedule where we first buffer the A and B tiles in the appropriate

@@ -91,6 +91,10 @@ struct DistributedGemm {
     // next k's A and B tiles (the next row's staged panel) are fed while this k's calls read theirs, and the next
     // sub-block's chains open while this one's drain: alternate rounds, so a slot's credit is rarely what waits.
     int l2_buffers = 1;
+    // Every input tile a node feeds is in its L3 at time 0 (#1057, docs/plans/csp-preload.md §3.5): a preload per
+    // tile, in a slot of the node's own, read by its feeds only. No DMA load, no push east or south, no inbound
+    // channel: every node can start at once. The result path (the drains, C north, the stores) is unchanged.
+    bool preload = false;
 };
 
 class DistributedGenError : public std::invalid_argument {
@@ -245,7 +249,10 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
     // Pools, and the room the cluster gives them: two rounds of A and B when the block is one sub-block; every
     // tile of the node's panels when sub-blocks reuse them. The init pool (I0) holds every init tile a node sees:
     // a bias row's b tiles, or a tile init's tiles of this node's block and of every column east of it.
-    const std::uint32_t pa = static_cast<std::uint32_t>(sub ? a * Kt : 2 * a), pb = static_cast<std::uint32_t>(sub ? Kt * b : 2 * b);
+    // Preloaded, every tile has a slot of its own too: a freed preloaded slot is never refilled (#1057, Q2).
+    const bool every_tile = sub || g.preload;
+    const std::uint32_t pa = static_cast<std::uint32_t>(every_tile ? a * Kt : 2 * a),
+                        pb = static_cast<std::uint32_t>(every_tile ? Kt * b : 2 * b);
     const std::uint32_t pc = 2, pt = 2;
     const std::uint32_t A0 = 0, B0 = pa, C0 = pa + pb, T0 = C0 + pc, I0 = T0 + (R > 1 ? pt : 0);
     const auto init_pool = [&](Dim r) -> std::uint32_t { return row_init ? b : tile_init ? a * b * (R - r) : 0; };
@@ -332,6 +339,7 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
         for (Dim c = 0; c < C; ++c) {
             const Dim t = node(r, c);
             const std::string sfx = std::to_string(t);
+            if (g.preload) continue;   // no tile arrives: each is in its slot from 0
             if (r == 0 || c == 0) {
                 std::vector<std::uint32_t> slots;
                 if (c == 0) slots = pool(A0, pa);
@@ -353,7 +361,7 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
 
     // The init's channel into each node: B's, which carries its slots too.
     std::map<Dim, std::size_t> i_in;
-    if (any_init)
+    if (any_init && !g.preload)
         for (Dim r = 0; r < R; ++r)
             for (Dim c = 0; c < C; ++c) i_in[node(r, c)] = b_in.at(node(r, c));
     // The init tiles a node sees, in the order they arrive, each with the node that opens a chain from it.
@@ -373,8 +381,28 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
             const Dim t = node(r, c);
             const std::string sfx = std::to_string(t);
             const std::uint32_t a_reads = nA + (c + 1 < C ? 1 : 0), b_reads = nB + (r + 1 < R ? 1 : 0);
+            const auto preload = [&](const TileCoord& tile, std::uint32_t slot, std::uint32_t reads) {
+                p.preloads.push_back(MeshPreload{tile, L3s(t, slot), reads, 0});
+            };
+            // Preloaded: the node's own tiles in its slots, read by its feeds only (a feed per run of chains a bias
+            // row's tile opens, one per tile init, a chain per epilogue vector), and nothing loaded or pushed.
+            if (g.preload) {
+                if (any_init) {
+                    const auto tiles = init_tiles(r, c);
+                    for (std::size_t n = 0; n < tiles.size(); ++n)
+                        if (tiles[n].second == r) preload(tiles[n].first, I0 + static_cast<std::uint32_t>(n), row_init ? row_feeds[n] : 1);
+                }
+                for (std::uint32_t v = 0; v < nv; ++v)
+                    for (Dim jj = 0; jj < b; ++jj)
+                        preload(TileCoord{vecs[v], c * b + jj, 0}, V0(r) + v * static_cast<std::uint32_t>(b) + static_cast<std::uint32_t>(jj),
+                                static_cast<std::uint32_t>(a));
+                for (Dim k = 0; k < Kt; ++k) {
+                    for (Dim ii = 0; ii < a; ++ii) preload(TileCoord{"A", r * a + ii, k}, A0 + static_cast<std::uint32_t>(k * a + ii), nA);
+                    for (Dim jj = 0; jj < b; ++jj) preload(TileCoord{"B", k, c * b + jj}, B0 + static_cast<std::uint32_t>(k * b + jj), nB);
+                }
+            }
             // The init: loaded where it enters, then pushed on (south or east) before A's and B's streams.
-            if (any_init) {
+            if (any_init && !g.preload) {
                 const auto tiles = init_tiles(r, c);
                 const bool enters = r == 0;
                 const bool onward = row_init && r + 1 < R;   // a bias row: every tile also goes south
@@ -427,7 +455,7 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
             }
             // The epilogue's vectors: loaded at row 0, each tile read by this column's a chains here and pushed on
             // south; every node holds its own copy to the end of its chains.
-            for (std::uint32_t v = 0; v < nv; ++v)
+            for (std::uint32_t v = 0; v < nv && !g.preload; ++v)
                 for (Dim jj = 0; jj < b; ++jj) {
                     const TileCoord tile{vecs[v], c * b + jj, 0};
                     const std::uint32_t at = v * static_cast<std::uint32_t>(b) + static_cast<std::uint32_t>(jj);
@@ -453,7 +481,7 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
                     }
                 }
             // Loads at the edge, k outer: this k's A tiles, then its B tiles.
-            if (r == 0 || c == 0)
+            if ((r == 0 || c == 0) && !g.preload)
                 for (Dim k = 0; k < Kt; ++k) {
                     if (c == 0)
                         for (Dim ii = 0; ii < a; ++ii) {
@@ -477,7 +505,7 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
                         }
                 }
             // A east and B south, one hop, into the neighbour's pool.
-            if (c + 1 < C) {
+            if (c + 1 < C && !g.preload) {
                 const Dim east = node(r, c + 1);
                 const std::uint32_t reads = nA + (c + 2 < C ? 1 : 0);
                 for (Dim k = 0; k < Kt; ++k)
@@ -493,7 +521,7 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
                         act(mover(Role::SendE, t), x);
                     }
             }
-            if (r + 1 < R) {
+            if (r + 1 < R && !g.preload) {
                 const Dim south = node(r + 1, c);
                 const std::uint32_t reads = nB + (r + 2 < R ? 1 : 0);
                 for (Dim k = 0; k < Kt; ++k)

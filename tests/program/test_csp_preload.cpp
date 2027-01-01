@@ -5,6 +5,7 @@
 // refuse a preload that a level could not run as written (P1-P4, D4), L-B computes the values the
 // loaded program computes, and the tile-op trace replays them (step 1). L-T1 and L-T2 time it from
 // 0, with no leg, their residencies Seeded (step 2). L-CA places it in its slot before the run (step 3).
+// kpu-csp-gen --preload writes a matmul whose every input tile is preloaded where it is fed (step 4).
 //
 // Paths are relative to the project root; WORKING_DIRECTORY is CMAKE_SOURCE_DIR.
 //
@@ -13,6 +14,7 @@
 // ============================================================================
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <sw/kpu/cycle/system/run_distributed.hpp>
@@ -21,6 +23,7 @@
 #include <sw/kpu/program/csp/distributed_resource.hpp>
 #include <sw/kpu/program/csp/distributed_tileops.hpp>
 #include <sw/kpu/program/csp/distributed_transactional.hpp>
+#include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 #include <sw/kpu/program/csp/distributed_record.hpp>
@@ -30,6 +33,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -381,4 +385,112 @@ TEST_CASE("#1057: L-CA places a preload before the run, and its values are L-B's
     const sw::kpu::cycle::DistributedRun rh = sw::kpu::cycle::run_distributed(held, d, in);
     INFO(rh.failure);
     CHECK(rh.ok);
+}
+
+TEST_CASE("#1057: the generator's --preload puts every input tile where it is fed, and computes the loaded C",
+          "[program][csp][preload][gen]") {
+    namespace gen = csp::gen;
+    struct Case {
+        const char* name;
+        const char* deck;
+        std::function<void(gen::DistributedGemm&)> set;
+    };
+    const Case c = GENERATE(
+        Case{"2x2, 128 cubed in 64 x 64 tiles (the demo)", "tests/program/deploy/kpu_dmm_2x2.json",
+             [](gen::DistributedGemm& g) { g = {128, 128, 128, 64}; }},
+        Case{"2x2, sub-blocks", "tests/program/deploy/kpu_dmm_2x2.json",
+             [](gen::DistributedGemm& g) { g = {32, 64, 48, 16}; g.sub_rows = 1; g.sub_cols = 1; }},
+        Case{"2x2, a tile init", "tests/program/deploy/kpu_dmm_2x2.json",
+             [](gen::DistributedGemm& g) { g = {32, 32, 32, 16}; g.init = "bias"; }},
+        Case{"2x2, an fp32 linear: a bias and a relu (an epilogue vector)", "tests/program/deploy/kpu_dmm_2x2.json",
+             [](gen::DistributedGemm& g) {
+                 g = {32, 32, 32, 16};
+                 g.ab_type = g.c_type = "fp32";
+                 g.bias = true;
+                 g.act = "relu";
+             }},
+        // Each node's 2 x 2 C tiles in 1 x 2 sub-blocks: a column's chains are not consecutive, so its bias tile
+        // opens two runs of chains, and is fed twice from its preloaded slot.
+        Case{"2x2, a bias row fed twice a node", "tests/program/deploy/kpu_dmm_2x2.json",
+             [](gen::DistributedGemm& g) {
+                 g = {64, 64, 32, 16};
+                 g.init = "bias-row";
+                 g.sub_rows = 1;
+                 g.sub_cols = 2;
+             }},
+        Case{"4x4, a ragged bias row", "tests/program/deploy/kpu_dmm_4x4.json",
+             [](gen::DistributedGemm& g) { g = {30, 29, 7, 8}; g.init = "bias-row"; }},
+        Case{"1x1 s1, a bias and a per-channel requantization (three epilogue vectors)", "tests/program/deploy/kpu_dmm_1x1_s1.json",
+             [](gen::DistributedGemm& g) {
+                 g = {16, 32, 16, 16};
+                 g.c_type = "int8";
+                 g.acc_type = "int32";
+                 g.requant = "channels";
+                 g.bias = true;
+             }});
+    CAPTURE(c.name);
+    const platform::DeviceSpecification d = platform::read_spec_file(c.deck).device(0);
+    gen::DistributedGemm g;
+    c.set(g);
+    const csp::DistributedProgram ld = gen::generate_distributed_gemm(g, d);
+    g.preload = true;
+    const csp::DistributedProgram p = gen::generate_distributed_gemm(g, d);
+    {
+        std::string v;
+        for (const auto& x : csp::check_distributed(p, d)) v += x.rule + " " + x.message + "\n";
+        INFO(v);
+        CHECK(v.empty());
+    }
+    // Nothing is loaded or pushed but C: no DMA read, no hop east or south, no channel into an L3 but the
+    // drains' and C's north.
+    std::size_t feeds = 0;
+    for (const csp::MeshAction& a : p.actions) {
+        CHECK(a.kind != csp::MeshAction::Kind::Load);
+        if (a.kind == csp::MeshAction::Kind::Push) CHECK(a.tile.operand == "C");
+        feeds += a.kind == csp::MeshAction::Kind::Feed;
+    }
+    for (const csp::MeshChannel& ch : p.channels)
+        if (ch.to == csp::MeshChannel::To::L3)
+            CHECK((ch.from.role == csp::Role::Drain || ch.from.role == csp::Role::SendN));
+    // Every preload is a fed tile, read exactly as often as it is fed from its slot (the checker's D4 holds).
+    REQUIRE_FALSE(p.preloads.empty());
+    std::uint32_t reads = 0;
+    for (const csp::MeshPreload& pl : p.preloads) {
+        std::uint32_t fed = 0;
+        for (const csp::MeshAction& a : p.actions)
+            fed += a.kind == csp::MeshAction::Kind::Feed && a.from == pl.to && a.tile.to_string() == pl.tile.to_string();
+        CHECK(fed == pl.reads);
+        reads += pl.reads;
+    }
+    if (g.init == "bias-row" && g.m == 64)   // the case is the one it means to be: a bias tile fed twice
+        for (const csp::MeshPreload& pl : p.preloads)
+            if (pl.tile.operand == "b") CHECK(pl.reads == 2);
+    CHECK(reads == feeds);
+    // The same C as the loaded program's, bit for bit: the same gemms in the same order.
+    const TileProgram in = csp::distributed_inputs(ld, 5);
+    const std::vector<std::uint32_t> want = result(ld, in);
+    if (g.requant == "none") CHECK(want != std::vector<std::uint32_t>(want.size(), 0u));   // a requantized C can round to 0
+    CHECK(result(p, in) == want);
+    // L-CA, where it runs the loaded program: the preloaded one too, with L-B's values, and sooner.
+    if (sw::kpu::cycle::unsupported(ld, d).empty()) {
+        REQUIRE(sw::kpu::cycle::unsupported(p, d).empty());
+        const auto rl = sw::kpu::cycle::run_distributed(ld, d, in);
+        const auto rp = sw::kpu::cycle::run_distributed(p, d, in);
+        INFO(rp.failure);
+        REQUIRE(rp.ok);
+        CHECK(rp.mismatches.empty());
+        REQUIRE(rl.ok);
+        CHECK(rp.time < rl.time);
+    }
+}
+
+TEST_CASE("#1057: the generator's --preload refuses a node whose L3 cannot hold every tile it is fed",
+          "[program][csp][preload][gen]") {
+    // A 16 x 16 C with K 128 on one node: 8 A and 8 B tiles, with C's 2 slots, is 18 of its 16 slots. Loaded, two A
+    // and two B slots take turns; preloaded, a freed slot is never refilled, so each tile needs its own.
+    const platform::DeviceSpecification d = platform::read_spec_file(kDeck).device(0);
+    csp::gen::DistributedGemm g{16, 16, 128, 16};
+    REQUIRE_NOTHROW(csp::gen::generate_distributed_gemm(g, d));
+    g.preload = true;
+    CHECK_THROWS_WITH(csp::gen::generate_distributed_gemm(g, d), ContainsSubstring("a node needs 18 L3 slots, and the tile has 16"));
 }

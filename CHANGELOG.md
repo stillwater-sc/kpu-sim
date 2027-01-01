@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`kpu-csp-gen --algo matmul --preload`: every node starts at once** (#1057, step 4 of `docs/plans/csp-preload.md`).
+  - The generator preloads every input tile into a slot of the node that feeds it. That covers A,
+    B, the init and the epilogue vectors, each read by that node's feeds only.
+  - The preloaded program has no DMA loads, no pushes east or south, and no inbound channels. The
+    drains, C's path north and the stores are unchanged.
+  - A freed preloaded slot is never refilled, so each tile needs a slot of its own. The L3
+    capacity check counts them, and a shape that fits only when loaded is refused with the reason.
+  - On the 2 x 2 128-cubed matmul in 64 x 64 tiles, all four nodes' first STREAMs are at 202 ns,
+    against 442 to 626 ns loaded. L-CA finishes in 3074 cycles, against 3483 loaded.
+  - The matmul guide's rung 7 runs it. `check_matmul.py` counts a preloaded tile as arrived at 0.
+    The guide's table runs the 2 x 2 demo and the ragged 4 x 4 bias row preloaded, at every level,
+    with their chain checks.
+
 - **L-CA runs a csp 2 preload, and the records and checks accept it** (#1057, step 3 of `docs/plans/csp-preload.md`).
   - The plan lists each preload with the tag its feeds name. The run places each tile in its L3
     slot with `MeshSlots::place`, after the machine is built and before the recorders attach. The

@@ -766,7 +766,10 @@ if(KPU_BUILD_TESTS)
         "mesh2x2|kpu_dmm_2x2|--m,32,--n,64,--k,48,--tile,16"
         "mesh2x2_bias|kpu_dmm_2x2|--m,32,--n,64,--k,48,--tile,16,--init,bias"
         "mesh4x4|kpu_dmm_4x4|--size,64,--tile,16"
-        "mesh4x4_ragged|kpu_dmm_4x4|--m,30,--n,29,--k,7,--tile,8,--init,bias-row")
+        "mesh4x4_ragged|kpu_dmm_4x4|--m,30,--n,29,--k,7,--tile,8,--init,bias-row"
+        # Preloaded (#1057): every input tile in its node's L3 at 0, no DMA load, so every node starts at once.
+        "mesh2x2_preload|kpu_dmm_2x2|--size,128,--tile,64,--preload"
+        "mesh4x4_ragged_preload|kpu_dmm_4x4|--m,30,--n,29,--k,7,--tile,8,--init,bias-row,--preload")
     foreach(_r IN LISTS _mm_runs)
         string(REPLACE "|" ";" _f "${_r}")
         list(GET _f 0 _n)
@@ -820,6 +823,8 @@ if(KPU_BUILD_TESTS)
             set(_chain_results_one_tile 1)
             set(_chain_results_mesh2x2 24)
             set(_chain_results_mesh4x4 16)
+            set(_chain_results_mesh2x2_preload 4)     # chains that start at preloaded tiles (#1057)
+            set(_chain_results_mesh4x4_ragged_preload 16)
             if(DEFINED _chain_results_${_n})
                 add_test(NAME chain_check_matmul_${_n}
                     COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/chain_check.py ${_dir}
