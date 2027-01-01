@@ -5,7 +5,10 @@ breaks that invariant. A checker that passes everything is not a checker. The in
 off its clock breaks its path and its meeting both), so each case names the invariant it must fail and the ones it
 may also fail, and nothing else may fail.
 
-Usage: python3 test_aflow_check.py <clean-aflow-bundle>   (one with init rows: kpu-run --aflow on a bias-row matmul)
+Usage: python3 test_aflow_check.py <clean-aflow-bundle> [<contended-aflow-bundle>]
+  (the first with init rows: kpu-run --aflow on a bias-row matmul; the second, optional, a run whose L2 banks have a
+  clock with every read port taken, one by a reader other than the Streamer: a merge's partials, for A23. Without
+  it, the first serves both)
 
 SPDX-License-Identifier: MIT
 Copyright (c) 2024-2025 Stillwater Supercomputing, Inc.
@@ -1339,7 +1342,10 @@ class AflowCheckSelfTest(unittest.TestCase):
         self.fails("A23")
 
     def test_a_streamer_read_behind_another_reader_fails_A23(self):
-        # The bank's read ports full in a clock, one of them a Writeback's: a Streamer read cannot have waited then.
+        # The bank's read ports full in a clock, one of them a Writeback's: a Streamer read cannot have waited then. It
+        # needs such a clock, which the contended bundle has (the clean one may not: its BlockMovers read ahead).
+        self.b.close()
+        self.b = Bundle(CONTENDED)
         ports = self.b.node["l2"]["read_ports"]
         groups = {}
         for x in self.b.banks:
@@ -1781,4 +1787,5 @@ if __name__ == "__main__":
         print(__doc__)
         sys.exit(2)
     BUNDLE = Path(sys.argv.pop(1))
+    CONTENDED = Path(sys.argv.pop(1)) if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else BUNDLE
     unittest.main()

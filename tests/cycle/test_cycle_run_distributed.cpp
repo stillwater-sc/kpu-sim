@@ -2455,11 +2455,15 @@ TEST_CASE("run_distributed: the int8 array's full 64 x 64 int32 result, each row
     // An L2 row holds the array's side of int8 operands, 64 bytes; a result row of 64 int32 is 256 bytes, so it takes
     // 4 consecutive rows and the row never widens. The deck's slots hold the whole result tile: 256 rows of 64 bytes,
     // 16 KiB in L3. Two C tiles a node and K of two tiles, k outer: the chains interleave, so each C tile's second
-    // call merges into its partial in L2, the Combiner reading the partial's 4 rows a result row back.
+    // call merges into its partial in L2, the Combiner reading the partial's 4 rows a result row back. K's tile is 128:
+    // with 64, the two first calls can end in one phase faster than the L2 drains them, and the program is refused
+    // (test_cycle_result_drain.cpp).
     const DeviceSpecification d = deck("kpu_dmm_1x1.json");
     REQUIRE(d.cluster->compute_tile.l2.row_bytes == 64);
     REQUIRE(d.cluster->compute_tile.l2.rows_per_slot == 256);
-    const dist::DistributedProgram p = dist::gen::generate_distributed_gemm({64, 128, 128, 64}, d);
+    dist::gen::DistributedGemm wide{64, 128, 256, 64};
+    wide.tile_k = 128;
+    const dist::DistributedProgram p = dist::gen::generate_distributed_gemm(wide, d);
     REQUIRE(unsupported(p, d).empty());
     // The plan lays C over 4 rows a lane: its Result, its merge and its Drain's Writeback are 256 rows.
     const DistributedPlan plan = plan_distributed(p, d, in_order(p));
@@ -2495,6 +2499,8 @@ TEST_CASE("run_distributed: an init row and a vector op's lanes over 4 L2 rows e
     for (const std::string init : {"accumulate", "bias", "bias-row"}) {
         CAPTURE(init);
         dist::gen::DistributedGemm g{64, 128, 128, 64};
+        g.tile_k = 128;   // one call a C tile: with K's tile 64 the program cannot drain, and is refused
+                          // (test_cycle_result_drain.cpp)
         g.init = init;
         const dist::DistributedProgram p = dist::gen::generate_distributed_gemm(g, d);
         REQUIRE(unsupported(p, d).empty());

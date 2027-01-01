@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The BlockMover's second tile buffer: it reads the next dense Move's tile from L3 while it writes L2.**
+  - A column (transposed, B's) Move needs its whole tile in before its first row, and each Move's L3 request
+    waited for the Move before it to end. Now, once the head's tile is in, the next Move asks L3 for its tile.
+    Only its L2 writes wait for the slot's credit. `BlockMover::Config::tile_buffers` is 2 by default; 1 is the
+    old mover.
+  - The preloaded 2 x 2 128 x 128 x 1024 matmul at `--l2-buffers 2` takes 128 clocks a tile, not 196. The
+    arrays are busy 47% of the compute window, not 32%, and the L-CA run takes 4755 cycles, not 5766. Every
+    value is still L-B's.
+  - A Move read ahead starts its span with its L3 request, so one mover's Moves can overlap. The L3 slot's
+    credit names the Move that read it (dflow C1). The rungs move from 499 to 496 clocks and from 1936 to
+    1891, and the aflow spec record is re-recorded (its clocks stay 1098).
+- **The result-drain refusal also replays each reduction in the phase of the one before it.** Its fastest
+  schedule is not the worst. 64 x 128 x 128 with K's tile 64 on `kpu_dmm_1x1` would end its second C
+  tile 112 clocks after the first. That gap is inside the drain rule's window, so the replay moved it a
+  clock into the other phase. The faster mover ends it 160 clocks after, in the same phase, and column 0's
+  FIFO overflows at cycle 898. The replay now refuses it, and on that deck every refused case still faults.
+
 - **`kpu-csp-gen --l2-buffers <n>`: any number of rounds of L2 slots, 1 to 64** (it was 1 or 2).
   - Round k takes slot round k mod n. Each round takes A's, B's and the accumulators' slots, so a
     sub-block needs n times its slots, and the generator refuses a count the L2 cannot hold. With

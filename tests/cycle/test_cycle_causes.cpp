@@ -49,6 +49,7 @@ struct Tally {
     std::size_t drains = 0;         // Writeback data gates, checked
     std::size_t merges = 0;         // merges' slot gates, naming their partial's writer
     std::size_t lanes = 0;          // passes' lane gates, each naming the stream whose vector the lane holds
+    std::size_t read_ahead = 0;     // Moves read ahead (the second tile buffer), their credit after their start
 };
 
 // Every recorded cause on node `n`, against the item it names.
@@ -210,16 +211,27 @@ void check_node(const DmmMachine& m, const DmmProgram& prog, std::uint32_t n, Ta
             REQUIRE(gate.count(Gate::Order));
             CHECK(gate.at(Gate::Order)->by ==
                   (i > 0 ? EventRef{EventRef::Unit::Mover, p, static_cast<std::uint32_t>(i - 1)} : EventRef{}));
-            // It started in the clock the later of its order and credit gates opened.
-            Picoseconds latest = gate.at(Gate::Order)->at;
-            if (gate.count(Gate::Credit)) latest = std::max(latest, gate.at(Gate::Credit)->at);
-            CHECK(latest == bm->domain().edge(s.started));
+            // It started in the clock the later of its order and credit gates opened. A Move read ahead (the second tile
+            // buffer, block_mover.hpp) starts at its order gate, with its L3 request, and its slot's credit, a gate of
+            // its L2 writes, comes by its end.
+            const Picoseconds start = bm->domain().edge(s.started);
+            const bool ahead = s.kind == L2Action::Kind::Move && gate.count(Gate::Credit) && gate.at(Gate::Credit)->at > start;
+            if (ahead) {
+                CHECK(gate.at(Gate::Order)->at == start);
+                REQUIRE(s.completed);
+                CHECK(gate.at(Gate::Credit)->at <= bm->domain().edge(*s.completed));
+                ++tally.read_ahead;
+            } else {
+                Picoseconds latest = gate.at(Gate::Order)->at;
+                if (gate.count(Gate::Credit)) latest = std::max(latest, gate.at(Gate::Credit)->at);
+                CHECK(latest == start);
+            }
             if (s.kind == L2Action::Kind::Move) {
                 REQUIRE(gate.count(Gate::Credit));
                 const Cause& k = *gate.at(Gate::Credit);
                 CHECK(k.kind == CauseKind::Credit);
                 const std::uint32_t slot = l2.at(s.ticket).slot;
-                if (released(slot, bm->domain().edge(s.started), mover_holds_at_start(l2, slot, p))) {
+                if (released(slot, std::max(start, k.at), mover_holds_at_start(l2, slot, p))) {
                     REQUIRE(k.by);   // freed by a Release: its consumer done last started before the credit came
                     CHECK(started_at(k.by) <= k.at);
                     consumer_of(k.by, slot);
@@ -293,10 +305,14 @@ sw::kpu::program::record::DflowMeshRecord check_record(const dist::DistributedPr
     // Each event's data edges in, and its credit edges in.
     std::vector<std::vector<std::uint64_t>> data_in(r.events.size());
     std::vector<std::size_t> credits_in(r.events.size(), 0);
+    std::vector<std::vector<std::uint64_t>> credit_from(r.events.size());   // each event's credit openers
     for (const auto& c : r.causes) {
         const std::string k = rec::dflow8_cause_kinds().at(c.kind);
         if (k == "data") data_in[c.to].push_back(c.from);
-        else if (k == "credit") ++credits_in[c.to];
+        else if (k == "credit") {
+            ++credits_in[c.to];
+            credit_from[c.to].push_back(c.from);
+        }
     }
     // From a command that reads L2, back along data edges, to a DMA Load (dram -> l3).
     const auto reaches_dram = [&](std::uint64_t e) {
@@ -311,7 +327,7 @@ sw::kpu::program::record::DflowMeshRecord check_record(const dist::DistributedPr
         }
         return false;
     };
-    std::size_t chains = 0, moves = 0, stores = 0, reloads = 0, reload_credits = 0;
+    std::size_t chains = 0, moves = 0, stores = 0, reloads = 0, reload_credits = 0, reload_moves = 0;
     std::set<std::uint64_t> used_slots;   // the L3 slots a DMA Load filled before
     for (std::uint64_t e = 0; e < r.events.size(); ++e) {
         const auto& ev = r.events[e];
@@ -336,6 +352,14 @@ sw::kpu::program::record::DflowMeshRecord check_record(const dist::DistributedPr
                 ++reloads;
                 CHECK(credits_in[e] <= 1);
                 reload_credits += credits_in[e];
+                // From the slot's last reader: a Move out of that L3 slot (one read ahead names itself, not the Move
+                // writing L2 while it reads).
+                for (const std::uint64_t f : credit_from[e])
+                    if (kind(f) == "BLOCK_MOVE") {
+                        CHECK(layer(r.events[f].src) == "l3");
+                        if (r.events[f].src_addr != rec::DflowMeshRecord::kNone64) CHECK(r.events[f].src_addr == ev.dst_addr);
+                        ++reload_moves;
+                    }
             }
         }
     }
@@ -346,7 +370,8 @@ sw::kpu::program::record::DflowMeshRecord check_record(const dist::DistributedPr
     for (const std::size_t ai : executed) program_stores += p.actions.at(ai).kind == dist::MeshAction::Kind::Store ? 1 : 0;
     CHECK(stores == program_stores);
     CHECK(reload_credits == reloads);   // no Load's slot was last read by a Store's push, on these programs
-    UNSCOPED_INFO("chains " << chains << ", stores " << stores << ", reloads " << reloads);
+    UNSCOPED_INFO("chains " << chains << ", stores " << stores << ", reloads " << reloads << ", of them after a Move "
+                            << reload_moves);
     std::size_t streams = 0;
     for (const auto& c : r.causes) {
         const auto& to = r.events.at(c.to);
@@ -400,6 +425,8 @@ TEST_CASE("Causes: every gate names the item that opened it (#1023)", "[cycle][d
     if (which == "add") CHECK(t.result_slots > 0);   // its result slots are reused, each freed by its Writeback
     // On 1x1, K's two tiles: each C tile's second call merges into its first, in L2 (2x2 reduces each in the array).
     if (which == "gemm" && deck == "kpu_dmm_1x1") CHECK(t.merges > 0);
+    // On 1x1 the gemm's Moves reuse slots, so a Move read ahead can wait for its credit after it starts.
+    if (which == "gemm" && deck == "kpu_dmm_1x1") CHECK(t.read_ahead > 0);
 }
 
 TEST_CASE("Causes: the movement ladder's streams, passes and collects name their operands' writers (#1023)",

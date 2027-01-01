@@ -16,6 +16,7 @@
 
 #include "l3_bm_rig.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -151,6 +152,61 @@ TEST_CASE("A Release returns the slot's credit to its next producer: the engine'
     CHECK(mover_held);   // between the first Release and the Write
     CHECK(r.channel.peek(kDram + 0x1000, 256) == transposed16(a));
     CHECK(r.dma.holds(0));   // the last Release: no producer follows, so the engine's
+}
+
+TEST_CASE("The second tile buffer reads the next transposed Move's tile while this one writes L2: same values, sooner",
+          "[cycle][l3][blockmover][prefetch]") {
+    // Two transposed (B-like) Moves back to back into two L2 slots, then written back densely. A column row needs the
+    // whole tile in, so with one buffer the second Move's L3 read starts only when the first Move ends; with two it
+    // is read while the first writes its rows. The values are the same; the second Move ends sooner.
+    const std::vector<std::uint8_t> b0 = tile16(4), b1 = tile16(5);
+    const L3Program l3p{l3_load(0, kDram, 256), l3_load(1, kDram + 0x1000, 256), l3_read(0, 256), l3_read(1, 256),
+                        l3_write(2, 256), l3_write(3, 256), l3_store(2, kDram + 0x2000, 256),
+                        l3_store(3, kDram + 0x3000, 256), l3_release(0), l3_release(1), l3_release(2), l3_release(3)};
+    auto wb = [](std::uint32_t l2, MatrixID m, std::uint32_t l3) {
+        L2Action w = l2_writeback_dense(l2, tile(m, 0), at(l3), 16, 16, 1);
+        w.l3_slot = l3;
+        return w;
+    };
+    const L2Program l2p{l2_move_dense(0, tile(MatrixID::B, 0), at(0), 16, 16, 1, true),
+                        l2_move_dense(1, tile(MatrixID::A, 0), at(1), 16, 16, 1, true),
+                        wb(0, MatrixID::B, 2), wb(1, MatrixID::A, 3),
+                        l2_release(0, tile(MatrixID::B, 0)), l2_release(1, tile(MatrixID::A, 0))};
+    Cycle second_done[3] = {0, 0, 0};
+    for (const std::uint32_t buffers : {1u, 2u}) {
+        CAPTURE(buffers);
+        L3BmRig::Options o;
+        o.tile_buffers = buffers;
+        L3BmRig r(l3p, l2p, o);
+        r.channel.preload(kDram, b0);
+        r.channel.preload(kDram + 0x1000, b1);
+        REQUIRE(r.sim.run_until_idle(kLimit));
+        CHECK(r.channel.peek(kDram + 0x2000, 256) == transposed16(b0));
+        CHECK(r.channel.peek(kDram + 0x3000, 256) == transposed16(b1));
+        const auto& spans = r.bm.spans();
+        REQUIRE(spans.size() == 4);
+        for (std::size_t i = 0; i < 2; ++i) {   // each Move's data gate is recorded, read ahead or not
+            INFO("Move " << i);
+            CHECK(std::count_if(spans[i].causes.begin(), spans[i].causes.end(),
+                                [](const Cause& c) { return c.gate == Gate::Data; }) == 1);
+        }
+        REQUIRE(spans[1].completed);
+        second_done[buffers] = *spans[1].completed;
+    }
+    // Sooner by about the tile's L3 read (4 beats) and the request's latency.
+    CHECK(second_done[2] + 4 <= second_done[1]);
+}
+
+TEST_CASE("A BlockMover has one or two tile buffers", "[cycle][l3][blockmover][prefetch]") {
+    const L2Program l2p{l2_move_dense(0, tile(MatrixID::A, 0), at(0), 16, 16, 1, false), l2_release(0, tile(MatrixID::A, 0))};
+    for (const std::uint32_t bad : {0u, 3u}) {
+        CAPTURE(bad);
+        Simulator sim;
+        Domain& d = sim.add_domain(Domain::from_ghz("kpu", 1.0));
+        BlockMover::Config c{4, 16, 64, 64, 2, 8};
+        c.tile_buffers = bad;
+        CHECK_THROWS_WITH(BlockMover("bm", d, c, l2p), ContainsSubstring("the tile buffers 1 or 2"));
+    }
 }
 
 TEST_CASE("A BlockMover read that is not the program's next Read is a fault", "[cycle][l3][blockmover][join]") {
