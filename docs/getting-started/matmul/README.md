@@ -558,6 +558,46 @@ python3 docs/getting-started/matmul/check_matmul.py runs/matmul/mesh4x4_ragged
 Sixteen nodes, one C tile each, the last row and column ragged (30 = 3 × 8 + 6, 29 = 3 × 8 + 5), and a
 reduction shorter than one tile.
 
+### Rung 7: preloaded, so every node starts at once
+
+On a mesh, the loaded program's nodes start one after another. A node streams its first gemm only after
+its A tile arrives from the west and its B tile from the north, one hop at a time. On the 2 × 2 128³
+matmul in 64 × 64 tiles, the four nodes' first STREAMs are at 442, 466, 602 and 626 ns. `--preload`
+puts every input tile in the L3 of each node that feeds it before the run starts (csp 2's `preload`
+statement, #1057). The program then has no DMA load, no push east or south, and no inbound channel.
+The result path (the drains, C north, the stores) is unchanged.
+
+```bash
+build/tools/csp-gen/kpu-csp-gen --algo matmul --size 128 --tile 64 --preload \
+    --target tests/program/deploy/kpu_dmm_2x2.json -o runs/matmul/mesh2x2_preload.csp
+build/tools/kpu-run/kpu-run --program runs/matmul/mesh2x2_preload.csp \
+    --deploy tests/program/deploy/kpu_dmm_2x2.json --run-dir runs/matmul/mesh2x2_preload
+python3 docs/getting-started/matmul/check_matmul.py runs/matmul/mesh2x2_preload
+python3 tools/trace/chain_check.py runs/matmul/mesh2x2_preload      # each chain ends at preloaded tiles
+```
+
+The program's head now lists each node's tiles, in slots of its own:
+
+```
+  preload A[0,0] to l3[0]:0 reads 1;
+  preload B[0,0] to l3[0]:2 reads 1;
+  preload A[0,1] to l3[0]:1 reads 1;
+  preload B[1,0] to l3[0]:3 reads 1;
+```
+
+All four nodes' first STREAMs are at 202 ns, and L-CA finishes in 3074 cycles, against 3483 loaded.
+Preloading is harness work: a preloaded tile costs nothing in the run. So it measures the array and
+its feeds, not the DRAM and the mesh. A slot that a preload fills is never refilled, so every tile a
+node feeds needs a slot of its own, where the loaded program takes turns in two. Some shapes fit loaded
+and not preloaded. A 16 × 16 C with K 128 in 16 × 16 tiles on one node needs 18 of its 16 slots. The
+generator then picks K's tile longer, as it does for a schedule it cannot place:
+
+```
+kpu-csp-gen: K's tile is 32, not --tile's 16: a shorter one is not placed (distributed gemm 16x16x128 on "dmm1x1": a node needs 18 L3 slots, and the tile has 16)
+```
+
+With `--tile-k 16` given, it refuses instead.
+
 ### What the generator refuses
 
 The generator checks the schedule against the deck and refuses, with the reason, what does not fit:
@@ -615,7 +655,7 @@ first rung where the records diverge.
 
 Every run in this guide is a CTest: generated, run from an empty run directory, its run directory
 checked, its answer checked by `check_matmul.py`, and its `trace.tileops` replayed; and the checker's
-self-test runs on the 2 × 2 run. The one-tile run records `aflow/`, which `aflow_check.py` checks (with
+self-test runs on the 2 × 2 run. The preloaded rung runs twice: as above, and as rung 6 with `--preload`. The one-tile run records `aflow/`, which `aflow_check.py` checks (with
 the narrowest slack quoted in section 5) and the PE-array view's data layer is held to.
 That last check runs under Node.js: put `node` on PATH, or it skips.
 
