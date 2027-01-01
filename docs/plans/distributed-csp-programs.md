@@ -175,6 +175,12 @@ sequencer: the leaf Calls' releases pace everything above them.
   row by row from the rows of E that the int32 vector idx names, read at run time. `store Z[i,j] scatter
   W by jdx` writes them to W's. The mesh moves only the tile, in the pattern the program states.
 
+- **A preload is the harness's (#1057).** `preload A[0,0] to l3[1]:0 reads 1;`, a declaration after the channels,
+  puts an input tile in an L3 slot at time 0, as if its Load had finished before the run: no DRAM read, no channel, no
+  process, no credit. Every level seeds it before the program's first action. Its slot belongs to no channel, so no
+  action can write it again; its last read frees it and credits no one. `docs/plans/csp-preload.md` has the rules (P1-P4)
+  and the steps.
+
 ### 3.3 The checker
 
 A static check, run on every generated program before any simulation:

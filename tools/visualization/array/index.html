@@ -41,7 +41,9 @@
   tiles interleaving on a column show as two colours, one a phase; a row is written into the L2 when every column of
   its tile holds it at the head, marked above. In the array schedule, each tile's rows-written span, in its colour.
     hover: a column's FIFOs, tile by tile, and the rows written into the L2 that clock
-    keys: left / right one clock, shift: to the next clock with activity, space: play
+    keys: left / right one clock, shift: to the next clock with activity, space: play, [ and ]: slower and faster
+  PLAY (#1052) runs at the speed chosen (clocks a second; ?speed=, default 8), from the first clock with activity to
+  the last, and with "skip idle" (?skip=0 turns it off) goes straight past a stretch with nothing recorded.
 
   A run that stopped on a fault opens at its clock, the PE it names outlined.
 
@@ -110,6 +112,8 @@ canvas { display: block; }
   <button id="prevAct" title="the previous clock with activity (shift + left)">◄◄</button>
   <button id="prev" title="one clock back (left)">◄</button>
   <button id="play" title="play (space)">▶</button>
+  <label title="clocks a second ([ slower, ] faster)">speed <select id="speed"></select></label>
+  <label title="play goes straight past clocks with nothing recorded"><input type="checkbox" id="skip" checked> skip idle</label>
   <button id="next" title="one clock on (right)">►</button>
   <button id="nextAct" title="the next clock with activity (shift + right)">►►</button>
   <input type="range" id="slider" min="0" max="0" value="0" aria-label="clock">
@@ -304,17 +308,61 @@ $("jump").onchange = e => { if (e.target.value !== "") setClock(e.target.value, 
 $("play").onclick = togglePlay;
 for (const id of ["showA", "showB", "showC", "showV", "zoom"]) $(id).oninput = () => drawArray();
 $("idle").oninput = () => drawSchedule();
-$("node").onchange = e => { S.cmd = null; openNode(S.m.nodes.find(n => String(n.node) === e.target.value), false); };
-function togglePlay() {
-  if (S.playing) { clearInterval(S.playing); S.playing = null; $("play").textContent = "▶"; return; }
-  $("play").textContent = "❚❚";
-  S.playing = setInterval(() => { if (!S.N || S.t >= S.N.to) return togglePlay(); setClock(S.t + 1, true); }, 120);
+$("node").onchange = e => { S.cmd = null; pause(); openNode(S.m.nodes.find(n => String(n.node) === e.target.value), false); };
+// Play (#1052): each animation frame advances the clock by the wall time since the last at S.speed clocks a second,
+// and draws the clock it lands on. A clock moved by hand while playing (a step, the slider) carries play on from there.
+function pause() {
+  if (!S.playing) return;
+  cancelAnimationFrame(S.playing.raf);
+  S.playing = null;
+  $("play").textContent = "▶";
 }
+function togglePlay() {
+  if (S.playing) return pause();
+  if (!S.N) return;
+  const start = AD.playStart(S.act, S.N, S.t), last = AD.playSpan(S.act, S.N).last;
+  const P = S.playing = { p: start, t: start, last, prev: null, raf: 0 };
+  $("play").textContent = "❚❚";
+  setClock(start, true);
+  const frame = now => {
+    if (S.playing !== P) return;
+    if (S.t !== P.t) P.p = P.t = S.t;   // moved by hand
+    if (P.prev !== null) {
+      const a = AD.advance(S.act, P.p, now - P.prev, S.speed, P.last, S.skip);
+      P.p = a.p;
+      if (a.t !== S.t) { P.t = a.t; setClock(a.t, true); }
+      if (a.done) return pause();
+    }
+    P.prev = now;
+    P.raf = requestAnimationFrame(frame);
+  };
+  P.raf = requestAnimationFrame(frame);
+}
+// The speed and the skip, kept in the URL (the other parameters as they are).
+function keepPlayState() {
+  const q = new URLSearchParams(location.search);
+  q.set("speed", String(S.speed));
+  if (S.skip) q.delete("skip"); else q.set("skip", "0");
+  history.replaceState(null, "", location.pathname + "?" + q.toString().replace(/%2F/gi, "/") + location.hash);
+}
+function setSpeed(v) {
+  S.speed = AD.speedOf(v);
+  $("speed").value = String(S.speed);
+  keepPlayState();
+}
+S.speed = AD.speedOf(params.get("speed"));
+S.skip = params.get("skip") !== "0";
+$("speed").innerHTML = AD.SPEEDS.map(v => '<option value="' + esc(v) + '">' + esc(v) + " clocks/s</option>").join("");
+$("speed").value = String(S.speed);
+$("skip").checked = S.skip;
+$("speed").onchange = e => setSpeed(e.target.value);
+$("skip").onchange = e => { S.skip = e.target.checked; keepPlayState(); };
 document.addEventListener("keydown", e => {
   if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
   if (e.key === "ArrowLeft") { e.shiftKey ? $("prevAct").onclick() : setClock(S.t - 1, true); e.preventDefault(); }
   else if (e.key === "ArrowRight") { e.shiftKey ? $("nextAct").onclick() : setClock(S.t + 1, true); e.preventDefault(); }
   else if (e.key === " ") { togglePlay(); e.preventDefault(); }
+  else if (e.key === "[" || e.key === "]") { setSpeed(AD.nextSpeed(S.speed, e.key === "]" ? 1 : -1)); e.preventDefault(); }
 });
 
 // ------------------------------------------------------------------ the array schedule (#879)

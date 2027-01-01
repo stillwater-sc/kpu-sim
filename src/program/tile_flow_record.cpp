@@ -94,7 +94,7 @@ TileFlowRecord build_csp2_record(const csp::DistributedProgram& p, const csp::Di
                           " exceeds 2^53 cycles, which the f64 time columns cannot hold exactly");
 
     // ---- stations: DRAM and the DMA buffers, then each node's L3, L2, L1 and compute tile. Each L3 and L2 holds
-    // the slots the program's channels own there. A node's L1 is modelled when the program states its stations (#962),
+    // the slots the program's channels own there, and an L3 its preloads' too. A node's L1 is modelled when the program states its stations (#962),
     // its capacity the stations it names there; otherwise it is the implicit Streamer's, not modelled.
     const Dim nodes = std::max<Dim>(1, p.node_count());
     std::vector<std::uint64_t> l3_cap(nodes, 0), l2_cap(nodes, 0);
@@ -105,6 +105,10 @@ TileFlowRecord build_csp2_record(const csp::DistributedProgram& p, const csp::Di
             cap = std::max<std::uint64_t>(cap, std::uint64_t{s} + 1);
         }
     }
+    // A preload's slot (#1057) belongs to no channel, and holds a residency all the same (CodeRabbit on #1060).
+    for (const csp::MeshPreload& pl : p.preloads)
+        if (pl.to.pool == csp::SlotRef::Pool::L3 && pl.to.node < nodes)
+            l3_cap[pl.to.node] = std::max<std::uint64_t>(l3_cap[pl.to.node], std::uint64_t{pl.to.slot} + 1);
     // The L1 stations a program names per node (#962): each lane and receiver its actions write or read.
     std::vector<std::uint64_t> l1_cap(nodes, 0);
     {
@@ -256,7 +260,7 @@ TileFlowRecord build_csp2_record(const csp::DistributedProgram& p, const csp::Di
             continue;
         }
         if (hd.slot.pool == csp::SlotRef::Pool::L3) {
-            rec.residency.push_back({tile_id(hd.tile), l3(n), hd.t0, hd.t1, static_cast<std::uint8_t>(hd.held ? Residency::Held : 0),
+            rec.residency.push_back({tile_id(hd.tile), l3(n), hd.t0, hd.t1, static_cast<std::uint8_t>((hd.held ? Residency::Held : 0) | (hd.seeded ? Residency::Seeded : 0)),
                                      static_cast<std::uint32_t>(n), hd.slot.slot, hd.slot.slot % rec.l3_banks});
         } else {
             // A result's slot is drained, never fed; an operand's copy is fed once; a staged copy, by every call; a copy

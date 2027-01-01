@@ -349,6 +349,7 @@ inline std::vector<LegPath> decompose(const DistributedProgram& p, const TilePro
     for (const MeshProcess& pr : p.processes)
         for (const std::size_t k : pr.actions) owner[k] = pr.id;
     std::map<SlotRef, TileCoord> held;              // what each slot holds, at this point in the order
+    for (const MeshPreload& pl : p.preloads) held[pl.to] = pl.tile;   // from time 0, with no leg (#1057)
     std::map<SlotRef, std::uint32_t> merges_left;   // a result's accumulating calls still to come
 
     // Each element at its operand's width, padded to whole beats, as L-T1 and L-CA size it (#786, #415).

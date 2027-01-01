@@ -163,6 +163,7 @@ public:
         bool held = false;
         std::uint32_t reads = 0;        // the reads it served: an L2 copy's feeds, its reuse count
         bool result = false;            // an L2 result's slot (a call's), not an operand's copy
+        bool seeded = false;            // a preload's (#1057): in its slot from time 0, delivered by no leg
     };
     struct Summary {
         Cycle makespan = 0;
@@ -187,6 +188,9 @@ public:
         p_ = &p;
         shapes_ = &inputs;
         reset();
+        // The preloads (#1057): each slot holds its tile from time 0, ready and taken at 0, with no leg of its own. Its
+        // hold is seeded (Residency::Seeded): the record says nothing delivered it.
+        for (const MeshPreload& pl : p.preloads) fill(pl.to, pl.tile, pl.reads, 0, 0).seeded = true;
         for (const std::size_t i : executed) step(i);
         for (Chain& c : chains_)
             if (!c.closed) close_chain(c);
@@ -323,6 +327,7 @@ private:
         Cycle taken = 0;                // when its slot's credit was taken: the filling leg's start
         std::uint32_t reads_served = 0;
         bool result = false;
+        bool seeded = false;            // a preload's (#1057)
     };
     std::map<SlotRef, Slot> live_;
     std::map<SlotRef, Cycle> free_;     // a slot's credit returns: the last read of its previous residency
@@ -457,6 +462,7 @@ private:
         h.held = held;
         h.reads = l.reads_served;
         h.result = l.result;
+        h.seeded = l.seeded;
         holds_.push_back(h);
     }
     const Slot& slot(const SlotRef& s) const {

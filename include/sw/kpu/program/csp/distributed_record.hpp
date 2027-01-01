@@ -67,6 +67,8 @@ public:
         }
         for (const MeshProcess& pr : p.processes)
             for (std::size_t ai : pr.actions) owner_[ai] = &pr;
+        for (const MeshPreload& pl : p.preloads)   // #1057: the tiles in L3 before the run, the program's declared inputs
+            r_.preloads.push_back({tile(pl.tile), static_cast<std::uint32_t>(pl.to.node), pl.to.slot, pl.reads});
         // Into dflow7_processes(): dma, bm, str (a stated stream, #962), cf, cmb (a collect).
         const auto proc_of = [](MeshAction::Kind k) -> std::uint8_t {
             switch (k) {

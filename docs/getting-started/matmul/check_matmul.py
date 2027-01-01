@@ -234,6 +234,9 @@ def check_order(m, T, text, fails, checked):
     slot_c = {}         # L2 slot -> the C tile accumulating in it
     last_call = {}      # C tile -> (the last call into it so far, whether it drained into L2)
     n_checked = 0
+    # A preloaded tile (#1057) is in its node's L3 from 0: the manifest lists it, and the run has no load for it.
+    for p in m.get("preloads", []):
+        arrived[(name(p["tile"]), p["node"])] = 0
 
     def need(t, s, when, what, after, how):
         nonlocal n_checked

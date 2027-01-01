@@ -7,6 +7,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`kpu-csp-gen --algo matmul --preload`: every node starts at once** (#1057, step 4 of `docs/plans/csp-preload.md`).
+  - The generator preloads every input tile into a slot of the node that feeds it. That covers A,
+    B, the init and the epilogue vectors, each read by that node's feeds only.
+  - The preloaded program has no DMA loads, no pushes east or south, and no inbound channels. The
+    drains, C's path north and the stores are unchanged.
+  - A freed preloaded slot is never refilled, so each tile needs a slot of its own. The L3
+    capacity check counts them, and a shape that fits only when loaded is refused with the reason.
+  - On the 2 x 2 128-cubed matmul in 64 x 64 tiles, all four nodes' first STREAMs are at 202 ns,
+    against 442 to 626 ns loaded. L-CA finishes in 3074 cycles, against 3483 loaded.
+  - The matmul guide's rung 7 runs it. `check_matmul.py` counts a preloaded tile as arrived at 0.
+    The guide's table runs the 2 x 2 demo and the ragged 4 x 4 bias row preloaded, at every level,
+    with their chain checks.
+
+- **L-CA runs a csp 2 preload, and the records and checks accept it** (#1057, step 3 of `docs/plans/csp-preload.md`).
+  - The plan lists each preload with the tag its feeds name. The run places each tile in its L3
+    slot with `MeshSlots::place`, after the machine is built and before the recorders attach. The
+    slot holds its elements padded to the 64-byte beat, as a DMA load would have written it: ready
+    at 0, written by no event, its last read returning no credit.
+  - On the 4 x 4 int8 matmul, L-CA runs in 131 cycles against 148 loaded, and every tile it leaves
+    in L3, L2 and DRAM matches L-B's.
+  - The `.dflow` manifest lists the program's preloads (`preloads`: tile, node, slot, reads). The
+    key is written only when there are preloads, so other records are unchanged.
+  - `dflow_mesh_check`'s new P1: each preload's L3 slot holds its tile from 0, written by no event.
+    Every L3 residency no event wrote must be a declared preload's.
+  - The chain rule (the debug server's `chains`, and `chain_check.py`) completes a chain at a read
+    of a declared preload, as at a DMA Load. Each result reports its DMA-load and preload ends.
+  - `kpu_run_csp2_preload_run_dir` now runs L-CA too, and ctest checks its `.dflow`, chains and `.mflow`.
+
+- **L-T1 and L-T2 time a csp 2 preload** (#1057, step 2 of `docs/plans/csp-preload.md`).
+  - Each preloaded slot holds its tile from time 0, ready and taken at 0, with no leg. A feed of
+    it may start at once, and the values applied in the timed order match L-B's.
+  - The `.tflow` residency of a preloaded slot is `Seeded`, the flag's first writer. TF9 accepts
+    it as filled by no DMA, and refuses the record without the flag.
+  - `tests/program/csp2/matmul_int8_4_preload.csp` is the preloaded 4 x 4 int8 matmul. `kpu-run
+    --run-dir` runs it at L-T1 and L-T2, and `tflow_check` checks both records.
+  - L-CA refused a preload as not run until step 3.
+
+- **csp 2's `preload`: an input tile in L3 at time 0** (#1057, step 1 of `docs/plans/csp-preload.md`).
+  - `preload A[0,0] to l3[1]:0 reads 1;` is a declaration after the channels. It puts the tile in
+    the slot as if its Load had finished before the run, with no DRAM read, no channel, no process
+    and no credit. It is harness-only: it lets a schedule start with its operands already in L3.
+  - The structure refuses:
+    - a preload of anything but an input's tile (P1);
+    - a preload into anything but an L3 slot on the mesh (P2);
+    - a slot a channel owns, whose sender holds its credit from the start, or a slot preloaded twice (P3).
+    Since every L3 write goes through a channel that owns its slot, no action can write a preloaded slot (P4).
+  - The checker counts the preload as its slot's write: its reads, and the slot within its node's capacity (D4).
+  - L-B seeds it before the first action, from the inputs. The tile-op trace records it as an
+    `L3_LOAD` before the first action's ops, and the replay agrees.
+  - L-T1, L-T2 and L-CA refused a program with a preload as not run, until steps 2 and 3 timed and placed it.
+
 ### Removed
 
 - **The `KPUL0` magic and the `--emit-l0*` flags** (#837's compatibility window, now closed).
@@ -179,6 +232,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The PE-array view plays at a chosen speed** (#1052). Play was one clock each 120 ms, fixed: the 1x1 int8 matmul
+  128 x 128 x 256 at 64 tiles (7,973 clocks) took 16 minutes to watch.
+  - **Speed:** 1, 8, 30, 120, 500 or 2000 clocks a second, from a select or the `[` and `]` keys. The URL keeps it
+    (`speed=`, default 8, the old pace).
+  - **The span:** play runs from the first clock with activity to the last. Pressed at the end, it starts again from
+    the first.
+  - **Skip idle** (on by default; `skip=0`): play goes straight past clocks with nothing recorded. The 1x1 run above
+    has 2,803 of them before its first activity, and a stretch of 456 later.
+  - **Each animation frame** advances the clock by the wall time since the last, carrying the fraction, so the rate
+    holds at any frame rate. A clock moved by hand while playing carries play on from there.
 - **The result drain measured on `kpu_dmm_1x1`** (#1025, a follow-up of #953 and #1018). `test_cycle_result_drain`
   runs 64 x 64 int32 result tiles in chains of 1, 2 and 4 C tiles, with K's tile 64, 128 and 256. The pre-run refusal
   is off, so the machine shows a fault, or its absence, for itself.

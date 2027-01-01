@@ -255,6 +255,24 @@ inline TileProgram distributed_tileops(const DistributedProgram& p, const TilePr
         d.outputs = {y};
         t.push(d);
     };
+    // The preloads (#1057): each an L3_LOAD before the first action, as if its Load had run first, so the replay holds
+    // the tile where L-B does. Its value is DRAM's first version: nothing has been stored before the run.
+    for (const MeshPreload& pl : p.preloads) {
+        Live l;
+        l.tile = pl.tile;
+        l.reads_left = pl.reads;
+        l.held = pl.reads == 0;
+        l.version = ver[pl.tile.to_string()];
+        if (live.count(pl.to)) throw TileOpsTraceError(who + "preload " + pl.tile.to_string() + ": " + pl.to.to_string() + " is preloaded twice");
+        one_copy(pl.to, pl.tile);
+        live[pl.to] = l;
+        TileOp op;
+        op.kind = TileOpKind::L3Load;
+        op.outputs = {pl.tile};
+        op.l3 = l3_of(pl.to);
+        if (pl.line > 0) op.label = "line " + std::to_string(pl.line);
+        t.push(op);
+    }
     for (const std::size_t ai : executed) {
         const MeshAction& a = p.actions.at(ai);
         const std::string w = "action " + std::to_string(ai) + " (" + a.tile.to_string() + "): ";

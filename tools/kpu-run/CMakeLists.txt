@@ -766,7 +766,10 @@ if(KPU_BUILD_TESTS)
         "mesh2x2|kpu_dmm_2x2|--m,32,--n,64,--k,48,--tile,16"
         "mesh2x2_bias|kpu_dmm_2x2|--m,32,--n,64,--k,48,--tile,16,--init,bias"
         "mesh4x4|kpu_dmm_4x4|--size,64,--tile,16"
-        "mesh4x4_ragged|kpu_dmm_4x4|--m,30,--n,29,--k,7,--tile,8,--init,bias-row")
+        "mesh4x4_ragged|kpu_dmm_4x4|--m,30,--n,29,--k,7,--tile,8,--init,bias-row"
+        # Preloaded (#1057): every input tile in its node's L3 at 0, no DMA load, so every node starts at once.
+        "mesh2x2_preload|kpu_dmm_2x2|--size,128,--tile,64,--preload"
+        "mesh4x4_ragged_preload|kpu_dmm_4x4|--m,30,--n,29,--k,7,--tile,8,--init,bias-row,--preload")
     foreach(_r IN LISTS _mm_runs)
         string(REPLACE "|" ";" _f "${_r}")
         list(GET _f 0 _n)
@@ -820,6 +823,8 @@ if(KPU_BUILD_TESTS)
             set(_chain_results_one_tile 1)
             set(_chain_results_mesh2x2 24)
             set(_chain_results_mesh4x4 16)
+            set(_chain_results_mesh2x2_preload 4)     # chains that start at preloaded tiles (#1057)
+            set(_chain_results_mesh4x4_ragged_preload 16)
             if(DEFINED _chain_results_${_n})
                 add_test(NAME chain_check_matmul_${_n}
                     COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/chain_check.py ${_dir}
@@ -1048,6 +1053,30 @@ if(KPU_BUILD_TESTS)
             COMMAND ${KPU_PYTHON3} ${_tflow_check} ${_v3_bundle})
         add_test(NAME tflow_check_selftest
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_tflow_check.py ${_v3_bundle})
+        # A preload (#1057 step 2): the preloaded matmul's L-T1 and L-T2 records. Each preloaded slot's residency is
+        # Seeded, which TF9 accepts as filled by no DMA; without the flag TF9 refuses it (nothing filled the slot).
+        set(_preload_dir ${CMAKE_CURRENT_BINARY_DIR}/runs/csp2_preload)
+        add_test(NAME kpu_run_csp2_preload_run_dir
+            COMMAND ${CMAKE_COMMAND}
+                -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_4_preload.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json$<SEMICOLON>--run-dir$<SEMICOLON>${_preload_dir}
+                -DEXPECT_CODE=0
+                -DMUST_MATCH=every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B.s.*L-T1.s.values,.applied.in.its.timed.order,.match.L-B.s.*L-T2.s.values,.applied.in.its.timed.order,.match.L-B.s
+                -DMUST_NOT_MATCH=FAILED
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_csp2_preload_run_dir PROPERTIES LABELS "program;driver;csp2;v0.11"
+                             FIXTURES_SETUP csp2_preload_run_dir)
+        add_test(NAME tflow_check_csp2_preload_lt1 COMMAND ${KPU_PYTHON3} ${_tflow_check} ${_preload_dir}/tflow)
+        add_test(NAME tflow_check_csp2_preload_lt2 COMMAND ${KPU_PYTHON3} ${_tflow_check} ${_preload_dir}/lt2.tflow)
+        set_tests_properties(tflow_check_csp2_preload_lt1 tflow_check_csp2_preload_lt2 PROPERTIES
+                             LABELS "program;trace;csp2;v0.11" FIXTURES_REQUIRED csp2_preload_run_dir)
+        # Step 3: its L-CA record. P1 finds each preload's slot placed from 0 by no event; its chain starts at them.
+        add_test(NAME dflow_check_csp2_preload COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/dflow_check.py ${_preload_dir}/dflow)
+        add_test(NAME chain_check_csp2_preload
+            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/chain_check.py ${_preload_dir} --results 1)
+        add_test(NAME mflow_check_csp2_preload COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/mflow_check.py ${_preload_dir}/mem.mflow)
+        set_tests_properties(dflow_check_csp2_preload chain_check_csp2_preload mflow_check_csp2_preload PROPERTIES
+                             LABELS "program;cycle;trace;csp2;v0.11" FIXTURES_REQUIRED csp2_preload_run_dir)
         # The viewer (#286 step 4): pack a real bundle, refuse a non-bundle, parse the script.
         add_test(NAME tileflow_viewer_smoke
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/tileflow/test_viewer.py
@@ -1088,8 +1117,9 @@ if(KPU_BUILD_TESTS)
                                  LABELS "program;cycle;ladder;chain_check;v0.11")
         endforeach()
         add_test(NAME chain_check_selftest
-            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_chain_check.py ${CMAKE_CURRENT_BINARY_DIR}/runs/ladder)
-        set_tests_properties(chain_check_selftest PROPERTIES FIXTURES_REQUIRED ladder_records_run
+            COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_chain_check.py ${CMAKE_CURRENT_BINARY_DIR}/runs/ladder
+                    ${_preload_dir})
+        set_tests_properties(chain_check_selftest PROPERTIES FIXTURES_REQUIRED "ladder_records_run;csp2_preload_run_dir"
                              LABELS "program;cycle;ladder;chain_check;v0.11")
         # The Station view (#1023 step 6) over the server's windows of recorded runs: a ladder rung on one node and on
         # a 2x2 mesh, the pass and the collect, and the matmul guide's three (stations.js under Node; skips without it).

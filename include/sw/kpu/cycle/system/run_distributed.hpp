@@ -147,6 +147,15 @@ struct DistributedPlan {
     DmmProgram program;
     DistributedLayout layout;
     std::vector<std::uint32_t> store_engine;   // per action: the engine of a Store (else unused)
+    // The program's preloads (#1057), each a tile placed in its node's L3 slot before the run, with no producer.
+    struct Preloaded {
+        TileCoord tile;
+        Dim node = 0;
+        std::uint32_t slot = 0, reads = 0;
+        std::uint64_t key = 0;        // the machine's tile tag, the one its feeds name
+        std::uint32_t bytes = 0;      // padded to whole beats, as a DMA load of it would have written the slot
+    };
+    std::vector<Preloaded> preloads;
 };
 
 class DistributedUnsupported : public std::invalid_argument {
@@ -706,6 +715,14 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& source, 
         m.rows = static_cast<std::uint32_t>(sh.rows);
         return m;
     };
+
+    // The preloads (#1057): interned before any process names their tiles, so a feed names the tag the slot holds.
+    for (const dist::MeshPreload& pl : p.preloads) {
+        // A caller may plan without validate_structure (P1 refuses this): refused here, not a null operand's bytes.
+        if (!p.operand(pl.tile.operand))
+            return refuse("preload " + pl.tile.to_string() + " names " + pl.tile.operand + ", which is not a declared operand");
+        out.preloads.push_back({pl.tile, pl.to.node, pl.to.slot, pl.reads, L.tile_key(pl.tile), bytes_of(pl.tile)});
+    }
 
     out.program.nodes.resize(p.node_count());
     out.program.engines.resize(engines);
@@ -1457,6 +1474,17 @@ inline DistributedRun run_distributed(const dist::DistributedProgram& p, const p
                 for (std::uint32_t e = 0; e < d.dma.engines; ++e)
                     m.channel(e).preload(L.in_base.at(op.name) + L.index(op, t) * L.stride.at(op.name), b);
             }
+    }
+
+    // Every preload in its L3 slot (#1057), before the recorders attach: READY at time 0, written by no item, its last
+    // read freeing the slot with no credit to return. Its bytes are what a DMA load would have left there: the tile's
+    // elements, then zeros to the beat.
+    for (const DistributedPlan::Preloaded& pl : plan.preloads) {
+        const dist::MeshOperand& op = *p.operand(pl.tile.operand);
+        std::vector<std::uint8_t> b = DistributedLayout::bytes(
+            program::csp::extract_tile(inputs.operand(op.name), pl.tile.ti, pl.tile.tj), DistributedLayout::width(op.type));
+        b.resize(pl.bytes, 0);
+        m.node(static_cast<std::uint32_t>(pl.node)).l3().place(pl.slot, pl.key, std::move(b), pl.reads);
     }
 
     if (hooks && hooks->before) hooks->before(m);

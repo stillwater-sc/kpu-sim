@@ -195,7 +195,9 @@ them (`--aflow node=…`). It never shows a blank.
 
 `chain?event=&dir=back|fwd|both&depth=` walks `causes.bin`. A result tile's **complete chain**:
 
-- **Backward:** every operand tile reaches DRAM, or an input the program declares.
+- **Backward:** every operand tile reaches DRAM, or an input the program declares. Since #1057 that includes a
+  tile the program preloads into L3 (`preload A[0,0] to l3[1]:0 reads 1;`): the chain starts at a read of it, when the
+  record's manifest lists it (`preloads`) and its L3 residency was written by no event and arrived at 0.
 - **Forward:** every result tile reaches L3, and DRAM if the program stores it.
 - **No gate held for something other than its cause:** if an event's last gate is Order or Credit, it waited on the
   machine, not on its data. That is a bubble, and it is reported with its cost in clocks.

@@ -495,6 +495,42 @@ function nextActive(clocks, t, dir) {
   return i >= 0 ? clocks[i] : null;
 }
 
+// Playback (#1052): clocks a second of the wall, from the first clock with activity to the last. The default is the
+// old fixed pace (a clock each 120 ms, about 8 a second).
+const SPEEDS = [1, 8, 30, 120, 500, 2000];
+const DEFAULT_SPEED = 8;
+function speedOf(v) {
+  const n = Number(v);
+  return SPEEDS.includes(n) ? n : DEFAULT_SPEED;
+}
+// The speed one step up (dir > 0) or down from `speed`, held at the ends.
+function nextSpeed(speed, dir) {
+  const i = SPEEDS.indexOf(speedOf(speed));
+  return SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, i + (dir > 0 ? 1 : -1)))];
+}
+// The clocks play runs over: the first and last with activity, or the record's ends when it has none.
+function playSpan(clocks, N) {
+  return clocks.length ? { first: clocks[0], last: clocks[clocks.length - 1] } : { first: N.from, last: N.to };
+}
+// Where play starts from t: t itself inside the span, else (before it, or at or past its last clock) its first.
+function playStart(clocks, N, t) {
+  const s = playSpan(clocks, N);
+  return t < s.first || t >= s.last ? s.first : t;
+}
+// One frame of play: the position p (a clock, fractional) advanced by `ms` of the wall at `speed` clocks a second.
+// With `skip`, a landing on an idle clock (none recorded) goes on to the next clock with activity, whatever the frame
+// crossed on the way (CodeRabbit's local review). Held at `last`, where play is done. t is the clock to draw.
+function advance(clocks, p, ms, speed, last, skip) {
+  let q = p + speedOf(speed) * Math.max(0, ms) / 1000;
+  const t0 = Math.floor(p), t1 = Math.floor(q);
+  if (skip && t1 > t0) {
+    const n = nextActive(clocks, t1 - 1, 1);   // the first clock with activity at or after the landing
+    if (n !== null && n > t1) q += n - t1;   // whole clocks: the fraction carries (CodeRabbit on #1054)
+  }
+  if (q >= last) return { p: last, t: last, done: true };
+  return { p: q, t: Math.floor(q), done: false };
+}
+
 // A command's program step, the domain-flow debugger's for its STREAM event (#836), or null: a record written before
 // the steps, or a command with none.
 function commandStep(N, c) {
@@ -845,7 +881,8 @@ function describeTile(N, t) {
 
 const API = { occupancyHref, NEVER, LAYOUT, CLIENTS, SLOT_STATES, SLOT_OPS, GATES, GATE_WORDS, arraySchedule, describeTile, receiver, fifoFrame, describeReceiver, east, eastHeld, describeEast, waitCause, rowWords, LOC, LOC_NAMES, EDGE, EDGE_NAMES, PE_FLAG, ROW_FLAG, ALU_CLASSES,
               manifest, node, pes, grid, dominant, lanes, edgesAt, laneKey, phases, extent, slack, schedule, jumps, fault,
-              nodeFor, clockOf, openClock, bufferDepth, activity, nextActive, commandStep, commandParam, dflowHref,
+              nodeFor, clockOf, openClock, bufferDepth, activity, nextActive, SPEEDS, DEFAULT_SPEED, speedOf, nextSpeed,
+              playSpan, playStart, advance, commandStep, commandParam, dflowHref,
               describeRow, describeEntry, formatValue, systemOf, entryValue, entryAt, partialSums, laneValues };
 if (typeof module !== "undefined" && module.exports) module.exports = API;
 else root.ArrayData = API;
