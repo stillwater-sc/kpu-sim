@@ -361,6 +361,11 @@ TEST_CASE("#1057: L-CA places a preload before the run, and its values are L-B's
     CHECK(plan.preloads[0].slot == 0);
     CHECK(plan.preloads[0].bytes == 64);
     CHECK(plan.layout.key.at("A[0,0]") == plan.preloads[0].key);
+    // Planned directly, without validate_structure: a preload of an operand the program does not declare is refused,
+    // not read as a null operand's bytes (CodeRabbit on #1061).
+    csp::DistributedProgram undeclared = p;
+    undeclared.preloads[0].tile.operand = "Z";
+    CHECK_THROWS_AS(sw::kpu::cycle::plan_distributed(undeclared, d, lb.executed()), sw::kpu::cycle::DistributedUnsupported);
     // Every tile the machine left in L3, L2 and DRAM is L-B's, bit for bit, and the run is shorter than the loaded one's.
     const sw::kpu::cycle::DistributedRun r = sw::kpu::cycle::run_distributed(p, d, in);
     INFO(r.failure);

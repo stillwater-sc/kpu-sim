@@ -113,9 +113,10 @@ PRELOAD = {"tile": 0, "node": 0, "slot": 0, "reads": 1}
 
 def as_preload(b, declare=True, arrive=0):
     """#1057: G in node 0's L3 slot 0 placed before the run, not loaded: its residency written by no event, from
-    `arrive`, and (with `declare`) the manifest's preload of it."""
+    `arrive` and ready then, and (with `declare`) the manifest's preload of it."""
     patch_residency(b, "writer", 0, NONE_ID)
     patch_residency(b, "arrive", 0, arrive)
+    patch_residency(b, "ready", 0, arrive)
     if declare:
         patch_manifest(b, lambda m: m.update(preloads=[dict(PRELOAD)]))
 
@@ -240,6 +241,9 @@ def main():
         ("P1", lambda b: as_preload(b, declare=False)),                        # placed, and no preload declares it
         ("P1", lambda b: patch_manifest(b, lambda m: m.update(preloads=[dict(PRELOAD)]))),   # declared, but DMA 0 wrote it
         ("P1", lambda b: as_preload(b, arrive=4000)),                          # placed, but not from 0
+        ("P1", lambda b: (as_preload(b), patch_residency(b, "ready", 0, 1000))),   # placed at 0, ready later (CodeRabbit on #1061)
+        ("P1", lambda b: (as_preload(b), patch_residency(b, "ready", 0, NONE_ID))),   # placed at 0, never ready
+        ("P1", lambda b: (as_preload(b), patch_manifest(b, lambda m: m["preloads"][0].update(reads=1 << 32)))),   # past 32 bits
         ("P1", lambda b: (as_preload(b), patch_manifest(b, lambda m: m.update(preloads="G")))),
         ("P1", lambda b: (as_preload(b), patch_manifest(b, lambda m: m["preloads"][0].update(tile=99)))),
         ("P1", lambda b: (as_preload(b), patch_manifest(b, lambda m: m["preloads"][0].update(node=1)))),   # another node's

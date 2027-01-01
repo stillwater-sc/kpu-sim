@@ -717,8 +717,12 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& source, 
     };
 
     // The preloads (#1057): interned before any process names their tiles, so a feed names the tag the slot holds.
-    for (const dist::MeshPreload& pl : p.preloads)
+    for (const dist::MeshPreload& pl : p.preloads) {
+        // A caller may plan without validate_structure (P1 refuses this): refused here, not a null operand's bytes.
+        if (!p.operand(pl.tile.operand))
+            return refuse("preload " + pl.tile.to_string() + " names " + pl.tile.operand + ", which is not a declared operand");
         out.preloads.push_back({pl.tile, pl.to.node, pl.to.slot, pl.reads, L.tile_key(pl.tile), bytes_of(pl.tile)});
+    }
 
     out.program.nodes.resize(p.node_count());
     out.program.engines.resize(engines);

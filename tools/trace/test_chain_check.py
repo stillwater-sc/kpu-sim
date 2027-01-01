@@ -85,6 +85,51 @@ def preload_cases(pre, copy, expect, failures):
         p["slot"] += 8
     (dflow(d) / "manifest.json").write_text(json.dumps(m))
     expect("preloads declared in other slots", d, 1, says="not a DMA Load or a preloaded tile")
+    d = copy(pre, "preload_on_node_1")   # the one node relabelled node 1: its reads' addresses pack the node (1 << 32)
+    m = json.loads((dflow(d) / "manifest.json").read_text())
+    m["lanes"] = [dict(ln, block=ln["block"].replace("l3[0]", "l3[1]")) if isinstance(ln, dict) else ln.replace("l3[0]", "l3[1]")
+                  for ln in m["lanes"]]
+    for p in m["preloads"]:
+        p["node"] = 1
+    (dflow(d) / "manifest.json").write_text(json.dumps(m))
+    cols, m = table(d, "events")
+    for e in range(len(cols["kind"])):
+        if cols["src"][e] == 1:   # read out of L3
+            cols["src_addr"][e] += 1 << 32
+    write(d, "events", cols, m)
+    expect("the preloaded run on node 1", d, 0, "--results", "1", "--verbose", says="2 read(s) of preloaded tiles")
+    d = copy(pre, "preload_not_ready")   # placed at 0, but ready only at 1000 ps (CodeRabbit on #1061)
+    cols, m = table(d, "residencies")
+    a = next(i for i in range(len(cols["writer"])) if cols["writer"][i] == NONE64 and cols["layer"][i] == 1)
+    cols["ready"][a] = 1000
+    cols["release"][a] = max(cols["release"][a], 1000)
+    write(d, "residencies", cols, m)
+    expect("a preloaded slot ready after 0", d, 1, says="not a DMA Load or a preloaded tile")
+    d = copy(pre, "preload_read_elsewhere")   # the tile read out of a slot other than its preload's (CodeRabbit on #1061)
+    cols, m = table(d, "events")
+    f = next(e for e in range(len(cols["kind"])) if m["event_kinds"][cols["kind"][e]] == "BLOCK_MOVE" and cols["src"][e] == 1)
+    cols["src_addr"][f] += 9
+    write(d, "events", cols, m)
+    expect("a preloaded tile read out of another slot", d, 1, says="not a DMA Load or a preloaded tile")
+    # The tile read out of another node's L3 (CodeRabbit on #1061): its feed moved onto a lane of node 1's L3, with
+    # node 1's address, and no data edge into it (it has none: it is an end). A tile-only match takes it for node 0's
+    # preload; the (node, slot, tile) match does not.
+    d = copy(pre, "preload_read_on_another_node")
+    m = json.loads((dflow(d) / "manifest.json").read_text())
+    m["lanes"].append({"block": "dmm1x1/l3[1]/bm[4]"})
+    (dflow(d) / "manifest.json").write_text(json.dumps(m))
+    other = len(m["lanes"]) - 1
+    cols, m = table(d, "events")
+    f = next(e for e in range(len(cols["kind"])) if m["event_kinds"][cols["kind"][e]] == "BLOCK_MOVE" and cols["src"][e] == 1)
+    cols["lane"][f] = other
+    cols["src_addr"][f] += 1 << 32
+    write(d, "events", cols, m)
+    expect("a preloaded tile read out of another node's L3", d, 1, says="not a DMA Load or a preloaded tile")
+    d = copy(pre, "preload_reads_past_32_bits")   # the shared reader refuses it, and so does the debug server
+    m = json.loads((dflow(d) / "manifest.json").read_text())
+    m["preloads"][0]["reads"] = 1 << 32
+    (dflow(d) / "manifest.json").write_text(json.dumps(m))
+    expect("a preload's reads past 32 bits", d, 2, says="preloads is not a list")
     d = copy(pre, "preload_malformed")
     m = json.loads((dflow(d) / "manifest.json").read_text())
     m["preloads"][0]["tile"] = -1
