@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`aflow_wavefront.py`: a run's PE-array wavefronts as a video** (`tools/visualization/wavefront/`, relates to #1057).
+  - It draws L-CA's `aflow/` record clock by clock. Each PE is coloured by the k meeting in it,
+    results moving north are white dots, and the edge strips are the L1 stream buffers. Under
+    each array is its useful PEs per clock.
+  - Several nodes are drawn side by side in the mesh's layout, on one clock. A long idle stretch is
+    collapsed into a few labelled frames.
+  - It writes an `.mp4` through ffmpeg, or PNG frames into a directory without it.
+  - It refuses a node the record does not hold and names the `kpu-run --aflow node=<n>` that
+    records it. `aflow_wavefront_render` tests it on the bias-row run.
+  - The 2 x 2 128-cubed matmul, preloaded, shows all four nodes firing at clock 202 and again at
+    494. Loaded from DRAM, they take turns, firing at 442, 466, 602 and 626.
+
 - **`kpu-csp-gen --algo matmul --preload`: every node starts at once** (#1057, step 4 of `docs/plans/csp-preload.md`).
   - The generator preloads every input tile into a slot of the node that feeds it. That covers A,
     B, the init and the epilogue vectors, each read by that node's feeds only.
