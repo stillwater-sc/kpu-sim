@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **L-T1 and L-T2 time a csp 2 preload** (#1057, step 2 of `docs/plans/csp-preload.md`).
+  - Each preloaded slot holds its tile from time 0, ready and taken at 0, with no leg. A feed of
+    it may start at once, and the values applied in the timed order match L-B's.
+  - The `.tflow` residency of a preloaded slot is `Seeded`, the flag's first writer. TF9 accepts
+    it as filled by no DMA, and refuses the record without the flag.
+  - `tests/program/csp2/matmul_int8_4_preload.csp` is the preloaded 4 x 4 int8 matmul. `kpu-run
+    --run-dir` runs it at L-T1 and L-T2, and `tflow_check` checks both records.
+  - L-CA still refuses a preload as not run, until step 3.
+
 - **csp 2's `preload`: an input tile in L3 at time 0** (#1057, step 1 of `docs/plans/csp-preload.md`).
   - `preload A[0,0] to l3[1]:0 reads 1;` is a declaration after the channels. It puts the tile in
     the slot as if its Load had finished before the run, with no DRAM read, no channel, no process
@@ -21,7 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The checker counts the preload as its slot's write: its reads, and the slot within its node's capacity (D4).
   - L-B seeds it before the first action, from the inputs. The tile-op trace records it as an
     `L3_LOAD` before the first action's ops, and the replay agrees.
-  - L-T1, L-T2 and L-CA refuse a program with a preload as not run, until steps 2 and 3 time and place it.
+  - L-T1, L-T2 and L-CA refused a program with a preload as not run, until steps 2 and 3 timed and placed it.
 
 ### Removed
 

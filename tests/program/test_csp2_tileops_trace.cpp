@@ -43,6 +43,9 @@ void check_trace(const csp::DistributedProgram& p, const TileProgram& inputs) {
     // Every slot L-B filled, in the order it filled them, is a slot the trace opens with the same tile: placement is
     // behavior, so the trace records L-B's addresses (CodeRabbit on #784).
     std::vector<std::string> want, got;
+    // A preload (#1057) fills its slot first, before the program's first action, and the trace opens it first.
+    for (const csp::MeshPreload& pl : p.preloads)
+        want.push_back(pl.tile.to_string() + "@l3[" + std::to_string(pl.to.node) + "]:" + std::to_string(pl.to.slot));
     for (const std::size_t i : lb.executed()) {
         const csp::MeshAction& a = p.actions[i];
         const auto at = [](const csp::SlotRef& r) {
@@ -182,9 +185,10 @@ TEST_CASE("M3a: the checked-in csp 2 programs: each trace replays to L-B's value
         check_trace(p, csp::distributed_inputs(p, 3));
         ++n;
     }
-    CHECK(n == 25);   // the 19 the migration carried, #879's two kpu-csp-gen gemms (l2b1, l2b2), the tile-pipelining
-                      // rungs on a 16 x 16 array: rung 1 (32x16x32), rung 2 in the PEs (k64) and in L2 (l2acc), and the
-                      // aflow spec record's 8x8x16 matmul (#390 step 6c, tests/fixtures/aflow_spec)
+    CHECK(n == 26);   // the 19 the migration carried, #879's two kpu-csp-gen gemms (l2b1, l2b2), the tile-pipelining
+                      // rungs on a 16 x 16 array: rung 1 (32x16x32), rung 2 in the PEs (k64) and in L2 (l2acc), the
+                      // aflow spec record's 8x8x16 matmul (#390 step 6c, tests/fixtures/aflow_spec), and the preloaded
+                      // 4 x 4 matmul (#1057)
 }
 
 TEST_CASE("M3a: what the tile-op trace has no op for is refused by name", "[program][csp][tileops][m3a]") {

@@ -34,7 +34,7 @@ Invariants:
                         one op form a chain, each starting where the previous one ended
     TF8  pyramid        each level of lod.bin is the exact merge of the level below, and the
                         base and coarsest levels equal the pyramid recomputed from raw events
-    TF9  filled         every L3 residency is FILLED: the tile was seeded, or a DMA delivers
+    TF9  filled         every L3 residency is FILLED: the tile was seeded (a csp 2 preload, #1057), or a DMA delivers
                         it into the slot, or an op writes it there. A slot taken by a mere
                         reader is a tile the machine claims to hold but never received -- what
                         an early release (#279) turns into when a later reader re-takes the slot
