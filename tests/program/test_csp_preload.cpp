@@ -280,6 +280,27 @@ TEST_CASE("#1057: L-T1 and L-T2 time a preload from 0, with no leg, and keep L-B
     CHECK(seeded == 2);
     for (const record::Residency& r : record::build_csp2_record(ld, lt_ld, in, spec, 0).residency)
         CHECK((r.flags & record::Residency::Seeded) == 0);
+    // Preloads above every channel's slot (CodeRabbit on #1060): the record's L3 holds their slots, so it reads back.
+    {
+        std::string high = preloaded("preload B[0,0] to l3[0]:15 reads 1;");
+        high.replace(high.find("preload A[0,0] to l3[0]:0"), std::string("preload A[0,0] to l3[0]:0").size(), "preload A[0,0] to l3[0]:14");
+        high.replace(high.find("from l3[0]:0 to l2"), std::string("from l3[0]:0 to l2").size(), "from l3[0]:14 to l2");
+        high.replace(high.find("from l3[0]:1 to l2"), std::string("from l3[0]:1 to l2").size(), "from l3[0]:15 to l2");
+        const csp::DistributedProgram ph = csp::lang::parse_distributed(high);
+        csp::DistributedBehavioral lbh;
+        lbh.run(ph, in);
+        csp::DistributedTransactional lth(spec.device_view(0));
+        lth.run(ph, in, lbh.executed());
+        const record::TileFlowRecord rh = record::build_csp2_record(ph, lth, in, spec, 0);
+        const std::string dir = (std::filesystem::temp_directory_path() / "kpu_preload_high_slots_tflow").string();
+        std::filesystem::remove_all(dir);
+        REQUIRE_NOTHROW(record::write_tflow(rh, dir));
+        const record::TileFlowRecord back = record::read_tflow(dir);
+        std::size_t high_slots = 0;
+        for (const record::Residency& r : back.residency) high_slots += r.slot >= 14 && (r.flags & record::Residency::Seeded);
+        CHECK(high_slots == 2);
+        std::filesystem::remove_all(dir);
+    }
     // L-T2: the same, on its resources.
     csp::DistributedResource lt2(spec.device(0));
     lt2.run(p, in, lb.executed());
