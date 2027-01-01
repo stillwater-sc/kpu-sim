@@ -25,6 +25,8 @@ except ImportError:
 
 HERE = Path(__file__).resolve().parent
 RENDER = HERE / "aflow_wavefront.py"
+sys.path.insert(0, str(HERE))
+import aflow_wavefront as aw  # noqa: E402
 BUNDLE = None
 BG = (14, 17, 22)
 
@@ -50,17 +52,66 @@ class Wavefront(unittest.TestCase):
         frames = sorted(out.glob("frame*.png"))
         self.assertGreater(len(frames), 1)
         self.assertIn(f"{len(frames)} frames", p.stdout)
-        sizes = {Image.open(f).size for f in frames}
+        sizes = set()
+        for f in frames:
+            with Image.open(f) as im:
+                sizes.add(im.size)
         self.assertEqual(len(sizes), 1, "every frame has one size")
         w, h = sizes.pop()
         self.assertEqual((w % 2, h % 2), (0, 0), "even dimensions, for yuv420p")
-        # Some frame draws a PE in a wavefront colour: a pixel that is neither the background nor grey.
-        coloured = 0
-        for f in frames:
-            img = np.asarray(Image.open(f).convert("RGB")).astype(int)
-            spread = img.max(axis=2) - img.min(axis=2)
-            coloured = max(coloured, int((spread > 60).sum()))
-        self.assertGreater(coloured, 0, "no frame shows a wavefront")
+
+    def test_pe_colour(self):
+        # A PE with an unpadded product in some clock is drawn in its command's palette colour for its k.
+        man, nodes = aw.load(BUNDLE, None)
+        n = nodes[0]
+        cell = 8
+        p = aw.Panel(n, cell, 16, 44, (min(n.active), max(n.active)))
+        checked = 0
+        for clock in sorted(n.pes)[:: max(1, len(n.pes) // 8)]:
+            e = n.pes[clock]
+            dotted = {(int(i), int(j)) for i, j in zip(*(e[np.isin(e["loc"], (3, 5))][f] for f in ("row", "col")))}
+            a = e[(e["loc"] == 0) & ((e["flags"] & 16) == 0)]
+            a = [x for x in a if (int(x["row"]), int(x["col"])) not in dotted]
+            if not a:
+                continue
+            x = a[len(a) // 2]
+            img = np.zeros((600, 700, 3), dtype=np.uint8)
+            p.draw(img, clock)
+            pal = p.palette(int(x["command"]))
+            want = tuple(int(v) for v in pal[min(int(x["k"]), len(pal) - 1)])
+            px = img[p.ay + int(x["row"]) * cell + 2, p.ax + int(x["col"]) * cell + 2]   # inside the hairlines
+            self.assertEqual(tuple(int(v) for v in px), want, f"PE({x['row']},{x['col']}) at clock {clock}")
+            checked += 1
+        self.assertGreater(checked, 0, "the record has no unpadded product to check")
+
+    def test_frame_plan(self):
+        # --idle 0: consecutive clocks are not a gap, and a gap of one clock is.
+        plan = aw.frame_plan([10, 11, 12, 14], every=1, idle=0, fps=4)
+        self.assertEqual([f[0] for f in plan], ["clock"] * 3 + ["idle"] * 2 + ["clock"])
+        # An idle stretch draws its own first idle clock, never the next active one.
+        plan = aw.frame_plan([5, 100], every=1, idle=40, fps=30)
+        idle = [f for f in plan if f[0] == "idle"]
+        self.assertEqual(len(idle), 15)
+        self.assertEqual({f[3] for f in idle}, {6})
+        # --every skips clocks, but never one asked for with --frames, nor the first after a gap.
+        active = list(range(100, 200))
+        drawn = {f[3] for f in aw.frame_plan(active, every=10, idle=40, fps=30, shots={137})}
+        self.assertIn(137, drawn)
+        self.assertNotIn(136, drawn)
+        drawn = {f[3] for f in aw.frame_plan([1, 2, 3, 50, 51], every=100, idle=40, fps=30) if f[0] == "clock"}
+        self.assertEqual(drawn, {1, 50})
+
+    def test_no_stale_frames(self):
+        out = self.tmp / "again"
+        self.assertEqual(render(BUNDLE, "-o", out, "--every", "4").returncode, 0)
+        many = len(list(out.glob("frame*.png")))
+        (out / "notes.txt").write_text("kept")
+        p = render(BUNDLE, "-o", out, "--every", "64")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        few = len(list(out.glob("frame*.png")))
+        self.assertLess(few, many)
+        self.assertIn(f"{few} frames", p.stdout)
+        self.assertTrue((out / "notes.txt").exists(), "a file the renderer did not write is kept")
 
     def test_named_nodes(self):
         nodes = self.recorded()

@@ -207,6 +207,23 @@ class Panel:
         return useful
 
 
+def frame_plan(active, every, idle, fps, shots=frozenset()):
+    """The frames to draw, each (kind, first clock, last clock, the clock drawn), from the sorted active clocks.
+
+    Every active clock is drawn (or every n-th, with each one asked for in shots and the first after a gap), and
+    each stretch of more than `idle` clocks with no activity as fps // 2 frames of its first idle clock, so the
+    arrays show the stretch's own state and not the next activity's."""
+    plan = []
+    prev = None
+    for i, t in enumerate(active):
+        if prev is not None and t - prev - 1 > idle:
+            plan += [("idle", prev, t, prev + 1)] * max(1, fps // 2)
+        if i % every == 0 or t in shots or (prev is not None and t - prev > 1):
+            plan.append(("clock", t, t, t))
+        prev = t
+    return plan
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("run")
@@ -253,33 +270,27 @@ def main():
     except OSError:
         font = small = ImageFont.load_default()
 
-    # The clocks to draw: every active one (or every n-th), and each long idle stretch as a few frames.
-    plan = []
-    prev = None
-    for i, t in enumerate(active):
-        if prev is not None and t - prev > a.idle:
-            plan += [("idle", prev, t)] * max(1, a.fps // 2)
-        if i % a.every == 0 or (prev is not None and t - prev > 1):
-            plan.append(("clock", t, t))
-        prev = t
+    plan = frame_plan(active, a.every, a.idle, a.fps, shots)
     title = a.title or f"{man.get('producer', 'kpu-run')}: {len(nodes)} node(s), {nodes[0].R} x {nodes[0].C} PEs"
     total_pe = sum(n.R * n.C for n in nodes)
     out = Path(a.out)
     png_dir = out if out.suffix == "" else None
     if png_dir:
         png_dir.mkdir(parents=True, exist_ok=True)
+        for old in png_dir.glob("frame[0-9][0-9][0-9][0-9][0-9].png"):   # an earlier render's frames, not others
+            old.unlink()
         ff = None
     else:
         ff = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
                                "-s", f"{W}x{H}", "-r", str(a.fps), "-i", "-", "-c:v", "libx264",
                                "-pix_fmt", "yuv420p", "-crf", "20", "-movflags", "+faststart", str(out)],
                               stdin=subprocess.PIPE)
-    for f, (kind, t0, t1) in enumerate(plan):
+    for f, (kind, t0, t1, at) in enumerate(plan):
         img = np.empty((H, W, 3), dtype=np.uint8)
         img[:] = BG
         useful = 0
         for p in panels:
-            useful += p.draw(img, t0 if kind == "clock" else t1)
+            useful += p.draw(img, at)
         pil = Image.fromarray(img)
         g = ImageDraw.Draw(pil)
         g.text((16, 6), title, fill=INK, font=font)
@@ -306,6 +317,9 @@ def main():
         ff.stdin.close()
         if ff.wait():
             sys.exit("ffmpeg failed")
+    if shots and not png_dir and shots - set(active):
+        print(f"--frames: clock(s) {','.join(map(str, sorted(shots - set(active))))} have no array activity in the "
+              f"nodes drawn; no PNG for them", file=sys.stderr)
     print(f"{out}: {len(plan)} frames, {len(plan) / a.fps:.1f} s at {a.fps} fps, clocks {active[0]}-{active[-1]}, "
           f"{W} x {H}")
 
