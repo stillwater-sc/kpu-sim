@@ -100,9 +100,14 @@ def load(path, want):
     man = json.loads((bundle / "manifest.json").read_text())
     if man.get("format") != "kpu-aflow":
         sys.exit(f"{bundle}: not a kpu-aflow bundle")
+    recorded = {n["node"] for n in man["nodes"]}
+    if want is not None and want - recorded:
+        missing = ",".join(str(n) for n in sorted(want - recorded))
+        sys.exit(f"{bundle}: node(s) {missing} not recorded (recorded: {','.join(map(str, sorted(recorded)))}); "
+                 f"record them with kpu-run --aflow node=<n>,node=<m>,...")
     nodes = [Node(bundle, n, man["version"]) for n in man["nodes"] if want is None or n["node"] in want]
     if not nodes:
-        sys.exit(f"{bundle}: none of the nodes asked for is recorded")
+        sys.exit(f"{bundle}: no node is recorded")
     return man, nodes
 
 
@@ -182,10 +187,10 @@ class Panel:
         img[self.ay:self.ay + self.h, sx:sx + self.STRIP] = EMPTY
         img[sy:sy + self.STRIP, self.ax:self.ax + self.w] = EMPTY
         if lanes is not None:
-            for m, l in enumerate(lanes):
-                if l["left"] == 0 and l["streamed_k"] == 0xFFFF:
+            for m, lane in enumerate(lanes):
+                if lane["left"] == 0 and lane["streamed_k"] == 0xFFFF:
                     continue
-                col = self.colour(l["command"], l["streamed_k"]) if l["streamed_k"] != 0xFFFF else HELD
+                col = self.colour(lane["command"], lane["streamed_k"]) if lane["streamed_k"] != 0xFFFF else HELD
                 if m < n.R:
                     img[self.ay + m * c:self.ay + (m + 1) * c, sx:sx + self.STRIP] = col
                 else:
@@ -214,7 +219,13 @@ def main():
     ap.add_argument("--title", default="")
     ap.add_argument("--frames", help="also write these clocks as PNGs (comma-separated) next to the video")
     a = ap.parse_args()
-    want = {int(x) for x in a.nodes.split(",")} if a.nodes else None
+    if a.fps < 1 or a.every < 1 or a.idle < 0 or a.cell < 0:
+        ap.error("--fps and --every must be at least 1, and --idle and --cell at least 0")
+    try:
+        want = {int(x) for x in a.nodes.split(",")} if a.nodes else None
+        shots = {int(x) for x in a.frames.split(",")} if a.frames else set()
+    except ValueError:
+        ap.error("--nodes and --frames take comma-separated integers")
     man, nodes = load(a.run, want)
     end = man.get("end") or max(max(n.active, default=0) for n in nodes)
     cell = a.cell or (8 if len(nodes) == 1 else 5)
@@ -263,7 +274,6 @@ def main():
                                "-s", f"{W}x{H}", "-r", str(a.fps), "-i", "-", "-c:v", "libx264",
                                "-pix_fmt", "yuv420p", "-crf", "20", "-movflags", "+faststart", str(out)],
                               stdin=subprocess.PIPE)
-    shots = {int(x) for x in a.frames.split(",")} if a.frames else set()
     for f, (kind, t0, t1) in enumerate(plan):
         img = np.empty((H, W, 3), dtype=np.uint8)
         img[:] = BG

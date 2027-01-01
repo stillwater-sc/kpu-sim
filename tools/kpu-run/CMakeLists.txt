@@ -628,6 +628,13 @@ if(KPU_BUILD_TESTS)
         # The PE-array view (#836 step 3): its data layer, under Node, against this record (node on PATH, else it skips).
         add_test(NAME aflow_array_view
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/array/test_viewer.py ${_aflow_run}/aflow)
+        # The wavefront video (aflow_wavefront.py): the record drawn as PNG frames, and its refusals. It needs numpy
+        # and Pillow, and skips without them (exit 77).
+        add_test(NAME aflow_wavefront_render
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/wavefront/test_aflow_wavefront.py
+                    ${_aflow_run}/aflow)
+        set_tests_properties(aflow_wavefront_render PROPERTIES FIXTURES_REQUIRED aflow_run_dir SKIP_RETURN_CODE 77
+                             LABELS "program;driver;cycle;dmm;aflow;viewer")
         set_tests_properties(kpu_run_aflow_run_dir_check kpu_run_aflow_run_dir_check_selftest aflow_check_bias_row
                              aflow_check_selftest aflow_array_view PROPERTIES FIXTURES_REQUIRED aflow_run_dir
                              LABELS "program;driver;cycle;dmm;aflow")
