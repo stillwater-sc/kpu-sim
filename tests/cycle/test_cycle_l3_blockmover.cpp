@@ -192,6 +192,12 @@ TEST_CASE("The second tile buffer reads the next transposed Move's tile while th
         }
         REQUIRE(spans[1].completed);
         second_done[buffers] = *spans[1].completed;
+        // The counters hold a Move from its start: two while a read ahead overlaps the head (CodeRabbit on #1066).
+        const Counters& k = r.bm.counts();
+        CHECK(k.max_occupancy == buffers);
+        CHECK(k.occupancy == 0);
+        CHECK(k.arrivals == 4);
+        CHECK(k.completions == 4);
     }
     // Sooner by about the tile's L3 read (4 beats) and the request's latency.
     CHECK(second_done[2] + 4 <= second_done[1]);

@@ -1787,5 +1787,8 @@ if __name__ == "__main__":
         print(__doc__)
         sys.exit(2)
     BUNDLE = Path(sys.argv.pop(1))
-    CONTENDED = Path(sys.argv.pop(1)) if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else BUNDLE
+    # The contended bundle, when the next argument is a bundle (a directory with a manifest); else it is unittest's,
+    # a test name or an option (CodeRabbit on #1066).
+    CONTENDED = (Path(sys.argv.pop(1)) if len(sys.argv) > 1 and (Path(sys.argv[1]) / "manifest.json").is_file()
+                 else BUNDLE)
     unittest.main()

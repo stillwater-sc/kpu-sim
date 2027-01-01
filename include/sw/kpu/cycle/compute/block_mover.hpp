@@ -232,7 +232,7 @@ public:
                 l3_held_[s3] = false;
             }
             started_ = true;
-            counters().accept();
+            if (!head_spanned_) counters().accept();   // a Move read ahead was accepted with its L3 request
             // Its gates (cause.hpp): the previous item on this port, and the slot credit it spent. A Writeback's data
             // gate is its first row back from L2 (note_data). A Move read ahead has its span already, from its L3
             // request (prefetch): only its credit is new.
@@ -517,6 +517,7 @@ private:
                 spans_.push_back({na.ticket, nx.kind, nx.tile, now, std::nullopt,
                                   {Cause{CauseKind::Order, Gate::Order, self(head_span_), domain().edge(now)}}});
                 next_span_ = spans_.size() - 1;
+                counters().accept();   // held from its request: two Moves in the mover while they overlap
                 l3_reads_->push(now, L3RowRead{++id_, nx.l3_address, static_cast<std::uint32_t>(nx.dense_bytes()), 0,
                                                self(next_span_)});
                 next_requested_ = true;
