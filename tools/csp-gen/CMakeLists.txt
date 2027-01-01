@@ -292,6 +292,37 @@ if(KPU_BUILD_TESTS)
             -DMUST_MATCH=channel.fa0.:.bm.a.0..->.l2.0..slots.0,.1[.;].*channel.fb0.:.bm.b.0..->.l2.0..slots.2,.3[.;].*channel.cc0.:.cf.0..->.l2.0..slots.4,.5[.;]
             -P ${_expect}
     )
+    # Three rounds: round k mod 3, A's, B's and the accumulator's slots three each.
+    add_test(NAME csp_gen_distributed_l2_buffers_3
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:csp-gen>
+            -DARGS=--algo$<SEMICOLON>matmul$<SEMICOLON>--size$<SEMICOLON>32$<SEMICOLON>--tile$<SEMICOLON>16$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json$<SEMICOLON>--distributed$<SEMICOLON>--sub$<SEMICOLON>1x1$<SEMICOLON>--l2-buffers$<SEMICOLON>3
+            -DEXPECT_CODE=0
+            -DMUST_MATCH=channel.fa0.:.bm.a.0..->.l2.0..slots.0,.1,.2[.;].*channel.fb0.:.bm.b.0..->.l2.0..slots.3,.4,.5[.;].*channel.cc0.:.cf.0..->.l2.0..slots.6,.7,.8[.;]
+            -P ${_expect}
+    )
+    # Six rounds of 1 + 1 + 1 slots need 18, and the L2 has 16: the generator refuses, naming both.
+    add_test(NAME csp_gen_distributed_refuses_l2_buffers_over_l2
+        COMMAND ${CMAKE_COMMAND}
+            -DCMD=$<TARGET_FILE:csp-gen>
+            -DARGS=--algo$<SEMICOLON>matmul$<SEMICOLON>--size$<SEMICOLON>32$<SEMICOLON>--tile$<SEMICOLON>16$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json$<SEMICOLON>--distributed$<SEMICOLON>--sub$<SEMICOLON>1x1$<SEMICOLON>--l2-buffers$<SEMICOLON>6
+            -DEXPECT_CODE=1
+            -DMUST_MATCH=18.L2.slots.*it.has.16
+            -P ${_expect}
+    )
+    # Not a count of rounds: zero, a sign, past 64, or not a number.
+    foreach(_bad 0 -1 65 x 1.5)
+        string(MAKE_C_IDENTIFIER "${_bad}" _badn)
+        add_test(NAME csp_gen_distributed_refuses_l2_buffers_${_badn}
+            COMMAND ${CMAKE_COMMAND}
+                -DCMD=$<TARGET_FILE:csp-gen>
+                -DARGS=--algo$<SEMICOLON>matmul$<SEMICOLON>--size$<SEMICOLON>32$<SEMICOLON>--tile$<SEMICOLON>16$<SEMICOLON>--target$<SEMICOLON>${_deploy}/kpu_dmm_1x1_s1.json$<SEMICOLON>--distributed$<SEMICOLON>--sub$<SEMICOLON>1x1$<SEMICOLON>--l2-buffers$<SEMICOLON>${_bad}
+                -DEXPECT_CODE=2
+                -DMUST_MATCH=kpu-csp-gen:.--l2-buffers(:.missing.value|.is.1.)
+                -P ${_expect}
+        )
+        set_tests_properties(csp_gen_distributed_refuses_l2_buffers_${_badn} PROPERTIES LABELS "program;csp;distributed;gen")
+    endforeach()
     # Schedule to the drain (#953): the result path writes one L2 row an array clock, so without --tile-k, K's tile is
     # the smallest that lets each 64 x 64 int32 result tile (256 L2 rows) drain before the next ones fill the FIFOs.
     add_test(NAME csp_gen_distributed_k_tile_to_drain
@@ -362,7 +393,8 @@ if(KPU_BUILD_TESTS)
         csp_gen_distributed_chained csp_gen_distributed_append csp_gen_distributed_gather
         csp_gen_distributed_linear csp_gen_distributed_requant_channels csp_gen_distributed_refuses_act_on_matmul
         csp_gen_distributed_refuses_requant_range csp_gen_distributed_subblocks csp_gen_distributed_refuses_subblock csp_gen_distributed_refuses_huge_subblock
-        csp_gen_distributed_refuses_signed_subblock csp_gen_distributed_l2_buffers csp_gen_distributed_k_tile_to_drain
+        csp_gen_distributed_refuses_signed_subblock csp_gen_distributed_l2_buffers csp_gen_distributed_l2_buffers_3
+        csp_gen_distributed_refuses_l2_buffers_over_l2 csp_gen_distributed_k_tile_to_drain
         csp_gen_distributed_k_tile_stays csp_gen_distributed_refuses_no_drain csp_gen_distributed_tile_k_kept
         csp_gen_distributed_unchecked_receiver
         PROPERTIES LABELS "program;csp;distributed;gen")

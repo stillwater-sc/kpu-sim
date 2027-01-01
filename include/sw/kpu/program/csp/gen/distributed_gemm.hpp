@@ -87,9 +87,10 @@ struct DistributedGemm {
     Dim sub_rows = 0, sub_cols = 0;
     std::string order = "row";     // row: a row of sub-blocks after another | col: a column after another
     bool stage_a = false;          // A's panel of a sub-block row fed into L2 once, for every sub-block of the row
-    // Rounds of a sub-block's L2 slots (M5-2d; the flat --l2-buffers): 1, or 2, double buffering. With two, the
-    // next k's A and B tiles (the next row's staged panel) are fed while this k's calls read theirs, and the next
-    // sub-block's chains open while this one's drain: alternate rounds, so a slot's credit is rarely what waits.
+    // Rounds of a sub-block's L2 slots (M5-2d; the flat --l2-buffers): 1, 2 (double buffering), or more, as many as
+    // the L2 holds. With two or more, the next k's A and B tiles (the next row's staged panel) are fed while this
+    // k's calls read theirs, and the next sub-block's chains open while this one's drain: round k mod l2_buffers,
+    // so a slot's credit is rarely what waits. Each round takes A's, B's and the accumulators' slots.
     int l2_buffers = 1;
     // Every input tile a node feeds is in its L3 at time 0 (#1057, docs/plans/csp-preload.md §3.5): a preload per
     // tile, in a slot of the node's own, read by its feeds only. No DMA load, no push east or south, no inbound
@@ -198,7 +199,9 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
     if (g.sub_rows && (a % g.sub_rows != 0 || b % g.sub_cols != 0))
         return fail("a " + std::to_string(g.sub_rows) + "x" + std::to_string(g.sub_cols) + " sub-block does not divide a node's " +
                     std::to_string(a) + "x" + std::to_string(b) + " block of C tiles");
-    if (g.l2_buffers != 1 && g.l2_buffers != 2) return fail("l2_buffers " + std::to_string(g.l2_buffers) + ": 1 or 2 (double buffering)");
+    // Any number of rounds the L2 holds (the slot check below refuses the rest); 64 keeps the slot arithmetic small.
+    if (g.l2_buffers < 1 || g.l2_buffers > 64)
+        return fail("l2_buffers " + std::to_string(g.l2_buffers) + ": 1 to 64 rounds");
     const auto bufs = static_cast<Dim>(g.l2_buffers);
     const auto l2_need = [&](Dim x, Dim y) -> Dim { return bufs * ((g.stage_a ? x * Kt : x) + y + x * y) + L2X; };
     Dim sa = g.sub_rows, sb = g.sub_cols;

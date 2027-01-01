@@ -2024,9 +2024,10 @@ TEST_CASE("M5-2d: two L2 buffers compute the same C as one, and the machine runs
     // The flat double-buffering test's property (the RTL's one buffer and two), on csp 2: 64 x 64 int8 on one node
     // in 1 x 1 sub-blocks, each chain whole before the next. With one buffer the next k's tiles and the next
     // chain's accumulator wait for their slot's credit; with two they are fed while the slot before is read.
+    // Three and four rounds (round k mod l2_buffers) compute the same C, and are no slower than two.
     const auto d = deck("kpu_dmm_1x1_s1.json");
-    Cycle cycles[3] = {0, 0, 0};
-    for (const int bufs : {1, 2}) {
+    Cycle cycles[5] = {0, 0, 0, 0, 0};
+    for (const int bufs : {1, 2, 3, 4}) {
         sw::kpu::program::csp::gen::DistributedGemm g;
         g.m = g.n = g.k = 64;
         g.tile = 16;
@@ -2040,6 +2041,8 @@ TEST_CASE("M5-2d: two L2 buffers compute the same C as one, and the machine runs
         cycles[bufs] = r.kpu_cycles;
     }
     CHECK(cycles[2] < cycles[1]);
+    CHECK(cycles[3] <= cycles[2]);
+    CHECK(cycles[4] <= cycles[2]);
 }
 
 namespace {

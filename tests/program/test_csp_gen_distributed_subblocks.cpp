@@ -186,8 +186,27 @@ TEST_CASE("M5-2b: what the sub-blocks cannot be is refused by name", "[program][
     g.sub_rows = g.sub_cols = 4;
     refused(g, "kpu_dmm_1x1_s1.json", "24 L2 slots for a 4x4 sub-block, and it has 16");
     g.sub_rows = g.sub_cols = 0;
-    g.l2_buffers = 3;
-    refused(g, "kpu_dmm_1x1_s1.json", "l2_buffers 3: 1 or 2");
+    g.l2_buffers = 0;
+    refused(g, "kpu_dmm_1x1_s1.json", "l2_buffers 0: 1 to 64 rounds");
+    g.l2_buffers = 65;
+    refused(g, "kpu_dmm_1x1_s1.json", "l2_buffers 65: 1 to 64 rounds");
+    g.l2_buffers = 3;   // three rounds of a 2 x 2 sub-block: 3 x (2 + 2 + 4) = 24, and the L2 has 16
+    g.sub_rows = g.sub_cols = 2;
+    refused(g, "kpu_dmm_1x1_s1.json", "24 L2 slots for a 2x2 sub-block, and it has 16");
+    g.sub_rows = g.sub_cols = 0;
+    {   // three rounds of a 1 x 1 sub-block: 3 x (1 + 1 + 1) = 9, round k mod 3
+        gen::DistributedGemm three = g;
+        three.sub_rows = three.sub_cols = 1;
+        const DistributedProgram p3 = gen::generate_distributed_gemm(three, device("kpu_dmm_1x1_s1.json"));
+        int seen = 0;
+        for (const MeshChannel& ch : p3.channels) {
+            if (ch.name == "fa0") CHECK(ch.slots == std::vector<std::uint32_t>{0, 1, 2});
+            if (ch.name == "fb0") CHECK(ch.slots == std::vector<std::uint32_t>{3, 4, 5});
+            if (ch.name == "cc0") CHECK(ch.slots == std::vector<std::uint32_t>{6, 7, 8});
+            seen += ch.name == "fa0" || ch.name == "fb0" || ch.name == "cc0";
+        }
+        CHECK(seen == 3);
+    }
     g.l2_buffers = 2;   // two rounds of a 2 x 2 sub-block: 2 x (2 + 2 + 4) = 16, the largest that fits
     const DistributedProgram two = gen::generate_distributed_gemm(g, device("kpu_dmm_1x1_s1.json"));
     for (const MeshChannel& ch : two.channels)

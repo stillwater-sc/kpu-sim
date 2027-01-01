@@ -84,7 +84,9 @@ R"(kpu-csp-gen -- write a CSP program: an operator's canonical schedule on a mes
                                 (default: the largest that fits its L2)
   --orient <row|col>            matmul, linear: the sub-blocks' order       (default row)
   --stage-a                     matmul, linear: A's panel held in L2 for its row of sub-blocks
-  --l2-buffers <1|2>            matmul, linear: rounds of a sub-block's L2 slots (default 1)
+  --l2-buffers <n>              matmul, linear: rounds of a sub-block's L2 slots, 1 to 64 (default 1;
+                                2 is double buffering). Each round takes A's, B's and the
+                                accumulators' slots: refused unless the L2 holds them all
   --preload                     matmul, linear: every input tile in its node's L3 at time 0, no DMA
                                 load or push east and south; every node starts at once (#1057)
   --distributed                 accepted, and no longer needed: every program is csp 2
@@ -338,9 +340,10 @@ int main(int argc, char** argv) {
                 // row or col (the order of the sub-blocks), --stage-a (A's panel held in L2 for its row).
                 if (a.count("--orient")) g.order = a["--orient"];
                 if (a.count("--l2-buffers")) {   // M5-2d: rounds of a sub-block's L2 slots
-                    if (a["--l2-buffers"] != "1" && a["--l2-buffers"] != "2")
-                        return usage("--l2-buffers is 1 (single buffering) or 2 (double)");
-                    g.l2_buffers = a["--l2-buffers"] == "2" ? 2 : 1;
+                    std::uint64_t nb = 0;
+                    if (!number("--l2-buffers", nb) || nb > 64)
+                        return usage("--l2-buffers is 1 (single buffering), 2 (double) or more, up to 64 rounds");
+                    g.l2_buffers = static_cast<int>(nb);
                 }
                 g.stage_a = a.count("--stage-a") > 0;
                 g.preload = a.count("--preload") > 0;

@@ -47,7 +47,7 @@ The tool came out of [`docs/plans/kpu-run-csp-programs.md`](../../docs/plans/kpu
 
    | Option | Exercises |
    |---|---|
-   | `--sub`, `--orient`, `--stage-a`, `--l2-buffers` | a node's block in sub-blocks, their order, L2 staging as stated reuse, and double buffering |
+   | `--sub`, `--orient`, `--stage-a`, `--l2-buffers` | a node's block in sub-blocks, their order, L2 staging as stated reuse, and rounds of L2 slots (2: double buffering; up to 64, as the L2 holds) |
    | `--tile-k` | where K accumulates: in the PEs within one call, or across calls by the Combiner's merges in L2 (#887) |
    | `--init` | the accumulator's initial value, streamed in from the array's edge |
    | `--dtype`, `--requant`, `--requant-channels` | number systems, and requantization on the Combiner |
